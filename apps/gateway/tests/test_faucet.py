@@ -14,7 +14,7 @@ from pydantic import SecretStr, ValidationError
 
 import app.faucet as faucet_module
 from app.config import Settings, get_settings
-from app.faucet import FaucetSendError, KaspaFaucetSender, get_faucet_sender
+from app.faucet import FaucetSendError, KaspaFaucetSender, get_faucet_sender, ip_bucket
 from app.faucet import router as faucet_router
 from tests.conftest import MERCHANT_ADDRESS, OTHER_ADDRESS, PAYER_ADDRESS, TREASURY
 
@@ -253,3 +253,32 @@ async def test_real_sender_low_balance_sends_nothing(
     with pytest.raises(FaucetSendError, match="too low"):
         await KaspaFaucetSender(faucet_settings).send(TREASURY, AMOUNT)
     assert node.broadcasts == []
+
+
+def test_ip_bucket_keeps_ipv4_and_reduces_ipv6_to_the_64_prefix() -> None:
+    assert ip_bucket("203.0.113.9") == "203.0.113.9"
+    assert ip_bucket("::ffff:203.0.113.9") == "203.0.113.9"
+    assert ip_bucket("2001:db8:1:2:aaaa:bbbb:cccc:dddd") == "2001:db8:1:2::/64"
+    assert ip_bucket("2001:db8:1:2::1") == ip_bucket("2001:db8:1:2:ffff:ffff:ffff:ffff")
+    assert ip_bucket("2001:db8:1:3::1") != ip_bucket("2001:db8:1:2::1")
+    assert ip_bucket("unknown") == "unknown"
+
+
+async def test_ipv6_addresses_in_one_64_share_the_ip_limit(sender: FakeSender, faucet_settings: Settings) -> None:
+    app = FastAPI()
+    app.state.redis = fakeredis.FakeAsyncRedis(server=fakeredis.FakeServer(), decode_responses=True)
+    app.include_router(faucet_router)
+    app.dependency_overrides[get_faucet_sender] = lambda: sender
+
+    async def claim_from(ip: str, address: str) -> httpx.Response:
+        transport = httpx.ASGITransport(app=app, client=(ip, 1234))
+        async with httpx.AsyncClient(transport=transport, base_url="http://faucet.test") as http:
+            return await claim(http, address)
+
+    assert (await claim_from("2001:db8:1:2::1", PAYER_ADDRESS)).status_code == 200
+    same_prefix = await claim_from("2001:db8:1:2:dead:beef:0:7", OTHER_ADDRESS)
+    assert same_prefix.status_code == 429
+    assert same_prefix.json()["error"] == "rate_limited"
+    assert len(sender.sent) == 1
+    assert await app.state.redis.exists("faucet:ip:2001:db8:1:2::/64") == 1
+    await app.state.redis.aclose()
