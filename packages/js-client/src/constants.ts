@@ -1,0 +1,78 @@
+/** Protocol constants. Mirrors packages/buyer-sdk/kasgate_client/constants.py and docs/CONTRACTS.md. */
+
+export const SOMPI_PER_KAS = 100_000_000n;
+export const PLATFORM_FEE_BPS = 150n;
+export const BPS_DENOMINATOR = 10_000n;
+
+export const X402_VERSION = 2;
+export const X402_SCHEME = "kaspa-exact-v1";
+export const X402_ASSET = "KAS";
+
+export const HEADER_PAYMENT_REQUIRED = "PAYMENT-REQUIRED";
+export const HEADER_PAYMENT_SIGNATURE = "PAYMENT-SIGNATURE";
+export const HEADER_PAYMENT_RESPONSE = "PAYMENT-RESPONSE";
+
+export const NETWORK_TESTNET = "kaspa:testnet-10";
+export const ADDRESS_PREFIX_TESTNET = "kaspatest";
+export const NETWORK_ID_TESTNET = "testnet-10";
+
+export const GATEWAY_MAX_HEADER_BYTES = 40_960;
+export const GATEWAY_MAX_RAW_TX_CHARS = 24_000;
+export const PAYMENT_PAYLOAD_PREFIX = "kasgate:v1:";
+export const DIRECTORY_PATH = "/v1/directory";
+export const MANIFEST_TIMEOUT_MS = 5_000;
+export const MIN_CHALLENGE_TTL_SECONDS = 3;
+export const DEFAULT_MAX_SIGNATURE_HEADER_BYTES = 12_000;
+
+export const DEFAULT_MAX_PRICE_SOMPI = 2_000_000_000n; // 20 KAS
+export const DEFAULT_MIN_OUTPUT_SOMPI = 20_000_000n; // 0.2 KAS floor
+export const DEFAULT_MAX_REDELIVERIES = 1;
+export const DEFAULT_MIN_CHANGE_SOMPI = 30_000_000n;
+export const MAX_INPUT_ADDRESSES = 16;
+export const MAX_RETRY_AFTER_SECONDS = 10;
+export const DEFAULT_MAX_NETWORK_FEE_SOMPI = 5_000_000n; // 0.05 KAS
+export const DEFAULT_UTXO_QUARANTINE_MS = 180_000;
+
+export const HEADER_BALANCE_TIMESTAMP = "X-KasGate-Balance-Timestamp";
+export const HEADER_BALANCE_SIGNATURE = "X-KasGate-Balance-Signature";
+export const PREPAID_BALANCE_READ_PURPOSE = "kasgate:v1:prepaid-balance-read";
+export const PREPAID_REFUNDS_READ_PURPOSE = "kasgate:v1:refunds-status-read";
+export const PREPAID_REFUND_PURPOSE = "kasgate:v1:prepaid-refund";
+export const BALANCE_PATH = "/v1/prepaid/balance";
+export const REFUND_STATUS_PATH = "/v1/prepaid/refunds/status";
+export const PREPAID_EMPTY_BODY_HASH = "-";
+
+export const HEADER_TRIAL_OFFER = "X-KasGate-Trial-Offer";
+export const HEADER_TRIAL_CALL = "X-KasGate-Trial";
+export const HEADER_TRIAL_RECEIPT = "X-KasGate-Trial-Receipt";
+export const HEADER_TRIAL_LIMIT = "X-KasGate-Trial-Limit";
+export const HEADER_TRIAL_REMAINING = "X-KasGate-Trial-Remaining";
+export const TRIAL_SCHEME = "kasgate-trial-v1";
+export const TRIAL_CALL_PURPOSE = "kasgate:v1:trial-call";
+export const TRIAL_CHALLENGE_PATH = "/v1/trials/challenge";
+export const TRIAL_STATUS_PATH = "/v1/trials/status";
+
+export const HEADER_CREDIT = "X-KasGate-Credit";
+export const CREDIT_CHALLENGE_PATH = "/v1/prepaid/credits/challenge";
+export const CREDIT_STATUS_PATH = "/v1/prepaid/credits/status";
+export const CREDITS_ACTION = "credits";
+export const MAX_CREDIT_HEADER_CHARS = 2048;
+export const MAX_STATUS_CREDITS = 100;
+export const MAX_CREDIT_CURSOR_CHARS = 512;
+export const DEFAULT_CREDIT_PAGE_BUDGET = 10;
+export const MAX_CREDIT_PAGE_BUDGET = 100;
+export const DEFAULT_CREDIT_STATUS_LIMIT = 10;
+
+export const KASPA_ADDRESS_RE =
+  /^(kaspa|kaspatest):[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{61,63}$/;
+export const TX_ID_RE = /^[0-9a-f]{64}$/;
+export const NONCE_RE = /^[0-9a-f]{32}$/;
+export const SOMPI_STR_RE = /^[1-9][0-9]{0,18}$/;
+export const BALANCE_STR_RE = /^(?:0|[1-9][0-9]{0,17})$/;
+export const SCHNORR_HEX_RE = /^[0-9a-f]{128}$/;
+export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+export const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
+export const PROXY_PATH_RE = /^\/p\/([a-z0-9](?:[a-z0-9-]{1,62}[a-z0-9]))(?:[/?].*)?$/;
+export const PRIVATE_KEY_RE = /^(?:0x)?([0-9a-fA-F]{64})$/;
+
+export const IDEMPOTENT_METHODS = new Set(["GET", "HEAD", "OPTIONS", "PUT", "DELETE"]);

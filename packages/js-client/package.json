@@ -1,0 +1,56 @@
+{
+  "name": "kasgate-client",
+  "version": "0.1.0",
+  "description": "JavaScript/TypeScript buyer SDK for KasGate: pay HTTP 402 challenges on kaspa:testnet-10.",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=20"
+  },
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "require": "./dist/index.cjs"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kasgate/kasgate.git",
+    "directory": "packages/js-client"
+  },
+  "homepage": "https://github.com/kasgate/kasgate/tree/main/packages/js-client",
+  "bugs": {
+    "url": "https://github.com/kasgate/kasgate/issues"
+  },
+  "keywords": [
+    "kaspa",
+    "kasgate",
+    "x402",
+    "testnet"
+  ],
+  "dependencies": {
+    "@noble/curves": "^2.4.0",
+    "@noble/hashes": "^2.4.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "tsup": "^8.5.0",
+    "typescript": "^5.8.3",
+    "vitest": "^3.2.4"
+  }
+}

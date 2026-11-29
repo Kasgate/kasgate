@@ -1,0 +1,128 @@
+/** Typed errors. Every error this SDK raises on purpose derives from KasGateError. */
+
+export class KasGateError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = new.target.name;
+    Object.setPrototypeOf(this, new.target.prototype);
+  }
+}
+
+export class ConfigurationError extends KasGateError {
+}
+
+export class InvalidChallengeError extends KasGateError {
+}
+
+export class ProtocolMismatchError extends InvalidChallengeError {
+}
+
+export class NetworkMismatchError extends InvalidChallengeError {
+}
+
+export class FeeSplitMismatchError extends InvalidChallengeError {
+}
+
+export class ChallengeExpiredError extends InvalidChallengeError {
+}
+
+export class UnexpectedRecipientError extends InvalidChallengeError {
+}
+
+export class PriceCapExceededError extends KasGateError {
+  readonly amountSompi: bigint;
+  readonly capSompi: bigint;
+  constructor(amountSompi: bigint, capSompi: bigint) {
+    super(`quoted price ${amountSompi} sompi exceeds the spend cap of ${capSompi} sompi`);
+    this.amountSompi = amountSompi;
+    this.capSompi = capSompi;
+  }
+}
+
+/** Session budget cap (MCP SpendBudget / BudgetError). */
+export class BudgetExceededError extends KasGateError {
+  readonly amountSompi: bigint;
+  readonly remainingSompi: bigint;
+  constructor(amountSompi: bigint, remainingSompi: bigint) {
+    super(
+      `quoted price ${amountSompi} sompi exceeds the remaining session budget of ${remainingSompi} sompi`,
+    );
+    this.amountSompi = amountSompi;
+    this.remainingSompi = remainingSompi;
+  }
+}
+
+export class InsufficientFundsError extends KasGateError {
+}
+
+export class DustChangeError extends InsufficientFundsError {
+}
+
+export class TransactionBuildError extends KasGateError {
+}
+
+export class NetworkFeeTooHighError extends TransactionBuildError {
+  readonly feeSompi: bigint;
+  readonly capSompi: bigint;
+  constructor(feeSompi: bigint, capSompi: bigint) {
+    super(`network fee ${feeSompi} sompi exceeds max_network_fee_sompi=${capSompi}`);
+    this.feeSompi = feeSompi;
+    this.capSompi = capSompi;
+  }
+}
+
+export class RpcError extends KasGateError {
+}
+
+export class PaymentRejectedError extends KasGateError {
+  readonly statusCode: number;
+  readonly code: string;
+  readonly response: Response | undefined;
+  constructor(statusCode: number, code: string, message: string, response?: Response) {
+    super(`payment rejected (${statusCode} ${code}): ${message}`);
+    this.statusCode = statusCode;
+    this.code = code;
+    this.response = response;
+  }
+}
+
+export class PaymentReplayedError extends PaymentRejectedError {
+}
+
+export class PaymentExpiredError extends PaymentRejectedError {
+}
+
+export class InsufficientPrepaidBalanceError extends PaymentRejectedError {
+}
+
+export class InvalidBalanceSignatureError extends PaymentRejectedError {
+}
+
+export class PaymentReceiptError extends KasGateError {
+  readonly response: Response | undefined;
+  readonly txId: string | undefined;
+  constructor(message: string, response?: Response, txId?: string) {
+    super(message);
+    this.response = response;
+    this.txId = txId;
+  }
+}
+
+/** Extract (code, message) from an X402ErrorBody JSON body, tolerating anything else. */
+export async function errorDetails(response: Response): Promise<[string, string]> {
+  const text = await response.clone().text();
+  try {
+    let body: unknown = JSON.parse(text);
+    if (isRecord(body) && isRecord(body.detail)) body = body.detail;
+    if (isRecord(body)) {
+      return [String(body.error ?? "unknown"), String(body.message ?? "").slice(0, 500)];
+    }
+    return ["unknown", String(body).slice(0, 200)];
+  } catch {
+    return ["unknown", text.slice(0, 200)];
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
