@@ -5,11 +5,14 @@ refuses to start (``Settings`` validation). Limits are enforced in Redis, atomic
 rolled back when the send fails:
 
 * one claim per address per 24 h:  ``SET faucet:addr:<address> NX EX 86400``
-* one claim per client IP per 24 h: ``SET faucet:ip:<ip> NX EX 86400`` (``security.client_ip``: trusted proxies only)
+* one claim per client IP per 24 h: ``SET faucet:ip:<bucket> NX EX 86400`` (``security.client_ip``:
+  trusted proxies only); the bucket is the address itself for IPv4 and the /64 prefix for IPv6,
+  so one subscriber's rotating addresses share it
 * a global daily cap in sompi:      ``INCRBY faucet:day:<UTC date> <amount>`` against ``FAUCET_DAILY_CAP_SOMPI``
 """
 
 import asyncio
+import ipaddress
 import logging
 import time
 from datetime import UTC, datetime, timedelta
@@ -66,6 +69,20 @@ class FaucetSendError(Exception):
 
 class FaucetSender(Protocol):
     async def send(self, address: str, amount_sompi: int) -> str: ...
+
+
+def ip_bucket(ip: str) -> str:
+    """Rate-limit bucket of a client IP: IPv4 unchanged, IPv6 reduced to its /64 prefix (``2001:db8:1:2::/64``)."""
+    try:
+        parsed = ipaddress.ip_address(ip)
+    except ValueError:
+        return ip
+    if isinstance(parsed, ipaddress.IPv6Address):
+        mapped = parsed.ipv4_mapped
+        if mapped is not None:
+            return str(mapped)
+        return str(ipaddress.ip_network(f"{parsed}/64", strict=False))
+    return str(parsed)
 
 
 def _entry_outpoint(entry: dict[str, Any]) -> tuple[str, int]:
@@ -211,7 +228,11 @@ async def claim(
     day_key = f"{DAY_KEY_PREFIX}{now:%Y-%m-%d}"
     day_reserved = False
     try:
-        for key, what in ((f"{IP_KEY_PREFIX}{ip}", "client IP"), (f"{ADDRESS_KEY_PREFIX}{body.address}", "address")):
+        limits = (
+            (f"{IP_KEY_PREFIX}{ip_bucket(ip)}", "client IP"),
+            (f"{ADDRESS_KEY_PREFIX}{body.address}", "address"),
+        )
+        for key, what in limits:
             if not await redis.set(key, "1", nx=True, ex=CLAIM_WINDOW_SECONDS):
                 ttl = int(await redis.ttl(key))
                 await _release(redis, held, None, 0)

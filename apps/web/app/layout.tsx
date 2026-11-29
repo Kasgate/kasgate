@@ -6,11 +6,29 @@ import { BETA_BANNER_BOOT_SCRIPT } from "@/lib/beta";
 import { IS_TESTNET } from "@/lib/config";
 import "./globals.css";
 
+const SITE_URL = "https://kasgate.dagvault.io";
+const SOCIAL_DESCRIPTION = "Pay-per-call APIs on Kaspa. HTTP 402, settled in seconds.";
+
 export const metadata: Metadata = {
   title: { default: "KasGate — monetize any API with Kaspa", template: "%s · KasGate" },
   description:
     "Put any HTTP API behind a non-custodial Kaspa paywall in 60 seconds. x402-style pay-per-call, 1.5% fee (small flat minimum on low prices), zero code.",
   applicationName: "KasGate",
+  metadataBase: new URL(SITE_URL),
+  openGraph: {
+    type: "website",
+    siteName: "KasGate",
+    url: SITE_URL,
+    title: "KasGate",
+    description: SOCIAL_DESCRIPTION,
+    images: [{ url: "/og.png", width: 1200, height: 630, alt: "KasGate: pay-per-call APIs on Kaspa" }],
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "KasGate",
+    description: SOCIAL_DESCRIPTION,
+    images: ["/og.png"],
+  },
 };
 
 export const viewport: Viewport = {
