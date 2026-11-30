@@ -1,0 +1,167 @@
+/** Decode and validate a 402 challenge before anything is signed. */
+
+import {
+  ADDRESS_PREFIX_TESTNET,
+  DEFAULT_MIN_OUTPUT_SOMPI,
+  HEADER_PAYMENT_REQUIRED,
+  MIN_CHALLENGE_TTL_SECONDS,
+  NETWORK_TESTNET,
+  X402_ASSET,
+  X402_SCHEME,
+  X402_VERSION,
+} from "./constants.js";
+import {
+  ChallengeExpiredError,
+  FeeSplitMismatchError,
+  InvalidChallengeError,
+  NetworkMismatchError,
+  PriceCapExceededError,
+  ProtocolMismatchError,
+  UnexpectedRecipientError,
+} from "./errors.js";
+import {
+  computeFeeSplit,
+  paymentRequiredFromBody,
+  paymentRequiredFromHeader,
+  totalSompi,
+  feeSompi,
+  type PaymentRequired,
+} from "./protocol.js";
+
+export interface ChallengeSource {
+  status: number;
+  headers: Headers;
+  body?: unknown;
+}
+
+export function decodeChallenge(source: ChallengeSource): PaymentRequired | undefined {
+  const raw = source.headers.get(HEADER_PAYMENT_REQUIRED);
+  if (raw !== null) {
+    try {
+      return paymentRequiredFromHeader(raw);
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      throw new InvalidChallengeError(`PAYMENT-REQUIRED header cannot be decoded: ${detail}`);
+    }
+  }
+  if (source.status === 402 && source.body !== undefined) {
+    const fromBody = paymentRequiredFromBody(source.body);
+    if (fromBody !== undefined) return fromBody;
+  }
+  return undefined;
+}
+
+export async function decodeChallengeFromResponse(response: Response): Promise<PaymentRequired | undefined> {
+  let body: unknown;
+  if (response.status === 402 && !response.headers.has(HEADER_PAYMENT_REQUIRED)) {
+    try {
+      body = await response.clone().json();
+    } catch {
+      body = undefined;
+    }
+  }
+  return decodeChallenge({ status: response.status, headers: response.headers, body });
+}
+
+export interface ValidateChallengeOptions {
+  network?: string;
+  capSompi: bigint;
+  minOutputSompi?: bigint;
+  now?: Date;
+  pinnedFeeTo?: string;
+  expectedPayTo?: string;
+}
+
+/**
+ * Validate the challenge and return [merchantSompi, feeSompi] recomputed locally.
+ * The cap is enforced on the recomputed total, never on a field the server could have forged
+ * independently of `amount`.
+ */
+export function validateChallenge(
+  challenge: PaymentRequired,
+  options: ValidateChallengeOptions,
+): [bigint, bigint] {
+  const network = options.network ?? NETWORK_TESTNET;
+  if (network !== NETWORK_TESTNET) {
+    throw new NetworkMismatchError(
+      `this client pays only on ${NETWORK_TESTNET}; refused network ${network}`,
+    );
+  }
+  if (challenge.x402Version !== X402_VERSION) {
+    throw new ProtocolMismatchError(
+      `unsupported x402Version ${challenge.x402Version}; expected ${X402_VERSION}`,
+    );
+  }
+  if (challenge.scheme !== X402_SCHEME) {
+    throw new ProtocolMismatchError(`unsupported scheme ${JSON.stringify(challenge.scheme)}; expected ${JSON.stringify(X402_SCHEME)}`);
+  }
+  if (challenge.asset !== X402_ASSET) {
+    throw new ProtocolMismatchError(`unsupported asset ${challenge.asset}; expected ${X402_ASSET}`);
+  }
+  if (challenge.network !== network) {
+    throw new NetworkMismatchError(
+      `challenge network ${challenge.network} differs from client network ${network}`,
+    );
+  }
+
+  const prefix = `${ADDRESS_PREFIX_TESTNET}:`;
+  for (const [label, address] of [
+    ["payTo", challenge.payTo],
+    ["feeTo", challenge.platformFee.feeTo],
+  ] as const) {
+    if (!address.startsWith(prefix)) {
+      throw new NetworkMismatchError(`${label} must use the '${prefix}' prefix on ${network}`);
+    }
+  }
+
+  const current = options.now ?? new Date();
+  const expires = Date.parse(challenge.expiresAt);
+  if (Number.isNaN(expires)) {
+    throw new InvalidChallengeError("challenge expiresAt cannot be parsed");
+  }
+  const remaining = (expires - current.getTime()) / 1000;
+  if (remaining < MIN_CHALLENGE_TTL_SECONDS) {
+    throw new ChallengeExpiredError(
+      `challenge expires at ${challenge.expiresAt} (${remaining.toFixed(1)}s left); refusing to pay`,
+    );
+  }
+
+  const minOutputSompi = options.minOutputSompi ?? DEFAULT_MIN_OUTPUT_SOMPI;
+  const total = totalSompi(challenge);
+  let merchant: bigint;
+  let fee: bigint;
+  try {
+    [merchant, fee] = computeFeeSplit(total, minOutputSompi);
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new FeeSplitMismatchError(
+      `amount ${total} cannot be split (fee >= ${minOutputSompi}, merchant >= ${2n * minOutputSompi} sompi): ${detail}`,
+    );
+  }
+  if (feeSompi(challenge) !== fee) {
+    throw new FeeSplitMismatchError(
+      `platformFee.feeAmount=${feeSompi(challenge)} but max(ceil(${total} * 150 / 10000), ${minOutputSompi}) = ${fee}`,
+    );
+  }
+  if (merchant < 2n * minOutputSompi || fee < minOutputSompi) {
+    throw new FeeSplitMismatchError(
+      `split ${merchant}/${fee} puts an output below the minimum ` +
+        `(merchant ${2n * minOutputSompi}, fee ${minOutputSompi} sompi)`,
+    );
+  }
+  if (challenge.payTo === challenge.platformFee.feeTo) {
+    throw new FeeSplitMismatchError("payTo and feeTo are identical; the split would collapse into one recipient");
+  }
+
+  if (options.pinnedFeeTo !== undefined && challenge.platformFee.feeTo !== options.pinnedFeeTo.trim().toLowerCase()) {
+    throw new UnexpectedRecipientError("feeTo differs from the pinned platform treasury address");
+  }
+  if (options.expectedPayTo !== undefined && challenge.payTo !== options.expectedPayTo.trim().toLowerCase()) {
+    throw new UnexpectedRecipientError("payTo differs from the expected merchant address");
+  }
+
+  if (total > options.capSompi) {
+    throw new PriceCapExceededError(total, options.capSompi);
+  }
+  return [merchant, fee];
+}

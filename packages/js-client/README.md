@@ -1,0 +1,70 @@
+# kasgate-client
+
+JavaScript/TypeScript buyer SDK for [KasGate](https://github.com/kasgate/kasgate). It answers HTTP 402 challenges on `kaspa:testnet-10`, enforces your spend cap, signs one Kaspa transaction (98.5% to the merchant on output 0, 1.5% / 0.2 KAS floor to the treasury on output 1) and retries with `PAYMENT-SIGNATURE`.
+
+This package pays **testnet-10 only**. Mainnet and any other network are refused at construction and when a challenge is validated. Keep buyer keys off disk logs and out of source control; the client never prints or persists them.
+
+## Install
+
+This package lives in the KasGate repository (it is not on the public npm registry yet):
+
+```bash
+git clone https://github.com/kasgate/kasgate.git
+cd kasgate/packages/js-client
+npm install
+npm run build
+```
+
+Node.js 22 or newer for paying (the RPC client needs a global `WebSocket`; Node 20 works with `npm install ws`). The built package is ESM and CommonJS, with TypeScript types.
+
+Payments are signed with the official Kaspa WASM SDK, which is not on npm in a current build (the npm `kaspa-wasm` and `@kasdk/nodejs` builds are older and the testnet-10 node rejects their signatures). Download `kaspa-wasm32-sdk-v2.1.0.zip` from the [Rusty Kaspa releases](https://github.com/kaspanet/rusty-kaspa/releases), unzip it and set `KASPA_WASM_PATH` to its `nodejs/kaspa` folder, or pass the loaded module as the `kaspa` client option.
+
+## Quickstart
+
+```ts
+import { KasGateClient, receiptOf } from "kasgate-client";
+
+const key = process.env.KASGATE_BUYER_KEY; // 64 hex chars: the funded kaspatest: key
+if (!key) throw new Error("set KASGATE_BUYER_KEY");
+const client = new KasGateClient(key, { network: "kaspa:testnet-10", useFreeTrials: false });
+
+// Answers the 402 with one real Kaspa transaction (0.6 KAS), refusing anything above 1 KAS.
+const response = await client.get("https://gw-kasgate.dagvault.io/p/demo-httpbin", { maxSpendKas: "1" });
+console.log(response.status, receiptOf(response)?.txId);
+```
+
+Generate a testnet key, fund the printed `kaspatest:` address from the TN10 faucet, then `export KASGATE_BUYER_KEY=$(cat buyer.key)`.
+
+By default the client reads confirmed UTXOs over wRPC (the public testnet-10 Resolver, or `rpcUrl`) and builds ONE transaction with the Kaspa WASM `Generator`: output 0 the merchant, output 1 the treasury, change last, payload `kasgate:v1:<nonce>`, a network-fee cap and no change below 0.3 KAS. Inject `utxoProvider` or `paymentBuilder` to bring your own. Message signatures (payer proofs, trial calls, signed prepaid reads) use `@noble/curves` Schnorr.
+
+Verified live on testnet-10: one paid call to the demo endpoint returned 200 with a receipt, transaction `766e2b6a19a1f2e560380d7547d4bb42cd2bd69c35bf5758155403cfde49b9d9` (accepted on api-tn10.kaspa.org). The free-trial, prepaid and credit paths are covered by mocked tests only.
+
+## Safety
+
+- `maxPriceSompi` (default 20 KAS) is a hard per-call circuit breaker, checked against the recomputed total before anything is signed. A per-call `maxSpendKas` / `maxPriceKas` can only tighten it, never raise it.
+- `sessionBudgetSompi` is an optional session cap (the MCP server's spend budget): a quote is reserved before signing, committed on a settled receipt, and released on failure.
+- At most one payment is made per call. A 409 `payment_replayed` becomes `PaymentReplayedError`. A 402 `payment_expired` is re-challenged once.
+- Challenges are validated before signing: `kaspa-exact-v1` on `kaspa:testnet-10`, fee `max(ceil(amount * 150 / 10_000), min_output_sompi)`, merchant output at least `2 * min_output_sompi`, unexpired nonce.
+- Free trials (`X-KasGate-Trial-Offer`, `X-KasGate-Trial`, `X-KasGate-Trial-Receipt`) move no coins. The signed text is rebuilt locally from this request.
+- Prepaid balance and refunds-status reads send `X-KasGate-Balance-Timestamp` and `X-KasGate-Balance-Signature`. The two purposes (`kasgate:v1:prepaid-balance-read` and `kasgate:v1:refunds-status-read`) are not interchangeable.
+
+## What is not ported
+
+This SDK mirrors the public Python `kasgate_client` methods that a TypeScript buyer needs for 402 payment, trials, signed prepaid reads and credit-status confirmation. The following Python surfaces are deliberately not ported:
+
+- `KasGateSyncClient` (this package is async)
+- Catalog discovery (`discover`) and directory pagination
+- Prepaid deposits (`prepaid_deposit`) and prepaid debit calls (`prepaid_request`)
+- Refund request and cancel (`prepaid_refund_request`, `prepaid_refund_cancel`); signed `GET /v1/prepaid/refunds/status` is ported
+- Merchant webhook signature helpers
+- The MCP server (`packages/mcp-server`)
+
+## Scripts
+
+```bash
+npm run typecheck
+npm test
+npm run build
+```
+
+Tests mock `fetch` and use a fake payment builder: they never contact a gateway, kaspad or the network and do not need the Kaspa SDK.

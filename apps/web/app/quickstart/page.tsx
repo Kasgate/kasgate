@@ -8,12 +8,20 @@ import { DEMO_ENDPOINT_SLUG, GATEWAY_PUBLIC_URL, GITHUB_REPO_URL, IS_TESTNET, KA
 
 export const metadata: Metadata = {
   title: "Quickstart",
-  description: "Live in 5 minutes: sell a paid API with KasGate, or call one from Python and pay in KAS. Testnet-10.",
+  description: "Live in 5 minutes: sell a paid API with KasGate, or call one from Python or JavaScript and pay in KAS. Testnet-10.",
 };
 
 const SDK_GIT = `git+${GITHUB_REPO_URL}.git`;
 const INSTALL_SDK = `pip install "${SDK_GIT}#subdirectory=packages/buyer-sdk"`;
 const INSTALL_MCP = `pip install "${SDK_GIT}#subdirectory=packages/mcp-server"`;
+const INSTALL_JS = `# 1. the SDK, built from the repository
+git clone ${GITHUB_REPO_URL}.git
+(cd kasgate/packages/js-client && npm install && npm run build)
+npm install ./kasgate/packages/js-client
+
+# 2. the official Kaspa WASM SDK (signs the transaction): download kaspa-wasm32-sdk-v2.1.0.zip from
+#    https://github.com/kaspanet/rusty-kaspa/releases, unzip it, then point to its Node build
+export KASPA_WASM_PATH=$PWD/kaspa-wasm32-sdk/nodejs/kaspa`;
 const DEMO_URL = `${GATEWAY_PUBLIC_URL}/p/${DEMO_ENDPOINT_SLUG}`;
 
 const CURL_402 = `# Call your paid URL with no payment: the gateway answers HTTP 402 with the exact terms.
@@ -56,6 +64,15 @@ with KasGateSyncClient(KEY, network="kaspa:testnet-10") as client:
 with KasGateSyncClient(KEY, network="kaspa:testnet-10", use_free_trials=False) as client:
     response = client.get(URL, max_price_kas="1")
     print(response.status_code, receipt_of(response))`;
+
+const JS_SDK_EXAMPLE = `import { KasGateClient, receiptOf } from "kasgate-client";
+
+const key = process.env.KASGATE_BUYER_KEY; // 64 hex chars: the funded kaspatest: key from buyer.key
+const client = new KasGateClient(key, { network: "kaspa:testnet-10", useFreeTrials: false });
+
+// Answers the 402 with one real Kaspa transaction (0.6 KAS), refusing anything above 1 KAS.
+const response = await client.get("${DEMO_URL}", { maxSpendKas: "1" });
+console.log(response.status, receiptOf(response)?.txId);`;
 
 const MCP_CONFIG = `{
   "mcpServers": {
@@ -178,9 +195,9 @@ export default function QuickstartPage() {
       </section>
 
       <section id="buyers" className="mt-16 scroll-mt-20">
-        <h2 className="text-2xl font-semibold text-zinc-50">Buyers and AI agents: pay for a call from Python</h2>
+        <h2 className="text-2xl font-semibold text-zinc-50">Buyers and AI agents: pay for a call from Python or JavaScript</h2>
         <p className="mt-2 text-sm text-zinc-400">
-          Python 3.10 or newer. The SDK answers the 402, enforces your spend cap, signs one Kaspa transaction and retries.
+          Python 3.10 or newer, or Node.js 20 or newer. The SDK answers the 402, enforces your spend cap, signs one Kaspa transaction and retries.
         </p>
         <ol className="mt-6 space-y-4">
           <Step n={1} title="Install the Python SDK">
@@ -208,6 +225,15 @@ export default function QuickstartPage() {
               a small network fee, and <Code>receipt_of</Code> returns the transaction id you can open on the{" "}
               <Ext href="https://tn10.kaspa.stream">TN10 explorer</Ext>. Run <Code>export KASGATE_BUYER_KEY=$(cat buyer.key)</Code> first. Async code uses{" "}
               <Code>KasGateClient</Code> with the same arguments.
+            </p>
+          </Step>
+          <Step n={5} title="Or pay from JavaScript">
+            <CodeBlock title="shell" code={INSTALL_JS} />
+            <CodeBlock title="javascript · KasGateClient" code={JS_SDK_EXAMPLE} />
+            <p>
+              The TypeScript SDK lives in{" "}
+              <Ext href={`${GITHUB_REPO_URL}/tree/main/packages/js-client`}>packages/js-client</Ext> (it is not on npm yet). It finds your UTXOs over the Kaspa node resolver, builds and signs
+              one real transaction with the official Kaspa WASM SDK, and <Code>receiptOf</Code> returns the settled transaction id. This paid call was verified on testnet-10. Needs Node 22 or newer.
             </p>
           </Step>
         </ol>
