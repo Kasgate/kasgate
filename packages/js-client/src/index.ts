@@ -92,14 +92,22 @@ export {
 export {
   buildPaymentTransaction,
   createPaymentBuilder,
-  estimateNetworkFee,
-  selectInputs,
+  type PaymentBuilderOptions,
   type BuildPaymentParams,
   type BuiltPayment,
   type Outpoint,
   type PaymentBuilder,
   type UtxoEntry,
 } from "./payment.js";
+export {
+  KASPA_WASM_PATH_ENV,
+  KASPA_WASM_RELEASES_URL,
+  createRpcUtxoProvider,
+  loadKaspa,
+  utxoFromRpc,
+  type KaspaWasm,
+  type RpcUtxoProviderOptions,
+} from "./kaspa.js";
 export {
   buildPrepaidBalanceReadMessage,
   buildPrepaidRefundMessage,

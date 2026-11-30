@@ -1,13 +1,13 @@
-/** Payment layout, UTXO selection and the injectable payment builder. */
+/** Payment layout and the default payment builder, a single real Kaspa transaction made with the Kaspa WASM SDK. */
 
-import { blake2b } from "@noble/hashes/blake2.js";
-import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 import {
   DEFAULT_MAX_NETWORK_FEE_SOMPI,
   DEFAULT_MIN_CHANGE_SOMPI,
   DEFAULT_MIN_OUTPUT_SOMPI,
+  DEFAULT_UTXO_QUARANTINE_MS,
   GATEWAY_MAX_RAW_TX_CHARS,
   MAX_INPUT_ADDRESSES,
+  NETWORK_ID_TESTNET,
 } from "./constants.js";
 import {
   DustChangeError,
@@ -15,8 +15,9 @@ import {
   NetworkFeeTooHighError,
   TransactionBuildError,
 } from "./errors.js";
+import { type KaspaWasm, type WasmPendingTransaction, loadKaspa } from "./kaspa.js";
 import { type BuyerKey, scriptForAddress } from "./keys.js";
-import { bytesToHex as hexOf, paymentPayload } from "./protocol.js";
+import { bytesToHex, paymentPayload } from "./protocol.js";
 
 export interface Outpoint {
   transactionId: string;
@@ -28,6 +29,8 @@ export interface UtxoEntry {
   amount: bigint;
   scriptPublicKey?: { version: number; script: string };
   address?: string;
+  blockDaaScore?: bigint;
+  isCoinbase?: boolean;
 }
 
 export interface BuiltPayment {
@@ -55,55 +58,33 @@ export interface BuildPaymentParams {
 
 export type PaymentBuilder = (params: BuildPaymentParams) => BuiltPayment | Promise<BuiltPayment>;
 
-export function estimateNetworkFee(inputCount: number, outputCount: number, payloadBytes: number): bigint {
-  const fee = 2_000n * BigInt(inputCount) + 1_500n * BigInt(outputCount) + 200n * BigInt(payloadBytes);
-  return fee < 2_000n ? 2_000n : fee;
+export interface PaymentBuilderOptions {
+  /** A loaded Kaspa WASM SDK; default: dynamic import from the KASPA_WASM_PATH folder. */
+  kaspa?: KaspaWasm;
+  /** How long spent inputs stay hidden and unconfirmed change stays usable, in milliseconds. */
+  quarantineMs?: number;
+  clock?: () => number;
 }
 
-export function selectInputs(
-  utxos: readonly UtxoEntry[],
-  payerAddress: string,
-  needed: bigint,
-  payloadBytes: number,
-  maxNetworkFeeSompi: bigint,
-  minChangeSompi: bigint,
-): { selected: UtxoEntry[]; networkFee: bigint; change: bigint } {
-  const owned = utxos.filter((entry) => entry.address === undefined || entry.address === payerAddress);
-  const foreign = utxos.length - owned.length;
-  if (foreign > 0) {
-    throw new TransactionBuildError(
-      `only UTXOs of ${payerAddress} can be signed (the gateway rejects payments from more than ${MAX_INPUT_ADDRESSES} addresses)`,
-    );
-  }
-  const ordered = [...owned].sort((a, b) => (a.amount < b.amount ? 1 : a.amount > b.amount ? -1 : 0));
-  if (ordered.length === 0) {
-    throw new InsufficientFundsError(`no spendable UTXOs for ${payerAddress}`);
-  }
-  const balance = ordered.reduce((sum, entry) => sum + entry.amount, 0n);
-  if (balance < needed) {
-    throw new InsufficientFundsError(`balance of ${payerAddress} is below the required ${needed} sompi`);
-  }
-
-  for (let count = 1; count <= ordered.length; count += 1) {
-    const selected = ordered.slice(0, count);
-    const totalIn = selected.reduce((sum, entry) => sum + entry.amount, 0n);
-    for (const outputs of [3, 2]) {
-      const networkFee = estimateNetworkFee(selected.length, outputs, payloadBytes);
-      if (networkFee > maxNetworkFeeSompi) {
-        if (count === ordered.length && outputs === 2) {
-          throw new NetworkFeeTooHighError(networkFee, maxNetworkFeeSompi);
-        }
-        continue;
-      }
-      if (totalIn < needed + networkFee) continue;
-      const change = totalIn - needed - networkFee;
-      if (outputs === 2 && change === 0n) return { selected, networkFee, change };
-      if (outputs === 3 && change >= minChangeSompi) return { selected, networkFee, change };
-    }
-  }
-  throw new DustChangeError(
-    `every UTXO of ${payerAddress} was used and the change would still be in (0, ${minChangeSompi}) sompi`,
-  );
+interface SafeTransaction {
+  id: string;
+  version: number;
+  inputs: Array<{
+    transactionId: string;
+    index: number;
+    sequence: string;
+    sigOpCount: number;
+    computeBudget?: number;
+    signatureScript: string;
+    utxo: { amount: string; scriptPublicKey: string; blockDaaScore: string; isCoinbase: boolean };
+  }>;
+  outputs: Array<{ value: string; scriptPublicKey: string }>;
+  lockTime: string;
+  subnetworkId: string;
+  gas: string;
+  mass?: string;
+  storageMass?: string;
+  payload: string;
 }
 
 function assertPositiveSplit(merchantSompi: bigint, feeSompi: bigint, minOutputSompi: bigint): void {
@@ -114,101 +95,291 @@ function assertPositiveSplit(merchantSompi: bigint, feeSompi: bigint, minOutputS
   }
 }
 
-/**
- * Default payment builder: enforces the CONTRACT output layout (merchant on output 0,
- * treasury on output 1, change last), binds `kasgate:v1:<nonce>` as the payload, and
- * signs a payer-local digest with the buyer key. A kaspa WASM SDK is not bundled: it is
- * heavy and awkward under dual ESM/CJS; message signatures (payer proofs, trials, signed
- * reads) use the same @noble/curves path as apps/web. The rawTx JSON follows the field
- * layout of kaspa 2.1.0 Transaction.to_dict() so a gateway can parse it; the transaction
- * id is a keyed BLAKE2b-256 over the unsigned body.
- */
-export function createPaymentBuilder(key: BuyerKey): PaymentBuilder {
-  return (params) => buildPaymentTransaction(key, params);
+const byAmountDescending = (a: UtxoEntry, b: UtxoEntry): number =>
+  a.amount < b.amount ? 1 : a.amount > b.amount ? -1 : 0;
+
+const MAX_PLANNED_TRANSACTIONS = 8;
+
+const outpointKey = (o: Outpoint): string => `${o.transactionId}:${o.index}`;
+
+/** Script of an output as the SDK's safe JSON prints it: 2-byte version prefix then the script. */
+const withVersion = (script: string): string => `0000${script}`;
+
+function wasmEntry(entry: UtxoEntry, payerAddress: string, payerScript: string): Record<string, unknown> {
+  return {
+    address: entry.address ?? payerAddress,
+    outpoint: { transactionId: entry.outpoint.transactionId, index: entry.outpoint.index },
+    amount: entry.amount,
+    scriptPublicKey: entry.scriptPublicKey ?? { version: 0, script: payerScript },
+    blockDaaScore: entry.blockDaaScore ?? 0n,
+    isCoinbase: entry.isCoinbase ?? false,
+  };
 }
 
-export function buildPaymentTransaction(key: BuyerKey, params: BuildPaymentParams): BuiltPayment {
+/**
+ * The default builder: ONE real, signed Kaspa transaction made with the Kaspa WASM SDK `Generator`
+ * (the same flow as the Python buyer SDK). outputs[0] pays the merchant, outputs[1] the treasury, change
+ * (if any) goes last to the payer, and the payload is `kasgate:v1:<nonce>`. Change is never below
+ * `minChangeSompi` and is never left to the miner: the builder spends more inputs or fails. The SDK is an
+ * official Kaspa WASM SDK (GitHub release, see KASPA_WASM_PATH), loaded on first use.
+ */
+export function createPaymentBuilder(key: BuyerKey, options: PaymentBuilderOptions = {}): PaymentBuilder {
+  const quarantineMs = options.quarantineMs ?? DEFAULT_UTXO_QUARANTINE_MS;
+  const clock = options.clock ?? Date.now;
+  const spent = new Map<string, number>();
+  const change = new Map<string, { entry: UtxoEntry; expires: number }>();
+
+  const prune = (): void => {
+    const now = clock();
+    for (const [k, expires] of spent) if (expires <= now) spent.delete(k);
+    for (const [k, value] of change) if (value.expires <= now) change.delete(k);
+  };
+
+  return async (params) => {
+    const kaspa = await loadKaspa(options.kaspa);
+    prune();
+    const offered = [
+      ...params.utxos.filter((entry) => !spent.has(outpointKey(entry.outpoint))),
+      ...[...change.values()]
+        .map((value) => value.entry)
+        .filter(
+          (entry) =>
+            !spent.has(outpointKey(entry.outpoint)) &&
+            !params.utxos.some((known) => outpointKey(known.outpoint) === outpointKey(entry.outpoint)),
+        ),
+    ];
+    const built = await buildPaymentTransaction(kaspa, key, { ...params, utxos: offered });
+    const expires = clock() + quarantineMs;
+    for (const outpoint of built.spentOutpoints) {
+      spent.set(outpointKey(outpoint), expires);
+      change.delete(outpointKey(outpoint));
+    }
+    if (built.changeSompi > 0n) {
+      const changeOutpoint = { transactionId: built.txId, index: 2 };
+      change.set(outpointKey(changeOutpoint), {
+        expires,
+        entry: {
+          outpoint: changeOutpoint,
+          amount: built.changeSompi,
+          scriptPublicKey: { version: 0, script: key.script },
+          address: key.address,
+          blockDaaScore: 0n,
+          isCoinbase: false,
+        },
+      });
+    }
+    return built;
+  };
+}
+
+async function plan(
+  kaspa: KaspaWasm,
+  key: BuyerKey,
+  entries: readonly UtxoEntry[],
+  params: BuildPaymentParams,
+  payload: Uint8Array,
+): Promise<WasmPendingTransaction[]> {
+  const privateKey = new kaspa.PrivateKey(key.exportSecretHex());
+  const payer = privateKey.toAddress("testnet");
+  const generator = new kaspa.Generator({
+    entries: entries.map((entry) => wasmEntry(entry, key.address, key.script)),
+    changeAddress: payer,
+    networkId: NETWORK_ID_TESTNET,
+    outputs: [
+      { address: params.payTo, amount: params.merchantSompi },
+      { address: params.feeTo, amount: params.feeSompi },
+    ],
+    payload,
+    priorityFee: 0n,
+  });
+  const pending: WasmPendingTransaction[] = [];
+  for (let item = await generator.next(); item; item = await generator.next()) {
+    pending.push(item);
+    if (pending.length > MAX_PLANNED_TRANSACTIONS) break;
+  }
+  return pending;
+}
+
+function changeOf(item: WasmPendingTransaction): bigint {
+  const safe = JSON.parse(item.transaction.serializeToSafeJSON()) as SafeTransaction;
+  return safe.outputs.length > 2 ? BigInt(safe.outputs[2]?.value ?? "0") : 0n;
+}
+
+/** Builds and signs one payment transaction. Exported for tests and for callers that bring their own UTXOs. */
+export async function buildPaymentTransaction(
+  kaspa: KaspaWasm,
+  key: BuyerKey,
+  params: BuildPaymentParams,
+): Promise<BuiltPayment> {
   const minOutputSompi = params.minOutputSompi ?? DEFAULT_MIN_OUTPUT_SOMPI;
   const maxNetworkFeeSompi = params.maxNetworkFeeSompi ?? DEFAULT_MAX_NETWORK_FEE_SOMPI;
   const minChangeSompi = params.minChangeSompi ?? DEFAULT_MIN_CHANGE_SOMPI;
   assertPositiveSplit(params.merchantSompi, params.feeSompi, minOutputSompi);
   const payload = paymentPayload(params.nonce);
   const needed = params.merchantSompi + params.feeSompi;
-  const { selected, networkFee, change } = selectInputs(
-    params.utxos,
-    key.address,
-    needed,
-    payload.length,
-    maxNetworkFeeSompi,
-    minChangeSompi,
-  );
 
-  const outputs: Array<{ value: string; scriptPublicKey: { version: number; script: string } }> = [
-    { value: params.merchantSompi.toString(), scriptPublicKey: { version: 0, script: scriptForAddress(params.payTo) } },
-    { value: params.feeSompi.toString(), scriptPublicKey: { version: 0, script: scriptForAddress(params.feeTo) } },
-  ];
-  if (change > 0n) {
-    outputs.push({ value: change.toString(), scriptPublicKey: { version: 0, script: key.script } });
+  const foreign = params.utxos.filter((entry) => entry.address !== undefined && entry.address !== key.address);
+  if (foreign.length > 0) {
+    throw new TransactionBuildError(
+      `only UTXOs of ${key.address} can be signed (the gateway rejects payments from more than ${MAX_INPUT_ADDRESSES} addresses)`,
+    );
+  }
+  const ordered = [...params.utxos].sort(byAmountDescending);
+  if (ordered.length === 0) throw new InsufficientFundsError(`no spendable UTXOs for ${key.address}`);
+  const balance = ordered.reduce((sum, entry) => sum + entry.amount, 0n);
+  if (balance < needed) {
+    throw new InsufficientFundsError(`balance of ${key.address} is below the required ${needed} sompi`);
   }
 
-  const unsigned = {
-    version: 0,
-    inputs: selected.map((entry) => ({
-      previousOutpoint: { transactionId: entry.outpoint.transactionId, index: entry.outpoint.index },
-      sequence: 0,
-      sigOpCount: 1,
-      signatureScript: "",
-      utxo: {
-        amount: entry.amount.toString(),
-        scriptPublicKey: entry.scriptPublicKey ?? { version: 0, script: key.script },
-      },
-    })),
-    outputs,
-    lockTime: 0,
-    subnetworkId: "0".repeat(40),
-    gas: 0,
-    payload: hexOf(payload),
-  };
-  const txId = transactionIdFromUnsigned(unsigned);
-  const signedInputs = unsigned.inputs.map((input, index) => {
-    const digest = `kasgate:v1:input:${txId}:${index}`;
-    const signature = key.signMessage(digest);
-    return { ...input, signatureScript: `41${signature}01` };
-  });
-  const raw = { id: txId, ...unsigned, inputs: signedInputs };
-  const rawTx = JSON.stringify(raw);
+  // Smallest prefix of the largest UTXOs that can pay; widen it on a storage-mass error, a chained plan or small change.
+  let running = 0n;
+  let count = 0;
+  for (const entry of ordered) {
+    running += entry.amount;
+    count += 1;
+    if (running >= needed + maxNetworkFeeSompi) break;
+  }
+  let chosen: WasmPendingTransaction | undefined;
+  let lastError: unknown;
+  for (; count <= ordered.length && chosen === undefined; count += 1) {
+    const prefix = ordered.slice(0, count);
+    for (const candidate of [[...prefix].reverse(), prefix]) {
+      let pending: WasmPendingTransaction[];
+      try {
+        pending = await plan(kaspa, key, candidate, params, payload);
+      } catch (err) {
+        if (String(err).includes("Insufficient funds") && count === ordered.length) {
+          throw new InsufficientFundsError(`${key.address} cannot fund ${needed} sompi plus the network fee`, { cause: err });
+        }
+        lastError = err;
+        continue;
+      }
+      const only = pending[0];
+      if (pending.length !== 1 || only === undefined) {
+        lastError = new TransactionBuildError(`payment needs ${pending.length} chained transactions`);
+        continue;
+      }
+      const leftover = changeOf(only);
+      if (leftover > 0n && leftover < minChangeSompi) {
+        lastError = new DustChangeError(`change of ${leftover} sompi is below ${minChangeSompi}; adding inputs`);
+        continue;
+      }
+      chosen = only;
+      break;
+    }
+  }
+  if (chosen === undefined) {
+    if (balance - needed - maxNetworkFeeSompi < minChangeSompi) {
+      throw new DustChangeError(
+        `${key.address} holds ${balance} sompi: paying ${needed} sompi would leave change below ${minChangeSompi} sompi. Refusing to donate it to the miner fee`,
+        { cause: lastError },
+      );
+    }
+    throw new TransactionBuildError(
+      `payment needs several chained transactions or exceeds storage mass; consolidate the wallet first (${String(lastError)})`,
+      { cause: lastError },
+    );
+  }
+  if (chosen.type !== "final") {
+    throw new TransactionBuildError("the SDK produced a batch transaction instead of a final payment");
+  }
+  if (chosen.feeAmount > maxNetworkFeeSompi) throw new NetworkFeeTooHighError(chosen.feeAmount, maxNetworkFeeSompi);
+  try {
+    chosen.sign([new kaspa.PrivateKey(key.exportSecretHex())]);
+  } catch (err) {
+    throw new TransactionBuildError(`signing failed: ${String(err)}`, { cause: err });
+  }
+
+  const safe = JSON.parse(chosen.transaction.serializeToSafeJSON()) as SafeTransaction;
+  verifyLayout(safe, key, params, payload, minOutputSompi);
+  const rawTx = JSON.stringify(toGatewayJson(safe), bigintReplacer).replace(/"__BIG(\d+)__"/g, "$1");
   if (rawTx.length > GATEWAY_MAX_RAW_TX_CHARS) {
     throw new TransactionBuildError("rawTx exceeds the gateway limit; consolidate the wallet's UTXOs");
   }
   return {
-    txId,
+    txId: safe.id,
     rawTx,
     payerAddress: key.address,
     merchantSompi: params.merchantSompi,
     feeSompi: params.feeSompi,
-    networkFeeSompi: networkFee,
-    changeSompi: change,
-    spentOutpoints: selected.map((entry) => entry.outpoint),
+    networkFeeSompi: chosen.feeAmount,
+    changeSompi: safe.outputs.length > 2 ? BigInt(safe.outputs[2]?.value ?? "0") : 0n,
+    spentOutpoints: safe.inputs.map((input) => ({ transactionId: input.transactionId, index: input.index })),
   };
 }
 
-function transactionIdFromUnsigned(unsigned: object): string {
-  const digest = blake2b(utf8ToBytes(JSON.stringify(unsigned)), {
-    dkLen: 32,
-    key: utf8ToBytes("TransactionID"),
+function verifyLayout(
+  tx: SafeTransaction,
+  key: BuyerKey,
+  params: BuildPaymentParams,
+  payload: Uint8Array,
+  minOutputSompi: bigint,
+): void {
+  if (tx.outputs.length !== 2 && tx.outputs.length !== 3) {
+    throw new TransactionBuildError(`unexpected output count ${tx.outputs.length}`);
+  }
+  const expected: Array<[bigint, string]> = [
+    [params.merchantSompi, withVersion(scriptForAddress(params.payTo))],
+    [params.feeSompi, withVersion(scriptForAddress(params.feeTo))],
+  ];
+  expected.forEach(([value, script], index) => {
+    const output = tx.outputs[index];
+    if (output === undefined || BigInt(output.value) !== value || output.scriptPublicKey !== script) {
+      throw new TransactionBuildError(`output ${index} does not match the required payment`);
+    }
+    if (value < minOutputSompi) throw new TransactionBuildError("a payment output is below the minimum output floor");
   });
-  return bytesToHex(digest);
+  const changeOutput = tx.outputs[2];
+  if (changeOutput !== undefined && changeOutput.scriptPublicKey !== withVersion(key.script)) {
+    throw new TransactionBuildError("change output does not return to the payer address");
+  }
+  if (tx.payload.toLowerCase() !== bytesToHex(payload)) {
+    throw new TransactionBuildError("signed transaction does not carry the challenge payload");
+  }
+  if (tx.version !== 0 || tx.gas !== "0") {
+    throw new TransactionBuildError("only native version-0 transactions are accepted by the gateway");
+  }
 }
 
-export function stubPaymentBuilder(fixed: Partial<BuiltPayment> & { txId: string; rawTx: string }): PaymentBuilder {
-  return (params) => ({
-    txId: fixed.txId,
-    rawTx: fixed.rawTx,
-    payerAddress: fixed.payerAddress ?? "kaspatest:qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq",
-    merchantSompi: fixed.merchantSompi ?? params.merchantSompi,
-    feeSompi: fixed.feeSompi ?? params.feeSompi,
-    networkFeeSompi: fixed.networkFeeSompi ?? 2_000n,
-    changeSompi: fixed.changeSompi ?? 0n,
-    spentOutpoints: fixed.spentOutpoints ?? [],
-  });
+function bigintReplacer(_key: string, value: unknown): unknown {
+  return typeof value === "bigint" ? `__BIG${value}__` : value;
+}
+
+function splitScript(spk: string): { version: number; script: string } {
+  return { version: Number.parseInt(spk.slice(0, 4), 16), script: spk.slice(4) };
+}
+
+/** The shape the gateway parses with `Transaction.from_dict`: numbers as JSON numbers, nested outpoint and script. */
+function toGatewayJson(tx: SafeTransaction): object {
+  return {
+    id: tx.id,
+    version: tx.version,
+    inputs: tx.inputs.map((input) => ({
+      previousOutpoint: { transactionId: input.transactionId, index: input.index },
+      signatureScript: input.signatureScript,
+      sequence: BigInt(input.sequence),
+      sigOpCount: input.sigOpCount,
+      computeBudget: input.computeBudget ?? 0,
+      utxo: {
+        address: null,
+        outpoint: { transactionId: input.transactionId, index: input.index },
+        amount: BigInt(input.utxo.amount),
+        scriptPublicKey: splitScript(input.utxo.scriptPublicKey),
+        blockDaaScore: BigInt(input.utxo.blockDaaScore),
+        isCoinbase: input.utxo.isCoinbase,
+        covenantId: null,
+      },
+    })),
+    outputs: tx.outputs.map((output) => ({
+      value: BigInt(output.value),
+      scriptPublicKey: splitScript(output.scriptPublicKey),
+      covenant: null,
+    })),
+    lockTime: BigInt(tx.lockTime),
+    subnetworkId: tx.subnetworkId,
+    gas: BigInt(tx.gas),
+    payload: tx.payload,
+    mass: BigInt(tx.storageMass ?? tx.mass ?? "0"),
+    storageMass: BigInt(tx.storageMass ?? tx.mass ?? "0"),
+  };
 }

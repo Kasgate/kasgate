@@ -14,10 +14,14 @@ export const metadata: Metadata = {
 const SDK_GIT = `git+${GITHUB_REPO_URL}.git`;
 const INSTALL_SDK = `pip install "${SDK_GIT}#subdirectory=packages/buyer-sdk"`;
 const INSTALL_MCP = `pip install "${SDK_GIT}#subdirectory=packages/mcp-server"`;
-const INSTALL_JS = `git clone ${GITHUB_REPO_URL}.git
-cd kasgate/packages/js-client
-npm install
-npm run build`;
+const INSTALL_JS = `# 1. the SDK, built from the repository
+git clone ${GITHUB_REPO_URL}.git
+(cd kasgate/packages/js-client && npm install && npm run build)
+npm install ./kasgate/packages/js-client
+
+# 2. the official Kaspa WASM SDK (signs the transaction): download kaspa-wasm32-sdk-v2.1.0.zip from
+#    https://github.com/kaspanet/rusty-kaspa/releases, unzip it, then point to its Node build
+export KASPA_WASM_PATH=$PWD/kaspa-wasm32-sdk/nodejs/kaspa`;
 const DEMO_URL = `${GATEWAY_PUBLIC_URL}/p/${DEMO_ENDPOINT_SLUG}`;
 
 const CURL_402 = `# Call your paid URL with no payment: the gateway answers HTTP 402 with the exact terms.
@@ -61,24 +65,14 @@ with KasGateSyncClient(KEY, network="kaspa:testnet-10", use_free_trials=False) a
     response = client.get(URL, max_price_kas="1")
     print(response.status_code, receipt_of(response))`;
 
-const JS_SDK_EXAMPLE = `import { KasGateClient, receiptOf, trialReceiptOf } from "kasgate-client";
+const JS_SDK_EXAMPLE = `import { KasGateClient, receiptOf } from "kasgate-client";
 
 const key = process.env.KASGATE_BUYER_KEY; // 64 hex chars: the funded kaspatest: key from buyer.key
-const url = "${DEMO_URL}";
+const client = new KasGateClient(key, { network: "kaspa:testnet-10", useFreeTrials: false });
 
-// 1. Free trial call: signs a trial text and never spends KAS (while the endpoint offers one).
-const trialClient = new KasGateClient(key, { network: "kaspa:testnet-10" });
-const trial = await trialClient.trialRequest("GET", url);
-console.log(trial.status, trialReceiptOf(trial));
-
-// 2. Paid call: answers the 402 with one Kaspa transaction, refusing anything above 1 KAS.
-const client = new KasGateClient(key, {
-  network: "kaspa:testnet-10",
-  useFreeTrials: false,
-  utxoProvider, // confirmed UTXOs for this kaspatest: address
-});
-const paid = await client.get(url, { maxSpendKas: "1" });
-console.log(paid.status, receiptOf(paid));`;
+// Answers the 402 with one real Kaspa transaction (0.6 KAS), refusing anything above 1 KAS.
+const response = await client.get("${DEMO_URL}", { maxSpendKas: "1" });
+console.log(response.status, receiptOf(response)?.txId);`;
 
 const MCP_CONFIG = `{
   "mcpServers": {
@@ -238,9 +232,8 @@ export default function QuickstartPage() {
             <CodeBlock title="javascript · KasGateClient" code={JS_SDK_EXAMPLE} />
             <p>
               The TypeScript SDK lives in{" "}
-              <Ext href={`${GITHUB_REPO_URL}/tree/main/packages/js-client`}>packages/js-client</Ext> (it is not on npm yet).{" "}
-              <Code>trialRequest</Code> uses a free trial and never pays; the second client pays under a 1 KAS cap, and{" "}
-              <Code>receiptOf</Code> returns the transaction id. Pass a <Code>utxoProvider</Code> with confirmed UTXOs for the buyer address; the client does not talk to a Kaspa node by itself.
+              <Ext href={`${GITHUB_REPO_URL}/tree/main/packages/js-client`}>packages/js-client</Ext> (it is not on npm yet). It finds your UTXOs over the Kaspa node resolver, builds and signs
+              one real transaction with the official Kaspa WASM SDK, and <Code>receiptOf</Code> returns the settled transaction id. This paid call was verified on testnet-10. Needs Node 22 or newer.
             </p>
           </Step>
         </ol>

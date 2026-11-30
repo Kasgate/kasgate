@@ -1,4 +1,5 @@
 import { BuyerKey } from "../src/keys.js";
+import type { PaymentBuilder } from "../src/payment.js";
 import { computeFeeSplit, encodeHeader, type PaymentRequired } from "../src/protocol.js";
 
 export const PAYER_KEY = "11".repeat(32);
@@ -95,3 +96,25 @@ export function utxo(amount: bigint, index = 0) {
     address: payer.address,
   };
 }
+
+/** Test-only payment builder: a deterministic fake with the real output layout (no Kaspa SDK needed). */
+export const fakePaymentBuilder: PaymentBuilder = (params) => {
+  const txId = "ef".repeat(32);
+  const rawTx = JSON.stringify({
+    id: txId,
+    outputs: [
+      { value: params.merchantSompi.toString() },
+      { value: params.feeSompi.toString() },
+    ],
+  });
+  return {
+    txId,
+    rawTx,
+    payerAddress: payer.address,
+    merchantSompi: params.merchantSompi,
+    feeSompi: params.feeSompi,
+    networkFeeSompi: 2_000n,
+    changeSompi: 0n,
+    spentOutpoints: [],
+  };
+};

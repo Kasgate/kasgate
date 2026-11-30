@@ -164,6 +164,11 @@ export class BuyerKey {
     return bytesToHex(schnorr.sign(personalMessageDigest(message), this.#secret));
   }
 
+  /** The 64-hex secret, only for handing to the Kaspa WASM signer (`PrivateKey`); never log or serialise it. */
+  exportSecretHex(): string {
+    return bytesToHex(this.#secret);
+  }
+
   get publicKeyHex(): string {
     return bytesToHex(this.#publicKey);
   }

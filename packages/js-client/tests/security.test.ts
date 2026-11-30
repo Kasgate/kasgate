@@ -11,8 +11,6 @@ import {
 } from "../src/errors.js";
 import { KasGateClient, receiptOf } from "../src/client.js";
 import { computeFeeSplit, encodeHeader, paymentSignatureToHeader } from "../src/protocol.js";
-import { createPaymentBuilder } from "../src/payment.js";
-import { BuyerKey } from "../src/keys.js";
 import {
   FEE_SOMPI,
   MERCHANT_SOMPI,
@@ -22,6 +20,7 @@ import {
   TX_ID,
   challenge,
   envelopeHeader,
+  fakePaymentBuilder,
   jsonResponse,
   merchant,
   payer,
@@ -40,7 +39,7 @@ function client(fetchImpl: typeof fetch, extras: ConstructorParameters<typeof Ka
     unavailableRetryDelayMs: 0,
     fetch: fetchImpl,
     utxoProvider: async () => [utxo(10n * 100_000_000n)],
-    paymentBuilder: createPaymentBuilder(BuyerKey.fromHex(PAYER_KEY)),
+    paymentBuilder: fakePaymentBuilder,
     ...extras,
   });
 }
@@ -156,7 +155,7 @@ describe("adversarial offer handling", () => {
     const { fetchImpl } = paidThen(() => jsonResponse(200, { ok: true }, { "PAYMENT-RESPONSE": receiptHeader("pending") }));
     // Use a stub builder with a stable tx id matching the receipt we will set dynamically.
     let lastTx = TX_ID;
-    const builder = createPaymentBuilder(BuyerKey.fromHex(PAYER_KEY));
+    const builder = fakePaymentBuilder;
     const c = new KasGateClient(PAYER_KEY, {
       useFreeTrials: false,
       unavailableRetryDelayMs: 0,
@@ -210,6 +209,7 @@ describe("paid retry and receipts", () => {
         return jsonResponse(200, { ok: true }, { "PAYMENT-RESPONSE": receiptHeader(payload.txId) });
       }) as unknown as typeof fetch,
       utxoProvider: async () => [utxo(10n * 100_000_000n)],
+      paymentBuilder: fakePaymentBuilder,
     });
     const response = await c.get(URL, { maxSpendKas: "1" });
     expect(response.status).toBe(200);
@@ -234,6 +234,7 @@ describe("paid retry and receipts", () => {
         return jsonResponse(200, { ok: true }, { "PAYMENT-RESPONSE": receiptHeader(payload.txId) });
       }) as unknown as typeof fetch,
       utxoProvider: async () => [utxo(10n * 100_000_000n)],
+      paymentBuilder: fakePaymentBuilder,
     });
     expect((await c.get(URL)).status).toBe(200);
   });
@@ -252,6 +253,7 @@ describe("paid retry and receipts", () => {
         return jsonResponse(409, { error: "payment_replayed", message: "tx already presented" });
       }) as unknown as typeof fetch,
       utxoProvider: async () => [utxo(10n * 100_000_000n)],
+      paymentBuilder: fakePaymentBuilder,
     });
     await expect(c.get(URL)).rejects.toBeInstanceOf(PaymentReplayedError);
     expect(payments).toBe(1);
@@ -269,6 +271,7 @@ describe("paid retry and receipts", () => {
         return jsonResponse(200, { ok: true }, { "PAYMENT-RESPONSE": receiptHeader("ff".repeat(32)) });
       }) as unknown as typeof fetch,
       utxoProvider: async () => [utxo(10n * 100_000_000n)],
+      paymentBuilder: fakePaymentBuilder,
     });
     await expect(c.get(URL)).rejects.toBeInstanceOf(PaymentReceiptError);
   });

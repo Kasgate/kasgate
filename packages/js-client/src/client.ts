@@ -65,6 +65,7 @@ import {
   type UtxoEntry,
   createPaymentBuilder,
 } from "./payment.js";
+import { type KaspaWasm, createRpcUtxoProvider } from "./kaspa.js";
 import {
   parsePrepaidBalance,
   parsePrepaidRefund,
@@ -145,6 +146,10 @@ export interface KasGateClientOptions {
   unavailableRetryDelayMs?: number;
   utxoProvider?: UtxoProvider;
   paymentBuilder?: PaymentBuilder;
+  /** A loaded Kaspa WASM SDK (default: the official SDK folder named by KASPA_WASM_PATH, imported on first payment). */
+  kaspa?: KaspaWasm;
+  /** wRPC URL for UTXO lookups (default: the public Resolver for testnet-10). */
+  rpcUrl?: string;
   fetch?: FetchLike;
 }
 
@@ -223,7 +228,7 @@ export class KasGateClient {
 
   readonly #key: BuyerKey;
   readonly #fetch: FetchLike;
-  readonly #utxoProvider: UtxoProvider | undefined;
+  readonly #utxoProvider: UtxoProvider;
   readonly #paymentBuilder: PaymentBuilder;
   readonly #unavailableRetryDelayMs: number | undefined;
   readonly #manifestFloors = new Map<string, bigint>();
@@ -286,8 +291,15 @@ export class KasGateClient {
     this.maxSignatureHeaderBytes = maxSignatureHeaderBytes;
     this.pinnedFeeTo = options.pinnedFeeTo !== undefined ? options.pinnedFeeTo.trim().toLowerCase() : null;
     this.#fetch = options.fetch ?? globalThis.fetch.bind(globalThis);
-    this.#utxoProvider = options.utxoProvider;
-    this.#paymentBuilder = options.paymentBuilder ?? createPaymentBuilder(this.#key);
+    this.#utxoProvider =
+      options.utxoProvider ??
+      createRpcUtxoProvider({
+        ...(options.rpcUrl !== undefined ? { rpcUrl: options.rpcUrl } : {}),
+        ...(options.kaspa !== undefined ? { kaspa: options.kaspa } : {}),
+      });
+    this.#paymentBuilder =
+      options.paymentBuilder ??
+      createPaymentBuilder(this.#key, options.kaspa !== undefined ? { kaspa: options.kaspa } : {});
     this.#unavailableRetryDelayMs = options.unavailableRetryDelayMs;
     if (options.sessionBudgetSompi !== undefined) {
       const cap = asBigint(options.sessionBudgetSompi, maxPrice, "session_budget_sompi");
@@ -398,7 +410,7 @@ export class KasGateClient {
     const amount = totalSompi(challenge);
     if (this.budget !== null) await this.budget.reserve(amount);
     try {
-      const utxos = this.#utxoProvider !== undefined ? await this.#utxoProvider(this.address) : [];
+      const utxos = await this.#utxoProvider(this.address);
       const built = await this.#paymentBuilder({
         payTo: challenge.payTo,
         feeTo: challenge.platformFee.feeTo,

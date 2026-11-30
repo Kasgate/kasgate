@@ -15,35 +15,29 @@ npm install
 npm run build
 ```
 
-Node.js 20 or newer. The built package is ESM and CommonJS, with TypeScript types.
+Node.js 22 or newer for paying (the RPC client needs a global `WebSocket`; Node 20 works with `npm install ws`). The built package is ESM and CommonJS, with TypeScript types.
+
+Payments are signed with the official Kaspa WASM SDK, which is not on npm in a current build (the npm `kaspa-wasm` and `@kasdk/nodejs` builds are older and the testnet-10 node rejects their signatures). Download `kaspa-wasm32-sdk-v2.1.0.zip` from the [Rusty Kaspa releases](https://github.com/kaspanet/rusty-kaspa/releases), unzip it and set `KASPA_WASM_PATH` to its `nodejs/kaspa` folder, or pass the loaded module as the `kaspa` client option.
 
 ## Quickstart
 
 ```ts
-import { KasGateClient, receiptOf, trialReceiptOf } from "kasgate-client";
+import { KasGateClient, receiptOf } from "kasgate-client";
 
 const key = process.env.KASGATE_BUYER_KEY; // 64 hex chars: the funded kaspatest: key
 if (!key) throw new Error("set KASGATE_BUYER_KEY");
-const url = "https://api.kasgate.io/p/demo";
+const client = new KasGateClient(key, { network: "kaspa:testnet-10", useFreeTrials: false });
 
-// 1. Free trial call: signs a trial text and never spends KAS (while the endpoint offers one).
-const trialClient = new KasGateClient(key, { network: "kaspa:testnet-10" });
-const trial = await trialClient.trialRequest("GET", url);
-console.log(trial.status, trialReceiptOf(trial));
-
-// 2. Paid call: answers the 402 with one Kaspa transaction, refusing anything above 1 KAS.
-const client = new KasGateClient(key, {
-  network: "kaspa:testnet-10",
-  useFreeTrials: false,
-  utxoProvider, // your function: (address) => UTXOs confirmed for this key
-});
-const paid = await client.get(url, { maxSpendKas: "1" });
-console.log(paid.status, receiptOf(paid));
+// Answers the 402 with one real Kaspa transaction (0.6 KAS), refusing anything above 1 KAS.
+const response = await client.get("https://gw-kasgate.dagvault.io/p/demo-httpbin", { maxSpendKas: "1" });
+console.log(response.status, receiptOf(response)?.txId);
 ```
 
 Generate a testnet key, fund the printed `kaspatest:` address from the TN10 faucet, then `export KASGATE_BUYER_KEY=$(cat buyer.key)`.
 
-A `utxoProvider` (or a custom `paymentBuilder`) is required to pay: this package does not talk to a Kaspa node by itself. Message signatures (payer proofs, trial calls, signed prepaid reads) use `@noble/curves` Schnorr, the same construction as `apps/web` and `kaspa.sign_message`. A kaspa WASM SDK is not a dependency: it is large and awkward under dual ESM/CJS builds.
+By default the client reads confirmed UTXOs over wRPC (the public testnet-10 Resolver, or `rpcUrl`) and builds ONE transaction with the Kaspa WASM `Generator`: output 0 the merchant, output 1 the treasury, change last, payload `kasgate:v1:<nonce>`, a network-fee cap and no change below 0.3 KAS. Inject `utxoProvider` or `paymentBuilder` to bring your own. Message signatures (payer proofs, trial calls, signed prepaid reads) use `@noble/curves` Schnorr.
+
+Verified live on testnet-10: one paid call to the demo endpoint returned 200 with a receipt, transaction `766e2b6a19a1f2e560380d7547d4bb42cd2bd69c35bf5758155403cfde49b9d9` (accepted on api-tn10.kaspa.org). The free-trial, prepaid and credit paths are covered by mocked tests only.
 
 ## Safety
 
@@ -62,7 +56,6 @@ This SDK mirrors the public Python `kasgate_client` methods that a TypeScript bu
 - Catalog discovery (`discover`) and directory pagination
 - Prepaid deposits (`prepaid_deposit`) and prepaid debit calls (`prepaid_request`)
 - Refund request and cancel (`prepaid_refund_request`, `prepaid_refund_cancel`); signed `GET /v1/prepaid/refunds/status` is ported
-- Built-in Kaspa node RPC / UTXO provider (pass `utxoProvider`)
 - Merchant webhook signature helpers
 - The MCP server (`packages/mcp-server`)
 
@@ -74,4 +67,4 @@ npm test
 npm run build
 ```
 
-Tests mock `fetch` and never contact a gateway, kaspad or the network.
+Tests mock `fetch` and use a fake payment builder: they never contact a gateway, kaspad or the network and do not need the Kaspa SDK.
