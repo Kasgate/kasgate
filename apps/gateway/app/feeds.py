@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/internal/feeds", tags=["internal"], include_in_schema=False)
 
-FEED_SECRET_HEADER = "X-KasGate-Feed-Secret"
+FEED_AUTH_HEADER = "X-KasGate-Feed-Secret"
 KAS_PRICE_CACHE_KEY = "kasgate:feed:kas-price:v1"
 KAS_PRICE_CACHE_TTL_SECONDS = 30
 FEED_FETCH_TIMEOUT_SECONDS = 8.0
@@ -96,7 +96,7 @@ async def fetch_kas_price(client: httpx.AsyncClient) -> KasPriceFeed:
 
 
 def require_feed_secret(
-    presented: Annotated[str | None, Header(alias=FEED_SECRET_HEADER)] = None,
+    presented: Annotated[str | None, Header(alias=FEED_AUTH_HEADER)] = None,
 ) -> None:
     secret = get_settings().feed_secret
     if secret is None or presented is None:
