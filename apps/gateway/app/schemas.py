@@ -1052,6 +1052,17 @@ AgentRole = Literal["research", "finance", "coding", "media", "scraping", "data"
 AGENT_ROLES: tuple[str, ...] = ("research", "finance", "coding", "media", "scraping", "data", "agent-worker")
 
 
+PricingMode = Literal["flat", "metered"]
+MeteringUnit = Literal["request_kb", "response_kb", "second"]
+METERED_MAX_UNITS = 1_000_000
+PricePerUnitKas = Annotated[Decimal, Field(gt=0, le=Decimal(1000), max_digits=12, decimal_places=8)]
+MaxUnitsPerCall = Annotated[int, Field(strict=True, ge=1, le=METERED_MAX_UNITS)]
+
+
+def kas_to_sompi_exact(value: Decimal) -> int:
+    return int(value * SOMPI_PER_KAS)
+
+
 def _unique_roles(value: list[AgentRole] | None) -> list[AgentRole] | None:
     if value is not None and len(set(value)) != len(value):
         raise ValueError("agent_roles must not contain duplicates")
@@ -1069,6 +1080,11 @@ class EndpointCreate(StrictModel):
     category: str | None = Field(default=None, max_length=60)
     agent_roles: list[AgentRole] = Field(default_factory=list, max_length=len(AGENT_ROLES))
     """CONTRACT v2.14: capability tags (research, finance, coding, media, scraping, data, agent-worker)."""
+    pricing_mode: PricingMode = "flat"
+    """CONTRACT v2.15: "metered" bills actual units from the prepaid balance, up to max_units_per_call."""
+    unit: MeteringUnit | None = None
+    price_per_unit_kas: PricePerUnitKas | None = None
+    max_units_per_call: MaxUnitsPerCall | None = None
     upstream_url: HttpUrl
     upstream_headers: dict[str, str] = Field(default_factory=dict, max_length=20)
     price_currency: PriceCurrency = PriceCurrency.KAS
@@ -1103,6 +1119,18 @@ class EndpointCreate(StrictModel):
 
     @model_validator(mode="after")
     def _price(self) -> Self:
+        if self.pricing_mode == "metered":
+            if self.unit is None or self.price_per_unit_kas is None or self.max_units_per_call is None:
+                raise ValueError("metered pricing requires unit, price_per_unit_kas and max_units_per_call")
+            if self.price_currency is not PriceCurrency.KAS or self.price_usd_micros is not None:
+                raise ValueError("metered pricing is priced in KAS only")
+            if self.price_sompi is not None:
+                raise ValueError("price_sompi is derived from price_per_unit_kas * max_units_per_call; omit it")
+            self.prepaid_only = True
+            self.price_sompi = kas_to_sompi_exact(self.price_per_unit_kas) * self.max_units_per_call
+            return self
+        if self.unit is not None or self.price_per_unit_kas is not None or self.max_units_per_call is not None:
+            raise ValueError("unit, price_per_unit_kas and max_units_per_call require pricing_mode metered")
         if self.price_currency is PriceCurrency.KAS:
             if self.price_sompi is None:
                 raise ValueError("price_sompi is required when price_currency is KAS")
@@ -1123,6 +1151,9 @@ class EndpointUpdate(StrictModel):
     description: str | None = Field(default=None, max_length=2000)
     category: str | None = Field(default=None, max_length=60)
     agent_roles: list[AgentRole] | None = Field(default=None, max_length=len(AGENT_ROLES))
+    unit: MeteringUnit | None = None
+    price_per_unit_kas: PricePerUnitKas | None = None
+    max_units_per_call: MaxUnitsPerCall | None = None
     upstream_url: HttpUrl | None = None
     upstream_headers: dict[str, str] | None = Field(default=None, max_length=20)
     price_currency: PriceCurrency | None = None
@@ -1175,6 +1206,10 @@ class EndpointRead(ReadModel):
     description: str | None
     category: str | None
     agent_roles: list[str] = Field(default_factory=list)
+    pricing_mode: str = "flat"
+    unit: str | None = None
+    price_per_unit_sompi: int | None = None
+    max_units_per_call: int | None = None
     upstream_url: str
     price_currency: PriceCurrency
     price_sompi: int | None
@@ -1193,6 +1228,11 @@ class EndpointRead(ReadModel):
     @property
     def price_kas(self) -> str | None:
         return None if self.price_sompi is None else sompi_to_kas(self.price_sompi)
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def price_per_unit_kas(self) -> str | None:
+        return None if self.price_per_unit_sompi is None else sompi_to_kas(self.price_per_unit_sompi)
 
     @computed_field  # type: ignore[prop-decorator]
     @property
@@ -1549,6 +1589,10 @@ class CatalogEndpoint(StrictModel):
     description: str | None
     category: str | None = None
     agent_roles: list[str] = Field(default_factory=list)
+    pricing_mode: str = "flat"
+    unit: str | None = None
+    price_per_unit_kas: str | None = None
+    max_units_per_call: int | None = None
     methods: list[str]
     price_currency: PriceCurrency
     price_sompi: int | None
@@ -1702,6 +1746,10 @@ class PrepaidReceipt(X402Header):
     amountSompi: SompiStr
     balanceSompi: BalanceSompiStr
     status: Literal["debited", "refunded"]
+    chargedSompi: SompiStr | None = None
+    """CONTRACT v2.15: metered endpoints only. `amountSompi` is the reserved maximum; this is what was kept."""
+    units: int | None = None
+    unit: str | None = None
 
 
 class PrepaidBalanceRead(BaseModel):

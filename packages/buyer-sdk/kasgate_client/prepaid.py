@@ -229,6 +229,10 @@ class PrepaidReceipt(X402Header):
     amountSompi: PositiveSompiStr
     balanceSompi: BalanceStr
     status: Literal["debited", "refunded"]
+    chargedSompi: PositiveSompiStr | None = None
+    """Metered endpoints only: `amountSompi` is the reserved maximum, this is what the call cost."""
+    units: int | None = None
+    unit: str | None = None
 
 
 def prepaid_body_hash(body: bytes) -> str:
