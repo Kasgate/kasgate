@@ -88,6 +88,8 @@ class Settings(BaseSettings):
     prepaid_payout_pending_max_seconds: int = Field(default=86_400, ge=60, le=2_592_000)
     # Total time one upstream call may take (connect, response and body) before it counts as a timeout.
     upstream_timeout_seconds: float = Field(default=30.0, gt=0, le=120)
+    # SHA-256 of a fully buffered proxied 2xx /p/{slug} body, sent as X-KasGate-Response-Hash.
+    response_hash_enabled: bool = True
     # Orphaned in-flight prepaid debits: a debit whose upstream call never recorded a status (the worker died between
     # the debit and the response) is refunded by this sweeper once it is older than the age below. The age must stay
     # well above one upstream attempt, so a live request is never refunded under its own feet (see the validator).

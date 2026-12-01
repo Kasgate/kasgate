@@ -51,6 +51,7 @@ forwarded again and counted in `Settlement.delivery_attempts`. Anything else for
 """
 
 import asyncio
+import hashlib
 import json
 import logging
 import math
@@ -66,7 +67,7 @@ from urllib.parse import quote
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from kaspa import PublicKey, verify_message
 from pydantic import ValidationError
 from redis.asyncio import Redis
@@ -127,6 +128,7 @@ from app.schemas import (
     HEADER_PAYMENT_SIGNATURE,
     HEADER_PREPAID_DEBIT,
     HEADER_PREPAID_RECEIPT,
+    HEADER_RESPONSE_HASH,
     HEADER_TRIAL_CALL,
     HEADER_TRIAL_LIMIT,
     HEADER_TRIAL_OFFER,
@@ -308,6 +310,7 @@ class NoStorePaidMiddleware:
             await send(message)
 
         await self.app(scope, receive, send_no_store)
+
 
 _VERIFICATION_CODES: Final[frozenset[str]] = frozenset(
     {"invalid_payment_header", "underpaid", "invalid_fee_split", "wrong_network", "tx_rejected"}
@@ -580,12 +583,32 @@ async def _call_upstream(client: httpx.AsyncClient, method: str, prepared: Prepa
     )
 
 
+def _attach_response_hash(response: Response) -> Response:
+    """Set X-KasGate-Response-Hash on a fully buffered proxied 2xx body when the setting is on.
+
+    The digest is SHA-256 over the exact bytes in `response.body` (what the client receives after
+    any gateway-side transforms). Streamed responses are left without a hash: a partial digest
+    would not match the bytes the client reads.
+    """
+    if not get_settings().response_hash_enabled:
+        return response
+    if response.status_code < 200 or response.status_code >= 300:
+        return response
+    if isinstance(response, StreamingResponse):
+        return response
+    body = getattr(response, "body", None)
+    if not isinstance(body, (bytes, bytearray, memoryview)):
+        return response
+    response.headers[HEADER_RESPONSE_HASH] = hashlib.sha256(bytes(body)).hexdigest()
+    return response
+
+
 def _relay(result: UpstreamResult, payment_response: str) -> Response:
     response = Response(content=result.body, status_code=result.status_code)
     for name, value in result.headers:
         response.raw_headers.append((name.lower().encode("latin-1"), value.encode("latin-1")))
     response.headers[HEADER_PAYMENT_RESPONSE] = payment_response
-    return response
+    return _attach_response_hash(response)
 
 
 # ---------------------------------------------------------------- lock + persistence helpers
@@ -2554,7 +2577,7 @@ async def _pay_with_prepaid(
     response.headers[HEADER_PREPAID_RECEIPT] = _prepaid_receipt_header(
         debit_id, nonce, stored.amount_sompi, balance, status, metering
     )
-    return response
+    return _attach_response_hash(response)
 
 
 async def _release_prepaid_lock(redis: Redis, nonce: str) -> None:
@@ -3020,7 +3043,7 @@ async def _pay_with_trial(
         response.raw_headers.append((name.lower().encode("latin-1"), value.encode("latin-1")))
     for name, value in _trial_state_headers(use, nonce, state).items():
         response.headers[name] = value
-    return response
+    return _attach_response_hash(response)
 
 
 async def _release_trial_lock(redis: Redis, nonce: str) -> None:

@@ -209,6 +209,7 @@ async def test_llms_txt_describes_agent_payment_and_leaks_no_secrets(
         "PAYMENT-REQUIRED",
         "PAYMENT-SIGNATURE",
         "PAYMENT-RESPONSE",
+        "X-KasGate-Response-Hash",
         "0.6 KAS",
         "0.2 KAS",
         "98.5%",
