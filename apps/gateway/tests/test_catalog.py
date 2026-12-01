@@ -95,9 +95,7 @@ async def test_catalog_and_well_known_list_only_public_listed_endpoints(
         assert twin.headers["etag"] == response.headers["etag"]
 
 
-async def test_catalog_if_none_match_returns_304(
-    client: httpx.AsyncClient, seeded: Seed, redis: Any
-) -> None:
+async def test_catalog_if_none_match_returns_304(client: httpx.AsyncClient, seeded: Seed, redis: Any) -> None:
     first = await client.get("/v1/catalog")
     assert first.status_code == 200
     etag = first.headers["etag"]
@@ -130,9 +128,7 @@ async def test_catalog_is_cached_for_30s_and_omits_unlisted_until_expiry(
     assert {item["slug"] for item in third.json()["items"]} >= {"weather", "catalog-cached-later"}
 
 
-async def test_catalog_pagination_and_query(
-    client: httpx.AsyncClient, seeded: Seed, redis: Any
-) -> None:
+async def test_catalog_pagination_and_query(client: httpx.AsyncClient, seeded: Seed, redis: Any) -> None:
     for slug, name, description in (
         ("catalog-alpha", "Alpha Weather", "forecasts"),
         ("catalog-beta", "Beta Prices", "market data"),
@@ -236,3 +232,55 @@ async def test_llms_txt_describes_agent_payment_and_leaks_no_secrets(
         assert needle in body
     _assert_no_secrets(body)
     assert "TODO" not in body and "FIXME" not in body and "implement later" not in body
+
+
+async def test_agent_roles_tag_filter_and_validate(client: httpx.AsyncClient, seeded: Seed) -> None:
+    tagged = await client.post(
+        "/v1/endpoints",
+        json=endpoint_payload(slug="role-coding", agent_roles=["coding", "data"], category="dev-tools"),
+        headers=bearer(seeded),
+    )
+    assert tagged.status_code == 201
+    assert tagged.json()["agent_roles"] == ["coding", "data"]
+    cheap = await client.post(
+        "/v1/endpoints",
+        json=endpoint_payload(slug="role-finance", agent_roles=["finance"], price_sompi=PRICE_SOMPI // 10),
+        headers=bearer(seeded),
+    )
+    assert cheap.status_code == 201
+
+    for path in ("/v1/catalog", "/.well-known/x402"):
+        by_role = CatalogPage.model_validate((await client.get(path, params={"role": "data"})).json())
+        assert [item.slug for item in by_role.items] == ["role-coding"]
+        assert by_role.items[0].agent_roles == ["coding", "data"]
+        assert by_role.items[0].category == "dev-tools"
+        by_price = CatalogPage.model_validate((await client.get(path, params={"max_kas": "2"})).json())
+        assert [item.slug for item in by_price.items] == ["role-finance"]
+        both = CatalogPage.model_validate((await client.get(path, params={"role": "finance", "max_kas": "2"})).json())
+        assert [item.slug for item in both.items] == ["role-finance"]
+        none = CatalogPage.model_validate((await client.get(path, params={"role": "media"})).json())
+        assert none.items == []
+        assert (await client.get(path, params={"role": "wizard"})).status_code == 422
+        assert (await client.get(path, params={"max_kas": "0"})).status_code == 422
+
+    directory = (await client.get("/v1/directory", params={"role": "coding"})).json()
+    assert [entry["slug"] for entry in directory["endpoints"]] == ["role-coding"]
+    assert directory["endpoints"][0]["agent_roles"] == ["coding", "data"]
+    cheap_directory = (await client.get("/v1/directory", params={"max_kas": "2"})).json()
+    assert [entry["slug"] for entry in cheap_directory["endpoints"]] == ["role-finance"]
+
+    patched = await client.patch(
+        f"/v1/endpoints/{tagged.json()['id']}", json={"agent_roles": ["research"]}, headers=bearer(seeded)
+    )
+    assert patched.status_code == 200
+    assert patched.json()["agent_roles"] == ["research"]
+    nulled = await client.patch(
+        f"/v1/endpoints/{tagged.json()['id']}", json={"agent_roles": None}, headers=bearer(seeded)
+    )
+    assert nulled.status_code == 422
+
+
+async def test_agent_roles_reject_unknown_and_duplicate_values(client: httpx.AsyncClient, seeded: Seed) -> None:
+    for roles in (["wizard"], ["data", "data"], ["Data"], "data"):
+        response = await client.post("/v1/endpoints", json=endpoint_payload(agent_roles=roles), headers=bearer(seeded))
+        assert response.status_code == 422

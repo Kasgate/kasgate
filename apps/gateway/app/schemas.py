@@ -1048,6 +1048,16 @@ class AuthVerifyRequest(StrictModel):
 # ---------------------------------------------------------------- endpoints
 
 
+AgentRole = Literal["research", "finance", "coding", "media", "scraping", "data", "agent-worker"]
+AGENT_ROLES: tuple[str, ...] = ("research", "finance", "coding", "media", "scraping", "data", "agent-worker")
+
+
+def _unique_roles(value: list[AgentRole] | None) -> list[AgentRole] | None:
+    if value is not None and len(set(value)) != len(value):
+        raise ValueError("agent_roles must not contain duplicates")
+    return value
+
+
 def _default_methods() -> list[HttpMethod]:
     return ["GET"]
 
@@ -1057,6 +1067,8 @@ class EndpointCreate(StrictModel):
     slug: Annotated[str, Field(pattern=SLUG_RE)] | None = None
     description: str | None = Field(default=None, max_length=2000)
     category: str | None = Field(default=None, max_length=60)
+    agent_roles: list[AgentRole] = Field(default_factory=list, max_length=len(AGENT_ROLES))
+    """CONTRACT v2.14: capability tags (research, finance, coding, media, scraping, data, agent-worker)."""
     upstream_url: HttpUrl
     upstream_headers: dict[str, str] = Field(default_factory=dict, max_length=20)
     price_currency: PriceCurrency = PriceCurrency.KAS
@@ -1078,6 +1090,11 @@ class EndpointCreate(StrictModel):
     @classmethod
     def _url(cls, v: HttpUrl) -> HttpUrl:
         return _reject_private_host(v)
+
+    @field_validator("agent_roles")
+    @classmethod
+    def _roles(cls, v: list[AgentRole]) -> list[AgentRole]:
+        return _unique_roles(v) or []
 
     @field_validator("allowed_methods")
     @classmethod
@@ -1105,6 +1122,7 @@ class EndpointUpdate(StrictModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
     description: str | None = Field(default=None, max_length=2000)
     category: str | None = Field(default=None, max_length=60)
+    agent_roles: list[AgentRole] | None = Field(default=None, max_length=len(AGENT_ROLES))
     upstream_url: HttpUrl | None = None
     upstream_headers: dict[str, str] | None = Field(default=None, max_length=20)
     price_currency: PriceCurrency | None = None
@@ -1123,6 +1141,11 @@ class EndpointUpdate(StrictModel):
     @classmethod
     def _url(cls, v: HttpUrl | None) -> HttpUrl | None:
         return None if v is None else _reject_private_host(v)
+
+    @field_validator("agent_roles")
+    @classmethod
+    def _roles(cls, v: list[AgentRole] | None) -> list[AgentRole] | None:
+        return _unique_roles(v)
 
     @field_validator("allowed_methods")
     @classmethod
@@ -1151,6 +1174,7 @@ class EndpointRead(ReadModel):
     name: str
     description: str | None
     category: str | None
+    agent_roles: list[str] = Field(default_factory=list)
     upstream_url: str
     price_currency: PriceCurrency
     price_sompi: int | None
@@ -1468,6 +1492,7 @@ class DirectoryEntry(BaseModel):
     name: str
     description: str | None
     category: str | None
+    agent_roles: list[str] = Field(default_factory=list)
     merchant_display_name: str
     pay_to: str
     price_currency: PriceCurrency
@@ -1522,6 +1547,8 @@ class CatalogEndpoint(StrictModel):
     slug: str
     name: str
     description: str | None
+    category: str | None = None
+    agent_roles: list[str] = Field(default_factory=list)
     methods: list[str]
     price_currency: PriceCurrency
     price_sompi: int | None

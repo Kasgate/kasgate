@@ -6,7 +6,7 @@ import { ADDRESS_PREFIX } from "@/lib/config";
 import { microsToUsdPlain, parseUsdToMicros } from "@/lib/format";
 import { formatKas, formatSompi, meetsOutputFloor, minPriceReason, parseKasToSompi, sompiToKasPlain } from "@/lib/sompi";
 import { usePricing } from "@/lib/use-pricing";
-import { HTTP_METHODS, PREPAID_EXPIRY_DAYS_MAX, TRIAL_DAILY_CAP_DEFAULT, TRIAL_DAILY_CAP_MAX, TRIAL_MAX_CALLS, type EndpointCreate, type EndpointRead, type EndpointUpdate, type HttpMethod, type PriceCurrency } from "@/lib/types";
+import { AGENT_ROLES, HTTP_METHODS, PREPAID_EXPIRY_DAYS_MAX, TRIAL_DAILY_CAP_DEFAULT, TRIAL_DAILY_CAP_MAX, TRIAL_MAX_CALLS, type AgentRole, type EndpointCreate, type EndpointRead, type EndpointUpdate, type HttpMethod, type PriceCurrency } from "@/lib/types";
 import { checkEndpointName, checkFreeTrialCalls, checkOptionalSlug, checkTrialDailyCap, checkUpstreamUrl, parseExpiryDaysInput } from "@/lib/validation";
 import { FeeSplitView } from "./fee-split";
 import { CurrencyToggle, ErrorBanner, Field, Toggle } from "./ui";
@@ -42,6 +42,7 @@ export function EndpointForm(props: Props) {
     initial ? initial.allowed_methods.filter((m): m is HttpMethod => (HTTP_METHODS as readonly string[]).includes(m)) : ["GET"],
   );
   const [category, setCategory] = useState(initial?.category ?? "");
+  const [roles, setRoles] = useState<AgentRole[]>(initial?.agent_roles ?? []);
   const [description, setDescription] = useState(initial?.description ?? "");
   const [listed, setListed] = useState(initial?.is_public_listed ?? true);
   const [prepaidOnly, setPrepaidOnly] = useState(initial?.prepaid_only ?? false);
@@ -133,6 +134,7 @@ export function EndpointForm(props: Props) {
       };
       if (expiry.value !== null) payload.prepaid_expiry_days = expiry.value;
       if (category.trim()) payload.category = category.trim();
+      payload.agent_roles = roles;
       if (description.trim()) payload.description = description.trim();
       if (slug.trim()) payload.slug = slug.trim().toLowerCase();
       props.onSubmit(payload);
@@ -148,6 +150,7 @@ export function EndpointForm(props: Props) {
         trial_daily_cap: Number(dailyCap.trim()),
         prepaid_expiry_days: expiry.value,
         category: category.trim() === "" ? null : category.trim(),
+        agent_roles: roles,
         description: description.trim() === "" ? null : description.trim(),
       };
       if (headers) payload.upstream_headers = headers;
@@ -168,6 +171,20 @@ export function EndpointForm(props: Props) {
               <option key={c} value={c} />
             ))}
           </datalist>
+        </Field>
+        <Field label="Agent roles" htmlFor={`${uid}-roles`} hint="Tell AI agent buyers what this endpoint is for">
+          <div id={`${uid}-roles`} className="flex flex-wrap gap-x-4 gap-y-2">
+            {AGENT_ROLES.map((r) => (
+              <label key={r} className="flex items-center gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  checked={roles.includes(r)}
+                  onChange={(e) => setRoles(e.target.checked ? [...roles, r] : roles.filter((x) => x !== r))}
+                />
+                {r}
+              </label>
+            ))}
+          </div>
         </Field>
       </div>
 
