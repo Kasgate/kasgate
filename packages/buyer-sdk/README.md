@@ -12,6 +12,8 @@ async with KasGateClient(PRIVATE_KEY_HEX, network="kaspa:testnet-10", max_price_
     print(response.status_code, receipt_of(response))
 ```
 
+The settlement receipt (`receipt_of(response)` on a paid call, and `prepaid_receipt_of(response)` on a prepaid or metered debit) includes `response_sha256` (lowercase hex SHA-256 of the raw response body bytes, before JSON decoding), `response_hash_header` (the `X-KasGate-Response-Hash` value, or `None` if the header is absent) and `response_hash_match` (`True`/`False` when the header is present, compared case-sensitively to the lowercase digest, or `None` when it is absent). Pass `verify_response_hash=True` to raise `ResponseHashMismatchError` when the header is present and does not match; a header that is not 64 lowercase hex characters is also a mismatch.
+
 `KasGateSyncClient` has the same API for blocking code. See `tests/` for the offline suite and
 `../../tests/integration` for the live gateway suite.
 

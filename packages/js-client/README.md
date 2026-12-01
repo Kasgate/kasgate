@@ -33,6 +33,9 @@ const response = await client.get("https://gw-kasgate.dagvault.io/p/demo-httpbin
 console.log(response.status, receiptOf(response)?.txId);
 ```
 
+`receiptOf(response)` includes `responseSha256` (lowercase hex SHA-256 of the raw response body bytes, taken from a single `arrayBuffer` read before JSON/text decoding), `responseHashHeader` (the `X-KasGate-Response-Hash` value, or `null` if the header is absent) and `responseHashMatch` (`true`/`false` when the header is present, compared case-sensitively to the lowercase digest, or `null` when it is absent). Pass `verifyResponseHash: true` to throw `ResponseHashMismatchError` when the header is present and does not match; a header that is not 64 lowercase hex characters is also a mismatch. Prepaid debit receipts are not in this package (that path is not ported), so these fields appear on paid settlement receipts.
+
+
 Generate a testnet key, fund the printed `kaspatest:` address from the TN10 faucet, then `export KASGATE_BUYER_KEY=$(cat buyer.key)`.
 
 By default the client reads confirmed UTXOs over wRPC (the public testnet-10 Resolver, or `rpcUrl`) and builds ONE transaction with the Kaspa WASM `Generator`: output 0 the merchant, output 1 the treasury, change last, payload `kasgate:v1:<nonce>`, a network-fee cap and no change below 0.3 KAS. Inject `utxoProvider` or `paymentBuilder` to bring your own. Message signatures (payer proofs, trial calls, signed prepaid reads) use `@noble/curves` Schnorr.

@@ -19,6 +19,7 @@ import {
   HEADER_CREDIT,
   HEADER_PAYMENT_RESPONSE,
   HEADER_PAYMENT_SIGNATURE,
+  HEADER_RESPONSE_HASH,
   HEADER_TRIAL_OFFER,
   HEADER_TRIAL_RECEIPT,
   IDEMPOTENT_METHODS,
@@ -42,9 +43,13 @@ import {
   PaymentReceiptError,
   PaymentRejectedError,
   PaymentReplayedError,
+  ResponseHashMismatchError,
   TransactionBuildError,
   errorDetails,
+  errorDetailsFromText,
 } from "./errors.js";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
 import { BuyerKey } from "./keys.js";
 import {
   creditStatusRequestBody,
@@ -103,6 +108,9 @@ export interface PaymentReceipt {
   feeSompi: bigint;
   networkFeeSompi: bigint;
   usdValueAtSettlement: string;
+  responseSha256: string;
+  responseHashHeader: string | null;
+  responseHashMatch: boolean | null;
 }
 
 export interface KasGateResponse {
@@ -111,6 +119,7 @@ export interface KasGateResponse {
   ok: boolean;
   url: string;
   headers: Headers;
+  bodyBytes: Uint8Array;
   receipt?: PaymentReceipt;
   trialReceipt?: TrialReceipt;
   credit?: CreditObservation;
@@ -151,19 +160,41 @@ export interface KasGateClientOptions {
   /** wRPC URL for UTXO lookups (default: the public Resolver for testnet-10). */
   rpcUrl?: string;
   fetch?: FetchLike;
+  verifyResponseHash?: boolean;
 }
 
-function wrap(response: Response, extra: Partial<KasGateResponse> = {}): KasGateResponse {
+async function wrap(response: Response, extra: Partial<KasGateResponse> = {}): Promise<KasGateResponse> {
+  const bodyBytes = new Uint8Array(await response.arrayBuffer());
+  const text = new TextDecoder().decode(bodyBytes);
   return {
     raw: response,
     status: response.status,
     ok: response.ok,
     url: response.url,
     headers: response.headers,
-    json: () => response.clone().json() as Promise<unknown>,
-    text: () => response.clone().text(),
+    bodyBytes,
+    json: async () => JSON.parse(text) as unknown,
+    text: async () => text,
     ...extra,
   };
+}
+
+const RESPONSE_HASH_RE = /^[0-9a-f]{64}$/;
+
+function settlementHash(
+  body: Uint8Array,
+  header: string | null,
+  verify: boolean,
+): { responseSha256: string; responseHashHeader: string | null; responseHashMatch: boolean | null } {
+  const digest = bytesToHex(sha256(body));
+  if (header === null) {
+    return { responseSha256: digest, responseHashHeader: null, responseHashMatch: null };
+  }
+  const match = header === digest;
+  if (verify && (!RESPONSE_HASH_RE.test(header) || !match)) {
+    throw new ResponseHashMismatchError(digest, header);
+  }
+  return { responseSha256: digest, responseHashHeader: header, responseHashMatch: match };
 }
 
 function headerMap(init?: Headers | Record<string, string>): Headers {
@@ -221,6 +252,7 @@ export class KasGateClient {
   readonly maxRedeliveries: number;
   readonly useFreeTrials: boolean;
   readonly autoConfirmCredit: boolean;
+  readonly verifyResponseHash: boolean;
   readonly creditPageBudget: number;
   readonly maxSignatureHeaderBytes: number;
   readonly pinnedFeeTo: string | null;
@@ -287,6 +319,7 @@ export class KasGateClient {
     this.maxRedeliveries = maxRedeliveries;
     this.useFreeTrials = options.useFreeTrials ?? true;
     this.autoConfirmCredit = options.autoConfirmCredit ?? false;
+    this.verifyResponseHash = options.verifyResponseHash ?? false;
     this.creditPageBudget = creditPageBudget;
     this.maxSignatureHeaderBytes = maxSignatureHeaderBytes;
     this.pinnedFeeTo = options.pinnedFeeTo !== undefined ? options.pinnedFeeTo.trim().toLowerCase() : null;
@@ -350,14 +383,14 @@ export class KasGateClient {
     const cap = this.#effectiveCap(options);
     this.#requireReplayable(options);
     const target = absoluteUrl(url);
-    let response = wrap(await this.#send(method, target, options));
+    let response = await wrap(await this.#send(method, target, options));
 
     if (response.status === 402 && this.useFreeTrials && response.headers.has(HEADER_TRIAL_OFFER)) {
       const tried = await this.#trialCall(method, target, options, false);
       if (tried !== undefined) {
         if (tried.trialReceipt !== undefined || tried.status < 400) return tried;
         if (tried.status === 402) response = tried;
-        else response = wrap(await this.#send(method, target, options));
+        else response = await wrap(await this.#send(method, target, options));
       }
     }
 
@@ -377,7 +410,7 @@ export class KasGateClient {
         return await this.#serialized(() => this.#payAndRetry(method, target, options, challenge, merchant, fee, floor));
       } catch (err) {
         if (err instanceof PaymentExpiredError && attempt === 0) {
-          response = wrap(await this.#send(method, target, options));
+          response = await wrap(await this.#send(method, target, options));
           continue;
         }
         throw err;
@@ -425,16 +458,16 @@ export class KasGateClient {
       const headers = headerMap(options.headers);
       headers.set(HEADER_PAYMENT_SIGNATURE, header);
       const retry: RequestOptions = { ...options, headers };
-      let response = wrap(await this.#send(method, url, retry));
+      let response = await wrap(await this.#send(method, url, retry));
       if (await this.#isNodeUnavailable(response)) {
         await this.#sleep(this.#retryDelay(response));
-        response = wrap(await this.#send(method, url, retry));
+        response = await wrap(await this.#send(method, url, retry));
       }
       const redeliveries = IDEMPOTENT_METHODS.has(method.toUpperCase()) ? this.maxRedeliveries : 0;
       for (let i = 0; i < redeliveries; i += 1) {
         if (!this.#isUpstreamFailure(response)) break;
         await this.#sleep(this.#retryDelay(response));
-        const again = wrap(await this.#send(method, url, retry));
+        const again = await wrap(await this.#send(method, url, retry));
         if (again.status === 402 || again.status === 409) break;
         response = again;
       }
@@ -475,15 +508,15 @@ export class KasGateClient {
     const rawReceipt = response.headers.get(HEADER_PAYMENT_RESPONSE);
     const status = response.status;
     if (status === 409) {
-      const [code, message] = await errorDetails(response.raw);
+      const [code, message] = errorDetailsFromText(await response.text());
       throw new PaymentReplayedError(status, code, message, response.raw);
     }
     if (status === 503 && rawReceipt === null) {
-      const [code, message] = await errorDetails(response.raw);
+      const [code, message] = errorDetailsFromText(await response.text());
       throw new PaymentRejectedError(status, code, message, response.raw);
     }
     if (status === 402) {
-      const [code, message] = await errorDetails(response.raw);
+      const [code, message] = errorDetailsFromText(await response.text());
       if (code === "payment_expired") throw new PaymentExpiredError(status, code, message, response.raw);
       throw new PaymentRejectedError(status, code, message, response.raw);
     }
@@ -511,6 +544,11 @@ export class KasGateClient {
         built.txId,
       );
     }
+    const hash = settlementHash(
+      response.bodyBytes,
+      response.headers.get(HEADER_RESPONSE_HASH),
+      this.verifyResponseHash,
+    );
     response.receipt = {
       txId: built.txId,
       network: parsed.network,
@@ -522,13 +560,16 @@ export class KasGateClient {
       feeSompi: built.feeSompi,
       networkFeeSompi: built.networkFeeSompi,
       usdValueAtSettlement: parsed.usdValueAtSettlement,
+      responseSha256: hash.responseSha256,
+      responseHashHeader: hash.responseHashHeader,
+      responseHashMatch: hash.responseHashMatch,
     };
     return response;
   }
 
   async #isNodeUnavailable(response: KasGateResponse): Promise<boolean> {
     if (response.status !== 503 || response.headers.get(HEADER_PAYMENT_RESPONSE) !== null) return false;
-    const [code] = await errorDetails(response.raw);
+    const [code] = errorDetailsFromText(await response.text());
     return code === "rpc_unavailable" || (code === "tx_rejected" && response.headers.has("retry-after"));
   }
 
@@ -868,11 +909,11 @@ export class KasGateClient {
       "X-KasGate-Trial",
       trialCallToHeader({ nonce: challenge.nonce, signature: this.#key.signMessage(challenge.message) }),
     );
-    const response = wrap(await this.#send(verb, url, { ...options, headers }));
+    const response = await wrap(await this.#send(verb, url, { ...options, headers }));
     const rawReceipt = response.headers.get(HEADER_TRIAL_RECEIPT);
     if (rawReceipt === null) {
       if (strict) {
-        const [code, message] = await errorDetails(response.raw);
+        const [code, message] = errorDetailsFromText(await response.text());
         if (response.status === 409) throw new PaymentReplayedError(409, code, message, response.raw);
         if (response.status === 402 && code === "payment_expired") {
           throw new PaymentExpiredError(402, code, message, response.raw);
