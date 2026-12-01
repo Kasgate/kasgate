@@ -142,6 +142,20 @@ class Settings(BaseSettings):
             raise ValueError("FAUCET_PRIVATE_KEY must be 64 hex characters")
         return SecretStr(raw)
 
+    # Shared secret for the internal paid-feed upstreams (GET /internal/feeds/*). KasGate injects it as the feed
+    # endpoint's upstream header, so the feeds are reachable only through the paid proxy. Unset = feeds return 404.
+    feed_secret: SecretStr | None = None
+
+    @field_validator("feed_secret")
+    @classmethod
+    def _feed_secret(cls, v: SecretStr | None) -> SecretStr | None:
+        if v is None or not v.get_secret_value().strip():
+            return None
+        raw = v.get_secret_value().strip()
+        if len(raw) < 32:
+            raise ValueError("FEED_SECRET must be at least 32 characters")
+        return SecretStr(raw)
+
     @property
     def faucet_enabled(self) -> bool:
         return self.faucet_private_key is not None
