@@ -1094,7 +1094,7 @@ class EndpointCreate(StrictModel):
     @field_validator("agent_roles")
     @classmethod
     def _roles(cls, v: list[AgentRole]) -> list[AgentRole]:
-        return _unique_roles(v)
+        return _unique_roles(v) or []
 
     @field_validator("allowed_methods")
     @classmethod
