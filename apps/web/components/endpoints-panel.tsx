@@ -117,6 +117,9 @@ export function EndpointsPanel({ endpoints, onChanged, onUnauthorized }: Props) 
                       </span>
                     ) : null}
                     {endpoint.category ? <span className="badge border-zinc-700 bg-zinc-900 text-zinc-400">{endpoint.category}</span> : null}
+                    {(endpoint.agent_roles ?? []).map((role) => (
+                      <span key={role} className="badge border-sky-800 bg-sky-500/10 text-sky-300" title="Agent role">{role}</span>
+                    ))}
                   </div>
                   <div className="mt-2 flex flex-wrap items-center gap-2">
                     <code className="max-w-full overflow-x-auto rounded border border-zinc-800 bg-zinc-950 px-2 py-1 font-mono text-xs text-kas-300">{endpoint.proxy_url}</code>
@@ -129,7 +132,7 @@ export function EndpointsPanel({ endpoints, onChanged, onUnauthorized }: Props) 
                 </div>
                 <div className="text-right">
                   <div className="font-mono text-lg font-semibold text-zinc-100">{listedPrice(endpoint).primary}</div>
-                  <div className="font-mono text-xs text-zinc-500">{listedPrice(endpoint).secondary} / call</div>
+                  <div className="font-mono text-xs text-zinc-500">{endpoint.pricing_mode === "metered" ? "billed from prepaid" : `${listedPrice(endpoint).secondary} / call`}</div>
                   <div className="mt-1 font-mono text-xs text-zinc-500">{endpoint.allowed_methods.join(" · ")}</div>
                 </div>
               </div>
