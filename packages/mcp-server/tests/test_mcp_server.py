@@ -496,8 +496,8 @@ async def test_search_catalog_forwards_role_and_max_kas() -> None:
     SEEN_CATALOG_PARAMS.clear()
     async with Client(server) as client:
         ok = await client.call_tool("search_catalog", {"role": "coding", "max_kas": 1.5})
-        bad_role = await client.call_tool("search_catalog", {"role": "wizard"}, raise_on_error=False)
-        bad_price = await client.call_tool("search_catalog", {"max_kas": 0}, raise_on_error=False)
+        bad_role = await client.call_tool("search_catalog", {"role": "wizard"})
+        bad_price = await client.call_tool("search_catalog", {"max_kas": 0})
     assert not ok.is_error
     assert SEEN_CATALOG_PARAMS[-1]["role"] == "coding"
     assert SEEN_CATALOG_PARAMS[-1]["max_kas"] == "1.5"
