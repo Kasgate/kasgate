@@ -98,6 +98,7 @@ def read_key_file(path: str, *, allow_insecure: bool = False) -> str:
 
 SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{1,62}[a-z0-9])$")
 ALLOWED_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
+AGENT_ROLES = ("research", "finance", "coding", "media", "scraping", "data", "agent-worker")
 MAX_RESULT_CHARS = 100_000
 _BAD_PATH_CHARS = re.compile(r"[\x00-\x1f\x7f\\#]")
 
@@ -483,13 +484,25 @@ def build_server(
 
     @server.tool()
     async def search_catalog(
-        query: str = "", limit: int = 50, cursor: str | None = None
+        query: str = "",
+        limit: int = 50,
+        cursor: str | None = None,
+        role: str | None = None,
+        max_kas: float | None = None,
     ) -> dict[str, Any]:
         """Search the public catalog of listed endpoints (GET /v1/catalog).
 
         `query` is matched as a case-insensitive substring of slug, name, or description. `limit` is 1-200
         (default 50). Pass `cursor` from a previous `next_cursor` to fetch the next page.
+        `role` keeps endpoints tagged with one agent role (research, finance, coding, media, scraping, data,
+        agent-worker). `max_kas` keeps KAS-priced endpoints at or below that price.
         """
+        if role is not None and role not in AGENT_ROLES:
+            raise ToolError(f"role must be one of: {', '.join(AGENT_ROLES)}")
+        if max_kas is not None and (
+            isinstance(max_kas, bool) or not isinstance(max_kas, int | float) or not 0 < max_kas <= 1_000_000
+        ):
+            raise ToolError("max_kas must be a number greater than 0 and at most 1000000")
         if (
             not isinstance(limit, int)
             or isinstance(limit, bool)
@@ -505,6 +518,10 @@ def build_server(
             params.append(f"q={quote(query.strip(), safe='')}")
         if cursor:
             params.append(f"cursor={quote(cursor, safe='')}")
+        if role is not None:
+            params.append(f"role={role}")
+        if max_kas is not None:
+            params.append(f"max_kas={Decimal(str(max_kas)):f}")
         return await get_json("/v1/catalog?" + "&".join(params))
 
     @server.tool()

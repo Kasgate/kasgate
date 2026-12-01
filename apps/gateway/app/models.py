@@ -164,6 +164,8 @@ class Endpoint(TimestampMixin, Base):
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     category: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    # CONTRACT v2.14: capability tags from AGENT_ROLES that tell AI agent buyers what the endpoint is for.
+    agent_roles: Mapped[list[str]] = mapped_column(ARRAY(String(20)), nullable=False, default=list, server_default="{}")
     upstream_url: Mapped[str] = mapped_column(Text, nullable=False)
     upstream_headers_encrypted: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
     price_currency: Mapped[PriceCurrency] = mapped_column(
@@ -201,6 +203,13 @@ class Endpoint(TimestampMixin, Base):
         Index("ix_endpoints_slug", "slug", unique=True),
         Index("ix_endpoints_merchant_id", "merchant_id"),
         Index("ix_endpoints_directory", "is_public_listed", "is_active"),
+        Index("ix_endpoints_category", "category"),
+        Index("ix_endpoints_agent_roles", "agent_roles", postgresql_using="gin"),
+        CheckConstraint(
+            "agent_roles <@ ARRAY['research', 'finance', 'coding', 'media', 'scraping', 'data', 'agent-worker']"
+            "::varchar[]",
+            name="agent_roles_known",
+        ),
         CheckConstraint(
             "(price_currency = 'KAS' AND price_sompi > 0 AND price_usd_micros IS NULL) OR "
             "(price_currency = 'USD' AND price_usd_micros > 0 AND price_sompi IS NULL)",

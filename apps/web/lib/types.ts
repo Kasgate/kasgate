@@ -598,11 +598,15 @@ export interface AuthVerifyRequest {
  * JSON integers server-side. KAS: send `price_sompi` and omit `price_usd_micros`. USD: send `price_usd_micros`
  * and omit `price_sompi`. `price_currency` defaults to KAS.
  */
+export const AGENT_ROLES = ["research", "finance", "coding", "media", "scraping", "data", "agent-worker"] as const;
+export type AgentRole = (typeof AGENT_ROLES)[number];
+
 export interface EndpointCreate {
   name: string;
   slug?: string | null;
   description?: string | null;
   category?: string | null;
+  agent_roles?: AgentRole[];
   upstream_url: string;
   upstream_headers?: Record<string, string>;
   price_currency?: PriceCurrency;
@@ -624,6 +628,7 @@ export interface EndpointUpdate {
   name?: string | null;
   description?: string | null;
   category?: string | null;
+  agent_roles?: AgentRole[];
   upstream_url?: string | null;
   upstream_headers?: Record<string, string> | null;
   price_currency?: PriceCurrency | null;
@@ -647,6 +652,7 @@ export interface EndpointRead {
   name: string;
   description: string | null;
   category: string | null;
+  agent_roles?: AgentRole[];
   upstream_url: string;
   price_currency: PriceCurrency;
   price_sompi: Sompi | null;

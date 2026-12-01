@@ -57,11 +57,15 @@ CATALOG = {
 }
 
 
+SEEN_CATALOG_PARAMS: list[dict[str, str]] = []
+
+
 def gateway_with_catalog(fake: FakeGateway):
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/v1/directory":
             return httpx.Response(200, json=DIRECTORY)
         if request.url.path == "/v1/catalog":
+            SEEN_CATALOG_PARAMS.append(dict(request.url.params))
             query = (request.url.params.get("q") or "").casefold()
             items = list(CATALOG["items"])
             if query:
@@ -148,7 +152,7 @@ async def test_server_exposes_the_directory_and_catalog_tools() -> None:
     assert set(tools["call_paid_endpoint"].input_schema["properties"]) == {"slug", "method", "path", "body", "max_price_kas"}
     assert tools["call_paid_endpoint"].input_schema["required"] == ["slug"]
     assert set(tools["call_with_budget"].input_schema["properties"]) == {"slug", "method", "path", "body", "max_price_kas"}
-    assert tools["search_catalog"].input_schema["properties"].keys() >= {"query", "limit", "cursor"}
+    assert tools["search_catalog"].input_schema["properties"].keys() >= {"query", "limit", "cursor", "role", "max_kas"}
     assert tools["inspect_endpoint"].input_schema["required"] == ["slug"]
     assert tools["get_budget"].input_schema.get("required") in (None, [])
 
@@ -485,6 +489,20 @@ async def test_search_catalog_and_inspect_endpoint() -> None:
     assert inspected["input_schema"] is None
     assert inspected["paid_url"].endswith("/p/demo-abc123")
     assert missing.is_error
+
+
+async def test_search_catalog_forwards_role_and_max_kas() -> None:
+    server, _ = make_server(FakeGateway())
+    SEEN_CATALOG_PARAMS.clear()
+    async with Client(server) as client:
+        ok = await client.call_tool("search_catalog", {"role": "coding", "max_kas": 1.5})
+        bad_role = await client.call_tool("search_catalog", {"role": "wizard"}, raise_on_error=False)
+        bad_price = await client.call_tool("search_catalog", {"max_kas": 0}, raise_on_error=False)
+    assert not ok.is_error
+    assert SEEN_CATALOG_PARAMS[-1]["role"] == "coding"
+    assert SEEN_CATALOG_PARAMS[-1]["max_kas"] == "1.5"
+    assert bad_role.is_error and bad_price.is_error
+    assert len(SEEN_CATALOG_PARAMS) == 1
 
 
 async def test_get_budget_and_budgeted_call_commits_spend() -> None:

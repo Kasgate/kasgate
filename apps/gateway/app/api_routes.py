@@ -28,7 +28,7 @@ from sqlalchemy import Date, cast, desc, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.config import X402_SCHEME, get_settings
+from app.config import SOMPI_PER_KAS, X402_SCHEME, get_settings
 from app.deps import RateProvider, get_db_session, get_http_client, get_oracle, get_redis, get_sessionmaker
 from app.models import Endpoint, Merchant, PriceCurrency, Settlement, SettlementStatus
 from app.openapi_import import (
@@ -54,6 +54,7 @@ from app.schemas import (
     PROXY_PATH_PREFIX,
     TAX_CSV_COLUMNS,
     TRIAL_SCHEME,
+    AgentRole,
     AuthChallenge,
     AuthChallengeRequest,
     AuthVerifyRequest,
@@ -115,6 +116,7 @@ router = APIRouter(prefix="/v1")
 DIRECTORY_CACHE_KEY = "kasgate:directory:v1"
 DIRECTORY_CACHE_TTL_SECONDS = 30
 DIRECTORY_MAX_ENTRIES = 1000
+MAX_KAS_FILTER = Decimal(1_000_000)
 DEFAULT_ANALYTICS_WINDOW_DAYS = 30
 MAX_SLUG_ATTEMPTS = 8
 SLUG_BASE_MAX_LENGTH = 55
@@ -409,6 +411,7 @@ async def create_endpoint(payload: EndpointCreate, merchant: CurrentMerchant, se
             name=payload.name,
             description=payload.description,
             category=payload.category,
+            agent_roles=list(payload.agent_roles),
             upstream_url=str(payload.upstream_url),
             upstream_headers_encrypted=encrypted,
             price_currency=payload.price_currency,
@@ -470,6 +473,7 @@ _NON_NULLABLE_UPDATE_FIELDS = frozenset(
         "prepaid_only",
         "free_trial_calls",
         "trial_daily_cap",
+        "agent_roles",
     }
 )
 _PRICE_UPDATE_FIELDS = frozenset({"price_currency", "price_sompi", "price_usd_micros"})
@@ -1009,6 +1013,7 @@ async def _build_directory(session: AsyncSession) -> DirectoryManifest:
             name=endpoint.name,
             description=endpoint.description,
             category=endpoint.category,
+            agent_roles=list(endpoint.agent_roles),
             merchant_display_name=display_name,
             pay_to=pay_to,
             price_currency=endpoint.price_currency,
@@ -1032,23 +1037,48 @@ async def _build_directory(session: AsyncSession) -> DirectoryManifest:
     )
 
 
-@router.get("/directory", response_model=DirectoryManifest, tags=["public"])
-async def directory(session: DbSession, redis: Annotated[Redis, Depends(get_redis)]) -> Response:
-    headers = {"Cache-Control": f"public, max-age={DIRECTORY_CACHE_TTL_SECONDS}"}
+async def _directory_body(session: AsyncSession, redis: Redis) -> str | bytes:
     try:
         cached = await redis.get(DIRECTORY_CACHE_KEY)
     except RedisError:
         logger.warning("directory cache read failed", exc_info=True)
         cached = None
-    if cached:
-        return Response(content=cached, media_type="application/json", headers=headers)
-    manifest = await _build_directory(session)
-    body = manifest.model_dump_json()
+    if isinstance(cached, str | bytes) and cached:
+        return cached
+    body = (await _build_directory(session)).model_dump_json()
     try:
         await redis.set(DIRECTORY_CACHE_KEY, body, ex=DIRECTORY_CACHE_TTL_SECONDS)
     except RedisError:
         logger.warning("directory cache write failed", exc_info=True)
-    return Response(content=body, media_type="application/json", headers=headers)
+    return body
+
+
+@router.get("/directory", response_model=DirectoryManifest, tags=["public"])
+async def directory(
+    session: DbSession,
+    redis: Annotated[Redis, Depends(get_redis)],
+    role: AgentRole | None = Query(default=None, description="Only endpoints tagged with this agent role."),
+    max_kas: Decimal | None = Query(
+        default=None,
+        gt=0,
+        le=MAX_KAS_FILTER,
+        decimal_places=8,
+        description="Only KAS-priced endpoints at or below this price.",
+    ),
+) -> Response:
+    headers = {"Cache-Control": f"public, max-age={DIRECTORY_CACHE_TTL_SECONDS}"}
+    body = await _directory_body(session, redis)
+    if role is None and max_kas is None:
+        return Response(content=body, media_type="application/json", headers=headers)
+    manifest = DirectoryManifest.model_validate_json(body)
+    max_sompi = max_kas_to_sompi(max_kas)
+    manifest.endpoints = [
+        entry
+        for entry in manifest.endpoints
+        if (role is None or role in entry.agent_roles)
+        and (max_sompi is None or (entry.price_sompi is not None and entry.price_sompi <= max_sompi))
+    ]
+    return Response(content=manifest.model_dump_json(), media_type="application/json", headers=headers)
 
 
 @router.get(
@@ -1175,6 +1205,8 @@ def _catalog_item(endpoint: Endpoint, *, network: str, paid_url: str) -> Catalog
         slug=endpoint.slug,
         name=endpoint.name,
         description=endpoint.description,
+        category=endpoint.category,
+        agent_roles=list(endpoint.agent_roles),
         methods=list(endpoint.allowed_methods),
         price_currency=endpoint.price_currency,
         price_sompi=endpoint.price_sompi,
@@ -1262,8 +1294,31 @@ def _catalog_headers(etag: str) -> dict[str, str]:
     }
 
 
-def _paginate_catalog(snapshot: dict[str, Any], *, limit: int, cursor: str | None, query: str) -> CatalogPage:
+def _matches_role_and_price(item: dict[str, Any], *, role: str | None, max_sompi: int | None) -> bool:
+    if role is not None and role not in (item.get("agent_roles") or []):
+        return False
+    if max_sompi is not None:
+        price = item.get("price_sompi")
+        return price is not None and int(price) <= max_sompi
+    return True
+
+
+def max_kas_to_sompi(max_kas: Decimal | None) -> int | None:
+    return None if max_kas is None else int(max_kas * SOMPI_PER_KAS)
+
+
+def _paginate_catalog(
+    snapshot: dict[str, Any],
+    *,
+    limit: int,
+    cursor: str | None,
+    query: str,
+    role: str | None = None,
+    max_sompi: int | None = None,
+) -> CatalogPage:
     entries: list[dict[str, Any]] = list(snapshot["entries"])
+    if role is not None or max_sompi is not None:
+        entries = [entry for entry in entries if _matches_role_and_price(entry["item"], role=role, max_sompi=max_sompi)]
     if query:
         needle = query.casefold()
 
@@ -1305,12 +1360,16 @@ async def build_catalog_response(
     limit: int,
     cursor: str | None,
     q: str | None,
+    role: str | None = None,
+    max_kas: Decimal | None = None,
 ) -> Response:
     query = (q or "").strip()
     if len(query) > CATALOG_QUERY_MAX_LENGTH:
         raise HTTPException(status_code=422, detail=f"q must be at most {CATALOG_QUERY_MAX_LENGTH} characters")
     snapshot = await _catalog_snapshot(session, redis)
-    page = _paginate_catalog(snapshot, limit=limit, cursor=cursor, query=query)
+    page = _paginate_catalog(
+        snapshot, limit=limit, cursor=cursor, query=query, role=role, max_sompi=max_kas_to_sompi(max_kas)
+    )
     body = page.model_dump_json()
     etag = f'"{hashlib.sha256(body.encode()).hexdigest()}"'
     headers = _catalog_headers(etag)
@@ -1327,9 +1386,19 @@ async def catalog(
     limit: int = Query(default=CATALOG_DEFAULT_LIMIT, ge=1, le=CATALOG_MAX_LIMIT),
     cursor: str | None = Query(default=None, min_length=1, max_length=200),
     q: str | None = Query(default=None, max_length=CATALOG_QUERY_MAX_LENGTH),
+    role: AgentRole | None = Query(default=None, description="Only endpoints tagged with this agent role."),
+    max_kas: Decimal | None = Query(
+        default=None,
+        gt=0,
+        le=MAX_KAS_FILTER,
+        decimal_places=8,
+        description="Only KAS-priced endpoints at or below this price.",
+    ),
 ) -> Response:
     """Public, paginated catalog of merchant-listed endpoints. Cacheable; never includes secrets or upstream URLs."""
-    return await build_catalog_response(session, redis, request, limit=limit, cursor=cursor, q=q)
+    return await build_catalog_response(
+        session, redis, request, limit=limit, cursor=cursor, q=q, role=role, max_kas=max_kas
+    )
 
 
 @well_known_router.get("/.well-known/x402", response_model=CatalogPage)
@@ -1340,9 +1409,19 @@ async def well_known_x402(
     limit: int = Query(default=CATALOG_DEFAULT_LIMIT, ge=1, le=CATALOG_MAX_LIMIT),
     cursor: str | None = Query(default=None, min_length=1, max_length=200),
     q: str | None = Query(default=None, max_length=CATALOG_QUERY_MAX_LENGTH),
+    role: AgentRole | None = Query(default=None, description="Only endpoints tagged with this agent role."),
+    max_kas: Decimal | None = Query(
+        default=None,
+        gt=0,
+        le=MAX_KAS_FILTER,
+        decimal_places=8,
+        description="Only KAS-priced endpoints at or below this price.",
+    ),
 ) -> Response:
     """Same catalog as GET /v1/catalog, at the x402 well-known path."""
-    return await build_catalog_response(session, redis, request, limit=limit, cursor=cursor, q=q)
+    return await build_catalog_response(
+        session, redis, request, limit=limit, cursor=cursor, q=q, role=role, max_kas=max_kas
+    )
 
 
 @router.get("/catalog/{slug}", response_model=CatalogEndpoint, tags=["public"])
