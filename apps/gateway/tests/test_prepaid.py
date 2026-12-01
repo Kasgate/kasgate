@@ -946,7 +946,7 @@ async def test_metered_endpoint_validation_and_catalog(client: httpx.AsyncClient
     body = created.json()
     assert body["pricing_mode"] == "metered" and body["unit"] == "response_kb"
     assert body["price_sompi"] == 1000 and body["prepaid_only"] is True
-    assert body["price_per_unit_kas"] == "0.00000100" and body["max_units_per_call"] == 10
+    assert body["price_per_unit_kas"] == "0.000001" and body["max_units_per_call"] == 10
 
     def metered(slug: str, keep_price: bool = False, **fields: Any) -> dict[str, Any]:
         payload = endpoint_payload(slug=slug, pricing_mode="metered", **fields)
@@ -969,7 +969,7 @@ async def test_metered_endpoint_validation_and_catalog(client: httpx.AsyncClient
 
     item = (await client.get("/v1/catalog/metered-api")).json()
     assert item["pricing_mode"] == "metered" and item["unit"] == "response_kb"
-    assert item["price_per_unit_kas"] == "0.00000100" and item["max_units_per_call"] == 10
+    assert item["price_per_unit_kas"] == "0.000001" and item["max_units_per_call"] == 10
     assert item["schemes"] == ["kasgate-prepaid-v1"]
     cheap = (await client.get("/v1/catalog/cheap")).json()
     assert cheap["pricing_mode"] == "flat" and cheap["unit"] is None
