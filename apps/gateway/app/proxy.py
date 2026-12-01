@@ -55,6 +55,7 @@ import json
 import logging
 import math
 import re
+import time
 import uuid
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
@@ -2170,14 +2171,80 @@ async def _load_prepaid_challenge(redis: Redis, nonce: str) -> StoredPrepaidChal
         return None
 
 
-def _prepaid_receipt_header(debit_id: uuid.UUID, nonce: str, amount: int, balance: int, status: str) -> str:
+def _prepaid_receipt_header(
+    debit_id: uuid.UUID,
+    nonce: str,
+    amount: int,
+    balance: int,
+    status: str,
+    metering: tuple[int, int, str] | None = None,
+) -> str:
     return PrepaidReceipt(
         debitId=debit_id,
         nonce=nonce,
         amountSompi=str(amount),
         balanceSompi=str(balance),
         status="refunded" if status == PREPAID_DEBIT_REFUNDED else "debited",
+        chargedSompi=None if metering is None else str(metering[1]),
+        units=None if metering is None else metering[0],
+        unit=None if metering is None else metering[2],
     ).to_header()
+
+
+def metered_charge(
+    endpoint: Endpoint, *, request_bytes: int, response_bytes: int, elapsed_seconds: float
+) -> tuple[int, int]:
+    """(units, charged sompi) for one metered call: at least one unit, at most `max_units_per_call`."""
+    if endpoint.unit == "request_kb":
+        raw = math.ceil(request_bytes / 1024)
+    elif endpoint.unit == "response_kb":
+        raw = math.ceil(response_bytes / 1024)
+    else:
+        raw = math.ceil(elapsed_seconds)
+    units = min(max(raw, 1), endpoint.max_units_per_call or 1)
+    return units, units * (endpoint.price_per_unit_sompi or 0)
+
+
+async def _settle_metered_debit(
+    session: AsyncSession, debit_id: uuid.UUID, charged: int, status_code: int
+) -> int | None:
+    """Keep `charged` of a metered debit and release the rest to the balance; the new balance, or None on failure."""
+    try:
+        debit = (
+            await session.execute(
+                select(PrepaidDebit)
+                .where(PrepaidDebit.id == debit_id, PrepaidDebit.status == PREPAID_DEBIT_DEBITED)
+                .with_for_update()
+            )
+        ).scalar_one_or_none()
+        if debit is None:
+            await session.rollback()
+            return None
+        kept = min(charged, debit.amount_sompi)
+        release = debit.amount_sompi - kept
+        restored_credit = debit.credit_sompi - min(debit.credit_sompi, kept)
+        balance = (
+            await session.execute(
+                update(PrepaidBalance)
+                .where(PrepaidBalance.id == debit.balance_id)
+                .values(
+                    balance_sompi=PrepaidBalance.balance_sompi + release,
+                    debited_sompi=PrepaidBalance.debited_sompi - release,
+                    credit_balance_sompi=PrepaidBalance.credit_balance_sompi + restored_credit,
+                    updated_at=func.now(),
+                )
+                .returning(PrepaidBalance.balance_sompi)
+            )
+        ).scalar_one()
+        debit.amount_sompi = kept
+        debit.credit_sompi = debit.credit_sompi - restored_credit
+        debit.upstream_status_code = status_code
+        await session.commit()
+        return int(balance)
+    except SQLAlchemyError:
+        await session.rollback()
+        logger.exception("could not settle metered prepaid debit %s", debit_id)
+        return None
 
 
 async def _debit_balance(
@@ -2438,6 +2505,8 @@ async def _pay_with_prepaid(
     except RedisError:
         logger.warning("could not consume prepaid challenge %s; the unique nonce still blocks reuse", nonce)
 
+    metering: tuple[int, int, str] | None = None
+    started = time.monotonic()
     try:
         result = await _call_upstream(client, method, prepared)
     except UpstreamFailedError as exc:
@@ -2461,6 +2530,21 @@ async def _pay_with_prepaid(
         refunded = await refund_prepaid_debit(session, redis, debit_id, result.status_code)
         status = PREPAID_DEBIT_DEBITED if refunded is None else PREPAID_DEBIT_REFUNDED
         balance = balance if refunded is None else refunded
+    elif endpoint.pricing_mode == "metered":
+        units, charged = metered_charge(
+            endpoint,
+            request_bytes=len(prepared.body),
+            response_bytes=len(result.body),
+            elapsed_seconds=time.monotonic() - started,
+        )
+        settled = await _settle_metered_debit(session, debit_id, charged, result.status_code)
+        if settled is None:
+            await _record_debit_status(session, debit_id, result.status_code)
+            charged = stored.amount_sompi
+        else:
+            balance = settled
+        status = PREPAID_DEBIT_DEBITED
+        metering = (units, charged, endpoint.unit or "")
     else:
         await _record_debit_status(session, debit_id, result.status_code)
         status = PREPAID_DEBIT_DEBITED
@@ -2468,7 +2552,7 @@ async def _pay_with_prepaid(
     for name, value in result.headers:
         response.raw_headers.append((name.lower().encode("latin-1"), value.encode("latin-1")))
     response.headers[HEADER_PREPAID_RECEIPT] = _prepaid_receipt_header(
-        debit_id, nonce, stored.amount_sompi, balance, status
+        debit_id, nonce, stored.amount_sompi, balance, status, metering
     )
     return response
 

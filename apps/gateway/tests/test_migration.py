@@ -15,7 +15,7 @@ from sqlalchemy.pool import NullPool
 from app.models import Base
 from tests.conftest import PgServer, alembic_config
 
-HEAD_REVISION = "0010_agent_roles"
+HEAD_REVISION = "0011_metered_pricing"
 
 
 def _diff(connection: Connection) -> list[Any]:

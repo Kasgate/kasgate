@@ -918,3 +918,104 @@ async def test_merchant_ledger_routes(
     empty = await client.get("/v1/prepaid/balance", params={"slug": "elsewhere", "payer_address": PAYER_ADDRESS})
     assert empty.status_code == 200 and empty.json()["spendable_sompi"] == "0"
     assert empty.json()["balance_sompi"] is None
+
+
+# ---------------------------------------------------------------- metered pricing (CONTRACT v2.15)
+
+
+async def _create_metered(client: httpx.AsyncClient, seed: Seed, **overrides: Any) -> httpx.Response:
+    from tests.test_api import bearer, endpoint_payload
+
+    payload = endpoint_payload(
+        slug="metered-api",
+        pricing_mode="metered",
+        unit="response_kb",
+        price_per_unit_kas="0.000001",
+        max_units_per_call=10,
+        **overrides,
+    )
+    payload.pop("price_sompi", None)
+    return await client.post("/v1/endpoints", json=payload, headers=bearer(seed))
+
+
+async def test_metered_endpoint_validation_and_catalog(client: httpx.AsyncClient, shop: Seed) -> None:
+    from tests.test_api import bearer, endpoint_payload
+
+    created = await _create_metered(client, shop)
+    assert created.status_code == 201, created.text
+    body = created.json()
+    assert body["pricing_mode"] == "metered" and body["unit"] == "response_kb"
+    assert body["price_sompi"] == 1000 and body["prepaid_only"] is True
+    assert body["price_per_unit_kas"] == "0.00000100" and body["max_units_per_call"] == 10
+
+    def metered(slug: str, keep_price: bool = False, **fields: Any) -> dict[str, Any]:
+        payload = endpoint_payload(slug=slug, pricing_mode="metered", **fields)
+        if not keep_price:
+            payload.pop("price_sompi", None)
+        return payload
+
+    bad_payloads = [
+        endpoint_payload(unit="second"),
+        metered("m2", unit="second"),
+        metered("m3", unit="bytes", price_per_unit_kas="1", max_units_per_call=1),
+        metered("m4", unit="second", price_per_unit_kas="1", max_units_per_call=0),
+        metered("m5", keep_price=True, unit="second", price_per_unit_kas="1", max_units_per_call=2),
+        metered("m6", unit="second", price_per_unit_kas="0.000000001", max_units_per_call=2),
+        metered("m7", unit="second", price_per_unit_kas="1", max_units_per_call=2, price_currency="USD"),
+    ]
+    for payload in bad_payloads:
+        response = await client.post("/v1/endpoints", json=payload, headers=bearer(shop))
+        assert response.status_code == 422, payload
+
+    item = (await client.get("/v1/catalog/metered-api")).json()
+    assert item["pricing_mode"] == "metered" and item["unit"] == "response_kb"
+    assert item["price_per_unit_kas"] == "0.00000100" and item["max_units_per_call"] == 10
+    assert item["schemes"] == ["kasgate-prepaid-v1"]
+    cheap = (await client.get("/v1/catalog/cheap")).json()
+    assert cheap["pricing_mode"] == "flat" and cheap["unit"] is None
+
+    patched = await client.patch(f"/v1/endpoints/{body['id']}", json={"max_units_per_call": 20}, headers=bearer(shop))
+    assert patched.status_code == 200 and patched.json()["price_sompi"] == 2000
+    rejected = await client.patch(f"/v1/endpoints/{body['id']}", json={"price_sompi": 5}, headers=bearer(shop))
+    assert rejected.status_code == 422
+    flat_patch = await client.patch(f"/v1/endpoints/{shop.endpoint_id}", json={"unit": "second"}, headers=bearer(shop))
+    assert flat_patch.status_code == 422
+
+
+async def test_metered_call_reserves_the_max_and_keeps_only_the_measured_units(
+    client: httpx.AsyncClient,
+    shop: Seed,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    upstream: Upstream,
+) -> None:
+    await fund(client)
+    assert (await _create_metered(client, shop)).status_code == 201
+
+    upstream.handler = lambda request: httpx.Response(200, content=b"x" * 2500)
+    challenge = await get_debit_challenge(client, slug="metered-api")
+    assert challenge.amount_sompi == "1000"
+    response = await client.get("/p/metered-api", headers={HEADER_PREPAID_DEBIT: debit_header(challenge)})
+    assert response.status_code == 200, response.text
+    receipt = receipt_of(response)
+    assert receipt.amountSompi == "1000" and receipt.chargedSompi == "300"
+    assert (receipt.units, receipt.unit) == (3, "response_kb")
+    assert receipt.balanceSompi == str(CREDIT_SOMPI - 300)
+    balance = await balance_row(sessionmaker, shop.merchant_id)
+    assert balance is not None
+    assert (balance.balance_sompi, balance.debited_sompi) == (CREDIT_SOMPI - 300, 300)
+    async with sessionmaker() as session:
+        debit = (await session.execute(select(PrepaidDebit))).scalar_one()
+    assert debit.amount_sompi == 300 and debit.status == "debited" and debit.upstream_status_code == 200
+
+    upstream.handler = lambda request: httpx.Response(200, content=b"y" * 50_000)
+    capped = await prepaid_call(client, slug="metered-api")
+    capped_receipt = receipt_of(capped)
+    assert (capped_receipt.units, capped_receipt.chargedSompi) == (10, "1000")
+    balance = await balance_row(sessionmaker, shop.merchant_id)
+    assert balance is not None and balance.balance_sompi == CREDIT_SOMPI - 1300
+
+    upstream.handler = lambda request: httpx.Response(503, content=b"down")
+    failed = await prepaid_call(client, slug="metered-api")
+    assert receipt_of(failed).status == "refunded" and receipt_of(failed).chargedSompi is None
+    balance = await balance_row(sessionmaker, shop.merchant_id)
+    assert balance is not None and balance.balance_sompi == CREDIT_SOMPI - 1300

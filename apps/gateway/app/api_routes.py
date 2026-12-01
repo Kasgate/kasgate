@@ -82,6 +82,7 @@ from app.schemas import (
     TaxReportRow,
     X402ErrorBody,
     check_on_chain_price,
+    kas_to_sompi_exact,
     min_price_sompi,
     sompi_to_kas,
     usd_micros_to_usd,
@@ -412,6 +413,12 @@ async def create_endpoint(payload: EndpointCreate, merchant: CurrentMerchant, se
             description=payload.description,
             category=payload.category,
             agent_roles=list(payload.agent_roles),
+            pricing_mode=payload.pricing_mode,
+            unit=payload.unit,
+            price_per_unit_sompi=(
+                None if payload.price_per_unit_kas is None else kas_to_sompi_exact(payload.price_per_unit_kas)
+            ),
+            max_units_per_call=payload.max_units_per_call,
             upstream_url=str(payload.upstream_url),
             upstream_headers_encrypted=encrypted,
             price_currency=payload.price_currency,
@@ -474,8 +481,29 @@ _NON_NULLABLE_UPDATE_FIELDS = frozenset(
         "free_trial_calls",
         "trial_daily_cap",
         "agent_roles",
+        "unit",
+        "price_per_unit_kas",
+        "max_units_per_call",
     }
 )
+_METERED_UPDATE_FIELDS = frozenset({"unit", "price_per_unit_kas", "max_units_per_call"})
+
+
+def _apply_metered_update(endpoint: Endpoint, changes: dict[str, Any]) -> None:
+    """Edit a metered endpoint's unit price terms and re-derive its maximum charge (`price_sompi`)."""
+    if endpoint.pricing_mode != "metered" or endpoint.price_per_unit_sompi is None:
+        raise HTTPException(
+            status_code=422, detail="unit, price_per_unit_kas and max_units_per_call apply to metered endpoints only"
+        )
+    if "unit" in changes:
+        endpoint.unit = changes.pop("unit")
+    if "price_per_unit_kas" in changes:
+        endpoint.price_per_unit_sompi = kas_to_sompi_exact(changes.pop("price_per_unit_kas"))
+    if "max_units_per_call" in changes:
+        endpoint.max_units_per_call = changes.pop("max_units_per_call")
+    endpoint.price_sompi = endpoint.price_per_unit_sompi * (endpoint.max_units_per_call or 1)
+
+
 _PRICE_UPDATE_FIELDS = frozenset({"price_currency", "price_sompi", "price_usd_micros"})
 
 
@@ -512,6 +540,15 @@ async def update_endpoint(
     nulled = sorted(name for name in _NON_NULLABLE_UPDATE_FIELDS if name in changes and changes[name] is None)
     if nulled:
         raise HTTPException(status_code=422, detail=f"fields cannot be null: {', '.join(nulled)}")
+    if endpoint.pricing_mode == "metered" and (
+        changes.keys() & _PRICE_UPDATE_FIELDS or changes.get("prepaid_only", True) is False
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail="a metered endpoint is prepaid-only and priced by price_per_unit_kas * max_units_per_call",
+        )
+    if changes.keys() & _METERED_UPDATE_FIELDS:
+        _apply_metered_update(endpoint, changes)
     if changes.keys() & _PRICE_UPDATE_FIELDS:
         _apply_price_update(endpoint, changes)
     if "upstream_headers" in changes:
@@ -1207,6 +1244,12 @@ def _catalog_item(endpoint: Endpoint, *, network: str, paid_url: str) -> Catalog
         description=endpoint.description,
         category=endpoint.category,
         agent_roles=list(endpoint.agent_roles),
+        pricing_mode=endpoint.pricing_mode,
+        unit=endpoint.unit,
+        price_per_unit_kas=(
+            None if endpoint.price_per_unit_sompi is None else sompi_to_kas(endpoint.price_per_unit_sompi)
+        ),
+        max_units_per_call=endpoint.max_units_per_call,
         methods=list(endpoint.allowed_methods),
         price_currency=endpoint.price_currency,
         price_sompi=endpoint.price_sompi,
