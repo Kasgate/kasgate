@@ -6,7 +6,7 @@ import { ADDRESS_PREFIX } from "@/lib/config";
 import { microsToUsdPlain, parseUsdToMicros } from "@/lib/format";
 import { formatKas, formatSompi, meetsOutputFloor, minPriceReason, parseKasToSompi, sompiToKasPlain } from "@/lib/sompi";
 import { usePricing } from "@/lib/use-pricing";
-import { AGENT_ROLES, HTTP_METHODS, PREPAID_EXPIRY_DAYS_MAX, TRIAL_DAILY_CAP_DEFAULT, TRIAL_DAILY_CAP_MAX, TRIAL_MAX_CALLS, type AgentRole, type EndpointCreate, type EndpointRead, type EndpointUpdate, type HttpMethod, type PriceCurrency } from "@/lib/types";
+import { METERING_UNITS, METERING_UNIT_LABELS, AGENT_ROLES, HTTP_METHODS, PREPAID_EXPIRY_DAYS_MAX, TRIAL_DAILY_CAP_DEFAULT, TRIAL_DAILY_CAP_MAX, TRIAL_MAX_CALLS, type AgentRole, type EndpointCreate, type EndpointRead, type EndpointUpdate, type HttpMethod, type MeteringUnit, type PriceCurrency } from "@/lib/types";
 import { checkEndpointName, checkFreeTrialCalls, checkOptionalSlug, checkTrialDailyCap, checkUpstreamUrl, parseExpiryDaysInput } from "@/lib/validation";
 import { FeeSplitView } from "./fee-split";
 import { CurrencyToggle, ErrorBanner, Field, Toggle } from "./ui";
@@ -46,6 +46,10 @@ export function EndpointForm(props: Props) {
   const [description, setDescription] = useState(initial?.description ?? "");
   const [listed, setListed] = useState(initial?.is_public_listed ?? true);
   const [prepaidOnly, setPrepaidOnly] = useState(initial?.prepaid_only ?? false);
+  const [metered, setMetered] = useState(initial?.pricing_mode === "metered");
+  const [meterUnit, setMeterUnit] = useState<MeteringUnit>(initial?.unit ?? "response_kb");
+  const [unitPrice, setUnitPrice] = useState(initial?.price_per_unit_kas ?? "");
+  const [maxUnits, setMaxUnits] = useState(initial?.max_units_per_call ? String(initial.max_units_per_call) : "");
   const [freeTrials, setFreeTrials] = useState(String(initial?.free_trial_calls ?? 0));
   const [dailyCap, setDailyCap] = useState(String(initial?.trial_daily_cap ?? TRIAL_DAILY_CAP_DEFAULT));
   const [expiryDays, setExpiryDays] = useState(initial?.prepaid_expiry_days == null ? "" : String(initial.prepaid_expiry_days));
@@ -69,7 +73,11 @@ export function EndpointForm(props: Props) {
     if (!n.ok) out.name = n.error;
     const u = checkUpstreamUrl(upstreamUrl);
     if (!u.ok) out.url = u.error;
-    if (currency === "USD") {
+    if (metered) {
+      const unitSompi = parseKasToSompi(unitPrice);
+      if (unitSompi === null || unitSompi <= 0n) out.price = "Enter a price per unit in KAS above 0, e.g. 0.001 (up to 8 decimals)";
+      else if (!/^\d{1,7}$/.test(maxUnits.trim()) || Number(maxUnits.trim()) < 1 || Number(maxUnits.trim()) > 1000000) out.price = "Enter a max units per call from 1 to 1000000";
+    } else if (currency === "USD") {
       if (micros === null) out.price = "Enter a price in USD, e.g. 1.50 (up to 6 decimals)";
     } else if (sompi === null) out.price = "Enter a price in KAS, e.g. 6.67 (up to 8 decimals)";
     else if (prepaidOnly) {
@@ -88,7 +96,7 @@ export function EndpointForm(props: Props) {
       else if (headerValue === "" || /[\r\n]/.test(headerValue)) out.header = "Enter a single-line header value";
     }
     return out;
-  }, [name, upstreamUrl, currency, sompi, micros, methods, slug, headerName, headerValue, props.mode, pricing, prepaidOnly, freeTrials, dailyCap, expiryDays]);
+  }, [name, upstreamUrl, currency, sompi, micros, methods, slug, headerName, headerValue, props.mode, pricing, prepaidOnly, metered, unitPrice, maxUnits, freeTrials, dailyCap, expiryDays]);
 
   const minPriceHint = prepaidOnly
     ? currency === "USD"
@@ -117,7 +125,9 @@ export function EndpointForm(props: Props) {
     const expiry = parseExpiryDaysInput(expiryDays);
     if (!expiry.ok) return;
     const priceFields =
-      currency === "USD"
+      metered
+        ? {}
+        : currency === "USD"
         ? { price_currency: "USD" as const, price_usd_micros: micros!.toString() }
         : { price_currency: "KAS" as const, price_sompi: sompi!.toString() };
     if (props.mode === "create") {
@@ -135,6 +145,12 @@ export function EndpointForm(props: Props) {
       if (expiry.value !== null) payload.prepaid_expiry_days = expiry.value;
       if (category.trim()) payload.category = category.trim();
       payload.agent_roles = roles;
+      if (metered) {
+        payload.pricing_mode = "metered";
+        payload.unit = meterUnit;
+        payload.price_per_unit_kas = unitPrice.trim();
+        payload.max_units_per_call = Number(maxUnits.trim());
+      }
       if (description.trim()) payload.description = description.trim();
       if (slug.trim()) payload.slug = slug.trim().toLowerCase();
       props.onSubmit(payload);
@@ -150,6 +166,7 @@ export function EndpointForm(props: Props) {
         trial_daily_cap: Number(dailyCap.trim()),
         prepaid_expiry_days: expiry.value,
         category: category.trim() === "" ? null : category.trim(),
+        ...(metered ? { unit: meterUnit, price_per_unit_kas: unitPrice.trim(), max_units_per_call: Number(maxUnits.trim()) } : {}),
         agent_roles: roles,
         description: description.trim() === "" ? null : description.trim(),
       };
@@ -206,6 +223,27 @@ export function EndpointForm(props: Props) {
         </Field>
       </div>
 
+      {props.mode === "create" ? (
+        <Field label="Pricing" htmlFor={`${uid}-pricing`} hint="Metered bills actual usage from the buyer's prepaid balance, up to the max per call">
+          <select id={`${uid}-pricing`} className="input" value={metered ? "metered" : "flat"} onChange={(e) => { const on = e.target.value === "metered"; setMetered(on); if (on) { setPrepaidOnly(true); setCurrency("KAS"); } }}>
+            <option value="flat">Flat</option>
+            <option value="metered">Metered</option>
+          </select>
+        </Field>
+      ) : null}
+      {metered ? (
+        <Field label="Metered price" htmlFor={`${uid}-unit-price`} error={show("price")} hint="The max charge per call is price per unit × max units">
+          <div className="grid gap-3 sm:grid-cols-3">
+            <select id={`${uid}-unit`} className="input" value={meterUnit} onChange={(e) => setMeterUnit(e.target.value as MeteringUnit)}>
+              {METERING_UNITS.map((u) => (
+                <option key={u} value={u}>{METERING_UNIT_LABELS[u]}</option>
+              ))}
+            </select>
+            <input id={`${uid}-unit-price`} className="input font-mono" value={unitPrice} onChange={(e) => setUnitPrice(e.target.value)} placeholder="Price per unit (KAS)" inputMode="decimal" autoComplete="off" />
+            <input id={`${uid}-max-units`} className="input font-mono" value={maxUnits} onChange={(e) => setMaxUnits(e.target.value)} placeholder="Max units per call" inputMode="numeric" autoComplete="off" />
+          </div>
+        </Field>
+      ) : (
       <Field label={`Price per call (${currency})`} htmlFor={`${uid}-price`} error={show("price")} hint={minPriceHint}>
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
           <CurrencyToggle id={`${uid}-currency`} value={currency} onChange={setCurrency} />
@@ -223,6 +261,7 @@ export function EndpointForm(props: Props) {
           </div>
         </div>
       </Field>
+      )}
 
       {currency === "KAS" && !prepaidOnly && sompi !== null && pricing.status === "ready" && meetsOutputFloor(sompi, pricing.minOutput) ? <FeeSplitView totalSompi={sompi} minOutput={pricing.minOutput} /> : null}
 

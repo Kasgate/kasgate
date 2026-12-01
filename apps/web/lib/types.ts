@@ -598,6 +598,14 @@ export interface AuthVerifyRequest {
  * JSON integers server-side. KAS: send `price_sompi` and omit `price_usd_micros`. USD: send `price_usd_micros`
  * and omit `price_sompi`. `price_currency` defaults to KAS.
  */
+export const METERING_UNITS = ["request_kb", "response_kb", "second"] as const;
+export type MeteringUnit = (typeof METERING_UNITS)[number];
+export const METERING_UNIT_LABELS: Record<MeteringUnit, string> = {
+  request_kb: "per KB in",
+  response_kb: "per KB out",
+  second: "per second",
+};
+
 export const AGENT_ROLES = ["research", "finance", "coding", "media", "scraping", "data", "agent-worker"] as const;
 export type AgentRole = (typeof AGENT_ROLES)[number];
 
@@ -607,6 +615,10 @@ export interface EndpointCreate {
   description?: string | null;
   category?: string | null;
   agent_roles?: AgentRole[];
+  pricing_mode?: "flat" | "metered";
+  unit?: MeteringUnit;
+  price_per_unit_kas?: string;
+  max_units_per_call?: number;
   upstream_url: string;
   upstream_headers?: Record<string, string>;
   price_currency?: PriceCurrency;
@@ -629,6 +641,9 @@ export interface EndpointUpdate {
   description?: string | null;
   category?: string | null;
   agent_roles?: AgentRole[];
+  unit?: MeteringUnit;
+  price_per_unit_kas?: string;
+  max_units_per_call?: number;
   upstream_url?: string | null;
   upstream_headers?: Record<string, string> | null;
   price_currency?: PriceCurrency | null;
@@ -653,6 +668,10 @@ export interface EndpointRead {
   description: string | null;
   category: string | null;
   agent_roles?: AgentRole[];
+  pricing_mode?: "flat" | "metered";
+  unit?: MeteringUnit | null;
+  price_per_unit_kas?: string | null;
+  max_units_per_call?: number | null;
   upstream_url: string;
   price_currency: PriceCurrency;
   price_sompi: Sompi | null;
