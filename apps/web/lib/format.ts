@@ -1,6 +1,6 @@
 import { MAX_USD_MICROS, USD_MICROS_PER_DOLLAR } from "./config";
 import { formatKas, formatSompi } from "./sompi";
-import type { PriceCurrency, Sompi } from "./types";
+import { METERING_UNIT_LABELS, type MeteringUnit, type PriceCurrency, type Sompi } from "./types";
 
 /** USD decimal string (up to 8 dp from the gateway) -> "$1,234.50" keeping every significant digit. */
 export function formatUsd(value: string | null | undefined, minFraction = 2): string {
@@ -62,7 +62,15 @@ export function listedPrice(entry: {
   price_currency: PriceCurrency;
   price_sompi: Sompi | null;
   price_usd: string | null;
+  pricing_mode?: "flat" | "metered";
+  unit?: MeteringUnit | null;
+  price_per_unit_kas?: string | null;
+  max_units_per_call?: number | null;
 }): ListedPrice {
+  if (entry.pricing_mode === "metered" && entry.unit && entry.price_per_unit_kas) {
+    const label = METERING_UNIT_LABELS[entry.unit].replace(/^per /, "");
+    return { primary: `Metered: ${entry.price_per_unit_kas} KAS per ${label}, max ${entry.max_units_per_call ?? "—"}`, secondary: "prepaid" };
+  }
   if (entry.price_currency === "USD") {
     return { primary: formatUsd(entry.price_usd), secondary: "USD" };
   }
