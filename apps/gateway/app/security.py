@@ -40,6 +40,7 @@ from app.schemas import (
     HEADER_PAYMENT_SIGNATURE,
     HEADER_PREPAID_DEBIT,
     HEADER_PREPAID_RECEIPT,
+    HEADER_RESPONSE_HASH,
     HEADER_TRIAL_CALL,
     HEADER_TRIAL_LIMIT,
     HEADER_TRIAL_OFFER,
@@ -94,6 +95,7 @@ PAYMENT_HEADERS: frozenset[str] = frozenset(
         HEADER_TRIAL_LIMIT.lower(),
         HEADER_TRIAL_REMAINING.lower(),
         HEADER_FAILED_DELIVERY_CREDIT.lower(),
+        HEADER_RESPONSE_HASH.lower(),
     }
 )
 FORBIDDEN_UPSTREAM_HEADER_NAMES: frozenset[str] = (

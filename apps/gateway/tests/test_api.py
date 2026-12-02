@@ -472,7 +472,7 @@ async def test_cors_exposes_payment_headers(client: httpx.AsyncClient, seeded: S
     response = await client.get("/p/weather", headers={"Origin": "http://localhost:3000"})
     assert response.status_code == 402
     exposed = response.headers["access-control-expose-headers"].lower()
-    for name in ("payment-required", "payment-signature", "payment-response"):
+    for name in ("payment-required", "payment-signature", "payment-response", "x-kasgate-response-hash"):
         assert name in exposed
     preflight = await client.options(
         "/p/weather",

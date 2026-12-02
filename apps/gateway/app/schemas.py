@@ -73,6 +73,7 @@ HEADER_TRIAL_LIMIT = "X-KasGate-Trial-Limit"
 HEADER_TRIAL_REMAINING = "X-KasGate-Trial-Remaining"
 # Failed-delivery auto-credit: on the failing response when the call was credited back to prepaid there and then.
 HEADER_FAILED_DELIVERY_CREDIT = "X-KasGate-Credit"
+HEADER_RESPONSE_HASH = "X-KasGate-Response-Hash"
 # CONTRACT v2.14: failed-delivery credits returned by signed POST /v1/prepaid/credits/status.
 CREDIT_STATUS_ACTION = "credits"
 DEFAULT_CREDIT_STATUS_LIMIT = 10

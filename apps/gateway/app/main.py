@@ -35,6 +35,7 @@ from app.schemas import (
     HEADER_PAYMENT_RESPONSE,
     HEADER_PAYMENT_SIGNATURE,
     HEADER_PREPAID_RECEIPT,
+    HEADER_RESPONSE_HASH,
     HEADER_TRIAL_LIMIT,
     HEADER_TRIAL_OFFER,
     HEADER_TRIAL_RECEIPT,
@@ -114,6 +115,7 @@ def create_app() -> FastAPI:
             HEADER_TRIAL_LIMIT,
             HEADER_TRIAL_REMAINING,
             HEADER_FAILED_DELIVERY_CREDIT,
+            HEADER_RESPONSE_HASH,
         ],
         max_age=600,
     )
