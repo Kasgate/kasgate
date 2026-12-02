@@ -74,6 +74,29 @@ refunds status challenge). Each page needs a fresh challenge. The status body ta
 limit (default 10, max 100) and returns next_cursor. Each credit has credit_id, the same ledger id as creditId
 on X-KasGate-Credit. The unsigned credits and refunds challenges do not include spendable_sompi or refundable_sompi; read those on the signed status (or on GET /v1/prepaid/balance). The credits cursor is tamper-evident by binding, not a secret.
 
+
+## Metered pricing (CONTRACT v2.15)
+
+An endpoint with pricing_mode "metered" is prepaid-only and priced in KAS. It requires unit, price_per_unit_kas
+and max_units_per_call (unit, price_per_unit_kas and max_units_per_call are rejected unless pricing_mode is
+metered). unit is one of request_kb, response_kb, or second. price_per_unit_kas is a positive KAS amount with at
+most 8 decimal places, at most 1000 KAS. max_units_per_call is an integer from 1 to 1000000. price_sompi is
+derived as price_per_unit_kas * max_units_per_call (omit it on create); that value is the maximum charge per
+call.
+
+A metered call reserves that maximum (price_sompi) from the prepaid balance on the signed debit, the same way a
+flat prepaid call reserves its price. After the upstream returns a non-5xx response, the gateway measures units:
+ceil(request body bytes / 1024) for request_kb, ceil(response body bytes / 1024) for response_kb, or
+ceil(elapsed seconds) for second; then units = min(max(raw, 1), max_units_per_call) and the kept charge is
+units * price_per_unit_kas (in sompi). The unused part of the reserve is released back to the prepaid balance.
+If the upstream does not respond or returns 5xx, the debit is refunded instead of being measured.
+
+The X-KasGate-Prepaid-Receipt body is Base64(JSON{debitId, nonce, amountSompi, balanceSompi, status,
+chargedSompi?, units?, unit?}). amountSompi is the reserved maximum. On a metered call that was measured,
+chargedSompi is the sompi kept, units is the billed unit count, and unit is the endpoint unit (request_kb,
+response_kb, or second). Those three fields are omitted on a flat prepaid receipt (and when a metered debit is
+refunded without being measured).
+
 ## Free trial calls (kasgate-trial-v1)
 
 Some endpoints give each buyer key a few free calls. Their 402 carries X-KasGate-Trial-Offer (and the same

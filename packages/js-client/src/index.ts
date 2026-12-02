@@ -117,10 +117,13 @@ export {
   buildPrepaidRefundsReadMessage,
   buildPrepaidSignedReadMessage,
   parsePrepaidBalance,
+  parsePrepaidReceipt,
   parsePrepaidRefund,
   prepaidBodyHash,
+  prepaidReceiptFromHeader,
   slugOf,
   type PrepaidBalance,
+  type PrepaidReceipt,
   type PrepaidRefund,
 } from "./prepaid.js";
 export {

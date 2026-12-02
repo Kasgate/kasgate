@@ -6,13 +6,14 @@ import {
   PREPAID_BALANCE_READ_PURPOSE,
   PREPAID_EMPTY_BODY_HASH,
   PREPAID_REFUND_PURPOSE,
+  NONCE_RE,
   PREPAID_REFUNDS_READ_PURPOSE,
   PROXY_PATH_RE,
   SLUG_RE,
   UUID_RE,
 } from "./constants.js";
 import { InvalidChallengeError } from "./errors.js";
-import { isRecord } from "./protocol.js";
+import { decodeHeaderJson, isRecord } from "./protocol.js";
 
 export type BuyerReadPurpose =
   | typeof PREPAID_BALANCE_READ_PURPOSE
@@ -183,6 +184,76 @@ export function slugOf(path: string): string {
     throw new InvalidChallengeError(`${JSON.stringify(path)} is not a KasGate proxy path (/p/<slug>...)`);
   }
   return match[1];
+}
+
+
+/** Positive sompi string, matching Python `PositiveSompiStr` / gateway `SompiStr`: `^[1-9][0-9]{0,17}$`. */
+const POSITIVE_SOMPI_RE = /^[1-9][0-9]{0,17}$/;
+
+export interface PrepaidReceipt {
+  debitId: string;
+  nonce: string;
+  amountSompi: string;
+  balanceSompi: string;
+  status: "debited" | "refunded";
+  /** Metered endpoints only: `amountSompi` is the reserved maximum; this is what the call cost. */
+  chargedSompi: string | null;
+  units: number | null;
+  unit: string | null;
+}
+
+function optionalChargedSompi(value: unknown): string | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "string" || !POSITIVE_SOMPI_RE.test(value)) {
+    throw new Error("chargedSompi is not a positive sompi string");
+  }
+  return value;
+}
+
+function optionalUnits(value: unknown): number | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value === "number" && Number.isInteger(value)) return value;
+  if (typeof value === "string" && /^-?[0-9]+$/.test(value)) return Number(value);
+  throw new Error("units is invalid");
+}
+
+function optionalUnit(value: unknown): string | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "string") throw new Error("unit is invalid");
+  return value;
+}
+
+export function parsePrepaidReceipt(data: unknown): PrepaidReceipt {
+  if (!isRecord(data)) throw new Error("prepaid receipt is not an object");
+  if (typeof data.debitId !== "string" || !UUID_RE.test(data.debitId)) {
+    throw new Error("debitId is not a UUID");
+  }
+  if (typeof data.nonce !== "string" || !NONCE_RE.test(data.nonce)) {
+    throw new Error("prepaid receipt nonce is invalid");
+  }
+  if (typeof data.amountSompi !== "string" || !POSITIVE_SOMPI_RE.test(data.amountSompi)) {
+    throw new Error("amountSompi is invalid");
+  }
+  if (typeof data.balanceSompi !== "string" || !BALANCE_STR_RE.test(data.balanceSompi)) {
+    throw new Error("balanceSompi is invalid");
+  }
+  if (data.status !== "debited" && data.status !== "refunded") {
+    throw new Error("prepaid receipt status is invalid");
+  }
+  return {
+    debitId: data.debitId,
+    nonce: data.nonce,
+    amountSompi: data.amountSompi,
+    balanceSompi: data.balanceSompi,
+    status: data.status,
+    chargedSompi: optionalChargedSompi(data.chargedSompi),
+    units: optionalUnits(data.units),
+    unit: optionalUnit(data.unit),
+  };
+}
+
+export function prepaidReceiptFromHeader(value: string): PrepaidReceipt {
+  return parsePrepaidReceipt(decodeHeaderJson(value));
 }
 
 export { PREPAID_BALANCE_READ_PURPOSE, PREPAID_REFUNDS_READ_PURPOSE };
