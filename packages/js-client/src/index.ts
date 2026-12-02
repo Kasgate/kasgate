@@ -22,6 +22,7 @@ export {
   HEADER_PAYMENT_REQUIRED,
   HEADER_PAYMENT_RESPONSE,
   HEADER_PAYMENT_SIGNATURE,
+  HEADER_RESPONSE_HASH,
   HEADER_TRIAL_CALL,
   HEADER_TRIAL_OFFER,
   HEADER_TRIAL_RECEIPT,
@@ -51,6 +52,7 @@ export {
   NetworkMismatchError,
   PaymentExpiredError,
   PaymentReceiptError,
+  ResponseHashMismatchError,
   PaymentRejectedError,
   PaymentReplayedError,
   PriceCapExceededError,
@@ -59,6 +61,7 @@ export {
   TransactionBuildError,
   UnexpectedRecipientError,
   errorDetails,
+  errorDetailsFromText,
 } from "./errors.js";
 export { BuyerKey, p2pkAddress, personalMessageDigest, scriptForAddress, verifyMessage } from "./keys.js";
 export {

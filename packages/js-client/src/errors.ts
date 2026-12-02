@@ -108,9 +108,20 @@ export class PaymentReceiptError extends KasGateError {
   }
 }
 
+export class ResponseHashMismatchError extends KasGateError {
+  readonly responseSha256: string;
+  readonly responseHashHeader: string;
+  constructor(responseSha256: string, responseHashHeader: string) {
+    super(
+      `X-KasGate-Response-Hash ${JSON.stringify(responseHashHeader)} does not match SHA-256 of the response body ${responseSha256}`,
+    );
+    this.responseSha256 = responseSha256;
+    this.responseHashHeader = responseHashHeader;
+  }
+}
+
 /** Extract (code, message) from an X402ErrorBody JSON body, tolerating anything else. */
-export async function errorDetails(response: Response): Promise<[string, string]> {
-  const text = await response.clone().text();
+export function errorDetailsFromText(text: string): [string, string] {
   try {
     let body: unknown = JSON.parse(text);
     if (isRecord(body) && isRecord(body.detail)) body = body.detail;
@@ -121,6 +132,10 @@ export async function errorDetails(response: Response): Promise<[string, string]
   } catch {
     return ["unknown", text.slice(0, 200)];
   }
+}
+
+export async function errorDetails(response: Response): Promise<[string, string]> {
+  return errorDetailsFromText(await response.clone().text());
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

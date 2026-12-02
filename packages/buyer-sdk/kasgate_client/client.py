@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import re
 import time
 import uuid
 from collections.abc import Mapping
-from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
 import httpx
+from pydantic import BaseModel, ConfigDict, StrictBool, StrictStr
 import kaspa
 from typing_extensions import Self
 
@@ -34,6 +35,7 @@ from .constants import (
     GATEWAY_MAX_RAW_TX_CHARS,
     HEADER_PAYMENT_RESPONSE,
     HEADER_PAYMENT_SIGNATURE,
+    HEADER_RESPONSE_HASH,
     MANIFEST_TIMEOUT_SECONDS,
     MAX_RETRY_AFTER_SECONDS,
     NETWORK_ADDRESS_PREFIX,
@@ -67,6 +69,7 @@ from .exceptions import (
     KasGateError,
     PaymentExpiredError,
     PaymentReceiptError,
+    ResponseHashMismatchError,
     PaymentRejectedError,
     PaymentReplayedError,
     ProtocolMismatchError,
@@ -133,20 +136,24 @@ _IDEMPOTENT_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "PUT", "DELETE"})
 _PRIVATE_KEY_RE = re.compile(r"^(?:0x)?([0-9a-fA-F]{64})$")
 
 
-@dataclass(frozen=True)
-class PaymentReceipt:
+class PaymentReceipt(BaseModel):
     """What was paid for a successful call. Attached to `response.extensions['kasgate_receipt']`."""
 
-    tx_id: str
-    network: str
-    payer_address: str
-    pay_to: str
-    fee_to: str
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    tx_id: StrictStr
+    network: StrictStr
+    payer_address: StrictStr
+    pay_to: StrictStr
+    fee_to: StrictStr
     amount_sompi: int
     merchant_sompi: int
     fee_sompi: int
     network_fee_sompi: int
     usd_value_at_settlement: Decimal
+    response_sha256: StrictStr
+    response_hash_header: StrictStr | None
+    response_hash_match: StrictBool | None
 
 
 def prepaid_receipt_of(response: httpx.Response) -> PrepaidReceipt | None:
@@ -207,6 +214,7 @@ class KasGateClient:
         use_free_trials: bool = True,
         auto_confirm_credit: bool = False,
         credit_page_budget: int = DEFAULT_CREDIT_PAGE_BUDGET,
+        verify_response_hash: bool = False,
         **httpx_kwargs: Any,
     ) -> None:
         if network not in NETWORK_ADDRESS_PREFIX:
@@ -261,6 +269,7 @@ class KasGateClient:
         self.use_free_trials = bool(use_free_trials)
         self.auto_confirm_credit = bool(auto_confirm_credit)
         self.credit_page_budget = credit_page_budget
+        self.verify_response_hash = bool(verify_response_hash)
         self._manifest_floors: dict[str, int] = {}
         self.unavailable_retry_delay = unavailable_retry_delay
         self.max_signature_header_bytes = max_signature_header_bytes
@@ -1086,7 +1095,14 @@ class KasGateClient:
             raise PaymentReceiptError(
                 "prepaid receipt does not match the signed debit", response
             )
-        response.extensions[PREPAID_RECEIPT_EXTENSION] = receipt
+        digest, header, match = self._settlement_hash(response)
+        response.extensions[PREPAID_RECEIPT_EXTENSION] = receipt.model_copy(
+            update={
+                "response_sha256": digest,
+                "response_hash_header": header,
+                "response_hash_match": match,
+            }
+        )
         return response
 
     # ------------------------------------------------------------------ prepaid refunds (CONTRACT v2.13)
@@ -1512,6 +1528,24 @@ class KasGateClient:
         except ValueError:
             return 1.0
 
+
+    def _settlement_hash(
+        self, response: httpx.Response
+    ) -> tuple[str, str | None, bool | None]:
+        """SHA-256 of the raw body bytes and the optional X-KasGate-Response-Hash header.
+
+        `response_hash_match` is True/False when the header is present (compared case-sensitively to the
+        lowercase hex digest) and None when the header is absent. With `verify_response_hash`, a present
+        header that is not 64 lowercase hex or that does not equal the digest raises ResponseHashMismatchError.
+        """
+        digest = hashlib.sha256(response.content).hexdigest()
+        header = response.headers.get(HEADER_RESPONSE_HASH)
+        match: bool | None = None if header is None else header == digest
+        if self.verify_response_hash and header is not None:
+            if re.fullmatch(r"[0-9a-f]{64}", header) is None or header != digest:
+                raise ResponseHashMismatchError(digest, header)
+        return digest, header, match
+
     def _finish(
         self, response: httpx.Response, built: BuiltPayment, challenge: PaymentRequired
     ) -> httpx.Response:
@@ -1563,6 +1597,7 @@ class KasGateClient:
             )
 
         self._ledger.mark_spent(built)
+        digest, header, match = self._settlement_hash(response)
         response.extensions[RECEIPT_EXTENSION] = PaymentReceipt(
             tx_id=built.tx_id,
             network=parsed.network,
@@ -1574,5 +1609,8 @@ class KasGateClient:
             fee_sompi=built.fee_sompi,
             network_fee_sompi=built.network_fee_sompi,
             usd_value_at_settlement=parsed.usdValueAtSettlement,
+            response_sha256=digest,
+            response_hash_header=header,
+            response_hash_match=match,
         )
         return response

@@ -233,6 +233,12 @@ class PrepaidReceipt(X402Header):
     """Metered endpoints only: `amountSompi` is the reserved maximum, this is what the call cost."""
     units: int | None = None
     unit: str | None = None
+    response_sha256: str | None = Field(default=None, exclude=True)
+    """SHA-256 (lowercase hex) of the raw response body bytes, filled by the client after the header is parsed."""
+    response_hash_header: str | None = Field(default=None, exclude=True)
+    """The X-KasGate-Response-Hash header value as received, or None when the header is absent."""
+    response_hash_match: bool | None = Field(default=None, exclude=True)
+    """True/False when the header is present, None when it is absent. Comparison is case-sensitive against lowercase hex."""
 
 
 def prepaid_body_hash(body: bytes) -> str:

@@ -133,7 +133,25 @@ class PaymentReceiptError(KasGateError):
         self.tx_id = tx_id
 
 
+class ResponseHashMismatchError(KasGateError):
+    """X-KasGate-Response-Hash was present but did not match the SHA-256 of the raw response body.
+
+    Raised only when `verify_response_hash` is true. A header that is not 64 lowercase hex characters is also a
+    mismatch. The funds may already have been settled; `response_sha256` is the digest of the body as received and
+    `response_hash_header` is the header value.
+    """
+
+    def __init__(self, response_sha256: str, response_hash_header: str) -> None:
+        super().__init__(
+            f"X-KasGate-Response-Hash {response_hash_header!r} does not match SHA-256 of the response body "
+            f"{response_sha256}"
+        )
+        self.response_sha256 = response_sha256
+        self.response_hash_header = response_hash_header
+
+
 def error_details(response: httpx.Response) -> tuple[str, str]:
+
     """Extract (code, message) from an X402ErrorBody JSON body, tolerating anything else."""
     try:
         body: Any = response.json()
