@@ -1597,6 +1597,14 @@ def render_llms_txt() -> str:
         "Merchants get signed webhooks (X-KasGate-Signature: t=<unix>,v1=<hex HMAC-SHA256>); verify them with\n"
         "kasgate_client.verify_webhook_signature.\n"
         "\n"
+        "## Paid market-data feeds\n"
+        "\n"
+        "Listed catalog endpoints on this network (flat 0.6 KAS, one free trial call, call via /p/{slug}):\n"
+        "- kaspa-network: current Kaspa DAG block count, DAA score, hashrate (H/s), circulating supply, and\n"
+        "  difficulty (cached 15s).\n"
+        "- kaspa-address: confirmed balance and UTXO count for one address, passed as the query parameter\n"
+        "  address (the address prefix of this network; cached 10s).\n"
+        "\n"
         "Protocol details: docs/CONTRACTS.md in the KasGate repository (https://github.com/kasgate/kasgate).\n"
     )
 

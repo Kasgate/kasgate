@@ -134,4 +134,13 @@ paying (use_free_trials=True), plus trial_request and trial_status; MCP call_fre
 the paying tools try a trial first. Webhook receivers can verify signatures with
 kasgate_client.verify_webhook_signature.
 
+## Paid market-data feeds
+
+Listed catalog endpoints on testnet-10 (flat 0.6 KAS, one free trial call, call via /p/{slug}):
+
+- kaspa-network: current Kaspa DAG block count, DAA score, hashrate (H/s), circulating supply, and difficulty
+  (cached 15s).
+- kaspa-address: confirmed balance and UTXO count for one address, passed as the query parameter address
+  (kaspatest: on testnet-10; cached 10s).
+
 Protocol details: docs/CONTRACTS.md in the KasGate repository (https://github.com/kasgate/kasgate).

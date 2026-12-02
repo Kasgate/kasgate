@@ -4,6 +4,16 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
 
 ## Unreleased
 
+### Added: Kaspa network and address data feeds
+
+- Secret-gated `GET /internal/feeds/kaspa-network` returns `{network, block_count, daa_score, hashrate_hs,
+  circulating_supply_kas, difficulty, fetched_at}` from the Kaspa node (public Resolver or `KASPA_RPC_URL`),
+  falling back to the public REST API (`api-tn10.kaspa.org` on testnet-10), cached in Redis for 15s.
+- Secret-gated `GET /internal/feeds/kaspa-address?address=` returns `{address, balance_kas, utxo_count, fetched_at}`
+  the same way, with strict Kaspa address validation (prefix, bech32 charset, checksum), cached for 10s.
+- Both routes require `X-KasGate-Feed-Secret` (404 without a valid `FEED_SECRET`), matching the KAS price feed,
+  so they are sold only through the paid proxy. Both sources unavailable is 503.
+
 ### Fixed: no-store on paywalled responses
 
 - Every `/p/*` response now sends `Cache-Control: no-store, private` and `Pragma: no-cache`, and strips upstream
