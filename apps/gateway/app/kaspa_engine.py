@@ -183,6 +183,12 @@ class RpcClientProtocol(Protocol):
 
     async def get_block_dag_info(self, request: dict[str, Any] | None = None) -> Any: ...
 
+    async def get_coin_supply(self, request: dict[str, Any] | None = None) -> Any: ...
+
+    async def estimate_network_hashes_per_second(self, request: dict[str, Any]) -> Any: ...
+
+    async def get_balance_by_address(self, request: dict[str, Any]) -> Any: ...
+
 
 RpcClientFactory = Callable[[], RpcClientProtocol]
 
@@ -1336,6 +1342,36 @@ class KaspaEngine:
     async def broadcast(self, tx: Transaction, tx_id: str) -> None:
         """Submit a locally built and signed transaction to the node (mempool); no acceptance wait."""
         await self._submit(tx, tx_id)
+
+    async def block_dag_info(self) -> dict[str, Any]:
+        """``get_block_dag_info`` as a dict; ``RpcUnavailableError`` if the node is down."""
+        return _as_dict(await self._rpc("get_block_dag_info", lambda client: client.get_block_dag_info()))
+
+    async def coin_supply(self) -> dict[str, Any]:
+        """``get_coin_supply`` as a dict; ``RpcUnavailableError`` if the node is down."""
+        return _as_dict(await self._rpc("get_coin_supply", lambda client: client.get_coin_supply()))
+
+    async def estimate_network_hashes_per_second(self, window_size: int = 1000) -> int:
+        """Estimated network hashrate in hashes per second over ``window_size`` blocks."""
+
+        def _call(client: RpcClientProtocol) -> Any:
+            return client.estimate_network_hashes_per_second({"windowSize": window_size, "startHash": None})
+
+        response = await self._rpc("estimate_network_hashes_per_second", _call)
+        value = _as_dict(response).get("networkHashesPerSecond")
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise RpcUnavailableError("Kaspa node returned no hashrate")
+        return value
+
+    async def balance_for_address(self, address: str) -> int:
+        """Confirmed balance of ``address`` in sompi; ``RpcUnavailableError`` if the node is down."""
+        response = await self._rpc(
+            "get_balance_by_address", lambda client: client.get_balance_by_address({"address": address})
+        )
+        balance = _as_dict(response).get("balance")
+        if isinstance(balance, bool) or not isinstance(balance, int) or balance < 0:
+            raise RpcUnavailableError("Kaspa node returned no balance")
+        return balance
 
     async def _drop_client(self) -> None:
         async with self._connect_lock:
