@@ -870,6 +870,7 @@ export interface DirectoryEntry {
   name: string;
   description: string | null;
   category: string | null;
+  agent_roles?: AgentRole[];
   merchant_display_name: string;
   pay_to: string;
   price_currency: PriceCurrency;
