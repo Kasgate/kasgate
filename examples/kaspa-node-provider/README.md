@@ -71,5 +71,6 @@ The secret only proves that a request came from KasGate. Anyone who has it can s
 - Update: `docker compose pull && docker compose up -d --build`.
 - Stop: `docker compose down`. Node data stays in the `kaspad-data` volume, and `docker compose down -v` deletes it.
 - Turn transaction submit on or off: re-run `./setup.sh`, then `docker compose up -d`. When you turn it on, add POST to the endpoint's methods in the dashboard.
-- Rate limits: `RELAY_RATE_PER_SECOND`, `RELAY_RATE_BURST` and `RELAY_TX_SUBMIT_RATE_PER_SECOND` in `.env`. Re-running setup keeps your values.
+- Rate limits and timeouts: `RELAY_RATE_PER_SECOND`, `RELAY_RATE_BURST`, `RELAY_TX_SUBMIT_RATE_PER_SECOND`, `RELAY_TX_SUBMIT_BURST` and `RELAY_UPSTREAM_TIMEOUT_SECONDS` in `.env`. Re-running setup keeps your values.
+- `docker compose ps` shows the relay as healthy once it answers `/v1/info`. It stays healthy while kaspad is still syncing.
 - Use HTTPS in production: put a TLS reverse proxy such as Caddy or nginx in front of the relay port, then give the dashboard the `https://` URL.

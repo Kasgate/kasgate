@@ -181,6 +181,8 @@ trap 'rm -f "$tmp"' EXIT
   printf 'RELAY_RATE_PER_SECOND=%s\n' "$(old RELAY_RATE_PER_SECOND | grep -E '^[0-9]+$' || echo 10)"
   printf 'RELAY_RATE_BURST=%s\n' "$(old RELAY_RATE_BURST | grep -E '^[0-9]+$' || echo 20)"
   printf 'RELAY_TX_SUBMIT_RATE_PER_SECOND=%s\n' "$(old RELAY_TX_SUBMIT_RATE_PER_SECOND | grep -E '^[0-9]+$' || echo 1)"
+  printf 'RELAY_TX_SUBMIT_BURST=%s\n' "$(old RELAY_TX_SUBMIT_BURST | grep -E '^[0-9]+$' || echo 2)"
+  printf 'RELAY_UPSTREAM_TIMEOUT_SECONDS=%s\n' "$(old RELAY_UPSTREAM_TIMEOUT_SECONDS | grep -E '^[0-9]+$' || echo 10)"
   printf 'KASGATE_PAYOUT_ADDRESS=%s\n' "$ADDRESS"
   printf 'KASGATE_PRICE_SOMPI=%s\n' "$PRICE_SOMPI"
 } > "$tmp"
