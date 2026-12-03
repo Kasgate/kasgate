@@ -13,20 +13,22 @@ from typing import Any
 
 import httpx
 import pytest
+import pytest_asyncio
 from fastapi import FastAPI
 from pydantic import ValidationError
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import app.channel_gateway as channel_gateway
 from app.bip340 import public_key_from_secret, sign_schnorr
-from app.channel_gateway import SqlChannelStore, webhook_hook
+from app.channel_gateway import SqlChannelStore, min_closable_settled_sompi, webhook_hook
 from app.channels import MAX_MINER_FEE_SOMPI, ChannelError, VerifiedOpen, closable, close_fee
 from app.channels.voucher import ChannelNetwork, voucher_digest
 from app.config import get_settings
-from app.models import Channel, ChannelStatus, PrepaidDebit, Settlement, Webhook, WebhookEvent
+from app.models import Channel, ChannelStatus, Endpoint, PrepaidDebit, Settlement, Webhook, WebhookEvent
 from app.schemas import HEADER_CHANNEL_VOUCHER, HEADER_PAYMENT_RESPONSE, HEADER_RECEIPT, HEADER_RESPONSE_HASH
 from tests.conftest import (
+    OTHER_ADDRESS,
     PRICE_SOMPI,
     TREASURY,
     Seed,
@@ -48,10 +50,22 @@ CAPACITY = 10 * PRICE_SOMPI  # 200 KAS; price 20 KAS per call
 MIN_OUTPUT_SOMPI = 20_000_000
 
 
-@pytest.fixture
-def channels_on(app: FastAPI, override_settings: SettingsOverride) -> None:
+async def set_endpoint_channels(maker: async_sessionmaker[AsyncSession], slug: str, enabled: bool = True) -> None:
+    async with maker() as session:
+        await session.execute(update(Endpoint).where(Endpoint.slug == slug).values(channels_enabled=enabled))
+        await session.commit()
+
+
+@pytest_asyncio.fixture
+async def channels_on(
+    app: FastAPI,
+    override_settings: SettingsOverride,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    seeded: Seed,
+) -> None:
     override_settings(channels_enabled="true")
     app.state.channel_lookup = object()
+    await set_endpoint_channels(sessionmaker, seeded.slug, True)
 
 
 def sign(covenant: str, sequence: int, settled: int, secret: bytes = BUYER_SECRET) -> str:
@@ -257,7 +271,7 @@ async def test_voucher_for_another_endpoint_is_channel_not_found(
     channels_on: None,
 ) -> None:
     await insert_channel(sessionmaker, seeded)
-    await seed_endpoint(sessionmaker, slug="other", address=TREASURY)
+    await seed_endpoint(sessionmaker, slug="other", address=TREASURY, channels_enabled=True)
     response = await client.get("/p/other", headers=voucher_header(1, PRICE_SOMPI))
     assert response.json()["reason"] == "channel_not_found"
 
@@ -477,6 +491,75 @@ async def test_open_inserts_only_from_verified_open_and_emits_event(
     assert types == ["channel.closed", "channel.opened"]
 
 
+async def _channel_webhook(maker: async_sessionmaker[AsyncSession], merchant_id: Any, types: list[str]) -> None:
+    async with maker() as session:
+        session.add(
+            Webhook(
+                merchant_id=merchant_id,
+                url="https://hooks.example/k",
+                event_types=types,
+                secret_encrypted=b"x",
+                secret_prefix="whsec_x",
+            )
+        )
+        await session.commit()
+
+
+async def _event_payloads(maker: async_sessionmaker[AsyncSession], event_type: str) -> list[dict[str, object]]:
+    async with maker() as session:
+        rows = (await session.execute(select(WebhookEvent).where(WebhookEvent.event_type == event_type))).scalars()
+        return [row.payload["data"] for row in rows]
+
+
+async def test_close_event_is_committed_with_status_even_if_the_hook_never_runs(
+    sessionmaker: async_sessionmaker[AsyncSession], seeded: Seed, channels_on: None
+) -> None:
+    """A crash after mark_channel_spent returns, before webhook_hook, must not lose the event."""
+    await _channel_webhook(sessionmaker, seeded.merchant_id, ["channel.closed", "channel.refunded"])
+    await insert_channel(sessionmaker, seeded, last_sequence=2, last_settled=2 * PRICE_SOMPI)
+    store = SqlChannelStore(sessionmaker)
+    assert await store.mark_channel_spent(COVENANT, "closed", "bb" * 32) is True
+    # Hook is deliberately not called — this is the crash window 05 flagged.
+    row = await channel_row(sessionmaker)
+    assert (row.status, row.close_tx_id) == (ChannelStatus.CLOSED, "bb" * 32)
+    assert await _event_payloads(sessionmaker, "channel.closed") == [
+        {"channel_id": COVENANT, "close_tx_id": "bb" * 32, "last_settled_sompi": 2 * PRICE_SOMPI}
+    ]
+
+
+async def test_hook_does_not_duplicate_a_transactional_close_or_refund_event(
+    sessionmaker: async_sessionmaker[AsyncSession], seeded: Seed, channels_on: None
+) -> None:
+    await _channel_webhook(sessionmaker, seeded.merchant_id, ["channel.closed", "channel.refunded"])
+    await insert_channel(sessionmaker, seeded, last_sequence=1, last_settled=PRICE_SOMPI)
+    store = SqlChannelStore(sessionmaker)
+    hook = webhook_hook(sessionmaker)
+    assert await store.mark_channel_spent(COVENANT, "closed", "bb" * 32) is True
+    await hook("channel.closed", {"channel_id": COVENANT, "close_tx_id": "bb" * 32, "last_settled_sompi": PRICE_SOMPI})
+    closed = await _event_payloads(sessionmaker, "channel.closed")
+    assert closed == [{"channel_id": COVENANT, "close_tx_id": "bb" * 32, "last_settled_sompi": PRICE_SOMPI}]
+
+    refunded_id = hashlib.sha256(b"to-refund").hexdigest()
+    await insert_channel(sessionmaker, seeded, covenant=refunded_id)
+    assert await store.mark_channel_spent(refunded_id, "refunded", "cc" * 32) is True
+    await hook("channel.refunded", {"channel_id": refunded_id, "close_tx_id": "cc" * 32})
+    assert await _event_payloads(sessionmaker, "channel.refunded") == [
+        {"channel_id": refunded_id, "close_tx_id": "cc" * 32}
+    ]
+
+
+async def test_mark_channel_spent_false_writes_no_event(
+    sessionmaker: async_sessionmaker[AsyncSession], seeded: Seed, channels_on: None
+) -> None:
+    await _channel_webhook(sessionmaker, seeded.merchant_id, ["channel.closed", "channel.refunded"])
+    await insert_channel(sessionmaker, seeded, status=ChannelStatus.CLOSED)
+    store = SqlChannelStore(sessionmaker)
+    assert await store.mark_channel_spent(COVENANT, "closed", "bb" * 32) is False
+    assert await store.mark_channel_spent("ff" * 32, "refunded", "cc" * 32) is False
+    assert await _event_payloads(sessionmaker, "channel.closed") == []
+    assert await _event_payloads(sessionmaker, "channel.refunded") == []
+
+
 async def test_channel_routes_404_when_disabled(client: httpx.AsyncClient, seeded: Seed) -> None:
     response = await client.get("/v1/channels/params", params={"slug": "weather"})
     assert (response.status_code, response.json()["error"]) == (404, "channels_disabled")
@@ -505,6 +588,7 @@ async def test_merchant_api_list_and_latest(
     assert set(items) == {COVENANT, refunded}
     item = items[COVENANT]
     close_by_daa = OPEN_DAA + TIMEOUT_DAA - 36_000
+    min_closable = min_closable_settled_sompi()
     assert item == {
         **item,
         "status": "open",
@@ -512,6 +596,7 @@ async def test_merchant_api_list_and_latest(
         "last_settled_sompi": PRICE_SOMPI,
         "close_fee_sompi": close_fee(PRICE_SOMPI),
         "closable": True,
+        "min_closable_settled_sompi": min_closable,
         "close_by_daa": close_by_daa,
         "refund_after_daa": OPEN_DAA + TIMEOUT_DAA,
         "timeout_daa": TIMEOUT_DAA,
@@ -549,7 +634,9 @@ async def test_closable_flips_at_point_four_kas(
     sessionmaker: async_sessionmaker[AsyncSession],
     channels_on: None,
 ) -> None:
-    seed = await seed_endpoint(sessionmaker, slug="cheap", price_sompi=20_000_000)
+    seed = await seed_endpoint(
+        sessionmaker, slug="cheap", price_sompi=20_000_000, channels_enabled=True, address=OTHER_ADDRESS
+    )
     await insert_channel(sessionmaker, seed, price=20_000_000)
     auth = bearer(seed.api_key)
     for sequence, expect_closable in ((1, False), (2, True)):
@@ -557,6 +644,122 @@ async def test_closable_flips_at_point_four_kas(
         assert response.status_code == 200
         (item,) = (await client.get("/v1/merchant/channels", headers=auth)).json()
         assert item["closable"] is expect_closable
+        assert item["min_closable_settled_sompi"] == min_closable_settled_sompi()
+        assert item["closable"] is (item["last_settled_sompi"] >= item["min_closable_settled_sompi"])
+
+
+async def test_endpoint_channels_default_off_even_when_global_on(
+    client: httpx.AsyncClient,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    seeded: Seed,
+    app: FastAPI,
+    override_settings: SettingsOverride,
+) -> None:
+    override_settings(channels_enabled="true")
+    app.state.channel_lookup = object()
+    await insert_channel(sessionmaker, seeded)
+    unpaid = await client.get("/p/weather")
+    assert unpaid.status_code == 402
+    assert all(e.get("scheme") != "kasgate-channel-v1" for e in unpaid.json()["accepts"])
+    params = await client.get("/v1/channels/params", params={"slug": "weather"})
+    assert (params.status_code, params.json()["error"]) == (404, "channels_disabled")
+    opened = await client.post(
+        "/v1/channels",
+        json={
+            "slug": "weather",
+            "funding_txid": "aa" * 32,
+            "output_index": 0,
+            "buyer_pubkey": BUYER,
+            "capacity_sompi": CAPACITY,
+        },
+    )
+    assert (opened.status_code, opened.json()["error"]) == (404, "channels_disabled")
+    paid = await client.get("/p/weather", headers=voucher_header(1, PRICE_SOMPI))
+    assert paid.status_code == 402
+    assert paid.json()["reason"] == "channels_disabled"
+    assert all(e.get("scheme") != "kasgate-channel-v1" for e in paid.json().get("accepts") or [])
+
+
+async def test_opted_in_endpoint_is_offered_and_payable(
+    client: httpx.AsyncClient, seeded: Seed, channels_on: None
+) -> None:
+    created = await client.post(
+        "/v1/endpoints",
+        json={
+            "name": "Opted",
+            "slug": "opted-in",
+            "upstream_url": "https://api.upstream.test/v1",
+            "price_sompi": PRICE_SOMPI,
+            "channels_enabled": True,
+        },
+        headers=bearer(seeded.api_key),
+    )
+    assert created.status_code == 201, created.text
+    assert created.json()["channels_enabled"] is True
+    listed = await client.get("/v1/endpoints", headers=bearer(seeded.api_key))
+    by_slug = {row["slug"]: row for row in listed.json()}
+    assert by_slug["weather"]["channels_enabled"] is True  # opted by the channels_on fixture
+    assert by_slug["opted-in"]["channels_enabled"] is True
+    offer = await client.get("/p/opted-in")
+    assert offer.status_code == 402
+    assert any(e["scheme"] == "kasgate-channel-v1" for e in offer.json()["accepts"])
+    params = await client.get("/v1/channels/params", params={"slug": "opted-in"})
+    assert params.status_code == 200
+
+
+async def test_global_off_with_endpoint_on_is_disabled(
+    client: httpx.AsyncClient,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    seeded: Seed,
+    app: FastAPI,
+    override_settings: SettingsOverride,
+) -> None:
+    await set_endpoint_channels(sessionmaker, seeded.slug, True)
+    await insert_channel(sessionmaker, seeded)
+    override_settings(channels_enabled="false")
+    unpaid = await client.get("/p/weather")
+    assert all(e.get("scheme") != "kasgate-channel-v1" for e in unpaid.json()["accepts"])
+    assert (await client.get("/v1/channels/params", params={"slug": "weather"})).json()["error"] == "channels_disabled"
+    paid = await client.get("/p/weather", headers=voucher_header(1, PRICE_SOMPI))
+    assert (paid.status_code, paid.json()["reason"]) == (402, "channels_disabled")
+    created = await client.get("/v1/endpoints", headers=bearer(seeded.api_key))
+    weather = next(row for row in created.json() if row["slug"] == "weather")
+    assert weather["channels_enabled"] is True  # still opted in; the global flag is what blocks
+
+
+async def test_endpoint_off_with_global_on_can_be_toggled(
+    client: httpx.AsyncClient, seeded: Seed, sessionmaker: async_sessionmaker[AsyncSession], channels_on: None
+) -> None:
+    # channels_on opts weather in; turn it off through the merchant update API.
+    patched = await client.patch(
+        f"/v1/endpoints/{seeded.endpoint_id}",
+        json={"channels_enabled": False},
+        headers=bearer(seeded.api_key),
+    )
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["channels_enabled"] is False
+    unpaid = await client.get("/p/weather")
+    assert all(e.get("scheme") != "kasgate-channel-v1" for e in unpaid.json()["accepts"])
+    assert (await client.get("/v1/channels/params", params={"slug": "weather"})).json()["error"] == "channels_disabled"
+    await insert_channel(sessionmaker, seeded)
+    paid = await client.get("/p/weather", headers=voucher_header(1, PRICE_SOMPI))
+    assert (paid.status_code, paid.json()["reason"]) == (402, "channels_disabled")
+    back = await client.patch(
+        f"/v1/endpoints/{seeded.endpoint_id}",
+        json={"channels_enabled": True},
+        headers=bearer(seeded.api_key),
+    )
+    assert back.json()["channels_enabled"] is True
+    unpaid = await client.get("/p/weather")
+    assert any(e["scheme"] == "kasgate-channel-v1" for e in unpaid.json()["accepts"])
+
+
+async def test_min_closable_settled_is_derived_from_close_fee() -> None:
+    threshold = min_closable_settled_sompi()
+    assert threshold > 0
+    assert not closable(threshold - 1)
+    assert closable(threshold)
+    assert close_fee(threshold) == close_fee(0) or closable(threshold)
 
 
 async def test_gateway_has_no_channel_submit_route(app: FastAPI) -> None:

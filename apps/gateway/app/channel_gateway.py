@@ -49,7 +49,28 @@ Sompi = Annotated[StrictInt, Field(ge=0)]
 
 
 def channels_enabled() -> bool:
+    """The process-wide CHANNELS_ENABLED setting (testnet-10 only)."""
     return get_settings().channels_enabled
+
+
+def channels_accepted_on(endpoint: Endpoint) -> bool:
+    """True only when the global flag and this endpoint's explicit opt-in are both on."""
+    return channels_enabled() and endpoint.channels_enabled
+
+
+def min_closable_settled_sompi() -> int:
+    """Smallest settled_sompi for which `closable` is true, derived from `close_fee` (not a literal 0.4 KAS)."""
+    fee_floor = close_fee(0)
+    lo, hi = fee_floor, fee_floor * 4
+    while not closable(hi):
+        hi *= 2
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if closable(mid):
+            hi = mid
+        else:
+            lo = mid + 1
+    return lo
 
 
 def snapshot_of(channel: Channel) -> ChannelSnapshot:
@@ -67,8 +88,8 @@ def snapshot_of(channel: Channel) -> ChannelSnapshot:
 
 
 def channel_offer_for(endpoint: Endpoint) -> ChannelOffer | None:
-    """The kasgate-channel-v1 `accepts` entry, when channels are on and this endpoint has a fixed KAS price per call."""
-    if not channels_enabled():
+    """The kasgate-channel-v1 `accepts` entry, only when both flags are on and the endpoint has a fixed KAS price."""
+    if not channels_accepted_on(endpoint):
         return None
     if (
         endpoint.price_currency is not PriceCurrency.KAS
@@ -123,12 +144,12 @@ def _not_found() -> JSONResponse:
 async def get_channel_params(
     session: DbSession, slug: Annotated[str, Query(min_length=1, max_length=64)]
 ) -> JSONResponse:
-    if not channels_enabled():
-        return _disabled()
     found = await _listed_endpoint(session, slug)
     if found is None:
         return _not_found()
     endpoint, payout_address = found
+    if not channels_accepted_on(endpoint):
+        return _disabled()
     try:
         params = channel_params(endpoint, payout_address, get_settings())
     except ChannelError as exc:
@@ -148,12 +169,12 @@ async def open_channel(
     engine: Annotated[PaymentVerifier, Depends(get_engine)],
 ) -> JSONResponse:
     """Record a channel ONLY from 02's VerifiedOpen (exact script, amount and >= 1 confirmation)."""
-    if not channels_enabled():
-        return _disabled()
     found = await _listed_endpoint(session, body.slug)
     if found is None:
         return _not_found()
     endpoint, payout_address = found
+    if not channels_accepted_on(endpoint):
+        return _disabled()
     try:
         params = channel_params(endpoint, payout_address, get_settings())
         verified = await verify_open(cast(ChannelNode, engine), get_channel_lookup(request), params, body)
@@ -226,6 +247,7 @@ class ChannelRead(BaseModel):
     last_settled_sompi: Sompi
     close_fee_sompi: Sompi
     closable: bool
+    min_closable_settled_sompi: Sompi
     open_daa: Sompi
     timeout_daa: Sompi
     close_by_daa: StrictInt
@@ -259,6 +281,7 @@ def channel_read(channel: Channel, deadline: CloseBy | None) -> ChannelRead:
         last_settled_sompi=channel.last_settled_sompi,
         close_fee_sompi=close_fee(channel.last_settled_sompi),
         closable=closable(channel.last_settled_sompi),
+        min_closable_settled_sompi=min_closable_settled_sompi(),
         open_daa=channel.open_daa,
         timeout_daa=channel.timeout_daa,
         close_by_daa=channel.open_daa + channel.timeout_daa - SAFETY_MARGIN_DAA,
@@ -370,7 +393,11 @@ class SqlChannelStore:
     async def mark_channel_spent(
         self, covenant_id: str, status: Literal["closed", "refunded"], close_tx_id: str
     ) -> bool:
-        """Move an OPEN channel to closed/refunded with its spend txid; False when unknown or no longer open."""
+        """Move an OPEN channel to closed/refunded with its spend txid; False when unknown or no longer open.
+
+        On a real transition, `channel.closed` / `channel.refunded` is enqueued in the same commit as the status
+        change (same payload 02's watcher would pass to the hook), so a crash before the hook cannot lose the event.
+        """
         async with self._maker() as session:
             channel = (
                 await session.execute(select(Channel).where(Channel.covenant_id == covenant_id).with_for_update())
@@ -379,14 +406,27 @@ class SqlChannelStore:
                 return False
             channel.status = ChannelStatus(status)
             channel.close_tx_id = close_tx_id
+            await session.flush()
+            data: dict[str, object] = {"channel_id": channel.covenant_id, "close_tx_id": close_tx_id}
+            if status == "closed":
+                data["last_settled_sompi"] = channel.last_settled_sompi
+            await enqueue_event(
+                session,
+                merchant_id=channel.merchant_id,
+                event_type=f"channel.{status}",
+                data=data,
+                source_id=channel.covenant_id,
+            )
             await session.commit()
             return True
 
 
 def webhook_hook(maker: async_sessionmaker[AsyncSession]) -> Callable[[str, Mapping[str, Any]], Awaitable[None]]:
-    """`app.channels.ChannelEventHook`: channel.closed / channel.refunded through `app.webhooks.enqueue_event`."""
+    """02's ChannelEventHook. close/refund events are already written by `mark_channel_spent`; those are ignored."""
 
     async def hook(event_type: str, data: Mapping[str, Any]) -> None:
+        if event_type in {"channel.closed", "channel.refunded"}:
+            return
         covenant_id = str(data["channel_id"])
         async with maker() as session:
             merchant_id = (

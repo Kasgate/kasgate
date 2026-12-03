@@ -79,7 +79,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from app.channel_gateway import channel_offer_for, channel_rejection, channels_enabled, snapshot_of
+from app.channel_gateway import channel_offer_for, channel_rejection, channels_accepted_on, snapshot_of
 from app.channels import ChannelError, VoucherRejected, check_voucher, decode_voucher_header
 from app.config import Settings, get_settings
 from app.deps import (
@@ -2673,8 +2673,10 @@ async def _pay_with_channel(
     """
     offer = channel_offer_for(endpoint)
     slug = endpoint.slug
-    if not channels_enabled():
-        return await _channel_failure(request, redis, offer, "channels_disabled", "channels are not enabled")
+    if not channels_accepted_on(endpoint):
+        return await _channel_failure(
+            request, redis, offer, "channels_disabled", "channels are not enabled on this endpoint"
+        )
     try:
         voucher = decode_voucher_header(header)
     except ChannelError as exc:

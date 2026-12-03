@@ -433,6 +433,7 @@ async def create_endpoint(payload: EndpointCreate, merchant: CurrentMerchant, se
             allowed_methods=list(payload.allowed_methods),
             is_public_listed=payload.is_public_listed,
             prepaid_only=payload.prepaid_only,
+            channels_enabled=payload.channels_enabled,
             free_trial_calls=payload.free_trial_calls,
             trial_daily_cap=payload.trial_daily_cap,
             prepaid_expiry_days=payload.prepaid_expiry_days,
