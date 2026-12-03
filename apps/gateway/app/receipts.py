@@ -31,6 +31,7 @@ from app.schemas import (
     HEADER_RESPONSE_HASH,
     ReceiptPubkey,
 )
+from app.security import RATE_LIMIT_RECEIPT_LOOKUP, limit_by_ip
 from app.x402_v2 import canonical_json, decode_header_json, encode_canonical_header
 
 logger = logging.getLogger(__name__)
@@ -145,7 +146,11 @@ def receipt_header(receipt: dict[str, Any]) -> str:
 
 async def store_receipt(redis: Redis, receipt: dict[str, Any]) -> None:
     try:
-        await redis.set(receipt_redis_key(str(receipt["txid"])), canonical_json(receipt), ex=RECEIPT_TTL_SECONDS)
+        stored = await redis.set(
+            receipt_redis_key(str(receipt["txid"])), canonical_json(receipt), ex=RECEIPT_TTL_SECONDS, nx=True
+        )
+        if not stored:
+            logger.warning("receipt for %s already stored; keeping the original", receipt["txid"])
     except RedisError:
         logger.warning("could not store receipt for %s; the header copy is still valid", receipt["txid"])
 
@@ -208,7 +213,8 @@ class ReceiptStreamingResponse(StreamingResponse):
         txid: str,
     ) -> None:
         super().__init__(source.body_iterator, status_code=source.status_code)
-        self.raw_headers = list(source.raw_headers)
+        planted = HEADER_RECEIPT.lower().encode("latin-1")
+        self.raw_headers = [(name, value) for name, value in source.raw_headers if name.lower() != planted]
         self.headers["Trailer"] = HEADER_RECEIPT
         self._settings = settings
         self._redis = redis
@@ -260,6 +266,8 @@ async def finalize_settled_response(response: Response, request: Request, redis:
     `X-KasGate-Response-Hash` (when enabled, any status) and the receipt inside the settlement header; streamed
     bodies get the trailer instead.
     """
+    if HEADER_RECEIPT in response.headers:
+        del response.headers[HEADER_RECEIPT]
     if response.status_code == 402:
         return response
     txid = _settled_txid(response)
@@ -310,7 +318,9 @@ def _request_sha256(request: Request) -> str | None:
 router = APIRouter(prefix="/v1", tags=["public"])
 
 
-@router.get("/receipts/{txid:path}", include_in_schema=True)
+@router.get(
+    "/receipts/{txid:path}", include_in_schema=True, dependencies=[Depends(limit_by_ip(RATE_LIMIT_RECEIPT_LOOKUP))]
+)
 async def get_receipt(txid: str, redis: Annotated[Redis, Depends(get_redis)]) -> Response:
     """The stored signed receipt for a settled txid (or `prepaid:<debitId>`); 404 when unknown. Public by design."""
     not_found = JSONResponse(status_code=404, content={"error": "receipt_not_found"})

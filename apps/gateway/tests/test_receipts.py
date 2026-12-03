@@ -14,6 +14,7 @@ from fastapi.responses import Response, StreamingResponse
 from starlette.requests import Request
 
 from app.bip340 import public_key_from_secret, sign_schnorr, verify_schnorr
+from app.config import get_settings
 from app.receipts import (
     ReceiptStreamingResponse,
     finalize_settled_response,
@@ -263,3 +264,81 @@ async def test_aborted_stream_sends_no_trailer(
         await out({"type": "http", "extensions": {"http.response.trailers": {}}}, receive, send)
     assert all(m["type"] != "http.response.trailers" for m in sent)
     assert await redis.get(f"kasgate:receipt:{tx}") is None
+
+
+FORGED = "Zm9yZ2Vk"
+
+
+async def test_upstream_cannot_plant_receipt_header() -> None:
+    from app.proxy import PreparedUpstream, _call_upstream
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, content=BODY, headers=[(HEADER_RECEIPT, FORGED), ("Trailer", HEADER_RECEIPT), ("X-Ok", "1")]
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        prepared = PreparedUpstream(url=httpx.URL("http://upstream.test/x"), headers=[], body=b"")
+        result = await _call_upstream(http, "GET", prepared)
+    names = {name.lower() for name, _ in result.headers}
+    assert HEADER_RECEIPT.lower() not in names
+    assert "x-ok" in names
+
+
+async def test_streamed_opening_headers_drop_planted_receipt(
+    app: FastAPI, redis: FakeAsyncRedis, override_settings: SettingsOverride
+) -> None:
+    override_settings(receipt_signing_key=TEST_RECEIPT_SECRET_HEX)
+
+    async def chunks() -> Any:
+        yield BODY
+
+    source = StreamingResponse(chunks(), status_code=200)
+    source.headers[HEADER_RECEIPT] = FORGED
+    source.headers[HEADER_PAYMENT_RESPONSE] = base64.b64encode(json.dumps({"transaction": _tx("p")}).encode()).decode()
+    out = await finalize_settled_response(source, _request(), redis, "weather")
+    assert HEADER_RECEIPT not in out.headers
+    assert out.headers["Trailer"] == HEADER_RECEIPT
+
+
+async def test_buffered_response_drops_planted_receipt(
+    app: FastAPI, redis: FakeAsyncRedis, override_settings: SettingsOverride
+) -> None:
+    override_settings(receipt_signing_key=TEST_RECEIPT_SECRET_HEX)
+    response = Response(content=BODY, status_code=200)
+    response.headers[HEADER_RECEIPT] = FORGED
+    response.headers[HEADER_PAYMENT_RESPONSE] = base64.b64encode(
+        json.dumps({"transaction": _tx("b")}).encode()
+    ).decode()
+    out = await finalize_settled_response(response, _request(), redis, "weather")
+    assert HEADER_RECEIPT not in out.headers
+
+
+def test_invalid_signing_keys_fail_settings_load(override_settings: SettingsOverride) -> None:
+    import pytest
+
+    curve_order = "fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141"
+    for bad in ("0" * 64, curve_order):
+        with pytest.raises(ValueError, match="not a valid BIP-340 secret") as info:
+            override_settings(receipt_signing_key=bad)
+            get_settings()
+        assert bad not in str(info.value)
+    get_settings.cache_clear()
+
+
+async def test_second_store_keeps_first_receipt(redis: FakeAsyncRedis) -> None:
+    from app.receipts import store_receipt
+
+    tx = _tx("first-write")
+    await store_receipt(redis, {"txid": tx, "response_sha256": "a" * 64})
+    await store_receipt(redis, {"txid": tx, "response_sha256": "b" * 64})
+    assert json.loads(await redis.get(f"kasgate:receipt:{tx}"))["response_sha256"] == "a" * 64
+    assert await redis.ttl(f"kasgate:receipt:{tx}") > 0
+
+
+async def test_receipt_lookup_is_rate_limited(
+    client: httpx.AsyncClient, seeded: Seed, override_settings: SettingsOverride
+) -> None:
+    override_settings(rl_receipt_lookup_per_minute=2)
+    statuses = [(await client.get(f"/v1/receipts/{_tx('rl')}")).status_code for _ in range(3)]
+    assert statuses == [404, 404, 429]

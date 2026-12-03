@@ -8,6 +8,8 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.bip340 import public_key_from_secret
+
 KaspaNetwork = Literal["kaspa:testnet-10", "kaspa:mainnet"]
 
 SOMPI_PER_KAS: int = 100_000_000
@@ -70,6 +72,7 @@ class Settings(BaseSettings):
     rl_auth_challenge_per_minute: int = Field(default=10, ge=1)
     rl_auth_verify_per_minute: int = Field(default=10, ge=1)
     rl_unpaid_proxy_per_minute: int = Field(default=300, ge=1)
+    rl_receipt_lookup_per_minute: int = Field(default=120, ge=1)
     # CONTRACT v2.11: cap on one buyer's prepaid balance at one merchant (checked when a deposit is quoted).
     prepaid_max_balance_sompi: int = Field(default=10_000_000_000_000, ge=60_000_000, le=999_999_999_999_999_999)
     # CONTRACT v2.12: free trial calls consumed per client IP per hour (on top of the per-endpoint daily cap).
@@ -171,6 +174,10 @@ class Settings(BaseSettings):
         raw = v.get_secret_value().strip().lower()
         if len(raw) != 64 or any(ch not in "0123456789abcdef" for ch in raw):
             raise ValueError("RECEIPT_SIGNING_KEY must be 64 hex characters")
+        try:
+            public_key_from_secret(bytes.fromhex(raw))
+        except ValueError:
+            raise ValueError("RECEIPT_SIGNING_KEY is not a valid BIP-340 secret") from None
         return SecretStr(raw)
 
     @model_validator(mode="after")
