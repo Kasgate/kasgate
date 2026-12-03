@@ -107,6 +107,9 @@ class Settings(BaseSettings):
     # kasgate-reputation-v1: the recompute job rebuilds seller_reputation on this interval (default 15 minutes).
     reputation_job_enabled: bool = True
     reputation_interval_seconds: float = Field(default=900.0, gt=0, le=86_400)
+    # kasrelay-v1: the node_health job probes listed kaspa-node endpoints on this interval.
+    node_health_job_enabled: bool = True
+    node_health_interval_seconds: float = Field(default=60.0, gt=0, le=3_600)
     # Orphaned in-flight prepaid debits: a debit whose upstream call never recorded a status (the worker died between
     # the debit and the response) is refunded by this sweeper once it is older than the age below. The age must stay
     # well above one upstream attempt, so a live request is never refunded under its own feet (see the validator).

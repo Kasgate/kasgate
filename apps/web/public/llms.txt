@@ -33,6 +33,12 @@ endpoint and seller.reputation for the seller. score is 0-100, or null ("new") u
 calls per day. Refreshed every 15 minutes. Filter: GET /v1/catalog?min_score=N (0-100; null scores are
 excluded; invalid is 422).
 
+Kaspa node health (kasrelay-v1): endpoints tagged kaspa-node (Kaspa Node / RPC; filter with role=kaspa-node)
+carry node_health {is_synced, latency_ms, uptime_24h, last_checked_at} on catalog, directory and
+/.well-known/x402 entries; it is null on other endpoints. The gateway checks each listed node's /v1/info
+every 60 s (backing off to 10 min on failure). All fields null = not checked yet; a failed check gives
+is_synced null and latency_ms null; uptime_24h is the fraction (0-1) of successful checks in 24 h.
+
 Scheme accepted: kaspa-exact-v1. Paid path prefix on the gateway: /p/{slug} and /p/{slug}/{path}.
 
 ## Fee split and price floor
@@ -134,7 +140,7 @@ gateway host:
 - GET /v1/catalog
 
 Query parameters: limit (1-200, default 50), cursor (opaque, from next_cursor), q (optional substring
-filter on slug, name, or description), role (one of research, finance, coding, media, scraping, data, agent-worker:
+filter on slug, name, or description), role (one of research, finance, coding, media, scraping, data, agent-worker, kaspa-node:
 only endpoints tagged with that agent role), max_kas (only KAS-priced endpoints at or below that price). GET /v1/directory
 accepts role and max_kas too. Responses include Cache-Control and ETag; send If-None-Match for 304.
 Each item has slug, name, description, category, agent_roles, methods, price_currency, price_sompi, price_kas, price_usd_micros, price_usd, network, schemes, paid_url, and input_schema. USD prices are not live-converted in the catalog; call GET /v1/quote/{slug} or the paid URL for the locked sompi amount
