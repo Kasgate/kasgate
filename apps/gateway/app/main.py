@@ -1,9 +1,12 @@
 """Application entrypoint: lifespan wiring, CORS, health check, and routers."""
 
+import asyncio
+import contextlib
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
+import httpx
 from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -13,6 +16,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.api_routes import router as api_router
 from app.api_routes import well_known_router
+from app.channel_gateway import SqlChannelStore, webhook_hook
+from app.channel_gateway import merchant_router as channels_merchant_router
+from app.channel_gateway import router as channels_router
+from app.channels import PublicApiLookup, assert_channels_allowed, run_channel_watcher
 from app.config import get_settings
 from app.db import engine as db_engine
 from app.debit_sweeper import DebitSweeper
@@ -90,10 +97,27 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.node_health_job = node_health_job
     if settings.node_health_job_enabled:
         node_health_job.start()
+    # kasgate-channels-v1 (testnet-10): read-only public API client for open checks and the spend watcher.
+    assert_channels_allowed(settings)
+    lookup_client = httpx.AsyncClient(timeout=10.0, follow_redirects=False)
+    channel_lookup = PublicApiLookup(lookup_client)
+    app.state.channel_lookup = channel_lookup
+    channel_watcher: asyncio.Task[None] | None = None
     await kaspa_engine.start()
+    if settings.channels_enabled:
+        channel_watcher = asyncio.create_task(
+            run_channel_watcher(
+                kaspa_engine, channel_lookup, SqlChannelStore(get_sessionmaker()), webhook_hook(get_sessionmaker())
+            )
+        )
     try:
         yield
     finally:
+        if channel_watcher is not None:
+            channel_watcher.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await channel_watcher
+        await lookup_client.aclose()
         await dispatcher.stop()
         await ledger_worker.stop()
         await debit_sweeper.stop()
@@ -146,6 +170,8 @@ def create_app() -> FastAPI:
     app.include_router(webhooks_router)
     app.include_router(proxy_router)
     app.include_router(receipts_router)
+    app.include_router(channels_router)
+    app.include_router(channels_merchant_router)
 
     @app.exception_handler(RateLimited)
     async def rate_limited_handler(_request: Request, exc: RateLimited) -> JSONResponse:
