@@ -616,7 +616,16 @@ export interface Reputation {
   updated_at: IsoDateTime;
 }
 
-export const AGENT_ROLES = ["research", "finance", "coding", "media", "scraping", "data", "agent-worker"] as const;
+/** kasrelay-v1: health of a kaspa-node endpoint, present only on kaspa-node entries. */
+export interface NodeHealth {
+  is_synced: boolean | null;
+  latency_ms: number | null;
+  /** Fraction 0-1 of successful checks over the last 24 hours. */
+  uptime_24h: number | null;
+  last_checked_at: IsoDateTime | null;
+}
+
+export const AGENT_ROLES = ["research", "finance", "coding", "media", "scraping", "data", "agent-worker", "kaspa-node"] as const;
 export type AgentRole = (typeof AGENT_ROLES)[number];
 
 export interface EndpointCreate {
@@ -703,6 +712,7 @@ export interface EndpointRead {
   /** computed_field: `${PUBLIC_BASE_URL}/p/${slug}` */
   proxy_url: string;
   reputation?: Reputation | null;
+  node_health?: NodeHealth | null;
 }
 
 /* ------------------------------------------------------------------ OpenAPI import (POST /v1/endpoints/import) */
@@ -896,6 +906,7 @@ export interface DirectoryEntry {
   /** CONTRACT v2.12: free trial calls per buyer key (absent on gateways before v2.12). */
   free_trial_calls?: number;
   reputation?: Reputation | null;
+  node_health?: NodeHealth | null;
 }
 
 export interface DirectoryManifest {

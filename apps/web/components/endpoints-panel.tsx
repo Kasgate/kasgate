@@ -11,6 +11,8 @@ import { EndpointForm } from "./endpoint-form";
 import { OpenApiImport } from "./openapi-import";
 import { ErrorBanner, StatusBadge } from "./ui";
 import { ReputationChip } from "./reputation-chip";
+import { NodeHealthBadge } from "./node-health-badge";
+import { ROLE_LABELS } from "@/lib/node-health";
 
 interface Props {
   endpoints: EndpointRead[];
@@ -118,9 +120,10 @@ export function EndpointsPanel({ endpoints, onChanged, onUnauthorized }: Props) 
                       </span>
                     ) : null}
                     <ReputationChip reputation={endpoint.reputation} />
+                    <NodeHealthBadge health={endpoint.node_health} />
                     {endpoint.category ? <span className="badge border-zinc-700 bg-zinc-900 text-zinc-400">{endpoint.category}</span> : null}
                     {(endpoint.agent_roles ?? []).map((role) => (
-                      <span key={role} className="badge border-sky-800 bg-sky-500/10 text-sky-300" title="Agent role">{role}</span>
+                      <span key={role} className="badge border-sky-800 bg-sky-500/10 text-sky-300" title={ROLE_LABELS[role] ?? "Agent role"}>{role}</span>
                     ))}
                   </div>
                   <div className="mt-2 flex flex-wrap items-center gap-2">
