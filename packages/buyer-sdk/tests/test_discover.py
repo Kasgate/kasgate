@@ -7,8 +7,6 @@ from typing import Any
 import httpx
 import pytest
 from conftest import PAYER_KEY, static_utxos
-from pydantic import ValidationError
-
 from kasgate_client import (
     CatalogEndpoint,
     CatalogPage,
@@ -182,11 +180,13 @@ async def test_discover_raises_on_a_malformed_or_failed_catalog() -> None:
         await client.discover("http://gateway.test")
 
 
-def test_catalog_models_forbid_unknown_fields() -> None:
-    with pytest.raises(ValidationError):
-        CatalogEndpoint.model_validate({**ITEMS[0], "upstream_url": "https://secret.example"})
-    with pytest.raises(ValidationError):
-        CatalogPage.model_validate({**page_payload(ITEMS, next_cursor=None, limit=50), "treasury": "hidden"})
+def test_catalog_models_ignore_unknown_fields() -> None:
+    endpoint = CatalogEndpoint.model_validate({**ITEMS[0], "upstream_url": "https://secret.example"})
+    assert endpoint.slug == ITEMS[0]["slug"]
+    assert not hasattr(endpoint, "upstream_url")
+    page = CatalogPage.model_validate({**page_payload(ITEMS, next_cursor=None, limit=50), "treasury": "hidden"})
+    assert page.limit == 50
+    assert not hasattr(page, "treasury")
 
 
 def test_sync_discover() -> None:

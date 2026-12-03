@@ -44,11 +44,15 @@ followed by default; pass `follow_pages=False` and `cursor` to walk pages yourse
 client's `max_price_sompi` circuit breaker stay in `items` and are listed separately on `exceeding_max_price`;
 `payable` is the subset the client would be willing to sign for.
 
+Pass `min_score` (0-100) to require a kasgate-reputation-v1 score at or above that threshold.
+The client sends `GET /v1/catalog?min_score=N` and also filters the returned page. A null
+score means a new seller and is excluded when `min_score` is set; omit `min_score` to include them.
+
 ```python
 async with KasGateClient(PRIVATE_KEY_HEX, max_price_sompi=100_000_000) as client:
-    found = await client.discover("http://localhost:8000", query="weather")
+    found = await client.discover("http://localhost:8000", query="weather", min_score=60)
     for item in found.payable:
-        print(item.slug, item.price_sompi, item.paid_url)
+        print(item.slug, item.price_sompi, item.paid_url, item.reputation)
 ```
 
 ## Prepaid credit (CONTRACT v2.11)

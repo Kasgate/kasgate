@@ -25,6 +25,9 @@ export {
   HEADER_RECEIPT,
   HEADER_RESPONSE_HASH,
   RECEIPTS_PATH,
+  CATALOG_PATH,
+  DIRECTORY_PATH,
+  WELL_KNOWN_X402_PATH,
   HEADER_TRIAL_CALL,
   HEADER_TRIAL_OFFER,
   HEADER_TRIAL_RECEIPT,
@@ -173,3 +176,21 @@ export {
   type DeliveryReceipt,
   type ReceiptSigningPubkey,
 } from "./receipt.js";
+
+export {
+  discover,
+  filterItemsByMinScore,
+  parseCatalogEndpoint,
+  parseCatalogPage,
+  parseReputation,
+  parseSellerInfo,
+  scoreMeetsMin,
+  validateMinScore,
+  type CatalogEndpoint,
+  type CatalogFetch,
+  type CatalogPage,
+  type DiscoverOptions,
+  type DiscoverResult,
+  type Reputation,
+  type SellerInfo,
+} from "./catalog.js";

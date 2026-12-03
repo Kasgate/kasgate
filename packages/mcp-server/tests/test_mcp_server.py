@@ -152,7 +152,7 @@ async def test_server_exposes_the_directory_and_catalog_tools() -> None:
     assert set(tools["call_paid_endpoint"].input_schema["properties"]) == {"slug", "method", "path", "body", "max_price_kas"}
     assert tools["call_paid_endpoint"].input_schema["required"] == ["slug"]
     assert set(tools["call_with_budget"].input_schema["properties"]) == {"slug", "method", "path", "body", "max_price_kas"}
-    assert tools["search_catalog"].input_schema["properties"].keys() >= {"query", "limit", "cursor", "role", "max_kas"}
+    assert tools["search_catalog"].input_schema["properties"].keys() >= {"query", "limit", "cursor", "role", "max_kas", "min_score"}
     assert tools["inspect_endpoint"].input_schema["required"] == ["slug"]
     assert tools["get_budget"].input_schema.get("required") in (None, [])
 

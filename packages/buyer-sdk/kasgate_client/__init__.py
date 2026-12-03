@@ -1,6 +1,6 @@
 """kasgate_client: pay KasGate HTTP 402 challenges in KAS from any httpx call."""
 
-from .catalog import CatalogEndpoint, CatalogPage, DiscoverResult
+from .catalog import CatalogEndpoint, CatalogPage, DiscoverResult, Reputation, SellerInfo
 from .client import (
     RECEIPT_EXTENSION,
     KasGateClient,
@@ -177,6 +177,8 @@ __all__ = [
     "BuyerCreditItem",
     "BuyerCreditStatus",
     "CatalogEndpoint",
+    "Reputation",
+    "SellerInfo",
     "CatalogPage",
     "ChallengeExpiredError",
     "ConfigurationError",
