@@ -23,6 +23,7 @@ from app.faucet import router as faucet_router
 from app.feeds import router as feeds_router
 from app.kaspa_engine import engine as kaspa_engine
 from app.ledger import LedgerWorker
+from app.node_health import NodeHealthJob
 from app.oracle import KasUsdOracle
 from app.prepaid import router as prepaid_router
 from app.proxy import NoStorePaidMiddleware
@@ -85,6 +86,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.reputation_job = reputation_job
     if settings.reputation_job_enabled:
         reputation_job.start()
+    node_health_job = NodeHealthJob(get_sessionmaker(), redis, http_client)
+    app.state.node_health_job = node_health_job
+    if settings.node_health_job_enabled:
+        node_health_job.start()
     await kaspa_engine.start()
     try:
         yield
@@ -93,6 +98,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await ledger_worker.stop()
         await debit_sweeper.stop()
         await reputation_job.stop()
+        await node_health_job.stop()
         await kaspa_engine.stop()
         await webhook_client.aclose()
         await http_client.aclose()

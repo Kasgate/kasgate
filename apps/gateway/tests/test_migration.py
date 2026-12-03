@@ -15,7 +15,7 @@ from sqlalchemy.pool import NullPool
 from app.models import Base
 from tests.conftest import PgServer, alembic_config
 
-HEAD_REVISION = "0012_seller_reputation"
+HEAD_REVISION = "0013_kaspa_node_role"
 
 
 def _diff(connection: Connection) -> list[Any]:
