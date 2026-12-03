@@ -159,6 +159,10 @@ class ChannelRead(BaseModel):
     open_daa: Sompi
     timeout_daa: Sompi
     closable: bool
+    # Snapshot taken by the gateway at open (kasgate-channels-v1, #35). Optional ONLY so the close can raise a clear
+    # `ChannelSnapshotMissingError` instead of a validation error; a close never proceeds without both.
+    merchant_pubkey: Hex32 | None = None
+    script_public_key: Annotated[str, Field(pattern=r"^[0-9a-f]+$")] | None = None
 
 
 class ChannelLatest(BaseModel):

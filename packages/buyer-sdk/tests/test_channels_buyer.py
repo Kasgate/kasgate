@@ -23,6 +23,7 @@ import kasgate_client.channel_protocol as cp
 from kasgate_client import (
     ChannelBuyer,
     ChannelCapacityError,
+    ChannelExpiringError,
     ChannelNetworkError,
     ChannelProtocolError,
     ChannelRefundNotAvailableError,
@@ -362,15 +363,38 @@ async def test_gateway_rejection_is_raised_and_the_sequence_is_not_burned(
     assert env.gw.committed == [(1, PRICE), (2, 2 * PRICE)]
 
 
-async def test_near_timeout_rejection_surfaces_and_does_not_advance(env: Env) -> None:
+@pytest.mark.parametrize("delta", [-1, 0, 1])
+async def test_expiring_channel_is_refused_before_signing(env: Env, delta: int) -> None:
     cid = await open_channel(env)
-    env.chain.daa = (
-        env.gw.channels[cid]["open_daa"] + 864_000 - 36_000
-    )  # the gateway's cutoff
-    with pytest.raises(ChannelVoucherRejectedError) as info:
+    await env.buyer.call(cid, "GET", URL)
+    record = env.buyer.state(cid)
+    cutoff = record.open_daa + record.params.timeout_daa - 36_000
+    env.chain.daa = cutoff + delta
+    before = env.buyer.state(cid)
+    seen = len(env.gw.requests)
+    if delta < 0:
+        await env.buyer.call(cid, "GET", URL)  # cutoff - 1 is still allowed
+        assert env.buyer.state(cid).last_sequence == 2
+        return
+    with pytest.raises(ChannelExpiringError):
         await env.buyer.call(cid, "GET", URL)
-    assert info.value.code == "too_close_to_timeout"
-    assert env.buyer.state(cid).last_sequence == 0
+    assert len(env.gw.requests) == seen  # nothing sent
+    assert (
+        env.buyer.state(cid) == before
+    )  # sequence unchanged, nothing persisted, no pending voucher
+    assert before.last_sequence == 1 and before.pending is None
+
+
+async def test_expiring_channel_also_blocks_a_pending_resend(env: Env) -> None:
+    cid = await open_channel(env)
+    env.gw.drop_response_once = True
+    with pytest.raises(httpx.ReadTimeout):
+        await env.buyer.call(cid, "GET", URL)
+    record = env.buyer.state(cid)
+    env.chain.daa = record.open_daa + record.params.timeout_daa - 36_000
+    with pytest.raises(ChannelExpiringError):
+        await env.buyer.call(cid, "GET", URL)
+    assert env.buyer.state(cid) == record
 
 
 async def test_state_disagreement_is_reported_not_papered_over(env: Env) -> None:

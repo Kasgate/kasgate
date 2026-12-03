@@ -237,3 +237,11 @@ kasgate-channel close --channel-id <channel_id> --network testnet-10 [--gateway 
 ```
 
 A channel is closable once `settled >= 0.4 KAS` (`settled - fee >= 0.2 KAS`, `fee = max(ceil(1.5 %), 0.2 KAS)`).
+
+**Close notes.** The close is compiled from the channel's gateway snapshot (`merchant_pubkey`, `script_public_key`,
+`timeout_daa`, `buyer_pubkey`), never from live params; it is refused (`ChannelSnapshotMissingError`) when the snapshot
+fields are absent, and the compiled script must equal both `script_public_key` and the funded UTXO's script. When
+`capacity - settled < 0.22 KAS` the contract only allows a 2-output close, so the **whole remainder goes to the miner**
+(possibly above `max_miner_fee`): this is allowed, logged as a WARNING, and reported as `"dust_to_miner": true` in the
+CLI JSON. The buyer SDK refuses to sign vouchers (`ChannelExpiringError`) once the virtual DAA is within 36000 DAA of
+`open_daa + timeout_daa`.

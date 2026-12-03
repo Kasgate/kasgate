@@ -35,6 +35,7 @@ from .channel_chain import (
 from .channel_protocol import (
     CHANNEL_REJECTED,
     HEADER_CHANNEL_VOUCHER,
+    SAFETY_MARGIN_DAA,
     ChannelOpenRequest,
     ChannelOpenResponse,
     ChannelParams,
@@ -61,6 +62,7 @@ from .constants import (
 )
 from .exceptions import (
     ChannelCapacityError,
+    ChannelExpiringError,
     ChannelProtocolError,
     ChannelRefundNotAvailableError,
     ChannelStateError,
@@ -290,6 +292,17 @@ class ChannelBuyer:
             lock = self._locks[covenant_id] = asyncio.Lock()
         return lock
 
+    async def _assert_not_expiring(self, record: ChannelRecord) -> None:
+        """Refuse before signing (or resending) inside the last hour of the voucher window; state is untouched."""
+        cutoff = record.open_daa + record.params.timeout_daa - SAFETY_MARGIN_DAA
+        current = await self._chain.virtual_daa_score()
+        if current >= cutoff:
+            raise ChannelExpiringError(
+                f"channel {record.covenant_id} is expiring: virtual DAA {current} >= voucher cutoff {cutoff} "
+                f"(open_daa + timeout_daa - {SAFETY_MARGIN_DAA}); no voucher signed, refund after "
+                f"{record.open_daa + record.params.timeout_daa}"
+            )
+
     def _sign(self, record: ChannelRecord) -> PendingVoucher:
         sequence = record.last_sequence + 1
         settled = record.last_settled_sompi + record.price_sompi
@@ -339,6 +352,7 @@ class ChannelBuyer:
                     f"channel {channel_id} is {record.status}, not open"
                 )
             for _ in range(2):
+                await self._assert_not_expiring(record)
                 if record.pending is None:
                     record = record.model_copy(update={"pending": self._sign(record)})
                     self._store.save(

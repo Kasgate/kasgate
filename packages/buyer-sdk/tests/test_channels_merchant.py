@@ -16,6 +16,7 @@ from channels_support import (
     BUYER_PUB,
     CAPACITY,
     MERCHANT_PUB,
+    OTHER_PUB,
     SLUG,
     FakeChain,
     FakeGateway,
@@ -31,6 +32,7 @@ from kasgate_client import (
     ChannelNetworkError,
     ChannelNotClosableError,
     ChannelProtocolError,
+    ChannelSnapshotMissingError,
     ChannelStateError,
     ChannelTransactionError,
     ConfigurationError,
@@ -470,3 +472,137 @@ def test_cli_console_script_is_declared() -> None:
     )
     assert "channel.sil" in pyproject  # shipped as package data
     assert os.access(cli.__file__, os.R_OK)
+
+
+async def test_close_uses_the_snapshot_after_a_payout_rotation(env: Env) -> None:
+    env.voucher(2, 200_000_000)
+    env.gw.params = env.gw.params.model_copy(
+        update={"merchant_pubkey": OTHER_PUB}
+    )  # live params rotated after open
+    async with env.merchant() as merchant:
+        result = await merchant.close(env.cid)
+    outs = outputs_of(env.chain.submitted[-1])
+    assert result.outputs == 3 and outs[0][1] == p2pk(
+        MERCHANT_PUB
+    )  # paid to the snapshot's merchant key
+    async with env.merchant(
+        key=OTHER_KEY
+    ) as rotated:  # the NEW key must not be able to close the old channel
+        with pytest.raises(ChannelStateError, match="merchant"):
+            await rotated.plan_close(env.cid)
+
+
+@pytest.mark.parametrize(
+    "missing",
+    [
+        ["merchant_pubkey"],
+        ["script_public_key"],
+        ["merchant_pubkey", "script_public_key"],
+    ],
+)
+async def test_close_refuses_when_snapshot_fields_are_missing(
+    env: Env, missing: list[str]
+) -> None:
+    env.voucher(2, 200_000_000)
+    env.gw.channel_tweak = dict.fromkeys(missing)
+    before = len(env.gw.requests)
+    async with env.merchant() as merchant:
+        with pytest.raises(ChannelSnapshotMissingError):
+            await merchant.close(env.cid)
+    assert len(env.chain.submitted) == 1
+    assert all(
+        r.url.path != "/v1/channels/params" for r in env.gw.requests[before:]
+    )  # no fallback to live params
+
+
+async def test_close_refuses_a_snapshot_script_mismatch(env: Env) -> None:
+    env.voucher(2, 200_000_000)
+    env.gw.channel_tweak = {"script_public_key": "0000aa20" + "11" * 32 + "87"}
+    async with env.merchant() as merchant:
+        with pytest.raises(
+            ChannelProtocolError, match="differs from its script_public_key"
+        ):
+            await merchant.close(env.cid)
+    assert len(env.chain.submitted) == 1
+
+
+async def test_close_refuses_when_the_funded_utxo_script_differs(env: Env) -> None:
+    env.voucher(2, 200_000_000)
+    for items in env.chain.utxo_sets.values():
+        for item in items:
+            if item["utxoEntry"]["covenantId"] == env.cid:
+                item["utxoEntry"]["scriptPublicKey"]["script"] = (
+                    "aa20" + "22" * 32 + "87"
+                )
+    async with env.merchant() as merchant:
+        with pytest.raises(ChannelProtocolError, match="UTXO script"):
+            await merchant.close(env.cid)
+
+
+async def test_two_output_close_warns_and_flags_dust_to_miner(
+    env: Env, caplog: pytest.LogCaptureFixture
+) -> None:
+    env.voucher(
+        2, CAPACITY - 21_000_000
+    )  # remainder 0.21 KAS: whole remainder is miner fee
+    with caplog.at_level("WARNING", logger="kasgate_client.channel_chain"):
+        async with env.merchant() as merchant:
+            result = await merchant.close(env.cid)
+    assert (
+        result.outputs == 2
+        and result.miner_fee_sompi == 21_000_000
+        and result.dust_to_miner
+    )
+    assert any("whole remainder" in r.message for r in caplog.records)
+    env.voucher(3, 200_000_000)  # three outputs: no warning, no flag
+    caplog.clear()
+    async with env.merchant() as merchant:
+        plan, _ = await merchant.plan_close(env.cid)
+    assert not plan.dust_to_miner and not caplog.records
+
+
+def test_cli_json_carries_dust_to_miner(
+    cli_env: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cli.main(["close", "--channel-id", CID, "--network", "testnet-10"]) == 0
+    assert json.loads(capsys.readouterr().out)["dust_to_miner"] is False
+    assert (
+        "dust_to_miner"
+        in cli.build_parser()
+        ._subparsers._group_actions[0]
+        .choices["close"]
+        .format_help()
+    )  # type: ignore[union-attr]
+
+
+def test_coin_selection_is_deterministic_on_equal_amounts() -> None:
+    import kaspa
+    from channels_support import BUYER_ADDRESS, BUYER_KEY, entry
+
+    from kasgate_client.channel_chain import build_funding_tx
+
+    params = cp.ChannelParams.model_validate(
+        __import__("channels_support").gateway_params().model_dump(mode="json")
+    )
+    redeem = cp.redeem_script(params, BUYER_PUB)
+    spk = kaspa.pay_to_address_script(kaspa.Address(BUYER_ADDRESS))
+    coins = [
+        entry(f"{t:02x}" * 32, i, 600_000_000, BUYER_ADDRESS, spk)
+        for t, i in [(5, 0), (1, 1), (1, 0), (9, 0)]
+    ]
+    first = build_funding_tx(
+        coins, kaspa.PrivateKey(BUYER_KEY), BUYER_ADDRESS, redeem, 800_000_000, 1
+    )
+    for ordering in (coins[::-1], coins[2:] + coins[:2]):
+        again = build_funding_tx(
+            ordering, kaspa.PrivateKey(BUYER_KEY), BUYER_ADDRESS, redeem, 800_000_000, 1
+        )
+        assert str(again.tx.id) == str(first.tx.id)
+    spent = [
+        (i["previousOutpoint"]["transactionId"], i["previousOutpoint"]["index"])
+        for i in first.tx.to_dict()["inputs"]
+    ]
+    assert spent == [
+        ("01" * 32, 0),
+        ("01" * 32, 1),
+    ]  # equal amounts: (txid, index) order

@@ -16,6 +16,8 @@ from .channel_state import ChannelRecord
 from .exceptions import (
     ChannelCapacityError,
     ChannelError,
+    ChannelExpiringError,
+    ChannelSnapshotMissingError,
     ChannelNetworkError,
     ChannelNotClosableError,
     ChannelProtocolError,
@@ -170,6 +172,8 @@ __all__ = [
     "voucher_digest",
     "ChannelCapacityError",
     "ChannelError",
+    "ChannelExpiringError",
+    "ChannelSnapshotMissingError",
     "ChannelNetworkError",
     "ChannelNotClosableError",
     "ChannelProtocolError",

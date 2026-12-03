@@ -49,7 +49,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True, parser_class=_Parser)
     close = sub.add_parser(
-        "close", help="close a channel with the latest voucher, signing locally"
+        "close",
+        help="close a channel with the latest voucher, signing locally",
+        description=(
+            "Close a channel with the latest voucher, signing locally. NOTE: when less than 0.22 KAS remains "
+            "(a 2-output close) the whole remainder goes to the miner, above max_miner_fee (contract-legal); "
+            "the JSON output then has dust_to_miner=true and a warning is printed."
+        ),
     )
     close.add_argument(
         "--channel-id", required=True, help="channel id (= covenant id, 64 hex)"
@@ -92,6 +98,7 @@ async def _run(
         "treasury_fee_sompi": result.treasury_fee_sompi,
         "buyer_change_sompi": result.buyer_change_sompi,
         "miner_fee_sompi": result.miner_fee_sompi,
+        "dust_to_miner": result.dust_to_miner,
     }
 
 
@@ -129,6 +136,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     except KasGateError as exc:
         print(f"kasgate-channel: {exc}", file=sys.stderr)
         return 1
+    if out.get("dust_to_miner"):
+        print(
+            f"kasgate-channel: warning: the whole remainder ({out['miner_fee_sompi']} sompi) went to the miner "
+            "(2-output close, above max_miner_fee)",
+            file=sys.stderr,
+        )
     print(json.dumps(out, sort_keys=True))
     return 0
 

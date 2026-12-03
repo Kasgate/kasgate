@@ -139,6 +139,9 @@ class FakeGateway:
         self.channel_id_override: str | None = None
         self.status = "open"
         self.api_key = API_KEY
+        self.channel_tweak: dict[
+            str, Any
+        ] = {}  # fields to overwrite/remove (None removes) in the served channel
         self.voucher_tweak: dict[
             str, Any
         ] = {}  # fields to overwrite in the served voucher (inconsistency tests)
@@ -207,6 +210,8 @@ class FakeGateway:
                         "last_sequence": 0,
                         "last_settled_sompi": 0,
                         "last_voucher_sig": None,
+                        "merchant_pubkey": self.params.merchant_pubkey,
+                        "script_public_key": spk,
                     }
                     return httpx.Response(
                         201, json={"channel_id": self.channel_id_override or covenant}
@@ -311,8 +316,15 @@ class FakeGateway:
             "close_tx_id": None,
             "created_at": "2026-12-03T00:00:00Z",
             "updated_at": "2026-12-03T00:00:00Z",
+            "merchant_pubkey": ch["merchant_pubkey"],
+            "script_public_key": ch["script_public_key"],
             "brand_new_field": 1,
         }
+        for key, value in self.channel_tweak.items():
+            if value is None:
+                channel.pop(key, None)
+            else:
+                channel[key] = value
         voucher = None
         if ch["last_sequence"] > 0:
             voucher = {

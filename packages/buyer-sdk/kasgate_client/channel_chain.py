@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 from dataclasses import dataclass
 from typing import Any, Final, Protocol
 
@@ -38,6 +39,7 @@ from .exceptions import (
     RpcError,
 )
 
+logger = logging.getLogger(__name__)
 NETWORK_ID: Final = "testnet-10"
 SUBNETWORK_ID: Final = bytes(20)
 TX_VERSION: Final = 1
@@ -263,8 +265,7 @@ def build_funding_tx(
     wallet_spk = kaspa.pay_to_address_script(kaspa.Address(wallet_address))
     entries = sorted(
         (e for e in wallet_entries if entry_covenant_id(e) is None),
-        key=entry_amount,
-        reverse=True,
+        key=lambda e: (-entry_amount(e), *entry_outpoint(e)),
     )[:MAX_FUNDING_INPUTS]
     total = 0
     last_fee = 0
@@ -386,6 +387,11 @@ class ClosePlan:
     buyer_change_sompi: int
     miner_fee_sompi: int
 
+    @property
+    def dust_to_miner(self) -> bool:
+        """True when the miner fee exceeds the contract's `max_miner_fee` (a 2-output close)."""
+        return self.miner_fee_sompi > MAX_MINER_FEE_SOMPI
+
 
 def build_close_tx(
     channel_entry: dict[str, Any],
@@ -397,7 +403,12 @@ def build_close_tx(
 ) -> ClosePlan:
     """The close the covenant accepts: out 0 merchant `settled - fee`, out 1 treasury `fee`, and, when
     `capacity - settled - max_miner_fee >= 0.2 KAS`, out 2 buyer change `>= remainder - max_miner_fee`; otherwise
-    exactly two outputs (the whole remainder is then miner fee)."""
+    exactly two outputs.
+
+    WARNING: in the two-output form the contract allows no change output, so the WHOLE remainder
+    (`capacity - settled`, up to just under 0.22 KAS) goes to the miner. That can exceed `max_miner_fee` (2_000_000
+    sompi); it is contract-legal, so it is not blocked, but a warning is logged and `ClosePlan.dust_to_miner` is True.
+    `params` must carry the channel's SNAPSHOT `merchant_pubkey`/`timeout_daa`, never live params."""
     settled = voucher.settled_sompi
     capacity = entry_amount(channel_entry)
     if not closable(settled):
@@ -462,6 +473,13 @@ def build_close_tx(
             raise ChannelTransactionError(
                 f"two-output close leaves {remainder} sompi for the miner but {needed} are needed"
             )
+    if miner_fee > MAX_MINER_FEE_SOMPI:
+        logger.warning(
+            "two-output close of channel %s sends the whole remainder (%d sompi) to the miner, above max_miner_fee %d",
+            channel.channel_id,
+            miner_fee,
+            MAX_MINER_FEE_SOMPI,
+        )
     unsigned = make(b"", miner_fee)
     final = make(script(_tx_signature(unsigned, 0, merchant_key)), miner_fee, mass)
     return ClosePlan(

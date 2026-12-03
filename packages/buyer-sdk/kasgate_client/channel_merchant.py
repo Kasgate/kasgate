@@ -28,13 +28,16 @@ from .channel_chain import (
     find_entry,
 )
 from .channel_protocol import (
+    MAX_MINER_FEE_SOMPI,
     ChannelLatest,
     ChannelParams,
     Voucher,
     channel_address,
     closable,
+    expected_script_public_key,
     parse_private_key_hex,
     resolve_network,
+    spk_hex_of_entry,
     verify_params,
     voucher_digest,
     xonly_pubkey_hex,
@@ -42,6 +45,7 @@ from .channel_protocol import (
 from .exceptions import (
     ChannelNotClosableError,
     ChannelProtocolError,
+    ChannelSnapshotMissingError,
     ChannelStateError,
     ConfigurationError,
     error_details,
@@ -84,6 +88,11 @@ class CloseResult:
     treasury_fee_sompi: int
     buyer_change_sompi: int
     miner_fee_sompi: int
+
+    @property
+    def dust_to_miner(self) -> bool:
+        """A 2-output close sent the whole remainder to the miner, above the contract's max_miner_fee."""
+        return self.miner_fee_sompi > MAX_MINER_FEE_SOMPI
 
 
 class ChannelMerchant:
@@ -214,10 +223,29 @@ class ChannelMerchant:
             raise ChannelNotClosableError(
                 f"settled {voucher.settled_sompi} sompi is below the close threshold (0.4 KAS)"
             )
-        params = await self._params(channel.slug)
-        if xonly_pubkey_hex(self._key) != params.merchant_pubkey:
+        if channel.merchant_pubkey is None or channel.script_public_key is None:
+            raise ChannelSnapshotMissingError(
+                "the gateway did not return merchant_pubkey and script_public_key for this channel; "
+                "refusing to close from live params"
+            )
+        # Compile from the channel's snapshot (merchant_pubkey, timeout_daa, buyer_pubkey). Only the treasury address
+        # comes from the params endpoint (it is not snapshotted); the SPK assertions below pin it.
+        live = await self._params(channel.slug)
+        params = live.model_copy(
+            update={
+                "merchant_pubkey": channel.merchant_pubkey,
+                "timeout_daa": channel.timeout_daa,
+            }
+        )
+        verify_params(params)
+        if xonly_pubkey_hex(self._key) != channel.merchant_pubkey:
             raise ChannelStateError(
                 "the merchant key does not belong to this channel's merchant_pubkey"
+            )
+        compiled_spk = expected_script_public_key(params, channel.buyer_pubkey).hex()
+        if compiled_spk != channel.script_public_key:
+            raise ChannelProtocolError(
+                "script compiled from the channel snapshot differs from its script_public_key"
             )
         address = channel_address(params, channel.buyer_pubkey)
         entry = find_entry(
@@ -228,6 +256,10 @@ class ChannelMerchant:
         if entry is None:
             raise ChannelStateError(
                 f"channel UTXO {channel.funding_tx_id}:{channel.output_index} not found at {address}"
+            )
+        if spk_hex_of_entry(entry["utxoEntry"]["scriptPublicKey"]) != compiled_spk:
+            raise ChannelProtocolError(
+                "on-chain channel UTXO script differs from the snapshot script_public_key"
             )
         if (
             entry_covenant_id(entry) != channel_id

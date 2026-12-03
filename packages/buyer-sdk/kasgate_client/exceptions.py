@@ -207,3 +207,13 @@ class ChannelTransactionError(ChannelError):
 
 class ChannelVoucherRejectedError(PaymentRejectedError):
     """402 channel_payment_rejected: the gateway did not accept the voucher; `code` is its `reason`."""
+
+
+class ChannelExpiringError(ChannelError):
+    """The channel is within the safety margin of its refund window (virtual DAA >= open_daa + timeout_daa - 36000).
+    No voucher was signed and no state changed."""
+
+
+class ChannelSnapshotMissingError(ChannelError):
+    """The merchant API did not return `merchant_pubkey` and `script_public_key` for the channel. The close is refused;
+    the SDK never falls back to live gateway params."""
