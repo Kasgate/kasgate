@@ -711,8 +711,9 @@ Merge order: **#36 first (now on main), then #35**.
 - Output 1 of a close pays the treasury PUBLIC address `KASGATE_TREASURY_ADDRESS` (already validated as `kaspatest:` on testnet-10).
 - Fee per close = `max(ceil(settled * 15 / 1000), 20_000_000)` sompi to output 1; output 0 = merchant (`settled - fee`). Integer
   sompi only, no floats. Testnet only; mainnet fee is Kyle's decision.
-- Channel calls are EXCLUDED from reputation v1 (they write no `settlements` / `prepaid_debits` row) and do NOT issue a
-  `kasgate-receipt-v1` (no `PAYMENT-RESPONSE`, no `X-KasGate-Receipt`). Known v1 limitation. `X-KasGate-Response-Hash` is still sent.
+- Channel calls are EXCLUDED from reputation v1 (they write no `settlements` / `prepaid_debits` row) and never write
+  `PAYMENT-RESPONSE`. Channel-paid responses DO issue a `kasgate-receipt-v1` with `payment_kind: "channel"` (header
+  `X-KasGate-Receipt` or trailer, plus `X-KasGate-Response-Hash`) as specified in the KasRelay Phase 3 channel receipts section.
 
 #### Routes
 1. `GET /v1/channels/params?slug=` (public, unpaid per-IP limit) -> `ChannelParamsOut` from `channel_params(endpoint,
