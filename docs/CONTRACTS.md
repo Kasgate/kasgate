@@ -615,7 +615,7 @@ signatures in events.
    6. `ix_channels_merchant_id` added. 7. Channels are an explicit per-endpoint opt-in (`endpoints.channels_enabled`,
    default false); both this and `CHANNELS_ENABLED` must be true. 8. No USD field in v1 (KAS only).
 Timeout: `open_daa` = funding UTXO `blockDaaScore`; the contract lock is relative (`ageDaa`); voucher cutoff = `open_daa + timeout_daa − 36000`.
-Merge order: **#36 first, then #35**.
+Merge order: **#36 first (now on main), then #35**.
 
 ### Gateway half (03): routes, payment path, 402 scheme, merchant API, wiring
 
@@ -671,6 +671,8 @@ newest first by `created_at`, then id) -> JSON array of `ChannelRead`. Only the 
   "slug": "weather",
   "status": "open",
   "buyer_pubkey": "<hex32>",
+  "merchant_pubkey": "<hex32>",
+  "script_public_key": "<hex>",
   "capacity_sompi": 500000000,
   "price_sompi": 1000000,
   "funding_tx_id": "<hex32>",
@@ -691,6 +693,10 @@ newest first by `created_at`, then id) -> JSON array of `ChannelRead`. Only the 
 }
 ```
 - `status`: `open | closed | refunded` (spec enum).
+- `merchant_pubkey`: 64 lowercase hex characters (32-byte x-only Schnorr key) snapshotted at open. Never re-derived from
+  the merchant's current `kaspa_address`, so a later payout-address change cannot break a close.
+- `script_public_key`: lowercase hex of the compiled P2SH script public key (u16 BE version ‖ script) snapshotted at
+  open from 02's `VerifiedOpen`. Length is not fixed. Also never re-derived after open.
 - `last_settled_sompi`: highest accepted cumulative voucher amount (integer sompi; 0 before the first voucher).
 - `close_fee_sompi = close_fee(last_settled_sompi)`; `closable = closable(last_settled_sompi)`, i.e.
   `last_settled_sompi - close_fee_sompi` is at least the contract's 0.2 KAS minimum output.

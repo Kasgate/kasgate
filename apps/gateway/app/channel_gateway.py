@@ -239,6 +239,8 @@ class ChannelRead(BaseModel):
     slug: StrictStr
     status: Literal["open", "closed", "refunded"]
     buyer_pubkey: Hex64
+    merchant_pubkey: Hex64
+    script_public_key: Annotated[StrictStr, Field(pattern=r"^[0-9a-f]+$")]
     capacity_sompi: Sompi
     price_sompi: Sompi
     funding_tx_id: Hex64
@@ -273,6 +275,8 @@ def channel_read(channel: Channel, deadline: CloseBy | None) -> ChannelRead:
         slug=channel.slug,
         status=channel.status.value,
         buyer_pubkey=channel.buyer_pubkey,
+        merchant_pubkey=channel.merchant_pubkey,
+        script_public_key=channel.script_public_key,
         capacity_sompi=channel.capacity_sompi,
         price_sompi=channel.price_sompi,
         funding_tx_id=channel.funding_tx_id,
