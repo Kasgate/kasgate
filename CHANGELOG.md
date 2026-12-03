@@ -4,7 +4,17 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
 
 ## Unreleased
 
+### Added: optional channel_price_sompi (KasRelay P3 c1, CONTRACTS only)
+
+- Optional per-endpoint `channel_price_sompi` is a lower voucher increment for channel payers and may be
+  below 0.6 KAS on testnet (Kyle, 2026-12-04). When omitted, the increment is `price_sompi`. `price_sompi`
+  stays >= 0.6 KAS. No channel-only mode and no new flag. Schema and payment path are c2 (migration 0017);
+  0016 is reserved for statement indexes. Close fee, closable threshold (0.4 KAS), `CHANNELS_ENABLED`
+  (testnet-10 only), and mainnet guards are unchanged. RPC channels stay off until 05's red-team PASS.
+  See [docs/CONTRACTS.md](docs/CONTRACTS.md).
+
 ### Added: channel-close payout figures (KasRelay P3 a3)
+
 
 - `close_figures(settled)` and `check_close_outputs(...)` derive the covenant close split from the
   existing `close_fee` rule (`max(ceil(settled*15/1000), 20_000_000)`): output 0 (merchant) =
