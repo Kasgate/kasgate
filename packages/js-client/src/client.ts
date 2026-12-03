@@ -13,6 +13,7 @@ import {
   DEFAULT_MAX_REDELIVERIES,
   DEFAULT_MAX_SIGNATURE_HEADER_BYTES,
   DEFAULT_MIN_OUTPUT_SOMPI,
+  DEFAULT_PAID_READ_TIMEOUT_MS,
   DIRECTORY_PATH,
   GATEWAY_MAX_HEADER_BYTES,
   HEADER_BALANCE_SIGNATURE,
@@ -45,6 +46,7 @@ import {
   PaymentExpiredError,
   PaymentReceiptError,
   PaymentRejectedError,
+  PaymentStatusUnknownError,
   PaymentReplayedError,
   ReceiptInvalid,
   ReceiptMissing,
@@ -152,6 +154,7 @@ export interface RequestOptions {
   signal?: AbortSignal;
 }
 
+
 export interface KasGateClientOptions {
   network?: string;
   maxPriceSompi?: bigint | number;
@@ -177,6 +180,14 @@ export interface KasGateClientOptions {
   verifyReceipt?: boolean;
   receiptSigningPubkey?: string;
   receiptSigningPubkeys?: ReceiptSigningPubkey[];
+  /** Read timeout for the request that carries PAYMENT-SIGNATURE (settle + upstream + margin). */
+  paidReadTimeoutMs?: number;
+}
+
+function isAbortError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  // AbortSignal.timeout() rejects with a DOMException named TimeoutError; user aborts use AbortError.
+  return err.name === "AbortError" || err.name === "TimeoutError";
 }
 
 async function wrap(response: Response, extra: Partial<KasGateResponse> = {}): Promise<KasGateResponse> {
@@ -287,6 +298,7 @@ export class KasGateClient {
   readonly maxSignatureHeaderBytes: number;
   readonly pinnedFeeTo: string | null;
   readonly budget: SpendBudget | null;
+  readonly paidReadTimeoutMs: number;
 
   readonly #key: BuyerKey;
   readonly #fetch: FetchLike;
@@ -358,6 +370,11 @@ export class KasGateClient {
     }
     this.creditPageBudget = creditPageBudget;
     this.maxSignatureHeaderBytes = maxSignatureHeaderBytes;
+    const paidReadTimeoutMs = options.paidReadTimeoutMs ?? DEFAULT_PAID_READ_TIMEOUT_MS;
+    if (!Number.isFinite(paidReadTimeoutMs) || paidReadTimeoutMs <= 0) {
+      throw new ConfigurationError("paidReadTimeoutMs must be a positive number");
+    }
+    this.paidReadTimeoutMs = paidReadTimeoutMs;
     this.pinnedFeeTo = options.pinnedFeeTo !== undefined ? options.pinnedFeeTo.trim().toLowerCase() : null;
     this.#fetch = options.fetch ?? globalThis.fetch.bind(globalThis);
     this.#utxoProvider =
@@ -487,9 +504,10 @@ export class KasGateClient {
   ): Promise<KasGateResponse> {
     const amount = totalSompi(challenge);
     if (this.budget !== null) await this.budget.reserve(amount);
+    let built: BuiltPayment | undefined;
     try {
       const utxos = await this.#utxoProvider(this.address);
-      const built = await this.#paymentBuilder({
+      const payment = await this.#paymentBuilder({
         payTo: challenge.payTo,
         feeTo: challenge.platformFee.feeTo,
         merchantSompi: merchant,
@@ -499,10 +517,11 @@ export class KasGateClient {
         minOutputSompi: floor,
         maxNetworkFeeSompi: this.maxNetworkFeeSompi,
       });
-      const header = this.#signatureHeader(built, challenge.nonce);
+      built = payment;
+      const header = this.#signatureHeader(payment, challenge.nonce);
       const headers = headerMap(options.headers);
       headers.set(HEADER_PAYMENT_SIGNATURE, header);
-      const retry: RequestOptions = { ...options, headers };
+      const retry: RequestOptions = { ...options, headers, signal: this.#paidRetrySignal(options.signal) };
       let response = await wrap(await this.#send(method, url, retry), { url });
       if (await this.#isNodeUnavailable(response)) {
         await this.#sleep(this.#retryDelay(response));
@@ -516,7 +535,7 @@ export class KasGateClient {
         if (again.status === 402 || again.status === 409) break;
         response = again;
       }
-      const finished = await this.#finish(response, built, challenge);
+      const finished = await this.#finish(response, payment, challenge);
       if (this.budget !== null) {
         if (finished.receipt !== undefined) await this.budget.commit(amount);
         else await this.budget.release(amount);
@@ -524,6 +543,12 @@ export class KasGateClient {
       return finished;
     } catch (err) {
       if (this.budget !== null) await this.budget.release(amount);
+      if (built !== undefined && isAbortError(err)) {
+        throw new PaymentStatusUnknownError(
+          `paid request timed out after the payment was broadcast (txid ${built.txId}). The gateway may still settle and deliver; recover the result with GET /v1/receipts/${built.txId} or by retrying the same request (idempotent for this txid).`,
+          built.txId,
+        );
+      }
       throw err;
     }
   }
@@ -750,7 +775,17 @@ export class KasGateClient {
     return DEFAULT_MIN_OUTPUT_SOMPI;
   }
 
+  #paidRetrySignal(userSignal?: AbortSignal): AbortSignal {
+    const budget = AbortSignal.timeout(this.paidReadTimeoutMs);
+    if (userSignal === undefined) return budget;
+    const any = (AbortSignal as typeof AbortSignal & { any?: (signals: AbortSignal[]) => AbortSignal }).any;
+    if (typeof any === "function") return any([userSignal, budget]);
+    if (userSignal.aborted) return userSignal;
+    return budget;
+  }
+
   async #send(method: string, url: string, options: RequestOptions): Promise<Response> {
+
     const headers = headerMap(options.headers);
     const init: RequestInit = { method, headers, signal: options.signal };
     if (options.body !== undefined) {

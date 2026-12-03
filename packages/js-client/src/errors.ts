@@ -98,6 +98,14 @@ export class InsufficientPrepaidBalanceError extends PaymentRejectedError {
 export class InvalidBalanceSignatureError extends PaymentRejectedError {
 }
 
+export class PaymentStatusUnknownError extends KasGateError {
+  readonly txId: string;
+  constructor(message: string, txId: string) {
+    super(message);
+    this.txId = txId;
+  }
+}
+
 export class PaymentReceiptError extends KasGateError {
   readonly response: Response | undefined;
   readonly txId: string | undefined;

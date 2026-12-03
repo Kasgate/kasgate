@@ -679,8 +679,9 @@ async def test_timeout_during_paid_retry_quarantines_inputs(make_client) -> None
     client._http = httpx.AsyncClient(
         transport=httpx.MockTransport(handler), base_url="http://x"
     )
-    with pytest.raises(httpx.ReadTimeout):
+    with pytest.raises(sdk.PaymentStatusUnknownError) as caught:
         await client.get("/p/demo")
+    assert caught.value.tx_id
     # the inputs may have been spent: the next payment must not touch them
     client._http = httpx.AsyncClient(
         transport=httpx.MockTransport(gateway), base_url="http://x"

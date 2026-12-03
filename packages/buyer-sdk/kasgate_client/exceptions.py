@@ -116,6 +116,18 @@ class InvalidBalanceSignatureError(PaymentRejectedError):
     Nothing was revealed and nothing was spent."""
 
 
+class PaymentStatusUnknownError(KasGateError):
+    """The paid retry timed out after the payment was broadcast; the gateway may still settle and deliver.
+
+    Recover the result with GET /v1/receipts/{tx_id} or by retrying the same request (the gateway treats
+    the txid as idempotent). `tx_id` is the transaction the SDK signed and sent.
+    """
+
+    def __init__(self, message: str, tx_id: str) -> None:
+        super().__init__(message)
+        self.tx_id = tx_id
+
+
 class PaymentReceiptError(KasGateError):
     """The paid retry succeeded but PAYMENT-RESPONSE is missing, invalid or does not match the tx we signed.
 
@@ -151,7 +163,6 @@ class ResponseHashMismatchError(KasGateError):
 
 
 def error_details(response: httpx.Response) -> tuple[str, str]:
-
     """Extract (code, message) from an X402ErrorBody JSON body, tolerating anything else."""
     try:
         body: Any = response.json()
@@ -170,4 +181,3 @@ class ReceiptInvalid(KasGateError):
 
 class ReceiptMissing(KasGateError):
     """verify_receipt was requested but no receipt was found in the header, the trailer, or GET /v1/receipts/{txid}."""
-
