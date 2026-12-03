@@ -824,3 +824,43 @@ newest first by `created_at`, then id) -> JSON array of `ChannelRead`. Only the 
   them, and they carry no `PAYMENT-RESPONSE`. Channel-paid signed receipts are specified in "Channel-paid receipts
   (kasgate-receipt-v1, Phase 3)" above; they are not nested in `PAYMENT-RESPONSE` or `X-KasGate-Prepaid-Receipt`.
   `X-KasGate-Response-Hash` is still sent on buffered bodies.
+
+## CONTRACT kasgate-operator-statement-v1 — merchant operator statement (KasRelay Phase 3 a1)
+
+Reporting only. Testnet. No custody, no payout queue, and no holding or re-sending of KAS. Do not change fee %, treasury, fee wallets, or mainnet settings. Computed from existing tables; no new table and no migration. Models live in `app/statement.py` (strict Pydantic v2). The HTTP route is a2.
+
+### What it is
+A merchant-authenticated statement of money that already moved, for operator reporting (including `kaspa-node` endpoints) and for closed or refunded channels (which never write a `settlements` row). Prepaid is counted at deposit, not per debit.
+
+### Authorization (a2)
+`GET /v1/statement` (Bearer, same merchant auth as `GET /v1/settlements`). The caller sees only rows whose `merchant_id` is their own. Unauthenticated requests are 401. A `slug` that is not the caller's, or a `kind` that matches none of their endpoints, yields an empty page and zero totals — not a 404 — so the response cannot be used to probe another merchant's slugs.
+
+### Query params (a2)
+Same names and UTC period rules as `GET /v1/analytics` / `GET /v1/tax-report.csv`, and the same paging as `GET /v1/settlements`:
+
+- `start`, `end`: optional UTC datetimes. Omitted `end` defaults to now; omitted `start` defaults to `end - 30 days` (`DEFAULT_ANALYTICS_WINDOW_DAYS`). The window is `occurred_at >= start AND occurred_at < end`. `start` must be before `end` (422 otherwise).
+- `slug`: optional endpoint slug (`SLUG_RE`). Restricts the union to that slug.
+- `kind`: optional, the literal `kaspa-node` only. Restricts the union to endpoints whose current `agent_roles` contains `kaspa-node`. Combined with `slug`, both must match.
+- `limit`: 1..200, default 50; `offset`: >= 0, default 0.
+
+### Sources (no new table)
+The page is the union of three existing sources, each scoped to the caller and the filters above:
+
+1. **On-chain settlement.** `settlements` with `status = 'settled'` whose `settlement_id` is not in `prepaid_deposits` (a prepaid deposit already writes a settlement row; it must not be counted twice). Amounts are the stored `amount_sompi` (gross), `fee_amount_sompi` (fee), `merchant_amount_sompi` (net), including kaspa-exact-v2 rows whose fee is 0. `tx_id` is `settlements.tx_id`. `occurred_at` is `settled_at` (fallback `created_at`). Join `endpoints` on `endpoint_id` for `slug` and the `kind` filter.
+2. **Prepaid deposit.** `prepaid_deposits` (the deposit *is* the revenue event; `prepaid_debits` never appear). Amounts are the stored `deposit_sompi`, `fee_sompi`, `credit_sompi`. `tx_id` is `prepaid_deposits.tx_id`. `occurred_at` is `created_at`. Join `endpoints` on `slug` for the `kind` filter.
+3. **Channel close or refund.** `channels` with `status IN ('closed', 'refunded')` and a non-null `close_tx_id`. `tx_id` is `close_tx_id`. `channel_id` is `covenant_id`. `occurred_at` is `updated_at` (there is no `closed_at` column; a1 does not add one). Join `endpoints` on `slug` for the `kind` filter. Amounts come from `channel_statement_amounts(status, last_settled_sompi)` in `app/statement.py`, which calls the existing `close_fee` and does not invent a fee formula:
+   - `channel_close`: gross = `last_settled_sompi`, fee = `close_fee(settled)`, net = merchant output 0 (`settled - fee`).
+   - `channel_refund`: a timeout refund pays neither the merchant nor the treasury, so gross, fee, and net are 0. `last_settled_sompi` remains on the row as the vouchered amount for context. a3 confirms close figures against `close_fee`.
+
+Open channels, pending or rejected settlements, prepaid debits, prepaid refunds, failed-delivery credits, and trials are out of scope.
+
+### Row and response shape
+Each row is `OperatorStatementRow`: `{type, occurred_at, slug, tx_id, gross_sompi, fee_sompi, net_sompi}` plus `{channel_id, last_settled_sompi}` on channel rows only (null / omitted on the other types). `type` is `on_chain_settlement` | `prepaid_deposit` | `channel_close` | `channel_refund`. All amounts are integer sompi; `gross_sompi = fee_sompi + net_sompi`. No USD field (channel rows have no KAS/USD snapshot, and the statement stays sompi-only so mixed types stay consistent).
+
+The response is `OperatorStatement`: `{period_start, period_end, limit, offset, totals, rows}`. `totals` (`OperatorStatementTotals`) is over the **full filtered period**, not the current page: `{row_count, gross_sompi, fee_sompi, net_sompi}`. `rows` is one page, ordered by `occurred_at` descending, then `tx_id` descending, then `type`.
+
+### CSV
+The Phase 3 spec does not ask for a CSV of this statement. a2 does not add one. Merchants already have `GET /v1/tax-report.csv` for settled on-chain payments (including prepaid-deposit settlement rows).
+
+### Out of scope
+Fee percentage, treasury address, fee wallets, mainnet settings, a new table or migration, custody or payout broadcast, prepaid debits, and seller reputation.
