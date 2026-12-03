@@ -122,7 +122,7 @@ async def test_tampering_fails_verification(
     assert not _verify(receipt, BODY, other)
 
 
-async def test_paid_502_gets_receipt(
+async def test_paid_4xx_gets_receipt(
     client: httpx.AsyncClient,
     seeded: Seed,
     stub_engine: StubEngine,
@@ -136,6 +136,27 @@ async def test_paid_502_gets_receipt(
     receipt = _b64(response.headers[HEADER_PAYMENT_RESPONSE])["extensions"]["kasgate"]["receipt"]
     assert receipt["response_status"] == 404
     assert _verify(receipt, b"nope")
+
+
+async def test_paid_upstream_502_gets_receipt(
+    client: httpx.AsyncClient,
+    seeded: Seed,
+    stub_engine: StubEngine,
+    upstream: Upstream,
+    override_settings: SettingsOverride,
+) -> None:
+    override_settings(receipt_signing_key=TEST_RECEIPT_SECRET_HEX)
+
+    def boom(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=request)
+
+    upstream.handler = boom
+    response = await client.get("/p/weather", headers=await paid_headers(client, _tx("r502")))
+    assert response.status_code == 502
+    assert response.json()["error"] == "upstream_error"
+    receipt = _b64(response.headers[HEADER_PAYMENT_RESPONSE])["extensions"]["kasgate"]["receipt"]
+    assert receipt["response_status"] == 502
+    assert _verify(receipt, response.content)
 
 
 async def test_402_has_no_receipt_or_hash(
