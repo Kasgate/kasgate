@@ -634,6 +634,49 @@ async def test_merchant_api_list_and_latest(
     assert (await client.get("/v1/merchant/channels")).status_code == 401
 
 
+async def test_merchant_api_channel_detail(
+    client: httpx.AsyncClient,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    seeded: Seed,
+    channels_on: None,
+    stub_engine: StubEngine,
+) -> None:
+    await insert_channel(sessionmaker, seeded, last_sequence=2, last_settled=2 * PRICE_SOMPI)
+    closed = hashlib.sha256(b"closed-detail").hexdigest()
+    await insert_channel(sessionmaker, seeded, covenant=closed, last_sequence=3, last_settled=3 * PRICE_SOMPI)
+    assert await SqlChannelStore(sessionmaker).mark_channel_spent(closed, "closed", "dd" * 32)
+    other = await seed_endpoint(sessionmaker, slug="other-detail", address=OTHER_ADDRESS)
+    foreign = hashlib.sha256(b"foreign-detail").hexdigest()
+    await insert_channel(sessionmaker, other, covenant=foreign)
+
+    auth = bearer(seeded.api_key)
+    listed = {item["channel_id"]: item for item in (await client.get("/v1/merchant/channels", headers=auth)).json()}
+
+    opened = await client.get(f"/v1/merchant/channels/{COVENANT}", headers=auth)
+    assert opened.status_code == 200
+    assert opened.json()["status"] == "open"
+    assert opened.json()["close_tx_id"] is None
+    assert opened.json()["last_sequence"] == 2
+    assert opened.json()["last_settled_sompi"] == 2 * PRICE_SOMPI
+    assert {k: v for k, v in opened.json().items() if k != "close_by_approx_at"} == {
+        k: v for k, v in listed[COVENANT].items() if k != "close_by_approx_at"
+    }
+
+    spent = await client.get(f"/v1/merchant/channels/{closed}", headers=auth)
+    assert spent.status_code == 200
+    assert spent.json()["status"] == "closed"
+    assert spent.json()["close_tx_id"] == "dd" * 32
+    assert spent.json()["last_sequence"] == 3
+    assert spent.json()["last_settled_sompi"] == 3 * PRICE_SOMPI
+    assert spent.json() == listed[closed]
+
+    missing = await client.get(f"/v1/merchant/channels/{'ee' * 32}", headers=auth)
+    assert (missing.status_code, missing.json()["error"]) == (404, "channel_not_found")
+    taken = await client.get(f"/v1/merchant/channels/{foreign}", headers=auth)
+    assert (taken.status_code, taken.json()["error"]) == (404, "channel_not_found")
+    assert (await client.get(f"/v1/merchant/channels/{COVENANT}")).status_code == 401
+
+
 async def test_merchant_api_keeps_open_snapshots_after_payout_change(
     client: httpx.AsyncClient,
     sessionmaker: async_sessionmaker[AsyncSession],
@@ -811,5 +854,6 @@ async def test_gateway_has_no_channel_submit_route(app: FastAPI) -> None:
         ("GET", "/v1/channels/params"),
         ("POST", "/v1/channels"),
         ("GET", "/v1/merchant/channels"),
+        ("GET", "/v1/merchant/channels/{channel_id}"),
         ("GET", "/v1/merchant/channels/{channel_id}/latest"),
     }
