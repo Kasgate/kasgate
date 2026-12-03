@@ -3,7 +3,8 @@
 Mirrors the transactions that were accepted on TN10 by the research harness: the funding transaction binds output 0
 to a new covenant (genesis group authorized by input 0), a close/refund spends the channel UTXO with the covenant's
 signature script (`build_sig_script(entry, args)` followed by the pushed redeem script) at compute budget 60, and the
-fee is `(mass + 100 * budget + 200) * feerate`. Nothing here talks to the gateway.
+fee is `(mass + 100 * budget + 200) * feerate` with the feerate CLAMPED so the fee never exceeds the cap (see
+`clamp_feerate`). Nothing here talks to the gateway.
 """
 
 from __future__ import annotations
@@ -45,8 +46,12 @@ SUBNETWORK_ID: Final = bytes(20)
 TX_VERSION: Final = 1
 P2PK_BUDGET: Final = 10
 CONTRACT_BUDGET: Final = 60
-GRAMS_PER_BUDGET_UNIT: Final = 100
+GRAMS_PER_BUDGET_UNIT: Final = (
+    100  # consensus: 1 compute-budget unit = 100 compute grams (KIP-25 / mass/units.rs)
+)
 FEE_MASS_SLACK: Final = 200
+MAX_STANDARD_MASS: Final = 100_000  # standard transaction mass limit (relay policy)
+MIN_RELAY_FEERATE: Final = 1  # sompi per gram: the TN10 minimum relay fee rate
 MAX_FUNDING_INPUTS: Final = 16
 
 
@@ -108,8 +113,11 @@ class KaspaRpcChain:
     async def feerate(self) -> int:
         rpc = await self._client()
         try:
-            estimate = await rpc.get_fee_estimate()
-            return int(estimate["estimate"]["priorityBucket"]["feerate"])
+            estimate = (await rpc.get_fee_estimate())["estimate"]
+            # channel transactions are not time critical: prefer the normal bucket over the priority one
+            normal = estimate.get("normalBuckets") or []
+            bucket = normal[0] if normal else estimate["priorityBucket"]
+            return int(bucket["feerate"])
         except Exception as exc:
             raise RpcError(f"get_fee_estimate failed: {exc}") from exc
 
@@ -205,8 +213,34 @@ def _mass(tx: kaspa.Transaction) -> int:
     return int(kaspa.calculate_transaction_mass(_network_id(), tx))
 
 
+def fee_mass(mass: int, budget: int) -> int:
+    """The mass the fee is priced on: the SDK's `calculate_transaction_mass` (size, script-public-key and storage
+    mass, KIP-9 storage mass dominating for a channel close: ~51k grams) PLUS the input's compute budget
+    (`100 grams * budget`, 6000 for a contract input at budget 60; the SDK calculator does not count it) PLUS 200
+    grams of slack. The node charges the max or the sum of its mass components, so this is an upper bound of
+    what it charges; paying `fee_mass * rate` with `rate >= 1` therefore always clears the minimum relay fee."""
+    return mass + GRAMS_PER_BUDGET_UNIT * budget + FEE_MASS_SLACK
+
+
+def clamp_feerate(estimate: int, mass: int, budget: int, cap_sompi: int) -> int:
+    """`clamp(estimate, MIN_RELAY_FEERATE, cap // fee_mass)`: the highest rate whose fee stays within `cap_sompi`.
+    Refuses only when even the minimum relay rate would exceed the cap."""
+    if mass > MAX_STANDARD_MASS:
+        raise ChannelTransactionError(
+            f"transaction mass {mass} exceeds the standard relay limit {MAX_STANDARD_MASS}; the node would not relay it"
+        )
+    weight = fee_mass(mass, budget)
+    ceiling = cap_sompi // weight
+    if ceiling < MIN_RELAY_FEERATE:
+        raise ChannelTransactionError(
+            f"network fee {weight * MIN_RELAY_FEERATE} at the minimum relay rate exceeds the fee cap {cap_sompi} "
+            f"(mass {weight}); max_network_fee_sompi / max_miner_fee is too low for this transaction"
+        )
+    return max(MIN_RELAY_FEERATE, min(int(estimate), ceiling))
+
+
 def network_fee(mass: int, feerate: int, budget: int) -> int:
-    return (mass + GRAMS_PER_BUDGET_UNIT * budget + FEE_MASS_SLACK) * feerate
+    return fee_mass(mass, budget) * feerate
 
 
 def _tx(
@@ -247,6 +281,7 @@ class FundingPlan:
     output_index: int
     fee_sompi: int
     change_sompi: int
+    feerate: int
 
 
 def build_funding_tx(
@@ -288,7 +323,10 @@ def build_funding_tx(
                 [kaspa.GenesisCovenantGroup(authorizing_input=0, outputs=[0])]
             )
             mass = _mass(tx)
-            new_fee = network_fee(mass, feerate, P2PK_BUDGET * count)
+            rate = clamp_feerate(
+                feerate, mass, P2PK_BUDGET * count, max_network_fee_sompi
+            )
+            new_fee = network_fee(mass, rate, P2PK_BUDGET * count)
             if new_fee == fee:
                 break
             fee = new_fee
@@ -316,7 +354,7 @@ def build_funding_tx(
             raise ChannelTransactionError(
                 "funding transaction id is not stable after finalize"
             )
-        return FundingPlan(signed, tx_id, 0, fee, change)
+        return FundingPlan(signed, tx_id, 0, fee, change, rate)
     raise InsufficientFundsError(
         f"wallet cannot fund a {capacity_sompi}-sompi channel (needs capacity + fee {last_fee} + "
         f"{min_change_sompi} change; have {total} in the {len(entries)} largest UTXOs)"
@@ -332,6 +370,7 @@ class RefundPlan:
     tx_id: str
     fee_sompi: int
     payout_sompi: int
+    feerate: int
 
 
 def build_refund_tx(
@@ -368,17 +407,14 @@ def build_refund_tx(
         )
 
     mass = _mass(make(script(bytes(65)), capacity))
-    fee = network_fee(mass, feerate, CONTRACT_BUDGET)
-    if fee > max_network_fee_sompi:
-        raise ChannelTransactionError(
-            f"network fee {fee} exceeds max_network_fee_sompi {max_network_fee_sompi}"
-        )
+    rate = clamp_feerate(feerate, mass, CONTRACT_BUDGET, max_network_fee_sompi)
+    fee = network_fee(mass, rate, CONTRACT_BUDGET)
     payout = capacity - fee
     if payout < MIN_OUTPUT_SOMPI:
         raise ChannelTransactionError("refund payout would be below the minimum output")
     unsigned = make(b"", payout)
     final = make(script(_tx_signature(unsigned, 0, buyer_key)), payout, mass)
-    return RefundPlan(final, str(final.id), fee, payout)
+    return RefundPlan(final, str(final.id), fee, payout, rate)
 
 
 # ----------------------------------------------------------------------------------------------- close
@@ -393,6 +429,7 @@ class ClosePlan:
     treasury_fee_sompi: int
     buyer_change_sompi: int
     miner_fee_sompi: int
+    feerate: int
 
     @property
     def dust_to_miner(self) -> bool:
@@ -467,14 +504,13 @@ def build_close_tx(
         )
 
     mass = _mass(make(script(bytes(65)), 0))
-    needed = network_fee(mass, feerate, CONTRACT_BUDGET)
     if three_outputs:
-        miner_fee = needed
-        if miner_fee > MAX_MINER_FEE_SOMPI:
-            raise ChannelTransactionError(
-                f"network fee {miner_fee} exceeds the contract's max_miner_fee {MAX_MINER_FEE_SOMPI}"
-            )
+        # clamp the rate so the fee fits the contract's max_miner_fee; the leftover goes to the buyer's change
+        rate = clamp_feerate(feerate, mass, CONTRACT_BUDGET, MAX_MINER_FEE_SOMPI)
+        miner_fee = network_fee(mass, rate, CONTRACT_BUDGET)
     else:
+        rate = feerate
+        needed = network_fee(mass, rate, CONTRACT_BUDGET)
         miner_fee = remainder
         if miner_fee < needed:
             raise ChannelTransactionError(
@@ -497,6 +533,7 @@ def build_close_tx(
         treasury_fee_sompi=fee,
         buyer_change_sompi=remainder - miner_fee if three_outputs else 0,
         miner_fee_sompi=miner_fee,
+        feerate=rate,
     )
 
 

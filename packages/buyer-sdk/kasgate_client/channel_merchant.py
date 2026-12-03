@@ -88,6 +88,7 @@ class CloseResult:
     treasury_fee_sompi: int
     buyer_change_sompi: int
     miner_fee_sompi: int
+    feerate: int
 
     @property
     def dust_to_miner(self) -> bool:
@@ -291,4 +292,5 @@ class ChannelMerchant:
             treasury_fee_sompi=plan.treasury_fee_sompi,
             buyer_change_sompi=plan.buyer_change_sompi,
             miner_fee_sompi=plan.miner_fee_sompi,
+            feerate=plan.feerate,
         )

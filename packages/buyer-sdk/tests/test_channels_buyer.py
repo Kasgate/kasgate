@@ -496,8 +496,17 @@ async def test_refund_fee_cap_and_missing_utxo(env: Env) -> None:
     record = env.buyer.state(cid)
     env.chain.daa = record.open_daa + record.params.timeout_daa
     env.chain.rate = 10_000_000
-    with pytest.raises(ChannelTransactionError, match="max_network_fee_sompi"):
+    env.buyer.max_network_fee_sompi = (
+        1_000  # even the minimum relay rate cannot fit this cap
+    )
+    with pytest.raises(ChannelTransactionError, match="fee cap"):
         await env.buyer.refund(cid)
+    env.buyer.max_network_fee_sompi = 5_000_000
+    await env.buyer.refund(
+        cid
+    )  # a huge estimate is clamped under the cap instead of refused
+    assert 0 < env.buyer.last_refund.fee_sompi <= 5_000_000  # type: ignore[union-attr]
+    env.buyer._store.save(env.buyer.state(cid).model_copy(update={"status": "open"}))
     env.chain.rate = 1
     env.chain.utxo_sets[cp.channel_address(record.params, BUYER_PUB)].clear()
     with pytest.raises(ChannelStateError, match="not found"):
@@ -698,3 +707,31 @@ def test_cli_register_and_refund_require_the_buyer_key_file(
         )
         == 2
     )
+
+
+async def test_refund_finds_a_channel_recorded_with_the_old_stale_funding_txid(
+    env: Env,
+) -> None:
+    cid = await open_channel(env)
+    record = env.buyer.state(cid)
+    env.buyer._store.save(record.model_copy(update={"funding_txid": "c8" * 32}))
+    env.chain.daa = record.open_daa + record.params.timeout_daa
+    await env.buyer.refund(cid)
+    data = env.chain.submitted[-1].to_dict()
+    assert data["inputs"][0]["previousOutpoint"]["transactionId"] == record.funding_txid
+    assert env.buyer.state(cid).funding_txid == record.funding_txid
+
+
+async def test_funding_and_refund_fees_follow_the_clamped_rate(env: Env) -> None:
+    env.chain.rate = 100
+    cid = await open_channel(env)
+    funding = env.chain.submitted[0].to_dict()
+    paid = 1_000_00000000 - sum(o["value"] for o in funding["outputs"])
+    assert 0 < paid <= 5_000_000
+    record = env.buyer.state(cid)
+    env.chain.daa = record.open_daa + record.params.timeout_daa
+    env.chain.rate = 10_000_000
+    await env.buyer.refund(cid)
+    plan = env.buyer.last_refund
+    assert plan is not None and 1 <= plan.feerate < 10_000_000
+    assert plan.fee_sompi <= 5_000_000
