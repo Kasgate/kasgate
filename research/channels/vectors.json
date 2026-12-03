@@ -1,0 +1,65 @@
+{
+  "tag": "KasGate-Channel-Voucher-v1",
+  "vectors": [
+    {
+      "network": 2,
+      "covenant_id": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "sequence": 0,
+      "settled_sompi": 60000000,
+      "message": "02000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f00000000000000000087930300000000",
+      "digest": "ddee27fb7bc99ea1da59df6f8134eff247f83a9d5f01841b8ab77a9402257270"
+    },
+    {
+      "network": 2,
+      "covenant_id": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "sequence": 7,
+      "settled_sompi": 1000000000,
+      "message": "02000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f070000000000000000ca9a3b00000000",
+      "digest": "8756c56c527bd0191469db8e8d7268dfcc3a23f5ee14c2f5bf6bc8e52d34d7d5"
+    },
+    {
+      "network": 1,
+      "covenant_id": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "sequence": 1099511627776,
+      "settled_sompi": 4611686018427387904,
+      "message": "01000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f00000000000100000000000000000040",
+      "digest": "19096ffd8174ddbfd6484628cfd27700289b4781232431d366a4922a03ebc9f6"
+    }
+  ],
+  "signed": {
+    "network": 2,
+    "covenant_id": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "sequence": 3,
+    "settled_sompi": 75000000,
+    "digest": "6af43f4201bb8300b38762e463b264247dbf3a87f56d6d9ad63bc309e67fd15c",
+    "buyer_pubkey": "cef4f41c3cee43eed8e2a08b97fc65908f368126e737e67ea825b72405104fea",
+    "signature": "2b7dbd0bc5d8de67a9fa66bc79f12d70d905bf84f8e52ed2b686a232644fd08abefbcc18c653dbefbbb393b973b1a153dec77868dec2d80062176caec12b432e",
+    "note": "signed once by a discarded random throwaway key; only public data is stored"
+  },
+  "fees": [
+    [
+      1,
+      20000000
+    ],
+    [
+      60000000,
+      20000000
+    ],
+    [
+      1333333333,
+      20000000
+    ],
+    [
+      1333333334,
+      20000001
+    ],
+    [
+      1333333335,
+      20000001
+    ],
+    [
+      4611686018427387904,
+      69175290276410819
+    ]
+  ]
+}

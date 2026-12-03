@@ -397,7 +397,7 @@ async def test_rpc_unavailable_is_503_and_keeps_state(
     assert (await channel_row(sessionmaker)).last_sequence == 0
 
 
-async def test_channel_calls_write_no_settlement_debit_or_receipt(
+async def test_channel_calls_write_no_settlement_or_debit(
     client: httpx.AsyncClient,
     sessionmaker: async_sessionmaker[AsyncSession],
     seeded: Seed,
@@ -408,8 +408,8 @@ async def test_channel_calls_write_no_settlement_debit_or_receipt(
     await insert_channel(sessionmaker, seeded)
     response = await client.get("/p/weather", headers=voucher_header(1, PRICE_SOMPI))
     assert response.status_code == 200
-    assert HEADER_RECEIPT not in response.headers
     assert HEADER_PAYMENT_RESPONSE not in response.headers
+    assert HEADER_RECEIPT in response.headers
     async with sessionmaker() as session:
         assert (await session.execute(select(func.count()).select_from(Settlement))).scalar_one() == 0
         assert (await session.execute(select(func.count()).select_from(PrepaidDebit))).scalar_one() == 0

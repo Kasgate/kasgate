@@ -2668,8 +2668,9 @@ async def _pay_with_channel(
 ) -> Response:
     """Accept one voucher under a row lock (02's `check_voucher`), COMMIT it, then forward.
 
-    An upstream 5xx or failure never rolls the voucher back. No settlement, prepaid debit or signed receipt is written
-    for a channel call (excluded from reputation v1 and kasgate-receipt-v1).
+    An upstream 5xx or failure never rolls the voucher back. No settlement or prepaid debit is written.
+    After a successful commit, a channel-paid kasgate-receipt-v1 is attached (header or trailer); a failed
+    sign must not roll the voucher back or change the paid response.
     """
     offer = channel_offer_for(endpoint)
     slug = endpoint.slug
@@ -2714,6 +2715,11 @@ async def _pay_with_channel(
         logger.exception("channel voucher could not be stored")
         return _error(503, "service_unavailable", "channel store is temporarily unavailable")
 
+    request.state.channel_receipt = {
+        "channel_id": voucher.covenant_id,
+        "sequence": accepted.sequence,
+        "settled_sompi": accepted.settled_sompi,
+    }
     try:
         result = await _call_upstream(client, method, prepared)
     except UpstreamFailedError as exc:
@@ -2722,7 +2728,7 @@ async def _pay_with_channel(
     response = Response(content=result.body, status_code=result.status_code)
     for name, value in result.headers:
         response.raw_headers.append((name.lower().encode("latin-1"), value.encode("latin-1")))
-    return _attach_response_hash(response)
+    return response
 
 
 # ---------------------------------------------------------------- free trial calls (CONTRACT v2.12)

@@ -1,0 +1,24 @@
+[
+  {
+    "case": "3-out payout 0.2 KAS change 0.22 KAS",
+    "outputs_sompi": [
+      20000000,
+      20000000,
+      22000000
+    ],
+    "wallet_estimator_mass": 81962,
+    "node": "accepted",
+    "txid": "01da02e73c00aea76ee199fdd955231cb7b6e4f525afcb083aa214eb8fb8f3d3"
+  },
+  {
+    "case": "3-out payout 0.6 KAS change 0.22 KAS",
+    "outputs_sompi": [
+      60000000,
+      20000000,
+      22000000
+    ],
+    "wallet_estimator_mass": 73286,
+    "node": "accepted",
+    "txid": "08633f8cec6a6f50703ddc4a0747eaa1addee4dfc937259e8e4869135e542898"
+  }
+]
