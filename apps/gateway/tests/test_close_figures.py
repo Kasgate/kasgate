@@ -4,7 +4,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.channels import CloseFigures, check_close_outputs, closable, close_fee, close_figures
-from app.channels.voucher import VoucherError
+from app.channels.voucher import MAX_SCRIPT_INT, VoucherError
 
 # Accepted live TN10 close bb63b4e3…5995 (channel 83ae7d7b…, settled 0.18 KAS at the 0.2 KAS fee floor).
 BB63_SETTLED = 180_000_000
@@ -107,3 +107,42 @@ def test_close_figures_model_rejects_a_mismatched_split() -> None:
             merchant_output_sompi=159_999_999,
             treasury_output_sompi=20_000_000,
         )
+
+
+def test_max_script_int_settled_is_exact_integer_fee() -> None:
+    """2**63-1 is a legal settled amount; integer ceil is exact, a float ceil would be 6 sompi low."""
+    settled = MAX_SCRIPT_INT
+    fee = 138_350_580_552_821_638
+    assert settled == 2**63 - 1
+    assert close_fee(settled) == fee
+    figures = close_figures(settled)
+    assert figures.settled_sompi == settled
+    assert figures.close_fee_sompi == figures.treasury_output_sompi == fee
+    assert figures.merchant_output_sompi == settled - fee
+    assert check_close_outputs(settled, settled - fee, fee) == figures
+
+
+def test_close_figures_model_rejects_settled_above_max_script_int() -> None:
+    with pytest.raises(ValidationError) as err:
+        CloseFigures(
+            settled_sompi=MAX_SCRIPT_INT + 1,
+            close_fee_sompi=20_000_000,
+            merchant_output_sompi=20_000_000,
+            treasury_output_sompi=20_000_000,
+        )
+    assert err.value.errors()[0]["loc"] == ("settled_sompi",)
+    assert err.value.errors()[0]["type"] == "less_than_equal"
+    # The inclusive upper bound itself is accepted when the split matches close_fee.
+    legal = close_figures(MAX_SCRIPT_INT)
+    assert CloseFigures.model_validate(legal.model_dump()) == legal
+
+
+def test_non_int_settled_is_out_of_range() -> None:
+    """bool is a subclass of int; floats would pass a numeric range check. Both must be rejected."""
+    for value in (True, False, 1.5, "40"):
+        with pytest.raises(VoucherError) as fee:
+            close_fee(value)  # type: ignore[arg-type]
+        assert fee.value.code == "out_of_range"
+        with pytest.raises(VoucherError) as figures:
+            close_figures(value)  # type: ignore[arg-type]
+        assert figures.value.code == "out_of_range"
