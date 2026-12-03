@@ -45,6 +45,8 @@ export async function buildCreatePayload(body: Payload): Promise<PayloadResult> 
   const currency = collect(checkPriceCurrency(body.price_currency === undefined ? "KAS" : body.price_currency), errors);
   const listed = body.is_public_listed === undefined ? true : body.is_public_listed;
   if (typeof listed !== "boolean") errors.push("is_public_listed must be a boolean");
+  const channelsEnabled = body.channels_enabled === undefined ? false : body.channels_enabled;
+  if (typeof channelsEnabled !== "boolean") errors.push("channels_enabled must be a boolean");
   const freeTrialCalls = collect(checkFreeTrialCalls(body.free_trial_calls === undefined ? 0 : body.free_trial_calls), errors);
   const trialDailyCap = body.trial_daily_cap === undefined ? undefined : collect(checkTrialDailyCap(body.trial_daily_cap), errors);
   const expiryDays = body.prepaid_expiry_days === undefined ? undefined : collect(checkPrepaidExpiryDays(body.prepaid_expiry_days), errors);
@@ -70,6 +72,7 @@ export async function buildCreatePayload(body: Payload): Promise<PayloadResult> 
     allowed_methods: methods,
     is_public_listed: listed,
     prepaid_only: prepaidOnly,
+    channels_enabled: channelsEnabled,
     upstream_headers: headers ?? {},
     free_trial_calls: freeTrialCalls,
   };
@@ -167,7 +170,7 @@ export async function buildUpdatePayload(body: Payload): Promise<PayloadResult> 
     if (check.ok) payload.prepaid_expiry_days = check.value;
     else errors.push(check.error);
   }
-  for (const flag of ["is_active", "is_public_listed", "prepaid_only"] as const) {
+  for (const flag of ["is_active", "is_public_listed", "prepaid_only", "channels_enabled"] as const) {
     const v = body[flag];
     if (v === undefined || v === null) continue;
     if (typeof v !== "boolean") errors.push(`${flag} must be a boolean`);

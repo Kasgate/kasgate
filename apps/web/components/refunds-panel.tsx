@@ -40,7 +40,7 @@ const OPEN_STATUSES: readonly PrepaidRefundStatus[] = ["requested", "paying", "p
 
 function txLink(txId: string) {
   return IS_TESTNET ? (
-    <a href={`${TESTNET_EXPLORER_URL}/txs/${txId}`} target="_blank" rel="noreferrer" className="font-mono text-xs text-kas-300 hover:underline" title={txId}>
+    <a href={`${TESTNET_EXPLORER_URL}/transactions/${txId}`} target="_blank" rel="noreferrer" className="font-mono text-xs text-kas-300 hover:underline" title={txId}>
       {shortHash(txId)}
     </a>
   ) : (

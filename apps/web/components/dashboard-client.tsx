@@ -15,6 +15,7 @@ import { RefundsPanel } from "./refunds-panel";
 import { TrialsPanel } from "./trials-panel";
 import { WebhooksPanel } from "./webhooks-panel";
 import { SettlementsPanel } from "./settlements-panel";
+import { ChannelsPanel } from "./channels-panel";
 import { TaxExport } from "./tax-export";
 import { ErrorBanner, Spinner } from "./ui";
 
@@ -116,6 +117,7 @@ export function DashboardClient() {
           <AnalyticsPanel range={range} reloadKey={reloadKey} />
           <EndpointsPanel endpoints={endpoints} onChanged={() => setReloadKey((k) => k + 1)} onUnauthorized={toLogin} />
           <SettlementsPanel endpoints={endpoints} reloadKey={reloadKey} />
+          <ChannelsPanel reloadKey={reloadKey} onUnauthorized={toLogin} />
           <PrepaidPanel endpoints={endpoints} reloadKey={reloadKey} />
           <RefundsPanel merchant={merchant} reloadKey={reloadKey} onMerchantChange={setMerchant} onUnauthorized={toLogin} />
           <AutoCreditPanel reloadKey={reloadKey} onUnauthorized={toLogin} />
