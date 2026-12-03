@@ -1,0 +1,133 @@
+[
+  {
+    "action": "sweep seller",
+    "tag": "A",
+    "amount_sompi": 40000000,
+    "txid": "8a6dad82b100eea46844f9c86fd1feca455fac9867f26748c6abd8e26e0e874e"
+  },
+  {
+    "action": "sweep treasury",
+    "tag": "A",
+    "amount_sompi": 20000000,
+    "txid": "f5fec1f77e317251d94bd5ea731efc714a93a5b6eda82bbbfd5969c9efd063fa"
+  },
+  {
+    "action": "sweep buyer",
+    "tag": "A",
+    "amount_sompi": 239000000,
+    "txid": "8e0adc597af222bf4f8b48d85128523cbe9067ad5205397626447fbd2c0ef05d"
+  },
+  {
+    "action": "sweep seller",
+    "tag": "M0",
+    "amount_sompi": 20000000,
+    "txid": "7f7d8b6c4e9ace5ecc29018560863b0550a28d289df0a51fd2a68d2454a7da7d"
+  },
+  {
+    "action": "sweep seller",
+    "tag": "M0",
+    "amount_sompi": 20000000,
+    "txid": "72d5041fb625ac22107169b9224ddb09eec2afd40bd1bf6fa8bb73b044c8add4"
+  },
+  {
+    "action": "sweep treasury",
+    "tag": "M0",
+    "amount_sompi": 20000000,
+    "txid": "946addcbe6639b149bf1691a1b449131d4704b21ecad0e3c0047cf4b45c375ee"
+  },
+  {
+    "action": "sweep treasury",
+    "tag": "M0",
+    "amount_sompi": 20000000,
+    "txid": "6f6add53b826652d1f06914374fa6735c1ef0a6ae80d980d14f107c33ba92df4"
+  },
+  {
+    "action": "sweep buyer",
+    "tag": "M0",
+    "amount_sompi": 22000000,
+    "txid": "cd82716f0c77c1539b5e355f66925491729bfb553b99a7efe89be3e19f2fdc23"
+  },
+  {
+    "action": "refund locked channel",
+    "tag": "M1",
+    "amount_sompi": 61000000,
+    "txid": "966b139ecd665001d7cd1325785f7c60515c99626cb67bae1a686977a8bfb269"
+  },
+  {
+    "action": "sweep seller",
+    "tag": "M1",
+    "amount_sompi": 60000000,
+    "txid": "617d2bd32dd2766f0c6a75292520473c1f8af3f9c000f0b9c920d7afff2e8178"
+  },
+  {
+    "action": "sweep treasury",
+    "tag": "M1",
+    "amount_sompi": 20000000,
+    "txid": "27442e885cfecf4987fa708df55c0fa1329b640b5212c3af067d5eda4bf9ba66"
+  },
+  {
+    "action": "sweep buyer",
+    "tag": "M1",
+    "amount_sompi": 22000000,
+    "txid": "8ef1165f54b531737f4f393c42be303b14a81343273cbab5956c5dde70d92df6"
+  },
+  {
+    "action": "sweep seller",
+    "tag": "M2",
+    "amount_sompi": 20000000,
+    "txid": "274dc54c49ba1da953ef6a232197b97455bd7c7b80a15472744ae27bb251d763"
+  },
+  {
+    "action": "sweep treasury",
+    "tag": "M2",
+    "amount_sompi": 20000000,
+    "txid": "71be091645744bbfeb405b6f25e722bc8f3be7ea99117207e776b6daaae9d7c0"
+  },
+  {
+    "action": "sweep buyer",
+    "tag": "M2",
+    "amount_sompi": 60000000,
+    "txid": "a64ccdf71281da8ae2d61e06bd4dfd989ed64e6a40405af835bedcf8d9e983c0"
+  },
+  {
+    "action": "sweep seller",
+    "tag": "M3",
+    "amount_sompi": 60000000,
+    "txid": "32dcdb6572ee8170d0ed9ede12a1cd3f36455b1ebf0844631ff1d9f05f77b6d0"
+  },
+  {
+    "action": "sweep treasury",
+    "tag": "M3",
+    "amount_sompi": 20000000,
+    "txid": "6e37a32b047c63e28d3ba0871799a7e6fc0069724649505b5f605b0d93384064"
+  },
+  {
+    "action": "refund locked channel",
+    "tag": "M4",
+    "amount_sompi": 101000000,
+    "txid": "db3c9e59561d6aa85000fc37dd50f890ba6f217b80c3666ea6ab9b9d87e61ad2"
+  },
+  {
+    "action": "sweep seller",
+    "tag": "M5",
+    "amount_sompi": 60000000,
+    "txid": "92d3e6c0d1a84c281c075777eb7924695f67402ec4f5d7f0737b0a781aef9427"
+  },
+  {
+    "action": "sweep treasury",
+    "tag": "M5",
+    "amount_sompi": 20000000,
+    "txid": "3db513f0eadee2adce6168d6d292e4541371bb968547a311bb8d7296430c4e13"
+  },
+  {
+    "action": "sweep buyer",
+    "tag": "M5",
+    "amount_sompi": 60000000,
+    "txid": "0939e6083c9c134eb02f15ae3ea803e71444f1812574241b4645969334331041"
+  },
+  {
+    "wallet_balance_sompi": 3937749700,
+    "funded_sompi": 4000000000,
+    "net_cost_sompi": 62250300
+  }
+]
