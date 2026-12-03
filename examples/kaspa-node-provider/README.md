@@ -79,7 +79,8 @@ Then update the endpoint's upstream URL in the dashboard to `https://<your hostn
 
 ## Operate
 
-- Update: `docker compose pull && docker compose up -d --build`.
+- Update: kaspad is pinned to rusty-kaspa v2.1.0 by digest. To upgrade, set `KASPAD_IMAGE` in `.env` to a newer `kaspanet/rusty-kaspad:<tag>@sha256:<digest>`, then `docker compose pull && docker compose up -d --build`.
+- Network: kaspad's wRPC listens only on its address on the internal backend network (`172.31.250.10` in `172.31.250.0/24` by default). If that subnet clashes with yours, set `KASRELAY_BACKEND_SUBNET` and `KASPAD_BACKEND_IP` in `.env` to a free subnet and an address inside it.
 - Stop: `docker compose down`. Node data stays in the `kaspad-data` volume, and `docker compose down -v` deletes it.
 - Turn transaction submit on or off: re-run `./setup.sh`, then `docker compose up -d`. When you turn it on, add POST to the endpoint's methods in the dashboard.
 - Rate limits and timeouts: `RELAY_RATE_PER_SECOND`, `RELAY_RATE_BURST`, `RELAY_TX_SUBMIT_RATE_PER_SECOND`, `RELAY_TX_SUBMIT_BURST` and `RELAY_UPSTREAM_TIMEOUT_SECONDS` in `.env`. Re-running setup keeps your values.

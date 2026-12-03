@@ -6,7 +6,8 @@ name: kaspa-node-provider
 
 services:
   kaspad:
-    image: ${KASPAD_IMAGE:-kaspanet/rusty-kaspad:latest}
+    # Pinned to rusty-kaspa v2.1.0 by tag and digest. Override KASPAD_IMAGE only with another pinned digest.
+    image: ${KASPAD_IMAGE:-kaspanet/rusty-kaspad:v2.1.0@sha256:f85da74b9514584451f83a2cbea3aa93f700248302fe7e3e0ab17288f93c905b}
     restart: unless-stopped
     entrypoint: ["/sbin/tini", "--", "/bin/sh", "-c"]
     # KASPAD_NETWORK_ARG is "--testnet" (testnet-10) or empty (mainnet); setup.sh writes it.
@@ -14,18 +15,21 @@ services:
       - >-
         exec /app/kaspad $${KASPAD_NETWORK_ARG}
         --utxoindex
-        --rpclisten-json=0.0.0.0:$${KASPAD_WRPC_PORT}
+        --rpclisten-json=$${KASPAD_BACKEND_IP}:$${KASPAD_WRPC_PORT}
         --disable-upnp
         --nologfiles
         --yes
     environment:
       KASPAD_NETWORK_ARG: ${KASPAD_NETWORK_ARG?run ./setup.sh first}
       KASPAD_WRPC_PORT: ${KASPAD_WRPC_PORT:?run ./setup.sh first}
+      KASPAD_BACKEND_IP: ${KASPAD_BACKEND_IP:-172.31.250.10}
     volumes:
       - kaspad-data:/home/kaspa
     networks:
-      - backend
-      - p2p
+      backend:
+        # wRPC binds only to this address, so it is unreachable from the p2p network.
+        ipv4_address: ${KASPAD_BACKEND_IP:-172.31.250.10}
+      p2p: {}
     # No "ports:" on purpose. wRPC must never be published.
 
   relay:
@@ -53,6 +57,9 @@ networks:
   # Internal only: no route to or from the host or the internet.
   backend:
     internal: true
+    ipam:
+      config:
+        - subnet: ${KASRELAY_BACKEND_SUBNET:-172.31.250.0/24}
   # Outbound peer-to-peer traffic for kaspad. Nothing is published on it.
   p2p: {}
   # Carries the relay's single published port.
