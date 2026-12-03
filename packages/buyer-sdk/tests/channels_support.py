@@ -1,0 +1,325 @@
+"""Shared fakes for the channel tests: an in-memory chain and a mocked gateway built on the gateway's OWN channel code
+(`app.channels`: params model, script match, voucher decoding and `check_voucher`), so the SDK is checked against the
+real verifier, not against a re-implementation."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from typing import Any
+
+import httpx
+import kaspa
+from app.channels import (
+    ChannelParamsOut,
+    ChannelSnapshot,
+    VoucherRejected,
+    check_voucher,
+    decode_voucher_header,
+    expected_script_public_key,
+)
+from app.channels.errors import ChannelError
+from conftest import MERCHANT_KEY, OTHER_KEY, PAYER_KEY, TREASURY
+
+from kasgate_client.channel_protocol import xonly_pubkey_hex
+
+BUYER_KEY = PAYER_KEY
+BUYER_PUB = xonly_pubkey_hex(kaspa.PrivateKey(BUYER_KEY))
+MERCHANT_PUB = xonly_pubkey_hex(kaspa.PrivateKey(MERCHANT_KEY))
+OTHER_PUB = xonly_pubkey_hex(kaspa.PrivateKey(OTHER_KEY))
+BUYER_ADDRESS = (
+    kaspa.PrivateKey(BUYER_KEY).to_public_key().to_address("testnet").to_string()
+)
+PRICE = 60_000_000
+SLUG = "demo"
+CAPACITY = 500_000_000
+API_KEY = "kg_" + "a" * 40
+
+
+def gateway_params(price: int = PRICE) -> ChannelParamsOut:
+    return ChannelParamsOut(
+        merchant_pubkey=MERCHANT_PUB, treasury_address=TREASURY, price_sompi=price
+    )
+
+
+def entry(
+    txid: str,
+    index: int,
+    amount: int,
+    address: str,
+    spk: Any,
+    *,
+    covenant: str | None = None,
+    daa: int = 1000,
+):
+    return {
+        "address": address,
+        "outpoint": {"transactionId": txid, "index": index},
+        "utxoEntry": {
+            "amount": amount,
+            "scriptPublicKey": {"version": int(spk.version), "script": str(spk.script)},
+            "blockDaaScore": daa,
+            "isCoinbase": False,
+            "covenantId": covenant,
+        },
+    }
+
+
+class FakeChain:
+    """Minimal node: UTXOs by address, a DAA clock, and `submit` that records the tx and creates its outputs."""
+
+    def __init__(self) -> None:
+        self.utxo_sets: dict[str, list[dict[str, Any]]] = {}
+        self.daa = 2000
+        self.rate = 1
+        self.submitted: list[Any] = []
+        self.fail_submit = False
+
+    def add(self, address: str, item: dict[str, Any]) -> None:
+        self.utxo_sets.setdefault(address, []).append(item)
+
+    def fund_wallet(self, amount: int = 1_000_00000000) -> None:
+        spk = kaspa.pay_to_address_script(kaspa.Address(BUYER_ADDRESS))
+        self.add(BUYER_ADDRESS, entry("aa" * 32, 0, amount, BUYER_ADDRESS, spk))
+
+    async def utxos(self, address: str) -> list[dict[str, Any]]:
+        return [dict(e) for e in self.utxo_sets.get(address, [])]
+
+    async def feerate(self) -> int:
+        return self.rate
+
+    async def virtual_daa_score(self) -> int:
+        return self.daa
+
+    async def submit(self, tx: Any) -> str:
+        if self.fail_submit:
+            raise RuntimeError("node refused")
+        self.submitted.append(tx)
+        data = tx.to_dict()
+        for index, out in enumerate(data["outputs"]):
+            spk = kaspa.ScriptPublicKey(
+                out["scriptPublicKey"]["version"], out["scriptPublicKey"]["script"]
+            )
+            address = kaspa.address_from_script_public_key(spk, "testnet").to_string()
+            covenant = (out.get("covenant") or {}).get("covenantId")
+            self.add(
+                address,
+                entry(
+                    str(tx.id),
+                    index,
+                    out["value"],
+                    address,
+                    spk,
+                    covenant=covenant,
+                    daa=self.daa,
+                ),
+            )
+        return str(tx.id)
+
+    async def aclose(self) -> None:
+        return None
+
+
+class FakeGateway:
+    """Mocked KasGate gateway: params, open, voucher-paid proxy and the merchant `latest` API."""
+
+    def __init__(self, chain: FakeChain, price: int = PRICE) -> None:
+        self.chain = chain
+        self.params = gateway_params(price)
+        self.channels: dict[str, dict[str, Any]] = {}
+        self.lock = asyncio.Lock()
+        self.requests: list[httpx.Request] = []
+        self.committed: list[tuple[int, int]] = []
+        self.drop_response_once = (
+            False  # commit the voucher, then lose the response (client sees a timeout)
+        )
+        self.drop_request_once = False  # lose the request before the gateway sees it
+        self.force_reject: tuple[int, dict[str, Any]] | None = None
+        self.params_override: dict[str, Any] | None = None
+        self.channel_id_override: str | None = None
+        self.status = "open"
+        self.api_key = API_KEY
+        self.voucher_tweak: dict[
+            str, Any
+        ] = {}  # fields to overwrite in the served voucher (inconsistency tests)
+
+    def client(self) -> httpx.AsyncClient:
+        return httpx.AsyncClient(
+            transport=httpx.MockTransport(self.handle), timeout=5.0
+        )
+
+    async def handle(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        path = request.url.path
+        if path == "/v1/channels/params":
+            body = self.params.model_dump(mode="json")
+            body.update(self.params_override or {})
+            body["unknown_future_field"] = {"x": 1}
+            return httpx.Response(200, json=body)
+        if path == "/v1/channels" and request.method == "POST":
+            return await self._open(request)
+        if path.startswith("/v1/merchant/channels/") and path.endswith("/latest"):
+            return self._latest(request, path.split("/")[4])
+        if path.startswith("/v1/proxy/"):
+            return await self._paid(request)
+        return httpx.Response(404, json={"error": "not_found", "message": path})
+
+    async def _open(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        assert set(body) == {
+            "slug",
+            "funding_txid",
+            "output_index",
+            "buyer_pubkey",
+            "capacity_sompi",
+        }
+        buyer = bytes.fromhex(body["buyer_pubkey"])
+        spk = expected_script_public_key(self.params, buyer).hex()
+        for items in self.chain.utxo_sets.values():
+            for item in items:
+                if item["outpoint"] == {
+                    "transactionId": body["funding_txid"],
+                    "index": body["output_index"],
+                }:
+                    version = item["utxoEntry"]["scriptPublicKey"]
+                    got = (
+                        int(version["version"]).to_bytes(2, "big").hex()
+                        + version["script"]
+                    )
+                    if got != spk:
+                        return httpx.Response(
+                            422, json={"error": "script_mismatch", "message": "script"}
+                        )
+                    if item["utxoEntry"]["amount"] != body["capacity_sompi"]:
+                        return httpx.Response(
+                            422, json={"error": "amount_mismatch", "message": "amount"}
+                        )
+                    covenant = item["utxoEntry"]["covenantId"]
+                    self.channels[covenant] = {
+                        "covenant_id": covenant,
+                        "slug": body["slug"],
+                        "buyer_pubkey": body["buyer_pubkey"],
+                        "capacity_sompi": body["capacity_sompi"],
+                        "funding_tx_id": body["funding_txid"],
+                        "output_index": body["output_index"],
+                        "open_daa": item["utxoEntry"]["blockDaaScore"],
+                        "timeout_daa": self.params.timeout_daa,
+                        "last_sequence": 0,
+                        "last_settled_sompi": 0,
+                        "last_voucher_sig": None,
+                    }
+                    return httpx.Response(
+                        201, json={"channel_id": self.channel_id_override or covenant}
+                    )
+        return httpx.Response(
+            409, json={"error": "not_found_retry", "message": "not yet"}
+        )
+
+    def _snapshot(self, ch: dict[str, Any]) -> ChannelSnapshot:
+        return ChannelSnapshot(
+            covenant_id=ch["covenant_id"],
+            buyer_pubkey=ch["buyer_pubkey"],
+            capacity_sompi=ch["capacity_sompi"],
+            open_daa=ch["open_daa"],
+            timeout_daa=ch["timeout_daa"],
+            last_sequence=ch["last_sequence"],
+            last_settled_sompi=ch["last_settled_sompi"],
+            status=self.status,
+        )
+
+    @staticmethod
+    def _reject(reason: str, message: str = "") -> httpx.Response:
+        return httpx.Response(
+            402,
+            json={
+                "error": "channel_payment_rejected",
+                "reason": reason,
+                "message": message or reason,
+            },
+        )
+
+    async def _paid(self, request: httpx.Request) -> httpx.Response:
+        if self.drop_request_once:
+            self.drop_request_once = False
+            raise httpx.ReadTimeout("lost before the gateway", request=request)
+        if self.force_reject is not None:
+            status, body = self.force_reject
+            return httpx.Response(status, json=body)
+        header = request.headers.get("X-KasGate-Channel-Voucher")
+        if header is None:
+            return httpx.Response(
+                402, json={"error": "payment_required", "message": "pay"}
+            )
+        try:
+            voucher = decode_voucher_header(header)
+        except ChannelError as exc:
+            return self._reject(exc.code, exc.detail)
+        async with self.lock:  # models the gateway's SELECT ... FOR UPDATE
+            ch = self.channels.get(voucher.covenant_id)
+            if ch is None:
+                return self._reject("channel_not_found")
+            await asyncio.sleep(0)
+            try:
+                accepted = check_voucher(
+                    self._snapshot(ch), voucher, self.params.price_sompi, self.chain.daa
+                )
+            except VoucherRejected as exc:
+                return self._reject(exc.code, exc.detail)
+            ch.update(
+                last_sequence=accepted.sequence,
+                last_settled_sompi=accepted.settled_sompi,
+                last_voucher_sig=accepted.sig,
+            )
+            self.committed.append((accepted.sequence, accepted.settled_sompi))
+        if self.drop_response_once:
+            self.drop_response_once = False
+            raise httpx.ReadTimeout(
+                "response lost after the gateway committed", request=request
+            )
+        return httpx.Response(200, json={"ok": True, "sequence": accepted.sequence})
+
+    def _latest(self, request: httpx.Request, channel_id: str) -> httpx.Response:
+        if request.headers.get("Authorization") != f"Bearer {self.api_key}":
+            return httpx.Response(401, json={"detail": "invalid API key"})
+        ch = self.channels.get(channel_id)
+        if ch is None:
+            return httpx.Response(
+                404, json={"error": "channel_not_found", "message": "no"}
+            )
+        settled = ch["last_settled_sompi"]
+        from app.channels import closable, close_fee
+
+        channel = {
+            "channel_id": channel_id,
+            "covenant_id": channel_id,
+            "slug": ch["slug"],
+            "status": self.status,
+            "buyer_pubkey": ch["buyer_pubkey"],
+            "capacity_sompi": ch["capacity_sompi"],
+            "price_sompi": self.params.price_sompi,
+            "funding_tx_id": ch["funding_tx_id"],
+            "output_index": ch["output_index"],
+            "last_sequence": ch["last_sequence"],
+            "last_settled_sompi": settled,
+            "close_fee_sompi": close_fee(settled),
+            "closable": closable(settled),
+            "open_daa": ch["open_daa"],
+            "timeout_daa": ch["timeout_daa"],
+            "close_by_daa": ch["open_daa"] + ch["timeout_daa"] - 36000,
+            "refund_after_daa": ch["open_daa"] + ch["timeout_daa"],
+            "close_by_approx_at": None,
+            "close_tx_id": None,
+            "created_at": "2026-12-03T00:00:00Z",
+            "updated_at": "2026-12-03T00:00:00Z",
+            "brand_new_field": 1,
+        }
+        voucher = None
+        if ch["last_sequence"] > 0:
+            voucher = {
+                "covenant_id": channel_id,
+                "sequence": ch["last_sequence"],
+                "settled_sompi": settled,
+                "sig": ch["last_voucher_sig"],
+                **self.voucher_tweak,
+            }
+        return httpx.Response(200, json={"channel": channel, "voucher": voucher})

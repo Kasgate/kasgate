@@ -197,3 +197,43 @@ ok = verify_webhook_signature(WEBHOOK_SECRET, request.headers["X-KasGate-Signatu
 
 The header is `t=<unix>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>`; deliveries older than 300 s are refused.
 Verify the RAW body before parsing JSON and dedupe on `X-KasGate-Event-Id`.
+
+## Covenant payment channels (kasgate-channels-v1, testnet-10 only)
+
+Pay many calls from one on-chain deposit: the buyer funds a covenant channel once, then sends a buyer-signed cumulative
+**voucher** with each call (`X-KasGate-Channel-Voucher`). The merchant closes with the latest voucher, signing locally with
+their own key; the buyer can refund after the timeout. The gateway never holds or uses a key. Contract: the channels-v1
+section of [docs/CONTRACTS.md](../../docs/CONTRACTS.md). Mainnet is refused (`ChannelNetworkError`).
+
+```python
+from kasgate_client import ChannelBuyer
+
+async with ChannelBuyer(BUYER_KEY_HEX, "https://gateway.example", max_spend_per_call_kas=1, state_dir="~/.kasgate/channels") as buyer:
+    channel = await buyer.open("kaspa-network", 500_000_000)             # fund 5 KAS (params verified, script compiled locally)
+    resp = await buyer.call(channel.covenant_id, "GET", "/p/kaspa-network")  # auto-incremented, persisted voucher
+    txid = await buyer.refund(channel.covenant_id)                        # only once the UTXO is timeout_daa old
+```
+
+- `open` verifies `source_sha256`, `compiler_version`, `timeout_daa`, `max_miner_fee_sompi` and `voucher_tag` against the pinned
+  contract, compiles `channel.sil` (bundled, sha256 pinned) with the buyer key, funds the exact P2SH script and registers it.
+- `call` signs one voucher per request under a per-channel lock, persists it (fsync) before sending, enforces the channel
+  capacity rule and `max_spend_per_call_kas` first, and never signs a higher sequence while an earlier voucher is unanswered
+  (it is resent; the gateway's `bad_sequence` proves it had been committed). One process per state directory.
+- Merchant, in Python:
+
+```python
+from kasgate_client import ChannelMerchant
+
+async with ChannelMerchant(GATEWAY_URL, MERCHANT_API_KEY, merchant_key_file="/secure/merchant.key", network="testnet-10") as merchant:
+    result = await merchant.close(channel_id)    # result.txid; 3 outputs, or 2 when change < 0.2 KAS + max_miner_fee
+```
+
+- Merchant, CLI (the signing key is read ONLY from the file named by `KASGATE_MERCHANT_KEY_FILE`, the API key only from
+  `KASGATE_API_KEY`; there is no key option on the command line):
+
+```bash
+export KASGATE_MERCHANT_KEY_FILE=/secure/merchant.key KASGATE_API_KEY=kg_...
+kasgate-channel close --channel-id <channel_id> --network testnet-10 [--gateway URL]
+```
+
+A channel is closable once `settled >= 0.4 KAS` (`settled - fee >= 0.2 KAS`, `fee = max(ceil(1.5 %), 0.2 KAS)`).

@@ -4,6 +4,12 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
 
 ## Unreleased
 
+### Added: Python SDK support for covenant payment channels (kasgate-channels-v1, testnet-10)
+
+- `kasgate_client.ChannelBuyer` (`open`, `call` with auto-incremented, persisted, concurrency-safe vouchers, `refund` after
+  the timeout) and `ChannelMerchant.close` plus the `kasgate-channel close` console script (merchant key only from
+  `KASGATE_MERCHANT_KEY_FILE`). The pinned `channel.sil` ships with the package. Mainnet is refused.
+
 ### Added: Kaspa network and address data feeds
 
 - Secret-gated `GET /internal/feeds/kaspa-network` returns `{network, block_count, daa_score, hashrate_hs,

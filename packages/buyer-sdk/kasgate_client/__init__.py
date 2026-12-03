@@ -1,6 +1,29 @@
 """kasgate_client: pay KasGate HTTP 402 challenges in KAS from any httpx call."""
 
 from .catalog import CatalogEndpoint, CatalogPage, DiscoverResult, Reputation, SellerInfo
+from .channel_buyer import ChannelBuyer
+from .channel_merchant import ChannelMerchant, CloseResult
+from .channel_protocol import (
+    ChannelParams,
+    Voucher,
+    closable,
+    close_fee,
+    decode_voucher_header,
+    encode_voucher_header,
+    voucher_digest,
+)
+from .channel_state import ChannelRecord
+from .exceptions import (
+    ChannelCapacityError,
+    ChannelError,
+    ChannelNetworkError,
+    ChannelNotClosableError,
+    ChannelProtocolError,
+    ChannelRefundNotAvailableError,
+    ChannelStateError,
+    ChannelTransactionError,
+    ChannelVoucherRejectedError,
+)
 from .client import (
     RECEIPT_EXTENSION,
     KasGateClient,
@@ -134,6 +157,26 @@ from .trials import (
 )
 
 __all__ = [
+    "ChannelBuyer",
+    "ChannelMerchant",
+    "CloseResult",
+    "ChannelParams",
+    "ChannelRecord",
+    "Voucher",
+    "closable",
+    "close_fee",
+    "decode_voucher_header",
+    "encode_voucher_header",
+    "voucher_digest",
+    "ChannelCapacityError",
+    "ChannelError",
+    "ChannelNetworkError",
+    "ChannelNotClosableError",
+    "ChannelProtocolError",
+    "ChannelRefundNotAvailableError",
+    "ChannelStateError",
+    "ChannelTransactionError",
+    "ChannelVoucherRejectedError",
     "CREDIT_CHALLENGE_PATH",
     "CREDIT_EXTENSION",
     "CREDIT_STATUS_PATH",
