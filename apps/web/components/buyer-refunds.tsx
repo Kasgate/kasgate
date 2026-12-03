@@ -718,7 +718,7 @@ export function BuyerRefunds({ initialSlug }: { initialSlug: string }) {
                               {payoutFound.txIds.map((txId) => (
                                 <li key={txId} className="font-mono break-all" data-found-tx={txId}>
                                   {IS_TESTNET ? (
-                                    <a href={`${TESTNET_EXPLORER_URL}/txs/${txId}`} target="_blank" rel="noreferrer" className="text-kas-300 hover:underline">
+                                    <a href={`${TESTNET_EXPLORER_URL}/transactions/${txId}`} target="_blank" rel="noreferrer" className="text-kas-300 hover:underline">
                                       {txId}
                                     </a>
                                   ) : (
@@ -734,7 +734,7 @@ export function BuyerRefunds({ initialSlug }: { initialSlug: string }) {
                       <td className="td">
                         {refund.tx_id ? (
                           IS_TESTNET ? (
-                            <a href={`${TESTNET_EXPLORER_URL}/txs/${refund.tx_id}`} target="_blank" rel="noreferrer" className="font-mono text-xs text-kas-300 hover:underline" title={refund.tx_id}>
+                            <a href={`${TESTNET_EXPLORER_URL}/transactions/${refund.tx_id}`} target="_blank" rel="noreferrer" className="font-mono text-xs text-kas-300 hover:underline" title={refund.tx_id}>
                               {shortHash(refund.tx_id)}
                             </a>
                           ) : (

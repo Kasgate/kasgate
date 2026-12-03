@@ -3,7 +3,7 @@ import { formatKas } from "./sompi";
 
 export type ChannelStatusName = "open" | "closed" | "refunded";
 
-const CHANNEL_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
+const CHANNEL_ID_PATTERN = /^[0-9a-f]{64}$/;
 
 /** Chip text and tone for a channel status. */
 export function channelStatusChip(status: ChannelStatusName): { label: string; tone: string } {

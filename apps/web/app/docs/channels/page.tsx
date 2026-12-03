@@ -53,6 +53,13 @@ export default function ChannelsDocsPage() {
         <CopyButton value={CLOSE_COMMAND} label="Copy command" />
       </div>
 
+      <h3 className="mt-6 text-sm font-medium text-zinc-200">What a close pays out</h3>
+      <p className="mt-2 text-sm text-zinc-400">
+        A close usually has 3 outputs: your payout, the KasGate close fee, and the buyer&apos;s change. If the buyer&apos;s change would be less than 0.22 KAS (the 0.2 KAS
+        minimum output plus the 0.02 KAS maximum network fee), the close has 2 outputs instead and the leftover goes to the miner as network fee. In the rare case that this
+        sends more than 0.02 KAS to the miner, the close command flags it with <code className="font-mono text-zinc-300">dust_to_miner</code> in its output.
+      </p>
+
       <h2 className="mt-10 text-xl font-medium text-zinc-100">For buyers</h2>
       <ul className="mt-3 list-disc space-y-3 pl-5 text-sm text-zinc-400">
         <li>

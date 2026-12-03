@@ -18,7 +18,7 @@ function TxLink({ label, txId }: { label: string; txId: string | null }) {
   return (
     <div className="font-mono text-[11px] text-zinc-500">
       {label}{" "}
-      <a href={`${TESTNET_EXPLORER_URL}/txs/${txId}`} target="_blank" rel="noreferrer" className="text-kas-300 hover:underline" title={txId}>
+      <a href={`${TESTNET_EXPLORER_URL}/transactions/${txId}`} target="_blank" rel="noreferrer" className="text-kas-300 hover:underline" title={txId}>
         {shortHash(txId)}
       </a>
     </div>
