@@ -51,12 +51,23 @@ Verified live on testnet-10: one paid call to the demo endpoint returned 200 wit
 - Free trials (`X-KasGate-Trial-Offer`, `X-KasGate-Trial`, `X-KasGate-Trial-Receipt`) move no coins. The signed text is rebuilt locally from this request.
 - Prepaid balance and refunds-status reads send `X-KasGate-Balance-Timestamp` and `X-KasGate-Balance-Signature`. The two purposes (`kasgate:v1:prepaid-balance-read` and `kasgate:v1:refunds-status-read`) are not interchangeable.
 
+## Catalog discovery
+
+`discover(gatewayUrl, options)` (also `client.discover`) fetches `GET /v1/catalog` (or `GET /.well-known/x402` when `wellKnown` is true). It never pays or signs. Pass `minScore` (0-100) to require a kasgate-reputation-v1 score at or above that threshold; the query param is sent to the gateway and the page is filtered again on the client. A null score means a new seller and is excluded when `minScore` is set; omit it to include them.
+
+```ts
+const found = await discover("http://localhost:8000", { query: "weather", minScore: 60, fetch });
+for (const item of found.items) {
+  console.log(item.slug, item.reputation?.score ?? "new");
+}
+```
+
 ## What is not ported
 
 This SDK mirrors the public Python `kasgate_client` methods that a TypeScript buyer needs for 402 payment, trials, signed prepaid reads and credit-status confirmation. The following Python surfaces are deliberately not ported:
 
 - `KasGateSyncClient` (this package is async)
-- Catalog discovery (`discover`) and directory pagination
+- Directory pagination
 - Prepaid deposits (`prepaid_deposit`) and prepaid debit calls (`prepaid_request`)
 - Refund request and cancel (`prepaid_refund_request`, `prepaid_refund_cancel`); signed `GET /v1/prepaid/refunds/status` is ported
 - Merchant webhook signature helpers

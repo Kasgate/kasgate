@@ -98,7 +98,28 @@ def read_key_file(path: str, *, allow_insecure: bool = False) -> str:
 
 SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{1,62}[a-z0-9])$")
 ALLOWED_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
-AGENT_ROLES = ("research", "finance", "coding", "media", "scraping", "data", "agent-worker")
+AGENT_ROLES = (
+    "research",
+    "finance",
+    "coding",
+    "media",
+    "scraping",
+    "data",
+    "agent-worker",
+)
+
+
+def item_meets_min_score(item: object, min_score: int) -> bool:
+    """Keep listed endpoints whose reputation.score is an int at or above `min_score`."""
+    if not isinstance(item, dict):
+        return False
+    reputation = item.get("reputation")
+    if not isinstance(reputation, dict):
+        return False
+    score = reputation.get("score")
+    return isinstance(score, int) and not isinstance(score, bool) and score >= min_score
+
+
 MAX_RESULT_CHARS = 100_000
 _BAD_PATH_CHARS = re.compile(r"[\x00-\x1f\x7f\\#]")
 
@@ -489,6 +510,7 @@ def build_server(
         cursor: str | None = None,
         role: str | None = None,
         max_kas: float | None = None,
+        min_score: int | None = None,
     ) -> dict[str, Any]:
         """Search the public catalog of listed endpoints (GET /v1/catalog).
 
@@ -496,13 +518,19 @@ def build_server(
         (default 50). Pass `cursor` from a previous `next_cursor` to fetch the next page.
         `role` keeps endpoints tagged with one agent role (research, finance, coding, media, scraping, data,
         agent-worker). `max_kas` keeps KAS-priced endpoints at or below that price.
+        `min_score` (0-100) is sent as `min_score` and applied again client-side. A null score means a new
+        seller and is excluded when `min_score` is set.
         """
         if role is not None and role not in AGENT_ROLES:
             raise ToolError(f"role must be one of: {', '.join(AGENT_ROLES)}")
         if max_kas is not None and (
-            isinstance(max_kas, bool) or not isinstance(max_kas, int | float) or not 0 < max_kas <= 1_000_000
+            isinstance(max_kas, bool)
+            or not isinstance(max_kas, int | float)
+            or not 0 < max_kas <= 1_000_000
         ):
-            raise ToolError("max_kas must be a number greater than 0 and at most 1000000")
+            raise ToolError(
+                "max_kas must be a number greater than 0 and at most 1000000"
+            )
         if (
             not isinstance(limit, int)
             or isinstance(limit, bool)
@@ -513,6 +541,12 @@ def build_server(
             raise ToolError("cursor must be a non-empty string")
         if not isinstance(query, str) or len(query) > 120:
             raise ToolError("query must be a string of at most 120 characters")
+        if min_score is not None and (
+            not isinstance(min_score, int)
+            or isinstance(min_score, bool)
+            or not 0 <= min_score <= 100
+        ):
+            raise ToolError("min_score must be an integer from 0 to 100")
         params: list[str] = [f"limit={limit}"]
         if query.strip():
             params.append(f"q={quote(query.strip(), safe='')}")
@@ -522,7 +556,23 @@ def build_server(
             params.append(f"role={role}")
         if max_kas is not None:
             params.append(f"max_kas={Decimal(str(max_kas)):f}")
-        return await get_json("/v1/catalog?" + "&".join(params))
+        if min_score is not None:
+            params.append(f"min_score={min_score}")
+        payload = await get_json("/v1/catalog?" + "&".join(params))
+        if (
+            min_score is not None
+            and isinstance(payload, dict)
+            and isinstance(payload.get("items"), list)
+        ):
+            payload = {
+                **payload,
+                "items": [
+                    item
+                    for item in payload["items"]
+                    if item_meets_min_score(item, min_score)
+                ],
+            }
+        return payload
 
     @server.tool()
     async def inspect_endpoint(slug: str) -> dict[str, Any]:

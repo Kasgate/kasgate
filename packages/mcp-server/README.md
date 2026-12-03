@@ -5,7 +5,7 @@ Stdio MCP server for KasGate. Tools:
 | tool | purpose |
 | --- | --- |
 | `list_directory` | `GET /v1/directory`: the public catalog of paid endpoints. |
-| `search_catalog(query, limit, cursor, role, max_kas)` | `GET /v1/catalog`: search listed endpoints by slug, name, or description; `role` filters by agent role and `max_kas` by KAS price. |
+| `search_catalog(query, limit, cursor, role, max_kas, min_score)` | `GET /v1/catalog`: search listed endpoints by slug, name, or description; `role` filters by agent role, `max_kas` by KAS price, and `min_score` (0-100) by kasgate-reputation-v1 score (null/new sellers are excluded when it is set). |
 | `inspect_endpoint(slug)` | `GET /v1/catalog/{slug}`: one listed endpoint (price, methods, paid URL, input schema). |
 | `quote_endpoint(slug)` | `GET /v1/quote/{slug}`: price and fee split, nothing is paid. |
 | `get_budget` | session cap, per-call maximum, spent, reserved, and remaining, in sompi. |

@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, StrictBool, StrictStr
 import kaspa
 from typing_extensions import Self
 
-from .catalog import CatalogPage, DiscoverResult
+from .catalog import CatalogPage, DiscoverResult, filter_items_by_min_score
 from .challenge import decode_challenge, validate_challenge
 from .constants import (
     CATALOG_DEFAULT_LIMIT,
@@ -462,12 +462,15 @@ class KasGateClient:
         cursor: str | None = None,
         follow_pages: bool = True,
         well_known: bool = False,
+        min_score: int | None = None,
     ) -> DiscoverResult:
         """Fetch the public catalog of listed endpoints. This never pays and never signs.
 
         By default every page is followed (up to CATALOG_MAX_PAGES) and `next_cursor` is None.
         Pass `follow_pages=False` to return a single page and keep `next_cursor` for the caller.
         Endpoints priced above `max_price_sompi` are included in `items` and omitted from `payable`.
+        `min_score` (0-100) is sent as `GET /v1/catalog?min_score=N` and applied again client-side.
+        When it is set, listings with a null score (new sellers) are excluded.
         """
         if (
             not isinstance(limit, int)
@@ -481,6 +484,12 @@ class KasGateClient:
             raise ConfigurationError("query must be a string of at most 120 characters")
         if cursor is not None and (not isinstance(cursor, str) or not cursor.strip()):
             raise ConfigurationError("cursor must be a non-empty string")
+        if min_score is not None and (
+            not isinstance(min_score, int)
+            or isinstance(min_score, bool)
+            or not 0 <= min_score <= 100
+        ):
+            raise ConfigurationError("min_score must be an integer from 0 to 100")
         origin = str(gateway_url).rstrip("/")
         path = WELL_KNOWN_X402_PATH if well_known else CATALOG_PATH
         collected: list[Any] = []
@@ -498,6 +507,8 @@ class KasGateClient:
                 params["q"] = query
             if next_cursor:
                 params["cursor"] = next_cursor
+            if min_score is not None:
+                params["min_score"] = min_score
             try:
                 response = await self._http.get(
                     origin + path, params=params, timeout=CATALOG_TIMEOUT_SECONDS
@@ -523,6 +534,8 @@ class KasGateClient:
             )
         else:
             page = last_page
+        if min_score is not None:
+            page = page.model_copy(update={"items": filter_items_by_min_score(page.items, min_score)})
         return DiscoverResult(catalog=page, max_price_sompi=self.max_price_sompi)
 
     # ------------------------------------------------------------------ prepaid credit (CONTRACT v2.11)

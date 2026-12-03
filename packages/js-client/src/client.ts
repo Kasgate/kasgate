@@ -1,5 +1,6 @@
 /** Drop-in fetch client that pays KasGate HTTP 402 challenges on kaspa:testnet-10. */
 
+import { discover, type DiscoverOptions, type DiscoverResult } from "./catalog.js";
 import { SpendBudget, type BudgetSnapshot } from "./budget.js";
 import { decodeChallenge, validateChallenge } from "./challenge.js";
 import {
@@ -407,6 +408,15 @@ export class KasGateClient {
 
   async delete(url: string, options: RequestOptions = {}): Promise<KasGateResponse> {
     return this.request("DELETE", url, options);
+  }
+
+
+  async discover(gatewayUrl: string, options: Omit<DiscoverOptions, "fetch" | "maxPriceSompi"> = {}): Promise<DiscoverResult> {
+    return discover(gatewayUrl, {
+      ...options,
+      fetch: this.#fetch,
+      maxPriceSompi: this.maxPriceSompi,
+    });
   }
 
   async request(method: string, url: string, options: RequestOptions = {}): Promise<KasGateResponse> {
