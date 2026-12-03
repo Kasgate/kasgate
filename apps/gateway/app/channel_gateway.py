@@ -347,6 +347,24 @@ async def list_channels(
     return await _reads(engine, rows)
 
 
+@merchant_router.get("/channels/{channel_id}", response_model=ChannelRead)
+async def read_channel(
+    merchant: CurrentMerchant,
+    session: DbSession,
+    engine: Annotated[PaymentVerifier, Depends(get_engine)],
+    channel_id: Annotated[str, Path(pattern=r"^[0-9a-f]{64}$")],
+) -> ChannelRead | JSONResponse:
+    channel = (
+        await session.execute(
+            select(Channel).where(Channel.covenant_id == channel_id, Channel.merchant_id == merchant.id)
+        )
+    ).scalar_one_or_none()
+    if channel is None:
+        return JSONResponse(status_code=404, content={"error": "channel_not_found", "message": "no such channel"})
+    (read,) = await _reads(engine, [channel])
+    return read
+
+
 @merchant_router.get("/channels/{channel_id}/latest", response_model=ChannelLatestRead)
 async def latest_voucher(
     merchant: CurrentMerchant,

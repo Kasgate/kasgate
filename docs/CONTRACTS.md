@@ -712,6 +712,9 @@ newest first by `created_at`, then id) -> JSON array of `ChannelRead`. Only the 
 - No USD field in v1: channel rows carry no KAS/USD rate snapshot (the spec table is locked), so a USD value "at settlement" cannot
   be computed the way settlements do it. Dashboards may show a live conversion labelled as such.
 
+`GET /v1/merchant/channels/{channel_id}` -> the same `ChannelRead` as the list item (including `status`, `close_tx_id`,
+`last_sequence`, and `last_settled_sompi`). `404 channel_not_found` unless the channel belongs to the caller.
+
 `GET /v1/merchant/channels/{channel_id}/latest` -> `404 channel_not_found` unless the channel belongs to the caller, else:
 ```json
 {
