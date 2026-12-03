@@ -1,0 +1,69 @@
+# KasRelay seller kit (kasrelay-v1): a Kaspa full node plus the KasGate relay.
+# Only the relay port is published. kaspad's wRPC JSON listener is reachable
+# solely on the internal "backend" network. Run ./setup.sh first to create .env.
+
+name: kaspa-node-provider
+
+services:
+  kaspad:
+    # Pinned to rusty-kaspa v2.1.0 by tag and digest. Override KASPAD_IMAGE only with another pinned digest.
+    image: ${KASPAD_IMAGE:-kaspanet/rusty-kaspad:v2.1.0@sha256:f85da74b9514584451f83a2cbea3aa93f700248302fe7e3e0ab17288f93c905b}
+    restart: unless-stopped
+    entrypoint: ["/sbin/tini", "--", "/bin/sh", "-c"]
+    # KASPAD_NETWORK_ARG is "--testnet" (testnet-10) or empty (mainnet); setup.sh writes it.
+    command:
+      - >-
+        exec /app/kaspad $${KASPAD_NETWORK_ARG}
+        --utxoindex
+        --rpclisten-json=$${KASPAD_BACKEND_IP}:$${KASPAD_WRPC_PORT}
+        --disable-upnp
+        --nologfiles
+        --yes
+    environment:
+      KASPAD_NETWORK_ARG: ${KASPAD_NETWORK_ARG?run ./setup.sh first}
+      KASPAD_WRPC_PORT: ${KASPAD_WRPC_PORT:?run ./setup.sh first}
+      KASPAD_BACKEND_IP: ${KASPAD_BACKEND_IP:-172.31.250.10}
+    volumes:
+      - kaspad-data:/home/kaspa
+    networks:
+      backend:
+        # wRPC binds only to this address, so it is unreachable from the p2p network.
+        ipv4_address: ${KASPAD_BACKEND_IP:-172.31.250.10}
+      p2p: {}
+    # No "ports:" on purpose. wRPC must never be published.
+
+  relay:
+    build: ./relay
+    restart: unless-stopped
+    depends_on:
+      - kaspad
+    environment:
+      RELAY_ORIGIN_SECRET: ${RELAY_ORIGIN_SECRET:?run ./setup.sh first}
+      RELAY_KASPAD_WRPC_URL: ws://kaspad:${KASPAD_WRPC_PORT:?run ./setup.sh first}
+      RELAY_NETWORK: ${RELAY_NETWORK:?run ./setup.sh first}
+      RELAY_ENABLE_TX_SUBMIT: ${RELAY_ENABLE_TX_SUBMIT:-false}
+      RELAY_RATE_PER_SECOND: ${RELAY_RATE_PER_SECOND:-10}
+      RELAY_RATE_BURST: ${RELAY_RATE_BURST:-20}
+      RELAY_TX_SUBMIT_RATE_PER_SECOND: ${RELAY_TX_SUBMIT_RATE_PER_SECOND:-1}
+      RELAY_TX_SUBMIT_BURST: ${RELAY_TX_SUBMIT_BURST:-2}
+      RELAY_UPSTREAM_TIMEOUT_SECONDS: ${RELAY_UPSTREAM_TIMEOUT_SECONDS:-10}
+    ports:
+      - "${RELAY_PUBLIC_PORT:?run ./setup.sh first}:8080"
+    networks:
+      - backend
+      - public
+
+networks:
+  # Internal only: no route to or from the host or the internet.
+  backend:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${KASRELAY_BACKEND_SUBNET:-172.31.250.0/24}
+  # Outbound peer-to-peer traffic for kaspad. Nothing is published on it.
+  p2p: {}
+  # Carries the relay's single published port.
+  public: {}
+
+volumes:
+  kaspad-data: {}
