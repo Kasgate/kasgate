@@ -1,5 +1,7 @@
 """Application entrypoint: lifespan wiring, CORS, health check, and routers."""
 
+import asyncio
+import contextlib
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -13,6 +15,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.api_routes import router as api_router
 from app.api_routes import well_known_router
+from app.channel_gateway import load_channels_backend, start_channel_watcher
+from app.channel_gateway import merchant_router as channels_merchant_router
+from app.channel_gateway import router as channels_router
 from app.config import get_settings
 from app.db import engine as db_engine
 from app.debit_sweeper import DebitSweeper
@@ -90,10 +95,21 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.node_health_job = node_health_job
     if settings.node_health_job_enabled:
         node_health_job.start()
+    channels = load_channels_backend() if settings.channels_enabled else None
+    app.state.channels_backend = channels
+    channel_watcher: asyncio.Task[None] | None = None
+    if channels is not None:
+        channels.assert_channels_allowed(settings)
     await kaspa_engine.start()
+    if channels is not None:
+        channel_watcher = start_channel_watcher(channels, get_sessionmaker(), kaspa_engine)
     try:
         yield
     finally:
+        if channel_watcher is not None:
+            channel_watcher.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await channel_watcher
         await dispatcher.stop()
         await ledger_worker.stop()
         await debit_sweeper.stop()
@@ -146,6 +162,8 @@ def create_app() -> FastAPI:
     app.include_router(webhooks_router)
     app.include_router(proxy_router)
     app.include_router(receipts_router)
+    app.include_router(channels_router)
+    app.include_router(channels_merchant_router)
 
     @app.exception_handler(RateLimited)
     async def rate_limited_handler(_request: Request, exc: RateLimited) -> JSONResponse:

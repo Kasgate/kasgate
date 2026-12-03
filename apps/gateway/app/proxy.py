@@ -79,6 +79,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from app.channel_gateway import (
+    ChannelRuleError,
+    channel_offer_for,
+    channel_rejection,
+    channels_backend,
+    enforce_channel_rules,
+    snapshot_of,
+)
 from app.config import Settings, get_settings
 from app.deps import (
     PaymentVerifier,
@@ -106,6 +114,7 @@ from app.models import (
     PREPAID_DEBIT_REFUNDED,
     TRIAL_CALL_REFUNDED,
     TRIAL_CALL_USED,
+    Channel,
     Endpoint,
     Merchant,
     PrepaidBalance,
@@ -122,6 +131,7 @@ from app.oracle import OracleUnavailableError, usd_value
 from app.payments import PaymentVerificationError, RpcUnavailableError
 from app.receipts import finalize_settled_response
 from app.schemas import (
+    HEADER_CHANNEL_VOUCHER,
     HEADER_FAILED_DELIVERY_CREDIT,
     HEADER_K402_PAYMENT,
     HEADER_PAYMENT_REQUIRED,
@@ -139,6 +149,7 @@ from app.schemas import (
     NONCE_RE,
     PREPAID_EMPTY_BODY_HASH,
     PROXY_PATH_PREFIX,
+    ChannelOffer,
     K402PaymentHeader,
     K402UtxoOffer,
     PaymentRequired,
@@ -367,6 +378,7 @@ def _error(
     exact: ExactV2Requirements | None = None,
     envelope: PaymentRequiredEnvelope | None = None,
     headers: dict[str, str] | None = None,
+    channel: ChannelOffer | None = None,
 ) -> JSONResponse:
     """x402 error response. `error` outside the X402ErrorBody vocabulary yields a plain `{error, message}` body.
 
@@ -386,6 +398,8 @@ def _error(
             accepts.append(offer.model_dump(mode="json"))
         if exact is not None:
             accepts.append(exact.wire())
+        if channel is not None:
+            accepts.append(channel.model_dump(mode="json"))
     try:
         content = X402ErrorBody.model_validate(
             {
@@ -1114,7 +1128,16 @@ async def _challenge_error(
         description=endpoint.name[:500] if endpoint.name else None,
         error=error,
     )
-    return _error(402, error, message, required=required, offer=offer, exact=exact, envelope=envelope)
+    return _error(
+        402,
+        error,
+        message,
+        required=required,
+        offer=offer,
+        exact=exact,
+        envelope=envelope,
+        channel=channel_offer_for(request, endpoint),
+    )
 
 
 def _verification_failure(exc: PaymentVerificationError, required: PaymentRequired) -> JSONResponse:
@@ -1426,7 +1449,14 @@ async def _paywalled_proxy(
     k402_header = request.headers.get(HEADER_K402_PAYMENT)
     prepaid_header = request.headers.get(HEADER_PREPAID_DEBIT)
     trial_header = request.headers.get(HEADER_TRIAL_CALL)
-    if not signature_header and k402_header is None and prepaid_header is None and trial_header is None:
+    channel_header = request.headers.get(HEADER_CHANNEL_VOUCHER)
+    if (
+        not signature_header
+        and k402_header is None
+        and prepaid_header is None
+        and trial_header is None
+        and channel_header is None
+    ):
         try:
             await enforce_rate_limit(redis, RATE_LIMIT_UNPAID_PROXY, f"ip:{client_ip(request)}")
         except HTTPException as exc:
@@ -1449,6 +1479,18 @@ async def _paywalled_proxy(
             f"{method} is not allowed on this endpoint",
             headers={"Allow": ", ".join(sorted(endpoint.allowed_methods))},
         )
+
+    # kasgate-channels-v1 (testnet-10): a buyer-signed channel voucher; never combined with any other payment header.
+    if channel_header is not None:
+        if signature_header or k402_header is not None or prepaid_header is not None or trial_header is not None:
+            return await _channel_failure(
+                request,
+                redis,
+                channel_offer_for(request, endpoint),
+                "invalid_payment_header",
+                f"send {HEADER_CHANNEL_VOUCHER} alone",
+            )
+        return await _pay_with_channel(request, session, redis, client, engine, endpoint, method, path, channel_header)
 
     # CONTRACT v2.12: a signed free trial call; never combined with any payment header.
     if trial_header is not None:
@@ -2603,6 +2645,100 @@ async def _release_prepaid_lock(redis: Redis, nonce: str) -> None:
         await redis.delete(prepaid_nonce_lock_key(nonce))
     except RedisError:
         logger.error("could not release prepaid lock for %s; it expires in %ss", nonce, REPLAY_LOCK_TTL_SECONDS)
+
+
+# ---------------------------------------------------------------- covenant channels (kasgate-channels-v1, testnet-10)
+
+MAX_CHANNEL_VOUCHER_HEADER_BYTES: Final = 1024
+
+
+async def _channel_failure(
+    request: Request, redis: Redis, offer: ChannelOffer | None, reason: str, message: str
+) -> Response:
+    """402 `channel_payment_rejected` with a reason code; each rejection costs one unpaid-rate-limit hit."""
+    try:
+        await enforce_rate_limit(redis, RATE_LIMIT_UNPAID_PROXY, f"ip:{client_ip(request)}")
+    except HTTPException as exc:
+        return _limit_error(exc)
+    return channel_rejection(reason, message, offer)
+
+
+async def _pay_with_channel(
+    request: Request,
+    session: AsyncSession,
+    redis: Redis,
+    client: httpx.AsyncClient,
+    engine: PaymentVerifier,
+    endpoint: Endpoint,
+    method: str,
+    path: str,
+    header: str,
+) -> Response:
+    """Accept one voucher under a row lock, COMMIT it, then forward. Upstream failure never rolls the voucher back.
+
+    No settlement, prepaid debit or signed receipt is written for a channel call (excluded from reputation v1).
+    """
+    backend = channels_backend(request)
+    offer = channel_offer_for(request, endpoint)
+    slug = endpoint.slug
+    if backend is None:
+        return await _channel_failure(request, redis, offer, "channels_unavailable", "channels are not enabled")
+    if len(header) > MAX_CHANNEL_VOUCHER_HEADER_BYTES:
+        return await _channel_failure(request, redis, offer, "bad_voucher_encoding", "voucher header too large")
+    try:
+        voucher = backend.decode_voucher_header(header)
+    except backend.channel_error:
+        return await _channel_failure(
+            request, redis, offer, "bad_voucher_encoding", f"{HEADER_CHANNEL_VOUCHER} is malformed"
+        )
+    try:
+        prepared = await _prepare_upstream(request, endpoint, path)
+    except RequestRejectedError as exc:
+        return _error(exc.status_code, exc.error, exc.message)
+    try:
+        current_daa = await engine.virtual_daa_score()
+    except PaymentVerificationError as exc:
+        logger.warning("channel voucher: virtual DAA unavailable: %s", exc.message)
+        return _error(503, "rpc_unavailable", "the Kaspa node is temporarily unavailable")
+
+    try:
+        channel = (
+            await session.execute(select(Channel).where(Channel.covenant_id == voucher.covenant_id).with_for_update())
+        ).scalar_one_or_none()
+        if channel is None or channel.slug != slug:
+            await session.rollback()
+            return await _channel_failure(
+                request, redis, offer, "channel_not_found", "no channel with this covenant_id for this endpoint"
+            )
+        snapshot = snapshot_of(channel)
+        try:
+            enforce_channel_rules(snapshot, voucher, channel.price_sompi, current_daa)
+            backend.check_voucher(snapshot, voucher, channel.price_sompi, current_daa)
+        except ChannelRuleError as exc:
+            await session.rollback()
+            return await _channel_failure(request, redis, offer, exc.code, exc.message)
+        except backend.voucher_rejected as exc:
+            await session.rollback()
+            code = str(getattr(exc, "code", "bad_signature"))
+            return await _channel_failure(request, redis, offer, code, "the voucher was rejected")
+        channel.last_sequence = voucher.sequence
+        channel.last_settled_sompi = voucher.settled_sompi
+        channel.last_voucher_sig = voucher.sig
+        await session.commit()
+    except SQLAlchemyError:
+        await session.rollback()
+        logger.exception("channel voucher could not be stored")
+        return _error(503, "service_unavailable", "channel store is temporarily unavailable")
+
+    try:
+        result = await _call_upstream(client, method, prepared)
+    except UpstreamFailedError as exc:
+        logger.warning("upstream failure for channel %s seq %s: %s", voucher.covenant_id, voucher.sequence, exc)
+        return _error(502, "upstream_error", "the upstream API did not return a response; the voucher stays accepted")
+    response = Response(content=result.body, status_code=result.status_code)
+    for name, value in result.headers:
+        response.raw_headers.append((name.lower().encode("latin-1"), value.encode("latin-1")))
+    return _attach_response_hash(response)
 
 
 # ---------------------------------------------------------------- free trial calls (CONTRACT v2.12)

@@ -104,6 +104,8 @@ class Settings(BaseSettings):
     upstream_timeout_seconds: float = Field(default=30.0, gt=0, le=120)
     # SHA-256 of a fully buffered proxied 2xx /p/{slug} body, sent as X-KasGate-Response-Hash.
     response_hash_enabled: bool = True
+    # kasgate-channels-v1: covenant payment channels. testnet-10 only; enabling it elsewhere refuses to start.
+    channels_enabled: bool = False
     # kasgate-reputation-v1: the recompute job rebuilds seller_reputation on this interval (default 15 minutes).
     reputation_job_enabled: bool = True
     reputation_interval_seconds: float = Field(default=900.0, gt=0, le=86_400)
@@ -241,6 +243,12 @@ class Settings(BaseSettings):
             raise ValueError(
                 f"PREPAID_DEBIT_ORPHAN_AGE_SECONDS must be at least 3 x UPSTREAM_TIMEOUT_SECONDS + 60 ({floor:g})"
             )
+        return self
+
+    @model_validator(mode="after")
+    def _channels_testnet_only(self) -> "Settings":
+        if self.channels_enabled and self.kaspa_network != "kaspa:testnet-10":
+            raise ValueError("CHANNELS_ENABLED is testnet-10 only: it requires KASPA_NETWORK=kaspa:testnet-10")
         return self
 
     @model_validator(mode="after")
