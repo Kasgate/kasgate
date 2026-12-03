@@ -15,7 +15,7 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
@@ -55,6 +55,7 @@ from app.schemas import (
     OPENAPI_MAX_DOCUMENT_BYTES,
     PREPAID_SCHEME,
     PROXY_PATH_PREFIX,
+    SLUG_RE,
     TAX_CSV_COLUMNS,
     TRIAL_SCHEME,
     AgentRole,
@@ -113,6 +114,14 @@ from app.security import (
     revoke_all_sessions,
     revoke_session,
     validate_upstream_headers,
+)
+from app.statement import (
+    STATEMENT_PAGE_DEFAULT,
+    STATEMENT_PAGE_MAX,
+    OperatorStatement,
+    OperatorStatementQuery,
+    StatementDataError,
+    load_operator_statement,
 )
 from app.webhooks import endpoint_event_data, enqueue_event
 
@@ -890,6 +899,37 @@ async def list_settlements(
         )
     ).scalars()
     return [SettlementRead.model_validate(row) for row in rows]
+
+
+@router.get("/statement", response_model=OperatorStatement, tags=["analytics"])
+async def get_statement(
+    merchant: CurrentMerchant,
+    session: DbSession,
+    start: datetime | None = None,
+    end: datetime | None = None,
+    slug: Annotated[str | None, Query(pattern=SLUG_RE)] = None,
+    kind: Literal["kaspa-node"] | None = None,
+    limit: Annotated[int, Query(ge=1, le=STATEMENT_PAGE_MAX)] = STATEMENT_PAGE_DEFAULT,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> OperatorStatement:
+    try:
+        query = OperatorStatementQuery(start=start, end=end, slug=slug, kind=kind, limit=limit, offset=offset)
+    except ValidationError as exc:
+        raise RequestValidationError(exc.errors()) from exc
+    period_start, period_end = resolve_period(query.start, query.end)
+    try:
+        return await load_operator_statement(
+            session,
+            merchant_id=merchant.id,
+            period_start=period_start,
+            period_end=period_end,
+            slug=query.slug,
+            kind=query.kind,
+            limit=query.limit,
+            offset=query.offset,
+        )
+    except StatementDataError as exc:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc)) from exc
 
 
 @router.get("/analytics", response_model=MerchantAnalytics, tags=["analytics"])

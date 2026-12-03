@@ -93,6 +93,17 @@ def test_query_rejects_invalid_values(payload: dict[str, object]) -> None:
         OperatorStatementQuery.model_validate(payload)
 
 
+def test_query_accepts_mixed_naive_and_aware_bounds() -> None:
+    naive_start = datetime(2026, 1, 1, 0, 0, 0)
+    aware_end = datetime(2026, 1, 2, 0, 0, 0, tzinfo=UTC)
+    assert OperatorStatementQuery(start=naive_start, end=aware_end).start == naive_start
+    aware_start = datetime(2026, 1, 1, 0, 0, 0, tzinfo=UTC)
+    naive_end = datetime(2026, 1, 2, 0, 0, 0)
+    assert OperatorStatementQuery(start=aware_start, end=naive_end).end == naive_end
+    with pytest.raises(ValidationError):
+        OperatorStatementQuery(start=naive_end, end=aware_start)
+
+
 def test_on_chain_and_prepaid_rows_forbid_channel_fields() -> None:
     on_chain = _row()
     assert on_chain.channel_id is None and on_chain.last_settled_sompi is None

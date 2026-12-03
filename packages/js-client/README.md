@@ -72,6 +72,8 @@ The official Kaspa WASM SDK v2.1.0 (the Node build in `kaspa-wasm32-sdk-v2.1.0.z
 
 The feerate clamp takes the mempool **relay** mass (compute mass including 100 grams per budget unit, storage mass excluded) and raises `min(estimate, cap // fee_mass)` to meet the 100 sompi/gram relay floor on `relay + 200` grams. It refuses only when that floor cannot be met under the cap, or when transaction mass exceeds 100,000.
 
+`verifyReceipt` and `KasGateClient.enforceChannelReceipt` bind a channel-paid `kasgate-receipt-v1` to the request the buyer actually sent. Pass the original paid request's method, target (path + query) and body — never the `GET /v1/receipts/channel:<id>:<seq>` lookup URL. A trailing empty `?` is dropped so the fingerprint matches the gateway (`/p/foo?` hashes as `/p/foo`).
+
 ## What is not ported
 
 This SDK mirrors the public Python `kasgate_client` methods that a TypeScript buyer needs for 402 payment, trials, signed prepaid reads and credit-status confirmation. The following Python surfaces are deliberately not ported:
