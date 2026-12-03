@@ -1,0 +1,167 @@
+/** Channel redeem-script renderer for the locked kasgate-channels-v1 `channel.sil` (testnet-10 only).
+ *
+ * PARTS is generated from `scripts/channel-template.json` by `scripts/gen-channel-script.py`. Do not edit it by hand.
+ * The compiled script is a fixed 277-byte skeleton with the six constructor arguments spliced in as pushes;
+ * JS does not need a SilverScript compiler. Byte-identical to `silverc` (silverscript-lang 1.0.2 @7eb0463) and to
+ * kaspa 2.1.0's bundled SilverScript for source_sha256 76c21489e2570db2bc0ade5c46e0f6d2e6d62ce0bc3789246b26a612c71a904a.
+ *
+ * This module refuses anything but testnet-10: `network` must be 0x02 and P2SH addresses use the `kaspatest:` prefix.
+ * The JS caller must still supply the gateway-pinned `treasury_spk`, `timeoutDaa` (864000) and `maxMinerFee` (2_000_000)
+ * from `ChannelParams`; only `buyer` and `seller` vary per channel.
+ */
+import { blake2b } from "@noble/hashes/blake2.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
+import {
+  CHANNEL_NETWORK_BYTE_TESTNET,
+  CHANNEL_SOURCE_SHA256,
+  ADDRESS_PREFIX_TESTNET,
+  MAX_SCRIPT_INT,
+} from "./constants.js";
+import { ConfigurationError } from "./errors.js";
+import { ADDRESS_VERSION_SCRIPT_HASH, addressFromPayload } from "./keys.js";
+
+if (CHANNEL_SOURCE_SHA256 !== "76c21489e2570db2bc0ade5c46e0f6d2e6d62ce0bc3789246b26a612c71a904a") {
+  throw new ConfigurationError("CHANNEL_SOURCE_SHA256 does not match the channel-script template pin");
+}
+
+export interface ChannelRedeemArgs {
+  /** 32-byte x-only buyer key. */
+  buyer: Uint8Array;
+  /** 32-byte x-only merchant (seller) key: the gateway snapshot `merchant_pubkey`. */
+  seller: Uint8Array;
+  /** Serialized treasury script public key: u16 big-endian version || script (36 bytes for a P2PK treasury). */
+  treasurySpk: Uint8Array;
+  /** Network byte; must be `CHANNEL_NETWORK_BYTE_TESTNET` (0x02). Mainnet 0x01 is refused. */
+  network: number;
+  /** Relative refund timeout in DAA score units, 0 <= v < 2**32 (gateway pins 864000). */
+  timeoutDaa: bigint;
+  /** Contract `max_miner_fee`, |v| <= 2**63-1 (gateway pins 2_000_000). */
+  maxMinerFee: bigint;
+}
+
+type Part =
+  | { readonly const: string }
+  | { readonly arg: "buyer" | "seller" | "treasury_spk" | "network" | "timeout_daa" | "max_miner_fee" };
+
+/** Generated skeleton: constant hex segments alternating with constructor-arg slots. */
+const PARTS: readonly Part[] = [
+  { const: "7604ecabfcc887637553798201419d7552798201409d757882599f69757682599f69755379" },
+  { arg: "seller" },
+  { const: "ac697800a2697600a06920651caff06167ff8acd747fe8953918e85f4969e1679880667d0f4791998412afb9cf7852797e" },
+  { arg: "network" },
+  { const: "7e787e547958cd7e537958cd7e557978a8" },
+  { arg: "buyer" },
+  { const: "d769b9be547978a16954795f9502e7039302e8039604002d31017804002d3101a0637877685679789404002d3101a26903000020" },
+  { arg: "seller" },
+  { const: "7e01ac7e00c258795379949c6900c378876951c252799c6951c3" },
+  { arg: "treasury_spk" },
+  { const: "8769537958799476" },
+  { arg: "max_miner_fee" },
+  { const: "9404002d3101a26303000020" },
+  { arg: "buyer" },
+  { const: "7e01ac7eb4539c6952c25279" },
+  { arg: "max_miner_fee" },
+  { const: "94a26952c37887697567b4529c69687575757575757575757575755167760417a2027b876375768201419d75" },
+  { arg: "timeout_daa" },
+  { const: "7600050000000001a569b176" },
+  { arg: "buyer" },
+  { const: "ac697551676a6868" },
+];
+
+function hexToBytes(hex: string): Uint8Array {
+  if (hex.length % 2 !== 0) throw new ConfigurationError("odd-length hex in channel-script template");
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i += 1) {
+    out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+const CONST_BYTES: readonly (Uint8Array | undefined)[] = PARTS.map((p) => ("const" in p ? hexToBytes(p.const) : undefined));
+
+/** Data push as silverc emits byte args: empty -> OP_0, else len-prefixed (0x4c/0x4d/0x4e for long data). No OP_N shortcut. */
+export function pushData(data: Uint8Array): Uint8Array {
+  const n = data.length;
+  let head: number[];
+  if (n === 0) return Uint8Array.of(0x00);
+  if (n <= 75) head = [n];
+  else if (n <= 0xff) head = [0x4c, n];
+  else if (n <= 0xffff) head = [0x4d, n & 0xff, n >> 8];
+  else head = [0x4e, n & 0xff, (n >> 8) & 0xff, (n >> 16) & 0xff, (n >>> 24) & 0xff];
+  const out = new Uint8Array(head.length + n);
+  out.set(head, 0);
+  out.set(data, head.length);
+  return out;
+}
+
+/** Minimal script-number push: 0 -> OP_0, -1 -> OP_1NEGATE, 1..16 -> OP_N, else len || sign-magnitude little-endian. */
+export function pushInt(value: bigint): Uint8Array {
+  if (value === 0n) return Uint8Array.of(0x00);
+  if (value === -1n) return Uint8Array.of(0x4f);
+  if (value >= 1n && value <= 16n) return Uint8Array.of(0x50 + Number(value));
+  const negative = value < 0n;
+  let magnitude = negative ? -value : value;
+  const bytes: number[] = [];
+  while (magnitude > 0n) {
+    bytes.push(Number(magnitude & 0xffn));
+    magnitude >>= 8n;
+  }
+  const last = bytes.length - 1;
+  const lastByte = bytes[last];
+  if (lastByte === undefined) {
+    throw new RangeError("internal: empty script-num");
+  }
+  if (lastByte & 0x80) bytes.push(negative ? 0x80 : 0x00);
+  else if (negative) bytes[last] = lastByte | 0x80;
+  return pushData(Uint8Array.from(bytes));
+}
+
+/** Render the channel redeem script. Throws if the arguments are illegal or not testnet-10. */
+export function renderChannelRedeem(args: ChannelRedeemArgs): Uint8Array {
+  if (args.buyer.length !== 32 || args.seller.length !== 32) {
+    throw new RangeError("pubkeys must be 32 bytes");
+  }
+  if (!Number.isInteger(args.network) || args.network !== CHANNEL_NETWORK_BYTE_TESTNET) {
+    throw new ConfigurationError("channel scripts are testnet-10 only (network byte 0x02)");
+  }
+  if (args.timeoutDaa < 0n || args.timeoutDaa >= 2n ** 32n) {
+    throw new RangeError("timeoutDaa must be 0 <= v < 2**32");
+  }
+  if (args.maxMinerFee < -MAX_SCRIPT_INT || args.maxMinerFee > MAX_SCRIPT_INT) {
+    throw new RangeError("maxMinerFee must satisfy |v| < 2**63");
+  }
+  const encoded = {
+    buyer: pushData(args.buyer),
+    seller: pushData(args.seller),
+    treasury_spk: pushData(args.treasurySpk),
+    network: pushData(Uint8Array.of(args.network)),
+    timeout_daa: pushInt(args.timeoutDaa),
+    max_miner_fee: pushInt(args.maxMinerFee),
+  };
+  const chunks = PARTS.map((part, i) => {
+    const constant = CONST_BYTES[i];
+    if (constant !== undefined) return constant;
+    if (!("arg" in part)) {
+      throw new ConfigurationError("internal: channel-script template part is missing an arg");
+    }
+    return encoded[part.arg];
+  });
+  const total = chunks.reduce((n, c) => n + c.length, 0);
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return out;
+}
+
+/** P2SH script public key as hex: u16 BE version 0 || OP_BLAKE2B 0xaa, OP_DATA_32, blake2b-256(redeem), OP_EQUAL 0x87. */
+export function p2shScriptPublicKeyHex(redeem: Uint8Array): string {
+  return `0000aa20${bytesToHex(blake2b(redeem, { dkLen: 32 }))}87`;
+}
+
+/** Kaspa P2SH address (`kaspatest:p…`, version 8) of a redeem script. Mainnet / `kaspa:` is refused. */
+export function p2shAddress(redeem: Uint8Array, prefix = `${ADDRESS_PREFIX_TESTNET}:`): string {
+  return addressFromPayload(prefix, ADDRESS_VERSION_SCRIPT_HASH, blake2b(redeem, { dkLen: 32 }));
+}

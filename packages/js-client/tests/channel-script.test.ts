@@ -1,0 +1,175 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { hexToBytes, bytesToHex } from "@noble/hashes/utils.js";
+import { describe, expect, it } from "vitest";
+import {
+  CHANNEL_NETWORK_BYTE_TESTNET,
+  CHANNEL_SOURCE_SHA256,
+  ConfigurationError,
+  addressFromPayload,
+  p2pkAddress,
+  p2shAddress,
+  p2shScriptPublicKeyHex,
+  pushData,
+  pushInt,
+  renderChannelRedeem,
+} from "../src/index.js";
+import {
+  ADDRESS_VERSION_PUBKEY,
+  ADDRESS_VERSION_SCRIPT_HASH,
+  BuyerKey,
+  decodeP2pkAddress,
+  p2pkScript,
+} from "../src/keys.js";
+
+const PINNED_SOURCE_SHA256 = "76c21489e2570db2bc0ade5c46e0f6d2e6d62ce0bc3789246b26a612c71a904a";
+const FIXTURE = fileURLToPath(new URL("../../../tests/fixtures/channel-script/gateway_vectors.json", import.meta.url));
+
+type GatewayVector = {
+  buyer: string;
+  merchant: string;
+  treasury_address: string;
+  timeout_daa: number;
+  network: number;
+  max_miner_fee: number;
+  redeem: string;
+  p2sh_spk: string;
+  p2sh_address: string;
+};
+
+const VECTORS = JSON.parse(readFileSync(FIXTURE, "utf8")) as GatewayVector[];
+
+function treasurySpk(address: string): Uint8Array {
+  const { publicKey } = decodeP2pkAddress(address);
+  return hexToBytes(`0000${p2pkScript(publicKey)}`);
+}
+
+function redeemOf(v: GatewayVector): Uint8Array {
+  return renderChannelRedeem({
+    buyer: hexToBytes(v.buyer),
+    seller: hexToBytes(v.merchant),
+    treasurySpk: treasurySpk(v.treasury_address),
+    network: v.network,
+    timeoutDaa: BigInt(v.timeout_daa),
+    maxMinerFee: BigInt(v.max_miner_fee),
+  });
+}
+
+describe("channel redeem-script template", () => {
+  it("pins the locked channel.sil sha256", () => {
+    expect(CHANNEL_SOURCE_SHA256).toBe(PINNED_SOURCE_SHA256);
+    expect(CHANNEL_NETWORK_BYTE_TESTNET).toBe(0x02);
+  });
+
+  it("has a 300-vector testnet-only gateway fixture", () => {
+    expect(VECTORS).toHaveLength(300);
+    expect(new Set(VECTORS.map((v) => v.p2sh_address)).size).toBe(300);
+    for (const v of VECTORS) {
+      expect(v.network).toBe(0x02);
+      expect(v.max_miner_fee).toBe(2_000_000);
+      expect(v.treasury_address.startsWith("kaspatest:")).toBe(true);
+      expect(v.p2sh_address.startsWith("kaspatest:p")).toBe(true);
+    }
+  });
+
+  it("matches the gateway redeem, P2SH script public key and address on every vector", () => {
+    for (const v of VECTORS) {
+      const redeem = redeemOf(v);
+      expect(bytesToHex(redeem)).toBe(v.redeem);
+      expect(p2shScriptPublicKeyHex(redeem)).toBe(v.p2sh_spk);
+      expect(p2shAddress(redeem)).toBe(v.p2sh_address);
+    }
+  });
+
+  it("encodes the pinned 493-byte layout (timeout 864000, max_miner_fee 2_000_000, P2PK treasury)", () => {
+    const v = VECTORS.find((row) => row.timeout_daa === 864000);
+    expect(v).toBeDefined();
+    const redeem = redeemOf(v!);
+    expect(redeem.length).toBe(493);
+    // seller @ 37, network @ 119, buyer @ 138, seller @ 223, treasury @ 282,
+    // mmf @ 327, buyer @ 343, mmf @ 388, timeout @ 436, buyer @ 452
+    expect(bytesToHex(redeem.subarray(119, 121))).toBe("0102");
+    expect(bytesToHex(redeem.subarray(327, 331))).toBe("0380841e");
+    expect(bytesToHex(redeem.subarray(436, 440))).toBe("03002f0d");
+    expect(bytesToHex(redeem.subarray(37, 70))).toBe(`20${v!.merchant}`);
+    expect(bytesToHex(redeem.subarray(138, 171))).toBe(`20${v!.buyer}`);
+  });
+});
+
+describe("push encodings", () => {
+  it("encodes byte args with a length prefix and never OP_N (network 0x02 is 01 02)", () => {
+    expect(bytesToHex(pushData(new Uint8Array()))).toBe("00");
+    expect(bytesToHex(pushData(Uint8Array.of(0x02)))).toBe("0102");
+    expect(bytesToHex(pushData(new Uint8Array(32).fill(0xaa)))).toBe(`20${"aa".repeat(32)}`);
+    expect(bytesToHex(pushData(new Uint8Array(76).fill(0x01)))).toBe(`4c4c${"01".repeat(76)}`);
+  });
+
+  it("encodes script-nums with OP_N, 1/2/3/4-byte pushes and 0x80 sign-bit padding", () => {
+    const cases: [bigint, string][] = [
+      [0n, "00"],
+      [-1n, "4f"],
+      [1n, "51"],
+      [16n, "60"],
+      [17n, "0111"],
+      [127n, "017f"],
+      [128n, "028000"],
+      [255n, "02ff00"],
+      [256n, "020001"],
+      [32767n, "02ff7f"],
+      [32768n, "03008000"],
+      [8388607n, "03ffff7f"],
+      [8388608n, "0400008000"],
+      [864000n, "03002f0d"],
+      [2_000_000n, "0380841e"],
+      [2147483647n, "04ffffff7f"],
+      [2147483648n, "050000008000"],
+      [4294967295n, "05ffffffff00"],
+    ];
+    for (const [value, hex] of cases) {
+      expect(bytesToHex(pushInt(value)), `pushInt(${value})`).toBe(hex);
+    }
+  });
+});
+
+describe("rejections and mainnet guards", () => {
+  const buyer = new Uint8Array(32).fill(0xa1);
+  const seller = new Uint8Array(32).fill(0xb1);
+  const treasurySpkBytes = hexToBytes(`000020${"cc".repeat(32)}ac`);
+  const base = {
+    buyer,
+    seller,
+    treasurySpk: treasurySpkBytes,
+    network: CHANNEL_NETWORK_BYTE_TESTNET,
+    timeoutDaa: 864000n,
+    maxMinerFee: 2_000_000n,
+  };
+
+  it("rejects illegal constructor arguments the same way silverc does", () => {
+    expect(() => renderChannelRedeem({ ...base, timeoutDaa: 2n ** 32n })).toThrow(RangeError);
+    expect(() => renderChannelRedeem({ ...base, timeoutDaa: -1n })).toThrow(RangeError);
+    expect(() => renderChannelRedeem({ ...base, maxMinerFee: 2n ** 63n })).toThrow(RangeError);
+    expect(() => renderChannelRedeem({ ...base, maxMinerFee: -(2n ** 63n) })).toThrow(RangeError);
+    expect(() => renderChannelRedeem({ ...base, buyer: new Uint8Array(31) })).toThrow(RangeError);
+    expect(() => renderChannelRedeem({ ...base, seller: new Uint8Array(33) })).toThrow(RangeError);
+  });
+
+  it("refuses any network byte other than testnet-10 0x02, including mainnet 0x01", () => {
+    expect(() => renderChannelRedeem({ ...base, network: 0x01 })).toThrow(ConfigurationError);
+    expect(() => renderChannelRedeem({ ...base, network: 0 })).toThrow(ConfigurationError);
+    expect(() => renderChannelRedeem({ ...base, network: 3 })).toThrow(ConfigurationError);
+    expect(() => renderChannelRedeem({ ...base, network: 256 })).toThrow(ConfigurationError);
+    expect(() => renderChannelRedeem({ ...base, network: 2.5 })).toThrow(ConfigurationError);
+  });
+
+  it("refuses mainnet address prefixes on encode and decode", () => {
+    expect(() => p2pkAddress("kaspa:", buyer)).toThrow(ConfigurationError);
+    expect(() => addressFromPayload("kaspa:", ADDRESS_VERSION_PUBKEY, buyer)).toThrow(/kaspatest/);
+    expect(() => addressFromPayload("kaspa:", ADDRESS_VERSION_SCRIPT_HASH, buyer)).toThrow(/kaspatest/);
+    const redeem = renderChannelRedeem(base);
+    expect(() => p2shAddress(redeem, "kaspa:")).toThrow(ConfigurationError);
+    expect(() => BuyerKey.fromHex("11".repeat(32), "kaspa:")).toThrow(ConfigurationError);
+    expect(() => decodeP2pkAddress("kaspa:qqs3k2z5shwlyg3u4eqzq2f4u3h0p0p0p0p0p0p0p0p0p0p0p0p0p0p0p")).toThrow(
+      /kaspatest/,
+    );
+  });
+});

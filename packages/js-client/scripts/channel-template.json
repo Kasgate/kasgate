@@ -1,0 +1,104 @@
+{
+  "format": "kasgate-channel-script-template-v1",
+  "source": "channel.sil",
+  "source_sha256": "76c21489e2570db2bc0ade5c46e0f6d2e6d62ce0bc3789246b26a612c71a904a",
+  "compiler": "silverc silverscript-lang 1.0.2 @7eb0463 (artifact compiler_version 0.1.2)",
+  "constructor": [
+    "buyer",
+    "seller",
+    "treasury_spk",
+    "network",
+    "timeout_daa",
+    "max_miner_fee"
+  ],
+  "encodings": {
+    "buyer": "data push of the 32-byte x-only key: 20 || key",
+    "seller": "data push of the 32-byte x-only key: 20 || key",
+    "treasury_spk": "data push of the serialized script public key (u16 BE version || script): empty -> 00; len<=75 -> len||data; <=255 -> 4c len data; <=65535 -> 4d len16le data; else 4e len32le data (no OP_N shortcut)",
+    "network": "data push of the 1 network byte: always 01 || byte (silverc does NOT use OP_N/OP_0/OP_1NEGATE for byte args, e.g. network 0x02 is 01 02, not 52)",
+    "timeout_daa": "minimal script-number push: 0 -> OP_0, 1..16 -> OP_N, else len||little-endian sign-magnitude (append 00 if the top bit is set)",
+    "max_miner_fee": "minimal script-number push (same rule as timeout_daa)"
+  },
+  "constraints": {
+    "buyer": "32 bytes",
+    "seller": "32 bytes",
+    "network": "1 byte",
+    "timeout_daa": "0 <= v < 2**32 (silverc: this.ageDaa range)",
+    "max_miner_fee": "int64",
+    "treasury_spk": "bytes"
+  },
+  "parts": [
+    {
+      "const": "7604ecabfcc887637553798201419d7552798201409d757882599f69757682599f69755379"
+    },
+    {
+      "arg": "seller"
+    },
+    {
+      "const": "ac697800a2697600a06920651caff06167ff8acd747fe8953918e85f4969e1679880667d0f4791998412afb9cf7852797e"
+    },
+    {
+      "arg": "network"
+    },
+    {
+      "const": "7e787e547958cd7e537958cd7e557978a8"
+    },
+    {
+      "arg": "buyer"
+    },
+    {
+      "const": "d769b9be547978a16954795f9502e7039302e8039604002d31017804002d3101a0637877685679789404002d3101a26903000020"
+    },
+    {
+      "arg": "seller"
+    },
+    {
+      "const": "7e01ac7e00c258795379949c6900c378876951c252799c6951c3"
+    },
+    {
+      "arg": "treasury_spk"
+    },
+    {
+      "const": "8769537958799476"
+    },
+    {
+      "arg": "max_miner_fee"
+    },
+    {
+      "const": "9404002d3101a26303000020"
+    },
+    {
+      "arg": "buyer"
+    },
+    {
+      "const": "7e01ac7eb4539c6952c25279"
+    },
+    {
+      "arg": "max_miner_fee"
+    },
+    {
+      "const": "94a26952c37887697567b4529c69687575757575757575757575755167760417a2027b876375768201419d75"
+    },
+    {
+      "arg": "timeout_daa"
+    },
+    {
+      "const": "7600050000000001a569b176"
+    },
+    {
+      "arg": "buyer"
+    },
+    {
+      "const": "ac697551676a6868"
+    }
+  ],
+  "slot_counts": {
+    "buyer": 3,
+    "seller": 2,
+    "treasury_spk": 1,
+    "network": 1,
+    "timeout_daa": 1,
+    "max_miner_fee": 2
+  },
+  "const_total_bytes": 277
+}

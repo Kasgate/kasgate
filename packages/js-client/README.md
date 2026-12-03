@@ -64,7 +64,11 @@ for (const item of found.items) {
 
 ## Channel protocol helpers
 
-`closeFee`, `closable`, `fitsCapacity`, `feeMass`, `networkFee` and `clampFeerate` match the Python channel SDK (PRs #41, #46, #47) using bigint integer math. Types `ChannelParams` (`GET /v1/channels/params`), `ChannelVoucher` and `ClosePlan` follow the gateway / Python schemas. Open, register, voucher signing and close construction are not in this package yet. Channels exist on testnet-10 only.
+`closeFee`, `closable`, `fitsCapacity`, `feeMass`, `networkFee` and `clampFeerate` match the Python channel SDK (PRs #41, #46, #47) using bigint integer math. Types `ChannelParams` (`GET /v1/channels/params`), `ChannelVoucher` and `ClosePlan` follow the gateway / Python schemas. Channels exist on testnet-10 only.
+
+`renderChannelRedeem`, `p2shScriptPublicKeyHex` and `p2shAddress` render the locked `channel.sil` redeem script and its P2SH `kaspatest:` address without a SilverScript compiler (the bytecode template is `scripts/channel-template.json`). They refuse anything but testnet-10 (`network` byte 0x02, `kaspatest:` prefix). The caller must still apply the gateway-pinned treasury script public key, `timeoutDaa` (864000) and `maxMinerFee` (2_000_000) from `ChannelParams`; only buyer and seller keys vary per channel. Open, register, voucher signing and close construction are not in this package yet.
+
+The official Kaspa WASM SDK v2.1.0 (the Node build in `kaspa-wasm32-sdk-v2.1.0.zip`, folder `nodejs/kaspa`) is required for a CI smoke test that loads `covenantId`, `Transaction.populateGenesisCovenants` and `finalize` and checks them against Python-derived open-tx vectors. Set `KASPA_WASM_PATH` to run those tests locally; they skip when the path is unset outside CI.
 
 The feerate clamp takes the mempool **relay** mass (compute mass including 100 grams per budget unit, storage mass excluded) and raises `min(estimate, cap // fee_mass)` to meet the 100 sompi/gram relay floor on `relay + 200` grams. It refuses only when that floor cannot be met under the cap, or when transaction mass exceeds 100,000.
 

@@ -4,6 +4,25 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
 
 ## Unreleased
 
+### Added: JS channel.sil template and kaspa-wasm 2.1.0 genesis-covenant parity
+
+- `packages/js-client` can render the locked `channel.sil` redeem script in TypeScript
+  (`src/channel-script.ts`, generated from `scripts/channel-template.json`) without a SilverScript
+  compiler, byte-identical to the gateway. P2SH script public keys and `kaspatest:` addresses match
+  `covenant.p2sh_address`. `keys.ts` gains `addressFromPayload` (address version is an argument; P2SH
+  is version 8). The renderer and address helpers refuse anything but testnet-10 (`network` 0x02,
+  `kaspatest:`); mainnet throws. The JS caller must still apply the gateway-pinned treasury, timeout
+  (864000) and `max_miner_fee` (2_000_000) from `ChannelParams`.
+- Shared fixtures under `tests/fixtures/channel-script/` (300 gateway redeem/P2SH vectors and 200
+  offline open-tx covenant id / finalized txid vectors) are checked by a js-client vitest and a
+  gateway pytest, which also asserts `channel.sil` sha256
+  `76c21489e2570db2bc0ade5c46e0f6d2e6d62ce0bc3789246b26a612c71a904a`.
+- CI downloads the official rusty-kaspa `kaspa-wasm32-sdk-v2.1.0` Node build (sha256-pinned), loads it
+  in a smoke test, and checks `covenantId`, `Transaction.populateGenesisCovenants` and `finalize`
+  against the Python-derived open-tx vectors. No gateway channel logic, treasury, fee formula or
+  mainnet guards changed.
+
+
 ### Added: channel-close payout figures (KasRelay P3 a3)
 
 - `close_figures(settled)` and `check_close_outputs(...)` derive the covenant close split from the
