@@ -43,6 +43,7 @@ RECEIPT_TTL_SECONDS: Final = 8 * 24 * 3600
 PREPAID_TXID_PREFIX: Final = "prepaid:"
 _HEADER_MAX_BYTES: Final = 64 * 1024
 _TXID_RE: Final = re.compile(r"^(?:[0-9a-f]{64}|prepaid:[0-9a-f-]{36})$")
+_CHANNEL_RECEIPT_ID_RE: Final = re.compile(r"^channel:[0-9a-f]{64}:[1-9][0-9]*$")
 _HEX64: Final = re.compile(r"^[0-9a-f]{64}$")
 
 
@@ -504,9 +505,12 @@ router = APIRouter(prefix="/v1", tags=["public"])
     "/receipts/{txid:path}", include_in_schema=True, dependencies=[Depends(limit_by_ip(RATE_LIMIT_RECEIPT_LOOKUP))]
 )
 async def get_receipt(txid: str, redis: Annotated[Redis, Depends(get_redis)]) -> Response:
-    """The stored signed receipt for a settled txid (or `prepaid:<debitId>`); 404 when unknown. Public by design."""
+    """The stored signed receipt for a settled txid, `prepaid:<debitId>`, or `channel:<id>:<seq>`.
+
+    Public by capability-id. Malformed or unknown ids are 404 `receipt_not_found` (never 400).
+    """
     not_found = JSONResponse(status_code=404, content={"error": "receipt_not_found"})
-    if not _TXID_RE.fullmatch(txid):
+    if not _TXID_RE.fullmatch(txid) and not _CHANNEL_RECEIPT_ID_RE.fullmatch(txid):
         return not_found
     try:
         stored = await redis.get(receipt_redis_key(txid))
