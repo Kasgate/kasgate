@@ -393,3 +393,21 @@ describe("protocol types and pinned constants", () => {
     expect(three.treasury_fee_sompi).toBe(20_000_000n);
   });
 });
+
+describe("fee helper input guards", () => {
+  it("rejects non-bigint inputs instead of returning a Number", () => {
+    const loose = 20 as unknown as bigint;
+    expect(() => clampFeerate(loose, 51375n, 0n, 2_000_000n, 3000n)).toThrow(TypeError);
+    expect(() => feeMass(loose, 0n)).toThrow(TypeError);
+    expect(() => networkFee(1000n, loose, 0n)).toThrow(TypeError);
+  });
+
+  it("rejects negative inputs", () => {
+    expect(() => clampFeerate(-1n, 1000n, 0n, 2_000_000n, 1000n)).toThrow(RangeError);
+    expect(() => clampFeerate(10n, 1000n, 0n, -1n, 1000n)).toThrow(RangeError);
+    expect(() => clampFeerate(10n, 1000n, 0n, 2_000_000n, -1n)).toThrow(RangeError);
+    expect(() => feeMass(-1n, 0n)).toThrow(RangeError);
+    expect(() => feeMass(1000n, -1n)).toThrow(RangeError);
+    expect(() => networkFee(1000n, -1n, 0n)).toThrow(RangeError);
+  });
+});

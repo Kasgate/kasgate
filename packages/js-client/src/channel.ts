@@ -106,15 +106,27 @@ export function closeDustToMiner(minerFeeSompi: bigint): boolean {
   return minerFeeSompi > CHANNEL_MAX_MINER_FEE_SOMPI;
 }
 
+function requireSompi(name: string, value: bigint): void {
+  if (typeof value !== "bigint") {
+    throw new TypeError(`${name} must be a bigint, got ${typeof value}`);
+  }
+  if (value < 0n) {
+    throw new RangeError(`${name} must be non-negative, got ${value}`);
+  }
+}
+
 /**
  * Mass the fee is priced on: SDK mass (which may be dominated by storage mass) plus
  * `100 * budget` compute grams plus 200 grams of slack. Same as Python `fee_mass`.
  */
 export function feeMass(mass: bigint, budget: bigint): bigint {
+  requireSompi("mass", mass);
+  requireSompi("budget", budget);
   return mass + GRAMS_PER_BUDGET_UNIT * budget + FEE_MASS_SLACK;
 }
 
 export function networkFee(mass: bigint, feerate: bigint, budget: bigint): bigint {
+  requireSompi("feerate", feerate);
   return feeMass(mass, budget) * feerate;
 }
 
@@ -134,6 +146,11 @@ export function clampFeerate(
   capSompi: bigint,
   relay: bigint,
 ): bigint {
+  requireSompi("estimate", estimate);
+  requireSompi("mass", mass);
+  requireSompi("budget", budget);
+  requireSompi("capSompi", capSompi);
+  requireSompi("relay", relay);
   if (mass > MAX_STANDARD_MASS) {
     throw new ChannelTransactionError(
       `transaction mass ${mass} exceeds the standard relay limit ${MAX_STANDARD_MASS}; the node would not relay it`,
