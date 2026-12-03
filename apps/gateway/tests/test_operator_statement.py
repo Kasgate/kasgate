@@ -11,6 +11,7 @@ from app.channels import close_fee, close_figures
 from app.channels.voucher import VoucherError
 from app.models import ChannelStatus
 from app.statement import (
+    STATEMENT_OFFSET_MAX,
     STATEMENT_PAGE_DEFAULT,
     STATEMENT_PAGE_MAX,
     OperatorStatement,
@@ -55,6 +56,7 @@ def test_query_accepts_kaspa_node_kind_and_bounds() -> None:
     query = OperatorStatementQuery(start=start, end=end, slug=SLUG, kind="kaspa-node", limit=1, offset=200)
     assert query.kind == "kaspa-node"
     assert query.limit == 1 and query.offset == 200
+    assert OperatorStatementQuery(offset=STATEMENT_OFFSET_MAX).offset == STATEMENT_OFFSET_MAX
 
 
 @pytest.mark.parametrize(
@@ -65,6 +67,7 @@ def test_query_accepts_kaspa_node_kind_and_bounds() -> None:
         {"limit": "50"},
         {"offset": -1},
         {"offset": "0"},
+        {"offset": 2**63},
         {"kind": "research"},
         {"kind": "kaspa_node"},
         {"slug": "Weather"},
@@ -79,6 +82,7 @@ def test_query_accepts_kaspa_node_kind_and_bounds() -> None:
         "limit-string",
         "offset-negative",
         "offset-string",
+        "offset-above-int64",
         "kind-other-role",
         "kind-underscore",
         "slug-case",

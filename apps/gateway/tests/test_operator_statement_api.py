@@ -231,6 +231,8 @@ async def test_bad_query_params_are_422(client: httpx.AsyncClient, seeded: Seed)
     assert (await client.get("/v1/statement?limit=0", headers=headers)).status_code == 422
     assert (await client.get("/v1/statement?limit=1000", headers=headers)).status_code == 422
     assert (await client.get("/v1/statement?offset=-1", headers=headers)).status_code == 422
+    assert (await client.get("/v1/statement?offset=9223372036854775808", headers=headers)).status_code == 422
+    assert (await client.get("/v1/statement?offset=9223372036854775807", headers=headers)).status_code == 200
     assert (await client.get("/v1/statement?kind=research", headers=headers)).status_code == 422
     assert (await client.get("/v1/statement?slug=INVALID", headers=headers)).status_code == 422
     bad = await client.get(

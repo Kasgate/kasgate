@@ -15,7 +15,7 @@ from sqlalchemy.pool import NullPool
 from app.models import Base
 from tests.conftest import PgServer, alembic_config
 
-HEAD_REVISION = "0015_channels_open_index"
+HEAD_REVISION = "0016_statement_indexes"
 
 
 def _diff(connection: Connection) -> list[Any]:
@@ -1259,3 +1259,42 @@ async def test_0009_head_passes_the_0008_schema_guard(pg_server: PgServer) -> No
             assert await conn.run_sync(_diff) == []
     finally:
         await engine.dispose()
+
+
+async def test_0016_statement_indexes_upgrade_and_downgrade(pg_server: PgServer) -> None:
+    """0016 adds the two statement indexes; downgrade drops only those two."""
+    url = pg_server.make_url("kasgate_0016")
+    pg_server.create_database("kasgate_0016")
+    config = alembic_config(url)
+    await asyncio.to_thread(command.upgrade, config, "0015_channels_open_index")
+    assert await _scalar(url, "SELECT version_num FROM alembic_version") == "0015_channels_open_index"
+    assert (
+        await _scalar(url, "SELECT count(*) FROM pg_indexes WHERE indexname = 'ix_settlements_merchant_occurred'") == 0
+    )
+    assert await _scalar(url, "SELECT count(*) FROM pg_indexes WHERE indexname = 'ix_channels_merchant_updated'") == 0
+
+    await asyncio.to_thread(command.upgrade, config, "head")
+    assert await _scalar(url, "SELECT version_num FROM alembic_version") == HEAD_REVISION
+    occurred = await _scalar(
+        url, "SELECT indexdef FROM pg_indexes WHERE indexname = 'ix_settlements_merchant_occurred'"
+    )
+    updated = await _scalar(url, "SELECT indexdef FROM pg_indexes WHERE indexname = 'ix_channels_merchant_updated'")
+    assert occurred is not None and "COALESCE(settled_at, created_at)" in occurred
+    assert "merchant_id" in occurred and "status" in occurred and "settled" in occurred
+    assert updated is not None and "merchant_id" in updated and "updated_at" in updated
+    assert "closed" in updated and "refunded" in updated and "close_tx_id" in updated
+
+    await asyncio.to_thread(command.downgrade, config, "0015_channels_open_index")
+    assert await _scalar(url, "SELECT version_num FROM alembic_version") == "0015_channels_open_index"
+    assert (
+        await _scalar(url, "SELECT count(*) FROM pg_indexes WHERE indexname = 'ix_settlements_merchant_occurred'") == 0
+    )
+    assert await _scalar(url, "SELECT count(*) FROM pg_indexes WHERE indexname = 'ix_channels_merchant_updated'") == 0
+    # Pre-existing 0015 index is still there.
+    assert (
+        await _scalar(url, "SELECT indexname FROM pg_indexes WHERE indexname = 'ix_channels_open'")
+        == "ix_channels_open"
+    )
+
+    await asyncio.to_thread(command.upgrade, config, "head")
+    assert await _scalar(url, "SELECT version_num FROM alembic_version") == HEAD_REVISION
