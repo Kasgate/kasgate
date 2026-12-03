@@ -32,7 +32,7 @@ export function SiteHeader() {
               {item.label}
             </Link>
           ))}
-          <Link href="/onboarding" className="btn-primary ml-2 hidden sm:inline-flex">
+          <Link href="/onboarding" className="btn-primary ml-1 px-2.5 py-1 text-xs sm:ml-2 sm:px-4 sm:py-2 sm:text-sm">
             Get started
           </Link>
         </nav>
