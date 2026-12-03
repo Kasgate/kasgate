@@ -1,0 +1,478 @@
+"""Buyer side of kasgate-channels-v1 (testnet-10): open a covenant channel, pay with vouchers, refund after timeout.
+
+Voucher safety rules (the gateway accepts exactly `sequence == last + 1` and `settled == last_settled + price`):
+
+* one asyncio lock per channel; a voucher is signed, PERSISTED (fsync) and only then sent;
+* a higher sequence is never signed while an earlier voucher is unacknowledged. If an attempt ends without an
+  answer (timeout, connection loss) the voucher is kept as `pending` and RESENT on the next call; the gateway answering
+  `bad_sequence` to a resend proves it had committed it, so the SDK advances instead of paying twice;
+* capacity (`settled + fee + 0.2 KAS + max_miner_fee <= capacity`) and `max_spend_per_call_kas` are enforced before
+  signing, so the SDK never signs a voucher the gateway would have to reject or a buyer would regret.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from decimal import Decimal
+from pathlib import Path
+from typing import Any, Final
+
+import httpx
+from pydantic import ValidationError
+from typing_extensions import Self
+
+from .channel_chain import (
+    ChannelChain,
+    KaspaRpcChain,
+    build_funding_tx,
+    build_refund_tx,
+    entry_amount,
+    entry_covenant_id,
+    entry_daa,
+    find_entry,
+    wait_for_entry,
+)
+from .channel_protocol import (
+    CHANNEL_REJECTED,
+    HEADER_CHANNEL_VOUCHER,
+    SAFETY_MARGIN_DAA,
+    ChannelOpenRequest,
+    ChannelOpenResponse,
+    ChannelParams,
+    Voucher,
+    channel_address,
+    encode_voucher_header,
+    expected_script_public_key,
+    fits_capacity,
+    parse_private_key_hex,
+    redeem_script,
+    resolve_network,
+    sign_digest_bip340,
+    spk_hex_of_entry,
+    verify_params,
+    voucher_digest,
+    xonly_pubkey_hex,
+)
+from .channel_state import ChannelRecord, ChannelStateStore, PendingVoucher
+from .constants import (
+    DEFAULT_MAX_NETWORK_FEE_SOMPI,
+    DEFAULT_MAX_PRICE_SOMPI,
+    HEADER_PAYMENT_SIGNATURE,
+    SOMPI_PER_KAS,
+)
+from .exceptions import (
+    ChannelCapacityError,
+    ChannelExpiringError,
+    ChannelProtocolError,
+    ChannelRefundNotAvailableError,
+    ChannelStateError,
+    ChannelTransactionError,
+    ChannelVoucherRejectedError,
+    ConfigurationError,
+    error_details,
+)
+
+PARAMS_PATH: Final = "/v1/channels/params"
+CHANNELS_PATH: Final = "/v1/channels"
+DEFAULT_HTTP_TIMEOUT: Final = 60.0
+OPEN_RETRIES: Final = 4
+OPEN_RETRY_SECONDS: Final = 3.0
+_NOT_COMMITTED_503: Final = "rpc_unavailable"
+
+
+def kas_to_sompi(kas: float | str | Decimal) -> int:
+    value = (Decimal(str(kas)) * SOMPI_PER_KAS).to_integral_value()
+    return int(value)
+
+
+class ChannelBuyer:
+    """Opens channels and pays through them. One instance per (key, state directory)."""
+
+    def __init__(
+        self,
+        private_key_hex: str,
+        gateway_url: str,
+        *,
+        network: str = "testnet-10",
+        allow_mainnet: bool = False,
+        max_spend_per_call_kas: float | str | Decimal = Decimal(DEFAULT_MAX_PRICE_SOMPI)
+        / SOMPI_PER_KAS,
+        max_network_fee_sompi: int = DEFAULT_MAX_NETWORK_FEE_SOMPI,
+        state_dir: str | Path | None = None,
+        rpc_url: str | None = None,
+        chain: ChannelChain | None = None,
+        http_client: httpx.AsyncClient | None = None,
+        http_timeout: float = DEFAULT_HTTP_TIMEOUT,
+    ) -> None:
+        self.network = resolve_network(network, allow_mainnet=allow_mainnet)
+        self._key = parse_private_key_hex(private_key_hex)
+        self.buyer_pubkey = xonly_pubkey_hex(self._key)
+        self.address = str(self._key.to_public_key().to_address("testnet").to_string())
+        self.max_spend_per_call_sompi = kas_to_sompi(max_spend_per_call_kas)
+        if self.max_spend_per_call_sompi <= 0:
+            raise ConfigurationError("max_spend_per_call_kas must be positive")
+        self.max_network_fee_sompi = max_network_fee_sompi
+        self._gateway = gateway_url.rstrip("/")
+        self._chain = chain if chain is not None else KaspaRpcChain(rpc_url)
+        self._own_chain = chain is None
+        self._http = (
+            http_client
+            if http_client is not None
+            else httpx.AsyncClient(timeout=http_timeout)
+        )
+        self._own_http = http_client is None
+        self._store = ChannelStateStore(state_dir)
+        self._store.lock()
+        self._locks: dict[str, asyncio.Lock] = {}
+
+    async def aclose(self) -> None:
+        if self._own_http:
+            await self._http.aclose()
+        if self._own_chain:
+            await self._chain.aclose()
+        self._store.unlock()
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        await self.aclose()
+
+    # ------------------------------------------------------------------------------------- open
+
+    async def fetch_params(self, slug: str) -> ChannelParams:
+        response = await self._http.get(
+            f"{self._gateway}{PARAMS_PATH}", params={"slug": slug}
+        )
+        if response.status_code != 200:
+            code, message = error_details(response)
+            raise ChannelProtocolError(
+                f"GET {PARAMS_PATH} failed ({response.status_code} {code}): {message}"
+            )
+        try:
+            params = ChannelParams.model_validate_json(response.content)
+        except ValidationError as exc:
+            raise ChannelProtocolError(
+                f"malformed channel params from the gateway: {exc.error_count()} errors"
+            ) from exc
+        verify_params(params)
+        return params
+
+    async def open(self, slug: str, capacity_sompi: int) -> ChannelRecord:
+        """Fetch + verify params, compile locally, fund the covenant from the buyer wallet, register with the gateway.
+
+        Returns the persisted record (`covenant_id` is the channel id). Spends `capacity_sompi` plus the network fee."""
+        params = await self.fetch_params(slug)
+        if params.price_sompi > self.max_spend_per_call_sompi:
+            raise ChannelCapacityError(
+                f"price {params.price_sompi} sompi exceeds max_spend_per_call_kas "
+                f"({self.max_spend_per_call_sompi} sompi); not opening a channel"
+            )
+        if isinstance(capacity_sompi, bool) or not isinstance(capacity_sompi, int):
+            raise ConfigurationError("capacity_sompi must be an integer")
+        if capacity_sompi < params.min_capacity_sompi:
+            raise ConfigurationError(
+                f"capacity_sompi must be at least {params.min_capacity_sompi}"
+            )
+        if not fits_capacity(params.price_sompi, capacity_sompi):
+            raise ConfigurationError(
+                "capacity is too small for even one call at this price"
+            )
+
+        redeem = redeem_script(params, self.buyer_pubkey)
+        expected_spk = expected_script_public_key(params, self.buyer_pubkey).hex()
+        address = channel_address(params, self.buyer_pubkey)
+        entries = await self._chain.utxos(self.address)
+        plan = build_funding_tx(
+            entries,
+            self._key,
+            self.address,
+            redeem,
+            capacity_sompi,
+            await self._chain.feerate(),
+            max_network_fee_sompi=self.max_network_fee_sompi,
+        )
+        genesis = plan.tx.to_dict()["outputs"][plan.output_index].get("covenant")
+        if not genesis or not genesis.get("covenantId"):
+            raise ChannelTransactionError(
+                "funding transaction carries no covenant binding"
+            )
+        covenant_id = str(genesis["covenantId"]).lower()
+        record = ChannelRecord(
+            status="funded",
+            slug=slug,
+            covenant_id=covenant_id,
+            buyer_pubkey=self.buyer_pubkey,
+            funding_txid=plan.tx_id,
+            output_index=plan.output_index,
+            capacity_sompi=capacity_sompi,
+            price_sompi=params.price_sompi,
+            open_daa=0,
+            params=params,
+        )
+        self._store.save(
+            record
+        )  # write-ahead: the funds are recoverable (refund) even if we crash now
+        txid = await self._chain.submit(plan.tx)
+        if txid != plan.tx_id:
+            raise ChannelTransactionError(
+                "node returned a different transaction id than the one signed"
+            )
+
+        entry = await wait_for_entry(
+            self._chain, address, plan.tx_id, plan.output_index
+        )
+        if spk_hex_of_entry(entry["utxoEntry"]["scriptPublicKey"]) != expected_spk:
+            raise ChannelProtocolError(
+                "funded output script_public_key differs from the locally compiled channel"
+            )
+        if (
+            entry_amount(entry) != capacity_sompi
+            or entry_covenant_id(entry) != covenant_id
+        ):
+            raise ChannelProtocolError(
+                "funded output amount or covenant id differs from the funding transaction"
+            )
+        record = record.model_copy(update={"open_daa": entry_daa(entry)})
+        self._store.save(record)
+
+        channel_id = await self._register(record)
+        if channel_id != covenant_id:
+            raise ChannelProtocolError(
+                "gateway channel_id differs from the covenant id of the funded output"
+            )
+        record = record.model_copy(update={"status": "open"})
+        self._store.save(record)
+        return record
+
+    async def _register(self, record: ChannelRecord) -> str:
+        body = ChannelOpenRequest(
+            slug=record.slug,
+            funding_txid=record.funding_txid,
+            output_index=record.output_index,
+            buyer_pubkey=record.buyer_pubkey,
+            capacity_sompi=record.capacity_sompi,
+        )
+        for attempt in range(OPEN_RETRIES):
+            response = await self._http.post(
+                f"{self._gateway}{CHANNELS_PATH}", json=body.model_dump(mode="json")
+            )
+            code, message = ("", "")
+            if response.status_code != 201:
+                code, message = error_details(response)
+            if response.status_code == 201:
+                try:
+                    return ChannelOpenResponse.model_validate_json(
+                        response.content
+                    ).channel_id
+                except ValidationError as exc:
+                    raise ChannelProtocolError(
+                        "malformed POST /v1/channels answer"
+                    ) from exc
+            if (
+                response.status_code == 409
+                and code == "not_found_retry"
+                and attempt + 1 < OPEN_RETRIES
+            ):
+                await asyncio.sleep(OPEN_RETRY_SECONDS)
+                continue
+            raise ChannelProtocolError(
+                f"POST {CHANNELS_PATH} failed ({response.status_code} {code}): {message}; the funded channel "
+                f"{record.covenant_id} is recorded locally and can be refunded after the timeout"
+            )
+        raise ChannelProtocolError(
+            "POST /v1/channels did not complete"
+        )  # pragma: no cover
+
+    # ------------------------------------------------------------------------------------- pay
+
+    def _lock_for(self, covenant_id: str) -> asyncio.Lock:
+        lock = self._locks.get(covenant_id)
+        if lock is None:
+            lock = self._locks[covenant_id] = asyncio.Lock()
+        return lock
+
+    async def _assert_not_expiring(self, record: ChannelRecord) -> None:
+        """Refuse before signing (or resending) inside the last hour of the voucher window; state is untouched."""
+        cutoff = record.open_daa + record.params.timeout_daa - SAFETY_MARGIN_DAA
+        current = await self._chain.virtual_daa_score()
+        if current >= cutoff:
+            raise ChannelExpiringError(
+                f"channel {record.covenant_id} is expiring: virtual DAA {current} >= voucher cutoff {cutoff} "
+                f"(open_daa + timeout_daa - {SAFETY_MARGIN_DAA}); no voucher signed, refund after "
+                f"{record.open_daa + record.params.timeout_daa}"
+            )
+
+    def _sign(self, record: ChannelRecord) -> PendingVoucher:
+        sequence = record.last_sequence + 1
+        settled = record.last_settled_sompi + record.price_sompi
+        if record.price_sompi > self.max_spend_per_call_sompi:
+            raise ChannelCapacityError(
+                f"per-call price {record.price_sompi} sompi exceeds max_spend_per_call_kas "
+                f"({self.max_spend_per_call_sompi} sompi)"
+            )
+        if not fits_capacity(settled, record.capacity_sompi):
+            raise ChannelCapacityError(
+                f"voucher {sequence} (settled {settled}) would exceed the channel capacity {record.capacity_sompi}"
+            )
+        digest = voucher_digest(bytes.fromhex(record.covenant_id), sequence, settled)
+        sig = sign_digest_bip340(digest, self._key)
+        return PendingVoucher(sequence=sequence, settled_sompi=settled, sig=sig.hex())
+
+    async def call(
+        self,
+        channel_id: str,
+        method: str,
+        url: str,
+        *,
+        headers: dict[str, str] | None = None,
+        **kwargs: Any,
+    ) -> httpx.Response:
+        """Send one request paid by the next voucher of `channel_id`. Returns whatever the gateway/upstream answered
+        (the voucher is consumed for any answer except a gateway rejection); raises `ChannelVoucherRejectedError` for
+        a rejection and `ChannelCapacityError` before signing when the channel or the per-call cap cannot cover it."""
+        outgoing = dict(headers or {})
+        lowered = {name.lower() for name in outgoing}
+        if (
+            HEADER_CHANNEL_VOUCHER.lower() in lowered
+            or HEADER_PAYMENT_SIGNATURE.lower() in lowered
+        ):
+            raise ConfigurationError(
+                "the channel voucher must be the only payment header of the request"
+            )
+        target = (
+            url
+            if url.startswith(("http://", "https://"))
+            else f"{self._gateway}/{url.lstrip('/')}"
+        )
+        async with self._lock_for(channel_id):
+            record = self._store.load(channel_id)
+            if record.status not in ("open",):
+                raise ChannelStateError(
+                    f"channel {channel_id} is {record.status}, not open"
+                )
+            for _ in range(2):
+                await self._assert_not_expiring(record)
+                if record.pending is None:
+                    record = record.model_copy(update={"pending": self._sign(record)})
+                    self._store.save(
+                        record
+                    )  # persisted BEFORE the voucher leaves the process
+                pending = record.pending
+                assert pending is not None
+                voucher = Voucher(
+                    covenant_id=record.covenant_id,
+                    sequence=pending.sequence,
+                    settled_sompi=pending.settled_sompi,
+                    sig=pending.sig,
+                )
+                outgoing[HEADER_CHANNEL_VOUCHER] = encode_voucher_header(voucher)
+                try:
+                    response = await self._http.request(
+                        method, target, headers=outgoing, **kwargs
+                    )
+                except httpx.HTTPError:
+                    # No answer: the gateway may or may not have committed it. Keep it, flagged, and resend later.
+                    record = record.model_copy(
+                        update={
+                            "pending": pending.model_copy(update={"ambiguous": True})
+                        }
+                    )
+                    self._store.save(record)
+                    raise
+                rejected = self._rejection(response)
+                if rejected is None:
+                    record = self._commit(record, pending)
+                    return response
+                reason, message = rejected
+                if reason == "bad_sequence" and pending.ambiguous:
+                    # The earlier, unanswered attempt had been committed: advance, then pay this call with the next one.
+                    record = self._commit(record, pending)
+                    continue
+                if reason == "bad_sequence":
+                    raise ChannelStateError(
+                        f"gateway reports a different sequence than the local state for channel {channel_id}: {message}"
+                    )
+                # Rejected before the gateway committed anything: drop the unsent voucher (never a higher sequence).
+                record = record.model_copy(update={"pending": None})
+                self._store.save(record)
+                raise ChannelVoucherRejectedError(
+                    response.status_code, reason, message, response
+                )
+            raise ChannelStateError(
+                "channel state did not converge after a resend"
+            )  # pragma: no cover
+
+    @staticmethod
+    def _rejection(response: httpx.Response) -> tuple[str, str] | None:
+        """(reason, message) when the gateway did NOT commit the voucher, else None (committed)."""
+        if response.status_code == 429:
+            return "rate_limited", "gateway rate limit"
+        if response.status_code not in (402, 503):
+            return None
+        try:
+            body: Any = response.json()
+        except ValueError:
+            return None
+        if not isinstance(body, dict):
+            return None
+        if response.status_code == 402 and body.get("error") == CHANNEL_REJECTED:
+            return str(body.get("reason", "unknown")), str(body.get("message", ""))[
+                :500
+            ]
+        if response.status_code == 503 and body.get("error") == _NOT_COMMITTED_503:
+            return _NOT_COMMITTED_503, str(body.get("message", ""))[:500]
+        return None
+
+    def _commit(self, record: ChannelRecord, pending: PendingVoucher) -> ChannelRecord:
+        updated = record.model_copy(
+            update={
+                "last_sequence": pending.sequence,
+                "last_settled_sompi": pending.settled_sompi,
+                "pending": None,
+            }
+        )
+        self._store.save(updated)
+        return updated
+
+    def state(self, channel_id: str) -> ChannelRecord:
+        return self._store.load(channel_id)
+
+    # ------------------------------------------------------------------------------------- refund
+
+    async def refund(self, channel_id: str) -> str:
+        """Refund the channel to the buyer wallet once its UTXO is `timeout_daa` old; returns the refund txid."""
+        async with self._lock_for(channel_id):
+            record = self._store.load(channel_id)
+            if record.status in ("closed", "refunded"):
+                raise ChannelStateError(
+                    f"channel {channel_id} is already {record.status}"
+                )
+            address = channel_address(record.params, record.buyer_pubkey)
+            entry = find_entry(
+                await self._chain.utxos(address),
+                record.funding_txid,
+                record.output_index,
+            )
+            if entry is None:
+                raise ChannelStateError(
+                    f"channel UTXO {record.funding_txid}:{record.output_index} not found at {address}"
+                )
+            age = await self._chain.virtual_daa_score() - entry_daa(entry)
+            if age < record.params.timeout_daa:
+                raise ChannelRefundNotAvailableError(
+                    f"channel UTXO is {age} DAA old; refund is possible from {record.params.timeout_daa}"
+                )
+            plan = build_refund_tx(
+                entry,
+                record.params,
+                self._key,
+                self.address,
+                await self._chain.feerate(),
+                max_network_fee_sompi=self.max_network_fee_sompi,
+            )
+            txid = await self._chain.submit(plan.tx)
+            self._store.save(
+                record.model_copy(update={"status": "refunded", "pending": None})
+            )
+            return txid

@@ -25,11 +25,14 @@ test = [
     "sqlalchemy[asyncio]>=2.0.36,<2.1",
 ]
 
+[project.scripts]
+kasgate-channel = "kasgate_client.channel_cli:main"
+
 [tool.setuptools]
 packages = ["kasgate_client"]
 
 [tool.setuptools.package-data]
-kasgate_client = ["py.typed"]
+kasgate_client = ["py.typed", "channel.sil"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

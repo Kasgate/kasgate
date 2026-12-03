@@ -181,3 +181,50 @@ class ReceiptInvalid(KasGateError):
 
 class ReceiptMissing(KasGateError):
     """verify_receipt was requested but no receipt was found in the header, the trailer, or GET /v1/receipts/{txid}."""
+
+
+
+class ChannelError(KasGateError):
+    """Base class for kasgate-channels-v1 errors (covenant payment channels, testnet-10)."""
+
+
+class ChannelNetworkError(ChannelError):
+    """The requested network is refused (mainnet without an explicit opt-in) or unsupported by channels-v1."""
+
+
+class ChannelProtocolError(ChannelError):
+    """Gateway params or a gateway answer differ from the pinned channels-v1 contract. Nothing was signed or sent."""
+
+
+class ChannelCapacityError(ChannelError):
+    """A voucher would exceed what the channel can settle (capacity rule) or the per-call spend cap. Nothing signed."""
+
+
+class ChannelStateError(ChannelError):
+    """Persisted channel state is missing, corrupt, locked by another process, or disagrees with the gateway."""
+
+
+class ChannelNotClosableError(ChannelError):
+    """The channel cannot be closed (not open, no voucher yet, or settled below the 0.4 KAS threshold)."""
+
+
+class ChannelRefundNotAvailableError(ChannelError):
+    """The refund timeout has not elapsed yet (UTXO age < timeout_daa). No transaction was built."""
+
+
+class ChannelTransactionError(ChannelError):
+    """Building, funding or broadcasting a channel transaction failed."""
+
+
+class ChannelVoucherRejectedError(PaymentRejectedError):
+    """402 channel_payment_rejected: the gateway did not accept the voucher; `code` is its `reason`."""
+
+
+class ChannelExpiringError(ChannelError):
+    """The channel is within the safety margin of its refund window (virtual DAA >= open_daa + timeout_daa - 36000).
+    No voucher was signed and no state changed."""
+
+
+class ChannelSnapshotMissingError(ChannelError):
+    """The merchant API did not return `merchant_pubkey` and `script_public_key` for the channel. The close is refused;
+    the SDK never falls back to live gateway params."""
