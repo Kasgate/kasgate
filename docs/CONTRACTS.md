@@ -550,11 +550,11 @@ Testnet. Additive: no existing field changes.
 - Success = HTTP 2xx with a JSON object; `isSynced` (bool) gives `is_synced`, `virtualDaaScore` is stored. Anything else (timeout, connect error, non-2xx, bad JSON) is a failure. The origin secret is never logged or returned; failures log only the slug and the exception class.
 - Storage: Redis only. `kasgate:node_health:v1:{slug}` (JSON state: is_synced, latency_ms, last_checked_at, virtual_daa_score, failures, next_due_at) and `kasgate:node_health:samples:v1:{slug}` (sorted set of the last 24 h of check results). `uptime_24h` = successful samples / samples in the last 24 h.
 - API: `node_health: {is_synced: bool|null, latency_ms: int|null, uptime_24h: float|null, last_checked_at: RFC3339|null}` on every `/v1/catalog` item (also `/v1/catalog/{slug}` and `/.well-known/x402`) and `/v1/directory` entry of a `kaspa-node` endpoint; the key is `null` for every other endpoint. Before the first check all four values are null. After a failed check `is_synced` and `latency_ms` are null (Down), `uptime_24h` and `last_checked_at` are set. Values follow the existing 30 s catalog/directory cache.
-- Merchant reads: the same `node_health` object (same semantics, read live from Redis, no cache) is on `EndpointRead` from `GET /v1/endpoints` and `GET /v1/endpoints/{id}`; `null` for every non `kaspa-node` endpoint.
 
 ## CONTRACT kasgate-channels-v1 — 02 ↔ 03 interfaces (AGREED by 03; 01 rulings applied)
 
-Spec: `/workspace/kasgate-channels-v1.md` (LOCKED by 01). This section pins the code-level seams; The gateway half (03) is the last subsection below. Testnet-10 only. The gateway holds no
+Spec: `/workspace/kasgate-channels-v1.md` (LOCKED by 01). This section pins the code-level seams; 03 may supersede it with the
+merged channels section on `feat/channels-gateway`, which must stay consistent with it. Testnet-10 only. The gateway holds no
 keys and NEVER builds, signs or submits a transaction: the merchant SDK builds, signs and broadcasts the close locally.
 
 ### What 02 exposes (package `app.channels`, strict Pydantic v2, async where it touches the chain)
@@ -608,103 +608,3 @@ and no voucher signatures in events.
 3. Capacity rule kept as specified (stricter than the contract; safe). 4. Vouchers below the closable threshold are accepted;
    `closable` reports it. 5. Snapshot columns adopted in 0014.
 Timeout: `open_daa` = funding UTXO `blockDaaScore`; the contract lock is relative (`ageDaa`); voucher cutoff = `open_daa + timeout_daa − 36000`.
-
-### Gateway half (03): routes, payment path, 402 scheme, merchant API, wiring
-
-#### Hard guards
-- `CHANNELS_ENABLED` (bool, default `false`). The settings validator refuses to start when it is `true` and `KASPA_NETWORK` is not
-  `kaspa:testnet-10` ("CHANNELS_ENABLED is testnet-10 only"). There is no mainnet code path and no private key anywhere.
-- Output 1 of a close pays the treasury PUBLIC address `KASGATE_TREASURY_ADDRESS` (already validated as `kaspatest:` on testnet-10).
-- Fee per close = `max(ceil(settled * 15 / 1000), 20_000_000)` sompi to output 1; output 0 = merchant (`settled - fee`). Integer
-  sompi only, no floats. Testnet only; mainnet fee is Kyle's decision.
-- Channel calls are EXCLUDED from reputation v1 (they write no `settlements` / `prepaid_debits` row) and do NOT issue a
-  `kasgate-receipt-v1` (no `PAYMENT-RESPONSE`, no `X-KasGate-Receipt`). Known v1 limitation. `X-KasGate-Response-Hash` is still sent.
-
-#### Routes
-1. `GET /v1/channels/params?slug=` (public, unpaid per-IP limit) -> `ChannelParamsOut` from `channel_params(endpoint,
-   merchant.kaspa_address, settings)`. `404 endpoint_not_found` for an unknown/inactive slug; 02's `ChannelError` maps to
-   `{error: code, message: detail}` with its `http_status` (`channels_disabled` 404 when `CHANNELS_ENABLED` is false,
-   `unsupported_price` 422, `payout_not_p2pk_schnorr` 422).
-2. `POST /v1/channels` (public, unpaid per-IP limit) body `ChannelOpenIn`. 03 calls `verify_open(engine, lookup, params, body)`
-   (`engine` = `KaspaEngine`, `lookup` = `PublicApiLookup` on its own read-only httpx client) and inserts the row ONLY from the
-   returned `VerifiedOpen` (`timeout_daa` and `price_sompi` snapshotted from the params), emits `channel.opened` in the same
-   transaction, and returns `201 {channel_id}` with `channel_id = covenant_id`. A repeated `(funding_txid, output_index)` or
-   covenant is `409 channel_exists`. When channels are off: `404 channels_disabled`.
-3. Pay: header `X-KasGate-Channel-Voucher` (02's `decode_voucher_header` format). Never forwarded upstream; must be sent alone
-   (no other payment header). The gateway reads the node's virtual DAA score, then under `SELECT ... FOR UPDATE` on the channel row
-   requires the channel to exist for THIS slug and calls `check_voucher(snapshot, voucher, channel.price_sompi, current_daa)`.
-   On success it writes `last_sequence`, `last_settled_sompi`, `last_voucher_sig` and COMMITS (releasing the lock) BEFORE the
-   upstream call. An upstream 5xx or a failed upstream call does NOT roll the voucher back (same rule as on-chain pay); a failed
-   call is `502 upstream_error`. Concurrent vouchers on one channel are serialized by the row lock: of N vouchers with the same
-   sequence exactly one succeeds. The first voucher of a channel is `sequence = 1`.
-   Rejection = `402 {error: "channel_payment_rejected", reason: <code>, message, accepts: [<kasgate-channel-v1 entry>]}`;
-   `reason` is 02's `VoucherRejected.code`, or `bad_voucher_encoding`, `invalid_payment_header` (combined with another payment
-   header), `channel_not_found` (unknown covenant, or a channel of another slug), `channels_disabled`. `503 rpc_unavailable`
-   when the DAA score cannot be read (state unchanged). Each rejection counts against the unpaid per-IP rate limit.
-4. 402 challenge: when `CHANNELS_ENABLED` and the endpoint opts in (v1: every active, KAS-priced, flat-priced, non-prepaid-only
-   endpoint; no per-endpoint switch in v1), `accepts` gets one more entry after the existing ones:
-   `{"scheme": "kasgate-channel-v1", "network": "kaspa:testnet-10", "price_sompi": int, "header": "X-KasGate-Channel-Voucher",
-   "params_url": "/v1/channels/params?slug=<slug>", "open_url": "/v1/channels"}`. Clients skip schemes they do not know.
-5. Close: there is NO close or submit route in the gateway. The merchant reads `latest` and the SDK builds, signs and broadcasts.
-
-#### Merchant API
-`GET /v1/merchant/channels?limit=50&offset=0` (same paging as `GET /v1/settlements`: `limit` 1..200 default 50, `offset` >= 0;
-newest first by `created_at`, then id) -> JSON array of `ChannelRead`. Only the caller's channels.
-
-`ChannelRead`:
-```json
-{
-  "channel_id": "<covenant_id hex32>",
-  "covenant_id": "<hex32>",
-  "slug": "weather",
-  "status": "open",
-  "buyer_pubkey": "<hex32>",
-  "capacity_sompi": 500000000,
-  "price_sompi": 1000000,
-  "funding_tx_id": "<hex32>",
-  "output_index": 0,
-  "last_sequence": 3,
-  "last_settled_sompi": 3000000,
-  "close_fee_sompi": 20000000,
-  "closable": false,
-  "open_daa": 1000000,
-  "timeout_daa": 864000,
-  "close_by_daa": 1828000,
-  "refund_after_daa": 1864000,
-  "close_by_approx_at": "2026-12-04T11:00:00Z",
-  "close_tx_id": null,
-  "created_at": "2026-12-03T12:00:00Z",
-  "updated_at": "2026-12-03T12:05:00Z"
-}
-```
-- `status`: `open | closed | refunded` (spec enum).
-- `last_settled_sompi`: highest accepted cumulative voucher amount (integer sompi; 0 before the first voucher).
-- `close_fee_sompi = close_fee(last_settled_sompi)`; `closable = closable(last_settled_sompi)`, i.e. `last_settled_sompi - close_fee_sompi >= 20_000_000` (the contract
-  only allows a close when output 0 is at least 0.2 KAS, so settled >= 0.4 KAS at the fee floor).
-- `close_by_daa = open_daa + timeout_daa - 36000` (also the voucher cutoff); `refund_after_daa = open_daa + timeout_daa`.
-- `close_by_approx_at`: RFC3339 UTC from `close_by(open_daa, timeout_daa, current_daa).approx_close_by` = now +
-  `(close_by_daa - current_daa) / 10` seconds (10 DAA/s on testnet-10). `null` when the channel is not `open` or the node's DAA
-  score is unavailable. Approximate only; `close_by_daa` is authoritative.
-- `close_tx_id`: the spending txid set by the watcher; `null` while `open`.
-- No USD field in v1: channel rows carry no KAS/USD rate snapshot (the spec table is locked), so a USD value "at settlement" cannot
-  be computed the way settlements do it. Dashboards may show a live conversion labelled as such.
-
-`GET /v1/merchant/channels/{channel_id}/latest` -> `404 channel_not_found` unless the channel belongs to the caller, else:
-```json
-{
-  "channel": { "...": "ChannelRead as above" },
-  "voucher": {"covenant_id": "<hex32>", "sequence": 3, "settled_sompi": 3000000, "sig": "<hex64>"}
-}
-```
-`voucher` is `null` before the first accepted voucher. It is exactly what the merchant SDK needs for the close.
-
-#### Wiring of 02's seams
-- Lifespan (only when `CHANNELS_ENABLED`): `assert_channels_allowed(settings)`, then a task running
-  `run_channel_watcher(engine, PublicApiLookup(client), SqlChannelStore, webhook_hook, interval=60.0)`; cancelled on shutdown.
-- `SqlChannelStore` (`app/channel_gateway.py`): `list_open_channels()` reads `status='open'` rows; `mark_channel_spent(covenant_id,
-  status, close_tx_id)` locks the row, updates only while `open`, commits, returns whether it changed.
-- `webhook_hook(event_type, data)` (`ChannelEventHook`): resolves the merchant from `data["channel_id"]`, calls
-  `app.webhooks.enqueue_event(..., source_id=channel_id)` and commits; `channel.*` types join the webhook event vocabulary
-  (`webhook_events.event_type_known` widened in `0014_channels`).
-- Exclusions (v1, known limitation): channel calls write no `settlements` / `prepaid_debits` row, so reputation v1 never counts
-  them, and they carry no `PAYMENT-RESPONSE`, so no `kasgate-receipt-v1` is issued. `X-KasGate-Response-Hash` is still sent.
