@@ -305,18 +305,6 @@ def test_the_gateway_receipt_decodes_into_a_strict_hint() -> None:
                 "reason": "attempts_exhausted",
             }
         ),
-        raw_header(
-            {
-                "creditId": str(uuid.uuid4()),
-                "kind": "failed_delivery_credit",
-                "txId": TX,
-                "merchantId": str(MERCHANT_ID),
-                "creditSompi": "1",
-                "balanceSompi": "1",
-                "reason": "attempts_exhausted",
-                "extra": True,
-            }
-        ),
         base64.b64encode(b"[" * 5000).decode(),
         "A" * 5000,
     ],
@@ -492,7 +480,6 @@ def test_credit_status_sync_wrapper(credit_gateway: CreditGateway) -> None:
         ({"payer_address": "kaspatest:qq"}, "another payer or endpoint"),
         ({"refund_id": str(uuid.uuid4())}, ""),
         ({"amount_sompi": "5"}, ""),
-        ({"extra": 1}, ""),
         ({"expires_at": (datetime.now(UTC) - timedelta(seconds=5)).isoformat()}, "expired"),
         ({"nonce": "XYZ"}, ""),
     ],
@@ -570,14 +557,12 @@ async def test_a_replayed_nonce_is_a_409_and_a_fresh_challenge_works(make_client
 @pytest.mark.parametrize(
     "mutate",
     [
-        {"extra": 1},
         {"credited_sompi": 5},  # a JSON number, not a decimal string
         {"credited_sompi": "05"},
         {"credited_sompi": "-1"},
         {"credit_count": "1"},
         {"credit_count": -1},
         {"credit_count": 1, "credits": [credit_item(), credit_item("ab" * 32)]},  # fewer counted than listed
-        {"credits": [{**credit_item(), "extra": 1}]},
         {"credits": [{**credit_item(), "reason": "refund"}]},
         {"credits": [{**credit_item(), "tx_id": "XY"}]},
         {"credits": [{**credit_item(), "credit_sompi": 5}]},
@@ -972,25 +957,54 @@ def test_our_status_request_is_strict() -> None:
     gw.PrepaidCreditStatusRequest.model_validate(sdk.CreditStatusRequest.model_validate(good | {"limit": 100}).body())
 
 
-def test_our_reply_models_refuse_extra_fields() -> None:
+def test_our_reply_models_ignore_extra_fields() -> None:
+    """Server credit replies ignore unknown keys; typed and required fields stay strict."""
     item = credit_item()
+    parsed_item = sdk.BuyerCreditItem.model_validate(item | {"extra": 1})
+    assert parsed_item.credit_id == uuid.UUID(item["credit_id"])
+    assert "extra" not in parsed_item.model_dump()
     with pytest.raises(ValueError):
-        sdk.BuyerCreditItem.model_validate(item | {"extra": 1})
+        sdk.BuyerCreditItem.model_validate({k: v for k, v in item.items() if k != "credit_id"})
     with pytest.raises(ValueError):
-        sdk.CreditStatusChallenge.model_validate(
-            {
-                "nonce": NONCE,
-                "message": "m",
-                "action": "credits",
-                "slug": "demo",
-                "merchant_id": str(MERCHANT_ID),
-                "payer_address": PAYER,
-                "amount_sompi": "0",
-                "refund_id": None,
-                "expires_at": datetime.now(UTC).isoformat(),
-                "hold_sompi": "1",
-            }
-        )
+        sdk.BuyerCreditItem.model_validate(item | {"credit_sompi": 5})
+
+    challenge = {
+        "nonce": NONCE,
+        "message": "m",
+        "action": "credits",
+        "slug": "demo",
+        "merchant_id": str(MERCHANT_ID),
+        "payer_address": PAYER,
+        "amount_sompi": "0",
+        "refund_id": None,
+        "expires_at": datetime.now(UTC).isoformat(),
+        "hold_sompi": "1",
+    }
+    parsed_challenge = sdk.CreditStatusChallenge.model_validate(challenge)
+    assert parsed_challenge.action == "credits"
+    assert "hold_sompi" not in parsed_challenge.model_dump()
+    with pytest.raises(ValueError):
+        sdk.CreditStatusChallenge.model_validate({k: v for k, v in challenge.items() if k != "nonce"})
+    with pytest.raises(ValueError):
+        sdk.CreditStatusChallenge.model_validate({**challenge, "amount_sompi": "5"})
+
+    status = {
+        "merchant_id": str(MERCHANT_ID),
+        "credited_sompi": "0",
+        "credit_balance_sompi": "0",
+        "refundable_sompi": "0",
+        "credit_count": 0,
+        "credits": [],
+        "next_cursor": None,
+        "extra": 1,
+    }
+    parsed_status = sdk.BuyerCreditStatus.model_validate(status)
+    assert parsed_status.credit_count == 0
+    assert "extra" not in parsed_status.model_dump()
+    with pytest.raises(ValueError):
+        sdk.BuyerCreditStatus.model_validate({k: v for k, v in status.items() if k != "merchant_id"})
+    with pytest.raises(ValueError):
+        sdk.BuyerCreditStatus.model_validate({**status, "credit_count": "1"})
 
 
 @pytest.mark.parametrize(

@@ -79,7 +79,7 @@ Sompi = Annotated[int, BeforeValidator(_sompi)]
 class FailedDeliveryCreditHint(BaseModel):
     """The decoded `X-KasGate-Credit` header. Unsigned: a hint, never proof."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+    model_config = ConfigDict(extra="ignore", frozen=True, strict=True)
 
     creditId: uuid.UUID
     kind: Literal["failed_delivery_credit"]
@@ -189,9 +189,9 @@ def observe_credit(
 
 
 class CreditStatusChallenge(BaseModel):
-    """`POST /v1/prepaid/credits/challenge` reply: sign `message` with the depositing key (strict, no extra fields)."""
+    """`POST /v1/prepaid/credits/challenge` reply: sign `message` with the depositing key."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(extra="ignore", frozen=True)
 
     nonce: Annotated[str, Field(pattern=_NONCE)]
     message: str
@@ -228,7 +228,7 @@ class CreditStatusRequest(BaseModel):
 class BuyerCreditItem(BaseModel):
     """One failed-delivery credit in the signed status (newest first). Sompi strings are parsed to int."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(extra="ignore", frozen=True)
 
     credit_id: uuid.UUID
     """The ledger entry id; the same value as `creditId` in X-KasGate-Credit."""
@@ -248,7 +248,7 @@ class BuyerCreditStatus(BaseModel):
     take. `credit_count` is the number of credits across all pages; `credits` is one page, newest first, and
     `next_cursor` (null on the last page) is passed as `before` with a NEW challenge to read the next older page."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(extra="ignore", frozen=True)
 
     merchant_id: uuid.UUID
     credited_sompi: Sompi

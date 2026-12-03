@@ -163,7 +163,7 @@ def schnorr_verify(public_key: bytes, message: bytes, signature: bytes) -> bool:
 class ReceiptSigningPubkey(BaseModel):
     """One entry from GET /.well-known/x402 `receipt_signing_pubkeys`."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+    model_config = ConfigDict(extra="ignore", frozen=True, strict=True)
 
     key_id: StrictStr
     pubkey: StrictStr
@@ -181,7 +181,7 @@ class ReceiptSigningPubkey(BaseModel):
 class DeliveryReceipt(BaseModel):
     """The kasgate-receipt-v1 object, including the sibling `gateway_signature`."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+    model_config = ConfigDict(extra="ignore", frozen=True, strict=True)
 
     endpoint_slug: StrictStr
     key_id: StrictStr

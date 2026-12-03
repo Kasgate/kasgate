@@ -130,8 +130,8 @@ function parseHint(data: unknown): FailedDeliveryCreditHint {
   if (!isRecord(data)) throw new Error("credit hint is not an object");
   const keys = ["creditId", "kind", "txId", "merchantId", "creditSompi", "balanceSompi", "reason"];
   const own = Object.keys(data);
-  if (own.length !== keys.length || keys.some((key) => !own.includes(key))) {
-    throw new Error("credit hint has unexpected fields");
+  if (keys.some((key) => !own.includes(key))) {
+    throw new Error("credit hint is missing fields");
   }
   if (data.kind !== "failed_delivery_credit") throw new Error("unexpected kind");
   if (typeof data.creditId !== "string" || !UUID_RE.test(data.creditId)) throw new Error("creditId");
@@ -204,8 +204,8 @@ export function parseBuyerCreditStatus(value: unknown, limit = MAX_STATUS_CREDIT
     "next_cursor",
   ];
   const own = Object.keys(value);
-  if (own.length !== keys.length || keys.some((key) => !own.includes(key))) {
-    throw new Error("credit status has unexpected or missing fields");
+  if (keys.some((key) => !own.includes(key))) {
+    throw new Error("credit status is missing fields");
   }
   if (typeof value.merchant_id !== "string" || !UUID_RE.test(value.merchant_id)) throw new Error("merchant_id");
   if (typeof value.credit_count !== "number" || !Number.isInteger(value.credit_count) || value.credit_count < 0) {

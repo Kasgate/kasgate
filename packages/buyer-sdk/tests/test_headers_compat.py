@@ -109,7 +109,8 @@ def test_sdk_rejects_what_the_gateway_rejects() -> None:
         sdk.PaymentRequired.from_header("A" * (gw.MAX_HEADER_BYTES + 4))
 
 
-def test_unknown_fields_are_rejected_like_the_gateway() -> None:
+def test_wrongly_typed_quote_extra_is_rejected() -> None:
+    """`extra` is a typed PaymentRequiredExtra; a bare number is not an unknown key."""
     import base64
 
     payload = json.loads(
@@ -123,6 +124,21 @@ def test_unknown_fields_are_rejected_like_the_gateway() -> None:
         sdk.PaymentRequired.from_header(header)
     with pytest.raises(ValueError):
         gw.PaymentRequired.from_header(header)
+
+
+def test_payment_required_ignores_unknown_keys() -> None:
+    import base64
+
+    payload = json.loads(
+        gw.PaymentRequired.for_endpoint(
+            PRICE, MERCHANT, NONCE, future()
+        ).model_dump_json()
+    )
+    payload["unexpected_field"] = "x"
+    header = base64.b64encode(json.dumps(payload).encode()).decode()
+    decoded = sdk.PaymentRequired.from_header(header)
+    assert decoded.nonce == NONCE
+    assert "unexpected_field" not in decoded.model_dump()
 
 
 def test_signature_rejects_mainnet_payer_like_the_gateway() -> None:

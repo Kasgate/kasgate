@@ -48,6 +48,8 @@ class _Model(BaseModel):
 class TrialOffer(X402Header):
     """Body of the X-KasGate-Trial-Offer header on a 402."""
 
+    model_config = ConfigDict(extra="ignore", frozen=True)
+
     scheme: Literal["kasgate-trial-v1"] = "kasgate-trial-v1"
     freeTrialCalls: Annotated[int, Field(ge=1, le=100)]
     challengeUrl: str
@@ -78,6 +80,8 @@ class TrialCallHeader(X402Header):
 
 class TrialReceipt(X402Header):
     """Body of the X-KasGate-Trial-Receipt response header."""
+
+    model_config = ConfigDict(extra="ignore", frozen=True)
 
     trialCallId: uuid.UUID
     nonce: str
