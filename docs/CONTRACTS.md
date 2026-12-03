@@ -501,12 +501,95 @@ Stateless, in `packages/buyer-sdk` and `packages/js-client`.
 - Streamed 2xx: receipt is in the trailer (gateway test); SDK verify uses trailer or the lookup fallback.
 
 ### Out of scope
-Mainnet signing key, trial receipts, seller reputation, payment channels.
+Mainnet signing key, trial receipts, seller reputation. Payment-channel receipts are specified in the following section; this section's on-chain and prepaid receipts are unchanged.
 
 ### Gateway implementation notes (Phase 1)
 - Unset `RECEIPT_SIGNING_KEY`: no receipt is issued, `receipt_signing_pubkey(s)` are `null`, and `GET /v1/receipts/{txid}` answers `404`. `X-KasGate-Response-Hash` still follows `RESPONSE_HASH_ENABLED`.
 - `RECEIPT_PREVIOUS_KEYS` (JSON list of `{pubkey, valid_from, valid_until}`) and `RECEIPT_SIGNING_KEY_VALID_FROM` feed `receipt_signing_pubkeys`; expired previous keys are dropped.
 - Receipts are kept in Redis for 8 days (no database table). `X-KasGate-Response-Hash` is also sent on settled non-2xx buffered responses.
+
+## Channel-paid receipts (kasgate-receipt-v1, Phase 3)
+
+Channel-paid `/p/{slug}` calls (including `kaspa-node`) receive a signed delivery receipt that binds `response_sha256` (the SHA-256 of the exact body bytes the client receives; the same value as `X-KasGate-Response-Hash` on a buffered body) to `{channel_id, sequence, settled_sompi}`. Lookup key: `channel:<channel_id>:<sequence>`. No invented `txid`. On-chain and prepaid `kasgate-receipt-v1` receipts (canonical object, headers, Redis keys, lookup, and verification) are unchanged.
+
+This section is the locked contract for implementation PRs **b2** (issuance on the paid response) and **b3** (`GET` lookup). b4/b5 extend SDK `verify_receipt` to the shape below; they do not change on-chain or prepaid verify.
+
+### When a receipt is issued (b2)
+- Only after the voucher has been committed and the response body is complete.
+- Issued for every such complete response, including paid 4xx and `502 upstream_error`.
+- Never on a 402 (including `channel_payment_rejected` and `channels_disabled`).
+- Never on an incomplete or aborted stream: do not emit a partial `X-KasGate-Receipt` trailer; do not write the Redis row.
+- A failed sign, a missing `RECEIPT_SIGNING_KEY`, or a Redis store failure MUST NOT roll back a committed voucher or change the status or body already produced for the client.
+
+### Canonical object (signed bytes)
+RFC 8785 JCS, UTF-8, the same scheme and serialization as Phase 1 (sorted keys, no insignificant whitespace). `gateway_signature` is a sibling and is NOT part of the JCS input. The BIP-340 tag remains `KasGate-Receipt-v1`. The same `RECEIPT_SIGNING_KEY` is used; it stays testnet-only until Kyle approves a mainnet key.
+
+The channel-paid object reuses every Phase 1 field except `txid`, which MUST be absent (never invent a txid, including writing `channel:…` into a `txid` field). It adds `payment_kind`, `channel_id`, `sequence`, and `settled_sompi`. On-chain and prepaid receipts MUST NOT gain these fields.
+
+```json
+{
+  "channel_id": "<covenant_id, 64 lowercase hex>",
+  "endpoint_slug": "kas-price",
+  "key_id": "<32-byte x-only secp256k1 pubkey, lowercase hex>",
+  "payment_kind": "channel",
+  "request_sha256": "<64 lowercase hex>",
+  "response_sha256": "<64 lowercase hex>",
+  "response_status": 200,
+  "scheme": "kasgate-receipt-v1",
+  "sequence": 3,
+  "settled_at": "2026-12-03T09:15:00.000Z",
+  "settled_sompi": 3000000
+}
+```
+
+- `payment_kind`: the discriminator. Always the lowercase string `channel` on this shape. Not present on on-chain or prepaid receipts.
+- `channel_id`: the channel's `covenant_id` (64 lowercase hex). Same value as `ChannelRead.channel_id`.
+- `sequence`: JSON number, integer ≥ 1. The accepted voucher's `sequence` (the first voucher of a channel is `1`).
+- `settled_sompi`: JSON number, integer ≥ 1. The accepted voucher's cumulative `settled_sompi`, not the per-call increment.
+- `endpoint_slug`, `key_id`, `request_sha256`, `response_sha256`, `response_status`, `scheme`, `settled_at`: same meaning, types, and construction as Phase 1. `settled_at` is the RFC 3339 UTC-with-milliseconds `Z` timestamp at issuance (after the body is complete), same clock as Phase 1.
+- `scheme` stays `kasgate-receipt-v1`.
+- `gateway_signature`: 64-byte BIP-340 Schnorr, lowercase hex, over `tagged_hash("KasGate-Receipt-v1", JCS bytes)`, same as Phase 1.
+
+### Header vs trailer (b2; same rule as Phase 1, kaspa-node included)
+Channel calls have no `PAYMENT-RESPONSE` and no `X-KasGate-Prepaid-Receipt`. Do not nest this receipt in either of those headers, and do not alter on-chain or prepaid placement.
+
+- Buffered body: send `X-KasGate-Receipt: Base64(JCS({...fields, gateway_signature}))` as a response header (standard padded Base64 of the canonical JSON, same encoding as Phase 1). Also send `X-KasGate-Response-Hash` on buffered settled responses, including non-2xx, when `RESPONSE_HASH_ENABLED` is on (same rule as Phase 1 receipt finalization).
+- `StreamingResponse`: hash incrementally; do not put a body hash in the opening headers. Set `Trailer: X-KasGate-Receipt` and send the same `X-KasGate-Receipt` value in the trailer once the stream ends successfully. `kaspa-node` endpoints follow this same buffered-vs-streamed rule; this contract does not require a new streaming mode.
+- Strip planted `X-KasGate-Receipt` from upstream responses (already in `PAYMENT_HEADERS`).
+
+### Redis and failed sign (b2 stores; b3 reads)
+- Redis key: `kasgate:receipt:channel:<channel_id>:<sequence>` (the Phase 1 prefix `kasgate:receipt:` plus the lookup key). TTL 8 days, same as txid receipts. `SET NX`: if a row already exists, keep the original.
+- Store only after a successful sign and only once the body is complete.
+- Unset `RECEIPT_SIGNING_KEY`: no receipt is issued, `GET` answers 404, and `X-KasGate-Response-Hash` still follows `RESPONSE_HASH_ENABLED`. The committed voucher is untouched.
+- If signing raises: log, omit the header/trailer, write no Redis row, and still return the paid response (including `502 upstream_error`). The voucher stays committed. Lookup is 404.
+- If sign succeeds but Redis store fails: log; the in-band header or trailer copy remains valid; there is no automatic rewrite. Same best-effort store as Phase 1.
+
+### Lookup (b3)
+`GET /v1/receipts/channel:<channel_id>:<sequence>` — the existing `GET /v1/receipts/{id}` surface, with `{id}` equal to the lookup key. Public by capability-id (the 256-bit `channel_id` plus `sequence`).
+
+- `channel_id` is 64 lowercase hex; `sequence` is a decimal integer ≥ 1 with no sign and no leading zeros (so `channel:<64 hex>:1`, never `:01` or `:0`). Uppercase hex or any other shape is unknown.
+- The path may be sent with literal colons or with URL-encoded colons (`channel%3A…%3A…`), same as Phase 1 `prepaid:<debitId>`.
+- `200` returns the same JSON object that was signed and stored (including `gateway_signature`), with the same `Cache-Control` as the txid lookup.
+- `404 {"error": "receipt_not_found"}` when the id is malformed, unknown, expired, or never stored (including unset signing key, failed sign, or aborted stream). Do not use 400 for a malformed id.
+- Redis errors: `503 {"error": "service_unavailable"}`, same as Phase 1.
+- Same IP rate limit as the txid lookup (`receipt_lookup`).
+- No new table or migration.
+
+### Buyer verification
+Stateless, same `verify_receipt(receipt, raw_body, gateway_pubkey)` entry point that b4 (Python) and b5 (JS) will extend. On-chain and prepaid verification is unchanged: those receipts have no `payment_kind` and still require `txid`.
+
+For a channel-paid receipt:
+1. `scheme` must be `kasgate-receipt-v1`.
+2. `payment_kind` must be the string `channel`.
+3. `txid` must be absent.
+4. `channel_id` must be 64 lowercase hex; `sequence` an integer ≥ 1; `settled_sompi` an integer ≥ 1. When the caller has the voucher they just sent, these three MUST equal that voucher's `covenant_id`, `sequence`, and cumulative `settled_sompi`.
+5. `sha256(raw_body).hexdigest()` must equal `response_sha256` (lowercase, exact).
+6. Re-JCS the object without `gateway_signature`; tagged-hash `KasGate-Receipt-v1`; BIP-340 verify against `gateway_pubkey` (or the `key_id` entry from `receipt_signing_pubkeys` when the client passed the published set).
+7. On any mismatch raise/throw `ReceiptInvalid`.
+8. When the caller requested verification (`verify_receipt=True`) on a channel-paid call: parse `X-KasGate-Receipt` from the header or the trailer, or `GET /v1/receipts/channel:<channel_id>:<sequence>` if both are absent, then verify. A 402, or a missing or invalid receipt, is a failure.
+
+### Out of scope for this receipt
+Fee percentage, treasury address, fee wallets, mainnet settings, `RECEIPT_SIGNING_KEY` policy, trial receipts, and seller reputation. Channel calls still write no `settlements` / `prepaid_debits` row, so reputation v1 still does not count them.
 
 
 ## Seller reputation (kasgate-reputation-v1, Phase 2A)
@@ -628,8 +711,9 @@ Merge order: **#36 first (now on main), then #35**.
 - Output 1 of a close pays the treasury PUBLIC address `KASGATE_TREASURY_ADDRESS` (already validated as `kaspatest:` on testnet-10).
 - Fee per close = `max(ceil(settled * 15 / 1000), 20_000_000)` sompi to output 1; output 0 = merchant (`settled - fee`). Integer
   sompi only, no floats. Testnet only; mainnet fee is Kyle's decision.
-- Channel calls are EXCLUDED from reputation v1 (they write no `settlements` / `prepaid_debits` row) and do NOT issue a
-  `kasgate-receipt-v1` (no `PAYMENT-RESPONSE`, no `X-KasGate-Receipt`). Known v1 limitation. `X-KasGate-Response-Hash` is still sent.
+- Channel calls are EXCLUDED from reputation v1 (they write no `settlements` / `prepaid_debits` row) and never write
+  `PAYMENT-RESPONSE`. Channel-paid responses DO issue a `kasgate-receipt-v1` with `payment_kind: "channel"` (header
+  `X-KasGate-Receipt` or trailer, plus `X-KasGate-Response-Hash`) as specified in the KasRelay Phase 3 channel receipts section.
 
 #### Routes
 1. `GET /v1/channels/params?slug=` (public, unpaid per-IP limit) -> `ChannelParamsOut` from `channel_params(endpoint,
@@ -737,4 +821,6 @@ newest first by `created_at`, then id) -> JSON array of `ChannelRead`. Only the 
   event type is still forwarded through `app.webhooks.enqueue_event`. `channel.*` types join the webhook event vocabulary
   (`webhook_events.event_type_known` widened in `0014_channels`).
 - Exclusions (v1, known limitation): channel calls write no `settlements` / `prepaid_debits` row, so reputation v1 never counts
-  them, and they carry no `PAYMENT-RESPONSE`, so no `kasgate-receipt-v1` is issued. `X-KasGate-Response-Hash` is still sent.
+  them, and they carry no `PAYMENT-RESPONSE`. Channel-paid signed receipts are specified in "Channel-paid receipts
+  (kasgate-receipt-v1, Phase 3)" above; they are not nested in `PAYMENT-RESPONSE` or `X-KasGate-Prepaid-Receipt`.
+  `X-KasGate-Response-Hash` is still sent on buffered bodies.
