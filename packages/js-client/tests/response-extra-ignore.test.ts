@@ -152,6 +152,7 @@ describe("response parsers ignore unknown keys and keep fields strict", () => {
     expect(parsed.endpoint_slug).toBe(RECEIPT.endpoint_slug);
     expect("unexpected_field" in parsed).toBe(false);
     const verified = verifyReceipt(inflated, BODY, PUBKEY);
+    if (!("txid" in verified)) throw new Error("expected an on-chain receipt");
     expect(verified.txid).toBe(RECEIPT.txid);
     expect("unexpected_field" in verified).toBe(false);
     const { txid: _txid, ...missing } = RECEIPT;

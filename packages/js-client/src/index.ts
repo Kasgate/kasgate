@@ -185,14 +185,21 @@ export {
 } from "./trials.js";
 
 export {
+  canonicalChannelReceipt,
+  canonicalReceipt,
+  isChannelReceipt,
   jcsDumps,
   parseDeliveryReceipt,
+  pickHeaderOrTrailerReceipt,
   requestSha256,
   taggedHash,
   verifyReceipt,
   verify_receipt,
+  type ChannelDeliveryReceipt,
   type DeliveryReceipt,
   type ReceiptSigningPubkey,
+  type SignedReceipt,
+  type VerifyReceiptBind,
 } from "./receipt.js";
 
 export {

@@ -59,10 +59,13 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { BuyerKey } from "./keys.js";
 import {
+  isChannelReceipt,
   parseDeliveryReceipt,
+  pickHeaderOrTrailerReceipt,
   verifyReceipt,
-  type DeliveryReceipt,
   type ReceiptSigningPubkey,
+  type SignedReceipt,
+  type VerifyReceiptBind,
 } from "./receipt.js";
 import {
   creditStatusRequestBody,
@@ -134,6 +137,7 @@ export interface KasGateResponse {
   url: string;
   headers: Headers;
   bodyBytes: Uint8Array;
+  headerReceipt?: string | null;
   trailerReceipt?: string | null;
   receipt?: PaymentReceipt;
   trialReceipt?: TrialReceipt;
@@ -238,6 +242,10 @@ export function combineAbortSignals(userSignal: AbortSignal, timeoutMs: number):
   return { signal: controller.signal, cleanup };
 }
 
+function isKasGateResponse(value: Response | KasGateResponse): value is KasGateResponse {
+  return "bodyBytes" in value && "raw" in value && value.raw instanceof Response;
+}
+
 async function wrap(response: Response, extra: Partial<KasGateResponse> = {}): Promise<KasGateResponse> {
   const bodyBytes = new Uint8Array(await response.arrayBuffer());
   const text = new TextDecoder().decode(bodyBytes);
@@ -250,7 +258,7 @@ async function wrap(response: Response, extra: Partial<KasGateResponse> = {}): P
       trailerReceipt = null;
     }
   }
-  if (trailerReceipt === null) trailerReceipt = response.headers.get(HEADER_RECEIPT);
+  const headerReceipt = response.headers.get(HEADER_RECEIPT);
   return {
     raw: response,
     status: response.status,
@@ -258,11 +266,24 @@ async function wrap(response: Response, extra: Partial<KasGateResponse> = {}): P
     url: response.url || extra.url || "",
     headers: response.headers,
     bodyBytes,
+    headerReceipt,
     trailerReceipt,
     json: async () => JSON.parse(text) as unknown,
     text: async () => text,
     ...extra,
   };
+}
+
+function parseEncodedReceipt(raw: string | null | undefined): SignedReceipt | undefined {
+  if (!raw) return undefined;
+  try {
+    return parseDeliveryReceipt(new TextDecoder().decode(decodeHeaderBytes(raw)));
+  } catch (err) {
+    if (err instanceof ReceiptInvalid) throw err;
+    throw new ReceiptInvalid(
+      `X-KasGate-Receipt cannot be decoded: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
 }
 
 const RESPONSE_HASH_RE = /^[0-9a-f]{64}$/;
@@ -695,9 +716,12 @@ export class KasGateClient {
     throw new ConfigurationError("verifyReceipt requires receiptSigningPubkey or receiptSigningPubkeys");
   }
 
-  async #lookupDeliveryReceipt(response: KasGateResponse, txid: string): Promise<DeliveryReceipt | null> {
+  async #lookupDeliveryReceipt(response: KasGateResponse, receiptId: string): Promise<SignedReceipt | null> {
+    if (!response.url) {
+      throw new ReceiptInvalid("receipt lookup failed: response URL is missing");
+    }
     const url = new URL(response.url);
-    const path = `${RECEIPTS_PATH}/${encodeURIComponent(txid)}`;
+    const path = `${RECEIPTS_PATH}/${encodeURIComponent(receiptId)}`;
     const looked = await this.#fetch(`${url.origin}${path}`, { method: "GET" });
     if (looked.status === 404) return null;
     if (looked.status !== 200) {
@@ -711,21 +735,20 @@ export class KasGateClient {
     }
   }
 
+  #receiptFromHeaderOrTrailer(response: KasGateResponse): SignedReceipt | undefined {
+    const headerRaw = response.headerReceipt ?? response.headers.get(HEADER_RECEIPT);
+    return pickHeaderOrTrailerReceipt(parseEncodedReceipt(headerRaw), parseEncodedReceipt(response.trailerReceipt));
+  }
+
   async #enforceDeliveryReceipt(response: KasGateResponse, txid: string, nested: unknown): Promise<void> {
     if (!this.verifyReceiptFlag) return;
-    let receipt: DeliveryReceipt | undefined;
+    let receipt: SignedReceipt | undefined;
     if (nested !== undefined && nested !== null) {
       receipt = parseDeliveryReceipt(nested);
-    } else if (response.trailerReceipt) {
-      try {
-        const raw = decodeHeaderBytes(response.trailerReceipt);
-        receipt = parseDeliveryReceipt(new TextDecoder().decode(raw));
-      } catch (err) {
-        throw new ReceiptInvalid(
-          `X-KasGate-Receipt cannot be decoded: ${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
     } else {
+      receipt = this.#receiptFromHeaderOrTrailer(response);
+    }
+    if (receipt === undefined) {
       const looked = await this.#lookupDeliveryReceipt(response, txid);
       if (looked !== null) receipt = looked;
     }
@@ -734,7 +757,47 @@ export class KasGateClient {
         `kasgate-receipt-v1 is missing from the header, trailer, and GET ${RECEIPTS_PATH}/{txid}`,
       );
     }
+    if (isChannelReceipt(receipt)) {
+      throw new ReceiptInvalid("channel-paid receipt is not valid for an on-chain or prepaid call");
+    }
     verifyReceipt(receipt, response.bodyBytes, this.#deliveryPubkey());
+  }
+
+  /**
+   * Verify a channel-paid /p/{slug} response when `verifyReceipt` is set.
+   * Reads `X-KasGate-Receipt` from the header or trailer, or GET
+   * `/v1/receipts/channel:<channelId>:<sequence>`. A 402, a missing receipt, or
+   * an invalid receipt is a failure. Open/voucher/close are out of scope.
+   */
+  async enforceChannelReceipt(
+    response: Response | KasGateResponse,
+    bind: { channelId: string; sequence: number | bigint; settledSompi: number | bigint },
+  ): Promise<void> {
+    if (!this.verifyReceiptFlag) return;
+    const wrapped = isKasGateResponse(response)
+      ? response
+      : await wrap(response, { url: response.url || undefined });
+    if (wrapped.status === 402) {
+      const [code, message] = errorDetailsFromText(await wrapped.text());
+      throw new PaymentRejectedError(402, code, message, wrapped.raw);
+    }
+    let receipt = this.#receiptFromHeaderOrTrailer(wrapped);
+    if (receipt === undefined) {
+      const receiptId = `channel:${bind.channelId}:${bind.sequence}`;
+      const looked = await this.#lookupDeliveryReceipt(wrapped, receiptId);
+      if (looked !== null) receipt = looked;
+    }
+    if (receipt === undefined) {
+      throw new ReceiptMissing(
+        `kasgate-receipt-v1 is missing from the header, trailer, and GET ${RECEIPTS_PATH}/channel:<channel_id>:<sequence>`,
+      );
+    }
+    const expected: VerifyReceiptBind = {
+      channelId: bind.channelId,
+      sequence: bind.sequence,
+      settledSompi: bind.settledSompi,
+    };
+    verifyReceipt(receipt, wrapped.bodyBytes, this.#deliveryPubkey(), expected);
   }
 
   async #isNodeUnavailable(response: KasGateResponse): Promise<boolean> {
