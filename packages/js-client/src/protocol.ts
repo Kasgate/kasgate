@@ -192,6 +192,11 @@ export interface PaymentResponse {
   settled: true;
   network: string;
   usdValueAtSettlement: string;
+  extensions?: {
+    kasgate?: { receipt?: unknown; platformFeeSompi?: string; [key: string]: unknown };
+    kaspa?: unknown;
+    [key: string]: unknown;
+  };
 }
 
 export function parsePlatformFee(value: unknown): PlatformFee {
@@ -340,11 +345,13 @@ export function paymentResponseFromHeader(value: string): PaymentResponse {
   if (!/^[0-9]+(?:\.[0-9]{1,8})?$/.test(usdText)) {
     throw new Error("usdValueAtSettlement is not a valid decimal");
   }
+  const extensions = isRecord(data.extensions) ? data.extensions : undefined;
   return {
     txId: normalizeTxId(data.txId),
     settled: true,
     network: data.network,
     usdValueAtSettlement: usdText,
+    ...(extensions === undefined ? {} : { extensions }),
   };
 }
 

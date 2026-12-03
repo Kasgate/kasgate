@@ -17,6 +17,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from .exceptions import InvalidChallengeError, PriceCapExceededError
+from .receipt import DeliveryReceipt
 from .protocol import PaymentRequired, X402Header
 
 HEADER_PREPAID_DEBIT = "X-KasGate-Prepaid"
@@ -233,6 +234,7 @@ class PrepaidReceipt(X402Header):
     """Metered endpoints only: `amountSompi` is the reserved maximum, this is what the call cost."""
     units: int | None = None
     unit: str | None = None
+    receipt: DeliveryReceipt | None = None
     response_sha256: str | None = Field(default=None, exclude=True)
     """SHA-256 (lowercase hex) of the raw response body bytes, filled by the client after the header is parsed."""
     response_hash_header: str | None = Field(default=None, exclude=True)

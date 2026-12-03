@@ -19,7 +19,9 @@ import {
   HEADER_CREDIT,
   HEADER_PAYMENT_RESPONSE,
   HEADER_PAYMENT_SIGNATURE,
+  HEADER_RECEIPT,
   HEADER_RESPONSE_HASH,
+  RECEIPTS_PATH,
   HEADER_TRIAL_OFFER,
   HEADER_TRIAL_RECEIPT,
   IDEMPOTENT_METHODS,
@@ -43,6 +45,8 @@ import {
   PaymentReceiptError,
   PaymentRejectedError,
   PaymentReplayedError,
+  ReceiptInvalid,
+  ReceiptMissing,
   ResponseHashMismatchError,
   TransactionBuildError,
   errorDetails,
@@ -51,6 +55,12 @@ import {
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { BuyerKey } from "./keys.js";
+import {
+  parseDeliveryReceipt,
+  verifyReceipt,
+  type DeliveryReceipt,
+  type ReceiptSigningPubkey,
+} from "./receipt.js";
 import {
   creditStatusRequestBody,
   judgeCredit,
@@ -80,6 +90,7 @@ import {
   type PrepaidRefund,
 } from "./prepaid.js";
 import {
+  decodeHeaderBytes,
   kasToSompi,
   payerProofMessage,
   paymentResponseFromHeader,
@@ -120,6 +131,7 @@ export interface KasGateResponse {
   url: string;
   headers: Headers;
   bodyBytes: Uint8Array;
+  trailerReceipt?: string | null;
   receipt?: PaymentReceipt;
   trialReceipt?: TrialReceipt;
   credit?: CreditObservation;
@@ -161,18 +173,32 @@ export interface KasGateClientOptions {
   rpcUrl?: string;
   fetch?: FetchLike;
   verifyResponseHash?: boolean;
+  verifyReceipt?: boolean;
+  receiptSigningPubkey?: string;
+  receiptSigningPubkeys?: ReceiptSigningPubkey[];
 }
 
 async function wrap(response: Response, extra: Partial<KasGateResponse> = {}): Promise<KasGateResponse> {
   const bodyBytes = new Uint8Array(await response.arrayBuffer());
   const text = new TextDecoder().decode(bodyBytes);
+  let trailerReceipt: string | null = null;
+  const trailers = (response as Response & { trailers?: Promise<Headers> }).trailers;
+  if (trailers !== undefined) {
+    try {
+      trailerReceipt = (await trailers).get(HEADER_RECEIPT);
+    } catch {
+      trailerReceipt = null;
+    }
+  }
+  if (trailerReceipt === null) trailerReceipt = response.headers.get(HEADER_RECEIPT);
   return {
     raw: response,
     status: response.status,
     ok: response.ok,
-    url: response.url,
+    url: response.url || extra.url || "",
     headers: response.headers,
     bodyBytes,
+    trailerReceipt,
     json: async () => JSON.parse(text) as unknown,
     text: async () => text,
     ...extra,
@@ -253,6 +279,9 @@ export class KasGateClient {
   readonly useFreeTrials: boolean;
   readonly autoConfirmCredit: boolean;
   readonly verifyResponseHash: boolean;
+  readonly verifyReceiptFlag: boolean;
+  readonly receiptSigningPubkey: string | null;
+  readonly receiptSigningPubkeys: ReceiptSigningPubkey[] | null;
   readonly creditPageBudget: number;
   readonly maxSignatureHeaderBytes: number;
   readonly pinnedFeeTo: string | null;
@@ -320,6 +349,12 @@ export class KasGateClient {
     this.useFreeTrials = options.useFreeTrials ?? true;
     this.autoConfirmCredit = options.autoConfirmCredit ?? false;
     this.verifyResponseHash = options.verifyResponseHash ?? false;
+    this.verifyReceiptFlag = options.verifyReceipt ?? false;
+    this.receiptSigningPubkey = options.receiptSigningPubkey ?? null;
+    this.receiptSigningPubkeys = options.receiptSigningPubkeys ?? null;
+    if (this.verifyReceiptFlag && this.receiptSigningPubkey === null && this.receiptSigningPubkeys === null) {
+      throw new ConfigurationError("verifyReceipt requires receiptSigningPubkey or receiptSigningPubkeys");
+    }
     this.creditPageBudget = creditPageBudget;
     this.maxSignatureHeaderBytes = maxSignatureHeaderBytes;
     this.pinnedFeeTo = options.pinnedFeeTo !== undefined ? options.pinnedFeeTo.trim().toLowerCase() : null;
@@ -383,14 +418,14 @@ export class KasGateClient {
     const cap = this.#effectiveCap(options);
     this.#requireReplayable(options);
     const target = absoluteUrl(url);
-    let response = await wrap(await this.#send(method, target, options));
+    let response = await wrap(await this.#send(method, target, options), { url: target });
 
     if (response.status === 402 && this.useFreeTrials && response.headers.has(HEADER_TRIAL_OFFER)) {
       const tried = await this.#trialCall(method, target, options, false);
       if (tried !== undefined) {
         if (tried.trialReceipt !== undefined || tried.status < 400) return tried;
         if (tried.status === 402) response = tried;
-        else response = await wrap(await this.#send(method, target, options));
+        else response = await wrap(await this.#send(method, target, options), { url: target });
       }
     }
 
@@ -410,7 +445,7 @@ export class KasGateClient {
         return await this.#serialized(() => this.#payAndRetry(method, target, options, challenge, merchant, fee, floor));
       } catch (err) {
         if (err instanceof PaymentExpiredError && attempt === 0) {
-          response = await wrap(await this.#send(method, target, options));
+          response = await wrap(await this.#send(method, target, options), { url: target });
           continue;
         }
         throw err;
@@ -458,16 +493,16 @@ export class KasGateClient {
       const headers = headerMap(options.headers);
       headers.set(HEADER_PAYMENT_SIGNATURE, header);
       const retry: RequestOptions = { ...options, headers };
-      let response = await wrap(await this.#send(method, url, retry));
+      let response = await wrap(await this.#send(method, url, retry), { url });
       if (await this.#isNodeUnavailable(response)) {
         await this.#sleep(this.#retryDelay(response));
-        response = await wrap(await this.#send(method, url, retry));
+        response = await wrap(await this.#send(method, url, retry), { url });
       }
       const redeliveries = IDEMPOTENT_METHODS.has(method.toUpperCase()) ? this.maxRedeliveries : 0;
       for (let i = 0; i < redeliveries; i += 1) {
         if (!this.#isUpstreamFailure(response)) break;
         await this.#sleep(this.#retryDelay(response));
-        const again = await wrap(await this.#send(method, url, retry));
+        const again = await wrap(await this.#send(method, url, retry), { url });
         if (again.status === 402 || again.status === 409) break;
         response = again;
       }
@@ -564,7 +599,57 @@ export class KasGateClient {
       responseHashHeader: hash.responseHashHeader,
       responseHashMatch: hash.responseHashMatch,
     };
+    await this.#enforceDeliveryReceipt(response, built.txId, parsed.extensions?.kasgate?.receipt);
     return response;
+  }
+
+
+  #deliveryPubkey(): string | ReceiptSigningPubkey[] {
+    if (this.receiptSigningPubkeys !== null) return this.receiptSigningPubkeys;
+    if (this.receiptSigningPubkey !== null) return this.receiptSigningPubkey;
+    throw new ConfigurationError("verifyReceipt requires receiptSigningPubkey or receiptSigningPubkeys");
+  }
+
+  async #lookupDeliveryReceipt(response: KasGateResponse, txid: string): Promise<DeliveryReceipt | null> {
+    const url = new URL(response.url);
+    const path = `${RECEIPTS_PATH}/${encodeURIComponent(txid)}`;
+    const looked = await this.#fetch(`${url.origin}${path}`, { method: "GET" });
+    if (looked.status === 404) return null;
+    if (looked.status !== 200) {
+      throw new ReceiptInvalid(`receipt lookup failed with HTTP ${looked.status}`);
+    }
+    try {
+      return parseDeliveryReceipt(await looked.text());
+    } catch (err) {
+      if (err instanceof ReceiptInvalid) throw err;
+      throw new ReceiptInvalid(`receipt lookup body cannot be decoded: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  async #enforceDeliveryReceipt(response: KasGateResponse, txid: string, nested: unknown): Promise<void> {
+    if (!this.verifyReceiptFlag) return;
+    let receipt: DeliveryReceipt | undefined;
+    if (nested !== undefined && nested !== null) {
+      receipt = parseDeliveryReceipt(nested);
+    } else if (response.trailerReceipt) {
+      try {
+        const raw = decodeHeaderBytes(response.trailerReceipt);
+        receipt = parseDeliveryReceipt(new TextDecoder().decode(raw));
+      } catch (err) {
+        throw new ReceiptInvalid(
+          `X-KasGate-Receipt cannot be decoded: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    } else {
+      const looked = await this.#lookupDeliveryReceipt(response, txid);
+      if (looked !== null) receipt = looked;
+    }
+    if (receipt === undefined) {
+      throw new ReceiptMissing(
+        `kasgate-receipt-v1 is missing from the header, trailer, and GET ${RECEIPTS_PATH}/{txid}`,
+      );
+    }
+    verifyReceipt(receipt, response.bodyBytes, this.#deliveryPubkey());
   }
 
   async #isNodeUnavailable(response: KasGateResponse): Promise<boolean> {
@@ -909,7 +994,7 @@ export class KasGateClient {
       "X-KasGate-Trial",
       trialCallToHeader({ nonce: challenge.nonce, signature: this.#key.signMessage(challenge.message) }),
     );
-    const response = await wrap(await this.#send(verb, url, { ...options, headers }));
+    const response = await wrap(await this.#send(verb, url, { ...options, headers }), { url });
     const rawReceipt = response.headers.get(HEADER_TRIAL_RECEIPT);
     if (rawReceipt === null) {
       if (strict) {

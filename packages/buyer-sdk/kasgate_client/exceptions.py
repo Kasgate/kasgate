@@ -162,3 +162,12 @@ def error_details(response: httpx.Response) -> tuple[str, str]:
     if isinstance(body, dict):
         return str(body.get("error", "unknown")), str(body.get("message", ""))[:500]
     return "unknown", str(body)[:200]
+
+
+class ReceiptInvalid(KasGateError):
+    """The kasgate-receipt-v1 object is missing required fields, fails the body hash, or has an invalid signature."""
+
+
+class ReceiptMissing(KasGateError):
+    """verify_receipt was requested but no receipt was found in the header, the trailer, or GET /v1/receipts/{txid}."""
+

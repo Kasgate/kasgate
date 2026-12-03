@@ -200,6 +200,7 @@ export interface PrepaidReceipt {
   chargedSompi: string | null;
   units: number | null;
   unit: string | null;
+  receipt: unknown | null;
 }
 
 function optionalChargedSompi(value: unknown): string | null {
@@ -249,6 +250,7 @@ export function parsePrepaidReceipt(data: unknown): PrepaidReceipt {
     chargedSompi: optionalChargedSompi(data.chargedSompi),
     units: optionalUnits(data.units),
     unit: optionalUnit(data.unit),
+    receipt: data.receipt === undefined ? null : data.receipt,
   };
 }
 

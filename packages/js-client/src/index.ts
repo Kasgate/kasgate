@@ -22,7 +22,9 @@ export {
   HEADER_PAYMENT_REQUIRED,
   HEADER_PAYMENT_RESPONSE,
   HEADER_PAYMENT_SIGNATURE,
+  HEADER_RECEIPT,
   HEADER_RESPONSE_HASH,
+  RECEIPTS_PATH,
   HEADER_TRIAL_CALL,
   HEADER_TRIAL_OFFER,
   HEADER_TRIAL_RECEIPT,
@@ -52,6 +54,8 @@ export {
   NetworkMismatchError,
   PaymentExpiredError,
   PaymentReceiptError,
+  ReceiptInvalid,
+  ReceiptMissing,
   ResponseHashMismatchError,
   PaymentRejectedError,
   PaymentReplayedError,
@@ -158,3 +162,14 @@ export {
   type TrialReceipt,
   type TrialStatus,
 } from "./trials.js";
+
+export {
+  jcsDumps,
+  parseDeliveryReceipt,
+  requestSha256,
+  taggedHash,
+  verifyReceipt,
+  verify_receipt,
+  type DeliveryReceipt,
+  type ReceiptSigningPubkey,
+} from "./receipt.js";

@@ -1,0 +1,5 @@
+{
+  "comment": "Fixture-only testnet keypair for kasgate-receipt-v1 offline tests. Not a live signing key.",
+  "secret": "fa43a4bc8121b38258ab2109cc6c0b09b4e9f7ce3a1b6bc6bad1d91c9f970c03",
+  "pubkey": "64b520d8c95fba4d8f0eca676c67bde05fe6e5a603fde70278b1907139074936"
+}
