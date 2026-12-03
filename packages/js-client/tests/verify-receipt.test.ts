@@ -101,6 +101,41 @@ describe("verifyReceipt", () => {
   it("fails when the signature is from the wrong key", () => {
     expect(() => verifyReceipt(RECEIPT, BODY, WRONG_KEY)).toThrow(ReceiptInvalid);
   });
+
+  it("still verifies a key retired after settled_at but before now", () => {
+    const parsed = verifyReceipt(RECEIPT, BODY, [
+      {
+        key_id: PUBKEY,
+        pubkey: PUBKEY,
+        valid_from: "2026-01-01T00:00:00.000Z",
+        valid_until: "2026-12-03T09:16:00.000Z",
+      },
+    ]);
+    expect(parsed.key_id).toBe(PUBKEY);
+  });
+
+  it("rejects a receipt whose settled_at falls outside the key window", () => {
+    expect(() =>
+      verifyReceipt(RECEIPT, BODY, [
+        {
+          key_id: PUBKEY,
+          pubkey: PUBKEY,
+          valid_from: "2026-01-01T00:00:00.000Z",
+          valid_until: "2026-12-03T09:15:00.000Z",
+        },
+      ]),
+    ).toThrow(ReceiptInvalid);
+    expect(() =>
+      verifyReceipt(RECEIPT, BODY, [
+        {
+          key_id: PUBKEY,
+          pubkey: PUBKEY,
+          valid_from: "2026-12-03T09:15:00.001Z",
+          valid_until: null,
+        },
+      ]),
+    ).toThrow(ReceiptInvalid);
+  });
 });
 
 describe("KasGateClient verifyReceipt", () => {

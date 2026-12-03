@@ -182,7 +182,8 @@ function resolvePubkey(receipt: DeliveryReceipt, gatewayPubkey: string | Receipt
   if (!entries.every(isPublishedKey)) {
     throw new ReceiptInvalid("receipt_signing_pubkeys cannot be decoded");
   }
-  const now = Date.now();
+  const settled = Date.parse(receipt.settled_at);
+  if (Number.isNaN(settled)) throw new ReceiptInvalid("settled_at is not RFC 3339");
   for (const entry of entries) {
     if (entry.key_id !== receipt.key_id) continue;
     const start = Date.parse(entry.valid_from);
@@ -190,13 +191,13 @@ function resolvePubkey(receipt: DeliveryReceipt, gatewayPubkey: string | Receipt
     if (Number.isNaN(start) || Number.isNaN(until)) {
       throw new ReceiptInvalid("receipt signing key validity is not RFC 3339");
     }
-    if (start <= now && now < until) {
+    if (start <= settled && settled < until) {
       if (!HEX32_RE.test(entry.pubkey)) {
         throw new ReceiptInvalid("listed receipt signing pubkey is not 32-byte lowercase hex");
       }
       return hexToBytes(entry.pubkey);
     }
-    throw new ReceiptInvalid("receipt signing key_id is not currently valid");
+    throw new ReceiptInvalid("receipt settled_at is outside the signing key validity window");
   }
   throw new ReceiptInvalid("receipt key_id is not in receipt_signing_pubkeys");
 }

@@ -116,6 +116,52 @@ def test_published_key_set_is_accepted() -> None:
     assert parsed.key_id == PUBKEY
 
 
+def test_retired_key_still_verifies_if_valid_at_settled_at() -> None:
+    """valid_until is after settled_at but before now; the receipt must still verify."""
+    parsed = verify_receipt(
+        RECEIPT,
+        BODY,
+        [
+            {
+                "key_id": PUBKEY,
+                "pubkey": PUBKEY,
+                "valid_from": "2026-01-01T00:00:00.000Z",
+                "valid_until": "2026-12-03T09:16:00.000Z",
+            }
+        ],
+    )
+    assert parsed.key_id == PUBKEY
+
+
+def test_settled_at_outside_key_window_is_rejected() -> None:
+    with pytest.raises(ReceiptInvalid, match="validity window"):
+        verify_receipt(
+            RECEIPT,
+            BODY,
+            [
+                {
+                    "key_id": PUBKEY,
+                    "pubkey": PUBKEY,
+                    "valid_from": "2026-01-01T00:00:00.000Z",
+                    "valid_until": "2026-12-03T09:15:00.000Z",
+                }
+            ],
+        )
+    with pytest.raises(ReceiptInvalid, match="validity window"):
+        verify_receipt(
+            RECEIPT,
+            BODY,
+            [
+                {
+                    "key_id": PUBKEY,
+                    "pubkey": PUBKEY,
+                    "valid_from": "2026-12-03T09:15:00.001Z",
+                    "valid_until": None,
+                }
+            ],
+        )
+
+
 @pytest.mark.asyncio
 async def test_verify_receipt_from_payment_header(make_client) -> None:
     gateway = FakeGateway()

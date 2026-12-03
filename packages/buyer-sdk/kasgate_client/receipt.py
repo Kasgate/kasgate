@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any, Mapping, Sequence
 
 from pydantic import BaseModel, ConfigDict, StrictInt, StrictStr, field_validator
@@ -292,7 +292,10 @@ def _resolve_pubkey(
     else:
         raise ReceiptInvalid("gateway_pubkey must be a hex pubkey or receipt_signing_pubkeys")
 
-    now = datetime.now(UTC)
+    try:
+        settled = datetime.fromisoformat(receipt.settled_at.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ReceiptInvalid("settled_at is not RFC 3339") from exc
     for entry in entries:
         if entry.key_id != receipt.key_id:
             continue
@@ -306,14 +309,11 @@ def _resolve_pubkey(
                 until = datetime.fromisoformat(entry.valid_until.replace("Z", "+00:00"))
             except ValueError as exc:
                 raise ReceiptInvalid("receipt signing key valid_until is not RFC 3339") from exc
-        if start <= now and (until is None or now < until):
-            if entry.pubkey != entry.key_id and entry.pubkey != receipt.key_id:
-                # key_id equals the pubkey hex per the lock; still verify with the listed pubkey.
-                pass
+        if start <= settled and (until is None or settled < until):
             if HEX32_RE.fullmatch(entry.pubkey) is None:
                 raise ReceiptInvalid("listed receipt signing pubkey is not 32-byte lowercase hex")
             return bytes.fromhex(entry.pubkey)
-        raise ReceiptInvalid("receipt signing key_id is not currently valid")
+        raise ReceiptInvalid("receipt settled_at is outside the signing key validity window")
     raise ReceiptInvalid("receipt key_id is not in receipt_signing_pubkeys")
 
 
@@ -325,7 +325,8 @@ def verify_receipt(
     """Stateless kasgate-receipt-v1 check: scheme, body SHA-256, JCS, tagged hash, BIP-340.
 
     `gateway_pubkey` is a 32-byte lowercase hex x-only pubkey, or the published
-    `receipt_signing_pubkeys` list (any unexpired `key_id` entry is accepted).
+    `receipt_signing_pubkeys` list (a `key_id` entry is accepted when
+    valid_from <= settled_at < valid_until, or valid_until is null).
     """
     parsed = parse_delivery_receipt(receipt)
     if parsed.scheme != SCHEME:
