@@ -116,14 +116,14 @@ async def test_catalog_is_cached_for_30s_and_omits_unlisted_until_expiry(
 ) -> None:
     first = await client.get("/v1/catalog")
     assert first.status_code == 200
-    assert 0 < await redis.ttl("kasgate:catalog:v2") <= 30
+    assert 0 < await redis.ttl("kasgate:catalog:v3") <= 30
     created = await client.post(
         "/v1/endpoints", json=endpoint_payload(slug="catalog-cached-later"), headers=bearer(seeded)
     )
     assert created.status_code == 201
     second = await client.get("/v1/catalog")
     assert second.json() == first.json()
-    await redis.delete("kasgate:catalog:v2")
+    await redis.delete("kasgate:catalog:v3")
     third = await client.get("/v1/catalog")
     assert {item["slug"] for item in third.json()["items"]} >= {"weather", "catalog-cached-later"}
 
@@ -140,7 +140,7 @@ async def test_catalog_pagination_and_query(client: httpx.AsyncClient, seeded: S
             headers=bearer(seeded),
         )
         assert response.status_code == 201
-    await redis.delete("kasgate:catalog:v2")
+    await redis.delete("kasgate:catalog:v3")
 
     first = await client.get("/v1/catalog", params={"limit": 2})
     page = CatalogPage.model_validate(first.json())

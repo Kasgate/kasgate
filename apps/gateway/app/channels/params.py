@@ -30,6 +30,9 @@ class ChannelsEndpoint(Protocol):
     @property
     def price_sompi(self) -> int | None: ...
 
+    @property
+    def channel_price_sompi(self) -> int | None: ...
+
 
 class ChannelsSettings(Protocol):
     @property
@@ -86,11 +89,18 @@ def assert_channels_allowed(settings: ChannelsSettings) -> None:
         raise RuntimeError("CHANNELS_ENABLED requires a valid kaspatest: KASGATE_TREASURY_ADDRESS")
 
 
+def channel_increment_sompi(endpoint: ChannelsEndpoint) -> int | None:
+    """Effective voucher increment: `channel_price_sompi` if set, else `price_sompi`."""
+    if endpoint.channel_price_sompi is not None:
+        return endpoint.channel_price_sompi
+    return endpoint.price_sompi
+
+
 def channel_params(endpoint: ChannelsEndpoint, payout_address: str, settings: ChannelsSettings) -> ChannelParamsOut:
     """Params a buyer SDK needs to compile the exact channel script for this endpoint."""
     if not settings.channels_enabled or settings.kaspa_network != NETWORK_ID:
         raise ChannelError("channels_disabled", 404, "channels are not enabled on this gateway")
-    price = endpoint.price_sompi
+    price = channel_increment_sompi(endpoint)
     if price is None or price <= 0:
         raise ChannelError("unsupported_price", 422, "channels need a fixed KAS price per call")
     return ChannelParamsOut(

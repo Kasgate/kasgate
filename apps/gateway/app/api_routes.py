@@ -28,6 +28,7 @@ from sqlalchemy import Date, cast, desc, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.channel_gateway import listing_channel_price_sompi
 from app.config import SOMPI_PER_KAS, X402_SCHEME, get_settings
 from app.deps import RateProvider, get_db_session, get_http_client, get_oracle, get_redis, get_sessionmaker
 from app.models import Endpoint, Merchant, PriceCurrency, SellerReputation, Settlement, SettlementStatus
@@ -81,13 +82,14 @@ from app.schemas import (
     OpenApiImportPreview,
     OpenApiImportRequest,
     OpenApiOperationPreview,
-    PaymentRequired,
+    QuoteResponse,
     Reputation,
     SellerInfo,
     SessionIssued,
     SettlementRead,
     TaxReportRow,
     X402ErrorBody,
+    check_channel_price_sompi,
     check_on_chain_price,
     kas_to_sompi_exact,
     min_price_sompi,
@@ -130,7 +132,7 @@ logger = logging.getLogger("kasgate.api")
 
 router = APIRouter(prefix="/v1")
 
-DIRECTORY_CACHE_KEY = "kasgate:directory:v2"
+DIRECTORY_CACHE_KEY = "kasgate:directory:v3"
 DIRECTORY_CACHE_TTL_SECONDS = 30
 DIRECTORY_MAX_ENTRIES = 1000
 MAX_KAS_FILTER = 1_000_000
@@ -444,6 +446,7 @@ async def create_endpoint(payload: EndpointCreate, merchant: CurrentMerchant, se
             is_public_listed=payload.is_public_listed,
             prepaid_only=payload.prepaid_only,
             channels_enabled=payload.channels_enabled,
+            channel_price_sompi=payload.channel_price_sompi,
             free_trial_calls=payload.free_trial_calls,
             trial_daily_cap=payload.trial_daily_cap,
             prepaid_expiry_days=payload.prepaid_expiry_days,
@@ -603,6 +606,17 @@ async def update_endpoint(
                 status_code=422,
                 detail=f"{exc}; set prepaid_only=true to price this endpoint below the on-chain minimum",
             ) from exc
+    try:
+        check_channel_price_sompi(
+            channel_price_sompi=endpoint.channel_price_sompi,
+            price_sompi=endpoint.price_sompi,
+            price_currency=endpoint.price_currency,
+            pricing_mode=endpoint.pricing_mode,
+            prepaid_only=endpoint.prepaid_only,
+        )
+    except ValueError as exc:
+        await session.rollback()
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     await session.flush()
     await enqueue_event(
         session,
@@ -1155,6 +1169,7 @@ async def _build_directory(session: AsyncSession, redis: Redis) -> DirectoryMani
             free_trial_calls=endpoint.free_trial_calls,
             reputation=_reputation(by_slug.get(endpoint.slug), moment),
             seller=_seller_info(display_name, endpoint.merchant_id, sellers, moment),
+            channel_price_sompi=listing_channel_price_sompi(endpoint),
         )
         for endpoint, display_name, pay_to in rows
     ]
@@ -1213,7 +1228,7 @@ async def directory(
 
 @router.get(
     "/quote/{slug}",
-    response_model=PaymentRequired,
+    response_model=QuoteResponse,
     responses={404: {"model": X402ErrorBody}, 503: {"model": X402ErrorBody}},
     tags=["public"],
     dependencies=[Depends(limit_by_ip(RATE_LIMIT_UNPAID_PROXY))],
@@ -1264,14 +1279,14 @@ async def quote(
             content={"detail": "quotes are temporarily unavailable"},
             headers={"Retry-After": "5"},
         )
-    return JSONResponse(
-        content=required.model_dump(mode="json", exclude_none=True), headers={"Cache-Control": "no-store"}
-    )
+    payload = required.model_dump(mode="json", exclude_none=True)
+    payload["channel_price_sompi"] = listing_channel_price_sompi(endpoint)
+    return JSONResponse(content=payload, headers={"Cache-Control": "no-store"})
 
 
 # ---------------------------------------------------------------- public agent catalog
 
-CATALOG_CACHE_KEY = "kasgate:catalog:v2"
+CATALOG_CACHE_KEY = "kasgate:catalog:v3"
 CATALOG_CACHE_TTL_SECONDS = DIRECTORY_CACHE_TTL_SECONDS
 CATALOG_MAX_ENTRIES = DIRECTORY_MAX_ENTRIES
 CATALOG_DEFAULT_LIMIT = 50
@@ -1369,6 +1384,7 @@ def _catalog_item(
         free_trial_calls=endpoint.free_trial_calls,
         reputation=reputation,
         seller=seller,
+        channel_price_sompi=listing_channel_price_sompi(endpoint),
     )
 
 

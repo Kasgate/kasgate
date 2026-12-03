@@ -97,7 +97,7 @@ async def test_fields_on_catalog_directory_and_well_known_and_no_secret_leak(
     paths = ("/v1/catalog", "/.well-known/x402")
 
     async def read_all() -> list[dict[str, Any]]:
-        await redis.delete("kasgate:catalog:v2", "kasgate:directory:v2")
+        await redis.delete("kasgate:catalog:v3", "kasgate:directory:v3")
         out = []
         for path in paths:
             out.extend((await client.get(path)).json()["items"])
@@ -157,7 +157,7 @@ async def test_failure_semantics_uptime_and_no_secret_in_logs(
         for step in range(4):
             await run_node_health_pass(sessionmaker, redis, probe_client, interval=60, now=now)
             now += 700  # always past the capped backoff so every pass probes
-            await redis.delete("kasgate:catalog:v2")
+            await redis.delete("kasgate:catalog:v3")
             item = (await client.get("/v1/catalog/node-c")).json()["node_health"]
             if step == 0:
                 assert item["is_synced"] is True

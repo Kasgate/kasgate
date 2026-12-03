@@ -25,6 +25,7 @@ from app.channels import (
     ChannelSnapshot,
     CloseBy,
     OpenChannelRef,
+    channel_increment_sompi,
     channel_params,
     closable,
     close_by,
@@ -98,7 +99,16 @@ def channel_offer_for(endpoint: Endpoint) -> ChannelOffer | None:
         or not endpoint.price_sompi
     ):
         return None
-    return ChannelOffer(price_sompi=endpoint.price_sompi, params_url=f"/v1/channels/params?slug={endpoint.slug}")
+    increment = channel_increment_sompi(endpoint)
+    if increment is None or increment <= 0:
+        return None
+    return ChannelOffer(price_sompi=increment, params_url=f"/v1/channels/params?slug={endpoint.slug}")
+
+
+def listing_channel_price_sompi(endpoint: Endpoint) -> int | None:
+    """Effective channel increment when the endpoint is channel-eligible, otherwise null."""
+    offer = channel_offer_for(endpoint)
+    return None if offer is None else offer.price_sompi
 
 
 def channel_rejection(reason: str, message: str, offer: ChannelOffer | None) -> JSONResponse:
