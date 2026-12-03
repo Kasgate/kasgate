@@ -601,6 +601,8 @@ async def test_merchant_api_list_and_latest(
         "refund_after_daa": OPEN_DAA + TIMEOUT_DAA,
         "timeout_daa": TIMEOUT_DAA,
         "close_tx_id": None,
+        "merchant_pubkey": MERCHANT_PK,
+        "script_public_key": "00",
     }
     expected_at = datetime.now(UTC) + timedelta(seconds=(close_by_daa - stub_engine.virtual_daa_score_value) / 10)
     assert abs(datetime.fromisoformat(item["close_by_approx_at"]) - expected_at) < timedelta(seconds=30)
@@ -616,6 +618,8 @@ async def test_merchant_api_list_and_latest(
 
     latest = await client.get(f"/v1/merchant/channels/{COVENANT}/latest", headers=auth)
     assert latest.status_code == 200
+    assert latest.json()["channel"]["merchant_pubkey"] == MERCHANT_PK
+    assert latest.json()["channel"]["script_public_key"] == "00"
     assert latest.json()["voucher"] == {
         "covenant_id": COVENANT,
         "sequence": 1,
@@ -627,6 +631,37 @@ async def test_merchant_api_list_and_latest(
     foreign = await client.get(f"/v1/merchant/channels/{hashlib.sha256(b'not-mine').hexdigest()}/latest", headers=auth)
     assert foreign.status_code == 404
     assert (await client.get("/v1/merchant/channels")).status_code == 401
+
+
+async def test_merchant_api_keeps_open_snapshots_after_payout_change(
+    client: httpx.AsyncClient,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    seeded: Seed,
+    channels_on: None,
+) -> None:
+    from kaspa import PrivateKey
+
+    from app.models import Merchant
+
+    await insert_channel(sessionmaker, seeded)
+    new_address = PrivateKey("0a" * 32).to_address("testnet").to_string()
+    async with sessionmaker() as session:
+        merchant = await session.get(Merchant, seeded.merchant_id)
+        assert merchant is not None
+        merchant.kaspa_address = new_address
+        await session.commit()
+    auth = bearer(seeded.api_key)
+    listed = await client.get("/v1/merchant/channels", headers=auth)
+    assert listed.status_code == 200
+    (item,) = listed.json()
+    assert item["merchant_pubkey"] == MERCHANT_PK
+    assert item["script_public_key"] == "00"
+    latest = await client.get(f"/v1/merchant/channels/{COVENANT}/latest", headers=auth)
+    assert latest.status_code == 200
+    assert latest.json()["channel"]["merchant_pubkey"] == MERCHANT_PK
+    assert latest.json()["channel"]["script_public_key"] == "00"
+    async with sessionmaker() as session:
+        assert (await session.get(Merchant, seeded.merchant_id)).kaspa_address == new_address
 
 
 async def test_closable_flips_at_point_four_kas(
