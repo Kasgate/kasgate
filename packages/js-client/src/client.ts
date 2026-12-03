@@ -190,6 +190,54 @@ function isAbortError(err: unknown): boolean {
   return err.name === "AbortError" || err.name === "TimeoutError";
 }
 
+function isAmbiguousSignedRequestError(err: unknown): boolean {
+  return isAbortError(err) || err instanceof TypeError;
+}
+
+export type CombinedAbort = { signal: AbortSignal; cleanup: () => void };
+
+function timeoutAbortReason(): DOMException {
+  return new DOMException("The operation was aborted due to timeout", "TimeoutError");
+}
+
+/**
+ * Combine a user abort signal with a paid-request timeout budget without AbortSignal.any.
+ * Removes the user-signal listener and clears the timer on abort or when cleanup() is called
+ * (request completion), so a reused user signal does not accumulate listeners.
+ */
+export function combineAbortSignals(userSignal: AbortSignal, timeoutMs: number): CombinedAbort {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+    userSignal.removeEventListener("abort", onUserAbort);
+  };
+  const onUserAbort = () => {
+    const reason = userSignal.reason;
+    cleanup();
+    if (!controller.signal.aborted) controller.abort(reason);
+  };
+  if (userSignal.aborted) {
+    return { signal: userSignal, cleanup: () => {} };
+  }
+  userSignal.addEventListener("abort", onUserAbort);
+  if (userSignal.aborted) {
+    onUserAbort();
+    return { signal: controller.signal, cleanup };
+  }
+  timer = setTimeout(() => {
+    cleanup();
+    if (!controller.signal.aborted) controller.abort(timeoutAbortReason());
+  }, timeoutMs);
+  return { signal: controller.signal, cleanup };
+}
+
 async function wrap(response: Response, extra: Partial<KasGateResponse> = {}): Promise<KasGateResponse> {
   const bodyBytes = new Uint8Array(await response.arrayBuffer());
   const text = new TextDecoder().decode(bodyBytes);
@@ -505,6 +553,7 @@ export class KasGateClient {
     const amount = totalSompi(challenge);
     if (this.budget !== null) await this.budget.reserve(amount);
     let built: BuiltPayment | undefined;
+    let retryCleanup: (() => void) | undefined;
     try {
       const utxos = await this.#utxoProvider(this.address);
       const payment = await this.#paymentBuilder({
@@ -521,7 +570,9 @@ export class KasGateClient {
       const header = this.#signatureHeader(payment, challenge.nonce);
       const headers = headerMap(options.headers);
       headers.set(HEADER_PAYMENT_SIGNATURE, header);
-      const retry: RequestOptions = { ...options, headers, signal: this.#paidRetrySignal(options.signal) };
+      const retryBudget = this.#paidRetrySignal(options.signal);
+      retryCleanup = retryBudget.cleanup;
+      const retry: RequestOptions = { ...options, headers, signal: retryBudget.signal };
       let response = await wrap(await this.#send(method, url, retry), { url });
       if (await this.#isNodeUnavailable(response)) {
         await this.#sleep(this.#retryDelay(response));
@@ -543,13 +594,12 @@ export class KasGateClient {
       return finished;
     } catch (err) {
       if (this.budget !== null) await this.budget.release(amount);
-      if (built !== undefined && isAbortError(err)) {
-        throw new PaymentStatusUnknownError(
-          `paid request timed out after the payment was broadcast (txid ${built.txId}). The gateway may still settle and deliver; recover the result with GET /v1/receipts/${built.txId} or by retrying the same request (idempotent for this txid).`,
-          built.txId,
-        );
+      if (built !== undefined && isAmbiguousSignedRequestError(err)) {
+        throw PaymentStatusUnknownError.afterSignedRequest(built.txId);
       }
       throw err;
+    } finally {
+      retryCleanup?.();
     }
   }
 
@@ -775,13 +825,15 @@ export class KasGateClient {
     return DEFAULT_MIN_OUTPUT_SOMPI;
   }
 
-  #paidRetrySignal(userSignal?: AbortSignal): AbortSignal {
-    const budget = AbortSignal.timeout(this.paidReadTimeoutMs);
-    if (userSignal === undefined) return budget;
-    const any = (AbortSignal as typeof AbortSignal & { any?: (signals: AbortSignal[]) => AbortSignal }).any;
-    if (typeof any === "function") return any([userSignal, budget]);
-    if (userSignal.aborted) return userSignal;
-    return budget;
+  #paidRetrySignal(userSignal?: AbortSignal): CombinedAbort {
+    if (userSignal !== undefined) {
+      return combineAbortSignals(userSignal, this.paidReadTimeoutMs);
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      if (!controller.signal.aborted) controller.abort(timeoutAbortReason());
+    }, this.paidReadTimeoutMs);
+    return { signal: controller.signal, cleanup: () => clearTimeout(timer) };
   }
 
   async #send(method: string, url: string, options: RequestOptions): Promise<Response> {

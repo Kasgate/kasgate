@@ -4,6 +4,25 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
 
 ## Unreleased
 
+### Fixed: buyer SDK paid-request timeout and unknown payment status (PRs #39, #42)
+
+- The Python and JS buyer SDKs no longer apply the short default HTTP timeout (5s in httpx) to the
+  signed `PAYMENT-SIGNATURE` request. The paid retry uses a dedicated read timeout defaulting to 210s
+  (gateway max settlement 60s + upstream 120s + margin), configurable as `paid_read_timeout_seconds` /
+  `paidReadTimeoutMs`. The 402 probe default and the MCP 60s timeout are unchanged.
+- After the signed request has started to be sent, a timeout or network failure raises
+  `PaymentStatusUnknownError` with the txid and a `GET /v1/receipts/{txid}` / idempotent-retry hint,
+  instead of a raw transport error a caller might retry and double-pay. The wording is that the payment
+  may have been sent. Errors before signing are unchanged.
+- Python `prepaid_deposit` (signed `POST /v1/prepaid/deposits`) gets the same paid read timeout and
+  unknown-status mapping; the unsigned quote stays on the short client default. js-client has no
+  `prepaidDeposit` method.
+- Mapped after the signed send: Python `httpx.TimeoutException`, `ConnectError`, `RemoteProtocolError`,
+  `WriteError`, `ReadError`, and `CloseError`; JS abort/timeout and fetch `TypeError`.
+- When `AbortSignal.any` is unavailable, the JS client combines the user abort signal with the paid
+  budget via a listener-based controller, and removes that listener and clears the timeout on abort or
+  completion so a reused user signal does not accumulate listeners.
+
 ### Added: Python SDK support for covenant payment channels (kasgate-channels-v1, testnet-10)
 
 - `kasgate_client.ChannelBuyer` (`open`, `call` with auto-incremented, persisted, concurrency-safe vouchers, `refund` after

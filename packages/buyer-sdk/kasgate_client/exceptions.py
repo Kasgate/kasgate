@@ -117,7 +117,7 @@ class InvalidBalanceSignatureError(PaymentRejectedError):
 
 
 class PaymentStatusUnknownError(KasGateError):
-    """The paid retry timed out after the payment was broadcast; the gateway may still settle and deliver.
+    """The signed request failed after the payment may have been sent; the gateway may still settle and deliver.
 
     Recover the result with GET /v1/receipts/{tx_id} or by retrying the same request (the gateway treats
     the txid as idempotent). `tx_id` is the transaction the SDK signed and sent.
@@ -126,6 +126,15 @@ class PaymentStatusUnknownError(KasGateError):
     def __init__(self, message: str, tx_id: str) -> None:
         super().__init__(message)
         self.tx_id = tx_id
+
+    @classmethod
+    def after_signed_request(cls, tx_id: str) -> PaymentStatusUnknownError:
+        return cls(
+            f"paid request failed after the payment may have been sent (txid {tx_id}). "
+            f"The gateway may still settle and deliver; recover the result with GET /v1/receipts/{tx_id} "
+            f"or by retrying the same request (idempotent for this txid).",
+            tx_id=tx_id,
+        )
 
 
 class PaymentReceiptError(KasGateError):
