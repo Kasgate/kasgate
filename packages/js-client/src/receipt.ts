@@ -25,6 +25,22 @@ export const CANONICAL_RECEIPT_FIELDS = [
   "txid",
 ] as const;
 
+export const CHANNEL_CANONICAL_RECEIPT_FIELDS = [
+  "channel_id",
+  "endpoint_slug",
+  "key_id",
+  "payment_kind",
+  "request_sha256",
+  "response_sha256",
+  "response_status",
+  "scheme",
+  "sequence",
+  "settled_at",
+  "settled_sompi",
+] as const;
+
+export const PAYMENT_KIND_CHANNEL = "channel";
+
 export interface DeliveryReceipt {
   endpoint_slug: string;
   key_id: string;
@@ -35,6 +51,30 @@ export interface DeliveryReceipt {
   settled_at: string;
   txid: string;
   gateway_signature: string;
+}
+
+/** Channel-paid kasgate-receipt-v1. `txid` is not a field and must be absent from the input. */
+export interface ChannelDeliveryReceipt {
+  channel_id: string;
+  endpoint_slug: string;
+  key_id: string;
+  payment_kind: typeof PAYMENT_KIND_CHANNEL;
+  request_sha256: string;
+  response_sha256: string;
+  response_status: number;
+  scheme: typeof RECEIPT_SCHEME;
+  sequence: number;
+  settled_at: string;
+  settled_sompi: bigint;
+  gateway_signature: string;
+}
+
+export type SignedReceipt = DeliveryReceipt | ChannelDeliveryReceipt;
+
+export interface VerifyReceiptBind {
+  channelId?: string;
+  sequence?: number | bigint;
+  settledSompi?: number | bigint;
 }
 
 export interface ReceiptSigningPubkey {
@@ -83,6 +123,9 @@ function jcs(value: unknown): string {
     if (!Number.isInteger(value)) throw new TypeError("JCS receipts do not use floating-point numbers");
     return String(value);
   }
+  if (typeof value === "bigint") {
+    return value.toString();
+  }
   if (Array.isArray(value)) return `[${value.map(jcs).join(",")}]`;
   if (isRecord(value)) {
     const keys = Object.keys(value).sort((a, b) => {
@@ -115,15 +158,68 @@ export function canonicalReceipt(receipt: DeliveryReceipt): Record<string, strin
   };
 }
 
-export function parseDeliveryReceipt(value: unknown): DeliveryReceipt {
-  if (typeof value === "string") {
-    try {
-      value = JSON.parse(value);
-    } catch (err) {
-      throw new ReceiptInvalid(`receipt cannot be decoded: ${err instanceof Error ? err.message : String(err)}`);
-    }
+export function canonicalChannelReceipt(
+  receipt: ChannelDeliveryReceipt,
+): Record<string, string | number | bigint> {
+  return {
+    channel_id: receipt.channel_id,
+    endpoint_slug: receipt.endpoint_slug,
+    key_id: receipt.key_id,
+    payment_kind: receipt.payment_kind,
+    request_sha256: receipt.request_sha256,
+    response_sha256: receipt.response_sha256,
+    response_status: receipt.response_status,
+    scheme: receipt.scheme,
+    sequence: receipt.sequence,
+    settled_at: receipt.settled_at,
+    settled_sompi: receipt.settled_sompi,
+  };
+}
+
+function integerLiteralFromJson(raw: string, field: string): bigint | undefined {
+  const match = raw.match(new RegExp(`"${field}"\\s*:\\s*(-?[0-9]+)`));
+  if (match === null || match[1] === undefined) return undefined;
+  return BigInt(match[1]);
+}
+
+function parsePositiveInteger(value: unknown, field: string, fromRaw?: bigint): bigint {
+  if (fromRaw !== undefined) {
+    if (fromRaw < 1n) throw new ReceiptInvalid(`${field} must be an integer >= 1`);
+    return fromRaw;
   }
-  if (!isRecord(value)) throw new ReceiptInvalid("receipt cannot be decoded");
+  if (typeof value === "bigint") {
+    if (value < 1n) throw new ReceiptInvalid(`${field} must be an integer >= 1`);
+    return value;
+  }
+  if (typeof value === "number") {
+    if (!Number.isSafeInteger(value) || value < 1) {
+      throw new ReceiptInvalid(`${field} must be a JSON integer >= 1`);
+    }
+    return BigInt(value);
+  }
+  if (typeof value === "string" && /^-?[0-9]+$/.test(value)) {
+    // A JSON string is not the contracted shape; only raw JSON numbers are accepted.
+    throw new ReceiptInvalid(`${field} must be a JSON integer >= 1`);
+  }
+  throw new ReceiptInvalid(`${field} must be a JSON integer >= 1`);
+}
+
+function toSafeNumber(value: bigint, field: string): number {
+  if (value > BigInt(Number.MAX_SAFE_INTEGER)) {
+    throw new ReceiptInvalid(`${field} exceeds Number.MAX_SAFE_INTEGER`);
+  }
+  return Number(value);
+}
+
+function parseSharedReceiptFields(value: Record<string, unknown>): {
+  endpoint_slug: string;
+  key_id: string;
+  request_sha256: string;
+  response_sha256: string;
+  response_status: number;
+  settled_at: string;
+  gateway_signature: string;
+} {
   if (value.scheme !== RECEIPT_SCHEME) throw new ReceiptInvalid(`scheme must be ${RECEIPT_SCHEME}`);
   if (typeof value.endpoint_slug !== "string" || value.endpoint_slug.length === 0) {
     throw new ReceiptInvalid("endpoint_slug is invalid");
@@ -143,9 +239,6 @@ export function parseDeliveryReceipt(value: unknown): DeliveryReceipt {
   if (typeof value.settled_at !== "string" || !SETTLED_AT_RE.test(value.settled_at)) {
     throw new ReceiptInvalid("settled_at must be RFC 3339 UTC with milliseconds and a Z suffix");
   }
-  if (typeof value.txid !== "string" || !TXID_RE.test(value.txid)) {
-    throw new ReceiptInvalid("txid must be a 64-hex tx id or prepaid:<debitId>");
-  }
   if (typeof value.gateway_signature !== "string" || !HEX64_RE.test(value.gateway_signature)) {
     throw new ReceiptInvalid("gateway_signature must be 64-byte lowercase hex");
   }
@@ -155,11 +248,65 @@ export function parseDeliveryReceipt(value: unknown): DeliveryReceipt {
     request_sha256: value.request_sha256,
     response_sha256: value.response_sha256,
     response_status: value.response_status,
-    scheme: RECEIPT_SCHEME,
     settled_at: value.settled_at,
-    txid: value.txid,
     gateway_signature: value.gateway_signature,
   };
+}
+
+function parseChannelDeliveryReceipt(value: Record<string, unknown>, rawJson?: string): ChannelDeliveryReceipt {
+  if (value.payment_kind !== PAYMENT_KIND_CHANNEL) {
+    throw new ReceiptInvalid("payment_kind must be 'channel' when present");
+  }
+  if ("txid" in value) {
+    throw new ReceiptInvalid("channel receipt must not include txid");
+  }
+  const shared = parseSharedReceiptFields(value);
+  if (typeof value.channel_id !== "string" || !HEX32_RE.test(value.channel_id)) {
+    throw new ReceiptInvalid("channel_id must be 32-byte lowercase hex");
+  }
+  const sequenceRaw = rawJson !== undefined ? integerLiteralFromJson(rawJson, "sequence") : undefined;
+  const settledRaw = rawJson !== undefined ? integerLiteralFromJson(rawJson, "settled_sompi") : undefined;
+  const sequence = parsePositiveInteger(value.sequence, "sequence", sequenceRaw);
+  const settledSompi = parsePositiveInteger(value.settled_sompi, "settled_sompi", settledRaw);
+  return {
+    ...shared,
+    channel_id: value.channel_id,
+    payment_kind: PAYMENT_KIND_CHANNEL,
+    scheme: RECEIPT_SCHEME,
+    sequence: toSafeNumber(sequence, "sequence"),
+    settled_sompi: settledSompi,
+    gateway_signature: shared.gateway_signature,
+  };
+}
+
+function parseOnchainDeliveryReceipt(value: Record<string, unknown>): DeliveryReceipt {
+  const shared = parseSharedReceiptFields(value);
+  if (typeof value.txid !== "string" || !TXID_RE.test(value.txid)) {
+    throw new ReceiptInvalid("txid must be a 64-hex tx id or prepaid:<debitId>");
+  }
+  return {
+    ...shared,
+    scheme: RECEIPT_SCHEME,
+    txid: value.txid,
+    gateway_signature: shared.gateway_signature,
+  };
+}
+
+export function parseDeliveryReceipt(value: unknown): SignedReceipt {
+  let rawJson: string | undefined;
+  if (typeof value === "string") {
+    rawJson = value;
+    try {
+      value = JSON.parse(value);
+    } catch (err) {
+      throw new ReceiptInvalid(`receipt cannot be decoded: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  if (!isRecord(value)) throw new ReceiptInvalid("receipt cannot be decoded");
+  if ("payment_kind" in value) {
+    return parseChannelDeliveryReceipt(value, rawJson);
+  }
+  return parseOnchainDeliveryReceipt(value);
 }
 
 function isPublishedKey(value: unknown): value is ReceiptSigningPubkey {
@@ -172,7 +319,7 @@ function isPublishedKey(value: unknown): value is ReceiptSigningPubkey {
   );
 }
 
-function resolvePubkey(receipt: DeliveryReceipt, gatewayPubkey: string | ReceiptSigningPubkey | ReceiptSigningPubkey[]): Uint8Array {
+function resolvePubkey(receipt: SignedReceipt, gatewayPubkey: string | ReceiptSigningPubkey | ReceiptSigningPubkey[]): Uint8Array {
   if (typeof gatewayPubkey === "string") {
     const key = gatewayPubkey.trim().toLowerCase();
     if (!HEX32_RE.test(key)) throw new ReceiptInvalid("gateway_pubkey must be 32-byte lowercase hex");
@@ -202,12 +349,43 @@ function resolvePubkey(receipt: DeliveryReceipt, gatewayPubkey: string | Receipt
   throw new ReceiptInvalid("receipt key_id is not in receipt_signing_pubkeys");
 }
 
+function isChannelReceipt(receipt: SignedReceipt): receipt is ChannelDeliveryReceipt {
+  return "payment_kind" in receipt;
+}
+
+function checkExpectedChannel(receipt: ChannelDeliveryReceipt, bind: VerifyReceiptBind): void {
+  if (bind.channelId !== undefined && receipt.channel_id !== bind.channelId) {
+    throw new ReceiptInvalid(
+      `channel_id ${receipt.channel_id} does not match the voucher covenant_id ${bind.channelId}`,
+    );
+  }
+  if (bind.sequence !== undefined && BigInt(receipt.sequence) !== BigInt(bind.sequence)) {
+    throw new ReceiptInvalid(
+      `sequence ${receipt.sequence} does not match the voucher sequence ${bind.sequence}`,
+    );
+  }
+  if (bind.settledSompi !== undefined && receipt.settled_sompi !== BigInt(bind.settledSompi)) {
+    throw new ReceiptInvalid(
+      `settled_sompi ${receipt.settled_sompi} does not match the voucher settled_sompi ${bind.settledSompi}`,
+    );
+  }
+}
+
 export function verifyReceipt(
   receipt: unknown,
   rawBody: Uint8Array | ArrayBuffer | string,
   gatewayPubkey: string | ReceiptSigningPubkey | ReceiptSigningPubkey[],
-): DeliveryReceipt {
+  bind: VerifyReceiptBind = {},
+): SignedReceipt {
   const parsed = parseDeliveryReceipt(receipt);
+  const expected =
+    bind.channelId !== undefined || bind.sequence !== undefined || bind.settledSompi !== undefined;
+  if (expected && !isChannelReceipt(parsed)) {
+    throw new ReceiptInvalid("expected a channel-paid receipt");
+  }
+  if (isChannelReceipt(parsed)) {
+    checkExpectedChannel(parsed, bind);
+  }
   const body =
     typeof rawBody === "string"
       ? utf8ToBytes(rawBody)
@@ -221,7 +399,8 @@ export function verifyReceipt(
     );
   }
   const pubkey = resolvePubkey(parsed, gatewayPubkey);
-  const prehash = taggedHash(RECEIPT_TAG, jcsDumps(canonicalReceipt(parsed)));
+  const canonical = isChannelReceipt(parsed) ? canonicalChannelReceipt(parsed) : canonicalReceipt(parsed);
+  const prehash = taggedHash(RECEIPT_TAG, jcsDumps(canonical));
   if (!schnorr.verify(hexToBytes(parsed.gateway_signature), prehash, pubkey)) {
     throw new ReceiptInvalid("gateway_signature is not a valid BIP-340 signature over the receipt");
   }

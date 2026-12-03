@@ -1,0 +1,288 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { schnorr } from "@noble/curves/secp256k1.js";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { KasGateClient } from "../src/client.js";
+import { PaymentRejectedError, ReceiptInvalid, ReceiptMissing } from "../src/errors.js";
+import {
+  CHANNEL_CANONICAL_RECEIPT_FIELDS,
+  RECEIPT_TAG,
+  canonicalChannelReceipt,
+  canonicalReceipt,
+  jcsDumps,
+  taggedHash,
+  verifyReceipt,
+  type ChannelDeliveryReceipt,
+  type DeliveryReceipt,
+  type VerifyReceiptBind,
+} from "../src/receipt.js";
+import { PAYER_KEY, fakePaymentBuilder, utxo } from "./helpers.js";
+
+const FIXTURE = fileURLToPath(new URL("../../../tests/fixtures/kasgate-receipt-v1/", import.meta.url));
+const VECTOR_PATH = fileURLToPath(new URL("./channel-receipt.vector.json", import.meta.url));
+const ONCHAIN_BODY = readFileSync(`${FIXTURE}body`);
+const ONCHAIN_RECEIPT = JSON.parse(readFileSync(`${FIXTURE}receipt.json`, "utf8")) as DeliveryReceipt;
+const KEYPAIR = JSON.parse(readFileSync(`${FIXTURE}keypair.json`, "utf8")) as { secret: string; pubkey: string };
+const PUBKEY = KEYPAIR.pubkey;
+const SECRET = hexToBytes(KEYPAIR.secret);
+const WRONG_KEY = "11".repeat(32);
+
+const VECTOR = JSON.parse(readFileSync(VECTOR_PATH, "utf8")) as {
+  body_utf8: string;
+  receipt: Record<string, string | number>;
+  channel_canonical_jcs_sha256: string;
+  onchain_canonical_jcs_sha256: string;
+  onchain_canonical_jcs_utf8: string;
+};
+const BODY = new TextEncoder().encode(VECTOR.body_utf8);
+const SIGNED = VECTOR.receipt;
+const CHANNEL_ID = String(SIGNED.channel_id);
+const SEQUENCE = 3;
+const SETTLED = 180_000_000n;
+const BIND: VerifyReceiptBind = {
+  channelId: CHANNEL_ID,
+  sequence: SEQUENCE,
+  settledSompi: SETTLED,
+};
+const GATEWAY = "https://gateway.test/p/kas-price";
+
+function signChannelReceipt(fields: Record<string, string | number | bigint>): Record<string, string | number | bigint> {
+  const payload = { ...fields };
+  delete payload.gateway_signature;
+  const signed: Record<string, string | number | bigint> = {};
+  for (const name of CHANNEL_CANONICAL_RECEIPT_FIELDS) {
+    const value = payload[name];
+    if (value === undefined) throw new Error(`missing ${name}`);
+    signed[name] = value;
+  }
+  const prehash = taggedHash(RECEIPT_TAG, jcsDumps(signed));
+  return { ...payload, gateway_signature: bytesToHex(schnorr.sign(prehash, SECRET)) };
+}
+
+function encodeReceipt(payload: Record<string, string | number | bigint>): string {
+  return Buffer.from(jcsDumps(payload)).toString("base64");
+}
+
+function responseWithUrl(body: Uint8Array | string, init: ResponseInit, url: string): Response {
+  const response = new Response(body, init);
+  Object.defineProperty(response, "url", { value: url });
+  return response;
+}
+
+function client(fetchImpl: typeof fetch) {
+  return new KasGateClient(PAYER_KEY, {
+    network: "kaspa:testnet-10",
+    useFreeTrials: false,
+    unavailableRetryDelayMs: 0,
+    fetch: fetchImpl,
+    utxoProvider: async () => [utxo(10n * 100_000_000n)],
+    paymentBuilder: fakePaymentBuilder,
+    verifyReceipt: true,
+    receiptSigningPubkey: PUBKEY,
+  });
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe("verifyReceipt channel-paid shape", () => {
+  it("agrees with the Python SDK on a fixture-key channel receipt", () => {
+    const parsed = verifyReceipt(SIGNED, BODY, PUBKEY, BIND);
+    expect(parsed.scheme).toBe("kasgate-receipt-v1");
+    expect("payment_kind" in parsed && parsed.payment_kind === "channel").toBe(true);
+    const channel = parsed as ChannelDeliveryReceipt;
+    expect(channel.channel_id).toBe(CHANNEL_ID);
+    expect(channel.sequence).toBe(SEQUENCE);
+    expect(channel.settled_sompi).toBe(SETTLED);
+    expect("txid" in channel).toBe(false);
+    expect(bytesToHex(sha256(jcsDumps(canonicalChannelReceipt(channel))))).toBe(
+      VECTOR.channel_canonical_jcs_sha256,
+    );
+  });
+
+  it("keeps on-chain canonicalReceipt() byte-identical to the Python SDK", () => {
+    const parsed = verifyReceipt(ONCHAIN_RECEIPT, ONCHAIN_BODY, PUBKEY);
+    expect("txid" in parsed).toBe(true);
+    const onchain = parsed as DeliveryReceipt;
+    const jcs = jcsDumps(canonicalReceipt(onchain));
+    expect(new TextDecoder().decode(jcs)).toBe(VECTOR.onchain_canonical_jcs_utf8);
+    expect(bytesToHex(sha256(jcs))).toBe(VECTOR.onchain_canonical_jcs_sha256);
+  });
+
+  it("rejects a receipt whose payment_kind was dropped", () => {
+    const tampered = { ...SIGNED };
+    delete tampered.payment_kind;
+    expect(() => verifyReceipt(tampered, BODY, PUBKEY)).toThrow(ReceiptInvalid);
+  });
+
+  it.each([
+    ["channel_id", "cd".repeat(32)],
+    ["sequence", SEQUENCE + 1],
+    ["settled_sompi", SETTLED + 1n],
+  ] as const)("rejects a swapped %s binding", (field, value) => {
+    const tampered = { ...SIGNED, [field]: typeof value === "bigint" ? Number(value) : value };
+    expect(() => verifyReceipt(tampered, BODY, PUBKEY, BIND)).toThrow(ReceiptInvalid);
+    const other = signChannelReceipt({
+      ...SIGNED,
+      [field]: typeof value === "bigint" ? value : value,
+    });
+    expect(() => verifyReceipt(other, BODY, PUBKEY, BIND)).toThrow(ReceiptInvalid);
+  });
+
+  it("rejects a changed body", () => {
+    const flipped = Uint8Array.from(BODY, (byte, i) => (i === 0 ? byte ^ 1 : byte));
+    expect(() => verifyReceipt(SIGNED, flipped, PUBKEY)).toThrow(ReceiptInvalid);
+  });
+
+  it("rejects a channel receipt that includes txid", () => {
+    expect(() => verifyReceipt({ ...SIGNED, txid: "aa".repeat(32) }, BODY, PUBKEY)).toThrow(/txid/);
+  });
+
+  it("rejects a signature from the wrong key", () => {
+    expect(() => verifyReceipt(SIGNED, BODY, WRONG_KEY)).toThrow(ReceiptInvalid);
+  });
+
+  it("rejects an expired key_id", () => {
+    expect(() =>
+      verifyReceipt(SIGNED, BODY, [
+        {
+          key_id: PUBKEY,
+          pubkey: PUBKEY,
+          valid_from: "2026-01-01T00:00:00.000Z",
+          valid_until: "2026-12-03T09:15:00.000Z",
+        },
+      ]),
+    ).toThrow(/validity window/);
+  });
+
+  it("accepts a published, unexpired key set", () => {
+    const parsed = verifyReceipt(
+      SIGNED,
+      BODY,
+      [
+        {
+          key_id: PUBKEY,
+          pubkey: PUBKEY,
+          valid_from: "2026-01-01T00:00:00.000Z",
+          valid_until: null,
+        },
+      ],
+      BIND,
+    );
+    expect(parsed.key_id).toBe(PUBKEY);
+  });
+
+  it("parses settled_sompi larger than MAX_SAFE_INTEGER from raw JSON as BigInt", () => {
+    const huge = 9007199254740993n;
+    const fields = signChannelReceipt({
+      ...SIGNED,
+      settled_sompi: huge,
+      response_sha256: bytesToHex(sha256(BODY)),
+    });
+    const raw = JSON.stringify(fields, (_key, value) => (typeof value === "bigint" ? value.toString() : value));
+    // JSON.stringify turned the bigint into a string; rebuild a raw JSON number.
+    const rawNumber = raw.replace(`"settled_sompi":"${huge.toString()}"`, `"settled_sompi":${huge.toString()}`);
+    const parsed = verifyReceipt(rawNumber, BODY, PUBKEY, { ...BIND, settledSompi: huge });
+    expect((parsed as ChannelDeliveryReceipt).settled_sompi).toBe(huge);
+  });
+});
+
+describe("KasGateClient.enforceChannelReceipt", () => {
+  it("verifies a receipt from the X-KasGate-Receipt header", async () => {
+    const fetchImpl = vi.fn(async (input) => {
+      throw new Error(`unexpected fetch ${String(input)}`);
+    }) as unknown as typeof fetch;
+    const raw = responseWithUrl(
+      BODY,
+      { status: 200, headers: { "X-KasGate-Receipt": encodeReceipt(SIGNED) } },
+      GATEWAY,
+    );
+    await client(fetchImpl).enforceChannelReceipt(raw, {
+      channelId: CHANNEL_ID,
+      sequence: SEQUENCE,
+      settledSompi: SETTLED,
+    });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("verifies a receipt from the X-KasGate-Receipt trailer", async () => {
+    const fetchImpl = vi.fn(async (input) => {
+      throw new Error(`unexpected fetch ${String(input)}`);
+    }) as unknown as typeof fetch;
+    const raw = responseWithUrl(BODY, { status: 200 }, GATEWAY);
+    Object.defineProperty(raw, "trailers", {
+      value: Promise.resolve(new Headers({ "X-KasGate-Receipt": encodeReceipt(SIGNED) })),
+    });
+    await client(fetchImpl).enforceChannelReceipt(raw, {
+      channelId: CHANNEL_ID,
+      sequence: SEQUENCE,
+      settledSompi: SETTLED,
+    });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("falls back to GET /v1/receipts/channel:<id>:<seq>", async () => {
+    const fetchImpl = vi.fn(async (input) => {
+      const url = String(input);
+      expect(url.includes(`/v1/receipts/channel:${CHANNEL_ID}:${SEQUENCE}`) || url.includes(encodeURIComponent(`channel:${CHANNEL_ID}:${SEQUENCE}`))).toBe(true);
+      return new Response(JSON.stringify(SIGNED), { status: 200, headers: { "content-type": "application/json" } });
+    }) as unknown as typeof fetch;
+    const raw = responseWithUrl(BODY, { status: 200 }, GATEWAY);
+    await client(fetchImpl).enforceChannelReceipt(raw, {
+      channelId: CHANNEL_ID,
+      sequence: SEQUENCE,
+      settledSompi: SETTLED,
+    });
+    expect(fetchImpl).toHaveBeenCalled();
+  });
+
+  it("throws ReceiptMissing when the lookup is 404", async () => {
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ error: "receipt_not_found" }), { status: 404 })) as unknown as typeof fetch;
+    const raw = responseWithUrl(BODY, { status: 200 }, GATEWAY);
+    await expect(
+      client(fetchImpl).enforceChannelReceipt(raw, {
+        channelId: CHANNEL_ID,
+        sequence: SEQUENCE,
+        settledSompi: SETTLED,
+      }),
+    ).rejects.toBeInstanceOf(ReceiptMissing);
+  });
+
+  it("throws ReceiptInvalid when the lookup is 503", async () => {
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ error: "service_unavailable" }), { status: 503 })) as unknown as typeof fetch;
+    const raw = responseWithUrl(BODY, { status: 200 }, GATEWAY);
+    await expect(
+      client(fetchImpl).enforceChannelReceipt(raw, {
+        channelId: CHANNEL_ID,
+        sequence: SEQUENCE,
+        settledSompi: SETTLED,
+      }),
+    ).rejects.toSatisfy((err: unknown) => err instanceof ReceiptInvalid && /503/.test(String(err)));
+  });
+
+  it("fails a 402 without looking up a receipt", async () => {
+    const fetchImpl = vi.fn(async (input) => {
+      throw new Error(`unexpected fetch ${String(input)}`);
+    }) as unknown as typeof fetch;
+    const raw = responseWithUrl(
+      JSON.stringify({
+        error: "channel_payment_rejected",
+        reason: "channels_disabled",
+        message: "off",
+      }),
+      { status: 402, headers: { "content-type": "application/json" } },
+      GATEWAY,
+    );
+    await expect(
+      client(fetchImpl).enforceChannelReceipt(raw, {
+        channelId: CHANNEL_ID,
+        sequence: SEQUENCE,
+        settledSompi: SETTLED,
+      }),
+    ).rejects.toBeInstanceOf(PaymentRejectedError);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+});

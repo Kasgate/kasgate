@@ -1,0 +1,21 @@
+{
+  "comment": "Signed by packages/buyer-sdk (Python) verify_receipt using tests/fixtures/kasgate-receipt-v1/keypair.json. Interop vector for JS verifyReceipt.",
+  "body_utf8": "{\"ok\":true,\"source\":\"channel\"}",
+  "receipt": {
+    "channel_id": "abababababababababababababababababababababababababababababababab",
+    "endpoint_slug": "kas-price",
+    "key_id": "64b520d8c95fba4d8f0eca676c67bde05fe6e5a603fde70278b1907139074936",
+    "payment_kind": "channel",
+    "request_sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+    "response_sha256": "d0ccd715116f0f9ea603bbbb52f9c9346462abce747f61756448bb568ec2e80a",
+    "response_status": 200,
+    "scheme": "kasgate-receipt-v1",
+    "sequence": 3,
+    "settled_at": "2026-12-03T09:15:00.000Z",
+    "settled_sompi": 180000000,
+    "gateway_signature": "08ed9596b2d89e3108a7a80af12a7c2f2225c7e8f9ede7961afbdd7f0ddca3d78b47536abd6bd9ac81498141b2ba663b41a2f572a2f0aa0071869be5bfa16807"
+  },
+  "channel_canonical_jcs_sha256": "cc4c0cde69c1b71dd5e85fa5efc16940fa571f354ce084d95e6c2329c278bfd3",
+  "onchain_canonical_jcs_sha256": "f0294a2073b83e2c4374f09b640c4db7700a55165a73ae701582de0777a84974",
+  "onchain_canonical_jcs_utf8": "{\"endpoint_slug\":\"kas-price\",\"key_id\":\"64b520d8c95fba4d8f0eca676c67bde05fe6e5a603fde70278b1907139074936\",\"request_sha256\":\"1c9c7f10bdc6e80913f22a0db4b4e1ee5e851f6ca4338e990c96bc385d45e708\",\"response_sha256\":\"4062edaf750fb8074e7e83e0c9028c94e32468a8b6f1614774328ef045150f93\",\"response_status\":200,\"scheme\":\"kasgate-receipt-v1\",\"settled_at\":\"2026-12-03T09:15:00.000Z\",\"txid\":\"fa4fc480ea3f20d76315b235a7a2c1c64abc1f4f07a7b814d9a3ebfcedc6a9a8\"}"
+}
