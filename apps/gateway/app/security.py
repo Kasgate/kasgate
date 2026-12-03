@@ -33,6 +33,7 @@ from app.deps import get_db_session, get_redis
 from app.models import Merchant
 from app.schemas import (
     AUTH_PURPOSE,
+    HEADER_CHANNEL_VOUCHER,
     HEADER_FAILED_DELIVERY_CREDIT,
     HEADER_K402_PAYMENT,
     HEADER_PAYMENT_REQUIRED,
@@ -98,6 +99,7 @@ PAYMENT_HEADERS: frozenset[str] = frozenset(
         HEADER_FAILED_DELIVERY_CREDIT.lower(),
         HEADER_RESPONSE_HASH.lower(),
         HEADER_RECEIPT.lower(),
+        HEADER_CHANNEL_VOUCHER.lower(),
     }
 )
 FORBIDDEN_UPSTREAM_HEADER_NAMES: frozenset[str] = (

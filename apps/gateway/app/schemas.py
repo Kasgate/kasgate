@@ -73,6 +73,9 @@ HEADER_TRIAL_LIMIT = "X-KasGate-Trial-Limit"
 HEADER_TRIAL_REMAINING = "X-KasGate-Trial-Remaining"
 # Failed-delivery auto-credit: on the failing response when the call was credited back to prepaid there and then.
 HEADER_FAILED_DELIVERY_CREDIT = "X-KasGate-Credit"
+# kasgate-channels-v1 (testnet-10): the buyer-signed cumulative voucher on a channel-paid call.
+HEADER_CHANNEL_VOUCHER = "X-KasGate-Channel-Voucher"
+CHANNEL_SCHEME = "kasgate-channel-v1"
 HEADER_RESPONSE_HASH = "X-KasGate-Response-Hash"
 HEADER_RECEIPT = "X-KasGate-Receipt"
 # CONTRACT v2.14: failed-delivery credits returned by signed POST /v1/prepaid/credits/status.
@@ -871,8 +874,21 @@ class PrepaidOffer(StrictModel):
 
 # CONTRACT v2.10: a fresh-challenge 402 body lists the kaspa-exact-v1 terms, the k402 offer and the kaspa-x402
 # `exact` (kaspa-exact-v2) entry; each client family skips the schemes it does not know.
+class ChannelOffer(StrictModel):
+    """kasgate-channels-v1: pay this endpoint from an open covenant channel (testnet-10 only)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    scheme: Literal["kasgate-channel-v1"] = "kasgate-channel-v1"
+    network: Literal["kaspa:testnet-10"] = "kaspa:testnet-10"
+    price_sompi: int = Field(gt=0)
+    header: Literal["X-KasGate-Channel-Voucher"] = "X-KasGate-Channel-Voucher"
+    params_url: str
+    open_url: Literal["/v1/channels"] = "/v1/channels"
+
+
 PaymentOffer = Annotated[
-    PaymentRequired | K402UtxoOffer | ExactV2Requirements | PrepaidOffer, Field(discriminator="scheme")
+    PaymentRequired | K402UtxoOffer | ExactV2Requirements | PrepaidOffer | ChannelOffer, Field(discriminator="scheme")
 ]
 
 
@@ -1234,6 +1250,8 @@ class EndpointRead(ReadModel):
     prepaid_expiry_days: int | None = None
     created_at: datetime
     updated_at: datetime
+    node_health: "NodeHealth | None" = None
+    """kasrelay-v1: same object as on catalog/directory entries for kaspa-node endpoints; null otherwise."""
 
     @computed_field  # type: ignore[prop-decorator]
     @property
@@ -2355,6 +2373,9 @@ WebhookEventType = Literal[
     "prepaid.credit.expired",
     "prepaid.credit.failed_delivery",
     "prepaid.credit.failed_delivery_shortfall",
+    "channel.opened",
+    "channel.closed",
+    "channel.refunded",
 ]
 WebhookDeliveryStatus = Literal["pending", "delivering", "succeeded", "dead"]
 _LOCAL_HOST_SUFFIXES = (".localhost", ".local", ".internal", ".lan", ".home.arpa", ".localdomain")
