@@ -14,8 +14,17 @@ import { ConfigurationError } from "./errors.js";
 const CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
 const PERSONAL_MESSAGE_KEY = utf8ToBytes("PersonalMessageSigningHash");
 export const ADDRESS_VERSION_PUBKEY = 0;
+/** Compressed ECDSA public-key address version; 33-byte payload. */
+export const ADDRESS_VERSION_PUBKEY_ECDSA = 1;
 /** Script-hash (P2SH) address version; `kaspatest:p…` for a channel redeem script. */
 export const ADDRESS_VERSION_SCRIPT_HASH = 8;
+
+const ADDRESS_PAYLOAD_LENGTH: { readonly [version: number]: number } = {
+  [ADDRESS_VERSION_PUBKEY]: 32,
+  [ADDRESS_VERSION_PUBKEY_ECDSA]: 33,
+  [ADDRESS_VERSION_SCRIPT_HASH]: 32,
+};
+
 const GENERATORS: readonly bigint[] = [
   0x98f2bc8e61n,
   0x79b76d99e2n,
@@ -78,11 +87,22 @@ function requireTestnetPrefix(prefix: string): string {
   return prefix;
 }
 
-/** Encode a Kaspa address from a version byte and payload. Testnet-10 only (`kaspatest:`); mainnet is refused. */
+/** Encode a Kaspa address from a version byte and payload. Testnet-10 only (`kaspatest:`); mainnet is refused.
+ * Known versions: 0 Schnorr pubkey / 32 bytes, 1 ECDSA / 33 bytes, 8 P2SH / 32 bytes.
+ */
 export function addressFromPayload(prefix: string, version: number, payload: Uint8Array): string {
   const prefixColon = requireTestnetPrefix(prefix);
   if (!Number.isInteger(version) || version < 0 || version > 255) {
     throw new ConfigurationError("address version must be a byte");
+  }
+  const expectedLength = ADDRESS_PAYLOAD_LENGTH[version];
+  if (expectedLength === undefined) {
+    throw new ConfigurationError("unsupported address version");
+  }
+  if (!(payload instanceof Uint8Array) || payload.length !== expectedLength) {
+    throw new ConfigurationError(
+      `address payload must be a Uint8Array of ${expectedLength} bytes for version ${version}`,
+    );
   }
   const groups = toFiveBitGroups(Uint8Array.of(version, ...payload));
   const prefixValues = [...prefixColon.slice(0, -1)].map((ch) => ch.charCodeAt(0) & 31);

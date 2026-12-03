@@ -846,8 +846,11 @@ Push encodings:
   when the top bit of the top byte is set. Example: 128 → `02 80 00`, 864000 → `03 00 2f 0d`, 2_000_000 → `03 80 84 1e`.
 
 Pinned-case offsets in the 493-byte redeem (P2PK treasury of 36 bytes, `network = 0x02`, `timeout_daa = 864000`,
-`max_miner_fee = 2_000_000`): seller @ 37 (33 bytes), network @ 119 (`01 02`), buyer @ 138 (33), seller @ 223 (33),
-treasury_spk @ 282 (37), max_miner_fee @ 327 (`03 80 84 1e`), buyer @ 343 (33), max_miner_fee @ 388 (`03 80 84 1e`),
+`max_miner_fee = 2_000_000`). Each offset is the index of the push length byte (the first byte of that argument's
+push encoding), not the first payload byte. For a 32-byte key the length byte is `0x20` and the key starts at
+offset+1; for `network`, the length byte `0x01` is at 119 and the network byte is at 120. Offsets: seller @ 37
+(33 bytes), network @ 119 (`01 02`), buyer @ 138 (33), seller @ 223 (33), treasury_spk @ 282 (37),
+max_miner_fee @ 327 (`03 80 84 1e`), buyer @ 343 (33), max_miner_fee @ 388 (`03 80 84 1e`),
 timeout_daa @ 436 (`03 00 2f 0d`), buyer @ 452 (33). Length is
 `277 + 33×5 + len(push(treasury_spk)) + 2 + len(push_int(timeout_daa)) + 2×len(push_int(max_miner_fee))`.
 Offsets after a variable-length push shift by the change in that push's size; no jump offsets inside the skeleton

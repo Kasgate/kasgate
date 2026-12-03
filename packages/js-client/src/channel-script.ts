@@ -116,27 +116,51 @@ export function pushInt(value: bigint): Uint8Array {
   return pushData(Uint8Array.from(bytes));
 }
 
+function requireBytes(name: string, value: unknown, length: number): Uint8Array {
+  if (!(value instanceof Uint8Array) || value.length !== length) {
+    throw new ConfigurationError(`${name} must be a Uint8Array of ${length} bytes`);
+  }
+  return value;
+}
+
+function requireTreasurySpk(value: unknown): Uint8Array {
+  if (!(value instanceof Uint8Array)) {
+    throw new ConfigurationError("treasurySpk must be a Uint8Array");
+  }
+  return value;
+}
+
+function requireTimeoutDaa(value: unknown): bigint {
+  if (typeof value !== "bigint" || value < 0n || value >= 2n ** 32n) {
+    throw new ConfigurationError("timeoutDaa must be a bigint in the range 0 <= v < 2**32");
+  }
+  return value;
+}
+
+function requireMaxMinerFee(value: unknown): bigint {
+  if (typeof value !== "bigint" || value < -MAX_SCRIPT_INT || value > MAX_SCRIPT_INT) {
+    throw new ConfigurationError("maxMinerFee must be a bigint satisfying |v| <= 2**63-1");
+  }
+  return value;
+}
+
 /** Render the channel redeem script. Throws if the arguments are illegal or not testnet-10. */
 export function renderChannelRedeem(args: ChannelRedeemArgs): Uint8Array {
-  if (args.buyer.length !== 32 || args.seller.length !== 32) {
-    throw new RangeError("pubkeys must be 32 bytes");
-  }
+  const buyer = requireBytes("buyer", args.buyer, 32);
+  const seller = requireBytes("seller", args.seller, 32);
+  const treasurySpk = requireTreasurySpk(args.treasurySpk);
   if (!Number.isInteger(args.network) || args.network !== CHANNEL_NETWORK_BYTE_TESTNET) {
     throw new ConfigurationError("channel scripts are testnet-10 only (network byte 0x02)");
   }
-  if (args.timeoutDaa < 0n || args.timeoutDaa >= 2n ** 32n) {
-    throw new RangeError("timeoutDaa must be 0 <= v < 2**32");
-  }
-  if (args.maxMinerFee < -MAX_SCRIPT_INT || args.maxMinerFee > MAX_SCRIPT_INT) {
-    throw new RangeError("maxMinerFee must satisfy |v| < 2**63");
-  }
+  const timeoutDaa = requireTimeoutDaa(args.timeoutDaa);
+  const maxMinerFee = requireMaxMinerFee(args.maxMinerFee);
   const encoded = {
-    buyer: pushData(args.buyer),
-    seller: pushData(args.seller),
-    treasury_spk: pushData(args.treasurySpk),
+    buyer: pushData(buyer),
+    seller: pushData(seller),
+    treasury_spk: pushData(treasurySpk),
     network: pushData(Uint8Array.of(args.network)),
-    timeout_daa: pushInt(args.timeoutDaa),
-    max_miner_fee: pushInt(args.maxMinerFee),
+    timeout_daa: pushInt(timeoutDaa),
+    max_miner_fee: pushInt(maxMinerFee),
   };
   const chunks = PARTS.map((part, i) => {
     const constant = CONST_BYTES[i];

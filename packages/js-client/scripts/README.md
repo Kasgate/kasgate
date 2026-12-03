@@ -20,9 +20,9 @@ Do not edit `PARTS` by hand. The TypeScript renderer pins testnet-10 (`network` 
    cargo build --release -p silverscript-lang --bin silverc
    ```
 
-3. Compile the source with sentinel constructor arguments and stitch the constant segments between
-   those sentinels. The derivation used for this pin is documented with the KBE-14 notes
-   (`/workspace/kg-notes/kbe14/derive_template.py` on the engineering box). Prove the new template
-   against `silverc` on many argument variants (every script-num size class, all 256 network bytes at
-   the template layer, treasury lengths, and a large random corpus) before regenerating the TypeScript
-   and the fixtures under `tests/fixtures/channel-script/`.
+3. Compile the source with sentinel constructor arguments whose canonical push encodings are unique
+   byte strings. Locate every occurrence of those encodings in the compiled bytecode, split it into
+   constant segments and argument slots, and write the result as `channel-template.json`. Prove the
+   new template against `silverc` on many argument variants (every script-num size class, all 256
+   network bytes at the template layer, treasury lengths, and a large random corpus) before
+   regenerating the TypeScript and the fixtures under `tests/fixtures/channel-script/`.

@@ -16,6 +16,7 @@ import {
 } from "../src/index.js";
 import {
   ADDRESS_VERSION_PUBKEY,
+  ADDRESS_VERSION_PUBKEY_ECDSA,
   ADDRESS_VERSION_SCRIPT_HASH,
   BuyerKey,
   decodeP2pkAddress,
@@ -145,12 +146,28 @@ describe("rejections and mainnet guards", () => {
   };
 
   it("rejects illegal constructor arguments the same way silverc does", () => {
-    expect(() => renderChannelRedeem({ ...base, timeoutDaa: 2n ** 32n })).toThrow(RangeError);
-    expect(() => renderChannelRedeem({ ...base, timeoutDaa: -1n })).toThrow(RangeError);
-    expect(() => renderChannelRedeem({ ...base, maxMinerFee: 2n ** 63n })).toThrow(RangeError);
-    expect(() => renderChannelRedeem({ ...base, maxMinerFee: -(2n ** 63n) })).toThrow(RangeError);
-    expect(() => renderChannelRedeem({ ...base, buyer: new Uint8Array(31) })).toThrow(RangeError);
-    expect(() => renderChannelRedeem({ ...base, seller: new Uint8Array(33) })).toThrow(RangeError);
+    expect(() => renderChannelRedeem({ ...base, timeoutDaa: 2n ** 32n })).toThrow(ConfigurationError);
+    expect(() => renderChannelRedeem({ ...base, timeoutDaa: -1n })).toThrow(ConfigurationError);
+    expect(() => renderChannelRedeem({ ...base, maxMinerFee: 2n ** 63n })).toThrow(ConfigurationError);
+    expect(() => renderChannelRedeem({ ...base, maxMinerFee: -(2n ** 63n) })).toThrow(ConfigurationError);
+    expect(() => renderChannelRedeem({ ...base, buyer: new Uint8Array(31) })).toThrow(ConfigurationError);
+    expect(() => renderChannelRedeem({ ...base, seller: new Uint8Array(33) })).toThrow(ConfigurationError);
+  });
+
+  it("rejects mistyped constructor arguments with ConfigurationError", () => {
+    const asBytes = (value: unknown) => value as Uint8Array;
+    const asBig = (value: unknown) => value as bigint;
+    expect(() => renderChannelRedeem({ ...base, timeoutDaa: asBig(864000) })).toThrow(ConfigurationError);
+    expect(() => renderChannelRedeem({ ...base, timeoutDaa: asBig(Number.NaN) })).toThrow(ConfigurationError);
+    expect(() => renderChannelRedeem({ ...base, maxMinerFee: asBig(2_000_000) })).toThrow(ConfigurationError);
+    expect(() => renderChannelRedeem({ ...base, maxMinerFee: asBig(Number.NaN) })).toThrow(ConfigurationError);
+    expect(() => renderChannelRedeem({ ...base, buyer: asBytes("a".repeat(32)) })).toThrow(ConfigurationError);
+    expect(() => renderChannelRedeem({ ...base, buyer: asBytes(Array(32).fill(0xa1)) })).toThrow(ConfigurationError);
+    expect(() => renderChannelRedeem({ ...base, seller: asBytes("b".repeat(32)) })).toThrow(ConfigurationError);
+    expect(() => renderChannelRedeem({ ...base, seller: asBytes(Array(32).fill(0xb1)) })).toThrow(ConfigurationError);
+    expect(() => renderChannelRedeem({ ...base, treasurySpk: asBytes(Array.from(treasurySpkBytes)) })).toThrow(
+      ConfigurationError,
+    );
   });
 
   it("refuses any network byte other than testnet-10 0x02, including mainnet 0x01", () => {
@@ -171,5 +188,45 @@ describe("rejections and mainnet guards", () => {
     expect(() => decodeP2pkAddress("kaspa:qqs3k2z5shwlyg3u4eqzq2f4u3h0p0p0p0p0p0p0p0p0p0p0p0p0p0p0p")).toThrow(
       /kaspatest/,
     );
+  });
+});
+
+describe("addressFromPayload versions and payload lengths", () => {
+  const schnorr = new Uint8Array(32).fill(0xa1);
+  const ecdsa = new Uint8Array(33).fill(0x02);
+  ecdsa[0] = 0x02;
+  const scriptHash = new Uint8Array(32).fill(0xc3);
+  const prefix = "kaspatest:";
+
+  it("encodes the three known versions with matching payload lengths", () => {
+    expect(addressFromPayload(prefix, ADDRESS_VERSION_PUBKEY, schnorr)).toBe(p2pkAddress(prefix, schnorr));
+    const ecdsaAddr = addressFromPayload(prefix, ADDRESS_VERSION_PUBKEY_ECDSA, ecdsa);
+    expect(ecdsaAddr.startsWith(prefix)).toBe(true);
+    expect(addressFromPayload(prefix, ADDRESS_VERSION_PUBKEY_ECDSA, ecdsa)).toBe(ecdsaAddr);
+    const p2shAddr = addressFromPayload(prefix, ADDRESS_VERSION_SCRIPT_HASH, scriptHash);
+    expect(p2shAddr.startsWith("kaspatest:p")).toBe(true);
+    expect(addressFromPayload(prefix, ADDRESS_VERSION_SCRIPT_HASH, scriptHash)).toBe(p2shAddr);
+  });
+
+  it("rejects a payload of the wrong length or type, and any unknown version", () => {
+    expect(() => addressFromPayload(prefix, ADDRESS_VERSION_PUBKEY, new Uint8Array(31))).toThrow(ConfigurationError);
+    expect(() => addressFromPayload(prefix, ADDRESS_VERSION_PUBKEY, new Uint8Array(33))).toThrow(ConfigurationError);
+    expect(() => addressFromPayload(prefix, ADDRESS_VERSION_PUBKEY_ECDSA, new Uint8Array(32))).toThrow(
+      ConfigurationError,
+    );
+    expect(() => addressFromPayload(prefix, ADDRESS_VERSION_PUBKEY_ECDSA, new Uint8Array(34))).toThrow(
+      ConfigurationError,
+    );
+    expect(() => addressFromPayload(prefix, ADDRESS_VERSION_SCRIPT_HASH, new Uint8Array(31))).toThrow(
+      ConfigurationError,
+    );
+    expect(() => addressFromPayload(prefix, ADDRESS_VERSION_SCRIPT_HASH, new Uint8Array(33))).toThrow(
+      ConfigurationError,
+    );
+    expect(() => addressFromPayload(prefix, 2, schnorr)).toThrow(/unsupported address version/);
+    expect(() => addressFromPayload(prefix, 7, schnorr)).toThrow(/unsupported address version/);
+    expect(() => addressFromPayload(prefix, 9, schnorr)).toThrow(ConfigurationError);
+    const plain = Array(32).fill(0xa1) as unknown as Uint8Array;
+    expect(() => addressFromPayload(prefix, ADDRESS_VERSION_PUBKEY, plain)).toThrow(ConfigurationError);
   });
 });
