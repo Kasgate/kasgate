@@ -1,0 +1,66 @@
+[
+  {
+    "case": "2-out payout 0.2 KAS",
+    "outputs_sompi": [
+      20000000,
+      20000000
+    ],
+    "wallet_estimator_mass": 2440,
+    "node": "accepted",
+    "txid": "731b308017e11a291b7262beffb7f61023d407236e4ec62fbaa50d82f1528597"
+  },
+  {
+    "case": "3-out payout 0.2 KAS change 0.2 KAS",
+    "outputs_sompi": [
+      20000000,
+      20000000,
+      20000000
+    ],
+    "wallet_estimator_mass": 84428,
+    "node": "rejected",
+    "message": "RPC Server (remote error) -> Rejected transaction 8d8e0ae9e4ea387c6ea3328111c6f3504bd0d3010795a75c9f2c9a1c04311432: failed to verify the signature script: script ran, but verification failed"
+  },
+  {
+    "case": "3-out payout 0.2 KAS change 0.6 KAS",
+    "outputs_sompi": [
+      20000000,
+      20000000,
+      60000000
+    ],
+    "wallet_estimator_mass": 77064,
+    "node": "accepted",
+    "txid": "1197976c1c212aad2f005574995f281be12596db034206ccf8c069861f1c7d6d"
+  },
+  {
+    "case": "2-out payout 0.6 KAS",
+    "outputs_sompi": [
+      60000000,
+      20000000
+    ],
+    "wallet_estimator_mass": 17284,
+    "node": "accepted",
+    "txid": "cea44f4891c02c662d9cdff9ca8c286cc8f7480e6e6b38aa5898a7326b31fd6d"
+  },
+  {
+    "case": "3-out payout 0.6 KAS change 0.2 KAS",
+    "outputs_sompi": [
+      60000000,
+      20000000,
+      20000000
+    ],
+    "wallet_estimator_mass": 77064,
+    "node": "rejected",
+    "message": "RPC Server (remote error) -> Rejected transaction a76d8c578edf7e999bf2f42cd25979cf7ce9574f0c7f469d8994191fe6f3c219: failed to verify the signature script: script ran, but verification failed"
+  },
+  {
+    "case": "3-out payout 0.6 KAS change 0.6 KAS",
+    "outputs_sompi": [
+      60000000,
+      20000000,
+      60000000
+    ],
+    "wallet_estimator_mass": 54964,
+    "node": "accepted",
+    "txid": "764fccd34fcd102d233c84f1c2bd3dfc350a4c4c31bf33d5f8eb4c1445780fb7"
+  }
+]

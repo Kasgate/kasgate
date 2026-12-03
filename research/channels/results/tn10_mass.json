@@ -1,0 +1,80 @@
+{
+  "mass_grid": [
+    {
+      "case": "2-out payout 0.2",
+      "outputs_sompi": [
+        20000000,
+        20000000
+      ],
+      "capacity_sompi": 41000000,
+      "tx_mass_total": 2440,
+      "storage_mass_value_only": 75610,
+      "standard_limit": 100000,
+      "standard": true
+    },
+    {
+      "case": "3-out payout 0.2 change 0.2",
+      "outputs_sompi": [
+        20000000,
+        20000000,
+        20000000
+      ],
+      "capacity_sompi": 61000000,
+      "tx_mass_total": 84428,
+      "storage_mass_value_only": 133607,
+      "standard_limit": 100000,
+      "standard": true
+    },
+    {
+      "case": "3-out payout 0.2 change 0.6",
+      "outputs_sompi": [
+        20000000,
+        20000000,
+        60000000
+      ],
+      "capacity_sompi": 101000000,
+      "tx_mass_total": 77064,
+      "storage_mass_value_only": 106766,
+      "standard_limit": 100000,
+      "standard": true
+    },
+    {
+      "case": "2-out payout 0.6",
+      "outputs_sompi": [
+        60000000,
+        20000000
+      ],
+      "capacity_sompi": 81000000,
+      "tx_mass_total": 17284,
+      "storage_mass_value_only": 54321,
+      "standard_limit": 100000,
+      "standard": true
+    },
+    {
+      "case": "3-out payout 0.6 change 0.2",
+      "outputs_sompi": [
+        60000000,
+        20000000,
+        20000000
+      ],
+      "capacity_sompi": 101000000,
+      "tx_mass_total": 77064,
+      "storage_mass_value_only": 106766,
+      "standard_limit": 100000,
+      "standard": true
+    },
+    {
+      "case": "3-out payout 0.6 change 0.6",
+      "outputs_sompi": [
+        60000000,
+        20000000,
+        60000000
+      ],
+      "capacity_sompi": 141000000,
+      "tx_mass_total": 54964,
+      "storage_mass_value_only": 76240,
+      "standard_limit": 100000,
+      "standard": true
+    }
+  ]
+}

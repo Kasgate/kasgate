@@ -4,6 +4,14 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
 
 ## Unreleased
 
+### Added: channel-close payout figures (KasRelay P3 a3)
+
+- `close_figures(settled)` and `check_close_outputs(...)` derive the covenant close split from the
+  existing `close_fee` rule (`max(ceil(settled*15/1000), 20_000_000)`): output 0 (merchant) =
+  `settled - fee`, output 1 (treasury) = the fee. The fee formula, treasury address, and mainnet
+  guards are unchanged. A settled amount below the 0.4 KAS closable threshold, or a 1-sompi
+  underpay of either output, is rejected.
+
 ### Fixed: buyer SDK paid-request timeout and unknown payment status (PRs #39, #42)
 
 - The Python and JS buyer SDKs no longer apply the short default HTTP timeout (5s in httpx) to the

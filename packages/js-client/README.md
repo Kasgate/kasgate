@@ -62,6 +62,12 @@ for (const item of found.items) {
 }
 ```
 
+## Channel protocol helpers
+
+`closeFee`, `closable`, `fitsCapacity`, `feeMass`, `networkFee` and `clampFeerate` match the Python channel SDK (PRs #41, #46, #47) using bigint integer math. Types `ChannelParams` (`GET /v1/channels/params`), `ChannelVoucher` and `ClosePlan` follow the gateway / Python schemas. Open, register, voucher signing and close construction are not in this package yet. Channels exist on testnet-10 only.
+
+The feerate clamp takes the mempool **relay** mass (compute mass including 100 grams per budget unit, storage mass excluded) and raises `min(estimate, cap // fee_mass)` to meet the 100 sompi/gram relay floor on `relay + 200` grams. It refuses only when that floor cannot be met under the cap, or when transaction mass exceeds 100,000.
+
 ## What is not ported
 
 This SDK mirrors the public Python `kasgate_client` methods that a TypeScript buyer needs for 402 payment, trials, signed prepaid reads and credit-status confirmation. The following Python surfaces are deliberately not ported:
@@ -71,6 +77,7 @@ This SDK mirrors the public Python `kasgate_client` methods that a TypeScript bu
 - Prepaid deposits (`prepaid_deposit`) and prepaid debit calls (`prepaid_request`)
 - Refund request and cancel (`prepaid_refund_request`, `prepaid_refund_cancel`); signed `GET /v1/prepaid/refunds/status` is ported
 - Merchant webhook signature helpers
+- Channel open, register, voucher/call, refund and close (protocol types and clamp helpers above are ported)
 - The MCP server (`packages/mcp-server`)
 
 ## Scripts
