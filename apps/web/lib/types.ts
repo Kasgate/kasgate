@@ -1055,3 +1055,30 @@ export interface WebhookDeliveryRead {
   delivered_at: IsoDateTime | null;
   created_at: IsoDateTime;
 }
+
+export type ChannelStatus = "open" | "closed" | "refunded";
+
+/** One covenant payment channel from GET /v1/merchant/channels (kasgate-channels-v1, Testnet-10 only). Amounts are sompi strings. */
+export interface ChannelRead {
+  channel_id: string;
+  covenant_id: string;
+  slug: string;
+  status: ChannelStatus;
+  buyer_pubkey: string;
+  capacity_sompi: Sompi;
+  price_sompi: Sompi;
+  funding_tx_id: string;
+  output_index: number;
+  last_sequence: number;
+  last_settled_sompi: Sompi;
+  close_fee_sompi: Sompi;
+  closable: boolean;
+  open_daa: number;
+  timeout_daa: number;
+  close_by_daa: number;
+  refund_after_daa: number;
+  close_by_approx_at: string | null;
+  close_tx_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
