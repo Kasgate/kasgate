@@ -1,0 +1,43 @@
+import type { Metadata } from "next";
+
+export const metadata: Metadata = {
+  title: "Selling Kaspa node access (Testnet)",
+  description: "List your Kaspa node as a paid KasGate endpoint and show its health to buyers. Kaspa testnet-10.",
+};
+
+export default function KasrelayDocsPage() {
+  return (
+    <div className="mx-auto max-w-3xl px-4 py-12">
+      <div className="flex items-center gap-3">
+        <h1 className="text-3xl font-bold tracking-tight text-zinc-50">Selling Kaspa node access</h1>
+        <span className="badge border-amber-800 bg-amber-950/50 font-mono text-amber-300">Testnet</span>
+      </div>
+      <p className="mt-4 text-zinc-400">
+        If you run a Kaspa testnet-10 node, you can sell access to it through KasGate. Buyers pay in testnet KAS for each call, and the directory shows them how healthy your node
+        is.
+      </p>
+
+      <h2 className="mt-10 text-xl font-medium text-zinc-100">For sellers</h2>
+      <ol className="mt-3 list-decimal space-y-3 pl-5 text-sm text-zinc-400">
+        <li>Put your node&apos;s API at a public URL. It must answer <code className="font-mono text-zinc-300">GET /v1/info</code>.</li>
+        <li>
+          In your dashboard, create an endpoint with that URL, set a price, and tick the kaspa-node role. Use the secret upstream header <code className="font-mono text-zinc-300">X-KasGate-Origin-Secret</code> so only KasGate can reach your node; health checks send only that header.
+        </li>
+        <li>Keep the endpoint active and listed in the public directory.</li>
+      </ol>
+      <p className="mt-3 text-sm text-zinc-400">
+        About once a minute, KasGate checks <code className="font-mono text-zinc-300">/v1/info</code> on your node. These checks are free and are not paid calls. Your endpoints
+        list shows the same health badge buyers see.
+      </p>
+
+      <h2 className="mt-10 text-xl font-medium text-zinc-100">For buyers</h2>
+      <ul className="mt-3 list-disc space-y-3 pl-5 text-sm text-zinc-400">
+        <li>
+          Find node endpoints by filtering the directory or catalog with <code className="font-mono text-zinc-300">role=kaspa-node</code>.
+        </li>
+        <li>Each one shows a health badge: Synced, Syncing or Down. Hover it for latency, uptime over the last 24 hours and the time of the last check.</li>
+        <li>You pay the listed price for each call you make to the node, the same way as any other paid endpoint.</li>
+      </ul>
+    </div>
+  );
+}
