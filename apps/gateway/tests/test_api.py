@@ -401,13 +401,13 @@ async def test_directory_is_public_listed_only_and_cached_for_30s(
     assert manifest.network == "kaspa:testnet-10"
     assert manifest.min_output_sompi == 20_000_000
     assert "max-age=30" in first.headers["cache-control"]
-    assert 0 < await redis.ttl("kasgate:directory:v1") <= 30
+    assert 0 < await redis.ttl("kasgate:directory:v2") <= 30
 
     await client.post("/v1/endpoints", json=endpoint_payload(slug="newly-listed"), headers=bearer(seeded))
     second = await client.get("/v1/directory")
     assert second.json() == first.json()
 
-    await redis.delete("kasgate:directory:v1")
+    await redis.delete("kasgate:directory:v2")
     third = await client.get("/v1/directory")
     assert {e["slug"] for e in third.json()["endpoints"]} == {"weather", "newly-listed"}
 
@@ -564,7 +564,7 @@ async def test_update_switches_between_kas_and_usd(client: httpx.AsyncClient, se
 
 
 async def test_directory_lists_usd_and_kas_prices(client: httpx.AsyncClient, seeded: Seed, redis: Any) -> None:
-    await redis.delete("kasgate:directory:v1")
+    await redis.delete("kasgate:directory:v2")
     await client.post(
         "/v1/endpoints",
         json=endpoint_payload(

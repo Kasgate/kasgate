@@ -11,6 +11,7 @@ from sqlalchemy import (
     Date,
     DateTime,
     Enum,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -959,4 +960,28 @@ class WebhookDelivery(Base):
         CheckConstraint("status IN ('pending', 'delivering', 'succeeded', 'dead')", name="status_known"),
         CheckConstraint("attempts >= 0", name="attempts_not_negative"),
         CheckConstraint("(status = 'succeeded') = (delivered_at IS NOT NULL)", name="delivered_at_iff_succeeded"),
+    )
+
+
+class SellerReputation(Base):
+    """kasgate-reputation-v1: one row per seller (endpoint_slug NULL) and per endpoint, rebuilt every 15 minutes."""
+
+    __tablename__ = "seller_reputation"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    seller_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("merchants.id", ondelete="CASCADE"), nullable=False
+    )
+    endpoint_slug: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    score: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    success_rate: Mapped[float | None] = mapped_column(Float, nullable=True)
+    counted_calls_30d: Mapped[int] = mapped_column(Integer, nullable=False)
+    distinct_payers_30d: Mapped[int] = mapped_column(Integer, nullable=False)
+    tenure_days: Mapped[int] = mapped_column(Integer, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    __table_args__ = (
+        Index("ix_seller_reputation_seller_id", "seller_id"),
+        Index("ix_seller_reputation_endpoint_slug", "endpoint_slug"),
+        CheckConstraint("score IS NULL OR score BETWEEN 0 AND 100", name="score_range"),
     )

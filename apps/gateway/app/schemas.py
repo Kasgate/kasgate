@@ -1529,6 +1529,22 @@ class TaxReportRow(BaseModel):
 # ---------------------------------------------------------------- public directory
 
 
+class Reputation(StrictModel):
+    """kasgate-reputation-v1: `score` is null ("new") until 5 distinct payers and 20 counted calls."""
+
+    score: int | None = Field(ge=0, le=100)
+    success_rate: float | None = Field(ge=0, le=1)
+    paid_calls_30d: int = Field(ge=0)
+    distinct_payers_30d: int = Field(ge=0)
+    tenure_days: int = Field(ge=0)
+    updated_at: datetime
+
+
+class SellerInfo(StrictModel):
+    display_name: str
+    reputation: Reputation
+
+
 class DirectoryEntry(BaseModel):
     slug: str
     name: str
@@ -1549,6 +1565,8 @@ class DirectoryEntry(BaseModel):
     0.6 KAS on-chain minimum and the 402 carries no kaspa-exact-v1 terms."""
     free_trial_calls: int = 0
     """CONTRACT v2.12: free trial calls per buyer key (kasgate-trial-v1); 0 = none."""
+    reputation: Reputation
+    seller: SellerInfo
 
 
 class DirectoryManifest(BaseModel):
@@ -1607,6 +1625,8 @@ class CatalogEndpoint(StrictModel):
     input_schema: dict[str, object] | None = None
     prepaid_only: bool = False
     free_trial_calls: int = 0
+    reputation: Reputation
+    seller: SellerInfo
 
 
 class ReceiptPubkey(StrictModel):
