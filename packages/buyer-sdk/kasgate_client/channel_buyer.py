@@ -526,6 +526,19 @@ class ChannelBuyer:
                         f"channel UTXO {record.funding_txid}:{record.output_index} not found at {address}"
                     )
                 entry = by_covenant[0]
+                if (
+                    spk_hex_of_entry(entry["utxoEntry"]["scriptPublicKey"])
+                    != expected_script_public_key(
+                        record.params, record.buyer_pubkey
+                    ).hex()
+                ):
+                    raise ChannelProtocolError(
+                        "on-chain channel output script differs from the locally compiled channel"
+                    )
+                if entry_amount(entry) != record.capacity_sompi:
+                    raise ChannelProtocolError(
+                        "on-chain channel amount differs from the local record"
+                    )
                 txid_found, index_found = entry_outpoint(entry)
                 record = record.model_copy(
                     update={"funding_txid": txid_found, "output_index": index_found}

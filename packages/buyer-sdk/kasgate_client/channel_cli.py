@@ -28,7 +28,7 @@ from .channel_merchant import (
     ChannelMerchant,
     read_key_file,
 )
-from .exceptions import ChannelNetworkError, KasGateError
+from .exceptions import ChannelNetworkError, ChannelStateError, KasGateError
 
 DEFAULT_GATEWAY = "http://localhost:8000"
 GATEWAY_ENV = "KASGATE_GATEWAY_URL"
@@ -115,13 +115,15 @@ async def _run_buyer(
                 "status": record.status,
             }
         txid = await buyer.refund(args.channel_id)
-        assert buyer.last_refund is not None
+        plan = buyer.last_refund
+        if plan is None:
+            raise ChannelStateError("refund finished without a recorded fee plan")
         return {
             "channel_id": args.channel_id,
             "refund_txid": txid,
             "status": "refunded",
-            "fee_sompi": buyer.last_refund.fee_sompi,
-            "feerate": buyer.last_refund.feerate,
+            "fee_sompi": plan.fee_sompi,
+            "feerate": plan.feerate,
         }
 
 

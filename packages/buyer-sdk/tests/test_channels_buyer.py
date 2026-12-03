@@ -476,7 +476,9 @@ async def test_refund_only_after_the_timeout_and_pays_the_buyer(env: Env) -> Non
         out["scriptPublicKey"]["script"]
         == kaspa.pay_to_address_script(kaspa.Address(BUYER_ADDRESS)).script
     )
-    assert CAPACITY - 100_000 < out["value"] < CAPACITY
+    assert (
+        CAPACITY - 2_000_000 < out["value"] < CAPACITY
+    )  # fee >= the 100 sompi/gram relay floor, <= the cap
     sigscript = bytes.fromhex(data["inputs"][0]["signatureScript"])
     assert (
         cp.REFUND_DISPATCH_TAG in sigscript
@@ -734,4 +736,51 @@ async def test_funding_and_refund_fees_follow_the_clamped_rate(env: Env) -> None
     await env.buyer.refund(cid)
     plan = env.buyer.last_refund
     assert plan is not None and 1 <= plan.feerate < 10_000_000
+    assert plan.fee_sompi <= 5_000_000
+
+
+async def test_refund_fallback_checks_the_script_and_amount_like_register(
+    env: Env,
+) -> None:
+    cid = await open_channel(env)
+    record = env.buyer.state(cid)
+    env.buyer._store.save(record.model_copy(update={"funding_txid": "c8" * 32}))
+    env.chain.daa = record.open_daa + record.params.timeout_daa
+    env.buyer._store.save(
+        env.buyer.state(cid).model_copy(update={"capacity_sompi": CAPACITY + 1})
+    )
+    with pytest.raises(ChannelProtocolError, match="amount"):
+        await env.buyer.refund(cid)
+    assert env.buyer.state(cid).status == "open"  # nothing was refunded
+
+
+def test_funding_prices_the_signed_size_with_16_inputs() -> None:
+    from channels_support import entry
+
+    from kasgate_client import channel_chain as cc
+
+    params = cp.ChannelParams.model_validate(
+        __import__("channels_support").gateway_params().model_dump(mode="json")
+    )
+    spk = kaspa.pay_to_address_script(kaspa.Address(BUYER_ADDRESS))
+    coins = [
+        entry(f"{i + 1:02x}" * 32, 0, 35_000_000, BUYER_ADDRESS, spk) for i in range(16)
+    ]
+    plan = cc.build_funding_tx(
+        coins,
+        kaspa.PrivateKey(BUYER_KEY),
+        BUYER_ADDRESS,
+        cp.redeem_script(params, BUYER_PUB),
+        500_000_000,
+        1,
+    )
+    assert len(plan.tx.to_dict()["inputs"]) == 16
+    signed = cc.relay_mass(
+        plan.tx
+    )  # measured on the signed transaction (66-byte sig scripts)
+    assert plan.fee_sompi >= cc.MIN_RELAY_FEERATE * signed
+    unsigned = cc._tx([cc._input(c) for c in coins], [(spk, 500_000_000), (spk, 1)], 0)
+    assert (
+        cc.relay_mass(unsigned) < signed - 500
+    )  # the unsigned size would have underpaid
     assert plan.fee_sompi <= 5_000_000
