@@ -7,12 +7,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { KasGateClient } from "../src/client.js";
 import { PaymentRejectedError, ReceiptInvalid, ReceiptMissing } from "../src/errors.js";
 import { encodeHeader } from "../src/protocol.js";
+import { RECEIPTS_PATH } from "../src/constants.js";
 import {
   CHANNEL_CANONICAL_RECEIPT_FIELDS,
   RECEIPT_TAG,
   canonicalChannelReceipt,
   canonicalReceipt,
   jcsDumps,
+  normalizeRequestTarget,
   requestSha256,
   taggedHash,
   verifyReceipt,
@@ -286,6 +288,50 @@ describe("verifyReceipt channel-paid shape", () => {
     expect((parsed as ChannelDeliveryReceipt).request_sha256).toBe(requestSha256(method, target, body));
   });
 
+  it("drops a trailing empty query like the gateway", () => {
+    expect(normalizeRequestTarget("/p/foo?")).toBe("/p/foo");
+    expect(requestSha256("GET", "/p/foo?", new Uint8Array())).toBe(requestSha256("GET", "/p/foo", new Uint8Array()));
+    const receipt = signChannelReceipt({
+      ...SIGNED,
+      request_sha256: requestSha256("GET", "/p/foo", new Uint8Array()),
+    });
+    const parsed = verifyReceipt(receipt, BODY, PUBKEY, {
+      ...BIND,
+      requestMethod: "GET",
+      requestTarget: "/p/foo?",
+      requestBody: new Uint8Array(),
+    });
+    expect((parsed as ChannelDeliveryReceipt).request_sha256).toBe(requestSha256("GET", "/p/foo", new Uint8Array()));
+  });
+
+  it("keeps a non-empty query a=1", () => {
+    const method = "GET";
+    const target = "/p/foo?a=1";
+    const body = new Uint8Array();
+    expect(normalizeRequestTarget(target)).toBe(target);
+    const receipt = signChannelReceipt({ ...SIGNED, request_sha256: requestSha256(method, target, body) });
+    const parsed = verifyReceipt(receipt, BODY, PUBKEY, {
+      ...BIND,
+      requestMethod: method,
+      requestTarget: target,
+      requestBody: body,
+    });
+    expect((parsed as ChannelDeliveryReceipt).request_sha256).toBe(requestSha256(method, target, body));
+    expect((parsed as ChannelDeliveryReceipt).request_sha256).not.toBe(requestSha256("GET", "/p/foo", body));
+  });
+
+  it("rejects bind values taken from the receipt lookup GET", () => {
+    const lookupTarget = `${RECEIPTS_PATH}/channel:${CHANNEL_ID}:${SEQUENCE}`;
+    expect(() =>
+      verifyReceipt(SIGNED, BODY, PUBKEY, {
+        ...BIND,
+        requestMethod: "GET",
+        requestTarget: lookupTarget,
+        requestBody: new Uint8Array(),
+      }),
+    ).toThrow(ReceiptInvalid);
+  });
+
   it("rejects a tampered request body", () => {
     const method = "POST";
     const target = "/p/weather";
@@ -388,6 +434,27 @@ describe("KasGateClient.enforceChannelReceipt", () => {
       GATEWAY,
     );
     await client(fetchImpl).enforceChannelReceipt(raw, BIND);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("rejects bind values taken from the receipt lookup GET", async () => {
+    const fetchImpl = vi.fn(async (input) => {
+      throw new Error(`unexpected fetch ${String(input)}`);
+    }) as unknown as typeof fetch;
+    const raw = responseWithUrl(
+      BODY,
+      { status: 200, headers: { "X-KasGate-Receipt": encodeReceipt(SIGNED) } },
+      GATEWAY,
+    );
+    const lookupTarget = `${RECEIPTS_PATH}/channel:${CHANNEL_ID}:${SEQUENCE}`;
+    await expect(
+      client(fetchImpl).enforceChannelReceipt(raw, {
+        ...BIND,
+        requestMethod: "GET",
+        requestTarget: lookupTarget,
+        requestBody: new Uint8Array(),
+      }),
+    ).rejects.toBeInstanceOf(ReceiptInvalid);
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
@@ -498,6 +565,16 @@ describe("requestSha256 CONTRACTS vector", () => {
   const vector = JSON.parse(readFileSync(vectorPath, "utf8")) as {
     hash_cases: { name: string; method: string; target: string; body_utf8: string; request_sha256: string }[];
   };
+
+  it("includes the empty-query and a=1 cases", () => {
+    const names = new Set(vector.hash_cases.map((entry) => entry.name));
+    expect(names).toContain("GET trailing empty query");
+    expect(names).toContain("GET with query a=1");
+    expect(names).toContain("GET /p/foo");
+    const byName = Object.fromEntries(vector.hash_cases.map((entry) => [entry.name, entry]));
+    expect(byName["GET trailing empty query"]!.request_sha256).toBe(byName["GET /p/foo"]!.request_sha256);
+    expect(byName["GET with query a=1"]!.request_sha256).not.toBe(byName["GET /p/foo"]!.request_sha256);
+  });
 
   it.each(vector.hash_cases)("$name matches the Python fingerprint", (entry) => {
     const body = new TextEncoder().encode(entry.body_utf8);

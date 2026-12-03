@@ -34,6 +34,7 @@ from kasgate_client.receipt import (
     RECEIPT_TAG,
     _point_mul,
     jcs_dumps,
+    normalize_request_target,
     request_sha256,
     tagged_hash,
 )
@@ -314,6 +315,47 @@ def test_post_with_body_binds_request_sha256() -> None:
     assert parsed.request_sha256 == request_sha256(method, target, body)
 
 
+def test_trailing_empty_query_hashes_like_the_gateway() -> None:
+    assert normalize_request_target("/p/foo?") == "/p/foo"
+    assert request_sha256("GET", "/p/foo?", b"") == request_sha256("GET", "/p/foo", b"")
+    receipt = sign_channel_receipt(
+        channel_fields(request_sha256=request_sha256("GET", "/p/foo", b""))
+    )
+    parsed = verify_receipt(
+        receipt,
+        BODY,
+        PUBKEY,
+        channel_id=CHANNEL_ID,
+        sequence=SEQUENCE,
+        settled_sompi=SETTLED,
+        request_method="GET",
+        request_target="/p/foo?",
+        request_body=b"",
+    )
+    assert parsed.request_sha256 == request_sha256("GET", "/p/foo", b"")
+
+
+def test_query_a_equals_1_is_kept() -> None:
+    method, target, body = "GET", "/p/foo?a=1", b""
+    assert normalize_request_target(target) == target
+    receipt = sign_channel_receipt(
+        channel_fields(request_sha256=request_sha256(method, target, body))
+    )
+    parsed = verify_receipt(
+        receipt,
+        BODY,
+        PUBKEY,
+        channel_id=CHANNEL_ID,
+        sequence=SEQUENCE,
+        settled_sompi=SETTLED,
+        request_method=method,
+        request_target=target,
+        request_body=body,
+    )
+    assert parsed.request_sha256 == request_sha256(method, target, body)
+    assert parsed.request_sha256 != request_sha256("GET", "/p/foo", b"")
+
+
 def test_tampered_request_body_is_rejected() -> None:
     method, target, body = "POST", "/p/weather", b'{"q":1}'
     receipt = sign_channel_receipt(
@@ -570,7 +612,9 @@ async def test_channel_buyer_verifies_receipt_from_the_header(tmp_path: Path) ->
 
 
 @pytest.mark.asyncio
-async def test_channel_buyer_binds_request_sha256_for_get_with_query(tmp_path: Path) -> None:
+async def test_channel_buyer_binds_request_sha256_for_get_with_query(
+    tmp_path: Path,
+) -> None:
     env = ReceiptEnv(tmp_path, mode="header", **verifying())
     cid = await open_channel(env)
     response = await env.buyer.call(cid, "GET", URL + "?city=hanoi")
@@ -580,7 +624,33 @@ async def test_channel_buyer_binds_request_sha256_for_get_with_query(tmp_path: P
 
 
 @pytest.mark.asyncio
-async def test_channel_buyer_binds_request_sha256_for_post_with_body(tmp_path: Path) -> None:
+async def test_channel_buyer_drops_a_trailing_empty_query_like_the_gateway(
+    tmp_path: Path,
+) -> None:
+    env = ReceiptEnv(tmp_path, mode="header", **verifying())
+    cid = await open_channel(env)
+    response = await env.buyer.call(cid, "GET", URL + "?")
+    assert response.status_code == 200
+    stored = next(iter(env.gw.store.values()))
+    assert stored["request_sha256"] == request_sha256("GET", URL, b"")
+    assert stored["request_sha256"] == request_sha256("GET", URL + "?", b"")
+
+
+@pytest.mark.asyncio
+async def test_channel_buyer_keeps_query_a_equals_1(tmp_path: Path) -> None:
+    env = ReceiptEnv(tmp_path, mode="header", **verifying())
+    cid = await open_channel(env)
+    response = await env.buyer.call(cid, "GET", URL + "?a=1")
+    assert response.status_code == 200
+    stored = next(iter(env.gw.store.values()))
+    assert stored["request_sha256"] == request_sha256("GET", URL + "?a=1", b"")
+    assert stored["request_sha256"] != request_sha256("GET", URL, b"")
+
+
+@pytest.mark.asyncio
+async def test_channel_buyer_binds_request_sha256_for_post_with_body(
+    tmp_path: Path,
+) -> None:
     env = ReceiptEnv(tmp_path, mode="header", **verifying())
     cid = await open_channel(env)
     response = await env.buyer.call(cid, "POST", URL, content=b'{"q":1}')
@@ -674,6 +744,7 @@ def test_verify_receipt_requires_a_key(tmp_path: Path) -> None:
             verify_receipt=True,
         )
 
+
 @pytest.mark.asyncio
 async def test_channel_buyer_rejects_disagreeing_header_and_trailer(
     tmp_path: Path,
@@ -697,7 +768,9 @@ def _onchain_payment_response(parsed: dict) -> str:
     ).to_header()
 
 
-def _onchain_paid(content: bytes, *, header: str | None = None, trailer: str | None = None):
+def _onchain_paid(
+    content: bytes, *, header: str | None = None, trailer: str | None = None
+):
     def handler(_request: httpx.Request, parsed: dict) -> httpx.Response:
         headers = {"PAYMENT-RESPONSE": _onchain_payment_response(parsed)}
         if header is not None:

@@ -1,6 +1,6 @@
 {
-  "comment": "request_sha256 fingerprints from CONTRACTS: SHA-256(METHOD + newline + target + newline + sha256(raw_body).hexdigest()). Signed channel receipts use tests/fixtures/kasgate-receipt-v1/keypair.json.",
-  "contracts_citation": "docs/CONTRACTS.md, Canonical object (signed bytes), request_sha256",
+  "comment": "request_sha256 fingerprints from CONTRACTS: SHA-256(METHOD + newline + target + newline + sha256(raw_body).hexdigest()). The target is normalized like apps/gateway/app/receipts.py _request_sha256: an empty query (trailing bare '?') is dropped, so /p/foo? hashes as /p/foo. Signed channel receipts use tests/fixtures/kasgate-receipt-v1/keypair.json.",
+  "contracts_citation": "docs/CONTRACTS.md, Canonical object (signed bytes), request_sha256; gateway empty-query rule in apps/gateway/app/receipts.py _request_sha256",
   "response_body_utf8": "{\"ok\":true,\"source\":\"channel\"}",
   "hash_cases": [
     {
@@ -23,6 +23,27 @@
       "target": "/p/weather",
       "body_utf8": "{\"q\":1}",
       "request_sha256": "1a11bbd0bac34b9cefb2b787c8b47658a9e5ba0bcb3f17cc8bfda92369bf80d6"
+    },
+    {
+      "name": "GET /p/foo",
+      "method": "GET",
+      "target": "/p/foo",
+      "body_utf8": "",
+      "request_sha256": "753ee512a5cecc4eff46bb2266ba6dfb62bb44e2d295cc676d9c77901c6b7649"
+    },
+    {
+      "name": "GET trailing empty query",
+      "method": "GET",
+      "target": "/p/foo?",
+      "body_utf8": "",
+      "request_sha256": "753ee512a5cecc4eff46bb2266ba6dfb62bb44e2d295cc676d9c77901c6b7649"
+    },
+    {
+      "name": "GET with query a=1",
+      "method": "GET",
+      "target": "/p/foo?a=1",
+      "body_utf8": "",
+      "request_sha256": "f5ed36fd691d0552374bb86408b9ea20c3ecff1909f2c8bf82c02a299b69a945"
     }
   ],
   "receipts": {

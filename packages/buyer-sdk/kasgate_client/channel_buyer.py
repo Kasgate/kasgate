@@ -82,6 +82,7 @@ from .exceptions import (
 from .receipt import (
     ChannelDeliveryReceipt,
     DeliveryReceipt,
+    normalize_request_target,
     parse_delivery_receipt,
     parse_x_kasgate_receipt_header,
     pick_header_or_trailer_receipt,
@@ -580,7 +581,9 @@ class ChannelBuyer:
             sequence=sequence,
             settled_sompi=settled_sompi,
             request_method=sent.method,
-            request_target=sent.url.raw_path.decode("latin-1"),
+            request_target=normalize_request_target(
+                sent.url.raw_path.decode("latin-1")
+            ),
             request_body=sent.content or b"",
         )
 

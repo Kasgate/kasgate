@@ -98,6 +98,7 @@ from .receipt import (
     ChannelDeliveryReceipt,
     DeliveryReceipt,
     ReceiptSigningPubkey,
+    normalize_request_target,
     request_sha256,
     verify_receipt,
 )
@@ -306,6 +307,7 @@ __all__ = [
     "prepaid_body_hash",
     "prepaid_receipt_of",
     "receipt_of",
+    "normalize_request_target",
     "request_sha256",
     "verify_receipt",
     "sompi_to_kas",
