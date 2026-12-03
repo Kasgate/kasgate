@@ -61,6 +61,10 @@ export class DustChangeError extends InsufficientFundsError {
 export class TransactionBuildError extends KasGateError {
 }
 
+export class ChannelProtocolError extends KasGateError {}
+
+export class ChannelTransactionError extends TransactionBuildError {}
+
 export class NetworkFeeTooHighError extends TransactionBuildError {
   readonly feeSompi: bigint;
   readonly capSompi: bigint;
