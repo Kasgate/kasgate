@@ -594,6 +594,10 @@ Outside Docker: `cd apps/gateway && alembic downgrade 0007_trials_webhooks && al
 
 If the downgrade refuses because refunds, ledger rows or expiry settings exist, export what you need and rebuild the database from scratch (`alembic downgrade base` or drop and recreate it, then `alembic upgrade head`). Revision 0009 and later stack on `0008_prepaid_refunds` unchanged.
 
+### Migration 0016 statement indexes
+
+Revision `0016_statement_indexes` creates `ix_settlements_merchant_occurred` and `ix_channels_merchant_updated` with plain `CREATE INDEX`, not `CREATE INDEX CONCURRENTLY`. Postgres takes a lock that briefly blocks writes on `settlements` and `channels` while the indexes build. Run `alembic upgrade head` (including a gateway start that applies it automatically) in a quiet window.
+
 ## 8. Optional own node
 
 Public nodes are the current choice. Run your own `kaspad` later for reliability: set `KASPA_RPC_URL` to it and the gateway connects with a fixed wRPC Borsh URL instead of the Resolver.
