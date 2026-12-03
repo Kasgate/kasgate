@@ -615,7 +615,7 @@ signatures in events.
    6. `ix_channels_merchant_id` added. 7. Channels are an explicit per-endpoint opt-in (`endpoints.channels_enabled`,
    default false); both this and `CHANNELS_ENABLED` must be true. 8. No USD field in v1 (KAS only).
 Timeout: `open_daa` = funding UTXO `blockDaaScore`; the contract lock is relative (`ageDaa`); voucher cutoff = `open_daa + timeout_daa − 36000`.
-Merge order: **#36 first, then #35**.
+Merge order: **#36 first (now on main), then #35**.
 
 ### Gateway half (03): routes, payment path, 402 scheme, merchant API, wiring
 

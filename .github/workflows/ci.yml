@@ -127,3 +127,27 @@ jobs:
       - name: Tests
         run: npm test
 
+
+  kasrelay-compose:
+    name: KasRelay kit (compose config, pinned images)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: examples/kaspa-node-provider
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Relay build context present
+        run: test -f relay/Dockerfile
+      - name: Base images pinned by digest
+        run: |
+          grep -Eq '^FROM [^ ]+:[^ @]+@sha256:[0-9a-f]{64}$' relay/Dockerfile
+          grep -Eq 'KASPAD_IMAGE:-[^}]+:[^}@]+@sha256:[0-9a-f]{64}\}' docker-compose.yml
+      - name: Compose config validates
+        env:
+          KASPAD_NETWORK_ARG: --testnet --netsuffix=10
+          KASPAD_WRPC_PORT: "18210"
+          RELAY_NETWORK: testnet-10
+          RELAY_ORIGIN_SECRET: ci-only-placeholder-secret-not-used-anywhere-0000
+          RELAY_PUBLIC_PORT: "8545"
+        run: docker compose config --quiet
