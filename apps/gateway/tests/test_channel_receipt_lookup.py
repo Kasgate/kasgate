@@ -209,12 +209,12 @@ async def test_txid_and_prepaid_lookups_are_unchanged(
     found_tx = await client.get(f"/v1/receipts/{tx}")
     assert found_tx.status_code == 200
     assert found_tx.headers["Cache-Control"] == "public, max-age=60"
-    assert found_tx.json() == json.loads(await redis.get(receipt_redis_key(tx)))  # type: ignore[arg-type]
+    assert found_tx.json() == json.loads(await redis.get(receipt_redis_key(tx)))
     assert found_tx.content == str(await redis.get(receipt_redis_key(tx))).encode("utf-8")
 
     found_prepaid = await client.get(f"/v1/receipts/{prepaid}")
     assert found_prepaid.status_code == 200
-    assert found_prepaid.json() == json.loads(await redis.get(receipt_redis_key(prepaid)))  # type: ignore[arg-type]
+    assert found_prepaid.json() == json.loads(await redis.get(receipt_redis_key(prepaid)))
 
     encoded_prepaid = await client.get("/v1/receipts/" + quote(prepaid, safe=""))
     assert encoded_prepaid.status_code == 200

@@ -192,7 +192,7 @@ Error codes: + payment_expired (402).
 
 ## CONTRACT v2.7 — agent discovery catalog (additive)
 GET /v1/catalog and GET /.well-known/x402 return CatalogPage{catalog_version:1, x402_version:2, scheme, asset, network, gateway_base_url, items, next_cursor, limit}.
-CatalogEndpoint{slug, name, description, methods, price_currency, price_sompi, price_kas, price_usd_micros, price_usd, network, schemes, paid_url, input_schema}. The catalog does not live-convert USD prices: price_sompi is null for USD-priced endpoints; the payable amount comes from GET /v1/quote/{slug} or the 402.
+CatalogEndpoint{slug, name, description, methods, price_currency, price_sompi, price_kas, price_usd_micros, price_usd, network, schemes, paid_url, input_schema, channel_price_sompi}. The catalog does not live-convert USD prices: price_sompi is null for USD-priced endpoints; the payable amount comes from GET /v1/quote/{slug} or the 402. `channel_price_sompi` is the effective channel increment when the endpoint is channel-eligible (KAS-priced, flat, not prepaid_only), otherwise null (KasRelay Phase 3 c1); it does not replace `price_sompi`. Directory entries carry the same field.
 `input_schema` is optional and is null today: the endpoints table has no schema column; the field is reserved and omitted-or-null rather than inferred from secrets.
 limit 1..200 (default 50); cursor is an opaque base64url token from next_cursor (422 if malformed); q is an optional case-insensitive substring on slug, name, or description (max 120).
 Only Endpoint.is_public_listed and is_active of an active Merchant are included. Never email, api keys, upstream URL, upstream headers, or merchant settlement addresses.
@@ -211,7 +211,7 @@ Errors: 401 missing or bad auth; 409 slug race (everything rolled back); 413 doc
 Mapping: one endpoint per operation, allowed_methods=[METHOD]. Path parameters use the existing suffix routing: GET /pets/{petId} has upstream <base>/pets and is called as /p/<slug>/<petId>. The proxy does not check the suffix against the template, the same as every endpoint today. Slugs are deterministic from operationId or method+path, with -2/-3 on collision against the global slug index. Each row is validated by constructing an EndpointCreate. HEAD, OPTIONS and TRACE, plus unsafe paths, are skipped with a reason.
 spec_url is fetched through the existing guarded upstream client (DNS pinned to a public IP). Redirects are followed by hand, at most 3, each re-checked, with a 10 s timeout; the 2 MiB cap is enforced while reading. Remote $ref and $dynamicRef are refused anywhere in the document; nothing is ever fetched for a reference. YAML uses safe_load with a nesting depth cap of 100, an alias cap of 1000, and a 2M-node expanded-size cap. Only OpenAPI 3.0.x and 3.1.x are accepted; Swagger 2.0 and OpenAPI 3.2 are rejected. There is no per-merchant endpoint limit in this version.
 Source of truth: apps/gateway/app/schemas.py (OpenApiImport*), app/openapi_import.py, app/api_routes.py::import_openapi. Narrative detail: docs/OPENAPI_IMPORT.md.
-Additive note (USD import): OpenApiImportRequest gains optional default_price_currency (KAS default) and default_price_usd_micros. A selection may include price_usd_micros. Exactly one price per currency: KAS imports send default_price_sompi and optional per-row price_sompi (each must pass compute_fee_split, >= 0.6 KAS) and omit USD fields; USD imports send default_price_usd_micros and optional per-row price_usd_micros (UsdMicros, 1 USD = 1_000_000 micros) and omit sompi fields. Preview rows and the preview envelope include price_currency, price_sompi (null on USD) and price_usd_micros (null on KAS). Created EndpointRead rows set price_currency and the matching price field, with the other null, satisfying ck_endpoints_price_matches_currency. Mixed or missing prices are 422 at their field location, e.g. ["body","selections",2,"price_sompi"].
+Additive note (USD import): OpenApiImportRequest gains optional default_price_currency (KAS default) and default_price_usd_micros. A selection may include price_usd_micros. Exactly one price per currency: KAS imports send default_price_sompi and optional per-row price_sompi (each must pass compute_fee_split, >= 0.6 KAS) and omit USD fields; USD imports send default_price_usd_micros and optional per-row price_usd_micros (UsdMicros, 1 USD = 1_000_000 micros) and omit sompi fields. Preview rows and the preview envelope include price_currency, price_sompi (null on USD) and price_usd_micros (null on KAS). Created EndpointRead rows set price_currency and the matching price field, with the other null, satisfying ck_endpoints_price_matches_currency. OpenAPI import ignores `channel_price_sompi` (imported endpoints leave it null; KasRelay Phase 3 c1). Mixed or missing prices are 422 at their field location, e.g. ["body","selections",2,"price_sompi"].
 
 ## CONTRACT v2.9 — k402 kaspa-utxo ingest (additive)
 Source: kaspa-402/k402 commit 63e1eae (PROTOCOL.md "v0.2", k402/schemes.py, k402/wallet.py HotWallet.pay). Research: K402_DIFF.md.
@@ -645,7 +645,7 @@ keys and NEVER builds, signs or submits a transaction: the merchant SDK builds, 
 | Symbol | Signature | Used by 03 for |
 |---|---|---|
 | `ChannelParamsOut` | `{network: "testnet-10", merchant_pubkey: hex32, treasury_address: str, timeout_daa: 864000, min_capacity_sompi: 500000000, max_miner_fee_sompi: 2000000, price_sompi: int>0, source_sha256: hex32, compiler_version: str, voucher_tag: "KasGate-Channel-Voucher-v1"}` | response model of `GET /v1/channels/params` |
-| `channel_params(endpoint, payout_address, settings) -> ChannelParamsOut` | `endpoint` has `slug`, `price_sompi`; `payout_address` = the merchant's `kaspa_address`; `settings` has `kaspa_network`, `kasgate_treasury_address`, `channels_enabled`. Raises `ChannelError` `payout_not_p2pk_schnorr` (422), `unsupported_price` (422, endpoint not fixed-KAS priced), `channels_disabled` (404) | params route |
+| `channel_params(endpoint, payout_address, settings) -> ChannelParamsOut` | `endpoint` has `slug`, `price_sompi`, and optional `channel_price_sompi` (result `price_sompi` is the effective increment; KasRelay Phase 3 c1); `payout_address` = the merchant's `kaspa_address`; `settings` has `kaspa_network`, `kasgate_treasury_address`, `channels_enabled`. Raises `ChannelError` `payout_not_p2pk_schnorr` (422), `unsupported_price` (422, endpoint not fixed-KAS priced), `channels_disabled` (404) | params route |
 | `merchant_xonly_pubkey(payout_address) -> bytes` | 32-byte x-only key; `ChannelError` 422 `payout_not_p2pk_schnorr` unless a `kaspatest:` P2PK Schnorr address (ECDSA, P2SH, mainnet, garbage all 422) | params + open |
 | `expected_script_public_key(params, buyer_pubkey) -> bytes` / `channel_address(params, buyer_pubkey) -> str` | P2SH script public key (u16 BE version‖script) / `kaspatest:p…` address of the channel compiled from the pinned source with ctor `(buyer, merchant, treasury_spk, network=0x02, timeout_daa, MAX_MINER_FEE_SOMPI)` | open check, watcher |
 | `ChannelOpenIn` | `{slug, funding_txid: hex32, output_index: 0..2^32-1, buyer_pubkey: hex32, capacity_sompi: int}` (strict, extra=forbid) | request model of `POST /v1/channels` |
@@ -707,13 +707,28 @@ Merge order: **#36 first (now on main), then #35**.
   `kaspa:testnet-10` ("CHANNELS_ENABLED is testnet-10 only"). There is no mainnet code path and no private key anywhere.
 - Per-endpoint opt-in: `endpoints.channels_enabled` (bool, not null, default `false`; on `EndpointCreate` default false, optional
   on `EndpointUpdate`, present on `EndpointRead`). Params, open and the 402 channel scheme require BOTH the global flag and this
-  column to be true. A voucher against an endpoint that is not opted in is `402` `reason=channels_disabled`.
+  column to be true. A voucher against an endpoint that is not opted in is `402` `reason=channels_disabled`. Optional
+  `channel_price_sompi` on the same CRUD models is specified in "Channel price (KasRelay Phase 3 c1)" below.
 - Output 1 of a close pays the treasury PUBLIC address `KASGATE_TREASURY_ADDRESS` (already validated as `kaspatest:` on testnet-10).
 - Fee per close = `max(ceil(settled * 15 / 1000), 20_000_000)` sompi to output 1; output 0 = merchant (`settled - fee`). Integer
   sompi only, no floats. Testnet only; mainnet fee is Kyle's decision.
 - Channel calls are EXCLUDED from reputation v1 (they write no `settlements` / `prepaid_debits` row) and never write
   `PAYMENT-RESPONSE`. Channel-paid responses DO issue a `kasgate-receipt-v1` with `payment_kind: "channel"` (header
   `X-KasGate-Receipt` or trailer, plus `X-KasGate-Response-Hash`) as specified in the KasRelay Phase 3 channel receipts section.
+
+#### Channel price (KasRelay Phase 3 c1)
+
+Kyle (2026-12-04): channel-paid RPC calls can go below 0.6 KAS on testnet. This subsection is CONTRACTS only; schema, 402 wiring, and the payment path are c2.
+
+Optional `channel_price_sompi` is a lower per-call price for channel payers only (voucher increments). When it is omitted or null, the voucher increment is `price_sompi`. There is no channel-only mode in Phase 3 and no new flag: channel endpoints keep their `kaspa-exact` offer and today's eligibility (`CHANNELS_ENABLED` and `endpoint.channels_enabled` both true, KAS-priced, flat, and not `prepaid_only`). Channel-only (omitting the on-chain 402 offer) is out of scope.
+
+`price_sompi` stays >= 0.6 KAS always (the on-chain minimum is unchanged). When `channel_price_sompi` is set, `1 <= channel_price_sompi <= price_sompi` (and at most `MAX_SOMPI`); otherwise the write is 422. Setting `channel_price_sompi` on a USD, metered, or `prepaid_only` endpoint is 422.
+
+At open, the effective increment (`channel_price_sompi` if set, else `price_sompi`) is snapshotted into the existing `channels.price_sompi`. No new channel column. `check_voucher` keeps using that snapshotted `channel.price_sompi`. `EndpointUpdate` may set or clear (`null`) `channel_price_sompi`; that affects only channels opened afterwards. Already-open channels keep their snapshot.
+
+Exposure (c2): merchant CRUD (`EndpointCreate` / `EndpointUpdate` / `EndpointRead`) carries the stored field (null = omitted). The 402 `kasgate-channel-v1` entry's `price_sompi` and `ChannelParamsOut.price_sompi` are the effective increment. `GET /v1/quote/{slug}` keeps the on-chain `PaymentRequired` amount (`price_sompi`, >= 0.6 KAS) and, when the endpoint is channel-eligible, includes `channel_price_sompi` as that effective channel price (null when not eligible). Catalog (`CatalogEndpoint`, including `/.well-known/x402`) and directory entries do the same: add `channel_price_sompi` as the channel price (effective increment when eligible, otherwise null) without replacing `price_sompi`. OpenAPI import ignores `channel_price_sompi` (imported endpoints leave it null).
+
+Unchanged: on-chain minimum 0.6 KAS; close fee `max(ceil(settled × 1.5%), 0.2 KAS)`; closable at settled >= 0.4 KAS; `CHANNELS_ENABLED` is testnet-10 only; RPC channels stay off (`channels_enabled` stays false on kaspa-node endpoints) until 05's red-team PASS. c2 adds migration **0017**: `endpoints.channel_price_sompi BIGINT NULL` with CHECK (`channel_price_sompi IS NULL OR channel_price_sompi >= 1`); `channel_price_sompi <= price_sompi` is enforced in the app. Migration **0016** is reserved for operator-statement indexes. This c1 change adds no migration and no code.
 
 #### Routes
 1. `GET /v1/channels/params?slug=` (public, unpaid per-IP limit) -> `ChannelParamsOut` from `channel_params(endpoint,
@@ -723,7 +738,7 @@ Merge order: **#36 first (now on main), then #35**.
    `payout_not_p2pk_schnorr` 422).
 2. `POST /v1/channels` (public, unpaid per-IP limit) body `ChannelOpenIn`. 03 calls `verify_open(engine, lookup, params, body)`
    (`engine` = `KaspaEngine`, `lookup` = `PublicApiLookup` on its own read-only httpx client) and inserts the row ONLY from the
-   returned `VerifiedOpen` (`timeout_daa` and `price_sompi` snapshotted from the params), emits `channel.opened` in the same
+   returned `VerifiedOpen` (`timeout_daa` and `price_sompi` snapshotted from the params; `price_sompi` is the effective channel increment, KasRelay Phase 3 c1), emits `channel.opened` in the same
    transaction, and returns `201 {channel_id}` with `channel_id = covenant_id`. A repeated `(funding_txid, output_index)` or
    covenant is `409 channel_exists`. When the global flag or the endpoint opt-in is off: `404 channels_disabled`.
 3. Pay: header `X-KasGate-Channel-Voucher` (02's `decode_voucher_header` format). Never forwarded upstream; must be sent alone
@@ -740,7 +755,9 @@ Merge order: **#36 first (now on main), then #35**.
 4. 402 challenge: when `CHANNELS_ENABLED` and `endpoint.channels_enabled` are both true, and the endpoint is KAS-priced, flat
    and not prepaid-only, `accepts` gets one more entry after the existing ones:
    `{"scheme": "kasgate-channel-v1", "network": "kaspa:testnet-10", "price_sompi": int, "header": "X-KasGate-Channel-Voucher",
-   "params_url": "/v1/channels/params?slug=<slug>", "open_url": "/v1/channels"}`. Clients skip schemes they do not know.
+   "params_url": "/v1/channels/params?slug=<slug>", "open_url": "/v1/channels"}`. The entry's `price_sompi` is the effective
+   channel increment (`channel_price_sompi` if set, else `price_sompi`; KasRelay Phase 3 c1). The `kaspa-exact` offer in the
+   same 402 is unchanged and still quotes `price_sompi` (>= 0.6 KAS). Clients skip schemes they do not know.
 5. Close: there is NO close or submit route in the gateway. The merchant reads `latest` and the SDK builds, signs and broadcasts.
 
 #### Merchant API
@@ -864,7 +881,7 @@ gateway pins for `treasury_spk` (script public key of `KASGATE_TREASURY_ADDRESS`
 
 ## CONTRACT kasgate-operator-statement-v1 — merchant operator statement (KasRelay Phase 3 a1)
 
-Reporting only. Testnet. No custody, no payout queue, and no holding or re-sending of KAS. Do not change fee %, treasury, fee wallets, or mainnet settings. Computed from existing tables; no new table and no migration. Models live in `app/statement.py` (strict Pydantic v2). The HTTP route is a2.
+Reporting only. Testnet. No custody, no payout queue, and no holding or re-sending of KAS. Do not change fee %, treasury, fee wallets, or mainnet settings. Computed from existing tables; no new table and no migration. Models and the loader live in `app/statement.py` (strict Pydantic v2). `GET /v1/statement` is implemented in a2.
 
 ### What it is
 A merchant-authenticated statement of money that already moved, for operator reporting (including `kaspa-node` endpoints) and for closed or refunded channels (which never write a `settlements` row). Prepaid is counted at deposit, not per debit.
@@ -884,9 +901,9 @@ Same names and UTC period rules as `GET /v1/analytics` / `GET /v1/tax-report.csv
 The page is the union of three existing sources, each scoped to the caller and the filters above:
 
 1. **On-chain settlement.** `settlements` with `status = 'settled'` whose `settlement_id` is not in `prepaid_deposits` (a prepaid deposit already writes a settlement row; it must not be counted twice). Amounts are the stored `amount_sompi` (gross), `fee_amount_sompi` (fee), `merchant_amount_sompi` (net), including kaspa-exact-v2 rows whose fee is 0. `tx_id` is `settlements.tx_id`. `occurred_at` is `settled_at` (fallback `created_at`). Join `endpoints` on `endpoint_id` for `slug` and the `kind` filter.
-2. **Prepaid deposit.** `prepaid_deposits` (the deposit *is* the revenue event; `prepaid_debits` never appear). Amounts are the stored `deposit_sompi`, `fee_sompi`, `credit_sompi`. `tx_id` is `prepaid_deposits.tx_id`. `occurred_at` is `created_at`. Join `endpoints` on `slug` for the `kind` filter.
-3. **Channel close or refund.** `channels` with `status IN ('closed', 'refunded')` and a non-null `close_tx_id`. `tx_id` is `close_tx_id`. `channel_id` is `covenant_id`. `occurred_at` is `updated_at` (there is no `closed_at` column; a1 does not add one). Join `endpoints` on `slug` for the `kind` filter. Amounts come from `channel_statement_amounts(status, last_settled_sompi)` in `app/statement.py`, which uses a3's `close_figures` (itself derived from the existing `close_fee`) and does not invent a fee formula:
-   - `channel_close`: amounts come from a3's `close_figures(last_settled_sompi)` (itself derived from the existing `close_fee`): gross = settled, fee = treasury output 1, net = merchant output 0. An infeasible close (`close_figures` raises) is not given invented amounts.
+2. **Prepaid deposit.** `prepaid_deposits` (the deposit *is* the revenue event; `prepaid_debits` never appear). Amounts are the stored `deposit_sompi`, `fee_sompi`, `credit_sompi`. `tx_id` is `prepaid_deposits.tx_id`. `occurred_at` is `created_at`. `prepaid_deposits` has no `slug` column: join `prepaid_deposits.settlement_id` -> `settlements.endpoint_id` -> `endpoints` for `slug` and the `kind` filter.
+3. **Channel close or refund.** `channels` with `status IN ('closed', 'refunded')` and a non-null `close_tx_id`. `tx_id` is `close_tx_id`. `channel_id` is `covenant_id`. `occurred_at` is `updated_at` (there is no `closed_at` column; v1 does not add a migration). Closed or refunded channel rows must not be updated after close, because `updated_at` is the statement event time. A later update would change `updated_at` and can move the row between statement periods; a `closed_at` column is a possible later addition. Join `endpoints` on `slug` for the `kind` filter. Amounts come from `channel_statement_amounts(status, last_settled_sompi)` in `app/statement.py`, which uses a3's `close_figures` (itself derived from the existing `close_fee`) and does not invent a fee formula:
+   - `channel_close`: amounts come from a3's `close_figures(last_settled_sompi)` (itself derived from the existing `close_fee`): gross = settled, fee = treasury output 1, net = merchant output 0. An infeasible close (`close_figures` raises) is not given invented amounts: `GET /v1/statement` returns 500 with detail `statement data error: channel <covenant_id> close is <code>` for any such row in the filtered period, even if that row is off the current page, so totals cannot silently omit it.
    - `channel_refund`: a timeout refund pays neither the merchant nor the treasury, so gross, fee, and net are 0. `last_settled_sompi` remains on the row as the vouchered amount for context.
 
 Open channels, pending or rejected settlements, prepaid debits, prepaid refunds, failed-delivery credits, and trials are out of scope.
@@ -894,7 +911,7 @@ Open channels, pending or rejected settlements, prepaid debits, prepaid refunds,
 ### Row and response shape
 Each row is `OperatorStatementRow`: `{type, occurred_at, slug, tx_id, gross_sompi, fee_sompi, net_sompi}` plus `{channel_id, last_settled_sompi}` on channel rows only (null / omitted on the other types). `type` is `on_chain_settlement` | `prepaid_deposit` | `channel_close` | `channel_refund`. All amounts are integer sompi; `gross_sompi = fee_sompi + net_sompi`. No USD field (channel rows have no KAS/USD snapshot, and the statement stays sompi-only so mixed types stay consistent).
 
-The response is `OperatorStatement`: `{period_start, period_end, limit, offset, totals, rows}`. `totals` (`OperatorStatementTotals`) is over the **full filtered period**, not the current page: `{row_count, gross_sompi, fee_sompi, net_sompi}`. `rows` is one page, ordered by `occurred_at` descending, then `tx_id` descending, then `type`.
+The response is `OperatorStatement`: `{period_start, period_end, limit, offset, totals, rows}`. `totals` (`OperatorStatementTotals`) is over the **full filtered period**, not the current page: `{row_count, gross_sompi, fee_sompi, net_sompi}`. `rows` is one page, ordered by `occurred_at` descending, then `tx_id` descending, then `type` ASC (the type direction is explicit so pages stay stable).
 
 ### CSV
 The Phase 3 spec does not ask for a CSV of this statement. a2 does not add one. Merchants already have `GET /v1/tax-report.csv` for settled on-chain payments (including prepaid-deposit settlement rows).

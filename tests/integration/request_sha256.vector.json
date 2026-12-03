@@ -1,0 +1,93 @@
+{
+  "comment": "request_sha256 fingerprints from CONTRACTS: SHA-256(METHOD + newline + target + newline + sha256(raw_body).hexdigest()). The target is normalized like apps/gateway/app/receipts.py _request_sha256: an empty query (trailing bare '?') is dropped, so /p/foo? hashes as /p/foo. Signed channel receipts use tests/fixtures/kasgate-receipt-v1/keypair.json.",
+  "contracts_citation": "docs/CONTRACTS.md, Canonical object (signed bytes), request_sha256; gateway empty-query rule in apps/gateway/app/receipts.py _request_sha256",
+  "response_body_utf8": "{\"ok\":true,\"source\":\"channel\"}",
+  "hash_cases": [
+    {
+      "name": "GET empty body",
+      "method": "GET",
+      "target": "/p/kas-price",
+      "body_utf8": "",
+      "request_sha256": "1c9c7f10bdc6e80913f22a0db4b4e1ee5e851f6ca4338e990c96bc385d45e708"
+    },
+    {
+      "name": "GET with query",
+      "method": "GET",
+      "target": "/p/weather?city=hanoi",
+      "body_utf8": "",
+      "request_sha256": "56af98922599eca055fd8b97b0548e7679d8f09839a39890281b4eabf83f48b6"
+    },
+    {
+      "name": "POST with body",
+      "method": "POST",
+      "target": "/p/weather",
+      "body_utf8": "{\"q\":1}",
+      "request_sha256": "1a11bbd0bac34b9cefb2b787c8b47658a9e5ba0bcb3f17cc8bfda92369bf80d6"
+    },
+    {
+      "name": "GET /p/foo",
+      "method": "GET",
+      "target": "/p/foo",
+      "body_utf8": "",
+      "request_sha256": "753ee512a5cecc4eff46bb2266ba6dfb62bb44e2d295cc676d9c77901c6b7649"
+    },
+    {
+      "name": "GET trailing empty query",
+      "method": "GET",
+      "target": "/p/foo?",
+      "body_utf8": "",
+      "request_sha256": "753ee512a5cecc4eff46bb2266ba6dfb62bb44e2d295cc676d9c77901c6b7649"
+    },
+    {
+      "name": "GET with query a=1",
+      "method": "GET",
+      "target": "/p/foo?a=1",
+      "body_utf8": "",
+      "request_sha256": "f5ed36fd691d0552374bb86408b9ea20c3ecff1909f2c8bf82c02a299b69a945"
+    }
+  ],
+  "receipts": {
+    "GET empty body": {
+      "channel_id": "abababababababababababababababababababababababababababababababab",
+      "endpoint_slug": "kas-price",
+      "key_id": "64b520d8c95fba4d8f0eca676c67bde05fe6e5a603fde70278b1907139074936",
+      "payment_kind": "channel",
+      "request_sha256": "1c9c7f10bdc6e80913f22a0db4b4e1ee5e851f6ca4338e990c96bc385d45e708",
+      "response_sha256": "d0ccd715116f0f9ea603bbbb52f9c9346462abce747f61756448bb568ec2e80a",
+      "response_status": 200,
+      "scheme": "kasgate-receipt-v1",
+      "sequence": 3,
+      "settled_at": "2026-12-03T09:15:00.000Z",
+      "settled_sompi": 180000000,
+      "gateway_signature": "700a2cedb1e9db6a2b3816998442e9edf55fa453490e294c3ad3d3ec16bec53c3fe0fb15269b5fb6281d691c23ec1b7d7a3b330add4550d9a3b8e3d819a9197e"
+    },
+    "GET with query": {
+      "channel_id": "abababababababababababababababababababababababababababababababab",
+      "endpoint_slug": "kas-price",
+      "key_id": "64b520d8c95fba4d8f0eca676c67bde05fe6e5a603fde70278b1907139074936",
+      "payment_kind": "channel",
+      "request_sha256": "56af98922599eca055fd8b97b0548e7679d8f09839a39890281b4eabf83f48b6",
+      "response_sha256": "d0ccd715116f0f9ea603bbbb52f9c9346462abce747f61756448bb568ec2e80a",
+      "response_status": 200,
+      "scheme": "kasgate-receipt-v1",
+      "sequence": 3,
+      "settled_at": "2026-12-03T09:15:00.000Z",
+      "settled_sompi": 180000000,
+      "gateway_signature": "82b411e0fe68ace2283f6b4b7033eca795ecec6f9f5224938c4369692fc7610e504d8489af9fbcbcd2e26aef2202837163853eda3cd2fad35c78bc898504add2"
+    },
+    "POST with body": {
+      "channel_id": "abababababababababababababababababababababababababababababababab",
+      "endpoint_slug": "kas-price",
+      "key_id": "64b520d8c95fba4d8f0eca676c67bde05fe6e5a603fde70278b1907139074936",
+      "payment_kind": "channel",
+      "request_sha256": "1a11bbd0bac34b9cefb2b787c8b47658a9e5ba0bcb3f17cc8bfda92369bf80d6",
+      "response_sha256": "d0ccd715116f0f9ea603bbbb52f9c9346462abce747f61756448bb568ec2e80a",
+      "response_status": 200,
+      "scheme": "kasgate-receipt-v1",
+      "sequence": 3,
+      "settled_at": "2026-12-03T09:15:00.000Z",
+      "settled_sompi": 180000000,
+      "gateway_signature": "f4bfe1cd5c9eb5a0a5a07f618ca4a4cf931d2ad7b7b619bd73c4b92503f9e67af6639c9bca7fd1f979b30d6cbfc0e00455c663130a9bdd583395a8bea56a850b"
+    }
+  }
+}

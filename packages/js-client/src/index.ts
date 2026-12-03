@@ -247,6 +247,7 @@ export {
   jcsDumps,
   parseDeliveryReceipt,
   pickHeaderOrTrailerReceipt,
+  normalizeRequestTarget,
   requestSha256,
   taggedHash,
   verifyReceipt,

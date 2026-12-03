@@ -333,10 +333,29 @@ class PaymentExtensions(BaseModel):
     kaspa: Any = None
 
 
+def normalize_request_target(target: str) -> str:
+    """Gateway request target: path + query, with an empty query dropped.
+
+    Matches ``apps/gateway/app/receipts.py`` ``_request_sha256``: the path is the
+    raw path with any ``?query`` stripped, and the query is appended only when it
+    is non-empty. A trailing bare ``?`` (``/p/foo?``) therefore hashes as
+    ``/p/foo``; ``/p/foo?a=1`` is unchanged.
+    """
+    path, _sep, query = target.partition("?")
+    return path + (f"?{query}" if query else "")
+
+
 def request_sha256(method: str, target: str, raw_body: bytes) -> str:
-    """SHA-256 of METHOD + newline + target + newline + sha256(raw_body).hexdigest()."""
+    """SHA-256 of METHOD + newline + target + newline + sha256(raw_body).hexdigest().
+
+    ``target`` is normalized with ``normalize_request_target`` so the fingerprint
+    matches the gateway (a trailing empty ``?`` is dropped).
+    """
     body_digest = hashlib.sha256(raw_body).hexdigest()
-    return hashlib.sha256(f"{method.upper()}\n{target}\n{body_digest}".encode("utf-8")).hexdigest()
+    normalized = normalize_request_target(target)
+    return hashlib.sha256(
+        f"{method.upper()}\n{normalized}\n{body_digest}".encode("utf-8")
+    ).hexdigest()
 
 
 def parse_delivery_receipt(value: Any) -> DeliveryReceipt | ChannelDeliveryReceipt:
@@ -447,6 +466,9 @@ def verify_receipt(
     channel_id: str | None = None,
     sequence: int | None = None,
     settled_sompi: int | None = None,
+    request_method: str | None = None,
+    request_target: str | None = None,
+    request_body: bytes | bytearray | None = None,
 ) -> DeliveryReceipt | ChannelDeliveryReceipt:
     """Stateless kasgate-receipt-v1 check: scheme, body SHA-256, JCS, tagged hash, BIP-340.
 
@@ -457,7 +479,11 @@ def verify_receipt(
     A channel-paid receipt (`payment_kind="channel"`) is verified against
     `CHANNEL_CANONICAL_FIELDS` (no `txid`). `channel_id`, `sequence` and
     `settled_sompi` are required whenever `payment_kind` is present, and must
-    equal the voucher just sent. On-chain and prepaid verification is unchanged.
+    equal the voucher just sent. `request_method`, `request_target` and
+    `request_body` are also required: the receipt's `request_sha256` must equal
+    the CONTRACTS fingerprint of the request the caller sent (the target is
+    normalized like the gateway: a trailing empty ``?`` is dropped). On-chain and
+    prepaid verification is unchanged and does not bind the live request.
     """
     parsed = parse_delivery_receipt(receipt)
     if parsed.scheme != SCHEME:
@@ -469,6 +495,18 @@ def verify_receipt(
         if channel_id is None or sequence is None or settled_sompi is None:
             raise ReceiptInvalid(
                 "channel-paid receipt requires channel_id, sequence and settled_sompi"
+            )
+        if request_method is None or request_target is None or request_body is None:
+            raise ReceiptInvalid(
+                "channel-paid receipt requires request_method, request_target and request_body"
+            )
+        if not isinstance(request_body, (bytes, bytearray)):
+            raise ReceiptInvalid("request_body must be bytes")
+        expected_request = request_sha256(request_method, request_target, bytes(request_body))
+        if parsed.request_sha256 != expected_request:
+            raise ReceiptInvalid(
+                f"request_sha256 {parsed.request_sha256} does not match the SHA-256 of the request "
+                f"{expected_request}"
             )
         _check_expected_channel(parsed, channel_id, sequence, settled_sompi)
     if not isinstance(raw_body, (bytes, bytearray)):
