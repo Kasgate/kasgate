@@ -241,6 +241,35 @@ async def test_bad_query_params_are_422(client: httpx.AsyncClient, seeded: Seed)
     assert bad.status_code == 422
 
 
+async def test_mixed_naive_and_aware_period_is_not_500(client: httpx.AsyncClient, seeded: Seed) -> None:
+    """Naive start + aware end (and the reverse) must match analytics: 200 after UTC normalize, never 500."""
+    headers = bearer(seeded)
+    naive_then_z = await client.get(
+        "/v1/statement?start=2026-01-01T00:00:00&end=2026-01-02T00:00:00Z",
+        headers=headers,
+    )
+    assert naive_then_z.status_code == 200, naive_then_z.text
+    period = body(naive_then_z)
+    assert period["period_start"].startswith("2026-01-01T00:00:00")
+    assert period["period_end"].startswith("2026-01-02T00:00:00")
+
+    z_then_naive = await client.get(
+        "/v1/statement?start=2026-01-01T00:00:00Z&end=2026-01-02T00:00:00",
+        headers=headers,
+    )
+    assert z_then_naive.status_code == 200, z_then_naive.text
+    reversed_period = body(z_then_naive)
+    assert reversed_period["period_start"].startswith("2026-01-01T00:00:00")
+    assert reversed_period["period_end"].startswith("2026-01-02T00:00:00")
+
+    # After normalize, start is not before end.
+    inverted = await client.get(
+        "/v1/statement?start=2026-01-02T00:00:00&end=2026-01-01T00:00:00Z",
+        headers=headers,
+    )
+    assert inverted.status_code == 422
+
+
 # ---------------------------------------------------------------- row types & prepaid spend-down
 
 

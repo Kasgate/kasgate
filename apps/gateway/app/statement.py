@@ -6,7 +6,7 @@ and no change to fee %, treasury, or mainnet settings. The HTTP route lives in a
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 from enum import StrEnum
 from typing import Annotated, Literal, Self
@@ -57,7 +57,7 @@ class OperatorStatementQuery(StatementModel):
 
     @model_validator(mode="after")
     def start_before_end(self) -> Self:
-        if self.start is not None and self.end is not None and self.start >= self.end:
+        if self.start is not None and self.end is not None and _as_utc(self.start) >= _as_utc(self.end):
             raise ValueError("start must be before end")
         return self
 
@@ -141,6 +141,11 @@ def channel_statement_amounts(status: ChannelStatus, last_settled_sompi: int) ->
     return figures.settled_sompi, figures.close_fee_sompi, figures.merchant_output_sompi
 
 
+def _as_utc(value: datetime) -> datetime:
+    """Treat a naive datetime as UTC, matching `resolve_period` / analytics."""
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
 def _as_int(value: object) -> int:
     if value is None:
         return 0
@@ -203,6 +208,7 @@ async def load_operator_statement(
     ]
     channel_filters = [
         Channel.merchant_id == merchant_id,
+        Endpoint.merchant_id == merchant_id,
         Channel.status.in_((ChannelStatus.CLOSED, ChannelStatus.REFUNDED)),
         Channel.close_tx_id.is_not(None),
         Channel.updated_at >= period_start,
@@ -238,7 +244,7 @@ async def load_operator_statement(
 
     channel_rows = (
         await session.execute(
-            select(Channel.status, Channel.last_settled_sompi, Channel.covenant_id, Channel.close_tx_id)
+            select(Channel.status, Channel.last_settled_sompi, Channel.covenant_id)
             .join(Endpoint, Endpoint.slug == Channel.slug)
             .where(*channel_filters)
         )
@@ -248,10 +254,10 @@ async def load_operator_statement(
     channel_gross = 0
     channel_fee = 0
     channel_net = 0
-    for status, settled, covenant, close_tx_id in channel_rows:
-        close_tx = str(close_tx_id).strip()
-        amounts = _channel_amounts(ChannelStatus(status), _as_int(settled), str(covenant).strip())
-        channel_amounts[close_tx] = amounts
+    for status, settled, covenant in channel_rows:
+        channel_key = str(covenant).strip()
+        amounts = _channel_amounts(ChannelStatus(status), _as_int(settled), channel_key)
+        channel_amounts[channel_key] = amounts
         channel_count += 1
         channel_gross += amounts[0]
         channel_fee += amounts[1]
@@ -340,8 +346,8 @@ async def load_operator_statement(
             _as_int(row.last_settled_sompi) if is_channel and row.last_settled_sompi is not None else None
         )
         if is_channel:
-            if tx_id in channel_amounts:
-                gross, fee, net = channel_amounts[tx_id]
+            if channel_id is not None and channel_id in channel_amounts:
+                gross, fee, net = channel_amounts[channel_id]
             elif channel_id is not None and last_settled is not None:
                 gross, fee, net = _channel_amounts(_status_for_row_type(row_type), last_settled, channel_id)
             else:
