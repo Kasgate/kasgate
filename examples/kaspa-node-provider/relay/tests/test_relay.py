@@ -2,6 +2,7 @@ import secrets
 from typing import Any
 
 import pytest
+import websockets
 from fastapi.testclient import TestClient
 
 from app.config import Settings
@@ -190,3 +191,72 @@ def test_upstream_errors_no_detail() -> None:
 def test_short_secret_rejected() -> None:
     with pytest.raises(ValueError):
         Settings(origin_secret="short", kaspad_wrpc_url="ws://k:1")
+
+
+def test_rejected_is_400_without_node_text() -> None:
+    from app.wrpc import UpstreamRejected
+
+    c, f = make()
+    f.error = UpstreamRejected()
+    r = c.get(f"/v1/blocks/{HASH}", headers=H)
+    assert (r.status_code, r.json()) == (400, {"error": "rpc_rejected"})
+
+
+class _FakeWs:
+    def __init__(self, reply: str) -> None:
+        self.reply = reply
+
+    async def __aenter__(self) -> "_FakeWs":
+        return self
+
+    async def __aexit__(self, *a: object) -> None:
+        return None
+
+    async def send(self, _: str) -> None:
+        return None
+
+    async def recv(self) -> str:
+        return self.reply
+
+
+@pytest.mark.parametrize(
+    ("reply", "exc"),
+    [
+        ('{"id":1,"error":{"message":"secret node text"}}', "UpstreamRejected"),
+        ("not json", "UpstreamError"),
+        ('["x"]', "UpstreamError"),
+        ('{"id":1,"params":5}', "UpstreamError"),
+    ],
+)
+def test_wrpc_error_split(monkeypatch: pytest.MonkeyPatch, reply: str, exc: str) -> None:
+    import asyncio
+
+    import app.wrpc as w
+
+    monkeypatch.setattr(websockets, "connect", lambda *a, **k: _FakeWs(reply))
+    client = w.WebsocketWrpcClient("ws://x:1", 1)
+    with pytest.raises(getattr(w, exc)) as ei:
+        asyncio.run(client.call("getFeeEstimate", {}))
+    assert type(ei.value) is getattr(w, exc)
+
+
+def test_wrpc_connection_failure_and_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    import app.wrpc as w
+
+    def refuse(*a: object, **k: object) -> _FakeWs:
+        raise OSError("refused")
+
+    monkeypatch.setattr(websockets, "connect", refuse)
+    with pytest.raises(w.UpstreamError):
+        asyncio.run(w.WebsocketWrpcClient("ws://x:1", 1).call("m", {}))
+
+    class Slow(_FakeWs):
+        async def recv(self) -> str:
+            await asyncio.sleep(5)
+            return ""
+
+    monkeypatch.setattr(websockets, "connect", lambda *a, **k: Slow(""))
+    with pytest.raises(w.UpstreamTimeout):
+        asyncio.run(w.WebsocketWrpcClient("ws://x:1", 0.05).call("m", {}))

@@ -11,6 +11,10 @@ class UpstreamError(Exception):
     """kaspad returned an error or an unusable reply."""
 
 
+class UpstreamRejected(Exception):
+    """kaspad answered with an rpc error."""
+
+
 class UpstreamTimeout(Exception):
     """kaspad did not reply in time."""
 
@@ -38,8 +42,10 @@ class WebsocketWrpcClient:
             msg = json.loads(raw)
         except ValueError as exc:
             raise UpstreamError from exc
-        if not isinstance(msg, dict) or msg.get("error") is not None:
+        if not isinstance(msg, dict):
             raise UpstreamError
+        if msg.get("error") is not None:
+            raise UpstreamRejected
         result = msg.get("params")
         if not isinstance(result, dict):
             raise UpstreamError

@@ -16,7 +16,13 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.config import Settings
 from app.ratelimit import TokenBucket
-from app.wrpc import UpstreamError, UpstreamTimeout, WebsocketWrpcClient, WrpcClient
+from app.wrpc import (
+    UpstreamError,
+    UpstreamRejected,
+    UpstreamTimeout,
+    WebsocketWrpcClient,
+    WrpcClient,
+)
 
 SECRET_HEADER = b"x-kasgate-origin-secret"
 MAX_TX_BODY = 100 * 1024
@@ -114,6 +120,10 @@ def create_app(settings: Settings | None = None, client: WrpcClient | None = Non
     @app.exception_handler(UpstreamTimeout)
     async def _timeout(_: Request, __: UpstreamTimeout) -> JSONResponse:
         return _json(504, "upstream_timeout")
+
+    @app.exception_handler(UpstreamRejected)
+    async def _rejected(_: Request, __: UpstreamRejected) -> JSONResponse:
+        return _json(400, "rpc_rejected")
 
     @app.exception_handler(UpstreamError)
     async def _upstream(_: Request, __: UpstreamError) -> JSONResponse:
