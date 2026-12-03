@@ -171,4 +171,40 @@ describe("paid retry timeout", () => {
       }
     }
   });
+
+  it("does not accumulate abort listeners on a reused user signal across paid requests", async () => {
+    const originalDescriptor = Object.getOwnPropertyDescriptor(AbortSignal, "any");
+    Object.defineProperty(AbortSignal, "any", { value: undefined, configurable: true, writable: true });
+    try {
+      const user = new AbortController();
+      const add = vi.spyOn(user.signal, "addEventListener");
+      const remove = vi.spyOn(user.signal, "removeEventListener");
+      const fetchImpl = vi.fn(async (input, init) => {
+        const signature = new Headers(init?.headers).get("PAYMENT-SIGNATURE");
+        if (signature === null) {
+          return jsonResponse(402, { error: "payment_required" }, { "PAYMENT-REQUIRED": requiredHeader() });
+        }
+        return jsonResponse(200, { ok: true }, { "PAYMENT-RESPONSE": receiptHeader(TX_ID) });
+      });
+      const c = client(fetchImpl, { paidReadTimeoutMs: 5_000 });
+      const rounds = 5;
+      for (let i = 0; i < rounds; i += 1) {
+        const response = await c.get(URL, { signal: user.signal });
+        expect(response.status).toBe(200);
+      }
+      const abortAdds = add.mock.calls.filter((call) => call[0] === "abort");
+      const abortRemoves = remove.mock.calls.filter((call) => call[0] === "abort");
+      expect(abortAdds).toHaveLength(rounds);
+      expect(abortRemoves).toHaveLength(rounds);
+      const addedListeners = abortAdds.map((call) => call[1]);
+      const removedListeners = abortRemoves.map((call) => call[1]);
+      expect(removedListeners).toEqual(addedListeners);
+    } finally {
+      if (originalDescriptor === undefined) {
+        Reflect.deleteProperty(AbortSignal, "any");
+      } else {
+        Object.defineProperty(AbortSignal, "any", originalDescriptor);
+      }
+    }
+  });
 });

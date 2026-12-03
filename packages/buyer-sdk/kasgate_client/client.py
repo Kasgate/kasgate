@@ -1535,6 +1535,8 @@ class KasGateClient:
         httpx.ConnectError,
         httpx.RemoteProtocolError,
         httpx.WriteError,
+        httpx.ReadError,
+        httpx.CloseError,
     )
 
     def _unknown_after_signed(self, built: BuiltPayment, exc: BaseException) -> None:

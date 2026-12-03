@@ -95,8 +95,10 @@ def test_paid_read_timeout_must_be_positive(gateway: FakeGateway, make_client) -
         httpx.ConnectError("connection refused"),
         httpx.RemoteProtocolError("server disconnected"),
         httpx.WriteError("connection reset while writing"),
+        httpx.ReadError("connection reset while reading"),
+        httpx.CloseError("connection closed"),
     ],
-    ids=["connect", "remote-protocol", "write"],
+    ids=["connect", "remote-protocol", "write", "read", "close"],
 )
 async def test_network_error_after_signed_send_raises_status_unknown_and_does_not_repay(
     gateway: FakeGateway, make_client, exc: httpx.TransportError
@@ -181,8 +183,10 @@ async def test_prepaid_deposit_uses_paid_read_timeout_not_the_quote_timeout(
         httpx.ConnectError("connection refused"),
         httpx.RemoteProtocolError("server disconnected"),
         httpx.WriteError("connection reset while writing"),
+        httpx.ReadError("connection reset while reading"),
+        httpx.CloseError("connection closed"),
     ],
-    ids=["timeout", "connect", "remote-protocol", "write"],
+    ids=["timeout", "connect", "remote-protocol", "write", "read", "close"],
 )
 async def test_prepaid_deposit_network_error_after_signed_send_raises_status_unknown(
     make_client, exc: httpx.TransportError
