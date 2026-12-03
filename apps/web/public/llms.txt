@@ -26,6 +26,13 @@ All three headers are Base64(JSON) using the standard alphabet, padded.
   (proxied 2xx /p/{slug} responses only, when the body is fully buffered). Omitted on streams,
   non-2xx, 402, and when the gateway has the header disabled.
 
+Seller reputation (kasgate-reputation-v1): every catalog item and directory entry has
+reputation {score, success_rate, paid_calls_30d, distinct_payers_30d, tenure_days, updated_at} for the
+endpoint and seller.reputation for the seller. score is 0-100, or null ("new") until 5 distinct payers
+(3+ calls each) and 20 counted calls in 30 days; self-pay is excluded and each payer counts at most 20
+calls per day. Refreshed every 15 minutes. Filter: GET /v1/catalog?min_score=N (0-100; null scores are
+excluded; invalid is 422).
+
 Scheme accepted: kaspa-exact-v1. Paid path prefix on the gateway: /p/{slug} and /p/{slug}/{path}.
 
 ## Fee split and price floor

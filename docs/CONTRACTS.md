@@ -196,7 +196,7 @@ CatalogEndpoint{slug, name, description, methods, price_currency, price_sompi, p
 `input_schema` is optional and is null today: the endpoints table has no schema column; the field is reserved and omitted-or-null rather than inferred from secrets.
 limit 1..200 (default 50); cursor is an opaque base64url token from next_cursor (422 if malformed); q is an optional case-insensitive substring on slug, name, or description (max 120).
 Only Endpoint.is_public_listed and is_active of an active Merchant are included. Never email, api keys, upstream URL, upstream headers, or merchant settlement addresses.
-Cache-Control: public, max-age=30; Redis kasgate:catalog:v1 holds the snapshot for 30 s. ETag is a strong SHA-256 of the exact JSON body of that page; If-None-Match (including the weak W/ form) yields 304 with the same ETag and Cache-Control.
+Cache-Control: public, max-age=30; Redis kasgate:catalog:v2 holds the snapshot for 30 s. ETag is a strong SHA-256 of the exact JSON body of that page; If-None-Match (including the weak W/ form) yields 304 with the same ETag and Cache-Control.
 GET /v1/catalog/{slug} returns one listed CatalogEndpoint (same caching) or 404 X402ErrorBody error=endpoint_not_found.
 GET /llms.txt is a public text/plain description of headers, the fee split (98.5% merchant output 0 / 1.5% treasury output 1, 0.2 KAS min fee, 0.6 KAS min price), the catalog URLs, and SDK/MCP usage.
 The existing GET /v1/directory DirectoryManifest is unchanged.
@@ -508,3 +508,31 @@ Mainnet signing key, trial receipts, seller reputation, payment channels.
 - `RECEIPT_PREVIOUS_KEYS` (JSON list of `{pubkey, valid_from, valid_until}`) and `RECEIPT_SIGNING_KEY_VALID_FROM` feed `receipt_signing_pubkeys`; expired previous keys are dropped.
 - Receipts are kept in Redis for 8 days (no database table). `X-KasGate-Response-Hash` is also sent on settled non-2xx buffered responses.
 
+
+## Seller reputation (kasgate-reputation-v1, Phase 2A)
+Testnet. Additive: no existing field changes. Rebuilt by a background job every 15 minutes (`REPUTATION_INTERVAL_SECONDS`, default 900; `REPUTATION_JOB_ENABLED`, default true). Nothing is computed per request.
+
+### Inputs (rolling 30 days, settled paid calls only)
+- On-chain settlements (`status = settled`, payer address proven) and prepaid debits (`debited` or `refunded`) that recorded an upstream status. Trials, 402s, unsettled payments and k402 settlements (no payer address) are excluded.
+- Failure = upstream status >= 500 (incl. 502 upstream_error / timeout). 2xx-4xx = success.
+
+### Anti-farming
+1. Exclude a payment whose payer address equals the seller's payout address, any address the seller has ever had as `merchant_address` or `treasury_address` on a settlement, or the platform treasury.
+2. At most 20 counted calls per payer per seller per UTC day (earliest first, across all of the seller's endpoints).
+3. `distinct_payers_30d` counts DISTINCT payer addresses with >= 3 counted calls.
+4. `score` is null ("new") until >= 5 distinct payers AND >= 20 counted calls.
+
+### Score (integer 0-100, per seller and per endpoint)
+- reliability = (successes + 9) / (counted_calls + 10)
+- diversity = min(1, log10(1 + distinct_payers) / 2)
+- tenure = min(1, days_since_first_counted_call / 90); the first counted call is taken over all history, not only the window.
+- score = round(100 * (0.60 * reliability + 0.25 * diversity + 0.15 * tenure))
+- `success_rate` = successes / counted_calls (null when there are no counted calls).
+
+### Storage
+Table `seller_reputation` (migration `0012_seller_reputation`): `seller_id`, `endpoint_slug` (NULL = seller-level), `score`, `success_rate`, `counted_calls_30d`, `distinct_payers_30d`, `tenure_days`, `updated_at`; indexes `ix_seller_reputation_seller_id`, `ix_seller_reputation_endpoint_slug`. Rows are replaced in one transaction.
+
+### API
+- Every `/v1/catalog` item (also `/.well-known/x402` and `/v1/catalog/{slug}`) and every `/v1/directory` entry has `reputation: {score: int|null, success_rate: float|null, paid_calls_30d: int, distinct_payers_30d: int, tenure_days: int, updated_at: RFC3339}` and `seller: {display_name, reputation}` (seller-level, same shape). Before the first recompute, or for an endpoint with no counted calls, the reputation is score null with zero counts and `updated_at` set to the response build time.
+- `GET /v1/catalog?min_score=N` (also `/.well-known/x402`): integer 0-100; entries with a null score are excluded when it is set; anything else is `422`.
+- Cache keys moved to `kasgate:catalog:v2` and `kasgate:directory:v2` so older cached bodies without these fields are never parsed.
