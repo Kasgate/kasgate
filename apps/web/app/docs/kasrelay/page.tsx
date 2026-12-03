@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 
 export const metadata: Metadata = {
   title: "Selling Kaspa node access (Testnet)",
@@ -37,7 +38,19 @@ export default function KasrelayDocsPage() {
         </li>
         <li>Each one shows a health badge: Synced, Syncing or Down. Hover it for latency, uptime over the last 24 hours and the time of the last check.</li>
         <li>You pay the listed price for each call you make to the node, the same way as any other paid endpoint.</li>
+        <li>
+          Node sellers also earn a{" "}
+          <Link href="/docs/reputation" className="text-kas-400 hover:underline">
+            reputation score
+          </Link>{" "}
+          from paid calls.
+        </li>
       </ul>
+      <p className="mt-10 border-t border-zinc-800 pt-4 text-sm text-zinc-500">
+        <Link href="/docs" className="text-kas-400 hover:underline">
+          All docs
+        </Link>
+      </p>
     </div>
   );
 }

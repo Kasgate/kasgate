@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import { CodeBlock } from "@/components/code-block";
 import { CopyButton } from "@/components/copy-button";
 
@@ -69,7 +70,21 @@ export default function ChannelsDocsPage() {
         <li>If a seller never closes, you get your deposit back after the timeout (about 1 day).</li>
       </ul>
 
-      <p className="mt-10 border-t border-zinc-800 pt-4 text-sm text-zinc-500">Channels are priced and paid in KAS only.</p>
+      <p className="mt-10 border-t border-zinc-800 pt-4 text-sm text-zinc-500">
+        Channels are priced and paid in KAS only. Metered endpoints are prepaid only and can&apos;t use channels; see{" "}
+        <Link href="/docs/metered-pricing" className="text-kas-400 hover:underline">
+          metered pricing
+        </Link>
+        . Related:{" "}
+        <Link href="/docs/reputation" className="text-kas-400 hover:underline">
+          seller reputation
+        </Link>
+        ,{" "}
+        <Link href="/docs" className="text-kas-400 hover:underline">
+          all docs
+        </Link>
+        .
+      </p>
     </div>
   );
 }
