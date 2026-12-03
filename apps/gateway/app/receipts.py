@@ -1,9 +1,10 @@
-"""kasgate-receipt-v1: signed delivery attestations (docs/CONTRACTS.md, "Signed delivery receipts").
+"""kasgate-receipt-v1: signed delivery attestations (docs/CONTRACTS.md).
 
-A receipt binds one settled payment (`txid`) to the request fingerprint and the exact response body the gateway sent.
-It is signed with BIP-340 Schnorr over the BIP-340 tagged hash `KasGate-Receipt-v1` of the RFC 8785 (JCS) bytes of the
-canonical object; `gateway_signature` is a sibling field and is not signed. Receipts are kept in Redis for 8 days
-(the lookup `GET /v1/receipts/{txid}` needs no table, so no migration).
+A receipt binds one settled payment to the request fingerprint and the exact response body the gateway sent.
+On-chain and prepaid receipts bind a `txid`; channel-paid receipts bind `{channel_id, sequence, settled_sompi}`
+with `payment_kind: "channel"` and no `txid`. Both are signed with BIP-340 Schnorr over the BIP-340 tagged hash
+`KasGate-Receipt-v1` of the RFC 8785 (JCS) bytes of the canonical object; `gateway_signature` is a sibling field
+and is not signed. Receipts are kept in Redis for 8 days (no table, so no migration).
 """
 
 import hashlib
@@ -12,7 +13,7 @@ import os
 import re
 from collections.abc import MutableMapping
 from datetime import UTC, datetime
-from typing import Annotated, Any, Final
+from typing import Annotated, Any, Final, Literal
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
@@ -45,8 +46,8 @@ _TXID_RE: Final = re.compile(r"^(?:[0-9a-f]{64}|prepaid:[0-9a-f-]{36})$")
 _HEX64: Final = re.compile(r"^[0-9a-f]{64}$")
 
 
-class ReceiptFields(BaseModel):
-    """The signed fields of a kasgate-receipt-v1 (everything except `gateway_signature`)."""
+class ReceiptCommon(BaseModel):
+    """Fields shared by every kasgate-receipt-v1 shape (everything except payment identifiers)."""
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
@@ -57,11 +58,32 @@ class ReceiptFields(BaseModel):
     response_status: int
     scheme: str = RECEIPT_SCHEME
     settled_at: str
+
+
+class ReceiptFields(ReceiptCommon):
+    """The signed fields of an on-chain or prepaid kasgate-receipt-v1 (everything except `gateway_signature`)."""
+
     txid: str
 
 
-def receipt_redis_key(txid: str) -> str:
-    return f"kasgate:receipt:{txid}"
+class ChannelReceiptFields(ReceiptCommon):
+    """The signed fields of a channel-paid kasgate-receipt-v1. No `txid`; `payment_kind` is the discriminator."""
+
+    channel_id: str = Field(pattern=r"^[0-9a-f]{64}$")
+    payment_kind: Literal["channel"] = "channel"
+    sequence: int = Field(ge=1)
+    settled_sompi: int = Field(ge=1)
+
+
+def receipt_lookup_id(receipt: dict[str, Any]) -> str:
+    """Redis / GET id: `txid` (or `prepaid:<debitId>`) for Phase 1 receipts; `channel:<id>:<seq>` for channel-paid."""
+    if receipt.get("payment_kind") == "channel":
+        return f"channel:{receipt['channel_id']}:{receipt['sequence']}"
+    return str(receipt["txid"])
+
+
+def receipt_redis_key(lookup_id: str) -> str:
+    return f"kasgate:receipt:{lookup_id}"
 
 
 def settled_at_now() -> str:
@@ -89,6 +111,12 @@ def current_key_id(settings: Settings) -> str | None:
     return None if secret is None else public_key_from_secret(secret).hex()
 
 
+def _sign_fields(secret: bytes, fields: dict[str, Any]) -> dict[str, Any]:
+    """Attach `gateway_signature` over the JCS of `fields`. Shared by every receipt shape."""
+    signature = sign_schnorr(receipt_digest(fields), secret, os.urandom(32))
+    return {**fields, "gateway_signature": signature.hex()}
+
+
 def sign_receipt(
     settings: Settings,
     *,
@@ -99,7 +127,7 @@ def sign_receipt(
     txid: str,
     settled_at: str | None = None,
 ) -> dict[str, Any] | None:
-    """The signed receipt object, or None when no RECEIPT_SIGNING_KEY is configured."""
+    """The signed on-chain or prepaid receipt object, or None when no RECEIPT_SIGNING_KEY is configured."""
     secret = signing_secret(settings)
     if secret is None:
         return None
@@ -112,8 +140,37 @@ def sign_receipt(
         settled_at=settled_at or settled_at_now(),
         txid=txid,
     ).model_dump(mode="json")
-    signature = sign_schnorr(receipt_digest(fields), secret, os.urandom(32))
-    return {**fields, "gateway_signature": signature.hex()}
+    return _sign_fields(secret, fields)
+
+
+def sign_channel_receipt(
+    settings: Settings,
+    *,
+    endpoint_slug: str,
+    request_sha256: str,
+    response_sha256: str,
+    response_status: int,
+    channel_id: str,
+    sequence: int,
+    settled_sompi: int,
+    settled_at: str | None = None,
+) -> dict[str, Any] | None:
+    """The signed channel-paid receipt object, or None when no RECEIPT_SIGNING_KEY is configured."""
+    secret = signing_secret(settings)
+    if secret is None:
+        return None
+    fields = ChannelReceiptFields(
+        endpoint_slug=endpoint_slug,
+        key_id=public_key_from_secret(secret).hex(),
+        request_sha256=request_sha256,
+        response_sha256=response_sha256,
+        response_status=response_status,
+        settled_at=settled_at or settled_at_now(),
+        channel_id=channel_id,
+        sequence=sequence,
+        settled_sompi=settled_sompi,
+    ).model_dump(mode="json")
+    return _sign_fields(secret, fields)
 
 
 def published_keys(settings: Settings) -> tuple[str | None, list[ReceiptPubkey] | None]:
@@ -145,14 +202,13 @@ def receipt_header(receipt: dict[str, Any]) -> str:
 
 
 async def store_receipt(redis: Redis, receipt: dict[str, Any]) -> None:
+    lookup_id = receipt_lookup_id(receipt)
     try:
-        stored = await redis.set(
-            receipt_redis_key(str(receipt["txid"])), canonical_json(receipt), ex=RECEIPT_TTL_SECONDS, nx=True
-        )
+        stored = await redis.set(receipt_redis_key(lookup_id), canonical_json(receipt), ex=RECEIPT_TTL_SECONDS, nx=True)
         if not stored:
-            logger.warning("receipt for %s already stored; keeping the original", receipt["txid"])
+            logger.warning("receipt for %s already stored; keeping the original", lookup_id)
     except RedisError:
-        logger.warning("could not store receipt for %s; the header copy is still valid", receipt["txid"])
+        logger.warning("could not store receipt for %s; the header copy is still valid", lookup_id)
 
 
 def _settled_txid(response: Response) -> str | None:
@@ -200,6 +256,8 @@ class ReceiptStreamingResponse(StreamingResponse):
     """Streams the body unchanged, hashes it incrementally and ends with the `X-KasGate-Receipt` trailer.
 
     The opening headers carry no body hash. If the stream aborts, no trailer is sent and nothing is stored.
+    Channel-paid streams pass `channel_id` / `sequence` / `settled_sompi` instead of `txid`. When
+    `protect_response` is true, a failed sign or store is logged and the already-sent body is left as-is.
     """
 
     def __init__(
@@ -210,7 +268,11 @@ class ReceiptStreamingResponse(StreamingResponse):
         *,
         endpoint_slug: str,
         request_sha256: str,
-        txid: str,
+        txid: str | None = None,
+        channel_id: str | None = None,
+        sequence: int | None = None,
+        settled_sompi: int | None = None,
+        protect_response: bool = False,
     ) -> None:
         super().__init__(source.body_iterator, status_code=source.status_code)
         planted = HEADER_RECEIPT.lower().encode("latin-1")
@@ -221,6 +283,33 @@ class ReceiptStreamingResponse(StreamingResponse):
         self._slug = endpoint_slug
         self._request_sha256 = request_sha256
         self._txid = txid
+        self._channel_id = channel_id
+        self._sequence = sequence
+        self._settled_sompi = settled_sompi
+        self._protect_response = protect_response
+
+    def _sign(self, response_sha256: str) -> dict[str, Any] | None:
+        if self._channel_id is not None and self._sequence is not None and self._settled_sompi is not None:
+            return sign_channel_receipt(
+                self._settings,
+                endpoint_slug=self._slug,
+                request_sha256=self._request_sha256,
+                response_sha256=response_sha256,
+                response_status=self.status_code,
+                channel_id=self._channel_id,
+                sequence=self._sequence,
+                settled_sompi=self._settled_sompi,
+            )
+        if self._txid is None:
+            raise ValueError("receipt stream is missing a payment identifier")
+        return sign_receipt(
+            self._settings,
+            endpoint_slug=self._slug,
+            request_sha256=self._request_sha256,
+            response_sha256=response_sha256,
+            response_status=self.status_code,
+            txid=self._txid,
+        )
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         supports_trailers = "http.response.trailers" in scope.get("extensions", {})
@@ -238,17 +327,16 @@ class ReceiptStreamingResponse(StreamingResponse):
             digest.update(data)
             await send({"type": "http.response.body", "body": data, "more_body": True})
         await send({"type": "http.response.body", "body": b"", "more_body": False})
-        receipt = sign_receipt(
-            self._settings,
-            endpoint_slug=self._slug,
-            request_sha256=self._request_sha256,
-            response_sha256=digest.hexdigest(),
-            response_status=self.status_code,
-            txid=self._txid,
-        )
-        if receipt is None:
+        try:
+            receipt = self._sign(digest.hexdigest())
+            if receipt is None:
+                return
+            await store_receipt(self._redis, receipt)
+        except Exception:
+            if not self._protect_response:
+                raise
+            logger.exception("channel receipt sign or store failed after a complete stream; body already sent")
             return
-        await store_receipt(self._redis, receipt)
         if supports_trailers:
             await send(
                 {
@@ -264,8 +352,28 @@ async def finalize_settled_response(response: Response, request: Request, redis:
 
     Never touches a 402 or a response without a settlement header (trial, 4xx before payment). Buffered bodies get
     `X-KasGate-Response-Hash` (when enabled, any status) and the receipt inside the settlement header; streamed
-    bodies get the trailer instead.
+    bodies get the trailer instead. Channel-paid calls (a committed voucher recorded on `request.state`) go to
+    `finalize_channel_response` so the route-level hook does not strip `X-KasGate-Receipt`.
     """
+    channel = getattr(request.state, "channel_receipt", None)
+    if isinstance(channel, dict) and "channel_id" in channel and "sequence" in channel and "settled_sompi" in channel:
+        try:
+            return await finalize_channel_response(
+                response,
+                request,
+                redis,
+                endpoint_slug,
+                channel_id=str(channel["channel_id"]),
+                sequence=int(channel["sequence"]),
+                settled_sompi=int(channel["settled_sompi"]),
+            )
+        except Exception:
+            logger.exception(
+                "channel receipt failed for %s seq %s; voucher stays committed",
+                channel.get("channel_id"),
+                channel.get("sequence"),
+            )
+            return response
     if HEADER_RECEIPT in response.headers:
         del response.headers[HEADER_RECEIPT]
     if response.status_code == 402:
@@ -299,6 +407,80 @@ async def finalize_settled_response(response: Response, request: Request, redis:
         return response
     _inject(response, receipt)
     await store_receipt(redis, receipt)
+    return response
+
+
+async def finalize_channel_response(
+    response: Response,
+    request: Request,
+    redis: Redis,
+    endpoint_slug: str,
+    *,
+    channel_id: str,
+    sequence: int,
+    settled_sompi: int,
+) -> Response:
+    """Attach the response hash and a channel-paid receipt to a committed-voucher /p/{slug} response.
+
+    Never issues a receipt on a 402 or an incomplete stream. A failed sign, a missing key, or a Redis
+    failure is logged and the paid response (status and body) is returned unchanged otherwise. On-chain
+    and prepaid placement is not used: buffered bodies carry `X-KasGate-Receipt`.
+    """
+    if HEADER_RECEIPT in response.headers:
+        del response.headers[HEADER_RECEIPT]
+    if response.status_code == 402:
+        return response
+    settings = get_settings()
+    fingerprint = _request_sha256(request)
+    if isinstance(response, StreamingResponse):
+        if signing_secret(settings) is None or fingerprint is None:
+            return response
+        return ReceiptStreamingResponse(
+            response,
+            settings,
+            redis,
+            endpoint_slug=endpoint_slug,
+            request_sha256=fingerprint,
+            channel_id=channel_id,
+            sequence=sequence,
+            settled_sompi=settled_sompi,
+            protect_response=True,
+        )
+    body = bytes(response.body)
+    body_hash = hashlib.sha256(body).hexdigest()
+    if settings.response_hash_enabled:
+        response.headers[HEADER_RESPONSE_HASH] = body_hash
+    if fingerprint is None:
+        return response
+    try:
+        receipt = sign_channel_receipt(
+            settings,
+            endpoint_slug=endpoint_slug,
+            request_sha256=fingerprint,
+            response_sha256=body_hash,
+            response_status=response.status_code,
+            channel_id=channel_id,
+            sequence=sequence,
+            settled_sompi=settled_sompi,
+        )
+    except Exception:
+        logger.exception(
+            "channel receipt sign failed for %s seq %s; voucher stays committed",
+            channel_id,
+            sequence,
+        )
+        return response
+    if receipt is None:
+        return response
+    response.headers[HEADER_RECEIPT] = receipt_header(receipt)
+    try:
+        await store_receipt(redis, receipt)
+    except Exception:
+        logger.exception(
+            "channel receipt store failed for %s seq %s; the header copy is still valid",
+            channel_id,
+            sequence,
+        )
     return response
 
 
