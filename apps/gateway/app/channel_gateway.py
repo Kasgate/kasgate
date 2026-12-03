@@ -115,10 +115,12 @@ DbSession = Annotated[AsyncSession, Depends(get_db_session)]
 CurrentMerchant = Annotated[Merchant, Depends(get_current_merchant)]
 
 
-def _disabled() -> JSONResponse:
-    return JSONResponse(
-        status_code=404, content={"error": "channels_disabled", "message": "channels are not enabled on this gateway"}
-    )
+def _disabled(endpoint: Endpoint | None = None) -> JSONResponse:
+    if endpoint is not None and channels_enabled() and not endpoint.channels_enabled:
+        message = "this endpoint has not enabled channels"
+    else:
+        message = "channels are not enabled on this gateway"
+    return JSONResponse(status_code=404, content={"error": "channels_disabled", "message": message})
 
 
 def _channel_error(exc: ChannelError) -> JSONResponse:
@@ -149,7 +151,7 @@ async def get_channel_params(
         return _not_found()
     endpoint, payout_address = found
     if not channels_accepted_on(endpoint):
-        return _disabled()
+        return _disabled(endpoint)
     try:
         params = channel_params(endpoint, payout_address, get_settings())
     except ChannelError as exc:
@@ -174,7 +176,7 @@ async def open_channel(
         return _not_found()
     endpoint, payout_address = found
     if not channels_accepted_on(endpoint):
-        return _disabled()
+        return _disabled(endpoint)
     try:
         params = channel_params(endpoint, payout_address, get_settings())
         verified = await verify_open(cast(ChannelNode, engine), get_channel_lookup(request), params, body)
