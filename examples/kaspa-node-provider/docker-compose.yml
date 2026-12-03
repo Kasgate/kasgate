@@ -1,0 +1,60 @@
+# KasRelay seller kit (kasrelay-v1): a Kaspa full node plus the KasGate relay.
+# Only the relay port is published. kaspad's wRPC JSON listener is reachable
+# solely on the internal "backend" network. Run ./setup.sh first to create .env.
+
+name: kaspa-node-provider
+
+services:
+  kaspad:
+    image: ${KASPAD_IMAGE:-kaspanet/rusty-kaspad:latest}
+    restart: unless-stopped
+    entrypoint: ["/sbin/tini", "--", "/bin/sh", "-c"]
+    # KASPAD_NETWORK_ARG is "--testnet" (testnet-10) or empty (mainnet); setup.sh writes it.
+    command:
+      - >-
+        exec /app/kaspad $${KASPAD_NETWORK_ARG}
+        --utxoindex
+        --rpclisten-json=0.0.0.0:$${KASPAD_WRPC_PORT}
+        --disable-upnp
+        --nologfiles
+        --yes
+    environment:
+      KASPAD_NETWORK_ARG: ${KASPAD_NETWORK_ARG?run ./setup.sh first}
+      KASPAD_WRPC_PORT: ${KASPAD_WRPC_PORT:?run ./setup.sh first}
+    volumes:
+      - kaspad-data:/home/kaspa
+    networks:
+      - backend
+      - p2p
+    # No "ports:" on purpose. wRPC must never be published.
+
+  relay:
+    build: ./relay
+    restart: unless-stopped
+    depends_on:
+      - kaspad
+    environment:
+      RELAY_ORIGIN_SECRET: ${RELAY_ORIGIN_SECRET:?run ./setup.sh first}
+      RELAY_KASPAD_WRPC_URL: ws://kaspad:${KASPAD_WRPC_PORT:?run ./setup.sh first}
+      RELAY_NETWORK: ${RELAY_NETWORK:?run ./setup.sh first}
+      RELAY_ENABLE_TX_SUBMIT: ${RELAY_ENABLE_TX_SUBMIT:-false}
+      RELAY_RATE_PER_SECOND: ${RELAY_RATE_PER_SECOND:-10}
+      RELAY_RATE_BURST: ${RELAY_RATE_BURST:-20}
+      RELAY_TX_SUBMIT_RATE_PER_SECOND: ${RELAY_TX_SUBMIT_RATE_PER_SECOND:-1}
+    ports:
+      - "${RELAY_PUBLIC_PORT:?run ./setup.sh first}:8080"
+    networks:
+      - backend
+      - public
+
+networks:
+  # Internal only: no route to or from the host or the internet.
+  backend:
+    internal: true
+  # Outbound peer-to-peer traffic for kaspad. Nothing is published on it.
+  p2p: {}
+  # Carries the relay's single published port.
+  public: {}
+
+volumes:
+  kaspad-data: {}

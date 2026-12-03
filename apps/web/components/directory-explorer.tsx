@@ -4,9 +4,11 @@ import { Search } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useMemo, useState } from "react";
 import { listedPrice, shortAddress } from "@/lib/format";
+import { ROLE_LABELS, parseRole } from "@/lib/node-health";
 import { MIN_SCORE_OPTIONS, meetsMinScore, parseMinScore } from "@/lib/reputation";
-import type { DirectoryEntry } from "@/lib/types";
+import { AGENT_ROLES, type DirectoryEntry } from "@/lib/types";
 import { CopyButton } from "./copy-button";
+import { NodeHealthBadge } from "./node-health-badge";
 import { ReputationChip } from "./reputation-chip";
 
 export function DirectoryExplorer({ entries }: { entries: DirectoryEntry[] }) {
@@ -16,6 +18,7 @@ export function DirectoryExplorer({ entries }: { entries: DirectoryEntry[] }) {
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("all");
   const minScore = parseMinScore(searchParams.get("min_score"));
+  const role = parseRole(searchParams.get("role"));
 
   const scoreOptions = useMemo(() => {
     const set = new Set<number>(MIN_SCORE_OPTIONS);
@@ -23,14 +26,25 @@ export function DirectoryExplorer({ entries }: { entries: DirectoryEntry[] }) {
     return [...set].sort((a, b) => a - b);
   }, [minScore]);
 
-  function changeMinScore(value: string) {
-    const next = parseMinScore(value);
+  function setParam(name: "min_score" | "role", value: string | null) {
     const params = new URLSearchParams(searchParams.toString());
-    if (next === null) params.delete("min_score");
-    else params.set("min_score", String(next));
+    if (value === null) params.delete(name);
+    else params.set(name, value);
     const qs = params.toString();
     router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
   }
+
+  function changeMinScore(value: string) {
+    const next = parseMinScore(value);
+    setParam("min_score", next === null ? null : String(next));
+  }
+
+  const roles = useMemo(() => {
+    const present = new Set<string>();
+    for (const e of entries) for (const r of e.agent_roles ?? []) present.add(r);
+    if (role !== null) present.add(role);
+    return AGENT_ROLES.filter((r) => present.has(r));
+  }, [entries, role]);
 
   const categories = useMemo(() => {
     const set = new Set<string>();
@@ -43,10 +57,11 @@ export function DirectoryExplorer({ entries }: { entries: DirectoryEntry[] }) {
     return entries.filter((e) => {
       if (category !== "all" && e.category !== category) return false;
       if (!meetsMinScore(e.reputation, minScore)) return false;
+      if (role !== null && !(e.agent_roles ?? []).includes(role)) return false;
       if (!q) return true;
       return [e.name, e.slug, e.description ?? "", e.category ?? "", e.merchant_display_name].some((field) => field.toLowerCase().includes(q));
     });
-  }, [entries, query, category, minScore]);
+  }, [entries, query, category, minScore, role]);
 
   return (
     <div>
@@ -60,6 +75,14 @@ export function DirectoryExplorer({ entries }: { entries: DirectoryEntry[] }) {
           {categories.map((c) => (
             <option key={c} value={c}>
               {c}
+            </option>
+          ))}
+        </select>
+        <select className="input sm:w-48" value={role ?? ""} onChange={(e) => setParam("role", parseRole(e.target.value))} aria-label="Filter by role">
+          <option value="">All roles</option>
+          {roles.map((r) => (
+            <option key={r} value={r}>
+              {ROLE_LABELS[r] ?? r}
             </option>
           ))}
         </select>
@@ -94,9 +117,10 @@ export function DirectoryExplorer({ entries }: { entries: DirectoryEntry[] }) {
               {e.description ? <p className="mt-2 line-clamp-3 text-sm text-zinc-400">{e.description}</p> : null}
               <div className="mt-3 flex flex-wrap items-center gap-2">
                 <ReputationChip reputation={e.reputation} />
+                <NodeHealthBadge health={e.node_health} />
                 {e.category ? <span className="badge border-zinc-700 bg-zinc-900 text-zinc-400">{e.category}</span> : null}
-                {(e.agent_roles ?? []).map((role) => (
-                  <span key={role} className="badge border-sky-800 bg-sky-500/10 text-sky-300" title="Agent role">{role}</span>
+                {(e.agent_roles ?? []).map((r) => (
+                  <span key={r} className="badge border-sky-800 bg-sky-500/10 text-sky-300" title={ROLE_LABELS[r] ?? "Agent role"}>{r}</span>
                 ))}
                 {e.prepaid_only ? <span className="badge border-kas-800 bg-kas-500/10 text-kas-300">prepaid only</span> : null}
                 {e.allowed_methods.map((m) => (
