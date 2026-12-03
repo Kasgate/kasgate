@@ -86,6 +86,11 @@ def upgrade() -> None:
         "uq_channels_funding_tx_id_output_index", "channels", ["funding_tx_id", "output_index"], unique=True
     )
     op.create_index("ix_channels_close_tx_id", "channels", ["close_tx_id"], unique=False)
+    op.create_index("ix_channels_merchant_id", "channels", ["merchant_id"], unique=False)
+    op.add_column(
+        "endpoints",
+        sa.Column("channels_enabled", sa.Boolean(), server_default="false", nullable=False),
+    )
     _event_check((*_OLD_EVENTS, *_CHANNEL_EVENTS, _TEST_EVENT))
 
 
@@ -99,6 +104,8 @@ def downgrade() -> None:
         "END IF; END $$"
     )
     _event_check((*_OLD_EVENTS, _TEST_EVENT))
+    op.drop_column("endpoints", "channels_enabled")
+    op.drop_index("ix_channels_merchant_id", table_name="channels")
     op.drop_index("ix_channels_close_tx_id", table_name="channels")
     op.drop_index("uq_channels_funding_tx_id_output_index", table_name="channels")
     op.drop_index("ix_channels_slug", table_name="channels")

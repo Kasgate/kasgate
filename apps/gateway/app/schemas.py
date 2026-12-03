@@ -1121,6 +1121,8 @@ class EndpointCreate(StrictModel):
     is_public_listed: bool = True
     prepaid_only: bool = False
     """CONTRACT v2.11: paid only from a prepaid balance; a KAS price may then be below the 0.6 KAS on-chain minimum."""
+    channels_enabled: bool = False
+    """kasgate-channels-v1: opt this endpoint into covenant-channel payments (also requires CHANNELS_ENABLED)."""
     free_trial_calls: FreeTrialCalls = 0
     """CONTRACT v2.12: unpaid calls each buyer key gets on this endpoint (0 = no free trial)."""
     trial_daily_cap: TrialDailyCap = TRIAL_DAILY_CAP_DEFAULT
@@ -1190,6 +1192,8 @@ class EndpointUpdate(StrictModel):
     is_active: bool | None = None
     is_public_listed: bool | None = None
     prepaid_only: bool | None = None
+    channels_enabled: bool | None = None
+    """kasgate-channels-v1: opt in or out of covenant-channel payments for this endpoint."""
     free_trial_calls: FreeTrialCalls | None = None
     trial_daily_cap: TrialDailyCap | None = None
     prepaid_expiry_days: PrepaidExpiryDays | None = None
@@ -1245,6 +1249,8 @@ class EndpointRead(ReadModel):
     is_active: bool
     is_public_listed: bool
     prepaid_only: bool = False
+    channels_enabled: bool = False
+    """kasgate-channels-v1: whether this endpoint accepts channel vouchers (also requires CHANNELS_ENABLED)."""
     free_trial_calls: int = 0
     trial_daily_cap: int = TRIAL_DAILY_CAP_DEFAULT
     prepaid_expiry_days: int | None = None

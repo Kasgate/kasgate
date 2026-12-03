@@ -594,26 +594,37 @@ tags with it); `compiler_version` = `kaspa==2.1.0` bundled SilverScript, byte-id
 `funding_tx_id CHAR(64)` + `output_index INTEGER` (UNIQUE together), `open_daa BIGINT`, `timeout_daa BIGINT`,
 `last_sequence BIGINT NOT NULL DEFAULT 0`, `last_settled_sompi BIGINT NOT NULL DEFAULT 0`, `last_voucher_sig CHAR(128) NULL`,
 `status` enum `open|closed|refunded`, `close_tx_id CHAR(64) NULL` indexed, `created_at/updated_at`, plus the snapshot columns
-`script_public_key TEXT NOT NULL`, `merchant_pubkey CHAR(64) NOT NULL`, `price_sompi BIGINT NOT NULL`. CHECKs:
-`last_settled_sompi <= capacity_sompi`, `last_sequence >= 0`. 03 adds `channels_enabled` (`CHANNELS_ENABLED`, default false) to `Settings`.
+`script_public_key TEXT NOT NULL`, `merchant_pubkey CHAR(64) NOT NULL`, `price_sompi BIGINT NOT NULL`. Index
+`ix_channels_merchant_id` on `merchant_id`. CHECKs: `last_settled_sompi <= capacity_sompi`, `last_sequence >= 0`.
+03 adds `channels_enabled` (`CHANNELS_ENABLED`, default false) to `Settings`, and `endpoints.channels_enabled BOOLEAN
+NOT NULL DEFAULT false` (explicit per-endpoint opt-in).
 
 ### Events (through `app.webhooks`)
-03 emits `channel.opened {channel_id, slug, capacity_sompi, open_daa}` on insert. 02's watcher emits, via the injected hook,
-`channel.closed {channel_id, close_tx_id, last_settled_sompi}` and `channel.refunded {channel_id, close_tx_id}`. No key material
-and no voucher signatures in events.
+03 emits `channel.opened {channel_id, slug, capacity_sompi, open_daa}` on insert. `channel.closed {channel_id, close_tx_id,
+last_settled_sompi}` and `channel.refunded {channel_id, close_tx_id}` are written transactionally by 03's `SqlChannelStore.mark_channel_spent`
+(same payload 02's watcher would pass to the hook, built from the locked row plus `status` and `close_tx_id`) in the same
+commit as the status change, and only on a real `open` → closed/refunded transition. The injected hook ignores
+`channel.closed` and `channel.refunded` so a later hook call cannot duplicate them. No key material and no voucher
+signatures in events.
 
 ### 01 rulings (resolved)
 1. `artifact_sha256` → `source_sha256` (sha256 of the pinned `channel.sil`) + `compiler_version`; exact script match on open kept.
 2. `MAX_MINER_FEE_SOMPI = 2_000_000`, exposed as `max_miner_fee_sompi`.
 3. Capacity rule kept as specified (stricter than the contract; safe). 4. Vouchers below the closable threshold are accepted;
-   `closable` reports it. 5. Snapshot columns adopted in 0014.
+   the merchant API surfaces `closable` and `min_closable_settled_sompi`. 5. Snapshot columns adopted in 0014 (approved).
+   6. `ix_channels_merchant_id` added. 7. Channels are an explicit per-endpoint opt-in (`endpoints.channels_enabled`,
+   default false); both this and `CHANNELS_ENABLED` must be true. 8. No USD field in v1 (KAS only).
 Timeout: `open_daa` = funding UTXO `blockDaaScore`; the contract lock is relative (`ageDaa`); voucher cutoff = `open_daa + timeout_daa − 36000`.
+Merge order: **#36 first, then #35**.
 
 ### Gateway half (03): routes, payment path, 402 scheme, merchant API, wiring
 
 #### Hard guards
 - `CHANNELS_ENABLED` (bool, default `false`). The settings validator refuses to start when it is `true` and `KASPA_NETWORK` is not
   `kaspa:testnet-10` ("CHANNELS_ENABLED is testnet-10 only"). There is no mainnet code path and no private key anywhere.
+- Per-endpoint opt-in: `endpoints.channels_enabled` (bool, not null, default `false`; on `EndpointCreate` default false, optional
+  on `EndpointUpdate`, present on `EndpointRead`). Params, open and the 402 channel scheme require BOTH the global flag and this
+  column to be true. A voucher against an endpoint that is not opted in is `402` `reason=channels_disabled`.
 - Output 1 of a close pays the treasury PUBLIC address `KASGATE_TREASURY_ADDRESS` (already validated as `kaspatest:` on testnet-10).
 - Fee per close = `max(ceil(settled * 15 / 1000), 20_000_000)` sompi to output 1; output 0 = merchant (`settled - fee`). Integer
   sompi only, no floats. Testnet only; mainnet fee is Kyle's decision.
@@ -623,13 +634,14 @@ Timeout: `open_daa` = funding UTXO `blockDaaScore`; the contract lock is relativ
 #### Routes
 1. `GET /v1/channels/params?slug=` (public, unpaid per-IP limit) -> `ChannelParamsOut` from `channel_params(endpoint,
    merchant.kaspa_address, settings)`. `404 endpoint_not_found` for an unknown/inactive slug; 02's `ChannelError` maps to
-   `{error: code, message: detail}` with its `http_status` (`channels_disabled` 404 when `CHANNELS_ENABLED` is false,
-   `unsupported_price` 422, `payout_not_p2pk_schnorr` 422).
+   `{error: code, message: detail}` with its `http_status` (`channels_disabled` 404 when the global flag or this
+   endpoint's `channels_enabled` is false, `unsupported_price` 422 when the endpoint is opted in but not fixed-KAS priced,
+   `payout_not_p2pk_schnorr` 422).
 2. `POST /v1/channels` (public, unpaid per-IP limit) body `ChannelOpenIn`. 03 calls `verify_open(engine, lookup, params, body)`
    (`engine` = `KaspaEngine`, `lookup` = `PublicApiLookup` on its own read-only httpx client) and inserts the row ONLY from the
    returned `VerifiedOpen` (`timeout_daa` and `price_sompi` snapshotted from the params), emits `channel.opened` in the same
    transaction, and returns `201 {channel_id}` with `channel_id = covenant_id`. A repeated `(funding_txid, output_index)` or
-   covenant is `409 channel_exists`. When channels are off: `404 channels_disabled`.
+   covenant is `409 channel_exists`. When the global flag or the endpoint opt-in is off: `404 channels_disabled`.
 3. Pay: header `X-KasGate-Channel-Voucher` (02's `decode_voucher_header` format). Never forwarded upstream; must be sent alone
    (no other payment header). The gateway reads the node's virtual DAA score, then under `SELECT ... FOR UPDATE` on the channel row
    requires the channel to exist for THIS slug and calls `check_voucher(snapshot, voucher, channel.price_sompi, current_daa)`.
@@ -641,8 +653,8 @@ Timeout: `open_daa` = funding UTXO `blockDaaScore`; the contract lock is relativ
    `reason` is 02's `VoucherRejected.code`, or `bad_voucher_encoding`, `invalid_payment_header` (combined with another payment
    header), `channel_not_found` (unknown covenant, or a channel of another slug), `channels_disabled`. `503 rpc_unavailable`
    when the DAA score cannot be read (state unchanged). Each rejection counts against the unpaid per-IP rate limit.
-4. 402 challenge: when `CHANNELS_ENABLED` and the endpoint opts in (v1: every active, KAS-priced, flat-priced, non-prepaid-only
-   endpoint; no per-endpoint switch in v1), `accepts` gets one more entry after the existing ones:
+4. 402 challenge: when `CHANNELS_ENABLED` and `endpoint.channels_enabled` are both true, and the endpoint is KAS-priced, flat
+   and not prepaid-only, `accepts` gets one more entry after the existing ones:
    `{"scheme": "kasgate-channel-v1", "network": "kaspa:testnet-10", "price_sompi": int, "header": "X-KasGate-Channel-Voucher",
    "params_url": "/v1/channels/params?slug=<slug>", "open_url": "/v1/channels"}`. Clients skip schemes they do not know.
 5. Close: there is NO close or submit route in the gateway. The merchant reads `latest` and the SDK builds, signs and broadcasts.
@@ -667,6 +679,7 @@ newest first by `created_at`, then id) -> JSON array of `ChannelRead`. Only the 
   "last_settled_sompi": 3000000,
   "close_fee_sompi": 20000000,
   "closable": false,
+  "min_closable_settled_sompi": 40000000,
   "open_daa": 1000000,
   "timeout_daa": 864000,
   "close_by_daa": 1828000,
@@ -679,8 +692,12 @@ newest first by `created_at`, then id) -> JSON array of `ChannelRead`. Only the 
 ```
 - `status`: `open | closed | refunded` (spec enum).
 - `last_settled_sompi`: highest accepted cumulative voucher amount (integer sompi; 0 before the first voucher).
-- `close_fee_sompi = close_fee(last_settled_sompi)`; `closable = closable(last_settled_sompi)`, i.e. `last_settled_sompi - close_fee_sompi >= 20_000_000` (the contract
-  only allows a close when output 0 is at least 0.2 KAS, so settled >= 0.4 KAS at the fee floor).
+- `close_fee_sompi = close_fee(last_settled_sompi)`; `closable = closable(last_settled_sompi)`, i.e.
+  `last_settled_sompi - close_fee_sompi` is at least the contract's 0.2 KAS minimum output.
+- `min_closable_settled_sompi`: the smallest `settled_sompi` at which `closable` is true, computed from 02's `close_fee`
+  helper (not a hard-coded 0.4 KAS). Under the current fee floor this is 40_000_000 sompi (0.4 KAS): the merchant output after
+  the treasury fee must be at least 0.2 KAS. Vouchers below that threshold are still accepted; the close cannot be broadcast
+  until settled reaches this value.
 - `close_by_daa = open_daa + timeout_daa - 36000` (also the voucher cutoff); `refund_after_daa = open_daa + timeout_daa`.
 - `close_by_approx_at`: RFC3339 UTC from `close_by(open_daa, timeout_daa, current_daa).approx_close_by` = now +
   `(close_by_daa - current_daa) / 10` seconds (10 DAA/s on testnet-10). `null` when the channel is not `open` or the node's DAA
@@ -702,9 +719,13 @@ newest first by `created_at`, then id) -> JSON array of `ChannelRead`. Only the 
 - Lifespan (only when `CHANNELS_ENABLED`): `assert_channels_allowed(settings)`, then a task running
   `run_channel_watcher(engine, PublicApiLookup(client), SqlChannelStore, webhook_hook, interval=60.0)`; cancelled on shutdown.
 - `SqlChannelStore` (`app/channel_gateway.py`): `list_open_channels()` reads `status='open'` rows; `mark_channel_spent(covenant_id,
-  status, close_tx_id)` locks the row, updates only while `open`, commits, returns whether it changed.
-- `webhook_hook(event_type, data)` (`ChannelEventHook`): resolves the merchant from `data["channel_id"]`, calls
-  `app.webhooks.enqueue_event(..., source_id=channel_id)` and commits; `channel.*` types join the webhook event vocabulary
+  status, close_tx_id)` locks the row, updates only while `open`, and on a real transition enqueues `channel.closed` /
+  `channel.refunded` through `app.webhooks.enqueue_event` in the same session and commit, then returns whether it changed.
+  The payload matches 02's hook arguments exactly: closed `{channel_id, close_tx_id, last_settled_sompi}`, refunded
+  `{channel_id, close_tx_id}` (every field is on the locked row or in the call).
+- `webhook_hook(event_type, data)` (`ChannelEventHook`): a no-op for `channel.closed` and `channel.refunded` (already written
+  by the store, so a crash between `mark_channel_spent` and the hook cannot lose or later duplicate the event). Any other
+  event type is still forwarded through `app.webhooks.enqueue_event`. `channel.*` types join the webhook event vocabulary
   (`webhook_events.event_type_known` widened in `0014_channels`).
 - Exclusions (v1, known limitation): channel calls write no `settlements` / `prepaid_debits` row, so reputation v1 never counts
   them, and they carry no `PAYMENT-RESPONSE`, so no `kasgate-receipt-v1` is issued. `X-KasGate-Response-Hash` is still sent.

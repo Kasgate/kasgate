@@ -196,6 +196,8 @@ class Endpoint(TimestampMixin, Base):
     # CONTRACT v2.11: paid only from a prepaid balance. Such an endpoint may be priced below the on-chain minimum
     # (0.6 KAS) and its 402 offers no on-chain terms. Every endpoint also accepts prepaid debits.
     prepaid_only: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    # kasgate-channels-v1: explicit opt-in; a voucher is accepted only when this and CHANNELS_ENABLED are both true.
+    channels_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     # CONTRACT v2.12: unpaid calls each buyer key gets (0 = no trial) and the endpoint's total trial calls per UTC day.
     free_trial_calls: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     trial_daily_cap: Mapped[int] = mapped_column(
@@ -1044,6 +1046,7 @@ class Channel(TimestampMixin, Base):
     __table_args__ = (
         Index("ix_channels_covenant_id", "covenant_id", unique=True),
         Index("ix_channels_slug", "slug"),
+        Index("ix_channels_merchant_id", "merchant_id"),
         Index("uq_channels_funding_tx_id_output_index", "funding_tx_id", "output_index", unique=True),
         Index("ix_channels_close_tx_id", "close_tx_id"),
         CheckConstraint("last_settled_sompi <= capacity_sompi", name="settled_within_capacity"),
