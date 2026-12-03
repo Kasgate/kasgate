@@ -51,7 +51,8 @@ GRAMS_PER_BUDGET_UNIT: Final = (
 )
 FEE_MASS_SLACK: Final = 200
 MAX_STANDARD_MASS: Final = 100_000  # standard transaction mass limit (relay policy)
-MIN_RELAY_FEERATE: Final = 1  # sompi per gram: the TN10 minimum relay fee rate
+MIN_RELAY_FEERATE: Final = 100  # sompi per gram: TN10 post-Toccata mempool minimum (rusty-kaspa #1004)
+_HUGE_SOMPI: Final = 10**18  # used only to switch the (value dependent) storage mass off when measuring
 MAX_FUNDING_INPUTS: Final = 16
 
 
@@ -222,21 +223,44 @@ def fee_mass(mass: int, budget: int) -> int:
     return mass + GRAMS_PER_BUDGET_UNIT * budget + FEE_MASS_SLACK
 
 
-def clamp_feerate(estimate: int, mass: int, budget: int, cap_sompi: int) -> int:
-    """`clamp(estimate, MIN_RELAY_FEERATE, cap // fee_mass)`: the highest rate whose fee stays within `cap_sompi`.
-    Refuses only when even the minimum relay rate would exceed the cap."""
+def relay_mass(tx: kaspa.Transaction) -> int:
+    """The mass the mempool's minimum-relay rule prices: `max(compute, ceil(transient / 2))` with the compute mass
+    INCLUDING 100 grams per compute-budget unit, and the storage mass EXCLUDED (rusty-kaspa #1004,
+    `check_transaction_standard.rs`). The SDK's `calculate_transaction_mass` returns the max of all components and
+    omits the budget, so the storage mass is switched off by measuring a copy whose input and output values are huge
+    (storage mass falls with value; compute and transient mass do not depend on values), then the budget is added."""
+    data = tx.to_dict()
+    for item in data["inputs"]:
+        if item.get("utxo"):
+            item["utxo"]["amount"] = _HUGE_SOMPI
+    for out in data["outputs"]:
+        out["value"] = _HUGE_SOMPI // 10
+    measured = _mass(kaspa.Transaction.from_dict(data))
+    budget = sum(int(item["computeBudget"]) for item in data["inputs"])
+    return measured + GRAMS_PER_BUDGET_UNIT * budget
+
+
+def clamp_feerate(
+    estimate: int, mass: int, budget: int, cap_sompi: int, *, relay: int
+) -> int:
+    """The rate to pay, in sompi per fee-mass gram: `min(estimate, cap // fee_mass)`, raised if needed so that the
+    fee is at least `MIN_RELAY_FEERATE * (relay + slack)` (the node's relay floor, `relay` = `relay_mass(tx)`; storage
+    mass is not part of it). Refuses when the floor cannot be met under the cap, or above the standard mass limit.
+    The fee is then `fee_mass * rate <= cap_sompi`."""
     if mass > MAX_STANDARD_MASS:
         raise ChannelTransactionError(
             f"transaction mass {mass} exceeds the standard relay limit {MAX_STANDARD_MASS}; the node would not relay it"
         )
     weight = fee_mass(mass, budget)
     ceiling = cap_sompi // weight
-    if ceiling < MIN_RELAY_FEERATE:
+    min_fee = MIN_RELAY_FEERATE * (relay + FEE_MASS_SLACK)
+    floor = -(-min_fee // weight)
+    if ceiling < 1 or floor > ceiling:
         raise ChannelTransactionError(
-            f"network fee {weight * MIN_RELAY_FEERATE} at the minimum relay rate exceeds the fee cap {cap_sompi} "
-            f"(mass {weight}); max_network_fee_sompi / max_miner_fee is too low for this transaction"
+            f"the minimum relay fee {min_fee} sompi (compute mass {relay}) exceeds the fee cap {cap_sompi} "
+            f"(max_network_fee_sompi / max_miner_fee is too low for this transaction)"
         )
-    return max(MIN_RELAY_FEERATE, min(int(estimate), ceiling))
+    return max(floor, min(int(estimate), ceiling))
 
 
 def network_fee(mass: int, feerate: int, budget: int) -> int:
@@ -312,8 +336,9 @@ def build_funding_tx(
         fee = 0
         mass = 0
         for _ in range(4):
+            # measure the SIGNED size: every P2PK input carries a 66-byte signature script (placeholder here)
             tx = _tx(
-                [_input(e) for e in chosen],
+                [_input(e, signature_script=bytes(66)) for e in chosen],
                 [
                     (channel_spk, capacity_sompi),
                     (wallet_spk, total - capacity_sompi - fee),
@@ -324,7 +349,11 @@ def build_funding_tx(
             )
             mass = _mass(tx)
             rate = clamp_feerate(
-                feerate, mass, P2PK_BUDGET * count, max_network_fee_sompi
+                feerate,
+                mass,
+                P2PK_BUDGET * count,
+                max_network_fee_sompi,
+                relay=relay_mass(tx),
             )
             new_fee = network_fee(mass, rate, P2PK_BUDGET * count)
             if new_fee == fee:
@@ -406,8 +435,15 @@ def build_refund_tx(
             mass,
         )
 
-    mass = _mass(make(script(bytes(65)), capacity))
-    rate = clamp_feerate(feerate, mass, CONTRACT_BUDGET, max_network_fee_sompi)
+    sized = make(script(bytes(65)), capacity)
+    mass = _mass(sized)
+    rate = clamp_feerate(
+        feerate,
+        mass,
+        CONTRACT_BUDGET,
+        max_network_fee_sompi,
+        relay=relay_mass(sized),
+    )
     fee = network_fee(mass, rate, CONTRACT_BUDGET)
     payout = capacity - fee
     if payout < MIN_OUTPUT_SOMPI:
@@ -503,14 +539,21 @@ def build_close_tx(
             mass,
         )
 
-    mass = _mass(make(script(bytes(65)), 0))
+    sized = make(script(bytes(65)), 0)
+    mass = _mass(sized)
+    relay = relay_mass(sized)
     if three_outputs:
         # clamp the rate so the fee fits the contract's max_miner_fee; the leftover goes to the buyer's change
-        rate = clamp_feerate(feerate, mass, CONTRACT_BUDGET, MAX_MINER_FEE_SOMPI)
+        rate = clamp_feerate(
+            feerate, mass, CONTRACT_BUDGET, MAX_MINER_FEE_SOMPI, relay=relay
+        )
         miner_fee = network_fee(mass, rate, CONTRACT_BUDGET)
     else:
         rate = feerate
-        needed = network_fee(mass, rate, CONTRACT_BUDGET)
+        needed = max(
+            network_fee(mass, rate, CONTRACT_BUDGET),
+            MIN_RELAY_FEERATE * (relay + FEE_MASS_SLACK),
+        )
         miner_fee = remainder
         if miner_fee < needed:
             raise ChannelTransactionError(
