@@ -24,6 +24,7 @@ from typing_extensions import Self
 from .channel_chain import (
     ChannelChain,
     KaspaRpcChain,
+    RefundPlan,
     build_funding_tx,
     build_refund_tx,
     entry_amount,
@@ -125,6 +126,9 @@ class ChannelBuyer:
         self._store = ChannelStateStore(state_dir)
         self._store.lock()
         self._locks: dict[str, asyncio.Lock] = {}
+        self.last_refund: RefundPlan | None = (
+            None  # the most recent refund transaction plan (fee, feerate)
+        )
 
     async def aclose(self) -> None:
         if self._own_http:
@@ -509,15 +513,24 @@ class ChannelBuyer:
                     f"channel {channel_id} is already {record.status}"
                 )
             address = channel_address(record.params, record.buyer_pubkey)
-            entry = find_entry(
-                await self._chain.utxos(address),
-                record.funding_txid,
-                record.output_index,
-            )
+            utxos = await self._chain.utxos(address)
+            entry = find_entry(utxos, record.funding_txid, record.output_index)
             if entry is None:
-                raise ChannelStateError(
-                    f"channel UTXO {record.funding_txid}:{record.output_index} not found at {address}"
+                # records written before the funding-txid fix hold the SDK's stale id: find the covenant UTXO
+                # by its covenant id instead, and repair the outpoint
+                by_covenant = [
+                    e for e in utxos if entry_covenant_id(e) == record.covenant_id
+                ]
+                if len(by_covenant) != 1:
+                    raise ChannelStateError(
+                        f"channel UTXO {record.funding_txid}:{record.output_index} not found at {address}"
+                    )
+                entry = by_covenant[0]
+                txid_found, index_found = entry_outpoint(entry)
+                record = record.model_copy(
+                    update={"funding_txid": txid_found, "output_index": index_found}
                 )
+                self._store.save(record)
             age = await self._chain.virtual_daa_score() - entry_daa(entry)
             if age < record.params.timeout_daa:
                 raise ChannelRefundNotAvailableError(
@@ -531,6 +544,7 @@ class ChannelBuyer:
                 await self._chain.feerate(),
                 max_network_fee_sompi=self.max_network_fee_sompi,
             )
+            self.last_refund = plan
             txid = await self._chain.submit(plan.tx)
             self._store.save(
                 record.model_copy(update={"status": "refunded", "pending": None})

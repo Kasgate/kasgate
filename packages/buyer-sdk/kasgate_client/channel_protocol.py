@@ -69,7 +69,7 @@ def resolve_network(
     if network in MAINNET_NAMES:
         if not allow_mainnet:
             raise ChannelNetworkError(
-                "mainnet is refused: kasgate-channels-v1 is testnet-10 only (pass allow_mainnet=True to override)"
+                "mainnet is refused: kasgate-channels-v1 exists on testnet-10 only (there is no mainnet contract)"
             )
         raise ChannelNetworkError(
             "kasgate-channels-v1 has no mainnet contract: the gateway only serves testnet-10"

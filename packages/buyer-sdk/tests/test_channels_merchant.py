@@ -249,12 +249,20 @@ async def test_close_refuses_the_wrong_merchant_key_and_wrong_onchain_state(
     assert len(env.chain.submitted) == 1
 
 
-async def test_close_fee_above_the_contract_cap_is_refused(env: Env) -> None:
+async def test_close_feerate_is_clamped_so_the_fee_never_exceeds_the_contract_cap(
+    env: Env,
+) -> None:
     env.voucher(2, 200_000_000)
-    env.chain.rate = 1_000
+    env.chain.rate = 1_000  # the estimator asks for far more than max_miner_fee allows
     async with env.merchant() as merchant:
-        with pytest.raises(ChannelTransactionError, match="max_miner_fee"):
-            await merchant.close(env.cid)
+        plan, _ = await merchant.plan_close(env.cid)
+    assert plan.outputs == 3 and plan.miner_fee_sompi <= 2_000_000
+    assert 1 <= plan.feerate < 1_000
+    assert plan.buyer_change_sompi == 300_000_000 - plan.miner_fee_sompi
+    env.chain.rate = 1
+    async with env.merchant() as merchant:
+        cheap, _ = await merchant.plan_close(env.cid)
+    assert cheap.feerate == 1 and cheap.miner_fee_sompi < plan.miner_fee_sompi
     env.voucher(
         2, CAPACITY - 21_000_000
     )  # two-output close: remainder 0.21 KAS is the miner fee
@@ -338,7 +346,7 @@ class FakeMerchant:
         from kasgate_client import CloseResult
 
         return CloseResult(
-            channel_id, "cd" * 32, 3, 3, 180_000_000, 160_000_000, 20_000_000, 1, 2
+            channel_id, "cd" * 32, 3, 3, 180_000_000, 160_000_000, 20_000_000, 1, 2, 1
         )
 
 
@@ -606,3 +614,53 @@ def test_coin_selection_is_deterministic_on_equal_amounts() -> None:
         ("01" * 32, 0),
         ("01" * 32, 1),
     ]  # equal amounts: (txid, index) order
+
+
+# --------------------------------------------------------------------------------- close fee policy (real vector)
+
+# The real TN10 channel 83ae7d7b… (capacity 0.5 KAS*1000, seq 3, settled 180_000_000) builds a 3-output close with
+# mass 51_375 (KIP-9 storage mass dominates; sig script 638 B, redeem script 493 B). The estimator's rate was 100
+# (priority AND normal bucket), which priced the close at 5_757_500 > max_miner_fee 2_000_000 and was refused.
+REAL_CLOSE_MASS = 51_375
+
+
+async def test_real_channel_close_is_priced_under_the_cap_and_above_min_relay(
+    env: Env,
+) -> None:
+    from kasgate_client.channel_chain import (
+        CONTRACT_BUDGET,
+        MIN_RELAY_FEERATE,
+        fee_mass,
+    )
+
+    env.voucher(3, 180_000_000)
+    env.chain.rate = 100  # what TN10's estimator returns
+    async with env.merchant() as merchant:
+        plan, voucher = await merchant.plan_close(env.cid)
+    assert plan.tx.mass == REAL_CLOSE_MASS
+    weight = fee_mass(REAL_CLOSE_MASS, CONTRACT_BUDGET)
+    assert weight == 57_575  # mass + 100 * 60 compute-budget grams + 200 slack
+    assert plan.feerate == 2_000_000 // weight == 34
+    assert plan.miner_fee_sompi == 34 * weight == 1_957_550
+    assert MIN_RELAY_FEERATE * weight <= plan.miner_fee_sompi <= 2_000_000
+    assert plan.outputs == 3
+    assert (plan.merchant_sompi, plan.treasury_fee_sompi) == (160_000_000, 20_000_000)
+    assert plan.buyer_change_sompi == 500_000_000 - 180_000_000 - plan.miner_fee_sompi
+    assert [o["value"] for o in plan.tx.to_dict()["outputs"]] == [
+        160_000_000,
+        20_000_000,
+        plan.buyer_change_sompi,
+    ]
+    assert not plan.dust_to_miner and voucher.settled_sompi == 180_000_000
+
+
+def test_clamp_feerate_bounds_and_standard_mass_limit() -> None:
+    from kasgate_client.channel_chain import clamp_feerate
+
+    assert clamp_feerate(100, 51_375, 60, 2_000_000) == 34
+    assert clamp_feerate(5, 51_375, 60, 2_000_000) == 5  # a low estimate is kept
+    assert clamp_feerate(0, 51_375, 60, 2_000_000) == 1  # never below the relay minimum
+    with pytest.raises(ChannelTransactionError, match="fee cap"):
+        clamp_feerate(1, 51_375, 60, 57_574)  # even 1 sompi/gram exceeds the cap
+    with pytest.raises(ChannelTransactionError, match="standard relay limit"):
+        clamp_feerate(1, 100_001, 60, 10**9)

@@ -115,10 +115,13 @@ async def _run_buyer(
                 "status": record.status,
             }
         txid = await buyer.refund(args.channel_id)
+        assert buyer.last_refund is not None
         return {
             "channel_id": args.channel_id,
             "refund_txid": txid,
             "status": "refunded",
+            "fee_sompi": buyer.last_refund.fee_sompi,
+            "feerate": buyer.last_refund.feerate,
         }
 
 
@@ -150,6 +153,8 @@ async def _run(
         "buyer_change_sompi": result.buyer_change_sompi,
         "miner_fee_sompi": result.miner_fee_sompi,
         "dust_to_miner": result.dust_to_miner,
+        "fee_sompi": result.miner_fee_sompi,
+        "feerate": result.feerate,
     }
 
 
