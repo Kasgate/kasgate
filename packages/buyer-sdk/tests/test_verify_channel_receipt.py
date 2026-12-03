@@ -34,6 +34,8 @@ from kasgate_client.receipt import (
     RECEIPT_TAG,
     _point_mul,
     jcs_dumps,
+    normalize_request_target,
+    request_sha256,
     tagged_hash,
 )
 
@@ -51,7 +53,18 @@ CHANNEL_ID = "ab" * 32
 SEQUENCE = 3
 SETTLED = 180_000_000
 SETTLED_AT = "2026-12-03T09:15:00.000Z"
-REQUEST_SHA = "cd" * 32
+REQUEST_METHOD = "GET"
+REQUEST_TARGET = "/p/kas-price"
+REQUEST_BODY = b""
+REQUEST_SHA = request_sha256(REQUEST_METHOD, REQUEST_TARGET, REQUEST_BODY)
+BIND = {
+    "channel_id": CHANNEL_ID,
+    "sequence": SEQUENCE,
+    "settled_sompi": SETTLED,
+    "request_method": REQUEST_METHOD,
+    "request_target": REQUEST_TARGET,
+    "request_body": REQUEST_BODY,
+}
 
 
 def schnorr_sign(secret: bytes, message: bytes, aux: bytes = bytes(32)) -> bytes:
@@ -91,13 +104,14 @@ def channel_fields(
     key_id: str = PUBKEY,
     settled_at: str = SETTLED_AT,
     response_status: int = 200,
+    request_sha256: str = REQUEST_SHA,
 ) -> dict[str, str | int]:
     return {
         "channel_id": channel_id,
         "endpoint_slug": endpoint_slug,
         "key_id": key_id,
         "payment_kind": "channel",
-        "request_sha256": REQUEST_SHA,
+        "request_sha256": request_sha256,
         "response_sha256": hashlib.sha256(body).hexdigest(),
         "response_status": response_status,
         "scheme": "kasgate-receipt-v1",
@@ -152,15 +166,14 @@ def test_valid_channel_receipt_verifies_against_the_voucher() -> None:
         SIGNED,
         BODY,
         PUBKEY,
-        channel_id=CHANNEL_ID,
-        sequence=SEQUENCE,
-        settled_sompi=SETTLED,
+        **BIND,
     )
     assert isinstance(parsed, ChannelDeliveryReceipt)
     assert parsed.payment_kind == "channel"
     assert parsed.channel_id == CHANNEL_ID
     assert parsed.sequence == SEQUENCE
     assert parsed.settled_sompi == SETTLED
+    assert parsed.request_sha256 == REQUEST_SHA
     assert "txid" not in parsed.canonical_dict()
 
 
@@ -185,11 +198,7 @@ def test_payment_kind_dropped_is_rejected() -> None:
     ),
 )
 def test_swapped_channel_binding_is_rejected(field: str, value: str | int) -> None:
-    expected = {
-        "channel_id": CHANNEL_ID,
-        "sequence": SEQUENCE,
-        "settled_sompi": SETTLED,
-    }
+    expected = dict(BIND)
     # A changed signed field fails the signature, even before the voucher check.
     tampered = dict(SIGNED)
     tampered[field] = value
@@ -207,9 +216,7 @@ def test_changed_body_is_rejected() -> None:
             SIGNED,
             bytes([BODY[0] ^ 1]) + BODY[1:],
             PUBKEY,
-            channel_id=CHANNEL_ID,
-            sequence=SEQUENCE,
-            settled_sompi=SETTLED,
+            **BIND,
         )
 
 
@@ -221,9 +228,7 @@ def test_txid_present_is_rejected() -> None:
             tampered,
             BODY,
             PUBKEY,
-            channel_id=CHANNEL_ID,
-            sequence=SEQUENCE,
-            settled_sompi=SETTLED,
+            **BIND,
         )
 
 
@@ -233,9 +238,7 @@ def test_wrong_key_is_rejected() -> None:
             SIGNED,
             BODY,
             WRONG_KEY,
-            channel_id=CHANNEL_ID,
-            sequence=SEQUENCE,
-            settled_sompi=SETTLED,
+            **BIND,
         )
 
 
@@ -253,9 +256,7 @@ def test_expired_key_id_is_rejected() -> None:
             SIGNED,
             BODY,
             keys,
-            channel_id=CHANNEL_ID,
-            sequence=SEQUENCE,
-            settled_sompi=SETTLED,
+            **BIND,
         )
 
 
@@ -271,11 +272,200 @@ def test_published_key_set_is_accepted_for_a_channel_receipt() -> None:
                 "valid_until": None,
             }
         ],
+        **BIND,
+    )
+    assert parsed.key_id == PUBKEY
+
+
+def test_get_with_query_binds_request_sha256() -> None:
+    method, target, body = "GET", "/p/weather?city=hanoi", b""
+    receipt = sign_channel_receipt(
+        channel_fields(request_sha256=request_sha256(method, target, body))
+    )
+    parsed = verify_receipt(
+        receipt,
+        BODY,
+        PUBKEY,
         channel_id=CHANNEL_ID,
         sequence=SEQUENCE,
         settled_sompi=SETTLED,
+        request_method=method,
+        request_target=target,
+        request_body=body,
     )
-    assert parsed.key_id == PUBKEY
+    assert parsed.request_sha256 == request_sha256(method, target, body)
+
+
+def test_post_with_body_binds_request_sha256() -> None:
+    method, target, body = "POST", "/p/weather", b'{"q":1}'
+    receipt = sign_channel_receipt(
+        channel_fields(request_sha256=request_sha256(method, target, body))
+    )
+    parsed = verify_receipt(
+        receipt,
+        BODY,
+        PUBKEY,
+        channel_id=CHANNEL_ID,
+        sequence=SEQUENCE,
+        settled_sompi=SETTLED,
+        request_method=method,
+        request_target=target,
+        request_body=body,
+    )
+    assert parsed.request_sha256 == request_sha256(method, target, body)
+
+
+def test_trailing_empty_query_hashes_like_the_gateway() -> None:
+    assert normalize_request_target("/p/foo?") == "/p/foo"
+    assert request_sha256("GET", "/p/foo?", b"") == request_sha256("GET", "/p/foo", b"")
+    receipt = sign_channel_receipt(
+        channel_fields(request_sha256=request_sha256("GET", "/p/foo", b""))
+    )
+    parsed = verify_receipt(
+        receipt,
+        BODY,
+        PUBKEY,
+        channel_id=CHANNEL_ID,
+        sequence=SEQUENCE,
+        settled_sompi=SETTLED,
+        request_method="GET",
+        request_target="/p/foo?",
+        request_body=b"",
+    )
+    assert parsed.request_sha256 == request_sha256("GET", "/p/foo", b"")
+
+
+def test_query_a_equals_1_is_kept() -> None:
+    method, target, body = "GET", "/p/foo?a=1", b""
+    assert normalize_request_target(target) == target
+    receipt = sign_channel_receipt(
+        channel_fields(request_sha256=request_sha256(method, target, body))
+    )
+    parsed = verify_receipt(
+        receipt,
+        BODY,
+        PUBKEY,
+        channel_id=CHANNEL_ID,
+        sequence=SEQUENCE,
+        settled_sompi=SETTLED,
+        request_method=method,
+        request_target=target,
+        request_body=body,
+    )
+    assert parsed.request_sha256 == request_sha256(method, target, body)
+    assert parsed.request_sha256 != request_sha256("GET", "/p/foo", b"")
+
+
+def test_tampered_request_body_is_rejected() -> None:
+    method, target, body = "POST", "/p/weather", b'{"q":1}'
+    receipt = sign_channel_receipt(
+        channel_fields(request_sha256=request_sha256(method, target, body))
+    )
+    with pytest.raises(ReceiptInvalid, match="request_sha256"):
+        verify_receipt(
+            receipt,
+            BODY,
+            PUBKEY,
+            channel_id=CHANNEL_ID,
+            sequence=SEQUENCE,
+            settled_sompi=SETTLED,
+            request_method=method,
+            request_target=target,
+            request_body=b'{"q":2}',
+        )
+
+
+def test_different_path_or_query_is_rejected() -> None:
+    method, target, body = "GET", "/p/weather?city=hanoi", b""
+    receipt = sign_channel_receipt(
+        channel_fields(request_sha256=request_sha256(method, target, body))
+    )
+    with pytest.raises(ReceiptInvalid, match="request_sha256"):
+        verify_receipt(
+            receipt,
+            BODY,
+            PUBKEY,
+            channel_id=CHANNEL_ID,
+            sequence=SEQUENCE,
+            settled_sompi=SETTLED,
+            request_method=method,
+            request_target="/p/weather?city=saigon",
+            request_body=body,
+        )
+    with pytest.raises(ReceiptInvalid, match="request_sha256"):
+        verify_receipt(
+            receipt,
+            BODY,
+            PUBKEY,
+            channel_id=CHANNEL_ID,
+            sequence=SEQUENCE,
+            settled_sompi=SETTLED,
+            request_method=method,
+            request_target="/p/other?city=hanoi",
+            request_body=body,
+        )
+
+
+def test_swapped_method_is_rejected() -> None:
+    receipt = sign_channel_receipt(
+        channel_fields(request_sha256=request_sha256("GET", "/p/weather", b""))
+    )
+    with pytest.raises(ReceiptInvalid, match="request_sha256"):
+        verify_receipt(
+            receipt,
+            BODY,
+            PUBKEY,
+            channel_id=CHANNEL_ID,
+            sequence=SEQUENCE,
+            settled_sompi=SETTLED,
+            request_method="POST",
+            request_target="/p/weather",
+            request_body=b"",
+        )
+
+
+def test_receipt_replayed_from_a_different_request_is_rejected() -> None:
+    first = request_sha256("GET", "/p/weather?city=hanoi", b"")
+    second_method, second_target, second_body = "POST", "/p/weather", b'{"q":1}'
+    receipt = sign_channel_receipt(channel_fields(request_sha256=first))
+    with pytest.raises(ReceiptInvalid, match="request_sha256"):
+        verify_receipt(
+            receipt,
+            BODY,
+            PUBKEY,
+            channel_id=CHANNEL_ID,
+            sequence=SEQUENCE,
+            settled_sompi=SETTLED,
+            request_method=second_method,
+            request_target=second_target,
+            request_body=second_body,
+        )
+
+
+def test_uppercase_request_sha256_is_rejected() -> None:
+    tampered = dict(SIGNED)
+    tampered["request_sha256"] = REQUEST_SHA.upper()
+    with pytest.raises(ReceiptInvalid, match="request_sha256"):
+        verify_receipt(tampered, BODY, PUBKEY, **BIND)
+
+
+def test_missing_request_sha256_is_rejected() -> None:
+    tampered = dict(SIGNED)
+    del tampered["request_sha256"]
+    with pytest.raises(ReceiptInvalid, match="request_sha256"):
+        verify_receipt(tampered, BODY, PUBKEY, **BIND)
+
+
+def test_channel_receipt_without_request_bind_is_rejected() -> None:
+    with pytest.raises(ReceiptInvalid, match="request_method"):
+        verify_receipt(
+            SIGNED,
+            BODY,
+            PUBKEY,
+            channel_id=CHANNEL_ID,
+            sequence=SEQUENCE,
+            settled_sompi=SETTLED,
+        )
 
 
 # ------------------------------------------------------------------------------------------- ChannelBuyer
@@ -339,6 +529,11 @@ class ReceiptGateway(FakeGateway):
                 sequence=voucher.sequence,
                 settled_sompi=voucher.settled_sompi,
                 endpoint_slug=SLUG,
+                request_sha256=request_sha256(
+                    request.method,
+                    request.url.raw_path.decode("latin-1"),
+                    request.content or b"",
+                ),
             )
         )
         if self.mutate is not None:
@@ -414,6 +609,54 @@ async def test_channel_buyer_verifies_receipt_from_the_header(tmp_path: Path) ->
     response = await env.buyer.call(cid, "GET", URL)
     assert response.status_code == 200
     assert not any("/v1/receipts/" in str(req.url) for req in env.gw.requests)
+
+
+@pytest.mark.asyncio
+async def test_channel_buyer_binds_request_sha256_for_get_with_query(
+    tmp_path: Path,
+) -> None:
+    env = ReceiptEnv(tmp_path, mode="header", **verifying())
+    cid = await open_channel(env)
+    response = await env.buyer.call(cid, "GET", URL + "?city=hanoi")
+    assert response.status_code == 200
+    stored = next(iter(env.gw.store.values()))
+    assert stored["request_sha256"] == request_sha256("GET", URL + "?city=hanoi", b"")
+
+
+@pytest.mark.asyncio
+async def test_channel_buyer_drops_a_trailing_empty_query_like_the_gateway(
+    tmp_path: Path,
+) -> None:
+    env = ReceiptEnv(tmp_path, mode="header", **verifying())
+    cid = await open_channel(env)
+    response = await env.buyer.call(cid, "GET", URL + "?")
+    assert response.status_code == 200
+    stored = next(iter(env.gw.store.values()))
+    assert stored["request_sha256"] == request_sha256("GET", URL, b"")
+    assert stored["request_sha256"] == request_sha256("GET", URL + "?", b"")
+
+
+@pytest.mark.asyncio
+async def test_channel_buyer_keeps_query_a_equals_1(tmp_path: Path) -> None:
+    env = ReceiptEnv(tmp_path, mode="header", **verifying())
+    cid = await open_channel(env)
+    response = await env.buyer.call(cid, "GET", URL + "?a=1")
+    assert response.status_code == 200
+    stored = next(iter(env.gw.store.values()))
+    assert stored["request_sha256"] == request_sha256("GET", URL + "?a=1", b"")
+    assert stored["request_sha256"] != request_sha256("GET", URL, b"")
+
+
+@pytest.mark.asyncio
+async def test_channel_buyer_binds_request_sha256_for_post_with_body(
+    tmp_path: Path,
+) -> None:
+    env = ReceiptEnv(tmp_path, mode="header", **verifying())
+    cid = await open_channel(env)
+    response = await env.buyer.call(cid, "POST", URL, content=b'{"q":1}')
+    assert response.status_code == 200
+    stored = next(iter(env.gw.store.values()))
+    assert stored["request_sha256"] == request_sha256("POST", URL, b'{"q":1}')
 
 
 @pytest.mark.asyncio
@@ -501,6 +744,7 @@ def test_verify_receipt_requires_a_key(tmp_path: Path) -> None:
             verify_receipt=True,
         )
 
+
 @pytest.mark.asyncio
 async def test_channel_buyer_rejects_disagreeing_header_and_trailer(
     tmp_path: Path,
@@ -524,7 +768,9 @@ def _onchain_payment_response(parsed: dict) -> str:
     ).to_header()
 
 
-def _onchain_paid(content: bytes, *, header: str | None = None, trailer: str | None = None):
+def _onchain_paid(
+    content: bytes, *, header: str | None = None, trailer: str | None = None
+):
     def handler(_request: httpx.Request, parsed: dict) -> httpx.Response:
         headers = {"PAYMENT-RESPONSE": _onchain_payment_response(parsed)}
         if header is not None:

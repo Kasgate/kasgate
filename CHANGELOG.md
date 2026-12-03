@@ -26,7 +26,6 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
 
 ### Added: channel-close payout figures (KasRelay P3 a3)
 
-
 - `close_figures(settled)` and `check_close_outputs(...)` derive the covenant close split from the
   existing `close_fee` rule (`max(ceil(settled*15/1000), 20_000_000)`): output 0 (merchant) =
   `settled - fee`, output 1 (treasury) = the fee. The fee formula, treasury address, and mainnet

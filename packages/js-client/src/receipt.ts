@@ -75,10 +75,25 @@ export interface ChannelDeliveryReceipt {
 
 export type SignedReceipt = DeliveryReceipt | ChannelDeliveryReceipt;
 
+/**
+ * Bind parameters for a channel-paid receipt.
+ *
+ * `requestMethod`, `requestTarget` and `requestBody` must be the original paid
+ * `/p/{slug}` request (method, path + query, body bytes). Never pass the
+ * `GET /v1/receipts/channel:<channelId>:<sequence>` lookup URL: that fingerprint
+ * will not match the signed `request_sha256`. A trailing empty `?` on the
+ * target is dropped so the hash matches the gateway.
+ */
 export interface VerifyReceiptBind {
   channelId?: string;
   sequence?: number | bigint;
   settledSompi?: number | bigint;
+  /** HTTP method of the original paid request, not the receipt lookup. */
+  requestMethod?: string;
+  /** Path + query of the original paid request, not the receipt lookup URL. */
+  requestTarget?: string;
+  /** Body of the original paid request, not the receipt lookup. */
+  requestBody?: Uint8Array | ArrayBuffer | string;
 }
 
 export interface ReceiptSigningPubkey {
@@ -144,9 +159,36 @@ function jcs(value: unknown): string {
   throw new TypeError("unsupported JCS type");
 }
 
-export function requestSha256(method: string, target: string, rawBody: Uint8Array): string {
-  const bodyDigest = bytesToHex(sha256(rawBody));
-  return bytesToHex(sha256(utf8ToBytes(`${method.toUpperCase()}\n${target}\n${bodyDigest}`)));
+function asUtf8Bytes(raw: Uint8Array | ArrayBuffer | string): Uint8Array {
+  return typeof raw === "string" ? utf8ToBytes(raw) : raw instanceof ArrayBuffer ? new Uint8Array(raw) : raw;
+}
+
+/**
+ * Gateway request target used in `requestSha256`: path + query, with an empty
+ * query dropped. Matches `apps/gateway/app/receipts.py` `_request_sha256`.
+ * `/p/foo?` hashes as `/p/foo`; `/p/foo?a=1` is unchanged.
+ */
+export function normalizeRequestTarget(target: string): string {
+  const q = target.indexOf("?");
+  if (q === -1) return target;
+  const path = target.slice(0, q);
+  const query = target.slice(q + 1);
+  return query ? `${path}?${query}` : path;
+}
+
+/**
+ * CONTRACTS request fingerprint: SHA-256 of `METHOD + "\n" + target + "\n" + sha256(rawBody)`.
+ * `target` is normalized with {@link normalizeRequestTarget} so a trailing empty
+ * `?` matches the gateway.
+ */
+export function requestSha256(
+  method: string,
+  target: string,
+  rawBody: Uint8Array | ArrayBuffer | string,
+): string {
+  const bodyDigest = bytesToHex(sha256(asUtf8Bytes(rawBody)));
+  const normalized = normalizeRequestTarget(target);
+  return bytesToHex(sha256(utf8ToBytes(`${method.toUpperCase()}\n${normalized}\n${bodyDigest}`)));
 }
 
 export function canonicalReceipt(receipt: DeliveryReceipt): Record<string, string | number> {
@@ -559,6 +601,14 @@ export function pickHeaderOrTrailerReceipt(
   return header ?? trailer;
 }
 
+/**
+ * Stateless kasgate-receipt-v1 check: scheme, body SHA-256, JCS, tagged hash, BIP-340.
+ *
+ * For a channel-paid receipt, `bind` must include the voucher fields and the
+ * original paid request (`requestMethod`, `requestTarget`, `requestBody`).
+ * Pass the method, path + query, and body of that paid call — never the
+ * `GET /v1/receipts/channel:<channelId>:<sequence>` lookup URL.
+ */
 export function verifyReceipt(
   receipt: unknown,
   rawBody: Uint8Array | ArrayBuffer | string,
@@ -574,6 +624,15 @@ export function verifyReceipt(
   if (isChannelReceipt(parsed)) {
     if (bind.channelId === undefined || bind.sequence === undefined || bind.settledSompi === undefined) {
       throw new ReceiptInvalid("channel-paid receipt requires channelId, sequence and settledSompi");
+    }
+    if (bind.requestMethod === undefined || bind.requestTarget === undefined || bind.requestBody === undefined) {
+      throw new ReceiptInvalid("channel-paid receipt requires requestMethod, requestTarget and requestBody");
+    }
+    const expectedRequest = requestSha256(bind.requestMethod, bind.requestTarget, bind.requestBody);
+    if (parsed.request_sha256 !== expectedRequest) {
+      throw new ReceiptInvalid(
+        `request_sha256 ${parsed.request_sha256} does not match the SHA-256 of the request ${expectedRequest}`,
+      );
     }
     checkExpectedChannel(parsed, bind);
   }

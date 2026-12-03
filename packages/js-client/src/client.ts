@@ -768,10 +768,22 @@ export class KasGateClient {
    * Reads `X-KasGate-Receipt` from the header or trailer, or GET
    * `/v1/receipts/channel:<channelId>:<sequence>`. A 402, a missing receipt, or
    * an invalid receipt is a failure. Open/voucher/close are out of scope.
+   *
+   * `bind.requestMethod`, `bind.requestTarget` and `bind.requestBody` must be
+   * the original paid request (method, path + query, body). Never pass the
+   * receipt lookup URL: the signed `request_sha256` is the fingerprint of the
+   * paid call, not of `GET /v1/receipts/channel:<channelId>:<sequence>`.
    */
   async enforceChannelReceipt(
     response: Response | KasGateResponse,
-    bind: { channelId: string; sequence: number | bigint; settledSompi: number | bigint },
+    bind: {
+      channelId: string;
+      sequence: number | bigint;
+      settledSompi: number | bigint;
+      requestMethod: string;
+      requestTarget: string;
+      requestBody: Uint8Array | ArrayBuffer | string;
+    },
   ): Promise<void> {
     if (!this.verifyReceiptFlag) return;
     const wrapped = isKasGateResponse(response)
@@ -796,6 +808,9 @@ export class KasGateClient {
       channelId: bind.channelId,
       sequence: bind.sequence,
       settledSompi: bind.settledSompi,
+      requestMethod: bind.requestMethod,
+      requestTarget: bind.requestTarget,
+      requestBody: bind.requestBody,
     };
     verifyReceipt(receipt, wrapped.bodyBytes, this.#deliveryPubkey(), expected);
   }
