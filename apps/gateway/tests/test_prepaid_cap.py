@@ -145,4 +145,3 @@ async def test_cap_drop_while_queued_on_the_row_lock_is_refused_before_submit(
     assert second_resp.json()["error"] == "prepaid_cap_exceeded"
     assert stub_engine.calls == ["e1" * 32]  # the waiter never reached the node
     assert await _balance(sessionmaker) == CREDIT_SOMPI
-

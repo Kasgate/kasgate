@@ -1,11 +1,14 @@
 import ipaddress
 import math
+from datetime import UTC, datetime
 from decimal import Decimal
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from app.bip340 import public_key_from_secret
 
 KaspaNetwork = Literal["kaspa:testnet-10", "kaspa:mainnet"]
 
@@ -21,6 +24,16 @@ NETWORK_ADDRESS_PREFIX: dict[str, str] = {
     "kaspa:testnet-10": "kaspatest",
     "kaspa:mainnet": "kaspa",
 }
+
+
+class PreviousReceiptKey(BaseModel):
+    """A retired receipt-signing public key that verifiers still accept until `valid_until` (kasgate-receipt-v1)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    pubkey: str = Field(pattern=r"^[0-9a-f]{64}$")
+    valid_from: datetime
+    valid_until: datetime
 
 
 class Settings(BaseSettings):
@@ -59,6 +72,7 @@ class Settings(BaseSettings):
     rl_auth_challenge_per_minute: int = Field(default=10, ge=1)
     rl_auth_verify_per_minute: int = Field(default=10, ge=1)
     rl_unpaid_proxy_per_minute: int = Field(default=300, ge=1)
+    rl_receipt_lookup_per_minute: int = Field(default=120, ge=1)
     # CONTRACT v2.11: cap on one buyer's prepaid balance at one merchant (checked when a deposit is quoted).
     prepaid_max_balance_sompi: int = Field(default=10_000_000_000_000, ge=60_000_000, le=999_999_999_999_999_999)
     # CONTRACT v2.12: free trial calls consumed per client IP per hour (on top of the per-endpoint daily cap).
@@ -143,6 +157,34 @@ class Settings(BaseSettings):
         if len(raw) != 64 or any(ch not in "0123456789abcdef" for ch in raw):
             raise ValueError("FAUCET_PRIVATE_KEY must be 64 hex characters")
         return SecretStr(raw)
+
+    # kasgate-receipt-v1 (docs/CONTRACTS.md): BIP-340 key (64 hex chars) that signs delivery receipts. Unset = no
+    # receipts are issued, GET /v1/receipts/{txid} answers 404 and no receipt_signing_pubkey is published. Testnet
+    # only until Kyle approves a mainnet key; never a treasury, fee, merchant or buyer key.
+    receipt_signing_key: SecretStr | None = None
+    receipt_signing_key_valid_from: datetime = datetime(2026, 12, 3, tzinfo=UTC)
+    # Retired public keys (JSON list of {pubkey, valid_from, valid_until}) published for 7 days after rotation.
+    receipt_previous_keys: list[PreviousReceiptKey] = []
+
+    @field_validator("receipt_signing_key")
+    @classmethod
+    def _receipt_key(cls, v: SecretStr | None) -> SecretStr | None:
+        if v is None or not v.get_secret_value().strip():
+            return None
+        raw = v.get_secret_value().strip().lower()
+        if len(raw) != 64 or any(ch not in "0123456789abcdef" for ch in raw):
+            raise ValueError("RECEIPT_SIGNING_KEY must be 64 hex characters")
+        try:
+            public_key_from_secret(bytes.fromhex(raw))
+        except ValueError:
+            raise ValueError("RECEIPT_SIGNING_KEY is not a valid BIP-340 secret") from None
+        return SecretStr(raw)
+
+    @model_validator(mode="after")
+    def _receipt_testnet_only(self) -> "Settings":
+        if self.receipt_signing_key is not None and self.kaspa_network != "kaspa:testnet-10":
+            raise ValueError("RECEIPT_SIGNING_KEY is testnet only until a mainnet key is approved")
+        return self
 
     # Shared secret for the internal paid-feed upstreams (GET /internal/feeds/*). KasGate injects it as the feed
     # endpoint's upstream header, so the feeds are reachable only through the paid proxy. Unset = feeds return 404.

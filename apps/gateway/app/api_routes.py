@@ -48,6 +48,7 @@ from app.openapi_import import (
 )
 from app.oracle import OracleUnavailableError
 from app.proxy import issue_payment_challenge, prepaid_only_error
+from app.receipts import published_keys
 from app.schemas import (
     OPENAPI_MAX_DOCUMENT_BYTES,
     PREPAID_SCHEME,
@@ -1413,6 +1414,9 @@ async def build_catalog_response(
     page = _paginate_catalog(
         snapshot, limit=limit, cursor=cursor, query=query, role=role, max_sompi=max_kas_to_sompi(max_kas)
     )
+    pubkey, pubkeys = published_keys(get_settings())
+    if pubkey is not None:
+        page = page.model_copy(update={"receipt_signing_pubkey": pubkey, "receipt_signing_pubkeys": pubkeys})
     body = page.model_dump_json()
     etag = f'"{hashlib.sha256(body.encode()).hexdigest()}"'
     headers = _catalog_headers(etag)

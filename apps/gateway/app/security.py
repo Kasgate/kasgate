@@ -40,6 +40,7 @@ from app.schemas import (
     HEADER_PAYMENT_SIGNATURE,
     HEADER_PREPAID_DEBIT,
     HEADER_PREPAID_RECEIPT,
+    HEADER_RECEIPT,
     HEADER_RESPONSE_HASH,
     HEADER_TRIAL_CALL,
     HEADER_TRIAL_LIMIT,
@@ -96,6 +97,7 @@ PAYMENT_HEADERS: frozenset[str] = frozenset(
         HEADER_TRIAL_REMAINING.lower(),
         HEADER_FAILED_DELIVERY_CREDIT.lower(),
         HEADER_RESPONSE_HASH.lower(),
+        HEADER_RECEIPT.lower(),
     }
 )
 FORBIDDEN_UPSTREAM_HEADER_NAMES: frozenset[str] = (
@@ -603,6 +605,8 @@ class RateLimited(Exception):
         )
 
 
+# Public receipt lookups, per client IP.
+RATE_LIMIT_RECEIPT_LOOKUP = RateLimit("receipt_lookup", "rl_receipt_lookup_per_minute", 60)
 RATE_LIMIT_PREPAID_REFUND = RateLimit("prepaid_refund", "rl_prepaid_refund_per_minute", 60)
 # Per merchant (not per IP): POST /v1/prepaid/refunds/{id}/payout.
 RATE_LIMIT_REFUND_PAYOUT = RateLimit("refund_payout", "rl_refund_payout_per_merchant_per_minute", 60)

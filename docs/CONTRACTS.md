@@ -430,3 +430,81 @@ When a settled payment's last upstream delivery **failed** in a creditable way a
 - Node RPC UTXO entries return scriptPublicKey as a hex string "<u16 BE version><script>" (e.g. "0000"+"20<xonly>ac"), not only the dict form; parsers MUST accept both.
 - A paid call whose upstream fails (5xx/connection error) is NOT refunded on-chain; buyers retry with the same PAYMENT-SIGNATURE within redelivery_window_seconds (max redelivery_max_attempts).
 - Test/dev hosts with synthetic DNS (every name -> 198.18.0.1) are correctly blocked by the SSRF guard; use an IP-literal public upstream such as https://1.1.1.1/cdn-cgi/trace for funded tests.
+
+## Signed delivery receipts (kasgate-receipt-v1)
+
+Signed delivery attestation. Additive to existing x402 `PAYMENT-RESPONSE` (CONTRACTS.md v2.x). Do not break `success`, `transaction`, `network`, `payer`, `amount`, or `extensions.kaspa` / `extensions.kasgate.platformFeeSompi` / `usdValueAtSettlement`.
+
+### Placement
+- Issued only after settlement: the paid retry that follows a 402, never on the 402 quote itself.
+- On-chain (`PAYMENT-SIGNATURE` / kaspa-exact): nest the receipt at `extensions.kasgate.receipt` inside the existing Base64 JSON `PAYMENT-RESPONSE`.
+- Prepaid: add `receipt` to the existing `X-KasGate-Prepaid-Receipt` JSON (keep `debitId`, `nonce`, `amountSompi`, `balanceSompi`, `status`).
+- Trial receipts are out of scope for Phase 1.
+- Keep `X-KasGate-Response-Hash` (lowercase hex SHA-256 of the exact body bytes the client receives) on buffered settled responses, including non-2xx. On streamed responses the hash lives only in the signed receipt (header and/or trailer).
+
+### Canonical object (signed bytes)
+RFC 8785 JCS, UTF-8. `gateway_signature` is a sibling and is NOT part of the JCS input.
+
+```json
+{
+  "endpoint_slug": "kas-price",
+  "key_id": "<32-byte x-only secp256k1 pubkey, lowercase hex>",
+  "request_sha256": "<64 lowercase hex>",
+  "response_sha256": "<64 lowercase hex>",
+  "response_status": 200,
+  "scheme": "kasgate-receipt-v1",
+  "settled_at": "2026-12-03T09:15:00.000Z",
+  "txid": "<64 lowercase hex tx id, or prepaid:<debitId>>"
+}
+```
+
+- `txid`: Kaspa payment tx id for on-chain settlement; for a prepaid debit, the literal prefix `prepaid:` plus that debit's `debitId`.
+- `settled_at`: RFC 3339 UTC with milliseconds, always `Z`.
+- `response_status`: JSON number, the status sent to the client.
+- `response_sha256`: SHA-256 of the exact body bytes the client receives (after gateway transforms). Same value as `X-KasGate-Response-Hash`.
+- `request_sha256`: SHA-256 of `METHOD + "\n" + target + "\n" + sha256(raw_body).hexdigest()` where `METHOD` is uppercase, `target` is the raw path + query as received by the gateway (e.g. `/p/kaspa-address?address=kaspatest:...`), and an empty body uses SHA-256 of zero bytes. No host header (CDN/proxy host must not break the hash).
+- Issued for every settled response once the body is complete, including paid 4xx and 502 `upstream_error`. Never on a 402. If a stream aborts before completion, do not emit a partial trailer; the lookup endpoint below is filled only after the gateway has the full body.
+
+### Signature
+- Alg: BIP-340 Schnorr, secp256k1 (already in the Kaspa / `@noble` stack).
+- `prehash = BIP-340 tagged hash` with tag `KasGate-Receipt-v1` over the JCS bytes; sign that 32-byte digest.
+- `gateway_signature`: 64-byte signature, lowercase hex (128 hex chars).
+- Domain separation is mandatory so a receipt signature cannot be replayed as a wallet or payment signature.
+
+Header encoding stays Base64(UTF-8 JSON), same as today's `PAYMENT-RESPONSE`. The JSON object includes `gateway_signature` next to the fields above.
+
+### Key management
+- Env: `RECEIPT_SIGNING_KEY` (32-byte hex secret). Testnet only in Phase 1. Not in git. Separate from treasury, fee, merchant, and buyer keys. Mainnet key needs Kyle's approval.
+- Tests use a committed fixture keypair under `tests/` only. Never use the live testnet key in fixtures.
+- Publish on `GET /.well-known/x402` (and `/v1/catalog`): `receipt_signing_pubkey` (current, 32-byte lowercase hex) and `receipt_signing_pubkeys` (array of `{key_id, pubkey, valid_from, valid_until|null}`), current plus previous keys retained for 7 days after rotation. `key_id` equals the pubkey hex.
+- Rotate by adding a new current key, keeping the previous in the array until `valid_until`. Verifiers accept any listed, unexpired `key_id`.
+
+### Streaming and trailer fallback
+- Buffered body: send the signed receipt in `PAYMENT-RESPONSE` / `X-KasGate-Prepaid-Receipt` as today, plus `X-KasGate-Response-Hash`.
+- `StreamingResponse`: hash incrementally; do not put a body hash in the opening headers. Set `Trailer: X-KasGate-Receipt` and send `X-KasGate-Receipt: Base64(JCS({...fields, gateway_signature}))` in the trailer once the stream ends.
+- Fallback for clients that drop trailers: `GET /v1/receipts/{txid}` returns `200` with the same JSON object (including `gateway_signature`), `404` if unknown. For prepaid, `{txid}` is the `prepaid:<debitId>` value (URL-encoded). Lookups are public: the id is a 256-bit capability. Retain receipts at least 7 days.
+
+### SDK: `verify_receipt(receipt, raw_body, gateway_pubkey)`
+Stateless, in `packages/buyer-sdk` and `packages/js-client`.
+1. `scheme` must be `kasgate-receipt-v1`.
+2. `sha256(raw_body).hexdigest()` must equal `response_sha256` (lowercase, exact).
+3. Re-JCS the object without `gateway_signature`; tagged-hash; BIP-340 verify against `gateway_pubkey` (or the `key_id` entry from `receipt_signing_pubkeys` when the client passed the published set).
+4. On any mismatch raise `ReceiptInvalid` (Python) / throw `ReceiptInvalid` (JS). Do not throw on a missing receipt when the caller did not request verification (existing `verify_response_hash` behaviour stays).
+5. Optional client flag `verify_receipt=True` on paid/prepaid calls: parse the header or trailer, or `GET /v1/receipts/{txid}` if the trailer is absent, then verify.
+
+### Tests (gateway + both SDKs, offline)
+- A saved valid receipt verifies against the fixture pubkey.
+- Flipping one byte of `raw_body` fails.
+- Flipping one canonical field (e.g. `txid` or `response_status`) fails.
+- A signature from the wrong key fails.
+- 402 responses have no receipt and no `X-KasGate-Response-Hash`.
+- Streamed 2xx: receipt is in the trailer (gateway test); SDK verify uses trailer or the lookup fallback.
+
+### Out of scope
+Mainnet signing key, trial receipts, seller reputation, payment channels.
+
+### Gateway implementation notes (Phase 1)
+- Unset `RECEIPT_SIGNING_KEY`: no receipt is issued, `receipt_signing_pubkey(s)` are `null`, and `GET /v1/receipts/{txid}` answers `404`. `X-KasGate-Response-Hash` still follows `RESPONSE_HASH_ENABLED`.
+- `RECEIPT_PREVIOUS_KEYS` (JSON list of `{pubkey, valid_from, valid_until}`) and `RECEIPT_SIGNING_KEY_VALID_FROM` feed `receipt_signing_pubkeys`; expired previous keys are dropped.
+- Receipts are kept in Redis for 8 days (no database table). `X-KasGate-Response-Hash` is also sent on settled non-2xx buffered responses.
+
