@@ -11,6 +11,7 @@ from app.models import (
     PREPAID_DEBIT_DEBITED,
     PrepaidBalance,
     PrepaidDebit,
+    SellerReputation,
     Settlement,
     SettlementStatus,
 )
@@ -168,6 +169,121 @@ async def test_only_settled_paid_calls_in_the_window_count(
     assert row.success_rate == pytest.approx(0.6)  # 502 is a failure, 404 is a success
 
 
+MIN_FEE = 20_000_000
+
+
+async def add_debits(
+    maker: async_sessionmaker[AsyncSession], seed: Seed, who: str, count: int, amount: int = MIN_FEE
+) -> None:
+    async with maker() as session:
+        balance = PrepaidBalance(
+            merchant_id=seed.merchant_id, payer_address=who, payer_public_key=uuid.uuid4().hex + uuid.uuid4().hex
+        )
+        session.add(balance)
+        await session.flush()
+        for i in range(count):
+            session.add(
+                PrepaidDebit(
+                    balance_id=balance.id,
+                    merchant_id=seed.merchant_id,
+                    endpoint_id=seed.endpoint_id,
+                    nonce=uuid.uuid4().hex,
+                    payer_address=who,
+                    amount_sompi=amount,
+                    status=PREPAID_DEBIT_DEBITED,
+                    request_method="GET",
+                    request_path="/p/weather",
+                    upstream_status_code=200,
+                    created_at=DAY + timedelta(seconds=i),
+                )
+            )
+        await session.commit()
+
+
+async def test_fee_floor_on_prepaid_debits(sessionmaker: async_sessionmaker[AsyncSession], seeded: Seed) -> None:
+    for i in range(5):
+        await add_debits(sessionmaker, seeded, payer(i), 4, amount=1)
+    row = await seller_row(sessionmaker, seeded)
+    assert row is None  # 1-sompi debits never count
+    for i in range(5):
+        await add_debits(sessionmaker, seeded, payer(i + 10), 4, amount=MIN_FEE)
+    row = await seller_row(sessionmaker, seeded)
+    assert row is not None
+    assert (row.counted_calls_30d, row.distinct_payers_30d) == (20, 5)
+
+
+async def test_fee_floor_on_settlements_including_exact_v2_self_pay(
+    sessionmaker: async_sessionmaker[AsyncSession], seeded: Seed
+) -> None:
+    async with sessionmaker() as session:
+        for who, count in [(payer(1), 5), (MERCHANT_ADDRESS, 5)]:
+            for i in range(count):
+                when = DAY + timedelta(seconds=i)
+                session.add(
+                    Settlement(
+                        tx_id=uuid.uuid4().hex + uuid.uuid4().hex,
+                        endpoint_id=seeded.endpoint_id,
+                        merchant_id=seeded.merchant_id,
+                        network="kaspa:testnet-10",
+                        payment_scheme="kaspa-exact-v2",
+                        payment_identifier="v2proof" + uuid.uuid4().hex,
+                        payment_nonce=None,
+                        request_hash=uuid.uuid4().hex + uuid.uuid4().hex,
+                        payer_address=who,
+                        merchant_address=MERCHANT_ADDRESS,
+                        treasury_address=None,
+                        amount_sompi=20_000_000,
+                        merchant_amount_sompi=20_000_000,
+                        fee_amount_sompi=0,
+                        status=SettlementStatus.SETTLED,
+                        request_method="GET",
+                        request_path="/p/weather",
+                        upstream_status_code=200,
+                        created_at=when,
+                        settled_at=when,
+                    )
+                )
+        await session.commit()
+    assert await seller_row(sessionmaker, seeded) is None  # fee 0: nothing counts
+
+
+async def test_treasury_payer_excluded_for_prepaid_only_seller(
+    sessionmaker: async_sessionmaker[AsyncSession], seeded: Seed
+) -> None:
+    for i in range(5):
+        await add_debits(sessionmaker, seeded, payer(i), 4)
+    await add_debits(sessionmaker, seeded, TREASURY, 6)
+    row = await seller_row(sessionmaker, seeded)
+    assert row is not None
+    assert (row.counted_calls_30d, row.distinct_payers_30d) == (20, 5)
+
+
+async def test_seller_reputation_unique_indexes_and_rebuild(
+    sessionmaker: async_sessionmaker[AsyncSession], seeded: Seed
+) -> None:
+    from sqlalchemy.exc import IntegrityError
+
+    for i in range(5):
+        await add_calls(sessionmaker, seeded, payer(i), 4)
+    await recompute_reputation(sessionmaker, now=NOW)
+    await recompute_reputation(sessionmaker, now=NOW)  # a rebuild over existing rows
+    async with sessionmaker() as session:
+        for slug in (None, "weather"):
+            session.add(
+                SellerReputation(
+                    seller_id=seeded.merchant_id,
+                    endpoint_slug=slug,
+                    counted_calls_30d=0,
+                    distinct_payers_30d=0,
+                    tenure_days=0,
+                    updated_at=NOW,
+                )
+            )
+            with pytest.raises(IntegrityError):
+                await session.flush()
+            await session.rollback()
+
+
 async def test_prepaid_debits_count(sessionmaker: async_sessionmaker[AsyncSession], seeded: Seed) -> None:
     async with sessionmaker() as session:
         balance = PrepaidBalance(merchant_id=seeded.merchant_id, payer_address=payer(1), payer_public_key="ab" * 32)
@@ -181,7 +297,7 @@ async def test_prepaid_debits_count(sessionmaker: async_sessionmaker[AsyncSessio
                     endpoint_id=seeded.endpoint_id,
                     nonce=uuid.uuid4().hex,
                     payer_address=payer(1),
-                    amount_sompi=1000,
+                    amount_sompi=MIN_FEE,
                     status=PREPAID_DEBIT_DEBITED,
                     request_method="GET",
                     request_path="/p/weather",

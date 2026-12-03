@@ -983,5 +983,12 @@ class SellerReputation(Base):
     __table_args__ = (
         Index("ix_seller_reputation_seller_id", "seller_id"),
         Index("ix_seller_reputation_endpoint_slug", "endpoint_slug"),
+        Index("uq_seller_reputation_seller_endpoint", "seller_id", "endpoint_slug", unique=True),
+        Index(
+            "uq_seller_reputation_seller_level",
+            "seller_id",
+            unique=True,
+            postgresql_where="endpoint_slug IS NULL",
+        ),
         CheckConstraint("score IS NULL OR score BETWEEN 0 AND 100", name="score_range"),
     )

@@ -37,10 +37,12 @@ WITH ev AS (
     FROM settlements s JOIN endpoints e ON e.id = s.endpoint_id
     WHERE s.status = 'settled' AND s.payer_address IS NOT NULL
       AND s.upstream_status_code IS NOT NULL AND s.settled_at IS NOT NULL
+      AND s.fee_amount_sompi >= :min_fee
     UNION ALL
     SELECT d.id, d.merchant_id, e.slug, d.payer_address, d.created_at, (d.upstream_status_code < 500)
     FROM prepaid_debits d JOIN endpoints e ON e.id = d.endpoint_id
     WHERE d.status IN ('debited', 'refunded') AND d.upstream_status_code IS NOT NULL
+      AND d.amount_sompi >= :min_fee
 ),
 own AS (
     SELECT id AS merchant_id, kaspa_address AS address FROM merchants
@@ -49,7 +51,8 @@ own AS (
 ),
 clean AS (
     SELECT ev.* FROM ev
-    WHERE NOT EXISTS (SELECT 1 FROM own WHERE own.merchant_id = ev.merchant_id AND own.address = ev.payer)
+    WHERE ev.payer <> :treasury
+      AND NOT EXISTS (SELECT 1 FROM own WHERE own.merchant_id = ev.merchant_id AND own.address = ev.payer)
 )
 """
 
@@ -128,11 +131,17 @@ async def recompute_reputation(maker: async_sessionmaker[AsyncSession], *, now: 
     """Rebuild every seller_reputation row from the source tables; returns the number of rows written."""
     moment = now or datetime.now(UTC)
     since = moment - timedelta(days=WINDOW_DAYS)
+    settings = get_settings()
+    params = {"min_fee": settings.min_output_sompi, "treasury": settings.kasgate_treasury_address}
     async with maker() as session:
         counted = (
-            await session.execute(text(_COUNTED_SQL), {"since": since, "daily_cap": MAX_CALLS_PER_PAYER_PER_DAY})
+            await session.execute(
+                text(_COUNTED_SQL), {**params, "since": since, "daily_cap": MAX_CALLS_PER_PAYER_PER_DAY}
+            )
         ).all()
-        firsts = {(row.merchant_id, row.slug): row.first_ts for row in (await session.execute(text(_FIRST_SQL))).all()}
+        firsts = {
+            (row.merchant_id, row.slug): row.first_ts for row in (await session.execute(text(_FIRST_SQL), params)).all()
+        }
         sellers: dict[uuid.UUID, _Tally] = defaultdict(_Tally)
         endpoints: dict[tuple[uuid.UUID, str], _Tally] = defaultdict(_Tally)
         for row in counted:

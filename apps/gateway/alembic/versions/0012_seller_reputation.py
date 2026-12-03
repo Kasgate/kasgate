@@ -36,9 +36,21 @@ def upgrade() -> None:
     )
     op.create_index("ix_seller_reputation_seller_id", "seller_reputation", ["seller_id"])
     op.create_index("ix_seller_reputation_endpoint_slug", "seller_reputation", ["endpoint_slug"])
+    op.create_index(
+        "uq_seller_reputation_seller_endpoint", "seller_reputation", ["seller_id", "endpoint_slug"], unique=True
+    )
+    op.create_index(
+        "uq_seller_reputation_seller_level",
+        "seller_reputation",
+        ["seller_id"],
+        unique=True,
+        postgresql_where=sa.text("endpoint_slug IS NULL"),
+    )
 
 
 def downgrade() -> None:
+    op.drop_index("uq_seller_reputation_seller_level", table_name="seller_reputation")
+    op.drop_index("uq_seller_reputation_seller_endpoint", table_name="seller_reputation")
     op.drop_index("ix_seller_reputation_endpoint_slug", table_name="seller_reputation")
     op.drop_index("ix_seller_reputation_seller_id", table_name="seller_reputation")
     op.drop_table("seller_reputation")

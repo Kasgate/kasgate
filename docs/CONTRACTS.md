@@ -522,6 +522,10 @@ Testnet. Additive: no existing field changes. Rebuilt by a background job every 
 3. `distinct_payers_30d` counts DISTINCT payer addresses with >= 3 counted calls.
 4. `score` is null ("new") until >= 5 distinct payers AND >= 20 counted calls.
 
+Fee floor: a settlement counts only if `fee_amount_sompi >= MIN_OUTPUT_SOMPI`, a prepaid debit only if `amount_sompi >= MIN_OUTPUT_SOMPI` (default 0.2 KAS). The platform treasury address is always excluded as a payer.
+
+Known limitation: even with the fee floor, prepaid self-pay pays the platform fee once per deposit, not once per call, so farming through a prepaid balance is cheaper than 20 on-chain calls at the minimum fee each. The locked rules are unchanged.
+
 ### Score (integer 0-100, per seller and per endpoint)
 - reliability = (successes + 9) / (counted_calls + 10)
 - diversity = min(1, log10(1 + distinct_payers) / 2)
@@ -530,7 +534,7 @@ Testnet. Additive: no existing field changes. Rebuilt by a background job every 
 - `success_rate` = successes / counted_calls (null when there are no counted calls).
 
 ### Storage
-Table `seller_reputation` (migration `0012_seller_reputation`): `seller_id`, `endpoint_slug` (NULL = seller-level), `score`, `success_rate`, `counted_calls_30d`, `distinct_payers_30d`, `tenure_days`, `updated_at`; indexes `ix_seller_reputation_seller_id`, `ix_seller_reputation_endpoint_slug`. Rows are replaced in one transaction.
+Table `seller_reputation` (migration `0012_seller_reputation`): `seller_id`, `endpoint_slug` (NULL = seller-level), `score`, `success_rate`, `counted_calls_30d`, `distinct_payers_30d`, `tenure_days`, `updated_at`; indexes `ix_seller_reputation_seller_id`, `ix_seller_reputation_endpoint_slug`, unique `uq_seller_reputation_seller_endpoint` (seller_id, endpoint_slug) and partial unique `uq_seller_reputation_seller_level` (seller_id WHERE endpoint_slug IS NULL). Rows are replaced in one transaction.
 
 ### API
 - Every `/v1/catalog` item (also `/.well-known/x402` and `/v1/catalog/{slug}`) and every `/v1/directory` entry has `reputation: {score: int|null, success_rate: float|null, paid_calls_30d: int, distinct_payers_30d: int, tenure_days: int, updated_at: RFC3339}` and `seller: {display_name, reputation}` (seller-level, same shape). Before the first recompute, or for an endpoint with no counted calls, the reputation is score null with zero counts and `updated_at` set to the response build time.
