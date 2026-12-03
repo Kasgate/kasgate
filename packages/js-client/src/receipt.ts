@@ -79,6 +79,9 @@ export interface VerifyReceiptBind {
   channelId?: string;
   sequence?: number | bigint;
   settledSompi?: number | bigint;
+  requestMethod?: string;
+  requestTarget?: string;
+  requestBody?: Uint8Array | ArrayBuffer | string;
 }
 
 export interface ReceiptSigningPubkey {
@@ -144,8 +147,16 @@ function jcs(value: unknown): string {
   throw new TypeError("unsupported JCS type");
 }
 
-export function requestSha256(method: string, target: string, rawBody: Uint8Array): string {
-  const bodyDigest = bytesToHex(sha256(rawBody));
+function asUtf8Bytes(raw: Uint8Array | ArrayBuffer | string): Uint8Array {
+  return typeof raw === "string" ? utf8ToBytes(raw) : raw instanceof ArrayBuffer ? new Uint8Array(raw) : raw;
+}
+
+export function requestSha256(
+  method: string,
+  target: string,
+  rawBody: Uint8Array | ArrayBuffer | string,
+): string {
+  const bodyDigest = bytesToHex(sha256(asUtf8Bytes(rawBody)));
   return bytesToHex(sha256(utf8ToBytes(`${method.toUpperCase()}\n${target}\n${bodyDigest}`)));
 }
 
@@ -574,6 +585,15 @@ export function verifyReceipt(
   if (isChannelReceipt(parsed)) {
     if (bind.channelId === undefined || bind.sequence === undefined || bind.settledSompi === undefined) {
       throw new ReceiptInvalid("channel-paid receipt requires channelId, sequence and settledSompi");
+    }
+    if (bind.requestMethod === undefined || bind.requestTarget === undefined || bind.requestBody === undefined) {
+      throw new ReceiptInvalid("channel-paid receipt requires requestMethod, requestTarget and requestBody");
+    }
+    const expectedRequest = requestSha256(bind.requestMethod, bind.requestTarget, bind.requestBody);
+    if (parsed.request_sha256 !== expectedRequest) {
+      throw new ReceiptInvalid(
+        `request_sha256 ${parsed.request_sha256} does not match the SHA-256 of the request ${expectedRequest}`,
+      );
     }
     checkExpectedChannel(parsed, bind);
   }

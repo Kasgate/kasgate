@@ -13,11 +13,11 @@ import {
   canonicalChannelReceipt,
   canonicalReceipt,
   jcsDumps,
+  requestSha256,
   taggedHash,
   verifyReceipt,
   type ChannelDeliveryReceipt,
   type DeliveryReceipt,
-  type VerifyReceiptBind,
 } from "../src/receipt.js";
 import { PAYER_KEY, fakePaymentBuilder, jsonResponse, requiredHeader, utxo } from "./helpers.js";
 
@@ -42,10 +42,16 @@ const SIGNED = VECTOR.receipt;
 const CHANNEL_ID = String(SIGNED.channel_id);
 const SEQUENCE = 3;
 const SETTLED = 180_000_000n;
-const BIND: VerifyReceiptBind = {
+const REQUEST_METHOD = "GET";
+const REQUEST_TARGET = "/p/kas-price";
+const REQUEST_BODY = new Uint8Array();
+const BIND = {
   channelId: CHANNEL_ID,
   sequence: SEQUENCE,
   settledSompi: SETTLED,
+  requestMethod: REQUEST_METHOD,
+  requestTarget: REQUEST_TARGET,
+  requestBody: REQUEST_BODY,
 };
 const GATEWAY = "https://gateway.test/p/kas-price";
 
@@ -250,6 +256,125 @@ describe("verifyReceipt channel-paid shape", () => {
     const injected = raw.replace("{", '{"settled_sompi":1,');
     expect(() => verifyReceipt(injected, BODY, PUBKEY, BIND)).toThrow(ReceiptInvalid);
   });
+
+
+  it("binds request_sha256 for a GET with a query", () => {
+    const method = "GET";
+    const target = "/p/weather?city=hanoi";
+    const body = new Uint8Array();
+    const receipt = signChannelReceipt({ ...SIGNED, request_sha256: requestSha256(method, target, body) });
+    const parsed = verifyReceipt(receipt, BODY, PUBKEY, {
+      ...BIND,
+      requestMethod: method,
+      requestTarget: target,
+      requestBody: body,
+    });
+    expect((parsed as ChannelDeliveryReceipt).request_sha256).toBe(requestSha256(method, target, body));
+  });
+
+  it("binds request_sha256 for a POST with a body", () => {
+    const method = "POST";
+    const target = "/p/weather";
+    const body = new TextEncoder().encode('{"q":1}');
+    const receipt = signChannelReceipt({ ...SIGNED, request_sha256: requestSha256(method, target, body) });
+    const parsed = verifyReceipt(receipt, BODY, PUBKEY, {
+      ...BIND,
+      requestMethod: method,
+      requestTarget: target,
+      requestBody: body,
+    });
+    expect((parsed as ChannelDeliveryReceipt).request_sha256).toBe(requestSha256(method, target, body));
+  });
+
+  it("rejects a tampered request body", () => {
+    const method = "POST";
+    const target = "/p/weather";
+    const body = new TextEncoder().encode('{"q":1}');
+    const receipt = signChannelReceipt({ ...SIGNED, request_sha256: requestSha256(method, target, body) });
+    expect(() =>
+      verifyReceipt(receipt, BODY, PUBKEY, {
+        ...BIND,
+        requestMethod: method,
+        requestTarget: target,
+        requestBody: new TextEncoder().encode('{"q":2}'),
+      }),
+    ).toThrow(ReceiptInvalid);
+  });
+
+  it("rejects a different path or query", () => {
+    const method = "GET";
+    const target = "/p/weather?city=hanoi";
+    const body = new Uint8Array();
+    const receipt = signChannelReceipt({ ...SIGNED, request_sha256: requestSha256(method, target, body) });
+    expect(() =>
+      verifyReceipt(receipt, BODY, PUBKEY, {
+        ...BIND,
+        requestMethod: method,
+        requestTarget: "/p/weather?city=saigon",
+        requestBody: body,
+      }),
+    ).toThrow(ReceiptInvalid);
+    expect(() =>
+      verifyReceipt(receipt, BODY, PUBKEY, {
+        ...BIND,
+        requestMethod: method,
+        requestTarget: "/p/other?city=hanoi",
+        requestBody: body,
+      }),
+    ).toThrow(ReceiptInvalid);
+  });
+
+  it("rejects a swapped method", () => {
+    const receipt = signChannelReceipt({
+      ...SIGNED,
+      request_sha256: requestSha256("GET", "/p/weather", new Uint8Array()),
+    });
+    expect(() =>
+      verifyReceipt(receipt, BODY, PUBKEY, {
+        ...BIND,
+        requestMethod: "POST",
+        requestTarget: "/p/weather",
+        requestBody: new Uint8Array(),
+      }),
+    ).toThrow(ReceiptInvalid);
+  });
+
+  it("rejects a receipt replayed from a different request with the same channel and sequence", () => {
+    const receipt = signChannelReceipt({
+      ...SIGNED,
+      request_sha256: requestSha256("GET", "/p/weather?city=hanoi", new Uint8Array()),
+    });
+    expect(() =>
+      verifyReceipt(receipt, BODY, PUBKEY, {
+        ...BIND,
+        requestMethod: "POST",
+        requestTarget: "/p/weather",
+        requestBody: new TextEncoder().encode('{"q":1}'),
+      }),
+    ).toThrow(ReceiptInvalid);
+  });
+
+  it("rejects an uppercase request_sha256", () => {
+    expect(() => verifyReceipt({ ...SIGNED, request_sha256: String(SIGNED.request_sha256).toUpperCase() }, BODY, PUBKEY, BIND)).toThrow(
+      /request_sha256/,
+    );
+  });
+
+  it("rejects a missing request_sha256", () => {
+    const tampered = { ...SIGNED };
+    delete tampered.request_sha256;
+    expect(() => verifyReceipt(tampered, BODY, PUBKEY, BIND)).toThrow(/request_sha256/);
+  });
+
+  it("rejects a channel receipt without request bind options", () => {
+    expect(() =>
+      verifyReceipt(SIGNED, BODY, PUBKEY, {
+        channelId: CHANNEL_ID,
+        sequence: SEQUENCE,
+        settledSompi: SETTLED,
+      }),
+    ).toThrow(/requestMethod/);
+  });
 });
 
 describe("KasGateClient.enforceChannelReceipt", () => {
@@ -262,11 +387,7 @@ describe("KasGateClient.enforceChannelReceipt", () => {
       { status: 200, headers: { "X-KasGate-Receipt": encodeReceipt(SIGNED) } },
       GATEWAY,
     );
-    await client(fetchImpl).enforceChannelReceipt(raw, {
-      channelId: CHANNEL_ID,
-      sequence: SEQUENCE,
-      settledSompi: SETTLED,
-    });
+    await client(fetchImpl).enforceChannelReceipt(raw, BIND);
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
@@ -278,11 +399,7 @@ describe("KasGateClient.enforceChannelReceipt", () => {
     Object.defineProperty(raw, "trailers", {
       value: Promise.resolve(new Headers({ "X-KasGate-Receipt": encodeReceipt(SIGNED) })),
     });
-    await client(fetchImpl).enforceChannelReceipt(raw, {
-      channelId: CHANNEL_ID,
-      sequence: SEQUENCE,
-      settledSompi: SETTLED,
-    });
+    await client(fetchImpl).enforceChannelReceipt(raw, BIND);
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
@@ -293,11 +410,7 @@ describe("KasGateClient.enforceChannelReceipt", () => {
       return new Response(JSON.stringify(SIGNED), { status: 200, headers: { "content-type": "application/json" } });
     }) as unknown as typeof fetch;
     const raw = responseWithUrl(BODY, { status: 200 }, GATEWAY);
-    await client(fetchImpl).enforceChannelReceipt(raw, {
-      channelId: CHANNEL_ID,
-      sequence: SEQUENCE,
-      settledSompi: SETTLED,
-    });
+    await client(fetchImpl).enforceChannelReceipt(raw, BIND);
     expect(fetchImpl).toHaveBeenCalled();
   });
 
@@ -305,11 +418,7 @@ describe("KasGateClient.enforceChannelReceipt", () => {
     const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ error: "receipt_not_found" }), { status: 404 })) as unknown as typeof fetch;
     const raw = responseWithUrl(BODY, { status: 200 }, GATEWAY);
     await expect(
-      client(fetchImpl).enforceChannelReceipt(raw, {
-        channelId: CHANNEL_ID,
-        sequence: SEQUENCE,
-        settledSompi: SETTLED,
-      }),
+      client(fetchImpl).enforceChannelReceipt(raw, BIND),
     ).rejects.toBeInstanceOf(ReceiptMissing);
   });
 
@@ -317,11 +426,7 @@ describe("KasGateClient.enforceChannelReceipt", () => {
     const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ error: "service_unavailable" }), { status: 503 })) as unknown as typeof fetch;
     const raw = responseWithUrl(BODY, { status: 200 }, GATEWAY);
     await expect(
-      client(fetchImpl).enforceChannelReceipt(raw, {
-        channelId: CHANNEL_ID,
-        sequence: SEQUENCE,
-        settledSompi: SETTLED,
-      }),
+      client(fetchImpl).enforceChannelReceipt(raw, BIND),
     ).rejects.toSatisfy((err: unknown) => err instanceof ReceiptInvalid && /503/.test(String(err)));
   });
 
@@ -339,11 +444,7 @@ describe("KasGateClient.enforceChannelReceipt", () => {
       GATEWAY,
     );
     await expect(
-      client(fetchImpl).enforceChannelReceipt(raw, {
-        channelId: CHANNEL_ID,
-        sequence: SEQUENCE,
-        settledSompi: SETTLED,
-      }),
+      client(fetchImpl).enforceChannelReceipt(raw, BIND),
     ).rejects.toBeInstanceOf(PaymentRejectedError);
     expect(fetchImpl).not.toHaveBeenCalled();
   });
@@ -362,11 +463,7 @@ describe("KasGateClient.enforceChannelReceipt", () => {
       value: Promise.resolve(new Headers({ "X-KasGate-Receipt": encodeReceipt(other) })),
     });
     await expect(
-      client(fetchImpl).enforceChannelReceipt(raw, {
-        channelId: CHANNEL_ID,
-        sequence: SEQUENCE,
-        settledSompi: SETTLED,
-      }),
+      client(fetchImpl).enforceChannelReceipt(raw, BIND),
     ).rejects.toBeInstanceOf(ReceiptInvalid);
     expect(fetchImpl).not.toHaveBeenCalled();
   });
@@ -395,3 +492,16 @@ describe("on-chain KasGateClient rejects a channel receipt", () => {
     await expect(client(fetchImpl).get(GATEWAY)).rejects.toBeInstanceOf(ReceiptInvalid);
   });
 });
+
+describe("requestSha256 CONTRACTS vector", () => {
+  const vectorPath = fileURLToPath(new URL("../../../tests/integration/request_sha256.vector.json", import.meta.url));
+  const vector = JSON.parse(readFileSync(vectorPath, "utf8")) as {
+    hash_cases: { name: string; method: string; target: string; body_utf8: string; request_sha256: string }[];
+  };
+
+  it.each(vector.hash_cases)("$name matches the Python fingerprint", (entry) => {
+    const body = new TextEncoder().encode(entry.body_utf8);
+    expect(requestSha256(entry.method, entry.target, body)).toBe(entry.request_sha256);
+  });
+});
+

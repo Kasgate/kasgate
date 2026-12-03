@@ -571,6 +571,7 @@ class ChannelBuyer:
                 f"kasgate-receipt-v1 is missing from the header, trailer, and "
                 f"GET {RECEIPTS_PATH}/channel:<channel_id>:<sequence>"
             )
+        sent = response.request
         verify_receipt(
             receipt,
             response.content,
@@ -578,6 +579,9 @@ class ChannelBuyer:
             channel_id=channel_id,
             sequence=sequence,
             settled_sompi=settled_sompi,
+            request_method=sent.method,
+            request_target=sent.url.raw_path.decode("latin-1"),
+            request_body=sent.content or b"",
         )
 
     @staticmethod

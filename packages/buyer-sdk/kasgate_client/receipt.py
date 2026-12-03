@@ -447,6 +447,9 @@ def verify_receipt(
     channel_id: str | None = None,
     sequence: int | None = None,
     settled_sompi: int | None = None,
+    request_method: str | None = None,
+    request_target: str | None = None,
+    request_body: bytes | bytearray | None = None,
 ) -> DeliveryReceipt | ChannelDeliveryReceipt:
     """Stateless kasgate-receipt-v1 check: scheme, body SHA-256, JCS, tagged hash, BIP-340.
 
@@ -457,7 +460,10 @@ def verify_receipt(
     A channel-paid receipt (`payment_kind="channel"`) is verified against
     `CHANNEL_CANONICAL_FIELDS` (no `txid`). `channel_id`, `sequence` and
     `settled_sompi` are required whenever `payment_kind` is present, and must
-    equal the voucher just sent. On-chain and prepaid verification is unchanged.
+    equal the voucher just sent. `request_method`, `request_target` and
+    `request_body` are also required: the receipt's `request_sha256` must equal
+    the CONTRACTS fingerprint of the request the caller sent. On-chain and
+    prepaid verification is unchanged and does not bind the live request.
     """
     parsed = parse_delivery_receipt(receipt)
     if parsed.scheme != SCHEME:
@@ -469,6 +475,18 @@ def verify_receipt(
         if channel_id is None or sequence is None or settled_sompi is None:
             raise ReceiptInvalid(
                 "channel-paid receipt requires channel_id, sequence and settled_sompi"
+            )
+        if request_method is None or request_target is None or request_body is None:
+            raise ReceiptInvalid(
+                "channel-paid receipt requires request_method, request_target and request_body"
+            )
+        if not isinstance(request_body, (bytes, bytearray)):
+            raise ReceiptInvalid("request_body must be bytes")
+        expected_request = request_sha256(request_method, request_target, bytes(request_body))
+        if parsed.request_sha256 != expected_request:
+            raise ReceiptInvalid(
+                f"request_sha256 {parsed.request_sha256} does not match the SHA-256 of the request "
+                f"{expected_request}"
             )
         _check_expected_channel(parsed, channel_id, sequence, settled_sompi)
     if not isinstance(raw_body, (bytes, bytearray)):

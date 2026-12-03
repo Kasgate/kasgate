@@ -771,7 +771,14 @@ export class KasGateClient {
    */
   async enforceChannelReceipt(
     response: Response | KasGateResponse,
-    bind: { channelId: string; sequence: number | bigint; settledSompi: number | bigint },
+    bind: {
+      channelId: string;
+      sequence: number | bigint;
+      settledSompi: number | bigint;
+      requestMethod: string;
+      requestTarget: string;
+      requestBody: Uint8Array | ArrayBuffer | string;
+    },
   ): Promise<void> {
     if (!this.verifyReceiptFlag) return;
     const wrapped = isKasGateResponse(response)
@@ -796,6 +803,9 @@ export class KasGateClient {
       channelId: bind.channelId,
       sequence: bind.sequence,
       settledSompi: bind.settledSompi,
+      requestMethod: bind.requestMethod,
+      requestTarget: bind.requestTarget,
+      requestBody: bind.requestBody,
     };
     verifyReceipt(receipt, wrapped.bodyBytes, this.#deliveryPubkey(), expected);
   }
