@@ -468,6 +468,7 @@ async def seed_endpoint(
     price_currency: PriceCurrency = PriceCurrency.KAS,
     price_usd_micros: int | None = None,
     prepaid_only: bool = False,
+    channels_enabled: bool = False,
     free_trial_calls: int = 0,
     trial_daily_cap: int = 100,
 ) -> Seed:
@@ -495,6 +496,7 @@ async def seed_endpoint(
             allowed_methods=methods or ["GET", "POST"],
             is_active=active,
             prepaid_only=prepaid_only,
+            channels_enabled=channels_enabled,
             free_trial_calls=free_trial_calls,
             trial_daily_cap=trial_daily_cap,
         )

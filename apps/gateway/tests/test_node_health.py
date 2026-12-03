@@ -226,3 +226,35 @@ async def test_probe_concurrency_is_capped_at_ten(
     async with rec.client() as probe_client:
         assert await run_node_health_pass(sessionmaker, redis, probe_client, interval=60, now=1.0) == 14
     assert rec.peak == MAX_CONCURRENT_PROBES
+
+
+async def test_node_health_on_merchant_endpoint_reads(
+    client: httpx.AsyncClient, seeded: Seed, sessionmaker: async_sessionmaker[AsyncSession], redis: Any
+) -> None:
+    node = await make_node(client, seeded, "node-e")
+    await make_node(client, seeded, "plain-e", roles=["data"])
+
+    async def mine() -> dict[str, Any]:
+        listed = (await client.get("/v1/endpoints", headers=bearer(seeded))).json()
+        return {item["slug"]: item for item in listed}
+
+    before = await mine()
+    assert before["node-e"]["node_health"] == {
+        "is_synced": None,
+        "latency_ms": None,
+        "uptime_24h": None,
+        "last_checked_at": None,
+    }
+    assert before["plain-e"]["node_health"] is None
+    assert before[seeded.slug]["node_health"] is None
+    rec = Recorder()
+    async with rec.client() as probe_client:
+        await run_node_health_pass(sessionmaker, redis, probe_client, interval=60, now=1_700_000_000.0)
+    health = (await mine())["node-e"]["node_health"]
+    assert (health["is_synced"], health["uptime_24h"]) == (True, 1.0)
+    assert health["last_checked_at"].startswith("2023-11-14T22:13:20")
+    single = (await client.get(f"/v1/endpoints/{node['id']}", headers=bearer(seeded))).json()
+    assert single["node_health"] == health
+    catalog = await client.get("/v1/catalog/node-e")
+    assert catalog.json()["node_health"] == health
+    assert ORIGIN_SECRET not in json.dumps(await mine())

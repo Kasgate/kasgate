@@ -5,6 +5,7 @@ from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import (
+    CHAR,
     BigInteger,
     Boolean,
     CheckConstraint,
@@ -195,6 +196,8 @@ class Endpoint(TimestampMixin, Base):
     # CONTRACT v2.11: paid only from a prepaid balance. Such an endpoint may be priced below the on-chain minimum
     # (0.6 KAS) and its 402 offers no on-chain terms. Every endpoint also accepts prepaid debits.
     prepaid_only: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    # kasgate-channels-v1: explicit opt-in; a voucher is accepted only when this and CHANNELS_ENABLED are both true.
+    channels_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     # CONTRACT v2.12: unpaid calls each buyer key gets (0 = no trial) and the endpoint's total trial calls per UTC day.
     free_trial_calls: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     trial_daily_cap: Mapped[int] = mapped_column(
@@ -870,6 +873,10 @@ WEBHOOK_EVENT_TYPES: tuple[str, ...] = (
     "prepaid.credit.expired",
     "prepaid.credit.failed_delivery",
     "prepaid.credit.failed_delivery_shortfall",
+    # kasgate-channels-v1
+    "channel.opened",
+    "channel.closed",
+    "channel.refunded",
 )
 WEBHOOK_TEST_EVENT = "webhook.test"
 WEBHOOK_EVENT_TYPES_SQL = ", ".join(f"'{name}'" for name in (*WEBHOOK_EVENT_TYPES, WEBHOOK_TEST_EVENT))
@@ -992,4 +999,56 @@ class SellerReputation(Base):
             postgresql_where="endpoint_slug IS NULL",
         ),
         CheckConstraint("score IS NULL OR score BETWEEN 0 AND 100", name="score_range"),
+    )
+
+
+class ChannelStatus(enum.StrEnum):
+    OPEN = "open"
+    CLOSED = "closed"
+    REFUNDED = "refunded"
+
+
+class Channel(TimestampMixin, Base):
+    """kasgate-channels-v1 (testnet-10): one buyer -> merchant covenant channel, inserted only from 02's VerifiedOpen.
+
+    `last_*` is the highest accepted voucher; it is written under a row lock and committed before the upstream call.
+    `script_public_key`, `merchant_pubkey` and `price_sompi` are snapshots taken at open.
+    """
+
+    __tablename__ = "channels"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    covenant_id: Mapped[str] = mapped_column(CHAR(64), nullable=False)
+    slug: Mapped[str] = mapped_column(String(64), nullable=False)
+    merchant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("merchants.id", ondelete="CASCADE"), nullable=False
+    )
+    buyer_pubkey: Mapped[str] = mapped_column(CHAR(64), nullable=False)
+    capacity_sompi: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    funding_tx_id: Mapped[str] = mapped_column(CHAR(64), nullable=False)
+    output_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    open_daa: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    timeout_daa: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    last_sequence: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
+    last_settled_sompi: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
+    last_voucher_sig: Mapped[str | None] = mapped_column(CHAR(128), nullable=True)
+    status: Mapped[ChannelStatus] = mapped_column(
+        Enum(ChannelStatus, name="channel_status", values_callable=lambda e: [m.value for m in e]),
+        nullable=False,
+        default=ChannelStatus.OPEN,
+        server_default="open",
+    )
+    close_tx_id: Mapped[str | None] = mapped_column(CHAR(64), nullable=True)
+    script_public_key: Mapped[str] = mapped_column(Text, nullable=False)
+    merchant_pubkey: Mapped[str] = mapped_column(CHAR(64), nullable=False)
+    price_sompi: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+    __table_args__ = (
+        Index("ix_channels_covenant_id", "covenant_id", unique=True),
+        Index("ix_channels_slug", "slug"),
+        Index("ix_channels_merchant_id", "merchant_id"),
+        Index("uq_channels_funding_tx_id_output_index", "funding_tx_id", "output_index", unique=True),
+        Index("ix_channels_close_tx_id", "close_tx_id"),
+        CheckConstraint("last_settled_sompi <= capacity_sompi", name="settled_within_capacity"),
+        CheckConstraint("last_sequence >= 0", name="sequence_not_negative"),
     )

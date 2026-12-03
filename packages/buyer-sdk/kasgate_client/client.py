@@ -9,12 +9,11 @@ import time
 import uuid
 from collections.abc import Mapping
 from decimal import Decimal
-from typing import Any
+from typing import Any, Self
 
 import httpx
-from pydantic import BaseModel, ConfigDict, StrictBool, StrictStr
 import kaspa
-from typing_extensions import Self
+from pydantic import BaseModel, ConfigDict, StrictBool, StrictStr
 
 from .catalog import CatalogPage, DiscoverResult, filter_items_by_min_score
 from .challenge import decode_challenge, validate_challenge
@@ -29,6 +28,7 @@ from .constants import (
     DEFAULT_MAX_REDELIVERIES,
     DEFAULT_MAX_SIGNATURE_HEADER_BYTES,
     DEFAULT_MIN_OUTPUT_SOMPI,
+    DEFAULT_PAID_READ_TIMEOUT_SECONDS,
     DEFAULT_UTXO_QUARANTINE_SECONDS,
     DIRECTORY_PATH,
     GATEWAY_MAX_HEADER_BYTES,
@@ -37,11 +37,11 @@ from .constants import (
     HEADER_PAYMENT_SIGNATURE,
     HEADER_RECEIPT,
     HEADER_RESPONSE_HASH,
-    RECEIPTS_PATH,
     MANIFEST_TIMEOUT_SECONDS,
     MAX_RETRY_AFTER_SECONDS,
     NETWORK_ADDRESS_PREFIX,
     NETWORK_TYPE,
+    RECEIPTS_PATH,
     WELL_KNOWN_X402_PATH,
 )
 from .credit import (
@@ -71,16 +71,16 @@ from .exceptions import (
     KasGateError,
     PaymentExpiredError,
     PaymentReceiptError,
+    PaymentRejectedError,
+    PaymentReplayedError,
+    PaymentStatusUnknownError,
+    ProtocolMismatchError,
     ReceiptInvalid,
     ReceiptMissing,
     ResponseHashMismatchError,
-    PaymentRejectedError,
-    PaymentReplayedError,
-    ProtocolMismatchError,
     TransactionBuildError,
     error_details,
 )
-from .receipt import DeliveryReceipt, parse_delivery_receipt, verify_receipt
 from .prepaid import (
     BALANCE_PATH,
     CHALLENGE_PATH,
@@ -120,6 +120,7 @@ from .protocol import (
     payer_proof_message,
     payment_payload,
 )
+from .receipt import DeliveryReceipt, parse_delivery_receipt, verify_receipt
 from .transaction import BuiltPayment, build_payment_transaction
 from .trials import (
     HEADER_TRIAL_CALL,
@@ -223,6 +224,7 @@ class KasGateClient:
         verify_receipt: bool = False,
         receipt_signing_pubkey: str | None = None,
         receipt_signing_pubkeys: list[Any] | None = None,
+        paid_read_timeout_seconds: float = DEFAULT_PAID_READ_TIMEOUT_SECONDS,
         **httpx_kwargs: Any,
     ) -> None:
         if network not in NETWORK_ADDRESS_PREFIX:
@@ -281,7 +283,11 @@ class KasGateClient:
         self.verify_receipt = bool(verify_receipt)
         self.receipt_signing_pubkey = receipt_signing_pubkey
         self.receipt_signing_pubkeys = receipt_signing_pubkeys
-        if self.verify_receipt and not self.receipt_signing_pubkey and not self.receipt_signing_pubkeys:
+        if (
+            self.verify_receipt
+            and not self.receipt_signing_pubkey
+            and not self.receipt_signing_pubkeys
+        ):
             raise ConfigurationError(
                 "verify_receipt=True requires receipt_signing_pubkey or receipt_signing_pubkeys"
             )
@@ -307,6 +313,15 @@ class KasGateClient:
             if http_client is not None
             else httpx.AsyncClient(**httpx_kwargs)
         )
+        if (
+            not isinstance(paid_read_timeout_seconds, (int, float))
+            or isinstance(paid_read_timeout_seconds, bool)
+            or paid_read_timeout_seconds <= 0
+        ):
+            raise ConfigurationError(
+                "paid_read_timeout_seconds must be a positive number"
+            )
+        self.paid_read_timeout_seconds = float(paid_read_timeout_seconds)
 
     def __repr__(self) -> str:
         return f"KasGateClient(address={self.address!r}, network={self.network!r}, max_price_sompi={self.max_price_sompi})"
@@ -535,7 +550,9 @@ class KasGateClient:
         else:
             page = last_page
         if min_score is not None:
-            page = page.model_copy(update={"items": filter_items_by_min_score(page.items, min_score)})
+            page = page.model_copy(
+                update={"items": filter_items_by_min_score(page.items, min_score)}
+            )
         return DiscoverResult(catalog=page, max_price_sompi=self.max_price_sompi)
 
     # ------------------------------------------------------------------ prepaid credit (CONTRACT v2.11)
@@ -1261,8 +1278,12 @@ class KasGateClient:
         if action == "request" and amount_sompi is None:
             # "Refund everything refundable": the gateway derives that amount only for a buyer-signed balance read,
             # because the unsigned challenge never reveals (or acts on) the balance.
-            headers = self._signed_read_headers(url, slug, purpose=PREPAID_BALANCE_READ_PURPOSE)
-        challenged = await self._http.post(origin + REFUND_CHALLENGE_PATH, json=body, headers=headers)
+            headers = self._signed_read_headers(
+                url, slug, purpose=PREPAID_BALANCE_READ_PURPOSE
+            )
+        challenged = await self._http.post(
+            origin + REFUND_CHALLENGE_PATH, json=body, headers=headers
+        )
         if challenged.status_code != 201:
             code, message = error_details(challenged)
             if code == "insufficient_balance":
@@ -1486,6 +1507,23 @@ class KasGateClient:
             )
         return header
 
+    def _paid_retry_timeout(self, requested: object = ...) -> httpx.Timeout:
+        """Read timeout for the request that carries PAYMENT-SIGNATURE: settle + upstream, plus margin."""
+        if requested is ...:
+            timeout = self._http.timeout
+        elif isinstance(requested, httpx.Timeout):
+            timeout = requested
+        elif requested is None or isinstance(requested, (int, float)):
+            timeout = httpx.Timeout(None if requested is None else float(requested))
+        else:
+            timeout = httpx.Timeout(5.0)
+        return httpx.Timeout(
+            connect=timeout.connect,
+            read=self.paid_read_timeout_seconds,
+            write=timeout.write,
+            pool=timeout.pool,
+        )
+
     async def _pay_and_retry(
         self,
         method: str,
@@ -1504,6 +1542,9 @@ class KasGateClient:
         headers = httpx.Headers(kwargs.get("headers") or {})
         headers[HEADER_PAYMENT_SIGNATURE] = header
         retry_kwargs = {**kwargs, "headers": headers}
+        retry_kwargs["timeout"] = self._paid_retry_timeout(
+            retry_kwargs.pop("timeout", ...)
+        )
         try:
             response = await self._http.request(method, url, **retry_kwargs)
             if self._is_node_unavailable(response):
@@ -1520,6 +1561,14 @@ class KasGateClient:
                 if again.status_code in (402, 409):
                     break  # redelivery window or attempts exhausted: keep the original upstream failure
                 response = again
+        except httpx.TimeoutException as exc:
+            self._ledger.quarantine(built)
+            raise PaymentStatusUnknownError(
+                f"paid request timed out after the payment was broadcast (txid {built.tx_id}). "
+                f"The gateway may still settle and deliver; recover the result with GET /v1/receipts/{built.tx_id} "
+                f"or by retrying the same request (idempotent for this txid).",
+                tx_id=built.tx_id,
+            ) from exc
         except BaseException:
             self._ledger.quarantine(built)
             raise
@@ -1562,8 +1611,6 @@ class KasGateClient:
         except ValueError:
             return 1.0
 
-
-
     def _delivery_pubkey(self) -> str | list[Any]:
         if self.receipt_signing_pubkeys:
             return self.receipt_signing_pubkeys
@@ -1573,7 +1620,9 @@ class KasGateClient:
             "verify_receipt=True requires receipt_signing_pubkey or receipt_signing_pubkeys"
         )
 
-    def _receipt_from_payment_header(self, response: httpx.Response) -> DeliveryReceipt | None:
+    def _receipt_from_payment_header(
+        self, response: httpx.Response
+    ) -> DeliveryReceipt | None:
         raw = response.headers.get(HEADER_PAYMENT_RESPONSE)
         if raw is None:
             return None
@@ -1581,14 +1630,22 @@ class KasGateClient:
             parsed = PaymentResponse.from_header(raw)
         except ValueError:
             return None
-        nest = None if parsed.extensions is None or parsed.extensions.kasgate is None else parsed.extensions.kasgate.receipt
+        nest = (
+            None
+            if parsed.extensions is None or parsed.extensions.kasgate is None
+            else parsed.extensions.kasgate.receipt
+        )
         return nest
 
-    def _receipt_from_prepaid_header(self, nested: DeliveryReceipt | None) -> DeliveryReceipt | None:
+    def _receipt_from_prepaid_header(
+        self, nested: DeliveryReceipt | None
+    ) -> DeliveryReceipt | None:
         return nested
 
     def _receipt_from_trailer(self, response: httpx.Response) -> DeliveryReceipt | None:
-        trailers = response.extensions.get("http_trailers") or response.extensions.get("trailers")
+        trailers = response.extensions.get("http_trailers") or response.extensions.get(
+            "trailers"
+        )
         raw = None
         if isinstance(trailers, httpx.Headers):
             raw = trailers.get(HEADER_RECEIPT)
@@ -1605,7 +1662,9 @@ class KasGateClient:
         except Exception as exc:
             raise ReceiptInvalid(f"X-KasGate-Receipt cannot be decoded: {exc}") from exc
 
-    async def _lookup_delivery_receipt(self, response: httpx.Response, txid: str) -> DeliveryReceipt | None:
+    async def _lookup_delivery_receipt(
+        self, response: httpx.Response, txid: str
+    ) -> DeliveryReceipt | None:
         origin = self._origin(httpx.URL(str(response.url))) if response.url else None
         if origin is None:
             request = response.request
@@ -1622,13 +1681,17 @@ class KasGateClient:
         if looked.status_code == 404:
             return None
         if looked.status_code != 200:
-            raise ReceiptInvalid(f"receipt lookup failed with HTTP {looked.status_code}")
+            raise ReceiptInvalid(
+                f"receipt lookup failed with HTTP {looked.status_code}"
+            )
         try:
             return parse_delivery_receipt(looked.content)
         except ReceiptInvalid:
             raise
         except Exception as exc:
-            raise ReceiptInvalid(f"receipt lookup body cannot be decoded: {exc}") from exc
+            raise ReceiptInvalid(
+                f"receipt lookup body cannot be decoded: {exc}"
+            ) from exc
 
     async def _enforce_delivery_receipt(
         self,
@@ -1640,7 +1703,11 @@ class KasGateClient:
         """When verify_receipt is set, require a valid kasgate-receipt-v1 (header, trailer, or GET fallback)."""
         if not self.verify_receipt:
             return
-        receipt = nested if nested is not None else self._receipt_from_payment_header(response)
+        receipt = (
+            nested
+            if nested is not None
+            else self._receipt_from_payment_header(response)
+        )
         if receipt is None:
             receipt = self._receipt_from_trailer(response)
         if receipt is None:
@@ -1650,7 +1717,6 @@ class KasGateClient:
                 f"kasgate-receipt-v1 is missing from the header, trailer, and GET {RECEIPTS_PATH}/{{txid}}"
             )
         verify_receipt(receipt, response.content, self._delivery_pubkey())
-
 
     def _settlement_hash(
         self, response: httpx.Response

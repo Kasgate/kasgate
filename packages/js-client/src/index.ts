@@ -57,6 +57,7 @@ export {
   NetworkMismatchError,
   PaymentExpiredError,
   PaymentReceiptError,
+  PaymentStatusUnknownError,
   ReceiptInvalid,
   ReceiptMissing,
   ResponseHashMismatchError,

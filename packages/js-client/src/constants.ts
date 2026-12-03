@@ -30,6 +30,12 @@ export const CATALOG_MAX_LIMIT = 200;
 export const CATALOG_MAX_PAGES = 100;
 export const CATALOG_TIMEOUT_MS = 10_000;
 export const MANIFEST_TIMEOUT_MS = 5_000;
+// Gateway Settings caps: settlement_timeout_seconds <= 60, upstream_timeout_seconds <= 120.
+// The paid retry must outlast settle + upstream; the margin covers input resolution and RTT.
+export const GATEWAY_SETTLEMENT_TIMEOUT_MAX_MS = 60_000;
+export const GATEWAY_UPSTREAM_TIMEOUT_MAX_MS = 120_000;
+export const DEFAULT_PAID_READ_TIMEOUT_MS =
+  GATEWAY_SETTLEMENT_TIMEOUT_MAX_MS + GATEWAY_UPSTREAM_TIMEOUT_MAX_MS + 30_000;
 export const MIN_CHALLENGE_TTL_SECONDS = 3;
 export const DEFAULT_MAX_SIGNATURE_HEADER_BYTES = 12_000;
 
