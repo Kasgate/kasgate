@@ -307,6 +307,10 @@ async def test_settlements_pagination_and_scoping(
     assert [r["tx_id"] for r in tail.json()] == [f"{3:064x}"]
     assert (await client.get("/v1/settlements?limit=0", headers=bearer(seeded))).status_code == 422
     assert (await client.get("/v1/settlements?limit=1000", headers=bearer(seeded))).status_code == 422
+    assert (await client.get("/v1/settlements?offset=-1", headers=bearer(seeded))).status_code == 422
+    assert (await client.get("/v1/settlements?offset=9223372036854775808", headers=bearer(seeded))).status_code == 422
+    oversized_ok = await client.get("/v1/settlements?offset=9223372036854775807", headers=bearer(seeded))
+    assert oversized_ok.status_code == 200
 
 
 async def test_analytics_totals_daily_and_by_endpoint(
