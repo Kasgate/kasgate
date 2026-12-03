@@ -1079,6 +1079,10 @@ export interface ChannelRead {
   close_fee_sompi: Sompi;
   closable: boolean;
   min_closable_settled_sompi: Sompi;
+  /** 64 hex. Display and debugging only. */
+  merchant_pubkey: string;
+  /** Hex. Display and debugging only; the SDK closes from it. */
+  script_public_key: string;
   open_daa: number;
   timeout_daa: number;
   close_by_daa: number;

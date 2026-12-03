@@ -128,6 +128,13 @@ export function ChannelsPanel({ reloadKey, onUnauthorized }: { reloadKey: number
                   <td className="td">
                     <TxLink label="funding" txId={row.funding_tx_id} />
                     <TxLink label="close" txId={row.close_tx_id} />
+                    <details className="mt-1 text-[11px] text-zinc-500">
+                      <summary className="cursor-pointer select-none hover:text-zinc-300">Script details</summary>
+                      <dl className="mt-1 max-w-[220px] space-y-1 font-mono">
+                        <div><dt className="text-zinc-600">merchant_pubkey</dt><dd className="break-all text-zinc-400">{row.merchant_pubkey}</dd></div>
+                        <div><dt className="text-zinc-600">script_public_key</dt><dd className="break-all text-zinc-400">{row.script_public_key}</dd></div>
+                      </dl>
+                    </details>
                     {command ? (
                       <div className="mt-2 space-y-1">
                         <CopyButton value={command} label="Copy close command" />
