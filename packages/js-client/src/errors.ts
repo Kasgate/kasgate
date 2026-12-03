@@ -104,6 +104,13 @@ export class PaymentStatusUnknownError extends KasGateError {
     super(message);
     this.txId = txId;
   }
+
+  static afterSignedRequest(txId: string): PaymentStatusUnknownError {
+    return new PaymentStatusUnknownError(
+      `paid request failed after the payment may have been sent (txid ${txId}). The gateway may still settle and deliver; recover the result with GET /v1/receipts/${txId} or by retrying the same request (idempotent for this txid).`,
+      txId,
+    );
+  }
 }
 
 export class PaymentReceiptError extends KasGateError {

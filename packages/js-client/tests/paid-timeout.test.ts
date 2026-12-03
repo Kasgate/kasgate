@@ -76,6 +76,8 @@ describe("paid retry timeout", () => {
       expect(unknown.txId).toBe(TX_ID);
       expect(unknown.message).toContain(TX_ID);
       expect(unknown.message).toContain("/v1/receipts/");
+      expect(unknown.message).toContain("may have been sent");
+      expect(unknown.message).not.toContain("was broadcast");
       return true;
     });
     const paidCalls = fetchImpl.mock.calls.filter((call) => new Headers(call[1]?.headers).get("PAYMENT-SIGNATURE") !== null);
@@ -84,5 +86,89 @@ describe("paid retry timeout", () => {
 
   it("rejects a non-positive paidReadTimeoutMs", () => {
     expect(() => client(vi.fn(async () => jsonResponse(200, {})), { paidReadTimeoutMs: 0 })).toThrow(ConfigurationError);
+  });
+
+  it("maps a fetch TypeError after the signed request starts to PaymentStatusUnknownError, and does not repay", async () => {
+    const fetchImpl = vi.fn(async (input, init) => {
+      const signature = new Headers(init?.headers).get("PAYMENT-SIGNATURE");
+      if (signature === null) {
+        return jsonResponse(402, { error: "payment_required" }, { "PAYMENT-REQUIRED": requiredHeader() });
+      }
+      throw new TypeError("fetch failed");
+    });
+    await expect(client(fetchImpl).get(URL)).rejects.toSatisfy((err: unknown) => {
+      expect(err).toBeInstanceOf(PaymentStatusUnknownError);
+      const unknown = err as PaymentStatusUnknownError;
+      expect(unknown.txId).toBe(TX_ID);
+      expect(unknown.message).toContain("may have been sent");
+      expect(unknown.message).toContain(`/v1/receipts/${TX_ID}`);
+      expect(unknown.message).not.toContain("was broadcast");
+      return true;
+    });
+    const paidCalls = fetchImpl.mock.calls.filter((call) => new Headers(call[1]?.headers).get("PAYMENT-SIGNATURE") !== null);
+    expect(paidCalls).toHaveLength(1);
+  });
+
+  it("leaves a fetch TypeError before signing unchanged", async () => {
+    const fetchImpl = vi.fn(async () => {
+      throw new TypeError("fetch failed");
+    });
+    await expect(client(fetchImpl).get(URL)).rejects.toSatisfy((err: unknown) => {
+      expect(err).toBeInstanceOf(TypeError);
+      expect(err).not.toBeInstanceOf(PaymentStatusUnknownError);
+      expect((err as TypeError).message).toBe("fetch failed");
+      return true;
+    });
+  });
+
+  it("honours the user abort signal when AbortSignal.any is unavailable, and does not repay", async () => {
+    const originalDescriptor = Object.getOwnPropertyDescriptor(AbortSignal, "any");
+    Object.defineProperty(AbortSignal, "any", { value: undefined, configurable: true, writable: true });
+    try {
+      let releasePaid: () => void = () => {};
+      const paidStarted = new Promise<void>((resolve) => {
+        releasePaid = resolve;
+      });
+      const fetchImpl = vi.fn(async (input, init) => {
+        const signature = new Headers(init?.headers).get("PAYMENT-SIGNATURE");
+        if (signature === null) {
+          return jsonResponse(402, { error: "payment_required" }, { "PAYMENT-REQUIRED": requiredHeader() });
+        }
+        releasePaid();
+        await new Promise<never>((_, reject) => {
+          const signal = init?.signal;
+          if (signal === undefined) {
+            reject(new Error("paid retry is missing a timeout signal"));
+            return;
+          }
+          const abort = () => {
+            const reason = signal.reason ?? new DOMException("The operation was aborted.", "AbortError");
+            reject(reason);
+          };
+          if (signal.aborted) abort();
+          else signal.addEventListener("abort", abort, { once: true });
+        });
+        return jsonResponse(200, { ok: true }, { "PAYMENT-RESPONSE": receiptHeader(TX_ID) });
+      });
+      const user = new AbortController();
+      const pending = client(fetchImpl, { paidReadTimeoutMs: 5_000 }).get(URL, { signal: user.signal });
+      await paidStarted;
+      user.abort();
+      await expect(pending).rejects.toSatisfy((err: unknown) => {
+        expect(err).toBeInstanceOf(PaymentStatusUnknownError);
+        const unknown = err as PaymentStatusUnknownError;
+        expect(unknown.txId).toBe(TX_ID);
+        expect(unknown.message).toContain("may have been sent");
+        return true;
+      });
+      const paidCalls = fetchImpl.mock.calls.filter((call) => new Headers(call[1]?.headers).get("PAYMENT-SIGNATURE") !== null);
+      expect(paidCalls).toHaveLength(1);
+    } finally {
+      if (originalDescriptor === undefined) {
+        Reflect.deleteProperty(AbortSignal, "any");
+      } else {
+        Object.defineProperty(AbortSignal, "any", originalDescriptor);
+      }
+    }
   });
 });

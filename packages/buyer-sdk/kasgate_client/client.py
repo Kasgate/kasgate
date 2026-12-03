@@ -631,16 +631,22 @@ class KasGateClient:
             entries = self._ledger.available(confirmed)
             built = self._build(challenge, entries, merchant, fee, floor)
             header = self._signature_header(built, challenge.nonce)
+            deposit_timeout = self._paid_retry_timeout()
             try:
                 paid = await self._http.post(
-                    origin + DEPOSIT_PATH, headers={HEADER_PAYMENT_SIGNATURE: header}
+                    origin + DEPOSIT_PATH,
+                    headers={HEADER_PAYMENT_SIGNATURE: header},
+                    timeout=deposit_timeout,
                 )
                 if self._is_node_unavailable(paid):
                     await asyncio.sleep(self._retry_delay(paid))
                     paid = await self._http.post(
                         origin + DEPOSIT_PATH,
                         headers={HEADER_PAYMENT_SIGNATURE: header},
+                        timeout=deposit_timeout,
                     )
+            except self._SIGNED_REQUEST_AMBIGUOUS as exc:
+                self._unknown_after_signed(built, exc)
             except BaseException:
                 self._ledger.quarantine(built)
                 raise
@@ -1524,6 +1530,18 @@ class KasGateClient:
             pool=timeout.pool,
         )
 
+    _SIGNED_REQUEST_AMBIGUOUS = (
+        httpx.TimeoutException,
+        httpx.ConnectError,
+        httpx.RemoteProtocolError,
+        httpx.WriteError,
+    )
+
+    def _unknown_after_signed(self, built: BuiltPayment, exc: BaseException) -> None:
+        """Quarantine and raise when a signed request may already have left this process."""
+        self._ledger.quarantine(built)
+        raise PaymentStatusUnknownError.after_signed_request(built.tx_id) from exc
+
     async def _pay_and_retry(
         self,
         method: str,
@@ -1561,14 +1579,8 @@ class KasGateClient:
                 if again.status_code in (402, 409):
                     break  # redelivery window or attempts exhausted: keep the original upstream failure
                 response = again
-        except httpx.TimeoutException as exc:
-            self._ledger.quarantine(built)
-            raise PaymentStatusUnknownError(
-                f"paid request timed out after the payment was broadcast (txid {built.tx_id}). "
-                f"The gateway may still settle and deliver; recover the result with GET /v1/receipts/{built.tx_id} "
-                f"or by retrying the same request (idempotent for this txid).",
-                tx_id=built.tx_id,
-            ) from exc
+        except self._SIGNED_REQUEST_AMBIGUOUS as exc:
+            self._unknown_after_signed(built, exc)
         except BaseException:
             self._ledger.quarantine(built)
             raise

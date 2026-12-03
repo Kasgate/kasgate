@@ -190,6 +190,25 @@ function isAbortError(err: unknown): boolean {
   return err.name === "AbortError" || err.name === "TimeoutError";
 }
 
+function isAmbiguousSignedRequestError(err: unknown): boolean {
+  return isAbortError(err) || err instanceof TypeError;
+}
+
+/** Combine two abort signals without AbortSignal.any (older runtimes). */
+export function combineAbortSignals(left: AbortSignal, right: AbortSignal): AbortSignal {
+  if (left.aborted) return left;
+  if (right.aborted) return right;
+  const controller = new AbortController();
+  const onAbort = (event: Event) => {
+    const source = event.target;
+    const reason = source instanceof AbortSignal ? source.reason : undefined;
+    if (!controller.signal.aborted) controller.abort(reason);
+  };
+  left.addEventListener("abort", onAbort, { once: true });
+  right.addEventListener("abort", onAbort, { once: true });
+  return controller.signal;
+}
+
 async function wrap(response: Response, extra: Partial<KasGateResponse> = {}): Promise<KasGateResponse> {
   const bodyBytes = new Uint8Array(await response.arrayBuffer());
   const text = new TextDecoder().decode(bodyBytes);
@@ -543,11 +562,8 @@ export class KasGateClient {
       return finished;
     } catch (err) {
       if (this.budget !== null) await this.budget.release(amount);
-      if (built !== undefined && isAbortError(err)) {
-        throw new PaymentStatusUnknownError(
-          `paid request timed out after the payment was broadcast (txid ${built.txId}). The gateway may still settle and deliver; recover the result with GET /v1/receipts/${built.txId} or by retrying the same request (idempotent for this txid).`,
-          built.txId,
-        );
+      if (built !== undefined && isAmbiguousSignedRequestError(err)) {
+        throw PaymentStatusUnknownError.afterSignedRequest(built.txId);
       }
       throw err;
     }
@@ -780,8 +796,7 @@ export class KasGateClient {
     if (userSignal === undefined) return budget;
     const any = (AbortSignal as typeof AbortSignal & { any?: (signals: AbortSignal[]) => AbortSignal }).any;
     if (typeof any === "function") return any([userSignal, budget]);
-    if (userSignal.aborted) return userSignal;
-    return budget;
+    return combineAbortSignals(userSignal, budget);
   }
 
   async #send(method: string, url: string, options: RequestOptions): Promise<Response> {
