@@ -25,10 +25,17 @@ export interface Reputation {
   updated_at: string;
 }
 
+export interface SellerInfo {
+  display_name: string;
+  reputation: Reputation;
+}
+
 export interface CatalogEndpoint {
   slug: string;
   name: string;
   description: string | null;
+  category: string | null;
+  agent_roles: string[];
   methods: string[];
   price_currency: string;
   price_sompi: number | null;
@@ -40,6 +47,7 @@ export interface CatalogEndpoint {
   paid_url: string;
   input_schema: Record<string, unknown> | null;
   reputation: Reputation | null;
+  seller: SellerInfo | null;
 }
 
 export interface CatalogPage {
@@ -94,19 +102,6 @@ export function parseReputation(value: unknown): Reputation {
   if (!isRecord(value)) {
     throw new ProtocolMismatchError("reputation must be an object");
   }
-  const allowed = new Set([
-    "score",
-    "success_rate",
-    "paid_calls_30d",
-    "distinct_payers_30d",
-    "tenure_days",
-    "updated_at",
-  ]);
-  for (const key of Object.keys(value)) {
-    if (!allowed.has(key)) {
-      throw new ProtocolMismatchError(`reputation has unexpected field ${key}`);
-    }
-  }
   const score = value.score;
   if (score !== null && (!isInt(score) || score < 0 || score > 100)) {
     throw new ProtocolMismatchError("reputation.score must be an integer 0-100 or null");
@@ -114,9 +109,9 @@ export function parseReputation(value: unknown): Reputation {
   const successRate = value.success_rate;
   if (
     successRate !== null &&
-    (typeof successRate !== "number" || !Number.isFinite(successRate) || typeof successRate === "boolean")
+    (typeof successRate !== "number" || !Number.isFinite(successRate) || successRate < 0 || successRate > 1)
   ) {
-    throw new ProtocolMismatchError("reputation.success_rate must be a number or null");
+    throw new ProtocolMismatchError("reputation.success_rate must be a number from 0 to 1, or null");
   }
   if (!isNonNegativeInt(value.paid_calls_30d)) {
     throw new ProtocolMismatchError("reputation.paid_calls_30d must be a non-negative integer");
@@ -150,6 +145,17 @@ export function filterItemsByMinScore(items: CatalogEndpoint[], minScore: number
   return items.filter((item) => scoreMeetsMin(item.reputation?.score ?? null, minScore));
 }
 
+
+export function parseSellerInfo(value: unknown): SellerInfo {
+  if (!isRecord(value) || typeof value.display_name !== "string") {
+    throw new ProtocolMismatchError("seller must include display_name");
+  }
+  if (value.reputation === undefined || value.reputation === null) {
+    throw new ProtocolMismatchError("seller must include reputation");
+  }
+  return { display_name: value.display_name, reputation: parseReputation(value.reputation) };
+}
+
 export function parseCatalogEndpoint(value: unknown): CatalogEndpoint {
   if (!isRecord(value) || typeof value.slug !== "string" || typeof value.name !== "string") {
     throw new ProtocolMismatchError("catalog item is missing slug or name");
@@ -167,6 +173,21 @@ export function parseCatalogEndpoint(value: unknown): CatalogEndpoint {
   if (value.reputation !== undefined && value.reputation !== null) {
     reputation = parseReputation(value.reputation);
   }
+  let seller: SellerInfo | null = null;
+  if (value.seller !== undefined && value.seller !== null) {
+    seller = parseSellerInfo(value.seller);
+  }
+  const category = value.category === undefined || value.category === null ? null : value.category;
+  if (category !== null && typeof category !== "string") {
+    throw new ProtocolMismatchError("catalog item category must be a string or null");
+  }
+  let agentRoles: string[] = [];
+  if (value.agent_roles !== undefined && value.agent_roles !== null) {
+    if (!Array.isArray(value.agent_roles) || !value.agent_roles.every((role) => typeof role === "string")) {
+      throw new ProtocolMismatchError("catalog item agent_roles must be strings");
+    }
+    agentRoles = value.agent_roles;
+  }
   const priceSompi = value.price_sompi;
   if (priceSompi !== undefined && priceSompi !== null && (!isInt(priceSompi) || priceSompi <= 0)) {
     throw new ProtocolMismatchError("catalog item price_sompi must be a positive integer or null");
@@ -175,6 +196,8 @@ export function parseCatalogEndpoint(value: unknown): CatalogEndpoint {
     slug: value.slug,
     name: value.name,
     description: typeof value.description === "string" ? value.description : null,
+    category,
+    agent_roles: agentRoles,
     methods: value.methods,
     price_currency: typeof value.price_currency === "string" ? value.price_currency : "KAS",
     price_sompi: priceSompi === undefined ? null : priceSompi,
@@ -186,6 +209,7 @@ export function parseCatalogEndpoint(value: unknown): CatalogEndpoint {
     paid_url: value.paid_url,
     input_schema: isRecord(value.input_schema) ? value.input_schema : null,
     reputation,
+    seller,
   };
 }
 

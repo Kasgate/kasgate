@@ -183,6 +183,7 @@ export {
   parseCatalogEndpoint,
   parseCatalogPage,
   parseReputation,
+  parseSellerInfo,
   scoreMeetsMin,
   validateMinScore,
   type CatalogEndpoint,
@@ -191,4 +192,5 @@ export {
   type DiscoverOptions,
   type DiscoverResult,
   type Reputation,
+  type SellerInfo,
 } from "./catalog.js";

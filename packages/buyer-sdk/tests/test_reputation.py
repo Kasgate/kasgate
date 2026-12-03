@@ -9,9 +9,11 @@ import pytest
 from conftest import PAYER_KEY, static_utxos
 from kasgate_client import (
     CatalogEndpoint,
+    CatalogPage,
     ConfigurationError,
     KasGateClient,
     Reputation,
+    SellerInfo,
 )
 from pydantic import ValidationError
 
@@ -156,3 +158,86 @@ async def test_discover_rejects_invalid_min_score() -> None:
         ):
             await client.discover("http://gateway.test", min_score=bad)  # type: ignore[arg-type]
     assert gw.calls == []
+
+
+def test_success_rate_is_a_fraction_or_null() -> None:
+    assert (
+        Reputation.model_validate(reputation(80, success_rate=0.0)).success_rate == 0.0
+    )
+    assert (
+        Reputation.model_validate(reputation(80, success_rate=1.0)).success_rate == 1.0
+    )
+    assert (
+        Reputation.model_validate(reputation(80, success_rate=0.5)).success_rate == 0.5
+    )
+    assert (
+        Reputation.model_validate(reputation(None, success_rate=None)).success_rate
+        is None
+    )
+    for bad in (-0.01, 1.01):
+        with pytest.raises(ValidationError):
+            Reputation.model_validate(reputation(80, success_rate=bad))
+
+
+def test_parses_gateway_pr30_catalog_payload_and_ignores_unknown_fields() -> None:
+    """Shape taken from gateway PR #30 CatalogEndpoint / CatalogPage (head a303c04)."""
+    scored = reputation(
+        72, success_rate=1.0, paid_calls_30d=20, distinct_payers_30d=5, tenure_days=12
+    )
+    payload = {
+        "catalog_version": 1,
+        "x402_version": 2,
+        "scheme": "kaspa-exact-v1",
+        "asset": "KAS",
+        "network": "kaspa:testnet-10",
+        "gateway_base_url": "http://gateway.test",
+        "items": [
+            {
+                "slug": "weather",
+                "name": "Weather",
+                "description": "forecasts",
+                "category": "dev-tools",
+                "agent_roles": ["coding", "data"],
+                "pricing_mode": "flat",
+                "unit": None,
+                "price_per_unit_kas": None,
+                "max_units_per_call": None,
+                "methods": ["GET"],
+                "price_currency": "KAS",
+                "price_sompi": CHEAP,
+                "price_kas": "0.6",
+                "price_usd_micros": None,
+                "price_usd": None,
+                "network": "kaspa:testnet-10",
+                "schemes": ["kaspa-exact-v1"],
+                "paid_url": "http://gateway.test/p/weather",
+                "input_schema": None,
+                "prepaid_only": False,
+                "free_trial_calls": 0,
+                "reputation": scored,
+                "seller": {"display_name": "Acme", "reputation": scored},
+                "upstream_url": "https://secret.example",
+            }
+        ],
+        "next_cursor": None,
+        "limit": 50,
+        "receipt_signing_pubkey": "ab" * 32,
+        "receipt_signing_pubkeys": [],
+        "treasury": "hidden",
+    }
+    page = CatalogPage.model_validate(payload)
+    assert page.limit == 50
+    assert not hasattr(page, "treasury")
+    assert not hasattr(page, "receipt_signing_pubkey")
+    item = page.items[0]
+    assert item.category == "dev-tools"
+    assert item.agent_roles == ["coding", "data"]
+    assert item.reputation is not None and item.reputation.score == 72
+    assert item.reputation.success_rate == 1.0
+    assert item.seller is not None
+    assert item.seller.display_name == "Acme"
+    assert item.seller.reputation.score == 72
+    assert isinstance(item.seller, SellerInfo)
+    assert not hasattr(item, "upstream_url")
+    assert not hasattr(item, "pricing_mode")
+    assert not hasattr(item, "prepaid_only")

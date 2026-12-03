@@ -17,14 +17,23 @@ class Reputation(BaseModel):
     distinct-payer / counted-call floor).
     """
 
-    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+    model_config = ConfigDict(extra="ignore", strict=True, frozen=True)
 
     score: int | None = Field(default=None, ge=0, le=100)
-    success_rate: float | None = None
+    success_rate: float | None = Field(default=None, ge=0, le=1)
     paid_calls_30d: int = Field(ge=0)
     distinct_payers_30d: int = Field(ge=0)
     tenure_days: int = Field(ge=0)
     updated_at: str
+
+    @field_validator("success_rate", mode="before")
+    @classmethod
+    def _fraction(cls, value: object) -> object:
+        if value is None or isinstance(value, bool):
+            return value
+        if isinstance(value, int):
+            return float(value)
+        return value
 
     @field_validator("updated_at")
     @classmethod
@@ -37,12 +46,23 @@ class Reputation(BaseModel):
         return value
 
 
+class SellerInfo(BaseModel):
+    """Seller object on a catalog or directory entry; `reputation` here is seller-level."""
+
+    model_config = ConfigDict(extra="ignore", strict=True, frozen=True)
+
+    display_name: str
+    reputation: Reputation
+
+
 class CatalogEndpoint(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="ignore", strict=True)
 
     slug: str
     name: str
     description: str | None = None
+    category: str | None = None
+    agent_roles: list[str] = Field(default_factory=list)
     methods: list[str]
     price_currency: str = "KAS"
     price_sompi: int | None = Field(default=None, gt=0)
@@ -54,6 +74,7 @@ class CatalogEndpoint(BaseModel):
     paid_url: str
     input_schema: dict[str, Any] | None = None
     reputation: Reputation | None = None
+    seller: SellerInfo | None = None
 
     def is_within_max_price(self, max_price_sompi: int) -> bool:
         # USD listings have no locked sompi price until quote/402 time, so they are not payable from the catalog alone.
@@ -87,7 +108,7 @@ def filter_items_by_min_score(
 
 
 class CatalogPage(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="ignore", strict=True)
 
     catalog_version: Literal[1] = 1
     x402_version: Literal[2] = 2
