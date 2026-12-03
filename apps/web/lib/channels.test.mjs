@@ -30,7 +30,7 @@ test("close-by shows DAA with approximate time, unknown when null, dash when not
 test("close command is built from the channel id and gateway, and rejects unsafe input", () => {
   assert.equal(
     buildCloseCommand("ch_abc-1", "https://gw.example.io"),
-    "KASGATE_MERCHANT_KEY_FILE=/path/to/merchant.key kasgate-channel close --channel-id ch_abc-1 --network testnet-10 --gateway https://gw.example.io",
+    "KASGATE_MERCHANT_KEY_FILE=/path/to/merchant.key KASGATE_API_KEY=kg_... kasgate-channel close --channel-id ch_abc-1 --network testnet-10 --gateway https://gw.example.io",
   );
   assert.equal(buildCloseCommand("a; rm -rf /", "https://gw.example.io"), null);
   assert.equal(buildCloseCommand("ch1", "https://gw.example.io; echo hi"), null);

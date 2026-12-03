@@ -43,5 +43,5 @@ export function closeByLabel(status: ChannelStatusName, daa: number, approxAt: s
 export function buildCloseCommand(channelId: string, gatewayUrl: string): string | null {
   if (!CHANNEL_ID_PATTERN.test(channelId)) return null;
   if (!/^https?:\/\/[A-Za-z0-9.:\-_[\]]+$/.test(gatewayUrl)) return null;
-  return `KASGATE_MERCHANT_KEY_FILE=/path/to/merchant.key kasgate-channel close --channel-id ${channelId} --network testnet-10 --gateway ${gatewayUrl}`;
+  return `KASGATE_MERCHANT_KEY_FILE=/path/to/merchant.key KASGATE_API_KEY=kg_... kasgate-channel close --channel-id ${channelId} --network testnet-10 --gateway ${gatewayUrl}`;
 }
