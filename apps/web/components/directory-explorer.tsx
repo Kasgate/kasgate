@@ -1,14 +1,36 @@
 "use client";
 
 import { Search } from "lucide-react";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useMemo, useState } from "react";
 import { listedPrice, shortAddress } from "@/lib/format";
+import { MIN_SCORE_OPTIONS, meetsMinScore, parseMinScore } from "@/lib/reputation";
 import type { DirectoryEntry } from "@/lib/types";
 import { CopyButton } from "./copy-button";
+import { ReputationChip } from "./reputation-chip";
 
 export function DirectoryExplorer({ entries }: { entries: DirectoryEntry[] }) {
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("all");
+  const minScore = parseMinScore(searchParams.get("min_score"));
+
+  const scoreOptions = useMemo(() => {
+    const set = new Set<number>(MIN_SCORE_OPTIONS);
+    if (minScore !== null) set.add(minScore);
+    return [...set].sort((a, b) => a - b);
+  }, [minScore]);
+
+  function changeMinScore(value: string) {
+    const next = parseMinScore(value);
+    const params = new URLSearchParams(searchParams.toString());
+    if (next === null) params.delete("min_score");
+    else params.set("min_score", String(next));
+    const qs = params.toString();
+    router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+  }
 
   const categories = useMemo(() => {
     const set = new Set<string>();
@@ -20,10 +42,11 @@ export function DirectoryExplorer({ entries }: { entries: DirectoryEntry[] }) {
     const q = query.trim().toLowerCase();
     return entries.filter((e) => {
       if (category !== "all" && e.category !== category) return false;
+      if (!meetsMinScore(e.reputation, minScore)) return false;
       if (!q) return true;
       return [e.name, e.slug, e.description ?? "", e.category ?? "", e.merchant_display_name].some((field) => field.toLowerCase().includes(q));
     });
-  }, [entries, query, category]);
+  }, [entries, query, category, minScore]);
 
   return (
     <div>
@@ -40,12 +63,20 @@ export function DirectoryExplorer({ entries }: { entries: DirectoryEntry[] }) {
             </option>
           ))}
         </select>
+        <select className="input sm:w-44" value={minScore === null ? "" : String(minScore)} onChange={(e) => changeMinScore(e.target.value)} aria-label="Minimum reputation score">
+          <option value="">Any reputation</option>
+          {scoreOptions.map((n) => (
+            <option key={n} value={String(n)}>
+              Score {n}+
+            </option>
+          ))}
+        </select>
       </div>
       <p className="mb-3 font-mono text-xs text-zinc-500">
         {filtered.length} of {entries.length} endpoints
       </p>
       {filtered.length === 0 ? (
-        <div className="card p-10 text-center text-sm text-zinc-500">No endpoints match your search.</div>
+        <div className="card p-10 text-center text-sm text-zinc-500">{minScore !== null ? `No endpoints match your search with a reputation score of ${minScore} or more. Sellers marked New have no score yet and are hidden by this filter.` : "No endpoints match your search."}</div>
       ) : (
         <ul className="grid gap-3 md:grid-cols-2">
           {filtered.map((e) => (
@@ -62,6 +93,7 @@ export function DirectoryExplorer({ entries }: { entries: DirectoryEntry[] }) {
               </div>
               {e.description ? <p className="mt-2 line-clamp-3 text-sm text-zinc-400">{e.description}</p> : null}
               <div className="mt-3 flex flex-wrap items-center gap-2">
+                <ReputationChip reputation={e.reputation} />
                 {e.category ? <span className="badge border-zinc-700 bg-zinc-900 text-zinc-400">{e.category}</span> : null}
                 {(e.agent_roles ?? []).map((role) => (
                   <span key={role} className="badge border-sky-800 bg-sky-500/10 text-sky-300" title="Agent role">{role}</span>
