@@ -18,6 +18,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from .receipt import PaymentExtensions
 from .constants import (
     BPS_DENOMINATOR,
     DEFAULT_MIN_OUTPUT_SOMPI,
@@ -279,6 +280,7 @@ class PaymentResponse(X402Header):
     settled: Literal[True] = True
     network: str
     usdValueAtSettlement: UsdDecimal
+    extensions: PaymentExtensions | None = None
 
     @field_validator("txId")
     @classmethod

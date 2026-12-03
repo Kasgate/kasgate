@@ -120,6 +120,18 @@ export class ResponseHashMismatchError extends KasGateError {
   }
 }
 
+export class ReceiptInvalid extends KasGateError {
+  constructor(message = "kasgate-receipt-v1 is invalid") {
+    super(message);
+  }
+}
+
+export class ReceiptMissing extends KasGateError {
+  constructor(message = "kasgate-receipt-v1 is missing from the header, trailer, and GET /v1/receipts/{txid}") {
+    super(message);
+  }
+}
+
 /** Extract (code, message) from an X402ErrorBody JSON body, tolerating anything else. */
 export function errorDetailsFromText(text: string): [string, string] {
   try {

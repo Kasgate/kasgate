@@ -12,6 +12,8 @@ export const HEADER_PAYMENT_REQUIRED = "PAYMENT-REQUIRED";
 export const HEADER_PAYMENT_SIGNATURE = "PAYMENT-SIGNATURE";
 export const HEADER_PAYMENT_RESPONSE = "PAYMENT-RESPONSE";
 export const HEADER_RESPONSE_HASH = "X-KasGate-Response-Hash";
+export const HEADER_RECEIPT = "X-KasGate-Receipt";
+export const RECEIPTS_PATH = "/v1/receipts";
 
 export const NETWORK_TESTNET = "kaspa:testnet-10";
 export const ADDRESS_PREFIX_TESTNET = "kaspatest";

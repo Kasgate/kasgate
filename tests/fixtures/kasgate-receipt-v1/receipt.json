@@ -1,0 +1,11 @@
+{
+  "endpoint_slug": "kas-price",
+  "key_id": "64b520d8c95fba4d8f0eca676c67bde05fe6e5a603fde70278b1907139074936",
+  "request_sha256": "1c9c7f10bdc6e80913f22a0db4b4e1ee5e851f6ca4338e990c96bc385d45e708",
+  "response_sha256": "4062edaf750fb8074e7e83e0c9028c94e32468a8b6f1614774328ef045150f93",
+  "response_status": 200,
+  "scheme": "kasgate-receipt-v1",
+  "settled_at": "2026-12-03T09:15:00.000Z",
+  "txid": "fa4fc480ea3f20d76315b235a7a2c1c64abc1f4f07a7b814d9a3ebfcedc6a9a8",
+  "gateway_signature": "704f045d64effe767ea222381c75d8594191edfb4681fa67cac291c417446c31325de1e52aeea19efc312de0c23361870e2649e77f4d23965881900bebbfae49"
+}

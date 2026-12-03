@@ -1,0 +1,352 @@
+"""kasgate-receipt-v1: RFC 8785 JCS, BIP-340 tagged-hash verify, and the signed receipt model."""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from datetime import datetime
+from typing import Any, Mapping, Sequence
+
+from pydantic import BaseModel, ConfigDict, StrictInt, StrictStr, field_validator
+
+from .exceptions import ReceiptInvalid
+
+SCHEME = "kasgate-receipt-v1"
+RECEIPT_TAG = "KasGate-Receipt-v1"
+HEX32_RE = re.compile(r"^[0-9a-f]{64}$")
+HEX64_RE = re.compile(r"^[0-9a-f]{128}$")
+SETTLED_AT_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z$")
+TXID_RE = re.compile(r"^(?:[0-9a-f]{64}|prepaid:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$")
+CANONICAL_FIELDS = (
+    "endpoint_slug",
+    "key_id",
+    "request_sha256",
+    "response_sha256",
+    "response_status",
+    "scheme",
+    "settled_at",
+    "txid",
+)
+
+# secp256k1
+_P = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFC2F
+_N = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
+_GX = 0x79BE667EF9DCBBAC55A06295CE870B07029BFCDB2DCE28D959F2815B16F81798
+_GY = 0x483ADA7726A3C4655DA4FBFC0E1108A8FD17B448A68554199C47D08FFB10D4B8
+
+
+def tagged_hash(tag: str, message: bytes) -> bytes:
+    """BIP-340 tagged hash: SHA256(SHA256(tag) || SHA256(tag) || message)."""
+    digest = hashlib.sha256(tag.encode("utf-8")).digest()
+    return hashlib.sha256(digest + digest + message).digest()
+
+
+def jcs_dumps(value: Any) -> bytes:
+    """RFC 8785 JCS (UTF-8) for objects, arrays, strings, ints, bools and null."""
+    return _jcs(value).encode("utf-8")
+
+
+def _jcs_string(text: str) -> str:
+    out = ['"']
+    for ch in text:
+        code = ord(ch)
+        if ch == '"':
+            out.append('\\"')
+        elif ch == "\\":
+            out.append("\\\\")
+        elif ch == "\b":
+            out.append("\\b")
+        elif ch == "\f":
+            out.append("\\f")
+        elif ch == "\n":
+            out.append("\\n")
+        elif ch == "\r":
+            out.append("\\r")
+        elif ch == "\t":
+            out.append("\\t")
+        elif code < 0x20:
+            out.append(f"\\u{code:04x}")
+        else:
+            out.append(ch)
+    out.append('"')
+    return "".join(out)
+
+
+def _jcs(value: Any) -> str:
+    if value is None:
+        return "null"
+    if value is True:
+        return "true"
+    if value is False:
+        return "false"
+    if isinstance(value, str):
+        return _jcs_string(value)
+    if isinstance(value, int) and not isinstance(value, bool):
+        return str(value)
+    if isinstance(value, float):
+        raise TypeError("JCS receipts do not use floating-point numbers")
+    if isinstance(value, dict):
+        keys = sorted(value.keys(), key=lambda k: k.encode("utf-16-be"))
+        parts = [_jcs_string(str(k)) + ":" + _jcs(value[k]) for k in keys]
+        return "{" + ",".join(parts) + "}"
+    if isinstance(value, (list, tuple)):
+        return "[" + ",".join(_jcs(item) for item in value) + "]"
+    raise TypeError(f"unsupported JCS type: {type(value)!r}")
+
+
+def _mod_inv(value: int, modulus: int) -> int:
+    return pow(value, modulus - 2, modulus)
+
+
+def _point_add(
+    left: tuple[int, int] | None, right: tuple[int, int] | None
+) -> tuple[int, int] | None:
+    if left is None:
+        return right
+    if right is None:
+        return left
+    x1, y1 = left
+    x2, y2 = right
+    if x1 == x2:
+        if (y1 + y2) % _P == 0:
+            return None
+        slope = (3 * x1 * x1) * _mod_inv((2 * y1) % _P, _P) % _P
+    else:
+        slope = ((y2 - y1) % _P) * _mod_inv((x2 - x1) % _P, _P) % _P
+    x3 = (slope * slope - x1 - x2) % _P
+    y3 = (slope * (x1 - x3) - y1) % _P
+    return x3, y3
+
+
+def _point_mul(point: tuple[int, int], scalar: int) -> tuple[int, int] | None:
+    result: tuple[int, int] | None = None
+    acc: tuple[int, int] | None = point
+    k = scalar % _N
+    while k:
+        if k & 1:
+            result = _point_add(result, acc)
+        acc = _point_add(acc, acc)
+        k >>= 1
+    return result
+
+
+def _lift_x(x: int) -> tuple[int, int] | None:
+    if x >= _P:
+        return None
+    y_sq = (pow(x, 3, _P) + 7) % _P
+    y = pow(y_sq, (_P + 1) // 4, _P)
+    if (y * y) % _P != y_sq:
+        return None
+    if y & 1:
+        y = _P - y
+    return x, y
+
+
+def schnorr_verify(public_key: bytes, message: bytes, signature: bytes) -> bool:
+    """BIP-340 Schnorr verify. `message` is the raw bytes fed to the BIP0340/challenge hash."""
+    if len(public_key) != 32 or len(signature) != 64:
+        return False
+    point = _lift_x(int.from_bytes(public_key, "big"))
+    if point is None:
+        return False
+    r = int.from_bytes(signature[:32], "big")
+    s = int.from_bytes(signature[32:], "big")
+    if r >= _P or s >= _N:
+        return False
+    e = int.from_bytes(tagged_hash("BIP0340/challenge", signature[:32] + public_key + message), "big") % _N
+    r_point = _point_add(_point_mul((_GX, _GY), s), _point_mul(point, (_N - e) % _N))
+    if r_point is None or (r_point[1] & 1) or r_point[0] != r:
+        return False
+    return True
+
+
+class ReceiptSigningPubkey(BaseModel):
+    """One entry from GET /.well-known/x402 `receipt_signing_pubkeys`."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    key_id: StrictStr
+    pubkey: StrictStr
+    valid_from: StrictStr
+    valid_until: StrictStr | None = None
+
+    @field_validator("key_id", "pubkey")
+    @classmethod
+    def _hex32(cls, value: str) -> str:
+        if HEX32_RE.fullmatch(value) is None:
+            raise ValueError("must be 32-byte lowercase hex")
+        return value
+
+
+class DeliveryReceipt(BaseModel):
+    """The kasgate-receipt-v1 object, including the sibling `gateway_signature`."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    endpoint_slug: StrictStr
+    key_id: StrictStr
+    request_sha256: StrictStr
+    response_sha256: StrictStr
+    response_status: StrictInt
+    scheme: StrictStr
+    settled_at: StrictStr
+    txid: StrictStr
+    gateway_signature: StrictStr
+
+    @field_validator("scheme")
+    @classmethod
+    def _scheme(cls, value: str) -> str:
+        if value != SCHEME:
+            raise ValueError(f"scheme must be {SCHEME}")
+        return value
+
+    @field_validator("key_id", "request_sha256", "response_sha256")
+    @classmethod
+    def _hex32(cls, value: str) -> str:
+        if HEX32_RE.fullmatch(value) is None:
+            raise ValueError("must be 32-byte lowercase hex")
+        return value
+
+    @field_validator("gateway_signature")
+    @classmethod
+    def _sig(cls, value: str) -> str:
+        if HEX64_RE.fullmatch(value) is None:
+            raise ValueError("gateway_signature must be 64-byte lowercase hex")
+        return value
+
+    @field_validator("settled_at")
+    @classmethod
+    def _settled(cls, value: str) -> str:
+        if SETTLED_AT_RE.fullmatch(value) is None:
+            raise ValueError("settled_at must be RFC 3339 UTC with milliseconds and a Z suffix")
+        return value
+
+    @field_validator("txid")
+    @classmethod
+    def _txid(cls, value: str) -> str:
+        if TXID_RE.fullmatch(value) is None:
+            raise ValueError("txid must be a 64-hex tx id or prepaid:<debitId>")
+        return value
+
+    def canonical_dict(self) -> dict[str, str | int]:
+        return {name: getattr(self, name) for name in CANONICAL_FIELDS}
+
+
+class PaymentKasGateExtensions(BaseModel):
+    """`extensions.kasgate` on PAYMENT-RESPONSE. Extra keys (e.g. platformFeeSompi) are preserved."""
+
+    model_config = ConfigDict(extra="allow", frozen=True)
+
+    receipt: DeliveryReceipt | None = None
+    platformFeeSompi: str | None = None
+
+
+class PaymentExtensions(BaseModel):
+    """x402 `extensions` on PAYMENT-RESPONSE. Extra keys (e.g. kaspa) are preserved."""
+
+    model_config = ConfigDict(extra="allow", frozen=True)
+
+    kasgate: PaymentKasGateExtensions | None = None
+    kaspa: Any = None
+
+
+def request_sha256(method: str, target: str, raw_body: bytes) -> str:
+    """SHA-256 of METHOD + newline + target + newline + sha256(raw_body).hexdigest()."""
+    body_digest = hashlib.sha256(raw_body).hexdigest()
+    return hashlib.sha256(f"{method.upper()}\n{target}\n{body_digest}".encode("utf-8")).hexdigest()
+
+
+def parse_delivery_receipt(value: Any) -> DeliveryReceipt:
+    try:
+        if isinstance(value, DeliveryReceipt):
+            return value
+        if isinstance(value, (bytes, bytearray)):
+            return DeliveryReceipt.model_validate_json(bytes(value))
+        if isinstance(value, str):
+            return DeliveryReceipt.model_validate_json(value)
+        if isinstance(value, Mapping):
+            return DeliveryReceipt.model_validate(value)
+    except Exception as exc:
+        raise ReceiptInvalid(f"receipt cannot be decoded: {exc}") from exc
+    raise ReceiptInvalid("receipt cannot be decoded")
+
+
+def _resolve_pubkey(
+    receipt: DeliveryReceipt, gateway_pubkey: str | ReceiptSigningPubkey | Sequence[Any]
+) -> bytes:
+    if isinstance(gateway_pubkey, str):
+        key = gateway_pubkey.strip().lower()
+        if HEX32_RE.fullmatch(key) is None:
+            raise ReceiptInvalid("gateway_pubkey must be 32-byte lowercase hex")
+        return bytes.fromhex(key)
+    if isinstance(gateway_pubkey, ReceiptSigningPubkey):
+        entries = [gateway_pubkey]
+    elif isinstance(gateway_pubkey, Sequence) and not isinstance(gateway_pubkey, (bytes, bytearray, str)):
+        try:
+            entries = [
+                item if isinstance(item, ReceiptSigningPubkey) else ReceiptSigningPubkey.model_validate(item)
+                for item in gateway_pubkey
+            ]
+        except Exception as exc:
+            raise ReceiptInvalid(f"receipt_signing_pubkeys cannot be decoded: {exc}") from exc
+    else:
+        raise ReceiptInvalid("gateway_pubkey must be a hex pubkey or receipt_signing_pubkeys")
+
+    try:
+        settled = datetime.fromisoformat(receipt.settled_at.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ReceiptInvalid("settled_at is not RFC 3339") from exc
+    for entry in entries:
+        if entry.key_id != receipt.key_id:
+            continue
+        try:
+            start = datetime.fromisoformat(entry.valid_from.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise ReceiptInvalid("receipt signing key valid_from is not RFC 3339") from exc
+        until: datetime | None = None
+        if entry.valid_until is not None:
+            try:
+                until = datetime.fromisoformat(entry.valid_until.replace("Z", "+00:00"))
+            except ValueError as exc:
+                raise ReceiptInvalid("receipt signing key valid_until is not RFC 3339") from exc
+        if start <= settled and (until is None or settled < until):
+            if HEX32_RE.fullmatch(entry.pubkey) is None:
+                raise ReceiptInvalid("listed receipt signing pubkey is not 32-byte lowercase hex")
+            return bytes.fromhex(entry.pubkey)
+        raise ReceiptInvalid("receipt settled_at is outside the signing key validity window")
+    raise ReceiptInvalid("receipt key_id is not in receipt_signing_pubkeys")
+
+
+def verify_receipt(
+    receipt: Any,
+    raw_body: bytes | bytearray,
+    gateway_pubkey: str | ReceiptSigningPubkey | Sequence[Any],
+) -> DeliveryReceipt:
+    """Stateless kasgate-receipt-v1 check: scheme, body SHA-256, JCS, tagged hash, BIP-340.
+
+    `gateway_pubkey` is a 32-byte lowercase hex x-only pubkey, or the published
+    `receipt_signing_pubkeys` list (a `key_id` entry is accepted when
+    valid_from <= settled_at < valid_until, or valid_until is null).
+    """
+    parsed = parse_delivery_receipt(receipt)
+    if parsed.scheme != SCHEME:
+        raise ReceiptInvalid(f"scheme must be {SCHEME}")
+    if not isinstance(raw_body, (bytes, bytearray)):
+        raise ReceiptInvalid("raw_body must be bytes")
+    body = bytes(raw_body)
+    digest = hashlib.sha256(body).hexdigest()
+    if digest != parsed.response_sha256:
+        raise ReceiptInvalid(
+            f"response_sha256 {parsed.response_sha256} does not match SHA-256 of the raw body {digest}"
+        )
+    try:
+        pubkey = _resolve_pubkey(parsed, gateway_pubkey)
+        signature = bytes.fromhex(parsed.gateway_signature)
+    except ReceiptInvalid:
+        raise
+    except Exception as exc:
+        raise ReceiptInvalid(f"receipt signature cannot be decoded: {exc}") from exc
+    prehash = tagged_hash(RECEIPT_TAG, jcs_dumps(parsed.canonical_dict()))
+    if not schnorr_verify(pubkey, prehash, signature):
+        raise ReceiptInvalid("gateway_signature is not a valid BIP-340 signature over the receipt")
+    return parsed
