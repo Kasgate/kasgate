@@ -10,6 +10,7 @@ import { CopyButton } from "./copy-button";
 import { EndpointForm } from "./endpoint-form";
 import { OpenApiImport } from "./openapi-import";
 import { ErrorBanner, StatusBadge } from "./ui";
+import { ReputationChip } from "./reputation-chip";
 
 interface Props {
   endpoints: EndpointRead[];
@@ -116,6 +117,7 @@ export function EndpointsPanel({ endpoints, onChanged, onUnauthorized }: Props) 
                         {endpoint.free_trial_calls} free {endpoint.free_trial_calls === 1 ? "call" : "calls"}
                       </span>
                     ) : null}
+                    <ReputationChip reputation={endpoint.reputation} />
                     {endpoint.category ? <span className="badge border-zinc-700 bg-zinc-900 text-zinc-400">{endpoint.category}</span> : null}
                     {(endpoint.agent_roles ?? []).map((role) => (
                       <span key={role} className="badge border-sky-800 bg-sky-500/10 text-sky-300" title="Agent role">{role}</span>

@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { Suspense } from "react";
 import { DirectoryExplorer } from "@/components/directory-explorer";
 import { gatewayRequest } from "@/lib/server/gateway";
 import { formatKas } from "@/lib/sompi";
@@ -33,7 +34,9 @@ export default async function DirectoryPage() {
           <p className="mb-4 font-mono text-xs text-zinc-500">
             network {result.data.network} · scheme {result.data.scheme} · platform fee {result.data.platform_fee_bps / 100}% · output floor {formatKas(result.data.min_output_sompi)} KAS
           </p>
-          <DirectoryExplorer entries={result.data.endpoints} />
+          <Suspense fallback={null}>
+            <DirectoryExplorer entries={result.data.endpoints} />
+          </Suspense>
         </>
       ) : (
         <div className="card border-red-900/60 p-8 text-center text-sm text-red-300" role="alert">

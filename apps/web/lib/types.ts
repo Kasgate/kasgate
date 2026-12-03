@@ -606,6 +606,16 @@ export const METERING_UNIT_LABELS: Record<MeteringUnit, string> = {
   second: "per second",
 };
 
+/** kasgate-reputation-v1: rolling 30-day seller/endpoint reputation (absent on gateways before Phase 2A). */
+export interface Reputation {
+  score: number | null;
+  success_rate: number | null;
+  paid_calls_30d: number;
+  distinct_payers_30d: number;
+  tenure_days: number;
+  updated_at: IsoDateTime;
+}
+
 export const AGENT_ROLES = ["research", "finance", "coding", "media", "scraping", "data", "agent-worker"] as const;
 export type AgentRole = (typeof AGENT_ROLES)[number];
 
@@ -692,6 +702,7 @@ export interface EndpointRead {
   price_usd: string | null;
   /** computed_field: `${PUBLIC_BASE_URL}/p/${slug}` */
   proxy_url: string;
+  reputation?: Reputation | null;
 }
 
 /* ------------------------------------------------------------------ OpenAPI import (POST /v1/endpoints/import) */
@@ -884,6 +895,7 @@ export interface DirectoryEntry {
   prepaid_only?: boolean;
   /** CONTRACT v2.12: free trial calls per buyer key (absent on gateways before v2.12). */
   free_trial_calls?: number;
+  reputation?: Reputation | null;
 }
 
 export interface DirectoryManifest {
