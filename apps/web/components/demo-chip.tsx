@@ -1,8 +1,8 @@
 import { DEMO_TOOLTIP, isDemoEndpoint } from "@/lib/demo-endpoints";
 
-/** Neutral "Demo" chip for endpoints KasGate runs itself. Renders nothing for any other slug. */
-export function DemoChip({ slug }: { slug: string }) {
-  if (!isDemoEndpoint(slug)) return null;
+/** Neutral "Demo" chip for endpoints KasGate runs itself. Renders nothing for any other endpoint. */
+export function DemoChip({ slug, payTo }: { slug: string; payTo: string }) {
+  if (!isDemoEndpoint({ slug, pay_to: payTo })) return null;
   return (
     <span className="group relative inline-flex">
       <span tabIndex={0} className="badge border-zinc-700 bg-zinc-900 text-zinc-300 outline-none focus-visible:ring-1 focus-visible:ring-kas-400" aria-label={`Demo. ${DEMO_TOOLTIP}`}>
