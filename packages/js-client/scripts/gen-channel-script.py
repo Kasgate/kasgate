@@ -1,0 +1,216 @@
+#!/usr/bin/env python3
+"""Regenerate src/channel-script.ts from channel-template.json.
+
+The JSON is the language-neutral bytecode skeleton of the locked channel.sil
+(source_sha256 76c21489e2570db2bc0ade5c46e0f6d2e6d62ce0bc3789246b26a612c71a904a).
+Do not edit the PARTS array in the TypeScript file by hand.
+
+Re-deriving the JSON from silverc (only needed if channel.sil itself changes):
+  1. Build silverc from silverscript-lang 1.0.2 at git commit 7eb0463:
+       cargo build --release -p silverscript-lang --bin silverc
+  2. Confirm sha256(apps/gateway/app/channels/channel.sil) still equals the pin above.
+  3. Compile the source with sentinel constructor arguments whose canonical push
+     encodings are unique byte strings. Locate every occurrence of those encodings,
+     split the bytecode into constant segments and argument slots, and prove the
+     template against silverc on many argument variants (every script-num size
+     class, all 256 network bytes at the template layer, treasury lengths, and a
+     large random corpus). Then re-run this script and the JS / gateway fixture tests.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+SRC = HERE.parent / "src" / "channel-script.ts"
+TEMPLATE = HERE / "channel-template.json"
+
+
+def main() -> None:
+    t = json.loads(TEMPLATE.read_text())
+    if t["source_sha256"] != "76c21489e2570db2bc0ade5c46e0f6d2e6d62ce0bc3789246b26a612c71a904a":
+        raise SystemExit(f"unexpected source_sha256 in {TEMPLATE}: {t['source_sha256']}")
+    parts_ts = ",\n".join(
+        f'  {{ const: "{p["const"]}" }}' if "const" in p else f'  {{ arg: "{p["arg"]}" }}' for p in t["parts"]
+    )
+    SRC.write_text(_TS.format(parts=parts_ts, source_sha256=t["source_sha256"]))
+    print(f"wrote {SRC}")
+
+
+_TS = '''/** Channel redeem-script renderer for the locked kasgate-channels-v1 `channel.sil` (testnet-10 only).
+ *
+ * PARTS is generated from `scripts/channel-template.json` by `scripts/gen-channel-script.py`. Do not edit it by hand.
+ * The compiled script is a fixed 277-byte skeleton with the six constructor arguments spliced in as pushes;
+ * JS does not need a SilverScript compiler. Byte-identical to `silverc` (silverscript-lang 1.0.2 @7eb0463) and to
+ * kaspa 2.1.0's bundled SilverScript for source_sha256 {source_sha256}.
+ *
+ * This module refuses anything but testnet-10: `network` must be 0x02 and P2SH addresses use the `kaspatest:` prefix.
+ * The JS caller must still supply the gateway-pinned `treasury_spk`, `timeoutDaa` (864000) and `maxMinerFee` (2_000_000)
+ * from `ChannelParams`; only `buyer` and `seller` vary per channel.
+ */
+import {{ blake2b }} from "@noble/hashes/blake2.js";
+import {{ bytesToHex }} from "@noble/hashes/utils.js";
+import {{
+  CHANNEL_NETWORK_BYTE_TESTNET,
+  CHANNEL_SOURCE_SHA256,
+  ADDRESS_PREFIX_TESTNET,
+  MAX_SCRIPT_INT,
+}} from "./constants.js";
+import {{ ConfigurationError }} from "./errors.js";
+import {{ ADDRESS_VERSION_SCRIPT_HASH, addressFromPayload }} from "./keys.js";
+
+if (CHANNEL_SOURCE_SHA256 !== "{source_sha256}") {{
+  throw new ConfigurationError("CHANNEL_SOURCE_SHA256 does not match the channel-script template pin");
+}}
+
+export interface ChannelRedeemArgs {{
+  /** 32-byte x-only buyer key. */
+  buyer: Uint8Array;
+  /** 32-byte x-only merchant (seller) key: the gateway snapshot `merchant_pubkey`. */
+  seller: Uint8Array;
+  /** Serialized treasury script public key: u16 big-endian version || script (36 bytes for a P2PK treasury). */
+  treasurySpk: Uint8Array;
+  /** Network byte; must be `CHANNEL_NETWORK_BYTE_TESTNET` (0x02). Mainnet 0x01 is refused. */
+  network: number;
+  /** Relative refund timeout in DAA score units, 0 <= v < 2**32 (gateway pins 864000). */
+  timeoutDaa: bigint;
+  /** Contract `max_miner_fee`, |v| <= 2**63-1 (gateway pins 2_000_000). */
+  maxMinerFee: bigint;
+}}
+
+type Part =
+  | {{ readonly const: string }}
+  | {{ readonly arg: "buyer" | "seller" | "treasury_spk" | "network" | "timeout_daa" | "max_miner_fee" }};
+
+/** Generated skeleton: constant hex segments alternating with constructor-arg slots. */
+const PARTS: readonly Part[] = [
+{parts},
+];
+
+function hexToBytes(hex: string): Uint8Array {{
+  if (hex.length % 2 !== 0) throw new ConfigurationError("odd-length hex in channel-script template");
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i += 1) {{
+    out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }}
+  return out;
+}}
+
+const CONST_BYTES: readonly (Uint8Array | undefined)[] = PARTS.map((p) => ("const" in p ? hexToBytes(p.const) : undefined));
+
+/** Data push as silverc emits byte args: empty -> OP_0, else len-prefixed (0x4c/0x4d/0x4e for long data). No OP_N shortcut. */
+export function pushData(data: Uint8Array): Uint8Array {{
+  const n = data.length;
+  let head: number[];
+  if (n === 0) return Uint8Array.of(0x00);
+  if (n <= 75) head = [n];
+  else if (n <= 0xff) head = [0x4c, n];
+  else if (n <= 0xffff) head = [0x4d, n & 0xff, n >> 8];
+  else head = [0x4e, n & 0xff, (n >> 8) & 0xff, (n >> 16) & 0xff, (n >>> 24) & 0xff];
+  const out = new Uint8Array(head.length + n);
+  out.set(head, 0);
+  out.set(data, head.length);
+  return out;
+}}
+
+/** Minimal script-number push: 0 -> OP_0, -1 -> OP_1NEGATE, 1..16 -> OP_N, else len || sign-magnitude little-endian. */
+export function pushInt(value: bigint): Uint8Array {{
+  if (value === 0n) return Uint8Array.of(0x00);
+  if (value === -1n) return Uint8Array.of(0x4f);
+  if (value >= 1n && value <= 16n) return Uint8Array.of(0x50 + Number(value));
+  const negative = value < 0n;
+  let magnitude = negative ? -value : value;
+  const bytes: number[] = [];
+  while (magnitude > 0n) {{
+    bytes.push(Number(magnitude & 0xffn));
+    magnitude >>= 8n;
+  }}
+  const last = bytes.length - 1;
+  const lastByte = bytes[last];
+  if (lastByte === undefined) {{
+    throw new RangeError("internal: empty script-num");
+  }}
+  if (lastByte & 0x80) bytes.push(negative ? 0x80 : 0x00);
+  else if (negative) bytes[last] = lastByte | 0x80;
+  return pushData(Uint8Array.from(bytes));
+}}
+
+function requireBytes(name: string, value: unknown, length: number): Uint8Array {{
+  if (!(value instanceof Uint8Array) || value.length !== length) {{
+    throw new ConfigurationError(`${{name}} must be a Uint8Array of ${{length}} bytes`);
+  }}
+  return value;
+}}
+
+function requireTreasurySpk(value: unknown): Uint8Array {{
+  if (!(value instanceof Uint8Array)) {{
+    throw new ConfigurationError("treasurySpk must be a Uint8Array");
+  }}
+  return value;
+}}
+
+function requireTimeoutDaa(value: unknown): bigint {{
+  if (typeof value !== "bigint" || value < 0n || value >= 2n ** 32n) {{
+    throw new ConfigurationError("timeoutDaa must be a bigint in the range 0 <= v < 2**32");
+  }}
+  return value;
+}}
+
+function requireMaxMinerFee(value: unknown): bigint {{
+  if (typeof value !== "bigint" || value < -MAX_SCRIPT_INT || value > MAX_SCRIPT_INT) {{
+    throw new ConfigurationError("maxMinerFee must be a bigint satisfying |v| <= 2**63-1");
+  }}
+  return value;
+}}
+
+/** Render the channel redeem script. Throws if the arguments are illegal or not testnet-10. */
+export function renderChannelRedeem(args: ChannelRedeemArgs): Uint8Array {{
+  const buyer = requireBytes("buyer", args.buyer, 32);
+  const seller = requireBytes("seller", args.seller, 32);
+  const treasurySpk = requireTreasurySpk(args.treasurySpk);
+  if (!Number.isInteger(args.network) || args.network !== CHANNEL_NETWORK_BYTE_TESTNET) {{
+    throw new ConfigurationError("channel scripts are testnet-10 only (network byte 0x02)");
+  }}
+  const timeoutDaa = requireTimeoutDaa(args.timeoutDaa);
+  const maxMinerFee = requireMaxMinerFee(args.maxMinerFee);
+  const encoded = {{
+    buyer: pushData(buyer),
+    seller: pushData(seller),
+    treasury_spk: pushData(treasurySpk),
+    network: pushData(Uint8Array.of(args.network)),
+    timeout_daa: pushInt(timeoutDaa),
+    max_miner_fee: pushInt(maxMinerFee),
+  }};
+  const chunks = PARTS.map((part, i) => {{
+    const constant = CONST_BYTES[i];
+    if (constant !== undefined) return constant;
+    if (!("arg" in part)) {{
+      throw new ConfigurationError("internal: channel-script template part is missing an arg");
+    }}
+    return encoded[part.arg];
+  }});
+  const total = chunks.reduce((n, c) => n + c.length, 0);
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {{
+    out.set(chunk, offset);
+    offset += chunk.length;
+  }}
+  return out;
+}}
+
+/** P2SH script public key as hex: u16 BE version 0 || OP_BLAKE2B 0xaa, OP_DATA_32, blake2b-256(redeem), OP_EQUAL 0x87. */
+export function p2shScriptPublicKeyHex(redeem: Uint8Array): string {{
+  return `0000aa20${{bytesToHex(blake2b(redeem, {{ dkLen: 32 }}))}}87`;
+}}
+
+/** Kaspa P2SH address (`kaspatest:p…`, version 8) of a redeem script. Mainnet / `kaspa:` is refused. */
+export function p2shAddress(redeem: Uint8Array, prefix = `${{ADDRESS_PREFIX_TESTNET}}:`): string {{
+  return addressFromPayload(prefix, ADDRESS_VERSION_SCRIPT_HASH, blake2b(redeem, {{ dkLen: 32 }}));
+}}
+'''
+
+
+if __name__ == "__main__":
+    main()

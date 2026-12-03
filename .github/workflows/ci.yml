@@ -109,17 +109,32 @@ jobs:
   js-client:
     name: JS buyer SDK (typecheck, test)
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: packages/js-client
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Regenerated channel-script.ts matches the commit
+        working-directory: ${{ github.workspace }}
+        run: |
+          python3 packages/js-client/scripts/gen-channel-script.py
+          git diff --exit-code -- packages/js-client/src/channel-script.ts
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "20"
           cache: npm
           cache-dependency-path: packages/js-client/package-lock.json
+      - name: Official Kaspa WASM SDK v2.1.0 (Node build)
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/kaspa-wasm32-sdk-v2.1.0.zip \
+            https://github.com/kaspanet/rusty-kaspa/releases/download/v2.1.0/kaspa-wasm32-sdk-v2.1.0.zip
+          echo "ba674e109ff5dd8bedc4dc2ee8a5ecdf4b600b1178a541d77888ec58310b6124  /tmp/kaspa-wasm32-sdk-v2.1.0.zip" | sha256sum -c -
+          mkdir -p "${{ github.workspace }}/_kaspa_wasm"
+          unzip -q /tmp/kaspa-wasm32-sdk-v2.1.0.zip -d "${{ github.workspace }}/_kaspa_wasm"
+          echo "KASPA_WASM_PATH=${{ github.workspace }}/_kaspa_wasm/kaspa-wasm32-sdk/nodejs/kaspa" >> "$GITHUB_ENV"
       - name: Install dependencies
         run: npm ci
       - name: Type check

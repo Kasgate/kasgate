@@ -4,6 +4,29 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
 
 ## Unreleased
 
+### Added: JS channel.sil template and kaspa-wasm 2.1.0 genesis-covenant parity
+
+- `packages/js-client` can render the locked `channel.sil` redeem script in TypeScript
+  (`src/channel-script.ts`, generated from `scripts/channel-template.json`) without a SilverScript
+  compiler, byte-identical to the gateway. P2SH script public keys and `kaspatest:` addresses match
+  `covenant.p2sh_address`. `keys.ts` gains `addressFromPayload` (address version is an argument; P2SH
+  is version 8). `addressFromPayload` accepts only the known versions with matching payload lengths:
+  0 Schnorr pubkey / 32 bytes, 1 ECDSA / 33 bytes, and 8 P2SH / 32 bytes. The renderer and address
+  helpers refuse anything but testnet-10 (`network` 0x02, `kaspatest:`); mainnet throws. **Behaviour
+  change:** `p2pkAddress` and `decodeP2pkAddress` now also reject a non-`kaspatest` prefix (including
+  mainnet `kaspa:`), which they previously accepted when the prefix was well-formed. The JS caller
+  must still apply the gateway-pinned treasury, timeout (864000) and `max_miner_fee` (2_000_000)
+  from `ChannelParams`. CI regenerates `channel-script.ts` from the JSON and fails on drift
+  (`git diff --exit-code`).
+- Shared fixtures under `tests/fixtures/channel-script/` (300 gateway redeem/P2SH vectors and 200
+  offline open-tx covenant id / finalized txid vectors) are checked by a js-client vitest and a
+  gateway pytest, which also asserts `channel.sil` sha256
+  `76c21489e2570db2bc0ade5c46e0f6d2e6d62ce0bc3789246b26a612c71a904a`.
+- CI downloads the official rusty-kaspa `kaspa-wasm32-sdk-v2.1.0` Node build (sha256-pinned), loads it
+  in a smoke test, and checks `covenantId`, `Transaction.populateGenesisCovenants` and `finalize`
+  against the Python-derived open-tx vectors. No gateway channel logic, treasury, fee formula or
+  mainnet guards changed.
+
 ### Added: optional channel_price_sompi (KasRelay P3 c1, CONTRACTS only)
 
 - Optional per-endpoint `channel_price_sompi` is a lower voucher increment for channel payers and may be
