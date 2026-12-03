@@ -117,7 +117,7 @@ export function DirectoryExplorer({ entries }: { entries: DirectoryEntry[] }) {
               </div>
               {e.description ? <p className="mt-2 line-clamp-3 text-sm text-zinc-400">{e.description}</p> : null}
               <div className="mt-3 flex flex-wrap items-center gap-2">
-                <DemoChip slug={e.slug} />
+                <DemoChip slug={e.slug} payTo={e.pay_to} />
                 <ReputationChip reputation={e.reputation} />
                 <NodeHealthBadge health={e.node_health} />
                 {e.category ? <span className="badge border-zinc-700 bg-zinc-900 text-zinc-400">{e.category}</span> : null}
