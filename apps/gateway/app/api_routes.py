@@ -31,6 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.config import SOMPI_PER_KAS, X402_SCHEME, get_settings
 from app.deps import RateProvider, get_db_session, get_http_client, get_oracle, get_redis, get_sessionmaker
 from app.models import Endpoint, Merchant, PriceCurrency, SellerReputation, Settlement, SettlementStatus
+from app.node_health import load_node_health, node_health_for
 from app.openapi_import import (
     SLUG_MAX_LENGTH,
     OpenApiImportError,
@@ -74,6 +75,7 @@ from app.schemas import (
     MerchantCreated,
     MerchantRead,
     MerchantUpdate,
+    NodeHealth,
     OpenApiImportCreated,
     OpenApiImportPreview,
     OpenApiImportRequest,
@@ -1054,7 +1056,7 @@ def _seller_info(
     return SellerInfo(display_name=display_name, reputation=_reputation(sellers.get(merchant_id), moment))
 
 
-async def _build_directory(session: AsyncSession) -> DirectoryManifest:
+async def _build_directory(session: AsyncSession, redis: Redis) -> DirectoryManifest:
     settings = get_settings()
     rows = (
         await session.execute(
@@ -1070,6 +1072,7 @@ async def _build_directory(session: AsyncSession) -> DirectoryManifest:
         )
     ).all()
     sellers, by_slug = await load_reputation(session)
+    health = await load_node_health(redis, [row[0].slug for row in rows if "kaspa-node" in row[0].agent_roles])
     moment = datetime.now(UTC)
     entries = [
         DirectoryEntry(
@@ -1078,6 +1081,7 @@ async def _build_directory(session: AsyncSession) -> DirectoryManifest:
             description=endpoint.description,
             category=endpoint.category,
             agent_roles=list(endpoint.agent_roles),
+            node_health=node_health_for(endpoint.agent_roles, endpoint.slug, health),
             merchant_display_name=display_name,
             pay_to=pay_to,
             price_currency=endpoint.price_currency,
@@ -1111,7 +1115,7 @@ async def _directory_body(session: AsyncSession, redis: Redis) -> str | bytes:
         cached = None
     if isinstance(cached, str | bytes) and cached:
         return cached
-    body = (await _build_directory(session)).model_dump_json()
+    body = (await _build_directory(session, redis)).model_dump_json()
     try:
         await redis.set(DIRECTORY_CACHE_KEY, body, ex=DIRECTORY_CACHE_TTL_SECONDS)
     except RedisError:
@@ -1267,7 +1271,13 @@ def _endpoint_input_schema(endpoint: Endpoint) -> dict[str, object] | None:
 
 
 def _catalog_item(
-    endpoint: Endpoint, *, network: str, paid_url: str, reputation: Reputation, seller: SellerInfo
+    endpoint: Endpoint,
+    *,
+    network: str,
+    paid_url: str,
+    reputation: Reputation,
+    seller: SellerInfo,
+    health: dict[str, NodeHealth],
 ) -> CatalogEndpoint:
     return CatalogEndpoint(
         slug=endpoint.slug,
@@ -1275,6 +1285,7 @@ def _catalog_item(
         description=endpoint.description,
         category=endpoint.category,
         agent_roles=list(endpoint.agent_roles),
+        node_health=node_health_for(endpoint.agent_roles, endpoint.slug, health),
         pricing_mode=endpoint.pricing_mode,
         unit=endpoint.unit,
         price_per_unit_kas=(
@@ -1335,6 +1346,7 @@ async def _catalog_snapshot(session: AsyncSession, redis: Redis) -> dict[str, An
     settings = get_settings()
     packed = await _listed_catalog_rows(session)
     sellers, by_slug = await load_reputation(session)
+    health = await load_node_health(redis, [row[0].slug for row in packed if "kaspa-node" in row[0].agent_roles])
     moment = datetime.now(UTC)
     entries: list[dict[str, Any]] = []
     public_items: list[dict[str, Any]] = []
@@ -1345,6 +1357,7 @@ async def _catalog_snapshot(session: AsyncSession, redis: Redis) -> dict[str, An
             paid_url=f"{settings.public_base_url}{PROXY_PATH_PREFIX}/{endpoint.slug}",
             reputation=_reputation(by_slug.get(endpoint.slug), moment),
             seller=_seller_info(seller_name, endpoint.merchant_id, sellers, moment),
+            health=health,
         )
         public = item.model_dump(mode="json")
         public_items.append(public)
