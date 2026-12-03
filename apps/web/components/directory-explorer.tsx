@@ -15,7 +15,7 @@ export function DirectoryExplorer({ entries }: { entries: DirectoryEntry[] }) {
   const searchParams = useSearchParams();
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("all");
-  const [minScore, setMinScore] = useState<number | null>(() => parseMinScore(searchParams.get("min_score")));
+  const minScore = parseMinScore(searchParams.get("min_score"));
 
   const scoreOptions = useMemo(() => {
     const set = new Set<number>(MIN_SCORE_OPTIONS);
@@ -25,7 +25,6 @@ export function DirectoryExplorer({ entries }: { entries: DirectoryEntry[] }) {
 
   function changeMinScore(value: string) {
     const next = parseMinScore(value);
-    setMinScore(next);
     const params = new URLSearchParams(searchParams.toString());
     if (next === null) params.delete("min_score");
     else params.set("min_score", String(next));
