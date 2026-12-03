@@ -36,6 +36,51 @@ async def shop(sessionmaker: async_sessionmaker[AsyncSession]) -> Seed:
 
 
 INDEX = "ix_prepaid_ledger_entries_credit_balance_created"
+COMPETING_INDEX = "ix_prepaid_ledger_entries_balance_id"
+
+
+async def _held_credit_plans(
+    session: AsyncSession, *, balance_id: uuid.UUID, cursor_at: object, cursor_id: uuid.UUID
+) -> tuple[str, str]:
+    """EXPLAIN the status count and keyset page queries in the current transaction.
+
+    Sequential scans are disabled, and the competing ``balance_id``-only index is
+    dropped for this transaction (rolled back by the caller). On a tiny table the
+    planner may otherwise pick that index; with it gone, ``INDEX`` is the only
+    usable index for these predicates. A regression that drops ``INDEX`` or
+    changes the query so the partial index cannot serve it still fails.
+    """
+    await session.execute(text("SET LOCAL enable_seqscan = off"))
+    await session.execute(text("DROP INDEX ix_prepaid_ledger_entries_balance_id"))
+    count_plan = "\n".join(
+        (
+            await session.execute(
+                text(
+                    "EXPLAIN SELECT count(*) FROM prepaid_ledger_entries "
+                    "WHERE balance_id = :bid AND kind = 'failed_delivery_credit'"
+                ),
+                {"bid": balance_id},
+            )
+        ).scalars()
+    )
+    page_plan = "\n".join(
+        (
+            await session.execute(
+                text(
+                    "EXPLAIN SELECT id FROM prepaid_ledger_entries "
+                    "WHERE balance_id = :bid AND kind = 'failed_delivery_credit' "
+                    "AND (created_at < :at OR (created_at = :at AND id < :cid)) "
+                    "ORDER BY created_at DESC, id DESC LIMIT 6"
+                ),
+                {"bid": balance_id, "at": cursor_at, "cid": cursor_id},
+            )
+        ).scalars()
+    )
+    return count_plan, page_plan
+
+
+def _plan_uses_index(plan: str, name: str) -> bool:
+    return name in plan and ("Index Scan" in plan or "Index Only Scan" in plan)
 
 
 # ================================================================ L1: overflow edges and nonce
@@ -198,38 +243,26 @@ async def test_held_credits_status_count_and_page_queries_use_the_credit_balance
     cursor_at = BuyerCreditStatus.model_validate(reply.json()).credits[-1].created_at
     cursor_id = BuyerCreditStatus.model_validate(reply.json()).credits[-1].credit_id
     async with sessionmaker() as session:
-        indexdef = (
-            await session.execute(text("SELECT indexdef FROM pg_indexes WHERE indexname = :n"), {"n": INDEX})
-        ).scalar_one()
-        assert "balance_id" in indexdef and "created_at" in indexdef and "failed_delivery_credit" in indexdef
-        balance_id = (
-            await session.execute(select(PrepaidBalance.id).where(PrepaidBalance.merchant_id == shop.merchant_id))
-        ).scalar_one()
-        await session.execute(text("SET LOCAL enable_seqscan = off"))
-        count_plan = "\n".join(
-            (
+        await session.begin()
+        try:
+            indexdef = (
+                await session.execute(text("SELECT indexdef FROM pg_indexes WHERE indexname = :n"), {"n": INDEX})
+            ).scalar_one()
+            assert "balance_id" in indexdef and "created_at" in indexdef and "id" in indexdef
+            assert "failed_delivery_credit" in indexdef
+            assert (
                 await session.execute(
-                    text(
-                        "EXPLAIN SELECT count(*) FROM prepaid_ledger_entries "
-                        "WHERE balance_id = :bid AND kind = 'failed_delivery_credit'"
-                    ),
-                    {"bid": balance_id},
+                    text("SELECT indexname FROM pg_indexes WHERE indexname = :n"), {"n": COMPETING_INDEX}
                 )
-            ).scalars()
-        )
-        page_plan = "\n".join(
-            (
-                await session.execute(
-                    text(
-                        "EXPLAIN SELECT id FROM prepaid_ledger_entries "
-                        "WHERE balance_id = :bid AND kind = 'failed_delivery_credit' "
-                        "AND (created_at < :at OR (created_at = :at AND id < :cid)) "
-                        "ORDER BY created_at DESC, id DESC LIMIT 6"
-                    ),
-                    {"bid": balance_id, "at": cursor_at, "cid": cursor_id},
-                )
-            ).scalars()
-        )
-    assert INDEX in count_plan, count_plan
-    assert INDEX in page_plan, page_plan
+            ).scalar_one() == COMPETING_INDEX
+            balance_id = (
+                await session.execute(select(PrepaidBalance.id).where(PrepaidBalance.merchant_id == shop.merchant_id))
+            ).scalar_one()
+            count_plan, page_plan = await _held_credit_plans(
+                session, balance_id=balance_id, cursor_at=cursor_at, cursor_id=cursor_id
+            )
+        finally:
+            await session.rollback()
+    assert _plan_uses_index(count_plan, INDEX), count_plan
+    assert _plan_uses_index(page_plan, INDEX), page_plan
     assert len(ids) == 12
