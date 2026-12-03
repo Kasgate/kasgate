@@ -4,6 +4,7 @@ import { GITHUB_REPO_URL, NETWORK_LABEL } from "@/lib/config";
 
 const NAV = [
   { href: "/quickstart", label: "Quickstart" },
+  { href: "/docs", label: "Docs" },
   { href: "/beta", label: "Beta" },
   { href: "/directory", label: "Directory" },
   { href: "/onboarding", label: "Onboarding", hideOnMobile: true },
@@ -48,6 +49,9 @@ export function SiteFooter() {
         <div className="flex flex-wrap justify-center gap-4 font-mono text-xs">
           <Link href="/quickstart" className="hover:text-zinc-300">
             /quickstart
+          </Link>
+          <Link href="/docs" className="hover:text-zinc-300">
+            /docs
           </Link>
           <Link href="/beta" className="hover:text-zinc-300">
             /beta
