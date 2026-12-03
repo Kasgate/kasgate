@@ -842,6 +842,43 @@ newest first by `created_at`, then id) -> JSON array of `ChannelRead`. Only the 
   (kasgate-receipt-v1, Phase 3)" above; they are not nested in `PAYMENT-RESPONSE` or `X-KasGate-Prepaid-Receipt`.
   `X-KasGate-Response-Hash` is still sent on buffered bodies.
 
+### JS channel.sil artifact (`packages/js-client`)
+
+The buyer SDK does not ship a SilverScript compiler. `packages/js-client/src/channel-script.ts`, generated from
+`packages/js-client/scripts/channel-template.json`, is the JS artifact of the locked `app/channels/channel.sil`.
+It renders the redeem script by splicing constructor-argument pushes into a 277-byte constant skeleton and is
+byte-identical to `silverscript.compile` / `silverc` (silverscript-lang 1.0.2 @7eb0463, also the SilverScript
+bundled in kaspa 2.1.0). The source pin is the same as the gateway:
+
+`source_sha256 = 76c21489e2570db2bc0ade5c46e0f6d2e6d62ce0bc3789246b26a612c71a904a`.
+
+Constructor argument order (matches `channel.sil`): `(buyer, seller, treasury_spk, network, timeout_age_daa, max_miner_fee)`.
+Slot counts in the redeem script: buyer ×3, seller ×2, treasury_spk ×1, network ×1, timeout_daa ×1, max_miner_fee ×2.
+
+Push encodings:
+- Byte arguments (buyer, seller, treasury_spk, network) are always length-prefixed. There is no OP_N shortcut:
+  network `0x02` is `01 02`, not `OP_2`. Empty is `OP_0`; longer data uses PUSHDATA1/2/4 (`0x4c`/`0x4d`/`0x4e`).
+- Integer arguments (`timeout_daa`, `max_miner_fee`) use a minimal script-number push: `0` → `OP_0`, `-1` → `OP_1NEGATE`,
+  `1..16` → `OP_1..OP_16`, otherwise `len ||` little-endian sign-magnitude, with a pad byte (`0x00`, or `0x80` if negative)
+  when the top bit of the top byte is set. Example: 128 → `02 80 00`, 864000 → `03 00 2f 0d`, 2_000_000 → `03 80 84 1e`.
+
+Pinned-case offsets in the 493-byte redeem (P2PK treasury of 36 bytes, `network = 0x02`, `timeout_daa = 864000`,
+`max_miner_fee = 2_000_000`). Each offset is the index of the push length byte (the first byte of that argument's
+push encoding), not the first payload byte. For a 32-byte key the length byte is `0x20` and the key starts at
+offset+1; for `network`, the length byte `0x01` is at 119 and the network byte is at 120. Offsets: seller @ 37
+(33 bytes), network @ 119 (`01 02`), buyer @ 138 (33), seller @ 223 (33), treasury_spk @ 282 (37),
+max_miner_fee @ 327 (`03 80 84 1e`), buyer @ 343 (33), max_miner_fee @ 388 (`03 80 84 1e`),
+timeout_daa @ 436 (`03 00 2f 0d`), buyer @ 452 (33). Length is
+`277 + 33×5 + len(push(treasury_spk)) + 2 + len(push_int(timeout_daa)) + 2×len(push_int(max_miner_fee))`.
+Offsets after a variable-length push shift by the change in that push's size; no jump offsets inside the skeleton
+depend on the arguments.
+
+The renderer and address helpers refuse anything but testnet-10: `network` must be `0x02`, and P2SH / payload address
+encoding uses the `kaspatest:` prefix only (mainnet `0x01` / `kaspa:` throws). The JS caller must still enforce the
+gateway pins for `treasury_spk` (script public key of `KASGATE_TREASURY_ADDRESS`), `timeout_daa` (864000) and
+`max_miner_fee` (2_000_000) from `ChannelParams`; only `buyer` and `seller` vary per channel. Shared fixtures:
+`tests/fixtures/channel-script/`.
+
 ## CONTRACT kasgate-operator-statement-v1 — merchant operator statement (KasRelay Phase 3 a1)
 
 Reporting only. Testnet. No custody, no payout queue, and no holding or re-sending of KAS. Do not change fee %, treasury, fee wallets, or mainnet settings. Computed from existing tables; no new table and no migration. Models and the loader live in `app/statement.py` (strict Pydantic v2). `GET /v1/statement` is implemented in a2.

@@ -38,6 +38,7 @@ export {
   PREPAID_REFUNDS_READ_PURPOSE,
   CHANNEL_COMPILER_VERSION,
   CHANNEL_MAX_MINER_FEE_SOMPI,
+  CHANNEL_NETWORK_BYTE_TESTNET,
   CHANNEL_MIN_CAPACITY_SOMPI,
   CHANNEL_SCHEME,
   CHANNEL_SOURCE_SHA256,
@@ -88,7 +89,15 @@ export {
   errorDetails,
   errorDetailsFromText,
 } from "./errors.js";
-export { BuyerKey, p2pkAddress, personalMessageDigest, scriptForAddress, verifyMessage } from "./keys.js";
+export { BuyerKey, addressFromPayload, p2pkAddress, personalMessageDigest, scriptForAddress, verifyMessage } from "./keys.js";
+export {
+  p2shAddress,
+  p2shScriptPublicKeyHex,
+  pushData,
+  pushInt,
+  renderChannelRedeem,
+  type ChannelRedeemArgs,
+} from "./channel-script.js";
 export {
   judgeCredit,
   observeCredit,

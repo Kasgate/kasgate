@@ -13,7 +13,18 @@ import { ConfigurationError } from "./errors.js";
 
 const CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
 const PERSONAL_MESSAGE_KEY = utf8ToBytes("PersonalMessageSigningHash");
-const ADDRESS_VERSION_PUBKEY = 0;
+export const ADDRESS_VERSION_PUBKEY = 0;
+/** Compressed ECDSA public-key address version; 33-byte payload. */
+export const ADDRESS_VERSION_PUBKEY_ECDSA = 1;
+/** Script-hash (P2SH) address version; `kaspatest:p…` for a channel redeem script. */
+export const ADDRESS_VERSION_SCRIPT_HASH = 8;
+
+const ADDRESS_PAYLOAD_LENGTH: { readonly [version: number]: number } = {
+  [ADDRESS_VERSION_PUBKEY]: 32,
+  [ADDRESS_VERSION_PUBKEY_ECDSA]: 33,
+  [ADDRESS_VERSION_SCRIPT_HASH]: 32,
+};
+
 const GENERATORS: readonly bigint[] = [
   0x98f2bc8e61n,
   0x79b76d99e2n,
@@ -66,23 +77,50 @@ function fromFiveBitGroups(groups: readonly number[]): Uint8Array {
   return Uint8Array.from(out);
 }
 
-/** P2PK Schnorr address (`kaspatest:q...`) of an x-only public key. */
-export function p2pkAddress(prefix: string, xOnlyPublicKey: Uint8Array): string {
+function requireTestnetPrefix(prefix: string): string {
   if (!/^[a-z]+:$/.test(prefix)) {
     throw new ConfigurationError("address prefix must look like 'kaspatest:'");
   }
-  if (xOnlyPublicKey.length !== 32) {
-    throw new ConfigurationError("x-only public key must be 32 bytes");
+  if (prefix !== `${ADDRESS_PREFIX_TESTNET}:`) {
+    throw new ConfigurationError("only kaspatest addresses are supported");
   }
-  const payload = toFiveBitGroups(Uint8Array.of(ADDRESS_VERSION_PUBKEY, ...xOnlyPublicKey));
-  const prefixValues = [...prefix.slice(0, -1)].map((ch) => ch.charCodeAt(0) & 31);
-  let checksum = polymod([...prefixValues, 0, ...payload, 0, 0, 0, 0, 0, 0, 0, 0]);
+  return prefix;
+}
+
+/** Encode a Kaspa address from a version byte and payload. Testnet-10 only (`kaspatest:`); mainnet is refused.
+ * Known versions: 0 Schnorr pubkey / 32 bytes, 1 ECDSA / 33 bytes, 8 P2SH / 32 bytes.
+ */
+export function addressFromPayload(prefix: string, version: number, payload: Uint8Array): string {
+  const prefixColon = requireTestnetPrefix(prefix);
+  if (!Number.isInteger(version) || version < 0 || version > 255) {
+    throw new ConfigurationError("address version must be a byte");
+  }
+  const expectedLength = ADDRESS_PAYLOAD_LENGTH[version];
+  if (expectedLength === undefined) {
+    throw new ConfigurationError("unsupported address version");
+  }
+  if (!(payload instanceof Uint8Array) || payload.length !== expectedLength) {
+    throw new ConfigurationError(
+      `address payload must be a Uint8Array of ${expectedLength} bytes for version ${version}`,
+    );
+  }
+  const groups = toFiveBitGroups(Uint8Array.of(version, ...payload));
+  const prefixValues = [...prefixColon.slice(0, -1)].map((ch) => ch.charCodeAt(0) & 31);
+  let checksum = polymod([...prefixValues, 0, ...groups, 0, 0, 0, 0, 0, 0, 0, 0]);
   const checksumChars: string[] = [];
   for (let i = 0; i < 8; i += 1) {
     checksumChars.unshift(CHARSET.charAt(Number(checksum & 31n)) ?? "");
     checksum >>= 5n;
   }
-  return `${prefix}${payload.map((v) => CHARSET.charAt(v)).join("")}${checksumChars.join("")}`;
+  return `${prefixColon}${groups.map((v) => CHARSET.charAt(v)).join("")}${checksumChars.join("")}`;
+}
+
+/** P2PK Schnorr address (`kaspatest:q...`) of an x-only public key. Testnet-10 only; mainnet is refused. */
+export function p2pkAddress(prefix: string, xOnlyPublicKey: Uint8Array): string {
+  if (xOnlyPublicKey.length !== 32) {
+    throw new ConfigurationError("x-only public key must be 32 bytes");
+  }
+  return addressFromPayload(prefix, ADDRESS_VERSION_PUBKEY, xOnlyPublicKey);
 }
 
 /** Decode a P2PK address to its x-only public key. */
@@ -101,6 +139,9 @@ export function decodeP2pkAddress(address: string): { prefix: string; publicKey:
   const payload = values.slice(0, -8);
   const prefixValues = [...prefix].map((ch) => ch.charCodeAt(0) & 31);
   const checksum = polymod([...prefixValues, 0, ...values]);
+  if (prefix !== ADDRESS_PREFIX_TESTNET) {
+    throw new ConfigurationError("only kaspatest addresses are supported");
+  }
   if (checksum !== 0n) throw new ConfigurationError("invalid Kaspa address checksum");
   const bytes = fromFiveBitGroups(payload);
   if (bytes.length < 33 || bytes[0] !== ADDRESS_VERSION_PUBKEY) {
