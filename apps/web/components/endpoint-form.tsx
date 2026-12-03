@@ -46,6 +46,7 @@ export function EndpointForm(props: Props) {
   const [description, setDescription] = useState(initial?.description ?? "");
   const [listed, setListed] = useState(initial?.is_public_listed ?? true);
   const [prepaidOnly, setPrepaidOnly] = useState(initial?.prepaid_only ?? false);
+  const [channelsEnabled, setChannelsEnabled] = useState(initial?.channels_enabled ?? false);
   const [metered, setMetered] = useState(initial?.pricing_mode === "metered");
   const [meterUnit, setMeterUnit] = useState<MeteringUnit>(initial?.unit ?? "response_kb");
   const [unitPrice, setUnitPrice] = useState(initial?.price_per_unit_kas ?? "");
@@ -138,6 +139,7 @@ export function EndpointForm(props: Props) {
         allowed_methods: methods,
         is_public_listed: listed,
         prepaid_only: prepaidOnly,
+        channels_enabled: channelsEnabled,
         upstream_headers: headers ?? {},
         free_trial_calls: Number(freeTrials.trim()),
         trial_daily_cap: Number(dailyCap.trim()),
@@ -162,6 +164,7 @@ export function EndpointForm(props: Props) {
         allowed_methods: methods,
         is_public_listed: listed,
         prepaid_only: prepaidOnly,
+        channels_enabled: channelsEnabled,
         free_trial_calls: Number(freeTrials.trim()),
         trial_daily_cap: Number(dailyCap.trim()),
         prepaid_expiry_days: expiry.value,
@@ -303,6 +306,10 @@ export function EndpointForm(props: Props) {
           Buyers deposit once on-chain (at least 0.6 KAS; you receive the deposit minus the platform fee) and each call is a signed debit from
           that balance. Without this, the endpoint accepts both per-call payments and prepaid debits.
         </p>
+      </div>
+      <div>
+        <Toggle id={`${uid}-channels`} checked={channelsEnabled} onChange={setChannelsEnabled} label="Payment channels (Testnet)" />
+        <p className="mt-1.5 text-xs text-zinc-500">Off by default. Only endpoints with a fixed KAS price can use channels.</p>
       </div>
 
       <div className="grid gap-5 sm:grid-cols-2">

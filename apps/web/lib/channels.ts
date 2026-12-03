@@ -1,4 +1,5 @@
 import { formatDateTime } from "./format";
+import { formatKas } from "./sompi";
 
 export type ChannelStatusName = "open" | "closed" | "refunded";
 
@@ -20,6 +21,11 @@ export function channelStatusChip(status: ChannelStatusName): { label: string; t
 export function closableLabel(status: ChannelStatusName, closable: boolean): string {
   if (status !== "open") return "Not applicable";
   return closable ? "Closable now" : "Not yet closable";
+}
+
+/** Threshold shown next to closable, e.g. "closable from 0.4 KAS". */
+export function closableFromLabel(minClosableSettledSompi: string | bigint): string {
+  return `closable from ${formatKas(minClosableSettledSompi, 1)} KAS`;
 }
 
 /** "DAA 12,345 · ≈ 2026-12-03 10:00:00 UTC" for an open channel, "DAA 12,345 · unknown" when the node could not estimate, "—" when not open. */

@@ -647,6 +647,8 @@ export interface EndpointCreate {
   is_public_listed?: boolean;
   /** CONTRACT v2.11: payable only from prepaid balances; the price may then be below the 0.6 KAS on-chain minimum. */
   prepaid_only?: boolean;
+  /** kasgate-channels-v1: opt this endpoint into covenant-channel payments (default false). */
+  channels_enabled?: boolean;
   /** CONTRACT v2.12: free calls per buyer key (0..100, default 0 = no trial). */
   free_trial_calls?: number;
   /** CONTRACT v2.12: trial calls this endpoint serves per UTC day across all buyers (1..100000, default 100). */
@@ -672,6 +674,8 @@ export interface EndpointUpdate {
   is_active?: boolean | null;
   is_public_listed?: boolean | null;
   prepaid_only?: boolean | null;
+  /** kasgate-channels-v1: opt in or out of covenant-channel payments for this endpoint. */
+  channels_enabled?: boolean | null;
   /** Not nullable on the gateway: omit to keep. */
   free_trial_calls?: number;
   trial_daily_cap?: number;
@@ -699,6 +703,7 @@ export interface EndpointRead {
   is_active: boolean;
   is_public_listed: boolean;
   prepaid_only: boolean;
+  channels_enabled: boolean;
   free_trial_calls: number;
   trial_daily_cap: number;
   /** CONTRACT v2.13: per-endpoint credit expiry override (null = merchant default). */
@@ -1073,6 +1078,7 @@ export interface ChannelRead {
   last_settled_sompi: Sompi;
   close_fee_sompi: Sompi;
   closable: boolean;
+  min_closable_settled_sompi: Sompi;
   open_daa: number;
   timeout_daa: number;
   close_by_daa: number;

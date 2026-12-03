@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { buildCloseCommand, channelStatusChip, closableLabel, closeByLabel } from "./channels.ts";
+import { buildCloseCommand, channelStatusChip, closableFromLabel, closableLabel, closeByLabel } from "./channels.ts";
 
 test("status chips cover every status", () => {
   assert.equal(channelStatusChip("open").label, "open");
@@ -13,6 +13,11 @@ test("closable label only applies to open channels", () => {
   assert.equal(closableLabel("open", false), "Not yet closable");
   assert.equal(closableLabel("closed", true), "Not applicable");
   assert.equal(closableLabel("refunded", false), "Not applicable");
+});
+
+test("closable from label formats the gateway threshold in KAS", () => {
+  assert.equal(closableFromLabel("40000000"), "closable from 0.4 KAS");
+  assert.equal(closableFromLabel(40000000n), "closable from 0.4 KAS");
 });
 
 test("close-by shows DAA with approximate time, unknown when null, dash when not open", () => {

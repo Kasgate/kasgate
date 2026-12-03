@@ -3,7 +3,7 @@
 import { ChevronLeft, ChevronRight, Terminal } from "lucide-react";
 import { useEffect, useState } from "react";
 import { ApiError, apiFetch, errorMessage } from "@/lib/api-client";
-import { buildCloseCommand, channelStatusChip, closableLabel, closeByLabel } from "@/lib/channels";
+import { buildCloseCommand, channelStatusChip, closableFromLabel, closableLabel, closeByLabel } from "@/lib/channels";
 import { GATEWAY_PUBLIC_URL, TESTNET_EXPLORER_URL } from "@/lib/config";
 import { shortHash } from "@/lib/format";
 import type { ChannelRead } from "@/lib/types";
@@ -119,7 +119,10 @@ export function ChannelsPanel({ reloadKey, onUnauthorized }: { reloadKey: number
                   <td className="td">
                     <KasAmount sompi={row.close_fee_sompi} tone="text-amber-300" />
                   </td>
-                  <td className="td text-xs text-zinc-300">{closableLabel(row.status, row.closable)}</td>
+                  <td className="td text-xs text-zinc-300">
+                    <div>{closableLabel(row.status, row.closable)}</div>
+                    <div className="text-[11px] text-zinc-500">{closableFromLabel(row.min_closable_settled_sompi)}</div>
+                  </td>
                   <td className="td font-mono text-xs text-zinc-300">{closeByLabel(row.status, row.close_by_daa, row.close_by_approx_at)}</td>
                   <td className="td font-mono text-xs text-zinc-300">DAA {row.refund_after_daa.toLocaleString("en-US")}</td>
                   <td className="td">
