@@ -21,7 +21,6 @@ from tn10_common import (
     NETWORK_ID,
     SUBNETWORK_ID,
     TX_VERSION,
-    wallet_key_path,
     assert_testnet,
     connect,
     load_key,
@@ -29,6 +28,7 @@ from tn10_common import (
     pay,
     utxo_input,
     wait_utxo,
+    wallet_key_path,
 )
 from tn10_contract import compile_both, ctor_values, make_keys, p2pk_spk
 from tn10_run import CONTRACT_BUDGET, MAX_MINER_FEE, TIMEOUT_AGE_DAA, redeem_push, spk_obj

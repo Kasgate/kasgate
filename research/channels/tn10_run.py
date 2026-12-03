@@ -29,7 +29,6 @@ from app.channels import ChannelNetwork, close_fee, voucher_digest
 from tn10_common import (
     SUBNETWORK_ID,
     TX_VERSION,
-    wallet_key_path,
     assert_testnet,
     connect,
     fee_for,
@@ -39,6 +38,7 @@ from tn10_common import (
     submit,
     utxo_input,
     wait_utxo,
+    wallet_key_path,
 )
 from tn10_contract import Keys, compile_both, ctor_values, make_keys, p2pk_spk
 

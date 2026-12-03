@@ -1,6 +1,11 @@
 # Covenant payment channel: NO-FUNDS research milestone
 
-Status: research. Nothing here locks, spends or broadcasts anything. TN10 steps (open/close/refund on-chain, storage-mass
+Status: research snapshot, harvested from branch `research/covenant-channel` (6aaa22c). The tests, `channel_harness.py`
+and the `tn10_*` scripts import the research-era `app.channels` API (`ChannelParams`, `ChannelState`, `Voucher`,
+`voucher_digest`, ...), which the shipped gateway package no longer exposes, so they do not collect against current main.
+They are kept as a record of the research, not as a maintained suite.
+
+Nothing here locks, spends or broadcasts anything. TN10 steps (open/close/refund on-chain, storage-mass
 measurement) are ON HOLD until 00 approves via 01. All keys in tests are throwaway, generated in memory, never printed.
 
 ## Pins
@@ -12,7 +17,7 @@ measurement) are ON HOLD until 00 approves via 01. All keys in tests are throwaw
 ## Run (local, no network, no CI)
 ```
 python -m venv .venv && .venv/bin/pip install -r requirements.txt
-.venv/bin/python -m pytest -q          # from research/channels (35 tests, ~13 s)
+.venv/bin/python -m pytest -q          # from research/channels (35 tests, ~13 s at 6aaa22c)
 ```
 Lint/types: `ruff check . ../../apps/gateway/app/channels` and, from `apps/gateway`, `mypy --config-file pyproject.toml
 app/channels ../../research/channels`.
