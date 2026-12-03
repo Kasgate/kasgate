@@ -277,6 +277,9 @@ async def test_event_types_and_strict_payloads(client: httpx.AsyncClient, seeded
         "prepaid.credit.expired",
         "prepaid.credit.failed_delivery",
         "prepaid.credit.failed_delivery_shortfall",
+        "channel.opened",
+        "channel.closed",
+        "channel.refunded",
     }
     for body in (
         {"url": HOOK_URL, "event_types": []},
