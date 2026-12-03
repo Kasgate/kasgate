@@ -1,0 +1,392 @@
+/** Buyer side of kasgate-channels-v1 (testnet-10 only): fetch + verify params, fund the covenant, register, recover.
+ *
+ * Port of the open path of `packages/buyer-sdk/kasgate_client/channel_buyer.py` (`fetch_params`, `open`, `register`).
+ * Safety properties:
+ *
+ * - nothing is signed or broadcast before every `ChannelParams` pin holds and the caller's capacity cap, the gateway
+ *   minimum and the one-call fit are satisfied;
+ * - the signed funding transaction is stored BEFORE it is broadcast, a funded-but-unregistered record blocks a second
+ *   `open`, and `recover` rebroadcasts the stored (identical) transaction or finds the covenant UTXO on chain, so a
+ *   crash between broadcast and register can never fund two channels;
+ * - registering an already registered channel (`409 channel_exists`) is idempotent success;
+ * - no private key lives here: signing goes through the injected `ChannelSigner`.
+ */
+
+import { type BuyerKey } from "./keys.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
+import { fitsCapacity } from "./channel.js";
+import { type ChannelChain } from "./channel-chain.js";
+import {
+  type ChannelSigner,
+  type ChannelUtxo,
+  type KaspaChannelWasm,
+  type ScriptPublicKeyLike,
+  buildFundingTx,
+  spkHexOf,
+} from "./channel-funding.js";
+import {
+  type ChannelOpenIn,
+  type VerifiedChannelParams,
+  channelOpenIn,
+  parseChannelOpenResponse,
+  parseChannelParams,
+  resolveChannelNetwork,
+  serializeChannelOpenIn,
+  verifyChannelParams,
+} from "./channel-params.js";
+import { type ChannelOpenRecord, type ChannelStore } from "./channel-store.js";
+import { p2shAddress, p2shScriptPublicKeyHex, renderChannelRedeem } from "./channel-script.js";
+import {
+  CHANNELS_PARAMS_PATH,
+  CHANNELS_PATH,
+  CHANNEL_NETWORK_BYTE_TESTNET,
+  CHANNEL_OPEN_RETRIES,
+  CHANNEL_OPEN_RETRY_MS,
+  DEFAULT_MAX_NETWORK_FEE_SOMPI,
+  DEFAULT_MAX_PRICE_SOMPI,
+  MAX_SCRIPT_INT,
+} from "./constants.js";
+import {
+  ChannelCapacityError,
+  ChannelGatewayError,
+  ChannelProtocolError,
+  ChannelStateError,
+  ChannelTransactionError,
+  ConfigurationError,
+} from "./errors.js";
+import { loadKaspa } from "./kaspa.js";
+import { decodeP2pkAddress } from "./keys.js";
+
+export type ChannelFetch = (input: string, init?: RequestInit) => Promise<Response>;
+
+export interface ChannelBuyerOptions {
+  /** Gateway origin, e.g. `https://gateway.example`. */
+  gatewayUrl: string;
+  /** Signs the funding transaction; holds the key (the library does not). */
+  signer: ChannelSigner;
+  chain: ChannelChain;
+  /** Durable write-ahead store (see `ChannelStore`). */
+  store: ChannelStore;
+  /**
+   * Circuit breaker: the largest `capacitySompi` this buyer will ever commit to one channel. Required (no default),
+   * so a caller always decides how much it can lose.
+   */
+  maxCapacitySompi: bigint;
+  /** Refuse a channel whose per-call price exceeds this (default 20 KAS). */
+  maxSpendPerCallSompi?: bigint;
+  maxNetworkFeeSompi?: bigint;
+  /** Pin the gateway treasury address; params naming any other treasury are refused. */
+  expectedTreasuryAddress?: string;
+  /** `testnet-10` (default). Mainnet is refused. */
+  network?: string;
+  /** Loaded Kaspa WASM SDK (v2.1.0+); default: `KASPA_WASM_PATH`. */
+  kaspa?: KaspaChannelWasm;
+  fetch?: ChannelFetch;
+  /** Injected for tests; default `setTimeout`. */
+  sleep?: (ms: number) => Promise<void>;
+  /** How long to wait for the funded output to be accepted in a block (default 120 s) and the poll period (1 s). */
+  confirmTimeoutMs?: number;
+  confirmPollMs?: number;
+}
+
+export interface ChannelAddress {
+  redeem: Uint8Array;
+  scriptPublicKey: ScriptPublicKeyLike;
+  address: string;
+}
+
+const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Render the redeem script of verified params for one buyer and derive its P2SH script public key and address. */
+export function deriveChannelAddress(verified: VerifiedChannelParams, buyerPubkey: Uint8Array): ChannelAddress {
+  const redeem = renderChannelRedeem({
+    buyer: buyerPubkey,
+    seller: verified.merchantPubkey,
+    treasurySpk: verified.treasurySpk,
+    network: CHANNEL_NETWORK_BYTE_TESTNET,
+    timeoutDaa: verified.params.timeout_daa,
+    maxMinerFee: verified.params.max_miner_fee_sompi,
+  });
+  return {
+    redeem,
+    scriptPublicKey: { version: 0, script: p2shScriptPublicKeyHex(redeem).slice(4) },
+    address: p2shAddress(redeem),
+  };
+}
+
+/** A `ChannelSigner` over a local `BuyerKey` (Node scripts and tests; a browser wallet implements `ChannelSigner` itself). */
+export function createKeySigner(kaspa: KaspaChannelWasm, key: BuyerKey): ChannelSigner {
+  const publicKey = decodeP2pkAddress(key.address).publicKey;
+  return {
+    publicKey,
+    address: key.address,
+    signTransaction(tx) {
+      return kaspa.signTransaction(tx, [new kaspa.PrivateKey(key.exportSecretHex())], true);
+    },
+  };
+}
+
+function gatewayError(response: Response, text: string, what: string): ChannelGatewayError {
+  let code = "unknown";
+  let detail = text.slice(0, 200);
+  try {
+    let body: unknown = JSON.parse(text);
+    if (typeof body === "object" && body !== null && !Array.isArray(body)) {
+      const d = (body as Record<string, unknown>).detail;
+      if (typeof d === "object" && d !== null && !Array.isArray(d)) body = d;
+      const rec = body as Record<string, unknown>;
+      code = typeof rec.error === "string" ? rec.error : "unknown";
+      detail = typeof rec.message === "string" ? rec.message.slice(0, 500) : "";
+    }
+  } catch {
+    // keep the raw text
+  }
+  return new ChannelGatewayError(response.status, code, detail, `${what} failed (${response.status} ${code}): ${detail}`);
+}
+
+/** Load (or validate) the Kaspa WASM SDK for channels: v2.1.0 or newer, with covenant genesis support. */
+export async function loadChannelWasm(provided?: KaspaChannelWasm): Promise<KaspaChannelWasm> {
+  const kaspa = provided ?? ((await loadKaspa()) as unknown as KaspaChannelWasm);
+  const proto = (kaspa.Transaction as { prototype?: { populateGenesisCovenants?: unknown; finalize?: unknown } } | undefined)?.prototype;
+  if (typeof proto?.populateGenesisCovenants !== "function" || typeof proto.finalize !== "function") {
+    throw new ConfigurationError("channels need the Kaspa WASM SDK v2.1.0 or newer (covenant genesis support)");
+  }
+  return kaspa;
+}
+
+export class ChannelBuyer {
+  readonly #o: ChannelBuyerOptions;
+  readonly #gateway: string;
+  readonly #fetch: ChannelFetch;
+  readonly #sleep: (ms: number) => Promise<void>;
+  readonly #buyerPubkeyHex: string;
+  #kaspa: KaspaChannelWasm | undefined;
+  #busy = false;
+
+  constructor(options: ChannelBuyerOptions) {
+    resolveChannelNetwork(options.network ?? "testnet-10");
+    if (typeof options.maxCapacitySompi !== "bigint" || options.maxCapacitySompi < 1n || options.maxCapacitySompi > MAX_SCRIPT_INT) {
+      throw new ConfigurationError("maxCapacitySompi is required and must be a bigint 1..2**63-1");
+    }
+    if (!options.signer.address.startsWith("kaspatest:")) {
+      throw new ConfigurationError("the funding signer must be a kaspatest: address (channels-v1 is testnet-10 only)");
+    }
+    if (options.signer.publicKey.length !== 32) {
+      throw new ConfigurationError("the funding signer publicKey must be a 32-byte x-only key");
+    }
+    if (decodeP2pkAddress(options.signer.address).publicKey.some((b, i) => b !== options.signer.publicKey[i])) {
+      throw new ConfigurationError("the funding signer address does not match its publicKey");
+    }
+    this.#o = options;
+    this.#gateway = options.gatewayUrl.replace(/\/+$/, "");
+    this.#fetch = options.fetch ?? globalThis.fetch.bind(globalThis);
+    this.#sleep = options.sleep ?? defaultSleep;
+    this.#buyerPubkeyHex = bytesToHex(options.signer.publicKey);
+  }
+
+  get buyerPubkey(): string {
+    return this.#buyerPubkeyHex;
+  }
+
+  async #wasm(): Promise<KaspaChannelWasm> {
+    this.#kaspa ??= await loadChannelWasm(this.#o.kaspa);
+    return this.#kaspa;
+  }
+
+  /** `GET /v1/channels/params?slug=`: parsed and verified against every pin. Commits nothing. */
+  async fetchParams(slug: string): Promise<VerifiedChannelParams> {
+    const response = await this.#fetch(`${this.#gateway}${CHANNELS_PARAMS_PATH}?slug=${encodeURIComponent(slug)}`, { method: "GET" });
+    const text = await response.text();
+    if (response.status !== 200) throw gatewayError(response, text, `GET ${CHANNELS_PARAMS_PATH}`);
+    return verifyChannelParams(parseChannelParams(text), this.#o.expectedTreasuryAddress === undefined ? {} : { expectedTreasuryAddress: this.#o.expectedTreasuryAddress });
+  }
+
+  /**
+   * Fetch + verify params, render the redeem locally, fund the covenant from the buyer wallet and register it.
+   * Spends `capacitySompi` plus the network fee. If the process dies after this returns control to the broadcast,
+   * call `recover(covenantId)`; a second `open` is refused until the first is registered.
+   */
+  async open(slug: string, capacitySompi: bigint): Promise<ChannelOpenRecord> {
+    if (this.#busy) throw new ChannelStateError("another open/recover is in progress on this ChannelBuyer");
+    this.#busy = true;
+    try {
+      return await this.#open(slug, capacitySompi);
+    } finally {
+      this.#busy = false;
+    }
+  }
+
+  async #open(slug: string, capacitySompi: bigint): Promise<ChannelOpenRecord> {
+    if (typeof slug !== "string" || slug.length < 1 || slug.length > 64) {
+      throw new ConfigurationError("slug must be 1..64 characters");
+    }
+    if (typeof capacitySompi !== "bigint" || capacitySompi < 1n || capacitySompi > MAX_SCRIPT_INT) {
+      throw new ConfigurationError("capacitySompi must be a positive bigint");
+    }
+    if (capacitySompi > this.#o.maxCapacitySompi) {
+      throw new ChannelCapacityError(
+        `capacity ${capacitySompi} sompi exceeds maxCapacitySompi ${this.#o.maxCapacitySompi}; not opening a channel`,
+      );
+    }
+    const pending = (await this.#o.store.list()).filter((r) => r.status === "funded" && r.buyer_pubkey === this.#buyerPubkeyHex);
+    if (pending.length > 0) {
+      throw new ChannelStateError(
+        `channel ${pending[0]?.covenant_id ?? ""} is funded but not registered; call recover(covenantId) first (a second open would fund twice)`,
+      );
+    }
+    const verified = await this.fetchParams(slug);
+    const params = verified.params;
+    const maxSpend = this.#o.maxSpendPerCallSompi ?? DEFAULT_MAX_PRICE_SOMPI;
+    if (params.price_sompi > maxSpend) {
+      throw new ChannelCapacityError(`price ${params.price_sompi} sompi exceeds maxSpendPerCallSompi ${maxSpend}; not opening a channel`);
+    }
+    if (capacitySompi < params.min_capacity_sompi) {
+      throw new ConfigurationError(`capacitySompi must be at least ${params.min_capacity_sompi}`);
+    }
+    if (!fitsCapacity(params.price_sompi, capacitySompi)) {
+      throw new ConfigurationError("capacity is too small for even one call at this price");
+    }
+    const kaspa = await this.#wasm();
+    const channel = deriveChannelAddress(verified, this.#o.signer.publicKey);
+    const entries = await this.#o.chain.utxos(this.#o.signer.address);
+    const plan = await buildFundingTx(
+      kaspa,
+      entries,
+      this.#o.signer,
+      channel.scriptPublicKey,
+      capacitySompi,
+      await this.#o.chain.feerate(),
+      { maxNetworkFeeSompi: this.#o.maxNetworkFeeSompi ?? DEFAULT_MAX_NETWORK_FEE_SOMPI },
+    );
+    let record: ChannelOpenRecord = {
+      version: 1,
+      status: "funded",
+      slug,
+      covenant_id: plan.covenantId,
+      buyer_pubkey: this.#buyerPubkeyHex,
+      funding_txid: plan.txId,
+      output_index: plan.outputIndex,
+      capacity_sompi: capacitySompi,
+      price_sompi: params.price_sompi,
+      open_daa: 0n,
+      params,
+      signed_tx: plan.serialized,
+    };
+    await this.#o.store.save(record); // write-ahead: recoverable even if we crash before the broadcast
+    const txid = await this.#o.chain.submit(plan.serialized);
+    if (txid !== plan.txId) {
+      record = { ...record, funding_txid: txid };
+      await this.#o.store.save(record);
+      throw new ChannelTransactionError(
+        `node returned transaction id ${txid} but the SDK signed ${plan.txId}; the node's id is recorded and the funded ` +
+          `channel ${plan.covenantId} is NOT registered with the gateway; call recover("${plan.covenantId}")`,
+      );
+    }
+    return this.#finish(record, channel);
+  }
+
+  /**
+   * Finish a funded-but-unregistered channel: if its covenant UTXO is not on chain yet the STORED signed transaction is
+   * rebroadcast (same inputs, same txid, so it can never fund a second channel), then the output is verified and the
+   * channel registered. A record that is already `open` is returned unchanged.
+   */
+  async recover(covenantId: string): Promise<ChannelOpenRecord> {
+    if (this.#busy) throw new ChannelStateError("another open/recover is in progress on this ChannelBuyer");
+    this.#busy = true;
+    try {
+      const record = await this.#o.store.load(covenantId);
+      if (record === undefined) throw new ChannelStateError(`no local record of channel ${covenantId}`);
+      if (record.status === "open") return record;
+      if (record.buyer_pubkey !== this.#buyerPubkeyHex) throw new ChannelStateError("the record belongs to a different buyer key");
+      const verified = verifyChannelParams(record.params, this.#o.expectedTreasuryAddress === undefined ? {} : { expectedTreasuryAddress: this.#o.expectedTreasuryAddress });
+      const channel = deriveChannelAddress(verified, this.#o.signer.publicKey);
+      const found = (await this.#o.chain.utxos(channel.address)).filter((e) => e.covenantId === covenantId);
+      if (found.length === 0) {
+        const txid = await this.#o.chain.submit(record.signed_tx);
+        if (txid !== record.funding_txid) {
+          throw new ChannelTransactionError(`node returned transaction id ${txid} for the stored funding transaction ${record.funding_txid}`);
+        }
+      }
+      return await this.#finish(record, channel);
+    } finally {
+      this.#busy = false;
+    }
+  }
+
+  async #finish(record: ChannelOpenRecord, channel: ChannelAddress): Promise<ChannelOpenRecord> {
+    const entry = await this.#waitForCovenantOutput(channel.address, record.covenant_id);
+    if (spkHexOf(entry.scriptPublicKey) !== spkHexOf(channel.scriptPublicKey)) {
+      throw new ChannelProtocolError("funded output script_public_key differs from the locally compiled channel");
+    }
+    if (entry.amount !== record.capacity_sompi) {
+      throw new ChannelProtocolError("funded output amount differs from the funding transaction");
+    }
+    const located = {
+      ...record,
+      funding_txid: entry.outpoint.transactionId,
+      output_index: entry.outpoint.index,
+      open_daa: entry.blockDaaScore,
+    };
+    await this.#o.store.save(located);
+    const channelId = await this.#register(located);
+    if (channelId !== located.covenant_id) {
+      throw new ChannelProtocolError("gateway channel_id differs from the covenant id of the funded output");
+    }
+    const opened: ChannelOpenRecord = { ...located, status: "open" };
+    await this.#o.store.save(opened);
+    return opened;
+  }
+
+  async #waitForCovenantOutput(address: string, covenantId: string): Promise<ChannelUtxo> {
+    const timeout = this.#o.confirmTimeoutMs ?? 120_000;
+    const poll = this.#o.confirmPollMs ?? 1_000;
+    let waited = 0;
+    for (;;) {
+      const matches = (await this.#o.chain.utxos(address)).filter((e) => e.covenantId === covenantId);
+      if (matches.length > 1) {
+        throw new ChannelStateError(`expected exactly one UTXO of covenant ${covenantId} at ${address}, found ${matches.length}`);
+      }
+      const [entry] = matches;
+      if (entry !== undefined) return entry;
+      if (waited >= timeout) {
+        throw new ChannelTransactionError(`covenant ${covenantId} not seen at ${address} within ${Math.round(timeout / 1000)}s; call recover("${covenantId}")`);
+      }
+      await this.#sleep(poll);
+      waited += poll;
+    }
+  }
+
+  /** `POST /v1/channels` with the not_found_retry 409 retry (4 tries, 3 s apart). `409 channel_exists` = already registered. */
+  async #register(record: ChannelOpenRecord): Promise<string> {
+    const body: ChannelOpenIn = channelOpenIn({
+      slug: record.slug,
+      fundingTxid: record.funding_txid,
+      outputIndex: record.output_index,
+      buyerPubkey: record.buyer_pubkey,
+      capacitySompi: record.capacity_sompi,
+    });
+    const json = serializeChannelOpenIn(body);
+    for (let attempt = 0; attempt < CHANNEL_OPEN_RETRIES; attempt += 1) {
+      const response = await this.#fetch(`${this.#gateway}${CHANNELS_PATH}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: json,
+      });
+      const text = await response.text();
+      if (response.status === 201) return parseChannelOpenResponse(text);
+      const error = gatewayError(response, text, `POST ${CHANNELS_PATH}`);
+      if (response.status === 409 && error.code === "channel_exists") return record.covenant_id;
+      if (response.status === 409 && error.code === "not_found_retry" && attempt + 1 < CHANNEL_OPEN_RETRIES) {
+        await this.#sleep(CHANNEL_OPEN_RETRY_MS);
+        continue;
+      }
+      throw new ChannelGatewayError(
+        error.status,
+        error.code,
+        error.detail,
+        `${error.message}; the funded channel ${record.covenant_id} is recorded locally: retry with recover("${record.covenant_id}") or refund it after the timeout`,
+      );
+    }
+    throw new ChannelProtocolError("POST /v1/channels did not complete");
+  }
+}
