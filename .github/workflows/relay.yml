@@ -1,0 +1,43 @@
+name: Relay
+
+on:
+  pull_request:
+    paths:
+      - "examples/kaspa-node-provider/relay/**"
+      - ".github/workflows/relay.yml"
+  push:
+    branches: [main]
+    paths:
+      - "examples/kaspa-node-provider/relay/**"
+      - ".github/workflows/relay.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: relay-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  relay:
+    name: Relay (pytest, ruff, mypy --strict)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: examples/kaspa-node-provider/relay
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: examples/kaspa-node-provider/relay/requirements*.txt
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+      - name: Tests
+        run: pytest -q
+      - name: Lint
+        run: ruff check .
+      - name: Type check
+        run: mypy --strict app tests
