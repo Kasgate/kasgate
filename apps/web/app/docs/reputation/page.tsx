@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import { CodeBlock } from "@/components/code-block";
 
 export const metadata: Metadata = {
@@ -47,6 +48,11 @@ export default function ReputationDocsPage() {
       <p className="mt-3 text-sm text-zinc-400">
         In the MCP server, pass <code className="font-mono text-zinc-300">min_score</code> to <code className="font-mono text-zinc-300">search_catalog</code>. In the directory,
         add <code className="font-mono text-zinc-300">?min_score=60</code> to the URL.
+      </p>
+      <p className="mt-10 border-t border-zinc-800 pt-4 text-sm text-zinc-500">
+        <Link href="/docs" className="text-kas-400 hover:underline">
+          All docs
+        </Link>
       </p>
     </div>
   );

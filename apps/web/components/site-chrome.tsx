@@ -4,6 +4,7 @@ import { GITHUB_REPO_URL, NETWORK_LABEL } from "@/lib/config";
 
 const NAV = [
   { href: "/quickstart", label: "Quickstart" },
+  { href: "/docs", label: "Docs" },
   { href: "/beta", label: "Beta" },
   { href: "/directory", label: "Directory" },
   { href: "/onboarding", label: "Onboarding", hideOnMobile: true },
@@ -13,7 +14,7 @@ const NAV = [
 export function SiteHeader() {
   return (
     <header className="sticky top-0 z-30 border-b border-zinc-800/80 bg-zinc-950/80 backdrop-blur">
-      <div className="mx-auto flex h-14 max-w-6xl items-center justify-between px-4">
+      <div className="mx-auto flex min-h-14 max-w-6xl flex-wrap items-center justify-between gap-x-4 gap-y-1 px-4 py-2">
         <Link href="/" className="flex items-center gap-2 font-semibold text-zinc-100">
           <KasGateMark className="h-7 w-auto" />
           <span>
@@ -21,7 +22,7 @@ export function SiteHeader() {
           </span>
           <span className="badge ml-1 border-zinc-700 max-sm:hidden bg-zinc-900 font-mono text-zinc-400">{NETWORK_LABEL}</span>
         </Link>
-        <nav className="flex items-center gap-1 text-sm">
+        <nav className="flex flex-wrap items-center gap-1 text-sm">
           {NAV.map((item) => (
             <Link
               key={item.href}
@@ -49,11 +50,20 @@ export function SiteFooter() {
           <Link href="/quickstart" className="hover:text-zinc-300">
             /quickstart
           </Link>
+          <Link href="/docs" className="hover:text-zinc-300">
+            /docs
+          </Link>
           <Link href="/beta" className="hover:text-zinc-300">
             /beta
           </Link>
           <Link href="/directory" className="hover:text-zinc-300">
             /directory
+          </Link>
+          <Link href="/onboarding" className="hover:text-zinc-300">
+            /onboarding
+          </Link>
+          <Link href="/dashboard" className="hover:text-zinc-300">
+            /dashboard
           </Link>
           <Link href="/prepaid/refunds" className="hover:text-zinc-300">
             /prepaid/refunds

@@ -263,6 +263,9 @@ export default function QuickstartPage() {
             More: <TextLink href="/beta">beta guide</TextLink>, <TextLink href="/directory">directory</TextLink>,{" "}
             <Ext href={`${GITHUB_REPO_URL}/issues/new?template=bug_report.yml`}>report a bug</Ext>.
           </li>
+          <li>
+            More guides: <TextLink href="/docs">Docs</TextLink>
+          </li>
         </ul>
       </section>
     </div>

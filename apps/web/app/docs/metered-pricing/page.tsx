@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 
 export const metadata: Metadata = {
   title: "Metered pricing (Testnet)",
@@ -20,7 +21,12 @@ export default function MeteredPricingDocsPage() {
       <ul className="mt-3 list-disc space-y-3 pl-5 text-sm text-zinc-400">
         <li>In the endpoint form, set Pricing to Metered. Choose a unit: per KB in (request size), per KB out (response size), or per second (time to respond).</li>
         <li>Set a price per unit in KAS and a maximum number of units per call. The maximum charge per call is the price per unit times the max units.</li>
-        <li>Metered endpoints are prepaid only, so buyers pay from a prepaid balance. They can&apos;t use payment channels.</li>
+        <li>Metered endpoints are prepaid only, so buyers pay from a prepaid balance. They can&apos;t use{" "}
+          <Link href="/docs/channels" className="text-kas-400 hover:underline">
+            payment channels
+          </Link>
+          .
+        </li>
       </ul>
 
       <h2 className="mt-10 text-xl font-medium text-zinc-100">How a call is billed</h2>
@@ -36,6 +42,11 @@ export default function MeteredPricingDocsPage() {
       <h2 className="mt-10 text-xl font-medium text-zinc-100">For buyers</h2>
       <p className="mt-3 text-sm text-zinc-400">
         Keep enough prepaid balance to cover the maximum charge. Each call&apos;s prepaid receipt shows how many units were billed and what was charged.
+      </p>
+      <p className="mt-10 border-t border-zinc-800 pt-4 text-sm text-zinc-500">
+        <Link href="/docs" className="text-kas-400 hover:underline">
+          All docs
+        </Link>
       </p>
     </div>
   );
