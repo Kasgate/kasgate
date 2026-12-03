@@ -66,6 +66,17 @@ A new node first downloads the pruned history from its peers and then builds the
 
 The secret only proves that a request came from KasGate. Anyone who has it can skip payment, so keep `.env` private. If it leaks, re-run `./setup.sh`, confirm a new secret, `docker compose up -d`, and paste the new value into the dashboard.
 
+## Use TLS for anything beyond a testnet trial
+
+The gateway sends `X-KasGate-Origin-Secret` on every call. Over a plain `http://` upstream URL, that secret crosses the internet in cleartext, and anyone who sees it can call your relay without paying. Plain http is fine only for a short testnet trial.
+
+For real use, put TLS in front of the relay and give the dashboard an `https://` upstream URL:
+
+- **Caddy**: run Caddy on the server with a DNS name pointing at it. A minimal `Caddyfile` with `node.example.com { reverse_proxy 127.0.0.1:8080 }` gets and renews a certificate automatically. Use your own hostname and `RELAY_PUBLIC_PORT`. You can then bind the relay port to localhost only, or firewall it, so only Caddy can reach it.
+- **Cloudflare Tunnel**: run `cloudflared` and route a hostname in your Cloudflare zone to `http://localhost:8080`. No inbound port has to be open at all.
+
+Then update the endpoint's upstream URL in the dashboard to `https://<your hostname>`.
+
 ## Operate
 
 - Update: `docker compose pull && docker compose up -d --build`.
@@ -73,4 +84,3 @@ The secret only proves that a request came from KasGate. Anyone who has it can s
 - Turn transaction submit on or off: re-run `./setup.sh`, then `docker compose up -d`. When you turn it on, add POST to the endpoint's methods in the dashboard.
 - Rate limits and timeouts: `RELAY_RATE_PER_SECOND`, `RELAY_RATE_BURST`, `RELAY_TX_SUBMIT_RATE_PER_SECOND`, `RELAY_TX_SUBMIT_BURST` and `RELAY_UPSTREAM_TIMEOUT_SECONDS` in `.env`. Re-running setup keeps your values.
 - `docker compose ps` shows the relay as healthy once it answers `/v1/info`. It stays healthy while kaspad is still syncing.
-- Use HTTPS in production: put a TLS reverse proxy such as Caddy or nginx in front of the relay port, then give the dashboard the `https://` URL.

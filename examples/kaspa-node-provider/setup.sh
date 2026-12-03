@@ -215,4 +215,6 @@ Then add an endpoint in the KasGate dashboard with these values:
   Payout address       $ADDRESS (your merchant payout address)
 
 Keep the header value private. Anyone holding it can call your relay without paying.
+Plain http:// sends that secret in cleartext: use it for testnet trials only. For real use, put TLS in
+front (Caddy or a Cloudflare Tunnel, see README) and use an https:// upstream URL.
 OUT
