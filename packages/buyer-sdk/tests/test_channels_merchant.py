@@ -252,17 +252,21 @@ async def test_close_refuses_the_wrong_merchant_key_and_wrong_onchain_state(
 async def test_close_feerate_is_clamped_so_the_fee_never_exceeds_the_contract_cap(
     env: Env,
 ) -> None:
+    from kasgate_client.channel_chain import MIN_RELAY_FEERATE, relay_mass
+
     env.voucher(2, 200_000_000)
     env.chain.rate = 1_000  # the estimator asks for far more than max_miner_fee allows
     async with env.merchant() as merchant:
         plan, _ = await merchant.plan_close(env.cid)
     assert plan.outputs == 3 and plan.miner_fee_sompi <= 2_000_000
-    assert 1 <= plan.feerate < 1_000
+    assert 1 < plan.feerate < 1_000
     assert plan.buyer_change_sompi == 300_000_000 - plan.miner_fee_sompi
+    # a tiny estimate is raised to the node's relay floor (100 sompi/gram on the relay mass), never below it
     env.chain.rate = 1
     async with env.merchant() as merchant:
         cheap, _ = await merchant.plan_close(env.cid)
-    assert cheap.feerate == 1 and cheap.miner_fee_sompi < plan.miner_fee_sompi
+    assert cheap.miner_fee_sompi >= MIN_RELAY_FEERATE * relay_mass(cheap.tx)
+    assert cheap.miner_fee_sompi < plan.miner_fee_sompi
     env.voucher(
         2, CAPACITY - 21_000_000
     )  # two-output close: remainder 0.21 KAS is the miner fee
@@ -622,6 +626,9 @@ def test_coin_selection_is_deterministic_on_equal_amounts() -> None:
 # mass 51_375 (KIP-9 storage mass dominates; sig script 638 B, redeem script 493 B). The estimator's rate was 100
 # (priority AND normal bucket), which priced the close at 5_757_500 > max_miner_fee 2_000_000 and was refused.
 REAL_CLOSE_MASS = 51_375
+NODE_CLOSE_MASS = (
+    8_022  # mass the explorer reports for the accepted live close bb63b4e3…5995
+)
 
 
 async def test_real_channel_close_is_priced_under_the_cap_and_above_min_relay(
@@ -631,6 +638,7 @@ async def test_real_channel_close_is_priced_under_the_cap_and_above_min_relay(
         CONTRACT_BUDGET,
         MIN_RELAY_FEERATE,
         fee_mass,
+        relay_mass,
     )
 
     env.voucher(3, 180_000_000)
@@ -641,11 +649,17 @@ async def test_real_channel_close_is_priced_under_the_cap_and_above_min_relay(
     weight = fee_mass(REAL_CLOSE_MASS, CONTRACT_BUDGET)
     assert weight == 57_575  # mass + 100 * 60 compute-budget grams + 200 slack
     assert plan.feerate == 2_000_000 // weight == 34
-    assert plan.miner_fee_sompi == 34 * weight == 1_957_550
-    assert MIN_RELAY_FEERATE * weight <= plan.miner_fee_sompi <= 2_000_000
+    assert (
+        plan.miner_fee_sompi == 34 * weight == 1_957_550
+    )  # as paid by the live close bb63b4e3…5995
+    # relay mass: the node reported mass 8_022 for the real close (storage mass excluded); ours is an upper bound
+    relay = relay_mass(plan.tx)
+    assert NODE_CLOSE_MASS <= relay <= NODE_CLOSE_MASS + 200
+    assert MIN_RELAY_FEERATE * relay <= plan.miner_fee_sompi <= 2_000_000
     assert plan.outputs == 3
     assert (plan.merchant_sompi, plan.treasury_fee_sompi) == (160_000_000, 20_000_000)
     assert plan.buyer_change_sompi == 500_000_000 - 180_000_000 - plan.miner_fee_sompi
+    assert plan.buyer_change_sompi == 318_042_450
     assert [o["value"] for o in plan.tx.to_dict()["outputs"]] == [
         160_000_000,
         20_000_000,
@@ -654,13 +668,65 @@ async def test_real_channel_close_is_priced_under_the_cap_and_above_min_relay(
     assert not plan.dust_to_miner and voucher.settled_sompi == 180_000_000
 
 
-def test_clamp_feerate_bounds_and_standard_mass_limit() -> None:
+async def test_close_at_the_022_kas_edge_keeps_three_outputs_and_pays_min_relay(
+    env: Env,
+) -> None:
+    from kasgate_client.channel_chain import MIN_RELAY_FEERATE, relay_mass
+
+    env.chain.rate = 1
+    env.voucher(
+        4, CAPACITY - 22_000_000
+    )  # remainder exactly 0.22 KAS: still a 3-output close
+    async with env.merchant() as merchant:
+        edge, _ = await merchant.plan_close(env.cid)
+    assert edge.outputs == 3
+    assert edge.buyer_change_sompi >= 20_000_000 and not edge.dust_to_miner
+    assert edge.miner_fee_sompi >= MIN_RELAY_FEERATE * relay_mass(edge.tx)
+    assert edge.buyer_change_sompi == 22_000_000 - edge.miner_fee_sompi
+
+
+def test_relay_mass_excludes_storage_and_counts_the_budget() -> None:
+    import kaspa
+
+    from kasgate_client import channel_chain as cc
+
+    coin = {
+        "address": "kaspatest:qzhpp7hvewqwgaman54ls73dfcnh7nkgljddh2x2xkcm0la9mcfnzff8ptm55",
+        "outpoint": {"transactionId": "b1" * 32, "index": 0},
+        "utxoEntry": {
+            "amount": 692_357_211_000,
+            "scriptPublicKey": {
+                "version": 0,
+                "script": "20ae10faeccb80e4777d9d2bf87a2d4e277f4ec8fc9adba8ca35b1b7ffa5de1331ac",
+            },
+            "blockDaaScore": 1,
+            "isCoinbase": False,
+        },
+    }
+    spk = kaspa.ScriptPublicKey(0, coin["utxoEntry"]["scriptPublicKey"]["script"])
+    outs = [(spk, 20_000_000), (spk, 691_000_000_000)]  # small output: big storage mass
+    low = cc._tx([cc._input(coin, budget=0)], outs, 0)
+    high = cc._tx([cc._input(coin, budget=60)], outs, 0)
+    assert cc._mass(low) > cc.relay_mass(
+        low
+    )  # storage mass dominates the SDK mass, not the relay mass
+    assert (
+        cc.relay_mass(high) == cc.relay_mass(low) + 6_000
+    )  # 100 grams per compute-budget unit
+
+
+def test_clamp_feerate_bounds_floor_and_standard_mass_limit() -> None:
     from kasgate_client.channel_chain import clamp_feerate
 
-    assert clamp_feerate(100, 51_375, 60, 2_000_000) == 34
-    assert clamp_feerate(5, 51_375, 60, 2_000_000) == 5  # a low estimate is kept
-    assert clamp_feerate(0, 51_375, 60, 2_000_000) == 1  # never below the relay minimum
+    relay = 8_086  # relay mass of the real close
+    assert clamp_feerate(100, 51_375, 60, 2_000_000, relay=relay) == 34  # cap bound
+    assert clamp_feerate(20, 51_375, 60, 2_000_000, relay=relay) == 20  # in range: kept
+    # 100 * (8_086 + 200) / 57_575 = 14.4 -> a low estimate is raised to 15, never lower
+    assert clamp_feerate(1, 51_375, 60, 2_000_000, relay=relay) == 15
+    assert clamp_feerate(0, 51_375, 60, 2_000_000, relay=relay) == 15
     with pytest.raises(ChannelTransactionError, match="fee cap"):
-        clamp_feerate(1, 51_375, 60, 57_574)  # even 1 sompi/gram exceeds the cap
+        clamp_feerate(1, 51_375, 60, 800_000, relay=relay)  # relay floor 828_600 > cap
+    with pytest.raises(ChannelTransactionError, match="fee cap"):
+        clamp_feerate(1, 51_375, 60, 57_574, relay=1)  # not even 1 sompi/gram fits
     with pytest.raises(ChannelTransactionError, match="standard relay limit"):
-        clamp_feerate(1, 100_001, 60, 10**9)
+        clamp_feerate(1, 100_001, 60, 10**9, relay=1)

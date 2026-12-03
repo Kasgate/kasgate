@@ -51,8 +51,12 @@ GRAMS_PER_BUDGET_UNIT: Final = (
 )
 FEE_MASS_SLACK: Final = 200
 MAX_STANDARD_MASS: Final = 100_000  # standard transaction mass limit (relay policy)
-MIN_RELAY_FEERATE: Final = 100  # sompi per gram: TN10 post-Toccata mempool minimum (rusty-kaspa #1004)
-_HUGE_SOMPI: Final = 10**18  # used only to switch the (value dependent) storage mass off when measuring
+MIN_RELAY_FEERATE: Final = (
+    100  # sompi per gram: TN10 post-Toccata mempool minimum (rusty-kaspa #1004)
+)
+_HUGE_SOMPI: Final = (
+    10**18
+)  # used only to switch the (value dependent) storage mass off when measuring
 MAX_FUNDING_INPUTS: Final = 16
 
 
