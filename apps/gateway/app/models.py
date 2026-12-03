@@ -1049,6 +1049,7 @@ class Channel(TimestampMixin, Base):
         Index("ix_channels_merchant_id", "merchant_id"),
         Index("uq_channels_funding_tx_id_output_index", "funding_tx_id", "output_index", unique=True),
         Index("ix_channels_close_tx_id", "close_tx_id"),
+        Index("ix_channels_open", "covenant_id", postgresql_where="status = 'open'"),
         CheckConstraint("last_settled_sompi <= capacity_sompi", name="settled_within_capacity"),
         CheckConstraint("last_sequence >= 0", name="sequence_not_negative"),
     )

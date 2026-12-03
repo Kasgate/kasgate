@@ -563,6 +563,7 @@ async def test_mark_channel_spent_false_writes_no_event(
 async def test_channel_routes_404_when_disabled(client: httpx.AsyncClient, seeded: Seed) -> None:
     response = await client.get("/v1/channels/params", params={"slug": "weather"})
     assert (response.status_code, response.json()["error"]) == (404, "channels_disabled")
+    assert "gateway" in response.json()["message"]
 
 
 async def test_merchant_api_list_and_latest(
@@ -698,6 +699,7 @@ async def test_endpoint_channels_default_off_even_when_global_on(
     assert all(e.get("scheme") != "kasgate-channel-v1" for e in unpaid.json()["accepts"])
     params = await client.get("/v1/channels/params", params={"slug": "weather"})
     assert (params.status_code, params.json()["error"]) == (404, "channels_disabled")
+    assert "endpoint" in params.json()["message"]
     opened = await client.post(
         "/v1/channels",
         json={
@@ -709,6 +711,7 @@ async def test_endpoint_channels_default_off_even_when_global_on(
         },
     )
     assert (opened.status_code, opened.json()["error"]) == (404, "channels_disabled")
+    assert "endpoint" in opened.json()["message"]
     paid = await client.get("/p/weather", headers=voucher_header(1, PRICE_SOMPI))
     assert paid.status_code == 402
     assert paid.json()["reason"] == "channels_disabled"
@@ -754,7 +757,9 @@ async def test_global_off_with_endpoint_on_is_disabled(
     override_settings(channels_enabled="false")
     unpaid = await client.get("/p/weather")
     assert all(e.get("scheme") != "kasgate-channel-v1" for e in unpaid.json()["accepts"])
-    assert (await client.get("/v1/channels/params", params={"slug": "weather"})).json()["error"] == "channels_disabled"
+    params = await client.get("/v1/channels/params", params={"slug": "weather"})
+    assert params.json()["error"] == "channels_disabled"
+    assert "gateway" in params.json()["message"]
     paid = await client.get("/p/weather", headers=voucher_header(1, PRICE_SOMPI))
     assert (paid.status_code, paid.json()["reason"]) == (402, "channels_disabled")
     created = await client.get("/v1/endpoints", headers=bearer(seeded.api_key))
@@ -775,7 +780,9 @@ async def test_endpoint_off_with_global_on_can_be_toggled(
     assert patched.json()["channels_enabled"] is False
     unpaid = await client.get("/p/weather")
     assert all(e.get("scheme") != "kasgate-channel-v1" for e in unpaid.json()["accepts"])
-    assert (await client.get("/v1/channels/params", params={"slug": "weather"})).json()["error"] == "channels_disabled"
+    params = await client.get("/v1/channels/params", params={"slug": "weather"})
+    assert params.json()["error"] == "channels_disabled"
+    assert "endpoint" in params.json()["message"]
     await insert_channel(sessionmaker, seeded)
     paid = await client.get("/p/weather", headers=voucher_header(1, PRICE_SOMPI))
     assert (paid.status_code, paid.json()["reason"]) == (402, "channels_disabled")
