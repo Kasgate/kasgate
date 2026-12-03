@@ -1,0 +1,37 @@
+import type { Metadata } from "next";
+import Link from "next/link";
+
+export const metadata: Metadata = {
+  title: "Docs",
+  description: "KasGate how-to guides for sellers and buyers on Kaspa testnet-10.",
+};
+
+const GUIDES: { href: string; title: string; body: string }[] = [
+  { href: "/quickstart", title: "Quickstart", body: "Sell a paid API, or call one from Python or JavaScript and pay in KAS." },
+  { href: "/docs/channels", title: "Payment channels", body: "Pay for many calls with a single on-chain deposit, then close when you choose." },
+  { href: "/docs/reputation", title: "Seller reputation", body: "How a seller's score is earned, and how buyers filter by it." },
+  { href: "/docs/kasrelay", title: "Selling Kaspa node access", body: "List your Kaspa node as a paid endpoint and show its health to buyers." },
+  { href: "/docs/metered-pricing", title: "Metered pricing", body: "Charge for what each call actually uses, up to a maximum you set." },
+];
+
+export default function DocsIndexPage() {
+  return (
+    <div className="mx-auto max-w-3xl px-4 py-12">
+      <div className="flex items-center gap-3">
+        <h1 className="text-3xl font-bold tracking-tight text-zinc-50">Docs</h1>
+        <span className="badge border-amber-800 bg-amber-950/50 font-mono text-amber-300">Testnet</span>
+      </div>
+      <p className="mt-4 text-zinc-400">KasGate runs on Kaspa testnet-10. Payments use free testnet KAS, not real money. Start with the quickstart, then pick a guide.</p>
+      <ul className="mt-8 space-y-3">
+        {GUIDES.map((g) => (
+          <li key={g.href}>
+            <Link href={g.href} className="card block p-4 transition hover:border-zinc-600">
+              <span className="text-base font-medium text-zinc-100">{g.title}</span>
+              <span className="mt-1 block text-sm text-zinc-400">{g.body}</span>
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
