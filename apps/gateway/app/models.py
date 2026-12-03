@@ -23,6 +23,7 @@ from sqlalchemy import (
     Text,
     desc,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.ext.asyncio import AsyncAttrs
@@ -318,6 +319,13 @@ class Settlement(Base):
         Index("ix_settlements_undelivered", "settled_at", postgresql_where=UNDELIVERED_SETTLEMENT_SQL),
         # Sweep of settlements still `pending` after the redelivery window plus grace (crash / lost outcome write).
         Index("ix_settlements_stale_pending", "settled_at", postgresql_where=STALE_PENDING_SETTLEMENT_SQL),
+        # Operator statement window (P3 0016): COALESCE(settled_at, created_at) for settled rows.
+        Index(
+            "ix_settlements_merchant_occurred",
+            "merchant_id",
+            text("(COALESCE(settled_at, created_at))"),
+            postgresql_where="status = 'settled'",
+        ),
         CheckConstraint("amount_sompi > 0", name="amount_positive"),
         CheckConstraint("merchant_amount_sompi > 0 AND fee_amount_sompi >= 0", name="outputs_positive"),
         CheckConstraint("merchant_amount_sompi + fee_amount_sompi = amount_sompi", name="split_sums_to_total"),
@@ -1050,6 +1058,13 @@ class Channel(TimestampMixin, Base):
         Index("uq_channels_funding_tx_id_output_index", "funding_tx_id", "output_index", unique=True),
         Index("ix_channels_close_tx_id", "close_tx_id"),
         Index("ix_channels_open", "covenant_id", postgresql_where="status = 'open'"),
+        # Operator statement window (P3 0016): closed/refunded channels by updated_at.
+        Index(
+            "ix_channels_merchant_updated",
+            "merchant_id",
+            "updated_at",
+            postgresql_where="status IN ('closed', 'refunded') AND close_tx_id IS NOT NULL",
+        ),
         CheckConstraint("last_settled_sompi <= capacity_sompi", name="settled_within_capacity"),
         CheckConstraint("last_sequence >= 0", name="sequence_not_negative"),
     )

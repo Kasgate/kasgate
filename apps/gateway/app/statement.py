@@ -29,6 +29,7 @@ Slug = Annotated[StrictStr, Field(pattern=SLUG_RE)]
 
 STATEMENT_PAGE_DEFAULT: Literal[50] = 50
 STATEMENT_PAGE_MAX: Literal[200] = 200
+STATEMENT_OFFSET_MAX: int = 2**63 - 1
 STATEMENT_KIND_KASPA_NODE: Literal["kaspa-node"] = "kaspa-node"
 
 
@@ -53,7 +54,7 @@ class OperatorStatementQuery(StatementModel):
     slug: Slug | None = None
     kind: Literal["kaspa-node"] | None = None
     limit: Annotated[StrictInt, Field(ge=1, le=STATEMENT_PAGE_MAX)] = STATEMENT_PAGE_DEFAULT
-    offset: Annotated[StrictInt, Field(ge=0)] = 0
+    offset: Annotated[StrictInt, Field(ge=0, le=STATEMENT_OFFSET_MAX)] = 0
 
     @model_validator(mode="after")
     def start_before_end(self) -> Self:
@@ -108,7 +109,7 @@ class OperatorStatement(StatementModel):
     period_start: datetime
     period_end: datetime
     limit: Annotated[StrictInt, Field(ge=1, le=STATEMENT_PAGE_MAX)]
-    offset: Annotated[StrictInt, Field(ge=0)]
+    offset: Annotated[StrictInt, Field(ge=0, le=STATEMENT_OFFSET_MAX)]
     totals: OperatorStatementTotals
     rows: list[OperatorStatementRow]
 

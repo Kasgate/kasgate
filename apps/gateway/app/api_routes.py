@@ -116,6 +116,7 @@ from app.security import (
     validate_upstream_headers,
 )
 from app.statement import (
+    STATEMENT_OFFSET_MAX,
     STATEMENT_PAGE_DEFAULT,
     STATEMENT_PAGE_MAX,
     OperatorStatement,
@@ -887,7 +888,7 @@ async def list_settlements(
     merchant: CurrentMerchant,
     session: DbSession,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
-    offset: Annotated[int, Query(ge=0)] = 0,
+    offset: Annotated[int, Query(ge=0, le=STATEMENT_OFFSET_MAX)] = 0,
 ) -> list[SettlementRead]:
     rows = (
         await session.execute(
@@ -910,7 +911,7 @@ async def get_statement(
     slug: Annotated[str | None, Query(pattern=SLUG_RE)] = None,
     kind: Literal["kaspa-node"] | None = None,
     limit: Annotated[int, Query(ge=1, le=STATEMENT_PAGE_MAX)] = STATEMENT_PAGE_DEFAULT,
-    offset: Annotated[int, Query(ge=0)] = 0,
+    offset: Annotated[int, Query(ge=0, le=STATEMENT_OFFSET_MAX)] = 0,
 ) -> OperatorStatement:
     try:
         query = OperatorStatementQuery(start=start, end=end, slug=slug, kind=kind, limit=limit, offset=offset)
