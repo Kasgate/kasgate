@@ -14,7 +14,7 @@ from fastapi import FastAPI
 from redis.exceptions import RedisError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.receipts import _TXID_RE, receipt_redis_key, store_receipt
+from app.receipts import _CHANNEL_RECEIPT_ID_RE, _TXID_RE, receipt_redis_key, store_receipt
 from app.schemas import HEADER_RECEIPT
 from tests.conftest import (
     PRICE_SOMPI,
@@ -60,6 +60,11 @@ async def _issue_channel_receipt(
     response = await client.get("/p/weather", headers=voucher_header(1, PRICE_SOMPI))
     assert response.status_code == 200
     return _b64(response.headers[HEADER_RECEIPT])
+
+
+def test_channel_lookup_regex_caps_sequence_at_19_digits() -> None:
+    assert _CHANNEL_RECEIPT_ID_RE.fullmatch(f"channel:{COVENANT}:9{'9' * 18}")
+    assert not _CHANNEL_RECEIPT_ID_RE.fullmatch(f"channel:{COVENANT}:1{'0' * 19}")
 
 
 def test_txid_lookup_regex_is_unchanged() -> None:
@@ -119,6 +124,7 @@ async def test_url_encoded_colons_return_the_same_receipt(
         f"channel:{COVENANT}:-1",
         f"channel:{COVENANT}:1.0",
         "not-a-receipt-id",
+        f"channel:{COVENANT}:1{'0' * 19}",
     ],
     ids=[
         "uppercase-hex",
@@ -134,6 +140,7 @@ async def test_url_encoded_colons_return_the_same_receipt(
         "negative-sequence",
         "non-integer-sequence",
         "garbage",
+        "sequence-20-digits",
     ],
 )
 async def test_malformed_channel_lookup_id_is_404(client: httpx.AsyncClient, receipt_id: str) -> None:

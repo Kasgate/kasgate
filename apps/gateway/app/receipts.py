@@ -43,7 +43,7 @@ RECEIPT_TTL_SECONDS: Final = 8 * 24 * 3600
 PREPAID_TXID_PREFIX: Final = "prepaid:"
 _HEADER_MAX_BYTES: Final = 64 * 1024
 _TXID_RE: Final = re.compile(r"^(?:[0-9a-f]{64}|prepaid:[0-9a-f-]{36})$")
-_CHANNEL_RECEIPT_ID_RE: Final = re.compile(r"^channel:[0-9a-f]{64}:[1-9][0-9]*$")
+_CHANNEL_RECEIPT_ID_RE: Final = re.compile(r"^channel:[0-9a-f]{64}:[1-9][0-9]{0,18}$")
 _HEX64: Final = re.compile(r"^[0-9a-f]{64}$")
 
 
