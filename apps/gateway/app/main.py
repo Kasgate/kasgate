@@ -29,6 +29,7 @@ from app.proxy import NoStorePaidMiddleware
 from app.proxy import router as proxy_router
 from app.receipts import router as receipts_router
 from app.refunds import router as refunds_router
+from app.reputation import ReputationJob
 from app.schema_guard import check_database_schema
 from app.schemas import (
     HEADER_FAILED_DELIVERY_CREDIT,
@@ -80,6 +81,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.debit_sweeper = debit_sweeper
     if settings.prepaid_debit_sweeper_enabled:
         debit_sweeper.start()
+    reputation_job = ReputationJob(get_sessionmaker())
+    app.state.reputation_job = reputation_job
+    if settings.reputation_job_enabled:
+        reputation_job.start()
     await kaspa_engine.start()
     try:
         yield
@@ -87,6 +92,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await dispatcher.stop()
         await ledger_worker.stop()
         await debit_sweeper.stop()
+        await reputation_job.stop()
         await kaspa_engine.stop()
         await webhook_client.aclose()
         await http_client.aclose()

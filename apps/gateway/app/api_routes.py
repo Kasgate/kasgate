@@ -30,7 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import SOMPI_PER_KAS, X402_SCHEME, get_settings
 from app.deps import RateProvider, get_db_session, get_http_client, get_oracle, get_redis, get_sessionmaker
-from app.models import Endpoint, Merchant, PriceCurrency, Settlement, SettlementStatus
+from app.models import Endpoint, Merchant, PriceCurrency, SellerReputation, Settlement, SettlementStatus
 from app.openapi_import import (
     SLUG_MAX_LENGTH,
     OpenApiImportError,
@@ -49,6 +49,7 @@ from app.openapi_import import (
 from app.oracle import OracleUnavailableError
 from app.proxy import issue_payment_challenge, prepaid_only_error
 from app.receipts import published_keys
+from app.reputation import load_reputation
 from app.schemas import (
     OPENAPI_MAX_DOCUMENT_BYTES,
     PREPAID_SCHEME,
@@ -78,6 +79,8 @@ from app.schemas import (
     OpenApiImportRequest,
     OpenApiOperationPreview,
     PaymentRequired,
+    Reputation,
+    SellerInfo,
     SessionIssued,
     SettlementRead,
     TaxReportRow,
@@ -115,7 +118,7 @@ logger = logging.getLogger("kasgate.api")
 
 router = APIRouter(prefix="/v1")
 
-DIRECTORY_CACHE_KEY = "kasgate:directory:v1"
+DIRECTORY_CACHE_KEY = "kasgate:directory:v2"
 DIRECTORY_CACHE_TTL_SECONDS = 30
 DIRECTORY_MAX_ENTRIES = 1000
 MAX_KAS_FILTER = 1_000_000
@@ -1030,6 +1033,27 @@ async def tax_report(
 # ---------------------------------------------------------------- public: directory & quote
 
 
+def _reputation(row: SellerReputation | None, fallback: datetime) -> Reputation:
+    if row is None:
+        return Reputation(
+            score=None, success_rate=None, paid_calls_30d=0, distinct_payers_30d=0, tenure_days=0, updated_at=fallback
+        )
+    return Reputation(
+        score=row.score,
+        success_rate=row.success_rate,
+        paid_calls_30d=row.counted_calls_30d,
+        distinct_payers_30d=row.distinct_payers_30d,
+        tenure_days=row.tenure_days,
+        updated_at=row.updated_at,
+    )
+
+
+def _seller_info(
+    display_name: str, merchant_id: uuid.UUID, sellers: dict[uuid.UUID, SellerReputation], moment: datetime
+) -> SellerInfo:
+    return SellerInfo(display_name=display_name, reputation=_reputation(sellers.get(merchant_id), moment))
+
+
 async def _build_directory(session: AsyncSession) -> DirectoryManifest:
     settings = get_settings()
     rows = (
@@ -1045,6 +1069,8 @@ async def _build_directory(session: AsyncSession) -> DirectoryManifest:
             .limit(DIRECTORY_MAX_ENTRIES)
         )
     ).all()
+    sellers, by_slug = await load_reputation(session)
+    moment = datetime.now(UTC)
     entries = [
         DirectoryEntry(
             slug=endpoint.slug,
@@ -1063,6 +1089,8 @@ async def _build_directory(session: AsyncSession) -> DirectoryManifest:
             proxy_url=f"{settings.public_base_url}{PROXY_PATH_PREFIX}/{endpoint.slug}",
             prepaid_only=endpoint.prepaid_only,
             free_trial_calls=endpoint.free_trial_calls,
+            reputation=_reputation(by_slug.get(endpoint.slug), moment),
+            seller=_seller_info(display_name, endpoint.merchant_id, sellers, moment),
         )
         for endpoint, display_name, pay_to in rows
     ]
@@ -1070,7 +1098,7 @@ async def _build_directory(session: AsyncSession) -> DirectoryManifest:
         network=settings.kaspa_network,
         gateway_base_url=settings.public_base_url,
         min_output_sompi=settings.min_output_sompi,
-        generated_at=datetime.now(UTC),
+        generated_at=moment,
         endpoints=entries,
     )
 
@@ -1179,7 +1207,7 @@ async def quote(
 
 # ---------------------------------------------------------------- public agent catalog
 
-CATALOG_CACHE_KEY = "kasgate:catalog:v1"
+CATALOG_CACHE_KEY = "kasgate:catalog:v2"
 CATALOG_CACHE_TTL_SECONDS = DIRECTORY_CACHE_TTL_SECONDS
 CATALOG_MAX_ENTRIES = DIRECTORY_MAX_ENTRIES
 CATALOG_DEFAULT_LIMIT = 50
@@ -1238,7 +1266,9 @@ def _endpoint_input_schema(endpoint: Endpoint) -> dict[str, object] | None:
     return value if isinstance(value, dict) else None
 
 
-def _catalog_item(endpoint: Endpoint, *, network: str, paid_url: str) -> CatalogEndpoint:
+def _catalog_item(
+    endpoint: Endpoint, *, network: str, paid_url: str, reputation: Reputation, seller: SellerInfo
+) -> CatalogEndpoint:
     return CatalogEndpoint(
         slug=endpoint.slug,
         name=endpoint.name,
@@ -1266,29 +1296,27 @@ def _catalog_item(endpoint: Endpoint, *, network: str, paid_url: str) -> Catalog
         input_schema=_endpoint_input_schema(endpoint),
         prepaid_only=endpoint.prepaid_only,
         free_trial_calls=endpoint.free_trial_calls,
+        reputation=reputation,
+        seller=seller,
     )
 
 
-async def _listed_catalog_rows(session: AsyncSession) -> list[tuple[Endpoint, str]]:
+async def _listed_catalog_rows(session: AsyncSession) -> list[tuple[Endpoint, str, str]]:
     """Return (endpoint, cursor) for every active, publicly listed endpoint of an active merchant."""
     rows = (
-        (
-            await session.execute(
-                select(Endpoint)
-                .join(Merchant, Merchant.id == Endpoint.merchant_id)
-                .where(
-                    Endpoint.is_active.is_(True),
-                    Endpoint.is_public_listed.is_(True),
-                    Merchant.is_active.is_(True),
-                )
-                .order_by(Endpoint.created_at, Endpoint.id)
-                .limit(CATALOG_MAX_ENTRIES)
+        await session.execute(
+            select(Endpoint, Merchant.display_name)
+            .join(Merchant, Merchant.id == Endpoint.merchant_id)
+            .where(
+                Endpoint.is_active.is_(True),
+                Endpoint.is_public_listed.is_(True),
+                Merchant.is_active.is_(True),
             )
+            .order_by(Endpoint.created_at, Endpoint.id)
+            .limit(CATALOG_MAX_ENTRIES)
         )
-        .scalars()
-        .all()
-    )
-    return [(endpoint, encode_catalog_cursor(endpoint.created_at, endpoint.id)) for endpoint in rows]
+    ).all()
+    return [(endpoint, encode_catalog_cursor(endpoint.created_at, endpoint.id), name) for endpoint, name in rows]
 
 
 async def _catalog_snapshot(session: AsyncSession, redis: Redis) -> dict[str, Any]:
@@ -1306,13 +1334,17 @@ async def _catalog_snapshot(session: AsyncSession, redis: Redis) -> dict[str, An
             logger.warning("catalog cache contained invalid JSON", exc_info=True)
     settings = get_settings()
     packed = await _listed_catalog_rows(session)
+    sellers, by_slug = await load_reputation(session)
+    moment = datetime.now(UTC)
     entries: list[dict[str, Any]] = []
     public_items: list[dict[str, Any]] = []
-    for endpoint, cursor in packed:
+    for endpoint, cursor, seller_name in packed:
         item = _catalog_item(
             endpoint,
             network=settings.kaspa_network,
             paid_url=f"{settings.public_base_url}{PROXY_PATH_PREFIX}/{endpoint.slug}",
+            reputation=_reputation(by_slug.get(endpoint.slug), moment),
+            seller=_seller_info(seller_name, endpoint.merchant_id, sellers, moment),
         )
         public = item.model_dump(mode="json")
         public_items.append(public)
@@ -1338,7 +1370,13 @@ def _catalog_headers(etag: str) -> dict[str, str]:
     }
 
 
-def _matches_role_and_price(item: dict[str, Any], *, role: str | None, max_sompi: int | None) -> bool:
+def _matches_role_and_price(
+    item: dict[str, Any], *, role: str | None, max_sompi: int | None, min_score: int | None = None
+) -> bool:
+    if min_score is not None:
+        score = item.get("reputation", {}).get("score")
+        if score is None or int(score) < min_score:
+            return False
     if role is not None and role not in (item.get("agent_roles") or []):
         return False
     if max_sompi is not None:
@@ -1359,10 +1397,15 @@ def _paginate_catalog(
     query: str,
     role: str | None = None,
     max_sompi: int | None = None,
+    min_score: int | None = None,
 ) -> CatalogPage:
     entries: list[dict[str, Any]] = list(snapshot["entries"])
-    if role is not None or max_sompi is not None:
-        entries = [entry for entry in entries if _matches_role_and_price(entry["item"], role=role, max_sompi=max_sompi)]
+    if role is not None or max_sompi is not None or min_score is not None:
+        entries = [
+            entry
+            for entry in entries
+            if _matches_role_and_price(entry["item"], role=role, max_sompi=max_sompi, min_score=min_score)
+        ]
     if query:
         needle = query.casefold()
 
@@ -1406,13 +1449,20 @@ async def build_catalog_response(
     q: str | None,
     role: str | None = None,
     max_kas: Decimal | None = None,
+    min_score: int | None = None,
 ) -> Response:
     query = (q or "").strip()
     if len(query) > CATALOG_QUERY_MAX_LENGTH:
         raise HTTPException(status_code=422, detail=f"q must be at most {CATALOG_QUERY_MAX_LENGTH} characters")
     snapshot = await _catalog_snapshot(session, redis)
     page = _paginate_catalog(
-        snapshot, limit=limit, cursor=cursor, query=query, role=role, max_sompi=max_kas_to_sompi(max_kas)
+        snapshot,
+        limit=limit,
+        cursor=cursor,
+        query=query,
+        role=role,
+        max_sompi=max_kas_to_sompi(max_kas),
+        min_score=min_score,
     )
     pubkey, pubkeys = published_keys(get_settings())
     if pubkey is not None:
@@ -1441,10 +1491,13 @@ async def catalog(
         decimal_places=8,
         description="Only KAS-priced endpoints at or below this price.",
     ),
+    min_score: int | None = Query(
+        default=None, ge=0, le=100, description="Only endpoints with a reputation score of at least this (0-100)."
+    ),
 ) -> Response:
     """Public, paginated catalog of merchant-listed endpoints. Cacheable; never includes secrets or upstream URLs."""
     return await build_catalog_response(
-        session, redis, request, limit=limit, cursor=cursor, q=q, role=role, max_kas=max_kas
+        session, redis, request, limit=limit, cursor=cursor, q=q, role=role, max_kas=max_kas, min_score=min_score
     )
 
 
@@ -1464,10 +1517,13 @@ async def well_known_x402(
         decimal_places=8,
         description="Only KAS-priced endpoints at or below this price.",
     ),
+    min_score: int | None = Query(
+        default=None, ge=0, le=100, description="Only endpoints with a reputation score of at least this (0-100)."
+    ),
 ) -> Response:
     """Same catalog as GET /v1/catalog, at the x402 well-known path."""
     return await build_catalog_response(
-        session, redis, request, limit=limit, cursor=cursor, q=q, role=role, max_kas=max_kas
+        session, redis, request, limit=limit, cursor=cursor, q=q, role=role, max_kas=max_kas, min_score=min_score
     )
 
 
