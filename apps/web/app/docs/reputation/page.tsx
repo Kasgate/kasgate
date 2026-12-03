@@ -17,7 +17,7 @@ export default function ReputationDocsPage() {
         <span className="badge border-amber-800 bg-amber-950/50 font-mono text-amber-300">Testnet</span>
       </div>
       <p className="mt-4 text-zinc-400">
-        Every seller gets a reputation score from 0 to 100, based on real paid calls on Kaspa testnet-10. It helps buyers pick reliable endpoints.
+        Sellers earn a reputation score from 0 to 100, based on real paid calls on Kaspa testnet-10. It helps buyers pick reliable endpoints.
       </p>
 
       <h2 className="mt-10 text-xl font-medium text-zinc-100">How a score is earned</h2>

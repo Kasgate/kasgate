@@ -21,7 +21,7 @@ export default function KasrelayDocsPage() {
       <ol className="mt-3 list-decimal space-y-3 pl-5 text-sm text-zinc-400">
         <li>Put your node&apos;s API at a public URL. It must answer <code className="font-mono text-zinc-300">GET /v1/info</code>.</li>
         <li>
-          In your dashboard, create an endpoint with that URL, set a price, and tick the kaspa-node role. Use a secret upstream header so only KasGate can reach your node.
+          In your dashboard, create an endpoint with that URL, set a price, and tick the kaspa-node role. Use the secret upstream header <code className="font-mono text-zinc-300">X-KasGate-Origin-Secret</code> so only KasGate can reach your node; health checks send only that header.
         </li>
         <li>Keep the endpoint active and listed in the public directory.</li>
       </ol>
