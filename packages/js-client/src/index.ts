@@ -187,8 +187,10 @@ export {
 export {
   canonicalChannelReceipt,
   canonicalReceipt,
+  isChannelReceipt,
   jcsDumps,
   parseDeliveryReceipt,
+  pickHeaderOrTrailerReceipt,
   requestSha256,
   taggedHash,
   verifyReceipt,
