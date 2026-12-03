@@ -29,6 +29,7 @@ from .channel_chain import (
     entry_amount,
     entry_covenant_id,
     entry_daa,
+    entry_outpoint,
     find_entry,
     wait_for_entry,
 )
@@ -215,13 +216,17 @@ class ChannelBuyer:
         )  # write-ahead: the funds are recoverable (refund) even if we crash now
         txid = await self._chain.submit(plan.tx)
         if txid != plan.tx_id:
+            # The node accepted the transaction, so the funds ARE in the covenant: keep the node's id (the real
+            # outpoint) in the state so refund/register can find it, and say how to finish the open.
+            self._store.save(record.model_copy(update={"funding_txid": txid}))
             raise ChannelTransactionError(
-                "node returned a different transaction id than the one signed"
+                f"node returned transaction id {txid} but the SDK signed {plan.tx_id}; the node's id is "
+                f"recorded and the funded channel {covenant_id} is NOT registered with the gateway. Recover with "
+                f"`kasgate-channel register --channel-id {covenant_id} --network {self.network}` or "
+                f"ChannelBuyer.register(channel_id); it can also be refunded after the timeout"
             )
 
-        entry = await wait_for_entry(
-            self._chain, address, plan.tx_id, plan.output_index
-        )
+        entry = await wait_for_entry(self._chain, address, txid, plan.output_index)
         if spk_hex_of_entry(entry["utxoEntry"]["scriptPublicKey"]) != expected_spk:
             raise ChannelProtocolError(
                 "funded output script_public_key differs from the locally compiled channel"
@@ -244,6 +249,61 @@ class ChannelBuyer:
         record = record.model_copy(update={"status": "open"})
         self._store.save(record)
         return record
+
+    async def register(
+        self, channel_id: str, funding_txid: str | None = None
+    ) -> ChannelRecord:
+        """Recover a funded-but-unregistered channel: find its covenant UTXO on-chain (by covenant id; `funding_txid`
+        is optional extra confirmation), repair the local outpoint/open DAA, then register it with the gateway.
+        Broadcasts nothing."""
+        async with self._lock_for(channel_id):
+            record = self._store.load(channel_id)
+            if record.status in ("closed", "refunded"):
+                raise ChannelStateError(
+                    f"channel {channel_id} is already {record.status}"
+                )
+            address = channel_address(record.params, record.buyer_pubkey)
+            matches = [
+                e
+                for e in await self._chain.utxos(address)
+                if entry_covenant_id(e) == channel_id
+            ]
+            if funding_txid is not None:
+                matches = [
+                    e for e in matches if entry_outpoint(e)[0] == funding_txid.lower()
+                ]
+            if len(matches) != 1:
+                raise ChannelStateError(
+                    f"expected exactly one UTXO of covenant {channel_id} at {address}, found {len(matches)}"
+                )
+            entry = matches[0]
+            if (
+                spk_hex_of_entry(entry["utxoEntry"]["scriptPublicKey"])
+                != expected_script_public_key(record.params, record.buyer_pubkey).hex()
+            ):
+                raise ChannelProtocolError(
+                    "on-chain channel output script differs from the locally compiled channel"
+                )
+            if entry_amount(entry) != record.capacity_sompi:
+                raise ChannelProtocolError(
+                    "on-chain channel amount differs from the local record"
+                )
+            txid, index = entry_outpoint(entry)
+            record = record.model_copy(
+                update={
+                    "funding_txid": txid,
+                    "output_index": index,
+                    "open_daa": entry_daa(entry),
+                }
+            )
+            self._store.save(record)
+            if await self._register(record) != channel_id:
+                raise ChannelProtocolError(
+                    "gateway channel_id differs from the covenant id of the funded output"
+                )
+            record = record.model_copy(update={"status": "open"})
+            self._store.save(record)
+            return record
 
     async def _register(self, record: ChannelRecord) -> str:
         body = ChannelOpenRequest(

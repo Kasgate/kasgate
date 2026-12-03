@@ -309,7 +309,14 @@ def build_funding_tx(
             [kaspa.GenesisCovenantGroup(authorizing_input=0, outputs=[0])]
         )
         signed = kaspa.sign_transaction(final, [wallet_key], True)
-        return FundingPlan(signed, str(signed.id), 0, fee, change)
+        # `populate_genesis_covenants` rewrites the outputs but leaves the cached `id` stale (it is computed
+        # without the covenant binding). The node hashes the covenant fields, so recompute explicitly.
+        tx_id = str(signed.finalize())
+        if str(signed.id) != tx_id:
+            raise ChannelTransactionError(
+                "funding transaction id is not stable after finalize"
+            )
+        return FundingPlan(signed, tx_id, 0, fee, change)
     raise InsufficientFundsError(
         f"wallet cannot fund a {capacity_sompi}-sompi channel (needs capacity + fee {last_fee} + "
         f"{min_change_sompi} change; have {total} in the {len(entries)} largest UTXOs)"
