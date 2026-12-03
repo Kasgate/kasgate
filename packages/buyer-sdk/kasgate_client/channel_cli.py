@@ -1,4 +1,7 @@
-"""`kasgate-channel close --channel-id <id> --network testnet-10 [--gateway URL]`
+"""`kasgate-channel close --channel-id <id> --network testnet-10 [--gateway URL]`   (merchant)
+`kasgate-channel register --channel-id <id> --network testnet-10 [--gateway URL] [--state-dir DIR] [--funding-txid ID]`
+`kasgate-channel refund --channel-id <id> --network testnet-10 [--state-dir DIR]`   (buyer; key file in
+`KASGATE_BUYER_KEY_FILE`; `register` broadcasts nothing, `refund` broadcasts the refund transaction)
 
 Secrets are never taken from argv: the merchant signing key is read ONLY from the file named by
 `KASGATE_MERCHANT_KEY_FILE`, the merchant API key (needed to read the voucher) only from `KASGATE_API_KEY`, the
@@ -17,17 +20,20 @@ import sys
 from collections.abc import Sequence
 from typing import Any, NoReturn
 
+from .channel_buyer import ChannelBuyer
 from .channel_merchant import (
     API_KEY_ENV,
     INSECURE_KEY_FILE_ENV,
     KEY_FILE_ENV,
     ChannelMerchant,
+    read_key_file,
 )
 from .exceptions import ChannelNetworkError, KasGateError
 
 DEFAULT_GATEWAY = "http://localhost:8000"
 GATEWAY_ENV = "KASGATE_GATEWAY_URL"
 ALLOW_MAINNET_ENV = "KASGATE_ALLOW_MAINNET"
+BUYER_KEY_FILE_ENV = "KASGATE_BUYER_KEY_FILE"
 _TRUE = {"1", "true", "yes", "on"}
 _ID_RE = re.compile(r"^[0-9a-f]{64}$")
 
@@ -68,7 +74,52 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help=f"gateway base URL (default ${GATEWAY_ENV} or {DEFAULT_GATEWAY})",
     )
+    for name, text in (
+        (
+            "register",
+            "register an already-funded channel with the gateway and repair the local outpoint",
+        ),
+        ("refund", "refund a channel to the buyer wallet once its timeout has passed"),
+    ):
+        buyer = sub.add_parser(
+            name,
+            help=text,
+            description=f"{text} (buyer key from ${BUYER_KEY_FILE_ENV})",
+        )
+        buyer.add_argument("--channel-id", required=True)
+        buyer.add_argument("--network", required=True)
+        buyer.add_argument("--gateway", default=None)
+        buyer.add_argument("--state-dir", default=None)
+        if name == "register":
+            buyer.add_argument("--funding-txid", default=None)
     return parser
+
+
+async def _run_buyer(
+    args: argparse.Namespace, gateway: str, key_file: str, insecure: bool
+) -> dict[str, Any]:
+    async with ChannelBuyer(
+        read_key_file(key_file, allow_insecure=insecure),
+        gateway,
+        network=args.network,
+        allow_mainnet=os.environ.get(ALLOW_MAINNET_ENV, "").lower() in _TRUE,
+        state_dir=args.state_dir,
+    ) as buyer:
+        if args.command == "register":
+            record = await buyer.register(args.channel_id, args.funding_txid)
+            return {
+                "channel_id": record.covenant_id,
+                "funding_txid": record.funding_txid,
+                "output_index": record.output_index,
+                "open_daa": record.open_daa,
+                "status": record.status,
+            }
+        txid = await buyer.refund(args.channel_id)
+        return {
+            "channel_id": args.channel_id,
+            "refund_txid": txid,
+            "status": "refunded",
+        }
 
 
 async def _run(
@@ -110,6 +161,37 @@ def main(argv: Sequence[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 2
+    if args.command in ("register", "refund"):
+        funding_txid = getattr(args, "funding_txid", None)
+        if funding_txid is not None and not _ID_RE.match(funding_txid):
+            print(
+                "kasgate-channel: --funding-txid must be 64 lowercase hex characters",
+                file=sys.stderr,
+            )
+            return 2
+        buyer_key_file = os.environ.get(BUYER_KEY_FILE_ENV, "")
+        if not buyer_key_file:
+            print(
+                f"kasgate-channel: set {BUYER_KEY_FILE_ENV} to the path of the buyer key file",
+                file=sys.stderr,
+            )
+            return 2
+        gateway = args.gateway or os.environ.get(GATEWAY_ENV) or DEFAULT_GATEWAY
+        insecure = os.environ.get(INSECURE_KEY_FILE_ENV, "").lower() in _TRUE
+        try:
+            print(
+                json.dumps(
+                    asyncio.run(_run_buyer(args, gateway, buyer_key_file, insecure)),
+                    sort_keys=True,
+                )
+            )
+        except ChannelNetworkError as exc:
+            print(f"kasgate-channel: {exc}", file=sys.stderr)
+            return 3
+        except KasGateError as exc:
+            print(f"kasgate-channel: {exc}", file=sys.stderr)
+            return 1
+        return 0
     key_file = os.environ.get(KEY_FILE_ENV, "")
     if not key_file:
         print(

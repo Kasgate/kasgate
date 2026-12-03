@@ -531,3 +531,170 @@ def test_bad_arguments(tmp_path: Path) -> None:
         )
     with pytest.raises(ChannelProtocolError):
         ChannelBuyer("nothex", "http://gw.test", state_dir=tmp_path)
+
+
+# ------------------------------------------------------------------------------- funding txid regression
+
+# Real TN10 funding tx c5310dd4…a66d (covenant 83ae7d7b…2731): its id covers the covenant binding, which the
+# kaspa SDK's cached `Transaction.id` did NOT (it stayed c8d8e629…1265 after `populate_genesis_covenants`).
+REAL_FUNDING_ID = "c5310dd425013a424b1c55380c991f7db17c47db54af1319f0f2d5a80cbba66d"
+STALE_ID = "c8d8e629fd6f11009a442a6c2a0281a116fe92e54102b002b847b803993f1265"
+REAL_COVENANT = "83ae7d7bda0936315d90b21ff1e53ef09e7e5f4c7070862c1df00b9ba24e2731"
+
+
+def _real_funding_tx() -> kaspa.Transaction:
+    from kasgate_client import channel_chain as cc
+
+    wallet_script = (
+        "20ae10faeccb80e4777d9d2bf87a2d4e277f4ec8fc9adba8ca35b1b7ffa5de1331ac"
+    )
+    wallet_spk = kaspa.ScriptPublicKey(0, wallet_script)
+    channel_spk = kaspa.ScriptPublicKey(
+        0, "aa208399337dd00bc9d4037244aeca8553073d82ab5c076389c84eac0e4930b488b987"
+    )
+    coin = {
+        "address": "kaspatest:qzhpp7hvewqwgaman54ls73dfcnh7nkgljddh2x2xkcm0la9mcfnzff8ptm55",
+        "outpoint": {
+            "transactionId": "b15247f0d158488ae844c6a37bf1b5522d4731933a800ce402d533aa948a3b06",
+            "index": 2,
+        },
+        "utxoEntry": {
+            "amount": 692_357_211_000,
+            "scriptPublicKey": {"version": 0, "script": wallet_script},
+            "blockDaaScore": 1,
+            "isCoinbase": False,
+        },
+    }
+    tx = cc._tx(
+        [cc._input(coin, budget=10)],
+        [(channel_spk, 500_000_000), (wallet_spk, 691_856_291_000)],
+        2083,
+    )
+    tx.populate_genesis_covenants(
+        [kaspa.GenesisCovenantGroup(authorizing_input=0, outputs=[0])]
+    )
+    return tx
+
+
+def test_real_tn10_funding_tx_id_includes_the_covenant_binding() -> None:
+    tx = _real_funding_tx()
+    assert tx.to_dict()["outputs"][0]["covenant"]["covenantId"] == REAL_COVENANT
+    assert str(tx.id) == STALE_ID  # the SDK's cached id is stale: the bug
+    assert str(tx.finalize()) == REAL_FUNDING_ID  # the on-chain id
+    assert str(tx.id) == REAL_FUNDING_ID
+
+
+async def test_funding_plan_id_equals_the_id_the_node_assigns(env: Env) -> None:
+    from channels_support import entry
+
+    from kasgate_client.channel_chain import build_funding_tx
+
+    params = cp.ChannelParams.model_validate(
+        __import__("channels_support").gateway_params().model_dump(mode="json")
+    )
+    spk = kaspa.pay_to_address_script(kaspa.Address(BUYER_ADDRESS))
+    coin = entry("aa" * 32, 0, 1_000_00000000, BUYER_ADDRESS, spk)
+    plan = build_funding_tx(
+        [coin],
+        kaspa.PrivateKey(BUYER_KEY),
+        BUYER_ADDRESS,
+        cp.redeem_script(params, BUYER_PUB),
+        CAPACITY,
+        1,
+    )
+    node_id = str(kaspa.Transaction.from_dict(plan.tx.to_dict()).finalize())
+    assert plan.tx_id == node_id == str(plan.tx.id)
+    stale = str(
+        kaspa.Transaction.from_dict(
+            {
+                **plan.tx.to_dict(),
+                "outputs": [
+                    {**o, "covenant": None} for o in plan.tx.to_dict()["outputs"]
+                ],
+            }
+        ).finalize()
+    )
+    assert stale != plan.tx_id  # the covenant binding really is part of the id
+
+
+async def test_open_with_a_node_id_mismatch_keeps_the_real_outpoint_and_recovers(
+    env: Env,
+) -> None:
+    real_submit = env.chain.submit
+
+    async def lying_submit(tx: object) -> str:
+        await real_submit(tx)
+        return "ee" * 32  # a node id that differs from what was signed
+
+    env.chain.submit = lying_submit  # type: ignore[method-assign]
+    with pytest.raises(ChannelTransactionError, match="kasgate-channel register"):
+        await env.buyer.open(SLUG, CAPACITY)
+    (cid,) = env.buyer._store.list_ids()
+    assert env.buyer.state(cid).funding_txid == "ee" * 32
+    assert env.gw.channels == {}  # never registered
+
+    # recovery: the funding output is found by its covenant id and the record repaired, then registered
+    env.chain.submit = real_submit  # type: ignore[method-assign]
+    record = await env.buyer.register(cid)
+    on_chain = str(
+        env.chain.submitted[0].to_dict()
+        and kaspa.Transaction.from_dict(env.chain.submitted[0].to_dict()).finalize()
+    )
+    assert record.status == "open" and record.funding_txid == on_chain
+    assert record.output_index == 0 and record.open_daa == env.chain.daa
+    assert cid in env.gw.channels
+    # the repaired channel pays...
+    resp = await env.buyer.call(cid, "GET", URL)
+    assert resp.status_code == 200
+    # ...and refunds after the timeout, spending the real outpoint
+    env.chain.daa = record.open_daa + record.params.timeout_daa
+    await env.buyer.refund(cid)
+    data = env.chain.submitted[-1].to_dict()
+    assert data["inputs"][0]["previousOutpoint"]["transactionId"] == on_chain
+    assert env.buyer.state(cid).status == "refunded"
+
+
+async def test_register_repairs_a_wrong_local_txid_and_checks_the_chain(
+    env: Env,
+) -> None:
+    cid = await open_channel(env)
+    rec = env.buyer.state(cid)
+    good = rec.funding_txid
+    env.buyer._store.save(
+        rec.model_copy(update={"funding_txid": "c8" * 32, "status": "funded"})
+    )
+    env.gw.channels.clear()
+    with pytest.raises(ChannelStateError):
+        await env.buyer.register(cid, "c8" * 32)  # an id that is not on-chain
+    fixed = await env.buyer.register(cid, good)
+    assert (
+        fixed.funding_txid == good and fixed.status == "open" and cid in env.gw.channels
+    )
+    with pytest.raises(ChannelStateError):
+        await env.buyer.register("00" * 32)
+
+
+def test_cli_register_and_refund_require_the_buyer_key_file(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from kasgate_client.channel_cli import main
+
+    monkeypatch.delenv("KASGATE_BUYER_KEY_FILE", raising=False)
+    for command in ("register", "refund"):
+        assert (
+            main([command, "--channel-id", "ab" * 32, "--network", "testnet-10"]) == 2
+        )
+    assert (
+        main(
+            [
+                "register",
+                "--channel-id",
+                "ab" * 32,
+                "--network",
+                "testnet-10",
+                "--funding-txid",
+                "zz",
+            ]
+        )
+        == 2
+    )

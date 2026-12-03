@@ -96,6 +96,8 @@ class FakeChain:
             raise RuntimeError("node refused")
         self.submitted.append(tx)
         data = tx.to_dict()
+        # like the node: the id is recomputed from the transaction as submitted (covenant bindings included)
+        node_id = str(kaspa.Transaction.from_dict(data).finalize())
         for index, out in enumerate(data["outputs"]):
             spk = kaspa.ScriptPublicKey(
                 out["scriptPublicKey"]["version"], out["scriptPublicKey"]["script"]
@@ -105,7 +107,7 @@ class FakeChain:
             self.add(
                 address,
                 entry(
-                    str(tx.id),
+                    node_id,
                     index,
                     out["value"],
                     address,
@@ -114,7 +116,7 @@ class FakeChain:
                     daa=self.daa,
                 ),
             )
-        return str(tx.id)
+        return node_id
 
     async def aclose(self) -> None:
         return None
