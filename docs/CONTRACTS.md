@@ -540,3 +540,53 @@ Table `seller_reputation` (migration `0012_seller_reputation`): `seller_id`, `en
 - Every `/v1/catalog` item (also `/.well-known/x402` and `/v1/catalog/{slug}`) and every `/v1/directory` entry has `reputation: {score: int|null, success_rate: float|null, paid_calls_30d: int, distinct_payers_30d: int, tenure_days: int, updated_at: RFC3339}` and `seller: {display_name, reputation}` (seller-level, same shape). Before the first recompute, or for an endpoint with no counted calls, the reputation is score null with zero counts and `updated_at` set to the response build time.
 - `GET /v1/catalog?min_score=N` (also `/.well-known/x402`): integer 0-100; entries with a null score are excluded when it is set; anything else is `422`.
 - Cache keys moved to `kasgate:catalog:v2` and `kasgate:directory:v2` so older cached bodies without these fields are never parsed.
+
+## CONTRACT kasgate-channels-v1 — 02 ↔ 03 interfaces (PROPOSAL by 02, pending 03's agreement)
+
+Spec: `/workspace/kasgate-channels-v1.md` (LOCKED by 01). This section only pins the code-level seams the spec leaves open; where it
+disagrees with the spec, the spec wins and the item is listed under "Open points for 01". Testnet-10 only. The gateway holds no keys.
+
+### What 02 exposes (package `app.channels`, all strict Pydantic v2, async where it touches the node)
+
+| Symbol | Signature | Used by 03 for |
+|---|---|---|
+| `ChannelParamsOut` | `{network: "testnet-10", merchant_pubkey: hex32, treasury_address: str, timeout_daa: 864000, min_capacity_sompi: 500000000, price_sompi: int, artifact_sha256: hex32, voucher_tag: "KasGate-Channel-Voucher-v1"}` | response model of `GET /v1/channels/params` |
+| `channel_params(endpoint, settings) -> ChannelParamsOut` | raises `ChannelError(code="payout_not_p2pk_schnorr", http=422)` | params route (02 owns the route body; 03 mounts it with the other routers) |
+| `merchant_xonly_pubkey(payout_address: str) -> bytes` | 32-byte x-only key; `ChannelError` 422 if not a P2PK Schnorr `kaspatest:` address | params + open |
+| `expected_script_public_key(params, buyer_pubkey: bytes) -> bytes` | P2SH script public key (version‖script) of the channel compiled from the pinned source with ctor `(buyer, merchant, treasury_spk, network=0x02, timeout_daa, MAX_MINER_FEE_SOMPI)` | open check, watcher |
+| `ChannelOpenIn` | `{slug, funding_txid: hex32, output_index: int>=0, buyer_pubkey: hex32, capacity_sompi: int>=min_capacity}` (extra=forbid) | request model of `POST /v1/channels` |
+| `verify_open(engine, params, body: ChannelOpenIn) -> VerifiedOpen` | waits up to 30 s; `VerifiedOpen = {covenant_id: hex32, open_daa: int, capacity_sompi, script_public_key: hex, merchant_pubkey: hex32}`; raises `ChannelError` with `code` in {`not_found_retry` (409), `script_mismatch` (422), `amount_mismatch` (422), `no_covenant_id` (422), `below_min_capacity` (422)} | open route: 03 inserts the row only from a `VerifiedOpen` |
+| `decode_voucher_header(value: str) -> VoucherIn` | base64url (no padding) of JCS JSON `{covenant_id: hex32, sequence: int, settled_sompi: int, sig: hex64}`; `ChannelError` 402 `bad_voucher_encoding` | payment path |
+| `check_voucher(channel: ChannelSnapshot, voucher: VoucherIn, price_sompi: int, current_daa: int) -> VoucherAccepted` | pure, no I/O, no locking. Applies the spec rules in this order and raises `VoucherRejected(code)`: `channel_not_open`, `covenant_mismatch`, `bad_sequence` (≠ last+1), `bad_amount` (≠ last_settled+price), `over_capacity` (settled+fee(settled)+20_000_000+MAX_MINER_FEE_SOMPI > capacity), `too_close_to_timeout` (current_daa ≥ open_daa+timeout_daa−36000), `bad_signature` (Schnorr over the tagged digest vs buyer_pubkey) | 03 calls it **inside** its row lock, then persists `last_sequence/last_settled_sompi/last_voucher_sig` and commits before the upstream call |
+| `ChannelSnapshot` | `{covenant_id, buyer_pubkey, capacity_sompi, open_daa, timeout_daa, last_sequence, last_settled_sompi, status}` built by 03 from the locked row | |
+| `close_fee(settled) -> int` | `max(ceil(settled*15/1000), 20_000_000)` | merchant API "fee at close" display |
+| `close_by(open_daa, timeout_daa, current_daa) -> CloseBy` | `{close_by_daa: open_daa+timeout_daa−36000, refund_after_daa: open_daa+timeout_daa, approx_close_by: datetime(UTC)}` (10 DAA/s) | merchant API |
+| `run_channel_watcher(session_factory, engine, interval=60.0)` | background task; for each `open` row whose UTXO is gone, finds the spending tx and sets `status` → `closed` (close dispatch tag `ecabfcc8`) or `refunded` (refund tag `17a2027b`) plus `close_tx_id`; emits the events below | 03 starts it from the app lifespan when `CHANNELS_ENABLED` |
+| `assert_channels_allowed(settings)` | raises at startup if `CHANNELS_ENABLED` and network ≠ `kaspa:testnet-10` or `CHANNELS_TREASURY_ADDRESS` is not `kaspatest:` | config validator |
+
+Constants pinned by 02 (from research @6aaa22c): `NETWORK_BYTE = 0x02`, `MAX_MINER_FEE_SOMPI = 2_000_000`, `MIN_OUTPUT_SOMPI = 20_000_000`,
+`TIMEOUT_DAA = 864000`, `SAFETY_MARGIN_DAA = 36000`, compiler = `kaspa==2.1.0` bundled SilverScript (byte-identical to silverc v1.0.2 @7eb0463, verified on TN10).
+
+### What 02 needs in migration 0014_channels (03 owns it)
+Spec columns as listed, with these concrete types: `covenant_id CHAR(64) UNIQUE`, `slug` indexed, `merchant_id` FK, `buyer_pubkey CHAR(64)`,
+`capacity_sompi BIGINT`, `funding_tx_id CHAR(64)` + `output_index INTEGER` (UNIQUE together), `open_daa BIGINT`, `timeout_daa BIGINT`,
+`last_sequence BIGINT NOT NULL DEFAULT 0`, `last_settled_sompi BIGINT NOT NULL DEFAULT 0`, `last_voucher_sig CHAR(128) NULL`,
+`status` enum `open|closed|refunded`, `close_tx_id CHAR(64) NULL` indexed, `created_at/updated_at`. CHECKs: `last_settled_sompi <= capacity_sompi`,
+`last_sequence >= 0`. Requested additions (see open points): `script_public_key TEXT NOT NULL`, `merchant_pubkey CHAR(64) NOT NULL`,
+`price_sompi BIGINT NOT NULL` (snapshots at open, so a later payout-address or price change can't break the watcher or sequencing).
+
+### Events (03 decides delivery; 02 emits through `app.webhooks` if 03 agrees)
+`channel.opened {channel_id, slug, capacity_sompi, open_daa}`, `channel.closed {channel_id, close_tx_id, last_settled_sompi}`,
+`channel.refunded {channel_id, close_tx_id}`. No buyer or merchant key material, no voucher signatures in events.
+
+### Open points for 01 (spec vs. implementation; 02 will not redesign)
+1. `artifact_sha256 = 44ad72e7…` is the redeem-script hash of one TN10 test instance (fixed test keys). Every channel's script differs
+   (keys are compiled in), so no single artifact can match it. Proposal: `artifact_sha256` = sha256 of the pinned `channel.sil` source
+   (`76c21489e2570db2bc0ade5c46e0f6d2e6d62ce0bc3789246b26a612c71a904a`) + compiler pin; the exact-script match on open stays as specified.
+2. `max_miner_fee` is a contract constructor argument but is not in the params response; buyers can't compile an identical script
+   without it. Proposal: constant 2_000_000 sompi (as tested) and add `max_miner_fee_sompi` to params.
+3. Spec capacity rule counts the fee on top of `settled` although the contract pays the fee out of `settled`; it is stricter than the
+   contract needs (safe). Kept as specified.
+4. The contract only allows a close when `settled − fee ≥ 0.2 KAS` (i.e. settled ≥ 0.4 KAS at the floor). Vouchers below that are still
+   accepted per spec; the merchant API will show `closable: false` until then.
+5. Snapshot columns above (`script_public_key`, `merchant_pubkey`, `price_sompi`) are not in the spec's table.
