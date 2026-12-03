@@ -12,7 +12,7 @@ from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, model_validator
 
-from app.channels import close_fee
+from app.channels import close_figures
 from app.models import ChannelStatus
 from app.schemas import SLUG_RE
 
@@ -107,11 +107,13 @@ class OperatorStatement(StatementModel):
 
 
 def channel_statement_amounts(status: ChannelStatus, last_settled_sompi: int) -> tuple[int, int, int]:
-    """`(gross, fee, net)` for a closed or refunded channel, using the existing `close_fee`.
+    """`(gross, fee, net)` for a closed or refunded channel.
 
-    A close is the locked split: gross = `last_settled_sompi`, fee = `close_fee(settled)`,
-    net = merchant output 0 (`settled - fee`). A timeout refund never pays the merchant or
-    the treasury, so all three are 0 (`last_settled_sompi` stays informational on the row).
+    A close uses a3's `close_figures` (itself derived from the existing `close_fee`):
+    gross = settled, fee = output 1, net = merchant output 0. A timeout refund never
+    pays the merchant or the treasury, so all three are 0 (`last_settled_sompi` stays
+    informational on the row). Infeasible closes (`close_figures` raises) are not
+    given invented amounts.
     """
     if last_settled_sompi < 0:
         raise ValueError("last_settled_sompi must be >= 0")
@@ -119,8 +121,5 @@ def channel_statement_amounts(status: ChannelStatus, last_settled_sompi: int) ->
         return 0, 0, 0
     if status is not ChannelStatus.CLOSED:
         raise ValueError("only closed or refunded channels appear on the statement")
-    fee = close_fee(last_settled_sompi)
-    net = last_settled_sompi - fee
-    if net < 0:
-        raise ValueError("close_fee exceeds last_settled_sompi")
-    return last_settled_sompi, fee, net
+    figures = close_figures(last_settled_sompi)
+    return figures.settled_sompi, figures.close_fee_sompi, figures.merchant_output_sompi

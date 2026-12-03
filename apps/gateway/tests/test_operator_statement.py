@@ -7,7 +7,8 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from pydantic import ValidationError
 
-from app.channels import close_fee
+from app.channels import close_fee, close_figures
+from app.channels.voucher import VoucherError
 from app.models import ChannelStatus
 from app.statement import (
     STATEMENT_PAGE_DEFAULT,
@@ -105,15 +106,15 @@ def test_on_chain_and_prepaid_rows_forbid_channel_fields() -> None:
 
 def test_channel_rows_require_channel_fields_and_sum() -> None:
     settled = 40_000_000
-    fee = close_fee(settled)
+    figures = close_figures(settled)
     row = _row(
         type=StatementRowType.CHANNEL_CLOSE,
         tx_id=CHANNEL,
         channel_id=CHANNEL,
         last_settled_sompi=settled,
-        gross_sompi=settled,
-        fee_sompi=fee,
-        net_sompi=settled - fee,
+        gross_sompi=figures.settled_sompi,
+        fee_sompi=figures.close_fee_sompi,
+        net_sompi=figures.merchant_output_sompi,
     )
     assert row.type is StatementRowType.CHANNEL_CLOSE
     with pytest.raises(ValidationError, match="channel rows require"):
@@ -133,12 +134,22 @@ def test_row_rejects_extra_fields_and_loose_types() -> None:
         _row(type="settlement")
 
 
-def test_channel_statement_amounts_close_uses_existing_close_fee() -> None:
+def test_channel_statement_amounts_close_uses_a3_close_figures() -> None:
     settled = 200_000_000
-    gross, fee, net = channel_statement_amounts(ChannelStatus.CLOSED, settled)
-    assert (gross, fee, net) == (settled, close_fee(settled), settled - close_fee(settled))
-    assert fee >= 20_000_000
-    assert gross == fee + net
+    figures = close_figures(settled)
+    assert channel_statement_amounts(ChannelStatus.CLOSED, settled) == (
+        figures.settled_sompi,
+        figures.close_fee_sompi,
+        figures.merchant_output_sompi,
+    )
+    assert figures.close_fee_sompi == close_fee(settled)
+    assert figures.merchant_output_sompi + figures.treasury_output_sompi == settled
+
+
+def test_channel_statement_amounts_close_rejects_infeasible_settled() -> None:
+    with pytest.raises(VoucherError) as err:
+        channel_statement_amounts(ChannelStatus.CLOSED, 39_999_999)
+    assert err.value.code == "close_infeasible"
 
 
 def test_channel_statement_amounts_refund_is_zero_even_if_vouchered() -> None:
