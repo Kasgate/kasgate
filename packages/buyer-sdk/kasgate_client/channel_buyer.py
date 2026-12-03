@@ -16,11 +16,12 @@ import asyncio
 from collections.abc import Mapping
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, Final, Self
+from typing import Any, Final
 from urllib.parse import quote
 
 import httpx
 from pydantic import ValidationError
+from typing_extensions import Self
 
 from .channel_chain import (
     ChannelChain,
@@ -78,11 +79,12 @@ from .exceptions import (
     ReceiptMissing,
     error_details,
 )
-from .protocol import decode_header_bytes
 from .receipt import (
     ChannelDeliveryReceipt,
     DeliveryReceipt,
     parse_delivery_receipt,
+    parse_x_kasgate_receipt_header,
+    pick_header_or_trailer_receipt,
     verify_receipt,
 )
 
@@ -514,21 +516,18 @@ class ChannelBuyer:
         trailers = response.extensions.get("http_trailers") or response.extensions.get(
             "trailers"
         )
-        raw = None
+        trailer_raw = None
         if isinstance(trailers, httpx.Headers):
-            raw = trailers.get(HEADER_RECEIPT)
+            trailer_raw = trailers.get(HEADER_RECEIPT)
         elif isinstance(trailers, Mapping):
-            raw = trailers.get(HEADER_RECEIPT) or trailers.get(HEADER_RECEIPT.lower())
-        if raw is None:
-            raw = response.headers.get(HEADER_RECEIPT)
-        if not raw:
-            return None
-        try:
-            return parse_delivery_receipt(decode_header_bytes(raw))
-        except ReceiptInvalid:
-            raise
-        except Exception as exc:
-            raise ReceiptInvalid(f"X-KasGate-Receipt cannot be decoded: {exc}") from exc
+            trailer_raw = trailers.get(HEADER_RECEIPT) or trailers.get(
+                HEADER_RECEIPT.lower()
+            )
+        header_raw = response.headers.get(HEADER_RECEIPT)
+        return pick_header_or_trailer_receipt(
+            parse_x_kasgate_receipt_header(header_raw),
+            parse_x_kasgate_receipt_header(trailer_raw),
+        )
 
     async def _lookup_channel_receipt(
         self, channel_id: str, sequence: int

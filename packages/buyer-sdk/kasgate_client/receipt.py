@@ -455,9 +455,9 @@ def verify_receipt(
     valid_from <= settled_at < valid_until, or valid_until is null).
 
     A channel-paid receipt (`payment_kind="channel"`) is verified against
-    `CHANNEL_CANONICAL_FIELDS` (no `txid`). When the caller has the voucher just
-    sent, pass `channel_id`, `sequence` and `settled_sompi` so those fields are
-    required to match. On-chain and prepaid verification is unchanged.
+    `CHANNEL_CANONICAL_FIELDS` (no `txid`). `channel_id`, `sequence` and
+    `settled_sompi` are required whenever `payment_kind` is present, and must
+    equal the voucher just sent. On-chain and prepaid verification is unchanged.
     """
     parsed = parse_delivery_receipt(receipt)
     if parsed.scheme != SCHEME:
@@ -466,6 +466,10 @@ def verify_receipt(
     if expected and not isinstance(parsed, ChannelDeliveryReceipt):
         raise ReceiptInvalid("expected a channel-paid receipt")
     if isinstance(parsed, ChannelDeliveryReceipt):
+        if channel_id is None or sequence is None or settled_sompi is None:
+            raise ReceiptInvalid(
+                "channel-paid receipt requires channel_id, sequence and settled_sompi"
+            )
         _check_expected_channel(parsed, channel_id, sequence, settled_sompi)
     if not isinstance(raw_body, (bytes, bytearray)):
         raise ReceiptInvalid("raw_body must be bytes")
@@ -486,3 +490,28 @@ def verify_receipt(
     if not schnorr_verify(pubkey, prehash, signature):
         raise ReceiptInvalid("gateway_signature is not a valid BIP-340 signature over the receipt")
     return parsed
+
+def parse_x_kasgate_receipt_header(raw: str | None) -> DeliveryReceipt | ChannelDeliveryReceipt | None:
+    """Decode one `X-KasGate-Receipt` header or trailer value, or return None if it is absent."""
+    if not raw:
+        return None
+    try:
+        from .protocol import decode_header_bytes
+
+        return parse_delivery_receipt(decode_header_bytes(raw))
+    except ReceiptInvalid:
+        raise
+    except Exception as exc:
+        raise ReceiptInvalid(f"X-KasGate-Receipt cannot be decoded: {exc}") from exc
+
+
+def pick_header_or_trailer_receipt(
+    header: DeliveryReceipt | ChannelDeliveryReceipt | None,
+    trailer: DeliveryReceipt | ChannelDeliveryReceipt | None,
+) -> DeliveryReceipt | ChannelDeliveryReceipt | None:
+    """Use the header or trailer receipt. If both are present and differ, reject."""
+    if header is not None and trailer is not None:
+        if header != trailer:
+            raise ReceiptInvalid("X-KasGate-Receipt header and trailer disagree")
+        return header
+    return header if header is not None else trailer

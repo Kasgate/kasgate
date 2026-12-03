@@ -11,6 +11,9 @@ from pathlib import Path
 import httpx
 import pytest
 from channels_support import PRICE, SLUG, FakeChain, FakeGateway
+from conftest import FakeGateway as OnchainGateway
+from test_channels_buyer import Env, open_channel
+
 from kasgate_client import (
     ChannelBuyer,
     ChannelDeliveryReceipt,
@@ -33,7 +36,6 @@ from kasgate_client.receipt import (
     jcs_dumps,
     tagged_hash,
 )
-from test_channels_buyer import Env, open_channel
 
 FIXTURE_DIR = (
     Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "kasgate-receipt-v1"
@@ -162,6 +164,11 @@ def test_valid_channel_receipt_verifies_against_the_voucher() -> None:
     assert "txid" not in parsed.canonical_dict()
 
 
+def test_bare_verify_receipt_rejects_a_channel_receipt() -> None:
+    with pytest.raises(ReceiptInvalid, match="requires channel_id"):
+        verify_receipt(SIGNED, BODY, PUBKEY)
+
+
 def test_payment_kind_dropped_is_rejected() -> None:
     tampered = dict(SIGNED)
     del tampered["payment_kind"]
@@ -196,19 +203,40 @@ def test_swapped_channel_binding_is_rejected(field: str, value: str | int) -> No
 
 def test_changed_body_is_rejected() -> None:
     with pytest.raises(ReceiptInvalid, match="response_sha256"):
-        verify_receipt(SIGNED, bytes([BODY[0] ^ 1]) + BODY[1:], PUBKEY)
+        verify_receipt(
+            SIGNED,
+            bytes([BODY[0] ^ 1]) + BODY[1:],
+            PUBKEY,
+            channel_id=CHANNEL_ID,
+            sequence=SEQUENCE,
+            settled_sompi=SETTLED,
+        )
 
 
 def test_txid_present_is_rejected() -> None:
     tampered = dict(SIGNED)
     tampered["txid"] = "aa" * 32
     with pytest.raises(ReceiptInvalid, match="txid"):
-        verify_receipt(tampered, BODY, PUBKEY)
+        verify_receipt(
+            tampered,
+            BODY,
+            PUBKEY,
+            channel_id=CHANNEL_ID,
+            sequence=SEQUENCE,
+            settled_sompi=SETTLED,
+        )
 
 
 def test_wrong_key_is_rejected() -> None:
     with pytest.raises(ReceiptInvalid):
-        verify_receipt(SIGNED, BODY, WRONG_KEY)
+        verify_receipt(
+            SIGNED,
+            BODY,
+            WRONG_KEY,
+            channel_id=CHANNEL_ID,
+            sequence=SEQUENCE,
+            settled_sompi=SETTLED,
+        )
 
 
 def test_expired_key_id_is_rejected() -> None:
@@ -221,7 +249,14 @@ def test_expired_key_id_is_rejected() -> None:
         }
     ]
     with pytest.raises(ReceiptInvalid, match="validity window"):
-        verify_receipt(SIGNED, BODY, keys)
+        verify_receipt(
+            SIGNED,
+            BODY,
+            keys,
+            channel_id=CHANNEL_ID,
+            sequence=SEQUENCE,
+            settled_sompi=SETTLED,
+        )
 
 
 def test_published_key_set_is_accepted_for_a_channel_receipt() -> None:
@@ -320,6 +355,23 @@ class ReceiptGateway(FakeGateway):
                 {"X-KasGate-Receipt": encoded}
             )
             return trailed
+        if self.mode == "disagree":
+            other = sign_channel_receipt(
+                channel_fields(
+                    body=response.content,
+                    channel_id=voucher.covenant_id,
+                    sequence=voucher.sequence,
+                    settled_sompi=voucher.settled_sompi + 1,
+                    endpoint_slug=SLUG,
+                )
+            )
+            headers = httpx.Headers(response.headers)
+            headers["X-KasGate-Receipt"] = encoded
+            disagreed = httpx.Response(200, headers=headers, content=response.content)
+            disagreed.extensions["http_trailers"] = httpx.Headers(
+                {"X-KasGate-Receipt": encode_receipt(other)}
+            )
+            return disagreed
         # lookup or missing: no in-band receipt
         return httpx.Response(200, content=response.content)
 
@@ -448,3 +500,93 @@ def test_verify_receipt_requires_a_key(tmp_path: Path) -> None:
             state_dir=tmp_path / "state",
             verify_receipt=True,
         )
+
+@pytest.mark.asyncio
+async def test_channel_buyer_rejects_disagreeing_header_and_trailer(
+    tmp_path: Path,
+) -> None:
+    env = ReceiptEnv(tmp_path, mode="disagree", **verifying())
+    cid = await open_channel(env)
+    with pytest.raises(ReceiptInvalid, match="disagree"):
+        await env.buyer.call(cid, "GET", URL)
+
+
+# ------------------------------------------------------------------------------------------- on-chain client cross-kind
+
+
+def _onchain_payment_response(parsed: dict) -> str:
+    from kasgate_client import PaymentResponse
+
+    return PaymentResponse(
+        txId=parsed["signature"].txId,
+        network="kaspa:testnet-10",
+        usdValueAtSettlement="1.23456789",
+    ).to_header()
+
+
+def _onchain_paid(content: bytes, *, header: str | None = None, trailer: str | None = None):
+    def handler(_request: httpx.Request, parsed: dict) -> httpx.Response:
+        headers = {"PAYMENT-RESPONSE": _onchain_payment_response(parsed)}
+        if header is not None:
+            headers["X-KasGate-Receipt"] = header
+        response = httpx.Response(200, headers=headers, content=content)
+        if trailer is not None:
+            response.extensions["http_trailers"] = httpx.Headers(
+                {"X-KasGate-Receipt": trailer}
+            )
+        return response
+
+    return handler
+
+
+class _ChannelLookupOnchain(OnchainGateway):
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path.startswith("/v1/receipts/"):
+            self.requests.append(request)
+            return httpx.Response(200, json=SIGNED)
+        return super().__call__(request)
+
+
+@pytest.mark.asyncio
+async def test_onchain_client_rejects_a_channel_receipt_in_the_header(
+    make_client,
+) -> None:
+    gateway = OnchainGateway()
+    gateway.paid_handler = _onchain_paid(BODY, header=encode_receipt(SIGNED))
+    with pytest.raises(ReceiptInvalid):
+        await make_client(
+            gateway,
+            use_free_trials=False,
+            verify_receipt=True,
+            receipt_signing_pubkey=PUBKEY,
+        ).get("/p/kas-price")
+
+
+@pytest.mark.asyncio
+async def test_onchain_client_rejects_a_channel_receipt_in_the_trailer(
+    make_client,
+) -> None:
+    gateway = OnchainGateway()
+    gateway.paid_handler = _onchain_paid(BODY, trailer=encode_receipt(SIGNED))
+    with pytest.raises(ReceiptInvalid):
+        await make_client(
+            gateway,
+            use_free_trials=False,
+            verify_receipt=True,
+            receipt_signing_pubkey=PUBKEY,
+        ).get("/p/kas-price")
+
+
+@pytest.mark.asyncio
+async def test_onchain_client_rejects_a_channel_receipt_from_lookup(
+    make_client,
+) -> None:
+    gateway = _ChannelLookupOnchain()
+    gateway.paid_handler = _onchain_paid(BODY)
+    with pytest.raises(ReceiptInvalid):
+        await make_client(
+            gateway,
+            use_free_trials=False,
+            verify_receipt=True,
+            receipt_signing_pubkey=PUBKEY,
+        ).get("/p/kas-price")

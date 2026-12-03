@@ -120,7 +120,14 @@ from .protocol import (
     payer_proof_message,
     payment_payload,
 )
-from .receipt import DeliveryReceipt, parse_delivery_receipt, verify_receipt
+from .receipt import (
+    ChannelDeliveryReceipt,
+    DeliveryReceipt,
+    parse_delivery_receipt,
+    parse_x_kasgate_receipt_header,
+    pick_header_or_trailer_receipt,
+    verify_receipt,
+)
 from .transaction import BuiltPayment, build_payment_transaction
 from .trials import (
     HEADER_TRIAL_CALL,
@@ -1656,29 +1663,28 @@ class KasGateClient:
     ) -> DeliveryReceipt | None:
         return nested
 
-    def _receipt_from_trailer(self, response: httpx.Response) -> DeliveryReceipt | None:
+    def _receipt_from_trailer(
+        self, response: httpx.Response
+    ) -> DeliveryReceipt | ChannelDeliveryReceipt | None:
         trailers = response.extensions.get("http_trailers") or response.extensions.get(
             "trailers"
         )
-        raw = None
+        trailer_raw = None
         if isinstance(trailers, httpx.Headers):
-            raw = trailers.get(HEADER_RECEIPT)
+            trailer_raw = trailers.get(HEADER_RECEIPT)
         elif isinstance(trailers, Mapping):
-            raw = trailers.get(HEADER_RECEIPT) or trailers.get(HEADER_RECEIPT.lower())
-        if raw is None:
-            raw = response.headers.get(HEADER_RECEIPT)
-        if not raw:
-            return None
-        try:
-            from .protocol import decode_header_bytes
-
-            return parse_delivery_receipt(decode_header_bytes(raw))
-        except Exception as exc:
-            raise ReceiptInvalid(f"X-KasGate-Receipt cannot be decoded: {exc}") from exc
+            trailer_raw = trailers.get(HEADER_RECEIPT) or trailers.get(
+                HEADER_RECEIPT.lower()
+            )
+        header_raw = response.headers.get(HEADER_RECEIPT)
+        return pick_header_or_trailer_receipt(
+            parse_x_kasgate_receipt_header(header_raw),
+            parse_x_kasgate_receipt_header(trailer_raw),
+        )
 
     async def _lookup_delivery_receipt(
         self, response: httpx.Response, txid: str
-    ) -> DeliveryReceipt | None:
+    ) -> DeliveryReceipt | ChannelDeliveryReceipt | None:
         origin = self._origin(httpx.URL(str(response.url))) if response.url else None
         if origin is None:
             request = response.request
@@ -1717,7 +1723,7 @@ class KasGateClient:
         """When verify_receipt is set, require a valid kasgate-receipt-v1 (header, trailer, or GET fallback)."""
         if not self.verify_receipt:
             return
-        receipt = (
+        receipt: DeliveryReceipt | ChannelDeliveryReceipt | None = (
             nested
             if nested is not None
             else self._receipt_from_payment_header(response)
@@ -1729,6 +1735,10 @@ class KasGateClient:
         if receipt is None:
             raise ReceiptMissing(
                 f"kasgate-receipt-v1 is missing from the header, trailer, and GET {RECEIPTS_PATH}/{{txid}}"
+            )
+        if isinstance(receipt, ChannelDeliveryReceipt):
+            raise ReceiptInvalid(
+                "channel-paid receipt is not valid for an on-chain or prepaid call"
             )
         verify_receipt(receipt, response.content, self._delivery_pubkey())
 
