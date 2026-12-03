@@ -7,6 +7,7 @@ from typing import Any
 import httpx
 import pytest
 from conftest import PAYER_KEY, static_utxos
+from pydantic import ValidationError
 from kasgate_client import (
     CatalogEndpoint,
     CatalogPage,
@@ -183,10 +184,19 @@ async def test_discover_raises_on_a_malformed_or_failed_catalog() -> None:
 def test_catalog_models_ignore_unknown_fields() -> None:
     endpoint = CatalogEndpoint.model_validate({**ITEMS[0], "upstream_url": "https://secret.example"})
     assert endpoint.slug == ITEMS[0]["slug"]
-    assert not hasattr(endpoint, "upstream_url")
+    assert "upstream_url" not in endpoint.model_dump()
+    with pytest.raises(ValidationError):
+        CatalogEndpoint.model_validate({k: v for k, v in ITEMS[0].items() if k != "slug"})
+    with pytest.raises(ValidationError):
+        CatalogEndpoint.model_validate({**ITEMS[0], "price_sompi": "cheap"})
+
     page = CatalogPage.model_validate({**page_payload(ITEMS, next_cursor=None, limit=50), "treasury": "hidden"})
-    assert page.limit == 50
-    assert not hasattr(page, "treasury")
+    assert page.limit == 50 and len(page.items) == 3
+    assert "treasury" not in page.model_dump()
+    with pytest.raises(ValidationError):
+        CatalogPage.model_validate({k: v for k, v in page_payload(ITEMS, next_cursor=None, limit=50).items() if k != "network"})
+    with pytest.raises(ValidationError):
+        CatalogPage.model_validate({**page_payload(ITEMS, next_cursor=None, limit=50), "limit": "fifty"})
 
 
 def test_sync_discover() -> None:

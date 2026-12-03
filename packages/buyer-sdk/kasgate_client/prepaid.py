@@ -225,6 +225,8 @@ class PrepaidDebitHeader(X402Header):
 class PrepaidReceipt(X402Header):
     """Body of the X-KasGate-Prepaid-Receipt response header."""
 
+    model_config = ConfigDict(extra="ignore", frozen=True)
+
     debitId: uuid.UUID
     nonce: str
     amountSompi: PositiveSompiStr

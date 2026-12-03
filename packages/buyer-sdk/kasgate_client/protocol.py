@@ -161,7 +161,7 @@ class X402Header(BaseModel):
 
 
 class PlatformFee(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, str_strip_whitespace=True)
+    model_config = ConfigDict(extra="ignore", frozen=True, str_strip_whitespace=True)
 
     feeTo: str
     feeAmount: SompiStr
@@ -175,7 +175,7 @@ class PlatformFee(BaseModel):
 class PaymentRequiredExtra(BaseModel):
     """USD quote metadata locked into a challenge (USD-priced endpoints only)."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(extra="ignore", frozen=True)
 
     kasUsdRate: Annotated[str, Field(pattern=r"^[0-9]+(?:\.[0-9]+)?$")]
     quotedAt: datetime
@@ -188,6 +188,8 @@ class PaymentRequired(X402Header):
     `exact` binding; `from_header` selects the `kaspa-exact-v1` entry (the only binding this SDK pays) and still
     accepts the flat pre-v2.10 header.
     """
+
+    model_config = ConfigDict(extra="ignore", frozen=True)
 
     x402Version: int
     scheme: str
@@ -276,6 +278,8 @@ class PaymentSignature(X402Header):
 
 
 class PaymentResponse(X402Header):
+    model_config = ConfigDict(extra="ignore", frozen=True)
+
     txId: str
     settled: Literal[True] = True
     network: str
