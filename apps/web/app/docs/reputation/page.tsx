@@ -25,7 +25,7 @@ export default function ReputationDocsPage() {
         <li>Only settled paid calls count: on-chain payments and prepaid calls. Free trial calls and unpaid requests don&apos;t.</li>
         <li>The score looks at the last 30 days and is updated about every 15 minutes.</li>
         <li>A call fails if your API returns a 5xx error. Any other response counts as a success.</li>
-        <li>A score shows only once you have at least 5 distinct payers and 20 counted calls in the window. Until then, buyers see a New chip.</li>
+        <li>A score shows only once you have at least 5 distinct payers (each with at least 3 paid calls) and 20 counted calls in the window. Until then, buyers see a New chip.</li>
         <li>Payments from your own addresses don&apos;t count, and each payer counts for a limited number of calls per day.</li>
         <li>Success rate matters most. Payer variety and time on KasGate also help.</li>
       </ul>
