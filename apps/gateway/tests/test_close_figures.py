@@ -1,0 +1,109 @@
+"""Exact-sompi vectors for channel-close payout figures (KasRelay P3 a3)."""
+
+import pytest
+from pydantic import ValidationError
+
+from app.channels import CloseFigures, check_close_outputs, closable, close_fee, close_figures
+from app.channels.voucher import VoucherError
+
+# Accepted live TN10 close bb63b4e3…5995 (channel 83ae7d7b…, settled 0.18 KAS at the 0.2 KAS fee floor).
+BB63_SETTLED = 180_000_000
+BB63_MERCHANT = 160_000_000
+BB63_TREASURY = 20_000_000
+
+
+def test_close_figures_match_close_fee_and_sum_to_settled() -> None:
+    for settled in (
+        40_000_000,
+        40_000_001,
+        60_000_000,
+        180_000_000,
+        1_333_333_333,
+        1_333_333_334,
+        2_000_000_000,
+    ):
+        figures = close_figures(settled)
+        fee = close_fee(settled)
+        assert figures.close_fee_sompi == figures.treasury_output_sompi == fee
+        assert figures.merchant_output_sompi == settled - fee
+        assert figures.merchant_output_sompi + figures.treasury_output_sompi == settled
+        assert figures.settled_sompi == settled
+        assert closable(settled)
+
+
+def test_twenty_million_minimum_crossover() -> None:
+    """Last settled amount still on the 0.2 KAS floor; one sompi more is ceil(20_000_000.01)."""
+    assert close_fee(1_333_333_333) == 20_000_000
+    below = close_figures(1_333_333_333)
+    assert below.close_fee_sompi == below.treasury_output_sompi == 20_000_000
+    assert below.merchant_output_sompi == 1_313_333_333
+    above = close_figures(1_333_333_334)
+    assert above.close_fee_sompi == above.treasury_output_sompi == 20_000_001
+    assert above.merchant_output_sompi == 1_313_333_333
+
+
+def test_ceil_rounding_is_exact_integer_sompi() -> None:
+    # 1_333_333_334 * 15 / 1000 = 20_000_000.01 -> 20_000_001
+    assert close_figures(1_333_333_334).close_fee_sompi == 20_000_001
+    # 1_333_333_400 * 15 / 1000 = 20_000_001 exactly; one sompi more ceils to 20_000_002
+    assert close_fee(1_333_333_400) == 20_000_001
+    figures = close_figures(1_333_333_401)
+    assert figures.close_fee_sompi == figures.treasury_output_sompi == 20_000_002
+    assert figures.merchant_output_sompi == 1_333_333_401 - 20_000_002
+
+
+def test_closable_boundary_is_point_four_kas() -> None:
+    assert not closable(39_999_999)
+    assert closable(40_000_000)
+    edge = close_figures(40_000_000)
+    assert edge.merchant_output_sompi == 20_000_000
+    assert edge.treasury_output_sompi == 20_000_000
+    with pytest.raises(VoucherError) as err:
+        close_figures(39_999_999)
+    assert err.value.code == "close_infeasible"
+    with pytest.raises(VoucherError) as zero:
+        close_figures(0)
+    assert zero.value.code == "close_infeasible"
+
+
+def test_one_sompi_underpay_of_either_output_is_rejected() -> None:
+    assert check_close_outputs(180_000_000, 160_000_000, 20_000_000).merchant_output_sompi == 160_000_000
+    with pytest.raises(VoucherError) as merchant:
+        check_close_outputs(180_000_000, 159_999_999, 20_000_000)
+    assert merchant.value.code == "close_output_mismatch"
+    with pytest.raises(VoucherError) as treasury:
+        check_close_outputs(180_000_000, 160_000_000, 19_999_999)
+    assert treasury.value.code == "close_output_mismatch"
+    with pytest.raises(VoucherError) as edge:
+        check_close_outputs(40_000_000, 19_999_999, 20_000_000)
+    assert edge.value.code == "close_output_mismatch"
+    with pytest.raises(VoucherError) as not_closable:
+        check_close_outputs(39_999_999, 19_999_999, 20_000_000)
+    assert not_closable.value.code == "close_infeasible"
+
+
+def test_live_tn10_close_bb63b4e3_figures() -> None:
+    """Accepted live close bb63b4e3…5995: settled 180M, merchant 160M, treasury 20M."""
+    figures = close_figures(BB63_SETTLED)
+    assert figures.merchant_output_sompi == BB63_MERCHANT
+    assert figures.treasury_output_sompi == figures.close_fee_sompi == BB63_TREASURY
+    assert check_close_outputs(BB63_SETTLED, BB63_MERCHANT, BB63_TREASURY) == figures
+
+
+def test_out_of_range_settled_matches_close_fee() -> None:
+    with pytest.raises(VoucherError) as lo:
+        close_figures(-1)
+    assert lo.value.code == "out_of_range"
+    with pytest.raises(VoucherError) as hi:
+        close_figures(2**63)
+    assert hi.value.code == "out_of_range"
+
+
+def test_close_figures_model_rejects_a_mismatched_split() -> None:
+    with pytest.raises(ValidationError):
+        CloseFigures(
+            settled_sompi=180_000_000,
+            close_fee_sompi=20_000_000,
+            merchant_output_sompi=159_999_999,
+            treasury_output_sompi=20_000_000,
+        )
