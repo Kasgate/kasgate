@@ -75,7 +75,9 @@ async def load_node_health(redis: Redis, slugs: Sequence[str]) -> dict[str, Node
             if not raw:
                 continue
             state = _State.model_validate(json.loads(raw))
-            samples = await redis.zrangebyscore(_samples_key(slug), state.last_checked_at - SAMPLE_WINDOW_SECONDS, "+inf")
+            samples = await redis.zrangebyscore(
+                _samples_key(slug), state.last_checked_at - SAMPLE_WINDOW_SECONDS, "+inf"
+            )
         except (RedisError, ValueError):
             logger.warning("node health read failed for %s", slug)
             continue
