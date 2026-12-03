@@ -94,7 +94,13 @@ from .exceptions import (
     TransactionBuildError,
     UnexpectedRecipientError,
 )
-from .receipt import DeliveryReceipt, ReceiptSigningPubkey, request_sha256, verify_receipt
+from .receipt import (
+    ChannelDeliveryReceipt,
+    DeliveryReceipt,
+    ReceiptSigningPubkey,
+    request_sha256,
+    verify_receipt,
+)
 from .prepaid import (
     HEADER_BALANCE_SIGNATURE,
     HEADER_BALANCE_TIMESTAMP,
@@ -234,6 +240,7 @@ __all__ = [
     "CreditObservation",
     "CreditStatusChallenge",
     "CreditStatusRequest",
+    "ChannelDeliveryReceipt",
     "DeliveryReceipt",
     "DiscoverResult",
     "DustChangeError",

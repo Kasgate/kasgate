@@ -13,13 +13,14 @@ Voucher safety rules (the gateway accepts exactly `sequence == last + 1` and `se
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, Self
+from urllib.parse import quote
 
 import httpx
 from pydantic import ValidationError
-from typing_extensions import Self
 
 from .channel_chain import (
     ChannelChain,
@@ -60,6 +61,8 @@ from .constants import (
     DEFAULT_MAX_NETWORK_FEE_SOMPI,
     DEFAULT_MAX_PRICE_SOMPI,
     HEADER_PAYMENT_SIGNATURE,
+    HEADER_RECEIPT,
+    RECEIPTS_PATH,
     SOMPI_PER_KAS,
 )
 from .exceptions import (
@@ -71,7 +74,16 @@ from .exceptions import (
     ChannelTransactionError,
     ChannelVoucherRejectedError,
     ConfigurationError,
+    ReceiptInvalid,
+    ReceiptMissing,
     error_details,
+)
+from .protocol import decode_header_bytes
+from .receipt import (
+    ChannelDeliveryReceipt,
+    DeliveryReceipt,
+    parse_delivery_receipt,
+    verify_receipt,
 )
 
 PARAMS_PATH: Final = "/v1/channels/params"
@@ -105,6 +117,9 @@ class ChannelBuyer:
         chain: ChannelChain | None = None,
         http_client: httpx.AsyncClient | None = None,
         http_timeout: float = DEFAULT_HTTP_TIMEOUT,
+        verify_receipt: bool = False,
+        receipt_signing_pubkey: str | None = None,
+        receipt_signing_pubkeys: list[Any] | None = None,
     ) -> None:
         self.network = resolve_network(network, allow_mainnet=allow_mainnet)
         self._key = parse_private_key_hex(private_key_hex)
@@ -129,6 +144,17 @@ class ChannelBuyer:
         self.last_refund: RefundPlan | None = (
             None  # the most recent refund transaction plan (fee, feerate)
         )
+        self.verify_receipt = bool(verify_receipt)
+        self.receipt_signing_pubkey = receipt_signing_pubkey
+        self.receipt_signing_pubkeys = receipt_signing_pubkeys
+        if (
+            self.verify_receipt
+            and not self.receipt_signing_pubkey
+            and not self.receipt_signing_pubkeys
+        ):
+            raise ConfigurationError(
+                "verify_receipt=True requires receipt_signing_pubkey or receipt_signing_pubkeys"
+            )
 
     async def aclose(self) -> None:
         if self._own_http:
@@ -447,6 +473,12 @@ class ChannelBuyer:
                 rejected = self._rejection(response)
                 if rejected is None:
                     record = self._commit(record, pending)
+                    await self._enforce_delivery_receipt(
+                        response,
+                        channel_id=record.covenant_id,
+                        sequence=pending.sequence,
+                        settled_sompi=pending.settled_sompi,
+                    )
                     return response
                 reason, message = rejected
                 if reason == "bad_sequence" and pending.ambiguous:
@@ -466,6 +498,88 @@ class ChannelBuyer:
             raise ChannelStateError(
                 "channel state did not converge after a resend"
             )  # pragma: no cover
+
+    def _delivery_pubkey(self) -> str | list[Any]:
+        if self.receipt_signing_pubkeys:
+            return self.receipt_signing_pubkeys
+        if self.receipt_signing_pubkey:
+            return self.receipt_signing_pubkey
+        raise ConfigurationError(
+            "verify_receipt=True requires receipt_signing_pubkey or receipt_signing_pubkeys"
+        )
+
+    def _receipt_from_response(
+        self, response: httpx.Response
+    ) -> DeliveryReceipt | ChannelDeliveryReceipt | None:
+        trailers = response.extensions.get("http_trailers") or response.extensions.get(
+            "trailers"
+        )
+        raw = None
+        if isinstance(trailers, httpx.Headers):
+            raw = trailers.get(HEADER_RECEIPT)
+        elif isinstance(trailers, Mapping):
+            raw = trailers.get(HEADER_RECEIPT) or trailers.get(HEADER_RECEIPT.lower())
+        if raw is None:
+            raw = response.headers.get(HEADER_RECEIPT)
+        if not raw:
+            return None
+        try:
+            return parse_delivery_receipt(decode_header_bytes(raw))
+        except ReceiptInvalid:
+            raise
+        except Exception as exc:
+            raise ReceiptInvalid(f"X-KasGate-Receipt cannot be decoded: {exc}") from exc
+
+    async def _lookup_channel_receipt(
+        self, channel_id: str, sequence: int
+    ) -> DeliveryReceipt | ChannelDeliveryReceipt | None:
+        path = f"{RECEIPTS_PATH}/{quote(f'channel:{channel_id}:{sequence}', safe='')}"
+        try:
+            looked = await self._http.get(f"{self._gateway}{path}")
+        except httpx.HTTPError as exc:
+            raise ReceiptInvalid(f"receipt lookup failed: {exc}") from exc
+        if looked.status_code == 404:
+            return None
+        if looked.status_code != 200:
+            raise ReceiptInvalid(
+                f"receipt lookup failed with HTTP {looked.status_code}"
+            )
+        try:
+            return parse_delivery_receipt(looked.content)
+        except ReceiptInvalid:
+            raise
+        except Exception as exc:
+            raise ReceiptInvalid(
+                f"receipt lookup body cannot be decoded: {exc}"
+            ) from exc
+
+    async def _enforce_delivery_receipt(
+        self,
+        response: httpx.Response,
+        *,
+        channel_id: str,
+        sequence: int,
+        settled_sompi: int,
+    ) -> None:
+        """When verify_receipt is set, require a valid channel-paid kasgate-receipt-v1."""
+        if not self.verify_receipt:
+            return
+        receipt = self._receipt_from_response(response)
+        if receipt is None:
+            receipt = await self._lookup_channel_receipt(channel_id, sequence)
+        if receipt is None:
+            raise ReceiptMissing(
+                f"kasgate-receipt-v1 is missing from the header, trailer, and "
+                f"GET {RECEIPTS_PATH}/channel:<channel_id>:<sequence>"
+            )
+        verify_receipt(
+            receipt,
+            response.content,
+            self._delivery_pubkey(),
+            channel_id=channel_id,
+            sequence=sequence,
+            settled_sompi=settled_sompi,
+        )
 
     @staticmethod
     def _rejection(response: httpx.Response) -> tuple[str, str] | None:

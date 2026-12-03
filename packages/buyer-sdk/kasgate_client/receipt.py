@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from datetime import datetime
 from typing import Any, Mapping, Sequence
@@ -27,6 +28,20 @@ CANONICAL_FIELDS = (
     "settled_at",
     "txid",
 )
+CHANNEL_CANONICAL_FIELDS = (
+    "channel_id",
+    "endpoint_slug",
+    "key_id",
+    "payment_kind",
+    "request_sha256",
+    "response_sha256",
+    "response_status",
+    "scheme",
+    "sequence",
+    "settled_at",
+    "settled_sompi",
+)
+PAYMENT_KIND_CHANNEL = "channel"
 
 # secp256k1
 _P = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFC2F
@@ -232,6 +247,74 @@ class DeliveryReceipt(BaseModel):
         return {name: getattr(self, name) for name in CANONICAL_FIELDS}
 
 
+class ChannelDeliveryReceipt(BaseModel):
+    """The kasgate-receipt-v1 object for a channel-paid call, including sibling `gateway_signature`.
+
+    `txid` is not a field and must be absent from the input; `gateway_signature` is not in the
+    signed JCS body. On-chain and prepaid receipts stay on `DeliveryReceipt`.
+    """
+
+    model_config = ConfigDict(extra="ignore", frozen=True, strict=True)
+
+    channel_id: StrictStr
+    endpoint_slug: StrictStr
+    key_id: StrictStr
+    payment_kind: StrictStr
+    request_sha256: StrictStr
+    response_sha256: StrictStr
+    response_status: StrictInt
+    scheme: StrictStr
+    sequence: StrictInt
+    settled_at: StrictStr
+    settled_sompi: StrictInt
+    gateway_signature: StrictStr
+
+    @field_validator("scheme")
+    @classmethod
+    def _scheme(cls, value: str) -> str:
+        if value != SCHEME:
+            raise ValueError(f"scheme must be {SCHEME}")
+        return value
+
+    @field_validator("payment_kind")
+    @classmethod
+    def _kind(cls, value: str) -> str:
+        if value != PAYMENT_KIND_CHANNEL:
+            raise ValueError("payment_kind must be 'channel'")
+        return value
+
+    @field_validator("channel_id", "key_id", "request_sha256", "response_sha256")
+    @classmethod
+    def _hex32(cls, value: str) -> str:
+        if HEX32_RE.fullmatch(value) is None:
+            raise ValueError("must be 32-byte lowercase hex")
+        return value
+
+    @field_validator("gateway_signature")
+    @classmethod
+    def _sig(cls, value: str) -> str:
+        if HEX64_RE.fullmatch(value) is None:
+            raise ValueError("gateway_signature must be 64-byte lowercase hex")
+        return value
+
+    @field_validator("settled_at")
+    @classmethod
+    def _settled(cls, value: str) -> str:
+        if SETTLED_AT_RE.fullmatch(value) is None:
+            raise ValueError("settled_at must be RFC 3339 UTC with milliseconds and a Z suffix")
+        return value
+
+    @field_validator("sequence", "settled_sompi")
+    @classmethod
+    def _positive_int(cls, value: int) -> int:
+        if value < 1:
+            raise ValueError("must be an integer >= 1")
+        return value
+
+    def canonical_dict(self) -> dict[str, str | int]:
+        return {name: getattr(self, name) for name in CHANNEL_CANONICAL_FIELDS}
+
+
 class PaymentKasGateExtensions(BaseModel):
     """`extensions.kasgate` on PAYMENT-RESPONSE. Extra keys (e.g. platformFeeSompi) are preserved."""
 
@@ -256,23 +339,42 @@ def request_sha256(method: str, target: str, raw_body: bytes) -> str:
     return hashlib.sha256(f"{method.upper()}\n{target}\n{body_digest}".encode("utf-8")).hexdigest()
 
 
-def parse_delivery_receipt(value: Any) -> DeliveryReceipt:
+def parse_delivery_receipt(value: Any) -> DeliveryReceipt | ChannelDeliveryReceipt:
+    """Decode an on-chain/prepaid receipt or a channel-paid receipt.
+
+    The discriminator is `payment_kind`. A channel receipt must have `payment_kind="channel"`
+    and must not include `txid`. On-chain and prepaid receipts have no `payment_kind` and still
+    require `txid`; their parse path is unchanged.
+    """
+    if isinstance(value, (DeliveryReceipt, ChannelDeliveryReceipt)):
+        return value
     try:
-        if isinstance(value, DeliveryReceipt):
-            return value
         if isinstance(value, (bytes, bytearray)):
-            return DeliveryReceipt.model_validate_json(bytes(value))
-        if isinstance(value, str):
-            return DeliveryReceipt.model_validate_json(value)
-        if isinstance(value, Mapping):
-            return DeliveryReceipt.model_validate(value)
+            payload: Any = json.loads(bytes(value))
+        elif isinstance(value, str):
+            payload = json.loads(value)
+        elif isinstance(value, Mapping):
+            payload = dict(value)
+        else:
+            raise ReceiptInvalid("receipt cannot be decoded")
+        if not isinstance(payload, dict):
+            raise ReceiptInvalid("receipt cannot be decoded")
+        if "payment_kind" in payload:
+            if payload["payment_kind"] != PAYMENT_KIND_CHANNEL:
+                raise ReceiptInvalid("payment_kind must be 'channel' when present")
+            if "txid" in payload:
+                raise ReceiptInvalid("channel receipt must not include txid")
+            return ChannelDeliveryReceipt.model_validate(payload)
+        return DeliveryReceipt.model_validate(payload)
+    except ReceiptInvalid:
+        raise
     except Exception as exc:
         raise ReceiptInvalid(f"receipt cannot be decoded: {exc}") from exc
-    raise ReceiptInvalid("receipt cannot be decoded")
 
 
 def _resolve_pubkey(
-    receipt: DeliveryReceipt, gateway_pubkey: str | ReceiptSigningPubkey | Sequence[Any]
+    receipt: DeliveryReceipt | ChannelDeliveryReceipt,
+    gateway_pubkey: str | ReceiptSigningPubkey | Sequence[Any],
 ) -> bytes:
     if isinstance(gateway_pubkey, str):
         key = gateway_pubkey.strip().lower()
@@ -317,20 +419,54 @@ def _resolve_pubkey(
     raise ReceiptInvalid("receipt key_id is not in receipt_signing_pubkeys")
 
 
+def _check_expected_channel(
+    receipt: ChannelDeliveryReceipt,
+    channel_id: str | None,
+    sequence: int | None,
+    settled_sompi: int | None,
+) -> None:
+    if channel_id is not None and receipt.channel_id != channel_id:
+        raise ReceiptInvalid(
+            f"channel_id {receipt.channel_id} does not match the voucher covenant_id {channel_id}"
+        )
+    if sequence is not None and receipt.sequence != sequence:
+        raise ReceiptInvalid(
+            f"sequence {receipt.sequence} does not match the voucher sequence {sequence}"
+        )
+    if settled_sompi is not None and receipt.settled_sompi != settled_sompi:
+        raise ReceiptInvalid(
+            f"settled_sompi {receipt.settled_sompi} does not match the voucher settled_sompi {settled_sompi}"
+        )
+
+
 def verify_receipt(
     receipt: Any,
     raw_body: bytes | bytearray,
     gateway_pubkey: str | ReceiptSigningPubkey | Sequence[Any],
-) -> DeliveryReceipt:
+    *,
+    channel_id: str | None = None,
+    sequence: int | None = None,
+    settled_sompi: int | None = None,
+) -> DeliveryReceipt | ChannelDeliveryReceipt:
     """Stateless kasgate-receipt-v1 check: scheme, body SHA-256, JCS, tagged hash, BIP-340.
 
     `gateway_pubkey` is a 32-byte lowercase hex x-only pubkey, or the published
     `receipt_signing_pubkeys` list (a `key_id` entry is accepted when
     valid_from <= settled_at < valid_until, or valid_until is null).
+
+    A channel-paid receipt (`payment_kind="channel"`) is verified against
+    `CHANNEL_CANONICAL_FIELDS` (no `txid`). When the caller has the voucher just
+    sent, pass `channel_id`, `sequence` and `settled_sompi` so those fields are
+    required to match. On-chain and prepaid verification is unchanged.
     """
     parsed = parse_delivery_receipt(receipt)
     if parsed.scheme != SCHEME:
         raise ReceiptInvalid(f"scheme must be {SCHEME}")
+    expected = channel_id is not None or sequence is not None or settled_sompi is not None
+    if expected and not isinstance(parsed, ChannelDeliveryReceipt):
+        raise ReceiptInvalid("expected a channel-paid receipt")
+    if isinstance(parsed, ChannelDeliveryReceipt):
+        _check_expected_channel(parsed, channel_id, sequence, settled_sompi)
     if not isinstance(raw_body, (bytes, bytearray)):
         raise ReceiptInvalid("raw_body must be bytes")
     body = bytes(raw_body)
