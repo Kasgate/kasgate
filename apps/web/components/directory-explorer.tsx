@@ -8,6 +8,7 @@ import { ROLE_LABELS, parseRole } from "@/lib/node-health";
 import { MIN_SCORE_OPTIONS, meetsMinScore, parseMinScore } from "@/lib/reputation";
 import { AGENT_ROLES, type DirectoryEntry } from "@/lib/types";
 import { CopyButton } from "./copy-button";
+import { DemoChip } from "./demo-chip";
 import { NodeHealthBadge } from "./node-health-badge";
 import { ReputationChip } from "./reputation-chip";
 
@@ -116,6 +117,7 @@ export function DirectoryExplorer({ entries }: { entries: DirectoryEntry[] }) {
               </div>
               {e.description ? <p className="mt-2 line-clamp-3 text-sm text-zinc-400">{e.description}</p> : null}
               <div className="mt-3 flex flex-wrap items-center gap-2">
+                <DemoChip slug={e.slug} />
                 <ReputationChip reputation={e.reputation} />
                 <NodeHealthBadge health={e.node_health} />
                 {e.category ? <span className="badge border-zinc-700 bg-zinc-900 text-zinc-400">{e.category}</span> : null}
