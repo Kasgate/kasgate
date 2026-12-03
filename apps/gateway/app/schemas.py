@@ -1050,8 +1050,17 @@ class AuthVerifyRequest(StrictModel):
 # ---------------------------------------------------------------- endpoints
 
 
-AgentRole = Literal["research", "finance", "coding", "media", "scraping", "data", "agent-worker"]
-AGENT_ROLES: tuple[str, ...] = ("research", "finance", "coding", "media", "scraping", "data", "agent-worker")
+AgentRole = Literal["research", "finance", "coding", "media", "scraping", "data", "agent-worker", "kaspa-node"]
+AGENT_ROLES: tuple[str, ...] = (
+    "research",
+    "finance",
+    "coding",
+    "media",
+    "scraping",
+    "data",
+    "agent-worker",
+    "kaspa-node",
+)
 
 
 PricingMode = Literal["flat", "metered"]
@@ -1540,6 +1549,15 @@ class Reputation(StrictModel):
     updated_at: datetime
 
 
+class NodeHealth(StrictModel):
+    """kasrelay-v1: all fields null = not checked yet; a failed check leaves is_synced and latency_ms null."""
+
+    is_synced: bool | None = None
+    latency_ms: int | None = Field(default=None, ge=0)
+    uptime_24h: float | None = Field(default=None, ge=0, le=1)
+    last_checked_at: datetime | None = None
+
+
 class SellerInfo(StrictModel):
     display_name: str
     reputation: Reputation
@@ -1551,6 +1569,7 @@ class DirectoryEntry(BaseModel):
     description: str | None
     category: str | None
     agent_roles: list[str] = Field(default_factory=list)
+    node_health: NodeHealth | None = None
     merchant_display_name: str
     pay_to: str
     price_currency: PriceCurrency
@@ -1609,6 +1628,7 @@ class CatalogEndpoint(StrictModel):
     description: str | None
     category: str | None = None
     agent_roles: list[str] = Field(default_factory=list)
+    node_health: NodeHealth | None = None
     pricing_mode: str = "flat"
     unit: str | None = None
     price_per_unit_kas: str | None = None

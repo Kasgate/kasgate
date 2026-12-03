@@ -541,6 +541,16 @@ Table `seller_reputation` (migration `0012_seller_reputation`): `seller_id`, `en
 - `GET /v1/catalog?min_score=N` (also `/.well-known/x402`): integer 0-100; entries with a null score are excluded when it is set; anything else is `422`.
 - Cache keys moved to `kasgate:catalog:v2` and `kasgate:directory:v2` so older cached bodies without these fields are never parsed.
 
+## Kaspa node health and the `kaspa-node` role (kasrelay-v1, section B)
+Testnet. Additive: no existing field changes.
+
+- Role: `kaspa-node` (Kaspa Node / RPC) joins `AGENT_ROLES`. `GET /v1/catalog?role=kaspa-node`, `/.well-known/x402?role=` and `/v1/directory?role=` accept it; any role outside the set is `422`. The `endpoints.agent_roles_known` check constraint is widened in migration `0013_kaspa_node_role` (constraint only, no new table).
+- Health job (`NODE_HEALTH_JOB_ENABLED`, default true; `NODE_HEALTH_INTERVAL_SECONDS`, default 60): every interval it probes `GET {upstream_url}/v1/info` of ACTIVE, publicly listed `kaspa-node` endpoints of active merchants, directly at the origin (no paywall, no charge), with the stored `X-KasGate-Origin-Secret` upstream header and a 5 s timeout, through the SSRF-guarded upstream client. At most 10 probes run at once.
+- Backoff: after the n-th consecutive failure the next probe is due in `min(600, 60 * 2^(n-1))` seconds (60 s, 2 min, 4 min, ... 10 min cap); a success resets to the interval.
+- Success = HTTP 2xx with a JSON object; `isSynced` (bool) gives `is_synced`, `virtualDaaScore` is stored. Anything else (timeout, connect error, non-2xx, bad JSON) is a failure. The origin secret is never logged or returned; failures log only the slug and the exception class.
+- Storage: Redis only. `kasgate:node_health:v1:{slug}` (JSON state: is_synced, latency_ms, last_checked_at, virtual_daa_score, failures, next_due_at) and `kasgate:node_health:samples:v1:{slug}` (sorted set of the last 24 h of check results). `uptime_24h` = successful samples / samples in the last 24 h.
+- API: `node_health: {is_synced: bool|null, latency_ms: int|null, uptime_24h: float|null, last_checked_at: RFC3339|null}` on every `/v1/catalog` item (also `/v1/catalog/{slug}` and `/.well-known/x402`) and `/v1/directory` entry of a `kaspa-node` endpoint; the key is `null` for every other endpoint. Before the first check all four values are null. After a failed check `is_synced` and `latency_ms` are null (Down), `uptime_24h` and `last_checked_at` are set. Values follow the existing 30 s catalog/directory cache.
+
 ## CONTRACT kasgate-channels-v1 — 02 ↔ 03 interfaces (AGREED by 03; 01 rulings applied)
 
 Spec: `/workspace/kasgate-channels-v1.md` (LOCKED by 01). This section pins the code-level seams; 03 may supersede it with the

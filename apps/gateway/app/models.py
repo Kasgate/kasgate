@@ -222,7 +222,8 @@ class Endpoint(TimestampMixin, Base):
         ),
         Index("ix_endpoints_agent_roles", "agent_roles", postgresql_using="gin"),
         CheckConstraint(
-            "agent_roles <@ ARRAY['research', 'finance', 'coding', 'media', 'scraping', 'data', 'agent-worker']"
+            "agent_roles <@ ARRAY['research', 'finance', 'coding', 'media', 'scraping', 'data', 'agent-worker', "
+            "'kaspa-node']"
             "::varchar[]",
             name="agent_roles_known",
         ),
