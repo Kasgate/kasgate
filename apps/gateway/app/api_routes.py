@@ -460,19 +460,37 @@ async def create_endpoint(payload: EndpointCreate, merchant: CurrentMerchant, se
     raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="could not allocate a unique slug")
 
 
-@router.get("/endpoints", response_model=list[EndpointRead], tags=["endpoints"])
-async def list_endpoints(merchant: CurrentMerchant, session: DbSession) -> list[EndpointRead]:
-    rows = (
-        await session.execute(
-            select(Endpoint).where(Endpoint.merchant_id == merchant.id).order_by(Endpoint.created_at, Endpoint.id)
+async def _reads_with_node_health(redis: Redis, endpoints: list[Endpoint]) -> list[EndpointRead]:
+    """EndpointRead with `node_health` (same shape and semantics as the catalog; null for non kaspa-node endpoints)."""
+    health = await load_node_health(redis, [e.slug for e in endpoints if "kaspa-node" in e.agent_roles])
+    return [
+        EndpointRead.model_validate(endpoint).model_copy(
+            update={"node_health": node_health_for(endpoint.agent_roles, endpoint.slug, health)}
         )
-    ).scalars()
-    return [EndpointRead.model_validate(row) for row in rows]
+        for endpoint in endpoints
+    ]
+
+
+@router.get("/endpoints", response_model=list[EndpointRead], tags=["endpoints"])
+async def list_endpoints(
+    merchant: CurrentMerchant, session: DbSession, redis: Annotated[Redis, Depends(get_redis)]
+) -> list[EndpointRead]:
+    rows = list(
+        (
+            await session.execute(
+                select(Endpoint).where(Endpoint.merchant_id == merchant.id).order_by(Endpoint.created_at, Endpoint.id)
+            )
+        ).scalars()
+    )
+    return await _reads_with_node_health(redis, rows)
 
 
 @router.get("/endpoints/{endpoint_id}", response_model=EndpointRead, tags=["endpoints"])
-async def read_endpoint(endpoint_id: uuid.UUID, merchant: CurrentMerchant, session: DbSession) -> EndpointRead:
-    return EndpointRead.model_validate(await _owned_endpoint(session, merchant, endpoint_id))
+async def read_endpoint(
+    endpoint_id: uuid.UUID, merchant: CurrentMerchant, session: DbSession, redis: Annotated[Redis, Depends(get_redis)]
+) -> EndpointRead:
+    (read,) = await _reads_with_node_health(redis, [await _owned_endpoint(session, merchant, endpoint_id)])
+    return read
 
 
 _NON_NULLABLE_UPDATE_FIELDS = frozenset(

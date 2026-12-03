@@ -550,6 +550,7 @@ Testnet. Additive: no existing field changes.
 - Success = HTTP 2xx with a JSON object; `isSynced` (bool) gives `is_synced`, `virtualDaaScore` is stored. Anything else (timeout, connect error, non-2xx, bad JSON) is a failure. The origin secret is never logged or returned; failures log only the slug and the exception class.
 - Storage: Redis only. `kasgate:node_health:v1:{slug}` (JSON state: is_synced, latency_ms, last_checked_at, virtual_daa_score, failures, next_due_at) and `kasgate:node_health:samples:v1:{slug}` (sorted set of the last 24 h of check results). `uptime_24h` = successful samples / samples in the last 24 h.
 - API: `node_health: {is_synced: bool|null, latency_ms: int|null, uptime_24h: float|null, last_checked_at: RFC3339|null}` on every `/v1/catalog` item (also `/v1/catalog/{slug}` and `/.well-known/x402`) and `/v1/directory` entry of a `kaspa-node` endpoint; the key is `null` for every other endpoint. Before the first check all four values are null. After a failed check `is_synced` and `latency_ms` are null (Down), `uptime_24h` and `last_checked_at` are set. Values follow the existing 30 s catalog/directory cache.
+- Merchant reads: the same `node_health` object (same semantics, read live from Redis, no cache) is on `EndpointRead` from `GET /v1/endpoints` and `GET /v1/endpoints/{id}`; `null` for every non `kaspa-node` endpoint.
 
 ## CONTRACT kasgate-channels-v1 — 02 ↔ 03 interfaces (AGREED by 03; 01 rulings applied)
 

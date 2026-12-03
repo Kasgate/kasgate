@@ -1250,6 +1250,8 @@ class EndpointRead(ReadModel):
     prepaid_expiry_days: int | None = None
     created_at: datetime
     updated_at: datetime
+    node_health: "NodeHealth | None" = None
+    """kasrelay-v1: same object as on catalog/directory entries for kaspa-node endpoints; null otherwise."""
 
     @computed_field  # type: ignore[prop-decorator]
     @property

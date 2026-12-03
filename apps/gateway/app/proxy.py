@@ -79,14 +79,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from app.channel_gateway import (
-    ChannelRuleError,
-    channel_offer_for,
-    channel_rejection,
-    channels_backend,
-    enforce_channel_rules,
-    snapshot_of,
-)
+from app.channel_gateway import channel_offer_for, channel_rejection, channels_enabled, snapshot_of
+from app.channels import ChannelError, VoucherRejected, check_voucher, decode_voucher_header
 from app.config import Settings, get_settings
 from app.deps import (
     PaymentVerifier,
@@ -1136,7 +1130,7 @@ async def _challenge_error(
         offer=offer,
         exact=exact,
         envelope=envelope,
-        channel=channel_offer_for(request, endpoint),
+        channel=channel_offer_for(endpoint),
     )
 
 
@@ -1486,7 +1480,7 @@ async def _paywalled_proxy(
             return await _channel_failure(
                 request,
                 redis,
-                channel_offer_for(request, endpoint),
+                channel_offer_for(endpoint),
                 "invalid_payment_header",
                 f"send {HEADER_CHANNEL_VOUCHER} alone",
             )
@@ -2649,8 +2643,6 @@ async def _release_prepaid_lock(redis: Redis, nonce: str) -> None:
 
 # ---------------------------------------------------------------- covenant channels (kasgate-channels-v1, testnet-10)
 
-MAX_CHANNEL_VOUCHER_HEADER_BYTES: Final = 1024
-
 
 async def _channel_failure(
     request: Request, redis: Redis, offer: ChannelOffer | None, reason: str, message: str
@@ -2674,23 +2666,19 @@ async def _pay_with_channel(
     path: str,
     header: str,
 ) -> Response:
-    """Accept one voucher under a row lock, COMMIT it, then forward. Upstream failure never rolls the voucher back.
+    """Accept one voucher under a row lock (02's `check_voucher`), COMMIT it, then forward.
 
-    No settlement, prepaid debit or signed receipt is written for a channel call (excluded from reputation v1).
+    An upstream 5xx or failure never rolls the voucher back. No settlement, prepaid debit or signed receipt is written
+    for a channel call (excluded from reputation v1 and kasgate-receipt-v1).
     """
-    backend = channels_backend(request)
-    offer = channel_offer_for(request, endpoint)
+    offer = channel_offer_for(endpoint)
     slug = endpoint.slug
-    if backend is None:
-        return await _channel_failure(request, redis, offer, "channels_unavailable", "channels are not enabled")
-    if len(header) > MAX_CHANNEL_VOUCHER_HEADER_BYTES:
-        return await _channel_failure(request, redis, offer, "bad_voucher_encoding", "voucher header too large")
+    if not channels_enabled():
+        return await _channel_failure(request, redis, offer, "channels_disabled", "channels are not enabled")
     try:
-        voucher = backend.decode_voucher_header(header)
-    except backend.channel_error:
-        return await _channel_failure(
-            request, redis, offer, "bad_voucher_encoding", f"{HEADER_CHANNEL_VOUCHER} is malformed"
-        )
+        voucher = decode_voucher_header(header)
+    except ChannelError as exc:
+        return await _channel_failure(request, redis, offer, exc.code, exc.detail)
     try:
         prepared = await _prepare_upstream(request, endpoint, path)
     except RequestRejectedError as exc:
@@ -2710,20 +2698,14 @@ async def _pay_with_channel(
             return await _channel_failure(
                 request, redis, offer, "channel_not_found", "no channel with this covenant_id for this endpoint"
             )
-        snapshot = snapshot_of(channel)
         try:
-            enforce_channel_rules(snapshot, voucher, channel.price_sompi, current_daa)
-            backend.check_voucher(snapshot, voucher, channel.price_sompi, current_daa)
-        except ChannelRuleError as exc:
+            accepted = check_voucher(snapshot_of(channel), voucher, channel.price_sompi, current_daa)
+        except VoucherRejected as exc:
             await session.rollback()
-            return await _channel_failure(request, redis, offer, exc.code, exc.message)
-        except backend.voucher_rejected as exc:
-            await session.rollback()
-            code = str(getattr(exc, "code", "bad_signature"))
-            return await _channel_failure(request, redis, offer, code, "the voucher was rejected")
-        channel.last_sequence = voucher.sequence
-        channel.last_settled_sompi = voucher.settled_sompi
-        channel.last_voucher_sig = voucher.sig
+            return await _channel_failure(request, redis, offer, exc.code, exc.detail)
+        channel.last_sequence = accepted.sequence
+        channel.last_settled_sompi = accepted.settled_sompi
+        channel.last_voucher_sig = accepted.sig
         await session.commit()
     except SQLAlchemyError:
         await session.rollback()
