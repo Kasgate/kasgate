@@ -63,7 +63,11 @@ PositiveSompi = Annotated[StrictInt, Field(gt=0, le=MAX_SCRIPT_INT)]
 
 def close_fee(settled_sompi: int) -> int:
     """Treasury fee for a close: max(ceil(settled * 15 / 1000), 20_000_000), exact to the sompi."""
-    if not 0 <= settled_sompi <= MAX_SCRIPT_INT:
+    if (
+        isinstance(settled_sompi, bool)
+        or not isinstance(settled_sompi, int)
+        or not 0 <= settled_sompi <= MAX_SCRIPT_INT
+    ):
         raise VoucherError("out_of_range", "settled_sompi outside 0..2**63-1")
     percent = -(-settled_sompi * _FEE_NUM // _FEE_DEN)
     return max(percent, FEE_FLOOR_SOMPI)
