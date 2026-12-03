@@ -82,6 +82,7 @@ from .exceptions import (
 from .receipt import (
     ChannelDeliveryReceipt,
     DeliveryReceipt,
+    normalize_request_target,
     parse_delivery_receipt,
     parse_x_kasgate_receipt_header,
     pick_header_or_trailer_receipt,
@@ -571,6 +572,7 @@ class ChannelBuyer:
                 f"kasgate-receipt-v1 is missing from the header, trailer, and "
                 f"GET {RECEIPTS_PATH}/channel:<channel_id>:<sequence>"
             )
+        sent = response.request
         verify_receipt(
             receipt,
             response.content,
@@ -578,6 +580,11 @@ class ChannelBuyer:
             channel_id=channel_id,
             sequence=sequence,
             settled_sompi=settled_sompi,
+            request_method=sent.method,
+            request_target=normalize_request_target(
+                sent.url.raw_path.decode("latin-1")
+            ),
+            request_body=sent.content or b"",
         )
 
     @staticmethod
