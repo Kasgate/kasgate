@@ -48,6 +48,34 @@ export const MAX_RETRY_AFTER_SECONDS = 10;
 export const DEFAULT_MAX_NETWORK_FEE_SOMPI = 5_000_000n; // 0.05 KAS
 export const DEFAULT_UTXO_QUARANTINE_MS = 180_000;
 
+// kasgate-channels-v1 (testnet-10 only). Derived from apps/gateway/app/channels/{covenant,voucher,params}.py
+// and packages/buyer-sdk/kasgate_client/{channel_protocol,channel_chain}.py. Do not invent new values.
+export const CHANNEL_SCHEME = "kasgate-channel-v1";
+export const HEADER_CHANNEL_VOUCHER = "X-KasGate-Channel-Voucher";
+export const CHANNEL_VOUCHER_TAG = "KasGate-Channel-Voucher-v1";
+export const CHANNEL_SOURCE_SHA256 =
+  "76c21489e2570db2bc0ade5c46e0f6d2e6d62ce0bc3789246b26a612c71a904a";
+export const CHANNEL_COMPILER_VERSION =
+  "kaspa==2.1.0 bundled SilverScript (byte-identical to silverc v1.0.2 @7eb0463)";
+export const CHANNEL_TIMEOUT_DAA = 864_000n;
+export const CHANNEL_SAFETY_MARGIN_DAA = 36_000n;
+export const CHANNEL_MIN_CAPACITY_SOMPI = 500_000_000n; // 5 KAS
+export const CHANNEL_MAX_MINER_FEE_SOMPI = 2_000_000n;
+export const CHANNEL_FEE_FLOOR_SOMPI = DEFAULT_MIN_OUTPUT_SOMPI;
+export const CHANNEL_MIN_OUTPUT_SOMPI = DEFAULT_MIN_OUTPUT_SOMPI;
+export const MAX_SCRIPT_INT = 2n ** 63n - 1n;
+export const MAX_VOUCHER_HEADER_CHARS = 1024;
+export const CHANNEL_NETWORK_BYTE_TESTNET = 0x02;
+export const CHANNELS_PARAMS_PATH = "/v1/channels/params";
+
+// Feerate clamp (channel_chain.py, PRs #46/#47). MIN_RELAY_FEERATE is sompi per gram.
+export const P2PK_BUDGET = 10n;
+export const CONTRACT_BUDGET = 60n;
+export const GRAMS_PER_BUDGET_UNIT = 100n;
+export const FEE_MASS_SLACK = 200n;
+export const MAX_STANDARD_MASS = 100_000n;
+export const MIN_RELAY_FEERATE = 100n;
+
 export const HEADER_BALANCE_TIMESTAMP = "X-KasGate-Balance-Timestamp";
 export const HEADER_BALANCE_SIGNATURE = "X-KasGate-Balance-Signature";
 export const PREPAID_BALANCE_READ_PURPOSE = "kasgate:v1:prepaid-balance-read";
