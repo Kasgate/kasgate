@@ -1,4 +1,4 @@
-"""BIP-340 Schnorr signature verification over secp256k1 (verification only, no secret material).
+"""BIP-340 Schnorr signature verification and signing over secp256k1.
 
 kaspa-x402 `kaspa-exact-v2` signs two 32-byte digests with BIP-340 Schnorr: the per-input Kaspa sighash and the
 off-chain request-authorization digest. The `kaspa` Python SDK can sign a raw digest (`sign_script_hash`) but only
@@ -18,6 +18,11 @@ _G: Final = (
 )
 
 Point = tuple[int, int] | None
+
+
+def tagged_hash(tag: str, message: bytes) -> bytes:
+    """BIP-340 tagged hash: SHA256(SHA256(tag) || SHA256(tag) || message)."""
+    return _tagged_hash(tag, message)
 
 
 def _tagged_hash(tag: str, message: bytes) -> bytes:
@@ -81,3 +86,42 @@ def verify_schnorr_hex(digest_hex: str, public_key_hex: str, signature_hex: str)
         return verify_schnorr(bytes.fromhex(digest_hex), bytes.fromhex(public_key_hex), bytes.fromhex(signature_hex))
     except ValueError:
         return False
+
+
+def public_key_from_secret(secret: bytes) -> bytes:
+    """The 32-byte x-only public key for a 32-byte secret."""
+    d = int.from_bytes(secret, "big")
+    if not 1 <= d < _N:
+        raise ValueError("secret key out of range")
+    point = _point_mul(_G, d)
+    if point is None:
+        raise ValueError("secret key out of range")
+    return point[0].to_bytes(32, "big")
+
+
+def sign_schnorr(message: bytes, secret: bytes, aux: bytes) -> bytes:
+    """BIP-340 signature (64 bytes) of a 32-byte `message` digest; `aux` is 32 bytes of auxiliary randomness."""
+    if len(message) != 32 or len(aux) != 32:
+        raise ValueError("message and aux must be 32 bytes")
+    d0 = int.from_bytes(secret, "big")
+    if not 1 <= d0 < _N:
+        raise ValueError("secret key out of range")
+    point = _point_mul(_G, d0)
+    if point is None:
+        raise ValueError("secret key out of range")
+    d = d0 if point[1] % 2 == 0 else _N - d0
+    public_key = point[0].to_bytes(32, "big")
+    t = (d ^ int.from_bytes(_tagged_hash("BIP0340/aux", aux), "big")).to_bytes(32, "big")
+    k0 = int.from_bytes(_tagged_hash("BIP0340/nonce", t + public_key + message), "big") % _N
+    if k0 == 0:
+        raise ValueError("nonce derivation failed")
+    r_point = _point_mul(_G, k0)
+    if r_point is None:
+        raise ValueError("nonce derivation failed")
+    k = k0 if r_point[1] % 2 == 0 else _N - k0
+    r_bytes = r_point[0].to_bytes(32, "big")
+    e = int.from_bytes(_tagged_hash("BIP0340/challenge", r_bytes + public_key + message), "big") % _N
+    signature = r_bytes + ((k + e * d) % _N).to_bytes(32, "big")
+    if not verify_schnorr(message, public_key, signature):
+        raise ValueError("signature self-check failed")
+    return signature

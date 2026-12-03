@@ -165,23 +165,17 @@ async def test_a_balance_signature_is_rejected_on_refunds_status_and_vice_versa(
     """A signature for one Purpose cannot be replayed on the other endpoint, even with the same headers and slug."""
     await fund(client)
     params = {"slug": "cheap", "payer_address": PAYER_ADDRESS}
-    crossed_refunds = await client.get(
-        "/v1/prepaid/refunds/status", params=params, headers=signed_headers()
-    )
+    crossed_refunds = await client.get("/v1/prepaid/refunds/status", params=params, headers=signed_headers())
     assert crossed_refunds.status_code == 401, crossed_refunds.text
     assert crossed_refunds.json()["error"] == "invalid_balance_signature"
     assert crossed_refunds.json().get("detail") is None
 
-    crossed_balance = await client.get(
-        "/v1/prepaid/balance", params=params, headers=refunds_status_headers()
-    )
+    crossed_balance = await client.get("/v1/prepaid/balance", params=params, headers=refunds_status_headers())
     assert crossed_balance.status_code == 401, crossed_balance.text
     assert crossed_balance.json()["error"] == "invalid_balance_signature"
     assert str(CREDIT_SOMPI) not in crossed_balance.text
 
-    ok_refunds = await client.get(
-        "/v1/prepaid/refunds/status", params=params, headers=refunds_status_headers()
-    )
+    ok_refunds = await client.get("/v1/prepaid/refunds/status", params=params, headers=refunds_status_headers())
     assert ok_refunds.status_code == 200, ok_refunds.text
     ok_balance = await read(client, signed_headers())
     assert ok_balance.status_code == 200 and ok_balance.json()["balance_sompi"] == str(CREDIT_SOMPI)

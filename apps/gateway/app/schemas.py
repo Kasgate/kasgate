@@ -74,6 +74,7 @@ HEADER_TRIAL_REMAINING = "X-KasGate-Trial-Remaining"
 # Failed-delivery auto-credit: on the failing response when the call was credited back to prepaid there and then.
 HEADER_FAILED_DELIVERY_CREDIT = "X-KasGate-Credit"
 HEADER_RESPONSE_HASH = "X-KasGate-Response-Hash"
+HEADER_RECEIPT = "X-KasGate-Receipt"
 # CONTRACT v2.14: failed-delivery credits returned by signed POST /v1/prepaid/credits/status.
 CREDIT_STATUS_ACTION = "credits"
 DEFAULT_CREDIT_STATUS_LIMIT = 10
@@ -1608,6 +1609,15 @@ class CatalogEndpoint(StrictModel):
     free_trial_calls: int = 0
 
 
+class ReceiptPubkey(StrictModel):
+    """One published kasgate-receipt-v1 verification key; `key_id` equals `pubkey`."""
+
+    key_id: str
+    pubkey: str
+    valid_from: str
+    valid_until: str | None = None
+
+
 class CatalogPage(StrictModel):
     catalog_version: Literal[1] = 1
     x402_version: Literal[2] = 2
@@ -1618,6 +1628,8 @@ class CatalogPage(StrictModel):
     items: list[CatalogEndpoint]
     next_cursor: str | None = None
     limit: int
+    receipt_signing_pubkey: str | None = None
+    receipt_signing_pubkeys: list[ReceiptPubkey] | None = None
 
 
 # ---------------------------------------------------------------- prepaid credit (CONTRACT v2.11)

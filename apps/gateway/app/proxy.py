@@ -120,6 +120,7 @@ from app.models import (
 )
 from app.oracle import OracleUnavailableError, usd_value
 from app.payments import PaymentVerificationError, RpcUnavailableError
+from app.receipts import finalize_settled_response
 from app.schemas import (
     HEADER_FAILED_DELIVERY_CREDIT,
     HEADER_K402_PAYMENT,
@@ -507,11 +508,14 @@ async def _read_body(request: Request) -> bytes:
         raise RequestRejectedError(413, "payload_too_large", "request body exceeds the gateway limit")
     chunks: list[bytes] = []
     size = 0
+    digest = hashlib.sha256()
     async for chunk in request.stream():
         size += len(chunk)
         if size > MAX_REQUEST_BODY_BYTES:
             raise RequestRejectedError(413, "payload_too_large", "request body exceeds the gateway limit")
         chunks.append(chunk)
+        digest.update(chunk)
+    request.state.body_sha256 = digest.hexdigest()
     return b"".join(chunks)
 
 
@@ -1394,6 +1398,20 @@ async def _settle_and_deliver(
 @router.api_route(f"{PROXY_PATH_PREFIX}/{{slug}}", methods=PROXIED_METHODS, include_in_schema=False)
 @router.api_route(f"{PROXY_PATH_PREFIX}/{{slug}}/{{path:path}}", methods=PROXIED_METHODS, include_in_schema=False)
 async def paywalled_proxy(
+    request: Request,
+    slug: str,
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    redis: Annotated[Redis, Depends(get_redis)],
+    client: Annotated[httpx.AsyncClient, Depends(get_http_client)],
+    engine: Annotated[PaymentVerifier, Depends(get_engine)],
+    oracle: Annotated[RateProvider, Depends(get_oracle)],
+    path: str = "",
+) -> Response:
+    response = await _paywalled_proxy(request, slug, session, redis, client, engine, oracle, path)
+    return await finalize_settled_response(response, request, redis, slug)
+
+
+async def _paywalled_proxy(
     request: Request,
     slug: str,
     session: Annotated[AsyncSession, Depends(get_db_session)],

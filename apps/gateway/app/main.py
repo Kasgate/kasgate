@@ -27,6 +27,7 @@ from app.oracle import KasUsdOracle
 from app.prepaid import router as prepaid_router
 from app.proxy import NoStorePaidMiddleware
 from app.proxy import router as proxy_router
+from app.receipts import router as receipts_router
 from app.refunds import router as refunds_router
 from app.schema_guard import check_database_schema
 from app.schemas import (
@@ -35,6 +36,7 @@ from app.schemas import (
     HEADER_PAYMENT_RESPONSE,
     HEADER_PAYMENT_SIGNATURE,
     HEADER_PREPAID_RECEIPT,
+    HEADER_RECEIPT,
     HEADER_RESPONSE_HASH,
     HEADER_TRIAL_LIMIT,
     HEADER_TRIAL_OFFER,
@@ -116,6 +118,7 @@ def create_app() -> FastAPI:
             HEADER_TRIAL_REMAINING,
             HEADER_FAILED_DELIVERY_CREDIT,
             HEADER_RESPONSE_HASH,
+            HEADER_RECEIPT,
         ],
         max_age=600,
     )
@@ -130,6 +133,7 @@ def create_app() -> FastAPI:
     app.include_router(feeds_router)
     app.include_router(webhooks_router)
     app.include_router(proxy_router)
+    app.include_router(receipts_router)
 
     @app.exception_handler(RateLimited)
     async def rate_limited_handler(_request: Request, exc: RateLimited) -> JSONResponse:

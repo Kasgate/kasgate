@@ -37,7 +37,7 @@ async def test_hash_absent_on_402(client: httpx.AsyncClient, seeded: Seed) -> No
     assert HEADER_RESPONSE_HASH not in response.headers
 
 
-async def test_hash_absent_on_non_2xx(
+async def test_hash_present_on_settled_non_2xx(
     client: httpx.AsyncClient, seeded: Seed, stub_engine: StubEngine, upstream: Upstream
 ) -> None:
     for status in (418, 404, 500, 502):
@@ -46,7 +46,7 @@ async def test_hash_absent_on_non_2xx(
         response = await client.get("/p/weather", headers=headers)
         assert response.status_code == status
         assert response.content == BODY
-        assert HEADER_RESPONSE_HASH not in response.headers
+        assert response.headers[HEADER_RESPONSE_HASH] == DIGEST
 
 
 async def test_hash_absent_when_disabled(

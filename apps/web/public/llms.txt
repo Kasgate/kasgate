@@ -22,6 +22,7 @@ All three headers are Base64(JSON) using the standard alphabet, padded.
   must be kasgate:v1:<nonce>. payerProof is a Schnorr signature over kasgate:v1:<nonce>:<txId>.
 - PAYMENT-RESPONSE: {txId, settled: true, network, usdValueAtSettlement}.
 - X-KasGate-Response-Hash: 64 lowercase hex SHA-256 of the exact body bytes the gateway sent
+- Signed receipt (kasgate-receipt-v1): `extensions.kasgate.receipt` in PAYMENT-RESPONSE, `receipt` in X-KasGate-Prepaid-Receipt, or the X-KasGate-Receipt trailer when streamed; fallback GET /v1/receipts/{txid}. Public keys: receipt_signing_pubkeys at /.well-known/x402
   (proxied 2xx /p/{slug} responses only, when the body is fully buffered). Omitted on streams,
   non-2xx, 402, and when the gateway has the header disabled.
 
