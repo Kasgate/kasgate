@@ -1,19 +1,26 @@
-"""Merchant operator statement models (KasRelay Phase 3 a1; route is a2).
+"""Merchant operator statement models and loader (KasRelay Phase 3 a1/a2).
 
 Reporting only, computed from existing tables. No new table, no migration, no custody,
-and no change to fee %, treasury, or mainnet settings.
+and no change to fee %, treasury, or mainnet settings. The HTTP route lives in api_routes.
 """
 
 from __future__ import annotations
 
 from datetime import datetime
+from decimal import Decimal
 from enum import StrEnum
 from typing import Annotated, Literal, Self
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, model_validator
+from sqlalchemy import BigInteger, String, case, desc, exists, func, literal, select, union_all
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql import ColumnElement
+from sqlalchemy.sql.expression import cast, null
 
 from app.channels import close_figures
-from app.models import ChannelStatus
+from app.channels.voucher import VoucherError
+from app.models import Channel, ChannelStatus, Endpoint, PrepaidDeposit, Settlement, SettlementStatus
 from app.schemas import SLUG_RE
 
 Hex64 = Annotated[StrictStr, Field(pattern=r"^[0-9a-f]{64}$")]
@@ -106,6 +113,15 @@ class OperatorStatement(StatementModel):
     rows: list[OperatorStatementRow]
 
 
+class StatementDataError(Exception):
+    """A stored channel close cannot be reported without inventing amounts."""
+
+    def __init__(self, channel_id: str, code: str) -> None:
+        self.channel_id = channel_id
+        self.code = code
+        super().__init__(f"statement data error: channel {channel_id} close is {code}")
+
+
 def channel_statement_amounts(status: ChannelStatus, last_settled_sompi: int) -> tuple[int, int, int]:
     """`(gross, fee, net)` for a closed or refunded channel.
 
@@ -123,3 +139,231 @@ def channel_statement_amounts(status: ChannelStatus, last_settled_sompi: int) ->
         raise ValueError("only closed or refunded channels appear on the statement")
     figures = close_figures(last_settled_sompi)
     return figures.settled_sompi, figures.close_fee_sompi, figures.merchant_output_sompi
+
+
+def _as_int(value: object) -> int:
+    if value is None:
+        return 0
+    if isinstance(value, bool) or not isinstance(value, int | float | Decimal):
+        raise TypeError(f"unsupported statement amount type: {type(value)!r}")
+    return int(value)
+
+
+def _endpoint_scope(slug: str | None, kind: str | None) -> list[ColumnElement[bool]]:
+    filters: list[ColumnElement[bool]] = []
+    if slug is not None:
+        filters.append(Endpoint.slug == slug)
+    if kind is not None:
+        filters.append(Endpoint.agent_roles.contains([kind]))
+    return filters
+
+
+def _channel_amounts(status: ChannelStatus, last_settled_sompi: int, channel_id: str) -> tuple[int, int, int]:
+    try:
+        return channel_statement_amounts(status, last_settled_sompi)
+    except VoucherError as exc:
+        raise StatementDataError(channel_id, exc.code) from exc
+
+
+def _status_for_row_type(row_type: StatementRowType) -> ChannelStatus:
+    if row_type is StatementRowType.CHANNEL_CLOSE:
+        return ChannelStatus.CLOSED
+    return ChannelStatus.REFUNDED
+
+
+async def load_operator_statement(
+    session: AsyncSession,
+    *,
+    merchant_id: UUID,
+    period_start: datetime,
+    period_end: datetime,
+    slug: str | None,
+    kind: str | None,
+    limit: int,
+    offset: int,
+) -> OperatorStatement:
+    """Build the statement from existing tables. Totals are period-wide aggregates, not the page sum."""
+    endpoint_scope = _endpoint_scope(slug, kind)
+    occurred = func.coalesce(Settlement.settled_at, Settlement.created_at)
+    not_prepaid = ~exists(select(PrepaidDeposit.id).where(PrepaidDeposit.settlement_id == Settlement.id))
+
+    settlement_filters = [
+        Settlement.merchant_id == merchant_id,
+        Settlement.status == SettlementStatus.SETTLED,
+        occurred >= period_start,
+        occurred < period_end,
+        not_prepaid,
+        *endpoint_scope,
+    ]
+    prepaid_filters = [
+        PrepaidDeposit.merchant_id == merchant_id,
+        PrepaidDeposit.created_at >= period_start,
+        PrepaidDeposit.created_at < period_end,
+        *endpoint_scope,
+    ]
+    channel_filters = [
+        Channel.merchant_id == merchant_id,
+        Channel.status.in_((ChannelStatus.CLOSED, ChannelStatus.REFUNDED)),
+        Channel.close_tx_id.is_not(None),
+        Channel.updated_at >= period_start,
+        Channel.updated_at < period_end,
+        *endpoint_scope,
+    ]
+
+    settlement_totals = (
+        await session.execute(
+            select(
+                func.count(Settlement.id),
+                func.coalesce(func.sum(Settlement.amount_sompi), 0),
+                func.coalesce(func.sum(Settlement.fee_amount_sompi), 0),
+                func.coalesce(func.sum(Settlement.merchant_amount_sompi), 0),
+            )
+            .join(Endpoint, Endpoint.id == Settlement.endpoint_id)
+            .where(*settlement_filters)
+        )
+    ).one()
+    prepaid_totals = (
+        await session.execute(
+            select(
+                func.count(PrepaidDeposit.id),
+                func.coalesce(func.sum(PrepaidDeposit.deposit_sompi), 0),
+                func.coalesce(func.sum(PrepaidDeposit.fee_sompi), 0),
+                func.coalesce(func.sum(PrepaidDeposit.credit_sompi), 0),
+            )
+            .join(Settlement, Settlement.id == PrepaidDeposit.settlement_id)
+            .join(Endpoint, Endpoint.id == Settlement.endpoint_id)
+            .where(*prepaid_filters)
+        )
+    ).one()
+
+    channel_rows = (
+        await session.execute(
+            select(Channel.status, Channel.last_settled_sompi, Channel.covenant_id, Channel.close_tx_id)
+            .join(Endpoint, Endpoint.slug == Channel.slug)
+            .where(*channel_filters)
+        )
+    ).all()
+    channel_amounts: dict[str, tuple[int, int, int]] = {}
+    channel_count = 0
+    channel_gross = 0
+    channel_fee = 0
+    channel_net = 0
+    for status, settled, covenant, close_tx_id in channel_rows:
+        close_tx = str(close_tx_id).strip()
+        amounts = _channel_amounts(ChannelStatus(status), _as_int(settled), str(covenant).strip())
+        channel_amounts[close_tx] = amounts
+        channel_count += 1
+        channel_gross += amounts[0]
+        channel_fee += amounts[1]
+        channel_net += amounts[2]
+
+    totals = OperatorStatementTotals(
+        row_count=_as_int(settlement_totals[0]) + _as_int(prepaid_totals[0]) + channel_count,
+        gross_sompi=_as_int(settlement_totals[1]) + _as_int(prepaid_totals[1]) + channel_gross,
+        fee_sompi=_as_int(settlement_totals[2]) + _as_int(prepaid_totals[2]) + channel_fee,
+        net_sompi=_as_int(settlement_totals[3]) + _as_int(prepaid_totals[3]) + channel_net,
+    )
+
+    none_str = cast(null(), String)
+    none_int = cast(null(), BigInteger)
+    settlement_select = (
+        select(
+            literal(StatementRowType.ON_CHAIN_SETTLEMENT.value, type_=String).label("type"),
+            occurred.label("occurred_at"),
+            Endpoint.slug.label("slug"),
+            Settlement.tx_id.label("tx_id"),
+            Settlement.amount_sompi.label("gross_sompi"),
+            Settlement.fee_amount_sompi.label("fee_sompi"),
+            Settlement.merchant_amount_sompi.label("net_sompi"),
+            none_str.label("channel_id"),
+            none_int.label("last_settled_sompi"),
+        )
+        .join(Endpoint, Endpoint.id == Settlement.endpoint_id)
+        .where(*settlement_filters)
+    )
+    prepaid_select = (
+        select(
+            literal(StatementRowType.PREPAID_DEPOSIT.value, type_=String).label("type"),
+            PrepaidDeposit.created_at.label("occurred_at"),
+            Endpoint.slug.label("slug"),
+            PrepaidDeposit.tx_id.label("tx_id"),
+            PrepaidDeposit.deposit_sompi.label("gross_sompi"),
+            PrepaidDeposit.fee_sompi.label("fee_sompi"),
+            PrepaidDeposit.credit_sompi.label("net_sompi"),
+            none_str.label("channel_id"),
+            none_int.label("last_settled_sompi"),
+        )
+        .join(Settlement, Settlement.id == PrepaidDeposit.settlement_id)
+        .join(Endpoint, Endpoint.id == Settlement.endpoint_id)
+        .where(*prepaid_filters)
+    )
+    channel_type = cast(
+        case(
+            (Channel.status == ChannelStatus.CLOSED, StatementRowType.CHANNEL_CLOSE.value),
+            (Channel.status == ChannelStatus.REFUNDED, StatementRowType.CHANNEL_REFUND.value),
+        ),
+        String,
+    )
+    channel_select = (
+        select(
+            channel_type.label("type"),
+            Channel.updated_at.label("occurred_at"),
+            Channel.slug.label("slug"),
+            func.rtrim(Channel.close_tx_id).label("tx_id"),
+            none_int.label("gross_sompi"),
+            none_int.label("fee_sompi"),
+            none_int.label("net_sompi"),
+            func.rtrim(Channel.covenant_id).label("channel_id"),
+            Channel.last_settled_sompi.label("last_settled_sompi"),
+        )
+        .join(Endpoint, Endpoint.slug == Channel.slug)
+        .where(*channel_filters)
+    )
+    unioned = union_all(settlement_select, prepaid_select, channel_select).subquery("statement_rows")
+    page = (
+        await session.execute(
+            select(unioned)
+            .order_by(desc(unioned.c.occurred_at), desc(unioned.c.tx_id), unioned.c.type.asc())
+            .limit(limit)
+            .offset(offset)
+        )
+    ).all()
+
+    rows: list[OperatorStatementRow] = []
+    for row in page:
+        row_type = StatementRowType(row.type)
+        is_channel = row_type in (StatementRowType.CHANNEL_CLOSE, StatementRowType.CHANNEL_REFUND)
+        gross, fee, net = _as_int(row.gross_sompi), _as_int(row.fee_sompi), _as_int(row.net_sompi)
+        tx_id = str(row.tx_id).strip() if is_channel else str(row.tx_id)
+        channel_id: str | None = str(row.channel_id).strip() if is_channel and row.channel_id is not None else None
+        last_settled: int | None = (
+            _as_int(row.last_settled_sompi) if is_channel and row.last_settled_sompi is not None else None
+        )
+        if is_channel:
+            if tx_id in channel_amounts:
+                gross, fee, net = channel_amounts[tx_id]
+            elif channel_id is not None and last_settled is not None:
+                gross, fee, net = _channel_amounts(_status_for_row_type(row_type), last_settled, channel_id)
+            else:
+                raise StatementDataError(channel_id or tx_id, "missing_channel_fields")
+        rows.append(
+            OperatorStatementRow(
+                type=row_type,
+                occurred_at=row.occurred_at,
+                slug=row.slug,
+                tx_id=tx_id,
+                gross_sompi=gross,
+                fee_sompi=fee,
+                net_sompi=net,
+                channel_id=channel_id,
+                last_settled_sompi=last_settled,
+            )
+        )
+    return OperatorStatement(
+        period_start=period_start,
+        period_end=period_end,
+        limit=limit,
+        offset=offset,
+        totals=totals,
+        rows=rows,
+    )
