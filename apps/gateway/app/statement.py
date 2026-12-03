@@ -56,7 +56,7 @@ class OperatorStatementQuery(StatementModel):
 
 
 class OperatorStatementRow(StatementModel):
-    """One statement line. Amounts are integer sompi from existing stored or `close_fee` values."""
+    """One statement line. Amounts are integer sompi from existing stored values or a3 `close_figures`."""
 
     type: StatementRowType
     occurred_at: datetime
