@@ -469,6 +469,7 @@ async def seed_endpoint(
     price_usd_micros: int | None = None,
     prepaid_only: bool = False,
     channels_enabled: bool = False,
+    channel_price_sompi: int | None = None,
     free_trial_calls: int = 0,
     trial_daily_cap: int = 100,
 ) -> Seed:
@@ -497,6 +498,7 @@ async def seed_endpoint(
             is_active=active,
             prepaid_only=prepaid_only,
             channels_enabled=channels_enabled,
+            channel_price_sompi=channel_price_sompi,
             free_trial_calls=free_trial_calls,
             trial_daily_cap=trial_daily_cap,
         )

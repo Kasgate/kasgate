@@ -196,7 +196,7 @@ CatalogEndpoint{slug, name, description, methods, price_currency, price_sompi, p
 `input_schema` is optional and is null today: the endpoints table has no schema column; the field is reserved and omitted-or-null rather than inferred from secrets.
 limit 1..200 (default 50); cursor is an opaque base64url token from next_cursor (422 if malformed); q is an optional case-insensitive substring on slug, name, or description (max 120).
 Only Endpoint.is_public_listed and is_active of an active Merchant are included. Never email, api keys, upstream URL, upstream headers, or merchant settlement addresses.
-Cache-Control: public, max-age=30; Redis kasgate:catalog:v2 holds the snapshot for 30 s. ETag is a strong SHA-256 of the exact JSON body of that page; If-None-Match (including the weak W/ form) yields 304 with the same ETag and Cache-Control.
+Cache-Control: public, max-age=30; Redis kasgate:catalog:v3 holds the snapshot for 30 s. ETag is a strong SHA-256 of the exact JSON body of that page; If-None-Match (including the weak W/ form) yields 304 with the same ETag and Cache-Control.
 GET /v1/catalog/{slug} returns one listed CatalogEndpoint (same caching) or 404 X402ErrorBody error=endpoint_not_found.
 GET /llms.txt is a public text/plain description of headers, the fee split (98.5% merchant output 0 / 1.5% treasury output 1, 0.2 KAS min fee, 0.6 KAS min price), the catalog URLs, and SDK/MCP usage.
 The existing GET /v1/directory DirectoryManifest is unchanged.
@@ -463,6 +463,7 @@ RFC 8785 JCS, UTF-8. `gateway_signature` is a sibling and is NOT part of the JCS
 - `response_status`: JSON number, the status sent to the client.
 - `response_sha256`: SHA-256 of the exact body bytes the client receives (after gateway transforms). Same value as `X-KasGate-Response-Hash`.
 - `request_sha256`: SHA-256 of `METHOD + "\n" + target + "\n" + sha256(raw_body).hexdigest()` where `METHOD` is uppercase, `target` is the raw path + query as received by the gateway (e.g. `/p/kaspa-address?address=kaspatest:...`), and an empty body uses SHA-256 of zero bytes. No host header (CDN/proxy host must not break the hash).
+- The `target` is the path the gateway sees: a reverse proxy that adds a path prefix will desync the hash. On-chain and prepaid receipts are not request-bound by design.
 - Issued for every settled response once the body is complete, including paid 4xx and 502 `upstream_error`. Never on a 402. If a stream aborts before completion, do not emit a partial trailer; the lookup endpoint below is filled only after the gateway has the full body.
 
 ### Signature
@@ -623,6 +624,7 @@ Table `seller_reputation` (migration `0012_seller_reputation`): `seller_id`, `en
 - Every `/v1/catalog` item (also `/.well-known/x402` and `/v1/catalog/{slug}`) and every `/v1/directory` entry has `reputation: {score: int|null, success_rate: float|null, paid_calls_30d: int, distinct_payers_30d: int, tenure_days: int, updated_at: RFC3339}` and `seller: {display_name, reputation}` (seller-level, same shape). Before the first recompute, or for an endpoint with no counted calls, the reputation is score null with zero counts and `updated_at` set to the response build time.
 - `GET /v1/catalog?min_score=N` (also `/.well-known/x402`): integer 0-100; entries with a null score are excluded when it is set; anything else is `422`.
 - Cache keys moved to `kasgate:catalog:v2` and `kasgate:directory:v2` so older cached bodies without these fields are never parsed.
+- KasRelay P3 c2 moved them to `kasgate:catalog:v3` and `kasgate:directory:v3` so cached bodies without `channel_price_sompi` are never parsed.
 
 ## Kaspa node health and the `kaspa-node` role (kasrelay-v1, section B)
 Testnet. Additive: no existing field changes.

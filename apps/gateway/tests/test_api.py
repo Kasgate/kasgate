@@ -21,7 +21,7 @@ from app.schemas import (
     DirectoryManifest,
     EndpointRead,
     MerchantAnalytics,
-    PaymentRequired,
+    QuoteResponse,
     SettlementRead,
     compute_fee_split,
     min_price_sompi,
@@ -405,13 +405,13 @@ async def test_directory_is_public_listed_only_and_cached_for_30s(
     assert manifest.network == "kaspa:testnet-10"
     assert manifest.min_output_sompi == 20_000_000
     assert "max-age=30" in first.headers["cache-control"]
-    assert 0 < await redis.ttl("kasgate:directory:v2") <= 30
+    assert 0 < await redis.ttl("kasgate:directory:v3") <= 30
 
     await client.post("/v1/endpoints", json=endpoint_payload(slug="newly-listed"), headers=bearer(seeded))
     second = await client.get("/v1/directory")
     assert second.json() == first.json()
 
-    await redis.delete("kasgate:directory:v2")
+    await redis.delete("kasgate:directory:v3")
     third = await client.get("/v1/directory")
     assert {e["slug"] for e in third.json()["endpoints"]} == {"weather", "newly-listed"}
 
@@ -423,7 +423,7 @@ async def test_quote_returns_a_payable_nonce_bound_payment_required(
     assert response.status_code == 200
     assert response.headers["cache-control"] == "no-store, private"
     assert response.headers["pragma"] == "no-cache"
-    required = PaymentRequired.model_validate(response.json())
+    required = QuoteResponse.model_validate(response.json())
     assert required.payTo == MERCHANT_ADDRESS
     assert required.amount == str(PRICE_SOMPI)
     assert required.platformFee.feeTo == TREASURY
@@ -437,7 +437,7 @@ async def test_quote_returns_a_payable_nonce_bound_payment_required(
 async def test_a_quote_can_be_paid_at_the_proxy(
     client: httpx.AsyncClient, seeded: Seed, stub_engine: StubEngine, upstream: Upstream
 ) -> None:
-    quote = PaymentRequired.model_validate((await client.get("/v1/quote/weather")).json())
+    quote = QuoteResponse.model_validate((await client.get("/v1/quote/weather")).json())
     headers = {HEADER_PAYMENT_SIGNATURE: make_signature_header("cd" * 32, quote.nonce)}
     assert (await client.get("/p/weather", headers=headers)).status_code == 200
     assert stub_engine.calls == ["cd" * 32]
@@ -568,7 +568,7 @@ async def test_update_switches_between_kas_and_usd(client: httpx.AsyncClient, se
 
 
 async def test_directory_lists_usd_and_kas_prices(client: httpx.AsyncClient, seeded: Seed, redis: Any) -> None:
-    await redis.delete("kasgate:directory:v2")
+    await redis.delete("kasgate:directory:v3")
     await client.post(
         "/v1/endpoints",
         json=endpoint_payload(
@@ -606,13 +606,13 @@ async def test_quote_of_a_usd_endpoint_locks_the_converted_sompi(
     )
     response = await client.get("/v1/quote/usd-quote")
     assert response.status_code == 200, response.text
-    required = PaymentRequired.model_validate(response.json())
+    required = QuoteResponse.model_validate(response.json())
     assert required.amount == str(USD_SOMPI)
     assert required.extra is not None
     assert required.extra.kasUsdRate == "0.12500000"
     assert required.extra.quotedAt.tzinfo is not None
     stub_oracle.rate = Decimal("0.25000000")  # a later quote would convert to half as many sompi
-    later = PaymentRequired.model_validate((await client.get("/v1/quote/usd-quote")).json())
+    later = QuoteResponse.model_validate((await client.get("/v1/quote/usd-quote")).json())
     assert later.amount == str(usd_micros_to_sompi(USD_MICROS, Decimal("0.25000000")))
     # the first nonce still settles at the locked 800_000_000, not the new rate
     headers = {HEADER_PAYMENT_SIGNATURE: make_signature_header("ab" * 32, required.nonce)}
