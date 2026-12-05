@@ -183,6 +183,23 @@ def check_on_chain_price(price_sompi: int) -> None:
     compute_fee_split(price_sompi)
 
 
+def check_channel_price_sompi(
+    *,
+    channel_price_sompi: int | None,
+    price_sompi: int | None,
+    price_currency: PriceCurrency,
+    pricing_mode: str,
+    prepaid_only: bool,
+) -> None:
+    """Raise ValueError unless an optional channel increment is allowed on this endpoint."""
+    if channel_price_sompi is None:
+        return
+    if price_currency is not PriceCurrency.KAS or pricing_mode != "flat" or prepaid_only:
+        raise ValueError("channel_price_sompi is only valid on a KAS-priced, flat, non-prepaid_only endpoint")
+    if price_sompi is None or channel_price_sompi > price_sompi:
+        raise ValueError("channel_price_sompi must be between 1 and price_sompi inclusive")
+
+
 def usd_micros_to_prepaid_sompi(price_usd_micros: int, kas_usd_rate: Decimal) -> int:
     """Prepaid debit for a USD price: ceil(usd / rate * SOMPI_PER_KAS), at least 1 sompi, WITHOUT the on-chain floor.
 
@@ -548,6 +565,12 @@ class PaymentRequired(X402Header):
             platformFee=PlatformFee(feeTo=settings.kasgate_treasury_address, feeAmount=str(split.fee_sompi)),
             extra=extra,
         )
+
+
+class QuoteResponse(PaymentRequired):
+    """GET /v1/quote/{slug}: on-chain kaspa-exact terms plus the effective channel increment when eligible."""
+
+    channel_price_sompi: int | None = None
 
 
 class KasGateV1Requirements(StrictModel):
@@ -1123,6 +1146,8 @@ class EndpointCreate(StrictModel):
     """CONTRACT v2.11: paid only from a prepaid balance; a KAS price may then be below the 0.6 KAS on-chain minimum."""
     channels_enabled: bool = False
     """kasgate-channels-v1: opt this endpoint into covenant-channel payments (also requires CHANNELS_ENABLED)."""
+    channel_price_sompi: Sompi | None = None
+    """KasRelay P3 c2: optional lower voucher increment for channel payers; null = use price_sompi."""
     free_trial_calls: FreeTrialCalls = 0
     """CONTRACT v2.12: unpaid calls each buyer key gets on this endpoint (0 = no free trial)."""
     trial_daily_cap: TrialDailyCap = TRIAL_DAILY_CAP_DEFAULT
@@ -1157,6 +1182,13 @@ class EndpointCreate(StrictModel):
                 raise ValueError("price_sompi is derived from price_per_unit_kas * max_units_per_call; omit it")
             self.prepaid_only = True
             self.price_sompi = kas_to_sompi_exact(self.price_per_unit_kas) * self.max_units_per_call
+            check_channel_price_sompi(
+                channel_price_sompi=self.channel_price_sompi,
+                price_sompi=self.price_sompi,
+                price_currency=self.price_currency,
+                pricing_mode=self.pricing_mode,
+                prepaid_only=self.prepaid_only,
+            )
             return self
         if self.unit is not None or self.price_per_unit_kas is not None or self.max_units_per_call is not None:
             raise ValueError("unit, price_per_unit_kas and max_units_per_call require pricing_mode metered")
@@ -1172,6 +1204,13 @@ class EndpointCreate(StrictModel):
                 raise ValueError("price_usd_micros is required when price_currency is USD")
             if self.price_sompi is not None:
                 raise ValueError("price_sompi must be omitted when price_currency is USD")
+        check_channel_price_sompi(
+            channel_price_sompi=self.channel_price_sompi,
+            price_sompi=self.price_sompi,
+            price_currency=self.price_currency,
+            pricing_mode=self.pricing_mode,
+            prepaid_only=self.prepaid_only,
+        )
         return self
 
 
@@ -1194,6 +1233,8 @@ class EndpointUpdate(StrictModel):
     prepaid_only: bool | None = None
     channels_enabled: bool | None = None
     """kasgate-channels-v1: opt in or out of covenant-channel payments for this endpoint."""
+    channel_price_sompi: Sompi | None = None
+    """KasRelay P3 c2: set or clear (null) the channel increment; already-open channels keep their snapshot."""
     free_trial_calls: FreeTrialCalls | None = None
     trial_daily_cap: TrialDailyCap | None = None
     prepaid_expiry_days: PrepaidExpiryDays | None = None
@@ -1226,6 +1267,16 @@ class EndpointUpdate(StrictModel):
         # The route re-checks the merged row: a sub-minimum price is only valid on a prepaid-only endpoint.
         if self.price_sompi is not None and self.prepaid_only is not True:
             check_on_chain_price(self.price_sompi)
+        if self.channel_price_sompi is not None and (
+            self.price_sompi is not None or self.price_currency is not None or self.prepaid_only is True
+        ):
+            check_channel_price_sompi(
+                channel_price_sompi=self.channel_price_sompi,
+                price_sompi=self.price_sompi,
+                price_currency=self.price_currency or PriceCurrency.KAS,
+                pricing_mode="flat",
+                prepaid_only=self.prepaid_only is True,
+            )
         return self
 
 
@@ -1251,6 +1302,8 @@ class EndpointRead(ReadModel):
     prepaid_only: bool = False
     channels_enabled: bool = False
     """kasgate-channels-v1: whether this endpoint accepts channel vouchers (also requires CHANNELS_ENABLED)."""
+    channel_price_sompi: int | None = None
+    """KasRelay P3 c2: stored channel increment; null means channel payers use price_sompi."""
     free_trial_calls: int = 0
     trial_daily_cap: int = TRIAL_DAILY_CAP_DEFAULT
     prepaid_expiry_days: int | None = None
@@ -1301,6 +1354,10 @@ class OpenApiImportSelection(StrictModel):
     price_usd_micros: UsdMicros | None = Field(
         default=None, description="Per-operation override of default_price_usd_micros."
     )
+    channel_price_sompi: int | None = Field(
+        default=None,
+        description="Ignored: OpenAPI import always leaves channel_price_sompi null (KasRelay Phase 3 c2).",
+    )
 
     @field_validator("method", mode="before")
     @classmethod
@@ -1339,6 +1396,10 @@ class OpenApiImportRequest(StrictModel):
     upstream_headers: dict[str, str] = Field(default_factory=dict, max_length=20)
     category: str | None = Field(default=None, max_length=60)
     is_public_listed: bool = True
+    channel_price_sompi: int | None = Field(
+        default=None,
+        description="Ignored: OpenAPI import always leaves channel_price_sompi null (KasRelay Phase 3 c2).",
+    )
     free_trial_calls: FreeTrialCalls = 0
     """CONTRACT v2.12: free trial calls per buyer key on every imported endpoint (0 = none)."""
     selections: list[OpenApiImportSelection] | None = Field(
@@ -1610,6 +1671,8 @@ class DirectoryEntry(BaseModel):
     """CONTRACT v2.12: free trial calls per buyer key (kasgate-trial-v1); 0 = none."""
     reputation: Reputation
     seller: SellerInfo
+    channel_price_sompi: int | None = None
+    """Effective channel increment when the endpoint is channel-eligible, otherwise null (KasRelay P3 c2)."""
 
 
 class DirectoryManifest(BaseModel):
@@ -1671,6 +1734,8 @@ class CatalogEndpoint(StrictModel):
     free_trial_calls: int = 0
     reputation: Reputation
     seller: SellerInfo
+    channel_price_sompi: int | None = None
+    """Effective channel increment when the endpoint is channel-eligible, otherwise null (KasRelay P3 c2)."""
 
 
 class ReceiptPubkey(StrictModel):
