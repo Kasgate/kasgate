@@ -199,6 +199,8 @@ class Endpoint(TimestampMixin, Base):
     prepaid_only: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     # kasgate-channels-v1: explicit opt-in; a voucher is accepted only when this and CHANNELS_ENABLED are both true.
     channels_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    # KasRelay P3 c2: optional lower voucher increment for channel payers; null = use price_sompi.
+    channel_price_sompi: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     # CONTRACT v2.12: unpaid calls each buyer key gets (0 = no trial) and the endpoint's total trial calls per UTC day.
     free_trial_calls: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     trial_daily_cap: Mapped[int] = mapped_column(
@@ -241,6 +243,10 @@ class Endpoint(TimestampMixin, Base):
         CheckConstraint(f"trial_daily_cap BETWEEN 1 AND {TRIAL_DAILY_CAP_MAX}", name="trial_daily_cap_range"),
         CheckConstraint(
             f"prepaid_expiry_days BETWEEN 1 AND {PREPAID_EXPIRY_DAYS_MAX}", name="prepaid_expiry_days_range"
+        ),
+        CheckConstraint(
+            "channel_price_sompi IS NULL OR channel_price_sompi >= 1",
+            name="channel_price_sompi",
         ),
     )
 

@@ -20,7 +20,13 @@ from app.channels.opening import (
     expected_script_public_key,
     verify_open,
 )
-from app.channels.params import ChannelParamsOut, assert_channels_allowed, channel_params, merchant_xonly_pubkey
+from app.channels.params import (
+    ChannelParamsOut,
+    assert_channels_allowed,
+    channel_increment_sompi,
+    channel_params,
+    merchant_xonly_pubkey,
+)
 from app.channels.payment import ChannelSnapshot, VoucherAccepted, VoucherIn, check_voucher, decode_voucher_header
 from app.channels.status import CloseBy, CloseFigures, check_close_outputs, closable, close_by, close_fee, close_figures
 from app.channels.watcher import (
@@ -59,6 +65,7 @@ __all__ = [
     "VoucherRejected",
     "assert_channels_allowed",
     "channel_address",
+    "channel_increment_sompi",
     "channel_params",
     "check_voucher",
     "check_close_outputs",

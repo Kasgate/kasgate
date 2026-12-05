@@ -15,7 +15,7 @@ from sqlalchemy.pool import NullPool
 from app.models import Base
 from tests.conftest import PgServer, alembic_config
 
-HEAD_REVISION = "0016_statement_indexes"
+HEAD_REVISION = "0017_channel_price_sompi"
 
 
 def _diff(connection: Connection) -> list[Any]:
@@ -1295,6 +1295,67 @@ async def test_0016_statement_indexes_upgrade_and_downgrade(pg_server: PgServer)
         await _scalar(url, "SELECT indexname FROM pg_indexes WHERE indexname = 'ix_channels_open'")
         == "ix_channels_open"
     )
+
+    await asyncio.to_thread(command.upgrade, config, "head")
+    assert await _scalar(url, "SELECT version_num FROM alembic_version") == HEAD_REVISION
+
+
+async def test_0017_channel_price_sompi_upgrade_and_downgrade(pg_server: PgServer) -> None:
+    """0017 adds endpoints.channel_price_sompi and its check; downgrade drops only those."""
+    url = pg_server.make_url("kasgate_0017")
+    pg_server.create_database("kasgate_0017")
+    config = alembic_config(url)
+    await asyncio.to_thread(command.upgrade, config, "0016_statement_indexes")
+    assert await _scalar(url, "SELECT version_num FROM alembic_version") == "0016_statement_indexes"
+    assert (
+        await _scalar(
+            url,
+            "SELECT count(*) FROM information_schema.columns "
+            "WHERE table_name = 'endpoints' AND column_name = 'channel_price_sompi'",
+        )
+        == 0
+    )
+    assert (
+        await _scalar(url, "SELECT count(*) FROM pg_constraint WHERE conname = 'ck_endpoints_channel_price_sompi'") == 0
+    )
+
+    await asyncio.to_thread(command.upgrade, config, "head")
+    assert await _scalar(url, "SELECT version_num FROM alembic_version") == HEAD_REVISION
+    col = await _scalar(
+        url,
+        "SELECT data_type FROM information_schema.columns "
+        "WHERE table_name = 'endpoints' AND column_name = 'channel_price_sompi'",
+    )
+    assert col == "bigint"
+    nullable = await _scalar(
+        url,
+        "SELECT is_nullable FROM information_schema.columns "
+        "WHERE table_name = 'endpoints' AND column_name = 'channel_price_sompi'",
+    )
+    assert nullable == "YES"
+    checkdef = await _scalar(
+        url, "SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'ck_endpoints_channel_price_sompi'"
+    )
+    assert checkdef is not None and "channel_price_sompi" in checkdef and "IS NULL" in checkdef and ">= 1" in checkdef
+
+    await asyncio.to_thread(command.downgrade, config, "0016_statement_indexes")
+    assert await _scalar(url, "SELECT version_num FROM alembic_version") == "0016_statement_indexes"
+    assert (
+        await _scalar(
+            url,
+            "SELECT count(*) FROM information_schema.columns "
+            "WHERE table_name = 'endpoints' AND column_name = 'channel_price_sompi'",
+        )
+        == 0
+    )
+    assert (
+        await _scalar(url, "SELECT count(*) FROM pg_constraint WHERE conname = 'ck_endpoints_channel_price_sompi'") == 0
+    )
+    # Pre-existing 0016 indexes are still there.
+    assert (
+        await _scalar(url, "SELECT count(*) FROM pg_indexes WHERE indexname = 'ix_settlements_merchant_occurred'") == 1
+    )
+    assert await _scalar(url, "SELECT count(*) FROM pg_indexes WHERE indexname = 'ix_channels_merchant_updated'") == 1
 
     await asyncio.to_thread(command.upgrade, config, "head")
     assert await _scalar(url, "SELECT version_num FROM alembic_version") == HEAD_REVISION

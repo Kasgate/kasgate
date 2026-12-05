@@ -50,8 +50,18 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
   (testnet-10 only), and mainnet guards are unchanged. RPC channels stay off until 05's red-team PASS.
   See [docs/CONTRACTS.md](docs/CONTRACTS.md).
 
-### Added: channel-close payout figures (KasRelay P3 a3)
+### Added: channel_price_sompi schema and payment path (KasRelay P3 c2)
 
+- Migration `0017_channel_price_sompi` adds `endpoints.channel_price_sompi BIGINT NULL` with CHECK
+  (`channel_price_sompi IS NULL OR channel_price_sompi >= 1`). `1 <= channel_price_sompi <= price_sompi`
+  is enforced in the app; USD, metered, and `prepaid_only` writes are 422. `price_sompi` stays >= 0.6 KAS.
+  At open, the effective increment is snapshotted into `channels.price_sompi`; later updates (including
+  clear-to-null) affect only channels opened afterwards. Exposed on merchant CRUD, the 402
+  `kasgate-channel-v1` entry and params, `GET /v1/quote/{slug}`, and catalog/directory (null when not
+  channel-eligible). OpenAPI import ignores it. On-chain minimum, close fee, closable threshold, and
+  `CHANNELS_ENABLED` (testnet-10 only) are unchanged.
+
+### Added: channel-close payout figures (KasRelay P3 a3)
 
 - `close_figures(settled)` and `check_close_outputs(...)` derive the covenant close split from the
   existing `close_fee` rule (`max(ceil(settled*15/1000), 20_000_000)`): output 0 (merchant) =

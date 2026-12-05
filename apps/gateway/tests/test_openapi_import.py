@@ -31,7 +31,7 @@ from app.schemas import (
     EndpointRead,
     OpenApiImportCreated,
     OpenApiImportPreview,
-    PaymentRequired,
+    QuoteResponse,
     min_price_sompi,
     usd_micros_to_sompi,
 )
@@ -411,7 +411,7 @@ async def test_create_with_a_usd_default_and_per_row_override(
     # an imported USD endpoint quotes exactly like a hand-made one: one oracle conversion with the 0.6 KAS floor
     quote = await client.get("/v1/quote/show-pet-by-id")
     assert quote.status_code == 200, quote.text
-    required = PaymentRequired.model_validate(quote.json())
+    required = QuoteResponse.model_validate(quote.json())
     assert required.amount == str(usd_micros_to_sompi(USD_OVERRIDE, stub_oracle.rate))
 
 

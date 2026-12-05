@@ -69,6 +69,7 @@ CAPACITY = 500_000_000
 class Endpoint:
     slug: str = "weather"
     price_sompi: int | None = PRICE
+    channel_price_sompi: int | None = None
 
 
 @dataclass
@@ -226,6 +227,13 @@ def test_params_unsupported_price_and_disabled() -> None:
         with pytest.raises(ChannelError) as err:
             channel_params(Endpoint(), MERCHANT_ADDRESS, settings)
         assert (err.value.code, err.value.http_status) == ("channels_disabled", 404)
+
+
+def test_params_use_channel_price_sompi_when_set() -> None:
+    params = channel_params(Endpoint(channel_price_sompi=1), MERCHANT_ADDRESS, Settings())
+    assert params.price_sompi == 1
+    params = channel_params(Endpoint(price_sompi=PRICE, channel_price_sompi=None), MERCHANT_ADDRESS, Settings())
+    assert params.price_sompi == PRICE
 
 
 def test_assert_channels_allowed() -> None:
