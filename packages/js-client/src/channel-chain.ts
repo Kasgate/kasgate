@@ -69,7 +69,10 @@ export function createRpcChannelChain(options: RpcChannelChainOptions = {}): Cha
         if (typeof value !== "number" && typeof value !== "bigint" && typeof value !== "string") {
           throw new RpcError("the node returned no feerate estimate");
         }
-        return BigInt(Math.ceil(Number(value)));
+        // Python `int(bucket["feerate"])`: truncate toward zero; a non-finite estimate is an RPC failure, not a RangeError
+        const rate = Number(value);
+        if (!Number.isFinite(rate)) throw new RpcError(`the node returned a non-finite feerate estimate: ${String(value)}`);
+        return BigInt(Math.trunc(rate));
       }),
     submit: (serializedTx) =>
       withRpc("submit_transaction", async (rpc, kaspa) => {

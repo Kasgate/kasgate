@@ -69,17 +69,37 @@ function fakeKaspa(networkId: string, calls: string[]): KaspaWasm {
 }
 
 describe("createRpcChannelChain", () => {
-  it("reads UTXOs, the normal-bucket feerate (rounded up) and submits with allowOrphan=false, disconnecting each time", async () => {
+  it("reads UTXOs, the normal-bucket feerate (truncated like Python int()) and submits with allowOrphan=false, disconnecting each time", async () => {
     const calls: string[] = [];
     const chain = createRpcChannelChain({ kaspa: fakeKaspa("testnet-10", calls), rpcUrl: "wss://node" });
     expect(await chain.utxos("kaspatest:q")).toHaveLength(1);
-    expect(await chain.feerate()).toBe(2n);
+    expect(await chain.feerate()).toBe(1n);
     expect(await chain.submit("{json}")).toBe(TXID);
     expect(calls).toEqual([
       "connect", "utxos:kaspatest:q", "disconnect",
       "connect", "disconnect",
       "connect", "submit:tx({json}):false", "disconnect",
     ]);
+  });
+
+  it("reports a non-finite feerate as RpcError, not RangeError", async () => {
+    for (const feerate of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const chain = createRpcChannelChain({
+        kaspa: {
+          RpcClient: class {
+            async connect() {}
+            async disconnect() {}
+            async getServerInfo() { return { networkId: "testnet-10" }; }
+            async getFeeEstimate() { return { estimate: { priorityBucket: { feerate } } }; }
+          },
+          Resolver: class {},
+          Transaction: { deserializeFromSafeJSON: (json: string) => json },
+        } as unknown as KaspaWasm,
+      });
+      const error = await chain.feerate().catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(RpcError);
+      expect(error).not.toBeInstanceOf(RangeError);
+    }
   });
 
   it("refuses a node that is not on testnet-10 before any other call", async () => {

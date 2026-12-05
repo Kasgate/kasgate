@@ -34,7 +34,7 @@ import {
   serializeChannelOpenIn,
   verifyChannelParams,
 } from "./channel-params.js";
-import { type ChannelOpenRecord, type ChannelStore } from "./channel-store.js";
+import { type ChannelOpenRecord, type ChannelStore, withStoreLock } from "./channel-store.js";
 import { p2shAddress, p2shScriptPublicKeyHex, renderChannelRedeem } from "./channel-script.js";
 import {
   CHANNELS_PARAMS_PATH,
@@ -121,9 +121,26 @@ export function createKeySigner(kaspa: KaspaChannelWasm, key: BuyerKey): Channel
     publicKey,
     address: key.address,
     signTransaction(tx) {
-      return kaspa.signTransaction(tx, [new kaspa.PrivateKey(key.exportSecretHex())], true);
+      const privateKey = new kaspa.PrivateKey(key.exportSecretHex());
+      try {
+        return kaspa.signTransaction(tx, [privateKey], true);
+      } finally {
+        (privateKey as { free?: () => void }).free?.(); // release the secret held in WASM memory
+      }
     },
   };
+}
+
+/** `submit` answers meaning "the node already has this exact transaction" (mempool or accepted): the broadcast succeeded earlier. */
+const ALREADY_KNOWN_SUBMIT_RE = /already\s+(?:in\s+(?:the\s+)?(?:mempool|mem\s*pool|pool)|accepted|known|submitted|exists?)\b|duplicate\s+transaction/i;
+
+export function isAlreadyKnownSubmitError(error: unknown): boolean {
+  const text = error instanceof Error ? error.message : String(error);
+  return ALREADY_KNOWN_SUBMIT_RE.test(text);
+}
+
+function outpointKey(transactionId: string, index: number): string {
+  return `${transactionId.toLowerCase()}:${index}`;
 }
 
 function gatewayError(response: Response, text: string, what: string): ChannelGatewayError {
@@ -207,12 +224,27 @@ export class ChannelBuyer {
    * call `recover(covenantId)`; a second `open` is refused until the first is registered.
    */
   async open(slug: string, capacitySompi: bigint): Promise<ChannelOpenRecord> {
-    if (this.#busy) throw new ChannelStateError("another open/recover is in progress on this ChannelBuyer");
+    return this.#exclusive(() => this.#open(slug, capacitySompi));
+  }
+
+  /** One operation at a time per buyer (else refused) and per store instance (else queued behind the other buyer). */
+  async #exclusive<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.#busy) throw new ChannelStateError("another open/recover/abandon is in progress on this ChannelBuyer");
     this.#busy = true;
     try {
-      return await this.#open(slug, capacitySompi);
+      return await withStoreLock(this.#o.store, fn);
     } finally {
       this.#busy = false;
+    }
+  }
+
+  /** Broadcast the stored signed transaction; "already in the mempool / already accepted" means it is out there: success. */
+  async #broadcast(record: ChannelOpenRecord): Promise<string> {
+    try {
+      return await this.#o.chain.submit(record.signed_tx);
+    } catch (error) {
+      if (isAlreadyKnownSubmitError(error)) return record.funding_txid;
+      throw error;
     }
   }
 
@@ -273,7 +305,7 @@ export class ChannelBuyer {
       signed_tx: plan.serialized,
     };
     await this.#o.store.save(record); // write-ahead: recoverable even if we crash before the broadcast
-    const txid = await this.#o.chain.submit(plan.serialized);
+    const txid = await this.#broadcast(record);
     if (txid !== plan.txId) {
       record = { ...record, funding_txid: txid };
       await this.#o.store.save(record);
@@ -291,26 +323,71 @@ export class ChannelBuyer {
    * channel registered. A record that is already `open` is returned unchanged.
    */
   async recover(covenantId: string): Promise<ChannelOpenRecord> {
-    if (this.#busy) throw new ChannelStateError("another open/recover is in progress on this ChannelBuyer");
-    this.#busy = true;
-    try {
+    return this.#exclusive(async () => {
       const record = await this.#o.store.load(covenantId);
       if (record === undefined) throw new ChannelStateError(`no local record of channel ${covenantId}`);
       if (record.status === "open") return record;
+      if (record.status === "abandoned") throw new ChannelStateError(`channel ${covenantId} was abandoned: its funding transaction can never confirm`);
       if (record.buyer_pubkey !== this.#buyerPubkeyHex) throw new ChannelStateError("the record belongs to a different buyer key");
-      const verified = verifyChannelParams(record.params, this.#o.expectedTreasuryAddress === undefined ? {} : { expectedTreasuryAddress: this.#o.expectedTreasuryAddress });
+      const verified = verifyChannelParams(record.params, this.#treasuryPin());
       const channel = deriveChannelAddress(verified, this.#o.signer.publicKey);
       const found = (await this.#o.chain.utxos(channel.address)).filter((e) => e.covenantId === covenantId);
       if (found.length === 0) {
-        const txid = await this.#o.chain.submit(record.signed_tx);
-        if (txid !== record.funding_txid) {
-          throw new ChannelTransactionError(`node returned transaction id ${txid} for the stored funding transaction ${record.funding_txid}`);
-        }
+        // The node's id may differ from the stored one (a record written with a stale id): the covenant id is the
+        // identity, so wait for its UTXO and register the REAL outpoint (#finish) instead of failing.
+        await this.#broadcast(record);
       }
       return await this.#finish(record, channel);
-    } finally {
-      this.#busy = false;
-    }
+    });
+  }
+
+  /**
+   * Give up on a funded-but-unregistered channel whose funding transaction can never confirm (for example the node
+   * rejected it because a wallet input was spent elsewhere), so `open` is unblocked. The record is kept with status
+   * `abandoned`. Refused (`ChannelStateError`, nothing changed) unless, on chain: the covenant output does not exist,
+   * no output of the funding transaction is visible, AND at least one input of the stored transaction is no longer an
+   * unspent output of the wallet (spent by another transaction). While every input is still spendable the stored
+   * transaction can still confirm: use `recover`. A channel that was funded, confirmed and has since been fully spent
+   * (closed or refunded) also satisfies these checks, and abandoning its unregistered record loses nothing.
+   */
+  async abandon(covenantId: string): Promise<ChannelOpenRecord> {
+    return this.#exclusive(async () => {
+      const record = await this.#o.store.load(covenantId);
+      if (record === undefined) throw new ChannelStateError(`no local record of channel ${covenantId}`);
+      if (record.status === "abandoned") return record;
+      if (record.status === "open") throw new ChannelStateError(`channel ${covenantId} is registered with the gateway; it cannot be abandoned`);
+      if (record.buyer_pubkey !== this.#buyerPubkeyHex) throw new ChannelStateError("the record belongs to a different buyer key");
+      const verified = verifyChannelParams(record.params, this.#treasuryPin());
+      const channel = deriveChannelAddress(verified, this.#o.signer.publicKey);
+      const onChain = (await this.#o.chain.utxos(channel.address)).filter(
+        (e) => e.covenantId === covenantId || outpointKey(e.outpoint.transactionId, e.outpoint.index) === outpointKey(record.funding_txid, record.output_index),
+      );
+      if (onChain.length > 0) {
+        throw new ChannelStateError(`the covenant output of channel ${covenantId} exists on chain: call recover("${covenantId}"), not abandon`);
+      }
+      const kaspa = await this.#wasm();
+      const stored = kaspa.Transaction.deserializeFromSafeJSON(record.signed_tx);
+      const ownTxid = stored.finalize().toString();
+      const inputs = stored.serializeToObject().inputs;
+      const wallet = await this.#o.chain.utxos(this.#o.signer.address);
+      if (wallet.some((e) => e.outpoint.transactionId === ownTxid || e.outpoint.transactionId === record.funding_txid)) {
+        throw new ChannelStateError(`an output of funding transaction ${record.funding_txid} is on chain, so it was accepted: call recover("${covenantId}"), not abandon`);
+      }
+      const unspent = new Set(wallet.map((e) => outpointKey(e.outpoint.transactionId, e.outpoint.index)));
+      const spentElsewhere = inputs.filter((i) => !unspent.has(outpointKey(i.transactionId, i.index)));
+      if (spentElsewhere.length === 0) {
+        throw new ChannelStateError(
+          `every input of the stored funding transaction of channel ${covenantId} is still unspent, so it can still be broadcast: call recover("${covenantId}"), not abandon`,
+        );
+      }
+      const abandoned: ChannelOpenRecord = { ...record, status: "abandoned" };
+      await this.#o.store.save(abandoned);
+      return abandoned;
+    });
+  }
+
+  #treasuryPin(): { expectedTreasuryAddress?: string } {
+    return this.#o.expectedTreasuryAddress === undefined ? {} : { expectedTreasuryAddress: this.#o.expectedTreasuryAddress };
   }
 
   async #finish(record: ChannelOpenRecord, channel: ChannelAddress): Promise<ChannelOpenRecord> {
@@ -367,12 +444,21 @@ export class ChannelBuyer {
     });
     const json = serializeChannelOpenIn(body);
     for (let attempt = 0; attempt < CHANNEL_OPEN_RETRIES; attempt += 1) {
-      const response = await this.#fetch(`${this.#gateway}${CHANNELS_PATH}`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: json,
-      });
-      const text = await response.text();
+      let response: Response;
+      let text: string;
+      try {
+        response = await this.#fetch(`${this.#gateway}${CHANNELS_PATH}`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: json,
+        });
+        text = await response.text();
+      } catch (cause) {
+        throw new ChannelProtocolError(
+          `POST ${CHANNELS_PATH} did not complete (${cause instanceof Error ? cause.message : String(cause)}); the funded channel ${record.covenant_id} is recorded locally: retry with recover("${record.covenant_id}") or refund it after the timeout`,
+          { cause },
+        );
+      }
       if (response.status === 201) return parseChannelOpenResponse(text);
       const error = gatewayError(response, text, `POST ${CHANNELS_PATH}`);
       if (response.status === 409 && error.code === "channel_exists") return record.covenant_id;

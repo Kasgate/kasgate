@@ -15,8 +15,10 @@ const HEX32_RE = /^[0-9a-f]{64}$/;
 /**
  * - `funded`: the funding transaction is signed and stored; it may or may not have been broadcast or registered.
  * - `open`: the gateway registered the channel (201 or an idempotent 409 `channel_exists`).
+ * - `abandoned`: `ChannelBuyer.abandon` proved the funding transaction can never confirm (an input was spent by another
+ *   transaction and the covenant output does not exist). The record is kept for audit; it blocks nothing.
  */
-export type ChannelOpenStatus = "funded" | "open";
+export type ChannelOpenStatus = "funded" | "open" | "abandoned";
 
 export interface ChannelOpenRecord {
   version: 1;
@@ -64,6 +66,30 @@ export class MemoryChannelStore implements ChannelStore {
   }
 }
 
+const storeLocks = new WeakMap<object, Promise<void>>();
+
+/**
+ * Run `fn` while holding the mutex of this store INSTANCE (an in-process async lock). Every `ChannelBuyer` that shares a
+ * store object queues its open / recover / abandon here, so two buyers cannot interleave the funded-record check and the
+ * write-ahead save. It does not coordinate separate processes: a file-backed store must have ONE buyer process.
+ */
+export async function withStoreLock<T>(store: object, fn: () => Promise<T>): Promise<T> {
+  const previous = storeLocks.get(store) ?? Promise.resolve();
+  let release: () => void = () => undefined;
+  const mine = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const tail = previous.then(() => mine);
+  storeLocks.set(store, tail);
+  await previous;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (storeLocks.get(store) === tail) storeLocks.delete(store);
+  }
+}
+
 function bigintReplacer(_key: string, value: unknown): unknown {
   return typeof value === "bigint" ? value.toString() : value;
 }
@@ -107,7 +133,7 @@ export function parseChannelRecord(text: string): ChannelOpenRecord {
   }
   if (!isRecord(body) || body.version !== 1) throw new ChannelStateError("malformed channel record: version");
   const status = body.status;
-  if (status !== "funded" && status !== "open") throw new ChannelStateError("malformed channel record: status");
+  if (status !== "funded" && status !== "open" && status !== "abandoned") throw new ChannelStateError("malformed channel record: status");
   const index = body.output_index;
   if (typeof index !== "number" || !Number.isInteger(index) || index < 0) {
     throw new ChannelStateError("malformed channel record: output_index");
