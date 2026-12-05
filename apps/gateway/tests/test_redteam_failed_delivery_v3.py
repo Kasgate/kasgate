@@ -5,15 +5,16 @@ Adapted to origin/main at 8b07865: public GET /v1/prepaid/balance is spendable-o
 returns or names the balance, and an unsigned refunds/challenge no longer defaults to or names the refundable total.
 """
 
+import re
 import uuid
+from datetime import datetime
 
 import httpx
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import Select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.models import PrepaidBalance
-from app.refunds import decode_credit_status_cursor
+from app.refunds import _credit_summary, decode_credit_status_cursor
 from app.schemas import BuyerCreditStatus
 from tests.conftest import PAYER_ADDRESS, Seed, SettingsOverride, Upstream, make_asgi_client, seed_endpoint
 from tests.test_prepaid import CREDIT_SOMPI, add_endpoint, fund
@@ -36,47 +37,147 @@ async def shop(sessionmaker: async_sessionmaker[AsyncSession]) -> Seed:
 
 
 INDEX = "ix_prepaid_ledger_entries_credit_balance_created"
-COMPETING_INDEX = "ix_prepaid_ledger_entries_balance_id"
+LEDGER_TABLE = "prepaid_ledger_entries"
+# pg_get_indexdef / pg_indexes.indexdef always renders this exact key list (column
+# order and DESC). The catalog check below requires this clause as a whole, not
+# the column names independently.
+INDEX_KEYS = "(balance_id, created_at DESC, id DESC)"
+INDEX_COLUMNS = (("balance_id", "ASC"), ("created_at", "DESC"), ("id", "DESC"))
+_IDENT = re.compile(r"^[a-z_][a-z0-9_]*$")
+
+
+async def _assert_credit_index_definition(session: AsyncSession) -> str:
+    """The partial index exists and is exactly (balance_id, created_at DESC, id DESC)."""
+    indexdef = (
+        await session.execute(text("SELECT indexdef FROM pg_indexes WHERE indexname = :n"), {"n": INDEX})
+    ).scalar_one()
+    assert isinstance(indexdef, str), indexdef
+    assert INDEX_KEYS in indexdef, indexdef
+    assert re.search(r"WHERE\s+\(.*failed_delivery_credit", indexdef) is not None, indexdef
+    columns = (
+        await session.execute(
+            text(
+                """
+                SELECT a.attname,
+                       CASE WHEN (ix.indoption[u.ord - 1] & 1) = 1 THEN 'DESC' ELSE 'ASC' END AS sort
+                FROM pg_index ix
+                JOIN pg_class idx ON idx.oid = ix.indexrelid
+                JOIN pg_namespace ns ON ns.oid = idx.relnamespace
+                JOIN unnest(ix.indkey) WITH ORDINALITY AS u(attnum, ord) ON true
+                JOIN pg_class tbl ON tbl.oid = ix.indrelid
+                JOIN pg_attribute a ON a.attrelid = tbl.oid AND a.attnum = u.attnum
+                WHERE ns.nspname = 'public' AND idx.relname = :n
+                ORDER BY u.ord
+                """
+            ),
+            {"n": INDEX},
+        )
+    ).all()
+    assert tuple((row[0], row[1]) for row in columns) == INDEX_COLUMNS, columns
+    return indexdef
+
+
+async def _drop_competing_ledger_indexes(session: AsyncSession) -> list[str]:
+    """Drop every index on prepaid_ledger_entries except INDEX (rolled back by the caller).
+
+    Enumerated from pg_index, not a hard-coded competitor list: PR #63 dropped only
+    ix_prepaid_ledger_entries_balance_id, and CI run 47192199557 then chose
+    ix_prepaid_ledger_entries_credit_tx_id (Index Scan + Filter on balance_id).
+    Under ``enable_seqscan = off`` any leftover index, including the primary key,
+    can serve these queries as a filter scan, so the primary key and unique
+    indexes are dropped too. This takes ACCESS EXCLUSIVE; see the test's warning.
+    """
+    rows = (
+        await session.execute(
+            text(
+                """
+                SELECT c.relname AS indexname, con.contype, con.conname
+                FROM pg_class t
+                JOIN pg_namespace ns ON ns.oid = t.relnamespace
+                JOIN pg_index ix ON ix.indrelid = t.oid
+                JOIN pg_class c ON c.oid = ix.indexrelid
+                LEFT JOIN pg_constraint con ON con.conindid = ix.indexrelid
+                WHERE ns.nspname = 'public' AND t.relname = :table
+                """
+            ),
+            {"table": LEDGER_TABLE},
+        )
+    ).mappings()
+    dropped: list[str] = []
+    for row in rows:
+        name = str(row["indexname"])
+        if name == INDEX:
+            continue
+        assert _IDENT.match(name), name
+        if row["contype"] is not None:
+            conname = str(row["conname"])
+            assert _IDENT.match(conname), conname
+            await session.execute(text(f"ALTER TABLE {LEDGER_TABLE} DROP CONSTRAINT {conname}"))
+        else:
+            await session.execute(text(f"DROP INDEX {name}"))
+        dropped.append(name)
+    leftover = set(
+        (
+            await session.execute(
+                text("SELECT indexname FROM pg_indexes WHERE tablename = :t"),
+                {"t": LEDGER_TABLE},
+            )
+        ).scalars()
+    )
+    assert leftover == {INDEX}, leftover
+    return dropped
+
+
+def _is_ledger_select(statement: object) -> bool:
+    if not isinstance(statement, Select):
+        return False
+    return any(getattr(froms, "name", None) == LEDGER_TABLE for froms in statement.get_final_froms())
 
 
 async def _held_credit_plans(
-    session: AsyncSession, *, balance_id: uuid.UUID, cursor_at: object, cursor_id: uuid.UUID
+    session: AsyncSession,
+    *,
+    merchant_id: uuid.UUID,
+    public_key: str,
+    limit: int,
+    cursor_at: datetime,
+    cursor_id: uuid.UUID,
 ) -> tuple[str, str]:
-    """EXPLAIN the status count and keyset page queries in the current transaction.
+    """EXPLAIN the real ``_credit_summary`` count and keyset page queries.
 
-    Sequential scans are disabled, and the competing ``balance_id``-only index is
-    dropped for this transaction (rolled back by the caller). On a tiny table the
-    planner may otherwise pick that index; with it gone, ``INDEX`` is the only
-    usable index for these predicates. A regression that drops ``INDEX`` or
-    changes the query so the partial index cannot serve it still fails.
+    Sequential scans are disabled and every competing index is dropped for this
+    transaction (rolled back by the caller), so ``INDEX`` is the only access
+    method left. A regression that drops ``INDEX``, changes its keys, or changes
+    the query so the partial index cannot serve it still fails.
     """
     await session.execute(text("SET LOCAL enable_seqscan = off"))
-    await session.execute(text("DROP INDEX ix_prepaid_ledger_entries_balance_id"))
-    count_plan = "\n".join(
-        (
-            await session.execute(
-                text(
-                    "EXPLAIN SELECT count(*) FROM prepaid_ledger_entries "
-                    "WHERE balance_id = :bid AND kind = 'failed_delivery_credit'"
-                ),
-                {"bid": balance_id},
-            )
-        ).scalars()
-    )
-    page_plan = "\n".join(
-        (
-            await session.execute(
-                text(
-                    "EXPLAIN SELECT id FROM prepaid_ledger_entries "
-                    "WHERE balance_id = :bid AND kind = 'failed_delivery_credit' "
-                    "AND (created_at < :at OR (created_at = :at AND id < :cid)) "
-                    "ORDER BY created_at DESC, id DESC LIMIT 6"
-                ),
-                {"bid": balance_id, "at": cursor_at, "cid": cursor_id},
-            )
-        ).scalars()
-    )
-    return count_plan, page_plan
+    await _drop_competing_ledger_indexes(session)
+    plans: list[str] = []
+    orig = session.execute
+
+    async def execute(statement: object, *args: object, **kwargs: object) -> object:
+        if _is_ledger_select(statement):
+            connection = await session.connection()
+            compiled = statement.compile(dialect=connection.dialect, compile_kwargs={"literal_binds": True})
+            explained = await connection.execute(text("EXPLAIN " + str(compiled)))
+            plans.append("\n".join(row[0] for row in explained))
+        return await orig(statement, *args, **kwargs)
+
+    session.execute = execute  # type: ignore[method-assign]
+    try:
+        await _credit_summary(
+            session,
+            merchant_id,
+            public_key,
+            limit=limit,
+            before_created_at=cursor_at,
+            before_id=cursor_id,
+        )
+    finally:
+        session.execute = orig  # type: ignore[method-assign]
+    if len(plans) != 2:
+        raise AssertionError(f"expected count and page EXPLAIN from _credit_summary, got {len(plans)}: {plans!r}")
+    return plans[0], plans[1]
 
 
 def _plan_uses_index(plan: str, name: str) -> bool:
@@ -237,29 +338,29 @@ async def test_held_an_unsigned_refunds_challenge_does_not_name_refundable(
 async def test_held_credits_status_count_and_page_queries_use_the_credit_balance_created_index(
     client: httpx.AsyncClient, shop: Seed, upstream: Upstream, sessionmaker: async_sessionmaker[AsyncSession]
 ) -> None:
-    """Both queries in _credit_summary (the total count, and the keyset page) can use the partial index."""
+    """Both queries in _credit_summary (the total count, and the keyset page) can use the partial index.
+
+    ACCESS EXCLUSIVE: this test drops every other index on prepaid_ledger_entries,
+    including the primary key, inside a transaction that is always rolled back.
+    Those DDL statements take ACCESS EXCLUSIVE locks. It must not run under
+    pytest-xdist against a shared database.
+    """
     ids = await _credit_n(client, upstream, 12)
     reply = await _page(client, limit=5)
-    cursor_at = BuyerCreditStatus.model_validate(reply.json()).credits[-1].created_at
-    cursor_id = BuyerCreditStatus.model_validate(reply.json()).credits[-1].credit_id
+    status = BuyerCreditStatus.model_validate(reply.json())
+    cursor_at = status.credits[-1].created_at
+    cursor_id = status.credits[-1].credit_id
     async with sessionmaker() as session:
         await session.begin()
         try:
-            indexdef = (
-                await session.execute(text("SELECT indexdef FROM pg_indexes WHERE indexname = :n"), {"n": INDEX})
-            ).scalar_one()
-            assert "balance_id" in indexdef and "created_at" in indexdef and "id" in indexdef
-            assert "failed_delivery_credit" in indexdef
-            assert (
-                await session.execute(
-                    text("SELECT indexname FROM pg_indexes WHERE indexname = :n"), {"n": COMPETING_INDEX}
-                )
-            ).scalar_one() == COMPETING_INDEX
-            balance_id = (
-                await session.execute(select(PrepaidBalance.id).where(PrepaidBalance.merchant_id == shop.merchant_id))
-            ).scalar_one()
+            await _assert_credit_index_definition(session)
             count_plan, page_plan = await _held_credit_plans(
-                session, balance_id=balance_id, cursor_at=cursor_at, cursor_id=cursor_id
+                session,
+                merchant_id=shop.merchant_id,
+                public_key=_public_key(PAYER_ADDRESS),
+                limit=5,
+                cursor_at=cursor_at,
+                cursor_id=cursor_id,
             )
         finally:
             await session.rollback()
