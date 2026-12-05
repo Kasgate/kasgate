@@ -16,7 +16,7 @@ import {
   P2PK_BUDGET,
 } from "./constants.js";
 import { clampFeerate, networkFee } from "./channel.js";
-import { ChannelProtocolError, ChannelTransactionError, ConfigurationError, InsufficientFundsError } from "./errors.js";
+import { ChannelProtocolError, ChannelSignerError, ChannelTransactionError, ConfigurationError, InsufficientFundsError } from "./errors.js";
 
 export const MAX_FUNDING_INPUTS = 16;
 /** Large value used only to switch the (value dependent) storage mass off when measuring relay mass. */
@@ -229,6 +229,56 @@ export function selectFundingCandidates(entries: readonly ChannelUtxo[]): Channe
     .slice(0, MAX_FUNDING_INPUTS);
 }
 
+function scalar(value: unknown): string {
+  if (value === undefined || value === null) return "";
+  return typeof value === "object" ? JSON.stringify(value) : String(value);
+}
+
+function covenantOf(output: SerializedChannelTx["outputs"][number]): string {
+  const c = output.covenant;
+  if (c === undefined || c === null) return "none";
+  return `${scalar(c.authorizingInput)}:${String(c.covenantId).toLowerCase()}`;
+}
+
+/** Exact SIGHASH_ALL Schnorr signature script: push-65 (0x41), 64-byte signature, 0x01. */
+const SCHNORR_SIGHASH_ALL_SCRIPT_RE = /^41[0-9a-f]{128}01$/;
+
+/**
+ * The signer is injected (a browser wallet, a hardware device, a remote service), so its answer is untrusted: the
+ * signed transaction must equal the one that was built in EVERYTHING except the signature scripts, and each signature
+ * script must be exactly `0x41 || 64-byte Schnorr signature || 0x01` (SIGHASH_ALL). Otherwise a signer could re-price
+ * the change into a miner fee, redirect an output or sign with another sighash. Nothing is stored or broadcast before
+ * this passes. Throws `ChannelSignerError`.
+ */
+export function assertSignedMatchesBuilt(built: SerializedChannelTx, signed: SerializedChannelTx): void {
+  const fail = (what: string): never => {
+    throw new ChannelSignerError(`the signer returned a funding transaction that differs from the built one (${what}); nothing was stored or broadcast`);
+  };
+  for (const field of ["version", "lockTime", "gas", "subnetworkId", "payload"] as const) {
+    if (scalar(built[field]).toLowerCase() !== scalar(signed[field]).toLowerCase()) fail(field);
+  }
+  if (built.inputs.length !== signed.inputs.length) fail("input count");
+  if (built.outputs.length !== signed.outputs.length) fail("output count");
+  built.inputs.forEach((a, i) => {
+    const b = signed.inputs[i];
+    if (b === undefined) return fail(`input ${i}`);
+    if (a.transactionId.toLowerCase() !== b.transactionId.toLowerCase() || a.index !== b.index) fail(`input ${i} outpoint`);
+    if (scalar(a.sequence) !== scalar(b.sequence)) fail(`input ${i} sequence`);
+    if (scalar(a.sigOpCount) !== scalar(b.sigOpCount)) fail(`input ${i} sigOpCount`);
+    if (scalar(a.computeBudget) !== scalar(b.computeBudget)) fail(`input ${i} computeBudget`);
+    if (!SCHNORR_SIGHASH_ALL_SCRIPT_RE.test(b.signatureScript.toLowerCase())) {
+      fail(`input ${i} signature script is not 0x41 || 64-byte signature || 0x01 (SIGHASH_ALL)`);
+    }
+  });
+  built.outputs.forEach((a, i) => {
+    const b = signed.outputs[i];
+    if (b === undefined) return fail(`output ${i}`);
+    if (scalar(a.value) !== scalar(b.value)) fail(`output ${i} value`);
+    if (scalar(a.scriptPublicKey).toLowerCase() !== scalar(b.scriptPublicKey).toLowerCase()) fail(`output ${i} script`);
+    if (covenantOf(a) !== covenantOf(b)) fail(`output ${i} covenant binding`);
+  });
+}
+
 /** Build, sign and finalize the funding transaction. Throws `InsufficientFundsError` or `ChannelTransactionError`. */
 export async function buildFundingTx(
   kaspa: KaspaChannelWasm,
@@ -280,7 +330,10 @@ export async function buildFundingTx(
       { spk: walletSpk, value: change },
     ], mass);
     final.populateGenesisCovenants([new kaspa.GenesisCovenantGroup(0, [0])]);
+    // Deep-clone: WASM `serializeToObject()` can return a cached object the signer may alias and mutate.
+    const unsigned = structuredClone(final.serializeToObject());
     const signed = await signer.signTransaction(final);
+    assertSignedMatchesBuilt(unsigned, signed.serializeToObject());
     const txId = signed.finalize().toString();
     if (String(signed.id) !== txId) {
       throw new ChannelTransactionError("funding transaction id is not stable after finalize");

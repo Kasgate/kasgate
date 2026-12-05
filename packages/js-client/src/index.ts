@@ -91,6 +91,7 @@ export {
   ChannelCapacityError,
   ChannelGatewayError,
   ChannelNetworkError,
+  ChannelSignerError,
   ChannelStateError,
 } from "./errors.js";
 export { BuyerKey, addressFromPayload, p2pkAddress, personalMessageDigest, scriptForAddress, verifyMessage } from "./keys.js";
@@ -114,6 +115,7 @@ export {
 export { createRpcChannelChain, type ChannelChain, type RpcChannelChainOptions } from "./channel-chain.js";
 export {
   MAX_FUNDING_INPUTS,
+  assertSignedMatchesBuilt,
   buildFundingTx,
   channelUtxoFromRpc,
   relayMass,

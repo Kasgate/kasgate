@@ -87,6 +87,9 @@ export class ChannelGatewayError extends ChannelProtocolError {
 
 export class ChannelTransactionError extends TransactionBuildError {}
 
+/** The injected `ChannelSigner` returned a transaction that is not exactly the one it was given (plus valid signatures). */
+export class ChannelSignerError extends ChannelTransactionError {}
+
 export class NetworkFeeTooHighError extends TransactionBuildError {
   readonly feeSompi: bigint;
   readonly capSompi: bigint;
