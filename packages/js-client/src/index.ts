@@ -88,6 +88,11 @@ export {
   UnexpectedRecipientError,
   errorDetails,
   errorDetailsFromText,
+  ChannelCapacityError,
+  ChannelGatewayError,
+  ChannelNetworkError,
+  ChannelSignerError,
+  ChannelStateError,
 } from "./errors.js";
 export { BuyerKey, addressFromPayload, p2pkAddress, personalMessageDigest, scriptForAddress, verifyMessage } from "./keys.js";
 export {
@@ -98,6 +103,52 @@ export {
   renderChannelRedeem,
   type ChannelRedeemArgs,
 } from "./channel-script.js";
+export {
+  ChannelBuyer,
+  createKeySigner,
+  deriveChannelAddress,
+  isAlreadyKnownSubmitError,
+  loadChannelWasm,
+  type ChannelAddress,
+  type ChannelBuyerOptions,
+  type ChannelFetch,
+} from "./channel-buyer.js";
+export { createRpcChannelChain, type ChannelChain, type RpcChannelChainOptions } from "./channel-chain.js";
+export {
+  MAX_FUNDING_INPUTS,
+  assertSignedMatchesBuilt,
+  buildFundingTx,
+  channelUtxoFromRpc,
+  relayMass,
+  selectFundingCandidates,
+  spkHexOf,
+  type BuildFundingOptions,
+  type ChannelSigner,
+  type ChannelUtxo,
+  type FundingPlan,
+  type KaspaChannelWasm,
+  type ScriptPublicKeyLike,
+} from "./channel-funding.js";
+export {
+  channelOpenIn,
+  parseChannelOpenResponse,
+  parseChannelParams,
+  resolveChannelNetwork,
+  serializeChannelOpenIn,
+  verifyChannelParams,
+  type ChannelOpenIn,
+  type VerifiedChannelParams,
+  type VerifyChannelParamsOptions,
+} from "./channel-params.js";
+export {
+  MemoryChannelStore,
+  parseChannelRecord,
+  serializeChannelRecord,
+  withStoreLock,
+  type ChannelOpenRecord,
+  type ChannelOpenStatus,
+  type ChannelStore,
+} from "./channel-store.js";
 export {
   judgeCredit,
   observeCredit,

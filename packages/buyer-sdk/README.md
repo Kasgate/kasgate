@@ -216,6 +216,9 @@ async with ChannelBuyer(BUYER_KEY_HEX, "https://gateway.example", max_spend_per_
 
 - `open` verifies `source_sha256`, `compiler_version`, `timeout_daa`, `max_miner_fee_sompi` and `voucher_tag` against the pinned
   contract, compiles `channel.sil` (bundled, sha256 pinned) with the buyer key, funds the exact P2SH script and registers it.
+  `409 channel_exists` after the funding outpoint has been verified is idempotent success. Python `register` locates the
+  covenant UTXO on chain and does not rebroadcast; the JS `ChannelBuyer.recover` path may rebroadcast the exact stored
+  signed funding transaction when that UTXO is not yet visible (same inputs, never a new funding transaction).
 - `call` signs one voucher per request under a per-channel lock, persists it (fsync) before sending, enforces the channel
   capacity rule and `max_spend_per_call_kas` first, and never signs a higher sequence while an earlier voucher is unanswered
   (it is resent; the gateway's `bad_sequence` proves it had been committed). One process per state directory.

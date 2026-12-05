@@ -742,7 +742,7 @@ Unchanged: on-chain minimum 0.6 KAS; close fee `max(ceil(settled × 1.5%), 0.2 K
    (`engine` = `KaspaEngine`, `lookup` = `PublicApiLookup` on its own read-only httpx client) and inserts the row ONLY from the
    returned `VerifiedOpen` (`timeout_daa` and `price_sompi` snapshotted from the params; `price_sompi` is the effective channel increment, KasRelay Phase 3 c1), emits `channel.opened` in the same
    transaction, and returns `201 {channel_id}` with `channel_id = covenant_id`. A repeated `(funding_txid, output_index)` or
-   covenant is `409 channel_exists`. When the global flag or the endpoint opt-in is off: `404 channels_disabled`.
+   covenant is `409 channel_exists`. 409 channel_exists uses the same body as other channel errors: {error: "channel_exists", message: string}. A buyer that has already verified the on-chain funding outpoint against its local record may treat this as idempotent success. 409 not_found_retry remains a retryable wait for the UTXO index. A recover path may rebroadcast the exact stored signed funding transaction if that UTXO is not yet visible; it must not build a new funding transaction. When the global flag or the endpoint opt-in is off: `404 channels_disabled`.
 3. Pay: header `X-KasGate-Channel-Voucher` (02's `decode_voucher_header` format). Never forwarded upstream; must be sent alone
    (no other payment header). The gateway reads the node's virtual DAA score, then under `SELECT ... FOR UPDATE` on the channel row
    requires the channel to exist for THIS slug and calls `check_voucher(snapshot, voucher, channel.price_sompi, current_daa)`.

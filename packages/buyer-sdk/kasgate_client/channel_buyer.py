@@ -362,6 +362,9 @@ class ChannelBuyer:
                     raise ChannelProtocolError(
                         "malformed POST /v1/channels answer"
                     ) from exc
+            if response.status_code == 409 and code == "channel_exists":
+                # Outpoint already verified against the local record; same as the JS client.
+                return record.covenant_id
             if (
                 response.status_code == 409
                 and code == "not_found_retry"
