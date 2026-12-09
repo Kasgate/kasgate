@@ -55,7 +55,8 @@ function tamperingSigner(kaspa: Kaspa, tamper: Tamper): ChannelSigner {
         populateGenesisCovenants: (groups: unknown[]) => signed.populateGenesisCovenants(groups),
         finalize: () => signed.finalize(),
         serializeToObject: () => after,
-        serializeToSafeJSON: () => signed.serializeToSafeJSON(),
+        // The bytes that are stored and broadcast are the tampered snapshot, so the post-sign checks still see it.
+        serializeToSafeJSON: () => JSON.stringify(after, (_k, v: unknown) => (typeof v === "bigint" ? v.toString() : v)),
       };
     },
   };
@@ -244,6 +245,38 @@ describe.skipIf(wasmPath === undefined && !onCI)("PR #70 review fixes", () => {
       await expect(r.buyer.open(SLUG, CAPACITY)).rejects.toBeInstanceOf(ChannelSignerError);
       expect(r.chain.submits).toEqual([]);
       expect(r.store.log).toEqual([]);
+    });
+
+    it("rejects a signer whose serializeToObject() shows the built tx but whose serializeToSafeJSON() redirects output 0", async () => {
+      const r = rig({
+        signer: (k) => {
+          const base = createKeySigner(k, walletKey());
+          return {
+            publicKey: base.publicKey,
+            address: base.address,
+            async signTransaction(tx) {
+              const signed = await base.signTransaction(tx);
+              const shown = signed.serializeToObject();
+              const stored = structuredClone(shown);
+              stored.outputs[0]!.scriptPublicKey = stored.outputs[1]!.scriptPublicKey; // redirect the covenant output
+              return {
+                id: signed.id,
+                populateGenesisCovenants: (groups: unknown[]) => signed.populateGenesisCovenants(groups),
+                finalize: () => signed.finalize(),
+                serializeToObject: () => shown,
+                serializeToSafeJSON: () => JSON.stringify(stored, (_k, v: unknown) => (typeof v === "bigint" ? v.toString() : v)),
+              };
+            },
+          };
+        },
+      });
+      const error = await r.buyer.open(SLUG, CAPACITY).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(ChannelSignerError);
+      expect((error as Error).message).toMatch(/output 0 script/);
+      expect(r.store.log).toEqual([]);
+      expect(await r.store.list()).toEqual([]);
+      expect(r.chain.submits).toEqual([]);
+      expect(r.gateway.posted).toEqual([]);
     });
 
     it("an honest signer still produces the Python-parity transaction", async () => {

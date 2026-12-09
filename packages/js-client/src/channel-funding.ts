@@ -333,17 +333,30 @@ export async function buildFundingTx(
     // Deep-clone: WASM `serializeToObject()` can return a cached object the signer may alias and mutate.
     const unsigned = structuredClone(final.serializeToObject());
     const signed = await signer.signTransaction(final);
-    assertSignedMatchesBuilt(unsigned, signed.serializeToObject());
-    const txId = signed.finalize().toString();
-    if (String(signed.id) !== txId) {
+    // The signer's object is untrusted: serializeToObject(), finalize() and serializeToSafeJSON() could disagree.
+    // Re-parse the exact bytes that will be stored and broadcast, and check, hash and return only that canonical copy.
+    const serialized = signed.serializeToSafeJSON();
+    let canonical: ChannelWasmTransaction;
+    try {
+      canonical = kaspa.Transaction.deserializeFromSafeJSON(serialized);
+    } catch (cause) {
+      throw new ChannelSignerError("the signer returned a funding transaction that could not be re-parsed; nothing was stored or broadcast", { cause });
+    }
+    const canonicalObj = canonical.serializeToObject();
+    assertSignedMatchesBuilt(unsigned, canonicalObj);
+    const txId = canonical.finalize().toString();
+    if (String(canonical.id) !== txId) {
       throw new ChannelTransactionError("funding transaction id is not stable after finalize");
     }
-    const covenant = signed.serializeToObject().outputs[0]?.covenant;
+    // Re-serialize the canonical copy AFTER finalize so the stored/broadcast bytes carry the finalized id (the signer
+    // may have serialized before finalizing; its object is never read again).
+    const finalized = canonical.serializeToSafeJSON();
+    const covenant = canonicalObj.outputs[0]?.covenant;
     const covenantId = covenant === undefined || covenant === null ? "" : String(covenant.covenantId).toLowerCase();
     if (!HEX32_RE.test(covenantId)) {
       throw new ChannelTransactionError("funding transaction carries no covenant binding");
     }
-    return { tx: signed, txId, outputIndex: 0, covenantId, feeSompi: fee, changeSompi: change, feerate: rate, mass, serialized: signed.serializeToSafeJSON() };
+    return { tx: canonical, txId, outputIndex: 0, covenantId, feeSompi: fee, changeSompi: change, feerate: rate, mass, serialized: finalized };
   }
   throw new InsufficientFundsError(
     `wallet cannot fund a ${capacitySompi}-sompi channel (needs capacity + fee ${lastFee} + ${minChange} change; ` +
