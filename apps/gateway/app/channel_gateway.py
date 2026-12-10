@@ -55,8 +55,12 @@ def channels_enabled() -> bool:
 
 
 def channels_accepted_on(endpoint: Endpoint) -> bool:
-    """True only when the global flag and this endpoint's explicit opt-in are both on."""
-    return channels_enabled() and endpoint.channels_enabled
+    """True only when the global flag and this endpoint's explicit opt-in are both on.
+
+    kasgate-private-402-v1: a Private 402 endpoint takes no channels until per-channel derived merchant keys ship
+    (Phase 4A PR 3); a channel opened now would pay the static merchant key the contract does not allow.
+    """
+    return channels_enabled() and endpoint.channels_enabled and not endpoint.private_402_enabled
 
 
 def min_closable_settled_sompi() -> int:

@@ -12,8 +12,8 @@ import socket
 import uuid
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
-from typing import Any, Literal, cast
+from datetime import UTC, date, datetime, timedelta
+from typing import Any, Final, Literal, cast
 from urllib.parse import urlsplit
 
 import httpcore
@@ -27,10 +27,12 @@ from redis.asyncio import Redis
 from redis.exceptions import RedisError, WatchError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.config import get_settings
 from app.deps import get_db_session, get_redis
 from app.models import Merchant
+from app.private402 import raw_headers_encrypted
 from app.schemas import (
     AUTH_PURPOSE,
     HEADER_CHANNEL_VOUCHER,
@@ -644,6 +646,59 @@ def client_ip(request: Request) -> str:
     return client
 
 
+# kasgate-private-402-v1: request-state key holding the hashed rate-limit subject of an encrypted request.
+PRIVATE_RATE_LIMIT_STATE: Final = "kasgate_private_rate_limit_subject"
+
+
+class _DailySecret:
+    """A random per-process secret that rotates at each UTC midnight; it is never stored or logged."""
+
+    def __init__(self) -> None:
+        self._day: date | None = None
+        self._secret = b""
+
+    def for_day(self, day: date) -> bytes:
+        if self._day != day:
+            self._day = day
+            self._secret = secrets.token_bytes(32)
+        return self._secret
+
+
+_private_ip_secret = _DailySecret()
+
+
+def private_rate_limit_subject(ip: str, *, now: datetime | None = None) -> str:
+    """Rate-limit subject for an encrypted request: HMAC-SHA256(daily rotating process secret, ip), never the raw IP."""
+    secret = _private_ip_secret.for_day((now or datetime.now(UTC)).date())
+    return "iph:" + hmac.new(secret, ip.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def rate_limit_subject(request: Request) -> str:
+    """Per-IP rate-limit subject: the hashed subject of an encrypted request, otherwise `ip:<client_ip>`."""
+    hashed = getattr(request.state, PRIVATE_RATE_LIMIT_STATE, None)
+    if isinstance(hashed, str):
+        return hashed
+    return f"ip:{client_ip(request)}"
+
+
+class PrivateRequestPrivacyMiddleware:
+    """kasgate-private-402-v1 logging and IP rules for requests with `X-KasGate-Encrypted: 1`.
+
+    Before anything else runs, the caller IP is replaced by its hashed rate-limit subject and the ASGI `client` is
+    cleared, so neither application logs nor the server access log (which reads the same scope) can record it.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and raw_headers_encrypted(scope.get("headers", [])):
+            subject = private_rate_limit_subject(client_ip(Request(scope)))
+            scope.setdefault("state", {})[PRIVATE_RATE_LIMIT_STATE] = subject
+            scope["client"] = None
+        await self.app(scope, receive, send)
+
+
 async def enforce_rate_limit(redis: Redis, rule: RateLimit, subject: str) -> None:
     """Count one hit for `subject` in the current window; raise RateLimited (429 + Retry-After) when over the limit.
 
@@ -682,6 +737,6 @@ def limit_by_ip(rule: RateLimit) -> Callable[[Request, Redis], Awaitable[None]]:
     """Dependency factory: `Depends(limit_by_ip(RATE_LIMIT_...))` limits each client IP."""
 
     async def dependency(request: Request, redis: Redis = Depends(get_redis)) -> None:
-        await enforce_rate_limit(redis, rule, f"ip:{client_ip(request)}")
+        await enforce_rate_limit(redis, rule, rate_limit_subject(request))
 
     return dependency
