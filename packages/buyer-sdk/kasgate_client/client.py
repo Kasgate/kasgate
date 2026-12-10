@@ -2131,6 +2131,10 @@ class KasGateClient:
             raise PaymentRejectedError(status, code, message, response)
         if status == 402:
             code, message = error_details(response)
+            if raw_receipt is not None:
+                # PAYMENT-RESPONSE means the payment settled: never re-challenge (that would pay a second time).
+                self._ledger.quarantine(built)
+                raise PaymentRejectedError(status, code, message, response)
             if code == "payment_expired":
                 # The gateway resolves the nonce before verifying or broadcasting anything: nothing was spent.
                 raise PaymentExpiredError(status, code, message, response)

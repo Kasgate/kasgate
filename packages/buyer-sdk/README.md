@@ -270,7 +270,8 @@ async with KasGateClient(PRIVATE_KEY_HEX, private_mode=True) as client:   # or p
 - No published key: `PrivateModeUnavailable`, and nothing is sent. Every send uses a fresh ephemeral key and nonce; a
   no-body GET/DELETE still sends an envelope. HEAD and OPTIONS are refused.
 - Fail closed: a non-402 response to an encrypted request that lacks `X-KasGate-Encrypted: 1` or fails decryption/AAD
-  raises `PrivateResponseInvalid` (`status`, gateway `code`); its body is never returned. 402s stay plaintext.
+  raises `PrivateResponseInvalid` (`status`, gateway `code`); its body is never returned. Gateway 402s (the payment challenge, before the request is opened) stay plaintext; a handler 402 arrives
+  as HTTP 200 with the handler body and `private_call_of(response).upstream_status == 402`.
 - Receipts are verified over the envelope bytes as received: `verify_receipt(receipt, response, pubkey)` (or
   `receipt_body_of(response)`); `PaymentReceipt.response_sha256` is the envelope digest.
 - Works for `request`, `prepaid_request` and `trial_request` (the signed body hash covers the envelope, so trial calls are
@@ -288,7 +289,8 @@ app = Private402Seller(app, key_path="/secure/private402.key")
 ```
 
   It takes the AAD target only from `X-KasGate-Request-Target`, buffers and encrypts whole responses (204, 205, 304 and
-  1xx become 200 with `upstream-status`), returns a handler 402 as plaintext unchanged, drops response headers other than
+  1xx become 200 with `upstream-status`), answers a handler 402 as an encrypted HTTP 200 with the handler body and content-type and `upstream-status` "402" (never as
+  plaintext, so it cannot be mistaken for a payment challenge), drops response headers other than
   content-type, and never logs bodies or envelopes. A method that is not an RFC 9110 token gets a plaintext 400 `bad_request`; a method that is a token but the
   envelope cannot carry (not letters only, such as M-SEARCH, and also HEAD and OPTIONS) gets a plaintext 400
   `private_method_unsupported`. A bad target, a kid that is not the seller's, or an

@@ -47,6 +47,14 @@ class Upstream:
             await _reply(send, 204, b"", None)
         elif path.endswith("/missing"):
             await _reply(send, 404, b'{"error":"not_found"}', "application/json")
+        elif path.endswith("/handler402"):
+            await _reply(
+                send,
+                402,
+                b'{"error":"payment_expired","message":"handler body"}',
+                "application/json",
+                extra=[(b"x-internal", b"leak-me")],
+            )
         elif path.endswith("/boom"):
             raise RuntimeError("upstream exploded")
         else:

@@ -233,20 +233,32 @@ async def test_non_integer_app_status_is_encrypted_500(key: SellerKey) -> None:
     assert json.loads(open_response(sealed, 500, response.content).body)["error"] == "internal_error"
 
 
-async def test_handler_402_is_returned_in_plaintext_unchanged(key: SellerKey) -> None:
-    terms = b'{"error":"payment_required","message":"pay"}'
+async def test_handler_402_is_an_encrypted_200_with_upstream_status(key: SellerKey) -> None:
+    terms = b'{"error":"payment_expired","message":"handler says so"}'
     app = status_app(
         402,
         terms,
-        [(b"content-type", b"application/json"), (b"payment-required", b"abc"), (b"x-kasgate-encrypted", b"1")],
+        [
+            (b"content-type", b"application/json"),
+            (b"payment-required", b"abc"),
+            (b"x-internal", b"secret-header"),
+            (b"x-kasgate-encrypted", b"1"),
+        ],
     )
     sealed = seal(key, target="/p/vault/x")
     async with client_for(Private402Seller(app, key=key)) as http:
         response = await http.post("/p/vault/x", content=sealed.envelope, headers=enc_headers("/p/vault/x"))
-    assert response.status_code == 402 and response.content == terms
-    assert response.headers["payment-required"] == "abc" and response.headers["content-type"] == "application/json"
-    assert "x-kasgate-encrypted" not in response.headers
-    assert response.headers["content-length"] == str(len(terms))
+    assert response.status_code == 200 and response.headers["x-kasgate-encrypted"] == "1"
+    assert response.headers["content-type"] == "application/kasgate-encrypted+json"
+    assert terms not in response.content and b"payment_expired" not in response.content
+    for name in ("payment-required", "x-internal"):
+        assert name not in response.headers  # no handler header reaches the wire, encrypted or not
+    message = open_response(sealed, 200, response.content)
+    assert message.body == terms and message.content_type == "application/json" and message.upstream_status == 402
+    assert json.loads(message.to_bytes(response=True))["h"] == {
+        "content-type": "application/json",
+        "upstream-status": "402",
+    }
 
 
 async def test_kid_mismatch_is_plaintext_400(key: SellerKey, upstream: Upstream) -> None:

@@ -24,12 +24,19 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
 - Cross-implementation vectors at `packages/buyer-sdk/tests/vectors/private402_v1.json`, generated from the CONTRACTS
   rules with raw primitives (throwaway keys) for the JS SDK (PR 5). New dependency: `cryptography>=42`. Testnet-10 only.
 - Review fixes: `Private402Seller` catches everything at its boundary (non-token method or CR/LF target: plaintext 400;
-  invalid app status: encrypted 500 `internal_error`), returns a handler 402 as plaintext unchanged, maps 205 and 1xx like
+  invalid app status: encrypted 500 `internal_error`), returns a handler 402 as plaintext unchanged (superseded below), maps 205 and 1xx like
   204/304 (`upstream-status`), answers a kid mismatch with a plaintext 400, and rejects a 32-byte all-hex key file as a
   truncated hex key. Private mode refuses `follow_redirects=True` (`ConfigurationError`). README documents
   `allow_group_readable=True` and that `ChannelBuyer` calls are plaintext in 4A. Vectors unchanged.
 - Review ruling: in `Private402Seller`, a method that is not an RFC 9110 token gets a plaintext 400 `bad_request`;
   a token method the envelope cannot carry (M-SEARCH, GET1, HEAD, OPTIONS) keeps `private_method_unsupported`.
+- Review ruling (handler 402): `Private402Seller` no longer relays a handler 402 as plaintext (this replaces the earlier "plaintext
+  unchanged" rule, because a handler body that said `payment_expired` could make the buyer re-challenge and pay twice). On an
+  opened request it answers HTTP 200 with an encrypted envelope that keeps the handler body and content-type and sets
+  `h["upstream-status"] = "402"`; other handler headers are dropped. Gateway 402s (before the request is opened) stay plaintext.
+  Defense in depth in `KasGateClient`: after a paid send, a 402 that carries `PAYMENT-RESPONSE` means the payment settled and
+  raises `PaymentRejectedError` (inputs quarantined) instead of re-challenging; a gateway `payment_expired` without a receipt keeps
+  its single re-challenge. The guard is shared with non-private calls. Vectors unchanged.
 
 ### Added: Private 402 contract (Phase 4A PR 1, CONTRACTS only)
 

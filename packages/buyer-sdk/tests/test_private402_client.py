@@ -516,3 +516,68 @@ async def test_sync_client_private_mode(onchain) -> None:
 
     response = await asyncio.to_thread(run)
     assert response.json()["body"] == SECRET
+
+
+HANDLER_402_BODY = b'{"error":"payment_expired","message":"handler body"}'
+
+
+async def test_handler_402_payment_expired_body_pays_once_and_arrives_as_200_with_upstream_status(onchain) -> None:
+    client = make(onchain)
+    response = await client.get(f"/p/{SLUG}/handler402")
+
+    # the handler's 402 never looks like a payment challenge: exactly one payment built and sent
+    assert len(onchain.inner.signatures) == 1
+    assert [r.headers.get("PAYMENT-SIGNATURE") is not None for r in onchain.p_requests] == [False, True]
+    assert response.status_code == 200 and response.content == HANDLER_402_BODY
+    assert response.headers["content-type"] == "application/json" and "x-internal" not in response.headers
+    info = private_call_of(response)
+    assert info is not None and info.upstream_status == 402 and info.status == 200
+    assert receipt_of(response) is not None
+    never_plaintext(onchain)
+    await client.aclose()
+
+
+def _settled_402(gateway: FakeGateway, body: dict[str, Any]) -> None:
+    def handler(request: httpx.Request, parsed: dict[str, Any]) -> httpx.Response:
+        receipt = sdk.PaymentResponse(
+            txId=parsed["signature"].txId, network="kaspa:testnet-10", usdValueAtSettlement="1.00000000"
+        ).to_header()
+        return httpx.Response(402, headers={"PAYMENT-RESPONSE": receipt}, json=body)
+
+    gateway.paid_handler = handler
+
+
+@pytest.mark.parametrize("code", ["payment_expired", "tx_rejected", "something_else"])
+async def test_settled_402_with_a_receipt_is_never_re_challenged(code: str) -> None:
+    inner = FakeGateway()
+    _settled_402(inner, {"error": code, "message": "m"})
+    wrapper = PrivateGatewayWrapper(inner)
+    client = make(wrapper)
+    with pytest.raises(PaymentRejectedError) as info:
+        await client.post(URL, content=SECRET)
+    assert info.value.status_code == 402 and info.value.code == code
+    assert len(inner.signatures) == 1  # no second payment built or sent
+    assert len([r for r in wrapper.p_requests if "PAYMENT-SIGNATURE" in r.headers]) == 1
+    await client.aclose()
+    await wrapper.aclose()
+
+
+async def test_gateway_payment_expired_without_receipt_keeps_the_single_re_challenge(onchain) -> None:
+    inner = onchain.inner
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request, parsed: dict[str, Any]) -> httpx.Response:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return httpx.Response(402, json={"error": "payment_expired", "message": "nonce expired"})
+        receipt = sdk.PaymentResponse(
+            txId=parsed["signature"].txId, network="kaspa:testnet-10", usdValueAtSettlement="1.00000000"
+        ).to_header()
+        return httpx.Response(200, headers={"PAYMENT-RESPONSE": receipt}, json={"ok": True})
+
+    inner.paid_handler = handler
+    client = make(onchain)
+    response = await client.post(URL, content=SECRET)
+    assert response.json()["body"] == SECRET
+    assert len(inner.signatures) == 2
+    await client.aclose()

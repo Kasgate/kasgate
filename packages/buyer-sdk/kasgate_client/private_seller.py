@@ -9,7 +9,10 @@ plaintext request to the wrapped app, buffers the app's whole response and encry
 * Unknown envelope fields, a kid that is not this seller's, an AEAD failure or a bad `h`: encrypted 400
   `private_envelope_invalid`. An envelope too broken to answer (bad JSON, bad `epk`, all-zero DH) gets that
   error as plaintext JSON; the buyer SDK's fail-closed rule turns either into `PrivateResponseInvalid`.
-* Upstream 204 or 304: HTTP 200 with an envelope whose `b` is empty and `h` carries `upstream-status`.
+* Upstream 204, 205, 304 or a bodiless 1xx: HTTP 200 with an envelope whose `b` is empty and `h` carries `upstream-status`.
+* A handler 402 on an opened request is an application response: HTTP 200 with an encrypted envelope that keeps the
+  handler body and content-type and carries `h["upstream-status"] = "402"`. It is never relayed in plaintext, so it
+  cannot be mistaken for a gateway payment challenge (gateway 402s happen before the request is opened).
 * Response headers other than content-type are dropped. Nothing (body, envelope, plaintext, key) is ever logged.
 """
 
@@ -318,11 +321,13 @@ class Private402Seller:
             logger.error("private402: wrapped app sent an invalid status")
             await self._send_error(send, opened.reply, 500, "internal_error", "the seller sent an invalid status")
             return
-        if status == 402:
-            await _send_buffered_plain(send, raw_headers, b"".join(chunks))  # 402s are never encrypted
-            return
         if status in _NO_BODY_STATUSES:
             message = InnerMessage(body=b"", content_type=None, upstream_status=status)
+            status = 200
+        elif status == 402:
+            # A handler 402 on an opened request is an application response, not a payment challenge (the gateway
+            # already took the payment): HTTP 200, encrypted, with the handler body and h["upstream-status"] = "402".
+            message = InnerMessage(body=b"".join(chunks), content_type=content_type, upstream_status=402)
             status = 200
         else:
             message = InnerMessage(body=b"".join(chunks), content_type=content_type)
@@ -373,18 +378,6 @@ async def _read_body(receive: Receive, limit: int) -> bytes | None:
         if not message.get("more_body", False):
             break
     return b"".join(chunks)
-
-
-async def _send_buffered_plain(send: Send, headers: list[tuple[bytes, bytes]], body: bytes) -> None:
-    """Replay a buffered handler response unchanged (402), with framing headers recomputed for the buffered body."""
-    kept = [
-        (name, value)
-        for name, value in headers
-        if name.lower() not in (b"content-length", b"transfer-encoding", _ENCRYPTED)
-    ]
-    kept.append((b"content-length", str(len(body)).encode("ascii")))
-    await send({"type": "http.response.start", "status": 402, "headers": kept})
-    await send({"type": "http.response.body", "body": body, "more_body": False})
 
 
 async def _send_plain(send: Send, status: int, code: str, text: str) -> None:
