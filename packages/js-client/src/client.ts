@@ -1058,6 +1058,10 @@ export class KasGateClient {
     }
     if (status === 402) {
       const [code, message] = errorDetailsFromText(await response.text());
+      // A 402 that carries a receipt means the payment settled: never re-challenge or pay again.
+      if (rawReceipt !== null || response.headers.has(HEADER_RECEIPT)) {
+        throw new PaymentRejectedError(status, code, message, response.raw);
+      }
       if (code === "payment_expired") throw new PaymentExpiredError(status, code, message, response.raw);
       throw new PaymentRejectedError(status, code, message, response.raw);
     }

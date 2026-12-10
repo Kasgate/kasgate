@@ -408,7 +408,7 @@ describe("private402Seller hardening", () => {
     if (path === "/boom") throw new Error("handler failed");
     if (path === "/boom-sync") return (undefined as unknown as Response);
     if (path === "/pay") {
-      return new Response('{"x402Version":2}', { status: 402, headers: { "PAYMENT-REQUIRED": "terms", "content-type": "application/json" } });
+      return new Response('{"x402Version":2}', { status: 402, headers: { "PAYMENT-REQUIRED": "terms", "x-internal": "leak", "content-type": "application/json" } });
     }
     if (path === "/reset") return new Response(null, { status: 205 });
     return echo(request);
@@ -499,13 +499,22 @@ describe("private402Seller hardening", () => {
     }
   });
 
-  it("returns a handler 402 as plaintext, unchanged, even for an encrypted request", async () => {
+  it("returns a handler 402 on an opened request as an encrypted 200 with upstream-status 402", async () => {
     const s = sealed("POST", "/pay");
     const out = await helper.raw(incoming(s));
-    expect(out.status).toBe(402);
-    expect(out.headers.get("x-kasgate-encrypted")).toBeNull();
-    expect(out.headers.get("PAYMENT-REQUIRED")).toBe("terms");
-    expect(new TextDecoder().decode(out.body)).toBe('{"x402Version":2}');
+    expect(out.status).toBe(200);
+    expect(out.headers.get("x-kasgate-encrypted")).toBe("1");
+    expect(out.headers.get("content-type")).toBe(ENCRYPTED_CONTENT_TYPE);
+    // No handler header leaks, in particular neither PAYMENT-REQUIRED nor x-internal.
+    expect(out.headers.get("PAYMENT-REQUIRED")).toBeNull();
+    expect(out.headers.get("x-internal")).toBeNull();
+    expect(new TextDecoder().decode(out.body)).not.toContain("x402Version");
+    const inner = openResponse(s, 200, out.body);
+    expect(inner.upstreamStatus).toBe("402");
+    expect(inner.contentType).toBe("application/json");
+    expect(new TextDecoder().decode(inner.body)).toBe('{"x402Version":2}');
+    // The 402 status is not a valid AAD status for this envelope.
+    expect(() => openResponse(s, 402, out.body)).toThrow();
   });
 
   it("returns an upstream 205 as HTTP 200 with an empty b and upstream-status 205", async () => {

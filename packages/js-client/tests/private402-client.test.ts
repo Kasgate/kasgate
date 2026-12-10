@@ -5,6 +5,7 @@ import { KasGateClient, receiptBodyBytes, type KasGateClientOptions } from "../s
 import {
   ConfigurationError,
   PrivateKeyMismatch,
+  PaymentRejectedError,
   PrivateModeUnavailable,
   PrivateResponseInvalid,
   ReceiptInvalid,
@@ -111,6 +112,62 @@ describe("privateMode end to end against a mocked gateway and seller", () => {
     expect(response.bodyBytes.length).toBe(0);
     expect(response.private?.upstreamStatus).toBe("204");
     expect(response.private?.contentType).toBeNull();
+  });
+
+  it("delivers a handler 402 with a payment_expired body as a 200 and pays exactly once", async () => {
+    const expired = '{"error":"payment_expired","message":"app says expired"}';
+    const { gateway, client, builder } = setup({
+      handler: async () => new Response(expired, { status: 402, headers: { "content-type": "application/json", "x-internal": "leak" } }),
+    });
+    const response = await client.get(ENDPOINT);
+    expect(response.status).toBe(200);
+    expect(response.private?.upstreamStatus).toBe("402");
+    expect(response.private?.contentType).toBe("application/json");
+    expect(await response.text()).toBe(expired);
+    expect(response.headers.get("x-internal")).toBeNull();
+    expect((builder as unknown as { mock: { calls: unknown[] } }).mock.calls.length).toBe(1);
+    expect(gateway.paidCalls()).toBe(1);
+    expect(gateway.sellerSeen.length).toBe(1);
+  });
+
+  it("does not re-challenge or pay again after a 402 that carries PAYMENT-RESPONSE", async () => {
+    const { gateway, client, builder } = setup({
+      // An active gateway or a bad seller answering a paid call with a plaintext 402 (the mock gateway adds the receipt).
+      afterSeller: () => ({
+        status: 402,
+        headers: new Headers({ "content-type": "application/json" }),
+        body: new TextEncoder().encode('{"error":"payment_expired","message":"x"}'),
+      }),
+    });
+    await expect(client.get(ENDPOINT)).rejects.toBeInstanceOf(PaymentRejectedError);
+    expect((builder as unknown as { mock: { calls: unknown[] } }).mock.calls.length).toBe(1);
+    expect(gateway.paidCalls()).toBe(1);
+  });
+
+  it("keeps the single re-challenge for a gateway payment_expired that carries no receipt", async () => {
+    const { gateway, builder } = setup();
+    let paid = 0;
+    const inner = gateway.fetch;
+    const wrapped = (async (input: string, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      if (headers.has("PAYMENT-SIGNATURE") && paid++ === 0) {
+        return new Response('{"error":"payment_expired","message":"stale"}', { status: 402, headers: { "content-type": "application/json" } });
+      }
+      return inner(input, init);
+    }) as unknown as typeof fetch;
+    const retrying = new KasGateClient(PAYER_KEY, {
+      network: "kaspa:testnet-10",
+      useFreeTrials: false,
+      unavailableRetryDelayMs: 0,
+      maxRedeliveries: 0,
+      fetch: wrapped,
+      utxoProvider: async () => [utxo(10n * 100_000_000n)],
+      paymentBuilder: builder,
+      privateMode: true,
+    });
+    const response = await retrying.get(ENDPOINT);
+    expect(response.status).toBe(200);
+    expect((builder as unknown as { mock: { calls: unknown[] } }).mock.calls.length).toBe(2);
   });
 
   it("decrypts a seller error response as data under its own status", async () => {

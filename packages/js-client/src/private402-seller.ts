@@ -252,7 +252,10 @@ function toResponse(raw: Private402RawResponse): Response {
  *   response the buyer can open can be built from it.
  * - An upstream 1xx, 204, 205 or 304 is returned as HTTP 200 with an empty `b` and
  *   `h["upstream-status"]`. Response headers other than content-type are dropped.
- * - A handler 402 is returned as plaintext, unchanged (402s carry payment terms).
+ * - A handler 402 on an opened request is an application response: it is returned
+ *   as HTTP 200 with an encrypted envelope that keeps the handler body and content-type
+ *   and sets h["upstream-status"] to "402". Only a gateway 402 (the payment challenge,
+ *   before a request is opened) is plaintext.
  * - It never throws or rejects: a method that is not an HTTP token or a URL that
  *   cannot be parsed is a plaintext 400 `bad_request`; a method the envelope
  *   cannot carry is a plaintext 400 `private_method_unsupported`; a handler
@@ -349,8 +352,15 @@ export function private402Seller(options: Private402SellerOptions): Private402Se
       }),
     );
     const upstreamBody = new Uint8Array(await upstream.arrayBuffer());
-    // 402 carries payment terms and is never encrypted: relay the handler's 402 unchanged.
-    if (upstream.status === 402) return { status: 402, headers: upstream.headers, body: upstreamBody };
+    // A handler 402 is an application response, not a payment challenge: carry it inside a 200 so the
+    // buyer (and the gateway) never read it as a challenge to pay again.
+    if (upstream.status === 402) {
+      return encrypted(secretKey, openedRequest, 200, {
+        contentType: upstream.headers.get("content-type"),
+        upstreamStatus: "402",
+        body: upstreamBody,
+      });
+    }
     const noContent = NO_CONTENT_STATUS.has(upstream.status) || upstream.status < 200;
     return encrypted(secretKey, openedRequest, noContent ? 200 : upstream.status, {
       contentType: noContent ? null : upstream.headers.get("content-type"),
