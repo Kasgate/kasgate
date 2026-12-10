@@ -23,6 +23,14 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
   resends envelope bytes, no-body list GET/DELETE, enabled check before the HEAD/OPTIONS method check, seller records
   and checks every received index on chain instead of a fixed gap-limit scan). Testnet-10 only. No code and no migration; migration 0018 is PR 2.
 
+### Added: ZK receipts testnet trial (Phase 4A PR 8, research only)
+
+- New `research/zk-receipts/`: a gnark Groth16 (BN254) circuit (591,176 constraints) proving that a public root commits
+  to N kasgate-receipt-v1 digests (1 <= N <= 8; digest = SHA-256 of the JCS signed bytes), a trial-only single-party
+  setup (VK committed, proving key pinned by hash), vectors from the committed fixture receipts, an offline verifier
+  test, and an offline builder/dry-run for the TN10 `OpZkPrecompile` tag 0x20 verification transaction (not broadcast).
+  Receipt signatures are still verified off-chain. No gateway, SDK, receipt or payment-path change.
+
 ### Added: JS channel buyer p2b and review fixes
 
 - `packages/js-client` `ChannelBuyer` opens a kasgate-channels-v1 funding transaction (params pins, local redeem,
