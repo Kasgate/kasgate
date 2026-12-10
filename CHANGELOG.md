@@ -11,7 +11,9 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
   ciphertext, no-body and no-caller-IP logging, and HD-derived per-session/per-channel seller addresses
   (Private 402 endpoints only in 4A), plus 01's envelope and HD-xpub rulings of 10 Dec 17:45 ICT
   (400 `private_envelope_invalid`, seller response headers, SDK `PrivateResponseInvalid` fail-closed, xpub validation, 503
-  `private_addresses_exhausted`, public HD test vector). Testnet-10 only. No code and no migration; migration 0018 is PR 2.
+  `private_addresses_exhausted`, public HD test vector) and 01's rulings on the six PR 1 open points (422
+  `private_testnet_only`, `prepaid_only` fixed-KAS allowed, buffered responses only, raw-byte `kid` and HKDF salt, AAD
+  encodings, enabled check first, `private402` omitted when disabled). Testnet-10 only. No code and no migration; migration 0018 is PR 2.
 
 ### Added: JS channel buyer p2b and review fixes
 

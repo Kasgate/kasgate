@@ -934,16 +934,19 @@ Docs only. Testnet-10 only. No mainnet, no fee % change, no treasury or fee-wall
   - `private_hd_xpub TEXT NULL`: the seller's account-level watch-only extended public key (see HD-derived addresses).
   - Check: `private_402_enabled` implies both `private_pubkey` and `private_hd_xpub` are present. The existing unique `ix_endpoints_slug` covers lookups; no new index unless a query filters on these columns.
 - Enable rules:
-  - Enabling is rejected (422) unless the gateway network is `kaspa:testnet-10`.
-  - Private 402 is allowed on fixed-price KAS endpoints only in 4A. USD, metered and streamed endpoints are rejected with 422 `private_unsupported`.
+  - Enabling is rejected with 422 `private_testnet_only` unless the gateway network is `kaspa:testnet-10`.
+  - Private 402 is allowed on fixed-price KAS endpoints only in 4A. A `prepaid_only` endpoint with a fixed KAS price counts as fixed-price KAS and is allowed. USD and metered endpoints are rejected with 422 `private_unsupported`.
+- Responses on a Private 402 call are always buffered: the seller helper buffers and encrypts the whole response, and the gateway buffers the encrypted response and never streams it. If the buffered response exceeds the existing upstream response size limit (`MAX_RESPONSE_BODY_BYTES`), the existing oversized behaviour applies (502 `upstream_response_too_large`, a plaintext gateway error), which the SDK surfaces as an error.
 
 ### Metadata publication
-When Private 402 is enabled, the endpoint publishes `{v: 1, pubkey, kid}`:
+When Private 402 is enabled, the endpoint publishes `private402 = {v: 1, pubkey, kid}` under that field name:
 - in `/v1/directory` entries;
-- in the 402 body under `extensions.kasgate.private402 = {v: 1, pubkey, kid}`;
-- in `/.well-known/x402`, per resource.
+- in `/v1/catalog` items and `/.well-known/x402` items, per resource;
+- in the 402 body under `extensions.kasgate.private402`.
 
-`pubkey` is `private_pubkey` (64 lowercase hex). `kid` = the first 16 hex chars of SHA-256(pubkey bytes). `private_hd_xpub` is not part of this published object.
+When Private 402 is disabled, `private402` is omitted entirely, never `null`.
+
+`pubkey` is `private_pubkey` (64 lowercase hex). `kid` = the first 16 lowercase hex chars of SHA-256 over the raw 32 pubkey bytes, not over the hex string. `private_hd_xpub` is not part of this published object.
 
 ### Envelope format (`kasgate-private-402-v1`)
 Primitives: X25519, HKDF-SHA256, ChaCha20-Poly1305.
@@ -963,11 +966,15 @@ Key derivation:
   `key_req = HKDF-SHA256(shared, salt = epk || seller_pub, info = "kasgate-private-402-v1 req")`.
 - **Response.** The seller makes its own fresh ephemeral keypair `(rsk, rpk)` per response and encrypts to the buyer's `epk`.
   `shared_r = X25519(rsk, epk)`; `key_resp = HKDF-SHA256(shared_r, salt = rpk || epk, info = "kasgate-private-402-v1 resp")`.
+- HKDF inputs: `epk`, `seller_pub` and `rpk` in the salt are raw 32-byte values. The info strings are UTF-8. The output length is 32 bytes. The salt is exactly the concatenation given above, with no other salt.
 - Fresh ephemeral keys and random nonces per message. A nonce is never reused with the same key (keys are per message).
 
 AAD (UTF-8, components joined by LF `\n`) binds context so an envelope cannot be moved:
 - request AAD = `"kasgate-private-402-v1" \n "req" \n UPPER(method) \n raw path+query \n kid`
 - response AAD = `"kasgate-private-402-v1" \n "resp" \n UPPER(method) \n raw path+query \n kid \n status \n sha256(request envelope bytes) hex`
+
+- `raw path+query`: the request target exactly as the buyer sends it and the gateway receives it (e.g. `/p/{slug}?x=1`), the same target the receipt `request_sha256` uses, with no host.
+- `method`: uppercase. `status`: decimal ASCII with no leading zeros (e.g. `200`). `sha256(request envelope bytes) hex`: lowercase hex.
 
 A response is bound to the exact request envelope bytes and the status. Replaying an old response against a new request fails.
 
@@ -989,7 +996,7 @@ Content-Type of an encrypted request or response: `application/kasgate-encrypted
 ### Gateway: blind routing and envelope shape check
 - With `X-KasGate-Encrypted: 1` on an endpoint with Private 402 enabled, the gateway checks only the envelope shape, with no decryption: the body parses as the envelope JSON, `v == 1`, `kid` equals the endpoint's published `kid`, and the decoded fields have the right lengths (`epk` 32 bytes, `n` 12 bytes, `ct` at least 16 bytes). Unknown fields are ignored. It forwards the envelope bytes unchanged and returns the upstream bytes unchanged.
 - The gateway forwards `X-KasGate-Encrypted` upstream and continues to drop IP and forwarding headers (already in `_DROPPED_REQUEST_HEADERS`).
-- If the endpoint has Private 402 disabled, a request with `X-KasGate-Encrypted: 1` returns 400 `private_not_enabled`.
+- Check order: the enabled check comes first. If the endpoint has Private 402 disabled, a request with `X-KasGate-Encrypted: 1` returns 400 `private_not_enabled` before any envelope check.
 - On an endpoint with Private 402 enabled, an encrypted request (`X-KasGate-Encrypted: 1`) whose HTTP body is empty, or whose body fails the shape check (bad JSON, `v != 1`, kid mismatch, bad base64url, wrong field lengths), returns 400 `private_envelope_invalid`.
 - Gateway-generated errors (402, 4xx, 502 `upstream_error`) stay plaintext JSON, as today.
 
