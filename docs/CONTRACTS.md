@@ -949,7 +949,7 @@ Docs only. Testnet-10 only. No mainnet, no fee % change, no treasury or fee-wall
 When Private 402 is enabled, the endpoint publishes `private402 = {v: 1, pubkey, kid}` under that field name:
 - in `/v1/directory` entries;
 - in `/v1/catalog` items and `/.well-known/x402` items, per resource;
-- in the decoded `PAYMENT-REQUIRED` envelope at `extensions.kasgate.private402`, and also mirrored as an additive top-level `extensions` object (`{"kasgate": {"private402": {v: 1, pubkey, kid}}}`) in the 402 JSON body. 402 responses stay plaintext. A `prepaid_only` endpoint's 402 has no `PAYMENT-REQUIRED` header, so for a `prepaid_only` private endpoint `private402` is carried only in the top-level `extensions` object of the 402 JSON body.
+- in the decoded `PAYMENT-REQUIRED` envelope at `extensions.kasgate.private402`, and also mirrored as an additive top-level `extensions` object (`{"kasgate": {"private402": {v: 1, pubkey, kid}}}`) in the 402 JSON body. Gateway payment-challenge 402s stay plaintext. A `prepaid_only` endpoint's 402 has no `PAYMENT-REQUIRED` header, so for a `prepaid_only` private endpoint `private402` is carried only in the top-level `extensions` object of the 402 JSON body.
 
 When Private 402 is disabled, `private402` is omitted entirely, never `null`.
 
@@ -990,7 +990,7 @@ AAD (UTF-8, components joined by LF `\n`, with no trailing LF after the last com
 
 A response is bound to the exact request envelope bytes and the status. Replaying an old response against a new request fails.
 
-Plaintext inside the envelope: JSON `{"h": {"content-type": "..."}, "b": "<base64url original body>"}`, so the original content type survives. The inner `b` is base64url without padding. `h` may contain only `"content-type"` and, in responses only, the optional `"upstream-status"`, both strings; the receiver rejects unknown keys in `h`. `"upstream-status"` is valid only on a response with outer HTTP status 200 and an empty `b`, and it is a 3-digit decimal string from `100` to `599` (`^[1-5][0-9]{2}$`). The seller emits it when the upstream returned a 1xx, 204, 205 or 304. Any other value, or `upstream-status` on any other response, is a bad `h`, and the buyer raises `PrivateResponseInvalid`. Seller response headers other than content-type are intentionally dropped. The response plaintext has the same shape `{"h": {...}, "b": "..."}`.
+Plaintext inside the envelope: JSON `{"h": {"content-type": "..."}, "b": "<base64url original body>"}`, so the original content type survives. The inner `b` is base64url without padding. `h` may contain only `"content-type"` and, in responses only, the optional `"upstream-status"`, both strings; the receiver rejects unknown keys in `h`. `"upstream-status"` is valid only on a response with outer HTTP status 200, and it is a 3-digit decimal string from `100` to `599` (`^[1-5][0-9]{2}$`). When its value is `"402"`, `b` may be non-empty. For any other value, `b` must be empty, and the seller emits it when the upstream returned a 1xx, 204, 205 or 304. Any other combination is a bad `h`, and the buyer raises `PrivateResponseInvalid`. Seller response headers other than content-type are intentionally dropped. The response plaintext has the same shape `{"h": {...}, "b": "..."}`.
 
 Requests with no body (GET, DELETE): the SDK still sends an envelope whose plaintext `b` is empty, so the seller always receives the buyer's `epk`. The shape check applies to that envelope.
 
@@ -1002,7 +1002,7 @@ Content-Type of an encrypted request or response: `application/kasgate-encrypted
 - `X-KasGate-Encrypted: 1` on the request and on the encrypted response. Any other value is treated as absent. The seller applies the same strict `== 1` rule to `X-KasGate-Encrypted`.
 - Behaviour is defined by this header, not by the SDK's `privateMode`: a request with `X-KasGate-Encrypted: 1` is routed blind even if the sending client did not set `privateMode`.
 - Payment is unchanged and stays in the clear, because the gateway must verify it: the 402 challenge, `PAYMENT-SIGNATURE`, the channel voucher (`X-KasGate-Channel-Voucher`) and prepaid headers. Payment headers are still stripped before forwarding upstream.
-- 402 responses are never encrypted (they carry the payment terms and the seller key).
+- Gateway payment-challenge 402s are never encrypted (they carry the payment terms and the seller key).
 - The seller sets `X-KasGate-Encrypted: 1` and `Content-Type: application/kasgate-encrypted+json` on every response it encrypts, including its own error responses.
 
 ### Gateway: blind routing and envelope shape check
@@ -1019,7 +1019,7 @@ Content-Type of an encrypted request or response: `application/kasgate-encrypted
 ### Seller and SDK behaviour (rulings of 10 Dec 19:48 ICT)
 Behaviour of the seller helper and the SDK; the gateway code does not change for these.
 - A request whose `kid` does not match the seller's `kid` gets a plaintext 400 `private_envelope_invalid` (the seller does not open it).
-- If the seller's handler answers 402, the seller returns it as plaintext, unchanged (402 responses are never encrypted).
+- If the seller's handler answers 402 on an opened private request, the seller returns HTTP 200 with an encrypted envelope. It keeps the handler body and content-type and sets `h["upstream-status"] = "402"`. Other handler headers are dropped.
 - If the handler raises on a request the seller has opened, the seller returns an encrypted 500 `internal_error` (`X-KasGate-Encrypted: 1`, bound by the response AAD like any other encrypted response).
 - Private requests never follow redirects: the SDK does not follow a 3xx on a private call and surfaces it as an error.
 - Key discovery uses only the catalog, the directory, the SDK cache and a pin supplied out of band. The SDK never sends a plaintext probe request to learn the key. `private402` copies that arrive in a 402 answering the buyer's own encrypted request are still compared with the discovered copy (see the threat model), but are never the source of the key.
