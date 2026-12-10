@@ -1,0 +1,426 @@
+{
+  "cases": [
+    {
+      "capacity_sompi": 600000000,
+      "entries": [
+        {
+          "address": "kaspatest:qp8n2k7uklxq4aegau7vawtptkgxsja4kt99lpv6krctwpq8tpc655cyvcmd3",
+          "outpoint": {
+            "index": 0,
+            "transactionId": "abababababababababababababababababababababababababababababababab"
+          },
+          "utxoEntry": {
+            "amount": 2000000000,
+            "blockDaaScore": 1000,
+            "covenantId": null,
+            "isCoinbase": false,
+            "scriptPublicKey": "0000204f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aaac"
+          }
+        }
+      ],
+      "expected": {
+        "buyer_pubkey": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+        "change_sompi": 1399765680,
+        "channel_address": "kaspatest:pzh4wuv46p430d67dd8m3zymf7trn8eqey3pceu7u39wk9yuz9tlgq4p74fjf",
+        "covenant_id": "8d8fdb90a62e8793d6f20e74f44f15159e919ded34bd86cab86fab008026c7c2",
+        "fee_sompi": 234320,
+        "mass": 6880,
+        "record": {
+          "capacity_sompi": 600000000,
+          "funding_txid": "25737f4b4da942b59f9909617b993666024de9dda32087897a910a9d32857387",
+          "open_daa": 5000,
+          "output_index": 0,
+          "price_sompi": 1000000,
+          "status": "open"
+        },
+        "redeem": "7604ecabfcc887637553798201419d7552798201409d757882599f69757682599f69755379202222222222222222222222222222222222222222222222222222222222222222ac697800a2697600a06920651caff06167ff8acd747fe8953918e85f4969e1679880667d0f4791998412afb9cf7852797e01027e787e547958cd7e537958cd7e557978a8204f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aad769b9be547978a16954795f9502e7039302e8039604002d31017804002d3101a0637877685679789404002d3101a269030000202022222222222222222222222222222222222222222222222222222222222222227e01ac7e00c258795379949c6900c378876951c252799c6951c324000020e0dfc2a1f26faed0a2f51b0e2c97d9e9db48fe27dda416e63fb5df665e44dc2dac87695379587994760380841e9404002d3101a26303000020204f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa7e01ac7eb4539c6952c252790380841e94a26952c37887697567b4529c69687575757575757575757575755167760417a2027b876375768201419d7503002f0d7600050000000001a569b176204f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aaac697551676a6868",
+        "register_body": {
+          "buyer_pubkey": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+          "capacity_sompi": 600000000,
+          "funding_txid": "25737f4b4da942b59f9909617b993666024de9dda32087897a910a9d32857387",
+          "output_index": 0,
+          "slug": "vector-slug"
+        },
+        "signature_shape": {
+          "inputs": [
+            {
+              "length": 66,
+              "prefix": "41",
+              "suffix": "01"
+            }
+          ]
+        },
+        "tx_without_signatures": {
+          "gas": 0,
+          "id": "25737f4b4da942b59f9909617b993666024de9dda32087897a910a9d32857387",
+          "inputs": [
+            {
+              "computeBudget": 10,
+              "previousOutpoint": {
+                "index": 0,
+                "transactionId": "abababababababababababababababababababababababababababababababab"
+              },
+              "sequence": 0,
+              "sigOpCount": 0,
+              "utxo": {
+                "amount": 2000000000,
+                "blockDaaScore": 1000,
+                "covenantId": null,
+                "isCoinbase": false,
+                "outpoint": {
+                  "index": 0,
+                  "transactionId": "abababababababababababababababababababababababababababababababab"
+                },
+                "scriptPublicKey": {
+                  "script": "204f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aaac",
+                  "version": 0
+                }
+              }
+            }
+          ],
+          "lockTime": 0,
+          "mass": 6880,
+          "outputs": [
+            {
+              "covenant": {
+                "authorizingInput": 0,
+                "covenantId": "8d8fdb90a62e8793d6f20e74f44f15159e919ded34bd86cab86fab008026c7c2"
+              },
+              "scriptPublicKey": {
+                "script": "aa20af577195d06b17b75e6b4fb8889b4f96399f20c9221c679ee44aeb149c1157f487",
+                "version": 0
+              },
+              "value": 600000000
+            },
+            {
+              "covenant": null,
+              "scriptPublicKey": {
+                "script": "204f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aaac",
+                "version": 0
+              },
+              "value": 1399765680
+            }
+          ],
+          "payload": "",
+          "storageMass": 6880,
+          "subnetworkId": "0000000000000000000000000000000000000000",
+          "version": 1
+        },
+        "txid": "25737f4b4da942b59f9909617b993666024de9dda32087897a910a9d32857387"
+      },
+      "feerate": 1,
+      "max_network_fee_sompi": 5000000,
+      "name": "single-utxo-feerate-1"
+    },
+    {
+      "capacity_sompi": 1500000000,
+      "entries": [
+        {
+          "address": "kaspatest:qp8n2k7uklxq4aegau7vawtptkgxsja4kt99lpv6krctwpq8tpc655cyvcmd3",
+          "outpoint": {
+            "index": 1,
+            "transactionId": "0101010101010101010101010101010101010101010101010101010101010101"
+          },
+          "utxoEntry": {
+            "amount": 900000000,
+            "blockDaaScore": 2000,
+            "covenantId": null,
+            "isCoinbase": false,
+            "scriptPublicKey": "0000204f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aaac"
+          }
+        },
+        {
+          "address": "kaspatest:qp8n2k7uklxq4aegau7vawtptkgxsja4kt99lpv6krctwpq8tpc655cyvcmd3",
+          "outpoint": {
+            "index": 0,
+            "transactionId": "0202020202020202020202020202020202020202020202020202020202020202"
+          },
+          "utxoEntry": {
+            "amount": 900000000,
+            "blockDaaScore": 2001,
+            "covenantId": null,
+            "isCoinbase": false,
+            "scriptPublicKey": "0000204f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aaac"
+          }
+        },
+        {
+          "address": "kaspatest:qp8n2k7uklxq4aegau7vawtptkgxsja4kt99lpv6krctwpq8tpc655cyvcmd3",
+          "outpoint": {
+            "index": 2,
+            "transactionId": "0303030303030303030303030303030303030303030303030303030303030303"
+          },
+          "utxoEntry": {
+            "amount": 5000000000,
+            "blockDaaScore": 2002,
+            "covenantId": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "isCoinbase": false,
+            "scriptPublicKey": "0000204f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aaac"
+          }
+        },
+        {
+          "address": "kaspatest:qp8n2k7uklxq4aegau7vawtptkgxsja4kt99lpv6krctwpq8tpc655cyvcmd3",
+          "outpoint": {
+            "index": 3,
+            "transactionId": "0404040404040404040404040404040404040404040404040404040404040404"
+          },
+          "utxoEntry": {
+            "amount": 400000000,
+            "blockDaaScore": 2003,
+            "covenantId": null,
+            "isCoinbase": false,
+            "scriptPublicKey": "0000204f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aaac"
+          }
+        }
+      ],
+      "expected": {
+        "buyer_pubkey": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+        "change_sompi": 299647121,
+        "channel_address": "kaspatest:pzh4wuv46p430d67dd8m3zymf7trn8eqey3pceu7u39wk9yuz9tlgq4p74fjf",
+        "covenant_id": "7c29f27c2360967793f6d2bdf74205e3473e59bd6da6774fd5bdc6a009d8704c",
+        "fee_sompi": 352879,
+        "mass": 3781,
+        "record": {
+          "capacity_sompi": 1500000000,
+          "funding_txid": "578716944fa37dd225abf0ac54bbf52e5a82847b59ef7ea260893d1f9535feda",
+          "open_daa": 5000,
+          "output_index": 0,
+          "price_sompi": 1000000,
+          "status": "open"
+        },
+        "redeem": "7604ecabfcc887637553798201419d7552798201409d757882599f69757682599f69755379202222222222222222222222222222222222222222222222222222222222222222ac697800a2697600a06920651caff06167ff8acd747fe8953918e85f4969e1679880667d0f4791998412afb9cf7852797e01027e787e547958cd7e537958cd7e557978a8204f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aad769b9be547978a16954795f9502e7039302e8039604002d31017804002d3101a0637877685679789404002d3101a269030000202022222222222222222222222222222222222222222222222222222222222222227e01ac7e00c258795379949c6900c378876951c252799c6951c324000020e0dfc2a1f26faed0a2f51b0e2c97d9e9db48fe27dda416e63fb5df665e44dc2dac87695379587994760380841e9404002d3101a26303000020204f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa7e01ac7eb4539c6952c252790380841e94a26952c37887697567b4529c69687575757575757575757575755167760417a2027b876375768201419d7503002f0d7600050000000001a569b176204f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aaac697551676a6868",
+        "register_body": {
+          "buyer_pubkey": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+          "capacity_sompi": 1500000000,
+          "funding_txid": "578716944fa37dd225abf0ac54bbf52e5a82847b59ef7ea260893d1f9535feda",
+          "output_index": 0,
+          "slug": "vector-slug"
+        },
+        "signature_shape": {
+          "inputs": [
+            {
+              "length": 66,
+              "prefix": "41",
+              "suffix": "01"
+            },
+            {
+              "length": 66,
+              "prefix": "41",
+              "suffix": "01"
+            }
+          ]
+        },
+        "tx_without_signatures": {
+          "gas": 0,
+          "id": "578716944fa37dd225abf0ac54bbf52e5a82847b59ef7ea260893d1f9535feda",
+          "inputs": [
+            {
+              "computeBudget": 10,
+              "previousOutpoint": {
+                "index": 1,
+                "transactionId": "0101010101010101010101010101010101010101010101010101010101010101"
+              },
+              "sequence": 0,
+              "sigOpCount": 0,
+              "utxo": {
+                "amount": 900000000,
+                "blockDaaScore": 2000,
+                "covenantId": null,
+                "isCoinbase": false,
+                "outpoint": {
+                  "index": 1,
+                  "transactionId": "0101010101010101010101010101010101010101010101010101010101010101"
+                },
+                "scriptPublicKey": {
+                  "script": "204f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aaac",
+                  "version": 0
+                }
+              }
+            },
+            {
+              "computeBudget": 10,
+              "previousOutpoint": {
+                "index": 0,
+                "transactionId": "0202020202020202020202020202020202020202020202020202020202020202"
+              },
+              "sequence": 0,
+              "sigOpCount": 0,
+              "utxo": {
+                "amount": 900000000,
+                "blockDaaScore": 2001,
+                "covenantId": null,
+                "isCoinbase": false,
+                "outpoint": {
+                  "index": 0,
+                  "transactionId": "0202020202020202020202020202020202020202020202020202020202020202"
+                },
+                "scriptPublicKey": {
+                  "script": "204f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aaac",
+                  "version": 0
+                }
+              }
+            }
+          ],
+          "lockTime": 0,
+          "mass": 3781,
+          "outputs": [
+            {
+              "covenant": {
+                "authorizingInput": 0,
+                "covenantId": "7c29f27c2360967793f6d2bdf74205e3473e59bd6da6774fd5bdc6a009d8704c"
+              },
+              "scriptPublicKey": {
+                "script": "aa20af577195d06b17b75e6b4fb8889b4f96399f20c9221c679ee44aeb149c1157f487",
+                "version": 0
+              },
+              "value": 1500000000
+            },
+            {
+              "covenant": null,
+              "scriptPublicKey": {
+                "script": "204f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aaac",
+                "version": 0
+              },
+              "value": 299647121
+            }
+          ],
+          "payload": "",
+          "storageMass": 3781,
+          "subnetworkId": "0000000000000000000000000000000000000000",
+          "version": 1
+        },
+        "txid": "578716944fa37dd225abf0ac54bbf52e5a82847b59ef7ea260893d1f9535feda"
+      },
+      "feerate": 5,
+      "max_network_fee_sompi": 5000000,
+      "name": "three-utxos-one-covenant-bound"
+    },
+    {
+      "capacity_sompi": 700000000,
+      "entries": [
+        {
+          "address": "kaspatest:qp8n2k7uklxq4aegau7vawtptkgxsja4kt99lpv6krctwpq8tpc655cyvcmd3",
+          "outpoint": {
+            "index": 7,
+            "transactionId": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+          },
+          "utxoEntry": {
+            "amount": 1000000000,
+            "blockDaaScore": 3000,
+            "covenantId": null,
+            "isCoinbase": false,
+            "scriptPublicKey": "0000204f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aaac"
+          }
+        }
+      ],
+      "expected": {
+        "buyer_pubkey": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+        "change_sompi": 299000136,
+        "channel_address": "kaspatest:pzh4wuv46p430d67dd8m3zymf7trn8eqey3pceu7u39wk9yuz9tlgq4p74fjf",
+        "covenant_id": "7797e422e94e299633f9f136fce8a5d5a84be68e0c9dac976d3ef65e2f47a23e",
+        "fee_sompi": 999864,
+        "mass": 8058,
+        "record": {
+          "capacity_sompi": 700000000,
+          "funding_txid": "58776521b50d105a2bdc8068483cc56e5b48c254b8a5cd76b7cb449fa0fb156c",
+          "open_daa": 5000,
+          "output_index": 0,
+          "price_sompi": 1000000,
+          "status": "open"
+        },
+        "redeem": "7604ecabfcc887637553798201419d7552798201409d757882599f69757682599f69755379202222222222222222222222222222222222222222222222222222222222222222ac697800a2697600a06920651caff06167ff8acd747fe8953918e85f4969e1679880667d0f4791998412afb9cf7852797e01027e787e547958cd7e537958cd7e557978a8204f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aad769b9be547978a16954795f9502e7039302e8039604002d31017804002d3101a0637877685679789404002d3101a269030000202022222222222222222222222222222222222222222222222222222222222222227e01ac7e00c258795379949c6900c378876951c252799c6951c324000020e0dfc2a1f26faed0a2f51b0e2c97d9e9db48fe27dda416e63fb5df665e44dc2dac87695379587994760380841e9404002d3101a26303000020204f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa7e01ac7eb4539c6952c252790380841e94a26952c37887697567b4529c69687575757575757575757575755167760417a2027b876375768201419d7503002f0d7600050000000001a569b176204f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aaac697551676a6868",
+        "register_body": {
+          "buyer_pubkey": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+          "capacity_sompi": 700000000,
+          "funding_txid": "58776521b50d105a2bdc8068483cc56e5b48c254b8a5cd76b7cb449fa0fb156c",
+          "output_index": 0,
+          "slug": "vector-slug"
+        },
+        "signature_shape": {
+          "inputs": [
+            {
+              "length": 66,
+              "prefix": "41",
+              "suffix": "01"
+            }
+          ]
+        },
+        "tx_without_signatures": {
+          "gas": 0,
+          "id": "58776521b50d105a2bdc8068483cc56e5b48c254b8a5cd76b7cb449fa0fb156c",
+          "inputs": [
+            {
+              "computeBudget": 10,
+              "previousOutpoint": {
+                "index": 7,
+                "transactionId": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+              },
+              "sequence": 0,
+              "sigOpCount": 0,
+              "utxo": {
+                "amount": 1000000000,
+                "blockDaaScore": 3000,
+                "covenantId": null,
+                "isCoinbase": false,
+                "outpoint": {
+                  "index": 7,
+                  "transactionId": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+                },
+                "scriptPublicKey": {
+                  "script": "204f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aaac",
+                  "version": 0
+                }
+              }
+            }
+          ],
+          "lockTime": 0,
+          "mass": 8058,
+          "outputs": [
+            {
+              "covenant": {
+                "authorizingInput": 0,
+                "covenantId": "7797e422e94e299633f9f136fce8a5d5a84be68e0c9dac976d3ef65e2f47a23e"
+              },
+              "scriptPublicKey": {
+                "script": "aa20af577195d06b17b75e6b4fb8889b4f96399f20c9221c679ee44aeb149c1157f487",
+                "version": 0
+              },
+              "value": 700000000
+            },
+            {
+              "covenant": null,
+              "scriptPublicKey": {
+                "script": "204f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aaac",
+                "version": 0
+              },
+              "value": 299000136
+            }
+          ],
+          "payload": "",
+          "storageMass": 8058,
+          "subnetworkId": "0000000000000000000000000000000000000000",
+          "version": 1
+        },
+        "txid": "58776521b50d105a2bdc8068483cc56e5b48c254b8a5cd76b7cb449fa0fb156c"
+      },
+      "feerate": 100000,
+      "max_network_fee_sompi": 1000000,
+      "name": "feerate-clamped-by-fee-cap"
+    }
+  ],
+  "description": "Python ChannelBuyer.open results for fixed inputs (parity reference of the JS ChannelBuyer)",
+  "key_hex": "1111111111111111111111111111111111111111111111111111111111111111",
+  "params": {
+    "compiler_version": "kaspa==2.1.0 bundled SilverScript (byte-identical to silverc v1.0.2 @7eb0463)",
+    "max_miner_fee_sompi": 2000000,
+    "merchant_pubkey": "2222222222222222222222222222222222222222222222222222222222222222",
+    "min_capacity_sompi": 500000000,
+    "network": "testnet-10",
+    "price_sompi": 1000000,
+    "source_sha256": "76c21489e2570db2bc0ade5c46e0f6d2e6d62ce0bc3789246b26a612c71a904a",
+    "timeout_daa": 864000,
+    "treasury_address": "kaspatest:qrsdls4p7fh6a59z75dsutyhm85akj87ylw6g9hx876a7ej7gnwz6h9n6ffl9",
+    "voucher_tag": "KasGate-Channel-Voucher-v1"
+  },
+  "slug": "vector-slug",
+  "wallet_address": "kaspatest:qp8n2k7uklxq4aegau7vawtptkgxsja4kt99lpv6krctwpq8tpc655cyvcmd3"
+}

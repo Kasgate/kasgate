@@ -67,6 +67,9 @@ export const MAX_SCRIPT_INT = 2n ** 63n - 1n;
 export const MAX_VOUCHER_HEADER_CHARS = 1024;
 export const CHANNEL_NETWORK_BYTE_TESTNET = 0x02;
 export const CHANNELS_PARAMS_PATH = "/v1/channels/params";
+export const CHANNELS_PATH = "/v1/channels";
+export const CHANNEL_OPEN_RETRIES = 4;
+export const CHANNEL_OPEN_RETRY_MS = 3_000;
 
 // Feerate clamp (channel_chain.py, PRs #46/#47). MIN_RELAY_FEERATE is sompi per gram.
 export const P2PK_BUDGET = 10n;

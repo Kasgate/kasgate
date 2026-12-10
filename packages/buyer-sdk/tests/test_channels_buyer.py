@@ -116,6 +116,22 @@ async def test_open_compiles_funds_a_covenant_and_registers(env: Env) -> None:
     ]
 
 
+
+async def test_register_treats_channel_exists_as_idempotent_success(env: Env) -> None:
+    original = env.gw._open
+
+    async def already_exists(request: httpx.Request) -> httpx.Response:
+        await original(request)
+        return httpx.Response(
+            409, json={"error": "channel_exists", "message": "already registered"}
+        )
+
+    env.gw._open = already_exists  # type: ignore[method-assign]
+    record = await env.buyer.open(SLUG, CAPACITY)
+    assert record.status == "open" and record.covenant_id in env.gw.channels
+    assert env.buyer.state(record.covenant_id).status == "open"
+
+
 async def test_open_refuses_params_that_differ_from_the_pinned_contract(
     env: Env,
 ) -> None:

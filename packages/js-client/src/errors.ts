@@ -63,7 +63,32 @@ export class TransactionBuildError extends KasGateError {
 
 export class ChannelProtocolError extends KasGateError {}
 
+/** The network is not testnet-10 (kasgate-channels-v1 has no mainnet contract). */
+export class ChannelNetworkError extends ChannelProtocolError {}
+
+/** A capacity or spend circuit breaker refused the channel before any coin moved. */
+export class ChannelCapacityError extends KasGateError {}
+
+/** Local channel state is missing, inconsistent with the chain, or blocks a second funding. */
+export class ChannelStateError extends KasGateError {}
+
+/** The gateway answered a channel request with a non-success status (`GET /v1/channels/params` or `POST /v1/channels`). */
+export class ChannelGatewayError extends ChannelProtocolError {
+  readonly status: number;
+  readonly code: string;
+  readonly detail: string;
+  constructor(status: number, code: string, detail: string, message: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+    this.detail = detail;
+  }
+}
+
 export class ChannelTransactionError extends TransactionBuildError {}
+
+/** The injected `ChannelSigner` returned a transaction that is not exactly the one it was given (plus valid signatures). */
+export class ChannelSignerError extends ChannelTransactionError {}
 
 export class NetworkFeeTooHighError extends TransactionBuildError {
   readonly feeSompi: bigint;
