@@ -1001,6 +1001,28 @@ async def test_payment_expired_triggers_exactly_one_rechallenge_with_a_new_nonce
     assert receipt_of(response).tx_id == second["signature"].txId
 
 
+@pytest.mark.parametrize("code", ["payment_expired", "tx_rejected", "other"])
+async def test_402_with_payment_response_is_settled_and_never_re_challenged(make_client, code) -> None:
+    gateway = FakeGateway()
+
+    def handler(request, parsed):
+        receipt = sdk.PaymentResponse(
+            txId=parsed["signature"].txId,
+            network="kaspa:testnet-10",
+            usdValueAtSettlement="1.00000000",
+        ).to_header()
+        return httpx.Response(
+            402, headers={"PAYMENT-RESPONSE": receipt}, json={"error": code, "message": "m"}
+        )
+
+    gateway.paid_handler = handler
+    client = make_client(gateway)
+    with pytest.raises(sdk.PaymentRejectedError) as info:
+        await client.get("/p/demo")
+    assert info.value.code == code and info.value.status_code == 402
+    assert len(gateway.signatures) == 1
+
+
 async def test_persistent_payment_expired_raises_after_one_rechallenge(
     make_client,
 ) -> None:

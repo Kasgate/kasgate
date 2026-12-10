@@ -79,8 +79,54 @@ class RpcError(KasGateError):
     """Kaspa node RPC failure while fetching UTXOs."""
 
 
+_SETTLEMENT_RECEIPT_HEADERS = ("PAYMENT-RESPONSE", "X-KasGate-Receipt", "X-KasGate-Prepaid-Receipt")
+
+
+def maybe_settled(response: httpx.Response | None) -> bool | None:
+    """Settlement state of a paid send the SDK quarantined: True with a settlement receipt header, else None (maybe)."""
+    return True if carries_settlement_receipt(response) else None
+
+
+def mark_payment_in_flight(exc: BaseException) -> None:
+    """Record on a (foreign) exception that a signed payment may already have been sent when it was raised."""
+    try:
+        exc.payment_in_flight = True  # type: ignore[attr-defined]
+    except AttributeError:  # pragma: no cover - exceptions with __slots__
+        pass
+
+
+def settlement_of(exc: BaseException) -> bool | None:
+    """Tri-state settlement of the payment behind a failed paid call: True (settled), None (maybe) or False.
+
+    Budget callers must treat anything but False as spent: undercounting a spend cap is the unsafe direction.
+    Cancellations and transport errors raised after the SDK signed and sent a payment are None.
+    """
+    settled = getattr(exc, "settled", False)
+    if settled is True:
+        return True
+    if settled is None or getattr(exc, "payment_in_flight", False) is True:
+        return None
+    return False
+
+
+def carries_settlement_receipt(response: httpx.Response | None) -> bool:
+    """True when the response carries PAYMENT-RESPONSE, X-KasGate-Receipt or X-KasGate-Prepaid-Receipt.
+
+    The gateway sets these only after it settled (or debited) the payment and strips any copy an upstream plants, so
+    a paid send that ended in an error but carries one of them still spent the money.
+    """
+    return response is not None and any(name in response.headers for name in _SETTLEMENT_RECEIPT_HEADERS)
+
+
 class PaymentRejectedError(KasGateError):
-    """The gateway answered the paid retry with an error (usually 402). The tx was not accepted as payment."""
+    """The gateway answered the paid retry with an error (usually 402). The tx was not accepted as payment.
+
+    `settled` is tri-state. True when the answer carries a settlement receipt (see `carries_settlement_receipt`): the
+    payment went through. None (maybe) when the SDK quarantined the signed tx without a receipt (`payment_in_flight`,
+    e.g. 409 payment_replayed, a 503 without a receipt, tx_rejected): the funds may be spent. False otherwise (e.g.
+    payment_expired, insufficient_balance: nothing was broadcast or debited). A caller that reserved budget must
+    commit the reservation on True and on None, not release it.
+    """
 
     def __init__(
         self,
@@ -88,12 +134,21 @@ class PaymentRejectedError(KasGateError):
         code: str,
         message: str,
         response: httpx.Response | None = None,
+        *,
+        payment_in_flight: bool = False,
     ) -> None:
         super().__init__(f"payment rejected ({status_code} {code}): {message}")
         self.status_code = status_code
         self.code = code
         self.message = message
         self.response = response
+        self.payment_in_flight = payment_in_flight
+
+    @property
+    def settled(self) -> bool | None:
+        if carries_settlement_receipt(self.response):
+            return True
+        return None if self.payment_in_flight else False
 
 
 class PaymentReplayedError(PaymentRejectedError):
@@ -120,12 +175,15 @@ class PaymentStatusUnknownError(KasGateError):
     """The signed request failed after the payment may have been sent; the gateway may still settle and deliver.
 
     Recover the result with GET /v1/receipts/{tx_id} or by retrying the same request (the gateway treats
-    the txid as idempotent). `tx_id` is the transaction the SDK signed and sent.
+    the txid as idempotent). `tx_id` is the transaction the SDK signed and sent. `settled` is always None (maybe):
+    the SDK quarantined the tx, so a caller that reserved budget must commit the reservation, not release it.
     """
 
     def __init__(self, message: str, tx_id: str) -> None:
         super().__init__(message)
         self.tx_id = tx_id
+        self.settled: bool | None = None
+        self.payment_in_flight = True
 
     @classmethod
     def after_signed_request(cls, tx_id: str) -> PaymentStatusUnknownError:
@@ -148,10 +206,20 @@ class PaymentReceiptError(KasGateError):
         message: str,
         response: httpx.Response | None = None,
         tx_id: str | None = None,
+        *,
+        payment_in_flight: bool = False,
     ) -> None:
         super().__init__(message)
         self.response = response
         self.tx_id = tx_id
+        self.payment_in_flight = payment_in_flight
+
+    @property
+    def settled(self) -> bool | None:
+        """True with a settlement receipt header; None (maybe) when the SDK quarantined the tx; else False."""
+        if carries_settlement_receipt(self.response):
+            return True
+        return None if self.payment_in_flight else False
 
 
 class ResponseHashMismatchError(KasGateError):
@@ -162,13 +230,16 @@ class ResponseHashMismatchError(KasGateError):
     `response_hash_header` is the header value.
     """
 
-    def __init__(self, response_sha256: str, response_hash_header: str) -> None:
+    def __init__(self, response_sha256: str, response_hash_header: str, *, settled: bool = False) -> None:
         super().__init__(
             f"X-KasGate-Response-Hash {response_hash_header!r} does not match SHA-256 of the response body "
             f"{response_sha256}"
         )
         self.response_sha256 = response_sha256
         self.response_hash_header = response_hash_header
+        # True when the response carried PAYMENT-RESPONSE, X-KasGate-Receipt or X-KasGate-Prepaid-Receipt: the payment
+        # went through, so a caller that reserved budget must commit it.
+        self.settled = settled
 
 
 def error_details(response: httpx.Response) -> tuple[str, str]:
@@ -185,11 +256,23 @@ def error_details(response: httpx.Response) -> tuple[str, str]:
 
 
 class ReceiptInvalid(KasGateError):
-    """The kasgate-receipt-v1 object is missing required fields, fails the body hash, or has an invalid signature."""
+    """The kasgate-receipt-v1 object is missing required fields, fails the body hash, or has an invalid signature.
+
+    `settled` is False when the receipt is checked on its own (e.g. `verify_receipt` called directly). The client sets
+    it True when the check runs on a paid call whose PAYMENT-RESPONSE (or prepaid receipt) was already accepted, and
+    None (maybe) when the tx was quarantined without a receipt header: budget callers commit unless it is False.
+    """
+
+    settled: bool | None = False
 
 
 class ReceiptMissing(KasGateError):
-    """verify_receipt was requested but no receipt was found in the header, the trailer, or GET /v1/receipts/{txid}."""
+    """verify_receipt was requested but no receipt was found in the header, the trailer, or GET /v1/receipts/{txid}.
+
+    `settled` as for `ReceiptInvalid`: it is set by the client on a paid call (True, or None when quarantined).
+    """
+
+    settled: bool | None = False
 
 
 
@@ -237,3 +320,40 @@ class ChannelExpiringError(ChannelError):
 class ChannelSnapshotMissingError(ChannelError):
     """The merchant API did not return `merchant_pubkey` and `script_public_key` for the channel. The close is refused;
     the SDK never falls back to live gateway params."""
+
+
+
+class PrivateError(KasGateError):
+    """Base class of Private 402 (kasgate-private-402-v1) errors. Messages never carry plaintext or key material."""
+
+
+class PrivateModeUnavailable(PrivateError):
+    """`private_mode` is on but the endpoint publishes no usable `private402` key. Nothing was sent to the endpoint."""
+
+
+class PrivateKeyMismatch(PrivateError):
+    """A published `private402` copy is malformed, two visible copies differ, or a pinned key differs: fail closed."""
+
+
+class PrivateEnvelopeInvalid(PrivateError):
+    """An envelope or its inner `{h, b}` message is malformed, or decryption/AAD verification failed."""
+
+
+class PrivateResponseInvalid(PrivateError):
+    """The response to an encrypted request is not a valid encrypted response (CONTRACTS SDK fail-closed rule).
+
+    Raised for any non-402 response that lacks `X-KasGate-Encrypted: 1` or that fails decryption or AAD
+    verification. The body is never returned as data (and the response object is not attached). `status` is the HTTP
+    status; `code` is the plaintext gateway error code when there was one (e.g. `private_envelope_invalid`,
+    `private_not_enabled`), otherwise None. `settled` is True when the response carried PAYMENT-RESPONSE,
+    X-KasGate-Receipt or X-KasGate-Prepaid-Receipt: the payment went through, so a caller that reserved budget must
+    commit it.
+    """
+
+    def __init__(self, status: int, code: str | None, reason: str, *, settled: bool = False) -> None:
+        detail = f"HTTP {status}" + (f" {code}" if code else "")
+        super().__init__(f"invalid Private 402 response ({detail}): {reason}")
+        self.status = status
+        self.code = code
+        self.reason = reason
+        self.settled = settled

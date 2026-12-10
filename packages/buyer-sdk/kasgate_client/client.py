@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import re
 import time
 import uuid
 from collections.abc import Mapping
+from dataclasses import dataclass, field
 from decimal import Decimal
+from urllib.parse import quote
 from typing import Any, Self
 
 import httpx
@@ -33,6 +36,7 @@ from .constants import (
     DIRECTORY_PATH,
     GATEWAY_MAX_HEADER_BYTES,
     GATEWAY_MAX_RAW_TX_CHARS,
+    HEADER_PAYMENT_REQUIRED,
     HEADER_PAYMENT_RESPONSE,
     HEADER_PAYMENT_SIGNATURE,
     HEADER_RECEIPT,
@@ -74,12 +78,19 @@ from .exceptions import (
     PaymentRejectedError,
     PaymentReplayedError,
     PaymentStatusUnknownError,
+    PrivateEnvelopeInvalid,
+    PrivateKeyMismatch,
+    PrivateModeUnavailable,
+    PrivateResponseInvalid,
     ProtocolMismatchError,
     ReceiptInvalid,
     ReceiptMissing,
     ResponseHashMismatchError,
     TransactionBuildError,
+    carries_settlement_receipt,
     error_details,
+    mark_payment_in_flight,
+    maybe_settled,
 )
 from .prepaid import (
     BALANCE_PATH,
@@ -111,10 +122,28 @@ from .prepaid import (
     validate_debit_challenge,
     validate_refund_challenge,
 )
+from .private402 import (
+    ENCRYPTED_CONTENT_TYPE,
+    HEADER_ENCRYPTED,
+    PRIVATE_EXTENSION,
+    UNSUPPORTED_METHODS,
+    InnerMessage,
+    Private402Info,
+    PrivateCallInfo,
+    SealedRequest,
+    check_pin,
+    header_is_encrypted,
+    merge_copies,
+    normalize_pin,
+    open_response,
+    parse_private402,
+    seal_request,
+)
 from .protocol import (
     PaymentRequired,
     PaymentResponse,
     PaymentSignature,
+    decode_header_bytes,
     kas_to_sompi,
     min_price_sompi,
     payer_proof_message,
@@ -123,6 +152,7 @@ from .protocol import (
 from .receipt import (
     ChannelDeliveryReceipt,
     DeliveryReceipt,
+    normalize_request_target,
     parse_delivery_receipt,
     parse_x_kasgate_receipt_header,
     pick_header_or_trailer_receipt,
@@ -145,8 +175,46 @@ from .trials import (
 from .utxo import RpcUtxoProvider, UtxoLedger, UtxoProvider
 
 RECEIPT_EXTENSION = "kasgate_receipt"
+PAYMENT_IN_FLIGHT_EXTENSION = "kasgate_payment_in_flight"
 _IDEMPOTENT_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "PUT", "DELETE"})
 _PRIVATE_KEY_RE = re.compile(r"^(?:0x)?([0-9a-fA-F]{64})$")
+_SEALED_EXTENSION = "kasgate_private_sealed"
+_ERROR_CODE_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+_PRIVATE_BODY_KWARGS = ("content", "json", "data", "files", "params")
+_BUILD_REQUEST_KWARGS = ("content", "data", "files", "json", "params", "headers", "cookies", "timeout", "extensions")
+_DECRYPTED_DROPPED_HEADERS = frozenset(
+    {"content-type", "content-length", "content-encoding", "transfer-encoding", HEADER_ENCRYPTED.lower()}
+)
+
+
+@dataclass(frozen=True, slots=True)
+class _PrivateCall:
+    """One logical Private 402 call: the published key, the plaintext request, and the non-body httpx kwargs.
+
+    Every HTTP send seals a fresh envelope (fresh ephemeral key and nonce), so request envelope bytes are never
+    resent and a response is only accepted for the exact envelope it answers.
+    """
+
+    info: Private402Info
+    url: httpx.URL
+    method: str
+    target: str
+    message: InnerMessage = field(repr=False)
+    cache_key: tuple[str, str]
+    kwargs: dict[str, Any] = field(repr=False)
+
+    def seal(self, kwargs: dict[str, Any]) -> tuple[dict[str, Any], SealedRequest]:
+        sealed = seal_request(self.info, self.method, self.target, self.message)
+        headers = httpx.Headers(kwargs.get("headers") or {})
+        for name in ("content-type", "content-length", HEADER_ENCRYPTED):
+            if name in headers:
+                del headers[name]
+        headers["Content-Type"] = ENCRYPTED_CONTENT_TYPE
+        headers[HEADER_ENCRYPTED] = "1"
+        sealed_kwargs = {key: value for key, value in kwargs.items() if key not in _PRIVATE_BODY_KWARGS}
+        sealed_kwargs["headers"] = headers
+        sealed_kwargs["content"] = sealed.envelope
+        return sealed_kwargs, sealed
 
 
 class PaymentReceipt(BaseModel):
@@ -183,6 +251,18 @@ def trial_receipt_of(response: httpx.Response) -> TrialReceipt | None:
 
 def receipt_of(response: httpx.Response) -> PaymentReceipt | None:
     return response.extensions.get(RECEIPT_EXTENSION)
+
+
+def payment_in_flight_of(response: httpx.Response) -> bool:
+    """True when the SDK signed and sent a payment for this response and quarantined the tx without any settlement
+    receipt header (a non-2xx answer such as 400 or 504): the funds may be spent, so budget callers must commit."""
+    return response.extensions.get(PAYMENT_IN_FLIGHT_EXTENSION) is True
+
+
+def private_call_of(response: httpx.Response) -> PrivateCallInfo | None:
+    """The kasgate-private-402-v1 wire record of a decrypted private call (envelopes, kid, upstream status), if any."""
+    info = response.extensions.get(PRIVATE_EXTENSION)
+    return info if isinstance(info, PrivateCallInfo) else None
 
 
 class KasGateClient:
@@ -232,6 +312,8 @@ class KasGateClient:
         receipt_signing_pubkey: str | None = None,
         receipt_signing_pubkeys: list[Any] | None = None,
         paid_read_timeout_seconds: float = DEFAULT_PAID_READ_TIMEOUT_SECONDS,
+        private_mode: bool = False,
+        private_pins: Mapping[str, str] | None = None,
         **httpx_kwargs: Any,
     ) -> None:
         if network not in NETWORK_ADDRESS_PREFIX:
@@ -329,6 +411,16 @@ class KasGateClient:
                 "paid_read_timeout_seconds must be a positive number"
             )
         self.paid_read_timeout_seconds = float(paid_read_timeout_seconds)
+        if not isinstance(private_mode, bool):
+            raise ConfigurationError("private_mode must be a bool")
+        self.private_mode = private_mode
+        try:
+            self.private_pins: dict[str, str] = {
+                str(slug): normalize_pin(pin) for slug, pin in (private_pins or {}).items()
+            }
+        except ValueError as exc:
+            raise ConfigurationError(f"private_pins: {exc}") from exc
+        self._private_keys: dict[tuple[str, str], Private402Info] = {}
 
     def __repr__(self) -> str:
         return f"KasGateClient(address={self.address!r}, network={self.network!r}, max_price_sompi={self.max_price_sompi})"
@@ -354,24 +446,58 @@ class KasGateClient:
         *,
         max_price_kas: Decimal | str | float | None = None,
         expected_pay_to: str | None = None,
+        private_mode: bool | None = None,
+        private_pin: str | None = None,
         **kwargs: Any,
     ) -> httpx.Response:
         """Send a request, paying a 402 challenge if there is one.
+
+        With Private 402 (`private_mode=True` here or on the client; testnet-10 only) the request body is encrypted to
+        the endpoint's published X25519 key and the response is decrypted locally; see `_prepare_private` for the
+        key checks and the fail-closed rules. Payment headers stay in the clear.
 
         A response that carries `X-KasGate-Credit` (a paid call that failed for good and was credited, CONTRACT
         v2.14) gets a `CreditObservation`, read with `credit_of(response)`. The header is an unsigned hint: it is
         `confirmed` only after the signed credit status lists it (`confirm_credit`, or automatically with
         `auto_confirm_credit`, which then reads signed status pages, one fresh challenge each, only when a hint arrived).
         """
-        response = await self._paid_request(
-            method,
-            url,
-            max_price_kas=max_price_kas,
-            expected_pay_to=expected_pay_to,
-            **kwargs,
-        )
-        await self._observe_credit(response, url)
+        private = await self._prepare_private(method, url, kwargs, private_mode, private_pin)
+        if private is None:
+            response = await self._paid_request(
+                method,
+                url,
+                max_price_kas=max_price_kas,
+                expected_pay_to=expected_pay_to,
+                **kwargs,
+            )
+        else:
+            response = await self._paid_request(
+                method,
+                private.url,
+                max_price_kas=max_price_kas,
+                expected_pay_to=expected_pay_to,
+                private=private,
+                **private.kwargs,
+            )
+            response = self._open_private(response, private)
+        try:
+            await self._observe_credit(response, url)
+        except BaseException as exc:
+            # A cancellation or an error (e.g. a transport error of the signed credit status read) after a paid send:
+            # the payment already went out, so budget callers must not release their reservation.
+            if self._is_paid_response(response):
+                mark_payment_in_flight(exc)
+            raise
         return response
+
+    @staticmethod
+    def _is_paid_response(response: httpx.Response) -> bool:
+        """True when the request behind this response carried a payment (PAYMENT-SIGNATURE or a prepaid debit)."""
+        try:
+            headers = response.request.headers
+        except RuntimeError:  # pragma: no cover - a response that was not produced by a request
+            return False
+        return HEADER_PAYMENT_SIGNATURE in headers or HEADER_PREPAID_DEBIT in headers
 
     async def _paid_request(
         self,
@@ -380,18 +506,21 @@ class KasGateClient:
         *,
         max_price_kas: Decimal | str | float | None = None,
         expected_pay_to: str | None = None,
+        private: _PrivateCall | None = None,
         **kwargs: Any,
     ) -> httpx.Response:
         cap = self._effective_cap(max_price_kas)
         self._require_replayable(kwargs)
 
-        response = await self._http.request(method, url, **kwargs)
+        response = await self._send(method, url, kwargs, private)
         if (
             response.status_code == 402
             and self.use_free_trials
             and HEADER_TRIAL_OFFER in response.headers
         ):
-            tried = await self._trial_call(method, url, kwargs, strict=False)
+            if private is not None:
+                self._check_402_copies(response, private)
+            tried = await self._trial_call(method, url, kwargs, strict=False, private=private)
             if tried is not None:
                 await response.aclose()
                 if trial_receipt_of(tried) is not None or tried.status_code < 400:
@@ -402,10 +531,12 @@ class KasGateClient:
                     await (
                         tried.aclose()
                     )  # e.g. 429 trial rate limit or 409: pay instead
-                    response = await self._http.request(method, url, **kwargs)
+                    response = await self._send(method, url, kwargs, private)
         for attempt in range(2):
             if response.status_code != 402:
                 return response
+            if private is not None:
+                self._check_402_copies(response, private)
             challenge = decode_challenge(response)
             if challenge is None:
                 return response
@@ -423,13 +554,13 @@ class KasGateClient:
             try:
                 async with self._pay_lock:
                     return await self._pay_and_retry(
-                        method, url, kwargs, challenge, merchant, fee, floor
+                        method, url, kwargs, challenge, merchant, fee, floor, private
                     )
             except PaymentExpiredError:
                 if attempt == 1:
                     raise
                 # The gateway forgot the nonce before touching the node: nothing was broadcast. Ask for a fresh one.
-                response = await self._http.request(method, url, **kwargs)
+                response = await self._send(method, url, kwargs, private)
         raise AssertionError("unreachable")  # pragma: no cover
 
     async def _resolve_min_output(self, url: str | httpx.URL) -> int:
@@ -654,8 +785,11 @@ class KasGateClient:
                     )
             except self._SIGNED_REQUEST_AMBIGUOUS as exc:
                 self._unknown_after_signed(built, exc)
-            except BaseException:
+            except BaseException as exc:
+                # Includes cancellation and transport errors that are not in _SIGNED_REQUEST_AMBIGUOUS: the signed
+                # deposit may already have left this process, so budget callers must not release their reservation.
                 self._ledger.quarantine(built)
+                mark_payment_in_flight(exc)
                 raise
             return self._finish_deposit(paid, built, merchant)
 
@@ -667,12 +801,17 @@ class KasGateClient:
             code, message = error_details(response)
             if status == 409:
                 self._ledger.quarantine(built)
-                raise PaymentReplayedError(status, code, message, response)
+                raise PaymentReplayedError(
+                    status, code, message, response, payment_in_flight=True
+                )
             if status == 402 and code == "payment_expired":
                 raise PaymentExpiredError(status, code, message, response)
-            if status != 402 or code == "tx_rejected":
+            quarantined = status != 402 or code == "tx_rejected"
+            if quarantined:
                 self._ledger.quarantine(built)
-            raise PaymentRejectedError(status, code, message, response)
+            raise PaymentRejectedError(
+                status, code, message, response, payment_in_flight=quarantined
+            )
         raw_receipt = response.headers.get(HEADER_PAYMENT_RESPONSE)
         try:
             if raw_receipt is None:
@@ -682,7 +821,10 @@ class KasGateClient:
         except ValueError as exc:
             self._ledger.quarantine(built)
             raise PaymentReceiptError(
-                f"deposit receipt cannot be decoded: {exc}", response, built.tx_id
+                f"deposit receipt cannot be decoded: {exc}",
+                response,
+                built.tx_id,
+                payment_in_flight=True,
             ) from exc
         if (
             parsed.txId != built.tx_id
@@ -695,6 +837,7 @@ class KasGateClient:
                 "deposit receipt does not match the transaction we signed",
                 response,
                 built.tx_id,
+                payment_in_flight=True,
             )
         self._ledger.mark_spent(built)
         return receipt
@@ -1067,6 +1210,8 @@ class KasGateClient:
         url: str | httpx.URL,
         *,
         max_price_kas: Decimal | str | float | None = None,
+        private_mode: bool | None = None,
+        private_pin: str | None = None,
         **kwargs: Any,
     ) -> httpx.Response:
         """Call a /p/{slug} endpoint paid from the prepaid balance: one signed, single-use debit, no transaction.
@@ -1075,9 +1220,25 @@ class KasGateClient:
         path + query, body hash) and the price cap, and only then signs it. The response carries the
         X-KasGate-Prepaid-Receipt, also available as `prepaid_receipt_of(response)`; a failed upstream (no response
         or 5xx) is refunded by the gateway and the receipt says `refunded`. Nothing is retried automatically.
+        With Private 402 the debit's body hash covers the one sealed request envelope that is sent.
         """
         cap = self._effective_cap(max_price_kas)
         self._require_replayable(kwargs)
+        private = await self._prepare_private(method, url, kwargs, private_mode, private_pin)
+        if private is None:
+            return await self._prepaid_call(method, url, cap, kwargs, None)
+        sealed_kwargs, sealed = private.seal(private.kwargs)
+        response = await self._prepaid_call(method, private.url, cap, sealed_kwargs, sealed)
+        return self._open_private(response, private)
+
+    async def _prepaid_call(
+        self,
+        method: str,
+        url: str | httpx.URL,
+        cap: int,
+        kwargs: dict[str, Any],
+        sealed: SealedRequest | None,
+    ) -> httpx.Response:
         request = self._http.build_request(method, url, **kwargs)
         body = request.read()
         path = request.url.raw_path.decode("ascii")
@@ -1121,23 +1282,43 @@ class KasGateClient:
         request.headers[HEADER_PREPAID_DEBIT] = PrepaidDebitHeader(
             nonce=challenge.nonce, signature=signature
         ).to_header()
-        response = await self._http.send(request)
+        try:
+            response = await self._http.send(request)
+        except BaseException as exc:
+            # The signed debit may already have reached the gateway: budget callers must not release.
+            mark_payment_in_flight(exc)
+            raise
+        if sealed is not None:
+            response.extensions[_SEALED_EXTENSION] = sealed
         raw_receipt = response.headers.get(HEADER_PREPAID_RECEIPT)
+        if sealed is not None and response.status_code == 402 and raw_receipt is not None:
+            # Private mode: a handler 402 is an encrypted 200, so a plaintext 402 that carries the debit receipt is
+            # a debited call that failed. Never return it as data.
+            code, message = error_details(response)
+            raise PaymentRejectedError(402, code, message, response)
         if raw_receipt is None:
             code, message = error_details(response)
             if response.status_code == 409:
-                raise PaymentReplayedError(409, code, message, response)
+                raise PaymentReplayedError(
+                    409, code, message, response, payment_in_flight=True
+                )
             if response.status_code == 402 and code == "insufficient_balance":
                 raise InsufficientPrepaidBalanceError(402, code, message, response)
             if response.status_code == 402 and code == "payment_expired":
                 raise PaymentExpiredError(402, code, message, response)
             if response.status_code in (402, 503):
                 raise PaymentRejectedError(
-                    response.status_code, code, message, response
+                    response.status_code,
+                    code,
+                    message,
+                    response,
+                    payment_in_flight=response.status_code == 503,
                 )
             if 200 <= response.status_code < 300:
                 raise PaymentReceiptError(
-                    "prepaid call succeeded without a debit receipt", response
+                    "prepaid call succeeded without a debit receipt",
+                    response,
+                    payment_in_flight=True,
                 )
             return response
         try:
@@ -1344,24 +1525,45 @@ class KasGateClient:
         return TrialStatus.model_validate(response.json())
 
     async def trial_request(
-        self, method: str, url: str | httpx.URL, **kwargs: Any
+        self,
+        method: str,
+        url: str | httpx.URL,
+        *,
+        private_mode: bool | None = None,
+        private_pin: str | None = None,
+        **kwargs: Any,
     ) -> httpx.Response:
         """Make ONE /p/{slug} call from this key's free trial and never pay: raises PaymentRejectedError (code
         `trial_exhausted`) when no trial call is left. The receipt is `trial_receipt_of(response)`; a failed upstream
         (no response or 5xx) gives the trial call back and the receipt says `refunded`."""
         self._require_replayable(kwargs)
-        response = await self._trial_call(method, url, kwargs, strict=True)
-        assert response is not None  # strict mode raises instead of returning None
-        return response
+        private = await self._prepare_private(method, url, kwargs, private_mode, private_pin)
+        if private is None:
+            response = await self._trial_call(method, url, kwargs, strict=True)
+            assert response is not None  # strict mode raises instead of returning None
+            return response
+        response = await self._trial_call(method, private.url, private.kwargs, strict=True, private=private)
+        assert response is not None
+        return self._open_private(response, private)
 
     async def _trial_call(
-        self, method: str, url: str | httpx.URL, kwargs: dict[str, Any], *, strict: bool
+        self,
+        method: str,
+        url: str | httpx.URL,
+        kwargs: dict[str, Any],
+        *,
+        strict: bool,
+        private: _PrivateCall | None = None,
     ) -> httpx.Response | None:
         """Ask for a trial challenge, verify it against this exact request, sign it, send the call.
 
         Returns None (not strict) when the gateway refuses the challenge, e.g. the trial is used up: the caller then
         pays. A challenge that does not match the request is never signed (InvalidChallengeError).
+        With Private 402 the trial call carries one sealed envelope, and the signed body hash covers those bytes.
         """
+        sealed: SealedRequest | None = None
+        if private is not None:
+            kwargs, sealed = private.seal(kwargs)
         request = self._http.build_request(method, url, **kwargs)
         body = request.read()
         path = request.url.raw_path.decode("ascii")
@@ -1411,6 +1613,8 @@ class KasGateClient:
             nonce=challenge.nonce, signature=signature
         ).to_header()
         response = await self._http.send(request)
+        if sealed is not None:
+            response.extensions[_SEALED_EXTENSION] = sealed
         raw_receipt = response.headers.get(HEADER_TRIAL_RECEIPT)
         if raw_receipt is None:
             if strict:
@@ -1440,6 +1644,229 @@ class KasGateClient:
             )
         response.extensions[TRIAL_RECEIPT_EXTENSION] = receipt
         return response
+
+    # ------------------------------------------------------------------ Private 402 (kasgate-private-402-v1)
+
+    async def _prepare_private(
+        self,
+        method: str,
+        url: str | httpx.URL,
+        kwargs: dict[str, Any],
+        private_mode: bool | None,
+        private_pin: str | None,
+    ) -> _PrivateCall | None:
+        """Resolve the endpoint's published key before anything is sent, or return None for a plaintext call.
+
+        Key checks (CONTRACTS threat model): the pubkey is 32 bytes and `kid` is the first 16 hex chars of its SHA-256;
+        the catalog and directory copies must agree; an optional pin (`private_pin`, or `private_pins[slug]`: a 64-hex
+        pubkey or 16-hex kid supplied out of band) must match. No published key raises `PrivateModeUnavailable` and
+        nothing is sent to the endpoint.
+        """
+        enabled = self.private_mode if private_mode is None else private_mode
+        if not isinstance(enabled, bool):
+            raise ConfigurationError("private_mode must be a bool")
+        if not enabled:
+            if private_pin is not None:
+                raise ConfigurationError("private_pin requires private_mode=True")
+            return None
+        self._require_replayable(kwargs)
+        follow = kwargs.get("follow_redirects", httpx.USE_CLIENT_DEFAULT)
+        if follow is httpx.USE_CLIENT_DEFAULT:
+            follow = self._http.follow_redirects
+        if follow:
+            raise ConfigurationError(
+                "Private 402 refuses follow_redirects=True: a redirect would resend the envelope, "
+                "X-KasGate-Encrypted and PAYMENT-SIGNATURE to another origin"
+            )
+        upper = method.upper()
+        if upper in UNSUPPORTED_METHODS:
+            raise ConfigurationError(f"Private 402 cannot encrypt a {upper} request")
+        built = {key: kwargs[key] for key in _BUILD_REQUEST_KWARGS if key in kwargs}
+        request = self._http.build_request(method, url, **built)
+        body = request.read()
+        path = request.url.raw_path.decode("ascii")
+        try:
+            slug = slug_of(path)
+        except InvalidChallengeError as exc:
+            raise PrivateModeUnavailable(
+                f"Private 402 needs a /p/<slug> endpoint; {path!r} is not one, so nothing was sent"
+            ) from exc
+        try:
+            pin = normalize_pin(private_pin) if private_pin is not None else self.private_pins.get(slug)
+        except ValueError as exc:
+            raise ConfigurationError(f"private_pin: {exc}") from exc
+        origin = self._origin(request.url)
+        info = await self._resolve_private402(origin, slug, pin)
+        rest = {key: value for key, value in kwargs.items() if key not in _PRIVATE_BODY_KWARGS}
+        if "headers" in rest:
+            headers = httpx.Headers(rest["headers"])
+            for name in ("content-type", "content-length"):
+                if name in headers:
+                    del headers[name]
+            rest["headers"] = headers
+        return _PrivateCall(
+            info=info,
+            url=request.url,
+            method=upper,
+            target=normalize_request_target(path),
+            message=InnerMessage(body=body, content_type=request.headers.get("content-type")),
+            cache_key=(origin, slug),
+            kwargs=rest,
+        )
+
+    async def _resolve_private402(self, origin: str, slug: str, pin: str | None) -> Private402Info:
+        key = (origin, slug)
+        info = self._private_keys.get(key)
+        if info is None:
+            info = merge_copies(await self._published_private402(origin, slug))
+            if info is None:
+                if pin is None or len(pin) != 64:
+                    raise PrivateModeUnavailable(
+                        f"endpoint {slug!r} publishes no private402 key; nothing was sent"
+                    )
+                info = Private402Info.from_pubkey(bytes.fromhex(pin))
+        if pin is not None:
+            check_pin(info, pin)
+        self._private_keys[key] = info
+        return info
+
+    async def _published_private402(self, origin: str, slug: str) -> list[tuple[str, Private402Info]]:
+        """The `private402` copies in `GET /v1/catalog/{slug}` and the `/v1/directory` entry (never pays or signs)."""
+        catalog, directory = await asyncio.gather(
+            self._get_public_json(f"{origin}{CATALOG_PATH}/{quote(slug, safe='')}"),
+            self._get_public_json(origin + DIRECTORY_PATH),
+        )
+        copies: list[tuple[str, Private402Info]] = []
+        if isinstance(catalog, Mapping) and catalog.get("slug") == slug and "private402" in catalog:
+            copies.append(("catalog", parse_private402(catalog["private402"], source="catalog")))
+        entries = directory.get("endpoints") if isinstance(directory, Mapping) else None
+        if isinstance(entries, list):
+            for entry in entries:
+                if isinstance(entry, Mapping) and entry.get("slug") == slug and "private402" in entry:
+                    copies.append(("directory", parse_private402(entry["private402"], source="directory")))
+        return copies
+
+    async def _get_public_json(self, url: str) -> Any:
+        try:
+            response = await self._http.get(url, timeout=CATALOG_TIMEOUT_SECONDS)
+        except httpx.HTTPError:
+            return None
+        if response.status_code != 200:
+            return None
+        try:
+            return response.json()
+        except ValueError:
+            return None
+
+    def _check_402_copies(self, response: httpx.Response, private: _PrivateCall) -> None:
+        """Every `private402` copy on a 402 (PAYMENT-REQUIRED, body `extensions`) must equal the key in use."""
+        copies: list[tuple[str, Private402Info]] = [("the resolved key", private.info)]
+        raw = response.headers.get(HEADER_PAYMENT_REQUIRED)
+        if raw is not None:
+            try:
+                decoded: Any = json.loads(decode_header_bytes(raw))
+            except ValueError:
+                decoded = None  # decode_challenge reports an undecodable header
+            found = _private402_in_extensions(decoded)
+            if found is not None:
+                copies.append(("PAYMENT-REQUIRED", parse_private402(found[0], source="PAYMENT-REQUIRED")))
+        try:
+            body: Any = response.json()
+        except ValueError:
+            body = None
+        found = _private402_in_extensions(body)
+        if found is not None:
+            copies.append(("the 402 body", parse_private402(found[0], source="the 402 body")))
+        try:
+            merge_copies(copies)
+        except PrivateKeyMismatch:
+            self._private_keys.pop(private.cache_key, None)
+            raise
+
+    async def _send(
+        self,
+        method: str,
+        url: str | httpx.URL,
+        kwargs: dict[str, Any],
+        private: _PrivateCall | None,
+    ) -> httpx.Response:
+        if private is None:
+            return await self._http.request(method, url, **kwargs)
+        sealed_kwargs, sealed = private.seal(kwargs)
+        response = await self._http.request(method, url, **sealed_kwargs)
+        response.extensions[_SEALED_EXTENSION] = sealed
+        return response
+
+    def _open_private(self, response: httpx.Response, private: _PrivateCall) -> httpx.Response:
+        """Open the response; an error raised for a paid send (PAYMENT-SIGNATURE or a prepaid debit) is marked as in
+        flight, so a budget caller sees `settlement_of` None (maybe) when no receipt header proves it settled."""
+        try:
+            return self._open_private_response(response, private)
+        except Exception as exc:
+            try:
+                headers = response.request.headers
+            except RuntimeError:  # pragma: no cover - a response that was not produced by a request
+                raise exc from None
+            if HEADER_PAYMENT_SIGNATURE in headers or HEADER_PREPAID_DEBIT in headers:
+                mark_payment_in_flight(exc)
+            raise
+
+    def _open_private_response(self, response: httpx.Response, private: _PrivateCall) -> httpx.Response:
+        """CONTRACTS fail-closed: a non-402 answer to an encrypted request must be a valid encrypted response.
+
+        Receipts and `X-KasGate-Response-Hash` were already checked over the envelope bytes as received. The
+        returned response carries the decrypted body and `private_call_of(response)` keeps the envelopes.
+        """
+        sealed = response.extensions.pop(_SEALED_EXTENSION, None)
+        status = response.status_code
+        if status == 402:
+            self._check_402_copies(response, private)
+            return response  # 402 responses are never encrypted
+        if not isinstance(sealed, SealedRequest):
+            raise PrivateResponseInvalid(
+                status, None, "the response does not answer an encrypted request", settled=carries_settlement_receipt(response)
+            )
+        if not header_is_encrypted(response.headers.get_list(HEADER_ENCRYPTED)):
+            self._private_keys.pop(private.cache_key, None)
+            raise PrivateResponseInvalid(
+                status,
+                _plain_error_code(response),
+                "a non-402 response to an encrypted request is not encrypted; its body is not returned",
+                settled=carries_settlement_receipt(response),
+            )
+        try:
+            message = open_response(sealed, status, response.content)
+        except PrivateEnvelopeInvalid as exc:
+            self._private_keys.pop(private.cache_key, None)
+            raise PrivateResponseInvalid(status, None, str(exc), settled=carries_settlement_receipt(response)) from None
+        headers = [
+            (name, value)
+            for name, value in response.headers.multi_items()
+            if name.lower() not in _DECRYPTED_DROPPED_HEADERS
+        ]
+        if message.content_type is not None:
+            headers.append(("content-type", message.content_type))
+        extensions = dict(response.extensions)
+        extensions[PRIVATE_EXTENSION] = PrivateCallInfo(
+            kid=sealed.kid,
+            pubkey=private.info.pubkey,
+            method=sealed.method,
+            target=sealed.target,
+            status=status,
+            request_envelope=sealed.envelope,
+            response_envelope=response.content,
+            upstream_status=message.upstream_status,
+            content_type=message.content_type,
+        )
+        decrypted = httpx.Response(
+            status,
+            headers=headers,
+            content=message.body,
+            request=response.request,
+            extensions=extensions,
+        )
+        decrypted.read()
+        return decrypted
 
     # ------------------------------------------------------------------ internals
 
@@ -1560,6 +1987,7 @@ class KasGateClient:
         merchant: int,
         fee: int,
         floor: int,
+        private: _PrivateCall | None = None,
     ) -> httpx.Response:
         confirmed = await self._utxo_provider(self.address)
         entries = self._ledger.available(confirmed)
@@ -1573,25 +2001,28 @@ class KasGateClient:
             retry_kwargs.pop("timeout", ...)
         )
         try:
-            response = await self._http.request(method, url, **retry_kwargs)
+            response = await self._send(method, url, retry_kwargs, private)
             if self._is_node_unavailable(response):
                 # The gateway released its replay lock and did not settle: resending the SAME signature is safe.
                 await asyncio.sleep(self._retry_delay(response))
-                response = await self._http.request(method, url, **retry_kwargs)
+                response = await self._send(method, url, retry_kwargs, private)
             for _ in range(
                 self.max_redeliveries if method.upper() in _IDEMPOTENT_METHODS else 0
             ):
                 if not self._is_upstream_failure(response):
                     break
                 await asyncio.sleep(self._retry_delay(response))
-                again = await self._http.request(method, url, **retry_kwargs)
+                again = await self._send(method, url, retry_kwargs, private)
                 if again.status_code in (402, 409):
                     break  # redelivery window or attempts exhausted: keep the original upstream failure
                 response = again
         except self._SIGNED_REQUEST_AMBIGUOUS as exc:
             self._unknown_after_signed(built, exc)
-        except BaseException:
+        except BaseException as exc:
+            # Includes cancellation and transport errors that are not in _SIGNED_REQUEST_AMBIGUOUS: the signed
+            # payment may already have been sent, so budget callers must not release their reservation.
             self._ledger.quarantine(built)
+            mark_payment_in_flight(exc)
             raise
         response = self._finish(response, built, challenge)
         await self._enforce_delivery_receipt(response, txid=built.tx_id)
@@ -1720,9 +2151,30 @@ class KasGateClient:
         txid: str,
         nested: DeliveryReceipt | None = None,
     ) -> None:
-        """When verify_receipt is set, require a valid kasgate-receipt-v1 (header, trailer, or GET fallback)."""
+        """When verify_receipt is set, require a valid kasgate-receipt-v1 (header, trailer, or GET fallback).
+
+        Runs only after the payment was accepted (or the tx was quarantined), so a failure here carries
+        `settled`: True with a settlement receipt header, None (maybe) without one. A cancellation or transport error
+        during the GET fallback is marked as in flight for the same reason.
+        """
         if not self.verify_receipt:
             return
+        try:
+            await self._check_delivery_receipt(response, txid=txid, nested=nested)
+        except (ReceiptInvalid, ReceiptMissing) as exc:
+            exc.settled = maybe_settled(response)
+            raise
+        except BaseException as exc:
+            mark_payment_in_flight(exc)
+            raise
+
+    async def _check_delivery_receipt(
+        self,
+        response: httpx.Response,
+        *,
+        txid: str,
+        nested: DeliveryReceipt | None = None,
+    ) -> None:
         receipt: DeliveryReceipt | ChannelDeliveryReceipt | None = (
             nested
             if nested is not None
@@ -1756,7 +2208,7 @@ class KasGateClient:
         match: bool | None = None if header is None else header == digest
         if self.verify_response_hash and header is not None:
             if re.fullmatch(r"[0-9a-f]{64}", header) is None or header != digest:
-                raise ResponseHashMismatchError(digest, header)
+                raise ResponseHashMismatchError(digest, header, settled=carries_settlement_receipt(response))
         return digest, header, match
 
     def _finish(
@@ -1769,19 +2221,30 @@ class KasGateClient:
             # A fresh txId can only be "replayed" if someone else presented our tx first, so assume it was submitted.
             self._ledger.quarantine(built)
             code, message = error_details(response)
-            raise PaymentReplayedError(status, code, message, response)
+            raise PaymentReplayedError(
+                status, code, message, response, payment_in_flight=True
+            )
         if status == 503 and raw_receipt is None:
             self._ledger.quarantine(built)
             code, message = error_details(response)
-            raise PaymentRejectedError(status, code, message, response)
+            raise PaymentRejectedError(
+                status, code, message, response, payment_in_flight=True
+            )
         if status == 402:
             code, message = error_details(response)
+            if carries_settlement_receipt(response):
+                # PAYMENT-RESPONSE, X-KasGate-Receipt or X-KasGate-Prepaid-Receipt means the payment settled (the
+                # gateway strips copies an upstream plants): never re-challenge, that would pay a second time.
+                self._ledger.quarantine(built)
+                raise PaymentRejectedError(status, code, message, response)
             if code == "payment_expired":
                 # The gateway resolves the nonce before verifying or broadcasting anything: nothing was spent.
                 raise PaymentExpiredError(status, code, message, response)
             if code == "tx_rejected":
                 self._ledger.quarantine(built)
-            raise PaymentRejectedError(status, code, message, response)
+            raise PaymentRejectedError(
+                status, code, message, response, payment_in_flight=code == "tx_rejected"
+            )
 
         if raw_receipt is None:
             self._ledger.quarantine(built)
@@ -1790,7 +2253,10 @@ class KasGateClient:
                     "paid request succeeded but the response carries no PAYMENT-RESPONSE header",
                     response,
                     built.tx_id,
+                    payment_in_flight=True,
                 )
+            # A non-2xx answer (not 402, 409 or 503) without a receipt: the tx is quarantined, the funds may be spent.
+            response.extensions[PAYMENT_IN_FLIGHT_EXTENSION] = True
             return response
 
         try:
@@ -1798,7 +2264,10 @@ class KasGateClient:
         except ValueError as exc:
             self._ledger.quarantine(built)
             raise PaymentReceiptError(
-                f"PAYMENT-RESPONSE cannot be decoded: {exc}", response, built.tx_id
+                f"PAYMENT-RESPONSE cannot be decoded: {exc}",
+                response,
+                built.tx_id,
+                payment_in_flight=True,
             ) from exc
         if parsed.txId != built.tx_id or parsed.network != self.network:
             self._ledger.quarantine(built)
@@ -1807,6 +2276,7 @@ class KasGateClient:
                 f"on {self.network}",
                 response,
                 built.tx_id,
+                payment_in_flight=True,
             )
 
         self._ledger.mark_spent(built)
@@ -1827,3 +2297,20 @@ class KasGateClient:
             response_hash_match=match,
         )
         return response
+
+
+def _private402_in_extensions(value: Any) -> tuple[Any] | None:
+    """`extensions.kasgate.private402` of a decoded object, wrapped so a present `null` is still a (bad) copy."""
+    if not isinstance(value, Mapping):
+        return None
+    extensions = value.get("extensions")
+    kasgate = extensions.get("kasgate") if isinstance(extensions, Mapping) else None
+    if isinstance(kasgate, Mapping) and "private402" in kasgate:
+        return (kasgate["private402"],)
+    return None
+
+
+def _plain_error_code(response: httpx.Response) -> str | None:
+    """The gateway error code of a plaintext error body, only when it looks like one (never other body text)."""
+    code, _message = error_details(response)
+    return code if code != "unknown" and _ERROR_CODE_RE.fullmatch(code) else None

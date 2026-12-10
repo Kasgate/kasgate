@@ -8,6 +8,7 @@ import re
 from datetime import datetime
 from typing import Any, Mapping, Sequence
 
+import httpx
 from pydantic import BaseModel, ConfigDict, StrictInt, StrictStr, field_validator
 
 from .exceptions import ReceiptInvalid
@@ -458,9 +459,24 @@ def _check_expected_channel(
         )
 
 
+def receipt_body_of(response: httpx.Response) -> bytes:
+    """The exact body bytes a receipt's `response_sha256` covers.
+
+    For a Private 402 call (kasgate-private-402-v1) that is the response envelope as received, before decryption:
+    the envelope kept on a response decrypted by the SDK, or the body of any response carrying
+    `X-KasGate-Encrypted: 1`. Otherwise it is the response body. Existing receipts are byte-compatible.
+    """
+    from .private402 import PRIVATE_EXTENSION, PrivateCallInfo
+
+    info = response.extensions.get(PRIVATE_EXTENSION)
+    if isinstance(info, PrivateCallInfo):
+        return info.response_envelope
+    return response.content
+
+
 def verify_receipt(
     receipt: Any,
-    raw_body: bytes | bytearray,
+    raw_body: bytes | bytearray | httpx.Response,
     gateway_pubkey: str | ReceiptSigningPubkey | Sequence[Any],
     *,
     channel_id: str | None = None,
@@ -484,6 +500,10 @@ def verify_receipt(
     the CONTRACTS fingerprint of the request the caller sent (the target is
     normalized like the gateway: a trailing empty ``?`` is dropped). On-chain and
     prepaid verification is unchanged and does not bind the live request.
+
+    `raw_body` may be the `httpx.Response` itself: for a Private 402 call the response envelope bytes as received
+    are hashed (see `receipt_body_of`). For a private channel call pass the request envelope bytes
+    (`private_call_of(response).request_envelope`) as `request_body`.
     """
     parsed = parse_delivery_receipt(receipt)
     if parsed.scheme != SCHEME:
@@ -509,6 +529,8 @@ def verify_receipt(
                 f"{expected_request}"
             )
         _check_expected_channel(parsed, channel_id, sequence, settled_sompi)
+    if isinstance(raw_body, httpx.Response):
+        raw_body = receipt_body_of(raw_body)
     if not isinstance(raw_body, (bytes, bytearray)):
         raise ReceiptInvalid("raw_body must be bytes")
     body = bytes(raw_body)

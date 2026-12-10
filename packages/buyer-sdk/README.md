@@ -248,3 +248,73 @@ fields are absent, and the compiled script must equal both `script_public_key` a
 (possibly above `max_miner_fee`): this is allowed, logged as a WARNING, and reported as `"dust_to_miner": true` in the
 CLI JSON. The buyer SDK refuses to sign vouchers (`ChannelExpiringError`) once the virtual DAA is within 36000 DAA of
 `open_daa + timeout_daa`.
+
+## Private 402 (kasgate-private-402-v1, testnet-10 only)
+
+Encrypts request and response **bodies** between the buyer and the seller; the gateway relays ciphertext and still
+verifies payment, which stays in the clear. Contract: the kasgate-private-402-v1 section of
+[docs/CONTRACTS.md](../../docs/CONTRACTS.md). The 4A threat model is passive observers and an honest-but-curious gateway;
+it does not hide amounts, timing, the path or metadata the seller sees.
+
+```python
+async with KasGateClient(PRIVATE_KEY_HEX, private_mode=True) as client:   # or private_mode=True per call
+    response = await client.post("https://gw.example/p/vault/query", json={"q": "..."})
+    response.json()                    # decrypted locally
+    private_call_of(response)          # kid, request/response envelopes, upstream_status
+```
+
+- The SDK reads `private402 = {v, pubkey, kid}` from `GET /v1/catalog/{slug}` and `/v1/directory` before sending anything,
+  checks the 32-byte pubkey and `kid` (first 16 hex of SHA-256(raw pubkey)), and fails closed (`PrivateKeyMismatch`) when
+  copies differ, including the `PAYMENT-REQUIRED` and 402-body copies, or when a pin differs. Optional pins:
+  `private_pins={"vault": "<64-hex pubkey or 16-hex kid>"}` or `private_pin=...` per call.
+- No published key: `PrivateModeUnavailable`, and nothing is sent. Every send uses a fresh ephemeral key and nonce; a
+  no-body GET/DELETE still sends an envelope. HEAD and OPTIONS are refused.
+- Fail closed: a non-402 response to an encrypted request that lacks `X-KasGate-Encrypted: 1` or fails decryption/AAD
+  raises `PrivateResponseInvalid` (`status`, gateway `code`); its body is never returned. Gateway 402s (the payment challenge, before the request is opened) stay plaintext; a handler 402 arrives
+  as HTTP 200 with the handler body and `private_call_of(response).upstream_status == 402`.
+  `upstream-status` is valid only on an outer HTTP 200, as a 3-digit string from 100 to 599. Only "402" may come with a
+  non-empty body; for any other value the body must be empty. Any other combination raises `PrivateResponseInvalid`.
+- A settled payment is never paid twice: after a paid send, a 402 that carries `PAYMENT-RESPONSE` or `X-KasGate-Receipt`
+  (and, in private `prepaid_request`, `X-KasGate-Prepaid-Receipt`) raises `PaymentRejectedError` with `error.settled` True
+  instead of re-challenging; a gateway `payment_expired` carries none of them and keeps its single re-challenge. A caller
+  that reserves budget around a paid call must **commit** the reservation unless the payment was certainly not spent:
+  undercounting a spend cap is the unsafe direction. `settled` is tri-state: True (a settlement receipt header is
+  present), None (maybe: the SDK quarantined the signed tx without a receipt, e.g. 409 `payment_replayed`, a 503 without a
+  receipt, `tx_rejected`, a 2xx without `PAYMENT-RESPONSE`, a deposit 5xx or 409, `PaymentStatusUnknownError`) and False
+  (nothing was broadcast or debited, e.g. `payment_expired`, `insufficient_balance`). **Commit on True and on None; release
+  only on False.** `PaymentRejectedError`, `PaymentReceiptError`, `ResponseHashMismatchError`, `PrivateResponseInvalid`,
+  `PaymentStatusUnknownError` and (when raised by `verify_receipt` on a paid call, after the payment was accepted)
+  `ReceiptInvalid` and `ReceiptMissing` carry `settled`. A cancellation or an httpx error that escapes after a payment
+  was signed and sent has no `settled` attribute; use `settlement_of(exc)`, which returns the tri-state for any exception
+  (None for those, for a cancellation or error in the post-payment credit check, and for a `PrivateResponseInvalid` or `ResponseHashMismatchError` raised after a signed send that carried no receipt header: their `settled` attribute stays False, `settlement_of` reports the quarantined tx as None). The MCP server does this in `call_with_budget` and `prepaid_deposit`, shielding the accounting so a
+  second cancellation cannot leak the reservation. A signed send answered with a status other than 2xx, 402, 409 or 503 and no receipt header is returned as a response (the tx is quarantined): `payment_in_flight_of(response)` is True and budget callers commit. `carries_settlement_receipt(response)` is the receipt-header check for a bare response.
+- Receipts are verified over the envelope bytes as received: `verify_receipt(receipt, response, pubkey)` (or
+  `receipt_body_of(response)`); `PaymentReceipt.response_sha256` is the envelope digest.
+- Works for `request`, `prepaid_request` and `trial_request` (the signed body hash covers the envelope, so trial calls are
+  encrypted end to end). `ChannelBuyer` calls are plaintext in 4A: they do not use Private 402.
+- `follow_redirects=True` (per call, or set on the client or the `http_client` you pass in) is refused with
+  `ConfigurationError` in private mode: a redirect would resend the envelope, `X-KasGate-Encrypted` and `PAYMENT-SIGNATURE`
+  to another origin. A 3xx answer is never followed and is raised as `PrivateResponseInvalid`.
+- Seller side, the `private402Seller` ASGI middleware (key generated and kept on the seller's machine, mode 0600):
+
+```python
+from kasgate_client import Private402Seller, SellerKey
+
+SellerKey.generate_file("/secure/private402.key")          # once; publish .pubkey on the endpoint
+app = Private402Seller(app, key_path="/secure/private402.key")
+```
+
+  It takes the AAD target only from `X-KasGate-Request-Target`, buffers and encrypts whole responses (204, 205, 304 and
+  1xx become 200 with `upstream-status`), answers a handler 402 as an encrypted HTTP 200 with the handler body and content-type and `upstream-status` "402" (never as
+  plaintext, so it cannot be mistaken for a payment challenge), drops response headers other than
+  content-type, and never logs bodies or envelopes. A method that is not an RFC 9110 token gets a plaintext 400 `bad_request`; a method that is a token but the
+  envelope cannot carry (not letters only, such as M-SEARCH, and also HEAD, OPTIONS, TRACE and CONNECT) gets a plaintext 400
+  `private_method_unsupported`. A bad target, a kid that is not the seller's, or an
+  envelope it cannot answer encrypted gets a plaintext 400; a failing app or an invalid app status gets an encrypted 500
+  `internal_error`. Nothing raised while handling an encrypted request escapes the middleware.
+- Seller key file: 64 hex digits, 32 raw bytes or a PKCS#8 PEM X25519 key. A file readable by group or others is refused
+  (like an SSH key); for group-readable secret mounts (for example a Kubernetes or Docker secret) pass
+  `SellerKey.from_file(path, allow_group_readable=True)`, or build the middleware with `key=SellerKey.from_file(...)`. A
+  32-byte file that is all ASCII hex digits is rejected as a truncated hex key.
+- Cross-implementation vectors: `tests/vectors/private402_v1.json` (regenerate with
+  `python tests/vectors/gen_private402_v1.py`).
