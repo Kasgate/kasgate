@@ -113,7 +113,14 @@ export {
   type ChannelBuyerOptions,
   type ChannelFetch,
 } from "./channel-buyer.js";
-export { createRpcChannelChain, type ChannelChain, type RpcChannelChainOptions } from "./channel-chain.js";
+export {
+  createRpcChannelChain,
+  type AbandonEvidence,
+  type AbandonEvidenceQuery,
+  type AbandonInputSpend,
+  type ChannelChain,
+  type RpcChannelChainOptions,
+} from "./channel-chain.js";
 export {
   MAX_FUNDING_INPUTS,
   assertSignedMatchesBuilt,

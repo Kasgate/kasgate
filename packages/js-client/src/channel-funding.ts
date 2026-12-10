@@ -15,6 +15,9 @@ import {
   NETWORK_ID_TESTNET,
   P2PK_BUDGET,
 } from "./constants.js";
+import { blake2b } from "@noble/hashes/blake2.js";
+import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
+import { schnorr } from "@noble/curves/secp256k1.js";
 import { clampFeerate, networkFee } from "./channel.js";
 import { ChannelProtocolError, ChannelSignerError, ChannelTransactionError, ConfigurationError, InsufficientFundsError } from "./errors.js";
 
@@ -254,7 +257,7 @@ export function assertSignedMatchesBuilt(built: SerializedChannelTx, signed: Ser
   const fail = (what: string): never => {
     throw new ChannelSignerError(`the signer returned a funding transaction that differs from the built one (${what}); nothing was stored or broadcast`);
   };
-  for (const field of ["version", "lockTime", "gas", "subnetworkId", "payload"] as const) {
+  for (const field of ["version", "lockTime", "gas", "subnetworkId", "payload", "storageMass"] as const) {
     if (scalar(built[field]).toLowerCase() !== scalar(signed[field]).toLowerCase()) fail(field);
   }
   if (built.inputs.length !== signed.inputs.length) fail("input count");
@@ -269,6 +272,7 @@ export function assertSignedMatchesBuilt(built: SerializedChannelTx, signed: Ser
     if (!SCHNORR_SIGHASH_ALL_SCRIPT_RE.test(b.signatureScript.toLowerCase())) {
       fail(`input ${i} signature script is not 0x41 || 64-byte signature || 0x01 (SIGHASH_ALL)`);
     }
+    if (utxoOf(a) !== utxoOf(b)) fail(`input ${i} UTXO metadata`);
   });
   built.outputs.forEach((a, i) => {
     const b = signed.outputs[i];
@@ -276,6 +280,139 @@ export function assertSignedMatchesBuilt(built: SerializedChannelTx, signed: Ser
     if (scalar(a.value) !== scalar(b.value)) fail(`output ${i} value`);
     if (scalar(a.scriptPublicKey).toLowerCase() !== scalar(b.scriptPublicKey).toLowerCase()) fail(`output ${i} script`);
     if (covenantOf(a) !== covenantOf(b)) fail(`output ${i} covenant binding`);
+  });
+}
+
+/** Canonical text of an input's attached UTXO entry (absent = "none"). The sighash commits to its amount and script. */
+function utxoOf(input: SerializedChannelTx["inputs"][number]): string {
+  const u = input.utxo as (SerializedChannelTx["inputs"][number]["utxo"] & { outpoint?: { transactionId?: string; index?: number } }) | undefined;
+  if (u === undefined) return "none";
+  const op = u.outpoint === undefined ? "" : `${String(u.outpoint.transactionId ?? "").toLowerCase()}:${scalar(u.outpoint.index)}`;
+  return [op, scalar(u.amount), scalar(u.scriptPublicKey).toLowerCase(), scalar(u.blockDaaScore), scalar(u.isCoinbase)].join("|");
+}
+
+const SIGNING_KEY = new TextEncoder().encode("TransactionSigningHash");
+const ZERO_HASH = new Uint8Array(32);
+const SIGHASH_ALL = 1;
+
+class SigningHasher {
+  readonly #parts: Uint8Array[] = [];
+  update(data: Uint8Array): this {
+    this.#parts.push(data);
+    return this;
+  }
+  /** Little-endian fixed-width unsigned integer (kaspa `write_u16/u32/u64`). */
+  le(value: bigint | number, bytes: number): this {
+    const out = new Uint8Array(bytes);
+    let v = BigInt(value);
+    for (let i = 0; i < bytes; i += 1) {
+      out[i] = Number(v & 0xffn);
+      v >>= 8n;
+    }
+    return this.update(out);
+  }
+  /** kaspa `write_var_bytes`: u64 LE length then the bytes. */
+  varBytes(data: Uint8Array): this {
+    return this.le(data.length, 8).update(data);
+  }
+  finalize(): Uint8Array {
+    const total = this.#parts.reduce((n, p) => n + p.length, 0);
+    const all = new Uint8Array(total);
+    let offset = 0;
+    for (const p of this.#parts) {
+      all.set(p, offset);
+      offset += p.length;
+    }
+    return blake2b(all, { dkLen: 32, key: SIGNING_KEY });
+  }
+}
+
+function splitSpk(spk: string): { version: number; script: Uint8Array } {
+  return { version: Number.parseInt(spk.slice(0, 4), 16), script: hexToBytes(spk.slice(4)) };
+}
+
+function hashSpk(h: SigningHasher, spk: string): void {
+  const { version, script } = splitSpk(spk.toLowerCase());
+  h.le(version, 2).varBytes(script);
+}
+
+function hashOutpoint(h: SigningHasher, input: SerializedChannelTx["inputs"][number]): void {
+  h.update(hexToBytes(input.transactionId.toLowerCase())).le(input.index, 4);
+}
+
+function hashOutput(h: SigningHasher, output: SerializedChannelTx["outputs"][number], version: number): void {
+  h.le(BigInt(String(output.value)), 8);
+  hashSpk(h, String(output.scriptPublicKey));
+  if (version >= 1) {
+    const c = output.covenant;
+    h.update(Uint8Array.of(c === undefined || c === null ? 0 : 1));
+    if (c !== undefined && c !== null) h.le(c.authorizingInput, 2).update(hexToBytes(String(c.covenantId).toLowerCase()));
+  }
+}
+
+/**
+ * Kaspa Schnorr signature hash (SIGHASH_ALL) of one input, as rusty-kaspa v2.1.0 `calc_schnorr_signature_hash`
+ * computes it (verified against the Python SDK's `compute_sighash`). Returns undefined if the input has no UTXO entry.
+ */
+export function schnorrSighashAll(tx: SerializedChannelTx, inputIndex: number): Uint8Array | undefined {
+  const version = Number(tx.version ?? 0);
+  const input = tx.inputs[inputIndex];
+  if (input === undefined || input.utxo === undefined) return undefined;
+  const prev = new SigningHasher();
+  for (const i of tx.inputs) hashOutpoint(prev, i);
+  const seq = new SigningHasher();
+  for (const i of tx.inputs) seq.le(BigInt(String(i.sequence ?? 0)), 8);
+  const outs = new SigningHasher();
+  for (const o of tx.outputs) hashOutput(outs, o, version);
+  const payload = tx.payload ?? "";
+  let payloadHash: Uint8Array = ZERO_HASH;
+  if (!(tx.subnetworkId ?? "00".repeat(20)) .match(/^(00)+$/) || payload !== "") {
+    payloadHash = new SigningHasher().varBytes(hexToBytes(payload)).finalize();
+  }
+  const h = new SigningHasher();
+  h.le(version, 2).update(prev.finalize()).update(seq.finalize());
+  if (version < 1) {
+    const sigops = new SigningHasher();
+    for (const i of tx.inputs) sigops.le(i.sigOpCount ?? 0, 1);
+    h.update(sigops.finalize());
+  }
+  hashOutpoint(h, input);
+  hashSpk(h, String(input.utxo.scriptPublicKey));
+  h.le(BigInt(String(input.utxo.amount)), 8).le(BigInt(String(input.sequence ?? 0)), 8);
+  if (version < 1) h.le(input.sigOpCount ?? 0, 1);
+  h.update(outs.finalize()).le(BigInt(String(tx.lockTime ?? 0)), 8).update(hexToBytes(tx.subnetworkId ?? "00".repeat(20))).le(BigInt(String(tx.gas ?? 0)), 8);
+  h.update(payloadHash).update(Uint8Array.of(SIGHASH_ALL));
+  return h.finalize();
+}
+
+/** x-only key of a P2PK Schnorr script public key (`0000 20 <32-byte key> ac`), else undefined. */
+function p2pkKeyOf(spk: string): Uint8Array | undefined {
+  const m = /^000020([0-9a-f]{64})ac$/.exec(spk.toLowerCase());
+  return m === null ? undefined : hexToBytes(m[1] as string);
+}
+
+/**
+ * Verify every input's Schnorr signature against its SIGHASH_ALL digest and the x-only key in the input UTXO's P2PK
+ * script. A well-formed but invalid signature (e.g. `41 || ab*64 || 01`) is rejected here, before store and broadcast.
+ */
+export function assertInputSignaturesValid(tx: SerializedChannelTx): void {
+  tx.inputs.forEach((input, i) => {
+    const fail = (why: string): never => {
+      throw new ChannelSignerError(`input ${i} of the signed funding transaction ${why}; nothing was stored or broadcast`);
+    };
+    const script = input.signatureScript.toLowerCase();
+    if (!SCHNORR_SIGHASH_ALL_SCRIPT_RE.test(script)) fail("does not carry a 0x41 || 64-byte signature || 0x01 script");
+    const key = input.utxo === undefined ? undefined : p2pkKeyOf(String(input.utxo.scriptPublicKey));
+    if (key === undefined) fail("does not spend a P2PK Schnorr output");
+    const digest = schnorrSighashAll(tx, i);
+    if (digest === undefined) fail("has no UTXO entry to verify against");
+    let ok = false;
+    try {
+      ok = schnorr.verify(hexToBytes(script.slice(2, 130)), digest as Uint8Array, key as Uint8Array);
+    } catch {
+      ok = false;
+    }
+    if (!ok) fail("has an invalid Schnorr signature");
   });
 }
 
@@ -335,7 +472,12 @@ export async function buildFundingTx(
     const signed = await signer.signTransaction(final);
     // The signer's object is untrusted: serializeToObject(), finalize() and serializeToSafeJSON() could disagree.
     // Re-parse the exact bytes that will be stored and broadcast, and check, hash and return only that canonical copy.
-    const serialized = signed.serializeToSafeJSON();
+    let serialized: string;
+    try {
+      serialized = signed.serializeToSafeJSON();
+    } catch (cause) {
+      throw new ChannelSignerError("the signer returned a funding transaction whose bytes could not be serialized; nothing was stored or broadcast", { cause });
+    }
     let canonical: ChannelWasmTransaction;
     try {
       canonical = kaspa.Transaction.deserializeFromSafeJSON(serialized);
@@ -344,6 +486,7 @@ export async function buildFundingTx(
     }
     const canonicalObj = canonical.serializeToObject();
     assertSignedMatchesBuilt(unsigned, canonicalObj);
+    assertInputSignaturesValid(canonicalObj);
     const txId = canonical.finalize().toString();
     if (String(canonical.id) !== txId) {
       throw new ChannelTransactionError("funding transaction id is not stable after finalize");

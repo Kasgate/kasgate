@@ -342,13 +342,14 @@ export class ChannelBuyer {
   }
 
   /**
-   * Give up on a funded-but-unregistered channel whose funding transaction can never confirm (for example the node
-   * rejected it because a wallet input was spent elsewhere), so `open` is unblocked. The record is kept with status
-   * `abandoned`. Refused (`ChannelStateError`, nothing changed) unless, on chain: the covenant output does not exist,
-   * no output of the funding transaction is visible, AND at least one input of the stored transaction is no longer an
-   * unspent output of the wallet (spent by another transaction). While every input is still spendable the stored
-   * transaction can still confirm: use `recover`. A channel that was funded, confirmed and has since been fully spent
-   * (closed or refunded) also satisfies these checks, and abandoning its unregistered record loses nothing.
+   * Give up on a funded-but-unregistered channel whose funding transaction can never confirm, so `open` is unblocked.
+   * The record is kept with status `abandoned`. This needs POSITIVE evidence from ONE consistent chain view
+   * (`ChannelChain.abandonEvidence`, optional): the covenant output is absent, the funding transaction is NOT in the
+   * mempool, and at least one input of the stored funding transaction was spent by a DIFFERENT confirmed transaction.
+   * A funding input merely missing from the wallet UTXO list is never read as spent. Refused (`ChannelStateError`,
+   * nothing changed) when the chain adapter has no `abandonEvidence`, when the view changed between its reads, or when
+   * any condition is not proven. The Kaspa wRPC API offers no spent-outpoint lookup, so the default RPC chain cannot
+   * supply this evidence.
    */
   async abandon(covenantId: string): Promise<ChannelOpenRecord> {
     return this.#exclusive(async () => {
@@ -357,27 +358,41 @@ export class ChannelBuyer {
       if (record.status === "abandoned") return record;
       if (record.status === "open") throw new ChannelStateError(`channel ${covenantId} is registered with the gateway; it cannot be abandoned`);
       if (record.buyer_pubkey !== this.#buyerPubkeyHex) throw new ChannelStateError("the record belongs to a different buyer key");
+      const evidenceOf = this.#o.chain.abandonEvidence?.bind(this.#o.chain);
+      if (evidenceOf === undefined) {
+        throw new ChannelStateError(
+          `cannot abandon channel ${covenantId}: this chain adapter cannot prove that a funding input was spent by another confirmed transaction ` +
+            `(it has no abandonEvidence; the Kaspa wRPC API has no spent-outpoint lookup). The record stays funded; use recover("${covenantId}")`,
+        );
+      }
       const verified = verifyChannelParams(record.params, this.#treasuryPin());
       const channel = deriveChannelAddress(verified, this.#o.signer.publicKey);
-      const onChain = (await this.#o.chain.utxos(channel.address)).filter(
-        (e) => e.covenantId === covenantId || outpointKey(e.outpoint.transactionId, e.outpoint.index) === outpointKey(record.funding_txid, record.output_index),
-      );
-      if (onChain.length > 0) {
-        throw new ChannelStateError(`the covenant output of channel ${covenantId} exists on chain: call recover("${covenantId}"), not abandon`);
-      }
       const kaspa = await this.#wasm();
       const stored = kaspa.Transaction.deserializeFromSafeJSON(record.signed_tx);
-      const ownTxid = stored.finalize().toString();
-      const inputs = stored.serializeToObject().inputs;
-      const wallet = await this.#o.chain.utxos(this.#o.signer.address);
-      if (wallet.some((e) => e.outpoint.transactionId === ownTxid || e.outpoint.transactionId === record.funding_txid)) {
-        throw new ChannelStateError(`an output of funding transaction ${record.funding_txid} is on chain, so it was accepted: call recover("${covenantId}"), not abandon`);
+      const ownTxid = stored.finalize().toString().toLowerCase();
+      const view = await evidenceOf({ fundingTxid: ownTxid, covenantAddress: channel.address, walletAddress: this.#o.signer.address });
+      if (typeof view.viewBefore !== "string" || view.viewBefore === "" || view.viewBefore !== view.viewAfter) {
+        throw new ChannelStateError(`cannot abandon channel ${covenantId}: the chain view changed between the checks; try again later`);
       }
-      const unspent = new Set(wallet.map((e) => outpointKey(e.outpoint.transactionId, e.outpoint.index)));
-      const spentElsewhere = inputs.filter((i) => !unspent.has(outpointKey(i.transactionId, i.index)));
-      if (spentElsewhere.length === 0) {
+      const own = new Set([ownTxid, record.funding_txid.toLowerCase()]);
+      const covenantPresent = view.covenantUtxos.some(
+        (e) => e.covenantId === covenantId || own.has(e.outpoint.transactionId.toLowerCase()),
+      );
+      const fundingOutputInWallet = view.walletUtxos.some((e) => own.has(e.outpoint.transactionId.toLowerCase()));
+      if (covenantPresent || fundingOutputInWallet) {
+        throw new ChannelStateError(`an output of funding transaction ${record.funding_txid} exists on chain: call recover("${covenantId}"), not abandon`);
+      }
+      if (view.fundingInMempool) {
+        throw new ChannelStateError(`funding transaction ${record.funding_txid} of channel ${covenantId} is pending in the mempool and can still confirm; not abandoning`);
+      }
+      const inputs = new Set(stored.serializeToObject().inputs.map((i) => outpointKey(i.transactionId, i.index)));
+      const spentByOther = view.inputSpends.some((sp) => {
+        const spender = String(sp.spendingTxid).toLowerCase();
+        return inputs.has(outpointKey(sp.outpoint.transactionId, sp.outpoint.index)) && /^[0-9a-f]{64}$/.test(spender) && !own.has(spender);
+      });
+      if (!spentByOther) {
         throw new ChannelStateError(
-          `every input of the stored funding transaction of channel ${covenantId} is still unspent, so it can still be broadcast: call recover("${covenantId}"), not abandon`,
+          `no positive evidence that an input of the stored funding transaction of channel ${covenantId} was spent by a different confirmed transaction; not abandoning (use recover("${covenantId}"))`,
         );
       }
       const abandoned: ChannelOpenRecord = { ...record, status: "abandoned" };

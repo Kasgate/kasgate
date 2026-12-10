@@ -4,6 +4,8 @@
  */
 import { describe, expect, it } from "vitest";
 import {
+  type AbandonEvidence,
+  type AbandonEvidenceQuery,
   ChannelBuyer,
   ChannelSignerError,
   ChannelStateError,
@@ -202,6 +204,27 @@ describe.skipIf(wasmPath === undefined && !onCI)("PR #70 review fixes", () => {
         },
         /SIGHASH_ALL/,
       ],
+      [
+        "a well-formed but bogus signature (41 || ab*64 || 01)",
+        (d, phase) => {
+          if (phase === "after") d.inputs[0]!.signatureScript = "41" + "ab".repeat(64) + "01";
+        },
+        /invalid Schnorr signature/,
+      ],
+      [
+        "input UTXO metadata with amount 1",
+        (d, phase) => {
+          if (phase === "after") d.inputs[0]!.utxo!.amount = 1n;
+        },
+        /UTXO metadata/,
+      ],
+      [
+        "storageMass 12345",
+        (d, phase) => {
+          if (phase === "after") d.storageMass = 12345n;
+        },
+        /storageMass/,
+      ],
     ];
     for (const [name, tamper, pattern] of cases) {
       it(`rejects ${name}: nothing saved, nothing submitted`, async () => {
@@ -279,6 +302,35 @@ describe.skipIf(wasmPath === undefined && !onCI)("PR #70 review fixes", () => {
       expect(r.gateway.posted).toEqual([]);
     });
 
+    it("wraps an error thrown by the signer's serializeToSafeJSON() as ChannelSignerError", async () => {
+      const r = rig({
+        signer: (k) => {
+          const base = createKeySigner(k, walletKey());
+          return {
+            publicKey: base.publicKey,
+            address: base.address,
+            async signTransaction(tx) {
+              const signed = await base.signTransaction(tx);
+              return {
+                id: signed.id,
+                populateGenesisCovenants: (groups: unknown[]) => signed.populateGenesisCovenants(groups),
+                finalize: () => signed.finalize(),
+                serializeToObject: () => signed.serializeToObject(),
+                serializeToSafeJSON: () => {
+                  throw new Error("wallet exploded");
+                },
+              };
+            },
+          };
+        },
+      });
+      const error = await r.buyer.open(SLUG, CAPACITY).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(ChannelSignerError);
+      expect((error as Error).message).toMatch(/could not be serialized/);
+      expect(r.store.log).toEqual([]);
+      expect(r.chain.submits).toEqual([]);
+    });
+
     it("an honest signer still produces the Python-parity transaction", async () => {
       const r = rig();
       const record = await r.buyer.open(SLUG, CAPACITY);
@@ -322,37 +374,96 @@ describe.skipIf(wasmPath === undefined && !onCI)("PR #70 review fixes", () => {
     });
   });
 
-  describe("M2: abandon() unblocks open when the funding transaction can never confirm", () => {
-    it("refuses while the stored transaction's inputs are still unspent", async () => {
+  describe("M2: abandon() needs positive, single-view evidence that the funding transaction can never confirm", () => {
+    type Rig = ReturnType<typeof rig>;
+    const OTHER_TX = "77".repeat(32);
+
+    /** A funded-but-unregistered record whose broadcast "failed". */
+    async function fundedRig(): Promise<Rig> {
       const r = rig();
-      r.chain.failNextSubmit = new Error("rejected: transaction input already spent");
-      await expect(r.buyer.open(SLUG, CAPACITY)).rejects.toThrow("already spent");
-      const funded = await r.store.load(r.vector.expected.covenant_id);
-      expect(funded?.status).toBe("funded");
-      await expect(r.buyer.abandon(r.vector.expected.covenant_id)).rejects.toThrow(/still unspent/);
+      r.chain.failNextSubmit = new Error("submit failed");
+      await expect(r.buyer.open(SLUG, CAPACITY)).rejects.toThrow("submit failed");
       expect((await r.store.load(r.vector.expected.covenant_id))?.status).toBe("funded");
+      return r;
+    }
+
+    async function fundingInputs(r: Rig): Promise<{ transactionId: string; index: number }[]> {
+      const record = (await r.store.load(r.vector.expected.covenant_id))!;
+      return r.kaspa.Transaction.deserializeFromSafeJSON(record.signed_tx).serializeToObject().inputs.map((i) => ({ transactionId: i.transactionId, index: i.index }));
+    }
+
+    function evidence(over: Partial<AbandonEvidence> = {}): AbandonEvidence {
+      return { viewBefore: "sink-1", viewAfter: "sink-1", covenantUtxos: [], walletUtxos: [], fundingInMempool: false, inputSpends: [], ...over };
+    }
+
+    it("refuses when the chain adapter cannot supply positive spend evidence", async () => {
+      const r = await fundedRig();
+      await expect(r.buyer.abandon(r.vector.expected.covenant_id)).rejects.toThrow(/cannot prove that a funding input was spent/);
+      expect((await r.store.load(r.vector.expected.covenant_id))?.status).toBe("funded");
+    });
+
+    it("S5: the funding tx is in the mempool and the wallet view is empty: refused", async () => {
+      const r = await fundedRig();
+      const inputs = await fundingInputs(r);
+      r.chain.abandonEvidence = () => Promise.resolve(evidence({ fundingInMempool: true, walletUtxos: [], inputSpends: inputs.map((outpoint) => ({ outpoint, spendingTxid: OTHER_TX })) }));
+      await expect(r.buyer.abandon(r.vector.expected.covenant_id)).rejects.toThrow(/mempool/);
+      expect((await r.store.load(r.vector.expected.covenant_id))?.status).toBe("funded");
+    });
+
+    it("a lagging or empty wallet view without spend evidence: refused", async () => {
+      const r = await fundedRig();
+      r.chain.wallet = [];
+      r.chain.abandonEvidence = () => Promise.resolve(evidence({ walletUtxos: [] }));
+      await expect(r.buyer.abandon(r.vector.expected.covenant_id)).rejects.toThrow(/no positive evidence/);
+      expect((await r.store.load(r.vector.expected.covenant_id))?.status).toBe("funded");
+    });
+
+    it("mismatched views between the reads: refused even with spend evidence", async () => {
+      const r = await fundedRig();
+      const inputs = await fundingInputs(r);
+      r.chain.abandonEvidence = () => Promise.resolve(evidence({ viewBefore: "sink-1", viewAfter: "sink-2", inputSpends: inputs.map((outpoint) => ({ outpoint, spendingTxid: OTHER_TX })) }));
+      await expect(r.buyer.abandon(r.vector.expected.covenant_id)).rejects.toThrow(/chain view changed/);
+      expect((await r.store.load(r.vector.expected.covenant_id))?.status).toBe("funded");
+    });
+
+    it("a spend by the funding transaction itself is not evidence: refused", async () => {
+      const r = await fundedRig();
+      const inputs = await fundingInputs(r);
+      const record = (await r.store.load(r.vector.expected.covenant_id))!;
+      r.chain.abandonEvidence = () => Promise.resolve(evidence({ inputSpends: inputs.map((outpoint) => ({ outpoint, spendingTxid: record.funding_txid })) }));
+      await expect(r.buyer.abandon(r.vector.expected.covenant_id)).rejects.toThrow(/no positive evidence/);
+    });
+
+    it("spend evidence for an outpoint that is not a funding input: refused", async () => {
+      const r = await fundedRig();
+      r.chain.abandonEvidence = () => Promise.resolve(evidence({ inputSpends: [{ outpoint: { transactionId: "55".repeat(32), index: 0 }, spendingTxid: OTHER_TX }] }));
+      await expect(r.buyer.abandon(r.vector.expected.covenant_id)).rejects.toThrow(/no positive evidence/);
     });
 
     it("refuses when the covenant output is on chain", async () => {
       const r = rig();
       r.gateway.posts = [new Error("connection reset")];
       await expect(r.buyer.open(SLUG, CAPACITY)).rejects.toThrow(/recover\("/);
-      expect((await r.store.load(r.vector.expected.covenant_id))?.status).toBe("funded");
+      const inputs = await fundingInputs(r);
+      r.chain.abandonEvidence = () => Promise.resolve(evidence({ covenantUtxos: [r.chain.mined!], inputSpends: inputs.map((outpoint) => ({ outpoint, spendingTxid: OTHER_TX })) }));
       await expect(r.buyer.abandon(r.vector.expected.covenant_id)).rejects.toThrow(/exists on chain/);
       expect((await r.store.load(r.vector.expected.covenant_id))?.status).toBe("funded");
     });
 
-    it("marks the record abandoned when the covenant is absent and an input was spent elsewhere, then open is unblocked", async () => {
-      const r = rig();
-      r.chain.failNextSubmit = new Error("rejected: transaction input already spent");
-      await expect(r.buyer.open(SLUG, CAPACITY)).rejects.toThrow("already spent");
-      const wallet = r.chain.wallet;
-      r.chain.wallet = []; // every funding input is gone (spent by another transaction)
+    it("an input genuinely spent by another confirmed tx and the covenant output absent: abandoned, and open is unblocked", async () => {
+      const r = await fundedRig();
+      const inputs = await fundingInputs(r);
+      const queries: AbandonEvidenceQuery[] = [];
+      r.chain.abandonEvidence = (q) => {
+        queries.push(q);
+        return Promise.resolve(evidence({ inputSpends: [{ outpoint: inputs[0]!, spendingTxid: OTHER_TX }] }));
+      };
       const abandoned = await r.buyer.abandon(r.vector.expected.covenant_id);
       expect(abandoned.status).toBe("abandoned");
+      expect(queries).toHaveLength(1); // one consistent view for both checks
+      expect(queries[0]).toMatchObject({ fundingTxid: r.vector.expected.txid });
       expect((await r.store.load(r.vector.expected.covenant_id))?.status).toBe("abandoned");
       await expect(r.buyer.abandon(r.vector.expected.covenant_id)).resolves.toMatchObject({ status: "abandoned" });
-      r.chain.wallet = wallet;
       const opened = await r.buyer.open(SLUG, CAPACITY);
       expect(opened.status).toBe("open");
     });

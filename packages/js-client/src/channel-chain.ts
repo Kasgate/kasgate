@@ -13,6 +13,44 @@ export interface ChannelChain {
   feerate(): Promise<bigint>;
   /** Broadcast a signed transaction (`serializeToSafeJSON` text); returns the id the node reports. */
   submit(serializedTx: string): Promise<string>;
+  /**
+   * OPTIONAL. One consistent chain view for `ChannelBuyer.abandon`: the covenant address, the buyer wallet and the
+   * mempool status of the funding transaction, all read in one connection/session, plus POSITIVE evidence of confirmed
+   * spends of the funding inputs. A missing wallet UTXO is never evidence of a spend (the view may lag).
+   * The Kaspa wRPC API (rusty-kaspa v2.1.0) has no spent-outpoint or transaction-by-id lookup, so
+   * `createRpcChannelChain` does not implement this and `abandon` refuses when it is absent.
+   */
+  abandonEvidence?(query: AbandonEvidenceQuery): Promise<AbandonEvidence>;
+}
+
+export interface AbandonEvidenceQuery {
+  /** Funding transaction id (finalized txid of the stored signed transaction). */
+  fundingTxid: string;
+  /** P2SH `kaspatest:` address of the channel covenant. */
+  covenantAddress: string;
+  /** P2PK `kaspatest:` address of the buyer wallet (change output). */
+  walletAddress: string;
+}
+
+export interface AbandonInputSpend {
+  outpoint: { transactionId: string; index: number };
+  /** Id of the CONFIRMED transaction that spent this outpoint (accepted in a block). */
+  spendingTxid: string;
+}
+
+export interface AbandonEvidence {
+  /** Chain-view identifier (e.g. the sink block hash) observed BEFORE the reads. */
+  viewBefore: string;
+  /** The same identifier observed AFTER the reads; `abandon` refuses when the two differ. */
+  viewAfter: string;
+  /** Confirmed UTXOs at `covenantAddress`. */
+  covenantUtxos: ChannelUtxo[];
+  /** Confirmed UTXOs at `walletAddress`. */
+  walletUtxos: ChannelUtxo[];
+  /** Whether the funding transaction is in the mempool (or orphan pool). */
+  fundingInMempool: boolean;
+  /** Confirmed spends of the funding transaction's inputs, when the adapter can prove them. */
+  inputSpends: AbandonInputSpend[];
 }
 
 interface RpcLike {

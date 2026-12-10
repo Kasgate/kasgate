@@ -3,6 +3,8 @@ import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import {
+  type AbandonEvidence,
+  type AbandonEvidenceQuery,
   BuyerKey,
   type ChannelChain,
   type ChannelOpenRecord,
@@ -98,6 +100,8 @@ export class FakeChain implements ChannelChain {
   visibleAfterPolls = 0;
   #polls = 0;
   mined: ChannelUtxo | undefined;
+  /** Set by a test to give this fake the optional `abandonEvidence` capability. */
+  abandonEvidence?: (query: AbandonEvidenceQuery) => Promise<AbandonEvidence>;
 
   constructor(
     readonly kaspa: KaspaChannelWasm,
