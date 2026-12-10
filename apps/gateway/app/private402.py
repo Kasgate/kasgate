@@ -2,8 +2,8 @@
 
 The gateway never decrypts. It publishes the seller's X25519 key (`private402`), routes encrypted calls blind after
 a shape-only envelope check, and forwards `X-KasGate-Encrypted` and its own `X-KasGate-Request-Target` upstream.
-Per-session and per-channel HD-derived receive addresses (and `X-KasGate-Private-Index`) arrive in PR 3; until then
-an enabled endpoint must be `prepaid_only`, so no on-chain offer is ever issued for it (`private_on_chain_blocked`).
+Per-session and per-channel HD-derived receive addresses (and X-KasGate-Private-Index) live in app.private_hd
+(Phase 4A PR 3).
 """
 
 import base64
@@ -71,12 +71,6 @@ def private402_metadata(endpoint: Endpoint) -> Private402Metadata | None:
     if not endpoint.private_402_enabled or endpoint.private_pubkey is None:
         return None
     return Private402Metadata(v=1, pubkey=endpoint.private_pubkey, kid=private_kid(endpoint.private_pubkey))
-
-
-def private_on_chain_blocked(endpoint: Endpoint) -> bool:
-    """Fail closed until PR 3: a private endpoint that is not prepaid_only would need a derived per-session `payTo`
-    or per-channel address, which this gateway cannot issue yet, so it gets no on-chain offer at all."""
-    return endpoint.private_402_enabled and not endpoint.prepaid_only
 
 
 def attach_private402(response: Response, metadata: Private402Metadata) -> Response:
@@ -234,7 +228,6 @@ def check_private_config(
     network: str,
     price_currency: PriceCurrency,
     pricing_mode: str,
-    prepaid_only: bool,
 ) -> None:
     """Enable rules for the merged endpoint row. Raises PrivateConfigError (422)."""
     if hd_xpub is not None:
@@ -245,11 +238,6 @@ def check_private_config(
         raise PrivateConfigError("private_testnet_only", "Private 402 is available on kaspa:testnet-10 only")
     if price_currency is not PriceCurrency.KAS or pricing_mode != "flat":
         raise PrivateConfigError("private_unsupported", "Private 402 supports fixed-price KAS endpoints only")
-    if not prepaid_only:
-        raise PrivateConfigError(
-            "private_unsupported",
-            "until per-session derived addresses ship, Private 402 can be enabled on prepaid_only endpoints only",
-        )
     if pubkey is None or hd_xpub is None:
         raise PrivateConfigError(
             "private_keys_required", "enabling Private 402 requires private_pubkey and private_hd_xpub"

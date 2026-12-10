@@ -53,9 +53,9 @@ from app.private402 import (
     PrivateConfigError,
     check_private_config,
     private402_metadata,
-    private_on_chain_blocked,
 )
-from app.proxy import issue_payment_challenge, prepaid_only_error, private_addresses_unavailable
+from app.private_hd import PrivateAddressError, allocate_derived_address, uses_derived_addresses
+from app.proxy import issue_payment_challenge, prepaid_only_error
 from app.receipts import published_keys
 from app.reputation import load_reputation
 from app.schemas import (
@@ -434,7 +434,6 @@ async def create_endpoint(payload: EndpointCreate, merchant: CurrentMerchant, se
         network=get_settings().kaspa_network,
         price_currency=payload.price_currency,
         pricing_mode=payload.pricing_mode,
-        prepaid_only=payload.prepaid_only,
     )
     encrypted = _headers_or_422(payload.upstream_headers)
     explicit_slug = payload.slug
@@ -623,7 +622,6 @@ async def update_endpoint(
             network=get_settings().kaspa_network,
             price_currency=endpoint.price_currency,
             pricing_mode=endpoint.pricing_mode,
-            prepaid_only=endpoint.prepaid_only,
         )
     except PrivateConfigError:
         await session.rollback()
@@ -1284,15 +1282,26 @@ async def quote(
         body = X402ErrorBody(error="endpoint_not_found", message=f"no active endpoint with slug '{slug}'")
         return JSONResponse(status_code=status.HTTP_404_NOT_FOUND, content=body.model_dump(mode="json"))
     endpoint, pay_to = row
-    if private_on_chain_blocked(endpoint):
-        return private_addresses_unavailable()
     if endpoint.prepaid_only:
         # No on-chain terms exist for a prepaid-only endpoint: answer with the prepaid offer, like /p/{slug}.
         return await prepaid_only_error(
             endpoint, pay_to, oracle, "payment_required", "this endpoint is paid from a prepaid balance only"
         )
+    private_hd = None
+    if uses_derived_addresses(endpoint):
+        # kasgate-private-402-v1: a quote mints a payable nonce, so it allocates a derived address like a 402.
+        try:
+            private_hd = await allocate_derived_address(endpoint)
+        except PrivateAddressError as exc:
+            body = X402ErrorBody(error=exc.error, message=exc.message)
+            return JSONResponse(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                content=body.model_dump(mode="json"),
+                headers={"Retry-After": "5"},
+            )
+        pay_to = private_hd.address
     try:
-        required = await issue_payment_challenge(redis, endpoint, pay_to, oracle)
+        required = await issue_payment_challenge(redis, endpoint, pay_to, oracle, private_hd=private_hd)
     except OracleUnavailableError as exc:
         logger.warning("USD price unavailable for quote %s: %s", slug, exc)
         body = X402ErrorBody(error="price_unavailable", message="KAS/USD price is temporarily unavailable")

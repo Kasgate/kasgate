@@ -30,6 +30,10 @@ class ChannelOpenIn(BaseModel):
     output_index: Annotated[int, Field(ge=0, le=2**32 - 1)]
     buyer_pubkey: Hex32
     capacity_sompi: Annotated[int, Field(ge=1, le=MAX_SCRIPT_INT)]
+    # kasgate-private-402-v1 (Phase 4A PR 3): the merchant_pubkey of the channel params the buyer compiled. Required
+    # for a Private 402 endpoint (each params handout derives a fresh per-channel key); optional otherwise, and then
+    # it must equal the endpoint's static merchant key.
+    merchant_pubkey: Hex32 | None = None
 
 
 class VerifiedOpen(BaseModel):

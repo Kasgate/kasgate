@@ -59,7 +59,7 @@ import re
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Annotated, Final, cast
@@ -125,6 +125,7 @@ from app.oracle import OracleUnavailableError, usd_value
 from app.payments import PaymentVerificationError, RpcUnavailableError
 from app.private402 import (
     HEADER_ENCRYPTED,
+    HEADER_PRIVATE_INDEX,
     PRIVATE_FORWARDED_HEADERS,
     PRIVATE_UNSUPPORTED_METHODS,
     EnvelopeShapeError,
@@ -132,9 +133,14 @@ from app.private402 import (
     check_envelope_shape,
     encrypted_flag,
     private402_metadata,
-    private_on_chain_blocked,
     private_upstream_headers,
     request_target,
+)
+from app.private_hd import (
+    DerivedAddress,
+    PrivateAddressError,
+    allocate_derived_address,
+    uses_derived_addresses,
 )
 from app.receipts import finalize_settled_response
 from app.schemas import (
@@ -640,12 +646,34 @@ def _attach_response_hash(response: Response) -> Response:
     return response
 
 
-def _relay(result: UpstreamResult, payment_response: str) -> Response:
-    response = Response(content=result.body, status_code=result.status_code)
+class UpstreamResponse(Response):
+    """A response relayed from the upstream (any status, including a seller's own 402).
+
+    It marks the bytes as the seller's, so the route never decorates it: no private402 mirror on an upstream 402.
+    """
+
+
+def _upstream_response(result: UpstreamResult) -> UpstreamResponse:
+    response = UpstreamResponse(content=result.body, status_code=result.status_code)
     for name, value in result.headers:
         response.raw_headers.append((name.lower().encode("latin-1"), value.encode("latin-1")))
+    return response
+
+
+def _relay(result: UpstreamResult, payment_response: str) -> Response:
+    response = _upstream_response(result)
     response.headers[HEADER_PAYMENT_RESPONSE] = payment_response
     return _attach_response_hash(response)
+
+
+def _with_private_index(prepared: PreparedUpstream, index: int | None) -> PreparedUpstream:
+    """kasgate-private-402-v1: forward exactly one gateway X-KasGate-Private-Index (decimal) when the payment is
+    bound to a derived address. Client copies were already stripped by private_upstream_headers."""
+    if index is None:
+        return prepared
+    name = HEADER_PRIVATE_INDEX.lower()
+    headers = [(key, value) for key, value in prepared.headers if key.lower() != name]
+    return replace(prepared, headers=[*headers, (HEADER_PRIVATE_INDEX, str(index))])
 
 
 # ---------------------------------------------------------------- lock + persistence helpers
@@ -828,9 +856,10 @@ class SettlementTerms:
     locked_rate: Decimal | None  # KAS/USD rate locked into a USD-priced quote, used for the settlement's USD value
     payment_identifier: str | None = None
     request_hash: str | None = None
+    private_hd_index: int | None = None  # kasgate-private-402-v1: the per-session index whose address output 0 paid
 
     @classmethod
-    def for_v1(cls, required: PaymentRequired) -> "SettlementTerms":
+    def for_v1(cls, required: PaymentRequired, private_hd: DerivedAddress | None = None) -> "SettlementTerms":
         return cls(
             scheme=SCHEME_V1,
             network=required.network,
@@ -839,10 +868,13 @@ class SettlementTerms:
             k402_payment_id=None,
             consume_key=nonce_key(required.nonce),
             locked_rate=_locked_quote_rate(required),
+            private_hd_index=None if private_hd is None else private_hd.index,
         )
 
     @classmethod
-    def for_exact_v2(cls, checked: ExactV2Verification, locked_rate: Decimal | None) -> "SettlementTerms":
+    def for_exact_v2(
+        cls, checked: ExactV2Verification, locked_rate: Decimal | None, private_hd: DerivedAddress | None = None
+    ) -> "SettlementTerms":
         # The exact offer is NOT consumed: a KAS-priced offer is shared by every 402 at that price, and the unique
         # payment identifier, txId and request hash already make each settlement single-use.
         return cls(
@@ -855,6 +887,7 @@ class SettlementTerms:
             locked_rate=locked_rate,
             payment_identifier=checked.payment_identifier,
             request_hash=checked.request_hash,
+            private_hd_index=None if private_hd is None else private_hd.index,
         )
 
     @classmethod
@@ -867,6 +900,7 @@ class SettlementTerms:
             k402_payment_id=stored.offer.payment_id,
             consume_key=k402_offer_key(stored.offer.payment_id),
             locked_rate=stored.locked_rate,
+            private_hd_index=None if stored.private_hd is None else stored.private_hd.index,
         )
 
 
@@ -901,6 +935,7 @@ def _new_settlement(
         k402_payment_id=terms.k402_payment_id,
         payment_identifier=terms.payment_identifier,
         request_hash=terms.request_hash,
+        private_hd_index=terms.private_hd_index,
         delivery_attempts=1,
         created_at=now,
         settled_at=now,
@@ -937,22 +972,35 @@ async def quote_endpoint_price(endpoint: Endpoint, oracle: RateProvider) -> tupl
 
 
 async def issue_payment_challenge(
-    redis: Redis, endpoint: Endpoint, pay_to: str, oracle: RateProvider
+    redis: Redis,
+    endpoint: Endpoint,
+    pay_to: str,
+    oracle: RateProvider,
+    *,
+    private_hd: DerivedAddress | None = None,
 ) -> PaymentRequired:
     """Mint a nonce-bound `PaymentRequired` and store it as `kasgate:nonce:{nonce}` for `payment_max_age_seconds`.
 
     The quoted sompi amount (and, for USD, the rate and quotedAt) is locked into the stored challenge and is never
     re-quoted at payment time. Raises ValueError when the price cannot be split, OracleUnavailableError when a USD
     price cannot be converted, and RedisError when the store is down.
+
+    kasgate-private-402-v1: with `private_hd` the challenge pays that derived address (`pay_to` must be it) and the
+    record binds the nonce to it (`privateHd`: index, address, x-only key) for the same TTL.
     """
+    if private_hd is not None and pay_to != private_hd.address:
+        raise ValueError("a Private 402 challenge must pay its derived address")
     price_sompi, extra = await quote_endpoint_price(endpoint, oracle)
     settings = get_settings()
     expires_at = datetime.now(UTC).replace(microsecond=0) + timedelta(seconds=settings.payment_max_age_seconds)
     required = PaymentRequired.for_endpoint(price_sompi, pay_to, new_payment_nonce(), expires_at, extra=extra)
-    record = json.dumps(
-        {"slug": endpoint.slug, "required": required.model_dump(mode="json", exclude_none=True)},
-        sort_keys=True,
-    )
+    document: dict[str, object] = {
+        "slug": endpoint.slug,
+        "required": required.model_dump(mode="json", exclude_none=True),
+    }
+    if private_hd is not None:
+        document["privateHd"] = private_hd.record()
+    record = json.dumps(document, sort_keys=True)
     await redis.set(nonce_key(required.nonce), record, ex=settings.payment_max_age_seconds)
     return required
 
@@ -963,10 +1011,16 @@ class StoredK402Offer:
     nonce: str  # internal settlement nonce, never sent to the client
     offer: K402UtxoOffer
     locked_rate: Decimal | None
+    private_hd: DerivedAddress | None = None
 
 
 async def issue_payment_offers(
-    redis: Redis, endpoint: Endpoint, pay_to: str, oracle: RateProvider
+    redis: Redis,
+    endpoint: Endpoint,
+    pay_to: str,
+    oracle: RateProvider,
+    *,
+    private_hd: DerivedAddress | None = None,
 ) -> tuple[PaymentRequired, K402UtxoOffer]:
     """The v1 challenge plus a k402 `kaspa-utxo` offer for the same endpoint, both valid for `payment_max_age_seconds`.
 
@@ -977,7 +1031,7 @@ async def issue_payment_offers(
     anything is stored, so a failed USD quote yields no offer at all).
     """
     settings = get_settings()
-    required = await issue_payment_challenge(redis, endpoint, pay_to, oracle)
+    required = await issue_payment_challenge(redis, endpoint, pay_to, oracle, private_hd=private_hd)
     offer = K402UtxoOffer.for_endpoint(
         int(required.amount),
         pay_to,
@@ -986,15 +1040,15 @@ async def issue_payment_offers(
         tag_sompi=new_k402_tag(),
         description=endpoint.name,
     )
-    record = json.dumps(
-        {
-            "slug": endpoint.slug,
-            "nonce": new_payment_nonce(),
-            "offer": offer.model_dump(mode="json"),
-            "kasUsdRate": required.extra.kasUsdRate if required.extra is not None else None,
-        },
-        sort_keys=True,
-    )
+    document: dict[str, object] = {
+        "slug": endpoint.slug,
+        "nonce": new_payment_nonce(),
+        "offer": offer.model_dump(mode="json"),
+        "kasUsdRate": required.extra.kasUsdRate if required.extra is not None else None,
+    }
+    if private_hd is not None:
+        document["privateHd"] = private_hd.record()
+    record = json.dumps(document, sort_keys=True)
     await redis.set(k402_offer_key(offer.payment_id), record, ex=settings.payment_max_age_seconds)
     return required, offer
 
@@ -1004,9 +1058,12 @@ class StoredExactOffer:
     slug: str
     requirement: ExactV2Requirements
     locked_rate: Decimal | None
+    private_hd: DerivedAddress | None = None
 
 
-async def issue_exact_offer(redis: Redis, endpoint: Endpoint, required: PaymentRequired) -> ExactV2Requirements | None:
+async def issue_exact_offer(
+    redis: Redis, endpoint: Endpoint, required: PaymentRequired, *, private_hd: DerivedAddress | None = None
+) -> ExactV2Requirements | None:
     """The kaspa-exact-v2 entry for a freshly minted v1 challenge, stored for `payment_max_age_seconds`.
 
     `amount` is the v1 challenge's LOCKED total (`required.amount`; USD endpoints: the same oracle quote), paid in full
@@ -1024,13 +1081,14 @@ async def issue_exact_offer(redis: Redis, endpoint: Endpoint, required: PaymentR
         )
     except ValueError:
         return None
-    record = canonical_json(
-        {
-            "slug": endpoint.slug,
-            "requirement": requirement.wire(),
-            "kasUsdRate": required.extra.kasUsdRate if required.extra is not None else None,
-        }
-    )
+    document: dict[str, object] = {
+        "slug": endpoint.slug,
+        "requirement": requirement.wire(),
+        "kasUsdRate": required.extra.kasUsdRate if required.extra is not None else None,
+    }
+    if private_hd is not None:
+        document["privateHd"] = private_hd.record()
+    record = canonical_json(document)
     key = exact_offer_key(endpoint.slug, payment_requirements_hash(requirement))
     await redis.set(key, record, ex=settings.payment_max_age_seconds)
     return requirement
@@ -1045,13 +1103,14 @@ async def _load_exact_offer(redis: Redis, slug: str, accepted: ExactV2Requiremen
         data = json.loads(raw)
         requirement = ExactV2Requirements.model_validate(data["requirement"])
         stored_slug, raw_rate = data["slug"], data.get("kasUsdRate")
+        private_hd = _stored_private_hd(data)
     except (ValueError, KeyError, TypeError, AttributeError):
         logger.error("stored kaspa-exact-v2 offer for %s is unreadable", slug, exc_info=True)
         return None
     locked_rate = _parse_locked_rate(raw_rate)
     if stored_slug != slug or requirement != accepted or (raw_rate is not None and locked_rate is None):
         return None
-    return StoredExactOffer(slug=slug, requirement=requirement, locked_rate=locked_rate)
+    return StoredExactOffer(slug=slug, requirement=requirement, locked_rate=locked_rate, private_hd=private_hd)
 
 
 async def _load_k402_offer(redis: Redis, payment_id: str) -> StoredK402Offer | None:
@@ -1064,6 +1123,7 @@ async def _load_k402_offer(redis: Redis, payment_id: str) -> StoredK402Offer | N
         slug, nonce = data["slug"], data["nonce"]
         offer = K402UtxoOffer.model_validate(data["offer"])
         raw_rate = data.get("kasUsdRate")
+        private_hd = _stored_private_hd(data)
     except (ValueError, KeyError, TypeError, AttributeError):
         logger.error("stored k402 offer %s is unreadable", payment_id, exc_info=True)
         return None
@@ -1079,11 +1139,27 @@ async def _load_k402_offer(redis: Redis, payment_id: str) -> StoredK402Offer | N
     if raw_rate is not None and locked_rate is None:
         logger.error("stored k402 offer %s has an unreadable locked rate", payment_id)
         return None
-    return StoredK402Offer(slug=slug, nonce=nonce, offer=offer, locked_rate=locked_rate)
+    return StoredK402Offer(slug=slug, nonce=nonce, offer=offer, locked_rate=locked_rate, private_hd=private_hd)
 
 
-async def _load_challenge(redis: Redis, nonce: str) -> tuple[str, PaymentRequired] | None:
-    """The (slug, challenge) stored for `nonce`, or None when it is missing, expired or unreadable."""
+def _stored_private_hd(data: object) -> DerivedAddress | None:
+    """The `privateHd` binding of a stored nonce or offer record, None when it has none. Raises ValueError."""
+    if not isinstance(data, dict):
+        raise ValueError("stored record is not an object")
+    if "privateHd" not in data:
+        return None
+    return DerivedAddress.from_record(data["privateHd"])
+
+
+@dataclass(frozen=True)
+class StoredChallenge:
+    slug: str
+    required: PaymentRequired
+    private_hd: DerivedAddress | None  # kasgate-private-402-v1: the derived address this nonce is bound to
+
+
+async def _load_challenge(redis: Redis, nonce: str) -> StoredChallenge | None:
+    """The challenge stored for `nonce`, or None when it is missing, expired or unreadable."""
     raw = await redis.get(nonce_key(nonce))
     if raw is None:
         return None
@@ -1091,12 +1167,29 @@ async def _load_challenge(redis: Redis, nonce: str) -> tuple[str, PaymentRequire
         data = json.loads(raw)
         slug = data["slug"]
         required = PaymentRequired.model_validate(data["required"])
+        private_hd = _stored_private_hd(data)
     except (ValueError, KeyError, TypeError):
         logger.error("stored challenge for nonce %s is unreadable", nonce, exc_info=True)
         return None
     if not isinstance(slug, str) or required.nonce != nonce or required.expiresAt <= datetime.now(UTC):
         return None
-    return slug, required
+    return StoredChallenge(slug=slug, required=required, private_hd=private_hd)
+
+
+def _private_binding_error(endpoint: Endpoint, private_hd: DerivedAddress | None, pay_to: str) -> str | None:
+    """kasgate-private-402-v1 settlement rule: output 0 must pay the address bound to the nonce or offer.
+
+    The engine checks output 0 against the stored `payTo`; this checks that the stored `payTo` IS the bound derived
+    address, and that an endpoint that issues derived addresses never settles an offer without one (for example an
+    offer minted with the static address before Private 402 was enabled). None when the offer may be settled.
+    """
+    if private_hd is None:
+        if uses_derived_addresses(endpoint):
+            return "this payment offer is not bound to a Private 402 receive address; pay the fresh challenge"
+        return None
+    if private_hd.address != pay_to:
+        return "this payment offer does not pay its bound Private 402 receive address; pay the fresh challenge"
+    return None
 
 
 def _limit_error(exc: HTTPException) -> JSONResponse:
@@ -1128,9 +1221,19 @@ async def _challenge_error(
             await enforce_rate_limit(redis, RATE_LIMIT_UNPAID_PROXY, rate_limit_subject(request))
         except HTTPException as exc:
             return _limit_error(exc)
+    private_hd: DerivedAddress | None = None
+    pay_to = merchant_address
+    if uses_derived_addresses(endpoint):
+        # kasgate-private-402-v1: every on-chain 402 of a private endpoint pays a fresh derived address.
+        try:
+            private_hd = await allocate_derived_address(endpoint)
+        except PrivateAddressError as exc:
+            logger.warning("no derived address for %s: %s", endpoint.slug, exc.error)
+            return _error(503, exc.error, exc.message)
+        pay_to = private_hd.address
     try:
-        required, offer = await issue_payment_offers(redis, endpoint, merchant_address, oracle)
-        exact = await issue_exact_offer(redis, endpoint, required)
+        required, offer = await issue_payment_offers(redis, endpoint, pay_to, oracle, private_hd=private_hd)
+        exact = await issue_exact_offer(redis, endpoint, required, private_hd=private_hd)
     except OracleUnavailableError as exc:
         logger.warning("USD price unavailable for %s: %s", endpoint.slug, exc)
         return _error(503, "price_unavailable", "KAS/USD price is temporarily unavailable")
@@ -1146,6 +1249,7 @@ async def _challenge_error(
         resource_url=resource_url(request),
         description=endpoint.name[:500] if endpoint.name else None,
         error=error,
+        private402=private402_metadata(endpoint),
     )
     return _error(
         402,
@@ -1312,6 +1416,7 @@ async def _redeliver(
 ) -> Response:
     settings = get_settings()
     tx_id = settlement.tx_id
+    prepared = _with_private_index(prepared, settlement.private_hd_index)
     try:
         idle = await redis.set(delivery_lock_key(tx_id), "1", nx=True, ex=_delivery_lock_ttl())
     except RedisError:
@@ -1451,25 +1556,18 @@ async def paywalled_proxy(
 ) -> Response:
     response = await _paywalled_proxy(request, slug, session, redis, client, engine, oracle, path)
     metadata = getattr(request.state, "private402", None)
-    if response.status_code == 402 and isinstance(metadata, Private402Metadata):
+    # Only the gateway's own 402s are decorated: a seller's 402 relayed from the upstream comes back byte for byte.
+    if response.status_code == 402 and isinstance(metadata, Private402Metadata) and not isinstance(
+        response, UpstreamResponse
+    ):
         response = attach_private402(response, metadata)
     return await finalize_settled_response(response, request, redis, slug)
-
-
-def private_addresses_unavailable() -> JSONResponse:
-    """Fail closed (kasgate-private-402-v1, until PR 3): no on-chain offer for a private, non-prepaid_only endpoint."""
-    return _error(
-        503,
-        "private_addresses_unavailable",
-        "on-chain payment terms for this Private 402 endpoint are not available",
-    )
 
 
 async def _private_checks(request: Request, endpoint: Endpoint, method: str) -> Response | None:
     """kasgate-private-402-v1 gateway checks, in contract order, before any 402 is issued or payment is read.
 
-    Enabled check, then method check, then envelope shape check (blind: nothing is decrypted). Then the PR 2
-    fail-closed guard for private endpoints that would need derived addresses.
+    Enabled check, then method check, then envelope shape check (blind: nothing is decrypted).
     """
     metadata = private402_metadata(endpoint)
     if encrypted_flag(request.headers.getlist(HEADER_ENCRYPTED)):
@@ -1487,8 +1585,6 @@ async def _private_checks(request: Request, endpoint: Endpoint, method: str) -> 
             return _error(400, "private_envelope_invalid", str(exc))
     if metadata is not None:
         request.state.private402 = metadata
-        if private_on_chain_blocked(endpoint):
-            return private_addresses_unavailable()
     return None
 
 
@@ -1688,8 +1784,8 @@ async def _paywalled_proxy(
             "payment_expired",
             "the payment challenge is unknown or has expired; pay the fresh challenge",
         )
-    challenge_slug, required = challenge
-    if challenge_slug != endpoint.slug:
+    required = challenge.required
+    if challenge.slug != endpoint.slug:
         return await _challenge_error(
             request,
             redis,
@@ -1699,6 +1795,12 @@ async def _paywalled_proxy(
             "invalid_payment_header",
             "the payment nonce was issued for a different endpoint",
         )
+    binding_error = _private_binding_error(endpoint, challenge.private_hd, required.payTo)
+    if binding_error is not None:
+        return await _challenge_error(
+            request, redis, endpoint, merchant_address, oracle, "payment_expired", binding_error
+        )
+    prepared = _with_private_index(prepared, None if challenge.private_hd is None else challenge.private_hd.index)
 
     # Pure checks first: a malformed or mispaying transaction never reaches a lock or the node.
     try:
@@ -1744,8 +1846,8 @@ async def _paywalled_proxy(
             client,
             oracle,
             endpoint,
-            merchant_address,
-            SettlementTerms.for_v1(required),
+            required.payTo if challenge.private_hd is not None else merchant_address,
+            SettlementTerms.for_v1(required, challenge.private_hd),
             verified,
             method,
             prepared,
@@ -1823,6 +1925,12 @@ async def _pay_with_k402(
             "invalid_payment_header",
             "the payment_id was issued for a different endpoint",
         )
+    binding_error = _private_binding_error(endpoint, stored.private_hd, offer.pay_to)
+    if binding_error is not None:
+        return await _challenge_error(
+            request, redis, endpoint, merchant_address, oracle, "payment_expired", binding_error
+        )
+    prepared = _with_private_index(prepared, None if stored.private_hd is None else stored.private_hd.index)
 
     # payment_id claim first, then the SHARED txId lock, so a txId cannot be claimed through both bindings at once and
     # a refused txId lock never releases a lock owned by another request.
@@ -1861,7 +1969,7 @@ async def _pay_with_k402(
             client,
             oracle,
             endpoint,
-            merchant_address,
+            offer.pay_to if stored.private_hd is not None else merchant_address,
             SettlementTerms.for_k402(stored),
             verified,
             method,
@@ -2073,6 +2181,12 @@ async def _pay_with_exact_v2(
 
     if stored is None:
         return await _unknown_exact_offer(request, redis, endpoint, merchant_address, oracle)
+    binding_error = _private_binding_error(endpoint, stored.private_hd, requirement.payTo)
+    if binding_error is not None:
+        return await _challenge_error(
+            request, redis, endpoint, merchant_address, oracle, "payment_expired", binding_error
+        )
+    prepared = _with_private_index(prepared, None if stored.private_hd is None else stored.private_hd.index)
     try:
         check_authorization_expiry(payment, requirement, datetime.now(UTC))
     except PaymentVerificationError as exc:
@@ -2113,8 +2227,8 @@ async def _pay_with_exact_v2(
             client,
             oracle,
             endpoint,
-            merchant_address,
-            SettlementTerms.for_exact_v2(checked, stored.locked_rate),
+            requirement.payTo if stored.private_hd is not None else merchant_address,
+            SettlementTerms.for_exact_v2(checked, stored.locked_rate, stored.private_hd),
             verified,
             method,
             prepared,
@@ -2697,9 +2811,7 @@ async def _pay_with_prepaid(
     else:
         await _record_debit_status(session, debit_id, result.status_code)
         status = PREPAID_DEBIT_DEBITED
-    response = Response(content=result.body, status_code=result.status_code)
-    for name, value in result.headers:
-        response.raw_headers.append((name.lower().encode("latin-1"), value.encode("latin-1")))
+    response = _upstream_response(result)
     response.headers[HEADER_PREPAID_RECEIPT] = _prepaid_receipt_header(
         debit_id, nonce, stored.amount_sompi, balance, status, metering
     )
@@ -2781,12 +2893,15 @@ async def _pay_with_channel(
         channel.last_sequence = accepted.sequence
         channel.last_settled_sompi = accepted.settled_sompi
         channel.last_voucher_sig = accepted.sig
+        # kasgate-private-402-v1 (L-A): a channel of a private endpoint forwards its own private_hd_index upstream.
+        private_index = channel.private_hd_index
         await session.commit()
     except SQLAlchemyError:
         await session.rollback()
         logger.exception("channel voucher could not be stored")
         return _error(503, "service_unavailable", "channel store is temporarily unavailable")
 
+    prepared = _with_private_index(prepared, private_index)
     request.state.channel_receipt = {
         "channel_id": voucher.covenant_id,
         "sequence": accepted.sequence,
@@ -2797,9 +2912,7 @@ async def _pay_with_channel(
     except UpstreamFailedError as exc:
         logger.warning("upstream failure for channel %s seq %s: %s", voucher.covenant_id, voucher.sequence, exc)
         return _error(502, "upstream_error", "the upstream API did not return a response; the voucher stays accepted")
-    response = Response(content=result.body, status_code=result.status_code)
-    for name, value in result.headers:
-        response.raw_headers.append((name.lower().encode("latin-1"), value.encode("latin-1")))
+    response = _upstream_response(result)
     return response
 
 
@@ -3254,9 +3367,7 @@ async def _pay_with_trial(
     else:
         await _record_trial_status(session, use.call_id, result.status_code)
         state = TRIAL_CALL_USED
-    response = Response(content=result.body, status_code=result.status_code)
-    for name, value in result.headers:
-        response.raw_headers.append((name.lower().encode("latin-1"), value.encode("latin-1")))
+    response = _upstream_response(result)
     for name, value in _trial_state_headers(use, nonce, state).items():
         response.headers[name] = value
     return _attach_response_hash(response)

@@ -50,6 +50,7 @@ from app.x402_v2 import (
     EXACT_V2_MAX_ACCEPTS,
     ExactV2Requirements,
     PaymentExtensions,
+    PaymentIdentifierExtension,
     ResourceInfo,
     decode_header_json,
     encode_canonical_header,
@@ -609,6 +610,32 @@ class KasGateV1Requirements(StrictModel):
 AcceptsEntry = Annotated[ExactV2Requirements | KasGateV1Requirements, Field(discriminator="scheme")]
 
 
+class Private402Metadata(StrictModel):
+    """kasgate-private-402-v1: the published seller key; `kid` = first 16 hex of SHA-256(raw 32 pubkey bytes)."""
+
+    v: Literal[1] = 1
+    pubkey: str
+    kid: str
+
+
+class KasGateEnvelopeExtension(BaseModel):
+    """kasgate-private-402-v1: extensions.kasgate of a PAYMENT-REQUIRED envelope from a Private 402 endpoint."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    private402: Private402Metadata
+
+
+class EnvelopeExtensions(BaseModel):
+    """x402 v2 extensions of PAYMENT-REQUIRED: the payment-identifier extension (exactly when the exact entry is
+    offered) and, for a Private 402 endpoint, kasgate.private402."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, populate_by_name=True)
+
+    payment_identifier: PaymentIdentifierExtension | None = Field(default=None, alias="payment-identifier")
+    kasgate: KasGateEnvelopeExtension | None = None
+
+
 class PaymentRequiredEnvelope(BaseModel):
     """Body of the CONTRACT v2.10 PAYMENT-REQUIRED header: an x402 v2 envelope offering both bindings.
 
@@ -626,7 +653,7 @@ class PaymentRequiredEnvelope(BaseModel):
     x402Version: Literal[2]
     resource: ResourceInfo
     accepts: Annotated[list[AcceptsEntry], Field(min_length=1, max_length=EXACT_V2_MAX_ACCEPTS)]
-    extensions: PaymentExtensions | None = None
+    extensions: EnvelopeExtensions | None = None
     error: Annotated[str, Field(max_length=500)] | None = None
     # v1 mirror (pre-v2.10 flat header fields)
     scheme: Literal["kaspa-exact-v1"]
@@ -649,8 +676,11 @@ class PaymentRequiredEnvelope(BaseModel):
             raise ValueError("top-level kaspa-exact-v1 terms must mirror the kaspa-exact-v1 accepts entry")
         if v2 and not isinstance(self.accepts[0], ExactV2Requirements):
             raise ValueError("the exact (kaspa-exact-v2) entry must come first")
-        if bool(v2) != (self.extensions is not None):
+        if bool(v2) != (self.extensions is not None and self.extensions.payment_identifier is not None):
             raise ValueError("the payment-identifier extension is advertised exactly when the exact entry is")
+        extensions = self.extensions
+        if extensions is not None and extensions.payment_identifier is None and extensions.kasgate is None:
+            raise ValueError("extensions must carry at least one extension")
         if v2 and (v2[0].network != v1[0].network or v2[0].payTo != v1[0].payTo):
             raise ValueError("both bindings must pay the same merchant on the same network")
         return self
@@ -664,6 +694,7 @@ class PaymentRequiredEnvelope(BaseModel):
         resource_url: str,
         description: str | None = None,
         error: str | None = None,
+        private402: Private402Metadata | None = None,
     ) -> Self:
         accepts: list[ExactV2Requirements | KasGateV1Requirements] = []
         if exact is not None:
@@ -673,10 +704,16 @@ class PaymentRequiredEnvelope(BaseModel):
             x402Version=2,
             resource=ResourceInfo(url=resource_url, description=description),
             accepts=accepts,
-            extensions=PaymentExtensions.required_identifier() if exact is not None else None,
+            extensions=_envelope_extensions(exact is not None, private402),
             error=error,
             **required.model_dump(exclude={"x402Version"}),
         )
+
+    def private402(self) -> Private402Metadata | None:
+        """extensions.kasgate.private402 when the envelope carries one."""
+        if self.extensions is None or self.extensions.kasgate is None:
+            return None
+        return self.extensions.kasgate.private402
 
     def v1_terms(self) -> PaymentRequired:
         return next(e for e in self.accepts if isinstance(e, KasGateV1Requirements)).as_payment_required()
@@ -693,6 +730,14 @@ class PaymentRequiredEnvelope(BaseModel):
     @classmethod
     def from_header(cls, value: str) -> Self:
         return cls.model_validate(decode_header_json(value, MAX_HEADER_BYTES))
+
+
+def _envelope_extensions(with_identifier: bool, private402: Private402Metadata | None) -> EnvelopeExtensions | None:
+    if not with_identifier and private402 is None:
+        return None
+    identifier = PaymentExtensions.required_identifier().payment_identifier if with_identifier else None
+    kasgate = KasGateEnvelopeExtension(private402=private402) if private402 is not None else None
+    return EnvelopeExtensions(payment_identifier=identifier, kasgate=kasgate)
 
 
 class PaymentSignature(X402Header):
@@ -966,7 +1011,7 @@ class X402ErrorBody(StrictModel):
         "private_not_enabled",
         "private_method_unsupported",
         "private_envelope_invalid",
-        "private_addresses_unavailable",
+        "private_addresses_exhausted",
     ]
     message: str
     k402: Literal["0.2"] | None = None
@@ -1141,14 +1186,6 @@ def _reject_low_order_pubkey(value: str) -> str:
 
 
 PrivatePubkey = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$"), AfterValidator(_reject_low_order_pubkey)]
-
-
-class Private402Metadata(StrictModel):
-    """kasgate-private-402-v1: the published seller key; `kid` = first 16 hex of SHA-256(raw 32 pubkey bytes)."""
-
-    v: Literal[1] = 1
-    pubkey: str
-    kid: str
 
 
 class EndpointCreate(StrictModel):

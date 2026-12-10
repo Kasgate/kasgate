@@ -96,15 +96,25 @@ def channel_increment_sompi(endpoint: ChannelsEndpoint) -> int | None:
     return endpoint.price_sompi
 
 
-def channel_params(endpoint: ChannelsEndpoint, payout_address: str, settings: ChannelsSettings) -> ChannelParamsOut:
-    """Params a buyer SDK needs to compile the exact channel script for this endpoint."""
+def channel_params(
+    endpoint: ChannelsEndpoint,
+    payout_address: str,
+    settings: ChannelsSettings,
+    *,
+    merchant_pubkey: str | None = None,
+) -> ChannelParamsOut:
+    """Params a buyer SDK needs to compile the exact channel script for this endpoint.
+
+    `merchant_pubkey` (kasgate-private-402-v1) overrides the static key of `payout_address` with a per-channel derived
+    x-only key; it must be the x-only key of a kaspatest: P2PK address the caller derived.
+    """
     if not settings.channels_enabled or settings.kaspa_network != NETWORK_ID:
         raise ChannelError("channels_disabled", 404, "channels are not enabled on this gateway")
     price = channel_increment_sompi(endpoint)
     if price is None or price <= 0:
         raise ChannelError("unsupported_price", 422, "channels need a fixed KAS price per call")
     return ChannelParamsOut(
-        merchant_pubkey=merchant_xonly_pubkey(payout_address).hex(),
+        merchant_pubkey=merchant_pubkey if merchant_pubkey is not None else merchant_xonly_pubkey(payout_address).hex(),
         treasury_address=settings.kasgate_treasury_address,
         price_sompi=price,
     )

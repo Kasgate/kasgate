@@ -15,7 +15,7 @@ from sqlalchemy.pool import NullPool
 from app.models import Base
 from tests.conftest import PgServer, alembic_config
 
-HEAD_REVISION = "0018_private_402"
+HEAD_REVISION = "0019_private_hd_addresses"
 
 
 def _diff(connection: Connection) -> list[Any]:
