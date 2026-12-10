@@ -79,8 +79,24 @@ class RpcError(KasGateError):
     """Kaspa node RPC failure while fetching UTXOs."""
 
 
+_SETTLEMENT_RECEIPT_HEADERS = ("PAYMENT-RESPONSE", "X-KasGate-Receipt", "X-KasGate-Prepaid-Receipt")
+
+
+def carries_settlement_receipt(response: httpx.Response | None) -> bool:
+    """True when the response carries PAYMENT-RESPONSE, X-KasGate-Receipt or X-KasGate-Prepaid-Receipt.
+
+    The gateway sets these only after it settled (or debited) the payment and strips any copy an upstream plants, so
+    a paid send that ended in an error but carries one of them still spent the money.
+    """
+    return response is not None and any(name in response.headers for name in _SETTLEMENT_RECEIPT_HEADERS)
+
+
 class PaymentRejectedError(KasGateError):
-    """The gateway answered the paid retry with an error (usually 402). The tx was not accepted as payment."""
+    """The gateway answered the paid retry with an error (usually 402). The tx was not accepted as payment.
+
+    `settled` is True when the answer nevertheless carries a settlement receipt (see `carries_settlement_receipt`):
+    the payment went through, so a caller that reserved budget must commit the reservation, not release it.
+    """
 
     def __init__(
         self,
@@ -94,6 +110,10 @@ class PaymentRejectedError(KasGateError):
         self.code = code
         self.message = message
         self.response = response
+
+    @property
+    def settled(self) -> bool:
+        return carries_settlement_receipt(self.response)
 
 
 class PaymentReplayedError(PaymentRejectedError):
@@ -152,6 +172,10 @@ class PaymentReceiptError(KasGateError):
         super().__init__(message)
         self.response = response
         self.tx_id = tx_id
+
+    @property
+    def settled(self) -> bool:
+        return carries_settlement_receipt(self.response)
 
 
 class ResponseHashMismatchError(KasGateError):

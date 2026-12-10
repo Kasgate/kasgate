@@ -1248,6 +1248,11 @@ class KasGateClient:
         if sealed is not None:
             response.extensions[_SEALED_EXTENSION] = sealed
         raw_receipt = response.headers.get(HEADER_PREPAID_RECEIPT)
+        if sealed is not None and response.status_code == 402 and raw_receipt is not None:
+            # Private mode: a handler 402 is an encrypted 200, so a plaintext 402 that carries the debit receipt is
+            # a debited call that failed. Never return it as data.
+            code, message = error_details(response)
+            raise PaymentRejectedError(402, code, message, response)
         if raw_receipt is None:
             code, message = error_details(response)
             if response.status_code == 409:
@@ -2131,8 +2136,9 @@ class KasGateClient:
             raise PaymentRejectedError(status, code, message, response)
         if status == 402:
             code, message = error_details(response)
-            if raw_receipt is not None:
-                # PAYMENT-RESPONSE means the payment settled: never re-challenge (that would pay a second time).
+            if raw_receipt is not None or response.headers.get(HEADER_RECEIPT) is not None:
+                # PAYMENT-RESPONSE or X-KasGate-Receipt means the payment settled (the gateway strips copies an
+                # upstream plants): never re-challenge, that would pay a second time.
                 self._ledger.quarantine(built)
                 raise PaymentRejectedError(status, code, message, response)
             if code == "payment_expired":

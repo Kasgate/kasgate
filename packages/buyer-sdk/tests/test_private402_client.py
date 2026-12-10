@@ -10,7 +10,7 @@ from typing import Any
 import httpx
 import pytest
 from conftest import PAYER_KEY, FakeGateway, make_utxo, static_utxos
-from private402_support import SLUG, PrivateGatewayWrapper
+from private402_support import SLUG, PrivateGatewayWrapper, normalized_target
 from test_prepaid import PrepaidGateway
 from test_trials import TrialGateway
 
@@ -27,6 +27,7 @@ from kasgate_client import (
     receipt_of,
     verify_receipt,
 )
+from kasgate_client.private402 import InnerMessage, open_request, seal_response
 from kasgate_client.receipt import parse_x_kasgate_receipt_header
 
 SECRET = "attack at dawn: the plaintext the gateway must never see"
@@ -580,4 +581,161 @@ async def test_gateway_payment_expired_without_receipt_keeps_the_single_re_chall
     response = await client.post(URL, content=SECRET)
     assert response.json()["body"] == SECRET
     assert len(inner.signatures) == 2
+    await client.aclose()
+
+
+# ------------------------------------------------------------------ settled 402 (X-KasGate-Receipt), prepaid 402, upstream-status rule
+
+
+@pytest.mark.parametrize("header", ["X-KasGate-Receipt", "PAYMENT-RESPONSE"])
+async def test_settled_402_carrying_either_gateway_receipt_header_is_never_re_challenged(header: str) -> None:
+    inner = FakeGateway()
+
+    def handler(request: httpx.Request, parsed: dict[str, Any]) -> httpx.Response:
+        value = (
+            "opaque-receipt"
+            if header == "X-KasGate-Receipt"
+            else sdk.PaymentResponse(
+                txId=parsed["signature"].txId, network="kaspa:testnet-10", usdValueAtSettlement="1.00000000"
+            ).to_header()
+        )
+        return httpx.Response(402, headers={header: value}, json={"error": "payment_expired", "message": "m"})
+
+    inner.paid_handler = handler
+    wrapper = PrivateGatewayWrapper(inner)
+    client = make(wrapper)
+    with pytest.raises(PaymentRejectedError) as info:
+        await client.post(URL, content=SECRET)
+    assert info.value.status_code == 402 and info.value.settled is True
+    assert len(inner.signatures) == 1  # one payment built, one paid send, no re-challenge
+    assert len([r for r in wrapper.p_requests if "PAYMENT-SIGNATURE" in r.headers]) == 1
+    await client.aclose()
+    await wrapper.aclose()
+
+
+async def test_rejected_error_settled_flag_tracks_the_receipt_headers() -> None:
+    def rejected(headers: dict[str, str] | None) -> PaymentRejectedError:
+        response = None if headers is None else httpx.Response(402, headers=headers)
+        return PaymentRejectedError(402, "x", "m", response)
+
+    assert rejected(None).settled is False
+    assert rejected({}).settled is False
+    for name in ("PAYMENT-RESPONSE", "X-KasGate-Receipt", "x-kasgate-prepaid-receipt"):
+        assert rejected({name: "v"}).settled is True
+    assert sdk.carries_settlement_receipt(None) is False
+    assert sdk.PaymentReceiptError("m", httpx.Response(200, headers={"X-KasGate-Receipt": "v"})).settled is True
+
+
+async def test_gateway_payment_expired_without_any_receipt_is_not_settled() -> None:
+    inner = FakeGateway()
+    inner.paid_handler = lambda request, parsed: httpx.Response(402, json={"error": "payment_expired", "message": "m"})
+    wrapper = PrivateGatewayWrapper(inner)
+    client = make(wrapper)
+    with pytest.raises(sdk.PaymentExpiredError) as info:
+        await client.post(URL, content=SECRET)
+    assert info.value.settled is False
+    assert len(inner.signatures) == 2  # exactly the one re-challenge
+    await client.aclose()
+    await wrapper.aclose()
+
+
+async def test_prepaid_private_402_with_a_debit_receipt_raises_instead_of_returning_data() -> None:
+    inner = PrepaidGateway()
+    inner.balance = 10_000
+    inner.call_status = 402
+    wrapper = PrivateGatewayWrapper(inner)
+    client = make(wrapper)
+    with pytest.raises(PaymentRejectedError) as info:
+        await client.prepaid_request("POST", URL, content=SECRET)
+    assert info.value.status_code == 402 and info.value.settled is True
+    assert len([r for r in wrapper.p_requests]) == 1  # prepaid never retries
+    await client.aclose()
+    await wrapper.aclose()
+
+
+async def test_prepaid_plain_402_with_a_receipt_is_unchanged_outside_private_mode() -> None:
+    inner = PrepaidGateway()
+    inner.balance = 10_000
+    inner.call_status = 402
+    wrapper = PrivateGatewayWrapper(inner)
+    client = make(wrapper, private_mode=False)
+    response = await client.prepaid_request("POST", URL, content=SECRET)
+    assert response.status_code == 402 and sdk.prepaid_receipt_of(response) is not None
+    await client.aclose()
+    await wrapper.aclose()
+
+
+def _forge_response(wrapper: PrivateGatewayWrapper, status: int, inner_json: bytes) -> None:
+    """Make the gateway return a validly encrypted response whose inner message is exactly inner_json."""
+
+    class Forged(InnerMessage):
+        def to_bytes(self, *, response: bool) -> bytes:
+            return inner_json
+
+    def hook(request: httpx.Request, forwarded: httpx.Response) -> httpx.Response:
+        opened = open_request(wrapper.key.private_key, request.method, normalized_target(request), request.content)
+        envelope = seal_response(wrapper.key.private_key, opened.reply, status, Forged(body=b""))
+        headers = {"content-type": "application/kasgate-encrypted+json", "x-kasgate-encrypted": "1"}
+        return httpx.Response(status, headers=headers, content=envelope)
+
+    wrapper.response_hook = hook
+
+
+def _inner(upstream_status: str | None, body: bytes) -> bytes:
+    h = {} if upstream_status is None else {"upstream-status": upstream_status}
+    return json.dumps({"h": h, "b": base64.urlsafe_b64encode(body).rstrip(b"=").decode()}, separators=(",", ":")).encode()
+
+
+@pytest.mark.parametrize(
+    ("status", "upstream", "body"),
+    [
+        (200, "204", b"x"),  # a body with a non-402 upstream-status
+        (200, "200", b"x"),
+        (200, "500", b"x"),
+        (201, "204", b""),  # upstream-status off outer 200
+        (500, "402", b'{"error":"x"}'),
+        (400, "204", b""),
+        (200, "99", b""),  # not a status from 100 to 599
+        (200, "600", b""),
+        (200, "0204", b""),
+        (200, "20", b""),
+        (200, " 204", b""),
+        (200, "204 ", b""),
+        (200, "+204", b""),
+        (200, "２０４", b""),  # full-width digits
+        (200, "", b""),
+    ],
+)
+async def test_bad_upstream_status_combinations_are_private_response_invalid(
+    onchain, status: int, upstream: str, body: bytes
+) -> None:
+    _forge_response(onchain, status, _inner(upstream, body))
+    client = make(onchain)
+    with pytest.raises(PrivateResponseInvalid) as info:
+        await client.post(URL, content=SECRET)
+    assert info.value.status == status
+    await client.aclose()
+
+
+@pytest.mark.parametrize(
+    ("upstream", "body"),
+    [("204", b""), ("205", b""), ("304", b""), ("100", b""), ("599", b""), ("402", b""), ("402", b'{"error":"h"}')],
+)
+async def test_valid_upstream_status_combinations_are_accepted(onchain, upstream: str, body: bytes) -> None:
+    _forge_response(onchain, 200, _inner(upstream, body))
+    client = make(onchain)
+    response = await client.post(URL, content=SECRET)
+    info = private_call_of(response)
+    assert response.status_code == 200 and response.content == body
+    assert info is not None and info.upstream_status == int(upstream)
+    await client.aclose()
+
+
+async def test_response_without_upstream_status_may_carry_a_body_on_any_status(onchain) -> None:
+    _forge_response(onchain, 200, _inner(None, b"plain body"))
+    client = make(onchain)
+    response = await client.post(URL, content=SECRET)
+    assert response.content == b"plain body"
+    info = private_call_of(response)
+    assert info is not None and info.upstream_status is None
     await client.aclose()

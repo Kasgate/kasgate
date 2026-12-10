@@ -392,3 +392,43 @@ def test_vector_envelopes_are_base64url_without_padding() -> None:
             for name in ("epk", "n", "ct"):
                 assert "=" not in env[name]
                 base64.urlsafe_b64decode(env[name] + "=" * (-len(env[name]) % 4))
+
+
+def test_response_upstream_status_rule_on_the_seller_side() -> None:
+    # upstream-status "402" may carry a body; any other value needs an empty b
+    assert InnerMessage(body=b"x", upstream_status=402).to_bytes(response=True)
+    for status in (100, 204, 205, 304, 599):
+        assert InnerMessage(body=b"", upstream_status=status).to_bytes(response=True)
+        with pytest.raises(PrivateEnvelopeInvalid):
+            InnerMessage(body=b"x", upstream_status=status).to_bytes(response=True)
+    for status in (99, 600, 0, 1000):
+        with pytest.raises(PrivateEnvelopeInvalid):
+            InnerMessage(body=b"", upstream_status=status).to_bytes(response=True)
+
+
+def _raw_inner(upstream: int, body: bytes) -> type[InnerMessage]:
+    class Raw(InnerMessage):
+        def to_bytes(self, *, response: bool) -> bytes:
+            h = json.dumps({"upstream-status": str(upstream)})
+            return ('{"h":' + h + ',"b":"' + b64url_encode(body) + '"}').encode()
+
+    return Raw
+
+
+def test_open_response_accepts_upstream_status_only_on_outer_200(seller: X25519PrivateKey) -> None:
+    info = _info(seller)
+    for outer, upstream, body, ok in [
+        (200, 204, b"", True),
+        (200, 402, b"handler body", True),
+        (201, 204, b"", False),
+        (500, 402, b"handler body", False),
+        (200, 204, b"x", False),
+    ]:
+        sealed = seal_request(info, "GET", "/p/x", InnerMessage(body=b""))
+        opened = open_request(seller, "GET", "/p/x", sealed.envelope)
+        raw = seal_response(seller, opened.reply, outer, _raw_inner(upstream, body)(body=b""))
+        if ok:
+            assert open_response(sealed, outer, raw).upstream_status == upstream
+        else:
+            with pytest.raises(PrivateEnvelopeInvalid):
+                open_response(sealed, outer, raw)

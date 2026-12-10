@@ -368,6 +368,8 @@ class InnerMessage:
                 raise PrivateEnvelopeInvalid("upstream-status is allowed in responses only")
             if _STATUS_RE.fullmatch(str(self.upstream_status)) is None:
                 raise PrivateEnvelopeInvalid("upstream-status must be an HTTP status code")
+            if self.upstream_status != 402 and self.body:
+                raise PrivateEnvelopeInvalid("b must be empty when upstream-status is not 402")
             headers["upstream-status"] = str(self.upstream_status)
         return _compact({"h": headers, "b": b64url_encode(self.body)})
 
@@ -483,7 +485,14 @@ def open_response(sealed: SealedRequest, status: int, raw: bytes) -> InnerMessag
     dh_se = x25519(sealed._esk, sealed.seller_pub)
     key = derive_response_key(dh_ee, dh_se, envelope.epk, sealed.epk, sealed.seller_pub)
     aad = response_aad(sealed.method, sealed.target, sealed.kid, status, sealed.envelope)
-    return decode_inner(_open(key, envelope.nonce, envelope.ct, aad), response=True)
+    message = decode_inner(_open(key, envelope.nonce, envelope.ct, aad), response=True)
+    if message.upstream_status is not None:
+        # upstream-status is valid only on outer HTTP 200. Only "402" (a handler 402) may carry a body.
+        if status != 200:
+            raise PrivateEnvelopeInvalid("upstream-status is valid only on HTTP 200")
+        if message.upstream_status != 402 and message.body:
+            raise PrivateEnvelopeInvalid("b must be empty when upstream-status is not 402")
+    return message
 
 
 class PrivateCallInfo(BaseModel):
