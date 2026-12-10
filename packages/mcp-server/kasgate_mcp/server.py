@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -29,6 +30,7 @@ from kasgate_client import (
     kas_to_sompi,
     prepaid_receipt_of,
     receipt_of,
+    settlement_of,
     sompi_to_kas,
     trial_receipt_of,
 )
@@ -46,15 +48,25 @@ logger = logging.getLogger("kasgate_mcp")
 
 
 class SettledToolError(ToolError):
-    """A paid call failed after the payment settled (the SDK error carries PAYMENT-RESPONSE, X-KasGate-Receipt or
-    X-KasGate-Prepaid-Receipt). The money is spent: budget reservations must be committed, not released."""
+    """A paid call failed after the payment settled or may have been spent: the SDK error carries PAYMENT-RESPONSE,
+    X-KasGate-Receipt or X-KasGate-Prepaid-Receipt (settled), or the SDK quarantined a signed tx without a receipt
+    (maybe). Budget reservations must be committed, not released: undercounting the spend cap is the unsafe direction."""
 
 
-def _tool_error(exc: KasGateError) -> ToolError:
-    """Map an SDK error to a ToolError; the SDK's own settled flag decides whether the payment went through."""
-    message = f"{type(exc).__name__}: {exc}"
-    if getattr(exc, "settled", False) is True:
+def _tool_error(exc: BaseException, message: str | None = None) -> ToolError:
+    """Map an SDK or transport error to a ToolError.
+
+    The SDK's tri-state settled flag (`settlement_of`) decides the kind: True and None (maybe: a signed payment may
+    have been sent) give a SettledToolError, which the budget tools commit; False gives a plain ToolError.
+    """
+    message = message or f"{type(exc).__name__}: {exc}"
+    settled = settlement_of(exc)
+    if settled is True:
         return SettledToolError(f"{message} (the payment settled and counts as spent)")
+    if settled is None:
+        return SettledToolError(
+            f"{message} (the payment may have been sent and counts as spent)"
+        )
     return ToolError(message)
 
 
@@ -469,6 +481,15 @@ def build_server(
         url = f"{cfg.gateway_url}/p/{slug}" + (f"/{suffix}" if suffix else "")
         return slug, suffix, url
 
+    def _may_have_spent(exc: BaseException) -> bool:
+        """True when the payment settled or may have been spent: commit the reservation, never release it."""
+        return isinstance(exc, SettledToolError) or settlement_of(exc) is not False
+
+    async def _finalize_reservation(reserved: int, spent: bool) -> None:
+        """Commit (spent) or release a reservation, shielded so a second cancellation cannot leak it."""
+        operation = budget.commit(reserved) if spent else budget.release(reserved)
+        await asyncio.shield(operation)
+
     async def _execute_paid_call(
         slug: str,
         method: str,
@@ -490,7 +511,10 @@ def build_server(
         except KasGateError as exc:
             raise _tool_error(exc) from exc
         except httpx.HTTPError as exc:
-            raise ToolError(f"gateway request failed: {type(exc).__name__}") from exc
+            # After a signed send the SDK marks the error as in flight: stay a SettledToolError so budgets commit.
+            raise _tool_error(
+                exc, f"gateway request failed: {type(exc).__name__}"
+            ) from exc
         result = _describe_response(response)
         receipt = receipt_of(response)
         result["payment"] = _describe_receipt(receipt) if receipt else None
@@ -645,7 +669,9 @@ def build_server(
 
         The catalog (quoted list price) is reserved atomically before any key use or signing. If the live
         402 amount exceeds the reservation, the reservation is released and nothing is signed. The
-        reservation is released on any failure and committed on success. Concurrent calls cannot together
+        reservation is released on a failure that spent nothing and committed on success and whenever the payment
+        settled or may have been spent (a signed payment that was sent and failed ambiguously, a quarantined tx,
+        a cancellation after signing): the spend cap is never undercounted. Concurrent calls cannot together
         exceed the session cap. max_price_kas can only tighten the per-call maximum. A failed call that was
         credited stays fully spent: `credit` (unsigned hint until `credit.confirmed`) is call-only prepaid
         credit and never lowers the spent amount.
@@ -664,12 +690,10 @@ def build_server(
         tightened = sompi_to_kas(reserved)
         try:
             result = await _execute_paid_call(slug, method, path, body, tightened)
-        except Exception as exc:
-            if isinstance(exc, SettledToolError):
-                # The paid send ended in an error that carries a settlement receipt: the money is spent.
-                await budget.commit(reserved)
-            else:
-                await budget.release(reserved)
+        except BaseException as exc:
+            # BaseException: a cancellation after signing must not leak the reservation. It is settled below and then
+            # re-raised unchanged.
+            await _finalize_reservation(reserved, _may_have_spent(exc))
             raise
         receipt = result.get("payment")
         # Commit the reserved quoted price (the live 402 was capped at that amount). If no receipt is
@@ -703,16 +727,15 @@ def build_server(
             )
         except KasGateError as exc:
             error = _tool_error(exc)
-            if isinstance(error, SettledToolError):
-                await budget.commit(reserved)
-            else:
-                await budget.release(reserved)
+            await _finalize_reservation(reserved, isinstance(error, SettledToolError))
             raise error from exc
         except BaseException as exc:
-            await budget.release(reserved)
+            # Transport errors and cancellations: commit when the signed deposit may have been sent, release when
+            # nothing was signed. Cancellations are re-raised unchanged.
+            await _finalize_reservation(reserved, _may_have_spent(exc))
             if isinstance(exc, httpx.HTTPError):
-                raise ToolError(
-                    f"gateway request failed: {type(exc).__name__}"
+                raise _tool_error(
+                    exc, f"gateway request failed: {type(exc).__name__}"
                 ) from exc
             raise
         await budget.commit(reserved)

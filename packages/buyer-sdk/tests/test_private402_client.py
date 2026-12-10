@@ -770,9 +770,11 @@ async def test_private_response_invalid_without_a_receipt_is_not_settled(onchain
     client = make(onchain, max_redeliveries=0)
     with pytest.raises(PrivateResponseInvalid) as info:
         await client.post(URL, content=SECRET)
-    assert info.value.settled is False
+    assert info.value.settled is False  # no receipt header...
+    assert sdk.settlement_of(info.value) is None  # ...but the signed tx was quarantined: budget callers still commit
     await client.aclose()
     assert PrivateResponseInvalid(200, None, "r").settled is False
+    assert sdk.settlement_of(PrivateResponseInvalid(200, None, "r")) is False
     assert PrivateResponseInvalid(200, None, "r", settled=True).settled is True
 
 

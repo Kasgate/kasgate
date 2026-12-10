@@ -653,11 +653,13 @@ async def test_budgeted_call_commits_the_reservation_on_a_settled_response_hash_
     assert budget["spent_sompi"] == PRICE and budget["reserved_sompi"] == 0
 
 
-async def test_budgeted_call_still_releases_when_the_error_carries_no_receipt() -> None:
+async def test_budgeted_call_still_releases_when_nothing_was_signed_or_broadcast() -> None:
+    # payment_expired without a receipt: the gateway forgot the nonce before touching the node (a quarantined tx, such
+    # as tx_rejected, commits instead: see test_budget_commit.py).
     fake = FakeGateway()
-    fake.paid_handler = lambda request, parsed: httpx.Response(402, json={"error": "tx_rejected", "message": "no"})
+    fake.paid_handler = lambda request, parsed: httpx.Response(402, json={"error": "payment_expired", "message": "no"})
     result, budget = await _budget_after_failed_paid_call(fake)
-    assert result.is_error and "settled" not in result.content[0].text
+    assert result.is_error and "settled" not in result.content[0].text and "may have been sent" not in result.content[0].text
     assert budget["spent_sompi"] == 0 and budget["reserved_sompi"] == 0
 
 

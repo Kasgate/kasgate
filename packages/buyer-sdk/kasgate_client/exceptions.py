@@ -82,6 +82,33 @@ class RpcError(KasGateError):
 _SETTLEMENT_RECEIPT_HEADERS = ("PAYMENT-RESPONSE", "X-KasGate-Receipt", "X-KasGate-Prepaid-Receipt")
 
 
+def maybe_settled(response: httpx.Response | None) -> bool | None:
+    """Settlement state of a paid send the SDK quarantined: True with a settlement receipt header, else None (maybe)."""
+    return True if carries_settlement_receipt(response) else None
+
+
+def mark_payment_in_flight(exc: BaseException) -> None:
+    """Record on a (foreign) exception that a signed payment may already have been sent when it was raised."""
+    try:
+        exc.payment_in_flight = True  # type: ignore[attr-defined]
+    except AttributeError:  # pragma: no cover - exceptions with __slots__
+        pass
+
+
+def settlement_of(exc: BaseException) -> bool | None:
+    """Tri-state settlement of the payment behind a failed paid call: True (settled), None (maybe) or False.
+
+    Budget callers must treat anything but False as spent: undercounting a spend cap is the unsafe direction.
+    Cancellations and transport errors raised after the SDK signed and sent a payment are None.
+    """
+    settled = getattr(exc, "settled", False)
+    if settled is True:
+        return True
+    if settled is None or getattr(exc, "payment_in_flight", False) is True:
+        return None
+    return False
+
+
 def carries_settlement_receipt(response: httpx.Response | None) -> bool:
     """True when the response carries PAYMENT-RESPONSE, X-KasGate-Receipt or X-KasGate-Prepaid-Receipt.
 
@@ -94,8 +121,11 @@ def carries_settlement_receipt(response: httpx.Response | None) -> bool:
 class PaymentRejectedError(KasGateError):
     """The gateway answered the paid retry with an error (usually 402). The tx was not accepted as payment.
 
-    `settled` is True when the answer nevertheless carries a settlement receipt (see `carries_settlement_receipt`):
-    the payment went through, so a caller that reserved budget must commit the reservation, not release it.
+    `settled` is tri-state. True when the answer carries a settlement receipt (see `carries_settlement_receipt`): the
+    payment went through. None (maybe) when the SDK quarantined the signed tx without a receipt (`payment_in_flight`,
+    e.g. 409 payment_replayed, a 503 without a receipt, tx_rejected): the funds may be spent. False otherwise (e.g.
+    payment_expired, insufficient_balance: nothing was broadcast or debited). A caller that reserved budget must
+    commit the reservation on True and on None, not release it.
     """
 
     def __init__(
@@ -104,16 +134,21 @@ class PaymentRejectedError(KasGateError):
         code: str,
         message: str,
         response: httpx.Response | None = None,
+        *,
+        payment_in_flight: bool = False,
     ) -> None:
         super().__init__(f"payment rejected ({status_code} {code}): {message}")
         self.status_code = status_code
         self.code = code
         self.message = message
         self.response = response
+        self.payment_in_flight = payment_in_flight
 
     @property
-    def settled(self) -> bool:
-        return carries_settlement_receipt(self.response)
+    def settled(self) -> bool | None:
+        if carries_settlement_receipt(self.response):
+            return True
+        return None if self.payment_in_flight else False
 
 
 class PaymentReplayedError(PaymentRejectedError):
@@ -140,12 +175,15 @@ class PaymentStatusUnknownError(KasGateError):
     """The signed request failed after the payment may have been sent; the gateway may still settle and deliver.
 
     Recover the result with GET /v1/receipts/{tx_id} or by retrying the same request (the gateway treats
-    the txid as idempotent). `tx_id` is the transaction the SDK signed and sent.
+    the txid as idempotent). `tx_id` is the transaction the SDK signed and sent. `settled` is always None (maybe):
+    the SDK quarantined the tx, so a caller that reserved budget must commit the reservation, not release it.
     """
 
     def __init__(self, message: str, tx_id: str) -> None:
         super().__init__(message)
         self.tx_id = tx_id
+        self.settled: bool | None = None
+        self.payment_in_flight = True
 
     @classmethod
     def after_signed_request(cls, tx_id: str) -> PaymentStatusUnknownError:
@@ -168,14 +206,20 @@ class PaymentReceiptError(KasGateError):
         message: str,
         response: httpx.Response | None = None,
         tx_id: str | None = None,
+        *,
+        payment_in_flight: bool = False,
     ) -> None:
         super().__init__(message)
         self.response = response
         self.tx_id = tx_id
+        self.payment_in_flight = payment_in_flight
 
     @property
-    def settled(self) -> bool:
-        return carries_settlement_receipt(self.response)
+    def settled(self) -> bool | None:
+        """True with a settlement receipt header; None (maybe) when the SDK quarantined the tx; else False."""
+        if carries_settlement_receipt(self.response):
+            return True
+        return None if self.payment_in_flight else False
 
 
 class ResponseHashMismatchError(KasGateError):
@@ -212,11 +256,23 @@ def error_details(response: httpx.Response) -> tuple[str, str]:
 
 
 class ReceiptInvalid(KasGateError):
-    """The kasgate-receipt-v1 object is missing required fields, fails the body hash, or has an invalid signature."""
+    """The kasgate-receipt-v1 object is missing required fields, fails the body hash, or has an invalid signature.
+
+    `settled` is False when the receipt is checked on its own (e.g. `verify_receipt` called directly). The client sets
+    it True when the check runs on a paid call whose PAYMENT-RESPONSE (or prepaid receipt) was already accepted, and
+    None (maybe) when the tx was quarantined without a receipt header: budget callers commit unless it is False.
+    """
+
+    settled: bool | None = False
 
 
 class ReceiptMissing(KasGateError):
-    """verify_receipt was requested but no receipt was found in the header, the trailer, or GET /v1/receipts/{txid}."""
+    """verify_receipt was requested but no receipt was found in the header, the trailer, or GET /v1/receipts/{txid}.
+
+    `settled` as for `ReceiptInvalid`: it is set by the client on a paid call (True, or None when quarantined).
+    """
+
+    settled: bool | None = False
 
 
 

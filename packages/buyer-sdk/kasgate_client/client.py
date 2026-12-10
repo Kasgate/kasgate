@@ -89,6 +89,8 @@ from .exceptions import (
     TransactionBuildError,
     carries_settlement_receipt,
     error_details,
+    mark_payment_in_flight,
+    maybe_settled,
 )
 from .prepaid import (
     BALANCE_PATH,
@@ -760,8 +762,11 @@ class KasGateClient:
                     )
             except self._SIGNED_REQUEST_AMBIGUOUS as exc:
                 self._unknown_after_signed(built, exc)
-            except BaseException:
+            except BaseException as exc:
+                # Includes cancellation and transport errors that are not in _SIGNED_REQUEST_AMBIGUOUS: the signed
+                # deposit may already have left this process, so budget callers must not release their reservation.
                 self._ledger.quarantine(built)
+                mark_payment_in_flight(exc)
                 raise
             return self._finish_deposit(paid, built, merchant)
 
@@ -773,12 +778,17 @@ class KasGateClient:
             code, message = error_details(response)
             if status == 409:
                 self._ledger.quarantine(built)
-                raise PaymentReplayedError(status, code, message, response)
+                raise PaymentReplayedError(
+                    status, code, message, response, payment_in_flight=True
+                )
             if status == 402 and code == "payment_expired":
                 raise PaymentExpiredError(status, code, message, response)
-            if status != 402 or code == "tx_rejected":
+            quarantined = status != 402 or code == "tx_rejected"
+            if quarantined:
                 self._ledger.quarantine(built)
-            raise PaymentRejectedError(status, code, message, response)
+            raise PaymentRejectedError(
+                status, code, message, response, payment_in_flight=quarantined
+            )
         raw_receipt = response.headers.get(HEADER_PAYMENT_RESPONSE)
         try:
             if raw_receipt is None:
@@ -788,7 +798,10 @@ class KasGateClient:
         except ValueError as exc:
             self._ledger.quarantine(built)
             raise PaymentReceiptError(
-                f"deposit receipt cannot be decoded: {exc}", response, built.tx_id
+                f"deposit receipt cannot be decoded: {exc}",
+                response,
+                built.tx_id,
+                payment_in_flight=True,
             ) from exc
         if (
             parsed.txId != built.tx_id
@@ -801,6 +814,7 @@ class KasGateClient:
                 "deposit receipt does not match the transaction we signed",
                 response,
                 built.tx_id,
+                payment_in_flight=True,
             )
         self._ledger.mark_spent(built)
         return receipt
@@ -1245,7 +1259,12 @@ class KasGateClient:
         request.headers[HEADER_PREPAID_DEBIT] = PrepaidDebitHeader(
             nonce=challenge.nonce, signature=signature
         ).to_header()
-        response = await self._http.send(request)
+        try:
+            response = await self._http.send(request)
+        except BaseException as exc:
+            # The signed debit may already have reached the gateway: budget callers must not release.
+            mark_payment_in_flight(exc)
+            raise
         if sealed is not None:
             response.extensions[_SEALED_EXTENSION] = sealed
         raw_receipt = response.headers.get(HEADER_PREPAID_RECEIPT)
@@ -1257,18 +1276,26 @@ class KasGateClient:
         if raw_receipt is None:
             code, message = error_details(response)
             if response.status_code == 409:
-                raise PaymentReplayedError(409, code, message, response)
+                raise PaymentReplayedError(
+                    409, code, message, response, payment_in_flight=True
+                )
             if response.status_code == 402 and code == "insufficient_balance":
                 raise InsufficientPrepaidBalanceError(402, code, message, response)
             if response.status_code == 402 and code == "payment_expired":
                 raise PaymentExpiredError(402, code, message, response)
             if response.status_code in (402, 503):
                 raise PaymentRejectedError(
-                    response.status_code, code, message, response
+                    response.status_code,
+                    code,
+                    message,
+                    response,
+                    payment_in_flight=response.status_code == 503,
                 )
             if 200 <= response.status_code < 300:
                 raise PaymentReceiptError(
-                    "prepaid call succeeded without a debit receipt", response
+                    "prepaid call succeeded without a debit receipt",
+                    response,
+                    payment_in_flight=True,
                 )
             return response
         try:
@@ -1748,6 +1775,20 @@ class KasGateClient:
         return response
 
     def _open_private(self, response: httpx.Response, private: _PrivateCall) -> httpx.Response:
+        """Open the response; an error raised for a paid send (PAYMENT-SIGNATURE or a prepaid debit) is marked as in
+        flight, so a budget caller sees `settlement_of` None (maybe) when no receipt header proves it settled."""
+        try:
+            return self._open_private_response(response, private)
+        except Exception as exc:
+            try:
+                headers = response.request.headers
+            except RuntimeError:  # pragma: no cover - a response that was not produced by a request
+                raise exc from None
+            if HEADER_PAYMENT_SIGNATURE in headers or HEADER_PREPAID_DEBIT in headers:
+                mark_payment_in_flight(exc)
+            raise
+
+    def _open_private_response(self, response: httpx.Response, private: _PrivateCall) -> httpx.Response:
         """CONTRACTS fail-closed: a non-402 answer to an encrypted request must be a valid encrypted response.
 
         Receipts and `X-KasGate-Response-Hash` were already checked over the envelope bytes as received. The
@@ -1954,8 +1995,11 @@ class KasGateClient:
                 response = again
         except self._SIGNED_REQUEST_AMBIGUOUS as exc:
             self._unknown_after_signed(built, exc)
-        except BaseException:
+        except BaseException as exc:
+            # Includes cancellation and transport errors that are not in _SIGNED_REQUEST_AMBIGUOUS: the signed
+            # payment may already have been sent, so budget callers must not release their reservation.
             self._ledger.quarantine(built)
+            mark_payment_in_flight(exc)
             raise
         response = self._finish(response, built, challenge)
         await self._enforce_delivery_receipt(response, txid=built.tx_id)
@@ -2084,9 +2128,30 @@ class KasGateClient:
         txid: str,
         nested: DeliveryReceipt | None = None,
     ) -> None:
-        """When verify_receipt is set, require a valid kasgate-receipt-v1 (header, trailer, or GET fallback)."""
+        """When verify_receipt is set, require a valid kasgate-receipt-v1 (header, trailer, or GET fallback).
+
+        Runs only after the payment was accepted (or the tx was quarantined), so a failure here carries
+        `settled`: True with a settlement receipt header, None (maybe) without one. A cancellation or transport error
+        during the GET fallback is marked as in flight for the same reason.
+        """
         if not self.verify_receipt:
             return
+        try:
+            await self._check_delivery_receipt(response, txid=txid, nested=nested)
+        except (ReceiptInvalid, ReceiptMissing) as exc:
+            exc.settled = maybe_settled(response)
+            raise
+        except BaseException as exc:
+            mark_payment_in_flight(exc)
+            raise
+
+    async def _check_delivery_receipt(
+        self,
+        response: httpx.Response,
+        *,
+        txid: str,
+        nested: DeliveryReceipt | None = None,
+    ) -> None:
         receipt: DeliveryReceipt | ChannelDeliveryReceipt | None = (
             nested
             if nested is not None
@@ -2133,11 +2198,15 @@ class KasGateClient:
             # A fresh txId can only be "replayed" if someone else presented our tx first, so assume it was submitted.
             self._ledger.quarantine(built)
             code, message = error_details(response)
-            raise PaymentReplayedError(status, code, message, response)
+            raise PaymentReplayedError(
+                status, code, message, response, payment_in_flight=True
+            )
         if status == 503 and raw_receipt is None:
             self._ledger.quarantine(built)
             code, message = error_details(response)
-            raise PaymentRejectedError(status, code, message, response)
+            raise PaymentRejectedError(
+                status, code, message, response, payment_in_flight=True
+            )
         if status == 402:
             code, message = error_details(response)
             if raw_receipt is not None or response.headers.get(HEADER_RECEIPT) is not None:
@@ -2150,7 +2219,9 @@ class KasGateClient:
                 raise PaymentExpiredError(status, code, message, response)
             if code == "tx_rejected":
                 self._ledger.quarantine(built)
-            raise PaymentRejectedError(status, code, message, response)
+            raise PaymentRejectedError(
+                status, code, message, response, payment_in_flight=code == "tx_rejected"
+            )
 
         if raw_receipt is None:
             self._ledger.quarantine(built)
@@ -2159,6 +2230,7 @@ class KasGateClient:
                     "paid request succeeded but the response carries no PAYMENT-RESPONSE header",
                     response,
                     built.tx_id,
+                    payment_in_flight=True,
                 )
             return response
 
@@ -2167,7 +2239,10 @@ class KasGateClient:
         except ValueError as exc:
             self._ledger.quarantine(built)
             raise PaymentReceiptError(
-                f"PAYMENT-RESPONSE cannot be decoded: {exc}", response, built.tx_id
+                f"PAYMENT-RESPONSE cannot be decoded: {exc}",
+                response,
+                built.tx_id,
+                payment_in_flight=True,
             ) from exc
         if parsed.txId != built.tx_id or parsed.network != self.network:
             self._ledger.quarantine(built)
@@ -2176,6 +2251,7 @@ class KasGateClient:
                 f"on {self.network}",
                 response,
                 built.tx_id,
+                payment_in_flight=True,
             )
 
         self._ledger.mark_spent(built)
