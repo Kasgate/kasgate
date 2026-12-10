@@ -430,6 +430,35 @@ def test_hook_refuses_head_options(key: p4.SellerKey, method: str) -> None:
         assert r.json() == {"error": "private_method_unsupported"}
 
 
+@pytest.mark.parametrize(
+    ("method", "code"),
+    [("M-SEARCH", "private_method_unsupported"), ("GE,T", "bad_request"), ("", "bad_request")],
+)
+def test_hook_method_codes(key: p4.SellerKey, method: str, code: str) -> None:
+    import asyncio
+
+    async def never(scope: Any, receive: Any, send: Any) -> None:
+        raise AssertionError("the handler must not run")
+
+    sent: list[dict[str, Any]] = []
+
+    async def receive() -> dict[str, Any]:
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message: Any) -> None:
+        sent.append(dict(message))
+
+    scope = {
+        "type": "http",
+        "method": method,
+        "path": "/x",
+        "headers": [(b"x-kasgate-encrypted", b"1"), (b"x-kasgate-request-target", b"/x")],
+    }
+    asyncio.run(Private402Hook(never, key)(scope, receive, send))
+    assert sent[0]["status"] == 400
+    assert json.loads(sent[1]["body"]) == {"error": code}
+
+
 def test_inner_request_drops_private_headers(key: p4.SellerKey) -> None:
     seen: dict[str, str] = {}
 

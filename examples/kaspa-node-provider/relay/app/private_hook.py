@@ -5,6 +5,8 @@ the relay's X25519 key, hands the plaintext request to the relay routes (so kasp
 buffers the whole response and returns it encrypted to the buyer, as the SDK's `private402Seller`
 does (docs/CONTRACTS.md, Private 402):
 
+* A method that is not an HTTP token: plaintext 400 `bad_request`. HEAD, OPTIONS, TRACE, CONNECT or
+  a method that is not letters only: plaintext 400 `private_method_unsupported`.
 * The AAD target comes only from the gateway's `X-KasGate-Request-Target`. Missing or unusable:
   plaintext 400 `private_request_target_missing`.
 * An envelope that cannot be parsed, a bad `epk` or all-zero DH, or a kid that is not this
@@ -66,6 +68,8 @@ _DROPPED_INNER_HEADERS = frozenset(
     }
 )
 _LETTERS_RE = re.compile(r"^[A-Za-z]+$")
+#: RFC 9110 token, the shape of an HTTP method (20:03 ruling: anything else is 400 bad_request).
+_HTTP_TOKEN_RE = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
 
 logger = logging.getLogger("kasrelay.private402")
 
@@ -168,6 +172,9 @@ class Private402Hook:
             return
         raw_method = str(scope.get("method", ""))
         method = raw_method.upper()
+        if _HTTP_TOKEN_RE.fullmatch(raw_method) is None:
+            await _send_plain(send, 400, "bad_request")
+            return
         if _LETTERS_RE.fullmatch(raw_method) is None or method in UNSUPPORTED_METHODS:
             await _send_plain(send, 400, "private_method_unsupported")
             return
