@@ -277,8 +277,17 @@ async with KasGateClient(PRIVATE_KEY_HEX, private_mode=True) as client:   # or p
 - A settled payment is never paid twice: after a paid send, a 402 that carries `PAYMENT-RESPONSE` or `X-KasGate-Receipt`
   (and, in private `prepaid_request`, `X-KasGate-Prepaid-Receipt`) raises `PaymentRejectedError` with `error.settled` True
   instead of re-challenging; a gateway `payment_expired` carries none of them and keeps its single re-challenge. A caller
-  that reserves budget around a paid call must **commit** the reservation when `error.settled` is True (the money was
-  spent) and release it only otherwise. `PaymentReceiptError`, `ResponseHashMismatchError` and `PrivateResponseInvalid` carry the same `settled` flag. The MCP server does this in `call_with_budget` and `prepaid_deposit`. `carries_settlement_receipt(response)` is the same check for a bare response.
+  that reserves budget around a paid call must **commit** the reservation unless the payment was certainly not spent:
+  undercounting a spend cap is the unsafe direction. `settled` is tri-state: True (a settlement receipt header is
+  present), None (maybe: the SDK quarantined the signed tx without a receipt, e.g. 409 `payment_replayed`, a 503 without a
+  receipt, `tx_rejected`, a 2xx without `PAYMENT-RESPONSE`, a deposit 5xx or 409, `PaymentStatusUnknownError`) and False
+  (nothing was broadcast or debited, e.g. `payment_expired`, `insufficient_balance`). **Commit on True and on None; release
+  only on False.** `PaymentRejectedError`, `PaymentReceiptError`, `ResponseHashMismatchError`, `PrivateResponseInvalid`,
+  `PaymentStatusUnknownError` and (when raised by `verify_receipt` on a paid call, after the payment was accepted)
+  `ReceiptInvalid` and `ReceiptMissing` carry `settled`. A cancellation or an httpx error that escapes after a payment
+  was signed and sent has no `settled` attribute; use `settlement_of(exc)`, which returns the tri-state for any exception
+  (None for those, and for a `PrivateResponseInvalid` or `ResponseHashMismatchError` raised after a signed send that carried no receipt header: their `settled` attribute stays False, `settlement_of` reports the quarantined tx as None). The MCP server does this in `call_with_budget` and `prepaid_deposit`, shielding the accounting so a
+  second cancellation cannot leak the reservation. `carries_settlement_receipt(response)` is the receipt-header check for a bare response.
 - Receipts are verified over the envelope bytes as received: `verify_receipt(receipt, response, pubkey)` (or
   `receipt_body_of(response)`); `PaymentReceipt.response_sha256` is the envelope digest.
 - Works for `request`, `prepaid_request` and `trial_request` (the signed body hash covers the envelope, so trial calls are

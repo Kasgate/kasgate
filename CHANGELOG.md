@@ -75,6 +75,19 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
   when the SDK error is settled (a settled 402, a receipt error, a response-hash mismatch, an invalid private response)
   instead of releasing it, and the tool error says the payment settled; errors without a receipt still release.
   New tests: MCP settled 402 (`PAYMENT-RESPONSE` and `X-KasGate-Receipt`), receipt error, hash mismatch, private-invalid flag, unsettled release; a private prepaid handler 402 end to end.
+- Review fixes (budget rule, tri-state `settled`): a reservation is committed whenever the payment may have been spent,
+  because undercounting the spend cap is the unsafe direction. `settled` is now True (a settlement receipt header is
+  present), None (maybe: the SDK quarantined the signed tx without a receipt) or False (nothing was broadcast or debited,
+  e.g. `payment_expired`, `insufficient_balance`). `ReceiptInvalid` and `ReceiptMissing` raised by `verify_receipt` on a paid
+  call carry `settled` (True, or None without a receipt header). `PaymentStatusUnknownError.settled` is None. `PaymentRejectedError`
+  and `PaymentReceiptError` are None for 409 `payment_replayed`, a 503 without a receipt, `tx_rejected`, a 2xx without
+  `PAYMENT-RESPONSE`, an undecodable or mismatching deposit/payment receipt, and a deposit 5xx or 409 (prepaid calls: 409,
+  503, a 2xx without a debit receipt). A cancellation or an httpx error that is not wrapped into `PaymentStatusUnknownError`,
+  raised after a payment was signed and sent (including during the receipt lookup), is marked `payment_in_flight`. The new
+  `settlement_of(exc)` returns the tri-state for any exception. The MCP server's `call_with_budget` and `prepaid_deposit`
+  commit on True and on None, catch `BaseException` (the cancellation is re-raised unchanged after the reservation is settled,
+  shielded from a second cancellation) and keep a post-signature `httpx.HTTPError` a committing error. A reservation is still
+  released when nothing was signed or broadcast. New tests: buyer-sdk `test_settled_flag.py` and MCP `test_budget_commit.py`.
 
 ### Added: JS client Private 402 (Phase 4A PR 5)
 
