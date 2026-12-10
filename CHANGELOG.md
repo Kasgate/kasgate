@@ -4,6 +4,33 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
 
 ## Unreleased
 
+### Added: HD private addresses (Phase 4A PR 3, testnet-10)
+
+- Per-session seller receive addresses for private endpoints that are not `prepaid_only`: every gateway 402 and
+  `GET /v1/quote/{slug}` atomically allocates `private_hd_next_index` and pays `m/0/i` of the seller's account
+  xpub (kaspa 2.1.0); the nonce, k402 and exact-v2 records bind the derived address and settlement refuses any other
+  `payTo`; output 1 stays the treasury and the 1.5% fee is unchanged. 503 `private_addresses_exhausted` past `2^31-1`.
+- `X-KasGate-Private-Index` (decimal, exactly one copy) forwarded upstream on paid on-chain calls, redeliveries and
+  channel-paid calls to private endpoints.
+- Per-channel merchant keys: `GET /v1/channels/params` allocates an index and returns the derived x-only key;
+  `POST /v1/channels` takes an optional `merchant_pubkey` (required on private endpoints) and stores
+  `channels.private_hd_index`, which is never exposed to buyers.
+- Migration `0019_private_hd_addresses`: `settlements.private_hd_index` and a unique partial index on
+  `channels(slug, private_hd_index)`.
+- Removed the PR 2 fail-closed rules (`private_unsupported` for non-`prepaid_only` and 503
+  `private_addresses_unavailable`).
+- Review fixes (comment 7589511665): index allocation runs and commits on the request session's own connection, with
+  PostgreSQL `lock_timeout` and `statement_timeout` of 5 s, and database or timeout errors give 503
+  `service_unavailable` with `Retry-After: 5`. Channels stay off on every private endpoint, as on main, until both
+  SDKs send `merchant_pubkey`. An unbound k402 payment to the static merchant address, from a challenge minted before
+  Private 402 was enabled, is honoured and settled without an index; unbound v1 and exact offers are still refused.
+  On private endpoints the exact-v2 offer is consumed on settlement. A duplicate xpub on any endpoint, including
+  deleted ones and the kpub or ktub form of the same key, is rejected with 422 `private_hd_xpub_invalid`, and
+  changing the xpub restarts `private_hd_next_index` at 0. The envelope extension schemas are strict.
+- `PAYMENT-REQUIRED` carries `extensions.kasgate.private402`; only gateway-generated 402s are decorated, a seller's
+  own 402 is relayed unchanged (05's LOW).
+- CONTRACTS: L-A seller index recovery wording and PR 3 implementation notes.
+
 ### Added: KasRelay relay Private 402 (Phase 4A PR 6, testnet-10)
 
 - `examples/kaspa-node-provider/relay` gets a Private 402 hook (`app/private_hook.py`, `app/private402.py`): with

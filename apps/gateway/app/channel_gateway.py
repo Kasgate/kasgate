@@ -13,6 +13,8 @@ from typing import Annotated, Any, Final, Literal, cast
 from fastapi import APIRouter, Depends, Path, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
+from redis.asyncio import Redis
+from redis.exceptions import RedisError
 from sqlalchemy import desc, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -33,9 +35,17 @@ from app.channels import (
     verify_open,
 )
 from app.config import get_settings
-from app.deps import PaymentVerifier, get_db_session, get_engine
+from app.deps import PaymentVerifier, get_db_session, get_engine, get_redis
 from app.models import Channel, ChannelStatus, Endpoint, Merchant, PriceCurrency
 from app.payments import PaymentVerificationError
+from app.private_hd import (
+    PrivateAddressError,
+    allocate_derived_address,
+    bind_channel_params,
+    drop_channel_binding,
+    load_channel_binding,
+    merchant_key_matches,
+)
 from app.schemas import ChannelOffer
 from app.security import RATE_LIMIT_UNPAID_PROXY, get_current_merchant, limit_by_ip
 from app.webhooks import enqueue_event
@@ -57,10 +67,14 @@ def channels_enabled() -> bool:
 def channels_accepted_on(endpoint: Endpoint) -> bool:
     """True only when the global flag and this endpoint's explicit opt-in are both on.
 
-    kasgate-private-402-v1: a Private 402 endpoint takes no channels until per-channel derived merchant keys ship
-    (Phase 4A PR 3); a channel opened now would pay the static merchant key the contract does not allow.
+    kasgate-private-402-v1: no Private 402 endpoint takes channels yet. The per-channel derived merchant key (Phase 4A
+    PR 3) needs `merchant_pubkey` on POST /v1/channels, which the current Python and JS ChannelBuyer do not send, so a
+    buyer would fund the covenant and then get 422. Channels stay off on private endpoints until both SDKs send it;
+    the per-channel derivation stays in the code behind this refusal.
     """
-    return channels_enabled() and endpoint.channels_enabled and not endpoint.private_402_enabled
+    if endpoint.private_402_enabled:
+        return False
+    return channels_enabled() and endpoint.channels_enabled
 
 
 def min_closable_settled_sompi() -> int:
@@ -156,21 +170,45 @@ def _not_found() -> JSONResponse:
     return JSONResponse(status_code=404, content={"error": "endpoint_not_found", "message": "no such endpoint"})
 
 
+def _unavailable(error: str, message: str) -> JSONResponse:
+    return JSONResponse(status_code=503, content={"error": error, "message": message}, headers={"Retry-After": "5"})
+
+
 @router.get("/channels/params", dependencies=[Depends(limit_by_ip(RATE_LIMIT_UNPAID_PROXY))])
 async def get_channel_params(
-    session: DbSession, slug: Annotated[str, Query(min_length=1, max_length=64)]
+    session: DbSession,
+    redis: Annotated[Redis, Depends(get_redis)],
+    slug: Annotated[str, Query(min_length=1, max_length=64)],
 ) -> JSONResponse:
+    """Channel params. For a Private 402 endpoint every call allocates the next HD index and returns that child's
+    x-only key as `merchant_pubkey` (never the index); the key -> index binding waits in Redis for POST /v1/channels."""
     found = await _listed_endpoint(session, slug)
     if found is None:
         return _not_found()
     endpoint, payout_address = found
     if not channels_accepted_on(endpoint):
         return _disabled(endpoint)
+    if not endpoint.private_402_enabled:
+        try:
+            params = channel_params(endpoint, payout_address, get_settings())
+        except ChannelError as exc:
+            return _channel_error(exc)
+        return JSONResponse(content=params.model_dump(mode="json"))
     try:
-        params = channel_params(endpoint, payout_address, get_settings())
+        channel_params(endpoint, payout_address, get_settings())  # same refusals before an index is spent
     except ChannelError as exc:
         return _channel_error(exc)
-    return JSONResponse(content=params.model_dump(mode="json"))
+    try:
+        derived = await allocate_derived_address(endpoint)
+    except PrivateAddressError as exc:
+        return _unavailable(exc.error, exc.message)
+    try:
+        await bind_channel_params(redis, endpoint.slug, derived)
+    except RedisError:
+        logger.exception("channel params binding store unavailable")
+        return _unavailable("service_unavailable", "channel params are temporarily unavailable")
+    params = channel_params(endpoint, payout_address, get_settings(), merchant_pubkey=derived.xonly_pubkey)
+    return JSONResponse(content=params.model_dump(mode="json"), headers={"Cache-Control": "no-store"})
 
 
 def get_channel_lookup(request: Request) -> ChainLookup:
@@ -183,16 +221,42 @@ async def open_channel(
     body: ChannelOpenIn,
     session: DbSession,
     engine: Annotated[PaymentVerifier, Depends(get_engine)],
+    redis: Annotated[Redis, Depends(get_redis)],
 ) -> JSONResponse:
-    """Record a channel ONLY from 02's VerifiedOpen (exact script, amount and >= 1 confirmation)."""
+    """Record a channel ONLY from 02's VerifiedOpen (exact script, amount and >= 1 confirmation).
+
+    kasgate-private-402-v1: for a Private 402 endpoint `merchant_pubkey` must be a key GET /v1/channels/params handed
+    out for this slug; the channel row stores its HD index (`private_hd_index`, unique per slug).
+    """
     found = await _listed_endpoint(session, body.slug)
     if found is None:
         return _not_found()
     endpoint, payout_address = found
     if not channels_accepted_on(endpoint):
         return _disabled(endpoint)
+    private_index: int | None = None
+    merchant_pubkey: str | None = None
+    if endpoint.private_402_enabled:
+        if body.merchant_pubkey is None:
+            return _private_channel_error("send the merchant_pubkey of the channel params used for this channel")
+        try:
+            derived = await load_channel_binding(redis, endpoint.slug, body.merchant_pubkey)
+        except RedisError:
+            logger.exception("channel params binding store unavailable")
+            return _unavailable("service_unavailable", "channel registration is temporarily unavailable")
+        if derived is None or not merchant_key_matches(endpoint, derived):
+            return _private_channel_error("merchant_pubkey was not issued for this endpoint by GET /v1/channels/params")
+        private_index, merchant_pubkey = derived.index, derived.xonly_pubkey
     try:
-        params = channel_params(endpoint, payout_address, get_settings())
+        params = channel_params(endpoint, payout_address, get_settings(), merchant_pubkey=merchant_pubkey)
+    except ChannelError as exc:
+        return _channel_error(exc)
+    if body.merchant_pubkey is not None and body.merchant_pubkey != params.merchant_pubkey:
+        return JSONResponse(
+            status_code=422,
+            content={"error": "merchant_pubkey_mismatch", "message": "merchant_pubkey is not this endpoint's key"},
+        )
+    try:
         verified = await verify_open(cast(ChannelNode, engine), get_channel_lookup(request), params, body)
     except ChannelError as exc:
         return _channel_error(exc)
@@ -210,6 +274,7 @@ async def open_channel(
         merchant_pubkey=verified.merchant_pubkey,
         price_sompi=params.price_sompi,
         status=ChannelStatus.OPEN,
+        private_hd_index=private_index,
     )
     session.add(channel)
     try:
@@ -232,7 +297,16 @@ async def open_channel(
         source_id=channel.covenant_id,
     )
     await session.commit()
+    if merchant_pubkey is not None:
+        try:
+            await drop_channel_binding(redis, endpoint.slug, merchant_pubkey)
+        except RedisError:
+            logger.warning("could not drop the channel params binding; the unique channel index still blocks reuse")
     return JSONResponse(status_code=201, content={"channel_id": channel.covenant_id})
+
+
+def _private_channel_error(message: str) -> JSONResponse:
+    return JSONResponse(status_code=422, content={"error": "private_channel_key_unknown", "message": message})
 
 
 # ---------------------------------------------------------------- merchant API

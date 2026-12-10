@@ -30,7 +30,7 @@ from app.private402 import (
     request_target,
     validate_hd_xpub,
 )
-from app.schemas import HEADER_PAYMENT_REQUIRED, HEADER_PREPAID_DEBIT, prepaid_body_hash
+from app.schemas import HEADER_PAYMENT_REQUIRED, HEADER_PREPAID_DEBIT, PaymentRequired, prepaid_body_hash
 from app.security import (
     PRIVATE_RATE_LIMIT_STATE,
     RATE_LIMIT_KEY_PREFIX,
@@ -105,6 +105,9 @@ def xpub_variant(
     return b58check(bytes(payload))
 
 
+OTHER_XPUB = xpub_variant(key=bytes.fromhex("0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"))
+
+
 async def make_private(
     maker: async_sessionmaker[AsyncSession], slug: str, *, enabled: bool = True, **values: Any
 ) -> None:
@@ -112,7 +115,7 @@ async def make_private(
         await session.execute(
             update(Endpoint)
             .where(Endpoint.slug == slug)
-            .values(private_402_enabled=enabled, private_pubkey=PUBKEY, private_hd_xpub=XPUB, **values)
+            .values(**{"private_402_enabled": enabled, "private_pubkey": PUBKEY, "private_hd_xpub": XPUB, **values})
         )
         await session.commit()
 
@@ -123,7 +126,8 @@ async def shop(sessionmaker: async_sessionmaker[AsyncSession]) -> Seed:
     seed = await seed_endpoint(sessionmaker)
     await add_endpoint(sessionmaker, seed.merchant_id, "cheap")
     await add_endpoint(sessionmaker, seed.merchant_id, "plain")
-    await make_private(sessionmaker, "cheap")
+    # "cheap" holds a different account key: one xpub belongs to one endpoint (PR 3 review item 5).
+    await make_private(sessionmaker, "cheap", private_hd_xpub=OTHER_XPUB)
     return seed
 
 
@@ -324,7 +328,6 @@ async def test_create_private_endpoint_and_read_it_back(client: httpx.AsyncClien
 @pytest.mark.parametrize(
     ("overrides", "code"),
     [
-        ({"prepaid_only": False, "price_sompi": 100_000_000}, "private_unsupported"),
         ({"price_sompi": None, "price_currency": "USD", "price_usd_micros": 10_000}, "private_unsupported"),
         (
             {
@@ -387,7 +390,6 @@ async def test_update_enable_and_merged_row_rules(
     assert response.status_code == 200, response.text
     assert response.json()["private_402_enabled"] is True
     for change, code in (
-        ({"prepaid_only": False, "price_sompi": 100_000_000}, "private_unsupported"),
         ({"private_pubkey": None}, "private_keys_required"),
         ({"private_hd_xpub": None}, "private_keys_required"),
         ({"private_hd_xpub": xpub_variant(depth=2)}, "private_hd_xpub_invalid"),
@@ -397,6 +399,10 @@ async def test_update_enable_and_merged_row_rules(
         assert response.json()["error"] == code
     row = await stored(sessionmaker, "plain")
     assert row.prepaid_only is True and row.private_pubkey == PUBKEY and row.private_hd_xpub == XPUB
+    # PR 3: a private endpoint may take on-chain payments (to HD-derived addresses).
+    response = await client.patch(url, json={"prepaid_only": False, "price_sompi": 100_000_000}, headers=auth)
+    assert response.status_code == 200, response.text
+    assert response.json()["prepaid_only"] is False and response.json()["private_402_enabled"] is True
     response = await client.patch(url, json={"private_402_enabled": None}, headers=auth)
     assert response.status_code == 422
     response = await client.patch(url, json={"private_402_enabled": False, "private_pubkey": None}, headers=auth)
@@ -505,32 +511,43 @@ async def test_unknown_method_on_a_private_endpoint_keeps_405_for_plain_requests
     assert response.status_code == 405
 
 
-# ---------------------------------------------------------------- fail closed until PR 3
+# ---------------------------------------------------------------- PR 3: on-chain private endpoints
 
 
-async def test_private_endpoint_that_is_not_prepaid_only_issues_no_on_chain_offer(
+async def test_private_endpoint_that_is_not_prepaid_only_pays_a_derived_address(
     client: httpx.AsyncClient, shop: Seed, sessionmaker: async_sessionmaker[AsyncSession], upstream: Upstream
 ) -> None:
     await make_private(sessionmaker, "weather")
-    for response in (
-        await client.get("/p/weather"),
-        await client.post("/p/weather", content=envelope_bytes(), headers={ENCRYPTED: "1"}),
-        await client.get("/v1/quote/weather"),
+    derived = [
+        "kaspatest:qrrg3turpmj0a07puu2aetykrlrrucayl6a688v48fc08frjxce0qzyrpq8xr",
+        "kaspatest:qzrx3r2u9dyku4wssn6h8fhcv30y8s643eqswls5tx9ecqrv8tklx6tcvk70j",
+    ]
+    for response, address in zip(
+        (
+            await client.get("/p/weather"),
+            await client.post("/p/weather", content=envelope_bytes(), headers={ENCRYPTED: "1"}),
+        ),
+        derived,
+        strict=True,
     ):
-        assert response.status_code == 503, response.text
-        assert response.json()["error"] == "private_addresses_unavailable"
-        assert HEADER_PAYMENT_REQUIRED not in response.headers
+        assert response.status_code == 402, response.text
+        assert PaymentRequired.from_header(response.headers[HEADER_PAYMENT_REQUIRED]).payTo == address
+        assert response.json()["extensions"]["kasgate"]["private402"] == METADATA
     assert upstream.requests == []
 
 
-async def test_private_endpoints_take_no_channels_until_pr3(
+async def test_only_prepaid_only_private_endpoints_take_no_channels(
     shop: Seed, sessionmaker: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(channel_gateway, "channels_enabled", lambda: True)
     row = await stored(sessionmaker, "cheap")
     row.channels_enabled = True
     assert channel_gateway.channels_accepted_on(row) is False
+    row.prepaid_only = False
+    # PR 3 review item 2: channels stay off on every private endpoint until both SDKs send merchant_pubkey.
+    assert channel_gateway.channels_accepted_on(row) is False
     row.private_402_enabled = False
+    row.prepaid_only = True
     assert channel_gateway.channels_accepted_on(row) is True
 
 

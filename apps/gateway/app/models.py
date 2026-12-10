@@ -315,6 +315,8 @@ class Settlement(Base):
     payment_identifier: Mapped[str | None] = mapped_column(String(128), nullable=True)
     request_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     k402_payment_id: Mapped[str | None] = mapped_column(String(18), nullable=True)
+    # kasgate-private-402-v1 (0019): the per-session HD index whose derived address this payment paid (output 0).
+    private_hd_index: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     delivery_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
     # CONTRACT v2.14: outcome of the last delivery (see DELIVERY_OUTCOMES), why it failed, the merchant's
     # failed-delivery credit policy at settle time (NULL = this payment is never credited), and when a still-
@@ -373,6 +375,10 @@ class Settlement(Base):
         CheckConstraint(f"delivery_failure IN ({_sql_list(DELIVERY_FAILURES)})", name="delivery_failure_known"),
         CheckConstraint(DELIVERY_FAILURE_IFF_FAILED_SQL, name="delivery_failure_iff_failed"),
         CheckConstraint(f"failed_delivery_credit_policy IN ({_sql_list(CREDIT_POLICIES)})", name="credit_policy_known"),
+        CheckConstraint(
+            f"private_hd_index IS NULL OR private_hd_index BETWEEN 0 AND {PRIVATE_HD_INDEX_MAX}",
+            name="private_hd_index",
+        ),
     )
 
 
@@ -1074,7 +1080,8 @@ class Channel(TimestampMixin, Base):
     script_public_key: Mapped[str] = mapped_column(Text, nullable=False)
     merchant_pubkey: Mapped[str] = mapped_column(CHAR(64), nullable=False)
     price_sompi: Mapped[int] = mapped_column(BigInteger, nullable=False)
-    # kasgate-private-402-v1 (0018): the HD index of this channel's derived merchant address; PR 3 sets it.
+    # kasgate-private-402-v1 (0018): the HD index of this channel's derived merchant address (Phase 4A PR 3), unique
+    # per slug (0019). Merchant-facing only: never part of the buyer-facing channel params.
     private_hd_index: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
 
     __table_args__ = (
@@ -1083,6 +1090,13 @@ class Channel(TimestampMixin, Base):
         Index("ix_channels_merchant_id", "merchant_id"),
         Index("uq_channels_funding_tx_id_output_index", "funding_tx_id", "output_index", unique=True),
         Index("ix_channels_close_tx_id", "close_tx_id"),
+        Index(
+            "uq_channels_slug_private_hd_index",
+            "slug",
+            "private_hd_index",
+            unique=True,
+            postgresql_where="private_hd_index IS NOT NULL",
+        ),
         Index("ix_channels_open", "covenant_id", postgresql_where="status = 'open'"),
         # Operator statement window (P3 0016): closed/refunded channels by updated_at.
         Index(
@@ -1098,3 +1112,20 @@ class Channel(TimestampMixin, Base):
             name="private_hd_index",
         ),
     )
+
+
+class PrivateHdXpubUse(Base):
+    """kasgate-private-402-v1 (0020): every account xpub identity ever saved on an endpoint, kept permanently.
+
+    Keyed by the decoded identity (version bytes dropped, so kpub and ktub forms of one key are one row) and owned by
+    the first endpoint that saved it. Rows are never deleted or reassigned, so an xpub that leaves its endpoint (cleared
+    or replaced) can never be saved on a different endpoint and restart at index 0.
+    """
+
+    __tablename__ = "private_hd_xpub_uses"
+
+    identity: Mapped[bytes] = mapped_column(LargeBinary, primary_key=True)
+    endpoint_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("endpoints.id", ondelete="RESTRICT"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
