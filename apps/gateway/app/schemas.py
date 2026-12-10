@@ -960,19 +960,27 @@ class X402ErrorBody(StrictModel):
         "payout_replayed",
         "payout_abandoned",
         "too_many_attempts",
+        # kasgate-private-402-v1 (Phase 4A)
+        "private_not_enabled",
+        "private_method_unsupported",
+        "private_envelope_invalid",
+        "private_addresses_unavailable",
     ]
     message: str
     k402: Literal["0.2"] | None = None
     accepts: list[PaymentOffer] | None = None
     trial: "TrialOffer | None" = None
     """Present on a 402 from an endpoint with free trial calls; mirrors X-KasGate-Trial-Offer."""
+    extensions: dict[str, Any] | None = None
+    """kasgate-private-402-v1: on a 402 from a Private 402 endpoint, `{"kasgate": {"private402": {v, pubkey, kid}}}`."""
 
     @model_serializer(mode="wrap")
     def _omit_absent_trial(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        """``trial`` is additive: leave it out of every error body that carries no offer (keeps the v2.x bodies)."""
+        """``trial`` and ``extensions`` are additive: leave them out of every error body that carries none."""
         data: dict[str, Any] = handler(self)
-        if data.get("trial") is None:
-            data.pop("trial", None)
+        for key in ("trial", "extensions"):
+            if data.get(key) is None:
+                data.pop(key, None)
         return data
 
 
@@ -1123,6 +1131,18 @@ def _default_methods() -> list[HttpMethod]:
     return ["GET"]
 
 
+# kasgate-private-402-v1: X25519 public key, 64 lowercase hex (32 bytes).
+PrivatePubkey = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+
+
+class Private402Metadata(StrictModel):
+    """kasgate-private-402-v1: the published seller key; `kid` = first 16 hex of SHA-256(raw 32 pubkey bytes)."""
+
+    v: Literal[1] = 1
+    pubkey: str
+    kid: str
+
+
 class EndpointCreate(StrictModel):
     name: str = Field(min_length=1, max_length=120)
     slug: Annotated[str, Field(pattern=SLUG_RE)] | None = None
@@ -1155,6 +1175,12 @@ class EndpointCreate(StrictModel):
     prepaid_expiry_days: PrepaidExpiryDays | None = None
     """CONTRACT v2.13: prepaid credit bought through this endpoint expires this many days after the latest deposit;
     None = use the merchant default (`MerchantRead.prepaid_expiry_days`)."""
+    private_402_enabled: bool = False
+    """kasgate-private-402-v1 (testnet-10): encrypted request/response bodies; needs both keys below."""
+    private_pubkey: PrivatePubkey | None = None
+    """The seller's X25519 public key (64 lowercase hex). The private key never leaves the seller."""
+    private_hd_xpub: str | None = None
+    """Account-level (m/44'/111111'/0') watch-only kpub/ktub; checked on save (422 private_hd_xpub_invalid)."""
 
     @field_validator("upstream_url")
     @classmethod
@@ -1239,6 +1265,11 @@ class EndpointUpdate(StrictModel):
     trial_daily_cap: TrialDailyCap | None = None
     prepaid_expiry_days: PrepaidExpiryDays | None = None
     """CONTRACT v2.13: send null to fall back to the merchant default."""
+    private_402_enabled: bool | None = None
+    private_pubkey: PrivatePubkey | None = None
+    """kasgate-private-402-v1: set or clear (null; refused while Private 402 is enabled)."""
+    private_hd_xpub: str | None = None
+    """kasgate-private-402-v1: set or clear (null; refused while Private 402 is enabled)."""
 
     @field_validator("upstream_url")
     @classmethod
@@ -1307,6 +1338,9 @@ class EndpointRead(ReadModel):
     free_trial_calls: int = 0
     trial_daily_cap: int = TRIAL_DAILY_CAP_DEFAULT
     prepaid_expiry_days: int | None = None
+    private_402_enabled: bool = False
+    private_pubkey: str | None = None
+    private_hd_xpub: str | None = None
     created_at: datetime
     updated_at: datetime
     node_health: "NodeHealth | None" = None
@@ -1673,6 +1707,8 @@ class DirectoryEntry(BaseModel):
     seller: SellerInfo
     channel_price_sompi: int | None = None
     """Effective channel increment when the endpoint is channel-eligible, otherwise null (KasRelay P3 c2)."""
+    private402: Private402Metadata | None = Field(default=None, exclude_if=lambda value: value is None)
+    """kasgate-private-402-v1: the seller key when Private 402 is enabled; omitted (never null) otherwise."""
 
 
 class DirectoryManifest(BaseModel):
@@ -1736,6 +1772,8 @@ class CatalogEndpoint(StrictModel):
     seller: SellerInfo
     channel_price_sompi: int | None = None
     """Effective channel increment when the endpoint is channel-eligible, otherwise null (KasRelay P3 c2)."""
+    private402: Private402Metadata | None = Field(default=None, exclude_if=lambda value: value is None)
+    """kasgate-private-402-v1: the seller key when Private 402 is enabled; omitted (never null) otherwise."""
 
 
 class ReceiptPubkey(StrictModel):

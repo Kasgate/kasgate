@@ -161,7 +161,7 @@ async def test_quote_catalog_directory_and_402_expose_effective_increment(
         headers=bearer(seeded),
     )
     assert created.status_code == 201, created.text
-    await redis.delete("kasgate:catalog:v3", "kasgate:directory:v3")
+    await redis.delete("kasgate:catalog:v4", "kasgate:directory:v4")
     # Not eligible while CHANNELS_ENABLED is off: public fields are null, CRUD still shows the stored value.
     quote = await client.get("/v1/quote/cps-public")
     assert quote.status_code == 200, quote.text
@@ -177,7 +177,7 @@ async def test_quote_catalog_directory_and_402_expose_effective_increment(
     assert created.json()["channel_price_sompi"] == CHEAP
 
     await _enable_channels(app, override_settings, sessionmaker, "cps-public")
-    await redis.delete("kasgate:catalog:v3", "kasgate:directory:v3")
+    await redis.delete("kasgate:catalog:v4", "kasgate:directory:v4")
     # Eligible: public surfaces show the effective increment; the kaspa-exact amount stays price_sompi.
     quote = await client.get("/v1/quote/cps-public")
     assert quote.status_code == 200, quote.text
@@ -208,7 +208,7 @@ async def test_quote_catalog_directory_and_402_expose_effective_increment(
         headers=bearer(seeded),
     )
     assert fallback.status_code == 201
-    await redis.delete("kasgate:catalog:v3", "kasgate:directory:v3")
+    await redis.delete("kasgate:catalog:v4", "kasgate:directory:v4")
     quote = await client.get("/v1/quote/cps-fallback")
     assert quote.json()["channel_price_sompi"] == PRICE_SOMPI
     catalog = await client.get("/v1/catalog/cps-fallback")

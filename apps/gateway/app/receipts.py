@@ -11,7 +11,6 @@ import hashlib
 import logging
 import os
 import re
-from collections.abc import MutableMapping
 from datetime import UTC, datetime
 from typing import Annotated, Any, Final, Literal
 
@@ -25,6 +24,7 @@ from starlette.types import Receive, Scope, Send
 from app.bip340 import public_key_from_secret, sign_schnorr, tagged_hash
 from app.config import Settings, get_settings
 from app.deps import get_redis
+from app.private402 import request_target
 from app.schemas import (
     HEADER_PAYMENT_RESPONSE,
     HEADER_PREPAID_RECEIPT,
@@ -489,13 +489,7 @@ def _request_sha256(request: Request) -> str | None:
     body_hash = getattr(request.state, "body_sha256", None)
     if not isinstance(body_hash, str):
         body_hash = hashlib.sha256(b"").hexdigest()
-    scope: MutableMapping[str, Any] = request.scope
-    raw_path = scope.get("raw_path")
-    path = raw_path.decode("latin-1").split("?", 1)[0] if isinstance(raw_path, bytes) else request.url.path
-    query = scope.get("query_string", b"")
-    query_text = query.decode("latin-1") if isinstance(query, bytes) else ""
-    target = path + (f"?{query_text}" if query_text else "")
-    return request_fingerprint(request.method, target, body_hash)
+    return request_fingerprint(request.method, request_target(request.scope), body_hash)
 
 
 router = APIRouter(prefix="/v1", tags=["public"])

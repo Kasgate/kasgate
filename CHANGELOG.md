@@ -4,6 +4,27 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
 
 ## Unreleased
 
+### Added: Private 402 gateway (Phase 4A PR 2, testnet-10)
+
+- Migration `0018_private_402`: `endpoints.private_402_enabled`, `private_pubkey`, `private_hd_xpub`,
+  `private_hd_next_index` and `channels.private_hd_index`, with check constraints and no new index.
+- Merchant API accepts the Private 402 fields; enable rules on the merged row (422 `private_testnet_only`,
+  `private_unsupported`, `private_keys_required`, `private_hd_xpub_invalid` with full kpub/ktub account-level checks).
+- `private402 = {v, pubkey, kid}` in `/v1/directory`, `/v1/catalog`, `/.well-known/x402` and the top-level
+  `extensions.kasgate` of 402 bodies (cache keys bumped to v4); omitted when disabled.
+- `/p/{slug}`: enabled check (400 `private_not_enabled`), HEAD/OPTIONS check (400 `private_method_unsupported`) and
+  envelope shape check (400 `private_envelope_invalid`) before any 402 or payment; blind forwarding with exactly one
+  gateway `X-KasGate-Request-Target` and `X-KasGate-Encrypted: 1`; every client copy of `X-KasGate-Request-Target`,
+  `X-KasGate-Private-Index` and `X-KasGate-Encrypted` stripped case-insensitively.
+- Encrypted requests: caller IP hashed (`HMAC-SHA256`, daily rotating process secret) for rate limits and cleared from
+  the ASGI scope before logging; no body logging.
+- Fail closed until PR 3: Private 402 only on `prepaid_only` endpoints; a private non-`prepaid_only` row gets 503
+  `private_addresses_unavailable` and private endpoints take no channels. HD derivation, per-session `payTo` and
+  per-channel merchant keys are PR 3.
+- CONTRACTS: 05's L-B to L-E wording (check order before 402/payment, one seller-visible request target and the plaintext
+  `private_envelope_invalid` when the response key cannot be derived, `upstream-status` validity, `PrivateResponseInvalid`
+  for 502 `upstream_response_too_large`, response-key wording, `kid` check is integrity only) and PR 2 implementation notes.
+
 ### Added: Private 402 contract (Phase 4A PR 1, CONTRACTS only)
 
 - New section "CONTRACT kasgate-private-402-v1" in [docs/CONTRACTS.md](docs/CONTRACTS.md): envelope format and AAD,
