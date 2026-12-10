@@ -4,6 +4,13 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
 
 ## Unreleased
 
+### Added: Private 402 contract (Phase 4A PR 1, CONTRACTS only)
+
+- New section "CONTRACT kasgate-private-402-v1" in [docs/CONTRACTS.md](docs/CONTRACTS.md): envelope format and AAD,
+  `X-KasGate-Encrypted: 1`, metadata publication, blind routing and the envelope shape check, receipts hashed over
+  ciphertext, no-body and no-caller-IP logging, and HD-derived per-session/per-channel seller addresses
+  (Private 402 endpoints only in 4A). Testnet-10 only. No code and no migration; migration 0018 is PR 2.
+
 ### Added: JS channel buyer p2b and review fixes
 
 - `packages/js-client` `ChannelBuyer` opens a kasgate-channels-v1 funding transaction (params pins, local redeem,
