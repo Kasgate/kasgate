@@ -176,6 +176,50 @@ export class ReceiptMissing extends KasGateError {
   }
 }
 
+/** Base class for kasgate-private-402-v1 (Private 402) failures. */
+export class PrivateModeError extends KasGateError {}
+
+/**
+ * privateMode is on but the endpoint publishes no usable private402 key, or the
+ * method cannot be encrypted (HEAD, OPTIONS). Nothing was sent in plaintext.
+ */
+export class PrivateModeUnavailable extends PrivateModeError {}
+
+/**
+ * Two visible copies of private402 (PAYMENT-REQUIRED, the 402 body, the directory,
+ * the catalog) differ, or a pinned seller_pub/kid differs from the gateway's copy.
+ * The call fails closed before anything is paid.
+ */
+export class PrivateKeyMismatch extends PrivateModeError {}
+
+/**
+ * The request was encrypted, and a non-402 response either lacks
+ * `X-KasGate-Encrypted: 1` or fails decryption or AAD verification. The body is
+ * never returned as data. `status` is the HTTP status; `code` is the gateway
+ * error code from a plaintext JSON error body, or null.
+ */
+export class PrivateResponseInvalid extends PrivateModeError {
+  readonly status: number;
+  readonly code: string | null;
+  readonly response: Response | undefined;
+  constructor(status: number, code: string | null, message: string, response?: Response) {
+    super(`private response invalid (HTTP ${status}${code === null ? "" : `, ${code}`}): ${message}`);
+    this.status = status;
+    this.code = code;
+    this.response = response;
+  }
+}
+
+/** An envelope, key or inner plaintext failed a kasgate-private-402-v1 check. */
+export class PrivateEnvelopeError extends PrivateModeError {
+  /** Set when the envelope parsed and only an unknown field was the fault. */
+  readonly envelope: import("./private402.js").PrivateEnvelope | undefined;
+  constructor(message: string, envelope?: import("./private402.js").PrivateEnvelope) {
+    super(message);
+    this.envelope = envelope;
+  }
+}
+
 /** Extract (code, message) from an X402ErrorBody JSON body, tolerating anything else. */
 export function errorDetailsFromText(text: string): [string, string] {
   try {
