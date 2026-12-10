@@ -31,6 +31,7 @@ from .client import (
     KasGateClient,
     PaymentReceipt,
     prepaid_receipt_of,
+    private_call_of,
     receipt_of,
     trial_receipt_of,
 )
@@ -89,6 +90,11 @@ from .exceptions import (
     PaymentReplayedError,
     PaymentStatusUnknownError,
     PriceCapExceededError,
+    PrivateEnvelopeInvalid,
+    PrivateError,
+    PrivateKeyMismatch,
+    PrivateModeUnavailable,
+    PrivateResponseInvalid,
     ProtocolMismatchError,
     RpcError,
     TransactionBuildError,
@@ -99,9 +105,22 @@ from .receipt import (
     DeliveryReceipt,
     ReceiptSigningPubkey,
     normalize_request_target,
+    receipt_body_of,
     request_sha256,
     verify_receipt,
 )
+from .private402 import (
+    ENCRYPTED_CONTENT_TYPE,
+    HEADER_ENCRYPTED,
+    HEADER_PRIVATE_INDEX,
+    HEADER_REQUEST_TARGET,
+    PRIVATE_EXTENSION,
+    PRIVATE_SCHEME,
+    Private402Info,
+    PrivateCallInfo,
+    compute_kid,
+)
+from .private_seller import Private402Seller, SellerKey
 from .prepaid import (
     HEADER_BALANCE_SIGNATURE,
     HEADER_BALANCE_TIMESTAMP,
@@ -167,6 +186,24 @@ from .trials import (
 )
 
 __all__ = [
+    "ENCRYPTED_CONTENT_TYPE",
+    "HEADER_ENCRYPTED",
+    "HEADER_PRIVATE_INDEX",
+    "HEADER_REQUEST_TARGET",
+    "PRIVATE_EXTENSION",
+    "PRIVATE_SCHEME",
+    "Private402Info",
+    "Private402Seller",
+    "PrivateCallInfo",
+    "PrivateEnvelopeInvalid",
+    "PrivateError",
+    "PrivateKeyMismatch",
+    "PrivateModeUnavailable",
+    "PrivateResponseInvalid",
+    "SellerKey",
+    "compute_kid",
+    "private_call_of",
+    "receipt_body_of",
     "ChannelBuyer",
     "ChannelMerchant",
     "CloseResult",

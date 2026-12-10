@@ -1,0 +1,467 @@
+"""Private 402 (kasgate-private-402-v1) buyer flow against a fake gateway + the real seller helper, per CONTRACTS."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+from typing import Any
+
+import httpx
+import pytest
+from conftest import PAYER_KEY, FakeGateway, make_utxo, static_utxos
+from private402_support import SLUG, PrivateGatewayWrapper
+from test_prepaid import PrepaidGateway
+from test_trials import TrialGateway
+
+import kasgate_client as sdk
+from kasgate_client import (
+    ConfigurationError,
+    KasGateClient,
+    PaymentRejectedError,
+    PrivateKeyMismatch,
+    PrivateModeUnavailable,
+    PrivateResponseInvalid,
+    private_call_of,
+    receipt_body_of,
+    receipt_of,
+    verify_receipt,
+)
+from kasgate_client.receipt import parse_x_kasgate_receipt_header
+
+SECRET = "attack at dawn: the plaintext the gateway must never see"
+URL = f"/p/{SLUG}/search?q=kaspa"
+
+
+def make(wrapper: PrivateGatewayWrapper, **kwargs: Any) -> KasGateClient:
+    http = httpx.AsyncClient(transport=httpx.MockTransport(wrapper), base_url="http://gateway.test")
+    kwargs.setdefault("private_mode", True)
+    return KasGateClient(
+        PAYER_KEY,
+        utxo_provider=static_utxos([make_utxo(0, 500 * 100_000_000)]),
+        http_client=http,
+        **kwargs,
+    )
+
+
+@pytest.fixture
+async def onchain() -> Any:
+    wrapper = PrivateGatewayWrapper(FakeGateway())
+    yield wrapper
+    await wrapper.aclose()
+
+
+def never_plaintext(wrapper: PrivateGatewayWrapper) -> None:
+    for request in wrapper.p_requests:
+        assert SECRET.encode() not in request.content
+        assert request.headers["content-type"] == "application/kasgate-encrypted+json"
+        assert request.headers.get_list("x-kasgate-encrypted") == ["1"]
+
+
+# ------------------------------------------------------------------ happy paths
+
+
+async def test_paid_post_is_encrypted_end_to_end_and_receipt_verifies_over_ciphertext(onchain) -> None:
+    client = make(
+        onchain, verify_receipt=True, receipt_signing_pubkey=onchain.receipt_pubkey, verify_response_hash=True
+    )
+    response = await client.post(URL, json={"secret": SECRET}, headers={"X-Trace": "t1"})
+
+    assert response.status_code == 200
+    echoed = response.json()
+    assert json.loads(echoed["body"]) == {"secret": SECRET}
+    assert echoed["content_type"] == "application/json" and echoed["method"] == "POST"
+    assert response.headers["content-type"] == "application/json"
+    assert "x-kasgate-encrypted" not in response.headers and "x-seller-secret" not in response.headers
+
+    # 402 probe and paid retry: two sends, two different envelopes, gateway never saw plaintext
+    assert len(onchain.p_requests) == 2
+    assert onchain.p_requests[0].content != onchain.p_requests[1].content
+    assert "PAYMENT-SIGNATURE" in onchain.p_requests[1].headers and onchain.p_requests[1].headers["X-Trace"] == "t1"
+    never_plaintext(onchain)
+    seen = onchain.upstream.seen[0]
+    assert seen["headers"]["x-kasgate-request-target"] == URL
+    assert "x-kasgate-encrypted" not in seen["headers"]
+
+    info = private_call_of(response)
+    assert info is not None and info.kid == onchain.key.kid and info.pubkey == onchain.key.pubkey
+    assert info.response_envelope == onchain.last_response_body
+    assert info.request_envelope == onchain.p_requests[1].content
+    assert SECRET not in repr(info)
+    paid = receipt_of(response)
+    assert paid is not None and paid.response_sha256 == hashlib.sha256(info.response_envelope).hexdigest()
+    assert paid.response_hash_match is True
+
+    # the standalone verifier hashes the envelope bytes as received, not the decrypted body
+    receipt = parse_x_kasgate_receipt_header(response.headers["X-KasGate-Receipt"])
+    assert receipt is not None
+    assert verify_receipt(receipt, response, onchain.receipt_pubkey) == receipt
+    assert receipt_body_of(response) == info.response_envelope
+    with pytest.raises(sdk.ReceiptInvalid):
+        verify_receipt(receipt, response.content, onchain.receipt_pubkey)
+    assert receipt.request_sha256 == sdk.request_sha256("POST", URL, info.request_envelope)
+    await client.aclose()
+
+
+async def test_get_without_body_still_sends_an_envelope_with_empty_b(onchain) -> None:
+    client = make(onchain)
+    response = await client.get(f"/p/{SLUG}/items?")
+    assert response.status_code == 200
+    assert response.json()["body"] == "" and response.json()["content_type"] is None
+    assert onchain.upstream.seen[0]["headers"]["x-kasgate-request-target"] == f"/p/{SLUG}/items"
+    info = private_call_of(response)
+    assert info is not None and info.target == f"/p/{SLUG}/items" and info.method == "GET"
+    assert all(request.content for request in onchain.p_requests)
+    await client.aclose()
+
+
+async def test_delete_upstream_204_becomes_200_with_upstream_status(onchain) -> None:
+    client = make(onchain)
+    response = await client.delete(f"/p/{SLUG}/empty")
+    assert response.status_code == 200 and response.content == b""
+    info = private_call_of(response)
+    assert info is not None and info.upstream_status == 204
+    await client.aclose()
+
+
+async def test_encrypted_seller_error_is_decrypted_and_returned(onchain) -> None:
+    client = make(onchain)
+    response = await client.get(f"/p/{SLUG}/missing")
+    assert response.status_code == 404 and response.json() == {"error": "not_found"}
+    await client.aclose()
+
+
+async def test_upstream_exception_becomes_encrypted_500(onchain) -> None:
+    client = make(onchain, max_redeliveries=0)
+    response = await client.post(f"/p/{SLUG}/boom", content=b"x")
+    assert response.status_code == 500 and response.json()["error"] == "internal_error"
+    await client.aclose()
+
+
+async def test_per_call_private_mode_on_a_plain_client(onchain) -> None:
+    client = make(onchain, private_mode=False)
+    response = await client.post(URL, content=SECRET, private_mode=True)
+    assert response.status_code == 200 and response.json()["body"] == SECRET
+    never_plaintext(onchain)
+    await client.aclose()
+
+
+async def test_key_is_cached_per_slug(onchain) -> None:
+    client = make(onchain)
+    calls: list[str] = []
+    original = client._http.get
+
+    async def counting(url: Any, **kwargs: Any) -> httpx.Response:
+        calls.append(str(url))
+        return await original(url, **kwargs)
+
+    client._http.get = counting  # type: ignore[method-assign]
+    await client.get(f"/p/{SLUG}/a")
+    await client.get(f"/p/{SLUG}/b")
+    assert sum("/v1/catalog/" in c for c in calls) == 1
+    await client.aclose()
+
+
+# ------------------------------------------------------------------ no key / bad key: nothing is sent
+
+
+async def test_no_published_key_raises_and_sends_nothing(onchain) -> None:
+    onchain.catalog_copy = None
+    onchain.directory_copy = None
+    client = make(onchain)
+    with pytest.raises(PrivateModeUnavailable):
+        await client.post(URL, content=SECRET)
+    assert onchain.p_requests == []
+    await client.aclose()
+
+
+async def test_non_proxy_path_is_unavailable(onchain) -> None:
+    client = make(onchain)
+    with pytest.raises(PrivateModeUnavailable):
+        await client.get("/v1/other")
+    assert onchain.p_requests == []
+    await client.aclose()
+
+
+async def test_catalog_and_directory_copies_differ(onchain) -> None:
+    onchain.directory_copy = _other_copy()
+    client = make(onchain)
+    with pytest.raises(PrivateKeyMismatch):
+        await client.post(URL, content=SECRET)
+    assert onchain.p_requests == []
+    await client.aclose()
+
+
+@pytest.mark.parametrize(
+    "copy",
+    [
+        lambda pk, kid: {"v": 1, "pubkey": pk, "kid": hashlib.sha256(pk.encode()).hexdigest()[:16]},
+        lambda pk, kid: {"v": 1, "pubkey": pk[:62], "kid": kid},
+        lambda pk, kid: {"v": 2, "pubkey": pk, "kid": kid},
+        lambda pk, kid: None,
+    ],
+    ids=["kid-over-hex", "short-pubkey", "v2", "null"],
+)
+async def test_malformed_published_copy_fails_closed(onchain, copy) -> None:
+    onchain.directory_copy = None
+    client = make(onchain)
+    bad = copy(onchain.key.pubkey, onchain.key.kid)
+    onchain.catalog_copy = bad  # type: ignore[assignment]
+    if bad is None:  # "omitted, never null": a present null is a malformed copy
+        original = onchain.__call__
+
+        async def with_null(request: httpx.Request) -> httpx.Response:
+            if request.url.path == f"/v1/catalog/{SLUG}":
+                return httpx.Response(200, json={"slug": SLUG, "private402": None})
+            return await original(request)
+
+        client._http = httpx.AsyncClient(transport=httpx.MockTransport(with_null), base_url="http://gateway.test")
+    with pytest.raises(PrivateKeyMismatch):
+        await client.post(URL, content=SECRET)
+    assert onchain.p_requests == []
+    await client.aclose()
+
+
+def _other_copy() -> dict[str, Any]:
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+
+    other = sdk.SellerKey(X25519PrivateKey.generate())
+    return {"v": 1, "pubkey": other.pubkey, "kid": other.kid}
+
+
+@pytest.mark.parametrize("where", ["challenge_copy", "body_copy"])
+async def test_402_copy_mismatch_fails_before_paying(onchain, where) -> None:
+    setattr(onchain, where, _other_copy())
+    client = make(onchain)
+    with pytest.raises(PrivateKeyMismatch):
+        await client.post(URL, content=SECRET)
+    assert len(onchain.p_requests) == 1 and "PAYMENT-SIGNATURE" not in onchain.p_requests[0].headers
+    assert onchain.inner.signatures == []  # type: ignore[attr-defined]
+    assert client._private_keys == {}  # the cached key is dropped after a mismatch
+    await client.aclose()
+
+
+async def test_pinned_pubkey_and_kid_match(onchain) -> None:
+    client = make(onchain, private_pins={SLUG: onchain.key.pubkey.upper()})
+    assert (await client.get(f"/p/{SLUG}/a")).status_code == 200
+    client2 = make(onchain)
+    assert (await client2.get(f"/p/{SLUG}/a", private_pin=onchain.key.kid)).status_code == 200
+    await client.aclose()
+    await client2.aclose()
+
+
+@pytest.mark.parametrize("kind", ["pubkey", "kid"])
+async def test_pin_mismatch_fails_closed(onchain, kind) -> None:
+    other = _other_copy()
+    client = make(onchain, private_pins={SLUG: other[kind]})
+    with pytest.raises(PrivateKeyMismatch):
+        await client.post(URL, content=SECRET)
+    assert onchain.p_requests == []
+    await client.aclose()
+
+
+async def test_pinned_pubkey_works_without_published_copies(onchain) -> None:
+    onchain.catalog_copy = onchain.directory_copy = None
+    client = make(onchain)
+    response = await client.post(URL, content=SECRET, private_pin=onchain.key.pubkey)
+    assert response.json()["body"] == SECRET
+    onchain.catalog_copy = None
+    client2 = make(onchain)
+    with pytest.raises(PrivateModeUnavailable):  # a kid alone cannot encrypt
+        await client2.post(URL, content=SECRET, private_pin=onchain.key.kid)
+    await client.aclose()
+    await client2.aclose()
+
+
+def test_bad_pin_configuration() -> None:
+    with pytest.raises(ConfigurationError):
+        make(PrivateGatewayWrapper(FakeGateway()), private_pins={SLUG: "nothex"})
+
+
+async def test_head_options_and_pin_without_private_mode(onchain) -> None:
+    client = make(onchain)
+    for method in ("HEAD", "OPTIONS"):
+        with pytest.raises(ConfigurationError):
+            await client.request(method, f"/p/{SLUG}")
+    plain = make(onchain, private_mode=False)
+    with pytest.raises(ConfigurationError):
+        await plain.get(f"/p/{SLUG}", private_pin=onchain.key.kid)
+    assert onchain.p_requests == []
+    await client.aclose()
+    await plain.aclose()
+
+
+# ------------------------------------------------------------------ fail closed on the response
+
+
+async def test_plaintext_200_from_a_misconfigured_seller_is_never_data(onchain) -> None:
+    def plaintext(request: httpx.Request, forwarded: httpx.Response) -> httpx.Response:
+        return httpx.Response(200, json={"secret": "leaked"})
+
+    onchain.response_hook = plaintext
+    client = make(onchain)
+    with pytest.raises(PrivateResponseInvalid) as info:
+        await client.post(URL, content=SECRET)
+    assert info.value.status == 200 and info.value.code is None and "leaked" not in str(info.value)
+    await client.aclose()
+
+
+async def test_gateway_502_plaintext_carries_status_and_code(onchain) -> None:
+    onchain.inner.paid_handler = lambda request, parsed: httpx.Response(  # type: ignore[attr-defined]
+        502, json={"error": "upstream_error", "message": "boom"}
+    )
+    client = make(onchain, max_redeliveries=0)
+    with pytest.raises(PrivateResponseInvalid) as info:
+        await client.post(URL, content=SECRET)
+    assert (info.value.status, info.value.code) == (502, "upstream_error")
+    await client.aclose()
+
+
+async def test_private_not_enabled_is_raised(onchain) -> None:
+    onchain.enabled = False
+    client = make(onchain)
+    with pytest.raises(PrivateResponseInvalid) as info:
+        await client.post(URL, content=SECRET)
+    assert (info.value.status, info.value.code) == (400, "private_not_enabled")
+    await client.aclose()
+
+
+async def test_missing_request_target_plaintext_400_from_seller(onchain) -> None:
+    onchain.add_target = False
+    client = make(onchain)
+    with pytest.raises(PrivateResponseInvalid) as info:
+        await client.post(URL, content=SECRET)
+    assert (info.value.status, info.value.code) == (400, "private_request_target_missing")
+    await client.aclose()
+
+
+async def test_wrong_kid_at_the_gateway_is_private_envelope_invalid(onchain) -> None:
+    client = make(onchain)
+    client._private_keys[("http://gateway.test", SLUG)] = sdk.Private402Info.model_validate(_other_copy())
+    onchain.challenge_copy = onchain.body_copy = None
+    with pytest.raises(PrivateResponseInvalid) as info:
+        await client.post(URL, content=SECRET)
+    assert (info.value.status, info.value.code) == (400, "private_envelope_invalid")
+    assert client._private_keys == {}
+    await client.aclose()
+
+
+@pytest.mark.parametrize("value", [["true"], ["1", "1"], ["0"], []])
+async def test_encrypted_header_must_be_exactly_1(onchain, value) -> None:
+    def rewrite(request: httpx.Request, forwarded: httpx.Response) -> httpx.Response:
+        headers = [(k, v) for k, v in forwarded.headers.multi_items() if k.lower() != "x-kasgate-encrypted"]
+        headers += [("X-KasGate-Encrypted", v) for v in value]
+        return httpx.Response(forwarded.status_code, headers=headers, content=forwarded.content)
+
+    onchain.response_hook = rewrite
+    client = make(onchain)
+    with pytest.raises(PrivateResponseInvalid):
+        await client.post(URL, content=SECRET)
+    await client.aclose()
+
+
+async def test_tampered_response_envelope_fails(onchain) -> None:
+    def tamper(request: httpx.Request, forwarded: httpx.Response) -> httpx.Response:
+        env = json.loads(forwarded.content)
+        ct = bytearray(base64.urlsafe_b64decode(env["ct"] + "=" * (-len(env["ct"]) % 4)))
+        ct[0] ^= 1
+        env["ct"] = base64.urlsafe_b64encode(bytes(ct)).rstrip(b"=").decode()
+        return httpx.Response(forwarded.status_code, headers=forwarded.headers, content=json.dumps(env).encode())
+
+    onchain.response_hook = tamper
+    client = make(onchain)
+    with pytest.raises(PrivateResponseInvalid) as info:
+        await client.post(URL, content=SECRET)
+    assert info.value.status == 200 and info.value.code is None
+    await client.aclose()
+
+
+async def test_status_rewrite_by_the_gateway_fails(onchain) -> None:
+    onchain.response_hook = lambda request, forwarded: httpx.Response(
+        201, headers=forwarded.headers, content=forwarded.content
+    )
+    client = make(onchain)
+    with pytest.raises(PrivateResponseInvalid):
+        await client.post(URL, content=SECRET)
+    await client.aclose()
+
+
+async def test_replayed_response_for_a_new_request_fails(onchain) -> None:
+    client = make(onchain)
+    first = await client.post(URL, content=SECRET)
+    old = private_call_of(first)
+    assert old is not None
+
+    onchain.response_hook = lambda request, forwarded: httpx.Response(
+        200, headers=forwarded.headers, content=old.response_envelope
+    )
+    with pytest.raises(PrivateResponseInvalid):
+        await client.post(URL, content=SECRET)
+    await client.aclose()
+
+
+async def test_payment_errors_still_raise_as_payment_errors(onchain) -> None:
+    onchain.inner.paid_handler = lambda request, parsed: httpx.Response(  # type: ignore[attr-defined]
+        503, json={"error": "tx_rejected", "message": "no"}
+    )
+    client = make(onchain)
+    with pytest.raises(PaymentRejectedError):
+        await client.post(URL, content=SECRET)
+    await client.aclose()
+
+
+# ------------------------------------------------------------------ prepaid and trial paths
+
+
+async def test_prepaid_private_call_binds_the_envelope_and_decrypts() -> None:
+    inner = PrepaidGateway()
+    inner.balance = 10_000
+    wrapper = PrivateGatewayWrapper(inner)
+    client = make(wrapper, verify_receipt=True, receipt_signing_pubkey=wrapper.receipt_pubkey)
+    response = await client.prepaid_request("POST", URL, content=SECRET)
+    assert response.status_code == 200 and response.json()["body"] == SECRET
+    challenge = json.loads([r for r in inner.requests if r.url.path == "/v1/prepaid/challenge"][0].content)
+    sent = wrapper.p_requests[0].content
+    assert challenge["body_hash"] == sdk.prepaid_body_hash(sent)  # the debit is signed over the envelope bytes
+    assert len(wrapper.p_requests) == 1
+    never_plaintext(wrapper)
+    assert sdk.prepaid_receipt_of(response) is not None
+    await client.aclose()
+    await wrapper.aclose()
+
+
+async def test_trial_private_call_is_encrypted() -> None:
+    inner = TrialGateway()
+    wrapper = PrivateGatewayWrapper(inner)
+    client = make(wrapper)
+    response = await client.post(URL, content=SECRET)
+    assert response.status_code == 200 and response.json()["body"] == SECRET
+    assert sdk.trial_receipt_of(response) is not None and inner.signatures == []
+    trial_challenge = json.loads(inner.trial_requests[0].content)
+    trial_call = [r for r in wrapper.p_requests if "X-KasGate-Trial" in r.headers][0]
+    assert trial_challenge["body_hash"] == sdk.prepaid_body_hash(trial_call.content)
+    never_plaintext(wrapper)
+
+    strict = await client.trial_request("POST", URL, content=SECRET)
+    assert strict.json()["body"] == SECRET
+    await client.aclose()
+    await wrapper.aclose()
+
+
+async def test_sync_client_private_mode(onchain) -> None:
+    import asyncio
+
+    def run() -> httpx.Response:
+        client = sdk.KasGateSyncClient(
+            PAYER_KEY,
+            utxo_provider=static_utxos([make_utxo(0, 500 * 100_000_000)]),
+            http_client=httpx.AsyncClient(transport=httpx.MockTransport(onchain), base_url="http://gateway.test"),
+            private_mode=True,
+        )
+        try:
+            return client.post(URL, content=SECRET)
+        finally:
+            client.close()
+
+    response = await asyncio.to_thread(run)
+    assert response.json()["body"] == SECRET

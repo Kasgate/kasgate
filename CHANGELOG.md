@@ -4,6 +4,26 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
 
 ## Unreleased
 
+### Added: Python buyer SDK Private 402 (Phase 4A PR 4)
+
+- `packages/buyer-sdk` implements the kasgate-private-402-v1 buyer side: `private_mode` on `KasGateClient` (client
+  default or per call) for `request`, `prepaid_request` and `trial_request`. Bodies are sealed with X25519,
+  HKDF-SHA256 and ChaCha20-Poly1305 (request KDF, HPKE Auth-style response KDF, all-zero DH rejected, request/response
+  AAD with the buyer's normalized target, status and request-envelope SHA-256), with a fresh envelope per send and an
+  empty-`b` envelope for no-body calls. The published `private402` key is read from the catalog and directory before
+  anything is sent; pubkey/kid checks, copy mismatches (catalog, directory, `PAYMENT-REQUIRED`, 402 body) and optional
+  `private_pins`/`private_pin` fail closed (`PrivateKeyMismatch`). No key: `PrivateModeUnavailable`, nothing sent. A
+  non-402 response to an encrypted request that is not a valid encrypted response raises `PrivateResponseInvalid` with
+  the HTTP status and gateway error code, never returning the body.
+- Receipts for private calls are verified over the envelope bytes as received: `verify_receipt` accepts the response
+  (new `receipt_body_of`), and `private_call_of(response)` keeps both envelopes. Existing receipts are byte-compatible.
+- New `Private402Seller` (`private402Seller`) ASGI middleware and `SellerKey` (key file read locally, 0600 enforced):
+  strict `X-KasGate-Encrypted: 1`, AAD target only from `X-KasGate-Request-Target` (plaintext 400
+  `private_request_target_missing`), encrypted 400 `private_envelope_invalid` for unknown fields, AEAD failure or bad
+  `h`, 204/304 as 200 with `upstream-status`, buffered responses, no body logging.
+- Cross-implementation vectors at `packages/buyer-sdk/tests/vectors/private402_v1.json`, generated from the CONTRACTS
+  rules with raw primitives (throwaway keys) for the JS SDK (PR 5). New dependency: `cryptography>=42`. Testnet-10 only.
+
 ### Added: Private 402 contract (Phase 4A PR 1, CONTRACTS only)
 
 - New section "CONTRACT kasgate-private-402-v1" in [docs/CONTRACTS.md](docs/CONTRACTS.md): envelope format and AAD,

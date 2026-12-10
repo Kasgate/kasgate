@@ -237,3 +237,36 @@ class ChannelExpiringError(ChannelError):
 class ChannelSnapshotMissingError(ChannelError):
     """The merchant API did not return `merchant_pubkey` and `script_public_key` for the channel. The close is refused;
     the SDK never falls back to live gateway params."""
+
+
+
+class PrivateError(KasGateError):
+    """Base class of Private 402 (kasgate-private-402-v1) errors. Messages never carry plaintext or key material."""
+
+
+class PrivateModeUnavailable(PrivateError):
+    """`private_mode` is on but the endpoint publishes no usable `private402` key. Nothing was sent to the endpoint."""
+
+
+class PrivateKeyMismatch(PrivateError):
+    """A published `private402` copy is malformed, two visible copies differ, or a pinned key differs: fail closed."""
+
+
+class PrivateEnvelopeInvalid(PrivateError):
+    """An envelope or its inner `{h, b}` message is malformed, or decryption/AAD verification failed."""
+
+
+class PrivateResponseInvalid(PrivateError):
+    """The response to an encrypted request is not a valid encrypted response (CONTRACTS SDK fail-closed rule).
+
+    Raised for any non-402 response that lacks `X-KasGate-Encrypted: 1` or that fails decryption or AAD
+    verification. The body is never returned as data. `status` is the HTTP status; `code` is the plaintext gateway
+    error code when there was one (e.g. `private_envelope_invalid`, `private_not_enabled`), otherwise None.
+    """
+
+    def __init__(self, status: int, code: str | None, reason: str) -> None:
+        detail = f"HTTP {status}" + (f" {code}" if code else "")
+        super().__init__(f"invalid Private 402 response ({detail}): {reason}")
+        self.status = status
+        self.code = code
+        self.reason = reason

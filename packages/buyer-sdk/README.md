@@ -248,3 +248,43 @@ fields are absent, and the compiled script must equal both `script_public_key` a
 (possibly above `max_miner_fee`): this is allowed, logged as a WARNING, and reported as `"dust_to_miner": true` in the
 CLI JSON. The buyer SDK refuses to sign vouchers (`ChannelExpiringError`) once the virtual DAA is within 36000 DAA of
 `open_daa + timeout_daa`.
+
+## Private 402 (kasgate-private-402-v1, testnet-10 only)
+
+Encrypts request and response **bodies** between the buyer and the seller; the gateway relays ciphertext and still
+verifies payment, which stays in the clear. Contract: the kasgate-private-402-v1 section of
+[docs/CONTRACTS.md](../../docs/CONTRACTS.md). The 4A threat model is passive observers and an honest-but-curious gateway;
+it does not hide amounts, timing, the path or metadata the seller sees.
+
+```python
+async with KasGateClient(PRIVATE_KEY_HEX, private_mode=True) as client:   # or private_mode=True per call
+    response = await client.post("https://gw.example/p/vault/query", json={"q": "..."})
+    response.json()                    # decrypted locally
+    private_call_of(response)          # kid, request/response envelopes, upstream_status
+```
+
+- The SDK reads `private402 = {v, pubkey, kid}` from `GET /v1/catalog/{slug}` and `/v1/directory` before sending anything,
+  checks the 32-byte pubkey and `kid` (first 16 hex of SHA-256(raw pubkey)), and fails closed (`PrivateKeyMismatch`) when
+  copies differ, including the `PAYMENT-REQUIRED` and 402-body copies, or when a pin differs. Optional pins:
+  `private_pins={"vault": "<64-hex pubkey or 16-hex kid>"}` or `private_pin=...` per call.
+- No published key: `PrivateModeUnavailable`, and nothing is sent. Every send uses a fresh ephemeral key and nonce; a
+  no-body GET/DELETE still sends an envelope. HEAD and OPTIONS are refused.
+- Fail closed: a non-402 response to an encrypted request that lacks `X-KasGate-Encrypted: 1` or fails decryption/AAD
+  raises `PrivateResponseInvalid` (`status`, gateway `code`); its body is never returned. 402s stay plaintext.
+- Receipts are verified over the envelope bytes as received: `verify_receipt(receipt, response, pubkey)` (or
+  `receipt_body_of(response)`); `PaymentReceipt.response_sha256` is the envelope digest.
+- Works for `request`, `prepaid_request` and `trial_request` (the signed body hash covers the envelope). Channel calls
+  are not covered yet.
+- Seller side, the `private402Seller` ASGI middleware (key generated and kept on the seller's machine, mode 0600):
+
+```python
+from kasgate_client import Private402Seller, SellerKey
+
+SellerKey.generate_file("/secure/private402.key")          # once; publish .pubkey on the endpoint
+app = Private402Seller(app, key_path="/secure/private402.key")
+```
+
+  It takes the AAD target only from `X-KasGate-Request-Target`, buffers and encrypts whole responses (204/304 become
+  200 with `upstream-status`), drops response headers other than content-type, and never logs bodies or envelopes.
+- Cross-implementation vectors: `tests/vectors/private402_v1.json` (regenerate with
+  `python tests/vectors/gen_private402_v1.py`).
