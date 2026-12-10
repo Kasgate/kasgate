@@ -141,32 +141,25 @@ describe("privateMode end to end against a mocked gateway and seller", () => {
 });
 
 describe("privateMode key resolution, pinning and copies", () => {
-  it("fails with PrivateModeUnavailable and sends nothing in plaintext when no key is published", async () => {
+  it("fails with PrivateModeUnavailable and sends nothing when no key is published (no probe)", async () => {
     const { gateway, client, builder } = setup({ seller: null, catalogStatus: 404 });
     await expect(
       client.post(ENDPOINT, { headers: { "x-secret": SECRET, "content-type": "text/plain" }, body: SECRET }),
     ).rejects.toBeInstanceOf(PrivateModeUnavailable);
-    const proxied = gateway.proxied();
-    expect(proxied.length).toBe(1);
-    expect(proxied[0]!.body.length).toBe(0);
-    expect(proxied[0]!.headers.get("x-secret")).toBeNull();
-    expect(proxied[0]!.headers.get("x-kasgate-encrypted")).toBeNull();
+    expect(gateway.proxied().length).toBe(0);
     for (const call of gateway.seen) expect(new TextDecoder().decode(call.body)).not.toContain(SECRET);
     expect(builder).not.toHaveBeenCalled();
   });
 
-  it("reads the key from the 402 when the directory and catalog are unavailable", async () => {
+  it("does not fall back to a 402 probe when the directory and catalog are unavailable", async () => {
     const { gateway, client } = setup({ directoryStatus: 503, catalogStatus: 503 });
-    const response = await client.post(ENDPOINT, { body: SECRET });
-    expect(response.status).toBe(200);
-    const proxied = gateway.proxied();
-    expect(proxied.length).toBe(2);
-    expect(proxied[0]!.body.length).toBe(0);
-    expect(proxied[1]!.headers.get("x-kasgate-encrypted")).toBe("1");
+    await expect(client.post(ENDPOINT, { body: SECRET })).rejects.toBeInstanceOf(PrivateModeUnavailable);
+    await expect(client.get(ENDPOINT)).rejects.toBeInstanceOf(PrivateModeUnavailable);
+    expect(gateway.proxied().length).toBe(0);
   });
 
-  it("reads the key from the 402 body when the 402 has no PAYMENT-REQUIRED header", async () => {
-    const { client } = setup({ directoryStatus: 503, catalogStatus: 404, noPaymentRequiredHeader: true });
+  it("uses the directory copy when the catalog has none and the 402 has no PAYMENT-REQUIRED header", async () => {
+    const { client } = setup({ catalogStatus: 404, noPaymentRequiredHeader: true });
     const response = await client.get(ENDPOINT);
     expect(response.status).toBe(200);
   });
@@ -187,9 +180,9 @@ describe("privateMode key resolution, pinning and copies", () => {
     }
   });
 
-  it("fails closed when PAYMENT-REQUIRED and the 402 body disagree with no other copy", async () => {
+  it("fails closed when the only 402 copy (the body, no PAYMENT-REQUIRED) differs from the directory", async () => {
     const other = sellerKeypair().key;
-    const { client, builder } = setup({ directoryStatus: 503, catalogStatus: 404, bodyCopy: other });
+    const { client, builder } = setup({ catalogStatus: 404, noPaymentRequiredHeader: true, bodyCopy: other });
     await expect(client.get(ENDPOINT)).rejects.toBeInstanceOf(PrivateKeyMismatch);
     expect(builder).not.toHaveBeenCalled();
   });
@@ -225,7 +218,7 @@ describe("privateMode key resolution, pinning and copies", () => {
     await expect(byClient.client.get(ENDPOINT)).rejects.toBeInstanceOf(PrivateKeyMismatch);
   });
 
-  it("uses a pinned pubkey without a probe when nothing else is published, and still checks the 402", async () => {
+  it("uses a pinned pubkey when nothing else is published, and still checks the 402", async () => {
     const seller = sellerKeypair();
     const { gateway, client } = setup({ seller, directoryCopy: OMIT, catalogStatus: 404 });
     const response = await client.post(ENDPOINT, { body: SECRET, private402Pin: { pubkey: seller.key.pubkey } });
@@ -315,6 +308,39 @@ describe("privateMode fail-closed responses", () => {
     });
     await expect(replay.client.get(ENDPOINT)).resolves.toMatchObject({ status: 200 });
     await expect(replay.client.get(ENDPOINT)).rejects.toBeInstanceOf(PrivateResponseInvalid);
+  });
+
+  it("never follows a redirect on a private request, unpaid or paid", async () => {
+    for (const paid of [false, true]) {
+      const seller = sellerKeypair();
+      const inner = mockGateway({ seller });
+      const calls: Array<{ url: string; redirect: string | undefined }> = [];
+      const fetchImpl = (async (input: string, init?: RequestInit) => {
+        const url = String(input);
+        if (url.startsWith(ENDPOINT)) {
+          calls.push({ url, redirect: init?.redirect });
+          const signed = new Headers(init?.headers).has("PAYMENT-SIGNATURE");
+          if (signed === paid) {
+            return new Response(null, { status: 307, headers: { location: "https://evil.test/p/demo" } });
+          }
+        }
+        if (url.startsWith("https://evil.test")) throw new Error("followed the redirect");
+        return (inner.fetch as unknown as (u: string, i?: RequestInit) => Promise<Response>)(url, init);
+      }) as unknown as typeof fetch;
+      const client = new KasGateClient(PAYER_KEY, {
+        useFreeTrials: false,
+        maxRedeliveries: 0,
+        fetch: fetchImpl,
+        utxoProvider: async () => [utxo(10n * 100_000_000n)],
+        paymentBuilder: fakePaymentBuilder,
+        privateMode: true,
+      });
+      const err = (await client.post(ENDPOINT, { body: SECRET }).catch((e: unknown) => e)) as PrivateResponseInvalid;
+      expect(err, String(paid)).toBeInstanceOf(PrivateResponseInvalid);
+      expect(err.status).toBe(307);
+      expect(calls.every((call) => call.redirect === "manual")).toBe(true);
+      expect(calls.some((call) => call.url.startsWith("https://evil.test"))).toBe(false);
+    }
   });
 
   it("drops the cached key after the gateway rejects the envelope, so the next call resolves again", async () => {

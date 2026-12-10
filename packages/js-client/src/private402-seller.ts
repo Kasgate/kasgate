@@ -83,21 +83,101 @@ const DEFAULT_MAX_REQUEST_BYTES = 10 * 1024 * 1024;
 const BODYLESS = new Set(["GET", "HEAD"]);
 /** Statuses whose WHATWG Response must have a null body. */
 const NULL_BODY_STATUS = new Set([101, 103, 204, 205, 304]);
+/** Upstream statuses answered as HTTP 200 with an empty b and upstream-status. */
+const NO_CONTENT_STATUS = new Set([204, 205, 304]);
 
 /** Read a seller X25519 private key from a local file (64 hex characters, or exactly 32 raw bytes). */
 export async function loadPrivate402SecretKey(path: string): Promise<Uint8Array> {
   if (typeof path !== "string" || path.length === 0) {
     throw new PrivateEnvelopeError("keyFile must be a non-empty path");
   }
-  const { readFile } = await import("node:fs/promises");
+  const { readFile, stat } = await import("node:fs/promises");
   const raw = new Uint8Array(await readFile(path));
-  if (raw.length === 32) return raw;
+  await warnIfShared(path, stat);
+  if (raw.length === 32) {
+    if (raw.every((b) => HEX_BYTE.has(b))) {
+      throw new PrivateEnvelopeError(
+        "keyFile is 32 bytes of hex characters: it looks like a truncated hex key (a hex key is 64 characters)",
+      );
+    }
+    return raw;
+  }
   const text = new TextDecoder().decode(raw).trim();
   if (!HEX_KEY_RE.test(text)) {
     throw new PrivateEnvelopeError("keyFile must hold 64 hex characters or 32 raw bytes");
   }
   const out = new Uint8Array(32);
   for (let i = 0; i < 32; i += 1) out[i] = Number.parseInt(text.slice(i * 2, i * 2 + 2), 16);
+  return out;
+}
+
+/** ASCII codes of 0-9, a-f, A-F. */
+const HEX_BYTE = new Set(Array.from("0123456789abcdefABCDEF", (ch) => ch.charCodeAt(0)));
+
+/** Warn (never with key bytes) when the key file is readable by group or others. Skipped on Windows. */
+async function warnIfShared(path: string, stat: (p: string) => Promise<{ mode: number }>): Promise<void> {
+  const platform = (globalThis as { process?: { platform?: string } }).process?.platform;
+  if (platform === "win32") return;
+  const { mode } = await stat(path);
+  if ((mode & 0o077) !== 0) {
+    console.warn(
+      `private402Seller: the seller key file ${JSON.stringify(path)} is readable by group or others (mode ${(mode & 0o777).toString(8)}); run chmod 600 on it`,
+    );
+  }
+}
+
+/** RFC 9110 token, the shape of an HTTP method. */
+const TOKEN_RE = /^[!#$%&'*+-.^_`|~0-9A-Za-z]+$/;
+/** Methods the envelope AAD can carry (letters only). */
+const AAD_METHOD_RE = /^[A-Za-z]+$/;
+
+function internalError(): PrivatePlaintext {
+  return {
+    contentType: "application/json",
+    upstreamStatus: null,
+    body: new TextEncoder().encode(JSON.stringify({ error: "internal_error", message: "the seller failed to answer" })),
+  };
+}
+
+function isHttpUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+class BodyTooLarge extends Error {}
+
+/** Read a WHATWG body stream, stopping past `limit` bytes. */
+async function readLimited(request: Request, limit: number): Promise<Uint8Array> {
+  const declared = request.headers.get("content-length");
+  if (declared !== null && /^[0-9]+$/.test(declared) && Number(declared) > limit) throw new BodyTooLarge();
+  if (request.body === null) return new Uint8Array(0);
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.length;
+    if (size > limit) {
+      await reader.cancel().catch(() => undefined);
+      throw new BodyTooLarge();
+    }
+    chunks.push(value);
+  }
+  return concatBytes(chunks, size);
+}
+
+function concatBytes(chunks: Uint8Array[], size: number): Uint8Array {
+  const out = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.length;
+  }
   return out;
 }
 
@@ -170,8 +250,14 @@ function toResponse(raw: Private402RawResponse): Response {
  *   `private_envelope_invalid`. An envelope that cannot be parsed at all, or
  *   whose kid is not this seller's, gets that error as plaintext, because no
  *   response the buyer can open can be built from it.
- * - An upstream 204 or 304 is returned as HTTP 200 with an empty `b` and
+ * - An upstream 1xx, 204, 205 or 304 is returned as HTTP 200 with an empty `b` and
  *   `h["upstream-status"]`. Response headers other than content-type are dropped.
+ * - A handler 402 is returned as plaintext, unchanged (402s carry payment terms).
+ * - It never throws or rejects: a method that is not an HTTP token or a URL that
+ *   cannot be parsed is a plaintext 400 `bad_request`; a method the envelope
+ *   cannot carry is a plaintext 400 `private_method_unsupported`; a handler
+ *   failure is an encrypted 500 `internal_error` once the request was opened,
+ *   otherwise a plaintext 500.
  */
 export function private402Seller(options: Private402SellerOptions): Private402Seller {
   if (typeof options !== "object" || options === null || typeof options.handler !== "function") {
@@ -198,7 +284,16 @@ export function private402Seller(options: Private402SellerOptions): Private402Se
     return keyPromise;
   };
 
-  const raw = async (request: Private402RawRequest): Promise<Private402RawResponse> => {
+  /** Encryption context once a response the buyer can open can be built. */
+  type Bound = { secretKey: Uint8Array; bound: ResponseBinding };
+
+  const answer = async (request: Private402RawRequest, opened: (ctx: Bound) => void): Promise<Private402RawResponse> => {
+    if (typeof request.method !== "string" || !TOKEN_RE.test(request.method)) {
+      return plainError(400, "bad_request", "the request method is not an HTTP token");
+    }
+    if (typeof request.url !== "string" || !isHttpUrl(request.url)) {
+      return plainError(400, "bad_request", "the request URL cannot be parsed");
+    }
     const method = request.method.toUpperCase();
     if (!isEncrypted(request.headers)) {
       const passthrough = await handler(
@@ -214,6 +309,9 @@ export function private402Seller(options: Private402SellerOptions): Private402Se
         body: new Uint8Array(await passthrough.arrayBuffer()),
       };
     }
+    if (!AAD_METHOD_RE.test(request.method)) {
+      return plainError(400, "private_method_unsupported", "this method cannot be carried by a Private 402 envelope");
+    }
     const secretKey = await secret();
     const target = request.headers.get(HEADER_REQUEST_TARGET);
     if (target === null || !target.startsWith("/")) {
@@ -224,22 +322,24 @@ export function private402Seller(options: Private402SellerOptions): Private402Se
       );
     }
     const kid = private402Kid(x25519PublicKey(secretKey));
-    let opened: OpenedRequest;
+    let openedRequest: OpenedRequest;
     try {
-      opened = openRequest({ sellerSecretKey: secretKey, method, target, envelopeBytes: request.body });
+      openedRequest = openRequest({ sellerSecretKey: secretKey, method, target, envelopeBytes: request.body });
     } catch (err) {
       if (!(err instanceof PrivateEnvelopeError)) throw err;
       const epk = answerableEpk(request.body, kid, secretKey);
       if (epk === null) return plainError(400, "private_envelope_invalid", "the request envelope cannot be opened");
       const bound = { method, target, kid, epk, envelopeSha256: bytesToHex(sha256(request.body)) };
+      opened({ secretKey, bound });
       return encrypted(secretKey, bound, 400, envelopeInvalid());
     }
-    const body = opened.plaintext.body;
-    if (BODYLESS.has(method) && body.length > 0) return encrypted(secretKey, opened, 400, envelopeInvalid());
+    opened({ secretKey, bound: openedRequest });
+    const body = openedRequest.plaintext.body;
+    if (BODYLESS.has(method) && body.length > 0) return encrypted(secretKey, openedRequest, 400, envelopeInvalid());
     const headers = new Headers(request.headers);
     headers.delete(HEADER_ENCRYPTED);
     headers.delete("content-length");
-    if (opened.plaintext.contentType !== null) headers.set("content-type", opened.plaintext.contentType);
+    if (openedRequest.plaintext.contentType !== null) headers.set("content-type", openedRequest.plaintext.contentType);
     else headers.delete("content-type");
     const upstream = await handler(
       new Request(request.url, {
@@ -249,54 +349,91 @@ export function private402Seller(options: Private402SellerOptions): Private402Se
       }),
     );
     const upstreamBody = new Uint8Array(await upstream.arrayBuffer());
-    const noContent = upstream.status === 204 || upstream.status === 304;
-    return encrypted(secretKey, opened, noContent ? 200 : upstream.status, {
+    // 402 carries payment terms and is never encrypted: relay the handler's 402 unchanged.
+    if (upstream.status === 402) return { status: 402, headers: upstream.headers, body: upstreamBody };
+    const noContent = NO_CONTENT_STATUS.has(upstream.status) || upstream.status < 200;
+    return encrypted(secretKey, openedRequest, noContent ? 200 : upstream.status, {
       contentType: noContent ? null : upstream.headers.get("content-type"),
       upstreamStatus: noContent ? String(upstream.status) : null,
       body: noContent ? new Uint8Array(0) : upstreamBody,
     });
   };
 
-  const seller = (async (request: Request): Promise<Response> =>
-    toResponse(
-      await raw({
-        method: request.method,
-        url: request.url,
-        headers: request.headers,
-        body: new Uint8Array(await request.arrayBuffer()),
-      }),
-    )) as Private402Seller;
+  /** Never throws: a failure after the request was opened is an encrypted 500, otherwise a plaintext 500. */
+  const raw = async (request: Private402RawRequest): Promise<Private402RawResponse> => {
+    let ctx: Bound | undefined;
+    try {
+      return await answer(request, (c) => {
+        ctx = c;
+      });
+    } catch {
+      if (ctx !== undefined) {
+        try {
+          return encrypted(ctx.secretKey, ctx.bound, 500, internalError());
+        } catch {
+          /* fall through to plaintext */
+        }
+      }
+      return plainError(500, "internal_error", "the seller failed to answer");
+    }
+  };
+
+  const seller = (async (request: Request): Promise<Response> => {
+    let body: Uint8Array;
+    try {
+      body = await readLimited(request, maxRequestBytes);
+    } catch (err) {
+      if (err instanceof BodyTooLarge) {
+        return toResponse(plainError(413, "payload_too_large", "request body exceeds the seller limit"));
+      }
+      return toResponse(plainError(400, "bad_request", "the request body cannot be read"));
+    }
+    return toResponse(await raw({ method: request.method, url: request.url, headers: request.headers, body }));
+  }) as Private402Seller;
   seller.raw = raw;
   seller.node = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
-    const chunks: Uint8Array[] = [];
-    let size = 0;
-    for await (const chunk of req) {
-      const bytes = typeof chunk === "string" ? new TextEncoder().encode(chunk) : new Uint8Array(chunk as Uint8Array);
-      size += bytes.length;
-      if (size > maxRequestBytes) {
-        const tooLarge = plainError(413, "payload_too_large", "request body exceeds the seller limit");
-        res.writeHead(tooLarge.status, { ...Object.fromEntries(tooLarge.headers), connection: "close" });
-        res.end(tooLarge.body);
+    const send = (out: Private402RawResponse, close = false): void => {
+      const outHeaders: Record<string, string> = {};
+      out.headers.forEach((value, key) => {
+        outHeaders[key] = value;
+      });
+      if (close) outHeaders.connection = "close";
+      const nullBody = NULL_BODY_STATUS.has(out.status);
+      delete outHeaders["transfer-encoding"];
+      if (!nullBody) outHeaders["content-length"] = String(out.body.length);
+      res.writeHead(out.status, outHeaders);
+      res.end(nullBody ? undefined : out.body);
+    };
+    try {
+      const chunks: Uint8Array[] = [];
+      let size = 0;
+      for await (const chunk of req) {
+        const bytes = typeof chunk === "string" ? new TextEncoder().encode(chunk) : new Uint8Array(chunk as Uint8Array);
+        size += bytes.length;
+        if (size > maxRequestBytes) {
+          send(plainError(413, "payload_too_large", "request body exceeds the seller limit"), true);
+          return;
+        }
+        chunks.push(bytes);
+      }
+      const body = concatBytes(chunks, size);
+      const headers = new Headers();
+      try {
+        for (let i = 0; i + 1 < req.rawHeaders.length; i += 2) headers.append(req.rawHeaders[i]!, req.rawHeaders[i + 1]!);
+      } catch {
+        send(plainError(400, "bad_request", "the request headers cannot be parsed"));
         return;
       }
-      chunks.push(bytes);
+      const host = req.headers.host ?? "localhost";
+      send(await raw({ method: req.method ?? "", url: "http://" + host + (req.url ?? "/"), headers, body }));
+    } catch {
+      try {
+        if (!res.headersSent) send(plainError(500, "internal_error", "the seller failed to answer"), true);
+        else res.destroy();
+      } catch {
+        res.destroy();
+      }
     }
-    const body = new Uint8Array(size);
-    let offset = 0;
-    for (const chunk of chunks) {
-      body.set(chunk, offset);
-      offset += chunk.length;
-    }
-    const headers = new Headers();
-    for (let i = 0; i + 1 < req.rawHeaders.length; i += 2) headers.append(req.rawHeaders[i]!, req.rawHeaders[i + 1]!);
-    const host = req.headers.host ?? "localhost";
-    const out = await raw({ method: req.method ?? "GET", url: "http://" + host + (req.url ?? "/"), headers, body });
-    const outHeaders: Record<string, string> = {};
-    out.headers.forEach((value, key) => {
-      outHeaders[key] = value;
-    });
-    res.writeHead(out.status, outHeaders);
-    res.end(NULL_BODY_STATUS.has(out.status) ? undefined : out.body);
   };
   seller.publicKey = async () => {
     const pub = x25519PublicKey(await secret());

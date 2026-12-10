@@ -1,6 +1,6 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
+import { connect, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chacha20poly1305 } from "@noble/ciphers/chacha.js";
@@ -9,7 +9,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, randomBytes } from "@noble/hashes/utils.js";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { KasGateClient } from "../src/client.js";
-import { PrivateEnvelopeError } from "../src/errors.js";
+import { PrivateEnvelopeError, PrivateResponseInvalid } from "../src/errors.js";
 import {
   ENCRYPTED_CONTENT_TYPE,
   b64urlEncode,
@@ -304,6 +304,274 @@ describe("privateMode over real HTTP with the default transport", () => {
       }
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+});
+
+describe("privateMode refuses redirects over real HTTP", () => {
+  it("does not follow a 307 for a GET (node:http sender) or a POST (fetch), unpaid or paid", async () => {
+    let evilHits = 0;
+    const evil: Server = createServer((req, res) => {
+      evilHits += 1;
+      req.resume();
+      res.writeHead(200, { "content-type": "text/plain" });
+      res.end("stolen");
+    });
+    await new Promise<void>((resolve) => evil.listen(0, "127.0.0.1", resolve));
+    const evilUrl = "http://127.0.0.1:" + (evil.address() as AddressInfo).port + "/p/demo";
+    let redirectPaid = false;
+    const gateway = mockGateway({ seller });
+    const server: Server = createServer((req, res) => {
+      void (async () => {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) chunks.push(chunk as Buffer);
+        const headers = new Headers();
+        for (let i = 0; i + 1 < req.rawHeaders.length; i += 2) headers.append(req.rawHeaders[i]!, req.rawHeaders[i + 1]!);
+        const url = new URL(req.url ?? "/", "http://" + req.headers.host);
+        if (url.pathname.startsWith("/p/") && headers.has("PAYMENT-SIGNATURE") === redirectPaid) {
+          res.writeHead(307, { location: evilUrl });
+          res.end();
+          return;
+        }
+        const out = await gateway.handle(req.method ?? "GET", url, headers, new Uint8Array(Buffer.concat(chunks)));
+        const outHeaders: Record<string, string> = {};
+        out.headers.forEach((value, key) => (outHeaders[key] = value));
+        res.writeHead(out.status, outHeaders);
+        res.end(Buffer.from(await out.arrayBuffer()));
+      })();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const base = "http://127.0.0.1:" + (server.address() as AddressInfo).port;
+      for (const paid of [false, true]) {
+        redirectPaid = paid;
+        const client = new KasGateClient(PAYER_KEY, {
+          useFreeTrials: false,
+          maxRedeliveries: 0,
+          utxoProvider: async () => [utxo(10n * 100_000_000n)],
+          paymentBuilder: fakePaymentBuilder,
+          privateMode: true,
+        });
+        for (const call of [() => client.get(base + "/p/demo"), () => client.post(base + "/p/demo", { body: '{"q":1}' })]) {
+          const err = await call().catch((e: unknown) => e);
+          expect(err).toBeInstanceOf(PrivateResponseInvalid);
+          expect((err as PrivateResponseInvalid).status).toBe(307);
+        }
+      }
+      expect(evilHits).toBe(0);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await new Promise<void>((resolve) => evil.close(() => resolve()));
+    }
+  });
+});
+
+/** Send raw bytes over TCP and collect the whole reply (the request asks for Connection: close). */
+function rawHttp(port: number, head: string, body: Uint8Array = new Uint8Array()): Promise<{ status: number; headers: string; body: Uint8Array }> {
+  return new Promise((resolve, reject) => {
+    const chunks: Uint8Array[] = [];
+    const socket = connect(port, "127.0.0.1", () => {
+      socket.write(head);
+      if (body.length > 0) socket.write(body);
+    });
+    socket.setTimeout(5000, () => {
+      socket.destroy();
+      reject(new Error("no response"));
+    });
+    socket.on("data", (chunk: Uint8Array) => chunks.push(new Uint8Array(chunk)));
+    socket.on("error", reject);
+    socket.on("close", () => {
+      const all = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
+      let off = 0;
+      for (const c of chunks) {
+        all.set(c, off);
+        off += c.length;
+      }
+      const text = new TextDecoder("latin1").decode(all);
+      const split = text.indexOf("\r\n\r\n");
+      if (split < 0) return reject(new Error("no HTTP response: " + JSON.stringify(text.slice(0, 80))));
+      const status = Number(text.slice(9, 12));
+      resolve({ status, headers: text.slice(0, split).toLowerCase(), body: all.slice(split + 4) });
+    });
+  });
+}
+
+function rawRequest(method: string, path: string, host: string, extra: Record<string, string>, body: Uint8Array = new Uint8Array()): string {
+  const lines = [method + " " + path + " HTTP/1.1", "Host: " + host, "Connection: close", "Content-Length: " + body.length];
+  for (const [k, v] of Object.entries(extra)) lines.push(k + ": " + v);
+  return lines.join("\r\n") + "\r\n\r\n";
+}
+
+describe("private402Seller hardening", () => {
+  const handler: Private402Handler = async (request) => {
+    const path = new URL(request.url).pathname;
+    if (path === "/boom") throw new Error("handler failed");
+    if (path === "/boom-sync") return (undefined as unknown as Response);
+    if (path === "/pay") {
+      return new Response('{"x402Version":2}', { status: 402, headers: { "PAYMENT-REQUIRED": "terms", "content-type": "application/json" } });
+    }
+    if (path === "/reset") return new Response(null, { status: 205 });
+    return echo(request);
+  };
+  const helper = private402Seller({ secretKey: seller.secretKey, handler });
+  let server: Server;
+  let port = 0;
+  let unhandled = 0;
+  const onUnhandled = (): void => {
+    unhandled += 1;
+  };
+  beforeAll(async () => {
+    process.on("unhandledRejection", onUnhandled);
+    process.on("uncaughtException", onUnhandled);
+    server = createServer((req, res) => {
+      void helper.node(req, res);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    port = (server.address() as AddressInfo).port;
+  });
+  afterAll(async () => {
+    process.off("unhandledRejection", onUnhandled);
+    process.off("uncaughtException", onUnhandled);
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+  const encHeaders = (target: string) => ({
+    "Content-Type": ENCRYPTED_CONTENT_TYPE,
+    "X-KasGate-Encrypted": "1",
+    "X-KasGate-Request-Target": target,
+  });
+  const stillServing = async (): Promise<void> => {
+    const out = await rawHttp(port, rawRequest("POST", "/ok", "127.0.0.1", {}, enc("ping")), enc("ping"));
+    expect(out.status).toBe(201);
+  };
+
+  it("answers a bad Host with a plaintext 400 and keeps the process alive (plain and encrypted)", async () => {
+    const plain = await rawHttp(port, rawRequest("GET", "/ok", "a b", {}));
+    expect(plain.status).toBe(400);
+    expect(new TextDecoder().decode(plain.body)).toContain("bad_request");
+    const s = sealed("POST", "/p/demo");
+    const encrypted = await rawHttp(port, rawRequest("POST", "/p/demo", "a b", encHeaders("/p/demo"), s.envelopeBytes), s.envelopeBytes);
+    expect(encrypted.status).toBe(400);
+    expect(encrypted.headers).not.toContain("x-kasgate-encrypted");
+    await stillServing();
+    expect(unhandled).toBe(0);
+  });
+
+  it("answers a non-AAD method such as M-SEARCH and keeps the process alive", async () => {
+    const s = sealed("POST", "/p/demo");
+    const encrypted = await rawHttp(port, rawRequest("M-SEARCH", "/p/demo", "127.0.0.1", encHeaders("/p/demo"), s.envelopeBytes), s.envelopeBytes);
+    expect(encrypted.status).toBe(400);
+    expect(new TextDecoder().decode(encrypted.body)).toContain("private_method_unsupported");
+    const plain = await rawHttp(port, rawRequest("M-SEARCH", "/ok", "127.0.0.1", {}));
+    expect(plain.status).toBeGreaterThanOrEqual(200);
+    await stillServing();
+    expect(unhandled).toBe(0);
+  });
+
+  it("answers a throwing handler with an encrypted 500 internal_error on an opened request, plaintext 500 otherwise", async () => {
+    for (const path of ["/boom", "/boom-sync"]) {
+      const s = sealed("POST", path);
+      const out = await rawHttp(port, rawRequest("POST", path, "127.0.0.1", encHeaders(path), s.envelopeBytes), s.envelopeBytes);
+      expect(out.status).toBe(500);
+      expect(out.headers).toContain("x-kasgate-encrypted: 1");
+      const inner = openResponse(s, 500, out.body);
+      expect(JSON.parse(new TextDecoder().decode(inner.body)).error).toBe("internal_error");
+      const plain = await rawHttp(port, rawRequest("POST", path, "127.0.0.1", {}, enc("x")), enc("x"));
+      expect(plain.status).toBe(500);
+      expect(plain.headers).not.toContain("x-kasgate-encrypted");
+      expect(new TextDecoder().decode(plain.body)).toContain("internal_error");
+    }
+    await stillServing();
+    expect(unhandled).toBe(0);
+  });
+
+  it("maps an unparsable method or URL to a plaintext 400 in raw()", async () => {
+    const base = { headers: new Headers(), body: new Uint8Array() };
+    for (const req of [
+      { ...base, method: "GE T", url: "http://seller.test/" },
+      { ...base, method: "", url: "http://seller.test/" },
+      { ...base, method: "GET", url: "http://a b/" },
+      { ...base, method: "GET", url: "not a url" },
+      { ...base, method: "GET", url: "ftp://seller.test/" },
+    ]) {
+      const out = await helper.raw(req);
+      expect(out.status, req.method + " " + req.url).toBe(400);
+      expect(out.headers.get("x-kasgate-encrypted")).toBeNull();
+    }
+  });
+
+  it("returns a handler 402 as plaintext, unchanged, even for an encrypted request", async () => {
+    const s = sealed("POST", "/pay");
+    const out = await helper.raw(incoming(s));
+    expect(out.status).toBe(402);
+    expect(out.headers.get("x-kasgate-encrypted")).toBeNull();
+    expect(out.headers.get("PAYMENT-REQUIRED")).toBe("terms");
+    expect(new TextDecoder().decode(out.body)).toBe('{"x402Version":2}');
+  });
+
+  it("returns an upstream 205 as HTTP 200 with an empty b and upstream-status 205", async () => {
+    const s = sealed("POST", "/reset");
+    const out = await helper.raw(incoming(s));
+    expect(out.status).toBe(200);
+    const inner = openResponse(s, 200, out.body);
+    expect(inner.upstreamStatus).toBe("205");
+    expect(inner.body.length).toBe(0);
+    expect(inner.contentType).toBeNull();
+  });
+
+  it("applies the request body limit in the fetch-style entry and answers 413", async () => {
+    const small = private402Seller({ secretKey: seller.secretKey, handler, maxRequestBytes: 16 });
+    const declared = await small(new Request("http://seller.test/ok", { method: "POST", body: "x".repeat(17) }));
+    expect(declared.status).toBe(413);
+    expect(await declared.text()).toContain("payload_too_large");
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (let i = 0; i < 4; i += 1) controller.enqueue(enc("xxxxxx"));
+        controller.close();
+      },
+    });
+    const streamed = await small(
+      new Request("http://seller.test/ok", { method: "POST", body: stream, duplex: "half" } as RequestInit & { duplex: "half" }),
+    );
+    expect(streamed.status).toBe(413);
+    const fits = await small(new Request("http://seller.test/ok", { method: "POST", body: "x".repeat(16) }));
+    expect(fits.status).toBe(201);
+  });
+
+  it("rejects a 32-byte key file of hex characters as a truncated hex key", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "kg-p402-"));
+    try {
+      const file = join(dir, "seller.hex32");
+      writeFileSync(file, bytesToHex(randomBytes(16)), { mode: 0o600 });
+      await expect(loadPrivate402SecretKey(file)).rejects.toThrow(/truncated hex key/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform === "win32")("warns, without the key, when the key file is group- or world-readable", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const dir = mkdtempSync(join(tmpdir(), "kg-p402-"));
+    try {
+      const keyHex = bytesToHex(seller.secretKey);
+      const file = join(dir, "seller.hex");
+      writeFileSync(file, keyHex);
+      chmodSync(file, 0o600);
+      await loadPrivate402SecretKey(file);
+      expect(warn).not.toHaveBeenCalled();
+      for (const mode of [0o640, 0o604]) {
+        chmodSync(file, mode);
+        expect(await loadPrivate402SecretKey(file)).toEqual(seller.secretKey);
+      }
+      expect(warn).toHaveBeenCalledTimes(2);
+      for (const call of warn.mock.calls) {
+        const text = call.map(String).join(" ");
+        expect(text).toContain("chmod 600");
+        expect(text).not.toContain(keyHex);
+        expect(text.toLowerCase()).not.toContain(keyHex.slice(0, 16));
+      }
+    } finally {
+      warn.mockRestore();
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

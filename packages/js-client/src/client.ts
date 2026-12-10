@@ -63,7 +63,7 @@ import {
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { BuyerKey } from "./keys.js";
-import { nodeHttpFetch } from "./private402-transport.js";
+import { nodeHttpAvailable, nodeHttpFetch } from "./private402-transport.js";
 import {
   isChannelReceipt,
   parseDeliveryReceipt,
@@ -664,10 +664,10 @@ export class KasGateClient {
       const response = await this.#paidRequest(method, url, options, cap);
       return this.#observeCredit(response, url);
     }
-    const { priv, initial } = await this.#privateTarget(method, url, options);
+    const priv = await this.#privateTarget(method, url, options);
     let opened: KasGateResponse;
     try {
-      opened = this.#openPrivate(await this.#paidRequest(method, url, options, cap, priv, initial));
+      opened = this.#openPrivate(await this.#paidRequest(method, url, options, cap, priv));
     } catch (err) {
       // A rotated or withdrawn key must not stick: drop the cached copies and resolve again next call.
       if (err instanceof PrivateResponseInvalid || err instanceof PrivateKeyMismatch) {
@@ -687,15 +687,15 @@ export class KasGateClient {
 
   /**
    * Resolve the seller's Private 402 key before anything carrying the request is sent:
-   * a cached copy, else the /v1/directory entry and GET /v1/catalog/{slug}, else a
-   * bodiless probe without the caller's headers whose 402 publishes the key.
+   * a cached copy, else the /v1/directory entry and GET /v1/catalog/{slug}, else a pinned
+   * pubkey. With none of these the call fails before anything is sent (no probe).
    * Every visible copy and the pin must agree, or the call fails closed.
    */
   async #privateTarget(
     method: string,
     url: string,
     options: RequestOptions,
-  ): Promise<{ priv: PrivateTarget; initial: KasGateResponse | undefined }> {
+  ): Promise<PrivateTarget> {
     const verb = method.toUpperCase();
     if (PRIVATE_UNSUPPORTED_METHODS.has(verb)) {
       throw new PrivateModeUnavailable(`privateMode cannot encrypt ${verb}; nothing was sent`);
@@ -706,6 +706,11 @@ export class KasGateClient {
       slug = slugOf(pathOf(target));
     } catch {
       throw new PrivateModeUnavailable("privateMode needs a /p/{slug} endpoint URL; nothing was sent");
+    }
+    if (verb === "GET" && !this.#customFetch && !(await nodeHttpAvailable())) {
+      throw new PrivateModeUnavailable(
+        "a private GET carries an envelope body: this runtime has no node:http, so pass a fetch that can send a GET body; nothing was sent",
+      );
     }
     const pin =
       options.private402Pin !== undefined
@@ -721,20 +726,13 @@ export class KasGateClient {
     const cacheKey = `${originOf(target)} ${slug}`;
     let copies = this.#privateKeys.get(cacheKey);
     if (copies === undefined) copies = await this.#publishedPrivateKeys(target, slug);
-    let initial: KasGateResponse | undefined;
     if (copies.length === 0 && pin?.pubkey !== undefined) {
       copies = [{ source: "pin", key: { v: 1, pubkey: pin.pubkey, kid: private402Kid(pin.pubkey) } }];
-    } else if (copies.length === 0) {
-      initial = await wrap(await this.#fetch(target, { method: verb, signal: options.signal }), { url: target });
-      if (initial.status !== 402) {
-        throw new PrivateModeUnavailable(
-          `the endpoint publishes no private402 key (probe answered HTTP ${initial.status}); nothing was sent in plaintext`,
-        );
-      }
-      copies = await this.#challengePrivateKeys(initial);
     }
     if (copies.length === 0) {
-      throw new PrivateModeUnavailable("the endpoint publishes no private402 key; nothing was sent in plaintext");
+      throw new PrivateModeUnavailable(
+        "neither /v1/catalog/{slug} nor /v1/directory publishes a private402 key and no pubkey is pinned; nothing was sent",
+      );
     }
     const key = copies[0]!.key;
     for (const copy of copies) {
@@ -746,7 +744,7 @@ export class KasGateClient {
       throw new PrivateKeyMismatch(`the pinned Private 402 key differs from the gateway's copy (${copies[0]!.source})`);
     }
     if (copies.some((copy) => copy.source !== "pin")) this.#privateKeys.set(cacheKey, copies);
-    return { priv: { key, cacheKey, body, contentType }, initial };
+    return { key, cacheKey, body, contentType };
   }
 
   #checkCopiesAgainst(copies: PrivateKeyCopy[], priv: PrivateTarget): void {
@@ -847,10 +845,19 @@ export class KasGateClient {
     headers.set(HEADER_ENCRYPTED, "1");
     // WHATWG fetch refuses a GET body; the envelope still has to travel, so GETs use node:http(s) unless fetch is custom.
     const fetchImpl = method.toUpperCase() === "GET" && !this.#customFetch ? nodeHttpFetch : this.#fetch;
+    // Never follow a redirect: it would re-send PAYMENT-SIGNATURE and the envelope to the Location.
     const response = await wrap(
-      await fetchImpl(url, { method, headers, signal: options.signal, body: sealed.envelopeBytes }),
+      await fetchImpl(url, { method, headers, signal: options.signal, body: sealed.envelopeBytes, redirect: "manual" }),
       { url },
     );
+    if (response.status >= 300 && response.status < 400) {
+      throw new PrivateResponseInvalid(
+        response.status,
+        errorCodeOf(response.bodyBytes),
+        "private requests do not follow redirects; the redirect was refused",
+        response.raw,
+      );
+    }
     sealedRequests.set(response, sealed);
     return response;
   }
@@ -901,10 +908,9 @@ export class KasGateClient {
     options: RequestOptions,
     cap: bigint,
     priv?: PrivateTarget,
-    initial?: KasGateResponse,
   ): Promise<KasGateResponse> {
     const target = absoluteUrl(url);
-    let response = initial ?? (await this.#exchange(method, target, options, priv));
+    let response = await this.#exchange(method, target, options, priv);
 
     if (priv === undefined && response.status === 402 && this.useFreeTrials && response.headers.has(HEADER_TRIAL_OFFER)) {
       const tried = await this.#trialCall(method, target, options, false);

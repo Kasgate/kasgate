@@ -5,10 +5,35 @@
  * always receives the buyer's epk. WHATWG fetch refuses a GET body, so the
  * client sends private GETs through this FetchLike when no custom fetch is set.
  * Errors mirror fetch: a network failure rejects with a TypeError, an abort with
- * the signal's reason.
+ * the signal's reason. It never follows redirects (a 3xx is returned as is).
+ * Outside a runtime with node:http it raises PrivateModeUnavailable.
  */
 
 import type { IncomingMessage } from "node:http";
+import { PrivateModeUnavailable } from "./errors.js";
+
+type HttpModule = typeof import("node:http");
+
+let available: Promise<boolean> | undefined;
+
+/** Whether node:http can be loaded here (Node, Bun, Deno with node compat). Cached. */
+export function nodeHttpAvailable(): Promise<boolean> {
+  available ??= import("node:http").then(
+    () => true,
+    () => false,
+  );
+  return available;
+}
+
+async function loadTransport(protocol: string): Promise<HttpModule> {
+  try {
+    return protocol === "https:" ? ((await import("node:https")) as unknown as HttpModule) : await import("node:http");
+  } catch {
+    throw new PrivateModeUnavailable(
+      "a private GET needs node:http(s) or a custom fetch that can send a GET body; this runtime has neither",
+    );
+  }
+}
 
 const NULL_BODY_STATUS = new Set([101, 103, 204, 205, 304]);
 
@@ -34,7 +59,7 @@ export async function nodeHttpFetch(input: string, init: RequestInit = {}): Prom
     headers[key] = value;
   });
   if (bytes !== undefined) headers["content-length"] = String(bytes.length);
-  const transport = url.protocol === "https:" ? await import("node:https") : await import("node:http");
+  const transport = await loadTransport(url.protocol);
   return new Promise<Response>((resolve, reject) => {
     let settled = false;
     const fail = (err: unknown) => {

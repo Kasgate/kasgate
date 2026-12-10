@@ -34,7 +34,8 @@ const HEX64_RE = /^[0-9a-f]{64}$/;
 const KID_RE = /^[0-9a-f]{16}$/;
 const B64URL_RE = /^[A-Za-z0-9_-]*$/;
 const METHOD_RE = /^[A-Za-z]+$/;
-const UPSTREAM_STATUS_RE = /^[1-9][0-9]{2}$/;
+/** upstream-status: a 3-digit decimal string from 100 to 599. */
+const UPSTREAM_STATUS_RE = /^[1-5][0-9]{2}$/;
 const B64URL_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 const B64URL_INDEX = new Map(Array.from(B64URL_ALPHABET, (ch, i) => [ch, i] as const));
 
@@ -338,7 +339,7 @@ export function encodePlaintext(plain: PrivatePlaintext, direction: PrivateDirec
   if (plain.upstreamStatus !== null) {
     if (direction !== "resp") throw new PrivateEnvelopeError("upstream-status is only valid in responses");
     if (typeof plain.upstreamStatus !== "string" || !UPSTREAM_STATUS_RE.test(plain.upstreamStatus)) {
-      throw new PrivateEnvelopeError("upstream-status must be a decimal status string");
+      throw new PrivateEnvelopeError("upstream-status must be a 3-digit status string from 100 to 599");
     }
     h["upstream-status"] = plain.upstreamStatus;
   }
@@ -367,7 +368,7 @@ export function parsePlaintext(raw: Uint8Array, direction: PrivateDirection): Pr
   }
   const upstream = data.h["upstream-status"];
   if (typeof upstream === "string" && !UPSTREAM_STATUS_RE.test(upstream)) {
-    throw new PrivateEnvelopeError("plaintext h upstream-status must be a decimal status string");
+    throw new PrivateEnvelopeError("plaintext h upstream-status must be a 3-digit status string from 100 to 599");
   }
   const contentType = data.h["content-type"];
   return {

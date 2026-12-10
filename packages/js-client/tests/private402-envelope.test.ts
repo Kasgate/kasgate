@@ -14,6 +14,7 @@ import {
   openRequest,
   openResponse,
   parseEnvelope,
+  encodePlaintext,
   parsePlaintext,
   parsePrivate402Key,
   private402Kid,
@@ -386,6 +387,19 @@ describe("envelope round trip and negative cases", () => {
       expect(text).toBe(Buffer.from(bytes).toString("base64url"));
       expect(Array.from(b64urlDecode(text))).toEqual(Array.from(bytes));
     }
+  });
+
+  it("accepts upstream-status only as a 3-digit string from 100 to 599, on parse and emit", () => {
+    const parse = (value: unknown) =>
+      parsePlaintext(enc(JSON.stringify({ h: { "upstream-status": value }, b: "" })), "resp");
+    for (const ok of ["100", "103", "204", "205", "304", "599"]) expect(parse(ok).upstreamStatus).toBe(ok);
+    for (const bad of ["099", "600", "999", "000", "20", "2040", " 204", "204 ", "+204", "2e2", 204, null]) {
+      expect(() => parse(bad), String(bad)).toThrow(PrivateEnvelopeError);
+    }
+    const emit = (upstreamStatus: string) =>
+      encodePlaintext({ contentType: null, upstreamStatus, body: new Uint8Array() }, "resp");
+    expect(new TextDecoder().decode(emit("100"))).toContain('"upstream-status":"100"');
+    for (const bad of ["099", "600", "2040", "abc"]) expect(() => emit(bad), bad).toThrow(PrivateEnvelopeError);
   });
 
   it("allows only content-type in request h, and content-type plus a decimal upstream-status in response h", () => {
