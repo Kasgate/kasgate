@@ -38,6 +38,8 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # Dropping settlements.private_hd_index loses the stored index, so redeliveries of settlements recorded
+    # before the downgrade no longer forward X-KasGate-Private-Index.
     op.drop_index("uq_channels_slug_private_hd_index", table_name="channels")
     op.drop_constraint(op.f("ck_settlements_private_hd_index"), "settlements", type_="check")
     op.drop_column("settlements", "private_hd_index")

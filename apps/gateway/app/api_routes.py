@@ -15,7 +15,7 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Final, Literal
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
@@ -52,6 +52,7 @@ from app.oracle import OracleUnavailableError
 from app.private402 import (
     PrivateConfigError,
     check_private_config,
+    hd_xpub_identity,
     private402_metadata,
 )
 from app.private_hd import PrivateAddressError, allocate_derived_address, uses_derived_addresses
@@ -422,6 +423,33 @@ async def auth_logout(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+# Serialises xpub uniqueness checks across concurrent endpoint writes (transaction-scoped advisory lock).
+_HD_XPUB_LOCK_KEY: Final = 0x4B47_4844
+
+
+async def _check_hd_xpub_unused(session: AsyncSession, xpub: str, *, exclude_id: uuid.UUID | None = None) -> None:
+    """kasgate-private-402-v1: one account xpub belongs to one endpoint. Two endpoints with the same xpub would hand out
+    the same derived addresses. kpub and ktub forms of one key count as the same. Deleted (inactive) endpoints count
+    too, so re-adding an old xpub cannot restart at index 0. Raises PrivateConfigError (422 private_hd_xpub_invalid)."""
+    await session.execute(select(func.pg_advisory_xact_lock(_HD_XPUB_LOCK_KEY)))
+    identity = hd_xpub_identity(xpub)
+    rows = await session.execute(
+        select(Endpoint.id, Endpoint.private_hd_xpub).where(Endpoint.private_hd_xpub.is_not(None))
+    )
+    for endpoint_id, stored in rows:
+        if exclude_id is not None and endpoint_id == exclude_id:
+            continue
+        try:
+            same = stored is not None and hd_xpub_identity(stored) == identity
+        except ValueError:
+            same = False
+        if same:
+            raise PrivateConfigError(
+                "private_hd_xpub_invalid",
+                "private_hd_xpub is already used by another endpoint; use a separate account key",
+            )
+
+
 # ---------------------------------------------------------------- endpoints
 
 
@@ -435,6 +463,8 @@ async def create_endpoint(payload: EndpointCreate, merchant: CurrentMerchant, se
         price_currency=payload.price_currency,
         pricing_mode=payload.pricing_mode,
     )
+    if payload.private_hd_xpub is not None:
+        await _check_hd_xpub_unused(session, payload.private_hd_xpub)
     encrypted = _headers_or_422(payload.upstream_headers)
     explicit_slug = payload.slug
     for _ in range(1 if explicit_slug else MAX_SLUG_ATTEMPTS):
@@ -591,6 +621,7 @@ async def update_endpoint(
     endpoint_id: uuid.UUID, payload: EndpointUpdate, merchant: CurrentMerchant, session: DbSession
 ) -> EndpointRead:
     endpoint = await _owned_endpoint(session, merchant, endpoint_id)
+    previous_hd_xpub = endpoint.private_hd_xpub
     changes: dict[str, Any] = payload.model_dump(exclude_unset=True)
     changed_fields = sorted(changes)
     nulled = sorted(name for name in _NON_NULLABLE_UPDATE_FIELDS if name in changes and changes[name] is None)
@@ -626,6 +657,17 @@ async def update_endpoint(
     except PrivateConfigError:
         await session.rollback()
         raise
+    if endpoint.private_hd_xpub is not None and endpoint.private_hd_xpub != previous_hd_xpub:
+        new_identity = hd_xpub_identity(endpoint.private_hd_xpub)
+        old_identity = None if previous_hd_xpub is None else hd_xpub_identity(previous_hd_xpub)
+        if new_identity != old_identity:
+            try:
+                await _check_hd_xpub_unused(session, endpoint.private_hd_xpub, exclude_id=endpoint.id)
+            except PrivateConfigError:
+                await session.rollback()
+                raise
+            # A new account key starts at index 0, which the exhaustion message promises.
+            endpoint.private_hd_next_index = 0
     # CONTRACT v2.11: a price below the on-chain minimum is only valid while the endpoint is prepaid-only.
     if not endpoint.prepaid_only and endpoint.price_currency is PriceCurrency.KAS and endpoint.price_sompi is not None:
         try:

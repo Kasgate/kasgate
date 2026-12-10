@@ -621,7 +621,7 @@ class Private402Metadata(StrictModel):
 class KasGateEnvelopeExtension(BaseModel):
     """kasgate-private-402-v1: extensions.kasgate of a PAYMENT-REQUIRED envelope from a Private 402 endpoint."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
     private402: Private402Metadata
 
@@ -630,7 +630,7 @@ class EnvelopeExtensions(BaseModel):
     """x402 v2 extensions of PAYMENT-REQUIRED: the payment-identifier extension (exactly when the exact entry is
     offered) and, for a Private 402 endpoint, kasgate.private402."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True, populate_by_name=True)
+    model_config = ConfigDict(extra="forbid", frozen=True, populate_by_name=True, strict=True)
 
     payment_identifier: PaymentIdentifierExtension | None = Field(default=None, alias="payment-identifier")
     kasgate: KasGateEnvelopeExtension | None = None

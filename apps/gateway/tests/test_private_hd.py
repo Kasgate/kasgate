@@ -195,7 +195,7 @@ async def test_a_private_endpoint_no_longer_has_to_be_prepaid_only(
 ) -> None:
     response = await client.post(
         "/v1/endpoints",
-        json=endpoint_body(prepaid_only=False, price_sompi=100_000_000),
+        json=endpoint_body(prepaid_only=False, price_sompi=100_000_000, private_hd_xpub=OTHER_ACCOUNT_XPUB),
         headers=bearer(private_shop.api_key),
     )
     assert response.status_code == 201, response.text
@@ -257,8 +257,15 @@ async def test_concurrent_allocations_never_share_an_index(
     private_shop: Seed, sessionmaker: async_sessionmaker[AsyncSession]
 ) -> None:
     async with sessionmaker() as session:
-        endpoint = (await session.execute(select(Endpoint).where(Endpoint.slug == "weather"))).scalar_one()
-        results = await asyncio.gather(*(allocate_derived_address(endpoint) for _ in range(40)))
+        endpoint_id = (await session.execute(select(Endpoint.id).where(Endpoint.slug == "weather"))).scalar_one()
+
+    # Each allocation runs in its own session, as each request does: one asyncpg connection cannot run 40 at once.
+    async def allocate_once() -> DerivedAddress:
+        async with sessionmaker() as own:
+            endpoint = (await own.execute(select(Endpoint).where(Endpoint.id == endpoint_id))).scalar_one()
+            return await allocate_derived_address(endpoint)
+
+    results = await asyncio.gather(*(allocate_once() for _ in range(40)))
     assert sorted(result.index for result in results) == list(range(40))
     assert len({result.address for result in results}) == 40
     assert all(result == derive_receive_address(XPUB, result.index) for result in results)
@@ -293,7 +300,6 @@ async def test_exhaustion_is_503_and_never_wraps(
     for response in (
         await client.get("/p/weather"),
         await client.get("/v1/quote/weather"),
-        await client.get("/v1/channels/params", params={"slug": "weather"}),
     ):
         assert response.status_code == 503, response.text
         assert response.json()["error"] == "private_addresses_exhausted"
@@ -575,82 +581,37 @@ def open_body(merchant_pubkey: str | None, funding: str = "aa") -> dict[str, Any
     return body
 
 
-async def test_channel_params_use_a_fresh_derived_key_and_never_expose_the_index(
+async def test_private_endpoints_take_no_channels_until_the_sdks_send_merchant_pubkey(
     client: httpx.AsyncClient,
     private_channels: list[Any],
     sessionmaker: async_sessionmaker[AsyncSession],
     redis: Any,
 ) -> None:
-    offer = await client.get("/p/weather")  # index 0: the 402 itself still pays a per-session address
-    assert any(entry.get("scheme") == "kasgate-channel-v1" for entry in offer.json()["accepts"])
-    first = await client.get("/v1/channels/params", params={"slug": "weather"})
-    second = await client.get("/v1/channels/params", params={"slug": "weather"})
-    index_2 = derive_receive_address(XPUB, 2)
-    for response, (address, xonly) in ((first, VECTOR[1]), (second, (index_2.address, index_2.xonly_pubkey))):
-        assert response.status_code == 200, response.text
-        assert response.headers["cache-control"] == "no-store"
-        body = response.json()
-        assert body["merchant_pubkey"] == xonly == merchant_xonly_pubkey(address).hex()
-        assert set(body) == {
-            "network",
-            "merchant_pubkey",
-            "treasury_address",
-            "timeout_daa",
-            "min_capacity_sompi",
-            "max_miner_fee_sompi",
-            "price_sompi",
-            "source_sha256",
-            "compiler_version",
-            "voucher_tag",
-        }
-        assert "index" not in response.text and str(body["merchant_pubkey"]) != XONLY0
-        assert body["treasury_address"] == get_settings().kasgate_treasury_address
-    assert await redis.ttl(channel_binding_key("weather", XONLY1)) <= CHANNEL_BINDING_TTL_SECONDS
-    assert await next_index(sessionmaker) == 3
-
-
-async def test_open_stores_the_channel_index_and_vouchers_forward_it(
-    client: httpx.AsyncClient,
-    private_channels: list[Any],
-    sessionmaker: async_sessionmaker[AsyncSession],
-    upstream: Upstream,
-    redis: Any,
-) -> None:
-    params = (await client.get("/v1/channels/params", params={"slug": "weather"})).json()
-    assert params["merchant_pubkey"] == XONLY0
-    missing = await client.post("/v1/channels", json=open_body(None))
-    assert (missing.status_code, missing.json()["error"]) == (422, "private_channel_key_unknown")
-    unknown = await client.post("/v1/channels", json=open_body(XONLY1))
-    assert (unknown.status_code, unknown.json()["error"]) == (422, "private_channel_key_unknown")
-    created = await client.post("/v1/channels", json=open_body(XONLY0))
-    assert created.status_code == 201, created.text
-    assert private_channels[-1].merchant_pubkey == XONLY0
-    covenant = created.json()["channel_id"]
+    """PR 3 review item 2: channels stay off on private endpoints, as on main, so no buyer funds a covenant that
+    POST /v1/channels would then refuse. No index is spent."""
+    offer = await client.get("/p/weather")
+    assert offer.status_code == 402
+    assert not any(entry.get("scheme") == "kasgate-channel-v1" for entry in offer.json()["accepts"])
+    before = await next_index(sessionmaker)
+    params = await client.get("/v1/channels/params", params={"slug": "weather"})
+    assert (params.status_code, params.json()["error"]) == (404, "channels_disabled")
+    opened = await client.post("/v1/channels", json=open_body(XONLY0))
+    assert (opened.status_code, opened.json()["error"]) == (404, "channels_disabled")
+    assert await next_index(sessionmaker) == before
+    assert private_channels == []
+    assert await redis.keys(f"{channel_binding_key('weather', '')}*") == []
     async with sessionmaker() as session:
-        row = (await session.execute(select(Channel).where(Channel.covenant_id == covenant))).scalar_one()
-    assert (row.private_hd_index, row.merchant_pubkey) == (0, XONLY0)
-    assert await redis.get(channel_binding_key("weather", XONLY0)) is None
-    # The binding is consumed: the same key cannot open a second channel.
-    again = await client.post("/v1/channels", json=open_body(XONLY0, funding="bb"))
-    assert (again.status_code, again.json()["error"]) == (422, "private_channel_key_unknown")
-
-    paid = await client.get("/p/weather", headers={**voucher_header(1, PRICE_SOMPI, covenant=covenant), INDEX: "5"})
-    assert paid.status_code == 200, paid.text
-    assert upstream.requests[-1].headers.get_list(INDEX) == ["0"]
+        assert list((await session.execute(select(Channel))).scalars()) == []
 
 
-async def test_open_refuses_a_key_the_xpub_no_longer_derives(
+async def test_a_prepaid_only_private_endpoint_takes_no_channels(
     client: httpx.AsyncClient, private_channels: list[Any], sessionmaker: async_sessionmaker[AsyncSession]
 ) -> None:
-    params = (await client.get("/v1/channels/params", params={"slug": "weather"})).json()
     async with sessionmaker() as session:
-        await session.execute(
-            update(Endpoint).where(Endpoint.slug == "weather").values(private_hd_xpub=OTHER_ACCOUNT_XPUB)
-        )
+        await session.execute(update(Endpoint).where(Endpoint.slug == "cheap").values(channels_enabled=True))
         await session.commit()
-    refused = await client.post("/v1/channels", json=open_body(params["merchant_pubkey"]))
-    assert (refused.status_code, refused.json()["error"]) == (422, "private_channel_key_unknown")
-    assert private_channels == []
+    params = await client.get("/v1/channels/params", params={"slug": "cheap"})
+    assert (params.status_code, params.json()["error"]) == (404, "channels_disabled")
 
 
 async def test_non_private_open_checks_an_echoed_merchant_pubkey(

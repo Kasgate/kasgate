@@ -105,6 +105,11 @@ def xpub_variant(
     return b58check(bytes(payload))
 
 
+OTHER_XPUB = xpub_variant(
+    key=bytes.fromhex("0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798")
+)
+
+
 async def make_private(
     maker: async_sessionmaker[AsyncSession], slug: str, *, enabled: bool = True, **values: Any
 ) -> None:
@@ -112,7 +117,7 @@ async def make_private(
         await session.execute(
             update(Endpoint)
             .where(Endpoint.slug == slug)
-            .values(private_402_enabled=enabled, private_pubkey=PUBKEY, private_hd_xpub=XPUB, **values)
+            .values(**{"private_402_enabled": enabled, "private_pubkey": PUBKEY, "private_hd_xpub": XPUB, **values})
         )
         await session.commit()
 
@@ -123,7 +128,8 @@ async def shop(sessionmaker: async_sessionmaker[AsyncSession]) -> Seed:
     seed = await seed_endpoint(sessionmaker)
     await add_endpoint(sessionmaker, seed.merchant_id, "cheap")
     await add_endpoint(sessionmaker, seed.merchant_id, "plain")
-    await make_private(sessionmaker, "cheap")
+    # "cheap" holds a different account key: one xpub belongs to one endpoint (PR 3 review item 5).
+    await make_private(sessionmaker, "cheap", private_hd_xpub=OTHER_XPUB)
     return seed
 
 
@@ -540,7 +546,8 @@ async def test_only_prepaid_only_private_endpoints_take_no_channels(
     row.channels_enabled = True
     assert channel_gateway.channels_accepted_on(row) is False
     row.prepaid_only = False
-    assert channel_gateway.channels_accepted_on(row) is True
+    # PR 3 review item 2: channels stay off on every private endpoint until both SDKs send merchant_pubkey.
+    assert channel_gateway.channels_accepted_on(row) is False
     row.private_402_enabled = False
     row.prepaid_only = True
     assert channel_gateway.channels_accepted_on(row) is True
