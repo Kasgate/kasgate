@@ -42,6 +42,9 @@ class Base(AsyncAttrs, DeclarativeBase):
     metadata = MetaData(naming_convention=NAMING_CONVENTION)
 
 
+# kasgate-private-402-v1: non-hardened derivation indexes are 0..2^31-1.
+PRIVATE_HD_INDEX_MAX = 2**31 - 1
+
 PAYMENT_SCHEME_KASPA_EXACT_V1 = "kaspa-exact-v1"
 PAYMENT_SCHEME_K402 = "k402-kaspa-utxo"
 # x402 scheme `exact` + extra.binding `kaspa-exact-v2` (community kaspa-x402, standard-native profile).
@@ -208,6 +211,13 @@ class Endpoint(TimestampMixin, Base):
     )
     # CONTRACT v2.13: prepaid credit expiry for deposits made through this endpoint; None = the merchant default.
     prepaid_expiry_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # kasgate-private-402-v1 (Phase 4A, 0018): the seller's X25519 public key (64 lowercase hex) and account-level
+    # watch-only kpub/ktub. `private_hd_next_index` is the next unused derivation index (PR 3 allocates it; 2^31 means
+    # exhausted). No index: no query filters on these columns.
+    private_402_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    private_pubkey: Mapped[str | None] = mapped_column(Text, nullable=True)
+    private_hd_xpub: Mapped[str | None] = mapped_column(Text, nullable=True)
+    private_hd_next_index: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
 
     merchant: Mapped[Merchant] = relationship(back_populates="endpoints")
     settlements: Mapped[list["Settlement"]] = relationship(back_populates="endpoint")
@@ -247,6 +257,14 @@ class Endpoint(TimestampMixin, Base):
         CheckConstraint(
             "channel_price_sompi IS NULL OR channel_price_sompi >= 1",
             name="channel_price_sompi",
+        ),
+        CheckConstraint(
+            "NOT private_402_enabled OR (private_pubkey IS NOT NULL AND private_hd_xpub IS NOT NULL)",
+            name="private_402_keys",
+        ),
+        CheckConstraint("private_pubkey IS NULL OR private_pubkey ~ '^[0-9a-f]{64}$'", name="private_pubkey_hex"),
+        CheckConstraint(
+            f"private_hd_next_index BETWEEN 0 AND {PRIVATE_HD_INDEX_MAX + 1}", name="private_hd_next_index"
         ),
     )
 
@@ -1056,6 +1074,8 @@ class Channel(TimestampMixin, Base):
     script_public_key: Mapped[str] = mapped_column(Text, nullable=False)
     merchant_pubkey: Mapped[str] = mapped_column(CHAR(64), nullable=False)
     price_sompi: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    # kasgate-private-402-v1 (0018): the HD index of this channel's derived merchant address; PR 3 sets it.
+    private_hd_index: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
 
     __table_args__ = (
         Index("ix_channels_covenant_id", "covenant_id", unique=True),
@@ -1073,4 +1093,8 @@ class Channel(TimestampMixin, Base):
         ),
         CheckConstraint("last_settled_sompi <= capacity_sompi", name="settled_within_capacity"),
         CheckConstraint("last_sequence >= 0", name="sequence_not_negative"),
+        CheckConstraint(
+            f"private_hd_index IS NULL OR private_hd_index BETWEEN 0 AND {PRIVATE_HD_INDEX_MAX}",
+            name="private_hd_index",
+        ),
     )

@@ -4,6 +4,28 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
 
 ## Unreleased
 
+### Added: Private 402 gateway (Phase 4A PR 2, testnet-10)
+
+- Migration `0018_private_402`: `endpoints.private_402_enabled`, `private_pubkey`, `private_hd_xpub`,
+  `private_hd_next_index` and `channels.private_hd_index`, with check constraints and no new index.
+- Merchant API accepts the Private 402 fields; enable rules on the merged row (422 `private_testnet_only`,
+  `private_unsupported`, `private_keys_required`, `private_hd_xpub_invalid` with full kpub/ktub account-level checks).
+- `private402 = {v, pubkey, kid}` in `/v1/directory`, `/v1/catalog`, `/.well-known/x402` and the top-level
+  `extensions.kasgate` of 402 bodies (cache keys bumped to v4); omitted when disabled.
+- `/p/{slug}`: enabled check (400 `private_not_enabled`), HEAD/OPTIONS check (400 `private_method_unsupported`) and
+  envelope shape check (400 `private_envelope_invalid`) before any 402 or payment; blind forwarding with exactly one
+  gateway `X-KasGate-Request-Target` and `X-KasGate-Encrypted: 1`; every client copy of `X-KasGate-Request-Target`,
+  `X-KasGate-Private-Index` and `X-KasGate-Encrypted` stripped case-insensitively.
+- Encrypted requests: caller IP hashed (`HMAC-SHA256`, daily rotating process secret) for rate limits and cleared from
+  the ASGI scope before logging; no body logging.
+- Fail closed until PR 3: Private 402 only on `prepaid_only` endpoints; a private non-`prepaid_only` row gets 503
+  `private_addresses_unavailable` and private endpoints take no channels. HD derivation, per-session `payTo` and
+  per-channel merchant keys are PR 3.
+- CONTRACTS: 05's L-B to L-E wording (check order before 402/payment, one seller-visible request target and the plaintext
+  `private_envelope_invalid` when the response key cannot be derived, `upstream-status` validity, `PrivateResponseInvalid`
+  for 502 `upstream_response_too_large`, response-key wording, `kid` check is integrity only) and PR 2 implementation notes.
+- Review fixes: `upstream-status` is a 3-digit string 100..599 (seller emits it for 1xx/204/205/304; a handler 402 on an opened private request is returned as an encrypted 200 with upstream-status 402); `private402` is also mirrored in the `GET /v1/quote/{slug}` and `/v1/prepaid/challenge` 402 bodies of prepaid_only private endpoints; low-order X25519 `private_pubkey` values are refused on save; seller/SDK rulings and worker/faucet notes in CONTRACTS.
+
 ### Added: Python buyer SDK Private 402 (Phase 4A PR 4)
 
 - `packages/buyer-sdk` implements the kasgate-private-402-v1 buyer side: `private_mode` on `KasGateClient` (client
@@ -93,7 +115,7 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
   inner `h`/`b` rules, `private_hd_xpub_invalid`, HMAC-SHA256 rate-limit key, no trailing LF in the AAD), and 01's follow-up rulings (`private402` placement for `prepaid_only`, buyer target
   normalization, 400 `private_request_target_missing`, no derived addresses for `prepaid_only` private endpoints, scope of
   `private_hd_xpub_invalid`), and 01's rulings on 05's re-QA (4A threat model and buyer key checks, seller-side replay
-  non-goal, 400 `private_method_unsupported` for HEAD/OPTIONS, 204/304 via `"upstream-status"`, index allocation for
+  non-goal, 400 `private_method_unsupported` for HEAD/OPTIONS, 1xx/204/205/304 via `"upstream-status"`, index allocation for
   failed debits and `GET /v1/quote/{slug}`, `X-KasGate-Private-Index`), and 01's follow-up rulings (buyer never
   resends envelope bytes, no-body list GET/DELETE, enabled check before the HEAD/OPTIONS method check, seller records
   and checks every received index on chain instead of a fixed gap-limit scan). Testnet-10 only. No code and no migration; migration 0018 is PR 2.

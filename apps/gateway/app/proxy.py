@@ -123,6 +123,19 @@ from app.models import (
 )
 from app.oracle import OracleUnavailableError, usd_value
 from app.payments import PaymentVerificationError, RpcUnavailableError
+from app.private402 import (
+    HEADER_ENCRYPTED,
+    PRIVATE_FORWARDED_HEADERS,
+    PRIVATE_UNSUPPORTED_METHODS,
+    EnvelopeShapeError,
+    attach_private402,
+    check_envelope_shape,
+    encrypted_flag,
+    private402_metadata,
+    private_on_chain_blocked,
+    private_upstream_headers,
+    request_target,
+)
 from app.receipts import finalize_settled_response
 from app.schemas import (
     HEADER_CHANNEL_VOUCHER,
@@ -155,6 +168,7 @@ from app.schemas import (
     PrepaidDebitHeader,
     PrepaidOffer,
     PrepaidReceipt,
+    Private402Metadata,
     TrialCallHeader,
     TrialOffer,
     TrialReceipt,
@@ -175,9 +189,9 @@ from app.security import (
     RATE_LIMIT_TRIAL_CALLS,
     RATE_LIMIT_UNPAID_PROXY,
     auth_domain,
-    client_ip,
     decrypt_headers,
     enforce_rate_limit,
+    rate_limit_subject,
 )
 from app.webhooks import enqueue_event, settlement_event_data
 from app.x402_v2 import (
@@ -247,6 +261,7 @@ _DROPPED_REQUEST_HEADERS: Final[frozenset[str]] = (
             "x-real-ip",
         }
     )
+    | PRIVATE_FORWARDED_HEADERS
 )
 # Cache / validator headers from an upstream must never reach the client: Cloudflare (and other
 # CDNs) would otherwise cache a paid /p/* body and serve it for free. Forced no-store is applied
@@ -511,6 +526,10 @@ def build_upstream_headers(
 
 
 async def _read_body(request: Request) -> bytes:
+    """The request body, read once under MAX_REQUEST_BODY_BYTES; later calls return the same bytes."""
+    cached = getattr(request.state, "raw_body", None)
+    if isinstance(cached, bytes):
+        return cached
     declared = request.headers.get("content-length")
     if declared is not None and declared.isdigit() and int(declared) > MAX_REQUEST_BODY_BYTES:
         raise RequestRejectedError(413, "payload_too_large", "request body exceeds the gateway limit")
@@ -524,7 +543,9 @@ async def _read_body(request: Request) -> bytes:
         chunks.append(chunk)
         digest.update(chunk)
     request.state.body_sha256 = digest.hexdigest()
-    return b"".join(chunks)
+    body = b"".join(chunks)
+    request.state.raw_body = body
+    return body
 
 
 async def _prepare_upstream(request: Request, endpoint: Endpoint, path_suffix: str) -> PreparedUpstream:
@@ -535,7 +556,11 @@ async def _prepare_upstream(request: Request, endpoint: Endpoint, path_suffix: s
         logger.error("endpoint %s has unreadable upstream headers: %s", endpoint.slug, exc)
         raise RequestRejectedError(503, "service_unavailable", "endpoint upstream credentials are unavailable") from exc
     body = await _read_body(request)
-    headers = build_upstream_headers(request.headers.items(), merchant_headers)
+    headers = private_upstream_headers(
+        build_upstream_headers(request.headers.items(), merchant_headers),
+        request_target(request.scope),
+        encrypted=encrypted_flag(request.headers.getlist(HEADER_ENCRYPTED)),
+    )
     return PreparedUpstream(url=url, headers=headers, body=body)
 
 
@@ -1100,7 +1125,7 @@ async def _challenge_error(
     """
     if limited:
         try:
-            await enforce_rate_limit(redis, RATE_LIMIT_UNPAID_PROXY, f"ip:{client_ip(request)}")
+            await enforce_rate_limit(redis, RATE_LIMIT_UNPAID_PROXY, rate_limit_subject(request))
         except HTTPException as exc:
             return _limit_error(exc)
     try:
@@ -1425,7 +1450,46 @@ async def paywalled_proxy(
     path: str = "",
 ) -> Response:
     response = await _paywalled_proxy(request, slug, session, redis, client, engine, oracle, path)
+    metadata = getattr(request.state, "private402", None)
+    if response.status_code == 402 and isinstance(metadata, Private402Metadata):
+        response = attach_private402(response, metadata)
     return await finalize_settled_response(response, request, redis, slug)
+
+
+def private_addresses_unavailable() -> JSONResponse:
+    """Fail closed (kasgate-private-402-v1, until PR 3): no on-chain offer for a private, non-prepaid_only endpoint."""
+    return _error(
+        503,
+        "private_addresses_unavailable",
+        "on-chain payment terms for this Private 402 endpoint are not available",
+    )
+
+
+async def _private_checks(request: Request, endpoint: Endpoint, method: str) -> Response | None:
+    """kasgate-private-402-v1 gateway checks, in contract order, before any 402 is issued or payment is read.
+
+    Enabled check, then method check, then envelope shape check (blind: nothing is decrypted). Then the PR 2
+    fail-closed guard for private endpoints that would need derived addresses.
+    """
+    metadata = private402_metadata(endpoint)
+    if encrypted_flag(request.headers.getlist(HEADER_ENCRYPTED)):
+        if metadata is None:
+            return _error(400, "private_not_enabled", "this endpoint has not enabled Private 402")
+        if method in PRIVATE_UNSUPPORTED_METHODS:
+            return _error(400, "private_method_unsupported", f"{method} cannot carry an encrypted request")
+        try:
+            body = await _read_body(request)
+        except RequestRejectedError as exc:
+            return _error(exc.status_code, exc.error, exc.message)
+        try:
+            check_envelope_shape(body, metadata.kid)
+        except EnvelopeShapeError as exc:
+            return _error(400, "private_envelope_invalid", str(exc))
+    if metadata is not None:
+        request.state.private402 = metadata
+        if private_on_chain_blocked(endpoint):
+            return private_addresses_unavailable()
+    return None
 
 
 async def _paywalled_proxy(
@@ -1452,7 +1516,7 @@ async def _paywalled_proxy(
         and channel_header is None
     ):
         try:
-            await enforce_rate_limit(redis, RATE_LIMIT_UNPAID_PROXY, f"ip:{client_ip(request)}")
+            await enforce_rate_limit(redis, RATE_LIMIT_UNPAID_PROXY, rate_limit_subject(request))
         except HTTPException as exc:
             return _limit_error(exc)
     row = (
@@ -1466,6 +1530,9 @@ async def _paywalled_proxy(
         return _error(404, "endpoint_not_found", f"no active endpoint with slug '{slug}'")
     endpoint, merchant_address = row
     method = request.method.upper()
+    private_rejection = await _private_checks(request, endpoint, method)
+    if private_rejection is not None:
+        return private_rejection
     if method not in endpoint.allowed_methods:
         return _error(
             405,
@@ -2168,7 +2235,12 @@ async def prepaid_only_error(
     content = X402ErrorBody.model_validate(
         {"error": error, "message": message, "accepts": [offer.model_dump(mode="json")]}
     ).model_dump(mode="json")
-    return JSONResponse(status_code=status_code, content=content)
+    response = JSONResponse(status_code=status_code, content=content)
+    metadata = private402_metadata(endpoint)
+    if status_code == 402 and metadata is not None:
+        # A prepaid_only private endpoint has no PAYMENT-REQUIRED header: private402 rides in the body's extensions.
+        attach_private402(response, metadata)
+    return response
 
 
 @dataclass(frozen=True)
@@ -2649,7 +2721,7 @@ async def _channel_failure(
 ) -> Response:
     """402 `channel_payment_rejected` with a reason code; each rejection costs one unpaid-rate-limit hit."""
     try:
-        await enforce_rate_limit(redis, RATE_LIMIT_UNPAID_PROXY, f"ip:{client_ip(request)}")
+        await enforce_rate_limit(redis, RATE_LIMIT_UNPAID_PROXY, rate_limit_subject(request))
     except HTTPException as exc:
         return _limit_error(exc)
     return channel_rejection(reason, message, offer)
@@ -3098,7 +3170,7 @@ async def _pay_with_trial(
         return _error(exc.status_code, exc.error, exc.message)
 
     try:
-        await enforce_rate_limit(redis, RATE_LIMIT_TRIAL_CALLS, f"ip:{client_ip(request)}")
+        await enforce_rate_limit(redis, RATE_LIMIT_TRIAL_CALLS, rate_limit_subject(request))
     except HTTPException as exc:
         return _limit_error(exc)
 

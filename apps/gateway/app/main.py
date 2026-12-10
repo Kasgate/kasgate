@@ -33,6 +33,7 @@ from app.ledger import LedgerWorker
 from app.node_health import NodeHealthJob
 from app.oracle import KasUsdOracle
 from app.prepaid import router as prepaid_router
+from app.private402 import PrivateConfigError
 from app.proxy import NoStorePaidMiddleware
 from app.proxy import router as proxy_router
 from app.receipts import router as receipts_router
@@ -53,7 +54,7 @@ from app.schemas import (
     HEADER_TRIAL_REMAINING,
     HealthStatus,
 )
-from app.security import RateLimited, build_upstream_client, build_webhook_client
+from app.security import PrivateRequestPrivacyMiddleware, RateLimited, build_upstream_client, build_webhook_client
 from app.trials import router as trials_router
 from app.webhooks import WebhookDispatcher
 from app.webhooks import router as webhooks_router
@@ -159,6 +160,8 @@ def create_app() -> FastAPI:
         max_age=600,
     )
     app.add_middleware(NoStorePaidMiddleware)
+    # Outermost: an encrypted request's caller IP is hashed and cleared before any other code or log sees it.
+    app.add_middleware(PrivateRequestPrivacyMiddleware)
     app.include_router(api_router)
     app.include_router(well_known_router)
     app.include_router(refunds_router)
@@ -176,6 +179,10 @@ def create_app() -> FastAPI:
     @app.exception_handler(RateLimited)
     async def rate_limited_handler(_request: Request, exc: RateLimited) -> JSONResponse:
         return exc.response()
+
+    @app.exception_handler(PrivateConfigError)
+    async def private_config_handler(_request: Request, exc: PrivateConfigError) -> JSONResponse:
+        return JSONResponse(status_code=exc.status_code, content={"detail": exc.message, "error": exc.error})
 
     @app.get("/healthz", response_model=HealthStatus, tags=["system"])
     async def healthz(

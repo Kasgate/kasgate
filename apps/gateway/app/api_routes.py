@@ -49,7 +49,13 @@ from app.openapi_import import (
     upstream_url_for,
 )
 from app.oracle import OracleUnavailableError
-from app.proxy import issue_payment_challenge, prepaid_only_error
+from app.private402 import (
+    PrivateConfigError,
+    check_private_config,
+    private402_metadata,
+    private_on_chain_blocked,
+)
+from app.proxy import issue_payment_challenge, prepaid_only_error, private_addresses_unavailable
 from app.receipts import published_keys
 from app.reputation import load_reputation
 from app.schemas import (
@@ -132,7 +138,7 @@ logger = logging.getLogger("kasgate.api")
 
 router = APIRouter(prefix="/v1")
 
-DIRECTORY_CACHE_KEY = "kasgate:directory:v3"
+DIRECTORY_CACHE_KEY = "kasgate:directory:v4"
 DIRECTORY_CACHE_TTL_SECONDS = 30
 DIRECTORY_MAX_ENTRIES = 1000
 MAX_KAS_FILTER = 1_000_000
@@ -421,6 +427,15 @@ async def auth_logout(
 
 @router.post("/endpoints", status_code=status.HTTP_201_CREATED, response_model=EndpointRead, tags=["endpoints"])
 async def create_endpoint(payload: EndpointCreate, merchant: CurrentMerchant, session: DbSession) -> EndpointRead:
+    check_private_config(
+        enabled=payload.private_402_enabled,
+        pubkey=payload.private_pubkey,
+        hd_xpub=payload.private_hd_xpub,
+        network=get_settings().kaspa_network,
+        price_currency=payload.price_currency,
+        pricing_mode=payload.pricing_mode,
+        prepaid_only=payload.prepaid_only,
+    )
     encrypted = _headers_or_422(payload.upstream_headers)
     explicit_slug = payload.slug
     for _ in range(1 if explicit_slug else MAX_SLUG_ATTEMPTS):
@@ -450,6 +465,9 @@ async def create_endpoint(payload: EndpointCreate, merchant: CurrentMerchant, se
             free_trial_calls=payload.free_trial_calls,
             trial_daily_cap=payload.trial_daily_cap,
             prepaid_expiry_days=payload.prepaid_expiry_days,
+            private_402_enabled=payload.private_402_enabled,
+            private_pubkey=payload.private_pubkey,
+            private_hd_xpub=payload.private_hd_xpub,
         )
         session.add(endpoint)
         try:
@@ -522,6 +540,7 @@ _NON_NULLABLE_UPDATE_FIELDS = frozenset(
         "unit",
         "price_per_unit_kas",
         "max_units_per_call",
+        "private_402_enabled",
     }
 )
 _METERED_UPDATE_FIELDS = frozenset({"unit", "price_per_unit_kas", "max_units_per_call"})
@@ -596,6 +615,19 @@ async def update_endpoint(
         changes.pop("upstream_url")
     for field, value in changes.items():
         setattr(endpoint, field, value)
+    try:
+        check_private_config(
+            enabled=endpoint.private_402_enabled,
+            pubkey=endpoint.private_pubkey,
+            hd_xpub=endpoint.private_hd_xpub,
+            network=get_settings().kaspa_network,
+            price_currency=endpoint.price_currency,
+            pricing_mode=endpoint.pricing_mode,
+            prepaid_only=endpoint.prepaid_only,
+        )
+    except PrivateConfigError:
+        await session.rollback()
+        raise
     # CONTRACT v2.11: a price below the on-chain minimum is only valid while the endpoint is prepaid-only.
     if not endpoint.prepaid_only and endpoint.price_currency is PriceCurrency.KAS and endpoint.price_sompi is not None:
         try:
@@ -1170,6 +1202,7 @@ async def _build_directory(session: AsyncSession, redis: Redis) -> DirectoryMani
             reputation=_reputation(by_slug.get(endpoint.slug), moment),
             seller=_seller_info(display_name, endpoint.merchant_id, sellers, moment),
             channel_price_sompi=listing_channel_price_sompi(endpoint),
+            private402=private402_metadata(endpoint),
         )
         for endpoint, display_name, pay_to in rows
     ]
@@ -1251,6 +1284,8 @@ async def quote(
         body = X402ErrorBody(error="endpoint_not_found", message=f"no active endpoint with slug '{slug}'")
         return JSONResponse(status_code=status.HTTP_404_NOT_FOUND, content=body.model_dump(mode="json"))
     endpoint, pay_to = row
+    if private_on_chain_blocked(endpoint):
+        return private_addresses_unavailable()
     if endpoint.prepaid_only:
         # No on-chain terms exist for a prepaid-only endpoint: answer with the prepaid offer, like /p/{slug}.
         return await prepaid_only_error(
@@ -1286,7 +1321,7 @@ async def quote(
 
 # ---------------------------------------------------------------- public agent catalog
 
-CATALOG_CACHE_KEY = "kasgate:catalog:v3"
+CATALOG_CACHE_KEY = "kasgate:catalog:v4"
 CATALOG_CACHE_TTL_SECONDS = DIRECTORY_CACHE_TTL_SECONDS
 CATALOG_MAX_ENTRIES = DIRECTORY_MAX_ENTRIES
 CATALOG_DEFAULT_LIMIT = 50
@@ -1385,6 +1420,7 @@ def _catalog_item(
         reputation=reputation,
         seller=seller,
         channel_price_sompi=listing_channel_price_sompi(endpoint),
+        private402=private402_metadata(endpoint),
     )
 
 
