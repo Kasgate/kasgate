@@ -10,12 +10,18 @@ export const metadata: Metadata = {
 const PY_SNIPPET = `from kasgate_client import KasGateClient
 
 async with KasGateClient(PRIVATE_KEY_HEX, private_mode=True) as client:
-    response = await client.post("https://gateway.example/p/my-endpoint", json={"q": "..."})
+    # Deposit once to get prepaid credit at the seller (at least 0.6 KAS total).
+    await client.prepaid_deposit("https://gateway.example", "my-endpoint", 100_000_000)
+    # Each call is then a signed debit of that credit, with the body encrypted.
+    response = await client.prepaid_request("POST", "https://gateway.example/p/my-endpoint", json={"q": "..."})
     print(response.json())  # decrypted locally`;
 
 const JS_SNIPPET = `import { KasGateClient } from "kasgate-client";
 
 const client = new KasGateClient(key, { network: "kaspa:testnet-10", privateMode: true });
+// This shows the shape of a private call. post pays on-chain, and today
+// Private 402 endpoints are prepaid only, so paid private calls in JS arrive
+// once Private 402 is enabled for endpoints that accept on-chain payments.
 const response = await client.post("https://gateway.example/p/my-endpoint", {
   headers: { "content-type": "application/json" },
   body: JSON.stringify({ q: 1 }),
@@ -45,25 +51,39 @@ export default function Private402DocsPage() {
         <li>Payment headers and the 402 payment challenge, which stay readable so the payment can be checked as usual.</li>
         <li>Amounts: what was paid is still visible, including on-chain for on-chain payments.</li>
         <li>Timing and size: when a call happens and roughly how large it is.</li>
-        <li>Metadata the seller sees, such as the request path and method.</li>
+        <li>
+          The request path, query string and method are not encrypted. They are visible on the wire, to KasGate and to the seller. Don&apos;t put secrets
+          such as passwords or API keys in the query string.
+        </li>
         <li>The protection is meant for passive observers and for a KasGate gateway that passes messages along unchanged. It does not protect against a gateway that actively swaps keys.</li>
       </ul>
 
       <h2 className="mt-10 text-xl font-medium text-zinc-100">Testnet only</h2>
       <p className="mt-3 text-sm text-zinc-400">
-        Private 402 runs on Kaspa testnet-10 only. Trying to turn it on elsewhere is refused. For now it can be turned on only for prepaid-only
+        Private 402 runs on Kaspa testnet-10 only. Trying to turn it on elsewhere is refused. Payments use free testnet KAS, not real money. For now it can be turned on only for prepaid-only
         endpoints with a fixed KAS price. USD-priced and metered endpoints can&apos;t use it.
       </p>
 
       <h2 className="mt-10 text-xl font-medium text-zinc-100">For sellers: turning it on</h2>
       <ol className="mt-3 list-decimal space-y-3 pl-5 text-sm text-zinc-400">
-        <li>Generate an X25519 keypair on your own machine. Keep the private key there; it is never sent to KasGate.</li>
-        <li>Export your account-level watch-only extended public key (it starts with kpub or ktub). Never share your seed phrase or an extended private key.</li>
+        <li>
+          Generate an X25519 keypair on your own machine with an SDK helper: <code className="break-words font-mono text-zinc-300">generatePrivate402Keypair()</code> in
+          JavaScript, or <code className="break-words font-mono text-zinc-300">SellerKey.<wbr />generate_file(<wbr />&quot;/secure/<wbr />private402.key&quot;)</code> in Python, which writes the
+          private key to a file only you can read. Keep that file out of source control, and publish only the 64-character hex public key.
+        </li>
+        <li>
+          Export your account-level extended public key at <code className="break-words font-mono text-zinc-300">m/44&apos;/111111&apos;/0&apos;</code> from your wallet or key
+          tool, on your own machine. It is watch-only and starts with kpub or ktub. Never share your seed phrase or an extended private key (kprv or ktrv).
+        </li>
         <li>
           In the dashboard, open the endpoint form, turn on <span className="text-zinc-200">Private 402 (testnet)</span>, and paste the X25519
           public key and the watch-only xpub. Make sure the endpoint is prepaid only with a fixed KAS price, then save.
         </li>
-        <li>Your upstream must decrypt requests and encrypt responses with the Private 402 seller helper from the SDK. Buyers see a &quot;Private 402&quot; badge on your endpoint in the directory.</li>
+        <li>
+          Put the SDK&apos;s seller helper in front of your API so it decrypts requests and encrypts responses:{" "}
+          <code className="break-words font-mono text-zinc-300">private402Seller</code> in JavaScript, or <code className="break-words font-mono text-zinc-300">Private402Seller</code> in
+          Python. Both read the private key from the file you generated. Buyers see a &quot;Private 402&quot; badge on your endpoint in the directory.
+        </li>
       </ol>
 
       <h2 className="mt-10 text-xl font-medium text-zinc-100">For buyers: privateMode</h2>
@@ -77,7 +97,7 @@ export default function Private402DocsPage() {
         <CodeBlock code={JS_SNIPPET} title="javascript" />
       </div>
       <p className="mt-3 text-sm text-zinc-400">
-        In this testnet phase, free trial calls and payment-channel calls are not encrypted. Receipts still work: they are computed over the
+        In this testnet phase, free trial calls are encrypted in the Python SDK, and the JavaScript SDK refuses trial calls in privateMode. Payment-channel calls stay plaintext. Receipts still work: they are computed over the
         encrypted bytes as sent and received.
       </p>
 

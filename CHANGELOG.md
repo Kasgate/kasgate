@@ -14,6 +14,11 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
 - "Private 402" badge on directory cards (when `private402` is published) and on dashboard endpoint cards.
 - New guides `/docs/private-402` and `/docs/zk-receipts`, linked from the `/docs` hub. Home page feature cards mention
   both; the directory intro links to the Private 402 guide.
+- Review fixes: the Python buyer example deposits prepaid credit and then calls `prepaid_request`; the JS example is labelled as showing the
+  call shape, since paid private calls in JS need on-chain private endpoints. The guide says the path, query string and method are visible on the wire, and
+  that free trial calls are encrypted in the Python SDK while the JS SDK refuses them in privateMode. Seller steps name the key helpers and seller helpers,
+  and the testnet-only section says payments use free testnet KAS. The two new home cards link to their guides. Unit tests cover the Private 402 helpers and
+  the private fields of the web API payload builders.
 
 ### Added: Private 402 gateway (Phase 4A PR 2, testnet-10)
 
