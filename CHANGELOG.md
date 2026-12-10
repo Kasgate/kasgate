@@ -9,7 +9,9 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
 - New section "CONTRACT kasgate-private-402-v1" in [docs/CONTRACTS.md](docs/CONTRACTS.md): envelope format and AAD,
   `X-KasGate-Encrypted: 1`, metadata publication, blind routing and the envelope shape check, receipts hashed over
   ciphertext, no-body and no-caller-IP logging, and HD-derived per-session/per-channel seller addresses
-  (Private 402 endpoints only in 4A). Testnet-10 only. No code and no migration; migration 0018 is PR 2.
+  (Private 402 endpoints only in 4A), plus 01's envelope and HD-xpub rulings of 10 Dec 17:45 ICT
+  (400 `private_envelope_invalid`, seller response headers, SDK `PrivateResponseInvalid` fail-closed, xpub validation, 503
+  `private_addresses_exhausted`, public HD test vector). Testnet-10 only. No code and no migration; migration 0018 is PR 2.
 
 ### Added: JS channel buyer p2b and review fixes
 

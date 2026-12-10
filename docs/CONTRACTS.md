@@ -956,6 +956,7 @@ The body is UTF-8 JSON. The binary fields are base64url without padding:
 - `kid`: the endpoint's published kid (16 hex). The response `kid` echoes the request `kid`.
 - `epk`: in both directions, the sender's ephemeral X25519 public key for that message (request: the buyer's; response: the seller's `rpk`), so request and response use one parser.
 - `n`: 12-byte nonce. `ct`: ciphertext followed by the 16-byte Poly1305 tag.
+- Unknown envelope fields: the seller rejects an envelope that carries fields other than `v`, `kid`, `epk`, `n`, `ct`. The gateway shape check ignores unknown fields and forwards the bytes unchanged.
 
 Key derivation:
 - **Request.** The buyer makes a fresh ephemeral keypair `(esk, epk)` per call. `shared = X25519(esk, seller_pub)`; reject an all-zero shared secret.
@@ -972,6 +973,8 @@ A response is bound to the exact request envelope bytes and the status. Replayin
 
 Plaintext inside the envelope: JSON `{"h": {"content-type": "..."}, "b": "<base64url original body>"}`, so the original content type survives. The response plaintext has the same shape `{"h": {...}, "b": "..."}`.
 
+Requests with no body (GET, HEAD, DELETE): the SDK still sends an envelope whose plaintext `b` is empty, so the seller always receives the buyer's `epk`. The shape check applies to that envelope.
+
 Size: the existing `MAX_REQUEST_BODY_BYTES` (10 MiB) applies to the envelope bytes. Oversize returns 413 as today.
 
 Content-Type of an encrypted request or response: `application/kasgate-encrypted+json`.
@@ -981,11 +984,13 @@ Content-Type of an encrypted request or response: `application/kasgate-encrypted
 - Behaviour is defined by this header, not by the SDK's `privateMode`: a request with `X-KasGate-Encrypted: 1` is routed blind even if the sending client did not set `privateMode`.
 - Payment is unchanged and stays in the clear, because the gateway must verify it: the 402 challenge, `PAYMENT-SIGNATURE`, the channel voucher (`X-KasGate-Channel-Voucher`) and prepaid headers. Payment headers are still stripped before forwarding upstream.
 - 402 responses are never encrypted (they carry the payment terms and the seller key).
+- The seller sets `X-KasGate-Encrypted: 1` and `Content-Type: application/kasgate-encrypted+json` on every response it encrypts, including its own error responses.
 
 ### Gateway: blind routing and envelope shape check
-- With `X-KasGate-Encrypted: 1` on an endpoint with Private 402 enabled, the gateway checks only that the body parses as the envelope JSON with `v == 1` and a `kid` equal to the endpoint's published `kid` (cheap shape check, no decryption). It forwards the envelope bytes unchanged and returns the upstream bytes unchanged.
+- With `X-KasGate-Encrypted: 1` on an endpoint with Private 402 enabled, the gateway checks only the envelope shape, with no decryption: the body parses as the envelope JSON, `v == 1`, `kid` equals the endpoint's published `kid`, and the decoded fields have the right lengths (`epk` 32 bytes, `n` 12 bytes, `ct` at least 16 bytes). Unknown fields are ignored. It forwards the envelope bytes unchanged and returns the upstream bytes unchanged.
 - The gateway forwards `X-KasGate-Encrypted` upstream and continues to drop IP and forwarding headers (already in `_DROPPED_REQUEST_HEADERS`).
 - If the endpoint has Private 402 disabled, a request with `X-KasGate-Encrypted: 1` returns 400 `private_not_enabled`.
+- On an endpoint with Private 402 enabled, an encrypted request (`X-KasGate-Encrypted: 1`) whose HTTP body is empty, or whose body fails the shape check (bad JSON, `v != 1`, kid mismatch, bad base64url, wrong field lengths), returns 400 `private_envelope_invalid`.
 - Gateway-generated errors (402, 4xx, 502 `upstream_error`) stay plaintext JSON, as today.
 
 ### Receipts
@@ -995,6 +1000,9 @@ Receipts stay `kasgate-receipt-v1` with no new fields and no new scheme. For enc
 - SDK (Phase 4A PRs 4 and 5): `verify_receipt` for a private call hashes the envelope bytes as received, before decryption. The `encrypted=True` behaviour applies automatically when the response had `X-KasGate-Encrypted: 1`. Existing receipts and verifiers are byte-compatible.
 - Receipt lookup `GET /v1/receipts/{id}` is unchanged and reveals no plaintext.
 
+### SDK fail-closed (Phase 4A PRs 4 and 5)
+- If the request was encrypted, any non-402 response that lacks `X-KasGate-Encrypted: 1`, or that fails decryption or AAD verification, is raised as `PrivateResponseInvalid`. Plaintext non-402 responses to an encrypted request are surfaced as errors, never as data.
+
 ### Logging
 - For encrypted requests, no request or response body, envelope or plaintext, is logged at any level.
 - The caller IP is not logged for encrypted requests: application logs omit it, and the rate limiter keys encrypted requests on `HMAC(daily rotating process secret, ip)` instead of the raw IP, so Redis holds no raw IP for them.
@@ -1002,10 +1010,13 @@ Receipts stay `kasgate-receipt-v1` with no new fields and no new scheme. For enc
 
 ### HD-derived per-session / per-channel seller receive addresses
 - The seller supplies an account-level extended public key for testnet-10 (`private_hd_xpub`), watch-only. The gateway never receives a seed or private key.
-- Path: account xpub at `m/44'/111111'/0'`; derived receive address = non-hardened child `0/i` (external chain), encoded as a `kaspatest:` P2PK address. 02 confirms against kaspa 2.1.0 that this xpub can be imported and non-hardened children derived before coding (Phase 4A PR 3).
+- Path: account xpub at `m/44'/111111'/0'`; derived receive address = non-hardened child `0/i` (external chain), encoded as a `kaspatest:` P2PK address. Confirmed by 02 against kaspa 2.1.0 (Python and WASM): import with `XPub(s)`, derive with `derive_path("m/0/i")`, encode the address with `.to_address("testnet")` (Phase 4A PR 3).
 - **Per session (on-chain paid call).** When issuing a 402 for a private endpoint, allocate the next unused index `i` (atomic increment of `private_hd_next_index`, migration 0018, `BIGINT NOT NULL DEFAULT 0`), store `nonce -> derived address` in Redis with the quote TTL, and put the derived address in `payTo`. Settlement verifies that output 0 equals the address bound to that nonce. Output 1 stays the treasury. The fee is unchanged.
 - **Per channel.** At `POST /v1/channels` for a private endpoint, allocate the next index and store it on the channel row (`channels.private_hd_index BIGINT NULL`). The channel params use the derived address's x-only pubkey as `merchant_pubkey`, so the close pays the per-channel address. The seller signs the close with the derived private key locally.
+- On save, `private_hd_xpub` must have `depth == 3` and `child_number == 0x80000000` (the account level `m/44'/111111'/0'`); otherwise 422. The `kpub` and `ktub` prefixes are accepted; extended private keys are rejected.
+- The index `i` is a strict integer in `0..2^31-1`. When `private_hd_next_index` would pass `2^31-1`, the gateway refuses to issue new derived addresses with 503 `private_addresses_exhausted`. It never wraps or reuses an index.
 - Indexes are never reused. Gaps are allowed.
 - **Decision (spec open points):** per-session derived addresses apply only to Private 402 endpoints in 4A, not to non-private endpoints.
+- Public test vector (throwaway mnemonic), fixture reference for PR 3: xpub `kpub2J6TELreGqzHDnLhBTPoeLtXk8JU4kqGDuTewqGpgh9Dbju83DWuhbuSd8Tha5DeGTt3QHy2BouW5Vrj1A25qieWCikmGanFrcfM5RzFP54`; `i=0` `kaspatest:qrrg3turpmj0a07puu2aetykrlrrucayl6a688v48fc08frjxce0qzyrpq8xr`; `i=1` `kaspatest:qzrx3r2u9dyku4wssn6h8fhcv30y8s643eqswls5tx9ecqrv8tklx6tcvk70j`.
 - Privacy note: this unlinks payments on-chain from one static seller address. It does not hide amounts, and it does not hide the payer.
 
