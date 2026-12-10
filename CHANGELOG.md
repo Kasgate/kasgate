@@ -18,6 +18,15 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
   when the UTXO is not yet visible; Python `register` does not. `docs/CONTRACTS.md` now defines the
   `{error: "channel_exists", message}` body and that recover may rebroadcast the stored transaction only.
 
+### Added: channel_price_sompi params and verifier tests (KasRelay P3 c3)
+
+- New `apps/gateway/tests/test_channel_price_c3.py` (tests only). Pins `close_fee` at the 1,333,333,333 /
+  1,333,333,334 crossover and at 2^63-1; min capacity 5 KAS (inclusive); closable at settled >= 0.4 KAS with
+  merchant output >= 0.2 KAS, while `check_voucher` still accepts vouchers below that threshold; the
+  `channel_price_sompi` bounds on `EndpointCreate`/`EndpointUpdate` (1 .. price_sompi) and params returning the
+  effective increment; `check_voucher` enforcing the snapshotted channel increment and sequence + 1; and the
+  testnet-10/mainnet guards plus the pinned `channel.sil` sha256. No production code changed.
+
 ### Added: JS channel.sil template and kaspa-wasm 2.1.0 genesis-covenant parity
 
 - `packages/js-client` can render the locked `channel.sil` redeem script in TypeScript
