@@ -95,6 +95,27 @@ const record = await buyer.open("my-endpoint", 600_000_000n);
 
 **No keys in the library.** Signing goes through the injected `ChannelSigner`; chain access through `ChannelChain`; persistence through `ChannelStore`. `save` must be durable: the signed funding transaction is stored **before** it is broadcast. Two `ChannelBuyer` instances that share one store object are serialized in-process; a file-backed store must be used by only one buyer process (the lock is not cross-process). If the process dies between broadcast and register, a second `open` is refused (`ChannelStateError`) and `buyer.recover(covenantId)` finds the covenant UTXO on chain (or rebroadcasts the stored, identical transaction) and registers it, so it can never fund twice. This rebroadcast of the exact stored bytes is intentional and differs from the Python buyer, whose `register` only looks the covenant UTXO up and does not resubmit. Gateway answers other than success become `ChannelGatewayError` (`status`, `code`, `detail`).
 
+## Private 402 (privateMode, testnet-10 only)
+
+`privateMode: true` encrypts request and response bodies between the buyer and the seller (kasgate-private-402-v1 in [docs/CONTRACTS.md](../../docs/CONTRACTS.md)). The gateway relays ciphertext; payment headers, the 402 challenge, amounts and timing stay in the clear. Testnet-10 only.
+
+```ts
+const client = new KasGateClient(key, { network: "kaspa:testnet-10", privateMode: true });
+const response = await client.post("https://gateway.example/p/my-endpoint", {
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({ q: 1 }),
+  private402Pin: { kid: "0123456789abcdef" }, // optional out-of-band pin
+});
+console.log(response.status, await response.json(), response.private?.contentType);
+```
+
+- The seller key (`private402 = {v, pubkey, kid}`) is read from `/v1/directory` and `/v1/catalog/{slug}`, or from the 402 of a bodiless probe sent without your headers. The pubkey must be 32 bytes and `kid` the first 16 hex of its SHA-256. Copies that differ, or a pin (`private402Pin`, `privateKeyPins` by slug) that differs, fail closed with `PrivateKeyMismatch` before anything is paid. No published key is `PrivateModeUnavailable` and nothing is sent in plaintext. HEAD, OPTIONS and `trialRequest` are refused in privateMode.
+- Every send uses a fresh ephemeral key and nonce. A GET still sends an envelope (empty body inside). WHATWG fetch cannot send a GET body, so without a custom `fetch` private GETs go over node:http(s) (`nodeHttpFetch`); a custom `fetch` must support a GET body.
+- A non-402 response must carry `X-KasGate-Encrypted: 1` and decrypt under the AAD of the exact request envelope and the HTTP status; otherwise `PrivateResponseInvalid` (with `status` and the gateway error `code`) is thrown and the body is never returned. 402 responses stay plaintext.
+- `response.bodyBytes`, `json()` and `text()` are the plaintext. Receipts are over the ciphertext: `receiptOf(response).responseSha256` and `verifyReceipt` use `receiptBodyBytes(response)` (the response envelope as received), and the receipt `request_sha256` is `requestSha256(p.requestMethod, p.requestTarget, p.requestEnvelope)` with `p = response.private`.
+
+Sellers can use `private402Seller({ keyFile, handler })`: it reads the X25519 private key from a local file (64 hex or 32 raw bytes), decrypts requests (AAD target only from `X-KasGate-Request-Target`), calls `handler(Request)` with the plaintext, and returns the buffered response encrypted, with only content-type kept (an upstream 204/304 becomes 200 with `upstream-status`). Use `seller.node(req, res)` or `seller.raw(...)` for incoming encrypted GETs, since a WHATWG Request cannot hold a GET body. It never logs bodies, envelopes or plaintext. `generatePrivate402Keypair()` makes a keypair on the seller's machine; keep the private key file out of source control.
+
 ## What is not ported
 
 This SDK mirrors the public Python `kasgate_client` methods that a TypeScript buyer needs for 402 payment, trials, signed prepaid reads and credit-status confirmation. The following Python surfaces are deliberately not ported:

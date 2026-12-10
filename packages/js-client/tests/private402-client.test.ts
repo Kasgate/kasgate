@@ -1,0 +1,376 @@
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
+import { describe, expect, it, vi } from "vitest";
+import { KasGateClient, receiptBodyBytes, type KasGateClientOptions } from "../src/client.js";
+import {
+  ConfigurationError,
+  PrivateKeyMismatch,
+  PrivateModeUnavailable,
+  PrivateResponseInvalid,
+  ReceiptInvalid,
+} from "../src/errors.js";
+import { paymentResponseFromHeader } from "../src/protocol.js";
+import { ENCRYPTED_CONTENT_TYPE, parseEnvelope, private402Kid } from "../src/private402.js";
+import { requestSha256, verifyReceipt } from "../src/receipt.js";
+import type { PaymentBuilder } from "../src/payment.js";
+import { PAYER_KEY, fakePaymentBuilder, utxo } from "./helpers.js";
+import {
+  ENDPOINT,
+  GATEWAY_RECEIPT_PUBKEY,
+  OMIT,
+  mockGateway,
+  sellerKeypair,
+  type GatewayOptions,
+} from "./private402-helpers.js";
+
+function setup(options: Partial<GatewayOptions> = {}, extras: KasGateClientOptions = {}) {
+  const seller = options.seller === undefined ? sellerKeypair() : options.seller;
+  const gateway = mockGateway({ ...options, seller });
+  const builder = vi.fn(fakePaymentBuilder) as unknown as PaymentBuilder;
+  const client = new KasGateClient(PAYER_KEY, {
+    network: "kaspa:testnet-10",
+    useFreeTrials: false,
+    unavailableRetryDelayMs: 0,
+    maxRedeliveries: 0,
+    fetch: gateway.fetch,
+    utxoProvider: async () => [utxo(10n * 100_000_000n)],
+    paymentBuilder: builder,
+    privateMode: true,
+    verifyReceipt: true,
+    receiptSigningPubkey: GATEWAY_RECEIPT_PUBKEY,
+    ...extras,
+  });
+  return { seller, gateway, client, builder };
+}
+
+function receiptOfHeaders(headers: Headers) {
+  const raw = headers.get("PAYMENT-RESPONSE");
+  if (raw === null) throw new Error("no PAYMENT-RESPONSE");
+  return paymentResponseFromHeader(raw).extensions?.kasgate?.receipt;
+}
+
+const SECRET = "secret-payload-7f3a";
+
+describe("privateMode end to end against a mocked gateway and seller", () => {
+  it("encrypts a no-body GET, decrypts the response and verifies the receipt over the ciphertext", async () => {
+    const { gateway, client, seller } = setup();
+    const response = await client.get(ENDPOINT, { headers: { "x-user": "kept" } });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ok: true, method: "GET" });
+    expect(response.private?.contentType).toBe("application/json");
+    expect(response.private?.kid).toBe(seller!.key.kid);
+    expect(response.headers.get("content-type")).toBe(ENCRYPTED_CONTENT_TYPE);
+    expect(response.headers.get("x-seller-secret")).toBeNull();
+
+    const proxied = gateway.proxied();
+    expect(proxied.length).toBe(2);
+    for (const call of proxied) {
+      expect(call.headers.get("x-kasgate-encrypted")).toBe("1");
+      expect(call.headers.get("content-type")).toBe(ENCRYPTED_CONTENT_TYPE);
+      expect(parseEnvelope(call.body).kid).toBe(seller!.key.kid);
+    }
+    // The buyer never resends request envelope bytes.
+    expect(bytesToHex(proxied[0]!.body)).not.toBe(bytesToHex(proxied[1]!.body));
+    expect(bytesToHex(proxied[1]!.body)).toBe(bytesToHex(response.private!.requestEnvelope));
+
+    const seen = gateway.sellerSeen[0]!;
+    expect(seen.method).toBe("GET");
+    expect(seen.headers.get("x-user")).toBe("kept");
+    expect(seen.headers.get("x-kasgate-encrypted")).toBeNull();
+    expect(await seen.text()).toBe("");
+
+    const receipt = receiptOfHeaders(response.headers);
+    expect(response.receipt?.responseSha256).toBe(bytesToHex(sha256(response.private!.responseEnvelope)));
+    expect(() => verifyReceipt(receipt, response.bodyBytes, GATEWAY_RECEIPT_PUBKEY)).toThrow(ReceiptInvalid);
+    expect(() => verifyReceipt(receipt, receiptBodyBytes(response), GATEWAY_RECEIPT_PUBKEY)).not.toThrow();
+    expect((receipt as { request_sha256: string }).request_sha256).toBe(
+      requestSha256(response.private!.requestMethod, response.private!.requestTarget, response.private!.requestEnvelope),
+    );
+  });
+
+  it("sends a POST body and content type only inside the envelope", async () => {
+    const { gateway, client } = setup();
+    const response = await client.post(ENDPOINT + "/rpc?x=1", {
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ secret: SECRET }),
+    });
+    expect(response.status).toBe(200);
+    const seen = gateway.sellerSeen[0]!;
+    expect(seen.headers.get("content-type")).toBe("application/json");
+    expect(await seen.json()).toEqual({ secret: SECRET });
+    for (const call of gateway.seen) {
+      expect(new TextDecoder().decode(call.body)).not.toContain(SECRET);
+    }
+    expect(response.private?.requestTarget).toBe("/p/demo/rpc?x=1");
+  });
+
+  it("returns an upstream 204 as HTTP 200 with an empty body and upstream-status", async () => {
+    const { client } = setup({ handler: async () => new Response(null, { status: 204 }) });
+    const response = await client.delete(ENDPOINT + "/item/1");
+    expect(response.status).toBe(200);
+    expect(response.bodyBytes.length).toBe(0);
+    expect(response.private?.upstreamStatus).toBe("204");
+    expect(response.private?.contentType).toBeNull();
+  });
+
+  it("decrypts a seller error response as data under its own status", async () => {
+    const { client } = setup({
+      handler: async () => new Response("upstream failed", { status: 500, headers: { "content-type": "text/plain" } }),
+    });
+    const response = await client.get(ENDPOINT);
+    expect(response.status).toBe(500);
+    expect(await response.text()).toBe("upstream failed");
+    expect(response.private?.contentType).toBe("text/plain");
+  });
+
+  it("caches the resolved key per gateway and slug", async () => {
+    const { gateway, client } = setup();
+    await client.get(ENDPOINT);
+    await client.get(ENDPOINT);
+    expect(gateway.seen.filter((r) => r.path === "/v1/catalog/demo").length).toBe(1);
+  });
+
+  it("returns a 402 without payable terms as the plaintext 402 it is", async () => {
+    const { client, builder } = setup({ noTerms: true });
+    const response = await client.get(ENDPOINT);
+    expect(response.status).toBe(402);
+    expect(response.private).toBeUndefined();
+    expect(await response.json()).toMatchObject({ error: "payment_required" });
+    expect(builder).not.toHaveBeenCalled();
+  });
+});
+
+describe("privateMode key resolution, pinning and copies", () => {
+  it("fails with PrivateModeUnavailable and sends nothing in plaintext when no key is published", async () => {
+    const { gateway, client, builder } = setup({ seller: null, catalogStatus: 404 });
+    await expect(
+      client.post(ENDPOINT, { headers: { "x-secret": SECRET, "content-type": "text/plain" }, body: SECRET }),
+    ).rejects.toBeInstanceOf(PrivateModeUnavailable);
+    const proxied = gateway.proxied();
+    expect(proxied.length).toBe(1);
+    expect(proxied[0]!.body.length).toBe(0);
+    expect(proxied[0]!.headers.get("x-secret")).toBeNull();
+    expect(proxied[0]!.headers.get("x-kasgate-encrypted")).toBeNull();
+    for (const call of gateway.seen) expect(new TextDecoder().decode(call.body)).not.toContain(SECRET);
+    expect(builder).not.toHaveBeenCalled();
+  });
+
+  it("reads the key from the 402 when the directory and catalog are unavailable", async () => {
+    const { gateway, client } = setup({ directoryStatus: 503, catalogStatus: 503 });
+    const response = await client.post(ENDPOINT, { body: SECRET });
+    expect(response.status).toBe(200);
+    const proxied = gateway.proxied();
+    expect(proxied.length).toBe(2);
+    expect(proxied[0]!.body.length).toBe(0);
+    expect(proxied[1]!.headers.get("x-kasgate-encrypted")).toBe("1");
+  });
+
+  it("reads the key from the 402 body when the 402 has no PAYMENT-REQUIRED header", async () => {
+    const { client } = setup({ directoryStatus: 503, catalogStatus: 404, noPaymentRequiredHeader: true });
+    const response = await client.get(ENDPOINT);
+    expect(response.status).toBe(200);
+  });
+
+  it("fails closed when the directory and catalog copies differ, before any /p/ call", async () => {
+    const other = sellerKeypair().key;
+    const { gateway, client } = setup({ catalogCopy: other });
+    await expect(client.get(ENDPOINT)).rejects.toBeInstanceOf(PrivateKeyMismatch);
+    expect(gateway.proxied().length).toBe(0);
+  });
+
+  it("fails closed when a 402 copy differs from the published key, before paying", async () => {
+    for (const where of ["headerCopy", "bodyCopy"] as const) {
+      const other = sellerKeypair().key;
+      const { client, builder } = setup({ [where]: other });
+      await expect(client.get(ENDPOINT), where).rejects.toBeInstanceOf(PrivateKeyMismatch);
+      expect(builder).not.toHaveBeenCalled();
+    }
+  });
+
+  it("fails closed when PAYMENT-REQUIRED and the 402 body disagree with no other copy", async () => {
+    const other = sellerKeypair().key;
+    const { client, builder } = setup({ directoryStatus: 503, catalogStatus: 404, bodyCopy: other });
+    await expect(client.get(ENDPOINT)).rejects.toBeInstanceOf(PrivateKeyMismatch);
+    expect(builder).not.toHaveBeenCalled();
+  });
+
+  it("refuses to pay a 402 that publishes no key", async () => {
+    const { client, builder } = setup({ headerCopy: OMIT, bodyCopy: OMIT });
+    await expect(client.get(ENDPOINT)).rejects.toBeInstanceOf(PrivateModeUnavailable);
+    expect(builder).not.toHaveBeenCalled();
+  });
+
+  it("rejects a published copy whose kid is not derived from the pubkey, or that is null", async () => {
+    const good = sellerKeypair().key;
+    for (const bad of [{ ...good, kid: "0123456789abcdef" }, { ...good, v: "1" }, null]) {
+      const { gateway, client } = setup({ directoryCopy: bad });
+      await expect(client.get(ENDPOINT)).rejects.toBeInstanceOf(PrivateKeyMismatch);
+      expect(gateway.proxied().length).toBe(0);
+    }
+  });
+
+  it("accepts a matching pin and fails closed on a differing one", async () => {
+    const seller = sellerKeypair();
+    const ok = setup({ seller });
+    await expect(ok.client.get(ENDPOINT, { private402Pin: { pubkey: seller.key.pubkey, kid: seller.key.kid } })).resolves.toMatchObject({
+      status: 200,
+    });
+    const other = sellerKeypair().key;
+    for (const pin of [{ pubkey: other.pubkey }, { kid: other.kid }]) {
+      const bad = setup({ seller });
+      await expect(bad.client.get(ENDPOINT, { private402Pin: pin })).rejects.toBeInstanceOf(PrivateKeyMismatch);
+      expect(bad.gateway.proxied().length).toBe(0);
+    }
+    const byClient = setup({ seller }, { privateKeyPins: { demo: { pubkey: other.pubkey } } });
+    await expect(byClient.client.get(ENDPOINT)).rejects.toBeInstanceOf(PrivateKeyMismatch);
+  });
+
+  it("uses a pinned pubkey without a probe when nothing else is published, and still checks the 402", async () => {
+    const seller = sellerKeypair();
+    const { gateway, client } = setup({ seller, directoryCopy: OMIT, catalogStatus: 404 });
+    const response = await client.post(ENDPOINT, { body: SECRET, private402Pin: { pubkey: seller.key.pubkey } });
+    expect(response.status).toBe(200);
+    expect(gateway.proxied()[0]!.headers.get("x-kasgate-encrypted")).toBe("1");
+
+    const other = sellerKeypair().key;
+    const mismatch = setup({ seller, directoryCopy: OMIT, catalogStatus: 404, headerCopy: other, bodyCopy: other });
+    await expect(
+      mismatch.client.get(ENDPOINT, { private402Pin: { pubkey: seller.key.pubkey } }),
+    ).rejects.toBeInstanceOf(PrivateKeyMismatch);
+    expect(mismatch.builder).not.toHaveBeenCalled();
+  });
+});
+
+describe("privateMode fail-closed responses", () => {
+  const plaintextLeak = () => ({
+    status: 200,
+    headers: new Headers({ "content-type": "application/json" }),
+    body: new TextEncoder().encode('{"leak":true}'),
+  });
+
+  it("raises PrivateResponseInvalid for a plaintext non-402 response and never returns its body", async () => {
+    const { client } = setup({ afterSeller: plaintextLeak });
+    const err = await client.get(ENDPOINT).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PrivateResponseInvalid);
+    expect((err as PrivateResponseInvalid).status).toBe(200);
+    expect((err as PrivateResponseInvalid).code).toBeNull();
+  });
+
+  it("treats X-KasGate-Encrypted values other than 1 as absent", async () => {
+    for (const value of ["true", "01", "1, 1"]) {
+      const { client } = setup({
+        afterSeller: (out) => {
+          const headers = new Headers(out.headers);
+          headers.set("X-KasGate-Encrypted", value);
+          return { ...out, headers };
+        },
+      });
+      await expect(client.get(ENDPOINT), value).rejects.toBeInstanceOf(PrivateResponseInvalid);
+    }
+  });
+
+  it("carries the HTTP status and gateway error code of a plaintext gateway error", async () => {
+    const { client } = setup({
+      afterSeller: () => ({
+        status: 502,
+        headers: new Headers({ "content-type": "application/json" }),
+        body: new TextEncoder().encode('{"error":"upstream_error","message":"bad gateway"}'),
+      }),
+    });
+    const err = (await client.get(ENDPOINT).catch((e: unknown) => e)) as PrivateResponseInvalid;
+    expect(err).toBeInstanceOf(PrivateResponseInvalid);
+    expect(err.status).toBe(502);
+    expect(err.code).toBe("upstream_error");
+  });
+
+  it("surfaces the seller's plaintext 400 private_request_target_missing as PrivateResponseInvalid", async () => {
+    const { client } = setup({ addTarget: false });
+    const err = (await client.get(ENDPOINT).catch((e: unknown) => e)) as PrivateResponseInvalid;
+    expect(err).toBeInstanceOf(PrivateResponseInvalid);
+    expect(err.status).toBe(400);
+    expect(err.code).toBe("private_request_target_missing");
+  });
+
+  it("rejects a tampered envelope, a rewritten status and a replayed response", async () => {
+    const tamper = setup({
+      afterSeller: (out) => {
+        const body = Uint8Array.from(out.body);
+        const text = new TextDecoder().decode(body);
+        const env = JSON.parse(text) as Record<string, string>;
+        env.ct = (env.ct!.startsWith("A") ? "B" : "A") + env.ct!.slice(1);
+        return { ...out, body: new TextEncoder().encode(JSON.stringify(env)) };
+      },
+    });
+    await expect(tamper.client.get(ENDPOINT)).rejects.toBeInstanceOf(PrivateResponseInvalid);
+
+    const rewritten = setup({ afterSeller: (out) => ({ ...out, status: 203 }) });
+    await expect(rewritten.client.get(ENDPOINT)).rejects.toBeInstanceOf(PrivateResponseInvalid);
+
+    let first: Uint8Array | undefined;
+    const replay = setup({
+      afterSeller: (out) => {
+        first ??= out.body;
+        return { ...out, body: first };
+      },
+    });
+    await expect(replay.client.get(ENDPOINT)).resolves.toMatchObject({ status: 200 });
+    await expect(replay.client.get(ENDPOINT)).rejects.toBeInstanceOf(PrivateResponseInvalid);
+  });
+
+  it("drops the cached key after the gateway rejects the envelope, so the next call resolves again", async () => {
+    const seller = sellerKeypair();
+    const stale = sellerKeypair().key;
+    const { gateway, client } = setup({ seller, directoryCopy: stale, catalogCopy: stale, headerCopy: stale, bodyCopy: stale });
+    const err = (await client.get(ENDPOINT).catch((e: unknown) => e)) as PrivateResponseInvalid;
+    expect(err).toBeInstanceOf(PrivateResponseInvalid);
+    expect(err.code).toBe("private_envelope_invalid");
+    await client.get(ENDPOINT).catch(() => undefined);
+    expect(gateway.seen.filter((r) => r.path === "/v1/catalog/demo").length).toBe(2);
+  });
+});
+
+describe("privateMode options", () => {
+  it("validates privateMode and pins strictly", () => {
+    expect(() => new KasGateClient(PAYER_KEY, { privateMode: "true" as unknown as boolean })).toThrow(ConfigurationError);
+    expect(() => new KasGateClient(PAYER_KEY, { privateMode: 1 as unknown as boolean })).toThrow(ConfigurationError);
+    const key = sellerKeypair().key;
+    for (const pin of [
+      { pubkey: key.pubkey.toUpperCase() },
+      { kid: key.kid.toUpperCase() },
+      { pubkey: key.pubkey, kid: "0123456789abcdef" },
+      { pubkey: key.pubkey, extra: 1 },
+      {},
+      "pin",
+    ]) {
+      expect(
+        () => new KasGateClient(PAYER_KEY, { privateKeyPins: { demo: pin as never } }),
+        JSON.stringify(pin),
+      ).toThrow(ConfigurationError);
+    }
+    expect(private402Kid(key.pubkey)).toBe(key.kid);
+  });
+
+  it("refuses HEAD, OPTIONS and non-/p/ URLs without sending anything", async () => {
+    const { gateway, client } = setup();
+    await expect(client.request("HEAD", ENDPOINT)).rejects.toBeInstanceOf(PrivateModeUnavailable);
+    await expect(client.request("OPTIONS", ENDPOINT)).rejects.toBeInstanceOf(PrivateModeUnavailable);
+    await expect(client.get("https://gateway.test/v1/quote/demo")).rejects.toBeInstanceOf(PrivateModeUnavailable);
+    expect(gateway.seen.length).toBe(0);
+    await expect(client.get(ENDPOINT, { privateMode: "yes" as unknown as boolean })).rejects.toBeInstanceOf(
+      ConfigurationError,
+    );
+  });
+
+  it("refuses an unencrypted trial call in privateMode", async () => {
+    const { gateway, client } = setup();
+    await expect(client.trialRequest("GET", ENDPOINT)).rejects.toBeInstanceOf(PrivateModeUnavailable);
+    expect(gateway.seen.length).toBe(0);
+  });
+
+  it("sends in plaintext only when privateMode is off for the call", async () => {
+    const { gateway, client } = setup();
+    const response = await client.get(ENDPOINT, { privateMode: false });
+    expect(response.private).toBeUndefined();
+    expect(gateway.proxied().every((r) => r.headers.get("x-kasgate-encrypted") === null)).toBe(true);
+  });
+});

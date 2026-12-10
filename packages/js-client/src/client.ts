@@ -7,6 +7,7 @@ import {
   BALANCE_PATH,
   CREDIT_CHALLENGE_PATH,
   CREDIT_STATUS_PATH,
+  CATALOG_PATH,
   DEFAULT_CREDIT_PAGE_BUDGET,
   DEFAULT_MAX_NETWORK_FEE_SOMPI,
   DEFAULT_MAX_PRICE_SOMPI,
@@ -48,6 +49,10 @@ import {
   PaymentRejectedError,
   PaymentStatusUnknownError,
   PaymentReplayedError,
+  PrivateEnvelopeError,
+  PrivateKeyMismatch,
+  PrivateModeUnavailable,
+  PrivateResponseInvalid,
   ReceiptInvalid,
   ReceiptMissing,
   ResponseHashMismatchError,
@@ -58,6 +63,7 @@ import {
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { BuyerKey } from "./keys.js";
+import { nodeHttpFetch } from "./private402-transport.js";
 import {
   isChannelReceipt,
   parseDeliveryReceipt,
@@ -96,7 +102,20 @@ import {
   type PrepaidRefund,
 } from "./prepaid.js";
 import {
+  ENCRYPTED_CONTENT_TYPE,
+  HEADER_ENCRYPTED,
+  isEncrypted,
+  openResponse,
+  parsePrivate402Key,
+  private402Kid,
+  samePrivate402Key,
+  sealRequest,
+  type Private402Key,
+  type SealedRequest,
+} from "./private402.js";
+import {
   decodeHeaderBytes,
+  decodeHeaderJson,
   kasToSompi,
   payerProofMessage,
   paymentResponseFromHeader,
@@ -142,8 +161,35 @@ export interface KasGateResponse {
   receipt?: PaymentReceipt;
   trialReceipt?: TrialReceipt;
   credit?: CreditObservation;
+  /** Set on a decrypted kasgate-private-402-v1 response (privateMode). bodyBytes, json() and text() are the plaintext. */
+  private?: PrivateCallInfo;
   json(): Promise<unknown>;
   text(): Promise<string>;
+}
+
+/** What a privateMode call exchanged on the wire. Receipts are hashed over these envelope bytes, not the plaintext. */
+export interface PrivateCallInfo {
+  kid: string;
+  /** Inner h["content-type"] of the seller's response, or null. */
+  contentType: string | null;
+  /** Inner h["upstream-status"] (the seller's upstream 204 or 304 sent as HTTP 200), or null. */
+  upstreamStatus: string | null;
+  /** The response envelope bytes as received, before decryption. */
+  responseEnvelope: Uint8Array;
+  /** The request envelope bytes sent (the receipt request_sha256 raw body). */
+  requestEnvelope: Uint8Array;
+  /** Uppercase method of the paid request. */
+  requestMethod: string;
+  /** Normalized path+query of the paid request (a trailing bare ? dropped). */
+  requestTarget: string;
+}
+
+/** Out-of-band pin for a seller's Private 402 key. A pin that differs from the gateway's copy fails closed. */
+export interface Private402Pin {
+  /** X25519 public key, 64 lowercase hex. */
+  pubkey?: string;
+  /** 16 lowercase hex. With a pubkey it must equal the first 16 hex of SHA-256(raw pubkey). */
+  kid?: string;
 }
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
@@ -156,6 +202,10 @@ export interface RequestOptions {
   maxPriceKas?: string | number;
   expectedPayTo?: string;
   signal?: AbortSignal;
+  /** Encrypt this call with kasgate-private-402-v1 (overrides the client's privateMode). */
+  privateMode?: boolean;
+  /** Pin the seller's Private 402 key for this call (overrides privateKeyPins). */
+  private402Pin?: Private402Pin;
 }
 
 
@@ -186,6 +236,93 @@ export interface KasGateClientOptions {
   receiptSigningPubkeys?: ReceiptSigningPubkey[];
   /** Read timeout for the request that carries PAYMENT-SIGNATURE (settle + upstream + margin). */
   paidReadTimeoutMs?: number;
+  /**
+   * kasgate-private-402-v1: encrypt request and response bodies between the buyer and the seller
+   * (testnet-10). If the endpoint publishes no private402 key the call fails with
+   * PrivateModeUnavailable and nothing is sent in plaintext. Default false.
+   *
+   * A private GET carries an envelope body. WHATWG fetch cannot send a GET body, so without a
+   * custom fetch the client sends private GETs over node:http(s); a custom fetch must be able
+   * to send a GET body itself.
+   */
+  privateMode?: boolean;
+  /** Out-of-band Private 402 key pins by endpoint slug. */
+  privateKeyPins?: Record<string, Private402Pin>;
+}
+
+interface PrivateTarget {
+  key: Private402Key;
+  cacheKey: string;
+  body: Uint8Array;
+  contentType: string | null;
+}
+
+interface PrivateKeyCopy {
+  source: string;
+  key: Private402Key;
+}
+
+const PIN_KEYS = new Set(["pubkey", "kid"]);
+const PIN_PUBKEY_RE = /^[0-9a-f]{64}$/;
+const PIN_KID_RE = /^[0-9a-f]{16}$/;
+const PRIVATE_UNSUPPORTED_METHODS = new Set(["HEAD", "OPTIONS"]);
+const sealedRequests = new WeakMap<KasGateResponse, SealedRequest>();
+
+function parsePin(value: unknown, label: string): Private402Pin {
+  if (!isRecord(value)) throw new ConfigurationError(`${label} must be an object`);
+  for (const key of Object.keys(value)) {
+    if (!PIN_KEYS.has(key)) throw new ConfigurationError(`${label} has an unknown field ${JSON.stringify(key)}`);
+  }
+  const pin: Private402Pin = {};
+  if (value.pubkey !== undefined) {
+    if (typeof value.pubkey !== "string" || !PIN_PUBKEY_RE.test(value.pubkey)) {
+      throw new ConfigurationError(`${label}.pubkey must be 64 lowercase hex characters`);
+    }
+    pin.pubkey = value.pubkey;
+  }
+  if (value.kid !== undefined) {
+    if (typeof value.kid !== "string" || !PIN_KID_RE.test(value.kid)) {
+      throw new ConfigurationError(`${label}.kid must be 16 lowercase hex characters`);
+    }
+    pin.kid = value.kid;
+  }
+  if (pin.pubkey === undefined && pin.kid === undefined) {
+    throw new ConfigurationError(`${label} needs a pubkey or a kid`);
+  }
+  if (pin.pubkey !== undefined && pin.kid !== undefined && private402Kid(pin.pubkey) !== pin.kid) {
+    throw new ConfigurationError(`${label}.kid is not the first 16 hex of SHA-256(pubkey)`);
+  }
+  return pin;
+}
+
+function pinMatches(pin: Private402Pin, key: Private402Key): boolean {
+  return (pin.pubkey === undefined || pin.pubkey === key.pubkey) && (pin.kid === undefined || pin.kid === key.kid);
+}
+
+function errorCodeOf(body: Uint8Array): string | null {
+  try {
+    let data: unknown = JSON.parse(new TextDecoder().decode(body));
+    if (isRecord(data) && isRecord(data.detail)) data = data.detail;
+    return isRecord(data) && typeof data.error === "string" ? data.error : null;
+  } catch {
+    return null;
+  }
+}
+
+/** private402 inside an object's `extensions.kasgate`, or undefined when absent. */
+function extensionPrivate402(value: unknown): { present: boolean; value: unknown } {
+  if (!isRecord(value) || !isRecord(value.extensions)) return { present: false, value: undefined };
+  const kasgate = value.extensions.kasgate;
+  if (!isRecord(kasgate) || !("private402" in kasgate)) return { present: false, value: undefined };
+  return { present: true, value: kasgate.private402 };
+}
+
+/**
+ * The bytes a kasgate-receipt-v1 response_sha256 covers: the response envelope as
+ * received for a decrypted privateMode response, otherwise bodyBytes.
+ */
+export function receiptBodyBytes(response: KasGateResponse): Uint8Array {
+  return response.private?.responseEnvelope ?? response.bodyBytes;
 }
 
 function isAbortError(err: unknown): boolean {
@@ -368,9 +505,13 @@ export class KasGateClient {
   readonly pinnedFeeTo: string | null;
   readonly budget: SpendBudget | null;
   readonly paidReadTimeoutMs: number;
+  readonly privateMode: boolean;
 
   readonly #key: BuyerKey;
+  readonly #privatePins = new Map<string, Private402Pin>();
+  readonly #privateKeys = new Map<string, PrivateKeyCopy[]>();
   readonly #fetch: FetchLike;
+  readonly #customFetch: boolean;
   readonly #utxoProvider: UtxoProvider;
   readonly #paymentBuilder: PaymentBuilder;
   readonly #unavailableRetryDelayMs: number | undefined;
@@ -444,8 +585,19 @@ export class KasGateClient {
       throw new ConfigurationError("paidReadTimeoutMs must be a positive number");
     }
     this.paidReadTimeoutMs = paidReadTimeoutMs;
+    if (options.privateMode !== undefined && typeof options.privateMode !== "boolean") {
+      throw new ConfigurationError("privateMode must be a boolean");
+    }
+    this.privateMode = options.privateMode ?? false;
+    if (options.privateKeyPins !== undefined) {
+      if (!isRecord(options.privateKeyPins)) throw new ConfigurationError("privateKeyPins must be an object keyed by slug");
+      for (const [slug, pin] of Object.entries(options.privateKeyPins)) {
+        this.#privatePins.set(slug, parsePin(pin, `privateKeyPins[${JSON.stringify(slug)}]`));
+      }
+    }
     this.pinnedFeeTo = options.pinnedFeeTo !== undefined ? options.pinnedFeeTo.trim().toLowerCase() : null;
     this.#fetch = options.fetch ?? globalThis.fetch.bind(globalThis);
+    this.#customFetch = options.fetch !== undefined;
     this.#utxoProvider =
       options.utxoProvider ??
       createRpcUtxoProvider({
@@ -506,17 +658,255 @@ export class KasGateClient {
   }
 
   async request(method: string, url: string, options: RequestOptions = {}): Promise<KasGateResponse> {
-    const response = await this.#paidRequest(method, url, options);
-    return this.#observeCredit(response, url);
-  }
-
-  async #paidRequest(method: string, url: string, options: RequestOptions): Promise<KasGateResponse> {
     const cap = this.#effectiveCap(options);
     this.#requireReplayable(options);
-    const target = absoluteUrl(url);
-    let response = await wrap(await this.#send(method, target, options), { url: target });
+    if (!this.#privateModeOf(options)) {
+      const response = await this.#paidRequest(method, url, options, cap);
+      return this.#observeCredit(response, url);
+    }
+    const { priv, initial } = await this.#privateTarget(method, url, options);
+    let opened: KasGateResponse;
+    try {
+      opened = this.#openPrivate(await this.#paidRequest(method, url, options, cap, priv, initial));
+    } catch (err) {
+      // A rotated or withdrawn key must not stick: drop the cached copies and resolve again next call.
+      if (err instanceof PrivateResponseInvalid || err instanceof PrivateKeyMismatch) {
+        this.#privateKeys.delete(priv.cacheKey);
+      }
+      throw err;
+    }
+    return this.#observeCredit(opened, url);
+  }
 
-    if (response.status === 402 && this.useFreeTrials && response.headers.has(HEADER_TRIAL_OFFER)) {
+  #privateModeOf(options: RequestOptions): boolean {
+    if (options.privateMode !== undefined && typeof options.privateMode !== "boolean") {
+      throw new ConfigurationError("privateMode must be a boolean");
+    }
+    return options.privateMode ?? this.privateMode;
+  }
+
+  /**
+   * Resolve the seller's Private 402 key before anything carrying the request is sent:
+   * a cached copy, else the /v1/directory entry and GET /v1/catalog/{slug}, else a
+   * bodiless probe without the caller's headers whose 402 publishes the key.
+   * Every visible copy and the pin must agree, or the call fails closed.
+   */
+  async #privateTarget(
+    method: string,
+    url: string,
+    options: RequestOptions,
+  ): Promise<{ priv: PrivateTarget; initial: KasGateResponse | undefined }> {
+    const verb = method.toUpperCase();
+    if (PRIVATE_UNSUPPORTED_METHODS.has(verb)) {
+      throw new PrivateModeUnavailable(`privateMode cannot encrypt ${verb}; nothing was sent`);
+    }
+    const target = absoluteUrl(url);
+    let slug: string;
+    try {
+      slug = slugOf(pathOf(target));
+    } catch {
+      throw new PrivateModeUnavailable("privateMode needs a /p/{slug} endpoint URL; nothing was sent");
+    }
+    const pin =
+      options.private402Pin !== undefined
+        ? parsePin(options.private402Pin, "private402Pin")
+        : (this.#privatePins.get(slug) ?? null);
+    const body =
+      options.body === undefined
+        ? new Uint8Array(0)
+        : typeof options.body === "string"
+          ? new TextEncoder().encode(options.body)
+          : options.body;
+    const contentType = headerMap(options.headers).get("content-type");
+    const cacheKey = `${originOf(target)} ${slug}`;
+    let copies = this.#privateKeys.get(cacheKey);
+    if (copies === undefined) copies = await this.#publishedPrivateKeys(target, slug);
+    let initial: KasGateResponse | undefined;
+    if (copies.length === 0 && pin?.pubkey !== undefined) {
+      copies = [{ source: "pin", key: { v: 1, pubkey: pin.pubkey, kid: private402Kid(pin.pubkey) } }];
+    } else if (copies.length === 0) {
+      initial = await wrap(await this.#fetch(target, { method: verb, signal: options.signal }), { url: target });
+      if (initial.status !== 402) {
+        throw new PrivateModeUnavailable(
+          `the endpoint publishes no private402 key (probe answered HTTP ${initial.status}); nothing was sent in plaintext`,
+        );
+      }
+      copies = await this.#challengePrivateKeys(initial);
+    }
+    if (copies.length === 0) {
+      throw new PrivateModeUnavailable("the endpoint publishes no private402 key; nothing was sent in plaintext");
+    }
+    const key = copies[0]!.key;
+    for (const copy of copies) {
+      if (!samePrivate402Key(copy.key, key)) {
+        throw new PrivateKeyMismatch(`private402 copies differ (${copies[0]!.source} vs ${copy.source}); refusing to send`);
+      }
+    }
+    if (pin !== null && !pinMatches(pin, key)) {
+      throw new PrivateKeyMismatch(`the pinned Private 402 key differs from the gateway's copy (${copies[0]!.source})`);
+    }
+    if (copies.some((copy) => copy.source !== "pin")) this.#privateKeys.set(cacheKey, copies);
+    return { priv: { key, cacheKey, body, contentType }, initial };
+  }
+
+  #checkCopiesAgainst(copies: PrivateKeyCopy[], priv: PrivateTarget): void {
+    for (const copy of copies) {
+      if (!samePrivate402Key(copy.key, priv.key)) {
+        this.#privateKeys.delete(priv.cacheKey);
+        throw new PrivateKeyMismatch(`the 402 private402 copy (${copy.source}) differs from the key in use; nothing was paid`);
+      }
+    }
+  }
+
+  async #publishedPrivateKeys(target: string, slug: string): Promise<PrivateKeyCopy[]> {
+    const origin = originOf(target);
+    const read = async (path: string): Promise<unknown> => {
+      try {
+        const response = await this.#fetch(`${origin}${path}`, {
+          method: "GET",
+          signal: AbortSignal.timeout(MANIFEST_TIMEOUT_MS),
+        });
+        if (response.status !== 200) return undefined;
+        return (await response.json()) as unknown;
+      } catch {
+        return undefined;
+      }
+    };
+    const [directory, item] = await Promise.all([
+      read(DIRECTORY_PATH),
+      read(`${CATALOG_PATH}/${encodeURIComponent(slug)}`),
+    ]);
+    const copies: PrivateKeyCopy[] = [];
+    if (isRecord(directory) && Array.isArray(directory.endpoints)) {
+      const entry = directory.endpoints.find((e: unknown) => isRecord(e) && e.slug === slug);
+      if (isRecord(entry) && "private402" in entry) copies.push(this.#copy("directory", entry.private402));
+    }
+    if (isRecord(item) && item.slug === slug && "private402" in item) {
+      copies.push(this.#copy("catalog", item.private402));
+    }
+    return copies;
+  }
+
+  #copy(source: string, value: unknown): PrivateKeyCopy {
+    try {
+      return { source, key: parsePrivate402Key(value) };
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      throw new PrivateKeyMismatch(`the ${source} private402 copy is invalid: ${detail}`);
+    }
+  }
+
+  /** private402 copies a 402 carries: PAYMENT-REQUIRED extensions.kasgate and the body's top-level extensions. */
+  async #challengePrivateKeys(response: KasGateResponse): Promise<PrivateKeyCopy[]> {
+    const copies: PrivateKeyCopy[] = [];
+    const header = response.headers.get("PAYMENT-REQUIRED");
+    if (header !== null) {
+      let decoded: unknown;
+      try {
+        decoded = decodeHeaderJson(header);
+      } catch {
+        decoded = undefined;
+      }
+      const found = extensionPrivate402(decoded);
+      if (found.present) copies.push(this.#copy("PAYMENT-REQUIRED", found.value));
+    }
+    let body: unknown;
+    try {
+      body = await response.json();
+    } catch {
+      body = undefined;
+    }
+    const found = extensionPrivate402(body);
+    if (found.present) copies.push(this.#copy("402 body", found.value));
+    return copies;
+  }
+
+  /** Every 402 in privateMode must publish the key in use, in every copy, before anything is paid. */
+  async #checkPrivateChallenge(response: KasGateResponse, priv: PrivateTarget): Promise<void> {
+    const copies = await this.#challengePrivateKeys(response);
+    if (copies.length === 0) {
+      throw new PrivateModeUnavailable("the 402 publishes no private402 key; nothing was paid");
+    }
+    this.#checkCopiesAgainst(copies, priv);
+  }
+
+  /** Send one call. In privateMode, a fresh request envelope per send (the buyer never resends envelope bytes). */
+  async #exchange(method: string, url: string, options: RequestOptions, priv?: PrivateTarget): Promise<KasGateResponse> {
+    if (priv === undefined) return wrap(await this.#send(method, url, options), { url });
+    const sealed = sealRequest({
+      sellerPubkey: priv.key.pubkey,
+      kid: priv.key.kid,
+      method,
+      target: pathOf(url),
+      body: priv.body,
+      contentType: priv.contentType,
+    });
+    const headers = headerMap(options.headers);
+    headers.delete("content-length");
+    headers.set("content-type", ENCRYPTED_CONTENT_TYPE);
+    headers.set(HEADER_ENCRYPTED, "1");
+    // WHATWG fetch refuses a GET body; the envelope still has to travel, so GETs use node:http(s) unless fetch is custom.
+    const fetchImpl = method.toUpperCase() === "GET" && !this.#customFetch ? nodeHttpFetch : this.#fetch;
+    const response = await wrap(
+      await fetchImpl(url, { method, headers, signal: options.signal, body: sealed.envelopeBytes }),
+      { url },
+    );
+    sealedRequests.set(response, sealed);
+    return response;
+  }
+
+  /**
+   * Fail closed: a non-402 answer to an encrypted request must carry X-KasGate-Encrypted: 1
+   * and open under the AAD of the exact request envelope and the HTTP status.
+   */
+  #openPrivate(response: KasGateResponse): KasGateResponse {
+    if (response.status === 402) return response;
+    const sealed = sealedRequests.get(response);
+    if (sealed === undefined || !isEncrypted(response.headers)) {
+      throw new PrivateResponseInvalid(
+        response.status,
+        errorCodeOf(response.bodyBytes),
+        "a non-402 response to an encrypted request lacks X-KasGate-Encrypted: 1",
+        response.raw,
+      );
+    }
+    let plain;
+    try {
+      plain = openResponse(sealed, response.status, response.bodyBytes);
+    } catch (err) {
+      if (!(err instanceof PrivateEnvelopeError)) throw err;
+      throw new PrivateResponseInvalid(response.status, null, err.message, response.raw);
+    }
+    const text = new TextDecoder().decode(plain.body);
+    return {
+      ...response,
+      bodyBytes: plain.body,
+      json: async () => JSON.parse(text) as unknown,
+      text: async () => text,
+      private: {
+        kid: sealed.kid,
+        contentType: plain.contentType,
+        upstreamStatus: plain.upstreamStatus,
+        responseEnvelope: response.bodyBytes,
+        requestEnvelope: sealed.envelopeBytes,
+        requestMethod: sealed.method,
+        requestTarget: sealed.target,
+      },
+    };
+  }
+
+  async #paidRequest(
+    method: string,
+    url: string,
+    options: RequestOptions,
+    cap: bigint,
+    priv?: PrivateTarget,
+    initial?: KasGateResponse,
+  ): Promise<KasGateResponse> {
+    const target = absoluteUrl(url);
+    let response = initial ?? (await this.#exchange(method, target, options, priv));
+
+    if (priv === undefined && response.status === 402 && this.useFreeTrials && response.headers.has(HEADER_TRIAL_OFFER)) {
       const tried = await this.#trialCall(method, target, options, false);
       if (tried !== undefined) {
         if (tried.trialReceipt !== undefined || tried.status < 400) return tried;
@@ -529,6 +919,7 @@ export class KasGateClient {
       if (response.status !== 402) return response;
       const challenge = await this.#challengeOf(response);
       if (challenge === undefined) return response;
+      if (priv !== undefined) await this.#checkPrivateChallenge(response, priv);
       const floor = await this.#resolveMinOutput(target);
       const [merchant, fee] = validateChallenge(challenge, {
         network: this.network,
@@ -538,10 +929,12 @@ export class KasGateClient {
         expectedPayTo: options.expectedPayTo,
       });
       try {
-        return await this.#serialized(() => this.#payAndRetry(method, target, options, challenge, merchant, fee, floor));
+        return await this.#serialized(() =>
+          this.#payAndRetry(method, target, options, challenge, merchant, fee, floor, priv),
+        );
       } catch (err) {
         if (err instanceof PaymentExpiredError && attempt === 0) {
-          response = await wrap(await this.#send(method, target, options), { url: target });
+          response = await this.#exchange(method, target, options, priv);
           continue;
         }
         throw err;
@@ -570,6 +963,7 @@ export class KasGateClient {
     merchant: bigint,
     fee: bigint,
     floor: bigint,
+    priv?: PrivateTarget,
   ): Promise<KasGateResponse> {
     const amount = totalSompi(challenge);
     if (this.budget !== null) await this.budget.reserve(amount);
@@ -594,16 +988,16 @@ export class KasGateClient {
       const retryBudget = this.#paidRetrySignal(options.signal);
       retryCleanup = retryBudget.cleanup;
       const retry: RequestOptions = { ...options, headers, signal: retryBudget.signal };
-      let response = await wrap(await this.#send(method, url, retry), { url });
+      let response = await this.#exchange(method, url, retry, priv);
       if (await this.#isNodeUnavailable(response)) {
         await this.#sleep(this.#retryDelay(response));
-        response = await wrap(await this.#send(method, url, retry), { url });
+        response = await this.#exchange(method, url, retry, priv);
       }
       const redeliveries = IDEMPOTENT_METHODS.has(method.toUpperCase()) ? this.maxRedeliveries : 0;
       for (let i = 0; i < redeliveries; i += 1) {
         if (!this.#isUpstreamFailure(response)) break;
         await this.#sleep(this.#retryDelay(response));
-        const again = await wrap(await this.#send(method, url, retry), { url });
+        const again = await this.#exchange(method, url, retry, priv);
         if (again.status === 402 || again.status === 409) break;
         response = again;
       }
@@ -812,7 +1206,7 @@ export class KasGateClient {
       requestTarget: bind.requestTarget,
       requestBody: bind.requestBody,
     };
-    verifyReceipt(receipt, wrapped.bodyBytes, this.#deliveryPubkey(), expected);
+    verifyReceipt(receipt, receiptBodyBytes(wrapped), this.#deliveryPubkey(), expected);
   }
 
   async #isNodeUnavailable(response: KasGateResponse): Promise<boolean> {
@@ -1108,6 +1502,9 @@ export class KasGateClient {
   }
 
   async trialRequest(method: string, url: string, options: RequestOptions = {}): Promise<KasGateResponse> {
+    if (this.#privateModeOf(options)) {
+      throw new PrivateModeUnavailable("trial calls are not encrypted; turn privateMode off for trialRequest");
+    }
     this.#requireReplayable(options);
     const response = await this.#trialCall(method, absoluteUrl(url), options, true);
     if (response === undefined) {

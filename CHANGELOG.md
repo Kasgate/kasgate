@@ -4,6 +4,25 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
 
 ## Unreleased
 
+### Added: JS client Private 402 (Phase 4A PR 5)
+
+- `packages/js-client` implements kasgate-private-402-v1 from [docs/CONTRACTS.md](docs/CONTRACTS.md), testnet-10
+  only: the `{v, kid, epk, n, ct}` envelope (base64url without padding, strict decode), X25519 + HKDF-SHA256 +
+  ChaCha20-Poly1305 (`@noble/ciphers` added), the request KDF and the HPKE Auth-style response KDF, all-zero
+  rejection on every DH, request/response AAD (trailing bare `?` dropped, response bound to the status and the
+  request envelope SHA-256), and the inner `{h, b}` rules.
+- `KasGateClient` `privateMode` (client or per call): the seller key comes from `/v1/directory`,
+  `/v1/catalog/{slug}` or a bodiless probe's 402; pubkey and kid checks, differing copies and optional pins
+  (`private402Pin`, `privateKeyPins`) fail closed with `PrivateKeyMismatch`; no key is `PrivateModeUnavailable`
+  with nothing sent in plaintext. A fresh envelope per send, including bodyless GET/DELETE; private GETs use
+  node:http(s) unless a custom fetch is given. Non-402 responses without `X-KasGate-Encrypted: 1` or failing
+  decryption raise `PrivateResponseInvalid` (status and gateway code). Receipts are hashed over the envelope
+  bytes (`receiptBodyBytes`); existing receipts and verifiers are unchanged.
+- `private402Seller` seller helper (key from a local file, fetch-style, `node()` and `raw()` entries) with
+  plaintext 400 `private_request_target_missing`, encrypted 400 `private_envelope_invalid`, 204/304 as 200 with
+  `upstream-status`, buffered responses and no body logging. Test vectors come from an independent Python
+  implementation (`scripts/gen-private402-vectors.py`). No gateway, payment-path or Python SDK change.
+
 ### Added: Private 402 contract (Phase 4A PR 1, CONTRACTS only)
 
 - New section "CONTRACT kasgate-private-402-v1" in [docs/CONTRACTS.md](docs/CONTRACTS.md): envelope format and AAD,
