@@ -228,6 +228,7 @@ SCHEME_V1: Final[PaymentScheme] = "kaspa-exact-v1"
 SCHEME_K402: Final[PaymentScheme] = "k402-kaspa-utxo"
 SCHEME_EXACT_V2: Final[PaymentScheme] = "kaspa-exact-v2"
 EXACT_OFFER_PREFIX: Final = "kasgate:exact:"
+EXACT_OFFER_LOCK_PREFIX: Final = "kasgate:exactlock:"
 PAYMENT_IDENTIFIER_LOCK_PREFIX: Final = "kasgate:pid:"
 # kaspa-exact-v2 PaymentPayloads carry a whole transaction, so they get a larger header budget than v1 headers.
 MAX_EXACT_V2_HEADER_BYTES: Final = 65_536
@@ -370,6 +371,11 @@ def k402_lock_key(payment_id: str) -> str:
 
 def exact_offer_key(slug: str, requirements_hash: str) -> str:
     return f"{EXACT_OFFER_PREFIX}{slug}:{requirements_hash}"
+
+
+def exact_offer_lock_key(offer_key: str) -> str:
+    """kasgate-private-402-v1: claim on one private exact-v2 offer while its payment settles."""
+    return f"{EXACT_OFFER_LOCK_PREFIX}{offer_key}"
 
 
 def payment_identifier_lock_key(payment_identifier: str) -> str:
@@ -873,17 +879,23 @@ class SettlementTerms:
 
     @classmethod
     def for_exact_v2(
-        cls, checked: ExactV2Verification, locked_rate: Decimal | None, private_hd: DerivedAddress | None = None
+        cls,
+        checked: ExactV2Verification,
+        locked_rate: Decimal | None,
+        private_hd: DerivedAddress | None = None,
+        offer_key: str | None = None,
     ) -> "SettlementTerms":
-        # The exact offer is NOT consumed: a KAS-priced offer is shared by every 402 at that price, and the unique
-        # payment identifier, txId and request hash already make each settlement single-use.
+        # A non-private exact offer is NOT consumed: a KAS-priced offer is shared by every 402 at that price, and the
+        # unique payment identifier, txId and request hash already make each settlement single-use. A Private 402
+        # offer is unique per 402 (its derived payTo is in the hash), so it IS consumed: repeat payments must not
+        # reuse its derived address.
         return cls(
             scheme=SCHEME_EXACT_V2,
             network=get_settings().kaspa_network,
             treasury_address=None,
             nonce=None,
             k402_payment_id=None,
-            consume_key=None,
+            consume_key=offer_key if private_hd is not None else None,
             locked_rate=locked_rate,
             payment_identifier=checked.payment_identifier,
             request_hash=checked.request_hash,
@@ -1176,15 +1188,19 @@ async def _load_challenge(redis: Redis, nonce: str) -> StoredChallenge | None:
     return StoredChallenge(slug=slug, required=required, private_hd=private_hd)
 
 
-def _private_binding_error(endpoint: Endpoint, private_hd: DerivedAddress | None, pay_to: str) -> str | None:
+def _private_binding_error(
+    endpoint: Endpoint, private_hd: DerivedAddress | None, pay_to: str, *, allow_unbound: bool = False
+) -> str | None:
     """kasgate-private-402-v1 settlement rule: output 0 must pay the address bound to the nonce or offer.
 
     The engine checks output 0 against the stored `payTo`; this checks that the stored `payTo` IS the bound derived
     address, and that an endpoint that issues derived addresses never settles an offer without one (for example an
-    offer minted with the static address before Private 402 was enabled). None when the offer may be settled.
+    offer minted with the static address before Private 402 was enabled). v1 and exact-v2 offers are refused before
+    anything is submitted. A k402 buyer has already broadcast its payment to the offer's static address, so k402
+    passes `allow_unbound` and such a payment is settled with no private index. None when the offer may be settled.
     """
     if private_hd is None:
-        if uses_derived_addresses(endpoint):
+        if uses_derived_addresses(endpoint) and not allow_unbound:
             return "this payment offer is not bound to a Private 402 receive address; pay the fresh challenge"
         return None
     if private_hd.address != pay_to:
@@ -1225,11 +1241,12 @@ async def _challenge_error(
     pay_to = merchant_address
     if uses_derived_addresses(endpoint):
         # kasgate-private-402-v1: every on-chain 402 of a private endpoint pays a fresh derived address.
+        slug = endpoint.slug  # read before allocating: a failed allocation rolls the session back
         try:
             private_hd = await allocate_derived_address(endpoint)
         except PrivateAddressError as exc:
-            logger.warning("no derived address for %s: %s", endpoint.slug, exc.error)
-            return _error(503, exc.error, exc.message)
+            logger.warning("no derived address for %s: %s", slug, exc.error)
+            return _error(503, exc.error, exc.message, headers={"Retry-After": "5"})
         pay_to = private_hd.address
     try:
         required, offer = await issue_payment_offers(redis, endpoint, pay_to, oracle, private_hd=private_hd)
@@ -1925,7 +1942,13 @@ async def _pay_with_k402(
             "invalid_payment_header",
             "the payment_id was issued for a different endpoint",
         )
-    binding_error = _private_binding_error(endpoint, stored.private_hd, offer.pay_to)
+    # An unbound k402 offer is honoured only when it pays the seller's static address (minted before enabling).
+    binding_error = _private_binding_error(
+        endpoint,
+        stored.private_hd,
+        offer.pay_to,
+        allow_unbound=offer.pay_to == merchant_address,
+    )
     if binding_error is not None:
         return await _challenge_error(
             request, redis, endpoint, merchant_address, oracle, "payment_expired", binding_error
@@ -2060,9 +2083,14 @@ def _exact_redelivery_allowed(
     )
 
 
-async def _release_exact_locks(redis: Redis, tx_id: str, payment_identifier: str) -> None:
+async def _release_exact_locks(
+    redis: Redis, tx_id: str, payment_identifier: str, offer_lock: str | None = None
+) -> None:
+    keys = [lock_key(tx_id), payment_identifier_lock_key(payment_identifier)]
+    if offer_lock is not None:
+        keys.append(offer_lock)
     try:
-        await redis.delete(lock_key(tx_id), payment_identifier_lock_key(payment_identifier))
+        await redis.delete(*keys)
     except RedisError:
         logger.error("could not release replay lock for %s; it will expire in %ss", tx_id, REPLAY_LOCK_TTL_SECONDS)
 
@@ -2205,15 +2233,30 @@ async def _pay_with_exact_v2(
         return _error(503, "service_unavailable", "payment replay protection is temporarily unavailable")
     if not tx_locked:
         return _error(409, "payment_replayed", "this transaction or payment identifier is already being processed")
+    offer_key = exact_offer_key(endpoint.slug, payment_requirements_hash(requirement))
+    offer_lock: str | None = None
+    if stored.private_hd is not None:
+        # kasgate-private-402-v1: one payment per private exact offer, so its derived address is paid at most once.
+        claim = exact_offer_lock_key(offer_key)
+        try:
+            claimed = bool(await redis.set(claim, tx_id, nx=True, ex=REPLAY_LOCK_TTL_SECONDS))
+        except RedisError:
+            await _release_exact_locks(redis, tx_id, payment_identifier)
+            logger.exception("replay lock unavailable")
+            return _error(503, "service_unavailable", "payment replay protection is temporarily unavailable")
+        if not claimed:
+            await _release_exact_locks(redis, tx_id, payment_identifier)
+            return _error(409, "payment_replayed", "this Private 402 offer is already being paid")
+        offer_lock = claim
 
     try:
         await engine.resolve_exact_v2_inputs(checked)
         verified = await engine.settle_exact_v2(checked)
     except PaymentVerificationError as exc:
-        await _release_exact_locks(redis, tx_id, payment_identifier)
+        await _release_exact_locks(redis, tx_id, payment_identifier, offer_lock)
         return await _exact_failure(request, redis, endpoint, merchant_address, oracle, exc)
     except Exception:
-        await _release_exact_locks(redis, tx_id, payment_identifier)
+        await _release_exact_locks(redis, tx_id, payment_identifier, offer_lock)
         logger.exception("unexpected failure while settling kaspa-exact-v2 tx %s", tx_id)
         return _error(503, "service_unavailable", "payment verification is temporarily unavailable")
 
@@ -2228,7 +2271,7 @@ async def _pay_with_exact_v2(
             oracle,
             endpoint,
             requirement.payTo if stored.private_hd is not None else merchant_address,
-            SettlementTerms.for_exact_v2(checked, stored.locked_rate, stored.private_hd),
+            SettlementTerms.for_exact_v2(checked, stored.locked_rate, stored.private_hd, offer_key),
             verified,
             method,
             prepared,

@@ -220,6 +220,12 @@ def validate_hd_xpub(value: str) -> None:
         raise invalid("must be the account-level key m/44'/111111'/0' (depth 3, child_number 0x80000000)")
 
 
+def hd_xpub_identity(value: str) -> bytes:
+    """The decoded extended key without its 4 version bytes, so the kpub and ktub forms of one account compare equal.
+    Call only on a value that passed `validate_hd_xpub`."""
+    return _base58check_decode(value)[4:]
+
+
 def check_private_config(
     *,
     enabled: bool,

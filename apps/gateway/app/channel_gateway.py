@@ -67,10 +67,12 @@ def channels_enabled() -> bool:
 def channels_accepted_on(endpoint: Endpoint) -> bool:
     """True only when the global flag and this endpoint's explicit opt-in are both on.
 
-    kasgate-private-402-v1: a Private 402 endpoint takes channels with a per-channel derived merchant key (Phase 4A
-    PR 3). A prepaid_only private endpoint gets no derived addresses, so it takes no channels.
+    kasgate-private-402-v1: no Private 402 endpoint takes channels yet. The per-channel derived merchant key (Phase 4A
+    PR 3) needs `merchant_pubkey` on POST /v1/channels, which the current Python and JS ChannelBuyer do not send, so a
+    buyer would fund the covenant and then get 422. Channels stay off on private endpoints until both SDKs send it;
+    the per-channel derivation stays in the code behind this refusal.
     """
-    if endpoint.private_402_enabled and endpoint.prepaid_only:
+    if endpoint.private_402_enabled:
         return False
     return channels_enabled() and endpoint.channels_enabled
 
