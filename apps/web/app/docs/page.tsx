@@ -12,6 +12,8 @@ const GUIDES: { href: string; title: string; body: string }[] = [
   { href: "/docs/reputation", title: "Seller reputation", body: "How a seller's score is earned, and how buyers filter by it." },
   { href: "/docs/kasrelay", title: "Selling Kaspa node access", body: "List your Kaspa node as a paid endpoint and show its health to buyers." },
   { href: "/docs/metered-pricing", title: "Metered pricing", body: "Charge for what each call actually uses, up to a maximum you set." },
+  { href: "/docs/private-402", title: "Private 402", body: "Encrypt request and response bodies between buyer and seller, so KasGate only relays ciphertext." },
+  { href: "/docs/zk-receipts", title: "ZK receipts", body: "A research trial that commits a batch of receipts to one Merkle root and proves it on testnet-10." },
 ];
 
 export default function DocsIndexPage() {

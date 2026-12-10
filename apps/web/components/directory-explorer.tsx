@@ -125,6 +125,11 @@ export function DirectoryExplorer({ entries }: { entries: DirectoryEntry[] }) {
                   <span key={r} className="badge border-sky-800 bg-sky-500/10 text-sky-300" title={ROLE_LABELS[r] ?? "Agent role"}>{r}</span>
                 ))}
                 {e.prepaid_only ? <span className="badge border-kas-800 bg-kas-500/10 text-kas-300">prepaid only</span> : null}
+                {e.private402 ? (
+                  <span className="badge border-violet-800 bg-violet-500/10 text-violet-300" title="Request and response bodies are encrypted between buyer and seller (testnet)">
+                    Private 402
+                  </span>
+                ) : null}
                 {e.allowed_methods.map((m) => (
                   <span key={m} className="badge border-zinc-800 bg-zinc-950 font-mono text-zinc-400">
                     {m}
