@@ -7,15 +7,19 @@ address. Indexes are never reused; unpaid 402s burn indexes and gaps are allowed
 (503 private_addresses_exhausted). The gateway never holds a seed or a private key.
 """
 
+import asyncio
 import json
 import logging
+import uuid
 from dataclasses import dataclass
 from typing import Final
 
 from kaspa import XPub
 from redis.asyncio import Redis
 from sqlalchemy import select, update
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_object_session
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession, async_object_session
+from sqlalchemy.sql.dml import ReturningUpdate
 
 from app.config import get_settings
 from app.models import PRIVATE_HD_INDEX_MAX, Endpoint
@@ -31,6 +35,8 @@ ACCOUNT_CHILD_NUMBER: Final = 0x80000000
 # Channel params binding: merchant_pubkey handed out by GET /v1/channels/params -> its index, until POST /v1/channels.
 CHANNEL_BINDING_PREFIX: Final = "kasgate:private:channel:"
 CHANNEL_BINDING_TTL_SECONDS: Final = 86_400
+# An allocation that has not committed by then answers 503 service_unavailable instead of stalling the request.
+ALLOCATION_TIMEOUT_SECONDS: Final = 5.0
 
 
 class PrivateAddressError(Exception):
@@ -46,7 +52,8 @@ class PrivateAddressesExhausted(PrivateAddressError):
     def __init__(self) -> None:
         super().__init__(
             "private_addresses_exhausted",
-            "this Private 402 endpoint has used every derivation index (0..2^31-1); the seller must rotate its xpub",
+            "this Private 402 endpoint has used every derivation index (0..2^31-1); the seller must set a new "
+            "private_hd_xpub (a never-used account key), which restarts the index at 0",
         )
 
 
@@ -114,50 +121,75 @@ def derive_receive_address(xpub: str, index: int) -> DerivedAddress:
     return DerivedAddress(index=i, address=address, xonly_pubkey=xonly)
 
 
-def _engine_of(endpoint: Endpoint) -> AsyncEngine:
-    session = async_object_session(endpoint)
-    bind = None if session is None else session.bind
-    if not isinstance(bind, AsyncEngine):
-        raise PrivateAddressesUnavailable()
-    return bind
+def _take_index_statement(endpoint_id: uuid.UUID) -> ReturningUpdate[tuple[int, str | None]]:
+    return (
+        update(Endpoint)
+        .where(
+            Endpoint.id == endpoint_id,
+            Endpoint.private_402_enabled.is_(True),
+            Endpoint.prepaid_only.is_(False),
+            Endpoint.private_hd_xpub.is_not(None),
+            Endpoint.private_hd_next_index <= PRIVATE_HD_INDEX_MAX,
+        )
+        .values(private_hd_next_index=Endpoint.private_hd_next_index + 1)
+        .returning(Endpoint.private_hd_next_index, Endpoint.private_hd_xpub)
+        .execution_options(synchronize_session=False)
+    )
+
+
+async def _take_index(session: AsyncSession, endpoint_id: uuid.UUID) -> tuple[int, str] | None:
+    """One conditional UPDATE ... RETURNING and a COMMIT on the request session's own connection. Returns the index
+    taken and the xpub of the same row version, or None when nothing could be taken. Raises SQLAlchemyError."""
+    row = (await session.execute(_take_index_statement(endpoint_id))).one_or_none()
+    if row is None:
+        next_index = (
+            await session.execute(select(Endpoint.private_hd_next_index).where(Endpoint.id == endpoint_id))
+        ).scalar_one_or_none()
+        await session.commit()
+        if next_index is not None and next_index > PRIVATE_HD_INDEX_MAX:
+            raise PrivateAddressesExhausted()
+        return None
+    await session.commit()
+    allocated, xpub = row
+    if xpub is None:
+        return None
+    return int(allocated) - 1, xpub
+
+
+async def _rollback_quietly(session: AsyncSession) -> None:
+    try:
+        await session.rollback()
+    except Exception:  # the connection may already be gone; the pool discards it
+        logger.warning("rollback after a failed index allocation failed too", exc_info=True)
 
 
 async def allocate_derived_address(endpoint: Endpoint) -> DerivedAddress:
     """Atomically take the next index of `endpoint` and derive its address.
 
-    One conditional UPDATE ... RETURNING, committed on its own connection before anything is issued, so concurrent
-    402s never share an index and a later failure only leaves a gap. The xpub comes from the same row version as
-    the index. Raises PrivateAddressesExhausted past 2^31-1 and PrivateAddressesUnavailable otherwise.
+    The UPDATE runs on the connection of the session that loaded `endpoint` (the request session) and commits that
+    session's transaction, so a 402 never holds one pooled connection while waiting for a second one. Callers have
+    no uncommitted writes at this point (a 402, quote or channel params handout). Sessions here use
+    `expire_on_commit=False`, so the loaded endpoint stays usable after the commit. Concurrent 402s never share an
+    index and a later failure only leaves a gap. Raises PrivateAddressesExhausted past 2^31-1, and
+    PrivateAddressesUnavailable (503 service_unavailable) on a database error, a timeout or anything else.
     """
-    async with AsyncSession(_engine_of(endpoint), expire_on_commit=False) as session:
-        row = (
-            await session.execute(
-                update(Endpoint)
-                .where(
-                    Endpoint.id == endpoint.id,
-                    Endpoint.private_402_enabled.is_(True),
-                    Endpoint.prepaid_only.is_(False),
-                    Endpoint.private_hd_xpub.is_not(None),
-                    Endpoint.private_hd_next_index <= PRIVATE_HD_INDEX_MAX,
-                )
-                .values(private_hd_next_index=Endpoint.private_hd_next_index + 1)
-                .returning(Endpoint.private_hd_next_index, Endpoint.private_hd_xpub)
-                .execution_options(synchronize_session=False)
-            )
-        ).one_or_none()
-        if row is None:
-            await session.rollback()
-            next_index = (
-                await session.execute(select(Endpoint.private_hd_next_index).where(Endpoint.id == endpoint.id))
-            ).scalar_one_or_none()
-            if next_index is not None and next_index > PRIVATE_HD_INDEX_MAX:
-                raise PrivateAddressesExhausted()
-            raise PrivateAddressesUnavailable()
-        await session.commit()
-    allocated, xpub = row
-    if xpub is None:
+    session = async_object_session(endpoint)
+    if session is None:
         raise PrivateAddressesUnavailable()
-    return derive_receive_address(xpub, int(allocated) - 1)
+    endpoint_id = endpoint.id
+    try:
+        async with asyncio.timeout(ALLOCATION_TIMEOUT_SECONDS):
+            taken = await _take_index(session, endpoint_id)
+    except PrivateAddressError:
+        raise
+    except (SQLAlchemyError, OSError, TimeoutError) as exc:
+        logger.warning("derived address allocation failed: %s", type(exc).__name__)
+        await _rollback_quietly(session)
+        raise PrivateAddressesUnavailable() from exc
+    if taken is None:
+        raise PrivateAddressesUnavailable()
+    index, xpub = taken
+    return derive_receive_address(xpub, index)
 
 
 # ---------------------------------------------------------------- channel params binding
