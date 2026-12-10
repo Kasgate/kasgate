@@ -4,6 +4,25 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
 
 ## Unreleased
 
+### Added: HD private addresses (Phase 4A PR 3, testnet-10)
+
+- Per-session seller receive addresses for private endpoints that are not `prepaid_only`: every gateway 402 and
+  `GET /v1/quote/{slug}` atomically allocates `private_hd_next_index` and pays `m/0/i` of the seller's account
+  xpub (kaspa 2.1.0); the nonce, k402 and exact-v2 records bind the derived address and settlement refuses any other
+  `payTo`; output 1 stays the treasury and the 1.5% fee is unchanged. 503 `private_addresses_exhausted` past `2^31-1`.
+- `X-KasGate-Private-Index` (decimal, exactly one copy) forwarded upstream on paid on-chain calls, redeliveries and
+  channel-paid calls to private endpoints.
+- Per-channel merchant keys: `GET /v1/channels/params` allocates an index and returns the derived x-only key;
+  `POST /v1/channels` takes an optional `merchant_pubkey` (required on private endpoints) and stores
+  `channels.private_hd_index`, which is never exposed to buyers.
+- Migration `0019_private_hd_addresses`: `settlements.private_hd_index` and a unique partial index on
+  `channels(slug, private_hd_index)`.
+- Removed the PR 2 fail-closed rules (`private_unsupported` for non-`prepaid_only` and 503
+  `private_addresses_unavailable`); private endpoints may use channels unless `prepaid_only`.
+- `PAYMENT-REQUIRED` carries `extensions.kasgate.private402`; only gateway-generated 402s are decorated, a seller's
+  own 402 is relayed unchanged (05's LOW).
+- CONTRACTS: L-A seller index recovery wording and PR 3 implementation notes.
+
 ### Added: Private 402 gateway (Phase 4A PR 2, testnet-10)
 
 - Migration `0018_private_402`: `endpoints.private_402_enabled`, `private_pubkey`, `private_hd_xpub`,
