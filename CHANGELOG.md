@@ -4,6 +4,25 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
 
 ## Unreleased
 
+### Added: Private 402 contract (Phase 4A PR 1, CONTRACTS only)
+
+- New section "CONTRACT kasgate-private-402-v1" in [docs/CONTRACTS.md](docs/CONTRACTS.md): envelope format and AAD,
+  `X-KasGate-Encrypted: 1`, metadata publication, blind routing and the envelope shape check, receipts hashed over
+  ciphertext, no-body and no-caller-IP logging, and HD-derived per-session/per-channel seller addresses
+  (Private 402 endpoints only in 4A), plus 01's envelope and HD-xpub rulings of 10 Dec 17:45 ICT
+  (400 `private_envelope_invalid`, seller response headers, SDK `PrivateResponseInvalid` fail-closed, xpub validation, 503
+  `private_addresses_exhausted`, public HD test vector) and 01's rulings on the seven PR 1 open points (422
+  `private_testnet_only`, `prepaid_only` fixed-KAS allowed, buffered responses only, raw-byte `kid` and HKDF salt, AAD
+  encodings, enabled check first, `private402` omitted when disabled), and 01's rulings on 05's review (HPKE
+  Auth-style response KDF, `X-KasGate-Request-Target`, all-zero DH rejection, `private402` placement in the 402,
+  inner `h`/`b` rules, `private_hd_xpub_invalid`, HMAC-SHA256 rate-limit key, no trailing LF in the AAD), and 01's follow-up rulings (`private402` placement for `prepaid_only`, buyer target
+  normalization, 400 `private_request_target_missing`, no derived addresses for `prepaid_only` private endpoints, scope of
+  `private_hd_xpub_invalid`), and 01's rulings on 05's re-QA (4A threat model and buyer key checks, seller-side replay
+  non-goal, 400 `private_method_unsupported` for HEAD/OPTIONS, 204/304 via `"upstream-status"`, index allocation for
+  failed debits and `GET /v1/quote/{slug}`, `X-KasGate-Private-Index`), and 01's follow-up rulings (buyer never
+  resends envelope bytes, no-body list GET/DELETE, enabled check before the HEAD/OPTIONS method check, seller records
+  and checks every received index on chain instead of a fixed gap-limit scan). Testnet-10 only. No code and no migration; migration 0018 is PR 2.
+
 ### Added: JS channel buyer p2b and review fixes
 
 - `packages/js-client` `ChannelBuyer` opens a kasgate-channels-v1 funding transaction (params pins, local redeem,
