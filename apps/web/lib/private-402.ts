@@ -27,7 +27,15 @@ export function checkPrivateXpub(value: string): string | null {
 
 /** Turns the gateway's Private 402 422 codes into plain messages. Other errors keep their message. */
 export function privateConfigErrorMessage(error: unknown): string {
-  if (error instanceof ApiError) {
+  // Name check as well: under some Node/tsx loaders the same module can be loaded twice, so instanceof alone misses.
+  const apiError =
+    error instanceof ApiError
+      ? error
+      : error instanceof Error && error.name === "ApiError" && typeof (error as ApiError).status === "number"
+        ? (error as ApiError)
+        : null;
+  if (apiError) {
+    const error = apiError;
     switch (error.code) {
       case "private_testnet_only":
         return "Private 402 is available on Kaspa testnet-10 only, and this gateway is not running on testnet-10.";
