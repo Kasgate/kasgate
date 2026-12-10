@@ -1,4 +1,4 @@
-import { ArrowRight, Bot, ExternalLink, FileSpreadsheet, Gauge, Hexagon, Lock, Wallet, Zap } from "lucide-react";
+import { ArrowRight, Bot, ExternalLink, FileSpreadsheet, Gauge, Hexagon, Layers, Lock, ShieldCheck, Wallet, Zap } from "lucide-react";
 import Link from "next/link";
 import { CodeBlock } from "@/components/code-block";
 import { FaucetBox } from "@/components/faucet-box";
@@ -18,6 +18,8 @@ const FEATURES = (feeNote: string) =>
   { icon: FileSpreadsheet, title: "Tax-ready ledger", body: "Every settlement records KAS and the USD value at settlement. Export a CSV for your accountant in one click." },
   { icon: Gauge, title: "Live analytics", body: "Daily revenue, per-endpoint breakdowns and a full settlements table with transaction IDs." },
   { icon: Hexagon, title: "Fast finality on Kaspa", body: "Sub-second blocks mean buyers pay and get a response in a single round trip." },
+  { icon: ShieldCheck, title: "Private 402 (testnet)", body: "Request and response bodies can be encrypted between buyer and seller, so KasGate only relays ciphertext. Payment headers, amounts and timing stay visible." },
+  { icon: Layers, title: "ZK receipts trial (testnet)", body: "A research trial that commits a batch of receipts to one Merkle root and proves it on Kaspa testnet-10. Payments and receipts work the same without it." },
 ] as const;
 
 export default async function LandingPage() {

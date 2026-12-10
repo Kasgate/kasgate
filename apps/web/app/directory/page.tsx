@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
+import Link from "next/link";
 import { DirectoryExplorer } from "@/components/directory-explorer";
 import { gatewayRequest } from "@/lib/server/gateway";
 import { formatKas } from "@/lib/sompi";
@@ -21,7 +22,11 @@ export default async function DirectoryPage() {
         <div>
           <h1 className="text-2xl font-semibold text-zinc-100">Public AI-agent API directory</h1>
           <p className="mt-1 max-w-2xl text-sm text-zinc-400">
-            Every endpoint here answers HTTP 402 with exact payment terms. Agents can pay per call in KAS with no accounts or API keys.
+            Every endpoint here answers HTTP 402 with exact payment terms. Agents can pay per call in KAS with no accounts or API keys. A{" "}
+            <Link href="/docs/private-402" className="text-kas-400 hover:underline">
+              Private 402
+            </Link>{" "}
+            badge marks testnet endpoints whose request and response bodies are encrypted between buyer and seller.
           </p>
         </div>
         <a href="/directory/manifest.json" className="btn-secondary font-mono text-xs">

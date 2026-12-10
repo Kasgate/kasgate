@@ -29,6 +29,39 @@ export type PayloadResult = { ok: true; payload: Payload } | { ok: false; error:
 
 const FLOOR_UNAVAILABLE = "Cannot verify the minimum price right now: the gateway directory is unreachable. Try again shortly.";
 
+const PRIVATE_PUBKEY_RE = /^[0-9a-f]{64}$/;
+
+/** Private 402 key fields: public values only. Returns an error string or undefined. */
+function checkPrivateKeyField(value: unknown, field: "private_pubkey" | "private_hd_xpub", errors: string[], allowNull: boolean): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) {
+    if (allowNull) return null;
+    errors.push(`${field} must be a string`);
+    return undefined;
+  }
+  if (typeof value !== "string") {
+    errors.push(`${field} must be a string`);
+    return undefined;
+  }
+  const v = value.trim();
+  if (v === "") return allowNull ? null : undefined;
+  if (field === "private_pubkey" && !PRIVATE_PUBKEY_RE.test(v)) {
+    errors.push("private_pubkey must be 64 lowercase hex characters (the X25519 public key, never a private key or seed)");
+    return undefined;
+  }
+  if (field === "private_hd_xpub") {
+    if (/\s/.test(v) || /^(kprv|ktrv|xprv|tprv)/.test(v)) {
+      errors.push("private_hd_xpub must be the watch-only kpub or ktub, never a private key or seed");
+      return undefined;
+    }
+    if (v.length > 200) {
+      errors.push("private_hd_xpub is too long");
+      return undefined;
+    }
+  }
+  return v;
+}
+
 export async function buildCreatePayload(body: Payload): Promise<PayloadResult> {
   const prepaidOnly = body.prepaid_only === undefined ? false : body.prepaid_only;
   if (typeof prepaidOnly !== "boolean") return { ok: false, error: "prepaid_only must be a boolean" };
@@ -50,6 +83,10 @@ export async function buildCreatePayload(body: Payload): Promise<PayloadResult> 
   const freeTrialCalls = collect(checkFreeTrialCalls(body.free_trial_calls === undefined ? 0 : body.free_trial_calls), errors);
   const trialDailyCap = body.trial_daily_cap === undefined ? undefined : collect(checkTrialDailyCap(body.trial_daily_cap), errors);
   const expiryDays = body.prepaid_expiry_days === undefined ? undefined : collect(checkPrepaidExpiryDays(body.prepaid_expiry_days), errors);
+  const privateEnabled = body.private_402_enabled === undefined ? false : body.private_402_enabled;
+  if (typeof privateEnabled !== "boolean") errors.push("private_402_enabled must be a boolean");
+  const privatePubkey = checkPrivateKeyField(body.private_pubkey, "private_pubkey", errors, false);
+  const privateXpub = checkPrivateKeyField(body.private_hd_xpub, "private_hd_xpub", errors, false);
   let priceSompi: string | undefined;
   let priceUsdMicros: string | undefined;
   if (currency === "USD") {
@@ -83,6 +120,9 @@ export async function buildCreatePayload(body: Payload): Promise<PayloadResult> 
   if (slug) payload.slug = slug;
   if (description) payload.description = description;
   if (category) payload.category = category;
+  if (privateEnabled === true) payload.private_402_enabled = true;
+  if (privatePubkey) payload.private_pubkey = privatePubkey;
+  if (privateXpub) payload.private_hd_xpub = privateXpub;
   return { ok: true, payload };
 }
 
@@ -170,11 +210,19 @@ export async function buildUpdatePayload(body: Payload): Promise<PayloadResult> 
     if (check.ok) payload.prepaid_expiry_days = check.value;
     else errors.push(check.error);
   }
-  for (const flag of ["is_active", "is_public_listed", "prepaid_only", "channels_enabled"] as const) {
+  for (const flag of ["is_active", "is_public_listed", "prepaid_only", "channels_enabled", "private_402_enabled"] as const) {
     const v = body[flag];
     if (v === undefined || v === null) continue;
     if (typeof v !== "boolean") errors.push(`${flag} must be a boolean`);
     else payload[flag] = v;
+  }
+  if (body.private_pubkey !== undefined) {
+    const v = checkPrivateKeyField(body.private_pubkey, "private_pubkey", errors, true);
+    if (v !== undefined) payload.private_pubkey = v;
+  }
+  if (body.private_hd_xpub !== undefined) {
+    const v = checkPrivateKeyField(body.private_hd_xpub, "private_hd_xpub", errors, true);
+    if (v !== undefined) payload.private_hd_xpub = v;
   }
 
   if (errors.length > 0) return { ok: false, error: errors.join("; ") };

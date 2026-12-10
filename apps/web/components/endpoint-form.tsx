@@ -3,6 +3,7 @@
 import { Loader2 } from "lucide-react";
 import { useId, useMemo, useState, type FormEvent } from "react";
 import { ADDRESS_PREFIX } from "@/lib/config";
+import { checkPrivatePubkey, checkPrivateXpub } from "@/lib/private-402";
 import { microsToUsdPlain, parseUsdToMicros } from "@/lib/format";
 import { formatKas, formatSompi, meetsOutputFloor, minPriceReason, parseKasToSompi, sompiToKasPlain } from "@/lib/sompi";
 import { usePricing } from "@/lib/use-pricing";
@@ -55,6 +56,9 @@ export function EndpointForm(props: Props) {
   const [freeTrials, setFreeTrials] = useState(String(initial?.free_trial_calls ?? 0));
   const [dailyCap, setDailyCap] = useState(String(initial?.trial_daily_cap ?? TRIAL_DAILY_CAP_DEFAULT));
   const [expiryDays, setExpiryDays] = useState(initial?.prepaid_expiry_days == null ? "" : String(initial.prepaid_expiry_days));
+  const [privateEnabled, setPrivateEnabled] = useState(initial?.private_402_enabled ?? false);
+  const [privatePubkey, setPrivatePubkey] = useState(initial?.private_pubkey ?? "");
+  const [privateXpub, setPrivateXpub] = useState(initial?.private_hd_xpub ?? "");
   const [slug, setSlug] = useState("");
   const [headerName, setHeaderName] = useState("");
   const [headerValue, setHeaderValue] = useState("");
@@ -64,7 +68,7 @@ export function EndpointForm(props: Props) {
   const micros = useMemo(() => parseUsdToMicros(priceUsd), [priceUsd]);
 
   const errors = useMemo(() => {
-    const out: Partial<Record<"name" | "url" | "price" | "methods" | "slug" | "header" | "trials" | "cap" | "expiry", string>> = {};
+    const out: Partial<Record<"name" | "url" | "price" | "methods" | "slug" | "header" | "trials" | "cap" | "expiry" | "privatePubkey" | "privateXpub", string>> = {};
     const expiry = parseExpiryDaysInput(expiryDays);
     if (!expiry.ok) out.expiry = expiry.error;
     const trials = checkFreeTrialCalls(/^\d{1,3}$/.test(freeTrials.trim()) ? Number(freeTrials.trim()) : NaN);
@@ -89,6 +93,14 @@ export function EndpointForm(props: Props) {
     else if (pricing.status === "error") out.price = `Cannot verify the minimum price: ${pricing.message}`;
     else if (pricing.status === "loading") out.price = "Loading the minimum price from the gateway…";
     if (methods.length === 0) out.methods = "Select at least one method";
+    if (privateEnabled || privatePubkey.trim() !== "") {
+      const e = checkPrivatePubkey(privatePubkey);
+      if (e) out.privatePubkey = e;
+    }
+    if (privateEnabled || privateXpub.trim() !== "") {
+      const e = checkPrivateXpub(privateXpub);
+      if (e) out.privateXpub = e;
+    }
     if (props.mode === "create") {
       const s = checkOptionalSlug(slug);
       if (!s.ok) out.slug = s.error;
@@ -98,7 +110,7 @@ export function EndpointForm(props: Props) {
       else if (headerValue === "" || /[\r\n]/.test(headerValue)) out.header = "Enter a single-line header value";
     }
     return out;
-  }, [name, upstreamUrl, currency, sompi, micros, methods, slug, headerName, headerValue, props.mode, pricing, prepaidOnly, metered, unitPrice, maxUnits, freeTrials, dailyCap, expiryDays]);
+  }, [name, upstreamUrl, currency, sompi, micros, methods, slug, headerName, headerValue, props.mode, pricing, prepaidOnly, metered, unitPrice, maxUnits, freeTrials, dailyCap, expiryDays, privateEnabled, privatePubkey, privateXpub]);
 
   const minPriceHint = prepaidOnly
     ? currency === "USD"
@@ -156,6 +168,9 @@ export function EndpointForm(props: Props) {
       }
       if (description.trim()) payload.description = description.trim();
       if (slug.trim()) payload.slug = slug.trim().toLowerCase();
+      if (privateEnabled) payload.private_402_enabled = true;
+      if (privatePubkey.trim()) payload.private_pubkey = privatePubkey.trim();
+      if (privateXpub.trim()) payload.private_hd_xpub = privateXpub.trim();
       props.onSubmit(payload);
     } else {
       const payload: EndpointUpdate = {
@@ -175,6 +190,12 @@ export function EndpointForm(props: Props) {
         description: description.trim() === "" ? null : description.trim(),
       };
       if (headers) payload.upstream_headers = headers;
+      const wasPrivate = initial?.private_402_enabled ?? false;
+      if (privateEnabled !== wasPrivate) payload.private_402_enabled = privateEnabled;
+      const pk = privatePubkey.trim();
+      const xk = privateXpub.trim();
+      if (pk !== (initial?.private_pubkey ?? "")) payload.private_pubkey = pk === "" ? null : pk;
+      if (xk !== (initial?.private_hd_xpub ?? "")) payload.private_hd_xpub = xk === "" ? null : xk;
       props.onSubmit(payload);
     }
   }
@@ -308,6 +329,37 @@ export function EndpointForm(props: Props) {
           that balance. Without this, the endpoint accepts both per-call payments and prepaid debits.
         </p>
       </div>
+      <div className="rounded-lg border border-zinc-800 bg-zinc-950/50 p-4">
+        <Toggle id={`${uid}-private`} checked={privateEnabled} onChange={setPrivateEnabled} label="Private 402 (testnet)" />
+        <p className="mt-1.5 text-xs text-zinc-500">
+          Encrypts request and response bodies between the buyer and your API, so KasGate only relays ciphertext. Payment headers, amounts and timing stay
+          visible. Testnet-10 only, and for now only on prepaid-only endpoints with a fixed KAS price.{" "}
+          <a href="/docs/private-402" target="_blank" rel="noopener noreferrer" className="text-kas-400 hover:underline">
+            How Private 402 works
+          </a>
+        </p>
+        {privateEnabled || privatePubkey !== "" || privateXpub !== "" ? (
+          <div className="mt-4 grid gap-5">
+            <Field
+              label="X25519 public key"
+              htmlFor={`${uid}-private-pubkey`}
+              error={show("privatePubkey")}
+              hint="64 lowercase hex characters. Generate the keypair on your own machine and paste only the public key. Never paste a private key or seed."
+            >
+              <input id={`${uid}-private-pubkey`} className="input font-mono" value={privatePubkey} onChange={(e) => setPrivatePubkey(e.target.value)} placeholder="64 lowercase hex characters" autoComplete="off" spellCheck={false} maxLength={200} />
+            </Field>
+            <Field
+              label="Watch-only xpub"
+              htmlFor={`${uid}-private-xpub`}
+              error={show("privateXpub")}
+              hint="Your account-level (m/44'/111111'/0') watch-only extended public key, starting with kpub or ktub. Never paste an extended private key (kprv/ktrv) or a seed phrase."
+            >
+              <input id={`${uid}-private-xpub`} className="input font-mono" value={privateXpub} onChange={(e) => setPrivateXpub(e.target.value)} placeholder="kpub… or ktub…" autoComplete="off" spellCheck={false} maxLength={200} />
+            </Field>
+          </div>
+        ) : null}
+      </div>
+
       {channelsEligible ? (
         <div>
           <Toggle id={`${uid}-channels`} checked={channelsEnabled} onChange={setChannelsEnabled} label="Payment channels (Testnet)" />
