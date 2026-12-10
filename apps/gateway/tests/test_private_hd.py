@@ -90,6 +90,10 @@ VECTOR = {
 ADDR0, XONLY0 = VECTOR[0]
 ADDR1, XONLY1 = VECTOR[1]
 TX = "cd" * 32
+# Another seller account (the secp256k1 point 2G), never saved by weather.
+THIRD_ACCOUNT_XPUB = xpub_variant(
+    key=bytes.fromhex("02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5")
+)
 # The vector's chain code and path with another public key (the secp256k1 generator): a different seller account.
 OTHER_ACCOUNT_XPUB = xpub_variant(
     key=bytes.fromhex("0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798")
@@ -786,7 +790,7 @@ async def test_a_duplicate_xpub_is_rejected_in_either_form_and_after_deletion(
     assert (again.status_code, again.json()["error"]) == (422, "private_hd_xpub_invalid"), again.text
 
 
-async def test_changing_the_xpub_restarts_the_index_at_0(
+async def test_changing_the_xpub_keeps_the_index(
     client: httpx.AsyncClient, private_shop: Seed, sessionmaker: async_sessionmaker[AsyncSession]
 ) -> None:
     auth = bearer(private_shop.api_key)
@@ -799,11 +803,91 @@ async def test_changing_the_xpub_restarts_the_index_at_0(
         f"/v1/endpoints/{weather_id}", json={"private_hd_xpub": xpub_variant(version="0390a241")}, headers=auth
     )
     assert same.status_code == 200, same.text
-    assert await next_index(sessionmaker) == 2  # same account key in its ktub form: no restart
+    assert await next_index(sessionmaker) == 2  # same account key in its ktub form
     changed = await client.patch(
         f"/v1/endpoints/{weather_id}", json={"private_hd_xpub": OTHER_ACCOUNT_XPUB}, headers=auth
     )
     assert changed.status_code == 200, changed.text
-    assert await next_index(sessionmaker) == 0
+    assert await next_index(sessionmaker) == 2  # never reset: the endpoint continues from its high-water index
     _, required = await challenge(client)
-    assert required.payTo == derive_receive_address(OTHER_ACCOUNT_XPUB, 0).address
+    assert required.payTo == derive_receive_address(OTHER_ACCOUNT_XPUB, 2).address
+
+
+async def _weather_id(maker: async_sessionmaker[AsyncSession]) -> str:
+    async with maker() as session:
+        return str((await session.execute(select(Endpoint.id).where(Endpoint.slug == "weather"))).scalar_one())
+
+
+async def test_clearing_and_resetting_the_xpub_continues_the_index(
+    client: httpx.AsyncClient, private_shop: Seed, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    """(a) PATCH private_hd_xpub null, then the same xpub again: the index continues, no address is reused."""
+    auth = bearer(private_shop.api_key)
+    # The "cheap" fixture shares weather's xpub; give it its own so only weather ever held XPUB.
+    await make_private(sessionmaker, "cheap", private_hd_xpub=THIRD_ACCOUNT_XPUB)
+    await challenge(client)
+    await challenge(client)
+    weather_id = await _weather_id(sessionmaker)
+    cleared = await client.patch(
+        f"/v1/endpoints/{weather_id}", json={"private_402_enabled": False, "private_hd_xpub": None}, headers=auth
+    )
+    assert cleared.status_code == 200, cleared.text
+    again = await client.patch(
+        f"/v1/endpoints/{weather_id}", json={"private_402_enabled": True, "private_hd_xpub": XPUB}, headers=auth
+    )
+    assert again.status_code == 200, again.text
+    assert await next_index(sessionmaker) == 2
+    _, required = await challenge(client)
+    assert required.payTo == derive_receive_address(XPUB, 2).address
+
+
+async def test_changing_the_xpub_away_and_back_continues_the_index(
+    client: httpx.AsyncClient, private_shop: Seed, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    """(b) X to Y to X: X comes back at the high-water index, and Y stays reserved for this endpoint."""
+    auth = bearer(private_shop.api_key)
+    # The "cheap" fixture shares weather's xpub; give it its own so only weather ever held XPUB.
+    await make_private(sessionmaker, "cheap", private_hd_xpub=THIRD_ACCOUNT_XPUB)
+    await challenge(client)
+    await challenge(client)
+    weather_id = await _weather_id(sessionmaker)
+    for xpub in (OTHER_ACCOUNT_XPUB, XPUB):
+        moved = await client.patch(f"/v1/endpoints/{weather_id}", json={"private_hd_xpub": xpub}, headers=auth)
+        assert moved.status_code == 200, moved.text
+    assert await next_index(sessionmaker) == 2
+    _, required = await challenge(client)
+    assert required.payTo == derive_receive_address(XPUB, 2).address
+    taken = await client.post(
+        "/v1/endpoints",
+        json=endpoint_body(private_hd_xpub=OTHER_ACCOUNT_XPUB, prepaid_only=False, price_sompi=100_000_000),
+        headers=auth,
+    )
+    assert (taken.status_code, taken.json()["error"]) == (422, "private_hd_xpub_invalid"), taken.text
+
+
+async def test_a_cleared_xpub_cannot_be_saved_on_a_new_endpoint(
+    client: httpx.AsyncClient, private_shop: Seed, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    """(c) Clear the xpub, then create a new endpoint with it (either form): refused, it stays reserved."""
+    auth = bearer(private_shop.api_key)
+    # The "cheap" fixture shares weather's xpub; give it its own so only weather ever held XPUB.
+    await make_private(sessionmaker, "cheap", private_hd_xpub=THIRD_ACCOUNT_XPUB)
+    await challenge(client)
+    weather_id = await _weather_id(sessionmaker)
+    cleared = await client.patch(
+        f"/v1/endpoints/{weather_id}", json={"private_402_enabled": False, "private_hd_xpub": None}, headers=auth
+    )
+    assert cleared.status_code == 200, cleared.text
+    for xpub in (XPUB, xpub_variant(version="0390a241")):
+        created = await client.post(
+            "/v1/endpoints",
+            json=endpoint_body(private_hd_xpub=xpub, prepaid_only=False, price_sompi=100_000_000),
+            headers=auth,
+        )
+        assert (created.status_code, created.json()["error"]) == (422, "private_hd_xpub_invalid"), created.text
+    fresh = await client.post(
+        "/v1/endpoints",
+        json=endpoint_body(private_hd_xpub=OTHER_ACCOUNT_XPUB, prepaid_only=False, price_sompi=100_000_000),
+        headers=auth,
+    )
+    assert fresh.status_code == 201, fresh.text

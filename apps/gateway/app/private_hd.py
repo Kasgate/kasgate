@@ -51,8 +51,8 @@ class PrivateAddressesExhausted(PrivateAddressError):
     def __init__(self) -> None:
         super().__init__(
             "private_addresses_exhausted",
-            "this Private 402 endpoint has used every derivation index (0..2^31-1); the seller must set a new "
-            "private_hd_xpub (a never-used account key), which restarts the index at 0",
+            "this Private 402 endpoint has used every derivation index (0..2^31-1); contact support, or serve this "
+            "API from a new endpoint configured with a new, never-used account key",
         )
 
 

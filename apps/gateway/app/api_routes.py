@@ -25,13 +25,22 @@ from pydantic import ValidationError
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 from sqlalchemy import Date, cast, desc, func, or_, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.channel_gateway import listing_channel_price_sompi
 from app.config import SOMPI_PER_KAS, X402_SCHEME, get_settings
 from app.deps import RateProvider, get_db_session, get_http_client, get_oracle, get_redis, get_sessionmaker
-from app.models import Endpoint, Merchant, PriceCurrency, SellerReputation, Settlement, SettlementStatus
+from app.models import (
+    Endpoint,
+    Merchant,
+    PriceCurrency,
+    PrivateHdXpubUse,
+    SellerReputation,
+    Settlement,
+    SettlementStatus,
+)
 from app.node_health import load_node_health, node_health_for
 from app.openapi_import import (
     SLUG_MAX_LENGTH,
@@ -427,27 +436,60 @@ async def auth_logout(
 _HD_XPUB_LOCK_KEY: Final = 0x4B47_4844
 
 
-async def _check_hd_xpub_unused(session: AsyncSession, xpub: str, *, exclude_id: uuid.UUID | None = None) -> None:
-    """kasgate-private-402-v1: one account xpub belongs to one endpoint. Two endpoints with the same xpub would hand out
-    the same derived addresses. kpub and ktub forms of one key count as the same. Deleted (inactive) endpoints count
-    too, so re-adding an old xpub cannot restart at index 0. Raises PrivateConfigError (422 private_hd_xpub_invalid)."""
-    await session.execute(select(func.pg_advisory_xact_lock(_HD_XPUB_LOCK_KEY)))
-    identity = hd_xpub_identity(xpub)
+def _hd_identity_or_none(xpub: str) -> bytes | None:
+    try:
+        return hd_xpub_identity(xpub)
+    except ValueError:
+        return None
+
+
+async def _record_hd_xpub(session: AsyncSession, xpub: str, endpoint_id: uuid.UUID) -> None:
+    """Permanently record `xpub` for `endpoint_id` (a no-op when it is already recorded; never reassigns)."""
+    await session.execute(
+        pg_insert(PrivateHdXpubUse)
+        .values(identity=hd_xpub_identity(xpub), endpoint_id=endpoint_id)
+        .on_conflict_do_nothing(index_elements=[PrivateHdXpubUse.identity])
+    )
+
+
+async def _record_hd_xpub_uses(session: AsyncSession) -> None:
+    """Record every xpub currently stored on an endpoint (including deleted ones) that is not recorded yet, for
+    endpoints written outside the API. Never changes an existing record."""
     rows = await session.execute(
         select(Endpoint.id, Endpoint.private_hd_xpub).where(Endpoint.private_hd_xpub.is_not(None))
     )
     for endpoint_id, stored in rows:
-        if exclude_id is not None and endpoint_id == exclude_id:
-            continue
-        try:
-            same = stored is not None and hd_xpub_identity(stored) == identity
-        except ValueError:
-            same = False
-        if same:
-            raise PrivateConfigError(
-                "private_hd_xpub_invalid",
-                "private_hd_xpub is already used by another endpoint; use a separate account key",
-            )
+        if stored is not None and _hd_identity_or_none(stored) is not None:
+            await _record_hd_xpub(session, stored, endpoint_id)
+
+
+async def _check_hd_xpub_unused(session: AsyncSession, xpub: str, *, exclude_id: uuid.UUID | None = None) -> None:
+    """kasgate-private-402-v1: one account xpub belongs to one endpoint, for good. Two endpoints with the same xpub
+    would hand out the same derived addresses. kpub and ktub forms of one key count as the same. The permanent record
+    `private_hd_xpub_uses` keeps an identity reserved for the endpoint that first saved it, even after that endpoint
+    cleared or replaced it or was deleted, so it can never restart at index 0 elsewhere. The endpoint that saved it may
+    save it again and continues from its own `private_hd_next_index`. Raises PrivateConfigError (422
+    private_hd_xpub_invalid)."""
+    await session.execute(select(func.pg_advisory_xact_lock(_HD_XPUB_LOCK_KEY)))
+    await _record_hd_xpub_uses(session)
+    identity = hd_xpub_identity(xpub)
+    rows = await session.execute(
+        select(Endpoint.id, Endpoint.private_hd_xpub).where(Endpoint.private_hd_xpub.is_not(None))
+    )
+    taken = any(
+        stored is not None
+        and not (exclude_id is not None and endpoint_id == exclude_id)
+        and _hd_identity_or_none(stored) == identity
+        for endpoint_id, stored in rows
+    )
+    owner = (
+        await session.execute(select(PrivateHdXpubUse.endpoint_id).where(PrivateHdXpubUse.identity == identity))
+    ).scalar_one_or_none()
+    if taken or (owner is not None and owner != exclude_id):
+        raise PrivateConfigError(
+            "private_hd_xpub_invalid",
+            "private_hd_xpub is already used by another endpoint; use a separate account key",
+        )
 
 
 # ---------------------------------------------------------------- endpoints
@@ -506,6 +548,8 @@ async def create_endpoint(payload: EndpointCreate, merchant: CurrentMerchant, se
             if explicit_slug:
                 raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="slug is already taken") from exc
             continue
+        if endpoint.private_hd_xpub is not None:
+            await _record_hd_xpub(session, endpoint.private_hd_xpub, endpoint.id)
         await enqueue_event(
             session,
             merchant_id=merchant.id,
@@ -657,17 +701,22 @@ async def update_endpoint(
     except PrivateConfigError:
         await session.rollback()
         raise
+    if previous_hd_xpub is not None and _hd_identity_or_none(previous_hd_xpub) is not None:
+        # Keep the xpub this endpoint holds (or is leaving) reserved for it, even when the PATCH clears it.
+        await session.execute(select(func.pg_advisory_xact_lock(_HD_XPUB_LOCK_KEY)))
+        await _record_hd_xpub(session, previous_hd_xpub, endpoint.id)
     if endpoint.private_hd_xpub is not None and endpoint.private_hd_xpub != previous_hd_xpub:
         new_identity = hd_xpub_identity(endpoint.private_hd_xpub)
-        old_identity = None if previous_hd_xpub is None else hd_xpub_identity(previous_hd_xpub)
+        old_identity = None if previous_hd_xpub is None else _hd_identity_or_none(previous_hd_xpub)
         if new_identity != old_identity:
             try:
                 await _check_hd_xpub_unused(session, endpoint.private_hd_xpub, exclude_id=endpoint.id)
             except PrivateConfigError:
                 await session.rollback()
                 raise
-            # A new account key starts at index 0, which the exhaustion message promises.
-            endpoint.private_hd_next_index = 0
+        await _record_hd_xpub(session, endpoint.private_hd_xpub, endpoint.id)
+    # private_hd_next_index is never reset: the endpoint always continues from its high-water index, so an xpub that
+    # comes back (cleared and set again, or X to Y to X) never re-derives an address it already handed out.
     # CONTRACT v2.11: a price below the on-chain minimum is only valid while the endpoint is prepaid-only.
     if not endpoint.prepaid_only and endpoint.price_currency is PriceCurrency.KAS and endpoint.price_sompi is not None:
         try:

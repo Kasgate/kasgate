@@ -1112,3 +1112,20 @@ class Channel(TimestampMixin, Base):
             name="private_hd_index",
         ),
     )
+
+
+class PrivateHdXpubUse(Base):
+    """kasgate-private-402-v1 (0020): every account xpub identity ever saved on an endpoint, kept permanently.
+
+    Keyed by the decoded identity (version bytes dropped, so kpub and ktub forms of one key are one row) and owned by
+    the first endpoint that saved it. Rows are never deleted or reassigned, so an xpub that leaves its endpoint (cleared
+    or replaced) can never be saved on a different endpoint and restart at index 0.
+    """
+
+    __tablename__ = "private_hd_xpub_uses"
+
+    identity: Mapped[bytes] = mapped_column(LargeBinary, primary_key=True)
+    endpoint_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("endpoints.id", ondelete="RESTRICT"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
