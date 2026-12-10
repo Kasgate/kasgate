@@ -273,8 +273,11 @@ async with KasGateClient(PRIVATE_KEY_HEX, private_mode=True) as client:   # or p
   raises `PrivateResponseInvalid` (`status`, gateway `code`); its body is never returned. 402s stay plaintext.
 - Receipts are verified over the envelope bytes as received: `verify_receipt(receipt, response, pubkey)` (or
   `receipt_body_of(response)`); `PaymentReceipt.response_sha256` is the envelope digest.
-- Works for `request`, `prepaid_request` and `trial_request` (the signed body hash covers the envelope). Channel calls
-  are not covered yet.
+- Works for `request`, `prepaid_request` and `trial_request` (the signed body hash covers the envelope, so trial calls are
+  encrypted end to end). `ChannelBuyer` calls are plaintext in 4A: they do not use Private 402.
+- `follow_redirects=True` (per call, or set on the client or the `http_client` you pass in) is refused with
+  `ConfigurationError` in private mode: a redirect would resend the envelope, `X-KasGate-Encrypted` and `PAYMENT-SIGNATURE`
+  to another origin. A 3xx answer is never followed and is raised as `PrivateResponseInvalid`.
 - Seller side, the `private402Seller` ASGI middleware (key generated and kept on the seller's machine, mode 0600):
 
 ```python
@@ -284,7 +287,14 @@ SellerKey.generate_file("/secure/private402.key")          # once; publish .pubk
 app = Private402Seller(app, key_path="/secure/private402.key")
 ```
 
-  It takes the AAD target only from `X-KasGate-Request-Target`, buffers and encrypts whole responses (204/304 become
-  200 with `upstream-status`), drops response headers other than content-type, and never logs bodies or envelopes.
+  It takes the AAD target only from `X-KasGate-Request-Target`, buffers and encrypts whole responses (204, 205, 304 and
+  1xx become 200 with `upstream-status`), returns a handler 402 as plaintext unchanged, drops response headers other than
+  content-type, and never logs bodies or envelopes. A non-token method, a bad target, a kid that is not the seller's, or an
+  envelope it cannot answer encrypted gets a plaintext 400; a failing app or an invalid app status gets an encrypted 500
+  `internal_error`. Nothing raised while handling an encrypted request escapes the middleware.
+- Seller key file: 64 hex digits, 32 raw bytes or a PKCS#8 PEM X25519 key. A file readable by group or others is refused
+  (like an SSH key); for group-readable secret mounts (for example a Kubernetes or Docker secret) pass
+  `SellerKey.from_file(path, allow_group_readable=True)`, or build the middleware with `key=SellerKey.from_file(...)`. A
+  32-byte file that is all ASCII hex digits is rejected as a truncated hex key.
 - Cross-implementation vectors: `tests/vectors/private402_v1.json` (regenerate with
   `python tests/vectors/gen_private402_v1.py`).

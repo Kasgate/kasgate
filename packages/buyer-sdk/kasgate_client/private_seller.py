@@ -27,7 +27,7 @@ from typing import Any
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
 
-from .exceptions import ConfigurationError
+from .exceptions import ConfigurationError, PrivateEnvelopeInvalid
 from .private402 import (
     ENCRYPTED_CONTENT_TYPE,
     UNSUPPORTED_METHODS,
@@ -38,6 +38,8 @@ from .private402 import (
     open_request,
     public_bytes,
     seal_response,
+    validate_method,
+    validate_target,
 )
 
 Scope = MutableMapping[str, Any]
@@ -50,9 +52,12 @@ DEFAULT_MAX_BODY_BYTES = 10 * 1024 * 1024
 """CONTRACTS `MAX_REQUEST_BODY_BYTES` (10 MiB): the gateway's cap on envelope bytes."""
 DEFAULT_MAX_RESPONSE_BYTES = 10 * 1024 * 1024
 
+_HEX_DIGITS = frozenset(b"0123456789abcdefABCDEF")
 _HEX_KEY_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 _ENCRYPTED = b"x-kasgate-encrypted"
 _TARGET = b"x-kasgate-request-target"
+_NO_BODY_STATUSES = frozenset({204, 205, 304}) | frozenset(range(100, 200))
+"""Upstream statuses that carry no body: answered as HTTP 200 with an empty b and h["upstream-status"]."""
 _DROPPED_INNER_HEADERS = frozenset({_ENCRYPTED, b"content-type", b"content-length", b"transfer-encoding"})
 
 logger = logging.getLogger(__name__)
@@ -126,6 +131,10 @@ class SellerKey:
 
 def _parse_key_bytes(raw: bytes, file: Path) -> X25519PrivateKey:
     if len(raw) == 32:
+        if all(byte in _HEX_DIGITS for byte in raw):
+            raise ConfigurationError(
+                f"{file} holds 32 ASCII hex digits: that is a truncated hex key (a hex key file needs 64 hex digits)"
+            )
         return X25519PrivateKey.from_private_bytes(raw)
     text = raw.strip()
     if text.startswith(b"-----BEGIN"):
@@ -181,6 +190,7 @@ class Private402Seller:
         return self.key.info
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Serve one request. Nothing raised while handling an encrypted request escapes this boundary."""
         if scope.get("type") != "http":
             await self.app(scope, receive, send)
             return
@@ -189,14 +199,42 @@ class Private402Seller:
         if encrypted != [b"1"]:
             await self.app(scope, receive, send)  # strict "== 1": anything else is a plaintext request
             return
+        sent_start = False
+
+        async def tracked_send(message: Message) -> None:
+            nonlocal sent_start
+            if message.get("type") == "http.response.start":
+                sent_start = True
+            await send(message)
+
+        try:
+            await self._handle(scope, headers, receive, tracked_send)
+        except Exception as exc:  # never leak a traceback; log the type only (no body, envelope or key)
+            logger.error("private402: request handling failed (%s)", type(exc).__name__)
+            if not sent_start:
+                await _send_plain(send, 500, "internal_error", "the seller failed to answer")
+
+    async def _handle(self, scope: Scope, headers: list[tuple[bytes, bytes]], receive: Receive, send: Send) -> None:
         method = str(scope.get("method", "")).upper()
+        try:
+            validate_method(method)
+        except PrivateEnvelopeInvalid:
+            await _send_plain(send, 400, "private_method_unsupported", "the request method cannot be encrypted")
+            return
         if method in UNSUPPORTED_METHODS:
             await _send_plain(send, 400, "private_method_unsupported", "HEAD and OPTIONS cannot be encrypted")
             return
         targets = [value for name, value in headers if name.lower() == _TARGET]
         target = _decode_target(targets)
+        if target is not None:
+            try:
+                validate_target(target)
+            except PrivateEnvelopeInvalid:
+                target = None  # CR or LF (or no leading slash): unusable, treated like a missing header
         if target is None:
-            await _send_plain(send, 400, "private_request_target_missing", "X-KasGate-Request-Target is missing")
+            await _send_plain(
+                send, 400, "private_request_target_missing", "X-KasGate-Request-Target is missing or invalid"
+            )
             return
         body = await _read_body(receive, self.max_body_bytes)
         if body is None:
@@ -232,20 +270,22 @@ class Private402Seller:
 
         status = 500
         content_type: str | None = None
+        raw_headers: list[tuple[bytes, bytes]] = []
         chunks: list[bytes] = []
         size = 0
         started = False
         overflow = False
 
         async def inner_send(message: Message) -> None:
-            nonlocal status, content_type, size, started, overflow
+            nonlocal status, content_type, size, started, overflow, raw_headers
             kind = message.get("type")
             if kind == "http.response.start":
                 started = True
                 status = int(message["status"])
-                for name, value in message.get("headers") or []:
-                    if bytes(name).lower() == b"content-type" and content_type is None:
-                        content_type = bytes(value).decode("latin-1")
+                raw_headers = [(bytes(name), bytes(value)) for name, value in message.get("headers") or []]
+                for name, value in raw_headers:
+                    if name.lower() == b"content-type" and content_type is None:
+                        content_type = value.decode("latin-1")
             elif kind == "http.response.body":
                 chunk = bytes(message.get("body") or b"")
                 size += len(chunk)
@@ -268,7 +308,14 @@ class Private402Seller:
                 send, opened.reply, 500, "private_response_too_large", "the seller response is too large"
             )
             return
-        if status in (204, 304):
+        if not 100 <= status <= 599:
+            logger.error("private402: wrapped app sent an invalid status")
+            await self._send_error(send, opened.reply, 500, "internal_error", "the seller sent an invalid status")
+            return
+        if status == 402:
+            await _send_buffered_plain(send, raw_headers, b"".join(chunks))  # 402s are never encrypted
+            return
+        if status in _NO_BODY_STATUSES:
             message = InnerMessage(body=b"", content_type=None, upstream_status=status)
             status = 200
         else:
@@ -320,6 +367,18 @@ async def _read_body(receive: Receive, limit: int) -> bytes | None:
         if not message.get("more_body", False):
             break
     return b"".join(chunks)
+
+
+async def _send_buffered_plain(send: Send, headers: list[tuple[bytes, bytes]], body: bytes) -> None:
+    """Replay a buffered handler response unchanged (402), with framing headers recomputed for the buffered body."""
+    kept = [
+        (name, value)
+        for name, value in headers
+        if name.lower() not in (b"content-length", b"transfer-encoding", _ENCRYPTED)
+    ]
+    kept.append((b"content-length", str(len(body)).encode("ascii")))
+    await send({"type": "http.response.start", "status": 402, "headers": kept})
+    await send({"type": "http.response.body", "body": body, "more_body": False})
 
 
 async def _send_plain(send: Send, status: int, code: str, text: str) -> None:

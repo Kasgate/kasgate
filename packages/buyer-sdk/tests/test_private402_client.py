@@ -278,6 +278,57 @@ def test_bad_pin_configuration() -> None:
         make(PrivateGatewayWrapper(FakeGateway()), private_pins={SLUG: "nothex"})
 
 
+@pytest.mark.parametrize("where", ["call", "client", "constructor"])
+async def test_private_mode_refuses_follow_redirects(onchain, where) -> None:
+    if where == "constructor":
+        client = KasGateClient(
+            PAYER_KEY,
+            utxo_provider=static_utxos([make_utxo(0, 500 * 100_000_000)]),
+            http_client=httpx.AsyncClient(
+                transport=httpx.MockTransport(onchain), base_url="http://gateway.test", follow_redirects=True
+            ),
+            private_mode=True,
+        )
+        kwargs: dict[str, Any] = {}
+    else:
+        client = make(onchain)
+        kwargs = {"follow_redirects": True} if where == "call" else {}
+        if where == "client":
+            client._http.follow_redirects = True
+    with pytest.raises(ConfigurationError, match="follow_redirects"):
+        await client.post(URL, content=SECRET, **kwargs)
+    with pytest.raises(ConfigurationError, match="follow_redirects"):
+        await client.prepaid_request("POST", URL, content=SECRET, **kwargs)
+    with pytest.raises(ConfigurationError, match="follow_redirects"):
+        await client.trial_request("POST", URL, content=SECRET, **kwargs)
+    assert onchain.p_requests == []
+    await client.aclose()
+
+
+async def test_explicit_follow_redirects_false_overrides_a_following_client(onchain) -> None:
+    client = make(onchain)
+    client._http.follow_redirects = True
+    response = await client.post(URL, content=SECRET, follow_redirects=False)
+    assert response.json()["body"] == SECRET
+    await client.aclose()
+
+
+async def test_redirect_response_is_never_followed_or_returned(onchain) -> None:
+    onchain.response_hook = lambda request, forwarded: httpx.Response(307, headers={"location": "http://evil.test/"})
+    client = make(onchain)
+    with pytest.raises(PrivateResponseInvalid) as info:
+        await client.post(URL, content=SECRET)
+    assert info.value.status == 307
+    await client.aclose()
+
+
+async def test_plain_calls_may_still_follow_redirects(onchain) -> None:
+    plain = make(onchain, private_mode=False)
+    response = await plain.get("/v1/directory", follow_redirects=True)
+    assert response.status_code == 200
+    await plain.aclose()
+
+
 async def test_head_options_and_pin_without_private_mode(onchain) -> None:
     client = make(onchain)
     for method in ("HEAD", "OPTIONS"):

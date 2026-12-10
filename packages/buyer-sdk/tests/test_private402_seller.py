@@ -198,6 +198,149 @@ async def test_upstream_204_becomes_200_with_upstream_status(key: SellerKey, ups
     assert message.body == b"" and message.upstream_status == 204 and message.content_type is None
 
 
+def status_app(status: int, body: bytes = b"", headers: list[tuple[bytes, bytes]] | None = None) -> Any:
+    async def app(scope: Any, receive: Any, send: Any) -> None:
+        await send({"type": "http.response.start", "status": status, "headers": headers or []})
+        await send({"type": "http.response.body", "body": body})
+
+    return app
+
+
+@pytest.mark.parametrize("status", [205, 100, 101, 199])
+async def test_no_body_statuses_map_to_200_with_upstream_status(key: SellerKey, status: int) -> None:
+    sealed = seal(key, method="POST", target="/p/vault/x")
+    async with client_for(Private402Seller(status_app(status, b"ignored"), key=key)) as http:
+        response = await http.post("/p/vault/x", content=sealed.envelope, headers=enc_headers("/p/vault/x"))
+    assert response.status_code == 200
+    message = open_response(sealed, 200, response.content)
+    assert message.body == b"" and message.upstream_status == status
+
+
+@pytest.mark.parametrize("status", [99, 600, 0, 1000, -1])
+async def test_invalid_app_status_is_encrypted_500(key: SellerKey, status: int, caplog) -> None:
+    sealed = seal(key, target="/p/vault/x")
+    async with client_for(Private402Seller(status_app(status, b"x"), key=key)) as http:
+        response = await http.post("/p/vault/x", content=sealed.envelope, headers=enc_headers("/p/vault/x"))
+    assert response.status_code == 500 and response.headers["x-kasgate-encrypted"] == "1"
+    assert json.loads(open_response(sealed, 500, response.content).body)["error"] == "internal_error"
+
+
+async def test_non_integer_app_status_is_encrypted_500(key: SellerKey) -> None:
+    sealed = seal(key, target="/p/vault/x")
+    async with client_for(Private402Seller(status_app("200 OK"), key=key)) as http:  # type: ignore[arg-type]
+        response = await http.post("/p/vault/x", content=sealed.envelope, headers=enc_headers("/p/vault/x"))
+    assert response.status_code == 500
+    assert json.loads(open_response(sealed, 500, response.content).body)["error"] == "internal_error"
+
+
+async def test_handler_402_is_returned_in_plaintext_unchanged(key: SellerKey) -> None:
+    terms = b'{"error":"payment_required","message":"pay"}'
+    app = status_app(
+        402,
+        terms,
+        [(b"content-type", b"application/json"), (b"payment-required", b"abc"), (b"x-kasgate-encrypted", b"1")],
+    )
+    sealed = seal(key, target="/p/vault/x")
+    async with client_for(Private402Seller(app, key=key)) as http:
+        response = await http.post("/p/vault/x", content=sealed.envelope, headers=enc_headers("/p/vault/x"))
+    assert response.status_code == 402 and response.content == terms
+    assert response.headers["payment-required"] == "abc" and response.headers["content-type"] == "application/json"
+    assert "x-kasgate-encrypted" not in response.headers
+    assert response.headers["content-length"] == str(len(terms))
+
+
+async def test_kid_mismatch_is_plaintext_400(key: SellerKey, upstream: Upstream) -> None:
+    other = SellerKey(X25519PrivateKey.generate())
+    sealed = seal(other, target="/p/vault/echo")
+    async with client_for(Private402Seller(upstream, key=key)) as http:
+        response = await http.post("/p/vault/echo", content=sealed.envelope, headers=enc_headers("/p/vault/echo"))
+    assert response.status_code == 400 and response.json()["error"] == "private_envelope_invalid"
+    assert "x-kasgate-encrypted" not in response.headers and upstream.seen == []
+
+
+@pytest.mark.parametrize("method", ["M-SEARCH", "BAD METHOD", "GET1", "PO/ST"])
+async def test_non_token_method_is_plaintext_400(key: SellerKey, upstream: Upstream, method: str) -> None:
+    app = Private402Seller(upstream, key=key)
+    scope = {
+        "type": "http",
+        "method": method,
+        "path": "/p/vault/x",
+        "raw_path": b"/p/vault/x",
+        "query_string": b"",
+        "headers": [(k.encode(), v.encode()) for k, v in enc_headers("/p/vault/x").items()],
+    }
+    sent: list[dict[str, Any]] = []
+
+    async def receive() -> dict[str, Any]:
+        return {"type": "http.request", "body": seal(key, target="/p/vault/x").envelope, "more_body": False}
+
+    async def send(message: Any) -> None:
+        sent.append(dict(message))
+
+    await app(scope, receive, send)
+    assert sent[0]["status"] == 400
+    assert json.loads(sent[1]["body"])["error"] == "private_method_unsupported"
+    assert upstream.seen == []
+
+
+@pytest.mark.parametrize("target", ["/p/vault/x\r\nX-Evil: 1", "/p/vault/x\ny", "p/vault/x", "", "/p/\u00e9"])
+async def test_bad_request_target_is_plaintext_400(key: SellerKey, upstream: Upstream, target: str) -> None:
+    app = Private402Seller(upstream, key=key)
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/p/vault/x",
+        "raw_path": b"/p/vault/x",
+        "query_string": b"",
+        "headers": [
+            (b"x-kasgate-encrypted", b"1"),
+            (b"x-kasgate-request-target", target.encode("utf-8")),
+        ],
+    }
+    sent: list[dict[str, Any]] = []
+
+    async def receive() -> dict[str, Any]:
+        return {"type": "http.request", "body": seal(key, target="/p/vault/x").envelope, "more_body": False}
+
+    async def send(message: Any) -> None:
+        sent.append(dict(message))
+
+    await app(scope, receive, send)
+    assert sent[0]["status"] == 400
+    assert json.loads(sent[1]["body"])["error"] == "private_request_target_missing"
+    assert all(dict(m.get("headers") or []).get(b"x-kasgate-encrypted") is None for m in sent)
+    assert upstream.seen == []
+
+
+async def test_failure_before_any_response_is_a_plaintext_500_not_an_exception(key: SellerKey, caplog) -> None:
+    import kasgate_client.private_seller as module
+
+    app = Private402Seller(status_app(200, b"x"), key=key)
+    sealed = seal(key, target="/p/vault/x")
+
+    def broken(*args: Any, **kwargs: Any) -> bytes:
+        raise RuntimeError("sealing failed")
+
+    original = module.seal_response
+    module.seal_response = broken  # type: ignore[assignment]
+    try:
+        async with client_for(app) as http:
+            response = await http.post("/p/vault/x", content=sealed.envelope, headers=enc_headers("/p/vault/x"))
+    finally:
+        module.seal_response = original
+    assert response.status_code == 500 and response.json()["error"] == "internal_error"
+    assert "x-kasgate-encrypted" not in response.headers
+    assert "RuntimeError" in caplog.text and sealed.envelope.decode() not in caplog.text
+
+
+async def test_plaintext_requests_keep_app_exceptions(key: SellerKey) -> None:
+    async def boom(scope: Any, receive: Any, send: Any) -> None:
+        raise RuntimeError("plain request, not ours to swallow")
+
+    with pytest.raises(RuntimeError):
+        await Private402Seller(boom, key=key)({"type": "http", "method": "GET", "headers": []}, None, None)  # type: ignore[arg-type]
+
+
 async def test_304_also_maps_to_200() -> None:
     key = SellerKey(X25519PrivateKey.generate())
 
@@ -294,6 +437,19 @@ def test_bad_key_files_never_echo_content(tmp_path: Path, content: bytes) -> Non
         SellerKey.from_file(file)
     if content:
         assert content.decode(errors="ignore").strip() not in str(info.value)
+
+
+def test_32_ascii_hex_digit_file_is_a_truncated_hex_key(tmp_path: Path) -> None:
+    file = tmp_path / "short.key"
+    file.write_bytes(os.urandom(16).hex().encode("ascii"))
+    os.chmod(file, 0o600)
+    with pytest.raises(ConfigurationError, match="truncated hex key") as info:
+        SellerKey.from_file(file)
+    assert file.read_text().strip() not in str(info.value)
+    raw = tmp_path / "raw.key"
+    raw.write_bytes(bytes(range(0x80, 0xA0)))  # 32 genuine raw bytes still load
+    os.chmod(raw, 0o600)
+    assert SellerKey.from_file(raw).kid
 
 
 def test_ed25519_pem_is_rejected(tmp_path: Path) -> None:

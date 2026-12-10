@@ -240,7 +240,8 @@ def test_wrong_kid_is_rejected_by_the_seller(seller: X25519PrivateKey) -> None:
     sealed = seal_request(_info(other), "POST", "/p/x", InnerMessage(body=b"a"))
     with pytest.raises(PrivateEnvelopeInvalid) as info:
         open_request(seller, "POST", "/p/x", sealed.envelope)
-    assert getattr(info.value, "reply", None) is not None  # the seller can still answer with an encrypted error
+    # a buyer that holds a different key could not open an encrypted error: the seller answers in plaintext
+    assert getattr(info.value, "reply", "missing") is None
 
 
 @pytest.mark.parametrize(
@@ -307,6 +308,12 @@ def test_b64url_canonical_and_round_trip() -> None:
         (b'{"h":{"x":"y"},"b":""}', True),
         (b'{"h":{"upstream-status":"200"},"b":""}', False),
         (b'{"h":{"upstream-status":"2000"},"b":""}', True),
+        (b'{"h":{"upstream-status":"099"},"b":""}', True),
+        (b'{"h":{"upstream-status":"99"},"b":""}', True),
+        (b'{"h":{"upstream-status":"600"},"b":""}', True),
+        (b'{"h":{"upstream-status":"+20"},"b":""}', True),
+        (b'{"h":{"upstream-status":"200\\n"},"b":""}', True),
+        (b'{"h":{"upstream-status":"\\u0662\\u0660\\u0660"},"b":""}', True),
         (b'{"h":{"upstream-status":200},"b":""}', True),
         (b'{"h":{"content-type":["a"]},"b":""}', True),
         (b'{"h":[],"b":""}', True),
@@ -319,6 +326,12 @@ def test_b64url_canonical_and_round_trip() -> None:
 def test_bad_inner_message(inner: bytes, response: bool) -> None:
     with pytest.raises(PrivateEnvelopeInvalid):
         decode_inner(inner, response=response)
+
+
+@pytest.mark.parametrize("status", ["100", "205", "304", "599"])
+def test_upstream_status_accepts_three_digits_100_to_599(status: str) -> None:
+    raw = ('{"h":{"upstream-status":"' + status + '"},"b":""}').encode()
+    assert decode_inner(raw, response=True).upstream_status == int(status)
 
 
 def test_inner_message_accepts_any_key_order() -> None:

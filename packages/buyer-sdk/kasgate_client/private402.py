@@ -266,6 +266,16 @@ def _aad_target(target: str) -> str:
     return normalize_request_target(target)
 
 
+def validate_method(method: str) -> str:
+    """Uppercase HTTP method token, or PrivateEnvelopeInvalid."""
+    return _aad_method(method)
+
+
+def validate_target(target: str) -> str:
+    """Normalized raw path+query (leading slash, no CR/LF, trailing bare ? dropped) or PrivateEnvelopeInvalid."""
+    return _aad_target(target)
+
+
 def request_aad(method: str, target: str, kid: str) -> bytes:
     """`kasgate-private-402-v1 \n req \n METHOD \n target \n kid` (UTF-8, LF, no trailing LF)."""
     return "\n".join((PRIVATE_SCHEME, "req", _aad_method(method), _aad_target(target), kid)).encode("utf-8")
@@ -534,9 +544,9 @@ class SellerEnvelopeError(PrivateEnvelopeInvalid):
 
 def open_request(seller_key: X25519PrivateKey, method: str, target: str, raw: bytes) -> OpenedRequest:
     """Seller: strict envelope parse (no unknown fields), kid check, all-zero check, AEAD and `h` validation."""
-    upper = _aad_method(method)
-    normalized = _aad_target(target)
     try:
+        upper = _aad_method(method)
+        normalized = _aad_target(target)
         envelope = parse_envelope(raw, allow_unknown_fields=True)
     except PrivateEnvelopeInvalid as exc:
         raise SellerEnvelopeError(str(exc), None) from None
@@ -549,7 +559,8 @@ def open_request(seller_key: X25519PrivateKey, method: str, target: str, raw: by
     if envelope.unknown_fields:
         raise SellerEnvelopeError("envelope carries unknown fields", reply)
     if envelope.kid != compute_kid(seller_pub):
-        raise SellerEnvelopeError("envelope kid is not this seller's kid", reply)
+        # A buyer that holds a different key cannot open an encrypted error: answer in plaintext.
+        raise SellerEnvelopeError("envelope kid is not this seller's kid", None)
     try:
         key = derive_request_key(shared, envelope.epk, seller_pub)
         plaintext = _open(key, envelope.nonce, envelope.ct, request_aad(upper, normalized, envelope.kid))

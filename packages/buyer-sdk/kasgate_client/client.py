@@ -1614,6 +1614,14 @@ class KasGateClient:
                 raise ConfigurationError("private_pin requires private_mode=True")
             return None
         self._require_replayable(kwargs)
+        follow = kwargs.get("follow_redirects", httpx.USE_CLIENT_DEFAULT)
+        if follow is httpx.USE_CLIENT_DEFAULT:
+            follow = self._http.follow_redirects
+        if follow:
+            raise ConfigurationError(
+                "Private 402 refuses follow_redirects=True: a redirect would resend the envelope, "
+                "X-KasGate-Encrypted and PAYMENT-SIGNATURE to another origin"
+            )
         upper = method.upper()
         if upper in UNSUPPORTED_METHODS:
             raise ConfigurationError(f"Private 402 cannot encrypt a {upper} request")
