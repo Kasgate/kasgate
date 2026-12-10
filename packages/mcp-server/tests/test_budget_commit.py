@@ -15,6 +15,7 @@ import kasgate_client as sdk
 import pytest
 from mcp import Client
 from sdk_helpers import PRICE, FakeGateway
+from test_credit_tools import CreditWorld, make_world_server
 from test_mcp_server import KAS, make_server, structured
 from test_prepaid_tools import Gateway as PrepaidGateway
 from test_prepaid_tools import make_server as make_prepaid_server
@@ -297,3 +298,73 @@ async def test_prepaid_deposit_releases_on_a_cancellation_before_signing_and_rer
         await server.call_tool("prepaid_deposit", {"slug": "cheap-api", "amount_kas": DEPOSIT_KAS})
     budget = await _direct_budget(server)
     assert budget["spent_sompi"] == 0 and budget["reserved_sompi"] == 0
+
+
+# ------------------------------------------------------------------ post-payment steps, quarantined non-2xx, prepaid receipt
+
+
+@pytest.mark.parametrize("failure", [asyncio.CancelledError(), httpx.ReadError("reset")], ids=["cancelled", "read-error"])
+async def test_call_with_budget_commits_when_confirming_a_credit_fails_after_a_paid_call(
+    monkeypatch: pytest.MonkeyPatch, failure: BaseException
+) -> None:
+    async def confirm(*args: Any, **kwargs: Any) -> Any:
+        raise failure
+
+    monkeypatch.setattr(sdk.KasGateClient, "confirm_credit", confirm)
+    server = make_world_server(CreditWorld(), auto_confirm=True)
+    with pytest.raises(type(failure) if isinstance(failure, asyncio.CancelledError) else Exception) as caught:
+        await server.call_tool("call_with_budget", {"slug": "demo-abc123"})
+    if not isinstance(failure, asyncio.CancelledError):
+        assert "counts as spent" in str(caught.value)
+    budget = await _direct_budget(server)
+    assert budget["spent_sompi"] == PRICE and budget["reserved_sompi"] == 0
+
+
+async def test_call_with_budget_commits_on_an_sdk_error_while_confirming_a_credit(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def confirm(*args: Any, **kwargs: Any) -> Any:
+        raise sdk.PaymentRejectedError(500, "boom", "no")  # settled False on its own: the payment was still sent
+
+    monkeypatch.setattr(sdk.KasGateClient, "confirm_credit", confirm)
+    server = make_world_server(CreditWorld(), auto_confirm=True)
+    with pytest.raises(Exception) as caught:
+        await server.call_tool("call_with_budget", {"slug": "demo-abc123"})
+    assert "PaymentRejectedError" in str(caught.value)
+    budget = await _direct_budget(server)
+    assert budget["spent_sompi"] == PRICE and budget["reserved_sompi"] == 0
+
+
+async def test_call_with_budget_commits_a_non_2xx_without_a_receipt_after_a_signed_send() -> None:
+    fake = FakeGateway()
+    fake.paid_handler = lambda request, parsed: httpx.Response(400, json={"error": "bad", "message": "m"})
+    server, _ = make_server(fake, session_budget_sompi=50 * KAS)
+    async with Client(server) as client:
+        result = await client.call_tool("call_with_budget", {"slug": "demo-abc123"})
+        budget = structured(await client.call_tool("get_budget", {}))
+    assert not result.is_error
+    data = structured(result)
+    assert data["status_code"] == 400 and data["payment"] is None and data["payment_in_flight"] is True
+    assert budget["spent_sompi"] == PRICE and budget["reserved_sompi"] == 0
+
+
+async def test_call_with_budget_still_releases_a_response_that_never_reached_payment() -> None:
+    class Gone(FakeGateway):
+        def __call__(self, request: httpx.Request) -> httpx.Response:
+            return httpx.Response(404, json={"error": "not_found", "message": "m"})
+
+    server, _ = make_server(Gone(), session_budget_sompi=50 * KAS)
+    async with Client(server) as client:
+        result = await client.call_tool("call_with_budget", {"slug": "demo-abc123"})
+        budget = structured(await client.call_tool("get_budget", {}))
+    assert not result.is_error and "payment_in_flight" not in structured(result)
+    assert budget["spent_sompi"] == 0 and budget["reserved_sompi"] == 0
+
+
+async def test_call_with_budget_commits_a_402_that_carries_the_prepaid_receipt_header() -> None:
+    fake = FakeGateway()
+    fake.paid_handler = lambda request, parsed: httpx.Response(
+        402, headers={"X-KasGate-Prepaid-Receipt": "opaque"}, json={"error": "payment_expired", "message": "m"}
+    )
+    result, budget = await _call_with_budget(fake)
+    assert result.is_error and "settled" in result.content[0].text and "PaymentExpiredError" not in result.content[0].text
+    assert budget["spent_sompi"] == PRICE and budget["reserved_sompi"] == 0
+    assert len(fake.signatures) == 1

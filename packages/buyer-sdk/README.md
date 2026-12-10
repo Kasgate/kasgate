@@ -286,8 +286,8 @@ async with KasGateClient(PRIVATE_KEY_HEX, private_mode=True) as client:   # or p
   `PaymentStatusUnknownError` and (when raised by `verify_receipt` on a paid call, after the payment was accepted)
   `ReceiptInvalid` and `ReceiptMissing` carry `settled`. A cancellation or an httpx error that escapes after a payment
   was signed and sent has no `settled` attribute; use `settlement_of(exc)`, which returns the tri-state for any exception
-  (None for those, and for a `PrivateResponseInvalid` or `ResponseHashMismatchError` raised after a signed send that carried no receipt header: their `settled` attribute stays False, `settlement_of` reports the quarantined tx as None). The MCP server does this in `call_with_budget` and `prepaid_deposit`, shielding the accounting so a
-  second cancellation cannot leak the reservation. `carries_settlement_receipt(response)` is the receipt-header check for a bare response.
+  (None for those, for a cancellation or error in the post-payment credit check, and for a `PrivateResponseInvalid` or `ResponseHashMismatchError` raised after a signed send that carried no receipt header: their `settled` attribute stays False, `settlement_of` reports the quarantined tx as None). The MCP server does this in `call_with_budget` and `prepaid_deposit`, shielding the accounting so a
+  second cancellation cannot leak the reservation. A signed send answered with a status other than 2xx, 402, 409 or 503 and no receipt header is returned as a response (the tx is quarantined): `payment_in_flight_of(response)` is True and budget callers commit. `carries_settlement_receipt(response)` is the receipt-header check for a bare response.
 - Receipts are verified over the envelope bytes as received: `verify_receipt(receipt, response, pubkey)` (or
   `receipt_body_of(response)`); `PaymentReceipt.response_sha256` is the envelope digest.
 - Works for `request`, `prepaid_request` and `trial_request` (the signed body hash covers the envelope, so trial calls are

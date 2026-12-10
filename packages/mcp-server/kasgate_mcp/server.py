@@ -26,8 +26,11 @@ from kasgate_client import (
     PrepaidReceipt,
     PrepaidRefund,
     TrialReceipt,
+    carries_settlement_receipt,
     credit_of,
     kas_to_sompi,
+    mark_payment_in_flight,
+    payment_in_flight_of,
     prepaid_receipt_of,
     receipt_of,
     settlement_of,
@@ -515,25 +518,39 @@ def build_server(
             raise _tool_error(
                 exc, f"gateway request failed: {type(exc).__name__}"
             ) from exc
-        result = _describe_response(response)
         receipt = receipt_of(response)
-        result["payment"] = _describe_receipt(receipt) if receipt else None
-        trial = trial_receipt_of(response)
-        result["trial"] = _describe_trial_receipt(trial) if trial else None
-        observation = credit_of(response)
-        if (
-            observation is not None
-            and observation.status == "hint"
-            and cfg.auto_confirm_credit
-        ):
-            # A client that was not built to confirm on its own (an injected one): check the signed status here.
-            observation = await client.confirm_credit(
-                cfg.gateway_url, slug, observation
+        in_flight = payment_in_flight_of(response)
+        # From here on the payment may have been spent (a receipt, a settlement header, or a quarantined tx): an error
+        # or a cancellation below must not release a budget reservation.
+        paid = receipt is not None or in_flight or carries_settlement_receipt(response)
+        try:
+            result = _describe_response(response)
+            result["payment"] = _describe_receipt(receipt) if receipt else None
+            if in_flight:
+                result["payment_in_flight"] = True
+            trial = trial_receipt_of(response)
+            result["trial"] = _describe_trial_receipt(trial) if trial else None
+            observation = credit_of(response)
+            if (
+                observation is not None
+                and observation.status == "hint"
+                and cfg.auto_confirm_credit
+            ):
+                # A client that was not built to confirm on its own (an injected one): check the signed status here.
+                observation = await client.confirm_credit(
+                    cfg.gateway_url, slug, observation
+                )
+            # Spend is never reduced by a credit: the payment above stays spent, the credit is call-only prepaid credit.
+            result["credit"] = (
+                _describe_credit(observation) if observation is not None else None
             )
-        # Spend is never reduced by a credit: the payment above stays spent, the credit is call-only prepaid credit.
-        result["credit"] = (
-            _describe_credit(observation) if observation is not None else None
-        )
+        except BaseException as exc:
+            if not paid:
+                raise
+            mark_payment_in_flight(exc)
+            if isinstance(exc, Exception) and not isinstance(exc, ToolError):
+                raise _tool_error(exc, f"{type(exc).__name__}: {exc}") from exc
+            raise
         return result
 
     @server.tool()
@@ -696,9 +713,9 @@ def build_server(
             await _finalize_reservation(reserved, _may_have_spent(exc))
             raise
         receipt = result.get("payment")
-        # Commit the reserved quoted price (the live 402 was capped at that amount). If no receipt is
-        # present the call did not actually pay; release the reservation.
-        if receipt is None:
+        # Commit the reserved quoted price (the live 402 was capped at that amount). If no receipt is present and the
+        # SDK did not quarantine a signed tx either (`payment_in_flight`), the call did not pay: release the reservation.
+        if receipt is None and not result.get("payment_in_flight"):
             await budget.release(reserved)
         else:
             await budget.commit(reserved)

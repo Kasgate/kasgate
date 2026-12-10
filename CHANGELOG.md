@@ -88,6 +88,13 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
   commit on True and on None, catch `BaseException` (the cancellation is re-raised unchanged after the reservation is settled,
   shielded from a second cancellation) and keep a post-signature `httpx.HTTPError` a committing error. A reservation is still
   released when nothing was signed or broadcast. New tests: buyer-sdk `test_settled_flag.py` and MCP `test_budget_commit.py`.
+- Review fixes (post-payment steps): `KasGateClient.request` marks a cancellation or error raised after a paid send (the
+  credit observation / `confirm_credit`) as in flight, and the MCP `call_with_budget` does the same for its own
+  `confirm_credit` and response description (errors there become a committing tool error; cancellations are re-raised).
+  A signed send answered by a status other than 2xx, 402, 409 or 503 without any receipt header (the tx is quarantined) is
+  flagged: new `payment_in_flight_of(response)` (extension `kasgate_payment_in_flight`), reported as `payment_in_flight: true`
+  by the paid MCP tools, and `call_with_budget` commits on it instead of releasing. An on-chain 402 after a paid send is
+  settled when it carries `X-KasGate-Prepaid-Receipt` too (`carries_settlement_receipt`): no re-challenge, no second payment.
 
 ### Added: JS client Private 402 (Phase 4A PR 5)
 

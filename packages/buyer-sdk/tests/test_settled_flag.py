@@ -7,11 +7,13 @@ unsafe direction. The SDK quarantines the signed tx in every case below that is 
 from __future__ import annotations
 
 import asyncio
+import uuid
 from typing import Any
 
 import httpx
 import pytest
-from conftest import FakeGateway
+from app import schemas as gw
+from conftest import FLOOR, PRICE, FakeGateway
 from test_prepaid import DEPOSIT, PrepaidGateway
 
 import kasgate_client as sdk
@@ -234,3 +236,90 @@ async def test_deposit_cancellation_after_signing_is_marked(make_client, monkeyp
     with pytest.raises(asyncio.CancelledError) as caught:
         await client.prepaid_deposit("http://gateway.test", "weather", DEPOSIT)
     assert settlement_of(caught.value) is None
+
+
+# ------------------------------------------------------------------ post-payment steps, quarantined non-2xx, prepaid receipt
+
+
+MERCHANT_SHARE = PRICE - max(-(-PRICE * 150 // 10_000), FLOOR)
+
+
+def _credit_header(tx_id: str) -> str:
+    return gw.FailedDeliveryCreditReceipt(
+        creditId=uuid.uuid4(),
+        kind="failed_delivery_credit",
+        txId=tx_id,
+        merchantId=uuid.uuid4(),
+        creditSompi=str(MERCHANT_SHARE),
+        balanceSompi=str(MERCHANT_SHARE),
+        reason="attempts_exhausted",
+    ).to_header()
+
+
+def _credited_502(request: httpx.Request, parsed: dict[str, Any]) -> httpx.Response:
+    headers = {"PAYMENT-RESPONSE": _receipt_header(parsed), "X-KasGate-Credit": _credit_header(parsed["signature"].txId)}
+    return httpx.Response(502, headers=headers, json={"error": "upstream_error", "message": "down"})
+
+
+@pytest.mark.parametrize("failure", [asyncio.CancelledError(), httpx.ReadError("reset")], ids=["cancelled", "read-error"])
+async def test_error_while_confirming_a_credit_after_a_paid_call_is_marked_in_flight(make_client, failure) -> None:
+    client = make_client(_paid(_credited_502), auto_confirm_credit=True, max_redeliveries=0)
+
+    async def confirm(*args: Any, **kwargs: Any) -> Any:
+        raise failure
+
+    client.confirm_credit = confirm  # type: ignore[method-assign]
+    with pytest.raises(type(failure)) as caught:
+        await client.get("/p/demo")
+    assert settlement_of(caught.value) is None
+
+
+async def test_error_while_observing_a_credit_on_an_unpaid_response_is_not_marked(make_client) -> None:
+    class Free(FakeGateway):
+        def __call__(self, request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                502, headers={"X-KasGate-Credit": _credit_header("aa" * 32)}, json={"error": "x", "message": "m"}
+            )
+
+    client = make_client(Free(), auto_confirm_credit=True)
+
+    async def confirm(*args: Any, **kwargs: Any) -> Any:
+        raise httpx.ReadError("reset")
+
+    client.confirm_credit = confirm  # type: ignore[method-assign]
+    with pytest.raises(httpx.ReadError) as caught:
+        await client.get("/p/demo")
+    assert settlement_of(caught.value) is False
+
+
+async def test_non_2xx_without_a_receipt_after_a_signed_send_is_flagged_as_possibly_spent(make_client) -> None:
+    client = make_client(_paid(lambda request, parsed: httpx.Response(400, json={"error": "bad", "message": "m"})))
+    response = await client.get("/p/demo")
+    assert response.status_code == 400
+    assert sdk.payment_in_flight_of(response) is True
+
+
+async def test_settled_and_successful_responses_are_not_flagged(make_client) -> None:
+    ok = await make_client(FakeGateway()).get("/p/demo")
+    assert ok.status_code == 200 and sdk.payment_in_flight_of(ok) is False
+    settled = _paid(
+        lambda request, parsed: httpx.Response(
+            400, headers={"PAYMENT-RESPONSE": _receipt_header(parsed)}, json={"error": "bad", "message": "m"}
+        )
+    )
+    response = await make_client(settled).get("/p/demo")
+    assert response.status_code == 400 and sdk.payment_in_flight_of(response) is False
+
+
+async def test_prepaid_receipt_on_a_402_after_a_paid_send_is_settled_and_never_repays(make_client) -> None:
+    gateway = _paid(
+        lambda request, parsed: httpx.Response(
+            402, headers={"X-KasGate-Prepaid-Receipt": "opaque"}, json={"error": "payment_expired", "message": "m"}
+        )
+    )
+    client = make_client(gateway)
+    with pytest.raises(sdk.PaymentRejectedError) as caught:
+        await client.get("/p/demo")
+    assert not isinstance(caught.value, sdk.PaymentExpiredError)
+    assert caught.value.settled is True and settlement_of(caught.value) is True
+    assert len(gateway.signatures) == 1  # no re-challenge, no second payment

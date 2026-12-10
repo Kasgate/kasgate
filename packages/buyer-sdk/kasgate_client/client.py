@@ -175,6 +175,7 @@ from .trials import (
 from .utxo import RpcUtxoProvider, UtxoLedger, UtxoProvider
 
 RECEIPT_EXTENSION = "kasgate_receipt"
+PAYMENT_IN_FLIGHT_EXTENSION = "kasgate_payment_in_flight"
 _IDEMPOTENT_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "PUT", "DELETE"})
 _PRIVATE_KEY_RE = re.compile(r"^(?:0x)?([0-9a-fA-F]{64})$")
 _SEALED_EXTENSION = "kasgate_private_sealed"
@@ -250,6 +251,12 @@ def trial_receipt_of(response: httpx.Response) -> TrialReceipt | None:
 
 def receipt_of(response: httpx.Response) -> PaymentReceipt | None:
     return response.extensions.get(RECEIPT_EXTENSION)
+
+
+def payment_in_flight_of(response: httpx.Response) -> bool:
+    """True when the SDK signed and sent a payment for this response and quarantined the tx without any settlement
+    receipt header (a non-2xx answer such as 400 or 504): the funds may be spent, so budget callers must commit."""
+    return response.extensions.get(PAYMENT_IN_FLIGHT_EXTENSION) is True
 
 
 def private_call_of(response: httpx.Response) -> PrivateCallInfo | None:
@@ -473,8 +480,24 @@ class KasGateClient:
                 **private.kwargs,
             )
             response = self._open_private(response, private)
-        await self._observe_credit(response, url)
+        try:
+            await self._observe_credit(response, url)
+        except BaseException as exc:
+            # A cancellation or an error (e.g. a transport error of the signed credit status read) after a paid send:
+            # the payment already went out, so budget callers must not release their reservation.
+            if self._is_paid_response(response):
+                mark_payment_in_flight(exc)
+            raise
         return response
+
+    @staticmethod
+    def _is_paid_response(response: httpx.Response) -> bool:
+        """True when the request behind this response carried a payment (PAYMENT-SIGNATURE or a prepaid debit)."""
+        try:
+            headers = response.request.headers
+        except RuntimeError:  # pragma: no cover - a response that was not produced by a request
+            return False
+        return HEADER_PAYMENT_SIGNATURE in headers or HEADER_PREPAID_DEBIT in headers
 
     async def _paid_request(
         self,
@@ -2209,9 +2232,9 @@ class KasGateClient:
             )
         if status == 402:
             code, message = error_details(response)
-            if raw_receipt is not None or response.headers.get(HEADER_RECEIPT) is not None:
-                # PAYMENT-RESPONSE or X-KasGate-Receipt means the payment settled (the gateway strips copies an
-                # upstream plants): never re-challenge, that would pay a second time.
+            if carries_settlement_receipt(response):
+                # PAYMENT-RESPONSE, X-KasGate-Receipt or X-KasGate-Prepaid-Receipt means the payment settled (the
+                # gateway strips copies an upstream plants): never re-challenge, that would pay a second time.
                 self._ledger.quarantine(built)
                 raise PaymentRejectedError(status, code, message, response)
             if code == "payment_expired":
@@ -2232,6 +2255,8 @@ class KasGateClient:
                     built.tx_id,
                     payment_in_flight=True,
                 )
+            # A non-2xx answer (not 402, 409 or 503) without a receipt: the tx is quarantined, the funds may be spent.
+            response.extensions[PAYMENT_IN_FLIGHT_EXTENSION] = True
             return response
 
         try:
