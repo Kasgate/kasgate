@@ -45,6 +45,76 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
   for 502 `upstream_response_too_large`, response-key wording, `kid` check is integrity only) and PR 2 implementation notes.
 - Review fixes: `upstream-status` is a 3-digit string 100..599 (seller emits it for 1xx/204/205/304; a handler 402 on an opened private request is returned as an encrypted 200 with upstream-status 402); `private402` is also mirrored in the `GET /v1/quote/{slug}` and `/v1/prepaid/challenge` 402 bodies of prepaid_only private endpoints; low-order X25519 `private_pubkey` values are refused on save; seller/SDK rulings and worker/faucet notes in CONTRACTS.
 
+### Added: Python buyer SDK Private 402 (Phase 4A PR 4)
+
+- `packages/buyer-sdk` implements the kasgate-private-402-v1 buyer side: `private_mode` on `KasGateClient` (client
+  default or per call) for `request`, `prepaid_request` and `trial_request`. Bodies are sealed with X25519,
+  HKDF-SHA256 and ChaCha20-Poly1305 (request KDF, HPKE Auth-style response KDF, all-zero DH rejected, request/response
+  AAD with the buyer's normalized target, status and request-envelope SHA-256), with a fresh envelope per send and an
+  empty-`b` envelope for no-body calls. The published `private402` key is read from the catalog and directory before
+  anything is sent; pubkey/kid checks, copy mismatches (catalog, directory, `PAYMENT-REQUIRED`, 402 body) and optional
+  `private_pins`/`private_pin` fail closed (`PrivateKeyMismatch`). No key: `PrivateModeUnavailable`, nothing sent. A
+  non-402 response to an encrypted request that is not a valid encrypted response raises `PrivateResponseInvalid` with
+  the HTTP status and gateway error code, never returning the body.
+- Receipts for private calls are verified over the envelope bytes as received: `verify_receipt` accepts the response
+  (new `receipt_body_of`), and `private_call_of(response)` keeps both envelopes. Existing receipts are byte-compatible.
+- New `Private402Seller` (`private402Seller`) ASGI middleware and `SellerKey` (key file read locally, 0600 enforced):
+  strict `X-KasGate-Encrypted: 1`, AAD target only from `X-KasGate-Request-Target` (plaintext 400
+  `private_request_target_missing`), encrypted 400 `private_envelope_invalid` for unknown fields, AEAD failure or bad
+  `h`, 204/304 as 200 with `upstream-status`, buffered responses, no body logging.
+- Cross-implementation vectors at `packages/buyer-sdk/tests/vectors/private402_v1.json`, generated from the CONTRACTS
+  rules with raw primitives (throwaway keys) for the JS SDK (PR 5). New dependency: `cryptography>=42`. Testnet-10 only.
+- Review fixes: `Private402Seller` catches everything at its boundary (non-token method or CR/LF target: plaintext 400;
+  invalid app status: encrypted 500 `internal_error`), returns a handler 402 as plaintext unchanged (superseded below), maps 205 and 1xx like
+  204/304 (`upstream-status`), answers a kid mismatch with a plaintext 400, and rejects a 32-byte all-hex key file as a
+  truncated hex key. Private mode refuses `follow_redirects=True` (`ConfigurationError`). README documents
+  `allow_group_readable=True` and that `ChannelBuyer` calls are plaintext in 4A. Vectors unchanged.
+- Review ruling: in `Private402Seller`, a method that is not an RFC 9110 token gets a plaintext 400 `bad_request`;
+  a token method the envelope cannot carry (M-SEARCH, GET1, HEAD, OPTIONS) keeps `private_method_unsupported`.
+- Review ruling: the seller also refuses TRACE and CONNECT on an encrypted request with a plaintext 400 `private_method_unsupported`
+  (seller-only `SELLER_UNSUPPORTED_METHODS`; the buyer client's HEAD/OPTIONS refusal is unchanged). Matches the JS seller. Vectors unchanged.
+- Review ruling (handler 402): `Private402Seller` no longer relays a handler 402 as plaintext (this replaces the earlier "plaintext
+  unchanged" rule, because a handler body that said `payment_expired` could make the buyer re-challenge and pay twice). On an
+  opened request it answers HTTP 200 with an encrypted envelope that keeps the handler body and content-type and sets
+  `h["upstream-status"] = "402"`; other handler headers are dropped. Gateway 402s (before the request is opened) stay plaintext.
+  Defense in depth in `KasGateClient`: after a paid send, a 402 that carries `PAYMENT-RESPONSE` means the payment settled and
+  raises `PaymentRejectedError` (inputs quarantined) instead of re-challenging; a gateway `payment_expired` without a receipt keeps
+  its single re-challenge. The guard is shared with non-private calls. Vectors unchanged.
+- Review fixes (full checklist): a 402 that carries `X-KasGate-Receipt` after a paid send now counts as settled like
+  `PAYMENT-RESPONSE` (no re-challenge, `PaymentRejectedError`). `PaymentRejectedError.settled` and `PaymentReceiptError.settled`
+  (new `carries_settlement_receipt(response)`) tell a caller that reserves budget to commit, not release, a reservation
+  when a paid send ended in an error that carries `PAYMENT-RESPONSE`, `X-KasGate-Receipt` or `X-KasGate-Prepaid-Receipt`.
+  In private mode, `prepaid_request` raises `PaymentRejectedError` for a 402 that carries `X-KasGate-Prepaid-Receipt` instead
+  of returning it as data (outside private mode the answer is unchanged). The buyer enforces the `upstream-status` rule:
+  valid only on outer HTTP 200 as a 3-digit string from 100 to 599, a body only with "402", otherwise
+  `PrivateResponseInvalid`; `Private402Seller` only emits those combinations. Vectors unchanged.
+- Review fixes (budget): `PrivateResponseInvalid` and `ResponseHashMismatchError` now carry a keyword-only `settled` flag
+  (default False), set from `PAYMENT-RESPONSE`, `X-KasGate-Receipt` or `X-KasGate-Prepaid-Receipt` on the paid response; the
+  response itself is not attached. The MCP server's `call_with_budget` and `prepaid_deposit` now **commit** the reservation
+  when the SDK error is settled (a settled 402, a receipt error, a response-hash mismatch, an invalid private response)
+  instead of releasing it, and the tool error says the payment settled; errors without a receipt still release.
+  New tests: MCP settled 402 (`PAYMENT-RESPONSE` and `X-KasGate-Receipt`), receipt error, hash mismatch, private-invalid flag, unsettled release; a private prepaid handler 402 end to end.
+- Review fixes (budget rule, tri-state `settled`): a reservation is committed whenever the payment may have been spent,
+  because undercounting the spend cap is the unsafe direction. `settled` is now True (a settlement receipt header is
+  present), None (maybe: the SDK quarantined the signed tx without a receipt) or False (nothing was broadcast or debited,
+  e.g. `payment_expired`, `insufficient_balance`). `ReceiptInvalid` and `ReceiptMissing` raised by `verify_receipt` on a paid
+  call carry `settled` (True, or None without a receipt header). `PaymentStatusUnknownError.settled` is None. `PaymentRejectedError`
+  and `PaymentReceiptError` are None for 409 `payment_replayed`, a 503 without a receipt, `tx_rejected`, a 2xx without
+  `PAYMENT-RESPONSE`, an undecodable or mismatching deposit/payment receipt, and a deposit 5xx or 409 (prepaid calls: 409,
+  503, a 2xx without a debit receipt). A cancellation or an httpx error that is not wrapped into `PaymentStatusUnknownError`,
+  raised after a payment was signed and sent (including during the receipt lookup), is marked `payment_in_flight`. The new
+  `settlement_of(exc)` returns the tri-state for any exception. The MCP server's `call_with_budget` and `prepaid_deposit`
+  commit on True and on None, catch `BaseException` (the cancellation is re-raised unchanged after the reservation is settled,
+  shielded from a second cancellation) and keep a post-signature `httpx.HTTPError` a committing error. A reservation is still
+  released when nothing was signed or broadcast. New tests: buyer-sdk `test_settled_flag.py` and MCP `test_budget_commit.py`.
+- Review fixes (post-payment steps): `KasGateClient.request` marks a cancellation or error raised after a paid send (the
+  credit observation / `confirm_credit`) as in flight, and the MCP `call_with_budget` does the same for its own
+  `confirm_credit` and response description (errors there become a committing tool error; cancellations are re-raised).
+  A signed send answered by a status other than 2xx, 402, 409 or 503 without any receipt header (the tx is quarantined) is
+  flagged: new `payment_in_flight_of(response)` (extension `kasgate_payment_in_flight`), reported as `payment_in_flight: true`
+  by the paid MCP tools, and `call_with_budget` commits on it instead of releasing. An on-chain 402 after a paid send is
+  settled when it carries `X-KasGate-Prepaid-Receipt` too (`carries_settlement_receipt`): no re-challenge, no second payment.
+
 ### Added: JS client Private 402 (Phase 4A PR 5)
 
 - `packages/js-client` implements kasgate-private-402-v1 from [docs/CONTRACTS.md](docs/CONTRACTS.md), testnet-10
