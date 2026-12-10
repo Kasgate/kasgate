@@ -1,0 +1,18 @@
+{
+  "note": "TRIAL-ONLY single-party Groth16 setup (gnark groth16.Setup, toxic waste sampled from crypto/rand in memory and discarded). Whoever ran it could in principle have kept the toxic waste and forge proofs. Not for production or mainnet. The proving key is not committed; it is pinned by pk_sha256.",
+  "gnark": "v0.16.5",
+  "gnark_crypto": "v0.22.1-0.20261109214502-1b28c4e97311",
+  "go": "go1.27.3",
+  "curve": "BN254",
+  "constraints": 591176,
+  "public_inputs": [
+    "root_fe",
+    "n"
+  ],
+  "r1cs_sha256": "fce0157a319c6a440d8579b829c97d1cbb515af73ea765781299e7cff480417d",
+  "pk_sha256": "e19d3599a1425fee24d42eb614dd897a77326a598042544b8a1e10241646194e",
+  "pk_bytes": 167983449,
+  "vk_gnark_sha256": "c49e5d18ee2daefe37c5ca2587f1414324bf01265ad55e8611d2f2aa9268b6b7",
+  "vk_ark_sha256": "ef5c7d0fc490cb1ab46cb9d3148eb0e93e88805764550d4627c79c8b08748138",
+  "vk_ark_bytes": 328
+}
