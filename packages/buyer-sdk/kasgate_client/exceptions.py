@@ -186,13 +186,16 @@ class ResponseHashMismatchError(KasGateError):
     `response_hash_header` is the header value.
     """
 
-    def __init__(self, response_sha256: str, response_hash_header: str) -> None:
+    def __init__(self, response_sha256: str, response_hash_header: str, *, settled: bool = False) -> None:
         super().__init__(
             f"X-KasGate-Response-Hash {response_hash_header!r} does not match SHA-256 of the response body "
             f"{response_sha256}"
         )
         self.response_sha256 = response_sha256
         self.response_hash_header = response_hash_header
+        # True when the response carried PAYMENT-RESPONSE, X-KasGate-Receipt or X-KasGate-Prepaid-Receipt: the payment
+        # went through, so a caller that reserved budget must commit it.
+        self.settled = settled
 
 
 def error_details(response: httpx.Response) -> tuple[str, str]:
@@ -284,13 +287,17 @@ class PrivateResponseInvalid(PrivateError):
     """The response to an encrypted request is not a valid encrypted response (CONTRACTS SDK fail-closed rule).
 
     Raised for any non-402 response that lacks `X-KasGate-Encrypted: 1` or that fails decryption or AAD
-    verification. The body is never returned as data. `status` is the HTTP status; `code` is the plaintext gateway
-    error code when there was one (e.g. `private_envelope_invalid`, `private_not_enabled`), otherwise None.
+    verification. The body is never returned as data (and the response object is not attached). `status` is the HTTP
+    status; `code` is the plaintext gateway error code when there was one (e.g. `private_envelope_invalid`,
+    `private_not_enabled`), otherwise None. `settled` is True when the response carried PAYMENT-RESPONSE,
+    X-KasGate-Receipt or X-KasGate-Prepaid-Receipt: the payment went through, so a caller that reserved budget must
+    commit it.
     """
 
-    def __init__(self, status: int, code: str | None, reason: str) -> None:
+    def __init__(self, status: int, code: str | None, reason: str, *, settled: bool = False) -> None:
         detail = f"HTTP {status}" + (f" {code}" if code else "")
         super().__init__(f"invalid Private 402 response ({detail}): {reason}")
         self.status = status
         self.code = code
         self.reason = reason
+        self.settled = settled

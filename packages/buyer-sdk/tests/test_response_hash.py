@@ -108,6 +108,9 @@ async def test_paid_mismatch_with_verify_raises(make_client) -> None:
         await client.get("/p/demo")
     assert caught.value.response_sha256 == DIGEST
     assert caught.value.response_hash_header == WRONG
+    assert caught.value.settled is True  # the paid response carried PAYMENT-RESPONSE
+    assert ResponseHashMismatchError(DIGEST, WRONG).settled is False
+    assert ResponseHashMismatchError(DIGEST, WRONG, settled=True).settled is True
 
 
 @pytest.mark.asyncio

@@ -44,6 +44,20 @@ except ImportError:  # mcp 1.x
 
 logger = logging.getLogger("kasgate_mcp")
 
+
+class SettledToolError(ToolError):
+    """A paid call failed after the payment settled (the SDK error carries PAYMENT-RESPONSE, X-KasGate-Receipt or
+    X-KasGate-Prepaid-Receipt). The money is spent: budget reservations must be committed, not released."""
+
+
+def _tool_error(exc: KasGateError) -> ToolError:
+    """Map an SDK error to a ToolError; the SDK's own settled flag decides whether the payment went through."""
+    message = f"{type(exc).__name__}: {exc}"
+    if getattr(exc, "settled", False) is True:
+        return SettledToolError(f"{message} (the payment settled and counts as spent)")
+    return ToolError(message)
+
+
 KEY_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 TRUTHY = frozenset({"1", "true", "yes", "on"})
 
@@ -474,7 +488,7 @@ def build_server(
                 method, url, max_price_kas=max_price_kas, **kwargs
             )
         except KasGateError as exc:
-            raise ToolError(f"{type(exc).__name__}: {exc}") from exc
+            raise _tool_error(exc) from exc
         except httpx.HTTPError as exc:
             raise ToolError(f"gateway request failed: {type(exc).__name__}") from exc
         result = _describe_response(response)
@@ -650,8 +664,12 @@ def build_server(
         tightened = sompi_to_kas(reserved)
         try:
             result = await _execute_paid_call(slug, method, path, body, tightened)
-        except Exception:
-            await budget.release(reserved)
+        except Exception as exc:
+            if isinstance(exc, SettledToolError):
+                # The paid send ended in an error that carries a settlement receipt: the money is spent.
+                await budget.commit(reserved)
+            else:
+                await budget.release(reserved)
             raise
         receipt = result.get("payment")
         # Commit the reserved quoted price (the live 402 was capped at that amount). If no receipt is
@@ -684,8 +702,12 @@ def build_server(
                 cfg.gateway_url, slug, amount
             )
         except KasGateError as exc:
-            await budget.release(reserved)
-            raise ToolError(f"{type(exc).__name__}: {exc}") from exc
+            error = _tool_error(exc)
+            if isinstance(error, SettledToolError):
+                await budget.commit(reserved)
+            else:
+                await budget.release(reserved)
+            raise error from exc
         except BaseException as exc:
             await budget.release(reserved)
             if isinstance(exc, httpx.HTTPError):

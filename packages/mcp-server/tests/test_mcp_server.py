@@ -7,6 +7,7 @@ from typing import Any
 
 import httpx
 import pytest
+import kasgate_client as sdk
 from kasgate_client import KasGateClient
 from mcp import Client
 from sdk_helpers import (
@@ -99,6 +100,7 @@ def make_server(
     session_budget_sompi: int | None = None,
     key: str | None = PAYER_KEY,
     utxos=None,
+    **buyer_kwargs: Any,
 ):
     http = httpx.AsyncClient(transport=httpx.MockTransport(gateway_with_catalog(fake)))
     buyer = None
@@ -108,6 +110,7 @@ def make_server(
             max_price_sompi=max_price_sompi,
             utxo_provider=static_utxos(utxos if utxos is not None else [make_utxo(0, 500 * KAS)]),
             http_client=http,
+            **buyer_kwargs,
         )
     cfg = Config(
         gateway_url="http://gateway.test",
@@ -591,3 +594,92 @@ def test_session_budget_env_and_invalid_values() -> None:
     with pytest.raises(SystemExit, match="KASGATE_SESSION_BUDGET_KAS"):
         Config.from_env({"KASGATE_SESSION_BUDGET_KAS": "-1"})
 
+
+
+# ------------------------------------------------------------------ settled errors commit the reservation
+
+
+def _payment_response(parsed: dict[str, Any], tx_id: str | None = None) -> str:
+    return sdk.PaymentResponse(
+        txId=tx_id or parsed["signature"].txId, network="kaspa:testnet-10", usdValueAtSettlement="1.00000000"
+    ).to_header()
+
+
+async def _budget_after_failed_paid_call(fake: FakeGateway, **buyer_kwargs: Any) -> tuple[Any, dict[str, Any]]:
+    server, _ = make_server(fake, session_budget_sompi=50 * KAS, **buyer_kwargs)
+    async with Client(server) as client:
+        result = await client.call_tool("call_with_budget", {"slug": "demo-abc123"})
+        budget = structured(await client.call_tool("get_budget", {}))
+    return result, budget
+
+
+@pytest.mark.parametrize("header", ["PAYMENT-RESPONSE", "X-KasGate-Receipt"])
+async def test_budgeted_call_commits_the_reservation_when_a_settled_402_raises(header: str) -> None:
+    fake = FakeGateway()
+
+    def handler(request: httpx.Request, parsed: dict[str, Any]) -> httpx.Response:
+        value = _payment_response(parsed) if header == "PAYMENT-RESPONSE" else "opaque-receipt"
+        return httpx.Response(402, headers={header: value}, json={"error": "payment_expired", "message": "m"})
+
+    fake.paid_handler = handler
+    result, budget = await _budget_after_failed_paid_call(fake)
+    assert result.is_error and "PaymentRejectedError" in result.content[0].text
+    assert "settled" in result.content[0].text
+    assert budget["spent_sompi"] == PRICE and budget["reserved_sompi"] == 0
+    assert len(fake.signatures) == 1  # and no second payment
+    assert PAYER_KEY not in result.content[0].text
+
+
+async def test_budgeted_call_commits_the_reservation_on_a_settled_receipt_error() -> None:
+    fake = FakeGateway()
+    # 200 whose PAYMENT-RESPONSE settles a different txId: PaymentReceiptError, but the response carries the receipt
+    fake.paid_handler = lambda request, parsed: httpx.Response(
+        200, headers={"PAYMENT-RESPONSE": _payment_response(parsed, "f" * 64)}, json={"ok": True}
+    )
+    result, budget = await _budget_after_failed_paid_call(fake)
+    assert result.is_error and "PaymentReceiptError" in result.content[0].text
+    assert budget["spent_sompi"] == PRICE and budget["reserved_sompi"] == 0
+
+
+async def test_budgeted_call_commits_the_reservation_on_a_settled_response_hash_mismatch() -> None:
+    fake = FakeGateway()
+    fake.paid_handler = lambda request, parsed: httpx.Response(
+        200,
+        headers={"PAYMENT-RESPONSE": _payment_response(parsed), "X-KasGate-Response-Hash": "0" * 64},
+        json={"ok": True},
+    )
+    result, budget = await _budget_after_failed_paid_call(fake, verify_response_hash=True)
+    assert result.is_error and "ResponseHashMismatchError" in result.content[0].text
+    assert budget["spent_sompi"] == PRICE and budget["reserved_sompi"] == 0
+
+
+async def test_budgeted_call_still_releases_when_the_error_carries_no_receipt() -> None:
+    fake = FakeGateway()
+    fake.paid_handler = lambda request, parsed: httpx.Response(402, json={"error": "tx_rejected", "message": "no"})
+    result, budget = await _budget_after_failed_paid_call(fake)
+    assert result.is_error and "settled" not in result.content[0].text
+    assert budget["spent_sompi"] == 0 and budget["reserved_sompi"] == 0
+
+
+async def test_budgeted_call_commits_on_a_private_response_invalid_that_carries_the_settled_flag() -> None:
+    class Buyer:
+        def __init__(self, settled: bool) -> None:
+            self.settled = settled
+
+        async def request(self, *args: Any, **kwargs: Any) -> Any:
+            raise sdk.PrivateResponseInvalid(200, None, "bad envelope", settled=self.settled)
+
+    for settled, spent in ((True, PRICE), (False, 0)):
+        http = httpx.AsyncClient(transport=httpx.MockTransport(gateway_with_catalog(FakeGateway())))
+        cfg = Config(
+            gateway_url="http://gateway.test",
+            buyer_private_key=PAYER_KEY,
+            max_price_sompi=20 * KAS,
+            session_budget_sompi=50 * KAS,
+        )
+        server = build_server(cfg, http_client=http, buyer=Buyer(settled))
+        async with Client(server) as client:
+            result = await client.call_tool("call_with_budget", {"slug": "demo-abc123"})
+            budget = structured(await client.call_tool("get_budget", {}))
+        assert result.is_error and "PrivateResponseInvalid" in result.content[0].text
+        assert budget["spent_sompi"] == spent and budget["reserved_sompi"] == 0

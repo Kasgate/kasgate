@@ -739,3 +739,55 @@ async def test_response_without_upstream_status_may_carry_a_body_on_any_status(o
     info = private_call_of(response)
     assert info is not None and info.upstream_status is None
     await client.aclose()
+
+
+async def test_private_response_invalid_after_a_paid_send_carries_the_settled_flag(onchain) -> None:
+    onchain.response_hook = lambda request, forwarded: httpx.Response(200, json={"secret": "leaked"})
+    client = make(onchain)
+    with pytest.raises(PrivateResponseInvalid) as info:
+        await client.post(URL, content=SECRET)
+    assert info.value.settled is True  # the paid response carried X-KasGate-Receipt
+    assert not hasattr(info.value, "response") and "leaked" not in str(info.value)
+    await client.aclose()
+
+    def tamper(request: httpx.Request, forwarded: httpx.Response) -> httpx.Response:
+        env = json.loads(forwarded.content)
+        env["n"] = env["n"][:-2] + ("AA" if not env["n"].endswith("AA") else "BB")
+        return httpx.Response(forwarded.status_code, headers=forwarded.headers, content=json.dumps(env).encode())
+
+    onchain.response_hook = tamper
+    client = make(onchain)
+    with pytest.raises(PrivateResponseInvalid) as info:
+        await client.post(URL, content=SECRET)
+    assert info.value.settled is True
+    await client.aclose()
+
+
+async def test_private_response_invalid_without_a_receipt_is_not_settled(onchain) -> None:
+    onchain.inner.paid_handler = lambda request, parsed: httpx.Response(  # type: ignore[attr-defined]
+        502, json={"error": "upstream_error", "message": "boom"}
+    )
+    client = make(onchain, max_redeliveries=0)
+    with pytest.raises(PrivateResponseInvalid) as info:
+        await client.post(URL, content=SECRET)
+    assert info.value.settled is False
+    await client.aclose()
+    assert PrivateResponseInvalid(200, None, "r").settled is False
+    assert PrivateResponseInvalid(200, None, "r", settled=True).settled is True
+
+
+async def test_prepaid_private_handler_402_is_an_encrypted_200_and_never_a_payment_error() -> None:
+    inner = PrepaidGateway()
+    inner.balance = 10_000
+    wrapper = PrivateGatewayWrapper(inner)
+    client = make(wrapper)
+    response = await client.prepaid_request("POST", f"/p/{SLUG}/handler402", content=SECRET)
+    assert response.status_code == 200 and response.content == HANDLER_402_BODY
+    info = private_call_of(response)
+    assert info is not None and info.upstream_status == 402 and info.status == 200
+    assert sdk.prepaid_receipt_of(response) is not None
+    assert len(wrapper.p_requests) == 1  # prepaid never retries: one debit, one call
+    assert len([r for r in inner.requests if r.url.path == "/v1/prepaid/challenge"]) == 1
+    never_plaintext(wrapper)
+    await client.aclose()
+    await wrapper.aclose()

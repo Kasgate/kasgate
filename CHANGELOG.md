@@ -47,6 +47,12 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
   of returning it as data (outside private mode the answer is unchanged). The buyer enforces the `upstream-status` rule:
   valid only on outer HTTP 200 as a 3-digit string from 100 to 599, a body only with "402", otherwise
   `PrivateResponseInvalid`; `Private402Seller` only emits those combinations. Vectors unchanged.
+- Review fixes (budget): `PrivateResponseInvalid` and `ResponseHashMismatchError` now carry a keyword-only `settled` flag
+  (default False), set from `PAYMENT-RESPONSE`, `X-KasGate-Receipt` or `X-KasGate-Prepaid-Receipt` on the paid response; the
+  response itself is not attached. The MCP server's `call_with_budget` and `prepaid_deposit` now **commit** the reservation
+  when the SDK error is settled (a settled 402, a receipt error, a response-hash mismatch, an invalid private response)
+  instead of releasing it, and the tool error says the payment settled; errors without a receipt still release.
+  New tests: MCP settled 402 (`PAYMENT-RESPONSE` and `X-KasGate-Receipt`), receipt error, hash mismatch, private-invalid flag, unsettled release; a private prepaid handler 402 end to end.
 
 ### Added: Private 402 contract (Phase 4A PR 1, CONTRACTS only)
 

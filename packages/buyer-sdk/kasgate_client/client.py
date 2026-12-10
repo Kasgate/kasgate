@@ -87,6 +87,7 @@ from .exceptions import (
     ReceiptMissing,
     ResponseHashMismatchError,
     TransactionBuildError,
+    carries_settlement_receipt,
     error_details,
 )
 from .prepaid import (
@@ -1758,19 +1759,22 @@ class KasGateClient:
             self._check_402_copies(response, private)
             return response  # 402 responses are never encrypted
         if not isinstance(sealed, SealedRequest):
-            raise PrivateResponseInvalid(status, None, "the response does not answer an encrypted request")
+            raise PrivateResponseInvalid(
+                status, None, "the response does not answer an encrypted request", settled=carries_settlement_receipt(response)
+            )
         if not header_is_encrypted(response.headers.get_list(HEADER_ENCRYPTED)):
             self._private_keys.pop(private.cache_key, None)
             raise PrivateResponseInvalid(
                 status,
                 _plain_error_code(response),
                 "a non-402 response to an encrypted request is not encrypted; its body is not returned",
+                settled=carries_settlement_receipt(response),
             )
         try:
             message = open_response(sealed, status, response.content)
         except PrivateEnvelopeInvalid as exc:
             self._private_keys.pop(private.cache_key, None)
-            raise PrivateResponseInvalid(status, None, str(exc)) from None
+            raise PrivateResponseInvalid(status, None, str(exc), settled=carries_settlement_receipt(response)) from None
         headers = [
             (name, value)
             for name, value in response.headers.multi_items()
@@ -2116,7 +2120,7 @@ class KasGateClient:
         match: bool | None = None if header is None else header == digest
         if self.verify_response_hash and header is not None:
             if re.fullmatch(r"[0-9a-f]{64}", header) is None or header != digest:
-                raise ResponseHashMismatchError(digest, header)
+                raise ResponseHashMismatchError(digest, header, settled=carries_settlement_receipt(response))
         return digest, header, match
 
     def _finish(

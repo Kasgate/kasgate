@@ -278,7 +278,7 @@ async with KasGateClient(PRIVATE_KEY_HEX, private_mode=True) as client:   # or p
   (and, in private `prepaid_request`, `X-KasGate-Prepaid-Receipt`) raises `PaymentRejectedError` with `error.settled` True
   instead of re-challenging; a gateway `payment_expired` carries none of them and keeps its single re-challenge. A caller
   that reserves budget around a paid call must **commit** the reservation when `error.settled` is True (the money was
-  spent) and release it only otherwise. `carries_settlement_receipt(response)` is the same check for a bare response.
+  spent) and release it only otherwise. `PaymentReceiptError`, `ResponseHashMismatchError` and `PrivateResponseInvalid` carry the same `settled` flag. The MCP server does this in `call_with_budget` and `prepaid_deposit`. `carries_settlement_receipt(response)` is the same check for a bare response.
 - Receipts are verified over the envelope bytes as received: `verify_receipt(receipt, response, pubkey)` (or
   `receipt_body_of(response)`); `PaymentReceipt.response_sha256` is the envelope digest.
 - Works for `request`, `prepaid_request` and `trial_request` (the signed body hash covers the envelope, so trial calls are
