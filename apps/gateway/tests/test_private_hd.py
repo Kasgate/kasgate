@@ -11,18 +11,19 @@ from typing import Any
 import httpx
 import pytest
 from fastapi import FastAPI
-from kaspa import Address
+from kaspa import Address, PrivateKey
 from sqlalchemy import select, update
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import app.channel_gateway as channel_gateway
+import app.private_hd as private_hd
 from app.channels import VerifiedOpen
 from app.channels.params import merchant_xonly_pubkey
 from app.config import get_settings
 from app.kaspa_engine import PaymentVerificationError, VerifiedPayment, check_k402_outputs
 from app.models import PRIVATE_HD_INDEX_MAX, Channel, Endpoint, Settlement
 from app.private_hd import (
-    CHANNEL_BINDING_TTL_SECONDS,
     DerivedAddress,
     PrivateAddressesExhausted,
     PrivateAddressesUnavailable,
@@ -31,7 +32,7 @@ from app.private_hd import (
     check_index,
     derive_receive_address,
 )
-from app.proxy import _private_binding_error, k402_offer_key, nonce_key
+from app.proxy import _private_binding_error, exact_offer_key, k402_offer_key, nonce_key
 from app.schemas import (
     HEADER_K402_PAYMENT,
     HEADER_PAYMENT_REQUIRED,
@@ -40,6 +41,7 @@ from app.schemas import (
     PaymentRequired,
     PaymentRequiredEnvelope,
 )
+from app.x402_v2 import payment_requirements_hash
 from tests.conftest import (
     MERCHANT_ADDRESS,
     PRICE_SOMPI,
@@ -51,7 +53,8 @@ from tests.conftest import (
     make_signature_header,
     seed_endpoint,
 )
-from tests.test_channel_gateway import BUYER, CAPACITY, OPEN_DAA, voucher_header
+from tests.exact_v2_support import ExactPaymentSpec, Funding, build_payment
+from tests.test_channel_gateway import BUYER, CAPACITY, OPEN_DAA
 from tests.test_k402 import _outputs, build_tx, make_offer
 from tests.test_kaspa_engine import (
     MERCHANT_KEY,
@@ -66,6 +69,8 @@ from tests.test_kaspa_engine import (
 )
 from tests.test_prepaid import add_endpoint, fund, prepaid_call
 from tests.test_private402 import METADATA, XPUB, endpoint_body, make_private, xpub_variant
+
+EXACT_PAYER = PrivateKey("03" * 32)
 
 INDEX = "X-KasGate-Private-Index"
 VECTOR = {
@@ -93,7 +98,7 @@ OTHER_ACCOUNT_XPUB = xpub_variant(
 
 @pytest.fixture
 async def private_shop(sessionmaker: async_sessionmaker[AsyncSession]) -> Seed:
-    """"weather" (20 KAS, on-chain, private: derived addresses) and "cheap" (prepaid_only, private: none)."""
+    """ "weather" (20 KAS, on-chain, private: derived addresses) and "cheap" (prepaid_only, private: none)."""
     seed = await seed_endpoint(sessionmaker)
     await add_endpoint(sessionmaker, seed.merchant_id, "cheap")
     await make_private(sessionmaker, "weather")
@@ -615,8 +620,12 @@ async def test_a_prepaid_only_private_endpoint_takes_no_channels(
 
 
 async def test_non_private_open_checks_an_echoed_merchant_pubkey(
-    client: httpx.AsyncClient, seeded: Seed, sessionmaker: async_sessionmaker[AsyncSession], app: FastAPI,
-    override_settings: SettingsOverride, monkeypatch: pytest.MonkeyPatch,
+    client: httpx.AsyncClient,
+    seeded: Seed,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    app: FastAPI,
+    override_settings: SettingsOverride,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     override_settings(channels_enabled="true")
     app.state.channel_lookup = object()
@@ -644,3 +653,157 @@ async def test_non_private_open_checks_an_echoed_merchant_pubkey(
     async with sessionmaker() as session:
         indexes = list((await session.execute(select(Channel.private_hd_index))).scalars())
     assert indexes == [None, None]
+
+
+# ---------------------------------------------------------------- PR 3 review: items 1, 3, 4, 5, 6, 7
+
+
+async def test_a_database_failure_during_allocation_is_503_service_unavailable(
+    client: httpx.AsyncClient,
+    private_shop: Seed,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def broken(session: Any, endpoint_id: Any) -> None:
+        raise OperationalError("UPDATE endpoints", {}, Exception("connection lost"))
+
+    monkeypatch.setattr(private_hd, "_take_index", broken)
+    for response in (await client.get("/p/weather"), await client.get("/v1/quote/weather")):
+        assert response.status_code == 503, response.text
+        assert response.json()["error"] == "service_unavailable"
+        assert HEADER_PAYMENT_REQUIRED not in response.headers
+    assert await next_index(sessionmaker) == 0
+
+
+async def test_an_unbound_k402_payment_to_the_static_address_is_honoured_after_enabling(
+    client: httpx.AsyncClient,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    upstream: Upstream,
+    stub_engine: StubEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def verify_k402(tx_id: str, offer: K402UtxoOffer) -> VerifiedPayment:
+        return VerifiedPayment(
+            tx_id=tx_id,
+            payer_address=None,
+            total_sompi=offer.total_sompi,
+            merchant_sompi=offer.merchant_sompi,
+            fee_sompi=offer.fee_sompi,
+        )
+
+    monkeypatch.setattr(stub_engine, "verify_k402", verify_k402, raising=False)
+    await seed_endpoint(sessionmaker)
+    before = await client.get("/p/weather")
+    offer = next(entry for entry in before.json()["accepts"] if entry.get("scheme") == "kaspa-utxo")
+    assert offer["pay_to"] == MERCHANT_ADDRESS
+    _, required = await challenge(client)
+    await make_private(sessionmaker, "weather")
+
+    paid = await client.get("/p/weather", headers={HEADER_K402_PAYMENT: f"kaspa-utxo {TX} {offer['payment_id']}"})
+    assert paid.status_code == 200, paid.text
+    (row,) = await settlement_rows(sessionmaker)
+    assert (row.merchant_address, row.private_hd_index) == (MERCHANT_ADDRESS, None)
+    assert INDEX.lower() not in {k.lower() for k in upstream.requests[-1].headers}
+
+    # v1 offers minted before enabling are still refused before submit: nothing was broadcast there.
+    refused = await client.get(
+        "/p/weather", headers={HEADER_PAYMENT_SIGNATURE: make_signature_header("ce" * 32, required.nonce)}
+    )
+    assert refused.status_code == 402 and refused.json()["error"] == "payment_expired"
+    assert len(await settlement_rows(sessionmaker)) == 1
+
+
+async def _exact_built(requirement: Any, payment_identifier: str, funding_tx: str) -> Any:
+    spec = ExactPaymentSpec(
+        requirement=requirement,
+        url="http://gateway.test/p/weather",
+        method="GET",
+        body=None,
+        payment_identifier=payment_identifier,
+        fundings=[Funding(amount=PRICE_SOMPI + 500_000_000, key=EXACT_PAYER, tx_id=funding_tx)],
+    )
+    return build_payment(spec)
+
+
+async def test_an_exact_v2_payment_settles_to_the_derived_address_and_consumes_its_offer(
+    client: httpx.AsyncClient,
+    private_shop: Seed,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    upstream: Upstream,
+    redis: Any,
+) -> None:
+    response = await client.get("/p/weather")
+    requirement = PaymentRequiredEnvelope.from_header(response.headers[HEADER_PAYMENT_REQUIRED]).exact_v2()
+    assert requirement is not None and requirement.payTo == ADDR0
+    key = exact_offer_key("weather", payment_requirements_hash(requirement))
+    assert await redis.get(key) is not None
+
+    built = await _exact_built(requirement, "pay_0123456789abcdef0001", "70" * 32)
+    paid = await client.get("/p/weather", headers={HEADER_PAYMENT_SIGNATURE: built.header()})
+    assert paid.status_code == 200, paid.text
+    assert upstream.requests[-1].headers.get_list(INDEX) == ["0"]
+    (row,) = await settlement_rows(sessionmaker)
+    assert (row.merchant_address, row.private_hd_index, row.payment_scheme) == (ADDR0, 0, "kaspa-exact-v2")
+    assert await redis.get(key) is None  # consumed: the derived address is paid at most once
+
+    again = await _exact_built(requirement, "pay_0123456789abcdef0002", "71" * 32)
+    repeat = await client.get("/p/weather", headers={HEADER_PAYMENT_SIGNATURE: again.header()})
+    assert repeat.status_code == 402, repeat.text
+    assert len(await settlement_rows(sessionmaker)) == 1
+
+
+async def test_a_duplicate_xpub_is_rejected_in_either_form_and_after_deletion(
+    client: httpx.AsyncClient, private_shop: Seed, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    auth = bearer(private_shop.api_key)
+    ktub = xpub_variant(version="0390a241")
+    for xpub in (XPUB, ktub):
+        dup = await client.post(
+            "/v1/endpoints",
+            json=endpoint_body(private_hd_xpub=xpub, prepaid_only=False, price_sompi=100_000_000),
+            headers=auth,
+        )
+        assert (dup.status_code, dup.json()["error"]) == (422, "private_hd_xpub_invalid"), dup.text
+    ok = await client.post(
+        "/v1/endpoints",
+        json=endpoint_body(private_hd_xpub=OTHER_ACCOUNT_XPUB, prepaid_only=False, price_sompi=100_000_000),
+        headers=auth,
+    )
+    assert ok.status_code == 201, ok.text
+    other_id = ok.json()["id"]
+    moved = await client.patch(f"/v1/endpoints/{other_id}", json={"private_hd_xpub": ktub}, headers=auth)
+    assert (moved.status_code, moved.json()["error"]) == (422, "private_hd_xpub_invalid"), moved.text
+
+    # A deleted endpoint keeps its xpub reserved.
+    async with sessionmaker() as session:
+        weather_id = (await session.execute(select(Endpoint.id).where(Endpoint.slug == "weather"))).scalar_one()
+    assert (await client.delete(f"/v1/endpoints/{weather_id}", headers=auth)).status_code == 204
+    again = await client.post(
+        "/v1/endpoints",
+        json=endpoint_body(private_hd_xpub=XPUB, prepaid_only=False, price_sompi=100_000_000),
+        headers=auth,
+    )
+    assert (again.status_code, again.json()["error"]) == (422, "private_hd_xpub_invalid"), again.text
+
+
+async def test_changing_the_xpub_restarts_the_index_at_0(
+    client: httpx.AsyncClient, private_shop: Seed, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    auth = bearer(private_shop.api_key)
+    await challenge(client)
+    await challenge(client)
+    assert await next_index(sessionmaker) == 2
+    async with sessionmaker() as session:
+        weather_id = (await session.execute(select(Endpoint.id).where(Endpoint.slug == "weather"))).scalar_one()
+    same = await client.patch(
+        f"/v1/endpoints/{weather_id}", json={"private_hd_xpub": xpub_variant(version="0390a241")}, headers=auth
+    )
+    assert same.status_code == 200, same.text
+    assert await next_index(sessionmaker) == 2  # same account key in its ktub form: no restart
+    changed = await client.patch(
+        f"/v1/endpoints/{weather_id}", json={"private_hd_xpub": OTHER_ACCOUNT_XPUB}, headers=auth
+    )
+    assert changed.status_code == 200, changed.text
+    assert await next_index(sessionmaker) == 0
+    _, required = await challenge(client)
+    assert required.payTo == derive_receive_address(OTHER_ACCOUNT_XPUB, 0).address

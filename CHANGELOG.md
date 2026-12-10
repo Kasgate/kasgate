@@ -18,10 +18,34 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
 - Migration `0019_private_hd_addresses`: `settlements.private_hd_index` and a unique partial index on
   `channels(slug, private_hd_index)`.
 - Removed the PR 2 fail-closed rules (`private_unsupported` for non-`prepaid_only` and 503
-  `private_addresses_unavailable`); private endpoints may use channels unless `prepaid_only`.
+  `private_addresses_unavailable`).
+- Review fixes (comment 7589511665): index allocation runs and commits on the request session's own connection, with
+  PostgreSQL `lock_timeout` and `statement_timeout` of 5 s, and database or timeout errors give 503
+  `service_unavailable` with `Retry-After: 5`. Channels stay off on every private endpoint, as on main, until both
+  SDKs send `merchant_pubkey`. An unbound k402 payment to the static merchant address, from a challenge minted before
+  Private 402 was enabled, is honoured and settled without an index; unbound v1 and exact offers are still refused.
+  On private endpoints the exact-v2 offer is consumed on settlement. A duplicate xpub on any endpoint, including
+  deleted ones and the kpub or ktub form of the same key, is rejected with 422 `private_hd_xpub_invalid`, and
+  changing the xpub restarts `private_hd_next_index` at 0. The envelope extension schemas are strict.
 - `PAYMENT-REQUIRED` carries `extensions.kasgate.private402`; only gateway-generated 402s are decorated, a seller's
   own 402 is relayed unchanged (05's LOW).
 - CONTRACTS: L-A seller index recovery wording and PR 3 implementation notes.
+
+### Added: web Private 402 toggle, badge and docs (Phase 4A PR 7, testnet-10)
+
+- Dashboard endpoint form (create and edit): "Private 402 (testnet)" toggle plus X25519 public key and watch-only xpub
+  inputs (public values only; seed phrases and extended private keys are refused in the form and by the web API routes).
+  The web API routes forward `private_402_enabled`, `private_pubkey` and `private_hd_xpub`.
+- Gateway 422 codes `private_testnet_only`, `private_unsupported`, `private_keys_required` and `private_hd_xpub_invalid`
+  are shown as plain messages in the endpoint form.
+- "Private 402" badge on directory cards (when `private402` is published) and on dashboard endpoint cards.
+- New guides `/docs/private-402` and `/docs/zk-receipts`, linked from the `/docs` hub. Home page feature cards mention
+  both; the directory intro links to the Private 402 guide.
+- Review fixes: the Python buyer example deposits prepaid credit and then calls `prepaid_request`; the JS example is labelled as showing the
+  call shape, since paid private calls in JS need on-chain private endpoints. The guide says the path, query string and method are visible on the wire, and
+  that free trial calls are encrypted in the Python SDK while the JS SDK refuses them in privateMode. Seller steps name the key helpers and seller helpers,
+  and the testnet-only section says payments use free testnet KAS. The two new home cards link to their guides. Unit tests cover the Private 402 helpers and
+  the private fields of the web API payload builders.
 
 ### Added: Private 402 gateway (Phase 4A PR 2, testnet-10)
 

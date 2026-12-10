@@ -1574,8 +1574,10 @@ async def paywalled_proxy(
     response = await _paywalled_proxy(request, slug, session, redis, client, engine, oracle, path)
     metadata = getattr(request.state, "private402", None)
     # Only the gateway's own 402s are decorated: a seller's 402 relayed from the upstream comes back byte for byte.
-    if response.status_code == 402 and isinstance(metadata, Private402Metadata) and not isinstance(
-        response, UpstreamResponse
+    if (
+        response.status_code == 402
+        and isinstance(metadata, Private402Metadata)
+        and not isinstance(response, UpstreamResponse)
     ):
         response = attach_private402(response, metadata)
     return await finalize_settled_response(response, request, redis, slug)

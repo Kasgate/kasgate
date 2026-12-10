@@ -655,6 +655,12 @@ export interface EndpointCreate {
   trial_daily_cap?: number;
   /** CONTRACT v2.13: credit bought here expires this many days after the latest deposit (1..3650); null = merchant default. */
   prepaid_expiry_days?: number | null;
+  /** kasgate-private-402-v1 (testnet-10): encrypted request/response bodies; needs both keys below. */
+  private_402_enabled?: boolean;
+  /** The seller's X25519 public key (64 lowercase hex). Public value only. */
+  private_pubkey?: string | null;
+  /** Account-level (m/44'/111111'/0') watch-only kpub/ktub. Public value only. */
+  private_hd_xpub?: string | null;
 }
 
 export interface EndpointUpdate {
@@ -681,6 +687,10 @@ export interface EndpointUpdate {
   trial_daily_cap?: number;
   /** CONTRACT v2.13: 1..3650, or null to fall back to the merchant default. */
   prepaid_expiry_days?: number | null;
+  private_402_enabled?: boolean | null;
+  /** null clears the stored key (refused while Private 402 is enabled). */
+  private_pubkey?: string | null;
+  private_hd_xpub?: string | null;
 }
 
 export interface EndpointRead {
@@ -708,6 +718,10 @@ export interface EndpointRead {
   trial_daily_cap: number;
   /** CONTRACT v2.13: per-endpoint credit expiry override (null = merchant default). */
   prepaid_expiry_days: number | null;
+  /** kasgate-private-402-v1 (testnet-10). */
+  private_402_enabled?: boolean;
+  private_pubkey?: string | null;
+  private_hd_xpub?: string | null;
   created_at: IsoDateTime;
   updated_at: IsoDateTime;
   /** computed_field; null when price_currency is USD. */
@@ -912,6 +926,8 @@ export interface DirectoryEntry {
   free_trial_calls?: number;
   reputation?: Reputation | null;
   node_health?: NodeHealth | null;
+  /** kasgate-private-402-v1: present only when Private 402 is enabled on the endpoint. */
+  private402?: { v: 1; pubkey: string; kid: string } | null;
 }
 
 export interface DirectoryManifest {

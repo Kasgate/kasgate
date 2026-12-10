@@ -7,7 +7,6 @@ address. Indexes are never reused; unpaid 402s burn indexes and gaps are allowed
 (503 private_addresses_exhausted). The gateway never holds a seed or a private key.
 """
 
-import asyncio
 import json
 import logging
 import uuid
@@ -16,7 +15,7 @@ from typing import Final
 
 from kaspa import XPub
 from redis.asyncio import Redis
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_object_session
 from sqlalchemy.sql.dml import ReturningUpdate
@@ -178,8 +177,12 @@ async def allocate_derived_address(endpoint: Endpoint) -> DerivedAddress:
         raise PrivateAddressesUnavailable()
     endpoint_id = endpoint.id
     try:
-        async with asyncio.timeout(ALLOCATION_TIMEOUT_SECONDS):
-            taken = await _take_index(session, endpoint_id)
+        # Bound the wait inside PostgreSQL (lock and statement timeouts end the statement with an error), rather than
+        # cancelling the coroutine, which could interrupt a COMMIT in progress on the request session's connection.
+        limit_ms = int(ALLOCATION_TIMEOUT_SECONDS * 1000)
+        await session.execute(text(f"SET LOCAL lock_timeout = {limit_ms}"))
+        await session.execute(text(f"SET LOCAL statement_timeout = {limit_ms}"))
+        taken = await _take_index(session, endpoint_id)
     except PrivateAddressError:
         raise
     except (SQLAlchemyError, OSError, TimeoutError) as exc:
@@ -204,7 +207,6 @@ def merchant_key_matches(endpoint: Endpoint, derived: DerivedAddress) -> bool:
         return derive_receive_address(endpoint.private_hd_xpub, derived.index) == derived
     except PrivateAddressError:
         return False
-
 
 
 def channel_binding_key(slug: str, merchant_pubkey: str) -> str:
