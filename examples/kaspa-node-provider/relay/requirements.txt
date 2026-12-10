@@ -3,3 +3,4 @@ uvicorn>=0.32
 pydantic>=2.9
 pydantic-settings>=2.6
 websockets>=13
+cryptography>=43

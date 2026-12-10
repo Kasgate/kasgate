@@ -66,6 +66,27 @@ A new node first downloads the pruned history from its peers and then builds the
 
 The secret only proves that a request came from KasGate. Anyone who has it can skip payment, so keep `.env` private. If it leaks, re-run `./setup.sh`, confirm a new secret, `docker compose up -d`, and paste the new value into the dashboard.
 
+## Private 402 (optional, testnet-10 only)
+
+Private 402 lets buyers send encrypted request bodies and get encrypted responses back. KasGate relays them without being able to read them. The relay decrypts each request with its own X25519 key, passes the plaintext request to the kaspad routes as usual, and encrypts the whole response back to the buyer. The key never leaves your server and is never sent to KasGate.
+
+1. After `docker compose up -d --build` with this version of the kit, create the key inside the relay's `relay-keys` volume. The command prints only the public values:
+
+   ```bash
+   docker compose run --rm --no-deps relay python -m app.private402 generate /srv/keys/private402.key
+   ```
+
+   It writes a new file with mode 600, owned by the relay user, and refuses to overwrite an existing key. `... python -m app.private402 show /srv/keys/private402.key` prints the same public values again.
+2. Add `RELAY_PRIVATE402_KEY_FILE=/srv/keys/private402.key` to `.env`, then run `docker compose up -d`. Re-running `./setup.sh` keeps this line on testnet-10. The relay refuses to start if the file is readable by group or others, or if `RELAY_NETWORK` is mainnet.
+3. On your KasGate endpoint, set `private_402_enabled`, `private_pubkey` (the printed `private_pubkey`) and `private_hd_xpub` (a watch-only testnet account xpub, `kpub`/`ktub` at `m/44'/111111'/0'`). Until per-session payment addresses ship, the gateway allows Private 402 only on `prepaid_only` endpoints.
+
+What is and isn't private:
+
+- Only bodies are encrypted. The method, the URL path and the query string stay visible to KasGate, so for `/v1/utxos/{address}` and `/v1/blocks/{hash}` the address or hash in the path is not hidden. The responses, and the transaction body of `POST /v1/tx/submit`, are encrypted.
+- The relay never logs request or response bodies, envelopes, plaintext or keys.
+- Plaintext calls keep working exactly as before, including KasGate's free `/v1/info` health checks.
+- `docker compose down -v` deletes the `relay-keys` volume and the key with it. With a new key, update `private_pubkey` on the endpoint.
+
 ## Use TLS for anything beyond a testnet trial
 
 The gateway sends `X-KasGate-Origin-Secret` on every call. Over a plain `http://` upstream URL, that secret crosses the internet in cleartext, and anyone who sees it can call your relay without paying. Plain http is fine only for a short testnet trial.
@@ -83,7 +104,7 @@ Then update the endpoint's upstream URL in the dashboard to `https://<your hostn
 - Network: kaspad's wRPC listens only on its address on the internal backend network (`172.31.250.10` in `172.31.250.0/24` by default). If that subnet clashes with yours, set `KASRELAY_BACKEND_SUBNET` and `KASPAD_BACKEND_IP` in `.env` to a free subnet and an address inside it.
 - Host trust: kaspad's wRPC listener is not published, but processes on the Docker host itself can still reach it at its backend address. Don't run untrusted software on the server that hosts this kit.
 - Relay base image: `relay/Dockerfile` pins `python:3.12-slim` by digest. Update the digest on purpose when you want newer security patches.
-- Stop: `docker compose down`. Node data stays in the `kaspad-data` volume, and `docker compose down -v` deletes it.
+- Stop: `docker compose down`. Node data stays in the `kaspad-data` volume (and a Private 402 key in `relay-keys`), and `docker compose down -v` deletes them.
 - Turn transaction submit on or off: re-run `./setup.sh`, then `docker compose up -d`. When you turn it on, add POST to the endpoint's methods in the dashboard.
 - Rate limits and timeouts: `RELAY_RATE_PER_SECOND`, `RELAY_RATE_BURST`, `RELAY_TX_SUBMIT_RATE_PER_SECOND`, `RELAY_TX_SUBMIT_BURST` and `RELAY_UPSTREAM_TIMEOUT_SECONDS` in `.env`. Re-running setup keeps your values.
 - `docker compose ps` shows the relay as healthy once it answers `/v1/info`. It stays healthy while kaspad is still syncing.

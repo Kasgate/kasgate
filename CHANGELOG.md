@@ -31,6 +31,28 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
   own 402 is relayed unchanged (05's LOW).
 - CONTRACTS: L-A seller index recovery wording and PR 3 implementation notes.
 
+### Added: KasRelay relay Private 402 (Phase 4A PR 6, testnet-10)
+
+- `examples/kaspa-node-provider/relay` gets a Private 402 hook (`app/private_hook.py`, `app/private402.py`): with
+  `RELAY_PRIVATE402_KEY_FILE` set, a request with exactly one `X-KasGate-Encrypted: 1` is opened with the relay's
+  X25519 key after the existing auth, path, method and rate-limit gate, the kaspad routes see the plaintext request, and
+  the buffered response is sealed back (HPKE Auth-style response key bound to method, gateway request target, kid,
+  outer status and request-envelope SHA-256), as the SDK seller helpers do.
+- Seller rulings (19:48 and 20:06): missing `X-KasGate-Request-Target`, an unparseable envelope, a bad or low-order
+  `epk`, or a kid that is not the relay's get a plaintext 400; unknown envelope fields, AEAD failure, a bad `h` or a
+  body on a GET get an encrypted 400 `private_envelope_invalid`; a route exception is an encrypted 500
+  `internal_error`; a route 402 is an encrypted 200 with `upstream-status` 402 and its body; 1xx/204/205/304 become
+  an encrypted 200 with an empty `b` and `upstream-status`; other response headers (including `Location`) are dropped.
+  Without a key, encrypted requests get plaintext 400 `private_not_enabled`.
+  Plaintext 400 codes follow the 20:03 ruling: `bad_request` (a method that is not an HTTP token),
+  `private_method_unsupported` (HEAD, OPTIONS, TRACE, CONNECT or a method that is not letters only) and
+  `private_request_target_missing`. An oversize request envelope gets a plaintext 413 `body_too_large`.
+- Key file: 64 hex or 32 raw bytes, refused when group/other-accessible; `python -m app.private402 generate|show`
+  prints only `private_pubkey` and `kid`. Mainnet refuses a key file. Compose mounts a `relay-keys` volume; setup.sh
+  keeps `RELAY_PRIVATE402_KEY_FILE` on testnet-10. Logs never carry bodies, envelopes, plaintext or keys.
+- Tests: round trips through the relay to the fake node, every error case, handler 402, bodyless statuses, redirects,
+  log scrubbing, key handling and the SDK's committed `private402_v1.json` vectors. Plaintext behaviour is unchanged.
+
 ### Added: web Private 402 toggle, badge and docs (Phase 4A PR 7, testnet-10)
 
 - Dashboard endpoint form (create and edit): "Private 402 (testnet)" toggle plus X25519 public key and watch-only xpub
