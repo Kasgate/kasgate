@@ -299,7 +299,7 @@ app = Private402Seller(app, key_path="/secure/private402.key")
   1xx become 200 with `upstream-status`), answers a handler 402 as an encrypted HTTP 200 with the handler body and content-type and `upstream-status` "402" (never as
   plaintext, so it cannot be mistaken for a payment challenge), drops response headers other than
   content-type, and never logs bodies or envelopes. A method that is not an RFC 9110 token gets a plaintext 400 `bad_request`; a method that is a token but the
-  envelope cannot carry (not letters only, such as M-SEARCH, and also HEAD and OPTIONS) gets a plaintext 400
+  envelope cannot carry (not letters only, such as M-SEARCH, and also HEAD, OPTIONS, TRACE and CONNECT) gets a plaintext 400
   `private_method_unsupported`. A bad target, a kid that is not the seller's, or an
   envelope it cannot answer encrypted gets a plaintext 400; a failing app or an invalid app status gets an encrypted 500
   `internal_error`. Nothing raised while handling an encrypted request escapes the middleware.

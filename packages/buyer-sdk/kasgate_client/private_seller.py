@@ -33,7 +33,6 @@ from cryptography.hazmat.primitives.serialization import load_pem_private_key
 from .exceptions import ConfigurationError, PrivateEnvelopeInvalid
 from .private402 import (
     ENCRYPTED_CONTENT_TYPE,
-    UNSUPPORTED_METHODS,
     InnerMessage,
     Private402Info,
     ReplyContext,
@@ -59,6 +58,9 @@ _HEX_DIGITS = frozenset(b"0123456789abcdefABCDEF")
 _HEX_KEY_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 #: RFC 9110 token, the shape of an HTTP method.
 _HTTP_TOKEN_RE = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
+SELLER_UNSUPPORTED_METHODS = frozenset({"HEAD", "OPTIONS", "TRACE", "CONNECT"})
+"""Methods the seller refuses on an encrypted request with a plaintext 400 private_method_unsupported (JS matches).
+The buyer client keeps its own, smaller UNSUPPORTED_METHODS (HEAD, OPTIONS) and is unchanged."""
 _ENCRYPTED = b"x-kasgate-encrypted"
 _TARGET = b"x-kasgate-request-target"
 _NO_BODY_STATUSES = frozenset({204, 205, 304}) | frozenset(range(100, 200))
@@ -230,8 +232,8 @@ class Private402Seller:
         except PrivateEnvelopeInvalid:
             await _send_plain(send, 400, "private_method_unsupported", "the request method cannot be encrypted")
             return
-        if method in UNSUPPORTED_METHODS:
-            await _send_plain(send, 400, "private_method_unsupported", "HEAD and OPTIONS cannot be encrypted")
+        if method in SELLER_UNSUPPORTED_METHODS:
+            await _send_plain(send, 400, "private_method_unsupported", "HEAD, OPTIONS, TRACE and CONNECT cannot be encrypted")
             return
         targets = [value for name, value in headers if name.lower() == _TARGET]
         target = _decode_target(targets)

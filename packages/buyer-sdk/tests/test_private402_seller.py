@@ -177,12 +177,29 @@ async def test_unanswerable_envelope_is_plaintext_400(key: SellerKey, upstream: 
     assert "x-kasgate-encrypted" not in response.headers
 
 
-@pytest.mark.parametrize("method", ["HEAD", "OPTIONS"])
-async def test_head_options_rejected(key: SellerKey, upstream: Upstream, method: str) -> None:
+@pytest.mark.parametrize("method", ["HEAD", "OPTIONS", "TRACE", "CONNECT"])
+async def test_head_options_trace_connect_rejected_in_plaintext(key: SellerKey, upstream: Upstream, method: str) -> None:
     app = Private402Seller(upstream, key=key)
     async with client_for(app) as http:
         response = await http.request(method, "/p/vault/echo", headers=enc_headers("/p/vault/echo"))
     assert response.status_code == 400
+    if method != "HEAD":  # a HEAD answer has no body
+        assert response.json()["error"] == "private_method_unsupported"
+    assert "x-kasgate-encrypted" not in response.headers
+    assert upstream.seen == []
+
+
+@pytest.mark.parametrize("method", ["TRACE", "CONNECT"])
+async def test_trace_connect_with_a_valid_envelope_never_reach_the_app(
+    key: SellerKey, upstream: Upstream, method: str
+) -> None:
+    app = Private402Seller(upstream, key=key)
+    sealed = seal(key, method="POST", target="/p/vault/echo", body=b"x", content_type=None)
+    async with client_for(app) as http:
+        response = await http.request(
+            method, "/p/vault/echo", content=sealed.envelope, headers=enc_headers("/p/vault/echo")
+        )
+    assert response.status_code == 400 and response.json()["error"] == "private_method_unsupported"
     assert upstream.seen == []
 
 

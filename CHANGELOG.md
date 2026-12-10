@@ -30,6 +30,8 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
   `allow_group_readable=True` and that `ChannelBuyer` calls are plaintext in 4A. Vectors unchanged.
 - Review ruling: in `Private402Seller`, a method that is not an RFC 9110 token gets a plaintext 400 `bad_request`;
   a token method the envelope cannot carry (M-SEARCH, GET1, HEAD, OPTIONS) keeps `private_method_unsupported`.
+- Review ruling: the seller also refuses TRACE and CONNECT on an encrypted request with a plaintext 400 `private_method_unsupported`
+  (seller-only `SELLER_UNSUPPORTED_METHODS`; the buyer client's HEAD/OPTIONS refusal is unchanged). Matches the JS seller. Vectors unchanged.
 - Review ruling (handler 402): `Private402Seller` no longer relays a handler 402 as plaintext (this replaces the earlier "plaintext
   unchanged" rule, because a handler body that said `payment_expired` could make the buyer re-challenge and pay twice). On an
   opened request it answers HTTP 200 with an encrypted envelope that keeps the handler body and content-type and sets
