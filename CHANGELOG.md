@@ -17,6 +17,9 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
   `internal_error`; a route 402 is an encrypted 200 with `upstream-status` 402 and its body; 1xx/204/205/304 become
   an encrypted 200 with an empty `b` and `upstream-status`; other response headers (including `Location`) are dropped.
   Without a key, encrypted requests get plaintext 400 `private_not_enabled`.
+  Plaintext 400 codes follow the 20:03 ruling: `bad_request` (a method that is not an HTTP token),
+  `private_method_unsupported` (HEAD, OPTIONS, TRACE, CONNECT or a method that is not letters only) and
+  `private_request_target_missing`. An oversize request envelope gets a plaintext 413 `body_too_large`.
 - Key file: 64 hex or 32 raw bytes, refused when group/other-accessible; `python -m app.private402 generate|show`
   prints only `private_pubkey` and `kid`. Mainnet refuses a key file. Compose mounts a `relay-keys` volume; setup.sh
   keeps `RELAY_PRIVATE402_KEY_FILE` on testnet-10. Logs never carry bodies, envelopes, plaintext or keys.

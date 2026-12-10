@@ -16,6 +16,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 from fastapi.testclient import TestClient
 from private_buyer import Sealed, b64, inner, kid_of, open_response, raw_pub, seal
+from pydantic import ValidationError
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import Response
@@ -550,6 +551,47 @@ def test_inner_message_rules() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    "content_type", ["text/plain; charset=\u00fc", "\u20ac", "a/b\x00", "a/\x7fb"]
+)
+def test_non_visible_ascii_content_type_is_encrypted_400(
+    key: p4.SellerKey, content_type: str
+) -> None:
+    # After the request is opened, the reply must be encrypted (19:48), never plaintext 500.
+    c, fake = relay(key, enable_tx_submit=True)
+    s = seal(key.pubkey, "POST", "/p/n/v1/tx/submit", b"{}", content_type)
+    r = call(c, "POST", "/v1/tx/submit", s)
+    assert r.status_code == 400
+    assert json.loads(opened(s, r)["body"]) == {"error": "private_envelope_invalid"}
+    assert not fake.calls
+
+
+def test_visible_ascii_content_type_accepted(key: p4.SellerKey) -> None:
+    c, _ = relay(key)
+    s = seal(key.pubkey, "GET", "/p/n/v1/info", b"", "text/plain; charset=utf-8 ~")
+    assert call(c, "GET", "/v1/info", s).status_code == 200
+
+
+def test_settings_errors_do_not_show_origin_secret() -> None:
+    secret = secrets.token_urlsafe(32)
+    with pytest.raises(ValidationError) as mainnet:
+        Settings(
+            origin_secret=secret,
+            kaspad_wrpc_url="ws://k:1",
+            network="mainnet",
+            private402_key_file="/srv/keys/k",
+        )
+    bad = secret[:40] + "!"
+    with pytest.raises(ValidationError) as chars:
+        Settings(origin_secret=bad, kaspad_wrpc_url="ws://k:1")
+    for info in (mainnet, chars):
+        # Only the text forms: pydantic's errors()/.json() keep the model input.
+        text = str(info.value) + repr(info.value)
+        for value in (secret, bad):
+            for start in range(len(value) - 7):
+                assert value[start : start + 8] not in text
+
+
 # ------------------------------------------------------------------ logs never carry secrets
 
 
@@ -580,11 +622,35 @@ def test_logs_have_no_bodies_envelopes_plaintext_or_keys(
     s = seal(key.pubkey, "GET", "/p/n/v1/info")
     sent.append(s)
     responses.append(call(c, "GET", "/v1/info", s).content)
+    # Unparseable-JSON envelope: plaintext 400.
+    broken = b'{"v":1,"note":"PLAINTEXT-MARKER-7f3a"'
+    r = c.request("GET", "/v1/info", content=broken, headers=headers("/p/n/v1/info"))
+    assert (r.status_code, r.json()) == (400, {"error": "private_envelope_invalid"})
+    responses.append(r.content)
+    # Outer catch: a failure inside the hook after the request was opened (e.g. sealing fails).
+    s = seal(key.pubkey, "GET", "/p/n/v1/info")
+    sent.append(s)
+
+    def boom(*_a: object, **_k: object) -> bytes:
+        raise RuntimeError(marker.decode())
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("app.private_hook.seal_response", boom)
+        r = call(c, "GET", "/v1/info", s)
+    assert (r.status_code, r.json()) == (500, {"error": "internal_error"})
+    assert "x-kasgate-encrypted" not in r.headers
+    responses.append(r.content)
     out = capsys.readouterr()
     text = all_logs.text + out.out + out.err
+    assert "request handling failed (RuntimeError)" in all_logs.text  # outer catch logged
     assert "private402" in all_logs.text  # the hook does log outcomes
     secret_hex = key.private_key.private_bytes_raw().hex()
-    forbidden = [marker.decode(), secret_hex, b64(key.private_key.private_bytes_raw())]
+    forbidden = [
+        marker.decode(),
+        broken.decode(),
+        secret_hex,
+        b64(key.private_key.private_bytes_raw()),
+    ]
     for s in sent:
         env = json.loads(s.envelope)
         forbidden += [s.envelope.decode(), env["ct"], env["epk"], s.plaintext.decode()]

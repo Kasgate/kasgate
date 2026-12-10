@@ -53,7 +53,9 @@ INDEX_HEADER = b"x-kasgate-private-index"
 MAX_ENVELOPE_BYTES = 512 * 1024
 """Largest request envelope read; the plaintext routes keep their own limits (tx: 100 KiB)."""
 MAX_RESPONSE_BYTES = 10 * 1024 * 1024
-"""Largest route response buffered for encryption (CONTRACTS MAX_RESPONSE_BODY_BYTES)."""
+"""Largest route response buffered for encryption: the SDK seller default (10 MiB).
+
+The gateway's own upstream limit (MAX_RESPONSE_BODY_BYTES) is 32 MiB."""
 UNSUPPORTED_METHODS = frozenset({"HEAD", "OPTIONS", "TRACE", "CONNECT"})
 BODYLESS_METHODS = frozenset({"GET"})
 NO_BODY_STATUSES = frozenset({204, 205, 304}) | frozenset(range(100, 200))

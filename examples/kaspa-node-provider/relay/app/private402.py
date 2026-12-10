@@ -50,6 +50,7 @@ _KID_RE = re.compile(r"^[0-9a-f]{16}$")
 _HEX_KEY_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 _STATUS_RE = re.compile(r"^[1-5][0-9]{2}$")
 _METHOD_RE = re.compile(r"^[A-Z]+$")
+_VISIBLE_ASCII_RE = re.compile(r"^[\x20-\x7e]*$")
 _HEX_DIGITS = frozenset(b"0123456789abcdefABCDEF")
 _ZERO = bytes(KEY_BYTES)
 
@@ -351,9 +352,9 @@ def decode_request_inner(raw: bytes) -> InnerMessage:
         raise EnvelopeInvalid("h carries a key that is not allowed")
     content_type = headers.get("content-type")
     if content_type is not None and (
-        not isinstance(content_type, str) or "\n" in content_type or "\r" in content_type
+        not isinstance(content_type, str) or _VISIBLE_ASCII_RE.fullmatch(content_type) is None
     ):
-        raise EnvelopeInvalid("content-type must be a single-line string")
+        raise EnvelopeInvalid("content-type must be visible ASCII")
     return InnerMessage(body=b64url_decode(obj["b"], label="b"), content_type=content_type)
 
 

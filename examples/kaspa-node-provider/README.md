@@ -82,7 +82,7 @@ Private 402 lets buyers send encrypted request bodies and get encrypted response
 
 What is and isn't private:
 
-- Only bodies are encrypted. The method and the URL path stay visible to KasGate, so for `/v1/utxos/{address}` and `/v1/blocks/{hash}` the address or hash in the path is not hidden. The responses, and the transaction body of `POST /v1/tx/submit`, are encrypted.
+- Only bodies are encrypted. The method, the URL path and the query string stay visible to KasGate, so for `/v1/utxos/{address}` and `/v1/blocks/{hash}` the address or hash in the path is not hidden. The responses, and the transaction body of `POST /v1/tx/submit`, are encrypted.
 - The relay never logs request or response bodies, envelopes, plaintext or keys.
 - Plaintext calls keep working exactly as before, including KasGate's free `/v1/info` health checks.
 - `docker compose down -v` deletes the `relay-keys` volume and the key with it. With a new key, update `private_pubkey` on the endpoint.

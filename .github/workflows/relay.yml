@@ -5,11 +5,13 @@ on:
     paths:
       - "examples/kaspa-node-provider/relay/**"
       - ".github/workflows/relay.yml"
+      - "packages/buyer-sdk/tests/vectors/private402_v1.json"
   push:
     branches: [main]
     paths:
       - "examples/kaspa-node-provider/relay/**"
       - ".github/workflows/relay.yml"
+      - "packages/buyer-sdk/tests/vectors/private402_v1.json"
 
 permissions:
   contents: read

@@ -10,7 +10,7 @@ ADDRESS_PREFIX = {"testnet-10": "kaspatest", "mainnet": "kaspa"}
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_prefix="RELAY_", extra="ignore", strict=False, frozen=True
+        env_prefix="RELAY_", extra="ignore", strict=False, frozen=True, hide_input_in_errors=True
     )
 
     origin_secret: SecretStr = Field(min_length=43)
