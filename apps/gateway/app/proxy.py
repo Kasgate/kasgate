@@ -2235,7 +2235,12 @@ async def prepaid_only_error(
     content = X402ErrorBody.model_validate(
         {"error": error, "message": message, "accepts": [offer.model_dump(mode="json")]}
     ).model_dump(mode="json")
-    return JSONResponse(status_code=status_code, content=content)
+    response = JSONResponse(status_code=status_code, content=content)
+    metadata = private402_metadata(endpoint)
+    if status_code == 402 and metadata is not None:
+        # A prepaid_only private endpoint has no PAYMENT-REQUIRED header: private402 rides in the body's extensions.
+        attach_private402(response, metadata)
+    return response
 
 
 @dataclass(frozen=True)

@@ -10,6 +10,7 @@ from decimal import ROUND_CEILING, Decimal
 from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
+    AfterValidator,
     BaseModel,
     ConfigDict,
     EmailStr,
@@ -53,6 +54,7 @@ from app.x402_v2 import (
     decode_header_json,
     encode_canonical_header,
 )
+from app.x25519 import is_low_order_x25519
 
 HEADER_PAYMENT_REQUIRED = "PAYMENT-REQUIRED"
 HEADER_PAYMENT_SIGNATURE = "PAYMENT-SIGNATURE"
@@ -1132,7 +1134,13 @@ def _default_methods() -> list[HttpMethod]:
 
 
 # kasgate-private-402-v1: X25519 public key, 64 lowercase hex (32 bytes).
-PrivatePubkey = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+def _reject_low_order_pubkey(value: str) -> str:
+    if is_low_order_x25519(bytes.fromhex(value)):
+        raise ValueError("private_pubkey is a low-order X25519 point")
+    return value
+
+
+PrivatePubkey = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$"), AfterValidator(_reject_low_order_pubkey)]
 
 
 class Private402Metadata(StrictModel):

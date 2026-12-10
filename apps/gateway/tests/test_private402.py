@@ -30,7 +30,7 @@ from app.private402 import (
     request_target,
     validate_hd_xpub,
 )
-from app.schemas import HEADER_PAYMENT_REQUIRED, HEADER_PREPAID_DEBIT
+from app.schemas import HEADER_PAYMENT_REQUIRED, HEADER_PREPAID_DEBIT, prepaid_body_hash
 from app.security import (
     PRIVATE_RATE_LIMIT_STATE,
     RATE_LIMIT_KEY_PREFIX,
@@ -38,7 +38,8 @@ from app.security import (
     encrypt_headers,
     private_rate_limit_subject,
 )
-from tests.conftest import Seed, Upstream, bearer, make_asgi_client, seed_endpoint
+from app.x25519 import is_low_order_x25519
+from tests.conftest import PAYER_ADDRESS, Seed, Upstream, bearer, make_asgi_client, seed_endpoint
 from tests.test_prepaid import add_endpoint, debit_header, fund, get_debit_challenge
 
 PUBKEY = "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a"
@@ -666,3 +667,89 @@ async def test_exhausted_next_index_is_storable(shop: Seed, sessionmaker: async_
         await session.execute(update(Endpoint).where(Endpoint.slug == "cheap").values(private_hd_next_index=2**31))
         await session.commit()
     assert (await stored(sessionmaker, "cheap")).private_hd_next_index == 2**31
+
+
+# ---------------------------------------------------------------- every 402 of a prepaid_only private endpoint
+
+
+async def test_quote_of_a_prepaid_only_private_endpoint_mirrors_private402(
+    client: httpx.AsyncClient, shop: Seed
+) -> None:
+    response = await client.get("/v1/quote/cheap")
+    assert response.status_code == 402, response.text
+    assert HEADER_PAYMENT_REQUIRED not in response.headers
+    assert response.json()["extensions"] == {"kasgate": {"private402": METADATA}}
+    plain = await client.get("/v1/quote/plain")
+    assert plain.status_code == 402 and "extensions" not in plain.json()
+
+
+async def test_prepaid_challenge_insufficient_balance_402_mirrors_private402(
+    client: httpx.AsyncClient, shop: Seed
+) -> None:
+    response = await client.post(
+        "/v1/prepaid/challenge",
+        json={
+            "slug": "cheap",
+            "payer_address": PAYER_ADDRESS,
+            "method": "GET",
+            "path": "/p/cheap",
+            "body_hash": prepaid_body_hash(b""),
+        },
+    )
+    assert response.status_code == 402, response.text
+    assert response.json()["error"] == "insufficient_balance"
+    assert response.json()["extensions"] == {"kasgate": {"private402": METADATA}}
+    other = await client.post(
+        "/v1/prepaid/challenge",
+        json={
+            "slug": "plain",
+            "payer_address": PAYER_ADDRESS,
+            "method": "GET",
+            "path": "/p/plain",
+            "body_hash": prepaid_body_hash(b""),
+        },
+    )
+    assert other.status_code == 402 and "extensions" not in other.json()
+
+
+# ---------------------------------------------------------------- low-order X25519 public keys
+
+LOW_ORDER_POINTS = [
+    "00" * 32,
+    "01" + "00" * 31,
+    "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800",
+    "5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157",
+    "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+]
+LOW_ORDER_POINTS += [point[:-2] + format(int(point[-2:], 16) | 0x80, "02x") for point in LOW_ORDER_POINTS]
+
+
+@pytest.mark.parametrize("point", LOW_ORDER_POINTS)
+def test_low_order_points_are_detected_and_really_yield_no_shared_secret(point: str) -> None:
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+
+    assert is_low_order_x25519(bytes.fromhex(point))
+    with pytest.raises(ValueError):
+        X25519PrivateKey.generate().exchange(X25519PublicKey.from_public_bytes(bytes.fromhex(point)))
+
+
+def test_a_real_public_key_is_not_low_order() -> None:
+    assert not is_low_order_x25519(bytes.fromhex(PUBKEY))
+    with pytest.raises(ValueError):
+        is_low_order_x25519(b"\x01" * 31)
+
+
+@pytest.mark.parametrize("point", LOW_ORDER_POINTS)
+async def test_create_and_update_reject_a_low_order_pubkey(
+    client: httpx.AsyncClient, shop: Seed, sessionmaker: async_sessionmaker[AsyncSession], point: str
+) -> None:
+    auth = bearer(shop.api_key)
+    created = await client.post("/v1/endpoints", json=endpoint_body(private_pubkey=point), headers=auth)
+    assert created.status_code == 422, created.text
+    assert "low-order" in created.text
+    plain = await endpoint_id(sessionmaker, "plain")
+    updated = await client.patch(f"/v1/endpoints/{plain}", json={"private_pubkey": point}, headers=auth)
+    assert updated.status_code == 422, updated.text
+    assert (await stored(sessionmaker, "plain")).private_pubkey is None

@@ -24,6 +24,7 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
 - CONTRACTS: 05's L-B to L-E wording (check order before 402/payment, one seller-visible request target and the plaintext
   `private_envelope_invalid` when the response key cannot be derived, `upstream-status` validity, `PrivateResponseInvalid`
   for 502 `upstream_response_too_large`, response-key wording, `kid` check is integrity only) and PR 2 implementation notes.
+- Review fixes: `upstream-status` is a 3-digit string 100..599 (seller emits it for 1xx/204/205/304); `private402` is also mirrored in the `GET /v1/quote/{slug}` and `/v1/prepaid/challenge` 402 bodies of prepaid_only private endpoints; low-order X25519 `private_pubkey` values are refused on save; seller/SDK rulings and worker/faucet notes in CONTRACTS.
 
 ### Added: Private 402 contract (Phase 4A PR 1, CONTRACTS only)
 
@@ -39,7 +40,7 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
   inner `h`/`b` rules, `private_hd_xpub_invalid`, HMAC-SHA256 rate-limit key, no trailing LF in the AAD), and 01's follow-up rulings (`private402` placement for `prepaid_only`, buyer target
   normalization, 400 `private_request_target_missing`, no derived addresses for `prepaid_only` private endpoints, scope of
   `private_hd_xpub_invalid`), and 01's rulings on 05's re-QA (4A threat model and buyer key checks, seller-side replay
-  non-goal, 400 `private_method_unsupported` for HEAD/OPTIONS, 204/304 via `"upstream-status"`, index allocation for
+  non-goal, 400 `private_method_unsupported` for HEAD/OPTIONS, 1xx/204/205/304 via `"upstream-status"`, index allocation for
   failed debits and `GET /v1/quote/{slug}`, `X-KasGate-Private-Index`), and 01's follow-up rulings (buyer never
   resends envelope bytes, no-body list GET/DELETE, enabled check before the HEAD/OPTIONS method check, seller records
   and checks every received index on chain instead of a fixed gap-limit scan). Testnet-10 only. No code and no migration; migration 0018 is PR 2.
