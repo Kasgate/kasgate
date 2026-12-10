@@ -4,6 +4,7 @@ import { Ban, ExternalLink, FileCode2, Pencil, Plus, RotateCcw, X } from "lucide
 import Link from "next/link";
 import { useState } from "react";
 import { ApiError, apiFetch, errorMessage } from "@/lib/api-client";
+import { privateConfigErrorMessage } from "@/lib/private-402";
 import { listedPrice } from "@/lib/format";
 import type { EndpointRead, EndpointUpdate } from "@/lib/types";
 import { CopyButton } from "./copy-button";
@@ -32,7 +33,7 @@ export function EndpointsPanel({ endpoints, onChanged, onUnauthorized }: Props) 
       onUnauthorized();
       return;
     }
-    if (target === "form") setFormError(errorMessage(e));
+    if (target === "form") setFormError(privateConfigErrorMessage(e));
     else setError(errorMessage(e));
   }
 
@@ -115,6 +116,7 @@ export function EndpointsPanel({ endpoints, onChanged, onUnauthorized }: Props) 
                     {endpoint.is_public_listed ? <span className="badge border-zinc-700 bg-zinc-900 text-zinc-400">listed</span> : null}
                     {endpoint.prepaid_only ? <span className="badge border-kas-800 bg-kas-500/10 text-kas-300">prepaid only</span> : null}
                     {endpoint.channels_enabled ? <span className="badge border-amber-800 bg-amber-950/50 text-amber-300">Payment channels (Testnet)</span> : null}
+                    {endpoint.private_402_enabled ? <span className="badge border-violet-800 bg-violet-500/10 text-violet-300">Private 402</span> : null}
                     {endpoint.free_trial_calls > 0 ? (
                       <span className="badge border-emerald-800 bg-emerald-500/10 text-emerald-300" title={`${endpoint.trial_daily_cap} trial calls per day across all buyers`}>
                         {endpoint.free_trial_calls} free {endpoint.free_trial_calls === 1 ? "call" : "calls"}

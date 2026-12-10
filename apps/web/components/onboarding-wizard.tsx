@@ -4,7 +4,8 @@ import { ArrowRight, CheckCircle2, LogIn } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import { ADDRESS_PREFIX, GATEWAY_PUBLIC_URL, NETWORK_LABEL } from "@/lib/config";
-import { ApiError, apiFetch, errorMessage } from "@/lib/api-client";
+import { ApiError, apiFetch } from "@/lib/api-client";
+import { privateConfigErrorMessage } from "@/lib/private-402";
 import { curlCreateEndpoint, curlDiscover, curlPaid, curlRegisterMerchant, pythonSnippet } from "@/lib/snippets";
 import type { EndpointCreate, EndpointRead, MerchantCreate, MerchantKeyIssued, MerchantRead } from "@/lib/types";
 import { checkDisplayName, checkKaspaAddress, checkOptionalEmail } from "@/lib/validation";
@@ -180,7 +181,7 @@ function EndpointStep({ merchant, onDone }: { merchant: MerchantRead; onDone: (e
       onDone(endpoint);
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) setError("Your session expired. Sign in again with your wallet.");
-      else setError(errorMessage(e));
+      else setError(privateConfigErrorMessage(e));
     } finally {
       setBusy(false);
     }
