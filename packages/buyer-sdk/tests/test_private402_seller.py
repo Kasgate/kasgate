@@ -258,8 +258,33 @@ async def test_kid_mismatch_is_plaintext_400(key: SellerKey, upstream: Upstream)
     assert "x-kasgate-encrypted" not in response.headers and upstream.seen == []
 
 
-@pytest.mark.parametrize("method", ["M-SEARCH", "BAD METHOD", "GET1", "PO/ST"])
-async def test_non_token_method_is_plaintext_400(key: SellerKey, upstream: Upstream, method: str) -> None:
+@pytest.mark.parametrize("method", ["BAD METHOD", "PO/ST", "GE T", "GET\t", "", "G\u00cbT"])
+async def test_non_token_method_is_plaintext_400_bad_request(key: SellerKey, upstream: Upstream, method: str) -> None:
+    app = Private402Seller(upstream, key=key)
+    scope = {
+        "type": "http",
+        "method": method,
+        "path": "/p/vault/x",
+        "raw_path": b"/p/vault/x",
+        "query_string": b"",
+        "headers": [(k.encode(), v.encode()) for k, v in enc_headers("/p/vault/x").items()],
+    }
+    sent: list[dict[str, Any]] = []
+
+    async def receive() -> dict[str, Any]:
+        return {"type": "http.request", "body": seal(key, target="/p/vault/x").envelope, "more_body": False}
+
+    async def send(message: Any) -> None:
+        sent.append(dict(message))
+
+    await app(scope, receive, send)
+    assert sent[0]["status"] == 400
+    assert json.loads(sent[1]["body"])["error"] == "bad_request"
+    assert upstream.seen == []
+
+
+@pytest.mark.parametrize("method", ["M-SEARCH", "GET1", "m-search"])
+async def test_token_method_envelope_cannot_carry_is_plaintext_400(key: SellerKey, upstream: Upstream, method: str) -> None:
     app = Private402Seller(upstream, key=key)
     scope = {
         "type": "http",

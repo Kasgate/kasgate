@@ -54,6 +54,8 @@ DEFAULT_MAX_RESPONSE_BYTES = 10 * 1024 * 1024
 
 _HEX_DIGITS = frozenset(b"0123456789abcdefABCDEF")
 _HEX_KEY_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+#: RFC 9110 token, the shape of an HTTP method.
+_HTTP_TOKEN_RE = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
 _ENCRYPTED = b"x-kasgate-encrypted"
 _TARGET = b"x-kasgate-request-target"
 _NO_BODY_STATUSES = frozenset({204, 205, 304}) | frozenset(range(100, 200))
@@ -215,7 +217,11 @@ class Private402Seller:
                 await _send_plain(send, 500, "internal_error", "the seller failed to answer")
 
     async def _handle(self, scope: Scope, headers: list[tuple[bytes, bytes]], receive: Receive, send: Send) -> None:
-        method = str(scope.get("method", "")).upper()
+        raw_method = str(scope.get("method", ""))
+        if _HTTP_TOKEN_RE.fullmatch(raw_method) is None:
+            await _send_plain(send, 400, "bad_request", "the request method is not an HTTP token")
+            return
+        method = raw_method.upper()
         try:
             validate_method(method)
         except PrivateEnvelopeInvalid:

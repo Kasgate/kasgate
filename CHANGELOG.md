@@ -28,6 +28,8 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
   204/304 (`upstream-status`), answers a kid mismatch with a plaintext 400, and rejects a 32-byte all-hex key file as a
   truncated hex key. Private mode refuses `follow_redirects=True` (`ConfigurationError`). README documents
   `allow_group_readable=True` and that `ChannelBuyer` calls are plaintext in 4A. Vectors unchanged.
+- Review ruling: in `Private402Seller`, a method that is not an RFC 9110 token gets a plaintext 400 `bad_request`;
+  a token method the envelope cannot carry (M-SEARCH, GET1, HEAD, OPTIONS) keeps `private_method_unsupported`.
 
 ### Added: Private 402 contract (Phase 4A PR 1, CONTRACTS only)
 

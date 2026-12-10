@@ -289,7 +289,9 @@ app = Private402Seller(app, key_path="/secure/private402.key")
 
   It takes the AAD target only from `X-KasGate-Request-Target`, buffers and encrypts whole responses (204, 205, 304 and
   1xx become 200 with `upstream-status`), returns a handler 402 as plaintext unchanged, drops response headers other than
-  content-type, and never logs bodies or envelopes. A non-token method, a bad target, a kid that is not the seller's, or an
+  content-type, and never logs bodies or envelopes. A method that is not an RFC 9110 token gets a plaintext 400 `bad_request`; a method that is a token but the
+  envelope cannot carry (not letters only, such as M-SEARCH, and also HEAD and OPTIONS) gets a plaintext 400
+  `private_method_unsupported`. A bad target, a kid that is not the seller's, or an
   envelope it cannot answer encrypted gets a plaintext 400; a failing app or an invalid app status gets an encrypted 500
   `internal_error`. Nothing raised while handling an encrypted request escapes the middleware.
 - Seller key file: 64 hex digits, 32 raw bytes or a PKCS#8 PEM X25519 key. A file readable by group or others is refused
