@@ -402,6 +402,42 @@ describe("envelope round trip and negative cases", () => {
     for (const bad of ["099", "600", "2040", "abc"]) expect(() => emit(bad), bad).toThrow(PrivateEnvelopeError);
   });
 
+  it("enforces the upstream-status rule when opening a response: outer 200 only, empty b unless 402", () => {
+    const sealed = seal();
+    const answerWith = (status: number, upstreamStatus: string | null, body: Uint8Array): Uint8Array => {
+      const opened = openRequest({ sellerSecretKey: SELLER_SK, method: sealed.method, target: sealed.target, envelopeBytes: sealed.envelopeBytes });
+      return sealResponse({
+        sellerSecretKey: SELLER_SK,
+        method: opened.method,
+        target: opened.target,
+        kid: opened.kid,
+        epk: opened.epk,
+        requestEnvelopeSha256: opened.envelopeSha256,
+        status,
+        plaintext: { contentType: null, upstreamStatus, body },
+      });
+    };
+    const empty = new Uint8Array();
+    const some = enc("body");
+    // Valid: 402 may carry a body, any other upstream-status needs an empty b, all on an outer 200.
+    expect(openResponse(sealed, 200, answerWith(200, "402", some)).body.length).toBe(4);
+    expect(openResponse(sealed, 200, answerWith(200, "402", empty)).upstreamStatus).toBe("402");
+    for (const ok of ["100", "103", "200", "204", "205", "304", "599"]) {
+      expect(openResponse(sealed, 200, answerWith(200, ok, empty)).upstreamStatus).toBe(ok);
+    }
+    // Invalid: a body with any other value, and upstream-status on any outer status but 200.
+    for (const bad of ["100", "200", "204", "205", "304", "500"]) {
+      expect(() => openResponse(sealed, 200, answerWith(200, bad, some)), "body with " + bad).toThrow(PrivateEnvelopeError);
+    }
+    for (const status of [201, 204, 400, 402, 500]) {
+      for (const value of ["402", "204"]) {
+        expect(() => openResponse(sealed, status, answerWith(status, value, empty)), status + " with " + value).toThrow(PrivateEnvelopeError);
+      }
+    }
+    // No upstream-status: any status and body stay valid.
+    expect(openResponse(sealed, 500, answerWith(500, null, some)).upstreamStatus).toBeNull();
+  });
+
   it("allows only content-type in request h, and content-type plus a decimal upstream-status in response h", () => {
     const ok = enc(JSON.stringify({ h: { "content-type": "a/b", "upstream-status": "204" }, b: "" }));
     expect(parsePlaintext(ok, "resp").upstreamStatus).toBe("204");

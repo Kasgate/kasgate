@@ -470,7 +470,21 @@ export function openResponse(request: SealedRequest, status: number, envelopeByt
   const dhSe = x25519Shared(request.ephemeralSecretKey, request.sellerPubkey);
   const key = responseKey(dhEe, dhSe, envelope.epk, request.epk, request.sellerPubkey);
   const aad = responseAad(request.method, request.target, request.kid, status, request.envelopeSha256);
-  return parsePlaintext(aeadOpen(key, envelope.n, aad, envelope.ct), "resp");
+  const plain = parsePlaintext(aeadOpen(key, envelope.n, aad, envelope.ct), "resp");
+  checkUpstreamStatus(plain, status);
+  return plain;
+}
+
+/**
+ * upstream-status is valid only on outer HTTP 200. For "402" the body may be non-empty (the handler's
+ * response); for any other value b must be empty. Any other combination is a bad h.
+ */
+function checkUpstreamStatus(plain: PrivatePlaintext, status: number): void {
+  if (plain.upstreamStatus === null) return;
+  if (status !== 200) throw new PrivateEnvelopeError("upstream-status is valid only on an outer HTTP 200");
+  if (plain.upstreamStatus !== "402" && plain.body.length > 0) {
+    throw new PrivateEnvelopeError("upstream-status other than 402 requires an empty b");
+  }
 }
 
 /** Seller: an opened request plus what the seller needs to encrypt its response. */

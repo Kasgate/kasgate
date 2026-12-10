@@ -527,6 +527,35 @@ describe("private402Seller hardening", () => {
     expect(inner.contentType).toBeNull();
   });
 
+  it("answers HEAD, OPTIONS, TRACE, CONNECT and other token methods the envelope cannot carry with plaintext 400 private_method_unsupported", async () => {
+    const called = vi.fn(echo);
+    const guarded = private402Seller({ secretKey: seller.secretKey, handler: called });
+    const s = sealed("POST", "/p/demo");
+    for (const method of ["HEAD", "OPTIONS", "TRACE", "CONNECT", "head", "options", "M-SEARCH", "GET1", "A.B"]) {
+      const out = await guarded.raw({ ...incoming(s), method });
+      expect(out.status, method).toBe(400);
+      expect(out.headers.get("x-kasgate-encrypted"), method).toBeNull();
+      expect(new TextDecoder().decode(out.body), method).toContain("private_method_unsupported");
+    }
+    expect(called).not.toHaveBeenCalled();
+  });
+
+  it("answers a method that is not an RFC 9110 token (comma, space, parentheses, empty) with plaintext 400 bad_request", async () => {
+    const called = vi.fn(echo);
+    const guarded = private402Seller({ secretKey: seller.secretKey, handler: called });
+    const s = sealed("POST", "/p/demo");
+    for (const method of ["GE,T", "GE T", "GE;T", "(GET)", "GE/T", "GE:T", "GE@T", "GE=T", "GE\\T", "", "G\u00e9T"]) {
+      for (const encrypted of [true, false]) {
+        const req = encrypted ? incoming(s) : { method: "", url: "http://seller.test/ok", headers: new Headers(), body: new Uint8Array() };
+        const out = await guarded.raw({ ...req, method });
+        expect(out.status, JSON.stringify(method)).toBe(400);
+        expect(out.headers.get("x-kasgate-encrypted")).toBeNull();
+        expect(new TextDecoder().decode(out.body)).toContain("bad_request");
+      }
+    }
+    expect(called).not.toHaveBeenCalled();
+  });
+
   it("applies the request body limit in the fetch-style entry and answers 413", async () => {
     const small = private402Seller({ secretKey: seller.secretKey, handler, maxRequestBytes: 16 });
     const declared = await small(new Request("http://seller.test/ok", { method: "POST", body: "x".repeat(17) }));

@@ -22,7 +22,7 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
   calls stay plaintext in 4A.
 - `private402Seller` seller helper (key from a local file, fetch-style, `node()` and `raw()` entries) with
   plaintext 400 `private_request_target_missing`, encrypted 400 `private_envelope_invalid`, upstream 1xx/204/205/304 as 200 with
-  `upstream-status` (3-digit, 100-599, checked on parse and emit), a handler 402 on an opened request returned as an encrypted 200 with upstream-status 402 (only the gateway challenge is plaintext),
+  `upstream-status` (3-digit, 100-599, checked on parse and emit; valid only on outer HTTP 200, with an empty b unless "402", enforced by the buyer as PrivateResponseInvalid), a handler 402 on an opened request returned as an encrypted 200 with upstream-status 402 (only the gateway challenge is plaintext),
   buffered responses and no body logging. It never throws or crashes the process: a bad method, URL or Host is a
   plaintext 400, a handler failure an encrypted 500 `internal_error` once the request was opened, and oversized
   bodies a 413 in every entry. Key files that are 32 hex characters (truncated hex) are rejected, and group- or

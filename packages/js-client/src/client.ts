@@ -172,7 +172,10 @@ export interface PrivateCallInfo {
   kid: string;
   /** Inner h["content-type"] of the seller's response, or null. */
   contentType: string | null;
-  /** Inner h["upstream-status"] (the seller's upstream 204 or 304 sent as HTTP 200), or null. */
+  /**
+   * Inner h["upstream-status"], or null. Set when the seller's upstream answered 204, 205, 304 or a bodiless 1xx
+   * (sent as HTTP 200 with an empty body), or when a handler answered 402 (sent as HTTP 200 with the handler body).
+   */
   upstreamStatus: string | null;
   /** The response envelope bytes as received, before decryption. */
   responseEnvelope: Uint8Array;
@@ -975,6 +978,8 @@ export class KasGateClient {
     if (this.budget !== null) await this.budget.reserve(amount);
     let built: BuiltPayment | undefined;
     let retryCleanup: (() => void) | undefined;
+    // True once a paid send answered with a settlement receipt header: the spend is real even if the call then errors.
+    let settled = false;
     try {
       const utxos = await this.#utxoProvider(this.address);
       const payment = await this.#paymentBuilder({
@@ -1007,6 +1012,7 @@ export class KasGateClient {
         if (again.status === 402 || again.status === 409) break;
         response = again;
       }
+      settled = response.headers.has(HEADER_PAYMENT_RESPONSE) || response.headers.has(HEADER_RECEIPT);
       const finished = await this.#finish(response, payment, challenge);
       if (this.budget !== null) {
         if (finished.receipt !== undefined) await this.budget.commit(amount);
@@ -1014,7 +1020,11 @@ export class KasGateClient {
       }
       return finished;
     } catch (err) {
-      if (this.budget !== null) await this.budget.release(amount);
+      if (this.budget !== null) {
+        // A settled payment stays spent: commit, never release, when the failed response carried a receipt.
+        if (settled) await this.budget.commit(amount);
+        else await this.budget.release(amount);
+      }
       if (built !== undefined && isAmbiguousSignedRequestError(err)) {
         throw PaymentStatusUnknownError.afterSignedRequest(built.txId);
       }

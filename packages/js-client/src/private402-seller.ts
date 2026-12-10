@@ -127,9 +127,11 @@ async function warnIfShared(path: string, stat: (p: string) => Promise<{ mode: n
 }
 
 /** RFC 9110 token, the shape of an HTTP method. */
-const TOKEN_RE = /^[!#$%&'*+-.^_`|~0-9A-Za-z]+$/;
+const TOKEN_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 /** Methods the envelope AAD can carry (letters only). */
 const AAD_METHOD_RE = /^[A-Za-z]+$/;
+/** Letters-only methods the envelope still refuses: the buyer never sends HEAD or OPTIONS, and TRACE and CONNECT cannot be a WHATWG Request. */
+const UNSUPPORTED_METHODS = new Set(["HEAD", "OPTIONS", "TRACE", "CONNECT"]);
 
 function internalError(): PrivatePlaintext {
   return {
@@ -258,7 +260,7 @@ function toResponse(raw: Private402RawResponse): Response {
  *   before a request is opened) is plaintext.
  * - It never throws or rejects: a method that is not an HTTP token or a URL that
  *   cannot be parsed is a plaintext 400 `bad_request`; a method the envelope
- *   cannot carry is a plaintext 400 `private_method_unsupported`; a handler
+ *   cannot carry (letters only, and not HEAD, OPTIONS, TRACE or CONNECT) is a plaintext 400 `private_method_unsupported`; a handler
  *   failure is an encrypted 500 `internal_error` once the request was opened,
  *   otherwise a plaintext 500.
  */
@@ -312,7 +314,7 @@ export function private402Seller(options: Private402SellerOptions): Private402Se
         body: new Uint8Array(await passthrough.arrayBuffer()),
       };
     }
-    if (!AAD_METHOD_RE.test(request.method)) {
+    if (!AAD_METHOD_RE.test(request.method) || UNSUPPORTED_METHODS.has(method)) {
       return plainError(400, "private_method_unsupported", "this method cannot be carried by a Private 402 envelope");
     }
     const secretKey = await secret();

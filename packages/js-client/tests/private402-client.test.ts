@@ -5,13 +5,14 @@ import { KasGateClient, receiptBodyBytes, type KasGateClientOptions } from "../s
 import {
   ConfigurationError,
   PrivateKeyMismatch,
+  PaymentExpiredError,
   PaymentRejectedError,
   PrivateModeUnavailable,
   PrivateResponseInvalid,
   ReceiptInvalid,
 } from "../src/errors.js";
 import { paymentResponseFromHeader } from "../src/protocol.js";
-import { ENCRYPTED_CONTENT_TYPE, parseEnvelope, private402Kid } from "../src/private402.js";
+import { ENCRYPTED_CONTENT_TYPE, openRequest, parseEnvelope, private402Kid, sealResponse } from "../src/private402.js";
 import { requestSha256, verifyReceipt } from "../src/receipt.js";
 import type { PaymentBuilder } from "../src/payment.js";
 import { PAYER_KEY, fakePaymentBuilder, utxo } from "./helpers.js";
@@ -142,6 +143,123 @@ describe("privateMode end to end against a mocked gateway and seller", () => {
     await expect(client.get(ENDPOINT)).rejects.toBeInstanceOf(PaymentRejectedError);
     expect((builder as unknown as { mock: { calls: unknown[] } }).mock.calls.length).toBe(1);
     expect(gateway.paidCalls()).toBe(1);
+  });
+
+  it("commits the budget reservation when a paid send ends in a settled 402", async () => {
+    const { client, builder } = setup(
+      {
+        afterSeller: () => ({
+          status: 402,
+          headers: new Headers({ "content-type": "application/json" }),
+          body: new TextEncoder().encode('{"error":"payment_expired","message":"x"}'),
+        }),
+      },
+      { sessionBudgetSompi: 10n * 100_000_000n },
+    );
+    await expect(client.get(ENDPOINT)).rejects.toBeInstanceOf(PaymentRejectedError);
+    expect((builder as unknown as { mock: { calls: unknown[] } }).mock.calls.length).toBe(1);
+    const snapshot = client.budgetSnapshot()!;
+    expect(snapshot.spentSompi).toBeGreaterThan(0n);
+    expect(snapshot.reservedSompi).toBe(0n);
+  });
+
+  it("commits the budget reservation when the settled 402 carries only X-KasGate-Receipt", async () => {
+    const { gateway, builder } = setup();
+    const inner = gateway.fetch;
+    const wrapped = (async (input: string, init?: RequestInit) => {
+      if (new Headers(init?.headers).has("PAYMENT-SIGNATURE")) {
+        return new Response('{"error":"internal","message":"x"}', {
+          status: 402,
+          headers: { "content-type": "application/json", "X-KasGate-Receipt": "e30" },
+        });
+      }
+      return inner(input, init);
+    }) as unknown as typeof fetch;
+    const client = new KasGateClient(PAYER_KEY, {
+      network: "kaspa:testnet-10",
+      useFreeTrials: false,
+      unavailableRetryDelayMs: 0,
+      maxRedeliveries: 0,
+      fetch: wrapped,
+      utxoProvider: async () => [utxo(10n * 100_000_000n)],
+      paymentBuilder: builder,
+      privateMode: true,
+      sessionBudgetSompi: 10n * 100_000_000n,
+    });
+    await expect(client.get(ENDPOINT)).rejects.toBeInstanceOf(PaymentRejectedError);
+    expect((builder as unknown as { mock: { calls: unknown[] } }).mock.calls.length).toBe(1);
+    expect(client.budgetSnapshot()!.spentSompi).toBeGreaterThan(0n);
+    expect(client.budgetSnapshot()!.reservedSompi).toBe(0n);
+  });
+
+  it("still releases the budget reservation when a paid send fails without any receipt", async () => {
+    const { gateway, builder } = setup();
+    const inner = gateway.fetch;
+    const wrapped = (async (input: string, init?: RequestInit) => {
+      if (new Headers(init?.headers).has("PAYMENT-SIGNATURE")) {
+        return new Response('{"error":"payment_expired","message":"stale"}', { status: 402, headers: { "content-type": "application/json" } });
+      }
+      return inner(input, init);
+    }) as unknown as typeof fetch;
+    const client = new KasGateClient(PAYER_KEY, {
+      network: "kaspa:testnet-10",
+      useFreeTrials: false,
+      unavailableRetryDelayMs: 0,
+      maxRedeliveries: 0,
+      fetch: wrapped,
+      utxoProvider: async () => [utxo(10n * 100_000_000n)],
+      paymentBuilder: builder,
+      privateMode: true,
+      sessionBudgetSompi: 10n * 100_000_000n,
+    });
+    await expect(client.get(ENDPOINT)).rejects.toBeInstanceOf(PaymentExpiredError);
+    const snapshot = client.budgetSnapshot()!;
+    expect(snapshot.spentSompi).toBe(0n);
+    expect(snapshot.reservedSompi).toBe(0n);
+  });
+
+  it("raises PrivateResponseInvalid for an upstream-status combination the contract forbids", async () => {
+    const forged = (status: number, upstreamStatus: string | null, body: string) => async () => {
+      const keypair = sellerKeypair();
+      const gateway = mockGateway({ seller: keypair });
+      const wrapped = (async (input: string, init?: RequestInit) => {
+        const headers = new Headers(init?.headers);
+        const real = await gateway.fetch(input, init);
+        if (!headers.has("PAYMENT-SIGNATURE") || headers.get("x-kasgate-encrypted") !== "1") return real;
+        const envelopeBytes = new Uint8Array(init?.body as Uint8Array);
+        const opened = openRequest({ sellerSecretKey: keypair.secretKey, method: "GET", target: "/p/demo", envelopeBytes });
+        const sealed = sealResponse({
+          sellerSecretKey: keypair.secretKey,
+          method: opened.method,
+          target: opened.target,
+          kid: opened.kid,
+          epk: opened.epk,
+          requestEnvelopeSha256: opened.envelopeSha256,
+          status,
+          plaintext: { contentType: "text/plain", upstreamStatus, body: new TextEncoder().encode(body) },
+        });
+        // Keep the gateway's PAYMENT-RESPONSE so the forged answer reaches envelope opening.
+        const out = new Headers(real.headers);
+        out.delete("X-KasGate-Response-Hash");
+        return new Response(sealed, { status, headers: out });
+      }) as unknown as typeof fetch;
+      const client = new KasGateClient(PAYER_KEY, {
+        network: "kaspa:testnet-10",
+        useFreeTrials: false,
+        unavailableRetryDelayMs: 0,
+        maxRedeliveries: 0,
+        fetch: wrapped,
+        utxoProvider: async () => [utxo(10n * 100_000_000n)],
+        paymentBuilder: vi.fn(fakePaymentBuilder) as unknown as PaymentBuilder,
+        privateMode: true,
+      });
+      return client.get(ENDPOINT);
+    };
+    // A body with an upstream-status other than 402, and upstream-status on an outer status other than 200.
+    await expect(forged(200, "204", "not empty")()).rejects.toBeInstanceOf(PrivateResponseInvalid);
+    await expect(forged(200, "200", "not empty")()).rejects.toBeInstanceOf(PrivateResponseInvalid);
+    await expect(forged(500, "204", "")()).rejects.toBeInstanceOf(PrivateResponseInvalid);
+    await expect(forged(201, "402", "{}")()).rejects.toBeInstanceOf(PrivateResponseInvalid);
   });
 
   it("keeps the single re-challenge for a gateway payment_expired that carries no receipt", async () => {
