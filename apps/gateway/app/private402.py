@@ -221,9 +221,11 @@ def validate_hd_xpub(value: str) -> None:
 
 
 def hd_xpub_identity(value: str) -> bytes:
-    """The decoded extended key without its 4 version bytes, so the kpub and ktub forms of one account compare equal.
+    """The chain code plus the key (payload bytes 13..77). The version bytes (kpub or ktub) and the parent
+    fingerprint (bytes 5..8) are left out: derivation ignores both, so either form or a changed fingerprint is the
+    same account and derives the same addresses. Depth and child number are fixed by validation.
     Call only on a value that passed `validate_hd_xpub`."""
-    return _base58check_decode(value)[4:]
+    return _base58check_decode(value)[13:78]
 
 
 def check_private_config(

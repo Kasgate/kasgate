@@ -68,7 +68,7 @@ from tests.test_kaspa_engine import (
     standard_outputs,
 )
 from tests.test_prepaid import add_endpoint, fund, prepaid_call
-from tests.test_private402 import METADATA, XPUB, endpoint_body, make_private, xpub_variant
+from tests.test_private402 import METADATA, XPUB, b58check, endpoint_body, make_private, xpub_payload, xpub_variant
 
 EXACT_PAYER = PrivateKey("03" * 32)
 
@@ -94,6 +94,21 @@ TX = "cd" * 32
 THIRD_ACCOUNT_XPUB = xpub_variant(
     key=bytes.fromhex("02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5")
 )
+
+
+def fingerprint_alias(xpub: str = XPUB) -> str:
+    """The same account key with its parent fingerprint (payload bytes 5..8) changed to deadbeef and a new checksum.
+    Derivation ignores the fingerprint, so the alias derives the same addresses."""
+    payload = bytearray(xpub_payload())
+    if xpub != XPUB:
+        number = 0
+        for char in xpub:
+            number = number * 58 + "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz".index(char)
+        payload = bytearray(number.to_bytes(82, "big")[:78])
+    payload[5:9] = bytes.fromhex("deadbeef")
+    return b58check(bytes(payload))
+
+
 # The vector's chain code and path with another public key (the secp256k1 generator): a different seller account.
 OTHER_ACCOUNT_XPUB = xpub_variant(
     key=bytes.fromhex("0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798")
@@ -761,7 +776,7 @@ async def test_a_duplicate_xpub_is_rejected_in_either_form_and_after_deletion(
 ) -> None:
     auth = bearer(private_shop.api_key)
     ktub = xpub_variant(version="0390a241")
-    for xpub in (XPUB, ktub):
+    for xpub in (XPUB, ktub, fingerprint_alias()):
         dup = await client.post(
             "/v1/endpoints",
             json=endpoint_body(private_hd_xpub=xpub, prepaid_only=False, price_sompi=100_000_000),
@@ -775,7 +790,7 @@ async def test_a_duplicate_xpub_is_rejected_in_either_form_and_after_deletion(
     )
     assert ok.status_code == 201, ok.text
     other_id = ok.json()["id"]
-    moved = await client.patch(f"/v1/endpoints/{other_id}", json={"private_hd_xpub": ktub}, headers=auth)
+    moved = await client.patch(f"/v1/endpoints/{other_id}", json={"private_hd_xpub": fingerprint_alias()}, headers=auth)
     assert (moved.status_code, moved.json()["error"]) == (422, "private_hd_xpub_invalid"), moved.text
 
     # A deleted endpoint keeps its xpub reserved.
@@ -784,7 +799,7 @@ async def test_a_duplicate_xpub_is_rejected_in_either_form_and_after_deletion(
     assert (await client.delete(f"/v1/endpoints/{weather_id}", headers=auth)).status_code == 204
     again = await client.post(
         "/v1/endpoints",
-        json=endpoint_body(private_hd_xpub=XPUB, prepaid_only=False, price_sompi=100_000_000),
+        json=endpoint_body(private_hd_xpub=fingerprint_alias(), prepaid_only=False, price_sompi=100_000_000),
         headers=auth,
     )
     assert (again.status_code, again.json()["error"]) == (422, "private_hd_xpub_invalid"), again.text
@@ -818,8 +833,9 @@ async def _weather_id(maker: async_sessionmaker[AsyncSession]) -> str:
         return str((await session.execute(select(Endpoint.id).where(Endpoint.slug == "weather"))).scalar_one())
 
 
+@pytest.mark.parametrize("returning", [XPUB, fingerprint_alias()], ids=["same", "fingerprint-alias"])
 async def test_clearing_and_resetting_the_xpub_continues_the_index(
-    client: httpx.AsyncClient, private_shop: Seed, sessionmaker: async_sessionmaker[AsyncSession]
+    returning: str, client: httpx.AsyncClient, private_shop: Seed, sessionmaker: async_sessionmaker[AsyncSession]
 ) -> None:
     """(a) PATCH private_hd_xpub null, then the same xpub again: the index continues, no address is reused."""
     auth = bearer(private_shop.api_key)
@@ -833,7 +849,7 @@ async def test_clearing_and_resetting_the_xpub_continues_the_index(
     )
     assert cleared.status_code == 200, cleared.text
     again = await client.patch(
-        f"/v1/endpoints/{weather_id}", json={"private_402_enabled": True, "private_hd_xpub": XPUB}, headers=auth
+        f"/v1/endpoints/{weather_id}", json={"private_402_enabled": True, "private_hd_xpub": returning}, headers=auth
     )
     assert again.status_code == 200, again.text
     assert await next_index(sessionmaker) == 2
@@ -841,8 +857,9 @@ async def test_clearing_and_resetting_the_xpub_continues_the_index(
     assert required.payTo == derive_receive_address(XPUB, 2).address
 
 
+@pytest.mark.parametrize("returning", [XPUB, fingerprint_alias()], ids=["same", "fingerprint-alias"])
 async def test_changing_the_xpub_away_and_back_continues_the_index(
-    client: httpx.AsyncClient, private_shop: Seed, sessionmaker: async_sessionmaker[AsyncSession]
+    returning: str, client: httpx.AsyncClient, private_shop: Seed, sessionmaker: async_sessionmaker[AsyncSession]
 ) -> None:
     """(b) X to Y to X: X comes back at the high-water index, and Y stays reserved for this endpoint."""
     auth = bearer(private_shop.api_key)
@@ -851,12 +868,12 @@ async def test_changing_the_xpub_away_and_back_continues_the_index(
     await challenge(client)
     await challenge(client)
     weather_id = await _weather_id(sessionmaker)
-    for xpub in (OTHER_ACCOUNT_XPUB, XPUB):
+    for xpub in (OTHER_ACCOUNT_XPUB, returning):
         moved = await client.patch(f"/v1/endpoints/{weather_id}", json={"private_hd_xpub": xpub}, headers=auth)
         assert moved.status_code == 200, moved.text
     assert await next_index(sessionmaker) == 2
     _, required = await challenge(client)
-    assert required.payTo == derive_receive_address(XPUB, 2).address
+    assert required.payTo == derive_receive_address(returning, 2).address
     taken = await client.post(
         "/v1/endpoints",
         json=endpoint_body(private_hd_xpub=OTHER_ACCOUNT_XPUB, prepaid_only=False, price_sompi=100_000_000),
@@ -865,8 +882,9 @@ async def test_changing_the_xpub_away_and_back_continues_the_index(
     assert (taken.status_code, taken.json()["error"]) == (422, "private_hd_xpub_invalid"), taken.text
 
 
+@pytest.mark.parametrize("returning", [XPUB, fingerprint_alias()], ids=["same", "fingerprint-alias"])
 async def test_a_cleared_xpub_cannot_be_saved_on_a_new_endpoint(
-    client: httpx.AsyncClient, private_shop: Seed, sessionmaker: async_sessionmaker[AsyncSession]
+    returning: str, client: httpx.AsyncClient, private_shop: Seed, sessionmaker: async_sessionmaker[AsyncSession]
 ) -> None:
     """(c) Clear the xpub, then create a new endpoint with it (either form): refused, it stays reserved."""
     auth = bearer(private_shop.api_key)
@@ -878,7 +896,7 @@ async def test_a_cleared_xpub_cannot_be_saved_on_a_new_endpoint(
         f"/v1/endpoints/{weather_id}", json={"private_402_enabled": False, "private_hd_xpub": None}, headers=auth
     )
     assert cleared.status_code == 200, cleared.text
-    for xpub in (XPUB, xpub_variant(version="0390a241")):
+    for xpub in (returning, xpub_variant(version="0390a241")):
         created = await client.post(
             "/v1/endpoints",
             json=endpoint_body(private_hd_xpub=xpub, prepaid_only=False, price_sompi=100_000_000),
