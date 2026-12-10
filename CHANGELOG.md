@@ -4,6 +4,20 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
 
 ## Unreleased
 
+### Added: JS channel buyer p2b and review fixes
+
+- `packages/js-client` `ChannelBuyer` opens a kasgate-channels-v1 funding transaction (params pins, local redeem,
+  covenant genesis, write-ahead store, register, recover). The injected signer's output is checked against the built
+  transaction before any store write or broadcast (`ChannelSignerError`). `abandon(covenantId)` unblocks `open` when the
+  covenant output is absent and a funding input was spent elsewhere. `recover` treats already-in-mempool or already-accepted
+  submit errors as success and waits for the covenant UTXO when the node reports a different transaction id. An in-process
+  store lock serializes buyers that share a store object (one process per file-backed store). Feerate parsing matches the
+  Python `int()` truncate; a non-finite estimate is `RpcError`.
+- The Python `ChannelBuyer` register path treats `409 channel_exists` as idempotent success after the funding outpoint
+  has been verified, matching the JS client. JS `recover` may rebroadcast the exact stored signed funding transaction
+  when the UTXO is not yet visible; Python `register` does not. `docs/CONTRACTS.md` now defines the
+  `{error: "channel_exists", message}` body and that recover may rebroadcast the stored transaction only.
+
 ### Added: channel_price_sompi params and verifier tests (KasRelay P3 c3)
 
 - New `apps/gateway/tests/test_channel_price_c3.py` (tests only). Pins `close_fee` at the 1,333,333,333 /
