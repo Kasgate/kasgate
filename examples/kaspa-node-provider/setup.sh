@@ -183,6 +183,9 @@ trap 'rm -f "$tmp"' EXIT
   printf 'RELAY_TX_SUBMIT_RATE_PER_SECOND=%s\n' "$(old RELAY_TX_SUBMIT_RATE_PER_SECOND | grep -E '^[0-9]+$' || echo 1)"
   printf 'RELAY_TX_SUBMIT_BURST=%s\n' "$(old RELAY_TX_SUBMIT_BURST | grep -E '^[0-9]+$' || echo 2)"
   printf 'RELAY_UPSTREAM_TIMEOUT_SECONDS=%s\n' "$(old RELAY_UPSTREAM_TIMEOUT_SECONDS | grep -E '^[0-9]+$' || echo 10)"
+  if [[ "$NETWORK" == "testnet-10" && "$(old RELAY_PRIVATE402_KEY_FILE)" =~ ^/[A-Za-z0-9._/-]+$ ]]; then
+    printf 'RELAY_PRIVATE402_KEY_FILE=%s\n' "$(old RELAY_PRIVATE402_KEY_FILE)"
+  fi
   if [[ -n "$(old KASPAD_IMAGE)" ]]; then printf 'KASPAD_IMAGE=%s\n' "$(old KASPAD_IMAGE)"; fi
   if [[ -n "$(old KASRELAY_BACKEND_SUBNET)" ]]; then printf 'KASRELAY_BACKEND_SUBNET=%s\n' "$(old KASRELAY_BACKEND_SUBNET)"; fi
   if [[ -n "$(old KASPAD_BACKEND_IP)" ]]; then printf 'KASPAD_BACKEND_IP=%s\n' "$(old KASPAD_BACKEND_IP)"; fi

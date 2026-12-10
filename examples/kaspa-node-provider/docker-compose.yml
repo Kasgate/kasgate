@@ -47,6 +47,11 @@ services:
       RELAY_TX_SUBMIT_RATE_PER_SECOND: ${RELAY_TX_SUBMIT_RATE_PER_SECOND:-1}
       RELAY_TX_SUBMIT_BURST: ${RELAY_TX_SUBMIT_BURST:-2}
       RELAY_UPSTREAM_TIMEOUT_SECONDS: ${RELAY_UPSTREAM_TIMEOUT_SECONDS:-10}
+      # Optional Private 402 (testnet-10 only): path of the relay's X25519 key inside relay-keys.
+      RELAY_PRIVATE402_KEY_FILE: ${RELAY_PRIVATE402_KEY_FILE:-}
+    volumes:
+      # Holds the Private 402 key file, owned by the relay user (mode 600). Never in the image.
+      - relay-keys:/srv/keys
     ports:
       - "${RELAY_PUBLIC_PORT:?run ./setup.sh first}:8080"
     networks:
@@ -67,3 +72,4 @@ networks:
 
 volumes:
   kaspad-data: {}
+  relay-keys: {}
