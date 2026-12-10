@@ -272,6 +272,13 @@ async with KasGateClient(PRIVATE_KEY_HEX, private_mode=True) as client:   # or p
 - Fail closed: a non-402 response to an encrypted request that lacks `X-KasGate-Encrypted: 1` or fails decryption/AAD
   raises `PrivateResponseInvalid` (`status`, gateway `code`); its body is never returned. Gateway 402s (the payment challenge, before the request is opened) stay plaintext; a handler 402 arrives
   as HTTP 200 with the handler body and `private_call_of(response).upstream_status == 402`.
+  `upstream-status` is valid only on an outer HTTP 200, as a 3-digit string from 100 to 599. Only "402" may come with a
+  non-empty body; for any other value the body must be empty. Any other combination raises `PrivateResponseInvalid`.
+- A settled payment is never paid twice: after a paid send, a 402 that carries `PAYMENT-RESPONSE` or `X-KasGate-Receipt`
+  (and, in private `prepaid_request`, `X-KasGate-Prepaid-Receipt`) raises `PaymentRejectedError` with `error.settled` True
+  instead of re-challenging; a gateway `payment_expired` carries none of them and keeps its single re-challenge. A caller
+  that reserves budget around a paid call must **commit** the reservation when `error.settled` is True (the money was
+  spent) and release it only otherwise. `carries_settlement_receipt(response)` is the same check for a bare response.
 - Receipts are verified over the envelope bytes as received: `verify_receipt(receipt, response, pubkey)` (or
   `receipt_body_of(response)`); `PaymentReceipt.response_sha256` is the envelope digest.
 - Works for `request`, `prepaid_request` and `trial_request` (the signed body hash covers the envelope, so trial calls are

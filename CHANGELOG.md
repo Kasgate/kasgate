@@ -37,6 +37,14 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
   Defense in depth in `KasGateClient`: after a paid send, a 402 that carries `PAYMENT-RESPONSE` means the payment settled and
   raises `PaymentRejectedError` (inputs quarantined) instead of re-challenging; a gateway `payment_expired` without a receipt keeps
   its single re-challenge. The guard is shared with non-private calls. Vectors unchanged.
+- Review fixes (full checklist): a 402 that carries `X-KasGate-Receipt` after a paid send now counts as settled like
+  `PAYMENT-RESPONSE` (no re-challenge, `PaymentRejectedError`). `PaymentRejectedError.settled` and `PaymentReceiptError.settled`
+  (new `carries_settlement_receipt(response)`) tell a caller that reserves budget to commit, not release, a reservation
+  when a paid send ended in an error that carries `PAYMENT-RESPONSE`, `X-KasGate-Receipt` or `X-KasGate-Prepaid-Receipt`.
+  In private mode, `prepaid_request` raises `PaymentRejectedError` for a 402 that carries `X-KasGate-Prepaid-Receipt` instead
+  of returning it as data (outside private mode the answer is unchanged). The buyer enforces the `upstream-status` rule:
+  valid only on outer HTTP 200 as a 3-digit string from 100 to 599, a body only with "402", otherwise
+  `PrivateResponseInvalid`; `Private402Seller` only emits those combinations. Vectors unchanged.
 
 ### Added: Private 402 contract (Phase 4A PR 1, CONTRACTS only)
 
