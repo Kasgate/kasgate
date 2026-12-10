@@ -54,6 +54,31 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
   instead of releasing it, and the tool error says the payment settled; errors without a receipt still release.
   New tests: MCP settled 402 (`PAYMENT-RESPONSE` and `X-KasGate-Receipt`), receipt error, hash mismatch, private-invalid flag, unsettled release; a private prepaid handler 402 end to end.
 
+### Added: JS client Private 402 (Phase 4A PR 5)
+
+- `packages/js-client` implements kasgate-private-402-v1 from [docs/CONTRACTS.md](docs/CONTRACTS.md), testnet-10
+  only: the `{v, kid, epk, n, ct}` envelope (base64url without padding, strict decode), X25519 + HKDF-SHA256 +
+  ChaCha20-Poly1305 (`@noble/ciphers` added), the request KDF and the HPKE Auth-style response KDF, all-zero
+  rejection on every DH, request/response AAD (trailing bare `?` dropped, response bound to the status and the
+  request envelope SHA-256), and the inner `{h, b}` rules.
+- `KasGateClient` `privateMode` (client or per call): the seller key comes from `/v1/catalog/{slug}`,
+  `/v1/directory` or a pinned pubkey, with no probe request; pubkey and kid checks, differing copies and optional pins
+  (`private402Pin`, `privateKeyPins`) fail closed with `PrivateKeyMismatch`; no key and no pin is
+  `PrivateModeUnavailable` with nothing sent. A fresh envelope per send, including bodyless GET/DELETE; private GETs use
+  node:http(s) unless a custom fetch is given (outside Node without one: `PrivateModeUnavailable`). Private
+  requests never follow redirects (a 3xx is `PrivateResponseInvalid`). Non-402 responses without `X-KasGate-Encrypted: 1` or failing
+  decryption raise `PrivateResponseInvalid` (status and gateway code). Receipts are hashed over the envelope
+  bytes (`receiptBodyBytes`); existing receipts and verifiers are unchanged. Trials are refused and `ChannelBuyer`
+  calls stay plaintext in 4A.
+- `private402Seller` seller helper (key from a local file, fetch-style, `node()` and `raw()` entries) with
+  plaintext 400 `private_request_target_missing`, encrypted 400 `private_envelope_invalid`, upstream 1xx/204/205/304 as 200 with
+  `upstream-status` (3-digit, 100-599, checked on parse and emit; valid only on outer HTTP 200, with an empty b unless "402", enforced by the buyer as PrivateResponseInvalid), a handler 402 on an opened request returned as an encrypted 200 with upstream-status 402 (only the gateway challenge is plaintext),
+  buffered responses and no body logging. It never throws or crashes the process: a bad method, URL or Host is a
+  plaintext 400, a handler failure an encrypted 500 `internal_error` once the request was opened, and oversized
+  bodies a 413 in every entry. Key files that are 32 hex characters (truncated hex) are rejected, and group- or
+  world-readable key files draw a warning that never includes the key. Test vectors come from an independent Python
+  implementation (`scripts/gen-private402-vectors.py`). No gateway, payment-path or Python SDK change.
+
 ### Added: Private 402 contract (Phase 4A PR 1, CONTRACTS only)
 
 - New section "CONTRACT kasgate-private-402-v1" in [docs/CONTRACTS.md](docs/CONTRACTS.md): envelope format and AAD,
@@ -72,6 +97,14 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
   failed debits and `GET /v1/quote/{slug}`, `X-KasGate-Private-Index`), and 01's follow-up rulings (buyer never
   resends envelope bytes, no-body list GET/DELETE, enabled check before the HEAD/OPTIONS method check, seller records
   and checks every received index on chain instead of a fixed gap-limit scan). Testnet-10 only. No code and no migration; migration 0018 is PR 2.
+
+### Added: ZK receipts testnet trial (Phase 4A PR 8, research only)
+
+- New `research/zk-receipts/`: a gnark Groth16 (BN254) circuit (591,176 constraints) proving that a public root commits
+  to N kasgate-receipt-v1 digests (1 <= N <= 8; digest = SHA-256 of the JCS signed bytes), a trial-only single-party
+  setup (VK committed, proving key pinned by hash), vectors from the committed fixture receipts, an offline verifier
+  test, and an offline builder/dry-run for the TN10 `OpZkPrecompile` tag 0x20 verification transaction (not broadcast).
+  Receipt signatures are still verified off-chain. No gateway, SDK, receipt or payment-path change.
 
 ### Added: JS channel buyer p2b and review fixes
 
