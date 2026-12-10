@@ -3,6 +3,7 @@
 import asyncio
 import hmac
 import json
+import logging
 import re
 from typing import Any
 from urllib.parse import unquote
@@ -15,6 +16,8 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.config import Settings
+from app.private402 import SellerKey
+from app.private_hook import Private402Hook
 from app.ratelimit import TokenBucket
 from app.wrpc import (
     UpstreamError,
@@ -102,8 +105,15 @@ class Gate:
         await self.app(scope, receive, send)
 
 
-def create_app(settings: Settings | None = None, client: WrpcClient | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    client: WrpcClient | None = None,
+    private_key: SellerKey | None = None,
+) -> FastAPI:
     cfg = settings or Settings()
+    key = private_key
+    if key is None and cfg.private402_key_file is not None:
+        key = SellerKey.from_file(cfg.private402_key_file)
     wrpc: WrpcClient = client or WebsocketWrpcClient(
         cfg.kaspad_wrpc_url, cfg.upstream_timeout_seconds
     )
@@ -192,5 +202,10 @@ def create_app(settings: Settings | None = None, client: WrpcClient | None = Non
         res = await wrpc.call("submitTransaction", {"transaction": tx, "allowOrphan": False})
         return JSONResponse(res)
 
+    # Gate (auth, path, method, rate limit) runs first; then the Private 402 hook opens encrypted
+    # requests so the routes, and kaspad behind them, see plaintext.
+    app.add_middleware(Private402Hook, key=key)
     app.add_middleware(Gate, settings=cfg)
+    if key is not None:
+        logging.getLogger("kasrelay.private402").info("private402: enabled, kid=%s", key.kid)
     return app
