@@ -31,6 +31,7 @@ from app.feeds import router as feeds_router
 from app.kaspa_engine import engine as kaspa_engine
 from app.ledger import LedgerWorker
 from app.node_health import NodeHealthJob
+from app.openapi_spec import router as openapi_spec_router
 from app.oracle import KasUsdOracle
 from app.pay_checkout import router as pay_checkout_router
 from app.prepaid import router as prepaid_router
@@ -177,6 +178,7 @@ def create_app() -> FastAPI:
     app.include_router(channels_router)
     app.include_router(channels_merchant_router)
     app.include_router(pay_checkout_router)
+    app.include_router(openapi_spec_router)
 
     @app.exception_handler(RateLimited)
     async def rate_limited_handler(_request: Request, exc: RateLimited) -> JSONResponse:
