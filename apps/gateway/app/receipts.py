@@ -7,6 +7,7 @@ with `payment_kind: "channel"` and no `txid`. Both are signed with BIP-340 Schno
 and is not signed. Receipts are kept in Redis for 8 days (no table, so no migration).
 """
 
+import asyncio
 import hashlib
 import logging
 import os
@@ -329,7 +330,7 @@ class ReceiptStreamingResponse(StreamingResponse):
             await send({"type": "http.response.body", "body": data, "more_body": True})
         await send({"type": "http.response.body", "body": b"", "more_body": False})
         try:
-            receipt = self._sign(digest.hexdigest())
+            receipt = await asyncio.to_thread(self._sign, digest.hexdigest())
             if receipt is None:
                 return
             await store_receipt(self._redis, receipt)
@@ -396,7 +397,8 @@ async def finalize_settled_response(response: Response, request: Request, redis:
         response.headers[HEADER_RESPONSE_HASH] = body_hash
     if fingerprint is None:
         return response
-    receipt = sign_receipt(
+    receipt = await asyncio.to_thread(
+        sign_receipt,
         settings,
         endpoint_slug=endpoint_slug,
         request_sha256=fingerprint,
@@ -454,7 +456,8 @@ async def finalize_channel_response(
     if fingerprint is None:
         return response
     try:
-        receipt = sign_channel_receipt(
+        receipt = await asyncio.to_thread(
+            sign_channel_receipt,
             settings,
             endpoint_slug=endpoint_slug,
             request_sha256=fingerprint,

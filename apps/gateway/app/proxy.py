@@ -202,12 +202,16 @@ from app.security import (
     RATE_LIMIT_TRIAL_CALLS,
     RATE_LIMIT_UNPAID_PROXY,
     SelfFeedRejectedError,
+    UpstreamTargetForbiddenError,
     auth_domain,
     build_self_feed_client,
+    check_upstream_target,
     decrypt_headers,
     enforce_rate_limit,
     is_self_feed_request_url,
+    is_upstream_admin,
     rate_limit_subject,
+    resolves_to_own_ip,
     self_feed_target,
 )
 from app.webhooks import enqueue_event, settlement_event_data
@@ -598,6 +602,21 @@ async def _read_body(request: Request) -> bytes:
     return body
 
 
+async def _refuse_own_target(endpoint: Endpoint, url: httpx.URL) -> None:
+    """N6 at request time (covers endpoints stored before the check and the buyer's path suffix): never call the
+    gateway's own hostnames / IPs or any internal /_* path, unless the endpoint's merchant is admin-flagged."""
+    settings = get_settings()
+    built = str(url.copy_with(query=None))
+    try:
+        check_upstream_target(built, endpoint.merchant_id, settings)
+    except UpstreamTargetForbiddenError as exc:
+        raise RequestRejectedError(400, "bad_request", str(exc)) from exc
+    if not is_upstream_admin(endpoint.merchant_id, settings) and await resolves_to_own_ip(
+        url.host, url.port or (443 if url.scheme == "https" else 80), settings
+    ):
+        raise RequestRejectedError(400, "bad_request", "upstream_url may not target this gateway's own public IP")
+
+
 async def _prepare_upstream(request: Request, endpoint: Endpoint, path_suffix: str) -> PreparedUpstream:
     url = build_upstream_url(endpoint.upstream_url, path_suffix, request.url.query)
     settings = get_settings()
@@ -607,7 +626,9 @@ async def _prepare_upstream(request: Request, endpoint: Endpoint, path_suffix: s
         )
     except SelfFeedRejectedError as exc:
         raise RequestRejectedError(400, "bad_request", str(exc)) from exc
-    if own_feed is not None:
+    if own_feed is None:
+        await _refuse_own_target(endpoint, url)
+    else:
         url = own_feed
     try:
         merchant_headers = decrypt_headers(endpoint.upstream_headers_encrypted)
@@ -2292,7 +2313,9 @@ async def _pay_with_exact_v2(
             method, resource_url(request), _request_body_text(prepared.body), payment_requirements_hash(requirement)
         )
         # Pure checks first, without expiry so an idempotent retry of a settled payment can still be recognised.
-        checked = engine.verify_exact_v2(payment, requirement, request_hash=request_hash, check_expiry=False)
+        checked = await asyncio.to_thread(
+            engine.verify_exact_v2, payment, requirement, request_hash=request_hash, check_expiry=False
+        )
     except PaymentVerificationError as exc:
         if stored is None and not isinstance(exc, RpcUnavailableError):
             return await _unknown_exact_offer(request, redis, endpoint, merchant_address, oracle)
@@ -3110,7 +3133,9 @@ async def _pay_with_channel(
                 request, redis, offer, "channel_not_found", "no channel with this covenant_id for this endpoint"
             )
         try:
-            accepted = check_voucher(snapshot_of(channel), voucher, channel.price_sompi, current_daa)
+            accepted = await asyncio.to_thread(
+                check_voucher, snapshot_of(channel), voucher, channel.price_sompi, current_daa
+            )
         except VoucherRejected as exc:
             snapshot_offer = channel_snapshot_offer(offer, channel.price_sompi)
             await session.rollback()

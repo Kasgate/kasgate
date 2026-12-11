@@ -1106,7 +1106,8 @@ async def _issue_receipt(
         if secret is None:
             return None
         # Sandbox receipts are returned only with the session: never stored for GET /v1/receipts/{id}.
-        return sign_sandbox_receipt(
+        return await asyncio.to_thread(
+            sign_sandbox_receipt,
             secret,
             endpoint_slug=receipt_endpoint_slug(session),
             request_sha256=request_sha256,
@@ -1114,7 +1115,8 @@ async def _issue_receipt(
             reference=reference,
             settled_at=settled_at,
         )
-    receipt = sign_receipt(
+    receipt = await asyncio.to_thread(
+        sign_receipt,
         settings,
         endpoint_slug=receipt_endpoint_slug(session),
         request_sha256=request_sha256,

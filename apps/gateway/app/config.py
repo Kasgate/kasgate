@@ -1,5 +1,6 @@
 import ipaddress
 import math
+import uuid
 from datetime import UTC, datetime
 from decimal import Decimal
 from functools import lru_cache
@@ -52,6 +53,14 @@ class Settings(BaseSettings):
     # Loopback port of this gateway's own listener (the Dockerfile serves on 8000): where a paid-feed endpoint whose
     # upstream_url is this gateway's own public origin + /internal/feeds/* is called instead of the public hairpin.
     self_feed_port: int = Field(default=8000, ge=1, le=65535)
+    # N6 (SSRF to the gateway itself): a merchant upstream may not target the gateway's own public origin, hostnames
+    # or IPs, nor any internal /_* path (/_kasrelay/, /_gatekeeper/, /_demo-seller/, ...). The clean self-feed URL
+    # (PUBLIC_BASE_URL + /internal/feeds/...) stays allowed. Merchants listed in UPSTREAM_ADMIN_MERCHANT_IDS are the
+    # explicitly admin-flagged platform accounts (GateKeeper, demo seller, KasRelay) that may.
+    kasgate_public_origin: str | None = None
+    gateway_public_hostnames: list[str] = ["gw-kasgate.dagvault.io", "kasgate.dagvault.io"]
+    gateway_public_ips: list[str] = []
+    upstream_admin_merchant_ids: list[uuid.UUID] = []
     cors_origins: list[str] = ["http://localhost:3000"]
     payment_max_age_seconds: int = Field(default=120, ge=10, le=3600)
     settlement_mode: Literal["accepted", "mempool"] = "accepted"

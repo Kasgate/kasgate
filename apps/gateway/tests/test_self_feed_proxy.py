@@ -5,6 +5,7 @@ path is rewritten to http://127.0.0.1:<port>/internal/feeds/...; every other URL
 an untrusted endpoint) keeps going through the SSRF-guarded upstream client, which refuses loopback.
 """
 
+import json
 from typing import Any
 
 import httpx
@@ -263,9 +264,6 @@ async def test_prepare_marks_only_the_own_origin_feed_as_self_feed(override_sett
         "http://127.0.0.1:8000/internal/feeds/kaspa-network",
         "https://gw-kasgate.dagvault.io.evil.com/internal/feeds/kaspa-network",
         "https://gw-kasgate.dagvault.io@evil.com/internal/feeds/kaspa-network",
-        "https://gw-kasgate.dagvault.io/v1/health",
-        "http://gw-kasgate.dagvault.io/internal/feeds/kaspa-network",
-        "https://gw-kasgate.dagvault.io:8443/internal/feeds/kaspa-network",
     ],
 )
 async def test_prepare_never_marks_other_upstreams_as_self_feed(
@@ -276,6 +274,24 @@ async def test_prepare_never_marks_other_upstreams_as_self_feed(
     assert prepared.self_feed is False
     assert prepared.url.host != "127.0.0.1" or str(prepared.url).startswith("http://127.0.0.1:8000/internal/feeds/")
     assert prepared.url == build_upstream_url(upstream_url, "", "")  # untouched: the guarded client decides
+
+
+@pytest.mark.parametrize(
+    "upstream_url",
+    [
+        "https://gw-kasgate.dagvault.io/v1/health",
+        "http://gw-kasgate.dagvault.io/internal/feeds/kaspa-network",
+        "https://gw-kasgate.dagvault.io:8443/internal/feeds/kaspa-network",
+    ],
+)
+async def test_prepare_refuses_own_origin_non_feed_upstreams(
+    override_settings: SettingsOverride, upstream_url: str
+) -> None:
+    """N6: the gateway's own hostname is never an upstream, except the exact clean self-feed URL."""
+    override_settings(public_base_url=OWN)
+    with pytest.raises(RequestRejectedError) as raised:
+        await _prepare_upstream(_request(), _endpoint(upstream_url), "")
+    assert raised.value.status_code == 400
 
 
 async def test_prepare_rejects_an_unclean_own_origin_feed_with_400(override_settings: SettingsOverride) -> None:
@@ -377,6 +393,29 @@ async def test_an_own_origin_non_feed_path_still_uses_the_regular_upstream_clien
     await seed_endpoint(
         sessionmaker, slug="notfeed", upstream_url="http://gateway.test/v1/health", headers={FEED_HEADER: FEED_SECRET}
     )
+
+    def never(*_args: object, **_kwargs: object) -> httpx.AsyncClient:
+        raise AssertionError("the loopback client must not be used")
+
+    monkeypatch.setattr(proxy, "build_self_feed_client", never)
+    headers = await paid_headers(client, "fd" * 32, "notfeed")
+    response = await client.get("/p/notfeed", headers=headers)
+    # N6: an own-origin non-feed upstream is refused before any payment is taken or any upstream is called.
+    assert response.status_code == 400
+    assert upstream.requests == []
+
+
+async def test_an_admin_flagged_own_origin_non_feed_path_uses_the_regular_upstream_client(
+    client: httpx.AsyncClient,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    upstream: Upstream,
+    monkeypatch: pytest.MonkeyPatch,
+    override_settings: SettingsOverride,
+) -> None:
+    seed = await seed_endpoint(
+        sessionmaker, slug="notfeed", upstream_url="http://gateway.test/v1/health", headers={FEED_HEADER: FEED_SECRET}
+    )
+    override_settings(upstream_admin_merchant_ids=json.dumps([str(seed.merchant_id)]))
 
     def never(*_args: object, **_kwargs: object) -> httpx.AsyncClient:
         raise AssertionError("the loopback client must not be used")
