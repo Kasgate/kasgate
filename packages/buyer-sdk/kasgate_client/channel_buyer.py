@@ -347,8 +347,14 @@ class ChannelBuyer:
     async def _register(self, record: ChannelRecord) -> str:
         """POST /v1/channels with a buyer-signed open request; returns the gateway's channel id.
 
-        The request carries `buyer_sig` (over exactly the fields it sends) and `expected_price_sompi` (the price the
-        SDK saw in GET /v1/channels/params, i.e. `record.price_sompi`). The answer must echo the requested slug and
+        The request carries `buyer_sig` (over exactly the fields it sends), `expected_price_sompi` (the price the
+        SDK saw in GET /v1/channels/params, i.e. `record.price_sompi`) and `merchant_pubkey`: the key of the channel
+        params this channel was compiled and funded with (`record.params`, the snapshot taken at `open`, so
+        `register` recovery sends the same key). `GET /v1/channels/params` returns that field on every endpoint:
+        a fresh per-channel key on a Private 402 endpoint (where `POST /v1/channels` requires it) and the
+        endpoint's static key otherwise (where the gateway accepts it only when it is that key). The signature
+        covers it exactly as sent; a malformed value raises `ChannelProtocolError` before anything is signed or
+        sent. The answer must echo the requested slug and
         that price, for a 201 and for a `409 channel_exists` alike; anything else raises before a voucher is signed,
         and the funded channel stays recorded locally (status `funded`) so it can be refunded after the timeout."""
         body = ChannelOpenRequest.signed(
@@ -358,6 +364,7 @@ class ChannelBuyer:
             output_index=record.output_index,
             buyer_pubkey=record.buyer_pubkey,
             capacity_sompi=record.capacity_sompi,
+            merchant_pubkey=record.params.merchant_pubkey,
             expected_price_sompi=record.price_sompi,
         ).to_json_body()
         for attempt in range(OPEN_RETRIES):

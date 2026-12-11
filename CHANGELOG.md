@@ -12,7 +12,10 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
   `{channel_id, slug, price_sompi}` and a `409 channel_exists` must carry the recorded `slug` and `price_sompi`; both
   have to equal the requested slug and the params price, otherwise the SDK raises `ChannelProtocolError` before signing
   any voucher and keeps the funded channel for a refund. Shared vectors: `packages/buyer-sdk/tests/vectors/channel_open_v1.json`.
-  Lands together with the gateway change that requires `buyer_sig`; the JS client is not updated yet.
+  The open request also carries the `merchant_pubkey` of the channel params the channel was funded with (a per-channel key on a
+  Private 402 endpoint, where the gateway requires it; the static key otherwise), signed as the last line of the message; `register`
+  recovery sends the stored one. A malformed params key fails closed before funding. Lands together with the gateway change that
+  requires `buyer_sig`; the JS client is not updated yet, so it cannot open channels on a gateway that requires the signature.
 
 ### Added: Private 402 demo seller example (testnet-10)
 

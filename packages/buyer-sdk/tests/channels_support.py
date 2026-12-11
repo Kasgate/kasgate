@@ -47,6 +47,7 @@ OTHER_PUB = xonly_pubkey_hex(kaspa.PrivateKey(OTHER_KEY))
 BUYER_ADDRESS = (
     kaspa.PrivateKey(BUYER_KEY).to_public_key().to_address("testnet").to_string()
 )
+PRIVATE_CHANNEL_PUB = OTHER_PUB  # stands in for a per-channel derived x-only key; differs from MERCHANT_PUB
 PRICE = 60_000_000
 SLUG = "demo"
 CAPACITY = 500_000_000
@@ -142,9 +143,20 @@ class FakeChain:
 class FakeGateway:
     """Mocked KasGate gateway: params, open, voucher-paid proxy and the merchant `latest` API."""
 
-    def __init__(self, chain: FakeChain, price: int = PRICE) -> None:
+    def __init__(
+        self, chain: FakeChain, price: int = PRICE, *, private: bool = False
+    ) -> None:
         self.chain = chain
         self.params = gateway_params(price)
+        # Private 402 endpoint (kasgate-private-402-v1): GET /v1/channels/params hands out a per-channel derived key
+        # (not the endpoint's static MERCHANT_PUB) and POST /v1/channels REQUIRES that key as merchant_pubkey.
+        self.private = private
+        if private:
+            self.params = ChannelParamsOut(
+                merchant_pubkey=PRIVATE_CHANNEL_PUB,
+                treasury_address=TREASURY,
+                price_sompi=price,
+            )
         self.channels: dict[str, dict[str, Any]] = {}
         self.lock = asyncio.Lock()
         self.requests: list[httpx.Request] = []
@@ -155,6 +167,7 @@ class FakeGateway:
         self.drop_request_once = False  # lose the request before the gateway sees it
         self.force_reject: tuple[int, dict[str, Any]] | None = None
         self.params_override: dict[str, Any] | None = None
+        self.params_drop: set[str] = set()  # fields removed from the served params
         self.channel_id_override: str | None = None
         self.status = "open"
         self.api_key = API_KEY
@@ -180,6 +193,8 @@ class FakeGateway:
         if path == "/v1/channels/params":
             body = self.params.model_dump(mode="json")
             body.update(self.params_override or {})
+            for name in self.params_drop:
+                body.pop(name, None)
             body["unknown_future_field"] = {"x": 1}
             return httpx.Response(200, json=body)
         if path == "/v1/channels" and request.method == "POST":
@@ -202,7 +217,21 @@ class FakeGateway:
             "buyer_sig",
             "expected_price_sompi",
         }
-        # the gateway side: verify buyer_sig over merchant_pubkey EXACTLY as sent, then the expected price
+        # the gateway side (mirrors main's open_channel): a private endpoint requires the issued per-channel key; an
+        # ordinary one takes merchant_pubkey only when it equals the endpoint's static key
+        if self.private and "merchant_pubkey" not in body:
+            return httpx.Response(
+                422, json={"error": "private_channel_key_unknown", "message": "send it"}
+            )
+        if (
+            "merchant_pubkey" in body
+            and body["merchant_pubkey"] != self.params.merchant_pubkey
+        ):
+            return httpx.Response(
+                422,
+                json={"error": "merchant_pubkey_mismatch", "message": "not this key"},
+            )
+        # verify buyer_sig over merchant_pubkey EXACTLY as sent, then the expected price
         digest = OPEN_REF.open_digest(OPEN_REF.open_message(body))
         if not OPEN_REF.schnorr_verify(
             digest,

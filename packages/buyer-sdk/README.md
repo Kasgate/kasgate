@@ -225,7 +225,12 @@ async with ChannelBuyer(BUYER_KEY_HEX, "https://gateway.example", max_spend_per_
   `SHA256(SHA256(tag) || SHA256(tag) || message)` with `tag = "KasGate-Channel-Open-v1"` (the `voucher_digest` construction),
   and `message` is these lines joined by LF, no trailing LF: `kasgate-channel-open-v1`, `testnet-10`, `slug`, `funding_txid`,
   `output_index` (decimal), `buyer_pubkey`, `capacity_sompi` (decimal), `merchant_pubkey` (the 64 lowercase hex exactly as the request
-  sends it, or an empty line when the request has none; the SDK does not send it today, so its message ends with an LF).
+  sends it, or an empty line when the request has none). `ChannelBuyer.open` and `register` send the `merchant_pubkey` of the
+  channel params the channel was compiled and funded with (the snapshot stored in the channel record, so recovery sends the same key) and
+  sign it as the last line. `GET /v1/channels/params` returns that field for every endpoint: a per-channel key on a Private 402
+  endpoint (where `POST /v1/channels` requires it) and the endpoint's static key otherwise (the gateway accepts it only when it
+  is that key). A malformed value (not 64 lowercase hex) raises `ChannelProtocolError` before anything is funded, signed or sent.
+  The request-level helpers still leave the field out of the JSON, and sign the empty line, when it is not passed.
   Build it with `channel_open_message` / `channel_open_digest` / `ChannelOpenRequest.signed`. Shared vectors with a fixed key,
   with and without `merchant_pubkey`: `tests/vectors/channel_open_v1.json` (generator `tests/vectors/gen_channel_open_v1.py`).
   The answer must echo what was asked: the `201` body `{channel_id, slug, price_sompi}` and a `409 channel_exists` body (which

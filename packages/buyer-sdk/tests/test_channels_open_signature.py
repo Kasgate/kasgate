@@ -19,6 +19,7 @@ from channels_support import (
     MERCHANT_PUB,
     OPEN_REF,
     PRICE,
+    PRIVATE_CHANNEL_PUB,
     SLUG,
     FakeChain,
     FakeGateway,
@@ -249,14 +250,161 @@ async def test_open_posts_a_signed_request_with_the_params_price(env: Env) -> No
         "capacity_sompi",
         "buyer_sig",
         "expected_price_sompi",
-    }  # merchant_pubkey is not sent, so the signed last line is empty
+        "merchant_pubkey",
+    }  # the params' merchant_pubkey is sent and signed as the last line
+    assert body["merchant_pubkey"] == MERCHANT_PUB == record.params.merchant_pubkey
     assert body["expected_price_sompi"] == PRICE and isinstance(
         body["expected_price_sompi"], int
     )
     assert body["funding_txid"] == record.funding_txid and body["slug"] == SLUG
     assert len(body["buyer_sig"]) == 128 and verifies(body)
-    assert OPEN_REF.open_message(body).endswith(b"\n")
+    assert OPEN_REF.open_message(body).endswith(b"\n" + MERCHANT_PUB.encode())
     assert record.status == "open"
+
+
+def private_env(env: Env) -> Env:
+    """The same environment against a Private 402 endpoint: params hand out a per-channel key that the open requires."""
+    env.gw.private = True
+    env.gw.params = env.gw.params.model_copy(
+        update={"merchant_pubkey": PRIVATE_CHANNEL_PUB}
+    )
+    return env
+
+
+async def test_private_402_open_sends_and_signs_the_per_channel_key(env: Env) -> None:
+    private_env(env)
+    assert PRIVATE_CHANNEL_PUB != MERCHANT_PUB
+    record = await env.buyer.open(SLUG, CAPACITY)
+    (body,) = env.gw.open_bodies
+    # the key from the params response (the one the script was compiled with) is sent as-is and signed as line 8
+    assert body["merchant_pubkey"] == PRIVATE_CHANNEL_PUB == record.params.merchant_pubkey
+    assert OPEN_REF.open_message(body).split(b"\n")[-1] == PRIVATE_CHANNEL_PUB.encode()
+    assert verifies(body) and record.status == "open"
+    # the signature is bound to that key: swapping or dropping it invalidates buyer_sig
+    assert not verifies({**body, "merchant_pubkey": MERCHANT_PUB})
+    assert not verifies({k: v for k, v in body.items() if k != "merchant_pubkey"})
+
+
+async def test_private_402_register_recovery_sends_the_original_per_channel_key(
+    env: Env,
+) -> None:
+    private_env(env)
+    real_submit = env.chain.submit
+
+    async def lying_submit(tx: object) -> str:
+        await real_submit(tx)
+        return "ee" * 32
+
+    env.chain.submit = lying_submit  # type: ignore[method-assign]
+    with pytest.raises(Exception, match="kasgate-channel register"):
+        await env.buyer.open(SLUG, CAPACITY)
+    (cid,) = env.buyer._store.list_ids()
+    env.chain.submit = real_submit  # type: ignore[method-assign]
+    # a later params call would hand out ANOTHER key: recovery must use the stored one the channel was funded with,
+    # so it must not fetch params at all
+    async def no_params(slug: str) -> object:
+        raise AssertionError("register must not fetch fresh params")
+
+    env.buyer.fetch_params = no_params  # type: ignore[method-assign]
+    record = await env.buyer.register(cid)
+    (body,) = env.gw.open_bodies
+    assert body["merchant_pubkey"] == PRIVATE_CHANNEL_PUB == record.params.merchant_pubkey
+    assert verifies(body)
+    assert OPEN_REF.open_message(body).endswith(b"\n" + PRIVATE_CHANNEL_PUB.encode())
+
+
+async def test_ordinary_endpoint_registration_still_works_with_its_static_key(
+    env: Env,
+) -> None:
+    # main's gateway takes merchant_pubkey on an ordinary endpoint when it equals the static key
+    record = await env.buyer.open(SLUG, CAPACITY)
+    (body,) = env.gw.open_bodies
+    assert record.status == "open" and body["merchant_pubkey"] == MERCHANT_PUB
+    assert verifies(body)
+
+
+async def test_the_gateway_rejects_a_request_without_the_key_on_private_endpoints(
+    env: Env,
+) -> None:
+    # what an SDK that leaves merchant_pubkey out (the previous behaviour) gets on a Private 402 endpoint
+    private_env(env)
+    record = await env.buyer.open(SLUG, CAPACITY)
+    body = {k: v for k, v in env.gw.open_bodies[0].items() if k != "merchant_pubkey"}
+    request = cp.ChannelOpenRequest.signed(
+        kaspa.PrivateKey(BUYER_KEY),
+        slug=SLUG,
+        funding_txid=body["funding_txid"],
+        output_index=body["output_index"],
+        buyer_pubkey=BUYER_PUB,
+        capacity_sompi=CAPACITY,
+        expected_price_sompi=PRICE,
+    ).to_json_body()
+    assert "merchant_pubkey" not in request
+    assert OPEN_REF.open_message(request).endswith(b"\n")  # omitted: signed as the empty last line
+    assert record.status == "open"
+    response = await env.gw.client().post(
+        "http://gw.test/v1/channels", json=request
+    )
+    assert response.status_code == 422
+    assert response.json()["error"] == "private_channel_key_unknown"
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "AB" * 32,  # uppercase
+        "ab" * 31,  # short
+        "ab" * 33,  # long
+        "zz" * 32,  # not hex
+        " " + "ab" * 31 + "a",  # padded
+        "ab" * 32 + "\n",  # trailing LF
+        "",
+        None,
+        12345,
+        ["ab" * 32],
+    ],
+)
+async def test_a_malformed_params_merchant_pubkey_fails_closed(env: Env, bad: Any) -> None:
+    env.gw.params_override = {"merchant_pubkey": bad}
+    with pytest.raises(ChannelProtocolError):
+        await env.buyer.open(SLUG, CAPACITY)
+    # nothing funded, signed or sent
+    assert env.gw.open_bodies == []
+    assert env.buyer._store.list_ids() == []
+    assert env.chain.submitted == []
+
+
+async def test_params_without_a_merchant_pubkey_fail_closed(env: Env) -> None:
+    env.gw.params_drop = {"merchant_pubkey"}
+    with pytest.raises(ChannelProtocolError):
+        await env.buyer.open(SLUG, CAPACITY)
+    assert env.gw.open_bodies == []
+    assert env.chain.submitted == []
+
+
+async def test_a_malformed_stored_merchant_pubkey_is_never_signed_or_sent(
+    env: Env,
+) -> None:
+    record = await env.buyer.open(SLUG, CAPACITY)
+    env.gw.channels.clear()
+    env.gw.open_bodies.clear()
+    env.buyer._store.save(record.model_copy(update={"status": "funded"}))
+    path = env.state_dir / f"{record.covenant_id}.json"
+    for bad in ("AB" * 32, "ab" * 31, "", None):
+        raw = json.loads(path.read_text())
+        raw["params"]["merchant_pubkey"] = bad
+        path.write_text(json.dumps(raw))
+        with pytest.raises(Exception):
+            await env.buyer.register(record.covenant_id)
+        assert env.gw.open_bodies == []
+    # a well-formed but different key does not match the funded script: refused before anything is signed
+    raw = json.loads(path.read_text())
+    raw["params"]["merchant_pubkey"] = PRIVATE_CHANNEL_PUB
+    path.write_text(json.dumps(raw))
+    with pytest.raises((ChannelProtocolError, ChannelStateError)):
+        await env.buyer.register(record.covenant_id)
+    assert env.gw.open_bodies == []
+    assert voucher_requests(env) == []
 
 
 async def test_open_rejects_an_invalid_slug_before_funding(env: Env) -> None:

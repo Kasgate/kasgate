@@ -214,11 +214,12 @@ async def run_case(case: dict[str, Any]) -> dict[str, Any]:
     redeem_hex = redeem_script(params, pub).hex()
     change = tx["outputs"][1]["value"]
     # The Python SDK now signs the registration (`buyer_sig`, random aux data, so not reproducible) and sends
-    # `expected_price_sompi`; the JS client does not yet, so this parity vector keeps the legacy five-field body.
+    # `expected_price_sompi`; the JS client does not yet, so this parity vector keeps the legacy five-field body (no buyer_sig, expected_price_sompi or merchant_pubkey).
     # The signed fields are checked in packages/buyer-sdk/tests/test_channels_open_signature.py.
     signed_body = dict(posted[0])
     assert len(signed_body.pop("buyer_sig")) == 128
     assert signed_body.pop("expected_price_sompi") == PARAMS["price_sompi"]
+    assert signed_body.pop("merchant_pubkey") == PARAMS["merchant_pubkey"]  # sent and signed since the Private 402 fix
     return {
         "name": case["name"],
         "capacity_sompi": case["capacity_sompi"],
