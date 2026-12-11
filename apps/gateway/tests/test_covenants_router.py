@@ -460,8 +460,6 @@ async def test_redis_down_is_503_redis_unavailable_everywhere(
 ) -> None:
     if not rate_limited:
         override_settings(rate_limit_enabled="false")
-    if path.endswith("/params") and not rate_limited:
-        pytest.skip("params touch Redis only through the rate limiter")
     h.app.dependency_overrides[get_redis] = lambda: BrokenRedis()
     bodies = {
         "streaming/register": h.stream_body(),
@@ -474,8 +472,25 @@ async def test_redis_down_is_503_redis_unavailable_everywhere(
     }
     body = next((b for suffix, b in bodies.items() if path.endswith(suffix)), {})
     response = await (h.post(path, body) if method == "POST" else h.get(path))
+    if path.endswith("/params"):  # static document: the rate limiter fails open
+        assert response.status_code == 200, response.text
+        assert_no_store(response)
+        assert response.json()["network"] == "kaspa:testnet-10"
+        return
     assert response.status_code == 503, response.text
     assert error_of(response) == "redis_unavailable"
+
+
+@pytest.mark.parametrize("rate_limit_enabled", ["true", "false"])
+async def test_params_is_served_when_redis_is_down(
+    h: Harness, override_settings: SettingsOverride, rate_limit_enabled: str
+) -> None:
+    override_settings(rate_limit_enabled=rate_limit_enabled)
+    h.app.dependency_overrides[get_redis] = lambda: BrokenRedis()
+    response = await h.get("/v1/covenants/params")
+    assert response.status_code == 200
+    assert_no_store(response)
+    assert response.json()["contracts"]["compute_voucher"]["source_sha256"]
 
 
 @pytest.mark.parametrize(
@@ -1173,3 +1188,100 @@ async def test_held_lock_is_409_busy_with_retry_after(h: Harness) -> None:
     assert (blocked.status_code, error_of(blocked)) == (409, "busy")
     assert blocked.headers["retry-after"] == "1"
     assert await h.redis.get(lock) == "another-request"
+
+
+# ---------------------------------------------------------------- Round 3: M5 squatting, slash of unverified stakes
+
+
+def attacker_stream_body(label: str) -> dict[str, Any]:
+    """The attacker uses OTHER as the buyer of the victim's covenant id."""
+    digest = registration_digest_streaming(cid(label), OTHER.pub, SELLER.pub, CAPACITY)
+    return {
+        "buyer_pubkey": OTHER.hex,
+        "seller_pubkey": SELLER.hex,
+        "covenant_id": cid(label).hex(),
+        "capacity_sompi": CAPACITY,
+        "buyer_sig": OTHER.sign(digest),
+    }
+
+
+def attacker_issue_body(label: str) -> dict[str, Any]:
+    digest = registration_digest_voucher(cid(label), OTHER.pub, HOLDER.pub, SELLER.pub, VOUCHER_AMOUNT)
+    return {
+        "issuer_pubkey": OTHER.hex,
+        "holder_pubkey": HOLDER.hex,
+        "seller_pubkey": SELLER.hex,
+        "covenant_id": cid(label).hex(),
+        "amount_sompi": VOUCHER_AMOUNT,
+        "issuer_sig": OTHER.sign(digest),
+    }
+
+
+async def test_streaming_covenant_id_cannot_be_squatted_by_another_buyer(h: Harness) -> None:
+    path = "/v1/covenants/streaming/register"
+    squat = await h.post(path, attacker_stream_body("squat-s"))
+    assert squat.status_code == 201
+    owner = await h.post(path, h.stream_body("squat-s"))
+    assert owner.status_code == 201, owner.text
+    assert owner.json()["buyer_pubkey"] == BUYER.hex
+    again = await h.post(path, h.stream_body("squat-s"))
+    assert (again.status_code, error_of(again)) == (409, "covenant_id_registered")
+    attacker_again = await h.post(path, attacker_stream_body("squat-s"))
+    assert (attacker_again.status_code, error_of(attacker_again)) == (409, "covenant_id_registered")
+    races = await asyncio.gather(*(h.post(path, h.stream_body("squat-s-race")) for _ in range(4)))
+    assert sorted(r.status_code for r in races) == [201, 409, 409, 409]
+
+
+async def test_voucher_covenant_id_cannot_be_squatted_by_another_issuer(h: Harness) -> None:
+    path = "/v1/covenants/vouchers/issue"
+    assert (await h.post(path, attacker_issue_body("squat-v"))).status_code == 201
+    owner = await h.post(path, h.issue_body("squat-v"))
+    assert owner.status_code == 201, owner.text
+    assert owner.json()["issuer_pubkey"] == ISSUER.hex
+    again = await h.post(path, h.issue_body("squat-v"))
+    assert (again.status_code, error_of(again)) == (409, "covenant_id_registered")
+    attacker_again = await h.post(path, attacker_issue_body("squat-v"))
+    assert (attacker_again.status_code, error_of(attacker_again)) == (409, "covenant_id_registered")
+
+
+async def test_unverified_staking_cannot_squat_a_funded_nodes_slug_or_covenant_id(h: Harness) -> None:
+    path = "/v1/covenants/staking/register"
+    squat = await h.post(path, h.stake_body("victim", slug="victim-node", node=OTHER, funded=False))
+    assert squat.status_code == 201, squat.text
+    assert squat.json()["funding_verified"] is False
+    # The same attacker cannot pile up identical unverified registrations either.
+    dup = await h.post(path, h.stake_body("victim", slug="victim-node", node=OTHER, funded=False))
+    assert (dup.status_code, error_of(dup)) == (409, "covenant_id_registered")
+
+    real = await h.post(path, h.stake_body("victim", slug="victim-node"))
+    assert real.status_code == 201, real.text
+    vault = real.json()
+    assert vault["funding_verified"] is True
+    assert vault["node_pubkey"] == NODE.hex
+    listed = (await h.get("/v1/covenants/staking")).json()
+    assert [v["vault_id"] for v in listed["vaults"]] == [vault["vault_id"]]
+
+    same_slug = await h.post(path, h.stake_body("another", slug="victim-node"))
+    assert (same_slug.status_code, error_of(same_slug)) == (409, "node_slug_taken")
+    same_cov = await h.post(path, h.stake_body("victim", slug="fresh-slug"))
+    assert (same_cov.status_code, error_of(same_cov)) == (409, "covenant_id_registered")
+    await assert_all_keys_expire(h.redis)
+
+
+async def test_verified_staking_blocks_later_unverified_duplicates_of_the_same_node(h: Harness) -> None:
+    await h.stake("order", slug="order-node")
+    later = await h.post("/v1/covenants/staking/register", h.stake_body("order", slug="order-node", funded=False))
+    assert later.status_code == 201  # scoped to the unverified namespace; never listed
+    assert (await h.get("/v1/covenants/staking")).json()["total"] == 1
+
+
+async def test_unverified_staking_vault_cannot_be_slashed(h: Harness) -> None:
+    vault = await h.stake("unv-slash", funded=False)
+    response = await h.post(
+        f"/v1/covenants/staking/{vault['vault_id']}/slash-proof",
+        h.slash_body("unv-slash", b"" * 32, b"" * 32, b"" * 32),
+    )
+    assert (response.status_code, error_of(response)) == (409, "funding_unverified")
+    state = (await h.get(f"/v1/covenants/staking/{vault['vault_id']}")).json()
+    assert (state["status"], state["fraud_proof"]) == ("active", None)
+    assert await h.redis.keys(cr.LOCK_PREFIX + "*") == []

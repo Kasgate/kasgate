@@ -49,12 +49,12 @@ from app.bip340 import tagged_hash, verify_schnorr
 from app.channels.chain import ChainLookup
 from app.config import get_settings
 from app.deps import get_redis
-from app.security import RateLimit, RateLimited, limit_by_ip
+from app.security import RateLimit, RateLimited, enforce_rate_limit, limit_by_ip, rate_limit_subject
 
 logger = logging.getLogger("kasgate.covenants")
 
 COVENANTS_NETWORK: Final = "kaspa:testnet-10"
-DIGEST_VERSION: Final = b"\x02"
+NETWORK_BYTE: Final = b"\x02"
 
 MIN_STREAMING_CAPACITY_SOMPI: Final = 500_000_000
 MIN_VOUCHER_SOMPI: Final = 2 * cov.MIN_OUT
@@ -109,7 +109,7 @@ def _u64(value: int) -> bytes:
 
 
 def _digest(tag: str, *parts: bytes) -> bytes:
-    return tagged_hash(tag, DIGEST_VERSION + b"".join(parts))
+    return tagged_hash(tag, NETWORK_BYTE + b"".join(parts))
 
 
 def registration_digest_streaming(
@@ -246,6 +246,17 @@ router = APIRouter(
 )
 write_limit = Depends(limit_by_ip(RATE_LIMIT_COVENANTS_WRITE))
 read_limit = Depends(limit_by_ip(RATE_LIMIT_COVENANTS_READ))
+
+
+async def params_read_limit(request: Request, redis: Annotated[Redis, Depends(get_redis)]) -> None:
+    """Per-IP read limit for the static params document; fail-open (served anyway) when Redis is unreachable."""
+    try:
+        await enforce_rate_limit(redis, RATE_LIMIT_COVENANTS_READ, rate_limit_subject(request))
+    except (RedisError, HTTPException) as exc:
+        if isinstance(exc, HTTPException) and exc.status_code != 503:
+            raise
+        logger.warning("rate limiter unavailable for /v1/covenants/params; serving the static document")
+
 
 # ---------------------------------------------------------------- request models
 
@@ -681,7 +692,7 @@ def _ordered(pin: cov.ContractPin, wanted: tuple[str, ...]) -> list[str]:
     return [name for name in wanted if name in names]
 
 
-@router.get("/params", dependencies=[read_limit])
+@router.get("/params", dependencies=[Depends(params_read_limit)])
 async def covenant_params(treasury: Annotated[str, Depends(get_covenants_treasury)]) -> JSONResponse:
     params = cov.get_covenant_params()
     stream_pin, stake_pin, voucher_pin = params.streaming_vault, params.node_staking_vault, params.compute_voucher
@@ -794,7 +805,9 @@ async def streaming_register(
     )
     async with claims(redis, vault_id, RECORD_TTL_SECONDS) as held:
         await held.claim(
-            f"streaming:covenant:{body.covenant_id}", "covenant_id_registered", "this covenant_id is already registered"
+            f"streaming:covenant:{body.covenant_id}:{body.buyer_pubkey}",
+            "covenant_id_registered",
+            "this covenant_id is already registered",
         )
         await redis.set(f"{STREAMING_PREFIX}{vault_id}", vault.model_dump_json(), ex=RECORD_TTL_SECONDS)
     return _json(vault, 201)
@@ -921,10 +934,16 @@ async def staking_register(
         expires_at=expires_at,
     )
     async with claims(redis, vault_id, ttl) as held:
+        # Unverified registrations never take global names, so they cannot squat a funded node's covenant id or slug.
+        scope = "" if verified else f":unverified:{body.node_pubkey}"
         await held.claim(
-            f"staking:covenant:{body.covenant_id}", "covenant_id_registered", "this covenant_id is already registered"
+            f"staking:covenant:{body.covenant_id}{scope}",
+            "covenant_id_registered",
+            "this covenant_id is already registered",
         )
-        await held.claim(f"staking:slug:{body.node_slug}", "node_slug_taken", "this node_slug is already registered")
+        await held.claim(
+            f"staking:slug:{body.node_slug}{scope}", "node_slug_taken", "this node_slug is already registered"
+        )
         if verified:
             await held.claim(
                 f"staking:funding:{body.funding_txid}:{body.funding_index}",
@@ -960,6 +979,8 @@ async def staking_slash_proof(
             raise _not_found("vault")
         if vault.status != "active":
             raise CovenantApiError(409, "already_slashable", "this vault is already slashable")
+        if not vault.funding_verified:
+            raise CovenantApiError(409, "funding_unverified", "this staking vault's funding was never verified")
         proof = await _crypto(
             cov.verify_equivocation_proof,
             network=COVENANTS_NETWORK,
@@ -1094,7 +1115,9 @@ async def voucher_issue(
     )
     async with claims(redis, voucher_id, RECORD_TTL_SECONDS) as held:
         await held.claim(
-            f"voucher:covenant:{body.covenant_id}", "covenant_id_registered", "this covenant_id is already registered"
+            f"voucher:covenant:{body.covenant_id}:{body.issuer_pubkey}",
+            "covenant_id_registered",
+            "this covenant_id is already registered",
         )
         await redis.set(f"{VOUCHER_PREFIX}{voucher_id}", voucher.model_dump_json(), ex=RECORD_TTL_SECONDS)
     return _json(voucher, 201)
