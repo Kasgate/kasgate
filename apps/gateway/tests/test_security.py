@@ -1,4 +1,6 @@
+import asyncio
 import ipaddress
+import json
 import socket
 from typing import Any
 
@@ -270,3 +272,148 @@ def test_upstream_client_never_follows_redirects_and_ignores_proxy_env(monkeypat
     assert client.follow_redirects is False
     assert client.trust_env is False
     assert isinstance(client._transport, GuardedTransport)
+
+
+# ------------------------------------------- keep-alive pool isolation: admin vs non-admin calls
+
+POOL_OWN_IP = "51.79.172.254"
+
+
+class _KeepAliveOrigin:
+    """A real loopback HTTP/1.1 keep-alive server that counts the TCP connections it accepts."""
+
+    def __init__(self) -> None:
+        self.accepted = 0
+        self.requests = 0
+        self._server: asyncio.Server | None = None
+        self.port = 0
+
+    async def __aenter__(self) -> "_KeepAliveOrigin":
+        self._server = await asyncio.start_server(self._handle, "127.0.0.1", 0)
+        self.port = self._server.sockets[0].getsockname()[1]
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        assert self._server is not None
+        self._server.close()
+        await self._server.wait_closed()
+
+    async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        self.accepted += 1
+        try:
+            while True:
+                try:
+                    await reader.readuntil(b"\r\n\r\n")
+                except (asyncio.IncompleteReadError, ConnectionError):
+                    return
+                self.requests += 1
+                body = b"ok"
+                writer.write(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: %d\r\n\r\n%s" % (len(body), body)
+                )
+                await writer.drain()
+        finally:
+            writer.close()
+
+
+def _pool_connections(pool_transport: Any) -> list[Any]:
+    return list(pool_transport._pool.connections)
+
+
+async def test_guarded_transport_never_shares_keepalive_sockets_between_admin_and_non_admin(
+    override_settings: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Real GuardedTransport + real sockets: an admin call opens a keep-alive connection to the gateway's own IP;
+    an immediate non-admin call to the exact same origin must not reuse that idle socket and is refused at connect."""
+    override_settings(gateway_public_ips=json.dumps([POOL_OWN_IP]))
+
+    async def fake_getaddrinfo(host: str, port: int) -> list[tuple[Any, Any, Any, Any, tuple[Any, ...]]]:
+        address = POOL_OWN_IP if host in ("own-origin.example", POOL_OWN_IP) else "93.184.216.34"
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, port))]
+
+    monkeypatch.setattr(security, "_getaddrinfo", fake_getaddrinfo)
+
+    async with _KeepAliveOrigin() as origin:
+        # The guard validates the resolved IP (POOL_OWN_IP) and then connects to it; only that final socket connect is
+        # redirected to the loopback server, so the real pool, keep-alive handling and guard all run unchanged.
+        real_connect = httpcore.AnyIOBackend.connect_tcp
+        dialed: list[tuple[str, int]] = []
+
+        async def connect_tcp(
+            self: httpcore.AnyIOBackend,
+            host: str,
+            port: int,
+            timeout: float | None = None,  # noqa: ASYNC109
+            local_address: str | None = None,
+            socket_options: Any = None,
+        ) -> Any:
+            dialed.append((host, port))
+            if host == POOL_OWN_IP:
+                host, port = "127.0.0.1", origin.port
+            return await real_connect(
+                self, host, port, timeout=timeout, local_address=local_address, socket_options=socket_options
+            )
+
+        monkeypatch.setattr(httpcore.AnyIOBackend, "connect_tcp", connect_tcp)
+        transport = GuardedTransport()
+        url = f"http://own-origin.example:{origin.port}/probe"
+        async with httpx.AsyncClient(transport=transport, follow_redirects=False) as client:
+            # 1. admin call opens a real keep-alive connection
+            with security.allow_own_ip(True):
+                admin = await client.get(url)
+            assert admin.status_code == 200 and admin.http_version == "HTTP/1.1"
+            assert origin.accepted == 1
+            assert dialed == [(POOL_OWN_IP, origin.port)]
+
+            # 2. immediate non-admin call, same client, same origin: no socket reuse, refused at connect time
+            with pytest.raises(httpx.ConnectError, match="own public IP"):
+                await client.get(url)
+            assert origin.accepted == 1
+            assert origin.requests == 1
+
+            # literal own-IP origin form is isolated the same way
+            with security.allow_own_ip(True):
+                assert (await client.get(f"http://{POOL_OWN_IP}:{origin.port}/probe")).status_code == 200
+            with pytest.raises(httpx.ConnectError, match="own public IP"):
+                await client.get(f"http://{POOL_OWN_IP}:{origin.port}/probe")
+            assert origin.requests == 2
+
+            # 3. a later admin call still succeeds and reuses the admin pool's idle keep-alive socket
+            with security.allow_own_ip(True):
+                again = await client.get(url)
+            assert again.status_code == 200
+            assert origin.accepted == 2  # one socket for the hostname origin, one for the literal-IP origin
+            assert origin.requests == 3
+            admin_conns = _pool_connections(transport._admin_transport)
+            assert len(admin_conns) == 2 and not any(c.is_closed() for c in admin_conns)
+
+        # the client context exit closed both pools: every kept-alive socket is gone
+        admin_conns = _pool_connections(transport._admin_transport)
+        assert all(c.is_closed() for c in admin_conns)
+        assert _pool_connections(transport._default_transport) == []
+
+
+async def test_guarded_transport_aclose_closes_both_pools_even_if_one_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    transport = GuardedTransport()  # admin pool never used
+    closed: list[str] = []
+    real_default_close = transport._default_transport.aclose
+    real_admin_close = transport._admin_transport.aclose
+
+    async def failing_default_close() -> None:
+        await real_default_close()
+        closed.append("default")
+        raise RuntimeError("default pool close failed")
+
+    async def admin_close() -> None:
+        await real_admin_close()
+        closed.append("admin")
+
+    monkeypatch.setattr(transport._default_transport, "aclose", failing_default_close)
+    monkeypatch.setattr(transport._admin_transport, "aclose", admin_close)
+    with pytest.raises(RuntimeError, match="default pool close failed"):
+        await transport.aclose()
+    assert closed == ["default", "admin"]
+
+    fresh = GuardedTransport()
+    await fresh.aclose()  # both pools unused: closes cleanly
+    await fresh.aclose()  # idempotent
