@@ -4,6 +4,14 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
 
 ## Unreleased
 
+### Added: Private 402 demo seller example (testnet-10)
+
+- `examples/private402-demo-seller`: a small echo API (`/echo`, `/healthz`) behind the Python `Private402Seller`
+  helper, with a compose file that runs it in the gateway image on loopback only and reads the seller key from a
+  bind-mounted file. Includes `gen_keys.py` (prints only public values), local tests, a loopback smoke script and a
+  read-only SSRF guard check. Not deployed; deployment and endpoint listing happen later and separately.
+
+
 ### Added: HD private addresses (Phase 4A PR 3, testnet-10)
 
 - Per-session seller receive addresses for private endpoints that are not `prepaid_only`: every gateway 402 and
