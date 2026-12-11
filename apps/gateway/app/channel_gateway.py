@@ -335,18 +335,19 @@ def _signature_invalid() -> JSONResponse:
     )
 
 
-def _channel_exists(channel: Channel) -> JSONResponse:
-    """409 with ONLY the recorded channel's slug and snapshot price, so the buyer can tell its own registration from
-    one under another slug or price (GET /v1/merchant/channels/{id} needs merchant auth)."""
-    return JSONResponse(
-        status_code=409,
-        content={
-            "error": "channel_exists",
-            "message": "this channel is already recorded",
-            "slug": channel.slug,
-            "price_sompi": channel.price_sompi,
-        },
-    )
+def _channel_exists(channel: Channel, caller_buyer_pubkey: str) -> JSONResponse:
+    """409 for an already recorded channel.
+
+    The recorded slug and snapshot price are added (ONLY those two, so the buyer can tell its own registration from one
+    under another slug or price; GET /v1/merchant/channels/{id} needs merchant auth) only when the request's signed
+    `buyer_pubkey` is the recorded channel's. Anyone else gets the plain body, so a probe with another key cannot map a
+    funding outpoint to the slug (Private 402) or the price it is recorded under.
+    """
+    content: dict[str, object] = {"error": "channel_exists", "message": "this channel is already recorded"}
+    if channel.buyer_pubkey == caller_buyer_pubkey:
+        content["slug"] = channel.slug
+        content["price_sompi"] = channel.price_sompi
+    return JSONResponse(status_code=409, content=content)
 
 
 async def _recorded_channel(session: AsyncSession, funding_txid: str, output_index: int) -> Channel | None:
@@ -387,7 +388,7 @@ async def open_channel(
         return _signature_invalid()
     existing = await _recorded_channel(session, body.funding_txid, body.output_index)
     if existing is not None:
-        return _channel_exists(existing)
+        return _channel_exists(existing, body.buyer_pubkey)
     private_index: int | None = None
     merchant_pubkey: str | None = None
     if endpoint.private_402_enabled:
@@ -456,7 +457,7 @@ async def open_channel(
             return JSONResponse(
                 status_code=409, content={"error": "channel_exists", "message": "this channel is already recorded"}
             )
-        return _channel_exists(recorded)
+        return _channel_exists(recorded, body.buyer_pubkey)
     await enqueue_event(
         session,
         merchant_id=channel.merchant_id,

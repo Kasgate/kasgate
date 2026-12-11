@@ -13,7 +13,8 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
   the shared vectors of the Python SDK change (#83), which lands together with this one.
 - The 201 answers `{channel_id, slug, price_sompi}`; an optional strict `expected_price_sompi` that differs from the
   snapshot price is 422 `price_mismatch` before recording; `409 channel_exists` carries the recorded `slug` and
-  `price_sompi` (finding 2).
+  `price_sompi` (finding 2), only when the caller's signed `buyer_pubkey` is the recorded channel's (otherwise the plain
+  409 body, so the recorded slug and price are not disclosed to other keys).
 - `channel_price_sompi` must be at least 40,000,000 sompi (0.4 KAS, the closable threshold) and a strict integer on
   endpoint create and update; 422 otherwise (ruling 3, finding 4). Existing rows are untouched.
 - Vouchers on a channel whose funding output is already spent on chain are 402 `channel_not_open` before the watcher's

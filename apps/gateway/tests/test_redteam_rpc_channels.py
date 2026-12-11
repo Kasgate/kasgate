@@ -905,6 +905,90 @@ async def test_rt_409_from_a_concurrent_insert_race_also_reports_slug_and_price(
     assert await _channel_count(sessionmaker) == 1
 
 
+PLAIN_409: dict[str, Any] = {"error": "channel_exists", "message": "this channel is already recorded"}
+
+
+def _stranger_probe(slug: str) -> dict[str, Any]:
+    """A validly signed registration of the same funding outpoint by ANOTHER key (the stranger's), with capacity 1."""
+    body = {**_open_body(slug, capacity=1), "buyer_pubkey": public_key_from_secret(OTHER_SECRET).hex()}
+    return signed(body, OTHER_SECRET)
+
+
+async def test_rt_409_probe_by_another_buyer_key_does_not_disclose_slug_or_price(
+    client: httpx.AsyncClient,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    seeded: Seed,
+    channels_on: None,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """05 QA M1: the 409 slug/price echo is only for the recorded channel's own buyer. A stranger who signs a probe
+    with their own key, under another slug and with capacity 1, gets the plain 409 (pre-insert lookup)."""
+    await _second_channel_endpoint(client, seeded, "rt-probe", FLOOR)
+    seen = ChannelParamsOut.model_validate((await client.get("/v1/channels/params?slug=weather")).json())
+    _use_fake_chain(monkeypatch, _chain_with_buyer_funding(seen, CAPACITY))
+    assert (await client.post("/v1/channels", json=_signed_open("weather"))).status_code == 201
+
+    for slug in ("weather", "rt-probe"):
+        probe = await client.post("/v1/channels", json=_stranger_probe(slug))
+        assert probe.status_code == 409, probe.text
+        assert probe.json() == PLAIN_409, probe.json()
+        assert "weather" not in probe.text and str(seen.price_sompi) not in probe.text
+    # a stranger's probe with a bad signature is still 422, not a 409
+    bad = {**_stranger_probe("rt-probe"), "buyer_sig": "00" * 64}
+    assert (await client.post("/v1/channels", json=bad)).status_code == 422
+
+    own = await client.post("/v1/channels", json=_signed_open("weather"))
+    assert own.status_code == 409
+    assert own.json() == {**PLAIN_409, "slug": "weather", "price_sompi": seen.price_sompi}
+    assert await _channel_count(sessionmaker) == 1
+
+
+async def test_rt_409_from_an_insert_race_does_not_disclose_slug_or_price_to_another_buyer_key(
+    client: httpx.AsyncClient,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    seeded: Seed,
+    channels_on: None,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """05 QA M1, insert-race path: the buyer's row appears between the stranger's pre-check and insert; the
+    IntegrityError 409 is plain for the stranger."""
+    assert (await client.get("/v1/channels/params?slug=weather")).status_code == 200
+
+    async def racing_verify(_node: Any, _lookup: Any, params: ChannelParamsOut, body: Any) -> VerifiedOpen:
+        async with sessionmaker() as session:
+            session.add(
+                Channel(
+                    covenant_id=COVENANT_ID,
+                    slug=seeded.slug,
+                    merchant_id=seeded.merchant_id,
+                    buyer_pubkey=BUYER,
+                    capacity_sompi=CAPACITY,
+                    funding_tx_id=body.funding_txid,
+                    output_index=body.output_index,
+                    open_daa=OPEN_DAA,
+                    timeout_daa=params.timeout_daa,
+                    script_public_key="0000aa20" + "11" * 32 + "87",
+                    merchant_pubkey=params.merchant_pubkey,
+                    price_sompi=params.price_sompi,
+                    status=ChannelStatus.OPEN,
+                )
+            )
+            await session.commit()
+        return VerifiedOpen(
+            covenant_id="cf" * 32,
+            open_daa=OPEN_DAA,
+            capacity_sompi=CAPACITY,
+            script_public_key="0000aa20" + "22" * 32 + "87",
+            merchant_pubkey=params.merchant_pubkey,
+        )
+
+    monkeypatch.setattr(channel_gateway, "verify_open", racing_verify)
+    probe = await client.post("/v1/channels", json=_stranger_probe("weather"))
+    assert probe.status_code == 409, probe.text
+    assert probe.json() == PLAIN_409, probe.json()
+    assert await _channel_count(sessionmaker) == 1
+
+
 # ---------------------------------------------------------------- kasgate-channel-open-v1 vectors (PR #83, b8b99847)
 
 VECTORS_PATH = Path(__file__).parent / "fixtures" / "channel_open_v1.json"

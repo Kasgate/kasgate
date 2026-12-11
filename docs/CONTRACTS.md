@@ -772,10 +772,11 @@ These supersede the lines above where they conflict. No migration.
    BIP-340 signature by `buyer_pubkey` of
    `digest = SHA256(SHA256(tag) || SHA256(tag) || message)`, `tag = "KasGate-Channel-Open-v1"` (the voucher construction with
    its own tag, so a registration signature is never a valid voucher and vice versa). `message` is eight lines joined by
-   LF with no trailing LF, ASCII:
+   `\n` with no extra newline after the eighth line, ASCII:
    `kasgate-channel-open-v1`, `testnet-10`, `slug`, `funding_txid` (64 lowercase hex), `output_index` (decimal, no leading
    zeros), `buyer_pubkey` (64 lowercase hex), `capacity_sompi` (decimal), `merchant_pubkey` exactly as the request sends it
-   (64 lowercase hex, or an EMPTY line when the request omits it, so the message then ends in one LF). Shared vectors:
+   (64 lowercase hex, or an EMPTY line when the request omits it; then line 7 and line 8 are separated by one `\n`
+   and the message ends in that single trailing LF). Shared vectors:
    `packages/buyer-sdk/tests/vectors/channel_open_v1.json` (copied byte-for-byte to
    `apps/gateway/tests/fixtures/channel_open_v1.json`). The gateway checks the signature right after the endpoint lookup and
    the channels opt-in check (`404 endpoint_not_found` / `404 channels_disabled` come first), before the private-key binding
@@ -788,7 +789,10 @@ These supersede the lines above where they conflict. No migration.
    to the price the channel would be snapshotted at (the effective increment), the open is `422 {error: "price_mismatch",
    message}` and nothing is recorded (checked before `verify_open`). `201` is `{channel_id, slug, price_sompi}` (the
    recorded slug and snapshot price). `409 channel_exists` is `{error: "channel_exists", message, slug, price_sompi}` with the
-   RECORDED channel's slug and snapshot price only. It is answered for a validly signed request whose funding outpoint is
+   RECORDED channel's slug and snapshot price only, returned only when the caller's signed `buyer_pubkey` is the recorded
+   channel's `buyer_pubkey` (both the pre-insert check and the insert race); any other caller gets the plain
+   `{error: "channel_exists", message}`, so a probe signed with another key cannot map a funding outpoint to its slug or
+   price. It is answered for a validly signed request whose funding outpoint is
    already recorded (checked before the price pin, so a recovery after a price change still gets the 409) and for an insert
    race on the unique indexes. Buyers treat a 409 as success only when `slug` and `price_sompi` equal what they asked for.
 3. **Channel price floor (01 ruling).** `channel_price_sompi` on `EndpointCreate` and `EndpointUpdate` must be at least
