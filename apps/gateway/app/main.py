@@ -21,6 +21,7 @@ from app.channel_gateway import merchant_router as channels_merchant_router
 from app.channel_gateway import router as channels_router
 from app.channels import PublicApiLookup, assert_channels_allowed, run_channel_watcher
 from app.config import get_settings
+from app.covenants_router import router as covenants_router
 from app.db import engine as db_engine
 from app.debit_sweeper import DebitSweeper
 from app.deps import get_sessionmaker
@@ -179,6 +180,7 @@ def create_app() -> FastAPI:
     app.include_router(channels_merchant_router)
     app.include_router(pay_checkout_router)
     app.include_router(openapi_spec_router)
+    app.include_router(covenants_router)
 
     @app.exception_handler(RateLimited)
     async def rate_limited_handler(_request: Request, exc: RateLimited) -> JSONResponse:
