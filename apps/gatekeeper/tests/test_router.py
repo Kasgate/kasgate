@@ -8,7 +8,8 @@ import json
 import math
 from collections.abc import Coroutine
 from dataclasses import dataclass, field
-from typing import Any
+from pathlib import Path
+from typing import Any, cast
 
 import pytest
 from pydantic import ValidationError
@@ -26,6 +27,7 @@ from gatekeeper.router import (
     SmartRouter,
     SpendDeniedError,
     SpendGuardProtocol,
+    SpendReservationProtocol,
     TransportResponse,
     rank_candidates,
     validate_provider_url,
@@ -52,28 +54,39 @@ def cand(url: str = "https://a.test", **overrides: Any) -> Candidate:
     return Candidate(**fields)
 
 
+@dataclass(frozen=True)
+class FakeReservation:
+    reservation_id: str
+
+
 @dataclass
 class FakeGuard:
+    """Same synchronous signature as gatekeeper.spend_guard.SpendGuard; records (amount, purpose, target)."""
+
     deny: bool = False
     next_id: int = 0
-    reserved: dict[int, tuple[int, str, str]] = field(default_factory=dict)
+    reserved: dict[str, tuple[int, str, str]] = field(default_factory=dict)
     committed: list[tuple[int, str, str]] = field(default_factory=list)
+    commit_kwargs: list[tuple[int | None, str | None]] = field(default_factory=list)
     released: list[tuple[int, str, str]] = field(default_factory=list)
+    memos: list[str] = field(default_factory=list)
 
-    async def reserve(self, amount_sompi: int, purpose: str, target: str) -> object:
+    def reserve(self, amount_sompi: int, *, memo: str = "") -> FakeReservation:
         if self.deny:
             raise RuntimeError("daily cap reached")
         self.next_id += 1
-        self.reserved[self.next_id] = (amount_sompi, purpose, target)
-        return self.next_id
+        purpose, _mode, target = memo.split(" ")
+        self.memos.append(memo)
+        reservation_id = f"r{self.next_id}"
+        self.reserved[reservation_id] = (amount_sompi, purpose, target)
+        return FakeReservation(reservation_id)
 
-    async def commit(self, reservation: object) -> None:
-        assert isinstance(reservation, int)
-        self.committed.append(self.reserved.pop(reservation))
+    def commit(self, reservation_id: str, *, actual_sompi: int | None = None, tx_id: str | None = None) -> None:
+        self.committed.append(self.reserved.pop(reservation_id))
+        self.commit_kwargs.append((actual_sompi, tx_id))
 
-    async def release(self, reservation: object) -> None:
-        assert isinstance(reservation, int)
-        self.released.append(self.reserved.pop(reservation))
+    def release(self, reservation_id: str) -> None:
+        self.released.append(self.reserved.pop(reservation_id))
 
 
 @dataclass
@@ -263,6 +276,7 @@ def test_router_cap_must_be_a_strict_positive_int(bad: Any) -> None:
 
 def test_router_requires_protocol_implementations() -> None:
     assert isinstance(FakeGuard(), SpendGuardProtocol)
+    assert isinstance(FakeReservation("r1"), SpendReservationProtocol)
     assert isinstance(FakeTransport(), PaymentTransport)
     with pytest.raises(TypeError):
         SmartRouter(object(), FakeTransport(), max_spend_per_call_sompi=CAP)  # type: ignore[arg-type]
@@ -278,7 +292,66 @@ def test_success_commits_exactly_once() -> None:
     request = RouteRequest(purpose="fee-estimate")
     run(router.route(request, [cand()]))
     assert guard.committed == [(100_000, "fee-estimate", "https://a.test")]
+    assert guard.commit_kwargs == [(100_000, None)]
+    assert guard.memos == ["fee-estimate on_chain https://a.test"]
     assert guard.released == [] and guard.reserved == {}
+
+
+def test_commit_carries_the_transport_tx_id() -> None:
+    tx_id = "ab" * 32
+    transport = FakeTransport(
+        [TransportResponse(status_code=200, body=b"{}", content_type="application/json", tx_id=tx_id)]
+    )
+    router, guard, _ = make_router(transport=transport)
+    run(router.route(RouteRequest(), [cand()]))
+    assert guard.commit_kwargs == [(100_000, tx_id)]
+
+
+def test_paid_failure_commit_carries_a_valid_tx_id_only() -> None:
+    transport = FakeTransport([PaymentSentError("timeout", tx_id="cd" * 32), PaymentSentError("x", tx_id="NOT-HEX")])
+    router, guard, _ = make_router(transport=transport)
+    for _ in range(2):
+        with pytest.raises(RouteError):
+            run(router.route(RouteRequest(), [cand()]))
+    assert guard.commit_kwargs == [(100_000, "cd" * 32), (100_000, None)]
+
+
+@pytest.mark.parametrize("tx_id", ["AB" * 32, "ab" * 31, "zz" * 32])
+def test_transport_tx_id_is_strict(tx_id: str) -> None:
+    with pytest.raises(ValidationError):
+        TransportResponse(status_code=200, body=b"", tx_id=tx_id)
+
+
+def test_reservation_without_an_id_is_a_denial() -> None:
+    class NoIdGuard(FakeGuard):
+        def reserve(self, amount_sompi: int, *, memo: str = "") -> FakeReservation:
+            return FakeReservation("")
+
+    router, _, transport = make_router(guard=NoIdGuard())
+    with pytest.raises(SpendDeniedError) as caught:
+        run(router.route(RouteRequest(), [cand()]))
+    assert caught.value.code == "spend_guard_denied"
+    assert transport.calls == []
+
+
+def test_memo_is_bounded() -> None:
+    router, guard, _ = make_router()
+    run(router.route(RouteRequest(purpose="p" * 200), [cand("https://a.test/" + "x" * 400)]))
+    assert len(guard.memos[0]) == 500
+
+
+def test_gatekeeper_spend_guard_plugs_in_without_an_adapter(tmp_path: Path) -> None:
+    spend_guard = pytest.importorskip("gatekeeper.spend_guard")
+    guard = spend_guard.SpendGuard(tmp_path, max_per_call_sompi=200_000, max_daily_sompi=250_000)
+    assert isinstance(cast(object, guard), SpendGuardProtocol)
+    transport = FakeTransport([PaymentNotSentError("channel closed"), ok()])
+    router = SmartRouter(guard, transport, max_spend_per_call_sompi=CAP)
+    result = run(router.route(RouteRequest(), [cand(channel_available=True), cand("https://b.test")]))
+    assert result.payment_mode == "on_chain"
+    summary = guard.get_spend_summary()
+    assert summary.today_spent_sompi == 100_000
+    with pytest.raises(SpendDeniedError):
+        run(router.route(RouteRequest(), [cand(price_sompi=200_000)]))
 
 
 def test_spend_guard_denial_stops_before_sending() -> None:

@@ -1,8 +1,9 @@
 """GateKeeper smart router: pick the best paid 402 endpoint or KasRelay node for a request and pay for it.
 
 Testnet-10 only. The router never moves coins itself: an injected PaymentTransport signs and sends, and an injected
-SpendGuardProtocol holds the spend ledger. The router decides where and how to pay, enforces the per-call cap before
-every payment, and keeps every spend-guard reservation balanced.
+SpendGuardProtocol holds the spend ledger. SpendGuardProtocol matches gatekeeper.spend_guard.SpendGuard exactly (sync
+reserve / commit / release keyed by reservation_id), so the SQLite-backed guard plugs in with no adapter. The router
+decides where and how to pay, enforces the per-call cap before every payment, and keeps every reservation balanced.
 
 Selection
     Candidates on another network, unhealthy ones and ones whose cheapest usable payment mode is above the per-call
@@ -16,10 +17,11 @@ Payment modes, in fallback order per candidate
 
 Reservation lifecycle (one reservation per attempt)
     1. The amount is checked against the per-call cap and the circuit breaker, then
-       reserve(amount_sompi, purpose, target) is awaited. Any exception from reserve is a denial: nothing is sent and
-       routing stops (fail closed).
+       reserve(amount_sompi, memo=...) is called; the memo names the purpose, payment mode and target. Any exception
+       from reserve is a denial: nothing is sent and routing stops (fail closed).
     2. The transport is awaited.
-    3. A 2xx response commits the reservation and becomes the RouteResult.
+    3. A 2xx response commits the reservation (actual_sompi and the transport's tx_id, if any) and becomes the
+       RouteResult.
     4. PaymentNotSentError, or any other exception (cancellation included), releases the reservation.
        PaymentNotSentError moves on to the next payment mode or candidate; anything else is re-raised.
     5. PaymentSentError or a non-2xx response commits the reservation (the payment settled or may have been spent,
@@ -31,7 +33,6 @@ failed. Every other exception must mean that nothing was signed or sent.
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 import math
@@ -66,6 +67,7 @@ __all__ = [
     "SmartRouter",
     "SpendDeniedError",
     "SpendGuardProtocol",
+    "SpendReservationProtocol",
     "TransportResponse",
     "rank_candidates",
     "validate_provider_url",
@@ -79,8 +81,10 @@ PAYMENT_MODES: Final[tuple[PaymentMode, ...]] = ("channel_voucher", "prepaid", "
 DEFAULT_MAX_ATTEMPTS: Final = 6
 DEFAULT_FAILURE_THRESHOLD: Final = 3
 MAX_PURPOSE_CHARS: Final = 200
+MAX_MEMO_CHARS: Final = 500
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_TX_ID_RE = _SHA256_RE
 _BAD_CHARS = re.compile(r"[\x00-\x20\x7f\\]")
 _BAD_PATH_CHARS = re.compile(r"[\x00-\x1f\x7f\\#]")
 _STRICT = ConfigDict(strict=True, extra="forbid", frozen=True)
@@ -109,7 +113,12 @@ class PaymentNotSentError(Exception):
 
 class PaymentSentError(Exception):
     """Raised by a transport when a payment settled or may have been sent but the delivery failed. The reservation is
-    committed and routing stops, so the buyer never pays a second provider for the same request."""
+    committed (with tx_id when the transport knows it) and routing stops, so the buyer never pays a second provider
+    for the same request."""
+
+    def __init__(self, message: str, *, tx_id: str | None = None) -> None:
+        super().__init__(message)
+        self.tx_id = tx_id if tx_id is not None and _TX_ID_RE.fullmatch(tx_id) else None
 
 
 def validate_provider_url(url: str) -> str:
@@ -215,6 +224,14 @@ class TransportResponse(BaseModel):
     status_code: Annotated[StrictInt, Field(ge=100, le=599)]
     body: bytes
     content_type: StrictStr = ""
+    tx_id: StrictStr | None = None
+
+    @field_validator("tx_id")
+    @classmethod
+    def _tx_id(cls, value: str | None) -> str | None:
+        if value is not None and not _TX_ID_RE.fullmatch(value):
+            raise ValueError("tx_id must be 64 lowercase hex characters")
+        return value
 
 
 class RouteResult(BaseModel):
@@ -243,18 +260,26 @@ class RouteResult(BaseModel):
 
 
 @runtime_checkable
-class SpendGuardProtocol(Protocol):
-    """The spend ledger the router reserves against (async; implemented by the GateKeeper spend guard).
+class SpendReservationProtocol(Protocol):
+    """What reserve returns: gatekeeper.spend_guard.SpendReservation satisfies it."""
 
-    reserve returns an opaque reservation handle, or raises to deny the spend. The router passes the same handle to
-    exactly one of commit or release, at most once.
+    @property
+    def reservation_id(self) -> str: ...
+
+
+@runtime_checkable
+class SpendGuardProtocol(Protocol):
+    """The spend ledger the router reserves against; gatekeeper.spend_guard.SpendGuard satisfies it as is.
+
+    The methods are synchronous (the guard is an atomic SQLite ledger). reserve raises to deny the spend (for example
+    SpendCapExceededError). The router passes each reservation_id to exactly one of commit or release, once.
     """
 
-    async def reserve(self, amount_sompi: int, purpose: str, target: str) -> object: ...
+    def reserve(self, amount_sompi: int, *, memo: str = "") -> SpendReservationProtocol: ...
 
-    async def commit(self, reservation: object) -> None: ...
+    def commit(self, reservation_id: str, *, actual_sompi: int | None = None, tx_id: str | None = None) -> object: ...
 
-    async def release(self, reservation: object) -> None: ...
+    def release(self, reservation_id: str) -> None: ...
 
 
 @runtime_checkable
@@ -381,31 +406,34 @@ class SmartRouter:
             raise SpendDeniedError("circuit_open", "too many paid calls failed in a row; reset the circuit first")
         if amount > cap:
             raise SpendDeniedError("over_cap", f"{amount} sompi exceeds the per-call cap of {cap} sompi")
+        memo = f"{request.purpose} {mode} {candidate.provider_url}"[:MAX_MEMO_CHARS]
         try:
-            reservation = await self._guard.reserve(amount, request.purpose, candidate.provider_url)
-        except asyncio.CancelledError:
-            raise
+            reservation = self._guard.reserve(amount, memo=memo)
+            reservation_id = reservation.reservation_id
         except Exception as exc:
             raise SpendDeniedError("spend_guard_denied", f"{type(exc).__name__}: {exc}") from exc
+        if not isinstance(reservation_id, str) or not reservation_id:
+            raise SpendDeniedError("spend_guard_denied", "the spend guard returned no reservation_id")
 
+        # The guard calls are synchronous, so a cancellation cannot interrupt a commit or release half-way.
         started = self._clock()
         try:
             response = await self._transport.send(candidate, mode, amount, request)
         except PaymentNotSentError:
-            await asyncio.shield(self._guard.release(reservation))
+            self._guard.release(reservation_id)
             return None
         except PaymentSentError as exc:
-            await asyncio.shield(self._guard.commit(reservation))
+            self._guard.commit(reservation_id, actual_sompi=amount, tx_id=exc.tx_id)
             self._failures += 1
             raise RouteError("delivery_failed", f"payment may have been sent: {exc}") from exc
         except BaseException:
-            await asyncio.shield(self._guard.release(reservation))
+            self._guard.release(reservation_id)
             raise
         elapsed = (self._clock() - started) * 1000.0
         latency_ms = elapsed if math.isfinite(elapsed) and elapsed > 0 else 0.0
 
         if not 200 <= response.status_code < 300:
-            await asyncio.shield(self._guard.commit(reservation))
+            self._guard.commit(reservation_id, actual_sompi=amount, tx_id=response.tx_id)
             self._failures += 1
             raise RouteError("delivery_failed", f"provider answered {response.status_code} after payment")
 
@@ -419,6 +447,6 @@ class SmartRouter:
                 data=_parse_data(response),
             )
         finally:
-            await asyncio.shield(self._guard.commit(reservation))
+            self._guard.commit(reservation_id, actual_sompi=amount, tx_id=response.tx_id)
         self._failures = 0
         return result
