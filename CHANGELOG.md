@@ -4,6 +4,19 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
 
 ## Unreleased
 
+### Changed: buyer SDK signs channel registration and checks the registration answer (Python, testnet-10)
+
+- `ChannelBuyer.open` and `register` send `buyer_sig` (BIP-340 over the `KasGate-Channel-Open-v1` digest of the open
+  message: domain, network, slug, funding outpoint, buyer key, capacity and `merchant_pubkey` as sent, empty when absent)
+  and `expected_price_sompi` (the price from `GET /v1/channels/params`) in `POST /v1/channels`. A `201` must answer
+  `{channel_id, slug, price_sompi}` and a `409 channel_exists` must carry the recorded `slug` and `price_sompi`; both
+  have to equal the requested slug and the params price, otherwise the SDK raises `ChannelProtocolError` before signing
+  any voucher and keeps the funded channel for a refund. Shared vectors: `packages/buyer-sdk/tests/vectors/channel_open_v1.json`.
+  The open request also carries the `merchant_pubkey` of the channel params the channel was funded with (a per-channel key on a
+  Private 402 endpoint, where the gateway requires it; the static key otherwise), signed as the last line of the message; `register`
+  recovery sends the stored one. A malformed params key fails closed before funding. Lands together with the gateway change that
+  requires `buyer_sig`; the JS client is not updated yet, so it cannot open channels on a gateway that requires the signature.
+
 ### Added: GateKeeper smart router and MCP tools (GateKeeper PR 4, testnet-10)
 
 - `apps/gatekeeper/gatekeeper/router.py`: `SmartRouter` picks the best healthy, cheapest testnet-10 paid 402 endpoint

@@ -4,8 +4,11 @@ from .catalog import CatalogEndpoint, CatalogPage, DiscoverResult, Reputation, S
 from .channel_buyer import ChannelBuyer
 from .channel_merchant import ChannelMerchant, CloseResult
 from .channel_protocol import (
+    ChannelOpenRequest,
     ChannelParams,
     Voucher,
+    channel_open_digest,
+    channel_open_message,
     closable,
     close_fee,
     decode_voucher_header,
@@ -212,9 +215,12 @@ __all__ = [
     "ChannelBuyer",
     "ChannelMerchant",
     "CloseResult",
+    "ChannelOpenRequest",
     "ChannelParams",
     "ChannelRecord",
     "Voucher",
+    "channel_open_digest",
+    "channel_open_message",
     "closable",
     "close_fee",
     "decode_voucher_header",

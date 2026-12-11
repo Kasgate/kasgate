@@ -5,7 +5,10 @@ real verifier, not against a re-implementation."""
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import json
+import sys
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -23,6 +26,20 @@ from conftest import MERCHANT_KEY, OTHER_KEY, PAYER_KEY, TREASURY
 
 from kasgate_client.channel_protocol import xonly_pubkey_hex
 
+
+def _load_open_vector_module() -> Any:
+    """The pure-Python BIP-340 reference + open-message builder of the shared vector generator (independent of the SDK)."""
+    path = Path(__file__).with_name("vectors") / "gen_channel_open_v1.py"
+    spec = importlib.util.spec_from_file_location("gen_channel_open_v1", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["gen_channel_open_v1"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+OPEN_REF = _load_open_vector_module()
+
 BUYER_KEY = PAYER_KEY
 BUYER_PUB = xonly_pubkey_hex(kaspa.PrivateKey(BUYER_KEY))
 MERCHANT_PUB = xonly_pubkey_hex(kaspa.PrivateKey(MERCHANT_KEY))
@@ -30,6 +47,7 @@ OTHER_PUB = xonly_pubkey_hex(kaspa.PrivateKey(OTHER_KEY))
 BUYER_ADDRESS = (
     kaspa.PrivateKey(BUYER_KEY).to_public_key().to_address("testnet").to_string()
 )
+PRIVATE_CHANNEL_PUB = OTHER_PUB  # stands in for a per-channel derived x-only key; differs from MERCHANT_PUB
 PRICE = 60_000_000
 SLUG = "demo"
 CAPACITY = 500_000_000
@@ -125,9 +143,20 @@ class FakeChain:
 class FakeGateway:
     """Mocked KasGate gateway: params, open, voucher-paid proxy and the merchant `latest` API."""
 
-    def __init__(self, chain: FakeChain, price: int = PRICE) -> None:
+    def __init__(
+        self, chain: FakeChain, price: int = PRICE, *, private: bool = False
+    ) -> None:
         self.chain = chain
         self.params = gateway_params(price)
+        # Private 402 endpoint (kasgate-private-402-v1): GET /v1/channels/params hands out a per-channel derived key
+        # (not the endpoint's static MERCHANT_PUB) and POST /v1/channels REQUIRES that key as merchant_pubkey.
+        self.private = private
+        if private:
+            self.params = ChannelParamsOut(
+                merchant_pubkey=PRIVATE_CHANNEL_PUB,
+                treasury_address=TREASURY,
+                price_sompi=price,
+            )
         self.channels: dict[str, dict[str, Any]] = {}
         self.lock = asyncio.Lock()
         self.requests: list[httpx.Request] = []
@@ -138,6 +167,7 @@ class FakeGateway:
         self.drop_request_once = False  # lose the request before the gateway sees it
         self.force_reject: tuple[int, dict[str, Any]] | None = None
         self.params_override: dict[str, Any] | None = None
+        self.params_drop: set[str] = set()  # fields removed from the served params
         self.channel_id_override: str | None = None
         self.status = "open"
         self.api_key = API_KEY
@@ -147,6 +177,10 @@ class FakeGateway:
         self.voucher_tweak: dict[
             str, Any
         ] = {}  # fields to overwrite in the served voucher (inconsistency tests)
+        self.open_bodies: list[dict[str, Any]] = []  # every POST /v1/channels body
+        self.open_tweak: dict[
+            str, Any
+        ] = {}  # fields to overwrite/remove (None removes) in the 201 and 409 channel_exists answers
 
     def client(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(
@@ -159,6 +193,8 @@ class FakeGateway:
         if path == "/v1/channels/params":
             body = self.params.model_dump(mode="json")
             body.update(self.params_override or {})
+            for name in self.params_drop:
+                body.pop(name, None)
             body["unknown_future_field"] = {"x": 1}
             return httpx.Response(200, json=body)
         if path == "/v1/channels" and request.method == "POST":
@@ -171,13 +207,44 @@ class FakeGateway:
 
     async def _open(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
-        assert set(body) == {
+        self.open_bodies.append(body)
+        assert set(body) - {"merchant_pubkey"} == {
             "slug",
             "funding_txid",
             "output_index",
             "buyer_pubkey",
             "capacity_sompi",
+            "buyer_sig",
+            "expected_price_sompi",
         }
+        # the gateway side (mirrors main's open_channel): a private endpoint requires the issued per-channel key; an
+        # ordinary one takes merchant_pubkey only when it equals the endpoint's static key
+        if self.private and "merchant_pubkey" not in body:
+            return httpx.Response(
+                422, json={"error": "private_channel_key_unknown", "message": "send it"}
+            )
+        if (
+            "merchant_pubkey" in body
+            and body["merchant_pubkey"] != self.params.merchant_pubkey
+        ):
+            return httpx.Response(
+                422,
+                json={"error": "merchant_pubkey_mismatch", "message": "not this key"},
+            )
+        # verify buyer_sig over merchant_pubkey EXACTLY as sent, then the expected price
+        digest = OPEN_REF.open_digest(OPEN_REF.open_message(body))
+        if not OPEN_REF.schnorr_verify(
+            digest,
+            bytes.fromhex(body["buyer_pubkey"]),
+            bytes.fromhex(body["buyer_sig"]),
+        ):
+            return httpx.Response(
+                422, json={"error": "bad_signature", "message": "buyer_sig"}
+            )
+        if body["expected_price_sompi"] != self.params.price_sompi:
+            return httpx.Response(
+                422, json={"error": "price_mismatch", "message": "price changed"}
+            )
         buyer = bytes.fromhex(body["buyer_pubkey"])
         spk = expected_script_public_key(self.params, buyer).hex()
         for items in self.chain.utxo_sets.values():
@@ -200,6 +267,20 @@ class FakeGateway:
                             422, json={"error": "amount_mismatch", "message": "amount"}
                         )
                     covenant = item["utxoEntry"]["covenantId"]
+                    if covenant in self.channels:
+                        return httpx.Response(
+                            409,
+                            json=self._tweaked(
+                                {
+                                    "error": "channel_exists",
+                                    "message": "already registered",
+                                    "slug": self.channels[covenant]["slug"],
+                                    "price_sompi": self.channels[covenant][
+                                        "price_sompi"
+                                    ],
+                                }
+                            ),
+                        )
                     self.channels[covenant] = {
                         "covenant_id": covenant,
                         "slug": body["slug"],
@@ -214,13 +295,29 @@ class FakeGateway:
                         "last_voucher_sig": None,
                         "merchant_pubkey": self.params.merchant_pubkey,
                         "script_public_key": spk,
+                        "price_sompi": self.params.price_sompi,
                     }
                     return httpx.Response(
-                        201, json={"channel_id": self.channel_id_override or covenant}
+                        201,
+                        json=self._tweaked(
+                            {
+                                "channel_id": self.channel_id_override or covenant,
+                                "slug": body["slug"],
+                                "price_sompi": self.params.price_sompi,
+                            }
+                        ),
                     )
         return httpx.Response(
             409, json={"error": "not_found_retry", "message": "not yet"}
         )
+
+    def _tweaked(self, answer: dict[str, Any]) -> dict[str, Any]:
+        for key, value in self.open_tweak.items():
+            if value is None:
+                answer.pop(key, None)
+            else:
+                answer[key] = value
+        return answer
 
     def _snapshot(self, ch: dict[str, Any]) -> ChannelSnapshot:
         return ChannelSnapshot(

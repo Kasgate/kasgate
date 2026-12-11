@@ -216,9 +216,29 @@ async with ChannelBuyer(BUYER_KEY_HEX, "https://gateway.example", max_spend_per_
 
 - `open` verifies `source_sha256`, `compiler_version`, `timeout_daa`, `max_miner_fee_sompi` and `voucher_tag` against the pinned
   contract, compiles `channel.sil` (bundled, sha256 pinned) with the buyer key, funds the exact P2SH script and registers it.
-  `409 channel_exists` after the funding outpoint has been verified is idempotent success. Python `register` locates the
+  Python `register` locates the
   covenant UTXO on chain and does not rebroadcast; the JS `ChannelBuyer.recover` path may rebroadcast the exact stored
   signed funding transaction when that UTXO is not yet visible (same inputs, never a new funding transaction).
+- **Signed registration (`POST /v1/channels`).** `open` and `register` send a required `buyer_sig` (BIP-340 Schnorr, 64 bytes
+  as 128 lowercase hex) made with the channel's buyer key, plus `expected_price_sompi`, the `price_sompi` seen in
+  `GET /v1/channels/params` (a strict integer; the gateway rejects a mismatch before recording anything). The signed digest is
+  `SHA256(SHA256(tag) || SHA256(tag) || message)` with `tag = "KasGate-Channel-Open-v1"` (the `voucher_digest` construction),
+  and `message` is these lines joined by LF, no trailing LF: `kasgate-channel-open-v1`, `testnet-10`, `slug`, `funding_txid`,
+  `output_index` (decimal), `buyer_pubkey`, `capacity_sompi` (decimal), `merchant_pubkey` (the 64 lowercase hex exactly as the request
+  sends it, or an empty line when the request has none). `ChannelBuyer.open` and `register` send the `merchant_pubkey` of the
+  channel params the channel was compiled and funded with (the snapshot stored in the channel record, so recovery sends the same key) and
+  sign it as the last line. `GET /v1/channels/params` returns that field for every endpoint: a per-channel key on a Private 402
+  endpoint (where `POST /v1/channels` requires it) and the endpoint's static key otherwise (the gateway accepts it only when it
+  is that key). A malformed value (not 64 lowercase hex) raises `ChannelProtocolError` before anything is funded, signed or sent.
+  The request-level helpers still leave the field out of the JSON, and sign the empty line, when it is not passed.
+  Build it with `channel_open_message` / `channel_open_digest` / `ChannelOpenRequest.signed`. Shared vectors with a fixed key,
+  with and without `merchant_pubkey`: `tests/vectors/channel_open_v1.json` (generator `tests/vectors/gen_channel_open_v1.py`).
+  The answer must echo what was asked: the `201` body `{channel_id, slug, price_sompi}` and a `409 channel_exists` body (which
+  carries the recorded channel's `slug` and `price_sompi`) both have to show the requested slug and the params price. A
+  `409` is idempotent success only then. A different slug or price, or missing `slug`/`price_sompi` fields, raises
+  `ChannelProtocolError` before any voucher is signed or sent; the funded channel stays recorded locally (status `funded`) and
+  can be refunded after the timeout. This needs a gateway that verifies `buyer_sig`: an older SDK cannot open channels on it, and
+  this SDK cannot open them on a gateway that still answers a bare `{channel_id}`.
 - `call` signs one voucher per request under a per-channel lock, persists it (fsync) before sending, enforces the channel
   capacity rule and `max_spend_per_call_kas` first, and never signs a higher sequence while an earlier voucher is unanswered
   (it is resent; the gateway's `bad_sequence` proves it had been committed). One process per state directory.

@@ -40,6 +40,7 @@ from .channel_protocol import (
     CHANNEL_REJECTED,
     HEADER_CHANNEL_VOUCHER,
     SAFETY_MARGIN_DAA,
+    SLUG_RE,
     ChannelOpenRequest,
     ChannelOpenResponse,
     ChannelParams,
@@ -196,6 +197,11 @@ class ChannelBuyer:
         """Fetch + verify params, compile locally, fund the covenant from the buyer wallet, register with the gateway.
 
         Returns the persisted record (`covenant_id` is the channel id). Spends `capacity_sompi` plus the network fee."""
+        if not isinstance(slug, str) or SLUG_RE.fullmatch(slug) is None:
+            # checked before anything is funded: the registration signature covers the slug
+            raise ConfigurationError(
+                "slug must match ^[a-z0-9](?:[a-z0-9-]{1,62}[a-z0-9])$"
+            )
         params = await self.fetch_params(slug)
         if params.price_sompi > self.max_spend_per_call_sompi:
             raise ChannelCapacityError(
@@ -339,31 +345,49 @@ class ChannelBuyer:
             return record
 
     async def _register(self, record: ChannelRecord) -> str:
-        body = ChannelOpenRequest(
+        """POST /v1/channels with a buyer-signed open request; returns the gateway's channel id.
+
+        The request carries `buyer_sig` (over exactly the fields it sends), `expected_price_sompi` (the price the
+        SDK saw in GET /v1/channels/params, i.e. `record.price_sompi`) and `merchant_pubkey`: the key of the channel
+        params this channel was compiled and funded with (`record.params`, the snapshot taken at `open`, so
+        `register` recovery sends the same key). `GET /v1/channels/params` returns that field on every endpoint:
+        a fresh per-channel key on a Private 402 endpoint (where `POST /v1/channels` requires it) and the
+        endpoint's static key otherwise (where the gateway accepts it only when it is that key). The signature
+        covers it exactly as sent; a malformed value raises `ChannelProtocolError` before anything is signed or
+        sent. The answer must echo the requested slug and
+        that price, for a 201 and for a `409 channel_exists` alike; anything else raises before a voucher is signed,
+        and the funded channel stays recorded locally (status `funded`) so it can be refunded after the timeout."""
+        body = ChannelOpenRequest.signed(
+            self._key,
             slug=record.slug,
             funding_txid=record.funding_txid,
             output_index=record.output_index,
             buyer_pubkey=record.buyer_pubkey,
             capacity_sompi=record.capacity_sompi,
-        )
+            merchant_pubkey=record.params.merchant_pubkey,
+            expected_price_sompi=record.price_sompi,
+        ).to_json_body()
         for attempt in range(OPEN_RETRIES):
             response = await self._http.post(
-                f"{self._gateway}{CHANNELS_PATH}", json=body.model_dump(mode="json")
+                f"{self._gateway}{CHANNELS_PATH}", json=body
             )
             code, message = ("", "")
             if response.status_code != 201:
                 code, message = error_details(response)
             if response.status_code == 201:
                 try:
-                    return ChannelOpenResponse.model_validate_json(
-                        response.content
-                    ).channel_id
+                    answer = ChannelOpenResponse.model_validate_json(response.content)
                 except ValidationError as exc:
                     raise ChannelProtocolError(
                         "malformed POST /v1/channels answer"
                     ) from exc
+                self._check_registration_echo(record, answer.slug, answer.price_sompi)
+                return answer.channel_id
             if response.status_code == 409 and code == "channel_exists":
-                # Outpoint already verified against the local record; same as the JS client.
+                # Idempotent success only for the SAME slug and price: the channel is recorded for exactly what the
+                # buyer asked for. Anything else (another slug or price, or no such fields) is not success.
+                slug_seen, price_seen = self._recorded_echo(response)
+                self._check_registration_echo(record, slug_seen, price_seen)
                 return record.covenant_id
             if (
                 response.status_code == 409
@@ -379,6 +403,46 @@ class ChannelBuyer:
         raise ChannelProtocolError(
             "POST /v1/channels did not complete"
         )  # pragma: no cover
+
+    @staticmethod
+    def _recorded_echo(response: httpx.Response) -> tuple[object, object]:
+        """The recorded channel's (slug, price_sompi) from a `409 channel_exists` body, None when absent."""
+        try:
+            parsed: Any = response.json()
+        except ValueError:
+            return None, None
+        if isinstance(parsed, dict) and isinstance(parsed.get("detail"), dict):
+            parsed = parsed["detail"]
+        if not isinstance(parsed, dict):
+            return None, None
+        return parsed.get("slug"), parsed.get("price_sompi")
+
+    @staticmethod
+    def _check_registration_echo(
+        record: ChannelRecord, slug: object, price_sompi: object
+    ) -> None:
+        """The gateway's recorded slug and price must equal what this buyer asked for and saw in the params."""
+        if slug is None or price_sompi is None:
+            raise ChannelProtocolError(
+                "the gateway did not report the registered channel's slug and price_sompi; refusing to send vouchers. "
+                f"The funded channel {record.covenant_id} is recorded locally and can be refunded after the timeout"
+            )
+        if not isinstance(slug, str) or slug != record.slug:
+            raise ChannelProtocolError(
+                f"the gateway registered channel {record.covenant_id} under slug {slug!r}, not the requested "
+                f"{record.slug!r}; refusing to send vouchers. The funded channel is recorded locally and can be "
+                "refunded after the timeout"
+            )
+        if (
+            isinstance(price_sompi, bool)
+            or not isinstance(price_sompi, int)
+            or price_sompi != record.price_sompi
+        ):
+            raise ChannelProtocolError(
+                f"the gateway registered channel {record.covenant_id} at price_sompi {price_sompi!r}, but the "
+                f"channel params said {record.price_sompi}; refusing to send vouchers. The funded channel is "
+                "recorded locally and can be refunded after the timeout"
+            )
 
     # ------------------------------------------------------------------------------------- pay
 

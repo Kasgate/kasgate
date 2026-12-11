@@ -116,14 +116,19 @@ async def test_open_compiles_funds_a_covenant_and_registers(env: Env) -> None:
     ]
 
 
-
 async def test_register_treats_channel_exists_as_idempotent_success(env: Env) -> None:
     original = env.gw._open
 
     async def already_exists(request: httpx.Request) -> httpx.Response:
         await original(request)
         return httpx.Response(
-            409, json={"error": "channel_exists", "message": "already registered"}
+            409,
+            json={
+                "error": "channel_exists",
+                "message": "already registered",
+                "slug": SLUG,  # the recorded channel's slug and price, as the signed-open gateway reports them
+                "price_sompi": PRICE,
+            },
         )
 
     env.gw._open = already_exists  # type: ignore[method-assign]
@@ -184,7 +189,8 @@ async def test_open_surfaces_gateway_rejection_and_keeps_the_funded_record(
     env: Env,
 ) -> None:
     env.gw.params = env.gw.params.model_copy(update={"merchant_pubkey": "ab" * 32})
-    # the gateway now recompiles for another merchant key than the one the SDK was told: script_mismatch (422)
+    # the gateway now serves another merchant key than the one the SDK sent: 422 merchant_pubkey_mismatch (the open
+    # request names the key of the params the channel was compiled with; main's gateway checks it before the script)
     original = env.gw._open
 
     async def other_script(request: httpx.Request) -> httpx.Response:
@@ -192,7 +198,7 @@ async def test_open_surfaces_gateway_rejection_and_keeps_the_funded_record(
         return await original(request)
 
     env.gw._open = other_script  # type: ignore[method-assign]
-    with pytest.raises(ChannelProtocolError, match="script_mismatch"):
+    with pytest.raises(ChannelProtocolError, match="merchant_pubkey_mismatch"):
         await env.buyer.open(SLUG, CAPACITY)
     (cid,) = ChannelStateStore(env.state_dir).list_ids()
     assert env.buyer.state(cid).status == "funded"
