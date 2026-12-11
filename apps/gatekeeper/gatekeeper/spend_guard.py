@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import os
 import sqlite3
 import threading
 import uuid
@@ -15,15 +17,19 @@ from pydantic import BaseModel, ConfigDict, Field
 from gatekeeper.config import (
     DEFAULT_MAX_DAILY_SOMPI,
     DEFAULT_MAX_PER_CALL_SOMPI,
+    MAX_SQLITE_INT,
     ConfigError,
     GateKeeperSettings,
     validate_tx_id,
 )
 
-NonNegativeInt = Annotated[int, Field(ge=0)]
-PositiveInt = Annotated[int, Field(gt=0)]
+NonNegativeInt = Annotated[int, Field(ge=0, le=MAX_SQLITE_INT)]
+PositiveInt = Annotated[int, Field(gt=0, le=MAX_SQLITE_INT)]
 
 LEDGER_DB_FILENAME = "spend_ledger.sqlite3"
+MAX_MEMO_LENGTH = 256
+_SQLITE_BUSY_TIMEOUT_MS = 5000
+_SQLITE_CONNECT_TIMEOUT_SECONDS = _SQLITE_BUSY_TIMEOUT_MS / 1000.0
 
 
 class SpendGuardError(RuntimeError):
@@ -70,15 +76,28 @@ def _utc_day(ts: datetime) -> str:
 
 
 def _check_positive_int(value: int, name: str) -> int:
-    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-        raise ValueError(f"{name} must be a positive integer")
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0 or value > MAX_SQLITE_INT:
+        raise ValueError(f"{name} must be an integer between 1 and {MAX_SQLITE_INT}")
     return value
 
 
 def _check_non_negative_int(value: int, name: str) -> int:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        raise ValueError(f"{name} must be a non-negative integer")
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0 or value > MAX_SQLITE_INT:
+        raise ValueError(f"{name} must be an integer between 0 and {MAX_SQLITE_INT}")
     return value
+
+
+def _check_memo(memo: str) -> str:
+    if not isinstance(memo, str):
+        raise ValueError("memo must be a string")
+    if len(memo) > MAX_MEMO_LENGTH:
+        raise ValueError(f"memo cannot exceed {MAX_MEMO_LENGTH} characters")
+    return memo
+
+
+def _chmod_best_effort(path: Path, mode: int) -> None:
+    with contextlib.suppress(OSError):
+        os.chmod(path, mode)
 
 
 class SpendGuard:
@@ -87,6 +106,12 @@ class SpendGuard:
     Uses SQLite in WAL mode with `BEGIN IMMEDIATE` write transactions and a process-local
     reentrant lock so concurrent reservations from asyncio tasks, threads, or processes
     cannot race past `max_daily_sompi`.
+
+    Daily accounting uses fixed UTC calendar days (`YYYY-MM-DD`). Spend resets at
+    00:00:00 UTC, so a burst straddling UTC midnight can spend up to `max_daily_sompi`
+    before midnight and up to `max_daily_sompi` after midnight. Time is always sourced
+    from the constructor-injected `clock` (default `datetime.now(UTC)`), never from
+    per-call caller input.
     """
 
     def __init__(
@@ -97,15 +122,26 @@ class SpendGuard:
         max_daily_sompi: int = DEFAULT_MAX_DAILY_SOMPI,
         clock: Callable[[], datetime] | None = None,
     ) -> None:
-        if isinstance(max_per_call_sompi, bool) or max_per_call_sompi <= 0:
-            raise ConfigError("max_per_call_sompi must be a positive integer")
-        if isinstance(max_daily_sompi, bool) or max_daily_sompi <= 0:
-            raise ConfigError("max_daily_sompi must be a positive integer")
+        if (
+            isinstance(max_per_call_sompi, bool)
+            or not isinstance(max_per_call_sompi, int)
+            or max_per_call_sompi <= 0
+            or max_per_call_sompi > MAX_SQLITE_INT
+        ):
+            raise ConfigError(f"max_per_call_sompi must be an integer between 1 and {MAX_SQLITE_INT}")
+        if (
+            isinstance(max_daily_sompi, bool)
+            or not isinstance(max_daily_sompi, int)
+            or max_daily_sompi <= 0
+            or max_daily_sompi > MAX_SQLITE_INT
+        ):
+            raise ConfigError(f"max_daily_sompi must be an integer between 1 and {MAX_SQLITE_INT}")
         if max_per_call_sompi > max_daily_sompi:
             raise ConfigError("max_per_call_sompi cannot exceed max_daily_sompi")
 
         self._data_dir = Path(data_dir)
         self._data_dir.mkdir(parents=True, exist_ok=True)
+        _chmod_best_effort(self._data_dir, 0o700)
         self._db_path = self._data_dir / LEDGER_DB_FILENAME
         self._max_per_call_sompi = max_per_call_sompi
         self._max_daily_sompi = max_daily_sompi
@@ -142,18 +178,18 @@ class SpendGuard:
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(
             self._db_path,
-            timeout=10.0,
+            timeout=_SQLITE_CONNECT_TIMEOUT_SECONDS,
             isolation_level=None,
             check_same_thread=False,
         )
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode = WAL")
         conn.execute("PRAGMA synchronous = FULL")
-        conn.execute("PRAGMA busy_timeout = 5000")
+        conn.execute(f"PRAGMA busy_timeout = {_SQLITE_BUSY_TIMEOUT_MS}")
         return conn
 
     def _init_db(self) -> None:
-        with self._lock, self._connect() as conn:
+        with self._lock, contextlib.closing(self._connect()) as conn:
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS spend_reservations (
@@ -174,6 +210,7 @@ class SpendGuard:
                 ON spend_reservations (utc_day, status)
                 """
             )
+        _chmod_best_effort(self._db_path, 0o600)
 
     @staticmethod
     def _row_to_reservation(row: sqlite3.Row) -> SpendReservation:
@@ -193,25 +230,24 @@ class SpendGuard:
         amount_sompi: int,
         *,
         memo: str = "",
-        now: datetime | None = None,
     ) -> SpendReservation:
         """Atomically reserve `amount_sompi` against per-call and UTC-day caps.
 
         Raises `SpendCapExceededError` (fail-closed) if the reservation would breach either cap.
         """
         amount = _check_positive_int(amount_sompi, "amount_sompi")
+        checked_memo = _check_memo(memo)
         if amount > self._max_per_call_sompi:
             raise SpendCapExceededError(
                 f"requested {amount} sompi exceeds per-call cap of {self._max_per_call_sompi} sompi"
             )
 
-        ts = (now or self._clock()).astimezone(UTC)
+        ts = self._clock().astimezone(UTC)
         day = _utc_day(ts)
         ts_iso = ts.isoformat()
         reservation_id = uuid.uuid4().hex
 
-        with self._lock:
-            conn = self._connect()
+        with self._lock, contextlib.closing(self._connect()) as conn:
             try:
                 conn.execute("BEGIN IMMEDIATE")
                 row = conn.execute(
@@ -237,15 +273,13 @@ class SpendGuard:
                         reservation_id, utc_day, amount_sompi, status, tx_id, memo, created_at, updated_at
                     ) VALUES (?, ?, ?, 'reserved', NULL, ?, ?, ?)
                     """,
-                    (reservation_id, day, amount, memo, ts_iso, ts_iso),
+                    (reservation_id, day, amount, checked_memo, ts_iso, ts_iso),
                 )
                 conn.execute("COMMIT")
             except Exception:
                 if conn.in_transaction:
                     conn.execute("ROLLBACK")
                 raise
-            finally:
-                conn.close()
 
         return SpendReservation(
             reservation_id=reservation_id,
@@ -253,7 +287,7 @@ class SpendGuard:
             amount_sompi=amount,
             status="reserved",
             tx_id=None,
-            memo=memo,
+            memo=checked_memo,
             created_at=ts,
             updated_at=ts,
         )
@@ -264,16 +298,20 @@ class SpendGuard:
         *,
         actual_sompi: int | None = None,
         tx_id: str | None = None,
-        now: datetime | None = None,
     ) -> SpendReservation:
-        """Atomically commit a reservation once payment is executed."""
+        """Atomically commit a reservation once payment is executed.
+
+        If `actual_sompi` is omitted, commits the reserved amount. If `actual_sompi` exceeds
+        either the per-call cap or the remaining daily cap, the transaction rolls back
+        fail-closed with `SpendCapExceededError` and leaves the reservation in `reserved`
+        state so the caller can release or reconcile it explicitly.
+        """
         validated_tx_id = validate_tx_id(tx_id) if tx_id is not None else None
         actual = _check_non_negative_int(actual_sompi, "actual_sompi") if actual_sompi is not None else None
-        ts = (now or self._clock()).astimezone(UTC)
+        ts = self._clock().astimezone(UTC)
         ts_iso = ts.isoformat()
 
-        with self._lock:
-            conn = self._connect()
+        with self._lock, contextlib.closing(self._connect()) as conn:
             try:
                 conn.execute("BEGIN IMMEDIATE")
                 existing = conn.execute(
@@ -296,6 +334,11 @@ class SpendGuard:
                     if actual is not None and actual != reserved_amount:
                         raise SpendStateError(
                             f"reservation '{reservation_id}' already committed with {reserved_amount} sompi"
+                        )
+                    existing_tx_id = existing["tx_id"]
+                    if validated_tx_id is not None and existing_tx_id != validated_tx_id:
+                        raise SpendStateError(
+                            f"reservation '{reservation_id}' already committed with a different tx_id"
                         )
                     return self._row_to_reservation(existing)
 
@@ -343,15 +386,12 @@ class SpendGuard:
                 if conn.in_transaction:
                     conn.execute("ROLLBACK")
                 raise
-            finally:
-                conn.close()
 
-    def release(self, reservation_id: str, *, now: datetime | None = None) -> None:
+    def release(self, reservation_id: str) -> None:
         """Release an uncommitted reservation, returning its sompi to the daily budget."""
-        ts_iso = (now or self._clock()).astimezone(UTC).isoformat()
+        ts_iso = self._clock().astimezone(UTC).isoformat()
 
-        with self._lock:
-            conn = self._connect()
+        with self._lock, contextlib.closing(self._connect()) as conn:
             try:
                 conn.execute("BEGIN IMMEDIATE")
                 existing = conn.execute(
@@ -383,27 +423,21 @@ class SpendGuard:
                 if conn.in_transaction:
                     conn.execute("ROLLBACK")
                 raise
-            finally:
-                conn.close()
 
-    def get_spend_summary(self, *, now: datetime | None = None) -> SpendSummary:
+    def get_spend_summary(self) -> SpendSummary:
         """Return today's UTC spend summary (committed + active reserved)."""
-        day = _utc_day((now or self._clock()).astimezone(UTC))
-        with self._lock:
-            conn = self._connect()
-            try:
-                row = conn.execute(
-                    """
-                    SELECT
-                        COALESCE(SUM(amount_sompi), 0) AS total_sompi,
-                        COUNT(*) AS call_count
-                    FROM spend_reservations
-                    WHERE utc_day = ? AND status IN ('reserved', 'committed')
-                    """,
-                    (day,),
-                ).fetchone()
-            finally:
-                conn.close()
+        day = _utc_day(self._clock().astimezone(UTC))
+        with self._lock, contextlib.closing(self._connect()) as conn:
+            row = conn.execute(
+                """
+                SELECT
+                    COALESCE(SUM(amount_sompi), 0) AS total_sompi,
+                    COUNT(*) AS call_count
+                FROM spend_reservations
+                WHERE utc_day = ? AND status IN ('reserved', 'committed')
+                """,
+                (day,),
+            ).fetchone()
 
         spent = int(row["total_sompi"]) if row is not None else 0
         calls = int(row["call_count"]) if row is not None else 0

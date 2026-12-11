@@ -1,15 +1,18 @@
 """GateKeeper testnet-10 wallet, spend guard, and L1 data package."""
 
 from gatekeeper.config import (
+    ALLOWED_TN10_REST_HOSTS,
     DEFAULT_KASPA_REST_URL,
     DEFAULT_MAX_DAILY_SOMPI,
     DEFAULT_MAX_PER_CALL_SOMPI,
+    MAX_SQLITE_INT,
     SOMPI_PER_KAS,
     TN10_ADDRESS_PREFIX,
     TN10_NETWORK,
     ConfigError,
     GateKeeperSettings,
     load_settings,
+    validate_kaspa_rest_url,
     validate_tn10_address,
     validate_tx_id,
 )
@@ -34,6 +37,7 @@ from gatekeeper.spend_guard import (
 from gatekeeper.wallet import TN10Wallet, WalletError, kas_to_sompi, sompi_to_kas
 
 __all__ = [
+    "ALLOWED_TN10_REST_HOSTS",
     "AddressSummary",
     "ConfigError",
     "DEFAULT_KASPA_REST_URL",
@@ -44,6 +48,7 @@ __all__ = [
     "L1DataClient",
     "L1DataError",
     "L1NotFoundError",
+    "MAX_SQLITE_INT",
     "NetworkStatus",
     "ReservationNotFoundError",
     "SOMPI_PER_KAS",
@@ -61,6 +66,7 @@ __all__ = [
     "kas_to_sompi",
     "load_settings",
     "sompi_to_kas",
+    "validate_kaspa_rest_url",
     "validate_tn10_address",
     "validate_tx_id",
 ]

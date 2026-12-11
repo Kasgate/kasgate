@@ -166,3 +166,28 @@ jobs:
           RELAY_ORIGIN_SECRET: ci-only-placeholder-secret-not-used-anywhere-0000
           RELAY_PUBLIC_PORT: "8545"
         run: docker compose config --quiet
+
+  gatekeeper:
+    name: GateKeeper (pytest, ruff, mypy --strict)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: apps/gatekeeper
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: apps/gatekeeper/pyproject.toml
+      - name: Install dependencies
+        run: pip install -e ".[dev]"
+      - name: Tests
+        run: pytest -q
+      - name: Lint
+        run: ruff check gatekeeper tests
+      - name: Format check
+        run: ruff format --check gatekeeper tests
+      - name: Type check
+        run: mypy --strict gatekeeper tests
