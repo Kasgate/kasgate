@@ -4,6 +4,10 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
 
 ## Unreleased
 
+### Changed: Private 402 wording on the web (testnet-10)
+
+- The Private 402 guide, the dashboard endpoint form and the `private_unsupported` message no longer say Private 402 is limited to prepaid-only endpoints. Private 402 can be turned on for any fixed-price KAS endpoint, prepaid only or accepting on-chain payments; USD-priced and metered endpoints are still refused. The guide now shows the on-chain paid private call for Python and JavaScript, next to the Python prepaid example.
+
 ### Added: HD private addresses (Phase 4A PR 3, testnet-10)
 
 - Per-session seller receive addresses for private endpoints that are not `prepaid_only`: every gateway 402 and

@@ -16,12 +16,17 @@ async with KasGateClient(PRIVATE_KEY_HEX, private_mode=True) as client:
     response = await client.prepaid_request("POST", "https://gateway.example/p/my-endpoint", json={"q": "..."})
     print(response.json())  # decrypted locally`;
 
+const PY_ONCHAIN_SNIPPET = `from kasgate_client import KasGateClient
+
+async with KasGateClient(PRIVATE_KEY_HEX, private_mode=True) as client:
+    # Pays on-chain, per call, when the endpoint accepts on-chain payments.
+    response = await client.post("https://gateway.example/p/my-endpoint", json={"q": "..."})
+    print(response.json())  # decrypted locally`;
+
 const JS_SNIPPET = `import { KasGateClient } from "kasgate-client";
 
 const client = new KasGateClient(key, { network: "kaspa:testnet-10", privateMode: true });
-// This shows the shape of a private call. post pays on-chain, and today
-// Private 402 endpoints are prepaid only, so paid private calls in JS arrive
-// once Private 402 is enabled for endpoints that accept on-chain payments.
+// post pays on-chain, per call, with the request and response bodies encrypted.
 const response = await client.post("https://gateway.example/p/my-endpoint", {
   headers: { "content-type": "application/json" },
   body: JSON.stringify({ q: 1 }),
@@ -60,8 +65,8 @@ export default function Private402DocsPage() {
 
       <h2 className="mt-10 text-xl font-medium text-zinc-100">Testnet only</h2>
       <p className="mt-3 text-sm text-zinc-400">
-        Private 402 runs on Kaspa testnet-10 only. Trying to turn it on elsewhere is refused. Payments use free testnet KAS, not real money. For now it can be turned on only for prepaid-only
-        endpoints with a fixed KAS price. USD-priced and metered endpoints can&apos;t use it.
+        Private 402 runs on Kaspa testnet-10 only. Trying to turn it on elsewhere is refused. Payments use free testnet KAS, not real money. It can be turned on for any endpoint with a fixed KAS price, whether the endpoint is prepaid only or also accepts on-chain
+        payments. USD-priced and metered endpoints can&apos;t use it.
       </p>
 
       <h2 className="mt-10 text-xl font-medium text-zinc-100">For sellers: turning it on</h2>
@@ -77,7 +82,8 @@ export default function Private402DocsPage() {
         </li>
         <li>
           In the dashboard, open the endpoint form, turn on <span className="text-zinc-200">Private 402 (testnet)</span>, and paste the X25519
-          public key and the watch-only xpub. Make sure the endpoint is prepaid only with a fixed KAS price, then save.
+          public key and the watch-only xpub. Make sure the endpoint has a fixed KAS price, then save. It can be prepaid only or accept on-chain
+          payments.
         </li>
         <li>
           Put the SDK&apos;s seller helper in front of your API so it decrypts requests and encrypts responses:{" "}
@@ -93,8 +99,9 @@ export default function Private402DocsPage() {
         error instead of sending or returning plaintext.
       </p>
       <div className="mt-4 space-y-3">
-        <CodeBlock code={PY_SNIPPET} title="python" />
-        <CodeBlock code={JS_SNIPPET} title="javascript" />
+        <CodeBlock code={PY_ONCHAIN_SNIPPET} title="python: pay on-chain per call" />
+        <CodeBlock code={PY_SNIPPET} title="python: pay from prepaid credit" />
+        <CodeBlock code={JS_SNIPPET} title="javascript: pay on-chain per call" />
       </div>
       <p className="mt-3 text-sm text-zinc-400">
         In this testnet phase, free trial calls are encrypted in the Python SDK, and the JavaScript SDK refuses trial calls in privateMode. Payment-channel calls stay plaintext. Receipts still work: they are computed over the

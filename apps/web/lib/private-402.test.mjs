@@ -47,11 +47,9 @@ test("xpub check rejects empty, seed phrases, extended private keys, other prefi
 
 test("gateway 422 codes map to plain messages", () => {
   assert.match(privateConfigErrorMessage(new ApiError("x", 422, "private_testnet_only")), /testnet-10 only/);
-  assert.match(
-    privateConfigErrorMessage(new ApiError("until per-session derived addresses ship, Private 402 can be enabled on prepaid_only endpoints only", 422, "private_unsupported")),
-    /prepaid-only endpoints with a fixed KAS price for now/,
-  );
+  assert.match(privateConfigErrorMessage(new ApiError("Private 402 supports fixed-price KAS endpoints only", 422, "private_unsupported")), /fixed KAS price only/);
   assert.match(privateConfigErrorMessage(new ApiError("Private 402 is not supported for USD or metered endpoints", 422, "private_unsupported")), /fixed KAS price only/);
+  assert.doesNotMatch(privateConfigErrorMessage(new ApiError("Private 402 supports fixed-price KAS endpoints only", 422, "private_unsupported")), /prepaid/i);
   assert.match(privateConfigErrorMessage(new ApiError("x", 422, "private_keys_required")), /needs both/);
   assert.match(privateConfigErrorMessage(new ApiError("private_hd_xpub is an extended private key", 422, "private_hd_xpub_invalid")), /extended private key/);
   assert.match(privateConfigErrorMessage(new ApiError("private_hd_xpub must start with kpub or ktub", 422, "private_hd_xpub_invalid")), /must start with kpub or ktub/);
