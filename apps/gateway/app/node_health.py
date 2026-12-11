@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.config import get_settings
 from app.models import Endpoint, Merchant
 from app.schemas import NodeHealth
-from app.security import decrypt_headers
+from app.security import allow_own_ip, decrypt_headers, is_upstream_admin
 
 logger = logging.getLogger("kasgate.node_health")
 
@@ -136,7 +136,11 @@ async def probe_endpoint(
     try:
         headers = _origin_headers(endpoint.upstream_headers_encrypted)
         url = f"{endpoint.upstream_url.rstrip('/')}{PROBE_PATH}"
-        info = await _fetch_info(client, url, headers)
+        # N6: the guarded client refuses the gateway's own public IP at connect time unless the endpoint's merchant is
+        # admin-flagged (UPSTREAM_ADMIN_MERCHANT_IDS), exactly as the paid proxy does. Without this an admin-flagged
+        # kaspa-node served from the gateway itself (e.g. http://<own ip>/_kasrelay) could never report is_synced.
+        with allow_own_ip(is_upstream_admin(endpoint.merchant_id, get_settings())):
+            info = await _fetch_info(client, url, headers)
         latency_ms = max(0, round((time.monotonic() - started) * 1000))
     except Exception as exc:
         logger.info("node health probe failed for %s: %s", endpoint.slug, type(exc).__name__)

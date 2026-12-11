@@ -258,3 +258,118 @@ async def test_node_health_on_merchant_endpoint_reads(
     catalog = await client.get("/v1/catalog/node-e")
     assert catalog.json()["node_health"] == health
     assert ORIGIN_SECRET not in json.dumps(await mine())
+
+
+# ---------------------------------------------------------------- Wave 3 hotfix: N6 own-IP guard on the node probe
+
+OWN_IP = "51.79.172.254"
+
+
+class _ConnectTimeGuardedMock(httpx.AsyncBaseTransport):
+    """MockTransport fronted by the real connect-time own-IP decision of GuardedTransport.
+
+    GuardedTransport calls `security.resolve_public_address` on the host right before opening the socket; this does the
+    same (with DNS faked to OWN_IP) and turns a refusal into the httpx.ConnectError the real backend raises.
+    """
+
+    def __init__(self, inner: httpx.MockTransport) -> None:
+        self.inner = inner
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        from app import security
+
+        port = request.url.port or (443 if request.url.scheme == "https" else 80)
+        try:
+            await security.resolve_public_address(request.url.host, port)
+        except security.UpstreamBlockedError as exc:
+            raise httpx.ConnectError(str(exc), request=request) from exc
+        return await self.inner.handle_async_request(request)
+
+
+async def _seed_own_ip_node(sessionmaker: async_sessionmaker[AsyncSession], seed: Seed, slug: str) -> None:
+    """A listed kaspa-node endpoint stored as http://<own ip>/_kasrelay (as the admin-flagged KasRelay is)."""
+    from app.models import Endpoint
+    from app.security import encrypt_headers
+
+    async with sessionmaker() as session:
+        template = await session.get(Endpoint, seed.endpoint_id)
+        assert template is not None
+        session.add(
+            Endpoint(
+                merchant_id=seed.merchant_id,
+                slug=slug,
+                name="KasRelay node",
+                upstream_url=f"http://{OWN_IP}/_kasrelay",
+                upstream_headers_encrypted=encrypt_headers({ORIGIN_SECRET_HEADER: ORIGIN_SECRET}),
+                price_sompi=template.price_sompi,
+                allowed_methods=["GET"],
+                is_active=True,
+                is_public_listed=True,
+                agent_roles=["kaspa-node"],
+            )
+        )
+        await session.commit()
+
+
+async def _probe_own_ip_node(
+    client: httpx.AsyncClient,
+    seeded: Seed,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    redis: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    override_settings: Any,
+    *,
+    admin: bool,
+    slug: str,
+) -> tuple[dict[str, Any], list[str]]:
+    from app import security
+
+    settings: dict[str, Any] = {"gateway_public_ips": json.dumps([OWN_IP])}
+    if admin:
+        settings["upstream_admin_merchant_ids"] = json.dumps([str(seeded.merchant_id)])
+    override_settings(**settings)
+
+    async def fake_getaddrinfo(host: str, port: int) -> list[tuple[Any, Any, Any, Any, tuple[Any, ...]]]:
+        return [(None, None, None, None, (OWN_IP if host == OWN_IP else "93.184.216.34", port))]
+
+    monkeypatch.setattr(security, "_getaddrinfo", fake_getaddrinfo)
+    await _seed_own_ip_node(sessionmaker, seeded, slug)
+    rec = Recorder()
+    async with httpx.AsyncClient(transport=_ConnectTimeGuardedMock(httpx.MockTransport(rec))) as probe_client:
+        assert await run_node_health_pass(sessionmaker, redis, probe_client, interval=60, now=1_700_000_000.0) == 1
+    await redis.delete("kasgate:catalog:v4")
+    health = (await client.get(f"/v1/catalog/{slug}")).json()["node_health"]
+    return health, [str(r.url) for r in rec.requests]
+
+
+async def test_admin_flagged_merchant_own_ip_node_probe_succeeds(
+    client: httpx.AsyncClient,
+    seeded: Seed,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    redis: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    override_settings: Any,
+) -> None:
+    health, seen = await _probe_own_ip_node(
+        client, seeded, sessionmaker, redis, monkeypatch, override_settings, admin=True, slug="kaspa-node-tn10-smoke"
+    )
+    assert seen == [f"http://{OWN_IP}/_kasrelay/v1/info"]
+    assert health["is_synced"] is True
+    assert isinstance(health["latency_ms"], int)
+
+
+async def test_non_admin_merchant_own_ip_node_probe_stays_blocked(
+    client: httpx.AsyncClient,
+    seeded: Seed,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    redis: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    override_settings: Any,
+) -> None:
+    health, seen = await _probe_own_ip_node(
+        client, seeded, sessionmaker, redis, monkeypatch, override_settings, admin=False, slug="node-own-ip-plain"
+    )
+    assert seen == []  # refused at connect time, the origin was never reached
+    assert health["is_synced"] is None
+    assert health["latency_ms"] is None
+    assert health["last_checked_at"] is not None
