@@ -1,0 +1,101 @@
+pragma silverscript ^0.1.0;
+
+// KasGate streaming micro-call vault (KCOS-17, TESTNET-10 ONLY, KAS-only, no RWA).
+// Batch voucher digest (byte-identical in app/covenants/streaming.py):
+//   sha256(TH || TH || network(1) || cov_id(32) || u64le(sequence) || u64le(batch_calls) || u64le(settled))
+//   with TH = sha256("KasGate-Streaming-Vault-v1")  (BIP-340 tagged-hash construction)
+// The buyer signs the digest; the script checks it with CSFS (checkMsgSig = OpCheckSigFromStack).
+// Fee: max(ceil(settled * 15 / 1000), MIN_OUT); every payout output must be >= MIN_OUT (0.2 KAS).
+// Every entrypoint requires a single-input transaction (no output aliasing across covenant inputs).
+contract StreamingVault(pubkey buyer, pubkey seller, byte[] treasury_spk, byte[1] network, int timeout_age_daa, int max_miner_fee) {
+    int constant FEE_FLOOR = 20000000;          // 0.2 KAS
+    int constant MIN_OUT = 20000000;            // 0.2 KAS storage-mass floor for every payout output
+    int constant MAX_FEE_BASE = 614891469123651653;  // (2**63 - 1 - 999) / 15: amount * 15 + 999 never overflows int64
+
+    // Cooperative instant batch-close signed by both parties.
+    entry coop_close(sig buyer_sig, sig seller_sig, int settled) {
+        require(tx.inputs.length == 1);
+        require(network == byte[1](0x02));
+        require(checkSig(buyer_sig, buyer)); // TXSIG
+        require(checkSig(seller_sig, seller)); // TXSIG
+        require(settled > 0);
+        require(settled <= MAX_FEE_BASE);
+
+        int capacity = tx.inputs[this.activeInputIndex].value;
+        require(settled <= capacity);
+
+        int pct = (settled * 15 + 999) / 1000;
+        int fee = FEE_FLOOR;
+        if (pct > FEE_FLOOR) {
+            fee = pct;
+        }
+        require(settled - fee >= MIN_OUT);
+
+        byte[36] seller_spk = new ScriptPubKeyP2PK(seller);
+        require(tx.outputs[0].value == settled - fee);
+        require(tx.outputs[0].scriptPubKey == byte[](seller_spk));
+        require(tx.outputs[1].value == fee);
+        require(tx.outputs[1].scriptPubKey == treasury_spk);
+
+        int remainder = capacity - settled;
+        if (remainder - max_miner_fee >= MIN_OUT) {
+            byte[36] change_spk = new ScriptPubKeyP2PK(buyer);
+            require(tx.outputs.length == 3);
+            require(tx.outputs[2].value >= remainder - max_miner_fee);
+            require(tx.outputs[2].scriptPubKey == byte[](change_spk));
+        } else {
+            require(tx.outputs.length == 2);
+        }
+    }
+
+    // Unilateral seller batch-close with the highest buyer-signed batch voucher.
+    entry batch_close(sig seller_sig, datasig voucher_sig, int sequence, int batch_calls, int settled) {
+        require(tx.inputs.length == 1);
+        require(network == byte[1](0x02));
+        require(checkSig(seller_sig, seller)); // TXSIG
+        require(sequence >= 1);
+        require(batch_calls >= 1);
+        require(settled > 0);
+        require(settled <= MAX_FEE_BASE);
+
+        byte[32] tag_hash = byte[32](0xa074b7db41cead3931fe6c12c5b7ef04239828e2e4eb91840f92c8c2c4db15b2);
+        byte[32] cov_id = OpInputCovenantId(this.activeInputIndex);
+        require(cov_id != byte[32](0x0000000000000000000000000000000000000000000000000000000000000000));
+        byte[] msg = byte[](tag_hash) + byte[](tag_hash) + byte[](network) + byte[](cov_id) + byte[](sequence as byte[8]) + byte[](batch_calls as byte[8]) + byte[](settled as byte[8]);
+        require(checkMsgSig(voucher_sig, sha256(msg), buyer));
+
+        int capacity = tx.inputs[this.activeInputIndex].value;
+        require(settled <= capacity);
+
+        int pct = (settled * 15 + 999) / 1000;
+        int fee = FEE_FLOOR;
+        if (pct > FEE_FLOOR) {
+            fee = pct;
+        }
+        require(settled - fee >= MIN_OUT);
+
+        byte[36] seller_spk = new ScriptPubKeyP2PK(seller);
+        require(tx.outputs[0].value == settled - fee);
+        require(tx.outputs[0].scriptPubKey == byte[](seller_spk));
+        require(tx.outputs[1].value == fee);
+        require(tx.outputs[1].scriptPubKey == treasury_spk);
+
+        int remainder = capacity - settled;
+        if (remainder - max_miner_fee >= MIN_OUT) {
+            byte[36] change_spk = new ScriptPubKeyP2PK(buyer);
+            require(tx.outputs.length == 3);
+            require(tx.outputs[2].value >= remainder - max_miner_fee);
+            require(tx.outputs[2].scriptPubKey == byte[](change_spk));
+        } else {
+            require(tx.outputs.length == 2);
+        }
+    }
+
+    // Buyer refund once the vault UTXO is timeout_age_daa DAA-score units old.
+    // No network / covenant-id check here on purpose: a refund must never be lockable.
+    entry refund(sig buyer_sig) {
+        require(tx.inputs.length == 1);
+        require(this.ageDaa >= timeout_age_daa);
+        require(checkSig(buyer_sig, buyer)); // TXSIG
+    }
+}
