@@ -4,6 +4,25 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
 
 ## Unreleased
 
+### Fixed: RPC-channel red-team findings (gateway, testnet-10)
+
+- `POST /v1/channels` requires `buyer_sig`, the buyer's BIP-340 signature over the `kasgate-channel-open-v1` message
+  (domain, network, slug, funding outpoint, buyer key, capacity, `merchant_pubkey` as sent or an empty line), checked
+  before any derived key is resolved, any chain lookup or any write; missing or invalid is 422
+  `channel_open_signature_invalid`. Only the buyer can now bind its funded channel to a slug (finding 1). Verified against
+  the shared vectors of the Python SDK change (#83), which lands together with this one.
+- The 201 answers `{channel_id, slug, price_sompi}`; an optional strict `expected_price_sompi` that differs from the
+  snapshot price is 422 `price_mismatch` before recording; `409 channel_exists` carries the recorded `slug` and
+  `price_sompi` (finding 2), only when the caller's signed `buyer_pubkey` is the recorded channel's (otherwise the plain
+  409 body, so the recorded slug and price are not disclosed to other keys).
+- `channel_price_sompi` must be at least 40,000,000 sompi (0.4 KAS, the closable threshold) and a strict integer on
+  endpoint create and update; 422 otherwise (ruling 3, finding 4). Existing rows are untouched.
+- Vouchers on a channel whose funding output is already spent on chain are 402 `channel_not_open` before the watcher's
+  next pass (one node UTXO read per voucher, concurrent with the DAA read; 503 when the node is down) (finding 5).
+- A 402 rejection on an existing channel quotes the channel's snapshot price (finding 6).
+- 05's red-team file `apps/gateway/tests/test_redteam_rpc_channels.py` is included with its strict xfails turned into
+  passing tests. The JS client does not sign channel opens yet, so it cannot open channels against this gateway.
+
 ### Fixed: a Cloudflare challenge or block page after payment is a failed delivery (testnet-10)
 
 - An upstream response with Cloudflare's `cf-mitigated: challenge` header (name case-insensitive, value trimmed) is
@@ -29,6 +48,24 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
   helper, with a compose file that runs it in the gateway image on loopback only and reads the seller key from a
   bind-mounted file. Includes `gen_keys.py` (prints only public values), local tests, a loopback smoke script and a
   read-only SSRF guard check. Not deployed; deployment and endpoint listing happen later and separately.
+
+### Changed: JS buyer SDK signs channel registration and checks the registration answer (testnet-10)
+
+- `packages/js-client` `ChannelBuyer.open` and `recover` register with a signed `POST /v1/channels`: a required
+  `buyer_sig` (BIP-340 over the `KasGate-Channel-Open-v1` tagged digest of the 8-line open message: domain, network,
+  slug, funding outpoint, buyer key, capacity and `merchant_pubkey`), `expected_price_sompi` (the params price) and the
+  `merchant_pubkey` of the params snapshot stored with the channel record (the per-channel key on a Private 402
+  endpoint, the static key otherwise; always sent and signed as the last line, so recovery sends the key the channel was
+  funded with). A `201` must answer `{channel_id, slug, price_sompi}` and a `409 channel_exists` must carry the
+  recorded `slug` and `price_sompi`; both must equal the requested slug and the params price, otherwise the SDK throws
+  `ChannelProtocolError` and keeps the funded channel recorded locally (status `funded`) so it can be refunded. The slug
+  is validated against the gateway's slug rule before anything is funded.
+- New `ChannelSigner.signChannelOpenDigest(digest)` (BIP-340 over the 32-byte digest with the buyer key; `createKeySigner`
+  implements it). A custom `ChannelSigner` (browser wallet) must add it: `ChannelBuyer` refuses a signer without it. New
+  exports: `channelOpenMessage`, `channelOpenDigest`, `signChannelOpenIn`, `parseChannelOpenAnswer`,
+  `parseRecordedChannelEcho`. Same format and vectors as the Python SDK
+  (`packages/js-client/tests/vectors/channel_open_v1.json`, a copy of `packages/buyer-sdk/tests/vectors/channel_open_v1.json`).
+  Lands together with the Python SDK change and the gateway change that requires `buyer_sig`.
 
 ### Changed: Private 402 wording on the web (testnet-10)
 

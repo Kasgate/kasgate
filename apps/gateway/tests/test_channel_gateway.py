@@ -27,6 +27,7 @@ from app.channels.voucher import ChannelNetwork, voucher_digest
 from app.config import get_settings
 from app.models import Channel, ChannelStatus, Endpoint, PrepaidDebit, Settlement, Webhook, WebhookEvent
 from app.schemas import HEADER_CHANNEL_VOUCHER, HEADER_PAYMENT_RESPONSE, HEADER_RECEIPT, HEADER_RESPONSE_HASH
+from tests.channel_open_support import signed
 from tests.conftest import (
     OTHER_ADDRESS,
     PRICE_SOMPI,
@@ -455,18 +456,22 @@ async def test_open_inserts_only_from_verified_open_and_emits_event(
     params = await client.get("/v1/channels/params", params={"slug": "weather"})
     assert params.status_code == 200
     assert params.json()["source_sha256"].startswith("76c21489")
-    body = {
-        "slug": "weather",
-        "funding_txid": "aa" * 32,
-        "output_index": 0,
-        "buyer_pubkey": BUYER,
-        "capacity_sompi": CAPACITY,
-    }
+    body = signed(
+        {
+            "slug": "weather",
+            "funding_txid": "aa" * 32,
+            "output_index": 0,
+            "buyer_pubkey": BUYER,
+            "capacity_sompi": CAPACITY,
+        },
+        BUYER_SECRET,
+    )
     rejected = await client.post("/v1/channels", json=body)
     assert (rejected.status_code, rejected.json()["error"]) == (422, "script_mismatch")
     created = await client.post("/v1/channels", json=body)
     assert created.status_code == 201, created.text
     channel_id = created.json()["channel_id"]
+    assert created.json() == {"channel_id": channel_id, "slug": "weather", "price_sompi": PRICE_SOMPI}
     row = await channel_row(sessionmaker, channel_id)
     assert (row.open_daa, row.price_sompi, row.timeout_daa, row.status) == (
         OPEN_DAA,
@@ -474,7 +479,14 @@ async def test_open_inserts_only_from_verified_open_and_emits_event(
         TIMEOUT_DAA,
         ChannelStatus.OPEN,
     )
-    assert (await client.post("/v1/channels", json=body)).status_code == 409
+    again = await client.post("/v1/channels", json=body)
+    assert again.status_code == 409
+    assert again.json() == {
+        "error": "channel_exists",
+        "message": "this channel is already recorded",
+        "slug": "weather",
+        "price_sompi": PRICE_SOMPI,
+    }
     assert calls[0] == (PRICE_SOMPI, "aa" * 32)
     store = SqlChannelStore(sessionmaker)
     assert [ref.covenant_id for ref in await store.list_open_channels()] == [channel_id]

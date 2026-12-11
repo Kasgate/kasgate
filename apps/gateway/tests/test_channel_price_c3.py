@@ -26,7 +26,7 @@ from app.channels import (
 )
 from app.channels.errors import ChannelError, VoucherRejected
 from app.channels.voucher import MAX_SCRIPT_INT, ChannelNetwork, voucher_digest
-from app.schemas import EndpointCreate, EndpointUpdate
+from app.schemas import MIN_CHANNEL_PRICE_SOMPI, EndpointCreate, EndpointUpdate
 from tests.test_channels import (
     BUYER_PUB,
     BUYER_SECRET,
@@ -131,16 +131,35 @@ def test_verifier_accepts_vouchers_below_closable_threshold() -> None:
 @pytest.mark.parametrize(
     ("value", "ok"),
     [
-        (1, True),
-        (CHANNEL_INCREMENT, True),
+        (MIN_CHANNEL_PRICE_SOMPI, True),
         (ON_CHAIN_PRICE, True),
+        (1, False),
+        (CHANNEL_INCREMENT, False),
+        (MIN_CHANNEL_PRICE_SOMPI - 1, False),
         (0, False),
         (-1, False),
         (ON_CHAIN_PRICE + 1, False),
         (2**63, False),
         (1.5, False),
+        (float(MIN_CHANNEL_PRICE_SOMPI), False),
+        (str(MIN_CHANNEL_PRICE_SOMPI), False),
+        (True, False),
     ],
-    ids=["one", "cheap", "equal-price", "zero", "negative", "above-price", "above-int64", "fractional-float"],
+    ids=[
+        "floor",
+        "equal-price",
+        "one",
+        "cheap",
+        "below-floor",
+        "zero",
+        "negative",
+        "above-price",
+        "above-int64",
+        "fractional-float",
+        "integral-float",
+        "numeric-string",
+        "bool",
+    ],
 )
 def test_endpoint_create_channel_price_validation(value: object, ok: bool) -> None:
     if ok:
@@ -160,11 +179,13 @@ def test_params_price_is_effective_increment() -> None:
     )
 
 
-def test_update_schema_accepts_null_clear_and_one_sompi() -> None:
+def test_update_schema_accepts_null_clear_and_the_floor() -> None:
     assert EndpointUpdate.model_validate({"channel_price_sompi": None}).channel_price_sompi is None
-    assert EndpointUpdate.model_validate({"channel_price_sompi": 1}).channel_price_sompi == 1
-    with pytest.raises(ValidationError):
-        EndpointUpdate.model_validate({"channel_price_sompi": 0})
+    floor = EndpointUpdate.model_validate({"channel_price_sompi": MIN_CHANNEL_PRICE_SOMPI})
+    assert floor.channel_price_sompi == MIN_CHANNEL_PRICE_SOMPI
+    for bad in (0, 1, MIN_CHANNEL_PRICE_SOMPI - 1, str(MIN_CHANNEL_PRICE_SOMPI), float(MIN_CHANNEL_PRICE_SOMPI), True):
+        with pytest.raises(ValidationError):
+            EndpointUpdate.model_validate({"channel_price_sompi": bad})
 
 
 def test_verifier_uses_snapshotted_channel_increment() -> None:

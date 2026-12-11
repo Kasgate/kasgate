@@ -73,6 +73,9 @@ class PaymentVerifier(Protocol):
 
     async def virtual_daa_score(self) -> int: ...
 
+    # kasgate-channels-v1: is a channel's funding output still in the node's UTXO index (not yet closed or refunded)?
+    async def channel_funding_unspent(self, script_public_key: str, tx_id: str, index: int) -> bool: ...
+
     async def find_refund_payouts(
         self, to_address: str, amount_sompi: int, refund_id: uuid.UUID, *, min_daa_score: int = 0
     ) -> list[PayoutSighting]: ...

@@ -77,6 +77,13 @@ function rig(entriesRaw: unknown[], overrides: Partial<ChannelBuyerOptions> = {}
 
 const FIRST: VectorCase = VECTOR.cases[0] as VectorCase;
 
+/** The vector's `register_body` is the legacy five-field body; drop what the signed registration adds. */
+function withoutSignedFields(body: Record<string, unknown>): Record<string, unknown> {
+  const { buyer_sig: sig, merchant_pubkey: _m, expected_price_sompi: _p, ...rest } = body;
+  expect(sig).toMatch(/^[0-9a-f]{128}$/);
+  return rest;
+}
+
 function primary(overrides: Partial<ChannelBuyerOptions> = {}): Rig {
   const r = rig(FIRST.entries, overrides, BigInt(FIRST.feerate));
   r.gateway.channelId = FIRST.expected.covenant_id;
@@ -196,9 +203,14 @@ describe.skipIf(wasmPath === undefined && !onCI)("p2b channel buyer", () => {
         expect(BigInt(kaspa.calculateTransactionMass("testnet-10", tx))).toBe(BigInt(e.mass));
         expect(gateway.posted).toHaveLength(1);
         const body = JSON.parse(gateway.posted[0]!.body ?? "") as Record<string, unknown>;
-        expect(body).toEqual(e.register_body);
+        // the five legacy fields are the vector's register_body; the signed registration adds buyer_sig, the params
+        // merchant_pubkey and expected_price_sompi (checked in channel-open-signed.test.ts; the vector file is unchanged)
+        expect(withoutSignedFields(body)).toEqual(e.register_body);
+        expect(body.merchant_pubkey).toBe(VECTOR.params.merchant_pubkey);
+        expect(body.expected_price_sompi).toBe(VECTOR.params.price_sompi);
         expect(gateway.posted[0]!.body).toBe(
-          `{"slug":"${SLUG}","funding_txid":"${e.txid}","output_index":0,"buyer_pubkey":"${e.buyer_pubkey}","capacity_sompi":${c.capacity_sompi}}`,
+          `{"slug":"${SLUG}","funding_txid":"${e.txid}","output_index":0,"buyer_pubkey":"${e.buyer_pubkey}","capacity_sompi":${c.capacity_sompi},` +
+            `"buyer_sig":"${String(body.buyer_sig)}","merchant_pubkey":"${String(VECTOR.params.merchant_pubkey)}","expected_price_sompi":${String(VECTOR.params.price_sompi)}}`,
         );
         // write-ahead record, then the located output, then the registered record
         expect(store.log).toEqual(["save:funded", "save:funded", "save:open"]);
@@ -451,13 +463,13 @@ describe.skipIf(wasmPath === undefined && !onCI)("p2b channel buyer", () => {
 
     it("treats 409 channel_exists as an idempotent success", async () => {
       const r = primary();
-      r.gateway.posts = [{ status: 409, body: { error: "channel_exists", message: "already registered" } }];
+      r.gateway.posts = [{ status: 409, body: { error: "channel_exists", message: "already registered", slug: SLUG, price_sompi: 1_000_000 } }];
       await expect(r.buyer.open(SLUG, 600_000_000n)).resolves.toMatchObject({ status: "open" });
     });
 
     it("refuses a 201 whose channel_id differs, and a malformed 201", async () => {
       const a = primary();
-      a.gateway.posts = [{ status: 201, body: { channel_id: "ff".repeat(32) } }];
+      a.gateway.posts = [{ status: 201, body: { channel_id: "ff".repeat(32), slug: SLUG, price_sompi: 1_000_000 } }];
       await expect(a.buyer.open(SLUG, 600_000_000n)).rejects.toThrow(/differs from the covenant id/);
       const b = primary();
       b.gateway.posts = [{ status: 201, body: { channel_id: 5 } }];
@@ -560,7 +572,7 @@ describe.skipIf(wasmPath === undefined && !onCI)("p2b channel buyer", () => {
       expect(record).toMatchObject({ status: "open", funding_txid: FIRST.expected.txid, output_index: 0, open_daa: 5000n });
       expect(r.chain.submits).toHaveLength(1); // the UTXO was found: no rebroadcast
       expect(gateway2.posted).toHaveLength(1);
-      expect(JSON.parse(gateway2.posted[0]!.body ?? "")).toEqual(FIRST.expected.register_body);
+      expect(withoutSignedFields(JSON.parse(gateway2.posted[0]!.body ?? "") as Record<string, unknown>)).toEqual(FIRST.expected.register_body);
     });
 
     it("recover is idempotent: an open record is returned without any request", async () => {
@@ -586,7 +598,7 @@ describe.skipIf(wasmPath === undefined && !onCI)("p2b channel buyer", () => {
       const r = primary();
       r.gateway.posts = [new Error("down")];
       await expect(r.buyer.open(SLUG, 600_000_000n)).rejects.toThrow("down");
-      r.gateway.posts = [{ status: 409, body: { error: "not_found_retry", message: "" } }, { status: 409, body: { error: "channel_exists", message: "" } }];
+      r.gateway.posts = [{ status: 409, body: { error: "not_found_retry", message: "" } }, { status: 409, body: { error: "channel_exists", message: "", slug: SLUG, price_sompi: 1_000_000 } }];
       await expect(r.buyer.recover(FIRST.expected.covenant_id)).resolves.toMatchObject({ status: "open" });
       expect(r.sleeps).toContain(3000);
     });
@@ -623,13 +635,25 @@ describe.skipIf(wasmPath === undefined && !onCI)("p2b channel buyer", () => {
   });
 
   describe("ChannelOpenIn and the store codec", () => {
-    const good = { slug: "s", fundingTxid: "ab".repeat(32), outputIndex: 0, buyerPubkey: "cd".repeat(32), capacitySompi: 600_000_000n };
+    const good = { slug: "slug-1", fundingTxid: "ab".repeat(32), outputIndex: 0, buyerPubkey: "cd".repeat(32), capacitySompi: 600_000_000n };
 
-    it("is strict: exactly the five fields, validated", () => {
-      expect(Object.keys(channelOpenIn(good))).toEqual(["slug", "funding_txid", "output_index", "buyer_pubkey", "capacity_sompi"]);
+    it("is strict: the five fields plus the required buyer_sig, validated", () => {
+      const withSig = { ...good, buyerSig: "ef".repeat(64) };
+      expect(Object.keys(channelOpenIn(withSig))).toEqual(["slug", "funding_txid", "output_index", "buyer_pubkey", "capacity_sompi", "buyer_sig"]);
       for (const bad of [
         { slug: "" },
         { slug: "x".repeat(65) },
+        { slug: "s" },
+        { slug: "Bad-Slug" },
+        { slug: "-bad-slug" },
+        { slug: "bad-slug\n" },
+        { buyerSig: "" },
+        { buyerSig: "EF".repeat(64) },
+        { buyerSig: "ef".repeat(63) },
+        { merchantPubkey: "AB".repeat(32) },
+        { merchantPubkey: "" },
+        { expectedPriceSompi: 0n },
+        { expectedPriceSompi: 5 as unknown as bigint },
         { fundingTxid: "AB".repeat(32) },
         { fundingTxid: "ab" },
         { outputIndex: -1 },
@@ -640,13 +664,14 @@ describe.skipIf(wasmPath === undefined && !onCI)("p2b channel buyer", () => {
         { capacitySompi: 2n ** 63n },
         { capacitySompi: 5 as unknown as bigint },
       ]) {
-        expect(() => channelOpenIn({ ...good, ...bad }), JSON.stringify(bad, (_k, v: unknown) => (typeof v === "bigint" ? v.toString() : v))).toThrow(ChannelProtocolError);
+        expect(() => channelOpenIn({ ...withSig, ...bad }), JSON.stringify(bad, (_k, v: unknown) => (typeof v === "bigint" ? v.toString() : v))).toThrow(ChannelProtocolError);
       }
     });
 
     it("serializes the capacity as an exact integer literal", () => {
-      const big = channelOpenIn({ ...good, capacitySompi: 2n ** 62n + 1n });
-      expect(serializeChannelOpenIn(big)).toContain('"capacity_sompi":4611686018427387905}');
+      const big = channelOpenIn({ ...good, buyerSig: "ef".repeat(64), capacitySompi: 2n ** 62n + 1n, expectedPriceSompi: 2n ** 62n + 3n });
+      expect(serializeChannelOpenIn(big)).toContain('"capacity_sompi":4611686018427387905,');
+      expect(serializeChannelOpenIn(big)).toMatch(/"expected_price_sompi":4611686018427387907\}$/);
     });
 
     it("round-trips a record and rejects corrupt ones", async () => {

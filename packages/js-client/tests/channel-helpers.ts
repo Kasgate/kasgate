@@ -158,7 +158,7 @@ export interface GatewayCall {
   body: string | undefined;
 }
 
-export type GatewayReply = { status: number; body: unknown } | Error;
+export type GatewayReply = { status: number; body: unknown } | Error | ((request: Record<string, unknown>) => { status: number; body: unknown });
 
 /** Scripted gateway `fetch`: params GET answers `params`, POSTs consume `posts` in order (the last repeats). */
 export class FakeGateway {
@@ -180,9 +180,14 @@ export class FakeGateway {
   readonly fetch = (input: string, init?: RequestInit): Promise<Response> => {
     const method = init?.method ?? "GET";
     this.calls.push({ method, url: input, body: typeof init?.body === "string" ? init.body : undefined });
-    const reply = method === "GET" ? this.params : (this.posts[Math.min(this.#postIndex++, this.posts.length - 1)] ?? { status: 201, body: { channel_id: this.channelId } });
-    if (reply instanceof Error) return Promise.reject(reply);
-    const body = reply.status === 201 && (reply.body as { channel_id?: string }).channel_id === "auto" ? { channel_id: this.channelId } : reply.body;
+    const request = typeof init?.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : {};
+    const price = (this.params instanceof Error || typeof this.params === "function" ? undefined : (this.params.body as Record<string, unknown>).price_sompi) as number | undefined;
+    // A bare 201 (and `channel_id: "auto"`) answers like the gateway: the covenant id plus the slug and price it recorded.
+    const created = { channel_id: this.channelId, slug: request.slug, price_sompi: price };
+    const scripted = method === "GET" ? this.params : (this.posts[Math.min(this.#postIndex++, this.posts.length - 1)] ?? { status: 201, body: created });
+    if (scripted instanceof Error) return Promise.reject(scripted);
+    const reply = typeof scripted === "function" ? scripted(request) : scripted;
+    const body = reply.status === 201 && (reply.body as { channel_id?: string }).channel_id === "auto" ? { ...created, ...(reply.body as object), channel_id: this.channelId } : reply.body;
     return Promise.resolve(new Response(typeof body === "string" ? body : JSON.stringify(body), { status: reply.status }));
   };
 
