@@ -261,9 +261,9 @@ export default function QuickstartPage() {
       <section id="any-language" className="mt-16 scroll-mt-20">
         <h2 className="text-2xl font-semibold text-zinc-50">Works in any language via HTTP 402</h2>
         <p className="mt-2 text-sm text-zinc-400">
-          No SDK required. Call a paid URL with any HTTP client: the gateway answers <Code>402</Code> with a <Code>PAYMENT-REQUIRED</Code> header, you retry with one payment
+          Call a paid URL with any HTTP client: the gateway answers <Code>402</Code> with a <Code>PAYMENT-REQUIRED</Code> header, you retry with one payment
           header (<Code>X-KasGate-Prepaid</Code>, <Code>X-KasGate-Channel-Voucher</Code> or an L1 <Code>PAYMENT-SIGNATURE</Code>), and get <Code>200</Code> plus a signed receipt.
-          The examples call the live testnet-10 demo endpoint.
+          The examples call the live testnet-10 demo endpoint. The HTTP calls need no SDK, but the payment header must be signed: see the note under the examples.
         </p>
         <div className="mt-6">
           <AnyLanguageTabs />

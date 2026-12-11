@@ -36,23 +36,31 @@ X-KasGate-Response-Hash: <sha-256 of the body>
 { ...the paid response... }`;
 
 const TERMS = `{
-  "x402Version": 2,
   "error": "payment_required",
-  "resource": { "url": "https://gw-kasgate.dagvault.io/p/kas-price", "description": "KAS price feed" },
+  "message": "payment is required to access this resource",
   "accepts": [
-    { "scheme": "exact", "network": "kaspa:testnet-10", "asset": "KAS", "amount": "60000000", "payTo": "kaspatest:...", "extra": { ... } },
-    { "scheme": "kaspa-exact-v1", "network": "kaspa:testnet-10", "asset": "KAS", "amount": "60000000", "payTo": "kaspatest:...",
-      "platformFee": { "feeTo": "kaspatest:...", "feeAmount": "20000000" }, "nonce": "<32 hex>", "expiresAt": "2026-12-11T12:00:00Z" }
+    {
+      "scheme": "kaspa-exact-v1", "x402Version": 2, "network": "kaspa:testnet-10", "asset": "KAS",
+      "amount": "60000000", "payTo": "kaspatest:...",
+      "platformFee": { "feeTo": "kaspatest:...", "feeAmount": "20000000" },
+      "nonce": "<32 lowercase hex>", "expiresAt": "2026-12-11T12:00:00Z"
+    },
+    {
+      "scheme": "kaspa-utxo", "network": "testnet-10", "amount_sompi": "40000000", "pay_to": "kaspatest:...",
+      "payment_id": "p_<16 hex>", "expires": 1796993736, "description": "KAS price feed",
+      "facilitator_fee": { "sompi": "20000000", "to": "kaspatest:...", "by": "kasgate" }
+    },
+    {
+      "scheme": "exact", "network": "kaspa:testnet-10", "asset": "KAS", "amount": "60000000", "payTo": "kaspatest:...",
+      "maxTimeoutSeconds": 120, "extra": { "binding": "kaspa-exact-v2", "paymentFlow": "upfront", ... }
+    }
   ],
-  "scheme": "kaspa-exact-v1",
-  "network": "kaspa:testnet-10",
-  "asset": "KAS",
-  "amount": "60000000",
-  "payTo": "kaspatest:...",
-  "platformFee": { "feeTo": "kaspatest:...", "feeAmount": "20000000" },
-  "nonce": "<32 lowercase hex>",
-  "expiresAt": "2026-12-11T12:00:00Z",
-  "extensions": { "payment-identifier": { ... } }
+  "k402": { ... },
+  "trial": {
+    "scheme": "kasgate-trial-v1", "freeTrialCalls": 1,
+    "challengeUrl": "https://gw-kasgate.dagvault.io/v1/trials/challenge",
+    "statusUrl": "https://gw-kasgate.dagvault.io/v1/trials/status?slug=kas-price"
+  }
 }`;
 
 const RECEIPT_LOOKUP = `# Look up the stored signed receipt by L1 txid, prepaid:<debitId> or channel:<id>:<seq>
@@ -90,12 +98,14 @@ function Ext({ href, children }: { href: string; children: ReactNode }) {
 }
 
 const HEADERS: { name: string; where: string; body: string }[] = [
-  { name: "PAYMENT-REQUIRED", where: "402 response", body: "Base64(JSON) x402 v2 terms: accepts lists every scheme, and the kaspa-exact-v1 keys (amount in sompi, payTo, platformFee, nonce, expiresAt) are also at the top level." },
+  { name: "PAYMENT-REQUIRED", where: "402 response", body: "Base64(JSON) x402 v2 terms: an accepts list (the exact and kaspa-exact-v1 entries) with the kaspa-exact-v1 keys (amount in sompi, payTo, platformFee, nonce, expiresAt) also at the top level. The JSON body lists every scheme." },
   { name: "X-KasGate-Prepaid", where: "paid retry", body: "Base64(JSON{nonce, signature}): a debit of prepaid credit, signed by the depositing key." },
   { name: "X-KasGate-Channel-Voucher", where: "paid retry", body: "The buyer-signed cumulative voucher of an open payment channel." },
   { name: "PAYMENT-SIGNATURE", where: "paid retry", body: "Base64(JSON{txId, rawTx, payerAddress, nonce, payerProof}): one signed Kaspa L1 transaction." },
   { name: "PAYMENT-RESPONSE", where: "200 after L1", body: "Base64(JSON{txId, settled, network, ...}); the signed receipt is at extensions.kasgate.receipt." },
   { name: "X-KasGate-Prepaid-Receipt", where: "200 after prepaid", body: "Base64(JSON) debit receipt; the signed receipt is its receipt field." },
+  { name: "X-KasGate-Response-Hash", where: "200 response", body: "Lowercase hex SHA-256 of the exact response body bytes, which the signed receipt commits to. Sent on buffered proxied 2xx responses only." },
+  { name: "X-KasGate-Trial-Offer", where: "402 response", body: "Only when the endpoint offers free trial calls: Base64(JSON{scheme, freeTrialCalls, challengeUrl, statusUrl}). The same offer is the trial field of the JSON body." },
   { name: "X-KasGate-Receipt", where: "200 after channel", body: "Base64(JSON) signed kasgate-receipt-v1 (a trailer on streamed responses)." },
 ];
 
@@ -108,7 +118,12 @@ export default function AnyLanguageDocsPage() {
       </div>
       <p className="mt-4 text-zinc-400">
         KasGate paid endpoints speak plain HTTP. Any language with an HTTP client can call one: read the <Code>402</Code> challenge, retry with one payment header, and
-        get the response plus a signed receipt. The Python and JavaScript SDKs wrap these steps, but nothing below needs them. Everything runs on Kaspa testnet-10 with
+        get the response plus a signed receipt. The HTTP calls need no SDK, but the payment header has to be signed: minting <Code>X-KasGate-Prepaid</Code> takes{" "}
+        <Code>POST /v1/prepaid/challenge</Code> plus a Kaspa Schnorr signature, which the Python and JavaScript SDK helpers do for you (or use your own Schnorr signer, see{" "}
+        <a href="#three-ways-to-pay" className="text-kas-400 hover:underline">
+          three ways to pay
+        </a>
+        ). Everything runs on Kaspa testnet-10 with
         free test KAS that has no value.
       </p>
 
@@ -116,7 +131,7 @@ export default function AnyLanguageDocsPage() {
       <ol className="mt-3 list-decimal space-y-3 pl-5 text-sm text-zinc-400">
         <li>
           <Code>GET /p/{"{slug}"}</Code> (any method, plus any path after the slug) with no payment. The gateway answers <Code>402 Payment Required</Code> with a{" "}
-          <Code>PAYMENT-REQUIRED</Code> header: Base64 of the JSON terms below. <Code>amount</Code> is the total in sompi across both outputs, and <Code>accepts</Code> lists every accepted way to pay, so a client can skip schemes it does not know.
+          <Code>PAYMENT-REQUIRED</Code> header: Base64 of the JSON terms below. <Code>amount</Code> is the total in sompi across both outputs. The JSON body (below) lists every accepted way to pay in <Code>accepts</Code>, including the <Code>kaspa-utxo</Code> offer, so a client can skip schemes it does not know. When the endpoint offers free trial calls, the 402 also carries <Code>X-KasGate-Trial-Offer</Code> and a <Code>trial</Code> field.
         </li>
         <li>
           Pay, then retry the same request with exactly one payment header: <Code>X-KasGate-Prepaid</Code> for prepaid credit, <Code>X-KasGate-Channel-Voucher</Code> for a
@@ -129,7 +144,7 @@ export default function AnyLanguageDocsPage() {
       </ol>
       <div className="mt-4 space-y-3">
         <CodeBlock title="http" code={FLOW} />
-        <CodeBlock title="PAYMENT-REQUIRED (decoded)" code={TERMS} />
+        <CodeBlock title="402 JSON body (decoded terms)" code={TERMS} />
       </div>
 
       <h3 className="mt-8 text-base font-medium text-zinc-100">Payment and receipt headers</h3>
@@ -146,7 +161,7 @@ export default function AnyLanguageDocsPage() {
       </ul>
       <p className="mt-3 text-sm text-zinc-400">All of these values are Base64 (standard alphabet, padded) of JSON. Header names are case-insensitive.</p>
 
-      <h3 className="mt-8 text-base font-medium text-zinc-100">Three ways to pay</h3>
+      <h3 id="three-ways-to-pay" className="mt-8 scroll-mt-20 text-base font-medium text-zinc-100">Three ways to pay</h3>
       <ul className="mt-3 list-disc space-y-3 pl-5 text-sm text-zinc-400">
         <li>
           <span className="text-zinc-200">L1 transaction (PAYMENT-SIGNATURE).</span> Build one Kaspa transaction: output 0 pays <Code>payTo</Code> the amount minus the fee,
@@ -155,10 +170,10 @@ export default function AnyLanguageDocsPage() {
         </li>
         <li>
           <span className="text-zinc-200">Prepaid credit (X-KasGate-Prepaid).</span> Deposit once with <Code>POST /v1/prepaid/deposits</Code>, then for each call request a
-          challenge from <Code>POST /v1/prepaid/challenge</Code>, sign the returned message with the depositing key and send <Code>Base64(JSON{"{nonce, signature}"})</Code>.
+          challenge from <Code>POST /v1/prepaid/challenge</Code>, sign the returned message with the depositing key (a Kaspa Schnorr signature, from an SDK helper or your own signer) and send <Code>Base64(JSON{"{nonce, signature}"})</Code>.
           Prepaid-only endpoints answer 402 with their offer in <Code>accepts</Code> and no <Code>PAYMENT-REQUIRED</Code> header. See{" "}
-          <Link href="/prepaid" className="text-kas-400 hover:underline">
-            prepaid credit
+          <Link href="/quickstart#buyers" className="text-kas-400 hover:underline">
+            the SDK helpers
           </Link>
           .
         </li>

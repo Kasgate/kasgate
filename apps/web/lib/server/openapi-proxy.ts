@@ -23,11 +23,12 @@ const UPSTREAM_PATHS: Record<OpenApiFormat, string> = {
   yaml: "/v1/openapi.yaml",
 };
 
-const DEFAULT_GATEWAY_URL = "http://localhost:8000";
+/** Same default as GATEWAY_INTERNAL_URL in ./gateway.ts (not imported: that module needs a request context). */
+const DEFAULT_GATEWAY_URL = "http://gateway:8000";
 
 type Env = Record<string, string | undefined>;
 
-/** First of GATEWAY_INTERNAL_URL, NEXT_PUBLIC_GATEWAY_URL, then the public default, that is an http(s) URL. */
+/** First of GATEWAY_INTERNAL_URL, NEXT_PUBLIC_GATEWAY_URL, then the internal default, that is an http(s) URL. */
 export function resolveOpenApiBase(env: Env = process.env): string | null {
   const candidates = [env.GATEWAY_INTERNAL_URL, env.NEXT_PUBLIC_GATEWAY_URL, DEFAULT_GATEWAY_URL];
   for (const raw of candidates) {
@@ -73,6 +74,8 @@ async function readCapped(response: Response, maxBytes: number): Promise<Uint8Ar
   return bytes;
 }
 
+const YAML_SPEC_LINE = /^(?:---\r?\n)?(?:openapi|swagger)\s*:/m;
+
 /** Throws OpenApiUpstreamError unless the text is a usable spec in the given format. */
 export function validateOpenApiText(format: OpenApiFormat, text: string): void {
   const trimmed = text.trim();
@@ -85,10 +88,14 @@ export function validateOpenApiText(format: OpenApiFormat, text: string): void {
       throw new OpenApiUpstreamError("invalid json");
     }
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new OpenApiUpstreamError("not an object");
+    const doc = parsed as Record<string, unknown>;
+    const isSpec = (typeof doc.openapi === "string" && /^3\./.test(doc.openapi)) || typeof doc.swagger === "string";
+    // An arbitrary JSON error object must never be cached publicly for 5 minutes as if it were the spec.
+    if (!isSpec) throw new OpenApiUpstreamError("not an openapi document");
     return;
   }
-  // An HTML error page (proxy or CDN) is not YAML, even though YAML would technically accept it as a scalar.
-  if (trimmed.startsWith("<")) throw new OpenApiUpstreamError("html");
+  // An HTML error page or any other text is not a spec: require the top-level openapi:/swagger: version line.
+  if (trimmed.startsWith("<") || !YAML_SPEC_LINE.test(trimmed)) throw new OpenApiUpstreamError("not an openapi document");
 }
 
 export interface OpenApiProxyOptions {

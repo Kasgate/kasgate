@@ -34,11 +34,13 @@ export function AnyLanguageTabs({ showLinks = true }: { showLinks?: boolean }) {
 
   return (
     <div className="min-w-0 space-y-4">
-      <div role="tablist" aria-label="Language" aria-orientation="horizontal" className="space-y-3">
+      <div className="space-y-3">
         {TIERS.map(({ tier, label }) => (
           <div key={tier} className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-center">
-            <span className="w-16 shrink-0 font-mono text-xs uppercase tracking-wide text-zinc-500">{label}</span>
-            <div className="flex min-w-0 flex-wrap gap-2">
+            <span id={baseId + "-tier-" + tier} className="w-16 shrink-0 font-mono text-xs uppercase tracking-wide text-zinc-500">
+              {label}
+            </span>
+            <div role="tablist" aria-labelledby={baseId + "-tier-" + tier} aria-orientation="horizontal" className="flex min-w-0 flex-wrap gap-2">
               {ANY_LANGUAGE_SNIPPETS.map((snippet, index) =>
                 snippet.tier !== tier ? null : (
                   <button
@@ -74,8 +76,17 @@ export function AnyLanguageTabs({ showLinks = true }: { showLinks?: boolean }) {
         <CodeBlock title={current.title} code={current.code} />
       </div>
       <p className="text-xs text-zinc-500">
-        <code className="font-mono text-zinc-400">KASGATE_PREPAID</code> holds a signed prepaid debit for this call (the SDKs build it for you). Any HTTP client works:
-        the gateway speaks plain HTTP 402, so no SDK is required.
+        Any HTTP client can speak the 402 flow. <code className="font-mono text-zinc-400">KASGATE_PREPAID</code> is a signed prepaid debit for this one call: minting it takes{" "}
+        <code className="font-mono text-zinc-400">POST /v1/prepaid/challenge</code> plus a Kaspa Schnorr signature, either through the Python or JavaScript SDK helper or your
+        own Schnorr signer. See{" "}
+        <Link href="/docs/any-language#three-ways-to-pay" className="text-kas-300 underline decoration-kas-700 underline-offset-2 hover:text-kas-200">
+          three ways to pay
+        </Link>{" "}
+        and the{" "}
+        <Link href="/quickstart#buyers" className="text-kas-300 underline decoration-kas-700 underline-offset-2 hover:text-kas-200">
+          SDK helpers
+        </Link>
+        .
       </p>
       {showLinks ? (
         <p className="flex flex-wrap gap-x-4 gap-y-1 text-sm">

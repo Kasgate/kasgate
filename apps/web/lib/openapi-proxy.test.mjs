@@ -30,10 +30,10 @@ async function errorBody(response) {
   return body;
 }
 
-test("resolveOpenApiBase prefers GATEWAY_INTERNAL_URL, then NEXT_PUBLIC_GATEWAY_URL, then the default", () => {
+test("resolveOpenApiBase prefers GATEWAY_INTERNAL_URL, then NEXT_PUBLIC_GATEWAY_URL, then the internal default", () => {
   assert.equal(resolveOpenApiBase({ GATEWAY_INTERNAL_URL: "http://gateway:8000/", NEXT_PUBLIC_GATEWAY_URL: "https://gw.example" }), "http://gateway:8000");
   assert.equal(resolveOpenApiBase({ GATEWAY_INTERNAL_URL: "  ", NEXT_PUBLIC_GATEWAY_URL: "https://gw.example//" }), "https://gw.example");
-  assert.equal(resolveOpenApiBase({}), "http://localhost:8000");
+  assert.equal(resolveOpenApiBase({}), "http://gateway:8000");
   assert.equal(resolveOpenApiBase({ GATEWAY_INTERNAL_URL: "file:///etc/passwd" }), null);
   assert.equal(resolveOpenApiBase({ GATEWAY_INTERNAL_URL: "not a url" }), null);
 });
@@ -147,5 +147,58 @@ test("end to end against a real local HTTP server", async () => {
     assert.equal(await yaml.text(), YAML);
   } finally {
     await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("JSON that is not an OpenAPI/Swagger document is rejected, never cached", async () => {
+  for (const doc of [{ error: "rate_limited" }, { detail: "Not Found" }, { openapi: 3 }, { openapi: "2.0" }, { info: {}, paths: {} }]) {
+    await errorBody(await proxyOpenApi("json", { baseUrl: "http://x", fetchImpl: fakeFetch(200, JSON.stringify(doc)).impl }));
+  }
+  const swagger = await proxyOpenApi("json", { baseUrl: "http://x", fetchImpl: fakeFetch(200, JSON.stringify({ swagger: "2.0", paths: {} })).impl });
+  assert.equal(swagger.status, 200);
+  assert.throws(() => validateOpenApiText("json", '{"error":"x"}'));
+  assert.doesNotThrow(() => validateOpenApiText("json", JSON.stringify(SPEC)));
+});
+
+test("YAML that is not an OpenAPI/Swagger document is rejected", async () => {
+  for (const text of ["error: rate_limited\nmessage: slow down\n", "just some plain text", "info:\n  openapi: 3.1.0\n", "[1, 2]"]) {
+    await errorBody(await proxyOpenApi("yaml", { baseUrl: "http://x", fetchImpl: fakeFetch(200, text).impl }));
+  }
+  for (const text of [YAML, "---\n" + YAML, "swagger: '2.0'\npaths: {}\n", "# comment\r\nopenapi: 3.1.0\r\npaths: {}\r\n"]) {
+    const ok = await proxyOpenApi("yaml", { baseUrl: "http://x", fetchImpl: fakeFetch(200, text).impl });
+    assert.equal(ok.status, 200, text);
+  }
+});
+
+test("the 4 MiB cap: exactly 4 MiB is served, one byte more is refused (declared and streamed)", async () => {
+  const MAX = 4 * 1024 * 1024;
+  const pad = (size) => {
+    const head = '{"openapi":"3.1.0","x":"';
+    const tail = '"}';
+    return head + "a".repeat(size - head.length - tail.length) + tail;
+  };
+  const exact = pad(MAX);
+  assert.equal(new TextEncoder().encode(exact).length, MAX);
+  const over = pad(MAX + 1);
+  assert.equal(new TextEncoder().encode(over).length, MAX + 1);
+
+  const ok = await proxyOpenApi("json", { baseUrl: "http://x", fetchImpl: fakeFetch(200, exact).impl });
+  assert.equal(ok.status, 200);
+  assert.equal((await ok.text()).length, MAX);
+  await errorBody(await proxyOpenApi("json", { baseUrl: "http://x", fetchImpl: fakeFetch(200, over).impl }));
+
+  // The same boundary with an honest Content-Length header.
+  await errorBody(await proxyOpenApi("json", { baseUrl: "http://x", fetchImpl: fakeFetch(200, over, { "content-length": String(MAX + 1) }).impl }));
+  const declaredOk = await proxyOpenApi("json", { baseUrl: "http://x", fetchImpl: fakeFetch(200, exact, { "content-length": String(MAX) }).impl });
+  assert.equal(declaredOk.status, 200);
+});
+
+test('upstream redirects are never followed: redirect is "manual" and a 3xx becomes a 502', async () => {
+  for (const format of ["json", "yaml"]) {
+    const { impl, calls } = fakeFetch(302, "", { location: "http://169.254.169.254/latest/meta-data" });
+    await errorBody(await proxyOpenApi(format, { baseUrl: "http://gw.internal:8000", fetchImpl: impl }));
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].init.redirect, "manual");
+    assert.equal(calls[0].init.method, "GET");
   }
 });

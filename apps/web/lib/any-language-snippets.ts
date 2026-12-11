@@ -35,7 +35,8 @@ curl -s -o /dev/null -D - ${URL_} \\
 #    X-KasGate-Prepaid: Base64(JSON{nonce, signature})          prepaid credit
 #    X-KasGate-Channel-Voucher: <signed cumulative voucher>     payment channel
 #    PAYMENT-SIGNATURE: Base64(JSON{txId, rawTx, payerAddress, nonce, payerProof})   one L1 transaction
-curl -si ${URL_} -H "X-KasGate-Prepaid: $KASGATE_PREPAID"
+: "\${KASGATE_PREPAID:?Set KASGATE_PREPAID first (a signed prepaid debit for this call)}"
+curl -si \${URL_} -H "X-KasGate-Prepaid: $KASGATE_PREPAID"
 # HTTP/2 200
 # x-kasgate-prepaid-receipt: <Base64 JSON, .receipt is the signed kasgate-receipt-v1>
 # {"...": "the paid response"}`;
@@ -43,11 +44,16 @@ curl -si ${URL_} -H "X-KasGate-Prepaid: $KASGATE_PREPAID"
 const PYTHON = `import base64
 import json
 import os
+import sys
 
 import requests  # pip install requests
 
 URL = "${URL_}"
 RECEIPT_HEADERS = ("X-KasGate-Prepaid-Receipt", "PAYMENT-RESPONSE", "X-KasGate-Receipt")
+
+PREPAID = os.environ.get("KASGATE_PREPAID")
+if not PREPAID:
+    sys.exit("Set KASGATE_PREPAID first (a signed prepaid debit for this call)")
 
 
 def b64json(value: str) -> dict:
@@ -62,7 +68,7 @@ print("pay", terms["amount"], "sompi to", terms["payTo"], "nonce", terms["nonce"
 
 # 2. Retry with ONE payment header. Swap in X-KasGate-Channel-Voucher, or
 #    PAYMENT-SIGNATURE for an L1 transaction, the same way.
-paid = requests.get(URL, headers={"X-KasGate-Prepaid": os.environ["KASGATE_PREPAID"]}, timeout=60)
+paid = requests.get(URL, headers={"X-KasGate-Prepaid": PREPAID}, timeout=60)
 paid.raise_for_status()
 print(paid.status_code, paid.text)
 
@@ -72,9 +78,14 @@ for name in RECEIPT_HEADERS:
         print(name, b64json(paid.headers[name]))
         break`;
 
-const JS = `// Node 18+ or any runtime with fetch. Save as pay.mjs (or pay.ts) and run.
+const JS = `// Node 18+ (uses fetch, Buffer and process.env). Save as pay.mjs and run: node pay.mjs
 const URL = "${URL_}";
 const RECEIPT_HEADERS = ["x-kasgate-prepaid-receipt", "payment-response", "x-kasgate-receipt"];
+const PREPAID = process.env.KASGATE_PREPAID;
+if (!PREPAID) {
+  console.error("Set KASGATE_PREPAID first (a signed prepaid debit for this call)");
+  process.exit(1);
+}
 const b64json = (value) => JSON.parse(Buffer.from(value, "base64").toString("utf8"));
 
 // 1. No payment yet: the gateway answers 402 with the terms.
@@ -85,7 +96,7 @@ console.log("pay", terms.amount, "sompi to", terms.payTo, "nonce", terms.nonce);
 
 // 2. Retry with ONE payment header. Swap in X-KasGate-Channel-Voucher, or
 //    PAYMENT-SIGNATURE for an L1 transaction, the same way.
-const paid = await fetch(URL, { headers: { "X-KasGate-Prepaid": process.env.KASGATE_PREPAID } });
+const paid = await fetch(URL, { headers: { "X-KasGate-Prepaid": PREPAID } });
 if (!paid.ok) throw new Error("payment refused: " + paid.status);
 console.log(paid.status, await paid.text());
 
@@ -119,6 +130,12 @@ func b64json(value string) map[string]any {
 }
 
 func main() {
+	prepaid := os.Getenv("KASGATE_PREPAID")
+	if prepaid == "" {
+		fmt.Fprintln(os.Stderr, "Set KASGATE_PREPAID first (a signed prepaid debit for this call)")
+		os.Exit(1)
+	}
+
 	// 1. No payment yet: the gateway answers 402 with the terms.
 	first, err := http.Get(url)
 	if err != nil {
@@ -134,7 +151,7 @@ func main() {
 	// 2. Retry with ONE payment header. Swap in X-KasGate-Channel-Voucher, or
 	//    PAYMENT-SIGNATURE for an L1 transaction, the same way.
 	req, _ := http.NewRequest(http.MethodGet, url, nil)
-	req.Header.Set("X-KasGate-Prepaid", os.Getenv("KASGATE_PREPAID"))
+	req.Header.Set("X-KasGate-Prepaid", prepaid)
 	paid, err := http.DefaultClient.Do(req)
 	if err != nil {
 		panic(err)
@@ -152,7 +169,10 @@ func main() {
 	}
 }`;
 
-const RUST = `// Cargo.toml: reqwest = { version = "0.12", features = ["blocking"] }, base64 = "0.22", serde_json = "1"
+const RUST = `// Cargo.toml:
+//   reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }  # rustls: no OpenSSL headers needed
+//   base64 = "0.22"
+//   serde_json = "1"
 use base64::{engine::general_purpose::STANDARD, Engine};
 use reqwest::{blocking::Client, StatusCode};
 use serde_json::Value;
@@ -164,30 +184,44 @@ fn b64json(value: &str) -> Value {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let prepaid = std::env::var("KASGATE_PREPAID")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .ok_or("Set KASGATE_PREPAID first (a signed prepaid debit for this call)")?;
     let client = Client::new();
 
     // 1. No payment yet: the gateway answers 402 with the terms.
     let first = client.get(URL).send()?;
     assert_eq!(first.status(), StatusCode::PAYMENT_REQUIRED);
     let terms = b64json(first.headers()["payment-required"].to_str()?);
-    println!("pay {} sompi to {} nonce {}", terms["amount"], terms["payTo"], terms["nonce"]);
+    println!(
+        "pay {} sompi to {} nonce {}",
+        terms["amount"].as_str().unwrap_or("?"),
+        terms["payTo"].as_str().unwrap_or("?"),
+        terms["nonce"].as_str().unwrap_or("?")
+    );
 
     // 2. Retry with ONE payment header. Swap in X-KasGate-Channel-Voucher, or
     //    PAYMENT-SIGNATURE for an L1 transaction, the same way.
     let paid = client
         .get(URL)
-        .header("X-KasGate-Prepaid", std::env::var("KASGATE_PREPAID")?)
+        .header("X-KasGate-Prepaid", prepaid)
         .send()?
         .error_for_status()?;
 
     // 3. The signed receipt rides on a response header (kasgate-receipt-v1).
-    for name in ["x-kasgate-prepaid-receipt", "payment-response", "x-kasgate-receipt"] {
-        if let Some(value) = paid.headers().get(name) {
-            println!("{name} {}", b64json(value.to_str()?));
-            break;
-        }
+    //    Read headers first: paid.text() consumes the response.
+    let status = paid.status();
+    let receipt = ["x-kasgate-prepaid-receipt", "payment-response", "x-kasgate-receipt"]
+        .into_iter()
+        .find_map(|name| {
+            let value = paid.headers().get(name)?.to_str().ok()?;
+            Some((name, b64json(value)))
+        });
+    println!("{} {}", status, paid.text()?);
+    if let Some((name, value)) = receipt {
+        println!("{name} {value}");
     }
-    println!("{} {}", paid.status(), paid.text()?);
     Ok(())
 }`;
 
@@ -198,6 +232,13 @@ using System.Text.Json;
 
 const string Url = "${URL_}";
 using var http = new HttpClient();
+
+var prepaid = Environment.GetEnvironmentVariable("KASGATE_PREPAID");
+if (string.IsNullOrEmpty(prepaid))
+{
+    Console.Error.WriteLine("Set KASGATE_PREPAID first (a signed prepaid debit for this call)");
+    return 1;
+}
 
 static JsonElement B64Json(string value) =>
     JsonDocument.Parse(Encoding.UTF8.GetString(Convert.FromBase64String(value))).RootElement;
@@ -212,7 +253,7 @@ Console.WriteLine("pay " + terms.GetProperty("amount") + " sompi to " + terms.Ge
 // 2. Retry with ONE payment header. Swap in X-KasGate-Channel-Voucher, or
 //    PAYMENT-SIGNATURE for an L1 transaction, the same way.
 var request = new HttpRequestMessage(HttpMethod.Get, Url);
-request.Headers.Add("X-KasGate-Prepaid", Environment.GetEnvironmentVariable("KASGATE_PREPAID"));
+request.Headers.Add("X-KasGate-Prepaid", prepaid);
 var paid = await http.SendAsync(request);
 paid.EnsureSuccessStatusCode();
 Console.WriteLine((int)paid.StatusCode + " " + await paid.Content.ReadAsStringAsync());
@@ -243,6 +284,11 @@ public class Pay {
     }
 
     public static void main(String[] args) throws Exception {
+        String prepaid = System.getenv("KASGATE_PREPAID");
+        if (prepaid == null || prepaid.isEmpty()) {
+            System.err.println("Set KASGATE_PREPAID first (a signed prepaid debit for this call)");
+            System.exit(1);
+        }
         HttpClient http = HttpClient.newHttpClient();
 
         // 1. No payment yet: the gateway answers 402 with the terms.
@@ -255,7 +301,7 @@ public class Pay {
         // 2. Retry with ONE payment header. Swap in X-KasGate-Channel-Voucher, or
         //    PAYMENT-SIGNATURE for an L1 transaction, the same way.
         HttpRequest retry = HttpRequest.newBuilder(URI.create(URL))
-            .header("X-KasGate-Prepaid", System.getenv("KASGATE_PREPAID"))
+            .header("X-KasGate-Prepaid", prepaid)
             .GET()
             .build();
         HttpResponse<String> paid = http.send(retry, HttpResponse.BodyHandlers.ofString());
@@ -275,6 +321,12 @@ public class Pay {
 const PHP = `<?php
 // PHP 8+: php pay.php
 const URL = "${URL_}";
+
+$prepaid = getenv("KASGATE_PREPAID");
+if ($prepaid === false || $prepaid === "") {
+    fwrite(STDERR, "Set KASGATE_PREPAID first (a signed prepaid debit for this call)\\n");
+    exit(1);
+}
 
 function call(array $headers = []): array {
     $context = stream_context_create(["http" => [
@@ -305,7 +357,7 @@ echo "pay {$terms["amount"]} sompi to {$terms["payTo"]} nonce {$terms["nonce"]}"
 
 // 2. Retry with ONE payment header. Swap in X-KasGate-Channel-Voucher, or
 //    PAYMENT-SIGNATURE for an L1 transaction, the same way.
-[$status, $headers, $body] = call(["X-KasGate-Prepaid: " . getenv("KASGATE_PREPAID")]);
+[$status, $headers, $body] = call(["X-KasGate-Prepaid: " . $prepaid]);
 echo $status, " ", $body, PHP_EOL;
 
 // 3. The signed receipt rides on a response header (kasgate-receipt-v1).
@@ -323,6 +375,9 @@ require "net/http"
 
 URL = URI("${URL_}")
 
+PREPAID = ENV["KASGATE_PREPAID"].to_s
+abort "Set KASGATE_PREPAID first (a signed prepaid debit for this call)" if PREPAID.empty?
+
 def b64json(value) = JSON.parse(Base64.strict_decode64(value))
 
 Net::HTTP.start(URL.host, URL.port, use_ssl: true) do |http|
@@ -334,7 +389,7 @@ Net::HTTP.start(URL.host, URL.port, use_ssl: true) do |http|
 
   # 2. Retry with ONE payment header. Swap in X-KasGate-Channel-Voucher, or
   #    PAYMENT-SIGNATURE for an L1 transaction, the same way.
-  paid = http.get(URL.request_uri, "X-KasGate-Prepaid" => ENV.fetch("KASGATE_PREPAID"))
+  paid = http.get(URL.request_uri, "X-KasGate-Prepaid" => PREPAID)
   puts "#{paid.code} #{paid.body}"
 
   # 3. The signed receipt rides on a response header (kasgate-receipt-v1).
@@ -348,7 +403,7 @@ export const DEFAULT_LANGUAGE_SNIPPET: LanguageSnippet = { id: "curl", label: "c
 export const ANY_LANGUAGE_SNIPPETS: readonly LanguageSnippet[] = [
   DEFAULT_LANGUAGE_SNIPPET,
   { id: "python", label: "Python", tier: 1, title: "python · requests", code: PYTHON },
-  { id: "js", label: "JS/TS", tier: 1, title: "javascript · fetch", code: JS },
+  { id: "js", label: "JS/TS", tier: 1, title: "javascript · Node 18+ (.mjs)", code: JS },
   { id: "go", label: "Go", tier: 1, title: "go · net/http", code: GO },
   { id: "rust", label: "Rust", tier: 1, title: "rust · reqwest", code: RUST },
   { id: "csharp", label: "C#", tier: 2, title: "c# · HttpClient", code: CSHARP },
