@@ -37,7 +37,7 @@ dependencies), plus `packages/buyer-sdk` from this repository. `gen_keys.py hd-a
 ```bash
 cd examples/private402-demo-seller
 python -m venv .venv && . .venv/bin/activate
-pip install ../../packages/buyer-sdk httpx pytest pytest-asyncio uvicorn
+pip install ../../packages/buyer-sdk fastapi httpx pytest pytest-asyncio uvicorn
 
 # tests and smoke (BUYER_SDK_DIR defaults to ../../packages/buyer-sdk)
 PYTHONDONTWRITEBYTECODE=1 python -m pytest -q -p no:cacheprovider

@@ -155,6 +155,22 @@ function outpointKey(transactionId: string, index: number): string {
   return `${transactionId.toLowerCase()}:${index}`;
 }
 
+/**
+ * The UTXOs at the channel address that are the funded covenant output of `record`.
+ *
+ * - An entry that carries a covenant id matches ONLY when it equals the record's covenant id (strict, as always).
+ * - The public testnet-10 wRPC Resolver nodes can return `covenantId: null` for a genuine covenant output. Such an entry is
+ *   accepted ONLY at the exact outpoint of the stored funding transaction (`funding_txid` + `output_index`); its script and
+ *   amount are then checked against the local compile by `#finish` before anything is registered, so a null-covenant entry
+ *   at any other outpoint, or with another script or amount, can never be taken for the channel.
+ */
+function fundedCovenantOutputs(entries: readonly ChannelUtxo[], record: ChannelOpenRecord): ChannelUtxo[] {
+  const funding = outpointKey(record.funding_txid, record.output_index);
+  return entries.filter((e) =>
+    e.covenantId !== null ? e.covenantId === record.covenant_id : outpointKey(e.outpoint.transactionId, e.outpoint.index) === funding,
+  );
+}
+
 function gatewayError(response: Response, text: string, what: string): ChannelGatewayError {
   let code = "unknown";
   let detail = text.slice(0, 200);
@@ -351,7 +367,7 @@ export class ChannelBuyer {
       if (record.buyer_pubkey !== this.#buyerPubkeyHex) throw new ChannelStateError("the record belongs to a different buyer key");
       const verified = verifyChannelParams(record.params, this.#treasuryPin());
       const channel = deriveChannelAddress(verified, this.#o.signer.publicKey);
-      const found = (await this.#o.chain.utxos(channel.address)).filter((e) => e.covenantId === covenantId);
+      const found = fundedCovenantOutputs(await this.#o.chain.utxos(channel.address), record);
       if (found.length === 0) {
         // The node's id may differ from the stored one (a record written with a stale id): the covenant id is the
         // identity, so wait for its UTXO and register the REAL outpoint (#finish) instead of failing.
@@ -426,7 +442,7 @@ export class ChannelBuyer {
   }
 
   async #finish(record: ChannelOpenRecord, channel: ChannelAddress): Promise<ChannelOpenRecord> {
-    const entry = await this.#waitForCovenantOutput(channel.address, record.covenant_id);
+    const entry = await this.#waitForCovenantOutput(channel.address, record);
     if (spkHexOf(entry.scriptPublicKey) !== spkHexOf(channel.scriptPublicKey)) {
       throw new ChannelProtocolError("funded output script_public_key differs from the locally compiled channel");
     }
@@ -449,12 +465,13 @@ export class ChannelBuyer {
     return opened;
   }
 
-  async #waitForCovenantOutput(address: string, covenantId: string): Promise<ChannelUtxo> {
+  async #waitForCovenantOutput(address: string, record: ChannelOpenRecord): Promise<ChannelUtxo> {
+    const covenantId = record.covenant_id;
     const timeout = this.#o.confirmTimeoutMs ?? 120_000;
     const poll = this.#o.confirmPollMs ?? 1_000;
     let waited = 0;
     for (;;) {
-      const matches = (await this.#o.chain.utxos(address)).filter((e) => e.covenantId === covenantId);
+      const matches = fundedCovenantOutputs(await this.#o.chain.utxos(address), record);
       if (matches.length > 1) {
         throw new ChannelStateError(`expected exactly one UTXO of covenant ${covenantId} at ${address}, found ${matches.length}`);
       }

@@ -123,7 +123,7 @@ Example transactions on the testnet-10 explorer:
 - Funded-run happy path: [`e710f434…be0673`](https://explorer-tn10.kaspa.org/txs/e710f43443383858728eab5331d10691c4e087754e880efd6b350a1b65be0673)
 - Full-stack run through the website: [`143037df…d94696`](https://explorer-tn10.kaspa.org/txs/143037df56473da6be7dbf1ce3299cfb1eadf4a873e12ae61725abec55d94696)
 
-Offline suites (no network, no funds): gateway 614 tests (the k402 end-to-end test needs the k402 checkout, see `K402_SRC`), buyer SDK 217, MCP server 90, integration offline tier 210. They run in CI on every push and pull request.
+Offline suites (no network, no funds): gateway (the k402 end-to-end test needs the k402 checkout, see `K402_SRC`), buyer SDK, JS client, MCP server and the integration offline tier. They run in CI on every push and pull request; run them for current counts.
 
 ## Contributing
 

@@ -438,6 +438,122 @@ def build_upstream_client() -> httpx.AsyncClient:
     )
 
 
+# ---------------------------------------------------------------- self-feed: the gateway calling its own feeds
+
+# A paid-feed endpoint's upstream_url is the gateway's own public origin + /internal/feeds/<feed>. Fetched through the
+# public address that is a hairpin through the Cloudflare edge (challenges, loopback-unreachable), so exactly that shape
+# is rewritten to the gateway's own loopback listener. The SSRF guard is NOT relaxed for anything else: the rewrite is
+# decided here from the gateway's configured origin and a strictly validated path, and the only client that may reach
+# loopback is SelfFeedTransport, which refuses every URL except http://127.0.0.1:<port>/internal/feeds/<clean path>.
+
+SELF_FEED_PATH = "/internal/feeds"
+SELF_FEED_LOOPBACK_HOST: Final = "127.0.0.1"
+SELF_FEED_MAX_SEGMENTS: Final = 4
+_SELF_FEED_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+_DEFAULT_PORTS: Final[dict[str, int]] = {"http": 80, "https": 443}
+
+
+class SelfFeedRejectedError(Exception):
+    """The upstream URL claims the gateway's own origin and /internal/feeds but is not a clean self-feed URL."""
+
+
+def _effective_port(url: httpx.URL) -> int | None:
+    return url.port if url.port is not None else _DEFAULT_PORTS.get(url.scheme)
+
+
+def _same_origin(a: httpx.URL, b: httpx.URL) -> bool:
+    return a.scheme == b.scheme and a.host == b.host and _effective_port(a) == _effective_port(b)
+
+
+def _clean_self_feed_path(path: str, *, allow_bare: bool) -> bool:
+    """True for `/internal/feeds/<seg>[/<seg>...]`: ASCII segments of letters, digits, `_` and `-` only.
+
+    No dot segments, no percent escapes, no backslashes, no empty segments, no query or fragment. `allow_bare` also
+    accepts the prefix itself (with or without a trailing slash), for an endpoint base URL a path suffix is appended to.
+    """
+    if not path.isascii() or not path.startswith(SELF_FEED_PATH):
+        return False
+    rest = path[len(SELF_FEED_PATH) :]
+    if rest in {"", "/"}:
+        return allow_bare
+    if not rest.startswith("/"):
+        return False
+    segments = rest[1:].split("/")
+    return len(segments) <= SELF_FEED_MAX_SEGMENTS and all(_SELF_FEED_SEGMENT_RE.fullmatch(s) for s in segments)
+
+
+def _is_self_feed_attempt(path: str) -> bool:
+    return path == SELF_FEED_PATH or path.startswith(SELF_FEED_PATH + "/")
+
+
+def self_feed_target(
+    raw_upstream_url: str, built_url: httpx.URL, *, public_base_url: str, port: int
+) -> httpx.URL | None:
+    """The loopback URL for a self-feed upstream, `None` when the endpoint is not a self-feed one.
+
+    `raw_upstream_url` is the stored endpoint URL, `built_url` the request URL built from it (path suffix and query
+    added). Only the gateway's configured `public_base_url` origin (scheme, host and port all equal) followed by a clean
+    `/internal/feeds/...` path is rewritten to `http://127.0.0.1:<port>/internal/feeds/...` (query kept). Any other
+    origin or path returns `None` and goes through the normal SSRF-guarded client unchanged. An URL that DOES claim the
+    gateway's origin and /internal/feeds but carries userinfo, a backslash, dot or percent-encoded segments, or any
+    other unclean path raises `SelfFeedRejectedError`.
+    """
+    try:
+        own = httpx.URL(public_base_url)
+        raw = httpx.URL(raw_upstream_url)
+    except httpx.InvalidURL:
+        return None
+    if not _same_origin(raw, own):
+        return None
+    raw_path = urlsplit(raw_upstream_url).path
+    if not _is_self_feed_attempt(raw_path):
+        return None
+    if raw.userinfo or "\\" in raw_upstream_url or not _clean_self_feed_path(raw_path, allow_bare=True):
+        raise SelfFeedRejectedError("the upstream URL is not a clean /internal/feeds/ URL of this gateway")
+    built_path = built_url.raw_path.split(b"?", 1)[0].decode("ascii", "replace")
+    if not _same_origin(built_url, own) or not _clean_self_feed_path(built_path, allow_bare=False):
+        raise SelfFeedRejectedError("the request path is not a clean /internal/feeds/ path")
+    return httpx.URL(scheme="http", host=SELF_FEED_LOOPBACK_HOST, port=port, raw_path=built_url.raw_path)
+
+
+def is_self_feed_request_url(url: httpx.URL, port: int) -> bool:
+    """True only for `http://127.0.0.1:<port>/internal/feeds/<clean path>` (no userinfo)."""
+    path = url.raw_path.split(b"?", 1)[0].decode("ascii", "replace")
+    return (
+        url.scheme == "http"
+        and url.host == SELF_FEED_LOOPBACK_HOST
+        and url.port == port
+        and not url.userinfo
+        and _clean_self_feed_path(path, allow_bare=False)
+    )
+
+
+class SelfFeedTransport(httpx.AsyncBaseTransport):
+    """Plain loopback transport that refuses every request except a clean self-feed one (defence in depth)."""
+
+    def __init__(self, port: int) -> None:
+        self._port = port
+        self._inner = httpx.AsyncHTTPTransport(retries=0, http2=False)
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        if not is_self_feed_request_url(request.url, self._port):
+            raise httpx.ConnectError("the self-feed transport only connects to the gateway's own /internal/feeds/")
+        return await self._inner.handle_async_request(request)
+
+    async def aclose(self) -> None:
+        await self._inner.aclose()
+
+
+def build_self_feed_client(port: int, timeout_seconds: float) -> httpx.AsyncClient:
+    """Client for the gateway's own /internal/feeds/* on loopback: no redirects, no environment proxies."""
+    return httpx.AsyncClient(
+        transport=SelfFeedTransport(port),
+        timeout=httpx.Timeout(timeout_seconds, connect=min(timeout_seconds, 2.0)),
+        follow_redirects=False,
+        trust_env=False,
+    )
+
+
 # ---------------------------------------------------------------- wallet-signature login / registration
 
 AUTH_CHALLENGE_TTL_SECONDS = 300

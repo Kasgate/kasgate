@@ -49,6 +49,9 @@ class Settings(BaseSettings):
     database_url: str
     redis_url: str
     public_base_url: str = "http://localhost:8000"
+    # Loopback port of this gateway's own listener (the Dockerfile serves on 8000): where a paid-feed endpoint whose
+    # upstream_url is this gateway's own public origin + /internal/feeds/* is called instead of the public hairpin.
+    self_feed_port: int = Field(default=8000, ge=1, le=65535)
     cors_origins: list[str] = ["http://localhost:3000"]
     payment_max_age_seconds: int = Field(default=120, ge=10, le=3600)
     settlement_mode: Literal["accepted", "mempool"] = "accepted"

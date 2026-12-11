@@ -68,6 +68,9 @@ services:
       KASGATE_COOKIE_SECURE: ${KASGATE_COOKIE_SECURE:-true}
       NEXT_PUBLIC_GATEWAY_URL: ${PUBLIC_BASE_URL:?PUBLIC_BASE_URL is required}
       NEXT_PUBLIC_KASPA_NETWORK: ${KASPA_NETWORK}
+      # Server-side target of the web /api/gatekeeper/health proxy. The default reaches the GateKeeper container over the
+      # compose network (kasgate_default; GateKeeper joins it via its own VPS-local override). Set it empty for the offline feed.
+      GATEKEEPER_HEALTH_URL: ${GATEKEEPER_HEALTH_URL:-http://kasgate-gatekeeper:8403/v1/gatekeeper/health}
     depends_on:
       gateway:
         condition: service_healthy
