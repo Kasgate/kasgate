@@ -11,6 +11,24 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
   bind-mounted file. Includes `gen_keys.py` (prints only public values), local tests, a loopback smoke script and a
   read-only SSRF guard check. Not deployed; deployment and endpoint listing happen later and separately.
 
+### Changed: JS buyer SDK signs channel registration and checks the registration answer (testnet-10)
+
+- `packages/js-client` `ChannelBuyer.open` and `recover` register with a signed `POST /v1/channels`: a required
+  `buyer_sig` (BIP-340 over the `KasGate-Channel-Open-v1` tagged digest of the 8-line open message: domain, network,
+  slug, funding outpoint, buyer key, capacity and `merchant_pubkey`), `expected_price_sompi` (the params price) and the
+  `merchant_pubkey` of the params snapshot stored with the channel record (the per-channel key on a Private 402
+  endpoint, the static key otherwise; always sent and signed as the last line, so recovery sends the key the channel was
+  funded with). A `201` must answer `{channel_id, slug, price_sompi}` and a `409 channel_exists` must carry the
+  recorded `slug` and `price_sompi`; both must equal the requested slug and the params price, otherwise the SDK throws
+  `ChannelProtocolError` and keeps the funded channel recorded locally (status `funded`) so it can be refunded. The slug
+  is validated against the gateway's slug rule before anything is funded.
+- New `ChannelSigner.signChannelOpenDigest(digest)` (BIP-340 over the 32-byte digest with the buyer key; `createKeySigner`
+  implements it). A custom `ChannelSigner` (browser wallet) must add it: `ChannelBuyer` refuses a signer without it. New
+  exports: `channelOpenMessage`, `channelOpenDigest`, `signChannelOpenIn`, `parseChannelOpenAnswer`,
+  `parseRecordedChannelEcho`. Same format and vectors as the Python SDK
+  (`packages/js-client/tests/vectors/channel_open_v1.json`, a copy of `packages/buyer-sdk/tests/vectors/channel_open_v1.json`).
+  Lands together with the Python SDK change and the gateway change that requires `buyer_sig`.
+
 ### Changed: Private 402 wording on the web (testnet-10)
 
 - The Private 402 guide, the dashboard endpoint form and the `private_unsupported` message no longer say Private 402 is limited to prepaid-only endpoints. Private 402 can be turned on for any fixed-price KAS endpoint, prepaid only or accepting on-chain payments; USD-priced and metered endpoints are still refused. The guide now shows the on-chain paid private call for Python and JavaScript, next to the Python prepaid example.
