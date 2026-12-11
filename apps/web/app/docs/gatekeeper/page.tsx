@@ -25,7 +25,7 @@ const HEALTH_SAMPLE = `{
       "ok": true,
       "latency_ms": 142,
       "status_code": 200,
-      "payment_mode": "on-chain",
+      "payment_mode": "on_chain",
       "amount_sompi": 60000000,
       "checked_at": "2026-12-11T07:59:30Z",
       "error": null
@@ -60,22 +60,25 @@ console.log(response.status, await response.json());`;
   const routeSnippet = `curl -sS -X POST "${baseUrl}/v1/gatekeeper/route" \\
   -H "Content-Type: application/json" \\
   -d '{
-    "capability": "l1.fees",
-    "max_price_sompi": 100000000,
-    "max_latency_ms": 1500
+    "method": "GET",
+    "path": "/v1/fees/estimate",
+    "purpose": "fee_check",
+    "max_spend_sompi": 100000000
   }'`;
 
-  const healthCurl = `curl -sS "https://your-site.example/api/gatekeeper/health"`;
+  const healthCurl = `# Relative to the web app origin:
+curl -sS "http://localhost:3000/api/gatekeeper/health"`;
 
   const mcpConfig = `{
   "mcpServers": {
     "kasgate-gatekeeper": {
       "command": "kasgate-mcp",
-      "args": ["--network", "kaspa:testnet-10"],
       "env": {
+        "KASGATE_NETWORK": "kaspa:testnet-10",
         "KASGATE_GATEWAY_URL": "${baseUrl}",
-        "KASGATE_BUYER_KEY_FILE": "/path/to/testnet-buyer.key",
-        "KASGATE_DAILY_CAP_SOMPI": "1000000000"
+        "GATEKEEPER_BASE_URL": "http://localhost:8100",
+        "KASGATE_BUYER_PRIVATE_KEY_FILE": "/path/to/testnet-buyer.key",
+        "KASGATE_SESSION_BUDGET_KAS": "10"
       }
     }
   }
@@ -105,18 +108,20 @@ console.log(response.status, await response.json());`;
       </p>
       <ul className="mt-3 list-disc space-y-2 pl-5 text-sm text-zinc-400">
         <li>
-          <code className="break-all font-mono text-zinc-300">GET /v1/gatekeeper/l1/network</code> — live DAA score, block rate, and sync state.
+          <code className="break-all font-mono text-zinc-300">GET /v1/gatekeeper/l1/network</code> — live virtual DAA score, blue score, block and
+          header counts, difficulty, mempool size, and sync state.
         </li>
         <li>
-          <code className="break-all font-mono text-zinc-300">GET /v1/gatekeeper/l1/fees</code> — current testnet-10 fee-rate estimates.
+          <code className="break-all font-mono text-zinc-300">GET /v1/gatekeeper/l1/fees</code> — current priority, normal, and low fee-rate
+          estimates plus estimated standard transaction fee in sompi.
         </li>
         <li>
-          <code className="break-all font-mono text-zinc-300">GET /v1/gatekeeper/l1/address/&#123;address&#125;</code> — balance and UTXO summary for a{" "}
-          <code className="font-mono text-zinc-300">kaspatest:</code> address.
+          <code className="break-all font-mono text-zinc-300">GET /v1/gatekeeper/l1/address/&#123;address&#125;</code> — balance in sompi and UTXO
+          count for a checksummed <code className="font-mono text-zinc-300">kaspatest:</code> address.
         </li>
         <li>
-          <code className="break-all font-mono text-zinc-300">GET /v1/gatekeeper/l1/tx/&#123;tx_id&#125;</code> — confirmation status, inputs, and
-          outputs for a testnet-10 transaction.
+          <code className="break-all font-mono text-zinc-300">GET /v1/gatekeeper/l1/tx/&#123;tx_id&#125;</code> — acceptance status, block time,
+          input/output counts, and total output sompi for a 64-char testnet-10 transaction ID.
         </li>
       </ul>
       <div className="mt-4 space-y-3">
@@ -127,10 +132,17 @@ console.log(response.status, await response.json());`;
 
       <h2 className="mt-10 text-xl font-medium text-zinc-100">Smart router</h2>
       <p className="mt-3 text-sm text-zinc-400">
-        <code className="break-all font-mono text-zinc-300">POST /v1/gatekeeper/route</code> selects a healthy testnet-10 endpoint for the requested
-        capability while respecting your <code className="font-mono text-zinc-300">max_price_sompi</code> and{" "}
-        <code className="font-mono text-zinc-300">max_latency_ms</code> bounds. When a primary upstream is degraded or slow, the router falls back to
-        the next eligible endpoint automatically.
+        <code className="break-all font-mono text-zinc-300">POST /v1/gatekeeper/route</code> accepts a{" "}
+        <code className="font-mono text-zinc-300">RouteRequest</code> (<code className="font-mono text-zinc-300">method</code>,{" "}
+        <code className="font-mono text-zinc-300">path</code>, optional <code className="font-mono text-zinc-300">body</code> for non-GET calls,{" "}
+        <code className="font-mono text-zinc-300">purpose</code>, and optional <code className="font-mono text-zinc-300">max_spend_sompi</code>,
+        which can only lower the per-call cap). The router ranks healthy testnet-10 providers by cheapest usable payment mode (
+        <code className="font-mono text-zinc-300">channel_voucher</code>, <code className="font-mono text-zinc-300">prepaid</code>, then{" "}
+        <code className="font-mono text-zinc-300">on_chain</code>) and latency, and returns a verified{" "}
+        <code className="font-mono text-zinc-300">RouteResult</code> (<code className="font-mono text-zinc-300">provider_url</code>,{" "}
+        <code className="font-mono text-zinc-300">payment_mode</code>, <code className="font-mono text-zinc-300">amount_sompi</code>,{" "}
+        <code className="font-mono text-zinc-300">latency_ms</code>, <code className="font-mono text-zinc-300">response_sha256</code>, and{" "}
+        <code className="font-mono text-zinc-300">data</code>).
       </p>
       <div className="mt-4">
         <CodeBlock title="curl · smart router" code={routeSnippet} />
@@ -150,35 +162,43 @@ console.log(response.status, await response.json());`;
 
       <h2 className="mt-10 text-xl font-medium text-zinc-100">Spend caps</h2>
       <p className="mt-3 text-sm text-zinc-400">
-        Canary probes and MCP calls operate under a hard daily spend cap denominated in sompi (1 KAS = 100,000,000 sompi). The health feed reports
-        both <code className="font-mono text-zinc-300">spend_today_sompi</code> and{" "}
-        <code className="font-mono text-zinc-300">daily_cap_sompi</code>. Once daily spend reaches the cap, paid probes pause until the next UTC day
-        so testnet balances cannot be drained by runaway loops or upstream retries.
+        Canary probes and router calls operate under hard spend caps denominated in sompi (1 KAS = 100,000,000 sompi), configured on the GateKeeper
+        service with <code className="font-mono text-zinc-300">GATEKEEPER_MAX_DAILY_SOMPI</code> (and per-call caps). The health feed reports both{" "}
+        <code className="font-mono text-zinc-300">spend_today_sompi</code> and{" "}
+        <code className="font-mono text-zinc-300">daily_cap_sompi</code>. Once daily spend reaches the cap, paid probes pause until the next UTC day.
+        On the MCP server side, local buyer spending is bounded separately by{" "}
+        <code className="font-mono text-zinc-300">KASGATE_SESSION_BUDGET_KAS</code>.
       </p>
 
       <h2 className="mt-10 text-xl font-medium text-zinc-100">MCP setup</h2>
       <p className="mt-3 text-sm text-zinc-400">
-        GateKeeper exposes six Model Context Protocol tools on <code className="font-mono text-zinc-300">kaspa:testnet-10</code>:
+        GateKeeper exposes six Model Context Protocol tools on <code className="font-mono text-zinc-300">kaspa:testnet-10</code> through{" "}
+        <code className="font-mono text-zinc-300">kasgate-mcp</code> (configured via environment variables; no CLI flags):
       </p>
       <ul className="mt-3 list-disc space-y-2 pl-5 text-sm text-zinc-400">
         <li>
-          <code className="font-mono text-zinc-300">gatekeeper_network_status</code> — testnet-10 DAA score and sync state.
+          <code className="font-mono text-zinc-300">gatekeeper_network_status</code> — testnet-10 DAA score, blue score, mempool size, and sync
+          state.
         </li>
         <li>
-          <code className="font-mono text-zinc-300">gatekeeper_fee_estimate</code> — current testnet-10 fee-rate estimates.
+          <code className="font-mono text-zinc-300">gatekeeper_fee_estimate</code> — current testnet-10 priority, normal, and low fee-rate
+          estimates.
         </li>
         <li>
-          <code className="font-mono text-zinc-300">gatekeeper_address_summary</code> — balance and UTXO summary for a{" "}
+          <code className="font-mono text-zinc-300">gatekeeper_address_summary</code> — balance in sompi and UTXO count for a checksummed{" "}
           <code className="font-mono text-zinc-300">kaspatest:</code> address.
         </li>
         <li>
-          <code className="font-mono text-zinc-300">gatekeeper_tx_summary</code> — confirmation status and outputs for a transaction ID.
+          <code className="font-mono text-zinc-300">gatekeeper_tx_summary</code> — acceptance status, block time, and input/output totals for a
+          transaction ID.
         </li>
         <li>
-          <code className="font-mono text-zinc-300">gatekeeper_health</code> — public canary status, 24h uptime, and daily spend cap.
+          <code className="font-mono text-zinc-300">gatekeeper_health</code> — GateKeeper service health, router candidates, and spend guard state.
         </li>
         <li>
-          <code className="font-mono text-zinc-300">gatekeeper_route</code> — route a paid call with price and latency limits.
+          <code className="font-mono text-zinc-300">gatekeeper_route</code> — route a request (<code className="font-mono text-zinc-300">method</code>,{" "}
+          <code className="font-mono text-zinc-300">path</code>, <code className="font-mono text-zinc-300">body</code>,{" "}
+          <code className="font-mono text-zinc-300">max_spend_sompi</code>) and return a verified <code className="font-mono text-zinc-300">RouteResult</code>.
         </li>
       </ul>
       <div className="mt-4">

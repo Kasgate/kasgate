@@ -120,7 +120,7 @@ export function GateKeeperHealthPanel() {
         <div className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-4">
           <dt className="text-xs uppercase tracking-wide text-zinc-500">24h uptime</dt>
           <dd className="mt-1 font-mono text-2xl font-semibold text-zinc-100">
-            {current.status === "offline" && current.last_24h_runs === 0 ? "—" : `${current.uptime_24h_pct.toFixed(2)}%`}
+            {current.last_24h_runs === 0 ? "—" : `${current.uptime_24h_pct.toFixed(2)}%`}
           </dd>
           <p className="mt-1 text-xs text-zinc-500">
             {current.last_24h_runs > 0
@@ -146,7 +146,7 @@ export function GateKeeperHealthPanel() {
           <dt className="text-xs uppercase tracking-wide text-zinc-500">Feed snapshot</dt>
           <dd className="mt-1 flex items-center gap-1.5 font-mono text-sm text-zinc-200">
             <Clock className="h-3.5 w-3.5 shrink-0 text-zinc-500" aria-hidden />
-            <span className="break-words">{loading ? "—" : formatDateTime(current.updated_at)}</span>
+            <span className="break-words">{loading || current.status === "offline" ? "—" : formatDateTime(current.updated_at)}</span>
           </dd>
           <p className="mt-1.5 font-mono text-xs text-zinc-500">Network: {current.network}</p>
         </div>

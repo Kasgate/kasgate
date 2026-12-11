@@ -27,9 +27,17 @@ export interface PublicHealthFeed {
 }
 
 const VALID_STATUSES: ReadonlySet<string> = new Set<PublicHealthStatus>(["healthy", "degraded", "down", "offline"]);
+export const MAX_CHECK_ERROR_CHARS = 240;
 
 function isFiniteNonNeg(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+function truncateError(error: string | null | undefined): string | null {
+  if (error == null) return null;
+  const trimmed = error.trim();
+  if (trimmed === "") return null;
+  return trimmed.length > MAX_CHECK_ERROR_CHARS ? `${trimmed.slice(0, MAX_CHECK_ERROR_CHARS - 1)}…` : trimmed;
 }
 
 function parseCheck(raw: unknown): PublicHealthCheck | null {
@@ -54,7 +62,7 @@ function parseCheck(raw: unknown): PublicHealthCheck | null {
     payment_mode: r.payment_mode,
     amount_sompi: Math.round(r.amount_sompi),
     checked_at: r.checked_at,
-    error: r.error ?? null,
+    error: truncateError(r.error),
   };
 }
 

@@ -15,12 +15,12 @@ const PILLARS = [
   {
     icon: Cpu,
     title: "Paid L1 Intelligence API",
-    body: "Query live Kaspa testnet-10 network status, fee estimates, address summaries, and transaction details behind standard HTTP 402 pay-per-call endpoints.",
+    body: "Query live Kaspa testnet-10 network status, fee estimates, address balances, and transaction summaries behind standard HTTP 402 pay-per-call endpoints.",
   },
   {
     icon: Compass,
     title: "Autonomous Smart Router",
-    body: "Route paid requests across healthy testnet-10 endpoints using live latency, availability, and price constraints with automatic fallback.",
+    body: "Selects the healthiest, cheapest testnet-10 paid endpoint or KasRelay node within your per-call cap, paying by channel voucher, prepaid debit, or on-chain.",
   },
   {
     icon: Radio,
@@ -34,58 +34,58 @@ const ENDPOINTS = [
     method: "GET",
     path: "/v1/gatekeeper/l1/network",
     title: "Network status",
-    body: "Live Kaspa testnet-10 DAA score, block rate, sync state, and network readiness.",
+    body: "Live Kaspa testnet-10 virtual DAA score, blue score, block and header counts, difficulty, mempool size, and sync state.",
   },
   {
     method: "GET",
     path: "/v1/gatekeeper/l1/fees",
     title: "Fee estimates",
-    body: "Current testnet-10 fee-rate estimates for standard and priority confirmation.",
+    body: "Current testnet-10 priority, normal, and low fee-rate estimates plus estimated standard transaction fee in sompi.",
   },
   {
     method: "GET",
     path: "/v1/gatekeeper/l1/address/{address}",
     title: "Address summary",
-    body: "Balance, UTXO summary, and recent activity for any kaspatest: address.",
+    body: "Balance in sompi and UTXO count for any checksummed kaspatest: address.",
   },
   {
     method: "GET",
     path: "/v1/gatekeeper/l1/tx/{tx_id}",
     title: "Transaction summary",
-    body: "Confirmation status, inputs, outputs, and settlement details for a testnet-10 transaction.",
+    body: "Acceptance status, block time, input/output counts, and total output sompi for a 64-char testnet-10 transaction ID.",
   },
   {
     method: "POST",
     path: "/v1/gatekeeper/route",
     title: "Autonomous smart router",
-    body: "Selects a healthy upstream endpoint matching your target capability, max price, and latency budget.",
+    body: "Routes a request (method, path, optional body, purpose, max_spend_sompi) across healthy testnet-10 providers and returns a verified RouteResult.",
   },
 ] as const;
 
 const MCP_TOOLS = [
   {
     name: "gatekeeper_network_status",
-    body: "Returns Kaspa testnet-10 network status, DAA score, and sync state.",
+    body: "Returns Kaspa testnet-10 DAA score, blue score, mempool size, and sync state.",
   },
   {
     name: "gatekeeper_fee_estimate",
-    body: "Fetches current testnet-10 fee-rate estimates before building a transaction.",
+    body: "Fetches current testnet-10 priority, normal, and low fee-rate estimates.",
   },
   {
     name: "gatekeeper_address_summary",
-    body: "Reads balance and UTXO summary for a kaspatest: address.",
+    body: "Reads balance in sompi and UTXO count for a checksummed kaspatest: address.",
   },
   {
     name: "gatekeeper_tx_summary",
-    body: "Inspects confirmation status and outputs for a testnet-10 transaction ID.",
+    body: "Inspects acceptance status, block time, and input/output totals for a testnet-10 transaction ID.",
   },
   {
     name: "gatekeeper_health",
-    body: "Reads the public canary health feed, 24h uptime, and daily spend cap status.",
+    body: "Reads GateKeeper service health, router candidates, and spend guard state.",
   },
   {
     name: "gatekeeper_route",
-    body: "Routes a paid request through the smart router within your price and latency bounds.",
+    body: "Routes a request (method, path, body, max_spend_sompi) via channel_voucher, prepaid, or on_chain payment.",
   },
 ] as const;
 
@@ -100,13 +100,14 @@ curl -i "${baseUrl}/v1/gatekeeper/l1/fees"
 curl -i "${baseUrl}/v1/gatekeeper/l1/address/kaspatest:qq..."
 curl -i "${baseUrl}/v1/gatekeeper/l1/tx/<64-char-tx-id>"`;
 
-  const curlRouteSnippet = `# Route a paid request through GateKeeper's smart router
+  const curlRouteSnippet = `# Route a paid request through GateKeeper's smart router (RouteRequest)
 curl -sS -X POST "${baseUrl}/v1/gatekeeper/route" \\
   -H "Content-Type: application/json" \\
   -d '{
-    "capability": "l1.network",
-    "max_price_sompi": 100000000,
-    "max_latency_ms": 1500
+    "method": "GET",
+    "path": "/v1/network/status",
+    "purpose": "l1_network_check",
+    "max_spend_sompi": 100000000
   }'`;
 
   const sdkSnippet = `from kasgate_client import KasGateClient
@@ -116,10 +117,15 @@ async with KasGateClient(PRIVATE_KEY_HEX) as client:
     net = await client.get("${baseUrl}/v1/gatekeeper/l1/network")
     print(net.json())
 
-    # Paid smart-router call
+    # Paid smart-router call (RouteRequest)
     routed = await client.post(
         "${baseUrl}/v1/gatekeeper/route",
-        json={"capability": "l1.fees", "max_price_sompi": 100_000_000},
+        json={
+            "method": "GET",
+            "path": "/v1/fees/estimate",
+            "purpose": "fee_check",
+            "max_spend_sompi": 100_000_000,
+        },
     )
     print(routed.json())`;
 
@@ -127,10 +133,12 @@ async with KasGateClient(PRIVATE_KEY_HEX) as client:
   "mcpServers": {
     "kasgate-gatekeeper": {
       "command": "kasgate-mcp",
-      "args": ["--network", "kaspa:testnet-10"],
       "env": {
+        "KASGATE_NETWORK": "kaspa:testnet-10",
         "KASGATE_GATEWAY_URL": "${baseUrl}",
-        "KASGATE_BUYER_KEY_FILE": "/path/to/testnet-buyer.key"
+        "GATEKEEPER_BASE_URL": "http://localhost:8100",
+        "KASGATE_BUYER_PRIVATE_KEY_FILE": "/path/to/testnet-buyer.key",
+        "KASGATE_SESSION_BUDGET_KAS": "10"
       }
     }
   }
@@ -186,7 +194,7 @@ async with KasGateClient(PRIVATE_KEY_HEX) as client:
       <section className="mt-12" aria-labelledby="endpoints-heading">
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div>
-            <div className="flex items-center gap-2 text-xs font-mono uppercase tracking-wide text-kas-400">
+            <div className="flex items-center gap-2 font-mono text-xs uppercase tracking-wide text-kas-400">
               <Terminal className="h-4 w-4" aria-hidden />
               HTTP 402 API
             </div>
@@ -235,7 +243,7 @@ async with KasGateClient(PRIVATE_KEY_HEX) as client:
       <section className="mt-12" aria-labelledby="mcp-heading">
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div>
-            <div className="flex items-center gap-2 text-xs font-mono uppercase tracking-wide text-kas-400">
+            <div className="flex items-center gap-2 font-mono text-xs uppercase tracking-wide text-kas-400">
               <Bot className="h-4 w-4" aria-hidden />
               Model Context Protocol
             </div>

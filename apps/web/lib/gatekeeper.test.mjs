@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { formatNumericSompiAsKas, offlineHealthFeed, parsePublicHealthFeed, spendUtilizationPct } from "./gatekeeper.ts";
+import {
+  formatNumericSompiAsKas,
+  MAX_CHECK_ERROR_CHARS,
+  offlineHealthFeed,
+  parsePublicHealthFeed,
+  spendUtilizationPct,
+} from "./gatekeeper.ts";
 
 const VALID_FEED = {
   status: "healthy",
@@ -18,7 +24,7 @@ const VALID_FEED = {
       ok: true,
       latency_ms: 142,
       status_code: 200,
-      payment_mode: "on-chain",
+      payment_mode: "on_chain",
       amount_sompi: 60_000_000,
       checked_at: "2026-12-11T07:59:30Z",
       error: null,
@@ -40,14 +46,19 @@ test("offlineHealthFeed matches the PublicHealthFeed contract", () => {
   assert.deepEqual(parsePublicHealthFeed(feed), feed);
 });
 
-test("parsePublicHealthFeed accepts a valid feed and normalizes fields", () => {
-  const parsed = parsePublicHealthFeed(VALID_FEED);
+test("parsePublicHealthFeed accepts a valid feed, normalizes fields, and truncates long errors", () => {
+  const longError = "e".repeat(MAX_CHECK_ERROR_CHARS + 50);
+  const parsed = parsePublicHealthFeed({
+    ...VALID_FEED,
+    checks: [{ ...VALID_FEED.checks[0], ok: false, status_code: 502, error: longError }],
+  });
   assert.ok(parsed);
   assert.equal(parsed.status, "healthy");
   assert.equal(parsed.uptime_24h_pct, 99.85);
   assert.equal(parsed.checks.length, 1);
   assert.equal(parsed.checks[0].target, "/v1/gatekeeper/l1/network");
-  assert.equal(parsed.checks[0].error, null);
+  assert.equal(parsed.checks[0].error.length, MAX_CHECK_ERROR_CHARS);
+  assert.ok(parsed.checks[0].error.endsWith("…"));
 });
 
 test("parsePublicHealthFeed rejects non-testnet, unknown status, or malformed checks", () => {
@@ -55,7 +66,24 @@ test("parsePublicHealthFeed rejects non-testnet, unknown status, or malformed ch
   assert.equal(parsePublicHealthFeed({ ...VALID_FEED, network: "kaspa:mainnet" }), null);
   assert.equal(parsePublicHealthFeed({ ...VALID_FEED, status: "unknown" }), null);
   assert.equal(parsePublicHealthFeed({ ...VALID_FEED, spend_today_sompi: -1 }), null);
-  assert.equal(parsePublicHealthFeed({ ...VALID_FEED, checks: [{ target: "", kind: "l1", ok: true, latency_ms: 10, status_code: 200, payment_mode: "on-chain", amount_sompi: 0, checked_at: "2026-12-11T08:00:00Z" }] }), null);
+  assert.equal(
+    parsePublicHealthFeed({
+      ...VALID_FEED,
+      checks: [
+        {
+          target: "",
+          kind: "l1",
+          ok: true,
+          latency_ms: 10,
+          status_code: 200,
+          payment_mode: "channel_voucher",
+          amount_sompi: 0,
+          checked_at: "2026-12-11T08:00:00Z",
+        },
+      ],
+    }),
+    null,
+  );
 });
 
 test("spendUtilizationPct and formatNumericSompiAsKas handle edge cases", () => {
