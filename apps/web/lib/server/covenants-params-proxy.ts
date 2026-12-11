@@ -414,8 +414,6 @@ export interface CovenantParamsOptions {
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
   maxBytes?: number;
-  /** Next.js fetch cache hint (the docs page passes a revalidate window; the API route leaves it unset). */
-  nextRevalidate?: number;
 }
 
 /** Fetches, caps and validates the upstream document: the raw text (kept for the proxy) and its parsed form. */
@@ -426,14 +424,14 @@ export async function fetchCovenantParamsDocument(opts: CovenantParamsOptions = 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? COVENANT_PARAMS_TIMEOUT_MS);
   try {
-    const init: RequestInit & { next?: { revalidate: number } } = {
+    // Always uncached: a cached 200 would be served stale while a background revalidation fails during an outage.
+    const init: RequestInit = {
       method: "GET",
       headers: { Accept: "application/json" },
       redirect: "error",
+      cache: "no-store",
       signal: controller.signal,
     };
-    if (opts.nextRevalidate === undefined) init.cache = "no-store";
-    else init.next = { revalidate: opts.nextRevalidate };
     const response = await fetchImpl(base + UPSTREAM_PATH, init);
     if (response.status !== 200) {
       await response.body?.cancel().catch(() => undefined);
@@ -499,7 +497,7 @@ export type LoadedCovenantParams =
  */
 export async function loadCovenantParams(opts: CovenantParamsOptions = {}): Promise<LoadedCovenantParams> {
   try {
-    const params = await fetchCovenantParams({ timeoutMs: COVENANT_PARAMS_SSR_TIMEOUT_MS, nextRevalidate: 60, ...opts });
+    const params = await fetchCovenantParams({ timeoutMs: COVENANT_PARAMS_SSR_TIMEOUT_MS, ...opts });
     return { source: "live", params };
   } catch {
     return { source: "fallback", params: STATIC_TN10_COVENANT_PARAMS };

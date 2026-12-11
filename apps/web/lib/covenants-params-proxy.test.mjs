@@ -65,6 +65,8 @@ test("the fixture is the PR #99 document: nested sections, pins and a 64-bit max
   assert.equal(REAL_DOC.streaming.timeout_age_daa, 864000);
   assert.deepEqual(REAL_DOC.staking.unbond_paths, ["initiate_unbond", "complete_unbond"]);
   assert.deepEqual(REAL_DOC.vouchers.redeem_paths, ["redeem", "redeem_delegated"]);
+  // Serialized Kaspa script public keys start with the 2-byte version prefix (0000 for version 0).
+  assert.match(REAL_DOC.staking.slash_spk, /^0000[0-9a-f]{68}$/);
   const pins = REAL_DOC.contracts;
   const tags = [
     pins.streaming_vault.domain_tags[0],
@@ -309,12 +311,22 @@ test("a hung upstream is aborted at the timeout and is a 502", async () => {
   assert.ok(Date.now() - started < 2000);
 });
 
-test("loadCovenantParams: live document when reachable", async () => {
-  const { impl } = fakeFetch(200, REAL);
+test("loadCovenantParams: live document when reachable, fetched with cache: no-store and no revalidate hint", async () => {
+  const { impl, calls } = fakeFetch(200, REAL);
   const loaded = await loadCovenantParams({ baseUrl: GW, fetchImpl: impl });
   assert.equal(loaded.source, "live");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].init.cache, "no-store");
+  assert.equal(calls[0].init.next, undefined);
+  assert.equal("next" in calls[0].init, false);
   assert.equal(loaded.params.staking.min_stake_sompi, 1_000_000_000);
   assert.equal(loaded.params.max_script_int, 9223372036854775807n);
+});
+
+test("loadCovenantParams: after a live 200, a 503 or unreachable gateway falls back immediately (nothing is cached)", async () => {
+  assert.equal((await loadCovenantParams({ baseUrl: GW, fetchImpl: fakeFetch(200, REAL).impl })).source, "live");
+  assert.equal((await loadCovenantParams({ baseUrl: GW, fetchImpl: fakeFetch(503, "{}").impl })).source, "fallback");
+  assert.equal((await loadCovenantParams({ baseUrl: GW, fetchImpl: async () => { throw new Error("ECONNREFUSED"); } })).source, "fallback");
 });
 
 test("loadCovenantParams: falls back to the static testnet-10 defaults on any failure and never throws", async () => {

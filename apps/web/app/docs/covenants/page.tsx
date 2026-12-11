@@ -275,8 +275,8 @@ export default async function CovenantsDocsPage() {
 
       <h2 className="mt-10 text-xl font-medium text-zinc-100">Testnet-10 parameters</h2>
       <p className="mt-3 text-sm text-zinc-400">
-        {source === "live" && <>Live from the gateway, refreshed at most once a minute. </>}
-        {source === "partial" && <>Live from the gateway, refreshed at most once a minute. Rows marked default were not in the gateway document and show the testnet-10 default. </>}
+        {source === "live" && <>Live from the gateway, read fresh on each page load. </>}
+        {source === "partial" && <>Live from the gateway, read fresh on each page load. Rows marked default were not in the gateway document and show the testnet-10 default. </>}
         {source === "fallback" && <>The gateway could not be reached just now, so these are the static testnet-10 defaults. They refresh on their own once it answers. </>}
         The same document is at <Code>GET /api/covenants/params</Code>.{" "}
         <span className={"badge font-mono " + badge.className} data-testid="params-source" data-source={source}>
@@ -317,7 +317,7 @@ export default async function CovenantsDocsPage() {
           payment channel
         </Link>{" "}
         with a spending rule enforced by the script. Each call batch raises a cumulative total that the buyer signs. The vault pays the seller the settled amount
-        minus the treasury fee ({formatFee(f.feePerMille, f.minOut)}). It can end three ways, all of them on-chain spends:
+        minus the treasury fee ({String(f.feePerMille / 10)}%, minimum {formatKas(f.minOut)}). It can end three ways, all of them on-chain spends:
       </p>
       <ul className="mt-3 space-y-2">
         <Path name="coop_close">Cooperative instant batch close. Buyer and seller both sign one settlement transaction and it is spendable immediately, with no waiting period.</Path>
@@ -328,7 +328,9 @@ export default async function CovenantsDocsPage() {
         </Path>
         <Path name="refund">
           DAA-score buyer refund. Once the vault output is {formatDaa(f.streamTimeout)} old, the buyer reclaims whatever the seller has not settled, even if the
-          seller disappears. The gateway stops accepting new vouchers {formatDaa(f.streamCutoff)} before that, so the seller can close first.
+          seller disappears. Sellers should close and confirm at least {formatDaa(f.streamCutoff)} before refund opens; the gateway publishes{" "}
+          <Code>close_cutoff_buffer_daa</Code> in <Code>/v1/covenants/params</Code> as the recommended buffer but does not track on-chain vault
+          age.
         </Path>
       </ul>
       <p className="mt-3 text-sm text-zinc-400">
