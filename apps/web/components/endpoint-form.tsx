@@ -333,7 +333,7 @@ export function EndpointForm(props: Props) {
         <Toggle id={`${uid}-private`} checked={privateEnabled} onChange={setPrivateEnabled} label="Private 402 (testnet)" />
         <p className="mt-1.5 text-xs text-zinc-500">
           Encrypts request and response bodies between the buyer and your API, so KasGate only relays ciphertext. Payment headers, amounts and timing stay
-          visible. Testnet-10 only, and for now only on prepaid-only endpoints with a fixed KAS price.{" "}
+          visible. Testnet-10 only, on any endpoint with a fixed KAS price, prepaid only or not.{" "}
           <a href="/docs/private-402" target="_blank" rel="noopener noreferrer" className="text-kas-400 hover:underline">
             How Private 402 works
           </a>
