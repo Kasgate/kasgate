@@ -1,9 +1,9 @@
 /** Channel redeem-script renderer for the locked kasgate-channels-v1 `channel.sil` (testnet-10 only).
  *
  * PARTS is generated from `scripts/channel-template.json` by `scripts/gen-channel-script.py`. Do not edit it by hand.
- * The compiled script is a fixed 277-byte skeleton with the six constructor arguments spliced in as pushes;
+ * The compiled script is a fixed 334-byte skeleton with the six constructor arguments spliced in as pushes;
  * JS does not need a SilverScript compiler. Byte-identical to `silverc` (silverscript-lang 1.0.2 @7eb0463) and to
- * kaspa 2.1.0's bundled SilverScript for source_sha256 76c21489e2570db2bc0ade5c46e0f6d2e6d62ce0bc3789246b26a612c71a904a.
+ * kaspa 2.1.0's bundled SilverScript for source_sha256 16b3e70a9c9d333072dde4df5d32bf858c8fd5291ffac8ce7a9ac6689c73b221.
  *
  * This module refuses anything but testnet-10: `network` must be 0x02 and P2SH addresses use the `kaspatest:` prefix.
  * The JS caller must still supply the gateway-pinned `treasury_spk`, `timeoutDaa` (864000) and `maxMinerFee` (2_000_000)
@@ -20,7 +20,7 @@ import {
 import { ConfigurationError } from "./errors.js";
 import { ADDRESS_VERSION_SCRIPT_HASH, addressFromPayload } from "./keys.js";
 
-if (CHANNEL_SOURCE_SHA256 !== "76c21489e2570db2bc0ade5c46e0f6d2e6d62ce0bc3789246b26a612c71a904a") {
+if (CHANNEL_SOURCE_SHA256 !== "16b3e70a9c9d333072dde4df5d32bf858c8fd5291ffac8ce7a9ac6689c73b221") {
   throw new ConfigurationError("CHANNEL_SOURCE_SHA256 does not match the channel-script template pin");
 }
 
@@ -45,9 +45,9 @@ type Part =
 
 /** Generated skeleton: constant hex segments alternating with constructor-arg slots. */
 const PARTS: readonly Part[] = [
-  { const: "7604ecabfcc887637553798201419d7552798201409d757882599f69757682599f69755379" },
+  { const: "7604ecabfcc887637553798201419d7552798201409d757882599f69757682599f6975b3519c695379" },
   { arg: "seller" },
-  { const: "ac697800a2697600a06920651caff06167ff8acd747fe8953918e85f4969e1679880667d0f4791998412afb9cf7852797e" },
+  { const: "ac697800a2697600a06976084588888888888808a16920651caff06167ff8acd747fe8953918e85f4969e1679880667d0f4791998412afb9cf762000000000000000000000000000000000000000000000000000000000000000008791697852797e" },
   { arg: "network" },
   { const: "7e787e547958cd7e537958cd7e557978a8" },
   { arg: "buyer" },
@@ -61,7 +61,7 @@ const PARTS: readonly Part[] = [
   { arg: "buyer" },
   { const: "7e01ac7eb4539c6952c25279" },
   { arg: "max_miner_fee" },
-  { const: "94a26952c37887697567b4529c69687575757575757575757575755167760417a2027b876375768201419d75" },
+  { const: "94a26952c37887697567b4529c69687575757575757575757575755167760417a2027b876375768201419d75b3519c69" },
   { arg: "timeout_daa" },
   { const: "7600050000000001a569b176" },
   { arg: "buyer" },

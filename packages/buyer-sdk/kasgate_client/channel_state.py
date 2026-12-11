@@ -15,7 +15,14 @@ from typing import Annotated, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from .channel_protocol import ChannelParams, Hex32, Hex64, PositiveSompi, Sompi
+from .channel_protocol import (
+    ChannelParams,
+    Hex32,
+    Hex64,
+    PositiveSettledSompi,
+    PositiveSompi,
+    Sompi,
+)
 from .exceptions import ChannelStateError
 
 try:  # POSIX advisory locks; on other platforms the lock is a no-op
@@ -35,7 +42,7 @@ class PendingVoucher(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     sequence: Annotated[int, Field(ge=1)]
-    settled_sompi: PositiveSompi
+    settled_sompi: PositiveSettledSompi
     sig: Hex64
     ambiguous: bool = False
 

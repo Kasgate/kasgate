@@ -25,7 +25,7 @@ from app.channels import (
     expected_script_public_key,
 )
 from app.channels.errors import ChannelError, VoucherRejected
-from app.channels.voucher import MAX_SCRIPT_INT, ChannelNetwork, voucher_digest
+from app.channels.voucher import MAX_FEE_BASE_SOMPI, MAX_SCRIPT_INT, ChannelNetwork, VoucherError, voucher_digest
 from app.schemas import MIN_CHANNEL_PRICE_SOMPI, EndpointCreate, EndpointUpdate
 from tests.test_channels import (
     BUYER_PUB,
@@ -40,7 +40,7 @@ from tests.test_channels import (
     utxo_entry,
 )
 
-PINNED_SHA = "76c21489e2570db2bc0ade5c46e0f6d2e6d62ce0bc3789246b26a612c71a904a"
+PINNED_SHA = "16b3e70a9c9d333072dde4df5d32bf858c8fd5291ffac8ce7a9ac6689c73b221"
 ON_CHAIN_PRICE = 60_000_000  # 0.6 KAS on-chain minimum
 CHANNEL_INCREMENT = 1_000_000  # 0.01 KAS, legal only as a channel increment
 
@@ -81,14 +81,19 @@ def test_close_fee_crossover_and_max_script_int() -> None:
     assert close_fee(1_333_333_333) == 20_000_000  # ceil(19_999_999.995) -> floor applies
     assert close_fee(1_333_333_334) == 20_000_001  # ceil(20_000_000.01)
     assert MAX_SCRIPT_INT == 2**63 - 1
-    assert close_fee(MAX_SCRIPT_INT) == 138_350_580_552_821_638  # integer ceil, not float
+    assert MAX_FEE_BASE_SOMPI == 614_891_469_123_651_653 == (MAX_SCRIPT_INT - 999) // 15  # == channel.sil MAX_FEE_BASE
+    assert close_fee(MAX_FEE_BASE_SOMPI) == 9223372036854775  # integer ceil, not float
+    for too_big in (MAX_FEE_BASE_SOMPI + 1, MAX_SCRIPT_INT):  # settled * 15 + 999 would overflow int64 in the script
+        with pytest.raises(VoucherError) as err:
+            close_fee(too_big)
+        assert err.value.code == "out_of_range"
     for settled, fee in ((1_333_333_333, 20_000_000), (1_333_333_334, 20_000_001)):
         figures = close_figures(settled)
         assert figures.close_fee_sompi == figures.treasury_output_sompi == fee
         assert figures.merchant_output_sompi == settled - fee
-    top = close_figures(MAX_SCRIPT_INT)
-    assert top.treasury_output_sompi == 138_350_580_552_821_638
-    assert top.merchant_output_sompi == MAX_SCRIPT_INT - 138_350_580_552_821_638
+    top = close_figures(MAX_FEE_BASE_SOMPI)
+    assert top.treasury_output_sompi == 9223372036854775
+    assert top.merchant_output_sompi == MAX_FEE_BASE_SOMPI - 9223372036854775
 
 
 # --- item 2: min capacity 5 KAS -------------------------------------------------------------------------------------
@@ -113,7 +118,7 @@ def test_closable_from_point_four_kas_with_merchant_output_at_least_point_two() 
     assert closable(40_000_000)
     edge = close_figures(40_000_000)
     assert edge.merchant_output_sompi == 20_000_000
-    for settled in (40_000_001, 100_000_000, 1_333_333_333, 1_333_333_334, MAX_SCRIPT_INT):
+    for settled in (40_000_001, 100_000_000, 1_333_333_333, 1_333_333_334, MAX_FEE_BASE_SOMPI):
         assert closable(settled)
         assert close_figures(settled).merchant_output_sompi >= 20_000_000
 

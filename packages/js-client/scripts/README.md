@@ -12,7 +12,7 @@ Do not edit `PARTS` by hand. The TypeScript renderer pins testnet-10 (`network` 
 ## Re-deriving the JSON (only if `channel.sil` changes)
 
 1. Confirm `sha256sum` of `apps/gateway/app/channels/channel.sil` is still
-   `76c21489e2570db2bc0ade5c46e0f6d2e6d62ce0bc3789246b26a612c71a904a`. If the source changed, the pin in
+   `16b3e70a9c9d333072dde4df5d32bf858c8fd5291ffac8ce7a9ac6689c73b221`. If the source changed, the pin in
    `app/channels/covenant.py`, `packages/js-client/src/constants.ts` and this JSON must be updated together.
 2. Build `silverc` from silverscript-lang 1.0.2 at git commit `7eb0463` (do not commit the binary):
 
@@ -20,7 +20,10 @@ Do not edit `PARTS` by hand. The TypeScript renderer pins testnet-10 (`network` 
    cargo build --release -p silverscript-lang --bin silverc
    ```
 
-3. Compile the source with sentinel constructor arguments whose canonical push encodings are unique
+3. Run `python3 derive-channel-template.py` (kaspa==2.1.0 installed). It automates the steps below: it compiles the source with
+   sentinel constructor arguments, writes `channel-template.json` and proves the template against the compiler on 400 random
+   variants. Then run `gen-channel-script.py` and `tests/fixtures/channel-script/regen_vectors.py`. (Manual route:)
+   Compile the source with sentinel constructor arguments whose canonical push encodings are unique
    byte strings. Locate every occurrence of those encodings in the compiled bytecode, split it into
    constant segments and argument slots, and write the result as `channel-template.json`. Prove the
    new template against `silverc` on many argument variants (every script-num size class, all 256

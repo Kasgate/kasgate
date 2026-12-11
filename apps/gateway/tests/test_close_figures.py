@@ -4,7 +4,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.channels import CloseFigures, check_close_outputs, closable, close_fee, close_figures
-from app.channels.voucher import MAX_SCRIPT_INT, VoucherError
+from app.channels.voucher import MAX_FEE_BASE_SOMPI, MAX_SCRIPT_INT, VoucherError
 
 # Accepted live TN10 close bb63b4e3…5995 (channel 83ae7d7b…, settled 0.18 KAS at the 0.2 KAS fee floor).
 BB63_SETTLED = 180_000_000
@@ -109,11 +109,12 @@ def test_close_figures_model_rejects_a_mismatched_split() -> None:
         )
 
 
-def test_max_script_int_settled_is_exact_integer_fee() -> None:
-    """2**63-1 is a legal settled amount; integer ceil is exact, a float ceil would be 6 sompi low."""
-    settled = MAX_SCRIPT_INT
-    fee = 138_350_580_552_821_638
-    assert settled == 2**63 - 1
+def test_max_fee_base_settled_is_exact_integer_fee() -> None:
+    """MAX_FEE_BASE is the largest legal settled amount (channel.sil int64 guard); integer ceil is exact."""
+    settled = MAX_FEE_BASE_SOMPI
+    fee = (settled * 15 + 999) // 1000
+    assert settled == (2**63 - 1 - 999) // 15
+    assert fee == 9_223_372_036_854_775
     assert close_fee(settled) == fee
     figures = close_figures(settled)
     assert figures.settled_sompi == settled
@@ -122,10 +123,13 @@ def test_max_script_int_settled_is_exact_integer_fee() -> None:
     assert check_close_outputs(settled, settled - fee, fee) == figures
 
 
-def test_close_figures_model_rejects_settled_above_max_script_int() -> None:
+def test_close_figures_model_rejects_settled_above_max_fee_base() -> None:
+    for too_big in (MAX_FEE_BASE_SOMPI + 1, MAX_SCRIPT_INT):
+        with pytest.raises(VoucherError):  # the helper refuses what the covenant would (int64 overflow guard)
+            close_figures(too_big)
     with pytest.raises(ValidationError) as err:
         CloseFigures(
-            settled_sompi=MAX_SCRIPT_INT + 1,
+            settled_sompi=MAX_FEE_BASE_SOMPI + 1,
             close_fee_sompi=20_000_000,
             merchant_output_sompi=20_000_000,
             treasury_output_sompi=20_000_000,
@@ -133,7 +137,7 @@ def test_close_figures_model_rejects_settled_above_max_script_int() -> None:
     assert err.value.errors()[0]["loc"] == ("settled_sompi",)
     assert err.value.errors()[0]["type"] == "less_than_equal"
     # The inclusive upper bound itself is accepted when the split matches close_fee.
-    legal = close_figures(MAX_SCRIPT_INT)
+    legal = close_figures(MAX_FEE_BASE_SOMPI)
     assert CloseFigures.model_validate(legal.model_dump()) == legal
 
 

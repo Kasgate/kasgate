@@ -167,6 +167,39 @@ async def test_open_refuses_bad_capacity_price_cap_and_poor_wallet(
     assert poor.chain.submitted == []
 
 
+async def test_open_refuses_a_funding_tx_with_an_all_zero_covenant_id(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The covenant rejects a zero covenant id on close (channel.sil), so such a channel must never be funded."""
+    import dataclasses
+
+    from kasgate_client import channel_buyer
+
+    real = channel_buyer.build_funding_tx
+
+    class ZeroCovenantTx:
+        def __init__(self, tx: object) -> None:
+            self._tx = tx
+
+        def to_dict(self) -> dict[str, object]:
+            data = self._tx.to_dict()  # type: ignore[attr-defined]
+            outputs = [dict(o) for o in data["outputs"]]
+            outputs[0]["covenant"] = {"authorizingInput": 0, "covenantId": "00" * 32}
+            return {**data, "outputs": outputs}
+
+        def __getattr__(self, name: str) -> object:
+            return getattr(self._tx, name)
+
+    def patched(*args: object, **kwargs: object) -> object:
+        plan = real(*args, **kwargs)  # type: ignore[arg-type]
+        return dataclasses.replace(plan, tx=ZeroCovenantTx(plan.tx))
+
+    monkeypatch.setattr(channel_buyer, "build_funding_tx", patched)
+    with pytest.raises(ChannelTransactionError, match="all-zero"):
+        await env.buyer.open(SLUG, CAPACITY)
+    assert env.chain.submitted == []  # nothing was broadcast
+
+
 async def test_open_is_write_ahead_persisted_before_broadcast(env: Env) -> None:
     env.chain.fail_submit = True
     with pytest.raises(RuntimeError):
