@@ -17,6 +17,30 @@ export const KASGATE_RECEIPT_SCHEME = "kasgate-receipt-v1" as const;
 export const KASGATE_PAY_RECEIPT_EVENT = "kasgate-pay:receipt";
 /** Fired with { session_id, receipt, demo: true } for unsigned local demo receipts (data-demo="true" only). */
 export const KASGATE_PAY_DEMO_RECEIPT_EVENT = "kasgate-pay:demo-receipt";
+/** Fired with { session_id, itemized_receipt, demo? } once auto.js renders the itemized receipt of a settled checkout. */
+export const KASGATE_PAY_ITEMIZED_RECEIPT_EVENT = "kasgate-pay:itemized-receipt";
+/** The gateway locks the KAS/USD rate of a checkout for 15 minutes (rate_lock_seconds). */
+export const RATE_LOCK_SECONDS = 900;
+/** Platform fee: max(1.5%, 0.2 KAS) of the KAS quote. */
+export const PLATFORM_FEE_PER_MILLE = 15n;
+export const PLATFORM_FEE_MIN_SOMPI = 20_000_000n;
+export const SOMPI_PER_KAS_BIG = 100_000_000n;
+/** Bounds for optional order metadata (order_id / invoice_id / line_items). */
+export const MAX_LINE_ITEMS = 50;
+export const MAX_LINE_ITEM_QUANTITY = 10_000;
+export const MAX_LINE_ITEMS_JSON_CHARS = 8_000;
+export const MAX_ORDER_REF_CHARS = 128;
+/** Order reconciliation progression reported by the gateway. */
+export const RECONCILIATION_STATUSES = ["pending", "kas_confirmed", "stablecoin_settled", "reconciled"] as const;
+export type ReconciliationStatus = (typeof RECONCILIATION_STATUSES)[number];
+/** KasGate Pay webhook events documented on /docs/pay (merchant order matching and refunds). */
+export const PAY_WEBHOOK_EVENTS: readonly { type: string; description: string }[] = [
+  { type: "pay.kas_confirmed", description: "The buyer's KAS payment was confirmed on Kaspa testnet-10 L1." },
+  { type: "pay.stablecoin_settled", description: "A stablecoin-rail checkout was settled 1:1 in the TN10 sandbox." },
+  { type: "pay.reconciled", description: "An order reached reconciled: payment, payout and itemized receipt are matched." },
+  { type: "pay.refund_created", description: "A non-custodial refund instruction was created and awaits your wallet payout." },
+  { type: "pay.refund_completed", description: "A refund payout was recorded (verified on L1, or simulated on the TN10 sandbox) and its refund receipt issued." },
+];
 /** Demo-only KAS/USD rate (the gateway's FALLBACK_KAS_USD_RATE), labelled as such when /v1/pay is not reachable. */
 export const DEMO_KAS_USD_RATE = "0.10000000";
 /** Largest checkout amount the gateway accepts (AMOUNT_MAX_USD): $10,000.00. */
@@ -425,7 +449,54 @@ export interface CreatePaySessionRequest {
   origin_url?: string;
   /** Demo sessions ($0.50-$250.00) may be settled with sandbox_simulate on testnet-10. */
   demo: boolean;
+  /** Merchant order / invoice references (1-128 chars of A-Z a-z 0-9 _ . : # / -). */
+  order_id?: string;
+  invoice_id?: string;
+  /** Itemized order lines; when present their total must equal amount_usd to the cent. */
+  line_items?: PayLineItem[];
+  /** Where the buyer wants refunds sent (kaspatest: or EVM 0x address, as the gateway validates). */
+  customer_refund_address?: string;
 }
+
+/** One itemized order line, as sent in line_items and echoed in itemized receipts. */
+export interface PayLineItem {
+  name: string;
+  sku?: string;
+  quantity: number;
+  /** Unit price, canonical decimal string with two decimals. */
+  unit_usd: string;
+}
+
+/**
+ * Itemized receipt the gateway attaches to a settled session (app/pay_orders.py itemized_receipt_fields, scheme
+ * kasgate-pay-itemized-receipt-v1). Fields are optional here: older gateways omit some. The signed object is exported
+ * verbatim (see rawItemizedReceipt); this type only describes it for display.
+ */
+export interface PayItemizedReceipt {
+  scheme?: string;
+  network?: string;
+  key_id?: string | null;
+  receipt_id?: string;
+  session_id?: string;
+  order_id?: string | null;
+  invoice_id?: string | null;
+  issued_at_utc?: string;
+  line_items?: PayLineItem[];
+  gross_usd?: string;
+  kas_amount?: string;
+  kas_usd_rate?: string;
+  rate_locked_at?: string | null;
+  platform_fee_kas?: string;
+  net_settlement_kas?: string;
+  kas_tx_id?: string | null;
+  settlement_tx_hash?: string | null;
+  settlement_mode?: "l1" | "tn10_sandbox" | string | null;
+  payment_kind?: "sandbox" | "pay" | string;
+  signature?: string | null;
+  [key: string]: unknown;
+}
+
+export const ITEMIZED_RECEIPT_SCHEME = "kasgate-pay-itemized-receipt-v1";
 
 /** POST /v1/pay/sessions/{session_id}/confirm body: exactly one of the two. */
 export type ConfirmPaySessionRequest = { txid: string } | { sandbox_simulate: true };
@@ -491,6 +562,19 @@ export interface PaySession {
   txid: string | null;
   payout: PayoutRecord | null;
   receipt: KasgateReceiptV1 | null;
+  /** Wave 3 order metadata and rate lock (absent on older gateways). */
+  order_id?: string | null;
+  invoice_id?: string | null;
+  line_items?: PayLineItem[] | null;
+  customer_refund_address?: string | null;
+  rate_locked_at?: string | null;
+  rate_expires_at?: string | null;
+  rate_lock_seconds?: number | null;
+  reconciliation_status?: ReconciliationStatus | null;
+  platform_fee_kas?: string | null;
+  net_settlement_kas?: string | null;
+  receipt_id?: string | null;
+  itemized_receipt?: PayItemizedReceipt | null;
 }
 
 export function checkCreateSessionRequest(body: unknown): Check<CreatePaySessionRequest> {
@@ -541,7 +625,290 @@ export function checkCreateSessionRequest(body: unknown): Check<CreatePaySession
     }
     out.origin_url = b.origin_url;
   }
+  for (const key of ["order_id", "invoice_id"] as const) {
+    const value = b[key];
+    if (value === undefined || value === null) continue;
+    if (!isValidOrderRef(value)) return fail(key + ": 1-" + MAX_ORDER_REF_CHARS + " characters of A-Z, a-z, 0-9, _ . : # / - (starting with a letter or digit).");
+    out[key] = value;
+  }
+  if (b.line_items !== undefined && b.line_items !== null) {
+    const items = checkLineItems(b.line_items);
+    if (!items.ok) return fail("line_items: " + items.error);
+    if (lineItemsTotalCents(items.value) !== price.value.cents) return fail("line_items: the line item total must equal amount_usd.");
+    out.line_items = items.value;
+  }
+  if (b.customer_refund_address !== undefined && b.customer_refund_address !== null) {
+    if (!isCustomerRefundAddress(b.customer_refund_address)) return fail("customer_refund_address: a kaspatest: address or an EVM 0x address.");
+    out.customer_refund_address = b.customer_refund_address;
+  }
   return ok(out);
+}
+
+// Order metadata, rate lock, fees and itemized receipts (Wave 3) -------------------------------------------------
+
+const ORDER_REF_RE = /^[A-Za-z0-9][A-Za-z0-9_.:#/-]{0,127}$/;
+const LINE_ITEM_KEYS = new Set(["name", "sku", "quantity", "unit_usd"]);
+
+/** order_id / invoice_id: 1-128 characters of A-Z a-z 0-9 _ . : # / -, starting with a letter or digit. */
+export function isValidOrderRef(value: unknown): value is string {
+  return typeof value === "string" && ORDER_REF_RE.test(value);
+}
+
+export function isValidSku(value: unknown): value is string {
+  return typeof value === "string" && SKU_RE.test(value);
+}
+
+/**
+ * Strict line_items check: 1-50 plain objects with only name, sku, quantity and unit_usd; printable names up to 200
+ * characters, SKU pattern, integer quantity 1-10,000 and a positive USD unit price (normalised to two decimals).
+ */
+export function checkLineItems(input: unknown): Check<PayLineItem[]> {
+  if (!Array.isArray(input)) return fail("must be an array of {name, sku?, quantity, unit_usd}.");
+  if (input.length < 1 || input.length > MAX_LINE_ITEMS) return fail("1 to " + MAX_LINE_ITEMS + " items.");
+  const out: PayLineItem[] = [];
+  for (let i = 0; i < input.length; i += 1) {
+    const raw: unknown = input[i];
+    const at = "item " + (i + 1) + ": ";
+    if (!raw || typeof raw !== "object" || Array.isArray(raw) || Object.getPrototypeOf(raw) !== Object.prototype) return fail(at + "must be an object.");
+    const item = raw as Record<string, unknown>;
+    const extra = Object.keys(item).filter((k) => !LINE_ITEM_KEYS.has(k));
+    if (extra.length > 0) return fail(at + "unknown field " + extra[0]!.slice(0, 32) + ".");
+    if (typeof item.name !== "string" || item.name.trim() === "" || item.name.length > MAX_ITEM_CHARS || CONTROL_RE.test(item.name)) {
+      return fail(at + "name must be 1-" + MAX_ITEM_CHARS + " printable characters.");
+    }
+    const line: PayLineItem = { name: item.name.trim(), quantity: 0, unit_usd: "" };
+    if (item.sku !== undefined && item.sku !== null) {
+      if (!isValidSku(item.sku)) return fail(at + "sku: up to 64 characters of A-Z, a-z, 0-9, _ . : / -.");
+      line.sku = item.sku;
+    }
+    if (typeof item.quantity !== "number" || !Number.isInteger(item.quantity) || item.quantity < 1 || item.quantity > MAX_LINE_ITEM_QUANTITY) {
+      return fail(at + "quantity must be a whole number from 1 to " + MAX_LINE_ITEM_QUANTITY.toLocaleString("en-US") + ".");
+    }
+    line.quantity = item.quantity;
+    if (typeof item.unit_usd === "string" && !GATEWAY_AMOUNT_RE.test(item.unit_usd)) return fail(at + "unit_usd must be a decimal string such as \"4.99\".");
+    const unit = parseUsdPrice(item.unit_usd);
+    if (!unit.ok) return fail(at + "unit_usd: " + unit.error);
+    line.unit_usd = unit.value.amountUsd;
+    out.push(line);
+  }
+  return ok(out);
+}
+
+/** Total of the line items in cents (integer maths). */
+export function lineItemsTotalCents(items: readonly PayLineItem[]): number {
+  let total = 0;
+  for (const item of items) {
+    const unit = parseUsdPrice(item.unit_usd);
+    if (!unit.ok) return Number.NaN;
+    total += unit.value.cents * item.quantity;
+  }
+  return total;
+}
+
+/** data-items attribute: bounded JSON text holding line items. */
+export function parseLineItemsAttr(text: unknown): Check<PayLineItem[]> {
+  if (typeof text !== "string" || text.trim() === "") return fail("data-items is empty.");
+  if (text.length > MAX_LINE_ITEMS_JSON_CHARS) return fail("data-items is too long.");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return fail("data-items is not valid JSON.");
+  }
+  return checkLineItems(parsed);
+}
+
+/** A customer refund address: a TN10 kaspatest: address or an EVM 0x address (gateway _refund_address). */
+export function isCustomerRefundAddress(value: unknown): value is string {
+  if (typeof value !== "string" || value.length > 100 || value !== value.trim() || value === "") return false;
+  return isKaspaTestnetAddress(value) || isEvmAddress(value);
+}
+
+export const RECEIPT_MAX_LINE_ITEMS = 100;
+export const RECEIPT_MAX_LINE_QUANTITY = 1_000_000;
+const RECEIPT_UNIT_RE = /^(0|[1-9][0-9]{0,6})(?:\.([0-9]{1,2}))?$/;
+
+/**
+ * Receipt DISPLAY parsing of line_items, using the gateway's own limits (up to 100 lines, quantity 1-1,000,000, unit
+ * price >= 0.00) rather than the stricter checkout-creation limits. Each line is validated on its own: a line that
+ * fails is skipped, the others are still shown. Null when the input is not an array. Display only: the exported
+ * receipt is always the gateway's raw object.
+ */
+export function parseReceiptLineItems(input: unknown): PayLineItem[] | null {
+  if (!Array.isArray(input)) return null;
+  const out: PayLineItem[] = [];
+  for (const raw of input.slice(0, RECEIPT_MAX_LINE_ITEMS)) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+    const item = raw as Record<string, unknown>;
+    if (typeof item.name !== "string" || item.name.trim() === "" || CONTROL_RE.test(item.name)) continue;
+    if (typeof item.quantity !== "number" || !Number.isInteger(item.quantity) || item.quantity < 1 || item.quantity > RECEIPT_MAX_LINE_QUANTITY) continue;
+    const unitText = typeof item.unit_usd === "number" && Number.isFinite(item.unit_usd) ? String(item.unit_usd) : item.unit_usd;
+    if (typeof unitText !== "string") continue;
+    const m = RECEIPT_UNIT_RE.exec(unitText);
+    if (!m) continue;
+    const line: PayLineItem = { name: item.name.trim().slice(0, MAX_ITEM_CHARS), quantity: item.quantity, unit_usd: m[1] + "." + (m[2] ?? "").padEnd(2, "0") };
+    if (isValidSku(item.sku)) line.sku = item.sku;
+    out.push(line);
+  }
+  return out;
+}
+
+/** Whole seconds left on a rate lock (0 once expired), or null when the expiry is missing or unreadable. */
+export function rateLockRemainingSeconds(expiresAt: unknown, nowMs: number = Date.now()): number | null {
+  if (typeof expiresAt !== "string") return null;
+  const t = Date.parse(expiresAt);
+  if (!Number.isFinite(t)) return null;
+  return Math.max(0, Math.ceil((t - nowMs) / 1000));
+}
+
+/** "MM:SS" countdown (minutes capped at 99). */
+export function formatCountdown(seconds: number): string {
+  const s = Number.isFinite(seconds) && seconds > 0 ? Math.floor(seconds) : 0;
+  const capped = Math.min(s, 99 * 60 + 59);
+  const mm = Math.floor(capped / 60);
+  const ss = capped % 60;
+  return String(mm).padStart(2, "0") + ":" + String(ss).padStart(2, "0");
+}
+
+/** Exact sompi from a KAS decimal string (at most 8 decimals); null when malformed. */
+export function kasToSompi(value: unknown): bigint | null {
+  const text = typeof value === "number" && Number.isFinite(value) ? String(value) : value;
+  if (typeof text !== "string") return null;
+  const m = /^(0|[1-9][0-9]{0,11})(?:\.([0-9]{1,8}))?$/.exec(text.trim());
+  if (!m) return null;
+  return BigInt(m[1] ?? "0") * SOMPI_PER_KAS_BIG + BigInt((m[2] ?? "").padEnd(8, "0"));
+}
+
+/** Sompi as a fixed-point KAS decimal string without trailing zeros ("29", "0.2", "1.23456789"). */
+export function sompiToKas(sompi: bigint): string {
+  const negative = sompi < 0n;
+  const abs = negative ? -sompi : sompi;
+  const whole = abs / SOMPI_PER_KAS_BIG;
+  const frac = (abs % SOMPI_PER_KAS_BIG).toString().padStart(8, "0").replace(/0+$/, "");
+  return (negative ? "-" : "") + whole.toString() + (frac ? "." + frac : "");
+}
+
+/** Platform fee in sompi: max(ceil(1.5%), 0.2 KAS), never more than the gross amount. */
+export function platformFeeSompi(gross: bigint): bigint {
+  if (gross <= 0n) return 0n;
+  const pct = (gross * PLATFORM_FEE_PER_MILLE + 999n) / 1000n;
+  const fee = pct > PLATFORM_FEE_MIN_SOMPI ? pct : PLATFORM_FEE_MIN_SOMPI;
+  return fee > gross ? gross : fee;
+}
+
+/**
+ * Normalised itemized receipt for DISPLAY only (React renders every field as text). Copy and download never use this
+ * view: they export the gateway's raw itemized_receipt (rawItemizedReceipt) so the signature still verifies.
+ */
+export interface ItemizedReceiptView {
+  scheme: typeof ITEMIZED_RECEIPT_SCHEME;
+  network: typeof KASGATE_PAY_NETWORK;
+  receipt_id: string | null;
+  session_id: string;
+  order_id: string | null;
+  invoice_id: string | null;
+  line_items: PayLineItem[];
+  gross_usd: string;
+  kas_amount: string;
+  kas_usd_rate: string;
+  platform_fee_kas: string;
+  net_settlement_kas: string;
+  settlement_asset: string;
+  settlement_chain: string;
+  kas_tx_id: string | null;
+  settlement_tx_hash: string | null;
+  settlement_mode: string | null;
+  tn10_sandbox: boolean;
+  issued_at_utc: string | null;
+  proof: {
+    signed: boolean;
+    key_id: string | null;
+    signature: string | null;
+    request_sha256: string | null;
+    response_sha256: string | null;
+    receipt_scheme: string | null;
+  };
+}
+
+const HEX64_RE = /^[0-9a-f]{64}$/;
+const HEX128_RE = /^[0-9a-f]{128}$/;
+const RECEIPT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
+const RATE_RE = /^\d{1,9}(?:\.\d{1,12})?$/;
+const SETTLE_HASH_RE = /^(?:0x)?[0-9a-fA-F]{64}$|^[1-9A-HJ-NP-Za-km-z]{43,88}$/;
+
+/**
+ * The gateway's itemized_receipt exactly as received (same keys, same values, same key order), or null when the session
+ * carries none. Copy / Download JSON serialise this object, never a rebuilt view, so verification against the gateway's
+ * canonical JSON keeps working.
+ */
+export function rawItemizedReceipt(session: unknown): Record<string, unknown> | null {
+  if (!session || typeof session !== "object") return null;
+  const ir = (session as Record<string, unknown>).itemized_receipt;
+  if (!ir || typeof ir !== "object" || Array.isArray(ir)) return null;
+  return ir as Record<string, unknown>;
+}
+
+/** Pretty JSON of a raw gateway receipt without reordering or renaming keys. */
+export function verbatimReceiptJson(receipt: Record<string, unknown>): string {
+  return JSON.stringify(receipt, null, 2);
+}
+
+function strOrNull(value: unknown, re: RegExp): string | null {
+  return typeof value === "string" && re.test(value) ? value : null;
+}
+
+/**
+ * Builds the itemized receipt of a settled session, preferring the gateway's itemized_receipt fields and falling back
+ * to values derived from the session (fee = max(1.5%, 0.2 KAS) of the quote). Every field is format-checked, so a
+ * hostile or malformed value is dropped rather than displayed. Null for sessions that are not settled.
+ */
+export function buildItemizedReceipt(session: unknown): ItemizedReceiptView | null {
+  if (!session || typeof session !== "object") return null;
+  const s = session as Partial<PaySession> & Record<string, unknown>;
+  if (s.status !== "settled" || !isValidSessionId(s.session_id)) return null;
+  const ir = s.itemized_receipt && typeof s.itemized_receipt === "object" && !Array.isArray(s.itemized_receipt) ? (s.itemized_receipt as PayItemizedReceipt) : {};
+  const quoted = typeof s.quoted_sompi === "number" ? BigInt(Math.trunc(s.quoted_sompi)) : typeof s.quoted_sompi === "string" && /^\d{1,19}$/.test(s.quoted_sompi) ? BigInt(s.quoted_sompi) : null;
+  const amountSompi = kasToSompi(ir.kas_amount) ?? quoted ?? 0n;
+  const feeSompi = kasToSompi(ir.platform_fee_kas) ?? kasToSompi(s.platform_fee_kas) ?? platformFeeSompi(amountSompi);
+  const netSompi = kasToSompi(ir.net_settlement_kas) ?? kasToSompi(s.net_settlement_kas) ?? (amountSompi > feeSompi ? amountSompi - feeSompi : 0n);
+  const itemsSource = ir.line_items ?? s.line_items;
+  const items = itemsSource ? parseReceiptLineItems(itemsSource) : null;
+  const gross = parseUsdPrice(typeof ir.gross_usd === "string" ? ir.gross_usd : s.amount_usd);
+  const receipt = s.receipt && isKasgateReceiptV1(s.receipt) ? s.receipt : null;
+  const kind = typeof ir.settlement_mode === "string" ? ir.settlement_mode : typeof s.settlement_mode === "string" ? s.settlement_mode : s.settlement_kind === "sandbox_simulated" ? "tn10_sandbox" : typeof s.settlement_kind === "string" ? s.settlement_kind : null;
+  const sandbox = kind !== null ? kind === "tn10_sandbox" : s.payout?.status === "simulated_settled";
+  const signature = strOrNull(ir.signature, HEX128_RE) ?? (receipt && typeof receipt.gateway_signature === "string" ? strOrNull(receipt.gateway_signature, HEX128_RE) : null);
+  const keyId = strOrNull(ir.key_id, HEX64_RE) ?? (receipt ? strOrNull(receipt.key_id, HEX64_RE) : null);
+  const rate = typeof ir.kas_usd_rate === "string" && RATE_RE.test(ir.kas_usd_rate) ? ir.kas_usd_rate : typeof s.kas_usd_rate === "string" && RATE_RE.test(s.kas_usd_rate) ? s.kas_usd_rate : "0";
+  return {
+    scheme: ITEMIZED_RECEIPT_SCHEME,
+    network: KASGATE_PAY_NETWORK,
+    receipt_id: strOrNull(ir.receipt_id, RECEIPT_ID_RE) ?? strOrNull(s.receipt_id, RECEIPT_ID_RE),
+    session_id: s.session_id,
+    order_id: isValidOrderRef(ir.order_id) ? ir.order_id : isValidOrderRef(s.order_id) ? s.order_id : null,
+    invoice_id: isValidOrderRef(ir.invoice_id) ? ir.invoice_id : isValidOrderRef(s.invoice_id) ? s.invoice_id : null,
+    line_items: items ?? [],
+    gross_usd: gross.ok ? gross.value.amountUsd : "0.00",
+    kas_amount: sompiToKas(amountSompi),
+    kas_usd_rate: rate,
+    platform_fee_kas: sompiToKas(feeSompi),
+    net_settlement_kas: sompiToKas(netSompi),
+    settlement_asset: typeof s.settlement_asset === "string" ? s.settlement_asset.slice(0, 16) : "",
+    settlement_chain: typeof s.settlement_chain === "string" ? s.settlement_chain.slice(0, 32) : "",
+    kas_tx_id: strOrNull(ir.kas_tx_id, HEX64_RE) ?? strOrNull(s.kas_tx_id, HEX64_RE) ?? strOrNull(s.txid, HEX64_RE) ?? (receipt ? strOrNull(receipt.txid, HEX64_RE) : null),
+    settlement_tx_hash: strOrNull(ir.settlement_tx_hash, SETTLE_HASH_RE) ?? strOrNull(s.settlement_tx_hash, SETTLE_HASH_RE) ?? strOrNull(s.payout?.payout_tx_ref, SETTLE_HASH_RE),
+    settlement_mode: kind,
+    tn10_sandbox: sandbox,
+    issued_at_utc: typeof ir.issued_at_utc === "string" && Number.isFinite(Date.parse(ir.issued_at_utc)) ? ir.issued_at_utc : typeof s.settled_at === "string" ? s.settled_at : null,
+    proof: {
+      signed: signature !== null && keyId !== null,
+      key_id: keyId,
+      signature,
+      request_sha256: receipt ? receipt.request_sha256 : null,
+      response_sha256: receipt ? receipt.response_sha256 : null,
+      receipt_scheme: receipt ? receipt.scheme : null,
+    },
+  };
 }
 
 export function checkConfirmRequest(body: unknown): Check<ConfirmPaySessionRequest> {

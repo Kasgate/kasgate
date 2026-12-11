@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { CodeBlock } from "@/components/code-block";
-import { buildEmbedSnippet, getRail, KASGATE_PAY_SCRIPT_URL, PAY_STEPS, SETTLEMENT_RAILS } from "@/lib/kasgate-pay";
+import { buildEmbedSnippet, getRail, KASGATE_PAY_SCRIPT_URL, PAY_STEPS, PAY_WEBHOOK_EVENTS, RECONCILIATION_STATUSES, SETTLEMENT_RAILS } from "@/lib/kasgate-pay";
 
 export const metadata: Metadata = {
   title: "KasGate Pay: 60-second merchant guide",
@@ -23,6 +23,77 @@ const PRICE_MARKUP = `<!-- Any one of these is detected -->
   <span class="kasgate-price">$149.00</span>
 </div>`;
 
+const ORDER_MARKUP = `<!-- Page-wide order references on the script tag -->
+<script src="${KASGATE_PAY_SCRIPT_URL}" data-merchant="My Store" data-settlement="usdc:base"
+  data-address="0x8080ba8A09D295Db21441702c4e4b06EF4CAB20d" data-mode="testnet"
+  data-order-id="ORD-1001" data-invoice-id="INV-2026-0001" async></script>
+
+<!-- Per product: its own SKU, or itemized lines that must add up to the price -->
+<div data-kasgate-item="Starter bundle" data-sku="BNDL-01"
+     data-items='[{"name":"Sticker pack","sku":"STK-5","quantity":2,"unit_usd":"4.99"},
+                  {"name":"T-shirt","sku":"TEE-01","quantity":1,"unit_usd":"24.00"}]'>
+  <span data-kasgate-price="33.98">$33.98</span>
+</div>`;
+
+const ITEMIZED_SAMPLE = `// The gateway's itemized_receipt on a settled session (GET /v1/pay/sessions/{session_id}, GET /v1/pay/orders/{session_id}).
+// Copy JSON / Download JSON export exactly this object, so its BIP-340 signature verifies against the canonical JSON.
+{
+  "scheme": "kasgate-pay-itemized-receipt-v1",
+  "network": "kaspa:testnet-10",
+  "key_id": "<64 hex: signing public key>",
+  "receipt_id": "rcpt_<32 hex>",
+  "session_id": "pay_0123456789abcdef0123456789abcdef",
+  "order_id": "ORD-1001",
+  "invoice_id": "INV-2026-0001",
+  "issued_at_utc": "2026-12-12T00:05:00Z",
+  "line_items": [
+    { "name": "Sticker pack", "sku": "STK-5", "quantity": 2, "unit_usd": "4.99" },
+    { "name": "T-shirt", "sku": "TEE-01", "quantity": 1, "unit_usd": "24.00" }
+  ],
+  "gross_usd": "33.98",
+  "kas_amount": "339.80000000",
+  "kas_usd_rate": "0.10000000",
+  "rate_locked_at": "2026-12-12T00:00:00Z",
+  "rate_expires_at": "2026-12-12T00:15:00Z",
+  "rate_lock_seconds": 900,
+  "merchant_id": "mrc_<id>",
+  "merchant_authenticated": true,
+  "deposit_address": "kaspatest:q...",
+  "settlement_receipt_sha256": "<64 hex: sha256 of the canonical kasgate-receipt-v1 settlement receipt>",
+  "platform_fee_kas": "5.09700000",
+  "net_settlement_kas": "334.70300000",
+  "kas_tx_id": "<64 lowercase hex: L1 payment txid, or null for a sandbox settlement>",
+  "settlement_tx_hash": "<64 lowercase hex: L1 txid or 1:1 sandbox settlement reference>",
+  "settlement_mode": "tn10_sandbox",
+  "payment_kind": "pay",
+  "signature": "<128 hex: BIP-340>"
+}`;
+
+const REFUND_SAMPLE = `# 1. Create a refund (merchant session or API key). Omit both amounts for a full refund.
+curl -sS -X POST "$GATEWAY/v1/pay/orders/pay_0123456789abcdef0123456789abcdef/refunds" \
+  -H "Authorization: Bearer $KASGATE_TOKEN" -H "Content-Type: application/json" \
+  -d '{"asset":"KAS","amount_kas":"12.5","recipient_address":"kaspatest:qr22...","reason":"damaged item"}'
+# -> {"refund_id":"rfd_<32 hex>","session_id":"pay_0123...","order_id":"ORD-1001","invoice_id":"INV-2026-0001",
+#     "original_receipt_id":"rcpt_<32 hex>","status":"awaiting_payout","asset":"KAS","chain":"kaspa",
+#     "refund_kas":"12.50000000","refund_sompi":1250000000,"refund_usd":"1.25","recipient_address":"kaspatest:qr22...",
+#     "payout_uri":"kaspatest:qr22...?amount=12.50000000&message=kasgate:v1:pay-refund:rfd_...","memo":"kasgate:v1:pay-refund:rfd_...",
+#     "reason":"damaged item","tx_hash":null,"settlement_mode":null,"refund_receipt":null,"created_at":"...","completed_at":null}
+# A USDC / USDT refund returns payout_uri "usdc:base:0x...?amount=1.25&message=..." or "usdt:bnb:0x...?amount=...".
+
+# 2. Send the payout from YOUR wallet (scan the QR or open payout_uri), then log its tx hash:
+curl -sS -X POST "$GATEWAY/v1/pay/orders/pay_0123456789abcdef0123456789abcdef/refunds/rfd_<32 hex>/confirm" \
+  -H "Authorization: Bearer $KASGATE_TOKEN" -H "Content-Type: application/json" \
+  -d '{"tx_hash":"<64-hex KAS payout txid>"}'   # TN10 stablecoin refunds and demo orders: {"sandbox_simulate":true}
+# -> {"refund_id":"rfd_<32 hex>","status":"completed","tx_hash":"...","settlement_mode":"l1","refund_receipt":{...}, ...}`;
+
+const EXPORT_SAMPLE = `# Orders, filtered (all parameters optional)
+curl -sS "$GATEWAY/v1/pay/orders?status=reconciled&order_id=ORD-1001&from_ts=2026-12-01T00:00:00Z&to_ts=2026-12-11T23:59:59Z&limit=50&offset=0" \
+  -H "Authorization: Bearer $KASGATE_TOKEN"        # -> {"orders":[...],"total":1,"limit":50,"offset":0,"summary":{"order_count":1,...,"by_reconciliation_status":{...}}}
+
+# Accounting & tax exports
+curl -sS -o kasgate-pay-orders.csv  "$GATEWAY/v1/pay/export.csv?from_ts=2026-12-01T00:00:00Z&to_ts=2026-12-11T23:59:59Z"  -H "Authorization: Bearer $KASGATE_TOKEN"
+curl -sS -o kasgate-pay-orders.json "$GATEWAY/v1/pay/export.json?status=reconciled&order_id=ORD-1001"                      -H "Authorization: Bearer $KASGATE_TOKEN"`;
+
 const API_SAMPLE = `// Open a checkout yourself (for carts, custom buttons, SPAs)
 window.KasGatePay.openCheckout({
   amount: "29.00",            // USD, max two decimals
@@ -31,6 +102,15 @@ window.KasGatePay.openCheckout({
   merchantId: "my-store",     // optional, defaults to data-merchant-id or a slug of the name
   settlement: "usdt:trc20",   // optional, defaults to data-settlement
   address: "TPVYRBxpCP1o6aAzYsBphfKDC3xDknvcLY",
+  orderId: "ORD-1001",        // optional, data-order-id
+  invoiceId: "INV-2026-0001", // optional, data-invoice-id
+  sku: "TEE-01",              // optional, data-sku
+  items: [{ name: "T-shirt", sku: "TEE-01", quantity: 1, unit_usd: "29.00" }], // optional, must total amount
+});
+
+// Itemized receipt of a settled checkout (rendered in the checkout sheet too)
+window.addEventListener("kasgate-pay:itemized-receipt", (event) => {
+  const { session_id, itemized_receipt } = event.detail;
 });
 
 // Re-scan after your page renders new prices (buttons are never duplicated)
@@ -129,6 +209,13 @@ export function verifyPaySession(session, publishedKeys /* receipt_signing_pubke
   return receipt.endpoint_slug === "pay/" + session.merchant_id && receipt.txid === session.txid;
 }`;
 
+const RECONCILIATION_HELP: Record<(typeof RECONCILIATION_STATUSES)[number], string> = {
+  pending: "Quote created; waiting for the buyer's KAS payment.",
+  kas_confirmed: "The L1 KAS payment is verified on testnet-10.",
+  stablecoin_settled: "The 1:1 USDC or USDT payout is recorded (simulated on the TN10 sandbox).",
+  reconciled: "Payment, payout and receipt are matched to the order. Direct KAS orders reconcile once KAS is confirmed.",
+};
+
 export default function KasGatePayDocsPage() {
   return (
     <div className="mx-auto max-w-3xl px-4 py-12">
@@ -175,6 +262,14 @@ export default function KasGatePayDocsPage() {
           <code className="font-mono text-zinc-300">data-demo=&quot;true&quot;</code> (sandbox sessions with the Simulate TN10 Payment button, plus a clearly labelled local simulation if the backend is unreachable; never use it on a live store), and{" "}
           <code className="font-mono text-zinc-300">data-api-base</code> (defaults to the script&apos;s origin).
         </li>
+        <li>
+          Optional order matching: <code className="font-mono text-zinc-300">data-order-id</code>, <code className="font-mono text-zinc-300">data-invoice-id</code>,{" "}
+          <code className="font-mono text-zinc-300">data-sku</code> and <code className="font-mono text-zinc-300">data-items</code> (see{" "}
+          <a href="#orders" className="text-kas-400 hover:text-kas-300">
+            orders and line items
+          </a>
+          ).
+        </li>
       </ul>
 
       <h2 className="mt-10 text-xl font-semibold text-zinc-50">Step 2: mark your prices</h2>
@@ -201,6 +296,85 @@ export default function KasGatePayDocsPage() {
           </li>
         ))}
       </ol>
+
+      <h2 id="orders" className="mt-12 scroll-mt-20 text-xl font-semibold text-zinc-50">Orders, invoices and line items</h2>
+      <p className="mb-3 mt-2 text-sm text-zinc-400">
+        Put <code className="font-mono text-zinc-300">data-order-id</code> and <code className="font-mono text-zinc-300">data-invoice-id</code> on the script tag for the whole page, or on a
+        product element (or its <code className="font-mono text-zinc-300">data-kasgate-item</code> container) to override them. Ids are 1 to 128 characters of{" "}
+        <code className="font-mono text-zinc-300">A-Z a-z 0-9 _ . : # / -</code>. <code className="font-mono text-zinc-300">data-sku</code> tags a single product;{" "}
+        <code className="font-mono text-zinc-300">data-items</code> is a JSON array of up to 50 <code className="font-mono text-zinc-300">{"{name, sku?, quantity, unit_usd}"}</code> lines
+        (whole quantities from 1 to 10,000, USD unit prices with at most two decimals). Checkout fails closed: malformed metadata, or line items that do not add up to the displayed price to the
+        cent, open no checkout. The values are sent to <code className="font-mono text-zinc-300">POST /v1/pay/sessions</code> as <code className="font-mono text-zinc-300">order_id</code>,{" "}
+        <code className="font-mono text-zinc-300">invoice_id</code>, <code className="font-mono text-zinc-300">sku</code> and <code className="font-mono text-zinc-300">line_items</code>, and a
+        session that echoes a different order or invoice id is refused.
+      </p>
+      <CodeBlock code={ORDER_MARKUP} title="html" />
+
+      <h2 className="mt-12 text-xl font-semibold text-zinc-50">Locked-in pricing and the 15-minute rate lock</h2>
+      <p className="mt-2 text-sm text-zinc-400">
+        Every quote locks the KAS/USD rate for 15 minutes (<code className="font-mono text-zinc-300">rate_lock_seconds: 900</code>, from{" "}
+        <code className="font-mono text-zinc-300">rate_locked_at</code> to <code className="font-mono text-zinc-300">rate_expires_at</code>). The checkout shows the locked USD price next to the KAS
+        quote (for stablecoin rails, the 1:1 USDC or USDT amount you receive) and a live <code className="font-mono text-zinc-300">MM:SS</code> countdown that ticks every second. At{" "}
+        <code className="font-mono text-zinc-300">00:00</code> the quote can no longer be paid: the sheet shows <span className="text-zinc-200">Rate lock expired — refresh quote</span> and a
+        one-click <span className="text-zinc-200">Refresh quote</span> button that creates a new quote at the current rate.
+      </p>
+
+      <h2 className="mt-12 text-xl font-semibold text-zinc-50">Itemized cryptographic receipts</h2>
+      <p className="mb-3 mt-2 text-sm text-zinc-400">
+        When a checkout settles, the sheet renders an itemized receipt with Copy JSON and Download JSON buttons: <code className="font-mono text-zinc-300">receipt_id</code>, order and invoice ids,
+        line items, gross USD, the KAS amount and spot rate, the platform fee (the larger of 1.5% or 0.2 KAS), net settlement, the L1 <code className="font-mono text-zinc-300">kas_tx_id</code>,
+        the settlement hash (with a <code className="font-mono text-zinc-300">tn10_sandbox</code> badge for simulated settlements) and the signature proof from the gateway-signed
+        kasgate-receipt-v1. The same object is dispatched as <code className="font-mono text-zinc-300">kasgate-pay:itemized-receipt</code>. As with every receipt, verify it on your server
+        before fulfilling.
+      </p>
+      <CodeBlock code={ITEMIZED_SAMPLE} title="json" />
+
+      <h2 className="mt-12 text-xl font-semibold text-zinc-50">Reconciliation states</h2>
+      <p className="mt-2 text-sm text-zinc-400">
+        Each order moves along one track, reported as <code className="font-mono text-zinc-300">reconciliation_status</code> on sessions and orders and shown as a progress pill in the dashboard:
+      </p>
+      <ol className="mt-3 grid gap-2 sm:grid-cols-2">
+        {RECONCILIATION_STATUSES.map((s, i) => (
+          <li key={s} className="card flex min-w-0 items-start gap-3 p-3 text-sm text-zinc-300">
+            <span className="flex h-6 w-6 flex-none items-center justify-center rounded-full border border-kas-700 font-mono text-xs text-kas-300">{i + 1}</span>
+            <span className="min-w-0">
+              <code className="font-mono text-zinc-100">{s}</code>
+              <span className="block text-xs text-zinc-500">{RECONCILIATION_HELP[s]}</span>
+            </span>
+          </li>
+        ))}
+      </ol>
+
+      <h2 className="mt-12 text-xl font-semibold text-zinc-50">Pay webhook events</h2>
+      <p className="mt-2 text-sm text-zinc-400">
+        Subscribe to KasGate Pay events from the dashboard&apos;s webhooks panel. Deliveries are signed like every KasGate webhook; payloads carry the{" "}
+        <code className="font-mono text-zinc-300">session_id</code>, <code className="font-mono text-zinc-300">order_id</code>, <code className="font-mono text-zinc-300">invoice_id</code> and{" "}
+        <code className="font-mono text-zinc-300">reconciliation_status</code> so you can match them to your orders.
+      </p>
+      <ul className="mt-3 space-y-2 text-sm text-zinc-400">
+        {PAY_WEBHOOK_EVENTS.map((e) => (
+          <li key={e.type} className="flex min-w-0 flex-wrap gap-x-3 gap-y-1">
+            <code className="font-mono text-zinc-200">{e.type}</code>
+            <span className="min-w-0">{e.description}</span>
+          </li>
+        ))}
+      </ul>
+
+      <h2 className="mt-12 text-xl font-semibold text-zinc-50">Non-custodial refunds</h2>
+      <p className="mb-3 mt-2 text-sm text-zinc-400">
+        Refunds never pass through KasGate. From the dashboard&apos;s <span className="text-zinc-200">KasGate Pay operations</span> panel, choose Refund on a settled order, pick KAS, USDC or USDT,
+        a full or partial amount and the customer&apos;s address (pre-filled from the captured payer address). KasGate returns a pre-filled wallet payout URI with a QR code and a memo; you send
+        the refund from your own wallet and log its 64-hex KAS tx hash, which the gateway verifies on testnet-10 L1 and links a refund receipt to the original sale. TN10 stablecoin refunds and demo-order refunds can only be simulated (<code className="font-mono text-zinc-300">sandbox_simulate: true</code>). Refund ids are <code className="font-mono text-zinc-300">rfd_</code> followed by 32 hex characters.
+      </p>
+      <CodeBlock code={REFUND_SAMPLE} title="bash" />
+
+      <h2 className="mt-12 text-xl font-semibold text-zinc-50">Accounting and tax exports</h2>
+      <p className="mb-3 mt-2 text-sm text-zinc-400">
+        Filter orders by status, order id and time range, and export them in one click as CSV or JSON from the dashboard (<code className="font-mono text-zinc-300">Export CSV</code> /{" "}
+        <code className="font-mono text-zinc-300">Export JSON</code>), or straight from the gateway. <code className="font-mono text-zinc-300">from_ts</code> and{" "}
+        <code className="font-mono text-zinc-300">to_ts</code> are ISO-8601 timestamps (UTC).
+      </p>
+      <CodeBlock code={EXPORT_SAMPLE} title="bash" />
 
       <h2 className="mt-12 text-xl font-semibold text-zinc-50">Settlement rails</h2>
       <p className="mt-2 text-sm text-zinc-400">Stablecoin rails pay out 1:1 in USD value. Direct KAS is opt-in and skips the payout leg.</p>
