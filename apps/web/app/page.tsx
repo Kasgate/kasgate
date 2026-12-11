@@ -56,12 +56,43 @@ export default async function LandingPage() {
           <Link href="/directory" className="btn-secondary px-6 py-3 text-base">
             Browse the directory
           </Link>
+          <Link href="/pay" className="btn-secondary px-6 py-3 text-base">
+            KasGate Pay demo
+          </Link>
           <Link href="/gatekeeper" className="btn-secondary px-6 py-3 text-base">
             GateKeeper
           </Link>
           <Link href="/beta" className="btn-secondary px-6 py-3 text-base">
             Beta guide
           </Link>
+        </div>
+      </section>
+
+      <section className="mx-auto max-w-6xl px-4 pb-8" aria-labelledby="kasgate-pay-cta">
+        <div className="card relative overflow-hidden border-kas-800/70 bg-gradient-to-br from-kas-900/30 via-zinc-950 to-zinc-950 p-6 sm:p-8">
+          <div className="flex flex-col gap-6 md:flex-row md:items-center md:justify-between">
+            <div className="min-w-0 max-w-2xl">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="badge border-kas-700 bg-kas-900/40 font-mono text-kas-300">new</span>
+                <span className="badge border-amber-700 bg-amber-950/60 font-mono text-amber-200">testnet-10</span>
+              </div>
+              <h2 id="kasgate-pay-cta" className="mt-3 text-2xl font-bold tracking-tight text-zinc-50 sm:text-3xl">
+                Try KasGate Pay Demo
+              </h2>
+              <p className="mt-2 text-zinc-400">
+                One script tag turns any price on your page into an Apple Pay-style KAS checkout. Choose a 1:1 USD payout in USDC or USDT on Base, Solana, BNB or TRON (simulated in this testnet sandbox), or Direct KAS, with a signed kasgate-receipt-v1 for every order.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-3 md:flex-none">
+              <Link href="/pay" className="btn-primary px-6 py-3 text-base">
+                Try KasGate Pay Demo
+                <ArrowRight className="h-4 w-4" aria-hidden />
+              </Link>
+              <Link href="/docs/pay" className="btn-secondary px-6 py-3 text-base">
+                60-second guide
+              </Link>
+            </div>
+          </div>
         </div>
       </section>
 
