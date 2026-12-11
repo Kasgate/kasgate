@@ -4,6 +4,25 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
 
 ## Unreleased
 
+### Fixed: a Cloudflare challenge or block page after payment is a failed delivery (testnet-10)
+
+- An upstream response with Cloudflare's `cf-mitigated: challenge` header (name case-insensitive, value trimmed) is
+  no longer relayed as the seller's answer. It is handled exactly like an unreachable upstream (`connect_error`, no
+  status): 502 `upstream_error` with `PAYMENT-RESPONSE`, redeliverable inside the window and, on-chain, the
+  existing failed-delivery credit once attempts are exhausted (wherever that path credits today: k402 stays
+  uncredited); the debit refunded (prepaid), the trial call given back (trials), the voucher kept accepted (channels).
+  Plaintext and encrypted (Private 402) calls alike; the challenge page is never relayed. In the live test the buyer
+  paid, got the raw 403 and the settlement was recorded as delivered.
+- Cloudflare's own edge **block page** (a WAF, IP or country block, error 1020) has no `cf-mitigated` header, so it is
+  recognised only when all of these hold: status 403, `Server: cloudflare`, an HTML content type, a body of at most
+  64 KiB, and at least 3 distinct markers of the page the edge itself renders (`id="cf-wrapper"`,
+  `id="cf-error-details"`, the "Attention Required! | Cloudflare" title, "Sorry, you have been blocked", a
+  `cf-error-code` element, `/cdn-cgi/styles/cf.errors.css`, "Cloudflare Ray ID:"), at least one of them a structural
+  id. It is then handled exactly like a challenge (`connect_error`; the warning log carries the status, `cf-ray` and
+  size, never the body).
+- Nothing else is intercepted: a seller's own 403 (JSON or HTML, even served through Cloudflare, even one that mentions
+  Cloudflare or reads "Just a moment...") is still relayed and recorded as delivered. No migration, no new error code.
+
 ### Added: Private 402 demo seller example (testnet-10)
 
 - `examples/private402-demo-seller`: a small echo API (`/echo`, `/healthz`) behind the Python `Private402Seller`
