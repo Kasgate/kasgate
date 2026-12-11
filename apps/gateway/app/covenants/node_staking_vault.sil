@@ -1,0 +1,31 @@
+pragma silverscript ^0.1.0;
+
+// KasGate KasRelay node staking vault (KCOS-17, TESTNET-10 ONLY, KAS-only, non-custodial, zero admin keys).
+// Equivocation digest (byte-identical in app/covenants/staking.py):
+//   sha256(TH || TH || network(1) || cov_id(32) || epoch_hash(32) || payload(32))
+//   with TH = sha256("KasGate-Node-Stake-Equivocation-v1")
+// Two different payloads signed by node_pubkey for the same epoch slash the whole stake to slash_spk.
+contract NodeStakingVault(pubkey node_pubkey, byte[] slash_spk, byte[1] network, int min_stake_sompi, int unbond_age_daa, int max_miner_fee) {
+    // Operator reclaims the stake after the unbonding age.
+    entry unbond(sig node_sig) {
+        require(this.ageDaa >= unbond_age_daa);
+        require(checkSig(node_sig, node_pubkey)); // TXSIG
+    }
+
+    // Permissionless deterministic slashing on proof of equivocation.
+    entry slash(datasig sig_a, datasig sig_b, byte[32] epoch_hash, byte[32] payload_a, byte[32] payload_b) {
+        require(payload_a != payload_b);
+
+        byte[32] tag_hash = byte[32](0x02e902cf6b37c35c00d79350061660fb4891abfc69fcd95d50ba2e5f1198f708);
+        byte[32] cov_id = OpInputCovenantId(this.activeInputIndex);
+        byte[] prefix = byte[](tag_hash) + byte[](tag_hash) + byte[](network) + byte[](cov_id) + byte[](epoch_hash);
+        require(checkMsgSig(sig_a, sha256(prefix + byte[](payload_a)), node_pubkey));
+        require(checkMsgSig(sig_b, sha256(prefix + byte[](payload_b)), node_pubkey));
+
+        int stake = tx.inputs[this.activeInputIndex].value;
+        require(tx.outputs.length == 1);
+        require(tx.outputs[0].scriptPubKey == slash_spk);
+        require(tx.outputs[0].value >= min_stake_sompi - max_miner_fee);
+        require(tx.outputs[0].value >= stake - max_miner_fee);
+    }
+}
