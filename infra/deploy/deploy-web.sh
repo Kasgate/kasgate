@@ -3,7 +3,13 @@
 # are baked in at docker build time from PUBLIC_BASE_URL and KASPA_NETWORK, so any domain
 # change must go through this script (or deploy-stack.sh) after apply-domain.sh.
 #
-#   ./deploy-web.sh --repo-dir /opt/kasgate
+#   ./deploy-web.sh --repo-dir /opt/kasgate [--web-override FILE]
+#
+# Optional web compose override (a VPS-local file outside the repo, for example the GateKeeper
+# one at ~/gatekeeper-deploy/web.override.yml). It is layered after the production override when
+# --web-override FILE or KASGATE_WEB_OVERRIDE is set, or when ~/gatekeeper-deploy/web.override.yml
+# exists. Hosts without such a file deploy exactly as before. GATEKEEPER_HEALTH_URL already has a
+# default in infra/docker-compose.yml, so the override is only needed for further local changes.
 #
 # The web app is a dynamic Next.js standalone server. For the public beta it runs on the
 # VPS and is published at https://<KASGATE_DOMAIN> through the Cloudflare Tunnel (see
@@ -16,15 +22,17 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/common.sh"
 
 REPO_DIR=""
+WEB_OVERRIDE="${KASGATE_WEB_OVERRIDE:-}"
 
 usage() {
-  sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
   exit "${1:-0}"
 }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --repo-dir) REPO_DIR="${2:-}"; shift 2 ;;
+    --web-override) WEB_OVERRIDE="${2:-}"; shift 2 ;;
     -h|--help) usage 0 ;;
     *) printf 'unknown argument: %s\n' "$1" >&2; usage 1 ;;
   esac
@@ -41,5 +49,18 @@ actual_base="${actual_base#PUBLIC_BASE_URL=}"
 
 INFRA="${REPO_DIR}/infra"
 log "rebuilding web for $(web_origin "$DOMAIN") with NEXT_PUBLIC_GATEWAY_URL=${expected_base}"
-compose_in_infra "$INFRA" --env-file "$ENV_FILE" up -d --build --no-deps web
+
+# Layer the optional VPS-local web override after the production override. common.sh's
+# compose_in_infra has no extra -f hook, so mirror its file list here when one is present.
+if [[ -z "$WEB_OVERRIDE" && -f "${HOME:-}/gatekeeper-deploy/web.override.yml" ]]; then
+  WEB_OVERRIDE="${HOME}/gatekeeper-deploy/web.override.yml"
+fi
+if [[ -n "$WEB_OVERRIDE" ]]; then
+  [[ -f "$WEB_OVERRIDE" ]] || die "web override not found: ${WEB_OVERRIDE}"
+  log "including web override ${WEB_OVERRIDE}"
+  docker compose -f "${INFRA}/docker-compose.yml" -f "${INFRA}/deploy/docker-compose.prod.yml" -f "$WEB_OVERRIDE" \
+    --env-file "$ENV_FILE" up -d --build --no-deps web
+else
+  compose_in_infra "$INFRA" --env-file "$ENV_FILE" up -d --build --no-deps web
+fi
 log "done. Confirm https://${DOMAIN}/beta shows the Testnet beta guide after the tunnel is up."

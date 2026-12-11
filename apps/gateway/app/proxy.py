@@ -201,10 +201,14 @@ from app.security import (
     PAYMENT_HEADERS,
     RATE_LIMIT_TRIAL_CALLS,
     RATE_LIMIT_UNPAID_PROXY,
+    SelfFeedRejectedError,
     auth_domain,
+    build_self_feed_client,
     decrypt_headers,
     enforce_rate_limit,
+    is_self_feed_request_url,
     rate_limit_subject,
+    self_feed_target,
 )
 from app.webhooks import enqueue_event, settlement_event_data
 from app.x402_v2 import (
@@ -518,6 +522,9 @@ class PreparedUpstream:
     url: httpx.URL
     headers: list[tuple[str, str]]
     body: bytes
+    # True only for a URL that self_feed_target rewrote to the gateway's own loopback /internal/feeds/*. Such a call
+    # goes through the dedicated loopback client instead of the SSRF-guarded upstream client (which refuses loopback).
+    self_feed: bool = False
 
 
 class RequestRejectedError(Exception):
@@ -593,6 +600,15 @@ async def _read_body(request: Request) -> bytes:
 
 async def _prepare_upstream(request: Request, endpoint: Endpoint, path_suffix: str) -> PreparedUpstream:
     url = build_upstream_url(endpoint.upstream_url, path_suffix, request.url.query)
+    settings = get_settings()
+    try:
+        own_feed = self_feed_target(
+            endpoint.upstream_url, url, public_base_url=settings.public_base_url, port=settings.self_feed_port
+        )
+    except SelfFeedRejectedError as exc:
+        raise RequestRejectedError(400, "bad_request", str(exc)) from exc
+    if own_feed is not None:
+        url = own_feed
     try:
         merchant_headers = decrypt_headers(endpoint.upstream_headers_encrypted)
     except ValueError as exc:
@@ -604,7 +620,7 @@ async def _prepare_upstream(request: Request, endpoint: Endpoint, path_suffix: s
         request_target(request.scope),
         encrypted=encrypted_flag(request.headers.getlist(HEADER_ENCRYPTED)),
     )
-    return PreparedUpstream(url=url, headers=headers, body=body)
+    return PreparedUpstream(url=url, headers=headers, body=body, self_feed=own_feed is not None)
 
 
 # ---------------------------------------------------------------- upstream call
@@ -666,6 +682,16 @@ def _cf_ray(headers: httpx.Headers) -> str:
 
 
 async def _call_upstream(client: httpx.AsyncClient, method: str, prepared: PreparedUpstream) -> UpstreamResult:
+    if not prepared.self_feed:
+        return await _call_upstream_with(client, method, prepared)
+    settings = get_settings()
+    if not is_self_feed_request_url(prepared.url, settings.self_feed_port):
+        raise UpstreamFailedError("upstream request failed: not a self-feed URL")
+    async with build_self_feed_client(settings.self_feed_port, settings.upstream_timeout_seconds) as feed_client:
+        return await _call_upstream_with(feed_client, method, prepared)
+
+
+async def _call_upstream_with(client: httpx.AsyncClient, method: str, prepared: PreparedUpstream) -> UpstreamResult:
     try:
         async with asyncio.timeout(get_settings().upstream_timeout_seconds):
             request = client.build_request(
