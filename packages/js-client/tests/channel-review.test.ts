@@ -44,6 +44,7 @@ function tamperingSigner(kaspa: Kaspa, tamper: Tamper): ChannelSigner {
   return {
     publicKey: base.publicKey,
     address: base.address,
+    signChannelOpenDigest: (digest) => base.signChannelOpenDigest(digest),
     async signTransaction(tx) {
       const before = tx.serializeToObject();
       tamper(before, "before");
@@ -258,6 +259,7 @@ describe.skipIf(wasmPath === undefined && !onCI)("PR #70 review fixes", () => {
           return {
             publicKey: base.publicKey,
             address: base.address,
+            signChannelOpenDigest: (digest) => base.signChannelOpenDigest(digest),
             signTransaction(tx) {
               (tx as unknown as { lockTime: bigint }).lockTime = 9n;
               return base.signTransaction(tx);
@@ -277,6 +279,7 @@ describe.skipIf(wasmPath === undefined && !onCI)("PR #70 review fixes", () => {
           return {
             publicKey: base.publicKey,
             address: base.address,
+            signChannelOpenDigest: (digest) => base.signChannelOpenDigest(digest),
             async signTransaction(tx) {
               const signed = await base.signTransaction(tx);
               const shown = signed.serializeToObject();
@@ -309,6 +312,7 @@ describe.skipIf(wasmPath === undefined && !onCI)("PR #70 review fixes", () => {
           return {
             publicKey: base.publicKey,
             address: base.address,
+            signChannelOpenDigest: (digest) => base.signChannelOpenDigest(digest),
             async signTransaction(tx) {
               const signed = await base.signTransaction(tx);
               return {
