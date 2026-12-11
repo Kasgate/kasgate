@@ -1,0 +1,115 @@
+pragma silverscript ^0.1.0;
+
+// KasGate covenant-bound KAS compute-credit voucher (KCOS-17, TESTNET-10 ONLY, KAS-only, no RWA).
+// Deterministic CSFS delegation (byte-identical in app/covenants/voucher.py):
+//   transfer digest   = sha256(TT || TT || network(1) || cov_id(32) || holder(32) || sub_agent(32) || u64le(cap))
+//                       TT = sha256("KasGate-Compute-Voucher-Transfer-v1"), signed by holder
+//   redemption digest = sha256(TR || TR || network(1) || cov_id(32) || redeemer(32) || u64le(sequence) || u64le(amount))
+//                       TR = sha256("KasGate-Compute-Voucher-v1"), signed by the redeemer (holder or sub_agent)
+// The voucher UTXO is single-spend: one redemption settles it and the change returns to the holder.
+// Fee: max(ceil(amount * 15 / 1000), MIN_OUT); every payout output must be >= MIN_OUT (0.2 KAS).
+// Every entrypoint requires a single-input transaction (no output aliasing across covenant inputs).
+contract ComputeVoucher(pubkey holder, pubkey seller, byte[] treasury_spk, byte[1] network, int expiry_age_daa, int max_miner_fee) {
+    int constant FEE_FLOOR = 20000000;          // 0.2 KAS
+    int constant MIN_OUT = 20000000;            // 0.2 KAS storage-mass floor for every payout output
+    int constant MAX_FEE_BASE = 614891469123651653;  // (2**63 - 1 - 999) / 15: amount * 15 + 999 never overflows int64
+
+    // Seller redeems API calls paid by the holder itself.
+    entry redeem(sig seller_sig, datasig redeem_sig, int sequence, int amount) {
+        require(tx.inputs.length == 1);
+        require(network == byte[1](0x02));
+        require(checkSig(seller_sig, seller)); // TXSIG
+        require(sequence >= 1);
+        require(amount > 0);
+        require(amount <= MAX_FEE_BASE);
+
+        byte[32] tr = byte[32](0x88bf56ef9ad7503fab151c27499027fb78131e342a853d7cdcdd870a661b50d4);
+        byte[32] cov_id = OpInputCovenantId(this.activeInputIndex);
+        require(cov_id != byte[32](0x0000000000000000000000000000000000000000000000000000000000000000));
+        byte[] msg = byte[](tr) + byte[](tr) + byte[](network) + byte[](cov_id) + byte[](holder) + byte[](sequence as byte[8]) + byte[](amount as byte[8]);
+        require(checkMsgSig(redeem_sig, sha256(msg), holder));
+
+        int value = tx.inputs[this.activeInputIndex].value;
+        require(amount <= value);
+
+        int pct = (amount * 15 + 999) / 1000;
+        int fee = FEE_FLOOR;
+        if (pct > FEE_FLOOR) {
+            fee = pct;
+        }
+        require(amount - fee >= MIN_OUT);
+
+        byte[36] seller_spk = new ScriptPubKeyP2PK(seller);
+        require(tx.outputs[0].value == amount - fee);
+        require(tx.outputs[0].scriptPubKey == byte[](seller_spk));
+        require(tx.outputs[1].value == fee);
+        require(tx.outputs[1].scriptPubKey == treasury_spk);
+
+        int remainder = value - amount;
+        if (remainder - max_miner_fee >= MIN_OUT) {
+            byte[36] change_spk = new ScriptPubKeyP2PK(holder);
+            require(tx.outputs.length == 3);
+            require(tx.outputs[2].value >= remainder - max_miner_fee);
+            require(tx.outputs[2].scriptPubKey == byte[](change_spk));
+        } else {
+            require(tx.outputs.length == 2);
+        }
+    }
+
+    // Seller redeems API calls paid by the one sub-agent the holder delegated up to cap sompi.
+    entry redeem_delegated(sig seller_sig, datasig transfer_sig, datasig redeem_sig, pubkey sub_agent, int cap, int sequence, int amount) {
+        require(tx.inputs.length == 1);
+        require(network == byte[1](0x02));
+        require(checkSig(seller_sig, seller)); // TXSIG
+        require(byte[](sub_agent) != byte[](holder));
+        require(cap > 0);
+        require(sequence >= 1);
+        require(amount > 0);
+        require(amount <= cap);
+        require(amount <= MAX_FEE_BASE);
+
+        byte[32] cov_id = OpInputCovenantId(this.activeInputIndex);
+        require(cov_id != byte[32](0x0000000000000000000000000000000000000000000000000000000000000000));
+        byte[32] tt = byte[32](0x32933e994087bcc6f968095389751655f0b99d3bd79c74f9409c128d7925841f);
+        byte[] tmsg = byte[](tt) + byte[](tt) + byte[](network) + byte[](cov_id) + byte[](holder) + byte[](sub_agent) + byte[](cap as byte[8]);
+        require(checkMsgSig(transfer_sig, sha256(tmsg), holder));
+
+        byte[32] tr = byte[32](0x88bf56ef9ad7503fab151c27499027fb78131e342a853d7cdcdd870a661b50d4);
+        byte[] rmsg = byte[](tr) + byte[](tr) + byte[](network) + byte[](cov_id) + byte[](sub_agent) + byte[](sequence as byte[8]) + byte[](amount as byte[8]);
+        require(checkMsgSig(redeem_sig, sha256(rmsg), sub_agent));
+
+        int value = tx.inputs[this.activeInputIndex].value;
+        require(amount <= value);
+
+        int pct = (amount * 15 + 999) / 1000;
+        int fee = FEE_FLOOR;
+        if (pct > FEE_FLOOR) {
+            fee = pct;
+        }
+        require(amount - fee >= MIN_OUT);
+
+        byte[36] seller_spk = new ScriptPubKeyP2PK(seller);
+        require(tx.outputs[0].value == amount - fee);
+        require(tx.outputs[0].scriptPubKey == byte[](seller_spk));
+        require(tx.outputs[1].value == fee);
+        require(tx.outputs[1].scriptPubKey == treasury_spk);
+
+        int remainder = value - amount;
+        if (remainder - max_miner_fee >= MIN_OUT) {
+            byte[36] change_spk = new ScriptPubKeyP2PK(holder);
+            require(tx.outputs.length == 3);
+            require(tx.outputs[2].value >= remainder - max_miner_fee);
+            require(tx.outputs[2].scriptPubKey == byte[](change_spk));
+        } else {
+            require(tx.outputs.length == 2);
+        }
+    }
+
+    // Holder reclaims unspent credit once the voucher UTXO is expiry_age_daa DAA-score units old.
+    // No network / covenant-id check here on purpose: a refund must never be lockable.
+    entry refund(sig holder_sig) {
+        require(tx.inputs.length == 1);
+        require(this.ageDaa >= expiry_age_daa);
+        require(checkSig(holder_sig, holder)); // TXSIG
+    }
+}
