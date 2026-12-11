@@ -14,12 +14,13 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app import channel_gateway
 from app.channels import VerifiedOpen
 from app.models import Channel
+from tests.channel_open_support import signed
 from tests.conftest import PRICE_SOMPI, Seed
 from tests.test_api import USD_MICROS, bearer, endpoint_payload
-from tests.test_channel_gateway import BUYER, CAPACITY, MERCHANT_PK, OPEN_DAA, set_endpoint_channels
+from tests.test_channel_gateway import BUYER, BUYER_SECRET, CAPACITY, MERCHANT_PK, OPEN_DAA, set_endpoint_channels
 from tests.test_openapi_import import body as import_body
 
-CHEAP = 1_000_000  # 0.01 KAS, legal as a channel increment, below the 0.6 KAS on-chain floor
+CHEAP = 40_000_000  # 0.4 KAS: the channel increment floor (red-team ruling 3), below the 0.6 KAS on-chain floor
 
 
 async def _enable_channels(
@@ -35,10 +36,12 @@ async def _enable_channels(
     [
         {"channel_price_sompi": 0},
         {"channel_price_sompi": -1},
+        {"channel_price_sompi": 1},
+        {"channel_price_sompi": CHEAP - 1},
         {"channel_price_sompi": PRICE_SOMPI + 1},
         {"channel_price_sompi": 2**63},
     ],
-    ids=["zero", "negative", "above-price", "above-int64"],
+    ids=["zero", "negative", "one", "below-floor", "above-price", "above-int64"],
 )
 async def test_create_rejects_out_of_bounds_channel_price(
     client: httpx.AsyncClient, seeded: Seed, payload: dict[str, object]
@@ -52,11 +55,11 @@ async def test_create_rejects_out_of_bounds_channel_price(
 async def test_create_accepts_channel_price_bounds(client: httpx.AsyncClient, seeded: Seed) -> None:
     one = await client.post(
         "/v1/endpoints",
-        json=endpoint_payload(slug="cps-one", channel_price_sompi=1),
+        json=endpoint_payload(slug="cps-one", channel_price_sompi=CHEAP),
         headers=bearer(seeded),
     )
     assert one.status_code == 201, one.text
-    assert one.json()["channel_price_sompi"] == 1
+    assert one.json()["channel_price_sompi"] == CHEAP
     assert one.json()["price_sompi"] == PRICE_SOMPI
     equal = await client.post(
         "/v1/endpoints",
@@ -244,13 +247,16 @@ async def test_open_snapshots_increment_and_update_leaves_open_channel(
     monkeypatch.setattr(channel_gateway, "verify_open", fake_verify_open)
     first = await client.post(
         "/v1/channels",
-        json={
-            "slug": "cps-open",
-            "funding_txid": "aa" * 32,
-            "output_index": 0,
-            "buyer_pubkey": BUYER,
-            "capacity_sompi": CAPACITY,
-        },
+        json=signed(
+            {
+                "slug": "cps-open",
+                "funding_txid": "aa" * 32,
+                "output_index": 0,
+                "buyer_pubkey": BUYER,
+                "capacity_sompi": CAPACITY,
+            },
+            BUYER_SECRET,
+        ),
     )
     assert first.status_code == 201, first.text
     first_id = first.json()["channel_id"]
@@ -273,13 +279,16 @@ async def test_open_snapshots_increment_and_update_leaves_open_channel(
     assert params.json()["price_sompi"] == CHEAP * 2
     second = await client.post(
         "/v1/channels",
-        json={
-            "slug": "cps-open",
-            "funding_txid": "bb" * 32,
-            "output_index": 0,
-            "buyer_pubkey": BUYER,
-            "capacity_sompi": CAPACITY,
-        },
+        json=signed(
+            {
+                "slug": "cps-open",
+                "funding_txid": "bb" * 32,
+                "output_index": 0,
+                "buyer_pubkey": BUYER,
+                "capacity_sompi": CAPACITY,
+            },
+            BUYER_SECRET,
+        ),
     )
     assert second.status_code == 201, second.text
     second_id = second.json()["channel_id"]
@@ -303,13 +312,16 @@ async def test_open_snapshots_increment_and_update_leaves_open_channel(
     assert params.json()["price_sompi"] == PRICE_SOMPI
     third = await client.post(
         "/v1/channels",
-        json={
-            "slug": "cps-open",
-            "funding_txid": "cc" * 32,
-            "output_index": 0,
-            "buyer_pubkey": BUYER,
-            "capacity_sompi": CAPACITY,
-        },
+        json=signed(
+            {
+                "slug": "cps-open",
+                "funding_txid": "cc" * 32,
+                "output_index": 0,
+                "buyer_pubkey": BUYER,
+                "capacity_sompi": CAPACITY,
+            },
+            BUYER_SECRET,
+        ),
     )
     assert third.status_code == 201, third.text
     async with sessionmaker() as session:

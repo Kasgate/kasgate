@@ -6,6 +6,7 @@ decoding and checks, close-by math and the spend watcher come from 02's `app.cha
 """
 
 import logging
+import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import datetime
 from typing import Annotated, Any, Final, Literal, cast
@@ -19,6 +20,7 @@ from sqlalchemy import desc, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.bip340 import tagged_hash, verify_schnorr
 from app.channels import (
     ChainLookup,
     ChannelError,
@@ -34,6 +36,7 @@ from app.channels import (
     close_fee,
     verify_open,
 )
+from app.channels.voucher import MAX_SCRIPT_INT
 from app.config import get_settings
 from app.deps import PaymentVerifier, get_db_session, get_engine, get_redis
 from app.models import Channel, ChannelStatus, Endpoint, Merchant, PriceCurrency
@@ -57,6 +60,105 @@ CHANNEL_REJECTED: Final = "channel_payment_rejected"
 
 Hex64 = Annotated[StrictStr, Field(pattern=r"^[0-9a-f]{64}$")]
 Sompi = Annotated[StrictInt, Field(ge=0)]
+
+# kasgate-channel-open-v1 (channel red-team finding 1): the buyer signs the registration of its funded channel.
+OPEN_TAG: Final = "KasGate-Channel-Open-v1"
+OPEN_DOMAIN: Final = "kasgate-channel-open-v1"
+OPEN_SIGNATURE_INVALID: Final = "channel_open_signature_invalid"
+_OPEN_SIG_RE: Final = re.compile(r"^[0-9a-f]{128}$")
+
+
+class ChannelOpenRequest(ChannelOpenIn):
+    """Body of POST /v1/channels: 02's `ChannelOpenIn` plus the buyer's registration signature and a price pin.
+
+    `buyer_sig` (128 lowercase hex, BIP-340 by `buyer_pubkey` over `channel_open_digest`) is declared optional only
+    so that a missing or malformed signature gets the route's 422 `channel_open_signature_invalid` instead of a
+    generic validation error; the route refuses every request without a valid one. `expected_price_sompi` is the
+    price the buyer saw in GET /v1/channels/params; it is not signed.
+    """
+
+    buyer_sig: Annotated[StrictStr, Field(max_length=1024)] | None = None
+    expected_price_sompi: Annotated[StrictInt, Field(ge=1, le=MAX_SCRIPT_INT)] | None = None
+
+
+def channel_open_network() -> str:
+    """The network line of the open message: `testnet-10` (channels refuse to start on any other network)."""
+    return get_settings().kaspa_network.removeprefix("kaspa:")
+
+
+def channel_open_message(
+    *,
+    network: str,
+    slug: str,
+    funding_txid: str,
+    output_index: int,
+    buyer_pubkey: str,
+    capacity_sompi: int,
+    merchant_pubkey: str | None,
+) -> bytes:
+    """The eight LF-joined lines the buyer signs (no trailing LF): domain, network, slug, funding_txid, output_index,
+    buyer_pubkey, capacity_sompi and merchant_pubkey exactly as the request sent it (an EMPTY line when absent).
+
+    `ValueError` if any field would contain a line break (the request schema already rules that out for every field
+    but the slug, and a slug with one matches no endpoint).
+    """
+    lines = (
+        OPEN_DOMAIN,
+        network,
+        slug,
+        funding_txid,
+        str(output_index),
+        buyer_pubkey,
+        str(capacity_sompi),
+        "" if merchant_pubkey is None else merchant_pubkey,
+    )
+    if any("\n" in line or "\r" in line for line in lines):
+        raise ValueError("a channel open field contains a line break")
+    return "\n".join(lines).encode("utf-8")
+
+
+def channel_open_digest(
+    *,
+    network: str,
+    slug: str,
+    funding_txid: str,
+    output_index: int,
+    buyer_pubkey: str,
+    capacity_sompi: int,
+    merchant_pubkey: str | None,
+) -> bytes:
+    """`SHA256(SHA256(tag) || SHA256(tag) || message)`, tag `KasGate-Channel-Open-v1` (same construction as vouchers,
+    distinct tag, so a registration signature can never be replayed as a voucher)."""
+    message = channel_open_message(
+        network=network,
+        slug=slug,
+        funding_txid=funding_txid,
+        output_index=output_index,
+        buyer_pubkey=buyer_pubkey,
+        capacity_sompi=capacity_sompi,
+        merchant_pubkey=merchant_pubkey,
+    )
+    return tagged_hash(OPEN_TAG, message)
+
+
+def open_signature_valid(body: ChannelOpenRequest) -> bool:
+    """True only for a well-formed `buyer_sig` by `buyer_pubkey` over this request's fields, `merchant_pubkey` as
+    sent (checked before any derived key is resolved or substituted)."""
+    if body.buyer_sig is None or _OPEN_SIG_RE.fullmatch(body.buyer_sig) is None:
+        return False
+    try:
+        digest = channel_open_digest(
+            network=channel_open_network(),
+            slug=body.slug,
+            funding_txid=body.funding_txid,
+            output_index=body.output_index,
+            buyer_pubkey=body.buyer_pubkey,
+            capacity_sompi=body.capacity_sompi,
+            merchant_pubkey=body.merchant_pubkey,
+        )
+    except ValueError:
+        return False
+    return verify_schnorr(digest, bytes.fromhex(body.buyer_pubkey), bytes.fromhex(body.buyer_sig))
 
 
 def channels_enabled() -> bool:
@@ -127,6 +229,14 @@ def listing_channel_price_sompi(endpoint: Endpoint) -> int | None:
     """Effective channel increment when the endpoint is channel-eligible, otherwise null."""
     offer = channel_offer_for(endpoint)
     return None if offer is None else offer.price_sompi
+
+
+def channel_snapshot_offer(offer: ChannelOffer | None, snapshot_price_sompi: int) -> ChannelOffer | None:
+    """The `accepts` entry of a rejection on an EXISTING channel: that channel's snapshot increment (what its next
+    voucher must add), not the endpoint's current price for new channels. None when the endpoint offers no channels."""
+    if offer is None:
+        return None
+    return ChannelOffer(price_sompi=snapshot_price_sompi, params_url=offer.params_url)
 
 
 def channel_rejection(reason: str, message: str, offer: ChannelOffer | None) -> JSONResponse:
@@ -215,10 +325,44 @@ def get_channel_lookup(request: Request) -> ChainLookup:
     return cast(ChainLookup, request.app.state.channel_lookup)
 
 
+def _signature_invalid() -> JSONResponse:
+    return JSONResponse(
+        status_code=422,
+        content={
+            "error": OPEN_SIGNATURE_INVALID,
+            "message": "buyer_sig must be the buyer_pubkey's BIP-340 signature of the kasgate-channel-open-v1 message",
+        },
+    )
+
+
+def _channel_exists(channel: Channel, caller_buyer_pubkey: str) -> JSONResponse:
+    """409 for an already recorded channel.
+
+    The recorded slug and snapshot price are added (ONLY those two, so the buyer can tell its own registration from one
+    under another slug or price; GET /v1/merchant/channels/{id} needs merchant auth) only when the request's signed
+    `buyer_pubkey` is the recorded channel's. Anyone else gets the plain body, so a probe with another key cannot map a
+    funding outpoint to the slug (Private 402) or the price it is recorded under.
+    """
+    content: dict[str, object] = {"error": "channel_exists", "message": "this channel is already recorded"}
+    if channel.buyer_pubkey == caller_buyer_pubkey:
+        content["slug"] = channel.slug
+        content["price_sompi"] = channel.price_sompi
+    return JSONResponse(status_code=409, content=content)
+
+
+async def _recorded_channel(session: AsyncSession, funding_txid: str, output_index: int) -> Channel | None:
+    """The channel already recorded for this funding outpoint (uq_channels_funding_tx_id_output_index), if any."""
+    return (
+        await session.execute(
+            select(Channel).where(Channel.funding_tx_id == funding_txid, Channel.output_index == output_index)
+        )
+    ).scalar_one_or_none()
+
+
 @router.post("/channels", status_code=201, dependencies=[Depends(limit_by_ip(RATE_LIMIT_UNPAID_PROXY))])
 async def open_channel(
     request: Request,
-    body: ChannelOpenIn,
+    body: ChannelOpenRequest,
     session: DbSession,
     engine: Annotated[PaymentVerifier, Depends(get_engine)],
     redis: Annotated[Redis, Depends(get_redis)],
@@ -227,6 +371,12 @@ async def open_channel(
 
     kasgate-private-402-v1: for a Private 402 endpoint `merchant_pubkey` must be a key GET /v1/channels/params handed
     out for this slug; the channel row stores its HD index (`private_hd_index`, unique per slug).
+
+    kasgate-channel-open-v1 (channel red-team findings 1 and 2): `buyer_sig` must verify over the request as sent
+    (merchant_pubkey included, empty when absent) before any derived key is resolved, any chain lookup is made or
+    anything is recorded, so only the buyer can bind its funded channel to a slug. An `expected_price_sompi` that
+    differs from the price the channel would be snapshotted at is refused before recording. The 201 and the
+    409 `channel_exists` both report the recorded slug and snapshot price.
     """
     found = await _listed_endpoint(session, body.slug)
     if found is None:
@@ -234,6 +384,11 @@ async def open_channel(
     endpoint, payout_address = found
     if not channels_accepted_on(endpoint):
         return _disabled(endpoint)
+    if not open_signature_valid(body):
+        return _signature_invalid()
+    existing = await _recorded_channel(session, body.funding_txid, body.output_index)
+    if existing is not None:
+        return _channel_exists(existing, body.buyer_pubkey)
     private_index: int | None = None
     merchant_pubkey: str | None = None
     if endpoint.private_402_enabled:
@@ -255,6 +410,17 @@ async def open_channel(
         return JSONResponse(
             status_code=422,
             content={"error": "merchant_pubkey_mismatch", "message": "merchant_pubkey is not this endpoint's key"},
+        )
+    if body.expected_price_sompi is not None and body.expected_price_sompi != params.price_sompi:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "error": "price_mismatch",
+                "message": (
+                    f"expected_price_sompi {body.expected_price_sompi} is not the channel price {params.price_sompi} "
+                    "this channel would be recorded at; nothing was recorded"
+                ),
+            },
         )
     try:
         verified = await verify_open(cast(ChannelNode, engine), get_channel_lookup(request), params, body)
@@ -281,9 +447,17 @@ async def open_channel(
         await session.flush()
     except IntegrityError:
         await session.rollback()
-        return JSONResponse(
-            status_code=409, content={"error": "channel_exists", "message": "this channel is already recorded"}
-        )
+        recorded = await _recorded_channel(session, body.funding_txid, body.output_index)
+        if recorded is None:
+            recorded = (
+                await session.execute(select(Channel).where(Channel.covenant_id == verified.covenant_id))
+            ).scalar_one_or_none()
+        if recorded is None:
+            # Another unique index fired (e.g. a private HD index); no recorded channel to report.
+            return JSONResponse(
+                status_code=409, content={"error": "channel_exists", "message": "this channel is already recorded"}
+            )
+        return _channel_exists(recorded, body.buyer_pubkey)
     await enqueue_event(
         session,
         merchant_id=channel.merchant_id,
@@ -302,7 +476,10 @@ async def open_channel(
             await drop_channel_binding(redis, endpoint.slug, merchant_pubkey)
         except RedisError:
             logger.warning("could not drop the channel params binding; the unique channel index still blocks reuse")
-    return JSONResponse(status_code=201, content={"channel_id": channel.covenant_id})
+    return JSONResponse(
+        status_code=201,
+        content={"channel_id": channel.covenant_id, "slug": channel.slug, "price_sompi": channel.price_sompi},
+    )
 
 
 def _private_channel_error(message: str) -> JSONResponse:
