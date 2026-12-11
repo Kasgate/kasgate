@@ -248,6 +248,11 @@ DELIVERY_OUTCOME_DEAD_LETTER_KEY: Final = "kasgate:deadletter:delivery-outcomes"
 MAX_REQUEST_BODY_BYTES: Final = 10 * 1024 * 1024
 MAX_RESPONSE_BODY_BYTES: Final = 32 * 1024 * 1024
 USD_QUANTUM: Final = Decimal("0.00000001")
+# A Cloudflare challenge in front of the seller's API (bot fight mode, a managed or JS challenge, a WAF challenge
+# rule): Cloudflare marks every challenge response it serves with this header. Its page is Cloudflare's, not the
+# seller's answer, so after payment it counts as a failed delivery (see is_upstream_challenge).
+HEADER_CF_MITIGATED: Final = "cf-mitigated"
+CF_MITIGATED_CHALLENGE: Final = "challenge"
 PROXIED_METHODS: Final = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
 
 # Request headers that are never copied to the upstream: identity of the payer, framing, and hop-by-hop fields.
@@ -596,6 +601,16 @@ class UpstreamResult:
     body: bytes
 
 
+def is_upstream_challenge(headers: httpx.Headers) -> bool:
+    """True when the upstream response is a Cloudflare challenge, not the seller's own answer.
+
+    The only signal is Cloudflare's `cf-mitigated: challenge` response header (name case-insensitive, value trimmed
+    and case-insensitive, any one copy). Status and body are never used on their own: a seller's own 403, or a
+    body that merely reads "Just a moment...", is the seller's answer and is relayed as such.
+    """
+    return any(value.strip().lower() == CF_MITIGATED_CHALLENGE for value in headers.get_list(HEADER_CF_MITIGATED))
+
+
 async def _call_upstream(client: httpx.AsyncClient, method: str, prepared: PreparedUpstream) -> UpstreamResult:
     try:
         async with asyncio.timeout(get_settings().upstream_timeout_seconds):
@@ -604,6 +619,13 @@ async def _call_upstream(client: httpx.AsyncClient, method: str, prepared: Prepa
             )
             response = await client.send(request, stream=True, follow_redirects=False)
             try:
+                if is_upstream_challenge(response.headers):
+                    # Not the seller's answer: the same failure as an unreachable upstream (connect_error, no
+                    # status), so it is refunded, credited and redeliverable exactly like one. Body not read.
+                    raise UpstreamFailedError(
+                        f"upstream answered HTTP {response.status_code} with a Cloudflare challenge "
+                        f"({HEADER_CF_MITIGATED}: {CF_MITIGATED_CHALLENGE})"
+                    )
                 chunks: list[bytes] = []
                 size = 0
                 async for chunk in response.aiter_bytes():

@@ -4,6 +4,18 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
 
 ## Unreleased
 
+### Fixed: a Cloudflare challenge after payment is a failed delivery (testnet-10)
+
+- An upstream response with Cloudflare's `cf-mitigated: challenge` header (name case-insensitive, value trimmed) is
+  no longer relayed as the seller's answer. It is handled exactly like an unreachable upstream (`connect_error`, no
+  status): 502 `upstream_error` with `PAYMENT-RESPONSE`, redeliverable inside the window and, on-chain, the
+  existing failed-delivery credit once attempts are exhausted (wherever that path credits today: k402 stays
+  uncredited); the debit refunded (prepaid), the trial call given back (trials), the voucher kept accepted (channels). Plaintext and encrypted (Private 402) calls
+  alike; the challenge page is never relayed. In the live test the buyer paid, got the raw 403 and the settlement was
+  recorded as delivered.
+- Detection is the header only: a seller's own 403, even behind Cloudflare or with a "Just a moment..." body, is
+  still relayed and recorded as delivered. No migration, no new error code.
+
 ### Added: HD private addresses (Phase 4A PR 3, testnet-10)
 
 - Per-session seller receive addresses for private endpoints that are not `prepaid_only`: every gateway 402 and
