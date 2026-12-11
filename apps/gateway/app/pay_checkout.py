@@ -92,7 +92,8 @@ SESSION_LOCK_TTL_SECONDS: Final = 120
 VERIFY_TIMEOUT_SECONDS: float = 30.0
 DAA_LOOKUP_TIMEOUT_SECONDS: float = 3.0
 MAX_BODY_BYTES: Final = 8192
-PAYMENT_NONCE_MAX_SOMPI: Final = 9999
+PAYMENT_NONCE_MAX_SOMPI: Final = 999_999
+QUOTE_RESERVE_ATTEMPTS: Final = 16
 FALLBACK_KAS_USD_RATE: Final = Decimal("0.10000000")
 AMOUNT_MIN_USD: Final = Decimal("0.01")
 AMOUNT_MAX_USD: Final = Decimal("10000.00")
@@ -106,6 +107,7 @@ NO_STORE: Final = {"Cache-Control": "no-store"}
 SESSION_KEY_PREFIX: Final = "kasgate:pay:session:"
 SESSION_LOCK_PREFIX: Final = "kasgate:pay:session:lock:"
 SESSION_SETTLED_PREFIX: Final = "kasgate:pay:session:settled:"
+ACTIVE_QUOTE_PREFIX: Final = "kasgate:pay:active_quote:"
 TXID_LOCK_PREFIX: Final = "kasgate:pay:txid:"
 
 _SESSION_ID_RE: Final = re.compile(r"^pay_[0-9a-f]{32}$")
@@ -127,6 +129,10 @@ def session_lock_key(session_id: str) -> str:
 
 def session_settled_key(session_id: str) -> str:
     return f"{SESSION_SETTLED_PREFIX}{session_id}"
+
+
+def active_quote_key(deposit_address: str, quoted_sompi: int) -> str:
+    return f"{ACTIVE_QUOTE_PREFIX}{deposit_address}:{quoted_sompi}"
 
 
 def txid_lock_key(txid: str) -> str:
@@ -593,8 +599,31 @@ def quote_sompi(amount_usd: Decimal, rate: Decimal) -> int:
 
 
 def payment_nonce_sompi() -> int:
-    """The per-session payment id added to the quote: uniformly random in 1..9999 sompi."""
+    """The per-session payment id added to the quote: uniformly random in 1..999999 sompi (under 0.01 KAS)."""
     return secrets.randbelow(PAYMENT_NONCE_MAX_SOMPI) + 1
+
+
+async def _reserve_quote(redis: Redis, deposit_address: str, base_quote: int, session_id: str) -> int:
+    """Pick a random payment-id nonce whose (deposit_address, quoted_sompi) no other live session holds.
+
+    The reservation "SET kasgate:pay:active_quote:<address>:<quoted> <session_id> NX EX <session ttl + retention>"
+    is atomic, so two concurrent sessions paying the same address never share a quoted amount. Up to
+    QUOTE_RESERVE_ATTEMPTS fresh nonces are tried; 503 if every one is taken.
+    """
+    for _ in range(QUOTE_RESERVE_ATTEMPTS):
+        quoted = base_quote + payment_nonce_sompi()
+        try:
+            reserved = await redis.set(
+                active_quote_key(deposit_address, quoted),
+                session_id,
+                nx=True,
+                ex=SESSION_TTL_SECONDS + EXPIRED_RETENTION_SECONDS,
+            )
+        except RedisError:
+            raise PayApiError(503, "service_unavailable", "session store unavailable") from None
+        if reserved:
+            return quoted
+    raise PayApiError(503, "quote_unavailable", "could not allocate a unique payment amount; retry")
 
 
 async def _rate(oracle: RateProvider, *, allow_fallback: bool) -> tuple[Decimal, Literal["oracle", "fallback"]]:
@@ -763,8 +792,10 @@ async def create_session(
             )
         created_at_daa = await _current_daa(engine)
         now = _now()
+        session_id = f"pay_{secrets.token_hex(16)}"
+        quoted_sompi = await _reserve_quote(redis, deposit_address, base_quote, session_id)
         session = PaySession(
-            session_id=f"pay_{secrets.token_hex(16)}",
+            session_id=session_id,
             status="pending",
             network=PAY_NETWORK,
             merchant_id=body.merchant_id,
@@ -773,7 +804,7 @@ async def create_session(
             sku=body.sku,
             origin_url=body.origin_url,
             amount_usd=format(amount, "f"),
-            quoted_sompi=base_quote + payment_nonce_sompi(),
+            quoted_sompi=quoted_sompi,
             kas_usd_rate=format(rate, "f"),
             kas_usd_rate_source=source,
             settlement_asset=asset,
@@ -794,8 +825,10 @@ async def create_session(
                 nx=True,
             )
         except RedisError:
+            await _delete_if_held(redis, active_quote_key(deposit_address, quoted_sompi), session_id)
             raise PayApiError(503, "service_unavailable", "session store unavailable") from None
         if not stored:
+            await _delete_if_held(redis, active_quote_key(deposit_address, quoted_sompi), session_id)
             raise PayApiError(503, "service_unavailable", "could not allocate a session id; retry")
     except PayApiError as exc:
         return exc.response()
@@ -952,7 +985,14 @@ def check_verification(result: object, *, txid: str, session: PaySession) -> Non
             402, "l1_amount_mismatch", f"the payment must be exactly {session.quoted_sompi} sompi for this session"
         )
     block_daa = _int_field(result, "min_block_daa_score", "block_daa_score")
-    if session.created_at_daa is not None and block_daa is not None and block_daa < session.created_at_daa:
+    # Fail closed: without both DAA scores the payment's age cannot be proven, so it cannot settle.
+    if session.created_at_daa is None:
+        raise PayApiError(503, "rpc_unavailable", "the session has no creation DAA score, so payment age is unknown")
+    if block_daa is None:
+        raise PayApiError(
+            402, "l1_daa_score_missing", "verification did not report the payment's block DAA score; age unknown"
+        )
+    if block_daa < session.created_at_daa:
         raise PayApiError(402, "l1_tx_predates_session", "this payment was accepted before the session was created")
 
 
@@ -1149,6 +1189,10 @@ async def _confirm_locked(
         session = await _load_session(redis, session_id)
         _check_confirmable(session, _now())
         if txid is not None:
+            if session.created_at_daa is None:
+                raise PayApiError(
+                    503, "rpc_unavailable", "the session has no creation DAA score, so payment age cannot be checked"
+                )
             claim = _TxidClaim(txid=txid, session_id=session_id)
             await _claim_txid(redis, claim)
             await _check_ledger(redis, claim, maker)

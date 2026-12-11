@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -21,6 +22,7 @@ from app.pay_checkout import (
     PAY_ADDRESSES_SOURCE,
     PayApiError,
     PaySession,
+    active_quote_key,
     check_verification,
     get_l1_verifier,
     get_pay_network,
@@ -316,7 +318,7 @@ async def test_create_direct_kas_session_is_non_custodial(pay: PayHarness) -> No
     assert session["network"] == "kaspa:testnet-10"
     assert session["deposit_address"] == MERCHANT_ADDRESS == session["settlement_address"]
     assert session["amount_usd"] == "12.50"
-    assert 1 <= session["quoted_sompi"] - 10_000_000_000 <= 9999  # $12.50 / $0.125 = 100 KAS + payment-id nonce
+    assert 1 <= session["quoted_sompi"] - 10_000_000_000 <= 999_999  # $12.50 / $0.125 = 100 KAS + payment-id nonce
     assert session["merchant_authenticated"] is False
     assert session["created_at_daa"] == STUB_DAA
     assert session["rail"] == "kas:kaspa"
@@ -329,7 +331,7 @@ async def test_create_direct_kas_session_is_non_custodial(pay: PayHarness) -> No
 
 async def test_each_session_gets_a_random_payment_id_nonce(pay: PayHarness) -> None:
     quotes = [(await pay.create())["quoted_sompi"] - 10_000_000_000 for _ in range(8)]
-    assert all(1 <= q <= 9999 for q in quotes)
+    assert all(1 <= q <= 999_999 for q in quotes)
     assert len(set(quotes)) > 1
 
 
@@ -406,9 +408,9 @@ async def test_demo_amount_bounds_inclusive(pay: PayHarness, amount: str) -> Non
 
 async def test_full_range_edges(pay: PayHarness) -> None:
     session = await pay.create(amount_usd="10000.00")
-    assert 1 <= session["quoted_sompi"] - 8_000_000_000_000 <= 9999
+    assert 1 <= session["quoted_sompi"] - 8_000_000_000_000 <= 999_999
     pay.oracle.rate = Decimal("0.04")
-    assert 1 <= (await pay.create(amount_usd="0.01"))["quoted_sompi"] - 25_000_000 <= 9999
+    assert 1 <= (await pay.create(amount_usd="0.01"))["quoted_sompi"] - 25_000_000 <= 999_999
 
 
 async def test_amount_below_kaspa_min_output_is_refused(pay: PayHarness) -> None:
@@ -538,7 +540,7 @@ async def test_oracle_down_refuses_real_sessions_but_demo_uses_fallback(pay: Pay
     assert (response.status_code, response.json()["error"]) == (503, "oracle_unavailable")
     session = await pay.create(demo=True)
     assert session["kas_usd_rate_source"] == "fallback"
-    assert 1 <= session["quoted_sompi"] - 12_500_000_000 <= 9999  # $12.50 / $0.10
+    assert 1 <= session["quoted_sompi"] - 12_500_000_000 <= 999_999  # $12.50 / $0.10
 
 
 async def test_quote_is_immutable_server_side(pay: PayHarness) -> None:
@@ -1079,9 +1081,33 @@ def test_check_verification_rejects_unknown_shapes(result: object) -> None:
     assert caught.value.status_code == 402
 
 
+def test_check_verification_falls_back_to_block_daa_score() -> None:
+    old = SimpleNamespace(**{**_result().__dict__, "block_daa_score": 1})
+    with pytest.raises(PayApiError) as caught:
+        check_verification(old, txid=_tx("r"), session=_session_model())
+    assert (caught.value.status_code, caught.value.code) == (402, "l1_tx_predates_session")
+    fresh = SimpleNamespace(**{**_result().__dict__, "block_daa_score": STUB_DAA})
+    check_verification(fresh, txid=_tx("r"), session=_session_model())
+
+
 def test_check_verification_accepts_exact_fresh_payment() -> None:
     check_verification(_result(min_block_daa_score=STUB_DAA), txid=_tx("r"), session=_session_model())
-    check_verification(_result(), txid=_tx("r"), session=_session_model(created_at_daa=None))
+
+
+@pytest.mark.parametrize(
+    ("result_overrides", "session_overrides", "status", "code"),
+    [
+        ({}, {}, 402, "l1_daa_score_missing"),  # no DAA on the verification result
+        ({"min_block_daa_score": STUB_DAA}, {"created_at_daa": None}, 503, "rpc_unavailable"),
+        ({}, {"created_at_daa": None}, 503, "rpc_unavailable"),
+    ],
+)
+def test_check_verification_fails_closed_without_freshness_proof(
+    result_overrides: dict[str, Any], session_overrides: dict[str, Any], status: int, code: str
+) -> None:
+    with pytest.raises(PayApiError) as caught:
+        check_verification(_result(**result_overrides), txid=_tx("r"), session=_session_model(**session_overrides))
+    assert (caught.value.status_code, caught.value.code) == (status, code)
 
 
 # ---------------------------------------------------------------- confirm: TN10 sandbox simulation
@@ -1256,6 +1282,9 @@ class UtxoEngine:
     async def utxos_for_address(self, address: str) -> list[dict[str, Any]]:
         return self.entries
 
+    async def virtual_daa_score(self) -> int:
+        return STUB_DAA
+
 
 def _utxo(txid: str, index: int, amount: int, daa: int = STUB_DAA + 10) -> dict[str, Any]:
     script = {"version": 0, "script": "20" + "11" * 32 + "ac"}
@@ -1295,3 +1324,118 @@ async def test_default_verifier_wiring_uses_the_node_utxo_index(
     settled = await client.post(f"/v1/pay/sessions/{session['session_id']}/confirm", json={"txid": txid})
     assert settled.status_code == 200, settled.text
     assert settled.json()["payout"]["payout_tx_ref"] == txid
+
+
+# ---------------------------------------------------------------- H1 round 2: fail-closed freshness
+
+
+async def test_l1_confirm_without_session_daa_fails_closed_503(pay: PayHarness) -> None:
+    session = await pay.create()
+    key = session_key(session["session_id"])
+    stored = PaySession.model_validate_json(await pay.redis.get(key)).model_copy(update={"created_at_daa": None})
+    await pay.redis.set(key, stored.model_dump_json(), ex=900)
+    txid = pay.pay(session, "no-session-daa", daa=1)
+    response = await pay.confirm(session["session_id"], {"txid": txid})
+    assert (response.status_code, response.json()["error"]) == (503, "rpc_unavailable")
+    assert pay.chain.calls == []
+    assert await pay.redis.get(txid_lock_key(txid)) is None
+    assert await pay.redis.get(shared_tx_lock_key(txid)) is None
+    assert await pay.redis.get(session_lock_key(session["session_id"])) is None
+    assert pay.executions == 0
+
+
+async def test_demo_simulation_still_works_without_session_daa(pay: PayHarness) -> None:
+    pay.engine.virtual_daa_error = RpcUnavailableError("node down")
+    session = await pay.create(demo=True)
+    assert session["created_at_daa"] is None
+    assert (await pay.confirm(session["session_id"], {"sandbox_simulate": True})).status_code == 200
+
+
+async def test_payment_without_daa_score_fails_closed(pay: PayHarness) -> None:
+    session = await pay.create()
+    txid = pay.pay(session, "no-result-daa", daa=None)
+    response = await pay.confirm(session["session_id"], {"txid": txid})
+    assert (response.status_code, response.json()["error"]) == (402, "l1_daa_score_missing")
+    assert pay.chain.locked_at_call == [(True, True)]
+    assert await pay.redis.get(txid_lock_key(txid)) is None
+    assert await pay.redis.get(shared_tx_lock_key(txid)) is None
+    assert await pay.redis.get(session_lock_key(session["session_id"])) is None
+    assert pay.executions == 0
+    pay.chain.accepted[txid] = (session["deposit_address"], session["quoted_sompi"], STUB_DAA)
+    assert (await pay.confirm(session["session_id"], {"txid": txid})).status_code == 200
+
+
+@pytest.mark.parametrize("old_daa", [1, 0, STUB_DAA - 1])
+async def test_old_utxo_cannot_settle_new_session(pay: PayHarness, old_daa: int) -> None:
+    session = await pay.create()
+    txid = pay.pay(session, f"old-{old_daa}", daa=old_daa)
+    response = await pay.confirm(session["session_id"], {"txid": txid})
+    assert (response.status_code, response.json()["error"]) == (402, "l1_tx_predates_session")
+    assert await pay.redis.get(txid_lock_key(txid)) is None
+    assert await pay.redis.get(shared_tx_lock_key(txid)) is None
+    assert await pay.redis.get(session_lock_key(session["session_id"])) is None
+    assert pay.executions == 0
+
+
+# ---------------------------------------------------------------- H1 round 2: unique active quotes
+
+
+def _nonce_sequence(monkeypatch: pytest.MonkeyPatch, values: list[int]) -> None:
+    pending = list(values)
+    monkeypatch.setattr(pay_checkout, "payment_nonce_sompi", lambda: pending.pop(0) if pending else 424_242)
+
+
+async def test_quote_reservation_is_held_for_the_session_lifetime(pay: PayHarness) -> None:
+    session = await pay.create()
+    key = active_quote_key(session["deposit_address"], session["quoted_sompi"])
+    assert await pay.redis.get(key) == session["session_id"]
+    assert 900 < await pay.redis.ttl(key) <= 900 + 3600
+
+
+async def test_rng_collision_is_retried_with_a_fresh_nonce(pay: PayHarness, monkeypatch: pytest.MonkeyPatch) -> None:
+    _nonce_sequence(monkeypatch, [7_777])
+    first = await pay.create()
+    assert first["quoted_sompi"] == 10_000_000_000 + 7_777
+    # The RNG returns the same nonce again; SET NX rejects it and the next fresh nonce is used.
+    _nonce_sequence(monkeypatch, [7_777, 7_777, 8_888])
+    second = await pay.create()
+    assert second["quoted_sompi"] == 10_000_000_000 + 8_888
+    assert second["deposit_address"] == first["deposit_address"]
+
+
+async def test_same_amount_on_another_deposit_address_may_share_a_nonce(
+    pay: PayHarness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(pay_checkout, "payment_nonce_sompi", lambda: 7_777)
+    first = await pay.create()
+    other = await pay.create(settlement_address=OTHER_ADDRESS)
+    assert other["quoted_sompi"] == first["quoted_sompi"]
+
+
+async def test_concurrent_sessions_never_share_a_quoted_amount(
+    pay: PayHarness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Odd draws all collide on nonce 5; even draws (the retries) get a fresh nonce each.
+    state = {"calls": 0, "fresh": 1_000}
+
+    def nonce() -> int:
+        state["calls"] += 1
+        if state["calls"] % 2 == 1:
+            return 5
+        state["fresh"] += 1
+        return state["fresh"]
+
+    monkeypatch.setattr(pay_checkout, "payment_nonce_sompi", nonce)
+    responses = await asyncio.gather(*(pay.client.post("/v1/pay/sessions", json=session_body()) for _ in range(12)))
+    assert all(r.status_code == 201 for r in responses), [r.text for r in responses]
+    quotes = [r.json()["quoted_sompi"] for r in responses]
+    assert len(set(quotes)) == len(quotes)
+
+
+async def test_quote_reservation_exhaustion_is_503(pay: PayHarness, monkeypatch: pytest.MonkeyPatch) -> None:
+    _nonce_sequence(monkeypatch, [31_337])
+    first = await pay.create()
+    monkeypatch.setattr(pay_checkout, "payment_nonce_sompi", lambda: 31_337)
+    response = await pay.client.post("/v1/pay/sessions", json=session_body())
+    assert (response.status_code, response.json()["error"]) == (503, "quote_unavailable")
+    assert await pay.redis.get(active_quote_key(first["deposit_address"], first["quoted_sompi"])) == first["session_id"]
