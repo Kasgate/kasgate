@@ -30,3 +30,6 @@ secrets/
 .DS_Store
 .idea/
 .vscode/
+
+# GateKeeper runtime data
+data/gatekeeper/

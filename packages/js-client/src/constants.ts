@@ -53,6 +53,14 @@ export const DEFAULT_UTXO_QUARANTINE_MS = 180_000;
 export const CHANNEL_SCHEME = "kasgate-channel-v1";
 export const HEADER_CHANNEL_VOUCHER = "X-KasGate-Channel-Voucher";
 export const CHANNEL_VOUCHER_TAG = "KasGate-Channel-Voucher-v1";
+/** BIP-340 tagged-hash tag of the `buyer_sig` of `POST /v1/channels` (same construction as the voucher digest). */
+export const CHANNEL_OPEN_TAG = "KasGate-Channel-Open-v1";
+/** First line of the signed channel-open message. */
+export const CHANNEL_OPEN_DOMAIN = "kasgate-channel-open-v1";
+/** Second line of the signed channel-open message. */
+export const CHANNEL_OPEN_NETWORK_LINE = "testnet-10";
+/** The gateway's slug rule (`SLUG_RE`): 3..64 characters of lowercase letters, digits and inner hyphens. */
+export const CHANNEL_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{1,62}[a-z0-9])$/;
 export const CHANNEL_SOURCE_SHA256 =
   "76c21489e2570db2bc0ade5c46e0f6d2e6d62ce0bc3789246b26a612c71a904a";
 export const CHANNEL_COMPILER_VERSION =

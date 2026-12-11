@@ -6,11 +6,16 @@
  * `kaspatest:` P2PK `treasury_address`.
  */
 
-import { secp256k1 } from "@noble/curves/secp256k1.js";
-import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
+import { schnorr, secp256k1 } from "@noble/curves/secp256k1.js";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex, concatBytes, hexToBytes, utf8ToBytes } from "@noble/hashes/utils.js";
 import type { ChannelParams } from "./channel.js";
 import {
   CHANNEL_COMPILER_VERSION,
+  CHANNEL_OPEN_DOMAIN,
+  CHANNEL_OPEN_NETWORK_LINE,
+  CHANNEL_OPEN_TAG,
+  CHANNEL_SLUG_RE,
   CHANNEL_MAX_MINER_FEE_SOMPI,
   CHANNEL_SOURCE_SHA256,
   CHANNEL_TIMEOUT_DAA,
@@ -22,6 +27,7 @@ import { ChannelNetworkError, ChannelProtocolError } from "./errors.js";
 import { decodeP2pkAddress } from "./keys.js";
 
 const HEX32_RE = /^[0-9a-f]{64}$/;
+const HEX64_RE = /^[0-9a-f]{128}$/;
 const MAINNET_NAMES: ReadonlySet<string> = new Set(["mainnet", "kaspa:mainnet"]);
 const TESTNET_NAMES: ReadonlySet<string> = new Set(["testnet-10", "kaspa:testnet-10"]);
 
@@ -32,6 +38,23 @@ export interface ChannelOpenIn {
   output_index: number;
   buyer_pubkey: string;
   capacity_sompi: bigint;
+  /** BIP-340 signature (128 lowercase hex) over `channelOpenDigest` of the fields above and `merchant_pubkey`. */
+  buyer_sig: string;
+  /** Sent only when present; the signature covers it exactly as sent (an empty last line when absent). */
+  merchant_pubkey?: string;
+  /** The `price_sompi` seen in `GET /v1/channels/params`; unsigned, the gateway rejects a mismatch. */
+  expected_price_sompi?: bigint;
+}
+
+/** The fields the `buyer_sig` of `POST /v1/channels` covers. */
+export interface ChannelOpenFields {
+  slug: string;
+  fundingTxid: string;
+  outputIndex: number;
+  buyerPubkey: string;
+  capacitySompi: bigint;
+  /** 64 lowercase hex exactly as the request sends it; leave out to send none (the signed last line is then empty). */
+  merchantPubkey?: string | undefined;
 }
 
 export interface VerifiedChannelParams {
@@ -174,23 +197,16 @@ export function verifyChannelParams(params: ChannelParams, options: VerifyChanne
   return { params, treasurySpk, merchantPubkey };
 }
 
-/** Strict `ChannelOpenIn`: exactly these five fields, validated. */
-export function channelOpenIn(input: {
-  slug: string;
-  fundingTxid: string;
-  outputIndex: number;
-  buyerPubkey: string;
-  capacitySompi: bigint;
-}): ChannelOpenIn {
-  const { slug, fundingTxid, outputIndex, buyerPubkey, capacitySompi } = input;
-  if (typeof slug !== "string" || slug.length < 1 || slug.length > 64) {
-    throw new ChannelProtocolError("ChannelOpenIn.slug must be 1..64 characters");
+function validateOpenFields(fields: ChannelOpenFields): void {
+  const { slug, fundingTxid, outputIndex, buyerPubkey, capacitySompi, merchantPubkey } = fields;
+  if (typeof slug !== "string" || !CHANNEL_SLUG_RE.test(slug)) {
+    throw new ChannelProtocolError("ChannelOpenIn.slug must match ^[a-z0-9](?:[a-z0-9-]{1,62}[a-z0-9])$");
   }
   if (typeof fundingTxid !== "string" || !HEX32_RE.test(fundingTxid)) {
     throw new ChannelProtocolError("ChannelOpenIn.funding_txid must be 32-byte lowercase hex");
   }
-  if (!Number.isInteger(outputIndex) || outputIndex < 0 || outputIndex > 2 ** 32 - 1) {
-    throw new ChannelProtocolError("ChannelOpenIn.output_index must be 0..2**32-1");
+  if (typeof outputIndex !== "number" || !Number.isInteger(outputIndex) || outputIndex < 0 || outputIndex > 2 ** 32 - 1) {
+    throw new ChannelProtocolError("ChannelOpenIn.output_index must be an integer 0..2**32-1");
   }
   if (typeof buyerPubkey !== "string" || !HEX32_RE.test(buyerPubkey)) {
     throw new ChannelProtocolError("ChannelOpenIn.buyer_pubkey must be 32-byte lowercase hex");
@@ -198,26 +214,115 @@ export function channelOpenIn(input: {
   if (typeof capacitySompi !== "bigint" || capacitySompi < 1n || capacitySompi > MAX_SCRIPT_INT) {
     throw new ChannelProtocolError("ChannelOpenIn.capacity_sompi must be a bigint 1..2**63-1");
   }
+  if (merchantPubkey !== undefined && (typeof merchantPubkey !== "string" || !HEX32_RE.test(merchantPubkey))) {
+    throw new ChannelProtocolError("ChannelOpenIn.merchant_pubkey must be 32-byte lowercase hex");
+  }
+}
+
+/**
+ * The message the buyer signs to register a channel: eight lines joined by LF (no extra trailing LF):
+ * `kasgate-channel-open-v1`, `testnet-10`, slug, funding_txid, output_index (decimal), buyer_pubkey, capacity_sompi
+ * (decimal) and merchant_pubkey (64 lowercase hex exactly as the request sends it, or an EMPTY line when it sends none,
+ * so the message then ends with one LF). Every field is validated first, so no value can contain an LF.
+ */
+export function channelOpenMessage(fields: ChannelOpenFields): Uint8Array {
+  validateOpenFields(fields);
+  return utf8ToBytes(
+    [
+      CHANNEL_OPEN_DOMAIN,
+      CHANNEL_OPEN_NETWORK_LINE,
+      fields.slug,
+      fields.fundingTxid,
+      String(fields.outputIndex),
+      fields.buyerPubkey,
+      fields.capacitySompi.toString(),
+      fields.merchantPubkey ?? "",
+    ].join("\n"),
+  );
+}
+
+/** `SHA256(SHA256(tag) || SHA256(tag) || message)` with tag `KasGate-Channel-Open-v1` (the voucher digest construction). */
+export function channelOpenDigest(fields: ChannelOpenFields): Uint8Array {
+  const tagHash = sha256(utf8ToBytes(CHANNEL_OPEN_TAG));
+  return sha256(concatBytes(tagHash, tagHash, channelOpenMessage(fields)));
+}
+
+/** What produces the `buyer_sig`: the `ChannelSigner` (or any object with these two members). */
+export interface ChannelOpenSigner {
+  readonly publicKey: Uint8Array;
+  signChannelOpenDigest(digest: Uint8Array): Uint8Array | Promise<Uint8Array>;
+}
+
+/**
+ * Strict `ChannelOpenIn`: every field validated. `buyerSig` is required (128 lowercase hex); `merchantPubkey` is left out of the
+ * body when absent; `expectedPriceSompi` is an integer bigint (the params price).
+ */
+export function channelOpenIn(input: ChannelOpenFields & { buyerSig: string; expectedPriceSompi?: bigint | undefined }): ChannelOpenIn {
+  validateOpenFields(input);
+  const { slug, fundingTxid, outputIndex, buyerPubkey, capacitySompi, merchantPubkey, buyerSig, expectedPriceSompi } = input;
+  if (typeof buyerSig !== "string" || !HEX64_RE.test(buyerSig)) {
+    throw new ChannelProtocolError("ChannelOpenIn.buyer_sig must be 64-byte lowercase hex");
+  }
+  if (expectedPriceSompi !== undefined && (typeof expectedPriceSompi !== "bigint" || expectedPriceSompi < 1n || expectedPriceSompi > MAX_SCRIPT_INT)) {
+    throw new ChannelProtocolError("ChannelOpenIn.expected_price_sompi must be a bigint 1..2**63-1");
+  }
   return Object.freeze({
     slug,
     funding_txid: fundingTxid,
     output_index: outputIndex,
     buyer_pubkey: buyerPubkey,
     capacity_sompi: capacitySompi,
+    buyer_sig: buyerSig,
+    ...(merchantPubkey === undefined ? {} : { merchant_pubkey: merchantPubkey }),
+    ...(expectedPriceSompi === undefined ? {} : { expected_price_sompi: expectedPriceSompi }),
   });
 }
 
-/** JSON text of a `ChannelOpenIn`; the capacity is written as an exact integer literal (never a rounded double). */
+/**
+ * Sign the channel-open digest with `signer` and build the `ChannelOpenIn`. The signature is verified against the buyer
+ * key before it is returned, and the buyer key must be the signer's key: a wrong or malformed signature never leaves here.
+ */
+export async function signChannelOpenIn(
+  signer: ChannelOpenSigner,
+  input: ChannelOpenFields & { expectedPriceSompi?: bigint | undefined },
+): Promise<ChannelOpenIn> {
+  const digest = channelOpenDigest(input); // validates every field first
+  if (bytesToHex(signer.publicKey) !== input.buyerPubkey) {
+    throw new ChannelProtocolError("buyer_pubkey is not the public key of the signing key");
+  }
+  let signature: Uint8Array;
+  try {
+    signature = await signer.signChannelOpenDigest(digest);
+  } catch (cause) {
+    throw new ChannelProtocolError("the signer could not sign the channel registration", { cause });
+  }
+  if (!(signature instanceof Uint8Array) || signature.length !== 64 || !schnorr.verify(signature, digest, hexToBytes(input.buyerPubkey))) {
+    throw new ChannelProtocolError("the signer returned an invalid BIP-340 signature for the channel registration; nothing was sent");
+  }
+  return channelOpenIn({ ...input, buyerSig: bytesToHex(signature) });
+}
+
+/** JSON text of a `ChannelOpenIn`; sompi amounts are written as exact integer literals (never a rounded double). */
 export function serializeChannelOpenIn(body: ChannelOpenIn): string {
   return (
     `{"slug":${JSON.stringify(body.slug)},"funding_txid":${JSON.stringify(body.funding_txid)},` +
     `"output_index":${body.output_index},"buyer_pubkey":${JSON.stringify(body.buyer_pubkey)},` +
-    `"capacity_sompi":${body.capacity_sompi.toString()}}`
+    `"capacity_sompi":${body.capacity_sompi.toString()},"buyer_sig":${JSON.stringify(body.buyer_sig)}` +
+    (body.merchant_pubkey === undefined ? "" : `,"merchant_pubkey":${JSON.stringify(body.merchant_pubkey)}`) +
+    (body.expected_price_sompi === undefined ? "" : `,"expected_price_sompi":${body.expected_price_sompi.toString()}`) +
+    "}"
   );
 }
 
-/** `{channel_id}` of a 201 answer; unknown fields are ignored. */
-export function parseChannelOpenResponse(text: string): string {
+/** `{channel_id, slug, price_sompi}` of a 201 answer; `slug` and `price_sompi` are as sent (unchecked, `undefined` when absent). */
+export interface ChannelOpenAnswer {
+  channelId: string;
+  slug: unknown;
+  priceSompi: unknown;
+}
+
+/** Parse a 201 answer: `channel_id` must be 32-byte lowercase hex; `slug`/`price_sompi` are returned for the echo check. */
+export function parseChannelOpenAnswer(text: string): ChannelOpenAnswer {
   let body: unknown;
   try {
     body = JSON.parse(text);
@@ -227,7 +332,25 @@ export function parseChannelOpenResponse(text: string): string {
   if (!isRecord(body) || typeof body.channel_id !== "string" || !HEX32_RE.test(body.channel_id)) {
     throw new ChannelProtocolError("malformed POST /v1/channels answer");
   }
-  return body.channel_id;
+  return { channelId: body.channel_id, slug: body.slug, priceSompi: body.price_sompi };
+}
+
+/** `{channel_id}` of a 201 answer; unknown fields are ignored (see `parseChannelOpenAnswer` for slug and price). */
+export function parseChannelOpenResponse(text: string): string {
+  return parseChannelOpenAnswer(text).channelId;
+}
+
+/** The recorded channel's `slug` and `price_sompi` in a `409 channel_exists` body (also under `detail`); `undefined` when absent. */
+export function parseRecordedChannelEcho(text: string): { slug: unknown; priceSompi: unknown } {
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    return { slug: undefined, priceSompi: undefined };
+  }
+  if (isRecord(body) && isRecord(body.detail)) body = body.detail;
+  if (!isRecord(body)) return { slug: undefined, priceSompi: undefined };
+  return { slug: body.slug, priceSompi: body.price_sompi };
 }
 
 export function hexOf(bytes: Uint8Array): string {

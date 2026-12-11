@@ -13,7 +13,8 @@
  */
 
 import { type BuyerKey } from "./keys.js";
-import { bytesToHex } from "@noble/hashes/utils.js";
+import { schnorr } from "@noble/curves/secp256k1.js";
+import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
 import { fitsCapacity } from "./channel.js";
 import { type ChannelChain } from "./channel-chain.js";
 import {
@@ -28,10 +29,12 @@ import {
   type ChannelOpenIn,
   type VerifiedChannelParams,
   channelOpenIn,
-  parseChannelOpenResponse,
+  parseChannelOpenAnswer,
   parseChannelParams,
+  parseRecordedChannelEcho,
   resolveChannelNetwork,
   serializeChannelOpenIn,
+  signChannelOpenIn,
   verifyChannelParams,
 } from "./channel-params.js";
 import { type ChannelOpenRecord, type ChannelStore, withStoreLock } from "./channel-store.js";
@@ -44,6 +47,7 @@ import {
   CHANNEL_OPEN_RETRY_MS,
   DEFAULT_MAX_NETWORK_FEE_SOMPI,
   DEFAULT_MAX_PRICE_SOMPI,
+  CHANNEL_SLUG_RE,
   MAX_SCRIPT_INT,
 } from "./constants.js";
 import {
@@ -128,6 +132,14 @@ export function createKeySigner(kaspa: KaspaChannelWasm, key: BuyerKey): Channel
         (privateKey as { free?: () => void }).free?.(); // release the secret held in WASM memory
       }
     },
+    signChannelOpenDigest(digest) {
+      const secret = hexToBytes(key.exportSecretHex());
+      try {
+        return schnorr.sign(digest, secret); // BIP-340 with fresh auxiliary randomness
+      } finally {
+        secret.fill(0);
+      }
+    },
   };
 }
 
@@ -187,6 +199,9 @@ export class ChannelBuyer {
     }
     if (!options.signer.address.startsWith("kaspatest:")) {
       throw new ConfigurationError("the funding signer must be a kaspatest: address (channels-v1 is testnet-10 only)");
+    }
+    if (typeof options.signer.signChannelOpenDigest !== "function") {
+      throw new ConfigurationError("the funding signer must implement signChannelOpenDigest (the buyer_sig of POST /v1/channels is required)");
     }
     if (options.signer.publicKey.length !== 32) {
       throw new ConfigurationError("the funding signer publicKey must be a 32-byte x-only key");
@@ -249,8 +264,9 @@ export class ChannelBuyer {
   }
 
   async #open(slug: string, capacitySompi: bigint): Promise<ChannelOpenRecord> {
-    if (typeof slug !== "string" || slug.length < 1 || slug.length > 64) {
-      throw new ConfigurationError("slug must be 1..64 characters");
+    if (typeof slug !== "string" || !CHANNEL_SLUG_RE.test(slug)) {
+      // checked before anything is funded: the registration signature covers the slug
+      throw new ConfigurationError("slug must match ^[a-z0-9](?:[a-z0-9-]{1,62}[a-z0-9])$");
     }
     if (typeof capacitySompi !== "bigint" || capacitySompi < 1n || capacitySompi > MAX_SCRIPT_INT) {
       throw new ConfigurationError("capacitySompi must be a positive bigint");
@@ -268,6 +284,10 @@ export class ChannelBuyer {
     }
     const verified = await this.fetchParams(slug);
     const params = verified.params;
+    if (typeof params.merchant_pubkey !== "string" || !/^[0-9a-f]{64}$/.test(params.merchant_pubkey)) {
+      // sent in the registration and signed as its last line: refuse a malformed key before anything is funded
+      throw new ChannelProtocolError("gateway merchant_pubkey must be 64 lowercase hex characters; nothing was funded");
+    }
     const maxSpend = this.#o.maxSpendPerCallSompi ?? DEFAULT_MAX_PRICE_SOMPI;
     if (params.price_sompi > maxSpend) {
       throw new ChannelCapacityError(`price ${params.price_sompi} sompi exceeds maxSpendPerCallSompi ${maxSpend}; not opening a channel`);
@@ -448,14 +468,28 @@ export class ChannelBuyer {
     }
   }
 
-  /** `POST /v1/channels` with the not_found_retry 409 retry (4 tries, 3 s apart). `409 channel_exists` = already registered. */
+  /**
+   * `POST /v1/channels` with a buyer-signed body and the not_found_retry 409 retry (4 tries, 3 s apart).
+   *
+   * The body carries `buyer_sig` (BIP-340 over the `channel_open_digest` of exactly the fields sent),
+   * `expected_price_sompi` (the price seen in the params snapshot, `record.price_sompi`) and `merchant_pubkey`: the key of
+   * the params snapshot stored with the record (`record.params`), i.e. the key the channel was compiled and funded with, so
+   * `recover` sends the same key. `GET /v1/channels/params` returns it on every endpoint (a per-channel key on a Private 402
+   * endpoint, the static key otherwise), so it is always sent and signed as the last line. A malformed value throws before
+   * anything is signed or sent. The answer must echo what was asked: a 201 `{channel_id, slug, price_sompi}` and a
+   * `409 channel_exists` (`slug` and `price_sompi` of the recorded channel) are accepted only when slug and price equal the
+   * requested slug and the params price. Anything else throws `ChannelProtocolError` before any voucher can be signed, and
+   * the funded channel stays recorded locally (status `funded`) so it can be refunded after the timeout.
+   */
   async #register(record: ChannelOpenRecord): Promise<string> {
-    const body: ChannelOpenIn = channelOpenIn({
+    const body: ChannelOpenIn = await signChannelOpenIn(this.#o.signer, {
       slug: record.slug,
       fundingTxid: record.funding_txid,
       outputIndex: record.output_index,
       buyerPubkey: record.buyer_pubkey,
       capacitySompi: record.capacity_sompi,
+      merchantPubkey: record.params.merchant_pubkey,
+      expectedPriceSompi: record.price_sompi,
     });
     const json = serializeChannelOpenIn(body);
     for (let attempt = 0; attempt < CHANNEL_OPEN_RETRIES; attempt += 1) {
@@ -474,9 +508,18 @@ export class ChannelBuyer {
           { cause },
         );
       }
-      if (response.status === 201) return parseChannelOpenResponse(text);
+      if (response.status === 201) {
+        const answer = parseChannelOpenAnswer(text);
+        this.#checkRegistrationEcho(record, answer.slug, answer.priceSompi);
+        return answer.channelId;
+      }
       const error = gatewayError(response, text, `POST ${CHANNELS_PATH}`);
-      if (response.status === 409 && error.code === "channel_exists") return record.covenant_id;
+      if (response.status === 409 && error.code === "channel_exists") {
+        // Idempotent success only for the SAME slug and price: the recorded channel must be the one this buyer asked for.
+        const recorded = parseRecordedChannelEcho(text);
+        this.#checkRegistrationEcho(record, recorded.slug, recorded.priceSompi);
+        return record.covenant_id;
+      }
       if (response.status === 409 && error.code === "not_found_retry" && attempt + 1 < CHANNEL_OPEN_RETRIES) {
         await this.#sleep(CHANNEL_OPEN_RETRY_MS);
         continue;
@@ -489,5 +532,23 @@ export class ChannelBuyer {
       );
     }
     throw new ChannelProtocolError("POST /v1/channels did not complete");
+  }
+
+  /** The gateway's recorded slug and price must equal the requested slug and the params price (strict: a string and a safe integer). */
+  #checkRegistrationEcho(record: ChannelOpenRecord, slug: unknown, priceSompi: unknown): void {
+    const kept = `the funded channel ${record.covenant_id} is recorded locally (status funded) and can be refunded after the timeout`;
+    if (slug === undefined || slug === null || priceSompi === undefined || priceSompi === null) {
+      throw new ChannelProtocolError(`the gateway did not report the registered channel's slug and price_sompi; refusing to send vouchers; ${kept}`);
+    }
+    if (typeof slug !== "string" || slug !== record.slug) {
+      throw new ChannelProtocolError(
+        `the gateway registered channel ${record.covenant_id} under slug ${JSON.stringify(slug)}, not the requested ${JSON.stringify(record.slug)}; refusing to send vouchers; ${kept}`,
+      );
+    }
+    if (typeof priceSompi !== "number" || !Number.isSafeInteger(priceSompi) || BigInt(priceSompi) !== record.price_sompi) {
+      throw new ChannelProtocolError(
+        `the gateway registered channel ${record.covenant_id} at price_sompi ${JSON.stringify(priceSompi)}, but the channel params said ${record.price_sompi}; refusing to send vouchers; ${kept}`,
+      );
+    }
   }
 }

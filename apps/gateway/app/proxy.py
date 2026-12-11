@@ -79,7 +79,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from app.channel_gateway import channel_offer_for, channel_rejection, channels_accepted_on, snapshot_of
+from app.channel_gateway import (
+    channel_offer_for,
+    channel_rejection,
+    channel_snapshot_offer,
+    channels_accepted_on,
+    snapshot_of,
+)
 from app.channels import ChannelError, VoucherRejected, check_voucher, decode_voucher_header
 from app.config import Settings, get_settings
 from app.deps import (
@@ -109,6 +115,7 @@ from app.models import (
     TRIAL_CALL_REFUNDED,
     TRIAL_CALL_USED,
     Channel,
+    ChannelStatus,
     Endpoint,
     Merchant,
     PrepaidBalance,
@@ -248,6 +255,30 @@ DELIVERY_OUTCOME_DEAD_LETTER_KEY: Final = "kasgate:deadletter:delivery-outcomes"
 MAX_REQUEST_BODY_BYTES: Final = 10 * 1024 * 1024
 MAX_RESPONSE_BODY_BYTES: Final = 32 * 1024 * 1024
 USD_QUANTUM: Final = Decimal("0.00000001")
+# A Cloudflare challenge in front of the seller's API (bot fight mode, a managed or JS challenge, a WAF challenge
+# rule): Cloudflare marks every challenge response it serves with this header. Its page is Cloudflare's, not the
+# seller's answer, so after payment it counts as a failed delivery (see is_upstream_challenge).
+HEADER_CF_MITIGATED: Final = "cf-mitigated"
+CF_MITIGATED_CHALLENGE: Final = "challenge"
+# A Cloudflare edge BLOCK page (a WAF / IP / country block, error 1020 and friends) carries no cf-mitigated header, so
+# it is recognised only by every one of: status 403, "Server: cloudflare", an HTML content type, a small body, and at
+# least CF_BLOCK_MIN_MARKERS distinct markers the edge's own page emits, one of them a structural element id (see
+# is_cloudflare_block_page). The body is already buffered under MAX_RESPONSE_BODY_BYTES; a larger one is not inspected.
+CF_BLOCK_STATUS: Final = 403
+CF_BLOCK_SERVER: Final = "cloudflare"
+CF_BLOCK_MAX_BODY_BYTES: Final = 64 * 1024
+CF_BLOCK_MIN_MARKERS: Final = 3
+CF_BLOCK_STRUCTURAL_MARKERS: Final = (
+    re.compile(r"""id\s*=\s*["']cf-wrapper["']"""),
+    re.compile(r"""id\s*=\s*["']cf-error-details["']"""),
+)
+CF_BLOCK_TEXT_MARKERS: Final = (
+    re.compile(r"<title>\s*attention required!? \|\s*cloudflare\s*</title>"),
+    re.compile(r"sorry, you have been blocked"),
+    re.compile(r"""class\s*=\s*["'][^"']*\bcf-error-code\b"""),
+    re.compile(r"/cdn-cgi/styles/cf\.errors\.css"),
+    re.compile(r"cloudflare ray id:"),
+)
 PROXIED_METHODS: Final = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
 
 # Request headers that are never copied to the upstream: identity of the payer, framing, and hop-by-hop fields.
@@ -596,6 +627,44 @@ class UpstreamResult:
     body: bytes
 
 
+def is_upstream_challenge(headers: httpx.Headers) -> bool:
+    """True when the upstream response is a Cloudflare challenge, not the seller's own answer.
+
+    The only signal is Cloudflare's `cf-mitigated: challenge` response header (name case-insensitive, value trimmed
+    and case-insensitive, any one copy). Status and body are never used on their own: a seller's own 403, or a
+    body that merely reads "Just a moment...", is the seller's answer and is relayed as such.
+    """
+    return any(value.strip().lower() == CF_MITIGATED_CHALLENGE for value in headers.get_list(HEADER_CF_MITIGATED))
+
+
+def is_cloudflare_block_page(status_code: int, headers: httpx.Headers, body: bytes) -> bool:
+    """True when the upstream response is Cloudflare's own edge block page, not the seller's answer.
+
+    Narrow on purpose, every condition must hold: status 403; "Server: cloudflare" (any one copy, case-insensitive);
+    media type text/html; a body of at most CF_BLOCK_MAX_BODY_BYTES (the real page is a few KB; a bigger page is a
+    site's own); and at least CF_BLOCK_MIN_MARKERS distinct markers from the page the edge itself renders, including
+    at least one of its structural ids (id="cf-wrapper" / id="cf-error-details"). A plain 403, a seller's page behind
+    Cloudflare, or a page that merely says "Cloudflare" or "Sorry, you have been blocked" is the seller's answer.
+    """
+    if status_code != CF_BLOCK_STATUS or len(body) > CF_BLOCK_MAX_BODY_BYTES:
+        return False
+    if not any(value.strip().lower() == CF_BLOCK_SERVER for value in headers.get_list("server")):
+        return False
+    content_type = headers.get("content-type", "")
+    if content_type.split(";", 1)[0].strip().lower() != "text/html":
+        return False
+    text = body.decode("utf-8", errors="replace").lower()
+    if not any(marker.search(text) for marker in CF_BLOCK_STRUCTURAL_MARKERS):
+        return False
+    found = sum(1 for marker in (*CF_BLOCK_STRUCTURAL_MARKERS, *CF_BLOCK_TEXT_MARKERS) if marker.search(text))
+    return found >= CF_BLOCK_MIN_MARKERS
+
+
+def _cf_ray(headers: httpx.Headers) -> str:
+    """The cf-ray header for the warning log, bounded; never any body."""
+    return str(headers.get("cf-ray", "-"))[:64]
+
+
 async def _call_upstream(client: httpx.AsyncClient, method: str, prepared: PreparedUpstream) -> UpstreamResult:
     try:
         async with asyncio.timeout(get_settings().upstream_timeout_seconds):
@@ -604,6 +673,13 @@ async def _call_upstream(client: httpx.AsyncClient, method: str, prepared: Prepa
             )
             response = await client.send(request, stream=True, follow_redirects=False)
             try:
+                if is_upstream_challenge(response.headers):
+                    # Not the seller's answer: the same failure as an unreachable upstream (connect_error, no
+                    # status), so it is refunded, credited and redeliverable exactly like one. Body not read.
+                    raise UpstreamFailedError(
+                        f"upstream answered HTTP {response.status_code} with a Cloudflare challenge "
+                        f"({HEADER_CF_MITIGATED}: {CF_MITIGATED_CHALLENGE}, cf-ray {_cf_ray(response.headers)})"
+                    )
                 chunks: list[bytes] = []
                 size = 0
                 async for chunk in response.aiter_bytes():
@@ -615,6 +691,13 @@ async def _call_upstream(client: httpx.AsyncClient, method: str, prepared: Prepa
                             status_code=response.status_code,
                         )
                     chunks.append(chunk)
+                body = b"".join(chunks)
+                if is_cloudflare_block_page(response.status_code, response.headers, body):
+                    # Cloudflare's edge block page, not the seller's answer: treated exactly like a challenge.
+                    raise UpstreamFailedError(
+                        f"upstream answered HTTP {response.status_code} with a Cloudflare block page "
+                        f"(cf-ray {_cf_ray(response.headers)}, {len(body)} bytes)"
+                    )
             finally:
                 await response.aclose()
     except (TimeoutError, httpx.TimeoutException) as exc:
@@ -628,7 +711,7 @@ async def _call_upstream(client: httpx.AsyncClient, method: str, prepared: Prepa
             for name, value in response.headers.multi_items()
             if name.lower() not in _DROPPED_RESPONSE_HEADERS
         ],
-        body=b"".join(chunks),
+        body=body,
     )
 
 
@@ -2884,6 +2967,29 @@ async def _channel_failure(
     return channel_rejection(reason, message, offer)
 
 
+async def _channel_chain_state(
+    engine: PaymentVerifier, script_public_key: str, funding_tx_id: str, output_index: int, *, check_funding: bool
+) -> tuple[int, bool]:
+    """(virtual DAA score, funding output still unspent), the two node reads made concurrently.
+
+    `check_funding=False` (the row is already closed or refunded; `check_voucher` refuses it) skips the UTXO read.
+    Raises the first failure (`PaymentVerificationError` for the node, `ValueError` for a stored script without an
+    address) after both reads have finished, so no failure is left unobserved.
+    """
+    if not check_funding:
+        return await engine.virtual_daa_score(), True
+    daa, unspent = await asyncio.gather(
+        engine.virtual_daa_score(),
+        engine.channel_funding_unspent(script_public_key, funding_tx_id, output_index),
+        return_exceptions=True,
+    )
+    if isinstance(daa, BaseException):
+        raise daa
+    if isinstance(unspent, BaseException):
+        raise unspent
+    return daa, unspent
+
+
 async def _pay_with_channel(
     request: Request,
     session: AsyncSession,
@@ -2896,6 +3002,11 @@ async def _pay_with_channel(
     header: str,
 ) -> Response:
     """Accept one voucher under a row lock (02's `check_voucher`), COMMIT it, then forward.
+
+    Channel red-team finding 5: before the row lock, the channel's funding output is checked in the node's UTXO index
+    (one call, concurrent with the virtual DAA read), so a channel that is already closed or refunded on chain gets
+    402 `channel_not_open` without waiting for the 60 s watcher. A node failure is 503 (fail closed), like the DAA.
+    Finding 6: a rejection on an existing channel quotes that channel's snapshot increment.
 
     An upstream 5xx or failure never rolls the voucher back. No settlement or prepaid debit is written.
     After a successful commit, a channel-paid kasgate-receipt-v1 is attached (header or trailer); a failed
@@ -2916,10 +3027,52 @@ async def _pay_with_channel(
     except RequestRejectedError as exc:
         return _error(exc.status_code, exc.error, exc.message)
     try:
-        current_daa = await engine.virtual_daa_score()
+        funding = (
+            await session.execute(
+                select(
+                    Channel.slug,
+                    Channel.script_public_key,
+                    Channel.funding_tx_id,
+                    Channel.output_index,
+                    Channel.price_sompi,
+                    Channel.status,
+                ).where(Channel.covenant_id == voucher.covenant_id)
+            )
+        ).one_or_none()
+    except SQLAlchemyError:
+        await session.rollback()
+        logger.exception("channel lookup failed")
+        return _error(503, "service_unavailable", "channel store is temporarily unavailable")
+    if funding is None or funding.slug != slug:
+        await session.rollback()
+        return await _channel_failure(
+            request, redis, offer, "channel_not_found", "no channel with this covenant_id for this endpoint"
+        )
+    try:
+        current_daa, unspent = await _channel_chain_state(
+            engine,
+            funding.script_public_key,
+            funding.funding_tx_id,
+            funding.output_index,
+            check_funding=funding.status is ChannelStatus.OPEN,
+        )
     except PaymentVerificationError as exc:
-        logger.warning("channel voucher: virtual DAA unavailable: %s", exc.message)
+        await session.rollback()
+        logger.warning("channel voucher: node unavailable: %s", exc.message)
         return _error(503, "rpc_unavailable", "the Kaspa node is temporarily unavailable")
+    except ValueError:
+        await session.rollback()
+        logger.exception("channel voucher: stored script of %s has no address", voucher.covenant_id)
+        return _error(503, "service_unavailable", "channel store is temporarily unavailable")
+    if not unspent:
+        await session.rollback()
+        return await _channel_failure(
+            request,
+            redis,
+            channel_snapshot_offer(offer, funding.price_sompi),
+            "channel_not_open",
+            "the channel's funding output is already spent on chain (closed or refunded)",
+        )
 
     try:
         channel = (
@@ -2933,8 +3086,9 @@ async def _pay_with_channel(
         try:
             accepted = check_voucher(snapshot_of(channel), voucher, channel.price_sompi, current_daa)
         except VoucherRejected as exc:
+            snapshot_offer = channel_snapshot_offer(offer, channel.price_sompi)
             await session.rollback()
-            return await _channel_failure(request, redis, offer, exc.code, exc.detail)
+            return await _channel_failure(request, redis, snapshot_offer, exc.code, exc.detail)
         channel.last_sequence = accepted.sequence
         channel.last_settled_sompi = accepted.settled_sompi
         channel.last_voucher_sig = accepted.sig
