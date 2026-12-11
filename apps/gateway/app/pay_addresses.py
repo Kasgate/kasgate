@@ -15,6 +15,7 @@ Nothing here signs, submits or moves funds. Testnet-10 only: mainnet `kaspa:` ad
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import re
 import unicodedata
@@ -42,6 +43,8 @@ SUPPORTED_RAILS: frozenset[tuple[SettlementAsset, SettlementChain]] = frozenset(
 
 TESTNET_10: Final = "kaspa:testnet-10"
 MAX_INPUT_CHARS: Final = 128
+MAX_SOMPI: Final = (1 << 64) - 1
+DEFAULT_TIMEOUT_S: Final = 15.0
 
 _SETTLEMENT_ASSETS: Final[frozenset[str]] = frozenset(get_args(SettlementAsset))
 _SETTLEMENT_CHAINS: Final[frozenset[str]] = frozenset(get_args(SettlementChain))
@@ -78,6 +81,9 @@ class L1SettlementVerification(BaseModel):
     `confirmations_or_accepted` is True when the node's UTXO index (which only ever holds outputs of transactions
     accepted by consensus) showed the paying output: a boolean "accepted by the chain" flag, because the gateway's
     engine models acceptance as a boolean and never exposes a confirmation count.
+
+    `min_block_daa_score` is the smallest `blockDaaScore` among the matched outputs paying `expected_address`, or None
+    when none of them reports one (or when nothing matched).
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
@@ -88,6 +94,7 @@ class L1SettlementVerification(BaseModel):
     expected_address: str
     confirmations_or_accepted: bool
     reason: str
+    min_block_daa_score: int | None = None
 
 
 # ---------------------------------------------------------------------------------------------- input hygiene
@@ -246,7 +253,12 @@ def keccak256(data: bytes) -> bytes:
 
 
 _EVM_RE: Final = re.compile(r"^0x[0-9a-fA-F]{40}$")
-_EVM_REFUSED: Final = {"0" * 40: "zero_address", "0" * 36 + "dead": "burn_address"}
+_EVM_REFUSED: Final = {
+    **{f"{n:040x}": "zero_address" for n in range(10)},  # the zero address and the precompiles 0x01..0x09
+    "0" * 36 + "dead": "burn_address",
+    "dead" + "0" * 36: "burn_address",
+    "f" * 40: "burn_address",
+}
 
 
 def eip55_checksum(address_hex: str) -> str:
@@ -281,7 +293,17 @@ _TRON_VERSION: Final = 0x41
 _TRON_REFUSED: Final = {
     bytes([_TRON_VERSION]) + b"\x00" * 20: "zero_address",
     bytes([_TRON_VERSION]) + b"\x00" * 18 + b"\xde\xad": "burn_address",
+    bytes([_TRON_VERSION]) + bytes.fromhex("77944d19c052b73ee2286823aa83f8138cb7032f"): "burn_address",
 }
+_SOLANA_REFUSED: Final = frozenset(
+    {
+        "11111111111111111111111111111111",  # System Program
+        "1nc1nerator11111111111111111111111111111111",  # Incinerator
+        "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",  # SPL Token
+        "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",  # Token-2022
+        "Sysvar1111111111111111111111111111111111111",  # Sysvar cluster
+    }
+)
 
 
 def _base58_decode(value: str) -> bytes | None:
@@ -304,6 +326,8 @@ def _validate_solana(address: str) -> str:
         raise SettlementAddressError("invalid_payload_length", "a Solana address decodes to exactly 32 bytes")
     if not any(raw):
         raise SettlementAddressError("zero_address", "the Solana system program address is not a settlement target")
+    if address in _SOLANA_REFUSED:
+        raise SettlementAddressError("burn_address", "this Solana program or burn address is not a settlement target")
     return address
 
 
@@ -340,13 +364,13 @@ def validate_settlement_address(
     address = _check_text(address, "address")
     network = _check_text(network, "network")
     if asset not in _SETTLEMENT_ASSETS:
-        raise SettlementAddressError("unsupported_asset", f"unsupported settlement asset: {asset}")
+        raise SettlementAddressError("unsupported_asset", "unsupported settlement asset")
     if chain not in _SETTLEMENT_CHAINS:
-        raise SettlementAddressError("unsupported_chain", f"unsupported settlement chain: {chain}")
+        raise SettlementAddressError("unsupported_chain", "unsupported settlement chain")
     if (asset, chain) not in SUPPORTED_RAILS:
-        raise SettlementAddressError("unsupported_rail", f"{asset} on {chain} is not a supported settlement rail")
+        raise SettlementAddressError("unsupported_rail", "this asset and chain pair is not a supported settlement rail")
     if network not in _KASPA_HRP_BY_NETWORK:
-        raise SettlementAddressError("unsupported_network", f"unsupported network {network}; only {TESTNET_10}")
+        raise SettlementAddressError("unsupported_network", "unsupported network; only kaspa:testnet-10 is supported")
     if chain == "kaspa":
         canonical = _validate_kaspa(address, network)
     elif chain in {"base", "bnb"}:
@@ -363,21 +387,36 @@ def validate_settlement_address(
 # ---------------------------------------------------------------------------------------------- L1 verification
 
 
+def _safe_echo(value: object) -> str:
+    """Echo an input only when it is a short string; anything else (including huge attacker strings) becomes ''."""
+    return value if isinstance(value, str) and len(value) <= MAX_INPUT_CHARS else ""
+
+
 def _result(
-    reason: str, txid: object, expected_address: object, *, paid_sompi: int = 0, accepted: bool = False
+    reason: str,
+    txid: object,
+    expected_address: object,
+    *,
+    paid_sompi: int = 0,
+    accepted: bool = False,
+    min_block_daa_score: int | None = None,
 ) -> L1SettlementVerification:
     return L1SettlementVerification(
         verified=reason == "verified",
-        txid=txid if isinstance(txid, str) else "",
+        txid="" if reason == "invalid_txid" else _safe_echo(txid),
         paid_sompi=paid_sompi,
-        expected_address=expected_address if isinstance(expected_address, str) else "",
+        expected_address="" if reason == "invalid_expected_address" else _safe_echo(expected_address),
         confirmations_or_accepted=accepted,
         reason=reason,
+        min_block_daa_score=min_block_daa_score,
     )
 
 
 def _engine_network(kaspa_engine: Any) -> str | None:
-    """The engine's configured network when it exposes one (public attributes first, then its settings)."""
+    """The engine's configured network when it exposes one as a string (public attributes first, then settings).
+
+    None means the network could not be determined; callers must treat that as a mismatch (fail closed).
+    """
     for holder, name in (
         (kaspa_engine, "network"),
         (kaspa_engine, "kaspa_network"),
@@ -406,6 +445,29 @@ def _parse_script(value: object) -> tuple[int, str] | None:
     return None
 
 
+def _block_daa_score(utxo: object) -> tuple[bool, int | None]:
+    """`(ok, score)` of a UTXO's `blockDaaScore` / `block_daa_score`.
+
+    Missing or None -> `(True, None)`. Accepts a non-negative int or a base-10 digit string (Kaspa RPC may send
+    u64 as either). Anything else (bool, negative, non-digit text, oversized) -> `(False, None)`.
+    """
+    if not isinstance(utxo, dict):
+        return True, None
+    raw = utxo.get("blockDaaScore")
+    if raw is None:
+        raw = utxo.get("block_daa_score")
+    if raw is None:
+        return True, None
+    if isinstance(raw, bool):
+        return False, None
+    if isinstance(raw, int):
+        return (True, raw) if 0 <= raw <= MAX_SOMPI else (False, None)
+    if isinstance(raw, str) and raw.isascii() and raw.isdigit() and len(raw) <= 20:
+        value = int(raw)
+        return (True, value) if value <= MAX_SOMPI else (False, None)
+    return False, None
+
+
 def _section(entry: object, outer: str, inner: str) -> Any:
     section = entry.get(outer) if isinstance(entry, dict) else None
     return section.get(inner) if isinstance(section, dict) else None
@@ -418,14 +480,21 @@ async def verify_pay_l1_settlement(
     min_amount_sompi: int,
     kaspa_engine: Any,
     expected_network: str = TESTNET_10,
+    timeout_s: float = DEFAULT_TIMEOUT_S,
 ) -> L1SettlementVerification:
     """Check that transaction `txid` paid at least `min_amount_sompi` to `expected_address` on testnet-10.
 
-    Read-only. Uses `kaspa_engine.utxos_for_address(expected_address)`: the node's UTXO index, which holds only
-    outputs of transactions accepted by consensus (so `confirmations_or_accepted` is True whenever anything is
-    summed) and only while they are unspent. The engine has no transaction-by-id lookup, so a transaction that is
-    unknown, still in the mempool, already spent onward, or that pays someone else is reported as `tx_not_found`;
-    `wrong_recipient` is reserved for UTXO entries of `txid` whose script does not belong to the expected address.
+    Read-only, and UTXO-set only (approved for TN10 v1): uses `kaspa_engine.utxos_for_address(expected_address)`,
+    the node's UTXO index, which holds only outputs of transactions accepted by consensus (so
+    `confirmations_or_accepted` is True whenever anything is summed) and only while they are unspent. The engine
+    has no transaction-by-id lookup, so a transaction that is unknown, still in the mempool, already spent onward
+    (swept), or that pays someone else is reported as `tx_not_found`. That is deliberate: callers verify once, at
+    confirmation time, before any sweep, and never re-verify afterwards. `wrong_recipient` is reserved for UTXO
+    entries of `txid` whose script does not belong to the expected address.
+
+    The engine's network must be discoverable and equal `expected_network`; if it cannot be determined the result
+    is `network_mismatch` (fail closed). `timeout_s` bounds the engine call; a timeout is `rpc_unavailable`.
+
     Never raises for bad input or node trouble: `reason` is one of `verified`, `invalid_txid`,
     `invalid_expected_address`, `invalid_min_amount`, `network_mismatch`, `tx_not_found`,
     `wrong_recipient`, `underpaid`, `rpc_unavailable`, `engine_error`.
@@ -438,15 +507,25 @@ async def verify_pay_l1_settlement(
         reason = "network_mismatch" if exc.code == "unsupported_network" else "invalid_expected_address"
         return _result(reason, txid, expected_address)
     address = target.address
-    if isinstance(min_amount_sompi, bool) or not isinstance(min_amount_sompi, int) or min_amount_sompi < 1:
+    if (
+        isinstance(min_amount_sompi, bool)
+        or not isinstance(min_amount_sompi, int)
+        or not 1 <= min_amount_sompi <= MAX_SOMPI
+    ):
         return _result("invalid_min_amount", txid, address)
-    engine_network = _engine_network(kaspa_engine)
-    if engine_network is not None and engine_network != expected_network:
+    if (
+        isinstance(timeout_s, bool)
+        or not isinstance(timeout_s, int | float)
+        or not timeout_s > 0
+        or timeout_s == float("inf")
+    ):
+        return _result("engine_error", txid, address)
+    if _engine_network(kaspa_engine) != expected_network:
         return _result("network_mismatch", txid, address)
     try:
         expected_script = _expected_script(address)
-        entries = await kaspa_engine.utxos_for_address(address)
-    except RpcUnavailableError:
+        entries = await asyncio.wait_for(kaspa_engine.utxos_for_address(address), timeout=timeout_s)
+    except (TimeoutError, RpcUnavailableError):
         return _result("rpc_unavailable", txid, address)
     except Exception:
         return _result("engine_error", txid, address)
@@ -454,20 +533,35 @@ async def verify_pay_l1_settlement(
         return _result("engine_error", txid, address)
     paid = 0
     foreign = False
+    seen: set[tuple[str, int]] = set()
+    daa_scores: list[int] = []
     for entry in entries:
         entry_txid = _section(entry, "outpoint", "transactionId")
         if not isinstance(entry_txid, str) or entry_txid.lower() != txid:
             continue
+        index = _section(entry, "outpoint", "index")
         amount = _section(entry, "utxoEntry", "amount")
         script = _parse_script(_section(entry, "utxoEntry", "scriptPublicKey"))
-        if isinstance(amount, bool) or not isinstance(amount, int) or amount < 0 or script is None:
+        if isinstance(index, bool) or not isinstance(index, int) or index < 0:
             return _result("engine_error", txid, address)
+        if isinstance(amount, bool) or not isinstance(amount, int) or not 0 <= amount <= MAX_SOMPI or script is None:
+            return _result("engine_error", txid, address)
+        key = (txid, index)
+        if key in seen:
+            continue
+        seen.add(key)
         if script == expected_script:
             paid += amount
+            ok, score = _block_daa_score(entry.get("utxoEntry") if isinstance(entry, dict) else None)
+            if not ok:
+                return _result("engine_error", txid, address)
+            if score is not None:
+                daa_scores.append(score)
         else:
             foreign = True
     if paid == 0:
         return _result("wrong_recipient" if foreign else "tx_not_found", txid, address)
+    lowest = min(daa_scores) if daa_scores else None
     if paid < min_amount_sompi:
-        return _result("underpaid", txid, address, paid_sompi=paid, accepted=True)
-    return _result("verified", txid, address, paid_sompi=paid, accepted=True)
+        return _result("underpaid", txid, address, paid_sompi=paid, accepted=True, min_block_daa_score=lowest)
+    return _result("verified", txid, address, paid_sompi=paid, accepted=True, min_block_daa_score=lowest)

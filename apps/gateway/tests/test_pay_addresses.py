@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import inspect
 from typing import Any
 
 import pytest
@@ -10,6 +12,8 @@ from kaspa import Address, PrivateKey, address_from_script_public_key, pay_to_ad
 
 from app.config import Settings
 from app.pay_addresses import (
+    MAX_INPUT_CHARS,
+    MAX_SOMPI,
     SUPPORTED_RAILS,
     L1SettlementVerification,
     SettlementAddressError,
@@ -545,8 +549,7 @@ class FakeEngine:
         self.entries: Any = [] if entries is None else entries
         self.error = error
         self.calls: list[str] = []
-        if network is not None:
-            self.network = network
+        self.network = TN10 if network is None else network
 
     async def utxos_for_address(self, address: str) -> Any:
         self.calls.append(address)
@@ -576,6 +579,7 @@ async def test_exact_payment_verifies() -> None:
         expected_address=SCHNORR_TN,
         confirmations_or_accepted=True,
         reason="verified",
+        min_block_daa_score=1000,
     )
     assert engine.calls == [SCHNORR_TN]
 
@@ -772,3 +776,276 @@ async def test_verification_model_is_frozen_strict_and_flags_match_reason() -> N
     with pytest.raises(ValueError):  # noqa: PT011
         L1SettlementVerification.model_validate({**result.model_dump(), "paid_sompi": "100"})
     assert result.verified == (result.reason == "verified")
+
+
+# ---------------------------------------------------------------------------------------------- QA round 1 fixes
+
+
+@pytest.mark.parametrize("n", list(range(10)))
+def test_evm_zero_and_precompile_addresses_are_rejected(n: int) -> None:
+    address = "0x" + f"{n:040x}"
+    assert _error_code("USDC", "base", address) == "zero_address"
+    assert _error_code("USDT", "bnb", "0x" + f"{n:040x}".upper()) == "zero_address"
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "0x" + "0" * 36 + "dead",
+        "0xdead" + "0" * 36,
+        "0x" + "f" * 40,
+        "0xDEAD" + "0" * 36,
+    ],
+)
+def test_evm_extended_burn_addresses_are_rejected(address: str) -> None:
+    assert _error_code("USDC", "base", address) == "burn_address"
+    assert _error_code("USDT", "bnb", address) == "burn_address"
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "1nc1nerator11111111111111111111111111111111",
+        "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+        "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+        "Sysvar1111111111111111111111111111111111111",
+    ],
+)
+def test_solana_program_and_burn_addresses_are_rejected(address: str) -> None:
+    assert len(_b58decode_len(address)) == 32
+    assert _error_code("USDC", "solana", address) == "burn_address"
+    assert _error_code("USDT", "solana", address) == "burn_address"
+
+
+def _b58decode_len(value: str) -> bytes:
+    number = 0
+    for char in value:
+        number = number * 58 + _BASE58.index(char)
+    leading = len(value) - len(value.lstrip("1"))
+    return b"\x00" * leading + number.to_bytes((number.bit_length() + 7) // 8, "big")
+
+
+@pytest.mark.parametrize(
+    ("address", "code"),
+    [
+        ("T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb", "zero_address"),
+        ("T9yD14Nj9j7xAB4dbGeiX9h8upfCg3PBbY", "burn_address"),
+        ("TLsV52sRDL79HXGGm9yzwKibb6BeruhUzy", "burn_address"),
+    ],
+)
+def test_trc20_extended_burn_addresses_are_rejected(address: str, code: str) -> None:
+    assert _error_code("USDT", "trc20", address) == code
+
+
+def test_error_messages_never_echo_untrusted_asset_chain_or_network() -> None:
+    marker = "ZzMarkerZz"
+    for args in (
+        (marker, "kaspa", SCHNORR_TN, TN10),
+        ("KAS", marker, SCHNORR_TN, TN10),
+        ("KAS", "kaspa", SCHNORR_TN, marker),
+    ):
+        with pytest.raises(SettlementAddressError) as info:
+            validate_settlement_address(args[0], args[1], args[2], network=args[3])
+        assert marker not in info.value.message
+        assert marker not in str(info.value)
+    with pytest.raises(SettlementAddressError) as info:
+        validate_settlement_address("KAS", "base", SCHNORR_TN)
+    assert "KAS" not in info.value.message
+
+
+class NoNetworkEngine:
+    async def utxos_for_address(self, address: str) -> list[dict[str, Any]]:
+        return [_utxo(TXID, 0, 100, SCHNORR_TN)]
+
+
+class NetworkValueEngine(NoNetworkEngine):
+    def __init__(self, value: object) -> None:
+        self.network = value
+
+
+@pytest.mark.parametrize("value", [None, 123, "", b"kaspa:testnet-10", True])
+async def test_engine_network_that_is_not_a_matching_string_fails_closed(value: object) -> None:
+    engine = NetworkValueEngine(value)
+    result = await _verify(engine)
+    assert (result.verified, result.reason) == (False, "network_mismatch")
+
+
+async def test_engine_without_any_network_attribute_fails_closed() -> None:
+    result = await _verify(NoNetworkEngine())
+    assert (result.verified, result.reason) == (False, "network_mismatch")
+
+
+async def test_engine_with_non_string_settings_network_fails_closed() -> None:
+    class Holder(NoNetworkEngine):
+        class _settings:  # noqa: N801
+            kaspa_network = 10
+
+    assert (await _verify(Holder())).reason == "network_mismatch"
+
+
+async def test_huge_invalid_txid_and_address_are_not_echoed() -> None:
+    huge = "a" * 20_000
+    engine = FakeEngine([_utxo(TXID, 0, 100, SCHNORR_TN)])
+    result = await _verify(engine, txid=huge)
+    assert result.reason == "invalid_txid"
+    assert result.txid == "" and len(result.txid) <= MAX_INPUT_CHARS
+    assert len(result.expected_address) <= MAX_INPUT_CHARS
+    result = await _verify(engine, expected_address=huge)
+    assert result.reason == "invalid_expected_address"
+    assert result.expected_address == ""
+    assert len(result.txid) <= MAX_INPUT_CHARS
+    result = await _verify(engine, txid=huge, expected_address=huge)
+    assert (result.txid, result.expected_address) == ("", "")
+
+
+async def test_short_invalid_txid_is_blanked_too() -> None:
+    result = await _verify(FakeEngine(), txid="XYZ")
+    assert (result.reason, result.txid) == ("invalid_txid", "")
+
+
+async def test_duplicate_outpoints_are_counted_once_and_distinct_indices_are_summed() -> None:
+    duplicate = [_utxo(TXID, 0, 60, SCHNORR_TN), _utxo(TXID, 0, 60, SCHNORR_TN), _utxo(TXID, 0, 60, SCHNORR_TN)]
+    result = await _verify(FakeEngine(duplicate))
+    assert (result.verified, result.paid_sompi, result.reason) == (False, 60, "underpaid")
+    distinct = [_utxo(TXID, 0, 60, SCHNORR_TN), _utxo(TXID, 0, 60, SCHNORR_TN), _utxo(TXID, 1, 40, SCHNORR_TN)]
+    result = await _verify(FakeEngine(distinct))
+    assert (result.verified, result.paid_sompi, result.reason) == (True, 100, "verified")
+
+
+async def test_duplicate_foreign_outpoints_do_not_change_the_outcome() -> None:
+    entries = [_utxo(TXID, 0, 100, SCHNORR_TN), _utxo(TXID, 3, 5, OTHER_TN), _utxo(TXID, 3, 5, OTHER_TN)]
+    result = await _verify(FakeEngine(entries))
+    assert (result.verified, result.paid_sompi) == (True, 100)
+
+
+@pytest.mark.parametrize(
+    "entries",
+    [
+        [{"outpoint": {"transactionId": TXID}, "utxoEntry": {"amount": 100, "scriptPublicKey": "0000ac"}}],
+        [{"outpoint": {"transactionId": TXID, "index": -1}, "utxoEntry": {"amount": 100, "scriptPublicKey": "0000ac"}}],
+        [
+            {
+                "outpoint": {"transactionId": TXID, "index": True},
+                "utxoEntry": {"amount": 100, "scriptPublicKey": "0000ac"},
+            }
+        ],
+        [
+            {
+                "outpoint": {"transactionId": TXID, "index": "0"},
+                "utxoEntry": {"amount": 100, "scriptPublicKey": "0000ac"},
+            }
+        ],
+    ],
+)
+async def test_missing_or_bad_outpoint_index_is_an_engine_error(entries: object) -> None:
+    result = await _verify(FakeEngine(entries))
+    assert (result.verified, result.reason) == (False, "engine_error")
+
+
+async def test_min_block_daa_score_is_the_minimum_across_matched_outputs() -> None:
+    a = _utxo(TXID, 0, 60, SCHNORR_TN)
+    b = _utxo(TXID, 1, 40, SCHNORR_TN)
+    a["utxoEntry"]["blockDaaScore"] = 500
+    b["utxoEntry"]["blockDaaScore"] = 300
+    other = _utxo(OTHER_TXID, 0, 1, SCHNORR_TN)
+    other["utxoEntry"]["blockDaaScore"] = 1
+    result = await _verify(FakeEngine([a, b, other]))
+    assert (result.verified, result.min_block_daa_score) == (True, 300)
+
+
+async def test_min_block_daa_score_is_none_when_no_matched_output_reports_one() -> None:
+    entry = _utxo(TXID, 0, 100, SCHNORR_TN)
+    del entry["utxoEntry"]["blockDaaScore"]
+    result = await _verify(FakeEngine([entry]))
+    assert (result.verified, result.min_block_daa_score) == (True, None)
+    missing = await _verify(FakeEngine([]))
+    assert missing.min_block_daa_score is None
+
+
+async def test_min_block_daa_score_parses_string_encoded_values_and_snake_case() -> None:
+    a = _utxo(TXID, 0, 60, SCHNORR_TN)
+    b = _utxo(TXID, 1, 40, SCHNORR_TN)
+    a["utxoEntry"]["blockDaaScore"] = "700"
+    del b["utxoEntry"]["blockDaaScore"]
+    b["utxoEntry"]["block_daa_score"] = "650"
+    result = await _verify(FakeEngine([a, b]))
+    assert (result.verified, result.min_block_daa_score) == (True, 650)
+    single = _utxo(TXID, 0, 100, SCHNORR_TN)
+    single["utxoEntry"]["blockDaaScore"] = "42"
+    assert (await _verify(FakeEngine([single]))).min_block_daa_score == 42
+
+
+async def test_min_block_daa_score_ignores_outputs_without_the_field() -> None:
+    a = _utxo(TXID, 0, 60, SCHNORR_TN)
+    b = _utxo(TXID, 1, 40, SCHNORR_TN)
+    a["utxoEntry"]["blockDaaScore"] = 900
+    del b["utxoEntry"]["blockDaaScore"]
+    assert (await _verify(FakeEngine([a, b]))).min_block_daa_score == 900
+
+
+@pytest.mark.parametrize("bad", [True, False, -1, "-5", "12a", "1.5", 1.5, "", "٣"])
+async def test_malformed_block_daa_score_is_an_engine_error(bad: object) -> None:
+    entry = _utxo(TXID, 0, 100, SCHNORR_TN)
+    entry["utxoEntry"]["blockDaaScore"] = bad
+    result = await _verify(FakeEngine([entry]))
+    assert (result.verified, result.reason) == (False, "engine_error")
+
+
+async def test_underpaid_result_also_reports_min_block_daa_score() -> None:
+    entry = _utxo(TXID, 0, 10, SCHNORR_TN)
+    entry["utxoEntry"]["blockDaaScore"] = 77
+    result = await _verify(FakeEngine([entry]))
+    assert (result.reason, result.min_block_daa_score) == ("underpaid", 77)
+
+
+async def test_min_amount_above_max_sompi_is_rejected() -> None:
+    engine = FakeEngine([_utxo(TXID, 0, 100, SCHNORR_TN)])
+    assert (await _verify(engine, min_amount_sompi=MAX_SOMPI + 1)).reason == "invalid_min_amount"
+    assert (await _verify(engine, min_amount_sompi=MAX_SOMPI)).reason == "underpaid"
+
+
+@pytest.mark.parametrize("amount", [-1, MAX_SOMPI + 1, 10**30])
+async def test_utxo_amount_outside_the_valid_range_is_an_engine_error(amount: int) -> None:
+    result = await _verify(FakeEngine([_utxo(TXID, 0, amount, SCHNORR_TN)]))
+    assert (result.verified, result.reason) == (False, "engine_error")
+
+
+class SlowEngine:
+    network = TN10
+
+    def __init__(self, delay: float) -> None:
+        self.delay = delay
+        self.cancelled = False
+
+    async def utxos_for_address(self, address: str) -> list[dict[str, Any]]:
+        try:
+            await asyncio.sleep(self.delay)
+        except asyncio.CancelledError:
+            self.cancelled = True
+            raise
+        return [_utxo(TXID, 0, 100, SCHNORR_TN)]
+
+
+async def test_engine_call_timeout_is_rpc_unavailable() -> None:
+    engine = SlowEngine(5.0)
+    result = await _verify(engine, timeout_s=0.05)
+    assert (result.verified, result.reason) == (False, "rpc_unavailable")
+    assert engine.cancelled is True
+
+
+async def test_fast_engine_within_timeout_verifies() -> None:
+    assert (await _verify(SlowEngine(0.0), timeout_s=5.0)).verified is True
+
+
+@pytest.mark.parametrize("timeout", [0, -1, True, "5", None, float("inf"), float("nan")])
+async def test_invalid_timeout_is_an_engine_error_without_calling_the_node(timeout: object) -> None:  # noqa: ASYNC109
+    engine = FakeEngine([_utxo(TXID, 0, 100, SCHNORR_TN)])
+    result = await _verify(engine, timeout_s=timeout)
+    assert (result.verified, result.reason) == (False, "engine_error")
+    assert engine.calls == []
+
+
+def test_default_timeout_is_15_seconds() -> None:
+
+    default = inspect.signature(verify_pay_l1_settlement).parameters["timeout_s"].default
+    assert default == 15.0
