@@ -28,6 +28,7 @@ canary stays off. No router is auto-wired: POST /v1/gatekeeper/route answers 503
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import importlib
 import logging
@@ -36,12 +37,14 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequenc
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import Annotated, Any, Final, Literal, Protocol, cast, runtime_checkable
 from urllib.parse import unquote
 
 import httpx
 from fastapi import APIRouter, Depends, FastAPI, Header, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import (
     BaseModel,
@@ -56,7 +59,8 @@ from pydantic import (
     model_validator,
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from gatekeeper.canary import (
     DEFAULT_CANARY_INTERVAL_SECONDS,
@@ -98,6 +102,9 @@ MIN_ORIGIN_TOKEN_CHARS: Final = 32
 DEFAULT_MAX_PER_CALL_SOMPI: Final = 100_000_000
 DEFAULT_MAX_DAILY_SOMPI: Final = 1_000_000_000
 MAX_PURPOSE_CHARS: Final = 200
+MAX_ROUTE_PATH_CHARS: Final = 2048
+MAX_ROUTE_BODY_BYTES: Final = 65_536
+MAX_REQUEST_BYTES: Final = 131_072
 
 _KASPATEST_RE = re.compile(r"^kaspatest:[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{61,63}$")
 _TX_ID_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -207,7 +214,7 @@ class RouteRequest(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
 
     method: HttpMethod = "GET"
-    path: StrictStr = ""
+    path: Annotated[StrictStr, Field(max_length=MAX_ROUTE_PATH_CHARS)] = ""
     body: StrictStr | None = None
     purpose: Annotated[StrictStr, Field(min_length=1, max_length=MAX_PURPOSE_CHARS)] = "gatekeeper_route"
     max_spend_sompi: Annotated[StrictInt, Field(gt=0)] | None = None
@@ -222,6 +229,8 @@ class RouteRequest(BaseModel):
     def _body(cls, value: str | None, info: ValidationInfo) -> str | None:
         if value is not None and info.data.get("method") == "GET":
             raise ValueError("a GET request cannot carry a body")
+        if value is not None and len(value.encode("utf-8")) > MAX_ROUTE_BODY_BYTES:
+            raise ValueError(f"body must be at most {MAX_ROUTE_BODY_BYTES} bytes")
         return value
 
 
@@ -339,6 +348,89 @@ async def _api_error_handler(_: Request, exc: Exception) -> JSONResponse:
     return JSONResponse(ErrorBody(error=err.code, message=err.message).model_dump(), err.status_code, headers)
 
 
+async def _validation_error_handler(_: Request, exc: Exception) -> JSONResponse:
+    """422 in the contract error shape. The request input, field values and Pydantic detail are never echoed."""
+    err = cast(RequestValidationError, exc)
+    fields = sorted({".".join(str(part) for part in e.get("loc", ())[1:]) or "body" for e in err.errors()})
+    message = "request validation failed"
+    if fields:
+        message = f"{message} for: {', '.join(fields)[:200]}"
+    return JSONResponse(
+        ErrorBody(error="validation_error", message=message).model_dump(), 422, {"Cache-Control": "no-store"}
+    )
+
+
+_HTTP_ERROR_CODES: Final = {404: "not_found", 405: "method_not_allowed", 413: "payload_too_large"}
+
+
+async def _http_error_handler(_: Request, exc: Exception) -> JSONResponse:
+    """404 / 405 / 413 and other HTTP errors in the contract error shape (the exception detail is not echoed)."""
+    err = cast(StarletteHTTPException, exc)
+    code = _HTTP_ERROR_CODES.get(err.status_code, f"http_{err.status_code}")
+    headers = {"Cache-Control": "no-store"}
+    if err.headers:
+        headers.update({k: v for k, v in err.headers.items() if k.lower() != "location"})
+    return JSONResponse(ErrorBody(error=code, message=code.replace("_", " ")).model_dump(), err.status_code, headers)
+
+
+class BodySizeLimitMiddleware:
+    """Rejects requests declaring or streaming more than MAX_REQUEST_BYTES with 413, before routing or auth."""
+
+    def __init__(self, app: ASGIApp, max_bytes: int = MAX_REQUEST_BYTES) -> None:
+        self._app = app
+        self._max_bytes = max_bytes
+
+    async def _reject(self, send: Send) -> None:
+        body = ErrorBody(error="payload_too_large", message="payload too large").model_dump_json().encode("utf-8")
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 413,
+                "headers": [
+                    (b"content-type", b"application/json"),
+                    (b"content-length", str(len(body)).encode("ascii")),
+                    (b"cache-control", b"no-store"),
+                ],
+            }
+        )
+        await send({"type": "http.response.body", "body": body})
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self._app(scope, receive, send)
+            return
+        for name, value in scope.get("headers", []):
+            if name == b"content-length" and value.isdigit() and int(value) > self._max_bytes:
+                await self._reject(send)
+                return
+        received = 0
+        too_large = False
+        chunks: list[Message] = []
+        while True:
+            message = await receive()
+            chunks.append(message)
+            if message["type"] != "http.request":
+                break
+            received += len(message.get("body", b""))
+            if received > self._max_bytes:
+                too_large = True
+                break
+            if not message.get("more_body", False):
+                break
+        if too_large:
+            await self._reject(send)
+            return
+        replay = iter(chunks)
+
+        async def replay_receive() -> Message:
+            try:
+                return next(replay)
+            except StopIteration:
+                return await receive()
+
+        await self._app(scope, replay_receive, send)
+
+
 class OriginPrefixMiddleware:
     """Strips a leading /_gatekeeper so routes match whether or not nginx strips the protected origin prefix."""
 
@@ -423,19 +515,32 @@ def _check_tx_id(tx_id: str) -> str:
     return normalized
 
 
+_ROUTE_CODE_RE: Final = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 _ROUTE_UNAVAILABLE_CODES: Final = frozenset(
     {"no_candidates", "wrong_network", "no_healthy_candidates", "over_cap", "attempts_exhausted", "all_attempts_failed"}
 )
 
 
-def _route_error(exc: Exception) -> ApiError:
+def _router_code(exc: Exception) -> str | None:
+    """The router's error code, only from a RouteError / SpendDeniedError and only if it matches the code shape."""
+    names = _mro_names(exc)
+    if not ({"RouteError", "SpendDeniedError"} & names):
+        return None
     code = getattr(exc, "code", None)
-    if "SpendDeniedError" in _mro_names(exc):
-        return ApiError(429, str(code or "spend_guard_denied"), "spend cap or circuit breaker denied the payment")
-    if isinstance(code, str) and code:
+    if isinstance(code, str) and _ROUTE_CODE_RE.fullmatch(code):
+        return code
+    return None
+
+
+def _route_error(exc: Exception) -> ApiError:
+    names = _mro_names(exc)
+    code = _router_code(exc)
+    if "SpendDeniedError" in names:
+        return ApiError(429, code or "spend_guard_denied", "spend cap or circuit breaker denied the payment")
+    if code is not None:
         status = 503 if code in _ROUTE_UNAVAILABLE_CODES else 502
         return ApiError(status, code, "routing failed")
-    if isinstance(exc, ValueError):
+    if "RouteError" not in names and isinstance(exc, ValueError):
         return ApiError(422, "invalid_route_request", "route request rejected by the router")
     logger.error("router failed: %s", type(exc).__name__)
     return ApiError(502, "router_error", "routing failed")
@@ -531,9 +636,13 @@ def create_app(
         docs_url=None,
         redoc_url=None,
         lifespan=lifespan,
+        redirect_slashes=False,
     )
     application.state.gatekeeper = state
     application.add_exception_handler(ApiError, _api_error_handler)
+    application.add_exception_handler(RequestValidationError, _validation_error_handler)
+    application.add_exception_handler(StarletteHTTPException, _http_error_handler)
+    application.add_middleware(BodySizeLimitMiddleware)
     application.add_middleware(OriginPrefixMiddleware)
 
     @application.get("/healthz", tags=["free"])
@@ -543,16 +652,20 @@ def create_app(
     @application.get(f"{API_PREFIX}/health", tags=["free"])
     async def health(st: StateDep) -> PublicHealthFeed:
         spend_today, daily_cap = 0, st.settings.max_daily_sompi
-        if st.spend_guard is not None:
+        guard = st.spend_guard
+        if guard is not None:
             try:
-                summary = st.spend_guard.get_spend_summary()
+                summary = await asyncio.to_thread(guard.get_spend_summary)
                 spend_today, daily_cap = summary.today_spent_sompi, summary.max_daily_sompi
             except Exception as exc:
                 logger.warning("spend summary unavailable: %s", type(exc).__name__)
-        return st.store.build_feed(
-            canary_interval_seconds=st.settings.canary_interval_seconds,
-            spend_today_sompi=spend_today,
-            daily_cap_sompi=daily_cap,
+        return await asyncio.to_thread(
+            partial(
+                st.store.build_feed,
+                canary_interval_seconds=st.settings.canary_interval_seconds,
+                spend_today_sompi=spend_today,
+                daily_cap_sompi=daily_cap,
+            )
         )
 
     error_responses: dict[int | str, dict[str, Any]] = {

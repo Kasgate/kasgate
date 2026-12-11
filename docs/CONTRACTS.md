@@ -1161,3 +1161,10 @@ class PaidProbe(Protocol):                        # gatekeeper.canary
 - `RouteResult` is `{provider_url, payment_mode: channel_voucher|prepaid|on_chain, amount_sompi, latency_ms, response_sha256, data}` and is revalidated before it is returned.
 - `CandidateRouterAdapter(smart_router, candidates)` adapts PR 4's `SmartRouter.route(request, candidates)` to `RouterProtocol`. It converts the request with `gatekeeper.router.RouteRequest.model_validate`.
 - Auto-wiring happens at startup when nothing is injected. The lifespan builds PR 1's `L1DataClient.from_settings(load_settings())` (closed on shutdown) and `SpendGuard(GATEKEEPER_DATA_DIR, max_per_call_sompi=..., max_daily_sompi=...)` when `gatekeeper.l1_data` / `gatekeeper.spend_guard` import. Without them, the L1 routes answer 503 and the paid canary stays off. No router and no `PaidProbe` are auto-wired yet.
+
+#### QA round 1 additions (GateKeeper PR 2)
+- **Staleness:** `status` is `offline` when the latest run in the 24 h window is older than `max(3 * canary_interval_seconds, 900)` seconds, so a dead canary never keeps reporting `healthy`. The latest run's checks, `uptime_24h_pct` and `last_24h_runs` are still reported.
+- **Free probes** stream the response and close it after reading the status and the `cf-mitigated` header; the body is never read, so an oversized target cannot exhaust memory.
+- **Request limits:** `POST /v1/gatekeeper/route` rejects `path` longer than 2048 characters and `body` larger than 65,536 UTF-8 bytes with 422. Any request larger than 131,072 bytes (declared or streamed) gets 413 `payload_too_large`.
+- **Error shape:** request validation errors answer 422 `{"error":"validation_error","message":...}` and HTTP errors answer `{"error":"not_found" | "method_not_allowed" | "payload_too_large" | "http_<status>","message":...}`. Neither echoes request input or exception detail. Trailing-slash redirects are off (`redirect_slashes=False`).
+- **Router error codes** are passed through only when raised by a `RouteError` / `SpendDeniedError` and matching `^[a-z][a-z0-9_]{0,63}$`; otherwise the answer is 502 `router_error` (or 429 `spend_guard_denied`).

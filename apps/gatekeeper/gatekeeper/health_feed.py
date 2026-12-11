@@ -6,7 +6,8 @@ write (temporary file in the same directory, fsync, then `os.replace`), so a cra
 file. A missing, unreadable or corrupt file starts an empty feed instead of failing startup.
 
 Status (from the most recent run inside the window)
-    offline   no run recorded in the last 24 hours (fresh start, or every run aged out)
+    offline   no run recorded in the last 24 hours (fresh start, or every run aged out), or the latest run is
+              stale: older than max(3 * canary_interval_seconds, 900 s), so a dead canary never stays "healthy"
     healthy   every check of the latest run passed
     degraded  some, but not all, checks of the latest run failed
     down      every check of the latest run failed
@@ -43,6 +44,7 @@ __all__ = [
     "FEED_NETWORK",
     "FEED_VERSION",
     "HEALTH_WINDOW",
+    "STALE_MIN_SECONDS",
     "CanaryCheckResult",
     "CanaryRun",
     "HealthFeedStore",
@@ -62,6 +64,8 @@ FEED_VERSION: Final = 1
 HEALTH_WINDOW: Final = timedelta(hours=24)
 MAX_STORED_RUNS: Final = 10_000
 MAX_ERROR_CHARS: Final = 300
+STALE_INTERVALS: Final = 3
+STALE_MIN_SECONDS: Final = 900
 
 HealthStatus = Literal["healthy", "degraded", "down", "offline"]
 NonNegativeInt = Annotated[StrictInt, Field(ge=0)]
@@ -151,6 +155,11 @@ class _FeedFile(BaseModel):
 
     version: Literal[1]
     runs: list[CanaryRun]
+
+
+def staleness_threshold_seconds(canary_interval_seconds: int) -> float:
+    """A latest run older than this is stale: max(3 * canary interval, 15 minutes)."""
+    return float(max(STALE_INTERVALS * canary_interval_seconds, STALE_MIN_SECONDS))
 
 
 def compute_status(runs: Sequence[CanaryRun]) -> HealthStatus:
@@ -264,8 +273,13 @@ class HealthFeedStore:
         now = self._now()
         runs = self.runs()
         latest_checks = list(runs[-1].checks) if runs else []
+        status = compute_status(runs)
+        if runs:
+            age = (now - parse_iso_utc(runs[-1].run_at)).total_seconds()
+            if age > staleness_threshold_seconds(canary_interval_seconds):
+                status = "offline"
         return PublicHealthFeed(
-            status=compute_status(runs),
+            status=status,
             updated_at=isoformat_utc(now),
             canary_interval_seconds=canary_interval_seconds,
             uptime_24h_pct=compute_uptime_pct(runs),

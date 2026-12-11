@@ -299,16 +299,16 @@ class CanaryRunner:
         error: str | None = None
         ok = False
         try:
-            response = await asyncio.wait_for(
-                self._client().get(target.url), timeout=self._config.probe_timeout_seconds
+            probed_status, challenged = await asyncio.wait_for(
+                self._head_only_get(target.url), timeout=self._config.probe_timeout_seconds
             )
-            status_code = response.status_code
-            if response.headers.get("cf-mitigated", "").lower() == "challenge":
+            if challenged:
                 error = "cloudflare_challenge"
-            elif 200 <= response.status_code < 300:
+            elif 200 <= probed_status < 300:
                 ok = True
             else:
-                error = f"http_{response.status_code}"
+                error = f"http_{probed_status}"
+            status_code = probed_status
         except Exception as exc:
             error = _error_text(exc)
         return CanaryCheckResult(
@@ -322,6 +322,12 @@ class CanaryRunner:
             checked_at=self._now_iso(),
             error=error,
         )
+
+    async def _head_only_get(self, url: str) -> tuple[int, bool]:
+        """Stream the response, read only status and the cf-mitigated header, and close without reading the body."""
+        async with self._client().stream("GET", url) as response:
+            challenged = response.headers.get("cf-mitigated", "").lower() == "challenge"
+            return response.status_code, challenged
 
     async def _probe_l1(self, client: L1HealthProbeProtocol) -> CanaryCheckResult:
         started = self._timer()

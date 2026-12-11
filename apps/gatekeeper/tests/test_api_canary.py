@@ -1338,3 +1338,263 @@ def test_real_pr1_spend_guard_plugs_in(tmp_path: Path, clock: FakeClock) -> None
     asyncio.run(cycles())
     assert probe.calls == 2
     assert real.get_spend_summary().today_spent_sompi == 600
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# QA round 1: M1 staleness, M2 bounded probes, L1-L5
+# ------------------------------------------------------------------------------------------------------------------
+
+
+def feed_after(tmp_path: Path, age_seconds: float, interval: int, *, ok: bool = True) -> PublicHealthFeed:
+    clock = FakeClock()
+    store = HealthFeedStore(tmp_path, clock=clock)
+    store.record_run([check(ok)], run_at=clock.now)
+    clock.advance(seconds=age_seconds)
+    return store.build_feed(canary_interval_seconds=interval, spend_today_sompi=0, daily_cap_sompi=0)
+
+
+def test_staleness_threshold_values() -> None:
+    from gatekeeper.health_feed import staleness_threshold_seconds
+
+    assert staleness_threshold_seconds(60) == 900
+    assert staleness_threshold_seconds(300) == 900
+    assert staleness_threshold_seconds(600) == 1800
+
+
+@pytest.mark.parametrize(
+    ("interval", "age", "expected"),
+    [
+        (300, 0, "healthy"),
+        (300, 899, "healthy"),
+        (300, 900, "healthy"),  # stale only when strictly older than the threshold
+        (300, 901, "offline"),
+        (300, 23 * 3600 + 50 * 60, "offline"),
+        (60, 899, "healthy"),
+        (60, 901, "offline"),
+        (600, 1799, "healthy"),
+        (600, 1801, "offline"),
+    ],
+)
+def test_stale_latest_run_reports_offline(tmp_path: Path, interval: int, age: float, expected: str) -> None:
+    feed = feed_after(tmp_path, age, interval)
+    assert feed.status == expected
+    assert feed.last_24h_runs == 1
+    assert len(feed.checks) == 1
+
+
+def test_stale_degraded_run_reports_offline(tmp_path: Path) -> None:
+    clock = FakeClock()
+    store = HealthFeedStore(tmp_path, clock=clock)
+    store.record_run([check(True), check(False, target="l1")], run_at=clock.now)
+    clock.advance(hours=2)
+    assert store.build_feed(canary_interval_seconds=300, spend_today_sompi=0, daily_cap_sompi=0).status == "offline"
+
+
+def test_health_route_reports_offline_when_canary_is_stale(tmp_path: Path) -> None:
+    clock = FakeClock()
+    store = HealthFeedStore(tmp_path, clock=clock)
+    store.record_run([check(True)], run_at=clock.now)
+    clock.advance(hours=23, minutes=50)
+    application = create_app(settings(tmp_path), health_store=store, canary_enabled=False, auto_wire=False, clock=clock)
+    with TestClient(application) as tc:
+        assert tc.get("/v1/gatekeeper/health").json()["status"] == "offline"
+
+
+class CountingStream(httpx.AsyncByteStream):
+    def __init__(self, chunks: int, chunk_size: int) -> None:
+        self.chunks = chunks
+        self.chunk_size = chunk_size
+        self.yielded = 0
+        self.closed = False
+
+    async def __aiter__(self) -> Any:
+        for _ in range(self.chunks):
+            self.yielded += 1
+            yield b"x" * self.chunk_size
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+def test_free_probe_never_reads_oversized_body(tmp_path: Path, clock: FakeClock) -> None:
+    import time
+
+    stream = CountingStream(chunks=64, chunk_size=1024 * 1024)  # 64 MiB if fully consumed
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, stream=stream)
+
+    r = runner(
+        tmp_path, clock, targets=(CanaryTarget(name="big", url="https://big.example/"),), paid=None, handler=handler
+    )
+    started = time.perf_counter()
+    run = asyncio.run(r.run_once())
+    assert time.perf_counter() - started < 5
+    (result,) = run.checks
+    assert result.ok and result.status_code == 200
+    assert stream.yielded == 0
+    assert stream.closed
+
+
+def test_free_probe_oversized_error_body_still_reports_status(tmp_path: Path, clock: FakeClock) -> None:
+    stream = CountingStream(chunks=32, chunk_size=1024 * 1024)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503, stream=stream, headers={"cf-mitigated": "challenge"})
+
+    r = runner(
+        tmp_path, clock, targets=(CanaryTarget(name="big", url="https://big.example/"),), paid=None, handler=handler
+    )
+    (result,) = asyncio.run(r.run_once()).checks
+    assert not result.ok and result.error == "cloudflare_challenge" and result.status_code == 503
+    assert stream.yielded == 0 and stream.closed
+
+
+class BogusCodeError(RuntimeError):
+    code = "spend_guard_denied"
+
+
+class BogusCodeValueError(ValueError):
+    code = "over_cap"
+
+
+@pytest.mark.parametrize(
+    ("error", "status", "code"),
+    [(BogusCodeError("x"), 502, "router_error"), (BogusCodeValueError("x"), 422, "invalid_route_request")],
+)
+def test_route_ignores_code_on_non_router_exceptions(
+    client: TestClient, router: FakeRouter, error: Exception, status: int, code: str
+) -> None:
+    router.error = error
+    response = client.post("/v1/gatekeeper/route", json={}, headers=AUTH)
+    assert response.status_code == status
+    assert response.json()["error"] == code
+
+
+@pytest.mark.parametrize("code", ["Spend_Denied", "x" * 65, "<script>", "a b", "", "9abc", "https://evil.example"])
+def test_route_rejects_malformed_router_code(client: TestClient, router: FakeRouter, code: str) -> None:
+    router.error = RouteError(code, "x")
+    response = client.post("/v1/gatekeeper/route", json={}, headers=AUTH)
+    assert response.status_code == 502
+    assert response.json()["error"] == "router_error"
+
+
+def test_route_malformed_spend_denied_code_falls_back(client: TestClient, router: FakeRouter) -> None:
+    router.error = SpendDeniedError("BAD CODE", "x")
+    response = client.post("/v1/gatekeeper/route", json={}, headers=AUTH)
+    assert response.status_code == 429
+    assert response.json()["error"] == "spend_guard_denied"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"path": "a" * 2049},
+        {"method": "POST", "body": "b" * 65_537},
+        {"method": "POST", "body": "é" * 32_769},
+    ],
+)
+def test_route_rejects_oversized_fields(client: TestClient, router: FakeRouter, body: dict[str, Any]) -> None:
+    response = client.post("/v1/gatekeeper/route", json=body, headers=AUTH)
+    assert response.status_code == 422
+    assert response.json()["error"] == "validation_error"
+    assert router.requests == []
+
+
+def test_route_accepts_fields_at_the_limit(client: TestClient, router: FakeRouter) -> None:
+    response = client.post(
+        "/v1/gatekeeper/route", json={"method": "POST", "path": "a" * 2048, "body": "b" * 65_536}, headers=AUTH
+    )
+    assert response.status_code == 200
+
+
+def test_validation_error_uses_contract_shape_without_echo(client: TestClient) -> None:
+    secret = "my-secret-input-value"
+    response = client.post("/v1/gatekeeper/route", json={"method": secret, "unknown_field": secret}, headers=AUTH)
+    assert response.status_code == 422
+    body = response.json()
+    assert set(body) == {"error", "message"}
+    assert body["error"] == "validation_error"
+    assert secret not in response.text
+    assert "input" not in response.text
+
+
+def test_malformed_json_uses_contract_shape(client: TestClient) -> None:
+    response = client.post(
+        "/v1/gatekeeper/route", content=b'{"secret-fragment": ', headers={**AUTH, "content-type": "application/json"}
+    )
+    assert response.status_code == 422
+    assert response.json()["error"] == "validation_error"
+    assert "secret-fragment" not in response.text
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "status", "code"),
+    [
+        ("GET", "/does-not-exist", 404, "not_found"),
+        ("GET", "/v1/gatekeeper/route", 405, "method_not_allowed"),
+        ("DELETE", "/healthz", 405, "method_not_allowed"),
+    ],
+)
+def test_http_errors_use_contract_shape(client: TestClient, method: str, path: str, status: int, code: str) -> None:
+    response = client.request(method, path, headers=AUTH)
+    assert response.status_code == status
+    assert response.json() == {"error": code, "message": code.replace("_", " ")}
+
+
+def test_oversized_request_body_rejected_with_413(client: TestClient, router: FakeRouter) -> None:
+    payload = json.dumps({"method": "POST", "body": "z" * 200_000})
+    response = client.post(
+        "/v1/gatekeeper/route", content=payload, headers={**AUTH, "content-type": "application/json"}
+    )
+    assert response.status_code == 413
+    assert response.json()["error"] == "payload_too_large"
+
+
+def test_chunked_oversized_request_body_rejected_with_413(client: TestClient) -> None:
+    def chunks() -> Iterator[bytes]:
+        for _ in range(20):
+            yield b"q" * 10_000
+
+    response = client.post(
+        "/v1/gatekeeper/route", content=chunks(), headers={**AUTH, "content-type": "application/json"}
+    )
+    assert response.status_code == 413
+    assert response.json()["error"] == "payload_too_large"
+
+
+@pytest.mark.parametrize("path", ["/healthz/", "/v1/gatekeeper/health/", "/v1/gatekeeper/l1/fees/"])
+def test_no_slash_redirects(client: TestClient, path: str) -> None:
+    response = client.get(path, headers={"host": "evil.example"}, follow_redirects=False)
+    assert response.status_code == 404
+    assert "location" not in response.headers
+    assert response.json()["error"] == "not_found"
+
+
+def test_health_route_runs_sync_io_off_the_event_loop(tmp_path: Path, guard: FakeGuard) -> None:
+    import threading
+
+    threads: list[int] = []
+
+    class TrackingStore(HealthFeedStore):
+        def build_feed(self, **kwargs: Any) -> PublicHealthFeed:
+            threads.append(threading.get_ident())
+            return super().build_feed(**kwargs)
+
+    class TrackingGuard(FakeGuard):
+        def get_spend_summary(self) -> FakeSummary:
+            threads.append(threading.get_ident())
+            return super().get_spend_summary()
+
+    application = create_app(
+        settings(tmp_path),
+        health_store=TrackingStore(tmp_path),
+        spend_guard=TrackingGuard(),
+        canary_enabled=False,
+        auto_wire=False,
+    )
+    with TestClient(application) as tc:
+        main_thread = threading.get_ident()
+        assert tc.get("/v1/gatekeeper/health").status_code == 200
+    assert len(threads) == 2
+    assert all(t != main_thread for t in threads)
