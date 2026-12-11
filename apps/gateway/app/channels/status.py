@@ -6,7 +6,7 @@ from typing import Annotated, Final
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
 from app.channels.covenant import SAFETY_MARGIN_DAA
-from app.channels.voucher import MAX_SCRIPT_INT, MIN_OUTPUT_SOMPI, VoucherError, close_fee
+from app.channels.voucher import MAX_FEE_BASE_SOMPI, MIN_OUTPUT_SOMPI, VoucherError, close_fee
 
 DAA_PER_SECOND: Final = 10
 
@@ -29,7 +29,7 @@ class CloseFigures(BaseModel):
 
     model_config = _STRICT
 
-    settled_sompi: Annotated[StrictInt, Field(ge=0, le=MAX_SCRIPT_INT)]
+    settled_sompi: Annotated[StrictInt, Field(ge=0, le=MAX_FEE_BASE_SOMPI)]
     close_fee_sompi: Annotated[StrictInt, Field(ge=MIN_OUTPUT_SOMPI)]
     merchant_output_sompi: Annotated[StrictInt, Field(ge=MIN_OUTPUT_SOMPI)]
     treasury_output_sompi: Annotated[StrictInt, Field(ge=MIN_OUTPUT_SOMPI)]

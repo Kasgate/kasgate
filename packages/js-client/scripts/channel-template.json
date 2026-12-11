@@ -1,7 +1,7 @@
 {
   "format": "kasgate-channel-script-template-v1",
   "source": "channel.sil",
-  "source_sha256": "76c21489e2570db2bc0ade5c46e0f6d2e6d62ce0bc3789246b26a612c71a904a",
+  "source_sha256": "16b3e70a9c9d333072dde4df5d32bf858c8fd5291ffac8ce7a9ac6689c73b221",
   "compiler": "silverc silverscript-lang 1.0.2 @7eb0463 (artifact compiler_version 0.1.2)",
   "constructor": [
     "buyer",
@@ -29,13 +29,13 @@
   },
   "parts": [
     {
-      "const": "7604ecabfcc887637553798201419d7552798201409d757882599f69757682599f69755379"
+      "const": "7604ecabfcc887637553798201419d7552798201409d757882599f69757682599f6975b3519c695379"
     },
     {
       "arg": "seller"
     },
     {
-      "const": "ac697800a2697600a06920651caff06167ff8acd747fe8953918e85f4969e1679880667d0f4791998412afb9cf7852797e"
+      "const": "ac697800a2697600a06976084588888888888808a16920651caff06167ff8acd747fe8953918e85f4969e1679880667d0f4791998412afb9cf762000000000000000000000000000000000000000000000000000000000000000008791697852797e"
     },
     {
       "arg": "network"
@@ -77,7 +77,7 @@
       "arg": "max_miner_fee"
     },
     {
-      "const": "94a26952c37887697567b4529c69687575757575757575757575755167760417a2027b876375768201419d75"
+      "const": "94a26952c37887697567b4529c69687575757575757575757575755167760417a2027b876375768201419d75b3519c69"
     },
     {
       "arg": "timeout_daa"
@@ -100,5 +100,5 @@
     "timeout_daa": 1,
     "max_miner_fee": 2
   },
-  "const_total_bytes": 277
+  "const_total_bytes": 334
 }

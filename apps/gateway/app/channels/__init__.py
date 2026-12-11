@@ -29,6 +29,7 @@ from app.channels.params import (
 )
 from app.channels.payment import ChannelSnapshot, VoucherAccepted, VoucherIn, check_voucher, decode_voucher_header
 from app.channels.status import CloseBy, CloseFigures, check_close_outputs, closable, close_by, close_fee, close_figures
+from app.channels.voucher import MAX_FEE_BASE_SOMPI
 from app.channels.watcher import (
     ChannelEventHook,
     ChannelStore,
@@ -40,6 +41,7 @@ from app.channels.watcher import (
 
 __all__ = [
     "COMPILER_VERSION",
+    "MAX_FEE_BASE_SOMPI",
     "MAX_MINER_FEE_SOMPI",
     "MIN_CAPACITY_SOMPI",
     "SAFETY_MARGIN_DAA",

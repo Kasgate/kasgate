@@ -23,7 +23,7 @@ import {
   p2pkScript,
 } from "../src/keys.js";
 
-const PINNED_SOURCE_SHA256 = "76c21489e2570db2bc0ade5c46e0f6d2e6d62ce0bc3789246b26a612c71a904a";
+const PINNED_SOURCE_SHA256 = "16b3e70a9c9d333072dde4df5d32bf858c8fd5291ffac8ce7a9ac6689c73b221";
 const FIXTURE = fileURLToPath(new URL("../../../tests/fixtures/channel-script/gateway_vectors.json", import.meta.url));
 
 type GatewayVector = {
@@ -82,18 +82,18 @@ describe("channel redeem-script template", () => {
     }
   });
 
-  it("encodes the pinned 493-byte layout (timeout 864000, max_miner_fee 2_000_000, P2PK treasury)", () => {
+  it("encodes the pinned 550-byte layout (timeout 864000, max_miner_fee 2_000_000, P2PK treasury)", () => {
     const v = VECTORS.find((row) => row.timeout_daa === 864000);
     expect(v).toBeDefined();
     const redeem = redeemOf(v!);
-    expect(redeem.length).toBe(493);
-    // seller @ 37, network @ 119, buyer @ 138, seller @ 223, treasury @ 282,
-    // mmf @ 327, buyer @ 343, mmf @ 388, timeout @ 436, buyer @ 452
-    expect(bytesToHex(redeem.subarray(119, 121))).toBe("0102");
-    expect(bytesToHex(redeem.subarray(327, 331))).toBe("0380841e");
-    expect(bytesToHex(redeem.subarray(436, 440))).toBe("03002f0d");
-    expect(bytesToHex(redeem.subarray(37, 70))).toBe(`20${v!.merchant}`);
-    expect(bytesToHex(redeem.subarray(138, 171))).toBe(`20${v!.buyer}`);
+    expect(redeem.length).toBe(550);
+    // seller @ 41, network @ 172, buyer @ 191, seller @ 276, treasury @ 335,
+    // mmf @ 380, buyer @ 396, mmf @ 441, timeout @ 493, buyer @ 509
+    expect(bytesToHex(redeem.subarray(172, 174))).toBe("0102");
+    expect(bytesToHex(redeem.subarray(380, 384))).toBe("0380841e");
+    expect(bytesToHex(redeem.subarray(493, 497))).toBe("03002f0d");
+    expect(bytesToHex(redeem.subarray(41, 74))).toBe(`20${v!.merchant}`);
+    expect(bytesToHex(redeem.subarray(191, 224))).toBe(`20${v!.buyer}`);
   });
 });
 

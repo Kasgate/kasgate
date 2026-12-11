@@ -455,7 +455,7 @@ async def test_open_inserts_only_from_verified_open_and_emits_event(
         await session.commit()
     params = await client.get("/v1/channels/params", params={"slug": "weather"})
     assert params.status_code == 200
-    assert params.json()["source_sha256"].startswith("76c21489")
+    assert params.json()["source_sha256"].startswith("16b3e70a")
     body = signed(
         {
             "slug": "weather",

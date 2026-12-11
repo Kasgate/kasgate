@@ -12,7 +12,7 @@ from app.channels.chain import ChainLookup, ChannelNode, find_utxo
 from app.channels.covenant import MIN_CAPACITY_SOMPI, p2sh_address, p2sh_script_public_key, redeem_script
 from app.channels.errors import ChannelError
 from app.channels.params import ChannelParamsOut
-from app.channels.voucher import MAX_SCRIPT_INT
+from app.channels.voucher import MAX_SCRIPT_INT, ZERO_COVENANT_ID
 from app.payments import RpcUnavailableError
 
 OPEN_WAIT_SECONDS: Final = 30.0
@@ -90,8 +90,8 @@ async def verify_open(
                 raise ChannelError("script_mismatch", 422, "funding output script differs from the expected channel")
             if found.amount_sompi != body.capacity_sompi:
                 raise ChannelError("amount_mismatch", 422, "funding output amount differs from capacity_sompi")
-            if found.covenant_id is None:
-                raise ChannelError("no_covenant_id", 422, "funding output carries no covenant id")
+            if found.covenant_id is None or found.covenant_id == ZERO_COVENANT_ID.hex():
+                raise ChannelError("no_covenant_id", 422, "funding output carries no (or an all-zero) covenant id")
             return VerifiedOpen(
                 covenant_id=found.covenant_id,
                 open_daa=found.block_daa_score,

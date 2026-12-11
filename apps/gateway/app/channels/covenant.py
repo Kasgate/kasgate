@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from kaspa import Binary
 
 SOURCE_PATH: Final = Path(__file__).with_name("channel.sil")
-SOURCE_SHA256: Final = "76c21489e2570db2bc0ade5c46e0f6d2e6d62ce0bc3789246b26a612c71a904a"
+SOURCE_SHA256: Final = "16b3e70a9c9d333072dde4df5d32bf858c8fd5291ffac8ce7a9ac6689c73b221"
 COMPILER_VERSION: Final = "kaspa==2.1.0 bundled SilverScript (byte-identical to silverc v1.0.2 @7eb0463)"
 NETWORK_ID: Final = "kaspa:testnet-10"
 ADDRESS_PREFIX: Final = "kaspatest"

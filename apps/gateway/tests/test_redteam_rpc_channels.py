@@ -20,6 +20,7 @@ from typing import Any
 
 import httpx
 import pytest
+from pydantic import ValidationError
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -42,7 +43,7 @@ from app.channels import (
     expected_script_public_key,
 )
 from app.channels import opening as channel_opening
-from app.channels.voucher import MAX_SCRIPT_INT, ChannelNetwork, VoucherError, voucher_digest
+from app.channels.voucher import MAX_FEE_BASE_SOMPI, MAX_SCRIPT_INT, ChannelNetwork, VoucherError, voucher_digest
 from app.models import Channel, ChannelStatus, Endpoint, WebhookEvent
 from app.schemas import HEADER_CHANNEL_VOUCHER
 from tests.channel_open_support import open_digest, signed
@@ -323,11 +324,13 @@ def test_rt_check_voucher_capacity_rule_rejects_settled_above_capacity_and_at_th
         last_settled_sompi=0,
         status="open",
     )
-    for settled in (500_000_000, 500_000_001, MAX_SCRIPT_INT):
+    for settled in (500_000_000, 500_000_001, MAX_FEE_BASE_SOMPI):
         voucher = VoucherIn(covenant_id=COVENANT, sequence=1, settled_sompi=settled, sig=sign(COVENANT, 1, settled))
         with pytest.raises(VoucherRejected) as err:
             check_voucher(snap, voucher, settled, OPEN_DAA)
         assert err.value.code == "over_capacity"
+    with pytest.raises(ValidationError):  # above MAX_FEE_BASE the voucher model itself refuses it (channel.sil guard)
+        VoucherIn(covenant_id=COVENANT, sequence=1, settled_sompi=MAX_FEE_BASE_SOMPI + 1, sig="00" * 64)
 
 
 # ================================================================ 3. close and refund safety
@@ -519,12 +522,15 @@ def test_rt_every_gateway_accepted_voucher_gives_a_three_output_close_within_the
 
 
 def test_rt_script_integer_bound_for_the_fee_computation() -> None:
-    """INFO: the covenant computes settled * 15 + 999 in signed 64-bit script numbers, which overflows above this
-    settled amount (~6.15e9 KAS). The gateway's rules (MAX_SCRIPT_INT) allow larger values; unreachable on testnet-10
-    with any realistic capacity, recorded so a mainnet review keeps the bound in mind."""
+    """The covenant computes settled * 15 + 999 in signed 64-bit script numbers, which overflows above this settled
+    amount (~6.15e9 KAS). Wave 3 closed the gap: channel.sil requires settled <= MAX_FEE_BASE and the gateway helpers
+    refuse anything above the same bound instead of computing a fee the script could never pay."""
     bound = (MAX_SCRIPT_INT - 999) // 15
-    assert bound == 614_891_469_123_651_653
-    assert close_fee(bound + 1) == covenant_close_fee(bound + 1)  # Python has no overflow; the script would
+    assert bound == MAX_FEE_BASE_SOMPI == 614_891_469_123_651_653
+    assert close_fee(bound) == covenant_close_fee(bound)
+    with pytest.raises(VoucherError) as err:
+        close_fee(bound + 1)  # Python has no overflow; the script would, so the helper refuses
+    assert err.value.code == "out_of_range"
 
 
 # ================================================================ 5. the sub-0.6 KAS channel price

@@ -2,7 +2,7 @@
 """Regenerate src/channel-script.ts from channel-template.json.
 
 The JSON is the language-neutral bytecode skeleton of the locked channel.sil
-(source_sha256 76c21489e2570db2bc0ade5c46e0f6d2e6d62ce0bc3789246b26a612c71a904a).
+(source_sha256 16b3e70a9c9d333072dde4df5d32bf858c8fd5291ffac8ce7a9ac6689c73b221).
 Do not edit the PARTS array in the TypeScript file by hand.
 
 Re-deriving the JSON from silverc (only needed if channel.sil itself changes):
@@ -29,7 +29,7 @@ TEMPLATE = HERE / "channel-template.json"
 
 def main() -> None:
     t = json.loads(TEMPLATE.read_text())
-    if t["source_sha256"] != "76c21489e2570db2bc0ade5c46e0f6d2e6d62ce0bc3789246b26a612c71a904a":
+    if t["source_sha256"] != "16b3e70a9c9d333072dde4df5d32bf858c8fd5291ffac8ce7a9ac6689c73b221":
         raise SystemExit(f"unexpected source_sha256 in {TEMPLATE}: {t['source_sha256']}")
     parts_ts = ",\n".join(
         f'  {{ const: "{p["const"]}" }}' if "const" in p else f'  {{ arg: "{p["arg"]}" }}' for p in t["parts"]
@@ -41,7 +41,7 @@ def main() -> None:
 _TS = '''/** Channel redeem-script renderer for the locked kasgate-channels-v1 `channel.sil` (testnet-10 only).
  *
  * PARTS is generated from `scripts/channel-template.json` by `scripts/gen-channel-script.py`. Do not edit it by hand.
- * The compiled script is a fixed 277-byte skeleton with the six constructor arguments spliced in as pushes;
+ * The compiled script is a fixed 334-byte skeleton with the six constructor arguments spliced in as pushes;
  * JS does not need a SilverScript compiler. Byte-identical to `silverc` (silverscript-lang 1.0.2 @7eb0463) and to
  * kaspa 2.1.0's bundled SilverScript for source_sha256 {source_sha256}.
  *

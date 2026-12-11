@@ -673,8 +673,16 @@ Injectable seams (typed `Protocol`s, so 03 can name its implementations freely):
 
 Constants: `NETWORK_BYTE = 0x02`, `MAX_MINER_FEE_SOMPI = 2_000_000`, `MIN_OUTPUT_SOMPI = 20_000_000`, `TIMEOUT_DAA = 864000`,
 `SAFETY_MARGIN_DAA = 36000`, `MIN_CAPACITY_SOMPI = 500_000_000`. Pinned source `app/channels/channel.sil`,
-`source_sha256 = 76c21489e2570db2bc0ade5c46e0f6d2e6d62ce0bc3789246b26a612c71a904a`, asserted at import (and the close/refund dispatch
+`source_sha256 = 16b3e70a9c9d333072dde4df5d32bf858c8fd5291ffac8ce7a9ac6689c73b221`, asserted at import (and the close/refund dispatch
 tags with it); `compiler_version` = `kaspa==2.1.0` bundled SilverScript, byte-identical to silverc v1.0.2 @7eb0463 (verified on TN10).
+
+**Wave 3 hardening (TN10 only; pin above supersedes `76c21489…`).** `channel.sil` now (1) requires `tx.inputs.length == 1` in BOTH
+`close` and `refund` (no output aliasing across covenant inputs), (2) rejects an all-zero covenant id in `close`
+(`require(cov_id != byte[32](0x00…00))`; `refund` is deliberately not gated so it can never be locked) and (3) caps `settled` at
+`MAX_FEE_BASE = 614891469123651653 = (2**63 - 1 - 999) // 15` before `settled * 15 + 999` so the fee cannot overflow int64. The entry
+signatures are unchanged, so the dispatch tags are unchanged (`close` `ecabfcc8`, `refund` `17a2027b`). The Python/JS/buyer-SDK
+helpers enforce the same bounds (`MAX_FEE_BASE_SOMPI`, all-zero covenant id refused, `settled_sompi` above the cap is a protocol error or
+`over_capacity`). Channels funded under the previous script (`76c21489…`) have a different P2SH address and are not recognised.
 
 ### Migration 0014_channels (03 owns it; `down_revision = 0013_kaspa_node_role`)
 `covenant_id CHAR(64) UNIQUE`, `slug` indexed, `merchant_id` FK, `buyer_pubkey CHAR(64)`, `capacity_sompi BIGINT`,
@@ -898,11 +906,11 @@ newest first by `created_at`, then id) -> JSON array of `ChannelRead`. Only the 
 
 The buyer SDK does not ship a SilverScript compiler. `packages/js-client/src/channel-script.ts`, generated from
 `packages/js-client/scripts/channel-template.json`, is the JS artifact of the locked `app/channels/channel.sil`.
-It renders the redeem script by splicing constructor-argument pushes into a 277-byte constant skeleton and is
+It renders the redeem script by splicing constructor-argument pushes into a 334-byte constant skeleton and is
 byte-identical to `silverscript.compile` / `silverc` (silverscript-lang 1.0.2 @7eb0463, also the SilverScript
 bundled in kaspa 2.1.0). The source pin is the same as the gateway:
 
-`source_sha256 = 76c21489e2570db2bc0ade5c46e0f6d2e6d62ce0bc3789246b26a612c71a904a`.
+`source_sha256 = 16b3e70a9c9d333072dde4df5d32bf858c8fd5291ffac8ce7a9ac6689c73b221`.
 
 Constructor argument order (matches `channel.sil`): `(buyer, seller, treasury_spk, network, timeout_age_daa, max_miner_fee)`.
 Slot counts in the redeem script: buyer ×3, seller ×2, treasury_spk ×1, network ×1, timeout_daa ×1, max_miner_fee ×2.
@@ -914,14 +922,14 @@ Push encodings:
   `1..16` → `OP_1..OP_16`, otherwise `len ||` little-endian sign-magnitude, with a pad byte (`0x00`, or `0x80` if negative)
   when the top bit of the top byte is set. Example: 128 → `02 80 00`, 864000 → `03 00 2f 0d`, 2_000_000 → `03 80 84 1e`.
 
-Pinned-case offsets in the 493-byte redeem (P2PK treasury of 36 bytes, `network = 0x02`, `timeout_daa = 864000`,
+Pinned-case offsets in the 550-byte redeem (P2PK treasury of 36 bytes, `network = 0x02`, `timeout_daa = 864000`,
 `max_miner_fee = 2_000_000`). Each offset is the index of the push length byte (the first byte of that argument's
 push encoding), not the first payload byte. For a 32-byte key the length byte is `0x20` and the key starts at
-offset+1; for `network`, the length byte `0x01` is at 119 and the network byte is at 120. Offsets: seller @ 37
-(33 bytes), network @ 119 (`01 02`), buyer @ 138 (33), seller @ 223 (33), treasury_spk @ 282 (37),
-max_miner_fee @ 327 (`03 80 84 1e`), buyer @ 343 (33), max_miner_fee @ 388 (`03 80 84 1e`),
-timeout_daa @ 436 (`03 00 2f 0d`), buyer @ 452 (33). Length is
-`277 + 33×5 + len(push(treasury_spk)) + 2 + len(push_int(timeout_daa)) + 2×len(push_int(max_miner_fee))`.
+offset+1; for `network`, the length byte `0x01` is at 172 and the network byte is at 173. Offsets: seller @ 41
+(33 bytes), network @ 172 (`01 02`), buyer @ 191 (33), seller @ 276 (33), treasury_spk @ 335 (37),
+max_miner_fee @ 380 (`03 80 84 1e`), buyer @ 396 (33), max_miner_fee @ 441 (`03 80 84 1e`),
+timeout_daa @ 493 (`03 00 2f 0d`), buyer @ 509 (33). Length is
+`334 + 33×5 + len(push(treasury_spk)) + 2 + len(push_int(timeout_daa)) + 2×len(push_int(max_miner_fee))`.
 Offsets after a variable-length push shift by the change in that push's size; no jump offsets inside the skeleton
 depend on the arguments.
 

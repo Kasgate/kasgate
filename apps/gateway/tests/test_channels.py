@@ -170,7 +170,7 @@ async def run_open(node: FakeNode, lookup: FakeLookup | None = None, **body: Any
 
 
 def test_source_hash_is_pinned_and_checked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    assert SOURCE_SHA256 == "76c21489e2570db2bc0ade5c46e0f6d2e6d62ce0bc3789246b26a612c71a904a"
+    assert SOURCE_SHA256 == "16b3e70a9c9d333072dde4df5d32bf858c8fd5291ffac8ce7a9ac6689c73b221"
     tampered = tmp_path / "channel.sil"
     tampered.write_bytes(covenant.SOURCE_PATH.read_bytes() + b"\n")
     monkeypatch.setattr(covenant, "SOURCE_PATH", tampered)

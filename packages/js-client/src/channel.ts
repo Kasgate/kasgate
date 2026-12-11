@@ -12,6 +12,7 @@
 import {
   BPS_DENOMINATOR,
   CHANNEL_COMPILER_VERSION,
+  CHANNEL_MAX_FEE_BASE_SOMPI,
   CHANNEL_MAX_MINER_FEE_SOMPI,
   CHANNEL_MIN_CAPACITY_SOMPI,
   CHANNEL_SOURCE_SHA256,
@@ -20,7 +21,6 @@ import {
   DEFAULT_MIN_OUTPUT_SOMPI,
   FEE_MASS_SLACK,
   GRAMS_PER_BUDGET_UNIT,
-  MAX_SCRIPT_INT,
   MAX_STANDARD_MASS,
   MIN_RELAY_FEERATE,
   NETWORK_ID_TESTNET,
@@ -81,8 +81,8 @@ export const CHANNEL_PARAMS_DEFAULTS = {
  * 15/1000 is the same 1.5% as `PLATFORM_FEE_BPS / BPS_DENOMINATOR`; the floor is `DEFAULT_MIN_OUTPUT_SOMPI`.
  */
 export function closeFee(settledSompi: bigint): bigint {
-  if (settledSompi < 0n || settledSompi > MAX_SCRIPT_INT) {
-    throw new ChannelProtocolError("settled_sompi outside 0..2**63-1");
+  if (settledSompi < 0n || settledSompi > CHANNEL_MAX_FEE_BASE_SOMPI) {
+    throw new ChannelProtocolError(`settled_sompi outside 0..${CHANNEL_MAX_FEE_BASE_SOMPI} (channel.sil MAX_FEE_BASE)`);
   }
   const percentage = (settledSompi * PLATFORM_FEE_BPS + BPS_DENOMINATOR - 1n) / BPS_DENOMINATOR;
   return percentage > DEFAULT_MIN_OUTPUT_SOMPI ? percentage : DEFAULT_MIN_OUTPUT_SOMPI;
@@ -95,6 +95,8 @@ export function closable(settledSompi: bigint): boolean {
 
 /** The gateway's pay rule: `settled + fee(settled) + 0.2 KAS + max_miner_fee <= capacity`. */
 export function fitsCapacity(settledSompi: bigint, capacitySompi: bigint): boolean {
+  // The covenant rejects a settled above MAX_FEE_BASE (int64 overflow guard), so it never fits any capacity.
+  if (settledSompi > CHANNEL_MAX_FEE_BASE_SOMPI) return false;
   return (
     settledSompi + closeFee(settledSompi) + DEFAULT_MIN_OUTPUT_SOMPI + CHANNEL_MAX_MINER_FEE_SOMPI <=
     capacitySompi

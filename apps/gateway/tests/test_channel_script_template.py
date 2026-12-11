@@ -18,7 +18,7 @@ from app.channels.covenant import (
     redeem_script,
 )
 
-PINNED_SOURCE_SHA256 = "76c21489e2570db2bc0ade5c46e0f6d2e6d62ce0bc3789246b26a612c71a904a"
+PINNED_SOURCE_SHA256 = "16b3e70a9c9d333072dde4df5d32bf858c8fd5291ffac8ce7a9ac6689c73b221"
 FIXTURE = Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "channel-script" / "gateway_vectors.json"
 
 

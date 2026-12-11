@@ -6,7 +6,8 @@ Built exactly to `docs/CONTRACTS.md` (channels-v1) and `/workspace/kasgate-chann
   `kaspa==2.1.0` SilverScript compiler; constructor arguments are
   `(buyer, merchant, treasury_spk, network=0x02, timeout_daa, max_miner_fee_sompi)`;
 * voucher digest = ``SHA256(TAG_HASH || TAG_HASH || network || covenant_id || u64le(sequence) || u64le(settled))``
-  with ``TAG_HASH = SHA256("KasGate-Channel-Voucher-v1")``, signed with BIP-340 by the buyer key;
+  with ``TAG_HASH = SHA256("KasGate-Channel-Voucher-v1")``, signed with BIP-340 by the buyer key; `settled` is at most
+  ``MAX_FEE_BASE_SOMPI`` (so ``settled * 15 + 999`` fits int64 in the script) and `covenant_id` is never all zero;
 * the voucher header is unpadded base64url of the JCS (sorted keys, no whitespace) JSON
   ``{covenant_id, sequence, settled_sompi, sig}``;
 * close fee = ``max(ceil(settled * 15 / 1000), 20_000_000)``; a close needs ``settled - fee >= 20_000_000``.
@@ -26,13 +27,21 @@ from pathlib import Path
 from typing import Annotated, Any, Final, Literal
 
 import kaspa
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, ValidationError
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictInt,
+    StrictStr,
+    ValidationError,
+    field_validator,
+)
 
 from .exceptions import ChannelNetworkError, ChannelProtocolError
 
 SOURCE_PATH: Final = Path(__file__).with_name("channel.sil")
 SOURCE_SHA256: Final = (
-    "76c21489e2570db2bc0ade5c46e0f6d2e6d62ce0bc3789246b26a612c71a904a"
+    "16b3e70a9c9d333072dde4df5d32bf858c8fd5291ffac8ce7a9ac6689c73b221"
 )
 COMPILER_VERSION: Final = (
     "kaspa==2.1.0 bundled SilverScript (byte-identical to silverc v1.0.2 @7eb0463)"
@@ -53,6 +62,9 @@ MIN_OUTPUT_SOMPI: Final = 20_000_000
 FEE_FLOOR_SOMPI: Final = 20_000_000
 SAFETY_MARGIN_DAA: Final = 36_000
 MAX_SCRIPT_INT: Final = 2**63 - 1
+# (2**63 - 1 - 999) // 15: the largest `settled` for which `settled * 15 + 999` fits int64 (== channel.sil MAX_FEE_BASE).
+MAX_FEE_BASE_SOMPI: Final = (MAX_SCRIPT_INT - 999) // 15
+ZERO_COVENANT_ID: Final = bytes(32)
 MAX_VOUCHER_HEADER_CHARS: Final = 1024
 CLOSE_DISPATCH_TAG: Final = bytes.fromhex("ecabfcc8")
 REFUND_DISPATCH_TAG: Final = bytes.fromhex("17a2027b")
@@ -69,6 +81,7 @@ Hex32 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 Hex64 = Annotated[str, Field(pattern=r"^[0-9a-f]{128}$")]
 Sompi = Annotated[StrictInt, Field(ge=0, le=MAX_SCRIPT_INT)]
 PositiveSompi = Annotated[StrictInt, Field(gt=0, le=MAX_SCRIPT_INT)]
+PositiveSettledSompi = Annotated[StrictInt, Field(gt=0, le=MAX_FEE_BASE_SOMPI)]
 
 
 def resolve_network(
@@ -187,8 +200,15 @@ class Voucher(BaseModel):
 
     covenant_id: Hex32
     sequence: Annotated[int, Field(ge=1, le=MAX_SCRIPT_INT)]
-    settled_sompi: PositiveSompi
+    settled_sompi: PositiveSettledSompi
     sig: Hex64
+
+    @field_validator("covenant_id")
+    @classmethod
+    def _covenant_id_not_zero(cls, value: str) -> str:
+        if value == ZERO_COVENANT_ID.hex():
+            raise ValueError("covenant_id must not be all zero")
+        return value
 
 
 class VoucherRead(BaseModel):
@@ -240,8 +260,8 @@ class ChannelLatest(BaseModel):
 
 def close_fee(settled_sompi: int) -> int:
     """Treasury fee of a close: max(ceil(settled * 15 / 1000), 20_000_000), exact to the sompi."""
-    if not 0 <= settled_sompi <= MAX_SCRIPT_INT:
-        raise ChannelProtocolError("settled_sompi outside 0..2**63-1")
+    if not 0 <= settled_sompi <= MAX_FEE_BASE_SOMPI:
+        raise ChannelProtocolError("settled_sompi outside 0..MAX_FEE_BASE_SOMPI")
     return max(-(-settled_sompi * 15 // 1000), FEE_FLOOR_SOMPI)
 
 
@@ -254,7 +274,11 @@ def closable(settled_sompi: int) -> bool:
 
 
 def fits_capacity(settled_sompi: int, capacity_sompi: int) -> bool:
-    """The gateway's pay rule: `settled + fee(settled) + 0.2 KAS + max_miner_fee <= capacity`."""
+    """The gateway's pay rule: `settled + fee(settled) + 0.2 KAS + max_miner_fee <= capacity`.
+
+    A `settled` above `MAX_FEE_BASE_SOMPI` never fits: the covenant rejects it (int64 overflow guard)."""
+    if settled_sompi > MAX_FEE_BASE_SOMPI:
+        return False
     return (
         settled_sompi
         + close_fee(settled_sompi)
@@ -269,9 +293,12 @@ def voucher_message(
 ) -> bytes:
     if len(covenant_id) != 32:
         raise ChannelProtocolError("covenant_id must be 32 bytes")
-    for name, value in (("sequence", sequence), ("settled_sompi", settled_sompi)):
-        if not 0 <= value <= MAX_SCRIPT_INT:
-            raise ChannelProtocolError(f"{name} outside 0..2**63-1")
+    if covenant_id == ZERO_COVENANT_ID:
+        raise ChannelProtocolError("covenant_id must not be all zero")
+    if not 0 <= sequence <= MAX_SCRIPT_INT:
+        raise ChannelProtocolError("sequence outside 0..2**63-1")
+    if not 0 <= settled_sompi <= MAX_FEE_BASE_SOMPI:
+        raise ChannelProtocolError("settled_sompi outside 0..MAX_FEE_BASE_SOMPI")
     return (
         bytes([network_byte])
         + covenant_id

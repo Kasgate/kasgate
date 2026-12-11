@@ -41,6 +41,7 @@ from .channel_protocol import (
     HEADER_CHANNEL_VOUCHER,
     SAFETY_MARGIN_DAA,
     SLUG_RE,
+    ZERO_COVENANT_ID,
     ChannelOpenRequest,
     ChannelOpenResponse,
     ChannelParams,
@@ -233,9 +234,13 @@ class ChannelBuyer:
             max_network_fee_sompi=self.max_network_fee_sompi,
         )
         genesis = plan.tx.to_dict()["outputs"][plan.output_index].get("covenant")
-        if not genesis or not genesis.get("covenantId"):
+        if (
+            not genesis
+            or not genesis.get("covenantId")
+            or str(genesis["covenantId"]).lower() == ZERO_COVENANT_ID.hex()
+        ):
             raise ChannelTransactionError(
-                "funding transaction carries no covenant binding"
+                "funding transaction carries no (or an all-zero) covenant binding"
             )
         covenant_id = str(genesis["covenantId"]).lower()
         record = ChannelRecord(

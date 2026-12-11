@@ -62,7 +62,7 @@ export const CHANNEL_OPEN_NETWORK_LINE = "testnet-10";
 /** The gateway's slug rule (`SLUG_RE`): 3..64 characters of lowercase letters, digits and inner hyphens. */
 export const CHANNEL_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{1,62}[a-z0-9])$/;
 export const CHANNEL_SOURCE_SHA256 =
-  "76c21489e2570db2bc0ade5c46e0f6d2e6d62ce0bc3789246b26a612c71a904a";
+  "16b3e70a9c9d333072dde4df5d32bf858c8fd5291ffac8ce7a9ac6689c73b221";
 export const CHANNEL_COMPILER_VERSION =
   "kaspa==2.1.0 bundled SilverScript (byte-identical to silverc v1.0.2 @7eb0463)";
 export const CHANNEL_TIMEOUT_DAA = 864_000n;
@@ -72,6 +72,10 @@ export const CHANNEL_MAX_MINER_FEE_SOMPI = 2_000_000n;
 export const CHANNEL_FEE_FLOOR_SOMPI = DEFAULT_MIN_OUTPUT_SOMPI;
 export const CHANNEL_MIN_OUTPUT_SOMPI = DEFAULT_MIN_OUTPUT_SOMPI;
 export const MAX_SCRIPT_INT = 2n ** 63n - 1n;
+/** Largest `settled` the covenant accepts: `(2**63 - 1 - 999) / 15`, so `settled * 15 + 999` never overflows int64 (channel.sil MAX_FEE_BASE). */
+export const CHANNEL_MAX_FEE_BASE_SOMPI = (MAX_SCRIPT_INT - 999n) / 15n;
+/** The all-zero covenant id: what an input without a covenant id resolves to in the script. `channel.sil` rejects it. */
+export const CHANNEL_ZERO_COVENANT_ID = "00".repeat(32);
 export const MAX_VOUCHER_HEADER_CHARS = 1024;
 export const CHANNEL_NETWORK_BYTE_TESTNET = 0x02;
 export const CHANNELS_PARAMS_PATH = "/v1/channels/params";

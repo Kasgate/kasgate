@@ -1,12 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
   CHANNEL_COMPILER_VERSION,
+  CHANNEL_MAX_FEE_BASE_SOMPI,
   CHANNEL_MAX_MINER_FEE_SOMPI,
   CHANNEL_MIN_CAPACITY_SOMPI,
   CHANNEL_PARAMS_DEFAULTS,
   CHANNEL_SOURCE_SHA256,
   CHANNEL_TIMEOUT_DAA,
   CHANNEL_VOUCHER_TAG,
+  CHANNEL_ZERO_COVENANT_ID,
   CONTRACT_BUDGET,
   ChannelProtocolError,
   ChannelTransactionError,
@@ -43,8 +45,7 @@ const FEE_VECTORS: { settled: bigint; close_fee: bigint; closable: boolean }[] =
   { settled: 1_333_333_334n, close_fee: 20_000_001n, closable: true },
   { settled: 2_000_000_000n, close_fee: 30_000_000n, closable: true },
   { settled: 1_000_000_000_000n, close_fee: 15_000_000_000n, closable: true },
-  { settled: 4_611_686_018_427_387_904n, close_fee: 69_175_290_276_410_819n, closable: true },
-  { settled: 9_223_372_036_854_775_807n, close_fee: 138_350_580_552_821_638n, closable: true },
+  { settled: 614_891_469_123_651_653n, close_fee: 9_223_372_036_854_775n, closable: true }, // MAX_FEE_BASE
 ];
 
 const FITS_VECTORS: { settled: bigint; capacity: bigint; fits: boolean }[] = [
@@ -257,14 +258,30 @@ describe("channel close fee and closable", () => {
     expect(closable(40_000_000n)).toBe(true);
   });
 
-  it("refuses settled outside 0..2**63-1, but closable short-circuits non-positive values", () => {
+  it("refuses settled outside 0..MAX_FEE_BASE, but closable short-circuits non-positive values", () => {
     expect(closable(-1n)).toBe(false);
     expect(closable(0n)).toBe(false);
     expect(() => closeFee(-1n)).toThrow(ChannelProtocolError);
-    expect(() => closeFee(-1n)).toThrow(/settled_sompi outside 0\.\.2\*\*63-1/);
+    expect(() => closeFee(-1n)).toThrow(/settled_sompi outside 0\.\.614891469123651653/);
     expect(() => closeFee(MAX_SCRIPT_INT + 1n)).toThrow(ChannelProtocolError);
     expect(() => closable(MAX_SCRIPT_INT + 1n)).toThrow(ChannelProtocolError);
-    expect(closeFee(MAX_SCRIPT_INT)).toBe(138_350_580_552_821_638n);
+    expect(closeFee(CHANNEL_MAX_FEE_BASE_SOMPI)).toBe(9_223_372_036_854_775n);
+  });
+
+  it("pins MAX_FEE_BASE = (2**63 - 1 - 999) / 15 and rejects one sompi above it (channel.sil overflow guard)", () => {
+    expect(CHANNEL_MAX_FEE_BASE_SOMPI).toBe(614_891_469_123_651_653n);
+    expect(CHANNEL_MAX_FEE_BASE_SOMPI).toBe((MAX_SCRIPT_INT - 999n) / 15n);
+    // the largest settled whose settled * 15 + 999 stays inside int64 ...
+    expect(CHANNEL_MAX_FEE_BASE_SOMPI * 15n + 999n <= MAX_SCRIPT_INT).toBe(true);
+    // ... and the next one overflows, so the covenant (and the helpers) refuse it
+    expect((CHANNEL_MAX_FEE_BASE_SOMPI + 1n) * 15n + 999n > MAX_SCRIPT_INT).toBe(true);
+    expect(() => closeFee(CHANNEL_MAX_FEE_BASE_SOMPI + 1n)).toThrow(ChannelProtocolError);
+    expect(() => closable(CHANNEL_MAX_FEE_BASE_SOMPI + 1n)).toThrow(ChannelProtocolError);
+    expect(closable(CHANNEL_MAX_FEE_BASE_SOMPI)).toBe(true);
+  });
+
+  it("exposes the all-zero covenant id the contract rejects", () => {
+    expect(CHANNEL_ZERO_COVENANT_ID).toBe("0".repeat(64));
   });
 });
 
@@ -279,6 +296,12 @@ describe("fitsCapacity", () => {
 
   it("rejects an out-of-range settled the same way close_fee does", () => {
     expect(() => fitsCapacity(-1n, 1_000_000_000n)).toThrow(ChannelProtocolError);
+  });
+
+  it("never fits a settled above MAX_FEE_BASE (the covenant refuses it), whatever the capacity", () => {
+    expect(fitsCapacity(CHANNEL_MAX_FEE_BASE_SOMPI + 1n, MAX_SCRIPT_INT)).toBe(false);
+    expect(fitsCapacity(MAX_SCRIPT_INT, MAX_SCRIPT_INT)).toBe(false);
+    expect(fitsCapacity(CHANNEL_MAX_FEE_BASE_SOMPI, MAX_SCRIPT_INT)).toBe(true);
   });
 });
 
@@ -337,7 +360,7 @@ describe("protocol types and pinned constants", () => {
       timeout_daa: 864_000n,
       min_capacity_sompi: 500_000_000n,
       max_miner_fee_sompi: 2_000_000n,
-      source_sha256: "76c21489e2570db2bc0ade5c46e0f6d2e6d62ce0bc3789246b26a612c71a904a",
+      source_sha256: "16b3e70a9c9d333072dde4df5d32bf858c8fd5291ffac8ce7a9ac6689c73b221",
       compiler_version:
         "kaspa==2.1.0 bundled SilverScript (byte-identical to silverc v1.0.2 @7eb0463)",
       voucher_tag: "KasGate-Channel-Voucher-v1",

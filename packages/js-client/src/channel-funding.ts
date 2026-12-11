@@ -10,6 +10,7 @@
  */
 
 import {
+  CHANNEL_ZERO_COVENANT_ID,
   DEFAULT_MAX_NETWORK_FEE_SOMPI,
   DEFAULT_MIN_CHANGE_SOMPI,
   NETWORK_ID_TESTNET,
@@ -502,8 +503,8 @@ export async function buildFundingTx(
     const finalized = canonical.serializeToSafeJSON();
     const covenant = canonicalObj.outputs[0]?.covenant;
     const covenantId = covenant === undefined || covenant === null ? "" : String(covenant.covenantId).toLowerCase();
-    if (!HEX32_RE.test(covenantId)) {
-      throw new ChannelTransactionError("funding transaction carries no covenant binding");
+    if (!HEX32_RE.test(covenantId) || covenantId === CHANNEL_ZERO_COVENANT_ID) {
+      throw new ChannelTransactionError("funding transaction carries no (or an all-zero) covenant binding");
     }
     return { tx: canonical, txId, outputIndex: 0, covenantId, feeSompi: fee, changeSompi: change, feerate: rate, mass, serialized: finalized };
   }

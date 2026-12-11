@@ -69,8 +69,8 @@ DIGEST_VECTORS = [
     (
         1,
         1_099_511_627_776,
-        4_611_686_018_427_387_904,
-        "19096ffd8174ddbfd6484628cfd27700289b4781232431d366a4922a03ebc9f6",
+        614_891_469_123_651_653,  # MAX_FEE_BASE_SOMPI, the largest settled the covenant accepts
+        "ffdd974ea11bb6a4e0f788bd8d744e9becd3fd2657f77caadffbf0c5913cc50a",
     ),
 ]
 SIGNED_VECTOR = {
@@ -83,10 +83,10 @@ SIGNED_VECTOR = {
 }
 # Pinned compile output for (BUYER_KEY, MERCHANT_KEY, TREASURY, 864000, 2_000_000): any compiler or source drift fails.
 PINNED_SPK = (
-    "0000aa20802fd6a7f6c2fc4862e64ba1938889e2bdc305af0c9e8ef0ca6f20fffa1b7d3987"
+    "0000aa2091ebaa002a2dd119f6802c00e37ea93172d781c290e0031524b3d0aa4ef1e57187"
 )
 PINNED_REDEEM_SHA256 = (
-    "5100a467381e69ac8a2fb30a63fa5bf1bfdee873bbed1a0e8ea7c835cb575845"
+    "55cdf6b084debffab1eb0728c41feaaab1b7211dab8a934b5f6dede79d1d1119"
 )
 
 
@@ -278,7 +278,7 @@ def test_voucher_model_forbids_extra_fields_and_bad_values() -> None:
         40_000_001,
         1_333_333_334,
         10**12,
-        2**62,
+        cp.MAX_FEE_BASE_SOMPI,
     ],
 )
 def test_fee_and_closable_match_the_gateway(settled: int) -> None:
@@ -368,3 +368,83 @@ def test_private_key_errors_never_echo_the_key() -> None:
     with pytest.raises(ChannelProtocolError) as info:
         cp.parse_private_key_hex(secret)
     assert secret not in str(info.value)
+
+
+# ------------------------------------------------------------------------------------ wave 3 hardening (channel.sil)
+
+MAX_FEE_BASE = (
+    614_891_469_123_651_653  # == channel.sil MAX_FEE_BASE == (2**63 - 1 - 999) // 15
+)
+ZERO_COV = "00" * 32
+
+
+def test_max_fee_base_constant_and_pinned_source_hash() -> None:
+    assert cp.MAX_FEE_BASE_SOMPI == MAX_FEE_BASE == (cp.MAX_SCRIPT_INT - 999) // 15
+    assert cp.MAX_FEE_BASE_SOMPI * 15 + 999 <= cp.MAX_SCRIPT_INT
+    assert (cp.MAX_FEE_BASE_SOMPI + 1) * 15 + 999 > cp.MAX_SCRIPT_INT
+    assert f"int constant MAX_FEE_BASE = {MAX_FEE_BASE};" in cp.load_source()
+    assert "require(tx.inputs.length == 1);" in cp.load_source()
+    assert cp.SOURCE_SHA256 == hashlib.sha256(cp.SOURCE_PATH.read_bytes()).hexdigest()
+    assert cp.CLOSE_DISPATCH_TAG.hex() == "ecabfcc8"
+    assert cp.REFUND_DISPATCH_TAG.hex() == "17a2027b"
+
+
+def test_fee_and_capacity_helpers_stop_at_max_fee_base() -> None:
+    assert (
+        close_fee(MAX_FEE_BASE)
+        == gw_close_fee(MAX_FEE_BASE)
+        == (MAX_FEE_BASE * 15 + 999) // 1000
+    )
+    for bad in (MAX_FEE_BASE + 1, cp.MAX_SCRIPT_INT, -1):
+        with pytest.raises(ChannelProtocolError):
+            close_fee(bad)
+    assert cp.fits_capacity(1_000_000, 10**12)
+    # the covenant would reject a settled above MAX_FEE_BASE, so it never "fits" any capacity (no exception either)
+    assert cp.fits_capacity(MAX_FEE_BASE + 1, cp.MAX_SCRIPT_INT) is False
+    assert cp.fits_capacity(cp.MAX_SCRIPT_INT, cp.MAX_SCRIPT_INT) is False
+
+
+def test_voucher_digest_rejects_zero_covenant_id_and_oversized_settled() -> None:
+    assert voucher_digest(bytes.fromhex(COV), 1, MAX_FEE_BASE)  # the boundary signs
+    with pytest.raises(ChannelProtocolError, match="all zero"):
+        voucher_digest(bytes(32), 1, 1_000_000)
+    with pytest.raises(ChannelProtocolError, match="all zero"):
+        cp.voucher_message(2, bytes(32), 1, 1_000_000)
+    with pytest.raises(ChannelProtocolError, match="MAX_FEE_BASE_SOMPI"):
+        voucher_digest(bytes.fromhex(COV), 1, MAX_FEE_BASE + 1)
+    with pytest.raises(ChannelProtocolError, match="sequence"):
+        voucher_digest(bytes.fromhex(COV), cp.MAX_SCRIPT_INT + 1, 1)
+    with pytest.raises(ChannelProtocolError, match="32 bytes"):
+        voucher_digest(bytes(31), 1, 1)
+
+
+def test_voucher_model_rejects_zero_covenant_id_and_settled_above_max_fee_base() -> (
+    None
+):
+    ok = Voucher(covenant_id=COV, sequence=1, settled_sompi=MAX_FEE_BASE, sig="00" * 64)
+    assert ok.settled_sompi == MAX_FEE_BASE
+    with pytest.raises(ValidationError):
+        Voucher(
+            covenant_id=COV, sequence=1, settled_sompi=MAX_FEE_BASE + 1, sig="00" * 64
+        )
+    with pytest.raises(ValidationError):
+        Voucher(covenant_id=ZERO_COV, sequence=1, settled_sompi=1, sig="00" * 64)
+    with pytest.raises(
+        ValidationError
+    ):  # the pending-voucher record of the local state follows the same bound
+        from kasgate_client.channel_state import PendingVoucher
+
+        PendingVoucher(sequence=1, settled_sompi=MAX_FEE_BASE + 1, sig="00" * 64)
+    # a header carrying either is refused by the decoder (merchant side) as malformed
+    for payload in (
+        {"covenant_id": ZERO_COV, "sequence": 1, "settled_sompi": 1, "sig": "00" * 64},
+        {
+            "covenant_id": COV,
+            "sequence": 1,
+            "settled_sompi": MAX_FEE_BASE + 1,
+            "sig": "00" * 64,
+        },
+    ):
+        raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+        with pytest.raises(ChannelProtocolError):
+            decode_voucher_header(base64.urlsafe_b64encode(raw).decode().rstrip("="))

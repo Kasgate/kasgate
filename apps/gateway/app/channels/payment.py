@@ -11,7 +11,15 @@ from app.bip340 import verify_schnorr
 from app.channels.covenant import MAX_MINER_FEE_SOMPI, SAFETY_MARGIN_DAA
 from app.channels.errors import ChannelError, VoucherRejected
 from app.channels.status import closable
-from app.channels.voucher import MAX_SCRIPT_INT, MIN_OUTPUT_SOMPI, ChannelNetwork, close_fee, voucher_digest
+from app.channels.voucher import (
+    MAX_FEE_BASE_SOMPI,
+    MAX_SCRIPT_INT,
+    MIN_OUTPUT_SOMPI,
+    ZERO_COVENANT_ID,
+    ChannelNetwork,
+    close_fee,
+    voucher_digest,
+)
 
 MAX_HEADER_LENGTH: Final = 1024
 _STRICT = ConfigDict(strict=True, frozen=True, extra="forbid")
@@ -25,7 +33,7 @@ class VoucherIn(BaseModel):
 
     covenant_id: Hex32
     sequence: Annotated[int, Field(ge=1, le=MAX_SCRIPT_INT)]
-    settled_sompi: Annotated[int, Field(ge=1, le=MAX_SCRIPT_INT)]
+    settled_sompi: Annotated[int, Field(ge=1, le=MAX_FEE_BASE_SOMPI)]
     sig: Hex64
 
 
@@ -79,12 +87,16 @@ def check_voucher(channel: ChannelSnapshot, voucher: VoucherIn, price_sompi: int
     """Apply the spec's pay rules in order; raise `VoucherRejected` with the first failing code. Pure, no I/O."""
     if channel.status != "open":
         raise VoucherRejected("channel_not_open", "channel is not open")
+    if voucher.covenant_id == ZERO_COVENANT_ID.hex() or channel.covenant_id == ZERO_COVENANT_ID.hex():
+        raise VoucherRejected("covenant_mismatch", "the all-zero covenant id is never a valid channel")
     if voucher.covenant_id != channel.covenant_id:
         raise VoucherRejected("covenant_mismatch", "voucher is for another channel")
     if voucher.sequence != channel.last_sequence + 1:
         raise VoucherRejected("bad_sequence", f"sequence must be {channel.last_sequence + 1}")
     if voucher.settled_sompi != channel.last_settled_sompi + price_sompi:
         raise VoucherRejected("bad_amount", f"settled_sompi must be {channel.last_settled_sompi + price_sompi}")
+    if voucher.settled_sompi > MAX_FEE_BASE_SOMPI:
+        raise VoucherRejected("over_capacity", "settled_sompi exceeds the covenant fee-base bound")
     fee = close_fee(voucher.settled_sompi)
     if voucher.settled_sompi + fee + MIN_OUTPUT_SOMPI + MAX_MINER_FEE_SOMPI > channel.capacity_sompi:
         raise VoucherRejected("over_capacity", "channel capacity is exhausted")
