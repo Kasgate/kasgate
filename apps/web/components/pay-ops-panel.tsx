@@ -1,10 +1,11 @@
 "use client";
 
 import { ChevronDown, ChevronLeft, ChevronRight, Download, ReceiptText, RotateCcw, Search, ShieldCheck, Undo2, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { buildItemizedReceipt, isValidOrderRef } from "@/lib/kasgate-pay";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { buildItemizedReceipt, isValidOrderRef, rawItemizedReceipt } from "@/lib/kasgate-pay";
 import {
-  dayToUnix,
+  dayToIso,
+  hasItemizedReceipt,
   isRefundable,
   isRefundRecipient,
   isValidPayoutTxHash,
@@ -70,14 +71,10 @@ async function opsFetch<T>(path: string, init: { method?: string; body?: unknown
   return JSON.parse(text) as T;
 }
 
+/** Display view only; Copy / Download use rawItemizedReceipt(detail) so the gateway object is exported verbatim. */
 function receiptFor(order: PayOrder) {
-  const ir = order.itemized_receipt && typeof order.itemized_receipt === "object" ? order.itemized_receipt : {};
-  return buildItemizedReceipt({
-    ...order,
-    status: "settled",
-    txid: order.txid ?? order.kas_tx_id ?? null,
-    itemized_receipt: { ...ir, kas_tx_id: ir.kas_tx_id ?? order.kas_tx_id ?? null, settlement_hash: ir.settlement_hash ?? order.settlement_hash ?? null },
-  });
+  if (!hasItemizedReceipt(order)) return null;
+  return buildItemizedReceipt({ ...order, status: "settled" });
 }
 
 function StatusTrack({ status }: { status: string }) {
@@ -144,6 +141,7 @@ function RefundModal({ order, onClose, onCompleted }: { order: PayOrder; onClose
   const [simulate, setSimulate] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const sandboxOnlyRef = useRef(false);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -182,8 +180,8 @@ function RefundModal({ order, onClose, onCompleted }: { order: PayOrder; onClose
 
   async function confirmPayout(refundId: string) {
     const hash = txHash.trim();
-    if (!simulate && !isValidPayoutTxHash(hash)) {
-      setError("Paste the payout transaction hash (64 hex, 0x + 64 hex, or a base58 signature), or use the TN10 sandbox simulation.");
+    if (!simulate && !sandboxOnlyRef.current && !isValidPayoutTxHash(hash)) {
+      setError("Paste the 64-hex KAS payout transaction hash, or use the TN10 sandbox simulation where it is offered.");
       return;
     }
     setBusy(true);
@@ -191,7 +189,7 @@ function RefundModal({ order, onClose, onCompleted }: { order: PayOrder; onClose
     try {
       const done = await opsFetch<PayRefund>("/api/pay/orders/" + encodeURIComponent(order.session_id) + "/refunds/" + encodeURIComponent(refundId) + "/confirm", {
         method: "POST",
-        body: simulate ? { sandbox_simulate: true } : { tx_hash: hash },
+        body: simulate || sandboxOnlyRef.current ? { sandbox_simulate: true } : { tx_hash: hash },
       });
       setStep({ kind: "done", refund: done });
       onCompleted();
@@ -201,6 +199,11 @@ function RefundModal({ order, onClose, onCompleted }: { order: PayOrder; onClose
       setBusy(false);
     }
   }
+
+  const payoutAsset = step.kind === "payout" ? (step.refund.asset ?? asset) : asset;
+  const sandboxAllowedForPayout = order.demo === true || payoutAsset !== "KAS";
+  const sandboxOnly = sandboxAllowedForPayout && payoutAsset !== "KAS";
+  sandboxOnlyRef.current = sandboxOnly;
 
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-0 sm:items-center sm:p-4" onClick={(e) => e.target === e.currentTarget && onClose()}>
@@ -267,7 +270,7 @@ function RefundModal({ order, onClose, onCompleted }: { order: PayOrder; onClose
                 </div>
               ) : (
                 <p className="mt-1 text-xs text-zinc-500">
-                  Refunds the remaining balance of {formatUsd(order.amount_usd ?? null)} ({kasText(order.amount_kas)}).
+                  Refunds the remaining balance of {formatUsd(order.amount_usd ?? null)} ({kasText(order.kas_amount)}).
                 </p>
               )}
             </fieldset>
@@ -283,17 +286,17 @@ function RefundModal({ order, onClose, onCompleted }: { order: PayOrder; onClose
                 value={recipient}
                 onChange={(e) => setRecipient(e.target.value)}
                 aria-invalid={!recipientOk}
-                placeholder={asset === "KAS" ? "kaspatest:…" : "0x…, base58 Solana or TRON address"}
+                placeholder={asset === "KAS" ? "kaspatest:…" : "0x… (EVM address)"}
               />
               <p className={"mt-1 text-xs " + (recipientOk ? "text-zinc-500" : "text-red-400")}>
-                {recipientOk ? "Pre-filled from the captured payer address; edit it if the customer asked for another." : asset === "KAS" ? "Enter a kaspatest: address with a valid checksum." : "Enter an EVM, Solana or TRON address."}
+                {recipientOk ? "Pre-filled from the captured payer address; edit it if the customer asked for another." : asset === "KAS" ? "Enter a kaspatest: address with a valid checksum." : "Enter an EVM 0x address (Base / BNB)."}
               </p>
             </div>
             <div>
               <label htmlFor="refund-reason" className="label">
                 Reason (optional)
               </label>
-              <input id="refund-reason" className="input w-full" maxLength={280} value={reason} onChange={(e) => setReason(e.target.value)} />
+              <input id="refund-reason" className="input w-full" maxLength={300} value={reason} onChange={(e) => setReason(e.target.value)} />
             </div>
             <div className="flex flex-wrap justify-end gap-2">
               <button type="button" className="btn-ghost" onClick={onClose}>
@@ -311,7 +314,7 @@ function RefundModal({ order, onClose, onCompleted }: { order: PayOrder; onClose
           <div className="mt-3 space-y-3" data-testid="refund-payout">
             <span className="badge border-amber-800 bg-amber-950/50 font-mono text-amber-300">{step.refund.status}</span>
             <p className="text-sm text-zinc-300">
-              Send <span className="font-mono text-zinc-100">{step.refund.refund_kas ? step.refund.refund_kas + " KAS" : formatUsd(step.refund.refund_usd ?? null) + " " + asset}</span> from your own wallet to the customer. KasGate does not
+              Send <span className="font-mono text-zinc-100">{(step.refund.asset ?? asset) === "KAS" && step.refund.refund_kas ? step.refund.refund_kas + " KAS" : formatUsd(step.refund.refund_usd ?? null) + " " + (step.refund.asset ?? asset)}</span> from your own wallet to the customer. KasGate does not
               custody or send it for you.
             </p>
             {safePayoutUri(step.refund.payout_uri) ? (
@@ -346,22 +349,34 @@ function RefundModal({ order, onClose, onCompleted }: { order: PayOrder; onClose
               </div>
             </dl>
             <div className="space-y-2 border-t border-zinc-800 pt-3">
-              <label htmlFor="refund-txhash" className="label">
-                Payout transaction hash
-              </label>
-              <input
-                id="refund-txhash"
-                className="input w-full font-mono text-xs"
-                spellCheck={false}
-                autoComplete="off"
-                disabled={simulate}
-                value={txHash}
-                onChange={(e) => setTxHash(e.target.value.trim())}
-                placeholder="tx hash from your wallet"
-              />
-              <label className="flex items-center gap-2 text-xs text-zinc-400">
-                <input type="checkbox" checked={simulate} onChange={(e) => setSimulate(e.target.checked)} data-testid="refund-simulate" /> TN10 sandbox: simulate the payout (demo only, no funds move)
-              </label>
+              {sandboxOnly ? (
+                <p className="text-xs text-violet-300" data-testid="refund-sandbox-note">
+                  TN10 sandbox: {step.refund.asset === "KAS" ? "demo order refunds" : "stablecoin refunds"} cannot be verified on L1, so the payout is simulated. No funds move.
+                </p>
+              ) : (
+                <>
+                  <label htmlFor="refund-txhash" className="label">
+                    Payout transaction hash (KAS on L1)
+                  </label>
+                  <input
+                    id="refund-txhash"
+                    className="input w-full font-mono text-xs"
+                    spellCheck={false}
+                    autoComplete="off"
+                    disabled={simulate}
+                    value={txHash}
+                    onChange={(e) => setTxHash(e.target.value.trim())}
+                    placeholder="64-hex tx hash from your wallet"
+                  />
+                </>
+              )}
+              {sandboxAllowedForPayout ? (
+                <label className="flex items-center gap-2 text-xs text-zinc-400">
+                  <input type="checkbox" checked={simulate} disabled={sandboxOnly} onChange={(e) => setSimulate(e.target.checked)} data-testid="refund-simulate" /> TN10 sandbox: simulate the payout (no funds move)
+                </label>
+              ) : (
+                <p className="text-xs text-zinc-500">Real KAS refunds are proven with the payout tx hash, which the gateway verifies on testnet-10 L1.</p>
+              )}
               <div className="flex justify-end">
                 <button type="button" className="btn-primary" disabled={busy} onClick={() => void confirmPayout(step.refund.refund_id)} data-testid="refund-confirm">
                   <ShieldCheck className="h-4 w-4" aria-hidden />
@@ -407,7 +422,7 @@ function RefundList({ refunds }: { refunds: PayRefund[] }) {
           <li key={r.refund_id} className="flex min-w-0 flex-wrap items-center justify-between gap-2 text-xs">
             <span className="font-mono text-zinc-300">{r.refund_id}</span>
             <span className={"badge font-mono " + (r.status === "completed" ? "border-emerald-800 bg-emerald-950/50 text-emerald-300" : "border-amber-800 bg-amber-950/50 text-amber-300")}>{r.status}</span>
-            <span className="font-mono text-zinc-400">{r.refund_kas ? r.refund_kas + " KAS" : formatUsd(r.refund_usd ?? null)} {r.asset ?? ""}</span>
+            <span className="font-mono text-zinc-400">{r.asset === "KAS" && r.refund_kas ? r.refund_kas + " KAS" : formatUsd(r.refund_usd ?? null) + " " + (r.asset ?? "")}</span>
             {r.tx_hash ? <Hash value={r.tx_hash} label="Refund payout tx hash" /> : null}
           </li>
         ))}
@@ -473,13 +488,14 @@ export function PayOpsPanel({ reloadKey, onUnauthorized }: { reloadKey: number; 
   const summary = data?.summary ?? {};
   const exportQuery = useMemo(() => {
     const qs = new URLSearchParams();
-    const from = range.from ? dayToUnix(range.from) : null;
-    const to = range.to ? dayToUnix(range.to, true) : null;
+    const from = range.from ? dayToIso(range.from) : null;
+    const to = range.to ? dayToIso(range.to, true) : null;
     if (from) qs.set("from_ts", from);
     if (to) qs.set("to_ts", to);
     if (applied.status) qs.set("status", applied.status);
+    if (applied.orderId) qs.set("order_id", applied.orderId);
     return qs.toString();
-  }, [range, applied.status]);
+  }, [range, applied]);
   const rangeOk = (range.from === "" && range.to === "") || (range.from !== "" && range.to !== "" ? isValidRange(range) : true);
 
   return (
@@ -499,17 +515,17 @@ export function PayOpsPanel({ reloadKey, onUnauthorized }: { reloadKey: number; 
       </div>
 
       <div className="grid grid-cols-2 gap-2 md:grid-cols-5" data-testid="pay-ops-kpis">
-        <Kpi label="Orders" value={String(summary.count ?? total)} testId="kpi-orders" />
+        <Kpi label="Orders" value={String(summary.order_count ?? total)} testId="kpi-orders" />
         <Kpi label="Gross" value={formatUsd(typeof summary.gross_usd === "string" ? summary.gross_usd : null)} />
         <Kpi label="Net settlement" value={kasText(summary.net_settlement_kas)} />
         <Kpi label="Platform fees" value={kasText(summary.platform_fee_kas)} />
         <Kpi label="Refunded" value={formatUsd(typeof summary.refunded_usd === "string" ? summary.refunded_usd : null)} />
       </div>
-      {summary.by_status ? (
+      {summary.by_reconciliation_status ? (
         <div className="flex flex-wrap gap-2 text-xs">
           {RECONCILIATION_STATUSES.map((s) => (
             <span key={s} className="badge border-zinc-700 bg-zinc-900 font-mono text-zinc-400">
-              {STATUS_LABELS[s]}: {summary.by_status?.[s] ?? 0}
+              {STATUS_LABELS[s]}: {summary.by_reconciliation_status?.[s] ?? 0}
             </span>
           ))}
         </div>
@@ -591,14 +607,14 @@ export function PayOpsPanel({ reloadKey, onUnauthorized }: { reloadKey: number; 
                     </td>
                     <td className="px-3 py-3">
                       <p className="font-mono text-xs text-zinc-100">{formatUsd(order.amount_usd ?? null)}</p>
-                      <p className="font-mono text-[11px] text-zinc-500">{kasText(order.amount_kas)}</p>
+                      <p className="font-mono text-[11px] text-zinc-500">{kasText(order.kas_amount)}</p>
                       {order.refunded_usd && /[1-9]/.test(order.refunded_usd) ? <p className="font-mono text-[11px] text-amber-400">refunded {formatUsd(order.refunded_usd)}</p> : null}
                     </td>
                     <td className="px-3 py-3">
-                      <Hash value={order.kas_tx_id ?? order.txid} label="L1 KAS transaction id" />
+                      <Hash value={order.kas_tx_id} label="L1 KAS transaction id" />
                     </td>
                     <td className="px-3 py-3">
-                      <Hash value={order.settlement_hash} label="Stablecoin settlement hash" />
+                      <Hash value={order.settlement_tx_hash} label="Settlement tx hash" />
                       {order.settlement_asset ? <p className="mt-1 font-mono text-[11px] text-zinc-500">{order.settlement_asset + " · " + (order.settlement_chain ?? "")}</p> : null}
                     </td>
                     <td className="px-3 py-3">
@@ -619,7 +635,13 @@ export function PayOpsPanel({ reloadKey, onUnauthorized }: { reloadKey: number; 
                   open ? (
                     <tr key={order.session_id + "-detail"} className="border-b border-zinc-900">
                       <td colSpan={6} className="space-y-3 px-3 pb-4">
-                        {receipt ? <ItemizedReceipt receipt={receipt} title="Itemized cryptographic receipt" testId="order-receipt" /> : <p className="text-xs text-zinc-500">Receipt not available yet.</p>}
+                        {receipt ? (
+                          <ItemizedReceipt receipt={receipt} raw={rawItemizedReceipt(detail)} title="Itemized cryptographic receipt" testId="order-receipt" />
+                        ) : (
+                          <p className="text-xs text-zinc-500" data-testid="order-receipt-pending">
+                            {hasItemizedReceipt(detail) ? "Receipt not available yet." : "No itemized receipt yet: this order is still pending."}
+                          </p>
+                        )}
                         <RefundList refunds={Array.isArray(detail.refunds) ? detail.refunds : []} />
                       </td>
                     </tr>
@@ -648,7 +670,7 @@ export function PayOpsPanel({ reloadKey, onUnauthorized }: { reloadKey: number; 
       <div className="card flex flex-wrap items-end gap-3 p-4" data-testid="pay-export">
         <div className="min-w-[200px] flex-1">
           <h3 className="text-sm font-medium text-zinc-100">Accounting & tax export</h3>
-          <p className="text-xs text-zinc-500">Optional UTC date range; uses the status filter above. One row per order with line items, fees, refunds and hashes.</p>
+          <p className="text-xs text-zinc-500">Optional UTC date range; uses the status and order ID filters above. One row per order with line items, fees, refunds and hashes.</p>
         </div>
         <div>
           <label htmlFor="payops-from" className="label">

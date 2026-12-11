@@ -6,7 +6,8 @@ import {
   checkOrdersQuery,
   checkRefundConfirmRequest,
   checkRefundRequest,
-  dayToUnix,
+  dayToIso,
+  hasItemizedReceipt,
   exportFileName,
   isRefundable,
   isValidRefundId,
@@ -58,7 +59,9 @@ test("refund request: asset, amounts, recipient per asset and reason are strictl
   const partial = checkRefundRequest({ asset: "KAS", amount_kas: "12.5", recipient_address: KAS_ADDR, reason: " damaged item " });
   assert.deepEqual(partial.value, { asset: "KAS", amount_kas: "12.5", recipient_address: KAS_ADDR, reason: "damaged item" });
   assert.equal(checkRefundRequest({ asset: "USDC", amount_usd: "9.99", recipient_address: EVM_ADDR }).ok, true);
-  assert.equal(checkRefundRequest({ asset: "USDT", recipient_address: "TPVYRBxpCP1o6aAzYsBphfKDC3xDknvcLY" }).ok, true);
+  assert.equal(checkRefundRequest({ asset: "USDT", recipient_address: "TPVYRBxpCP1o6aAzYsBphfKDC3xDknvcLY" }).ok, false, "stablecoin refunds go to EVM addresses only");
+  assert.equal(checkRefundRequest({ asset: "USDC", chain: "bnb" }).ok, true);
+  assert.equal(checkRefundRequest({ asset: "USDC", chain: "kaspa" }).ok, false);
   const bad = [
     {},
     { asset: "BTC" },
@@ -74,7 +77,8 @@ test("refund request: asset, amounts, recipient per asset and reason are strictl
     { asset: "KAS", recipient_address: EVM_ADDR },
     { asset: "USDC", recipient_address: KAS_ADDR },
     { asset: "KAS", recipient_address: "kaspa:qr22vwxf6g3v4mfqy0xql3urrls2f8u6hw7x09x34q4ncsvvzxqh6r4nv4tp5" },
-    { asset: "KAS", reason: "x".repeat(281) },
+    { asset: "KAS", reason: "x".repeat(301) },
+    { asset: "USDT", recipient_address: "TPVYRBxpCP1o6aAzYsBphfKDC3xDknvcLY" },
     { asset: "KAS", reason: "a\u0000b" },
     { asset: "KAS", session_id: SID },
     [],
@@ -85,26 +89,26 @@ test("refund request: asset, amounts, recipient per asset and reason are strictl
 
 test("refund confirm: exactly one of a payout tx hash or sandbox_simulate", () => {
   assert.deepEqual(checkRefundConfirmRequest({ sandbox_simulate: true }).value, { sandbox_simulate: true });
-  for (const h of ["a".repeat(64), "0x" + "A".repeat(64), "5" + "J".repeat(86)]) assert.deepEqual(checkRefundConfirmRequest({ tx_hash: h }).value, { tx_hash: h });
-  for (const b of [{}, { sandbox_simulate: false }, { tx_hash: "abc" }, { tx_hash: "a".repeat(64), sandbox_simulate: true }, { tx_hash: "0x" + "g".repeat(64) }, { tx: "a".repeat(64) }]) {
+  for (const h of ["a".repeat(64), "A".repeat(64)]) assert.deepEqual(checkRefundConfirmRequest({ tx_hash: h }).value, { tx_hash: h });
+  for (const b of [{}, { sandbox_simulate: false }, { tx_hash: "abc" }, { tx_hash: "a".repeat(64), sandbox_simulate: true }, { tx_hash: "0x" + "g".repeat(64) }, { tx_hash: "0x" + "A".repeat(64) }, { tx_hash: "5" + "J".repeat(86) }, { tx: "a".repeat(64) }]) {
     assert.equal(checkRefundConfirmRequest(b).ok, false, JSON.stringify(b));
   }
-  assert.equal(isValidRefundId("rf_0123abc"), true);
-  for (const id of ["", "../x", "a/b", "x".repeat(65), "-a"]) assert.equal(isValidRefundId(id), false, id);
+  assert.equal(isValidRefundId("rfd_" + "0a".repeat(16)), true);
+  for (const id of ["", "../x", "a/b", "rf_0123abc", "rfd_0123abc", "rfd_" + "0A".repeat(16), "rfd_" + "0a".repeat(16) + "0", "-a"]) assert.equal(isValidRefundId(id), false, id);
   assert.equal(sessionPath(SID), "/v1/pay/orders/" + SID);
   assert.throws(() => sessionPath("pay_../../admin"));
 });
 
 test("orders and export queries are whitelisted and bounded", () => {
   const q = checkOrdersQuery(new URLSearchParams("status=kas_confirmed&order_id=ORD-1&from_ts=1765497600&to_ts=1765583999&limit=25&offset=50&evil=1"));
-  assert.deepEqual(q.value, { status: "kas_confirmed", order_id: "ORD-1", from_ts: "1765497600", to_ts: "1765583999", limit: "25", offset: "50" });
+  assert.deepEqual(q.value, { status: "kas_confirmed", order_id: "ORD-1", from_ts: new Date(1765497600 * 1000).toISOString().replace(".000Z", "Z"), to_ts: new Date(1765583999 * 1000).toISOString().replace(".000Z", "Z"), limit: "25", offset: "50" });
   assert.deepEqual(checkOrdersQuery(new URLSearchParams("")).value, { limit: "50", offset: "0" });
   assert.equal(checkOrdersQuery(new URLSearchParams("from_ts=2026-12-01&to_ts=2026-12-11T23:59:59Z")).ok, true);
   for (const qs of ["status=paid", "order_id=%3Cx%3E", "limit=0", "limit=201", "offset=-1", "from_ts=yesterday", "from_ts=2&to_ts=1", "from_ts=2026-13-45"]) {
     assert.equal(checkOrdersQuery(new URLSearchParams(qs)).ok, false, qs);
   }
   const csv = checkExportQuery(new URLSearchParams("format=csv&status=reconciled&from_ts=1765497600"));
-  assert.deepEqual(csv.value, { format: "csv", path: "/v1/pay/export.csv", query: { status: "reconciled", from_ts: "1765497600" } });
+  assert.deepEqual(csv.value, { format: "csv", path: "/v1/pay/export.csv", query: { status: "reconciled", from_ts: new Date(1765497600 * 1000).toISOString().replace(".000Z", "Z") } });
   assert.equal(checkExportQuery(new URLSearchParams("format=json")).value.path, "/v1/pay/export.json");
   assert.equal(checkExportQuery(new URLSearchParams("format=xlsx")).ok, false);
   assert.equal(checkExportQuery(new URLSearchParams("format=csv&status=x")).ok, false);
@@ -112,9 +116,10 @@ test("orders and export queries are whitelisted and bounded", () => {
   const dec11end = String(Date.UTC(2026, 11, 12) / 1000 - 1);
   assert.equal(exportFileName("csv", { from_ts: dec1, to_ts: dec11end }), "kasgate-pay-orders_2026-12-01_2026-12-11.csv");
   assert.equal(exportFileName("json", { status: "reconciled" }, new Date("2026-12-12T00:00:00Z")), "kasgate-pay-orders_all_2026-12-12_reconciled.json");
-  assert.equal(dayToUnix("2026-12-01"), dec1);
-  assert.equal(dayToUnix("2026-12-11", true), dec11end);
-  assert.equal(dayToUnix("12/01/2026"), null);
+  assert.equal(dayToIso("2026-12-01"), "2026-12-01T00:00:00Z");
+  assert.equal(dayToIso("2026-12-11", true), "2026-12-11T23:59:59Z");
+  assert.equal(dayToIso("12/01/2026"), null);
+  assert.equal(exportFileName("csv", { from_ts: dayToIso("2026-12-01"), to_ts: dayToIso("2026-12-11", true) }), "kasgate-pay-orders_2026-12-01_2026-12-11.csv");
 });
 
 test("reconciliation track, refundability and payout URI safety", () => {
@@ -122,21 +127,31 @@ test("reconciliation track, refundability and payout URI safety", () => {
   assert.equal(isRefundable({ reconciliation_status: "pending" }), false);
   assert.equal(isRefundable({ reconciliation_status: "kas_confirmed" }), true);
   assert.equal(isRefundable({ reconciliation_status: "reconciled" }), true);
+  assert.equal(isRefundable({ status: "pending", reconciliation_status: "pending" }), false);
+  assert.equal(isRefundable({ status: "settled", reconciliation_status: "reconciled" }), true);
+  assert.equal(hasItemizedReceipt({ status: "pending", kas_tx_id: null }), false);
+  assert.equal(hasItemizedReceipt({ status: "settled", kas_tx_id: null }), true);
+  assert.equal(hasItemizedReceipt({ kas_tx_id: "a".repeat(64) }), true);
   assert.equal(safePayoutUri(KAS_ADDR + "?amount=12.5&message=refund%20rf_1"), KAS_ADDR + "?amount=12.5&message=refund%20rf_1");
-  assert.equal(safePayoutUri("ethereum:" + EVM_ADDR + "@8453/transfer?address=0x1&uint256=1"), "ethereum:" + EVM_ADDR + "@8453/transfer?address=0x1&uint256=1");
+  for (const u of ["usdc:base:" + EVM_ADDR + "?amount=33.98&message=kasgate:v1:pay-refund:rfd_" + "0a".repeat(16), "usdt:bnb:" + EVM_ADDR + "?amount=1.25", "usdt:base:" + EVM_ADDR, "usdc:bnb:" + EVM_ADDR]) {
+    assert.equal(safePayoutUri(u), u);
+  }
+  for (const u of ["ethereum:" + EVM_ADDR + "@8453/transfer?address=0x1&uint256=1", "usdc:solana:" + EVM_ADDR, "usdc:base:notanaddress", "solana:abc", "tron:abc"]) {
+    assert.equal(safePayoutUri(u), null, u);
+  }
   for (const u of ["javascript:alert(1)", "data:text/html,x", "kaspatest:<script>", "kaspa:qq", "https://evil", "kaspatest:q x", 5, null, "kaspatest:" + "q".repeat(600)]) {
     assert.equal(safePayoutUri(u), null, String(u).slice(0, 30));
   }
 });
 
 test("orders proxy: bearer, no-store, redirect error, whitelisted query and exact sompi strings", async () => {
-  const doc = '{"orders":[{"session_id":"' + SID + '","reconciliation_status":"kas_confirmed","quoted_sompi":12345678901234567890}],"total":1,"summary":{"count":1}}';
+  const doc = '{"orders":[{"session_id":"' + SID + '","reconciliation_status":"kas_confirmed","gross_sompi":12345678901234567890}],"total":1,"summary":{"order_count":1}}';
   const f = fakeFetch(200, doc, { "content-type": "application/json" });
   const res = await proxyPayOpsJson("/v1/pay/orders", { bearer: TOKEN, query: { status: "kas_confirmed", limit: "50" }, baseUrl: GW, fetchImpl: f.impl });
   assert.equal(res.status, 200);
   assert.equal(res.headers.get("cache-control"), "no-store");
   const body = await res.json();
-  assert.equal(body.orders[0].quoted_sompi, "12345678901234567890", "64-bit sompi kept exact");
+  assert.equal(body.orders[0].gross_sompi, "12345678901234567890", "64-bit sompi kept exact");
   const { url, init } = f.calls[0];
   assert.equal(url, GW + "/v1/pay/orders?status=kas_confirmed&limit=50");
   assert.equal(init.redirect, "error");
@@ -273,4 +288,12 @@ test("gatekeeper health (N1): redirect manual, 3xx rejected with 502, 64 KB stre
   assert.equal((await malformed.json()).status, "offline");
   const none = await proxyGatekeeperHealth({ url: null });
   assert.equal((await none.json()).status, "offline");
+});
+
+test("PR #102 alignment: export forwards order_id, timestamps go out as ISO-8601", () => {
+  const e = checkExportQuery(new URLSearchParams("format=json&status=reconciled&order_id=ORD-1001&from_ts=2026-12-01&to_ts=2026-12-11"));
+  assert.deepEqual(e.value, { format: "json", path: "/v1/pay/export.json", query: { status: "reconciled", order_id: "ORD-1001", from_ts: "2026-12-01T00:00:00Z", to_ts: "2026-12-11T23:59:59Z" } });
+  assert.equal(checkExportQuery(new URLSearchParams("format=csv&order_id=%3Cscript%3E")).ok, false);
+  const o = checkOrdersQuery(new URLSearchParams("from_ts=2026-12-01T00:00:00Z"));
+  assert.equal(o.value.from_ts, "2026-12-01T00:00:00Z");
 });

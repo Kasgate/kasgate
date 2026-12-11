@@ -190,8 +190,9 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     return /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(slug) ? slug : "merchant";
   }
   // ---- order metadata, rate lock, fees, itemized receipts ------------------------------------------------------
-  var ORDER_REF_RE = /^[A-Za-z0-9][A-Za-z0-9_.:#\/-]{0,63}$/;
+  var ORDER_REF_RE = /^[A-Za-z0-9][A-Za-z0-9_.:#\/-]{0,127}$/;
   var SKU_RE = /^[A-Za-z0-9][A-Za-z0-9_.:\/-]{0,63}$/;
+  var ITEMIZED_SCHEME = "kasgate-pay-itemized-receipt-v1";
   var RECEIPT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
   var HEX64 = /^[0-9a-f]{64}$/;
   var HEX128 = /^[0-9a-f]{128}$/;
@@ -235,7 +236,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     return { items: out, cents: total };
   }
   function isRefundAddress(v) {
-    return typeof v === "string" && (validateAddress("kas:kaspa", v) || validateAddress("usdc:base", v) || validateAddress("usdc:solana", v) || validateAddress("usdt:trc20", v));
+    return typeof v === "string" && (validateAddress("kas:kaspa", v) || validateAddress("usdc:base", v));
   }
   /** "MM:SS" countdown (minutes capped at 99). */
   function formatCountdown(seconds) {
@@ -271,14 +272,26 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
   }
   function pickStr(v, re) { return typeof v === "string" && re.test(v) ? v : null; }
   /**
-   * Itemized receipt of a settled session: the gateway's itemized_receipt fields when present (format-checked), else
-   * values derived from the session. Null for sessions that are not settled.
+   * The gateway's itemized_receipt exactly as received (same keys, values and key order), or null. Copy / Download JSON
+   * serialise this object, never the display view, so verification against the gateway's canonical JSON keeps working.
+   */
+  function rawItemized(s) {
+    if (!s || typeof s !== "object") return null;
+    var ir = s.itemized_receipt;
+    return ir && typeof ir === "object" && !Array.isArray(ir) ? ir : null;
+  }
+  function verbatimJson(value) {
+    try { return JSON.stringify(value, null, 2); } catch (e) { return "{}"; }
+  }
+  /**
+   * Itemized receipt DISPLAY view of a settled session: the gateway's itemized_receipt fields when present
+   * (format-checked), else values derived from the session. Null for sessions that are not settled.
    */
   function buildItemized(s) {
     if (!s || typeof s !== "object" || s.status !== "settled" || !SESSION_RE.test(String(s.session_id)) || typeof BigInt !== "function") return null;
     var ir = s.itemized_receipt && typeof s.itemized_receipt === "object" && !Array.isArray(s.itemized_receipt) ? s.itemized_receipt : {};
     var quoted = toSafeInt(s.quoted_sompi);
-    var amount = kasToSompi(ir.amount_kas);
+    var amount = kasToSompi(ir.kas_amount);
     if (amount === null) amount = quoted !== null ? BigInt(quoted) : BigInt(0);
     var fee = kasToSompi(ir.platform_fee_kas);
     if (fee === null) fee = kasToSompi(s.platform_fee_kas);
@@ -289,12 +302,12 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     var parsedItems = parseItems(ir.line_items || s.line_items || null);
     var gross = parsePrice(typeof ir.gross_usd === "string" ? ir.gross_usd : s.amount_usd);
     var rc = s.receipt && typeof s.receipt === "object" && !Array.isArray(s.receipt) ? s.receipt : null;
-    var kind = typeof ir.settlement_kind === "string" ? ir.settlement_kind : typeof s.settlement_kind === "string" ? s.settlement_kind : null;
-    var sandbox = kind === "sandbox_simulated" || kind === "tn10_sandbox" || !!(s.payout && s.payout.status === "simulated_settled");
+    var kind = typeof ir.settlement_mode === "string" ? ir.settlement_mode : typeof s.settlement_mode === "string" ? s.settlement_mode : s.settlement_kind === "sandbox_simulated" ? "tn10_sandbox" : typeof s.settlement_kind === "string" ? s.settlement_kind : null;
+    var sandbox = kind !== null ? kind === "tn10_sandbox" : !!(s.payout && s.payout.status === "simulated_settled");
     var sig = pickStr(ir.signature, HEX128) || (rc ? pickStr(rc.gateway_signature, HEX128) : null);
     var keyId = pickStr(ir.key_id, HEX64) || (rc ? pickStr(rc.key_id, HEX64) : null);
     return {
-      scheme: "kasgate-itemized-receipt-v1",
+      scheme: ITEMIZED_SCHEME,
       network: NETWORK,
       receipt_id: pickStr(ir.receipt_id, RECEIPT_ID_RE) || pickStr(s.receipt_id, RECEIPT_ID_RE),
       session_id: s.session_id,
@@ -302,17 +315,17 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
       invoice_id: orderRef(ir.invoice_id) || orderRef(s.invoice_id) || null,
       line_items: parsedItems ? parsedItems.items : [],
       gross_usd: gross ? gross.amount : "0.00",
-      amount_kas: sompiToKas(amount),
+      kas_amount: sompiToKas(amount),
       kas_usd_rate: pickStr(ir.kas_usd_rate, RATE_RE) || pickStr(s.kas_usd_rate, RATE_RE) || "0",
       platform_fee_kas: sompiToKas(fee),
       net_settlement_kas: sompiToKas(net),
       settlement_asset: typeof s.settlement_asset === "string" ? s.settlement_asset.slice(0, 16) : "",
       settlement_chain: typeof s.settlement_chain === "string" ? s.settlement_chain.slice(0, 32) : "",
-      kas_tx_id: pickStr(ir.kas_tx_id, HEX64) || pickStr(s.txid, HEX64) || (rc ? pickStr(rc.txid, HEX64) : null),
-      settlement_hash: pickStr(ir.settlement_hash, SETTLE_HASH) || (s.payout && typeof s.payout === "object" ? pickStr(s.payout.payout_tx_ref, SETTLE_HASH) : null),
-      settlement_kind: kind,
+      kas_tx_id: pickStr(ir.kas_tx_id, HEX64) || pickStr(s.kas_tx_id, HEX64) || pickStr(s.txid, HEX64) || (rc ? pickStr(rc.txid, HEX64) : null),
+      settlement_tx_hash: pickStr(ir.settlement_tx_hash, SETTLE_HASH) || pickStr(s.settlement_tx_hash, SETTLE_HASH) || (s.payout && typeof s.payout === "object" ? pickStr(s.payout.payout_tx_ref, SETTLE_HASH) : null),
+      settlement_mode: kind,
       tn10_sandbox: sandbox,
-      issued_at: typeof ir.issued_at === "string" && isFinite(Date.parse(ir.issued_at)) ? ir.issued_at : typeof s.settled_at === "string" ? s.settled_at : null,
+      issued_at_utc: typeof ir.issued_at_utc === "string" && isFinite(Date.parse(ir.issued_at_utc)) ? ir.issued_at_utc : typeof s.settled_at === "string" ? s.settled_at : null,
       proof: {
         signed: !!(sig && keyId),
         key_id: keyId,
@@ -391,9 +404,9 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
   }
 
   /** Saves JSON as a file via a Blob URL (no HTML involved). */
-  function downloadJson(value, name) {
+  function downloadJson(value, name, verbatim) {
     try {
-      var blob = new Blob([prettySorted(value) + "\n"], { type: "application/json" });
+      var blob = new Blob([(verbatim ? verbatimJson(value) : prettySorted(value)) + "\n"], { type: "application/json" });
       var url = URL.createObjectURL(blob);
       var a = document.createElement("a");
       a.href = url;
@@ -754,7 +767,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     root.appendChild(h("style", { text: SHEET_CSS }));
 
     var st = {
-      host: host, root: root, timers: [], poll: null, tick: null, mode: "pending", session: null, receipt: null, settling: false, rateExpired: false, itemized: null,
+      host: host, root: root, timers: [], poll: null, tick: null, mode: "pending", session: null, receipt: null, settling: false, rateExpired: false, itemized: null, itemizedRaw: null,
       prevOverflow: document.documentElement.style.overflow, returnFocus: document.activeElement, onKey: null
     };
     sheet = st;
@@ -808,9 +821,9 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
       h("div", { style: "margin-top:8px" }, [refreshBtn])
     ]);
     var itemizedBody = h("div", { "data-kasgate-itemized-body": "" });
-    var itemizedCopy = h("button", { className: "link", type: "button", text: "Copy JSON", "aria-label": "Copy itemized receipt JSON", onclick: function () { if (st.itemized) copyText(prettySorted(st.itemized), itemizedCopy); } });
+    var itemizedCopy = h("button", { className: "link", type: "button", text: "Copy JSON", "aria-label": "Copy itemized receipt JSON", onclick: function () { if (st.itemizedRaw) copyText(verbatimJson(st.itemizedRaw), itemizedCopy); } });
     var itemizedDownload = h("button", { className: "link", type: "button", text: "Download JSON", "aria-label": "Download itemized receipt JSON", onclick: function () {
-      if (st.itemized) downloadJson(st.itemized, "kasgate-receipt-" + (st.itemized.receipt_id || st.itemized.session_id) + ".json");
+      if (st.itemizedRaw) downloadJson(st.itemizedRaw, "kasgate-receipt-" + (st.itemized.receipt_id || st.itemized.session_id) + ".json", true);
     } });
     var itemizedNote = h("div", { className: "msg note" });
     var itemizedCard = h("div", { className: "card", hidden: "hidden", "data-kasgate-itemized-receipt": "" }, [
@@ -939,6 +952,9 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
       var r = buildItemized(s);
       if (!r) return;
       st.itemized = r;
+      st.itemizedRaw = rawItemized(s);
+      itemizedCopy.hidden = !st.itemizedRaw;
+      itemizedDownload.hidden = !st.itemizedRaw;
       while (itemizedBody.firstChild) itemizedBody.removeChild(itemizedBody.firstChild);
       var rows = [kvBlock("Receipt ID", r.receipt_id || "Not issued (local demo)")];
       if (r.order_id) rows.push(kvRow("Order ID", r.order_id));
@@ -949,12 +965,12 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
         rows.push(kvRow(li.quantity + " \u00d7 " + clip(li.name, 80) + (li.sku ? " \u00b7 " + li.sku : ""), unit ? centsText(unit.cents * li.quantity) : "\u2014"));
       }
       rows.push(kvRow("Gross", "$" + r.gross_usd + " USD"));
-      rows.push(kvRow("Paid in KAS", r.amount_kas + " KAS"));
+      rows.push(kvRow("Paid in KAS", r.kas_amount + " KAS"));
       rows.push(kvRow("Spot rate", "1 KAS = $" + r.kas_usd_rate.replace(/(\.\d*?[1-9])0+$|\.0+$/, "$1")));
       rows.push(kvRow("Platform fee (max 1.5%, 0.2 KAS)", r.platform_fee_kas + " KAS"));
       rows.push(kvRow("Net settlement", r.net_settlement_kas + " KAS"));
       rows.push(kvBlock("L1 kas_tx_id", r.kas_tx_id || "\u2014"));
-      rows.push(kvBlock("Settlement hash" + (r.settlement_asset ? " (" + r.settlement_asset + " " + r.settlement_chain + ")" : ""), r.settlement_hash || "\u2014",
+      rows.push(kvBlock("Settlement hash" + (r.settlement_asset ? " (" + r.settlement_asset + " " + r.settlement_chain + ")" : ""), r.settlement_tx_hash || "\u2014",
         r.tn10_sandbox ? h("span", { className: "badge sbx", "data-kasgate-sandbox-badge": "", text: "tn10_sandbox" }) : null));
       rows.push(kvBlock("Signature proof", r.proof.signed ? r.proof.signature : "Unsigned (no gateway signature)"));
       if (r.proof.key_id) rows.push(kvBlock("Signing key_id", r.proof.key_id));
@@ -963,7 +979,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
         ? "Signed by the KasGate gateway. Verify the signature server-side before fulfilling."
         : "Local demo receipt: unsigned and not from the gateway. Never fulfil an order from it.";
       itemizedCard.removeAttribute("hidden");
-      var detail = { session_id: r.session_id, itemized_receipt: JSON.parse(canonical(r)) };
+      var detail = { session_id: r.session_id, itemized_receipt: JSON.parse(canonical(r)), raw_itemized_receipt: st.itemizedRaw ? JSON.parse(JSON.stringify(st.itemizedRaw)) : null };
       if (!signed) detail.demo = true;
       try { window.dispatchEvent(new CustomEvent(ITEMIZED_EVENT, { detail: detail })); } catch (e) { /* ignore */ }
     }
@@ -1234,7 +1250,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     sha256Hex: sha256Hex,
     parseItems: parseItems,
     formatCountdown: formatCountdown,
-    buildItemized: buildItemized,
+    buildItemized: buildItemized, rawItemized: rawItemized,
     platformFeeKas: function (kas) { var n = kasToSompi(kas); return n === null ? null : sompiToKas(platformFee(n)); }
   };
 

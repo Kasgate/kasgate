@@ -12,6 +12,7 @@ import {
   getRail,
   isKasgateReceiptV1,
   isValidOrderRef,
+  ITEMIZED_RECEIPT_SCHEME,
   type ItemizedReceiptView,
   KASGATE_PAY_DEMO_RECEIPT_EVENT,
   KASGATE_PAY_ITEMIZED_RECEIPT_EVENT,
@@ -45,8 +46,8 @@ const BUNDLE_ITEMS = JSON.stringify([
 function asItemizedReceipt(value: unknown): ItemizedReceiptView | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const r = value as Record<string, unknown>;
-  const strings = ["session_id", "gross_usd", "amount_kas", "kas_usd_rate", "platform_fee_kas", "net_settlement_kas", "settlement_asset", "settlement_chain"];
-  if (r.scheme !== "kasgate-itemized-receipt-v1" || r.network !== "kaspa:testnet-10" || !strings.every((k) => typeof r[k] === "string")) return null;
+  const strings = ["session_id", "gross_usd", "kas_amount", "kas_usd_rate", "platform_fee_kas", "net_settlement_kas", "settlement_asset", "settlement_chain"];
+  if (r.scheme !== ITEMIZED_RECEIPT_SCHEME || r.network !== "kaspa:testnet-10" || !strings.every((k) => typeof r[k] === "string")) return null;
   if (!Array.isArray(r.line_items) || !r.proof || typeof r.proof !== "object") return null;
   return value as ItemizedReceiptView;
 }
@@ -122,7 +123,7 @@ export function KasGatePaySandbox() {
   const [receiptIsLocalDemo, setReceiptIsLocalDemo] = useState(false);
   const [orderId, setOrderId] = useState("ORD-1001");
   const [invoiceId, setInvoiceId] = useState("INV-2026-0001");
-  const [itemized, setItemized] = useState<{ receipt: ItemizedReceiptView; demo: boolean } | null>(null);
+  const [itemized, setItemized] = useState<{ receipt: ItemizedReceiptView; raw: Record<string, unknown> | null; demo: boolean } | null>(null);
   const orderOk = orderId === "" || isValidOrderRef(orderId);
   const invoiceOk = invoiceId === "" || isValidOrderRef(invoiceId);
 
@@ -152,9 +153,10 @@ export function KasGatePaySandbox() {
     function onItemized(event: Event) {
       const detail = (event as CustomEvent<unknown>).detail;
       if (!detail || typeof detail !== "object" || Array.isArray(detail)) return;
-      const d = detail as { itemized_receipt?: unknown; demo?: unknown };
+      const d = detail as { itemized_receipt?: unknown; raw_itemized_receipt?: unknown; demo?: unknown };
       const receipt = asItemizedReceipt(d.itemized_receipt);
-      if (receipt) setItemized({ receipt, demo: d.demo === true });
+      const raw = d.raw_itemized_receipt && typeof d.raw_itemized_receipt === "object" && !Array.isArray(d.raw_itemized_receipt) ? (d.raw_itemized_receipt as Record<string, unknown>) : null;
+      if (receipt) setItemized({ receipt, raw, demo: d.demo === true });
     }
     window.addEventListener(KASGATE_PAY_ITEMIZED_RECEIPT_EVENT, onItemized);
     return () => window.removeEventListener(KASGATE_PAY_ITEMIZED_RECEIPT_EVENT, onItemized);
@@ -352,7 +354,7 @@ export function KasGatePaySandbox() {
         {itemized ? (
           <div data-testid="pay-itemized-viewer">
             {itemized.demo ? <p className="mb-2 text-xs text-amber-300">Unsigned local demo receipt: never fulfil an order from it.</p> : null}
-            <ItemizedReceipt receipt={itemized.receipt} />
+            <ItemizedReceipt receipt={itemized.receipt} raw={itemized.raw} />
           </div>
         ) : (
           <p className="rounded-lg border border-dashed border-zinc-800 p-4 text-sm text-zinc-500">Complete a sandbox checkout (try the itemized starter bundle) and its itemized receipt appears here.</p>

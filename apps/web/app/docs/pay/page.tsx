@@ -35,52 +35,58 @@ const ORDER_MARKUP = `<!-- Page-wide order references on the script tag -->
   <span data-kasgate-price="33.98">$33.98</span>
 </div>`;
 
-const ITEMIZED_SAMPLE = `// detail.itemized_receipt of the "kasgate-pay:itemized-receipt" event (Copy JSON / Download JSON give the same bytes)
+const ITEMIZED_SAMPLE = `// The gateway's itemized_receipt on a settled session (GET /v1/pay/sessions/{session_id}, GET /v1/pay/orders/{session_id}).
+// Copy JSON / Download JSON export exactly this object, so its BIP-340 signature verifies against the canonical JSON.
 {
-  "scheme": "kasgate-itemized-receipt-v1",
+  "scheme": "kasgate-pay-itemized-receipt-v1",
   "network": "kaspa:testnet-10",
-  "receipt_id": "rcpt_...",
+  "key_id": "<64 hex: signing public key>",
+  "receipt_id": "rcpt_<32 hex>",
   "session_id": "pay_0123456789abcdef0123456789abcdef",
   "order_id": "ORD-1001",
   "invoice_id": "INV-2026-0001",
+  "issued_at_utc": "2026-12-12T00:05:00Z",
   "line_items": [
     { "name": "Sticker pack", "sku": "STK-5", "quantity": 2, "unit_usd": "4.99" },
     { "name": "T-shirt", "sku": "TEE-01", "quantity": 1, "unit_usd": "24.00" }
   ],
   "gross_usd": "33.98",
-  "amount_kas": "339.8",
-  "kas_usd_rate": "0.1",
-  "platform_fee_kas": "5.097",
-  "net_settlement_kas": "334.703",
-  "settlement_asset": "USDC",
-  "settlement_chain": "base",
-  "kas_tx_id": "<64 lowercase hex: L1 payment txid>",
-  "settlement_hash": "<1:1 USDC/USDT settlement reference>",
-  "settlement_kind": "sandbox_simulated",
-  "tn10_sandbox": true,
-  "proof": { "signed": true, "key_id": "<64 hex>", "signature": "<128 hex: BIP-340>", "request_sha256": "<64 hex>", "response_sha256": "<64 hex>" }
+  "kas_amount": "339.80000000",
+  "kas_usd_rate": "0.10000000",
+  "rate_locked_at": "2026-12-12T00:00:00Z",
+  "platform_fee_kas": "5.09700000",
+  "net_settlement_kas": "334.70300000",
+  "kas_tx_id": "<64 lowercase hex: L1 payment txid, or null for a sandbox settlement>",
+  "settlement_tx_hash": "<64 lowercase hex: L1 txid or 1:1 sandbox settlement reference>",
+  "settlement_mode": "tn10_sandbox",
+  "payment_kind": "pay",
+  "signature": "<128 hex: BIP-340>"
 }`;
 
 const REFUND_SAMPLE = `# 1. Create a refund (merchant session or API key). Omit both amounts for a full refund.
-curl -sS -X POST "$GATEWAY/v1/pay/orders/pay_0123456789abcdef0123456789abcdef/refunds" \\
-  -H "Authorization: Bearer $KASGATE_TOKEN" -H "Content-Type: application/json" \\
+curl -sS -X POST "$GATEWAY/v1/pay/orders/pay_0123456789abcdef0123456789abcdef/refunds" \
+  -H "Authorization: Bearer $KASGATE_TOKEN" -H "Content-Type: application/json" \
   -d '{"asset":"KAS","amount_kas":"12.5","recipient_address":"kaspatest:qr22...","reason":"damaged item"}'
-# -> {"refund_id":"rf_...","status":"awaiting_payout","payout_uri":"kaspatest:qr22...?amount=12.5","memo":"...",
-#     "refund_kas":"12.5","refund_usd":"1.25","recipient_address":"kaspatest:qr22...", ...}
+# -> {"refund_id":"rfd_<32 hex>","session_id":"pay_0123...","order_id":"ORD-1001","invoice_id":"INV-2026-0001",
+#     "original_receipt_id":"rcpt_<32 hex>","status":"awaiting_payout","asset":"KAS","chain":"kaspa",
+#     "refund_kas":"12.50000000","refund_sompi":1250000000,"refund_usd":"1.25","recipient_address":"kaspatest:qr22...",
+#     "payout_uri":"kaspatest:qr22...?amount=12.5&message=kasgate:v1:pay-refund:rfd_...","memo":"kasgate:v1:pay-refund:rfd_...",
+#     "reason":"damaged item","tx_hash":null,"settlement_mode":null,"refund_receipt":null,"created_at":"...","completed_at":null}
+# A USDC / USDT refund returns payout_uri "usdc:base:0x...?amount=1.25&message=..." or "usdt:bnb:0x...?amount=...".
 
 # 2. Send the payout from YOUR wallet (scan the QR or open payout_uri), then log its tx hash:
-curl -sS -X POST "$GATEWAY/v1/pay/orders/pay_0123456789abcdef0123456789abcdef/refunds/rf_.../confirm" \\
-  -H "Authorization: Bearer $KASGATE_TOKEN" -H "Content-Type: application/json" \\
-  -d '{"tx_hash":"<payout tx hash>"}'          # or {"sandbox_simulate":true} on the TN10 sandbox
-# -> {"refund_id":"rf_...","status":"completed","refund_receipt":{...}, ...}`;
+curl -sS -X POST "$GATEWAY/v1/pay/orders/pay_0123456789abcdef0123456789abcdef/refunds/rfd_<32 hex>/confirm" \
+  -H "Authorization: Bearer $KASGATE_TOKEN" -H "Content-Type: application/json" \
+  -d '{"tx_hash":"<64-hex KAS payout txid>"}'   # TN10 stablecoin refunds and demo orders: {"sandbox_simulate":true}
+# -> {"refund_id":"rfd_<32 hex>","status":"completed","tx_hash":"...","settlement_mode":"l1","refund_receipt":{...}, ...}`;
 
 const EXPORT_SAMPLE = `# Orders, filtered (all parameters optional)
-curl -sS "$GATEWAY/v1/pay/orders?status=reconciled&order_id=ORD-1001&from_ts=1764547200&to_ts=1765583999&limit=50&offset=0" \\
-  -H "Authorization: Bearer $KASGATE_TOKEN"        # -> {"orders":[...],"total":1,"summary":{...}}
+curl -sS "$GATEWAY/v1/pay/orders?status=reconciled&order_id=ORD-1001&from_ts=2026-12-01T00:00:00Z&to_ts=2026-12-11T23:59:59Z&limit=50&offset=0" \
+  -H "Authorization: Bearer $KASGATE_TOKEN"        # -> {"orders":[...],"total":1,"limit":50,"offset":0,"summary":{"order_count":1,...,"by_reconciliation_status":{...}}}
 
 # Accounting & tax exports
-curl -sS -o kasgate-pay-orders.csv  "$GATEWAY/v1/pay/export.csv?from_ts=1764547200&to_ts=1765583999"  -H "Authorization: Bearer $KASGATE_TOKEN"
-curl -sS -o kasgate-pay-orders.json "$GATEWAY/v1/pay/export.json?status=reconciled"                     -H "Authorization: Bearer $KASGATE_TOKEN"`;
+curl -sS -o kasgate-pay-orders.csv  "$GATEWAY/v1/pay/export.csv?from_ts=2026-12-01T00:00:00Z&to_ts=2026-12-11T23:59:59Z"  -H "Authorization: Bearer $KASGATE_TOKEN"
+curl -sS -o kasgate-pay-orders.json "$GATEWAY/v1/pay/export.json?status=reconciled&order_id=ORD-1001"                      -H "Authorization: Bearer $KASGATE_TOKEN"`;
 
 const API_SAMPLE = `// Open a checkout yourself (for carts, custom buttons, SPAs)
 window.KasGatePay.openCheckout({
@@ -352,7 +358,7 @@ export default function KasGatePayDocsPage() {
       <p className="mb-3 mt-2 text-sm text-zinc-400">
         Refunds never pass through KasGate. From the dashboard&apos;s <span className="text-zinc-200">KasGate Pay operations</span> panel, choose Refund on a settled order, pick KAS, USDC or USDT,
         a full or partial amount and the customer&apos;s address (pre-filled from the captured payer address). KasGate returns a pre-filled wallet payout URI with a QR code and a memo; you send
-        the refund from your own wallet and log its tx hash, which links a refund receipt to the original sale. On the TN10 sandbox, stablecoin refunds can be simulated.
+        the refund from your own wallet and log its 64-hex KAS tx hash, which the gateway verifies on testnet-10 L1 and links a refund receipt to the original sale. TN10 stablecoin refunds and demo-order refunds can only be simulated (<code className="font-mono text-zinc-300">sandbox_simulate: true</code>). Refund ids are <code className="font-mono text-zinc-300">rfd_</code> followed by 32 hex characters.
       </p>
       <CodeBlock code={REFUND_SAMPLE} title="bash" />
 
@@ -360,7 +366,7 @@ export default function KasGatePayDocsPage() {
       <p className="mb-3 mt-2 text-sm text-zinc-400">
         Filter orders by status, order id and time range, and export them in one click as CSV or JSON from the dashboard (<code className="font-mono text-zinc-300">Export CSV</code> /{" "}
         <code className="font-mono text-zinc-300">Export JSON</code>), or straight from the gateway. <code className="font-mono text-zinc-300">from_ts</code> and{" "}
-        <code className="font-mono text-zinc-300">to_ts</code> are unix seconds (UTC).
+        <code className="font-mono text-zinc-300">to_ts</code> are ISO-8601 timestamps (UTC).
       </p>
       <CodeBlock code={EXPORT_SAMPLE} title="bash" />
 

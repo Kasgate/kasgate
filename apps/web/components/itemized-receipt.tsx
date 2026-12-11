@@ -1,12 +1,12 @@
 "use client";
 
 import { Download, ShieldCheck } from "lucide-react";
-import { canonicalJson, parseUsdPrice, type ItemizedReceiptView } from "@/lib/kasgate-pay";
+import { parseUsdPrice, verbatimReceiptJson, type ItemizedReceiptView } from "@/lib/kasgate-pay";
 import { CopyButton } from "./copy-button";
 
-/** Pretty JSON with sorted keys (the same bytes for copy and download). */
-export function itemizedReceiptJson(receipt: ItemizedReceiptView | Record<string, unknown>): string {
-  return JSON.stringify(JSON.parse(canonicalJson(receipt)), null, 2);
+/** Pretty JSON of a receipt object; keys are kept exactly as given (no sorting, renaming or wrapping). */
+export function itemizedReceiptJson(receipt: Record<string, unknown>): string {
+  return verbatimReceiptJson(receipt);
 }
 
 /** Saves JSON via a Blob URL (no HTML involved). */
@@ -42,8 +42,13 @@ function Row({ label, value, mono = false, testId }: { label: string; value: str
 }
 
 /** Itemized cryptographic receipt: every value is rendered as React text; copy and download share one JSON form. */
-export function ItemizedReceipt({ receipt, title = "Itemized receipt", testId }: { receipt: ItemizedReceiptView; title?: string; testId?: string }) {
-  const json = itemizedReceiptJson(receipt);
+/**
+ * Itemized cryptographic receipt. `raw` is the gateway's itemized_receipt exactly as received; Copy JSON and Download
+ * JSON export it verbatim (so signature verification against the gateway's canonical JSON succeeds). Without a raw
+ * gateway receipt (local demo) the buttons are hidden.
+ */
+export function ItemizedReceipt({ receipt, raw, title = "Itemized receipt", testId }: { receipt: ItemizedReceiptView; raw: Record<string, unknown> | null; title?: string; testId?: string }) {
+  const json = raw ? itemizedReceiptJson(raw) : null;
   const fileName = "kasgate-receipt-" + (receipt.receipt_id ?? receipt.session_id) + ".json";
   return (
     <div className="min-w-0 rounded-lg border border-zinc-800 bg-zinc-950 p-3 sm:p-4" data-testid={testId}>
@@ -52,13 +57,15 @@ export function ItemizedReceipt({ receipt, title = "Itemized receipt", testId }:
           <ShieldCheck className="h-4 w-4 text-kas-400" aria-hidden />
           {title}
         </h3>
-        <div className="flex flex-wrap gap-2">
-          <CopyButton value={json} label="Copy JSON" />
-          <button type="button" className="btn-secondary px-3 py-1.5 text-xs" onClick={() => downloadJsonFile(json, fileName)}>
-            <Download className="h-3.5 w-3.5" aria-hidden />
-            Download JSON
-          </button>
-        </div>
+        {json !== null ? (
+          <div className="flex flex-wrap gap-2">
+            <CopyButton value={json} label="Copy JSON" />
+            <button type="button" className="btn-secondary px-3 py-1.5 text-xs" onClick={() => downloadJsonFile(json, fileName)}>
+              <Download className="h-3.5 w-3.5" aria-hidden />
+              Download JSON
+            </button>
+          </div>
+        ) : null}
       </div>
       <div className="mt-2 flex flex-wrap gap-2">
         {receipt.tn10_sandbox ? (
@@ -79,12 +86,12 @@ export function ItemizedReceipt({ receipt, title = "Itemized receipt", testId }:
           <Row key={i} label={item.quantity + " × " + item.name + (item.sku ? " · " + item.sku : "")} value={lineTotal(item.unit_usd, item.quantity)} />
         ))}
         <Row label="Gross" value={"$" + receipt.gross_usd + " USD"} />
-        <Row label="Paid in KAS" value={receipt.amount_kas + " KAS"} />
+        <Row label="Paid in KAS" value={receipt.kas_amount + " KAS"} />
         <Row label="Spot rate" value={"1 KAS = $" + receipt.kas_usd_rate.replace(/(\.\d*?[1-9])0+$|\.0+$/, "$1")} />
         <Row label="Platform fee (max of 1.5% or 0.2 KAS)" value={receipt.platform_fee_kas + " KAS"} />
         <Row label="Net settlement" value={receipt.net_settlement_kas + " KAS"} />
         <Row label="L1 kas_tx_id" value={receipt.kas_tx_id ?? "—"} mono />
-        <Row label={"Settlement hash" + (receipt.settlement_asset ? " (" + receipt.settlement_asset + " " + receipt.settlement_chain + ")" : "")} value={receipt.settlement_hash ?? "—"} mono />
+        <Row label={"Settlement hash" + (receipt.settlement_asset ? " (" + receipt.settlement_asset + " " + receipt.settlement_chain + ")" : "")} value={receipt.settlement_tx_hash ?? "—"} mono />
         <Row label="Signature proof" value={receipt.proof.signature ?? "Unsigned"} mono />
         {receipt.proof.key_id ? <Row label="Signing key_id" value={receipt.proof.key_id} mono /> : null}
       </dl>

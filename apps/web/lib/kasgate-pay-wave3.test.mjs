@@ -12,11 +12,13 @@ import {
   KASGATE_PAY_ITEMIZED_RECEIPT_EVENT,
   lineItemsTotalCents,
   parseLineItemsAttr,
+  rawItemizedReceipt,
   platformFeeSompi,
   rateLockRemainingSeconds,
   RATE_LOCK_SECONDS,
   RECONCILIATION_STATUSES,
   sompiToKas,
+  verbatimReceiptJson,
 } from "./kasgate-pay.ts";
 import { KASGATE_PAY_AUTO_JS } from "./kasgate-pay-auto-js.ts";
 
@@ -53,7 +55,7 @@ test("create session forwards validated order_id, invoice_id, line_items and cus
   const bad = [
     { order_id: "" },
     { order_id: "-starts-with-dash" },
-    { order_id: "x".repeat(65) },
+    { order_id: "x".repeat(129) },
     { order_id: "<script>" },
     { invoice_id: "inv 1" },
     { invoice_id: 7 },
@@ -82,7 +84,7 @@ test("line items: strict shape, bounds and integer cent totals", () => {
   assert.equal(parseLineItemsAttr(JSON.stringify([{ name: "x", quantity: 10001, unit_usd: "1" }])).ok, false);
   assert.equal(checkLineItems([Object.create({ name: "x" })]).ok, false, "prototype tricks are rejected");
   assert.equal(isCustomerRefundAddress(EVM_ADDR), true);
-  assert.equal(isCustomerRefundAddress("TPVYRBxpCP1o6aAzYsBphfKDC3xDknvcLY"), true);
+  assert.equal(isCustomerRefundAddress("TPVYRBxpCP1o6aAzYsBphfKDC3xDknvcLY"), false, "TRON is not a gateway refund address");
   assert.equal(isCustomerRefundAddress("nope"), false);
 });
 
@@ -158,33 +160,36 @@ test("itemized receipt: derived from the session, gateway fields preferred, host
   assert.equal(r.invoice_id, "INV-77");
   assert.equal(r.line_items.length, 2);
   assert.equal(r.gross_usd, "33.98");
-  assert.equal(r.amount_kas, "339.8");
+  assert.equal(r.kas_amount, "339.8");
+  assert.equal(r.scheme, "kasgate-pay-itemized-receipt-v1");
   assert.equal(r.platform_fee_kas, "5.097");
   assert.equal(r.net_settlement_kas, "334.703");
   assert.equal(r.kas_tx_id, "e".repeat(64));
-  assert.equal(r.settlement_hash, "d".repeat(64));
+  assert.equal(r.settlement_tx_hash, "d".repeat(64));
   assert.equal(r.tn10_sandbox, true);
   assert.equal(r.proof.signed, true);
   assert.equal(r.proof.signature, "f".repeat(128));
   const fromGateway = buildItemizedReceipt({
     ...SETTLED,
-    itemized_receipt: { receipt_id: "rcpt_gw", platform_fee_kas: "5.1", net_settlement_kas: "334.7", settlement_hash: "0x" + "1".repeat(64), kas_tx_id: "2".repeat(64), settlement_kind: "l1" },
+    itemized_receipt: { receipt_id: "rcpt_gw", platform_fee_kas: "5.1", net_settlement_kas: "334.7", settlement_tx_hash: "0x" + "1".repeat(64), kas_tx_id: "2".repeat(64), settlement_mode: "l1" },
   });
   assert.equal(fromGateway.receipt_id, "rcpt_gw");
   assert.equal(fromGateway.platform_fee_kas, "5.1");
   assert.equal(fromGateway.net_settlement_kas, "334.7");
-  assert.equal(fromGateway.settlement_hash, "0x" + "1".repeat(64));
+  assert.equal(fromGateway.settlement_tx_hash, "0x" + "1".repeat(64));
+  assert.equal(fromGateway.settlement_mode, "l1");
+  assert.equal(fromGateway.tn10_sandbox, false);
   assert.equal(fromGateway.kas_tx_id, "2".repeat(64));
   const hostile = buildItemizedReceipt({
     ...SETTLED,
     order_id: "<img src=x onerror=alert(1)>",
     receipt_id: "\u0000",
-    itemized_receipt: { receipt_id: "<b>", signature: "javascript:alert(1)", settlement_hash: "<svg/onload=1>", line_items: [{ name: "x", quantity: 1, unit_usd: "1", __proto__: {} , extra: 1 }], platform_fee_kas: "1e3" },
+    itemized_receipt: { receipt_id: "<b>", signature: "javascript:alert(1)", settlement_tx_hash: "<svg/onload=1>", line_items: [{ name: "x", quantity: 1, unit_usd: "1", __proto__: {} , extra: 1 }], platform_fee_kas: "1e3" },
   });
   assert.equal(hostile.order_id, null);
   assert.equal(hostile.receipt_id, null);
   assert.equal(hostile.proof.signature, "f".repeat(128));
-  assert.equal(hostile.settlement_hash, "d".repeat(64));
+  assert.equal(hostile.settlement_tx_hash, "d".repeat(64));
   assert.deepEqual(hostile.line_items, []);
   assert.equal(hostile.platform_fee_kas, "5.097");
   assert.equal(buildItemizedReceipt({ ...SETTLED, status: "pending" }), null);
@@ -397,4 +402,59 @@ test("auto.js: renders the itemized receipt with a tn10_sandbox badge on settlem
   assert.equal(ev.detail.itemized_receipt.receipt_id, "rcpt_0001");
   assert.equal(ev.detail.demo, undefined, "signed live receipt");
   api.close();
+});
+
+const GW_ITEMIZED = {
+  scheme: "kasgate-pay-itemized-receipt-v1",
+  network: "kaspa:testnet-10",
+  key_id: "a".repeat(64),
+  receipt_id: "rcpt_" + "9".repeat(32),
+  session_id: SID,
+  order_id: "ORD-1001",
+  invoice_id: "INV-77",
+  issued_at_utc: "2026-12-12T00:05:00Z",
+  line_items: ITEMS,
+  gross_usd: "33.98",
+  kas_amount: "339.80000000",
+  kas_usd_rate: "0.10000000",
+  rate_locked_at: "2026-12-12T00:00:00Z",
+  platform_fee_kas: "5.09700000",
+  net_settlement_kas: "334.70300000",
+  kas_tx_id: null,
+  settlement_tx_hash: "d".repeat(64),
+  settlement_mode: "tn10_sandbox",
+  payment_kind: "pay",
+  signature: "f".repeat(128),
+};
+
+test("verbatim receipt export: raw gateway itemized_receipt is returned unchanged (keys, values, order)", () => {
+  const raw = rawItemizedReceipt({ ...SETTLED, itemized_receipt: GW_ITEMIZED });
+  assert.equal(raw, GW_ITEMIZED);
+  assert.deepEqual(Object.keys(JSON.parse(verbatimReceiptJson(raw))), Object.keys(GW_ITEMIZED));
+  assert.deepEqual(JSON.parse(verbatimReceiptJson(raw)), GW_ITEMIZED);
+  assert.equal(rawItemizedReceipt(SETTLED), null);
+  assert.equal(rawItemizedReceipt({ itemized_receipt: [1] }), null);
+  const view = buildItemizedReceipt({ ...SETTLED, itemized_receipt: GW_ITEMIZED });
+  assert.equal(view.kas_amount, "339.8");
+  assert.equal(view.settlement_tx_hash, "d".repeat(64));
+  assert.equal(view.issued_at_utc, "2026-12-12T00:05:00Z");
+});
+
+test("auto.js: the itemized event carries the gateway receipt verbatim and demo receipts carry none", async () => {
+  const settled = { ...SETTLED, itemized_receipt: GW_ITEMIZED, settlement_mode: "tn10_sandbox", kas_tx_id: null, settlement_tx_hash: "d".repeat(64) };
+  const { api, body, events } = loadAutoJsDom((path, b) => {
+    if (path === "/api/pay/config") return [200, CONFIG];
+    return [201, { ...pendingSession(b, 900000), ...settled, demo: false, deposit_address: SETTLED.deposit_address }];
+  });
+  api.openCheckout({ amount: "33.98", item: "Bundle", orderId: "ORD-1001", invoiceId: "INV-77", items: ITEMS });
+  await sleep(1500);
+  const ev = events.find((e) => e.type === "kasgate-pay:itemized-receipt");
+  assert.ok(ev, "itemized event dispatched");
+  assert.equal(JSON.stringify(ev.detail.raw_itemized_receipt), JSON.stringify(GW_ITEMIZED));
+  assert.equal(JSON.stringify(Object.keys(ev.detail.raw_itemized_receipt)), JSON.stringify(Object.keys(GW_ITEMIZED)));
+  assert.ok(byAttr(body, "data-kasgate-sandbox-badge"), "tn10_sandbox badge from settlement_mode");
+  api.close();
+  const src = KASGATE_PAY_AUTO_JS;
+  assert.match(src, /copyText\(verbatimJson\(st\.itemizedRaw\)/, "copy exports the raw receipt");
+  assert.match(src, /downloadJson\(st\.itemizedRaw,/, "download exports the raw receipt");
 });

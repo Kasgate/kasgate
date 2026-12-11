@@ -6,8 +6,6 @@
 import {
   isEvmAddress,
   isKaspaTestnetAddress,
-  isSolanaAddress,
-  isTronAddress,
   isValidOrderRef,
   isValidSessionId,
   RECONCILIATION_STATUSES,
@@ -21,7 +19,7 @@ export { RECONCILIATION_STATUSES, type ReconciliationStatus };
 
 export const REFUND_ASSETS = ["KAS", "USDC", "USDT"] as const;
 export type RefundAsset = (typeof REFUND_ASSETS)[number];
-export const MAX_REFUND_REASON_CHARS = 280;
+export const MAX_REFUND_REASON_CHARS = 300;
 export const ORDERS_DEFAULT_LIMIT = 50;
 export const ORDERS_MAX_LIMIT = 200;
 export const EXPORT_FORMATS = ["csv", "json"] as const;
@@ -39,7 +37,8 @@ export interface PayRefund {
   memo?: string | null;
   reason?: string | null;
   tx_hash?: string | null;
-  sandbox_simulated?: boolean;
+  settlement_mode?: "l1" | "tn10_sandbox" | string | null;
+  chain?: string | null;
   created_at?: string | null;
   completed_at?: string | null;
   refund_receipt?: Record<string, unknown> | null;
@@ -56,18 +55,18 @@ export interface PayOrder {
   invoice_id?: string | null;
   item_name?: string | null;
   amount_usd?: string;
-  quoted_sompi?: string | number | null;
-  amount_kas?: string | null;
+  gross_sompi?: string | number | null;
+  kas_amount?: string | null;
+  demo?: boolean;
   kas_usd_rate?: string | null;
   platform_fee_kas?: string | null;
   net_settlement_kas?: string | null;
   settlement_asset?: string;
   settlement_chain?: string;
   settlement_address?: string;
-  txid?: string | null;
   kas_tx_id?: string | null;
-  settlement_hash?: string | null;
-  settlement_kind?: string | null;
+  settlement_tx_hash?: string | null;
+  settlement_mode?: "l1" | "tn10_sandbox" | string | null;
   payer_address?: string | null;
   customer_refund_address?: string | null;
   receipt_id?: string | null;
@@ -82,13 +81,13 @@ export interface PayOrder {
 }
 
 export interface PayOrdersSummary {
-  count?: number;
+  order_count?: number;
   gross_usd?: string;
   gross_kas?: string;
   platform_fee_kas?: string;
   net_settlement_kas?: string;
   refunded_usd?: string;
-  by_status?: Partial<Record<ReconciliationStatus, number>>;
+  by_reconciliation_status?: Partial<Record<ReconciliationStatus, number>>;
   [key: string]: unknown;
 }
 
@@ -105,6 +104,7 @@ export interface CreatePayRefundRequest {
   amount_usd?: string;
   recipient_address?: string;
   reason?: string;
+  chain?: "kaspa" | "base" | "bnb";
 }
 
 export interface CreatePayRefundResponse extends PayRefund {
@@ -126,13 +126,14 @@ function fail<T>(error: string): Check<T> {
   return { ok: false, error };
 }
 
-const REFUND_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+const REFUND_ID_RE = /^rfd_[0-9a-f]{32}$/;
 const KAS_AMOUNT_RE = /^(0|[1-9][0-9]{0,11})(\.[0-9]{1,8})?$/;
 const USD_AMOUNT_RE = /^(0|[1-9][0-9]{0,4})(\.[0-9]{1,2})?$/;
 const CONTROL_RE = /[\u0000-\u001f\u007f]/;
 const TS_RE = /^(?:[0-9]{1,12}|[0-9]{4}-[0-9]{2}-[0-9]{2}(?:T[0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]{1,6})?)?(?:Z|[+-][0-9]{2}:[0-9]{2}))?)$/;
-const TX_HASH_RE = /^(?:0x[0-9a-fA-F]{64}|[0-9a-fA-F]{64}|[1-9A-HJ-NP-Za-km-z]{64,88})$/;
-const REFUND_KEYS = new Set(["amount_kas", "amount_usd", "asset", "recipient_address", "reason"]);
+const TX_HASH_RE = /^[0-9a-fA-F]{64}$/;
+const REFUND_KEYS = new Set(["amount_kas", "amount_usd", "asset", "chain", "recipient_address", "reason"]);
+const REFUND_CHAINS = ["kaspa", "base", "bnb"] as const;
 
 export function isReconciliationStatus(value: unknown): value is ReconciliationStatus {
   return typeof value === "string" && (RECONCILIATION_STATUSES as readonly string[]).includes(value);
@@ -146,20 +147,20 @@ export function isValidRefundId(value: unknown): value is string {
   return typeof value === "string" && REFUND_ID_RE.test(value);
 }
 
-/** from_ts / to_ts: unix seconds, a YYYY-MM-DD date or an ISO 8601 timestamp with a zone. */
+/** from_ts / to_ts accepted by this proxy: unix seconds, a YYYY-MM-DD date or an ISO 8601 timestamp (normalised to ISO before forwarding). */
 export function isValidTimestampParam(value: unknown): value is string {
   if (typeof value !== "string" || !TS_RE.test(value)) return false;
   return /^[0-9]+$/.test(value) || Number.isFinite(Date.parse(value));
 }
 
-/** Recipient address format for a refund asset: kaspatest: for KAS; EVM, Solana or TRON for USDC / USDT. */
+/** Recipient address format for a refund asset (gateway validation): kaspatest: for KAS; an EVM 0x address for USDC / USDT. */
 export function isRefundRecipient(asset: RefundAsset, value: unknown): value is string {
   if (typeof value !== "string" || value === "" || value.length > 100 || value !== value.trim()) return false;
   if (asset === "KAS") return isKaspaTestnetAddress(value);
-  return isEvmAddress(value) || isSolanaAddress(value) || isTronAddress(value);
+  return isEvmAddress(value);
 }
 
-/** A payout tx hash: 64 hex (Kaspa / TRON), 0x + 64 hex (EVM) or a base58 Solana signature. */
+/** A KAS refund payout tx hash: a 64-hex Kaspa transaction id. */
 export function isValidPayoutTxHash(value: unknown): value is string {
   return typeof value === "string" && TX_HASH_RE.test(value);
 }
@@ -175,6 +176,12 @@ export function checkRefundRequest(body: unknown): Check<CreatePayRefundRequest>
   if (extra.length > 0) return fail("Unknown field: " + extra[0]!.slice(0, 32) + ".");
   if (!isRefundAsset(b.asset)) return fail("asset: one of KAS, USDC or USDT.");
   const out: CreatePayRefundRequest = { asset: b.asset };
+  if (b.chain !== undefined && b.chain !== null && b.chain !== "") {
+    if (typeof b.chain !== "string" || !(REFUND_CHAINS as readonly string[]).includes(b.chain)) return fail("chain: kaspa, base or bnb.");
+    if (b.asset === "KAS" && b.chain !== "kaspa") return fail("chain: KAS refunds are paid on kaspa.");
+    if (b.asset !== "KAS" && b.chain === "kaspa") return fail("chain: stablecoin refunds are paid on base or bnb.");
+    out.chain = b.chain as CreatePayRefundRequest["chain"];
+  }
   const hasKas = b.amount_kas !== undefined && b.amount_kas !== null && b.amount_kas !== "";
   const hasUsd = b.amount_usd !== undefined && b.amount_usd !== null && b.amount_usd !== "";
   if (hasKas && hasUsd) return fail("Send amount_kas or amount_usd, not both (omit both for a full refund).");
@@ -188,7 +195,7 @@ export function checkRefundRequest(body: unknown): Check<CreatePayRefundRequest>
   }
   if (b.recipient_address !== undefined && b.recipient_address !== null && b.recipient_address !== "") {
     if (!isRefundRecipient(b.asset, b.recipient_address)) {
-      return fail(b.asset === "KAS" ? "recipient_address: a kaspatest: address with a valid checksum." : "recipient_address: an EVM, Solana or TRON address for " + b.asset + ".");
+      return fail(b.asset === "KAS" ? "recipient_address: a kaspatest: address with a valid checksum." : "recipient_address: an EVM 0x address for " + b.asset + " on base or bnb.");
     }
     out.recipient_address = b.recipient_address;
   }
@@ -205,7 +212,7 @@ export function checkRefundConfirmRequest(body: unknown): Check<ConfirmPayRefund
   const keys = Object.keys(b);
   if (keys.length === 1 && b.sandbox_simulate === true) return ok({ sandbox_simulate: true });
   if (keys.length === 1 && isValidPayoutTxHash(b.tx_hash)) return ok({ tx_hash: b.tx_hash });
-  return fail("Send exactly one of a payout tx_hash (64 hex, 0x + 64 hex or a base58 signature) or sandbox_simulate: true.");
+  return fail("Send exactly one of a 64-hex KAS payout tx_hash or sandbox_simulate: true (TN10 sandbox / demo orders).");
 }
 
 export type QueryRecord = Record<string, string>;
@@ -217,16 +224,27 @@ function intParam(value: string | null, fallback: number, min: number, max: numb
   return n >= min && n <= max ? n : null;
 }
 
+/** Gateway from_ts / to_ts are ISO-8601: unix seconds and YYYY-MM-DD are converted, ISO values pass through. */
+export function toIsoTimestamp(value: string, endOfDay = false): string {
+  if (/^[0-9]+$/.test(value)) return new Date(Number(value) * 1000).toISOString().replace(/\.000Z$/, "Z");
+  if (/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(value)) return value + (endOfDay ? "T23:59:59Z" : "T00:00:00Z");
+  return value;
+}
+
+function tsMillis(value: string): number {
+  return Date.parse(toIsoTimestamp(value));
+}
+
 function checkRange(params: URLSearchParams, out: QueryRecord): string | null {
   for (const key of ["from_ts", "to_ts"] as const) {
     const value = params.get(key);
     if (value === null || value === "") continue;
     if (!isValidTimestampParam(value)) return key + ": unix seconds, YYYY-MM-DD or an ISO 8601 timestamp.";
-    out[key] = value;
+    out[key] = toIsoTimestamp(value, key === "to_ts");
   }
   const from = out.from_ts;
   const to = out.to_ts;
-  if (from && to && /^[0-9]+$/.test(from) && /^[0-9]+$/.test(to) && Number(from) > Number(to)) return "from_ts must not be after to_ts.";
+  if (from && to && Date.parse(from) > Date.parse(to)) return "from_ts must not be after to_ts.";
   return null;
 }
 
@@ -240,7 +258,7 @@ export function checkOrdersQuery(params: URLSearchParams): Check<QueryRecord> {
   }
   const orderId = params.get("order_id");
   if (orderId !== null && orderId !== "") {
-    if (!isValidOrderRef(orderId)) return fail("order_id: 1-64 characters of A-Z, a-z, 0-9, _ . : # / -.");
+    if (!isValidOrderRef(orderId)) return fail("order_id: 1-128 characters of A-Z, a-z, 0-9, _ . : # / -.");
     out.order_id = orderId;
   }
   const rangeError = checkRange(params, out);
@@ -263,6 +281,11 @@ export function checkExportQuery(params: URLSearchParams): Check<{ format: Expor
     if (!isReconciliationStatus(status)) return fail("status: one of " + RECONCILIATION_STATUSES.join(", ") + ".");
     query.status = status;
   }
+  const orderId = params.get("order_id");
+  if (orderId !== null && orderId !== "") {
+    if (!isValidOrderRef(orderId)) return fail("order_id: 1-128 characters of A-Z, a-z, 0-9, _ . : # / -.");
+    query.order_id = orderId;
+  }
   const rangeError = checkRange(params, query);
   if (rangeError) return fail(rangeError);
   return ok({ format, path: format === "csv" ? "/v1/pay/export.csv" : "/v1/pay/export.json", query });
@@ -272,7 +295,7 @@ export function checkExportQuery(params: URLSearchParams): Check<{ format: Expor
 export function exportFileName(format: ExportFormat, query: QueryRecord, now: Date = new Date()): string {
   const label = (v: string | undefined) => {
     if (!v) return "";
-    const d = /^[0-9]+$/.test(v) ? new Date(Number(v) * 1000) : new Date(v);
+    const d = new Date(tsMillis(v));
     return Number.isNaN(d.getTime()) ? "" : d.toISOString().slice(0, 10);
   };
   const from = label(query.from_ts);
@@ -292,21 +315,32 @@ export function reconciliationStep(status: unknown): number {
   return isReconciliationStatus(status) ? RECONCILIATION_STATUSES.indexOf(status) : -1;
 }
 
-/** Orders can be refunded once KAS is confirmed on L1. */
-export function isRefundable(order: Pick<PayOrder, "reconciliation_status">): boolean {
+/** Orders can be refunded once settled (gateway: 409 order_not_settled otherwise). */
+export function isRefundable(order: Pick<PayOrder, "status" | "reconciliation_status">): boolean {
+  if (typeof order.status === "string") return order.status === "settled";
   return reconciliationStep(order.reconciliation_status) >= 1;
 }
 
-/** Only render payout URIs on known wallet schemes; anything else is shown as nothing. */
-export function safePayoutUri(value: unknown): string | null {
-  if (typeof value !== "string" || value.length > 512 || /[\s\u0000-\u001f\u007f<>"'`\\]/.test(value)) return null;
-  return /^(?:kaspatest|ethereum|solana|tron):[A-Za-z0-9]/.test(value) ? value : null;
+/** The itemized receipt is shown only for settled orders (or once an L1 kas_tx_id exists); never for pending orders. */
+export function hasItemizedReceipt(order: Pick<PayOrder, "status" | "kas_tx_id">): boolean {
+  return order.status === "settled" || (typeof order.kas_tx_id === "string" && order.kas_tx_id !== "");
 }
 
-/** Unix seconds for the start (or end) of a YYYY-MM-DD UTC day; null when the date is not valid. */
-export function dayToUnix(day: string, endOfDay = false): string | null {
+/**
+ * Only render payout URIs on the gateway's schemes (pay_ops._payout_uri): kaspatest:<addr>?... for KAS and
+ * usdc:<base|bnb>:0x... / usdt:<base|bnb>:0x... for stablecoins. Anything else is shown as nothing.
+ */
+export function safePayoutUri(value: unknown): string | null {
+  if (typeof value !== "string" || value.length > 512 || /[\s\u0000-\u001f\u007f<>"'`\\]/.test(value)) return null;
+  if (/^kaspatest:[a-z0-9]+(?:\?.*)?$/.test(value)) return value;
+  if (/^(?:usdc|usdt):(?:base|bnb):0x[0-9a-fA-F]{40}(?:\?.*)?$/.test(value)) return value;
+  return null;
+}
+
+/** ISO-8601 UTC timestamp for the start (or end) of a YYYY-MM-DD UTC day; null when the date is not valid. */
+export function dayToIso(day: string, endOfDay = false): string | null {
   if (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(day)) return null;
   const t = Date.parse(day + "T00:00:00Z");
   if (!Number.isFinite(t)) return null;
-  return String(Math.floor(t / 1000) + (endOfDay ? 86_399 : 0));
+  return toIsoTimestamp(day, endOfDay);
 }
