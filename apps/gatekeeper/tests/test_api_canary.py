@@ -322,12 +322,12 @@ def test_healthz(client: TestClient) -> None:
     assert response.json() == {"status": "ok", "service": "kasgate-gatekeeper", "network": "kaspa:testnet-10"}
 
 
-def test_health_feed_starting_and_schema(client: TestClient, guard: FakeGuard) -> None:
+def test_health_feed_offline_and_schema(client: TestClient, guard: FakeGuard) -> None:
     guard.spent = 250
     response = client.get("/v1/gatekeeper/health")
     assert response.status_code == 200
     feed = PublicHealthFeed.model_validate(response.json())
-    assert feed.status == "starting"
+    assert feed.status == "offline"
     assert feed.network == "kaspa:testnet-10"
     assert feed.canary_interval_seconds == 300
     assert feed.spend_today_sompi == 250
@@ -545,6 +545,16 @@ def test_empty_env_values_mean_unset(monkeypatch: pytest.MonkeyPatch) -> None:
     assert cfg.paid_canary_target is None
     assert cfg.origin_token is None
     assert cfg.canary_interval_seconds == 300
+
+
+@pytest.mark.parametrize("bad", ["short-secret", "hunter2-not-long-enough"])
+def test_invalid_origin_token_error_hides_input(tmp_path: Path, bad: str) -> None:
+    with pytest.raises(ValidationError) as excinfo:
+        settings(tmp_path, GATEKEEPER_ORIGIN_TOKEN=bad)
+    text = str(excinfo.value)
+    assert bad not in text
+    assert "input_value" not in text
+    assert excinfo.value.errors()[0]["loc"] == ("GATEKEEPER_ORIGIN_TOKEN",)
 
 
 def test_blank_token_means_unset(tmp_path: Path) -> None:
@@ -793,7 +803,7 @@ def test_compute_status_and_uptime() -> None:
     def run(*oks: bool) -> CanaryRun:
         return CanaryRun(run_at=isoformat_utc(T0), checks=[check(ok) for ok in oks])
 
-    assert compute_status([]) == "starting"
+    assert compute_status([]) == "offline"
     assert compute_status([run(True, True)]) == "healthy"
     assert compute_status([run(False), run(True, False)]) == "degraded"
     assert compute_status([run(True), run(False, False)]) == "down"
@@ -835,7 +845,7 @@ def test_store_prunes_runs_older_than_24h(tmp_path: Path, clock: FakeClock) -> N
     assert feed.uptime_24h_pct == 100.0
     clock.advance(hours=48)
     assert HealthFeedStore(tmp_path, clock=clock).runs() == []
-    assert store.build_feed(canary_interval_seconds=300, spend_today_sompi=0, daily_cap_sompi=0).status == "starting"
+    assert store.build_feed(canary_interval_seconds=300, spend_today_sompi=0, daily_cap_sompi=0).status == "offline"
 
 
 def test_store_orders_runs_by_time(tmp_path: Path, clock: FakeClock) -> None:

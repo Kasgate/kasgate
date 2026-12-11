@@ -117,7 +117,12 @@ class GateKeeperApiSettings(BaseSettings):
     """API and canary settings. Env names shared with PR 1 (GATEKEEPER_DATA_DIR, caps) keep the same meaning."""
 
     model_config = SettingsConfigDict(
-        env_prefix="", extra="ignore", case_sensitive=False, populate_by_name=True, env_ignore_empty=True
+        env_prefix="",
+        extra="ignore",
+        case_sensitive=False,
+        populate_by_name=True,
+        env_ignore_empty=True,
+        hide_input_in_errors=True,
     )
 
     data_dir: Path = Field(default=Path("data/gatekeeper"), alias="GATEKEEPER_DATA_DIR")

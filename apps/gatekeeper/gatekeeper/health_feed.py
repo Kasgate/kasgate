@@ -6,7 +6,7 @@ write (temporary file in the same directory, fsync, then `os.replace`), so a cra
 file. A missing, unreadable or corrupt file starts an empty feed instead of failing startup.
 
 Status (from the most recent run inside the window)
-    starting  no run recorded in the last 24 hours (fresh start, or every run aged out)
+    offline   no run recorded in the last 24 hours (fresh start, or every run aged out)
     healthy   every check of the latest run passed
     degraded  some, but not all, checks of the latest run failed
     down      every check of the latest run failed
@@ -63,7 +63,7 @@ HEALTH_WINDOW: Final = timedelta(hours=24)
 MAX_STORED_RUNS: Final = 10_000
 MAX_ERROR_CHARS: Final = 300
 
-HealthStatus = Literal["healthy", "degraded", "down", "starting"]
+HealthStatus = Literal["healthy", "degraded", "down", "offline"]
 NonNegativeInt = Annotated[StrictInt, Field(ge=0)]
 LatencyMs = Annotated[float, Field(ge=0.0, allow_inf_nan=False)]
 
@@ -156,7 +156,7 @@ class _FeedFile(BaseModel):
 def compute_status(runs: Sequence[CanaryRun]) -> HealthStatus:
     """Status from the latest run: healthy (all ok), degraded (some failed), down (all failed or empty)."""
     if not runs:
-        return "starting"
+        return "offline"
     latest = runs[-1].checks
     if not latest:
         return "down"

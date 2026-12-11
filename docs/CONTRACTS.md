@@ -1112,7 +1112,7 @@ Errors are `{"error": <code>, "message": <text>}` with `Cache-Control: no-store`
 
 ### `PublicHealthFeed` (strict Pydantic v2, `extra="forbid"`)
 ```
-status: "healthy" | "degraded" | "down" | "starting"
+status: "healthy" | "degraded" | "down" | "offline"
 network: "kaspa:testnet-10"
 updated_at: ISO-8601 UTC ("...Z")
 canary_interval_seconds: int
@@ -1124,7 +1124,7 @@ checks: list[CanaryCheckResult]   (the latest run)
 ```
 `CanaryCheckResult`: `target` (public label, never a URL), `kind` (`free_http`, `l1_network`, `paid_402`), `ok`, `latency_ms: float`, `status_code: int | null`, `payment_mode` (`free` or the paid mode), `amount_sompi`, `checked_at` (ISO-8601 UTC), `error: str | null` (`http_<code>`, `cloudflare_challenge`, `not_synced` or an exception class name).
 
-Status comes from the latest run in the window: all checks passed is `healthy`, some failed is `degraded`, all failed is `down`, and no run in 24 h is `starting`.
+Status comes from the latest run in the window: all checks passed is `healthy`, some failed is `degraded`, all failed is `down`, and no run in 24 h is `offline`.
 
 Persistence: `GATEKEEPER_DATA_DIR/health_feed.json` (`{"version":1,"runs":[{"run_at","checks"}]}`). Each write goes to a temp file in the same directory, is fsynced, then moved into place with `os.replace`. Runs older than 24 h are pruned on load and on every write. A missing, unreadable or corrupt file starts an empty feed.
 
