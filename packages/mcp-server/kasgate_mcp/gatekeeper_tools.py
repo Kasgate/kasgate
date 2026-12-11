@@ -43,15 +43,17 @@ GATEKEEPER_TOOLS: Final = frozenset(
     }
 )
 GATEKEEPER_PATHS: Final = {
-    "network_status": "/v1/network/status",
-    "fee_estimate": "/v1/fees/estimate",
-    "address_summary": "/v1/addresses/{address}/summary",
-    "tx_summary": "/v1/transactions/{tx_id}/summary",
-    "health": "/v1/health",
-    "route": "/v1/route",
+    "network_status": "/v1/gatekeeper/network/status",
+    "fee_estimate": "/v1/gatekeeper/fees/estimate",
+    "address_summary": "/v1/gatekeeper/addresses/{address}/summary",
+    "tx_summary": "/v1/gatekeeper/transactions/{tx_id}/summary",
+    "health": "/v1/gatekeeper/health",
+    "route": "/v1/gatekeeper/route",
 }
 PAYMENT_MODES: Final = frozenset({"channel_voucher", "prepaid", "on_chain"})
 ROUTE_METHODS: Final = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
+MAX_PURPOSE_CHARS: Final = 200
+DEFAULT_PURPOSE: Final = "gatekeeper_route"
 MAX_ERROR_CHARS: Final = 300
 
 _TX_ID_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -317,11 +319,13 @@ def register_gatekeeper_tools(
         path: str = "",
         body: Any = None,
         max_spend_sompi: int | None = None,
+        purpose: str = DEFAULT_PURPOSE,
     ) -> dict[str, Any]:
         """Route one request through GateKeeper's smart router: it picks the healthiest, cheapest testnet-10 paid
         endpoint or KasRelay node and pays with a channel voucher, prepaid balance or on-chain payment.
 
-        max_spend_sompi can only lower this server's per-call ceiling. GateKeeper pays from its own spend guard, not
+        purpose (1..200 characters, default "gatekeeper_route") labels the spend-guard reservation. max_spend_sompi
+        can only lower this server's per-call ceiling. GateKeeper pays from its own spend guard, not
         this server's session budget. Returns the RouteResult: provider_url, payment_mode, amount_sompi, latency_ms,
         response_sha256 and data.
         """
@@ -337,6 +341,14 @@ def register_gatekeeper_tools(
             )
         else:
             cap = min(max_spend_sompi, ceiling_sompi)
+        if (
+            not isinstance(purpose, str)
+            or not purpose.strip()
+            or len(purpose) > MAX_PURPOSE_CHARS
+        ):
+            raise ToolError(
+                f"purpose must be a non-blank string of at most {MAX_PURPOSE_CHARS} characters"
+            )
         content: str | None = None
         if body is not None:
             if method == "GET":
@@ -347,6 +359,7 @@ def register_gatekeeper_tools(
             "path": cleaned,
             "body": content,
             "max_spend_sompi": cap,
+            "purpose": purpose,
         }
         result = await call("POST", GATEKEEPER_PATHS["route"], payload)
         return _check_route_result(result, cap)

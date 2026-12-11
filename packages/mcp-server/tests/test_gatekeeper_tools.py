@@ -70,12 +70,12 @@ def default_handler(request: httpx.Request) -> httpx.Response:
                 "low": 1.0,
             },
         )
-    if path.startswith("/v1/addresses/"):
+    if path.startswith("/v1/gatekeeper/addresses/"):
         return httpx.Response(
-            200, json={"address": path.split("/")[3], "balance_sompi": 5 * KAS}
+            200, json={"address": path.split("/")[4], "balance_sompi": 5 * KAS}
         )
-    if path.startswith("/v1/transactions/"):
-        return httpx.Response(200, json={"tx_id": path.split("/")[3], "accepted": True})
+    if path.startswith("/v1/gatekeeper/transactions/"):
+        return httpx.Response(200, json={"tx_id": path.split("/")[4], "accepted": True})
     if path == GATEKEEPER_PATHS["health"]:
         return httpx.Response(200, json={"status": "ok"})
     if path == GATEKEEPER_PATHS["route"]:
@@ -122,6 +122,7 @@ async def test_all_six_tools_are_registered() -> None:
         "path",
         "body",
         "max_spend_sompi",
+        "purpose",
     }
     for name in (
         "gatekeeper_network_status",
@@ -135,20 +136,22 @@ async def test_network_status() -> None:
     server, recorder = make()
     result = structured(await call(server, "gatekeeper_network_status"))
     assert result["virtual_daa_score"] == 123
-    assert [str(r.url) for r in recorder.requests] == [f"{BASE}/v1/network/status"]
+    assert [str(r.url) for r in recorder.requests] == [
+        f"{BASE}/v1/gatekeeper/network/status"
+    ]
     assert recorder.requests[0].method == "GET"
 
 
 async def test_fee_estimate() -> None:
     server, recorder = make()
     assert structured(await call(server, "gatekeeper_fee_estimate"))["priority"] == 2.0
-    assert str(recorder.requests[0].url) == f"{BASE}/v1/fees/estimate"
+    assert str(recorder.requests[0].url) == f"{BASE}/v1/gatekeeper/fees/estimate"
 
 
 async def test_health() -> None:
     server, recorder = make()
     assert structured(await call(server, "gatekeeper_health")) == {"status": "ok"}
-    assert str(recorder.requests[0].url) == f"{BASE}/v1/health"
+    assert str(recorder.requests[0].url) == f"{BASE}/v1/gatekeeper/health"
 
 
 @pytest.mark.parametrize("address", [SCHNORR, ECDSA, SCRIPT_HASH])
@@ -158,7 +161,10 @@ async def test_address_summary(address: str) -> None:
         await call(server, "gatekeeper_address_summary", {"address": address})
     )
     assert result["address"] == address
-    assert str(recorder.requests[0].url) == f"{BASE}/v1/addresses/{address}/summary"
+    assert (
+        str(recorder.requests[0].url)
+        == f"{BASE}/v1/gatekeeper/addresses/{address}/summary"
+    )
 
 
 @pytest.mark.parametrize(
@@ -189,7 +195,10 @@ async def test_tx_summary() -> None:
     server, recorder = make()
     result = structured(await call(server, "gatekeeper_tx_summary", {"tx_id": TX_ID}))
     assert result == {"tx_id": TX_ID, "accepted": True}
-    assert str(recorder.requests[0].url) == f"{BASE}/v1/transactions/{TX_ID}/summary"
+    assert (
+        str(recorder.requests[0].url)
+        == f"{BASE}/v1/gatekeeper/transactions/{TX_ID}/summary"
+    )
 
 
 @pytest.mark.parametrize(
@@ -234,13 +243,38 @@ async def test_route_posts_the_request_and_returns_the_route_result() -> None:
     result = structured(await call(server, "gatekeeper_route", args))
     assert result == ROUTE_RESULT
     request = recorder.requests[0]
-    assert (request.method, str(request.url)) == ("POST", f"{BASE}/v1/route")
+    assert (request.method, str(request.url)) == ("POST", f"{BASE}/v1/gatekeeper/route")
     assert json.loads(request.content) == {
         "method": "POST",
         "path": "v1/quote?x=1",
         "body": json.dumps({"q": 1}),
         "max_spend_sompi": 5_000,
+        "purpose": "gatekeeper_route",
     }
+
+
+async def test_route_forwards_the_default_purpose() -> None:
+    server, recorder = make()
+    await call(server, "gatekeeper_route", {})
+    assert json.loads(recorder.requests[0].content)["purpose"] == "gatekeeper_route"
+
+
+async def test_route_forwards_a_custom_purpose() -> None:
+    server, recorder = make()
+    await call(server, "gatekeeper_route", {"purpose": "fee-estimate"})
+    await call(server, "gatekeeper_route", {"purpose": "x" * 200})
+    assert [json.loads(r.content)["purpose"] for r in recorder.requests] == [
+        "fee-estimate",
+        "x" * 200,
+    ]
+
+
+@pytest.mark.parametrize("purpose", ["", "   ", "x" * 201, 5, True])
+async def test_route_invalid_purpose_never_reaches_gatekeeper(purpose: Any) -> None:
+    server, recorder = make()
+    result = await call(server, "gatekeeper_route", {"purpose": purpose})
+    assert result.is_error
+    assert recorder.requests == []
 
 
 async def test_route_cap_defaults_to_and_never_exceeds_the_server_ceiling() -> None:
