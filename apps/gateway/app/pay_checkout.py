@@ -40,6 +40,7 @@ import json
 import logging
 import re
 import secrets
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_CEILING, Decimal, InvalidOperation
@@ -60,6 +61,22 @@ from app.config import SOMPI_PER_KAS, get_settings
 from app.deps import RateProvider, get_oracle, get_redis, get_sessionmaker
 from app.models import Merchant, PrepaidDeposit, Settlement
 from app.oracle import OracleUnavailableError
+from app.pay_orders import (
+    EVENT_KAS_CONFIRMED,
+    EVENT_RECONCILED,
+    EVENT_STABLECOIN_SETTLED,
+    MAX_LINE_ITEMS,
+    RATE_LOCK_SECONDS,
+    SETTLEMENT_MODE_L1,
+    SETTLEMENT_MODE_SANDBOX,
+    LineItem,
+    itemized_receipt_fields,
+    line_items_total,
+    pay_figures,
+    persist_order,
+    receipt_id_for,
+    sign_itemized_receipt,
+)
 from app.pay_router import (
     DIRECT_KAS_RAILS,
     PAY_NETWORK,
@@ -113,6 +130,8 @@ TXID_LOCK_PREFIX: Final = "kasgate:pay:txid:"
 _SESSION_ID_RE: Final = re.compile(r"^pay_[0-9a-f]{32}$")
 _AMOUNT_RE: Final = re.compile(r"^(0|[1-9][0-9]{0,4})(\.[0-9]{1,2})?$")
 _CONTROL_RE: Final = re.compile(r"[\x00-\x1f\x7f]")
+_REFERENCE_PATTERN: Final = r"^[A-Za-z0-9][A-Za-z0-9_.:/#-]{0,127}$"
+PAYER_LOOKUP_TIMEOUT_SECONDS: float = 3.0
 
 RATE_LIMIT_PAY: Final = RateLimit("pay_checkout", "rl_unpaid_proxy_per_minute", 60)
 
@@ -443,6 +462,15 @@ def get_payout_routers() -> tuple[PayoutRouter, ...]:
     return default_routers()
 
 
+PayerLookup = Callable[[str], Awaitable[str | None]]
+
+
+def get_payer_lookup(request: Request) -> PayerLookup | None:
+    """Best-effort payer address lookup (first input's previous outpoint); None when not wired (tests, no client)."""
+    lookup = getattr(request.app.state, "pay_payer_lookup", None)
+    return lookup if callable(lookup) else None
+
+
 def get_pay_engine(request: Request) -> Any:
     return getattr(request.app.state, "engine", None)
 
@@ -479,6 +507,11 @@ class CreateSessionRequest(BaseModel):
     settlement_address: str = Field(min_length=1, max_length=128)
     origin_url: str | None = Field(default=None, min_length=1, max_length=2048)
     demo: bool = False
+    # Wave 3 merchant ops (all optional, backward compatible): order matching, itemized receipts, refund destination.
+    order_id: str | None = Field(default=None, pattern=_REFERENCE_PATTERN)
+    invoice_id: str | None = Field(default=None, pattern=_REFERENCE_PATTERN)
+    line_items: list[LineItem] | None = Field(default=None, min_length=1, max_length=MAX_LINE_ITEMS)
+    customer_refund_address: str | None = Field(default=None, min_length=1, max_length=128)
 
     @field_validator("item_name")
     @classmethod
@@ -538,6 +571,27 @@ class PaySession(BaseModel):
     txid: str | None = None
     payout: PayoutRecord | None = None
     receipt: dict[str, Any] | None = None
+    # Wave 3 merchant ops. Defaults keep sessions stored before this release readable.
+    order_id: str | None = None
+    invoice_id: str | None = None
+    line_items: list[LineItem] | None = None
+    customer_refund_address: str | None = None
+    reconciliation_status: Literal["pending", "kas_confirmed", "stablecoin_settled", "reconciled"] = "pending"
+    rate_locked_at: str | None = None
+    rate_expires_at: str | None = None
+    rate_lock_seconds: int | None = None
+    receipt_id: str | None = None
+    platform_fee_sompi: int | None = None
+    platform_fee_kas: str | None = None
+    platform_fee_usd: str | None = None
+    net_settlement_sompi: int | None = None
+    net_settlement_kas: str | None = None
+    net_settlement_usd: str | None = None
+    payer_address: str | None = None
+    kas_tx_id: str | None = None
+    settlement_tx_hash: str | None = None
+    settlement_mode: Literal["l1", "tn10_sandbox"] | None = None
+    itemized_receipt: dict[str, Any] | None = None
 
 
 def _summarize(exc: ValidationError) -> str:
@@ -767,7 +821,14 @@ async def create_session(
         asset, chain = body.settlement_asset.upper(), body.settlement_chain.lower()
         if (asset, chain) not in DIRECT_KAS_RAILS and (asset, chain) not in STABLECOIN_RAILS:
             raise PayApiError(422, "unsupported_rail", f"{rail_label(asset, chain)} is not a supported rail")
+        if body.line_items is not None and line_items_total(body.line_items) != amount:
+            raise PayApiError(
+                422,
+                "line_items_total_mismatch",
+                f"line_items add up to {line_items_total(body.line_items)} USD, not amount_usd {amount}",
+            )
         authenticated = await _merchant_authenticated(request, body.merchant_id, maker)
+        refund_address = _refund_address(validator, body.customer_refund_address)
         try:
             target = validator(asset, chain, body.settlement_address, network=PAY_NETWORK)
         except PAY_ADDRESSES.settlement_address_error as exc:
@@ -794,6 +855,7 @@ async def create_session(
         now = _now()
         session_id = f"pay_{secrets.token_hex(16)}"
         quoted_sompi = await _reserve_quote(redis, deposit_address, base_quote, session_id)
+        figures = pay_figures(quoted_sompi, amount, rate)
         session = PaySession(
             session_id=session_id,
             status="pending",
@@ -816,6 +878,15 @@ async def create_session(
             created_at=_iso(now),
             created_at_daa=created_at_daa,
             expires_at=_iso(now + timedelta(seconds=SESSION_TTL_SECONDS)),
+            order_id=body.order_id,
+            invoice_id=body.invoice_id,
+            line_items=body.line_items,
+            customer_refund_address=refund_address,
+            rate_locked_at=_iso(now),
+            rate_expires_at=_iso(now + timedelta(seconds=RATE_LOCK_SECONDS)),
+            rate_lock_seconds=RATE_LOCK_SECONDS,
+            receipt_id=receipt_id_for(session_id),
+            **figures.as_session_fields(),
         )
         try:
             stored = await redis.set(
@@ -832,7 +903,21 @@ async def create_session(
             raise PayApiError(503, "service_unavailable", "could not allocate a session id; retry")
     except PayApiError as exc:
         return exc.response()
+    await persist_order(maker, session)
     return _session_response(session, 201)
+
+
+def _refund_address(validator: ValidateSettlementAddress, address: str | None) -> str | None:
+    """A TN10 Kaspa address (kaspatest:...) or an EIP-55 EVM address, canonicalised; 422 otherwise."""
+    if address is None:
+        return None
+    asset, chain = ("KAS", "kaspa") if address.lower().startswith("kaspa") else ("USDC", "base")
+    try:
+        target = validator(asset, chain, address, network=PAY_NETWORK)
+    except PAY_ADDRESSES.settlement_address_error as exc:
+        message = getattr(exc, "message", "not a valid address")
+        raise PayApiError(422, "invalid_customer_refund_address", f"customer_refund_address: {message}") from None
+    return _target_str(target, "address", address)
 
 
 @router.get("/sessions/{session_id}")
@@ -1045,6 +1130,22 @@ def receipt_request_sha256(session: PaySession) -> str:
         "settlement_chain": session.settlement_chain,
         "sku": session.sku,
     }
+    # Wave 3: order matching, itemized lines and the locked price are committed too, only when present, so receipts
+    # of sessions created before this release keep their exact request_sha256.
+    extra: dict[str, Any] = {
+        "customer_refund_address": session.customer_refund_address,
+        "invoice_id": session.invoice_id,
+        "line_items": None
+        if session.line_items is None
+        else [item.model_dump(mode="json") for item in session.line_items],
+        "net_settlement_sompi": session.net_settlement_sompi,
+        "order_id": session.order_id,
+        "platform_fee_sompi": session.platform_fee_sompi,
+        "rate_expires_at": session.rate_expires_at,
+        "rate_locked_at": session.rate_locked_at,
+        "receipt_id": session.receipt_id,
+    }
+    quote.update({name: value for name, value in extra.items() if value is not None})
     return hashlib.sha256(canonical_json(quote).encode("utf-8")).hexdigest()
 
 
@@ -1138,6 +1239,8 @@ async def _settle(
     txid: str | None,
     routers: tuple[PayoutRouter, ...],
     now: datetime,
+    maker: async_sessionmaker[AsyncSession] | None = None,
+    payer_address: str | None = None,
 ) -> PaySession:
     reference = txid if txid is not None else sandbox_ref(session.session_id)
     evidence = SettlementEvidence(
@@ -1159,6 +1262,7 @@ async def _settle(
         raise PayApiError(502, exc.code, exc.message) from None
     settled_at = _iso(now)
     receipt = await _issue_receipt(redis, session, payout, reference, settled_at)
+    kas_rail = (session.settlement_asset, session.settlement_chain) in DIRECT_KAS_RAILS
     settled = session.model_copy(
         update={
             "status": "settled",
@@ -1167,10 +1271,46 @@ async def _settle(
             "txid": txid,
             "payout": payout,
             "receipt": receipt,
+            "reconciliation_status": "reconciled",
+            "kas_tx_id": txid,
+            "settlement_tx_hash": txid if txid is not None and kas_rail else payout.payout_tx_ref,
+            "settlement_mode": SETTLEMENT_MODE_L1 if txid is not None and kas_rail else SETTLEMENT_MODE_SANDBOX,
+            "payer_address": payer_address,
+            "receipt_id": session.receipt_id or receipt_id_for(session.session_id),
         }
     )
+    settled = settled.model_copy(update={"itemized_receipt": await _itemized_receipt(settled, settled_at)})
     await redis.set(session_key(session.session_id), settled.model_dump_json(), ex=SETTLED_RETENTION_SECONDS)
+    if maker is not None:
+        events = [EVENT_KAS_CONFIRMED] if txid is not None or kas_rail else []
+        if not kas_rail:
+            events.append(EVENT_STABLECOIN_SETTLED)
+        events.append(EVENT_RECONCILED)
+        await persist_order(maker, settled, events)
     return settled
+
+
+async def _itemized_receipt(session: PaySession, issued_at: str) -> dict[str, Any] | None:
+    """The signed itemized receipt (sandbox key for demo sessions); None when no receipt key is configured."""
+    secret = signing_secret(get_settings())
+    if secret is None:
+        return None
+    if session.demo:
+        secret = sandbox_signing_secret(secret)
+    fields = itemized_receipt_fields(session, issued_at_utc=issued_at, secret=secret)
+    return await asyncio.to_thread(sign_itemized_receipt, secret, fields, secrets.token_bytes(32))
+
+
+async def _payer_address(lookup: PayerLookup | None, txid: str) -> str | None:
+    """Best effort, never breaking verification: the verified tx's first input's previous-outpoint address."""
+    if lookup is None:
+        return None
+    try:
+        async with asyncio.timeout(PAYER_LOOKUP_TIMEOUT_SECONDS):
+            return await lookup(txid)
+    except Exception:
+        logger.warning("payer address lookup for %s failed", txid, exc_info=True)
+        return None
 
 
 async def _confirm_locked(
@@ -1182,6 +1322,7 @@ async def _confirm_locked(
     routers: tuple[PayoutRouter, ...],
     engine: Any,
     maker: async_sessionmaker[AsyncSession],
+    payer_lookup: PayerLookup | None = None,
 ) -> PaySession:
     lock = session_lock_key(session_id)
     token = secrets.token_hex(16)
@@ -1200,13 +1341,23 @@ async def _confirm_locked(
             await _check_ledger(redis, claim, maker)
             await _verify_l1(redis, claim, session, verifier, engine)
             await _persist_txid(redis, claim)
+        payer_address = await _payer_address(payer_lookup, txid) if txid is not None else None
         # One settlement per session, even if the session lock expired during a slow verification.
         guard = session_settled_key(session_id)
         reference = txid if txid is not None else sandbox_ref(session_id)
         if not await redis.set(guard, reference, nx=True, ex=SETTLED_RETENTION_SECONDS):
             raise PayApiError(409, "session_already_settled", "this checkout session is already settled")
         try:
-            return await _settle(redis, session, network=network, txid=txid, routers=routers, now=_now())
+            return await _settle(
+                redis,
+                session,
+                network=network,
+                txid=txid,
+                routers=routers,
+                now=_now(),
+                maker=maker,
+                payer_address=payer_address,
+            )
         except BaseException:
             await _delete_if_held(redis, guard, reference)
             raise
@@ -1224,6 +1375,7 @@ async def confirm_session(
     routers: Annotated[tuple[PayoutRouter, ...], Depends(get_payout_routers)],
     engine: Annotated[Any, Depends(get_pay_engine)],
     maker: Annotated[async_sessionmaker[AsyncSession], Depends(get_sessionmaker)],
+    payer_lookup: Annotated[PayerLookup | None, Depends(get_payer_lookup)],
 ) -> JSONResponse:
     try:
         if not _SESSION_ID_RE.fullmatch(session_id):
@@ -1245,7 +1397,9 @@ async def confirm_session(
                 "demo_fallback_rate_sandbox_only",
                 "this demo session was quoted with the fallback rate and can settle only with sandbox_simulate",
             )
-        settled = await _confirm_locked(redis, session_id, txid, network, verifier, routers, engine, maker)
+        settled = await _confirm_locked(
+            redis, session_id, txid, network, verifier, routers, engine, maker, payer_lookup
+        )
     except PayApiError as exc:
         return exc.response()
     except RedisError:

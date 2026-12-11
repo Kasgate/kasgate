@@ -15,7 +15,7 @@ from sqlalchemy.pool import NullPool
 from app.models import Base
 from tests.conftest import PgServer, alembic_config
 
-HEAD_REVISION = "0020_private_hd_xpub_uses"
+HEAD_REVISION = "0021_pay_orders_refunds"
 
 
 def _diff(connection: Connection) -> list[Any]:
@@ -1359,3 +1359,75 @@ async def test_0017_channel_price_sompi_upgrade_and_downgrade(pg_server: PgServe
 
     await asyncio.to_thread(command.upgrade, config, "head")
     assert await _scalar(url, "SELECT version_num FROM alembic_version") == HEAD_REVISION
+
+
+async def test_0021_pay_orders_refunds_upgrade_and_downgrade(pg_server: PgServer) -> None:
+    """0021 adds pay_orders/pay_refunds and the pay.* webhook event types; the downgrade is guarded and clean."""
+    from sqlalchemy.exc import DBAPIError, IntegrityError
+
+    url = pg_server.make_url("kasgate_0021")
+    pg_server.create_database("kasgate_0021")
+    config = alembic_config(url)
+    await asyncio.to_thread(command.upgrade, config, "head")
+    assert await _scalar(url, "SELECT version_num FROM alembic_version") == HEAD_REVISION
+    order = (
+        "INSERT INTO pay_orders (id, session_id, merchant_id, status, reconciliation_status, settlement_asset, "
+        "settlement_chain, rail, settlement_address, deposit_address, amount_usd, gross_sompi, kas_usd_rate, "
+        "platform_fee_sompi, platform_fee_usd, net_settlement_sompi, net_settlement_usd, receipt_id, "
+        "rate_locked_at, rate_expires_at, kas_tx_id) SELECT gen_random_uuid(), '{sid}', id, 'settled', 'reconciled', "
+        "'KAS', 'kaspa', 'kas:kaspa', 'a', 'a', 12.50, 10000000000, 0.125, {fee}, 0.19, {net}, 12.31, '{rcpt}', "
+        "now(), now(), {tx} FROM merchants LIMIT 1"
+    )
+    webhook = (
+        "INSERT INTO webhooks (id, merchant_id, url, event_types, secret_encrypted, secret_prefix) "
+        "SELECT gen_random_uuid(), id, '{url}', '{types}', 'x'::bytea, 'whsec_abcd' FROM merchants LIMIT 1"
+    )
+    event = (
+        "INSERT INTO webhook_events (id, event_id, merchant_id, event_type, payload) "
+        "SELECT gen_random_uuid(), '{event_id}', id, '{event_type}', '{{}}'::jsonb FROM merchants LIMIT 1"
+    )
+    await _execute(
+        url,
+        "INSERT INTO merchants (id, kaspa_address, display_name, api_key_hash) "
+        "VALUES (gen_random_uuid(), 'a', 'm', repeat('a', 64))",
+        order.format(sid="pay_" + "1" * 32, fee=150_000_000, net=9_850_000_000, rcpt="rcpt_1", tx="'" + "a" * 64 + "'"),
+        "INSERT INTO pay_refunds (id, refund_id, pay_order_id, merchant_id, session_id, asset, chain, refund_sompi, "
+        "refund_usd, recipient_address, payout_uri, memo) SELECT gen_random_uuid(), 'rfd_1', id, merchant_id, "
+        "session_id, 'KAS', 'kaspa', 100, 0.01, 'r', 'r?amount=1', 'kasgate:v1:pay-refund:rfd_1' FROM pay_orders",
+        webhook.format(url="https://hooks.example.com/a", types="{payment.settled,pay.reconciled}"),
+        webhook.format(url="https://hooks.example.com/b", types="{pay.refund_created}"),
+        event.format(event_id="evt_" + "b" * 32, event_type="pay.reconciled"),
+        event.format(event_id="evt_" + "c" * 32, event_type="payment.settled"),
+    )
+    for bad in (
+        order.format(sid="pay_" + "2" * 32, fee=150_000_000, net=1, rcpt="rcpt_2", tx="NULL"),  # net != gross - fee
+        order.format(sid="pay_" + "3" * 32, fee=1, net=9_999_999_999, rcpt="rcpt_1", tx="NULL"),  # receipt_id reuse
+        order.format(sid="pay_" + "4" * 32, fee=1, net=9_999_999_999, rcpt="rcpt_4", tx="'" + "a" * 64 + "'"),
+        "UPDATE pay_refunds SET status = 'completed'",  # completed needs tx_hash and completed_at
+    ):
+        with pytest.raises(IntegrityError):
+            await _execute(url, bad)
+
+    # Guarded downgrade: pay orders or pay.* webhooks must be exported first.
+    with pytest.raises(DBAPIError, match="export them before downgrading"):
+        await asyncio.to_thread(command.downgrade, config, "0020_private_hd_xpub_uses")
+    await _execute(url, "DELETE FROM pay_orders")
+    with pytest.raises(DBAPIError, match="export them before downgrading"):
+        await asyncio.to_thread(command.downgrade, config, "0020_private_hd_xpub_uses")
+    await _execute(
+        url,
+        "DELETE FROM webhook_events WHERE event_type LIKE 'pay.%'",
+        "DELETE FROM webhooks WHERE url LIKE '%/b'",
+        "UPDATE webhooks SET event_types = '{payment.settled}'",
+    )
+    await asyncio.to_thread(command.downgrade, config, "0020_private_hd_xpub_uses")
+    assert await _scalar(url, "SELECT version_num FROM alembic_version") == "0020_private_hd_xpub_uses"
+    tables = "SELECT count(*) FROM pg_tables WHERE tablename IN ('pay_orders', 'pay_refunds')"
+    assert await _scalar(url, tables) == 0
+    assert await _scalar(url, "SELECT count(*) FROM webhook_events") == 1
+    with pytest.raises(IntegrityError):
+        await _execute(url, event.format(event_id="evt_" + "d" * 32, event_type="pay.reconciled"))
+
+    await asyncio.to_thread(command.upgrade, config, "head")
+    assert await _scalar(url, "SELECT version_num FROM alembic_version") == HEAD_REVISION
+    assert await _scalar(url, tables) == 2

@@ -280,6 +280,11 @@ async def test_event_types_and_strict_payloads(client: httpx.AsyncClient, seeded
         "channel.opened",
         "channel.closed",
         "channel.refunded",
+        "pay.kas_confirmed",
+        "pay.stablecoin_settled",
+        "pay.reconciled",
+        "pay.refund_created",
+        "pay.refund_completed",
     }
     for body in (
         {"url": HOOK_URL, "event_types": []},

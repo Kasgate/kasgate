@@ -565,3 +565,46 @@ async def verify_pay_l1_settlement(
     if paid < min_amount_sompi:
         return _result("underpaid", txid, address, paid_sompi=paid, accepted=True, min_block_daa_score=lowest)
     return _result("verified", txid, address, paid_sompi=paid, accepted=True, min_block_daa_score=lowest)
+
+
+# ---------------------------------------------------------------- best-effort payer address (Wave 3 merchant ops)
+
+PAYER_LOOKUP_API_BASE: Final = "https://api-tn10.kaspa.org"
+
+
+def payer_address_from_transaction(body: object, *, network: str = TESTNET_10) -> str | None:
+    """The first input's previous-outpoint address of a public-API transaction body, validated; None otherwise.
+
+    Best effort only: a Kaspa transaction can spend inputs of several owners, so this is "who probably paid", used
+    to pre-fill a refund destination; it is never a security decision."""
+    if not isinstance(body, dict):
+        return None
+    inputs = body.get("inputs")
+    if not isinstance(inputs, list) or not inputs or not isinstance(inputs[0], dict):
+        return None
+    address = inputs[0].get("previous_outpoint_address")
+    if not isinstance(address, str):
+        return None
+    try:
+        return validate_settlement_address("KAS", "kaspa", address, network=network).address
+    except SettlementAddressError:
+        return None
+
+
+async def lookup_payer_address(
+    txid: str, *, http_client: Any, base_url: str = PAYER_LOOKUP_API_BASE, timeout_s: float = 3.0
+) -> str | None:
+    """Read-only GET of the public TN10 REST API; never raises (None on any trouble)."""
+    if not isinstance(txid, str) or not _TXID_RE.fullmatch(txid):
+        return None
+    try:
+        async with asyncio.timeout(timeout_s):
+            response = await http_client.get(
+                f"{base_url.rstrip('/')}/transactions/{txid}",
+                params={"inputs": "true", "outputs": "false", "resolve_previous_outpoints": "light"},
+            )
+        if response.status_code != 200:
+            return None
+        return payer_address_from_transaction(response.json())
+    except Exception:
+        return None

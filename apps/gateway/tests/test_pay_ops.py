@@ -1,0 +1,540 @@
+"""Wave 3 Track A: KasGate Pay merchant ops (orders, reconciliation, refunds, fees, exports; testnet-10 only)."""
+
+# ruff: noqa: F811  (the pay fixture is imported from test_pay_checkout)
+
+import asyncio
+import csv
+import io
+import uuid
+from decimal import Decimal
+from typing import Any
+
+import pytest
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.bip340 import verify_schnorr
+from app.models import PayOrder, PayRefund, WebhookEvent
+from app.pay_ops import CSV_COLUMNS, csv_safe, refund_receipt_digest, sandbox_refund_ref
+from app.pay_orders import (
+    LineItem,
+    itemized_receipt_digest,
+    line_items_total,
+    platform_fee_sompi,
+    receipt_id_for,
+)
+from tests.conftest import MERCHANT_ADDRESS, OTHER_ADDRESS, bearer, seed_endpoint
+from tests.test_pay_checkout import (  # noqa: F401  (pytest fixture)
+    EVM_ADDRESS,
+    EVM_INPUT,
+    STUB_DAA,
+    PayHarness,
+    _tx,
+    pay,
+    session_body,
+)
+
+LINES = [
+    {"name": "Sticker pack", "sku": "STK-1", "quantity": 2, "unit_usd": "5.00"},
+    {"name": "Shipping", "quantity": 1, "unit_usd": "2.50"},
+]
+
+
+PAY_EVENTS = [
+    "pay.kas_confirmed",
+    "pay.stablecoin_settled",
+    "pay.reconciled",
+    "pay.refund_created",
+    "pay.refund_completed",
+]
+
+
+async def _merchant(
+    pay: PayHarness, maker: async_sessionmaker[AsyncSession], slug: str, address: str = MERCHANT_ADDRESS
+) -> tuple[str, dict[str, str]]:
+    """A merchant with a webhook subscribed to every pay.* event (events are only queued for subscribers)."""
+    seed = await seed_endpoint(maker, slug=slug, address=address)
+    hook = await pay.client.post(
+        "/v1/webhooks",
+        json={"url": "https://hooks.example.com/pay", "event_types": PAY_EVENTS},
+        headers=bearer(seed.api_key),
+    )
+    assert hook.status_code == 201, hook.text
+    return str(seed.merchant_id), bearer(seed.api_key)
+
+
+async def _order_session(pay: PayHarness, merchant_id: str, auth: dict[str, str], **overrides: Any) -> dict[str, Any]:
+    fields: dict[str, Any] = {
+        "merchant_id": merchant_id,
+        "order_id": "ORD-1001",
+        "invoice_id": "INV-77",
+        "line_items": LINES,
+        "customer_refund_address": OTHER_ADDRESS,
+    }
+    fields.update(overrides)
+    return await pay.create(headers=auth, **fields)
+
+
+async def _settled(pay: PayHarness, merchant_id: str, auth: dict[str, str], label: str, **kw: Any) -> dict[str, Any]:
+    session = await _order_session(pay, merchant_id, auth, **kw)
+    response = await pay.confirm(session["session_id"], {"txid": pay.pay(session, label)})
+    assert response.status_code == 200, response.text
+    data: dict[str, Any] = response.json()
+    return data
+
+
+async def _events(maker: async_sessionmaker[AsyncSession], merchant_id: str) -> list[str]:
+    async with maker() as db:
+        rows = await db.execute(
+            select(WebhookEvent.event_type)
+            .where(WebhookEvent.merchant_id == uuid.UUID(merchant_id))
+            .order_by(WebhookEvent.created_at)
+        )
+        return [str(row) for row in rows.scalars()]
+
+
+def _verify_signed(doc: dict[str, Any], digest: Any) -> bool:
+    fields = {k: v for k, v in doc.items() if k != "signature"}
+    return verify_schnorr(digest(fields), bytes.fromhex(doc["key_id"]), bytes.fromhex(doc["signature"]))
+
+
+# ---------------------------------------------------------------- pure helpers
+
+
+def test_platform_fee_is_1_5_percent_with_a_0_2_kas_floor_capped_at_gross() -> None:
+    assert platform_fee_sompi(100 * 100_000_000) == 150_000_000
+    assert platform_fee_sompi(100 * 100_000_000 + 1) == 150_000_001  # ceil
+    assert platform_fee_sompi(5 * 100_000_000) == 20_000_000  # 0.075 KAS < 0.2 KAS floor
+    assert platform_fee_sompi(10_000_000) == 10_000_000  # never more than the gross
+    with pytest.raises(ValueError):
+        platform_fee_sompi(0)
+
+
+def test_line_items_normalise_and_total() -> None:
+    items = [LineItem.model_validate(item) for item in LINES]
+    assert items[1].unit_usd == "2.50"
+    assert line_items_total(items) == Decimal("12.50")
+    assert receipt_id_for("pay_" + "a" * 32).startswith("rcpt_") and len(receipt_id_for("pay_" + "a" * 32)) == 37
+
+
+@pytest.mark.parametrize(
+    ("raw", "safe"),
+    [
+        ("=HYPERLINK(1)", "'=HYPERLINK(1)"),
+        ("+1", "'+1"),
+        ("-2", "'-2"),
+        ("@SUM(A1)", "'@SUM(A1)"),
+        ("\tx", "'\tx"),
+        ("\rx", "'\rx"),
+        ("  =1+1", "'  =1+1"),
+        ("\n@x", "'\n@x"),
+        ("ORD-1", "ORD-1"),
+        ("12.50", "12.50"),
+        (None, ""),
+    ],
+)
+def test_csv_cells_neutralise_formula_injection(raw: str | None, safe: str) -> None:
+    assert csv_safe(raw) == safe
+
+
+# ---------------------------------------------------------------- sessions and orders
+
+
+async def test_session_carries_order_fields_rate_lock_fees_and_is_persisted(
+    pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    merchant_id, auth = await _merchant(pay, sessionmaker, "ops-create")
+    session = await _order_session(pay, merchant_id, auth)
+    assert session["order_id"] == "ORD-1001" and session["invoice_id"] == "INV-77"
+    assert session["line_items"][0] == {"name": "Sticker pack", "sku": "STK-1", "quantity": 2, "unit_usd": "5.00"}
+    assert session["customer_refund_address"] == OTHER_ADDRESS
+    assert session["status"] == "pending" and session["reconciliation_status"] == "pending"
+    assert session["rate_lock_seconds"] == 900
+    assert session["rate_locked_at"] == session["created_at"]
+    assert session["receipt_id"] == receipt_id_for(session["session_id"])
+    fee = platform_fee_sompi(session["quoted_sompi"])
+    assert (
+        session["platform_fee_sompi"]
+        == fee
+        == 150_000_000
+        + (session["quoted_sompi"] * 150 % 10_000 > 0)
+        + ((session["quoted_sompi"] - 10_000_000_000) * 150 // 10_000)
+    )
+    assert session["net_settlement_sompi"] == session["quoted_sompi"] - fee
+    assert Decimal(session["platform_fee_usd"]) + Decimal(session["net_settlement_usd"]) == Decimal("12.50")
+    response = await pay.client.get(f"/v1/pay/orders/{session['session_id']}", headers=auth)
+    assert response.status_code == 200, response.text
+    assert response.headers["cache-control"] == "no-store"
+    order = response.json()
+    assert order["status"] == "pending" and order["reconciliation_status"] == "pending"
+    assert order["refunds"] == [] and order["itemized_receipt"] is None
+    assert order["receipt_id"] == session["receipt_id"]
+    assert order["platform_fee_kas"] == session["platform_fee_kas"]
+
+
+async def test_order_inputs_are_validated(pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession]) -> None:
+    merchant_id, auth = await _merchant(pay, sessionmaker, "ops-validate")
+    cases: list[tuple[dict[str, Any], str]] = [
+        ({"line_items": [{"name": "x", "quantity": 1, "unit_usd": "1.00"}]}, "line_items_total_mismatch"),
+        ({"line_items": [{"name": "x", "quantity": 1, "unit_usd": "0.125"}] * 100}, "invalid_request"),
+        ({"line_items": [{"name": "x", "quantity": 1, "unit_usd": "0.12"}] * 101}, "invalid_request"),
+        ({"customer_refund_address": "kaspa:qqnotvalid"}, "invalid_customer_refund_address"),
+        ({"customer_refund_address": "0x1234"}, "invalid_customer_refund_address"),
+        ({"order_id": "=cmd|' /C calc'!A0"}, "invalid_request"),
+    ]
+    for overrides, error in cases:
+        body = session_body(merchant_id=merchant_id, **overrides)
+        response = await pay.client.post("/v1/pay/sessions", json=body, headers=auth)
+        assert (response.status_code, response.json()["error"]) == (422, error), overrides
+    evm = await _order_session(pay, merchant_id, auth, customer_refund_address=EVM_INPUT, line_items=None)
+    assert evm["customer_refund_address"] == EVM_ADDRESS
+
+
+async def test_unauthenticated_sessions_are_never_persisted(
+    pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    merchant_id, auth = await _merchant(pay, sessionmaker, "ops-anon")
+    session = await pay.create(merchant_id=merchant_id, order_id="ANON-1")
+    assert session["merchant_authenticated"] is False and session["order_id"] == "ANON-1"
+    response = await pay.client.get(f"/v1/pay/orders/{session['session_id']}", headers=auth)
+    assert (response.status_code, response.json()["error"]) == (404, "order_not_found")
+
+
+async def test_kas_l1_confirm_reconciles_with_itemized_receipt_and_webhooks(
+    pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    merchant_id, auth = await _merchant(pay, sessionmaker, "ops-kas")
+    lookups: list[str] = []
+
+    async def lookup(txid: str) -> str | None:
+        lookups.append(txid)
+        return OTHER_ADDRESS
+
+    monkeypatch.setattr(pay.app.state, "pay_payer_lookup", lookup, raising=False)
+    settled = await _settled(pay, merchant_id, auth, "ops-kas-pay")
+    txid = _tx("ops-kas-pay")
+    assert lookups == [txid]
+    assert settled["reconciliation_status"] == "reconciled"
+    assert settled["kas_tx_id"] == settled["settlement_tx_hash"] == txid
+    assert settled["settlement_mode"] == "l1"
+    assert settled["payer_address"] == OTHER_ADDRESS
+    itemized = settled["itemized_receipt"]
+    assert itemized["receipt_id"] == settled["receipt_id"] and itemized["order_id"] == "ORD-1001"
+    assert itemized["kas_tx_id"] == txid and itemized["line_items"] == settled["line_items"]
+    for key in ("gross_usd", "kas_amount", "kas_usd_rate", "platform_fee_kas", "net_settlement_kas", "issued_at_utc"):
+        assert itemized[key] is not None, key
+    assert _verify_signed(itemized, itemized_receipt_digest)
+    order = (await pay.client.get(f"/v1/pay/orders/{settled['session_id']}", headers=auth)).json()
+    assert order["status"] == "settled" and order["reconciliation_status"] == "reconciled"
+    assert order["itemized_receipt"] == itemized and order["receipt_proof"] == settled["receipt"]
+    assert order["payer_address"] == OTHER_ADDRESS
+    assert await _events(sessionmaker, merchant_id) == ["pay.kas_confirmed", "pay.reconciled"]
+
+
+async def test_payer_lookup_failure_never_breaks_settlement(
+    pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    merchant_id, auth = await _merchant(pay, sessionmaker, "ops-payer-fail")
+
+    async def broken(txid: str) -> str | None:
+        raise RuntimeError("api down")
+
+    monkeypatch.setattr(pay.app.state, "pay_payer_lookup", broken, raising=False)
+    settled = await _settled(pay, merchant_id, auth, "ops-payer-fail")
+    assert settled["status"] == "settled" and settled["payer_address"] is None
+
+
+async def test_stablecoin_rail_is_kas_confirmed_then_sandbox_settled(
+    pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    merchant_id, auth = await _merchant(pay, sessionmaker, "ops-usdc")
+    settled = await _settled(
+        pay,
+        merchant_id,
+        auth,
+        "ops-usdc-pay",
+        settlement_asset="USDC",
+        settlement_chain="base",
+        settlement_address=EVM_INPUT,
+    )
+    assert settled["reconciliation_status"] == "reconciled"
+    assert settled["kas_tx_id"] == _tx("ops-usdc-pay")
+    assert settled["settlement_mode"] == "tn10_sandbox"
+    assert settled["settlement_tx_hash"] == settled["payout"]["payout_tx_ref"] != settled["kas_tx_id"]
+    assert await _events(sessionmaker, merchant_id) == ["pay.kas_confirmed", "pay.stablecoin_settled", "pay.reconciled"]
+
+
+async def test_demo_simulation_is_tagged_tn10_sandbox(
+    pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    merchant_id, auth = await _merchant(pay, sessionmaker, "ops-demo")
+    session = await _order_session(pay, merchant_id, auth, demo=True)
+    settled = (await pay.confirm(session["session_id"], {"sandbox_simulate": True})).json()
+    assert settled["settlement_mode"] == "tn10_sandbox" and settled["kas_tx_id"] is None
+    assert settled["reconciliation_status"] == "reconciled"
+    assert _verify_signed(settled["itemized_receipt"], itemized_receipt_digest)
+
+
+async def test_orders_are_scoped_listed_filtered_and_summarised(
+    pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    merchant_id, auth = await _merchant(pay, sessionmaker, "ops-list")
+    other_id, other_auth = await _merchant(pay, sessionmaker, "ops-list-other", OTHER_ADDRESS)
+    settled = await _settled(pay, merchant_id, auth, "ops-list-1")
+    pending = await _order_session(pay, merchant_id, auth, order_id="ORD-2")
+    foreign = await _order_session(pay, other_id, other_auth, order_id="ORD-X")
+    response = await pay.client.get(f"/v1/pay/orders/{foreign['session_id']}", headers=auth)
+    assert (response.status_code, response.json()["error"]) == (404, "order_not_found")
+    assert (await pay.client.get("/v1/pay/orders")).status_code == 401
+    data = (await pay.client.get("/v1/pay/orders", headers=auth)).json()
+    assert data["total"] == 2
+    assert {o["session_id"] for o in data["orders"]} == {settled["session_id"], pending["session_id"]}
+    assert data["summary"]["order_count"] == 2
+    assert data["summary"]["gross_usd"] == "25.00"
+    assert data["summary"]["by_reconciliation_status"] == {"reconciled": 1, "pending": 1}
+    reconciled = (await pay.client.get("/v1/pay/orders?status=reconciled", headers=auth)).json()
+    assert [o["session_id"] for o in reconciled["orders"]] == [settled["session_id"]]
+    by_order = (await pay.client.get("/v1/pay/orders?order_id=ORD-2", headers=auth)).json()
+    assert [o["session_id"] for o in by_order["orders"]] == [pending["session_id"]]
+    future = (await pay.client.get("/v1/pay/orders?from_ts=2999-01-01T00:00:00Z", headers=auth)).json()
+    assert future["total"] == 0 and future["orders"] == []
+    page = (await pay.client.get("/v1/pay/orders?limit=1&offset=1", headers=auth)).json()
+    assert len(page["orders"]) == 1 and page["total"] == 2
+    bad = await pay.client.get("/v1/pay/orders?from_ts=yesterday", headers=auth)
+    assert bad.status_code == 422
+    assert (await pay.client.get("/v1/pay/orders?status=bogus", headers=auth)).status_code == 422
+
+
+# ---------------------------------------------------------------- refunds
+
+
+async def test_kas_refund_lifecycle_verifies_on_l1_and_mints_a_receipt(
+    pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    merchant_id, auth = await _merchant(pay, sessionmaker, "ops-refund")
+    settled = await _settled(pay, merchant_id, auth, "ops-refund-pay")
+    sid = settled["session_id"]
+    response = await pay.client.post(
+        f"/v1/pay/orders/{sid}/refunds", json={"amount_kas": "10", "reason": "damaged"}, headers=auth
+    )
+    assert response.status_code == 201, response.text
+    assert response.headers["cache-control"] == "no-store"
+    refund = response.json()
+    rid = refund["refund_id"]
+    assert rid.startswith("rfd_") and refund["status"] == "awaiting_payout"
+    assert refund["session_id"] == sid and refund["order_id"] == "ORD-1001"
+    assert refund["original_receipt_id"] == settled["receipt_id"]
+    assert refund["asset"] == "KAS" and refund["refund_kas"] == "10.00000000"
+    assert refund["refund_sompi"] == 1_000_000_000 and refund["refund_usd"] == "1.25"
+    assert refund["recipient_address"] == OTHER_ADDRESS
+    assert refund["memo"] == f"kasgate:v1:pay-refund:{rid}"
+    assert refund["payout_uri"] == f"{OTHER_ADDRESS}?amount=10.00000000&message=kasgate:v1:pay-refund:{rid}"
+    assert refund["payout_uri"].count("kaspatest:") == 1
+    confirm_url = f"/v1/pay/orders/{sid}/refunds/{rid}/confirm"
+    response = await pay.client.post(confirm_url, json={"sandbox_simulate": True}, headers=auth)
+    assert (response.status_code, response.json()["error"]) == (422, "sandbox_not_allowed")
+    stale = _tx("ops-refund-stale")
+    pay.chain.accepted[stale] = (OTHER_ADDRESS, 1_000_000_000, STUB_DAA - 1)
+    response = await pay.client.post(confirm_url, json={"tx_hash": stale}, headers=auth)
+    assert (response.status_code, response.json()["error"]) == (402, "l1_tx_predates_refund")
+    short = _tx("ops-refund-short")
+    pay.chain.accepted[short] = (OTHER_ADDRESS, 999_999_999, STUB_DAA)
+    response = await pay.client.post(confirm_url, json={"tx_hash": short}, headers=auth)
+    assert response.status_code == 402
+    payout = _tx("ops-refund-payout")
+    pay.chain.accepted[payout] = (OTHER_ADDRESS, 1_000_000_000, STUB_DAA + 5)
+    response = await pay.client.post(confirm_url, json={"tx_hash": payout.upper()}, headers=auth)
+    assert response.status_code == 200, response.text
+    done = response.json()
+    assert done["status"] == "completed" and done["tx_hash"] == payout and done["settlement_mode"] == "l1"
+    receipt = done["refund_receipt"]
+    assert receipt["tx_hash"] == payout and receipt["original_receipt_id"] == settled["receipt_id"]
+    assert _verify_signed(receipt, refund_receipt_digest)
+    response = await pay.client.post(confirm_url, json={"tx_hash": payout}, headers=auth)
+    assert (response.status_code, response.json()["error"]) == (409, "refund_already_completed")
+    order = (await pay.client.get(f"/v1/pay/orders/{sid}", headers=auth)).json()
+    assert order["refund_count"] == 1 and order["refunded_kas"] == "10.00000000" and order["refunded_usd"] == "1.25"
+    assert [r["refund_id"] for r in order["refunds"]] == [rid]
+    listed = (await pay.client.get(f"/v1/pay/orders/{sid}/refunds", headers=auth)).json()
+    assert [r["status"] for r in listed["refunds"]] == ["completed"]
+    events = await _events(sessionmaker, merchant_id)
+    assert events[-2:] == ["pay.refund_created", "pay.refund_completed"]
+
+
+async def test_refund_tx_hash_replay_is_refused_before_verification(
+    pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    merchant_id, auth = await _merchant(pay, sessionmaker, "ops-replay")
+    settled = await _settled(pay, merchant_id, auth, "ops-replay-pay")
+    sid = settled["session_id"]
+    first = (await pay.client.post(f"/v1/pay/orders/{sid}/refunds", json={"amount_usd": "1.00"}, headers=auth)).json()
+    second = (await pay.client.post(f"/v1/pay/orders/{sid}/refunds", json={"amount_usd": "1.00"}, headers=auth)).json()
+    payout = _tx("ops-replay-payout")
+    pay.chain.accepted[payout] = (OTHER_ADDRESS, 10**10, STUB_DAA)
+    url = f"/v1/pay/orders/{sid}/refunds/{{}}/confirm"
+    assert (
+        await pay.client.post(url.format(first["refund_id"]), json={"tx_hash": payout}, headers=auth)
+    ).status_code == 200
+    calls = len(pay.chain.calls)
+    for txid in (payout, _tx("ops-replay-pay")):  # another refund's payout, the order's own payment
+        response = await pay.client.post(url.format(second["refund_id"]), json={"tx_hash": txid}, headers=auth)
+        assert (response.status_code, response.json()["error"]) == (409, "tx_hash_already_used")
+    assert len(pay.chain.calls) == calls  # refused before any L1 verification
+    async with sessionmaker() as db:
+        refund = (await db.execute(select(PayRefund).where(PayRefund.refund_id == second["refund_id"]))).scalar_one()
+        assert refund.status == "awaiting_payout" and refund.tx_hash is None
+
+
+async def test_refund_txid_is_locked_in_redis_before_verifying(
+    pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    merchant_id, auth = await _merchant(pay, sessionmaker, "ops-lock")
+    settled = await _settled(pay, merchant_id, auth, "ops-lock-pay")
+    sid = settled["session_id"]
+    refund = (await pay.client.post(f"/v1/pay/orders/{sid}/refunds", json={}, headers=auth)).json()
+    payout = _tx("ops-lock-payout")
+    pay.chain.accepted[payout] = (OTHER_ADDRESS, refund["refund_sompi"], STUB_DAA)
+    pay.chain.locked_at_call.clear()
+    url = f"/v1/pay/orders/{sid}/refunds/{refund['refund_id']}/confirm"
+    response = await pay.client.post(url, json={"tx_hash": payout}, headers=auth)
+    assert response.status_code == 200, response.text
+    assert pay.chain.locked_at_call == [(True, True)]
+
+
+async def test_refund_amounts_are_capped_by_remaining_under_a_row_lock(
+    pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    merchant_id, auth = await _merchant(pay, sessionmaker, "ops-cap")
+    settled = await _settled(pay, merchant_id, auth, "ops-cap-pay")
+    url = f"/v1/pay/orders/{settled['session_id']}/refunds"
+    for body, error in [
+        ({"amount_usd": "12.51"}, "refund_exceeds_remaining"),
+        ({"amount_kas": "1000"}, "refund_exceeds_remaining"),
+        ({"amount_kas": "0"}, "invalid_refund_amount"),
+        ({"amount_kas": "1", "amount_usd": "1"}, "invalid_request"),
+        ({"amount_kas": "1.123456789"}, "invalid_request"),
+        ({"recipient_address": "kaspa:qqbad"}, "invalid_recipient_address"),
+        ({"asset": "USDC"}, "recipient_address_required"),
+        ({"asset": "BTC"}, "invalid_request"),
+    ]:
+        response = await pay.client.post(url, json=body, headers=auth)
+        assert (response.status_code, response.json()["error"]) == (422, error), body
+    results = await asyncio.gather(*(pay.client.post(url, json={}, headers=auth) for _ in range(3)))
+    assert sorted(r.status_code for r in results) == [201, 422, 422]
+    full = next(r.json() for r in results if r.status_code == 201)
+    assert full["refund_sompi"] == settled["quoted_sompi"] and full["refund_usd"] == "12.50"
+
+
+async def test_refunds_need_a_settled_order_of_the_caller(
+    pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    merchant_id, auth = await _merchant(pay, sessionmaker, "ops-unsettled")
+    _other_id, other_auth = await _merchant(pay, sessionmaker, "ops-unsettled-other", OTHER_ADDRESS)
+    pending = await _order_session(pay, merchant_id, auth)
+    url = f"/v1/pay/orders/{pending['session_id']}/refunds"
+    response = await pay.client.post(url, json={}, headers=auth)
+    assert (response.status_code, response.json()["error"]) == (409, "order_not_settled")
+    response = await pay.client.post(url, json={}, headers=other_auth)
+    assert (response.status_code, response.json()["error"]) == (404, "order_not_found")
+    assert (await pay.client.post(url, json={})).status_code == 401
+    response = await pay.client.post(url + "/rfd_" + "0" * 32 + "/confirm", json={"tx_hash": "0" * 64}, headers=auth)
+    assert (response.status_code, response.json()["error"]) == (404, "refund_not_found")
+
+
+async def test_stablecoin_refunds_are_sandbox_only(
+    pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    merchant_id, auth = await _merchant(pay, sessionmaker, "ops-stable-refund")
+    settled = await _settled(
+        pay,
+        merchant_id,
+        auth,
+        "ops-stable-refund-pay",
+        settlement_asset="USDT",
+        settlement_chain="bnb",
+        settlement_address=EVM_ADDRESS,
+        customer_refund_address=EVM_INPUT,
+    )
+    sid = settled["session_id"]
+    response = await pay.client.post(
+        f"/v1/pay/orders/{sid}/refunds", json={"asset": "USDT", "amount_usd": "2.00"}, headers=auth
+    )
+    assert response.status_code == 201, response.text
+    refund = response.json()
+    assert refund["chain"] == "bnb" and refund["recipient_address"] == EVM_ADDRESS
+    assert refund["payout_uri"] == f"usdt:bnb:{EVM_ADDRESS}?amount=2.00&message={refund['memo']}"
+    url = f"/v1/pay/orders/{sid}/refunds/{refund['refund_id']}/confirm"
+    response = await pay.client.post(url, json={"tx_hash": "ab" * 32}, headers=auth)
+    assert (response.status_code, response.json()["error"]) == (422, "stablecoin_refund_unverifiable")
+    response = await pay.client.post(url, json={"sandbox_simulate": True}, headers=auth)
+    assert response.status_code == 200, response.text
+    done = response.json()
+    assert done["settlement_mode"] == "tn10_sandbox" and done["tx_hash"] == sandbox_refund_ref(refund["refund_id"])
+    assert _verify_signed(done["refund_receipt"], refund_receipt_digest)
+
+
+async def test_demo_kas_refund_can_be_simulated(
+    pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    merchant_id, auth = await _merchant(pay, sessionmaker, "ops-demo-refund")
+    session = await _order_session(pay, merchant_id, auth, demo=True)
+    await pay.confirm(session["session_id"], {"sandbox_simulate": True})
+    sid = session["session_id"]
+    refund = (await pay.client.post(f"/v1/pay/orders/{sid}/refunds", json={}, headers=auth)).json()
+    url = f"/v1/pay/orders/{sid}/refunds/{refund['refund_id']}/confirm"
+    done = (await pay.client.post(url, json={"sandbox_simulate": True}, headers=auth)).json()
+    assert done["status"] == "completed" and done["settlement_mode"] == "tn10_sandbox"
+
+
+# ---------------------------------------------------------------- exports
+
+
+async def test_csv_and_json_exports(pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession]) -> None:
+    merchant_id, auth = await _merchant(pay, sessionmaker, "ops-export")
+    settled = await _settled(pay, merchant_id, auth, "ops-export-pay")
+    sid = settled["session_id"]
+    refund = (await pay.client.post(f"/v1/pay/orders/{sid}/refunds", json={"amount_kas": "5"}, headers=auth)).json()
+    payout = _tx("ops-export-payout")
+    pay.chain.accepted[payout] = (OTHER_ADDRESS, 500_000_000, STUB_DAA)
+    url = f"/v1/pay/orders/{sid}/refunds/{refund['refund_id']}/confirm"
+    assert (await pay.client.post(url, json={"tx_hash": payout}, headers=auth)).status_code == 200
+    response = await pay.client.get("/v1/pay/export.csv", headers=auth)
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    assert response.headers["content-disposition"] == 'attachment; filename="kasgate-pay-orders.csv"'
+    assert response.headers["content-type"].startswith("text/csv")
+    assert response.text.startswith(",".join(CSV_COLUMNS) + "\r\n")
+    rows = list(csv.DictReader(io.StringIO(response.text)))
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["session_id"] == sid and row["order_id"] == "ORD-1001" and row["invoice_id"] == "INV-77"
+    assert row["reconciliation_status"] == "reconciled" and row["asset_rail"] == "kas:kaspa"
+    assert row["gross_fiat_usd"] == "12.50" and row["kas_usd_spot_rate"] == settled["kas_usd_rate"]
+    assert row["platform_fee_kas"] == settled["platform_fee_kas"]
+    assert row["net_settlement_kas"] == settled["net_settlement_kas"]
+    assert row["kas_tx_id"] == row["settlement_tx_hash"] == _tx("ops-export-pay")
+    assert row["receipt_id"] == settled["receipt_id"]
+    assert (row["refund_count"], row["refunded_kas"], row["refund_tx_hashes"]) == ("1", "5.00000000", payout)
+    assert row["timestamp_utc"].endswith("Z")
+    exported = (await pay.client.get("/v1/pay/export.json", headers=auth)).json()
+    assert exported["network"] == "kaspa:testnet-10" and exported["exported_at_utc"].endswith("Z")
+    assert exported["summary"]["order_count"] == 1 and exported["summary"]["refunded_kas"] == "5.00000000"
+    assert [r["tx_hash"] for r in exported["orders"][0]["refunds"]] == [payout]
+    other_id, other_auth = await _merchant(pay, sessionmaker, "ops-export-other", OTHER_ADDRESS)
+    assert other_id != merchant_id
+    empty = await pay.client.get("/v1/pay/export.csv", headers=other_auth)
+    assert empty.text == ",".join(CSV_COLUMNS) + "\r\n"
+    assert (await pay.client.get("/v1/pay/export.json")).status_code == 401
+
+
+async def test_order_rows_match_the_settled_session(
+    pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    merchant_id, auth = await _merchant(pay, sessionmaker, "ops-row")
+    settled = await _settled(pay, merchant_id, auth, "ops-row-pay")
+    async with sessionmaker() as db:
+        order = (await db.execute(select(PayOrder).where(PayOrder.session_id == settled["session_id"]))).scalar_one()
+    assert order.gross_sompi == settled["quoted_sompi"]
+    assert order.platform_fee_sompi + order.net_settlement_sompi == order.gross_sompi
+    assert order.receipt_id == settled["receipt_id"] and order.kas_tx_id == settled["kas_tx_id"]
+    assert order.settlement_address == MERCHANT_ADDRESS
