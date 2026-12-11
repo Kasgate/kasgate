@@ -4,6 +4,21 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
 
 ## Unreleased
 
+### Added: GateKeeper smart router and MCP tools (GateKeeper PR 4, testnet-10)
+
+- `apps/gatekeeper/gatekeeper/router.py`: `SmartRouter` picks the best healthy, cheapest testnet-10 paid 402 endpoint
+  or KasRelay node (ranked by cheapest affordable amount, latency, payment-channel availability) and pays by
+  sub-cent channel voucher, falling back to prepaid and then on-chain. The per-call cap and a circuit breaker are
+  checked before every payment, and every attempt reserves against an injected `SpendGuardProtocol` (the same
+  synchronous `reserve` / `commit` / `release` signature as `gatekeeper.spend_guard.SpendGuard`): released when
+  nothing was sent, committed on delivery and whenever a payment may have been sent. Returns a strict Pydantic v2
+  `RouteResult` (`provider_url`, `payment_mode`, `amount_sompi`, `latency_ms`, `response_sha256`, `data`).
+- MCP server: `gatekeeper_network_status`, `gatekeeper_fee_estimate`, `gatekeeper_address_summary`,
+  `gatekeeper_tx_summary`, `gatekeeper_health` and `gatekeeper_route`, calling `GATEKEEPER_BASE_URL`. Addresses must
+  be checksummed `kaspatest:` addresses and transaction ids 64 lowercase hex characters before anything is sent.
+  The tools call the `/v1/gatekeeper/...` paths, and `gatekeeper_route` forwards an optional `purpose`
+  (default `gatekeeper_route`, 1..200 characters, not blank) so its payload matches `RouteRequest` field for field.
+
 ### Fixed: RPC-channel red-team findings (gateway, testnet-10)
 
 - `POST /v1/channels` requires `buyer_sig`, the buyer's BIP-340 signature over the `kasgate-channel-open-v1` message

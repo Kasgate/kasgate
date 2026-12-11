@@ -23,6 +23,7 @@ from sdk_helpers import (
 )
 
 from kasgate_mcp import Config, build_server
+from kasgate_mcp.gatekeeper_tools import GATEKEEPER_TOOLS
 from kasgate_mcp.server import validate_path, validate_slug
 
 KAS = 100_000_000
@@ -144,7 +145,7 @@ EXPECTED_TOOLS = {
     "trial_status",
     "call_free_trial",
     "get_credit_status",
-}
+} | GATEKEEPER_TOOLS
 
 
 async def test_server_exposes_the_directory_and_catalog_tools() -> None:
