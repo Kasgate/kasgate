@@ -96,6 +96,12 @@ export interface ChannelSigner {
   readonly address: string;
   /** Sign every input (all P2PK, Schnorr, SIGHASH_ALL) and return the signed transaction. */
   signTransaction(tx: ChannelWasmTransaction): ChannelWasmTransaction | Promise<ChannelWasmTransaction>;
+  /**
+   * BIP-340 Schnorr signature (64 bytes) of the 32-byte `digest` itself (no further hashing) with the private key of
+   * `publicKey`. Used for the `buyer_sig` of `POST /v1/channels`: the registration is signed with the channel's buyer key.
+   * The SDK verifies the signature against `publicKey` before it sends anything.
+   */
+  signChannelOpenDigest(digest: Uint8Array): Uint8Array | Promise<Uint8Array>;
 }
 
 export interface FundingPlan {
