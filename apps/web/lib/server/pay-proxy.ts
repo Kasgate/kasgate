@@ -32,17 +32,44 @@ export function payPreflight(): NextResponse {
   return new NextResponse(null, { status: 204, headers: PAY_CORS_HEADERS });
 }
 
-/** Parsed JSON body, or null when it is missing, too large or not JSON. */
+/**
+ * Parsed JSON body, or null when it is missing, too large, not UTF-8 or not JSON. The body is streamed with a hard
+ * 8 KB cap: reading stops (and the stream is cancelled) as soon as the total passes MAX_BODY_BYTES.
+ */
 export async function readPayBody(request: Request): Promise<unknown | null> {
   const declared = Number(request.headers.get("content-length") ?? "0");
   if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) return null;
-  let text: string;
+  if (!request.body) return null;
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
   try {
-    text = await request.text();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_BODY_BYTES) {
+        await reader.cancel().catch(() => undefined);
+        return null;
+      }
+      chunks.push(value);
+    }
   } catch {
     return null;
   }
-  if (text.length === 0 || new TextEncoder().encode(text).length > MAX_BODY_BYTES) return null;
+  if (total === 0) return null;
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return null;
+  }
   try {
     return JSON.parse(text) as unknown;
   } catch {

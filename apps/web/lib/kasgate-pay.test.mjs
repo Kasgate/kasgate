@@ -3,6 +3,10 @@ import test from "node:test";
 import { createHash } from "node:crypto";
 import vm from "node:vm";
 import {
+  KASGATE_PAY_DEMO_RECEIPT_EVENT,
+  parseUsdPriceText,
+  paySessionMatchesRequest,
+  resolveDisplayedPrice,
   assetChainToRail,
   base58Decode,
   buildEmbedSnippet,
@@ -333,10 +337,11 @@ test("auto.js is valid zero-dependency JS that never builds HTML from strings", 
   assert.ok(!KASGATE_PAY_AUTO_JS.includes("js.kasgate.io"));
   for (const id of RAIL_IDS) assert.ok(KASGATE_PAY_AUTO_JS.includes('"' + id + '"'), id);
   for (const step of PAY_STEPS) assert.ok(KASGATE_PAY_AUTO_JS.includes(step.label), step.label);
-  for (const sel of ["[data-kasgate-price]", '[itemprop=\\"price\\"]', ".kasgate-price", "[data-price]", ".price"]) {
-    assert.ok(KASGATE_PAY_AUTO_JS.includes(sel), sel);
-  }
+  assert.ok(KASGATE_PAY_AUTO_JS.includes('var PRICE_SELECTORS = ["[data-kasgate-price]", "[itemprop=\\"price\\"]", ".kasgate-price"];'));
+  assert.ok(!/PRICE_SELECTORS = [^;]*(\[data-price\]|"\.price")/.test(KASGATE_PAY_AUTO_JS), "generic selectors are not scanned");
   assert.ok(KASGATE_PAY_AUTO_JS.includes("kasgate-pay:receipt"));
+  assert.ok(KASGATE_PAY_AUTO_JS.includes("kasgate-pay:demo-receipt"));
+  assert.ok(KASGATE_PAY_AUTO_JS.includes("Checkout unavailable, try again"));
   assert.ok(KASGATE_PAY_AUTO_JS.includes("Simulate TN10 Payment"));
   assert.ok(KASGATE_PAY_AUTO_JS.includes("Pay with KasGate Pay"));
 });
@@ -363,5 +368,99 @@ test("auto.js exposes window.KasGatePay and matches the library price parser and
   assert.throws(() => api.openCheckout({ amount: "-1" }));
   for (const s of ["", "abc", "kasgate-pay-sandbox-v1\n" + SESSION.session_id, "héllo wörld ✓ 🚀", "x".repeat(1000)]) {
     assert.equal(api.sha256Hex(s), nodeSha(s), "sha256 parity for length " + s.length);
+  }
+});
+
+const BAD_PRICE_TEXT = ["$1e3", "1e3", "€29 / $31", "$31 / €29", "£29", "¥2900", "₫29", "From $1,000.00", "from $29", "$29 - $39", "$29.00 $31.00",
+  "Price: $29.00", "Now $29", "$29.00 each", "29.00 EUR", "abc$29", "$29abc", "$-5.00", "-$5.00", "$$29", "＄29", "", "  "];
+const GOOD_PRICE_TEXT = [["$29.00", 2900], ["$1,000.00", 100000], [" $4.99 ", 499], ["USD 4.99", 499], ["4.99 USD", 499], ["US$ 10", 1000], ["149", 14900], ["$\u00a0149.00", 14900]];
+
+test("visible price text: only clean standalone USD amounts (L3)", () => {
+  for (const t of BAD_PRICE_TEXT) assert.equal(parseUsdPriceText(t).ok, false, "rejects " + JSON.stringify(t));
+  for (const [t, cents] of GOOD_PRICE_TEXT) {
+    const r = parseUsdPriceText(t);
+    assert.ok(r.ok, "accepts " + JSON.stringify(t));
+    assert.equal(r.value.cents, cents);
+  }
+});
+
+const PRICE_PAIRS = [
+  // [attribute, visible text, expected cents or null]
+  ["29.00", "$29.00", 2900],
+  ["29", "$29.00", 2900],
+  ["29.00", "", 2900],
+  ["29.00", "Sale!", 2900],
+  ["29.00", "$31.00", null],
+  ["4.99", "$4.98", null],
+  ["1.00", "$100", null],
+  ["bad", "$29.00", null],
+  [null, "$29.00", 2900],
+  [null, "From $29.00", null],
+  [null, "€29 / $31", null],
+  ["", "$1e3", null],
+];
+
+test("price attribute and visible text must agree (M2)", () => {
+  for (const [attr, text, cents] of PRICE_PAIRS) {
+    const r = resolveDisplayedPrice(attr, text);
+    if (cents === null) assert.equal(r.ok, false, JSON.stringify([attr, text]));
+    else {
+      assert.ok(r.ok, JSON.stringify([attr, text]));
+      assert.equal(r.value.cents, cents);
+    }
+  }
+});
+
+const MATCH_SESSION = {
+  session_id: "pay_" + "ab".repeat(16),
+  status: "pending",
+  network: "kaspa:testnet-10",
+  amount_usd: "29.00",
+  settlement_asset: "USDC",
+  settlement_chain: "base",
+  settlement_address: "0x8080ba8A09D295Db21441702c4e4b06EF4CAB20d",
+  deposit_address: getRail("kas:kaspa").sampleAddress,
+};
+const MATCH_EXPECTED = { amountUsd: "29.00", railId: "usdc:base", address: "0x8080ba8A09D295Db21441702c4e4b06EF4CAB20d" };
+const SESSION_CASES = [
+  [{}, {}, true],
+  [{ settlement_address: "0x8080BA8A09D295DB21441702C4E4B06EF4CAB20D" }, {}, true],
+  [{ amount_usd: "29" }, {}, true],
+  [{ session_id: "pay_../../x" }, {}, false],
+  [{ session_id: "PAY_" + "ab".repeat(16) }, {}, false],
+  [{ deposit_address: "kaspa:qr22vwxf6g3v4mfqy0xql3urrls2f8u6hw7x09x34q4ncsvvzxqh6r4nv4tp5" }, {}, false],
+  [{ amount_usd: "29.01" }, {}, false],
+  [{ amount_usd: "2.90" }, {}, false],
+  [{ settlement_address: "0x17c84a8830744d0e437ec040b8E0af076e8EABD3" }, {}, false],
+  [{ settlement_chain: "solana" }, {}, false],
+  [{ network: "kaspa:mainnet" }, {}, false],
+  [{ status: "expired" }, {}, false],
+  [{}, { sessionId: "pay_" + "cd".repeat(16) }, false],
+  [{ settlement_asset: "USDT", settlement_chain: "trc20", settlement_address: "TPVYRBxpCP1o6aAzYsBphfKDC3xDknvcLY" },
+    { railId: "usdt:trc20", address: "TPVYRBxpCP1o6aAzYsBphfKDC3xDknvcLY" }, true],
+  [{ settlement_asset: "USDT", settlement_chain: "trc20", settlement_address: "tpvyrbxpcp1o6aazysbphfkdc3xdknvcly" },
+    { railId: "usdt:trc20", address: "TPVYRBxpCP1o6aAzYsBphfKDC3xDknvcLY" }, false],
+];
+
+test("sessions are cross-checked against the requested order (L2)", () => {
+  for (const [patch, exp, want] of SESSION_CASES) {
+    assert.equal(paySessionMatchesRequest({ ...MATCH_SESSION, ...patch }, { ...MATCH_EXPECTED, ...exp }), want, JSON.stringify(patch));
+  }
+  assert.equal(paySessionMatchesRequest(null, MATCH_EXPECTED), false);
+  assert.equal(KASGATE_PAY_DEMO_RECEIPT_EVENT, "kasgate-pay:demo-receipt");
+});
+
+test("auto.js matches the library on price text, attribute/text agreement and session cross-checks", () => {
+  const api = loadAutoJs();
+  for (const t of BAD_PRICE_TEXT) assert.equal(api.checkPrice(null, t), null, "auto.js rejects " + JSON.stringify(t));
+  for (const [t, cents] of GOOD_PRICE_TEXT) assert.equal(api.checkPrice(null, t).cents, cents, "auto.js accepts " + JSON.stringify(t));
+  for (const [attr, text, cents] of PRICE_PAIRS) {
+    const js = api.checkPrice(attr, text);
+    assert.equal(js === null ? null : js.cents, cents, "auto.js " + JSON.stringify([attr, text]));
+  }
+  for (const [patch, exp, want] of SESSION_CASES) {
+    const e = { ...MATCH_EXPECTED, ...exp };
+    const js = api.checkSession({ ...MATCH_SESSION, ...patch }, { amount: e.amountUsd, settlement: e.railId, address: e.address, sessionId: e.sessionId });
+    assert.equal(js, want, "auto.js " + JSON.stringify(patch));
   }
 });

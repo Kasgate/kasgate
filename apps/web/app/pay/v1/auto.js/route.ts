@@ -7,6 +7,7 @@ const HEADERS = {
   "Access-Control-Allow-Origin": "*",
   "Cache-Control": "public, max-age=300, stale-while-revalidate=3600",
   "X-Content-Type-Options": "nosniff",
+  "Cross-Origin-Resource-Policy": "cross-origin",
 };
 
 /** https://kasgate.dagvault.io/pay/v1/auto.js: the one-line KasGate Pay embed (zero dependencies, testnet-10). */

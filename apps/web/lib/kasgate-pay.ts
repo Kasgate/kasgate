@@ -13,7 +13,10 @@ export const KASGATE_PAY_SCRIPT_URL = "https://kasgate.dagvault.io/pay/v1/auto.j
 export const KASGATE_PAY_NETWORK = "kaspa:testnet-10" as const;
 export const KASGATE_RECEIPT_SCHEME = "kasgate-receipt-v1" as const;
 /** Window event dispatched by auto.js when a receipt is issued. */
+/** Fired with { session_id, receipt } only for gateway-issued receipts. */
 export const KASGATE_PAY_RECEIPT_EVENT = "kasgate-pay:receipt";
+/** Fired with { session_id, receipt, demo: true } for unsigned local demo receipts (data-demo="true" only). */
+export const KASGATE_PAY_DEMO_RECEIPT_EVENT = "kasgate-pay:demo-receipt";
 /** Demo-only KAS/USD rate (the gateway's FALLBACK_KAS_USD_RATE), labelled as such when /v1/pay is not reachable. */
 export const DEMO_KAS_USD_RATE = "0.10000000";
 /** Largest checkout amount the gateway accepts (AMOUNT_MAX_USD): $10,000.00. */
@@ -289,7 +292,71 @@ export function parseUsdPrice(input: unknown): Check<UsdPrice> {
   return ok({ cents, amountUsd: String(whole) + "." + frac, display: "$" + whole.toLocaleString("en-US") + "." + frac });
 }
 
+// Currency signs other than "$" (cent/pound/yen, the Unicode currency block, full-width forms ...).
+const OTHER_CURRENCY_RE = /[\u00a2-\u00a5\u0192\u058f\u060b\u09f2\u09f3\u0e3f\u17db\u20a0-\u20cf\ufdfc\ufe69\uff04\uffe0\uffe1\uffe5\uffe6]/;
+const CLEAN_USD_TEXT_RE = /^(?:US\$|USD ?\$?|\$)? ?[0-9][0-9,]*(?:\.[0-9]{1,2})?(?: ?(?:USD|US\$))?$/i;
+
+/**
+ * Visible price text, as auto.js reads it: only a clean, standalone USD amount ("$29.00", "$1,299.00", "USD 29.00").
+ * Other currencies, ranges ("€29 / $31"), prefixes ("From $1,000.00"), exponents ("$1e3") and extra words are rejected.
+ */
+export function parseUsdPriceText(input: unknown): Check<UsdPrice> {
+  if (typeof input !== "string") return fail("Price is missing.");
+  const text = input.replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim();
+  if (text === "" || text.length > 32) return fail("Price is malformed.");
+  if (OTHER_CURRENCY_RE.test(text)) return fail("Only USD prices are supported.");
+  if (!CLEAN_USD_TEXT_RE.test(text)) return fail("Price text must be a single, standalone USD amount.");
+  return parseUsdPrice(text);
+}
+
+/**
+ * The price auto.js binds for an element: the explicit attribute (data-kasgate-price or itemprop content) when present,
+ * else the visible text. When both exist and the visible text parses as USD, they must agree to the cent.
+ */
+export function resolveDisplayedPrice(attrValue: string | null | undefined, visibleText: string | null | undefined): Check<UsdPrice> {
+  const text = typeof visibleText === "string" ? visibleText.replace(/\u00a0/g, " ").trim() : "";
+  if (typeof attrValue !== "string" || attrValue === "") return parseUsdPriceText(text);
+  const fromAttr = parseUsdPrice(attrValue);
+  if (!fromAttr.ok) return fromAttr;
+  if (text) {
+    const fromText = parseUsdPriceText(text);
+    if (fromText.ok && Math.abs(fromText.value.cents - fromAttr.value.cents) > 0.5) {
+      return fail("The price attribute and the visible price disagree.");
+    }
+  }
+  return fromAttr;
+}
+
 const SESSION_ID_RE = /^pay_[0-9a-f]{32}$/;
+
+/**
+ * Cross-checks a gateway session against the order the page asked for (as auto.js does before showing it): a
+ * pay_<32 hex> id, a kaspatest: deposit address, the same amount (within half a cent), rail and settlement address
+ * (case-insensitive for EVM, exact otherwise).
+ */
+export function paySessionMatchesRequest(
+  session: unknown,
+  expected: { amountUsd: string; railId: SettlementRailId; address: string; sessionId?: string },
+): boolean {
+  if (!session || typeof session !== "object") return false;
+  const s = session as Record<string, unknown>;
+  if (typeof s.session_id !== "string" || !SESSION_ID_RE.test(s.session_id)) return false;
+  if (expected.sessionId && s.session_id !== expected.sessionId) return false;
+  if (s.status !== "pending" && s.status !== "settled") return false;
+  if (typeof s.deposit_address !== "string" || !s.deposit_address.startsWith("kaspatest:")) return false;
+  if (s.network !== undefined && s.network !== KASGATE_PAY_NETWORK) return false;
+  const got = parseUsdPrice(typeof s.amount_usd === "number" ? String(s.amount_usd) : s.amount_usd);
+  const want = parseUsdPrice(expected.amountUsd);
+  if (!got.ok || !want.ok || Math.abs(got.value.cents - want.value.cents) > 0.5) return false;
+  if (s.settlement_asset !== undefined || s.settlement_chain !== undefined) {
+    if (String(s.settlement_asset).toLowerCase() + ":" + String(s.settlement_chain) !== expected.railId) return false;
+  }
+  if (typeof s.settlement_address !== "string") return false;
+  const want_addr = expected.address.trim();
+  return getRail(expected.railId).format === "evm"
+    ? s.settlement_address.toLowerCase() === want_addr.toLowerCase()
+    : s.settlement_address === want_addr;
+}
 
 /** Gateway session ids are "pay_" + 32 lowercase hex (no dots or slashes, so no path traversal in proxy routes). */
 export function isValidSessionId(value: unknown): value is string {

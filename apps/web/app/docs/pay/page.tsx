@@ -36,11 +36,21 @@ window.KasGatePay.openCheckout({
 // Re-scan after your page renders new prices (buttons are never duplicated)
 window.KasGatePay.scan();
 
-// React to completed checkouts
+// React to completed checkouts (fired only for gateway-issued receipts)
 window.addEventListener("kasgate-pay:receipt", (event) => {
-  const receipt = event.detail; // kasgate-receipt-v1 object
-  // Send it to your server, which re-reads the session and verifies it (see below) before fulfilling.
-  fetch("/orders/confirm", { method: "POST", body: JSON.stringify(receipt) });
+  const { session_id, receipt } = event.detail; // "pay_<32 hex>" and the kasgate-receipt-v1 object
+  // Never trust the browser: send the session id to your server, which calls
+  // GET /v1/pay/sessions/{session_id} on the gateway and verifies the receipt (see below) before fulfilling.
+  fetch("/orders/confirm", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ session_id, txid: receipt.txid }),
+  });
+});
+
+// With data-demo="true" only: unsigned local demo receipts (backend unreachable) use a separate event.
+window.addEventListener("kasgate-pay:demo-receipt", (event) => {
+  console.log("Demo only, do not fulfil:", event.detail.session_id, event.detail.receipt);
 });
 
 window.KasGatePay.version; // "1.0.0"`;
@@ -162,7 +172,7 @@ export default function KasGatePayDocsPage() {
         </li>
         <li>
           Optional: <code className="font-mono text-zinc-300">data-merchant-id</code> (your stable id; defaults to a slug of the name),{" "}
-          <code className="font-mono text-zinc-300">data-demo=&quot;true&quot;</code> (sandbox sessions with the Simulate TN10 Payment button), and{" "}
+          <code className="font-mono text-zinc-300">data-demo=&quot;true&quot;</code> (sandbox sessions with the Simulate TN10 Payment button, plus a clearly labelled local simulation if the backend is unreachable; never use it on a live store), and{" "}
           <code className="font-mono text-zinc-300">data-api-base</code> (defaults to the script&apos;s origin).
         </li>
       </ul>
@@ -170,8 +180,10 @@ export default function KasGatePayDocsPage() {
       <h2 className="mt-10 text-xl font-semibold text-zinc-50">Step 2: mark your prices</h2>
       <p className="mb-3 mt-2 text-sm text-zinc-400">
         auto.js looks for <code className="font-mono text-zinc-300">[data-kasgate-price]</code>, <code className="font-mono text-zinc-300">[itemprop=&quot;price&quot;]</code>,{" "}
-        <code className="font-mono text-zinc-300">.kasgate-price</code>, then the common <code className="font-mono text-zinc-300">[data-price]</code> and{" "}
-        <code className="font-mono text-zinc-300">.price</code> hooks. Prices are read in USD; negative, zero, NaN, malformed or over-$10,000 values are ignored. Name the item with{" "}
+        and <code className="font-mono text-zinc-300">.kasgate-price</code> only (generic hooks like <code className="font-mono text-zinc-300">.price</code> are not scanned). Prices are read
+        in USD; negative, zero, NaN, malformed or over-$10,000 values are ignored. Visible price text must be a single standalone USD amount such as{" "}
+        <code className="font-mono text-zinc-300">$1,299.00</code>: other currencies, ranges and prefixes like &quot;From $&quot; get no button. If an element has a price attribute and
+        visible price text, the two must match to the cent. The price is re-read when the buyer taps the button, so a changed or broken price never opens a stale checkout. Name the item with{" "}
         <code className="font-mono text-zinc-300">data-kasgate-item</code> or schema.org <code className="font-mono text-zinc-300">itemprop=&quot;name&quot;</code>. Add{" "}
         <code className="font-mono text-zinc-300">data-kasgate-ignore</code> to skip an element.
       </p>
@@ -236,7 +248,11 @@ export default function KasGatePayDocsPage() {
       <h2 className="mt-12 text-xl font-semibold text-zinc-50">window.KasGatePay API</h2>
       <p className="mb-3 mt-2 text-sm text-zinc-400">
         The script exposes <code className="font-mono text-zinc-300">window.KasGatePay = {"{ openCheckout(opts), scan(), version }"}</code> and dispatches a{" "}
-        <code className="font-mono text-zinc-300">kasgate-pay:receipt</code> event on <code className="font-mono text-zinc-300">window</code> when a receipt is issued.
+        <code className="font-mono text-zinc-300">kasgate-pay:receipt</code> event on <code className="font-mono text-zinc-300">window</code> with{" "}
+        <code className="font-mono text-zinc-300">{"detail: { session_id, receipt }"}</code> when the gateway issues a receipt. The browser does not verify the signature: pass{" "}
+        <code className="font-mono text-zinc-300">session_id</code> to your server and verify there. If the backend is unreachable, checkout shows &quot;Checkout unavailable, try again&quot;
+        with a Retry button; only with <code className="font-mono text-zinc-300">data-demo=&quot;true&quot;</code> does it run a local simulation, whose unsigned receipt arrives on a
+        separate <code className="font-mono text-zinc-300">kasgate-pay:demo-receipt</code> event.
       </p>
       <CodeBlock code={API_SAMPLE} title="javascript" />
 
@@ -274,7 +290,8 @@ export default function KasGatePayDocsPage() {
       <p className="mt-3 text-sm text-zinc-500">
         Sandbox simulations (<code className="font-mono text-zinc-400">data-demo=&quot;true&quot;</code>, $0.50 to $250.00) settle with{" "}
         <code className="font-mono text-zinc-400">settlement_kind: &quot;sandbox_simulated&quot;</code> and a <code className="font-mono text-zinc-400">pay-sandbox/</code> receipt. If the payment
-        backend is unreachable, auto.js shows a local demo whose receipt carries <code className="font-mono text-zinc-400">&quot;demo&quot;: true</code>,{" "}
+        backend is unreachable and <code className="font-mono text-zinc-400">data-demo=&quot;true&quot;</code> is set, auto.js shows a local demo whose receipt (on the{" "}
+        <code className="font-mono text-zinc-400">kasgate-pay:demo-receipt</code> event, never <code className="font-mono text-zinc-400">kasgate-pay:receipt</code>) carries <code className="font-mono text-zinc-400">&quot;demo&quot;: true</code>,{" "}
         <code className="font-mono text-zinc-400">&quot;key_id&quot;: &quot;demo-unsigned&quot;</code> and a null signature. Never fulfil an order from a sandbox or unsigned receipt.
       </p>
     </div>

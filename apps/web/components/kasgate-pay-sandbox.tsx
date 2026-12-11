@@ -10,6 +10,7 @@ import {
   DEFAULT_RAIL_ID,
   getRail,
   isKasgateReceiptV1,
+  KASGATE_PAY_DEMO_RECEIPT_EVENT,
   KASGATE_PAY_RECEIPT_EVENT,
   MAX_MERCHANT_CHARS,
   SETTLEMENT_RAILS,
@@ -88,6 +89,8 @@ export function KasGatePaySandbox() {
   const [merchant, setMerchant] = useState<string>(DEFAULT_MERCHANT);
   const [ready, setReady] = useState(false);
   const [receipt, setReceipt] = useState<Record<string, unknown> | null>(null);
+  const [receiptSession, setReceiptSession] = useState<string | null>(null);
+  const [receiptIsLocalDemo, setReceiptIsLocalDemo] = useState(false);
 
   const rail = getRail(railId);
   const check = useMemo(() => validateSettlementAddress(railId, address), [railId, address]);
@@ -105,12 +108,24 @@ export function KasGatePaySandbox() {
   }, [ready, merchantName, railId, check]);
 
   useEffect(() => {
-    function onReceipt(event: Event) {
+    // kasgate-pay:receipt carries gateway-issued receipts; kasgate-pay:demo-receipt carries unsigned local demo receipts.
+    function handle(event: Event, localDemo: boolean) {
       const detail = (event as CustomEvent<unknown>).detail;
-      if (detail && typeof detail === "object" && !Array.isArray(detail)) setReceipt(detail as Record<string, unknown>);
+      if (!detail || typeof detail !== "object" || Array.isArray(detail)) return;
+      const { session_id: sessionId, receipt: value } = detail as { session_id?: unknown; receipt?: unknown };
+      if (!value || typeof value !== "object" || Array.isArray(value)) return;
+      setReceipt(value as Record<string, unknown>);
+      setReceiptSession(typeof sessionId === "string" ? sessionId : null);
+      setReceiptIsLocalDemo(localDemo);
     }
+    const onReceipt = (event: Event) => handle(event, false);
+    const onDemoReceipt = (event: Event) => handle(event, true);
     window.addEventListener(KASGATE_PAY_RECEIPT_EVENT, onReceipt);
-    return () => window.removeEventListener(KASGATE_PAY_RECEIPT_EVENT, onReceipt);
+    window.addEventListener(KASGATE_PAY_DEMO_RECEIPT_EVENT, onDemoReceipt);
+    return () => {
+      window.removeEventListener(KASGATE_PAY_RECEIPT_EVENT, onReceipt);
+      window.removeEventListener(KASGATE_PAY_DEMO_RECEIPT_EVENT, onDemoReceipt);
+    };
   }, []);
 
   function selectRail(id: SettlementRailId) {
@@ -120,7 +135,7 @@ export function KasGatePaySandbox() {
 
   const receiptJson = receipt ? JSON.stringify(receipt, Object.keys(receipt).sort(), 2) : "";
   const receiptValid = receipt ? isKasgateReceiptV1(receipt) : false;
-  const receiptDemo = receipt?.demo === true;
+  const receiptDemo = receiptIsLocalDemo || receipt?.demo === true;
 
   return (
     <div className="space-y-8">
@@ -234,16 +249,28 @@ export function KasGatePaySandbox() {
                   {receiptValid ? "Well-formed kasgate-receipt-v1" : "Unexpected receipt shape"}
                 </span>
                 <span className={"badge " + (receiptDemo ? "border-amber-800 bg-amber-950/40 text-amber-300" : "border-kas-800 bg-kas-900/30 text-kas-300")}>
-                  {receiptDemo ? "Sandbox demo: unsigned" : "Gateway-signed"}
+                  {receiptDemo ? "Unsigned local demo: not from the gateway" : "Signed by the gateway, verify server-side"}
                 </span>
               </div>
+              <p className="mb-2 text-xs text-zinc-500">
+                {receiptDemo
+                  ? "The payment backend was unreachable, so auto.js simulated this checkout locally (kasgate-pay:demo-receipt). Never fulfil an order from it."
+                  : "Issued by the gateway (kasgate-pay:receipt). This page does not verify the signature in the browser; your server should verify it via GET /v1/pay/sessions/{session_id}."}
+                {receiptSession ? (
+                  <>
+                    {" "}
+                    Session <span className="break-all font-mono text-zinc-400">{receiptSession}</span>.
+                  </>
+                ) : null}
+              </p>
               <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-zinc-800 bg-zinc-950 p-4 font-mono text-xs leading-relaxed text-zinc-300">
                 {receiptJson}
               </pre>
             </div>
           ) : (
             <p className="mt-3 rounded-lg border border-dashed border-zinc-800 p-4 text-sm text-zinc-500">
-              Complete a sandbox checkout and its receipt appears here, live, from the <span className="font-mono">kasgate-pay:receipt</span> event.
+              Complete a sandbox checkout and its receipt appears here, live, from the <span className="font-mono">kasgate-pay:receipt</span> event (or{" "}
+              <span className="font-mono">kasgate-pay:demo-receipt</span> for an unsigned local demo).
             </p>
           )}
         </section>

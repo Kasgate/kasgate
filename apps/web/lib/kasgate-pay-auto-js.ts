@@ -15,12 +15,13 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
   var NETWORK = "kaspa:testnet-10";
   var SCHEME = "kasgate-receipt-v1";
   var RECEIPT_EVENT = "kasgate-pay:receipt";
+  var DEMO_RECEIPT_EVENT = "kasgate-pay:demo-receipt";
   var DEMO_KAS_USD_RATE = "0.10000000";
   var SANDBOX_REF_TAG = "kasgate-pay-sandbox-v1";
   var SESSION_RE = /^pay_[0-9a-f]{32}$/;
   var DEMO_DEPOSIT_ADDRESS = "kaspatest:qrv94d92faaz29umkt9j2hzjp4qxf2qwyafh6lxsm8kljgnws8tex9jc06xzk";
   var MAX_CENTS = 1000000;
-  var PRICE_SELECTORS = ["[data-kasgate-price]", "[itemprop=\"price\"]", ".kasgate-price", "[data-price]", ".price"];
+  var PRICE_SELECTORS = ["[data-kasgate-price]", "[itemprop=\"price\"]", ".kasgate-price"];
   var BOUND_ATTR = "data-kasgate-pay-bound";
   var RAILS = {
     "usdc:base": { label: "USDC on Base", badge: "1:1 USD \u2192 USDC on Base", format: "evm", direct: false },
@@ -66,15 +67,31 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     return { cents: cents, amount: String(whole) + "." + frac };
   }
 
-  /** Visible text like "Price: $29.00" -> strict parse first, then exactly one "$X.XX" token. */
+  /**
+   * Visible price text: only a clean, standalone USD amount ("$29.00", "$1,299.00", "USD 29.00", "29.00 USD").
+   * Anything else is rejected: other currency symbols, ranges, "From $X", exponents, or extra words around it.
+   */
   function parsePriceText(text) {
-    var direct = parsePrice(text);
-    if (direct) return direct;
-    if (typeof text !== "string" || text.length > 200) return null;
-    if (/-\s*\$|\$\s*-/.test(text)) return null;
-    var tokens = text.match(/\$\s?\d[\d,]*(?:\.\d+)?/g);
-    if (!tokens || tokens.length !== 1) return null;
-    return parsePrice(tokens[0]);
+    if (typeof text !== "string") return null;
+    var t = text.replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim();
+    if (t === "" || t.length > 32) return null;
+    if (/[\u00a2-\u00a5\u0192\u058f\u060b\u09f2\u09f3\u0e3f\u17db\u20a0-\u20cf\ufdfc\ufe69\uff04\uffe0\uffe1\uffe5\uffe6]/.test(t)) return null;
+    if (!/^(?:US\$|USD ?\$?|\$)? ?[0-9][0-9,]*(?:\.[0-9]{1,2})?(?: ?(?:USD|US\$))?$/i.test(t)) return null;
+    return parsePrice(t);
+  }
+
+  /**
+   * Price of a bound element. With both an explicit attribute (data-kasgate-price or itemprop content) and visible
+   * text that parses as USD, the two must agree to the cent, or the element is refused.
+   */
+  function checkPrice(attrValue, visibleText) {
+    var text = typeof visibleText === "string" ? visibleText.replace(/\u00a0/g, " ").trim() : "";
+    if (typeof attrValue !== "string" || attrValue === "") return parsePriceText(text);
+    var fromAttr = parsePrice(attrValue);
+    if (!fromAttr) return null;
+    var fromText = text ? parsePriceText(text) : null;
+    if (fromText && Math.abs(fromText.cents - fromAttr.cents) > 0.5) return null;
+    return fromAttr;
   }
 
   var B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
@@ -370,9 +387,12 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
       var content = el.getAttribute("content");
       if (content !== null && content !== "") return content;
     }
-    v = el.getAttribute("data-price");
-    if (v !== null && v !== "") return v;
     return null;
+  }
+  function priceOf(el) {
+    var tag = el.tagName ? el.tagName.toLowerCase() : "";
+    var text = tag === "meta" || tag === "link" || tag === "input" ? "" : (el.textContent || "");
+    return checkPrice(priceSource(el), text);
   }
   function itemName(el) {
     var direct = el.getAttribute("data-kasgate-item");
@@ -415,8 +435,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
         var el = nodes[i];
         if (el.hasAttribute(BOUND_ATTR) || overlapsBound(el)) continue;
         if (el.closest && el.closest("[data-kasgate-pay-button],[data-kasgate-ignore]")) continue;
-        var raw = priceSource(el);
-        var price = raw !== null ? parsePrice(raw) : parsePriceText(el.textContent || "");
+        var price = priceOf(el);
         if (!price) {
           el.setAttribute("data-kasgate-pay-rejected", "");
           continue;
@@ -424,9 +443,19 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
         el.removeAttribute("data-kasgate-pay-rejected");
         el.setAttribute(BOUND_ATTR, "1");
         var name = itemName(el);
-        var btn = makeButton((function (p, n) {
-          return function () { openCheckout({ amount: p.amount, item: n }); };
-        })(price, name), "Pay $" + price.amount + " for " + name + " with KasGate Pay");
+        // The amount is re-read from the element on every click, never frozen at scan time.
+        var btn = makeButton((function (target, n) {
+          return function () {
+            var now = target.isConnected === false ? null : priceOf(target);
+            if (!now) {
+              target.setAttribute("data-kasgate-pay-rejected", "");
+              if (window.console) window.console.warn("[KasGate Pay] The price for \"" + n + "\" is missing, malformed or inconsistent; checkout was not opened.");
+              return;
+            }
+            target.removeAttribute("data-kasgate-pay-rejected");
+            openCheckout({ amount: now.amount, item: n });
+          };
+        })(el, name), "Pay for " + name + " with KasGate Pay");
         var tag = el.tagName ? el.tagName.toLowerCase() : "";
         if (tag === "meta" || tag === "link" || tag === "input") {
           var parent = el.parentNode;
@@ -460,6 +489,28 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
   function isSession(s) {
     return !!s && typeof s === "object" && typeof s.session_id === "string" && SESSION_RE.test(s.session_id) &&
       typeof s.deposit_address === "string" && (s.status === "pending" || s.status === "settled");
+  }
+  function sameAddress(format, x, y) {
+    if (typeof x !== "string" || typeof y !== "string") return false;
+    return format === "evm" ? x.toLowerCase() === y.toLowerCase() : x === y;
+  }
+  /**
+   * A gateway session must describe the order this page asked for: a pay_<32 hex> id, a kaspatest: deposit
+   * address, the same USD amount (within half a cent), the same rail and the same settlement address.
+   */
+  function checkSession(s, expected) {
+    if (!isSession(s) || s.deposit_address.indexOf("kaspatest:") !== 0) return false;
+    if (s.network !== undefined && s.network !== NETWORK) return false;
+    if (!expected) return true;
+    if (expected.sessionId && s.session_id !== expected.sessionId) return false;
+    var got = parsePrice(typeof s.amount_usd === "number" ? String(s.amount_usd) : s.amount_usd);
+    var want = parsePrice(expected.amount);
+    if (!got || !want || Math.abs(got.cents - want.cents) > 0.5) return false;
+    if (!isRail(expected.settlement)) return false;
+    if (s.settlement_asset !== undefined || s.settlement_chain !== undefined) {
+      if (String(s.settlement_asset).toLowerCase() + ":" + String(s.settlement_chain) !== expected.settlement) return false;
+    }
+    return sameAddress(RAILS[expected.settlement].format, s.settlement_address, String(expected.address || "").trim());
   }
   function errorText(res, fallback) {
     var d = res && res.data;
@@ -536,6 +587,12 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     var txInput = h("input", { id: "kgp-txid", type: "text", autocomplete: "off", autocapitalize: "off", spellcheck: "false", maxlength: "64", placeholder: "64-character TN10 transaction id" });
     var txBtn = h("button", { className: "btn secondary", type: "button", disabled: "disabled", text: "Submit TN10 txid", onclick: function () { submitTxid(); } });
     var txMsg = h("div", { className: "msg", role: "status", "aria-live": "polite" });
+    var retryBtn = h("button", { className: "btn primary", type: "button", hidden: "hidden", "data-kasgate-retry": "", text: "Retry", onclick: function () { openCheckout(opts); } });
+    var txCard = h("div", { className: "card", "data-kasgate-txid": "" }, [
+      h("div", { className: "field" }, [h("label", { for: "kgp-txid", text: "Already paid? Paste your TN10 txid" }), txInput]),
+      h("div", { style: "margin-top:8px" }, [txBtn]),
+      txMsg
+    ]);
     var receiptPre = h("pre", { "aria-label": "kasgate-receipt-v1 JSON", tabindex: "0" });
     var receiptCopy = h("button", { className: "link", type: "button", text: "Copy JSON", onclick: function () { if (st.receipt) copyText(prettySorted(st.receipt), receiptCopy); } });
     var receiptNote = h("div", { className: "msg note" });
@@ -569,12 +626,8 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
         h("div", { className: "addr" }, [depositEl, depositCopy])
       ]),
       h("div", { className: "card" }, [stepList, statusEl, payoutEl]),
-      h("div", { className: "stack" }, [simulateBtn]),
-      h("div", { className: "card" }, [
-        h("div", { className: "field" }, [h("label", { for: "kgp-txid", text: "Already paid? Paste your TN10 txid" }), txInput]),
-        h("div", { style: "margin-top:8px" }, [txBtn]),
-        txMsg
-      ]),
+      h("div", { className: "stack" }, [simulateBtn, retryBtn]),
+      txCard,
       receiptCard,
       h("div", { className: "foot", text: "Kaspa testnet-10 only. Test KAS has no value; no real funds move. Non-custodial: KAS settles on L1." })
     ]);
@@ -599,7 +652,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
       }
     }
     function enableActions(on) {
-      var simOk = st.mode === "demo" || (st.mode === "live" && st.session && st.session.demo === true);
+      var simOk = !st.settling && (st.mode === "demo" || (st.mode === "live" && st.session && st.session.demo === true));
       if (simOk) simulateBtn.removeAttribute("hidden"); else simulateBtn.setAttribute("hidden", "hidden");
       if (on) { simulateBtn.removeAttribute("disabled"); txBtn.removeAttribute("disabled"); }
       else { simulateBtn.setAttribute("disabled", "disabled"); txBtn.setAttribute("disabled", "disabled"); }
@@ -614,12 +667,16 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
       st.receipt = receipt;
       setStep(4);
       receiptPre.textContent = prettySorted(receipt);
-      receiptNote.textContent = receipt.demo === true
-        ? "Demo receipt: unsigned (the payment backend was unreachable, so no gateway key signed it). Same fields and hashes as a live receipt."
-        : "Signed by the KasGate gateway: BIP-340 over the tagged hash KasGate-Receipt-v1 of the JCS of every field except gateway_signature.";
+      var signed = st.mode === "live" && receipt.demo !== true && typeof receipt.gateway_signature === "string" && /^[0-9a-f]{128}$/.test(receipt.gateway_signature);
+      receiptNote.textContent = signed
+        ? "Issued and signed by the KasGate gateway (BIP-340, tag KasGate-Receipt-v1). This browser does not verify the signature: your server should verify it via GET /v1/pay/sessions/{session_id} before fulfilling."
+        : "Local demo receipt: unsigned and not from the gateway (the payment backend was unreachable). Same fields and hashes as a live receipt. Never fulfil an order from it.";
       receiptCard.removeAttribute("hidden");
       setStatus("Paid. kasgate-receipt-v1 issued.", "ok");
-      try { window.dispatchEvent(new CustomEvent(RECEIPT_EVENT, { detail: JSON.parse(canonical(receipt)) })); } catch (e) { /* ignore */ }
+      // kasgate-pay:receipt only ever carries gateway-issued receipts; local demo receipts use a separate event.
+      var detail = { session_id: st.session ? st.session.session_id : null, receipt: JSON.parse(canonical(receipt)) };
+      if (!signed) detail.demo = true;
+      try { window.dispatchEvent(new CustomEvent(signed ? RECEIPT_EVENT : DEMO_RECEIPT_EVENT, { detail: detail })); } catch (e) { /* ignore */ }
       try { receiptCard.scrollIntoView({ block: "nearest" }); } catch (e) { /* ignore */ }
     }
     function describePayout(p) {
@@ -632,6 +689,9 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
       st.settling = true;
       stopPolling();
       enableActions(false);
+      txMsg.textContent = "";
+      txMsg.className = "msg";
+      txCard.setAttribute("hidden", "hidden");
       setStep(1);
       setStatus(s.settlement_kind === "sandbox_simulated" ? "Testnet payment simulated and verified." : "L1 payment verified on testnet-10.");
       later(function () {
@@ -655,7 +715,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
       return false;
     }
     function applySession(s) {
-      if (!alive() || !isSession(s)) return;
+      if (!alive() || !checkSession(s, { amount: price.amount, settlement: railId, address: address, sessionId: st.session ? st.session.session_id : "" })) return;
       st.session = s;
       showQuote(s, st.mode === "demo" ? "demo quote" : "live quote");
       if (s.status === "settled") animateSettled(s);
@@ -731,7 +791,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
       setStatus("Submitting to KasGate Pay\u2026");
       api("/api/pay/sessions/" + encodeURIComponent(st.session.session_id) + "/confirm", "POST", body).then(function (res) {
         if (!alive()) return;
-        if (res.ok && isSession(res.data)) applySession(res.data);
+        if (res.ok && checkSession(res.data, { amount: price.amount, settlement: railId, address: address, sessionId: st.session.session_id })) applySession(res.data);
         else { enableActions(true); setStatus(errorText(res, "Confirmation was not accepted."), "err"); }
       }, function () {
         if (!alive()) return;
@@ -756,6 +816,17 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
       txMsg.className = "msg ok";
       if (st.mode === "live") confirmLive({ txid: value });
       else settleDemo(value);
+    }
+
+    function showUnavailable(message) {
+      st.mode = "unavailable";
+      stopPolling();
+      kasEl.textContent = "Checkout unavailable";
+      depositEl.textContent = "\u2014";
+      simulateBtn.setAttribute("hidden", "hidden");
+      txCard.setAttribute("hidden", "hidden");
+      retryBtn.removeAttribute("hidden");
+      setStatus(message, "err");
     }
 
     setStep(0);
@@ -786,6 +857,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
         throw { user: true, message: errorText(res, "This checkout could not be created.") };
       }
       if (!isSession(res.data)) throw unavailable;
+      if (!checkSession(res.data, { amount: price.amount, settlement: railId, address: address })) throw { user: true, message: "The checkout session returned by KasGate Pay did not match this order, so it was not opened." };
       st.mode = "live";
       modeBadge.textContent = res.data.demo ? "Testnet-10 sandbox" : "Testnet-10 live";
       applySession(res.data);
@@ -801,8 +873,10 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
       }, 3000);
     }).catch(function (err) {
       if (!alive() || st.mode === "live") return;
-      if (!err || !err.user) startDemo("the KasGate Pay backend is not reachable from this gateway yet, so this is a local testnet simulation.");
-      else { kasEl.textContent = "Checkout unavailable"; depositEl.textContent = "\u2014"; setStatus(clip(err && err.message ? String(err.message) : "This checkout could not be created.", 200), "err"); }
+      if (err && err.user) showUnavailable(clip(err.message ? String(err.message) : "This checkout could not be created.", 200));
+      // Fail closed: a local simulation only runs when the merchant explicitly opted into demo mode.
+      else if (wantDemo) startDemo("the KasGate Pay backend is not reachable from this gateway yet, so this is a local testnet simulation.");
+      else showUnavailable("Checkout unavailable, try again");
     });
     return { close: closeCheckout };
   }
@@ -830,6 +904,8 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     configure: configure,
     parsePrice: parsePrice,
     validateAddress: validateAddress,
+    checkPrice: checkPrice,
+    checkSession: checkSession,
     sha256Hex: sha256Hex
   };
 
