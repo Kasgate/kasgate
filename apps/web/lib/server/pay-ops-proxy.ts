@@ -11,8 +11,8 @@ import { extractErrorCode, extractErrorMessage } from "./gateway-errors";
 export const PAY_OPS_TIMEOUT_MS = 15_000;
 /** Orders / refund JSON documents: a page of 200 orders with receipts stays well under 2 MiB. */
 export const PAY_OPS_MAX_JSON_BYTES = 2 * 1024 * 1024;
-/** Accounting exports (CSV / JSON). */
-export const PAY_OPS_MAX_EXPORT_BYTES = 16 * 1024 * 1024;
+/** Accounting exports (CSV / JSON): up to 10,000 orders with receipts. */
+export const PAY_OPS_MAX_EXPORT_BYTES = 32 * 1024 * 1024;
 /** Request bodies from the dashboard are tiny. */
 export const PAY_OPS_MAX_REQUEST_BYTES = 8 * 1024;
 const DEFAULT_GATEWAY_URL = "http://gateway:8000";
@@ -204,13 +204,17 @@ export async function proxyPayOpsExport(path: string, format: "csv" | "json", fi
     return upstreamFailure(new PayOpsUpstreamError("unreadable"));
   }
   const safeName = fileName.replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 120);
-  return new Response(text, {
-    status: 200,
-    headers: {
-      "Content-Type": format === "csv" ? "text/csv; charset=utf-8" : "application/json; charset=utf-8",
-      "Content-Disposition": 'attachment; filename="' + safeName + '"',
-      "Cache-Control": "no-store",
-      "X-Content-Type-Options": "nosniff",
-    },
-  });
+  const headers: Record<string, string> = {
+    "Content-Type": format === "csv" ? "text/csv; charset=utf-8" : "application/json; charset=utf-8",
+    "Content-Disposition": 'attachment; filename="' + safeName + '"',
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+  };
+  // Forward the gateway's truncation flag (exports stop at 10,000 rows) so the dashboard can warn the merchant.
+  const truncated = raw.headers.get("x-kasgate-export-truncated");
+  if (truncated !== null && /^(?:true|false)$/i.test(truncated.trim())) {
+    headers["X-KasGate-Export-Truncated"] = truncated.trim().toLowerCase();
+    headers["Access-Control-Expose-Headers"] = "X-KasGate-Export-Truncated, Content-Disposition";
+  }
+  return new Response(text, { status: 200, headers });
 }

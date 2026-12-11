@@ -1,7 +1,7 @@
 "use client";
 
 import { Download, ShieldCheck } from "lucide-react";
-import { parseUsdPrice, verbatimReceiptJson, type ItemizedReceiptView } from "@/lib/kasgate-pay";
+import { verbatimReceiptJson, type ItemizedReceiptView } from "@/lib/kasgate-pay";
 import { CopyButton } from "./copy-button";
 
 /** Pretty JSON of a receipt object; keys are kept exactly as given (no sorting, renaming or wrapping). */
@@ -24,9 +24,9 @@ export function downloadJsonFile(json: string, name: string): void {
 }
 
 function lineTotal(unitUsd: string, quantity: number): string {
-  const unit = parseUsdPrice(unitUsd);
-  if (!unit.ok) return "—";
-  const cents = unit.value.cents * quantity;
+  const m = /^(0|[1-9][0-9]*)(?:\.([0-9]{1,2}))?$/.exec(unitUsd);
+  if (!m) return "\u2014";
+  const cents = (Number(m[1]) * 100 + Number((m[2] ?? "").padEnd(2, "0"))) * quantity;
   return "$" + Math.floor(cents / 100).toLocaleString("en-US") + "." + String(cents % 100).padStart(2, "0");
 }
 

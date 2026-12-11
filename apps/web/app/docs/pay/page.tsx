@@ -54,6 +54,12 @@ const ITEMIZED_SAMPLE = `// The gateway's itemized_receipt on a settled session 
   "kas_amount": "339.80000000",
   "kas_usd_rate": "0.10000000",
   "rate_locked_at": "2026-12-12T00:00:00Z",
+  "rate_expires_at": "2026-12-12T00:15:00Z",
+  "rate_lock_seconds": 900,
+  "merchant_id": "mrc_<id>",
+  "merchant_authenticated": true,
+  "deposit_address": "kaspatest:q...",
+  "settlement_receipt_sha256": "<64 hex: sha256 of the canonical kasgate-receipt-v1 settlement receipt>",
   "platform_fee_kas": "5.09700000",
   "net_settlement_kas": "334.70300000",
   "kas_tx_id": "<64 lowercase hex: L1 payment txid, or null for a sandbox settlement>",
@@ -70,7 +76,7 @@ curl -sS -X POST "$GATEWAY/v1/pay/orders/pay_0123456789abcdef0123456789abcdef/re
 # -> {"refund_id":"rfd_<32 hex>","session_id":"pay_0123...","order_id":"ORD-1001","invoice_id":"INV-2026-0001",
 #     "original_receipt_id":"rcpt_<32 hex>","status":"awaiting_payout","asset":"KAS","chain":"kaspa",
 #     "refund_kas":"12.50000000","refund_sompi":1250000000,"refund_usd":"1.25","recipient_address":"kaspatest:qr22...",
-#     "payout_uri":"kaspatest:qr22...?amount=12.5&message=kasgate:v1:pay-refund:rfd_...","memo":"kasgate:v1:pay-refund:rfd_...",
+#     "payout_uri":"kaspatest:qr22...?amount=12.50000000&message=kasgate:v1:pay-refund:rfd_...","memo":"kasgate:v1:pay-refund:rfd_...",
 #     "reason":"damaged item","tx_hash":null,"settlement_mode":null,"refund_receipt":null,"created_at":"...","completed_at":null}
 # A USDC / USDT refund returns payout_uri "usdc:base:0x...?amount=1.25&message=..." or "usdt:bnb:0x...?amount=...".
 
@@ -294,7 +300,7 @@ export default function KasGatePayDocsPage() {
       <h2 id="orders" className="mt-12 scroll-mt-20 text-xl font-semibold text-zinc-50">Orders, invoices and line items</h2>
       <p className="mb-3 mt-2 text-sm text-zinc-400">
         Put <code className="font-mono text-zinc-300">data-order-id</code> and <code className="font-mono text-zinc-300">data-invoice-id</code> on the script tag for the whole page, or on a
-        product element (or its <code className="font-mono text-zinc-300">data-kasgate-item</code> container) to override them. Ids are 1 to 64 characters of{" "}
+        product element (or its <code className="font-mono text-zinc-300">data-kasgate-item</code> container) to override them. Ids are 1 to 128 characters of{" "}
         <code className="font-mono text-zinc-300">A-Z a-z 0-9 _ . : # / -</code>. <code className="font-mono text-zinc-300">data-sku</code> tags a single product;{" "}
         <code className="font-mono text-zinc-300">data-items</code> is a JSON array of up to 50 <code className="font-mono text-zinc-300">{"{name, sku?, quantity, unit_usd}"}</code> lines
         (whole quantities from 1 to 10,000, USD unit prices with at most two decimals). Checkout fails closed: malformed metadata, or line items that do not add up to the displayed price to the

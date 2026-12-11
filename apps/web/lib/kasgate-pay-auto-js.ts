@@ -299,7 +299,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     var net = kasToSompi(ir.net_settlement_kas);
     if (net === null) net = kasToSompi(s.net_settlement_kas);
     if (net === null) net = amount > fee ? amount - fee : BigInt(0);
-    var parsedItems = parseItems(ir.line_items || s.line_items || null);
+    var parsedItems = parseReceiptItems(ir.line_items || s.line_items || null);
     var gross = parsePrice(typeof ir.gross_usd === "string" ? ir.gross_usd : s.amount_usd);
     var rc = s.receipt && typeof s.receipt === "object" && !Array.isArray(s.receipt) ? s.receipt : null;
     var kind = typeof ir.settlement_mode === "string" ? ir.settlement_mode : typeof s.settlement_mode === "string" ? s.settlement_mode : s.settlement_kind === "sandbox_simulated" ? "tn10_sandbox" : typeof s.settlement_kind === "string" ? s.settlement_kind : null;
@@ -337,6 +337,30 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     };
   }
 
+  /**
+   * Receipt DISPLAY parsing with the gateway's limits (up to 100 lines, quantity 1-1,000,000, unit price >= 0.00).
+   * Each line is checked on its own; a bad line is skipped instead of dropping every line. Null if not an array.
+   */
+  function parseReceiptItems(raw) {
+    if (!Array.isArray(raw)) return null;
+    var out = [];
+    for (var i = 0; i < raw.length && i < 100; i++) {
+      var it = raw[i];
+      if (!it || typeof it !== "object" || Array.isArray(it)) continue;
+      if (typeof it.name !== "string" || !it.name.trim() || /[\u0000-\u001f\u007f]/.test(it.name)) continue;
+      if (typeof it.quantity !== "number" || Math.floor(it.quantity) !== it.quantity || it.quantity < 1 || it.quantity > 1000000) continue;
+      var u = typeof it.unit_usd === "number" && isFinite(it.unit_usd) ? String(it.unit_usd) : it.unit_usd;
+      if (typeof u !== "string") continue;
+      var m = /^(0|[1-9][0-9]{0,6})(?:\.([0-9]{1,2}))?$/.exec(u);
+      if (!m) continue;
+      var frac = (m[2] || "");
+      while (frac.length < 2) frac += "0";
+      var line = { name: it.name.trim().slice(0, 200), quantity: it.quantity, unit_usd: m[1] + "." + frac };
+      if (skuOf(it.sku)) line.sku = it.sku;
+      out.push(line);
+    }
+    return { items: out };
+  }
   function originUrl() {
     try {
       var loc = window.location;
@@ -750,8 +774,8 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     var orderId = given(opts.orderId, config.orderId);
     var invoiceId = given(opts.invoiceId, config.invoiceId);
     var sku = given(opts.sku, config.sku);
-    if (orderId && !orderRef(orderId)) throw new Error("KasGate Pay: invalid data-order-id (1-64 characters of A-Z a-z 0-9 _ . : # / -)");
-    if (invoiceId && !orderRef(invoiceId)) throw new Error("KasGate Pay: invalid data-invoice-id (1-64 characters of A-Z a-z 0-9 _ . : # / -)");
+    if (orderId && !orderRef(orderId)) throw new Error("KasGate Pay: invalid data-order-id (1-128 characters of A-Z a-z 0-9 _ . : # / -)");
+    if (invoiceId && !orderRef(invoiceId)) throw new Error("KasGate Pay: invalid data-invoice-id (1-128 characters of A-Z a-z 0-9 _ . : # / -)");
     if (sku && !skuOf(sku)) throw new Error("KasGate Pay: invalid data-sku");
     var lineItems = parseItems(given(opts.items, config.items));
     if (lineItems === false) throw new Error("KasGate Pay: invalid data-items (JSON array of {name, sku?, quantity, unit_usd}, at most 50)");
@@ -961,8 +985,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
       if (r.invoice_id) rows.push(kvRow("Invoice ID", r.invoice_id));
       for (var i = 0; i < r.line_items.length; i++) {
         var li = r.line_items[i];
-        var unit = parsePrice(li.unit_usd);
-        rows.push(kvRow(li.quantity + " \u00d7 " + clip(li.name, 80) + (li.sku ? " \u00b7 " + li.sku : ""), unit ? centsText(unit.cents * li.quantity) : "\u2014"));
+        rows.push(kvRow(li.quantity + " \u00d7 " + clip(li.name, 80) + (li.sku ? " \u00b7 " + li.sku : ""), /^(0|[1-9][0-9]*)\.[0-9]{2}$/.test(li.unit_usd) ? centsText((Number(li.unit_usd.split(".")[0]) * 100 + Number(li.unit_usd.split(".")[1])) * li.quantity) : "\u2014"));
       }
       rows.push(kvRow("Gross", "$" + r.gross_usd + " USD"));
       rows.push(kvRow("Paid in KAS", r.kas_amount + " KAS"));
@@ -1248,7 +1271,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     checkPrice: checkPrice,
     checkSession: checkSession,
     sha256Hex: sha256Hex,
-    parseItems: parseItems,
+    parseItems: parseItems, parseReceiptItems: parseReceiptItems,
     formatCountdown: formatCountdown,
     buildItemized: buildItemized, rawItemized: rawItemized,
     platformFeeKas: function (kas) { var n = kasToSompi(kas); return n === null ? null : sompiToKas(platformFee(n)); }

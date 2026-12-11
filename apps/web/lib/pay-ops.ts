@@ -150,7 +150,12 @@ export function isValidRefundId(value: unknown): value is string {
 /** from_ts / to_ts accepted by this proxy: unix seconds, a YYYY-MM-DD date or an ISO 8601 timestamp (normalised to ISO before forwarding). */
 export function isValidTimestampParam(value: unknown): value is string {
   if (typeof value !== "string" || !TS_RE.test(value)) return false;
-  return /^[0-9]+$/.test(value) || Number.isFinite(Date.parse(value));
+  if (/^[0-9]+$/.test(value)) return true;
+  if (!Number.isFinite(Date.parse(value))) return false;
+  // Reject calendar rollovers such as 2026-02-31 (Date.parse would silently move them to March).
+  const [y, m, d] = value.slice(0, 10).split("-").map(Number) as [number, number, number];
+  const probe = new Date(Date.UTC(y, m - 1, d));
+  return probe.getUTCFullYear() === y && probe.getUTCMonth() === m - 1 && probe.getUTCDate() === d;
 }
 
 /** Recipient address format for a refund asset (gateway validation): kaspatest: for KAS; an EVM 0x address for USDC / USDT. */

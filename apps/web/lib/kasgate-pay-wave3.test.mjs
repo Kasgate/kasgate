@@ -12,6 +12,7 @@ import {
   KASGATE_PAY_ITEMIZED_RECEIPT_EVENT,
   lineItemsTotalCents,
   parseLineItemsAttr,
+  parseReceiptLineItems,
   rawItemizedReceipt,
   platformFeeSompi,
   rateLockRemainingSeconds,
@@ -190,7 +191,8 @@ test("itemized receipt: derived from the session, gateway fields preferred, host
   assert.equal(hostile.receipt_id, null);
   assert.equal(hostile.proof.signature, "f".repeat(128));
   assert.equal(hostile.settlement_tx_hash, "d".repeat(64));
-  assert.deepEqual(hostile.line_items, []);
+  // L1: receipt lines use the gateway limits and are validated per line, so a valid "1" unit price is kept (normalised to "1.00") and unknown keys dropped.
+  assert.equal(JSON.stringify(hostile.line_items), JSON.stringify([{ name: "x", quantity: 1, unit_usd: "1.00" }]));
   assert.equal(hostile.platform_fee_kas, "5.097");
   assert.equal(buildItemizedReceipt({ ...SETTLED, status: "pending" }), null);
   assert.equal(buildItemizedReceipt({ ...SETTLED, session_id: "pay_../../x" }), null);
@@ -457,4 +459,23 @@ test("auto.js: the itemized event carries the gateway receipt verbatim and demo 
   const src = KASGATE_PAY_AUTO_JS;
   assert.match(src, /copyText\(verbatimJson\(st\.itemizedRaw\)/, "copy exports the raw receipt");
   assert.match(src, /downloadJson\(st\.itemizedRaw,/, "download exports the raw receipt");
+});
+
+test("L1: receipt line items follow the gateway limits (100 lines, qty 1,000,000, unit >= 0.00) and are validated per line", () => {
+  const lines = Array.from({ length: 60 }, (_, i) => ({ name: "Item " + i, quantity: i === 0 ? 50000 : 1, unit_usd: i === 1 ? "0.00" : "1.50" }));
+  lines.push({ name: "Bad qty", quantity: 1_000_001, unit_usd: "1.00" });
+  lines.push({ name: "Negative", quantity: 1, unit_usd: "-1.00" });
+  const parsed = parseReceiptLineItems(lines);
+  assert.equal(parsed.length, 60);
+  assert.equal(parsed[0].quantity, 50000);
+  assert.equal(parsed[1].unit_usd, "0.00");
+  const view = buildItemizedReceipt({ ...SETTLED, line_items: lines });
+  assert.equal(view.line_items.length, 60);
+  assert.equal(view.line_items[0].quantity, 50000);
+  assert.equal(view.line_items[1].unit_usd, "0.00");
+  const many = parseReceiptLineItems(Array.from({ length: 120 }, (_, i) => ({ name: "L" + i, quantity: 1_000_000, unit_usd: "0" })));
+  assert.equal(many.length, 100);
+  assert.equal(many[0].unit_usd, "0.00");
+  // Checkout creation limits stay strict.
+  assert.equal(checkLineItems(lines.slice(0, 60)).ok, false);
 });

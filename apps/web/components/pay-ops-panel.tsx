@@ -120,6 +120,38 @@ function Kpi({ label, value, testId }: { label: string; value: string; testId?: 
   );
 }
 
+const EXPORT_TRUNCATED_WARNING = "Export limited to 10,000 rows — narrow the date range or order filter for complete records.";
+
+/** Remaining refundable amounts of an order: gross minus completed refunds, clamped at 0. */
+function remainingRefundable(order: PayOrder): { usd: string; kas: string | null } {
+  const gross = typeof order.amount_usd === "string" && /^\d+(?:\.\d{1,2})?$/.test(order.amount_usd) ? Math.round(Number(order.amount_usd) * 100) : null;
+  const refunded = typeof order.refunded_usd === "string" && /^\d+(?:\.\d{1,2})?$/.test(order.refunded_usd) ? Math.round(Number(order.refunded_usd) * 100) : 0;
+  const usd = gross === null ? "—" : "$" + (Math.max(0, gross - refunded) / 100).toFixed(2);
+  let kas: string | null = null;
+  const toSompi = (v: unknown) => (typeof v === "string" && /^\d{1,12}(?:\.\d{1,8})?$/.test(v) ? Math.round(Number(v) * 1e8) : null);
+  const grossKas = toSompi(order.kas_amount);
+  if (grossKas !== null) {
+    const left = Math.max(0, grossKas - (toSompi(order.refunded_kas) ?? 0));
+    kas = (left / 1e8).toFixed(8).replace(/\.?0+$/, "") + " KAS";
+  }
+  return { usd, kas };
+}
+
+/** Filename from a Content-Disposition header (quoted or bare), sanitised; null when absent. */
+function fileNameFromDisposition(value: string | null): string | null {
+  if (!value) return null;
+  const m = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(value);
+  if (!m || !m[1]) return null;
+  let name = m[1].trim();
+  try {
+    name = decodeURIComponent(name);
+  } catch {
+    /* keep raw */
+  }
+  name = name.replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 120);
+  return name || null;
+}
+
 function kasText(value: unknown): string {
   return typeof value === "string" && /^\d{1,12}(\.\d{1,8})?$/.test(value) ? value + " KAS" : "—";
 }
@@ -270,7 +302,8 @@ function RefundModal({ order, onClose, onCompleted }: { order: PayOrder; onClose
                 </div>
               ) : (
                 <p className="mt-1 text-xs text-zinc-500">
-                  Refunds the remaining balance of {formatUsd(order.amount_usd ?? null)} ({kasText(order.kas_amount)}).
+                  Refunds the remaining refundable balance of {remainingRefundable(order).usd}
+                  {remainingRefundable(order).kas ? " (" + remainingRefundable(order).kas + ")" : ""}.
                 </p>
               )}
             </fieldset>
@@ -444,6 +477,57 @@ export function PayOpsPanel({ reloadKey, onUnauthorized }: { reloadKey: number; 
   const [refunding, setRefunding] = useState<PayOrder | null>(null);
   const [tick, setTick] = useState(0);
   const [range, setRange] = useState<DateRange>({ from: "", to: "" });
+  const [exportBusy, setExportBusy] = useState<"csv" | "json" | null>(null);
+  const [exportTruncated, setExportTruncated] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
+
+  async function runExport(format: "csv" | "json") {
+    setExportBusy(format);
+    setExportError(null);
+    try {
+      const res = await fetch("/api/pay/export?format=" + format + (exportQuery ? "&" + exportQuery : ""), { credentials: "same-origin", cache: "no-store" });
+      if (res.status === 401) {
+        onUnauthorized();
+        return;
+      }
+      if (!res.ok) {
+        let message = "Export failed (HTTP " + res.status + ").";
+        try {
+          const parsed = JSON.parse(await res.text()) as { error?: unknown };
+          if (typeof parsed.error === "string") message = parsed.error;
+        } catch {
+          /* keep generic */
+        }
+        setExportError(message);
+        return;
+      }
+      const blob = await res.blob();
+      let truncated = res.headers.get("x-kasgate-export-truncated") === "true";
+      if (format === "json") {
+        try {
+          const parsed = JSON.parse(await blob.text()) as { truncated?: unknown };
+          if (parsed && typeof parsed === "object" && parsed.truncated === true) truncated = true;
+        } catch {
+          /* header decides */
+        }
+      }
+      setExportTruncated(truncated);
+      const name = fileNameFromDisposition(res.headers.get("content-disposition")) ?? "kasgate-pay-orders." + format;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = name;
+      a.rel = "noopener";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch {
+      setExportError("Network error — check your connection and try again.");
+    } finally {
+      setExportBusy(null);
+    }
+  }
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -670,7 +754,7 @@ export function PayOpsPanel({ reloadKey, onUnauthorized }: { reloadKey: number; 
       <div className="card flex flex-wrap items-end gap-3 p-4" data-testid="pay-export">
         <div className="min-w-[200px] flex-1">
           <h3 className="text-sm font-medium text-zinc-100">Accounting & tax export</h3>
-          <p className="text-xs text-zinc-500">Optional UTC date range; uses the status and order ID filters above. One row per order with line items, fees, refunds and hashes.</p>
+          <p className="text-xs text-zinc-500">Optional UTC date range; uses the status and order ID filters above. One row per order with line items, fees, refunds and hashes. CSV is recommended for very large exports.</p>
         </div>
         <div>
           <label htmlFor="payops-from" className="label">
@@ -684,20 +768,24 @@ export function PayOpsPanel({ reloadKey, onUnauthorized }: { reloadKey: number; 
           </label>
           <input id="payops-to" type="date" className="input" value={range.to} min={range.from || undefined} onChange={(e) => setRange((r) => ({ ...r, to: e.target.value }))} />
         </div>
-        {(["csv", "json"] as const).map((format) =>
-          rangeOk ? (
-            <a key={format} href={"/api/pay/export?format=" + format + (exportQuery ? "&" + exportQuery : "")} download className="btn-secondary" data-testid={"export-" + format}>
-              <Download className="h-4 w-4" aria-hidden />
-              Export {format.toUpperCase()}
-            </a>
-          ) : (
-            <button key={format} type="button" className="btn-secondary" disabled>
-              <Download className="h-4 w-4" aria-hidden />
-              Export {format.toUpperCase()}
-            </button>
-          ),
-        )}
+        {(["csv", "json"] as const).map((format) => (
+          <button key={format} type="button" className="btn-secondary" disabled={!rangeOk || exportBusy !== null} onClick={() => void runExport(format)} data-testid={"export-" + format}>
+            <Download className="h-4 w-4" aria-hidden />
+            {exportBusy === format ? "Exporting…" : "Export " + format.toUpperCase()}
+          </button>
+        ))}
       </div>
+
+      {exportTruncated ? (
+        <p className="-mt-3 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-200" role="alert" data-testid="export-truncated">
+          {EXPORT_TRUNCATED_WARNING}
+        </p>
+      ) : null}
+      {exportError ? (
+        <p className="-mt-3 text-sm text-red-400" role="alert" data-testid="export-error">
+          {exportError}
+        </p>
+      ) : null}
 
       {refunding ? (
         <RefundModal

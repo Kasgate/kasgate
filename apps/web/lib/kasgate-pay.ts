@@ -724,6 +724,35 @@ export function isCustomerRefundAddress(value: unknown): value is string {
   return isKaspaTestnetAddress(value) || isEvmAddress(value);
 }
 
+export const RECEIPT_MAX_LINE_ITEMS = 100;
+export const RECEIPT_MAX_LINE_QUANTITY = 1_000_000;
+const RECEIPT_UNIT_RE = /^(0|[1-9][0-9]{0,6})(?:\.([0-9]{1,2}))?$/;
+
+/**
+ * Receipt DISPLAY parsing of line_items, using the gateway's own limits (up to 100 lines, quantity 1-1,000,000, unit
+ * price >= 0.00) rather than the stricter checkout-creation limits. Each line is validated on its own: a line that
+ * fails is skipped, the others are still shown. Null when the input is not an array. Display only: the exported
+ * receipt is always the gateway's raw object.
+ */
+export function parseReceiptLineItems(input: unknown): PayLineItem[] | null {
+  if (!Array.isArray(input)) return null;
+  const out: PayLineItem[] = [];
+  for (const raw of input.slice(0, RECEIPT_MAX_LINE_ITEMS)) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+    const item = raw as Record<string, unknown>;
+    if (typeof item.name !== "string" || item.name.trim() === "" || CONTROL_RE.test(item.name)) continue;
+    if (typeof item.quantity !== "number" || !Number.isInteger(item.quantity) || item.quantity < 1 || item.quantity > RECEIPT_MAX_LINE_QUANTITY) continue;
+    const unitText = typeof item.unit_usd === "number" && Number.isFinite(item.unit_usd) ? String(item.unit_usd) : item.unit_usd;
+    if (typeof unitText !== "string") continue;
+    const m = RECEIPT_UNIT_RE.exec(unitText);
+    if (!m) continue;
+    const line: PayLineItem = { name: item.name.trim().slice(0, MAX_ITEM_CHARS), quantity: item.quantity, unit_usd: m[1] + "." + (m[2] ?? "").padEnd(2, "0") };
+    if (isValidSku(item.sku)) line.sku = item.sku;
+    out.push(line);
+  }
+  return out;
+}
+
 /** Whole seconds left on a rate lock (0 once expired), or null when the expiry is missing or unreadable. */
 export function rateLockRemainingSeconds(expiresAt: unknown, nowMs: number = Date.now()): number | null {
   if (typeof expiresAt !== "string") return null;
@@ -843,7 +872,7 @@ export function buildItemizedReceipt(session: unknown): ItemizedReceiptView | nu
   const feeSompi = kasToSompi(ir.platform_fee_kas) ?? kasToSompi(s.platform_fee_kas) ?? platformFeeSompi(amountSompi);
   const netSompi = kasToSompi(ir.net_settlement_kas) ?? kasToSompi(s.net_settlement_kas) ?? (amountSompi > feeSompi ? amountSompi - feeSompi : 0n);
   const itemsSource = ir.line_items ?? s.line_items;
-  const items = itemsSource ? checkLineItems(itemsSource) : null;
+  const items = itemsSource ? parseReceiptLineItems(itemsSource) : null;
   const gross = parseUsdPrice(typeof ir.gross_usd === "string" ? ir.gross_usd : s.amount_usd);
   const receipt = s.receipt && isKasgateReceiptV1(s.receipt) ? s.receipt : null;
   const kind = typeof ir.settlement_mode === "string" ? ir.settlement_mode : typeof s.settlement_mode === "string" ? s.settlement_mode : s.settlement_kind === "sandbox_simulated" ? "tn10_sandbox" : typeof s.settlement_kind === "string" ? s.settlement_kind : null;
@@ -858,7 +887,7 @@ export function buildItemizedReceipt(session: unknown): ItemizedReceiptView | nu
     session_id: s.session_id,
     order_id: isValidOrderRef(ir.order_id) ? ir.order_id : isValidOrderRef(s.order_id) ? s.order_id : null,
     invoice_id: isValidOrderRef(ir.invoice_id) ? ir.invoice_id : isValidOrderRef(s.invoice_id) ? s.invoice_id : null,
-    line_items: items && items.ok ? items.value : [],
+    line_items: items ?? [],
     gross_usd: gross.ok ? gross.value.amountUsd : "0.00",
     kas_amount: sompiToKas(amountSompi),
     kas_usd_rate: rate,

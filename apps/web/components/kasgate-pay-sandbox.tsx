@@ -250,13 +250,13 @@ export function KasGatePaySandbox() {
         <div className="mt-4 grid gap-4 md:grid-cols-2">
           <label className="block min-w-0">
             <span className="text-sm font-medium text-zinc-300">Order ID (data-order-id)</span>
-            <input className="input mt-1 w-full font-mono text-xs" value={orderId} maxLength={64} spellCheck={false} aria-invalid={!orderOk} onChange={(e) => setOrderId(e.target.value.trim())} />
-            {!orderOk ? <span className="mt-1 block text-xs text-red-300">1-64 characters of A-Z a-z 0-9 _ . : # / -</span> : null}
+            <input className="input mt-1 w-full font-mono text-xs" value={orderId} maxLength={128} spellCheck={false} aria-invalid={!orderOk} onChange={(e) => setOrderId(e.target.value.trim())} />
+            {!orderOk ? <span className="mt-1 block text-xs text-red-300">1-128 characters of A-Z a-z 0-9 _ . : # / -</span> : null}
           </label>
           <label className="block min-w-0">
             <span className="text-sm font-medium text-zinc-300">Invoice ID (data-invoice-id)</span>
-            <input className="input mt-1 w-full font-mono text-xs" value={invoiceId} maxLength={64} spellCheck={false} aria-invalid={!invoiceOk} onChange={(e) => setInvoiceId(e.target.value.trim())} />
-            {!invoiceOk ? <span className="mt-1 block text-xs text-red-300">1-64 characters of A-Z a-z 0-9 _ . : # / -</span> : null}
+            <input className="input mt-1 w-full font-mono text-xs" value={invoiceId} maxLength={128} spellCheck={false} aria-invalid={!invoiceOk} onChange={(e) => setInvoiceId(e.target.value.trim())} />
+            {!invoiceOk ? <span className="mt-1 block text-xs text-red-300">1-128 characters of A-Z a-z 0-9 _ . : # / -</span> : null}
           </label>
         </div>
         <div id="pay-address-feedback" className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm" aria-live="polite">

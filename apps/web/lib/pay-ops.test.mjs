@@ -11,6 +11,7 @@ import {
   exportFileName,
   isRefundable,
   isValidRefundId,
+  isValidTimestampParam,
   reconciliationStep,
   safePayoutUri,
   sessionPath,
@@ -296,4 +297,27 @@ test("PR #102 alignment: export forwards order_id, timestamps go out as ISO-8601
   assert.equal(checkExportQuery(new URLSearchParams("format=csv&order_id=%3Cscript%3E")).ok, false);
   const o = checkOrdersQuery(new URLSearchParams("from_ts=2026-12-01T00:00:00Z"));
   assert.equal(o.value.from_ts, "2026-12-01T00:00:00Z");
+});
+
+test("M1: export proxy forwards X-KasGate-Export-Truncated for CSV and JSON", async () => {
+  for (const format of ["csv", "json"]) {
+    const body = format === "csv" ? "session_id,order_id\n" : '{"orders":[],"truncated":true,"limit":10000}';
+    for (const flag of ["true", "false", "TRUE"]) {
+      const f = fakeFetch(200, body, { "x-kasgate-export-truncated": flag });
+      const res = await proxyPayOpsExport("/v1/pay/export." + format, format, "kasgate-pay-orders." + format, { bearer: TOKEN, baseUrl: GW, fetchImpl: f.impl });
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get("x-kasgate-export-truncated"), flag.toLowerCase());
+      assert.equal(res.headers.get("access-control-expose-headers"), "X-KasGate-Export-Truncated, Content-Disposition");
+      assert.equal(await res.text(), body);
+    }
+    const none = await proxyPayOpsExport("/v1/pay/export." + format, format, "x." + format, { bearer: TOKEN, baseUrl: GW, fetchImpl: fakeFetch(200, body).impl });
+    assert.equal(none.headers.get("x-kasgate-export-truncated"), null);
+    const junk = await proxyPayOpsExport("/v1/pay/export." + format, format, "x." + format, { bearer: TOKEN, baseUrl: GW, fetchImpl: fakeFetch(200, body, { "x-kasgate-export-truncated": "yes" }).impl });
+    assert.equal(junk.headers.get("x-kasgate-export-truncated"), null);
+  }
+});
+
+test("N-c: timestamp params reject calendar rollovers such as 2026-02-31", () => {
+  for (const ok of ["2026-02-28", "2028-02-29", "2026-12-31", "2026-12-01T00:00:00Z", "2026-04-30T23:59:59+07:00", "1765500000"]) assert.equal(isValidTimestampParam(ok), true, ok);
+  for (const bad of ["2026-02-31", "2026-02-29", "2026-04-31", "2026-13-01", "2026-00-10", "2026-02-31T00:00:00Z", "2026-06-31T12:00:00+07:00"]) assert.equal(isValidTimestampParam(bad), false, bad);
 });
