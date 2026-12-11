@@ -1,0 +1,20 @@
+[package]
+name = "kasgate402"
+version = "0.1.0"
+edition = "2021"
+description = "KasGate HTTP 402 in Rust: thin helper + runnable example (testnet-10)"
+publish = false
+
+[lib]
+name = "kasgate_402"
+path = "src/lib.rs"
+
+[[bin]]
+name = "kasgate402"
+path = "src/main.rs"
+
+# ureq (blocking, rustls TLS) is the only HTTP client; serde_json + base64 read the challenge and receipt.
+[dependencies]
+base64 = "0.22"
+serde_json = "1"
+ureq = "2"
