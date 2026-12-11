@@ -40,9 +40,8 @@ export function privateConfigErrorMessage(error: unknown): string {
       case "private_testnet_only":
         return "Private 402 is available on Kaspa testnet-10 only, and this gateway is not running on testnet-10.";
       case "private_unsupported":
-        return /prepaid_only/.test(error.message)
-          ? "Private 402 can be turned on only for prepaid-only endpoints with a fixed KAS price for now. Turn on \"Prepaid only\" and use a fixed KAS price, or turn off Private 402."
-          : "Private 402 works on endpoints with a fixed KAS price only. USD-priced and metered endpoints can't use it.";
+        // The gateway returns private_unsupported only for USD-priced and metered endpoints (the prepaid_only limit was removed in Phase 4A PR 3).
+        return "Private 402 works on endpoints with a fixed KAS price only. USD-priced and metered endpoints can't use it.";
       case "private_keys_required":
         return "Turning on Private 402 needs both your X25519 public key and your watch-only xpub.";
       case "private_hd_xpub_invalid":
