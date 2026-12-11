@@ -1,0 +1,218 @@
+import type { Metadata } from "next";
+import Link from "next/link";
+import { CodeBlock } from "@/components/code-block";
+import { GATEWAY_PUBLIC_URL } from "@/lib/config";
+
+export const metadata: Metadata = {
+  title: "GateKeeper (Testnet)",
+  description:
+    "Developer guide for GateKeeper on Kaspa testnet-10: paid L1 intelligence API, smart router, public health feed, spend caps, and MCP setup.",
+};
+
+const HEALTH_SAMPLE = `{
+  "status": "healthy",
+  "network": "kaspa:testnet-10",
+  "updated_at": "2026-12-11T08:00:00Z",
+  "canary_interval_seconds": 60,
+  "uptime_24h_pct": 99.85,
+  "spend_today_sompi": 240000000,
+  "daily_cap_sompi": 1000000000,
+  "last_24h_runs": 1440,
+  "checks": [
+    {
+      "target": "/v1/gatekeeper/l1/network",
+      "kind": "l1",
+      "ok": true,
+      "latency_ms": 142,
+      "status_code": 200,
+      "payment_mode": "on_chain",
+      "amount_sompi": 60000000,
+      "checked_at": "2026-12-11T07:59:30Z",
+      "error": null
+    }
+  ]
+}`;
+
+export default function GateKeeperDocsPage() {
+  const baseUrl = GATEWAY_PUBLIC_URL;
+
+  const curlL1 = `# Challenge a paid L1 endpoint (returns HTTP 402 with exact KAS terms)
+curl -i "${baseUrl}/v1/gatekeeper/l1/network"
+curl -i "${baseUrl}/v1/gatekeeper/l1/fees"
+curl -i "${baseUrl}/v1/gatekeeper/l1/address/kaspatest:qq..."
+curl -i "${baseUrl}/v1/gatekeeper/l1/tx/<64-char-tx-id>"`;
+
+  const pyL1 = `from kasgate_client import KasGateClient
+
+async with KasGateClient(PRIVATE_KEY_HEX) as client:
+    network = await client.get("${baseUrl}/v1/gatekeeper/l1/network")
+    fees = await client.get("${baseUrl}/v1/gatekeeper/l1/fees")
+    addr = await client.get("${baseUrl}/v1/gatekeeper/l1/address/kaspatest:qq...")
+    tx = await client.get("${baseUrl}/v1/gatekeeper/l1/tx/<64-char-tx-id>")
+    print(network.json(), fees.json())`;
+
+  const jsL1 = `import { KasGateClient } from "kasgate-client";
+
+const client = new KasGateClient(key, { network: "kaspa:testnet-10" });
+const response = await client.get("${baseUrl}/v1/gatekeeper/l1/network");
+console.log(response.status, await response.json());`;
+
+  const routeSnippet = `curl -sS -X POST "${baseUrl}/v1/gatekeeper/route" \\
+  -H "Content-Type: application/json" \\
+  -d '{
+    "method": "GET",
+    "path": "/v1/fees/estimate",
+    "purpose": "fee_check",
+    "max_spend_sompi": 100000000
+  }'`;
+
+  const healthCurl = `# Relative to the web app origin:
+curl -sS "http://localhost:3000/api/gatekeeper/health"`;
+
+  const mcpConfig = `{
+  "mcpServers": {
+    "kasgate-gatekeeper": {
+      "command": "kasgate-mcp",
+      "env": {
+        "KASGATE_NETWORK": "kaspa:testnet-10",
+        "KASGATE_GATEWAY_URL": "${baseUrl}",
+        "GATEKEEPER_BASE_URL": "http://localhost:8100",
+        "KASGATE_BUYER_PRIVATE_KEY_FILE": "/path/to/testnet-buyer.key",
+        "KASGATE_SESSION_BUDGET_KAS": "10"
+      }
+    }
+  }
+}`;
+
+  return (
+    <div className="mx-auto max-w-3xl px-4 py-12">
+      <div className="flex flex-wrap items-center gap-3">
+        <h1 className="text-3xl font-bold tracking-tight text-zinc-50">GateKeeper</h1>
+        <span className="badge border-amber-800 bg-amber-950/50 font-mono text-amber-300">Testnet</span>
+      </div>
+      <p className="mt-4 text-zinc-400">
+        GateKeeper is KasGate&apos;s native Kaspa testnet-10 AI agent. It combines a paid L1 intelligence API, an autonomous smart router, and a 24/7
+        public canary with live health reporting. Payments use free testnet KAS, not real money.
+      </p>
+      <p className="mt-3 text-sm text-zinc-400">
+        See live canary status and interactive showcase cards on the{" "}
+        <Link href="/gatekeeper" className="text-kas-400 hover:underline">
+          GateKeeper page
+        </Link>
+        .
+      </p>
+
+      <h2 className="mt-10 text-xl font-medium text-zinc-100">Paid L1 intelligence calls</h2>
+      <p className="mt-3 text-sm text-zinc-400">
+        GateKeeper exposes four read-only Kaspa testnet-10 endpoints behind standard HTTP 402 pay-per-call terms:
+      </p>
+      <ul className="mt-3 list-disc space-y-2 pl-5 text-sm text-zinc-400">
+        <li>
+          <code className="break-all font-mono text-zinc-300">GET /v1/gatekeeper/l1/network</code> — live virtual DAA score, blue score, block and
+          header counts, difficulty, mempool size, and sync state.
+        </li>
+        <li>
+          <code className="break-all font-mono text-zinc-300">GET /v1/gatekeeper/l1/fees</code> — current priority, normal, and low fee-rate
+          estimates plus estimated standard transaction fee in sompi.
+        </li>
+        <li>
+          <code className="break-all font-mono text-zinc-300">GET /v1/gatekeeper/l1/address/&#123;address&#125;</code> — balance in sompi and UTXO
+          count for a checksummed <code className="font-mono text-zinc-300">kaspatest:</code> address.
+        </li>
+        <li>
+          <code className="break-all font-mono text-zinc-300">GET /v1/gatekeeper/l1/tx/&#123;tx_id&#125;</code> — acceptance status, block time,
+          input/output counts, and total output sompi for a 64-char testnet-10 transaction ID.
+        </li>
+      </ul>
+      <div className="mt-4 space-y-3">
+        <CodeBlock title="curl · inspect 402 terms" code={curlL1} />
+        <CodeBlock title="python · kasgate_client" code={pyL1} />
+        <CodeBlock title="javascript · kasgate-client" code={jsL1} />
+      </div>
+
+      <h2 className="mt-10 text-xl font-medium text-zinc-100">Smart router</h2>
+      <p className="mt-3 text-sm text-zinc-400">
+        <code className="break-all font-mono text-zinc-300">POST /v1/gatekeeper/route</code> accepts a{" "}
+        <code className="font-mono text-zinc-300">RouteRequest</code> (<code className="font-mono text-zinc-300">method</code>,{" "}
+        <code className="font-mono text-zinc-300">path</code>, optional <code className="font-mono text-zinc-300">body</code> for non-GET calls,{" "}
+        <code className="font-mono text-zinc-300">purpose</code>, and optional <code className="font-mono text-zinc-300">max_spend_sompi</code>,
+        which can only lower the per-call cap). The router ranks healthy testnet-10 providers by cheapest usable payment mode (
+        <code className="font-mono text-zinc-300">channel_voucher</code>, <code className="font-mono text-zinc-300">prepaid</code>, then{" "}
+        <code className="font-mono text-zinc-300">on_chain</code>) and latency, and returns a verified{" "}
+        <code className="font-mono text-zinc-300">RouteResult</code> (<code className="font-mono text-zinc-300">provider_url</code>,{" "}
+        <code className="font-mono text-zinc-300">payment_mode</code>, <code className="font-mono text-zinc-300">amount_sompi</code>,{" "}
+        <code className="font-mono text-zinc-300">latency_ms</code>, <code className="font-mono text-zinc-300">response_sha256</code>, and{" "}
+        <code className="font-mono text-zinc-300">data</code>).
+      </p>
+      <div className="mt-4">
+        <CodeBlock title="curl · smart router" code={routeSnippet} />
+      </div>
+
+      <h2 className="mt-10 text-xl font-medium text-zinc-100">Public health feed</h2>
+      <p className="mt-3 text-sm text-zinc-400">
+        The public canary probes testnet-10 endpoints continuously and publishes a JSON snapshot at{" "}
+        <code className="break-all font-mono text-zinc-300">GET /api/gatekeeper/health</code>. When the upstream feed is unavailable, the route
+        returns a clean <code className="font-mono text-zinc-300">status: &quot;offline&quot;</code> payload so dashboards and monitors degrade
+        gracefully.
+      </p>
+      <div className="mt-4 space-y-3">
+        <CodeBlock title="curl · public health feed" code={healthCurl} />
+        <CodeBlock title="json · PublicHealthFeed contract" code={HEALTH_SAMPLE} />
+      </div>
+
+      <h2 className="mt-10 text-xl font-medium text-zinc-100">Spend caps</h2>
+      <p className="mt-3 text-sm text-zinc-400">
+        Canary probes and router calls operate under hard spend caps denominated in sompi (1 KAS = 100,000,000 sompi), configured on the GateKeeper
+        service with <code className="font-mono text-zinc-300">GATEKEEPER_MAX_DAILY_SOMPI</code> (and per-call caps). The health feed reports both{" "}
+        <code className="font-mono text-zinc-300">spend_today_sompi</code> and{" "}
+        <code className="font-mono text-zinc-300">daily_cap_sompi</code>. Once daily spend reaches the cap, paid probes pause until the next UTC day.
+        On the MCP server side, local buyer spending is bounded separately by{" "}
+        <code className="font-mono text-zinc-300">KASGATE_SESSION_BUDGET_KAS</code>.
+      </p>
+
+      <h2 className="mt-10 text-xl font-medium text-zinc-100">MCP setup</h2>
+      <p className="mt-3 text-sm text-zinc-400">
+        GateKeeper exposes six Model Context Protocol tools on <code className="font-mono text-zinc-300">kaspa:testnet-10</code> through{" "}
+        <code className="font-mono text-zinc-300">kasgate-mcp</code> (configured via environment variables; no CLI flags):
+      </p>
+      <ul className="mt-3 list-disc space-y-2 pl-5 text-sm text-zinc-400">
+        <li>
+          <code className="font-mono text-zinc-300">gatekeeper_network_status</code> — testnet-10 DAA score, blue score, mempool size, and sync
+          state.
+        </li>
+        <li>
+          <code className="font-mono text-zinc-300">gatekeeper_fee_estimate</code> — current testnet-10 priority, normal, and low fee-rate
+          estimates.
+        </li>
+        <li>
+          <code className="font-mono text-zinc-300">gatekeeper_address_summary</code> — balance in sompi and UTXO count for a checksummed{" "}
+          <code className="font-mono text-zinc-300">kaspatest:</code> address.
+        </li>
+        <li>
+          <code className="font-mono text-zinc-300">gatekeeper_tx_summary</code> — acceptance status, block time, and input/output totals for a
+          transaction ID.
+        </li>
+        <li>
+          <code className="font-mono text-zinc-300">gatekeeper_health</code> — GateKeeper service health, router candidates, and spend guard state.
+        </li>
+        <li>
+          <code className="font-mono text-zinc-300">gatekeeper_route</code> — route a request (<code className="font-mono text-zinc-300">method</code>,{" "}
+          <code className="font-mono text-zinc-300">path</code>, <code className="font-mono text-zinc-300">body</code>,{" "}
+          <code className="font-mono text-zinc-300">max_spend_sompi</code>) and return a verified <code className="font-mono text-zinc-300">RouteResult</code>.
+        </li>
+      </ul>
+      <div className="mt-4">
+        <CodeBlock title="mcp client config (testnet-10)" code={mcpConfig} />
+      </div>
+
+      <p className="mt-10 flex flex-wrap gap-4 border-t border-zinc-800 pt-4 text-sm text-zinc-500">
+        <Link href="/gatekeeper" className="text-kas-400 hover:underline">
+          GateKeeper showcase
+        </Link>
+        <Link href="/docs" className="text-kas-400 hover:underline">
+          All docs
+        </Link>
+      </p>
+    </div>
+  );
+}

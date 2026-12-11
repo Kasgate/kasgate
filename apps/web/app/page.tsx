@@ -1,4 +1,4 @@
-import { ArrowRight, Bot, ExternalLink, FileSpreadsheet, Gauge, Hexagon, Layers, Lock, ShieldCheck, Wallet, Zap } from "lucide-react";
+import { Activity, ArrowRight, Bot, ExternalLink, FileSpreadsheet, Gauge, Hexagon, Layers, Lock, ShieldCheck, Wallet, Zap } from "lucide-react";
 import Link from "next/link";
 import { CodeBlock } from "@/components/code-block";
 import { FaucetBox } from "@/components/faucet-box";
@@ -20,6 +20,7 @@ const FEATURES = (feeNote: string) =>
   { icon: Hexagon, title: "Fast finality on Kaspa", body: "Sub-second blocks mean buyers pay and get a response in a single round trip." },
   { icon: ShieldCheck, title: "Private 402 (testnet)", body: "Request and response bodies can be encrypted between buyer and seller, so KasGate only relays ciphertext. Payment headers, amounts and timing stay visible.", href: "/docs/private-402" },
   { icon: Layers, title: "ZK receipts trial (testnet)", body: "A research trial that commits a batch of receipts to one Merkle root and proves it on Kaspa testnet-10. Payments and receipts work the same without it.", href: "/docs/zk-receipts" },
+  { icon: Activity, title: "GateKeeper (testnet)", body: "KasGate's native testnet-10 AI agent: paid Kaspa L1 intelligence endpoints, autonomous smart routing, MCP tools, and a 24/7 public canary.", href: "/gatekeeper" },
 ] as const;
 
 export default async function LandingPage() {
@@ -54,6 +55,9 @@ export default async function LandingPage() {
           </Link>
           <Link href="/directory" className="btn-secondary px-6 py-3 text-base">
             Browse the directory
+          </Link>
+          <Link href="/gatekeeper" className="btn-secondary px-6 py-3 text-base">
+            GateKeeper
           </Link>
           <Link href="/beta" className="btn-secondary px-6 py-3 text-base">
             Beta guide

@@ -7,6 +7,7 @@ const NAV = [
   { href: "/docs", label: "Docs" },
   { href: "/beta", label: "Beta" },
   { href: "/directory", label: "Directory" },
+  { href: "/gatekeeper", label: "GateKeeper" },
   { href: "/onboarding", label: "Onboarding", hideOnMobile: true },
   { href: "/dashboard", label: "Dashboard" },
 ] as const;
@@ -58,6 +59,9 @@ export function SiteFooter() {
           </Link>
           <Link href="/directory" className="hover:text-zinc-300">
             /directory
+          </Link>
+          <Link href="/gatekeeper" className="hover:text-zinc-300">
+            /gatekeeper
           </Link>
           <Link href="/onboarding" className="hover:text-zinc-300">
             /onboarding
