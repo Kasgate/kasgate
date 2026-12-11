@@ -1,0 +1,267 @@
+import type { Metadata } from "next";
+import Link from "next/link";
+import type { ReactNode } from "react";
+import { ExternalLink } from "lucide-react";
+import { AnyLanguageTabs } from "@/components/any-language-tabs";
+import { CodeBlock } from "@/components/code-block";
+import { ANY_LANGUAGE_DEMO_URL, ANY_LANGUAGE_EXAMPLES_URL, ANY_LANGUAGE_GATEWAY } from "@/lib/any-language-snippets";
+
+export const metadata: Metadata = {
+  title: "Works in any language via HTTP 402 (Testnet)",
+  description:
+    "Call KasGate paid endpoints from any language with plain HTTP 402: PAYMENT-REQUIRED, X-KasGate-Prepaid, X-KasGate-Channel-Voucher, receipts and OpenAPI 3.1. Kaspa testnet-10.",
+};
+
+const SITE_URL = "https://kasgate.dagvault.io";
+const GATEWAY_OPENAPI_JSON = `${ANY_LANGUAGE_GATEWAY}/v1/openapi.json`;
+
+const FLOW = `GET /p/kas-price HTTP/1.1
+Host: gw-kasgate.dagvault.io
+
+HTTP/1.1 402 Payment Required
+PAYMENT-REQUIRED: eyJ4NDAyVmVyc2lvbiI6Miwic2NoZW1lIjoia2FzcGEtZXhhY3QtdjEi...
+Content-Type: application/json
+
+{"error":"payment_required","message":"payment is required to access this resource","accepts":[...]}
+
+# Retry the same request with exactly one payment header:
+GET /p/kas-price HTTP/1.1
+Host: gw-kasgate.dagvault.io
+X-KasGate-Prepaid: eyJub25jZSI6Ii4uLiIsInNpZ25hdHVyZSI6Ii4uLiJ9
+
+HTTP/1.1 200 OK
+X-KasGate-Prepaid-Receipt: eyJkZWJpdElkIjoiLi4uIiwicmVjZWlwdCI6ey4uLn19
+X-KasGate-Response-Hash: <sha-256 of the body>
+
+{ ...the paid response... }`;
+
+const TERMS = `{
+  "x402Version": 2,
+  "error": "payment_required",
+  "resource": { "url": "https://gw-kasgate.dagvault.io/p/kas-price", "description": "KAS price feed" },
+  "accepts": [
+    { "scheme": "exact", "network": "kaspa:testnet-10", "asset": "KAS", "amount": "60000000", "payTo": "kaspatest:...", "extra": { ... } },
+    { "scheme": "kaspa-exact-v1", "network": "kaspa:testnet-10", "asset": "KAS", "amount": "60000000", "payTo": "kaspatest:...",
+      "platformFee": { "feeTo": "kaspatest:...", "feeAmount": "20000000" }, "nonce": "<32 hex>", "expiresAt": "2026-12-11T12:00:00Z" }
+  ],
+  "scheme": "kaspa-exact-v1",
+  "network": "kaspa:testnet-10",
+  "asset": "KAS",
+  "amount": "60000000",
+  "payTo": "kaspatest:...",
+  "platformFee": { "feeTo": "kaspatest:...", "feeAmount": "20000000" },
+  "nonce": "<32 lowercase hex>",
+  "expiresAt": "2026-12-11T12:00:00Z",
+  "extensions": { "payment-identifier": { ... } }
+}`;
+
+const RECEIPT_LOOKUP = `# Look up the stored signed receipt by L1 txid, prepaid:<debitId> or channel:<id>:<seq>
+curl -s ${ANY_LANGUAGE_GATEWAY}/v1/receipts/<txid>
+
+# The public keys that sign receipts are published with the catalog
+curl -s "${ANY_LANGUAGE_GATEWAY}/v1/catalog?limit=1" | jq '{receipt_signing_pubkey, receipt_signing_pubkeys}'`;
+
+const CODEGEN = `# Download the spec (same document, proxied by this site and cached for 5 minutes)
+curl -sO ${SITE_URL}/openapi.yaml
+curl -sO ${SITE_URL}/openapi.json
+
+# TypeScript types: openapi-typescript
+npx openapi-typescript ${SITE_URL}/openapi.yaml -o kasgate.d.ts
+
+# Go client and types: oapi-codegen
+go run github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@latest \\
+  -generate types,client -package kasgate openapi.yaml > kasgate.gen.go
+
+# Any other language (python, java, csharp, php, ruby, rust, ...): openapi-generator
+docker run --rm -v "$PWD:/local" openapitools/openapi-generator-cli generate \\
+  -i ${GATEWAY_OPENAPI_JSON} -g python -o /local/kasgate-python`;
+
+function Code({ children }: { children: ReactNode }) {
+  return <code className="break-words font-mono text-zinc-300">{children}</code>;
+}
+
+function Ext({ href, children }: { href: string; children: ReactNode }) {
+  return (
+    <a href={href} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 break-all text-kas-400 hover:underline">
+      {children}
+      <ExternalLink className="h-3 w-3 shrink-0" aria-hidden />
+    </a>
+  );
+}
+
+const HEADERS: { name: string; where: string; body: string }[] = [
+  { name: "PAYMENT-REQUIRED", where: "402 response", body: "Base64(JSON) x402 v2 terms: accepts lists every scheme, and the kaspa-exact-v1 keys (amount in sompi, payTo, platformFee, nonce, expiresAt) are also at the top level." },
+  { name: "X-KasGate-Prepaid", where: "paid retry", body: "Base64(JSON{nonce, signature}): a debit of prepaid credit, signed by the depositing key." },
+  { name: "X-KasGate-Channel-Voucher", where: "paid retry", body: "The buyer-signed cumulative voucher of an open payment channel." },
+  { name: "PAYMENT-SIGNATURE", where: "paid retry", body: "Base64(JSON{txId, rawTx, payerAddress, nonce, payerProof}): one signed Kaspa L1 transaction." },
+  { name: "PAYMENT-RESPONSE", where: "200 after L1", body: "Base64(JSON{txId, settled, network, ...}); the signed receipt is at extensions.kasgate.receipt." },
+  { name: "X-KasGate-Prepaid-Receipt", where: "200 after prepaid", body: "Base64(JSON) debit receipt; the signed receipt is its receipt field." },
+  { name: "X-KasGate-Receipt", where: "200 after channel", body: "Base64(JSON) signed kasgate-receipt-v1 (a trailer on streamed responses)." },
+];
+
+export default function AnyLanguageDocsPage() {
+  return (
+    <div className="mx-auto max-w-3xl px-4 py-12">
+      <div className="flex flex-wrap items-center gap-3">
+        <h1 className="text-3xl font-bold tracking-tight text-zinc-50">Works in any language via HTTP 402</h1>
+        <span className="badge border-amber-800 bg-amber-950/50 font-mono text-amber-300">Testnet</span>
+      </div>
+      <p className="mt-4 text-zinc-400">
+        KasGate paid endpoints speak plain HTTP. Any language with an HTTP client can call one: read the <Code>402</Code> challenge, retry with one payment header, and
+        get the response plus a signed receipt. The Python and JavaScript SDKs wrap these steps, but nothing below needs them. Everything runs on Kaspa testnet-10 with
+        free test KAS that has no value.
+      </p>
+
+      <h2 className="mt-10 text-xl font-medium text-zinc-100">The standard 402 flow</h2>
+      <ol className="mt-3 list-decimal space-y-3 pl-5 text-sm text-zinc-400">
+        <li>
+          <Code>GET /p/{"{slug}"}</Code> (any method, plus any path after the slug) with no payment. The gateway answers <Code>402 Payment Required</Code> with a{" "}
+          <Code>PAYMENT-REQUIRED</Code> header: Base64 of the JSON terms below. <Code>amount</Code> is the total in sompi across both outputs, and <Code>accepts</Code> lists every accepted way to pay, so a client can skip schemes it does not know.
+        </li>
+        <li>
+          Pay, then retry the same request with exactly one payment header: <Code>X-KasGate-Prepaid</Code> for prepaid credit, <Code>X-KasGate-Channel-Voucher</Code> for a
+          payment channel, or <Code>PAYMENT-SIGNATURE</Code> for a single L1 transaction. Sending two payment headers is refused.
+        </li>
+        <li>
+          The gateway verifies the payment, forwards the call and returns the seller&apos;s response with <Code>200</Code> and a receipt header. The same terms are
+          available as plain JSON, without paying, at <Code>GET /v1/quote/{"{slug}"}</Code>.
+        </li>
+      </ol>
+      <div className="mt-4 space-y-3">
+        <CodeBlock title="http" code={FLOW} />
+        <CodeBlock title="PAYMENT-REQUIRED (decoded)" code={TERMS} />
+      </div>
+
+      <h3 className="mt-8 text-base font-medium text-zinc-100">Payment and receipt headers</h3>
+      <ul className="mt-3 space-y-2 text-sm text-zinc-400">
+        {HEADERS.map((h) => (
+          <li key={h.name} className="rounded-lg border border-zinc-800 bg-zinc-900/40 p-3">
+            <span className="flex flex-wrap items-baseline gap-x-2">
+              <code className="break-all font-mono text-kas-300">{h.name}</code>
+              <span className="text-xs text-zinc-500">{h.where}</span>
+            </span>
+            <span className="mt-1 block">{h.body}</span>
+          </li>
+        ))}
+      </ul>
+      <p className="mt-3 text-sm text-zinc-400">All of these values are Base64 (standard alphabet, padded) of JSON. Header names are case-insensitive.</p>
+
+      <h3 className="mt-8 text-base font-medium text-zinc-100">Three ways to pay</h3>
+      <ul className="mt-3 list-disc space-y-3 pl-5 text-sm text-zinc-400">
+        <li>
+          <span className="text-zinc-200">L1 transaction (PAYMENT-SIGNATURE).</span> Build one Kaspa transaction: output 0 pays <Code>payTo</Code> the amount minus the fee,
+          output 1 pays <Code>platformFee.feeTo</Code>, and any further outputs are change. Its payload is <Code>kasgate:v1:&lt;nonce&gt;</Code>, and{" "}
+          <Code>payerProof</Code> is a Schnorr signature by the payer key over <Code>kasgate:v1:&lt;nonce&gt;:&lt;txId&gt;</Code>. The minimum price is 0.6 KAS. A standard x402 v2 PaymentPayload for the <Code>exact</Code> entry in <Code>accepts</Code> is accepted in the same header.
+        </li>
+        <li>
+          <span className="text-zinc-200">Prepaid credit (X-KasGate-Prepaid).</span> Deposit once with <Code>POST /v1/prepaid/deposits</Code>, then for each call request a
+          challenge from <Code>POST /v1/prepaid/challenge</Code>, sign the returned message with the depositing key and send <Code>Base64(JSON{"{nonce, signature}"})</Code>.
+          Prepaid-only endpoints answer 402 with their offer in <Code>accepts</Code> and no <Code>PAYMENT-REQUIRED</Code> header. See{" "}
+          <Link href="/prepaid" className="text-kas-400 hover:underline">
+            prepaid credit
+          </Link>
+          .
+        </li>
+        <li>
+          <span className="text-zinc-200">Payment channel (X-KasGate-Channel-Voucher).</span> Open a channel with one deposit, then pay each call with a signed voucher for the
+          new cumulative total. See{" "}
+          <Link href="/docs/channels" className="text-kas-400 hover:underline">
+            payment channels
+          </Link>
+          .
+        </li>
+      </ul>
+
+      <h2 className="mt-10 text-xl font-medium text-zinc-100">Try it in your language</h2>
+      <p className="mt-3 text-sm text-zinc-400">
+        Each example calls the live demo endpoint <Code>{ANY_LANGUAGE_DEMO_URL}</Code>: it reads the 402 terms, retries with a prepaid debit and prints the receipt.
+        Complete, runnable projects for every language are in{" "}
+        <Ext href={ANY_LANGUAGE_EXAMPLES_URL}>examples/any-language</Ext> in the KasGate repository.
+      </p>
+      <div className="mt-4">
+        <AnyLanguageTabs showLinks={false} />
+      </div>
+
+      <h2 className="mt-10 text-xl font-medium text-zinc-100">Private 402 headers</h2>
+      <p className="mt-3 text-sm text-zinc-400">
+        With Private 402 the request and response bodies are encrypted between buyer and seller, and the gateway only relays ciphertext. Payment headers stay readable.
+      </p>
+      <ul className="mt-3 list-disc space-y-3 pl-5 text-sm text-zinc-400">
+        <li>
+          <Code>X-KasGate-Encrypted: 1</Code> marks an encrypted envelope body (<Code>application/kasgate-encrypted+json</Code>). The buyer sends it with the encrypted
+          request, and an encrypted response carries it back. A client should refuse a non-402 response to an encrypted request that lacks it.
+        </li>
+        <li>
+          <Code>X-KasGate-Request-Target</Code> is added by the gateway to the forwarded request so the seller can bind the decrypted body to the exact path and query
+          the buyer called.
+        </li>
+        <li>
+          <Code>X-KasGate-Private-Index</Code> is a decimal index the gateway forwards to the seller for the per-session receive address derived from the seller&apos;s
+          watch-only key.
+        </li>
+        <li>The gateway strips any copy of these three headers a client sends and sets its own where defined.</li>
+      </ul>
+      <p className="mt-3 text-sm text-zinc-400">
+        Setup, keys and what stays visible:{" "}
+        <Link href="/docs/private-402" className="text-kas-400 hover:underline">
+          Private 402
+        </Link>
+        .
+      </p>
+
+      <h2 className="mt-10 text-xl font-medium text-zinc-100">Receipts and ZK receipts</h2>
+      <p className="mt-3 text-sm text-zinc-400">
+        Every paid call returns a gateway-signed <Code>kasgate-receipt-v1</Code> that commits to the payment and to a hash of the delivered response. Read it from the
+        receipt header above, or fetch the stored copy (kept for 8 days) with <Code>GET /v1/receipts/{"{txid}"}</Code>. Unknown or malformed ids return{" "}
+        <Code>404 receipt_not_found</Code>. Check its <Code>gateway_signature</Code> against the published receipt signing key.
+      </p>
+      <div className="mt-4">
+        <CodeBlock title="shell" code={RECEIPT_LOOKUP} />
+      </div>
+      <p className="mt-3 text-sm text-zinc-400">
+        To commit a batch of receipts to one Merkle root with a proof on testnet-10, see the{" "}
+        <Link href="/docs/zk-receipts" className="text-kas-400 hover:underline">
+          ZK receipts trial
+        </Link>
+        .
+      </p>
+
+      <h2 className="mt-10 text-xl font-medium text-zinc-100">OpenAPI 3.1 and code generation</h2>
+      <p className="mt-3 text-sm text-zinc-400">The gateway API is described by an OpenAPI 3.1 document. Download it from this site or straight from the gateway:</p>
+      <ul className="mt-3 list-disc space-y-2 pl-5 text-sm text-zinc-400">
+        <li>
+          <a href="/openapi.yaml" className="text-kas-400 hover:underline">
+            /openapi.yaml
+          </a>{" "}
+          (YAML)
+        </li>
+        <li>
+          <a href="/openapi.json" className="text-kas-400 hover:underline">
+            /openapi.json
+          </a>{" "}
+          (JSON)
+        </li>
+        <li>
+          <Ext href={GATEWAY_OPENAPI_JSON}>{GATEWAY_OPENAPI_JSON}</Ext>
+        </li>
+      </ul>
+      <div className="mt-4">
+        <CodeBlock title="shell · codegen" code={CODEGEN} />
+      </div>
+      <p className="mt-3 text-sm text-zinc-400">
+        Generated clients cover the JSON API (quotes, catalog, receipts, prepaid and channels). The paid call itself is the 402 flow above, which works with any HTTP
+        client.
+      </p>
+
+      <p className="mt-10 border-t border-zinc-800 pt-4 text-sm text-zinc-500">
+        <Link href="/docs" className="text-kas-400 hover:underline">
+          All docs
+        </Link>
+        {" · "}
+        <Link href="/quickstart" className="text-kas-400 hover:underline">
+          Quickstart
+        </Link>
+      </p>
+    </div>
+  );
+}

@@ -3,6 +3,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { ExternalLink, Rocket } from "lucide-react";
 import { CodeBlock } from "@/components/code-block";
+import { AnyLanguageTabs } from "@/components/any-language-tabs";
 import { FaucetBox } from "@/components/faucet-box";
 import { DEMO_ENDPOINT_SLUG, GATEWAY_PUBLIC_URL, GITHUB_REPO_URL, IS_TESTNET, KASWARE_URL, NETWORK_LABEL } from "@/lib/config";
 
@@ -144,6 +145,9 @@ export default function QuickstartPage() {
         <a href="#buyers" className="btn-secondary px-5 py-2.5">
           Pay as an AI agent or developer
         </a>
+        <a href="#any-language" className="btn-secondary px-5 py-2.5">
+          Any language (HTTP 402)
+        </a>
       </nav>
 
       <section id="sellers" className="mt-14 scroll-mt-20">
@@ -252,6 +256,18 @@ export default function QuickstartPage() {
           <Code>call_with_budget</Code>. Full list and environment variables:{" "}
           <Ext href={`${GITHUB_REPO_URL}/tree/main/packages/mcp-server`}>packages/mcp-server</Ext>.
         </p>
+      </section>
+
+      <section id="any-language" className="mt-16 scroll-mt-20">
+        <h2 className="text-2xl font-semibold text-zinc-50">Works in any language via HTTP 402</h2>
+        <p className="mt-2 text-sm text-zinc-400">
+          No SDK required. Call a paid URL with any HTTP client: the gateway answers <Code>402</Code> with a <Code>PAYMENT-REQUIRED</Code> header, you retry with one payment
+          header (<Code>X-KasGate-Prepaid</Code>, <Code>X-KasGate-Channel-Voucher</Code> or an L1 <Code>PAYMENT-SIGNATURE</Code>), and get <Code>200</Code> plus a signed receipt.
+          The examples call the live testnet-10 demo endpoint.
+        </p>
+        <div className="mt-6">
+          <AnyLanguageTabs />
+        </div>
       </section>
 
       <section className="mt-16 rounded-lg border border-zinc-800 bg-zinc-900/40 p-5 text-sm text-zinc-400">
