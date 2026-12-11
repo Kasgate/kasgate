@@ -9,7 +9,7 @@
     "start": "next start",
     "lint": "next lint",
     "typecheck": "tsc --noEmit",
-    "test:unit": "NODE_OPTIONS=--conditions=react-server tsx --test lib/server/client-ip.test.mjs lib/balance-read.test.mjs lib/credit-status.test.mjs lib/reputation.test.mjs lib/node-health.test.mjs lib/demo-endpoints.test.mjs lib/channels.test.mjs lib/private-402.test.mjs lib/gatekeeper.test.mjs lib/kasgate-pay.test.mjs lib/openapi-proxy.test.mjs",
+    "test:unit": "NODE_OPTIONS=--conditions=react-server tsx --test lib/server/client-ip.test.mjs lib/balance-read.test.mjs lib/credit-status.test.mjs lib/reputation.test.mjs lib/node-health.test.mjs lib/demo-endpoints.test.mjs lib/channels.test.mjs lib/private-402.test.mjs lib/gatekeeper.test.mjs lib/kasgate-pay.test.mjs lib/openapi-proxy.test.mjs lib/covenants-params-proxy.test.mjs",
     "test": "npm run test:unit && tsx --test lib/trial/demo.test.ts"
   },
   "dependencies": {
