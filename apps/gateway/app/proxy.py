@@ -253,6 +253,25 @@ USD_QUANTUM: Final = Decimal("0.00000001")
 # seller's answer, so after payment it counts as a failed delivery (see is_upstream_challenge).
 HEADER_CF_MITIGATED: Final = "cf-mitigated"
 CF_MITIGATED_CHALLENGE: Final = "challenge"
+# A Cloudflare edge BLOCK page (a WAF / IP / country block, error 1020 and friends) carries no cf-mitigated header, so
+# it is recognised only by every one of: status 403, "Server: cloudflare", an HTML content type, a small body, and at
+# least CF_BLOCK_MIN_MARKERS distinct markers the edge's own page emits, one of them a structural element id (see
+# is_cloudflare_block_page). The body is already buffered under MAX_RESPONSE_BODY_BYTES; a larger one is not inspected.
+CF_BLOCK_STATUS: Final = 403
+CF_BLOCK_SERVER: Final = "cloudflare"
+CF_BLOCK_MAX_BODY_BYTES: Final = 64 * 1024
+CF_BLOCK_MIN_MARKERS: Final = 3
+CF_BLOCK_STRUCTURAL_MARKERS: Final = (
+    re.compile(r"""id\s*=\s*["']cf-wrapper["']"""),
+    re.compile(r"""id\s*=\s*["']cf-error-details["']"""),
+)
+CF_BLOCK_TEXT_MARKERS: Final = (
+    re.compile(r"<title>\s*attention required!? \|\s*cloudflare\s*</title>"),
+    re.compile(r"sorry, you have been blocked"),
+    re.compile(r"""class\s*=\s*["'][^"']*\bcf-error-code\b"""),
+    re.compile(r"/cdn-cgi/styles/cf\.errors\.css"),
+    re.compile(r"cloudflare ray id:"),
+)
 PROXIED_METHODS: Final = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
 
 # Request headers that are never copied to the upstream: identity of the payer, framing, and hop-by-hop fields.
@@ -611,6 +630,34 @@ def is_upstream_challenge(headers: httpx.Headers) -> bool:
     return any(value.strip().lower() == CF_MITIGATED_CHALLENGE for value in headers.get_list(HEADER_CF_MITIGATED))
 
 
+def is_cloudflare_block_page(status_code: int, headers: httpx.Headers, body: bytes) -> bool:
+    """True when the upstream response is Cloudflare's own edge block page, not the seller's answer.
+
+    Narrow on purpose, every condition must hold: status 403; "Server: cloudflare" (any one copy, case-insensitive);
+    media type text/html; a body of at most CF_BLOCK_MAX_BODY_BYTES (the real page is a few KB; a bigger page is a
+    site's own); and at least CF_BLOCK_MIN_MARKERS distinct markers from the page the edge itself renders, including
+    at least one of its structural ids (id="cf-wrapper" / id="cf-error-details"). A plain 403, a seller's page behind
+    Cloudflare, or a page that merely says "Cloudflare" or "Sorry, you have been blocked" is the seller's answer.
+    """
+    if status_code != CF_BLOCK_STATUS or len(body) > CF_BLOCK_MAX_BODY_BYTES:
+        return False
+    if not any(value.strip().lower() == CF_BLOCK_SERVER for value in headers.get_list("server")):
+        return False
+    content_type = headers.get("content-type", "")
+    if content_type.split(";", 1)[0].strip().lower() != "text/html":
+        return False
+    text = body.decode("utf-8", errors="replace").lower()
+    if not any(marker.search(text) for marker in CF_BLOCK_STRUCTURAL_MARKERS):
+        return False
+    found = sum(1 for marker in (*CF_BLOCK_STRUCTURAL_MARKERS, *CF_BLOCK_TEXT_MARKERS) if marker.search(text))
+    return found >= CF_BLOCK_MIN_MARKERS
+
+
+def _cf_ray(headers: httpx.Headers) -> str:
+    """The cf-ray header for the warning log, bounded; never any body."""
+    return str(headers.get("cf-ray", "-"))[:64]
+
+
 async def _call_upstream(client: httpx.AsyncClient, method: str, prepared: PreparedUpstream) -> UpstreamResult:
     try:
         async with asyncio.timeout(get_settings().upstream_timeout_seconds):
@@ -624,7 +671,7 @@ async def _call_upstream(client: httpx.AsyncClient, method: str, prepared: Prepa
                     # status), so it is refunded, credited and redeliverable exactly like one. Body not read.
                     raise UpstreamFailedError(
                         f"upstream answered HTTP {response.status_code} with a Cloudflare challenge "
-                        f"({HEADER_CF_MITIGATED}: {CF_MITIGATED_CHALLENGE})"
+                        f"({HEADER_CF_MITIGATED}: {CF_MITIGATED_CHALLENGE}, cf-ray {_cf_ray(response.headers)})"
                     )
                 chunks: list[bytes] = []
                 size = 0
@@ -637,6 +684,13 @@ async def _call_upstream(client: httpx.AsyncClient, method: str, prepared: Prepa
                             status_code=response.status_code,
                         )
                     chunks.append(chunk)
+                body = b"".join(chunks)
+                if is_cloudflare_block_page(response.status_code, response.headers, body):
+                    # Cloudflare's edge block page, not the seller's answer: treated exactly like a challenge.
+                    raise UpstreamFailedError(
+                        f"upstream answered HTTP {response.status_code} with a Cloudflare block page "
+                        f"(cf-ray {_cf_ray(response.headers)}, {len(body)} bytes)"
+                    )
             finally:
                 await response.aclose()
     except (TimeoutError, httpx.TimeoutException) as exc:
@@ -650,7 +704,7 @@ async def _call_upstream(client: httpx.AsyncClient, method: str, prepared: Prepa
             for name, value in response.headers.multi_items()
             if name.lower() not in _DROPPED_RESPONSE_HEADERS
         ],
-        body=b"".join(chunks),
+        body=body,
     )
 
 
