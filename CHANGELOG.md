@@ -14,6 +14,13 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
   any voucher and keeps the funded channel for a refund. Shared vectors: `packages/buyer-sdk/tests/vectors/channel_open_v1.json`.
   Lands together with the gateway change that requires `buyer_sig`; the JS client is not updated yet.
 
+### Added: Private 402 demo seller example (testnet-10)
+
+- `examples/private402-demo-seller`: a small echo API (`/echo`, `/healthz`) behind the Python `Private402Seller`
+  helper, with a compose file that runs it in the gateway image on loopback only and reads the seller key from a
+  bind-mounted file. Includes `gen_keys.py` (prints only public values), local tests, a loopback smoke script and a
+  read-only SSRF guard check. Not deployed; deployment and endpoint listing happen later and separately.
+
 ### Changed: Private 402 wording on the web (testnet-10)
 
 - The Private 402 guide, the dashboard endpoint form and the `private_unsupported` message no longer say Private 402 is limited to prepaid-only endpoints. Private 402 can be turned on for any fixed-price KAS endpoint, prepaid only or accepting on-chain payments; USD-priced and metered endpoints are still refused. The guide now shows the on-chain paid private call for Python and JavaScript, next to the Python prepaid example.

@@ -1,0 +1,50 @@
+# KasGate Private 402 demo seller (testnet-10 only). NOT applied anywhere yet: written for review.
+#
+# Runs seller_app.py inside the already-built gateway image (it has python 3.12, fastapi, uvicorn, httpx,
+# cryptography, pydantic and kaspa 2.1.0, so no venv or pip is needed on the VPS).
+# Published port is loopback only. The seller key is bind-mounted read-only by path; it is never inlined or in an env var.
+#
+# Required variables (put them in a 0600 .env next to this file, or export them):
+#   GATEWAY_IMAGE    the gateway image tag, find it with:  docker compose -f /opt/kasgate/infra/docker-compose.yml images gateway
+#   SELLER_UID/GID   the host user that owns the key file (id -u kasgate / id -g kasgate); the key file must be 0600
+#   SELLER_KEY_FILE  absolute host path of the seller X25519 key file (hex, 0600)
+#   BUYER_SDK_DIR    absolute host path of the directory that CONTAINS kasgate_client/ (packages/buyer-sdk from main)
+name: kasgate-demo-seller
+
+services:
+  seller:
+    image: ${GATEWAY_IMAGE:?set GATEWAY_IMAGE}
+    container_name: kasgate-demo-seller
+    restart: unless-stopped
+    user: "${SELLER_UID:?set SELLER_UID}:${SELLER_GID:?set SELLER_GID}"
+    working_dir: /srv/seller
+    command: ["python", "-m", "uvicorn", "seller_app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8402", "--no-access-log", "--no-server-header"]
+    environment:
+      PYTHONPATH: /opt/buyer-sdk:/srv/seller
+      PYTHONDONTWRITEBYTECODE: "1"
+      SELLER_KEY_PATH: /run/seller/seller_private402.key
+    volumes:
+      - ./seller_app.py:/srv/seller/seller_app.py:ro
+      - ${BUYER_SDK_DIR:?set BUYER_SDK_DIR}:/opt/buyer-sdk:ro
+      - ${SELLER_KEY_FILE:?set SELLER_KEY_FILE}:/run/seller/seller_private402.key:ro
+    ports:
+      - "127.0.0.1:8402:8402"   # loopback only: nginx on the host is the only caller
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    pids_limit: 100
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8402/healthz', timeout=3).status == 200 else 1)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
