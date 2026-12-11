@@ -1127,3 +1127,92 @@ Receipts stay `kasgate-receipt-v1` with no new fields and no new scheme. For enc
 - `PAYMENT-REQUIRED` now carries `extensions.kasgate.private402` for private endpoints, next to `payment-identifier`. Only gateway-generated 402s are decorated with `private402`; a 402 returned by the seller's upstream is relayed unchanged.
 - `private_hd_next_index` is per endpoint. Two endpoints configured with the same xpub would derive the same addresses; sellers should use one account xpub per endpoint.
 
+## CONTRACT kasgate-gatekeeper-api-v1 — GateKeeper paid 402 API, canary and health feed (testnet-10, PR 2)
+
+Service `apps/gatekeeper` (FastAPI, `gatekeeper.app:create_app`, module-level `app`). Testnet-10 only: every payload that names a network says `kaspa:testnet-10`, mainnet `kaspa:` addresses are refused with 422, and PR 1's settings refuse mainnet REST endpoints.
+
+### Deployment shape
+- Container listens on `8403`; `apps/gatekeeper/compose.yml` publishes `127.0.0.1:8403:8403` only, mounts `GATEKEEPER_DATA_DIR` (`/data`), runs as uid 10001, read-only root, `cap_drop: [ALL]`. No secret or token is written in the image or the compose file.
+- Buyers reach the paid routes only through the KasGate gateway at `/p/gatekeeper/...`. The endpoint's upstream is the protected origin path `/_gatekeeper/` (nginx location with a loopback / docker allow-list) proxying to `127.0.0.1:8403`, and the `X-GateKeeper-Origin-Token` header is added on that hop.
+- Every route also answers with a leading `/_gatekeeper` prefix, so nginx may proxy with or without stripping it.
+- One uvicorn worker: each process runs one canary loop.
+
+### Routes
+| Route | Paid | Response |
+| --- | --- | --- |
+| `GET /healthz` | free | `{"status":"ok","service":"kasgate-gatekeeper","network":"kaspa:testnet-10"}` |
+| `GET /v1/gatekeeper/health` | free | `PublicHealthFeed` |
+| `GET /v1/gatekeeper/openapi.json` | free | OpenAPI 3.1 schema (`/docs`, `/redoc`, `/openapi.json` are off) |
+| `GET /v1/gatekeeper/l1/network` | paid | PR 1 `NetworkStatus` |
+| `GET /v1/gatekeeper/l1/fees` | paid | PR 1 `FeeEstimate` |
+| `GET /v1/gatekeeper/l1/address/{address}` | paid | PR 1 `AddressSummary` (`kaspatest:` only, lowercased) |
+| `GET /v1/gatekeeper/l1/tx/{tx_id}` | paid | PR 1 `TxSummary` (64 hex, lowercased) |
+| `POST /v1/gatekeeper/route` | paid | `RouteResult` (PR 4 shape) |
+
+Errors are `{"error": <code>, "message": <text>}` with `Cache-Control: no-store`. Messages are generic: no upstream URL or upstream text is echoed.
+- L1: `invalid_address` / `mainnet_address_forbidden` / `invalid_tx_id` 422 (checked before any upstream call), `not_found` 404 (`L1NotFoundError`), `invalid_request` 422 (`ConfigError`), `l1_timeout` 504, `l1_unavailable` 502 (`L1DataError`, anything else) or 503 (no L1 client).
+- Route: `router_unavailable` 503 (no router wired), PR 4 `SpendDeniedError` 429 (its code: `spend_guard_denied`, `circuit_open`), PR 4 `RouteError` 503 for `no_candidates`, `wrong_network`, `no_healthy_candidates`, `over_cap`, `attempts_exhausted`, `all_attempts_failed`, and 502 for `delivery_failed` and other codes. `invalid_route_request` 422, `router_invalid_result` 502, `router_error` 502.
+
+### Origin token (`X-GateKeeper-Origin-Token`)
+- Checked on every paid route with `hmac.compare_digest` over UTF-8 bytes. Free routes never look at it.
+- `GATEKEEPER_ORIGIN_TOKEN` set (minimum 32 characters): a missing or empty header gets 401 `origin_token_missing`, and a wrong one gets 403 `origin_token_invalid`.
+- Unset, with `GATEKEEPER_REQUIRE_ORIGIN_TOKEN=true` (the default): every paid route gets 503 `origin_token_not_configured` (fail closed). Only an explicit `GATEKEEPER_REQUIRE_ORIGIN_TOKEN=false` opens them, for local development only.
+
+### `PublicHealthFeed` (strict Pydantic v2, `extra="forbid"`)
+```
+status: "healthy" | "degraded" | "down" | "offline"
+network: "kaspa:testnet-10"
+updated_at: ISO-8601 UTC ("...Z")
+canary_interval_seconds: int
+uptime_24h_pct: float 0..100 (passed checks / all checks in the window, 2 decimals; 0.0 when empty)
+spend_today_sompi: int        (SpendGuard.get_spend_summary().today_spent_sompi; 0 without a guard)
+daily_cap_sompi: int          (summary.max_daily_sompi; GATEKEEPER_MAX_DAILY_SOMPI without a guard)
+last_24h_runs: int
+checks: list[CanaryCheckResult]   (the latest run)
+```
+`CanaryCheckResult`: `target` (public label, never a URL), `kind` (`free_http`, `l1_network`, `paid_402`), `ok`, `latency_ms: float`, `status_code: int | null`, `payment_mode` (`free` or the paid mode), `amount_sompi`, `checked_at` (ISO-8601 UTC), `error: str | null` (`http_<code>`, `cloudflare_challenge`, `not_synced` or an exception class name).
+
+Status comes from the latest run in the window: all checks passed is `healthy`, some failed is `degraded`, all failed is `down`, and no run in 24 h is `offline`.
+
+Persistence: `GATEKEEPER_DATA_DIR/health_feed.json` (`{"version":1,"runs":[{"run_at","checks"}]}`). Each write goes to a temp file in the same directory, is fsynced, then moved into place with `os.replace`. Runs older than 24 h are pruned on load and on every write. A missing, unreadable or corrupt file starts an empty feed.
+
+### Canary loop
+- Started in the FastAPI lifespan when `GATEKEEPER_CANARY_ENABLED` (default true). The first cycle runs at startup, then one runs every `CANARY_INTERVAL_SECONDS` (default 300, min 10). On shutdown the loop is cancelled and awaited.
+- Each cycle: GET every `GATEKEEPER_CANARY_TARGETS` entry (`[{"name","url","kind"?}]`; 2xx passes; redirects are not followed; `cf-mitigated: challenge` fails), then `get_network_status()` on the L1 client (must report `is_synced`), then the paid probe when due. Every probe has its own timeout (`GATEKEEPER_CANARY_TIMEOUT_SECONDS`, default 10) and catches its own errors. A cycle that raises is logged and the loop goes on.
+- Paid probe (`GATEKEEPER_PAID_CANARY_TARGET` `{"name","url","amount_sompi","payment_mode"?}`, every `GATEKEEPER_PAID_CANARY_EVERY` cycles, default 12). It runs only when a SpendGuard and a `PaidProbe` are both wired, and `amount_sompi` may not exceed `GATEKEEPER_MAX_PER_CALL_SOMPI`.
+  - The probe is skipped, with no check recorded, when `remaining_daily_sompi < amount_sompi` or `reserve()` raises (`SpendCapExceededError` or any other error). Reaching the cap never crashes the loop or degrades the feed.
+  - `PaidProbeNotSentError` means nothing was sent, so the reservation is released.
+  - A response (2xx passes, any other status fails), any other exception, a timeout or a cancellation commits the reservation (`actual_sompi` = min(reported, reserved), `tx_id` if any). Undercounting is the unsafe direction.
+  - The memo is `gatekeeper_canary <payment_mode> <name>`. No `now=` is passed to SpendGuard methods.
+
+### Protocols (interfaces PR 2 consumes)
+```python
+class SpendGuardProtocol(Protocol):               # gatekeeper.canary; PR 1 SpendGuard, superset of PR 4's
+    def reserve(self, amount_sompi: int, *, memo: str = "") -> SpendReservationProtocol: ...   # .reservation_id
+    def commit(self, reservation_id: str, *, actual_sompi: int | None = None, tx_id: str | None = None) -> object: ...
+    def release(self, reservation_id: str) -> None: ...
+    def get_spend_summary(self) -> SpendSummaryProtocol: ...  # today_spent_sompi, remaining_daily_sompi, max_daily_sompi
+
+class L1ClientProtocol(Protocol):                 # gatekeeper.app; PR 1 L1DataClient
+    async def get_network_status(self) -> BaseModel: ...
+    async def get_fee_estimate(self) -> BaseModel: ...
+    async def get_address_summary(self, address: str) -> BaseModel: ...
+    async def get_tx_summary(self, tx_id: str) -> BaseModel: ...
+
+class RouterProtocol(Protocol):                   # gatekeeper.app
+    async def route(self, request: RouteRequest) -> BaseModel | Mapping[str, Any]: ...
+
+class PaidProbe(Protocol):                        # gatekeeper.canary
+    async def __call__(self, target: PaidCanaryTarget) -> PaidProbeOutcome: ...  # status_code, tx_id?, actual_sompi?
+```
+- `RouteRequest` is field for field PR 4's `RouteRequest`: `{method: GET|POST|PUT|PATCH|DELETE = GET, path: str = "", body: str | null, purpose: str (1..200) = "gatekeeper_route", max_spend_sompi: int > 0 | null}`. It is strict with `extra="forbid"`, uses the same path rules (no scheme, host or traversal), and refuses a body on GET.
+- `RouteResult` is `{provider_url, payment_mode: channel_voucher|prepaid|on_chain, amount_sompi, latency_ms, response_sha256, data}` and is revalidated before it is returned.
+- `CandidateRouterAdapter(smart_router, candidates)` adapts PR 4's `SmartRouter.route(request, candidates)` to `RouterProtocol`. It converts the request with `gatekeeper.router.RouteRequest.model_validate`.
+- Auto-wiring happens at startup when nothing is injected. The lifespan builds PR 1's `L1DataClient.from_settings(load_settings())` (closed on shutdown) and `SpendGuard(GATEKEEPER_DATA_DIR, max_per_call_sompi=..., max_daily_sompi=...)` when `gatekeeper.l1_data` / `gatekeeper.spend_guard` import. Without them, the L1 routes answer 503 and the paid canary stays off. No router and no `PaidProbe` are auto-wired yet.
+
+#### QA round 1 additions (GateKeeper PR 2)
+- **Staleness:** `status` is `offline` when the latest run in the 24 h window is older than `max(3 * canary_interval_seconds, 900)` seconds, so a dead canary never keeps reporting `healthy`. The latest run's checks, `uptime_24h_pct` and `last_24h_runs` are still reported.
+- **Free probes** stream the response and close it after reading the status and the `cf-mitigated` header; the body is never read, so an oversized target cannot exhaust memory.
+- **Request limits:** `POST /v1/gatekeeper/route` rejects `path` longer than 2048 characters and `body` larger than 65,536 UTF-8 bytes with 422. Any request larger than 131,072 bytes (declared or streamed) gets 413 `payload_too_large`.
+- **Error shape:** request validation errors answer 422 `{"error":"validation_error","message":...}` and HTTP errors answer `{"error":"not_found" | "method_not_allowed" | "payload_too_large" | "http_<status>","message":...}`. Neither echoes request input or exception detail. Trailing-slash redirects are off (`redirect_slashes=False`).
+- **Router error codes** are passed through only when raised by a `RouteError` / `SpendDeniedError` and matching `^[a-z][a-z0-9_]{0,63}$`; otherwise the answer is 502 `router_error` (or 429 `spend_guard_denied`).

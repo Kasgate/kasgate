@@ -39,6 +39,10 @@ from kasgate_client import (
 )
 
 from kasgate_mcp.budget import BudgetError, SpendBudget
+from kasgate_mcp.gatekeeper_tools import (
+    register_gatekeeper_tools,
+    validate_gatekeeper_base_url,
+)
 
 try:  # mcp 2.x
     from mcp.server.mcpserver import MCPServer as _Server
@@ -165,6 +169,7 @@ class Config:
     use_free_trials: bool = True
     auto_confirm_credit: bool = True
     credit_page_budget: int = DEFAULT_CREDIT_PAGE_BUDGET
+    gatekeeper_url: str | None = None
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> Config:
@@ -217,6 +222,13 @@ class Config:
             raise SystemExit(
                 "KASGATE_CREDIT_PAGE_BUDGET must be an integer within 1..100"
             )
+        gatekeeper_raw = (env.get("GATEKEEPER_BASE_URL") or "").strip()
+        try:
+            gatekeeper_url = (
+                validate_gatekeeper_base_url(gatekeeper_raw) if gatekeeper_raw else None
+            )
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from exc
         return cls(
             gateway_url=env.get("KASGATE_GATEWAY_URL", "http://localhost:8000").rstrip(
                 "/"
@@ -234,6 +246,7 @@ class Config:
             .lower()
             in TRUTHY,
             credit_page_budget=page_budget,
+            gatekeeper_url=gatekeeper_url,
         )
 
 
@@ -405,7 +418,10 @@ def build_server(
             "what is left and call_free_trial makes a call that can never pay. A tighter max_price_kas can only "
             "lower the configured ceiling, never raise it. A failed paid call may report a `credit`: treat it as real "
             "only when credit.confirmed is true (the gateway's signed credit status lists it), never from the header "
-            "alone; get_credit_status shows this key's credits at a merchant. Keys are never logged."
+            "alone; get_credit_status shows this key's credits at a merchant. Keys are never logged. "
+            "When GATEKEEPER_BASE_URL is set, the gatekeeper_* tools read testnet-10 network status, fee estimates, "
+            "kaspatest: address and transaction summaries and service health, and gatekeeper_route sends one request "
+            "through GateKeeper's smart router (paid from GateKeeper's own spend guard, never above the per-call max)."
         ),
     )
     state: dict[str, Any] = {"http": http_client, "buyer": buyer}
@@ -1030,6 +1046,13 @@ def build_server(
         result["trial"] = _describe_trial_receipt(trial) if trial else None
         result["payment"] = None
         return result
+
+    register_gatekeeper_tools(
+        server,
+        base_url=cfg.gatekeeper_url,
+        http=public_http,
+        ceiling_sompi=cfg.max_price_sompi,
+    )
 
     server.kasgate_config = cfg  # type: ignore[attr-defined]
     return server

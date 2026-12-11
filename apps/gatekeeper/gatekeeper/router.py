@@ -1,0 +1,452 @@
+"""GateKeeper smart router: pick the best paid 402 endpoint or KasRelay node for a request and pay for it.
+
+Testnet-10 only. The router never moves coins itself: an injected PaymentTransport signs and sends, and an injected
+SpendGuardProtocol holds the spend ledger. SpendGuardProtocol matches gatekeeper.spend_guard.SpendGuard exactly (sync
+reserve / commit / release keyed by reservation_id), so the SQLite-backed guard plugs in with no adapter. The router
+decides where and how to pay, enforces the per-call cap before every payment, and keeps every reservation balanced.
+
+Selection
+    Candidates on another network, unhealthy ones and ones whose cheapest usable payment mode is above the per-call
+    cap are dropped first. The rest are ranked by (cheapest usable amount, latency, payment-channel availability,
+    provider URL), so the order is total and deterministic.
+
+Payment modes, in fallback order per candidate
+    channel_voucher  a sub-cent RPC payment-channel voucher (channel_price_sompi if set, else price_sompi)
+    prepaid          a signed debit from a prepaid balance (price_sompi)
+    on_chain         a one-off on-chain payment (price_sompi)
+
+Reservation lifecycle (one reservation per attempt)
+    1. The amount is checked against the per-call cap and the circuit breaker, then
+       reserve(amount_sompi, memo=...) is called; the memo names the purpose, payment mode and target. Any exception
+       from reserve is a denial: nothing is sent and routing stops (fail closed).
+    2. The transport is awaited.
+    3. A 2xx response commits the reservation (actual_sompi and the transport's tx_id, if any) and becomes the
+       RouteResult.
+    4. PaymentNotSentError, or any other exception (cancellation included), releases the reservation.
+       PaymentNotSentError moves on to the next payment mode or candidate; anything else is re-raised.
+    5. PaymentSentError or a non-2xx response commits the reservation (the payment settled or may have been spent,
+       and undercounting the cap is the unsafe direction) and routing stops without paying anyone else.
+
+Transport contract: raise PaymentSentError whenever a payment may have been signed and broadcast and the delivery
+failed. Every other exception must mean that nothing was signed or sent.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import re
+import time
+from collections.abc import Callable, Sequence
+from typing import Annotated, Any, Final, Literal, Protocol, runtime_checkable
+from urllib.parse import unquote, urlsplit
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    StrictStr,
+    ValidationInfo,
+    field_validator,
+)
+
+__all__ = [
+    "NETWORK",
+    "PAYMENT_MODES",
+    "Candidate",
+    "PaymentMode",
+    "PaymentNotSentError",
+    "PaymentSentError",
+    "PaymentTransport",
+    "RouteError",
+    "RouteRequest",
+    "RouteResult",
+    "SmartRouter",
+    "SpendDeniedError",
+    "SpendGuardProtocol",
+    "SpendReservationProtocol",
+    "TransportResponse",
+    "rank_candidates",
+    "validate_provider_url",
+]
+
+NETWORK: Final = "kaspa:testnet-10"
+PaymentMode = Literal["channel_voucher", "prepaid", "on_chain"]
+CandidateKind = Literal["paid_402", "kasrelay_node"]
+HttpMethod = Literal["GET", "POST", "PUT", "PATCH", "DELETE"]
+PAYMENT_MODES: Final[tuple[PaymentMode, ...]] = ("channel_voucher", "prepaid", "on_chain")
+DEFAULT_MAX_ATTEMPTS: Final = 6
+DEFAULT_FAILURE_THRESHOLD: Final = 3
+MAX_PURPOSE_CHARS: Final = 200
+MAX_MEMO_CHARS: Final = 256  # gatekeeper.spend_guard.MAX_MEMO_LENGTH
+
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_TX_ID_RE = _SHA256_RE
+_BAD_CHARS = re.compile(r"[\x00-\x20\x7f\\]")
+_BAD_PATH_CHARS = re.compile(r"[\x00-\x1f\x7f\\#]")
+_STRICT = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+Sompi = Annotated[StrictInt, Field(ge=0)]
+PositiveSompi = Annotated[StrictInt, Field(gt=0)]
+LatencyMs = Annotated[float, Field(ge=0, allow_inf_nan=False)]
+
+
+class RouteError(Exception):
+    """No route could be paid for. code is a stable machine-readable reason."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(f"{code}: {message}")
+        self.code = code
+
+
+class SpendDeniedError(RouteError):
+    """The per-call cap, the circuit breaker or the spend guard refused the payment before anything was sent."""
+
+
+class PaymentNotSentError(Exception):
+    """Raised by a transport when nothing was signed or broadcast (for example a closed channel or an empty prepaid
+    balance). The reservation is released and the router falls back to the next payment mode or candidate."""
+
+
+class PaymentSentError(Exception):
+    """Raised by a transport when a payment settled or may have been sent but the delivery failed. The reservation is
+    committed (with tx_id when the transport knows it) and routing stops, so the buyer never pays a second provider
+    for the same request."""
+
+    def __init__(self, message: str, *, tx_id: str | None = None) -> None:
+        super().__init__(message)
+        self.tx_id = tx_id if tx_id is not None and _TX_ID_RE.fullmatch(tx_id) else None
+
+
+def validate_provider_url(url: str) -> str:
+    """Accept an absolute http or https URL with a host and no credentials, query, fragment or whitespace."""
+    if not isinstance(url, str) or not url or _BAD_CHARS.search(url):
+        raise ValueError("provider_url must be an absolute http(s) URL")
+    parts = urlsplit(url)
+    if parts.scheme not in {"http", "https"}:
+        raise ValueError("provider_url scheme must be http or https")
+    if not parts.hostname:
+        raise ValueError("provider_url must name a host")
+    if parts.username is not None or parts.password is not None or "@" in parts.netloc:
+        raise ValueError("provider_url must not carry credentials")
+    if "?" in url or "#" in url:
+        raise ValueError("provider_url must not carry a query or fragment")
+    try:
+        _ = parts.port
+    except ValueError as exc:
+        raise ValueError("provider_url has an invalid port") from exc
+    return url.rstrip("/")
+
+
+def _validate_request_path(path: str) -> str:
+    """A relative path below the provider URL: no scheme, host, traversal or control characters."""
+    if "://" in path or path.startswith("//") or _BAD_PATH_CHARS.search(path):
+        raise ValueError("path must be a relative URL path without scheme or host")
+    raw_path, _, query = path.partition("?")
+    segments = [segment for segment in raw_path.split("/") if segment]
+    for segment in segments:
+        decoded = unquote(unquote(segment))
+        if decoded in {".", ".."} or "/" in decoded or "\\" in decoded or "\x00" in decoded:
+            raise ValueError("path traversal segments are not allowed")
+    cleaned = "/".join(segments)
+    return f"{cleaned}?{query}" if query else cleaned
+
+
+class Candidate(BaseModel):
+    """One paid 402 endpoint or KasRelay node the router may use."""
+
+    model_config = _STRICT
+
+    provider_url: StrictStr
+    kind: CandidateKind
+    network: StrictStr = NETWORK
+    healthy: StrictBool
+    price_sompi: PositiveSompi
+    channel_price_sompi: PositiveSompi | None = None
+    latency_ms: LatencyMs
+    channel_available: StrictBool = False
+    prepaid_available: StrictBool = False
+    on_chain_available: StrictBool = True
+
+    @field_validator("provider_url")
+    @classmethod
+    def _url(cls, value: str) -> str:
+        return validate_provider_url(value)
+
+    def amount_for(self, mode: PaymentMode) -> int:
+        """What one call costs in this payment mode."""
+        if mode == "channel_voucher" and self.channel_price_sompi is not None:
+            return self.channel_price_sompi
+        return self.price_sompi
+
+    def modes(self) -> tuple[PaymentMode, ...]:
+        """The payment modes this candidate offers, in fallback order."""
+        offered = {
+            "channel_voucher": self.channel_available,
+            "prepaid": self.prepaid_available,
+            "on_chain": self.on_chain_available,
+        }
+        return tuple(mode for mode in PAYMENT_MODES if offered[mode])
+
+
+class RouteRequest(BaseModel):
+    """The call to route. max_spend_sompi can only lower the router's per-call cap, never raise it."""
+
+    model_config = _STRICT
+
+    method: HttpMethod = "GET"
+    path: StrictStr = ""
+    body: StrictStr | None = None
+    purpose: Annotated[StrictStr, Field(min_length=1, max_length=MAX_PURPOSE_CHARS)] = "gatekeeper_route"
+    max_spend_sompi: PositiveSompi | None = None
+
+    @field_validator("path")
+    @classmethod
+    def _path(cls, value: str) -> str:
+        return _validate_request_path(value.strip())
+
+    @field_validator("body")
+    @classmethod
+    def _body(cls, value: str | None, info: ValidationInfo) -> str | None:
+        if value is not None and info.data.get("method") == "GET":
+            raise ValueError("a GET request cannot carry a body")
+        return value
+
+
+class TransportResponse(BaseModel):
+    """What a transport got back from the provider after paying."""
+
+    model_config = _STRICT
+
+    status_code: Annotated[StrictInt, Field(ge=100, le=599)]
+    body: bytes
+    content_type: StrictStr = ""
+    tx_id: StrictStr | None = None
+
+    @field_validator("tx_id")
+    @classmethod
+    def _tx_id(cls, value: str | None) -> str | None:
+        if value is not None and not _TX_ID_RE.fullmatch(value):
+            raise ValueError("tx_id must be 64 lowercase hex characters")
+        return value
+
+
+class RouteResult(BaseModel):
+    """The paid, delivered response and how it was paid."""
+
+    model_config = _STRICT
+
+    provider_url: StrictStr
+    payment_mode: PaymentMode
+    amount_sompi: Sompi
+    latency_ms: LatencyMs
+    response_sha256: StrictStr
+    data: Any
+
+    @field_validator("provider_url")
+    @classmethod
+    def _url(cls, value: str) -> str:
+        return validate_provider_url(value)
+
+    @field_validator("response_sha256")
+    @classmethod
+    def _sha(cls, value: str) -> str:
+        if not _SHA256_RE.fullmatch(value):
+            raise ValueError("response_sha256 must be 64 lowercase hex characters")
+        return value
+
+
+@runtime_checkable
+class SpendReservationProtocol(Protocol):
+    """What reserve returns: gatekeeper.spend_guard.SpendReservation satisfies it."""
+
+    @property
+    def reservation_id(self) -> str: ...
+
+
+@runtime_checkable
+class SpendGuardProtocol(Protocol):
+    """The spend ledger the router reserves against; gatekeeper.spend_guard.SpendGuard satisfies it as is.
+
+    The methods are synchronous (the guard is an atomic SQLite ledger). reserve raises to deny the spend (for example
+    SpendCapExceededError). The router passes each reservation_id to exactly one of commit or release, once.
+    """
+
+    def reserve(self, amount_sompi: int, *, memo: str = "") -> SpendReservationProtocol: ...
+
+    def commit(self, reservation_id: str, *, actual_sompi: int | None = None, tx_id: str | None = None) -> object: ...
+
+    def release(self, reservation_id: str) -> None: ...
+
+
+@runtime_checkable
+class PaymentTransport(Protocol):
+    """Signs, pays and sends one request to one provider in one payment mode (see the module docstring)."""
+
+    async def send(
+        self, candidate: Candidate, mode: PaymentMode, amount_sompi: int, request: RouteRequest
+    ) -> TransportResponse: ...
+
+
+def _cheapest_amount(candidate: Candidate, cap: int) -> int | None:
+    affordable = [candidate.amount_for(mode) for mode in candidate.modes() if candidate.amount_for(mode) <= cap]
+    return min(affordable) if affordable else None
+
+
+def rank_candidates(candidates: Sequence[Candidate], cap_sompi: int) -> list[Candidate]:
+    """Healthy testnet-10 candidates with at least one payment mode within cap_sompi, best first."""
+    scored: list[tuple[int, float, int, str, Candidate]] = []
+    for candidate in candidates:
+        if candidate.network != NETWORK or not candidate.healthy:
+            continue
+        cheapest = _cheapest_amount(candidate, cap_sompi)
+        if cheapest is None:
+            continue
+        channel_rank = 0 if candidate.channel_available else 1
+        scored.append((cheapest, candidate.latency_ms, channel_rank, candidate.provider_url, candidate))
+    scored.sort(key=lambda item: item[:4])
+    return [item[4] for item in scored]
+
+
+def _parse_data(response: TransportResponse) -> Any:
+    if "json" in response.content_type.lower():
+        try:
+            return json.loads(response.body)
+        except ValueError:
+            pass
+    return response.body.decode("utf-8", errors="replace")
+
+
+def _strict_positive_int(value: object, name: str) -> int:
+    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+        raise ValueError(f"{name} must be a positive integer")
+    return value
+
+
+class SmartRouter:
+    """Route one request to the best candidate under a per-call cap, a circuit breaker and a spend guard."""
+
+    def __init__(
+        self,
+        spend_guard: SpendGuardProtocol,
+        transport: PaymentTransport,
+        *,
+        max_spend_per_call_sompi: int,
+        max_attempts: int = DEFAULT_MAX_ATTEMPTS,
+        failure_threshold: int = DEFAULT_FAILURE_THRESHOLD,
+        clock: Callable[[], float] = time.perf_counter,
+    ) -> None:
+        if not isinstance(spend_guard, SpendGuardProtocol):
+            raise TypeError("spend_guard must implement SpendGuardProtocol")
+        if not isinstance(transport, PaymentTransport):
+            raise TypeError("transport must implement PaymentTransport")
+        self._guard = spend_guard
+        self._transport = transport
+        self._cap = _strict_positive_int(max_spend_per_call_sompi, "max_spend_per_call_sompi")
+        self._max_attempts = _strict_positive_int(max_attempts, "max_attempts")
+        self._failure_threshold = _strict_positive_int(failure_threshold, "failure_threshold")
+        self._clock = clock
+        self._failures = 0
+
+    @property
+    def circuit_open(self) -> bool:
+        """True after failure_threshold consecutive paid-but-undelivered calls; every payment is then refused."""
+        return self._failures >= self._failure_threshold
+
+    def reset_circuit(self) -> None:
+        self._failures = 0
+
+    def effective_cap(self, request: RouteRequest) -> int:
+        if request.max_spend_sompi is None:
+            return self._cap
+        return min(self._cap, request.max_spend_sompi)
+
+    async def route(self, request: RouteRequest, candidates: Sequence[Candidate]) -> RouteResult:
+        """Pay the best candidate for request and return its delivered response (see the module docstring)."""
+        if not isinstance(request, RouteRequest):
+            raise TypeError("request must be a RouteRequest")
+        if any(not isinstance(candidate, Candidate) for candidate in candidates):
+            raise TypeError("candidates must be Candidate instances")
+        if not candidates:
+            raise RouteError("no_candidates", "no candidates were offered")
+        if self.circuit_open:
+            raise SpendDeniedError("circuit_open", "too many paid calls failed in a row; reset the circuit first")
+        cap = self.effective_cap(request)
+        on_network = [candidate for candidate in candidates if candidate.network == NETWORK]
+        if not on_network:
+            raise RouteError("wrong_network", f"no candidate is on {NETWORK}")
+        if not any(candidate.healthy for candidate in on_network):
+            raise RouteError("no_healthy_candidates", "every candidate is unhealthy")
+        ranked = rank_candidates(on_network, cap)
+        if not ranked:
+            raise RouteError("over_cap", f"every healthy candidate costs more than the per-call cap of {cap} sompi")
+
+        attempts = 0
+        for candidate in ranked:
+            for mode in candidate.modes():
+                amount = candidate.amount_for(mode)
+                if amount > cap:
+                    continue
+                if attempts >= self._max_attempts:
+                    raise RouteError("attempts_exhausted", f"stopped after {attempts} attempts")
+                attempts += 1
+                result = await self._attempt(request, candidate, mode, amount, cap)
+                if result is not None:
+                    return result
+        raise RouteError("all_attempts_failed", "no candidate accepted a payment")
+
+    async def _attempt(
+        self, request: RouteRequest, candidate: Candidate, mode: PaymentMode, amount: int, cap: int
+    ) -> RouteResult | None:
+        """One paid attempt. Returns None when nothing was sent and the next option may be tried."""
+        if self.circuit_open:
+            raise SpendDeniedError("circuit_open", "too many paid calls failed in a row; reset the circuit first")
+        if amount > cap:
+            raise SpendDeniedError("over_cap", f"{amount} sompi exceeds the per-call cap of {cap} sompi")
+        memo = f"{request.purpose} {mode} {candidate.provider_url}"[:MAX_MEMO_CHARS]
+        try:
+            reservation = self._guard.reserve(amount, memo=memo)
+            reservation_id = reservation.reservation_id
+        except Exception as exc:
+            raise SpendDeniedError("spend_guard_denied", f"{type(exc).__name__}: {exc}") from exc
+        if not isinstance(reservation_id, str) or not reservation_id:
+            raise SpendDeniedError("spend_guard_denied", "the spend guard returned no reservation_id")
+
+        # The guard calls are synchronous, so a cancellation cannot interrupt a commit or release half-way.
+        started = self._clock()
+        try:
+            response = await self._transport.send(candidate, mode, amount, request)
+        except PaymentNotSentError:
+            self._guard.release(reservation_id)
+            return None
+        except PaymentSentError as exc:
+            self._guard.commit(reservation_id, actual_sompi=amount, tx_id=exc.tx_id)
+            self._failures += 1
+            raise RouteError("delivery_failed", f"payment may have been sent: {exc}") from exc
+        except BaseException:
+            self._guard.release(reservation_id)
+            raise
+        elapsed = (self._clock() - started) * 1000.0
+        latency_ms = elapsed if math.isfinite(elapsed) and elapsed > 0 else 0.0
+
+        if not 200 <= response.status_code < 300:
+            self._guard.commit(reservation_id, actual_sompi=amount, tx_id=response.tx_id)
+            self._failures += 1
+            raise RouteError("delivery_failed", f"provider answered {response.status_code} after payment")
+
+        try:
+            result = RouteResult(
+                provider_url=candidate.provider_url,
+                payment_mode=mode,
+                amount_sompi=amount,
+                latency_ms=latency_ms,
+                response_sha256=hashlib.sha256(response.body).hexdigest(),
+                data=_parse_data(response),
+            )
+        finally:
+            self._guard.commit(reservation_id, actual_sompi=amount, tx_id=response.tx_id)
+        self._failures = 0
+        return result

@@ -1,0 +1,52 @@
+# KasGate GateKeeper (testnet-10 only). NOT applied anywhere yet: written for review.
+#
+# Reached only through the KasGate gateway: /p/gatekeeper/... -> nginx location /_gatekeeper/ (loopback / docker
+# allow-list) -> 127.0.0.1:8403 with the X-GateKeeper-Origin-Token header. The published port is loopback only.
+#
+# Variables (put them in a 0600 .env next to this file, or export them; nothing secret is written here):
+#   GATEKEEPER_ORIGIN_TOKEN         required, at least 32 chars; the paid routes fail closed (503) without it
+#   GATEKEEPER_DATA_HOST_DIR        host directory for health_feed.json and the spend ledger, owned by uid 10001
+#   KASPA_REST_URL                  testnet-10 REST API (default https://api-tn10.kaspa.org; mainnet is refused)
+#   CANARY_INTERVAL_SECONDS         canary cycle, default 300 (min 10)
+#   GATEKEEPER_CANARY_TARGETS       JSON list of free probes, e.g. [{"name":"gateway","url":"http://127.0.0.1:8000/healthz"}]
+#   GATEKEEPER_PAID_CANARY_TARGET   JSON paid probe {"name","url","amount_sompi"}; runs only once a PaidProbe is wired
+#   GATEKEEPER_MAX_PER_CALL_SOMPI / GATEKEEPER_MAX_DAILY_SOMPI   SpendGuard caps (defaults 1 KAS / 10 KAS)
+name: kasgate-gatekeeper
+
+services:
+  gatekeeper:
+    build:
+      context: .
+    image: kasgate-gatekeeper:local
+    container_name: kasgate-gatekeeper
+    restart: unless-stopped
+    environment:
+      KASPA_NETWORK: kaspa:testnet-10
+      KASPA_REST_URL: ${KASPA_REST_URL:-https://api-tn10.kaspa.org}
+      GATEKEEPER_DATA_DIR: /data
+      GATEKEEPER_ORIGIN_TOKEN: ${GATEKEEPER_ORIGIN_TOKEN:?set GATEKEEPER_ORIGIN_TOKEN}
+      GATEKEEPER_REQUIRE_ORIGIN_TOKEN: "true"
+      GATEKEEPER_CANARY_ENABLED: ${GATEKEEPER_CANARY_ENABLED:-true}
+      CANARY_INTERVAL_SECONDS: ${CANARY_INTERVAL_SECONDS:-300}
+      GATEKEEPER_CANARY_TARGETS: ${GATEKEEPER_CANARY_TARGETS:-[]}
+      GATEKEEPER_PAID_CANARY_TARGET: ${GATEKEEPER_PAID_CANARY_TARGET:-}
+      GATEKEEPER_PAID_CANARY_EVERY: ${GATEKEEPER_PAID_CANARY_EVERY:-12}
+      GATEKEEPER_MAX_PER_CALL_SOMPI: ${GATEKEEPER_MAX_PER_CALL_SOMPI:-100000000}
+      GATEKEEPER_MAX_DAILY_SOMPI: ${GATEKEEPER_MAX_DAILY_SOMPI:-1000000000}
+    volumes:
+      - ${GATEKEEPER_DATA_HOST_DIR:-./data}:/data
+    ports:
+      - "127.0.0.1:8403:8403"   # loopback only: nginx on the host is the only caller
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    pids_limit: 100
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
