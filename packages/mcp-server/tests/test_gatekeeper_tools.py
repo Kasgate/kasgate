@@ -70,12 +70,12 @@ def default_handler(request: httpx.Request) -> httpx.Response:
                 "low": 1.0,
             },
         )
-    if path.startswith("/v1/gatekeeper/addresses/"):
+    if path.startswith("/v1/gatekeeper/l1/address/"):
         return httpx.Response(
-            200, json={"address": path.split("/")[4], "balance_sompi": 5 * KAS}
+            200, json={"address": path.split("/")[5], "balance_sompi": 5 * KAS}
         )
-    if path.startswith("/v1/gatekeeper/transactions/"):
-        return httpx.Response(200, json={"tx_id": path.split("/")[4], "accepted": True})
+    if path.startswith("/v1/gatekeeper/l1/tx/"):
+        return httpx.Response(200, json={"tx_id": path.split("/")[5], "accepted": True})
     if path == GATEKEEPER_PATHS["health"]:
         return httpx.Response(200, json={"status": "ok"})
     if path == GATEKEEPER_PATHS["route"]:
@@ -137,7 +137,7 @@ async def test_network_status() -> None:
     result = structured(await call(server, "gatekeeper_network_status"))
     assert result["virtual_daa_score"] == 123
     assert [str(r.url) for r in recorder.requests] == [
-        f"{BASE}/v1/gatekeeper/network/status"
+        f"{BASE}/v1/gatekeeper/l1/network"
     ]
     assert recorder.requests[0].method == "GET"
 
@@ -145,7 +145,7 @@ async def test_network_status() -> None:
 async def test_fee_estimate() -> None:
     server, recorder = make()
     assert structured(await call(server, "gatekeeper_fee_estimate"))["priority"] == 2.0
-    assert str(recorder.requests[0].url) == f"{BASE}/v1/gatekeeper/fees/estimate"
+    assert str(recorder.requests[0].url) == f"{BASE}/v1/gatekeeper/l1/fees"
 
 
 async def test_health() -> None:
@@ -161,10 +161,7 @@ async def test_address_summary(address: str) -> None:
         await call(server, "gatekeeper_address_summary", {"address": address})
     )
     assert result["address"] == address
-    assert (
-        str(recorder.requests[0].url)
-        == f"{BASE}/v1/gatekeeper/addresses/{address}/summary"
-    )
+    assert str(recorder.requests[0].url) == f"{BASE}/v1/gatekeeper/l1/address/{address}"
 
 
 @pytest.mark.parametrize(
@@ -195,10 +192,7 @@ async def test_tx_summary() -> None:
     server, recorder = make()
     result = structured(await call(server, "gatekeeper_tx_summary", {"tx_id": TX_ID}))
     assert result == {"tx_id": TX_ID, "accepted": True}
-    assert (
-        str(recorder.requests[0].url)
-        == f"{BASE}/v1/gatekeeper/transactions/{TX_ID}/summary"
-    )
+    assert str(recorder.requests[0].url) == f"{BASE}/v1/gatekeeper/l1/tx/{TX_ID}"
 
 
 @pytest.mark.parametrize(

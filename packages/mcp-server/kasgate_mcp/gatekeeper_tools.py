@@ -43,10 +43,10 @@ GATEKEEPER_TOOLS: Final = frozenset(
     }
 )
 GATEKEEPER_PATHS: Final = {
-    "network_status": "/v1/gatekeeper/network/status",
-    "fee_estimate": "/v1/gatekeeper/fees/estimate",
-    "address_summary": "/v1/gatekeeper/addresses/{address}/summary",
-    "tx_summary": "/v1/gatekeeper/transactions/{tx_id}/summary",
+    "network_status": "/v1/gatekeeper/l1/network",
+    "fee_estimate": "/v1/gatekeeper/l1/fees",
+    "address_summary": "/v1/gatekeeper/l1/address/{address}",
+    "tx_summary": "/v1/gatekeeper/l1/tx/{tx_id}",
     "health": "/v1/gatekeeper/health",
     "route": "/v1/gatekeeper/route",
 }
