@@ -5,7 +5,10 @@ real verifier, not against a re-implementation."""
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import json
+import sys
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -22,6 +25,20 @@ from app.channels.errors import ChannelError
 from conftest import MERCHANT_KEY, OTHER_KEY, PAYER_KEY, TREASURY
 
 from kasgate_client.channel_protocol import xonly_pubkey_hex
+
+
+def _load_open_vector_module() -> Any:
+    """The pure-Python BIP-340 reference + open-message builder of the shared vector generator (independent of the SDK)."""
+    path = Path(__file__).with_name("vectors") / "gen_channel_open_v1.py"
+    spec = importlib.util.spec_from_file_location("gen_channel_open_v1", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["gen_channel_open_v1"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+OPEN_REF = _load_open_vector_module()
 
 BUYER_KEY = PAYER_KEY
 BUYER_PUB = xonly_pubkey_hex(kaspa.PrivateKey(BUYER_KEY))
@@ -147,6 +164,10 @@ class FakeGateway:
         self.voucher_tweak: dict[
             str, Any
         ] = {}  # fields to overwrite in the served voucher (inconsistency tests)
+        self.open_bodies: list[dict[str, Any]] = []  # every POST /v1/channels body
+        self.open_tweak: dict[
+            str, Any
+        ] = {}  # fields to overwrite/remove (None removes) in the 201 and 409 channel_exists answers
 
     def client(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(
@@ -171,13 +192,30 @@ class FakeGateway:
 
     async def _open(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
-        assert set(body) == {
+        self.open_bodies.append(body)
+        assert set(body) - {"merchant_pubkey"} == {
             "slug",
             "funding_txid",
             "output_index",
             "buyer_pubkey",
             "capacity_sompi",
+            "buyer_sig",
+            "expected_price_sompi",
         }
+        # the gateway side: verify buyer_sig over merchant_pubkey EXACTLY as sent, then the expected price
+        digest = OPEN_REF.open_digest(OPEN_REF.open_message(body))
+        if not OPEN_REF.schnorr_verify(
+            digest,
+            bytes.fromhex(body["buyer_pubkey"]),
+            bytes.fromhex(body["buyer_sig"]),
+        ):
+            return httpx.Response(
+                422, json={"error": "bad_signature", "message": "buyer_sig"}
+            )
+        if body["expected_price_sompi"] != self.params.price_sompi:
+            return httpx.Response(
+                422, json={"error": "price_mismatch", "message": "price changed"}
+            )
         buyer = bytes.fromhex(body["buyer_pubkey"])
         spk = expected_script_public_key(self.params, buyer).hex()
         for items in self.chain.utxo_sets.values():
@@ -200,6 +238,20 @@ class FakeGateway:
                             422, json={"error": "amount_mismatch", "message": "amount"}
                         )
                     covenant = item["utxoEntry"]["covenantId"]
+                    if covenant in self.channels:
+                        return httpx.Response(
+                            409,
+                            json=self._tweaked(
+                                {
+                                    "error": "channel_exists",
+                                    "message": "already registered",
+                                    "slug": self.channels[covenant]["slug"],
+                                    "price_sompi": self.channels[covenant][
+                                        "price_sompi"
+                                    ],
+                                }
+                            ),
+                        )
                     self.channels[covenant] = {
                         "covenant_id": covenant,
                         "slug": body["slug"],
@@ -214,13 +266,29 @@ class FakeGateway:
                         "last_voucher_sig": None,
                         "merchant_pubkey": self.params.merchant_pubkey,
                         "script_public_key": spk,
+                        "price_sompi": self.params.price_sompi,
                     }
                     return httpx.Response(
-                        201, json={"channel_id": self.channel_id_override or covenant}
+                        201,
+                        json=self._tweaked(
+                            {
+                                "channel_id": self.channel_id_override or covenant,
+                                "slug": body["slug"],
+                                "price_sompi": self.params.price_sompi,
+                            }
+                        ),
                     )
         return httpx.Response(
             409, json={"error": "not_found_retry", "message": "not yet"}
         )
+
+    def _tweaked(self, answer: dict[str, Any]) -> dict[str, Any]:
+        for key, value in self.open_tweak.items():
+            if value is None:
+                answer.pop(key, None)
+            else:
+                answer[key] = value
+        return answer
 
     def _snapshot(self, ch: dict[str, Any]) -> ChannelSnapshot:
         return ChannelSnapshot(

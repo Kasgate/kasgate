@@ -116,14 +116,19 @@ async def test_open_compiles_funds_a_covenant_and_registers(env: Env) -> None:
     ]
 
 
-
 async def test_register_treats_channel_exists_as_idempotent_success(env: Env) -> None:
     original = env.gw._open
 
     async def already_exists(request: httpx.Request) -> httpx.Response:
         await original(request)
         return httpx.Response(
-            409, json={"error": "channel_exists", "message": "already registered"}
+            409,
+            json={
+                "error": "channel_exists",
+                "message": "already registered",
+                "slug": SLUG,  # the recorded channel's slug and price, as the signed-open gateway reports them
+                "price_sompi": PRICE,
+            },
         )
 
     env.gw._open = already_exists  # type: ignore[method-assign]

@@ -190,7 +190,9 @@ async def run_case(case: dict[str, Any]) -> dict[str, Any]:
             json={
                 "channel_id": chain.submitted.to_dict()["outputs"][0]["covenant"][
                     "covenantId"
-                ]
+                ],
+                "slug": body["slug"],
+                "price_sompi": PARAMS["price_sompi"],
             },
         )
 
@@ -211,6 +213,12 @@ async def run_case(case: dict[str, Any]) -> dict[str, Any]:
     pub = record.buyer_pubkey
     redeem_hex = redeem_script(params, pub).hex()
     change = tx["outputs"][1]["value"]
+    # The Python SDK now signs the registration (`buyer_sig`, random aux data, so not reproducible) and sends
+    # `expected_price_sompi`; the JS client does not yet, so this parity vector keeps the legacy five-field body.
+    # The signed fields are checked in packages/buyer-sdk/tests/test_channels_open_signature.py.
+    signed_body = dict(posted[0])
+    assert len(signed_body.pop("buyer_sig")) == 128
+    assert signed_body.pop("expected_price_sompi") == PARAMS["price_sompi"]
     return {
         "name": case["name"],
         "capacity_sompi": case["capacity_sompi"],
@@ -230,7 +238,7 @@ async def run_case(case: dict[str, Any]) -> dict[str, Any]:
             "change_sompi": change,
             "tx_without_signatures": tx_norm,
             "signature_shape": signature_shape,
-            "register_body": posted[0],
+            "register_body": signed_body,
             "record": {
                 "status": record.status,
                 "funding_txid": record.funding_txid,

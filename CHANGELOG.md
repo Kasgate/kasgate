@@ -4,6 +4,16 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
 
 ## Unreleased
 
+### Changed: buyer SDK signs channel registration and checks the registration answer (Python, testnet-10)
+
+- `ChannelBuyer.open` and `register` send `buyer_sig` (BIP-340 over the `KasGate-Channel-Open-v1` digest of the open
+  message: domain, network, slug, funding outpoint, buyer key, capacity and `merchant_pubkey` as sent, empty when absent)
+  and `expected_price_sompi` (the price from `GET /v1/channels/params`) in `POST /v1/channels`. A `201` must answer
+  `{channel_id, slug, price_sompi}` and a `409 channel_exists` must carry the recorded `slug` and `price_sompi`; both
+  have to equal the requested slug and the params price, otherwise the SDK raises `ChannelProtocolError` before signing
+  any voucher and keeps the funded channel for a refund. Shared vectors: `packages/buyer-sdk/tests/vectors/channel_open_v1.json`.
+  Lands together with the gateway change that requires `buyer_sig`; the JS client is not updated yet.
+
 ### Changed: Private 402 wording on the web (testnet-10)
 
 - The Private 402 guide, the dashboard endpoint form and the `private_unsupported` message no longer say Private 402 is limited to prepaid-only endpoints. Private 402 can be turned on for any fixed-price KAS endpoint, prepaid only or accepting on-chain payments; USD-priced and metered endpoints are still refused. The guide now shows the on-chain paid private call for Python and JavaScript, next to the Python prepaid example.

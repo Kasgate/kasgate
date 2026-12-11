@@ -20,6 +20,7 @@ import base64
 import binascii
 import hashlib
 import json
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Any, Final, Literal
@@ -37,6 +38,9 @@ COMPILER_VERSION: Final = (
     "kaspa==2.1.0 bundled SilverScript (byte-identical to silverc v1.0.2 @7eb0463)"
 )
 VOUCHER_TAG: Final = "KasGate-Channel-Voucher-v1"
+OPEN_TAG: Final = "KasGate-Channel-Open-v1"
+OPEN_DOMAIN: Final = "kasgate-channel-open-v1"
+OPEN_NETWORK_LINE: Final = "testnet-10"
 HEADER_CHANNEL_VOUCHER: Final = "X-KasGate-Channel-Voucher"
 CHANNEL_SCHEME: Final = "kasgate-channel-v1"
 CHANNEL_REJECTED: Final = "channel_payment_rejected"
@@ -55,6 +59,11 @@ REFUND_DISPATCH_TAG: Final = bytes.fromhex("17a2027b")
 
 TESTNET_NAMES: Final = frozenset({"testnet-10", "kaspa:testnet-10"})
 MAINNET_NAMES: Final = frozenset({"mainnet", "kaspa:mainnet"})
+
+SLUG_RE: Final = re.compile(
+    r"^[a-z0-9](?:[a-z0-9-]{1,62}[a-z0-9])$"
+)  # the gateway's SLUG_RE
+_HEX32_RE: Final = re.compile(r"^[0-9a-f]{64}$")
 
 Hex32 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 Hex64 = Annotated[str, Field(pattern=r"^[0-9a-f]{128}$")]
@@ -102,7 +111,11 @@ class ChannelParams(BaseModel):
 
 
 class ChannelOpenRequest(BaseModel):
-    """Body of `POST /v1/channels` (gateway `ChannelOpenIn`, extra=forbid)."""
+    """Body of `POST /v1/channels` (gateway `ChannelOpenIn`, extra=forbid).
+
+    `buyer_sig` is the BIP-340 signature of `channel_open_digest` over exactly the other fields of this body (build it
+    with `ChannelOpenRequest.signed`); `merchant_pubkey` and `expected_price_sompi` are optional and are left out of
+    the JSON when `None` (`model_dump(mode="json", exclude_none=True)`)."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -111,12 +124,60 @@ class ChannelOpenRequest(BaseModel):
     output_index: Annotated[int, Field(ge=0, le=2**32 - 1)]
     buyer_pubkey: Hex32
     capacity_sompi: Annotated[int, Field(ge=1, le=MAX_SCRIPT_INT)]
+    buyer_sig: Hex64
+    merchant_pubkey: Hex32 | None = None
+    expected_price_sompi: PositiveSompi | None = None
+
+    @classmethod
+    def signed(
+        cls,
+        key: kaspa.PrivateKey,
+        *,
+        slug: str,
+        funding_txid: str,
+        output_index: int,
+        buyer_pubkey: str,
+        capacity_sompi: int,
+        merchant_pubkey: str | None = None,
+        expected_price_sompi: int | None = None,
+    ) -> ChannelOpenRequest:
+        """The request with `buyer_sig` computed over exactly the fields it carries (including `merchant_pubkey`)."""
+        if xonly_pubkey_hex(key) != buyer_pubkey:
+            raise ChannelProtocolError(
+                "buyer_pubkey is not the public key of the signing key"
+            )
+        digest = channel_open_digest(
+            slug,
+            funding_txid,
+            output_index,
+            buyer_pubkey,
+            capacity_sompi,
+            merchant_pubkey,
+        )
+        return cls(
+            slug=slug,
+            funding_txid=funding_txid,
+            output_index=output_index,
+            buyer_pubkey=buyer_pubkey,
+            capacity_sompi=capacity_sompi,
+            buyer_sig=sign_digest_bip340(digest, key).hex(),
+            merchant_pubkey=merchant_pubkey,
+            expected_price_sompi=expected_price_sompi,
+        )
+
+    def to_json_body(self) -> dict[str, Any]:
+        return self.model_dump(mode="json", exclude_none=True)
 
 
 class ChannelOpenResponse(BaseModel):
+    """`201` answer of `POST /v1/channels`. `slug` and `price_sompi` are optional here only so that a gateway that
+    omits them is reported by the buyer with a clear error instead of a parse failure."""
+
     model_config = ConfigDict(extra="ignore", frozen=True)
 
     channel_id: Hex32
+    slug: Any = None  # any JSON value: the buyer compares it strictly (a non-string is a mismatch)
+    price_sompi: Any = None
 
 
 class Voucher(BaseModel):
@@ -231,6 +292,80 @@ def voucher_digest(
         tag_hash
         + tag_hash
         + voucher_message(network_byte, covenant_id, sequence, settled_sompi)
+    ).digest()
+
+
+def channel_open_message(
+    slug: str,
+    funding_txid: str,
+    output_index: int,
+    buyer_pubkey: str,
+    capacity_sompi: int,
+    merchant_pubkey: str | None = None,
+) -> bytes:
+    """Message signed by the buyer to register a channel (`POST /v1/channels` `buyer_sig`): eight lines joined by LF,
+    no trailing LF: `kasgate-channel-open-v1`, `testnet-10`, slug, funding_txid, output_index (decimal), buyer_pubkey,
+    capacity_sompi (decimal) and merchant_pubkey (64 lowercase hex exactly as the request sends it, or an EMPTY line
+    when the request carries none). Every field is validated so that no value can contain an LF."""
+    if not isinstance(slug, str) or SLUG_RE.fullmatch(slug) is None:
+        raise ChannelProtocolError(
+            "slug must match ^[a-z0-9](?:[a-z0-9-]{1,62}[a-z0-9])$"
+        )
+    for name, value in (("funding_txid", funding_txid), ("buyer_pubkey", buyer_pubkey)):
+        if not isinstance(value, str) or _HEX32_RE.fullmatch(value) is None:
+            raise ChannelProtocolError(f"{name} must be 64 lowercase hex characters")
+    if merchant_pubkey is not None and (
+        not isinstance(merchant_pubkey, str)
+        or _HEX32_RE.fullmatch(merchant_pubkey) is None
+    ):
+        raise ChannelProtocolError(
+            "merchant_pubkey must be 64 lowercase hex characters"
+        )
+    for name, number, low, high in (
+        ("output_index", output_index, 0, 2**32 - 1),
+        ("capacity_sompi", capacity_sompi, 1, MAX_SCRIPT_INT),
+    ):
+        if (
+            isinstance(number, bool)
+            or not isinstance(number, int)
+            or not low <= number <= high
+        ):
+            raise ChannelProtocolError(f"{name} must be an integer in {low}..{high}")
+    lines = (
+        OPEN_DOMAIN,
+        OPEN_NETWORK_LINE,
+        slug,
+        funding_txid,
+        str(output_index),
+        buyer_pubkey,
+        str(capacity_sompi),
+        "" if merchant_pubkey is None else merchant_pubkey,
+    )
+    return "\n".join(lines).encode("ascii")
+
+
+def channel_open_digest(
+    slug: str,
+    funding_txid: str,
+    output_index: int,
+    buyer_pubkey: str,
+    capacity_sompi: int,
+    merchant_pubkey: str | None = None,
+) -> bytes:
+    """`SHA256(SHA256(tag) || SHA256(tag) || message)` with tag `KasGate-Channel-Open-v1` (same construction as
+    `voucher_digest`; the distinct tag keeps open signatures and vouchers apart)."""
+    tag_hash = hashlib.sha256(OPEN_TAG.encode("ascii")).digest()
+    return hashlib.sha256(
+        tag_hash
+        + tag_hash
+        + channel_open_message(
+            slug,
+            funding_txid,
+            output_index,
+            buyer_pubkey,
+            capacity_sompi,
+            merchant_pubkey,
+        )
     ).digest()
 
 
