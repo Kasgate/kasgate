@@ -18,6 +18,7 @@ from typing import Final
 from app.bip340 import sign_schnorr
 from app.covenants._common import (
     DUMMY_SPK,
+    MAX_FEE_BASE_SOMPI,
     MAX_MINER_FEE_SOMPI,
     MIN_OUT,
     NETWORK_BYTE,
@@ -28,7 +29,7 @@ from app.covenants._common import (
     load_pinned_source,
     p2sh_address,
     p2sh_script_public_key,
-    require_bytes,
+    require_covenant_id,
     require_int,
     require_signature,
     require_tn10,
@@ -41,7 +42,7 @@ from app.covenants._common import (
 )
 
 SOURCE_PATH: Final = Path(__file__).with_name("streaming_vault.sil")
-SOURCE_SHA256: Final = "5ec27e0d4d441186fe4890b83cb1e09374be662b83d380846895f47ba8cecdfe"
+SOURCE_SHA256: Final = "26a1770f8b69b3e5d3d56fc381dde1049f34034263db624f35a0fbdc2ad06c3a"
 SOURCE: Final = load_pinned_source(SOURCE_PATH, SOURCE_SHA256)
 DISPATCH_TAGS: Final = MappingProxyType(
     {
@@ -53,7 +54,7 @@ DISPATCH_TAGS: Final = MappingProxyType(
 STREAMING_TAG: Final = "KasGate-Streaming-Vault-v1"
 STREAMING_TAG_HASH: Final = hashlib.sha256(STREAMING_TAG.encode("ascii")).digest()
 TIMEOUT_AGE_DAA: Final = 864_000
-"""TN10 default buyer-refund age (~24h at 10 BPS). TN10-only; mainnet value reserved for Kyle."""
+"""TN10 default buyer-refund age (~24h at 10 BPS). TN10-only; mainnet value reserved for mainnet launch."""
 
 check_dispatch_tags("streaming_vault.sil", SOURCE, [bytes(32), bytes(32), DUMMY_SPK, NETWORK_BYTE, 1, 1], DISPATCH_TAGS)
 
@@ -118,14 +119,14 @@ def batch_voucher_digest(
 ) -> bytes:
     """The exact 32-byte digest the buyer signs and `batch_close` recomputes on-chain."""
     net = require_tn10(network)
-    cov = require_bytes("covenant_id", covenant_id, 32)
+    cov = require_covenant_id(covenant_id)
     return tagged_digest(
         STREAMING_TAG_HASH,
         net,
         cov,
         u64le("sequence", sequence),
         u64le("batch_calls", batch_calls),
-        u64le("settled_sompi", settled_sompi),
+        u64le("settled_sompi", require_int("settled_sompi", settled_sompi, maximum=MAX_FEE_BASE_SOMPI)),
     )
 
 
@@ -176,12 +177,12 @@ def verify_streaming_batch_voucher(
     fee / MIN_OUT math, optional capacity and monotonicity against the previously accepted voucher, then Schnorr.
     """
     net = require_tn10(network)
-    cov = require_bytes("covenant_id", covenant_id, 32)
+    cov = require_covenant_id(covenant_id)
     buyer = require_xonly_pubkey("buyer_pubkey", buyer_pubkey)
     sig = require_signature("signature", signature)
     seq = require_int("sequence", sequence, minimum=1)
     calls = require_int("batch_calls", batch_calls, minimum=1)
-    settled = require_int("settled_sompi", settled_sompi, minimum=1)
+    settled = require_int("settled_sompi", settled_sompi, minimum=1, maximum=MAX_FEE_BASE_SOMPI)
     if previous_sequence is not None:
         prev = require_int("previous_sequence", previous_sequence)
         if seq <= prev:

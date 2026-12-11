@@ -7,24 +7,33 @@ channel research harness does) and exercise every other require, including the C
 
 import dataclasses
 import hashlib
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import kaspa.experimental.silverscript as silverscript
 import pytest
-from kaspa import Address
+from kaspa import Address, PrivateKey
 from pydantic import ValidationError
 
 from app.bip340 import public_key_from_secret, sign_schnorr
 from app.covenants import (
+    CLOSE_CUTOFF_BUFFER_DAA,
+    MAX_AGE_DAA,
+    MAX_FEE_BASE_SOMPI,
     MAX_MINER_FEE_SOMPI,
     MIN_OUT,
     MIN_STAKE_SOMPI,
+    MIN_STREAMING_TIMEOUT_AGE_DAA,
+    MIN_UNBOND_AGE_DAA,
+    MIN_VOUCHER_EXPIRY_AGE_DAA,
     NETWORK_BYTE,
     UNBOND_AGE_DAA,
     CovenantError,
     _common,
+    accepting_until_age,
     batch_voucher_digest,
+    close_cutoff_reached,
     covenant_fee,
     equivocation_digest,
     get_covenant_params,
@@ -36,7 +45,11 @@ from app.covenants import (
     streaming,
     streaming_vault_address,
     transfer_digest,
-    unbond_allowed,
+    validate_slash_spk,
+    validate_staking_unbond_age,
+    validate_streaming_timeout,
+    validate_vault_ages,
+    validate_voucher_expiry,
     verify_equivocation_proof,
     verify_streaming_batch_voucher,
     verify_voucher_redemption,
@@ -44,7 +57,15 @@ from app.covenants import (
     voucher,
     voucher_address,
 )
-from app.covenants.staking import sign_epoch_payload
+from app.covenants.staking import (
+    MIN_STAKE_FUNDING_SOMPI,
+    STATE_ACTIVE,
+    STATE_UNBONDING,
+    complete_unbond_allowed,
+    initiate_unbond_min_output,
+    sign_epoch_payload,
+    slash_min_output,
+)
 from app.covenants.streaming import coop_close_figures, refund_min_output, sign_streaming_batch_voucher
 from app.covenants.voucher import sign_voucher_redemption, sign_voucher_transfer
 
@@ -79,13 +100,13 @@ def _xonly_ok(key: bytes) -> bool:
 assert not _xonly_ok(NOT_ON_CURVE)
 
 EXPECTED_SHA256 = {
-    streaming: "5ec27e0d4d441186fe4890b83cb1e09374be662b83d380846895f47ba8cecdfe",
-    staking: "e1daf5d3932e617635501af24705e800cc5e4c84cf92c509dc910fafdda27b41",
-    voucher: "6b4694f5cb81c4c54d95f160ede31ccfd32f0bf7af4f90ba2434b16c7c07dbb9",
+    streaming: "26a1770f8b69b3e5d3d56fc381dde1049f34034263db624f35a0fbdc2ad06c3a",
+    staking: "50930588abf0d1dc9954075f43a34a3645fd2ac08af303a863e236cd67369f3a",
+    voucher: "a123d0a5bd1269e37a85d1fc965191708885113c31b0ba49a62cfb1840d2273a",
 }
 EXPECTED_TAGS = {
     streaming: {"batch_close": "b7c1c244", "coop_close": "40e42997", "refund": "17a2027b"},
-    staking: {"slash": "1f7136c5", "unbond": "cd116663"},
+    staking: {"complete_unbond": "2f89f52f", "initiate_unbond": "a7245ce3", "slash": "1f7136c5"},
     voucher: {"redeem": "699e356e", "redeem_delegated": "0e3c104e", "refund": "17a2027b"},
 }
 MODULES = [streaming, staking, voucher]
@@ -153,7 +174,7 @@ def test_tampered_source_is_refused(module: Any, tmp_path: Path) -> None:
 def test_dispatch_tags_pinned_and_checked(module: Any) -> None:
     assert {k: v.hex() for k, v in module.DISPATCH_TAGS.items()} == EXPECTED_TAGS[module]
     ctor: list[Any] = (
-        [bytes(32), _common.DUMMY_SPK, NETWORK_BYTE, 1, 1, 1]
+        [bytes(32), _common.DUMMY_SPK, NETWORK_BYTE, 1, 1, 1, 0]
         if module is staking
         else [bytes(32), bytes(32), _common.DUMMY_SPK, NETWORK_BYTE, 1, 1]
     )
@@ -332,8 +353,7 @@ def test_constructor_validation() -> None:
     with pytest.raises(CovenantError, match="below_min_out"):
         staking.redeem_script(BUYER, TREASURY, min_stake_sompi=MIN_OUT, max_miner_fee=1)
     p2sh = streaming_vault_address(BUYER, SELLER, TREASURY)
-    with pytest.raises(CovenantError, match="P2PK"):
-        staking.tn10_slash_script_public_key(p2sh)
+    assert staking.tn10_slash_script_public_key(p2sh)[2:3] == b"\xaa"  # P2SH burn / treasury SPK is allowed
     with pytest.raises(CovenantError, match="bad_pubkey"):
         streaming.redeem_script(NOT_ON_CURVE, SELLER, TREASURY)
 
@@ -515,7 +535,8 @@ def verify_proof(**overrides: Any) -> staking.EquivocationProof:
 def test_staking_tn10_defaults() -> None:
     assert staking.MIN_STAKE_SOMPI == 1_000_000_000
     assert staking.UNBOND_AGE_DAA == 36_000
-    assert unbond_allowed(utxo_age_daa=36_000) and not unbond_allowed(utxo_age_daa=35_999)
+    assert staking.STATE_ACTIVE == 0 and staking.STATE_UNBONDING == 1
+    assert MIN_STAKE_FUNDING_SOMPI == MIN_STAKE_SOMPI + MAX_MINER_FEE_SOMPI
     assert staking.tn10_slash_script_public_key(TREASURY) == treasury_spk()
 
 
@@ -556,8 +577,18 @@ def test_staking_rejections(overrides: dict[str, Any], code: str) -> None:
     assert exc.value.code == code
 
 
-def staking_ctor() -> list[Any]:
-    return [BUYER, treasury_spk(), NETWORK_BYTE, MIN_STAKE_SOMPI, UNBOND_AGE_DAA, MAX_MINER_FEE_SOMPI]
+def staking_ctor(state: int = STATE_ACTIVE, network: bytes = NETWORK_BYTE, slash_spk: bytes | None = None) -> list[Any]:
+    spk = slash_spk if slash_spk is not None else treasury_spk()
+    return [BUYER, spk, network, MIN_STAKE_SOMPI, UNBOND_AGE_DAA, MAX_MINER_FEE_SOMPI, state]
+
+
+def stake_input(
+    value: int = MIN_STAKE_SOMPI, *, state: int = STATE_ACTIVE, age: int = 0, cov: bytes | None = COV
+) -> dict[str, Any]:
+    inp: dict[str, Any] = {"utxo_value": value, "sequence": age, "state": {"state": state}}
+    if cov is not None:
+        inp["covenant_id"] = cov.hex()
+    return inp
 
 
 def slash(
@@ -567,15 +598,53 @@ def slash(
     pb: bytes = PAYLOAD_B,
     stake: int = MIN_STAKE_SOMPI,
     outputs: list[dict[str, Any]] | None = None,
+    state: int = STATE_ACTIVE,
+    age: int = 0,
+    ctor: list[Any] | None = None,
+    inputs: list[dict[str, Any]] | None = None,
 ) -> str | None:
     scenario = {
-        "inputs": [{"utxo_value": stake, "covenant_id": COV.hex(), "sequence": 0}],
+        "inputs": inputs if inputs is not None else [stake_input(stake, state=state, age=age)],
         "outputs": outputs
         if outputs is not None
         else [{"value": stake - MAX_MINER_FEE_SOMPI, "script": out_script(treasury_spk())}],
     }
     args = [sig_a or epoch_sig(PAYLOAD_A), sig_b or epoch_sig(pb), EPOCH, PAYLOAD_A, pb]
-    return run(staking, "slash", args, staking_ctor(), scenario)
+    return run(staking, "slash", args, ctor if ctor is not None else staking_ctor(state), scenario)
+
+
+def unbonding_output(value: int, *, state: int = STATE_UNBONDING, cov: bytes | None = COV) -> dict[str, Any]:
+    out: dict[str, Any] = {"value": value, "state": {"state": state}}
+    if cov is not None:
+        out["covenant_id"] = cov.hex()
+        out["authorizing_input"] = 0
+    return out
+
+
+STAKE = MIN_STAKE_FUNDING_SOMPI
+
+
+def initiate(
+    *,
+    state: int = STATE_ACTIVE,
+    stake: int = STAKE,
+    outputs: list[dict[str, Any]] | None = None,
+    ctor: list[Any] | None = None,
+    inputs: list[dict[str, Any]] | None = None,
+) -> str | None:
+    scenario = {
+        "inputs": inputs if inputs is not None else [stake_input(stake, state=state)],
+        "outputs": outputs if outputs is not None else [unbonding_output(stake - MAX_MINER_FEE_SOMPI)],
+    }
+    return run(staking, "initiate_unbond", [DUMMY_TX_SIG], ctor if ctor is not None else staking_ctor(state), scenario)
+
+
+def complete(*, state: int, age: int, inputs: list[dict[str, Any]] | None = None) -> str | None:
+    scenario = {
+        "inputs": inputs if inputs is not None else [stake_input(STAKE, state=state, age=age)],
+        "outputs": [{"value": STAKE - MAX_MINER_FEE_SOMPI, "script": out_script(p2pk(BUYER))}],
+    }
+    return run(staking, "complete_unbond", [DUMMY_TX_SIG], staking_ctor(state), scenario)
 
 
 def test_staking_onchain_parity() -> None:
@@ -601,16 +670,102 @@ def test_staking_onchain_parity() -> None:
     assert slash(stake=MIN_STAKE_SOMPI + MIN_OUT, outputs=split) == "require(tx.outputs.length == 1);"
 
 
-def test_staking_unbond_age() -> None:
-    def unbond(age: int) -> str | None:
-        scenario = {
-            "inputs": [{"utxo_value": MIN_STAKE_SOMPI, "covenant_id": COV.hex(), "sequence": age}],
-            "outputs": [{"value": MIN_STAKE_SOMPI - MAX_MINER_FEE_SOMPI, "script": out_script(p2pk(BUYER))}],
-        }
-        return run(staking, "unbond", [DUMMY_TX_SIG], staking_ctor(), scenario)
+def test_staking_two_phase_active_state() -> None:
+    # ACTIVE, even far past unbond_age_daa: no direct exit, but slashable.
+    assert complete(state=STATE_ACTIVE, age=UNBOND_AGE_DAA * 10) == "require(state == 1);"
+    assert slash(state=STATE_ACTIVE, age=UNBOND_AGE_DAA * 10) is None
 
-    assert unbond(UNBOND_AGE_DAA - 1) == "require(this.ageDaa >= unbond_age_daa);"
-    assert unbond(UNBOND_AGE_DAA) is None
+
+def test_staking_initiate_unbond_transition() -> None:
+    assert initiate() is None
+    assert initiate(state=STATE_UNBONDING) == "require(state == 0);"
+    # the successor must carry state 1 (not 0) in the same template ...
+    assert initiate(outputs=[unbonding_output(STAKE - MAX_MINER_FEE_SOMPI, state=STATE_ACTIVE)]) is not None
+    # ... and keep the covenant id (otherwise slash would lose its cov_id binding)
+    assert initiate(outputs=[unbonding_output(STAKE - MAX_MINER_FEE_SOMPI, cov=None)]) == (
+        "require(OpCovOutputCount(cov_id) == 1);"
+    )
+    assert initiate(outputs=[unbonding_output(STAKE - MAX_MINER_FEE_SOMPI - 1)]) == (
+        "require(tx.outputs[0].value >= stake - max_miner_fee);"
+    )
+    # never below min_stake_sompi, so the UNBONDING UTXO stays slashable
+    assert initiate(stake=MIN_STAKE_SOMPI, outputs=[unbonding_output(MIN_STAKE_SOMPI - 1)]) == (
+        "require(tx.outputs[0].value >= min_stake_sompi);"
+    )
+    two = [unbonding_output(STAKE - 2 * MIN_OUT), {"value": MIN_OUT, "script": out_script(p2pk(BUYER))}]
+    assert initiate(outputs=two) == "require(tx.outputs.length == 1);"
+    # the compiled init_state=1 script is exactly the validated successor (what staking.py derives with state=1)
+    successor = silverscript.compile(logic_source(staking), staking_ctor(STATE_UNBONDING)).bytecode
+    script = _common.p2sh_script_public_key(bytes(successor))
+    out = {"value": STAKE - MAX_MINER_FEE_SOMPI, "covenant_id": COV.hex(), "authorizing_input": 0}
+    assert initiate(outputs=[{**out, "script": out_script(script)}]) is None
+    stale = silverscript.compile(logic_source(staking), staking_ctor(STATE_ACTIVE)).bytecode
+    assert initiate(outputs=[{**out, "script": out_script(_common.p2sh_script_public_key(bytes(stale)))}]) is not None
+
+
+def test_staking_two_phase_unbonding_state() -> None:
+    assert complete(state=STATE_UNBONDING, age=UNBOND_AGE_DAA - 1) == "require(this.ageDaa >= unbond_age_daa);"
+    assert slash(state=STATE_UNBONDING, age=UNBOND_AGE_DAA - 1) is None
+    assert complete(state=STATE_UNBONDING, age=UNBOND_AGE_DAA) is None
+    assert slash(state=STATE_UNBONDING, age=UNBOND_AGE_DAA) is None
+
+
+def test_staking_self_slash_spk_rejected_onchain() -> None:
+    ctor = staking_ctor(slash_spk=p2pk(BUYER))
+    own = [{"value": MIN_STAKE_SOMPI - MAX_MINER_FEE_SOMPI, "script": out_script(p2pk(BUYER))}]
+    assert slash(ctor=ctor, outputs=own) == "require(slash_spk != byte[](node_spk));"
+    assert initiate(ctor=ctor) == "require(slash_spk != byte[](node_spk));"
+
+
+def test_staking_python_helpers() -> None:
+    assert staking.vault_address(BUYER, TREASURY) != staking.vault_address(BUYER, TREASURY, state=STATE_UNBONDING)
+    with pytest.raises(CovenantError, match="out_of_range"):
+        staking.redeem_script(BUYER, TREASURY, state=2)
+    assert complete_unbond_allowed(state=STATE_UNBONDING, utxo_age_daa=UNBOND_AGE_DAA)
+    assert not complete_unbond_allowed(state=STATE_UNBONDING, utxo_age_daa=UNBOND_AGE_DAA - 1)
+    assert not complete_unbond_allowed(state=STATE_ACTIVE, utxo_age_daa=10 * UNBOND_AGE_DAA)
+    assert initiate_unbond_min_output(stake_sompi=STAKE) == MIN_STAKE_SOMPI
+    assert initiate_unbond_min_output(stake_sompi=5 * MIN_STAKE_SOMPI) == 5 * MIN_STAKE_SOMPI - MAX_MINER_FEE_SOMPI
+    with pytest.raises(CovenantError, match="under_staked"):
+        initiate_unbond_min_output(stake_sompi=MIN_STAKE_SOMPI)
+    assert slash_min_output(stake_sompi=STAKE) == MIN_STAKE_SOMPI
+    with pytest.raises(CovenantError, match="under_staked"):
+        slash_min_output(stake_sompi=MIN_STAKE_SOMPI - 1)
+
+
+def test_validate_slash_spk() -> None:
+    assert validate_slash_spk(treasury_spk(), node_pubkey=BUYER) == treasury_spk()
+    assert validate_slash_spk(treasury_spk(), node_pubkey=BUYER, canonical_treasury_spk=treasury_spk())
+    for spk, kwargs, code in [
+        (p2pk(BUYER), {}, "self_slash_spk"),
+        (p2pk(OTHER), {"canonical_treasury_spk": treasury_spk()}, "invalid_slash_spk"),
+        (b"\x00\x01" + p2pk(OTHER)[2:], {}, "invalid_slash_spk"),
+        (b"\x00", {}, "invalid_slash_spk"),
+    ]:
+        with pytest.raises(CovenantError) as exc:
+            validate_slash_spk(spk, node_pubkey=BUYER, **kwargs)
+        assert exc.value.code == code
+    own_address = PrivateKey(BUYER_SECRET.hex()).to_address("testnet").to_string()
+    assert _common.tn10_script_public_key(own_address) == p2pk(BUYER)
+    with pytest.raises(CovenantError) as exc:
+        staking.redeem_script(BUYER, own_address)
+    assert exc.value.code == "self_slash_spk"
+    with pytest.raises(CovenantError) as exc:
+        staking.redeem_script(BUYER, TREASURY, canonical_treasury_spk=p2pk(OTHER))
+    assert exc.value.code == "invalid_slash_spk"
+
+
+def test_equivocation_proof_slash_spk_checks() -> None:
+    assert verify_proof(slash_spk=treasury_spk(), expected_slash_spk=treasury_spk()).node_pubkey == BUYER
+    for overrides, code in [
+        ({"slash_spk": p2pk(BUYER)}, "self_slash_spk"),
+        ({"slash_spk": p2pk(OTHER), "expected_slash_spk": treasury_spk()}, "invalid_slash_spk"),
+        ({"expected_slash_spk": treasury_spk()}, "invalid_slash_spk"),
+        ({"covenant_id": bytes(32)}, "zero_covenant_id"),
+    ]:
+        with pytest.raises(CovenantError) as exc:
+            verify_proof(**overrides)
+        assert exc.value.code == code
 
 
 # --------------------------------------------------------------------------- compute voucher
@@ -810,3 +965,288 @@ def test_voucher_refund_age() -> None:
 def test_sign_helpers_reject_bad_secret() -> None:
     with pytest.raises(ValueError):
         sign_schnorr(bytes(32), bytes(32), bytes(32))
+
+
+# --------------------------------------------------------------------------- QA round 1 regressions
+
+EXTRA_INPUT: dict[str, Any] = {"utxo_value": MIN_STAKE_SOMPI, "sequence": 0}
+
+
+MULTI_INPUT_CASES: list[tuple[str, Any, str]] = [
+    ("streaming", streaming, "coop_close"),
+    ("streaming", streaming, "batch_close"),
+    ("streaming", streaming, "refund"),
+    ("voucher", voucher, "redeem"),
+    ("voucher", voucher, "redeem_delegated"),
+    ("voucher", voucher, "refund"),
+    ("staking", staking, "slash"),
+    ("staking", staking, "initiate_unbond"),
+    ("staking", staking, "complete_unbond"),
+]
+
+
+def _single_input_call(name: str, entry: str) -> tuple[Any, list[Any], list[Any], dict[str, Any]]:
+    """(module, args, ctor, scenario) of a VALID single-input spend of `entry`."""
+    if name == "streaming":
+        inp = {"utxo_value": CAPACITY, "covenant_id": COV.hex(), "sequence": streaming.TIMEOUT_AGE_DAA}
+        args: dict[str, list[Any]] = {
+            "coop_close": [DUMMY_TX_SIG, DUMMY_TX_SIG, SETTLED],
+            "batch_close": [DUMMY_TX_SIG, batch_sig(), 5, 3, SETTLED],
+            "refund": [DUMMY_TX_SIG],
+        }
+        return (
+            streaming,
+            args[entry],
+            streaming_ctor(),
+            {"inputs": [inp], "outputs": close_outputs(SETTLED, SELLER, BUYER)},
+        )
+    if name == "voucher":
+        inp = {"utxo_value": CAPACITY, "covenant_id": COV.hex(), "sequence": voucher.EXPIRY_AGE_DAA}
+        args = {
+            "redeem": [DUMMY_TX_SIG, r_sig(HOLDER, HOLDER_SECRET), 1, SETTLED],
+            "redeem_delegated": [DUMMY_TX_SIG, t_sig(), r_sig(), SUB, CAP, 1, SETTLED],
+            "refund": [DUMMY_TX_SIG],
+        }
+        return (
+            voucher,
+            args[entry],
+            voucher_ctor(),
+            {"inputs": [inp], "outputs": close_outputs(SETTLED, SELLER, HOLDER)},
+        )
+    if entry == "slash":
+        scenario = {
+            "inputs": [stake_input(STAKE)],
+            "outputs": [{"value": STAKE - MAX_MINER_FEE_SOMPI, "script": out_script(treasury_spk())}],
+        }
+        args_s: list[Any] = [epoch_sig(PAYLOAD_A), epoch_sig(PAYLOAD_B), EPOCH, PAYLOAD_A, PAYLOAD_B]
+        return staking, args_s, staking_ctor(), scenario
+    if entry == "initiate_unbond":
+        scenario = {"inputs": [stake_input(STAKE)], "outputs": [unbonding_output(STAKE - MAX_MINER_FEE_SOMPI)]}
+        return staking, [DUMMY_TX_SIG], staking_ctor(), scenario
+    scenario = {
+        "inputs": [stake_input(STAKE, state=STATE_UNBONDING, age=UNBOND_AGE_DAA)],
+        "outputs": [{"value": STAKE - MAX_MINER_FEE_SOMPI, "script": out_script(p2pk(BUYER))}],
+    }
+    return staking, [DUMMY_TX_SIG], staking_ctor(STATE_UNBONDING), scenario
+
+
+@pytest.mark.parametrize(("name", "module", "entry"), MULTI_INPUT_CASES)
+def test_every_entrypoint_rejects_multi_input_spends(name: str, module: Any, entry: str) -> None:
+    mod, args, ctor, scenario = _single_input_call(name, entry)
+    assert mod is module
+    assert run(mod, entry, args, ctor, scenario) is None  # the single-input spend is valid ...
+    aliased = {**scenario, "inputs": [*scenario["inputs"], dict(EXTRA_INPUT)]}
+    assert run(mod, entry, args, ctor, aliased) == "require(tx.inputs.length == 1);"  # ... a 2-input one is not
+    outputs = [{**o, "authorizing_input": 1} if "authorizing_input" in o else o for o in scenario["outputs"]]
+    swapped = {"inputs": [dict(EXTRA_INPUT), *scenario["inputs"]], "outputs": outputs, "active_input_index": 1}
+    assert run(mod, entry, args, ctor, swapped) == "require(tx.inputs.length == 1);"
+
+
+COV_ENTRIES = [
+    ("streaming", "batch_close"),
+    ("voucher", "redeem"),
+    ("voucher", "redeem_delegated"),
+    ("staking", "slash"),
+    ("staking", "initiate_unbond"),
+]
+
+
+@pytest.mark.parametrize(("name", "entry"), COV_ENTRIES)
+def test_zero_or_missing_covenant_id_rejected_onchain(name: str, entry: str) -> None:
+    mod, args, ctor, scenario = _single_input_call(name, entry)
+    zero = [{**scenario["inputs"][0], "covenant_id": bytes(32).hex()}]
+    zero_out = [{**o, "covenant_id": bytes(32).hex()} if "covenant_id" in o else o for o in scenario["outputs"]]
+    missing = [{k: v for k, v in scenario["inputs"][0].items() if k != "covenant_id"}]
+    drop = ("covenant_id", "authorizing_input")
+    missing_out = [{k: v for k, v in o.items() if k not in drop} for o in scenario["outputs"]]
+    expected = "require(cov_id != byte[32](0x" + "00" * 32 + "));"
+    assert run(mod, entry, args, ctor, {"inputs": zero, "outputs": zero_out}) == expected
+    assert run(mod, entry, args, ctor, {"inputs": missing, "outputs": missing_out}) == expected
+
+
+NETWORK_ENTRIES = [
+    ("streaming", "coop_close"),
+    ("streaming", "batch_close"),
+    ("voucher", "redeem"),
+    ("voucher", "redeem_delegated"),
+    ("staking", "slash"),
+    ("staking", "initiate_unbond"),
+]
+
+
+@pytest.mark.parametrize(("name", "entry"), NETWORK_ENTRIES)
+@pytest.mark.parametrize("network", [b"\x00", b"\x01"])
+def test_non_tn10_network_byte_rejected_onchain(name: str, entry: str, network: bytes) -> None:
+    mod, args, ctor, scenario = _single_input_call(name, entry)
+    bad = list(ctor)
+    bad[2 if mod is staking else 3] = network
+    assert run(mod, entry, args, bad, scenario) == "require(network == byte[1](0x02));"
+
+
+def test_zero_covenant_id_rejected_in_python() -> None:
+    zero = bytes(32)
+    calls: list[Callable[[], object]] = [
+        lambda: batch_voucher_digest(2, zero, 1, 1, SETTLED),
+        lambda: equivocation_digest(2, zero, EPOCH, PAYLOAD_A),
+        lambda: transfer_digest(2, zero, HOLDER, SUB, CAP),
+        lambda: redemption_digest(2, zero, SUB, 1, SETTLED),
+        lambda: verify_batch(covenant_id=zero),
+        lambda: transfer(covenant_id=zero),
+        lambda: redeem(covenant_id=zero),
+        lambda: _common.require_covenant_id("00" * 32),
+    ]
+    for call in calls:
+        with pytest.raises(CovenantError) as exc:
+            call()
+        assert exc.value.code == "zero_covenant_id"
+
+
+def test_fee_base_overflow_guard_python() -> None:
+    assert MAX_FEE_BASE_SOMPI == 614_891_469_123_651_653 == (2**63 - 1 - 999) // 15
+    assert MAX_FEE_BASE_SOMPI * 15 + 999 <= 2**63 - 1 < (MAX_FEE_BASE_SOMPI + 1) * 15 + 999
+    assert covenant_fee(MAX_FEE_BASE_SOMPI) == (MAX_FEE_BASE_SOMPI * 15 + 999) // 1000
+    assert (
+        verify_batch(
+            settled_sompi=MAX_FEE_BASE_SOMPI,
+            signature=batch_sig(settled=MAX_FEE_BASE_SOMPI),
+            capacity_sompi=None,
+        ).settled_sompi
+        == MAX_FEE_BASE_SOMPI
+    )
+    checks: tuple[Callable[[], object], ...] = (
+        lambda: covenant_fee(MAX_FEE_BASE_SOMPI + 1),
+        lambda: settlement_figures(MAX_FEE_BASE_SOMPI + 1),
+        lambda: batch_voucher_digest(2, COV, 1, 1, MAX_FEE_BASE_SOMPI + 1),
+        lambda: redemption_digest(2, COV, SUB, 1, MAX_FEE_BASE_SOMPI + 1),
+        lambda: verify_batch(settled_sompi=MAX_FEE_BASE_SOMPI + 1, capacity_sompi=None),
+    )
+    for call in checks:
+        with pytest.raises(CovenantError) as exc:
+            call()
+        assert exc.value.code == "out_of_range"
+
+
+def _raw_outputs(amount: int, payee: bytes) -> list[dict[str, Any]]:
+    fee = max((amount * 15 + 999) // 1000, MIN_OUT)
+    return [
+        {"value": amount - fee, "script": out_script(p2pk(payee))},
+        {"value": fee, "script": out_script(treasury_spk())},
+    ]
+
+
+def test_fee_base_overflow_guard_onchain() -> None:
+    top = MAX_FEE_BASE_SOMPI
+    ok = {
+        "inputs": [{"utxo_value": top, "covenant_id": COV.hex(), "sequence": 0}],
+        "outputs": _raw_outputs(top, SELLER),
+    }
+    assert run(streaming, "coop_close", [DUMMY_TX_SIG, DUMMY_TX_SIG, top], streaming_ctor(), ok) is None
+    over = {
+        "inputs": [{"utxo_value": top + 1, "covenant_id": COV.hex(), "sequence": 0}],
+        "outputs": _raw_outputs(top + 1, SELLER),
+    }
+    guard = "require(settled <= MAX_FEE_BASE);"
+    assert run(streaming, "coop_close", [DUMMY_TX_SIG, DUMMY_TX_SIG, top + 1], streaming_ctor(), over) == guard
+    tr = voucher.REDEMPTION_TAG_HASH
+    digest = hashlib.sha256(
+        tr + tr + b"\x02" + COV + HOLDER + (1).to_bytes(8, "little") + (top + 1).to_bytes(8, "little")
+    ).digest()
+    sig = sign_schnorr(digest, HOLDER_SECRET, bytes(32))
+    over_v = {**over, "outputs": _raw_outputs(top + 1, SELLER)}
+    assert run(voucher, "redeem", [DUMMY_TX_SIG, sig, 1, top + 1], voucher_ctor(), over_v) == (
+        "require(amount <= MAX_FEE_BASE);"
+    )
+
+
+def test_voucher_digest_pubkeys_must_be_on_curve() -> None:
+    checks: tuple[Callable[[], object], ...] = (
+        lambda: transfer_digest(2, COV, NOT_ON_CURVE, SUB, CAP),
+        lambda: transfer_digest(2, COV, HOLDER, NOT_ON_CURVE, CAP),
+        lambda: redemption_digest(2, COV, NOT_ON_CURVE, 1, SETTLED),
+    )
+    for call in checks:
+        with pytest.raises(CovenantError) as exc:
+            call()
+        assert exc.value.code == "bad_pubkey"
+
+
+def test_single_active_redeemer() -> None:
+    assert redeem(active_redeemer_pubkey=SUB).redeemer_pubkey == SUB
+    assert redeem(active_redeemer_pubkey=SUB.hex()).delegated
+    direct = {"redeemer_pubkey": HOLDER, "signature": r_sig(HOLDER, HOLDER_SECRET), "transfer": None}
+    assert not redeem(**direct, active_redeemer_pubkey=HOLDER).delegated
+    for overrides in ({"active_redeemer_pubkey": HOLDER}, {**direct, "active_redeemer_pubkey": SUB}):
+        with pytest.raises(CovenantError) as exc:
+            redeem(**overrides)
+        assert exc.value.code == "redeemer_mismatch"
+    with pytest.raises(CovenantError) as exc:
+        redeem(active_redeemer_pubkey=NOT_ON_CURVE)
+    assert exc.value.code == "bad_pubkey"
+
+
+def test_policy_age_helpers_and_close_cutoff() -> None:
+    assert validate_streaming_timeout(streaming.TIMEOUT_AGE_DAA) == streaming.TIMEOUT_AGE_DAA
+    assert validate_voucher_expiry(voucher.EXPIRY_AGE_DAA) == voucher.EXPIRY_AGE_DAA
+    assert validate_staking_unbond_age(UNBOND_AGE_DAA) == UNBOND_AGE_DAA
+    validate_vault_ages(timeout_age_daa=MIN_STREAMING_TIMEOUT_AGE_DAA, unbond_age_daa=MIN_UNBOND_AGE_DAA)
+    checks: tuple[Callable[[], object], ...] = (
+        lambda: validate_streaming_timeout(MIN_STREAMING_TIMEOUT_AGE_DAA - 1),
+        lambda: validate_voucher_expiry(MIN_VOUCHER_EXPIRY_AGE_DAA - 1),
+        lambda: validate_staking_unbond_age(MIN_UNBOND_AGE_DAA - 1),
+        lambda: validate_staking_unbond_age(MAX_AGE_DAA + 1),
+        lambda: validate_vault_ages(expiry_age_daa=True),
+    )
+    for call in checks:
+        with pytest.raises(CovenantError) as exc:
+            call()
+        assert exc.value.code == "bad_vault_age"
+    assert MIN_STREAMING_TIMEOUT_AGE_DAA > CLOSE_CUTOFF_BUFFER_DAA
+    assert accepting_until_age(streaming.TIMEOUT_AGE_DAA) == streaming.TIMEOUT_AGE_DAA - CLOSE_CUTOFF_BUFFER_DAA
+    cutoff = streaming.TIMEOUT_AGE_DAA - CLOSE_CUTOFF_BUFFER_DAA
+    assert not close_cutoff_reached(utxo_age_daa=cutoff - 1, timeout_age_daa=streaming.TIMEOUT_AGE_DAA)
+    assert close_cutoff_reached(utxo_age_daa=cutoff, timeout_age_daa=streaming.TIMEOUT_AGE_DAA)
+    with pytest.raises(CovenantError, match="bad_vault_age"):
+        accepting_until_age(CLOSE_CUTOFF_BUFFER_DAA)
+    params = get_covenant_params()
+    assert params.close_cutoff_buffer_daa == CLOSE_CUTOFF_BUFFER_DAA
+    assert params.max_fee_base_sompi == MAX_FEE_BASE_SOMPI
+    assert params.min_stake_funding_sompi == MIN_STAKE_FUNDING_SOMPI
+    assert (params.staking_state_active, params.staking_state_unbonding) == (0, 1)
+
+
+# Golden P2SH regression pins (fixed constructor args): a compiler upgrade must never silently shift addresses.
+GOLDEN_P2SH = {
+    "streaming": (
+        "ac390d016e2271a08e91b187dcb9291b9143ecb38b7a7132b641028a2fb4569d",
+        "kaspatest:prwajhdzl76gl82jjn60qfquy4td8w0uj43pjmvaune0k63c94hx230uluqun",
+    ),
+    "staking_active": (
+        "dcb7eeeadf0e8333cfa3631f16737d984e94a98d5cb9f6feca23d4d369d451ad",
+        "kaspatest:pqe73572mntucdn4uvuzssx9cd2re0nmgsj3t3rsk3lczakxw7sfqfjawcmsk",
+    ),
+    "staking_unbonding": (
+        "a900153f251c4f316b3f285cb44d9a2726ed874a4a17ce8266292b120708893e",
+        "kaspatest:pqc5493rnw8j5tvw8fxcgm6n9h2gjc94a5ju0n59f9a0wq0syzexj6yqecx88",
+    ),
+    "voucher": (
+        "aa44ad955b5bfe30e26ac8c5ff4865b638eb352d777ae617a768b57383102288",
+        "kaspatest:pzuuazkquaqlhn5faqg0v5wuwqmgg224gdk4xsjjr575mtzcaul22q3ed2ttg",
+    ),
+}
+
+
+def golden_redeem_scripts() -> dict[str, bytes]:
+    return {
+        "streaming": streaming.redeem_script(BUYER, SELLER, TREASURY),
+        "staking_active": staking.redeem_script(BUYER, TREASURY),
+        "staking_unbonding": staking.redeem_script(BUYER, TREASURY, state=STATE_UNBONDING),
+        "voucher": voucher.redeem_script(BUYER, SELLER, TREASURY),
+    }
+
+
+def test_golden_p2sh_pins() -> None:
+    for name, redeem_bytes in golden_redeem_scripts().items():
+        digest, address = GOLDEN_P2SH[name]
+        assert hashlib.sha256(redeem_bytes).hexdigest() == digest, name
+        assert _common.p2sh_address(redeem_bytes) == address, name
+        assert Address.validate(address)

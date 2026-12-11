@@ -12,12 +12,77 @@ from app.covenants._common import (
     FEE_BPS,
     FEE_DENOMINATOR,
     FEE_PER_MILLE,
+    MAX_FEE_BASE_SOMPI,
     MAX_MINER_FEE_SOMPI,
     MAX_SCRIPT_INT,
     MIN_OUT,
     NETWORK_BYTE,
     NETWORK_ID,
+    CovenantError,
+    require_int,
 )
+
+CLOSE_CUTOFF_BUFFER_DAA: Final = 36_000
+"""Stop accepting vouchers / redemptions once `utxo_age >= timeout - CLOSE_CUTOFF_BUFFER_DAA` (~1h at 10 BPS):
+the seller must get its close / redeem confirmed before the buyer / holder refund path opens (TN10 policy)."""
+MIN_STREAMING_TIMEOUT_AGE_DAA: Final = 72_000
+"""TN10 policy floor for a funded streaming vault's `timeout_age_daa` (~2h; must exceed the close cutoff buffer)."""
+MIN_VOUCHER_EXPIRY_AGE_DAA: Final = 72_000
+"""TN10 policy floor for a funded compute voucher's `expiry_age_daa` (~2h)."""
+MIN_UNBOND_AGE_DAA: Final = 36_000
+"""TN10 policy floor for a staking vault's `unbond_age_daa` (~1h): the slashing window after `initiate_unbond`."""
+MAX_AGE_DAA: Final = 25_920_000
+"""TN10 policy ceiling for any relative age (~30 days at 10 BPS)."""
+
+
+def _validate_age(name: str, value: int, minimum: int) -> int:
+    try:
+        return require_int(name, value, minimum=minimum, maximum=MAX_AGE_DAA)
+    except CovenantError as exc:
+        raise CovenantError("bad_vault_age", f"{name} must be within {minimum}..{MAX_AGE_DAA} DAA") from exc
+
+
+def validate_streaming_timeout(timeout_age_daa: int) -> int:
+    """TN10 policy check of a funded streaming vault's refund age (raises `bad_vault_age`)."""
+    return _validate_age("timeout_age_daa", timeout_age_daa, MIN_STREAMING_TIMEOUT_AGE_DAA)
+
+
+def validate_voucher_expiry(expiry_age_daa: int) -> int:
+    """TN10 policy check of a funded compute voucher's expiry age (raises `bad_vault_age`)."""
+    return _validate_age("expiry_age_daa", expiry_age_daa, MIN_VOUCHER_EXPIRY_AGE_DAA)
+
+
+def validate_staking_unbond_age(unbond_age_daa: int) -> int:
+    """TN10 policy check of a staking vault's unbonding window (raises `bad_vault_age`)."""
+    return _validate_age("unbond_age_daa", unbond_age_daa, MIN_UNBOND_AGE_DAA)
+
+
+def validate_vault_ages(
+    *, timeout_age_daa: int | None = None, expiry_age_daa: int | None = None, unbond_age_daa: int | None = None
+) -> None:
+    """Validate whichever vault ages are given against the TN10 policy floors / ceiling."""
+    if timeout_age_daa is not None:
+        validate_streaming_timeout(timeout_age_daa)
+    if expiry_age_daa is not None:
+        validate_voucher_expiry(expiry_age_daa)
+    if unbond_age_daa is not None:
+        validate_staking_unbond_age(unbond_age_daa)
+
+
+def accepting_until_age(timeout_age_daa: int, *, buffer_daa: int = CLOSE_CUTOFF_BUFFER_DAA) -> int:
+    """Last UTXO age (exclusive) at which the gateway may still accept a voucher / redemption for this vault."""
+    timeout = require_int("timeout_age_daa", timeout_age_daa, minimum=1)
+    buffer = require_int("buffer_daa", buffer_daa)
+    if timeout <= buffer:
+        raise CovenantError("bad_vault_age", "timeout must exceed the close cutoff buffer")
+    return timeout - buffer
+
+
+def close_cutoff_reached(*, utxo_age_daa: int, timeout_age_daa: int, buffer_daa: int = CLOSE_CUTOFF_BUFFER_DAA) -> bool:
+    """True once the gateway must stop accepting vouchers and close (refund path opens at `timeout_age_daa`)."""
+    age = require_int("utxo_age_daa", utxo_age_daa)
+    return age >= accepting_until_age(timeout_age_daa, buffer_daa=buffer_daa)
+
 
 _FROZEN: Final = ConfigDict(strict=True, frozen=True, extra="forbid")
 
@@ -49,7 +114,7 @@ class ContractPin(BaseModel):
 
 
 class CovenantParams(BaseModel):
-    """TN10-only parameters. Mainnet values are reserved for Kyle and deliberately not representable here."""
+    """TN10-only parameters. Mainnet values are reserved for mainnet launch and are not representable here."""
 
     model_config = _FROZEN
 
@@ -63,6 +128,15 @@ class CovenantParams(BaseModel):
     fee_rule: str
     max_miner_fee_sompi: int
     max_script_int: int
+    max_fee_base_sompi: int
+    close_cutoff_buffer_daa: int
+    min_streaming_timeout_age_daa: int
+    min_voucher_expiry_age_daa: int
+    min_unbond_age_daa: int
+    max_age_daa: int
+    min_stake_funding_sompi: int
+    staking_state_active: int
+    staking_state_unbonding: int
     min_stake_sompi: int
     unbond_age_daa: int
     streaming_timeout_age_daa: int
@@ -96,6 +170,15 @@ def get_covenant_params() -> CovenantParams:
         fee_rule=f"fee = max(ceil(amount * {FEE_PER_MILLE} / {FEE_DENOMINATOR}), {MIN_OUT})",
         max_miner_fee_sompi=MAX_MINER_FEE_SOMPI,
         max_script_int=MAX_SCRIPT_INT,
+        max_fee_base_sompi=MAX_FEE_BASE_SOMPI,
+        close_cutoff_buffer_daa=CLOSE_CUTOFF_BUFFER_DAA,
+        min_streaming_timeout_age_daa=MIN_STREAMING_TIMEOUT_AGE_DAA,
+        min_voucher_expiry_age_daa=MIN_VOUCHER_EXPIRY_AGE_DAA,
+        min_unbond_age_daa=MIN_UNBOND_AGE_DAA,
+        max_age_daa=MAX_AGE_DAA,
+        min_stake_funding_sompi=staking.MIN_STAKE_FUNDING_SOMPI,
+        staking_state_active=staking.STATE_ACTIVE,
+        staking_state_unbonding=staking.STATE_UNBONDING,
         min_stake_sompi=staking.MIN_STAKE_SOMPI,
         unbond_age_daa=staking.UNBOND_AGE_DAA,
         streaming_timeout_age_daa=streaming.TIMEOUT_AGE_DAA,

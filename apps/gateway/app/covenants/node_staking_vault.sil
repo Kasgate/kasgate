@@ -1,23 +1,55 @@
 pragma silverscript ^0.1.0;
 
 // KasGate KasRelay node staking vault (KCOS-17, TESTNET-10 ONLY, KAS-only, non-custodial, zero admin keys).
+// Two-phase unbonding: state 0 = ACTIVE, state 1 = UNBONDING (a fresh UTXO, so this.ageDaa restarts at 0).
 // Equivocation digest (byte-identical in app/covenants/staking.py):
 //   sha256(TH || TH || network(1) || cov_id(32) || epoch_hash(32) || payload(32))
 //   with TH = sha256("KasGate-Node-Stake-Equivocation-v1")
-// Two different payloads signed by node_pubkey for the same epoch slash the whole stake to slash_spk.
-contract NodeStakingVault(pubkey node_pubkey, byte[] slash_spk, byte[1] network, int min_stake_sompi, int unbond_age_daa, int max_miner_fee) {
-    // Operator reclaims the stake after the unbonding age.
-    entry unbond(sig node_sig) {
+// Two different payloads signed by node_pubkey for the same epoch slash the whole stake to slash_spk,
+// in BOTH the ACTIVE and the UNBONDING state.
+// Every entrypoint requires a single-input transaction (no output aliasing across covenant inputs).
+contract NodeStakingVault(pubkey node_pubkey, byte[] slash_spk, byte[1] network, int min_stake_sompi, int unbond_age_daa, int max_miner_fee, int init_state) {
+    int state = init_state;
+
+    // ACTIVE -> UNBONDING: same template, same covenant id, full stake minus at most max_miner_fee.
+    entry initiate_unbond(sig node_sig) {
+        require(tx.inputs.length == 1);
+        require(network == byte[1](0x02));
+        require(state == 0);
+        byte[36] node_spk = new ScriptPubKeyP2PK(node_pubkey);
+        require(slash_spk != byte[](node_spk));
+        byte[32] cov_id = OpInputCovenantId(this.activeInputIndex);
+        require(cov_id != byte[32](0x0000000000000000000000000000000000000000000000000000000000000000));
+        require(checkSig(node_sig, node_pubkey)); // TXSIG
+
+        int stake = tx.inputs[this.activeInputIndex].value;
+        require(tx.outputs.length == 1);
+        require(tx.outputs[0].value >= stake - max_miner_fee);
+        require(tx.outputs[0].value >= min_stake_sompi);
+        require(OpCovOutputCount(cov_id) == 1);
+        require(OpAuthOutputCount(this.activeInputIndex) == 1);
+        validateOutputState(0, State { state: 1 });
+    }
+
+    // UNBONDING -> operator, once the UNBONDING UTXO is unbond_age_daa DAA-score units old.
+    entry complete_unbond(sig node_sig) {
+        require(tx.inputs.length == 1);
+        require(state == 1);
         require(this.ageDaa >= unbond_age_daa);
         require(checkSig(node_sig, node_pubkey)); // TXSIG
     }
 
-    // Permissionless deterministic slashing on proof of equivocation.
+    // Permissionless deterministic slashing on proof of equivocation (ACTIVE or UNBONDING).
     entry slash(datasig sig_a, datasig sig_b, byte[32] epoch_hash, byte[32] payload_a, byte[32] payload_b) {
+        require(tx.inputs.length == 1);
+        require(network == byte[1](0x02));
         require(payload_a != payload_b);
+        byte[36] node_spk = new ScriptPubKeyP2PK(node_pubkey);
+        require(slash_spk != byte[](node_spk));
 
         byte[32] tag_hash = byte[32](0x02e902cf6b37c35c00d79350061660fb4891abfc69fcd95d50ba2e5f1198f708);
         byte[32] cov_id = OpInputCovenantId(this.activeInputIndex);
+        require(cov_id != byte[32](0x0000000000000000000000000000000000000000000000000000000000000000));
         byte[] prefix = byte[](tag_hash) + byte[](tag_hash) + byte[](network) + byte[](cov_id) + byte[](epoch_hash);
         require(checkMsgSig(sig_a, sha256(prefix + byte[](payload_a)), node_pubkey));
         require(checkMsgSig(sig_b, sha256(prefix + byte[](payload_b)), node_pubkey));

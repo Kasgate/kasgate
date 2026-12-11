@@ -1,7 +1,8 @@
 """Shared TN10 invariants, strict input validation, fee math, pinning and P2SH helpers for KasGate covenants v2.
 
-Everything here is testnet-10 only (KCOS-17). Mainnet values are reserved for Kyle and intentionally absent: any
-network other than `kaspa:testnet-10` (network byte 0x02) fails closed with `CovenantError("wrong_network")`.
+Everything here is testnet-10 only (KCOS-17). Mainnet values are reserved for mainnet launch and
+intentionally absent: any network other than `kaspa:testnet-10` (network byte 0x02) fails closed with
+`CovenantError("wrong_network")`.
 
 The helpers only ever see public keys, digests, signatures and amounts. They hold no keys and never build, sign or
 submit a transaction.
@@ -34,6 +35,9 @@ FEE_BPS: Final = 150
 """The same fee rate in basis points (15 / 1000 == 150 / 10_000)."""
 MAX_SCRIPT_INT: Final = 2**63 - 1
 """Script integers are encoded with OpNum2Bin as signed 8-byte numbers, so amounts must stay below 2**63."""
+MAX_FEE_BASE_SOMPI: Final = (MAX_SCRIPT_INT - 999) // 15
+"""614_891_469_123_651_653: largest amount for which the script's `amount * 15 + 999` cannot overflow int64."""
+ZERO_COVENANT_ID: Final = bytes(32)
 MAX_MINER_FEE_SOMPI: Final = 2_000_000
 """TN10 default miner-fee allowance subtracted from refunds / change (same as channel.sil)."""
 
@@ -101,13 +105,21 @@ def require_xonly_pubkey(name: str, value: object) -> bytes:
     return key
 
 
+def require_covenant_id(value: object, name: str = "covenant_id") -> bytes:
+    """32-byte covenant id that is not all-zero (a UTXO without a covenant binding must never be accepted)."""
+    cov = require_bytes(name, value, 32)
+    if cov == ZERO_COVENANT_ID:
+        raise CovenantError("zero_covenant_id", f"{name} must not be all-zero (UTXO has no covenant binding)")
+    return cov
+
+
 def require_signature(name: str, value: object) -> bytes:
     return require_bytes(name, value, 64)
 
 
 def covenant_fee(amount_sompi: int) -> int:
     """Treasury fee: max(ceil(amount * 15 / 1000), MIN_OUT), exact to the sompi (as every v2 contract computes it)."""
-    amount = require_int("amount_sompi", amount_sompi)
+    amount = require_int("amount_sompi", amount_sompi, maximum=MAX_FEE_BASE_SOMPI)
     return max((amount * FEE_PER_MILLE + FEE_DENOMINATOR - 1) // FEE_DENOMINATOR, MIN_OUT)
 
 
@@ -127,7 +139,7 @@ def settlement_figures(
     amount_sompi: int, value_sompi: int | None = None, max_miner_fee: int = MAX_MINER_FEE_SOMPI
 ) -> SettlementFigures:
     """Fee / MIN_OUT math for `amount_sompi` settled out of a covenant UTXO worth `value_sompi`."""
-    amount = require_int("amount_sompi", amount_sompi, minimum=1)
+    amount = require_int("amount_sompi", amount_sompi, minimum=1, maximum=MAX_FEE_BASE_SOMPI)
     fee_cap = require_int("max_miner_fee", max_miner_fee, maximum=MIN_OUT)
     fee = covenant_fee(amount)
     if amount - fee < MIN_OUT:
