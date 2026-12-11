@@ -81,7 +81,7 @@ PAYMENT_MODES: Final[tuple[PaymentMode, ...]] = ("channel_voucher", "prepaid", "
 DEFAULT_MAX_ATTEMPTS: Final = 6
 DEFAULT_FAILURE_THRESHOLD: Final = 3
 MAX_PURPOSE_CHARS: Final = 200
-MAX_MEMO_CHARS: Final = 500
+MAX_MEMO_CHARS: Final = 256  # gatekeeper.spend_guard.MAX_MEMO_LENGTH
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _TX_ID_RE = _SHA256_RE

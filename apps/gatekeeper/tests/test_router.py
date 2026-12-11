@@ -334,10 +334,24 @@ def test_reservation_without_an_id_is_a_denial() -> None:
     assert transport.calls == []
 
 
-def test_memo_is_bounded() -> None:
+@pytest.mark.parametrize("url_length", [40, 200, 1000])
+def test_memo_never_exceeds_the_spend_guard_limit(url_length: int) -> None:
     router, guard, _ = make_router()
-    run(router.route(RouteRequest(purpose="p" * 200), [cand("https://a.test/" + "x" * 400)]))
-    assert len(guard.memos[0]) == 500
+    url = "https://a.test/" + "x" * url_length
+    run(router.route(RouteRequest(purpose="p" * 200), [cand(url, channel_available=True)]))
+    memo = guard.memos[0]
+    assert len(memo) <= 256
+    assert memo.startswith("p" * 200 + " channel_voucher https://a.test/")
+
+
+def test_long_memo_is_accepted_by_the_real_spend_guard(tmp_path: Path) -> None:
+    spend_guard = pytest.importorskip("gatekeeper.spend_guard")
+    guard = spend_guard.SpendGuard(tmp_path, max_per_call_sompi=200_000, max_daily_sompi=250_000)
+    router = SmartRouter(guard, FakeTransport(), max_spend_per_call_sompi=CAP)
+    url = "https://a.test/" + "x" * 400
+    result = run(router.route(RouteRequest(purpose="p" * 200), [cand(url, channel_available=True)]))
+    assert result.payment_mode == "channel_voucher"
+    assert guard.get_spend_summary().today_spent_sompi == 100_000
 
 
 def test_gatekeeper_spend_guard_plugs_in_without_an_adapter(tmp_path: Path) -> None:
