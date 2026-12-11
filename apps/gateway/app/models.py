@@ -1152,7 +1152,7 @@ def _sql_in(values: tuple[str, ...]) -> str:
 
 
 class PayOrder(TimestampMixin, Base):
-    """Durable record of one KasGate Pay checkout session of an authenticated merchant (Redis stays the fast path).
+    """Durable record of one KasGate Pay checkout session of a registered merchant (Redis stays the fast path).
 
     Strictly non-custodial: the buyer pays the merchant (direct KAS) or the TN10 sandbox bridge; KasGate only records.
     Upserted on create, confirm/settle and reconcile; refund totals move only when a refund payout is completed.
@@ -1172,6 +1172,9 @@ class PayOrder(TimestampMixin, Base):
         String(24), nullable=False, default="pending", server_default="pending"
     )
     demo: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    # True only when the session was created with the merchant's own API key; False for settled auto.js checkouts that
+    # named a registered merchant_id without authenticating (their signed receipts say so too).
+    merchant_authenticated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     settlement_asset: Mapped[str] = mapped_column(String(10), nullable=False)
     settlement_chain: Mapped[str] = mapped_column(String(16), nullable=False)
     rail: Mapped[str] = mapped_column(String(32), nullable=False)

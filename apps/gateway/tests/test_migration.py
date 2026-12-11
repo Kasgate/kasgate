@@ -1399,6 +1399,14 @@ async def test_0021_pay_orders_refunds_upgrade_and_downgrade(pg_server: PgServer
         event.format(event_id="evt_" + "b" * 32, event_type="pay.reconciled"),
         event.format(event_id="evt_" + "c" * 32, event_type="payment.settled"),
     )
+    # merchant_authenticated is NOT NULL and fails safe (unauthenticated) when a writer does not set it.
+    column = "SELECT {what} FROM information_schema.columns WHERE table_name = 'pay_orders' AND column_name = '{name}'"
+    assert await _scalar(url, column.format(what="is_nullable", name="merchant_authenticated")) == "NO"
+    assert await _scalar(url, column.format(what="data_type", name="merchant_authenticated")) == "boolean"
+    assert (
+        await _scalar(url, "SELECT merchant_authenticated FROM pay_orders WHERE session_id = 'pay_" + "1" * 32 + "'")
+        is False
+    )
     for bad in (
         order.format(sid="pay_" + "2" * 32, fee=150_000_000, net=1, rcpt="rcpt_2", tx="NULL"),  # net != gross - fee
         order.format(sid="pay_" + "3" * 32, fee=1, net=9_999_999_999, rcpt="rcpt_1", tx="NULL"),  # receipt_id reuse

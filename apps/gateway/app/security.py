@@ -561,7 +561,7 @@ _MAX_UNQUOTE_ROUNDS: Final = 5
 
 
 class UpstreamTargetForbiddenError(ValueError):
-    """A merchant upstream targets the gateway itself (own origin, hostname or IP) or an internal /_* path."""
+    """A merchant upstream targets the gateway itself (own origin, hostname or IP) or an internal /_* path on it."""
 
 
 def normalized_upstream_path(path: str) -> str:
@@ -588,7 +588,9 @@ def normalized_upstream_path(path: str) -> str:
 
 
 def is_internal_path(path: str) -> bool:
-    """True for any path that routes to /_* (/_kasrelay/, /_gatekeeper/, /_demo-seller/, ...), however encoded."""
+    """True for any path that routes to /_* (/_kasrelay/, /_gatekeeper/, /_demo-seller/, ...), however encoded.
+
+    Only meaningful against the gateway itself (see check_upstream_target): third-party hosts may use /_* paths."""
     return normalized_upstream_path(path).startswith(INTERNAL_PATH_PREFIX)
 
 
@@ -633,6 +635,19 @@ def _matches_own_host(host: str, names: frozenset[str]) -> bool:
     return any(host == name or host.endswith("." + name) for name in names)
 
 
+def _is_loopback_host(host: str) -> bool:
+    """localhost names and loopback / unspecified IP literals (127.0.0.0/8, ::1, 0.0.0.0, ::, mapped forms)."""
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host.split("%", 1)[0])
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip.is_loopback or ip.is_unspecified
+
+
 def is_upstream_admin(merchant_id: uuid.UUID | None, settings: Settings | None = None) -> bool:
     """Explicitly admin-flagged platform merchants (UPSTREAM_ADMIN_MERCHANT_IDS) may target the gateway itself."""
     settings = settings or get_settings()
@@ -653,23 +668,27 @@ def is_clean_self_feed_url(url: str, settings: Settings | None = None) -> bool:
 
 
 def check_upstream_target(url: str, merchant_id: uuid.UUID | None, settings: Settings | None = None) -> None:
-    """N6: refuse a merchant upstream that targets the gateway itself or an internal /_* path.
+    """N6: refuse a merchant upstream that targets the gateway itself, or an internal /_* path ON the gateway itself.
 
     Raises `UpstreamTargetForbiddenError`. Admin-flagged merchants are exempt; the clean self-feed URL is allowed
-    for everyone (and is never a /_* path).
+    for everyone (and is never a /_* path). The /_* block is scoped to the gateway's own public hostnames, own public
+    IPs and loopback: an external third-party upstream may legitimately use /_search, /_next/data and the like.
+    (A hostname that merely RESOLVES to an own IP is refused outright at request time, see resolves_to_own_ip.)
     """
     settings = settings or get_settings()
     if is_upstream_admin(merchant_id, settings):
         return
     parts = urlsplit(url)
-    if is_internal_path(parts.path):
-        raise UpstreamTargetForbiddenError("upstream_url may not target an internal /_* path")
+    host = _clean_host(parts.hostname)
+    own_host = _matches_own_host(host, own_hostnames(settings))
+    own_ip = _is_own_ip(host, own_ips(settings))
+    if (own_host or own_ip or _is_loopback_host(host)) and is_internal_path(parts.path):
+        raise UpstreamTargetForbiddenError("upstream_url may not target an internal /_* path on this gateway")
     if is_clean_self_feed_url(url, settings):
         return
-    host = _clean_host(parts.hostname)
-    if _matches_own_host(host, own_hostnames(settings)):
+    if own_host:
         raise UpstreamTargetForbiddenError("upstream_url may not target this gateway's own public hostname")
-    if _is_own_ip(host, own_ips(settings)):
+    if own_ip:
         raise UpstreamTargetForbiddenError("upstream_url may not target this gateway's own public IP")
 
 

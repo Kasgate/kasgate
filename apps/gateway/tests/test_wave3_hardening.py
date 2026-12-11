@@ -233,10 +233,18 @@ def test_n6_ordinary_paths_are_not_internal(path: str) -> None:
         f"http://{OWN_IP}/hello",
         f"http://{OWN_IP}:8080/hello",
         f"http://[::ffff:{OWN_IP}]/hello",
-        "https://api.example.com/_kasrelay/",
-        "https://api.example.com/%5fgatekeeper/",
-        "https://api.example.com//_demo-seller/x",
-        "https://api.example.com/v1/../_x",
+        "https://gw-kasgate.dagvault.io/_kasrelay/",
+        "https://gw-kasgate.dagvault.io/%5fgatekeeper/",
+        "https://kasgate.dagvault.io//_demo-seller/x",
+        "https://pay.origin.example/_anything",
+        "https://base.example/v1/../_x",
+        f"http://{OWN_IP}/_gatekeeper/",
+        f"http://{OWN_IP}/v1/../_x",
+        "http://127.0.0.1:9000/_kasrelay/",
+        "http://127.0.0.1/%5fkasrelay/",
+        "http://localhost/_gatekeeper/",
+        "http://[::1]/_anything",
+        "http://0.0.0.0/_demo-seller/",
         f"{OWN}/internal/feeds/../../_kasrelay/",
     ],
 )
@@ -255,6 +263,14 @@ def test_n6_check_upstream_target_refuses_the_gateway_itself(override_settings: 
     [
         "https://api.example.com/v1",
         "https://api.example.com/api/_internal",
+        # /_* paths are the gateway's own business only: third-party upstreams may use them
+        "https://api.example.com/_search",
+        "https://example.com/_next/data/build-id/page.json",
+        "https://api.example.com/_kasrelay/",
+        "https://api.example.com/%5fsearch",
+        "https://api.example.com//_demo-seller/x",
+        "https://api.example.com/v1/../_x",
+        "https://gw-kasgate.dagvault.io.evil.com/_search",
         "https://gw-kasgate.dagvault.io.evil.com/x",  # a lookalike is not the gateway (the general guard decides)
         "https://notkasgate.dagvault.io/",
         "http://51.79.172.253/x",
@@ -289,7 +305,12 @@ def test_n6_admin_flagged_merchant_may_target_the_gateway(override_settings: Set
         gateway_public_ips=json.dumps([OWN_IP]),
         upstream_admin_merchant_ids=json.dumps([str(admin)]),
     )
-    for url in (f"{OWN}/_gatekeeper/", f"http://{OWN_IP}/_demo-seller", "https://kasgate.dagvault.io/_kasrelay/"):
+    for url in (
+        f"{OWN}/_gatekeeper/",
+        f"http://{OWN_IP}/_demo-seller",
+        "https://kasgate.dagvault.io/_kasrelay/",
+        "http://127.0.0.1/_kasrelay/",
+    ):
         check_upstream_target(url, admin)
         with pytest.raises(UpstreamTargetForbiddenError):
             check_upstream_target(url, uuid.uuid4())
@@ -340,11 +361,12 @@ def _endpoint(upstream_url: str, merchant_id: uuid.UUID | None = None) -> Endpoi
     [
         (f"{OWN}/v1/health", ""),
         ("https://kasgate.dagvault.io/", ""),
-        ("https://api.upstream.test/", "_kasrelay/x"),
-        ("https://api.upstream.test", "%5fgatekeeper/x"),
-        ("https://api.upstream.test/", "%255fdemo-seller"),
-        ("https://api.upstream.test/_gatekeeper/", ""),
+        (f"{OWN}/", "_kasrelay/x"),
+        (OWN, "%5fgatekeeper/x"),
+        (f"{OWN}/", "%255fdemo-seller"),
+        (f"{OWN}/_gatekeeper/", ""),
         (f"http://{OWN_IP}/v1", ""),
+        (f"http://{OWN_IP}/", "_gatekeeper/x"),
     ],
 )
 async def test_n6_prepare_upstream_refuses_own_targets_with_400(
@@ -354,6 +376,22 @@ async def test_n6_prepare_upstream_refuses_own_targets_with_400(
     with pytest.raises(RequestRejectedError) as raised:
         await _prepare_upstream(_request(), _endpoint(upstream_url), suffix)
     assert (raised.value.status_code, raised.value.error) == (400, "bad_request")
+
+
+@pytest.mark.parametrize(
+    ("upstream_url", "suffix"),
+    [
+        ("https://api.upstream.test/", "_search"),
+        ("https://api.upstream.test", "%5fsearch/x"),
+        ("https://api.upstream.test/_next/data/", "build/page.json"),
+    ],
+)
+async def test_n6_prepare_upstream_allows_underscore_paths_on_external_hosts(
+    override_settings: SettingsOverride, upstream_url: str, suffix: str
+) -> None:
+    override_settings(public_base_url=OWN, gateway_public_ips=json.dumps([OWN_IP]))
+    prepared = await _prepare_upstream(_request(), _endpoint(upstream_url), suffix)
+    assert prepared.url.host == "api.upstream.test"
 
 
 async def test_n6_hostname_resolving_to_own_ip_is_refused(
@@ -401,13 +439,15 @@ def _payload(upstream_url: str) -> dict[str, Any]:
         "https://gw-kasgate.dagvault.io/v1/health",
         "https://kasgate.dagvault.io/",
         "https://gateway.test/v1/endpoints",  # PUBLIC_BASE_URL host in the suite
-        "https://api.example.com/_kasrelay/",
-        "https://api.example.com/_gatekeeper/",
-        "https://api.example.com/_demo-seller/",
-        "https://api.example.com/_anything",
-        "https://api.example.com/%5fkasrelay/",
-        "https://api.example.com//_gatekeeper/",
+        "https://gw-kasgate.dagvault.io/_kasrelay/",
+        "https://gw-kasgate.dagvault.io/_gatekeeper/",
+        "https://kasgate.dagvault.io/_demo-seller/",
+        "https://kasgate.dagvault.io/_anything",
+        "https://gw-kasgate.dagvault.io/%5fkasrelay/",
+        "https://gw-kasgate.dagvault.io//_gatekeeper/",
         f"http://{OWN_IP}/x",
+        f"http://{OWN_IP}/_demo-seller/",
+        "http://127.0.0.1:8000/_kasrelay/",
     ],
 )
 async def test_n6_endpoint_create_and_update_refuse_own_targets(
@@ -422,6 +462,18 @@ async def test_n6_endpoint_create_and_update_refuse_own_targets(
         f"/v1/endpoints/{ok.json()['id']}", json={"upstream_url": upstream_url}, headers=_bearer(seeded)
     )
     assert patched.status_code == 422, patched.text
+
+
+@pytest.mark.parametrize(
+    "upstream_url",
+    ["https://api.example.com/_search", "https://example.com/_next/data/b/p.json", "https://api.example.com/%5fx"],
+)
+async def test_n6_endpoint_api_allows_underscore_paths_on_external_hosts(
+    client: httpx.AsyncClient, seeded: Seed, override_settings: SettingsOverride, upstream_url: str
+) -> None:
+    override_settings(gateway_public_ips=json.dumps([OWN_IP]))
+    created = await client.post("/v1/endpoints", json=_payload(upstream_url), headers=_bearer(seeded))
+    assert created.status_code == 201, created.text
 
 
 async def test_n6_endpoint_api_allows_self_feed_and_admin_flagged(

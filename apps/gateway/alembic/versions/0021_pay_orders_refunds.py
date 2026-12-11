@@ -1,7 +1,8 @@
 """KasGate Pay merchant ops (Wave 3 Track A, testnet-10): durable pay_orders / pay_refunds and the pay.* webhooks.
 
-Redis stays the fast checkout path; sessions of authenticated merchants are upserted here on create, confirm/settle,
-reconcile and refund. Refunds are strictly non-custodial (the merchant pays the buyer from their own wallet).
+Redis stays the fast checkout path; sessions of authenticated merchants are upserted here on create, and SETTLED sessions
+of any registered merchant (merchant_authenticated records which) on confirm/settle, reconcile and refund. Refunds are
+strictly non-custodial (the merchant pays the buyer from their own wallet).
 
 Revision ID: 0021_pay_orders_refunds
 Revises: 0020_private_hd_xpub_uses
@@ -75,6 +76,7 @@ def upgrade() -> None:
         sa.Column("status", sa.String(length=16), server_default="pending", nullable=False),
         sa.Column("reconciliation_status", sa.String(length=24), server_default="pending", nullable=False),
         sa.Column("demo", sa.Boolean(), server_default="false", nullable=False),
+        sa.Column("merchant_authenticated", sa.Boolean(), server_default="false", nullable=False),
         sa.Column("settlement_asset", sa.String(length=10), nullable=False),
         sa.Column("settlement_chain", sa.String(length=16), nullable=False),
         sa.Column("rail", sa.String(length=32), nullable=False),

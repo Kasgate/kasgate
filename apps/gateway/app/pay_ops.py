@@ -65,9 +65,11 @@ from app.pay_checkout import (
     _persist_txid,
     _reason_failure,
     _release_txid,
+    _require_testnet,
     _TxidClaim,
     get_l1_verifier,
     get_pay_engine,
+    get_pay_network,
     get_settlement_validator,
     sandbox_signing_secret,
     txid_in_ledger,
@@ -102,7 +104,7 @@ REFUND_LOCK_PREFIX: Final = "kasgate:pay:refund:lock:"
 REFUND_LOCK_TTL_SECONDS: Final = 120
 REFUND_VERIFY_TIMEOUT_SECONDS: float = 30.0
 LIST_LIMIT_MAX: Final = 200
-EXPORT_ROW_LIMIT: Final = 10_000
+EXPORT_ROW_LIMIT: int = 10_000
 STABLECOIN_DEFAULT_CHAIN: Final = {"USDC": "base", "USDT": "bnb"}
 CSV_COLUMNS: Final = (
     "timestamp_utc",
@@ -239,6 +241,7 @@ def order_payload(order: PayOrder, refunds: Sequence[PayRefund] | None = None) -
         "status": order.status,
         "reconciliation_status": order.reconciliation_status,
         "demo": order.demo,
+        "merchant_authenticated": order.merchant_authenticated,
         "rail": order.rail,
         "settlement_asset": order.settlement_asset,
         "settlement_chain": order.settlement_chain,
@@ -285,13 +288,24 @@ def _json(content: Any, status_code: int = 200) -> JSONResponse:
 # ---------------------------------------------------------------- queries
 
 
+_EPOCH_SECONDS_RE: Final = re.compile(r"[0-9]{1,12}")
+_MAX_EPOCH_SECONDS: Final = 253_402_300_799  # 9999-12-31T23:59:59Z
+
+
 def _parse_ts(raw: str | None, name: str) -> datetime | None:
+    """ISO-8601 (`Z` or an offset; naive means UTC), `YYYY-MM-DD`, or digit-only unix epoch seconds (UTC)."""
     if raw is None:
         return None
+    text = raw.strip()
+    invalid = PayApiError(422, "invalid_request", f"{name} must be an ISO-8601 timestamp or unix epoch seconds")
+    if text.isascii() and text.isdigit():
+        if not _EPOCH_SECONDS_RE.fullmatch(text) or int(text) > _MAX_EPOCH_SECONDS:
+            raise invalid
+        return datetime.fromtimestamp(int(text), UTC)
     try:
-        value = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+        value = datetime.fromisoformat(text.replace("Z", "+00:00"))
     except ValueError:
-        raise PayApiError(422, "invalid_request", f"{name} must be an ISO-8601 timestamp") from None
+        raise invalid from None
     return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
 
 
@@ -780,6 +794,7 @@ async def confirm_refund(
     redis: Annotated[Redis, Depends(get_redis)],
     verifier: Annotated[VerifyPayL1Settlement, Depends(get_l1_verifier)],
     engine: Annotated[Any, Depends(get_pay_engine)],
+    network: Annotated[str, Depends(get_pay_network)],
 ) -> JSONResponse:
     lock_key = REFUND_LOCK_PREFIX + refund_id
     locked = False
@@ -790,6 +805,8 @@ async def confirm_refund(
             refund = await _load_refund(db, order, refund_id)
         if refund.status == PAY_REFUND_COMPLETED:
             raise _already_completed()
+        if body.sandbox_simulate:
+            _require_testnet(network)  # a simulated payout may never be recorded outside testnet-10
         sandbox_allowed = order.demo or refund.asset != "KAS"
         if body.sandbox_simulate and body.tx_hash is not None:
             raise PayApiError(422, "invalid_request", "send tx_hash OR sandbox_simulate, not both")
@@ -891,20 +908,25 @@ def csv_safe(value: object) -> str:
 
 async def _export_rows(
     maker: async_sessionmaker[AsyncSession], where: Sequence[ColumnElement[bool]]
-) -> tuple[list[PayOrder], dict[uuid.UUID, list[PayRefund]], dict[str, Any]]:
+) -> tuple[list[PayOrder], dict[uuid.UUID, list[PayRefund]], dict[str, Any], bool]:
+    """The rows (at most EXPORT_ROW_LIMIT), their refunds, the summary, and whether more rows matched (truncated)."""
+    limit = EXPORT_ROW_LIMIT
     async with maker() as db:
-        orders = list(
+        # One extra row tells a truncated export from one that has exactly `limit` rows.
+        fetched = list(
             (
                 await db.execute(
                     select(PayOrder)
                     .where(and_(*where))
                     .order_by(PayOrder.created_at, PayOrder.session_id)
-                    .limit(EXPORT_ROW_LIMIT)
+                    .limit(limit + 1)
                 )
             )
             .scalars()
             .all()
         )
+        truncated = len(fetched) > limit
+        orders = fetched[:limit]
         refunds: dict[uuid.UUID, list[PayRefund]] = {order.id: [] for order in orders}
         if orders:
             rows = (
@@ -917,7 +939,7 @@ async def _export_rows(
             for refund in rows:
                 refunds[refund.pay_order_id].append(refund)
         summary = await _summary(db, where)
-    return orders, refunds, summary
+    return orders, refunds, summary, truncated
 
 
 def csv_row(order: PayOrder, refunds: Sequence[PayRefund]) -> list[str]:
@@ -960,7 +982,7 @@ async def export_csv(
         where = _filters(merchant, status, order_id, from_ts, to_ts)
     except PayApiError as exc:
         return exc.response()
-    orders, refunds, _summary_unused = await _export_rows(maker, where)
+    orders, refunds, _summary_unused, truncated = await _export_rows(maker, where)
     buffer = io.StringIO()
     writer = csv.writer(buffer, lineterminator="\r\n", quoting=csv.QUOTE_MINIMAL)
     writer.writerow(CSV_COLUMNS)
@@ -969,7 +991,11 @@ async def export_csv(
     return Response(
         content=buffer.getvalue(),
         media_type="text/csv; charset=utf-8",
-        headers={**NO_STORE, "Content-Disposition": 'attachment; filename="kasgate-pay-orders.csv"'},
+        headers={
+            **NO_STORE,
+            "Content-Disposition": 'attachment; filename="kasgate-pay-orders.csv"',
+            "X-KasGate-Export-Truncated": "true" if truncated else "false",
+        },
     )
 
 
@@ -986,11 +1012,13 @@ async def export_json(
         where = _filters(merchant, status, order_id, from_ts, to_ts)
     except PayApiError as exc:
         return exc.response()
-    orders, refunds, summary = await _export_rows(maker, where)
+    orders, refunds, summary, truncated = await _export_rows(maker, where)
     return _json(
         {
             "exported_at_utc": _iso(datetime.now(UTC)),
             "network": PAY_NETWORK,
+            "truncated": truncated,
+            "limit": EXPORT_ROW_LIMIT,
             "summary": summary,
             "orders": [order_payload(order, refunds[order.id]) for order in orders],
         }

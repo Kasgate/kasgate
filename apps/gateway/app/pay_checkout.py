@@ -70,6 +70,7 @@ from app.pay_orders import (
     SETTLEMENT_MODE_L1,
     SETTLEMENT_MODE_SANDBOX,
     LineItem,
+    OrderPersistenceError,
     itemized_receipt_fields,
     line_items_total,
     pay_figures,
@@ -1280,14 +1281,33 @@ async def _settle(
         }
     )
     settled = settled.model_copy(update={"itemized_receipt": await _itemized_receipt(settled, settled_at)})
-    await redis.set(session_key(session.session_id), settled.model_dump_json(), ex=SETTLED_RETENTION_SECONDS)
     if maker is not None:
         events = [EVENT_KAS_CONFIRMED] if txid is not None or kas_rail else []
         if not kas_rail:
             events.append(EVENT_STABLECOIN_SETTLED)
         events.append(EVENT_RECONCILED)
-        await persist_order(maker, settled, events)
+        # Postgres FIRST: Redis must never say "settled" for an order (and webhooks) that was not durably recorded.
+        try:
+            await persist_order(maker, settled, events, strict=True)
+        except OrderPersistenceError:
+            await _abandon_settlement(redis, session, txid)
+            raise PayApiError(
+                503, "service_unavailable", "the settlement could not be recorded; retry the confirmation"
+            ) from None
+    await redis.set(session_key(session.session_id), settled.model_dump_json(), ex=SETTLED_RETENTION_SECONDS)
     return settled
+
+
+async def _abandon_settlement(redis: Redis, session: PaySession, txid: str | None) -> None:
+    """Settlement did not complete: drop the receipt stored for this txid and the txid locks this session holds, so the
+    buyer's retry re-verifies and settles cleanly (the txid is still locked BEFORE every verification)."""
+    if txid is None:
+        return
+    try:
+        await redis.delete(receipt_redis_key(txid))
+    except RedisError:
+        logger.warning("could not drop the unsettled receipt of %s", txid)
+    await _release_txid(redis, _TxidClaim(txid=txid, session_id=session.session_id))
 
 
 async def _itemized_receipt(session: PaySession, issued_at: str) -> dict[str, Any] | None:

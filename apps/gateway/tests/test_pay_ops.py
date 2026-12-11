@@ -4,8 +4,10 @@
 
 import asyncio
 import csv
+import hashlib
 import io
 import uuid
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -13,9 +15,11 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app import pay_ops, pay_orders
 from app.bip340 import verify_schnorr
 from app.models import PayOrder, PayRefund, WebhookEvent
-from app.pay_ops import CSV_COLUMNS, csv_safe, refund_receipt_digest, sandbox_refund_ref
+from app.pay_checkout import shared_tx_lock_key, txid_lock_key
+from app.pay_ops import CSV_COLUMNS, _parse_ts, csv_safe, refund_receipt_digest, sandbox_refund_ref
 from app.pay_orders import (
     LineItem,
     itemized_receipt_digest,
@@ -23,6 +27,7 @@ from app.pay_orders import (
     platform_fee_sompi,
     receipt_id_for,
 )
+from app.x402_v2 import canonical_json
 from tests.conftest import MERCHANT_ADDRESS, OTHER_ADDRESS, bearer, seed_endpoint
 from tests.test_pay_checkout import (  # noqa: F401  (pytest fixture)
     EVM_ADDRESS,
@@ -538,3 +543,280 @@ async def test_order_rows_match_the_settled_session(
     assert order.platform_fee_sompi + order.net_settlement_sompi == order.gross_sompi
     assert order.receipt_id == settled["receipt_id"] and order.kas_tx_id == settled["kas_tx_id"]
     assert order.settlement_address == MERCHANT_ADDRESS
+
+
+# ---------------------------------------------------------------- Round 2: settled auto.js sessions are persisted
+
+
+async def _order_row(maker: async_sessionmaker[AsyncSession], session_id: str) -> PayOrder | None:
+    async with maker() as db:
+        return (await db.execute(select(PayOrder).where(PayOrder.session_id == session_id))).scalar_one_or_none()
+
+
+async def test_settled_unauthenticated_checkout_of_a_registered_merchant_is_persisted(
+    pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    merchant_id, auth = await _merchant(pay, sessionmaker, "ops-autojs")
+    session = await pay.create(merchant_id=merchant_id, order_id="AUTO-1", invoice_id="INV-A")  # auto.js: no API key
+    sid = session["session_id"]
+    assert session["merchant_authenticated"] is False
+    assert await _order_row(sessionmaker, sid) is None  # pending + unauthenticated stays Redis-only
+    assert (await pay.client.get(f"/v1/pay/orders/{sid}", headers=auth)).status_code == 404
+
+    settled = (await pay.confirm(sid, {"txid": pay.pay(session, "ops-autojs-pay")})).json()
+    assert settled["status"] == "settled"
+    row = await _order_row(sessionmaker, sid)
+    assert row is not None and row.merchant_authenticated is False and row.merchant_id == uuid.UUID(merchant_id)
+    order = (await pay.client.get(f"/v1/pay/orders/{sid}", headers=auth)).json()
+    assert order["status"] == "settled" and order["merchant_authenticated"] is False
+    assert order["itemized_receipt"]["merchant_authenticated"] is False
+    listing = (await pay.client.get("/v1/pay/orders", headers=auth)).json()
+    assert [o["session_id"] for o in listing["orders"]] == [sid] and listing["total"] == 1
+    assert await _events(sessionmaker, merchant_id) == ["pay.kas_confirmed", "pay.reconciled"]
+    exported = (await pay.client.get("/v1/pay/export.json", headers=auth)).json()
+    assert [o["session_id"] for o in exported["orders"]] == [sid]
+    assert sid in (await pay.client.get("/v1/pay/export.csv", headers=auth)).text
+    refund = await pay.client.post(
+        f"/v1/pay/orders/{sid}/refunds", json={"amount_kas": "1", "recipient_address": OTHER_ADDRESS}, headers=auth
+    )
+    assert refund.status_code == 201, refund.text
+
+
+async def test_authenticated_sessions_record_merchant_authenticated_true(
+    pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    merchant_id, auth = await _merchant(pay, sessionmaker, "ops-auth-flag")
+    session = await _order_session(pay, merchant_id, auth)
+    pending = await _order_row(sessionmaker, session["session_id"])
+    assert pending is not None and pending.merchant_authenticated is True
+    settled = await _settled(pay, merchant_id, auth, "ops-auth-flag-pay")
+    assert settled["itemized_receipt"]["merchant_authenticated"] is True
+    order = (await pay.client.get(f"/v1/pay/orders/{settled['session_id']}", headers=auth)).json()
+    assert order["merchant_authenticated"] is True
+
+
+async def test_settled_unauthenticated_demo_sandbox_checkout_is_persisted(
+    pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    merchant_id, auth = await _merchant(pay, sessionmaker, "ops-autojs-demo")
+    session = await pay.create(merchant_id=merchant_id, demo=True)
+    assert await _order_row(sessionmaker, session["session_id"]) is None
+    settled = (await pay.confirm(session["session_id"], {"sandbox_simulate": True})).json()
+    row = await _order_row(sessionmaker, session["session_id"])
+    assert row is not None and row.demo is True and row.merchant_authenticated is False
+    assert row.settlement_mode == "tn10_sandbox" and settled["settlement_mode"] == "tn10_sandbox"
+
+
+async def test_unregistered_merchant_ids_settle_without_touching_pay_orders(
+    pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def broken(*args: Any, **kwargs: Any) -> bool:
+        raise RuntimeError("database down")
+
+    monkeypatch.setattr(pay_orders, "_write_order", broken)  # never reached: nothing to persist
+    session = await pay.create(merchant_id="acme-shop")
+    response = await pay.confirm(session["session_id"], {"txid": pay.pay(session, "ops-unreg-string")})
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "settled"
+    assert await _order_row(sessionmaker, session["session_id"]) is None
+    monkeypatch.undo()
+    # a UUID that is not a registered merchant is checked against `merchants` in the write transaction: no row
+    for label, demo in (("ops-unreg-uuid", False), ("ops-unreg-uuid-demo", True)):
+        session = await pay.create(merchant_id=str(uuid.uuid4()), demo=demo)
+        body = {"sandbox_simulate": True} if demo else {"txid": pay.pay(session, label)}
+        response = await pay.confirm(session["session_id"], body)
+        assert response.status_code == 200 and response.json()["status"] == "settled", response.text
+        assert await _order_row(sessionmaker, session["session_id"]) is None
+
+
+# ---------------------------------------------------------------- Round 2: no silent settle-time persistence loss
+
+
+async def test_persistence_failure_returns_503_and_never_marks_redis_settled(
+    pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    merchant_id, auth = await _merchant(pay, sessionmaker, "ops-persist-fail")
+    session = await pay.create(merchant_id=merchant_id)  # registered merchant, no API key (auto.js)
+    sid, txid = session["session_id"], pay.pay(session, "ops-persist-fail-pay")
+    real_write = pay_orders._write_order
+    attempts: list[str] = []
+
+    async def failing(*args: Any, **kwargs: Any) -> bool:
+        attempts.append("write")
+        raise RuntimeError("postgres is down")
+
+    monkeypatch.setattr(pay_orders, "_write_order", failing)
+    monkeypatch.setattr(pay_orders, "PERSIST_RETRY_DELAY_SECONDS", 0)
+    response = await pay.confirm(sid, {"txid": txid})
+    assert (response.status_code, response.json()["error"]) == (503, "service_unavailable")
+    assert len(attempts) == pay_orders.PERSIST_ATTEMPTS == 2  # one brief retry
+    stored = (await pay.client.get(f"/v1/pay/sessions/{sid}")).json()
+    assert stored["status"] == "pending" and stored["receipt"] is None  # Redis never claims settled
+    assert await pay.redis.get(txid_lock_key(txid)) is None and await pay.redis.get(shared_tx_lock_key(txid)) is None
+    assert await pay.redis.get(f"kasgate:receipt:{txid}") is None
+    assert await _order_row(sessionmaker, sid) is None and await _events(sessionmaker, merchant_id) == []
+
+    monkeypatch.setattr(pay_orders, "_write_order", real_write)  # the buyer's retry settles cleanly
+    retry = await pay.confirm(sid, {"txid": txid})
+    assert retry.status_code == 200, retry.text
+    assert retry.json()["status"] == "settled"
+    assert (await _order_row(sessionmaker, sid)) is not None
+    assert await _events(sessionmaker, merchant_id) == ["pay.kas_confirmed", "pay.reconciled"]
+    assert (await pay.client.get(f"/v1/pay/sessions/{sid}")).json()["status"] == "settled"
+
+
+async def test_a_transient_persistence_error_is_retried_once(
+    pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    merchant_id, _auth = await _merchant(pay, sessionmaker, "ops-persist-retry")
+    session = await pay.create(merchant_id=merchant_id, demo=True)
+    real_write = pay_orders._write_order
+    calls: list[int] = []
+
+    async def flaky(*args: Any, **kwargs: Any) -> bool:
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("connection reset")
+        return await real_write(*args, **kwargs)
+
+    monkeypatch.setattr(pay_orders, "_write_order", flaky)
+    monkeypatch.setattr(pay_orders, "PERSIST_RETRY_DELAY_SECONDS", 0)
+    response = await pay.confirm(session["session_id"], {"sandbox_simulate": True})
+    assert response.status_code == 200 and len(calls) == 2
+    assert await _order_row(sessionmaker, session["session_id"]) is not None
+
+
+# ---------------------------------------------------------------- Round 2: merchant identity is signed
+
+
+async def test_itemized_receipt_binds_merchant_identity_and_settlement_receipt(
+    pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    merchant_id, auth = await _merchant(pay, sessionmaker, "ops-bind")
+    authed = await _settled(pay, merchant_id, auth, "ops-bind-auth")
+    anon_session = await pay.create(merchant_id=merchant_id)
+    anon = (await pay.confirm(anon_session["session_id"], {"txid": pay.pay(anon_session, "ops-bind-anon")})).json()
+    for settled, flag in ((authed, True), (anon, False)):
+        receipt = settled["itemized_receipt"]
+        assert receipt["merchant_id"] == merchant_id and receipt["merchant_authenticated"] is flag
+        assert receipt["deposit_address"] == settled["deposit_address"]
+        assert receipt["rate_expires_at"] == settled["rate_expires_at"] and receipt["rate_lock_seconds"] == 900
+        expected = hashlib.sha256(canonical_json(settled["receipt"]).encode("utf-8")).hexdigest()
+        assert receipt["settlement_receipt_sha256"] == expected
+        assert _verify_signed(receipt, itemized_receipt_digest)
+        for field, forged in (
+            ("merchant_id", str(uuid.uuid4())),
+            ("merchant_authenticated", not flag),
+            ("deposit_address", OTHER_ADDRESS),
+            ("rate_expires_at", "2030-01-01T00:00:00Z"),
+            ("rate_lock_seconds", 1),
+            ("settlement_receipt_sha256", "0" * 64),
+        ):
+            assert not _verify_signed({**receipt, field: forged}, itemized_receipt_digest), field
+    assert authed["itemized_receipt"]["signature"] != anon["itemized_receipt"]["signature"]
+
+
+# ---------------------------------------------------------------- Round 2: export truncation
+
+
+async def test_exports_report_truncation(
+    pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    merchant_id, auth = await _merchant(pay, sessionmaker, "ops-trunc")
+    for index in range(3):
+        await _settled(pay, merchant_id, auth, f"ops-trunc-pay-{index}", order_id=f"ORD-T{index}")
+
+    async def export(path: str) -> Any:
+        return await pay.client.get(path, headers=auth)
+
+    for limit, truncated, rows in ((10_000, False, 3), (3, False, 3), (2, True, 2), (1, True, 1)):
+        monkeypatch.setattr(pay_ops, "EXPORT_ROW_LIMIT", limit)
+        document = (await export("/v1/pay/export.json")).json()
+        assert (document["truncated"], document["limit"], len(document["orders"])) == (truncated, limit, rows), limit
+        assert document["summary"]["order_count"] == 3  # the summary always covers the whole filtered set
+        csv_response = await export("/v1/pay/export.csv")
+        assert csv_response.headers["x-kasgate-export-truncated"] == ("true" if truncated else "false"), limit
+        assert len(list(csv.DictReader(io.StringIO(csv_response.text)))) == rows
+    empty_id, empty_auth = await _merchant(pay, sessionmaker, "ops-trunc-empty", OTHER_ADDRESS)
+    assert empty_id != merchant_id
+    empty = await pay.client.get("/v1/pay/export.csv", headers=empty_auth)
+    assert empty.headers["x-kasgate-export-truncated"] == "false"
+    assert (await pay.client.get("/v1/pay/export.json", headers=empty_auth)).json()["truncated"] is False
+
+
+# ---------------------------------------------------------------- Round 2: unix epoch seconds in from_ts / to_ts
+
+
+def test_parse_ts_accepts_epoch_seconds_iso_and_dates() -> None:
+    assert _parse_ts("1765497600", "from_ts") == datetime(2025, 12, 12, 0, 0, tzinfo=UTC)
+    assert _parse_ts("0", "from_ts") == datetime(1970, 1, 1, tzinfo=UTC)
+    assert _parse_ts("2025-12-12", "from_ts") == datetime(2025, 12, 12, tzinfo=UTC)
+    assert _parse_ts("2025-12-12T00:00:00Z", "from_ts") == datetime(2025, 12, 12, tzinfo=UTC)
+    assert _parse_ts("2025-12-12T07:00:00+07:00", "from_ts") == datetime(2025, 12, 12, tzinfo=UTC).astimezone(UTC)
+    assert _parse_ts(None, "from_ts") is None
+    for bad in ("-1", "12abc", "1.5", "253402300800", "9" * 13, "\u0661\u0662\u0663", "", "yesterday"):
+        with pytest.raises(pay_ops.PayApiError) as raised:
+            _parse_ts(bad, "from_ts")
+        assert raised.value.status_code == 422, bad
+
+
+async def test_epoch_seconds_filters_orders_and_both_exports(
+    pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    merchant_id, auth = await _merchant(pay, sessionmaker, "ops-epoch")
+    settled = await _settled(pay, merchant_id, auth, "ops-epoch-pay")
+    created = datetime.fromisoformat(settled["created_at"].replace("Z", "+00:00"))
+    before, after = int((created - timedelta(hours=1)).timestamp()), int((created + timedelta(hours=1)).timestamp())
+
+    def ids(path: str, query: str) -> Any:
+        return pay.client.get(f"{path}?{query}", headers=auth)
+
+    def csv_ids(text: str) -> list[str]:
+        return [row["session_id"] for row in csv.DictReader(io.StringIO(text))]
+
+    sid = settled["session_id"]
+    for query, expected in (
+        (f"from_ts={before}&to_ts={after}", [sid]),
+        (f"from_ts={before}", [sid]),
+        (f"to_ts={after}", [sid]),
+        (f"from_ts={after}", []),
+        (f"to_ts={before}", []),
+        (f"from_ts={before}&to_ts={before + 1}", []),
+        (f"from_ts={created.date().isoformat()}&to_ts={after}", [sid]),
+        (f"from_ts={before}&to_ts={(created + timedelta(days=1)).date().isoformat()}", [sid]),
+    ):
+        listing = await ids("/v1/pay/orders", query)
+        assert listing.status_code == 200, (query, listing.text)
+        assert [o["session_id"] for o in listing.json()["orders"]] == expected, query
+        as_json = await ids("/v1/pay/export.json", query)
+        assert [o["session_id"] for o in as_json.json()["orders"]] == expected, query
+        as_csv = await ids("/v1/pay/export.csv", query)
+        assert csv_ids(as_csv.text) == expected, query
+    for path in ("/v1/pay/orders", "/v1/pay/export.csv", "/v1/pay/export.json"):
+        for bad in ("-5", "253402300800", "9999999999999", "12abc", "1e9"):
+            for name in ("from_ts", "to_ts"):
+                response = await ids(path, f"{name}={bad}")
+                assert (response.status_code, response.json()["error"]) == (422, "invalid_request"), (path, name, bad)
+
+
+# ---------------------------------------------------------------- Round 2: refund sandbox guard
+
+
+async def test_refund_sandbox_simulate_is_testnet_only(
+    pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    merchant_id, auth = await _merchant(pay, sessionmaker, "ops-sandbox-guard")
+    session = await _order_session(pay, merchant_id, auth, demo=True)
+    sid = session["session_id"]
+    await pay.confirm(sid, {"sandbox_simulate": True})
+    refund = (await pay.client.post(f"/v1/pay/orders/{sid}/refunds", json={}, headers=auth)).json()
+    url = f"/v1/pay/orders/{sid}/refunds/{refund['refund_id']}/confirm"
+    pay.use_network("kaspa:mainnet")
+    response = await pay.client.post(url, json={"sandbox_simulate": True}, headers=auth)
+    assert (response.status_code, response.json()["error"]) == (403, "pay_testnet_only")
+    async with sessionmaker() as db:
+        stored = (await db.execute(select(PayRefund).where(PayRefund.refund_id == refund["refund_id"]))).scalar_one()
+        assert stored.status == "awaiting_payout" and stored.tx_hash is None
+    pay.use_network("kaspa:testnet-10")
+    done = await pay.client.post(url, json={"sandbox_simulate": True}, headers=auth)
+    assert done.status_code == 200 and done.json()["settlement_mode"] == "tn10_sandbox"

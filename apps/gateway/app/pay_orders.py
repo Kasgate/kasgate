@@ -7,13 +7,17 @@ Pure helpers shared by the checkout (app.pay_checkout) and the merchant ops API 
 * Platform fee on TN10 Pay orders: `max(ceil(gross_sompi * 1.5%), 0.2 KAS)`, capped at the gross (accounting only:
   the gateway never takes custody; the live 402 / mainnet fee configuration is untouched).
 * Itemized receipts: `kasgate-pay-itemized-receipt-v1`, BIP-340 signed (sandbox key for demo sessions).
-* Durable storage: sessions of AUTHENTICATED merchants are upserted into `pay_orders` (best effort, never breaking the
-  Redis checkout path) and the pay.* webhook events are queued in the same transaction.
+* Durable storage: sessions of AUTHENTICATED merchants are upserted into `pay_orders` on create (best effort, never
+  breaking the Redis checkout path); SETTLED sessions of any REGISTERED merchant (auto.js checkouts carry no
+  API key) are persisted too, with `merchant_authenticated` recording which. The settle-time write is strict (it
+  raises) and runs BEFORE Redis says "settled", so a settled order and its pay.* webhooks are never silently dropped.
+  The webhook events are queued in the same transaction.
 
-Unauthenticated sessions (no merchant API key at creation) are never persisted, listed, exported or announced: anyone
-can name any merchant_id there, so they cannot be trusted as the merchant's books.
+Unauthenticated PENDING sessions are never persisted (anyone can name any merchant_id there, so they must not fill the
+table), and a merchant_id that is not a registered merchant UUID is never persisted at all.
 """
 
+import asyncio
 import hashlib
 import logging
 import re
@@ -25,12 +29,12 @@ from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal
 from typing import TYPE_CHECKING, Any, Final
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import func
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.bip340 import public_key_from_secret, sign_schnorr, tagged_hash
-from app.models import PayOrder
+from app.models import Merchant, PayOrder
 from app.webhooks import enqueue_event
 from app.x402_v2 import canonical_json
 
@@ -47,6 +51,8 @@ MAX_LINE_ITEMS: Final = 100
 MAX_LINE_QUANTITY: Final = 1_000_000
 PAY_NETWORK: Final = "kaspa:testnet-10"
 RECEIPT_ID_TAG: Final = "kasgate-pay-receipt-id-v1"
+PERSIST_ATTEMPTS: Final = 2
+PERSIST_RETRY_DELAY_SECONDS: float = 0.05
 ITEMIZED_RECEIPT_SCHEME: Final = "kasgate-pay-itemized-receipt-v1"
 ITEMIZED_RECEIPT_TAG: Final = "KasGate-Pay-Itemized-Receipt-v1"
 SETTLEMENT_MODE_L1: Final = "l1"
@@ -169,7 +175,17 @@ def itemized_receipt_digest(fields: dict[str, Any]) -> bytes:
     return tagged_hash(ITEMIZED_RECEIPT_TAG, canonical_json(fields).encode("utf-8"))
 
 
+def settlement_receipt_sha256(receipt: dict[str, Any] | None) -> str | None:
+    """sha256 of the canonical settlement receipt (kasgate-receipt-v1), so the itemized receipt commits to it."""
+    if receipt is None:
+        return None
+    return hashlib.sha256(canonical_json(receipt).encode("utf-8")).hexdigest()
+
+
 def itemized_receipt_fields(session: "PaySession", *, issued_at_utc: str, secret: bytes) -> dict[str, Any]:
+    """The canonical signed payload. It binds the merchant (id + whether the session was created with their API key),
+    the deposit address, the rate lock and the settlement receipt, so an unauthenticated receipt can never pass for an
+    authenticated one or for another merchant's."""
     return {
         "scheme": ITEMIZED_RECEIPT_SCHEME,
         "network": PAY_NETWORK,
@@ -184,6 +200,12 @@ def itemized_receipt_fields(session: "PaySession", *, issued_at_utc: str, secret
         "kas_amount": kas_str(session.quoted_sompi),
         "kas_usd_rate": session.kas_usd_rate,
         "rate_locked_at": session.rate_locked_at,
+        "rate_expires_at": session.rate_expires_at,
+        "rate_lock_seconds": session.rate_lock_seconds or RATE_LOCK_SECONDS,
+        "merchant_id": session.merchant_id,
+        "merchant_authenticated": session.merchant_authenticated,
+        "deposit_address": session.deposit_address,
+        "settlement_receipt_sha256": settlement_receipt_sha256(session.receipt),
         "platform_fee_kas": session.platform_fee_kas,
         "net_settlement_kas": session.net_settlement_kas,
         "kas_tx_id": session.kas_tx_id,
@@ -202,9 +224,18 @@ def sign_itemized_receipt(secret: bytes, fields: dict[str, Any], aux: bytes) -> 
 # ---------------------------------------------------------------- durable storage
 
 
-def order_merchant_uuid(session: "PaySession") -> uuid.UUID | None:
-    """Only sessions created with the merchant's own API key are the merchant's books."""
-    if not session.merchant_authenticated:
+class OrderPersistenceError(Exception):
+    """The strict (settle-time) write of a pay order or its webhooks failed after its retries."""
+
+
+def order_merchant_uuid(session: "PaySession", *, settled_write: bool = False) -> uuid.UUID | None:
+    """The merchant UUID a session may be persisted under (None: never persisted).
+
+    Authenticated sessions (merchant API key at creation) are the merchant's books from the start. A session without a
+    key is persisted only once SETTLED (`settled_write`: its payment verified on L1 or TN10 sandbox settled), so
+    unauthenticated pending sessions cannot fill the table. Either way merchant_id must be a UUID (existence in
+    `merchants` is checked in the same transaction as the write)."""
+    if not session.merchant_authenticated and not (settled_write and session.status == "settled"):
         return None
     try:
         return uuid.UUID(session.merchant_id)
@@ -227,6 +258,7 @@ def _order_values(session: "PaySession") -> dict[str, Any]:
         "status": session.status,
         "reconciliation_status": session.reconciliation_status,
         "demo": session.demo,
+        "merchant_authenticated": session.merchant_authenticated,
         "settlement_asset": session.settlement_asset,
         "settlement_chain": session.settlement_chain,
         "rail": session.rail,
@@ -279,6 +311,7 @@ def order_event_data(session: "PaySession") -> dict[str, Any]:
         "reconciliation_status": session.reconciliation_status,
         "rail": session.rail,
         "demo": session.demo,
+        "merchant_authenticated": session.merchant_authenticated,
         "amount_usd": session.amount_usd,
         "kas_amount": kas_str(session.quoted_sompi),
         "gross_sompi": session.quoted_sompi,
@@ -294,16 +327,10 @@ def order_event_data(session: "PaySession") -> dict[str, Any]:
     }
 
 
-async def persist_order(
-    maker: async_sessionmaker[AsyncSession], session: "PaySession", events: Sequence[str] = ()
+async def _write_order(
+    maker: async_sessionmaker[AsyncSession], session: "PaySession", merchant_uuid: uuid.UUID, events: Sequence[str]
 ) -> bool:
-    """Upsert the session into pay_orders and queue `events` in the same transaction. Best effort: never raises
-    (the Redis session stays the source of truth for the buyer); returns whether the row was written.
-
-    Refund totals are never touched here (only the refund confirm moves them, under a row lock)."""
-    merchant_uuid = order_merchant_uuid(session)
-    if merchant_uuid is None:
-        return False
+    """One transaction: the merchant must exist, then upsert the order and queue its events. False: unknown merchant."""
     values = _order_values(session)
     statement = pg_insert(PayOrder).values(
         id=uuid.uuid4(), session_id=session.session_id, merchant_id=merchant_uuid, **values
@@ -313,21 +340,51 @@ async def persist_order(
         set_={**{name: statement.excluded[name] for name in _MUTABLE_FIELDS}, "updated_at": func.now()},
         where=PayOrder.merchant_id == merchant_uuid,
     )
-    try:
-        async with maker() as db:
-            await db.execute(statement)
-            await db.flush()
-            data = order_event_data(session)
-            for event_type in events:
-                await enqueue_event(
-                    db,
-                    merchant_id=merchant_uuid,
-                    event_type=event_type,
-                    data=data,
-                    source_id=f"{session.session_id}:{event_type}",
-                )
-            await db.commit()
-    except Exception:
-        logger.exception("could not persist KasGate Pay order %s", session.session_id)
-        return False
+    async with maker() as db:
+        known = (await db.execute(select(Merchant.id).where(Merchant.id == merchant_uuid))).scalar_one_or_none()
+        if known is None:
+            return False
+        await db.execute(statement)
+        await db.flush()
+        data = order_event_data(session)
+        for event_type in events:
+            await enqueue_event(
+                db,
+                merchant_id=merchant_uuid,
+                event_type=event_type,
+                data=data,
+                source_id=f"{session.session_id}:{event_type}",
+            )
+        await db.commit()
     return True
+
+
+async def persist_order(
+    maker: async_sessionmaker[AsyncSession],
+    session: "PaySession",
+    events: Sequence[str] = (),
+    *,
+    strict: bool = False,
+) -> bool:
+    """Upsert the session into pay_orders and queue `events` in the same transaction; returns whether a row was written.
+
+    Default (create/pending): best effort, never raises (the Redis session stays the source of truth for the buyer).
+    `strict` (the settle-time write): the session is persisted if its merchant is registered (see order_merchant_uuid),
+    the write is attempted PERSIST_ATTEMPTS times, and OrderPersistenceError is raised when the database keeps failing,
+    so the caller can refuse to mark the session settled. A session that is simply not persistable returns False.
+
+    Refund totals are never touched here (only the refund confirm moves them, under a row lock)."""
+    merchant_uuid = order_merchant_uuid(session, settled_write=strict)
+    if merchant_uuid is None:
+        return False
+    attempts = PERSIST_ATTEMPTS if strict else 1
+    for attempt in range(attempts):
+        try:
+            return await _write_order(maker, session, merchant_uuid, events)
+        except Exception:
+            logger.exception("could not persist KasGate Pay order %s (attempt %d)", session.session_id, attempt + 1)
+        if attempt + 1 < attempts:
+            await asyncio.sleep(PERSIST_RETRY_DELAY_SECONDS)
+    if strict:
+        raise OrderPersistenceError(session.session_id)
+    return False

@@ -54,7 +54,8 @@ class Settings(BaseSettings):
     # upstream_url is this gateway's own public origin + /internal/feeds/* is called instead of the public hairpin.
     self_feed_port: int = Field(default=8000, ge=1, le=65535)
     # N6 (SSRF to the gateway itself): a merchant upstream may not target the gateway's own public origin, hostnames
-    # or IPs, nor any internal /_* path (/_kasrelay/, /_gatekeeper/, /_demo-seller/, ...). The clean self-feed URL
+    # or IPs, nor any internal /_* path ON them (/_kasrelay/, /_gatekeeper/, /_demo-seller/, ...; loopback too; external
+    # third-party upstreams may use paths such as /_search). The clean self-feed URL
     # (PUBLIC_BASE_URL + /internal/feeds/...) stays allowed. Merchants listed in UPSTREAM_ADMIN_MERCHANT_IDS are the
     # explicitly admin-flagged platform accounts (GateKeeper, demo seller, KasRelay) that may.
     kasgate_public_origin: str | None = None

@@ -1462,7 +1462,7 @@ paths:
       - pay
       operationId: listPayOrders
       summary: List KasGate Pay orders
-      description: 'The authenticated merchant''s own orders (sessions created with its API key), newest first, with totals over the whole filtered set. Cache-Control no-store.'
+      description: 'The authenticated merchant''s own orders (sessions created with its API key, plus settled auto.js checkouts of its merchant_id; see merchant_authenticated), newest first, with totals over the whole filtered set. Cache-Control no-store.'
       security:
       - MerchantBearer: []
       parameters:
@@ -1488,13 +1488,13 @@ paths:
       - name: from_ts
         in: query
         required: false
-        description: ISO-8601 lower bound on the order's creation time (inclusive).
+        description: 'Lower bound on the order''s creation time (inclusive): ISO-8601 (2026-12-01T00:00:00Z or 2026-12-01) or digit-only unix epoch seconds (1764547200), UTC. Other values are rejected with 422.'
         schema:
           type: string
       - name: to_ts
         in: query
         required: false
-        description: ISO-8601 upper bound on the order's creation time (inclusive).
+        description: 'Upper bound on the order''s creation time (inclusive): ISO-8601 (2026-12-01T00:00:00Z or 2026-12-01) or digit-only unix epoch seconds (1764547200), UTC. Other values are rejected with 422.'
         schema:
           type: string
       - name: limit
@@ -1757,7 +1757,7 @@ paths:
       - pay
       operationId: exportPayOrdersCsv
       summary: Export orders as CSV
-      description: 'RFC 4180 CSV (CRLF) with a fixed header row, formula-injection neutralised cells, Content-Disposition attachment kasgate-pay-orders.csv and Cache-Control no-store.'
+      description: 'RFC 4180 CSV (CRLF) with a fixed header row, formula-injection neutralised cells, Content-Disposition attachment kasgate-pay-orders.csv and Cache-Control no-store. At most 10000 rows are returned; X-KasGate-Export-Truncated says whether more orders matched (narrow with from_ts/to_ts).'
       security:
       - MerchantBearer: []
       parameters:
@@ -1783,13 +1783,13 @@ paths:
       - name: from_ts
         in: query
         required: false
-        description: ISO-8601 lower bound on the order's creation time (inclusive).
+        description: 'Lower bound on the order''s creation time (inclusive): ISO-8601 (2026-12-01T00:00:00Z or 2026-12-01) or digit-only unix epoch seconds (1764547200), UTC. Other values are rejected with 422.'
         schema:
           type: string
       - name: to_ts
         in: query
         required: false
-        description: ISO-8601 upper bound on the order's creation time (inclusive).
+        description: 'Upper bound on the order''s creation time (inclusive): ISO-8601 (2026-12-01T00:00:00Z or 2026-12-01) or digit-only unix epoch seconds (1764547200), UTC. Other values are rejected with 422.'
         schema:
           type: string
       responses:
@@ -1802,6 +1802,13 @@ paths:
           headers:
             Cache-Control:
               $ref: '#/components/headers/CacheControlNoStore'
+            X-KasGate-Export-Truncated:
+              description: '"true" when more orders matched than the row limit (10000) and the CSV was cut, else "false".'
+              schema:
+                type: string
+                enum:
+                - 'true'
+                - 'false'
         '401':
           description: missing or invalid merchant credentials
           content:
@@ -1820,7 +1827,7 @@ paths:
       - pay
       operationId: exportPayOrdersJson
       summary: Export orders as JSON
-      description: 'The same orders as the CSV export, with nested refunds[] and a summary.'
+      description: 'The same orders as the CSV export, with nested refunds[] and a summary. At most `limit` (10000) orders are returned; `truncated` is true when more matched.'
       security:
       - MerchantBearer: []
       parameters:
@@ -1846,13 +1853,13 @@ paths:
       - name: from_ts
         in: query
         required: false
-        description: ISO-8601 lower bound on the order's creation time (inclusive).
+        description: 'Lower bound on the order''s creation time (inclusive): ISO-8601 (2026-12-01T00:00:00Z or 2026-12-01) or digit-only unix epoch seconds (1764547200), UTC. Other values are rejected with 422.'
         schema:
           type: string
       - name: to_ts
         in: query
         required: false
-        description: ISO-8601 upper bound on the order's creation time (inclusive).
+        description: 'Upper bound on the order''s creation time (inclusive): ISO-8601 (2026-12-01T00:00:00Z or 2026-12-01) or digit-only unix epoch seconds (1764547200), UTC. Other values are rejected with 422.'
         schema:
           type: string
       responses:
@@ -4655,6 +4662,12 @@ components:
         network:
           const: kaspa:testnet-10
           type: string
+        truncated:
+          type: boolean
+          description: true when more orders matched than `limit` (the export was cut; narrow it with from_ts/to_ts).
+        limit:
+          type: integer
+          description: The maximum number of orders in one export.
         summary:
           $ref: '#/components/schemas/PayOrderSummary'
         orders:
@@ -4664,6 +4677,8 @@ components:
       required:
       - exported_at_utc
       - network
+      - truncated
+      - limit
       - summary
       - orders
       type: object
@@ -4695,8 +4710,11 @@ components:
       type: object
     PayOrder:
       additionalProperties: false
-      description: A persisted KasGate Pay order (sessions created with the merchant's API key). Fee and net figures are accounting only; the gateway never holds funds.
+      description: A persisted KasGate Pay order (a session created with the merchant's API key, or a SETTLED session of a registered merchant_id; merchant_authenticated tells which). Fee and net figures are accounting only; the gateway never holds funds.
       properties:
+        merchant_authenticated:
+          type: boolean
+          description: true when the session was created with the merchant's own API key; false for a settled auto.js checkout that only named the merchant_id. Also signed into itemized_receipt.
         session_id:
           type: string
         order_id:
@@ -4801,7 +4819,7 @@ components:
           - object
           - 'null'
           additionalProperties: true
-          description: kasgate-pay-itemized-receipt-v1, BIP-340 signed over a tagged hash of the other fields
+          description: kasgate-pay-itemized-receipt-v1, BIP-340 signed over a tagged hash of the other fields (incl. merchant_id, merchant_authenticated, deposit_address, rate_locked_at, rate_expires_at, rate_lock_seconds and settlement_receipt_sha256, the sha256 of the canonical settlement receipt)
         refund_count:
           type: integer
         refunded_sompi:
@@ -5213,7 +5231,7 @@ components:
           - object
           - 'null'
           additionalProperties: true
-          description: kasgate-pay-itemized-receipt-v1 (receipt_id, order_id, invoice_id, issued_at_utc, line_items, gross_usd, kas_amount, kas_usd_rate, platform_fee_kas, net_settlement_kas, kas_tx_id, settlement_tx_hash, signature)
+          description: kasgate-pay-itemized-receipt-v1 (receipt_id, order_id, invoice_id, merchant_id, merchant_authenticated, deposit_address, issued_at_utc, line_items, gross_usd, kas_amount, kas_usd_rate, rate_locked_at, rate_expires_at, rate_lock_seconds, platform_fee_kas, net_settlement_kas, kas_tx_id, settlement_tx_hash, settlement_receipt_sha256, signature)
       required:
       - session_id
       - status
