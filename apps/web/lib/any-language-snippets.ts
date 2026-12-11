@@ -25,7 +25,9 @@ export interface LanguageSnippet {
 
 const URL_ = ANY_LANGUAGE_DEMO_URL;
 
-const CURL = `# 1. Call without payment: HTTP 402 + PAYMENT-REQUIRED (Base64 JSON terms).
+const CURL = `: "\${KASGATE_PREPAID:?Set KASGATE_PREPAID first (a signed prepaid debit for this call)}"
+
+# 1. Call without payment: HTTP 402 + PAYMENT-REQUIRED (Base64 JSON terms).
 curl -s -o /dev/null -D - ${URL_} \\
   | awk 'tolower($1) == "payment-required:" { print $2 }' | tr -d '[:space:]' | base64 -d
 # {"x402Version":2,"accepts":[...],"scheme":"kaspa-exact-v1","network":"kaspa:testnet-10",
@@ -35,8 +37,7 @@ curl -s -o /dev/null -D - ${URL_} \\
 #    X-KasGate-Prepaid: Base64(JSON{nonce, signature})          prepaid credit
 #    X-KasGate-Channel-Voucher: <signed cumulative voucher>     payment channel
 #    PAYMENT-SIGNATURE: Base64(JSON{txId, rawTx, payerAddress, nonce, payerProof})   one L1 transaction
-: "\${KASGATE_PREPAID:?Set KASGATE_PREPAID first (a signed prepaid debit for this call)}"
-curl -si \${URL_} -H "X-KasGate-Prepaid: $KASGATE_PREPAID"
+curl -si ${URL_} -H "X-KasGate-Prepaid: $KASGATE_PREPAID"
 # HTTP/2 200
 # x-kasgate-prepaid-receipt: <Base64 JSON, .receipt is the signed kasgate-receipt-v1>
 # {"...": "the paid response"}`;

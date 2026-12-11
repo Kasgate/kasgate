@@ -74,7 +74,7 @@ async function readCapped(response: Response, maxBytes: number): Promise<Uint8Ar
   return bytes;
 }
 
-const YAML_SPEC_LINE = /^(?:---\r?\n)?(?:openapi|swagger)\s*:/m;
+const YAML_SPEC_LINE = /^(?:openapi\s*:\s*["']?3\.|swagger\s*:\s*["']?2\.)/m;
 
 /** Throws OpenApiUpstreamError unless the text is a usable spec in the given format. */
 export function validateOpenApiText(format: OpenApiFormat, text: string): void {
@@ -95,7 +95,7 @@ export function validateOpenApiText(format: OpenApiFormat, text: string): void {
     return;
   }
   // An HTML error page or any other text is not a spec: require the top-level openapi:/swagger: version line.
-  if (trimmed.startsWith("<") || !YAML_SPEC_LINE.test(trimmed)) throw new OpenApiUpstreamError("not an openapi document");
+  if (trimmed.startsWith("<") || !YAML_SPEC_LINE.test(text)) throw new OpenApiUpstreamError("not an openapi document");
 }
 
 export interface OpenApiProxyOptions {
