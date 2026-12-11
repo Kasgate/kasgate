@@ -20,6 +20,12 @@ Stdio MCP server for KasGate. Tools:
 | `prepaid_refunds(slug, include_reasons?)` | this key's refund requests at that merchant, newest first. By default a buyer-signed read (same headers as `prepaid_balance`, purpose `kasgate:v1:refunds-status-read`; the gateway refuses unsigned, invalid or cross-purpose reads with 401 `invalid_balance_signature`) with the merchant's reasons withheld; `include_reasons=true` signs one `status` text (moves nothing) to include them and the claim's `claim_expires_at`; `hold_until` shows credit still set aside after a cancel. |
 | `trial_status(slug)` | CONTRACT v2.12: how many free trial calls this buyer key has left on the endpoint. Signs nothing. |
 | `call_free_trial(slug, method, path, body)` | makes ONE call from the endpoint's free trial and never pays (fails with `trial_exhausted` when none is left). The signed trial text is checked against the request and carries no amount. A failed upstream gives the trial back (`refunded`). The paying tools also use a free trial automatically before paying: see `trial` in their result. |
+| `gatekeeper_network_status` | GateKeeper `GET /v1/network/status`: its view of Kaspa testnet-10 (needs `GATEKEEPER_BASE_URL`). |
+| `gatekeeper_fee_estimate` | GateKeeper `GET /v1/fees/estimate`: the current testnet-10 fee-rate estimate. |
+| `gatekeeper_address_summary(address)` | GateKeeper `GET /v1/addresses/{address}/summary`. Only checksummed `kaspatest:` addresses (Schnorr, ECDSA or script hash) are sent; mainnet `kaspa:` and malformed addresses are refused before any request. |
+| `gatekeeper_tx_summary(tx_id)` | GateKeeper `GET /v1/transactions/{tx_id}/summary`; `tx_id` must be exactly 64 lowercase hex characters. |
+| `gatekeeper_health` | GateKeeper `GET /v1/health`. |
+| `gatekeeper_route(method, path, body, max_spend_sompi)` | GateKeeper `POST /v1/route`: its smart router picks the healthiest, cheapest testnet-10 paid endpoint or KasRelay node and pays by channel voucher, prepaid debit or on-chain payment from GateKeeper's own spend guard (not this session budget). `max_spend_sompi` can only lower `KASGATE_MAX_PRICE_KAS`. The answer must be a well-formed `RouteResult` (`provider_url`, `payment_mode`, `amount_sompi` within the cap, `latency_ms`, `response_sha256`, `data`) or the tool fails. |
 
 ## Environment
 
@@ -37,6 +43,7 @@ Stdio MCP server for KasGate. Tools:
 | `KASGATE_AUTO_CONFIRM_CREDIT` | `1` (default) checks an `X-KasGate-Credit` hint against the gateway's signed credit status (only when a hint arrives: 100 credits per page, one fresh `credits` challenge per page, until the hinted `credit_id` is found) before the paid-call tools report it as confirmed; `0` leaves it an unverified hint. A credit is never reported as confirmed without that check. |
 | `KASGATE_CREDIT_PAGE_BUDGET` | Most signed status pages one credit check may read, `1`..`100`, default `10` (1000 credits; the gateway allows 30 status reads a minute by default). |
 | `KASGATE_USE_FREE_TRIALS` | `1` (default) lets the paying tools answer a 402 that offers a free trial with a signed trial call before paying; `0` always pays. Trial calls never count against the session budget. |
+| `GATEKEEPER_BASE_URL` | Base URL of a GateKeeper service (testnet-10) for the `gatekeeper_*` tools, for example `http://localhost:8100`. Must be `http`/`https` with a host and no credentials, query or fragment, or the server exits at startup. Unset: the tools are listed but answer with an error. A 402 answer (a paid gateway URL) is reported, never paid; answers naming another network than `kaspa:testnet-10` are refused. |
 
 ## Failed-delivery credits (CONTRACT v2.14)
 
