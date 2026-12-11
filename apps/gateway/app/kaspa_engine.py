@@ -75,6 +75,7 @@ from kaspa import (
     verify_message,
 )
 
+from app.channels.chain import find_utxo
 from app.config import (
     BPS_DENOMINATOR,
     NETWORK_ADDRESS_PREFIX,
@@ -1338,6 +1339,25 @@ class KaspaEngine:
             "get_utxos_by_addresses", lambda client: client.get_utxos_by_addresses({"addresses": [address]})
         )
         return [_as_dict(entry) for entry in _as_list(_as_dict(response).get("entries"))]
+
+    async def channel_funding_unspent(self, script_public_key: str, tx_id: str, index: int) -> bool:
+        """kasgate-channels-v1 (channel red-team finding 5): is a channel's funding output still unspent?
+
+        One ``get_utxos_by_addresses`` call for the covenant's own P2SH address (``script_public_key`` is the stored
+        u16 BE version || script hex), which normally holds exactly that one output, so it costs about what the
+        voucher path's ``virtual_daa_score`` call does. False once a close or refund spending it has been accepted.
+        ``RpcUnavailableError`` if the node is down; ``ValueError`` if the stored script has no address.
+        """
+        raw = bytes.fromhex(script_public_key)
+        if len(raw) < 3:
+            raise ValueError("malformed channel script public key")
+        # The stub types the script as the opaque `Binary` class; the binding accepts bytes.
+        spk = ScriptPublicKey(int.from_bytes(raw[:2], "big"), raw[2:])  # type: ignore[arg-type]
+        try:
+            address = address_from_script_public_key(spk, self._network_type).to_string()
+        except Exception as exc:
+            raise ValueError("channel script public key has no address") from exc
+        return find_utxo(await self.utxos_for_address(address), tx_id, index) is not None
 
     async def broadcast(self, tx: Transaction, tx_id: str) -> None:
         """Submit a locally built and signed transaction to the node (mempool); no acceptance wait."""

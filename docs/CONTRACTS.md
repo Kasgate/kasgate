@@ -725,7 +725,7 @@ Kyle (2026-12-04): channel-paid RPC calls can go below 0.6 KAS on testnet. This 
 
 Optional `channel_price_sompi` is a lower per-call price for channel payers only (voucher increments). When it is omitted or null, the voucher increment is `price_sompi`. There is no channel-only mode in Phase 3 and no new flag: channel endpoints keep their `kaspa-exact` offer and today's eligibility (`CHANNELS_ENABLED` and `endpoint.channels_enabled` both true, KAS-priced, flat, and not `prepaid_only`). Channel-only (omitting the on-chain 402 offer) is out of scope.
 
-`price_sompi` stays >= 0.6 KAS always (the on-chain minimum is unchanged). When `channel_price_sompi` is set, `1 <= channel_price_sompi <= price_sompi` (and at most `MAX_SOMPI`); otherwise the write is 422. Setting `channel_price_sompi` on a USD, metered, or `prepaid_only` endpoint is 422.
+`price_sompi` stays >= 0.6 KAS always (the on-chain minimum is unchanged). When `channel_price_sompi` is set, `1 <= channel_price_sompi <= price_sompi` (and at most `MAX_SOMPI`); otherwise the write is 422. Superseded for writes by the channel red-team fixes below: `40_000_000 <= channel_price_sompi <= price_sompi`, a strict JSON integer. Setting `channel_price_sompi` on a USD, metered, or `prepaid_only` endpoint is 422.
 
 At open, the effective increment (`channel_price_sompi` if set, else `price_sompi`) is snapshotted into the existing `channels.price_sompi`. No new channel column. `check_voucher` keeps using that snapshotted `channel.price_sompi`. `EndpointUpdate` may set or clear (`null`) `channel_price_sompi`; that affects only channels opened afterwards. Already-open channels keep their snapshot.
 
@@ -762,6 +762,50 @@ Unchanged: on-chain minimum 0.6 KAS; close fee `max(ceil(settled × 1.5%), 0.2 K
    channel increment (`channel_price_sompi` if set, else `price_sompi`; KasRelay Phase 3 c1). The `kaspa-exact` offer in the
    same 402 is unchanged and still quotes `price_sompi` (>= 0.6 KAS). Clients skip schemes they do not know.
 5. Close: there is NO close or submit route in the gateway. The merchant reads `latest` and the SDK builds, signs and broadcasts.
+
+#### Channel red-team fixes (05's RPC-channel findings at 15d6ffa; 01 rulings; lands with SDK PR #83)
+
+These supersede the lines above where they conflict. No migration.
+
+1. **Signed registration (`kasgate-channel-open-v1`).** `POST /v1/channels` requires `buyer_sig`: 128 lowercase hex, the
+   BIP-340 signature by `buyer_pubkey` of
+   `digest = SHA256(SHA256(tag) || SHA256(tag) || message)`, `tag = "KasGate-Channel-Open-v1"` (the voucher construction with
+   its own tag, so a registration signature is never a valid voucher and vice versa). `message` is eight lines joined by
+   LF with no trailing LF, ASCII:
+   `kasgate-channel-open-v1`, `testnet-10`, `slug`, `funding_txid` (64 lowercase hex), `output_index` (decimal, no leading
+   zeros), `buyer_pubkey` (64 lowercase hex), `capacity_sompi` (decimal), `merchant_pubkey` exactly as the request sends it
+   (64 lowercase hex, or an EMPTY line when the request omits it, so the message then ends in one LF). Shared vectors:
+   `packages/buyer-sdk/tests/vectors/channel_open_v1.json` (copied byte-for-byte to
+   `apps/gateway/tests/fixtures/channel_open_v1.json`). The gateway checks the signature right after the endpoint lookup and
+   the channels opt-in check (`404 endpoint_not_found` / `404 channels_disabled` come first), before the private-key binding
+   is resolved or any derived key substituted, before any chain lookup and before anything is recorded. A missing, null,
+   malformed (not 128 lowercase hex) or non-verifying `buyer_sig` is `422 {error: "channel_open_signature_invalid",
+   message}`; a `buyer_sig` that is not a JSON string is FastAPI's generic 422 (strict body). `merchant_pubkey` stays optional
+   on ordinary endpoints (when sent it must be the endpoint's static key, `422 merchant_pubkey_mismatch`) and required on
+   Private 402 endpoints.
+2. **Price echo and pin.** Optional `expected_price_sompi` (strict integer, 1..2^63-1, not signed): when present and not equal
+   to the price the channel would be snapshotted at (the effective increment), the open is `422 {error: "price_mismatch",
+   message}` and nothing is recorded (checked before `verify_open`). `201` is `{channel_id, slug, price_sompi}` (the
+   recorded slug and snapshot price). `409 channel_exists` is `{error: "channel_exists", message, slug, price_sompi}` with the
+   RECORDED channel's slug and snapshot price only. It is answered for a validly signed request whose funding outpoint is
+   already recorded (checked before the price pin, so a recovery after a price change still gets the 409) and for an insert
+   race on the unique indexes. Buyers treat a 409 as success only when `slug` and `price_sompi` equal what they asked for.
+3. **Channel price floor (01 ruling).** `channel_price_sompi` on `EndpointCreate` and `EndpointUpdate` must be at least
+   `40_000_000` sompi (0.4 KAS, `min_closable_settled_sompi()`), so the first voucher on any channel is closable; below it
+   the write is 422 (`channel_price_sompi must be at least 40000000 sompi ...`). The DB check (`>= 1`) is unchanged and rows
+   written before the floor keep working; a PATCH that does not send `channel_price_sompi` does not re-check them.
+4. **Strict integer.** `channel_price_sompi` is a strict JSON integer on create and update: numeric strings, floats
+   (including `1000000.0`) and booleans are 422.
+5. **No vouchers after an on-chain close.** Before taking the row lock the voucher path reads the channel's funding outpoint
+   and asks the node, concurrently with the virtual DAA read, whether that outpoint is still in the UTXO index
+   (`KaspaEngine.channel_funding_unspent`: one `get_utxos_by_addresses` for the covenant's own P2SH address). A spent
+   outpoint (close or refund accepted) is `402 channel_not_open` without waiting for the 60 s watcher; the watcher still
+   classifies the spend and moves the row. A node failure on either call is `503 rpc_unavailable` with the state unchanged
+   (fail closed). A spend that is only in the mempool is not yet seen.
+6. **Snapshot price in rejections.** A `402 channel_payment_rejected` on an existing channel quotes that channel's snapshot
+   `price_sompi` in its `accepts` entry (the increment its next voucher must add), not the endpoint's current price.
+   Rejections without a channel (`channel_not_found`, `bad_voucher_encoding`, `channels_disabled`) still quote the
+   endpoint's current increment.
 
 #### Merchant API
 `GET /v1/merchant/channels?limit=50&offset=0` (same paging as `GET /v1/settlements`: `limit` 1..200 default 50, `offset` >= 0;

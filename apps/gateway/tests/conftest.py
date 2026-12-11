@@ -195,6 +195,11 @@ class StubEngine:
         self.payout_scan_error: Exception | None = None
         self.virtual_daa_score_value = 1_000_000
         self.virtual_daa_error: Exception | None = None
+        # kasgate-channels-v1 funding check (channel red-team finding 5): outpoints the node shows as spent, the
+        # (script_public_key, tx_id, index) checks the voucher path made, and an error to raise.
+        self.spent_channel_outpoints: set[tuple[str, int]] = set()
+        self.channel_funding_checks: list[tuple[str, str, int]] = []
+        self.channel_funding_error: Exception | None = None
 
     def _verified(self, signature: PaymentSignature, required: PaymentRequired) -> VerifiedPayment:
         return VerifiedPayment(
@@ -305,6 +310,12 @@ class StubEngine:
         if self.virtual_daa_error is not None:
             raise self.virtual_daa_error
         return self.virtual_daa_score_value
+
+    async def channel_funding_unspent(self, script_public_key: str, tx_id: str, index: int) -> bool:
+        self.channel_funding_checks.append((script_public_key, tx_id, index))
+        if self.channel_funding_error is not None:
+            raise self.channel_funding_error
+        return (tx_id, index) not in self.spent_channel_outpoints
 
     async def find_refund_payouts(
         self, to_address: str, amount_sompi: int, refund_id: uuid.UUID, *, min_daa_score: int = 0

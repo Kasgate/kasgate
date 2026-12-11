@@ -42,6 +42,7 @@ from app.schemas import (
     PaymentRequiredEnvelope,
 )
 from app.x402_v2 import payment_requirements_hash
+from tests.channel_open_support import signed as signed_open
 from tests.conftest import (
     MERCHANT_ADDRESS,
     PRICE_SOMPI,
@@ -54,7 +55,7 @@ from tests.conftest import (
     seed_endpoint,
 )
 from tests.exact_v2_support import ExactPaymentSpec, Funding, build_payment
-from tests.test_channel_gateway import BUYER, CAPACITY, OPEN_DAA
+from tests.test_channel_gateway import BUYER, BUYER_SECRET, CAPACITY, OPEN_DAA
 from tests.test_k402 import _outputs, build_tx, make_offer
 from tests.test_kaspa_engine import (
     MERCHANT_KEY,
@@ -602,7 +603,7 @@ def open_body(merchant_pubkey: str | None, funding: str = "aa") -> dict[str, Any
     }
     if merchant_pubkey is not None:
         body["merchant_pubkey"] = merchant_pubkey
-    return body
+    return signed_open(body, BUYER_SECRET)
 
 
 async def test_private_endpoints_take_no_channels_until_the_sdks_send_merchant_pubkey(
@@ -672,6 +673,38 @@ async def test_non_private_open_checks_an_echoed_merchant_pubkey(
     async with sessionmaker() as session:
         indexes = list((await session.execute(select(Channel.private_hd_index))).scalars())
     assert indexes == [None, None]
+
+
+async def test_buyer_sig_is_checked_over_the_sent_merchant_pubkey_before_the_derived_key_is_resolved(
+    client: httpx.AsyncClient,
+    private_channels: list[Any],
+    sessionmaker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Channel red-team finding 1, 01's condition: on a Private 402 endpoint (channels forced on here; they are off
+    on main) buyer_sig is verified over merchant_pubkey exactly as sent before the params binding is looked up."""
+    monkeypatch.setattr(channel_gateway, "channels_accepted_on", lambda endpoint: True)
+    lookups: list[str] = []
+    real_load = channel_gateway.load_channel_binding
+
+    async def spy(redis: Any, slug: str, merchant_pubkey: str) -> Any:
+        lookups.append(merchant_pubkey)
+        return await real_load(redis, slug, merchant_pubkey)
+
+    monkeypatch.setattr(channel_gateway, "load_channel_binding", spy)
+    params = await client.get("/v1/channels/params", params={"slug": "weather"})
+    assert params.status_code == 200, params.text
+    derived = params.json()["merchant_pubkey"]
+    unsigned_key = open_body(None) | {"merchant_pubkey": derived}  # signed over the EMPTY 8th line
+    response = await client.post("/v1/channels", json=unsigned_key)
+    assert (response.status_code, response.json()["error"]) == (422, "channel_open_signature_invalid")
+    assert lookups == []
+    response = await client.post("/v1/channels", json=open_body(derived))
+    assert response.status_code == 201, response.text
+    assert lookups == [derived]
+    async with sessionmaker() as session:
+        row = (await session.execute(select(Channel))).scalar_one()
+    assert (row.merchant_pubkey, row.private_hd_index) == (derived, 0)
 
 
 # ---------------------------------------------------------------- PR 3 review: items 1, 3, 4, 5, 6, 7

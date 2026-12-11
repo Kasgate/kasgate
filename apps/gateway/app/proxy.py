@@ -79,7 +79,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from app.channel_gateway import channel_offer_for, channel_rejection, channels_accepted_on, snapshot_of
+from app.channel_gateway import (
+    channel_offer_for,
+    channel_rejection,
+    channel_snapshot_offer,
+    channels_accepted_on,
+    snapshot_of,
+)
 from app.channels import ChannelError, VoucherRejected, check_voucher, decode_voucher_header
 from app.config import Settings, get_settings
 from app.deps import (
@@ -109,6 +115,7 @@ from app.models import (
     TRIAL_CALL_REFUNDED,
     TRIAL_CALL_USED,
     Channel,
+    ChannelStatus,
     Endpoint,
     Merchant,
     PrepaidBalance,
@@ -2884,6 +2891,29 @@ async def _channel_failure(
     return channel_rejection(reason, message, offer)
 
 
+async def _channel_chain_state(
+    engine: PaymentVerifier, script_public_key: str, funding_tx_id: str, output_index: int, *, check_funding: bool
+) -> tuple[int, bool]:
+    """(virtual DAA score, funding output still unspent), the two node reads made concurrently.
+
+    `check_funding=False` (the row is already closed or refunded; `check_voucher` refuses it) skips the UTXO read.
+    Raises the first failure (`PaymentVerificationError` for the node, `ValueError` for a stored script without an
+    address) after both reads have finished, so no failure is left unobserved.
+    """
+    if not check_funding:
+        return await engine.virtual_daa_score(), True
+    daa, unspent = await asyncio.gather(
+        engine.virtual_daa_score(),
+        engine.channel_funding_unspent(script_public_key, funding_tx_id, output_index),
+        return_exceptions=True,
+    )
+    if isinstance(daa, BaseException):
+        raise daa
+    if isinstance(unspent, BaseException):
+        raise unspent
+    return daa, unspent
+
+
 async def _pay_with_channel(
     request: Request,
     session: AsyncSession,
@@ -2896,6 +2926,11 @@ async def _pay_with_channel(
     header: str,
 ) -> Response:
     """Accept one voucher under a row lock (02's `check_voucher`), COMMIT it, then forward.
+
+    Channel red-team finding 5: before the row lock, the channel's funding output is checked in the node's UTXO index
+    (one call, concurrent with the virtual DAA read), so a channel that is already closed or refunded on chain gets
+    402 `channel_not_open` without waiting for the 60 s watcher. A node failure is 503 (fail closed), like the DAA.
+    Finding 6: a rejection on an existing channel quotes that channel's snapshot increment.
 
     An upstream 5xx or failure never rolls the voucher back. No settlement or prepaid debit is written.
     After a successful commit, a channel-paid kasgate-receipt-v1 is attached (header or trailer); a failed
@@ -2916,10 +2951,52 @@ async def _pay_with_channel(
     except RequestRejectedError as exc:
         return _error(exc.status_code, exc.error, exc.message)
     try:
-        current_daa = await engine.virtual_daa_score()
+        funding = (
+            await session.execute(
+                select(
+                    Channel.slug,
+                    Channel.script_public_key,
+                    Channel.funding_tx_id,
+                    Channel.output_index,
+                    Channel.price_sompi,
+                    Channel.status,
+                ).where(Channel.covenant_id == voucher.covenant_id)
+            )
+        ).one_or_none()
+    except SQLAlchemyError:
+        await session.rollback()
+        logger.exception("channel lookup failed")
+        return _error(503, "service_unavailable", "channel store is temporarily unavailable")
+    if funding is None or funding.slug != slug:
+        await session.rollback()
+        return await _channel_failure(
+            request, redis, offer, "channel_not_found", "no channel with this covenant_id for this endpoint"
+        )
+    try:
+        current_daa, unspent = await _channel_chain_state(
+            engine,
+            funding.script_public_key,
+            funding.funding_tx_id,
+            funding.output_index,
+            check_funding=funding.status is ChannelStatus.OPEN,
+        )
     except PaymentVerificationError as exc:
-        logger.warning("channel voucher: virtual DAA unavailable: %s", exc.message)
+        await session.rollback()
+        logger.warning("channel voucher: node unavailable: %s", exc.message)
         return _error(503, "rpc_unavailable", "the Kaspa node is temporarily unavailable")
+    except ValueError:
+        await session.rollback()
+        logger.exception("channel voucher: stored script of %s has no address", voucher.covenant_id)
+        return _error(503, "service_unavailable", "channel store is temporarily unavailable")
+    if not unspent:
+        await session.rollback()
+        return await _channel_failure(
+            request,
+            redis,
+            channel_snapshot_offer(offer, funding.price_sompi),
+            "channel_not_open",
+            "the channel's funding output is already spent on chain (closed or refunded)",
+        )
 
     try:
         channel = (
@@ -2933,8 +3010,9 @@ async def _pay_with_channel(
         try:
             accepted = check_voucher(snapshot_of(channel), voucher, channel.price_sompi, current_daa)
         except VoucherRejected as exc:
+            snapshot_offer = channel_snapshot_offer(offer, channel.price_sompi)
             await session.rollback()
-            return await _channel_failure(request, redis, offer, exc.code, exc.detail)
+            return await _channel_failure(request, redis, snapshot_offer, exc.code, exc.detail)
         channel.last_sequence = accepted.sequence
         channel.last_settled_sompi = accepted.settled_sompi
         channel.last_voucher_sig = accepted.sig

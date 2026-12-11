@@ -7,7 +7,7 @@ import secrets
 import uuid
 from datetime import date, datetime, timedelta
 from decimal import ROUND_CEILING, Decimal
-from typing import Annotated, Any, Literal, Self
+from typing import Annotated, Any, Final, Literal, Self
 
 from pydantic import (
     AfterValidator,
@@ -17,6 +17,7 @@ from pydantic import (
     Field,
     HttpUrl,
     SerializerFunctionWrapHandler,
+    StrictInt,
     ValidationError,
     computed_field,
     field_validator,
@@ -186,6 +187,24 @@ def check_on_chain_price(price_sompi: int) -> None:
     compute_fee_split(price_sompi)
 
 
+MIN_CHANNEL_PRICE_SOMPI: Final = 40_000_000
+"""Channel red-team ruling 3: smallest channel_price_sompi (0.4 KAS, the smallest closable settled amount, i.e.
+`app.channel_gateway.min_closable_settled_sompi()`), so the first voucher on any channel can already be closed."""
+
+
+def _channel_price_floor(value: int) -> int:
+    if value < MIN_CHANNEL_PRICE_SOMPI:
+        raise ValueError(
+            f"channel_price_sompi must be at least {MIN_CHANNEL_PRICE_SOMPI} sompi (0.4 KAS, the smallest closable "
+            "settled amount), so the first voucher on a channel can be closed"
+        )
+    return value
+
+
+ChannelPriceSompi = Annotated[StrictInt, Field(le=MAX_SOMPI), AfterValidator(_channel_price_floor)]
+"""channel_price_sompi on endpoint create and update: a strict JSON integer (no string, float or bool) >= 0.4 KAS."""
+
+
 def check_channel_price_sompi(
     *,
     channel_price_sompi: int | None,
@@ -200,7 +219,7 @@ def check_channel_price_sompi(
     if price_currency is not PriceCurrency.KAS or pricing_mode != "flat" or prepaid_only:
         raise ValueError("channel_price_sompi is only valid on a KAS-priced, flat, non-prepaid_only endpoint")
     if price_sompi is None or channel_price_sompi > price_sompi:
-        raise ValueError("channel_price_sompi must be between 1 and price_sompi inclusive")
+        raise ValueError(f"channel_price_sompi must be between {MIN_CHANNEL_PRICE_SOMPI} and price_sompi inclusive")
 
 
 def usd_micros_to_prepaid_sompi(price_usd_micros: int, kas_usd_rate: Decimal) -> int:
@@ -1211,8 +1230,9 @@ class EndpointCreate(StrictModel):
     """CONTRACT v2.11: paid only from a prepaid balance; a KAS price may then be below the 0.6 KAS on-chain minimum."""
     channels_enabled: bool = False
     """kasgate-channels-v1: opt this endpoint into covenant-channel payments (also requires CHANNELS_ENABLED)."""
-    channel_price_sompi: Sompi | None = None
-    """KasRelay P3 c2: optional lower voucher increment for channel payers; null = use price_sompi."""
+    channel_price_sompi: ChannelPriceSompi | None = None
+    """KasRelay P3 c2: optional lower voucher increment for channel payers; null = use price_sompi. A strict integer,
+    at least MIN_CHANNEL_PRICE_SOMPI (0.4 KAS)."""
     free_trial_calls: FreeTrialCalls = 0
     """CONTRACT v2.12: unpaid calls each buyer key gets on this endpoint (0 = no free trial)."""
     trial_daily_cap: TrialDailyCap = TRIAL_DAILY_CAP_DEFAULT
@@ -1304,8 +1324,9 @@ class EndpointUpdate(StrictModel):
     prepaid_only: bool | None = None
     channels_enabled: bool | None = None
     """kasgate-channels-v1: opt in or out of covenant-channel payments for this endpoint."""
-    channel_price_sompi: Sompi | None = None
-    """KasRelay P3 c2: set or clear (null) the channel increment; already-open channels keep their snapshot."""
+    channel_price_sompi: ChannelPriceSompi | None = None
+    """KasRelay P3 c2: set or clear (null) the channel increment; already-open channels keep their snapshot. A strict
+    integer, at least MIN_CHANNEL_PRICE_SOMPI (0.4 KAS)."""
     free_trial_calls: FreeTrialCalls | None = None
     trial_daily_cap: TrialDailyCap | None = None
     prepaid_expiry_days: PrepaidExpiryDays | None = None

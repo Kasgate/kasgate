@@ -4,6 +4,24 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
 
 ## Unreleased
 
+### Fixed: RPC-channel red-team findings (gateway, testnet-10)
+
+- `POST /v1/channels` requires `buyer_sig`, the buyer's BIP-340 signature over the `kasgate-channel-open-v1` message
+  (domain, network, slug, funding outpoint, buyer key, capacity, `merchant_pubkey` as sent or an empty line), checked
+  before any derived key is resolved, any chain lookup or any write; missing or invalid is 422
+  `channel_open_signature_invalid`. Only the buyer can now bind its funded channel to a slug (finding 1). Verified against
+  the shared vectors of the Python SDK change (#83), which lands together with this one.
+- The 201 answers `{channel_id, slug, price_sompi}`; an optional strict `expected_price_sompi` that differs from the
+  snapshot price is 422 `price_mismatch` before recording; `409 channel_exists` carries the recorded `slug` and
+  `price_sompi` (finding 2).
+- `channel_price_sompi` must be at least 40,000,000 sompi (0.4 KAS, the closable threshold) and a strict integer on
+  endpoint create and update; 422 otherwise (ruling 3, finding 4). Existing rows are untouched.
+- Vouchers on a channel whose funding output is already spent on chain are 402 `channel_not_open` before the watcher's
+  next pass (one node UTXO read per voucher, concurrent with the DAA read; 503 when the node is down) (finding 5).
+- A 402 rejection on an existing channel quotes the channel's snapshot price (finding 6).
+- 05's red-team file `apps/gateway/tests/test_redteam_rpc_channels.py` is included with its strict xfails turned into
+  passing tests. The JS client does not sign channel opens yet, so it cannot open channels against this gateway.
+
 ### Added: Private 402 demo seller example (testnet-10)
 
 - `examples/private402-demo-seller`: a small echo API (`/echo`, `/healthz`) behind the Python `Private402Seller`
