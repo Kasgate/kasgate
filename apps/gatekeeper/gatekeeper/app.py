@@ -116,7 +116,9 @@ PaymentMode = Literal["channel_voucher", "prepaid", "on_chain"]
 class GateKeeperApiSettings(BaseSettings):
     """API and canary settings. Env names shared with PR 1 (GATEKEEPER_DATA_DIR, caps) keep the same meaning."""
 
-    model_config = SettingsConfigDict(env_prefix="", extra="ignore", case_sensitive=False, populate_by_name=True)
+    model_config = SettingsConfigDict(
+        env_prefix="", extra="ignore", case_sensitive=False, populate_by_name=True, env_ignore_empty=True
+    )
 
     data_dir: Path = Field(default=Path("data/gatekeeper"), alias="GATEKEEPER_DATA_DIR")
     canary_enabled: bool = Field(default=True, alias="GATEKEEPER_CANARY_ENABLED")

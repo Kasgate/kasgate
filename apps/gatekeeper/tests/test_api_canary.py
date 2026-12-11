@@ -537,6 +537,16 @@ def test_settings_reject_unsafe_values(tmp_path: Path, overrides: dict[str, Any]
         settings(tmp_path, **overrides)
 
 
+def test_empty_env_values_mean_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GATEKEEPER_PAID_CANARY_TARGET", "")
+    monkeypatch.setenv("GATEKEEPER_ORIGIN_TOKEN", "")
+    monkeypatch.setenv("CANARY_INTERVAL_SECONDS", "")
+    cfg = GateKeeperApiSettings()
+    assert cfg.paid_canary_target is None
+    assert cfg.origin_token is None
+    assert cfg.canary_interval_seconds == 300
+
+
 def test_blank_token_means_unset(tmp_path: Path) -> None:
     assert settings(tmp_path, GATEKEEPER_ORIGIN_TOKEN="   ").origin_token is None
 
