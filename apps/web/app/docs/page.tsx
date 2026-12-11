@@ -9,6 +9,7 @@ export const metadata: Metadata = {
 const GUIDES: { href: string; title: string; body: string }[] = [
   { href: "/docs/pay", title: "KasGate Pay (new)", body: "Add a one-line KAS checkout to any page: price detection, seven settlement rails and signed receipts, in 60 seconds." },
   { href: "/quickstart", title: "Quickstart", body: "Sell a paid API, or call one from Python or JavaScript and pay in KAS." },
+  { href: "/docs/any-language", title: "Any language via HTTP 402", body: "Call paid endpoints from cURL, Python, JS/TS, Go, Rust, C#, Java, PHP or Ruby with plain HTTP, plus OpenAPI 3.1 downloads for codegen." },
   { href: "/docs/channels", title: "Payment channels", body: "Pay for many calls with a single on-chain deposit, then close when you choose." },
   { href: "/docs/reputation", title: "Seller reputation", body: "How a seller's score is earned, and how buyers filter by it." },
   { href: "/docs/kasrelay", title: "Selling Kaspa node access", body: "List your Kaspa node as a paid endpoint and show its health to buyers." },
