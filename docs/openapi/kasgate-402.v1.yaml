@@ -1456,6 +1456,434 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApiError'
+  /v1/pay/orders:
+    get:
+      tags:
+      - pay
+      operationId: listPayOrders
+      summary: List KasGate Pay orders
+      description: 'The authenticated merchant''s own orders (sessions created with its API key, demo test orders included and labelled by demo/settlement_mode, plus real L1 KAS auto.js checkouts that paid the merchant''s own registered kaspa_address; see merchant_authenticated. Unauthenticated demo/sandbox and stablecoin sessions, or any paying another address, are never recorded here), newest first, with totals over the whole filtered set. Cache-Control no-store.'
+      security:
+      - MerchantBearer: []
+      parameters:
+      - name: status
+        in: query
+        required: false
+        description: Filter by status (pending, settled) or reconciliation_status (kas_confirmed, stablecoin_settled, reconciled).
+        schema:
+          type: string
+          enum:
+          - pending
+          - settled
+          - kas_confirmed
+          - stablecoin_settled
+          - reconciled
+      - name: order_id
+        in: query
+        required: false
+        description: Exact merchant order id.
+        schema:
+          type: string
+          maxLength: 128
+      - name: from_ts
+        in: query
+        required: false
+        description: 'Lower bound on the order''s creation time (inclusive): ISO-8601 (2026-12-01T00:00:00Z or 2026-12-01) or digit-only unix epoch seconds (1764547200), UTC. Other values are rejected with 422.'
+        schema:
+          type: string
+      - name: to_ts
+        in: query
+        required: false
+        description: 'Upper bound on the order''s creation time (inclusive): ISO-8601 (2026-12-01T00:00:00Z or 2026-12-01) or digit-only unix epoch seconds (1764547200), UTC. Other values are rejected with 422.'
+        schema:
+          type: string
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 50
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+      responses:
+        '200':
+          description: Orders, total and summary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PayOrderList'
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+        '401':
+          description: missing or invalid merchant credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '422':
+          description: invalid filter
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+  /v1/pay/orders/{session_id}:
+    get:
+      tags:
+      - pay
+      operationId: getPayOrder
+      summary: Get KasGate Pay order
+      description: 'One order of the authenticated merchant with its refunds and the signed itemized receipt; 404 for any other merchant''s order.'
+      security:
+      - MerchantBearer: []
+      parameters:
+      - name: session_id
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^pay_[0-9a-f]{32}$
+      responses:
+        '200':
+          description: The order with refunds[]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PayOrder'
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+        '401':
+          description: missing or invalid merchant credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '404':
+          description: order_not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+  /v1/pay/orders/{session_id}/refunds:
+    get:
+      tags:
+      - pay
+      operationId: listPayRefunds
+      summary: List refunds of an order
+      description: 'Every refund instruction of the order, oldest first.'
+      security:
+      - MerchantBearer: []
+      parameters:
+      - name: session_id
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^pay_[0-9a-f]{32}$
+      responses:
+        '200':
+          description: The order's refunds
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PayRefundList'
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+        '401':
+          description: missing or invalid merchant credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '404':
+          description: order_not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+    post:
+      tags:
+      - pay
+      operationId: createPayRefund
+      summary: Create a refund instruction
+      description: 'Non-custodial: returns the recipient, amount, payout URI and memo the merchant pays from its own wallet. The order must be settled; the amount (default the full remainder) must fit the remaining refundable KAS and USD, counting awaiting_payout and completed refunds (checked under a row lock). The recipient defaults to customer_refund_address, then the payer address. Emits pay.refund_created.'
+      security:
+      - MerchantBearer: []
+      parameters:
+      - name: session_id
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^pay_[0-9a-f]{32}$
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PayRefundCreateRequest'
+      responses:
+        '201':
+          description: Refund awaiting payout
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PayRefund'
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+        '401':
+          description: missing or invalid merchant credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '404':
+          description: order_not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '409':
+          description: order_not_settled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '413':
+          description: request body too large
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '422':
+          description: invalid_request, invalid_refund_amount, refund_exceeds_remaining, invalid_recipient_address or recipient_address_required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '503':
+          description: rpc_unavailable (no DAA score to prove payout freshness)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+  /v1/pay/orders/{session_id}/refunds/{refund_id}/confirm:
+    post:
+      tags:
+      - pay
+      operationId: confirmPayRefund
+      summary: Confirm a refund payout
+      description: 'KAS: tx_hash must be an accepted testnet-10 transaction paying the recipient at least refund_sompi, accepted after the refund was created. The tx_hash is unique across refunds, can''t be an order payment or ledger txid, and is locked in Redis before it is verified. sandbox_simulate is only for demo orders and TN10 stablecoin refunds (settlement_mode tn10_sandbox). Mints a signed refund_receipt and emits pay.refund_completed.'
+      security:
+      - MerchantBearer: []
+      parameters:
+      - name: session_id
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^pay_[0-9a-f]{32}$
+      - name: refund_id
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^rfd_[0-9a-f]{32}$
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PayRefundConfirmRequest'
+      responses:
+        '200':
+          description: Completed refund with its signed receipt
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PayRefund'
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+        '402':
+          description: the payout could not be verified (reason in error)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '401':
+          description: missing or invalid merchant credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '404':
+          description: order_not_found or refund_not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '409':
+          description: refund_already_completed, refund_busy or tx_hash_already_used
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '422':
+          description: invalid_request, sandbox_not_allowed or stablecoin_refund_unverifiable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '503':
+          description: rpc_unavailable or service_unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+  /v1/pay/export.csv:
+    get:
+      tags:
+      - pay
+      operationId: exportPayOrdersCsv
+      summary: Export orders as CSV
+      description: 'RFC 4180 CSV (CRLF) with a fixed header row, formula-injection neutralised cells, Content-Disposition attachment kasgate-pay-orders.csv and Cache-Control no-store. At most 10000 rows are returned; X-KasGate-Export-Truncated says whether more orders matched (narrow with from_ts/to_ts).'
+      security:
+      - MerchantBearer: []
+      parameters:
+      - name: status
+        in: query
+        required: false
+        description: Filter by status (pending, settled) or reconciliation_status (kas_confirmed, stablecoin_settled, reconciled).
+        schema:
+          type: string
+          enum:
+          - pending
+          - settled
+          - kas_confirmed
+          - stablecoin_settled
+          - reconciled
+      - name: order_id
+        in: query
+        required: false
+        description: Exact merchant order id.
+        schema:
+          type: string
+          maxLength: 128
+      - name: from_ts
+        in: query
+        required: false
+        description: 'Lower bound on the order''s creation time (inclusive): ISO-8601 (2026-12-01T00:00:00Z or 2026-12-01) or digit-only unix epoch seconds (1764547200), UTC. Other values are rejected with 422.'
+        schema:
+          type: string
+      - name: to_ts
+        in: query
+        required: false
+        description: 'Upper bound on the order''s creation time (inclusive): ISO-8601 (2026-12-01T00:00:00Z or 2026-12-01) or digit-only unix epoch seconds (1764547200), UTC. Other values are rejected with 422.'
+        schema:
+          type: string
+      responses:
+        '200':
+          description: 'CSV columns: timestamp_utc,session_id,order_id,invoice_id,reconciliation_status,asset_rail,gross_fiat_usd,kas_amount,kas_usd_spot_rate,platform_fee_kas,platform_fee_usd,net_settlement_kas,net_settlement_usd,kas_tx_id,settlement_tx_hash,receipt_id,refund_count,refunded_kas,refunded_usd,refund_tx_hashes,demo,merchant_authenticated,settlement_mode (the last three appended after the original 20 columns; demo and merchant_authenticated are true|false, settlement_mode is l1 or tn10_sandbox)'
+          content:
+            text/csv:
+              schema:
+                type: string
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+            X-KasGate-Export-Truncated:
+              description: '"true" when more orders matched than the row limit (10000) and the CSV was cut, else "false".'
+              schema:
+                type: string
+                enum:
+                - 'true'
+                - 'false'
+        '401':
+          description: missing or invalid merchant credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '422':
+          description: invalid filter
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+  /v1/pay/export.json:
+    get:
+      tags:
+      - pay
+      operationId: exportPayOrdersJson
+      summary: Export orders as JSON
+      description: 'The same orders as the CSV export, with nested refunds[] and a summary. At most `limit` (10000) orders are returned; `truncated` is true when more matched.'
+      security:
+      - MerchantBearer: []
+      parameters:
+      - name: status
+        in: query
+        required: false
+        description: Filter by status (pending, settled) or reconciliation_status (kas_confirmed, stablecoin_settled, reconciled).
+        schema:
+          type: string
+          enum:
+          - pending
+          - settled
+          - kas_confirmed
+          - stablecoin_settled
+          - reconciled
+      - name: order_id
+        in: query
+        required: false
+        description: Exact merchant order id.
+        schema:
+          type: string
+          maxLength: 128
+      - name: from_ts
+        in: query
+        required: false
+        description: 'Lower bound on the order''s creation time (inclusive): ISO-8601 (2026-12-01T00:00:00Z or 2026-12-01) or digit-only unix epoch seconds (1764547200), UTC. Other values are rejected with 422.'
+        schema:
+          type: string
+      - name: to_ts
+        in: query
+        required: false
+        description: 'Upper bound on the order''s creation time (inclusive): ISO-8601 (2026-12-01T00:00:00Z or 2026-12-01) or digit-only unix epoch seconds (1764547200), UTC. Other values are rejected with 422.'
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Export document
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PayExport'
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+        '401':
+          description: missing or invalid merchant credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '422':
+          description: invalid filter
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
   /v1/prepaid/balance:
     get:
       tags:
@@ -4192,12 +4620,438 @@ components:
         demo:
           default: false
           type: boolean
+        order_id:
+          pattern: ^[A-Za-z0-9][A-Za-z0-9_.:/#-]{0,127}$
+          type:
+          - string
+          - 'null'
+        invoice_id:
+          pattern: ^[A-Za-z0-9][A-Za-z0-9_.:/#-]{0,127}$
+          type:
+          - string
+          - 'null'
+        line_items:
+          description: Itemized lines; when sent they must add up to amount_usd.
+          items:
+            $ref: '#/components/schemas/PayLineItem'
+          maxItems: 100
+          minItems: 1
+          type:
+          - array
+          - 'null'
+        customer_refund_address:
+          description: Refund destination, a testnet-10 Kaspa address (kaspatest:) or an EVM address (EIP-55).
+          maxLength: 128
+          minLength: 1
+          type:
+          - string
+          - 'null'
       required:
       - merchant_id
       - amount_usd
       - settlement_asset
       - settlement_chain
       - settlement_address
+      type: object
+    PayExport:
+      additionalProperties: false
+      description: KasGate Pay accounting export (testnet-10).
+      properties:
+        exported_at_utc:
+          type: string
+        network:
+          const: kaspa:testnet-10
+          type: string
+        truncated:
+          type: boolean
+          description: true when more orders matched than `limit` (the export was cut; narrow it with from_ts/to_ts).
+        limit:
+          type: integer
+          description: The maximum number of orders in one export.
+        summary:
+          $ref: '#/components/schemas/PayOrderSummary'
+        orders:
+          items:
+            $ref: '#/components/schemas/PayOrder'
+          type: array
+      required:
+      - exported_at_utc
+      - network
+      - truncated
+      - limit
+      - summary
+      - orders
+      type: object
+    PayLineItem:
+      additionalProperties: false
+      properties:
+        name:
+          maxLength: 200
+          minLength: 1
+          type: string
+        sku:
+          pattern: ^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,63}$
+          type:
+          - string
+          - 'null'
+        quantity:
+          maximum: 1000000
+          minimum: 1
+          type: integer
+        unit_usd:
+          description: Non-negative USD with at most 2 decimals, e.g. "4.99"
+          maxLength: 12
+          minLength: 1
+          type: string
+      required:
+      - name
+      - quantity
+      - unit_usd
+      type: object
+    PayOrder:
+      additionalProperties: false
+      description: A persisted KasGate Pay order (a session created with the merchant's API key, or a SETTLED real L1 KAS session that paid the registered merchant's own kaspa_address; merchant_authenticated tells which). Fee and net figures are accounting only; the gateway never holds funds.
+      properties:
+        merchant_authenticated:
+          type: boolean
+          description: true when the session was created with the merchant's own API key; false for a settled auto.js checkout that only named the merchant_id. Also signed into itemized_receipt.
+        session_id:
+          type: string
+        order_id:
+          type:
+          - string
+          - 'null'
+        invoice_id:
+          type:
+          - string
+          - 'null'
+        network:
+          const: kaspa:testnet-10
+          type: string
+        status:
+          enum:
+          - pending
+          - settled
+          type: string
+        reconciliation_status:
+          enum:
+          - pending
+          - kas_confirmed
+          - stablecoin_settled
+          - reconciled
+          type: string
+        demo:
+          type: boolean
+        rail:
+          type: string
+        settlement_asset:
+          type: string
+        settlement_chain:
+          type: string
+        settlement_address:
+          type: string
+        deposit_address:
+          type: string
+        amount_usd:
+          type: string
+        kas_amount:
+          type: string
+        gross_sompi:
+          type: integer
+        kas_usd_rate:
+          type: string
+        rate_locked_at:
+          type: string
+        rate_expires_at:
+          type: string
+        rate_lock_seconds:
+          type: integer
+        platform_fee_sompi:
+          type: integer
+        platform_fee_kas:
+          type: string
+        platform_fee_usd:
+          type: string
+        net_settlement_sompi:
+          type: integer
+        net_settlement_kas:
+          type: string
+        net_settlement_usd:
+          type: string
+        line_items:
+          items:
+            $ref: '#/components/schemas/PayLineItem'
+          type:
+          - array
+          - 'null'
+        customer_refund_address:
+          type:
+          - string
+          - 'null'
+        payer_address:
+          type:
+          - string
+          - 'null'
+        kas_tx_id:
+          type:
+          - string
+          - 'null'
+        settlement_tx_hash:
+          type:
+          - string
+          - 'null'
+        settlement_mode:
+          enum:
+          - l1
+          - tn10_sandbox
+          - null
+          type:
+          - string
+          - 'null'
+        receipt_id:
+          type: string
+        receipt_proof:
+          oneOf:
+          - $ref: '#/components/schemas/Receipt'
+          - type: 'null'
+        itemized_receipt:
+          type:
+          - object
+          - 'null'
+          additionalProperties: true
+          description: kasgate-pay-itemized-receipt-v1, BIP-340 signed over a tagged hash of the other fields (incl. merchant_id, merchant_authenticated, deposit_address, rate_locked_at, rate_expires_at, rate_lock_seconds and settlement_receipt_sha256, the sha256 of the canonical settlement receipt)
+        refund_count:
+          type: integer
+        refunded_sompi:
+          type: integer
+        refunded_kas:
+          type: string
+        refunded_usd:
+          type: string
+        created_at:
+          type: string
+        settled_at:
+          type:
+          - string
+          - 'null'
+        refunds:
+          items:
+            $ref: '#/components/schemas/PayRefund'
+          type: array
+      required:
+      - session_id
+      - status
+      - reconciliation_status
+      - receipt_id
+      type: object
+    PayOrderList:
+      additionalProperties: false
+      properties:
+        orders:
+          items:
+            $ref: '#/components/schemas/PayOrder'
+          type: array
+        total:
+          type: integer
+        limit:
+          type: integer
+        offset:
+          type: integer
+        summary:
+          $ref: '#/components/schemas/PayOrderSummary'
+      required:
+      - orders
+      - total
+      - summary
+      type: object
+    PayOrderSummary:
+      additionalProperties: false
+      properties:
+        order_count:
+          type: integer
+        gross_usd:
+          type: string
+        gross_kas:
+          type: string
+        platform_fee_kas:
+          type: string
+        platform_fee_usd:
+          type: string
+        net_settlement_kas:
+          type: string
+        net_settlement_usd:
+          type: string
+        refund_count:
+          type: integer
+        refunded_kas:
+          type: string
+        refunded_usd:
+          type: string
+        by_reconciliation_status:
+          additionalProperties:
+            type: integer
+          type: object
+      required:
+      - order_count
+      type: object
+    PayRefund:
+      additionalProperties: false
+      description: A non-custodial refund instruction; the merchant pays it from its own wallet.
+      properties:
+        refund_id:
+          pattern: ^rfd_[0-9a-f]{32}$
+          type: string
+        session_id:
+          type: string
+        order_id:
+          type:
+          - string
+          - 'null'
+        invoice_id:
+          type:
+          - string
+          - 'null'
+        original_receipt_id:
+          type: string
+        status:
+          enum:
+          - awaiting_payout
+          - completed
+          type: string
+        asset:
+          enum:
+          - KAS
+          - USDC
+          - USDT
+          type: string
+        chain:
+          type: string
+        refund_kas:
+          type: string
+        refund_sompi:
+          type: integer
+        refund_usd:
+          type: string
+        recipient_address:
+          type: string
+        payout_uri:
+          description: KAS -> "<kaspatest:address>?amount=<kas>&message=kasgate:v1:pay-refund:<refund_id>"
+          type: string
+        memo:
+          type: string
+        reason:
+          type:
+          - string
+          - 'null'
+        tx_hash:
+          type:
+          - string
+          - 'null'
+        settlement_mode:
+          enum:
+          - l1
+          - tn10_sandbox
+          - null
+          type:
+          - string
+          - 'null'
+        refund_receipt:
+          type:
+          - object
+          - 'null'
+          additionalProperties: true
+          description: kasgate-pay-refund-receipt-v1, BIP-340 signed
+        created_at:
+          type: string
+        completed_at:
+          type:
+          - string
+          - 'null'
+      required:
+      - refund_id
+      - session_id
+      - original_receipt_id
+      - status
+      - asset
+      - refund_kas
+      - refund_sompi
+      - refund_usd
+      - recipient_address
+      - payout_uri
+      - memo
+      type: object
+    PayRefundConfirmRequest:
+      additionalProperties: false
+      properties:
+        tx_hash:
+          maxLength: 128
+          minLength: 1
+          type:
+          - string
+          - 'null'
+        sandbox_simulate:
+          default: false
+          type: boolean
+      type: object
+    PayRefundCreateRequest:
+      additionalProperties: false
+      description: Send amount_kas OR amount_usd (default the full remaining amount).
+      properties:
+        amount_kas:
+          pattern: ^(0|[1-9][0-9]{0,10})(\.[0-9]{1,8})?$
+          type:
+          - string
+          - 'null'
+        amount_usd:
+          pattern: ^(0|[1-9][0-9]{0,6})(\.[0-9]{1,2})?$
+          type:
+          - string
+          - 'null'
+        asset:
+          default: KAS
+          enum:
+          - KAS
+          - USDC
+          - USDT
+          type: string
+        chain:
+          enum:
+          - kaspa
+          - base
+          - bnb
+          - null
+          type:
+          - string
+          - 'null'
+        recipient_address:
+          maxLength: 128
+          minLength: 1
+          type:
+          - string
+          - 'null'
+        reason:
+          maxLength: 300
+          minLength: 1
+          type:
+          - string
+          - 'null'
+      type: object
+    PayRefundList:
+      additionalProperties: false
+      properties:
+        session_id:
+          type: string
+        order_id:
+          type:
+          - string
+          - 'null'
+        refunds:
+          items:
+            $ref: '#/components/schemas/PayRefund'
+          type: array
+      required:
+      - session_id
+      - refunds
       type: object
     PaySession:
       additionalProperties: false
@@ -4286,6 +5140,98 @@ components:
           oneOf:
           - $ref: '#/components/schemas/Receipt'
           - type: 'null'
+        order_id:
+          type:
+          - string
+          - 'null'
+        invoice_id:
+          type:
+          - string
+          - 'null'
+        line_items:
+          items:
+            $ref: '#/components/schemas/PayLineItem'
+          type:
+          - array
+          - 'null'
+        customer_refund_address:
+          type:
+          - string
+          - 'null'
+        reconciliation_status:
+          default: pending
+          enum:
+          - pending
+          - kas_confirmed
+          - stablecoin_settled
+          - reconciled
+          type: string
+        rate_locked_at:
+          type:
+          - string
+          - 'null'
+        rate_expires_at:
+          type:
+          - string
+          - 'null'
+        rate_lock_seconds:
+          type:
+          - integer
+          - 'null'
+        receipt_id:
+          type:
+          - string
+          - 'null'
+        platform_fee_sompi:
+          type:
+          - integer
+          - 'null'
+        platform_fee_kas:
+          type:
+          - string
+          - 'null'
+        platform_fee_usd:
+          type:
+          - string
+          - 'null'
+        net_settlement_sompi:
+          type:
+          - integer
+          - 'null'
+        net_settlement_kas:
+          type:
+          - string
+          - 'null'
+        net_settlement_usd:
+          type:
+          - string
+          - 'null'
+        payer_address:
+          type:
+          - string
+          - 'null'
+        kas_tx_id:
+          type:
+          - string
+          - 'null'
+        settlement_tx_hash:
+          type:
+          - string
+          - 'null'
+        settlement_mode:
+          enum:
+          - l1
+          - tn10_sandbox
+          - null
+          type:
+          - string
+          - 'null'
+        itemized_receipt:
+          type:
+          - object
+          - 'null'
+          additionalProperties: true
+          description: kasgate-pay-itemized-receipt-v1 (receipt_id, order_id, invoice_id, merchant_id, merchant_authenticated, deposit_address, issued_at_utc, line_items, gross_usd, kas_amount, kas_usd_rate, rate_locked_at, rate_expires_at, rate_lock_seconds, platform_fee_kas, net_settlement_kas, kas_tx_id, settlement_tx_hash, settlement_receipt_sha256, signature)
       required:
       - session_id
       - status

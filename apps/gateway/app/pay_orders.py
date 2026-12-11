@@ -1,0 +1,408 @@
+"""KasGate Pay merchant ops core (Wave 3 Track A, testnet-10 only, strictly non-custodial).
+
+Pure helpers shared by the checkout (app.pay_checkout) and the merchant ops API (app.pay_ops):
+
+* Order matching inputs: `order_id`, `invoice_id`, `line_items` and `customer_refund_address` on a session.
+* Locked-in pricing: the KAS/USD rate is locked for RATE_LOCK_SECONDS (900 s, the session lifetime).
+* Platform fee on TN10 Pay orders: `max(ceil(gross_sompi * 1.5%), 0.2 KAS)`, capped at the gross (accounting only:
+  the gateway never takes custody; the live 402 / mainnet fee configuration is untouched).
+* Itemized receipts: `kasgate-pay-itemized-receipt-v1`, BIP-340 signed (sandbox key for demo sessions).
+* Durable storage: sessions of AUTHENTICATED merchants are upserted into `pay_orders` on create (best effort, never
+  breaking the Redis checkout path); SETTLED sessions of any REGISTERED merchant (auto.js checkouts carry no
+  API key) are persisted too, with `merchant_authenticated` recording which. The settle-time write is strict (it
+  raises) and runs BEFORE Redis says "settled", so a settled order and its pay.* webhooks are never silently dropped.
+  The webhook events are queued in the same transaction.
+
+Unauthenticated PENDING sessions are never persisted (anyone can name any merchant_id there, so they must not fill the
+table), and a merchant_id that is not a registered merchant UUID is never persisted at all.
+"""
+
+import asyncio
+import hashlib
+import logging
+import re
+import uuid
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal
+from typing import TYPE_CHECKING, Any, Final
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.bip340 import public_key_from_secret, sign_schnorr, tagged_hash
+from app.models import Merchant, PayOrder
+from app.webhooks import enqueue_event
+from app.x402_v2 import canonical_json
+
+if TYPE_CHECKING:
+    from app.pay_checkout import PaySession
+
+logger = logging.getLogger("kasgate.pay.orders")
+
+SOMPI_PER_KAS: Final = 100_000_000
+RATE_LOCK_SECONDS: Final = 900
+PLATFORM_FEE_BPS: Final = 150
+PLATFORM_FEE_MIN_SOMPI: Final = 20_000_000
+MAX_LINE_ITEMS: Final = 100
+MAX_LINE_QUANTITY: Final = 1_000_000
+PAY_NETWORK: Final = "kaspa:testnet-10"
+RECEIPT_ID_TAG: Final = "kasgate-pay-receipt-id-v1"
+PERSIST_ATTEMPTS: Final = 2
+PERSIST_RETRY_DELAY_SECONDS: float = 0.05
+ITEMIZED_RECEIPT_SCHEME: Final = "kasgate-pay-itemized-receipt-v1"
+ITEMIZED_RECEIPT_TAG: Final = "KasGate-Pay-Itemized-Receipt-v1"
+SETTLEMENT_MODE_L1: Final = "l1"
+SETTLEMENT_MODE_SANDBOX: Final = "tn10_sandbox"
+
+EVENT_KAS_CONFIRMED: Final = "pay.kas_confirmed"
+EVENT_STABLECOIN_SETTLED: Final = "pay.stablecoin_settled"
+EVENT_RECONCILED: Final = "pay.reconciled"
+EVENT_REFUND_CREATED: Final = "pay.refund_created"
+EVENT_REFUND_COMPLETED: Final = "pay.refund_completed"
+
+_CONTROL_RE: Final = re.compile(r"[\x00-\x1f\x7f]")
+_USD_RE: Final = re.compile(r"^(0|[1-9][0-9]{0,6})(\.[0-9]{1,2})?$")
+_CENT: Final = Decimal("0.01")
+
+
+# ---------------------------------------------------------------- order matching inputs
+
+
+class LineItem(BaseModel):
+    """One itemized line: `unit_usd` is a decimal string (cents), `quantity` a positive integer."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True, hide_input_in_errors=True)
+
+    name: str = Field(min_length=1, max_length=200)
+    sku: str | None = Field(default=None, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,63}$")
+    quantity: int = Field(ge=1, le=MAX_LINE_QUANTITY)
+    unit_usd: str = Field(min_length=1, max_length=12)
+
+    @field_validator("name")
+    @classmethod
+    def _printable(cls, value: str) -> str:
+        if _CONTROL_RE.search(value) or not value.strip():
+            raise ValueError("must be printable text")
+        return value
+
+    @field_validator("unit_usd")
+    @classmethod
+    def _usd(cls, value: str) -> str:
+        if not _USD_RE.fullmatch(value):
+            raise ValueError("must be a non-negative USD amount with at most 2 decimals, e.g. '4.99'")
+        return format(Decimal(value).quantize(_CENT), "f")
+
+    @property
+    def total_usd(self) -> Decimal:
+        return Decimal(self.unit_usd) * self.quantity
+
+
+def line_items_total(items: Sequence[LineItem]) -> Decimal:
+    return sum((item.total_usd for item in items), Decimal(0)).quantize(_CENT)
+
+
+# ---------------------------------------------------------------- money
+
+
+def platform_fee_sompi(gross_sompi: int) -> int:
+    """`max(ceil(gross * 150 / 10_000), 20_000_000)`, capped at the gross (only a dust order could reach the cap)."""
+    if gross_sompi <= 0:
+        raise ValueError("gross_sompi must be positive")
+    fee = max((gross_sompi * PLATFORM_FEE_BPS + 9_999) // 10_000, PLATFORM_FEE_MIN_SOMPI)
+    return min(fee, gross_sompi)
+
+
+def kas_str(sompi: int) -> str:
+    return format((Decimal(sompi) / SOMPI_PER_KAS).quantize(Decimal("0.00000001")), "f")
+
+
+def usd_str(value: Decimal) -> str:
+    return format(value.quantize(_CENT, rounding=ROUND_HALF_UP), "f")
+
+
+def usd_of_sompi(sompi: int, rate: Decimal) -> Decimal:
+    return (Decimal(sompi) * rate / SOMPI_PER_KAS).quantize(_CENT, rounding=ROUND_HALF_UP)
+
+
+def sompi_of_usd(usd: Decimal, rate: Decimal) -> int:
+    if rate <= 0:
+        raise ValueError("rate must be positive")
+    return int((usd * SOMPI_PER_KAS / rate).to_integral_value(rounding=ROUND_CEILING))
+
+
+@dataclass(frozen=True)
+class PayFigures:
+    platform_fee_sompi: int
+    platform_fee_usd: Decimal
+    net_settlement_sompi: int
+    net_settlement_usd: Decimal
+
+    def as_session_fields(self) -> dict[str, Any]:
+        return {
+            "platform_fee_sompi": self.platform_fee_sompi,
+            "platform_fee_kas": kas_str(self.platform_fee_sompi),
+            "platform_fee_usd": usd_str(self.platform_fee_usd),
+            "net_settlement_sompi": self.net_settlement_sompi,
+            "net_settlement_kas": kas_str(self.net_settlement_sompi),
+            "net_settlement_usd": usd_str(self.net_settlement_usd),
+        }
+
+
+def pay_figures(gross_sompi: int, amount_usd: Decimal, rate: Decimal) -> PayFigures:
+    fee = platform_fee_sompi(gross_sompi)
+    fee_usd = min(usd_of_sompi(fee, rate), amount_usd)
+    return PayFigures(
+        platform_fee_sompi=fee,
+        platform_fee_usd=fee_usd,
+        net_settlement_sompi=gross_sompi - fee,
+        net_settlement_usd=amount_usd - fee_usd,
+    )
+
+
+def receipt_id_for(session_id: str) -> str:
+    """Deterministic, reserved at session creation: `rcpt_` + 32 hex of a domain-separated hash of the session id."""
+    return "rcpt_" + hashlib.sha256(f"{RECEIPT_ID_TAG}\n{session_id}".encode()).hexdigest()[:32]
+
+
+# ---------------------------------------------------------------- itemized receipts
+
+
+def itemized_receipt_digest(fields: dict[str, Any]) -> bytes:
+    return tagged_hash(ITEMIZED_RECEIPT_TAG, canonical_json(fields).encode("utf-8"))
+
+
+def settlement_receipt_sha256(receipt: dict[str, Any] | None) -> str | None:
+    """sha256 of the canonical settlement receipt (kasgate-receipt-v1), so the itemized receipt commits to it."""
+    if receipt is None:
+        return None
+    return hashlib.sha256(canonical_json(receipt).encode("utf-8")).hexdigest()
+
+
+def itemized_receipt_fields(session: "PaySession", *, issued_at_utc: str, secret: bytes) -> dict[str, Any]:
+    """The canonical signed payload. It binds the merchant (id + whether the session was created with their API key),
+    the deposit address, the rate lock and the settlement receipt, so an unauthenticated receipt can never pass for an
+    authenticated one or for another merchant's."""
+    return {
+        "scheme": ITEMIZED_RECEIPT_SCHEME,
+        "network": PAY_NETWORK,
+        "key_id": public_key_from_secret(secret).hex(),
+        "receipt_id": session.receipt_id,
+        "session_id": session.session_id,
+        "order_id": session.order_id,
+        "invoice_id": session.invoice_id,
+        "issued_at_utc": issued_at_utc,
+        "line_items": [item.model_dump(mode="json") for item in session.line_items or []],
+        "gross_usd": session.amount_usd,
+        "kas_amount": kas_str(session.quoted_sompi),
+        "kas_usd_rate": session.kas_usd_rate,
+        "rate_locked_at": session.rate_locked_at,
+        "rate_expires_at": session.rate_expires_at,
+        "rate_lock_seconds": session.rate_lock_seconds or RATE_LOCK_SECONDS,
+        "merchant_id": session.merchant_id,
+        "merchant_authenticated": session.merchant_authenticated,
+        "deposit_address": session.deposit_address,
+        "settlement_receipt_sha256": settlement_receipt_sha256(session.receipt),
+        "platform_fee_kas": session.platform_fee_kas,
+        "net_settlement_kas": session.net_settlement_kas,
+        "kas_tx_id": session.kas_tx_id,
+        "settlement_tx_hash": session.settlement_tx_hash,
+        "settlement_mode": session.settlement_mode,
+        "payment_kind": "sandbox" if session.demo else "pay",
+    }
+
+
+def sign_itemized_receipt(secret: bytes, fields: dict[str, Any], aux: bytes) -> dict[str, Any]:
+    """CPU-bound pure-Python BIP-340: callers run it with asyncio.to_thread."""
+    signature = sign_schnorr(itemized_receipt_digest(fields), secret, aux)
+    return {**fields, "signature": signature.hex()}
+
+
+# ---------------------------------------------------------------- durable storage
+
+
+class OrderPersistenceError(Exception):
+    """The strict (settle-time) write of a pay order or its webhooks failed after its retries."""
+
+
+def order_merchant_uuid(session: "PaySession", *, settled_write: bool = False) -> uuid.UUID | None:
+    """The merchant UUID a session may be persisted under (None: never persisted).
+
+    Authenticated sessions (merchant API key at creation) are the merchant's books from the start (demo test orders
+    included, labelled). An UNauthenticated session (the public auto.js embed: merchant_id is public) is persisted
+    only once SETTLED by a REAL direct-KAS L1 payment (never demo / sandbox, never a stablecoin rail), and only if it
+    paid the merchant's own registered kaspa_address (checked against the merchants table in _write_order), so a
+    caller who merely knows a merchant UUID can never inject orders or webhooks into that merchant's books.
+    merchant_id must be a UUID."""
+    if not session.merchant_authenticated and not (
+        settled_write
+        and session.status == "settled"
+        and not session.demo
+        and session.settlement_asset == "KAS"
+        and session.settlement_mode == SETTLEMENT_MODE_L1
+        and session.kas_tx_id is not None
+    ):
+        return None
+    try:
+        return uuid.UUID(session.merchant_id)
+    except ValueError:
+        return None
+
+
+def _same_address(left: str | None, right: str | None) -> bool:
+    return left is not None and right is not None and left.strip().lower() == right.strip().lower()
+
+
+def _dt(value: str | None) -> datetime | None:
+    return None if value is None else datetime.fromisoformat(value)
+
+
+def _order_values(session: "PaySession") -> dict[str, Any]:
+    rate = Decimal(session.kas_usd_rate)
+    amount = Decimal(session.amount_usd)
+    figures = pay_figures(session.quoted_sompi, amount, rate)
+    created = datetime.fromisoformat(session.created_at)
+    return {
+        "order_id": session.order_id,
+        "invoice_id": session.invoice_id,
+        "status": session.status,
+        "reconciliation_status": session.reconciliation_status,
+        "demo": session.demo,
+        "merchant_authenticated": session.merchant_authenticated,
+        "settlement_asset": session.settlement_asset,
+        "settlement_chain": session.settlement_chain,
+        "rail": session.rail,
+        "settlement_address": session.settlement_address,
+        "deposit_address": session.deposit_address,
+        "amount_usd": amount,
+        "gross_sompi": session.quoted_sompi,
+        "kas_usd_rate": rate,
+        "platform_fee_sompi": figures.platform_fee_sompi,
+        "platform_fee_usd": figures.platform_fee_usd,
+        "net_settlement_sompi": figures.net_settlement_sompi,
+        "net_settlement_usd": figures.net_settlement_usd,
+        "line_items": None
+        if session.line_items is None
+        else [item.model_dump(mode="json") for item in session.line_items],
+        "customer_refund_address": session.customer_refund_address,
+        "payer_address": session.payer_address,
+        "kas_tx_id": session.kas_tx_id,
+        "settlement_tx_hash": session.settlement_tx_hash,
+        "settlement_mode": session.settlement_mode,
+        "receipt_id": session.receipt_id or receipt_id_for(session.session_id),
+        "receipt_proof": session.receipt,
+        "itemized_receipt": session.itemized_receipt,
+        "rate_locked_at": _dt(session.rate_locked_at) or created,
+        "rate_expires_at": _dt(session.rate_expires_at) or datetime.fromisoformat(session.expires_at),
+        "settled_at": _dt(session.settled_at),
+    }
+
+
+_MUTABLE_FIELDS: Final = (
+    "status",
+    "reconciliation_status",
+    "payer_address",
+    "kas_tx_id",
+    "settlement_tx_hash",
+    "settlement_mode",
+    "receipt_proof",
+    "itemized_receipt",
+    "settled_at",
+)
+
+
+def order_event_data(session: "PaySession") -> dict[str, Any]:
+    return {
+        "session_id": session.session_id,
+        "order_id": session.order_id,
+        "invoice_id": session.invoice_id,
+        "network": PAY_NETWORK,
+        "status": session.status,
+        "reconciliation_status": session.reconciliation_status,
+        "rail": session.rail,
+        "demo": session.demo,
+        "merchant_authenticated": session.merchant_authenticated,
+        "amount_usd": session.amount_usd,
+        "kas_amount": kas_str(session.quoted_sompi),
+        "gross_sompi": session.quoted_sompi,
+        "kas_usd_rate": session.kas_usd_rate,
+        "platform_fee_sompi": session.platform_fee_sompi,
+        "net_settlement_sompi": session.net_settlement_sompi,
+        "kas_tx_id": session.kas_tx_id,
+        "settlement_tx_hash": session.settlement_tx_hash,
+        "settlement_mode": session.settlement_mode,
+        "receipt_id": session.receipt_id,
+        "payer_address": session.payer_address,
+        "settled_at": session.settled_at,
+    }
+
+
+async def _write_order(
+    maker: async_sessionmaker[AsyncSession], session: "PaySession", merchant_uuid: uuid.UUID, events: Sequence[str]
+) -> bool:
+    """One transaction: the merchant must exist, then upsert the order and queue its events. False: unknown merchant."""
+    values = _order_values(session)
+    statement = pg_insert(PayOrder).values(
+        id=uuid.uuid4(), session_id=session.session_id, merchant_id=merchant_uuid, **values
+    )
+    statement = statement.on_conflict_do_update(
+        index_elements=["session_id"],
+        set_={**{name: statement.excluded[name] for name in _MUTABLE_FIELDS}, "updated_at": func.now()},
+        where=PayOrder.merchant_id == merchant_uuid,
+    )
+    async with maker() as db:
+        registered = (
+            await db.execute(select(Merchant.kaspa_address).where(Merchant.id == merchant_uuid))
+        ).one_or_none()
+        if registered is None:
+            return False
+        if not session.merchant_authenticated and not _same_address(session.settlement_address, registered[0]):
+            # An unauthenticated session paying anyone but the merchant's own address is not that merchant's order.
+            return False
+        await db.execute(statement)
+        await db.flush()
+        data = order_event_data(session)
+        for event_type in events:
+            await enqueue_event(
+                db,
+                merchant_id=merchant_uuid,
+                event_type=event_type,
+                data=data,
+                source_id=f"{session.session_id}:{event_type}",
+            )
+        await db.commit()
+    return True
+
+
+async def persist_order(
+    maker: async_sessionmaker[AsyncSession],
+    session: "PaySession",
+    events: Sequence[str] = (),
+    *,
+    strict: bool = False,
+) -> bool:
+    """Upsert the session into pay_orders and queue `events` in the same transaction; returns whether a row was written.
+
+    Default (create/pending): best effort, never raises (the Redis session stays the source of truth for the buyer).
+    `strict` (the settle-time write): the session is persisted if its merchant is registered (see order_merchant_uuid),
+    the write is attempted PERSIST_ATTEMPTS times, and OrderPersistenceError is raised when the database keeps failing,
+    so the caller can refuse to mark the session settled. A session that is simply not persistable returns False.
+
+    Refund totals are never touched here (only the refund confirm moves them, under a row lock)."""
+    merchant_uuid = order_merchant_uuid(session, settled_write=strict)
+    if merchant_uuid is None:
+        return False
+    attempts = PERSIST_ATTEMPTS if strict else 1
+    for attempt in range(attempts):
+        try:
+            return await _write_order(maker, session, merchant_uuid, events)
+        except Exception:
+            logger.exception("could not persist KasGate Pay order %s (attempt %d)", session.session_id, attempt + 1)
+        if attempt + 1 < attempts:
+            await asyncio.sleep(PERSIST_RETRY_DELAY_SECONDS)
+    if strict:
+        raise OrderPersistenceError(session.session_id)
+    return False

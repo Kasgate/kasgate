@@ -5,6 +5,7 @@ decoding and checks, close-by math and the spend watcher come from 02's `app.cha
 `channels` table, `app.webhooks` and the HTTP API. The voucher payment path itself lives in `app.proxy`.
 """
 
+import asyncio
 import logging
 import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -384,7 +385,7 @@ async def open_channel(
     endpoint, payout_address = found
     if not channels_accepted_on(endpoint):
         return _disabled(endpoint)
-    if not open_signature_valid(body):
+    if not await asyncio.to_thread(open_signature_valid, body):
         return _signature_invalid()
     existing = await _recorded_channel(session, body.funding_txid, body.output_index)
     if existing is not None:

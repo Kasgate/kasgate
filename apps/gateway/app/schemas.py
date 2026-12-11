@@ -2551,6 +2551,11 @@ WebhookEventType = Literal[
     "channel.opened",
     "channel.closed",
     "channel.refunded",
+    "pay.kas_confirmed",
+    "pay.stablecoin_settled",
+    "pay.reconciled",
+    "pay.refund_created",
+    "pay.refund_completed",
 ]
 WebhookDeliveryStatus = Literal["pending", "delivering", "succeeded", "dead"]
 _LOCAL_HOST_SUFFIXES = (".localhost", ".local", ".internal", ".lan", ".home.arpa", ".localdomain")

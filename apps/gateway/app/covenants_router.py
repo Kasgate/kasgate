@@ -36,7 +36,6 @@ from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime
 from typing import Annotated, Any, Final, Literal, cast
 
-import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
@@ -46,7 +45,7 @@ from redis.exceptions import RedisError, ResponseError, WatchError
 
 from app import covenants as cov
 from app.bip340 import tagged_hash, verify_schnorr
-from app.channels.chain import ChainLookup
+from app.channels.chain import UtxoIndex, UtxoView, unspent_output
 from app.config import get_settings
 from app.deps import get_redis
 from app.security import RateLimit, RateLimited, enforce_rate_limit, limit_by_ip, rate_limit_subject
@@ -69,6 +68,7 @@ UNVERIFIED_TTL_SECONDS: Final = 86_400
 LIST_LIMIT_DEFAULT: Final = 50
 LIST_LIMIT_MAX: Final = 200
 LIST_OFFSET_MAX: Final = 100_000
+LIVENESS_CONCURRENCY: Final = 8
 NO_STORE: Final = {"Cache-Control": "no-store"}
 
 TAG_REGISTER_STREAMING: Final = "KasGate-Streaming-Vault-Register-v1"
@@ -157,8 +157,12 @@ def get_covenants_treasury() -> str:
     return get_settings().kasgate_treasury_address
 
 
-def get_covenants_funding_lookup(request: Request) -> ChainLookup | None:
-    return cast("ChainLookup | None", getattr(request.app.state, "channel_lookup", None))
+def get_covenants_utxo_index(request: Request) -> UtxoIndex | None:
+    """The gateway's own node UTXO index (the payment engine); None when no node is wired (fail closed)."""
+    engine = getattr(request.app.state, "engine", None)
+    if engine is None or not callable(getattr(engine, "utxos_for_address", None)):
+        return None
+    return cast("UtxoIndex", engine)
 
 
 # ---------------------------------------------------------------- errors and the route class
@@ -422,7 +426,8 @@ class StakingVault(_State):
     network: Literal["kaspa:testnet-10"] = COVENANTS_NETWORK
     asset: Literal["KAS"] = "KAS"
     kind: Literal["staking"] = "staking"
-    status: Literal["active", "slashable"] = "active"
+    # "spent": the funding outpoint left the node's UTXO index (unbonded, slashed or otherwise spent); never listed.
+    status: Literal["active", "slashable", "spent"] = "active"
     covenant_id: str
     node_pubkey: str
     node_slug: str
@@ -438,6 +443,7 @@ class StakingVault(_State):
     funding_txid: str | None = None
     funding_index: int | None = None
     fraud_proof: FraudProof | None = None
+    spent_at: str | None = None
     created_at: str
     updated_at: str
     expires_at: str
@@ -863,21 +869,97 @@ async def streaming_get(vault_id: str, redis: Annotated[Redis, Depends(get_redis
 # ---------------------------------------------------------------- KasRelay node staking vaults
 
 
-async def _verify_funding(lookup: ChainLookup | None, txid: str, index: int, spk_hex: str, stake_sompi: int) -> None:
-    """The funding output exists, is accepted, pays the vault's P2SH SPK and carries exactly the registered stake."""
-    if lookup is None:
-        raise CovenantApiError(503, "funding_lookup_unavailable", "funding verification is unavailable")
+def _funding_unavailable() -> CovenantApiError:
+    return CovenantApiError(503, "funding_lookup_unavailable", "funding verification is unavailable")
+
+
+async def _live_output(node: UtxoIndex | None, address: str, txid: str, index: int) -> UtxoView | None:
+    """The outpoint from the gateway's own node UTXO index (None once spent); any node failure fails closed (503)."""
+    if node is None:
+        raise _funding_unavailable()
     try:
-        output = await lookup.funding_output(txid, index)
-    except (httpx.HTTPError, ValueError):
-        logger.warning("covenant funding lookup failed", exc_info=True)
-        raise CovenantApiError(503, "funding_lookup_unavailable", "funding verification is unavailable") from None
+        return await unspent_output(node, address, txid, index)
+    except Exception:
+        logger.warning("covenant funding UTXO lookup failed", exc_info=True)
+        raise _funding_unavailable() from None
+
+
+async def _verify_funding(
+    node: UtxoIndex | None,
+    *,
+    address: str,
+    txid: str,
+    index: int,
+    spk_hex: str,
+    stake_sompi: int,
+    covenant_id: str,
+) -> None:
+    """The funding output is still UNSPENT in the node's UTXO index, pays the vault's P2SH SPK, carries exactly the
+    registered stake (>= MIN_STAKE_FUNDING_SOMPI, checked by the caller) and is bound to this covenant id on chain."""
+    output = await _live_output(node, address, txid, index)
     if output is None:
-        raise CovenantApiError(422, "funding_not_found", "no accepted funding output at funding_txid:funding_index")
+        raise CovenantApiError(
+            422, "funding_not_found", "funding_txid:funding_index is not an unspent output in the node's UTXO index"
+        )
     if output.script_public_key.lower() != spk_hex:
         raise CovenantApiError(422, "funding_spk_mismatch", "funding output does not pay the staking vault script")
     if output.amount_sompi != stake_sompi:
         raise CovenantApiError(422, "funding_amount_mismatch", "funding output amount differs from stake_sompi")
+    if output.covenant_id is None or output.covenant_id != covenant_id.lower():
+        raise CovenantApiError(
+            422, "funding_covenant_mismatch", "funding output's on-chain covenant_id differs from covenant_id"
+        )
+
+
+async def _funding_live(node: UtxoIndex | None, vault: StakingVault) -> bool:
+    if vault.funding_txid is None or vault.funding_index is None:
+        return False
+    output = await _live_output(node, vault.vault_address, vault.funding_txid, vault.funding_index)
+    return (
+        output is not None
+        and output.script_public_key.lower() == vault.script_public_key
+        and output.amount_sompi == vault.stake_sompi
+        and output.covenant_id == vault.covenant_id.lower()
+    )
+
+
+def _as_spent(vault: StakingVault) -> StakingVault:
+    now = _iso(_now())
+    return vault.model_copy(update={"status": "spent", "funding_verified": False, "spent_at": now, "updated_at": now})
+
+
+async def _demote_spent(redis: Redis, vault: StakingVault) -> StakingVault:
+    """Persist status "spent" / funding_verified false and drop the vault from every listing index."""
+    key = f"{STAKING_PREFIX}{vault.vault_id}"
+    try:
+        async with exclusive(redis, f"staking:{vault.vault_id}"):
+            current = await _load(redis, key, StakingVault)
+            if current is None:
+                return _as_spent(vault)
+            if current.status == "spent":
+                return current
+            demoted = _as_spent(current)
+            async with redis.pipeline(transaction=True) as pipe:
+                pipe.set(key, demoted.model_dump_json(), ex=_ttl_left(current.expires_at))
+                for index in (STAKING_INDEX_ALL, STAKING_INDEX_ACTIVE, STAKING_INDEX_SLASHABLE):
+                    pipe.zrem(index, vault.vault_id)
+                await pipe.execute()
+            logger.info("staking vault %s demoted: funding output no longer unspent", vault.vault_id)
+            return demoted
+    except CovenantApiError as exc:
+        if exc.status_code != 409:
+            raise
+        # Another writer holds the vault: still never report it as live; the next read persists the demotion.
+        return _as_spent(vault)
+
+
+async def _refresh_liveness(redis: Redis, node: UtxoIndex | None, vault: StakingVault) -> StakingVault:
+    """Verified vaults are re-checked against the node's UTXO index on every read (fail closed if unavailable)."""
+    if not vault.funding_verified or vault.status == "spent":
+        return vault
+    if await _funding_live(node, vault):
+        return vault
+    return await _demote_spent(redis, vault)
 
 
 @router.post("/staking/register", status_code=201, dependencies=[write_limit])
@@ -885,7 +967,7 @@ async def staking_register(
     request: Request,
     redis: Annotated[Redis, Depends(get_redis)],
     treasury: Annotated[str, Depends(get_covenants_treasury)],
-    lookup: Annotated[ChainLookup | None, Depends(get_covenants_funding_lookup)],
+    utxo_index: Annotated[UtxoIndex | None, Depends(get_covenants_utxo_index)],
 ) -> JSONResponse:
     body = await parse_body(request, StakingRegisterRequest)
     covenant_id = _covenant_id(body.covenant_id)
@@ -908,7 +990,15 @@ async def staking_register(
     await asyncio.to_thread(_require_signature, digest, body.node_pubkey, body.node_sig, "node_sig registration")
     verified = body.funding_txid is not None and body.funding_index is not None
     if body.funding_txid is not None and body.funding_index is not None:
-        await _verify_funding(lookup, body.funding_txid, body.funding_index, spk.hex(), body.stake_sompi)
+        await _verify_funding(
+            utxo_index,
+            address=address,
+            txid=body.funding_txid,
+            index=body.funding_index,
+            spk_hex=spk.hex(),
+            stake_sompi=body.stake_sompi,
+            covenant_id=body.covenant_id,
+        )
     ttl = RECORD_TTL_SECONDS if verified else UNVERIFIED_TTL_SECONDS
     vault_id = f"cvk_{secrets.token_hex(16)}"
     expires_at, score = _expiry(ttl)
@@ -967,16 +1057,29 @@ async def staking_slash_proof(
     request: Request,
     redis: Annotated[Redis, Depends(get_redis)],
     treasury: Annotated[str, Depends(get_covenants_treasury)],
+    node: Annotated[UtxoIndex | None, Depends(get_covenants_utxo_index)],
 ) -> JSONResponse:
     """Permissionless: anyone may submit two different payloads for one epoch that the node signed."""
     _valid_id(_STAKING_ID_RE, vault_id, "vault")
     body = await parse_body(request, SlashProofRequest)
     key = f"{STAKING_PREFIX}{vault_id}"
+    # A verified vault flips to slashable only while its funding output is STILL unspent in the node's UTXO index,
+    # re-checked here (not just on reads): a spent one is demoted to "spent" and the proof is rejected; an unavailable
+    # node fails closed (503) and the vault stays untouched.
+    existing = await _load(redis, key, StakingVault)
+    if existing is None:
+        raise _not_found("vault")
+    if existing.funding_verified and existing.status == "active":
+        existing = await _refresh_liveness(redis, node, existing)
+        if existing.status == "spent":
+            raise CovenantApiError(409, "vault_spent", "this staking vault's funding output is already spent")
     expected_slash_spk = await _crypto(cov.tn10_slash_script_public_key, address=treasury)
     async with exclusive(redis, f"staking:{vault_id}"):
         vault = await _load(redis, key, StakingVault)
         if vault is None:
             raise _not_found("vault")
+        if vault.status == "spent":
+            raise CovenantApiError(409, "vault_spent", "this staking vault's funding output is already spent")
         if vault.status != "active":
             raise CovenantApiError(409, "already_slashable", "this vault is already slashable")
         if not vault.funding_verified:
@@ -1031,8 +1134,13 @@ def _query_int(request: Request, name: str, default: int, low: int, high: int) -
 
 
 @router.get("/staking", dependencies=[read_limit])
-async def staking_list(request: Request, redis: Annotated[Redis, Depends(get_redis)]) -> JSONResponse:
-    """Funding-verified TN10 staking vaults only (unverified or under-funded registrations are never listed)."""
+async def staking_list(
+    request: Request,
+    redis: Annotated[Redis, Depends(get_redis)],
+    node: Annotated[UtxoIndex | None, Depends(get_covenants_utxo_index)],
+) -> JSONResponse:
+    """Funding-verified TN10 staking vaults whose funding output is still unspent (re-checked against the node's UTXO
+    index on every read; spent vaults are demoted to status "spent" and dropped from every listing)."""
     status = request.query_params.get("status")
     if status not in (None, "active", "slashable"):
         raise CovenantApiError(422, "invalid_request", "status must be active or slashable")
@@ -1041,10 +1149,9 @@ async def staking_list(request: Request, redis: Annotated[Redis, Depends(get_red
     index = {None: STAKING_INDEX_ALL, "active": STAKING_INDEX_ACTIVE, "slashable": STAKING_INDEX_SLASHABLE}[status]
     # Index scores are the records' expiry times: drop members whose record has expired.
     await redis.zremrangebyscore(index, "-inf", _now().timestamp() * 1000)
-    total = int(await redis.zcard(index))
     members = await redis.zrevrange(index, offset, offset + limit - 1)
     ids = [text for member in members if (text := _text(member)) is not None]
-    vaults: list[dict[str, Any]] = []
+    candidates: list[StakingVault] = []
     if ids:
         for raw in await redis.mget([f"{STAKING_PREFIX}{i}" for i in ids]):
             text = _text(raw)
@@ -1056,7 +1163,16 @@ async def staking_list(request: Request, redis: Annotated[Redis, Depends(get_red
                 logger.error("corrupt staking record skipped in listing")
                 continue
             if vault.funding_verified and vault.stake_sompi >= cov.MIN_STAKE_FUNDING_SOMPI:
-                vaults.append(vault.model_dump(mode="json"))
+                candidates.append(vault)
+    gate = asyncio.Semaphore(LIVENESS_CONCURRENCY)
+
+    async def refreshed(vault: StakingVault) -> StakingVault:
+        async with gate:
+            return await _refresh_liveness(redis, node, vault)
+
+    checked = await asyncio.gather(*(refreshed(vault) for vault in candidates))
+    vaults = [vault.model_dump(mode="json") for vault in checked if vault.status != "spent" and vault.funding_verified]
+    total = int(await redis.zcard(index))
     return JSONResponse(
         content={"vaults": vaults, "total": total, "limit": limit, "offset": offset, "status": status},
         headers=NO_STORE,
@@ -1064,12 +1180,16 @@ async def staking_list(request: Request, redis: Annotated[Redis, Depends(get_red
 
 
 @router.get("/staking/{vault_id}", dependencies=[read_limit])
-async def staking_get(vault_id: str, redis: Annotated[Redis, Depends(get_redis)]) -> JSONResponse:
+async def staking_get(
+    vault_id: str,
+    redis: Annotated[Redis, Depends(get_redis)],
+    node: Annotated[UtxoIndex | None, Depends(get_covenants_utxo_index)],
+) -> JSONResponse:
     _valid_id(_STAKING_ID_RE, vault_id, "vault")
     vault = await _load(redis, f"{STAKING_PREFIX}{vault_id}", StakingVault)
     if vault is None:
         raise _not_found("vault")
-    return _json(vault)
+    return _json(await _refresh_liveness(redis, node, vault))
 
 
 # ---------------------------------------------------------------- compute credit vouchers

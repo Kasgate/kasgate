@@ -915,6 +915,12 @@ WEBHOOK_EVENT_TYPES: tuple[str, ...] = (
     "channel.opened",
     "channel.closed",
     "channel.refunded",
+    # KasGate Pay merchant ops (Wave 3, TN10)
+    "pay.kas_confirmed",
+    "pay.stablecoin_settled",
+    "pay.reconciled",
+    "pay.refund_created",
+    "pay.refund_completed",
 )
 WEBHOOK_TEST_EVENT = "webhook.test"
 WEBHOOK_EVENT_TYPES_SQL = ", ".join(f"'{name}'" for name in (*WEBHOOK_EVENT_TYPES, WEBHOOK_TEST_EVENT))
@@ -1129,3 +1135,146 @@ class PrivateHdXpubUse(Base):
         UUID(as_uuid=True), ForeignKey("endpoints.id", ondelete="RESTRICT"), nullable=False
     )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+# ---------------------------------------------------------------- KasGate Pay merchant ops (0021, TN10 only)
+
+PAY_RECONCILIATION_STATUSES: tuple[str, ...] = ("pending", "kas_confirmed", "stablecoin_settled", "reconciled")
+PAY_REFUND_AWAITING_PAYOUT = "awaiting_payout"
+PAY_REFUND_COMPLETED = "completed"
+PAY_REFUND_STATUSES: tuple[str, ...] = (PAY_REFUND_AWAITING_PAYOUT, PAY_REFUND_COMPLETED)
+PAY_SETTLEMENT_MODES: tuple[str, ...] = ("l1", "tn10_sandbox")
+PAY_REFUND_ASSETS: tuple[str, ...] = ("KAS", "USDC", "USDT")
+
+
+def _sql_in(values: tuple[str, ...]) -> str:
+    return ", ".join(f"'{value}'" for value in values)
+
+
+class PayOrder(TimestampMixin, Base):
+    """Durable record of one KasGate Pay checkout session of a registered merchant (Redis stays the fast path).
+
+    Strictly non-custodial: the buyer pays the merchant (direct KAS) or the TN10 sandbox bridge; KasGate only records.
+    Upserted on create, confirm/settle and reconcile; refund totals move only when a refund payout is completed.
+    """
+
+    __tablename__ = "pay_orders"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    session_id: Mapped[str] = mapped_column(String(40), nullable=False)
+    merchant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("merchants.id", ondelete="CASCADE"), nullable=False
+    )
+    order_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    invoice_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending", server_default="pending")
+    reconciliation_status: Mapped[str] = mapped_column(
+        String(24), nullable=False, default="pending", server_default="pending"
+    )
+    demo: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    # True only when the session was created with the merchant's own API key; False for settled auto.js checkouts that
+    # named a registered merchant_id without authenticating (their signed receipts say so too).
+    merchant_authenticated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    settlement_asset: Mapped[str] = mapped_column(String(10), nullable=False)
+    settlement_chain: Mapped[str] = mapped_column(String(16), nullable=False)
+    rail: Mapped[str] = mapped_column(String(32), nullable=False)
+    settlement_address: Mapped[str] = mapped_column(String(128), nullable=False)
+    deposit_address: Mapped[str] = mapped_column(String(128), nullable=False)
+    amount_usd: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
+    gross_sompi: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    kas_usd_rate: Mapped[Decimal] = mapped_column(Numeric(20, 8), nullable=False)
+    platform_fee_sompi: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    platform_fee_usd: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
+    net_settlement_sompi: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    net_settlement_usd: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
+    line_items: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB, nullable=True)
+    customer_refund_address: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    payer_address: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    kas_tx_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    settlement_tx_hash: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    settlement_mode: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    receipt_id: Mapped[str] = mapped_column(String(40), nullable=False)
+    receipt_proof: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    itemized_receipt: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    rate_locked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    rate_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    settled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    refund_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    refunded_sompi: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
+    refunded_usd: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0, server_default="0")
+
+    __table_args__ = (
+        Index("ix_pay_orders_session_id", "session_id", unique=True),
+        Index("ix_pay_orders_receipt_id", "receipt_id", unique=True),
+        Index("ix_pay_orders_kas_tx_id", "kas_tx_id", unique=True, postgresql_where="kas_tx_id IS NOT NULL"),
+        Index("ix_pay_orders_merchant_id", "merchant_id"),
+        Index("ix_pay_orders_merchant_created", "merchant_id", "created_at"),
+        Index("ix_pay_orders_order_id", "order_id"),
+        Index("ix_pay_orders_reconciliation_status", "reconciliation_status"),
+        Index("ix_pay_orders_created_at", "created_at"),
+        CheckConstraint("status IN ('pending', 'settled')", name="status_known"),
+        CheckConstraint(
+            f"reconciliation_status IN ({_sql_in(PAY_RECONCILIATION_STATUSES)})", name="reconciliation_status_known"
+        ),
+        CheckConstraint(
+            f"settlement_mode IS NULL OR settlement_mode IN ({_sql_in(PAY_SETTLEMENT_MODES)})",
+            name="settlement_mode_known",
+        ),
+        CheckConstraint("gross_sompi > 0", name="gross_positive"),
+        CheckConstraint("platform_fee_sompi BETWEEN 0 AND gross_sompi", name="fee_within_gross"),
+        CheckConstraint("net_settlement_sompi = gross_sompi - platform_fee_sompi", name="net_is_gross_minus_fee"),
+        CheckConstraint("refunded_sompi BETWEEN 0 AND gross_sompi", name="refunded_within_gross"),
+        CheckConstraint("refunded_usd >= 0 AND refunded_usd <= amount_usd", name="refunded_usd_within_gross"),
+        CheckConstraint("refund_count >= 0", name="refund_count_not_negative"),
+    )
+
+
+class PayRefund(TimestampMixin, Base):
+    """A merchant's full or partial refund of a settled Pay order. KasGate never holds or moves the funds: the
+    merchant pays `recipient_address` from their own wallet and posts the payout tx (or a TN10 sandbox simulation)."""
+
+    __tablename__ = "pay_refunds"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    refund_id: Mapped[str] = mapped_column(String(40), nullable=False)
+    pay_order_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("pay_orders.id", ondelete="CASCADE"), nullable=False
+    )
+    merchant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("merchants.id", ondelete="CASCADE"), nullable=False
+    )
+    session_id: Mapped[str] = mapped_column(String(40), nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default=PAY_REFUND_AWAITING_PAYOUT, server_default=PAY_REFUND_AWAITING_PAYOUT
+    )
+    asset: Mapped[str] = mapped_column(String(8), nullable=False)
+    chain: Mapped[str] = mapped_column(String(16), nullable=False)
+    refund_sompi: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    refund_usd: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
+    recipient_address: Mapped[str] = mapped_column(String(128), nullable=False)
+    payout_uri: Mapped[str] = mapped_column(Text, nullable=False)
+    memo: Mapped[str] = mapped_column(String(80), nullable=False)
+    reason: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    created_at_daa: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    tx_hash: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    settlement_mode: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    refund_receipt: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        Index("ix_pay_refunds_refund_id", "refund_id", unique=True),
+        Index("ix_pay_refunds_tx_hash", "tx_hash", unique=True, postgresql_where="tx_hash IS NOT NULL"),
+        Index("ix_pay_refunds_pay_order_id", "pay_order_id"),
+        Index("ix_pay_refunds_merchant_created", "merchant_id", "created_at"),
+        CheckConstraint(f"status IN ({_sql_in(PAY_REFUND_STATUSES)})", name="status_known"),
+        CheckConstraint(f"asset IN ({_sql_in(PAY_REFUND_ASSETS)})", name="asset_known"),
+        CheckConstraint(
+            f"settlement_mode IS NULL OR settlement_mode IN ({_sql_in(PAY_SETTLEMENT_MODES)})",
+            name="settlement_mode_known",
+        ),
+        CheckConstraint("refund_sompi > 0", name="refund_sompi_positive"),
+        CheckConstraint("refund_usd >= 0", name="refund_usd_not_negative"),
+        CheckConstraint(
+            "(status = 'completed') = (completed_at IS NOT NULL AND tx_hash IS NOT NULL)", name="completed_has_payout"
+        ),
+    )

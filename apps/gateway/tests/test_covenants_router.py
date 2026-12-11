@@ -22,7 +22,6 @@ import app.covenants as covenants_module
 from app import covenants as cov
 from app import covenants_router as cr
 from app.bip340 import public_key_from_secret, sign_schnorr
-from app.channels.chain import FundingOutput
 from app.covenants.staking import sign_epoch_payload
 from app.covenants.voucher import sign_voucher_redemption, sign_voucher_transfer
 from app.covenants_router import (
@@ -32,9 +31,9 @@ from app.covenants_router import (
     STAKING_INDEX_SLASHABLE,
     claims,
     covenant_error_response,
-    get_covenants_funding_lookup,
     get_covenants_network,
     get_covenants_treasury,
+    get_covenants_utxo_index,
     is_xonly_point,
     registration_digest_staking,
     registration_digest_streaming,
@@ -101,24 +100,35 @@ class BrokenRedis:
 
 @dataclass
 class FakeLookup:
-    """Stands in for app.channels.chain.PublicApiLookup.funding_output."""
+    """Stands in for the gateway's own node UTXO index (`KaspaEngine.utxos_for_address`): unspent outputs only."""
 
-    outputs: dict[tuple[str, int], FundingOutput] = field(default_factory=dict)
+    outputs: dict[tuple[str, int], dict[str, Any]] = field(default_factory=dict)
     error: Exception | None = None
-    calls: list[tuple[str, int]] = field(default_factory=list)
+    calls: list[str] = field(default_factory=list)
 
-    async def funding_output(self, tx_id: str, index: int) -> FundingOutput | None:
-        self.calls.append((tx_id, index))
+    async def utxos_for_address(self, address: str) -> list[dict[str, Any]]:
+        self.calls.append(address)
         if self.error is not None:
             raise self.error
-        return self.outputs.get((tx_id, index))
+        return list(self.outputs.values())
 
-    async def spending_tx(self, address: str, tx_id: str, index: int) -> None:
-        return None
-
-    def fund(self, label: str, spk_hex: str, amount: int, index: int = 0) -> tuple[str, int]:
-        self.outputs[(txid(label), index)] = FundingOutput(script_public_key=spk_hex, amount_sompi=amount)
+    def fund(
+        self, label: str, spk_hex: str, amount: int, index: int = 0, covenant_id: str | None = "label"
+    ) -> tuple[str, int]:
+        covenant = cid(label).hex() if covenant_id == "label" else covenant_id
+        self.outputs[(txid(label), index)] = {
+            "outpoint": {"transactionId": txid(label), "index": index},
+            "utxoEntry": {
+                "amount": amount,
+                "scriptPublicKey": spk_hex,
+                "blockDaaScore": 1_000,
+                "covenantId": covenant,
+            },
+        }
         return txid(label), index
+
+    def spend(self, tx_id: str, index: int = 0) -> None:
+        del self.outputs[(tx_id, index)]
 
 
 def staking_spk(node: Key = NODE) -> str:
@@ -289,7 +299,7 @@ async def h(cov_redis: Any, override_settings: SettingsOverride) -> AsyncIterato
     application = create_app()
     application.state.redis = cov_redis
     lookup = FakeLookup()
-    application.dependency_overrides[get_covenants_funding_lookup] = lambda: lookup
+    application.dependency_overrides[get_covenants_utxo_index] = lambda: lookup
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=application), base_url="http://gateway.test"
     ) as client:
@@ -791,7 +801,7 @@ async def test_staking_register_verified_pins_params_and_is_listed(h: Harness) -
     assert vault["slash_spk"] == cov.tn10_slash_script_public_key(TREASURY).hex()
     assert vault["script_public_key"] == staking_spk()
     assert vault["vault_address"] == cov.staking_vault_address(NODE.pub, TREASURY)
-    assert h.lookup.calls == [(txid("k"), 0)]
+    assert h.lookup.calls == [cov.staking_vault_address(NODE.pub, TREASURY)]
     listed = (await h.get("/v1/covenants/staking")).json()
     assert [v["vault_id"] for v in listed["vaults"]] == [vault["vault_id"]]
     assert (await h.get(f"/v1/covenants/staking/{vault['vault_id']}")).json() == vault
@@ -861,7 +871,7 @@ async def test_staking_funding_verification_failures(h: Harness, setup: str, sta
     elif setup == "lookup_error":
         h.lookup.error = httpx.ConnectError("down")
     else:
-        h.app.dependency_overrides[get_covenants_funding_lookup] = lambda: None
+        h.app.dependency_overrides[get_covenants_utxo_index] = lambda: None
     response = await h.post("/v1/covenants/staking/register", body)
     assert (response.status_code, error_of(response)) == (status, error)
     assert await h.redis.dbsize() <= 1  # only the rate-limit counter, never a record or claim
@@ -883,15 +893,16 @@ async def test_node_slug_and_funding_outpoint_are_unique(h: Harness) -> None:
     assert sorted(r.status_code for r in races) == [201, 409, 409, 409]
 
 
-async def test_funding_outpoint_reuse_is_409(h: Harness) -> None:
+async def test_funding_outpoint_reuse_is_rejected(h: Harness) -> None:
     await h.stake("orig", slug="orig")
     body = h.stake_body("copy", slug="copy", funded=False)
     body["funding_txid"], body["funding_index"] = txid("orig"), 0
-    # Same node and stake, so the SPK and amount verify; only the outpoint claim stops the double listing.
-    body["covenant_id"] = cid("copy").hex()
-    body["node_sig"] = NODE.sign(registration_digest_staking(cid("copy"), NODE.pub, "copy", STAKE))
+    # Same node and stake, so SPK and amount match; the outpoint's on-chain covenant id ("orig") does not.
     response = await h.post("/v1/covenants/staking/register", body)
-    assert (response.status_code, error_of(response)) == (409, "funding_already_registered")
+    assert (response.status_code, error_of(response)) == (422, "funding_covenant_mismatch")
+    again = await h.post("/v1/covenants/staking/register", h.stake_body("orig", slug="orig-two"))
+    assert (again.status_code, error_of(again)) == (409, "covenant_id_registered")
+    assert await h.redis.zcard(STAKING_INDEX_ALL) == 1
 
 
 async def test_staking_duplicate_covenant_id_is_409(h: Harness) -> None:
@@ -1285,3 +1296,153 @@ async def test_unverified_staking_vault_cannot_be_slashed(h: Harness) -> None:
     state = (await h.get(f"/v1/covenants/staking/{vault['vault_id']}")).json()
     assert (state["status"], state["fraud_proof"]) == ("active", None)
     assert await h.redis.keys(cr.LOCK_PREFIX + "*") == []
+
+
+# ---------------------------------------------------------------- M-2: staking UTXO freshness (node UTXO index)
+
+
+async def test_unspent_utxo_with_matching_covenant_id_is_verified(h: Harness) -> None:
+    vault = await h.stake("fresh", slug="fresh")
+    assert (vault["status"], vault["funding_verified"]) == ("active", True)
+    got = (await h.get(f"/v1/covenants/staking/{vault['vault_id']}")).json()
+    assert (got["status"], got["funding_verified"], got["spent_at"]) == ("active", True, None)
+
+
+@pytest.mark.parametrize("covenant", [None, "", "ab" * 32])
+async def test_wrong_or_missing_onchain_covenant_id_fails_closed(h: Harness, covenant: str | None) -> None:
+    body = h.stake_body("cvid", slug="cvid")
+    h.lookup.fund("cvid", staking_spk(), STAKE, covenant_id=covenant)
+    response = await h.post("/v1/covenants/staking/register", body)
+    assert (response.status_code, error_of(response)) == (422, "funding_covenant_mismatch")
+    assert await h.redis.keys(cr.CLAIM_PREFIX + "*") == []
+    assert await h.redis.zcard(STAKING_INDEX_ALL) == 0
+
+
+async def test_spent_utxo_at_registration_is_rejected(h: Harness) -> None:
+    body = h.stake_body("gone", slug="gone")
+    h.lookup.spend(body["funding_txid"], body["funding_index"])
+    response = await h.post("/v1/covenants/staking/register", body)
+    assert (response.status_code, error_of(response)) == (422, "funding_not_found")
+    assert await h.redis.zcard(STAKING_INDEX_ALL) == 0
+
+
+async def test_previously_verified_vault_later_spent_is_demoted_on_get(h: Harness) -> None:
+    vault = await h.stake("unbond", slug="unbond")
+    h.lookup.spend(vault["funding_txid"], vault["funding_index"])
+    got = await h.get(f"/v1/covenants/staking/{vault['vault_id']}")
+    assert got.status_code == 200
+    assert_no_store(got)
+    data = got.json()
+    assert (data["status"], data["funding_verified"]) == ("spent", False)
+    assert data["spent_at"] is not None
+    stored = json.loads(await h.redis.get(cr.STAKING_PREFIX + vault["vault_id"]))
+    assert (stored["status"], stored["funding_verified"]) == ("spent", False)
+    for index in (STAKING_INDEX_ALL, STAKING_INDEX_ACTIVE, STAKING_INDEX_SLASHABLE):
+        assert await h.redis.zscore(index, vault["vault_id"]) is None
+    for query in ("", "?status=active", "?status=slashable"):
+        assert (await h.get("/v1/covenants/staking" + query)).json()["vaults"] == []
+    await assert_all_keys_expire(h.redis)
+
+
+async def test_previously_verified_vault_later_spent_is_dropped_from_listing(h: Harness) -> None:
+    live = await h.stake("live", slug="live")
+    spent = await h.stake("spent", slug="spent")
+    h.lookup.spend(spent["funding_txid"], spent["funding_index"])
+    for query in ("", "?status=active"):
+        listed = (await h.get("/v1/covenants/staking" + query)).json()
+        assert [v["vault_id"] for v in listed["vaults"]] == [live["vault_id"]]
+        assert listed["total"] == 1
+    data = (await h.get(f"/v1/covenants/staking/{spent['vault_id']}")).json()
+    assert (data["status"], data["funding_verified"]) == ("spent", False)
+
+
+async def test_utxo_replaced_by_other_covenant_or_amount_is_spent(h: Harness) -> None:
+    vault = await h.stake("swap", slug="swap")
+    h.lookup.fund("swap", staking_spk(), STAKE, covenant_id="cd" * 32)
+    data = (await h.get(f"/v1/covenants/staking/{vault['vault_id']}")).json()
+    assert (data["status"], data["funding_verified"]) == ("spent", False)
+
+
+@pytest.mark.parametrize("setup", ["error", "missing"])
+async def test_staking_reads_fail_closed_when_utxo_index_unavailable(h: Harness, setup: str) -> None:
+    vault = await h.stake("down", slug="down")
+    if setup == "error":
+        h.lookup.error = ConnectionError("node down")
+    else:
+        h.app.dependency_overrides[get_covenants_utxo_index] = lambda: None
+    for path in (f"/v1/covenants/staking/{vault['vault_id']}", "/v1/covenants/staking"):
+        response = await h.get(path)
+        assert (response.status_code, error_of(response)) == (503, "funding_lookup_unavailable")
+    stored = json.loads(await h.redis.get(cr.STAKING_PREFIX + vault["vault_id"]))
+    assert stored["status"] == "active"  # never demoted (or reported live) on an unavailable index
+
+
+async def test_unverified_reads_need_no_utxo_index(h: Harness) -> None:
+    vault = await h.stake("nofund", slug="nofund", funded=False)
+    h.app.dependency_overrides[get_covenants_utxo_index] = lambda: None
+    assert (await h.get(f"/v1/covenants/staking/{vault['vault_id']}")).status_code == 200
+    assert (await h.get("/v1/covenants/staking")).status_code == 200
+
+
+def test_utxo_index_dependency_uses_the_gateways_own_engine() -> None:
+    class Engine:
+        async def utxos_for_address(self, address: str) -> list[dict[str, Any]]:
+            return []
+
+    class State:
+        engine: Any = Engine()
+
+    class App:
+        state = State()
+
+    class Req:
+        app = App()
+
+    assert cr.get_covenants_utxo_index(Req()) is Req.app.state.engine  # type: ignore[arg-type]
+    Req.app.state.engine = object()
+    assert cr.get_covenants_utxo_index(Req()) is None  # type: ignore[arg-type]
+
+
+async def test_spent_vault_refuses_slash_proof(h: Harness) -> None:
+    vault = await h.stake("spentslash", slug="spentslash")
+    h.lookup.spend(vault["funding_txid"], vault["funding_index"])
+    assert (await h.get(f"/v1/covenants/staking/{vault['vault_id']}")).json()["status"] == "spent"
+    slash = h.slash_body("spentslash", b"\x01" * 32, b"\x02" * 32, b"\x03" * 32)
+    response = await h.post(f"/v1/covenants/staking/{vault['vault_id']}/slash-proof", slash)
+    assert (response.status_code, error_of(response)) == (409, "vault_spent")
+
+
+async def test_slashable_vault_whose_utxo_is_spent_leaves_the_slashable_listing(h: Harness) -> None:
+    vault = await h.stake("slashed", slug="slashed")
+    slash = h.slash_body("slashed", b"\x01" * 32, b"\x02" * 32, b"\x03" * 32)
+    assert (await h.post(f"/v1/covenants/staking/{vault['vault_id']}/slash-proof", slash)).status_code == 200
+    listed = (await h.get("/v1/covenants/staking?status=slashable")).json()
+    assert [v["vault_id"] for v in listed["vaults"]] == [vault["vault_id"]]
+    h.lookup.spend(vault["funding_txid"], vault["funding_index"])
+    assert (await h.get("/v1/covenants/staking?status=slashable")).json()["vaults"] == []
+
+
+async def test_slash_proof_rechecks_the_live_utxo_without_a_prior_read(h: Harness) -> None:
+    """L3: a vault spent on chain but not yet re-read must not flip to slashable via the slash proof."""
+    vault = await h.stake("slash-live", slug="slash-live")
+    h.lookup.spend(vault["funding_txid"], vault["funding_index"])
+    slash = h.slash_body("slash-live", b"\x01" * 32, b"\x02" * 32, b"\x03" * 32)
+    response = await h.post(f"/v1/covenants/staking/{vault['vault_id']}/slash-proof", slash)
+    assert (response.status_code, error_of(response)) == (409, "vault_spent")
+    stored = json.loads(await h.redis.get(cr.STAKING_PREFIX + vault["vault_id"]))
+    assert (stored["status"], stored["funding_verified"], stored["fraud_proof"]) == ("spent", False, None)
+    assert (await h.get("/v1/covenants/staking?status=slashable")).json()["vaults"] == []
+
+
+@pytest.mark.parametrize("mode", ["lookup_error", "no_index"])
+async def test_slash_proof_fails_closed_when_the_node_is_unavailable(h: Harness, mode: str) -> None:
+    vault = await h.stake("slash-down", slug="slash-down")
+    if mode == "lookup_error":
+        h.lookup.error = ConnectionError("node down")
+    else:
+        h.app.dependency_overrides[get_covenants_utxo_index] = lambda: None
+    slash = h.slash_body("slash-down", b"\x01" * 32, b"\x02" * 32, b"\x03" * 32)
+    response = await h.post(f"/v1/covenants/staking/{vault['vault_id']}/slash-proof", slash)
+    assert (response.status_code, error_of(response)) == (503, "funding_lookup_unavailable")
+    stored = json.loads(await h.redis.get(cr.STAKING_PREFIX + vault["vault_id"]))
+    assert (stored["status"], stored["fraud_proof"]) == ("active", None)  # untouched, never slashable

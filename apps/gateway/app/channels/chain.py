@@ -43,6 +43,12 @@ class ChainLookup(Protocol):
     async def spending_tx(self, address: str, tx_id: str, index: int) -> SpendingTx | None: ...
 
 
+class UtxoIndex(Protocol):
+    """The gateway's own node UTXO index (``KaspaEngine.utxos_for_address``): only unspent outputs are listed."""
+
+    async def utxos_for_address(self, address: str) -> list[dict[str, Any]]: ...
+
+
 class UtxoView(BaseModel):
     model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
 
@@ -105,6 +111,14 @@ def find_utxo(entries: Sequence[Mapping[str, Any]], tx_id: str, index: int) -> U
         if view.tx_id == tx_id and view.index == index:
             return view
     return None
+
+
+async def unspent_output(node: UtxoIndex, address: str, tx_id: str, index: int) -> UtxoView | None:
+    """The outpoint as it sits in the node's UTXO index right now; ``None`` once it is spent (or never existed).
+
+    Read-only. Node failures propagate (callers fail closed).
+    """
+    return find_utxo(await node.utxos_for_address(address), tx_id.lower(), index)
 
 
 class PublicApiLookup:

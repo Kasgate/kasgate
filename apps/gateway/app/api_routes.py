@@ -119,7 +119,9 @@ from app.security import (
     RATE_LIMIT_CREATE_MERCHANT,
     RATE_LIMIT_UNPAID_PROXY,
     SESSION_TOKEN_PREFIX,
+    UpstreamTargetForbiddenError,
     auth_challenge_key,
+    check_upstream_target,
     consume_wallet_proof,
     create_session,
     encrypt_headers,
@@ -192,6 +194,14 @@ def _headers_or_422(headers: dict[str, str]) -> bytes | None:
     try:
         return encrypt_headers(validate_upstream_headers(headers))
     except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+def _upstream_target_or_422(url: str, merchant: Merchant) -> None:
+    """N6: no upstream at the gateway's own origin / hostnames / IPs or any internal /_* path (unless admin-flagged)."""
+    try:
+        check_upstream_target(url, merchant.id)
+    except UpstreamTargetForbiddenError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
@@ -507,6 +517,7 @@ async def create_endpoint(payload: EndpointCreate, merchant: CurrentMerchant, se
     )
     if payload.private_hd_xpub is not None:
         await _check_hd_xpub_unused(session, payload.private_hd_xpub)
+    _upstream_target_or_422(str(payload.upstream_url), merchant)
     encrypted = _headers_or_422(payload.upstream_headers)
     explicit_slug = payload.slug
     for _ in range(1 if explicit_slug else MAX_SLUG_ATTEMPTS):
@@ -685,6 +696,7 @@ async def update_endpoint(
     if "upstream_headers" in changes:
         endpoint.upstream_headers_encrypted = _headers_or_422(changes.pop("upstream_headers"))
     if "upstream_url" in changes:
+        _upstream_target_or_422(str(payload.upstream_url), merchant)
         endpoint.upstream_url = str(payload.upstream_url)
         changes.pop("upstream_url")
     for field, value in changes.items():
@@ -803,6 +815,14 @@ def _import_request_or_422(raw: bytes) -> OpenApiImportRequest:
     except ValidationError as exc:
         errors = [{**error, "loc": ("body", *error["loc"])} for error in exc.errors(include_url=False)]
         raise RequestValidationError(errors) from exc
+
+
+def _forbidden_upstream(url: str, merchant: Merchant) -> str | None:
+    try:
+        check_upstream_target(url, merchant.id)
+    except UpstreamTargetForbiddenError as exc:
+        return str(exc)
+    return None
 
 
 def _row_error(index: int, message: str) -> dict[str, Any]:
@@ -962,6 +982,8 @@ async def import_openapi(
             errors.append(_row_error(index, f"{selection.method} {selection.path} is not an operation in the document"))
         elif plan.candidate is None or plan.slug is None:
             errors.append(_row_error(index, f"{plan.operation.key} cannot be imported: {plan.skip_reason}"))
+        elif (forbidden := _forbidden_upstream(str(plan.candidate.upstream_url), merchant)) is not None:
+            errors.append(_row_error(index, f"{plan.operation.key} cannot be imported: {forbidden}"))
         else:
             currency, amount = payload.row_price(selection)
             chosen.append((plan, currency, amount))

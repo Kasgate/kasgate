@@ -10,11 +10,13 @@ import re
 import secrets
 import socket
 import uuid
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Final, Literal, cast
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 import httpcore
 import httpx
@@ -29,7 +31,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from app.config import get_settings
+from app.config import Settings, get_settings
 from app.deps import get_db_session, get_redis
 from app.models import Merchant
 from app.private402 import raw_headers_encrypted
@@ -335,6 +337,22 @@ class UpstreamBlockedError(Exception):
     """Raised when an upstream host resolves to a non-public address."""
 
 
+# Whether the current upstream call may connect to the gateway's own public IP(s) (GATEWAY_PUBLIC_IPS). Only an
+# admin-flagged merchant's call sets it (see allow_own_ip); everything else, webhooks included, is refused AT CONNECT
+# TIME on the very addresses the socket is opened to, so a DNS answer that flips between the request-time check and the
+# connect (rebinding) cannot reach the gateway itself.
+_own_ip_allowed: ContextVar[bool] = ContextVar("kasgate_own_ip_allowed", default=False)
+
+
+@contextmanager
+def allow_own_ip(allowed: bool) -> Iterator[None]:
+    token = _own_ip_allowed.set(allowed)
+    try:
+        yield
+    finally:
+        _own_ip_allowed.reset(token)
+
+
 async def _getaddrinfo(host: str, port: int) -> list[tuple[Any, Any, Any, Any, tuple[Any, ...]]]:
     """DNS lookup seam: the one place the upstream guard talks to the resolver (replaced in tests)."""
     loop = asyncio.get_running_loop()
@@ -352,10 +370,13 @@ async def resolve_public_address(host: str, port: int) -> str:
     except socket.gaierror as exc:
         raise UpstreamBlockedError(f"cannot resolve upstream host {host!r}") from exc
     addresses: list[str] = []
+    own = frozenset() if _own_ip_allowed.get() else own_ips()
     for info in infos:
         address = str(info[4][0]).split("%", 1)[0]
         if is_forbidden_ip(ipaddress.ip_address(address)):
             raise UpstreamBlockedError(f"upstream host {host!r} resolves to a non-public address")
+        if own and _is_own_ip(address, own):
+            raise UpstreamBlockedError(f"upstream host {host!r} resolves to this gateway's own public IP")
         addresses.append(address)
     if not addresses:
         raise UpstreamBlockedError(f"upstream host {host!r} has no addresses")
@@ -552,6 +573,162 @@ def build_self_feed_client(port: int, timeout_seconds: float) -> httpx.AsyncClie
         follow_redirects=False,
         trust_env=False,
     )
+
+
+# ---------------------------------------------------------------- N6: the gateway's own origin / internal paths
+
+INTERNAL_PATH_PREFIX: Final = "/_"
+_MAX_UNQUOTE_ROUNDS: Final = 5
+
+
+class UpstreamTargetForbiddenError(ValueError):
+    """A merchant upstream targets the gateway itself (own origin, hostname or IP) or an internal /_* path on it."""
+
+
+def normalized_upstream_path(path: str) -> str:
+    """The path as a lenient server would route it: percent-decoded until stable, backslashes as slashes, repeated
+    slashes collapsed, "." and ".." segments resolved (never above the root), any ;params kept on the segment."""
+    decoded = path
+    for _ in range(_MAX_UNQUOTE_ROUNDS):
+        unquoted = unquote(decoded)
+        if unquoted == decoded:
+            break
+        decoded = unquoted
+    decoded = decoded.replace("\\", "/")
+    segments: list[str] = []
+    for segment in decoded.split("/"):
+        stripped = segment.strip()
+        if stripped in {"", "."}:
+            continue
+        if stripped == "..":
+            if segments:
+                segments.pop()
+            continue
+        segments.append(stripped)
+    return "/" + "/".join(segments)
+
+
+def is_internal_path(path: str) -> bool:
+    """True for any path that routes to /_* (/_kasrelay/, /_gatekeeper/, /_demo-seller/, ...), however encoded.
+
+    Only meaningful against the gateway itself (see check_upstream_target): third-party hosts may use /_* paths."""
+    return normalized_upstream_path(path).startswith(INTERNAL_PATH_PREFIX)
+
+
+def _clean_host(host: str | None) -> str:
+    return (host or "").strip().strip("[]").rstrip(".").lower()
+
+
+def own_hostnames(settings: Settings | None = None) -> frozenset[str]:
+    """The gateway's own public hostnames: configured names + the hosts of PUBLIC_BASE_URL / KASGATE_PUBLIC_ORIGIN."""
+    settings = settings or get_settings()
+    names = {_clean_host(name) for name in settings.gateway_public_hostnames}
+    for origin in (settings.public_base_url, settings.kasgate_public_origin):
+        if origin:
+            names.add(_clean_host(urlsplit(origin).hostname))
+    names.discard("")
+    # Loopback names are refused by the general SSRF guard already; never treat them as the public identity.
+    return frozenset(name for name in names if name not in {"localhost", "127.0.0.1", "::1"})
+
+
+def own_ips(settings: Settings | None = None) -> frozenset[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+    settings = settings or get_settings()
+    found: set[ipaddress.IPv4Address | ipaddress.IPv6Address] = set()
+    for raw in settings.gateway_public_ips:
+        try:
+            found.add(ipaddress.ip_address(raw.strip()))
+        except ValueError:
+            logger.error("GATEWAY_PUBLIC_IPS entry %r is not an IP address; ignored", raw)
+    return frozenset(found)
+
+
+def _is_own_ip(address: str, ips: frozenset[ipaddress.IPv4Address | ipaddress.IPv6Address]) -> bool:
+    try:
+        ip = ipaddress.ip_address(address.split("%", 1)[0])
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip in ips
+
+
+def _matches_own_host(host: str, names: frozenset[str]) -> bool:
+    return any(host == name or host.endswith("." + name) for name in names)
+
+
+def _is_loopback_host(host: str) -> bool:
+    """localhost names and loopback / unspecified IP literals (127.0.0.0/8, ::1, 0.0.0.0, ::, mapped forms)."""
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host.split("%", 1)[0])
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip.is_loopback or ip.is_unspecified
+
+
+def is_upstream_admin(merchant_id: uuid.UUID | None, settings: Settings | None = None) -> bool:
+    """Explicitly admin-flagged platform merchants (UPSTREAM_ADMIN_MERCHANT_IDS) may target the gateway itself."""
+    settings = settings or get_settings()
+    return merchant_id is not None and merchant_id in set(settings.upstream_admin_merchant_ids)
+
+
+def is_clean_self_feed_url(url: str, settings: Settings | None = None) -> bool:
+    """The one legitimate self-target: PUBLIC_BASE_URL's exact origin + a clean /internal/feeds/... path."""
+    settings = settings or get_settings()
+    try:
+        own = httpx.URL(settings.public_base_url)
+        parsed = httpx.URL(url)
+    except httpx.InvalidURL:
+        return False
+    if not _same_origin(parsed, own) or parsed.userinfo or "\\" in url:
+        return False
+    return _clean_self_feed_path(urlsplit(url).path, allow_bare=True)
+
+
+def check_upstream_target(url: str, merchant_id: uuid.UUID | None, settings: Settings | None = None) -> None:
+    """N6: refuse a merchant upstream that targets the gateway itself, or an internal /_* path ON the gateway itself.
+
+    Raises `UpstreamTargetForbiddenError`. Admin-flagged merchants are exempt; the clean self-feed URL is allowed
+    for everyone (and is never a /_* path). The /_* block is scoped to the gateway's own public hostnames, own public
+    IPs and loopback: an external third-party upstream may legitimately use /_search, /_next/data and the like.
+    (A hostname that merely RESOLVES to an own IP is refused outright at request time, see resolves_to_own_ip.)
+    """
+    settings = settings or get_settings()
+    if is_upstream_admin(merchant_id, settings):
+        return
+    parts = urlsplit(url)
+    host = _clean_host(parts.hostname)
+    own_host = _matches_own_host(host, own_hostnames(settings))
+    own_ip = _is_own_ip(host, own_ips(settings))
+    if (own_host or own_ip or _is_loopback_host(host)) and is_internal_path(parts.path):
+        raise UpstreamTargetForbiddenError("upstream_url may not target an internal /_* path on this gateway")
+    if is_clean_self_feed_url(url, settings):
+        return
+    if own_host:
+        raise UpstreamTargetForbiddenError("upstream_url may not target this gateway's own public hostname")
+    if own_ip:
+        raise UpstreamTargetForbiddenError("upstream_url may not target this gateway's own public IP")
+
+
+async def resolves_to_own_ip(host: str, port: int, settings: Settings | None = None) -> bool:
+    """Request-time check that a hostname does not resolve to one of GATEWAY_PUBLIC_IPS (no-op when none are set).
+
+    A resolver failure returns False: the guarded client resolves again and fails closed on its own.
+    """
+    ips = own_ips(settings)
+    if not ips:
+        return False
+    host = _clean_host(host)
+    if _is_own_ip(host, ips):
+        return True
+    try:
+        infos = await _getaddrinfo(host, port)
+    except (socket.gaierror, UnicodeError):
+        return False
+    return any(_is_own_ip(str(info[4][0]), ips) for info in infos)
 
 
 # ---------------------------------------------------------------- wallet-signature login / registration
