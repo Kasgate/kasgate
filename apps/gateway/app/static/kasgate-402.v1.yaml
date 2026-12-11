@@ -1,0 +1,6264 @@
+# KasGate 402 Gateway API, OpenAPI 3.1.0 (Kaspa Testnet-10). Canonical source; apps/gateway/app/static/kasgate-402.v1.yaml is a byte-identical copy.
+openapi: 3.1.0
+info:
+  title: KasGate 402 Gateway API
+  version: 1.0.0
+  description: 'KasGate is an HTTP 402 pay-per-request gateway on the Kaspa network. **This deployment runs on Kaspa Testnet-10
+    only**: every amount is testnet KAS with no real-world value.
+
+
+    Lifecycle: call a paid URL (/p/{slug}) without payment, receive 402 with a PAYMENT-REQUIRED header and JSON body, pay,
+    repeat the call with ONE payment header (PAYMENT-SIGNATURE, X-K402-Payment, X-KasGate-Prepaid, X-KasGate-Trial or X-KasGate-Channel-Voucher),
+    receive the upstream response plus a PAYMENT-RESPONSE and a signed kasgate-receipt-v1 (verify with the receipt_signing_pubkeys
+    published by the catalog).
+
+
+    Scope: the buyer-facing and discovery APIs plus the prepaid, trial, channel and KasGate Pay operations on the gateway.
+    Merchant dashboard management (merchants, auth, endpoints, webhooks, settlements, analytics) is out of scope.
+
+
+    Amounts are decimal strings of sompi (1 KAS = 100,000,000 sompi) unless a field name says otherwise.'
+  license:
+    name: Proprietary
+    identifier: LicenseRef-Proprietary
+servers:
+- url: https://gw-kasgate.dagvault.io
+  description: KasGate gateway, Kaspa Testnet-10
+tags:
+- name: public
+  description: 'Discovery: catalog, quote, directory, receipts, well-known'
+- name: proxy
+  description: 'The HTTP 402 lifecycle. Without a payment header the gateway answers 402 with a fresh PAYMENT-REQUIRED challenge
+    and a 402 JSON body listing every way to pay (kaspa-exact-v1, k402 kaspa-utxo, kaspa-exact-v2 ''exact'', prepaid, channel).
+    Pay with exactly ONE of PAYMENT-SIGNATURE (kaspa-exact-v1 or kaspa-exact-v2), X-K402-Payment (''kaspa-utxo <txid> <payment_id>''),
+    X-KasGate-Prepaid, X-KasGate-Trial or X-KasGate-Channel-Voucher; combining them is refused with 402 invalid_payment_header.
+    On success the upstream response is relayed with its own status and body plus PAYMENT-RESPONSE and receipt headers (a
+    paid response may also carry X-KasGate-Response-Hash and a signed kasgate-receipt-v1). Allowed methods are configured
+    per endpoint (405 plus Allow). Private 402 (kasgate-private-402-v1): on an endpoint whose catalog entry publishes private402,
+    a client sends X-KasGate-Encrypted: 1 with a PrivateEnvelope body (not HEAD or OPTIONS); the gateway checks only the envelope
+    shape, forwards it blind, and adds X-KasGate-Request-Target (and, for an on-chain payment to a derived address, X-KasGate-Private-Index)
+    to the upstream request. Clients never send those two headers: every client copy is stripped.'
+- name: prepaid
+  description: Prepaid balances, deposits, refunds and failed-delivery credits
+- name: prepaid-refunds
+  description: Prepaid refund requests, claims and payouts
+- name: prepaid-credits
+  description: Failed-delivery credits
+- name: trials
+  description: Free trial calls
+- name: channels
+  description: kasgate-channels-v1 payment channels (testnet-10)
+- name: pay
+  description: KasGate Pay hosted USD checkout sessions
+- name: system
+  description: Health and this specification
+paths:
+  /.well-known/x402:
+    get:
+      tags:
+      - public
+      operationId: getWellKnownX402
+      summary: Get well known x402
+      description: Same catalog as GET /v1/catalog, at the x402 well-known path.
+      security: []
+      parameters:
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 200
+          minimum: 1
+          default: 50
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 200
+      - name: q
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 120
+      - name: role
+        in: query
+        required: false
+        schema:
+          enum:
+          - research
+          - finance
+          - coding
+          - media
+          - scraping
+          - data
+          - agent-worker
+          - kaspa-node
+          type: string
+        description: Only endpoints tagged with this agent role.
+      - name: max_kas
+        in: query
+        required: false
+        schema:
+          type: string
+          pattern: ^[0-9]+(?:\.[0-9]+)?$
+        description: Only KAS-priced endpoints at or below this price.
+      - name: min_score
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 100
+          minimum: 0
+        description: Only endpoints with a reputation score of at least this (0-100).
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CatalogPage'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /healthz:
+    get:
+      tags:
+      - system
+      operationId: getHealth
+      summary: Get health
+      security: []
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthStatus'
+  /llms.txt:
+    get:
+      tags:
+      - public
+      operationId: getLlmsTxt
+      summary: Get llms txt
+      security: []
+      responses:
+        '200':
+          description: Plain-text guide for agents
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlPublic300'
+          content:
+            text/plain:
+              schema:
+                type: string
+  /p/{slug}:
+    get:
+      tags:
+      - proxy
+      operationId: proxyGetRoot
+      summary: Paid GET call to the endpoint root
+      description: Paid proxy call; see the proxy tag for the full HTTP 402 lifecycle.
+      security:
+      - {}
+      - PaymentSignature: []
+      - K402Payment: []
+      - PrepaidDebit: []
+      - TrialCall: []
+      - ChannelVoucher: []
+      parameters:
+      - $ref: '#/components/parameters/ProxySlug'
+      - $ref: '#/components/parameters/PrivateEncrypted'
+      responses:
+        '200':
+          $ref: '#/components/responses/ProxyUpstreamOk'
+        '400':
+          $ref: '#/components/responses/ProxyBadRequest'
+        '402':
+          $ref: '#/components/responses/ProxyPaymentRequired'
+        '404':
+          $ref: '#/components/responses/ProxyNotFound'
+        '405':
+          $ref: '#/components/responses/ProxyMethodNotAllowed'
+        '409':
+          $ref: '#/components/responses/ProxyReplayed'
+        '429':
+          $ref: '#/components/responses/ProxyRateLimited'
+        '502':
+          $ref: '#/components/responses/ProxyUpstreamError'
+        '503':
+          $ref: '#/components/responses/ProxyUnavailable'
+      x-kasgate-upstream-request-headers:
+        X-KasGate-Encrypted:
+          $ref: '#/components/headers/UpstreamEncrypted'
+        X-KasGate-Request-Target:
+          $ref: '#/components/headers/UpstreamRequestTarget'
+        X-KasGate-Private-Index:
+          $ref: '#/components/headers/UpstreamPrivateIndex'
+    post:
+      tags:
+      - proxy
+      operationId: proxyPostRoot
+      summary: Paid POST call to the endpoint root
+      description: Paid proxy call; see the proxy tag for the full HTTP 402 lifecycle.
+      security:
+      - {}
+      - PaymentSignature: []
+      - K402Payment: []
+      - PrepaidDebit: []
+      - TrialCall: []
+      - ChannelVoucher: []
+      parameters:
+      - $ref: '#/components/parameters/ProxySlug'
+      - $ref: '#/components/parameters/PrivateEncrypted'
+      requestBody:
+        required: false
+        description: Forwarded to the upstream unchanged.
+        content:
+          '*/*':
+            schema:
+              type: string
+              format: binary
+          application/kasgate-encrypted+json:
+            schema:
+              $ref: '#/components/schemas/PrivateEnvelope'
+      responses:
+        '200':
+          $ref: '#/components/responses/ProxyUpstreamOk'
+        '400':
+          $ref: '#/components/responses/ProxyBadRequest'
+        '402':
+          $ref: '#/components/responses/ProxyPaymentRequired'
+        '404':
+          $ref: '#/components/responses/ProxyNotFound'
+        '405':
+          $ref: '#/components/responses/ProxyMethodNotAllowed'
+        '409':
+          $ref: '#/components/responses/ProxyReplayed'
+        '429':
+          $ref: '#/components/responses/ProxyRateLimited'
+        '502':
+          $ref: '#/components/responses/ProxyUpstreamError'
+        '503':
+          $ref: '#/components/responses/ProxyUnavailable'
+      x-kasgate-upstream-request-headers:
+        X-KasGate-Encrypted:
+          $ref: '#/components/headers/UpstreamEncrypted'
+        X-KasGate-Request-Target:
+          $ref: '#/components/headers/UpstreamRequestTarget'
+        X-KasGate-Private-Index:
+          $ref: '#/components/headers/UpstreamPrivateIndex'
+    put:
+      tags:
+      - proxy
+      operationId: proxyPutRoot
+      summary: Paid PUT call to the endpoint root
+      description: Paid proxy call; see the proxy tag for the full HTTP 402 lifecycle.
+      security:
+      - {}
+      - PaymentSignature: []
+      - K402Payment: []
+      - PrepaidDebit: []
+      - TrialCall: []
+      - ChannelVoucher: []
+      parameters:
+      - $ref: '#/components/parameters/ProxySlug'
+      - $ref: '#/components/parameters/PrivateEncrypted'
+      requestBody:
+        required: false
+        description: Forwarded to the upstream unchanged.
+        content:
+          '*/*':
+            schema:
+              type: string
+              format: binary
+          application/kasgate-encrypted+json:
+            schema:
+              $ref: '#/components/schemas/PrivateEnvelope'
+      responses:
+        '200':
+          $ref: '#/components/responses/ProxyUpstreamOk'
+        '400':
+          $ref: '#/components/responses/ProxyBadRequest'
+        '402':
+          $ref: '#/components/responses/ProxyPaymentRequired'
+        '404':
+          $ref: '#/components/responses/ProxyNotFound'
+        '405':
+          $ref: '#/components/responses/ProxyMethodNotAllowed'
+        '409':
+          $ref: '#/components/responses/ProxyReplayed'
+        '429':
+          $ref: '#/components/responses/ProxyRateLimited'
+        '502':
+          $ref: '#/components/responses/ProxyUpstreamError'
+        '503':
+          $ref: '#/components/responses/ProxyUnavailable'
+      x-kasgate-upstream-request-headers:
+        X-KasGate-Encrypted:
+          $ref: '#/components/headers/UpstreamEncrypted'
+        X-KasGate-Request-Target:
+          $ref: '#/components/headers/UpstreamRequestTarget'
+        X-KasGate-Private-Index:
+          $ref: '#/components/headers/UpstreamPrivateIndex'
+    patch:
+      tags:
+      - proxy
+      operationId: proxyPatchRoot
+      summary: Paid PATCH call to the endpoint root
+      description: Paid proxy call; see the proxy tag for the full HTTP 402 lifecycle.
+      security:
+      - {}
+      - PaymentSignature: []
+      - K402Payment: []
+      - PrepaidDebit: []
+      - TrialCall: []
+      - ChannelVoucher: []
+      parameters:
+      - $ref: '#/components/parameters/ProxySlug'
+      - $ref: '#/components/parameters/PrivateEncrypted'
+      requestBody:
+        required: false
+        description: Forwarded to the upstream unchanged.
+        content:
+          '*/*':
+            schema:
+              type: string
+              format: binary
+          application/kasgate-encrypted+json:
+            schema:
+              $ref: '#/components/schemas/PrivateEnvelope'
+      responses:
+        '200':
+          $ref: '#/components/responses/ProxyUpstreamOk'
+        '400':
+          $ref: '#/components/responses/ProxyBadRequest'
+        '402':
+          $ref: '#/components/responses/ProxyPaymentRequired'
+        '404':
+          $ref: '#/components/responses/ProxyNotFound'
+        '405':
+          $ref: '#/components/responses/ProxyMethodNotAllowed'
+        '409':
+          $ref: '#/components/responses/ProxyReplayed'
+        '429':
+          $ref: '#/components/responses/ProxyRateLimited'
+        '502':
+          $ref: '#/components/responses/ProxyUpstreamError'
+        '503':
+          $ref: '#/components/responses/ProxyUnavailable'
+      x-kasgate-upstream-request-headers:
+        X-KasGate-Encrypted:
+          $ref: '#/components/headers/UpstreamEncrypted'
+        X-KasGate-Request-Target:
+          $ref: '#/components/headers/UpstreamRequestTarget'
+        X-KasGate-Private-Index:
+          $ref: '#/components/headers/UpstreamPrivateIndex'
+    delete:
+      tags:
+      - proxy
+      operationId: proxyDeleteRoot
+      summary: Paid DELETE call to the endpoint root
+      description: Paid proxy call; see the proxy tag for the full HTTP 402 lifecycle.
+      security:
+      - {}
+      - PaymentSignature: []
+      - K402Payment: []
+      - PrepaidDebit: []
+      - TrialCall: []
+      - ChannelVoucher: []
+      parameters:
+      - $ref: '#/components/parameters/ProxySlug'
+      - $ref: '#/components/parameters/PrivateEncrypted'
+      requestBody:
+        required: false
+        description: Forwarded to the upstream unchanged.
+        content:
+          '*/*':
+            schema:
+              type: string
+              format: binary
+          application/kasgate-encrypted+json:
+            schema:
+              $ref: '#/components/schemas/PrivateEnvelope'
+      responses:
+        '200':
+          $ref: '#/components/responses/ProxyUpstreamOk'
+        '400':
+          $ref: '#/components/responses/ProxyBadRequest'
+        '402':
+          $ref: '#/components/responses/ProxyPaymentRequired'
+        '404':
+          $ref: '#/components/responses/ProxyNotFound'
+        '405':
+          $ref: '#/components/responses/ProxyMethodNotAllowed'
+        '409':
+          $ref: '#/components/responses/ProxyReplayed'
+        '429':
+          $ref: '#/components/responses/ProxyRateLimited'
+        '502':
+          $ref: '#/components/responses/ProxyUpstreamError'
+        '503':
+          $ref: '#/components/responses/ProxyUnavailable'
+      x-kasgate-upstream-request-headers:
+        X-KasGate-Encrypted:
+          $ref: '#/components/headers/UpstreamEncrypted'
+        X-KasGate-Request-Target:
+          $ref: '#/components/headers/UpstreamRequestTarget'
+        X-KasGate-Private-Index:
+          $ref: '#/components/headers/UpstreamPrivateIndex'
+    head:
+      tags:
+      - proxy
+      operationId: proxyHeadRoot
+      summary: Paid HEAD call to the endpoint root
+      description: Paid proxy call; see the proxy tag for the full HTTP 402 lifecycle.
+      security:
+      - {}
+      - PaymentSignature: []
+      - K402Payment: []
+      - PrepaidDebit: []
+      - TrialCall: []
+      - ChannelVoucher: []
+      parameters:
+      - $ref: '#/components/parameters/ProxySlug'
+      - $ref: '#/components/parameters/PrivateEncrypted'
+      responses:
+        '200':
+          $ref: '#/components/responses/ProxyUpstreamOkHead'
+        '400':
+          $ref: '#/components/responses/ProxyBadRequest'
+        '402':
+          $ref: '#/components/responses/ProxyPaymentRequired'
+        '404':
+          $ref: '#/components/responses/ProxyNotFound'
+        '405':
+          $ref: '#/components/responses/ProxyMethodNotAllowed'
+        '409':
+          $ref: '#/components/responses/ProxyReplayed'
+        '429':
+          $ref: '#/components/responses/ProxyRateLimited'
+        '502':
+          $ref: '#/components/responses/ProxyUpstreamError'
+        '503':
+          $ref: '#/components/responses/ProxyUnavailable'
+      x-kasgate-upstream-request-headers:
+        X-KasGate-Encrypted:
+          $ref: '#/components/headers/UpstreamEncrypted'
+        X-KasGate-Request-Target:
+          $ref: '#/components/headers/UpstreamRequestTarget'
+        X-KasGate-Private-Index:
+          $ref: '#/components/headers/UpstreamPrivateIndex'
+    options:
+      tags:
+      - proxy
+      operationId: proxyOptionsRoot
+      summary: Paid OPTIONS call to the endpoint root
+      description: Paid proxy call; see the proxy tag for the full HTTP 402 lifecycle.
+      security:
+      - {}
+      - PaymentSignature: []
+      - K402Payment: []
+      - PrepaidDebit: []
+      - TrialCall: []
+      - ChannelVoucher: []
+      parameters:
+      - $ref: '#/components/parameters/ProxySlug'
+      - $ref: '#/components/parameters/PrivateEncrypted'
+      responses:
+        '200':
+          $ref: '#/components/responses/ProxyUpstreamOk'
+        '400':
+          $ref: '#/components/responses/ProxyBadRequest'
+        '402':
+          $ref: '#/components/responses/ProxyPaymentRequired'
+        '404':
+          $ref: '#/components/responses/ProxyNotFound'
+        '405':
+          $ref: '#/components/responses/ProxyMethodNotAllowed'
+        '409':
+          $ref: '#/components/responses/ProxyReplayed'
+        '429':
+          $ref: '#/components/responses/ProxyRateLimited'
+        '502':
+          $ref: '#/components/responses/ProxyUpstreamError'
+        '503':
+          $ref: '#/components/responses/ProxyUnavailable'
+      x-kasgate-upstream-request-headers:
+        X-KasGate-Encrypted:
+          $ref: '#/components/headers/UpstreamEncrypted'
+        X-KasGate-Request-Target:
+          $ref: '#/components/headers/UpstreamRequestTarget'
+        X-KasGate-Private-Index:
+          $ref: '#/components/headers/UpstreamPrivateIndex'
+  /p/{slug}/{path}:
+    get:
+      tags:
+      - proxy
+      operationId: proxyGetPath
+      summary: Paid GET call to an upstream sub-path
+      description: Paid proxy call; see the proxy tag for the full HTTP 402 lifecycle.
+      security:
+      - {}
+      - PaymentSignature: []
+      - K402Payment: []
+      - PrepaidDebit: []
+      - TrialCall: []
+      - ChannelVoucher: []
+      parameters:
+      - $ref: '#/components/parameters/ProxySlug'
+      - $ref: '#/components/parameters/ProxyPath'
+      - $ref: '#/components/parameters/PrivateEncrypted'
+      responses:
+        '200':
+          $ref: '#/components/responses/ProxyUpstreamOk'
+        '400':
+          $ref: '#/components/responses/ProxyBadRequest'
+        '402':
+          $ref: '#/components/responses/ProxyPaymentRequired'
+        '404':
+          $ref: '#/components/responses/ProxyNotFound'
+        '405':
+          $ref: '#/components/responses/ProxyMethodNotAllowed'
+        '409':
+          $ref: '#/components/responses/ProxyReplayed'
+        '429':
+          $ref: '#/components/responses/ProxyRateLimited'
+        '502':
+          $ref: '#/components/responses/ProxyUpstreamError'
+        '503':
+          $ref: '#/components/responses/ProxyUnavailable'
+      x-kasgate-upstream-request-headers:
+        X-KasGate-Encrypted:
+          $ref: '#/components/headers/UpstreamEncrypted'
+        X-KasGate-Request-Target:
+          $ref: '#/components/headers/UpstreamRequestTarget'
+        X-KasGate-Private-Index:
+          $ref: '#/components/headers/UpstreamPrivateIndex'
+    post:
+      tags:
+      - proxy
+      operationId: proxyPostPath
+      summary: Paid POST call to an upstream sub-path
+      description: Paid proxy call; see the proxy tag for the full HTTP 402 lifecycle.
+      security:
+      - {}
+      - PaymentSignature: []
+      - K402Payment: []
+      - PrepaidDebit: []
+      - TrialCall: []
+      - ChannelVoucher: []
+      parameters:
+      - $ref: '#/components/parameters/ProxySlug'
+      - $ref: '#/components/parameters/ProxyPath'
+      - $ref: '#/components/parameters/PrivateEncrypted'
+      requestBody:
+        required: false
+        description: Forwarded to the upstream unchanged.
+        content:
+          '*/*':
+            schema:
+              type: string
+              format: binary
+          application/kasgate-encrypted+json:
+            schema:
+              $ref: '#/components/schemas/PrivateEnvelope'
+      responses:
+        '200':
+          $ref: '#/components/responses/ProxyUpstreamOk'
+        '400':
+          $ref: '#/components/responses/ProxyBadRequest'
+        '402':
+          $ref: '#/components/responses/ProxyPaymentRequired'
+        '404':
+          $ref: '#/components/responses/ProxyNotFound'
+        '405':
+          $ref: '#/components/responses/ProxyMethodNotAllowed'
+        '409':
+          $ref: '#/components/responses/ProxyReplayed'
+        '429':
+          $ref: '#/components/responses/ProxyRateLimited'
+        '502':
+          $ref: '#/components/responses/ProxyUpstreamError'
+        '503':
+          $ref: '#/components/responses/ProxyUnavailable'
+      x-kasgate-upstream-request-headers:
+        X-KasGate-Encrypted:
+          $ref: '#/components/headers/UpstreamEncrypted'
+        X-KasGate-Request-Target:
+          $ref: '#/components/headers/UpstreamRequestTarget'
+        X-KasGate-Private-Index:
+          $ref: '#/components/headers/UpstreamPrivateIndex'
+    put:
+      tags:
+      - proxy
+      operationId: proxyPutPath
+      summary: Paid PUT call to an upstream sub-path
+      description: Paid proxy call; see the proxy tag for the full HTTP 402 lifecycle.
+      security:
+      - {}
+      - PaymentSignature: []
+      - K402Payment: []
+      - PrepaidDebit: []
+      - TrialCall: []
+      - ChannelVoucher: []
+      parameters:
+      - $ref: '#/components/parameters/ProxySlug'
+      - $ref: '#/components/parameters/ProxyPath'
+      - $ref: '#/components/parameters/PrivateEncrypted'
+      requestBody:
+        required: false
+        description: Forwarded to the upstream unchanged.
+        content:
+          '*/*':
+            schema:
+              type: string
+              format: binary
+          application/kasgate-encrypted+json:
+            schema:
+              $ref: '#/components/schemas/PrivateEnvelope'
+      responses:
+        '200':
+          $ref: '#/components/responses/ProxyUpstreamOk'
+        '400':
+          $ref: '#/components/responses/ProxyBadRequest'
+        '402':
+          $ref: '#/components/responses/ProxyPaymentRequired'
+        '404':
+          $ref: '#/components/responses/ProxyNotFound'
+        '405':
+          $ref: '#/components/responses/ProxyMethodNotAllowed'
+        '409':
+          $ref: '#/components/responses/ProxyReplayed'
+        '429':
+          $ref: '#/components/responses/ProxyRateLimited'
+        '502':
+          $ref: '#/components/responses/ProxyUpstreamError'
+        '503':
+          $ref: '#/components/responses/ProxyUnavailable'
+      x-kasgate-upstream-request-headers:
+        X-KasGate-Encrypted:
+          $ref: '#/components/headers/UpstreamEncrypted'
+        X-KasGate-Request-Target:
+          $ref: '#/components/headers/UpstreamRequestTarget'
+        X-KasGate-Private-Index:
+          $ref: '#/components/headers/UpstreamPrivateIndex'
+    patch:
+      tags:
+      - proxy
+      operationId: proxyPatchPath
+      summary: Paid PATCH call to an upstream sub-path
+      description: Paid proxy call; see the proxy tag for the full HTTP 402 lifecycle.
+      security:
+      - {}
+      - PaymentSignature: []
+      - K402Payment: []
+      - PrepaidDebit: []
+      - TrialCall: []
+      - ChannelVoucher: []
+      parameters:
+      - $ref: '#/components/parameters/ProxySlug'
+      - $ref: '#/components/parameters/ProxyPath'
+      - $ref: '#/components/parameters/PrivateEncrypted'
+      requestBody:
+        required: false
+        description: Forwarded to the upstream unchanged.
+        content:
+          '*/*':
+            schema:
+              type: string
+              format: binary
+          application/kasgate-encrypted+json:
+            schema:
+              $ref: '#/components/schemas/PrivateEnvelope'
+      responses:
+        '200':
+          $ref: '#/components/responses/ProxyUpstreamOk'
+        '400':
+          $ref: '#/components/responses/ProxyBadRequest'
+        '402':
+          $ref: '#/components/responses/ProxyPaymentRequired'
+        '404':
+          $ref: '#/components/responses/ProxyNotFound'
+        '405':
+          $ref: '#/components/responses/ProxyMethodNotAllowed'
+        '409':
+          $ref: '#/components/responses/ProxyReplayed'
+        '429':
+          $ref: '#/components/responses/ProxyRateLimited'
+        '502':
+          $ref: '#/components/responses/ProxyUpstreamError'
+        '503':
+          $ref: '#/components/responses/ProxyUnavailable'
+      x-kasgate-upstream-request-headers:
+        X-KasGate-Encrypted:
+          $ref: '#/components/headers/UpstreamEncrypted'
+        X-KasGate-Request-Target:
+          $ref: '#/components/headers/UpstreamRequestTarget'
+        X-KasGate-Private-Index:
+          $ref: '#/components/headers/UpstreamPrivateIndex'
+    delete:
+      tags:
+      - proxy
+      operationId: proxyDeletePath
+      summary: Paid DELETE call to an upstream sub-path
+      description: Paid proxy call; see the proxy tag for the full HTTP 402 lifecycle.
+      security:
+      - {}
+      - PaymentSignature: []
+      - K402Payment: []
+      - PrepaidDebit: []
+      - TrialCall: []
+      - ChannelVoucher: []
+      parameters:
+      - $ref: '#/components/parameters/ProxySlug'
+      - $ref: '#/components/parameters/ProxyPath'
+      - $ref: '#/components/parameters/PrivateEncrypted'
+      requestBody:
+        required: false
+        description: Forwarded to the upstream unchanged.
+        content:
+          '*/*':
+            schema:
+              type: string
+              format: binary
+          application/kasgate-encrypted+json:
+            schema:
+              $ref: '#/components/schemas/PrivateEnvelope'
+      responses:
+        '200':
+          $ref: '#/components/responses/ProxyUpstreamOk'
+        '400':
+          $ref: '#/components/responses/ProxyBadRequest'
+        '402':
+          $ref: '#/components/responses/ProxyPaymentRequired'
+        '404':
+          $ref: '#/components/responses/ProxyNotFound'
+        '405':
+          $ref: '#/components/responses/ProxyMethodNotAllowed'
+        '409':
+          $ref: '#/components/responses/ProxyReplayed'
+        '429':
+          $ref: '#/components/responses/ProxyRateLimited'
+        '502':
+          $ref: '#/components/responses/ProxyUpstreamError'
+        '503':
+          $ref: '#/components/responses/ProxyUnavailable'
+      x-kasgate-upstream-request-headers:
+        X-KasGate-Encrypted:
+          $ref: '#/components/headers/UpstreamEncrypted'
+        X-KasGate-Request-Target:
+          $ref: '#/components/headers/UpstreamRequestTarget'
+        X-KasGate-Private-Index:
+          $ref: '#/components/headers/UpstreamPrivateIndex'
+    head:
+      tags:
+      - proxy
+      operationId: proxyHeadPath
+      summary: Paid HEAD call to an upstream sub-path
+      description: Paid proxy call; see the proxy tag for the full HTTP 402 lifecycle.
+      security:
+      - {}
+      - PaymentSignature: []
+      - K402Payment: []
+      - PrepaidDebit: []
+      - TrialCall: []
+      - ChannelVoucher: []
+      parameters:
+      - $ref: '#/components/parameters/ProxySlug'
+      - $ref: '#/components/parameters/ProxyPath'
+      - $ref: '#/components/parameters/PrivateEncrypted'
+      responses:
+        '200':
+          $ref: '#/components/responses/ProxyUpstreamOkHead'
+        '400':
+          $ref: '#/components/responses/ProxyBadRequest'
+        '402':
+          $ref: '#/components/responses/ProxyPaymentRequired'
+        '404':
+          $ref: '#/components/responses/ProxyNotFound'
+        '405':
+          $ref: '#/components/responses/ProxyMethodNotAllowed'
+        '409':
+          $ref: '#/components/responses/ProxyReplayed'
+        '429':
+          $ref: '#/components/responses/ProxyRateLimited'
+        '502':
+          $ref: '#/components/responses/ProxyUpstreamError'
+        '503':
+          $ref: '#/components/responses/ProxyUnavailable'
+      x-kasgate-upstream-request-headers:
+        X-KasGate-Encrypted:
+          $ref: '#/components/headers/UpstreamEncrypted'
+        X-KasGate-Request-Target:
+          $ref: '#/components/headers/UpstreamRequestTarget'
+        X-KasGate-Private-Index:
+          $ref: '#/components/headers/UpstreamPrivateIndex'
+    options:
+      tags:
+      - proxy
+      operationId: proxyOptionsPath
+      summary: Paid OPTIONS call to an upstream sub-path
+      description: Paid proxy call; see the proxy tag for the full HTTP 402 lifecycle.
+      security:
+      - {}
+      - PaymentSignature: []
+      - K402Payment: []
+      - PrepaidDebit: []
+      - TrialCall: []
+      - ChannelVoucher: []
+      parameters:
+      - $ref: '#/components/parameters/ProxySlug'
+      - $ref: '#/components/parameters/ProxyPath'
+      - $ref: '#/components/parameters/PrivateEncrypted'
+      responses:
+        '200':
+          $ref: '#/components/responses/ProxyUpstreamOk'
+        '400':
+          $ref: '#/components/responses/ProxyBadRequest'
+        '402':
+          $ref: '#/components/responses/ProxyPaymentRequired'
+        '404':
+          $ref: '#/components/responses/ProxyNotFound'
+        '405':
+          $ref: '#/components/responses/ProxyMethodNotAllowed'
+        '409':
+          $ref: '#/components/responses/ProxyReplayed'
+        '429':
+          $ref: '#/components/responses/ProxyRateLimited'
+        '502':
+          $ref: '#/components/responses/ProxyUpstreamError'
+        '503':
+          $ref: '#/components/responses/ProxyUnavailable'
+      x-kasgate-upstream-request-headers:
+        X-KasGate-Encrypted:
+          $ref: '#/components/headers/UpstreamEncrypted'
+        X-KasGate-Request-Target:
+          $ref: '#/components/headers/UpstreamRequestTarget'
+        X-KasGate-Private-Index:
+          $ref: '#/components/headers/UpstreamPrivateIndex'
+  /v1/catalog:
+    get:
+      tags:
+      - public
+      operationId: listCatalog
+      summary: List catalog
+      description: Public, paginated catalog of merchant-listed endpoints. Cacheable; never includes secrets or upstream URLs.
+      security: []
+      parameters:
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 200
+          minimum: 1
+          default: 50
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 200
+      - name: q
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 120
+      - name: role
+        in: query
+        required: false
+        schema:
+          enum:
+          - research
+          - finance
+          - coding
+          - media
+          - scraping
+          - data
+          - agent-worker
+          - kaspa-node
+          type: string
+        description: Only endpoints tagged with this agent role.
+      - name: max_kas
+        in: query
+        required: false
+        schema:
+          type: string
+          pattern: ^[0-9]+(?:\.[0-9]+)?$
+        description: Only KAS-priced endpoints at or below this price.
+      - name: min_score
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 100
+          minimum: 0
+        description: Only endpoints with a reputation score of at least this (0-100).
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CatalogPage'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/catalog/{slug}:
+    get:
+      tags:
+      - public
+      operationId: getCatalogItem
+      summary: Get catalog item
+      security: []
+      parameters:
+      - name: slug
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CatalogEndpoint'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/channels:
+    post:
+      tags:
+      - channels
+      operationId: openChannel
+      summary: Open channel
+      description: 'Record a channel ONLY from 02''s VerifiedOpen (exact script, amount and >= 1 confirmation).
+
+
+        kasgate-private-402-v1: for a Private 402 endpoint `merchant_pubkey` must be a key GET /v1/channels/params handed
+
+        out for this slug; the channel row stores its HD index (`private_hd_index`, unique per slug).
+
+
+        kasgate-channel-open-v1 (channel red-team findings 1 and 2): `buyer_sig` must verify over the request as sent
+
+        (merchant_pubkey included, empty when absent) before any derived key is resolved, any chain lookup is made or
+
+        anything is recorded, so only the buyer can bind its funded channel to a slug. An `expected_price_sompi` that
+
+        differs from the price the channel would be snapshotted at is refused before recording. The 201 and the
+
+        409 `channel_exists` both report the recorded slug and snapshot price.'
+      security: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChannelOpenRequest'
+        required: true
+      responses:
+        '201':
+          description: Channel recorded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChannelOpened'
+        '404':
+          description: endpoint not found, or channels_disabled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '409':
+          description: channel_exists (slug and price_sompi only for the channel's own buyer)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChannelExistsError'
+        '422':
+          description: buyer_sig invalid, merchant_pubkey_mismatch, price_mismatch, private_channel_key_unknown or another
+            channel_* refusal
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '429':
+          description: rate_limited
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '503':
+          description: service_unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+  /v1/channels/params:
+    get:
+      tags:
+      - channels
+      operationId: getChannelParams
+      summary: Get channel params
+      description: 'Channel params. For a Private 402 endpoint every call allocates the next HD index and returns that child''s
+
+        x-only key as `merchant_pubkey` (never the index); the key -> index binding waits in Redis for POST /v1/channels.'
+      security: []
+      parameters:
+      - name: slug
+        in: query
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 64
+      responses:
+        '200':
+          description: Channel parameters for this endpoint
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChannelParams'
+        '404':
+          description: endpoint not found, or channels_disabled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '422':
+          description: channel parameters refused (e.g. payout_not_p2pk_schnorr)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '429':
+          description: rate_limited
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '503':
+          description: private addresses unavailable or store unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+  /v1/directory:
+    get:
+      tags:
+      - public
+      operationId: getDirectory
+      summary: Get directory
+      security: []
+      parameters:
+      - name: role
+        in: query
+        required: false
+        schema:
+          enum:
+          - research
+          - finance
+          - coding
+          - media
+          - scraping
+          - data
+          - agent-worker
+          - kaspa-node
+          type: string
+        description: Only endpoints tagged with this agent role.
+      - name: max_kas
+        in: query
+        required: false
+        schema:
+          type: string
+          pattern: ^[0-9]+(?:\.[0-9]+)?$
+        description: Only KAS-priced endpoints at or below this price.
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DirectoryManifest'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/merchant/channels:
+    get:
+      tags:
+      - channels
+      operationId: listMerchantChannels
+      summary: List merchant channels
+      security:
+      - MerchantBearer: []
+      parameters:
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 200
+          minimum: 1
+          default: 50
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ChannelRead'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Missing or invalid merchant credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+  /v1/merchant/channels/{channel_id}:
+    get:
+      tags:
+      - channels
+      operationId: getMerchantChannel
+      summary: Get merchant channel
+      security:
+      - MerchantBearer: []
+      parameters:
+      - name: channel_id
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChannelRead'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Missing or invalid merchant credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+  /v1/merchant/channels/{channel_id}/latest:
+    get:
+      tags:
+      - channels
+      operationId: getMerchantChannelLatestVoucher
+      summary: Get merchant channel latest voucher
+      security:
+      - MerchantBearer: []
+      parameters:
+      - name: channel_id
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChannelLatestRead'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Missing or invalid merchant credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+  /v1/openapi.json:
+    get:
+      tags:
+      - system
+      operationId: getOpenApiJson
+      summary: This OpenAPI 3.1 document as JSON
+      security: []
+      responses:
+        '200':
+          description: OpenAPI 3.1.0 document parsed from the canonical YAML
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlPublic300'
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /v1/openapi.yaml:
+    get:
+      tags:
+      - system
+      operationId: getOpenApiYaml
+      summary: This OpenAPI 3.1 document, canonical YAML bytes
+      security: []
+      responses:
+        '200':
+          description: The canonical YAML
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlPublic300'
+          content:
+            application/yaml; charset=utf-8:
+              schema:
+                type: string
+  /v1/pay/config:
+    get:
+      tags:
+      - pay
+      operationId: getPayConfig
+      summary: Get pay config
+      security: []
+      responses:
+        '200':
+          description: KasGate Pay configuration (testnet-10)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PayConfig'
+        '403':
+          description: pay_testnet_only
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '503':
+          description: price_unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+  /v1/pay/sessions:
+    post:
+      tags:
+      - pay
+      operationId: createPaySession
+      summary: Create pay session
+      security:
+      - {}
+      - MerchantBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PayCreateSessionRequest'
+      responses:
+        '201':
+          description: Immutable quoted session (15 minute expiry)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaySession'
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+        '401':
+          description: invalid_api_key
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '403':
+          description: pay_testnet_only, merchant_disabled or merchant_id_mismatch
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '413':
+          description: request body too large
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '422':
+          description: validation or settlement-address error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '429':
+          description: rate_limited
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '503':
+          description: price_unavailable or service_unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+  /v1/pay/sessions/{session_id}:
+    get:
+      tags:
+      - pay
+      operationId: getPaySession
+      summary: Get pay session
+      security: []
+      parameters:
+      - name: session_id
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^pay_[0-9a-f]{32}$
+      responses:
+        '200':
+          description: Session state, with payout and receipt once settled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaySession'
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+        '403':
+          description: pay_testnet_only
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '404':
+          description: session_not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '503':
+          description: service_unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+  /v1/pay/sessions/{session_id}/confirm:
+    post:
+      tags:
+      - pay
+      operationId: confirmPaySession
+      summary: Confirm pay session
+      security: []
+      parameters:
+      - name: session_id
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^pay_[0-9a-f]{32}$
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PayConfirmRequest'
+      responses:
+        '200':
+          description: Settled session
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaySession'
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+        '402':
+          description: payment could not be verified (reason in error)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '403':
+          description: pay_testnet_only or sandbox_simulate_forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '404':
+          description: session_not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '409':
+          description: session_already_settled or txid replayed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '410':
+          description: session_expired
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '422':
+          description: confirm_mode_invalid, demo_fallback_rate_sandbox_only or validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '429':
+          description: rate_limited
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '503':
+          description: rpc_unavailable or service_unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+  /v1/prepaid/balance:
+    get:
+      tags:
+      - prepaid
+      operationId: getPrepaidBalance
+      summary: Get prepaid balance
+      description: 'Unsigned: returns only spendable_sompi and expires_at (every other field is null). Buyer-signed (send
+        BOTH X-KasGate-Balance-Timestamp and X-KasGate-Balance-Signature, or neither): returns every field.'
+      security: []
+      parameters:
+      - name: slug
+        in: query
+        required: true
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 64
+          pattern: ^[a-z0-9](?:[a-z0-9-]{1,62}[a-z0-9])$
+      - name: payer_address
+        in: query
+        required: true
+        schema:
+          type: string
+          minLength: 10
+          maxLength: 100
+      - $ref: '#/components/parameters/BalanceTimestamp'
+      - $ref: '#/components/parameters/BalanceSignature'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PrepaidBalanceRead'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: invalid_balance_signature
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+  /v1/prepaid/balances:
+    get:
+      tags:
+      - prepaid
+      operationId: listMerchantPrepaidBalances
+      summary: List merchant prepaid balances
+      security:
+      - MerchantBearer: []
+      parameters:
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 200
+          minimum: 1
+          default: 50
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/PrepaidBalanceRead'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Missing or invalid merchant credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+  /v1/prepaid/challenge:
+    post:
+      tags:
+      - prepaid
+      operationId: createPrepaidDebitChallenge
+      summary: Create prepaid debit challenge
+      security: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PrepaidChallengeRequest'
+        required: true
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PrepaidChallenge'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/prepaid/credits:
+    get:
+      tags:
+      - prepaid-credits
+      operationId: listMerchantFailedDeliveryCredits
+      summary: List merchant failed delivery credits
+      description: This merchant's failed-delivery credits, newest first, optionally filtered by endpoint slug, buyer or tx.
+      security:
+      - MerchantBearer: []
+      parameters:
+      - name: slug
+        in: query
+        required: false
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 64
+          pattern: ^[a-z0-9](?:[a-z0-9-]{1,62}[a-z0-9])$
+      - name: payer_address
+        in: query
+        required: false
+        schema:
+          type: string
+          minLength: 10
+          maxLength: 100
+      - name: tx_id
+        in: query
+        required: false
+        schema:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 200
+          minimum: 1
+          default: 50
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/PrepaidCreditRead'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Missing or invalid merchant credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+  /v1/prepaid/credits/challenge:
+    post:
+      tags:
+      - prepaid-refunds
+      operationId: createCreditStatusChallenge
+      summary: Create credit status challenge
+      description: 'The text to sign to read this key''s failed-delivery credit at the merchant behind `slug` (action `credits`).
+
+
+        Shares the refund challenge store, nonce lock, message layout (`Purpose: kasgate:v1:prepaid-refund`) and
+
+        single-use consume path with refunds/status; the action string is `credits`, so the two challenges cannot be
+
+        replayed across endpoints. A missing balance is still a valid challenge (the status reply is zeros).'
+      security: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PrepaidCreditStatusChallengeRequest'
+        required: true
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PrepaidCreditStatusChallenge'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/prepaid/credits/status:
+    post:
+      tags:
+      - prepaid-refunds
+      operationId: getBuyerCreditStatus
+      summary: Get buyer credit status
+      description: 'This key''s failed-delivery credit at one merchant, from a signed `credits` challenge.
+
+
+        Each request consumes the challenge, so every page needs a fresh one. `before` is checked after the
+
+        signature and before the nonce lock, so a malformed or foreign cursor does not burn a valid challenge.'
+      security: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PrepaidCreditStatusRequest'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BuyerCreditStatus'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/prepaid/debits:
+    get:
+      tags:
+      - prepaid
+      operationId: listMerchantPrepaidDebits
+      summary: List merchant prepaid debits
+      security:
+      - MerchantBearer: []
+      parameters:
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 200
+          minimum: 1
+          default: 50
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/PrepaidDebitRead'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Missing or invalid merchant credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+  /v1/prepaid/deposits:
+    post:
+      tags:
+      - prepaid
+      operationId: submitPrepaidDeposit
+      summary: Submit prepaid deposit
+      security:
+      - PaymentSignature: []
+      responses:
+        '201':
+          description: Deposit credited
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PrepaidDepositReceipt'
+        '402':
+          description: payment missing, invalid or expired
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/X402ErrorBody'
+          headers:
+            PAYMENT-REQUIRED:
+              $ref: '#/components/headers/PaymentRequired'
+        '404':
+          description: endpoint not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/X402ErrorBody'
+        '409':
+          description: payment_replayed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/X402ErrorBody'
+        '503':
+          description: service_unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/X402ErrorBody'
+    get:
+      tags:
+      - prepaid
+      operationId: listMerchantDeposits
+      summary: List merchant deposits
+      security:
+      - MerchantBearer: []
+      parameters:
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 200
+          minimum: 1
+          default: 50
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/PrepaidDepositRead'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Missing or invalid merchant credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+  /v1/prepaid/deposits/quote:
+    post:
+      tags:
+      - prepaid
+      operationId: quotePrepaidDeposit
+      summary: Quote prepaid deposit
+      security: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PrepaidDepositQuoteRequest'
+        required: true
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PrepaidDepositQuote'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/prepaid/failed-delivery-policy:
+    get:
+      tags:
+      - prepaid-credits
+      operationId: getFailedDeliveryPolicy
+      summary: Get failed delivery policy
+      security:
+      - MerchantBearer: []
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FailedDeliveryPolicyRead'
+        '401':
+          description: Missing or invalid merchant credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+    put:
+      tags:
+      - prepaid-credits
+      operationId: putFailedDeliveryPolicy
+      summary: Put failed delivery policy
+      description: 'Opt in or out, and choose whether timeouts are credited. Applies to calls that SETTLE afterwards only:
+        the
+
+        policy is stamped on each settlement, so calls already paid keep the policy they were paid under.'
+      security:
+      - MerchantBearer: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FailedDeliveryPolicyUpdate'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FailedDeliveryPolicyRead'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Missing or invalid merchant credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+  /v1/prepaid/ledger:
+    get:
+      tags:
+      - prepaid-refunds
+      operationId: listMerchantPrepaidLedger
+      summary: List merchant prepaid ledger
+      description: Refund payouts, expiries and failed-delivery credits on this merchant's prepaid balances, newest first.
+      security:
+      - MerchantBearer: []
+      parameters:
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 200
+          minimum: 1
+          default: 50
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/PrepaidLedgerEntryRead'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Missing or invalid merchant credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+  /v1/prepaid/refunds:
+    post:
+      tags:
+      - prepaid-refunds
+      operationId: createRefundRequest
+      summary: Create refund request
+      description: Open a refund request from a signed `request` challenge. Holds the amount; debits nothing yet.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PrepaidRefundSigned'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PrepaidRefundRead'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    get:
+      tags:
+      - prepaid-refunds
+      operationId: listMerchantRefunds
+      summary: List merchant refunds
+      security:
+      - MerchantBearer: []
+      parameters:
+      - name: status
+        in: query
+        required: false
+        schema:
+          type: string
+          pattern: ^[a-z_]{4,16}$
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 200
+          minimum: 1
+          default: 50
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/PrepaidRefundRead'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Missing or invalid merchant credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+  /v1/prepaid/refunds/challenge:
+    post:
+      tags:
+      - prepaid-refunds
+      operationId: createRefundChallenge
+      summary: Create refund challenge
+      description: The text to sign to open or cancel a refund of this key's unused credit at the merchant behind `slug`.
+      security: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PrepaidRefundChallengeRequest'
+        required: true
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PrepaidRefundChallenge'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/prepaid/refunds/status:
+    get:
+      tags:
+      - prepaid-refunds
+      operationId: getBuyerRefundStatus
+      summary: Get buyer refund status
+      description: 'This key''s refunds at the merchant behind `slug`, newest first. Buyer-signed (same headers as the
+
+        balance read, Purpose `kasgate:v1:refunds-status-read`); unsigned or invalid is 401.
+
+
+        The merchant''s `reason` and the payout `last_error` are withheld (null) here; POST /refunds/status with a
+
+        signed `status` challenge returns them to the buyer.'
+      security: []
+      parameters:
+      - name: slug
+        in: query
+        required: true
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 64
+          pattern: ^[a-z0-9](?:[a-z0-9-]{1,62}[a-z0-9])$
+      - name: payer_address
+        in: query
+        required: true
+        schema:
+          type: string
+          minLength: 10
+          maxLength: 100
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 50
+          minimum: 1
+          default: 10
+      - $ref: '#/components/parameters/BalanceTimestamp'
+      - $ref: '#/components/parameters/BalanceSignature'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/PrepaidRefundRead'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: invalid_balance_signature (the signed headers are required here)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+    post:
+      tags:
+      - prepaid-refunds
+      operationId: postBuyerRefundStatus
+      summary: Post buyer refund status
+      description: The buyer's own refunds at one merchant WITH the merchant's reasons, from a signed `status` challenge.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PrepaidRefundSigned'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/PrepaidRefundRead'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/prepaid/refunds/{refund_id}/cancel:
+    post:
+      tags:
+      - prepaid-refunds
+      operationId: cancelRefundRequest
+      summary: Cancel refund request
+      description: 'The buyer withdraws a `requested` refund (signed `cancel` challenge); the hold goes back to spendable.
+
+
+        Refused (409 `refund_not_cancellable`) once the merchant claimed it (`paying`, until the claim lapses), submitted
+
+        a payout, or while any attempted payout is still pending. For a refund the merchant ever claimed, the node is
+
+        asked first (mempool and UTXO index of the payout address) for a transaction that may be its payout: if one is
+
+        found it is recorded as an attempt (method `scan`) and the cancel is refused; if the node cannot be asked, 503.
+
+        Such a cancel keeps the amount held for `prepaid_refund_cancel_cooldown_seconds` (`hold_until`) before it is
+
+        spendable again, so a payout broadcast just before the claim lapsed is still covered.'
+      security: []
+      parameters:
+      - name: refund_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PrepaidRefundSigned'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PrepaidRefundRead'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/prepaid/refunds/{refund_id}/claim:
+    post:
+      tags:
+      - prepaid-refunds
+      operationId: claimRefundRequest
+      summary: Claim refund request
+      description: 'The merchant is about to pay: `requested` -> `paying`, which the buyer can no longer cancel.
+
+
+        Call it BEFORE broadcasting (e.g. right before KasWare `sendKaspa`) and broadcast only well before the returned
+
+        `claim_expires_at`; repeat it to renew the claim. It lapses after `prepaid_refund_claim_ttl_seconds` without a
+
+        posted payout, and renewals stop at `first_claimed_at` + `prepaid_refund_claim_max_seconds` (409
+
+        `refund_not_claimable`; the merchant can still pay and post the payout, or reject).'
+      security:
+      - MerchantBearer: []
+      parameters:
+      - name: refund_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PrepaidRefundRead'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Missing or invalid merchant credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+  /v1/prepaid/refunds/{refund_id}/payout:
+    post:
+      tags:
+      - prepaid-refunds
+      operationId: submitRefundPayout
+      summary: Submit refund payout
+      description: 'Record the merchant''s payout of a refund. The ledger is debited only once it is accepted on-chain.
+
+
+        The attempt is stored and the refund moved to `payout_submitted` BEFORE the node is asked (tx_id mode) or the
+
+        transaction is broadcast (transaction mode), so a buyer cancel cannot race the payout. In tx_id mode a payout of
+
+        a refund that was already cancelled or rejected is still accepted and recorded as a late payout. Rate limited
+
+        per merchant (`rl_refund_payout_per_merchant_per_minute`); at most `prepaid_payout_max_pending_attempts` pending
+
+        attempts per refund.'
+      security:
+      - MerchantBearer: []
+      parameters:
+      - name: refund_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PrepaidRefundPayout'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PrepaidRefundRead'
+        '202':
+          description: Payout recorded; not confirmed on-chain yet, re-checked automatically
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PrepaidRefundRead'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Missing or invalid merchant credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+  /v1/prepaid/refunds/{refund_id}/payouts:
+    get:
+      tags:
+      - prepaid-refunds
+      operationId: listRefundPayouts
+      summary: List refund payouts
+      description: Every payout transaction attempted for this refund, oldest first, with its confirmation state.
+      security:
+      - MerchantBearer: []
+      parameters:
+      - name: refund_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/PrepaidRefundPayoutRead'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Missing or invalid merchant credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+  /v1/prepaid/refunds/{refund_id}/reject:
+    post:
+      tags:
+      - prepaid-refunds
+      operationId: rejectRefundRequest
+      summary: Reject refund request
+      description: 'Decline a `requested` or `paying` refund with a reason the buyer can read (signed status); the hold is
+
+        released back to spendable. Refused while an attempted payout is pending (it may still land).'
+      security:
+      - MerchantBearer: []
+      parameters:
+      - name: refund_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PrepaidRefundReject'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PrepaidRefundRead'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Missing or invalid merchant credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+  /v1/quote/{slug}:
+    get:
+      tags:
+      - public
+      operationId: getQuote
+      summary: Get quote
+      description: 'A payable quote: the same nonce-bound challenge `/p/{slug}` answers with, valid for `payment_max_age_seconds`.'
+      security: []
+      parameters:
+      - name: slug
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QuoteResponse'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/X402ErrorBody'
+          description: Not Found
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/X402ErrorBody'
+          description: Service Unavailable
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/receipts/{txid}:
+    get:
+      tags:
+      - public
+      operationId: getReceipt
+      summary: Get receipt
+      description: 'The stored signed receipt for a settled txid, `prepaid:<debitId>`, or `channel:<id>:<seq>`.
+
+
+        Public by capability-id. Malformed or unknown ids are 404 `receipt_not_found` (never 400).'
+      security: []
+      parameters:
+      - name: txid
+        in: path
+        required: true
+        description: 'Receipt lookup id: a 64-hex Kaspa txid, ''prepaid:<debitId>'' (the debit UUID) or ''channel:<channel_id>:<sequence>''.
+          The route accepts colons (path converter). Malformed or unknown ids answer 404 receipt_not_found, never 400.'
+        schema:
+          $ref: '#/components/schemas/ReceiptLookupId'
+      responses:
+        '200':
+          description: The stored signed kasgate-receipt-v1 (same JSON as the header copy)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Receipt'
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlPublic60'
+        '404':
+          description: receipt_not_found, also returned when the gateway has no receipt signing key
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '429':
+          description: rate_limited
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '503':
+          description: service_unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+  /v1/trials/calls:
+    get:
+      tags:
+      - trials
+      operationId: listMerchantTrialCalls
+      summary: List merchant trial calls
+      security:
+      - MerchantBearer: []
+      parameters:
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 200
+          minimum: 1
+          default: 50
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/TrialCallRead'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Missing or invalid merchant credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+  /v1/trials/challenge:
+    post:
+      tags:
+      - trials
+      operationId: createTrialChallenge
+      summary: Create trial challenge
+      security: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TrialChallengeRequest'
+        required: true
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TrialChallenge'
+        '402':
+          description: 'trial_exhausted: no trial calls left for this key today'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/X402ErrorBody'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/trials/status:
+    get:
+      tags:
+      - trials
+      operationId: getTrialStatus
+      summary: Get trial status
+      security: []
+      parameters:
+      - name: slug
+        in: query
+        required: true
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 64
+          pattern: ^[a-z0-9](?:[a-z0-9-]{1,62}[a-z0-9])$
+      - name: payer_address
+        in: query
+        required: true
+        schema:
+          type: string
+          minLength: 10
+          maxLength: 100
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TrialStatusRead'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+components:
+  securitySchemes:
+    MerchantBearer:
+      type: http
+      scheme: bearer
+      description: KasGate merchant API key (kg_...) or dashboard session (kgs_...)
+    PaymentSignature:
+      type: apiKey
+      in: header
+      name: PAYMENT-SIGNATURE
+      description: 'Base64(JSON) payment proof: kaspa-exact-v1 PaymentSignature {txId, rawTx, payerAddress, nonce, payerProof}
+        or kaspa-exact-v2 ExactV2PaymentPayload. txId is the L1 transaction id; the signed transaction is broadcast by the
+        gateway.'
+    K402Payment:
+      type: apiKey
+      in: header
+      name: X-K402-Payment
+      description: '''kaspa-utxo <txid> <payment_id>'': an already-broadcast L1 payment (txid) for a k402 offer in the 402
+        body.'
+    PrepaidDebit:
+      type: apiKey
+      in: header
+      name: X-KasGate-Prepaid
+      description: 'Base64(JSON) PrepaidDebitHeader {nonce, signature}: a buyer-signed debit against a prepaid balance.'
+    TrialCall:
+      type: apiKey
+      in: header
+      name: X-KasGate-Trial
+      description: 'Base64(JSON) TrialCallHeader {nonce, signature}: a signed free trial call.'
+    ChannelVoucher:
+      type: apiKey
+      in: header
+      name: X-KasGate-Channel-Voucher
+      description: kasgate-channel-v1 buyer-signed cumulative voucher (testnet-10). Send alone.
+  responses:
+    ProxyUpstreamOk:
+      description: Upstream response relayed. The real status is the upstream's; the gateway adds these headers.
+      headers:
+        PAYMENT-RESPONSE:
+          $ref: '#/components/headers/PaymentResponse'
+        X-KasGate-Prepaid-Receipt:
+          $ref: '#/components/headers/PrepaidReceipt'
+        X-KasGate-Trial-Receipt:
+          $ref: '#/components/headers/TrialReceipt'
+        X-KasGate-Trial-Limit:
+          $ref: '#/components/headers/TrialLimit'
+        X-KasGate-Trial-Remaining:
+          $ref: '#/components/headers/TrialRemaining'
+        X-KasGate-Credit:
+          $ref: '#/components/headers/FailedDeliveryCredit'
+        X-KasGate-Response-Hash:
+          $ref: '#/components/headers/ResponseHash'
+        X-KasGate-Receipt:
+          $ref: '#/components/headers/KasGateReceipt'
+      content:
+        '*/*':
+          schema:
+            type: string
+            format: binary
+    ProxyUpstreamOkHead:
+      description: Upstream response headers relayed (HEAD).
+      headers:
+        PAYMENT-RESPONSE:
+          $ref: '#/components/headers/PaymentResponse'
+        X-KasGate-Prepaid-Receipt:
+          $ref: '#/components/headers/PrepaidReceipt'
+        X-KasGate-Trial-Receipt:
+          $ref: '#/components/headers/TrialReceipt'
+        X-KasGate-Trial-Limit:
+          $ref: '#/components/headers/TrialLimit'
+        X-KasGate-Trial-Remaining:
+          $ref: '#/components/headers/TrialRemaining'
+        X-KasGate-Credit:
+          $ref: '#/components/headers/FailedDeliveryCredit'
+        X-KasGate-Response-Hash:
+          $ref: '#/components/headers/ResponseHash'
+        X-KasGate-Receipt:
+          $ref: '#/components/headers/KasGateReceipt'
+    ProxyBadRequest:
+      description: 'invalid request: private_not_enabled, private_method_unsupported, private_envelope_invalid or a malformed
+        request'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/X402ErrorBody'
+    ProxyPaymentRequired:
+      description: Payment required or payment rejected. A gateway-issued 402 carries PAYMENT-REQUIRED (base64 canonical JSON
+        PaymentRequiredEnvelope) and, for endpoints with free trial calls, X-KasGate-Trial-Offer; the body mirrors the offers.
+        A 402 relayed from the seller upstream is returned byte for byte.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/X402ErrorBody'
+      headers:
+        PAYMENT-REQUIRED:
+          $ref: '#/components/headers/PaymentRequired'
+        X-KasGate-Trial-Offer:
+          $ref: '#/components/headers/TrialOffer'
+    ProxyNotFound:
+      description: endpoint_not_found
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/X402ErrorBody'
+    ProxyMethodNotAllowed:
+      description: method_not_allowed
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/X402ErrorBody'
+      headers:
+        Allow:
+          $ref: '#/components/headers/Allow'
+    ProxyReplayed:
+      description: payment_replayed
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/X402ErrorBody'
+    ProxyRateLimited:
+      description: rate_limited
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/X402ErrorBody'
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+    ProxyUpstreamError:
+      description: upstream_error (a paid call whose upstream failed)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/X402ErrorBody'
+    ProxyUnavailable:
+      description: service_unavailable, rpc_unavailable or price_unavailable
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/X402ErrorBody'
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+  headers:
+    PaymentRequired:
+      description: 'Base64(canonical JSON) PaymentRequiredEnvelope: x402 v2 envelope with accepts[] (kaspa-exact-v2 ''exact''
+        first when payable, then kaspa-exact-v1), mirrored kaspa-exact-v1 terms at the top level, extensions.payment-identifier
+        and (Private 402) extensions.kasgate.private402. Only on gateway-issued 402s, never on a relayed upstream 402.'
+      schema:
+        type: string
+        contentEncoding: base64
+        contentMediaType: application/json
+      x-kasgate-json-schema:
+        $ref: '#/components/schemas/PaymentRequiredEnvelope'
+    PaymentResponse:
+      description: 'Base64(JSON) settlement proof. kaspa-exact-v1: PaymentResponse {txId, settled, network, usdValueAtSettlement};
+        kaspa-exact-v2: ExactV2SettlementResponse. With a receipt key configured the signed Receipt is nested at extensions.kasgate.receipt.'
+      schema:
+        type: string
+        contentEncoding: base64
+        contentMediaType: application/json
+      x-kasgate-json-schema:
+        $ref: '#/components/schemas/PaymentResponse'
+    PrepaidReceipt:
+      description: Base64(JSON) PrepaidReceipt of a prepaid debit; the signed Receipt is nested under 'receipt'.
+      schema:
+        type: string
+        contentEncoding: base64
+        contentMediaType: application/json
+      x-kasgate-json-schema:
+        $ref: '#/components/schemas/PrepaidReceipt'
+    TrialOffer:
+      description: Base64(JSON) TrialOffer on a 402 from an endpoint with free trial calls.
+      schema:
+        type: string
+        contentEncoding: base64
+        contentMediaType: application/json
+      x-kasgate-json-schema:
+        $ref: '#/components/schemas/TrialOffer'
+    TrialReceipt:
+      description: Base64(JSON) TrialReceipt of a trial call.
+      schema:
+        type: string
+        contentEncoding: base64
+        contentMediaType: application/json
+      x-kasgate-json-schema:
+        $ref: '#/components/schemas/TrialReceipt'
+    TrialLimit:
+      description: Daily trial call limit.
+      schema:
+        type: string
+        pattern: ^[0-9]+$
+    TrialRemaining:
+      description: Trial calls remaining.
+      schema:
+        type: string
+        pattern: ^[0-9]+$
+    FailedDeliveryCredit:
+      description: 'Base64(JSON) FailedDeliveryCreditReceipt: the paid call failed and its merchant share was credited to
+        the payer''s prepaid balance.'
+      schema:
+        type: string
+        contentEncoding: base64
+        contentMediaType: application/json
+      x-kasgate-json-schema:
+        $ref: '#/components/schemas/FailedDeliveryCreditReceipt'
+    ResponseHash:
+      description: Lowercase hex SHA-256 of the exact response body bytes (equals Receipt.response_sha256). Sent on buffered
+        settled responses when RESPONSE_HASH_ENABLED.
+      schema:
+        type: string
+        pattern: ^[0-9a-f]{64}$
+    KasGateReceipt:
+      description: 'Base64(canonical JSON) signed Receipt of a channel-paid call; for a streamed body it is sent as an HTTP
+        trailer (Trailer: X-KasGate-Receipt). Fallback: GET /v1/receipts/{txid}.'
+      schema:
+        type: string
+        contentEncoding: base64
+        contentMediaType: application/json
+      x-kasgate-json-schema:
+        $ref: '#/components/schemas/Receipt'
+    RetryAfter:
+      description: Seconds to wait before retrying.
+      schema:
+        type: string
+    Allow:
+      description: Methods allowed on this endpoint.
+      schema:
+        type: string
+    CacheControlPublic300:
+      schema:
+        type: string
+        enum:
+        - public, max-age=300
+    CacheControlPublic60:
+      schema:
+        type: string
+        enum:
+        - public, max-age=60
+    CacheControlNoStore:
+      schema:
+        type: string
+        enum:
+        - no-store
+    UpstreamEncrypted:
+      description: 'Private 402: the gateway forwards exactly one X-KasGate-Encrypted: 1 to the seller upstream (request header
+        the seller receives; clients send it on /p/* with value 1).'
+      schema:
+        type: string
+        enum:
+        - '1'
+    UpstreamRequestTarget:
+      description: 'Private 402, set by the GATEWAY on the upstream request of an encrypted call (never by clients: every
+        client copy is stripped). Normalized request target the receipt request_sha256 uses: raw path + query, a trailing
+        bare ''?'' dropped, no host.'
+      schema:
+        type: string
+    UpstreamPrivateIndex:
+      description: 'Private 402, set by the GATEWAY on the upstream request of a paid on-chain or channel call bound to a
+        derived address: the decimal HD index (0..2^31-1). Client copies are stripped; prepaid and trial calls carry none.'
+      schema:
+        type: string
+        pattern: ^[0-9]{1,10}$
+  parameters:
+    ProxySlug:
+      name: slug
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: ^[a-z0-9](?:[a-z0-9-]{1,62}[a-z0-9])$
+        minLength: 3
+        maxLength: 64
+      description: Endpoint slug
+    ProxyPath:
+      name: path
+      in: path
+      required: true
+      schema:
+        type: string
+      description: Remainder of the upstream path. May contain '/' (FastAPI path converter); send it unencoded. The raw query
+        string is forwarded too.
+      x-kasgate-path-converter: path
+    BalanceTimestamp:
+      name: X-KasGate-Balance-Timestamp
+      in: header
+      required: false
+      description: Unix seconds, within 300 seconds of the gateway clock. Send together with X-KasGate-Balance-Signature (the
+        refunds status read requires both).
+      schema:
+        type: string
+        pattern: ^[0-9]{1,12}$
+    BalanceSignature:
+      name: X-KasGate-Balance-Signature
+      in: header
+      required: false
+      description: '128 hex characters: the payer''s Schnorr signature over the balance-read (or refunds-status-read) message.'
+      schema:
+        type: string
+        pattern: ^[0-9a-fA-F]{128}$
+    PrivateEncrypted:
+      name: X-KasGate-Encrypted
+      in: header
+      required: false
+      description: 'Private 402: exactly one copy with the value 1 marks the body as a PrivateEnvelope; any other value or
+        count is ignored. Only on endpoints whose catalog entry publishes private402 (else 400 private_not_enabled).'
+      schema:
+        type: string
+        enum:
+        - '1'
+  schemas:
+    ApiError:
+      type: object
+      description: 'Generic error body: a machine-readable code and a human message.'
+      properties:
+        error:
+          type: string
+        message:
+          type: string
+      required:
+      - error
+      additionalProperties: true
+    BuyerCreditStatus:
+      properties:
+        merchant_id:
+          type: string
+          format: uuid
+        credited_sompi:
+          type: string
+          pattern: ^(?:0|[1-9][0-9]{0,17})$
+        credit_balance_sompi:
+          type: string
+          pattern: ^(?:0|[1-9][0-9]{0,17})$
+        refundable_sompi:
+          type: string
+          pattern: ^(?:0|[1-9][0-9]{0,17})$
+        credit_count:
+          type: integer
+          minimum: 0
+        credits:
+          items:
+            $ref: '#/components/schemas/BuyerCreditStatusItem'
+          type: array
+          maxItems: 100
+        next_cursor:
+          type:
+          - string
+          - 'null'
+      additionalProperties: false
+      type: object
+      required:
+      - merchant_id
+      - credited_sompi
+      - credit_balance_sompi
+      - refundable_sompi
+      - credit_count
+      - credits
+      - next_cursor
+      description: 'JSON body of signed POST /v1/prepaid/credits/status (CONTRACT v2.14).
+
+
+        Failed-delivery credit is call-only: `refundable_sompi` (deposited and unspent, minus an open refund or
+
+        cancel-cooldown hold) is what a refund may take; `credit_balance_sompi` can only pay for calls.
+
+        `credits` is one page (newest first). `next_cursor` is null when there are no further pages.'
+    BuyerCreditStatusItem:
+      properties:
+        credit_id:
+          type: string
+          format: uuid
+        tx_id:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+        slug:
+          type: string
+          pattern: ^[a-z0-9](?:[a-z0-9-]{1,62}[a-z0-9])$
+        credit_sompi:
+          type: string
+          pattern: ^(?:0|[1-9][0-9]{0,17})$
+        shortfall_sompi:
+          type: string
+          pattern: ^(?:0|[1-9][0-9]{0,17})$
+        reason:
+          type: string
+          enum:
+          - attempts_exhausted
+          - window_expired
+        created_at:
+          type: string
+          format: date-time
+      additionalProperties: false
+      type: object
+      required:
+      - credit_id
+      - tx_id
+      - slug
+      - credit_sompi
+      - shortfall_sompi
+      - reason
+      - created_at
+      description: One failed-delivery credit in the signed POST /v1/prepaid/credits/status reply (newest first).
+    CatalogEndpoint:
+      properties:
+        slug:
+          type: string
+        name:
+          type: string
+        description:
+          type:
+          - string
+          - 'null'
+        category:
+          type:
+          - string
+          - 'null'
+        agent_roles:
+          items:
+            type: string
+          type: array
+        node_health:
+          oneOf:
+          - $ref: '#/components/schemas/NodeHealth'
+          - type: 'null'
+        pricing_mode:
+          type: string
+          default: flat
+        unit:
+          type:
+          - string
+          - 'null'
+        price_per_unit_kas:
+          type:
+          - string
+          - 'null'
+        max_units_per_call:
+          type:
+          - integer
+          - 'null'
+        methods:
+          items:
+            type: string
+          type: array
+        price_currency:
+          $ref: '#/components/schemas/PriceCurrency'
+        price_sompi:
+          type:
+          - integer
+          - 'null'
+        price_kas:
+          type:
+          - string
+          - 'null'
+        price_usd_micros:
+          type:
+          - integer
+          - 'null'
+        price_usd:
+          type:
+          - string
+          - 'null'
+        network:
+          type: string
+          enum:
+          - kaspa:testnet-10
+        schemes:
+          items:
+            type: string
+          type: array
+        paid_url:
+          type: string
+        input_schema:
+          additionalProperties: true
+          type:
+          - object
+          - 'null'
+        prepaid_only:
+          type: boolean
+          default: false
+        free_trial_calls:
+          type: integer
+          default: 0
+        reputation:
+          $ref: '#/components/schemas/Reputation'
+        seller:
+          $ref: '#/components/schemas/SellerInfo'
+        channel_price_sompi:
+          type:
+          - integer
+          - 'null'
+        private402:
+          oneOf:
+          - $ref: '#/components/schemas/Private402Metadata'
+          - type: 'null'
+      additionalProperties: false
+      type: object
+      required:
+      - slug
+      - name
+      - description
+      - methods
+      - price_currency
+      - price_sompi
+      - price_kas
+      - price_usd_micros
+      - price_usd
+      - network
+      - schemes
+      - paid_url
+      - reputation
+      - seller
+      description: 'Public, machine-readable listing of one merchant-listed endpoint.
+
+
+        `input_schema` is reserved for a future merchant-supplied JSON Schema. The endpoint row has no such
+
+        column today, so this field is always null. It is never populated from upstream headers or other secrets.
+
+
+        The catalog does not live-convert USD prices. `price_sompi` / `price_kas` are set for KAS endpoints
+
+        and null for USD endpoints; `price_usd_micros` / `price_usd` are the inverse. Buyers get the payable
+
+        sompi amount from GET /v1/quote/{slug} or the 402 challenge.'
+    CatalogPage:
+      properties:
+        catalog_version:
+          type: integer
+          const: 1
+          default: 1
+        x402_version:
+          type: integer
+          const: 2
+          default: 2
+        scheme:
+          type: string
+          const: kaspa-exact-v1
+          default: kaspa-exact-v1
+        asset:
+          type: string
+          const: KAS
+          default: KAS
+        network:
+          type: string
+          enum:
+          - kaspa:testnet-10
+        gateway_base_url:
+          type: string
+        items:
+          items:
+            $ref: '#/components/schemas/CatalogEndpoint'
+          type: array
+        next_cursor:
+          type:
+          - string
+          - 'null'
+        limit:
+          type: integer
+        receipt_signing_pubkey:
+          type:
+          - string
+          - 'null'
+        receipt_signing_pubkeys:
+          items:
+            $ref: '#/components/schemas/ReceiptPubkey'
+          type:
+          - array
+          - 'null'
+      additionalProperties: false
+      type: object
+      required:
+      - network
+      - gateway_base_url
+      - items
+      - limit
+    ChannelExistsError:
+      type: object
+      properties:
+        error:
+          type: string
+          enum:
+          - channel_exists
+        message:
+          type: string
+        slug:
+          type: string
+          description: only for the channel's own buyer_pubkey
+        price_sompi:
+          type: integer
+          description: only for the channel's own buyer_pubkey
+      required:
+      - error
+      - message
+      additionalProperties: false
+    ChannelLatestRead:
+      properties:
+        channel:
+          $ref: '#/components/schemas/ChannelRead'
+        voucher:
+          oneOf:
+          - $ref: '#/components/schemas/ChannelVoucherRead'
+          - type: 'null'
+      additionalProperties: false
+      type: object
+      required:
+      - channel
+      - voucher
+    ChannelOffer:
+      additionalProperties: false
+      description: 'kasgate-channels-v1: pay this endpoint from an open covenant channel (testnet-10 only).'
+      properties:
+        scheme:
+          const: kasgate-channel-v1
+          default: kasgate-channel-v1
+          type: string
+        network:
+          const: kaspa:testnet-10
+          default: kaspa:testnet-10
+          type: string
+        price_sompi:
+          exclusiveMinimum: 0
+          type: integer
+        header:
+          const: X-KasGate-Channel-Voucher
+          default: X-KasGate-Channel-Voucher
+          type: string
+        params_url:
+          type: string
+        open_url:
+          const: /v1/channels
+          default: /v1/channels
+          type: string
+      required:
+      - price_sompi
+      - params_url
+      type: object
+    ChannelOpenRequest:
+      properties:
+        slug:
+          type: string
+          maxLength: 64
+          minLength: 1
+        funding_txid:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+        output_index:
+          type: integer
+          maximum: 4294967295
+          minimum: 0
+        buyer_pubkey:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+        capacity_sompi:
+          type: integer
+          maximum: 9223372036854775808
+          minimum: 1
+        merchant_pubkey:
+          type:
+          - string
+          - 'null'
+          pattern: ^[0-9a-f]{64}$
+        buyer_sig:
+          type:
+          - string
+          - 'null'
+          maxLength: 1024
+        expected_price_sompi:
+          type:
+          - integer
+          - 'null'
+          maximum: 9223372036854775808
+          minimum: 1
+      additionalProperties: false
+      type: object
+      required:
+      - slug
+      - funding_txid
+      - output_index
+      - buyer_pubkey
+      - capacity_sompi
+      description: 'Body of POST /v1/channels: 02''s `ChannelOpenIn` plus the buyer''s registration signature and a price
+        pin.
+
+
+        `buyer_sig` (128 lowercase hex, BIP-340 by `buyer_pubkey` over `channel_open_digest`) is declared optional only
+
+        so that a missing or malformed signature gets the route''s 422 `channel_open_signature_invalid` instead of a
+
+        generic validation error; the route refuses every request without a valid one. `expected_price_sompi` is the
+
+        price the buyer saw in GET /v1/channels/params; it is not signed.'
+    ChannelOpened:
+      type: object
+      properties:
+        channel_id:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+        slug:
+          type: string
+        price_sompi:
+          type: integer
+          minimum: 1
+      required:
+      - channel_id
+      - slug
+      - price_sompi
+      additionalProperties: false
+    ChannelParams:
+      type: object
+      description: 'kasgate-channels-v1 parameters (testnet-10 only). For a Private 402 endpoint every call hands out a fresh
+        merchant_pubkey (Cache-Control: no-store).'
+      properties:
+        network:
+          type: string
+          enum:
+          - testnet-10
+        merchant_pubkey:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+        treasury_address:
+          type: string
+        timeout_daa:
+          type: integer
+        min_capacity_sompi:
+          type: integer
+        max_miner_fee_sompi:
+          type: integer
+        price_sompi:
+          type: integer
+          minimum: 1
+        source_sha256:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+        compiler_version:
+          type: string
+        voucher_tag:
+          type: string
+          enum:
+          - KasGate-Channel-Voucher-v1
+      required:
+      - network
+      - merchant_pubkey
+      - treasury_address
+      - timeout_daa
+      - min_capacity_sompi
+      - max_miner_fee_sompi
+      - price_sompi
+      - source_sha256
+      - compiler_version
+      - voucher_tag
+      additionalProperties: false
+    ChannelRead:
+      properties:
+        channel_id:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+        covenant_id:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+        slug:
+          type: string
+        status:
+          type: string
+          enum:
+          - open
+          - closed
+          - refunded
+        buyer_pubkey:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+        merchant_pubkey:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+        script_public_key:
+          type: string
+          pattern: ^[0-9a-f]+$
+        capacity_sompi:
+          type: integer
+          minimum: 0
+        price_sompi:
+          type: integer
+          minimum: 0
+        funding_tx_id:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+        output_index:
+          type: integer
+          minimum: 0
+        last_sequence:
+          type: integer
+          minimum: 0
+        last_settled_sompi:
+          type: integer
+          minimum: 0
+        close_fee_sompi:
+          type: integer
+          minimum: 0
+        closable:
+          type: boolean
+        min_closable_settled_sompi:
+          type: integer
+          minimum: 0
+        open_daa:
+          type: integer
+          minimum: 0
+        timeout_daa:
+          type: integer
+          minimum: 0
+        close_by_daa:
+          type: integer
+        refund_after_daa:
+          type: integer
+          minimum: 0
+        close_by_approx_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        close_tx_id:
+          type:
+          - string
+          - 'null'
+          pattern: ^[0-9a-f]{64}$
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+      additionalProperties: false
+      type: object
+      required:
+      - channel_id
+      - covenant_id
+      - slug
+      - status
+      - buyer_pubkey
+      - merchant_pubkey
+      - script_public_key
+      - capacity_sompi
+      - price_sompi
+      - funding_tx_id
+      - output_index
+      - last_sequence
+      - last_settled_sompi
+      - close_fee_sompi
+      - closable
+      - min_closable_settled_sompi
+      - open_daa
+      - timeout_daa
+      - close_by_daa
+      - refund_after_daa
+      - close_by_approx_at
+      - close_tx_id
+      - created_at
+      - updated_at
+    ChannelVoucherRead:
+      properties:
+        covenant_id:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+        sequence:
+          type: integer
+          minimum: 0
+        settled_sompi:
+          type: integer
+          minimum: 0
+        sig:
+          type: string
+          pattern: ^[0-9a-f]{128}$
+      additionalProperties: false
+      type: object
+      required:
+      - covenant_id
+      - sequence
+      - settled_sompi
+      - sig
+    DirectoryEntry:
+      properties:
+        slug:
+          type: string
+        name:
+          type: string
+        description:
+          type:
+          - string
+          - 'null'
+        category:
+          type:
+          - string
+          - 'null'
+        agent_roles:
+          items:
+            type: string
+          type: array
+        node_health:
+          oneOf:
+          - $ref: '#/components/schemas/NodeHealth'
+          - type: 'null'
+        merchant_display_name:
+          type: string
+        pay_to:
+          type: string
+        price_currency:
+          $ref: '#/components/schemas/PriceCurrency'
+        price_sompi:
+          type:
+          - integer
+          - 'null'
+        price_kas:
+          type:
+          - string
+          - 'null'
+        price_usd_micros:
+          type:
+          - integer
+          - 'null'
+        price_usd:
+          type:
+          - string
+          - 'null'
+        allowed_methods:
+          items:
+            type: string
+          type: array
+        proxy_url:
+          type: string
+        prepaid_only:
+          type: boolean
+          default: false
+        free_trial_calls:
+          type: integer
+          default: 0
+        reputation:
+          $ref: '#/components/schemas/Reputation'
+        seller:
+          $ref: '#/components/schemas/SellerInfo'
+        channel_price_sompi:
+          type:
+          - integer
+          - 'null'
+        private402:
+          oneOf:
+          - $ref: '#/components/schemas/Private402Metadata'
+          - type: 'null'
+      type: object
+      required:
+      - slug
+      - name
+      - description
+      - category
+      - merchant_display_name
+      - pay_to
+      - price_currency
+      - price_sompi
+      - price_kas
+      - price_usd_micros
+      - price_usd
+      - allowed_methods
+      - proxy_url
+      - reputation
+      - seller
+    DirectoryManifest:
+      properties:
+        manifest_version:
+          type: integer
+          const: 1
+          default: 1
+        x402_version:
+          type: integer
+          const: 2
+          default: 2
+        scheme:
+          type: string
+          const: kaspa-exact-v1
+          default: kaspa-exact-v1
+        asset:
+          type: string
+          const: KAS
+          default: KAS
+        network:
+          type: string
+          enum:
+          - kaspa:testnet-10
+        gateway_base_url:
+          type: string
+        platform_fee_bps:
+          type: integer
+          default: 150
+        min_output_sompi:
+          type: integer
+        generated_at:
+          type: string
+          format: date-time
+        endpoints:
+          items:
+            $ref: '#/components/schemas/DirectoryEntry'
+          type: array
+      type: object
+      required:
+      - network
+      - gateway_base_url
+      - min_output_sompi
+      - generated_at
+      - endpoints
+    EnvelopeExtensions:
+      additionalProperties: false
+      description: 'x402 v2 extensions of PAYMENT-REQUIRED: the payment-identifier extension (exactly when the exact entry
+        is
+
+        offered) and, for a Private 402 endpoint, kasgate.private402.'
+      properties:
+        payment-identifier:
+          oneOf:
+          - $ref: '#/components/schemas/PaymentIdentifierExtension'
+          - type: 'null'
+        kasgate:
+          oneOf:
+          - $ref: '#/components/schemas/KasGateEnvelopeExtension'
+          - type: 'null'
+      type: object
+    ExactV2Authorization:
+      additionalProperties: false
+      properties:
+        version:
+          const: kaspa-x402-exact-request-authorization-v2
+          type: string
+        inputIndex:
+          maximum: 4294967295
+          minimum: 0
+          type: integer
+        expiresAt:
+          pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{3})?Z$
+          type: string
+        digest:
+          pattern: ^[0-9a-fA-F]{64}$
+          type: string
+        signature:
+          pattern: ^[0-9a-fA-F]{128}$
+          type: string
+      required:
+      - version
+      - inputIndex
+      - expiresAt
+      - digest
+      - signature
+      type: object
+    ExactV2Extra:
+      additionalProperties: false
+      properties:
+        binding:
+          const: kaspa-exact-v2
+          type: string
+        profile:
+          const: standard-native
+          type: string
+        paymentFlow:
+          const: upfront
+          type: string
+        finality:
+          const: accepted
+          type: string
+        transactionEncoding:
+          const: kaspa-sdk-safe-json-v2.0.0
+          type: string
+        payToScriptPublicKey:
+          maxLength: 1024
+          pattern: ^0000(?:[0-9a-fA-F]{2})+$
+          type: string
+      required:
+      - binding
+      - profile
+      - paymentFlow
+      - finality
+      - transactionEncoding
+      - payToScriptPublicKey
+      type: object
+    ExactV2PaymentPayload:
+      additionalProperties: false
+      description: 'Body of a kaspa-exact-v2 PAYMENT-SIGNATURE header: `{x402Version, accepted, payload, extensions}`.'
+      properties:
+        x402Version:
+          const: 2
+          type: integer
+        accepted:
+          $ref: '#/components/schemas/ExactV2Requirements'
+        payload:
+          $ref: '#/components/schemas/ExactV2TransactionPayload'
+        extensions:
+          oneOf:
+          - $ref: '#/components/schemas/PaymentExtensions'
+          - type: 'null'
+      required:
+      - x402Version
+      - accepted
+      - payload
+      type: object
+    ExactV2Requirements:
+      additionalProperties: false
+      description: One `accepts[]` entry of the kaspa-exact-v2 standard-native offer. `amount` is the ENTIRE merchant gain.
+      properties:
+        scheme:
+          const: exact
+          type: string
+        network:
+          enum:
+          - kaspa:testnet-10
+          type: string
+        amount:
+          pattern: ^[1-9][0-9]{0,17}$
+          type: string
+        asset:
+          const: KAS
+          type: string
+        payTo:
+          type: string
+        maxTimeoutSeconds:
+          maximum: 4294967295
+          minimum: 1
+          type: integer
+        extra:
+          $ref: '#/components/schemas/ExactV2Extra'
+      required:
+      - scheme
+      - network
+      - amount
+      - asset
+      - payTo
+      - maxTimeoutSeconds
+      - extra
+      type: object
+    ExactV2SettlementResponse:
+      additionalProperties: false
+      description: Body of PAYMENT-RESPONSE for a kaspa-exact-v2 payment (success only; failures are HTTP errors).
+      properties:
+        success:
+          const: true
+          type: boolean
+        transaction:
+          type: string
+        network:
+          enum:
+          - kaspa:testnet-10
+          type: string
+        payer:
+          type: string
+        amount:
+          pattern: ^[1-9][0-9]{0,17}$
+          type: string
+        extensions:
+          $ref: '#/components/schemas/SettlementExtensions'
+      required:
+      - success
+      - transaction
+      - network
+      - payer
+      - amount
+      - extensions
+      type: object
+    ExactV2TransactionPayload:
+      additionalProperties: false
+      description: '`PaymentPayload.payload` for `type: exact-transaction`, profile standard-native.
+
+
+        There is deliberately no `transactionId`: the schema forbids a client-authoritative id and the verifier
+
+        recomputes it from the transaction. `challengeId` is forbidden on standard-native.'
+      properties:
+        type:
+          const: exact-transaction
+          type: string
+        profile:
+          const: standard-native
+          type: string
+        payerAddress:
+          maxLength: 100
+          type:
+          - string
+          - 'null'
+        transaction:
+          maxLength: 32768
+          minLength: 2
+          type: string
+        transactionEncoding:
+          const: kaspa-sdk-safe-json-v2.0.0
+          type: string
+        paymentOutputIndex:
+          maximum: 4294967295
+          minimum: 0
+          type: integer
+        requestHash:
+          pattern: ^[0-9a-fA-F]{64}$
+          type: string
+        authorization:
+          $ref: '#/components/schemas/ExactV2Authorization'
+      required:
+      - type
+      - profile
+      - transaction
+      - transactionEncoding
+      - paymentOutputIndex
+      - requestHash
+      - authorization
+      type: object
+    FailedDeliveryCreditReceipt:
+      additionalProperties: false
+      description: 'Body of the X-KasGate-Credit response header: the paid call failed for good and its merchant share is
+        now
+
+        prepaid credit at this merchant (spend it with X-KasGate-Prepaid debits). The on-chain payment is not reversed.'
+      properties:
+        creditId:
+          format: uuid
+          type: string
+        kind:
+          const: failed_delivery_credit
+          type: string
+        txId:
+          pattern: ^[0-9a-f]{64}$
+          type: string
+        merchantId:
+          format: uuid
+          type: string
+        creditSompi:
+          pattern: ^[1-9][0-9]{0,17}$
+          type: string
+        balanceSompi:
+          pattern: ^(?:0|[1-9][0-9]{0,17})$
+          type: string
+        reason:
+          enum:
+          - attempts_exhausted
+          - window_expired
+          type: string
+        shortfallSompi:
+          pattern: ^(?:0|[1-9][0-9]{0,17})$
+          type:
+          - string
+          - 'null'
+      required:
+      - creditId
+      - kind
+      - txId
+      - merchantId
+      - creditSompi
+      - balanceSompi
+      - reason
+      type: object
+    FailedDeliveryPolicyRead:
+      properties:
+        enabled:
+          type: boolean
+        credit_timeouts:
+          type: boolean
+        enabled_at:
+          type: string
+          format: date-time
+        disabled_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+      additionalProperties: false
+      type: object
+      required:
+      - enabled
+      - credit_timeouts
+      - enabled_at
+      - disabled_at
+      description: 'GET/PUT /v1/prepaid/failed-delivery-policy. The policy in force when a call SETTLES is stamped on it:
+        while
+
+        `enabled`, its last delivery failing for good (5xx, connection error, and a timeout if `credit_timeouts`) is
+
+        credited to the buyer''s prepaid balance. A later change never adds or drops credit for calls already paid.
+
+        `enabled_at` / `disabled_at` are the times of the last switch on / off.'
+    FailedDeliveryPolicyUpdate:
+      properties:
+        enabled:
+          type:
+          - boolean
+          - 'null'
+        credit_timeouts:
+          type:
+          - boolean
+          - 'null'
+      additionalProperties: false
+      type: object
+      description: Omitted fields keep their current value; at least one must be given.
+    HTTPValidationError:
+      properties:
+        detail:
+          items:
+            $ref: '#/components/schemas/ValidationError'
+          type: array
+      type: object
+    HealthStatus:
+      properties:
+        status:
+          type: string
+          enum:
+          - ok
+          - degraded
+        network:
+          type: string
+          enum:
+          - kaspa:testnet-10
+        database:
+          type: boolean
+        redis:
+          type: boolean
+        kaspa_rpc:
+          type: boolean
+      type: object
+      required:
+      - status
+      - network
+      - database
+      - redis
+      - kaspa_rpc
+    K402FacilitatorFee:
+      additionalProperties: false
+      description: '``facilitator_fee`` of a k402 offer: the KasGate treasury output, paid as output 1 by ``HotWallet.pay``.'
+      properties:
+        sompi:
+          pattern: ^[1-9][0-9]{0,17}$
+          type: string
+        to:
+          type: string
+        by:
+          const: kasgate
+          default: kasgate
+          type: string
+      required:
+      - sompi
+      - to
+      type: object
+    K402UtxoOffer:
+      additionalProperties: false
+      description: 'One ``kaspa-utxo`` entry of a k402 402 body.
+
+
+        ``amount_sompi`` is the merchant output only; ``facilitator_fee.sompi`` is the exact KasGate fee for the offer total
+
+        ``amount_sompi + facilitator_fee.sompi`` (``max(ceil(total * 1.5 %), MIN_OUTPUT_SOMPI)``), and the total is at least
+
+        ``3 * MIN_OUTPUT_SOMPI`` (0.6 KAS).'
+      properties:
+        scheme:
+          const: kaspa-utxo
+          default: kaspa-utxo
+          type: string
+        network:
+          enum:
+          - testnet-10
+          type: string
+        amount_sompi:
+          pattern: ^[1-9][0-9]{0,17}$
+          type: string
+        pay_to:
+          type: string
+        payment_id:
+          pattern: ^p_[0-9a-f]{16}$
+          type: string
+        expires:
+          exclusiveMinimum: 0
+          type: integer
+        description:
+          default: ''
+          maxLength: 200
+          type: string
+        facilitator_fee:
+          $ref: '#/components/schemas/K402FacilitatorFee'
+      required:
+      - network
+      - amount_sompi
+      - pay_to
+      - payment_id
+      - expires
+      - facilitator_fee
+      type: object
+    KasGateEnvelopeExtension:
+      additionalProperties: false
+      description: 'kasgate-private-402-v1: extensions.kasgate of a PAYMENT-REQUIRED envelope from a Private 402 endpoint.'
+      properties:
+        private402:
+          $ref: '#/components/schemas/Private402Metadata'
+      required:
+      - private402
+      type: object
+    KasGateSettlementExtension:
+      additionalProperties: false
+      description: KasGate-specific receipt data, kept out of the top level (the v2 schema forbids top-level `extra`).
+      properties:
+        platformFeeSompi:
+          const: '0'
+          type: string
+        usdValueAtSettlement:
+          type: string
+          pattern: ^[0-9]+(?:\.[0-9]+)?$
+      required:
+      - platformFeeSompi
+      - usdValueAtSettlement
+      type: object
+    KasGateV1Requirements:
+      additionalProperties: false
+      description: 'The `kaspa-exact-v1` entry of the CONTRACT v2.10 `accepts[]`: the v1 terms without `x402Version`.
+
+
+        Official kaspa-x402 clients skip this entry (unknown scheme); KasGate clients select it.'
+      properties:
+        scheme:
+          const: kaspa-exact-v1
+          type: string
+        network:
+          enum:
+          - kaspa:testnet-10
+          type: string
+        asset:
+          const: KAS
+          type: string
+        amount:
+          pattern: ^[1-9][0-9]{0,17}$
+          type: string
+        payTo:
+          type: string
+        platformFee:
+          $ref: '#/components/schemas/PlatformFee'
+        nonce:
+          pattern: ^[0-9a-f]{32}$
+          type: string
+        expiresAt:
+          format: date-time
+          type: string
+        extra:
+          oneOf:
+          - $ref: '#/components/schemas/PaymentRequiredExtra'
+          - type: 'null'
+      required:
+      - scheme
+      - network
+      - asset
+      - amount
+      - payTo
+      - platformFee
+      - nonce
+      - expiresAt
+      type: object
+    KaspaSettlementExtension:
+      additionalProperties: false
+      description: '`extensions.kaspa` of a standard-native SettlementResponse.
+
+
+        Field names follow `settlement-response.schema.json` and what the official server emits
+
+        (`#buildSuccessfulExactSettlement` in direct-server.ts): `exactProfile`, `paymentOutputIndex`, `finality`,
+
+        `requestHash`, `transactionEncoding`. The official client (`applyExactSettlement`) requires `exactProfile` to equal
+
+        the accepted profile, `paymentOutputIndex` to equal the payload''s and `requestHash` to equal the payload''s. The
+
+        prose example''s `binding` / `profile` keys are not emitted by the reference server, so KasGate does not emit them.'
+      properties:
+        exactProfile:
+          const: standard-native
+          type: string
+        paymentOutputIndex:
+          maximum: 4294967295
+          minimum: 0
+          type: integer
+        finality:
+          const: accepted
+          type: string
+        requestHash:
+          pattern: ^[0-9a-fA-F]{64}$
+          type: string
+        transactionEncoding:
+          const: kaspa-sdk-safe-json-v2.0.0
+          type: string
+      required:
+      - exactProfile
+      - paymentOutputIndex
+      - finality
+      - requestHash
+      - transactionEncoding
+      type: object
+    NodeHealth:
+      properties:
+        is_synced:
+          type:
+          - boolean
+          - 'null'
+        latency_ms:
+          type:
+          - integer
+          - 'null'
+          minimum: 0
+        uptime_24h:
+          type:
+          - number
+          - 'null'
+          maximum: 1
+          minimum: 0
+        last_checked_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+      additionalProperties: false
+      type: object
+      description: 'kasrelay-v1: all fields null = not checked yet; a failed check leaves is_synced and latency_ms null.'
+    PayConfig:
+      type: object
+      properties:
+        network:
+          type: string
+          enum:
+          - kaspa:testnet-10
+        sandbox_enabled:
+          type: boolean
+        script_url:
+          type: string
+          format: uri
+        kas_usd_rate:
+          type: string
+          pattern: ^[0-9]+(?:\.[0-9]+)?$
+        kas_usd_rate_source:
+          type: string
+          enum:
+          - oracle
+          - fallback
+        supported_rails:
+          type: array
+          items:
+            type: string
+            enum:
+            - kas:kaspa
+            - usdc:base
+            - usdc:solana
+            - usdt:bnb
+            - usdt:trc20
+            - usdt:base
+            - usdt:solana
+      required:
+      - network
+      - sandbox_enabled
+      - script_url
+      - kas_usd_rate
+      - kas_usd_rate_source
+      - supported_rails
+      additionalProperties: false
+    PayConfirmRequest:
+      additionalProperties: false
+      properties:
+        txid:
+          pattern: ^[0-9a-fA-F]{64}$
+          type:
+          - string
+          - 'null'
+        sandbox_simulate:
+          default: false
+          type: boolean
+      type: object
+    PayCreateSessionRequest:
+      additionalProperties: false
+      properties:
+        merchant_id:
+          pattern: ^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$
+          type: string
+        item_name:
+          maxLength: 200
+          minLength: 1
+          type:
+          - string
+          - 'null'
+        sku:
+          pattern: ^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,63}$
+          type:
+          - string
+          - 'null'
+        amount_usd:
+          maxLength: 16
+          minLength: 1
+          type: string
+        settlement_asset:
+          pattern: ^[A-Za-z]{2,10}$
+          type: string
+        settlement_chain:
+          pattern: ^[A-Za-z0-9]{2,16}$
+          type: string
+        settlement_address:
+          maxLength: 128
+          minLength: 1
+          type: string
+        origin_url:
+          maxLength: 2048
+          minLength: 1
+          type:
+          - string
+          - 'null'
+        demo:
+          default: false
+          type: boolean
+      required:
+      - merchant_id
+      - amount_usd
+      - settlement_asset
+      - settlement_chain
+      - settlement_address
+      type: object
+    PaySession:
+      additionalProperties: false
+      description: The immutable server-side quote, plus the settlement result once settled.
+      properties:
+        session_id:
+          pattern: ^pay_[0-9a-f]{32}$
+          type: string
+        status:
+          enum:
+          - pending
+          - settled
+          type: string
+        network:
+          const: kaspa:testnet-10
+          type: string
+        merchant_id:
+          type: string
+        merchant_authenticated:
+          type: boolean
+        item_name:
+          type:
+          - string
+          - 'null'
+        sku:
+          type:
+          - string
+          - 'null'
+        origin_url:
+          type:
+          - string
+          - 'null'
+        amount_usd:
+          type: string
+        quoted_sompi:
+          minimum: 1
+          type: integer
+        kas_usd_rate:
+          type: string
+        kas_usd_rate_source:
+          enum:
+          - oracle
+          - fallback
+          type: string
+        settlement_asset:
+          type: string
+        settlement_chain:
+          type: string
+        settlement_address:
+          type: string
+        rail:
+          type: string
+        deposit_address:
+          type: string
+        demo:
+          type: boolean
+        created_at:
+          type: string
+        created_at_daa:
+          type:
+          - integer
+          - 'null'
+        expires_at:
+          type: string
+        settled_at:
+          type:
+          - string
+          - 'null'
+        settlement_kind:
+          enum:
+          - l1
+          - sandbox_simulated
+          - null
+          type:
+          - string
+          - 'null'
+        txid:
+          type:
+          - string
+          - 'null'
+        payout:
+          oneOf:
+          - $ref: '#/components/schemas/PayoutRecord'
+          - type: 'null'
+        receipt:
+          oneOf:
+          - $ref: '#/components/schemas/Receipt'
+          - type: 'null'
+      required:
+      - session_id
+      - status
+      - network
+      - merchant_id
+      - merchant_authenticated
+      - item_name
+      - sku
+      - origin_url
+      - amount_usd
+      - quoted_sompi
+      - kas_usd_rate
+      - kas_usd_rate_source
+      - settlement_asset
+      - settlement_chain
+      - settlement_address
+      - rail
+      - deposit_address
+      - demo
+      - created_at
+      - created_at_daa
+      - expires_at
+      type: object
+    PaymentExtensions:
+      additionalProperties: false
+      properties:
+        payment-identifier:
+          $ref: '#/components/schemas/PaymentIdentifierExtension'
+      required:
+      - payment-identifier
+      type: object
+    PaymentIdentifierExtension:
+      additionalProperties: false
+      properties:
+        info:
+          $ref: '#/components/schemas/PaymentIdentifierInfo'
+        schema:
+          additionalProperties: true
+          type: object
+      required:
+      - info
+      - schema
+      type: object
+    PaymentIdentifierInfo:
+      additionalProperties: false
+      properties:
+        required:
+          type: boolean
+        id:
+          maxLength: 128
+          minLength: 16
+          pattern: ^[A-Za-z0-9_-]+$
+          type:
+          - string
+          - 'null'
+      required:
+      - required
+      type: object
+    PaymentRequired:
+      additionalProperties: false
+      description: Body of the PAYMENT-REQUIRED header. `amount` is the TOTAL the payer sends across both outputs.
+      properties:
+        x402Version:
+          const: 2
+          default: 2
+          type: integer
+        scheme:
+          const: kaspa-exact-v1
+          default: kaspa-exact-v1
+          type: string
+        network:
+          enum:
+          - kaspa:testnet-10
+          type: string
+        asset:
+          const: KAS
+          default: KAS
+          type: string
+        amount:
+          pattern: ^[1-9][0-9]{0,17}$
+          type: string
+        payTo:
+          type: string
+        platformFee:
+          $ref: '#/components/schemas/PlatformFee'
+        nonce:
+          pattern: ^[0-9a-f]{32}$
+          type: string
+        expiresAt:
+          format: date-time
+          type: string
+        extra:
+          oneOf:
+          - $ref: '#/components/schemas/PaymentRequiredExtra'
+          - type: 'null'
+      required:
+      - network
+      - amount
+      - payTo
+      - platformFee
+      - nonce
+      - expiresAt
+      type: object
+    PaymentRequiredEnvelope:
+      additionalProperties: false
+      description: "Body of the CONTRACT v2.10 PAYMENT-REQUIRED header: an x402 v2 envelope offering both bindings.\n\n* `accepts[0]`\
+        \ is the community kaspa-x402 `exact` / `kaspa-exact-v2` standard-native offer (merchant gets the full\n  list price,\
+        \ no platform fee), present whenever the price is payable on that path.\n* The `kaspa-exact-v1` entry carries KasGate's\
+        \ own nonce-bound terms with the atomic merchant/treasury split.\n* Backward compatibility: the same v1 terms are\
+        \ ALSO mirrored at the top level (`scheme`, `network`, `asset`,\n  `amount`, `payTo`, `platformFee`, `nonce`, `expiresAt`),\
+        \ so pre-v2.10 readers that look up those keys keep\n  working. The envelope schema allows additional top-level properties,\
+        \ so official clients ignore the mirror.\n* Encoded as canonical (key-sorted) JSON then standard Base64, like @kaspa-x402/core."
+      properties:
+        x402Version:
+          const: 2
+          type: integer
+        resource:
+          $ref: '#/components/schemas/ResourceInfo'
+        accepts:
+          items:
+            discriminator:
+              mapping:
+                exact: '#/components/schemas/ExactV2Requirements'
+                kaspa-exact-v1: '#/components/schemas/KasGateV1Requirements'
+              propertyName: scheme
+            oneOf:
+            - $ref: '#/components/schemas/ExactV2Requirements'
+            - $ref: '#/components/schemas/KasGateV1Requirements'
+          maxItems: 16
+          minItems: 1
+          type: array
+        extensions:
+          oneOf:
+          - $ref: '#/components/schemas/EnvelopeExtensions'
+          - type: 'null'
+        error:
+          maxLength: 500
+          type:
+          - string
+          - 'null'
+        scheme:
+          const: kaspa-exact-v1
+          type: string
+        network:
+          enum:
+          - kaspa:testnet-10
+          type: string
+        asset:
+          const: KAS
+          type: string
+        amount:
+          pattern: ^[1-9][0-9]{0,17}$
+          type: string
+        payTo:
+          type: string
+        platformFee:
+          $ref: '#/components/schemas/PlatformFee'
+        nonce:
+          pattern: ^[0-9a-f]{32}$
+          type: string
+        expiresAt:
+          format: date-time
+          type: string
+        extra:
+          oneOf:
+          - $ref: '#/components/schemas/PaymentRequiredExtra'
+          - type: 'null'
+      required:
+      - x402Version
+      - resource
+      - accepts
+      - scheme
+      - network
+      - asset
+      - amount
+      - payTo
+      - platformFee
+      - nonce
+      - expiresAt
+      type: object
+    PaymentRequiredExtra:
+      additionalProperties: false
+      description: Scheme-specific quote metadata locked into the challenge. Present on USD-priced quotes only.
+      properties:
+        kasUsdRate:
+          pattern: ^[0-9]+(?:\.[0-9]+)?$
+          type: string
+        quotedAt:
+          format: date-time
+          type: string
+      required:
+      - kasUsdRate
+      - quotedAt
+      type: object
+    PaymentResponse:
+      additionalProperties: false
+      properties:
+        txId:
+          type: string
+        settled:
+          const: true
+          default: true
+          type: boolean
+        network:
+          enum:
+          - kaspa:testnet-10
+          type: string
+        usdValueAtSettlement:
+          type: string
+          pattern: ^[0-9]+(?:\.[0-9]+)?$
+        extensions:
+          type: object
+          description: Present when a receipt signing key is configured.
+          properties:
+            kasgate:
+              type: object
+              properties:
+                receipt:
+                  $ref: '#/components/schemas/Receipt'
+              required:
+              - receipt
+              additionalProperties: false
+          required:
+          - kasgate
+          additionalProperties: false
+      required:
+      - txId
+      - network
+      - usdValueAtSettlement
+      type: object
+    PaymentSignature:
+      additionalProperties: false
+      description: Body of the PAYMENT-SIGNATURE header. `rawTx` is the JSON-serialised signed Kaspa transaction.
+      properties:
+        txId:
+          type: string
+        rawTx:
+          maxLength: 24000
+          minLength: 2
+          type: string
+        payerAddress:
+          type: string
+        nonce:
+          pattern: ^[0-9a-f]{32}$
+          type: string
+        payerProof:
+          pattern: ^[0-9a-f]{128}$
+          type: string
+      required:
+      - txId
+      - rawTx
+      - payerAddress
+      - nonce
+      - payerProof
+      type: object
+    PayoutRecord:
+      additionalProperties: false
+      description: The payout attached to a settled KasGate Pay session (stored with the session, returned by the API).
+      properties:
+        router:
+          enum:
+          - direct-kas-l1
+          - tn10-sandbox-bridge
+          type: string
+        mode:
+          enum:
+          - direct_kas
+          - swap_bridge_1to1_usd
+          type: string
+        network:
+          const: kaspa:testnet-10
+          type: string
+        payout_asset:
+          maxLength: 16
+          minLength: 1
+          type: string
+        payout_chain:
+          maxLength: 16
+          minLength: 1
+          type: string
+        payout_address:
+          maxLength: 128
+          minLength: 1
+          type: string
+        payout_amount_usd:
+          pattern: ^(0|[1-9][0-9]*)\.[0-9]{2}$
+          type: string
+        payout_amount_sompi:
+          minimum: 1
+          type:
+          - integer
+          - 'null'
+        payout_tx_ref:
+          maxLength: 128
+          minLength: 1
+          type: string
+        status:
+          enum:
+          - settled_l1
+          - simulated_settled
+          type: string
+      required:
+      - router
+      - mode
+      - network
+      - payout_asset
+      - payout_chain
+      - payout_address
+      - payout_amount_usd
+      - payout_tx_ref
+      - status
+      type: object
+    PlatformFee:
+      additionalProperties: false
+      properties:
+        feeTo:
+          type: string
+        feeAmount:
+          pattern: ^[1-9][0-9]{0,17}$
+          type: string
+      required:
+      - feeTo
+      - feeAmount
+      type: object
+    PrepaidBalanceRead:
+      properties:
+        merchant_id:
+          type:
+          - string
+          - 'null'
+          format: uuid
+        payer_address:
+          type:
+          - string
+          - 'null'
+        balance_sompi:
+          type:
+          - string
+          - 'null'
+          pattern: ^(?:0|[1-9][0-9]{0,17})$
+        deposited_sompi:
+          type:
+          - string
+          - 'null'
+          pattern: ^(?:0|[1-9][0-9]{0,17})$
+        debited_sompi:
+          type:
+          - string
+          - 'null'
+          pattern: ^(?:0|[1-9][0-9]{0,17})$
+        updated_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        refunded_sompi:
+          type:
+          - string
+          - 'null'
+          pattern: ^(?:0|[1-9][0-9]{0,17})$
+        expired_sompi:
+          type:
+          - string
+          - 'null'
+          pattern: ^(?:0|[1-9][0-9]{0,17})$
+        refund_hold_sompi:
+          type:
+          - string
+          - 'null'
+          pattern: ^(?:0|[1-9][0-9]{0,17})$
+        spendable_sompi:
+          type: string
+          pattern: ^(?:0|[1-9][0-9]{0,17})$
+          default: '0'
+        expires_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        credited_sompi:
+          type:
+          - string
+          - 'null'
+          pattern: ^(?:0|[1-9][0-9]{0,17})$
+        credit_balance_sompi:
+          type:
+          - string
+          - 'null'
+          pattern: ^(?:0|[1-9][0-9]{0,17})$
+        refundable_sompi:
+          type:
+          - string
+          - 'null'
+          pattern: ^(?:0|[1-9][0-9]{0,17})$
+      type: object
+      required:
+      - merchant_id
+      - payer_address
+      - balance_sompi
+      - deposited_sompi
+      - debited_sompi
+      - updated_at
+      description: 'Unsigned public GET /v1/prepaid/balance returns only `spendable_sompi` and `expires_at`; every other field
+
+        is null (including `merchant_id`, `payer_address`, `balance_sompi` and `updated_at`). A buyer-signed read
+
+        (X-KasGate-Balance-Timestamp + X-KasGate-Balance-Signature) and merchant views fill every field.'
+    PrepaidChallenge:
+      properties:
+        nonce:
+          type: string
+        message:
+          type: string
+        slug:
+          type: string
+        merchant_id:
+          type: string
+          format: uuid
+        payer_address:
+          type: string
+        method:
+          type: string
+        path:
+          type: string
+        body_hash:
+          type: string
+        amount_sompi:
+          type: string
+          pattern: ^[1-9][0-9]{0,17}$
+        kas_usd_rate:
+          type:
+          - string
+          - 'null'
+        balance_sompi:
+          type: string
+          pattern: ^(?:0|[1-9][0-9]{0,17})$
+        expires_at:
+          type: string
+          format: date-time
+      type: object
+      required:
+      - nonce
+      - message
+      - slug
+      - merchant_id
+      - payer_address
+      - method
+      - path
+      - body_hash
+      - amount_sompi
+      - kas_usd_rate
+      - balance_sompi
+      - expires_at
+    PrepaidChallengeRequest:
+      properties:
+        slug:
+          type: string
+          pattern: ^[a-z0-9](?:[a-z0-9-]{1,62}[a-z0-9])$
+        payer_address:
+          type: string
+        method:
+          type: string
+          enum:
+          - GET
+          - POST
+          - PUT
+          - PATCH
+          - DELETE
+        path:
+          type: string
+          maxLength: 2048
+          minLength: 3
+        body_hash:
+          type: string
+          pattern: ^(?:[0-9a-f]{64}|-)$
+          default: '-'
+      additionalProperties: false
+      type: object
+      required:
+      - slug
+      - payer_address
+      - method
+      - path
+      description: 'Ask for the debit challenge of ONE prepaid call. `path` is the exact proxy path to be called, including
+        the
+
+        query string if any (e.g. "/p/weather/today?city=hanoi"); `body_hash` is prepaid_body_hash(body).'
+    PrepaidCreditRead:
+      properties:
+        id:
+          type: string
+          format: uuid
+        kind:
+          type: string
+          const: failed_delivery_credit
+        tx_id:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+        settlement_id:
+          type: string
+          format: uuid
+        endpoint_id:
+          type: string
+          format: uuid
+        slug:
+          type: string
+          pattern: ^[a-z0-9](?:[a-z0-9-]{1,62}[a-z0-9])$
+        payer_address:
+          type: string
+        payment_scheme:
+          type: string
+          enum:
+          - kaspa-exact-v1
+          - k402-kaspa-utxo
+          - kaspa-exact-v2
+        amount_sompi:
+          type: string
+          pattern: ^[1-9][0-9]{0,17}$
+        fee_sompi:
+          type: string
+          pattern: ^(?:0|[1-9][0-9]{0,17})$
+        credit_sompi:
+          type: string
+          pattern: ^(?:0|[1-9][0-9]{0,17})$
+        shortfall_sompi:
+          type: string
+          pattern: ^(?:0|[1-9][0-9]{0,17})$
+        balance_after_sompi:
+          type: string
+          pattern: ^(?:0|[1-9][0-9]{0,17})$
+        reason:
+          type: string
+          enum:
+          - attempts_exhausted
+          - window_expired
+        delivery_failure:
+          type: string
+          enum:
+          - upstream_5xx
+          - connect_error
+          - timeout
+          - oversized
+        upstream_status_code:
+          type:
+          - integer
+          - 'null'
+          minimum: 500
+        delivery_attempts:
+          type: integer
+          minimum: 1
+        settled_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+      additionalProperties: false
+      type: object
+      required:
+      - id
+      - kind
+      - tx_id
+      - settlement_id
+      - endpoint_id
+      - slug
+      - payer_address
+      - payment_scheme
+      - amount_sompi
+      - fee_sompi
+      - credit_sompi
+      - shortfall_sompi
+      - balance_after_sompi
+      - reason
+      - delivery_failure
+      - upstream_status_code
+      - delivery_attempts
+      - settled_at
+      - created_at
+      description: 'GET /v1/prepaid/credits: one `failed_delivery_credit` ledger entry joined with the paid call it credits.'
+    PrepaidCreditStatusChallenge:
+      properties:
+        nonce:
+          type: string
+          pattern: ^[0-9a-f]{32}$
+        message:
+          type: string
+        action:
+          type: string
+          const: credits
+        slug:
+          type: string
+        merchant_id:
+          type: string
+          format: uuid
+        payer_address:
+          type: string
+        amount_sompi:
+          type: string
+          const: '0'
+        refund_id:
+          type: 'null'
+        expires_at:
+          type: string
+          format: date-time
+      additionalProperties: false
+      type: object
+      required:
+      - nonce
+      - message
+      - action
+      - slug
+      - merchant_id
+      - payer_address
+      - amount_sompi
+      - refund_id
+      - expires_at
+      description: 'Sign `message` with the depositing key and POST {nonce, signature, before?, limit?} to /credits/status.
+
+
+        The challenge is single use: each page of credits/status needs a fresh challenge.'
+    PrepaidCreditStatusChallengeRequest:
+      properties:
+        slug:
+          type: string
+          pattern: ^[a-z0-9](?:[a-z0-9-]{1,62}[a-z0-9])$
+        payer_address:
+          type: string
+      additionalProperties: false
+      type: object
+      required:
+      - slug
+      - payer_address
+      description: 'POST /v1/prepaid/credits/challenge: the text to sign to read this key''s failed-delivery credit.'
+    PrepaidCreditStatusRequest:
+      properties:
+        nonce:
+          type: string
+          pattern: ^[0-9a-f]{32}$
+        signature:
+          type: string
+          pattern: ^[0-9a-f]{128}$
+        before:
+          type:
+          - string
+          - 'null'
+        limit:
+          type: integer
+          maximum: 100
+          minimum: 1
+          default: 10
+      additionalProperties: false
+      type: object
+      required:
+      - nonce
+      - signature
+      description: 'POST /v1/prepaid/credits/status: a signed `credits` challenge, plus an optional page.
+
+
+        `limit` defaults to 10 and is at most 100. `before` is the opaque `next_cursor` from a previous page.
+
+        Each request consumes the challenge; ask for a new one to read the next page.'
+    PrepaidDebitHeader:
+      additionalProperties: false
+      description: Body of the X-KasGate-Prepaid header.
+      properties:
+        nonce:
+          pattern: ^[0-9a-f]{32}$
+          type: string
+        signature:
+          pattern: ^[0-9a-f]{128}$
+          type: string
+      required:
+      - nonce
+      - signature
+      type: object
+    PrepaidDebitRead:
+      properties:
+        id:
+          type: string
+          format: uuid
+        endpoint_id:
+          type: string
+          format: uuid
+        payer_address:
+          type: string
+        nonce:
+          type: string
+        amount_sompi:
+          type: string
+          pattern: ^[1-9][0-9]{0,17}$
+        kas_usd_rate:
+          type:
+          - string
+          - 'null'
+        usd_value:
+          type:
+          - string
+          - 'null'
+        status:
+          type: string
+          enum:
+          - debited
+          - refunded
+        request_method:
+          type: string
+        request_path:
+          type: string
+        upstream_status_code:
+          type:
+          - integer
+          - 'null'
+        created_at:
+          type: string
+          format: date-time
+        refunded_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+      type: object
+      required:
+      - id
+      - endpoint_id
+      - payer_address
+      - nonce
+      - amount_sompi
+      - kas_usd_rate
+      - usd_value
+      - status
+      - request_method
+      - request_path
+      - upstream_status_code
+      - created_at
+      - refunded_at
+    PrepaidDepositQuote:
+      properties:
+        slug:
+          type: string
+        merchant_id:
+          type: string
+          format: uuid
+        payer_address:
+          type: string
+        deposit_sompi:
+          type: string
+          pattern: ^[1-9][0-9]{0,17}$
+        fee_sompi:
+          type: string
+          pattern: ^[1-9][0-9]{0,17}$
+        credit_sompi:
+          type: string
+          pattern: ^[1-9][0-9]{0,17}$
+        required:
+          $ref: '#/components/schemas/PaymentRequired'
+        deposit_url:
+          type: string
+      type: object
+      required:
+      - slug
+      - merchant_id
+      - payer_address
+      - deposit_sompi
+      - fee_sompi
+      - credit_sompi
+      - required
+      - deposit_url
+    PrepaidDepositQuoteRequest:
+      properties:
+        slug:
+          type: string
+          pattern: ^[a-z0-9](?:[a-z0-9-]{1,62}[a-z0-9])$
+        payer_address:
+          type: string
+        amount_sompi:
+          type: integer
+          maximum: 1000000000000000000
+          exclusiveMinimum: 0
+      additionalProperties: false
+      type: object
+      required:
+      - slug
+      - payer_address
+      - amount_sompi
+      description: 'Ask for a nonce-bound kaspa-exact-v1 challenge that funds a prepaid balance at the endpoint''s merchant.
+
+
+        `amount_sompi` is the deposit TOTAL (both outputs). It must pass `compute_fee_split` (>= 0.6 KAS); the credit
+
+        posted to the balance is the merchant share (output 0), never the treasury fee (output 1).'
+    PrepaidDepositRead:
+      properties:
+        id:
+          type: string
+          format: uuid
+        tx_id:
+          type: string
+        settlement_id:
+          type: string
+          format: uuid
+        payer_address:
+          type: string
+        deposit_sompi:
+          type: string
+          pattern: ^[1-9][0-9]{0,17}$
+        fee_sompi:
+          type: string
+          pattern: ^[1-9][0-9]{0,17}$
+        credit_sompi:
+          type: string
+          pattern: ^[1-9][0-9]{0,17}$
+        created_at:
+          type: string
+          format: date-time
+      type: object
+      required:
+      - id
+      - tx_id
+      - settlement_id
+      - payer_address
+      - deposit_sompi
+      - fee_sompi
+      - credit_sompi
+      - created_at
+    PrepaidDepositReceipt:
+      properties:
+        deposit_id:
+          type: string
+          format: uuid
+        tx_id:
+          type: string
+        slug:
+          type: string
+        merchant_id:
+          type: string
+          format: uuid
+        payer_address:
+          type: string
+        deposit_sompi:
+          type: string
+          pattern: ^[1-9][0-9]{0,17}$
+        fee_sompi:
+          type: string
+          pattern: ^[1-9][0-9]{0,17}$
+        credit_sompi:
+          type: string
+          pattern: ^[1-9][0-9]{0,17}$
+        created_at:
+          type: string
+          format: date-time
+      type: object
+      required:
+      - deposit_id
+      - tx_id
+      - slug
+      - merchant_id
+      - payer_address
+      - deposit_sompi
+      - fee_sompi
+      - credit_sompi
+      - created_at
+    PrepaidLedgerEntryRead:
+      properties:
+        id:
+          type: string
+          format: uuid
+        payer_address:
+          type: string
+        kind:
+          type: string
+          enum:
+          - refund
+          - expiry
+          - failed_delivery_credit
+        direction:
+          type: string
+          enum:
+          - credit
+          - debit
+        amount_sompi:
+          type: string
+          pattern: ^(?:0|[1-9][0-9]{0,17})$
+        balance_after_sompi:
+          type: string
+          pattern: ^(?:0|[1-9][0-9]{0,17})$
+        tx_id:
+          type:
+          - string
+          - 'null'
+        refund_id:
+          type:
+          - string
+          - 'null'
+          format: uuid
+        note:
+          type:
+          - string
+          - 'null'
+        created_at:
+          type: string
+          format: date-time
+        settlement_id:
+          type:
+          - string
+          - 'null'
+          format: uuid
+        slug:
+          type:
+          - string
+          - 'null'
+        credit_reason:
+          type:
+          - string
+          - 'null'
+          enum:
+          - attempts_exhausted
+          - window_expired
+          - null
+        shortfall_sompi:
+          type: string
+          pattern: ^(?:0|[1-9][0-9]{0,17})$
+          default: '0'
+      type: object
+      required:
+      - id
+      - payer_address
+      - kind
+      - direction
+      - amount_sompi
+      - balance_after_sompi
+      - tx_id
+      - refund_id
+      - note
+      - created_at
+    PrepaidOffer:
+      additionalProperties: false
+      description: 'CONTRACT v2.11: how to pay this endpoint from a prepaid balance (deposit once on-chain, then signed debits).
+
+
+        `amount` is the per-call debit in sompi (USD-priced endpoints: the current quote, without the 0.6 KAS on-chain
+
+        floor). The deposit itself is an ordinary kaspa-exact-v1 split payment of at least `minDepositSompi`.'
+      properties:
+        scheme:
+          const: kasgate-prepaid-v1
+          default: kasgate-prepaid-v1
+          type: string
+        network:
+          enum:
+          - kaspa:testnet-10
+          type: string
+        asset:
+          const: KAS
+          default: KAS
+          type: string
+        amount:
+          pattern: ^[1-9][0-9]{0,17}$
+          type: string
+        payTo:
+          type: string
+        merchantId:
+          format: uuid
+          type: string
+        prepaidOnly:
+          type: boolean
+        minDepositSompi:
+          pattern: ^[1-9][0-9]{0,17}$
+          type: string
+        depositQuoteUrl:
+          type: string
+        depositUrl:
+          type: string
+        challengeUrl:
+          type: string
+        balanceUrl:
+          type: string
+      required:
+      - network
+      - amount
+      - payTo
+      - merchantId
+      - prepaidOnly
+      - minDepositSompi
+      - depositQuoteUrl
+      - depositUrl
+      - challengeUrl
+      - balanceUrl
+      type: object
+    PrepaidReceipt:
+      additionalProperties: false
+      description: Body of the X-KasGate-Prepaid-Receipt response header.
+      properties:
+        debitId:
+          format: uuid
+          type: string
+        nonce:
+          type: string
+        amountSompi:
+          pattern: ^[1-9][0-9]{0,17}$
+          type: string
+        balanceSompi:
+          pattern: ^(?:0|[1-9][0-9]{0,17})$
+          type: string
+        status:
+          enum:
+          - debited
+          - refunded
+          type: string
+        chargedSompi:
+          pattern: ^[1-9][0-9]{0,17}$
+          type:
+          - string
+          - 'null'
+        units:
+          type:
+          - integer
+          - 'null'
+        unit:
+          type:
+          - string
+          - 'null'
+        receipt:
+          $ref: '#/components/schemas/Receipt'
+      required:
+      - debitId
+      - nonce
+      - amountSompi
+      - balanceSompi
+      - status
+      type: object
+    PrepaidRefundChallenge:
+      properties:
+        nonce:
+          type: string
+        message:
+          type: string
+        action:
+          type: string
+          enum:
+          - request
+          - cancel
+          - status
+        slug:
+          type: string
+        merchant_id:
+          type: string
+          format: uuid
+        payer_address:
+          type: string
+        amount_sompi:
+          type: string
+          pattern: ^(?:0|[1-9][0-9]{0,17})$
+        refund_id:
+          type:
+          - string
+          - 'null'
+          format: uuid
+        expires_at:
+          type: string
+          format: date-time
+      type: object
+      required:
+      - nonce
+      - message
+      - action
+      - slug
+      - merchant_id
+      - payer_address
+      - amount_sompi
+      - refund_id
+      - expires_at
+    PrepaidRefundChallengeRequest:
+      properties:
+        slug:
+          type: string
+          pattern: ^[a-z0-9](?:[a-z0-9-]{1,62}[a-z0-9])$
+        payer_address:
+          type: string
+        action:
+          type: string
+          enum:
+          - request
+          - cancel
+          - status
+          default: request
+        amount_sompi:
+          type:
+          - integer
+          - 'null'
+          maximum: 1000000000000000000
+          exclusiveMinimum: 0
+        refund_id:
+          type:
+          - string
+          - 'null'
+          format: uuid
+      additionalProperties: false
+      type: object
+      required:
+      - slug
+      - payer_address
+      description: 'Ask for the text to sign to open (`request`) or cancel (`cancel`) a refund of unused prepaid credit, or
+        to
+
+        read this key''s refunds including the merchant''s reject reasons (`status`).
+
+
+        `request`: `amount_sompi` is how much to get back (omit it for all refundable credit); `refund_id` must be absent.
+
+        `cancel`: `refund_id` names the open request; `amount_sompi` must be absent.
+
+        `status`: neither `amount_sompi` nor `refund_id`.'
+    PrepaidRefundPayout:
+      properties:
+        tx_id:
+          type:
+          - string
+          - 'null'
+        transaction:
+          type:
+          - string
+          - 'null'
+          maxLength: 24000
+          minLength: 2
+      additionalProperties: false
+      type: object
+      description: 'The merchant''s payout of a refund: EITHER the `tx_id` of a payment already broadcast (e.g. KasWare
+
+        `sendKaspa` with the refund payload), OR a signed `transaction` (kaspa Transaction JSON) for the gateway to
+
+        broadcast. Both must carry the payload `kasgate:v1:refund:<refund id hex>`.'
+    PrepaidRefundPayoutRead:
+      properties:
+        id:
+          type: string
+          format: uuid
+        refund_id:
+          type: string
+          format: uuid
+        tx_id:
+          type: string
+        method:
+          type: string
+          enum:
+          - tx_id
+          - transaction
+          - scan
+        status:
+          type: string
+          enum:
+          - pending
+          - confirmed
+          - invalid
+          - duplicate
+          - abandoned
+        payload_verified:
+          type: boolean
+        check_count:
+          type: integer
+        last_error:
+          type:
+          - string
+          - 'null'
+        next_check_at:
+          type: string
+          format: date-time
+        confirmed_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        resolved_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+      type: object
+      required:
+      - id
+      - refund_id
+      - tx_id
+      - method
+      - status
+      - payload_verified
+      - check_count
+      - last_error
+      - next_check_at
+      - confirmed_at
+      - resolved_at
+      - created_at
+      description: One attempted payout transaction of a refund (every tx_id a merchant posted or the gateway broadcast).
+    PrepaidRefundRead:
+      properties:
+        id:
+          type: string
+          format: uuid
+        merchant_id:
+          type: string
+          format: uuid
+        payer_address:
+          type: string
+        amount_sompi:
+          type: string
+          pattern: ^[1-9][0-9]{0,17}$
+        status:
+          type: string
+          enum:
+          - requested
+          - paying
+          - payout_submitted
+          - paid
+          - rejected
+          - cancelled
+        tx_id:
+          type:
+          - string
+          - 'null'
+        reason:
+          type:
+          - string
+          - 'null'
+        last_error:
+          type:
+          - string
+          - 'null'
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        claimed_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        first_claimed_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        hold_until:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        payout_submitted_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        paid_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        resolved_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        late_paid_from:
+          type:
+          - string
+          - 'null'
+          enum:
+          - cancelled
+          - rejected
+          - null
+        shortfall_sompi:
+          type: string
+          pattern: ^(?:0|[1-9][0-9]{0,17})$
+        claim_expires_at:
+          description: 'While `paying`: when the merchant''s claim lapses (the buyer may cancel after it). Do not broadcast
+            a payout
+
+            close to this time; renew the claim first (renewals stop at first_claimed_at + the claim maximum).'
+          readOnly: true
+          type:
+          - string
+          - 'null'
+          format: date-time
+        payout_address:
+          type: string
+          description: Pay exactly `amount_sompi` to this address (the depositing address). No platform fee applies.
+          readOnly: true
+        payout_payload_hex:
+          type: string
+          description: Payload every payout transaction must carry (both modes), hex-encoded.
+          readOnly: true
+        payout_payload:
+          type: string
+          description: 'The same payload as text: pass it as KasWare `sendKaspa(..., {payload})`.'
+          readOnly: true
+      type: object
+      required:
+      - id
+      - merchant_id
+      - payer_address
+      - amount_sompi
+      - status
+      - tx_id
+      - reason
+      - last_error
+      - created_at
+      - updated_at
+      - claimed_at
+      - first_claimed_at
+      - hold_until
+      - payout_submitted_at
+      - paid_at
+      - resolved_at
+      - late_paid_from
+      - shortfall_sompi
+      - claim_expires_at
+      - payout_address
+      - payout_payload_hex
+      - payout_payload
+    PrepaidRefundReject:
+      properties:
+        reason:
+          type: string
+          maxLength: 300
+          minLength: 1
+      additionalProperties: false
+      type: object
+      required:
+      - reason
+    PrepaidRefundSigned:
+      properties:
+        nonce:
+          type: string
+          pattern: ^[0-9a-f]{32}$
+        signature:
+          type: string
+          pattern: ^[0-9a-f]{128}$
+      additionalProperties: false
+      type: object
+      required:
+      - nonce
+      - signature
+      description: The buyer's signature over a refund challenge.
+    PriceCurrency:
+      type: string
+      enum:
+      - KAS
+      - USD
+    Private402Metadata:
+      additionalProperties: false
+      description: 'kasgate-private-402-v1: the published seller key; `kid` = first 16 hex of SHA-256(raw 32 pubkey bytes).'
+      properties:
+        v:
+          const: 1
+          default: 1
+          type: integer
+        pubkey:
+          type: string
+        kid:
+          type: string
+      required:
+      - pubkey
+      - kid
+      type: object
+    PrivateEnvelope:
+      type: object
+      description: 'kasgate-private-402-v1 request/response envelope (Content-Type application/kasgate-encrypted+json). The
+        gateway never decrypts: it checks only the shape (v == 1, kid equals the endpoint''s published kid, epk 32 bytes,
+        n 12 bytes, ct at least 16 bytes) and rejects duplicate keys. Fields are base64url without padding.'
+      properties:
+        v:
+          type: integer
+          enum:
+          - 1
+        kid:
+          type: string
+          pattern: ^[0-9a-f]{16}$
+        epk:
+          type: string
+          pattern: ^[A-Za-z0-9_-]+$
+        n:
+          type: string
+          pattern: ^[A-Za-z0-9_-]+$
+        ct:
+          type: string
+          pattern: ^[A-Za-z0-9_-]+$
+      required:
+      - v
+      - kid
+      - epk
+      - n
+      - ct
+      additionalProperties: true
+    QuoteResponse:
+      properties:
+        x402Version:
+          type: integer
+          const: 2
+          default: 2
+        scheme:
+          type: string
+          const: kaspa-exact-v1
+          default: kaspa-exact-v1
+        network:
+          type: string
+          enum:
+          - kaspa:testnet-10
+        asset:
+          type: string
+          const: KAS
+          default: KAS
+        amount:
+          type: string
+          pattern: ^[1-9][0-9]{0,17}$
+        payTo:
+          type: string
+        platformFee:
+          $ref: '#/components/schemas/PlatformFee'
+        nonce:
+          type: string
+          pattern: ^[0-9a-f]{32}$
+        expiresAt:
+          type: string
+          format: date-time
+        extra:
+          oneOf:
+          - $ref: '#/components/schemas/PaymentRequiredExtra'
+          - type: 'null'
+        channel_price_sompi:
+          type:
+          - integer
+          - 'null'
+      additionalProperties: false
+      type: object
+      required:
+      - network
+      - amount
+      - payTo
+      - platformFee
+      - nonce
+      - expiresAt
+      description: 'GET /v1/quote/{slug}: on-chain kaspa-exact terms plus the effective channel increment when eligible.'
+    Receipt:
+      type: object
+      description: 'kasgate-receipt-v1: a BIP-340 Schnorr signed delivery attestation. The signed bytes are the RFC 8785 (JCS)
+        form of every field except gateway_signature, hashed with the BIP-340 tagged hash ''KasGate-Receipt-v1''. On-chain
+        and prepaid receipts carry txid; channel receipts carry channel_id, sequence, settled_sompi and payment_kind ''channel''
+        (no txid); KasGate Pay sandbox receipts carry payment_kind ''sandbox'', a txid-shaped reference and are signed under
+        the tag ''KasGate-Pay-Sandbox-Receipt-v1'' with a distinct key (never served by GET /v1/receipts/{txid}). Verify against
+        receipt_signing_pubkeys published by GET /v1/catalog or GET /.well-known/x402.'
+      properties:
+        endpoint_slug:
+          type: string
+        key_id:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+          description: x-only public key of the signer; equals a published receipt_signing_pubkeys[].key_id
+        request_sha256:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+        response_sha256:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+        response_status:
+          type: integer
+        scheme:
+          type: string
+          enum:
+          - kasgate-receipt-v1
+        settled_at:
+          type: string
+          format: date-time
+          description: RFC 3339 UTC with milliseconds and a literal Z
+        txid:
+          type: string
+          pattern: ^(?:[0-9a-f]{64}|prepaid:[0-9a-f-]{36})$
+        channel_id:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+        payment_kind:
+          type: string
+          enum:
+          - channel
+          - sandbox
+        sequence:
+          type: integer
+          minimum: 1
+        settled_sompi:
+          type: integer
+          minimum: 1
+        gateway_signature:
+          type: string
+          pattern: ^[0-9a-f]{128}$
+      required:
+      - endpoint_slug
+      - key_id
+      - request_sha256
+      - response_sha256
+      - response_status
+      - scheme
+      - settled_at
+      - gateway_signature
+      additionalProperties: false
+    ReceiptLookupId:
+      type: string
+      pattern: ^(?:[0-9a-f]{64}|prepaid:[0-9a-f-]{36}|channel:[0-9a-f]{64}:[1-9][0-9]{0,18})$
+      description: txid, prepaid:<debitId> or channel:<channel_id>:<sequence>
+    ReceiptPubkey:
+      properties:
+        key_id:
+          type: string
+        pubkey:
+          type: string
+        valid_from:
+          type: string
+        valid_until:
+          type:
+          - string
+          - 'null'
+      additionalProperties: false
+      type: object
+      required:
+      - key_id
+      - pubkey
+      - valid_from
+      description: One published kasgate-receipt-v1 verification key; `key_id` equals `pubkey`.
+    Reputation:
+      properties:
+        score:
+          type:
+          - integer
+          - 'null'
+          maximum: 100
+          minimum: 0
+        success_rate:
+          type:
+          - number
+          - 'null'
+          maximum: 1
+          minimum: 0
+        paid_calls_30d:
+          type: integer
+          minimum: 0
+        distinct_payers_30d:
+          type: integer
+          minimum: 0
+        tenure_days:
+          type: integer
+          minimum: 0
+        updated_at:
+          type: string
+          format: date-time
+      additionalProperties: false
+      type: object
+      required:
+      - score
+      - success_rate
+      - paid_calls_30d
+      - distinct_payers_30d
+      - tenure_days
+      - updated_at
+      description: 'kasgate-reputation-v1: `score` is null ("new") until 5 distinct payers and 20 counted calls.'
+    ResourceInfo:
+      additionalProperties: false
+      properties:
+        url:
+          maxLength: 4096
+          minLength: 1
+          type: string
+        description:
+          maxLength: 500
+          type:
+          - string
+          - 'null'
+        mimeType:
+          maxLength: 200
+          type:
+          - string
+          - 'null'
+      required:
+      - url
+      type: object
+    SellerInfo:
+      properties:
+        display_name:
+          type: string
+        reputation:
+          $ref: '#/components/schemas/Reputation'
+      additionalProperties: false
+      type: object
+      required:
+      - display_name
+      - reputation
+    SettlementExtensions:
+      additionalProperties: false
+      properties:
+        kaspa:
+          $ref: '#/components/schemas/KaspaSettlementExtension'
+        kasgate:
+          $ref: '#/components/schemas/KasGateSettlementExtension'
+      required:
+      - kaspa
+      - kasgate
+      type: object
+    TrialCallHeader:
+      additionalProperties: false
+      description: 'Body of the X-KasGate-Trial header: the nonce of a trial challenge and the buyer''s signature over it.'
+      properties:
+        nonce:
+          pattern: ^[0-9a-f]{32}$
+          type: string
+        signature:
+          pattern: ^[0-9a-f]{128}$
+          type: string
+      required:
+      - nonce
+      - signature
+      type: object
+    TrialCallRead:
+      properties:
+        id:
+          type: string
+          format: uuid
+        endpoint_id:
+          type: string
+          format: uuid
+        payer_address:
+          type: string
+        nonce:
+          type: string
+        status:
+          type: string
+          enum:
+          - used
+          - refunded
+        request_method:
+          type: string
+        request_path:
+          type: string
+        upstream_status_code:
+          type:
+          - integer
+          - 'null'
+        created_at:
+          type: string
+          format: date-time
+        refunded_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+      type: object
+      required:
+      - id
+      - endpoint_id
+      - payer_address
+      - nonce
+      - status
+      - request_method
+      - request_path
+      - upstream_status_code
+      - created_at
+      - refunded_at
+    TrialChallenge:
+      properties:
+        nonce:
+          type: string
+        message:
+          type: string
+        slug:
+          type: string
+        merchant_id:
+          type: string
+          format: uuid
+        payer_address:
+          type: string
+        method:
+          type: string
+        path:
+          type: string
+        body_hash:
+          type: string
+        free_trial_calls:
+          type: integer
+        calls_used:
+          type: integer
+        remaining:
+          type: integer
+        expires_at:
+          type: string
+          format: date-time
+      type: object
+      required:
+      - nonce
+      - message
+      - slug
+      - merchant_id
+      - payer_address
+      - method
+      - path
+      - body_hash
+      - free_trial_calls
+      - calls_used
+      - remaining
+      - expires_at
+    TrialChallengeRequest:
+      properties:
+        slug:
+          type: string
+          pattern: ^[a-z0-9](?:[a-z0-9-]{1,62}[a-z0-9])$
+        payer_address:
+          type: string
+        method:
+          type: string
+          enum:
+          - GET
+          - POST
+          - PUT
+          - PATCH
+          - DELETE
+        path:
+          type: string
+          maxLength: 2048
+          minLength: 3
+        body_hash:
+          type: string
+          pattern: ^(?:[0-9a-f]{64}|-)$
+          default: '-'
+      additionalProperties: false
+      type: object
+      required:
+      - slug
+      - payer_address
+      - method
+      - path
+      description: 'Ask for the challenge of ONE free trial call: same fields and rules as a prepaid debit challenge. `path`
+        is
+
+        the exact proxy path to be called incl. the query string; `body_hash` is prepaid_body_hash(body).'
+    TrialOffer:
+      additionalProperties: false
+      description: Body of the X-KasGate-Trial-Offer header on a 402 from an endpoint with free trial calls.
+      properties:
+        scheme:
+          const: kasgate-trial-v1
+          default: kasgate-trial-v1
+          type: string
+        freeTrialCalls:
+          maximum: 100
+          minimum: 1
+          type: integer
+        challengeUrl:
+          type: string
+        statusUrl:
+          type: string
+      required:
+      - freeTrialCalls
+      - challengeUrl
+      - statusUrl
+      type: object
+    TrialReceipt:
+      additionalProperties: false
+      description: Body of the X-KasGate-Trial-Receipt response header.
+      properties:
+        trialCallId:
+          format: uuid
+          type: string
+        nonce:
+          type: string
+        limit:
+          type: integer
+        remaining:
+          type: integer
+        status:
+          enum:
+          - used
+          - refunded
+          type: string
+      required:
+      - trialCallId
+      - nonce
+      - limit
+      - remaining
+      - status
+      type: object
+    TrialStatusRead:
+      properties:
+        slug:
+          type: string
+        merchant_id:
+          type: string
+          format: uuid
+        payer_address:
+          type: string
+        free_trial_calls:
+          type: integer
+        calls_used:
+          type: integer
+        remaining:
+          type: integer
+      type: object
+      required:
+      - slug
+      - merchant_id
+      - payer_address
+      - free_trial_calls
+      - calls_used
+      - remaining
+    ValidationError:
+      properties:
+        loc:
+          items:
+            type:
+            - string
+            - integer
+          type: array
+        msg:
+          type: string
+        type:
+          type: string
+        input: {}
+        ctx:
+          type: object
+      type: object
+      required:
+      - loc
+      - msg
+      - type
+    X402ErrorBody:
+      additionalProperties: false
+      description: Error body. On a 402 it also lists every way to pay in accepts[] (the same terms as the PAYMENT-REQUIRED
+        header, then the k402 kaspa-utxo offer, the kaspa-exact-v2 'exact' entry, and the prepaid / channel offers); k402
+        is set when a k402 offer is present. A rejected channel voucher is error=channel_payment_rejected with a reason and
+        the channel offer.
+      properties:
+        error:
+          enum:
+          - payment_required
+          - invalid_payment_header
+          - payment_replayed
+          - payment_expired
+          - payment_not_found
+          - underpaid
+          - invalid_fee_split
+          - wrong_network
+          - tx_rejected
+          - rpc_unavailable
+          - service_unavailable
+          - rate_limited
+          - price_unavailable
+          - endpoint_not_found
+          - method_not_allowed
+          - upstream_error
+          - invalid_exact_payment
+          - insufficient_balance
+          - prepaid_cap_exceeded
+          - trial_exhausted
+          - invalid_payer
+          - invalid_signature
+          - invalid_cursor
+          - invalid_status
+          - challenge_expired
+          - challenge_replayed
+          - refund_too_small
+          - refund_amount_required
+          - refund_already_open
+          - refund_not_found
+          - refund_not_cancellable
+          - refund_not_claimable
+          - refund_not_rejectable
+          - refund_closed
+          - invalid_payout
+          - payout_replayed
+          - payout_abandoned
+          - too_many_attempts
+          - private_not_enabled
+          - private_method_unsupported
+          - private_envelope_invalid
+          - private_addresses_exhausted
+          - channel_payment_rejected
+          type: string
+        message:
+          type: string
+        k402:
+          const: '0.2'
+          type:
+          - string
+          - 'null'
+        accepts:
+          items:
+            discriminator:
+              mapping:
+                exact: '#/components/schemas/ExactV2Requirements'
+                kasgate-channel-v1: '#/components/schemas/ChannelOffer'
+                kasgate-prepaid-v1: '#/components/schemas/PrepaidOffer'
+                kaspa-exact-v1: '#/components/schemas/PaymentRequired'
+                kaspa-utxo: '#/components/schemas/K402UtxoOffer'
+              propertyName: scheme
+            oneOf:
+            - $ref: '#/components/schemas/PaymentRequired'
+            - $ref: '#/components/schemas/K402UtxoOffer'
+            - $ref: '#/components/schemas/ExactV2Requirements'
+            - $ref: '#/components/schemas/PrepaidOffer'
+            - $ref: '#/components/schemas/ChannelOffer'
+          type:
+          - array
+          - 'null'
+        trial:
+          oneOf:
+          - $ref: '#/components/schemas/TrialOffer'
+          - type: 'null'
+        extensions:
+          additionalProperties: true
+          type:
+          - object
+          - 'null'
+        reason:
+          type: string
+          description: 'Only with error=channel_payment_rejected: the machine-readable rejection reason.'
+      required:
+      - error
+      - message
+      type: object
+    ZkReceiptBatchProof:
+      type: object
+      description: 'OFFLINE research artifact (research/zk-receipts, Phase 4A PR 8, Kaspa Testnet-10 trial). NOT served by
+        any gateway operation. A Groth16 (BN254) proof that the batch root commits to n receipt digests (digest = SHA-256
+        of a receipt''s JCS signed bytes, 1 <= n <= 8). It does NOT prove the receipts are genuine (verify each kasgate-receipt-v1
+        signature separately) and says nothing about payments. The trusted setup is a single-party trial ceremony: do not
+        rely on it outside the trial.'
+      properties:
+        case:
+          type: string
+          description: fixture name
+        n:
+          type: integer
+          minimum: 1
+          maximum: 8
+        batch_root:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+          description: SHA-256('kasgate-zk-receipts-v1' || u8(n) || merkle_root)
+        root_fe:
+          type: string
+          pattern: ^[0-9]+$
+          description: batch_root as a big-endian integer mod 2^253 (first Groth16 public input)
+        public_inputs_fr_le:
+          type: array
+          minItems: 2
+          maxItems: 2
+          items:
+            type: string
+            pattern: ^[0-9a-f]{64}$
+          description: '[root, n] as 32-byte little-endian BN254 field elements, hex'
+        proof_gnark_hex:
+          type: string
+          pattern: ^[0-9a-f]+$
+        proof_ark_hex:
+          type: string
+          pattern: ^[0-9a-f]{256}$
+          description: 128-byte arkworks-compressed proof (A G1 | B G2 | C G1)
+        vk_ark_sha256:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+      required:
+      - n
+      - batch_root
+      - root_fe
+      - public_inputs_fr_le
+      - proof_ark_hex
+      - vk_ark_sha256
+      additionalProperties: false
+      x-kasgate-status: research-trial-offline
