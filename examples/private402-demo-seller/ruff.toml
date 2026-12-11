@@ -1,0 +1,6 @@
+# Same rules as examples/kaspa-node-provider/relay.
+line-length = 120
+target-version = "py312"
+
+[lint]
+select = ["E", "F", "I", "B", "UP"]
