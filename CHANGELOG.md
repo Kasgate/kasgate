@@ -16,6 +16,8 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
 - MCP server: `gatekeeper_network_status`, `gatekeeper_fee_estimate`, `gatekeeper_address_summary`,
   `gatekeeper_tx_summary`, `gatekeeper_health` and `gatekeeper_route`, calling `GATEKEEPER_BASE_URL`. Addresses must
   be checksummed `kaspatest:` addresses and transaction ids 64 lowercase hex characters before anything is sent.
+  The tools call the `/v1/gatekeeper/...` paths, and `gatekeeper_route` forwards an optional `purpose`
+  (default `gatekeeper_route`, 1..200 characters, not blank) so its payload matches `RouteRequest` field for field.
 
 ### Fixed: a Cloudflare challenge or block page after payment is a failed delivery (testnet-10)
 
