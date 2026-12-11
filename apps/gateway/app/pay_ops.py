@@ -127,6 +127,9 @@ CSV_COLUMNS: Final = (
     "refunded_kas",
     "refunded_usd",
     "refund_tx_hashes",
+    "demo",
+    "merchant_authenticated",
+    "settlement_mode",
 )
 _FORMULA_TRIGGERS: Final = ("=", "+", "-", "@", "\t", "\r")
 
@@ -290,6 +293,8 @@ def _json(content: Any, status_code: int = 200) -> JSONResponse:
 
 _EPOCH_SECONDS_RE: Final = re.compile(r"[0-9]{1,12}")
 _MAX_EPOCH_SECONDS: Final = 253_402_300_799  # 9999-12-31T23:59:59Z
+_MIN_TS_YEAR: Final = 1970  # after normalising to UTC (an offset can push 0001/9999 out of range)
+_MAX_TS_YEAR: Final = 9999
 
 
 def _parse_ts(raw: str | None, name: str) -> datetime | None:
@@ -304,9 +309,12 @@ def _parse_ts(raw: str | None, name: str) -> datetime | None:
         return datetime.fromtimestamp(int(text), UTC)
     try:
         value = datetime.fromisoformat(text.replace("Z", "+00:00"))
-    except ValueError:
+        value = (value if value.tzinfo is not None else value.replace(tzinfo=UTC)).astimezone(UTC)
+    except (OverflowError, ValueError):
         raise invalid from None
-    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+    if not _MIN_TS_YEAR <= value.year <= _MAX_TS_YEAR:
+        raise invalid
+    return value
 
 
 def _filters(
@@ -907,7 +915,7 @@ def csv_safe(value: object) -> str:
 
 
 async def _export_rows(
-    maker: async_sessionmaker[AsyncSession], where: Sequence[ColumnElement[bool]]
+    maker: async_sessionmaker[AsyncSession], where: Sequence[ColumnElement[bool]], *, with_summary: bool = True
 ) -> tuple[list[PayOrder], dict[uuid.UUID, list[PayRefund]], dict[str, Any], bool]:
     """The rows (at most EXPORT_ROW_LIMIT), their refunds, the summary, and whether more rows matched (truncated)."""
     limit = EXPORT_ROW_LIMIT
@@ -938,7 +946,7 @@ async def _export_rows(
             ).scalars()
             for refund in rows:
                 refunds[refund.pay_order_id].append(refund)
-        summary = await _summary(db, where)
+        summary = await _summary(db, where) if with_summary else {}
     return orders, refunds, summary, truncated
 
 
@@ -965,6 +973,9 @@ def csv_row(order: PayOrder, refunds: Sequence[PayRefund]) -> list[str]:
         kas_str(order.refunded_sompi),
         _usd(order.refunded_usd),
         hashes,
+        "true" if order.demo else "false",
+        "true" if order.merchant_authenticated else "false",
+        order.settlement_mode,
     ]
     return [csv_safe(value) for value in values]
 
@@ -982,7 +993,7 @@ async def export_csv(
         where = _filters(merchant, status, order_id, from_ts, to_ts)
     except PayApiError as exc:
         return exc.response()
-    orders, refunds, _summary_unused, truncated = await _export_rows(maker, where)
+    orders, refunds, _, truncated = await _export_rows(maker, where, with_summary=False)
     buffer = io.StringIO()
     writer = csv.writer(buffer, lineterminator="\r\n", quoting=csv.QUOTE_MINIMAL)
     writer.writerow(CSV_COLUMNS)

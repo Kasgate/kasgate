@@ -1420,3 +1420,29 @@ async def test_slashable_vault_whose_utxo_is_spent_leaves_the_slashable_listing(
     assert [v["vault_id"] for v in listed["vaults"]] == [vault["vault_id"]]
     h.lookup.spend(vault["funding_txid"], vault["funding_index"])
     assert (await h.get("/v1/covenants/staking?status=slashable")).json()["vaults"] == []
+
+
+async def test_slash_proof_rechecks_the_live_utxo_without_a_prior_read(h: Harness) -> None:
+    """L3: a vault spent on chain but not yet re-read must not flip to slashable via the slash proof."""
+    vault = await h.stake("slash-live", slug="slash-live")
+    h.lookup.spend(vault["funding_txid"], vault["funding_index"])
+    slash = h.slash_body("slash-live", b"\x01" * 32, b"\x02" * 32, b"\x03" * 32)
+    response = await h.post(f"/v1/covenants/staking/{vault['vault_id']}/slash-proof", slash)
+    assert (response.status_code, error_of(response)) == (409, "vault_spent")
+    stored = json.loads(await h.redis.get(cr.STAKING_PREFIX + vault["vault_id"]))
+    assert (stored["status"], stored["funding_verified"], stored["fraud_proof"]) == ("spent", False, None)
+    assert (await h.get("/v1/covenants/staking?status=slashable")).json()["vaults"] == []
+
+
+@pytest.mark.parametrize("mode", ["lookup_error", "no_index"])
+async def test_slash_proof_fails_closed_when_the_node_is_unavailable(h: Harness, mode: str) -> None:
+    vault = await h.stake("slash-down", slug="slash-down")
+    if mode == "lookup_error":
+        h.lookup.error = ConnectionError("node down")
+    else:
+        h.app.dependency_overrides[get_covenants_utxo_index] = lambda: None
+    slash = h.slash_body("slash-down", b"\x01" * 32, b"\x02" * 32, b"\x03" * 32)
+    response = await h.post(f"/v1/covenants/staking/{vault['vault_id']}/slash-proof", slash)
+    assert (response.status_code, error_of(response)) == (503, "funding_lookup_unavailable")
+    stored = json.loads(await h.redis.get(cr.STAKING_PREFIX + vault["vault_id"]))
+    assert (stored["status"], stored["fraud_proof"]) == ("active", None)  # untouched, never slashable

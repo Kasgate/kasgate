@@ -203,6 +203,7 @@ from app.security import (
     RATE_LIMIT_UNPAID_PROXY,
     SelfFeedRejectedError,
     UpstreamTargetForbiddenError,
+    allow_own_ip,
     auth_domain,
     build_self_feed_client,
     check_upstream_target,
@@ -529,6 +530,8 @@ class PreparedUpstream:
     # True only for a URL that self_feed_target rewrote to the gateway's own loopback /internal/feeds/*. Such a call
     # goes through the dedicated loopback client instead of the SSRF-guarded upstream client (which refuses loopback).
     self_feed: bool = False
+    # True only for an admin-flagged merchant's endpoint: its call may connect to the gateway's own public IP(s).
+    own_ip_allowed: bool = False
 
 
 class RequestRejectedError(Exception):
@@ -641,7 +644,13 @@ async def _prepare_upstream(request: Request, endpoint: Endpoint, path_suffix: s
         request_target(request.scope),
         encrypted=encrypted_flag(request.headers.getlist(HEADER_ENCRYPTED)),
     )
-    return PreparedUpstream(url=url, headers=headers, body=body, self_feed=own_feed is not None)
+    return PreparedUpstream(
+        url=url,
+        headers=headers,
+        body=body,
+        self_feed=own_feed is not None,
+        own_ip_allowed=is_upstream_admin(endpoint.merchant_id, settings),
+    )
 
 
 # ---------------------------------------------------------------- upstream call
@@ -704,7 +713,8 @@ def _cf_ray(headers: httpx.Headers) -> str:
 
 async def _call_upstream(client: httpx.AsyncClient, method: str, prepared: PreparedUpstream) -> UpstreamResult:
     if not prepared.self_feed:
-        return await _call_upstream_with(client, method, prepared)
+        with allow_own_ip(prepared.own_ip_allowed):
+            return await _call_upstream_with(client, method, prepared)
     settings = get_settings()
     if not is_self_feed_request_url(prepared.url, settings.self_feed_port):
         raise UpstreamFailedError("upstream request failed: not a self-feed URL")

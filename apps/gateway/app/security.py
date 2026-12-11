@@ -10,7 +10,9 @@ import re
 import secrets
 import socket
 import uuid
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Final, Literal, cast
@@ -335,6 +337,22 @@ class UpstreamBlockedError(Exception):
     """Raised when an upstream host resolves to a non-public address."""
 
 
+# Whether the current upstream call may connect to the gateway's own public IP(s) (GATEWAY_PUBLIC_IPS). Only an
+# admin-flagged merchant's call sets it (see allow_own_ip); everything else, webhooks included, is refused AT CONNECT
+# TIME on the very addresses the socket is opened to, so a DNS answer that flips between the request-time check and the
+# connect (rebinding) cannot reach the gateway itself.
+_own_ip_allowed: ContextVar[bool] = ContextVar("kasgate_own_ip_allowed", default=False)
+
+
+@contextmanager
+def allow_own_ip(allowed: bool) -> Iterator[None]:
+    token = _own_ip_allowed.set(allowed)
+    try:
+        yield
+    finally:
+        _own_ip_allowed.reset(token)
+
+
 async def _getaddrinfo(host: str, port: int) -> list[tuple[Any, Any, Any, Any, tuple[Any, ...]]]:
     """DNS lookup seam: the one place the upstream guard talks to the resolver (replaced in tests)."""
     loop = asyncio.get_running_loop()
@@ -352,10 +370,13 @@ async def resolve_public_address(host: str, port: int) -> str:
     except socket.gaierror as exc:
         raise UpstreamBlockedError(f"cannot resolve upstream host {host!r}") from exc
     addresses: list[str] = []
+    own = frozenset() if _own_ip_allowed.get() else own_ips()
     for info in infos:
         address = str(info[4][0]).split("%", 1)[0]
         if is_forbidden_ip(ipaddress.ip_address(address)):
             raise UpstreamBlockedError(f"upstream host {host!r} resolves to a non-public address")
+        if own and _is_own_ip(address, own):
+            raise UpstreamBlockedError(f"upstream host {host!r} resolves to this gateway's own public IP")
         addresses.append(address)
     if not addresses:
         raise UpstreamBlockedError(f"upstream host {host!r} has no addresses")

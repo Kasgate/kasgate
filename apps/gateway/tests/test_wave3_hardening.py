@@ -488,3 +488,46 @@ async def test_n6_endpoint_api_allows_self_feed_and_admin_flagged(
         "/v1/endpoints", json=_payload("https://gw-kasgate.dagvault.io/_gatekeeper/"), headers=_bearer(seeded)
     )
     assert flagged.status_code == 201, flagged.text
+
+
+# ---------------------------------------------------------------- Round 1 QA L2: own-IP guard at connect time
+
+
+async def test_guarded_transport_refuses_a_rebinding_hostname_at_connect_time(
+    override_settings: SettingsOverride, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The request-time check saw a public answer; the connect-time lookup answers with the gateway's own IP."""
+    override_settings(gateway_public_ips=json.dumps([OWN_IP]))
+    answers = {"rebind.example": OWN_IP, "fine.example": "93.184.216.34"}
+
+    async def fake_getaddrinfo(host: str, port: int) -> list[tuple[Any, Any, Any, Any, tuple[Any, ...]]]:
+        return [(None, None, None, None, (answers[host], port))]
+
+    monkeypatch.setattr(security, "_getaddrinfo", fake_getaddrinfo)
+    async with httpx.AsyncClient(transport=security.GuardedTransport(), follow_redirects=False) as client:
+        with pytest.raises(httpx.ConnectError, match="own public IP"):
+            await client.get("http://rebind.example/")
+    with pytest.raises(security.UpstreamBlockedError, match="own public IP"):
+        await security.resolve_public_address("rebind.example", 80)
+    assert await security.resolve_public_address("fine.example", 80) == "93.184.216.34"
+
+
+async def test_only_admin_flagged_calls_may_connect_to_the_own_ip(
+    override_settings: SettingsOverride, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    admin = uuid.uuid4()
+    override_settings(gateway_public_ips=json.dumps([OWN_IP]), upstream_admin_merchant_ids=json.dumps([str(admin)]))
+
+    async def fake_getaddrinfo(host: str, port: int) -> list[tuple[Any, Any, Any, Any, tuple[Any, ...]]]:
+        address = OWN_IP if host == "admin.example" else "93.184.216.34"
+        return [(None, None, None, None, (address, port))]
+
+    monkeypatch.setattr(security, "_getaddrinfo", fake_getaddrinfo)
+    with security.allow_own_ip(True):
+        assert await security.resolve_public_address("admin.example", 443) == OWN_IP
+    with pytest.raises(security.UpstreamBlockedError):  # the allowance is scoped to the call
+        await security.resolve_public_address("admin.example", 443)
+    plain = await _prepare_upstream(_request(), _endpoint("https://fine.example/api"), "")
+    assert plain.own_ip_allowed is False
+    flagged = await _prepare_upstream(_request(), _endpoint("https://admin.example/api", admin), "")
+    assert flagged.own_ip_allowed is True

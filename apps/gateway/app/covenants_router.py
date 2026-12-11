@@ -1057,11 +1057,22 @@ async def staking_slash_proof(
     request: Request,
     redis: Annotated[Redis, Depends(get_redis)],
     treasury: Annotated[str, Depends(get_covenants_treasury)],
+    node: Annotated[UtxoIndex | None, Depends(get_covenants_utxo_index)],
 ) -> JSONResponse:
     """Permissionless: anyone may submit two different payloads for one epoch that the node signed."""
     _valid_id(_STAKING_ID_RE, vault_id, "vault")
     body = await parse_body(request, SlashProofRequest)
     key = f"{STAKING_PREFIX}{vault_id}"
+    # A verified vault flips to slashable only while its funding output is STILL unspent in the node's UTXO index,
+    # re-checked here (not just on reads): a spent one is demoted to "spent" and the proof is rejected; an unavailable
+    # node fails closed (503) and the vault stays untouched.
+    existing = await _load(redis, key, StakingVault)
+    if existing is None:
+        raise _not_found("vault")
+    if existing.funding_verified and existing.status == "active":
+        existing = await _refresh_liveness(redis, node, existing)
+        if existing.status == "spent":
+            raise CovenantApiError(409, "vault_spent", "this staking vault's funding output is already spent")
     expected_slash_spk = await _crypto(cov.tn10_slash_script_public_key, address=treasury)
     async with exclusive(redis, f"staking:{vault_id}"):
         vault = await _load(redis, key, StakingVault)

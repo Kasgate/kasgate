@@ -595,16 +595,124 @@ async def test_authenticated_sessions_record_merchant_authenticated_true(
     assert order["merchant_authenticated"] is True
 
 
-async def test_settled_unauthenticated_demo_sandbox_checkout_is_persisted(
+async def _assert_not_in_books(
+    pay: PayHarness,
+    maker: async_sessionmaker[AsyncSession],
+    merchant_id: str,
+    auth: dict[str, str],
+    session_id: str,
+) -> None:
+    """The session settled in Redis only: no row, nothing in orders / exports, and the merchant got no webhook."""
+    assert await _order_row(maker, session_id) is None
+    assert (await pay.client.get(f"/v1/pay/orders/{session_id}", headers=auth)).status_code == 404
+    listing = (await pay.client.get("/v1/pay/orders", headers=auth)).json()
+    assert listing["total"] == 0 and listing["orders"] == [] and listing["summary"]["gross_usd"] == "0.00"
+    assert session_id not in (await pay.client.get("/v1/pay/export.csv", headers=auth)).text
+    assert (await pay.client.get("/v1/pay/export.json", headers=auth)).json()["orders"] == []
+    assert await _events(maker, merchant_id) == []
+
+
+async def test_unauthenticated_demo_sandbox_checkout_never_touches_a_merchants_books(
     pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession]
 ) -> None:
+    """M1: merchant_id is public (auto.js embeds), so a keyless demo settle must not inject orders or webhooks."""
     merchant_id, auth = await _merchant(pay, sessionmaker, "ops-autojs-demo")
     session = await pay.create(merchant_id=merchant_id, demo=True)
-    assert await _order_row(sessionmaker, session["session_id"]) is None
     settled = (await pay.confirm(session["session_id"], {"sandbox_simulate": True})).json()
-    row = await _order_row(sessionmaker, session["session_id"])
-    assert row is not None and row.demo is True and row.merchant_authenticated is False
-    assert row.settlement_mode == "tn10_sandbox" and settled["settlement_mode"] == "tn10_sandbox"
+    assert settled["status"] == "settled" and settled["settlement_mode"] == "tn10_sandbox"
+    stored = (await pay.client.get(f"/v1/pay/sessions/{session['session_id']}")).json()
+    assert stored["status"] == "settled"  # the public demo flow still works from Redis
+    await _assert_not_in_books(pay, sessionmaker, merchant_id, auth, session["session_id"])
+
+
+async def test_unauthenticated_l1_kas_paying_an_attackers_address_is_not_persisted(
+    pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    merchant_id, auth = await _merchant(pay, sessionmaker, "ops-attacker-addr")
+    session = await pay.create(
+        merchant_id=merchant_id, settlement_address=OTHER_ADDRESS, customer_refund_address=OTHER_ADDRESS
+    )
+    assert session["settlement_address"] == OTHER_ADDRESS != MERCHANT_ADDRESS
+    settled = (await pay.confirm(session["session_id"], {"txid": pay.pay(session, "ops-attacker-pay")})).json()
+    assert settled["status"] == "settled" and settled["settlement_mode"] == "l1"
+    await _assert_not_in_books(pay, sessionmaker, merchant_id, auth, session["session_id"])
+
+
+async def test_unauthenticated_stablecoin_checkout_is_not_persisted_and_fires_no_webhook(
+    pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    merchant_id, auth = await _merchant(pay, sessionmaker, "ops-anon-usdc")
+    session = await pay.create(
+        merchant_id=merchant_id, settlement_asset="USDC", settlement_chain="base", settlement_address=EVM_INPUT
+    )
+    settled = (await pay.confirm(session["session_id"], {"txid": pay.pay(session, "ops-anon-usdc-pay")})).json()
+    assert settled["status"] == "settled" and settled["settlement_asset"] == "USDC"
+    await _assert_not_in_books(pay, sessionmaker, merchant_id, auth, session["session_id"])
+
+
+async def test_unauthenticated_l1_kas_to_the_merchants_own_address_is_labelled_in_every_export(
+    pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    merchant_id, auth = await _merchant(pay, sessionmaker, "ops-anon-own")
+    session = await pay.create(merchant_id=merchant_id, settlement_address=MERCHANT_ADDRESS)
+    sid = session["session_id"]
+    assert (await pay.confirm(sid, {"txid": pay.pay(session, "ops-anon-own-pay")})).status_code == 200
+    row = await _order_row(sessionmaker, sid)
+    assert row is not None and row.merchant_authenticated is False and row.demo is False
+    assert await _events(sessionmaker, merchant_id) == ["pay.kas_confirmed", "pay.reconciled"]
+    csv_rows = list(csv.DictReader(io.StringIO((await pay.client.get("/v1/pay/export.csv", headers=auth)).text)))
+    assert [r["session_id"] for r in csv_rows] == [sid]
+    assert (csv_rows[0]["demo"], csv_rows[0]["merchant_authenticated"], csv_rows[0]["settlement_mode"]) == (
+        "false",
+        "false",
+        "l1",
+    )
+    exported = (await pay.client.get("/v1/pay/export.json", headers=auth)).json()
+    assert exported["orders"][0]["merchant_authenticated"] is False
+
+
+async def test_authenticated_demo_orders_stay_visible_and_labelled(
+    pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    merchant_id, auth = await _merchant(pay, sessionmaker, "ops-auth-demo")
+    session = await _order_session(pay, merchant_id, auth, demo=True)
+    sid = session["session_id"]
+    assert (await pay.confirm(sid, {"sandbox_simulate": True})).status_code == 200
+    row = await _order_row(sessionmaker, sid)
+    assert row is not None and row.demo is True and row.merchant_authenticated is True
+    listing = (await pay.client.get("/v1/pay/orders", headers=auth)).json()
+    assert [(o["session_id"], o["demo"], o["settlement_mode"]) for o in listing["orders"]] == [
+        (sid, True, "tn10_sandbox")
+    ]
+    csv_rows = list(csv.DictReader(io.StringIO((await pay.client.get("/v1/pay/export.csv", headers=auth)).text)))
+    assert [(r["session_id"], r["demo"], r["merchant_authenticated"], r["settlement_mode"]) for r in csv_rows] == [
+        (sid, "true", "true", "tn10_sandbox")
+    ]
+    exported = (await pay.client.get("/v1/pay/export.json", headers=auth)).json()
+    assert [(o["session_id"], o["demo"]) for o in exported["orders"]] == [(sid, True)]
+
+
+def test_csv_appends_demo_authentication_and_settlement_mode_after_the_original_columns() -> None:
+    assert CSV_COLUMNS[19] == "refund_tx_hashes"
+    assert CSV_COLUMNS[20:] == ("demo", "merchant_authenticated", "settlement_mode")
+    assert len(CSV_COLUMNS) == 23
+
+
+@pytest.mark.parametrize("path", ["/v1/pay/orders", "/v1/pay/export.csv", "/v1/pay/export.json"])
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("from_ts", "0001-01-01T00:00:00+05:00"),
+        ("to_ts", "9999-12-31T23:59:59-05:00"),
+        ("from_ts", "1960-01-01"),
+    ],
+)
+async def test_out_of_range_timestamps_are_422_not_500(
+    pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession], path: str, name: str, value: str
+) -> None:
+    _, auth = await _merchant(pay, sessionmaker, "ops-ts-range")
+    response = await pay.client.get(path, params={name: value}, headers=auth)
+    assert (response.status_code, response.json()["error"]) == (422, "invalid_request")
 
 
 async def test_unregistered_merchant_ids_settle_without_touching_pay_orders(
@@ -668,8 +776,8 @@ async def test_persistence_failure_returns_503_and_never_marks_redis_settled(
 async def test_a_transient_persistence_error_is_retried_once(
     pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    merchant_id, _auth = await _merchant(pay, sessionmaker, "ops-persist-retry")
-    session = await pay.create(merchant_id=merchant_id, demo=True)
+    merchant_id, auth = await _merchant(pay, sessionmaker, "ops-persist-retry")
+    session = await _order_session(pay, merchant_id, auth, demo=True)
     real_write = pay_orders._write_order
     calls: list[int] = []
 

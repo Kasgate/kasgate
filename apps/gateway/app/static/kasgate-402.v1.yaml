@@ -1462,7 +1462,7 @@ paths:
       - pay
       operationId: listPayOrders
       summary: List KasGate Pay orders
-      description: 'The authenticated merchant''s own orders (sessions created with its API key, plus settled auto.js checkouts of its merchant_id; see merchant_authenticated), newest first, with totals over the whole filtered set. Cache-Control no-store.'
+      description: 'The authenticated merchant''s own orders (sessions created with its API key, demo test orders included and labelled by demo/settlement_mode, plus real L1 KAS auto.js checkouts that paid the merchant''s own registered kaspa_address; see merchant_authenticated. Unauthenticated demo/sandbox and stablecoin sessions, or any paying another address, are never recorded here), newest first, with totals over the whole filtered set. Cache-Control no-store.'
       security:
       - MerchantBearer: []
       parameters:
@@ -1794,7 +1794,7 @@ paths:
           type: string
       responses:
         '200':
-          description: 'CSV columns: timestamp_utc,session_id,order_id,invoice_id,reconciliation_status,asset_rail,gross_fiat_usd,kas_amount,kas_usd_spot_rate,platform_fee_kas,platform_fee_usd,net_settlement_kas,net_settlement_usd,kas_tx_id,settlement_tx_hash,receipt_id,refund_count,refunded_kas,refunded_usd,refund_tx_hashes'
+          description: 'CSV columns: timestamp_utc,session_id,order_id,invoice_id,reconciliation_status,asset_rail,gross_fiat_usd,kas_amount,kas_usd_spot_rate,platform_fee_kas,platform_fee_usd,net_settlement_kas,net_settlement_usd,kas_tx_id,settlement_tx_hash,receipt_id,refund_count,refunded_kas,refunded_usd,refund_tx_hashes,demo,merchant_authenticated,settlement_mode (the last three appended after the original 20 columns; demo and merchant_authenticated are true|false, settlement_mode is l1 or tn10_sandbox)'
           content:
             text/csv:
               schema:
@@ -4710,7 +4710,7 @@ components:
       type: object
     PayOrder:
       additionalProperties: false
-      description: A persisted KasGate Pay order (a session created with the merchant's API key, or a SETTLED session of a registered merchant_id; merchant_authenticated tells which). Fee and net figures are accounting only; the gateway never holds funds.
+      description: A persisted KasGate Pay order (a session created with the merchant's API key, or a SETTLED real L1 KAS session that paid the registered merchant's own kaspa_address; merchant_authenticated tells which). Fee and net figures are accounting only; the gateway never holds funds.
       properties:
         merchant_authenticated:
           type: boolean

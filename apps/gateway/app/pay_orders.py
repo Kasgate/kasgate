@@ -231,16 +231,29 @@ class OrderPersistenceError(Exception):
 def order_merchant_uuid(session: "PaySession", *, settled_write: bool = False) -> uuid.UUID | None:
     """The merchant UUID a session may be persisted under (None: never persisted).
 
-    Authenticated sessions (merchant API key at creation) are the merchant's books from the start. A session without a
-    key is persisted only once SETTLED (`settled_write`: its payment verified on L1 or TN10 sandbox settled), so
-    unauthenticated pending sessions cannot fill the table. Either way merchant_id must be a UUID (existence in
-    `merchants` is checked in the same transaction as the write)."""
-    if not session.merchant_authenticated and not (settled_write and session.status == "settled"):
+    Authenticated sessions (merchant API key at creation) are the merchant's books from the start (demo test orders
+    included, labelled). An UNauthenticated session (the public auto.js embed: merchant_id is public) is persisted
+    only once SETTLED by a REAL direct-KAS L1 payment (never demo / sandbox, never a stablecoin rail), and only if it
+    paid the merchant's own registered kaspa_address (checked against the merchants table in _write_order), so a
+    caller who merely knows a merchant UUID can never inject orders or webhooks into that merchant's books.
+    merchant_id must be a UUID."""
+    if not session.merchant_authenticated and not (
+        settled_write
+        and session.status == "settled"
+        and not session.demo
+        and session.settlement_asset == "KAS"
+        and session.settlement_mode == SETTLEMENT_MODE_L1
+        and session.kas_tx_id is not None
+    ):
         return None
     try:
         return uuid.UUID(session.merchant_id)
     except ValueError:
         return None
+
+
+def _same_address(left: str | None, right: str | None) -> bool:
+    return left is not None and right is not None and left.strip().lower() == right.strip().lower()
 
 
 def _dt(value: str | None) -> datetime | None:
@@ -341,8 +354,13 @@ async def _write_order(
         where=PayOrder.merchant_id == merchant_uuid,
     )
     async with maker() as db:
-        known = (await db.execute(select(Merchant.id).where(Merchant.id == merchant_uuid))).scalar_one_or_none()
-        if known is None:
+        registered = (
+            await db.execute(select(Merchant.kaspa_address).where(Merchant.id == merchant_uuid))
+        ).one_or_none()
+        if registered is None:
+            return False
+        if not session.merchant_authenticated and not _same_address(session.settlement_address, registered[0]):
+            # An unauthenticated session paying anyone but the merchant's own address is not that merchant's order.
             return False
         await db.execute(statement)
         await db.flush()
