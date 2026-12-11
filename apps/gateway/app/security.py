@@ -417,21 +417,50 @@ class _GuardedNetworkBackend(httpcore.AsyncNetworkBackend):
         await self._inner.sleep(seconds)
 
 
-class GuardedTransport(httpx.AsyncHTTPTransport):
-    """httpx transport whose TCP connections only ever go to public IP addresses."""
+class _GuardedPoolTransport(httpx.AsyncHTTPTransport):
+    """One guarded httpx transport: its own connection pool backed by its own guarded network backend."""
 
-    def __init__(self, limits: httpx.Limits | None = None) -> None:
-        effective = limits or httpx.Limits(max_connections=200, max_keepalive_connections=50)
-        super().__init__(limits=effective, retries=0, http2=False)
+    def __init__(self, limits: httpx.Limits) -> None:
+        super().__init__(limits=limits, retries=0, http2=False)
         self._pool = httpcore.AsyncConnectionPool(
             ssl_context=httpx.create_ssl_context(),
-            max_connections=effective.max_connections,
-            max_keepalive_connections=effective.max_keepalive_connections,
-            keepalive_expiry=effective.keepalive_expiry,
+            max_connections=limits.max_connections,
+            max_keepalive_connections=limits.max_keepalive_connections,
+            keepalive_expiry=limits.keepalive_expiry,
             http1=True,
             http2=False,
             network_backend=_GuardedNetworkBackend(),
         )
+
+
+class GuardedTransport(httpx.AsyncBaseTransport):
+    """httpx transport whose TCP connections only ever go to public IP addresses.
+
+    Idle keep-alive connections are pooled by origin (scheme, host, port), and a pooled connection is reused without
+    calling `connect_tcp`, so the connect-time own-IP check would not run on it. Admin-flagged calls
+    (`allow_own_ip(True)`) may legitimately open connections to the gateway's own public IP(s). To stop a later
+    non-admin call to the same origin from riding such an idle socket, each privilege level gets its own pool:
+    requests are routed to the admin pool or the default pool by the current `allow_own_ip` context, so a non-admin
+    request can only ever reuse connections that were themselves opened under the non-admin (own-IP refused) check.
+    """
+
+    def __init__(self, limits: httpx.Limits | None = None) -> None:
+        effective = limits or httpx.Limits(max_connections=200, max_keepalive_connections=50)
+        self._default_transport = _GuardedPoolTransport(effective)
+        self._admin_transport = _GuardedPoolTransport(effective)
+
+    def _pool_for_call(self) -> httpx.AsyncHTTPTransport:
+        return self._admin_transport if _own_ip_allowed.get() else self._default_transport
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        return await self._pool_for_call().handle_async_request(request)
+
+    async def aclose(self) -> None:
+        """Close both pools; the second is closed even if closing the first fails."""
+        try:
+            await self._default_transport.aclose()
+        finally:
+            await self._admin_transport.aclose()
 
 
 WEBHOOK_MAX_CONNECTIONS = 50
