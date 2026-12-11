@@ -1,0 +1,68 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { formatNumericSompiAsKas, offlineHealthFeed, parsePublicHealthFeed, spendUtilizationPct } from "./gatekeeper.ts";
+
+const VALID_FEED = {
+  status: "healthy",
+  network: "kaspa:testnet-10",
+  updated_at: "2026-12-11T08:00:00Z",
+  canary_interval_seconds: 60,
+  uptime_24h_pct: 99.85,
+  spend_today_sompi: 240_000_000,
+  daily_cap_sompi: 1_000_000_000,
+  last_24h_runs: 1440,
+  checks: [
+    {
+      target: "/v1/gatekeeper/l1/network",
+      kind: "l1",
+      ok: true,
+      latency_ms: 142,
+      status_code: 200,
+      payment_mode: "on-chain",
+      amount_sompi: 60_000_000,
+      checked_at: "2026-12-11T07:59:30Z",
+      error: null,
+    },
+  ],
+};
+
+test("offlineHealthFeed matches the PublicHealthFeed contract", () => {
+  const fixed = new Date("2026-12-11T08:00:00.000Z");
+  const feed = offlineHealthFeed(fixed);
+  assert.equal(feed.status, "offline");
+  assert.equal(feed.network, "kaspa:testnet-10");
+  assert.equal(feed.updated_at, "2026-12-11T08:00:00.000Z");
+  assert.equal(feed.uptime_24h_pct, 0);
+  assert.equal(feed.spend_today_sompi, 0);
+  assert.equal(feed.daily_cap_sompi, 0);
+  assert.equal(feed.last_24h_runs, 0);
+  assert.deepEqual(feed.checks, []);
+  assert.deepEqual(parsePublicHealthFeed(feed), feed);
+});
+
+test("parsePublicHealthFeed accepts a valid feed and normalizes fields", () => {
+  const parsed = parsePublicHealthFeed(VALID_FEED);
+  assert.ok(parsed);
+  assert.equal(parsed.status, "healthy");
+  assert.equal(parsed.uptime_24h_pct, 99.85);
+  assert.equal(parsed.checks.length, 1);
+  assert.equal(parsed.checks[0].target, "/v1/gatekeeper/l1/network");
+  assert.equal(parsed.checks[0].error, null);
+});
+
+test("parsePublicHealthFeed rejects non-testnet, unknown status, or malformed checks", () => {
+  assert.equal(parsePublicHealthFeed(null), null);
+  assert.equal(parsePublicHealthFeed({ ...VALID_FEED, network: "kaspa:mainnet" }), null);
+  assert.equal(parsePublicHealthFeed({ ...VALID_FEED, status: "unknown" }), null);
+  assert.equal(parsePublicHealthFeed({ ...VALID_FEED, spend_today_sompi: -1 }), null);
+  assert.equal(parsePublicHealthFeed({ ...VALID_FEED, checks: [{ target: "", kind: "l1", ok: true, latency_ms: 10, status_code: 200, payment_mode: "on-chain", amount_sompi: 0, checked_at: "2026-12-11T08:00:00Z" }] }), null);
+});
+
+test("spendUtilizationPct and formatNumericSompiAsKas handle edge cases", () => {
+  assert.equal(spendUtilizationPct(240_000_000, 1_000_000_000), 24);
+  assert.equal(spendUtilizationPct(1_500_000_000, 1_000_000_000), 100);
+  assert.equal(spendUtilizationPct(100, 0), 0);
+  assert.equal(formatNumericSompiAsKas(60_000_000), "0.60");
+  assert.equal(formatNumericSompiAsKas(0), "0.00");
+  assert.equal(formatNumericSompiAsKas(-5), "0.00");
+});

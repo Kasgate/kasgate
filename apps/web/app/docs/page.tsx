@@ -14,6 +14,7 @@ const GUIDES: { href: string; title: string; body: string }[] = [
   { href: "/docs/metered-pricing", title: "Metered pricing", body: "Charge for what each call actually uses, up to a maximum you set." },
   { href: "/docs/private-402", title: "Private 402", body: "Encrypt request and response bodies between buyer and seller, so KasGate only relays ciphertext." },
   { href: "/docs/zk-receipts", title: "ZK receipts", body: "A research trial that commits a batch of receipts to one Merkle root and proves it on testnet-10." },
+  { href: "/docs/gatekeeper", title: "GateKeeper", body: "Paid Kaspa L1 intelligence endpoints, autonomous smart router, public canary health feed, spend caps and MCP tools." },
 ];
 
 export default function DocsIndexPage() {
