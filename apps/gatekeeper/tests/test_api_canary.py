@@ -1178,8 +1178,10 @@ def test_run_forever_survives_failing_cycle_and_stops(tmp_path: Path, clock: Fak
     async def scenario() -> None:
         r.start()
         assert r.running
-        for _ in range(500):
-            if calls >= 4:
+        # Wait until 3 runs are persisted (calls counts a cycle as soon as it starts, and stop() may
+        # cancel a cycle before its run is written), bounded by a timeout.
+        for _ in range(1000):
+            if len(HealthFeedStore(tmp_path, clock=clock).runs()) >= 3:
                 break
             await asyncio.sleep(0.005)
         await r.stop()
