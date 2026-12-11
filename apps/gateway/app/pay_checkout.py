@@ -11,18 +11,29 @@ Security invariants of /confirm:
 
 1. The body is {txid} or {sandbox_simulate: true} only (extra="forbid"); amount, quote and settlement fields can only
    come from the stored session.
-2. "SET kasgate:pay:session:lock:<id> NX EX" serialises confirms of one session, so it settles and pays out once.
-3. Kyle's rule: the txid is locked BEFORE it is verified ("SET kasgate:pay:txid:<txid> NX" and the replay lock shared
-   with the proxy, "kasgate:tx:<txid>"). The locks are deleted ONLY when on-chain verification fails; once it passes
-   they are made permanent, so one txid can never settle two sessions (or a session and a /p/{slug} call).
-4. sandbox_simulate is accepted only on kaspa:testnet-10 for a session created with demo=true.
-5. Settlement issues a BIP-340 signed kasgate-receipt-v1 stored under kasgate:receipt:<txid> (GET /v1/receipts/{id}).
+2. Every session quotes a unique amount: the USD quote plus a random 1..9999 sompi payment-id nonce. An L1 payment
+   must pay EXACTLY "quoted_sompi" to the deposit address, in a block no older than the session ("created_at_daa"),
+   so a payment for one session (or an old UTXO) cannot settle another one.
+3. "SET kasgate:pay:session:lock:<id> NX EX" serialises confirms of one session; "SET kasgate:pay:session:settled:<id>
+   NX" right before settlement guarantees one settlement and one payout even if that lock expired mid-verification.
+4. Kyle's rule: the txid is locked BEFORE it is verified ("SET kasgate:pay:txid:<txid> NX" and the replay lock shared
+   with the proxy, "kasgate:tx:<txid>"). The locks are deleted ONLY when verification fails; once it passes they are
+   permanent. A txid already recorded in "settlements" or "prepaid_deposits" is refused (read-only SELECT).
+5. sandbox_simulate is accepted only on kaspa:testnet-10 for a session created with demo=true. Demo sessions quoted
+   with the fallback rate can settle only by simulation.
+6. Receipts: a production kasgate-receipt-v1 (stored, GET /v1/receipts/{txid}) for non-demo sessions, with
+   endpoint_slug "pay/<merchant_id>" only when the creator authenticated as that merchant (else
+   "pay-unverified/<merchant_id>"). Demo/sandbox sessions get a receipt signed under the separate
+   "KasGate-Pay-Sandbox-Receipt-v1" tag with a key derived from (and distinct from) the production key, marked
+   payment_kind "sandbox" and never stored for GET /v1/receipts.
 
 Settlement-address validation and L1 verification come from app.pay_addresses (owned by 02). Until that module is on
-main, a local testnet-10 shim with the same call signatures is used (PAY_ADDRESSES_SOURCE says which one is live).
+main, a local testnet-10 shim with the same call signatures and result fields is used (PAY_ADDRESSES_SOURCE).
 """
 
+import asyncio
 import hashlib
+import hmac
 import importlib
 import inspect
 import json
@@ -40,10 +51,14 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
+from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.channels.chain import utxo_view
+from app.bip340 import public_key_from_secret, sign_schnorr, tagged_hash
 from app.config import SOMPI_PER_KAS, get_settings
-from app.deps import RateProvider, get_oracle, get_redis
+from app.deps import RateProvider, get_oracle, get_redis, get_sessionmaker
+from app.models import Merchant, PrepaidDeposit, Settlement
 from app.oracle import OracleUnavailableError
 from app.pay_router import (
     DIRECT_KAS_RAILS,
@@ -62,8 +77,8 @@ from app.pay_router import (
 from app.payments import PaymentVerificationError
 from app.proxy import REPLAY_LOCK_TTL_SECONDS
 from app.proxy import lock_key as shared_tx_lock_key
-from app.receipts import receipt_redis_key, sign_receipt, store_receipt
-from app.security import RateLimit, limit_by_ip
+from app.receipts import RECEIPT_SCHEME, receipt_redis_key, sign_receipt, signing_secret, store_receipt
+from app.security import API_KEY_PREFIX, RateLimit, hash_api_key, limit_by_ip
 from app.x402_v2 import canonical_json
 
 logger = logging.getLogger("kasgate.pay")
@@ -74,16 +89,23 @@ SESSION_TTL_SECONDS: Final = 900
 EXPIRED_RETENTION_SECONDS: Final = 3600
 SETTLED_RETENTION_SECONDS: Final = 86_400
 SESSION_LOCK_TTL_SECONDS: Final = 120
-MAX_BODY_BYTES: Final = 16 * 1024
+VERIFY_TIMEOUT_SECONDS: float = 30.0
+DAA_LOOKUP_TIMEOUT_SECONDS: float = 3.0
+MAX_BODY_BYTES: Final = 8192
+PAYMENT_NONCE_MAX_SOMPI: Final = 9999
 FALLBACK_KAS_USD_RATE: Final = Decimal("0.10000000")
 AMOUNT_MIN_USD: Final = Decimal("0.01")
 AMOUNT_MAX_USD: Final = Decimal("10000.00")
 DEMO_AMOUNT_MIN_USD: Final = Decimal("0.50")
 DEMO_AMOUNT_MAX_USD: Final = Decimal("250.00")
 SANDBOX_REF_TAG: Final = "kasgate-pay-sandbox-v1"
+SANDBOX_RECEIPT_TAG: Final = "KasGate-Pay-Sandbox-Receipt-v1"
+SANDBOX_KEY_DOMAIN: Final = b"kasgate-pay-sandbox-key:"
+NO_STORE: Final = {"Cache-Control": "no-store"}
 
 SESSION_KEY_PREFIX: Final = "kasgate:pay:session:"
 SESSION_LOCK_PREFIX: Final = "kasgate:pay:session:lock:"
+SESSION_SETTLED_PREFIX: Final = "kasgate:pay:session:settled:"
 TXID_LOCK_PREFIX: Final = "kasgate:pay:txid:"
 
 _SESSION_ID_RE: Final = re.compile(r"^pay_[0-9a-f]{32}$")
@@ -101,6 +123,10 @@ def session_key(session_id: str) -> str:
 
 def session_lock_key(session_id: str) -> str:
     return f"{SESSION_LOCK_PREFIX}{session_id}"
+
+
+def session_settled_key(session_id: str) -> str:
+    return f"{SESSION_SETTLED_PREFIX}{session_id}"
 
 
 def txid_lock_key(txid: str) -> str:
@@ -134,11 +160,11 @@ class VerifyPayL1Settlement(Protocol):
     ) -> object: ...
 
 
-class ShimSettlementAddressError(Exception):
+class ShimSettlementAddressError(ValueError):
     """Shim stand-in for app.pay_addresses.SettlementAddressError: stable code plus a message."""
 
     def __init__(self, code: str, message: str) -> None:
-        super().__init__(f"{code}: {message}")
+        super().__init__(message)
         self.code = code
         self.message = message
 
@@ -153,15 +179,74 @@ class ShimValidatedSettlementTarget:
 
 @dataclass(frozen=True)
 class ShimL1SettlementVerification:
+    """Same fields as app.pay_addresses.L1SettlementVerification (PR #90) plus min_block_daa_score."""
+
+    verified: bool
     txid: str
-    address: str
-    amount_sompi: int
-    network: str
+    paid_sompi: int
+    expected_address: str
+    confirmations_or_accepted: bool
+    reason: str
+    min_block_daa_score: int | None = None
 
 
 _B58_ALPHABET: Final = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 _EVM_RE: Final = re.compile(r"^0x[0-9a-fA-F]{40}$")
 _EVM_CHAINS: Final = frozenset({"base", "bnb"})
+_KECCAK_RC: Final = (
+    0x0000000000000001, 0x0000000000008082, 0x800000000000808A, 0x8000000080008000,
+    0x000000000000808B, 0x0000000080000001, 0x8000000080008081, 0x8000000000008009,
+    0x000000000000008A, 0x0000000000000088, 0x0000000080008009, 0x000000008000000A,
+    0x000000008000808B, 0x800000000000008B, 0x8000000000008089, 0x8000000000008003,
+    0x8000000000008002, 0x8000000000000080, 0x000000000000800A, 0x800000008000000A,
+    0x8000000080008081, 0x8000000000008080, 0x0000000080000001, 0x8000000080008008,
+)  # fmt: skip
+_KECCAK_ROT: Final = (
+    (0, 36, 3, 41, 18),
+    (1, 44, 10, 45, 2),
+    (62, 6, 43, 15, 61),
+    (28, 55, 25, 21, 56),
+    (27, 20, 39, 8, 14),
+)  # fmt: skip
+_MASK64: Final = (1 << 64) - 1
+
+
+def _rotl64(value: int, shift: int) -> int:
+    return ((value << shift) | (value >> (64 - shift))) & _MASK64 if shift else value
+
+
+def _keccak256(data: bytes) -> bytes:
+    """Original Keccak-256 (Ethereum, domain byte 0x01), for EIP-55 checksums."""
+    rate = 136
+    padded = bytearray(data) + b"\x01"
+    padded.extend(b"\x00" * (-len(padded) % rate))
+    padded[-1] |= 0x80
+    state = [0] * 25
+    for offset in range(0, len(padded), rate):
+        for lane in range(rate // 8):
+            state[lane] ^= int.from_bytes(padded[offset + 8 * lane : offset + 8 * lane + 8], "little")
+        for constant in _KECCAK_RC:
+            column = [state[x] ^ state[x + 5] ^ state[x + 10] ^ state[x + 15] ^ state[x + 20] for x in range(5)]
+            for x in range(5):
+                delta = column[(x - 1) % 5] ^ _rotl64(column[(x + 1) % 5], 1)
+                for y in range(5):
+                    state[x + 5 * y] ^= delta
+            moved = [0] * 25
+            for x in range(5):
+                for y in range(5):
+                    moved[y + 5 * ((2 * x + 3 * y) % 5)] = _rotl64(state[x + 5 * y], _KECCAK_ROT[x][y])
+            for y in range(5):
+                row = moved[5 * y : 5 * y + 5]
+                for x in range(5):
+                    state[x + 5 * y] = row[x] ^ (~row[(x + 1) % 5] & row[(x + 2) % 5] & _MASK64)
+            state[0] ^= constant
+    return b"".join(lane.to_bytes(8, "little") for lane in state[:4])
+
+
+def _eip55(body: str) -> str:
+    lowered = body.lower()
+    digest = _keccak256(lowered.encode("ascii")).hex()
+    return "".join(c.upper() if c.isalpha() and int(digest[i], 16) >= 8 else c for i, c in enumerate(lowered))
 
 
 def _b58decode(text: str) -> bytes | None:
@@ -184,40 +269,60 @@ def _shim_kaspa_address_ok(address: str) -> bool:
 def shim_validate_settlement_address(
     asset: str, chain: str, address: str, *, network: str = PAY_NETWORK
 ) -> ShimValidatedSettlementTarget:
-    """Testnet-10 settlement address checks (Kaspa, EVM, Solana, Tron) with app.pay_addresses' signature."""
+    """Testnet-10 settlement address checks (Kaspa, EIP-55 EVM, Solana, Tron) with app.pay_addresses' signature."""
     if network != PAY_NETWORK:
-        raise ShimSettlementAddressError("pay_testnet_only", "KasGate Pay is testnet-10 only")
+        raise ShimSettlementAddressError("unsupported_network", "KasGate Pay is testnet-10 only")
     rail = (asset, chain)
     if rail not in DIRECT_KAS_RAILS and rail not in STABLECOIN_RAILS:
         raise ShimSettlementAddressError("unsupported_rail", f"{asset}:{chain} is not a supported settlement rail")
-    if address != address.strip() or not address or len(address) > 128:
+    if (
+        not address
+        or len(address) > 128
+        or not address.isascii()
+        or any(not c.isprintable() or c.isspace() for c in address)
+    ):
         raise ShimSettlementAddressError("invalid_settlement_address", "settlement_address is malformed")
+    canonical = address
     if chain == "kaspa":
         if address.startswith("kaspa:"):
-            raise ShimSettlementAddressError("mainnet_address_refused", "mainnet Kaspa addresses are refused")
+            raise ShimSettlementAddressError("mainnet_address_rejected", "mainnet Kaspa addresses are refused")
         if not address.startswith("kaspatest:") or not _shim_kaspa_address_ok(address):
             raise ShimSettlementAddressError(
-                "invalid_settlement_address", "settlement_address is not a valid kaspatest: address"
+                "invalid_kaspa_address", "settlement_address is not a valid kaspatest: address"
             )
     elif chain in _EVM_CHAINS:
-        if not _EVM_RE.fullmatch(address) or int(address[2:], 16) == 0:
-            raise ShimSettlementAddressError("invalid_settlement_address", "settlement_address is not an EVM address")
+        if not _EVM_RE.fullmatch(address) or int(address[2:], 16) in (0, 0xDEAD):
+            raise ShimSettlementAddressError("invalid_evm_address", "settlement_address is not an EVM address")
+        body = address[2:]
+        letters = [c for c in body if c.isalpha()]
+        checksum = _eip55(body)
+        if any(c.islower() for c in letters) and any(c.isupper() for c in letters) and body != checksum:
+            raise ShimSettlementAddressError("invalid_checksum", "the EIP-55 checksum does not match")
+        canonical = "0x" + checksum
     elif chain == "solana":
-        decoded = _b58decode(address) if 32 <= len(address) <= 44 else None
-        if decoded is None or len(decoded) != 32:
-            raise ShimSettlementAddressError("invalid_settlement_address", "settlement_address is not a Solana address")
-    elif chain == "trc20":
-        decoded = _b58decode(address) if len(address) == 34 and address.startswith("T") else None
+        decoded = _b58decode(address)
+        if decoded is None or len(decoded) != 32 or not any(decoded):
+            raise ShimSettlementAddressError("invalid_payload_length", "settlement_address is not a Solana address")
+    else:
+        decoded = _b58decode(address)
         if (
             decoded is None
             or len(decoded) != 25
             or decoded[0] != 0x41
             or hashlib.sha256(hashlib.sha256(decoded[:21]).digest()).digest()[:4] != decoded[21:]
         ):
-            raise ShimSettlementAddressError("invalid_settlement_address", "settlement_address is not a Tron address")
-    else:
-        raise ShimSettlementAddressError("unsupported_rail", f"{asset}:{chain} is not a supported settlement rail")
-    return ShimValidatedSettlementTarget(asset=asset, chain=chain, address=address, network=network)
+            raise ShimSettlementAddressError("invalid_checksum", "settlement_address is not a Tron address")
+    return ShimValidatedSettlementTarget(asset=asset, chain=chain, address=canonical, network=network)
+
+
+def _entry_int(value: object) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.isdigit():
+        return int(value)
+    return None
 
 
 async def shim_verify_pay_l1_settlement(
@@ -228,32 +333,53 @@ async def shim_verify_pay_l1_settlement(
     kaspa_engine: Any,
     expected_network: str = PAY_NETWORK,
 ) -> ShimL1SettlementVerification:
-    """Accepted-on-L1 check via the node UTXO index: the outputs of "txid" paying "expected_address" must sum to
-    at least "min_amount_sompi". Unknown, unaccepted (mempool) and wrong-address txids are not found."""
+    """Accepted-on-L1 check via the node UTXO index, mirroring PR #90's result shape (never raises)."""
+
+    def result(reason: str, paid: int = 0, daa: int | None = None) -> ShimL1SettlementVerification:
+        return ShimL1SettlementVerification(
+            verified=reason == "verified",
+            txid=txid,
+            paid_sompi=paid,
+            expected_address=expected_address,
+            confirmations_or_accepted=paid > 0,
+            reason=reason,
+            min_block_daa_score=daa,
+        )
+
     if expected_network != PAY_NETWORK:
-        raise ShimSettlementAddressError("pay_testnet_only", "KasGate Pay is testnet-10 only")
+        return result("network_mismatch")
     lookup = getattr(kaspa_engine, "utxos_for_address", None)
     if lookup is None:
-        raise ShimSettlementAddressError("l1_unavailable", "the Kaspa engine cannot look up UTXOs")
-    entries = await lookup(expected_address)
-    total = 0
-    found = False
+        return result("engine_error")
+    try:
+        entries = await lookup(expected_address)
+    except PaymentVerificationError:
+        return result("rpc_unavailable")
+    except Exception:
+        return result("engine_error")
+    paid = 0
+    daa_scores: list[int] = []
     for entry in entries if isinstance(entries, list) else []:
-        try:
-            view = utxo_view(entry)
-        except ValueError:
+        outpoint = entry.get("outpoint") if isinstance(entry, dict) else None
+        utxo = entry.get("utxoEntry") if isinstance(entry, dict) else None
+        if not isinstance(outpoint, dict) or not isinstance(utxo, dict):
             continue
-        if view.tx_id == txid:
-            found = True
-            total += view.amount_sompi
-    if not found:
-        raise ShimSettlementAddressError(
-            "l1_payment_not_found",
-            "no accepted output of this txid pays the deposit address (unknown, unconfirmed or wrong address)",
-        )
-    if total < min_amount_sompi:
-        raise ShimSettlementAddressError("l1_underpaid", f"paid {total} sompi; the session requires {min_amount_sompi}")
-    return ShimL1SettlementVerification(txid=txid, address=expected_address, amount_sompi=total, network=PAY_NETWORK)
+        entry_txid = outpoint.get("transactionId")
+        if not isinstance(entry_txid, str) or entry_txid.lower() != txid:
+            continue
+        amount = _entry_int(utxo.get("amount"))
+        if amount is None or amount < 0:
+            return result("engine_error")
+        paid += amount
+        daa = _entry_int(utxo.get("blockDaaScore"))
+        if daa is not None:
+            daa_scores.append(daa)
+    if paid == 0:
+        return result("tx_not_found")
+    lowest = min(daa_scores) if daa_scores else None
+    if paid < min_amount_sompi:
+        return result("underpaid", paid, lowest)
+    return result("verified", paid, lowest)
 
 
 @dataclass(frozen=True)
@@ -326,7 +452,9 @@ class PayApiError(Exception):
         self.message = message
 
     def response(self) -> JSONResponse:
-        return JSONResponse(status_code=self.status_code, content={"error": self.code, "message": self.message})
+        return JSONResponse(
+            status_code=self.status_code, content={"error": self.code, "message": self.message}, headers=NO_STORE
+        )
 
 
 def _not_found() -> PayApiError:
@@ -382,6 +510,7 @@ class PaySession(BaseModel):
     status: Literal["pending", "settled"]
     network: Literal["kaspa:testnet-10"]
     merchant_id: str
+    merchant_authenticated: bool
     item_name: str | None
     sku: str | None
     origin_url: str | None
@@ -396,6 +525,7 @@ class PaySession(BaseModel):
     deposit_address: str
     demo: bool
     created_at: str
+    created_at_daa: int | None
     expires_at: str
     settled_at: str | None = None
     settlement_kind: Literal["l1", "sandbox_simulated"] | None = None
@@ -412,19 +542,31 @@ def _summarize(exc: ValidationError) -> str:
     return "; ".join(parts)
 
 
-async def _parse_body[M: BaseModel](request: Request, model: type[M]) -> M:
+def _too_large() -> PayApiError:
+    return PayApiError(413, "payload_too_large", f"request body must be at most {MAX_BODY_BYTES} bytes")
+
+
+async def _read_capped(request: Request) -> bytes:
+    """The request body, streamed with a hard cap (chunked uploads without Content-Length included)."""
     declared = request.headers.get("content-length")
     if declared is not None and (not declared.isdigit() or int(declared) > MAX_BODY_BYTES):
-        raise PayApiError(413, "body_too_large", f"request body must be at most {MAX_BODY_BYTES} bytes")
-    raw = await request.body()
-    if len(raw) > MAX_BODY_BYTES:
-        raise PayApiError(413, "body_too_large", f"request body must be at most {MAX_BODY_BYTES} bytes")
+        raise _too_large()
+    buffer = bytearray()
+    async for chunk in request.stream():
+        buffer.extend(chunk)
+        if len(buffer) > MAX_BODY_BYTES:
+            raise _too_large()
+    return bytes(buffer)
+
+
+async def _parse_body[M: BaseModel](request: Request, model: type[M]) -> M:
+    raw = await _read_capped(request)
     try:
         payload = json.loads(raw) if raw else {}
-    except ValueError:
-        raise PayApiError(422, "invalid_json", "request body must be a JSON object") from None
+    except (ValueError, RecursionError):
+        raise PayApiError(400, "invalid_json", "request body is not valid JSON") from None
     if not isinstance(payload, dict):
-        raise PayApiError(422, "invalid_json", "request body must be a JSON object")
+        raise PayApiError(422, "invalid_request", "request body must be a JSON object")
     try:
         return model.model_validate(payload)
     except ValidationError as exc:
@@ -450,6 +592,11 @@ def quote_sompi(amount_usd: Decimal, rate: Decimal) -> int:
     return int((amount_usd * SOMPI_PER_KAS / rate).to_integral_value(rounding=ROUND_CEILING))
 
 
+def payment_nonce_sompi() -> int:
+    """The per-session payment id added to the quote: uniformly random in 1..9999 sompi."""
+    return secrets.randbelow(PAYMENT_NONCE_MAX_SOMPI) + 1
+
+
 async def _rate(oracle: RateProvider, *, allow_fallback: bool) -> tuple[Decimal, Literal["oracle", "fallback"]]:
     try:
         rate = await oracle.get_rate()
@@ -465,6 +612,20 @@ async def _rate(oracle: RateProvider, *, allow_fallback: bool) -> tuple[Decimal,
     if allow_fallback:
         return FALLBACK_KAS_USD_RATE, "fallback"
     raise PayApiError(503, "oracle_unavailable", "no fresh KAS/USD rate is available; try again shortly")
+
+
+async def _current_daa(engine: Any) -> int | None:
+    """The node's virtual DAA score at session creation, or None when the engine cannot tell (never fails)."""
+    lookup = getattr(engine, "virtual_daa_score", None)
+    if lookup is None:
+        return None
+    try:
+        async with asyncio.timeout(DAA_LOOKUP_TIMEOUT_SECONDS):
+            value = await lookup()
+    except Exception:
+        logger.warning("virtual DAA score unavailable for a KasGate Pay session", exc_info=True)
+        return None
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
 
 
 def _require_testnet(network: str) -> None:
@@ -483,6 +644,33 @@ def _target_str(target: object, name: str, default: str) -> str:
     return value if isinstance(value, str) and value else default
 
 
+async def _merchant_authenticated(request: Request, merchant_id: str, maker: async_sessionmaker[AsyncSession]) -> bool:
+    """True only when "Authorization: Bearer kg_<api key>" belongs to the active merchant named by merchant_id.
+
+    No Authorization header: False (an unverified session). A bad key: 401. Another merchant's key: 403.
+    """
+    header = request.headers.get("authorization")
+    if header is None:
+        return False
+    scheme, _, token = header.partition(" ")
+    token = token.strip()
+    if scheme.lower() != "bearer" or not token.startswith(API_KEY_PREFIX) or not token.isascii() or len(token) > 256:
+        raise PayApiError(401, "invalid_api_key", "Authorization must be 'Bearer kg_<merchant API key>'")
+    digest = hash_api_key(token)
+    try:
+        async with maker() as db:
+            merchant = (await db.execute(select(Merchant).where(Merchant.api_key_hash == digest))).scalar_one_or_none()
+    except SQLAlchemyError:
+        raise PayApiError(503, "service_unavailable", "merchant lookup unavailable") from None
+    if merchant is None or not hmac.compare_digest(merchant.api_key_hash, digest):
+        raise PayApiError(401, "invalid_api_key", "invalid API key")
+    if not merchant.is_active:
+        raise PayApiError(403, "merchant_disabled", "merchant account is disabled")
+    if str(merchant.id) != merchant_id.lower():
+        raise PayApiError(403, "merchant_id_mismatch", "the API key does not belong to merchant_id")
+    return True
+
+
 async def _load_session(redis: Redis, session_id: str) -> PaySession:
     try:
         raw = _text(await redis.get(session_key(session_id)))
@@ -497,8 +685,8 @@ async def _load_session(redis: Redis, session_id: str) -> PaySession:
         raise _not_found() from None
 
 
-def _public(session: PaySession) -> dict[str, Any]:
-    return session.model_dump(mode="json")
+def _session_response(session: PaySession, status_code: int = 200) -> JSONResponse:
+    return JSONResponse(status_code=status_code, content=session.model_dump(mode="json"), headers=NO_STORE)
 
 
 def _check_confirmable(session: PaySession, now: datetime) -> None:
@@ -540,6 +728,8 @@ async def create_session(
     network: Annotated[str, Depends(get_pay_network)],
     oracle: Annotated[RateProvider, Depends(get_oracle)],
     validator: Annotated[ValidateSettlementAddress, Depends(get_settlement_validator)],
+    maker: Annotated[async_sessionmaker[AsyncSession], Depends(get_sessionmaker)],
+    engine: Annotated[Any, Depends(get_pay_engine)],
 ) -> JSONResponse:
     try:
         _require_testnet(network)
@@ -548,6 +738,7 @@ async def create_session(
         asset, chain = body.settlement_asset.upper(), body.settlement_chain.lower()
         if (asset, chain) not in DIRECT_KAS_RAILS and (asset, chain) not in STABLECOIN_RAILS:
             raise PayApiError(422, "unsupported_rail", f"{rail_label(asset, chain)} is not a supported rail")
+        authenticated = await _merchant_authenticated(request, body.merchant_id, maker)
         try:
             target = validator(asset, chain, body.settlement_address, network=PAY_NETWORK)
         except PAY_ADDRESSES.settlement_address_error as exc:
@@ -562,25 +753,27 @@ async def create_session(
         if not deposit_address.startswith("kaspatest:"):
             raise PayApiError(403, "pay_testnet_only", "deposit address is not a testnet-10 address")
         rate, source = await _rate(oracle, allow_fallback=body.demo)
-        quoted = quote_sompi(amount, rate)
+        base_quote = quote_sompi(amount, rate)
         min_output = get_settings().min_output_sompi
-        if quoted < min_output:
+        if base_quote < min_output:
             raise PayApiError(
                 422,
                 "amount_below_min_output",
-                f"amount_usd quotes {quoted} sompi; a Kaspa payment output must be at least {min_output} sompi",
+                f"amount_usd quotes {base_quote} sompi; a Kaspa payment output must be at least {min_output} sompi",
             )
+        created_at_daa = await _current_daa(engine)
         now = _now()
         session = PaySession(
             session_id=f"pay_{secrets.token_hex(16)}",
             status="pending",
             network=PAY_NETWORK,
             merchant_id=body.merchant_id,
+            merchant_authenticated=authenticated,
             item_name=body.item_name,
             sku=body.sku,
             origin_url=body.origin_url,
             amount_usd=format(amount, "f"),
-            quoted_sompi=quoted,
+            quoted_sompi=base_quote + payment_nonce_sompi(),
             kas_usd_rate=format(rate, "f"),
             kas_usd_rate_source=source,
             settlement_asset=asset,
@@ -590,6 +783,7 @@ async def create_session(
             deposit_address=deposit_address,
             demo=body.demo,
             created_at=_iso(now),
+            created_at_daa=created_at_daa,
             expires_at=_iso(now + timedelta(seconds=SESSION_TTL_SECONDS)),
         )
         try:
@@ -605,7 +799,7 @@ async def create_session(
             raise PayApiError(503, "service_unavailable", "could not allocate a session id; retry")
     except PayApiError as exc:
         return exc.response()
-    return JSONResponse(status_code=201, content=_public(session))
+    return _session_response(session, 201)
 
 
 @router.get("/sessions/{session_id}")
@@ -621,7 +815,7 @@ async def get_session(
         session = await _load_session(redis, session_id)
     except PayApiError as exc:
         return exc.response()
-    return JSONResponse(content=_public(session))
+    return _session_response(session)
 
 
 @dataclass
@@ -664,7 +858,7 @@ async def _claim_txid(redis: Redis, claim: _TxidClaim) -> None:
 
 
 async def _release_txid(redis: Redis, claim: _TxidClaim) -> None:
-    """Only after FAILED verification: drop the txid locks this session holds, so a corrected retry can use it."""
+    """Only when the txid did NOT verify: drop the txid locks this session holds, so a corrected retry can use it."""
     await _delete_if_held(redis, txid_lock_key(claim.txid), claim.session_id)
     await _delete_if_held(redis, shared_tx_lock_key(claim.txid), claim.shared_value)
 
@@ -675,78 +869,223 @@ async def _persist_txid(redis: Redis, claim: _TxidClaim) -> None:
     await redis.set(shared_tx_lock_key(claim.txid), claim.shared_value)
 
 
+async def txid_in_ledger(maker: async_sessionmaker[AsyncSession], txid: str) -> bool:
+    """Is txid already a gateway settlement or a prepaid deposit? Read-only SELECTs on the unique tx_id indexes."""
+    async with maker() as db:
+        for column in (Settlement.tx_id, PrepaidDeposit.tx_id):
+            if (await db.execute(select(column).where(column == txid).limit(1))).first() is not None:
+                return True
+    return False
+
+
+async def _check_ledger(redis: Redis, claim: _TxidClaim, maker: async_sessionmaker[AsyncSession]) -> None:
+    try:
+        used = await txid_in_ledger(maker, claim.txid)
+    except (SQLAlchemyError, OSError):
+        logger.warning("ledger lookup for %s failed", claim.txid, exc_info=True)
+        await _release_txid(redis, claim)
+        raise PayApiError(503, "service_unavailable", "the payment ledger is unavailable; retry") from None
+    if used:
+        await _release_txid(redis, claim)
+        raise PayApiError(409, "txid_already_used", "this txid has already been used for another payment")
+
+
+_UNAVAILABLE_REASONS: Final = frozenset({"rpc_unavailable", "engine_error"})
+_NOT_FOUND_REASONS: Final = frozenset({"tx_not_found", "wrong_recipient"})
+_NETWORK_REASONS: Final = frozenset({"network_mismatch", "pay_testnet_only", "unsupported_network"})
+
+
+def _reason_failure(reason: str) -> PayApiError:
+    if reason in _UNAVAILABLE_REASONS or reason.endswith(("_unavailable", "_error")):
+        return PayApiError(503, "rpc_unavailable", f"the payment could not be verified right now ({reason}); retry")
+    if reason in _NOT_FOUND_REASONS:
+        return PayApiError(
+            402, "l1_payment_not_found", "no accepted output of this txid pays the deposit address (" + reason + ")"
+        )
+    if reason == "underpaid":
+        return PayApiError(402, "l1_underpaid", "the payment is below the quoted amount")
+    if reason in _NETWORK_REASONS:
+        return PayApiError(403, "pay_testnet_only", "KasGate Pay is available on kaspa:testnet-10 only")
+    return PayApiError(402, "l1_verification_failed", f"the payment could not be verified ({reason[:64]})")
+
+
 def _l1_failure(exc: Exception) -> PayApiError:
     raw_code = getattr(exc, "code", None)
-    raw_message = getattr(exc, "message", None)
-    code = raw_code if isinstance(raw_code, str) and raw_code else "l1_verification_failed"
-    message = raw_message if isinstance(raw_message, str) and raw_message else "the payment could not be verified"
-    if code == "rpc_unavailable" or code.endswith("_unavailable"):
-        return PayApiError(503, code, message)
-    if code == "pay_testnet_only":
-        return PayApiError(403, code, message)
-    return PayApiError(402, code, message)
+    return _reason_failure(raw_code if isinstance(raw_code, str) and raw_code else "l1_verification_failed")
 
 
-def _check_verification(result: object, txid: str, min_amount_sompi: int) -> None:
-    """Defence in depth on whatever the verifier returned (it is expected to raise on any failure)."""
+def _int_field(result: object, *names: str) -> int | None:
+    for name in names:
+        value = getattr(result, name, None)
+        if isinstance(value, int) and not isinstance(value, bool):
+            return value
+    return None
+
+
+def check_verification(result: object, *, txid: str, session: PaySession) -> None:
+    """Fail closed on the verifier's result: "verified" first, then address, acceptance, EXACT amount, age."""
+    verified = getattr(result, "verified", None)
+    if not isinstance(verified, bool):
+        raise PayApiError(402, "l1_verification_failed", "unexpected verification result")
+    if not verified:
+        reason = getattr(result, "reason", None)
+        raise _reason_failure(reason if isinstance(reason, str) and reason else "l1_verification_failed")
     for name in ("txid", "tx_id"):
         value = getattr(result, name, None)
-        if isinstance(value, str) and value.lower() != txid:
+        if value is not None and (not isinstance(value, str) or value.lower() != txid):
             raise PayApiError(402, "l1_txid_mismatch", "verification returned a different txid")
-    for name in ("amount_sompi", "received_sompi", "paid_sompi"):
-        value = getattr(result, name, None)
-        if isinstance(value, int) and not isinstance(value, bool) and value < min_amount_sompi:
-            raise PayApiError(402, "l1_underpaid", "the payment is below the quoted amount")
-    for name in ("verified", "ok", "settled"):
-        if getattr(result, name, None) is False:
-            raise PayApiError(402, "l1_verification_failed", "the payment could not be verified on L1")
+    expected = getattr(result, "expected_address", None)
+    if expected is not None and expected != session.deposit_address:
+        raise PayApiError(402, "l1_payment_not_found", "verification checked a different address")
+    accepted = getattr(result, "confirmations_or_accepted", None)
+    if accepted is not None and (
+        isinstance(accepted, bool) and not accepted or isinstance(accepted, int) and accepted < 1
+    ):
+        raise PayApiError(402, "l1_payment_not_found", "the payment is not accepted on L1 yet")
+    paid = _int_field(result, "paid_sompi", "amount_sompi")
+    if paid is None:
+        raise PayApiError(402, "l1_verification_failed", "verification did not report the paid amount")
+    if paid < session.quoted_sompi:
+        raise PayApiError(402, "l1_underpaid", "the payment is below the quoted amount")
+    if paid != session.quoted_sompi:
+        raise PayApiError(
+            402, "l1_amount_mismatch", f"the payment must be exactly {session.quoted_sompi} sompi for this session"
+        )
+    block_daa = _int_field(result, "min_block_daa_score", "block_daa_score")
+    if session.created_at_daa is not None and block_daa is not None and block_daa < session.created_at_daa:
+        raise PayApiError(402, "l1_tx_predates_session", "this payment was accepted before the session was created")
 
 
 async def _verify_l1(
     redis: Redis, claim: _TxidClaim, session: PaySession, verifier: VerifyPayL1Settlement, engine: Any
 ) -> None:
     try:
-        outcome = verifier(
-            claim.txid,
-            expected_address=session.deposit_address,
-            min_amount_sompi=session.quoted_sompi,
-            kaspa_engine=engine,
-            expected_network=PAY_NETWORK,
-        )
-        result = await outcome if inspect.isawaitable(outcome) else outcome
-        _check_verification(result, claim.txid, session.quoted_sompi)
+        async with asyncio.timeout(VERIFY_TIMEOUT_SECONDS):
+            outcome = verifier(
+                claim.txid,
+                expected_address=session.deposit_address,
+                min_amount_sompi=session.quoted_sompi,
+                kaspa_engine=engine,
+                expected_network=PAY_NETWORK,
+            )
+            result = await outcome if inspect.isawaitable(outcome) else outcome
+        check_verification(result, txid=claim.txid, session=session)
     except PayApiError:
         await _release_txid(redis, claim)
         raise
+    except TimeoutError:
+        await _release_txid(redis, claim)
+        raise PayApiError(503, "rpc_unavailable", "L1 verification timed out; retry") from None
     except (PaymentVerificationError, PAY_ADDRESSES.settlement_address_error) as exc:
         await _release_txid(redis, claim)
         raise _l1_failure(exc) from None
     except Exception:
         logger.exception("L1 verification of %s for %s failed unexpectedly", claim.txid, session.session_id)
         await _release_txid(redis, claim)
-        raise PayApiError(503, "l1_unavailable", "the payment could not be verified right now; retry") from None
+        raise PayApiError(503, "rpc_unavailable", "the payment could not be verified right now; retry") from None
 
 
-def _receipt_digest_inputs(session: PaySession, payout: PayoutRecord) -> tuple[str, str]:
+def receipt_request_sha256(session: PaySession) -> str:
+    """Commits the receipt to the exact quote: who, auth state, address, price, rate, demo flag and item."""
     quote = {
         "amount_usd": session.amount_usd,
+        "demo": session.demo,
         "deposit_address": session.deposit_address,
+        "item_name": session.item_name,
+        "kas_usd_rate": session.kas_usd_rate,
+        "kas_usd_rate_source": session.kas_usd_rate_source,
+        "merchant_authenticated": session.merchant_authenticated,
         "merchant_id": session.merchant_id,
         "network": session.network,
+        "origin_url": session.origin_url,
         "quoted_sompi": session.quoted_sompi,
         "session_id": session.session_id,
         "settlement_address": session.settlement_address,
         "settlement_asset": session.settlement_asset,
         "settlement_chain": session.settlement_chain,
+        "sku": session.sku,
     }
-    request_sha256 = hashlib.sha256(canonical_json(quote).encode("utf-8")).hexdigest()
-    response_sha256 = hashlib.sha256(canonical_json(payout.model_dump(mode="json")).encode("utf-8")).hexdigest()
-    return request_sha256, response_sha256
+    return hashlib.sha256(canonical_json(quote).encode("utf-8")).hexdigest()
+
+
+def receipt_endpoint_slug(session: PaySession) -> str:
+    if session.demo:
+        return f"pay-sandbox/{session.merchant_id}"
+    if session.merchant_authenticated:
+        return f"pay/{session.merchant_id}"
+    return f"pay-unverified/{session.merchant_id}"
+
+
+def sandbox_signing_secret(production_secret: bytes) -> bytes:
+    """Domain-separated sandbox key: sha256("kasgate-pay-sandbox-key:" || production secret)."""
+    return hashlib.sha256(SANDBOX_KEY_DOMAIN + production_secret).digest()
+
+
+def sandbox_receipt_digest(fields: dict[str, Any]) -> bytes:
+    return tagged_hash(SANDBOX_RECEIPT_TAG, canonical_json(fields).encode("utf-8"))
+
+
+def sign_sandbox_receipt(
+    production_secret: bytes,
+    *,
+    endpoint_slug: str,
+    request_sha256: str,
+    response_sha256: str,
+    reference: str,
+    settled_at: str,
+) -> dict[str, Any]:
+    secret = sandbox_signing_secret(production_secret)
+    fields: dict[str, Any] = {
+        "endpoint_slug": endpoint_slug,
+        "key_id": public_key_from_secret(secret).hex(),
+        "payment_kind": "sandbox",
+        "request_sha256": request_sha256,
+        "response_sha256": response_sha256,
+        "response_status": 200,
+        "scheme": RECEIPT_SCHEME,
+        "settled_at": settled_at,
+        "txid": reference,
+    }
+    signature = sign_schnorr(sandbox_receipt_digest(fields), secret, secrets.token_bytes(32))
+    return {**fields, "gateway_signature": signature.hex()}
 
 
 def sandbox_ref(session_id: str) -> str:
     """Receipt and payout id of a TN10 demo simulation (domain-separated hash; never a real txid)."""
     return hashlib.sha256(f"{SANDBOX_REF_TAG}\n{session_id}".encode()).hexdigest()
+
+
+async def _issue_receipt(
+    redis: Redis, session: PaySession, payout: PayoutRecord, reference: str, settled_at: str
+) -> dict[str, Any] | None:
+    request_sha256 = receipt_request_sha256(session)
+    response_sha256 = hashlib.sha256(canonical_json(payout.model_dump(mode="json")).encode("utf-8")).hexdigest()
+    settings = get_settings()
+    if session.demo:
+        secret = signing_secret(settings)
+        if secret is None:
+            return None
+        # Sandbox receipts are returned only with the session: never stored for GET /v1/receipts/{id}.
+        return sign_sandbox_receipt(
+            secret,
+            endpoint_slug=receipt_endpoint_slug(session),
+            request_sha256=request_sha256,
+            response_sha256=response_sha256,
+            reference=reference,
+            settled_at=settled_at,
+        )
+    receipt = sign_receipt(
+        settings,
+        endpoint_slug=receipt_endpoint_slug(session),
+        request_sha256=request_sha256,
+        response_sha256=response_sha256,
+        response_status=200,
+        txid=reference,
+        settled_at=settled_at,
+    )
+    if receipt is not None:
+        await store_receipt(redis, receipt)
+    return receipt
 
 
 async def _settle(
@@ -777,18 +1116,7 @@ async def _settle(
     except PayoutError as exc:
         raise PayApiError(502, exc.code, exc.message) from None
     settled_at = _iso(now)
-    request_sha256, response_sha256 = _receipt_digest_inputs(session, payout)
-    receipt = sign_receipt(
-        get_settings(),
-        endpoint_slug=("pay/" if txid is not None else "pay-sandbox/") + session.merchant_id,
-        request_sha256=request_sha256,
-        response_sha256=response_sha256,
-        response_status=200,
-        txid=reference,
-        settled_at=settled_at,
-    )
-    if receipt is not None:
-        await store_receipt(redis, receipt)
+    receipt = await _issue_receipt(redis, session, payout, reference, settled_at)
     settled = session.model_copy(
         update={
             "status": "settled",
@@ -811,6 +1139,7 @@ async def _confirm_locked(
     verifier: VerifyPayL1Settlement,
     routers: tuple[PayoutRouter, ...],
     engine: Any,
+    maker: async_sessionmaker[AsyncSession],
 ) -> PaySession:
     lock = session_lock_key(session_id)
     token = secrets.token_hex(16)
@@ -822,9 +1151,19 @@ async def _confirm_locked(
         if txid is not None:
             claim = _TxidClaim(txid=txid, session_id=session_id)
             await _claim_txid(redis, claim)
+            await _check_ledger(redis, claim, maker)
             await _verify_l1(redis, claim, session, verifier, engine)
             await _persist_txid(redis, claim)
-        return await _settle(redis, session, network=network, txid=txid, routers=routers, now=_now())
+        # One settlement per session, even if the session lock expired during a slow verification.
+        guard = session_settled_key(session_id)
+        reference = txid if txid is not None else sandbox_ref(session_id)
+        if not await redis.set(guard, reference, nx=True, ex=SETTLED_RETENTION_SECONDS):
+            raise PayApiError(409, "session_already_settled", "this checkout session is already settled")
+        try:
+            return await _settle(redis, session, network=network, txid=txid, routers=routers, now=_now())
+        except BaseException:
+            await _delete_if_held(redis, guard, reference)
+            raise
     finally:
         await _delete_if_held(redis, lock, token)
 
@@ -838,6 +1177,7 @@ async def confirm_session(
     verifier: Annotated[VerifyPayL1Settlement, Depends(get_l1_verifier)],
     routers: Annotated[tuple[PayoutRouter, ...], Depends(get_payout_routers)],
     engine: Annotated[Any, Depends(get_pay_engine)],
+    maker: Annotated[async_sessionmaker[AsyncSession], Depends(get_sessionmaker)],
 ) -> JSONResponse:
     try:
         if not _SESSION_ID_RE.fullmatch(session_id):
@@ -853,9 +1193,15 @@ async def confirm_session(
         _check_confirmable(session, _now())
         if body.sandbox_simulate and not session.demo:
             raise PayApiError(403, "sandbox_simulate_forbidden", "sandbox_simulate needs a demo session on testnet-10")
-        settled = await _confirm_locked(redis, session_id, txid, network, verifier, routers, engine)
+        if txid is not None and session.demo and session.kas_usd_rate_source != "oracle":
+            raise PayApiError(
+                422,
+                "demo_fallback_rate_sandbox_only",
+                "this demo session was quoted with the fallback rate and can settle only with sandbox_simulate",
+            )
+        settled = await _confirm_locked(redis, session_id, txid, network, verifier, routers, engine, maker)
     except PayApiError as exc:
         return exc.response()
     except RedisError:
         return PayApiError(503, "service_unavailable", "session store unavailable").response()
-    return JSONResponse(content=_public(settled))
+    return _session_response(settled)
