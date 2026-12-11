@@ -28,6 +28,7 @@ window.KasGatePay.openCheckout({
   amount: "29.00",            // USD, max two decimals
   item: "T-shirt",
   merchant: "My Store",       // optional, defaults to data-merchant
+  merchantId: "my-store",     // optional, defaults to data-merchant-id or a slug of the name
   settlement: "usdt:trc20",   // optional, defaults to data-settlement
   address: "TPVYRBxpCP1o6aAzYsBphfKDC3xDknvcLY",
 });
@@ -38,52 +39,84 @@ window.KasGatePay.scan();
 // React to completed checkouts
 window.addEventListener("kasgate-pay:receipt", (event) => {
   const receipt = event.detail; // kasgate-receipt-v1 object
+  // Send it to your server, which re-reads the session and verifies it (see below) before fulfilling.
   fetch("/orders/confirm", { method: "POST", body: JSON.stringify(receipt) });
 });
 
 window.KasGatePay.version; // "1.0.0"`;
 
-const RECEIPT_SAMPLE = `{
-  "amount_sompi": "36250000000",
-  "amount_usd": "29.00",
-  "deposit_address": "kaspatest:qrv94d92faaz29umkt9j2hzjp4qxf2qwyafh6lxsm8kljgnws8tex9jc06xzk",
-  "gateway_signature": "<128 lowercase hex: BIP-340 signature>",
-  "item": "T-shirt",
-  "kas_usd_rate": "0.08",
-  "key_id": "<64 lowercase hex: gateway receipt public key>",
-  "merchant": "My Store",
+const SESSION_SAMPLE = `// GET /v1/pay/sessions/{session_id} once settled (abridged; *_sompi are integers on the gateway)
+{
+  "session_id": "pay_0123456789abcdef0123456789abcdef",
+  "status": "settled",
   "network": "kaspa:testnet-10",
-  "payment_kind": "pay",
-  "payout_status": "routed",
-  "scheme": "kasgate-receipt-v1",
-  "session_id": "ps_8f3a9c2b1d4e",
-  "settled_at": "2026-12-11T10:00:00.000Z",
-  "settlement": "usdt:trc20",
+  "merchant_id": "My-Store",
+  "amount_usd": "29.00",
+  "quoted_sompi": 29000000000,
+  "kas_usd_rate": "0.10000000",
+  "settlement_asset": "USDT",
+  "settlement_chain": "trc20",
   "settlement_address": "TPVYRBxpCP1o6aAzYsBphfKDC3xDknvcLY",
-  "txid": "<64 lowercase hex: Kaspa testnet-10 payment transaction id>"
+  "deposit_address": "kaspatest:...",
+  "settlement_kind": "l1",
+  "txid": "<64 lowercase hex: Kaspa testnet-10 payment txid>",
+  "payout": {
+    "router": "tn10-sandbox-bridge",
+    "mode": "swap_bridge_1to1_usd",
+    "payout_asset": "USDT",
+    "payout_chain": "trc20",
+    "payout_amount_usd": "29.00",
+    "status": "simulated_settled",
+    "...": "..."
+  },
+  "receipt": {
+    "endpoint_slug": "pay/My-Store",
+    "key_id": "<64 lowercase hex: gateway receipt public key>",
+    "request_sha256": "<sha256 of the JCS quote>",
+    "response_sha256": "<sha256 of the JCS payout>",
+    "response_status": 200,
+    "scheme": "kasgate-receipt-v1",
+    "settled_at": "2026-12-11T10:00:00.000Z",
+    "txid": "<same L1 txid>",
+    "gateway_signature": "<128 lowercase hex: BIP-340 signature>"
+  }
 }`;
 
 const VERIFY_SAMPLE = `import { schnorr } from "@noble/curves/secp256k1.js";
 import { sha256 } from "@noble/hashes/sha2.js";
-import { concatBytes, hexToBytes, utf8ToBytes } from "@noble/hashes/utils.js";
+import { bytesToHex, concatBytes, hexToBytes, utf8ToBytes } from "@noble/hashes/utils.js";
 
-// RFC 8785 (JCS) for the flat JSON a receipt contains: sorted keys, no whitespace.
+// RFC 8785 (JCS) for the flat JSON these objects contain: sorted keys, no whitespace.
 const jcs = (v) =>
   v === null || typeof v !== "object"
     ? JSON.stringify(v)
     : "{" + Object.keys(v).sort().map((k) => JSON.stringify(k) + ":" + jcs(v[k])).join(",") + "}";
+const sha = (s) => bytesToHex(sha256(utf8ToBytes(s)));
+const toInt = (v) => (v === null ? null : Number(v)); // the web proxy returns *_sompi as strings
 
 function taggedHash(tag, msg) {
   const t = sha256(utf8ToBytes(tag));
   return sha256(concatBytes(t, t, msg));
 }
 
-export function verifyPayReceipt(receipt, publishedKeys /* receipt_signing_pubkeys */) {
-  if (receipt.scheme !== "kasgate-receipt-v1" || receipt.network !== "kaspa:testnet-10") return false;
+export function verifyPaySession(session, publishedKeys /* receipt_signing_pubkeys */) {
+  const { receipt, payout } = session;
+  if (!receipt || receipt.scheme !== "kasgate-receipt-v1") return false;
   if (!publishedKeys.some((k) => k.key_id === receipt.key_id)) return false;
+  // 1. The gateway signed the receipt.
   const { gateway_signature, ...fields } = receipt;
   const digest = taggedHash("KasGate-Receipt-v1", utf8ToBytes(jcs(fields)));
-  return schnorr.verify(hexToBytes(gateway_signature), digest, hexToBytes(receipt.key_id));
+  if (!schnorr.verify(hexToBytes(gateway_signature), digest, hexToBytes(receipt.key_id))) return false;
+  // 2. The receipt commits to this exact quote and payout.
+  const quote = {
+    amount_usd: session.amount_usd, deposit_address: session.deposit_address, merchant_id: session.merchant_id,
+    network: session.network, quoted_sompi: toInt(session.quoted_sompi), session_id: session.session_id,
+    settlement_address: session.settlement_address, settlement_asset: session.settlement_asset,
+    settlement_chain: session.settlement_chain,
+  };
+  if (sha(jcs(quote)) !== receipt.request_sha256) return false;
+  if (sha(jcs({ ...payout, payout_amount_sompi: toInt(payout.payout_amount_sompi) })) !== receipt.response_sha256) return false;
+  return receipt.endpoint_slug === "pay/" + session.merchant_id && receipt.txid === session.txid;
 }`;
 
 export default function KasGatePayDocsPage() {
@@ -127,13 +160,18 @@ export default function KasGatePayDocsPage() {
         <li>
           <code className="font-mono text-zinc-300">data-mode=&quot;testnet&quot;</code>: required; KasGate Pay runs on testnet-10 only.
         </li>
+        <li>
+          Optional: <code className="font-mono text-zinc-300">data-merchant-id</code> (your stable id; defaults to a slug of the name),{" "}
+          <code className="font-mono text-zinc-300">data-demo=&quot;true&quot;</code> (sandbox sessions with the Simulate TN10 Payment button), and{" "}
+          <code className="font-mono text-zinc-300">data-api-base</code> (defaults to the script&apos;s origin).
+        </li>
       </ul>
 
       <h2 className="mt-10 text-xl font-semibold text-zinc-50">Step 2: mark your prices</h2>
       <p className="mb-3 mt-2 text-sm text-zinc-400">
         auto.js looks for <code className="font-mono text-zinc-300">[data-kasgate-price]</code>, <code className="font-mono text-zinc-300">[itemprop=&quot;price&quot;]</code>,{" "}
         <code className="font-mono text-zinc-300">.kasgate-price</code>, then the common <code className="font-mono text-zinc-300">[data-price]</code> and{" "}
-        <code className="font-mono text-zinc-300">.price</code> hooks. Prices are read in USD; negative, zero, NaN, malformed or over-$100,000 values are ignored. Name the item with{" "}
+        <code className="font-mono text-zinc-300">.price</code> hooks. Prices are read in USD; negative, zero, NaN, malformed or over-$10,000 values are ignored. Name the item with{" "}
         <code className="font-mono text-zinc-300">data-kasgate-item</code> or schema.org <code className="font-mono text-zinc-300">itemprop=&quot;name&quot;</code>. Add{" "}
         <code className="font-mono text-zinc-300">data-kasgate-ignore</code> to skip an element.
       </p>
@@ -145,7 +183,7 @@ export default function KasGatePayDocsPage() {
       </p>
       <ol className="mt-3 grid gap-2 sm:grid-cols-2">
         {PAY_STEPS.map((s, i) => (
-          <li key={s.status} className="card flex items-center gap-3 p-3 text-sm text-zinc-300">
+          <li key={s.key} className="card flex items-center gap-3 p-3 text-sm text-zinc-300">
             <span className="flex h-6 w-6 flex-none items-center justify-center rounded-full border border-kas-700 font-mono text-xs text-kas-300">{i + 1}</span>
             {s.label}
           </li>
@@ -181,20 +219,19 @@ export default function KasGatePayDocsPage() {
       <h2 className="mt-12 text-xl font-semibold text-zinc-50">How the money moves (non-custodial)</h2>
       <ul className="mt-3 list-disc space-y-2 pl-5 text-sm text-zinc-400">
         <li>
-          <span className="text-zinc-200">Buyer pays KAS on L1.</span> Each checkout gets its own testnet-10 deposit address and a quote that expires.
+          <span className="text-zinc-200">Buyer pays KAS on L1.</span> Each checkout is an immutable server-side quote that expires after 15 minutes. For Direct KAS the deposit address is your own kaspatest: address; for stablecoin rails it is the KasGate testnet-10 settlement address.
         </li>
         <li>
-          <span className="text-zinc-200">Sequencer verifies on L1.</span> KasGate watches the Kaspa DAG for the payment transaction and checks the amount against the quote.
+          <span className="text-zinc-200">Sequencer verifies on L1.</span> KasGate checks that the transaction was accepted on testnet-10, pays the deposit address, and covers the quoted sompi. Each txid can settle only one checkout.
         </li>
         <li>
-          <span className="text-zinc-200">Facilitator routes the payout.</span> For stablecoin rails, the USD value is routed 1:1 to your address on the chosen chain; for Direct KAS, the KAS goes straight to your
-          kaspatest: address.
+          <span className="text-zinc-200">Facilitator routes the payout.</span> For Direct KAS the buyer&apos;s transaction is the payout. For stablecoin rails the facilitator records a 1:1 USD swap/bridge payout to your address on the chosen chain; on this testnet sandbox that record is simulated and nothing is sent on any stablecoin chain.
         </li>
         <li>
-          <span className="text-zinc-200">Receipt issued.</span> The gateway signs a kasgate-receipt-v1 that binds the session, amount, rail, payout address and L1 txid.
+          <span className="text-zinc-200">Receipt issued.</span> The gateway signs a kasgate-receipt-v1 that commits to the quote (amount, rail, addresses), the payout record and the L1 txid.
         </li>
       </ul>
-      <p className="mt-3 text-sm text-zinc-500">KasGate never takes custody of merchant funds and never asks for a private key. On this testnet sandbox, no real assets are moved.</p>
+      <p className="mt-3 text-sm text-zinc-500">KasGate Pay never asks for a private key, and Direct KAS settles straight to your own address. On this testnet sandbox, no real assets are moved.</p>
 
       <h2 className="mt-12 text-xl font-semibold text-zinc-50">window.KasGatePay API</h2>
       <p className="mb-3 mt-2 text-sm text-zinc-400">
@@ -204,11 +241,14 @@ export default function KasGatePayDocsPage() {
       <CodeBlock code={API_SAMPLE} title="javascript" />
 
       <h2 className="mt-12 text-xl font-semibold text-zinc-50">Verify a kasgate-receipt-v1</h2>
-      <p className="mb-3 mt-2 text-sm text-zinc-400">A KasGate Pay receipt looks like this (keys sorted):</p>
-      <CodeBlock code={RECEIPT_SAMPLE} title="json" />
+      <p className="mb-3 mt-2 text-sm text-zinc-400">
+        A settled session carries its payout and a gateway-signed <code className="font-mono text-zinc-300">kasgate-receipt-v1</code>. The receipt is also served at{" "}
+        <code className="font-mono text-zinc-300">GET /v1/receipts/{"{txid}"}</code>.
+      </p>
+      <CodeBlock code={SESSION_SAMPLE} title="json" />
       <ol className="mt-4 list-decimal space-y-2 pl-5 text-sm text-zinc-400">
         <li>
-          Check <code className="font-mono text-zinc-300">scheme</code> is <code className="font-mono text-zinc-300">kasgate-receipt-v1</code> and{" "}
+          Check <code className="font-mono text-zinc-300">scheme</code> is <code className="font-mono text-zinc-300">kasgate-receipt-v1</code> and the session&apos;s{" "}
           <code className="font-mono text-zinc-300">network</code> is <code className="font-mono text-zinc-300">kaspa:testnet-10</code>.
         </li>
         <li>
@@ -220,16 +260,22 @@ export default function KasGatePayDocsPage() {
           <code className="font-mono text-zinc-300">KasGate-Receipt-v1</code>, and verify the Schnorr signature against <code className="font-mono text-zinc-300">key_id</code>.
         </li>
         <li>
-          Match <code className="font-mono text-zinc-300">amount_usd</code>, <code className="font-mono text-zinc-300">settlement</code> and{" "}
-          <code className="font-mono text-zinc-300">settlement_address</code> against your order before fulfilling it.
+          Recompute <code className="font-mono text-zinc-300">request_sha256</code> (SHA-256 of the JCS quote) and <code className="font-mono text-zinc-300">response_sha256</code> (SHA-256 of the
+          JCS payout), and match <code className="font-mono text-zinc-300">endpoint_slug</code> (<code className="font-mono text-zinc-300">pay/&lt;merchant_id&gt;</code>, or{" "}
+          <code className="font-mono text-zinc-300">pay-sandbox/&lt;merchant_id&gt;</code> for simulations) and <code className="font-mono text-zinc-300">txid</code>.
+        </li>
+        <li>
+          Match <code className="font-mono text-zinc-300">amount_usd</code>, the rail and <code className="font-mono text-zinc-300">settlement_address</code> against your order before fulfilling it.
         </li>
       </ol>
       <div className="mt-4">
         <CodeBlock code={VERIFY_SAMPLE} title="javascript" />
       </div>
       <p className="mt-3 text-sm text-zinc-500">
-        Sandbox demo receipts (shown when the payment backend is not reachable) carry <code className="font-mono text-zinc-400">&quot;demo&quot;: true</code>,{" "}
-        <code className="font-mono text-zinc-400">&quot;key_id&quot;: &quot;demo-unsigned&quot;</code> and a null signature. Never fulfil an order from an unsigned receipt.
+        Sandbox simulations (<code className="font-mono text-zinc-400">data-demo=&quot;true&quot;</code>, $0.50 to $250.00) settle with{" "}
+        <code className="font-mono text-zinc-400">settlement_kind: &quot;sandbox_simulated&quot;</code> and a <code className="font-mono text-zinc-400">pay-sandbox/</code> receipt. If the payment
+        backend is unreachable, auto.js shows a local demo whose receipt carries <code className="font-mono text-zinc-400">&quot;demo&quot;: true</code>,{" "}
+        <code className="font-mono text-zinc-400">&quot;key_id&quot;: &quot;demo-unsigned&quot;</code> and a null signature. Never fulfil an order from a sandbox or unsigned receipt.
       </p>
     </div>
   );

@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createHash } from "node:crypto";
 import vm from "node:vm";
 import {
+  assetChainToRail,
   base58Decode,
   buildEmbedSnippet,
   canonicalJson,
@@ -11,17 +13,23 @@ import {
   getRail,
   isEvmAddress,
   isKaspaTestnetAddress,
-  isPayReceiptV1,
+  isKasgateReceiptV1,
+  isValidMerchantId,
   isSettlementRailId,
   isSolanaAddress,
   isTronAddress,
   isValidSessionId,
   isValidTn10Txid,
   KASGATE_PAY_SCRIPT_URL,
+  merchantIdFromName,
   PAY_STEPS,
   parseUsdPrice,
+  payReceiptRequestSha256,
+  payReceiptResponseSha256,
   quoteSompi,
+  railToAssetChain,
   receiptSignedPayload,
+  sandboxRef,
   SETTLEMENT_RAILS,
   validateSettlementAddress,
 } from "./kasgate-pay.ts";
@@ -102,11 +110,12 @@ const GOOD_PRICES = [
   ["0.01", 1, "0.01"],
   [29, 2900, "29.00"],
   [4.99, 499, "4.99"],
-  ["100000", 10000000, "100000.00"],
+  ["10000", 1000000, "10000.00"],
+  ["$9,999.99", 999999, "9999.99"],
 ];
 const BAD_PRICES = [
   "NaN", "Infinity", "-Infinity", "-5", "$-5.00", "-$5.00", "0", "0.00", "$0", "1e3", "29.999", "29.", ".99", "1,29.00",
-  "12,3456", "€29", "29 EUR", "abc", "", "   ", "$$29", "100000.01", "99999999", "0x1A", "29.00.00", "１２", null, undefined,
+  "12,3456", "€29", "29 EUR", "abc", "", "   ", "$$29", "10000.01", "100000", "99999999", "0x1A", "29.00.00", "１２", null, undefined,
   Number.NaN, Number.POSITIVE_INFINITY, -1, 0, 1e21, {}, [], true,
 ];
 
@@ -127,10 +136,9 @@ test("parseUsdPrice rejects NaN, negative, zero, Infinity, malformed and unreaso
   }
 });
 
-test("session id validator blocks traversal and odd characters", () => {
-  assert.equal(isValidSessionId("ps_8f3a9c2b1d4e"), true);
-  assert.equal(isValidSessionId("demo_0123456789abcdef01234567"), true);
-  for (const bad of ["", "short", "../../etc/passwd", "ps_abc/../x", "ps_abc%2F..", "ps abc defgh", "ps_abc.def.ghi", "_leadingunderscore", "a".repeat(81), null, 12345678]) {
+test("session id validator matches the gateway's pay_<32 hex> ids and blocks traversal", () => {
+  assert.equal(isValidSessionId("pay_" + "0123456789abcdef".repeat(2)), true);
+  for (const bad of ["", "pay_", "pay_" + "A".repeat(32), "pay_" + "a".repeat(31), "pay_" + "a".repeat(33), "../../etc/passwd", "pay_" + "a".repeat(28) + "%2F..", "pay_" + "a".repeat(29) + "/..", "ps_abcdef12345", null, 12345678]) {
     assert.equal(isValidSessionId(bad), false, "should reject " + String(bad));
   }
 });
@@ -143,84 +151,147 @@ test("TN10 txid validator: 64 lowercase hex only", () => {
   assert.equal(isValidTn10Txid("g".repeat(64)), false);
 });
 
-test("checkCreateSessionRequest whitelists and normalises the body", () => {
-  const r = checkCreateSessionRequest({
-    merchant: "  Demo\u0000 Store ",
-    item: "T-shirt",
-    amount_usd: "$29",
-    settlement: "usdt:trc20",
-    settlement_address: "TPVYRBxpCP1o6aAzYsBphfKDC3xDknvcLY",
-    mode: "testnet",
-    extra: "dropped",
-  });
-  assert.equal(r.ok, true);
-  assert.deepEqual(r.ok && r.value, {
-    merchant: "Demo Store",
-    item: "T-shirt",
+test("rail ids map to the gateway's settlement_asset / settlement_chain", () => {
+  assert.deepEqual(railToAssetChain("usdt:trc20"), { settlement_asset: "USDT", settlement_chain: "trc20" });
+  assert.deepEqual(railToAssetChain("kas:kaspa"), { settlement_asset: "KAS", settlement_chain: "kaspa" });
+  assert.equal(assetChainToRail("USDC", "base"), "usdc:base");
+  assert.equal(assetChainToRail("USDC", "ethereum"), null);
+  for (const id of RAIL_IDS) {
+    const pair = railToAssetChain(id);
+    assert.equal(assetChainToRail(pair.settlement_asset, pair.settlement_chain), id);
+  }
+});
+
+test("merchant ids follow the gateway pattern", () => {
+  assert.equal(isValidMerchantId("demo-store"), true);
+  assert.equal(isValidMerchantId("-bad"), false);
+  assert.equal(merchantIdFromName("KasGate Demo Store"), "KasGate-Demo-Store");
+  assert.equal(merchantIdFromName("Bob's <Shop>!"), "Bob-s-Shop");
+  assert.equal(merchantIdFromName("!!!"), "merchant");
+  assert.equal(merchantIdFromName("x".repeat(300)).length, 128);
+});
+
+test("checkCreateSessionRequest enforces the gateway CreateSessionRequest shape", () => {
+  const base = {
+    merchant_id: "demo-store",
+    item_name: "T-shirt",
     amount_usd: "29.00",
-    settlement: "usdt:trc20",
+    settlement_asset: "usdt",
+    settlement_chain: "TRC20",
     settlement_address: "TPVYRBxpCP1o6aAzYsBphfKDC3xDknvcLY",
-    mode: "testnet",
-  });
-  const base = { merchant: "M", item: "I", amount_usd: "1", settlement: "usdc:base", settlement_address: getRail("usdc:base").sampleAddress };
-  assert.equal(checkCreateSessionRequest(base).ok, true);
-  assert.equal(checkCreateSessionRequest({ ...base, mode: "mainnet" }).ok, false);
-  assert.equal(checkCreateSessionRequest({ ...base, amount_usd: "-1" }).ok, false);
-  assert.equal(checkCreateSessionRequest({ ...base, settlement: "btc:bitcoin" }).ok, false);
-  assert.equal(checkCreateSessionRequest({ ...base, settlement_address: "TPVYRBxpCP1o6aAzYsBphfKDC3xDknvcLY" }).ok, false);
-  assert.equal(checkCreateSessionRequest({ ...base, merchant: "x".repeat(81) }).ok, false);
+    origin_url: "https://shop.example/products/tee",
+    demo: true,
+  };
+  const r = checkCreateSessionRequest({ ...base, extra: "dropped" });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.ok && r.value, { ...base, settlement_asset: "USDT", settlement_chain: "trc20" });
+  assert.equal(checkCreateSessionRequest({ ...base, demo: undefined }).ok && checkCreateSessionRequest({ ...base, demo: undefined }).value.demo, false);
+  for (const bad of [
+    { merchant_id: "bad id" },
+    { merchant_id: undefined },
+    { amount_usd: "$29" },
+    { amount_usd: "29.999" },
+    { amount_usd: "-1" },
+    { amount_usd: 29 },
+    { amount_usd: "10000.01" },
+    { amount_usd: "0.49", demo: true },
+    { amount_usd: "250.01", demo: true },
+    { settlement_chain: "ethereum" },
+    { settlement_address: "0x8080ba8A09D295Db21441702c4e4b06EF4CAB20d" },
+    { settlement_address: " TPVYRBxpCP1o6aAzYsBphfKDC3xDknvcLY" },
+    { item_name: "bad\u0000name" },
+    { item_name: "x".repeat(201) },
+    { sku: "bad sku" },
+    { origin_url: "javascript:alert(1)" },
+    { origin_url: "https://a b" },
+    { demo: "yes" },
+  ]) {
+    assert.equal(checkCreateSessionRequest({ ...base, ...bad }).ok, false, JSON.stringify(bad));
+  }
+  assert.equal(checkCreateSessionRequest({ ...base, amount_usd: "10000.00", demo: false }).ok, true);
   assert.equal(checkCreateSessionRequest([]).ok, false);
   assert.equal(checkCreateSessionRequest(null).ok, false);
 });
 
-test("checkConfirmRequest accepts exactly one of txid or simulate", () => {
+test("checkConfirmRequest accepts exactly one of txid or sandbox_simulate", () => {
   const txid = "a".repeat(64);
   assert.deepEqual(checkConfirmRequest({ txid }), { ok: true, value: { txid } });
-  assert.deepEqual(checkConfirmRequest({ simulate: true }), { ok: true, value: { simulate: true } });
-  assert.equal(checkConfirmRequest({ txid, simulate: true }).ok, false);
+  assert.deepEqual(checkConfirmRequest({ sandbox_simulate: true }), { ok: true, value: { sandbox_simulate: true } });
+  assert.equal(checkConfirmRequest({ txid, sandbox_simulate: true }).ok, false);
   assert.equal(checkConfirmRequest({ txid: "A".repeat(64) }).ok, false);
-  assert.equal(checkConfirmRequest({ simulate: "yes" }).ok, false);
+  assert.equal(checkConfirmRequest({ sandbox_simulate: false }).ok, false);
+  assert.equal(checkConfirmRequest({ simulate: true }).ok, false);
   assert.equal(checkConfirmRequest({}).ok, false);
 });
 
+const SESSION = {
+  amount_usd: "29.00",
+  deposit_address: "kaspatest:qrv94d92faaz29umkt9j2hzjp4qxf2qwyafh6lxsm8kljgnws8tex9jc06xzk",
+  merchant_id: "demo-store",
+  network: "kaspa:testnet-10",
+  quoted_sompi: "29000000000",
+  session_id: "pay_" + "0123456789abcdef".repeat(2),
+  settlement_address: "TPVYRBxpCP1o6aAzYsBphfKDC3xDknvcLY",
+  settlement_asset: "USDT",
+  settlement_chain: "trc20",
+};
+const PAYOUT = {
+  router: "tn10-sandbox-bridge",
+  mode: "swap_bridge_1to1_usd",
+  network: "kaspa:testnet-10",
+  payout_asset: "USDT",
+  payout_chain: "trc20",
+  payout_address: "TPVYRBxpCP1o6aAzYsBphfKDC3xDknvcLY",
+  payout_amount_usd: "29.00",
+  payout_amount_sompi: null,
+  payout_tx_ref: "d".repeat(64),
+  status: "simulated_settled",
+};
+const nodeSha = (s) => createHash("sha256").update(s, "utf8").digest("hex");
+
 test("progress steps and receipt helpers", () => {
   assert.deepEqual(PAY_STEPS.map((s) => s.label), ["Pay KAS on L1", "L1 Verified", "1:1 USD Payout Routed", "kasgate-receipt-v1 Issued"]);
-  assert.equal(completedSteps("awaiting_payment"), 0);
-  assert.equal(completedSteps("l1_verified"), 1);
-  assert.equal(completedSteps("payout_routed"), 2);
-  assert.equal(completedSteps("receipt_issued"), 4);
+  assert.equal(completedSteps({ status: "pending", payout: null, receipt: null }), 0);
+  assert.equal(completedSteps({ status: "settled", payout: PAYOUT, receipt: null }), 3);
+  assert.equal(completedSteps({ status: "settled", payout: PAYOUT, receipt: {} }), 4);
   assert.equal(canonicalJson({ b: 1, a: [true, null, "x"], c: { z: 1, y: 2 } }), '{"a":[true,null,"x"],"b":1,"c":{"y":2,"z":1}}');
+
+  // request_sha256 = sha256(JCS(quote)) with quoted_sompi as a JSON integer, exactly as the gateway hashes it.
+  const quoteJcs =
+    '{"amount_usd":"29.00","deposit_address":"' + SESSION.deposit_address + '","merchant_id":"demo-store","network":"kaspa:testnet-10",' +
+    '"quoted_sompi":29000000000,"session_id":"' + SESSION.session_id + '","settlement_address":"' + SESSION.settlement_address + '",' +
+    '"settlement_asset":"USDT","settlement_chain":"trc20"}';
+  assert.equal(payReceiptRequestSha256(SESSION), nodeSha(quoteJcs));
+  assert.equal(payReceiptRequestSha256({ ...SESSION, quoted_sompi: 29000000000 }), nodeSha(quoteJcs));
+  assert.equal(payReceiptResponseSha256({ ...PAYOUT, payout_amount_sompi: "5" }), payReceiptResponseSha256({ ...PAYOUT, payout_amount_sompi: 5 }));
+  assert.ok(payReceiptResponseSha256(PAYOUT).length === 64);
+  assert.equal(sandboxRef(SESSION.session_id), nodeSha("kasgate-pay-sandbox-v1\n" + SESSION.session_id));
+
   const receipt = {
-    scheme: "kasgate-receipt-v1",
-    payment_kind: "pay",
+    endpoint_slug: "pay-sandbox/demo-store",
     key_id: "a".repeat(64),
-    network: "kaspa:testnet-10",
-    session_id: "ps_0123456789ab",
-    merchant: "Demo",
-    item: "Sticker",
-    amount_usd: "4.99",
-    amount_sompi: "6237500000",
-    kas_usd_rate: "0.08",
-    settlement: "usdc:base",
-    settlement_address: getRail("usdc:base").sampleAddress,
-    deposit_address: getRail("kas:kaspa").sampleAddress,
-    payout_status: "routed",
-    txid: "b".repeat(64),
+    request_sha256: payReceiptRequestSha256(SESSION),
+    response_sha256: payReceiptResponseSha256(PAYOUT),
+    response_status: 200,
+    scheme: "kasgate-receipt-v1",
     settled_at: "2026-12-11T10:00:00.000Z",
+    txid: sandboxRef(SESSION.session_id),
     gateway_signature: "c".repeat(128),
   };
-  assert.equal(isPayReceiptV1(receipt), true);
-  assert.equal(isPayReceiptV1({ ...receipt, scheme: "other" }), false);
-  assert.equal(isPayReceiptV1({ ...receipt, txid: "B".repeat(64) }), false);
-  assert.equal(isPayReceiptV1({ ...receipt, gateway_signature: "zz" }), false);
-  assert.equal(isPayReceiptV1({ ...receipt, gateway_signature: null, demo: true }), true);
+  assert.equal(isKasgateReceiptV1(receipt), true);
+  assert.equal(isKasgateReceiptV1({ ...receipt, scheme: "other" }), false);
+  assert.equal(isKasgateReceiptV1({ ...receipt, endpoint_slug: "kas-price" }), false);
+  assert.equal(isKasgateReceiptV1({ ...receipt, txid: "B".repeat(64) }), false);
+  assert.equal(isKasgateReceiptV1({ ...receipt, gateway_signature: null }), false, "only demo receipts may be unsigned");
+  assert.equal(isKasgateReceiptV1({ ...receipt, gateway_signature: null, key_id: "demo-unsigned", demo: true }), true);
   const payload = receiptSignedPayload({ ...receipt, demo: true });
   assert.ok(!payload.includes("gateway_signature") && !payload.includes('"demo"'));
-  assert.ok(payload.startsWith('{"amount_sompi":"6237500000","amount_usd":"4.99"'));
+  assert.ok(payload.startsWith('{"endpoint_slug":"pay-sandbox/demo-store","key_id":'));
 });
 
 test("quoteSompi rounds up and rejects bad rates", () => {
   assert.equal(quoteSompi(100, "0.08"), 1_250_000_000n);
+  assert.equal(quoteSompi(2900, "0.10000000"), 29_000_000_000n);
   assert.equal(quoteSompi(499, "0.08"), 6_237_500_000n);
   assert.equal(quoteSompi(1, "0.03"), 33_333_334n);
   assert.equal(quoteSompi(100, "0"), null);
@@ -250,7 +321,7 @@ function loadAutoJs() {
       return [];
     },
   };
-  const context = vm.createContext({ window, document, URL, console, setTimeout, clearTimeout, BigInt, Uint8Array });
+  const context = vm.createContext({ window, document, URL, console, setTimeout, clearTimeout, BigInt, Uint8Array, unescape, encodeURIComponent });
   vm.runInContext(KASGATE_PAY_AUTO_JS, context);
   return window.KasGatePay;
 }
@@ -290,4 +361,7 @@ test("auto.js exposes window.KasGatePay and matches the library price parser and
   assert.equal(api.validateAddress("kas:kaspa", getRail("kas:kaspa").sampleAddress.slice(0, -1) + "6"), false);
   assert.equal(api.validateAddress("nope", "x"), false);
   assert.throws(() => api.openCheckout({ amount: "-1" }));
+  for (const s of ["", "abc", "kasgate-pay-sandbox-v1\n" + SESSION.session_id, "héllo wörld ✓ 🚀", "x".repeat(1000)]) {
+    assert.equal(api.sha256Hex(s), nodeSha(s), "sha256 parity for length " + s.length);
+  }
 });

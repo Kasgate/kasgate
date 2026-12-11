@@ -15,9 +15,11 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
   var NETWORK = "kaspa:testnet-10";
   var SCHEME = "kasgate-receipt-v1";
   var RECEIPT_EVENT = "kasgate-pay:receipt";
-  var DEMO_KAS_USD_RATE = "0.08";
+  var DEMO_KAS_USD_RATE = "0.10000000";
+  var SANDBOX_REF_TAG = "kasgate-pay-sandbox-v1";
+  var SESSION_RE = /^pay_[0-9a-f]{32}$/;
   var DEMO_DEPOSIT_ADDRESS = "kaspatest:qrv94d92faaz29umkt9j2hzjp4qxf2qwyafh6lxsm8kljgnws8tex9jc06xzk";
-  var MAX_CENTS = 10000000;
+  var MAX_CENTS = 1000000;
   var PRICE_SELECTORS = ["[data-kasgate-price]", "[itemprop=\"price\"]", ".kasgate-price", "[data-price]", ".price"];
   var BOUND_ATTR = "data-kasgate-pay-bound";
   var RAILS = {
@@ -54,7 +56,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     if (text === "" || text.length > 32) return null;
     text = text.replace(/^(?:US\$|USD\s*\$?|\$)\s*/i, "").replace(/\s*(?:USD|US\$)$/i, "");
     if (/^\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?$/.test(text)) text = text.replace(/,/g, "");
-    var m = /^(0|[1-9]\d{0,6})(?:\.(\d{1,2}))?$/.exec(text);
+    var m = /^(0|[1-9]\d{0,4})(?:\.(\d{1,2}))?$/.exec(text);
     if (!m) return null;
     var whole = Number(m[1]);
     var frac = (m[2] || "");
@@ -121,6 +123,63 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     var out = "";
     for (var k = 0; k < arr.length; k++) out += (arr[k] < 16 ? "0" : "") + arr[k].toString(16);
     return out;
+  }
+
+  /** SHA-256 of a UTF-8 string, lowercase hex (used for the demo receipt's request/response hashes). */
+  function sha256Hex(text) {
+    var K = [0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3,
+      0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+      0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
+      0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+      0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
+      0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2];
+    var bytes = [], i, j;
+    var s = unescape(encodeURIComponent(String(text)));
+    for (i = 0; i < s.length; i++) bytes.push(s.charCodeAt(i) & 255);
+    var bitLen = bytes.length * 8;
+    bytes.push(0x80);
+    while (bytes.length % 64 !== 56) bytes.push(0);
+    var hi = Math.floor(bitLen / 0x100000000), lo = bitLen >>> 0;
+    bytes.push((hi >>> 24) & 255, (hi >>> 16) & 255, (hi >>> 8) & 255, hi & 255, (lo >>> 24) & 255, (lo >>> 16) & 255, (lo >>> 8) & 255, lo & 255);
+    var H = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+    var w = new Array(64);
+    function rotr(x, n) { return (x >>> n) | (x << (32 - n)); }
+    for (i = 0; i < bytes.length; i += 64) {
+      for (j = 0; j < 16; j++) w[j] = (bytes[i + 4 * j] << 24) | (bytes[i + 4 * j + 1] << 16) | (bytes[i + 4 * j + 2] << 8) | bytes[i + 4 * j + 3];
+      for (j = 16; j < 64; j++) {
+        var s0 = rotr(w[j - 15], 7) ^ rotr(w[j - 15], 18) ^ (w[j - 15] >>> 3);
+        var s1 = rotr(w[j - 2], 17) ^ rotr(w[j - 2], 19) ^ (w[j - 2] >>> 10);
+        w[j] = (w[j - 16] + s0 + w[j - 7] + s1) | 0;
+      }
+      var a = H[0], b = H[1], c = H[2], d = H[3], e = H[4], f = H[5], g = H[6], h2 = H[7];
+      for (j = 0; j < 64; j++) {
+        var S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+        var t1 = (h2 + S1 + ((e & f) ^ (~e & g)) + K[j] + w[j]) | 0;
+        var S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+        var t2 = (S0 + ((a & b) ^ (a & c) ^ (b & c))) | 0;
+        h2 = g; g = f; f = e; e = (d + t1) | 0; d = c; c = b; b = a; a = (t1 + t2) | 0;
+      }
+      H[0] = (H[0] + a) | 0; H[1] = (H[1] + b) | 0; H[2] = (H[2] + c) | 0; H[3] = (H[3] + d) | 0;
+      H[4] = (H[4] + e) | 0; H[5] = (H[5] + f) | 0; H[6] = (H[6] + g) | 0; H[7] = (H[7] + h2) | 0;
+    }
+    var out = "";
+    for (i = 0; i < 8; i++) out += ("00000000" + (H[i] >>> 0).toString(16)).slice(-8);
+    return out;
+  }
+
+  function merchantIdFrom(name) {
+    var slug = String(name || "").replace(/[^A-Za-z0-9_.:-]+/g, "-").replace(/^[^A-Za-z0-9]+/, "").replace(/-+$/, "").slice(0, 128);
+    return /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(slug) ? slug : "merchant";
+  }
+  function originUrl() {
+    try {
+      var loc = window.location;
+      if (!loc || (loc.protocol !== "https:" && loc.protocol !== "http:")) return undefined;
+      var u = loc.origin + loc.pathname;
+      return u.length <= 2048 && !/[\s\u0000-\u001f\u007f]/.test(u) ? u : undefined;
+    } catch (e) {
+      return undefined;
+    }
   }
 
   function quoteSompi(cents, rate) {
@@ -250,9 +309,12 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     merchant: clip(attr("data-merchant") || (document.title || "Merchant"), 80) || "Merchant",
     settlement: isRail(attr("data-settlement")) ? attr("data-settlement") : "usdc:base",
     address: (attr("data-address") || "").trim(),
+    merchantId: "",
+    demo: attr("data-demo") === "true",
     mode: "testnet",
     apiBase: resolveApiBase()
   };
+  config.merchantId = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(attr("data-merchant-id") || "") ? attr("data-merchant-id") : merchantIdFrom(config.merchant);
   if (attr("data-mode") && attr("data-mode") !== "testnet" && window.console) {
     window.console.warn("[KasGate Pay] Only data-mode=\"testnet\" (Kaspa testnet-10) is supported; running in testnet mode.");
   }
@@ -396,8 +458,8 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     }, function (err) { if (timer) clearTimeout(timer); throw err; });
   }
   function isSession(s) {
-    return !!s && typeof s === "object" && typeof s.session_id === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]{7,79}$/.test(s.session_id) &&
-      typeof s.deposit_address === "string" && typeof s.status === "string";
+    return !!s && typeof s === "object" && typeof s.session_id === "string" && SESSION_RE.test(s.session_id) &&
+      typeof s.deposit_address === "string" && (s.status === "pending" || s.status === "settled");
   }
   function errorText(res, fallback) {
     var d = res && res.data;
@@ -420,6 +482,11 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     if (back && back.focus) { try { back.focus(); } catch (e) { /* ignore */ } }
   }
 
+  function toSafeInt(v) {
+    var n = typeof v === "number" ? v : typeof v === "string" && /^\d{1,16}$/.test(v) ? Number(v) : NaN;
+    return isFinite(n) && Math.floor(n) === n && n <= 9007199254740991 ? n : null;
+  }
+
   function openCheckout(opts) {
     opts = opts || {};
     var price = parsePrice(opts.amount !== undefined ? opts.amount : opts.price);
@@ -427,7 +494,12 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     var railId = isRail(opts.settlement) ? opts.settlement : config.settlement;
     var address = typeof opts.address === "string" && opts.address.trim() ? opts.address.trim() : config.address;
     var merchant = clip(typeof opts.merchant === "string" && opts.merchant ? opts.merchant : config.merchant, 80) || "Merchant";
-    var item = clip(typeof opts.item === "string" && opts.item ? opts.item : "Item", 120) || "Item";
+    var merchantId = typeof opts.merchantId === "string" && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(opts.merchantId) ? opts.merchantId
+      : (typeof opts.merchant === "string" && opts.merchant ? merchantIdFrom(merchant) : config.merchantId);
+    var item = clip(typeof opts.item === "string" && opts.item ? opts.item : "Item", 200) || "Item";
+    var wantDemo = typeof opts.demo === "boolean" ? opts.demo : config.demo;
+    var asset = railId.split(":")[0].toUpperCase();
+    var chain = railId.split(":")[1];
     closeCheckout();
 
     var host = document.createElement("div");
@@ -436,9 +508,8 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     root.appendChild(h("style", { text: SHEET_CSS }));
 
     var st = {
-      host: host, root: root, timers: [], poll: null, mode: "pending", session: null, receipt: null,
-      prevOverflow: document.documentElement.style.overflow, returnFocus: document.activeElement,
-      sompi: "0", rate: "", depositAddress: "", onKey: null
+      host: host, root: root, timers: [], poll: null, mode: "pending", session: null, receipt: null, settling: false,
+      prevOverflow: document.documentElement.style.overflow, returnFocus: document.activeElement, onKey: null
     };
     sheet = st;
     var rail = RAILS[railId];
@@ -449,9 +520,10 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     var rateEl = h("span", { className: "v", text: "\u2014" });
     var depositEl = h("div", { className: "mono", text: "Preparing\u2026" });
     var depositCopy = h("button", { className: "link", type: "button", text: "Copy", "aria-label": "Copy TN10 deposit address", onclick: function () {
-      if (st.depositAddress) copyText(st.depositAddress, depositCopy);
+      if (st.session) copyText(st.session.deposit_address, depositCopy);
     } });
     var statusEl = h("div", { className: "msg note", role: "status", "aria-live": "polite", text: "" });
+    var payoutEl = h("div", { className: "msg note mono", "data-kasgate-payout": "" });
     var stepEls = [];
     var stepList = h("ol", { className: "steps", "aria-label": "Payment progress" });
     for (var i = 0; i < STEPS.length; i++) {
@@ -460,7 +532,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
       stepEls.push({ li: li, dot: dot });
       stepList.appendChild(li);
     }
-    var simulateBtn = h("button", { className: "btn primary", type: "button", disabled: "disabled", "data-kasgate-simulate": "", onclick: function () { simulate(); } }, [svgMark(18), "Simulate TN10 Payment"]);
+    var simulateBtn = h("button", { className: "btn primary", type: "button", disabled: "disabled", hidden: "hidden", "data-kasgate-simulate": "", onclick: function () { simulate(); } }, [svgMark(18), "Simulate TN10 Payment"]);
     var txInput = h("input", { id: "kgp-txid", type: "text", autocomplete: "off", autocapitalize: "off", spellcheck: "false", maxlength: "64", placeholder: "64-character TN10 transaction id" });
     var txBtn = h("button", { className: "btn secondary", type: "button", disabled: "disabled", text: "Submit TN10 txid", onclick: function () { submitTxid(); } });
     var txMsg = h("div", { className: "msg", role: "status", "aria-live": "polite" });
@@ -496,7 +568,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
         h("div", { className: "k", style: "font-size:13px", text: "Send TN10 KAS to this deposit address" }),
         h("div", { className: "addr" }, [depositEl, depositCopy])
       ]),
-      h("div", { className: "card" }, [stepList, statusEl]),
+      h("div", { className: "card" }, [stepList, statusEl, payoutEl]),
       h("div", { className: "stack" }, [simulateBtn]),
       h("div", { className: "card" }, [
         h("div", { className: "field" }, [h("label", { for: "kgp-txid", text: "Already paid? Paste your TN10 txid" }), txInput]),
@@ -515,6 +587,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     try { closeBtn.focus(); } catch (e) { /* ignore */ }
 
     function alive() { return sheet === st; }
+    function later(fn, ms) { st.timers.push(setTimeout(function () { if (alive()) fn(); }, ms)); }
     function setStatus(text, kind) { statusEl.textContent = text; statusEl.className = "msg " + (kind || "note"); }
     function setStep(completed) {
       for (var k = 0; k < stepEls.length; k++) {
@@ -525,107 +598,140 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
         if (k === completed) s.li.setAttribute("aria-current", "step"); else s.li.removeAttribute("aria-current");
       }
     }
-    function completedFor(status) {
-      return status === "l1_verified" ? 1 : status === "payout_routed" ? 2 : status === "receipt_issued" ? 4 : 0;
-    }
-    function setQuote(sompi, rate, label) {
-      st.sompi = sompi;
-      st.rate = rate;
-      kasEl.textContent = "\u2248 " + formatKas(sompi) + " on testnet-10 (" + label + ")";
-      rateEl.textContent = rate ? "1 KAS = $" + rate + (st.mode === "demo" ? " (demo rate)" : "") : "\u2014";
-    }
-    function setDeposit(addr) {
-      st.depositAddress = addr;
-      depositEl.textContent = addr;
-    }
     function enableActions(on) {
+      var simOk = st.mode === "demo" || (st.mode === "live" && st.session && st.session.demo === true);
+      if (simOk) simulateBtn.removeAttribute("hidden"); else simulateBtn.setAttribute("hidden", "hidden");
       if (on) { simulateBtn.removeAttribute("disabled"); txBtn.removeAttribute("disabled"); }
       else { simulateBtn.setAttribute("disabled", "disabled"); txBtn.setAttribute("disabled", "disabled"); }
     }
+    function showQuote(s, label) {
+      kasEl.textContent = "\u2248 " + formatKas(String(s.quoted_sompi)) + " on testnet-10 (" + label + ")";
+      rateEl.textContent = "1 KAS = $" + String(s.kas_usd_rate).replace(/(\.\d*?[1-9])0+$|\.0+$/, "$1") + (s.kas_usd_rate_source === "fallback" ? " (fallback rate)" : "");
+      depositEl.textContent = s.deposit_address;
+    }
+    function stopPolling() { if (st.poll) { clearInterval(st.poll); st.poll = null; } }
     function issueReceipt(receipt) {
       st.receipt = receipt;
       setStep(4);
-      enableActions(false);
       receiptPre.textContent = prettySorted(receipt);
       receiptNote.textContent = receipt.demo === true
-        ? "Demo receipt: unsigned (sandbox mode has no gateway signing key), shaped exactly like a live receipt."
-        : "Signed by the KasGate gateway (BIP-340, tagged hash KasGate-Receipt-v1 over the JCS of every field except gateway_signature).";
+        ? "Demo receipt: unsigned (the payment backend was unreachable, so no gateway key signed it). Same fields and hashes as a live receipt."
+        : "Signed by the KasGate gateway: BIP-340 over the tagged hash KasGate-Receipt-v1 of the JCS of every field except gateway_signature.";
       receiptCard.removeAttribute("hidden");
       setStatus("Paid. kasgate-receipt-v1 issued.", "ok");
       try { window.dispatchEvent(new CustomEvent(RECEIPT_EVENT, { detail: JSON.parse(canonical(receipt)) })); } catch (e) { /* ignore */ }
       try { receiptCard.scrollIntoView({ block: "nearest" }); } catch (e) { /* ignore */ }
     }
+    function describePayout(p) {
+      if (!p || typeof p !== "object") return "";
+      return "Payout: $" + clip(String(p.payout_amount_usd), 20) + " \u2192 " + clip(String(p.payout_asset), 16) + " on " + clip(String(p.payout_chain), 16) +
+        " (" + clip(String(p.mode), 32) + ", " + clip(String(p.status), 32) + ")";
+    }
+    function animateSettled(s) {
+      if (st.settling) return;
+      st.settling = true;
+      stopPolling();
+      enableActions(false);
+      setStep(1);
+      setStatus(s.settlement_kind === "sandbox_simulated" ? "Testnet payment simulated and verified." : "L1 payment verified on testnet-10.");
+      later(function () {
+        setStep(2);
+        payoutEl.textContent = describePayout(s.payout);
+        setStatus(rail.direct ? "KAS settled directly to the merchant." : "1:1 USD payout routed.");
+        later(function () {
+          if (s.receipt && typeof s.receipt === "object") issueReceipt(s.receipt);
+          else { setStep(3); setStatus("Settled. The gateway has no receipt signing key configured, so no receipt was issued.", "ok"); }
+        }, 600);
+      }, 600);
+    }
+    function checkExpiry(s) {
+      var t = Date.parse(s.expires_at);
+      if (s.status === "pending" && isFinite(t) && Date.now() >= t) {
+        stopPolling();
+        enableActions(false);
+        setStatus("This quote expired. Close and start a new checkout.", "err");
+        return true;
+      }
+      return false;
+    }
     function applySession(s) {
       if (!alive() || !isSession(s)) return;
       st.session = s;
-      setDeposit(s.deposit_address);
-      if (typeof s.amount_sompi === "string" || typeof s.amount_sompi === "number") setQuote(String(s.amount_sompi), typeof s.kas_usd_rate === "string" ? s.kas_usd_rate : st.rate, "live quote");
-      setStep(completedFor(s.status));
-      if (s.status === "receipt_issued" && s.receipt && typeof s.receipt === "object") {
-        if (st.poll) { clearInterval(st.poll); st.poll = null; }
-        issueReceipt(s.receipt);
-      } else if (s.status === "expired" || s.status === "failed") {
-        if (st.poll) { clearInterval(st.poll); st.poll = null; }
-        enableActions(false);
-        setStatus(s.status === "expired" ? "This quote expired. Close and start again." : "Payment failed. Close and start again.", "err");
-      } else if (s.status === "l1_verified") {
-        setStatus("L1 payment verified. Routing the payout\u2026");
-      } else if (s.status === "payout_routed") {
-        setStatus(rail.direct ? "KAS settled to the merchant. Issuing receipt\u2026" : "1:1 USD payout routed. Issuing receipt\u2026");
-      }
+      showQuote(s, st.mode === "demo" ? "demo quote" : "live quote");
+      if (s.status === "settled") animateSettled(s);
+      else checkExpiry(s);
     }
+
+    // Demo fallback: mirrors the gateway's session, payout and receipt shapes locally (nothing is charged).
     function startDemo(reason) {
       st.mode = "demo";
       modeBadge.className = "badge demo";
       modeBadge.textContent = "Testnet demo";
-      setQuote(quoteSompi(price.cents, DEMO_KAS_USD_RATE) || "0", DEMO_KAS_USD_RATE, "demo quote");
-      setDeposit(DEMO_DEPOSIT_ADDRESS);
+      var now = new Date();
+      var quoted = quoteSompi(price.cents, DEMO_KAS_USD_RATE);
+      applySession({
+        session_id: "pay_" + randomHex(16), status: "pending", network: NETWORK, merchant_id: merchantId, item_name: item, sku: null,
+        origin_url: originUrl() || null, amount_usd: price.amount, quoted_sompi: quoted ? Number(quoted) : 0, kas_usd_rate: DEMO_KAS_USD_RATE,
+        kas_usd_rate_source: "fallback", settlement_asset: asset, settlement_chain: chain, settlement_address: address,
+        rail: asset + " on " + chain, deposit_address: rail.direct ? address : DEMO_DEPOSIT_ADDRESS, demo: true,
+        created_at: now.toISOString(), expires_at: new Date(now.getTime() + 900000).toISOString(), settled_at: null,
+        settlement_kind: null, txid: null, payout: null, receipt: null
+      });
       setStep(0);
       enableActions(true);
-      setStatus("Sandbox demo: " + reason + " Nothing is charged; do not send KAS to the demo address.", "note");
+      setStatus("Sandbox demo: " + reason + " Nothing is charged; do not send KAS to this address.", "note");
     }
-    function runDemo(txid) {
+    function settleDemo(txid) {
+      var s = st.session;
       enableActions(false);
-      var sessionId = "demo_" + randomHex(12);
-      var seq = [
-        function () { setStep(1); setStatus("L1 payment verified (simulated)."); },
-        function () { setStep(2); setStatus(rail.direct ? "KAS settled to the merchant (simulated)." : "1:1 USD payout routed (simulated)."); },
-        function () {
-          issueReceipt({
-            scheme: SCHEME,
-            payment_kind: "pay",
-            key_id: "demo-unsigned",
-            network: NETWORK,
-            session_id: sessionId,
-            merchant: merchant,
-            item: item,
-            amount_usd: price.amount,
-            amount_sompi: st.sompi,
-            kas_usd_rate: st.rate,
-            settlement: railId,
-            settlement_address: address,
-            deposit_address: st.depositAddress,
-            payout_status: rail.direct ? "direct" : "routed",
-            txid: txid,
-            settled_at: new Date().toISOString(),
-            gateway_signature: null,
-            demo: true
-          });
-        }
-      ];
       setStatus("Broadcasting simulated TN10 payment\u2026");
-      for (var k = 0; k < seq.length; k++) {
-        (function (fn, delay) {
-          st.timers.push(setTimeout(function () { if (alive()) fn(); }, delay));
-        })(seq[k], 650 * (k + 1));
-      }
+      var ref = txid || sha256Hex(SANDBOX_REF_TAG + "\n" + s.session_id);
+      var payout = {
+        router: rail.direct ? "direct-kas-l1" : "tn10-sandbox-bridge",
+        mode: rail.direct ? "direct_kas" : "swap_bridge_1to1_usd",
+        network: NETWORK,
+        payout_asset: asset,
+        payout_chain: chain,
+        payout_address: address,
+        payout_amount_usd: price.amount,
+        payout_amount_sompi: rail.direct ? s.quoted_sompi : null,
+        payout_tx_ref: rail.direct ? ref : sha256Hex("kasgate-pay-sandbox-bridge-v1\n" + s.session_id),
+        status: "simulated_settled"
+      };
+      var quote = {
+        amount_usd: s.amount_usd, deposit_address: s.deposit_address, merchant_id: s.merchant_id, network: s.network,
+        quoted_sompi: s.quoted_sompi, session_id: s.session_id, settlement_address: s.settlement_address,
+        settlement_asset: s.settlement_asset, settlement_chain: s.settlement_chain
+      };
+      var settledAt = new Date().toISOString();
+      var receipt = {
+        endpoint_slug: "pay-sandbox/" + s.merchant_id,
+        key_id: "demo-unsigned",
+        request_sha256: sha256Hex(canonical(quote)),
+        response_sha256: sha256Hex(canonical(payout)),
+        response_status: 200,
+        scheme: SCHEME,
+        settled_at: settledAt,
+        txid: ref,
+        gateway_signature: null,
+        demo: true
+      };
+      var settled = {};
+      for (var key in s) if (hasOwn(s, key)) settled[key] = s[key];
+      settled.status = "settled";
+      settled.settled_at = settledAt;
+      settled.settlement_kind = "sandbox_simulated";
+      settled.txid = txid || null;
+      settled.payout = payout;
+      settled.receipt = receipt;
+      later(function () { applySession(settled); }, 500);
     }
     function confirmLive(body) {
       enableActions(false);
       setStatus("Submitting to KasGate Pay\u2026");
       api("/api/pay/sessions/" + encodeURIComponent(st.session.session_id) + "/confirm", "POST", body).then(function (res) {
         if (!alive()) return;
-        if (res.ok && isSession(res.data)) { applySession(res.data); if (st.session.status === "awaiting_payment") enableActions(true); }
+        if (res.ok && isSession(res.data)) applySession(res.data);
         else { enableActions(true); setStatus(errorText(res, "Confirmation was not accepted."), "err"); }
       }, function () {
         if (!alive()) return;
@@ -634,12 +740,12 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
       });
     }
     function simulate() {
-      if (st.receipt) return;
-      if (st.mode === "live") confirmLive({ simulate: true });
-      else if (st.mode === "demo") runDemo(randomHex(32));
+      if (st.receipt || st.settling || !st.session) return;
+      if (st.mode === "live") confirmLive({ sandbox_simulate: true });
+      else if (st.mode === "demo") settleDemo(null);
     }
     function submitTxid() {
-      if (st.receipt) return;
+      if (st.receipt || st.settling || !st.session) return;
       var value = (txInput.value || "").trim();
       if (!/^[0-9a-f]{64}$/.test(value)) {
         txMsg.textContent = "A TN10 txid is exactly 64 lowercase hex characters (0-9, a-f).";
@@ -649,7 +755,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
       txMsg.textContent = st.mode === "demo" ? "Accepted (sandbox demo: not checked on L1)." : "Checking on L1\u2026";
       txMsg.className = "msg ok";
       if (st.mode === "live") confirmLive({ txid: value });
-      else runDemo(value);
+      else settleDemo(value);
     }
 
     setStep(0);
@@ -660,41 +766,58 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
       return { close: closeCheckout };
     }
     setStatus("Preparing your TN10 quote\u2026");
+    var unavailable = { unavailable: true };
     api("/api/pay/config", "GET").then(function (cfg) {
       if (!alive()) return null;
-      if (!cfg.ok || !cfg.data || cfg.data.network !== NETWORK) throw new Error("config");
-      if (typeof cfg.data.kas_usd_rate === "string") { st.rate = cfg.data.kas_usd_rate; rateEl.textContent = "1 KAS = $" + cfg.data.kas_usd_rate; }
-      return api("/api/pay/sessions", "POST", {
-        merchant: merchant, item: item, amount_usd: price.amount, settlement: railId, settlement_address: address, mode: "testnet"
-      });
-    }).then(function (res) {
+      if (!cfg.ok || !cfg.data || cfg.data.network !== NETWORK) throw unavailable;
+      if (Array.isArray(cfg.data.supported_rails) && cfg.data.supported_rails.indexOf(railId) < 0) throw { user: true, message: rail.label + " is not enabled on this gateway." };
+      var demo = wantDemo && cfg.data.sandbox_enabled === true && price.cents >= 50 && price.cents <= 25000;
+      var body = {
+        merchant_id: merchantId, item_name: item, amount_usd: price.amount, settlement_asset: asset, settlement_chain: chain,
+        settlement_address: address, demo: demo
+      };
+      var origin = originUrl();
+      if (origin) body.origin_url = origin;
+      return api("/api/pay/sessions", "POST", body);
+    }, function () { throw unavailable; }).then(function (res) {
       if (!alive() || res === null || res === undefined) return;
-      if (!res.ok || !isSession(res.data)) throw new Error("session");
+      if (!res.ok) {
+        if (res.status >= 500 || res.status === 404) throw unavailable;
+        throw { user: true, message: errorText(res, "This checkout could not be created.") };
+      }
+      if (!isSession(res.data)) throw unavailable;
       st.mode = "live";
-      modeBadge.textContent = "Testnet-10 live";
+      modeBadge.textContent = res.data.demo ? "Testnet-10 sandbox" : "Testnet-10 live";
       applySession(res.data);
-      if (st.session.status === "awaiting_payment") {
+      if (st.session.status === "pending" && !checkExpiry(st.session)) {
         enableActions(true);
-        setStatus("Waiting for your TN10 payment\u2026");
+        setStatus(st.session.demo ? "Waiting for your TN10 payment, or simulate one." : "Waiting for your TN10 payment\u2026");
       }
       st.poll = setInterval(function () {
-        if (!alive() || !st.session) return;
+        if (!alive() || !st.session || st.settling) return;
         api("/api/pay/sessions/" + encodeURIComponent(st.session.session_id), "GET").then(function (r) {
           if (r.ok && isSession(r.data)) applySession(r.data);
         }, function () { /* keep polling */ });
       }, 3000);
-    }).catch(function () {
-      if (alive() && st.mode !== "live") startDemo("the KasGate Pay backend is not reachable from this gateway yet, so this is a local testnet simulation.");
+    }).catch(function (err) {
+      if (!alive() || st.mode === "live") return;
+      if (!err || !err.user) startDemo("the KasGate Pay backend is not reachable from this gateway yet, so this is a local testnet simulation.");
+      else { kasEl.textContent = "Checkout unavailable"; depositEl.textContent = "\u2014"; setStatus(clip(err && err.message ? String(err.message) : "This checkout could not be created.", 200), "err"); }
     });
     return { close: closeCheckout };
   }
 
   function configure(next) {
     next = next || {};
-    if (typeof next.merchant === "string" && clip(next.merchant, 80)) config.merchant = clip(next.merchant, 80);
+    if (typeof next.merchant === "string" && clip(next.merchant, 80)) {
+      config.merchant = clip(next.merchant, 80);
+      if (typeof next.merchantId !== "string") config.merchantId = merchantIdFrom(config.merchant);
+    }
+    if (typeof next.merchantId === "string" && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(next.merchantId)) config.merchantId = next.merchantId;
     if (isRail(next.settlement)) config.settlement = next.settlement;
     if (typeof next.address === "string") config.address = next.address.trim();
-    return { merchant: config.merchant, settlement: config.settlement, address: config.address, mode: config.mode, apiBase: config.apiBase };
+    if (typeof next.demo === "boolean") config.demo = next.demo;
+    return { merchant: config.merchant, merchantId: config.merchantId, settlement: config.settlement, address: config.address, demo: config.demo, mode: config.mode, apiBase: config.apiBase };
   }
 
   window.KasGatePay = {
@@ -706,7 +829,8 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     scan: scan,
     configure: configure,
     parsePrice: parsePrice,
-    validateAddress: validateAddress
+    validateAddress: validateAddress,
+    sha256Hex: sha256Hex
   };
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", function () { scan(); });

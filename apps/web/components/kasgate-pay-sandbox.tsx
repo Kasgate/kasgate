@@ -9,7 +9,7 @@ import {
   buildEmbedSnippet,
   DEFAULT_RAIL_ID,
   getRail,
-  isPayReceiptV1,
+  isKasgateReceiptV1,
   KASGATE_PAY_RECEIPT_EVENT,
   MAX_MERCHANT_CHARS,
   SETTLEMENT_RAILS,
@@ -20,8 +20,8 @@ import {
 interface KasGatePayApi {
   version: string;
   scan: () => number;
-  openCheckout: (opts: { amount: string; item?: string; merchant?: string; settlement?: string; address?: string }) => unknown;
-  configure: (next: { merchant?: string; settlement?: string; address?: string }) => unknown;
+  openCheckout: (opts: { amount: string; item?: string; merchant?: string; merchantId?: string; settlement?: string; address?: string; demo?: boolean }) => unknown;
+  configure: (next: { merchant?: string; merchantId?: string; settlement?: string; address?: string; demo?: boolean }) => unknown;
 }
 
 declare global {
@@ -101,7 +101,7 @@ export function KasGatePaySandbox() {
 
   useEffect(() => {
     if (!ready || !window.KasGatePay) return;
-    window.KasGatePay.configure({ merchant: merchantName, settlement: railId, address: check.ok ? check.value : "" });
+    window.KasGatePay.configure({ merchant: merchantName, settlement: railId, address: check.ok ? check.value : "", demo: true });
   }, [ready, merchantName, railId, check]);
 
   useEffect(() => {
@@ -119,7 +119,7 @@ export function KasGatePaySandbox() {
   }
 
   const receiptJson = receipt ? JSON.stringify(receipt, Object.keys(receipt).sort(), 2) : "";
-  const receiptValid = receipt ? isPayReceiptV1(receipt) : false;
+  const receiptValid = receipt ? isKasgateReceiptV1(receipt) : false;
   const receiptDemo = receipt?.demo === true;
 
   return (
@@ -131,6 +131,7 @@ export function KasGatePaySandbox() {
         data-settlement={DEFAULT_RAIL_ID}
         data-address={getRail(DEFAULT_RAIL_ID).sampleAddress}
         data-mode="testnet"
+        data-demo="true"
         onReady={onReady}
       />
 

@@ -80,7 +80,7 @@ export default async function LandingPage() {
                 Try KasGate Pay Demo
               </h2>
               <p className="mt-2 text-zinc-400">
-                One script tag turns any price on your page into an Apple Pay-style KAS checkout. Settle 1:1 in USDC or USDT on Base, Solana, BNB or TRON, or take Direct KAS, with a signed kasgate-receipt-v1 for every order.
+                One script tag turns any price on your page into an Apple Pay-style KAS checkout. Choose a 1:1 USD payout in USDC or USDT on Base, Solana, BNB or TRON (simulated in this testnet sandbox), or Direct KAS, with a signed kasgate-receipt-v1 for every order.
               </p>
             </div>
             <div className="flex flex-wrap gap-3 md:flex-none">

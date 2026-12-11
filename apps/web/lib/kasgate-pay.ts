@@ -1,6 +1,6 @@
 import { sha256 } from "@noble/hashes/sha2.js";
 import { keccak_256 } from "@noble/hashes/sha3.js";
-import { bytesToHex } from "@noble/hashes/utils.js";
+import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 
 /**
  * KasGate Pay (testnet-10 only): shared rail definitions, strict validators and the canonical /v1/pay/* contract
@@ -14,12 +14,17 @@ export const KASGATE_PAY_NETWORK = "kaspa:testnet-10" as const;
 export const KASGATE_RECEIPT_SCHEME = "kasgate-receipt-v1" as const;
 /** Window event dispatched by auto.js when a receipt is issued. */
 export const KASGATE_PAY_RECEIPT_EVENT = "kasgate-pay:receipt";
-/** Demo-only KAS/USD rate, used and labelled as such when the /v1/pay backend is not reachable. */
-export const DEMO_KAS_USD_RATE = "0.08";
-/** Largest checkout amount accepted: $100,000.00. */
-export const MAX_PAY_USD_CENTS = 10_000_000;
+/** Demo-only KAS/USD rate (the gateway's FALLBACK_KAS_USD_RATE), labelled as such when /v1/pay is not reachable. */
+export const DEMO_KAS_USD_RATE = "0.10000000";
+/** Largest checkout amount the gateway accepts (AMOUNT_MAX_USD): $10,000.00. */
+export const MAX_PAY_USD_CENTS = 1_000_000;
+/** Demo (sandbox_simulate) sessions: $0.50 to $250.00 (DEMO_AMOUNT_MIN_USD / DEMO_AMOUNT_MAX_USD). */
+export const DEMO_MIN_USD_CENTS = 50;
+export const DEMO_MAX_USD_CENTS = 25_000;
 export const MAX_MERCHANT_CHARS = 80;
-export const MAX_ITEM_CHARS = 120;
+export const MAX_ITEM_CHARS = 200;
+/** Domain tag of a sandbox settlement reference: sha256("kasgate-pay-sandbox-v1\n" + session_id). */
+export const SANDBOX_REF_TAG = "kasgate-pay-sandbox-v1";
 
 export type SettlementRailId = "usdc:base" | "usdc:solana" | "usdt:bnb" | "usdt:trc20" | "usdt:base" | "usdt:solana" | "kas:kaspa";
 export type AddressFormat = "evm" | "solana" | "tron" | "kaspatest";
@@ -257,7 +262,8 @@ export interface UsdPrice {
 /**
  * Safe USD parser shared with auto.js. Accepts "29", "29.9", "29.00", "$1,299.00", "USD 4.99", "4.99 USD" or a
  * positive finite number. Rejects NaN, Infinity, negatives, zero, exponents, more than two decimals, other
- * currencies, malformed grouping and anything above $100,000.00.
+ * currencies, malformed grouping and anything above the gateway's $10,000.00 limit. `amountUsd` always matches the
+ * gateway's amount_usd pattern ^(0|[1-9][0-9]{0,4})(\.[0-9]{1,2})?$.
  */
 export function parseUsdPrice(input: unknown): Check<UsdPrice> {
   let text: string;
@@ -273,19 +279,19 @@ export function parseUsdPrice(input: unknown): Check<UsdPrice> {
   if (text === "" || text.length > 32) return fail("Price is malformed.");
   text = text.replace(/^(?:US\$|USD\s*\$?|\$)\s*/i, "").replace(/\s*(?:USD|US\$)$/i, "");
   if (/^\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?$/.test(text)) text = text.replace(/,/g, "");
-  const match = /^(0|[1-9]\d{0,6})(?:\.(\d{1,2}))?$/.exec(text);
+  const match = /^(0|[1-9]\d{0,4})(?:\.(\d{1,2}))?$/.exec(text);
   if (!match) return fail("Price is malformed.");
   const whole = Number(match[1]);
   const frac = (match[2] ?? "").padEnd(2, "0");
   const cents = whole * 100 + Number(frac);
   if (cents < 1) return fail("Price must be greater than zero.");
-  if (cents > MAX_PAY_USD_CENTS) return fail("Price is above the $100,000.00 checkout limit.");
+  if (cents > MAX_PAY_USD_CENTS) return fail("Price is above the $10,000.00 checkout limit.");
   return ok({ cents, amountUsd: String(whole) + "." + frac, display: "$" + whole.toLocaleString("en-US") + "." + frac });
 }
 
-const SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{7,79}$/;
+const SESSION_ID_RE = /^pay_[0-9a-f]{32}$/;
 
-/** Session ids are opaque tokens: 8-80 chars of [A-Za-z0-9_-], never dots or slashes (no path traversal). */
+/** Gateway session ids are "pay_" + 32 lowercase hex (no dots or slashes, so no path traversal in proxy routes). */
 export function isValidSessionId(value: unknown): value is string {
   return typeof value === "string" && SESSION_ID_RE.test(value);
 }
@@ -295,129 +301,205 @@ export function isValidTn10Txid(value: unknown): value is string {
   return typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
 }
 
-function cleanText(input: unknown, max: number): string | null {
-  if (typeof input !== "string") return null;
-  const value = input.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
-  if (value === "" || value.length > max) return null;
-  return value;
+const MERCHANT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
+const SKU_RE = /^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,63}$/;
+const GATEWAY_AMOUNT_RE = /^(0|[1-9][0-9]{0,4})(\.[0-9]{1,2})?$/;
+const CONTROL_RE = /[\u0000-\u001f\u007f]/;
+
+export function isValidMerchantId(value: unknown): value is string {
+  return typeof value === "string" && MERCHANT_ID_RE.test(value);
 }
 
-// Canonical /v1/pay/* contract (testnet-10) ------------------------------------------------------------------------
+/** A merchant_id derived from a display name ("Bob's Shop" -> "Bob-s-Shop"); "merchant" when nothing usable is left. */
+export function merchantIdFromName(name: string): string {
+  const slug = name
+    .replace(/[^A-Za-z0-9_.:-]+/g, "-")
+    .replace(/^[^A-Za-z0-9]+/, "")
+    .replace(/-+$/, "")
+    .slice(0, 128);
+  return isValidMerchantId(slug) ? slug : "merchant";
+}
 
-export type PaySessionStatus = "awaiting_payment" | "l1_verified" | "payout_routed" | "receipt_issued" | "expired" | "failed";
-export const PAY_SESSION_STATUSES: readonly PaySessionStatus[] = ["awaiting_payment", "l1_verified", "payout_routed", "receipt_issued", "expired", "failed"];
+/** Rail id "usdc:base" -> gateway {settlement_asset: "USDC", settlement_chain: "base"}. */
+export function railToAssetChain(id: SettlementRailId): { settlement_asset: "USDC" | "USDT" | "KAS"; settlement_chain: string } {
+  const [asset, chain] = id.split(":");
+  return { settlement_asset: (asset ?? "").toUpperCase() as "USDC" | "USDT" | "KAS", settlement_chain: chain ?? "" };
+}
+
+/** Gateway {settlement_asset, settlement_chain} -> rail id, or null for an unsupported pair. */
+export function assetChainToRail(asset: unknown, chain: unknown): SettlementRailId | null {
+  if (typeof asset !== "string" || typeof chain !== "string") return null;
+  const id = asset.toLowerCase() + ":" + chain.toLowerCase();
+  return isSettlementRailId(id) ? id : null;
+}
+
+// Gateway /v1/pay/* contract (KCOS-19 PR 2, apps/gateway/app/pay_checkout.py), testnet-10 only ----------------------
 
 /** GET /v1/pay/config */
 export interface PayConfig {
   network: typeof KASGATE_PAY_NETWORK;
+  sandbox_enabled: boolean;
+  script_url: string;
   /** USD per 1 KAS, decimal string. */
   kas_usd_rate: string;
-  quote_ttl_seconds: number;
-  rails: { id: SettlementRailId; enabled: boolean }[];
-  simulate_enabled: boolean;
-  receipt_signing_pubkey: string | null;
+  kas_usd_rate_source: "oracle" | "fallback";
+  supported_rails: SettlementRailId[];
 }
 
-/** POST /v1/pay/sessions body */
+/** POST /v1/pay/sessions body (extra fields are rejected by the gateway). */
 export interface CreatePaySessionRequest {
-  merchant: string;
-  item: string;
+  merchant_id: string;
+  item_name?: string;
+  sku?: string;
   amount_usd: string;
-  settlement: SettlementRailId;
+  settlement_asset: string;
+  settlement_chain: string;
   settlement_address: string;
-  mode: "testnet";
+  origin_url?: string;
+  /** Demo sessions ($0.50-$250.00) may be settled with sandbox_simulate on testnet-10. */
+  demo: boolean;
 }
 
-/** POST /v1/pay/sessions/{session_id}/confirm body */
-export type ConfirmPaySessionRequest = { txid: string } | { simulate: true };
+/** POST /v1/pay/sessions/{session_id}/confirm body: exactly one of the two. */
+export type ConfirmPaySessionRequest = { txid: string } | { sandbox_simulate: true };
 
-/** Signed Pay receipt. `gateway_signature` (BIP-340, tagged hash KasGate-Receipt-v1 over JCS) is not signed. */
-export interface PayReceiptV1 {
-  scheme: typeof KASGATE_RECEIPT_SCHEME;
-  payment_kind: "pay";
-  key_id: string;
+/** The payout attached to a settled session (app/pay_router.py PayoutRecord). */
+export interface PayoutRecord {
+  router: "direct-kas-l1" | "tn10-sandbox-bridge";
+  mode: "direct_kas" | "swap_bridge_1to1_usd";
   network: typeof KASGATE_PAY_NETWORK;
-  session_id: string;
-  merchant: string;
-  item: string;
-  amount_usd: string;
-  amount_sompi: string;
-  kas_usd_rate: string;
-  settlement: SettlementRailId;
-  settlement_address: string;
-  deposit_address: string;
-  payout_status: "routed" | "direct";
-  txid: string;
+  payout_asset: string;
+  payout_chain: string;
+  payout_address: string;
+  payout_amount_usd: string;
+  /** Integer sompi; the web proxy returns *_sompi integers as decimal strings. */
+  payout_amount_sompi: string | number | null;
+  payout_tx_ref: string;
+  status: "settled_l1" | "simulated_settled";
+}
+
+/**
+ * kasgate-receipt-v1 as issued for a KasGate Pay settlement (app/receipts.py): endpoint_slug is "pay/<merchant_id>"
+ * (L1) or "pay-sandbox/<merchant_id>" (simulation); txid is the L1 txid or the sandbox reference;
+ * request_sha256 = sha256(JCS(quote)), response_sha256 = sha256(JCS(payout)).
+ */
+export interface KasgateReceiptV1 {
+  endpoint_slug: string;
+  key_id: string;
+  request_sha256: string;
+  response_sha256: string;
+  response_status: number;
+  scheme: typeof KASGATE_RECEIPT_SCHEME;
   settled_at: string;
+  txid: string;
   gateway_signature: string | null;
-  /** Present and true only on unsigned sandbox receipts produced when the backend is unreachable. */
+  /** Present and true only on unsigned receipts made by auto.js when the backend is unreachable. */
   demo?: true;
 }
 
-/** GET /v1/pay/sessions/{session_id} (also returned by create and confirm). */
+/** GET /v1/pay/sessions/{session_id}; also returned by create (201) and confirm (200). */
 export interface PaySession {
   session_id: string;
-  status: PaySessionStatus;
+  status: "pending" | "settled";
   network: typeof KASGATE_PAY_NETWORK;
-  merchant: string;
-  item: string;
+  merchant_id: string;
+  item_name: string | null;
+  sku: string | null;
+  origin_url: string | null;
   amount_usd: string;
-  /** Integer sompi as a decimal string (the web proxy quotes *_sompi integers). */
-  amount_sompi: string;
+  /** Integer sompi; a decimal string after the web proxy. */
+  quoted_sompi: string | number;
   kas_usd_rate: string;
-  deposit_address: string;
-  settlement: SettlementRailId;
+  kas_usd_rate_source: "oracle" | "fallback";
+  settlement_asset: string;
+  settlement_chain: string;
   settlement_address: string;
+  rail: string;
+  deposit_address: string;
+  demo: boolean;
+  created_at: string;
   expires_at: string;
+  settled_at: string | null;
+  settlement_kind: "l1" | "sandbox_simulated" | null;
   txid: string | null;
-  receipt: PayReceiptV1 | null;
+  payout: PayoutRecord | null;
+  receipt: KasgateReceiptV1 | null;
 }
 
 export function checkCreateSessionRequest(body: unknown): Check<CreatePaySessionRequest> {
   if (!body || typeof body !== "object" || Array.isArray(body)) return fail("Request body must be a JSON object.");
   const b = body as Record<string, unknown>;
-  const merchant = cleanText(b.merchant, MAX_MERCHANT_CHARS);
-  if (!merchant) return fail("merchant: 1-" + MAX_MERCHANT_CHARS + " characters required.");
-  const item = cleanText(b.item, MAX_ITEM_CHARS);
-  if (!item) return fail("item: 1-" + MAX_ITEM_CHARS + " characters required.");
+  if (!isValidMerchantId(b.merchant_id)) return fail("merchant_id: 1-128 characters of A-Z, a-z, 0-9, _ . : - (starting with a letter or digit).");
+  const out: CreatePaySessionRequest = {
+    merchant_id: b.merchant_id,
+    amount_usd: "",
+    settlement_asset: "",
+    settlement_chain: "",
+    settlement_address: "",
+    demo: false,
+  };
+  if (b.item_name !== undefined && b.item_name !== null) {
+    if (typeof b.item_name !== "string" || b.item_name.length < 1 || b.item_name.length > MAX_ITEM_CHARS || CONTROL_RE.test(b.item_name)) {
+      return fail("item_name: 1-" + MAX_ITEM_CHARS + " printable characters.");
+    }
+    out.item_name = b.item_name;
+  }
+  if (b.sku !== undefined && b.sku !== null) {
+    if (typeof b.sku !== "string" || !SKU_RE.test(b.sku)) return fail("sku: up to 64 characters of A-Z, a-z, 0-9, _ . : / -.");
+    out.sku = b.sku;
+  }
+  if (typeof b.amount_usd !== "string" || !GATEWAY_AMOUNT_RE.test(b.amount_usd)) return fail("amount_usd: a decimal string with at most 2 decimal places, e.g. \"29.00\".");
   const price = parseUsdPrice(b.amount_usd);
   if (!price.ok) return fail("amount_usd: " + price.error);
-  if (!isSettlementRailId(b.settlement)) return fail("settlement: unsupported rail.");
-  const address = validateSettlementAddress(b.settlement, b.settlement_address);
+  if (b.demo !== undefined && typeof b.demo !== "boolean") return fail("demo: must be true or false.");
+  out.demo = b.demo === true;
+  if (out.demo && (price.value.cents < DEMO_MIN_USD_CENTS || price.value.cents > DEMO_MAX_USD_CENTS)) return fail("amount_usd: demo checkouts are $0.50 to $250.00.");
+  out.amount_usd = price.value.amountUsd;
+  const rail = assetChainToRail(b.settlement_asset, b.settlement_chain);
+  if (!rail) return fail("settlement_asset/settlement_chain: unsupported rail.");
+  const pair = railToAssetChain(rail);
+  out.settlement_asset = pair.settlement_asset;
+  out.settlement_chain = pair.settlement_chain;
+  if (typeof b.settlement_address !== "string" || b.settlement_address !== b.settlement_address.trim()) return fail("settlement_address: required, without surrounding whitespace.");
+  const address = validateSettlementAddress(rail, b.settlement_address);
   if (!address.ok) return fail("settlement_address: " + address.error);
-  if (b.mode !== undefined && b.mode !== "testnet") return fail("mode: KasGate Pay runs on testnet-10 only.");
-  return ok({ merchant, item, amount_usd: price.value.amountUsd, settlement: b.settlement, settlement_address: address.value, mode: "testnet" });
+  out.settlement_address = address.value;
+  if (b.origin_url !== undefined && b.origin_url !== null) {
+    if (typeof b.origin_url !== "string" || b.origin_url.length > 2048 || /[\s\u0000-\u001f\u007f]/.test(b.origin_url)) return fail("origin_url: an absolute http(s) URL.");
+    try {
+      const u = new URL(b.origin_url);
+      if (u.protocol !== "http:" && u.protocol !== "https:") return fail("origin_url: an absolute http(s) URL.");
+    } catch {
+      return fail("origin_url: an absolute http(s) URL.");
+    }
+    out.origin_url = b.origin_url;
+  }
+  return ok(out);
 }
 
 export function checkConfirmRequest(body: unknown): Check<ConfirmPaySessionRequest> {
   if (!body || typeof body !== "object" || Array.isArray(body)) return fail("Request body must be a JSON object.");
   const b = body as Record<string, unknown>;
-  if (b.simulate === true && b.txid === undefined) return ok({ simulate: true });
-  if (isValidTn10Txid(b.txid) && b.simulate === undefined) return ok({ txid: b.txid });
-  return fail("Send either a 64-character lowercase hex txid or simulate: true.");
+  const keys = Object.keys(b);
+  if (keys.length === 1 && b.sandbox_simulate === true) return ok({ sandbox_simulate: true });
+  if (keys.length === 1 && isValidTn10Txid(b.txid)) return ok({ txid: b.txid });
+  return fail("Send exactly one of a 64-character lowercase hex txid or sandbox_simulate: true.");
 }
 
 // Progress, receipts, snippets -------------------------------------------------------------------------------------
 
-export const PAY_STEPS: readonly { status: PaySessionStatus; label: string }[] = [
-  { status: "awaiting_payment", label: "Pay KAS on L1" },
-  { status: "l1_verified", label: "L1 Verified" },
-  { status: "payout_routed", label: "1:1 USD Payout Routed" },
-  { status: "receipt_issued", label: "kasgate-receipt-v1 Issued" },
+export const PAY_STEPS: readonly { key: string; label: string }[] = [
+  { key: "pay", label: "Pay KAS on L1" },
+  { key: "verified", label: "L1 Verified" },
+  { key: "payout", label: "1:1 USD Payout Routed" },
+  { key: "receipt", label: "kasgate-receipt-v1 Issued" },
 ];
 
-/** Number of completed steps (0-4) for a session status. */
-export function completedSteps(status: PaySessionStatus): number {
-  switch (status) {
-    case "l1_verified":
-      return 1;
-    case "payout_routed":
-      return 2;
-    case "receipt_issued":
-      return 4;
-    default:
-      return 0;
-  }
+/** Completed steps (0-4) for a session: pending = 0; settled = 3, or 4 once a receipt is attached. */
+export function completedSteps(session: Pick<PaySession, "status" | "payout" | "receipt">): number {
+  if (session.status !== "settled") return 0;
+  if (!session.payout) return 1;
+  return session.receipt ? 4 : 3;
 }
 
 /** RFC 8785-style canonical JSON for the plain JSON values receipts contain (sorted keys, no whitespace). */
@@ -438,35 +520,76 @@ export function canonicalJson(value: unknown): string {
   throw new Error("unsupported JSON value");
 }
 
-/** The signed bytes of a Pay receipt: every field except `gateway_signature` (and the sandbox-only `demo` flag). */
-export function receiptSignedPayload(receipt: PayReceiptV1): string {
+export function sha256Hex(text: string): string {
+  return bytesToHex(sha256(utf8ToBytes(text)));
+}
+
+function sompiNumber(value: string | number | null): number | null {
+  if (value === null) return null;
+  const n = typeof value === "number" ? value : Number(value);
+  if (!Number.isSafeInteger(n)) throw new Error("sompi amount out of safe range");
+  return n;
+}
+
+/** The quote the receipt's request_sha256 commits to (quoted_sompi as a JSON integer, like the gateway). */
+export function payQuoteForReceipt(session: Pick<PaySession, "amount_usd" | "deposit_address" | "merchant_id" | "network" | "quoted_sompi" | "session_id" | "settlement_address" | "settlement_asset" | "settlement_chain">): Record<string, unknown> {
+  return {
+    amount_usd: session.amount_usd,
+    deposit_address: session.deposit_address,
+    merchant_id: session.merchant_id,
+    network: session.network,
+    quoted_sompi: sompiNumber(session.quoted_sompi),
+    session_id: session.session_id,
+    settlement_address: session.settlement_address,
+    settlement_asset: session.settlement_asset,
+    settlement_chain: session.settlement_chain,
+  };
+}
+
+/** request_sha256 a Pay receipt must carry for this session. */
+export function payReceiptRequestSha256(session: Parameters<typeof payQuoteForReceipt>[0]): string {
+  return sha256Hex(canonicalJson(payQuoteForReceipt(session)));
+}
+
+/** response_sha256 a Pay receipt must carry for this payout (payout_amount_sompi as a JSON integer or null). */
+export function payReceiptResponseSha256(payout: PayoutRecord): string {
+  return sha256Hex(canonicalJson({ ...payout, payout_amount_sompi: sompiNumber(payout.payout_amount_sompi) }));
+}
+
+/** Sandbox settlement reference used as the receipt txid of a simulated payment. */
+export function sandboxRef(sessionId: string): string {
+  return sha256Hex(SANDBOX_REF_TAG + "\n" + sessionId);
+}
+
+/** The signed bytes of a receipt: every field except gateway_signature (and the auto.js-only demo flag). */
+export function receiptSignedPayload(receipt: KasgateReceiptV1): string {
   const fields: Record<string, unknown> = { ...receipt };
   delete fields.gateway_signature;
   delete fields.demo;
   return canonicalJson(fields);
 }
 
-/** Structural check of a Pay receipt (not a signature check). */
-export function isPayReceiptV1(value: unknown): value is PayReceiptV1 {
+/** Structural check of a KasGate Pay kasgate-receipt-v1 (not a signature check). */
+export function isKasgateReceiptV1(value: unknown): value is KasgateReceiptV1 {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const r = value as Record<string, unknown>;
+  const hex64 = (v: unknown) => typeof v === "string" && /^[0-9a-f]{64}$/.test(v);
+  const demo = r.demo === true;
   return (
     r.scheme === KASGATE_RECEIPT_SCHEME &&
-    r.payment_kind === "pay" &&
-    r.network === KASGATE_PAY_NETWORK &&
-    isValidSessionId(r.session_id) &&
-    isValidTn10Txid(r.txid) &&
-    isSettlementRailId(r.settlement) &&
-    parseUsdPrice(r.amount_usd).ok &&
-    typeof r.amount_sompi === "string" &&
-    /^[1-9]\d{0,18}$/.test(r.amount_sompi) &&
+    typeof r.endpoint_slug === "string" &&
+    /^pay(-sandbox)?\//.test(r.endpoint_slug) &&
+    (hex64(r.key_id) || (demo && r.key_id === "demo-unsigned")) &&
+    hex64(r.request_sha256) &&
+    hex64(r.response_sha256) &&
+    typeof r.response_status === "number" &&
     typeof r.settled_at === "string" &&
-    typeof r.key_id === "string" &&
-    (r.gateway_signature === null || (typeof r.gateway_signature === "string" && /^[0-9a-f]{128}$/.test(r.gateway_signature)))
+    hex64(r.txid) &&
+    ((typeof r.gateway_signature === "string" && /^[0-9a-f]{128}$/.test(r.gateway_signature)) || (demo && r.gateway_signature === null))
   );
 }
 
-/** KAS amount in sompi for a USD amount at a USD-per-KAS rate (rounded up so the merchant is never short). */
+/** KAS amount in sompi for a USD amount at a USD-per-KAS rate (rounded up, like the gateway's quote_sompi). */
 export function quoteSompi(cents: number, kasUsdRate: string): bigint | null {
   const m = /^(\d{1,9})(?:\.(\d{1,8}))?$/.exec(kasUsdRate.trim());
   if (!m || !Number.isSafeInteger(cents) || cents <= 0) return null;
