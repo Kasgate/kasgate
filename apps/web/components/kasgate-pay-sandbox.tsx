@@ -5,12 +5,16 @@ import Script from "next/script";
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { CodeBlock } from "@/components/code-block";
 import { CopyButton } from "@/components/copy-button";
+import { ItemizedReceipt } from "@/components/itemized-receipt";
 import {
   buildEmbedSnippet,
   DEFAULT_RAIL_ID,
   getRail,
   isKasgateReceiptV1,
+  isValidOrderRef,
+  type ItemizedReceiptView,
   KASGATE_PAY_DEMO_RECEIPT_EVENT,
+  KASGATE_PAY_ITEMIZED_RECEIPT_EVENT,
   KASGATE_PAY_RECEIPT_EVENT,
   MAX_MERCHANT_CHARS,
   SETTLEMENT_RAILS,
@@ -22,7 +26,7 @@ interface KasGatePayApi {
   version: string;
   scan: () => number;
   openCheckout: (opts: { amount: string; item?: string; merchant?: string; merchantId?: string; settlement?: string; address?: string; demo?: boolean }) => unknown;
-  configure: (next: { merchant?: string; merchantId?: string; settlement?: string; address?: string; demo?: boolean }) => unknown;
+  configure: (next: { merchant?: string; merchantId?: string; settlement?: string; address?: string; demo?: boolean; orderId?: string; invoiceId?: string }) => unknown;
 }
 
 declare global {
@@ -32,11 +36,25 @@ declare global {
 }
 
 const DEFAULT_MERCHANT = "KasGate Demo Store";
+const BUNDLE_ITEMS = JSON.stringify([
+  { name: "Sticker pack", sku: "STK-5", quantity: 2, unit_usd: "4.99" },
+  { name: "KasGate T-shirt", sku: "TEE-01", quantity: 1, unit_usd: "24.00" },
+]);
+
+/** Shape check of the kasgate-pay:itemized-receipt event detail (values are rendered as React text either way). */
+function asItemizedReceipt(value: unknown): ItemizedReceiptView | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const r = value as Record<string, unknown>;
+  const strings = ["session_id", "gross_usd", "amount_kas", "kas_usd_rate", "platform_fee_kas", "net_settlement_kas", "settlement_asset", "settlement_chain"];
+  if (r.scheme !== "kasgate-itemized-receipt-v1" || r.network !== "kaspa:testnet-10" || !strings.every((k) => typeof r[k] === "string")) return null;
+  if (!Array.isArray(r.line_items) || !r.proof || typeof r.proof !== "object") return null;
+  return value as ItemizedReceiptView;
+}
 
 /** Static markup that /pay/v1/auto.js scans. Memoised with no props so React never re-renders the nodes it decorates. */
 const Storefront = memo(function Storefront() {
   return (
-    <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+    <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
       <article className="card flex min-w-0 flex-col p-4" data-kasgate-item="KasGate sticker pack">
         <span className="badge w-fit border-zinc-700 bg-zinc-900 font-mono text-[11px] text-zinc-400">[data-kasgate-price]</span>
         <h3 className="mt-3 font-medium text-zinc-100">Sticker pack</h3>
@@ -71,6 +89,17 @@ const Storefront = memo(function Storefront() {
         </div>
       </article>
 
+      <article className="card flex min-w-0 flex-col p-4" data-kasgate-item="KasGate starter bundle" data-sku="BNDL-01" data-items={BUNDLE_ITEMS}>
+        <span className="badge w-fit border-zinc-700 bg-zinc-900 font-mono text-[11px] text-zinc-400">[data-items] itemized</span>
+        <h3 className="mt-3 font-medium text-zinc-100">Starter bundle</h3>
+        <p className="mt-1 text-sm text-zinc-500">2 × sticker pack ($4.99) + 1 × T-shirt ($24.00). Line items must add up to the price.</p>
+        <div className="mt-auto pt-4">
+          <span className="text-2xl font-semibold text-zinc-50" data-kasgate-price="33.98">
+            $33.98
+          </span>
+        </div>
+      </article>
+
       <article className="card flex min-w-0 flex-col border-dashed p-4" data-kasgate-item="Malformed price example">
         <span className="badge w-fit border-red-900 bg-red-950/40 font-mono text-[11px] text-red-300">rejected</span>
         <h3 className="mt-3 font-medium text-zinc-100">Malformed price</h3>
@@ -91,6 +120,11 @@ export function KasGatePaySandbox() {
   const [receipt, setReceipt] = useState<Record<string, unknown> | null>(null);
   const [receiptSession, setReceiptSession] = useState<string | null>(null);
   const [receiptIsLocalDemo, setReceiptIsLocalDemo] = useState(false);
+  const [orderId, setOrderId] = useState("ORD-1001");
+  const [invoiceId, setInvoiceId] = useState("INV-2026-0001");
+  const [itemized, setItemized] = useState<{ receipt: ItemizedReceiptView; demo: boolean } | null>(null);
+  const orderOk = orderId === "" || isValidOrderRef(orderId);
+  const invoiceOk = invoiceId === "" || isValidOrderRef(invoiceId);
 
   const rail = getRail(railId);
   const check = useMemo(() => validateSettlementAddress(railId, address), [railId, address]);
@@ -104,8 +138,27 @@ export function KasGatePaySandbox() {
 
   useEffect(() => {
     if (!ready || !window.KasGatePay) return;
-    window.KasGatePay.configure({ merchant: merchantName, settlement: railId, address: check.ok ? check.value : "", demo: true });
-  }, [ready, merchantName, railId, check]);
+    window.KasGatePay.configure({
+      merchant: merchantName,
+      settlement: railId,
+      address: check.ok ? check.value : "",
+      demo: true,
+      orderId: orderOk ? orderId : "",
+      invoiceId: invoiceOk ? invoiceId : "",
+    });
+  }, [ready, merchantName, railId, check, orderId, invoiceId, orderOk, invoiceOk]);
+
+  useEffect(() => {
+    function onItemized(event: Event) {
+      const detail = (event as CustomEvent<unknown>).detail;
+      if (!detail || typeof detail !== "object" || Array.isArray(detail)) return;
+      const d = detail as { itemized_receipt?: unknown; demo?: unknown };
+      const receipt = asItemizedReceipt(d.itemized_receipt);
+      if (receipt) setItemized({ receipt, demo: d.demo === true });
+    }
+    window.addEventListener(KASGATE_PAY_ITEMIZED_RECEIPT_EVENT, onItemized);
+    return () => window.removeEventListener(KASGATE_PAY_ITEMIZED_RECEIPT_EVENT, onItemized);
+  }, []);
 
   useEffect(() => {
     // kasgate-pay:receipt carries gateway-issued receipts; kasgate-pay:demo-receipt carries unsigned local demo receipts.
@@ -192,6 +245,18 @@ export function KasGatePaySandbox() {
             />
           </label>
         </div>
+        <div className="mt-4 grid gap-4 md:grid-cols-2">
+          <label className="block min-w-0">
+            <span className="text-sm font-medium text-zinc-300">Order ID (data-order-id)</span>
+            <input className="input mt-1 w-full font-mono text-xs" value={orderId} maxLength={64} spellCheck={false} aria-invalid={!orderOk} onChange={(e) => setOrderId(e.target.value.trim())} />
+            {!orderOk ? <span className="mt-1 block text-xs text-red-300">1-64 characters of A-Z a-z 0-9 _ . : # / -</span> : null}
+          </label>
+          <label className="block min-w-0">
+            <span className="text-sm font-medium text-zinc-300">Invoice ID (data-invoice-id)</span>
+            <input className="input mt-1 w-full font-mono text-xs" value={invoiceId} maxLength={64} spellCheck={false} aria-invalid={!invoiceOk} onChange={(e) => setInvoiceId(e.target.value.trim())} />
+            {!invoiceOk ? <span className="mt-1 block text-xs text-red-300">1-64 characters of A-Z a-z 0-9 _ . : # / -</span> : null}
+          </label>
+        </div>
         <div id="pay-address-feedback" className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm" aria-live="polite">
           {check.ok ? (
             <span className="inline-flex items-center gap-1.5 text-kas-300">
@@ -275,6 +340,24 @@ export function KasGatePaySandbox() {
           )}
         </section>
       </div>
+
+      <section aria-labelledby="pay-itemized" className="min-w-0">
+        <h2 id="pay-itemized" className="text-lg font-semibold text-zinc-50">
+          5. Itemized cryptographic receipt
+        </h2>
+        <p className="mb-3 mt-1 text-sm text-zinc-400">
+          Rendered on settlement from the <span className="font-mono">kasgate-pay:itemized-receipt</span> event: order and invoice ids, line items, the locked KAS amount and spot rate,
+          the platform fee (the larger of 1.5% or 0.2 KAS), net settlement, the L1 txid, the settlement hash and the signature proof.
+        </p>
+        {itemized ? (
+          <div data-testid="pay-itemized-viewer">
+            {itemized.demo ? <p className="mb-2 text-xs text-amber-300">Unsigned local demo receipt: never fulfil an order from it.</p> : null}
+            <ItemizedReceipt receipt={itemized.receipt} />
+          </div>
+        ) : (
+          <p className="rounded-lg border border-dashed border-zinc-800 p-4 text-sm text-zinc-500">Complete a sandbox checkout (try the itemized starter bundle) and its itemized receipt appears here.</p>
+        )}
+      </section>
     </div>
   );
 }
