@@ -2,44 +2,69 @@
 
 ``MockDestinationVerifier`` implements ``DestinationVerifier`` over an in-memory registry of mock arrivals, so TN10
 end-to-end runs and offline tests exercise the exact same protocol as the Base and Tron verifiers. It still enforces
-the recipient, amount and confirmation checks; it never touches a network. It must never be wired for mainnet.
+the recipient, sender, amount, block and confirmation checks; it never touches a network.
+
+It can never impersonate a real rail: it is flagged ``is_mock = True`` and refuses to be constructed with a
+production rail name (``base_usdc``, ``tron_trc20_usdt``) or a production token contract (Base USDC, Tron USDT).
+Transaction hashes are 64 hex characters with an optional ``0x`` prefix; both forms name the same transaction and
+proofs carry the bare lowercase 64-hex form.
 """
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Final
+from typing import ClassVar, Final
 
 from app.settlement_verifier._common import MAX_UINT64, MAX_UINT256, SettlementVerificationError, strict_int
+from app.settlement_verifier.evm_base import BASE_USDC_CONTRACT, BASE_USDC_RAIL
 from app.settlement_verifier.interface import (
     DEFAULT_MIN_CONFIRMATIONS,
     MAX_CONFIRMATIONS,
     DestinationArrivalProof,
 )
+from app.settlement_verifier.tron_trc20 import TRON_USDT_CONTRACT, TRON_USDT_RAIL
 
 MOCK_RAIL: Final = "mock"
 MOCK_TOKEN_CONTRACT: Final = "mock-usdc"  # noqa: S105 - a label, not a secret
-_TX_HASH_RE: Final = re.compile(r"^(?:0x)?[0-9a-fA-F]{64}$")
+FORBIDDEN_RAILS: Final = frozenset({BASE_USDC_RAIL, TRON_USDT_RAIL})
+FORBIDDEN_TOKEN_CONTRACTS: Final = frozenset({BASE_USDC_CONTRACT.lower(), TRON_USDT_CONTRACT.lower()})
+_TX_HASH_RE: Final = re.compile(r"^(?:0[xX])?([0-9a-fA-F]{64})$")
 _EVM_RE: Final = re.compile(r"^0x[0-9a-fA-F]{40}$")
 
 
 def _normalize_tx(value: object) -> str:
-    if not isinstance(value, str) or not _TX_HASH_RE.fullmatch(value):
+    """64 lowercase hex characters; a leading ``0x`` is accepted and stripped (so both spellings match)."""
+    match = _TX_HASH_RE.fullmatch(value) if isinstance(value, str) else None
+    if match is None:
         raise SettlementVerificationError("invalid_tx_hash", "a mock tx hash is 64 hex characters (0x optional)")
-    return value.lower()
+    return match.group(1).lower()
 
 
-def _normalize_recipient(value: object) -> str:
+def _normalize_address(value: object, field: str) -> str:
     """EVM-style addresses compare case-insensitively; anything else (e.g. Tron Base58) compares exactly."""
     if not isinstance(value, str) or not value or len(value) > 128 or value != value.strip():
-        raise SettlementVerificationError("invalid_merchant_destination_address", "recipient must be a plain string")
+        raise SettlementVerificationError(f"invalid_{field}", f"{field} must be a plain string")
     return value.lower() if _EVM_RE.fullmatch(value) else value
+
+
+def _refuse_real_rail(rail: object, token_contract: object) -> None:
+    if (
+        not isinstance(rail, str)
+        or not rail.strip()
+        or not isinstance(token_contract, str)
+        or not token_contract.strip()
+    ):
+        raise ValueError("MockDestinationVerifier needs a non-empty rail and token_contract")
+    if rail.strip().lower() in FORBIDDEN_RAILS:
+        raise ValueError(f"MockDestinationVerifier must never use the production rail {rail.strip()!r}")
+    if token_contract.strip().lower() in FORBIDDEN_TOKEN_CONTRACTS:
+        raise ValueError("MockDestinationVerifier must never use a production token contract")
 
 
 @dataclass(frozen=True, slots=True)
 class MockArrival:
-    """One registered mock transfer."""
+    """One registered mock transfer (``sender`` is optional)."""
 
     tx_hash: str
     recipient: str
@@ -48,12 +73,16 @@ class MockArrival:
     confirmations: int
     token_contract: str = MOCK_TOKEN_CONTRACT
     succeeded: bool = True
+    sender: str | None = None
 
 
 class MockDestinationVerifier:
-    """Deterministic in-memory ``DestinationVerifier`` (TN10 / offline only)."""
+    """Deterministic in-memory ``DestinationVerifier`` (TN10 / offline only; never a real rail)."""
+
+    is_mock: ClassVar[bool] = True
 
     def __init__(self, *, rail: str = MOCK_RAIL, token_contract: str = MOCK_TOKEN_CONTRACT) -> None:
+        _refuse_real_rail(rail, token_contract)
         self._rail = rail
         self._token_contract = token_contract
         self._arrivals: dict[str, MockArrival] = {}
@@ -71,17 +100,20 @@ class MockDestinationVerifier:
         confirmations: int = DEFAULT_MIN_CONFIRMATIONS,
         block_number: int = 1,
         succeeded: bool = True,
+        sender: str | None = None,
     ) -> MockArrival:
         """Seed a mock transfer. Re-registering the same hash with different contents is refused (determinism)."""
+        _refuse_real_rail(self._rail, self._token_contract)
         tx = _normalize_tx(tx_hash)
         arrival = MockArrival(
             tx_hash=tx,
-            recipient=_normalize_recipient(recipient),
+            recipient=_normalize_address(recipient, "recipient"),
             amount_atomic=strict_int(amount_atomic, "amount_atomic", minimum=0, maximum=MAX_UINT256),
             block_number=strict_int(block_number, "block_number", maximum=MAX_UINT64),
             confirmations=strict_int(confirmations, "confirmations", maximum=MAX_UINT64),
             token_contract=self._token_contract,
             succeeded=bool(succeeded),
+            sender=None if sender is None else _normalize_address(sender, "sender"),
         )
         existing = self._arrivals.get(tx)
         if existing is not None and existing != arrival:
@@ -96,6 +128,8 @@ class MockDestinationVerifier:
         merchant_destination_address: str,
         expected_amount_atomic: int,
         min_confirmations: int = DEFAULT_MIN_CONFIRMATIONS,
+        expected_sender: str | None = None,
+        min_block_number: int | None = None,
     ) -> DestinationArrivalProof:
         tx = ""
         recipient = ""
@@ -115,9 +149,15 @@ class MockDestinationVerifier:
 
         try:
             tx = _normalize_tx(tx_hash)
-            recipient = _normalize_recipient(merchant_destination_address)
+            recipient = _normalize_address(merchant_destination_address, "merchant_destination_address")
             expected = strict_int(expected_amount_atomic, "expected_amount_atomic", minimum=1, maximum=MAX_UINT256)
             minimum = strict_int(min_confirmations, "min_confirmations", minimum=1, maximum=MAX_CONFIRMATIONS)
+            sender = None if expected_sender is None else _normalize_address(expected_sender, "expected_sender")
+            floor_block = (
+                None
+                if min_block_number is None
+                else strict_int(min_block_number, "min_block_number", maximum=MAX_UINT64)
+            )
         except SettlementVerificationError as exc:
             return fail(exc.code)
         arrival = self._arrivals.get(tx)
@@ -125,9 +165,11 @@ class MockDestinationVerifier:
             return fail("tx_not_found")
         if not arrival.succeeded:
             return fail("tx_failed", arrival)
+        if floor_block is not None and arrival.block_number < floor_block:
+            return fail("block_before_minimum", arrival)
         if arrival.confirmations < minimum:
             return fail("insufficient_confirmations", arrival)
-        if arrival.recipient != recipient:
+        if arrival.recipient != recipient or (sender is not None and arrival.sender != sender):
             return fail("no_matching_transfer", None)
         if arrival.amount_atomic < expected:
             return fail("underpaid", arrival)

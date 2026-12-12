@@ -8,6 +8,7 @@ only when every check passed, otherwise ``failure_reason`` names the first faile
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal, InvalidOperation, localcontext
 from typing import Final, Literal, Protocol, runtime_checkable
@@ -19,6 +20,7 @@ DEFAULT_MIN_CONFIRMATIONS: Final = 12
 MAX_CONFIRMATIONS: Final = 1_000_000
 _ATOMIC_SCALE: Final = Decimal(10) ** STABLECOIN_DECIMALS
 _QUANTUM: Final = Decimal(1).scaleb(-STABLECOIN_DECIMALS)
+_PLAIN_DECIMAL_RE: Final = re.compile(r"[0-9]+(?:\.[0-9]+)?")  # ASCII digits only
 
 Rounding = Literal["exact", "up", "down"]
 
@@ -64,8 +66,14 @@ class DestinationVerifier(Protocol):
         merchant_destination_address: str,
         expected_amount_atomic: int,
         min_confirmations: int = DEFAULT_MIN_CONFIRMATIONS,
+        expected_sender: str | None = None,
+        min_block_number: int | None = None,
     ) -> DestinationArrivalProof:
-        """Prove ``tx_hash`` moved at least ``expected_amount_atomic`` of the rail's token to the merchant."""
+        """Prove ``tx_hash`` moved at least ``expected_amount_atomic`` of the rail's token to the merchant.
+
+        ``expected_sender`` (optional) restricts counted transfers to those whose indexed ``from`` is that address;
+        ``min_block_number`` (optional) rejects a transaction mined before that block (``block_before_minimum``).
+        """
         ...
 
 
@@ -80,8 +88,8 @@ def usdc_decimal_to_atomic(amount: Decimal | str | int, *, rounding: Rounding = 
     if isinstance(amount, bool) or not isinstance(amount, Decimal | str | int):
         raise SettlementVerificationError("invalid_amount", "amount must be a Decimal, a decimal string or an int")
     if isinstance(amount, str):
-        if not amount or len(amount) > 96 or amount != amount.strip():
-            raise SettlementVerificationError("invalid_amount", "amount must be a plain decimal string")
+        if len(amount) > 96 or not _PLAIN_DECIMAL_RE.fullmatch(amount):
+            raise SettlementVerificationError("invalid_amount", "amount must be a plain ASCII decimal string")
         try:
             value = Decimal(amount)
         except InvalidOperation as exc:

@@ -42,9 +42,11 @@ from app.settlement_verifier._common import (
     MAX_UINT64,
     KaspaNetwork,
     SettlementVerificationError,
+    capped_http_json,
     resolve_kaspa_network,
     strict_int,
     u64_from_reply,
+    validate_endpoint_url,
     validate_kaspa_address,
 )
 
@@ -54,6 +56,7 @@ FEE_FLOOR_SOMPI: Final = 20_000_000
 # (2**63 - 1 - 999) // 15: the largest swap input whose 'x * 15 + 999' stays inside int64 (== channel.sil MAX_FEE_BASE).
 MAX_SWAP_INPUT_SOMPI: Final = ((1 << 63) - 1 - 999) // FEE_PER_MILLE
 DEFAULT_TIMEOUT_S: Final = 15.0
+DEFAULT_MIN_DAA_DEPTH: Final = 10  # about one second at 10 blocks per second
 REST_API_BASE_BY_NETWORK: Final[dict[str, str]] = {
     KASPA_TESTNET_10.network_id: "https://api-tn10.kaspa.org",
     KASPA_MAINNET.network_id: "https://api.kaspa.org",
@@ -251,7 +254,9 @@ class RestKaspaTxLookup:
         timeout_s: float = 10.0,
     ) -> None:
         self._network = resolve_kaspa_network(network)
-        self._base_url = (base_url or REST_API_BASE_BY_NETWORK[self._network.network_id]).rstrip("/")
+        self._base_url = validate_endpoint_url(
+            base_url or REST_API_BASE_BY_NETWORK[self._network.network_id], allow_query=False
+        ).rstrip("/")
         self._client = client
         if isinstance(timeout_s, bool) or not isinstance(timeout_s, int | float) or not 0 < timeout_s <= 120:
             raise SettlementVerificationError("invalid_timeout", "timeout_s must be in (0, 120]")
@@ -263,23 +268,16 @@ class RestKaspaTxLookup:
         return self._network.network_id
 
     async def _get(self, path: str, params: dict[str, str] | None = None) -> tuple[int, Any]:
-        url = f"{self._base_url}{path}"
-        try:
-            if self._client is not None:
-                response = await self._client.get(url, params=params, timeout=self._timeout)
-            else:
-                async with httpx.AsyncClient(timeout=self._timeout) as client:
-                    response = await client.get(url, params=params)
-        except httpx.HTTPError as exc:
-            raise SettlementVerificationError("lookup_unavailable", f"Kaspa indexer request failed: {exc}") from exc
-        if response.status_code == 404:
-            return 404, None
-        if response.status_code != 200:
-            raise SettlementVerificationError("lookup_unavailable", f"Kaspa indexer answered {response.status_code}")
-        try:
-            return 200, response.json()
-        except ValueError as exc:
-            raise SettlementVerificationError("malformed_reply", "Kaspa indexer reply is not JSON") from exc
+        return await capped_http_json(
+            "GET",
+            f"{self._base_url}{path}",
+            client=self._client,
+            timeout_s=self._timeout,
+            label="Kaspa indexer",
+            unavailable_code="lookup_unavailable",
+            params=params,
+            allow_404=True,
+        )
 
     async def _blockdag(self) -> dict[str, Any]:
         status, body = await self._get("/info/blockdag")
@@ -400,7 +398,8 @@ class KaspaL1SettlementVerifier:
         expected_swap_input_sompi: int,
         expected_protocol_fee_sompi: int | None = None,
         min_daa_score: int | None = None,
-        min_daa_depth: int = 0,
+        min_daa_depth: int = DEFAULT_MIN_DAA_DEPTH,
+        current_daa_score: int | None = None,
     ) -> L1SettlementProof:
         """Check ``buyer_kas_txid`` atomically pays X to the swap deposit and F to the treasury. Never raises."""
         txid = _echo_txid(buyer_kas_txid)
@@ -440,6 +439,7 @@ class KaspaL1SettlementVerifier:
                     return fail("fee_below_protocol_minimum")
             min_score = None if min_daa_score is None else strict_int(min_daa_score, "min_daa_score")
             depth = strict_int(min_daa_depth, "min_daa_depth")
+            known_current = None if current_daa_score is None else strict_int(current_daa_score, "current_daa_score")
             deposit_script = _expected_script(deposit)
             treasury_script = _expected_script(treasury)
         except SettlementVerificationError as exc:
@@ -491,16 +491,23 @@ class KaspaL1SettlementVerifier:
         if min_score is not None and daa < min_score:
             return fail("daa_score_too_low")
         if depth > 0:
-            try:
-                current = u64_from_reply(
-                    await asyncio.wait_for(self._lookup.virtual_daa_score(), timeout=self._timeout), "virtualDaaScore"
-                )
-            except TimeoutError:
-                return fail("lookup_timeout")
-            except SettlementVerificationError as exc:
-                return fail(exc.code)
-            except Exception:
-                return fail("lookup_unavailable")
+            if known_current is not None:
+                current = known_current
+            else:
+                try:
+                    raw_current = await asyncio.wait_for(self._lookup.virtual_daa_score(), timeout=self._timeout)
+                except TimeoutError:
+                    return fail("lookup_timeout")
+                except SettlementVerificationError as exc:
+                    return fail(exc.code)
+                except Exception:
+                    return fail("lookup_unavailable")
+                if raw_current is None:
+                    return fail("missing_current_daa_score")
+                try:
+                    current = u64_from_reply(raw_current, "virtualDaaScore")
+                except SettlementVerificationError:
+                    return fail("malformed_reply")
             if current < daa:
                 return fail("daa_score_ahead_of_virtual")
             if current - daa < depth:
@@ -572,7 +579,8 @@ async def verify_atomic_l1_settlement(
     expected_protocol_fee_sompi: int | None = None,
     network: object = KASPA_TESTNET_10.network_id,
     min_daa_score: int | None = None,
-    min_daa_depth: int = 0,
+    min_daa_depth: int = DEFAULT_MIN_DAA_DEPTH,
+    current_daa_score: int | None = None,
     allow_utxo_index_acceptance: bool = False,
     timeout_s: float = DEFAULT_TIMEOUT_S,
 ) -> L1SettlementProof:
@@ -599,4 +607,5 @@ async def verify_atomic_l1_settlement(
         expected_protocol_fee_sompi=expected_protocol_fee_sompi,
         min_daa_score=min_daa_score,
         min_daa_depth=min_daa_depth,
+        current_daa_score=current_daa_score,
     )

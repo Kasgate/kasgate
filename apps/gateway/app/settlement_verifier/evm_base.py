@@ -25,9 +25,11 @@ from app.settlement_verifier._common import (
     MAX_UINT256,
     SettlementVerificationError,
     address_from_topic,
+    capped_http_json,
     evm_address_hex,
     hex_quantity,
     strict_int,
+    validate_endpoint_url,
     word256,
 )
 from app.settlement_verifier.interface import (
@@ -56,11 +58,9 @@ class HttpxJsonRpcTransport:
     """``JsonRpcTransport`` over HTTP POST (injectable ``httpx.AsyncClient``); checks ``jsonrpc``, ``id``, ``error``."""
 
     def __init__(self, url: str, *, client: httpx.AsyncClient | None = None, timeout_s: float = DEFAULT_TIMEOUT_S):
-        if not isinstance(url, str) or not url.startswith(("https://", "http://")):
-            raise SettlementVerificationError("invalid_rpc_url", "rpc url must be http(s)")
+        self._url = validate_endpoint_url(url)
         if isinstance(timeout_s, bool) or not isinstance(timeout_s, int | float) or not 0 < timeout_s <= 120:
             raise SettlementVerificationError("invalid_timeout", "timeout_s must be in (0, 120]")
-        self._url = url
         self._client = client
         self._timeout = float(timeout_s)
         self._ids = itertools.count(1)
@@ -68,24 +68,19 @@ class HttpxJsonRpcTransport:
     async def call(self, method: str, params: list[Any]) -> Any:
         request_id = next(self._ids)
         payload = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params}
-        try:
-            if self._client is not None:
-                response = await self._client.post(self._url, json=payload, timeout=self._timeout)
-            else:
-                async with httpx.AsyncClient(timeout=self._timeout) as client:
-                    response = await client.post(self._url, json=payload)
-        except httpx.HTTPError as exc:
-            raise SettlementVerificationError("rpc_unavailable", f"{method} request failed: {exc}") from exc
-        if response.status_code != 200:
-            raise SettlementVerificationError("rpc_unavailable", f"{method} answered HTTP {response.status_code}")
-        try:
-            body = response.json()
-        except ValueError as exc:
-            raise SettlementVerificationError("malformed_reply", f"{method} reply is not JSON") from exc
+        _, body = await capped_http_json(
+            "POST",
+            self._url,
+            client=self._client,
+            timeout_s=self._timeout,
+            label=method,
+            unavailable_code="rpc_unavailable",
+            json_body=payload,
+        )
         if not isinstance(body, dict) or body.get("jsonrpc") != "2.0":
             raise SettlementVerificationError("malformed_reply", f"{method} reply is not a JSON-RPC 2.0 object")
         reply_id = body.get("id")
-        if isinstance(reply_id, bool) or reply_id != request_id:
+        if type(reply_id) is not int or reply_id != request_id:
             raise SettlementVerificationError("malformed_reply", f"{method} reply id does not match the request")
         if body.get("error") is not None:
             raise SettlementVerificationError("rpc_error", f"{method} returned a JSON-RPC error")
@@ -94,8 +89,12 @@ class HttpxJsonRpcTransport:
         return body["result"]
 
 
-def sum_evm_transfer_logs(logs: object, *, token_hex: str, recipient_hex: str) -> tuple[int, int]:
+def sum_evm_transfer_logs(
+    logs: object, *, token_hex: str, recipient_hex: str, sender_hex: str | None = None
+) -> tuple[int, int]:
     """(total value, matching log count) of clean USDC ``Transfer`` logs to ``recipient_hex`` in a receipt.
+
+    With ``sender_hex`` only transfers whose ``from`` topic (``topics[1]``, a clean address word) equals it count.
 
     Raises ``SettlementVerificationError("malformed_reply")`` for a malformed log list or a malformed log emitted by
     the token contract itself; logs of other contracts are skipped without being parsed (they cannot count).
@@ -126,6 +125,10 @@ def sum_evm_transfer_logs(logs: object, *, token_hex: str, recipient_hex: str) -
         to_hex = address_from_topic(to_word)
         if to_hex is None or to_hex != recipient_hex:
             continue
+        if sender_hex is not None:
+            from_hex = address_from_topic(_topic(topics[1]))
+            if from_hex is None or from_hex != sender_hex:
+                continue
         data = log.get("data")
         value = int(_topic(data), 16)
         if not 0 <= value <= MAX_UINT256:  # pragma: no cover - a 64-hex word is always in range
@@ -152,11 +155,14 @@ class BaseUsdcVerifier:
         token_contract: str = BASE_USDC_CONTRACT,
         timeout_s: float = DEFAULT_TIMEOUT_S,
         rail: str = BASE_USDC_RAIL,
+        expected_chain_id: int = BASE_CHAIN_ID,
     ) -> None:
         if not isinstance(transport, JsonRpcTransport):
             raise SettlementVerificationError("invalid_transport", "transport must implement JsonRpcTransport")
         if isinstance(timeout_s, bool) or not isinstance(timeout_s, int | float) or not 0 < timeout_s <= 300:
             raise SettlementVerificationError("invalid_timeout", "timeout_s must be in (0, 300]")
+        self._expected_chain_id = strict_int(expected_chain_id, "expected_chain_id", minimum=1, maximum=MAX_UINT256)
+        self._chain_verified = False
         self._transport = transport
         self._token_hex = evm_address_hex(token_contract, "token_contract")
         self._token_display = "0x" + eip55_checksum(self._token_hex)
@@ -171,6 +177,23 @@ class BaseUsdcVerifier:
     def token_contract(self) -> str:
         return self._token_display
 
+    @property
+    def expected_chain_id(self) -> int:
+        return self._expected_chain_id
+
+    async def _ensure_chain(self) -> None:
+        """Verify ``eth_chainId`` once per instance; ONLY a successful match is cached (failures re-check next time)."""
+        if self._chain_verified:
+            return
+        raw = await self._call("eth_chainId", [])
+        try:
+            chain_id = hex_quantity(raw, "eth_chainId")
+        except SettlementVerificationError:
+            raise SettlementVerificationError("chain_id_mismatch", "eth_chainId reply is malformed") from None
+        if chain_id != self._expected_chain_id:
+            raise SettlementVerificationError("chain_id_mismatch", "the RPC endpoint serves another chain")
+        self._chain_verified = True
+
     async def _call(self, method: str, params: list[Any]) -> Any:
         return await asyncio.wait_for(self._transport.call(method, params), timeout=self._timeout)
 
@@ -181,6 +204,8 @@ class BaseUsdcVerifier:
         merchant_destination_address: str,
         expected_amount_atomic: int,
         min_confirmations: int = DEFAULT_MIN_CONFIRMATIONS,
+        expected_sender: str | None = None,
+        min_block_number: int | None = None,
     ) -> DestinationArrivalProof:
         tx = tx_hash.lower() if isinstance(tx_hash, str) and _TX_HASH_RE.fullmatch(tx_hash) else ""
         recipient = ""
@@ -208,10 +233,17 @@ class BaseUsdcVerifier:
             recipient = "0x" + eip55_checksum(recipient_hex)
             expected = strict_int(expected_amount_atomic, "expected_amount_atomic", minimum=1, maximum=MAX_UINT256)
             minimum = strict_int(min_confirmations, "min_confirmations", minimum=1, maximum=MAX_CONFIRMATIONS)
+            sender_hex = None if expected_sender is None else evm_address_hex(expected_sender, "expected_sender")
+            floor_block = (
+                None
+                if min_block_number is None
+                else strict_int(min_block_number, "min_block_number", maximum=MAX_UINT256)
+            )
         except SettlementVerificationError as exc:
             return fail(exc.code)
 
         try:
+            await self._ensure_chain()
             receipt = await self._call("eth_getTransactionReceipt", [tx])
             if receipt is None:
                 return fail("tx_not_found")
@@ -224,12 +256,14 @@ class BaseUsdcVerifier:
             if status != "0x1":
                 return fail("tx_reverted" if status == "0x0" else "malformed_status")
             block = hex_quantity(receipt.get("blockNumber"), "blockNumber")
+            if floor_block is not None and block < floor_block:
+                return fail("block_before_minimum")
             latest = hex_quantity(await self._call("eth_blockNumber", []), "eth_blockNumber")
             if latest < block:
                 return fail("block_ahead_of_head")
             confirmations = latest - block + 1
             amount, matches = sum_evm_transfer_logs(
-                receipt.get("logs"), token_hex=self._token_hex, recipient_hex=recipient_hex
+                receipt.get("logs"), token_hex=self._token_hex, recipient_hex=recipient_hex, sender_hex=sender_hex
             )
         except TimeoutError:
             return fail("rpc_timeout")

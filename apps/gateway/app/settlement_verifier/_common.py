@@ -8,9 +8,14 @@ nothing here re-implements a checksum. Everything is fail closed: any malformed 
 
 from __future__ import annotations
 
+import ipaddress
+import json
 import re
 from dataclasses import dataclass
-from typing import Final
+from typing import Any, Final
+from urllib.parse import urlsplit
+
+import httpx
 
 from app.pay_addresses import (
     _KASPA_CHARSET_INDEX,
@@ -25,6 +30,7 @@ from app.pay_addresses import (
     _validate_tron,
 )
 
+MAX_RESPONSE_BYTES: Final = 2 * 1024 * 1024  # 2 MiB cap on any RPC / REST / Tron HTTP reply body
 MAX_UINT64: Final = (1 << 64) - 1
 MAX_UINT256: Final = (1 << 256) - 1
 ERC20_TRANSFER_TOPIC0: Final = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
@@ -201,3 +207,133 @@ def tron_log_address_hex(value: object) -> str | None:
     if not _HEX40_RE.fullmatch(body):
         return None
     return body.lower()
+
+
+# ---------------------------------------------------------------------------------------------- HTTP endpoints
+
+_LOOPBACK_HOSTS: Final = frozenset({"127.0.0.1", "localhost", "::1"})
+_METADATA_HOSTS: Final = frozenset({"metadata.google.internal", "metadata", "instance-data"})
+_NUMERIC_HOST_RE: Final = re.compile(r"^(?:0[xX][0-9a-fA-F]+|[0-9]+)(?:\.(?:0[xX][0-9a-fA-F]+|[0-9]+))*$")
+_URL_FORBIDDEN_RE: Final = re.compile(r"[\x00-\x20\x7f-\uffff\\]")
+MAX_URL_CHARS: Final = 2048
+
+
+def validate_endpoint_url(url: object, *, allow_loopback_http: bool = True, allow_query: bool = True) -> str:
+    """A strictly valid HTTP(S) endpoint URL, or `SettlementVerificationError("invalid_url")`.
+
+    Requires scheme `https` (`http` only for the loopback hosts `127.0.0.1`, `localhost`, `::1` and only when
+    `allow_loopback_http`; so a secret such as a Tron API key can never travel in cleartext off the machine); a
+    hostname; no userinfo; no fragment (and no query unless `allow_query`); no whitespace / control / non-ASCII /
+    backslash characters; no link-local (`169.254.0.0/16`, `fe80::/10`, incl. the cloud metadata IP), unspecified or
+    multicast IP literal (also in IPv4-mapped IPv6 form); no ambiguous numeric hostname (`2852039166`, `0xa9fea9fe`).
+    """
+
+    def bad(reason: str) -> SettlementVerificationError:
+        return SettlementVerificationError("invalid_url", f"endpoint url {reason}")
+
+    if not isinstance(url, str) or not url or len(url) > MAX_URL_CHARS:
+        raise bad("must be a non-empty string of at most 2048 characters")
+    if _URL_FORBIDDEN_RE.search(url):
+        raise bad("contains whitespace, control, non-ASCII or backslash characters")
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+        parts.port  # noqa: B018 - raises ValueError for a malformed port
+    except ValueError as exc:
+        raise bad("is malformed") from exc
+    if parts.scheme not in {"https", "http"}:
+        raise bad("must use https")
+    if not host:
+        raise bad("has no hostname")
+    if parts.username is not None or parts.password is not None or "@" in parts.netloc:
+        raise bad("must not carry userinfo")
+    if parts.fragment or "#" in url:
+        raise bad("must not carry a fragment")
+    if (parts.query or "?" in url) and not allow_query:
+        raise bad("must not carry a query")
+    host = host.lower().rstrip(".")
+    if host in _METADATA_HOSTS:
+        raise bad("points at a metadata host")
+    literal: ipaddress.IPv4Address | ipaddress.IPv6Address | None = None
+    try:
+        literal = ipaddress.ip_address(host)
+    except ValueError:
+        if _NUMERIC_HOST_RE.fullmatch(host):
+            raise bad("has an ambiguous numeric hostname") from None
+    if literal is not None:
+        mapped = getattr(literal, "ipv4_mapped", None)
+        for candidate in (literal, mapped):
+            if candidate is not None and (
+                candidate.is_link_local or candidate.is_unspecified or candidate.is_multicast
+            ):
+                raise bad("points at a link-local, unspecified or multicast address")
+    if parts.scheme == "http" and not (allow_loopback_http and host in _LOOPBACK_HOSTS):
+        raise bad("must use https (cleartext http is only allowed for explicit loopback hosts)")
+    return url
+
+
+_validate_endpoint_url = validate_endpoint_url
+
+
+async def capped_http_json(
+    method: str,
+    url: str,
+    *,
+    client: httpx.AsyncClient | None,
+    timeout_s: float,
+    label: str,
+    unavailable_code: str,
+    params: dict[str, str] | None = None,
+    json_body: Any = None,
+    headers: dict[str, str] | None = None,
+    allow_404: bool = False,
+) -> tuple[int, Any]:
+    """One HTTP request whose body is read with a hard cap of `MAX_RESPONSE_BYTES` BEFORE any JSON parsing.
+
+    Returns `(status, decoded_json)` for a 200, `(404, None)` for a 404 when `allow_404`. Redirects are never
+    followed. Any other status is `unavailable_code`; an oversized body is `response_too_large`; a body that is not
+    JSON is `malformed_reply`. Error messages carry only the exception CLASS name (never `str(exc)` or the URL, which
+    may embed an RPC key).
+    """
+
+    async def run(active: httpx.AsyncClient) -> tuple[int, bytes]:
+        async with active.stream(
+            method,
+            url,
+            params=params,
+            json=json_body,
+            headers=headers,
+            timeout=timeout_s,
+            follow_redirects=False,
+        ) as response:
+            status = response.status_code
+            if status != 200 and not (allow_404 and status == 404):
+                return status, b""
+            declared = response.headers.get("content-length")
+            if declared is not None and declared.isdigit() and int(declared) > MAX_RESPONSE_BYTES:
+                raise SettlementVerificationError("response_too_large", f"{label} reply is too large")
+            chunks: list[bytes] = []
+            size = 0
+            async for chunk in response.aiter_bytes():
+                size += len(chunk)
+                if size > MAX_RESPONSE_BYTES:
+                    raise SettlementVerificationError("response_too_large", f"{label} reply is too large")
+                chunks.append(chunk)
+            return status, b"".join(chunks)
+
+    try:
+        if client is not None:
+            status, body = await run(client)
+        else:
+            async with httpx.AsyncClient(timeout=timeout_s) as fresh:
+                status, body = await run(fresh)
+    except httpx.HTTPError as exc:
+        raise SettlementVerificationError(unavailable_code, f"{label} request failed ({type(exc).__name__})") from None
+    if allow_404 and status == 404:
+        return 404, None
+    if status != 200:
+        raise SettlementVerificationError(unavailable_code, f"{label} answered HTTP {status}")
+    try:
+        return 200, json.loads(body)
+    except ValueError:
+        raise SettlementVerificationError("malformed_reply", f"{label} reply is not JSON") from None

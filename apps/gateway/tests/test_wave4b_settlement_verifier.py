@@ -21,10 +21,16 @@ from kaspa import Address, PrivateKey, pay_to_address_script
 
 from app.payments import RpcUnavailableError
 from app.settlement_verifier import (
+    BASE_CHAIN_ID,
     BASE_USDC_CONTRACT,
+    DEFAULT_MIN_DAA_DEPTH,
     ERC20_TRANSFER_TOPIC0,
     FEE_FLOOR_SOMPI,
+    FORBIDDEN_RAILS,
+    FORBIDDEN_TOKEN_CONTRACTS,
+    MAX_RESPONSE_BYTES,
     MAX_SWAP_INPUT_SOMPI,
+    TRON_MAINNET_GENESIS_BLOCK_ID,
     TRON_USDT_CONTRACT,
     BaseUsdcVerifier,
     DestinationArrivalProof,
@@ -44,6 +50,7 @@ from app.settlement_verifier import (
     atomic_to_usdc_decimal,
     default_protocol_fee_sompi,
     usdc_decimal_to_atomic,
+    validate_endpoint_url,
     verify_atomic_l1_settlement,
 )
 from app.settlement_verifier._common import tron_address_hex, tron_log_address_hex
@@ -650,10 +657,12 @@ def _transfer_log(
     token: str = BASE_USDC_CONTRACT,
     removed: bool = False,
     pad: str = "0" * 24,
+    sender: str = OTHER_EVM,
+    sender_pad: str = "0" * 24,
 ) -> dict[str, Any]:
     return {
         "address": token,
-        "topics": [ERC20_TRANSFER_TOPIC0, _topic_addr(OTHER_EVM), _topic_addr(to, pad=pad)],
+        "topics": [ERC20_TRANSFER_TOPIC0, _topic_addr(sender, pad=sender_pad), _topic_addr(to, pad=pad)],
         "data": "0x" + format(value, "064x"),
         "removed": removed,
     }
@@ -664,9 +673,16 @@ def _receipt(logs: list[dict[str, Any]], *, status: str = "0x1", tx: str = TX_EV
 
 
 class FakeRpc:
-    def __init__(self, receipt: Any, head: Any = hex(BLOCK_EVM + 11), error: BaseException | None = None) -> None:
+    def __init__(
+        self,
+        receipt: Any,
+        head: Any = hex(BLOCK_EVM + 11),
+        error: BaseException | None = None,
+        chain_id: Any = "0x2105",
+    ) -> None:
         self.receipt = receipt
         self.head = head
+        self.chain_id = chain_id
         self.error = error
         self.calls: list[str] = []
 
@@ -674,6 +690,8 @@ class FakeRpc:
         self.calls.append(method)
         if self.error is not None:
             raise self.error
+        if method == "eth_chainId":
+            return self.chain_id.pop(0) if isinstance(self.chain_id, list) else self.chain_id
         if method == "eth_getTransactionReceipt":
             return self.receipt
         if method == "eth_blockNumber":
@@ -831,7 +849,12 @@ async def _evm_http(responder: Callable[[dict[str, Any]], httpx.Response]) -> De
 
 
 def _good_reply(request: dict[str, Any]) -> httpx.Response:
-    result = _receipt([_transfer_log()]) if request["method"] == "eth_getTransactionReceipt" else hex(BLOCK_EVM + 20)
+    results = {
+        "eth_chainId": "0x2105",
+        "eth_getTransactionReceipt": _receipt([_transfer_log()]),
+        "eth_blockNumber": hex(BLOCK_EVM + 20),
+    }
+    result = results[request["method"]]
     return httpx.Response(200, json={"jsonrpc": "2.0", "id": request["id"], "result": result})
 
 
@@ -883,7 +906,6 @@ def test_base_verifier_constructor() -> None:
         (5, 5_000_000),
         ("1000000.000000", 1_000_000_000_000),
         ("1.2345670000", 1_234_567),
-        ("1e-6", 1),
     ],
 )
 def test_usdc_decimal_to_atomic_exact(amount: Any, atomic: int) -> None:
@@ -904,7 +926,35 @@ def test_usdc_decimal_sub_atomic_precision() -> None:
 
 
 @pytest.mark.parametrize(
-    "bad", [1.5, 0.1, True, "0", "-1", Decimal("-0.000001"), "NaN", "Infinity", "abc", "", " 1", "1e400", None, 0]
+    "bad",
+    [
+        1.5,
+        0.1,
+        True,
+        "0",
+        "-1",
+        Decimal("-0.000001"),
+        "NaN",
+        "Infinity",
+        "abc",
+        "",
+        " 1",
+        "1e400",
+        None,
+        0,
+        "1_0",
+        "١٢٣",
+        "1e3",
+        "1e-6",
+        "+1",
+        "-1",
+        "1 ",
+        "1.",
+        ".5",
+        "1\\n",
+        "１２",
+        "0x10",
+    ],
 )
 def test_usdc_decimal_rejects_bad_amounts(bad: Any) -> None:
     with pytest.raises(SettlementVerificationError):
@@ -950,12 +1000,14 @@ def _tron_log(
     token_hex: str = USDT_HEX,
     pad: str = "0" * 24,
     prefix: str = "",
+    sender_hex: str = OTHER_TRON_HEX,
+    sender_pad: str = "0" * 24,
 ) -> dict[str, Any]:
     return {
         "address": token_hex,
         "topics": [
             prefix + ERC20_TRANSFER_TOPIC0[2:],
-            prefix + "0" * 24 + OTHER_TRON_HEX,
+            prefix + sender_pad + sender_hex,
             prefix + pad + to_hex,
         ],
         "data": prefix + format(value, "064x"),
@@ -978,8 +1030,9 @@ def _tron_info(logs: list[dict[str, Any]] | None, *, result: Any = "SUCCESS", **
 
 
 class FakeTron:
-    def __init__(self, info: Any, now: Any = None, error: BaseException | None = None) -> None:
+    def __init__(self, info: Any, now: Any = None, error: BaseException | None = None, genesis: Any = None) -> None:
         self.info = info
+        self.genesis = genesis if genesis is not None else {"blockID": TRON_MAINNET_GENESIS_BLOCK_ID}
         self.now = now if now is not None else {"block_header": {"raw_data": {"number": TRON_BLOCK + 19}}}
         self.error = error
         self.calls: list[tuple[str, dict[str, Any]]] = []
@@ -992,6 +1045,8 @@ class FakeTron:
             return self.info
         if path.endswith("getnowblock"):
             return self.now
+        if path.endswith("getblockbynum"):
+            return self.genesis.pop(0) if isinstance(self.genesis, list) else self.genesis
         raise AssertionError(path)
 
 
@@ -1215,3 +1270,588 @@ def test_mock_duplicate_registration_refused() -> None:
     verifier.register_arrival(tx_hash=MOCK_TX, recipient=MERCHANT_EVM, amount_atomic=1_000_000, confirmations=12)
     with pytest.raises(SettlementVerificationError):
         verifier.register_arrival(tx_hash=MOCK_TX, recipient=MERCHANT_EVM, amount_atomic=2, confirmations=12)
+
+
+# ====================================================================================== Round 1 QA fixes (PR #108)
+# ---- M1: Base eth_chainId
+
+
+@pytest.mark.parametrize("chain_id", ["0x1", "0x14a34", "0x2104", "0x2106", "0x0"])
+async def test_base_chain_id_mismatch_rejected_before_receipt(chain_id: str) -> None:
+    rpc = FakeRpc(_receipt([_transfer_log()]), chain_id=chain_id)
+    proof = await _evm(rpc)
+    assert (proof.verified, proof.failure_reason) == (False, "chain_id_mismatch")
+    assert rpc.calls == ["eth_chainId"]
+
+
+@pytest.mark.parametrize("chain_id", [None, 8453, "8453", "0x", "0x02105", "0xZZ", {"id": "0x2105"}, True, ""])
+async def test_base_chain_id_malformed_rejected(chain_id: Any) -> None:
+    proof = await _evm(FakeRpc(_receipt([_transfer_log()]), chain_id=chain_id))
+    assert (proof.verified, proof.failure_reason) == (False, "chain_id_mismatch")
+
+
+async def test_base_chain_id_checked_once_and_cached_on_success() -> None:
+    rpc = FakeRpc(_receipt([_transfer_log()]))
+    verifier = BaseUsdcVerifier(rpc)
+    args: dict[str, Any] = {
+        "tx_hash": TX_EVM,
+        "merchant_destination_address": MERCHANT_EVM,
+        "expected_amount_atomic": 5_000_000,
+        "min_confirmations": 12,
+    }
+    assert (await verifier.verify_arrival(**args)).verified
+    assert (await verifier.verify_arrival(**args)).verified
+    assert rpc.calls.count("eth_chainId") == 1 and rpc.calls.count("eth_getTransactionReceipt") == 2
+
+
+async def test_base_chain_id_failure_is_never_cached() -> None:
+    rpc = FakeRpc(_receipt([_transfer_log()]), chain_id=["0x1", "0x2105", "0x2105"])
+    verifier = BaseUsdcVerifier(rpc)
+    args: dict[str, Any] = {
+        "tx_hash": TX_EVM,
+        "merchant_destination_address": MERCHANT_EVM,
+        "expected_amount_atomic": 1,
+    }
+    assert (await verifier.verify_arrival(**args)).failure_reason == "chain_id_mismatch"
+    assert (await verifier.verify_arrival(**args)).verified  # re-verified, now matches
+    assert (await verifier.verify_arrival(**args)).verified  # and cached from here on
+    assert rpc.calls.count("eth_chainId") == 2
+
+
+async def test_base_chain_id_transport_error_not_cached_and_reported() -> None:
+    class Flaky(FakeRpc):
+        async def call(self, method: str, params: list[Any]) -> Any:
+            if method == "eth_chainId" and not self.calls:
+                self.calls.append(method)
+                raise RuntimeError("down https://rpc.test/v2/SECRET")
+            return await super().call(method, params)
+
+    verifier = BaseUsdcVerifier(Flaky(_receipt([_transfer_log()])))
+    args: dict[str, Any] = {
+        "tx_hash": TX_EVM,
+        "merchant_destination_address": MERCHANT_EVM,
+        "expected_amount_atomic": 1,
+    }
+    first = await verifier.verify_arrival(**args)
+    assert (first.verified, first.failure_reason) == (False, "rpc_unavailable")
+    assert (await verifier.verify_arrival(**args)).verified
+
+
+async def test_base_custom_expected_chain_id_base_sepolia() -> None:
+    rpc = FakeRpc(_receipt([_transfer_log()]), chain_id="0x14a34")
+    proof = await BaseUsdcVerifier(rpc, expected_chain_id=84532).verify_arrival(
+        tx_hash=TX_EVM, merchant_destination_address=MERCHANT_EVM, expected_amount_atomic=1
+    )
+    assert proof.verified
+    assert BASE_CHAIN_ID == 8453 == 0x2105 and BaseUsdcVerifier(FakeRpc(None)).expected_chain_id == 8453
+
+
+@pytest.mark.parametrize("bad", [0, -1, True, "8453", 8453.0, None, 1 << 300])
+def test_base_expected_chain_id_validated(bad: Any) -> None:
+    with pytest.raises(SettlementVerificationError):
+        BaseUsdcVerifier(FakeRpc(None), expected_chain_id=bad)
+
+
+# ---- L1: default DAA depth
+
+
+def test_l1_default_min_daa_depth_is_ten() -> None:
+    import inspect
+
+    assert DEFAULT_MIN_DAA_DEPTH == 10
+    assert inspect.signature(KaspaL1SettlementVerifier.verify).parameters["min_daa_depth"].default == 10
+    assert inspect.signature(verify_atomic_l1_settlement).parameters["min_daa_depth"].default == 10
+
+
+async def test_l1_default_depth_enforced_without_explicit_argument() -> None:
+    lookup = _ok_lookup()
+    lookup.virtual = DAA + 9
+    assert (await _verify(lookup)).failure_reason == "insufficient_confirmations"
+    lookup.virtual = DAA + 10
+    assert (await _verify(lookup)).verified
+    shallow = _ok_lookup()
+    shallow.virtual = DAA
+    functional = await verify_atomic_l1_settlement(
+        shallow,
+        buyer_kas_txid=TXID_A,
+        swap_deposit_address=DEP_TN,
+        treasury_address=TRE_TN,
+        expected_swap_input_sompi=SWAP,
+    )
+    assert functional.failure_reason == "insufficient_confirmations"
+
+
+async def test_l1_depth_zero_is_explicit_opt_out_and_never_asks_for_the_head() -> None:
+    class NoHead(FakeLookup):
+        async def virtual_daa_score(self) -> int:
+            raise AssertionError("virtual DAA must not be queried when min_daa_depth=0")
+
+    lookup = NoHead({TXID_A: _record([(DEP_TN, SWAP), (TRE_TN, FEE)])})
+    assert (await _verify(lookup, min_daa_depth=0)).verified
+
+
+async def test_l1_caller_supplied_current_daa_score_overrides_lookup() -> None:
+    lookup = _ok_lookup()
+    lookup.virtual = 0  # would fail if consulted
+    assert (await _verify(lookup, current_daa_score=DAA + 10)).verified
+    assert (await _verify(lookup, current_daa_score=DAA + 9)).failure_reason == "insufficient_confirmations"
+    assert (await _verify(lookup, current_daa_score=DAA - 1)).failure_reason == "daa_score_ahead_of_virtual"
+
+
+@pytest.mark.parametrize("bad", [True, -1, 1.5, "100", 1 << 64])
+async def test_l1_bad_current_daa_score(bad: Any) -> None:
+    assert (await _verify(_ok_lookup(), current_daa_score=bad)).failure_reason == "invalid_current_daa_score"
+
+
+async def test_l1_missing_current_daa_score_fails_closed() -> None:
+    class HeadlessLookup(FakeLookup):
+        async def virtual_daa_score(self) -> int:
+            return None  # type: ignore[return-value]
+
+    lookup = HeadlessLookup({TXID_A: _record([(DEP_TN, SWAP), (TRE_TN, FEE)])})
+    assert (await _verify(lookup)).failure_reason == "missing_current_daa_score"
+    assert (await _verify(lookup, min_daa_depth=0)).verified  # no depth requested, none needed
+
+
+# ---- L2: expected_sender / min_block_number
+
+SENDER_TRON = _tron_address(OTHER_TRON_HEX)
+OTHER_SENDER_TRON = _tron_address("3333333333333333333333333333333333333333")
+
+
+async def test_base_expected_sender_matches_and_filters() -> None:
+    logs = [_transfer_log(value=2_000_000, sender=OTHER_EVM), _transfer_log(value=9_000_000, sender=FAKE_TOKEN)]
+    rpc = FakeRpc(_receipt(logs))
+    for sender in (OTHER_EVM, OTHER_EVM.lower()):
+        proof = await _evm(rpc, expected_sender=sender, expected_amount_atomic=2_000_000)
+        assert proof.verified and proof.amount_atomic == 2_000_000  # the other sender's transfer is not counted
+    underpaid = await _evm(rpc, expected_sender=OTHER_EVM, expected_amount_atomic=2_000_001)
+    assert underpaid.failure_reason == "underpaid"
+    assert (await _evm(rpc)).amount_atomic == 11_000_000  # no sender filter: both count
+
+
+async def test_base_expected_sender_mismatch_and_dirty_from_topic() -> None:
+    assert (await _evm(FakeRpc(_receipt([_transfer_log()])), expected_sender=MERCHANT_EVM)).failure_reason == (
+        "no_matching_transfer"
+    )
+    dirty = _receipt([_transfer_log(sender_pad="0" * 23 + "1")])
+    assert (await _evm(FakeRpc(dirty), expected_sender=OTHER_EVM)).failure_reason == "no_matching_transfer"
+    assert (await _evm(FakeRpc(dirty))).verified  # without a sender requirement the dirty from-word is irrelevant
+
+
+@pytest.mark.parametrize("sender", ["0x5AAeb6053F3E94C9b9A09f33669435E7Ef1BeAed", "nope", 5, TRON_USDT_CONTRACT, ""])
+async def test_base_invalid_expected_sender(sender: Any) -> None:
+    rpc = FakeRpc(_receipt([_transfer_log()]))
+    proof = await _evm(rpc, expected_sender=sender)
+    assert (proof.verified, proof.failure_reason) == (False, "invalid_expected_sender")
+    assert rpc.calls == []
+
+
+async def test_base_min_block_number() -> None:
+    assert (await _evm(FakeRpc(_receipt([_transfer_log()])), min_block_number=BLOCK_EVM)).verified
+    assert (await _evm(FakeRpc(_receipt([_transfer_log()])), min_block_number=0)).verified
+    late = await _evm(FakeRpc(_receipt([_transfer_log()])), min_block_number=BLOCK_EVM + 1)
+    assert (late.verified, late.failure_reason) == (False, "block_before_minimum")
+    for bad in (-1, True, 1.5, "5"):
+        rpc = FakeRpc(_receipt([_transfer_log()]))
+        proof = await _evm(rpc, min_block_number=bad)
+        assert (proof.failure_reason, rpc.calls) == ("invalid_min_block_number", [])
+
+
+async def test_tron_expected_sender_matches_and_filters() -> None:
+    logs = [_tron_log(value=2_000_000), _tron_log(value=9_000_000, sender_hex="33" * 20)]
+    proof = await _tron(FakeTron(_tron_info(logs)), expected_sender=SENDER_TRON, expected_amount_atomic=2_000_000)
+    assert proof.verified and proof.amount_atomic == 2_000_000
+    assert (await _tron(FakeTron(_tron_info(logs)), expected_sender=SENDER_TRON)).failure_reason == "underpaid"
+    other = await _tron(FakeTron(_tron_info(logs)), expected_sender=OTHER_SENDER_TRON, expected_amount_atomic=9_000_000)
+    assert other.verified and other.amount_atomic == 9_000_000
+
+
+async def test_tron_expected_sender_mismatch_dirty_and_invalid() -> None:
+    info = _tron_info([_tron_log()])
+    assert (await _tron(FakeTron(info), expected_sender=OTHER_SENDER_TRON)).failure_reason == "no_matching_transfer"
+    dirty = _tron_info([_tron_log(sender_pad="f" * 24)])
+    assert (await _tron(FakeTron(dirty), expected_sender=SENDER_TRON)).failure_reason == "no_matching_transfer"
+    for bad in (MERCHANT_EVM, "T" + "1" * 33, 7):
+        transport = FakeTron(info)
+        proof = await _tron(transport, expected_sender=bad)
+        assert (proof.failure_reason, transport.calls) == ("invalid_expected_sender", [])
+
+
+async def test_tron_min_block_number() -> None:
+    info = _tron_info([_tron_log()])
+    assert (await _tron(FakeTron(info), min_block_number=TRON_BLOCK)).verified
+    late = await _tron(FakeTron(info), min_block_number=TRON_BLOCK + 1)
+    assert (late.verified, late.failure_reason) == (False, "block_before_minimum")
+    for bad in (-1, True, 2.0):
+        assert (await _tron(FakeTron(info), min_block_number=bad)).failure_reason == "invalid_min_block_number"
+
+
+async def test_mock_expected_sender_and_min_block_number() -> None:
+    verifier = MockDestinationVerifier()
+    verifier.register_arrival(
+        tx_hash="aa" * 32, recipient=MERCHANT_EVM, amount_atomic=10, sender=OTHER_EVM, block_number=50, confirmations=20
+    )
+    verifier.register_arrival(tx_hash="bb" * 32, recipient=MERCHANT_EVM, amount_atomic=10, block_number=50)
+    common: dict[str, Any] = {"merchant_destination_address": MERCHANT_EVM, "expected_amount_atomic": 10}
+    assert (await verifier.verify_arrival(tx_hash="aa" * 32, expected_sender=OTHER_EVM.lower(), **common)).verified
+    wrong = await verifier.verify_arrival(tx_hash="aa" * 32, expected_sender=MERCHANT_EVM, **common)
+    assert wrong.failure_reason == "no_matching_transfer"
+    unknown_sender = await verifier.verify_arrival(tx_hash="bb" * 32, expected_sender=OTHER_EVM, **common)
+    assert unknown_sender.failure_reason == "no_matching_transfer"
+    assert (await verifier.verify_arrival(tx_hash="bb" * 32, **common)).verified
+    assert (await verifier.verify_arrival(tx_hash="aa" * 32, min_block_number=50, **common)).verified
+    early = await verifier.verify_arrival(tx_hash="aa" * 32, min_block_number=51, **common)
+    assert early.failure_reason == "block_before_minimum"
+    assert (await verifier.verify_arrival(tx_hash="aa" * 32, min_block_number=-1, **common)).failure_reason == (
+        "invalid_min_block_number"
+    )
+    assert (await verifier.verify_arrival(tx_hash="aa" * 32, expected_sender=5, **common)).failure_reason == (  # type: ignore[arg-type]
+        "invalid_expected_sender"
+    )
+
+
+# ---- L3: mock can never impersonate a real rail
+
+
+def test_mock_is_flagged_and_refuses_real_rails_and_contracts() -> None:
+    assert MockDestinationVerifier.is_mock is True and MockDestinationVerifier().is_mock is True
+    assert not getattr(BaseUsdcVerifier(FakeRpc(None)), "is_mock", False)
+    assert not getattr(TronUsdtVerifier(FakeTron({})), "is_mock", False)
+    assert {"base_usdc", "tron_trc20_usdt"} == FORBIDDEN_RAILS
+    for rail in ("base_usdc", "BASE_USDC", " tron_trc20_usdt ", "Tron_TRC20_USDT"):
+        with pytest.raises(ValueError):
+            MockDestinationVerifier(rail=rail)
+    for contract in (BASE_USDC_CONTRACT, BASE_USDC_CONTRACT.lower(), BASE_USDC_CONTRACT.upper().replace("0X", "0x")):
+        with pytest.raises(ValueError):
+            MockDestinationVerifier(token_contract=contract)
+    with pytest.raises(ValueError):
+        MockDestinationVerifier(token_contract=TRON_USDT_CONTRACT)
+    for empty in ("", "  "):
+        with pytest.raises(ValueError):
+            MockDestinationVerifier(rail=empty)
+    assert BASE_USDC_CONTRACT.lower() in FORBIDDEN_TOKEN_CONTRACTS
+    custom = MockDestinationVerifier(rail="mock-tn10", token_contract="mock-usdt")  # noqa: S106
+    assert custom.rail == "mock-tn10"
+
+
+# ---- N2: mock tx hash 0x normalisation
+
+
+async def test_mock_tx_hash_0x_prefix_is_optional_and_normalised() -> None:
+    verifier = MockDestinationVerifier()
+    bare = "5e" * 32
+    verifier.register_arrival(tx_hash="0x" + bare, recipient=MERCHANT_EVM, amount_atomic=3)
+    verifier.register_arrival(tx_hash=bare.upper(), recipient=MERCHANT_EVM, amount_atomic=3)  # same tx: idempotent
+    for spelling in (bare, "0x" + bare, "0X" + bare.upper()):
+        proof = await verifier.verify_arrival(
+            tx_hash=spelling, merchant_destination_address=MERCHANT_EVM, expected_amount_atomic=3
+        )
+        assert proof.verified and proof.tx_hash == bare
+    for bad in ("0x" + bare[:-1], "00x" + bare, "x" + bare, " " + bare):
+        proof = await verifier.verify_arrival(
+            tx_hash=bad, merchant_destination_address=MERCHANT_EVM, expected_amount_atomic=3
+        )
+        assert proof.failure_reason == "invalid_tx_hash"
+
+
+# ---- L4: strict ASCII decimal grammar
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["1_0", "١٢٣", "1e3", "1E3", "+1", "-1", " 1", "1 ", "1.", ".5", "1\n", "１２３", "0x10", "1,5", "1..2", "NaN"],
+)
+def test_usdc_decimal_rejects_non_plain_ascii_strings(bad: str) -> None:
+    with pytest.raises(SettlementVerificationError) as info:
+        usdc_decimal_to_atomic(bad, rounding="up")
+    assert info.value.code == "invalid_amount"
+
+
+def test_usdc_decimal_accepts_plain_ascii_forms() -> None:
+    assert usdc_decimal_to_atomic("007.50") == 7_500_000
+    assert usdc_decimal_to_atomic("0.000001") == 1
+    assert usdc_decimal_to_atomic(Decimal("1E-6")) == 1  # a real Decimal is trusted; only strings are re-parsed
+
+
+# ---- L5: endpoint URL validation
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://rpc.example.com",
+        "https://rpc.example.com/v2/key",
+        "https://rpc.example.com:8443/x?y=1",
+        "http://127.0.0.1:8545",
+        "http://localhost:8545/",
+        "http://[::1]:8545",
+        "https://127.0.0.1:8545",
+    ],
+)
+def test_endpoint_url_accepts(url: str) -> None:
+    assert validate_endpoint_url(url) == url
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://169.254.169.254/latest/meta-data",
+        "https://169.254.169.254",
+        "https://169.254.0.1",
+        "https://[fe80::1]/",
+        "https://[::ffff:169.254.169.254]/",
+        "http://metadata.google.internal/",
+        "http://2852039166/",
+        "http://0xa9fea9fe/",
+        "http://0.0.0.0/",
+        "file:///etc/passwd",
+        "ftp://rpc.example.com",
+        "ws://rpc.example.com",
+        "gopher://rpc.example.com",
+        "https://user:pass@rpc.example.com",
+        "https://user@rpc.example.com",
+        "https://:pw@rpc.example.com",
+        "https://rpc.example.com#frag",
+        "https://",
+        "https:///path",
+        "//rpc.example.com",
+        "rpc.example.com",
+        "http://rpc.example.com",
+        "http://127.0.0.1.evil.com",
+        "https://rpc.example.com:99999",
+        "https://rpc.example .com",
+        "https://rpc.example.com\\@evil.com",
+        "https://rpc.exämple.com",
+        "",
+        None,
+        42,
+        "https://" + "a" * 3000,
+    ],
+)
+def test_endpoint_url_rejects(url: Any) -> None:
+    with pytest.raises(SettlementVerificationError) as info:
+        validate_endpoint_url(url)
+    assert info.value.code == "invalid_url"
+
+
+def test_endpoint_url_loopback_http_can_be_disabled_and_query_forbidden_on_request() -> None:
+    with pytest.raises(SettlementVerificationError):
+        validate_endpoint_url("http://127.0.0.1:8545", allow_loopback_http=False)
+    with pytest.raises(SettlementVerificationError):
+        validate_endpoint_url("https://rpc.example.com/?k=1", allow_query=False)
+
+
+def test_all_http_adapters_validate_their_urls() -> None:
+    for bad in (
+        "http://rpc.example.com",
+        "https://u:p@rpc.example.com",
+        "http://169.254.169.254",
+        "file:///x",
+        "ftp://x.y",
+    ):
+        with pytest.raises(SettlementVerificationError):
+            HttpxJsonRpcTransport(bad)
+        with pytest.raises(SettlementVerificationError):
+            HttpxTronTransport(bad)
+        with pytest.raises(SettlementVerificationError):
+            RestKaspaTxLookup(base_url=bad)
+    with pytest.raises(SettlementVerificationError):
+        HttpxTronTransport("https://tron.example.com/?apikey=x")  # a base URL carries no query
+    HttpxJsonRpcTransport("https://base.example.com/v2/key")
+    RestKaspaTxLookup(network="kaspa:mainnet")  # built-in default bases validate too
+
+
+def test_tron_api_key_never_over_cleartext_unless_loopback() -> None:
+    with pytest.raises(SettlementVerificationError):
+        HttpxTronTransport("http://tron.example.com", api_key="k")
+    HttpxTronTransport("http://127.0.0.1:8090", api_key="k")
+    HttpxTronTransport("https://tron.example.com", api_key="k")
+    for bad_key in ("a b", "k\r\nX: y", "x" * 300, 5):
+        with pytest.raises(SettlementVerificationError):
+            HttpxTronTransport("https://tron.example.com", api_key=bad_key)  # type: ignore[arg-type]
+
+
+# ---- L6: Tron solidity path enforcement + genesis pinning
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
+        {"tx_info_path": "/wallet/gettransactioninfobyid"},
+        {"now_block_path": "/wallet/getnowblock"},
+        {"tx_info_path": "/walletsolidity/../wallet/gettransactioninfobyid"},
+        {"tx_info_path": "/walletsolidityx/gettransactioninfobyid"},
+        {"genesis_block_path": "/wallet/getblockbynum"},
+    ],
+)
+def test_tron_rejects_unsolidified_or_odd_paths(kw: dict[str, str]) -> None:
+    with pytest.raises(SettlementVerificationError):
+        TronUsdtVerifier(FakeTron({}), **kw)  # type: ignore[arg-type]
+
+
+def test_tron_allow_unsolidified_is_an_explicit_opt_in() -> None:
+    TronUsdtVerifier(
+        FakeTron({}),
+        tx_info_path="/wallet/gettransactioninfobyid",
+        now_block_path="/wallet/getnowblock",
+        allow_unsolidified=True,
+    )
+    with pytest.raises(SettlementVerificationError):
+        TronUsdtVerifier(FakeTron({}), tx_info_path="/wallet/../x", allow_unsolidified=True)
+    with pytest.raises(SettlementVerificationError):
+        TronUsdtVerifier(FakeTron({}), allow_unsolidified="yes")  # type: ignore[arg-type]
+
+
+async def test_tron_genesis_pin_matches_and_is_cached() -> None:
+    transport = FakeTron(_tron_info([_tron_log()]))
+    verifier = TronUsdtVerifier(transport, expected_genesis_block_id=TRON_MAINNET_GENESIS_BLOCK_ID.upper())
+    args: dict[str, Any] = {
+        "tx_hash": TX_TRON,
+        "merchant_destination_address": MERCHANT_TRON,
+        "expected_amount_atomic": 7_500_000,
+        "min_confirmations": 20,
+    }
+    assert (await verifier.verify_arrival(**args)).verified
+    assert (await verifier.verify_arrival(**args)).verified
+    genesis_calls = [call for call in transport.calls if call[0].endswith("getblockbynum")]
+    assert genesis_calls == [("/walletsolidity/getblockbynum", {"num": 0})]
+
+
+async def test_tron_genesis_mismatch_fails_closed_and_is_not_cached() -> None:
+    other = {"blockID": "00" * 8 + "ab" * 24}
+    transport = FakeTron(_tron_info([_tron_log()]), genesis=[other, {"blockID": TRON_MAINNET_GENESIS_BLOCK_ID}])
+    verifier = TronUsdtVerifier(transport, expected_genesis_block_id=TRON_MAINNET_GENESIS_BLOCK_ID)
+    args: dict[str, Any] = {
+        "tx_hash": TX_TRON,
+        "merchant_destination_address": MERCHANT_TRON,
+        "expected_amount_atomic": 1,
+    }
+    first = await verifier.verify_arrival(**args)
+    assert (first.verified, first.failure_reason) == (False, "genesis_mismatch")
+    assert not [c for c in transport.calls if c[0].endswith("gettransactioninfobyid")]
+    assert (await verifier.verify_arrival(**args)).verified
+    for garbage in ({}, {"blockID": 5}, "text", None):
+        bad = TronUsdtVerifier(
+            FakeTron(_tron_info([_tron_log()]), genesis=garbage if garbage is not None else {"blockID": None}),
+            expected_genesis_block_id=TRON_MAINNET_GENESIS_BLOCK_ID,
+        )
+        assert (await bad.verify_arrival(**args)).failure_reason == "genesis_mismatch"
+
+
+def test_tron_genesis_constructor_validation_and_constant() -> None:
+    assert TRON_MAINNET_GENESIS_BLOCK_ID == "00000000000000001ebf88508a03865c71d452e25f4d51194196a1d22b6653dc"
+    for bad in ("abc", "zz" * 32, 5):
+        with pytest.raises(SettlementVerificationError):
+            TronUsdtVerifier(FakeTron({}), expected_genesis_block_id=bad)  # type: ignore[arg-type]
+
+
+# ---- N1: no raw exception text (keyed RPC URLs) in errors
+
+
+SECRET_URL = "https://rpc.example.com/v2/SECRETKEY123"
+
+
+def _leaky(request: httpx.Request) -> httpx.Response:
+    raise httpx.ConnectError(f"cannot reach {request.url} with SECRETKEY123", request=request)
+
+
+async def test_base_transport_errors_do_not_leak_urls() -> None:
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_leaky)) as client:
+        transport = HttpxJsonRpcTransport(SECRET_URL, client=client)
+        with pytest.raises(SettlementVerificationError) as info:
+            await transport.call("eth_chainId", [])
+        assert "SECRETKEY123" not in str(info.value) and "ConnectError" in info.value.message
+        proof = await BaseUsdcVerifier(transport).verify_arrival(
+            tx_hash=TX_EVM, merchant_destination_address=MERCHANT_EVM, expected_amount_atomic=1
+        )
+    assert proof.failure_reason == "rpc_unavailable" and "SECRETKEY123" not in repr(proof)
+
+
+async def test_tron_transport_errors_do_not_leak_urls() -> None:
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_leaky)) as client:
+        transport = HttpxTronTransport(SECRET_URL, client=client, api_key="SECRETKEY123")
+        with pytest.raises(SettlementVerificationError) as info:
+            await transport.post("/walletsolidity/getnowblock", {})
+    assert "SECRETKEY123" not in str(info.value) and "ConnectError" in info.value.message
+
+
+async def test_kaspa_rest_errors_do_not_leak_urls() -> None:
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_leaky)) as client:
+        lookup = RestKaspaTxLookup(base_url=SECRET_URL, client=client)
+        with pytest.raises(SettlementVerificationError) as info:
+            await lookup.get_transaction(TXID_A, addresses=())
+        proof = await KaspaL1SettlementVerifier(lookup).verify(
+            buyer_kas_txid=TXID_A, swap_deposit_address=DEP_TN, treasury_address=TRE_TN, expected_swap_input_sompi=SWAP
+        )
+    assert "SECRETKEY123" not in str(info.value) and "ConnectError" in info.value.message
+    assert proof.failure_reason == "lookup_unavailable" and "SECRETKEY123" not in repr(proof)
+
+
+# ---- N3: response size cap
+
+
+async def _oversized_streaming() -> Any:
+    chunk = b" " * 65536
+    for _ in range(MAX_RESPONSE_BYTES // len(chunk) + 2):
+        yield chunk
+
+
+@pytest.mark.parametrize("mode", ["content_length", "streamed_without_length"])
+async def test_response_size_cap_on_all_three_adapters(mode: str) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if mode == "content_length":
+            return httpx.Response(200, content=b" " * (MAX_RESPONSE_BYTES + 1))
+        return httpx.Response(200, content=_oversized_streaming())
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        evm = await BaseUsdcVerifier(HttpxJsonRpcTransport("https://base.example.com", client=client)).verify_arrival(
+            tx_hash=TX_EVM, merchant_destination_address=MERCHANT_EVM, expected_amount_atomic=1
+        )
+        tron = await TronUsdtVerifier(HttpxTronTransport("https://tron.example.com", client=client)).verify_arrival(
+            tx_hash=TX_TRON, merchant_destination_address=MERCHANT_TRON, expected_amount_atomic=1
+        )
+        kaspa = await KaspaL1SettlementVerifier(
+            RestKaspaTxLookup(base_url="https://indexer.example.com", client=client)
+        ).verify(
+            buyer_kas_txid=TXID_A, swap_deposit_address=DEP_TN, treasury_address=TRE_TN, expected_swap_input_sompi=SWAP
+        )
+    assert (evm.verified, evm.failure_reason) == (False, "response_too_large")
+    assert (tron.verified, tron.failure_reason) == (False, "response_too_large")
+    assert (kaspa.verified, kaspa.failure_reason) == (False, "response_too_large")
+
+
+async def test_response_exactly_at_cap_is_read_then_parsed() -> None:
+    padding = b" " * (MAX_RESPONSE_BYTES - len(b'{"jsonrpc":"2.0","id":1,"result":"0x2105"}'))
+    body = b'{"jsonrpc":"2.0","id":1,"result":"0x2105"}' + padding
+    assert len(body) == MAX_RESPONSE_BYTES
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200, content=body))) as client:
+        assert (
+            await HttpxJsonRpcTransport("https://base.example.com", client=client).call("eth_chainId", []) == "0x2105"
+        )
+
+
+# ---- N4: strict integer JSON-RPC id
+
+
+@pytest.mark.parametrize("bad_id", [1.0, True, "1", None, [1], {"id": 1}])
+async def test_jsonrpc_reply_id_must_be_an_exact_int(bad_id: Any) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": bad_id, "result": "0x2105"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        transport = HttpxJsonRpcTransport("https://base.example.com", client=client)
+        with pytest.raises(SettlementVerificationError) as info:
+            await transport.call("eth_chainId", [])
+    assert info.value.code == "malformed_reply"
+
+
+async def test_jsonrpc_reply_id_exact_int_accepted() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "result": "0x2105"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        transport = HttpxJsonRpcTransport("https://base.example.com", client=client)
+        assert await transport.call("eth_chainId", []) == "0x2105"
+        assert await transport.call("eth_chainId", []) == "0x2105"  # id advances; each reply must echo its own id
