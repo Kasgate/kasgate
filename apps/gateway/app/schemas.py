@@ -270,13 +270,25 @@ def usd_micros_to_sompi(price_usd_micros: int, kas_usd_rate: Decimal, min_sompi:
     return result
 
 
+_BLOCKED_UPSTREAM_SUFFIXES: tuple[str, ...] = (
+    ".localhost",
+    ".local",
+    ".internal",
+    ".svc",
+    ".svc.cluster.local",
+    ".localdomain",
+)
+
+
 def _reject_private_host(url: HttpUrl) -> HttpUrl:
-    host = (url.host or "").strip("[]").lower()
-    if host in {"localhost", "localhost.localdomain"} or host.endswith(".localhost") or host.endswith(".internal"):
+    host = (url.host or "").strip("[]").rstrip(".").lower()
+    if host in {"localhost", "localhost.localdomain"} or host.endswith(_BLOCKED_UPSTREAM_SUFFIXES):
         raise ValueError("upstream_url may not target a local host")
     try:
         ip = ipaddress.ip_address(host)
     except ValueError:
+        if "." not in host:
+            raise ValueError("upstream_url must use a fully qualified domain name") from None
         return url
     if not ip.is_global or ip.is_multicast:
         raise ValueError("upstream_url may not target a private or reserved IP")

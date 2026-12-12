@@ -25,8 +25,8 @@ from app.swap.mock_provider import LIVE_QUOTE_RATE_PREFIX, ChangeNowReadOnlyQuot
 from app.swap.oracle import GatewayRateOracleFeed, MultiSourceOracleFeed, OracleBoundsValidator, OracleFeed
 from app.swap.protocol import SwapProvider
 from app.swap.types import (
-    PROVIDER_MOCK,
     BPS,
+    PROVIDER_MOCK,
     SOMPI_PER_KAS,
     InvalidRefundAddressError,
     OracleQuote,

@@ -248,8 +248,21 @@ async def test_endpoint_validation(client: httpx.AsyncClient, seeded: Seed) -> N
     assert (await client.post("/v1/endpoints", json=too_cheap, headers=bearer(seeded))).status_code == 422
     at_floor = endpoint_payload(price_sompi=min_price_sompi())
     assert (await client.post("/v1/endpoints", json=at_floor, headers=bearer(seeded))).status_code == 201
-    private = endpoint_payload(upstream_url="http://127.0.0.1/admin")
-    assert (await client.post("/v1/endpoints", json=private, headers=bearer(seeded))).status_code == 422
+    for blocked_url in (
+        "http://127.0.0.1/admin",
+        "http://postgres:5432/",
+        "http://kubernetes.default.svc/",
+        "http://app.local/api",
+        "http://svc.internal/api",
+        "http://sub.localhost/api",
+    ):
+        blocked = endpoint_payload(upstream_url=blocked_url)
+        assert (await client.post("/v1/endpoints", json=blocked, headers=bearer(seeded))).status_code == 422
+        assert (
+            await client.patch(
+                f"/v1/endpoints/{seeded.endpoint_id}", json={"upstream_url": blocked_url}, headers=bearer(seeded)
+            )
+        ).status_code == 422
     managed = endpoint_payload(upstream_headers={"Host": "evil"})
     assert (await client.post("/v1/endpoints", json=managed, headers=bearer(seeded))).status_code == 422
     nulled = await client.patch(
