@@ -66,7 +66,7 @@ async def test_catalog_and_well_known_list_only_public_listed_endpoints(
     )
     assert hidden.status_code == 201
     listed = await client.post(
-        "/v1/endpoints", json=endpoint_payload(slug="catalog-extra", description="listed extra"), headers=bearer(seeded)
+        "/v1/endpoints", json=endpoint_payload(slug="catalog-extra", description="listed extra", is_public_listed=True), headers=bearer(seeded)
     )
     assert listed.status_code == 201
 
@@ -118,7 +118,7 @@ async def test_catalog_is_cached_for_30s_and_omits_unlisted_until_expiry(
     assert first.status_code == 200
     assert 0 < await redis.ttl("kasgate:catalog:v4") <= 30
     created = await client.post(
-        "/v1/endpoints", json=endpoint_payload(slug="catalog-cached-later"), headers=bearer(seeded)
+        "/v1/endpoints", json=endpoint_payload(slug="catalog-cached-later", is_public_listed=True), headers=bearer(seeded)
     )
     assert created.status_code == 201
     second = await client.get("/v1/catalog")
@@ -136,7 +136,7 @@ async def test_catalog_pagination_and_query(client: httpx.AsyncClient, seeded: S
     ):
         response = await client.post(
             "/v1/endpoints",
-            json=endpoint_payload(slug=slug, name=name, description=description),
+            json=endpoint_payload(slug=slug, name=name, description=description, is_public_listed=True),
             headers=bearer(seeded),
         )
         assert response.status_code == 201
@@ -238,14 +238,14 @@ async def test_llms_txt_describes_agent_payment_and_leaks_no_secrets(
 async def test_agent_roles_tag_filter_and_validate(client: httpx.AsyncClient, seeded: Seed) -> None:
     tagged = await client.post(
         "/v1/endpoints",
-        json=endpoint_payload(slug="role-coding", agent_roles=["coding", "data"], category="dev-tools"),
+        json=endpoint_payload(slug="role-coding", agent_roles=["coding", "data"], category="dev-tools", is_public_listed=True),
         headers=bearer(seeded),
     )
     assert tagged.status_code == 201
     assert tagged.json()["agent_roles"] == ["coding", "data"]
     cheap = await client.post(
         "/v1/endpoints",
-        json=endpoint_payload(slug="role-finance", agent_roles=["finance"], price_sompi=PRICE_SOMPI // 10),
+        json=endpoint_payload(slug="role-finance", agent_roles=["finance"], price_sompi=PRICE_SOMPI // 10, is_public_listed=True),
         headers=bearer(seeded),
     )
     assert cheap.status_code == 201
@@ -285,3 +285,33 @@ async def test_agent_roles_reject_unknown_and_duplicate_values(client: httpx.Asy
     for roles in (["wizard"], ["data", "data"], ["Data"], "data"):
         response = await client.post("/v1/endpoints", json=endpoint_payload(agent_roles=roles), headers=bearer(seeded))
         assert response.status_code == 422
+
+
+async def test_new_endpoint_defaults_to_unlisted_and_still_serves_proxy(
+    client: httpx.AsyncClient, seeded: Seed, redis: object
+) -> None:
+    created = await client.post(
+        "/v1/endpoints", json=endpoint_payload(slug="default-unlisted"), headers=bearer(seeded)
+    )
+    assert created.status_code == 201, created.text
+    body = created.json()
+    assert body["is_public_listed"] is False
+
+    await redis.delete("kasgate:catalog:v4", "kasgate:directory:v4")  # type: ignore[attr-defined]
+    catalog_slugs = {item["slug"] for item in (await client.get("/v1/catalog")).json()["items"]}
+    assert "default-unlisted" not in catalog_slugs
+    assert (await client.get("/v1/catalog/default-unlisted")).status_code == 404
+
+    # Unlisted endpoints still serve 402 challenges identically on /p/<slug>.
+    proxy = await client.get("/p/default-unlisted")
+    assert proxy.status_code == 402
+
+    # Merchant can still opt in to public listing via PATCH.
+    opted_in = await client.patch(
+        f"/v1/endpoints/{body['id']}", json={"is_public_listed": True}, headers=bearer(seeded)
+    )
+    assert opted_in.status_code == 200
+    assert opted_in.json()["is_public_listed"] is True
+    await redis.delete("kasgate:catalog:v4", "kasgate:directory:v4")  # type: ignore[attr-defined]
+    catalog_slugs = {item["slug"] for item in (await client.get("/v1/catalog")).json()["items"]}
+    assert "default-unlisted" in catalog_slugs

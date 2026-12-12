@@ -1237,7 +1237,7 @@ class EndpointCreate(StrictModel):
     price_sompi: Sompi | None = None
     price_usd_micros: UsdMicros | None = None
     allowed_methods: list[HttpMethod] = Field(default_factory=_default_methods, min_length=1, max_length=5)
-    is_public_listed: bool = True
+    is_public_listed: bool = False
     prepaid_only: bool = False
     """CONTRACT v2.11: paid only from a prepaid balance; a KAS price may then be below the 0.6 KAS on-chain minimum."""
     channels_enabled: bool = False
@@ -1507,7 +1507,7 @@ class OpenApiImportRequest(StrictModel):
     default_price_usd_micros: UsdMicros | None = None
     upstream_headers: dict[str, str] = Field(default_factory=dict, max_length=20)
     category: str | None = Field(default=None, max_length=60)
-    is_public_listed: bool = True
+    is_public_listed: bool = False
     channel_price_sompi: int | None = Field(
         default=None,
         description="Ignored: OpenAPI import always leaves channel_price_sompi null (KasRelay Phase 3 c2).",

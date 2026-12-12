@@ -45,7 +45,7 @@ export function EndpointForm(props: Props) {
   const [category, setCategory] = useState(initial?.category ?? "");
   const [roles, setRoles] = useState<AgentRole[]>(initial?.agent_roles ?? []);
   const [description, setDescription] = useState(initial?.description ?? "");
-  const [listed, setListed] = useState(initial?.is_public_listed ?? true);
+  const [listed, setListed] = useState(initial?.is_public_listed ?? false);
   const [prepaidOnly, setPrepaidOnly] = useState(initial?.prepaid_only ?? false);
   const [channelsEnabled, setChannelsEnabled] = useState(initial?.channels_enabled ?? false);
   const [metered, setMetered] = useState(initial?.pricing_mode === "metered");

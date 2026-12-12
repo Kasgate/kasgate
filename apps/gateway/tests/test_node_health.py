@@ -54,7 +54,7 @@ async def make_node(client: httpx.AsyncClient, seed: Seed, slug: str, roles: lis
             agent_roles=["kaspa-node"] if roles is None else roles,
             upstream_url=f"https://{slug}.node.example.com",
             upstream_headers={ORIGIN_SECRET_HEADER: ORIGIN_SECRET},
-            **kw,
+            **{"is_public_listed": True, **kw},
         ),
         headers=bearer(seed),
     )

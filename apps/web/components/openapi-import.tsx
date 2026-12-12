@@ -62,7 +62,7 @@ export function OpenApiImport({ onClose, onImported, onUnauthorized }: Props) {
   const [priceKas, setPriceKas] = useState("1");
   const [priceUsd, setPriceUsd] = useState("1.50");
   const [category, setCategory] = useState("");
-  const [listed, setListed] = useState(true);
+  const [listed, setListed] = useState(false);
   const [headerName, setHeaderName] = useState("");
   const [headerValue, setHeaderValue] = useState("");
   const [touched, setTouched] = useState(false);

@@ -95,6 +95,7 @@ async def add_endpoint(
             slug=slug,
             name="Cheap API",
             upstream_url="https://api.upstream.test/cheap",
+        is_public_listed=True,
             upstream_headers_encrypted=None,
             price_currency=price_currency,
             price_sompi=price_sompi if price_currency is PriceCurrency.KAS else None,
@@ -928,6 +929,7 @@ async def _create_metered(client: httpx.AsyncClient, seed: Seed, **overrides: An
 
     payload = endpoint_payload(
         slug="metered-api",
+        is_public_listed=True,
         pricing_mode="metered",
         unit="response_kb",
         price_per_unit_kas="0.000001",

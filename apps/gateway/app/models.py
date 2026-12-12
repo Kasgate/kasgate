@@ -196,7 +196,7 @@ class Endpoint(TimestampMixin, Base):
         ARRAY(String(10)), nullable=False, default=lambda: ["GET"], server_default="{GET}"
     )
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="true")
-    is_public_listed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="true")
+    is_public_listed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     # CONTRACT v2.11: paid only from a prepaid balance. Such an endpoint may be priced below the on-chain minimum
     # (0.6 KAS) and its 402 offers no on-chain terms. Every endpoint also accepts prepaid debits.
     prepaid_only: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")

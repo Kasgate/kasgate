@@ -76,7 +76,7 @@ export async function buildCreatePayload(body: Payload): Promise<PayloadResult> 
   const headers = collect(checkUpstreamHeaders(body.upstream_headers), errors);
   const methods = collect(checkMethods(body.allowed_methods ?? ["GET"]), errors);
   const currency = collect(checkPriceCurrency(body.price_currency === undefined ? "KAS" : body.price_currency), errors);
-  const listed = body.is_public_listed === undefined ? true : body.is_public_listed;
+  const listed = body.is_public_listed === undefined ? false : body.is_public_listed;
   if (typeof listed !== "boolean") errors.push("is_public_listed must be a boolean");
   const channelsEnabled = body.channels_enabled === undefined ? false : body.channels_enabled;
   if (typeof channelsEnabled !== "boolean") errors.push("channels_enabled must be a boolean");

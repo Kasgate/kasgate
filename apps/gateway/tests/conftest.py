@@ -499,6 +499,7 @@ async def seed_endpoint(
             slug=slug,
             name="Weather API",
             upstream_url=upstream_url,
+            is_public_listed=True,
             upstream_headers_encrypted=encrypt_headers(
                 headers if headers is not None else {"Authorization": UPSTREAM_SECRET}
             ),

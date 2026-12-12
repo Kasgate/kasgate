@@ -168,7 +168,7 @@ export function buildImportPayload(body: Record<string, unknown>, floor: bigint)
   if (category.ok && category.value) payload.category = category.value;
   else if (!category.ok) errors.push(category.error);
 
-  const listed = body.is_public_listed === undefined ? true : body.is_public_listed;
+  const listed = body.is_public_listed === undefined ? false : body.is_public_listed;
   if (typeof listed !== "boolean") errors.push("is_public_listed must be a boolean");
   else payload.is_public_listed = listed;
 
