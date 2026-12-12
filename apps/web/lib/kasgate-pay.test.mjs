@@ -148,10 +148,10 @@ test("session id validator matches the gateway's pay_<32 hex> ids and blocks tra
 });
 
 test("TN10 txid validator: 64 lowercase hex only", () => {
-  assert.equal(isValidTn10Txid("7beab60d8cf21002ba12e85255ec93cf24c3c7c8f3e5a2d3dc84016da8e79170"), true);
+  assert.equal(isValidTn10Txid("1b5f2c0f1d2e7585cb50569124c33657c34784b396bdce555453b1e6b004d3ff"), true);
   assert.equal(isValidTn10Txid("7BEAB60D8CF21002BA12E85255EC93CF24C3C7C8F3E5A2D3DC84016DA8E79170"), false);
   assert.equal(isValidTn10Txid("7beab60d8cf21002ba12e85255ec93cf24c3c7c8f3e5a2d3dc84016da8e7917"), false);
-  assert.equal(isValidTn10Txid("7beab60d8cf21002ba12e85255ec93cf24c3c7c8f3e5a2d3dc84016da8e79170 "), false);
+  assert.equal(isValidTn10Txid("1b5f2c0f1d2e7585cb50569124c33657c34784b396bdce555453b1e6b004d3ff "), false);
   assert.equal(isValidTn10Txid("g".repeat(64)), false);
 });
 
