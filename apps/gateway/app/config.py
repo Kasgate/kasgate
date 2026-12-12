@@ -108,6 +108,9 @@ class Settings(BaseSettings):
     gateway_public_hostnames: list[str] = ["gw-kasgate.dagvault.io", "kasgate.dagvault.io"]
     gateway_public_ips: list[str] = []
     upstream_admin_merchant_ids: list[uuid.UUID] = []
+    # When False (e.g. testnet), /v1/catalog & /v1/directory are admin-approved only: public POST/PATCH/import
+    # callers cannot self-set is_public_listed=True.
+    allow_public_self_listing: bool = True
     cors_origins: list[str] = ["http://localhost:3000"]
     payment_max_age_seconds: int = Field(default=120, ge=10, le=3600)
     settlement_mode: Literal["accepted", "mempool"] = "accepted"
