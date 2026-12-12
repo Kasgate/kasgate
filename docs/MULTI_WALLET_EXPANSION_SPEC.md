@@ -1,9 +1,9 @@
-# KasGate Multi-Wallet Expansion — Implementation Spec (Post-Wave 4C)
+# KasGate Multi-Wallet Expansion — Architecture & Implementation Spec
 
-- **Status:** Spec-Only Checkpoint (Implementation queued for after weekly usage reset — Thu Dec 17, 2026, 4:05 PM ICT)
-- **Base Commit:** `a2c9d0c55097c4e3b753c883b19aa98d9e8adab8` (`main` after Wave 4C)
-- **Owner:** `01 - KasGate Architect`
-- **Target Execution Split:** 3 non-overlapping parallel PRs (`02`, `04`, `05`) + `01` cross-review & `00` merge gate
+- **Status:** Architecture & Implementation Spec
+- **Base Commit:** `a2c9d0c55097c4e3b753c883b19aa98d9e8adab8` (`main`)
+- **Author:** KasGate Engineering
+- **Target Execution Tracks:** 3 parallel, non-overlapping PRs (`Core / Wallet Signatures`, `Web UI & Checkout`, `SDK & QA`)
 
 ---
 
@@ -16,8 +16,8 @@
 
 ### Non-Goals
 - No custodial key storage or wallet seed handling in KasGate web/gateway.
-- No changes to on-chain settlement verification rules (`KaspaL1SettlementVerifier`, Wave 4B/4C 2-output invariants, or `kaspa:testnet-10` default network).
-- No third-party remote QR image APIs (QR SVGs must be generated locally in-bundle so payment addresses/amounts never leak to an external QR service).
+- No changes to on-chain settlement verification rules (`KaspaL1SettlementVerifier`, atomic 2-output invariants, or `kaspa:testnet-10` default network).
+- No third-party remote QR image APIs (QR SVGs are generated locally in-bundle so payment addresses/amounts never leak to an external QR service).
 
 ---
 
@@ -25,15 +25,15 @@
 
 ### 2.1 URI Format & Determinism
 - **Direct KAS single-output checkout / prepaid / refund:**
-  - Canonical URI: `<address>?amount=<exact_kas_decimal>` (note: Kaspa addresses already include their `kaspa:` or `kaspatest:` HRP prefix, so NEVER double-prefix `kaspa:kaspa:...` or `kaspa:kaspatest:...`).
+  - Canonical URI: `<address>?amount=<exact_kas_decimal>` (Kaspa addresses already include their `kaspa:` or `kaspatest:` HRP prefix, so NEVER double-prefix `kaspa:kaspa:...` or `kaspa:kaspatest:...`).
   - Optional `&message=<url_encoded_payload>` ONLY when a checkout memo/order binding is requested and wallet-safe (ASCII, <= 64 bytes).
   - Amount formatting: exact integer-sompi to decimal KAS conversion (`BigInt` arithmetic, strip trailing fractional zeros, never `Number` floating-point rounding).
-- **Atomic 2-output stablecoin checkout (Wave 4C):**
+- **Atomic 2-output stablecoin checkout:**
   - Standard single-output `kaspa:` QR URIs cannot encode two distinct outputs (`swap_input_sompi -> deposit_address` + `protocol_fee_sompi -> treasury_address`) in most mobile/hardware wallets.
   - **Fail-closed UX rule:** For atomic 2-output stablecoin checkouts, QR/manual mode MUST clearly state that **both outputs must be in ONE Kaspa transaction** (or guide the buyer to a wallet/SDK supporting multi-output send: KasWare multi-send / Kastle / KaspaCom / Buyer SDK), displaying:
     1. Output 1: exact `swap_input_sompi` (KAS + sompi) + copyable `swap_deposit_address`
     2. Output 2: exact `protocol_fee_sompi` (KAS + sompi) + copyable `treasury_address`
-    3. Exact `buyer_kas_txid` submission box (or auto-detection via existing gateway polling) verified by the existing Wave 4B/4C `KaspaL1SettlementVerifier`.
+    3. Exact `buyer_kas_txid` submission box (or auto-detection via existing gateway polling) verified by `KaspaL1SettlementVerifier`.
   - Never generate a single-output QR for a 2-output stablecoin order that would cause a buyer to send only Output 1 and fail verification.
 
 ### 2.2 Local QR Rendering & Copy UX
@@ -41,7 +41,7 @@
 - Always pair the QR with:
   - Copyable full address (monospace, full wrap, one-click Copy + "Copied" state)
   - Copyable exact KAS amount (and sompi tooltip/caption)
-  - Network badge (`Testnet-10` until Mainnet cutover) + countdown timer matching quote/order `expires_at`
+  - Network badge (`Testnet-10` during public beta) + countdown timer matching quote/order `expires_at`
   - "I've sent the payment — check status / paste txid" fallback wired to the existing gateway verification endpoints (`/v1/pay/orders/{id}/confirm` and `/v1/pay/stablecoin/settlements/{id}/payment`).
 
 ---
@@ -112,7 +112,7 @@ export interface WalletAdapter {
    - Implements `connect` (`connect()` / `getAccount()`), `getNetwork()` normalized through shared `normalizeWalletNetwork()`, `signMessage()` (returns signature + public key normalized to gateway shape), and `sendKaspa()` (maps Kastle's `sendKaspa` / `signAndBroadcastTx` API and extracts 64-hex lowercase `txid`).
    - Fail-closed network check: refuses signing/sending if Kastle reports a network different from `expectedGatewayNetwork` (e.g. `mainnet` while on `kaspa:testnet-10`), plus address-prefix guard (`kaspatest:` vs `kaspa:`).
 3. **KaspaCom Wallet (`kaspacom-adapter.ts` — priority add):**
-   - Zero-install web wallet connector (browser popup / postMessage or deep-link bridge per KaspaCom's official web-wallet protocol, verified against pinned origin allowlist — NEVER `postMessage(..., "*")` for signed payloads).
+   - Zero-install web wallet connector (browser popup / postMessage or deep-link bridge per KaspaCom's official web-wallet protocol, verified against a pinned origin allowlist — NEVER `postMessage(..., "*")` for signed payloads).
    - Supports account connection, network verification, message signing, and single/multi-output payment handoff without requiring a browser extension.
    - Graceful timeout + popup-blocked fallback pointing directly to `Pay via QR`.
 4. **QR / Hardware Fallback (`qr-adapter.ts`):**
@@ -147,20 +147,17 @@ export interface WalletAdapter {
 
 ---
 
-## 6. Non-Overlapping PR Split (Ready for Post-Reset Parallel Execution)
+## 6. Parallel Implementation Tracks
 
-| PR | Owner | Branch | Strict File Scope | Deliverable |
+| PR | Track | Branch | File Scope | Deliverable |
 |---|---|---|---|---|
-| **PR-MW-1** | `02` (Kaspa Blockchain Eng) | `feat/mw-signature-and-uri-spec` | `apps/gateway/app/security.py`, `apps/gateway/app/trials.py`, `apps/gateway/tests/test_wallet_signatures.py` | Verify/normalize Kastle & KaspaCom Schnorr/ECDSA `signMessage` formats + pubkey-to-address derivation tests; confirm exact compatibility with existing `KaspaL1SettlementVerifier` & trial/prepaid/refund verification (zero breaking changes). |
-| **PR-MW-2** | `04` (SaaS & UI Eng) | `feat/mw-unified-wallet-and-qr` | `apps/web/lib/wallets/**`, `apps/web/lib/kaspa-qr.ts`, `apps/web/lib/kasware.ts`, `apps/web/lib/kasgate-pay-auto-js.ts`, `apps/web/components/wallet-connector-modal.tsx`, `apps/web/components/kaspa-qr-card.tsx`, `apps/web/components/{wallet-proof,buyer-refunds,refunds-panel,onboarding-wizard,login-form,kasgate-pay-sandbox,stablecoin-settlement-panel}.tsx`, `apps/web/app/{pay,docs/pay,quickstart}/page.tsx`, `apps/web/lib/*.test.mjs` | Local `kaspa:` QR + Copy fallback (Pillar 1), unified `WalletAdapter` + KasWare/Kastle/KaspaCom/QR adapters + Connector Modal (Pillar 2), and Humans-vs-Agents docs + `auto.js` adapter hook (Pillar 3). 375px + 1280px Playwright verification. |
-| **PR-MW-3** | `05` (Buyer SDK & Red-Team QA) | `feat/mw-redteam-and-sdk-docs` | `packages/buyer-sdk/README.md`, `packages/js-client/README.md`, `packages/js-client/tests/wallet-uri.test.ts`, `apps/gateway/tests/test_mw_redteam.py` | Red-Team test suite (URI double-prefix/float-rounding/network-spoof probes, KaspaCom origin-spoof/nonce-replay probes, malformed Kastle/KaspaCom signature vectors, atomic 2-output single-QR refusal check) + updated headless agent signing docs in JS/Python SDK READMEs. |
-
-*(Zero file overlap across PR-MW-1, PR-MW-2, PR-MW-3. `03` is not needed unless PR-MW-1 uncovers a proxy-route contract gap.)*
+| **PR-MW-1** | Core / Wallet Signatures | `feat/mw-signature-and-uri-spec` | `apps/gateway/app/security.py`, `apps/gateway/app/trials.py`, `apps/gateway/tests/test_wallet_signatures.py` | Verify/normalize Kastle & KaspaCom Schnorr/ECDSA `signMessage` formats + pubkey-to-address derivation tests; confirm exact compatibility with `KaspaL1SettlementVerifier` & trial/prepaid/refund verification (zero breaking changes). |
+| **PR-MW-2** | Web UI & Checkout | `feat/mw-unified-wallet-and-qr` | `apps/web/lib/wallets/**`, `apps/web/lib/kaspa-qr.ts`, `apps/web/lib/kasware.ts`, `apps/web/lib/kasgate-pay-auto-js.ts`, `apps/web/components/wallet-connector-modal.tsx`, `apps/web/components/kaspa-qr-card.tsx`, `apps/web/components/{wallet-proof,buyer-refunds,refunds-panel,onboarding-wizard,login-form,kasgate-pay-sandbox,stablecoin-settlement-panel}.tsx`, `apps/web/app/{pay,docs/pay,quickstart}/page.tsx`, `apps/web/lib/*.test.mjs` | Local `kaspa:` QR + Copy fallback (Pillar 1), unified `WalletAdapter` + KasWare/Kastle/KaspaCom/QR adapters + Connector Modal (Pillar 2), and Humans-vs-Agents docs + `auto.js` adapter hook (Pillar 3). 375px + 1280px Playwright verification. |
+| **PR-MW-3** | SDK & QA | `feat/mw-redteam-and-sdk-docs` | `packages/buyer-sdk/README.md`, `packages/js-client/README.md`, `packages/js-client/tests/wallet-uri.test.ts`, `apps/gateway/tests/test_mw_redteam.py` | Security & regression suite (URI double-prefix/float-rounding/network-spoof probes, KaspaCom origin-spoof/nonce-replay probes, malformed Kastle/KaspaCom signature vectors, atomic 2-output single-QR refusal check) + updated headless agent signing docs in JS/Python SDK READMEs. |
 
 ---
 
-## 7. Merge Gate & QA Checklist (Post-Reset)
-- [ ] All 3 PRs pass 7/7 GitHub CI (`Gateway`, `Buyer SDK & MCP`, `Integration offline`, `Web`, `JS SDK`, `KasRelay`, `GateKeeper`).
-- [ ] `01` Architect sign-off at exact head SHA on each PR.
-- [ ] `05` QA PASS on PR-MW-1 & PR-MW-2 (including 375x812 + 1280x800 Playwright check for PR-MW-2); `02` Peer QA PASS on PR-MW-3.
-- [ ] `00` Merge Gate approval -> single batched squash-merge (branches kept) -> single batched TN10 deploy (`testnet.kasgate.app`, `kaspa:testnet-10`).
+## 7. Release & Verification Checklist
+- [ ] All 3 PRs pass full CI (`Gateway`, `Buyer SDK & MCP`, `Integration offline`, `Web`, `JS SDK`, `KasRelay`, `GateKeeper`).
+- [ ] Architecture review & security QA pass across all 3 PRs (including 375x812 + 1280x800 Playwright verification for Web UI & Checkout).
+- [ ] Batched release and live verification on `testnet.kasgate.app` (`kaspa:testnet-10`).
