@@ -23,6 +23,7 @@ import {
   protocolFeeSompi,
   settlementHashes,
   stablecoinErrorText,
+  STABLECOIN_ERROR_TEXT,
   SWAP_STATUSES,
   toSompi,
   twoOutputBreakdown,
@@ -209,13 +210,17 @@ test("response parsers: config, quote and settlement invariants fail closed", ()
   assert.equal(parseStablecoinSettlement(settlement({ merchant_stablecoin_tx_hash: PAYOUT_HASH })).merchant_stablecoin_tx_hash, PAYOUT_HASH);
 });
 
-test("3-hash view: buyer KAS txid -> swap tx hash -> merchant payout hash, Pending until known", () => {
-  const rows = settlementHashes({ rail: "base:usdc", buyer_kas_txid: TXID, swap_tx_hash: TXID, merchant_stablecoin_tx_hash: null });
-  assert.deepEqual(rows.map((r) => r.key), ["buyer_kas_txid", "swap_tx_hash", "merchant_stablecoin_tx_hash"]);
+test("3-hash view + provider order id: buyer txid, order id, provider deposit (payin) tx, merchant payout; Pending until known", () => {
+  const rows = settlementHashes({ rail: "base:usdc", buyer_kas_txid: TXID, swap_order_id: "mock-abc123", swap_tx_hash: TXID, merchant_stablecoin_tx_hash: null });
+  assert.deepEqual(rows.map((r) => r.key), ["buyer_kas_txid", "swap_order_id", "swap_tx_hash", "merchant_stablecoin_tx_hash"]);
   assert.equal(rows[0].short, TXID.slice(0, 10) + "…" + TXID.slice(-8));
-  assert.equal(rows[2].short, "Pending");
-  assert.equal(rows[2].chain, "USDC on Base");
-  assert.equal(settlementHashes({ rail: "tron:usdt", buyer_kas_txid: null, swap_tx_hash: null, merchant_stablecoin_tx_hash: null })[2].chain, "USDT on TRC20");
+  assert.equal(rows[1].label, "Swap provider order ID");
+  assert.equal(rows[1].value, "mock-abc123");
+  assert.equal(rows[2].label + " · " + rows[2].chain, "Provider deposit (payin) tx · Kaspa");
+  assert.notEqual(rows[2].label, rows[0].label);
+  assert.equal(rows[3].short, "Pending");
+  assert.equal(rows[3].chain, "USDC on Base");
+  assert.equal(settlementHashes({ rail: "tron:usdt", buyer_kas_txid: null, swap_order_id: "x", swap_tx_hash: null, merchant_stablecoin_tx_hash: null })[3].chain, "USDT on TRC20");
   assert.match(stablecoinErrorText("swap_cap_exceeded", "x"), /Beta cap/);
   assert.equal(stablecoinErrorText("__proto__", "fallback"), "fallback");
 });
@@ -389,7 +394,7 @@ function findAll(node, pred, out = []) {
 const byAttr = (root, name) => findAll(root, (n) => n.hasAttribute(name))[0];
 
 
-function loadAutoJs(responder, attrs = {}) {
+function loadAutoJs(responder, attrs = {}, origin = "https://shop.example") {
   const script = new FakeEl("script");
   script.src = "https://kasgate.test/pay/v1/auto.js";
   script.setAttribute("src", script.src);
@@ -398,7 +403,9 @@ function loadAutoJs(responder, attrs = {}) {
   script.setAttribute("data-settlement", "usdc:base");
   script.setAttribute("data-address", EVM);
   script.setAttribute("data-api-base", "https://kasgate.test");
-  for (const [k, v] of Object.entries(attrs)) script.setAttribute(k, v);
+  // A merchant site (cross-origin) must connect its own stablecoin endpoint; pass "data-stablecoin-endpoint": null to omit it.
+  if (!("data-stablecoin-endpoint" in attrs)) script.setAttribute("data-stablecoin-endpoint", "https://kasgate.test/api/pay/stablecoin");
+  for (const [k, v] of Object.entries(attrs)) if (v !== null) script.setAttribute(k, v);
   const body = new FakeEl("body");
   const events = [];
   const calls = [];
@@ -408,7 +415,7 @@ function loadAutoJs(responder, attrs = {}) {
     addEventListener() {}, removeEventListener() {}, querySelectorAll: () => [],
   };
   const window = {
-    location: { protocol: "https:", origin: "https://shop.example", pathname: "/p", href: "https://shop.example/p" },
+    location: { protocol: "https:", origin, pathname: "/p", href: origin + "/p" },
     crypto: globalThis.crypto, console: { warn() {}, log() {} }, dispatchEvent: (e) => events.push(e),
   };
   async function fetch(url, init) {
@@ -550,8 +557,10 @@ test("auto.js: live stablecoin checkout: rail switch, refund validation, quote, 
   assert.ok(syncs >= 1);
   assert.equal(lifecycle.getAttribute("data-status"), "finished");
   const hashes = findAll(byAttr(root, "data-kasgate-hashes"), (n) => n.hasAttribute("data-hash"));
-  assert.deepEqual(hashes.map((n) => n.getAttribute("data-hash")), ["buyer_kas_txid", "swap_tx_hash", "merchant_stablecoin_tx_hash"]);
-  assert.ok(hashes[2].textContent.includes(PAYOUT_HASH));
+  assert.deepEqual(hashes.map((n) => n.getAttribute("data-hash")), ["buyer_kas_txid", "swap_order_id", "swap_tx_hash", "merchant_stablecoin_tx_hash"]);
+  assert.ok(hashes[1].textContent.includes("Swap provider order ID"));
+  assert.ok(hashes[2].textContent.includes("Provider deposit (payin) tx \u00b7 Kaspa"));
+  assert.ok(hashes[3].textContent.includes(PAYOUT_HASH));
   const settled = events.find((e) => e.type === "kasgate-pay:stablecoin-settled");
   assert.equal(settled.detail.merchant_stablecoin_tx_hash, PAYOUT_HASH);
   assert.equal(settled.detail.sandbox, undefined);
@@ -620,4 +629,192 @@ test("auto.js: stablecoin rails respect the $250 Beta cap and a missing payout a
   assert.ok(byAttr(root, "data-kasgate-stable-quote").hasAttribute("disabled"));
   assert.match(byAttr(root, "data-kasgate-stable-msg").textContent, /payout address/);
   api.close();
+});
+
+
+// ---------------------------------------------------------------- QA round 1 (M1, L1, L2, N1-N5)
+
+import { feeRuleText, normalizeStablecoinError, stablecoinErrorMessage } from "./kasgate-pay-stablecoin.ts";
+import { buildEmbedSnippet, parseStablecoinEndpoint } from "./kasgate-pay.ts";
+
+const NO_ENDPOINT_MSG = "This merchant hasn't connected stablecoin settlement. Pay with Direct KAS.";
+const liveResponder = (path, reqBody) => {
+  if (path === "/api/pay/config") return [200, PAY_CONFIG];
+  if (path === "/api/pay/sessions") return [201, paySession(reqBody, false)];
+  if (path.startsWith("/api/pay/sessions/")) return [200, paySession({ merchant_id: "demo-store", item_name: "Hoodie", amount_usd: "49.99" }, false)];
+  if (path === "/api/pay/stablecoin/config") return [200, CONFIG];
+  if (path === "/api/pay/stablecoin/quote") return [200, QUOTE];
+  return [404, {}];
+};
+
+test("M1: cross-origin embed without data-stablecoin-endpoint disables USDC/USDT, shows the message and sends no stablecoin request", async () => {
+  const { api, body, calls } = loadAutoJs(liveResponder, { "data-stablecoin-endpoint": null, "data-usdc-base-address": EVM });
+  assert.equal(api.stablecoinConnected(), false);
+  api.openCheckout({ amount: "49.99", item: "Hoodie" });
+  await sleep(30);
+  const root = sheetOf(body);
+  assert.ok(railBtn(root, "base:usdc").hasAttribute("disabled"));
+  assert.ok(railBtn(root, "tron:usdt").hasAttribute("disabled"));
+  assert.ok(!railBtn(root, "direct:kas").hasAttribute("disabled"));
+  assert.equal(byAttr(root, "data-kasgate-rail-note").textContent, NO_ENDPOINT_MSG);
+  railBtn(root, "base:usdc").click();
+  await sleep(20);
+  assert.equal(railBtn(root, "base:usdc").getAttribute("aria-checked"), "false");
+  assert.ok(byAttr(root, "data-kasgate-direct") && !byAttr(root, "data-kasgate-direct").hasAttribute("hidden"));
+  assert.equal(calls.filter((c) => c.path.startsWith("/api/pay/stablecoin")).length, 0);
+  api.close();
+});
+
+test("M1: an endpoint is connected when data-stablecoin-endpoint is set, when the default endpoint is same-origin, and in sandbox mode", async () => {
+  // explicit endpoint on a merchant site
+  let h = loadAutoJs(liveResponder, { "data-usdc-base-address": EVM });
+  assert.equal(h.api.stablecoinConnected(), true);
+  h.api.openCheckout({ amount: "49.99", item: "Hoodie" });
+  await sleep(30);
+  let root = sheetOf(h.body);
+  assert.ok(!railBtn(root, "base:usdc").hasAttribute("disabled"));
+  assert.equal(byAttr(root, "data-kasgate-rail-note").textContent, "");
+  railBtn(root, "base:usdc").click();
+  await sleep(30);
+  assert.equal(railBtn(root, "base:usdc").getAttribute("aria-checked"), "true");
+  assert.ok(h.calls.some((c) => c.path === "/api/pay/stablecoin/config"));
+  h.api.close();
+  // same-origin default endpoint (the KasGate site itself): data-api-base === page origin, no explicit attribute
+  h = loadAutoJs(liveResponder, { "data-stablecoin-endpoint": null, "data-usdc-base-address": EVM }, "https://kasgate.test");
+  assert.equal(h.api.stablecoinConnected(), true);
+  h.api.openCheckout({ amount: "49.99", item: "Hoodie" });
+  await sleep(30);
+  root = sheetOf(h.body);
+  assert.ok(!railBtn(root, "base:usdc").hasAttribute("disabled"));
+  h.api.close();
+  // sandbox (data-demo) on a merchant site without an endpoint: allowed (local simulation), and still no cross-origin calls
+  h = loadAutoJs((path, reqBody) => (path === "/api/pay/config" ? [200, PAY_CONFIG] : path === "/api/pay/sessions" ? [201, paySession(reqBody, true)] : path.startsWith("/api/pay/sessions/") ? [200, paySession({ merchant_id: "demo-store", item_name: "Hoodie", amount_usd: "49.99" }, true)] : [404, {}]),
+    { "data-stablecoin-endpoint": null, "data-demo": "true", "data-usdc-base-address": EVM });
+  h.api.openCheckout({ amount: "49.99", item: "Hoodie" });
+  await sleep(30);
+  root = sheetOf(h.body);
+  assert.ok(!railBtn(root, "base:usdc").hasAttribute("disabled"));
+  railBtn(root, "base:usdc").click();
+  await sleep(20);
+  byAttr(root, "data-kasgate-refund-input").value = BUYER;
+  byAttr(root, "data-kasgate-stable-quote").click();
+  await sleep(30);
+  assert.equal(byAttr(root, "data-kasgate-swap-mode").textContent, "Sandbox simulation");
+  assert.equal(h.calls.filter((c) => c.path.startsWith("/api/pay/stablecoin")).length, 0);
+  h.api.close();
+});
+
+test("L2: auto.js and the library read both error shapes and never show a raw machine code", () => {
+  const { api } = loadAutoJs(() => [404, {}]);
+  const proxy = { error: "above the $250 Beta per-checkout cap", code: "swap_cap_exceeded" };
+  const gateway = { error: "swap_cap_exceeded", message: "above the $250 Beta per-checkout cap" };
+  for (const body of [proxy, gateway]) {
+    assert.match(api.stablecoinErrorText(body), /exceed a Beta cap/);
+    assert.match(stablecoinErrorMessage(body, 422), /exceed a Beta cap/);
+    assert.equal(normalizeStablecoinError(body).code, "swap_cap_exceeded");
+  }
+  // unknown code: the human message wins; with no message there is a generic line, never the code
+  assert.equal(api.stablecoinErrorText({ error: "brand_new_code", message: "Something readable" }), "Something readable");
+  assert.equal(api.stablecoinErrorText({ error: "Something readable", code: "brand_new_code" }), "Something readable");
+  assert.equal(stablecoinErrorMessage({ error: "brand_new_code" }, 500), "Request failed (500).");
+  assert.ok(!/brand_new_code/.test(api.stablecoinErrorText({ error: "brand_new_code" })));
+  assert.equal(stablecoinErrorMessage({ detail: [{ msg: "x" }] }, 422), "Request failed (422).");
+  assert.equal(stablecoinErrorMessage(null, 502), "Request failed (502).");
+  api.close();
+});
+
+test("L2: a gateway-shaped 401/404 from the merchant proxy still falls back to the sandbox only for sandbox orders", async () => {
+  const { api, body, calls } = loadAutoJs((path, reqBody) => {
+    if (path === "/api/pay/config") return [200, PAY_CONFIG];
+    if (path === "/api/pay/sessions") return [201, paySession(reqBody, false)];
+    if (path.startsWith("/api/pay/sessions/")) return [200, paySession({ merchant_id: "demo-store", item_name: "Hoodie", amount_usd: "49.99" }, false)];
+    if (path === "/api/pay/stablecoin/config") return [200, CONFIG];
+    if (path === "/api/pay/stablecoin/quote") return [422, { error: "swap_cap_exceeded", message: "above the $250 Beta per-checkout cap" }];
+    return [404, {}];
+  }, { "data-usdc-base-address": EVM });
+  api.openCheckout({ amount: "49.99", item: "Hoodie" });
+  await sleep(30);
+  const root = sheetOf(body);
+  railBtn(root, "base:usdc").click();
+  await sleep(20);
+  byAttr(root, "data-kasgate-refund-input").value = BUYER;
+  byAttr(root, "data-kasgate-stable-quote").click();
+  await sleep(30);
+  const msg = byAttr(root, "data-kasgate-stable-msg").textContent;
+  assert.match(msg, /exceed a Beta cap/);
+  assert.ok(!/swap_cap_exceeded/.test(msg));
+  assert.ok(calls.some((c) => c.path === "/api/pay/stablecoin/quote"));
+  api.close();
+});
+
+test("N1: fee copy follows platform_fee_bps / platform_fee_min_sompi, with defaults before /config loads", async () => {
+  assert.equal(feeRuleText(), "max(1.5%, 0.2 KAS)");
+  assert.equal(feeRuleText(100, 50_000_000n), "max(1%, 0.5 KAS)");
+  assert.equal(feeRuleText(125, 20_000_000n), "max(1.25%, 0.2 KAS)");
+  assert.equal(feeRuleText(105, 100_000_000n), "max(1.05%, 1 KAS)");
+  const cfg = { ...CONFIG, platform_fee_bps: 100, platform_fee_min_sompi: 50000000 };
+  const { api, body } = loadAutoJs((path, reqBody) => (path === "/api/pay/stablecoin/config" ? [200, cfg] : liveResponder(path, reqBody)), { "data-usdc-base-address": EVM });
+  api.openCheckout({ amount: "49.99", item: "Hoodie" });
+  await sleep(30);
+  const root = sheetOf(body);
+  assert.match(byAttr(root, "data-kasgate-output2-title").textContent, /KasGate protocol fee \(max 1\.5%, 0\.2 KAS\)/);
+  railBtn(root, "base:usdc").click();
+  await sleep(40);
+  assert.match(byAttr(root, "data-kasgate-output2-title").textContent, /KasGate protocol fee \(max 1%, 0\.5 KAS\)/);
+  api.close();
+});
+
+test("N2: Base payout addresses are checked with EIP-55 (mixed case must match Keccak-256); lower/upper case stay valid", () => {
+  const { api } = loadAutoJs(() => [404, {}]);
+  const good = "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"; // EIP-55 reference vector
+  assert.equal(api.checkStablecoinPayout("base:usdc", good), true);
+  assert.equal(api.checkStablecoinPayout("base:usdc", good.toLowerCase()), true);
+  assert.equal(api.checkStablecoinPayout("base:usdc", "0x" + good.slice(2).toUpperCase()), true);
+  assert.equal(api.checkStablecoinPayout("base:usdc", good.replace("aAeb", "AAeb")), false); // one flipped case
+  assert.equal(api.checkStablecoinPayout("base:usdc", EVM), true);
+  assert.equal(api.checkStablecoinPayout("base:usdc", "0x" + "0".repeat(40)), false);
+  assert.equal(api.checkStablecoinPayout("base:usdc", "0x123"), false);
+  // parity with the library's validator (kasgate-pay.ts isEvmAddress) on a flip of every letter
+  for (let i = 2; i < good.length; i += 1) {
+    const ch = good[i];
+    if (!/[a-fA-F]/.test(ch)) continue;
+    const flipped = good.slice(0, i) + (ch === ch.toUpperCase() ? ch.toLowerCase() : ch.toUpperCase()) + good.slice(i + 1);
+    assert.equal(api.checkStablecoinPayout("base:usdc", flipped), validatePayoutAddress("base:usdc", flipped).ok, flipped);
+  }
+  api.close();
+});
+
+test("N3: a quote or settlement whose merchant_payout_usd differs from the checkout price is rejected", () => {
+  const { api } = loadAutoJs(() => [404, {}]);
+  assert.ok(api.checkStablecoinQuote(QUOTE, "base:usdc", "49.99"));
+  assert.ok(api.checkStablecoinQuote({ ...QUOTE, merchant_payout_usd: "49.99" }, "base:usdc", "49.990000"));
+  assert.equal(api.checkStablecoinQuote({ ...QUOTE, merchant_payout_usd: "5.000000" }, "base:usdc", "49.99"), null);
+  assert.equal(api.checkStablecoinQuote({ ...QUOTE, merchant_payout_usd: "49.990001" }, "base:usdc", "49.99"), null);
+  assert.equal(api.checkStablecoinQuote({ ...QUOTE, merchant_payout_usd: undefined }, "base:usdc", "49.99"), null);
+  assert.equal(api.checkStablecoinQuote({ ...QUOTE, merchant_payout_usd: "abc" }, "base:usdc", "49.99"), null);
+  assert.ok(api.checkStablecoinSettlement(settlement(), { sessionId: SID, rail: "base:usdc", usd: "49.99" }));
+  assert.equal(api.checkStablecoinSettlement(settlement({ merchant_payout_usd: "1.000000" }), { sessionId: SID, rail: "base:usdc", usd: "49.99" }), null);
+  api.close();
+});
+
+test("N5: the remaining gateway codes have copy, and none leaks as a raw code", () => {
+  for (const code of ["invalid_amount", "payment_not_found", "swap_error", "invalid_payment", "invalid_fee_split", "invalid_payout", "invalid_payment_header", "rpc_unavailable", "service_unavailable"]) {
+    const text = stablecoinErrorText(code, "fallback");
+    assert.notEqual(text, "fallback", code);
+    assert.ok(!text.includes(code), code);
+  }
+  // auto.js carries the same copy as the library for every library code
+  const { api } = loadAutoJs(() => [404, {}]);
+  for (const code of Object.keys(STABLECOIN_ERROR_TEXT)) assert.equal(api.stablecoinErrorText({ error: code, message: "m" }), STABLECOIN_ERROR_TEXT[code], code);
+  api.close();
+});
+
+test("M1 docs/snippet: data-stablecoin-endpoint is validated and emitted by the snippet generator", () => {
+  assert.equal(parseStablecoinEndpoint("https://shop.example/kasgate/stablecoin/"), "https://shop.example/kasgate/stablecoin");
+  assert.equal(parseStablecoinEndpoint("http://localhost:3000/sc"), "http://localhost:3000/sc");
+  for (const bad of ["http://shop.example/x", "javascript:alert(1)", "https://u:p@shop.example/x", "https://shop.example/x?a=1", "ftp://x", "nope", ""]) assert.equal(parseStablecoinEndpoint(bad), null, bad);
+  const base = { merchant: "S", settlement: "usdc:base", address: getRail("usdc:base").sampleAddress };
+  assert.ok(!buildEmbedSnippet(base).includes("data-stablecoin-endpoint"));
+  assert.ok(buildEmbedSnippet({ ...base, stablecoinEndpoint: "https://shop.example/sc" }).includes('data-stablecoin-endpoint="https://shop.example/sc" async>'));
+  assert.ok(!buildEmbedSnippet({ ...base, stablecoinEndpoint: "javascript:alert(1)" }).includes("data-stablecoin-endpoint"));
 });

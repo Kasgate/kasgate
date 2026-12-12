@@ -12,8 +12,9 @@ import {
   parseStablecoinConfig,
   parseStablecoinQuote,
   parseStablecoinSettlement,
+  feeRuleText,
   REFUND_ADDRESS_HELP,
-  stablecoinErrorText,
+  stablecoinErrorMessage,
   STABLECOIN_USD_RE,
   TERMINAL_SWAP_STATUSES,
   twoOutputBreakdown,
@@ -58,9 +59,8 @@ async function stableFetch(path: string, init: { method?: string; body?: unknown
     data = null;
   }
   if (!response.ok) {
-    const body = data && typeof data === "object" ? (data as { error?: unknown; code?: unknown }) : {};
-    const message = typeof body.error === "string" ? body.error : "Request failed (" + response.status + ").";
-    throw new StableError(stablecoinErrorText(body.code, message), response.status);
+    // Handles {error: message, code} (KasGate proxy) and {error: code, message} (raw gateway); never shows a raw code.
+    throw new StableError(stablecoinErrorMessage(data, response.status), response.status);
   }
   return data;
 }
@@ -210,6 +210,11 @@ export function StablecoinSettlementPanel({ onUnauthorized }: { onUnauthorized: 
       if (!parsed || parsed.id !== id) throw new StableError("The settlement did not pass validation.", 502);
       settle(parsed);
     } catch (err) {
+      // A failed lookup must not leave the previous settlement on screen (or keep "Open settlement" disabled behind it).
+      if (mode === "read" || settlementRef.current?.id !== id) {
+        setSettlement(null);
+        setTxid("");
+      }
       handle(err);
     } finally {
       setBusy(null);
@@ -334,7 +339,7 @@ export function StablecoinSettlementPanel({ onUnauthorized }: { onUnauthorized: 
               <button type="button" className="btn-secondary" disabled={busy !== null || Boolean(amountError)} onClick={() => void previewQuote()} data-action="quote">
                 {busy === "quote" ? "Quoting…" : "Preview 2-output quote"}
               </button>
-              <button type="button" className="btn-primary" disabled={busy !== null || Boolean(settlement)} onClick={() => void openSettlement()} data-action="open">
+              <button type="button" className="btn-primary" disabled={busy !== null || (Boolean(settlement) && !terminal)} onClick={() => void openSettlement()} data-action="open">
                 {busy === "open" ? "Opening…" : "Open settlement"}
               </button>
             </div>
@@ -347,10 +352,12 @@ export function StablecoinSettlementPanel({ onUnauthorized }: { onUnauthorized: 
                 treasuryAddress={settlement?.treasury_address ?? quote?.treasury_address ?? null}
                 merchantPayoutUsd={settlement?.merchant_payout_usd ?? quote?.merchant_payout_usd ?? amountUsd}
                 asset={settlement ? getCheckoutRail(settlement.rail).asset : railInfo.asset}
+                feeBps={config?.platform_fee_bps}
+                feeMinSompi={config?.platform_fee_min_sompi}
               />
             ) : (
               <p className="rounded-lg border border-dashed border-zinc-800 p-4 text-sm text-zinc-500">
-                Preview a quote or open a settlement to see the two outputs: Output 1 to the swap provider&apos;s deposit address and Output 2, the protocol fee max(1.5%, 0.2 KAS), to the KasGate treasury.
+                Preview a quote or open a settlement to see the two outputs: Output 1 to the swap provider&apos;s deposit address and Output 2, the protocol fee {feeRuleText(config?.platform_fee_bps, config?.platform_fee_min_sompi)}, to the KasGate treasury.
               </p>
             )}
           </div>

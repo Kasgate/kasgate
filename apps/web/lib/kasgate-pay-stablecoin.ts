@@ -482,7 +482,7 @@ export function parseStablecoinSettlement(raw: unknown): StablecoinSettlement | 
 // 3-hash settlement view -----------------------------------------------------------------------------------------
 
 export interface SettlementHashRow {
-  key: "buyer_kas_txid" | "swap_tx_hash" | "merchant_stablecoin_tx_hash";
+  key: "buyer_kas_txid" | "swap_order_id" | "swap_tx_hash" | "merchant_stablecoin_tx_hash";
   label: string;
   chain: string;
   value: string | null;
@@ -493,15 +493,19 @@ export function shortenHash(value: string, head = 10, tail = 8): string {
   return value.length <= head + tail + 1 ? value : value.slice(0, head) + "…" + value.slice(-tail);
 }
 
-/** The 3 reconciliation hashes in display order: buyer's Kaspa txid, the provider's swap hash, the merchant payout. */
-export function settlementHashes(s: Pick<StablecoinSettlement, "rail" | "buyer_kas_txid" | "swap_tx_hash" | "merchant_stablecoin_tx_hash">): SettlementHashRow[] {
+/**
+ * The settlement references in display order: the 3 reconciliation hashes (buyer's Kaspa txid, the provider's deposit
+ * (payin) tx, the merchant payout) plus the swap provider's order id, which is how the swap is looked up at the provider.
+ */
+export function settlementHashes(s: Pick<StablecoinSettlement, "rail" | "buyer_kas_txid" | "swap_order_id" | "swap_tx_hash" | "merchant_stablecoin_tx_hash">): SettlementHashRow[] {
   const payoutChain = s.rail === "base:usdc" ? "USDC on Base" : "USDT on TRC20";
   const row = (key: SettlementHashRow["key"], label: string, chain: string, value: string | null): SettlementHashRow => ({
     key, label, chain, value, short: value ? shortenHash(value) : "Pending",
   });
   return [
     row("buyer_kas_txid", "Buyer KAS txid", "Kaspa testnet-10", s.buyer_kas_txid),
-    row("swap_tx_hash", "Swap tx hash", "Swap provider", s.swap_tx_hash),
+    row("swap_order_id", "Swap provider order ID", "", s.swap_order_id),
+    row("swap_tx_hash", "Provider deposit (payin) tx", "Kaspa", s.swap_tx_hash),
     row("merchant_stablecoin_tx_hash", "Merchant payout hash", payoutChain, s.merchant_stablecoin_tx_hash),
   ];
 }
@@ -512,7 +516,9 @@ export const STABLECOIN_ERROR_TEXT: Record<string, string> = {
   swap_cap_exceeded: "This checkout would exceed a Beta cap. Pay with Direct KAS or try a smaller amount.",
   invalid_refund_address: "The refund address was rejected. Use a kaspatest: address you own.",
   invalid_payout_address: "The merchant payout address was rejected for this rail.",
+  invalid_amount: "The amount was rejected. Enter a positive USD amount such as 49.99.",
   unsupported_rail: "This rail is not supported.",
+  swap_error: "The swap provider reported an error. Try again shortly or pay with Direct KAS.",
   swap_quote_failed: "The swap provider could not quote this amount. Try again shortly.",
   swap_spread_exceeded: "The swap provider's rate is too far from the oracle rate right now. Try again shortly.",
   swap_oracle_unavailable: "The KAS/USD oracle is unavailable. Try again shortly.",
@@ -529,7 +535,46 @@ export const STABLECOIN_ERROR_TEXT: Record<string, string> = {
   quote_expired: "The fixed-rate quote expired before the payment arrived. Start a new checkout.",
   txid_already_used: "This transaction id was already used for another payment.",
   order_already_settled: "This order was already settled another way.",
+  payment_not_found: "That transaction was not found on Kaspa testnet-10 yet. Check the txid, wait for it to confirm, and try again.",
+  invalid_payment: "That transaction does not pay both outputs exactly as quoted, so it was not accepted.",
+  invalid_fee_split: "That transaction does not pay both outputs exactly as quoted, so it was not accepted.",
+  invalid_payout: "That transaction does not pay the quoted outputs, so it was not accepted.",
+  invalid_payment_header: "That transaction could not be verified.",
+  rpc_unavailable: "The Kaspa node is unavailable right now. Try again shortly.",
+  service_unavailable: "The payment ledger is unavailable right now. Try again shortly.",
 };
+
+const CODE_LIKE = /^[a-z][a-z0-9_]{2,63}$/;
+
+/**
+ * Both error shapes: {error: message, code} (KasGate Next.js proxy) and {error: code, message} (raw gateway).
+ * Returns the machine code (or "") and the human message (or "").
+ */
+export function normalizeStablecoinError(data: unknown): { code: string; message: string } {
+  if (!data || typeof data !== "object") return { code: "", message: "" };
+  const d = data as { error?: unknown; code?: unknown; message?: unknown };
+  const err = typeof d.error === "string" ? d.error : "";
+  const msg = typeof d.message === "string" ? d.message : "";
+  if (typeof d.code === "string" && CODE_LIKE.test(d.code)) return { code: d.code, message: err && !CODE_LIKE.test(err) ? err : msg };
+  if (err && CODE_LIKE.test(err)) return { code: err, message: msg };
+  return { code: "", message: err || msg };
+}
+
+/** Buyer/merchant-facing text for an error body of either shape. A raw machine code is never returned. */
+export function stablecoinErrorMessage(data: unknown, status: number): string {
+  const { code, message } = normalizeStablecoinError(data);
+  const fallback = message && !CODE_LIKE.test(message) ? message.slice(0, 200) : "Request failed (" + status + ").";
+  return stablecoinErrorText(code, fallback);
+}
+
+/** "max(1.5%, 0.2 KAS)" rendered from the gateway's /config (platform_fee_bps, platform_fee_min_sompi). */
+export function feeRuleText(feeBps: number = DEFAULT_PROTOCOL_FEE_BPS, feeMinSompi: bigint = DEFAULT_PROTOCOL_FEE_MIN_SOMPI): string {
+  const whole = Math.floor(feeBps / 100);
+  const frac = feeBps % 100;
+  const pct = whole + (frac ? "." + String(frac).padStart(2, "0").replace(/0$/, "") : "") + "%";
+  const kas = formatSompiAsKas(feeMinSompi).replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "");
+  return "max(" + pct + ", " + kas + " KAS)";
+}
 
 export function stablecoinErrorText(code: unknown, fallback: string): string {
   return typeof code === "string" && Object.prototype.hasOwnProperty.call(STABLECOIN_ERROR_TEXT, code) ? STABLECOIN_ERROR_TEXT[code]! : fallback;

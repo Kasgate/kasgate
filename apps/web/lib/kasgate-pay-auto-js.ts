@@ -561,6 +561,17 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     return config.apiBase ? config.apiBase + "/api/pay/stablecoin" : "";
   }
   config.stablecoinEndpoint = resolveStablecoinEndpoint();
+  config.stablecoinExplicit = !!attr("data-stablecoin-endpoint");
+  /**
+   * The default endpoint ({apiBase}/api/pay/stablecoin) authenticates with the KasGate merchant session cookie, so it only
+   * works when this page IS that origin. On a merchant's own site (cross-origin) stablecoin rails need data-stablecoin-endpoint.
+   */
+  function stableEndpointConnected() {
+    if (!config.stablecoinEndpoint) return false;
+    if (config.stablecoinExplicit) return true;
+    try { return !!window.location && new URL(config.stablecoinEndpoint, window.location.href).origin === window.location.origin; } catch (e) { return false; }
+  }
+  var NO_STABLE_ENDPOINT = "This merchant hasn't connected stablecoin settlement. Pay with Direct KAS.";
   config.payouts["base:usdc"] = (attr("data-usdc-base-address") || "").trim();
   config.payouts["tron:usdt"] = (attr("data-usdt-trc20-address") || "").trim();
   config.merchantId = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(attr("data-merchant-id") || "") ? attr("data-merchant-id") : merchantIdFrom(config.merchant);
@@ -597,7 +608,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     ".row:last-child{border-bottom:0}.k{color:#6c6c70;flex:none}.v{text-align:right;min-width:0;overflow-wrap:anywhere;word-break:break-word}" +
     ".total{font-size:28px;font-weight:700;letter-spacing:-.01em}.sub{font-size:13px;color:#6c6c70;margin-top:2px}" +
     ".mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;word-break:break-all;overflow-wrap:anywhere}" +
-    ".addr{display:flex;align-items:center;gap:8px;margin-top:6px;min-width:0}.addr .mono{flex:1;min-width:0;background:#f2f2f7;border-radius:8px;padding:8px}" +
+    ".addr{display:flex;align-items:center;gap:8px;margin-top:6px;min-width:0}.addr .mono{flex:1;min-width:0;background:#f2f2f7;border-radius:8px;padding:8px}.addr .ph{word-break:normal;overflow-wrap:break-word}" +
     ".btn{all:unset;box-sizing:border-box;display:flex;align-items:center;justify-content:center;gap:8px;width:100%;min-height:48px;border-radius:12px;font-weight:600;font-size:16px;cursor:pointer;text-align:center;padding:10px 14px}" +
     ".primary{background:#000;color:#fff}.primary:hover{background:#1c1c1e}.secondary{background:#e5e5ea;color:#1c1c1e}" +
     ".btn[disabled]{opacity:.5;cursor:default}" +
@@ -789,16 +800,61 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     }
     return sameAddress(RAILS[expected.settlement].format, s.settlement_address, String(expected.address || "").trim());
   }
+  /**
+   * Both error shapes: {error: message, code} (KasGate Next.js proxy) and {error: code, message} (raw gateway).
+   * A machine code is never shown to the buyer: known codes map to copy, anything else falls back to the message.
+   */
+  var CODE_LIKE = /^[a-z][a-z0-9_]{2,63}$/;
+  function errorInfo(d) {
+    if (!d || typeof d !== "object") return { code: "", message: "" };
+    var err = typeof d.error === "string" ? d.error : "";
+    var msg = typeof d.message === "string" ? d.message : "";
+    if (typeof d.code === "string" && CODE_LIKE.test(d.code)) return { code: d.code, message: err && !CODE_LIKE.test(err) ? err : msg };
+    if (err && CODE_LIKE.test(err)) return { code: err, message: msg };
+    return { code: "", message: err || msg };
+  }
+  var STABLE_ERRORS = {
+    stablecoin_settlement_disabled: "Stablecoin settlement is not enabled on this gateway.",
+    swap_cap_exceeded: "This checkout would exceed a Beta cap. Pay with Direct KAS or try a smaller amount.",
+    invalid_amount: "The amount was rejected. Enter a positive USD amount such as 49.99.",
+    invalid_refund_address: "The refund address was rejected. Use a kaspatest: address you own.",
+    invalid_payout_address: "The merchant payout address was rejected for this rail.",
+    unsupported_rail: "This rail is not supported.",
+    swap_error: "The swap provider reported an error. Try again shortly or pay with Direct KAS.",
+    swap_quote_failed: "The swap provider could not quote this amount. Try again shortly.",
+    swap_spread_exceeded: "The swap provider's rate is too far from the oracle rate right now. Try again shortly.",
+    swap_oracle_unavailable: "The KAS/USD oracle is unavailable. Try again shortly.",
+    swap_liquidity_bounds: "This amount is outside the swap provider's limits.",
+    swap_circuit_open: "Swap providers are temporarily paused. Try again shortly or pay with Direct KAS.",
+    swap_provider_unavailable: "No swap provider is available right now. Try again shortly or pay with Direct KAS.",
+    order_not_found: "No such KasGate Pay order for this merchant.",
+    order_not_pending: "Only a pending, non-sandbox Pay order can settle in stablecoins.",
+    settlement_exists: "This Pay order already has a stablecoin settlement.",
+    settlement_not_found: "No such stablecoin settlement.",
+    settlement_already_paid: "This settlement is already bound to another transaction.",
+    settlement_closed: "This settlement is closed.",
+    settlement_expired: "This settlement expired.",
+    quote_expired: "The fixed-rate quote expired before the payment arrived. Start a new checkout.",
+    txid_already_used: "This transaction id was already used for another payment.",
+    order_already_settled: "This order was already settled another way.",
+    payment_not_found: "That transaction was not found on Kaspa testnet-10 yet. Check the txid, wait for it to confirm, and try again.",
+    invalid_payment: "That transaction does not pay both outputs exactly as quoted, so it was not accepted.",
+    invalid_fee_split: "That transaction does not pay both outputs exactly as quoted, so it was not accepted.",
+    invalid_payout: "That transaction does not pay the quoted outputs, so it was not accepted.",
+    invalid_payment_header: "That transaction could not be verified.",
+    rpc_unavailable: "The Kaspa node is unavailable right now. Try again shortly.",
+    service_unavailable: "The payment ledger is unavailable right now. Try again shortly."
+  };
   function errorText(res, fallback) {
-    var d = res && res.data;
-    var msg = d && typeof d.error === "string" ? d.error : d && typeof d.message === "string" ? d.message : fallback;
-    return clip(msg, 200);
+    var info = errorInfo(res && res.data);
+    if (info.code && hasOwn(STABLE_ERRORS, info.code)) return STABLE_ERRORS[info.code];
+    return clip(info.message && !CODE_LIKE.test(info.message) ? info.message : fallback, 200);
   }
 
   // ---- stablecoin checkout helpers (Wave 4C) -----------------------------------------------------------------
   function stableApi(path, method, body) {
     var base = config.stablecoinEndpoint;
-    if (!base || typeof fetch !== "function") return Promise.reject(new Error("no stablecoin endpoint"));
+    if (!base || typeof fetch !== "function" || !stableEndpointConnected()) return Promise.reject(new Error("no stablecoin endpoint"));
     var same = false;
     try { same = !!window.location && new URL(base, window.location.href).origin === window.location.origin; } catch (e) { same = false; }
     var ctrl = typeof AbortController === "function" ? new AbortController() : null;
@@ -838,9 +894,52 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     if (typeof deposit === "string" && a === deposit.toLowerCase()) return { ok: false, error: "The refund address must be buyer-owned, never the swap deposit address." };
     return { ok: true, value: a };
   }
+  // Keccak-256 (original padding 0x01, as Ethereum uses; NOT NIST SHA3) for EIP-55, mirroring app/pay_addresses.py.
+  var K_RC = ["0x0000000000000001", "0x0000000000008082", "0x800000000000808A", "0x8000000080008000", "0x000000000000808B", "0x0000000080000001",
+    "0x8000000080008081", "0x8000000000008009", "0x000000000000008A", "0x0000000000000088", "0x0000000080008009", "0x000000008000000A",
+    "0x000000008000808B", "0x800000000000008B", "0x8000000000008089", "0x8000000000008003", "0x8000000000008002", "0x8000000000000080",
+    "0x000000000000800A", "0x800000008000000A", "0x8000000080008081", "0x8000000000008080", "0x0000000080000001", "0x8000000080008008"];
+  var K_ROT = [[0, 36, 3, 41, 18], [1, 44, 10, 45, 2], [62, 6, 43, 15, 61], [28, 55, 25, 21, 56], [27, 20, 39, 8, 14]];
+  function keccak256Hex(text) {
+    var M = (BigInt(1) << BigInt(64)) - BigInt(1);
+    function rotl(v, n) { if (!n) return v; var b = BigInt(n); return ((v << b) | (v >> (BigInt(64) - b))) & M; }
+    var rate = 136, bytes = [], i, x, y, r;
+    for (i = 0; i < text.length && i < rate - 1; i++) bytes.push(text.charCodeAt(i) & 255);
+    bytes.push(1);
+    while (bytes.length < rate) bytes.push(0);
+    bytes[rate - 1] |= 128;
+    var state = [];
+    for (i = 0; i < 25; i++) state.push(BigInt(0));
+    for (i = 0; i < rate / 8; i++) { var lane = BigInt(0); for (var k = 7; k >= 0; k--) lane = (lane << BigInt(8)) | BigInt(bytes[8 * i + k]); state[i] = lane; }
+    for (r = 0; r < 24; r++) {
+      var c = [];
+      for (x = 0; x < 5; x++) c.push(state[x] ^ state[x + 5] ^ state[x + 10] ^ state[x + 15] ^ state[x + 20]);
+      for (x = 0; x < 5; x++) { var d = c[(x + 4) % 5] ^ rotl(c[(x + 1) % 5], 1); for (y = 0; y < 5; y++) state[x + 5 * y] ^= d; }
+      var moved = new Array(25);
+      for (x = 0; x < 5; x++) for (y = 0; y < 5; y++) moved[y + 5 * ((2 * x + 3 * y) % 5)] = rotl(state[x + 5 * y], K_ROT[x][y]);
+      for (y = 0; y < 5; y++) for (x = 0; x < 5; x++) state[x + 5 * y] = moved[x + 5 * y] ^ ((~moved[(x + 1) % 5 + 5 * y] & M) & moved[(x + 2) % 5 + 5 * y]);
+      state[0] ^= BigInt(K_RC[r]);
+    }
+    var out = "";
+    for (i = 0; i < 4; i++) for (var j = 0; j < 8; j++) { var byte = Number((state[i] >> BigInt(8 * j)) & BigInt(255)); out += (byte < 16 ? "0" : "") + byte.toString(16); }
+    return out;
+  }
+  /** EIP-55: all-lowercase or all-uppercase is accepted; a mixed-case address must match its Keccak-256 checksum. */
+  function eip55Ok(a) {
+    var body = a.slice(2);
+    var letters = body.replace(/[^a-fA-F]/g, "");
+    if (letters === letters.toLowerCase() || letters === letters.toUpperCase()) return true;
+    if (typeof BigInt !== "function") return false;
+    var digest = keccak256Hex(body.toLowerCase());
+    for (var i = 0; i < 40; i++) {
+      var ch = body.charAt(i);
+      if (/[a-f]/i.test(ch) && ((parseInt(digest.charAt(i), 16) >= 8) !== (ch === ch.toUpperCase()))) return false;
+    }
+    return true;
+  }
   function stablePayoutOk(railId, a) {
     if (typeof a !== "string" || !hasOwn(STABLE_RAILS, railId) || !STABLE_RAILS[railId].stable) return false;
-    if (railId === "base:usdc") return /^0x[0-9a-fA-F]{40}$/.test(a) && !/^0x0{40}$/i.test(a);
+    if (railId === "base:usdc") return /^0x[0-9a-fA-F]{40}$/.test(a) && !/^0x0{40}$/i.test(a) && eip55Ok(a);
     return validateAddress("usdt:trc20", a);
   }
   var DEC_RE = /^(0|[1-9][0-9]{0,12})(\.[0-9]{1,18})?$/;
@@ -854,8 +953,20 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
       caps: { checkout: String(d.beta_max_checkout_usd), merchant: String(d.beta_daily_merchant_cap_usd), global: String(d.beta_daily_global_cap_usd) }
     };
   }
-  function checkStableQuote(d, railId) {
+  /** USD decimal string -> micro-dollars (BigInt) so "49.99" and "49.990000" compare equal; null when malformed. */
+  function usdMicros(v) {
+    if (typeof BigInt !== "function") return null;
+    var m = /^(0|[1-9][0-9]{0,8})(?:\.([0-9]{1,6}))?$/.exec(typeof v === "string" ? v.trim() : typeof v === "number" ? String(v) : "");
+    return m ? BigInt(m[1]) * BigInt(1000000) + BigInt(((m[2] || "") + "000000").slice(0, 6)) : null;
+  }
+  /** The merchant_payout_usd a quote or settlement reports must equal this checkout's price. */
+  function usdMatches(reported, expected) {
+    var a = usdMicros(reported), b = usdMicros(expected);
+    return a !== null && b !== null && a === b;
+  }
+  function checkStableQuote(d, railId, usd) {
     if (!d || typeof d !== "object" || d.rail !== railId || (d.fee_bearer !== undefined && d.fee_bearer !== "buyer")) return null;
+    if (usd !== undefined && !usdMatches(d.merchant_payout_usd, usd)) return null;
     var x = sompiOf(d.swap_input_sompi), f = sompiOf(d.protocol_fee_sompi), t = sompiOf(d.total_buyer_sompi);
     if (x === null || f === null || t === null || x <= BigInt(0) || x + f !== t) return null;
     if (!kasTestAddr(d.treasury_address) || typeof d.valid_until !== "string" || !isFinite(Date.parse(d.valid_until))) return null;
@@ -868,6 +979,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     if (typeof d.session_id !== "string" || !SESSION_RE.test(d.session_id) || (expect.sessionId && d.session_id !== expect.sessionId)) return null;
     if (!hasOwn(STABLE_RAILS, d.rail) || !STABLE_RAILS[d.rail].stable || (expect.rail && d.rail !== expect.rail)) return null;
     if (SWAP_STATUSES.indexOf(d.status) < 0) return null;
+    if (expect.usd !== undefined && !usdMatches(d.merchant_payout_usd, expect.usd)) return null;
     var x = sompiOf(d.swap_input_sompi), f = sompiOf(d.protocol_fee_sompi), t = sompiOf(d.total_buyer_sompi);
     if (x === null || f === null || t === null || x <= BigInt(0) || x + f !== t) return null;
     if (!kasTestAddr(d.swap_deposit_address) || !kasTestAddr(d.treasury_address) || d.swap_deposit_address.toLowerCase() === d.treasury_address.toLowerCase()) return null;
@@ -1069,9 +1181,11 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
         railGroup.appendChild(b);
       })(STABLE_ORDER[ri]);
     }
+    var railNote = h("div", { className: "msg note", role: "status", "data-kasgate-rail-note": "" });
     var railCard = h("div", { className: "card", "data-kasgate-rail-card": "" }, [
       h("div", { className: "k", style: "font-size:13px;margin-bottom:8px", text: "Pay with" }),
-      railGroup
+      railGroup,
+      railNote
     ]);
     var capsEl = h("div", { className: "caps", "data-kasgate-beta-caps": "", text: betaText(BETA_DEFAULT) });
     var scModeEl = h("span", { className: "badge tn", "data-kasgate-swap-mode": "", text: "MockSwapProvider \u00b7 testnet-10" });
@@ -1095,6 +1209,11 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     var o1Copy = copyBtn("Copy swap deposit address", function () { return sc.settlement ? sc.settlement.swap_deposit_address : ""; });
     var o2Amt = h("span", { className: "vw", "data-kasgate-output2-kas": "" });
     var o2Sompi = h("div", { className: "sub mono", "data-kasgate-output2-sompi": "" });
+    var o2Title = h("span", { className: "kw", "data-kasgate-output2-title": "" });
+    /** "1.5%" / "0.2 KAS" from the gateway's /config (platform_fee_bps, platform_fee_min_sompi); defaults until it loads. */
+    function feePctText() { var w = Math.floor(sc.feeBps / 100), f = sc.feeBps % 100; return w + (f ? "." + (f < 10 ? "0" : "") + String(f).replace(/0$/, "") : "") + "%"; }
+    function feeMinText() { return sompiToKas(BigInt(sc.feeMin)).replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "") + " KAS"; }
+    function renderFeeTitle() { o2Title.textContent = "Output 2 \u00b7 KasGate protocol fee (max " + feePctText() + ", " + feeMinText() + ")"; }
     var o2Addr = h("div", { className: "mono", "data-kasgate-output2-address": "" });
     var o2Copy = copyBtn("Copy KasGate treasury address", function () { return sc.settlement ? sc.settlement.treasury_address : sc.quote && sc.quote.treasury ? sc.quote.treasury : ""; });
     var totalAmt = h("span", { className: "vw tot", "data-kasgate-total-kas": "" });
@@ -1107,7 +1226,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
         h("div", { className: "addr" }, [o1Addr, o1Copy])
       ]),
       h("div", { className: "out", "data-kasgate-output": "2" }, [
-        h("div", { className: "row" }, [h("span", { className: "kw", text: "Output 2 \u00b7 KasGate protocol fee (max 1.5%, 0.2 KAS)" }), o2Amt]), o2Sompi,
+        h("div", { className: "row" }, [o2Title, o2Amt]), o2Sompi,
         h("div", { className: "addr" }, [o2Addr, o2Copy])
       ]),
       h("div", { className: "row" }, [h("span", { className: "kw", text: "Total you send (one TN10 transaction)" }), totalAmt]),
@@ -1142,7 +1261,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     var hashBody = h("div", { "data-kasgate-hashes": "" });
     var hashCard = h("div", { className: "card", hidden: "hidden", "data-kasgate-hash-card": "" }, [
       h("strong", { text: "Settlement hashes" }),
-      h("div", { className: "sub", text: "Buyer KAS txid \u2192 swap tx hash \u2192 merchant payout hash" }),
+      h("div", { className: "sub", text: "Buyer KAS txid \u2192 provider order ID \u2192 provider deposit tx \u2192 merchant payout hash" }),
       hashBody
     ]);
     var stableWrap = h("div", { hidden: "hidden", "data-kasgate-stablecoin": "" }, [
@@ -1503,6 +1622,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     function sandboxOk() { return st.mode === "demo" || (!!st.session && st.session.demo === true); }
     function selectRail(id) {
       if (!hasOwn(STABLE_RAILS, id) || id === sc.rail || st.receipt || st.settling) return;
+      if (STABLE_RAILS[id].stable && stableUnavailable()) { renderRailAvailability(); return; }
       if (sc.settlement) { scSet("A " + STABLE_RAILS[sc.rail].label + " settlement is already open. Close and reopen the checkout to change rail.", "err"); return; }
       sc.rail = id;
       for (var k in railBtns) if (hasOwn(railBtns, k)) railBtns[k].setAttribute("aria-checked", k === id ? "true" : "false");
@@ -1518,8 +1638,19 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
       renderStableRail();
       loadStableConfig();
     }
+    function stableUnavailable() { return !stableEndpointConnected() && !(wantDemo || sandboxOk()); }
+    function renderRailAvailability() {
+      var off = stableUnavailable();
+      for (var k in railBtns) {
+        if (!hasOwn(railBtns, k) || !STABLE_RAILS[k].stable) continue;
+        if (off) { railBtns[k].setAttribute("disabled", "disabled"); railBtns[k].setAttribute("aria-disabled", "true"); }
+        else { railBtns[k].removeAttribute("disabled"); railBtns[k].removeAttribute("aria-disabled"); }
+      }
+      railNote.textContent = off ? NO_STABLE_ENDPOINT : "";
+    }
     function stableBlocked() {
       var r = STABLE_RAILS[sc.rail];
+      if (stableUnavailable()) return NO_STABLE_ENDPOINT;
       if (!stablePayoutOk(sc.rail, payoutFor(sc.rail))) return "The merchant has not configured a valid " + r.label + " payout address, so this rail is unavailable. Pay with Direct KAS.";
       if (centsOverCap(price.cents, sc.caps.checkout)) return "Stablecoin checkout is capped at " + capText(sc.caps.checkout) + " per checkout during the Beta. Pay with Direct KAS instead.";
       if (sc.cfg && !sc.cfg.enabled && !sandboxOk()) return "Stablecoin settlement is not enabled on this gateway yet. Pay with Direct KAS.";
@@ -1546,6 +1677,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
         sc.cfgState = c ? "ok" : "failed";
         if (c) {
           sc.cfg = c; sc.caps = c.caps; sc.feeBps = c.feeBps; sc.feeMin = c.feeMin;
+          renderFeeTitle();
           if (!sc.sim) scModeEl.textContent = (c.mode === "mock" ? "MockSwapProvider" : "Live swap provider") + " \u00b7 testnet-10";
         }
         if (STABLE_RAILS[sc.rail].stable && !sc.settlement) renderStableRail();
@@ -1572,12 +1704,16 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     }
     function showBreakdown(x, f, t, deposit, treasury, validUntil) {
       var pct = (x * BigInt(sc.feeBps) + BigInt(9999)) / BigInt(10000);
+      renderFeeTitle();
       o1Amt.textContent = sompiToKas(x) + " KAS";
       o1Sompi.textContent = groupInt(x) + " sompi";
       o2Amt.textContent = sompiToKas(f) + " KAS";
-      o2Sompi.textContent = groupInt(f) + " sompi \u00b7 " + (pct < BigInt(sc.feeMin) ? "0.2 KAS minimum" : "1.5% of output 1");
+      o2Sompi.textContent = groupInt(f) + " sompi \u00b7 " + (pct < BigInt(sc.feeMin) ? feeMinText() + " minimum" : feePctText() + " of output 1");
       o1Addr.textContent = deposit || "Provider deposit address issued when you lock the quote";
       o2Addr.textContent = treasury || "KasGate treasury address issued by the live gateway quote";
+      // Prose placeholders wrap at word boundaries; real addresses (no spaces) still break anywhere.
+      o1Addr.className = deposit ? "mono" : "mono ph";
+      o2Addr.className = treasury ? "mono" : "mono ph";
       o1Copy.hidden = !deposit;
       o2Copy.hidden = !treasury;
       totalAmt.textContent = sompiToKas(t) + " KAS";
@@ -1612,7 +1748,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     }
     function handleStableFailure(res, stage) {
       var status = res ? res.status : 0;
-      var code = res && res.data && typeof res.data.code === "string" ? res.data.code : "";
+      var code = errorInfo(res && res.data).code;
       var noAccess = !res || status === 401 || status === 403 || status === 404 || status === 405 || code === "order_not_pending" || code === "order_not_found" || code === "stablecoin_settlement_disabled";
       if (noAccess && sandboxOk() && stage !== "pay") {
         startStableSim(status === 401 || status === 403 ? "stablecoin settlement is opened by the merchant's server, and this sandbox page has no merchant session." : "this sandbox order cannot open a live swap.");
@@ -1633,7 +1769,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
       stableApi("/quote", "POST", { settlement_rail: sc.rail, merchant_payout_usd: price.amount }).then(function (res) {
         if (!alive()) return;
         setBusy(false);
-        var q = res.ok ? checkStableQuote(res.data, sc.rail) : null;
+        var q = res.ok ? checkStableQuote(res.data, sc.rail, price.amount) : null;
         if (!q) { if (res.ok) scSet("The stablecoin quote did not match this checkout, so it was not shown.", "err"); else handleStableFailure(res, "quote"); return; }
         sc.quote = q;
         if (!readRefund()) return;
@@ -1658,7 +1794,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
       stableApi("/settlements", "POST", { session_id: sid, settlement_rail: sc.rail, merchant_payout_address: payoutFor(sc.rail), buyer_refund_address: refund }).then(function (res) {
         if (!alive()) return;
         setBusy(false);
-        var got = res.ok ? checkStableSettlement(res.data, { sessionId: sid, rail: sc.rail }) : null;
+        var got = res.ok ? checkStableSettlement(res.data, { sessionId: sid, rail: sc.rail, usd: price.amount }) : null;
         if (!got) { if (res.ok) scSet("The settlement returned by KasGate Pay did not match this checkout, so it was not opened.", "err"); else handleStableFailure(res, "open"); return; }
         if (String(got.buyer_refund_address).toLowerCase() !== refund) { scSet("The settlement's refund address does not match what you entered, so it was not opened.", "err"); return; }
         applyStable(got);
@@ -1688,7 +1824,8 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
       while (hashBody.firstChild) hashBody.removeChild(hashBody.firstChild);
       var rows = [
         ["buyer_kas_txid", "Buyer KAS txid", "Kaspa testnet-10", s.buyer_kas_txid],
-        ["swap_tx_hash", "Swap tx hash", "Swap provider", s.swap_tx_hash],
+        ["swap_order_id", "Swap provider order ID", "", s.swap_order_id],
+        ["swap_tx_hash", "Provider deposit (payin) tx", "Kaspa", s.swap_tx_hash],
         ["merchant_stablecoin_tx_hash", "Merchant payout hash", STABLE_RAILS[s.rail].label, s.merchant_stablecoin_tx_hash]
       ];
       for (var k = 0; k < rows.length; k++) {
@@ -1696,7 +1833,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
           var val = typeof r[3] === "string" && r[3] ? r[3] : "";
           var acts = val ? copyBtn("Copy " + r[1], function () { return val; }) : h("span", { className: "badge tn", text: "Pending" });
           hashBody.appendChild(h("div", { className: "hash", "data-hash": r[0] }, [
-            h("div", { className: "hk" }, [h("span", { text: r[1] + " \u00b7 " + r[2] }), acts]),
+            h("div", { className: "hk" }, [h("span", { text: r[2] ? r[1] + " \u00b7 " + r[2] : r[1] }), acts]),
             h("div", { className: "mono", title: val || undefined, text: val || "\u2014" })
           ]));
         })(rows[k]);
@@ -1737,7 +1874,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
       var path = "/settlements/" + encodeURIComponent(s.id);
       (s.buyer_kas_txid ? stableApi(path + "/sync", "POST") : stableApi(path, "GET")).then(function (res) {
         if (!alive() || !res.ok || sc.settlement !== s) return;
-        var next = checkStableSettlement(res.data, { id: s.id, sessionId: s.session_id, rail: s.rail });
+        var next = checkStableSettlement(res.data, { id: s.id, sessionId: s.session_id, rail: s.rail, usd: price.amount });
         if (next) applyStable(next);
       }, function () { /* keep polling */ });
     }
@@ -1753,7 +1890,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
       stableApi("/settlements/" + encodeURIComponent(s.id) + "/payment", "POST", { buyer_kas_txid: value }).then(function (res) {
         if (!alive()) return;
         setBusy(false);
-        var next = res.ok ? checkStableSettlement(res.data, { id: s.id, sessionId: s.session_id, rail: s.rail }) : null;
+        var next = res.ok ? checkStableSettlement(res.data, { id: s.id, sessionId: s.session_id, rail: s.rail, usd: price.amount }) : null;
         if (!next) { if (res.ok) { scTxMsg.textContent = "Unexpected response; refresh the checkout."; scTxMsg.className = "msg err"; } else handleStableFailure(res, "pay"); return; }
         scTxMsg.textContent = "";
         scTxMsg.className = "msg";
@@ -1831,6 +1968,8 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     }
 
     setStep(0);
+    renderRailAvailability();
+    renderFeeTitle();
     if (!addressOk) {
       kasEl.textContent = "Checkout unavailable";
       setStatus("The merchant settlement address is missing or not a valid " + rail.label + " address.", "err");
@@ -1928,6 +2067,10 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     describeSwap: describeSwap,
     checkRefundAddress: checkRefundAddress,
     checkStablecoinSettlement: checkStableSettlement,
+    checkStablecoinQuote: checkStableQuote,
+    checkStablecoinPayout: stablePayoutOk,
+    stablecoinErrorText: function (data) { return errorText({ data: data }, "Request failed."); },
+    stablecoinConnected: stableEndpointConnected,
     stablecoinFeeSompi: function (x, bps, min) { var n = sompiOf(x); return n === null || n <= BigInt(0) ? null : stableFee(n, typeof bps === "number" ? bps : FEE_BPS_DEFAULT, BigInt(sompiOf(min) === null ? FEE_MIN_DEFAULT : String(sompiOf(min)))).toString(); },
     stablecoinEndpoint: function () { return config.stablecoinEndpoint; }
   };

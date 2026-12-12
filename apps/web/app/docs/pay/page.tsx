@@ -23,6 +23,34 @@ const PRICE_MARKUP = `<!-- Any one of these is detected -->
   <span class="kasgate-price">$149.00</span>
 </div>`;
 
+const STABLECOIN_ENDPOINT_MARKUP = `<!-- Cross-origin store: point auto.js at YOUR server's stablecoin proxy -->
+<script src="${KASGATE_PAY_SCRIPT_URL}" data-merchant="My Store" data-settlement="usdc:base"
+  data-address="0x8080ba8A09D295Db21441702c4e4b06EF4CAB20d" data-mode="testnet"
+  data-usdc-base-address="0x8080ba8A09D295Db21441702c4e4b06EF4CAB20d"
+  data-stablecoin-endpoint="https://my-store.example/kasgate/stablecoin" async><\/script>`;
+
+const STABLECOIN_ENDPOINT_CONTRACT = `// data-stablecoin-endpoint = the base URL of YOUR server. auto.js calls these paths under it (no redirects, 10 s timeout,
+// JSON bodies, responses over 256 KiB are discarded). Forward each one to the gateway with YOUR kg_ API key; never put the key in the page.
+GET   {endpoint}/config                         ->  GET  /v1/pay/stablecoin/config                       (public)
+POST  {endpoint}/quote                          ->  POST /v1/pay/stablecoin/quote
+        { "settlement_rail": "base:usdc" | "tron:usdt", "merchant_payout_usd": "49.99" }
+POST  {endpoint}/settlements                    ->  POST /v1/pay/stablecoin/settlements          (201)
+        { "session_id": "pay_<32 hex>", "settlement_rail": "base:usdc", "merchant_payout_address": "0x...", "buyer_refund_address": "kaspatest:..." }
+GET   {endpoint}/settlements/{id}               ->  GET  /v1/pay/stablecoin/settlements/{id}
+POST  {endpoint}/settlements/{id}/payment       ->  { "buyer_kas_txid": "<64 hex>" }
+POST  {endpoint}/settlements/{id}/sync          ->  polls the swap provider and binds the three hashes
+
+// Success bodies are the gateway's, unchanged (quote: swap_input_sompi + protocol_fee_sompi = total_buyer_sompi;
+// settlement: status, outputs[2], buyer_kas_txid, swap_order_id, swap_tx_hash, merchant_stablecoin_tx_hash). auto.js verifies the
+// session, rail, amounts (merchant_payout_usd must equal the checkout price) and both outputs, and refuses anything that does not match.
+
+// Errors: either shape is accepted. A machine code is mapped to plain copy and never shown raw.
+// Gateway shape:  HTTP 4xx/5xx  { "error": "swap_cap_exceeded", "message": "above the $250 Beta per-checkout cap" }
+// Proxy shape:    HTTP 4xx/5xx  { "error": "above the $250 Beta per-checkout cap", "code": "swap_cap_exceeded" }
+
+// CORS (your page and your endpoint are on different origins): answer the preflight and allow your page's origin, the Content-Type
+// header and the GET/POST methods. auto.js sends no cookies to a cross-origin endpoint, so authenticate the call yourself.`;
+
 const ORDER_MARKUP = `<!-- Page-wide order references on the script tag -->
 <script src="${KASGATE_PAY_SCRIPT_URL}" data-merchant="My Store" data-settlement="usdc:base"
   data-address="0x8080ba8A09D295Db21441702c4e4b06EF4CAB20d" data-mode="testnet"
@@ -263,6 +291,14 @@ export default function KasGatePayDocsPage() {
           <code className="font-mono text-zinc-300">data-api-base</code> (defaults to the script&apos;s origin).
         </li>
         <li>
+          Optional stablecoin checkout: <code className="font-mono text-zinc-300">data-stablecoin-endpoint</code> (your server&apos;s proxy for the stablecoin routes),{" "}
+          <code className="font-mono text-zinc-300">data-usdc-base-address</code> and <code className="font-mono text-zinc-300">data-usdt-trc20-address</code> (see{" "}
+          <a href="#stablecoin-endpoint" className="text-kas-400 hover:text-kas-300">
+            stablecoin rails on your own site
+          </a>
+          ).
+        </li>
+        <li>
           Optional order matching: <code className="font-mono text-zinc-300">data-order-id</code>, <code className="font-mono text-zinc-300">data-invoice-id</code>,{" "}
           <code className="font-mono text-zinc-300">data-sku</code> and <code className="font-mono text-zinc-300">data-items</code> (see{" "}
           <a href="#orders" className="text-kas-400 hover:text-kas-300">
@@ -271,6 +307,28 @@ export default function KasGatePayDocsPage() {
           ).
         </li>
       </ul>
+
+      <h2 id="stablecoin-endpoint" className="mt-10 text-xl font-semibold text-zinc-50">
+        Stablecoin rails on your own site: <code className="font-mono text-base">data-stablecoin-endpoint</code>
+      </h2>
+      <p className="mt-2 text-sm text-zinc-400">
+        The gateway&apos;s USDC on Base and USDT on TRC20 routes are merchant-authenticated, so a browser on your site cannot call them directly. Add{" "}
+        <code className="font-mono text-zinc-300">data-stablecoin-endpoint</code> pointing at a small proxy on your own server (it holds your API key), plus{" "}
+        <code className="font-mono text-zinc-300">data-usdc-base-address</code> / <code className="font-mono text-zinc-300">data-usdt-trc20-address</code> for the payout addresses.
+        The checkout is non-custodial: one testnet-10 transaction with two outputs, and you receive exactly the invoice amount.
+      </p>
+      <ul className="mt-3 list-disc space-y-1 pl-5 text-sm text-zinc-400">
+        <li>
+          <span className="text-zinc-200">Without the attribute</span> on a cross-origin site, the USDC and USDT options are disabled with the message{" "}
+          <q>This merchant hasn&apos;t connected stablecoin settlement. Pay with Direct KAS.</q> and no request is sent. Direct KAS keeps working.
+        </li>
+        <li>
+          On the KasGate site itself (same origin) the default <code className="font-mono text-zinc-300">/api/pay/stablecoin</code> proxy uses your signed-in merchant session. With{" "}
+          <code className="font-mono text-zinc-300">data-demo=&quot;true&quot;</code> the checkout runs a clearly labelled local sandbox simulation and calls nothing.
+        </li>
+      </ul>
+      <CodeBlock code={STABLECOIN_ENDPOINT_MARKUP} title="html" />
+      <CodeBlock code={STABLECOIN_ENDPOINT_CONTRACT} title="request / response contract" />
 
       <h2 className="mt-10 text-xl font-semibold text-zinc-50">Step 2: mark your prices</h2>
       <p className="mb-3 mt-2 text-sm text-zinc-400">

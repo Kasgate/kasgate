@@ -78,10 +78,10 @@ export function StablecoinCheckoutExplainer() {
           <div className="rounded-lg border border-zinc-800 p-3 text-xs text-zinc-400">
             <p className="flex items-center gap-2 font-medium text-zinc-200">
               <ShieldCheck className="h-4 w-4 text-kas-400" aria-hidden />
-              Three settlement hashes
+              Three settlement hashes and the order ID
             </p>
             <p className="mt-1">
-              Every finished settlement records the buyer&apos;s KAS txid, the swap provider&apos;s tx hash and the merchant&apos;s USDC/USDT payout hash, so each step can be reconciled independently.
+              Every finished settlement records the buyer&apos;s KAS txid, the provider&apos;s deposit (payin) tx on Kaspa and the merchant&apos;s USDC/USDT payout hash, so each step can be reconciled independently. The swap provider&apos;s order ID is shown alongside for support lookups.
             </p>
           </div>
           <div className="flex items-center gap-3 rounded-lg border border-zinc-800 p-3 text-xs text-zinc-400">

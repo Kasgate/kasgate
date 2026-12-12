@@ -8,6 +8,7 @@ import { CopyButton } from "@/components/copy-button";
 import { ItemizedReceipt } from "@/components/itemized-receipt";
 import {
   buildEmbedSnippet,
+  parseStablecoinEndpoint,
   DEFAULT_RAIL_ID,
   getRail,
   isKasgateReceiptV1,
@@ -121,6 +122,7 @@ export function KasGatePaySandbox() {
   const [receipt, setReceipt] = useState<Record<string, unknown> | null>(null);
   const [receiptSession, setReceiptSession] = useState<string | null>(null);
   const [receiptIsLocalDemo, setReceiptIsLocalDemo] = useState(false);
+  const [endpoint, setEndpoint] = useState("");
   const [orderId, setOrderId] = useState("ORD-1001");
   const [invoiceId, setInvoiceId] = useState("INV-2026-0001");
   const [itemized, setItemized] = useState<{ receipt: ItemizedReceiptView; raw: Record<string, unknown> | null; demo: boolean } | null>(null);
@@ -130,7 +132,8 @@ export function KasGatePaySandbox() {
   const rail = getRail(railId);
   const check = useMemo(() => validateSettlementAddress(railId, address), [railId, address]);
   const merchantName = merchant.trim() || DEFAULT_MERCHANT;
-  const snippet = buildEmbedSnippet({ merchant: merchantName, settlement: railId, address: check.ok ? check.value : address.trim() || rail.sampleAddress });
+  const endpointOk = endpoint.trim() === "" || parseStablecoinEndpoint(endpoint) !== null;
+  const snippet = buildEmbedSnippet({ merchant: merchantName, settlement: railId, address: check.ok ? check.value : address.trim() || rail.sampleAddress, stablecoinEndpoint: endpoint });
 
   const onReady = useCallback(() => {
     setReady(Boolean(window.KasGatePay));
@@ -260,6 +263,26 @@ export function KasGatePaySandbox() {
             <input className="input mt-1 w-full font-mono text-xs" value={invoiceId} maxLength={128} spellCheck={false} aria-invalid={!invoiceOk} onChange={(e) => setInvoiceId(e.target.value.trim())} />
             {!invoiceOk ? <span className="mt-1 block text-xs text-red-300">1-128 characters of A-Z a-z 0-9 _ . : # / -</span> : null}
           </label>
+        </div>
+        <div className="mt-4">
+          <label className="block min-w-0">
+            <span className="text-sm font-medium text-zinc-300">Stablecoin endpoint (data-stablecoin-endpoint, optional)</span>
+            <input
+              className="input mt-1 w-full font-mono text-xs"
+              value={endpoint}
+              placeholder="https://your-store.example/kasgate/stablecoin"
+              spellCheck={false}
+              autoComplete="off"
+              aria-invalid={!endpointOk}
+              aria-describedby="pay-endpoint-help"
+              onChange={(e) => setEndpoint(e.target.value.trim())}
+            />
+          </label>
+          <p id="pay-endpoint-help" className={"mt-1 text-xs " + (endpointOk ? "text-zinc-500" : "text-red-300")}>
+            {endpointOk
+              ? "Your own server's proxy for the gateway's stablecoin routes. Without it, USDC / USDT rails are disabled on your site (Direct KAS still works). See the docs."
+              : "Use an https:// URL (http only for localhost) with no credentials, query or fragment."}
+          </p>
         </div>
         <div id="pay-address-feedback" className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm" aria-live="polite">
           {check.ok ? (

@@ -3,6 +3,7 @@ import {
   betaCapsNotice,
   BETA_CAPS,
   describeSwapStatus,
+  feeRuleText,
   LIFECYCLE_STEPS,
   settlementHashes,
   type BetaCaps,
@@ -32,16 +33,21 @@ export function TwoOutputBreakdownView({
   treasuryAddress,
   merchantPayoutUsd,
   asset,
+  feeBps,
+  feeMinSompi,
 }: {
   breakdown: TwoOutputBreakdown;
   depositAddress: string | null;
   treasuryAddress: string | null;
   merchantPayoutUsd: string;
   asset: string;
+  feeBps?: number;
+  feeMinSompi?: bigint;
 }) {
+  const feeRule = feeRuleText(feeBps, feeMinSompi);
   const outputs = [
     { n: 1, title: "Swap deposit (provider)", kas: breakdown.swapInputKas, sompi: breakdown.swapInputSompi, address: depositAddress, pending: "Issued when the settlement opens", note: "Fixed-rate reverse quote; the swap spread is inside this output." },
-    { n: 2, title: "KasGate protocol fee", kas: breakdown.protocolFeeKas, sompi: breakdown.protocolFeeSompi, address: treasuryAddress, pending: "KasGate treasury", note: breakdown.feeIsMinimum ? "max(1.5%, 0.2 KAS): the 0.2 KAS minimum applies." : "max(1.5%, 0.2 KAS): 1.5% of output 1 applies." },
+    { n: 2, title: "KasGate protocol fee", kas: breakdown.protocolFeeKas, sompi: breakdown.protocolFeeSompi, address: treasuryAddress, pending: "KasGate treasury", note: breakdown.feeIsMinimum ? feeRule + ": the minimum applies." : feeRule + ": the percentage of output 1 applies." },
   ];
   return (
     <div className="min-w-0 space-y-3" data-two-output="">
@@ -58,7 +64,7 @@ export function TwoOutputBreakdownView({
             <p className="mt-1 font-mono text-lg font-semibold text-zinc-50">{o.kas} KAS</p>
             <p className="font-mono text-xs text-zinc-500">{grouped(o.sompi)} sompi</p>
             <div className="mt-2 flex min-w-0 items-center gap-2">
-              <code className="min-w-0 flex-1 break-all rounded bg-zinc-900 px-2 py-1 text-[11px] text-zinc-300">{o.address ?? o.pending}</code>
+              <code className={"min-w-0 flex-1 rounded bg-zinc-900 px-2 py-1 text-[11px] text-zinc-300 " + (o.address ? "break-all" : "break-words")}>{o.address ?? o.pending}</code>
               {o.address ? <CopyButton value={o.address} label="" /> : null}
             </div>
             <p className="mt-2 text-xs text-zinc-500">{o.note}</p>
@@ -124,16 +130,14 @@ export function SwapLifecycle({ status, providerStatus, errorMessage }: { status
   );
 }
 
-/** buyer_kas_txid, swap_tx_hash and merchant_stablecoin_tx_hash with copy buttons. */
-export function SettlementHashes({ settlement }: { settlement: Pick<StablecoinSettlement, "rail" | "buyer_kas_txid" | "swap_tx_hash" | "merchant_stablecoin_tx_hash"> }) {
+/** buyer_kas_txid, swap_order_id, swap_tx_hash (provider deposit) and merchant_stablecoin_tx_hash with copy buttons. */
+export function SettlementHashes({ settlement }: { settlement: Pick<StablecoinSettlement, "rail" | "buyer_kas_txid" | "swap_order_id" | "swap_tx_hash" | "merchant_stablecoin_tx_hash"> }) {
   return (
     <dl className="min-w-0 divide-y divide-zinc-800 rounded-lg border border-zinc-800" data-settlement-hashes="">
       {settlementHashes(settlement).map((row) => (
         <div key={row.key} className="min-w-0 px-3 py-2" data-hash={row.key}>
           <dt className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-500">
-            <span>
-              {row.label} · {row.chain}
-            </span>
+            <span>{row.chain ? row.label + " · " + row.chain : row.label}</span>
             {row.value ? <CopyButton value={row.value} label="Copy" /> : <span className="badge border-zinc-700 bg-zinc-900 text-zinc-400">Pending</span>}
           </dt>
           <dd className="mt-1 break-all font-mono text-xs text-zinc-200" title={row.value ?? undefined}>
