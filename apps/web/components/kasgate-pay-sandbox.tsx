@@ -205,6 +205,7 @@ export function KasGatePaySandbox() {
         data-address={getRail(DEFAULT_RAIL_ID).sampleAddress}
         data-usdc-base-address={getRail("usdc:base").sampleAddress}
         data-usdt-trc20-address={getRail("usdt:trc20").sampleAddress}
+        data-stablecoin-endpoint="/api/pay/demo/stablecoin"
         data-mode="testnet"
         data-demo="true"
         onReady={onReady}

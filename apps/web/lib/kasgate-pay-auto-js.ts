@@ -1763,7 +1763,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
       if (sc.busy || stableBlocked()) return;
       if (!readRefund()) return;
       if (sc.sim) { simStableQuote(); return; }
-      if (sandboxOk()) { startStableSim("this is a Testnet-10 sandbox order, and live swaps only open for real (non-demo) orders."); return; }
+      if (sandboxOk() && !config.stablecoinExplicit) { startStableSim("this is a Testnet-10 sandbox order, and live swaps only open for real (non-demo) orders."); return; }
       setBusy(true);
       scSet("Requesting a fixed-rate quote\u2026", "note");
       stableApi("/quote", "POST", { settlement_rail: sc.rail, merchant_payout_usd: price.amount }).then(function (res) {
@@ -1924,7 +1924,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     }
     function simStableOpen(refund) {
       if (!refund || sc.settlement) return;
-      var a = simAmounts();
+      var a = sc.quote ? { x: sc.quote.x, f: sc.quote.f, t: sc.quote.t } : simAmounts();
       if (!a) return;
       var sid = st.session ? st.session.session_id : "pay_" + randomHex(16);
       var hx = sha256Hex("kasgate-pay-sandbox-swap-v1\n" + sid + "\n" + sc.rail);

@@ -62,6 +62,7 @@ services:
       args:
         NEXT_PUBLIC_GATEWAY_URL: ${PUBLIC_BASE_URL:?PUBLIC_BASE_URL is required}
         NEXT_PUBLIC_KASPA_NETWORK: ${KASPA_NETWORK}
+      KASGATE_DEMO_STABLECOIN_API_KEY: ${KASGATE_DEMO_STABLECOIN_API_KEY:-}
     restart: unless-stopped
     environment:
       GATEWAY_INTERNAL_URL: http://gateway:8000
