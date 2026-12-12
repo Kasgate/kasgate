@@ -4,7 +4,7 @@ import { CodeBlock } from "@/components/code-block";
 import { FaucetBox } from "@/components/faucet-box";
 import { TryItNow } from "@/components/try-it-now";
 import { ADDRESS_PREFIX, DEMO_ENDPOINT_SLUG, GATEWAY_PUBLIC_URL, IS_TESTNET, KASPA_NETWORK, KASWARE_URL, NETWORK_LABEL, TESTNET_FAUCET_URL } from "@/lib/config";
-import { getMinOutputSompi } from "@/lib/server/gateway";
+import { getLatestSettlementUrl, getMinOutputSompi } from "@/lib/server/gateway";
 import { curlCreateEndpoint, curlRegisterMerchant } from "@/lib/snippets";
 import { flatFeeMaxPriceSompi, formatKas, minPriceSompi } from "@/lib/sompi";
 
@@ -24,7 +24,10 @@ const FEATURES = (feeNote: string) =>
 ] as const;
 
 export default async function LandingPage() {
-  const floor = await getMinOutputSompi();
+  const [floor, settlementUrl] = await Promise.all([
+    getMinOutputSompi(),
+    IS_TESTNET ? getLatestSettlementUrl() : Promise.resolve(undefined),
+  ]);
   const feeNote = floor === null ? "1.5%, with a small flat minimum on low-priced calls" : `1.5%, or a flat ${formatKas(floor)} KAS on calls up to ${formatKas(flatFeeMaxPriceSompi(floor))} KAS`;
   const minPrice = floor === null ? null : `${formatKas(minPriceSompi(floor))} KAS`;
 
@@ -99,7 +102,7 @@ export default async function LandingPage() {
       {IS_TESTNET && (
         <section className="mx-auto max-w-6xl px-4 pb-6" aria-label="Try KasGate">
           <div className="grid gap-4 md:grid-cols-2">
-            <TryItNow gatewayUrl={GATEWAY_PUBLIC_URL} slug={DEMO_ENDPOINT_SLUG} addressPrefix={ADDRESS_PREFIX} network={KASPA_NETWORK} />
+            <TryItNow gatewayUrl={GATEWAY_PUBLIC_URL} slug={DEMO_ENDPOINT_SLUG} addressPrefix={ADDRESS_PREFIX} network={KASPA_NETWORK} settlementUrl={settlementUrl} />
             <PayForReal />
           </div>
         </section>

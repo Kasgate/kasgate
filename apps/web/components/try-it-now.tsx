@@ -15,11 +15,12 @@ export interface TryItNowProps {
   slug: string;
   addressPrefix: string;
   network: string;
+  settlementUrl?: string;
 }
 
-const SETTLEMENT_URL = `${TESTNET_EXPLORER_URL}/transactions/${DEMO_SETTLEMENT_TX_ID}`;
+const DEFAULT_SETTLEMENT_URL = `${TESTNET_EXPLORER_URL}/transactions/${DEMO_SETTLEMENT_TX_ID}`;
 
-export function TryItNow({ gatewayUrl, slug, addressPrefix, network }: TryItNowProps) {
+export function TryItNow({ gatewayUrl, slug, addressPrefix, network, settlementUrl = DEFAULT_SETTLEMENT_URL }: TryItNowProps) {
   const [phase, setPhase] = useState<Phase>("idle");
   const [challenge, setChallenge] = useState<Payment402 | null>(null);
   const [outcome, setOutcome] = useState<TrialOutcome | null>(null);
@@ -78,7 +79,7 @@ export function TryItNow({ gatewayUrl, slug, addressPrefix, network }: TryItNowP
       </div>
 
       <a
-        href={SETTLEMENT_URL}
+        href={settlementUrl}
         target="_blank"
         rel="noopener noreferrer"
         className="mt-5 inline-flex items-center gap-1.5 text-sm text-kas-300 hover:text-kas-200"

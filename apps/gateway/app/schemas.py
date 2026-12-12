@@ -2829,3 +2829,12 @@ class StablecoinConfigOut(BaseModel):
     beta_max_checkout_usd: str
     beta_daily_merchant_cap_usd: str
     beta_daily_global_cap_usd: str
+
+
+class PublicLatestSettlement(BaseModel):
+    """Latest verified on-chain settlement for public explorer links (no payer/private fields)."""
+
+    network: str
+    tx_id: str | None = None
+    settled_at: datetime | None = None
+    merchant_address: str | None = None

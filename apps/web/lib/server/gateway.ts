@@ -3,6 +3,7 @@ import { headers } from "next/headers";
 import { parseGatewayJson } from "../safe-json";
 import { clientIpFromForwardedFor, parseTrustedProxyHops } from "./client-ip";
 import { extractErrorCode, extractErrorMessage } from "./gateway-errors";
+import { DEMO_SETTLEMENT_TX_ID, TESTNET_EXPLORER_URL } from "../config";
 import type { DirectoryManifest } from "../types";
 
 export const GATEWAY_INTERNAL_URL = (process.env.GATEWAY_INTERNAL_URL ?? "http://gateway:8000").replace(/\/+$/, "");
@@ -118,4 +119,31 @@ export async function getMinOutputSompi(): Promise<bigint | null> {
   const result = await gatewayRequest<DirectoryManifest>("/v1/directory", { revalidate: 30 });
   if (result.ok && /^[1-9][0-9]{0,18}$/.test(result.data.min_output_sompi)) return BigInt(result.data.min_output_sompi);
   return null;
+}
+
+export interface PublicLatestSettlement {
+  network: string;
+  tx_id: string | null;
+  settled_at: string | null;
+  merchant_address: string | null;
+}
+
+const TX_ID_HEX64 = /^[0-9a-f]{64}$/;
+const KASPA_ADDR = /^(kaspatest|kaspa):[a-z0-9]{40,80}$/;
+
+/** Resolve the homepage explorer link: latest verified settled txid -> live merchant address -> verified fallback txid. */
+export function resolveLatestSettlementUrl(data: PublicLatestSettlement | null | undefined): string {
+  if (data?.tx_id && TX_ID_HEX64.test(data.tx_id)) {
+    return `${TESTNET_EXPLORER_URL}/transactions/${data.tx_id}`;
+  }
+  if (data?.merchant_address && KASPA_ADDR.test(data.merchant_address)) {
+    return `${TESTNET_EXPLORER_URL}/addresses/${data.merchant_address}`;
+  }
+  return `${TESTNET_EXPLORER_URL}/transactions/${DEMO_SETTLEMENT_TX_ID}`;
+}
+
+/** Latest verified settled TN10 explorer URL from the gateway, with safe fallbacks. */
+export async function getLatestSettlementUrl(): Promise<string> {
+  const result = await gatewayRequest<PublicLatestSettlement>("/v1/public/latest-settlement", { revalidate: 30 });
+  return resolveLatestSettlementUrl(result.ok ? result.data : null);
 }

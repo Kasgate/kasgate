@@ -84,6 +84,7 @@ from app.schemas import (
     DailyRevenue,
     DirectoryEntry,
     DirectoryManifest,
+    PublicLatestSettlement,
     EndpointCreate,
     EndpointRead,
     EndpointRevenue,
@@ -1340,6 +1341,63 @@ async def _directory_body(session: AsyncSession, redis: Redis) -> str | bytes:
     except RedisError:
         logger.warning("directory cache write failed", exc_info=True)
     return body
+
+
+
+@router.get(
+    "/public/latest-settlement",
+    response_model=PublicLatestSettlement,
+    tags=["public"],
+    dependencies=[Depends(limit_by_ip(RATE_LIMIT_UNPAID_PROXY))],
+)
+async def public_latest_settlement(
+    session: DbSession,
+    response: Response,
+) -> PublicLatestSettlement:
+    """Return the newest verified settled on-chain txid on this network (or active demo merchant address if none)."""
+    settings = get_settings()
+    response.headers["Cache-Control"] = f"public, max-age={DIRECTORY_CACHE_TTL_SECONDS}"
+    row = (
+        await session.execute(
+            select(Settlement.tx_id, Settlement.settled_at, Settlement.created_at, Settlement.merchant_address)
+            .where(
+                Settlement.status == SettlementStatus.SETTLED,
+                Settlement.network == settings.kaspa_network,
+            )
+            .order_by(desc(func.coalesce(Settlement.settled_at, Settlement.created_at)))
+            .limit(1)
+        )
+    ).one_or_none()
+    if row is not None:
+        return PublicLatestSettlement(
+            network=settings.kaspa_network,
+            tx_id=row.tx_id,
+            settled_at=row.settled_at or row.created_at,
+            merchant_address=row.merchant_address,
+        )
+    fallback_addr = (
+        await session.execute(
+            select(Merchant.kaspa_address)
+            .join(Endpoint, Endpoint.merchant_id == Merchant.id)
+            .where(Endpoint.slug == "demo-httpbin", Endpoint.is_active.is_(True), Merchant.is_active.is_(True))
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if fallback_addr is None:
+        fallback_addr = (
+            await session.execute(
+                select(Merchant.kaspa_address)
+                .where(Merchant.is_active.is_(True))
+                .order_by(Merchant.created_at.asc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+    return PublicLatestSettlement(
+        network=settings.kaspa_network,
+        tx_id=None,
+        settled_at=None,
+        merchant_address=fallback_addr,
+    )
 
 
 @router.get("/directory", response_model=DirectoryManifest, tags=["public"])
