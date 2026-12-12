@@ -83,8 +83,16 @@ def decode_voucher_header(value: str) -> VoucherIn:
         raise ChannelError("bad_voucher_encoding", 402, "voucher fields are malformed") from exc
 
 
-def check_voucher(channel: ChannelSnapshot, voucher: VoucherIn, price_sompi: int, current_daa: int) -> VoucherAccepted:
-    """Apply the spec's pay rules in order; raise `VoucherRejected` with the first failing code. Pure, no I/O."""
+def check_voucher(
+    channel: ChannelSnapshot,
+    voucher: VoucherIn,
+    price_sompi: int,
+    current_daa: int,
+    network: int = ChannelNetwork.TESTNET_10,
+) -> VoucherAccepted:
+    """Apply the spec's pay rules in order; raise `VoucherRejected` with the first failing code. Pure, no I/O.
+
+    `network`: the voucher network byte (0x02 testnet-10 default; 0x01 only for a gated-on mainnet gateway)."""
     if channel.status != "open":
         raise VoucherRejected("channel_not_open", "channel is not open")
     if voucher.covenant_id == ZERO_COVENANT_ID.hex() or channel.covenant_id == ZERO_COVENANT_ID.hex():
@@ -103,7 +111,7 @@ def check_voucher(channel: ChannelSnapshot, voucher: VoucherIn, price_sompi: int
     if current_daa >= channel.open_daa + channel.timeout_daa - SAFETY_MARGIN_DAA:
         raise VoucherRejected("too_close_to_timeout", "channel is too close to its refund window")
     digest = voucher_digest(
-        ChannelNetwork.TESTNET_10, bytes.fromhex(voucher.covenant_id), voucher.sequence, voucher.settled_sompi
+        ChannelNetwork(network), bytes.fromhex(voucher.covenant_id), voucher.sequence, voucher.settled_sompi
     )
     if not verify_schnorr(digest, bytes.fromhex(channel.buyer_pubkey), bytes.fromhex(voucher.sig)):
         raise VoucherRejected("bad_signature", "voucher signature does not verify against the buyer key")

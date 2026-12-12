@@ -7,7 +7,9 @@ pure helpers need mainnet_enabled=True, runtime callers need the covenants_mainn
 
 import asyncio
 import hashlib
+import importlib.util
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import fakeredis
@@ -19,7 +21,9 @@ from kaspa import PrivateKey
 from app import covenants as cov
 from app.bip340 import public_key_from_secret, sign_schnorr
 from app.channels import covenant as channel_covenant
+from app.channels.errors import VoucherRejected
 from app.channels.params import assert_channels_allowed, channel_network_byte, channel_params
+from app.channels.payment import ChannelSnapshot, VoucherIn, check_voucher
 from app.channels.voucher import ChannelNetwork, voucher_digest
 from app.channels.watcher import _address as watcher_address
 from app.config import get_settings
@@ -32,7 +36,14 @@ from app.covenants_router import (
 )
 from app.covenants_router import router as covenants_router
 from app.deps import get_redis
-from app.kaspa_engine import KaspaEngine, NodeNetworkMismatchError, RpcUnavailableError, normalize_node_network_id
+from app.kaspa_engine import (
+    KaspaEngine,
+    NodeNetworkMismatchError,
+    NodeNotSyncedError,
+    NodeNoUtxoIndexError,
+    RpcUnavailableError,
+    normalize_node_network_id,
+)
 
 TREASURY_KEY = PrivateKey("07" * 32)
 TN_TREASURY = TREASURY_KEY.to_address("testnet").to_string()
@@ -368,10 +379,17 @@ async def test_router_serves_mainnet_only_when_enabled() -> None:
 # ---------------------------------------------------------------- node network / sync guard
 
 
+MISSING = object()
+"""Sentinel: the field is absent from the get_server_info answer."""
+BAD_BOOLS = [False, None, "true", 1, MISSING]
+BAD_BOOL_IDS = ["false", "none", "str", "int", "missing"]
+
+
 @dataclass
 class NodeClient:
     network_id: object = "testnet-10"
     synced: object = True
+    utxo_index: object = True
     daa: object = 123_456_789
     info_error: BaseException | None = None
     connected: bool = False
@@ -396,15 +414,16 @@ class NodeClient:
         self.info_calls += 1
         if self.info_error is not None:
             raise self.info_error
-        return {
+        info: dict[str, Any] = {
             "rpcApiVersion": 1,
             "rpcApiRevision": 0,
             "serverVersion": "2.1.0",
             "networkId": self.network_id,
-            "hasUtxoIndex": True,
+            "hasUtxoIndex": self.utxo_index,
             "isSynced": self.synced,
             "virtualDaaScore": self.daa,
         }
+        return {key: value for key, value in info.items() if value is not MISSING}
 
     async def get_block_dag_info(self, request: Any = None) -> dict[str, Any]:
         return {"virtualDaaScore": 1}
@@ -450,23 +469,78 @@ async def test_connect_hard_fails_on_network_mismatch(gateway: str, node: object
     assert (client.connect_calls, client.info_calls, client.disconnect_calls) == (1, 1, 1)
     assert not engine.is_connected()
     assert engine.node_network_ok is False
-    assert engine.node_synced is None and engine.node_virtual_daa_score is None
+    assert engine.node_synced is None and engine.node_utxo_index is None and engine.node_virtual_daa_score is None
 
 
 @pytest.mark.parametrize(("gateway", "node"), [("kaspa:testnet-10", "testnet-10"), ("kaspa:mainnet", "mainnet")])
 async def test_connect_succeeds_on_match_and_tracks_sync(gateway: str, node: str) -> None:
     client = NodeClient(network_id=node, synced=False, daa=42)
     engine = _engine(client, gateway)
+    # An unsynced node stays connected (so /healthz can show it) but is gated for payments.
     assert await engine._connect_once() is client
-    assert engine.is_connected()
-    assert engine.node_status() == {"node_network_ok": True, "node_synced": False, "virtual_daa_score": 42}
+    assert engine.is_connected() and client.disconnect_calls == 0
+    assert engine.node_status() == {
+        "node_network_ok": True,
+        "node_synced": False,
+        "node_utxo_index": True,
+        "virtual_daa_score": 42,
+    }
     client.synced, client.daa = True, 43
     await engine.refresh_node_status()
-    assert engine.node_status() == {"node_network_ok": True, "node_synced": True, "virtual_daa_score": 43}
-    client.synced, client.daa = "yes", True  # malformed values are unknown, never trusted
+    assert engine.node_status() == {
+        "node_network_ok": True,
+        "node_synced": True,
+        "node_utxo_index": True,
+        "virtual_daa_score": 43,
+    }
+    client.synced, client.daa = "yes", True  # malformed values are never trusted
     await engine.refresh_node_status()
-    assert (engine.node_synced, engine.node_virtual_daa_score) == (None, None)
+    assert (engine.node_synced, engine.node_virtual_daa_score) == (False, None)
     await engine.stop()
+
+
+@pytest.mark.parametrize("synced", BAD_BOOLS, ids=BAD_BOOL_IDS)
+async def test_m1_unsynced_node_stays_connected_but_is_gated(synced: object) -> None:
+    client = NodeClient(synced=synced)
+    engine = _engine(client)
+    assert await engine._connect_once() is client  # connection kept for /healthz
+    assert engine.is_connected() and client.disconnect_calls == 0
+    assert (engine.node_network_ok, engine.node_synced, engine.node_utxo_index) == (True, False, True)
+    # Every payment / UTXO / chain entry point fails closed with rpc_unavailable.
+    for call in (engine.block_dag_info, lambda: engine.utxos_for_address("kaspatest:x"), engine._sink_hash):
+        with pytest.raises(NodeNotSyncedError) as exc:
+            await call()
+        assert isinstance(exc.value, RpcUnavailableError) and exc.value.code == "rpc_unavailable"
+    with pytest.raises(NodeNotSyncedError):
+        await engine._ready_client()
+    # Once the node reports isSynced=True the very next call works (fast path re-checks the unverified handshake).
+    client.synced = True
+    assert (await engine.block_dag_info())["virtualDaaScore"] == 1
+    assert engine.node_synced is True
+    await engine.stop()
+
+
+@pytest.mark.parametrize("utxo_index", BAD_BOOLS, ids=BAD_BOOL_IDS)
+async def test_m2_missing_utxo_index_is_refused(utxo_index: object) -> None:
+    client = NodeClient(utxo_index=utxo_index)
+    engine = _engine(client)
+    with pytest.raises(NodeNoUtxoIndexError) as exc:
+        await engine._connect_once()
+    assert isinstance(exc.value, RpcUnavailableError) and exc.value.code == "rpc_unavailable"
+    assert (client.connect_calls, client.info_calls, client.disconnect_calls) == (1, 1, 1)
+    assert not engine.is_connected()
+    assert (engine.node_network_ok, engine.node_utxo_index) == (True, False)  # diagnostic survives the disconnect
+    assert engine.node_status()["node_utxo_index"] is False
+
+
+async def test_refresh_drops_a_node_that_lost_its_utxo_index() -> None:
+    client = NodeClient()
+    engine = _engine(client)
+    await engine._connect_once()
+    client.utxo_index = False
+    await engine.refresh_node_status()
+    assert not engine.is_connected() and engine.node_utxo_index is False
+    assert client.disconnect_calls == 1
 
 
 async def test_refresh_drops_a_node_that_switched_network() -> None:
@@ -488,13 +562,59 @@ async def test_server_info_failure_refuses_the_connection_after_retries() -> Non
     assert not engine.is_connected()
 
 
-async def test_poll_failure_keeps_connection_but_marks_sync_unknown() -> None:
+async def test_poll_failure_keeps_connection_but_never_reports_synced() -> None:
     client = NodeClient()
     engine = _engine(client)
     await engine._connect_once()
     client.info_error = RuntimeError("transient")
     await engine.refresh_node_status()
     assert engine.is_connected() and engine.node_synced is None and engine.node_network_ok is True
+    # Fail closed while the sync state is unknown; recovers on the next successful handshake.
+    with pytest.raises(RpcUnavailableError):
+        await engine.block_dag_info()
+    assert engine.is_connected()
+    client.info_error = None
+    assert (await engine.block_dag_info())["virtualDaaScore"] == 1
+    assert engine.node_synced is True
+
+
+async def test_l3_cached_client_without_verified_handshake_is_rechecked() -> None:
+    client = NodeClient()
+    engine = _engine(client)
+    await engine._connect_once()
+    assert client.info_calls == 1
+    assert await engine._connect_once() is client  # fully verified: fast path, no extra RPC
+    assert client.info_calls == 1
+    engine.node_synced = None  # e.g. a failed poll
+    assert await engine._connect_once() is client
+    assert client.info_calls == 2 and engine.node_synced is True
+    engine.node_utxo_index = None
+    client.network_id = "mainnet"  # the cached node changed network: refused and dropped on the fast path
+    with pytest.raises(NodeNetworkMismatchError):
+        await engine._connect_once()
+    assert not engine.is_connected() and client.disconnect_calls == 1
+
+
+@pytest.mark.parametrize("score", [-1, True, 2**63, 1.5, "7", None])
+async def test_virtual_daa_score_is_bounded(score: object) -> None:
+    engine = _engine(NodeClient(daa=score))
+    await engine._connect_once()
+    assert engine.node_virtual_daa_score is None
+    for good in (0, 2**63 - 1):
+        engine._apply_server_info(
+            {"networkId": "testnet-10", "isSynced": True, "hasUtxoIndex": True, "virtualDaaScore": good}
+        )
+        assert engine.node_virtual_daa_score == good
+
+
+def test_check_sync_script_bounds_the_daa_score() -> None:
+    path = Path(__file__).resolve().parents[3] / "infra" / "node" / "check-sync.py"
+    spec = importlib.util.spec_from_file_location("check_sync", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert [module._score(v) for v in (0, 5, 2**63 - 1)] == [0, 5, 2**63 - 1]
+    assert [module._score(v) for v in (-1, True, 2**63, 1.5, None, "1")] == [None] * 6
 
 
 async def test_supervisor_polls_node_status(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -504,6 +624,7 @@ async def test_supervisor_polls_node_status(monkeypatch: pytest.MonkeyPatch) -> 
     client = NodeClient(synced=False)
     engine = _engine(client)
     await engine.start()
+    assert engine.is_connected() and engine.node_synced is False
     client.synced = True
     for _ in range(100):
         if engine.node_synced:
@@ -530,4 +651,55 @@ async def test_client_without_server_info_is_unknown() -> None:
 
     engine = _engine(Legacy())  # type: ignore[arg-type]
     await engine._connect_once()
-    assert engine.node_status() == {"node_network_ok": None, "node_synced": None, "virtual_daa_score": None}
+    assert engine.node_status() == {
+        "node_network_ok": None,
+        "node_synced": None,
+        "node_utxo_index": None,
+        "virtual_daa_score": None,
+    }
+    assert await engine._ready_client() is not None  # clients without get_server_info are never gated
+
+
+# ---------------------------------------------------------------- channel voucher network (L2)
+
+
+def _channel_case(network: ChannelNetwork, secret: bytes = BUYER_SECRET) -> tuple[ChannelSnapshot, VoucherIn]:
+    price = 100_000_000
+    digest = voucher_digest(network, COV_ID, 1, price)
+    snapshot = ChannelSnapshot(
+        covenant_id=COV_ID.hex(),
+        buyer_pubkey=BUYER.hex(),
+        capacity_sompi=10_000_000_000,
+        open_daa=0,
+        timeout_daa=864_000,
+        last_sequence=0,
+        last_settled_sompi=0,
+        status="open",
+    )
+    voucher = VoucherIn(
+        covenant_id=COV_ID.hex(), sequence=1, settled_sompi=price, sig=sign_schnorr(digest, secret, bytes(32)).hex()
+    )
+    return snapshot, voucher
+
+
+def test_check_voucher_network_parameter() -> None:
+    price = 100_000_000
+    tn_channel, tn_voucher = _channel_case(ChannelNetwork.TESTNET_10)
+    main_channel, main_voucher = _channel_case(ChannelNetwork.MAINNET)
+    # Default stays testnet-10 (backwards compatible).
+    assert check_voucher(tn_channel, tn_voucher, price, 0).sequence == 1
+    assert check_voucher(tn_channel, tn_voucher, price, 0, ChannelNetwork.TESTNET_10).sequence == 1
+    assert check_voucher(main_channel, main_voucher, price, 0, 0x01).sequence == 1
+    for channel, voucher, network in (
+        (tn_channel, tn_voucher, 0x01),  # a TN10 signature never verifies as a mainnet voucher
+        (main_channel, main_voucher, 0x02),  # and a mainnet signature never verifies on TN10
+        (main_channel, main_voucher, ChannelNetwork.TESTNET_10),
+    ):
+        with pytest.raises(VoucherRejected) as exc:
+            check_voucher(channel, voucher, price, 0, network)
+        assert exc.value.code == "bad_signature"
+    with pytest.raises(VoucherRejected) as default_exc:
+        check_voucher(main_channel, main_voucher, price, 0)
+    assert default_exc.value.code == "bad_signature"
+    with pytest.raises(ValueError, match="is not a valid ChannelNetwork"):
+        check_voucher(tn_channel, tn_voucher, price, 0, 3)

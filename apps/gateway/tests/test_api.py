@@ -456,6 +456,9 @@ async def test_healthz_reports_dependencies(client: httpx.AsyncClient, seeded: S
     from app import main
 
     monkeypatch.setattr(main.kaspa_engine, "is_connected", lambda: True)
+    for name, value in (("node_network_ok", True), ("node_synced", True), ("node_utxo_index", True)):
+        monkeypatch.setattr(main.kaspa_engine, name, value)
+    monkeypatch.setattr(main.kaspa_engine, "node_virtual_daa_score", None)
     ok = await client.get("/healthz")
     assert ok.status_code == 200
     assert ok.json() == {
@@ -464,8 +467,9 @@ async def test_healthz_reports_dependencies(client: httpx.AsyncClient, seeded: S
         "database": True,
         "redis": True,
         "kaspa_rpc": True,
-        "node_network_ok": None,
-        "node_synced": None,
+        "node_network_ok": True,
+        "node_synced": True,
+        "node_utxo_index": True,
         "virtual_daa_score": None,
     }
     monkeypatch.setattr(main.kaspa_engine, "is_connected", lambda: False)
@@ -476,13 +480,14 @@ async def test_healthz_reports_dependencies(client: httpx.AsyncClient, seeded: S
 
 
 async def test_healthz_reports_node_network_and_sync(client: httpx.AsyncClient, seeded: Seed, monkeypatch: Any) -> None:
-    """Wave 4A: node handshake fields (get_server_info) next to every existing field; unsynced degrades."""
+    """Wave 4A: node handshake fields (get_server_info) next to every existing field; anything not True degrades."""
     from app import main
 
     engine = main.kaspa_engine
     monkeypatch.setattr(engine, "is_connected", lambda: True)
     monkeypatch.setattr(engine, "node_network_ok", True)
     monkeypatch.setattr(engine, "node_synced", True)
+    monkeypatch.setattr(engine, "node_utxo_index", True)
     monkeypatch.setattr(engine, "node_virtual_daa_score", 987_654_321)
     synced = (await client.get("/healthz")).json()
     assert synced == {
@@ -493,18 +498,29 @@ async def test_healthz_reports_node_network_and_sync(client: httpx.AsyncClient, 
         "kaspa_rpc": True,
         "node_network_ok": True,
         "node_synced": True,
+        "node_utxo_index": True,
         "virtual_daa_score": 987_654_321,
     }
-    monkeypatch.setattr(engine, "node_synced", False)
-    syncing = (await client.get("/healthz")).json()
-    assert (syncing["status"], syncing["node_synced"], syncing["kaspa_rpc"]) == ("degraded", False, True)
-    monkeypatch.setattr(engine, "node_synced", True)
-    monkeypatch.setattr(engine, "node_network_ok", False)
-    assert (await client.get("/healthz")).json()["status"] == "degraded"
-    # Not connected: stale node state is never reported.
+    # Connected but a flag is False or unknown (None, e.g. after a failed status poll): degraded, never "ok".
+    for flag in ("node_network_ok", "node_synced", "node_utxo_index"):
+        for bad in (False, None):
+            monkeypatch.setattr(engine, flag, bad)
+            body = (await client.get("/healthz")).json()
+            assert (body["status"], body[flag], body["kaspa_rpc"]) == ("degraded", bad, True)
+        monkeypatch.setattr(engine, flag, True)
+    # Disconnected after a refusal: the last handshake diagnostic stays visible.
     monkeypatch.setattr(engine, "is_connected", lambda: False)
+    monkeypatch.setattr(engine, "node_network_ok", False)
+    monkeypatch.setattr(engine, "node_synced", None)
+    monkeypatch.setattr(engine, "node_utxo_index", False)
     down = (await client.get("/healthz")).json()
-    assert (down["node_network_ok"], down["node_synced"], down["virtual_daa_score"]) == (None, None, None)
+    assert (down["status"], down["kaspa_rpc"]) == ("degraded", False)
+    assert (down["node_network_ok"], down["node_synced"], down["node_utxo_index"]) == (False, None, False)
+    # No handshake has ever run: unknown.
+    for flag in ("node_network_ok", "node_synced", "node_utxo_index", "node_virtual_daa_score"):
+        monkeypatch.setattr(engine, flag, None)
+    fresh = (await client.get("/healthz")).json()
+    assert (fresh["node_network_ok"], fresh["node_synced"], fresh["node_utxo_index"]) == (None, None, None)
 
 
 async def test_cors_exposes_payment_headers(client: httpx.AsyncClient, seeded: Seed) -> None:

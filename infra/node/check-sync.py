@@ -21,6 +21,14 @@ from typing import Any
 EXIT_OK, EXIT_SYNCING, EXIT_WRONG, EXIT_UNREACHABLE = 0, 1, 2, 3
 
 
+MAX_DAA_SCORE = 2**63 - 1
+
+
+def _score(value: object) -> int | None:
+    """virtualDaaScore if it is a real int in 0..2**63-1 (no bool, negative or oversized values), else None."""
+    return value if type(value) is int and 0 <= value <= MAX_DAA_SCORE else None
+
+
 def _normalize(value: object) -> str | None:
     if not isinstance(value, str):
         return None
@@ -59,7 +67,7 @@ def main() -> int:
         "network_id": reported,
         "is_synced": info.get("isSynced"),
         "has_utxo_index": info.get("hasUtxoIndex"),
-        "virtual_daa_score": info.get("virtualDaaScore"),
+        "virtual_daa_score": _score(info.get("virtualDaaScore")),
         "server_version": info.get("serverVersion"),
     }
     if reported != args.network:

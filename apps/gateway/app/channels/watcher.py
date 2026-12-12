@@ -160,7 +160,8 @@ async def run_channel_watcher(
 ) -> None:
     """Background loop started from the app lifespan when CHANNELS_ENABLED; cancel the task to stop it.
 
-    `network`: channel network byte (0x02 testnet-10 default; 0x01 only on a gated-on mainnet gateway)."""
+    `network`: channel network byte (0x02 testnet-10 default; 0x01 only on a gated-on mainnet gateway).
+    The main.py lifespan call does not pass it yet: that wiring is deferred until config.py enables mainnet channels."""
     while True:
         try:
             await watch_once(node, lookup, store, hook, network=network)

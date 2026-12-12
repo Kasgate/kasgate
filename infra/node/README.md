@@ -173,13 +173,17 @@ Cutover checklist (sync verification only; the cutover itself is a separate, rev
 
 ### Gateway guards
 
-* **Network handshake.** On every connect, `KaspaEngine` calls `get_server_info`. If the node's `networkId`
-  (normalised: `mainnet` or `testnet-10`) differs from `KASPA_NETWORK`, the engine refuses and drops the connection
-  and does not retry into that node. A mainnet gateway can never use a TN10 node, and a TN10 gateway can never use a
-  mainnet node. The supervisor repeats the check every 5 s while connected.
-* **`/healthz`.** It reports `node_network_ok`, `node_synced` and `virtual_daa_score` alongside the existing
-  `status` / `network` / `database` / `redis` / `kaspa_rpc` fields. Each new field is `null` while unknown or
-  disconnected. `status` becomes `degraded` when the node is connected but not synced.
+* **Node handshake.** On every connect, `KaspaEngine` calls `get_server_info` and requires the node's `networkId`
+  (normalised: `mainnet` or `testnet-10`) to equal `KASPA_NETWORK` and `hasUtxoIndex` to be exactly `true`. If either
+  fails, the engine drops the connection. The supervisor keeps retrying with backoff and refuses the connection on
+  every attempt until the node reports the expected network, `isSynced: true` and `hasUtxoIndex: true` (fail
+  closed). A mainnet gateway can never use a TN10 node, and a TN10 gateway can never use a mainnet node. A node that
+  is still syncing (`isSynced` not exactly `true`) stays connected, so `/healthz` shows it, but every payment,
+  UTXO and chain call fails closed with `rpc_unavailable` until it is synced. The supervisor re-checks every 5 s.
+* **`/healthz`.** It reports `node_network_ok`, `node_synced`, `node_utxo_index` and `virtual_daa_score` alongside the existing
+  `status` / `network` / `database` / `redis` / `kaspa_rpc` fields. Each new field is `null` until a handshake has
+  run, and keeps its last value after a refusal (for example `node_network_ok: false`). `status` is `degraded` unless
+  all three node flags are `true`.
 * **Mainnet covenants and channels are off by default.** They are network-parameterized (network byte `0x01`, the
   `kaspa:` prefix), but a runtime caller gets `403 covenants_testnet_only` (covenants) or "testnet-10 only"
   (channels) unless the explicit opt-in is on. The opt-in is the setting `covenants_mainnet_enabled`, which config.py

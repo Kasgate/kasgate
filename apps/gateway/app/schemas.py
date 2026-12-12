@@ -1799,7 +1799,9 @@ class HealthStatus(BaseModel):
     node_network_ok: bool | None = None
     """The node's get_server_info networkId equals KASPA_NETWORK (None while not connected / unknown)."""
     node_synced: bool | None = None
-    """The node's get_server_info isSynced (None while not connected / unknown); False degrades the status."""
+    """The node's get_server_info isSynced (None while unknown); anything but True degrades the status."""
+    node_utxo_index: bool | None = None
+    """The node's get_server_info hasUtxoIndex (None while unknown); anything but True degrades the status."""
     virtual_daa_score: int | None = None
     """The node's virtual DAA score at the last handshake / health poll (None while unknown)."""
 

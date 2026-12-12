@@ -4334,12 +4334,17 @@ components:
           type:
           - boolean
           - 'null'
-          description: The node's get_server_info networkId equals KASPA_NETWORK (null while not connected or unknown).
+          description: The node's get_server_info networkId equals KASPA_NETWORK (null until a handshake has run).
         node_synced:
           type:
           - boolean
           - 'null'
-          description: The node's get_server_info isSynced (null while not connected or unknown); false degrades status.
+          description: The node's get_server_info isSynced (null while unknown); anything but true degrades status.
+        node_utxo_index:
+          type:
+          - boolean
+          - 'null'
+          description: The node's get_server_info hasUtxoIndex (null while unknown); anything but true degrades status.
         virtual_daa_score:
           type:
           - integer
