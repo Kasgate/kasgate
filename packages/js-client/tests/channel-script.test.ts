@@ -178,16 +178,28 @@ describe("rejections and mainnet guards", () => {
     expect(() => renderChannelRedeem({ ...base, network: 2.5 })).toThrow(ConfigurationError);
   });
 
-  it("refuses mainnet address prefixes on encode and decode", () => {
-    expect(() => p2pkAddress("kaspa:", buyer)).toThrow(ConfigurationError);
-    expect(() => addressFromPayload("kaspa:", ADDRESS_VERSION_PUBKEY, buyer)).toThrow(/kaspatest/);
-    expect(() => addressFromPayload("kaspa:", ADDRESS_VERSION_SCRIPT_HASH, buyer)).toThrow(/kaspatest/);
+  it("encodes kaspa: (mainnet) and kaspatest: addresses and refuses any other prefix", () => {
+    expect(p2pkAddress("kaspa:", buyer)).toMatch(/^kaspa:q/);
+    expect(addressFromPayload("kaspa:", ADDRESS_VERSION_SCRIPT_HASH, buyer)).toMatch(/^kaspa:p/);
     const redeem = renderChannelRedeem(base);
-    expect(() => p2shAddress(redeem, "kaspa:")).toThrow(ConfigurationError);
-    expect(() => BuyerKey.fromHex("11".repeat(32), "kaspa:")).toThrow(ConfigurationError);
-    expect(() => decodeP2pkAddress("kaspa:qqs3k2z5shwlyg3u4eqzq2f4u3h0p0p0p0p0p0p0p0p0p0p0p0p0p0p0p")).toThrow(
-      /kaspatest/,
-    );
+    expect(p2shAddress(redeem, "kaspa:")).toMatch(/^kaspa:p/);
+    expect(BuyerKey.fromHex("11".repeat(32), "kaspa:").address).toMatch(/^kaspa:q/);
+    const mainnetAddress = p2pkAddress("kaspa:", buyer);
+    expect(decodeP2pkAddress(mainnetAddress).publicKey).toEqual(buyer);
+    for (const prefix of ["kaspasim:", "kaspadev:", "bitcoin:"]) {
+      expect(() => p2pkAddress(prefix, buyer)).toThrow(ConfigurationError);
+      expect(() => addressFromPayload(prefix, ADDRESS_VERSION_PUBKEY, buyer)).toThrow(/kaspatest/);
+      expect(() => BuyerKey.fromHex("11".repeat(32), prefix)).toThrow(ConfigurationError);
+    }
+  });
+
+  it("refuses the mainnet network byte 0x01 unless allowMainnet is set", () => {
+    expect(() => renderChannelRedeem({ ...base, network: 0x01 })).toThrow(/opt-in/);
+    const mainnet = renderChannelRedeem({ ...base, network: 0x01 }, { allowMainnet: true });
+    const testnet = renderChannelRedeem(base);
+    expect(mainnet.length).toBe(testnet.length);
+    expect(bytesToHex(mainnet)).not.toBe(bytesToHex(testnet));
+    expect(() => renderChannelRedeem({ ...base, network: 0x03 }, { allowMainnet: true })).toThrow(ConfigurationError);
   });
 });
 

@@ -1,6 +1,6 @@
 /** Chain access for the channel buyer: the injected `ChannelChain` interface and a wRPC implementation. */
 
-import { NETWORK_ID_TESTNET } from "./constants.js";
+import { type ChannelNetwork } from "./constants.js";
 import { type ChannelUtxo, channelUtxoFromRpc } from "./channel-funding.js";
 import { KasGateError, RpcError } from "./errors.js";
 import { type KaspaWasm, loadKaspa } from "./kaspa.js";
@@ -26,9 +26,9 @@ export interface ChannelChain {
 export interface AbandonEvidenceQuery {
   /** Funding transaction id (finalized txid of the stored signed transaction). */
   fundingTxid: string;
-  /** P2SH `kaspatest:` address of the channel covenant. */
+  /** P2SH address of the channel covenant (`kaspatest:`, or `kaspa:` on mainnet). */
   covenantAddress: string;
-  /** P2PK `kaspatest:` address of the buyer wallet (change output). */
+  /** P2PK address of the buyer wallet (change output), on the channel's network. */
   walletAddress: string;
 }
 
@@ -63,8 +63,10 @@ interface RpcLike {
 }
 
 export interface RpcChannelChainOptions {
-  /** Explicit wRPC URL; default: the public Resolver for testnet-10. */
+  /** Explicit wRPC URL; default: the public Resolver for `network`. */
   rpcUrl?: string;
+  /** `testnet-10` (default) or `mainnet`; the node must report exactly this network id. */
+  network?: ChannelNetwork;
   /** The loaded Kaspa WASM SDK (default: `KASPA_WASM_PATH`). */
   kaspa?: KaspaWasm;
 }
@@ -73,21 +75,26 @@ function wrap(what: string, cause: unknown): KasGateError {
   return cause instanceof KasGateError ? cause : new RpcError(`${what} failed: ${String(cause)}`, { cause });
 }
 
-/** wRPC `ChannelChain`. Connects per call, refuses a node that is not on testnet-10, and disconnects afterwards. */
+/** wRPC `ChannelChain`. Connects per call, refuses a node that is not on `options.network` (default testnet-10), and
+ * disconnects afterwards. */
 export function createRpcChannelChain(options: RpcChannelChainOptions = {}): ChannelChain {
+  const networkId: ChannelNetwork = options.network ?? "testnet-10";
+  if (networkId !== "testnet-10" && networkId !== "mainnet") {
+    throw new RpcError(`unsupported channel network ${String(networkId)}`);
+  }
   const withRpc = async <T>(what: string, fn: (rpc: RpcLike, kaspa: KaspaWasm) => Promise<T>): Promise<T> => {
     const kaspa = await loadKaspa(options.kaspa);
     const ctor = kaspa.RpcClient as unknown as new (config: Record<string, unknown>) => RpcLike;
     const rpc = new ctor(
       options.rpcUrl !== undefined
-        ? { url: options.rpcUrl, networkId: NETWORK_ID_TESTNET }
-        : { resolver: new kaspa.Resolver(), networkId: NETWORK_ID_TESTNET },
+        ? { url: options.rpcUrl, networkId }
+        : { resolver: new kaspa.Resolver(), networkId },
     );
     try {
       await rpc.connect();
       const info = await rpc.getServerInfo();
-      if (String(info.networkId) !== NETWORK_ID_TESTNET) {
-        throw new RpcError("refusing to continue: the node is not on testnet-10");
+      if (String(info.networkId) !== networkId) {
+        throw new RpcError(`refusing to continue: the node is not on ${networkId}`);
       }
       return await fn(rpc, kaspa);
     } catch (cause) {

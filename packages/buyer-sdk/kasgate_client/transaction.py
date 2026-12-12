@@ -28,6 +28,7 @@ from .constants import (
     DEFAULT_MIN_CHANGE_SOMPI,
     DEFAULT_MIN_OUTPUT_SOMPI,
     MAX_INPUT_ADDRESSES,
+    NETWORK_ADDRESS_PREFIX,
     NETWORK_ID,
 )
 from .exceptions import (
@@ -237,6 +238,16 @@ def build_payment_transaction(
 
     `utxo_entries` are RPC-style (nested `utxoEntry`) or flat dicts accepted by `UtxoEntryReference.from_dict`.
     """
+    if network not in NETWORK_ADDRESS_PREFIX:
+        raise TransactionBuildError(f"unsupported network {network!r}")
+    # Never build across networks: both recipients must be on the payer's network (the challenge check already
+    # enforces this; this is the last line before signing).
+    prefix = NETWORK_ADDRESS_PREFIX[network] + ":"
+    for label, address in (("pay_to", pay_to), ("fee_to", fee_to)):
+        if not isinstance(address, str) or not address.startswith(prefix):
+            raise TransactionBuildError(
+                f"{label} {address!r} is not on the payer's network {network}; refusing to build"
+            )
     network_type = "mainnet" if network == "kaspa:mainnet" else "testnet"
     if not isinstance(payload, bytes) or not payload:
         raise TransactionBuildError(

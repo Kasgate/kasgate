@@ -14,6 +14,11 @@ async with KasGateClient(PRIVATE_KEY_HEX, network="kaspa:testnet-10", max_price_
 
 The settlement receipt (`receipt_of(response)` on a paid call, and `prepaid_receipt_of(response)` on a prepaid or metered debit) includes `response_sha256` (lowercase hex SHA-256 of the raw response body bytes, before JSON decoding), `response_hash_header` (the `X-KasGate-Response-Hash` value, or `None` if the header is absent) and `response_hash_match` (`True`/`False` when the header is present, compared case-sensitively to the lowercase digest, or `None` when it is absent). Pass `verify_response_hash=True` to raise `ResponseHashMismatchError` when the header is present and does not match; a header that is not 64 lowercase hex characters is also a mismatch.
 
+Signed delivery receipts (`verify_receipt=True` on the client, or `verify_receipt(receipt, body, pubkey, network=...)`)
+are checked against the client's network. `kasgate-receipt-v2` signs a `network` and an optional `gateway_origin` (pin it
+with `gateway_origin=...`) and verifies only for that network; `kasgate-receipt-v1` carries no network and verifies only
+on `kaspa:testnet-10`, never on `kaspa:mainnet`.
+
 `KasGateSyncClient` has the same API for blocking code. See `tests/` for the offline suite and
 `../../tests/integration` for the live gateway suite.
 
@@ -192,18 +197,31 @@ async with KasGateClient(PRIVATE_KEY_HEX) as client:              # use_free_tri
 ```python
 from kasgate_client import verify_webhook_signature
 
-ok = verify_webhook_signature(WEBHOOK_SECRET, request.headers["X-KasGate-Signature"], raw_body_bytes)
+ok = verify_webhook_signature(
+    WEBHOOK_SECRET,
+    request.headers["X-KasGate-Signature"],
+    raw_body_bytes,
+    expected_network="kaspa:testnet-10",  # or "kaspa:mainnet"
+    network_header=request.headers.get("X-KasGate-Network"),
+)
 ```
 
 The header is `t=<unix>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>`; deliveries older than 300 s are refused.
-Verify the RAW body before parsing JSON and dedupe on `X-KasGate-Event-Id`.
+Verify the RAW body before parsing JSON and dedupe on `X-KasGate-Event-Id`. Every envelope carries a signed top-level
+`network` and `livemode` (true only on `kaspa:mainnet`), and every delivery an `X-KasGate-Network` header; with
+`expected_network` the body network, `livemode` and the header must all agree, so a testnet delivery can never be
+replayed against a mainnet receiver (or the reverse). Without `expected_network` only the signature is checked.
 
-## Covenant payment channels (kasgate-channels-v1, testnet-10 only)
+## Covenant payment channels (kasgate-channels-v1, testnet-10; mainnet opt-in)
 
 Pay many calls from one on-chain deposit: the buyer funds a covenant channel once, then sends a buyer-signed cumulative
 **voucher** with each call (`X-KasGate-Channel-Voucher`). The merchant closes with the latest voucher, signing locally with
 their own key; the buyer can refund after the timeout. The gateway never holds or uses a key. Contract: the channels-v1
-section of [docs/CONTRACTS.md](../../docs/CONTRACTS.md). Mainnet is refused (`ChannelNetworkError`).
+section of [docs/CONTRACTS.md](../../docs/CONTRACTS.md). Mainnet (network byte `0x01`, `kaspa:` addresses) needs the
+explicit opt-in `allow_mainnet=True` (CLI: `KASGATE_ALLOW_MAINNET=1`); it defaults to off and every mainnet path raises
+`ChannelNetworkError` naming the opt-in. The network byte is in the covenant and in every voucher digest and the network
+name is line 2 of the signed channel-open message, so vouchers and registrations never cross networks
+(`verify_voucher(voucher, buyer_pubkey, network=..., allow_mainnet=...)`). Same switch as the JS SDK's `allowMainnet`.
 
 ```python
 from kasgate_client import ChannelBuyer

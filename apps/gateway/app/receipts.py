@@ -1,10 +1,23 @@
-"""kasgate-receipt-v1: signed delivery attestations (docs/CONTRACTS.md).
+"""kasgate-receipt-v1 / kasgate-receipt-v2: signed delivery attestations (docs/CONTRACTS.md).
 
 A receipt binds one settled payment to the request fingerprint and the exact response body the gateway sent.
 On-chain and prepaid receipts bind a `txid`; channel-paid receipts bind `{channel_id, sequence, settled_sompi}`
-with `payment_kind: "channel"` and no `txid`. Both are signed with BIP-340 Schnorr over the BIP-340 tagged hash
-`KasGate-Receipt-v1` of the RFC 8785 (JCS) bytes of the canonical object; `gateway_signature` is a sibling field
-and is not signed. Receipts are kept in Redis for 8 days (no table, so no migration).
+with `payment_kind: "channel"` and no `txid`. Both are signed with BIP-340 Schnorr over a BIP-340 tagged hash of
+the RFC 8785 (JCS) bytes of the canonical object; `gateway_signature` is a sibling field and is not signed.
+Receipts are kept in Redis for 8 days (no table, so no migration).
+
+Versions (cross-network replay hardening, Wave 4A):
+
+* `kasgate-receipt-v1` (tag `KasGate-Receipt-v1`) carries no network. It was only ever issued on testnet-10, so a
+  v1 receipt is valid ONLY against `kaspa:testnet-10` (`verify_receipt` refuses it for any other network).
+* `kasgate-receipt-v2` (tag `KasGate-Receipt-v2`) adds the signed `network` (`kaspa:testnet-10` / `kaspa:mainnet`)
+  and, optionally, the signed `gateway_origin` (the `scheme://host[:port]` of `PUBLIC_BASE_URL`). Both shapes
+  (`txid` and channel `channel:<id>:<seq>`) have a v2 form. The distinct tag means a v1 signature never verifies as
+  v2 (or vice versa).
+
+Which version is signed: `default_receipt_version` — v2 on every network other than testnet-10 (a mainnet gateway
+never issues a network-less receipt), v1 on testnet-10 so existing TN10 verifiers (SDKs, the any-language examples,
+the Pay UI) keep working unchanged until the cutover. Callers may pass `version=2` explicitly.
 """
 
 import asyncio
@@ -12,8 +25,10 @@ import hashlib
 import logging
 import os
 import re
+from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from typing import Annotated, Any, Final, Literal
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
@@ -22,7 +37,7 @@ from redis.asyncio import Redis
 from redis.exceptions import RedisError
 from starlette.types import Receive, Scope, Send
 
-from app.bip340 import public_key_from_secret, sign_schnorr, tagged_hash
+from app.bip340 import public_key_from_secret, sign_schnorr, tagged_hash, verify_schnorr
 from app.config import Settings, get_settings
 from app.deps import get_redis
 from app.private402 import request_target
@@ -40,6 +55,17 @@ logger = logging.getLogger(__name__)
 
 RECEIPT_SCHEME: Final = "kasgate-receipt-v1"
 RECEIPT_TAG: Final = "KasGate-Receipt-v1"
+RECEIPT_SCHEME_V2: Final = "kasgate-receipt-v2"
+RECEIPT_TAG_V2: Final = "KasGate-Receipt-v2"
+NETWORK_TESTNET: Final = "kaspa:testnet-10"
+NETWORK_MAINNET: Final = "kaspa:mainnet"
+# A v1 receipt has no network field: v1 was only issued on testnet-10, so that is the only network it is valid on.
+V1_RECEIPT_NETWORK: Final = NETWORK_TESTNET
+ReceiptNetwork = Literal["kaspa:testnet-10", "kaspa:mainnet"]
+ReceiptVersion = Literal[1, 2]
+_RECEIPT_TAGS: Final[dict[str, str]] = {RECEIPT_SCHEME: RECEIPT_TAG, RECEIPT_SCHEME_V2: RECEIPT_TAG_V2}
+_ORIGIN_PATTERN: Final = r"^https?://[a-z0-9.\-]+(?::[0-9]{1,5})?$"
+_ORIGIN_RE: Final = re.compile(_ORIGIN_PATTERN)
 RECEIPT_TTL_SECONDS: Final = 8 * 24 * 3600
 PREPAID_TXID_PREFIX: Final = "prepaid:"
 _HEADER_MAX_BYTES: Final = 64 * 1024
@@ -77,6 +103,26 @@ class ChannelReceiptFields(ReceiptCommon):
     settled_sompi: int = Field(ge=1)
 
 
+class ReceiptFieldsV2(ReceiptFields):
+    """kasgate-receipt-v2 on-chain / prepaid fields: v1 plus the signed `network` and optional `gateway_origin`."""
+
+    scheme: Literal["kasgate-receipt-v2"] = "kasgate-receipt-v2"
+    network: ReceiptNetwork
+    gateway_origin: str | None = Field(default=None, pattern=_ORIGIN_PATTERN, max_length=255)
+
+
+class ChannelReceiptFieldsV2(ChannelReceiptFields):
+    """kasgate-receipt-v2 channel-paid fields: v1 channel fields plus `network` and optional `gateway_origin`."""
+
+    scheme: Literal["kasgate-receipt-v2"] = "kasgate-receipt-v2"
+    network: ReceiptNetwork
+    gateway_origin: str | None = Field(default=None, pattern=_ORIGIN_PATTERN, max_length=255)
+
+
+class ReceiptVerificationError(ValueError):
+    """A receipt failed `verify_receipt` (shape, network/origin binding, key or signature)."""
+
+
 def receipt_lookup_id(receipt: dict[str, Any]) -> str:
     """Redis / GET id: `txid` (or `prepaid:<debitId>`) for Phase 1 receipts; `channel:<id>:<seq>` for channel-paid."""
     if receipt.get("payment_kind") == "channel":
@@ -98,9 +144,52 @@ def request_fingerprint(method: str, target: str, body_sha256_hex: str) -> str:
     return hashlib.sha256(f"{method.upper()}\n{target}\n{body_sha256_hex}".encode()).hexdigest()
 
 
+def receipt_tag(scheme: object) -> str:
+    """The BIP-340 tag of a receipt scheme (`KasGate-Receipt-v1` or `KasGate-Receipt-v2`)."""
+    tag = _RECEIPT_TAGS.get(scheme) if isinstance(scheme, str) else None
+    if tag is None:
+        raise ReceiptVerificationError(f"unknown receipt scheme {scheme!r}")
+    return tag
+
+
 def receipt_digest(fields: dict[str, Any]) -> bytes:
-    """The 32-byte digest that is signed: tagged hash `KasGate-Receipt-v1` over the JCS bytes."""
-    return tagged_hash(RECEIPT_TAG, canonical_json(fields).encode("utf-8"))
+    """The 32-byte digest that is signed: the tagged hash of the receipt's scheme over the JCS bytes.
+
+    Fields without a `scheme` hash as v1 (backward compatible with every existing caller)."""
+    return tagged_hash(receipt_tag(fields.get("scheme", RECEIPT_SCHEME)), canonical_json(fields).encode("utf-8"))
+
+
+def default_receipt_version(settings: Settings) -> ReceiptVersion:
+    """v2 on every network but testnet-10 (never a network-less receipt off TN10); v1 on testnet-10 (compat)."""
+    return 1 if settings.kaspa_network == NETWORK_TESTNET else 2
+
+
+def receipt_gateway_origin(settings: Settings) -> str | None:
+    """`scheme://host[:port]` of `PUBLIC_BASE_URL` (lowercase), or None when it is not a plain http(s) origin."""
+    parsed = urlsplit(settings.public_base_url.strip())
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return None
+    try:
+        port = parsed.port
+    except ValueError:
+        return None
+    origin = f"{parsed.scheme}://{parsed.hostname.lower()}" + (f":{port}" if port is not None else "")
+    return origin if _ORIGIN_RE.fullmatch(origin) and len(origin) <= 255 else None
+
+
+def _versioned_fields(
+    settings: Settings, version: ReceiptVersion | None, v1: ReceiptFields | ChannelReceiptFields
+) -> dict[str, Any]:
+    """The JCS-ready signed fields for `version` (default `default_receipt_version`); v2 adds network + origin."""
+    chosen = default_receipt_version(settings) if version is None else version
+    if chosen == 1:
+        return v1.model_dump(mode="json")
+    extra = {"network": settings.kaspa_network, "gateway_origin": receipt_gateway_origin(settings)}
+    base = v1.model_dump(mode="json", exclude={"scheme"})
+    model: type[ReceiptFieldsV2] | type[ChannelReceiptFieldsV2] = (
+        ChannelReceiptFieldsV2 if isinstance(v1, ChannelReceiptFields) else ReceiptFieldsV2
+    )
+    return model.model_validate({**base, **extra}).model_dump(mode="json", exclude_none=True)
 
 
 def signing_secret(settings: Settings) -> bytes | None:
@@ -128,8 +217,11 @@ def sign_receipt(
     response_status: int,
     txid: str,
     settled_at: str | None = None,
+    version: ReceiptVersion | None = None,
 ) -> dict[str, Any] | None:
-    """The signed on-chain or prepaid receipt object, or None when no RECEIPT_SIGNING_KEY is configured."""
+    """The signed on-chain or prepaid receipt object, or None when no RECEIPT_SIGNING_KEY is configured.
+
+    `version` None means `default_receipt_version(settings)`; v2 binds `settings.kaspa_network` (+ origin)."""
     secret = signing_secret(settings)
     if secret is None:
         return None
@@ -141,8 +233,8 @@ def sign_receipt(
         response_status=response_status,
         settled_at=settled_at or settled_at_now(),
         txid=txid,
-    ).model_dump(mode="json")
-    return _sign_fields(secret, fields)
+    )
+    return _sign_fields(secret, _versioned_fields(settings, version, fields))
 
 
 def sign_channel_receipt(
@@ -156,8 +248,11 @@ def sign_channel_receipt(
     sequence: int,
     settled_sompi: int,
     settled_at: str | None = None,
+    version: ReceiptVersion | None = None,
 ) -> dict[str, Any] | None:
-    """The signed channel-paid receipt object, or None when no RECEIPT_SIGNING_KEY is configured."""
+    """The signed channel-paid receipt object, or None when no RECEIPT_SIGNING_KEY is configured.
+
+    `version` None means `default_receipt_version(settings)`; v2 binds `settings.kaspa_network` (+ origin)."""
     secret = signing_secret(settings)
     if secret is None:
         return None
@@ -171,8 +266,68 @@ def sign_channel_receipt(
         channel_id=channel_id,
         sequence=sequence,
         settled_sompi=settled_sompi,
-    ).model_dump(mode="json")
-    return _sign_fields(secret, fields)
+    )
+    return _sign_fields(secret, _versioned_fields(settings, version, fields))
+
+
+def verify_receipt(
+    receipt: Mapping[str, Any],
+    *,
+    pubkeys: str | Iterable[str],
+    network: str,
+    gateway_origin: str | None = None,
+) -> dict[str, Any]:
+    """Verify a stored or received receipt against the network (and optionally the origin) the verifier expects.
+
+    * v1 (no `network` field): accepted ONLY when `network == "kaspa:testnet-10"`; a v1 object that carries a
+      `network` or `gateway_origin` is malformed (those keys would be unsigned).
+    * v2: `network` must equal `network`; with `gateway_origin` set the receipt must carry exactly that origin.
+    * `key_id` must be one of `pubkeys` and `gateway_signature` must verify under the scheme's tag.
+
+    Returns the receipt (a plain dict) or raises `ReceiptVerificationError`. Body / request binding is the
+    caller's job (`response_sha256` / `request_sha256`), exactly as in the SDK verifiers."""
+    if not isinstance(receipt, Mapping):
+        raise ReceiptVerificationError("receipt must be a JSON object")
+    if network not in (NETWORK_TESTNET, NETWORK_MAINNET):
+        raise ReceiptVerificationError(f"unsupported verifier network {network!r}")
+    signature = receipt.get("gateway_signature")
+    if not isinstance(signature, str) or re.fullmatch(r"[0-9a-f]{128}", signature) is None:
+        raise ReceiptVerificationError("gateway_signature must be 64-byte lowercase hex")
+    fields = {key: value for key, value in receipt.items() if key != "gateway_signature"}
+    scheme = fields.get("scheme")
+    channel = fields.get("payment_kind") == "channel"
+    model: type[ReceiptCommon]
+    if scheme == RECEIPT_SCHEME:
+        if "network" in fields or "gateway_origin" in fields:
+            raise ReceiptVerificationError("a kasgate-receipt-v1 carries no network or gateway_origin")
+        if network != V1_RECEIPT_NETWORK:
+            raise ReceiptVerificationError(
+                f"kasgate-receipt-v1 has no network binding and is valid on {V1_RECEIPT_NETWORK} only, not {network}"
+            )
+        model = ChannelReceiptFields if channel else ReceiptFields
+    elif scheme == RECEIPT_SCHEME_V2:
+        if fields.get("network") != network:
+            raise ReceiptVerificationError(
+                f"receipt network {fields.get('network')!r} differs from the expected network {network!r}"
+            )
+        if gateway_origin is not None and fields.get("gateway_origin") != gateway_origin:
+            raise ReceiptVerificationError(
+                f"receipt gateway_origin {fields.get('gateway_origin')!r} differs from {gateway_origin!r}"
+            )
+        model = ChannelReceiptFieldsV2 if channel else ReceiptFieldsV2
+    else:
+        raise ReceiptVerificationError(f"unknown receipt scheme {scheme!r}")
+    try:
+        model.model_validate(fields)
+    except ValueError as exc:
+        raise ReceiptVerificationError(f"malformed receipt: {exc}") from exc
+    allowed = {pubkeys} if isinstance(pubkeys, str) else set(pubkeys)
+    key_id = str(fields["key_id"])
+    if key_id not in allowed:
+        raise ReceiptVerificationError("receipt key_id is not a trusted receipt signing key")
+    if not verify_schnorr(receipt_digest(fields), bytes.fromhex(key_id), bytes.fromhex(signature)):
+        raise ReceiptVerificationError("gateway_signature does not verify over the receipt")
+    return dict(receipt)
 
 
 def published_keys(settings: Settings) -> tuple[str | None, list[ReceiptPubkey] | None]:

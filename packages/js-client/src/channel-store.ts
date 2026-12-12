@@ -7,7 +7,7 @@
  */
 
 import type { ChannelParams } from "./channel.js";
-import { NETWORK_ID_TESTNET } from "./constants.js";
+import { type ChannelNetwork, NETWORK_ID_TESTNET } from "./constants.js";
 import { ChannelStateError } from "./errors.js";
 
 const HEX32_RE = /^[0-9a-f]{64}$/;
@@ -139,7 +139,11 @@ export function parseChannelRecord(text: string): ChannelOpenRecord {
     throw new ChannelStateError("malformed channel record: output_index");
   }
   const p = body.params;
-  if (!isRecord(p) || p.network !== NETWORK_ID_TESTNET) throw new ChannelStateError("malformed channel record: params");
+  if (!isRecord(p) || (p.network !== NETWORK_ID_TESTNET && p.network !== "mainnet")) {
+    throw new ChannelStateError("malformed channel record: params");
+  }
+  // The record keeps its network; ChannelBuyer re-verifies params against its own network before using a record.
+  const network: ChannelNetwork = p.network;
   return {
     version: 1,
     status,
@@ -152,7 +156,7 @@ export function parseChannelRecord(text: string): ChannelOpenRecord {
     price_sompi: big(body, "price_sompi", 1n),
     open_daa: big(body, "open_daa", 0n),
     params: {
-      network: NETWORK_ID_TESTNET,
+      network,
       merchant_pubkey: hex32(p, "merchant_pubkey"),
       treasury_address: str(p, "treasury_address"),
       timeout_daa: big(p, "timeout_daa", 1n),

@@ -1,4 +1,10 @@
-/** kasgate-receipt-v1: RFC 8785 JCS, BIP-340 tagged-hash verify, and the signed receipt type. */
+/**
+ * kasgate-receipt-v1 / -v2: RFC 8785 JCS, BIP-340 tagged-hash verify, and the signed receipt type.
+ *
+ * v1 (tag `KasGate-Receipt-v1`) has no network field and was only ever issued on testnet-10, so it verifies only
+ * for `network: "kaspa:testnet-10"`. v2 (tag `KasGate-Receipt-v2`) adds the signed `network` and an optional signed
+ * `gateway_origin`; `verifyReceipt` requires `network` to equal the verifier's network (and the origin, when pinned).
+ */
 
 import { schnorr } from "@noble/curves/secp256k1.js";
 import { sha256 } from "@noble/hashes/sha2.js";
@@ -8,6 +14,18 @@ import { isRecord } from "./protocol.js";
 
 export const RECEIPT_SCHEME = "kasgate-receipt-v1";
 export const RECEIPT_TAG = "KasGate-Receipt-v1";
+export const RECEIPT_SCHEME_V2 = "kasgate-receipt-v2";
+export const RECEIPT_TAG_V2 = "KasGate-Receipt-v2";
+export type ReceiptScheme = typeof RECEIPT_SCHEME | typeof RECEIPT_SCHEME_V2;
+/** Networks a v2 receipt may be bound to. */
+export const RECEIPT_NETWORKS: readonly string[] = Object.freeze(["kaspa:testnet-10", "kaspa:mainnet"]);
+/** v1 receipts carry no network; they were only ever issued on testnet-10. */
+export const V1_RECEIPT_NETWORK = "kaspa:testnet-10";
+const GATEWAY_ORIGIN_RE = /^https?:\/\/[a-z0-9.-]+(?::[0-9]{1,5})?$/;
+
+export function receiptTag(scheme: ReceiptScheme): string {
+  return scheme === RECEIPT_SCHEME_V2 ? RECEIPT_TAG_V2 : RECEIPT_TAG;
+}
 
 const HEX32_RE = /^[0-9a-f]{64}$/;
 const HEX64_RE = /^[0-9a-f]{128}$/;
@@ -47,13 +65,17 @@ export interface DeliveryReceipt {
   request_sha256: string;
   response_sha256: string;
   response_status: number;
-  scheme: typeof RECEIPT_SCHEME;
+  scheme: ReceiptScheme;
   settled_at: string;
   txid: string;
+  /** v2 only (signed). */
+  network?: string;
+  /** v2 only, optional (signed). */
+  gateway_origin?: string;
   gateway_signature: string;
 }
 
-/** Channel-paid kasgate-receipt-v1. `txid` is not a field and must be absent from the input. */
+/** Channel-paid kasgate-receipt-v1 / -v2. `txid` is not a field and must be absent from the input. */
 export interface ChannelDeliveryReceipt {
   channel_id: string;
   endpoint_slug: string;
@@ -62,7 +84,11 @@ export interface ChannelDeliveryReceipt {
   request_sha256: string;
   response_sha256: string;
   response_status: number;
-  scheme: typeof RECEIPT_SCHEME;
+  scheme: ReceiptScheme;
+  /** v2 only (signed). */
+  network?: string;
+  /** v2 only, optional (signed). */
+  gateway_origin?: string;
   /**
    * Voucher sequence. Stored as a JS Number and rejected if it exceeds
    * `Number.MAX_SAFE_INTEGER`.
@@ -94,6 +120,13 @@ export interface VerifyReceiptBind {
   requestTarget?: string;
   /** Body of the original paid request, not the receipt lookup. */
   requestBody?: Uint8Array | ArrayBuffer | string;
+  /**
+   * The verifier's network: `kaspa:testnet-10` (default) or `kaspa:mainnet`. A v2 receipt must carry exactly this
+   * network; a v1 receipt (no network field) is accepted only on testnet-10.
+   */
+  network?: string;
+  /** Pin the gateway origin (e.g. `https://gw.example`); a v2 receipt must then carry exactly this origin. */
+  gatewayOrigin?: string;
 }
 
 export interface ReceiptSigningPubkey {
@@ -191,6 +224,13 @@ export function requestSha256(
   return bytesToHex(sha256(utf8ToBytes(`${method.toUpperCase()}\n${normalized}\n${bodyDigest}`)));
 }
 
+function versionedFields(receipt: SignedReceipt): Record<string, string> {
+  if (receipt.scheme !== RECEIPT_SCHEME_V2 || receipt.network === undefined) return {};
+  return receipt.gateway_origin === undefined
+    ? { network: receipt.network }
+    : { network: receipt.network, gateway_origin: receipt.gateway_origin };
+}
+
 export function canonicalReceipt(receipt: DeliveryReceipt): Record<string, string | number> {
   return {
     endpoint_slug: receipt.endpoint_slug,
@@ -201,6 +241,7 @@ export function canonicalReceipt(receipt: DeliveryReceipt): Record<string, strin
     scheme: receipt.scheme,
     settled_at: receipt.settled_at,
     txid: receipt.txid,
+    ...versionedFields(receipt),
   };
 }
 
@@ -219,6 +260,7 @@ export function canonicalChannelReceipt(
     sequence: receipt.sequence,
     settled_at: receipt.settled_at,
     settled_sompi: receipt.settled_sompi,
+    ...versionedFields(receipt),
   };
 }
 
@@ -425,6 +467,9 @@ function toSafeNumber(value: bigint, field: string): number {
 }
 
 function parseSharedReceiptFields(value: Record<string, unknown>): {
+  scheme: ReceiptScheme;
+  network?: string;
+  gateway_origin?: string;
   endpoint_slug: string;
   key_id: string;
   request_sha256: string;
@@ -433,7 +478,31 @@ function parseSharedReceiptFields(value: Record<string, unknown>): {
   settled_at: string;
   gateway_signature: string;
 } {
-  if (value.scheme !== RECEIPT_SCHEME) throw new ReceiptInvalid(`scheme must be ${RECEIPT_SCHEME}`);
+  if (value.scheme !== RECEIPT_SCHEME && value.scheme !== RECEIPT_SCHEME_V2) {
+    throw new ReceiptInvalid(`scheme must be ${RECEIPT_SCHEME} or ${RECEIPT_SCHEME_V2}`);
+  }
+  const scheme: ReceiptScheme = value.scheme;
+  const versioned: { network?: string; gateway_origin?: string } = {};
+  if (scheme === RECEIPT_SCHEME) {
+    if ("network" in value || "gateway_origin" in value) {
+      throw new ReceiptInvalid("a kasgate-receipt-v1 carries no network or gateway_origin");
+    }
+  } else {
+    if (typeof value.network !== "string" || !RECEIPT_NETWORKS.includes(value.network)) {
+      throw new ReceiptInvalid("kasgate-receipt-v2 requires network kaspa:testnet-10 or kaspa:mainnet");
+    }
+    versioned.network = value.network;
+    if ("gateway_origin" in value && value.gateway_origin !== null) {
+      if (
+        typeof value.gateway_origin !== "string" ||
+        value.gateway_origin.length > 255 ||
+        !GATEWAY_ORIGIN_RE.test(value.gateway_origin)
+      ) {
+        throw new ReceiptInvalid("gateway_origin must be a lowercase http(s) origin");
+      }
+      versioned.gateway_origin = value.gateway_origin;
+    }
+  }
   if (typeof value.endpoint_slug !== "string" || value.endpoint_slug.length === 0) {
     throw new ReceiptInvalid("endpoint_slug is invalid");
   }
@@ -456,6 +525,8 @@ function parseSharedReceiptFields(value: Record<string, unknown>): {
     throw new ReceiptInvalid("gateway_signature must be 64-byte lowercase hex");
   }
   return {
+    scheme,
+    ...versioned,
     endpoint_slug: value.endpoint_slug,
     key_id: value.key_id,
     request_sha256: value.request_sha256,
@@ -485,7 +556,6 @@ function parseChannelDeliveryReceipt(value: Record<string, unknown>, rawJson?: s
     ...shared,
     channel_id: value.channel_id,
     payment_kind: PAYMENT_KIND_CHANNEL,
-    scheme: RECEIPT_SCHEME,
     sequence: toSafeNumber(sequence, "sequence"),
     settled_sompi: settledSompi,
     gateway_signature: shared.gateway_signature,
@@ -499,7 +569,6 @@ function parseOnchainDeliveryReceipt(value: Record<string, unknown>): DeliveryRe
   }
   return {
     ...shared,
-    scheme: RECEIPT_SCHEME,
     txid: value.txid,
     gateway_signature: shared.gateway_signature,
   };
@@ -580,6 +649,30 @@ function checkExpectedChannel(receipt: ChannelDeliveryReceipt, bind: VerifyRecei
   }
 }
 
+/** The network a receipt is bound to (v1: testnet-10, the only network v1 was issued on). */
+export function receiptNetwork(receipt: SignedReceipt): string {
+  return receipt.network ?? V1_RECEIPT_NETWORK;
+}
+
+/** Throw `ReceiptInvalid` unless the receipt is bound to `network` (and `gatewayOrigin`, when pinned). */
+export function checkReceiptNetwork(receipt: SignedReceipt, network: string, gatewayOrigin?: string): void {
+  if (!RECEIPT_NETWORKS.includes(network)) throw new ReceiptInvalid(`unsupported verifier network ${network}`);
+  const bound = receiptNetwork(receipt);
+  if (bound !== network) {
+    if (receipt.scheme === RECEIPT_SCHEME) {
+      throw new ReceiptInvalid(
+        `kasgate-receipt-v1 has no network binding and is valid on ${V1_RECEIPT_NETWORK} only, not ${network}`,
+      );
+    }
+    throw new ReceiptInvalid(`receipt network ${bound} differs from the expected network ${network}`);
+  }
+  if (gatewayOrigin !== undefined && receipt.scheme === RECEIPT_SCHEME_V2 && receipt.gateway_origin !== gatewayOrigin) {
+    throw new ReceiptInvalid(
+      `receipt gateway_origin ${String(receipt.gateway_origin)} differs from ${gatewayOrigin}`,
+    );
+  }
+}
+
 export function isChannelReceipt(receipt: SignedReceipt): receipt is ChannelDeliveryReceipt {
   return "payment_kind" in receipt;
 }
@@ -602,7 +695,10 @@ export function pickHeaderOrTrailerReceipt(
 }
 
 /**
- * Stateless kasgate-receipt-v1 check: scheme, body SHA-256, JCS, tagged hash, BIP-340.
+ * Stateless kasgate-receipt-v1 / -v2 check: scheme, network binding, body SHA-256, JCS, tagged hash, BIP-340.
+ *
+ * `bind.network` is the network the caller expects (default `kaspa:testnet-10`). A v2 receipt must carry exactly
+ * that network; a v1 receipt is accepted only on testnet-10, so a testnet receipt never verifies as a mainnet one.
  *
  * For a channel-paid receipt, `bind` must include the voucher fields and the
  * original paid request (`requestMethod`, `requestTarget`, `requestBody`).
@@ -616,6 +712,7 @@ export function verifyReceipt(
   bind: VerifyReceiptBind = {},
 ): SignedReceipt {
   const parsed = parseDeliveryReceipt(receipt);
+  checkReceiptNetwork(parsed, bind.network ?? V1_RECEIPT_NETWORK, bind.gatewayOrigin);
   const expected =
     bind.channelId !== undefined || bind.sequence !== undefined || bind.settledSompi !== undefined;
   if (expected && !isChannelReceipt(parsed)) {
@@ -650,7 +747,7 @@ export function verifyReceipt(
   }
   const pubkey = resolvePubkey(parsed, gatewayPubkey);
   const canonical = isChannelReceipt(parsed) ? canonicalChannelReceipt(parsed) : canonicalReceipt(parsed);
-  const prehash = taggedHash(RECEIPT_TAG, jcsDumps(canonical));
+  const prehash = taggedHash(receiptTag(parsed.scheme), jcsDumps(canonical));
   if (!schnorr.verify(hexToBytes(parsed.gateway_signature), prehash, pubkey)) {
     throw new ReceiptInvalid("gateway_signature is not a valid BIP-340 signature over the receipt");
   }

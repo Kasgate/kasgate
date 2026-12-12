@@ -89,8 +89,11 @@ describe("adversarial offer handling", () => {
     ).toBe(true);
   });
 
-  it("refuses construction for any network other than kaspa:testnet-10", () => {
-    expect(() => new KasGateClient(PAYER_KEY, { network: "kaspa:mainnet" })).toThrow(NetworkMismatchError);
+  it("refuses construction for any network other than kaspa:testnet-10 or kaspa:mainnet", () => {
+    expect(() => new KasGateClient(PAYER_KEY, { network: "kaspa:testnet-11" })).toThrow(NetworkMismatchError);
+    expect(() => new KasGateClient(PAYER_KEY, { network: "mainnet" })).toThrow(NetworkMismatchError);
+    const mainnet = new KasGateClient(PAYER_KEY, { network: "kaspa:mainnet", utxoProvider: { getUtxos: async () => [] } as never });
+    expect(mainnet.address).toMatch(/^kaspa:q/);
   });
 
   it("refuses a 1-sompi underpayment (price below the 0.6 KAS floor) before signing", async () => {

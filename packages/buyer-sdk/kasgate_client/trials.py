@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import time
 import uuid
 from datetime import UTC, datetime
@@ -38,6 +39,8 @@ WEBHOOK_TIMESTAMP_HEADER = "X-KasGate-Timestamp"
 WEBHOOK_EVENT_ID_HEADER = "X-KasGate-Event-Id"
 WEBHOOK_EVENT_TYPE_HEADER = "X-KasGate-Event-Type"
 WEBHOOK_DELIVERY_ID_HEADER = "X-KasGate-Delivery-Id"
+WEBHOOK_NETWORK_HEADER = "X-KasGate-Network"
+WEBHOOK_NETWORKS = frozenset({"kaspa:testnet-10", "kaspa:mainnet"})
 WEBHOOK_TIMESTAMP_TOLERANCE_SECONDS = 300
 
 
@@ -168,6 +171,27 @@ def validate_trial_challenge(
         raise InvalidChallengeError("trial challenge text does not match the request; refusing to sign it")
 
 
+def webhook_network_matches(
+    body: bytes, expected_network: str, network_header: str | None
+) -> bool:
+    """The webhook body's top-level `network` / `livemode` and the `X-KasGate-Network` header all agree with
+    `expected_network` (malformed JSON, a missing field or any disagreement is False)."""
+    if expected_network not in WEBHOOK_NETWORKS or network_header != expected_network:
+        return False
+    try:
+        envelope = json.loads(body)
+    except (ValueError, UnicodeDecodeError):
+        return False
+    if not isinstance(envelope, dict):
+        return False
+    livemode = envelope.get("livemode")
+    return (
+        envelope.get("network") == expected_network
+        and isinstance(livemode, bool)
+        and livemode is (expected_network == "kaspa:mainnet")
+    )
+
+
 def compute_webhook_signature(secret: str, timestamp: int, body: bytes) -> str:
     """Hex HMAC-SHA256 of `"<timestamp>.<raw body>"` keyed with the webhook secret (`whsec_...`, UTF-8)."""
     return hmac.new(secret.encode("utf-8"), str(timestamp).encode("ascii") + b"." + body, hashlib.sha256).hexdigest()
@@ -180,11 +204,21 @@ def verify_webhook_signature(
     *,
     tolerance_seconds: int = WEBHOOK_TIMESTAMP_TOLERANCE_SECONDS,
     now: int | None = None,
+    expected_network: str | None = None,
+    network_header: str | None = None,
 ) -> bool:
     """True when `X-KasGate-Signature` (`t=<unix>,v1=<hex>`) signs exactly `body` (the RAW request bytes, before any
     JSON parsing) with `secret` and its timestamp is within `tolerance_seconds` of now. Constant-time compare;
     reject the delivery when this is False and dedupe accepted ones on `X-KasGate-Event-Id`. For 24 h after a
-    rotate-secret the header carries a second `v1=` (the replaced secret); a match on any `v1=` is enough."""
+    rotate-secret the header carries a second `v1=` (the replaced secret); a match on any `v1=` is enough.
+
+    Cross-network replay protection: pass `expected_network` (`"kaspa:testnet-10"` or `"kaspa:mainnet"`) and the
+    delivery's `X-KasGate-Network` header as `network_header`. The signed body must then carry that top-level
+    `network`, `livemode` must be the boolean `network == "kaspa:mainnet"`, and the header must equal it."""
+    if expected_network is not None and not webhook_network_matches(
+        body, expected_network, network_header
+    ):
+        return False
     timestamp: int | None = None
     candidates: list[str] = []
     for part in signature_header.split(","):

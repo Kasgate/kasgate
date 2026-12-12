@@ -255,13 +255,17 @@ describe.skipIf(wasmPath === undefined && !onCI)("p2b channel buyer", () => {
       });
     }
 
-    it("mainnet and network offers raise ChannelNetworkError", () => {
-      expect(() => parseChannelParams(JSON.stringify(paramsBody({ network: "mainnet" })))).toThrow(ChannelNetworkError);
+    it("mainnet params parse but fail closed without the opt-in; unknown networks raise ChannelNetworkError", () => {
+      const mainnet = parseChannelParams(JSON.stringify(paramsBody({ network: "mainnet" })));
+      expect(mainnet.network).toBe("mainnet");
+      expect(() => verifyChannelParams(mainnet)).toThrow(/opt-in/);
+      expect(() => verifyChannelParams(mainnet)).toThrow(ChannelNetworkError);
       expect(() => parseChannelParams(JSON.stringify(paramsBody({ network: "kaspa:mainnet" })))).toThrow(ChannelNetworkError);
+      expect(() => parseChannelParams(JSON.stringify(paramsBody({ network: "testnet-11" })))).toThrow(ChannelNetworkError);
       expect(() => verifyChannelParams({ ...parseChannelParams(JSON.stringify(paramsBody())), treasury_address: "kaspa:qq" })).toThrow(ChannelNetworkError);
     });
 
-    it("the mainnet option is refused at construction", () => {
+    it("the mainnet option is refused at construction unless allowMainnet is set", () => {
       expect(() => primary({ network: "mainnet" })).toThrow(ChannelNetworkError);
       expect(() => primary({ network: "kaspa:mainnet" })).toThrow(ChannelNetworkError);
       expect(() => primary({ network: "testnet-11" })).toThrow(ChannelNetworkError);
@@ -689,7 +693,8 @@ describe.skipIf(wasmPath === undefined && !onCI)("p2b channel buyer", () => {
         JSON.stringify({ ...body, capacity_sompi: 600000000 }),
         JSON.stringify({ ...body, output_index: -1 }),
         JSON.stringify({ ...body, signed_tx: 5 }),
-        JSON.stringify({ ...body, params: { ...(body.params as object), network: "mainnet" } }),
+        JSON.stringify({ ...body, params: { ...(body.params as object), network: "testnet-11" } }),
+        JSON.stringify({ ...body, params: { ...(body.params as object), network: "kaspa:mainnet" } }),
       ]) {
         expect(() => parseChannelRecord(bad)).toThrow(ChannelStateError);
       }

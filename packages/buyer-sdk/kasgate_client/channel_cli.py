@@ -51,7 +51,7 @@ class _Parser(argparse.ArgumentParser):
 def build_parser() -> argparse.ArgumentParser:
     parser = _Parser(
         prog="kasgate-channel",
-        description="KasGate channel merchant tools (testnet-10).",
+        description="KasGate channel merchant tools (testnet-10; mainnet needs KASGATE_ALLOW_MAINNET=1).",
     )
     sub = parser.add_subparsers(dest="command", required=True, parser_class=_Parser)
     close = sub.add_parser(
@@ -67,7 +67,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--channel-id", required=True, help="channel id (= covenant id, 64 hex)"
     )
     close.add_argument(
-        "--network", required=True, help="testnet-10 (mainnet is refused)"
+        "--network",
+        required=True,
+        help=f"testnet-10 (mainnet is refused unless {ALLOW_MAINNET_ENV}=1 before the mainnet cutover)",
     )
     close.add_argument(
         "--gateway",

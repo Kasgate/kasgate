@@ -2,7 +2,7 @@
 
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { NETWORK_ID_TESTNET } from "./constants.js";
+import { type KasGateNetwork, NETWORK_ID, NETWORK_TESTNET } from "./constants.js";
 import { ConfigurationError, KasGateError } from "./errors.js";
 import type { UtxoEntry } from "./payment.js";
 
@@ -140,8 +140,10 @@ export function utxoFromRpc(raw: unknown): UtxoEntry {
 }
 
 export interface RpcUtxoProviderOptions {
-  /** Explicit wRPC URL; default: the public Resolver for testnet-10. */
+  /** Explicit wRPC URL; default: the public Resolver for `network`. */
   rpcUrl?: string;
+  /** `kaspa:testnet-10` (default) or `kaspa:mainnet`. */
+  network?: KasGateNetwork;
   kaspa?: KaspaWasm;
 }
 
@@ -150,10 +152,9 @@ export function createRpcUtxoProvider(options: RpcUtxoProviderOptions = {}): (ad
   return async (address) => {
     const kaspa = await loadKaspa(options.kaspa);
     await ensureWebSocket();
+    const networkId = NETWORK_ID[options.network ?? NETWORK_TESTNET];
     const rpc = new kaspa.RpcClient(
-      options.rpcUrl !== undefined
-        ? { url: options.rpcUrl, networkId: NETWORK_ID_TESTNET }
-        : { resolver: new kaspa.Resolver(), networkId: NETWORK_ID_TESTNET },
+      options.rpcUrl !== undefined ? { url: options.rpcUrl, networkId } : { resolver: new kaspa.Resolver(), networkId },
     );
     try {
       await rpc.connect();

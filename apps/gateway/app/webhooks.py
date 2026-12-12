@@ -8,6 +8,9 @@ network call on the request path except the merchant's own test-fire.
 Delivery (`WebhookDispatcher`) claims due rows with `FOR UPDATE SKIP LOCKED` and a lease, so several gateway
 replicas can run it at once and a crashed worker's rows are picked up again after the lease. Every request is a
 `POST` of the canonical JSON envelope with `X-KasGate-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, "<t>.<body>")>`;
+the envelope carries the top-level `network` (`kaspa:testnet-10` / `kaspa:mainnet`) and `livemode` (true only on
+mainnet) inside the signed body, and `X-KasGate-Network` repeats `network` so a receiver can refuse a delivery
+replayed from another network (`verify_signature(..., expected_network=, network_header=)`);
 2xx is success, anything else is retried with exponential backoff and jitter, then marked `dead` after
 `webhook_max_attempts`. The merchant can redeliver any non-delivering row.
 
@@ -58,6 +61,7 @@ from app.schemas import (
     WEBHOOK_DELIVERY_ID_HEADER,
     WEBHOOK_EVENT_ID_HEADER,
     WEBHOOK_EVENT_TYPE_HEADER,
+    WEBHOOK_NETWORK_HEADER,
     WEBHOOK_SIGNATURE_HEADER,
     WEBHOOK_TIMESTAMP_HEADER,
     WEBHOOK_TIMESTAMP_TOLERANCE_SECONDS,
@@ -79,6 +83,8 @@ MAX_WEBHOOK_BODY_BYTES: Final = 64 * 1024
 MAX_WEBHOOK_RESPONSE_BYTES: Final = 64 * 1024
 MAX_ERROR_CHARS: Final = 500
 USER_AGENT: Final = f"KasGate-Webhooks/{WEBHOOK_API_VERSION}"
+MAINNET: Final = "kaspa:mainnet"
+WEBHOOK_NETWORKS: Final = frozenset({"kaspa:testnet-10", MAINNET})
 _RANDOM = secrets.SystemRandom()
 
 
@@ -168,9 +174,17 @@ def verify_signature(
     *,
     now: int | None = None,
     tolerance_seconds: int = WEBHOOK_TIMESTAMP_TOLERANCE_SECONDS,
+    expected_network: str | None = None,
+    network_header: str | None = None,
 ) -> bool:
     """Receiver-side check (documented for merchants, used by the tests): constant-time compare of any `v1=` value
-    and a timestamp within `tolerance_seconds` of now (replay protection)."""
+    and a timestamp within `tolerance_seconds` of now (replay protection).
+
+    With `expected_network` (cross-network replay protection) the signed body must also carry exactly that top-level
+    `network`, `livemode` must be the boolean `network == "kaspa:mainnet"`, and `network_header` (the delivery's
+    `X-KasGate-Network`) must be present and equal it."""
+    if expected_network is not None and not network_matches(body, expected_network, network_header):
+        return False
     timestamp: int | None = None
     candidates: list[str] = []
     for part in header.split(","):
@@ -187,6 +201,39 @@ def verify_signature(
         return False
     expected = compute_signature(secret, timestamp, body)
     return any(hmac.compare_digest(expected, candidate) for candidate in candidates)
+
+
+def network_matches(body: bytes, expected_network: str, network_header: str | None) -> bool:
+    """The body's top-level `network` / `livemode` and the `X-KasGate-Network` header all agree with
+    `expected_network`. Malformed JSON, a missing field or any disagreement is False."""
+    if expected_network not in WEBHOOK_NETWORKS or network_header != expected_network:
+        return False
+    try:
+        envelope = json.loads(body)
+    except (ValueError, UnicodeDecodeError):
+        return False
+    if not isinstance(envelope, dict):
+        return False
+    livemode = envelope.get("livemode")
+    return (
+        envelope.get("network") == expected_network
+        and isinstance(livemode, bool)
+        and livemode is (expected_network == MAINNET)
+    )
+
+
+def network_fields(settings: Settings) -> dict[str, Any]:
+    """The envelope's top-level `network` and `livemode` for this gateway (`livemode` is true only on mainnet)."""
+    return {"network": settings.kaspa_network, "livemode": settings.kaspa_network == MAINNET}
+
+
+def delivery_envelope(payload: Mapping[str, Any], settings: Settings) -> dict[str, Any]:
+    """The envelope to sign and send. Rows queued before `network` existed are completed with this gateway's network
+    (a gateway's database only ever holds events of the network it serves), so header and body always agree."""
+    envelope = dict(payload)
+    if "network" not in envelope or "livemode" not in envelope:
+        envelope.update(network_fields(settings))
+    return envelope
 
 
 def canonical_body(payload: Mapping[str, Any]) -> bytes:
@@ -296,6 +343,7 @@ async def enqueue_event(
                 "api_version": WEBHOOK_API_VERSION,
                 "created_at": datetime.now(UTC).isoformat(),
                 "merchant_id": str(merchant_id),
+                **network_fields(get_settings()),
                 "data": dict(data),
             }
             if len(canonical_body(envelope)) > MAX_WEBHOOK_BODY_BYTES:
@@ -387,8 +435,11 @@ async def send_webhook(
     body: bytes,
     timeout_seconds: float,
     timestamp: int | None = None,
+    network: str | None = None,
 ) -> AttemptResult:
-    """POST one signed delivery. Never raises; never follows redirects; reads at most 64 KiB of the response."""
+    """POST one signed delivery. Never raises; never follows redirects; reads at most 64 KiB of the response.
+
+    `network` (the envelope's top-level `network`) is sent as `X-KasGate-Network`."""
     stamp = int(time.time()) if timestamp is None else timestamp
     headers = {
         "Content-Type": "application/json",
@@ -399,6 +450,8 @@ async def send_webhook(
         WEBHOOK_TIMESTAMP_HEADER: str(stamp),
         WEBHOOK_SIGNATURE_HEADER: signature_header(secret, stamp, body, also=previous_secrets),
     }
+    if network is not None:
+        headers[WEBHOOK_NETWORK_HEADER] = network
     try:
         async with asyncio.timeout(timeout_seconds):
             request = client.build_request("POST", url, headers=headers, content=body)
@@ -537,6 +590,7 @@ async def attempt(client: httpx.AsyncClient, claimed: ClaimedDelivery, settings:
         return AttemptResult(ok=False, status_code=None, error=str(exc), retry=False)
     stamp = int(time.time())
     current, *previous = stored.signing_secrets(stamp)
+    envelope = delivery_envelope(claimed.payload, settings)
     return await send_webhook(
         client,
         url=claimed.url,
@@ -546,8 +600,9 @@ async def attempt(client: httpx.AsyncClient, claimed: ClaimedDelivery, settings:
         delivery_id=claimed.id,
         event_id=claimed.event_id,
         event_type=claimed.event_type,
-        body=canonical_body(claimed.payload),
+        body=canonical_body(envelope),
         timeout_seconds=settings.webhook_timeout_seconds,
+        network=str(envelope["network"]),
     )
 
 

@@ -308,7 +308,13 @@ def test_response_models_ignore_unknown_fields_but_require_the_typed_ones() -> N
             {**body, "price_sompi": "60000000"}
         )  # typed: strict ints
     with pytest.raises(ValidationError):
-        ChannelParams.model_validate({**body, "network": "mainnet"})
+        ChannelParams.model_validate({**body, "network": "testnet-11"})
+    # mainnet params parse (Wave 4A) but never verify or compile without the explicit opt-in
+    mainnet = ChannelParams.model_validate({**body, "network": "mainnet"})
+    with pytest.raises(ChannelNetworkError, match="opt-in"):
+        cp.verify_params(mainnet)
+    with pytest.raises(ChannelNetworkError, match="opt-in"):
+        cp.compile_channel(mainnet, BUYER_PUB)
 
 
 def test_request_model_forbids_unknown_fields() -> None:
@@ -355,12 +361,16 @@ def test_resolve_network_guard() -> None:
         == "testnet-10"
     )
     for name in ("mainnet", "kaspa:mainnet"):
-        with pytest.raises(ChannelNetworkError, match="refused"):
+        with pytest.raises(ChannelNetworkError, match="refused.*opt-in"):
             cp.resolve_network(name)
-        with pytest.raises(ChannelNetworkError, match="no mainnet contract"):
-            cp.resolve_network(name, allow_mainnet=True)
+        assert cp.resolve_network(name, allow_mainnet=True) == "mainnet"
+    for bad in ("testnet-11", "kaspa:testnet-11", "MAINNET", ""):
+        with pytest.raises(ChannelNetworkError):
+            cp.resolve_network(bad, allow_mainnet=True)
+    assert cp.network_byte("testnet-10") == 0x02
+    assert cp.network_byte("mainnet") == 0x01
     with pytest.raises(ChannelNetworkError):
-        cp.resolve_network("testnet-11")
+        cp.network_byte("kaspa:mainnet")  # canonical names only
 
 
 def test_private_key_errors_never_echo_the_key() -> None:

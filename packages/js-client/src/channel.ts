@@ -1,4 +1,4 @@
-/** kasgate-channels-v1 protocol types and clamp helpers (testnet-10 only).
+/** kasgate-channels-v1 protocol types and clamp helpers (testnet-10; mainnet behind the `allowMainnet` opt-in).
  *
  * Parity with packages/buyer-sdk `channel_protocol.close_fee` / `closable` / `fits_capacity`
  * and `channel_chain.clamp_feerate` / `fee_mass` / `network_fee` (PRs #41, #46, #47).
@@ -22,6 +22,7 @@ import {
   FEE_MASS_SLACK,
   GRAMS_PER_BUDGET_UNIT,
   MAX_STANDARD_MASS,
+  type ChannelNetwork,
   MIN_RELAY_FEERATE,
   NETWORK_ID_TESTNET,
   PLATFORM_FEE_BPS,
@@ -30,7 +31,8 @@ import { ChannelProtocolError, ChannelTransactionError } from "./errors.js";
 
 /** Response of `GET /v1/channels/params?slug=` (`ChannelParamsOut` in the gateway). */
 export interface ChannelParams {
-  network: "testnet-10";
+  /** `testnet-10`, or `mainnet` (parsed, but refused by `verifyChannelParams` unless `allowMainnet` is set). */
+  network: ChannelNetwork;
   merchant_pubkey: string;
   treasury_address: string;
   timeout_daa: bigint;

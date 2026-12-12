@@ -1224,3 +1224,46 @@ class PaidProbe(Protocol):                        # gatekeeper.canary
 - **Request limits:** `POST /v1/gatekeeper/route` rejects `path` longer than 2048 characters and `body` larger than 65,536 UTF-8 bytes with 422. Any request larger than 131,072 bytes (declared or streamed) gets 413 `payload_too_large`.
 - **Error shape:** request validation errors answer 422 `{"error":"validation_error","message":...}` and HTTP errors answer `{"error":"not_found" | "method_not_allowed" | "payload_too_large" | "http_<status>","message":...}`. Neither echoes request input or exception detail. Trailing-slash redirects are off (`redirect_slashes=False`).
 - **Router error codes** are passed through only when raised by a `RouteError` / `SpendDeniedError` and matching `^[a-z][a-z0-9_]{0,63}$`; otherwise the answer is 502 `router_error` (or 429 `spend_guard_denied`).
+
+
+## CONTRACT Wave 4A PR-4A-3 — network binding: SDK mainnet, kasgate-receipt-v2, webhook network (additive)
+Additive; testnet-10 behaviour and every v1 artifact stay valid. Goal: nothing signed for one Kaspa network can be
+replayed on the other (testnet-10 <-> mainnet, both directions) for the four signed vectors below.
+
+| Network | id | address prefix | channel network byte | webhook `livemode` |
+| --- | --- | --- | --- | --- |
+| testnet-10 | `kaspa:testnet-10` | `kaspatest:` | `0x02` | `false` |
+| mainnet | `kaspa:mainnet` | `kaspa:` | `0x01` | `true` |
+
+- **402 payment (SDKs).** Python `KasGateClient(network=...)` and JS `new KasGateClient(key, { network })` accept both ids
+  (default testnet-10). The wallet address is derived on that network; a challenge whose `network` differs, or whose
+  `payTo` / `platformFee.feeTo` prefix is not the payer's, is refused (`NetworkMismatchError`) before anything is signed;
+  the payment builders also refuse recipients that are not on the payer's network (`TransactionBuildError`).
+- **Channels: mainnet opt-in.** One switch in both SDKs: Python `allow_mainnet: bool = False` (CLI env
+  `KASGATE_ALLOW_MAINNET=1`), JS `allowMainnet?: boolean` (default false). Without it every mainnet path
+  (`resolve_network` / `resolveChannelNetwork`, params verification, covenant compile / `renderChannelRedeem`, addresses,
+  voucher verification, `ChannelBuyer` / `ChannelMerchant`) fails closed with `ChannelNetworkError` (JS
+  `renderChannelRedeem`: `ConfigurationError`) naming the opt-in. Binding: the network byte is a `channel.sil` constructor
+  argument (so the covenant / P2SH address differ) and the first byte of the voucher digest preimage
+  (`SHA256(tag||tag||network_byte||covenant_id||u64le seq||u64le settled)`); line 2 of the signed channel-open message is
+  the network name (`testnet-10` / `mainnet`). Params, stored records and treasury addresses must be on the buyer's own
+  network. The gateway's channel code is unchanged (it already commits `ChannelNetwork` into every digest).
+- **kasgate-receipt-v2.** Same fields as v1 (on-chain/prepaid and channel `channel:<id>:<seq>` shapes) plus a signed
+  `network` (`kaspa:testnet-10` | `kaspa:mainnet`) and an optional signed `gateway_origin` (lowercase
+  `http(s)://host[:port]` of `PUBLIC_BASE_URL`, omitted when not a plain origin); `scheme: "kasgate-receipt-v2"`; tag
+  `KasGate-Receipt-v2` (BIP-340 over `tagged_hash(tag, JCS(fields))`). The gateway signs v2 by default on every network
+  except testnet-10, where v1 stays the default for compatibility (`sign_receipt(..., version=2)` forces v2).
+- **Receipt verification takes the expected network** (gateway `receipts.verify_receipt(receipt, pubkeys=, network=,
+  gateway_origin=None)`, Python `verify_receipt(..., network="kaspa:testnet-10", gateway_origin=None)`, JS
+  `verifyReceipt(r, body, key, { network, gatewayOrigin })`; the SDK clients pass their own network). v2: `network` must
+  equal it (and the origin, when pinned). v1: valid **only** for `kaspa:testnet-10`; never on mainnet. A v1 object
+  carrying `network` / `gateway_origin` is malformed (those keys would be unsigned).
+- **Webhooks.** Every envelope gains top-level `network` (the gateway's `KASPA_NETWORK`) and `livemode` (`true` only on
+  `kaspa:mainnet`), both inside the HMAC-signed body; outbox rows queued before this change are completed with the
+  gateway's network at send time. Every delivery carries `X-KasGate-Network: <network>`. Verifiers (gateway
+  `verify_signature`, Python `verify_webhook_signature`) take optional `expected_network` + `network_header`: the body
+  `network`, a boolean `livemode == (network == "kaspa:mainnet")` and the header must all equal / agree, else the
+  delivery is not verified. Without `expected_network` only the signature is checked (old receivers keep working).
+- **Tests (offline):** `apps/gateway/tests/test_cross_network_replay.py`, `packages/buyer-sdk/tests/test_cross_network.py`,
+  `packages/js-client/tests/cross-network.test.ts` (gateway-signed v1/v2 receipt vectors, Python voucher / open-digest
+  / covenant vectors shared with JS).

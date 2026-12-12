@@ -293,21 +293,21 @@ async def test_the_key_never_leaves_the_machine(env: Env) -> None:
 
 def test_merchant_constructor_guards(tmp_path: Path) -> None:
     for name in ("mainnet", "kaspa:mainnet"):
-        with pytest.raises(ChannelNetworkError, match="refused"):
+        with pytest.raises(ChannelNetworkError, match="refused.*opt-in"):
             ChannelMerchant(
                 "http://gw",
                 API_KEY,
                 merchant_private_key_hex=MERCHANT_KEY,
                 network=name,
             )
-        with pytest.raises(ChannelNetworkError, match="no mainnet contract"):
-            ChannelMerchant(
-                "http://gw",
-                API_KEY,
-                merchant_private_key_hex=MERCHANT_KEY,
-                network=name,
-                allow_mainnet=True,
-            )
+        opted_in = ChannelMerchant(
+            "http://gw",
+            API_KEY,
+            merchant_private_key_hex=MERCHANT_KEY,
+            network=name,
+            allow_mainnet=True,
+        )
+        assert opted_in.network == "mainnet"
     with pytest.raises(ConfigurationError):
         ChannelMerchant("http://gw", API_KEY)
     with pytest.raises(ConfigurationError):
@@ -472,9 +472,18 @@ def test_cli_rejects_bad_channel_ids_and_mainnet(
     monkeypatch.setenv("KASGATE_API_KEY", API_KEY)
     assert cli.main(["close", "--channel-id", CID, "--network", "mainnet"]) == 3
     assert "refused" in capsys.readouterr().err
+    # With the opt-in the guard passes the network through; stop before any I/O (no gateway is contacted).
+    seen: dict[str, object] = {}
+
+    class StopBeforeIO:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            seen.update(kwargs)
+            raise ChannelStateError("stopped before any I/O")
+
+    monkeypatch.setattr(cli, "ChannelMerchant", StopBeforeIO)
     monkeypatch.setenv("KASGATE_ALLOW_MAINNET", "1")
-    assert cli.main(["close", "--channel-id", CID, "--network", "mainnet"]) == 3
-    assert "no mainnet contract" in capsys.readouterr().err
+    assert cli.main(["close", "--channel-id", CID, "--network", "mainnet"]) == 1
+    assert seen["network"] == "mainnet" and seen["allow_mainnet"] is True
 
 
 def test_cli_console_script_is_declared() -> None:

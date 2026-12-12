@@ -1,4 +1,4 @@
-"""Chain access and transaction builders for kasgate-channels-v1 (testnet-10): fund, close, refund.
+"""Chain access and transaction builders for kasgate-channels-v1 (testnet-10; mainnet opt-in): fund, close, refund.
 
 Mirrors the transactions that were accepted on TN10 by the research harness: the funding transaction binds output 0
 to a new covenant (genesis group authorized by input 0), a close/refund spends the channel UTXO with the covenant's
@@ -28,7 +28,6 @@ from .channel_protocol import (
     compile_channel,
     p2pk_spk,
     p2sh_spk_object,
-    redeem_script,
     xonly_pubkey_hex,
 )
 from .constants import DEFAULT_MAX_NETWORK_FEE_SOMPI, DEFAULT_MIN_CHANGE_SOMPI
@@ -75,19 +74,29 @@ class ChannelChain(Protocol):
 
 
 class KaspaRpcChain:
-    """wRPC implementation (public resolver unless `rpc_url`), verified to be on testnet-10 before first use."""
+    """wRPC implementation (public resolver unless `rpc_url`), verified to be on `network` before first use.
+
+    `network` is a canonical channel network (`testnet-10` default, or `mainnet` already resolved through
+    `resolve_network(..., allow_mainnet=True)`)."""
 
     def __init__(
-        self, rpc_url: str | None = None, connect_timeout_ms: int = 10_000
+        self,
+        rpc_url: str | None = None,
+        connect_timeout_ms: int = 10_000,
+        *,
+        network: str = NETWORK_ID,
     ) -> None:
+        if network not in ("testnet-10", "mainnet"):
+            raise RpcError(f"unsupported channel network {network!r}")
         self._rpc_url = rpc_url
         self._timeout = connect_timeout_ms
+        self._network = network
         self._rpc: Any = None
 
     async def _client(self) -> Any:
         if self._rpc is not None:
             return self._rpc
-        network_id = kaspa.NetworkId(NETWORK_ID)
+        network_id = kaspa.NetworkId(self._network)
         rpc: Any = (
             kaspa.RpcClient(url=self._rpc_url, network_id=network_id)
             if self._rpc_url
@@ -100,10 +109,10 @@ class KaspaRpcChain:
             info = await rpc.get_server_info()
         except Exception as exc:
             raise RpcError(f"cannot connect to a Kaspa node: {exc}") from exc
-        if str(info.get("networkId")) != NETWORK_ID:
+        if str(info.get("networkId")) != self._network:
             with contextlib.suppress(Exception):
                 await rpc.disconnect()
-            raise RpcError("refusing to continue: the node is not on testnet-10")
+            raise RpcError(f"refusing to continue: the node is not on {self._network}")
         self._rpc = rpc
         return rpc
 
@@ -211,6 +220,8 @@ def _input(
 
 
 def _network_id() -> Any:
+    # Mass parameters (KIP-9 storage mass, compute mass) are identical on testnet-10 and mainnet, so the testnet-10
+    # id is used for mass only; the network of a transaction is bound by its addresses and the covenant network byte.
     return kaspa.NetworkId(NETWORK_ID)
 
 
@@ -414,10 +425,15 @@ def build_refund_tx(
     feerate: int,
     *,
     max_network_fee_sompi: int = DEFAULT_MAX_NETWORK_FEE_SOMPI,
+    allow_mainnet: bool = False,
 ) -> RefundPlan:
-    """Single output to the buyer; the input's relative lock (`sequence = timeout_daa`) is what `ageDaa` checks."""
-    redeem = redeem_script(params, xonly_pubkey_hex(buyer_key))
-    compiled = compile_channel(params, xonly_pubkey_hex(buyer_key))
+    """Single output to the buyer; the input's relative lock (`sequence = timeout_daa`) is what `ageDaa` checks.
+
+    Mainnet params need `allow_mainnet` (fails closed otherwise)."""
+    compiled = compile_channel(
+        params, xonly_pubkey_hex(buyer_key), allow_mainnet=allow_mainnet
+    )
+    redeem = bytes(compiled.bytecode)
     capacity = entry_amount(channel_entry)
     out_spk = kaspa.pay_to_address_script(kaspa.Address(refund_address))
     push = _redeem_push(redeem)
@@ -484,6 +500,8 @@ def build_close_tx(
     params: ChannelParams,
     merchant_key: kaspa.PrivateKey,
     feerate: int,
+    *,
+    allow_mainnet: bool = False,
 ) -> ClosePlan:
     """The close the covenant accepts: out 0 merchant `settled - fee`, out 1 treasury `fee`, and, when
     `capacity - settled - max_miner_fee >= 0.2 KAS`, out 2 buyer change `>= remainder - max_miner_fee`; otherwise
@@ -509,7 +527,7 @@ def build_close_tx(
         raise ChannelProtocolError(
             "the merchant key does not match the channel's merchant_pubkey"
         )
-    compiled = compile_channel(params, channel.buyer_pubkey)
+    compiled = compile_channel(params, channel.buyer_pubkey, allow_mainnet=allow_mainnet)
     redeem = bytes(compiled.bytecode)
     push = _redeem_push(redeem)
     seller_spk = spk_object(p2pk_spk(merchant_pub))

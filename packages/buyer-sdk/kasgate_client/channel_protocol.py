@@ -1,10 +1,17 @@
-"""kasgate-channels-v1 protocol pieces shared by the buyer and the merchant helper (testnet-10 only).
+"""kasgate-channels-v1 protocol pieces shared by the buyer and the merchant helper.
+
+Networks: `testnet-10` (network byte 0x02, `kaspatest:` addresses) is the default. `mainnet` (network byte 0x01,
+`kaspa:` addresses) is gated behind an explicit opt-in (`allow_mainnet=True`, or `KASGATE_ALLOW_MAINNET=1` for the
+`kasgate-channel` CLI) until the mainnet cutover: without it every helper that resolves a network, verifies params or
+compiles a covenant fails closed with `ChannelNetworkError`. The network byte is part of both the covenant constructor and
+the voucher digest, so a voucher signed for one network never verifies against the other.
 
 Built exactly to `docs/CONTRACTS.md` (channels-v1) and `/workspace/kasgate-channels-v1.md`:
 
 * the pinned covenant source (`channel.sil`, sha256 `SOURCE_SHA256`) is bundled and compiled locally with the
   `kaspa==2.1.0` SilverScript compiler; constructor arguments are
-  `(buyer, merchant, treasury_spk, network=0x02, timeout_daa, max_miner_fee_sompi)`;
+  `(buyer, merchant, treasury_spk, network, timeout_daa, max_miner_fee_sompi)` with `network` 0x02 (testnet-10) or
+  0x01 (mainnet, opt-in);
 * voucher digest = ``SHA256(TAG_HASH || TAG_HASH || network || covenant_id || u64le(sequence) || u64le(settled))``
   with ``TAG_HASH = SHA256("KasGate-Channel-Voucher-v1")``, signed with BIP-340 by the buyer key; `settled` is at most
   ``MAX_FEE_BASE_SOMPI`` (so ``settled * 15 + 999`` fits int64 in the script) and `covenant_id` is never all zero;
@@ -49,7 +56,7 @@ COMPILER_VERSION: Final = (
 VOUCHER_TAG: Final = "KasGate-Channel-Voucher-v1"
 OPEN_TAG: Final = "KasGate-Channel-Open-v1"
 OPEN_DOMAIN: Final = "kasgate-channel-open-v1"
-OPEN_NETWORK_LINE: Final = "testnet-10"
+OPEN_NETWORK_LINE: Final = "testnet-10"  # the testnet-10 line; see `open_network_line`
 HEADER_CHANNEL_VOUCHER: Final = "X-KasGate-Channel-Voucher"
 CHANNEL_SCHEME: Final = "kasgate-channel-v1"
 CHANNEL_REJECTED: Final = "channel_payment_rejected"
@@ -72,6 +79,18 @@ REFUND_DISPATCH_TAG: Final = bytes.fromhex("17a2027b")
 TESTNET_NAMES: Final = frozenset({"testnet-10", "kaspa:testnet-10"})
 MAINNET_NAMES: Final = frozenset({"mainnet", "kaspa:mainnet"})
 
+ChannelNetwork = Literal["testnet-10", "mainnet"]
+NETWORK_BYTES: Final[dict[str, int]] = {
+    "testnet-10": NETWORK_BYTE_TESTNET,
+    "mainnet": NETWORK_BYTE_MAINNET,
+}
+ADDRESS_PREFIXES: Final[dict[str, str]] = {"testnet-10": "kaspatest", "mainnet": "kaspa"}
+ADDRESS_NETWORK_TYPES: Final[dict[str, str]] = {"testnet-10": "testnet", "mainnet": "mainnet"}
+MAINNET_OPT_IN_HINT: Final = (
+    "mainnet channels require an explicit opt-in until the mainnet cutover "
+    "(allow_mainnet=True, or KASGATE_ALLOW_MAINNET=1 for the kasgate-channel CLI)"
+)
+
 SLUG_RE: Final = re.compile(
     r"^[a-z0-9](?:[a-z0-9-]{1,62}[a-z0-9])$"
 )  # the gateway's SLUG_RE
@@ -84,23 +103,34 @@ PositiveSompi = Annotated[StrictInt, Field(gt=0, le=MAX_SCRIPT_INT)]
 PositiveSettledSompi = Annotated[StrictInt, Field(gt=0, le=MAX_FEE_BASE_SOMPI)]
 
 
-def resolve_network(
-    network: str, *, allow_mainnet: bool = False
-) -> Literal["testnet-10"]:
-    """Mainnet is refused unless explicitly allowed, and even then channels-v1 only exists on testnet-10."""
+def resolve_network(network: str, *, allow_mainnet: bool = False) -> ChannelNetwork:
+    """The canonical channel network name (`testnet-10` or `mainnet`).
+
+    Mainnet fails closed with `ChannelNetworkError` unless `allow_mainnet` is set; any other name is unsupported."""
     if network in MAINNET_NAMES:
         if not allow_mainnet:
-            raise ChannelNetworkError(
-                "mainnet is refused: kasgate-channels-v1 exists on testnet-10 only (there is no mainnet contract)"
-            )
-        raise ChannelNetworkError(
-            "kasgate-channels-v1 has no mainnet contract: the gateway only serves testnet-10"
-        )
+            raise ChannelNetworkError(f"mainnet is refused: {MAINNET_OPT_IN_HINT}")
+        return "mainnet"
     if network not in TESTNET_NAMES:
         raise ChannelNetworkError(
-            f"unsupported network {network!r}; channels-v1 supports testnet-10"
+            f"unsupported network {network!r}; channels-v1 supports testnet-10 (and mainnet with opt-in)"
         )
     return "testnet-10"
+
+
+def network_byte(network: str) -> int:
+    """Covenant / voucher network byte of a canonical channel network (0x02 testnet-10, 0x01 mainnet)."""
+    try:
+        return NETWORK_BYTES[network]
+    except KeyError:
+        raise ChannelNetworkError(f"unsupported channel network {network!r}") from None
+
+
+def open_network_line(network: str) -> str:
+    """Second line of the signed channel-open message: the canonical network name."""
+    if network not in NETWORK_BYTES:
+        raise ChannelNetworkError(f"unsupported channel network {network!r}")
+    return network
 
 
 # ----------------------------------------------------------------------------------------------- models
@@ -111,7 +141,7 @@ class ChannelParams(BaseModel):
 
     model_config = ConfigDict(extra="ignore", frozen=True)
 
-    network: Literal["testnet-10"]
+    network: ChannelNetwork
     merchant_pubkey: Hex32
     treasury_address: StrictStr
     timeout_daa: PositiveSompi
@@ -153,8 +183,11 @@ class ChannelOpenRequest(BaseModel):
         capacity_sompi: int,
         merchant_pubkey: str | None = None,
         expected_price_sompi: int | None = None,
+        network: ChannelNetwork = "testnet-10",
     ) -> ChannelOpenRequest:
-        """The request with `buyer_sig` computed over exactly the fields it carries (including `merchant_pubkey`)."""
+        """The request with `buyer_sig` computed over exactly the fields it carries (including `merchant_pubkey`).
+
+        `network` is the signed network line (the gateway only accepts the network it serves)."""
         if xonly_pubkey_hex(key) != buyer_pubkey:
             raise ChannelProtocolError(
                 "buyer_pubkey is not the public key of the signing key"
@@ -166,6 +199,7 @@ class ChannelOpenRequest(BaseModel):
             buyer_pubkey,
             capacity_sompi,
             merchant_pubkey,
+            network=network,
         )
         return cls(
             slug=slug,
@@ -314,12 +348,39 @@ def voucher_digest(
     network_byte: int = NETWORK_BYTE_TESTNET,
 ) -> bytes:
     """Tagged hash (BIP-340 construction) that the buyer signs and the covenant checks with CSFS."""
+    if network_byte not in (NETWORK_BYTE_TESTNET, NETWORK_BYTE_MAINNET):
+        raise ChannelNetworkError(f"unsupported channel network byte {network_byte:#04x}")
     tag_hash = hashlib.sha256(VOUCHER_TAG.encode("ascii")).digest()
     return hashlib.sha256(
         tag_hash
         + tag_hash
         + voucher_message(network_byte, covenant_id, sequence, settled_sompi)
     ).digest()
+
+
+def verify_voucher(
+    voucher: Voucher,
+    buyer_pubkey_hex: str,
+    *,
+    network: str = "testnet-10",
+    allow_mainnet: bool = False,
+) -> bool:
+    """True when `voucher.sig` is the buyer's BIP-340 signature of the voucher digest on `network`.
+
+    The network byte is inside the digest, so a testnet-10 voucher never verifies against mainnet (and vice versa).
+    Mainnet needs `allow_mainnet` (fails closed with `ChannelNetworkError` otherwise)."""
+    from .receipt import schnorr_verify
+
+    resolved = resolve_network(network, allow_mainnet=allow_mainnet)
+    if _HEX32_RE.fullmatch(buyer_pubkey_hex) is None:
+        raise ChannelProtocolError("buyer_pubkey must be 64 lowercase hex characters")
+    digest = voucher_digest(
+        bytes.fromhex(voucher.covenant_id),
+        voucher.sequence,
+        voucher.settled_sompi,
+        network_byte(resolved),
+    )
+    return schnorr_verify(bytes.fromhex(buyer_pubkey_hex), digest, bytes.fromhex(voucher.sig))
 
 
 def channel_open_message(
@@ -329,9 +390,11 @@ def channel_open_message(
     buyer_pubkey: str,
     capacity_sompi: int,
     merchant_pubkey: str | None = None,
+    *,
+    network: ChannelNetwork = "testnet-10",
 ) -> bytes:
     """Message signed by the buyer to register a channel (`POST /v1/channels` `buyer_sig`): eight lines joined by LF,
-    no trailing LF: `kasgate-channel-open-v1`, `testnet-10`, slug, funding_txid, output_index (decimal), buyer_pubkey,
+    no trailing LF: `kasgate-channel-open-v1`, the network (`testnet-10` or `mainnet`), slug, funding_txid, output_index (decimal), buyer_pubkey,
     capacity_sompi (decimal) and merchant_pubkey (64 lowercase hex exactly as the request sends it, or an EMPTY line
     when the request carries none). Every field is validated so that no value can contain an LF."""
     if not isinstance(slug, str) or SLUG_RE.fullmatch(slug) is None:
@@ -360,7 +423,7 @@ def channel_open_message(
             raise ChannelProtocolError(f"{name} must be an integer in {low}..{high}")
     lines = (
         OPEN_DOMAIN,
-        OPEN_NETWORK_LINE,
+        open_network_line(network),
         slug,
         funding_txid,
         str(output_index),
@@ -378,6 +441,8 @@ def channel_open_digest(
     buyer_pubkey: str,
     capacity_sompi: int,
     merchant_pubkey: str | None = None,
+    *,
+    network: ChannelNetwork = "testnet-10",
 ) -> bytes:
     """`SHA256(SHA256(tag) || SHA256(tag) || message)` with tag `KasGate-Channel-Open-v1` (same construction as
     `voucher_digest`; the distinct tag keeps open signatures and vouchers apart)."""
@@ -392,6 +457,7 @@ def channel_open_digest(
             buyer_pubkey,
             capacity_sompi,
             merchant_pubkey,
+            network=network,
         )
     ).digest()
 
@@ -480,9 +546,21 @@ def spk_bytes_of_address(address: str) -> bytes:
 
 
 def verify_params(
-    params: ChannelParams, *, expected_voucher_tag: str = VOUCHER_TAG
+    params: ChannelParams,
+    *,
+    expected_voucher_tag: str = VOUCHER_TAG,
+    network: str | None = None,
+    allow_mainnet: bool = False,
 ) -> None:
-    """Refuse anything that differs from the pinned contract before a single sompi is committed."""
+    """Refuse anything that differs from the pinned contract before a single sompi is committed.
+
+    Mainnet params fail closed unless `allow_mainnet`; with `network` set the params must be for exactly that network
+    (a client configured for one network never accepts params, and so never compiles a covenant, for the other)."""
+    resolve_network(params.network, allow_mainnet=allow_mainnet)
+    if network is not None and resolve_network(network, allow_mainnet=allow_mainnet) != params.network:
+        raise ChannelNetworkError(
+            f"gateway channel params are for {params.network}; this client is configured for {network}"
+        )
     if params.source_sha256 != SOURCE_SHA256:
         raise ChannelProtocolError(
             "gateway source_sha256 differs from the pinned channel.sil"
@@ -502,8 +580,9 @@ def verify_params(
         raise ChannelProtocolError(
             "gateway max_miner_fee_sompi differs from the contract"
         )
-    if not params.treasury_address.startswith("kaspatest:"):
-        raise ChannelProtocolError("treasury_address is not a kaspatest: address")
+    prefix = ADDRESS_PREFIXES[params.network]
+    if not params.treasury_address.startswith(f"{prefix}:"):
+        raise ChannelProtocolError(f"treasury_address is not a {prefix}: address")
 
 
 @lru_cache(maxsize=256)
@@ -513,6 +592,7 @@ def _compile(
     treasury_spk: bytes,
     timeout_daa: int,
     max_miner_fee: int,
+    network_byte_value: int = NETWORK_BYTE_TESTNET,
 ) -> Any:
     from kaspa.experimental import silverscript
 
@@ -520,16 +600,18 @@ def _compile(
         buyer,
         merchant,
         treasury_spk,
-        bytes([NETWORK_BYTE_TESTNET]),
+        bytes([network_byte_value]),
         timeout_daa,
         max_miner_fee,
     ]
     return silverscript.compile(load_source(), constructor)
 
 
-def compile_channel(params: ChannelParams, buyer_pubkey_hex: str) -> Any:
-    """The compiled covenant for `(buyer, params)`; deterministic, cached."""
-    verify_params(params)
+def compile_channel(
+    params: ChannelParams, buyer_pubkey_hex: str, *, allow_mainnet: bool = False
+) -> Any:
+    """The compiled covenant for `(buyer, params)` on `params.network`; deterministic, cached. Mainnet needs `allow_mainnet`."""
+    verify_params(params, allow_mainnet=allow_mainnet)
     try:
         return _compile(
             bytes.fromhex(buyer_pubkey_hex),
@@ -537,6 +619,7 @@ def compile_channel(params: ChannelParams, buyer_pubkey_hex: str) -> Any:
             spk_bytes_of_address(params.treasury_address),
             params.timeout_daa,
             params.max_miner_fee_sompi,
+            network_byte(params.network),
         )
     except ChannelProtocolError:
         raise
@@ -546,8 +629,12 @@ def compile_channel(params: ChannelParams, buyer_pubkey_hex: str) -> Any:
         ) from exc
 
 
-def redeem_script(params: ChannelParams, buyer_pubkey_hex: str) -> bytes:
-    return bytes(compile_channel(params, buyer_pubkey_hex).bytecode)
+def redeem_script(
+    params: ChannelParams, buyer_pubkey_hex: str, *, allow_mainnet: bool = False
+) -> bytes:
+    return bytes(
+        compile_channel(params, buyer_pubkey_hex, allow_mainnet=allow_mainnet).bytecode
+    )
 
 
 def _bin(data: bytes) -> Any:
@@ -565,14 +652,29 @@ def spk_bytes(spk: Any) -> bytes:
     return int(spk.version).to_bytes(2, "big") + bytes.fromhex(str(spk.script))
 
 
-def expected_script_public_key(params: ChannelParams, buyer_pubkey_hex: str) -> bytes:
+def expected_script_public_key(
+    params: ChannelParams, buyer_pubkey_hex: str, *, allow_mainnet: bool = False
+) -> bytes:
     """P2SH script public key (u16 BE version || script) of the channel; the gateway requires an exact match."""
-    return spk_bytes(p2sh_spk_object(redeem_script(params, buyer_pubkey_hex)))
+    return spk_bytes(
+        p2sh_spk_object(
+            redeem_script(params, buyer_pubkey_hex, allow_mainnet=allow_mainnet)
+        )
+    )
 
 
-def channel_address(params: ChannelParams, buyer_pubkey_hex: str) -> str:
-    spk = p2sh_spk_object(redeem_script(params, buyer_pubkey_hex))
-    return str(kaspa.address_from_script_public_key(spk, "testnet").to_string())
+def channel_address(
+    params: ChannelParams, buyer_pubkey_hex: str, *, allow_mainnet: bool = False
+) -> str:
+    """P2SH address of the channel (`kaspatest:p…` on testnet-10, `kaspa:p…` on mainnet)."""
+    spk = p2sh_spk_object(
+        redeem_script(params, buyer_pubkey_hex, allow_mainnet=allow_mainnet)
+    )
+    return str(
+        kaspa.address_from_script_public_key(
+            spk, ADDRESS_NETWORK_TYPES[params.network]
+        ).to_string()
+    )
 
 
 def spk_hex_of_entry(value: Any) -> str:

@@ -38,20 +38,22 @@ def main() -> None:
     print(f"wrote {SRC}")
 
 
-_TS = '''/** Channel redeem-script renderer for the locked kasgate-channels-v1 `channel.sil` (testnet-10 only).
+_TS = '''/** Channel redeem-script renderer for the locked kasgate-channels-v1 `channel.sil` (testnet-10; mainnet behind an explicit opt-in).
  *
  * PARTS is generated from `scripts/channel-template.json` by `scripts/gen-channel-script.py`. Do not edit it by hand.
  * The compiled script is a fixed 334-byte skeleton with the six constructor arguments spliced in as pushes;
  * JS does not need a SilverScript compiler. Byte-identical to `silverc` (silverscript-lang 1.0.2 @7eb0463) and to
  * kaspa 2.1.0's bundled SilverScript for source_sha256 {source_sha256}.
  *
- * This module refuses anything but testnet-10: `network` must be 0x02 and P2SH addresses use the `kaspatest:` prefix.
+ * Network byte 0x02 (testnet-10, `kaspatest:` P2SH) is the default; 0x01 (mainnet, `kaspa:`) is refused unless the
+ * caller passes `{{ allowMainnet: true }}` (fails closed with `ConfigurationError` otherwise).
  * The JS caller must still supply the gateway-pinned `treasury_spk`, `timeoutDaa` (864000) and `maxMinerFee` (2_000_000)
  * from `ChannelParams`; only `buyer` and `seller` vary per channel.
  */
 import {{ blake2b }} from "@noble/hashes/blake2.js";
 import {{ bytesToHex }} from "@noble/hashes/utils.js";
 import {{
+  CHANNEL_NETWORK_BYTE_MAINNET,
   CHANNEL_NETWORK_BYTE_TESTNET,
   CHANNEL_SOURCE_SHA256,
   ADDRESS_PREFIX_TESTNET,
@@ -71,7 +73,7 @@ export interface ChannelRedeemArgs {{
   seller: Uint8Array;
   /** Serialized treasury script public key: u16 big-endian version || script (36 bytes for a P2PK treasury). */
   treasurySpk: Uint8Array;
-  /** Network byte; must be `CHANNEL_NETWORK_BYTE_TESTNET` (0x02). Mainnet 0x01 is refused. */
+  /** Network byte: `CHANNEL_NETWORK_BYTE_TESTNET` (0x02), or `CHANNEL_NETWORK_BYTE_MAINNET` (0x01) with `allowMainnet`. */
   network: number;
   /** Relative refund timeout in DAA score units, 0 <= v < 2**32 (gateway pins 864000). */
   timeoutDaa: bigint;
@@ -164,13 +166,24 @@ function requireMaxMinerFee(value: unknown): bigint {{
   return value;
 }}
 
-/** Render the channel redeem script. Throws if the arguments are illegal or not testnet-10. */
-export function renderChannelRedeem(args: ChannelRedeemArgs): Uint8Array {{
+export interface RenderChannelRedeemOptions {{
+  /** Opt in to the mainnet network byte 0x01. Default false: mainnet is refused. */
+  allowMainnet?: boolean;
+}}
+
+/** Render the channel redeem script. Throws if the arguments are illegal, or mainnet without `allowMainnet`. */
+export function renderChannelRedeem(args: ChannelRedeemArgs, options: RenderChannelRedeemOptions = {{}}): Uint8Array {{
   const buyer = requireBytes("buyer", args.buyer, 32);
   const seller = requireBytes("seller", args.seller, 32);
   const treasurySpk = requireTreasurySpk(args.treasurySpk);
-  if (!Number.isInteger(args.network) || args.network !== CHANNEL_NETWORK_BYTE_TESTNET) {{
-    throw new ConfigurationError("channel scripts are testnet-10 only (network byte 0x02)");
+  if (args.network === CHANNEL_NETWORK_BYTE_MAINNET) {{
+    if (options.allowMainnet !== true) {{
+      throw new ConfigurationError(
+        "mainnet channel scripts (network byte 0x01) require an explicit opt-in (allowMainnet: true)",
+      );
+    }}
+  }} else if (!Number.isInteger(args.network) || args.network !== CHANNEL_NETWORK_BYTE_TESTNET) {{
+    throw new ConfigurationError("channel network byte must be 0x02 (testnet-10) or 0x01 (mainnet, opt-in)");
   }}
   const timeoutDaa = requireTimeoutDaa(args.timeoutDaa);
   const maxMinerFee = requireMaxMinerFee(args.maxMinerFee);
@@ -205,7 +218,7 @@ export function p2shScriptPublicKeyHex(redeem: Uint8Array): string {{
   return `0000aa20${{bytesToHex(blake2b(redeem, {{ dkLen: 32 }}))}}87`;
 }}
 
-/** Kaspa P2SH address (`kaspatest:p…`, version 8) of a redeem script. Mainnet / `kaspa:` is refused. */
+/** Kaspa P2SH address (version 8) of a redeem script: `kaspatest:p…` by default, `kaspa:p…` with `prefix = "kaspa:"`. */
 export function p2shAddress(redeem: Uint8Array, prefix = `${{ADDRESS_PREFIX_TESTNET}}:`): string {{
   return addressFromPayload(prefix, ADDRESS_VERSION_SCRIPT_HASH, blake2b(redeem, {{ dkLen: 32 }}));
 }}

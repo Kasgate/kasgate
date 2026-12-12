@@ -6,8 +6,11 @@ import {
   DEFAULT_MIN_OUTPUT_SOMPI,
   DEFAULT_UTXO_QUARANTINE_MS,
   GATEWAY_MAX_RAW_TX_CHARS,
+  type KasGateNetwork,
   MAX_INPUT_ADDRESSES,
-  NETWORK_ID_TESTNET,
+  NETWORK_ID,
+  NETWORK_TYPE,
+  networkOfAddress,
 } from "./constants.js";
 import {
   DustChangeError,
@@ -179,12 +182,13 @@ async function plan(
   params: BuildPaymentParams,
   payload: Uint8Array,
 ): Promise<WasmPendingTransaction[]> {
+  const network = payerNetwork(key, params);
   const privateKey = new kaspa.PrivateKey(key.exportSecretHex());
-  const payer = privateKey.toAddress("testnet");
+  const payer = privateKey.toAddress(NETWORK_TYPE[network]);
   const generator = new kaspa.Generator({
     entries: entries.map((entry) => wasmEntry(entry, key.address, key.script)),
     changeAddress: payer,
-    networkId: NETWORK_ID_TESTNET,
+    networkId: NETWORK_ID[network],
     outputs: [
       { address: params.payTo, amount: params.merchantSompi },
       { address: params.feeTo, amount: params.feeSompi },
@@ -198,6 +202,22 @@ async function plan(
     if (pending.length > MAX_PLANNED_TRANSACTIONS) break;
   }
   return pending;
+}
+
+/** The payer's network (from its address prefix). `payTo` and `feeTo` must be on the same network: a payment is
+ * never built across networks (e.g. a testnet-10 wallet paying a `kaspa:` challenge, or the reverse). */
+export function payerNetwork(key: Pick<BuyerKey, "address">, params: Pick<BuildPaymentParams, "payTo" | "feeTo">): KasGateNetwork {
+  const network = networkOfAddress(key.address);
+  if (network === undefined) throw new TransactionBuildError(`unsupported payer address ${key.address}`);
+  for (const [label, address] of [
+    ["payTo", params.payTo],
+    ["feeTo", params.feeTo],
+  ] as const) {
+    if (networkOfAddress(address) !== network) {
+      throw new TransactionBuildError(`${label} ${address} is not on the payer's network ${network}; refusing to build`);
+    }
+  }
+  return network;
 }
 
 function changeOf(item: WasmPendingTransaction): bigint {

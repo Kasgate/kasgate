@@ -28,10 +28,12 @@ import {
 import {
   type ChannelOpenIn,
   type VerifiedChannelParams,
+  type VerifyChannelParamsOptions,
   channelOpenIn,
   parseChannelOpenAnswer,
   parseChannelParams,
   parseRecordedChannelEcho,
+  channelNetworkByte,
   resolveChannelNetwork,
   serializeChannelOpenIn,
   signChannelOpenIn,
@@ -42,7 +44,8 @@ import { p2shAddress, p2shScriptPublicKeyHex, renderChannelRedeem } from "./chan
 import {
   CHANNELS_PARAMS_PATH,
   CHANNELS_PATH,
-  CHANNEL_NETWORK_BYTE_TESTNET,
+  CHANNEL_ADDRESS_PREFIXES,
+  type ChannelNetwork,
   CHANNEL_OPEN_RETRIES,
   CHANNEL_OPEN_RETRY_MS,
   DEFAULT_MAX_NETWORK_FEE_SOMPI,
@@ -81,8 +84,13 @@ export interface ChannelBuyerOptions {
   maxNetworkFeeSompi?: bigint;
   /** Pin the gateway treasury address; params naming any other treasury are refused. */
   expectedTreasuryAddress?: string;
-  /** `testnet-10` (default). Mainnet is refused. */
+  /** `testnet-10` (default) or `mainnet` (only with `allowMainnet: true`). */
   network?: string;
+  /**
+   * Opt in to mainnet channels (Python `allow_mainnet=True`). Default false: `network: "mainnet"` fails closed with
+   * `ChannelNetworkError`. Only the network the buyer was constructed for is ever accepted from params or the store.
+   */
+  allowMainnet?: boolean;
   /** Loaded Kaspa WASM SDK (v2.1.0+); default: `KASPA_WASM_PATH`. */
   kaspa?: KaspaChannelWasm;
   fetch?: ChannelFetch;
@@ -101,20 +109,31 @@ export interface ChannelAddress {
 
 const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Render the redeem script of verified params for one buyer and derive its P2SH script public key and address. */
-export function deriveChannelAddress(verified: VerifiedChannelParams, buyerPubkey: Uint8Array): ChannelAddress {
-  const redeem = renderChannelRedeem({
-    buyer: buyerPubkey,
-    seller: verified.merchantPubkey,
-    treasurySpk: verified.treasurySpk,
-    network: CHANNEL_NETWORK_BYTE_TESTNET,
-    timeoutDaa: verified.params.timeout_daa,
-    maxMinerFee: verified.params.max_miner_fee_sompi,
-  });
+/**
+ * Render the redeem script of verified params for one buyer and derive its P2SH script public key and address on the
+ * params' network (network byte 0x02 / `kaspatest:`, or 0x01 / `kaspa:` which needs `allowMainnet`).
+ */
+export function deriveChannelAddress(
+  verified: VerifiedChannelParams,
+  buyerPubkey: Uint8Array,
+  options: { allowMainnet?: boolean } = {},
+): ChannelAddress {
+  const network = resolveChannelNetwork(String(verified.params.network), options);
+  const redeem = renderChannelRedeem(
+    {
+      buyer: buyerPubkey,
+      seller: verified.merchantPubkey,
+      treasurySpk: verified.treasurySpk,
+      network: channelNetworkByte(network),
+      timeoutDaa: verified.params.timeout_daa,
+      maxMinerFee: verified.params.max_miner_fee_sompi,
+    },
+    { allowMainnet: options.allowMainnet === true },
+  );
   return {
     redeem,
     scriptPublicKey: { version: 0, script: p2shScriptPublicKeyHex(redeem).slice(4) },
-    address: p2shAddress(redeem),
+    address: p2shAddress(redeem, `${CHANNEL_ADDRESS_PREFIXES[network]}:`),
   };
 }
 
@@ -205,16 +224,20 @@ export class ChannelBuyer {
   readonly #fetch: ChannelFetch;
   readonly #sleep: (ms: number) => Promise<void>;
   readonly #buyerPubkeyHex: string;
+  readonly #network: ChannelNetwork;
+  readonly #allowMainnet: boolean;
   #kaspa: KaspaChannelWasm | undefined;
   #busy = false;
 
   constructor(options: ChannelBuyerOptions) {
-    resolveChannelNetwork(options.network ?? "testnet-10");
+    const allowMainnet = options.allowMainnet === true;
+    const network = resolveChannelNetwork(options.network ?? "testnet-10", { allowMainnet });
     if (typeof options.maxCapacitySompi !== "bigint" || options.maxCapacitySompi < 1n || options.maxCapacitySompi > MAX_SCRIPT_INT) {
       throw new ConfigurationError("maxCapacitySompi is required and must be a bigint 1..2**63-1");
     }
-    if (!options.signer.address.startsWith("kaspatest:")) {
-      throw new ConfigurationError("the funding signer must be a kaspatest: address (channels-v1 is testnet-10 only)");
+    const prefix = `${CHANNEL_ADDRESS_PREFIXES[network]}:`;
+    if (!options.signer.address.startsWith(prefix)) {
+      throw new ConfigurationError(`the funding signer must be a ${prefix} address on ${network}`);
     }
     if (typeof options.signer.signChannelOpenDigest !== "function") {
       throw new ConfigurationError("the funding signer must implement signChannelOpenDigest (the buyer_sig of POST /v1/channels is required)");
@@ -230,6 +253,13 @@ export class ChannelBuyer {
     this.#fetch = options.fetch ?? globalThis.fetch.bind(globalThis);
     this.#sleep = options.sleep ?? defaultSleep;
     this.#buyerPubkeyHex = bytesToHex(options.signer.publicKey);
+    this.#network = network;
+    this.#allowMainnet = allowMainnet;
+  }
+
+  /** The channel network this buyer was constructed for (`testnet-10` or `mainnet`). */
+  get network(): ChannelNetwork {
+    return this.#network;
   }
 
   get buyerPubkey(): string {
@@ -246,7 +276,7 @@ export class ChannelBuyer {
     const response = await this.#fetch(`${this.#gateway}${CHANNELS_PARAMS_PATH}?slug=${encodeURIComponent(slug)}`, { method: "GET" });
     const text = await response.text();
     if (response.status !== 200) throw gatewayError(response, text, `GET ${CHANNELS_PARAMS_PATH}`);
-    return verifyChannelParams(parseChannelParams(text), this.#o.expectedTreasuryAddress === undefined ? {} : { expectedTreasuryAddress: this.#o.expectedTreasuryAddress });
+    return verifyChannelParams(parseChannelParams(text), this.#treasuryPin());
   }
 
   /**
@@ -315,7 +345,7 @@ export class ChannelBuyer {
       throw new ConfigurationError("capacity is too small for even one call at this price");
     }
     const kaspa = await this.#wasm();
-    const channel = deriveChannelAddress(verified, this.#o.signer.publicKey);
+    const channel = deriveChannelAddress(verified, this.#o.signer.publicKey, { allowMainnet: this.#allowMainnet });
     const entries = await this.#o.chain.utxos(this.#o.signer.address);
     const plan = await buildFundingTx(
       kaspa,
@@ -366,7 +396,7 @@ export class ChannelBuyer {
       if (record.status === "abandoned") throw new ChannelStateError(`channel ${covenantId} was abandoned: its funding transaction can never confirm`);
       if (record.buyer_pubkey !== this.#buyerPubkeyHex) throw new ChannelStateError("the record belongs to a different buyer key");
       const verified = verifyChannelParams(record.params, this.#treasuryPin());
-      const channel = deriveChannelAddress(verified, this.#o.signer.publicKey);
+      const channel = deriveChannelAddress(verified, this.#o.signer.publicKey, { allowMainnet: this.#allowMainnet });
       const found = fundedCovenantOutputs(await this.#o.chain.utxos(channel.address), record);
       if (found.length === 0) {
         // The node's id may differ from the stored one (a record written with a stale id): the covenant id is the
@@ -402,7 +432,7 @@ export class ChannelBuyer {
         );
       }
       const verified = verifyChannelParams(record.params, this.#treasuryPin());
-      const channel = deriveChannelAddress(verified, this.#o.signer.publicKey);
+      const channel = deriveChannelAddress(verified, this.#o.signer.publicKey, { allowMainnet: this.#allowMainnet });
       const kaspa = await this.#wasm();
       const stored = kaspa.Transaction.deserializeFromSafeJSON(record.signed_tx);
       const ownTxid = stored.finalize().toString().toLowerCase();
@@ -437,8 +467,10 @@ export class ChannelBuyer {
     });
   }
 
-  #treasuryPin(): { expectedTreasuryAddress?: string } {
-    return this.#o.expectedTreasuryAddress === undefined ? {} : { expectedTreasuryAddress: this.#o.expectedTreasuryAddress };
+  /** Options for every params check: the buyer's own network (and the mainnet opt-in), plus the treasury pin. */
+  #treasuryPin(): VerifyChannelParamsOptions {
+    const base: VerifyChannelParamsOptions = { network: this.#network, allowMainnet: this.#allowMainnet };
+    return this.#o.expectedTreasuryAddress === undefined ? base : { ...base, expectedTreasuryAddress: this.#o.expectedTreasuryAddress };
   }
 
   async #finish(record: ChannelOpenRecord, channel: ChannelAddress): Promise<ChannelOpenRecord> {
@@ -507,6 +539,7 @@ export class ChannelBuyer {
       capacitySompi: record.capacity_sompi,
       merchantPubkey: record.params.merchant_pubkey,
       expectedPriceSompi: record.price_sompi,
+      network: resolveChannelNetwork(record.params.network, { allowMainnet: this.#allowMainnet }),
     });
     const json = serializeChannelOpenIn(body);
     for (let attempt = 0; attempt < CHANNEL_OPEN_RETRIES; attempt += 1) {

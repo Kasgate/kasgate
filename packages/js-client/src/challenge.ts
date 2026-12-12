@@ -1,11 +1,12 @@
 /** Decode and validate a 402 challenge before anything is signed. */
 
 import {
-  ADDRESS_PREFIX_TESTNET,
   DEFAULT_MIN_OUTPUT_SOMPI,
   HEADER_PAYMENT_REQUIRED,
   MIN_CHALLENGE_TTL_SECONDS,
+  NETWORK_ADDRESS_PREFIX,
   NETWORK_TESTNET,
+  isKasGateNetwork,
   X402_ASSET,
   X402_SCHEME,
   X402_VERSION,
@@ -64,6 +65,7 @@ export async function decodeChallengeFromResponse(response: Response): Promise<P
 }
 
 export interface ValidateChallengeOptions {
+  /** The payer's network: `kaspa:testnet-10` (default) or `kaspa:mainnet`. The challenge must be for exactly this one. */
   network?: string;
   capSompi: bigint;
   minOutputSompi?: bigint;
@@ -82,10 +84,8 @@ export function validateChallenge(
   options: ValidateChallengeOptions,
 ): [bigint, bigint] {
   const network = options.network ?? NETWORK_TESTNET;
-  if (network !== NETWORK_TESTNET) {
-    throw new NetworkMismatchError(
-      `this client pays only on ${NETWORK_TESTNET}; refused network ${network}`,
-    );
+  if (!isKasGateNetwork(network)) {
+    throw new NetworkMismatchError(`unsupported network ${network}; expected kaspa:testnet-10 or kaspa:mainnet`);
   }
   if (challenge.x402Version !== X402_VERSION) {
     throw new ProtocolMismatchError(
@@ -104,7 +104,7 @@ export function validateChallenge(
     );
   }
 
-  const prefix = `${ADDRESS_PREFIX_TESTNET}:`;
+  const prefix = `${NETWORK_ADDRESS_PREFIX[network]}:`;
   for (const [label, address] of [
     ["payTo", challenge.payTo],
     ["feeTo", challenge.platformFee.feeTo],

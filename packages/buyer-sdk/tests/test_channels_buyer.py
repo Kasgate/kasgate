@@ -573,21 +573,21 @@ async def test_refund_fee_cap_and_missing_utxo(env: Env) -> None:
 # ------------------------------------------------------------------------------------------- guards
 
 
-def test_mainnet_is_refused_unless_allowed_and_even_then_has_no_contract(
-    tmp_path: Path,
-) -> None:
+async def test_mainnet_is_refused_unless_explicitly_allowed(tmp_path: Path) -> None:
+    refused = tmp_path / "refused"
     for name in ("mainnet", "kaspa:mainnet"):
-        with pytest.raises(ChannelNetworkError, match="refused"):
-            ChannelBuyer(BUYER_KEY, "http://gw.test", network=name, state_dir=tmp_path)
-        with pytest.raises(ChannelNetworkError, match="no mainnet contract"):
-            ChannelBuyer(
-                BUYER_KEY,
-                "http://gw.test",
-                network=name,
-                allow_mainnet=True,
-                state_dir=tmp_path,
-            )
-    assert not list(tmp_path.iterdir())  # refused before any state was touched
+        with pytest.raises(ChannelNetworkError, match="refused.*opt-in"):
+            ChannelBuyer(BUYER_KEY, "http://gw.test", network=name, state_dir=refused)
+    assert not refused.exists()  # refused before any state was touched
+    async with ChannelBuyer(
+        BUYER_KEY,
+        "http://gw.test",
+        network="kaspa:mainnet",
+        allow_mainnet=True,
+        state_dir=tmp_path / "mainnet",
+    ) as buyer:
+        assert buyer.network == "mainnet"
+        assert buyer.address.startswith("kaspa:q")
 
 
 def test_bad_arguments(tmp_path: Path) -> None:

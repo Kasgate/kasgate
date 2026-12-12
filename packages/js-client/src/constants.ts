@@ -18,6 +18,38 @@ export const RECEIPTS_PATH = "/v1/receipts";
 export const NETWORK_TESTNET = "kaspa:testnet-10";
 export const ADDRESS_PREFIX_TESTNET = "kaspatest";
 export const NETWORK_ID_TESTNET = "testnet-10";
+export const NETWORK_MAINNET = "kaspa:mainnet";
+export const ADDRESS_PREFIX_MAINNET = "kaspa";
+export const NETWORK_ID_MAINNET = "mainnet";
+
+/** A network the core 402 payer supports (mirrors Python `NETWORK_ADDRESS_PREFIX`). */
+export type KasGateNetwork = typeof NETWORK_TESTNET | typeof NETWORK_MAINNET;
+/** Address prefix (without the colon) per network. */
+export const NETWORK_ADDRESS_PREFIX: Readonly<Record<KasGateNetwork, string>> = Object.freeze({
+  [NETWORK_TESTNET]: ADDRESS_PREFIX_TESTNET,
+  [NETWORK_MAINNET]: ADDRESS_PREFIX_MAINNET,
+});
+/** Kaspa WASM SDK network id per network. */
+export const NETWORK_ID: Readonly<Record<KasGateNetwork, string>> = Object.freeze({
+  [NETWORK_TESTNET]: NETWORK_ID_TESTNET,
+  [NETWORK_MAINNET]: NETWORK_ID_MAINNET,
+});
+/** Kaspa WASM SDK network type (`PrivateKey.toAddress`) per network. */
+export const NETWORK_TYPE: Readonly<Record<KasGateNetwork, "testnet" | "mainnet">> = Object.freeze({
+  [NETWORK_TESTNET]: "testnet",
+  [NETWORK_MAINNET]: "mainnet",
+});
+
+export function isKasGateNetwork(value: unknown): value is KasGateNetwork {
+  return value === NETWORK_TESTNET || value === NETWORK_MAINNET;
+}
+
+/** The network of a `kaspa:` / `kaspatest:` address, or undefined for any other prefix. */
+export function networkOfAddress(address: string): KasGateNetwork | undefined {
+  if (address.startsWith(`${ADDRESS_PREFIX_TESTNET}:`)) return NETWORK_TESTNET;
+  if (address.startsWith(`${ADDRESS_PREFIX_MAINNET}:`)) return NETWORK_MAINNET;
+  return undefined;
+}
 
 export const GATEWAY_MAX_HEADER_BYTES = 40_960;
 export const GATEWAY_MAX_RAW_TX_CHARS = 24_000;
@@ -48,7 +80,7 @@ export const MAX_RETRY_AFTER_SECONDS = 10;
 export const DEFAULT_MAX_NETWORK_FEE_SOMPI = 5_000_000n; // 0.05 KAS
 export const DEFAULT_UTXO_QUARANTINE_MS = 180_000;
 
-// kasgate-channels-v1 (testnet-10 only). Derived from apps/gateway/app/channels/{covenant,voucher,params}.py
+// kasgate-channels-v1 (testnet-10; mainnet behind the explicit `allowMainnet` opt-in). Derived from apps/gateway/app/channels/{covenant,voucher,params}.py
 // and packages/buyer-sdk/kasgate_client/{channel_protocol,channel_chain}.py. Do not invent new values.
 export const CHANNEL_SCHEME = "kasgate-channel-v1";
 export const HEADER_CHANNEL_VOUCHER = "X-KasGate-Channel-Voucher";
@@ -57,7 +89,7 @@ export const CHANNEL_VOUCHER_TAG = "KasGate-Channel-Voucher-v1";
 export const CHANNEL_OPEN_TAG = "KasGate-Channel-Open-v1";
 /** First line of the signed channel-open message. */
 export const CHANNEL_OPEN_DOMAIN = "kasgate-channel-open-v1";
-/** Second line of the signed channel-open message. */
+/** Second line of the signed channel-open message on testnet-10 (on mainnet the line is `mainnet`). */
 export const CHANNEL_OPEN_NETWORK_LINE = "testnet-10";
 /** The gateway's slug rule (`SLUG_RE`): 3..64 characters of lowercase letters, digits and inner hyphens. */
 export const CHANNEL_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{1,62}[a-z0-9])$/;
@@ -78,6 +110,20 @@ export const CHANNEL_MAX_FEE_BASE_SOMPI = (MAX_SCRIPT_INT - 999n) / 15n;
 export const CHANNEL_ZERO_COVENANT_ID = "00".repeat(32);
 export const MAX_VOUCHER_HEADER_CHARS = 1024;
 export const CHANNEL_NETWORK_BYTE_TESTNET = 0x02;
+export const CHANNEL_NETWORK_BYTE_MAINNET = 0x01;
+/** Canonical channel network names (Python `ChannelNetwork`). */
+export type ChannelNetwork = "testnet-10" | "mainnet";
+export const CHANNEL_NETWORK_BYTES: Readonly<Record<ChannelNetwork, number>> = Object.freeze({
+  "testnet-10": CHANNEL_NETWORK_BYTE_TESTNET,
+  mainnet: CHANNEL_NETWORK_BYTE_MAINNET,
+});
+export const CHANNEL_ADDRESS_PREFIXES: Readonly<Record<ChannelNetwork, string>> = Object.freeze({
+  "testnet-10": ADDRESS_PREFIX_TESTNET,
+  mainnet: ADDRESS_PREFIX_MAINNET,
+});
+/** Explains the mainnet channel gate (same wording as the Python SDK). */
+export const MAINNET_CHANNEL_OPT_IN_HINT =
+  "mainnet channels require an explicit opt-in until the mainnet cutover (allowMainnet: true; Python allow_mainnet=True)";
 export const CHANNELS_PARAMS_PATH = "/v1/channels/params";
 export const CHANNELS_PATH = "/v1/channels";
 export const CHANNEL_OPEN_RETRIES = 4;
