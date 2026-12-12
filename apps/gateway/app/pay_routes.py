@@ -215,7 +215,11 @@ def settlement_out(row: StablecoinSettlement, session_id: str) -> StablecoinSett
         buyer_kas_txid=row.buyer_kas_txid,
         swap_order_id=row.swap_order_id,
         swap_tx_hash=row.swap_tx_hash,
-        merchant_stablecoin_tx_hash=row.merchant_stablecoin_tx_hash,
+        # Exposed only once the payout was verified on its destination chain (FINISHED); while the check is pending
+        # (sending / destination_unconfirmed) the hash is kept in the row only, to hold its UNIQUE slot.
+        merchant_stablecoin_tx_hash=row.merchant_stablecoin_tx_hash
+        if row.status == SwapOrderStatus.FINISHED.value
+        else None,
         receipt=row.receipt_proof,
         error_code=row.error_code,
         error_message=row.error_message,
@@ -637,6 +641,11 @@ async def bind_stablecoin_payment(
             await _release_txid(redis, settings, txid, owner)
         raise
     await _persist_txid(redis, settings, txid, owner)
+    # The row-locked bind committed: only now does the mock record this txid as the order's payin hash.
+    async with maker() as db:
+        committed = await db.get(StablecoinSettlement, settlement_id)
+    if committed is not None and committed.buyer_kas_txid == txid:
+        route.bind_buyer_txid(committed.provider, committed.swap_order_id, txid)
     await _invalidate_checkout_session(redis, order.session_id, settlement_id)
     return await _sync(route, maker, redis, merchant, settlement_id, settings, destination)
 
@@ -677,8 +686,9 @@ async def _verify_payment(
             raise StablecoinApiError(409, "txid_already_used", "this txid has already been used for another payment")
     except (SQLAlchemyError, OSError):
         raise StablecoinApiError(503, "service_unavailable", "the payment ledger is unavailable; retry") from None
-    # Read-only poll: it must not advance a provider lifecycle (the mock advances only on post-verification syncs).
-    route.bind_buyer_txid(row.provider, row.swap_order_id, txid)
+    # The submitted txid is only a CANDIDATE for the mock's payin hash while this confirm verifies (task-local): a
+    # losing, duplicate or rejected confirm never overwrites the payin record of the txid that won the bind.
+    route.set_candidate_buyer_txid(row.provider, row.swap_order_id, txid)
     deposit_confirmed = False
     payin_txid: str | None = None
     try:
@@ -709,6 +719,17 @@ async def _verify_payment(
     except PaymentVerificationError as exc:
         status_code = 409 if exc.code == "payment_not_found" else 422
         raise StablecoinApiError(status_code, exc.code, exc.message) from None
+
+
+async def bound_stablecoin_payment(
+    maker: async_sessionmaker[AsyncSession], merchant: Merchant, settlement_id: uuid.UUID
+) -> StablecoinSettlementOut | None:
+    """The settlement's current stored state, read-only (no provider poll, no destination RPC), when the buyer's txid
+    is already bound to it; None while it is still unpaid. For a repeated public confirm of a bound hosted session:
+    the background poller (or the merchant's sync endpoint) advances it."""
+    async with maker() as db:
+        row, order = await _load(db, merchant, settlement_id)
+        return None if row.buyer_kas_txid is None else settlement_out(row, order.session_id)
 
 
 async def expire_unpaid_settlement(maker: async_sessionmaker[AsyncSession], settlement_id: uuid.UUID) -> None:

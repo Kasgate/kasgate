@@ -247,6 +247,13 @@ class StablecoinSettlementRouter:
         if callable(binder):
             binder(swap_order_id, buyer_kas_txid)
 
+    def set_candidate_buyer_txid(self, provider_name: str, swap_order_id: str, buyer_kas_txid: str) -> None:
+        """Tell a provider that records submissions (the testnet-10 mock) which txid the current confirm is verifying:
+        task-local, so it never overwrites the payin record of the bound txid."""
+        setter = getattr(self.provider(provider_name), "set_candidate_buyer_txid", None)
+        if callable(setter):
+            setter(swap_order_id, buyer_kas_txid)
+
     async def peek_order_status(self, provider_name: str, swap_order_id: str) -> SwapOrderResult:
         """Read-only status for the pre-verification poll: a provider with a side-effect-free peek (the mock, whose
         status poll advances its lifecycle) is peeked; live providers' status reads have no side effects."""

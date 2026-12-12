@@ -63,7 +63,7 @@ from app.schemas import (
     HealthStatus,
 )
 from app.security import PrivateRequestPrivacyMiddleware, RateLimited, build_upstream_client, build_webhook_client
-from app.swap.runtime import start_swap_runtime
+from app.swap.runtime import SwapRuntime, start_swap_runtime
 from app.trials import router as trials_router
 from app.webhooks import WebhookDispatcher
 from app.webhooks import router as webhooks_router
@@ -143,24 +143,28 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     await kaspa_engine.start()
     # Wave 4C: stablecoin swap router, buyer 2-output verifier, destination-chain payout verifier and the background
     # swap poller (app.swap.runtime); stopped before the HTTP clients, Redis and the database close.
-    swap_runtime = start_swap_runtime(
-        app.state,
-        settings,
-        get_sessionmaker(),
-        http_client=http_client,
-        rate=app.state.oracle.get_rate,
-        engine=kaspa_engine,
-    )
-    if settings.channels_enabled:
-        channel_watcher = asyncio.create_task(
-            run_channel_watcher(
-                kaspa_engine, channel_lookup, SqlChannelStore(get_sessionmaker()), webhook_hook(get_sessionmaker())
-            )
-        )
+    swap_runtime: SwapRuntime | None = None
     try:
+        # Inside the startup try: a bad SWAP_POLLER_* / SWAP_DEST_* value refuses to start, and the finally below
+        # still stops the workers started above and closes the clients, the engine and the database.
+        swap_runtime = start_swap_runtime(
+            app.state,
+            settings,
+            get_sessionmaker(),
+            http_client=http_client,
+            rate=app.state.oracle.get_rate,
+            engine=kaspa_engine,
+        )
+        if settings.channels_enabled:
+            channel_watcher = asyncio.create_task(
+                run_channel_watcher(
+                    kaspa_engine, channel_lookup, SqlChannelStore(get_sessionmaker()), webhook_hook(get_sessionmaker())
+                )
+            )
         yield
     finally:
-        await swap_runtime.stop()
+        if swap_runtime is not None:
+            await swap_runtime.stop()
         if channel_watcher is not None:
             channel_watcher.cancel()
             with contextlib.suppress(asyncio.CancelledError):

@@ -18,7 +18,7 @@ import fakeredis
 import httpx
 import pytest
 from fastapi import FastAPI
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import app.main as app_main
@@ -32,6 +32,7 @@ from app.pay_routes import (
     PROVIDER_STATUS_MISMATCH,
 )
 from app.pay_routes import router as stablecoin_router
+from app.payments import PaymentVerificationError
 from app.receipts import current_key_id, verify_receipt
 from app.settlement_verifier import DestinationArrivalProof
 from app.swap.binding import MalformedPayoutHashError, canonical_payout_hash
@@ -267,9 +268,14 @@ async def test_end_to_end_checkout_bind_poll_destination_verify_and_settle(
     assert bound["stablecoin_settlement"]["merchant_stablecoin_tx_hash"] is None
     assert await redis.exists(scoped_redis_key("kaspa:testnet-10", "swap", "txid", txid))
     assert await _events(sessionmaker, merchant_id) == ["pay.kas_confirmed"]
-    # The direct-KAS path of this session is closed: the same session cannot be confirmed twice.
+    assert (bound["status"], bound["reconciliation_status"]) == ("processing", "kas_confirmed")
+    # A repeated public confirm of the bound session answers with the stored state: no second verification, no poll.
     again = await pay.confirm(session["session_id"], {"txid": _txid("other")})
-    assert again.status_code in {409, 422}
+    assert again.status_code == 200 and again.json()["status"] == "processing"
+    assert again.json()["stablecoin_settlement"]["buyer_kas_txid"] == txid
+    assert len(buyer.calls) == 1
+    sandbox = await pay.confirm(session["session_id"], {"sandbox_simulate": True})
+    assert (sandbox.status_code, sandbox.json()["error"]) == (422, "stablecoin_txid_required")
 
     # 3. The background poller walks the provider lifecycle; destination verification gates FINISHED.
     poller = _poller(app, sessionmaker)
@@ -889,3 +895,225 @@ async def test_a_malformed_payout_hash_fails_closed_as_a_provider_mismatch(
     order = await _order(sessionmaker, session["session_id"])
     assert order.reconciliation_status != "stablecoin_settled" and order.settlement_tx_hash is None
     assert await _events(sessionmaker, merchant_id) == ["pay.kas_confirmed"]
+
+
+# ---------------------------------------------------------------- Round 1 QA fixes
+
+
+async def _get_session(pay: PayHarness, session_id: str) -> dict[str, Any]:
+    response = await pay.client.get(f"/v1/pay/sessions/{session_id}")
+    assert response.status_code == 200, response.text
+    body: dict[str, Any] = response.json()
+    return body
+
+
+async def test_m1_hosted_session_status_follows_the_settlement_lifecycle(
+    pay: PayHarness, app: FastAPI, sessionmaker: async_sessionmaker[AsyncSession], redis: Any
+) -> None:
+    _mock_router(app, steps_to_finish=2)
+    app.state.swap_buyer_verifier = FakeVerifier(redis)
+    merchant_id, auth = await _merchant(pay, sessionmaker)
+    poller = _poller(app, sessionmaker)
+
+    # Bound, destination check still pending (sending / destination_unconfirmed): processing, never settled.
+    pending = await _locked(pay, merchant_id, auth, order_id="ORD-m1-pending")
+    assert pending["status"] == "pending"
+    _scripted(app, StablecoinRail.BASE_USDC, "pending", "ok")
+    bound = await _bind(pay, pending, _txid("m1-pending"))
+    assert (bound["status"], bound["reconciliation_status"]) == ("processing", "kas_confirmed")
+    await poller.poll_once()
+    row = await _row(sessionmaker, pending["stablecoin_settlement"]["settlement_id"])
+    assert (row.status, row.error_code) == ("sending", DESTINATION_UNCONFIRMED)
+    read = await _get_session(pay, pending["session_id"])
+    assert read["status"] == "processing" and read["status"] != "settled"
+    assert read["reconciliation_status"] == "kas_confirmed" and read["settled_at"] is None
+    # L2: the unverified payout hash is not exposed while the destination check is pending.
+    assert row.merchant_stablecoin_tx_hash is not None
+    assert read["stablecoin_settlement"]["merchant_stablecoin_tx_hash"] is None
+    settlement_get = await pay.client.get(
+        f"/v1/pay/stablecoin/settlements/{pending['stablecoin_settlement']['settlement_id']}", headers=auth
+    )
+    assert settlement_get.status_code == 200 and settlement_get.json()["merchant_stablecoin_tx_hash"] is None
+    exported, line = await _export(pay, auth, pending["session_id"])
+    assert exported["merchant_stablecoin_tx_hash"] is None and line["merchant_stablecoin_tx_hash"] == ""
+    assert exported["stablecoin_settlement"]["merchant_stablecoin_tx_hash"] is None
+
+    # Next poll: verified -> finished -> settled, and the payout hash becomes visible everywhere.
+    await poller.poll_once()
+    read = await _get_session(pay, pending["session_id"])
+    row = await _row(sessionmaker, pending["stablecoin_settlement"]["settlement_id"])
+    assert row.status == "finished"
+    assert (read["status"], read["reconciliation_status"]) == ("settled", "stablecoin_settled")
+    assert read["stablecoin_settlement"]["merchant_stablecoin_tx_hash"] == row.merchant_stablecoin_tx_hash
+    settlement_get = await pay.client.get(
+        f"/v1/pay/stablecoin/settlements/{pending['stablecoin_settlement']['settlement_id']}", headers=auth
+    )
+    assert settlement_get.json()["merchant_stablecoin_tx_hash"] == row.merchant_stablecoin_tx_hash
+    exported, line = await _export(pay, auth, pending["session_id"])
+    assert exported["merchant_stablecoin_tx_hash"] == row.merchant_stablecoin_tx_hash
+    assert line["merchant_stablecoin_tx_hash"] == row.merchant_stablecoin_tx_hash
+
+    # Destination verification fails (wrong recipient): failed, never settled.
+    failing = await _locked(pay, merchant_id, auth, order_id="ORD-m1-failed")
+    _scripted(app, StablecoinRail.BASE_USDC, "wrong_recipient")
+    await _bind(pay, failing, _txid("m1-failed"))
+    await poller.poll_once()
+    row = await _row(sessionmaker, failing["stablecoin_settlement"]["settlement_id"])
+    assert (row.status, row.error_code) == ("failed", DESTINATION_VERIFICATION_FAILED)
+    read = await _get_session(pay, failing["session_id"])
+    assert read["status"] == "failed" and read["status"] != "settled"
+    assert read["reconciliation_status"] == "needs_reconciliation" and read["settled_at"] is None
+    assert read["stablecoin_settlement"]["merchant_stablecoin_tx_hash"] is None
+
+    # The provider refunds the swap: refunded, never settled.
+    refunded = await _locked(pay, merchant_id, auth, order_id="ORD-m1-refunded")
+    await _bind(pay, refunded, _txid("m1-refunded"))
+    async with sessionmaker() as db:
+        await db.execute(
+            update(StablecoinSettlement)
+            .where(StablecoinSettlement.id == uuid.UUID(refunded["stablecoin_settlement"]["settlement_id"]))
+            .values(status="refunded", error_code="provider_refunded")
+        )
+        await db.commit()
+    read = await _get_session(pay, refunded["session_id"])
+    assert read["status"] == "refunded" and read["reconciliation_status"] == "needs_reconciliation"
+
+    # A bound settlement that ends expired: expired.
+    expired = await _locked(pay, merchant_id, auth, order_id="ORD-m1-expired")
+    await _bind(pay, expired, _txid("m1-expired"))
+    async with sessionmaker() as db:
+        await db.execute(
+            update(StablecoinSettlement)
+            .where(StablecoinSettlement.id == uuid.UUID(expired["stablecoin_settlement"]["settlement_id"]))
+            .values(status="expired")
+        )
+        await db.commit()
+    assert (await _get_session(pay, expired["session_id"]))["status"] == "expired"
+
+    # Direct-KAS checkout is untouched: pending, then settled.
+    kas = await pay.create(headers=auth, merchant_id=merchant_id)
+    assert kas["status"] == "pending"
+    confirmed = await pay.confirm(kas["session_id"], {"txid": pay.pay(kas, "m1-direct-kas")})
+    assert confirmed.status_code == 200 and confirmed.json()["status"] == "settled"
+
+
+async def test_l1_a_losing_confirm_never_overwrites_the_mock_payin_record(
+    pay: PayHarness, app: FastAPI, sessionmaker: async_sessionmaker[AsyncSession], redis: Any
+) -> None:
+    mock = _mock_router(app, steps_to_finish=4)
+    buyer = FakeVerifier(redis)
+    app.state.swap_buyer_verifier = buyer
+    merchant_id, auth = await _merchant(pay, sessionmaker)
+    session = await _locked(pay, merchant_id, auth)
+    swap_order_id = session["stablecoin_settlement"]["swap_order_id"]
+    winner = _txid("l1-winner")
+    bound = await _bind(pay, session, winner)
+    assert bound["stablecoin_settlement"]["buyer_kas_txid"] == winner
+    assert mock._buyer_txids[swap_order_id] == winner
+
+    # A losing confirm with another txid (and a garbage one) answers with the stored state and records nothing.
+    for loser in (_txid("l1-loser"), "not-a-txid"):
+        response = await pay.confirm(session["session_id"], {"txid": loser})
+        assert response.status_code in {200, 422}, response.text
+        assert mock._buyer_txids[swap_order_id] == winner
+    assert (await _row(sessionmaker, session["stablecoin_settlement"]["settlement_id"])).buyer_kas_txid == winner
+
+    # A rejected confirm on a fresh settlement (verification fails) leaves no payin record behind either.
+    other = await _locked(pay, merchant_id, auth, order_id="ORD-l1-rejected")
+    other_order = other["stablecoin_settlement"]["swap_order_id"]
+    buyer.error = PaymentVerificationError("invalid_payment", "wrong outputs")
+    rejected = await pay.confirm(other["session_id"], {"txid": _txid("l1-rejected")})
+    assert rejected.status_code == 422
+    assert other_order not in mock._buyer_txids
+    buyer.error = None
+
+
+async def test_n5_repeated_confirm_of_a_bound_session_does_not_poll_the_provider(
+    pay: PayHarness, app: FastAPI, sessionmaker: async_sessionmaker[AsyncSession], redis: Any
+) -> None:
+    mock = _mock_router(app, steps_to_finish=4)
+    app.state.swap_buyer_verifier = FakeVerifier(redis)
+    merchant_id, auth = await _merchant(pay, sessionmaker)
+    session = await _locked(pay, merchant_id, auth)
+    swap_order_id = session["stablecoin_settlement"]["swap_order_id"]
+    txid = _txid("n5")
+    await _bind(pay, session, txid)
+    polls = mock.polls(swap_order_id)
+    for _ in range(3):
+        again = await pay.confirm(session["session_id"], {"txid": txid})
+        assert again.status_code == 200 and again.json()["status"] == "processing"
+        assert again.json()["stablecoin_settlement"]["status"] == "confirming"
+    assert mock.polls(swap_order_id) == polls
+
+
+async def test_n3_mock_payout_is_registered_under_its_canonical_hash() -> None:
+    verifier = Tn10MockDestinationVerifier()
+    bare = "7e" * 32
+    reported = SwapOrderResult.model_validate(
+        {
+            "provider": "mock",
+            "swap_order_id": "o-n3",
+            "rail": StablecoinRail.TRON_USDT,
+            "deposit_address": mock_deposit_address(),
+            "deposit_amount_sompi": 1_000,
+            "expected_payout_amount": Decimal("10"),
+            "payout_address": TRON_PAYOUT,
+            "refund_address": REFUND,
+            "rate_id": "r",
+            "valid_until": datetime.now(UTC) + timedelta(minutes=10),
+            "status": SwapOrderStatus.FINISHED,
+            "raw_status": "finished",
+            "merchant_stablecoin_tx_hash": "0x" + bare.upper(),
+        }
+    )
+    ok = await verifier.check(
+        rail=StablecoinRail.TRON_USDT,
+        provider="mock",
+        tx_hash=bare,
+        recipient=TRON_PAYOUT,
+        amount_usd=Decimal("10"),
+        reported=reported,
+    )
+    assert ok.verified
+
+
+async def test_n1_a_bad_poller_env_refuses_startup_and_still_closes_everything(
+    monkeypatch: pytest.MonkeyPatch,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    override_settings: SettingsOverride,
+) -> None:
+    override_settings(
+        webhook_dispatcher_enabled="false",
+        ledger_worker_enabled="false",
+        prepaid_debit_sweeper_enabled="false",
+        reputation_job_enabled="false",
+        node_health_job_enabled="false",
+        channels_enabled="false",
+    )
+    monkeypatch.setenv("SWAP_POLLER_INTERVAL_SECONDS", "soon")
+
+    async def ok(*_args: Any) -> None:
+        return None
+
+    class _Redis(_Closable):
+        async def aclose(self) -> None:
+            self.closed = True
+
+    class _Engine(_LifespanEngine):
+        stopped = False
+
+        async def stop(self) -> None:
+            self.stopped = True
+
+    fake_redis, db, engine = _Redis(), _Closable(), _Engine()
+    monkeypatch.setattr(app_main, "check_database_schema", ok)
+    monkeypatch.setattr(app_main, "verify_chain_markers", ok)
+    monkeypatch.setattr(app_main, "get_sessionmaker", lambda: sessionmaker)
+    monkeypatch.setattr(app_main.Redis, "from_url", lambda *args, **kwargs: fake_redis)
+    monkeypatch.setattr(app_main, "kaspa_engine", engine)
+    monkeypatch.setattr(app_main, "db_engine", db)
+    application = app_main.create_app()
+    with pytest.raises(ValueError, match="SWAP_POLLER_INTERVAL_SECONDS"):
+        async with application.router.lifespan_context(application):
+            pytest.fail("startup must refuse a malformed SWAP_POLLER_INTERVAL_SECONDS")
+    assert engine.stopped and db.closed and fake_redis.closed

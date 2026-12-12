@@ -259,8 +259,14 @@ def three_hash_fields(order: PayOrder, settlement: StablecoinSettlement | None) 
         "provider": settlement.provider,
         "buyer_kas_txid": settlement.buyer_kas_txid,
         "swap_tx_hash": settlement.swap_tx_hash,
-        "merchant_stablecoin_tx_hash": settlement.merchant_stablecoin_tx_hash,
+        "merchant_stablecoin_tx_hash": verified_payout_hash(settlement),
     }
+
+
+def verified_payout_hash(settlement: StablecoinSettlement) -> str | None:
+    """The merchant's stablecoin payout hash, only once the payout was verified on its destination chain (FINISHED).
+    While the check is pending the row keeps the hash only to hold its UNIQUE slot; it is not exposed."""
+    return settlement.merchant_stablecoin_tx_hash if settlement.status == "finished" else None
 
 
 def stablecoin_settlement_payload(settlement: StablecoinSettlement | None) -> dict[str, Any] | None:
@@ -274,7 +280,7 @@ def stablecoin_settlement_payload(settlement: StablecoinSettlement | None) -> di
         "swap_order_id": settlement.swap_order_id,
         "buyer_kas_txid": settlement.buyer_kas_txid,
         "swap_tx_hash": settlement.swap_tx_hash,
-        "merchant_stablecoin_tx_hash": settlement.merchant_stablecoin_tx_hash,
+        "merchant_stablecoin_tx_hash": verified_payout_hash(settlement),
         "error_code": settlement.error_code,
         "settled_at": _iso(settlement.settled_at),
     }

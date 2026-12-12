@@ -54,6 +54,7 @@ from app.settlement_verifier import (
     usdc_decimal_to_atomic,
 )
 from app.settlement_verifier.mock import MOCK_TOKEN_CONTRACT
+from app.swap.binding import MalformedPayoutHashError, canonical_payout_hash
 from app.swap.types import PROVIDER_MOCK, StablecoinRail, SwapOrderResult
 
 logger = logging.getLogger("kasgate.swap.destination")
@@ -277,15 +278,17 @@ class Tn10MockDestinationVerifier(RailDestinationVerifier):
         if reported.merchant_stablecoin_tx_hash is None:
             return
         try:
+            # The canonical spelling of the rail: the same one the check looks up (pay_routes canonicalizes too).
             self.mock.register_arrival(
-                tx_hash=reported.merchant_stablecoin_tx_hash,
+                tx_hash=canonical_payout_hash(reported.rail, reported.merchant_stablecoin_tx_hash),
                 recipient=reported.payout_address,
                 amount_atomic=usdc_decimal_to_atomic(reported.expected_payout_amount, rounding="up"),
                 confirmations=DEFAULT_MIN_CONFIRMATIONS,
             )
-        except SettlementVerificationError as exc:
+        except (SettlementVerificationError, MalformedPayoutHashError) as exc:
             # A malformed or conflicting mock payout is not recorded; the check below then decides (fail closed).
-            logger.warning("mock payout of swap order %s not recorded: %s", reported.swap_order_id, exc.code)
+            reason = exc.code if isinstance(exc, SettlementVerificationError) else str(exc)
+            logger.warning("mock payout of swap order %s not recorded: %s", reported.swap_order_id, reason)
 
     async def check(
         self,

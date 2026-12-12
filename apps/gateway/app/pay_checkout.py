@@ -112,6 +112,7 @@ from app.pay_router import (
 from app.pay_routes import (
     StablecoinApiError,
     bind_stablecoin_payment,
+    bound_stablecoin_payment,
     expire_unpaid_settlement,
     open_stablecoin_settlement,
     resolve_buyer_verifier,
@@ -631,7 +632,9 @@ class PaySession(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 
     session_id: str = Field(pattern=r"^pay_[0-9a-f]{32}$")
-    status: Literal["pending", "settled"]
+    # Wave 4C: a live stablecoin session is "processing" once the buyer's txid is bound and until its payout is
+    # verified on the destination chain; "failed" / "refunded" / "expired" if the settlement ends without settling.
+    status: Literal["pending", "processing", "settled", "failed", "refunded", "expired"]
     network: Literal["kaspa:testnet-10"]
     merchant_id: str
     merchant_authenticated: bool
@@ -661,7 +664,9 @@ class PaySession(BaseModel):
     invoice_id: str | None = None
     line_items: list[LineItem] | None = None
     customer_refund_address: str | None = None
-    reconciliation_status: Literal["pending", "kas_confirmed", "stablecoin_settled", "reconciled"] = "pending"
+    reconciliation_status: Literal[
+        "pending", "kas_confirmed", "stablecoin_settled", "reconciled", "needs_reconciliation"
+    ] = "pending"
     rate_locked_at: str | None = None
     rate_expires_at: str | None = None
     rate_lock_seconds: int | None = None
@@ -1083,19 +1088,28 @@ def stablecoin_checkout_block(out: StablecoinSettlementOut) -> StablecoinCheckou
         swap_order_id=out.swap_order_id,
         buyer_kas_txid=out.buyer_kas_txid,
         swap_tx_hash=out.swap_tx_hash,
-        merchant_stablecoin_tx_hash=out.merchant_stablecoin_tx_hash,
+        merchant_stablecoin_tx_hash=(
+            # only once the payout is verified (the settlement FINISHED)
+            out.merchant_stablecoin_tx_hash if out.status == "finished" else None
+        ),
         error_code=out.error_code,
     )
 
 
 def apply_stablecoin_settlement(session: PaySession, out: StablecoinSettlementOut) -> PaySession:
-    """The session with its settlement's live state. Once the buyer's txid is bound the session is closed for any
-    other payment (status settled, kas_confirmed); it is stablecoin_settled only once the settlement FINISHED (payout
-    proven on its destination chain), with the merchant's payout hash and the Receipt v2."""
+    """The session with its settlement's live state. The top-level status follows the settlement lifecycle:
+
+    * no buyer txid bound yet: unchanged (pending);
+    * buyer txid bound, settlement in flight (confirming / exchanging / sending, destination check pending):
+      "processing" with reconciliation_status "kas_confirmed" (the session is closed to any other payment);
+    * settlement FINISHED (payout verified on its destination chain, order settled): "settled" /
+      "stablecoin_settled", with the merchant's payout hash and the Receipt v2;
+    * settlement failed / refunded / expired: that same status, "needs_reconciliation", never "settled".
+    """
     update: dict[str, Any] = {"stablecoin_settlement": stablecoin_checkout_block(out)}
     if out.buyer_kas_txid is not None:
         update.update(
-            status="settled",
+            status="processing",
             settlement_kind="l1",
             txid=out.buyer_kas_txid,
             kas_tx_id=out.buyer_kas_txid,
@@ -1103,12 +1117,17 @@ def apply_stablecoin_settlement(session: PaySession, out: StablecoinSettlementOu
         )
     if out.status == "finished" and out.settled_at is not None:
         update.update(
+            status="settled",
             reconciliation_status="stablecoin_settled",
             settled_at=_iso(out.settled_at),
             settlement_tx_hash=out.merchant_stablecoin_tx_hash,
             settlement_mode=SETTLEMENT_MODE_SANDBOX if out.provider == "mock" else SETTLEMENT_MODE_L1,
             receipt=out.receipt,
         )
+    elif out.status in ("failed", "refunded", "expired"):
+        update.update(status=out.status, reconciliation_status="needs_reconciliation")
+    elif out.buyer_kas_txid is None and out.status == "expired":
+        update.update(status="expired")
     return session.model_copy(update=update)
 
 
@@ -1324,7 +1343,7 @@ async def _confirm_stablecoin(
 ) -> PaySession:
     """Bind the buyer's 2-output txid to the session's settlement (app.pay_routes.bind_stablecoin_payment: the txid is
     locked BEFORE it is verified, both outputs are verified exactly, the direct-KAS path is closed), sync it once and
-    store the session's new state."""
+    store the session's new state. A repeated confirm of an already-bound session returns the stored state."""
     block = session.stablecoin_settlement
     if block is None:
         raise _not_found()
@@ -1336,18 +1355,22 @@ async def _confirm_stablecoin(
     if merchant is None or not merchant.is_active:
         raise PayApiError(403, "merchant_disabled", "the merchant of this checkout is not active")
     state = request.app.state
+    settlement_id = uuid.UUID(block.settlement_id)
     try:
-        out = await bind_stablecoin_payment(
-            resolve_swap_router(state),
-            resolve_buyer_verifier(state),
-            resolve_destination_verifier(state),
-            maker,
-            redis,
-            merchant,
-            uuid.UUID(block.settlement_id),
-            txid,
-            get_settings(),
-        )
+        # Already bound: answer with the stored state instead of polling the provider and the destination chain again.
+        out = await bound_stablecoin_payment(maker, merchant, settlement_id)
+        if out is None:
+            out = await bind_stablecoin_payment(
+                resolve_swap_router(state),
+                resolve_buyer_verifier(state),
+                resolve_destination_verifier(state),
+                maker,
+                redis,
+                merchant,
+                uuid.UUID(block.settlement_id),
+                txid,
+                get_settings(),
+            )
     except StablecoinApiError as exc:
         raise PayApiError(exc.status_code, exc.code, exc.message) from None
     except SwapError as exc:
