@@ -78,7 +78,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
     await check_database_schema(db_engine)
     redis: Redis = Redis.from_url(settings.redis_url, decode_responses=True)
-    await verify_chain_markers(get_sessionmaker(), redis, settings)
+    try:
+        await verify_chain_markers(get_sessionmaker(), redis, settings)
+    except BaseException:
+        await redis.aclose()  # never leak the client when the chain guard refuses to start
+        raise
     http_client = build_upstream_client()
     app.state.redis = redis
     app.state.http_client = http_client

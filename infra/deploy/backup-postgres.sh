@@ -9,6 +9,13 @@
 # <dir>/<db>-<UTC timestamp>.dump (pg_dump custom format, compressed; restore with pg_restore) plus a .sha256 file.
 # OFFHOST_UPLOAD_CMD (env or env file), when set, runs after each backup with the archive path as $1, e.g.
 #   OFFHOST_UPLOAD_CMD='rclone copy "$1" remote:kasgate-backups/'   or   'aws s3 cp "$1" s3://bucket/kasgate/'
+# Encrypt before off-host upload: let OFFHOST_UPLOAD_CMD do it, e.g.
+#   OFFHOST_UPLOAD_CMD='age -r <recipient> -o "$1.age" "$1" && rclone copy "$1.age" remote:kasgate-backups/'
+#   (or gpg --encrypt --recipient <key>). Keep ENCRYPTION_KEY backed up separately from the dumps.
+# Restore (into a FRESH mainnet database; the chain_meta marker is inside the dump, so never restore onto testnet-10):
+#   sha256sum -c <db>-<stamp>.dump.sha256
+#   docker compose -p kasgate-mainnet exec -T postgres pg_restore --username=<user> --dbname=<db> --no-owner --clean --if-exists < <db>-<stamp>.dump
+# Roll back a bad migration by restoring a pre-upgrade dump rather than running alembic downgrade on live data.
 # Cron example (daily 03:17): 17 3 * * * /opt/kasgate/infra/deploy/backup-postgres.sh --env-file /opt/kasgate/infra/.env.mainnet
 set -euo pipefail
 
@@ -30,7 +37,7 @@ log() {
 }
 
 usage() {
-  sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
   exit "${1:-0}"
 }
 

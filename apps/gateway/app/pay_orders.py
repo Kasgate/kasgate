@@ -108,8 +108,9 @@ def line_items_total(items: Sequence[LineItem]) -> Decimal:
 
 
 def platform_fee_sompi(gross_sompi: int) -> int:
-    """`max(ceil(gross * PLATFORM_FEE_BPS / 10_000), PLATFORM_FEE_MIN_SOMPI)` (defaults 150 bps / 0.2 KAS), capped at
-    the gross (only a dust order could reach the cap)."""
+    """`max(ceil(gross * PLATFORM_FEE_BPS / 10_000), PLATFORM_FEE_MIN_SOMPI)` (env settings; defaults 150 bps / 0.2 KAS,
+    the k402 v1 values), capped at the gross (only a dust order could reach the cap). KasGate Pay only: the 402 proxy
+    keeps the fixed contract split (schemas.compute_fee_split)."""
     if gross_sompi <= 0:
         raise ValueError("gross_sompi must be positive")
     settings = get_settings()

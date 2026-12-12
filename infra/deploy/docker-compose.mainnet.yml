@@ -41,8 +41,10 @@ services:
 
   # Own mainnet node (docker compose ... --profile node up -d): mainnet ports by default.
   kaspad:
-    environment:
+    # `!override` so the base file's KASPAD_NETSUFFIX: "10" (testnet-10) is never inherited: no netsuffix = mainnet.
+    environment: !override
       KASPAD_TESTNET: ${KASPAD_TESTNET:-false}
+      KASPAD_RAM_SCALE: ${KASPAD_RAM_SCALE:-1.0}
     command: !override
       - kaspad
       - --yes

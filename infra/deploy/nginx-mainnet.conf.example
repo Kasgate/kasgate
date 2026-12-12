@@ -6,6 +6,11 @@
 # prepaid, trial or channel-voucher header, i.e. 402 challenge traffic) and /_kasrelay/ get their own per-IP request
 # and connection zones, so a flood of free 402 challenges cannot starve paid calls.
 # Behind Cloudflare, uncomment the real_ip block so $binary_remote_addr is the client, not the edge.
+#
+# Docker bridge IP: host nginx proxies to the Docker PUBLISHED ports (127.0.0.1:18000 below), so the gateway sees this
+# proxy as the Docker bridge gateway IP (e.g. 172.17.0.1 or the compose network gateway), not 127.0.0.1. Set
+# FORWARDED_ALLOW_IPS=<that IP> and TRUSTED_PROXY_IPS=["<that IP>"] in infra/.env.mainnet (see the comments there);
+# otherwise the gateway ignores X-Forwarded-For and all clients collapse into one per-IP rate-limit bucket.
 
 # ---------------------------------------------------------------- http-level zones (inside the http {} context)
 

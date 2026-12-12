@@ -152,18 +152,16 @@ class FeeSplit(BaseModel):
 
 
 def compute_fee_split(total_sompi: int, min_output_sompi: int | None = None) -> FeeSplit:
-    """Output 1 (treasury) fee = max(ceil(total * PLATFORM_FEE_BPS / 10_000), MIN_OUTPUT_SOMPI, PLATFORM_FEE_MIN_SOMPI);
-    Output 0 (merchant) = total - fee. Defaults: 150 bps and 0.2 KAS (identical to the CONTRACT v2.1 split).
+    """Output 1 (treasury) fee = max(ceil(total * 150 / 10_000), MIN_OUTPUT_SOMPI); Output 0 (merchant) = total - fee.
 
     The fee never drops below the KIP-9 output floor, so the treasury output is always relayable.
     Raises ValueError when the merchant output would fall below the floor.
     """
-    settings = get_settings()
-    floor = settings.min_output_sompi if min_output_sompi is None else min_output_sompi
+    floor = get_settings().min_output_sompi if min_output_sompi is None else min_output_sompi
     if total_sompi <= 0:
         raise ValueError("total_sompi must be positive")
-    pct_fee = (total_sompi * settings.platform_fee_bps + BPS_DENOMINATOR - 1) // BPS_DENOMINATOR
-    fee = max(pct_fee, _fee_floor(floor, explicit=min_output_sompi is not None))
+    pct_fee = (total_sompi * PLATFORM_FEE_BPS + BPS_DENOMINATOR - 1) // BPS_DENOMINATOR
+    fee = max(pct_fee, floor)
     merchant = total_sompi - fee
     if merchant < 2 * floor:
         raise ValueError(
@@ -181,15 +179,7 @@ def min_price_sompi(min_output_sompi: int | None = None) -> int:
     would make the tx non-standard. A 2*floor merchant output leaves room for change >= ~0.3 KAS.
     """
     floor = get_settings().min_output_sompi if min_output_sompi is None else min_output_sompi
-    return _fee_floor(floor, explicit=min_output_sompi is not None) + 2 * floor
-
-
-def _fee_floor(min_output_sompi: int, *, explicit: bool) -> int:
-    """Smallest treasury output: the configured KIP-9 output floor, raised to PLATFORM_FEE_MIN_SOMPI when that is
-    higher. An explicitly passed floor is used as is (CONTRACT v2.1 `max(ceil(1.5%), floor)`, as the SDKs compute)."""
-    if explicit:
-        return min_output_sompi
-    return max(min_output_sompi, get_settings().platform_fee_min_sompi)
+    return 3 * floor
 
 
 def check_on_chain_price(price_sompi: int) -> None:

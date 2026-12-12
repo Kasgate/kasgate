@@ -11,8 +11,19 @@ a mainnet gateway can never point at a testnet-10 database or Redis (or the reve
 at all (database or Redis unreachable, table missing), kaspa:mainnet fails closed with `ChainGuardUnavailableError`
 while testnet-10 only logs it and starts as before (/healthz still reports the outage).
 
+Legacy databases: a database that already holds testnet-10 data must never be claimed as mainnet. Migration 0022 seeds
+such a database (merchants / endpoints / pay_orders rows) as `kaspa:testnet-10`, and a `kaspa:mainnet` gateway refuses
+the first claim of a database that already has any of those rows (ChainMismatchError).
+
+Redis: mainnet MUST use its own dedicated Redis instance. `kasgate:meta:network` is deliberately one shared key (not
+network-scoped) so that a mainnet and a testnet-10 gateway pointed at the same Redis collide and detect the mismatch.
+A legacy/shared Redis has no marker yet, so the testnet-10 gateway must boot first to write `kaspa:testnet-10`
+(`SET NX`) before any mainnet gateway is ever started against it; otherwise mainnet would claim it.
+
 `redis_key_prefix` / `scoped_redis_key` build network-scoped Redis keys (`kasgate:tn10:...`,
-`kasgate:mainnet:...`) so keys of different environments can never collide.
+`kasgate:mainnet:...`). They are reserved for the Wave 4B key migration: existing testnet-10 keys keep their current
+unprefixed names (renaming them would orphan live sessions, rate limits and locks), so nothing calls them yet except
+tests. New mainnet-only keys should be built with them.
 """
 
 import logging
@@ -21,7 +32,6 @@ from typing import Any, Final
 
 from redis.asyncio import Redis
 from sqlalchemy import text
-from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings
@@ -82,14 +92,30 @@ def _unavailable(settings: Settings, what: str, exc: BaseException) -> None:
     logger.warning("chain guard: could not verify the %s chain marker (starting anyway on testnet)", what, exc_info=exc)
 
 
+_CLAIM_SQL: Final = "INSERT INTO chain_meta (id, network) VALUES (1, :network) ON CONFLICT (id) DO NOTHING"
+# kaspa:mainnet only claims a database that never held any pre-0022 data (see the module docstring).
+_MAINNET_CLAIM_SQL: Final = (
+    "INSERT INTO chain_meta (id, network) SELECT 1, :network WHERE NOT ("
+    "EXISTS (SELECT 1 FROM merchants) OR EXISTS (SELECT 1 FROM endpoints) OR EXISTS (SELECT 1 FROM pay_orders)"
+    ") ON CONFLICT (id) DO NOTHING"
+)
+
+
 async def verify_db_chain_marker(session_factory: async_sessionmaker[AsyncSession], settings: Settings) -> str:
-    """Claim (first boot) and assert the `chain_meta` row; returns the stored network."""
+    """Claim (first boot) and assert the `chain_meta` row; returns the stored network.
+
+    A `kaspa:mainnet` first claim is refused when the database already holds merchants, endpoints or pay_orders.
+    """
+    mainnet = settings.kaspa_network == MAINNET
     async with session_factory() as session, session.begin():
-        await session.execute(
-            text("INSERT INTO chain_meta (id, network) VALUES (1, :network) ON CONFLICT (id) DO NOTHING"),
-            {"network": settings.kaspa_network},
+        await session.execute(text(_MAINNET_CLAIM_SQL if mainnet else _CLAIM_SQL), {"network": settings.kaspa_network})
+        stored = (await session.execute(text("SELECT network FROM chain_meta WHERE id = 1"))).scalar_one_or_none()
+    if stored is None:
+        raise ChainMismatchError(
+            f"chain guard: this database already holds data (merchants, endpoints or pay_orders) but has no chain "
+            f"marker, so it is a legacy testnet-10 database; refusing to claim it as {settings.kaspa_network} "
+            "(point DATABASE_URL at a fresh database for this network)"
         )
-        stored = (await session.execute(text("SELECT network FROM chain_meta WHERE id = 1"))).scalar_one()
     if stored != settings.kaspa_network:
         raise ChainMismatchError(
             f"chain guard: this database belongs to {stored} but KASPA_NETWORK={settings.kaspa_network}; "
@@ -118,7 +144,9 @@ async def verify_chain_markers(
         await verify_db_chain_marker(session_factory, settings)
     except ChainMismatchError:
         raise
-    except (OSError, SQLAlchemyError) as exc:
+    except (
+        Exception
+    ) as exc:  # asyncpg errors can surface unwrapped (e.g. InvalidCatalogNameError), not as SQLAlchemyError
         _unavailable(settings, "database", exc)
     try:
         await verify_redis_chain_marker(redis_client, settings)
