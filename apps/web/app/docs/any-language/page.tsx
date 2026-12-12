@@ -12,7 +12,7 @@ export const metadata: Metadata = {
     "Call KasGate paid endpoints from any language with plain HTTP 402: PAYMENT-REQUIRED, X-KasGate-Prepaid, X-KasGate-Channel-Voucher, receipts and OpenAPI 3.1. Kaspa testnet-10.",
 };
 
-const SITE_URL = "https://kasgate.dagvault.io";
+const SITE_URL = "https://testnet.kasgate.app";
 const GATEWAY_OPENAPI_JSON = `${ANY_LANGUAGE_GATEWAY}/v1/openapi.json`;
 
 const FLOW = `GET /p/kas-price HTTP/1.1

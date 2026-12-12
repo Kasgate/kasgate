@@ -220,7 +220,7 @@ function voucherExample(f: Facts): string {
 
 const PARAMS_EXAMPLE = lines(
   "# Same-origin proxy, cached for a minute",
-  "curl -s https://kasgate.dagvault.io/api/covenants/params",
+  "curl -s https://testnet.kasgate.app/api/covenants/params",
   "",
   "# The gateway route it reads",
   "curl -s " + GATEWAY + "/v1/covenants/params",

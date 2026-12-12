@@ -2,6 +2,7 @@ import { ArrowRight, BadgeCheck, Coins, Layers, ShieldCheck } from "lucide-react
 import type { Metadata } from "next";
 import Link from "next/link";
 import { KasGatePaySandbox } from "@/components/kasgate-pay-sandbox";
+import { PayButtonPreview, StablecoinCheckoutExplainer } from "@/components/pay-stablecoin-explainer";
 
 export const metadata: Metadata = {
   title: "KasGate Pay (Testnet Demo)",
@@ -11,7 +12,7 @@ export const metadata: Metadata = {
 
 const POINTS = [
   { icon: Layers, title: "One line of HTML", body: "Add auto.js and every price on the page gets a Pay with KasGate Pay button." },
-  { icon: Coins, title: "Seven settlement rails", body: "USDC on Base or Solana, USDT on BNB, TRC-20, Base or Solana, or Direct KAS." },
+  { icon: Coins, title: "Direct KAS or stablecoins", body: "Buyers choose Direct KAS, USDC on Base or USDT on TRC20; stablecoin rails pay the merchant the exact amount (Beta)." },
   { icon: ShieldCheck, title: "Non-custodial", body: "Buyers pay KAS on Kaspa L1 and KasGate verifies it. Direct KAS lands in your own address; no keys are ever requested." },
   { icon: BadgeCheck, title: "Signed receipts", body: "Every completed checkout returns a kasgate-receipt-v1 you can store and verify." },
 ] as const;
@@ -48,6 +49,15 @@ export default function KasGatePayPage() {
           </li>
         ))}
       </ul>
+
+      <div className="mt-10 min-w-0">
+        <p className="mb-3 text-sm font-medium text-zinc-300">The Pay with KasGate Pay button</p>
+        <PayButtonPreview />
+      </div>
+
+      <div className="mt-10">
+        <StablecoinCheckoutExplainer />
+      </div>
 
       <div className="mt-12">
         <KasGatePaySandbox />

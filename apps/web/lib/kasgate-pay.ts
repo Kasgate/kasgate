@@ -9,7 +9,7 @@ import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 
 export const KASGATE_PAY_VERSION = "1.0.0";
 /** The one public script URL merchants embed. */
-export const KASGATE_PAY_SCRIPT_URL = "https://kasgate.dagvault.io/pay/v1/auto.js";
+export const KASGATE_PAY_SCRIPT_URL = "https://testnet.kasgate.app/pay/v1/auto.js";
 export const KASGATE_PAY_NETWORK = "kaspa:testnet-10" as const;
 export const KASGATE_RECEIPT_SCHEME = "kasgate-receipt-v1" as const;
 /** Window event dispatched by auto.js when a receipt is issued. */
@@ -1039,7 +1039,8 @@ function escapeAttr(value: string): string {
 }
 
 /** The one-line embed snippet (attribute values are HTML-escaped). */
-export function buildEmbedSnippet(opts: { merchant: string; settlement: SettlementRailId; address: string }): string {
+export function buildEmbedSnippet(opts: { merchant: string; settlement: SettlementRailId; address: string; stablecoinEndpoint?: string }): string {
+  const endpoint = opts.stablecoinEndpoint ? parseStablecoinEndpoint(opts.stablecoinEndpoint) : null;
   return (
     '<script src="' +
     KASGATE_PAY_SCRIPT_URL +
@@ -1049,6 +1050,24 @@ export function buildEmbedSnippet(opts: { merchant: string; settlement: Settleme
     opts.settlement +
     '" data-address="' +
     escapeAttr(opts.address) +
-    '" data-mode="testnet" async><\/script>'
+    '" data-mode="testnet"' +
+    (endpoint ? ' data-stablecoin-endpoint="' + escapeAttr(endpoint) + '"' : "") +
+    " async><\/script>"
   );
+}
+
+/**
+ * data-stablecoin-endpoint: the base URL of the merchant's own server proxy for the gateway's merchant-authenticated
+ * /v1/pay/stablecoin/* routes. https only (http only for localhost); no credentials, query or fragment. Mirrors auto.js.
+ */
+export function parseStablecoinEndpoint(value: string): string | null {
+  try {
+    const u = new URL(value.trim());
+    const localhost = u.hostname === "localhost" || u.hostname === "127.0.0.1" || u.hostname === "[::1]";
+    if (u.protocol !== "https:" && !(u.protocol === "http:" && localhost)) return null;
+    if (u.username || u.password || u.search || u.hash) return null;
+    return u.origin + u.pathname.replace(/\/+$/, "");
+  } catch {
+    return null;
+  }
 }

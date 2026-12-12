@@ -1,5 +1,5 @@
 /**
- * Source of https://kasgate.dagvault.io/pay/v1/auto.js (served by app/pay/v1/auto.js/route.ts).
+ * Source of https://testnet.kasgate.app/pay/v1/auto.js (served by app/pay/v1/auto.js/route.ts).
  * Zero-dependency vanilla JS. Every string from the page, the merchant or the API is rendered with textContent;
  * the script never builds HTML from strings. Kaspa testnet-10 only.
  */
@@ -34,6 +34,27 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     "kas:kaspa": { label: "Direct KAS (testnet-10)", badge: "Direct KAS", format: "kaspatest", direct: true }
   };
   var STEPS = ["Pay KAS on L1", "L1 Verified", "1:1 USD Payout Routed", "kasgate-receipt-v1 Issued"];
+  // Official Kaspa coin brand mark (kaspa.org/assets "Icon / Green"; geometry verbatim, viewBox cropped to the coin).
+  var KASPA_GREEN = "#70C7BA";
+  var KASPA_COIN_VIEWBOX = "41.5 41.5 114 114";
+  var KASPA_COIN_PATH = "M149.42,76.34c-2.8-6.76-7.22-13.03-12.32-18.12-5.08-5.1-11.61-8.91-18.38-11.71-6.51-2.71-13.78-4.07-21.28-4.07s-15.21.27-21.72,2.98c-6.76,2.8-12.42,8.12-17.51,13.22-5.1,5.1-11.02,10.51-13.82,17.26-2.71,6.53-1.83,14.48-1.83,21.99s.55,14.85,3.26,21.38c2.8,6.76,8.52,11.54,13.6,16.64,5.1,5.1,9.71,11.18,16.47,13.98,6.53,2.71,14.04,4.55,21.54,4.55s14.87-2.22,21.4-4.94c6.75-2.8,12.86-7.18,17.96-12.27,5.1-5.1,9.19-11.32,12.01-18.08,2.7-6.51,5.79-13.76,5.79-21.26s-2.48-15-5.19-21.53ZM113.16,129.83l-11.88-1.75,3.39-23-24.87,19.16-7.32-9.56,21.82-16.8-21.82-16.81,7.32-9.56,24.87,19.16-3.39-22.99,11.88-1.77,4.73,31.98-4.73,31.96Z";
+  // Wave 4C non-custodial stablecoin checkout (gateway /v1/pay/stablecoin/*, MockSwapProvider on testnet-10).
+  var STABLE_RAILS = {
+    "direct:kas": { label: "Direct KAS", sub: "Standard KAS checkout", asset: "KAS", chain: "Kaspa testnet-10", stable: false },
+    "base:usdc": { label: "USDC on Base", sub: "Merchant gets USDC", asset: "USDC", chain: "Base", stable: true, payoutRail: "usdc:base" },
+    "tron:usdt": { label: "USDT on TRC20", sub: "Merchant gets USDT", asset: "USDT", chain: "TRON (TRC20)", stable: true, payoutRail: "usdt:trc20" }
+  };
+  var STABLE_ORDER = ["direct:kas", "base:usdc", "tron:usdt"];
+  var SWAP_STATUSES = ["created", "waiting", "confirming", "exchanging", "sending", "finished", "failed", "refunded", "expired"];
+  var SWAP_STEPS = ["Waiting for payment", "Confirming on Kaspa", "Exchanging", "Sending payout", "Finished"];
+  var HOLD_STATUSES = ["verifying", "hold"];
+  var BETA_DEFAULT = { checkout: "250", merchant: "2500", global: "10000" };
+  var FEE_BPS_DEFAULT = 150;
+  var FEE_MIN_DEFAULT = "20000000";
+  var MOCK_SPREAD_BPS = 50;
+  var UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+  var STABLE_EVENT = "kasgate-pay:stablecoin-settled";
+  var REFUND_HELP = "A Kaspa testnet-10 address you own (kaspatest:\u2026). If the swap cannot complete, the provider refunds your KAS here. Never enter a KasGate treasury, exchange deposit or merchant address.";
 
   // ---- helpers ------------------------------------------------------------------------------------------------
   function hasOwn(obj, key) { return Object.prototype.hasOwnProperty.call(obj, key); }
@@ -467,26 +488,26 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     }
     return el;
   }
+  /** The official Kaspa coin brand mark: Kaspa-green coin, K knocked out over a white disc (built with createElementNS). */
   function svgMark(size) {
     var ns = "http://www.w3.org/2000/svg";
     var svg = document.createElementNS(ns, "svg");
-    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("viewBox", KASPA_COIN_VIEWBOX);
     svg.setAttribute("width", String(size));
     svg.setAttribute("height", String(size));
     svg.setAttribute("aria-hidden", "true");
-    var path = document.createElementNS(ns, "path");
-    path.setAttribute("d", "M12 2 21 7v10l-9 5-9-5V7z");
-    path.setAttribute("fill", "none");
-    path.setAttribute("stroke", "currentColor");
-    path.setAttribute("stroke-width", "2");
-    var inner = document.createElementNS(ns, "path");
-    inner.setAttribute("d", "M9 8v8M9 12l5-4M9 12l5 4");
-    inner.setAttribute("fill", "none");
-    inner.setAttribute("stroke", "currentColor");
-    inner.setAttribute("stroke-width", "2");
-    inner.setAttribute("stroke-linecap", "round");
-    svg.appendChild(path);
-    svg.appendChild(inner);
+    svg.setAttribute("focusable", "false");
+    svg.setAttribute("data-kaspa-coin-mark", "");
+    var disc = document.createElementNS(ns, "circle");
+    disc.setAttribute("cx", "98.52");
+    disc.setAttribute("cy", "98.43");
+    disc.setAttribute("r", "41.03");
+    disc.setAttribute("fill", "#FFFFFF");
+    var coin = document.createElementNS(ns, "path");
+    coin.setAttribute("d", KASPA_COIN_PATH);
+    coin.setAttribute("fill", KASPA_GREEN);
+    svg.appendChild(disc);
+    svg.appendChild(coin);
     return svg;
   }
 
@@ -519,8 +540,40 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     merchantId: "",
     demo: attr("data-demo") === "true",
     mode: "testnet",
-    apiBase: resolveApiBase()
+    apiBase: resolveApiBase(),
+    stablecoinEndpoint: "",
+    payouts: { "base:usdc": "", "tron:usdt": "" }
   };
+  /**
+   * Stablecoin settlement endpoint. The gateway's /v1/pay/stablecoin/* routes are merchant-authenticated, so the browser
+   * talks to a merchant-side proxy: data-stablecoin-endpoint (your server, forwarding with your kg_ API key), else this
+   * site's /api/pay/stablecoin (which uses the signed-in KasGate merchant session, same origin only).
+   */
+  function resolveStablecoinEndpoint() {
+    var explicit = attr("data-stablecoin-endpoint");
+    if (explicit) {
+      try {
+        var u = new URL(explicit, window.location ? window.location.href : undefined);
+        if (u.protocol === "https:" || u.protocol === "http:") return u.origin + u.pathname.replace(/\/+$/, "");
+      } catch (e) { /* fall through */ }
+      return "";
+    }
+    return config.apiBase ? config.apiBase + "/api/pay/stablecoin" : "";
+  }
+  config.stablecoinEndpoint = resolveStablecoinEndpoint();
+  config.stablecoinExplicit = !!attr("data-stablecoin-endpoint");
+  /**
+   * The default endpoint ({apiBase}/api/pay/stablecoin) authenticates with the KasGate merchant session cookie, so it only
+   * works when this page IS that origin. On a merchant's own site (cross-origin) stablecoin rails need data-stablecoin-endpoint.
+   */
+  function stableEndpointConnected() {
+    if (!config.stablecoinEndpoint) return false;
+    if (config.stablecoinExplicit) return true;
+    try { return !!window.location && new URL(config.stablecoinEndpoint, window.location.href).origin === window.location.origin; } catch (e) { return false; }
+  }
+  var NO_STABLE_ENDPOINT = "This merchant hasn't connected stablecoin settlement. Pay with Direct KAS.";
+  config.payouts["base:usdc"] = (attr("data-usdc-base-address") || "").trim();
+  config.payouts["tron:usdt"] = (attr("data-usdt-trc20-address") || "").trim();
   config.merchantId = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(attr("data-merchant-id") || "") ? attr("data-merchant-id") : merchantIdFrom(config.merchant);
   // Page-wide order metadata from the script tag; per-element data-* attributes take precedence (validated per checkout).
   config.orderId = attr("data-order-id") || "";
@@ -555,7 +608,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     ".row:last-child{border-bottom:0}.k{color:#6c6c70;flex:none}.v{text-align:right;min-width:0;overflow-wrap:anywhere;word-break:break-word}" +
     ".total{font-size:28px;font-weight:700;letter-spacing:-.01em}.sub{font-size:13px;color:#6c6c70;margin-top:2px}" +
     ".mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;word-break:break-all;overflow-wrap:anywhere}" +
-    ".addr{display:flex;align-items:center;gap:8px;margin-top:6px;min-width:0}.addr .mono{flex:1;min-width:0;background:#f2f2f7;border-radius:8px;padding:8px}" +
+    ".addr{display:flex;align-items:center;gap:8px;margin-top:6px;min-width:0}.addr .mono{flex:1;min-width:0;background:#f2f2f7;border-radius:8px;padding:8px}.addr .ph{word-break:normal;overflow-wrap:break-word}" +
     ".btn{all:unset;box-sizing:border-box;display:flex;align-items:center;justify-content:center;gap:8px;width:100%;min-height:48px;border-radius:12px;font-weight:600;font-size:16px;cursor:pointer;text-align:center;padding:10px 14px}" +
     ".primary{background:#000;color:#fff}.primary:hover{background:#1c1c1e}.secondary{background:#e5e5ea;color:#1c1c1e}" +
     ".btn[disabled]{opacity:.5;cursor:default}" +
@@ -575,7 +628,24 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     ".foot{margin-top:12px;font-size:11px;color:#8e8e93;text-align:center}" +
     ".kw{color:#6c6c70;flex:1 1 auto;min-width:0;overflow-wrap:anywhere}.vw{text-align:right;flex:0 1 auto;min-width:0;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}" +
     ".cd{font:700 20px/1.1 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:.04em}.sbx{background:#ede9fe;color:#5b21b6;margin-left:6px}" +
-    ".acts{display:flex;flex-wrap:wrap;gap:2px;justify-content:flex-end}";
+    ".acts{display:flex;flex-wrap:wrap;gap:2px;justify-content:flex-end}" +
+    ".seg{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}" +
+    ".seg button{all:unset;box-sizing:border-box;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;min-height:56px;min-width:0;padding:8px 4px;border-radius:10px;border:1.5px solid #d1d1d6;background:#fff;color:#1c1c1e;cursor:pointer;text-align:center}" +
+    ".seg button:focus-visible{outline:3px solid #0a84ff;outline-offset:2px}" +
+    ".seg button[aria-checked=true]{border-color:#000;background:#000;color:#fff}" +
+    ".seg button[disabled]{opacity:.45;cursor:default}" +
+    ".segt{font-size:13px;font-weight:700;line-height:1.15;overflow-wrap:anywhere}.segs{font-size:10.5px;opacity:.75;line-height:1.2;overflow-wrap:anywhere}" +
+    ".caps{background:#fff4d6;color:#6b4500;border-radius:10px;padding:8px 10px;font-size:12px;font-weight:600;line-height:1.35}" +
+    ".help{font-size:12px;color:#6c6c70;line-height:1.4}" +
+    "input[aria-invalid=true]{border-color:#c81e1e}" +
+    ".out{border:1px solid #ececf0;border-radius:10px;padding:8px 10px;margin-top:8px;min-width:0}.out .row{border-bottom:0;padding:2px 0}" +
+    ".tot{font-weight:700;font-size:16px}" +
+    ".banner{border-radius:10px;padding:10px 12px;margin-top:10px;font-size:13px;line-height:1.4}.banner strong{display:block;font-size:14px;margin-bottom:2px}" +
+    ".banner.neutral{background:#f2f2f7;color:#3a3a3c}.banner.progress{background:#e8f1ff;color:#0b4fa8}.banner.hold{background:#fff4d6;color:#7a4b00;border:1px solid #f0c25b}" +
+    ".banner.success{background:#e5f7ea;color:#1f6a35}.banner.warning{background:#fff1e6;color:#8a3d00}.banner.danger{background:#fde8e8;color:#9b1c1c}" +
+    ".step.fail .dot{border-color:#c81e1e;color:#c81e1e}" +
+    ".hash{padding:8px 0;border-bottom:1px solid #ececf0;min-width:0}.hash:last-child{border-bottom:0}" +
+    ".hash .hk{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:13px;color:#6c6c70}";
 
   // ---- price detection --------------------------------------------------------------------------------------
   function priceSource(el) {
@@ -730,11 +800,239 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     }
     return sameAddress(RAILS[expected.settlement].format, s.settlement_address, String(expected.address || "").trim());
   }
-  function errorText(res, fallback) {
-    var d = res && res.data;
-    var msg = d && typeof d.error === "string" ? d.error : d && typeof d.message === "string" ? d.message : fallback;
-    return clip(msg, 200);
+  /**
+   * Both error shapes: {error: message, code} (KasGate Next.js proxy) and {error: code, message} (raw gateway).
+   * A machine code is never shown to the buyer: known codes map to copy, anything else falls back to the message.
+   */
+  var CODE_LIKE = /^[a-z][a-z0-9_]{2,63}$/;
+  function errorInfo(d) {
+    if (!d || typeof d !== "object") return { code: "", message: "" };
+    var err = typeof d.error === "string" ? d.error : "";
+    var msg = typeof d.message === "string" ? d.message : "";
+    if (typeof d.code === "string" && CODE_LIKE.test(d.code)) return { code: d.code, message: err && !CODE_LIKE.test(err) ? err : msg };
+    if (err && CODE_LIKE.test(err)) return { code: err, message: msg };
+    return { code: "", message: err || msg };
   }
+  var STABLE_ERRORS = {
+    stablecoin_settlement_disabled: "Stablecoin settlement is not enabled on this gateway.",
+    swap_cap_exceeded: "This checkout would exceed a Beta cap. Pay with Direct KAS or try a smaller amount.",
+    invalid_amount: "The amount was rejected. Enter a positive USD amount such as 49.99.",
+    invalid_refund_address: "The refund address was rejected. Use a kaspatest: address you own.",
+    invalid_payout_address: "The merchant payout address was rejected for this rail.",
+    unsupported_rail: "This rail is not supported.",
+    swap_error: "The swap provider reported an error. Try again shortly or pay with Direct KAS.",
+    swap_quote_failed: "The swap provider could not quote this amount. Try again shortly.",
+    swap_spread_exceeded: "The swap provider's rate is too far from the oracle rate right now. Try again shortly.",
+    swap_oracle_unavailable: "The KAS/USD oracle is unavailable. Try again shortly.",
+    swap_liquidity_bounds: "This amount is outside the swap provider's limits.",
+    swap_circuit_open: "Swap providers are temporarily paused. Try again shortly or pay with Direct KAS.",
+    swap_provider_unavailable: "No swap provider is available right now. Try again shortly or pay with Direct KAS.",
+    order_not_found: "No such KasGate Pay order for this merchant.",
+    order_not_pending: "Only a pending, non-sandbox Pay order can settle in stablecoins.",
+    settlement_exists: "This Pay order already has a stablecoin settlement.",
+    settlement_not_found: "No such stablecoin settlement.",
+    settlement_already_paid: "This settlement is already bound to another transaction.",
+    settlement_closed: "This settlement is closed.",
+    settlement_expired: "This settlement expired.",
+    quote_expired: "The fixed-rate quote expired before the payment arrived. Start a new checkout.",
+    txid_already_used: "This transaction id was already used for another payment.",
+    order_already_settled: "This order was already settled another way.",
+    payment_not_found: "That transaction was not found on Kaspa testnet-10 yet. Check the txid, wait for it to confirm, and try again.",
+    invalid_payment: "That transaction does not pay both outputs exactly as quoted, so it was not accepted.",
+    invalid_fee_split: "That transaction does not pay both outputs exactly as quoted, so it was not accepted.",
+    invalid_payout: "That transaction does not pay the quoted outputs, so it was not accepted.",
+    invalid_payment_header: "That transaction could not be verified.",
+    rpc_unavailable: "The Kaspa node is unavailable right now. Try again shortly.",
+    service_unavailable: "The payment ledger is unavailable right now. Try again shortly."
+  };
+  function errorText(res, fallback) {
+    var info = errorInfo(res && res.data);
+    if (info.code && hasOwn(STABLE_ERRORS, info.code)) return STABLE_ERRORS[info.code];
+    return clip(info.message && !CODE_LIKE.test(info.message) ? info.message : fallback, 200);
+  }
+
+  // ---- stablecoin checkout helpers (Wave 4C) -----------------------------------------------------------------
+  function stableApi(path, method, body) {
+    var base = config.stablecoinEndpoint;
+    if (!base || typeof fetch !== "function" || !stableEndpointConnected()) return Promise.reject(new Error("no stablecoin endpoint"));
+    var same = false;
+    try { same = !!window.location && new URL(base, window.location.href).origin === window.location.origin; } catch (e) { same = false; }
+    var ctrl = typeof AbortController === "function" ? new AbortController() : null;
+    var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, 10000) : null;
+    // The merchant session cookie is only ever sent to this page's own origin.
+    var init = { method: method || "GET", headers: { Accept: "application/json" }, credentials: same ? "same-origin" : "omit", cache: "no-store", redirect: "error" };
+    if (ctrl) init.signal = ctrl.signal;
+    if (body !== undefined) { init.headers["Content-Type"] = "application/json"; init.body = JSON.stringify(body); }
+    return fetch(base + path, init).then(function (res) {
+      if (timer) clearTimeout(timer);
+      return res.text().then(function (text) {
+        var data = null;
+        try { data = text && text.length <= 262144 ? JSON.parse(text) : null; } catch (e) { data = null; }
+        return { ok: res.ok, status: res.status, data: data };
+      });
+    }, function (err) { if (timer) clearTimeout(timer); throw err; });
+  }
+  function sompiOf(v) {
+    if (typeof BigInt !== "function") return null;
+    if (typeof v === "number" && isFinite(v) && Math.floor(v) === v && v >= 0 && v <= 9007199254740991) return BigInt(v);
+    if (typeof v === "string" && /^(0|[1-9][0-9]{0,18})$/.test(v)) return BigInt(v);
+    return null;
+  }
+  /** Output 2: max(ceil(X * bps / 10000), min) (app.swap.types.protocol_fee_sompi). */
+  function stableFee(x, bps, min) {
+    var pct = (x * BigInt(bps) + BigInt(9999)) / BigInt(10000);
+    return pct > min ? pct : min;
+  }
+  function kasTestAddr(a) { return typeof a === "string" && validateAddress("kas:kaspa", a.toLowerCase()); }
+  /** Buyer-owned refund address: a checksummed kaspatest: address, never the treasury or the swap deposit address. */
+  function checkRefundAddress(v, treasury, deposit) {
+    if (typeof v !== "string" || !v.trim()) return { ok: false, error: "Enter your own Kaspa testnet-10 refund address." };
+    var a = v.trim().toLowerCase();
+    if (a.indexOf("kaspa:") === 0) return { ok: false, error: "Mainnet addresses are not accepted: this checkout runs on Kaspa testnet-10 (kaspatest:\u2026)." };
+    if (!kasTestAddr(a)) return { ok: false, error: "Enter a valid kaspatest: address (checksum verified)." };
+    if (typeof treasury === "string" && a === treasury.toLowerCase()) return { ok: false, error: "The refund address must be buyer-owned, never the KasGate treasury." };
+    if (typeof deposit === "string" && a === deposit.toLowerCase()) return { ok: false, error: "The refund address must be buyer-owned, never the swap deposit address." };
+    return { ok: true, value: a };
+  }
+  // Keccak-256 (original padding 0x01, as Ethereum uses; NOT NIST SHA3) for EIP-55, mirroring app/pay_addresses.py.
+  var K_RC = ["0x0000000000000001", "0x0000000000008082", "0x800000000000808A", "0x8000000080008000", "0x000000000000808B", "0x0000000080000001",
+    "0x8000000080008081", "0x8000000000008009", "0x000000000000008A", "0x0000000000000088", "0x0000000080008009", "0x000000008000000A",
+    "0x000000008000808B", "0x800000000000008B", "0x8000000000008089", "0x8000000000008003", "0x8000000000008002", "0x8000000000000080",
+    "0x000000000000800A", "0x800000008000000A", "0x8000000080008081", "0x8000000000008080", "0x0000000080000001", "0x8000000080008008"];
+  var K_ROT = [[0, 36, 3, 41, 18], [1, 44, 10, 45, 2], [62, 6, 43, 15, 61], [28, 55, 25, 21, 56], [27, 20, 39, 8, 14]];
+  function keccak256Hex(text) {
+    var M = (BigInt(1) << BigInt(64)) - BigInt(1);
+    function rotl(v, n) { if (!n) return v; var b = BigInt(n); return ((v << b) | (v >> (BigInt(64) - b))) & M; }
+    var rate = 136, bytes = [], i, x, y, r;
+    for (i = 0; i < text.length && i < rate - 1; i++) bytes.push(text.charCodeAt(i) & 255);
+    bytes.push(1);
+    while (bytes.length < rate) bytes.push(0);
+    bytes[rate - 1] |= 128;
+    var state = [];
+    for (i = 0; i < 25; i++) state.push(BigInt(0));
+    for (i = 0; i < rate / 8; i++) { var lane = BigInt(0); for (var k = 7; k >= 0; k--) lane = (lane << BigInt(8)) | BigInt(bytes[8 * i + k]); state[i] = lane; }
+    for (r = 0; r < 24; r++) {
+      var c = [];
+      for (x = 0; x < 5; x++) c.push(state[x] ^ state[x + 5] ^ state[x + 10] ^ state[x + 15] ^ state[x + 20]);
+      for (x = 0; x < 5; x++) { var d = c[(x + 4) % 5] ^ rotl(c[(x + 1) % 5], 1); for (y = 0; y < 5; y++) state[x + 5 * y] ^= d; }
+      var moved = new Array(25);
+      for (x = 0; x < 5; x++) for (y = 0; y < 5; y++) moved[y + 5 * ((2 * x + 3 * y) % 5)] = rotl(state[x + 5 * y], K_ROT[x][y]);
+      for (y = 0; y < 5; y++) for (x = 0; x < 5; x++) state[x + 5 * y] = moved[x + 5 * y] ^ ((~moved[(x + 1) % 5 + 5 * y] & M) & moved[(x + 2) % 5 + 5 * y]);
+      state[0] ^= BigInt(K_RC[r]);
+    }
+    var out = "";
+    for (i = 0; i < 4; i++) for (var j = 0; j < 8; j++) { var byte = Number((state[i] >> BigInt(8 * j)) & BigInt(255)); out += (byte < 16 ? "0" : "") + byte.toString(16); }
+    return out;
+  }
+  /** EIP-55: all-lowercase or all-uppercase is accepted; a mixed-case address must match its Keccak-256 checksum. */
+  function eip55Ok(a) {
+    var body = a.slice(2);
+    var letters = body.replace(/[^a-fA-F]/g, "");
+    if (letters === letters.toLowerCase() || letters === letters.toUpperCase()) return true;
+    if (typeof BigInt !== "function") return false;
+    var digest = keccak256Hex(body.toLowerCase());
+    for (var i = 0; i < 40; i++) {
+      var ch = body.charAt(i);
+      if (/[a-f]/i.test(ch) && ((parseInt(digest.charAt(i), 16) >= 8) !== (ch === ch.toUpperCase()))) return false;
+    }
+    return true;
+  }
+  function stablePayoutOk(railId, a) {
+    if (typeof a !== "string" || !hasOwn(STABLE_RAILS, railId) || !STABLE_RAILS[railId].stable) return false;
+    if (railId === "base:usdc") return /^0x[0-9a-fA-F]{40}$/.test(a) && !/^0x0{40}$/i.test(a) && eip55Ok(a);
+    return validateAddress("usdt:trc20", a);
+  }
+  var DEC_RE = /^(0|[1-9][0-9]{0,12})(\.[0-9]{1,18})?$/;
+  function checkStableConfig(d) {
+    if (!d || typeof d !== "object" || typeof d.enabled !== "boolean" || !Array.isArray(d.rails)) return null;
+    if (typeof d.platform_fee_bps !== "number" || sompiOf(d.platform_fee_min_sompi) === null) return null;
+    if (!DEC_RE.test(String(d.beta_max_checkout_usd)) || !DEC_RE.test(String(d.beta_daily_merchant_cap_usd)) || !DEC_RE.test(String(d.beta_daily_global_cap_usd))) return null;
+    return {
+      enabled: d.enabled, network: d.network, mode: d.provider_mode === "live" ? "live" : "mock", rails: d.rails.slice(0, 4),
+      feeBps: d.platform_fee_bps, feeMin: String(sompiOf(d.platform_fee_min_sompi)),
+      caps: { checkout: String(d.beta_max_checkout_usd), merchant: String(d.beta_daily_merchant_cap_usd), global: String(d.beta_daily_global_cap_usd) }
+    };
+  }
+  /** USD decimal string -> micro-dollars (BigInt) so "49.99" and "49.990000" compare equal; null when malformed. */
+  function usdMicros(v) {
+    if (typeof BigInt !== "function") return null;
+    var m = /^(0|[1-9][0-9]{0,8})(?:\.([0-9]{1,6}))?$/.exec(typeof v === "string" ? v.trim() : typeof v === "number" ? String(v) : "");
+    return m ? BigInt(m[1]) * BigInt(1000000) + BigInt(((m[2] || "") + "000000").slice(0, 6)) : null;
+  }
+  /** The merchant_payout_usd a quote or settlement reports must equal this checkout's price. */
+  function usdMatches(reported, expected) {
+    var a = usdMicros(reported), b = usdMicros(expected);
+    return a !== null && b !== null && a === b;
+  }
+  function checkStableQuote(d, railId, usd) {
+    if (!d || typeof d !== "object" || d.rail !== railId || (d.fee_bearer !== undefined && d.fee_bearer !== "buyer")) return null;
+    if (usd !== undefined && !usdMatches(d.merchant_payout_usd, usd)) return null;
+    var x = sompiOf(d.swap_input_sompi), f = sompiOf(d.protocol_fee_sompi), t = sompiOf(d.total_buyer_sompi);
+    if (x === null || f === null || t === null || x <= BigInt(0) || x + f !== t) return null;
+    if (!kasTestAddr(d.treasury_address) || typeof d.valid_until !== "string" || !isFinite(Date.parse(d.valid_until))) return null;
+    return { x: x, f: f, t: t, treasury: d.treasury_address, validUntil: d.valid_until, provider: clip(String(d.provider), 32) };
+  }
+  /** A settlement must describe this checkout: same session and rail, X + F = total, outputs match, deposit != treasury. */
+  function checkStableSettlement(d, expect) {
+    expect = expect || {};
+    if (!d || typeof d !== "object" || typeof d.id !== "string" || !UUID_RE.test(d.id) || (expect.id && d.id !== expect.id)) return null;
+    if (typeof d.session_id !== "string" || !SESSION_RE.test(d.session_id) || (expect.sessionId && d.session_id !== expect.sessionId)) return null;
+    if (!hasOwn(STABLE_RAILS, d.rail) || !STABLE_RAILS[d.rail].stable || (expect.rail && d.rail !== expect.rail)) return null;
+    if (SWAP_STATUSES.indexOf(d.status) < 0) return null;
+    if (expect.usd !== undefined && !usdMatches(d.merchant_payout_usd, expect.usd)) return null;
+    var x = sompiOf(d.swap_input_sompi), f = sompiOf(d.protocol_fee_sompi), t = sompiOf(d.total_buyer_sompi);
+    if (x === null || f === null || t === null || x <= BigInt(0) || x + f !== t) return null;
+    if (!kasTestAddr(d.swap_deposit_address) || !kasTestAddr(d.treasury_address) || d.swap_deposit_address.toLowerCase() === d.treasury_address.toLowerCase()) return null;
+    if (d.outputs !== undefined) {
+      if (!Array.isArray(d.outputs) || d.outputs.length !== 2) return null;
+      var o1 = d.outputs[0], o2 = d.outputs[1];
+      if (!o1 || !o2 || o1.role !== "swap_deposit" || o2.role !== "protocol_fee") return null;
+      if (o1.address !== d.swap_deposit_address || o2.address !== d.treasury_address || sompiOf(o1.amount_sompi) !== x || sompiOf(o2.amount_sompi) !== f) return null;
+    }
+    function hx(v, re) { return v === null || v === undefined || (typeof v === "string" && re.test(v)); }
+    if (!hx(d.buyer_kas_txid, /^[0-9a-f]{64}$/i) || !hx(d.swap_tx_hash, /^(0x)?[0-9a-f]{64}$/i) || !hx(d.merchant_stablecoin_tx_hash, /^(0x)?[0-9a-f]{64}$/i)) return null;
+    if (typeof d.quote_expires_at !== "string" || !isFinite(Date.parse(d.quote_expires_at))) return null;
+    return d;
+  }
+  /** Status + raw provider_status -> what the buyer sees ("verifying" / "hold" are a KYC / AML review hold). */
+  function describeSwap(status, providerStatus) {
+    var s = SWAP_STATUSES.indexOf(status) >= 0 ? status : "waiting";
+    var raw = typeof providerStatus === "string" ? providerStatus.trim().toLowerCase() : "";
+    if (s === "confirming" && HOLD_STATUSES.indexOf(raw) >= 0) {
+      return { status: s, step: 1, hold: true, terminal: false, tone: "hold", title: "Verification hold (KYC/AML review)",
+        detail: "The swap provider is reviewing this payment. Funds stay with the provider until the review clears; if it does not, the KAS is refunded to your refund address. No action is needed right now." };
+    }
+    var map = {
+      created: [0, "neutral", "Waiting for your payment", "Send ONE testnet-10 transaction with both outputs before the quote expires."],
+      waiting: [0, "neutral", "Waiting for your payment", "Send ONE testnet-10 transaction with both outputs before the quote expires."],
+      confirming: [1, "progress", "Confirming on Kaspa", "Your transaction was found and both outputs are being confirmed."],
+      exchanging: [2, "progress", "Exchanging KAS", "The swap provider is exchanging the deposit at the fixed rate."],
+      sending: [3, "progress", "Sending the merchant payout", "The stablecoin payout is on its way to the merchant."],
+      finished: [5, "success", "Finished", "The merchant received the exact invoice amount. All three settlement hashes are recorded."],
+      refunded: [-1, "warning", "Refunded to you", "The swap did not complete, so the provider returned the KAS to your refund address."],
+      expired: [-1, "warning", "Quote expired", "No valid payment arrived before the fixed-rate quote expired. Start a new checkout; do not pay this one."],
+      failed: [-1, "danger", "Settlement failed", "The swap could not be completed. Any deposit the provider received is refunded to your refund address."]
+    };
+    var m = map[s];
+    return { status: s, step: m[0], hold: false, terminal: s === "finished" || s === "refunded" || s === "expired" || s === "failed", tone: m[1], title: m[2], detail: m[3] };
+  }
+  function centsOverCap(cents, capUsd) {
+    var m = /^(\d{1,9})(?:\.(\d{1,6}))?$/.exec(String(capUsd || ""));
+    if (!m) return false;
+    var capCents = Number(m[1]) * 100 + Number(((m[2] || "") + "00").slice(0, 2));
+    return cents > capCents;
+  }
+  function capText(v) {
+    var m = /^(\d+)(?:\.(\d+))?$/.exec(String(v));
+    if (!m) return "$" + clip(String(v), 16);
+    var frac = (m[2] || "").replace(/0+$/, "");
+    return "$" + m[1].replace(/\B(?=(\d{3})+(?!\d))/g, ",") + (frac ? "." + (frac + "0").slice(0, Math.max(2, frac.length)) : "");
+  }
+  function betaText(c) {
+    return "Beta caps: " + capText(c.checkout) + " per checkout \u00b7 " + capText(c.merchant) + " per merchant per day \u00b7 " + capText(c.global) + " global per day. Kaspa testnet-10 only.";
+  }
+  function groupInt(n) { return n.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ","); }
+  function shortHex(v) { return v.length > 22 ? v.slice(0, 12) + "\u2026" + v.slice(-8) : v; }
 
   // ---- checkout sheet ---------------------------------------------------------------------------------------
   var sheet = null;
@@ -743,6 +1041,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     if (!sheet) return;
     if (sheet.poll) clearInterval(sheet.poll);
     if (sheet.tick) clearInterval(sheet.tick);
+    if (sheet.sc) { if (sheet.sc.poll) clearInterval(sheet.sc.poll); if (sheet.sc.tick) clearInterval(sheet.sc.tick); }
     for (var i = 0; i < sheet.timers.length; i++) clearTimeout(sheet.timers[i]);
     document.removeEventListener("keydown", sheet.onKey, true);
     if (sheet.host.parentNode) sheet.host.parentNode.removeChild(sheet.host);
@@ -809,6 +1108,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     var payoutEl = h("div", { className: "msg note mono", "data-kasgate-payout": "" });
     var stepEls = [];
     var stepList = h("ol", { className: "steps", "aria-label": "Payment progress" });
+    var directWrap = null;
     for (var i = 0; i < STEPS.length; i++) {
       var dot = h("span", { className: "dot", text: String(i + 1) });
       var li = h("li", { className: "step", "data-step": String(i + 1) }, [dot, h("span", { text: STEPS[i] })]);
@@ -858,6 +1158,134 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     var orderLine = orderId || invoiceId ? h("div", { className: "sub mono", "data-kasgate-order": "", text: (orderId ? "Order " + orderId : "") + (orderId && invoiceId ? " \u00b7 " : "") + (invoiceId ? "Invoice " + invoiceId : "") }) : null;
 
     var addressOk = validateAddress(railId, address);
+
+    // ---- Wave 4C rail selector + non-custodial stablecoin checkout UI ----
+    var sc = { rail: "direct:kas", cfg: null, cfgState: "idle", quote: null, settlement: null, sim: false, busy: false, poll: null, tick: null, caps: BETA_DEFAULT, feeBps: FEE_BPS_DEFAULT, feeMin: FEE_MIN_DEFAULT };
+    st.sc = sc;
+    var payoutOpts = opts.stablecoinPayouts && typeof opts.stablecoinPayouts === "object" ? opts.stablecoinPayouts : {};
+    function payoutFor(id) {
+      var given = typeof payoutOpts[id] === "string" ? payoutOpts[id].trim() : "";
+      if (given) return given;
+      if (config.payouts[id]) return config.payouts[id];
+      return STABLE_RAILS[id] && STABLE_RAILS[id].payoutRail === railId ? address : "";
+    }
+    var railBtns = {};
+    var railGroup = h("div", { className: "seg", role: "radiogroup", "aria-label": "Settlement rail", "data-kasgate-rail-selector": "" });
+    for (var ri = 0; ri < STABLE_ORDER.length; ri++) {
+      (function (id) {
+        var r = STABLE_RAILS[id];
+        var b = h("button", { type: "button", role: "radio", "aria-checked": id === sc.rail ? "true" : "false", "data-kasgate-rail": id, onclick: function () { selectRail(id); } }, [
+          h("span", { className: "segt", text: r.label }), h("span", { className: "segs", text: r.sub })
+        ]);
+        railBtns[id] = b;
+        railGroup.appendChild(b);
+      })(STABLE_ORDER[ri]);
+    }
+    var railNote = h("div", { className: "msg note", role: "status", "data-kasgate-rail-note": "" });
+    var railCard = h("div", { className: "card", "data-kasgate-rail-card": "" }, [
+      h("div", { className: "k", style: "font-size:13px;margin-bottom:8px", text: "Pay with" }),
+      railGroup,
+      railNote
+    ]);
+    var capsEl = h("div", { className: "caps", "data-kasgate-beta-caps": "", text: betaText(BETA_DEFAULT) });
+    var scModeEl = h("span", { className: "badge tn", "data-kasgate-swap-mode": "", text: "MockSwapProvider \u00b7 testnet-10" });
+    var scReceives = h("div", { style: "font-weight:600;font-size:14px;margin-top:8px;overflow-wrap:anywhere", "data-kasgate-merchant-receives": "" });
+    var scPayoutLabel = h("span", { className: "k" });
+    var scPayoutEl = h("div", { className: "mono", style: "margin-top:4px", "data-kasgate-stable-payout": "" });
+    var refundMsg = h("div", { className: "msg err", role: "alert", "data-kasgate-refund-error": "" });
+    var refundInput = h("input", { id: "kgp-refund", type: "text", autocomplete: "off", autocapitalize: "off", spellcheck: "false", maxlength: "128",
+      placeholder: "kaspatest:\u2026 (your own wallet)", "aria-describedby": "kgp-refund-help", "data-kasgate-refund-input": "",
+      oninput: function () { refundMsg.textContent = ""; refundInput.removeAttribute("aria-invalid"); } });
+    var quoteBtn = h("button", { className: "btn primary", type: "button", "data-kasgate-stable-quote": "", onclick: function () { getStableQuote(); } }, [svgMark(18), "Get 2-output quote"]);
+    var lockBtn = h("button", { className: "btn primary", type: "button", hidden: "hidden", "data-kasgate-stable-lock": "", text: "Lock quote & show payment outputs", onclick: function () { openStableSettlement(); } });
+    var scMsg = h("div", { className: "msg note", role: "status", "aria-live": "polite", "data-kasgate-stable-msg": "" });
+    function copyBtn(label, get) {
+      var b = h("button", { className: "link", type: "button", text: "Copy", "aria-label": label, onclick: function () { var v = get(); if (v) copyText(v, b); } });
+      return b;
+    }
+    var o1Amt = h("span", { className: "vw", "data-kasgate-output1-kas": "" });
+    var o1Sompi = h("div", { className: "sub mono", "data-kasgate-output1-sompi": "" });
+    var o1Addr = h("div", { className: "mono", "data-kasgate-output1-address": "" });
+    var o1Copy = copyBtn("Copy swap deposit address", function () { return sc.settlement ? sc.settlement.swap_deposit_address : ""; });
+    var o2Amt = h("span", { className: "vw", "data-kasgate-output2-kas": "" });
+    var o2Sompi = h("div", { className: "sub mono", "data-kasgate-output2-sompi": "" });
+    var o2Title = h("span", { className: "kw", "data-kasgate-output2-title": "" });
+    /** "1.5%" / "0.2 KAS" from the gateway's /config (platform_fee_bps, platform_fee_min_sompi); defaults until it loads. */
+    function feePctText() { var w = Math.floor(sc.feeBps / 100), f = sc.feeBps % 100; return w + (f ? "." + (f < 10 ? "0" : "") + String(f).replace(/0$/, "") : "") + "%"; }
+    function feeMinText() { return sompiToKas(BigInt(sc.feeMin)).replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "") + " KAS"; }
+    function renderFeeTitle() { o2Title.textContent = "Output 2 \u00b7 KasGate protocol fee (max " + feePctText() + ", " + feeMinText() + ")"; }
+    var o2Addr = h("div", { className: "mono", "data-kasgate-output2-address": "" });
+    var o2Copy = copyBtn("Copy KasGate treasury address", function () { return sc.settlement ? sc.settlement.treasury_address : sc.quote && sc.quote.treasury ? sc.quote.treasury : ""; });
+    var totalAmt = h("span", { className: "vw tot", "data-kasgate-total-kas": "" });
+    var scExpiry = h("span", { className: "vw cd", "data-kasgate-stable-countdown": "", text: "--:--" });
+    var scBuyerNote = h("div", { className: "msg note", "data-kasgate-buyer-pays-all": "" });
+    var breakdownCard = h("div", { className: "card", hidden: "hidden", "data-kasgate-two-output": "" }, [
+      h("div", { className: "head" }, [h("strong", { text: "One transaction, two outputs" }), h("span", { className: "badge rail", text: "Buyer pays all" })]),
+      h("div", { className: "out", "data-kasgate-output": "1" }, [
+        h("div", { className: "row" }, [h("span", { className: "kw", text: "Output 1 \u00b7 Swap deposit (provider)" }), o1Amt]), o1Sompi,
+        h("div", { className: "addr" }, [o1Addr, o1Copy])
+      ]),
+      h("div", { className: "out", "data-kasgate-output": "2" }, [
+        h("div", { className: "row" }, [o2Title, o2Amt]), o2Sompi,
+        h("div", { className: "addr" }, [o2Addr, o2Copy])
+      ]),
+      h("div", { className: "row" }, [h("span", { className: "kw", text: "Total you send (one TN10 transaction)" }), totalAmt]),
+      h("div", { className: "row" }, [h("span", { className: "kw", text: "Fixed-rate quote valid for" }), scExpiry]),
+      scBuyerNote
+    ]);
+    var scTxInput = h("input", { id: "kgp-stable-txid", type: "text", autocomplete: "off", autocapitalize: "off", spellcheck: "false", maxlength: "64", placeholder: "64-character TN10 transaction id" });
+    var scTxBtn = h("button", { className: "btn secondary", type: "button", "data-kasgate-stable-submit": "", text: "Submit TN10 txid", onclick: function () { submitStableTxid(); } });
+    var scSimBtn = h("button", { className: "btn primary", type: "button", hidden: "hidden", "data-kasgate-stable-simulate": "", onclick: function () { simulateStablePayment(); } }, [svgMark(18), "Simulate TN10 payment"]);
+    var scTxMsg = h("div", { className: "msg", role: "status", "aria-live": "polite" });
+    var scPayCard = h("div", { className: "card", hidden: "hidden", "data-kasgate-stable-pay": "" }, [
+      h("div", { className: "field" }, [h("label", { for: "kgp-stable-txid", text: "Sent both outputs? Paste your TN10 txid" }), scTxInput]),
+      h("div", { className: "stack", style: "margin-top:8px" }, [scSimBtn, scTxBtn]),
+      scTxMsg
+    ]);
+    var swapStepEls = [];
+    var swapList = h("ol", { className: "steps", "aria-label": "Swap progress", "data-kasgate-swap-steps": "" });
+    for (var si = 0; si < SWAP_STEPS.length; si++) {
+      var sdot = h("span", { className: "dot", text: String(si + 1) });
+      var sli = h("li", { className: "step", "data-swap-step": String(si + 1) }, [sdot, h("span", { text: SWAP_STEPS[si] })]);
+      swapStepEls.push({ li: sli, dot: sdot });
+      swapList.appendChild(sli);
+    }
+    var bannerTitle = h("strong", { text: "" });
+    var bannerDetail = h("span", { text: "" });
+    var swapBanner = h("div", { className: "banner neutral", role: "status", "aria-live": "polite", "data-kasgate-swap-status": "" }, [bannerTitle, bannerDetail]);
+    var scStatusCard = h("div", { className: "card", hidden: "hidden", "data-kasgate-swap-lifecycle": "" }, [
+      h("div", { className: "head" }, [h("strong", { text: "Swap status" }), scModeEl]),
+      swapBanner,
+      h("div", { style: "margin-top:8px" }, [swapList])
+    ]);
+    var hashBody = h("div", { "data-kasgate-hashes": "" });
+    var hashCard = h("div", { className: "card", hidden: "hidden", "data-kasgate-hash-card": "" }, [
+      h("strong", { text: "Settlement hashes" }),
+      h("div", { className: "sub", text: "Buyer KAS txid \u2192 provider order ID \u2192 provider deposit tx \u2192 merchant payout hash" }),
+      hashBody
+    ]);
+    var stableWrap = h("div", { hidden: "hidden", "data-kasgate-stablecoin": "" }, [
+      h("div", { className: "card" }, [
+        capsEl,
+        scReceives,
+        h("div", { className: "row", style: "display:block;margin-top:6px" }, [scPayoutLabel, scPayoutEl])
+      ]),
+      h("div", { className: "card" }, [
+        h("div", { className: "field" }, [
+          h("label", { for: "kgp-refund", text: "Your Kaspa refund address (buyer-owned)" }),
+          refundInput,
+          h("div", { id: "kgp-refund-help", className: "help", text: REFUND_HELP }),
+          refundMsg
+        ]),
+        h("div", { className: "stack" }, [quoteBtn, lockBtn]),
+        scMsg
+      ]),
+      breakdownCard,
+      scPayCard,
+      scStatusCard,
+      hashCard
+    ]);
+
     var sheetEl = h("div", { className: "sheet", role: "dialog", "aria-modal": "true", "aria-label": "KasGate Pay checkout" }, [
       h("div", { className: "grab", "aria-hidden": "true" }),
       h("div", { className: "head" }, [h("div", { className: "brand" }, [svgMark(22), h("span", { text: "KasGate Pay" }), modeBadge]), closeBtn]),
@@ -868,6 +1296,8 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
         kasEl,
         orderLine
       ]),
+      railCard,
+      directWrap = h("div", { "data-kasgate-direct": "" }, [
       lockCard,
       h("div", { className: "card" }, [
         h("div", { className: "row" }, [h("span", { className: "k", text: "Settlement" }), h("span", { className: "v" }, [h("span", { className: "badge rail", text: rail.badge })])]),
@@ -884,10 +1314,12 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
       ]),
       h("div", { className: "card" }, [stepList, statusEl, payoutEl]),
       h("div", { className: "stack" }, [simulateBtn, retryBtn]),
-      txCard,
+      txCard
+      ]),
+      stableWrap,
       itemizedCard,
       receiptCard,
-      h("div", { className: "foot", text: "Kaspa testnet-10 only. Test KAS has no value; no real funds move. Non-custodial: KAS settles on L1." })
+      h("div", { className: "foot", text: "Kaspa testnet-10 only. Test KAS has no value; no real funds move. Non-custodial: KAS settles on L1; stablecoin swaps pay the merchant directly." })
     ]);
     var backdrop = h("div", { className: "backdrop", onclick: function (e) { if (e.target === backdrop) closeCheckout(); } }, [sheetEl]);
     root.appendChild(backdrop);
@@ -1070,7 +1502,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
       if (!alive() || !checkSession(s, { amount: price.amount, settlement: railId, address: address, orderId: orderId, invoiceId: invoiceId, sessionId: st.session ? st.session.session_id : "" })) return;
       st.session = s;
       showQuote(s, st.mode === "demo" ? "demo quote" : "live quote");
-      if (s.status === "settled") { tick(); animateSettled(s); }
+      if (s.status === "settled") { tick(); if (st.sc && st.sc.settlement) { stopPolling(); return; } animateSettled(s); }
       else { startTick(); checkExpiry(s); }
     }
 
@@ -1185,7 +1617,359 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
       setStatus(message, "err");
     }
 
+    // ---- stablecoin flow (Wave 4C) ----
+    function scSet(text, kind) { scMsg.textContent = text; scMsg.className = "msg " + (kind || "note"); }
+    function sandboxOk() { return st.mode === "demo" || (!!st.session && st.session.demo === true); }
+    function selectRail(id) {
+      if (!hasOwn(STABLE_RAILS, id) || id === sc.rail || st.receipt || st.settling) return;
+      if (STABLE_RAILS[id].stable && stableUnavailable()) { renderRailAvailability(); return; }
+      if (sc.settlement) { scSet("A " + STABLE_RAILS[sc.rail].label + " settlement is already open. Close and reopen the checkout to change rail.", "err"); return; }
+      sc.rail = id;
+      for (var k in railBtns) if (hasOwn(railBtns, k)) railBtns[k].setAttribute("aria-checked", k === id ? "true" : "false");
+      if (!STABLE_RAILS[id].stable) { directWrap.removeAttribute("hidden"); stableWrap.setAttribute("hidden", "hidden"); return; }
+      directWrap.setAttribute("hidden", "hidden");
+      stableWrap.removeAttribute("hidden");
+      sc.quote = null;
+      breakdownCard.setAttribute("hidden", "hidden");
+      lockBtn.setAttribute("hidden", "hidden");
+      quoteBtn.removeAttribute("hidden");
+      if (sc.tick) { clearInterval(sc.tick); sc.tick = null; }
+      scSet("", "note");
+      renderStableRail();
+      loadStableConfig();
+    }
+    function stableUnavailable() { return !stableEndpointConnected() && !(wantDemo || sandboxOk()); }
+    function renderRailAvailability() {
+      var off = stableUnavailable();
+      for (var k in railBtns) {
+        if (!hasOwn(railBtns, k) || !STABLE_RAILS[k].stable) continue;
+        if (off) { railBtns[k].setAttribute("disabled", "disabled"); railBtns[k].setAttribute("aria-disabled", "true"); }
+        else { railBtns[k].removeAttribute("disabled"); railBtns[k].removeAttribute("aria-disabled"); }
+      }
+      railNote.textContent = off ? NO_STABLE_ENDPOINT : "";
+    }
+    function stableBlocked() {
+      var r = STABLE_RAILS[sc.rail];
+      if (stableUnavailable()) return NO_STABLE_ENDPOINT;
+      if (!stablePayoutOk(sc.rail, payoutFor(sc.rail))) return "The merchant has not configured a valid " + r.label + " payout address, so this rail is unavailable. Pay with Direct KAS.";
+      if (centsOverCap(price.cents, sc.caps.checkout)) return "Stablecoin checkout is capped at " + capText(sc.caps.checkout) + " per checkout during the Beta. Pay with Direct KAS instead.";
+      if (sc.cfg && !sc.cfg.enabled && !sandboxOk()) return "Stablecoin settlement is not enabled on this gateway yet. Pay with Direct KAS.";
+      if (sc.cfg && sc.cfg.rails.indexOf(sc.rail) < 0 && !sandboxOk()) return r.label + " is not enabled on this gateway.";
+      return "";
+    }
+    function renderStableRail() {
+      var r = STABLE_RAILS[sc.rail];
+      capsEl.textContent = betaText(sc.caps);
+      scReceives.textContent = "Merchant receives exactly $" + price.amount + " " + r.asset + " on " + r.chain + ".";
+      scPayoutLabel.textContent = "Merchant payout address (" + r.label + ")";
+      scPayoutEl.textContent = payoutFor(sc.rail) || "Not configured";
+      var blocked = stableBlocked();
+      if (blocked) { quoteBtn.setAttribute("disabled", "disabled"); scSet(blocked, "err"); }
+      else if (!sc.busy) { quoteBtn.removeAttribute("disabled"); if (scMsg.className.indexOf("err") >= 0) scSet("", "note"); }
+    }
+    function loadStableConfig() {
+      if (sc.cfgState !== "idle") return;
+      sc.cfgState = "loading";
+      stableApi("/config", "GET").then(function (res) {
+        if (!alive()) return;
+        var c = res.ok ? checkStableConfig(res.data) : null;
+        if (c && c.network && c.network !== NETWORK) c = null;
+        sc.cfgState = c ? "ok" : "failed";
+        if (c) {
+          sc.cfg = c; sc.caps = c.caps; sc.feeBps = c.feeBps; sc.feeMin = c.feeMin;
+          renderFeeTitle();
+          if (!sc.sim) scModeEl.textContent = (c.mode === "mock" ? "MockSwapProvider" : "Live swap provider") + " \u00b7 testnet-10";
+        }
+        if (STABLE_RAILS[sc.rail].stable && !sc.settlement) renderStableRail();
+      }, function () { if (alive()) { sc.cfgState = "failed"; if (STABLE_RAILS[sc.rail].stable && !sc.settlement) renderStableRail(); } });
+    }
+    function setBusy(on) {
+      sc.busy = on;
+      if (on) { quoteBtn.setAttribute("disabled", "disabled"); lockBtn.setAttribute("disabled", "disabled"); scTxBtn.setAttribute("disabled", "disabled"); }
+      else { if (!stableBlocked()) quoteBtn.removeAttribute("disabled"); lockBtn.removeAttribute("disabled"); scTxBtn.removeAttribute("disabled"); }
+    }
+    function readRefund() {
+      var treasury = sc.settlement && sc.settlement.treasury_address ? sc.settlement.treasury_address : sc.quote ? sc.quote.treasury : null;
+      var deposit = sc.settlement ? sc.settlement.swap_deposit_address : null;
+      var chk = checkRefundAddress(refundInput.value, treasury, deposit);
+      if (!chk.ok) {
+        refundMsg.textContent = chk.error;
+        refundInput.setAttribute("aria-invalid", "true");
+        try { refundInput.focus(); } catch (e) { /* ignore */ }
+        return null;
+      }
+      refundMsg.textContent = "";
+      refundInput.removeAttribute("aria-invalid");
+      return chk.value;
+    }
+    function showBreakdown(x, f, t, deposit, treasury, validUntil) {
+      var pct = (x * BigInt(sc.feeBps) + BigInt(9999)) / BigInt(10000);
+      renderFeeTitle();
+      o1Amt.textContent = sompiToKas(x) + " KAS";
+      o1Sompi.textContent = groupInt(x) + " sompi";
+      o2Amt.textContent = sompiToKas(f) + " KAS";
+      o2Sompi.textContent = groupInt(f) + " sompi \u00b7 " + (pct < BigInt(sc.feeMin) ? feeMinText() + " minimum" : feePctText() + " of output 1");
+      o1Addr.textContent = deposit || "Provider deposit address issued when you lock the quote";
+      o2Addr.textContent = treasury || "KasGate treasury address issued by the live gateway quote";
+      // Prose placeholders wrap at word boundaries; real addresses (no spaces) still break anywhere.
+      o1Addr.className = deposit ? "mono" : "mono ph";
+      o2Addr.className = treasury ? "mono" : "mono ph";
+      o1Copy.hidden = !deposit;
+      o2Copy.hidden = !treasury;
+      totalAmt.textContent = sompiToKas(t) + " KAS";
+      scBuyerNote.textContent = "Buyer pays all: put BOTH outputs in ONE Kaspa testnet-10 transaction. The merchant receives exactly $" + price.amount + " " + STABLE_RAILS[sc.rail].asset + "; the swap spread is inside output 1 and KasGate never holds either output.";
+      sc.validUntil = validUntil;
+      breakdownCard.removeAttribute("hidden");
+      startStableTick();
+    }
+    function startStableTick() {
+      if (sc.tick) clearInterval(sc.tick);
+      sc.tick = null;
+      function t() {
+        if (!alive()) return;
+        var ms = Date.parse(sc.validUntil || "");
+        if (!isFinite(ms)) { scExpiry.textContent = "\u2014"; return; }
+        if (sc.settlement && (sc.settlement.buyer_kas_txid || describeSwap(sc.settlement.status).terminal)) {
+          scExpiry.textContent = sc.settlement.buyer_kas_txid ? "Paid" : "Closed";
+          if (sc.tick) { clearInterval(sc.tick); sc.tick = null; }
+          return;
+        }
+        var left = Math.max(0, Math.ceil((ms - Date.now()) / 1000));
+        scExpiry.textContent = formatCountdown(left);
+        if (left === 0) {
+          if (sc.tick) { clearInterval(sc.tick); sc.tick = null; }
+          scPayCard.setAttribute("hidden", "hidden");
+          lockBtn.setAttribute("hidden", "hidden");
+          scSet("The fixed-rate quote expired. Close and reopen the checkout for a fresh quote; do not pay this one.", "err");
+        }
+      }
+      t();
+      if (scExpiry.textContent !== "Paid" && scExpiry.textContent !== "Closed") sc.tick = setInterval(t, 1000);
+    }
+    function handleStableFailure(res, stage) {
+      var status = res ? res.status : 0;
+      var code = errorInfo(res && res.data).code;
+      var noAccess = !res || status === 401 || status === 403 || status === 404 || status === 405 || code === "order_not_pending" || code === "order_not_found" || code === "stablecoin_settlement_disabled";
+      if (noAccess && sandboxOk() && stage !== "pay") {
+        startStableSim(status === 401 || status === 403 ? "stablecoin settlement is opened by the merchant's server, and this sandbox page has no merchant session." : "this sandbox order cannot open a live swap.");
+        return;
+      }
+      var fallback = stage === "quote" ? "Could not get a stablecoin quote." : stage === "open" ? "Could not open the stablecoin settlement." : "The payment was not accepted.";
+      if (status === 401) fallback = "Stablecoin settlement must be opened by the merchant (a signed-in KasGate session or the merchant's own server). Pay with Direct KAS.";
+      var msg = res ? (status === 401 ? fallback : errorText(res, fallback)) : "KasGate Pay is unreachable right now. Try again.";
+      if (stage === "pay") { scTxMsg.textContent = msg; scTxMsg.className = "msg err"; } else scSet(msg, "err");
+    }
+    function getStableQuote() {
+      if (sc.busy || stableBlocked()) return;
+      if (!readRefund()) return;
+      if (sc.sim) { simStableQuote(); return; }
+      if (sandboxOk()) { startStableSim("this is a Testnet-10 sandbox order, and live swaps only open for real (non-demo) orders."); return; }
+      setBusy(true);
+      scSet("Requesting a fixed-rate quote\u2026", "note");
+      stableApi("/quote", "POST", { settlement_rail: sc.rail, merchant_payout_usd: price.amount }).then(function (res) {
+        if (!alive()) return;
+        setBusy(false);
+        var q = res.ok ? checkStableQuote(res.data, sc.rail, price.amount) : null;
+        if (!q) { if (res.ok) scSet("The stablecoin quote did not match this checkout, so it was not shown.", "err"); else handleStableFailure(res, "quote"); return; }
+        sc.quote = q;
+        if (!readRefund()) return;
+        showBreakdown(q.x, q.f, q.t, null, q.treasury, q.validUntil);
+        lockBtn.removeAttribute("hidden");
+        scSet("Fixed-rate quote from " + q.provider + ". Lock it to get the provider deposit address.", "note");
+      }, function () { if (alive()) { setBusy(false); handleStableFailure(null, "quote"); } });
+    }
+    function openStableSettlement() {
+      if (sc.busy || sc.settlement) return;
+      var refund = readRefund();
+      if (!refund) return;
+      if (sc.sim) { simStableOpen(refund); return; }
+      if (!st.session || st.mode !== "live" || st.session.status !== "pending") {
+        if (sandboxOk()) { startStableSim("this checkout session is a local sandbox."); return; }
+        scSet("The checkout session is not ready yet. Try again in a moment.", "err");
+        return;
+      }
+      setBusy(true);
+      scSet("Locking the quote with the swap provider\u2026", "note");
+      var sid = st.session.session_id;
+      stableApi("/settlements", "POST", { session_id: sid, settlement_rail: sc.rail, merchant_payout_address: payoutFor(sc.rail), buyer_refund_address: refund }).then(function (res) {
+        if (!alive()) return;
+        setBusy(false);
+        var got = res.ok ? checkStableSettlement(res.data, { sessionId: sid, rail: sc.rail, usd: price.amount }) : null;
+        if (!got) { if (res.ok) scSet("The settlement returned by KasGate Pay did not match this checkout, so it was not opened.", "err"); else handleStableFailure(res, "open"); return; }
+        if (String(got.buyer_refund_address).toLowerCase() !== refund) { scSet("The settlement's refund address does not match what you entered, so it was not opened.", "err"); return; }
+        applyStable(got);
+      }, function () { if (alive()) { setBusy(false); handleStableFailure(null, "open"); } });
+    }
+    function renderSwapStatus(s) {
+      var v = describeSwap(s.status, s.provider_status);
+      swapBanner.className = "banner " + v.tone;
+      bannerTitle.textContent = v.title;
+      bannerDetail.textContent = v.detail + (s.error_message && v.terminal && v.status !== "finished" ? " (" + clip(String(s.error_message), 160) + ")" : "");
+      var last = swapStepEls.length - 1;
+      for (var k = 0; k < swapStepEls.length; k++) {
+        var e = swapStepEls[k];
+        var done = v.step === 5 || (v.step >= 0 && k < v.step);
+        var active = !v.terminal && k === v.step;
+        var failed = v.step < 0 && k === last;
+        e.li.className = "step" + (done ? " done" : active ? " active" : failed ? " fail" : "");
+        e.dot.textContent = done ? "\u2713" : failed ? "!" : String(k + 1);
+        if (active) e.li.setAttribute("aria-current", "step"); else e.li.removeAttribute("aria-current");
+      }
+      scStatusCard.setAttribute("data-status", v.status);
+      scStatusCard.setAttribute("data-hold", v.hold ? "true" : "false");
+      scStatusCard.removeAttribute("hidden");
+      return v;
+    }
+    function renderHashes(s) {
+      while (hashBody.firstChild) hashBody.removeChild(hashBody.firstChild);
+      var rows = [
+        ["buyer_kas_txid", "Buyer KAS txid", "Kaspa testnet-10", s.buyer_kas_txid],
+        ["swap_order_id", "Swap provider order ID", "", s.swap_order_id],
+        ["swap_tx_hash", "Provider deposit (payin) tx", "Kaspa", s.swap_tx_hash],
+        ["merchant_stablecoin_tx_hash", "Merchant payout hash", STABLE_RAILS[s.rail].label, s.merchant_stablecoin_tx_hash]
+      ];
+      for (var k = 0; k < rows.length; k++) {
+        (function (r) {
+          var val = typeof r[3] === "string" && r[3] ? r[3] : "";
+          var acts = val ? copyBtn("Copy " + r[1], function () { return val; }) : h("span", { className: "badge tn", text: "Pending" });
+          hashBody.appendChild(h("div", { className: "hash", "data-hash": r[0] }, [
+            h("div", { className: "hk" }, [h("span", { text: r[2] ? r[1] + " \u00b7 " + r[2] : r[1] }), acts]),
+            h("div", { className: "mono", title: val || undefined, text: val || "\u2014" })
+          ]));
+        })(rows[k]);
+      }
+      hashCard.removeAttribute("hidden");
+    }
+    function applyStable(s) {
+      sc.settlement = s;
+      var x = sompiOf(s.swap_input_sompi), f = sompiOf(s.protocol_fee_sompi), t = sompiOf(s.total_buyer_sompi);
+      quoteBtn.setAttribute("hidden", "hidden");
+      lockBtn.setAttribute("hidden", "hidden");
+      refundInput.setAttribute("disabled", "disabled");
+      for (var k in railBtns) if (hasOwn(railBtns, k) && k !== s.rail) railBtns[k].setAttribute("disabled", "disabled");
+      showBreakdown(x, f, t, s.swap_deposit_address, s.treasury_address || null, s.quote_expires_at);
+      var v = renderSwapStatus(s);
+      renderHashes(s);
+      if (!s.buyer_kas_txid && !v.terminal) scPayCard.removeAttribute("hidden"); else scPayCard.setAttribute("hidden", "hidden");
+      if (sc.sim) scSimBtn.removeAttribute("hidden"); else scSimBtn.setAttribute("hidden", "hidden");
+      if (v.terminal) {
+        if (sc.poll) { clearInterval(sc.poll); sc.poll = null; }
+        if (v.status === "finished") {
+          scSet("Settled: the merchant received exactly $" + price.amount + " " + STABLE_RAILS[s.rail].asset + " (" + (sc.sim ? "sandbox simulation" : "testnet-10") + ").", "ok");
+          var detail = { settlement_id: s.id, session_id: s.session_id, rail: s.rail, buyer_kas_txid: s.buyer_kas_txid, swap_tx_hash: s.swap_tx_hash, merchant_stablecoin_tx_hash: s.merchant_stablecoin_tx_hash };
+          if (sc.sim) detail.sandbox = true;
+          try { window.dispatchEvent(new CustomEvent(STABLE_EVENT, { detail: detail })); } catch (e) { /* ignore */ }
+        } else scSet(v.title + ".", v.status === "failed" ? "err" : "note");
+        return;
+      }
+      if (!sc.sim) {
+        scSet(s.buyer_kas_txid ? "Payment bound. Tracking the swap\u2026" : "Send both outputs in one TN10 transaction, then paste its txid.", "note");
+        if (!sc.poll) sc.poll = setInterval(pollStable, 3000);
+      }
+    }
+    function pollStable() {
+      if (!alive() || !sc.settlement || sc.busy || sc.sim) return;
+      var s = sc.settlement;
+      // Once the buyer's txid is bound, sync polls the provider; before that a plain read catches expiry.
+      var path = "/settlements/" + encodeURIComponent(s.id);
+      (s.buyer_kas_txid ? stableApi(path + "/sync", "POST") : stableApi(path, "GET")).then(function (res) {
+        if (!alive() || !res.ok || sc.settlement !== s) return;
+        var next = checkStableSettlement(res.data, { id: s.id, sessionId: s.session_id, rail: s.rail, usd: price.amount });
+        if (next) applyStable(next);
+      }, function () { /* keep polling */ });
+    }
+    function submitStableTxid() {
+      if (sc.busy || !sc.settlement) return;
+      var value = (scTxInput.value || "").trim().toLowerCase();
+      if (!/^[0-9a-f]{64}$/.test(value)) { scTxMsg.textContent = "A TN10 txid is exactly 64 hex characters (0-9, a-f)."; scTxMsg.className = "msg err"; return; }
+      if (sc.sim) { runStableSim(value); return; }
+      var s = sc.settlement;
+      setBusy(true);
+      scTxMsg.textContent = "Verifying both outputs on testnet-10\u2026";
+      scTxMsg.className = "msg note";
+      stableApi("/settlements/" + encodeURIComponent(s.id) + "/payment", "POST", { buyer_kas_txid: value }).then(function (res) {
+        if (!alive()) return;
+        setBusy(false);
+        var next = res.ok ? checkStableSettlement(res.data, { id: s.id, sessionId: s.session_id, rail: s.rail, usd: price.amount }) : null;
+        if (!next) { if (res.ok) { scTxMsg.textContent = "Unexpected response; refresh the checkout."; scTxMsg.className = "msg err"; } else handleStableFailure(res, "pay"); return; }
+        scTxMsg.textContent = "";
+        scTxMsg.className = "msg";
+        applyStable(next);
+      }, function () { if (alive()) { setBusy(false); handleStableFailure(null, "pay"); } });
+    }
+    // Sandbox simulation: mirrors MockSwapProvider's shapes locally (fixed rate minus 50 bps, deterministic hashes).
+    function startStableSim(reason) {
+      sc.sim = true;
+      scModeEl.className = "badge demo";
+      scModeEl.textContent = "Sandbox simulation";
+      if (sc.poll) { clearInterval(sc.poll); sc.poll = null; }
+      if (!sc.quote) simStableQuote();
+      else simStableOpen(readRefund());
+      scSet("Sandbox simulation: " + reason + " It mirrors MockSwapProvider on testnet-10. Nothing is charged; do not send KAS.", "note");
+    }
+    function simAmounts() {
+      var rate = st.session && typeof st.session.kas_usd_rate === "string" ? st.session.kas_usd_rate : DEMO_KAS_USD_RATE;
+      var at = quoteSompi(price.cents, rate);
+      if (!at) return null;
+      var x = (BigInt(at) * BigInt(10000) + BigInt(10000 - MOCK_SPREAD_BPS - 1)) / BigInt(10000 - MOCK_SPREAD_BPS);
+      var f = stableFee(x, sc.feeBps, BigInt(sc.feeMin));
+      return { x: x, f: f, t: x + f };
+    }
+    function simStableQuote() {
+      var a = simAmounts();
+      if (!a) { scSet("Could not compute a sandbox quote.", "err"); return; }
+      sc.quote = { x: a.x, f: a.f, t: a.t, treasury: null, validUntil: new Date(Date.now() + 600000).toISOString(), provider: "mock" };
+      showBreakdown(a.x, a.f, a.t, null, null, sc.quote.validUntil);
+      lockBtn.removeAttribute("hidden");
+    }
+    function simStableOpen(refund) {
+      if (!refund || sc.settlement) return;
+      var a = simAmounts();
+      if (!a) return;
+      var sid = st.session ? st.session.session_id : "pay_" + randomHex(16);
+      var hx = sha256Hex("kasgate-pay-sandbox-swap-v1\n" + sid + "\n" + sc.rail);
+      var now = new Date().toISOString();
+      applyStable({
+        id: hx.slice(0, 8) + "-" + hx.slice(8, 12) + "-4" + hx.slice(13, 16) + "-8" + hx.slice(17, 20) + "-" + hx.slice(20, 32),
+        session_id: sid, network: NETWORK, rail: sc.rail, provider: "mock", status: "waiting", provider_status: "waiting", fee_bearer: "buyer",
+        merchant_payout_usd: price.amount, merchant_payout_address: payoutFor(sc.rail), buyer_refund_address: refund,
+        swap_deposit_address: DEMO_DEPOSIT_ADDRESS, treasury_address: "", swap_input_sompi: a.x.toString(), protocol_fee_sompi: a.f.toString(),
+        total_buyer_sompi: a.t.toString(), quote_expires_at: sc.quote ? sc.quote.validUntil : new Date(Date.now() + 600000).toISOString(),
+        buyer_kas_txid: null, swap_order_id: "mock-" + hx.slice(32, 48), swap_tx_hash: null, merchant_stablecoin_tx_hash: null,
+        error_code: null, error_message: null, created_at: now, updated_at: now, settled_at: null
+      });
+    }
+    function simulateStablePayment() {
+      if (!sc.sim || !sc.settlement || sc.settlement.buyer_kas_txid) return;
+      runStableSim(sha256Hex("kasgate-pay-sandbox-swap-txid-v1\n" + sc.settlement.session_id));
+    }
+    function runStableSim(txid) {
+      var base = sc.settlement;
+      if (!base || base.buyer_kas_txid) return;
+      scTxMsg.textContent = "Sandbox: payment accepted (not checked on L1).";
+      scTxMsg.className = "msg ok";
+      var payout = (base.rail === "base:usdc" ? "0x" : "") + sha256Hex("kasgate-mock-swap-v1\npayout\n" + base.swap_order_id);
+      // A short KYC/AML "verifying" hold is shown first so the sandbox demonstrates every state a live swap can pass through.
+      var seq = ["confirming", "confirming", "exchanging", "sending", "finished"];
+      var raw = ["verifying", "confirming", "exchanging", "sending", "finished"];
+      function step(i) {
+        var next = {};
+        for (var key in base) if (hasOwn(base, key)) next[key] = base[key];
+        next.status = seq[i];
+        next.provider_status = raw[i];
+        next.buyer_kas_txid = txid;
+        next.swap_tx_hash = txid;
+        next.merchant_stablecoin_tx_hash = seq[i] === "finished" ? payout : null;
+        next.settled_at = seq[i] === "finished" ? new Date().toISOString() : null;
+        applyStable(next);
+        if (i + 1 < seq.length) later(function () { step(i + 1); }, 900);
+      }
+      step(0);
+    }
+
     setStep(0);
+    renderRailAvailability();
+    renderFeeTitle();
     if (!addressOk) {
       kasEl.textContent = "Checkout unavailable";
       setStatus("The merchant settlement address is missing or not a valid " + rail.label + " address.", "err");
@@ -1255,6 +2039,10 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     if (typeof next.orderId === "string") config.orderId = orderRef(next.orderId);
     if (typeof next.invoiceId === "string") config.invoiceId = orderRef(next.invoiceId);
     if (typeof next.sku === "string") config.sku = skuOf(next.sku);
+    if (next.stablecoinPayouts && typeof next.stablecoinPayouts === "object") {
+      if (typeof next.stablecoinPayouts["base:usdc"] === "string") config.payouts["base:usdc"] = next.stablecoinPayouts["base:usdc"].trim();
+      if (typeof next.stablecoinPayouts["tron:usdt"] === "string") config.payouts["tron:usdt"] = next.stablecoinPayouts["tron:usdt"].trim();
+    }
     return { merchant: config.merchant, merchantId: config.merchantId, settlement: config.settlement, address: config.address, demo: config.demo, mode: config.mode, apiBase: config.apiBase };
   }
 
@@ -1274,7 +2062,17 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     parseItems: parseItems, parseReceiptItems: parseReceiptItems,
     formatCountdown: formatCountdown,
     buildItemized: buildItemized, rawItemized: rawItemized,
-    platformFeeKas: function (kas) { var n = kasToSompi(kas); return n === null ? null : sompiToKas(platformFee(n)); }
+    platformFeeKas: function (kas) { var n = kasToSompi(kas); return n === null ? null : sompiToKas(platformFee(n)); },
+    stablecoinRails: STABLE_ORDER.slice(),
+    describeSwap: describeSwap,
+    checkRefundAddress: checkRefundAddress,
+    checkStablecoinSettlement: checkStableSettlement,
+    checkStablecoinQuote: checkStableQuote,
+    checkStablecoinPayout: stablePayoutOk,
+    stablecoinErrorText: function (data) { return errorText({ data: data }, "Request failed."); },
+    stablecoinConnected: stableEndpointConnected,
+    stablecoinFeeSompi: function (x, bps, min) { var n = sompiOf(x); return n === null || n <= BigInt(0) ? null : stableFee(n, typeof bps === "number" ? bps : FEE_BPS_DEFAULT, BigInt(sompiOf(min) === null ? FEE_MIN_DEFAULT : String(sompiOf(min)))).toString(); },
+    stablecoinEndpoint: function () { return config.stablecoinEndpoint; }
   };
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", function () { scan(); });
