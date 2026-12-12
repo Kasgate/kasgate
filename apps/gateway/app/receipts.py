@@ -103,12 +103,37 @@ class ChannelReceiptFields(ReceiptCommon):
     settled_sompi: int = Field(ge=1)
 
 
+class StablecoinSettlementBlock(BaseModel):
+    """Wave 4B: the signed stablecoin_settlement block of a kasgate-receipt-v2 Pay settlement receipt (3-hash binding).
+
+    Only ever part of a v2 receipt; v1 receipts and KAS-native v2 receipts never carry it (omitted when absent)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    settlement_id: str = Field(pattern=r"^[0-9a-f-]{36}$")
+    session_id: str = Field(pattern=r"^pay_[0-9a-f]{32}$")
+    rail: Literal["base:usdc", "tron:usdt"]
+    provider: Literal["mock", "changenow", "changelly"]
+    fee_bearer: Literal["buyer"] = "buyer"
+    merchant_payout_usd: str = Field(pattern=r"^(0|[1-9][0-9]*)\.[0-9]{6}$")
+    merchant_payout_address: str = Field(min_length=1, max_length=128)
+    swap_input_sompi: int = Field(ge=1)
+    protocol_fee_sompi: int = Field(ge=1)
+    total_buyer_sompi: int = Field(ge=2)
+    buyer_kas_txid: str = Field(pattern=r"^[0-9a-f]{64}$")
+    swap_order_id: str = Field(min_length=1, max_length=128)
+    swap_tx_hash: str | None = Field(default=None, min_length=1, max_length=128)
+    merchant_stablecoin_tx_hash: str = Field(min_length=1, max_length=128)
+
+
 class ReceiptFieldsV2(ReceiptFields):
     """kasgate-receipt-v2 on-chain / prepaid fields: v1 plus the signed `network` and optional `gateway_origin`."""
 
     scheme: Literal["kasgate-receipt-v2"] = "kasgate-receipt-v2"
     network: ReceiptNetwork
     gateway_origin: str | None = Field(default=None, pattern=_ORIGIN_PATTERN, max_length=255)
+    # Wave 4B: present only on KasGate Pay stablecoin settlement receipts (omitted, so unsigned-absent, otherwise).
+    stablecoin_settlement: StablecoinSettlementBlock | None = None
 
 
 class ChannelReceiptFieldsV2(ChannelReceiptFields):
@@ -328,6 +353,40 @@ def verify_receipt(
     if not verify_schnorr(receipt_digest(fields), bytes.fromhex(key_id), bytes.fromhex(signature)):
         raise ReceiptVerificationError("gateway_signature does not verify over the receipt")
     return dict(receipt)
+
+
+PAY_STABLECOIN_ENDPOINT_SLUG: Final = "kasgate-pay-stablecoin"
+PAY_STABLECOIN_REQUEST_TAG: Final = "kasgate-pay-stablecoin-v1"
+
+
+def stablecoin_request_sha256(session_id: str, settlement_id: str) -> str:
+    """The request binding of a stablecoin settlement receipt: the Pay session and the settlement record."""
+    return hashlib.sha256(f"{PAY_STABLECOIN_REQUEST_TAG}\n{session_id}\n{settlement_id}".encode()).hexdigest()
+
+
+def sign_stablecoin_settlement_receipt(
+    settings: Settings, block: StablecoinSettlementBlock, *, settled_at: str | None = None
+) -> dict[str, Any] | None:
+    """Wave 4B: the signed kasgate-receipt-v2 of a finished KasGate Pay stablecoin settlement, or None without a
+    RECEIPT_SIGNING_KEY. Always v2 (network + origin bound); txid is the buyer's Kaspa txid, response_sha256 the
+    sha256 of the canonical stablecoin_settlement block, which is itself signed inside the receipt."""
+    secret = signing_secret(settings)
+    if secret is None:
+        return None
+    block_json = block.model_dump(mode="json", exclude_none=True)
+    fields = ReceiptFieldsV2(
+        endpoint_slug=PAY_STABLECOIN_ENDPOINT_SLUG,
+        key_id=public_key_from_secret(secret).hex(),
+        request_sha256=stablecoin_request_sha256(block.session_id, block.settlement_id),
+        response_sha256=hashlib.sha256(canonical_json(block_json).encode("utf-8")).hexdigest(),
+        response_status=200,
+        settled_at=settled_at or settled_at_now(),
+        txid=block.buyer_kas_txid,
+        network=settings.kaspa_network,
+        gateway_origin=receipt_gateway_origin(settings),
+        stablecoin_settlement=block,
+    )
+    return _sign_fields(secret, fields.model_dump(mode="json", exclude_none=True))
 
 
 def published_keys(settings: Settings) -> tuple[str | None, list[ReceiptPubkey] | None]:
@@ -650,7 +709,7 @@ def _request_sha256(request: Request) -> str | None:
     return request_fingerprint(request.method, request_target(request.scope), body_hash)
 
 
-router = APIRouter(prefix="/v1", tags=["public"])
+router: APIRouter = APIRouter(prefix="/v1", tags=["public"])
 
 
 @router.get(
@@ -672,3 +731,11 @@ async def get_receipt(txid: str, redis: Annotated[Redis, Depends(get_redis)]) ->
         return not_found
     text = stored.decode("utf-8") if isinstance(stored, bytes) else str(stored)
     return Response(content=text, media_type="application/json", headers={"Cache-Control": "public, max-age=60"})
+
+
+# Wave 4B: the KasGate Pay stablecoin settlement routes (/v1/pay/stablecoin/*) are mounted on this /v1 router, so they
+# ship without touching app/main.py (outside the PR-4B-1 file boundary). Imported last: app.pay_routes imports this
+# module's signing helpers, which are all defined above.
+from app.pay_routes import router as _pay_stablecoin_router  # noqa: E402
+
+router.include_router(_pay_stablecoin_router)

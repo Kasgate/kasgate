@@ -1297,3 +1297,95 @@ class ChainMeta(Base):
         CheckConstraint("id = 1", name="single_row"),
         CheckConstraint("network <> ''", name="network_not_empty"),
     )
+
+
+# ---------------------------------------------------------------- stablecoin settlements (0023, Wave 4B)
+
+STABLECOIN_RAILS: tuple[str, ...] = ("base:usdc", "tron:usdt")
+STABLECOIN_PROVIDERS: tuple[str, ...] = ("mock", "changenow", "changelly")
+STABLECOIN_STATUSES: tuple[str, ...] = (
+    "created",
+    "waiting",
+    "confirming",
+    "exchanging",
+    "sending",
+    "finished",
+    "failed",
+    "refunded",
+    "expired",
+)
+
+
+class StablecoinSettlement(TimestampMixin, Base):
+    """One non-custodial KAS -> USDC/USDT settlement of a KasGate Pay order (1:1 with pay_orders).
+
+    The buyer's single Kaspa L1 transaction pays `swap_input_sompi` to the provider's `swap_deposit_address` (Output 1)
+    and `protocol_fee_sompi` to the treasury (Output 2); the provider pays the merchant exactly `merchant_payout_usd`.
+    3-hash reconciliation: `buyer_kas_txid`, `swap_order_id` / `swap_tx_hash` and `merchant_stablecoin_tx_hash`.
+    """
+
+    __tablename__ = "stablecoin_settlements"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    pay_order_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("pay_orders.id", ondelete="CASCADE"), nullable=False
+    )
+    merchant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("merchants.id", ondelete="CASCADE"), nullable=False
+    )
+    network: Mapped[str] = mapped_column(String(32), nullable=False)
+    rail: Mapped[str] = mapped_column(String(16), nullable=False)
+    provider: Mapped[str] = mapped_column(String(16), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="created", server_default="created")
+    provider_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    merchant_payout_usd: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False)
+    merchant_payout_address: Mapped[str] = mapped_column(String(128), nullable=False)
+    buyer_refund_address: Mapped[str] = mapped_column(String(128), nullable=False)
+    swap_deposit_address: Mapped[str] = mapped_column(String(128), nullable=False)
+    treasury_address: Mapped[str] = mapped_column(String(128), nullable=False)
+    swap_input_sompi: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    protocol_fee_sompi: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    total_buyer_sompi: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    oracle_kas_usd: Mapped[Decimal] = mapped_column(Numeric(18, 8), nullable=False)
+    oracle_sources_used: Mapped[int] = mapped_column(Integer, nullable=False)
+    oracle_dispersion_bps: Mapped[int] = mapped_column(Integer, nullable=False)
+    spread_bps: Mapped[int] = mapped_column(Integer, nullable=False)
+    rate_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    quote_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    buyer_kas_txid: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    swap_order_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    swap_tx_hash: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    merchant_stablecoin_tx_hash: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    receipt_proof: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    settled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        Index("ix_stablecoin_settlements_pay_order_id", "pay_order_id", unique=True),
+        Index("ix_stablecoin_settlements_merchant_id", "merchant_id"),
+        Index("ix_stablecoin_settlements_created_at", "created_at"),
+        Index("ix_stablecoin_settlements_status", "status"),
+        Index(
+            "ix_stablecoin_settlements_buyer_kas_txid",
+            "buyer_kas_txid",
+            unique=True,
+            postgresql_where="buyer_kas_txid IS NOT NULL",
+        ),
+        Index("ix_stablecoin_settlements_provider_swap_order_id", "provider", "swap_order_id", unique=True),
+        CheckConstraint(f"rail IN ({_sql_in(STABLECOIN_RAILS)})", name="rail_known"),
+        CheckConstraint(f"provider IN ({_sql_in(STABLECOIN_PROVIDERS)})", name="provider_known"),
+        CheckConstraint(f"status IN ({_sql_in(STABLECOIN_STATUSES)})", name="status_known"),
+        CheckConstraint("merchant_payout_usd > 0", name="payout_positive"),
+        CheckConstraint("swap_input_sompi > 0 AND protocol_fee_sompi > 0", name="outputs_positive"),
+        CheckConstraint("total_buyer_sompi = swap_input_sompi + protocol_fee_sompi", name="total_is_sum"),
+        CheckConstraint("oracle_kas_usd > 0", name="oracle_positive"),
+        CheckConstraint("spread_bps >= 0 AND oracle_dispersion_bps >= 0", name="bps_not_negative"),
+        CheckConstraint("buyer_refund_address <> treasury_address", name="refund_not_treasury"),
+        CheckConstraint("buyer_refund_address <> swap_deposit_address", name="refund_not_deposit"),
+        CheckConstraint("(status = 'finished') = (settled_at IS NOT NULL)", name="finished_has_settled_at"),
+        CheckConstraint(
+            "settled_at IS NULL OR (buyer_kas_txid IS NOT NULL AND merchant_stablecoin_tx_hash IS NOT NULL)",
+            name="settled_has_three_hashes",
+        ),
+    )

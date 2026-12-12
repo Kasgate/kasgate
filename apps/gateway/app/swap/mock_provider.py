@@ -1,0 +1,180 @@
+"""`MockSwapProvider`: the deterministic testnet-10 swap backend (the default, so nothing waits on partner keys).
+
+Quotes are fixed-rate reverse quotes at the gateway's KAS/USD rate minus a configurable spread; ids and hashes are
+deterministic (sha256 of the order inputs), and `merchant_stablecoin_tx_hash` has the rail's format (`0x` + 64 hex
+for base:usdc, 64 hex for tron:usdt). The deposit address is a fixed testnet-10 address, never the treasury.
+Refused on kaspa:mainnet (config.mainnet_strict and the constructor both refuse it).
+"""
+
+import hashlib
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime, timedelta
+from decimal import ROUND_CEILING, Decimal
+from typing import Final
+
+from app.swap.types import (
+    BPS,
+    PROVIDER_MOCK,
+    SOMPI_PER_KAS,
+    ProviderQuote,
+    StablecoinRail,
+    SwapOrderResult,
+    SwapOrderStatus,
+    SwapProviderUnavailableError,
+    SwapQuoteError,
+)
+
+# A fixed testnet-10 deposit address (P2PK of the public test secret 0x0d * 32): distinct from any treasury.
+MOCK_DEPOSIT_SECRET_HEX: Final = "0d" * 32
+MOCK_QUOTE_TTL_SECONDS: Final = 600
+MOCK_LIFECYCLE: Final[tuple[SwapOrderStatus, ...]] = (
+    SwapOrderStatus.CONFIRMING,
+    SwapOrderStatus.EXCHANGING,
+    SwapOrderStatus.SENDING,
+    SwapOrderStatus.FINISHED,
+)
+
+
+def mock_deposit_address() -> str:
+    from kaspa import PrivateKey
+
+    return str(PrivateKey(MOCK_DEPOSIT_SECRET_HEX).to_address("testnet").to_string())
+
+
+def _digest(*parts: str) -> str:
+    return hashlib.sha256("\n".join(("kasgate-mock-swap-v1", *parts)).encode()).hexdigest()
+
+
+class MockSwapProvider:
+    name: str = PROVIDER_MOCK
+    supported_rails: frozenset[StablecoinRail] = frozenset(StablecoinRail)
+
+    def __init__(
+        self,
+        *,
+        network: str,
+        rate: Callable[[], Awaitable[Decimal]],
+        spread_bps: int = 50,
+        min_amount_kas: Decimal = Decimal("5"),
+        max_amount_kas: Decimal = Decimal("5000000"),
+        steps_to_finish: int = 1,
+        now: Callable[[], datetime] | None = None,
+    ) -> None:
+        if network != "kaspa:testnet-10":
+            raise SwapProviderUnavailableError("the mock swap provider is testnet-10 only")
+        if not 0 <= spread_bps < BPS:
+            raise ValueError("spread_bps must be in [0, 10000)")
+        self._rate = rate
+        self.spread_bps = spread_bps
+        self.min_amount_kas = min_amount_kas
+        self.max_amount_kas = max_amount_kas
+        self.steps_to_finish = max(1, steps_to_finish)
+        self._now = now or (lambda: datetime.now(UTC))
+        self.deposit_address = mock_deposit_address()
+        self._orders: dict[str, SwapOrderResult] = {}
+        self._polls: dict[str, int] = {}
+        self._sequence = 0
+        self.fail_next: Exception | None = None
+
+    def _maybe_fail(self) -> None:
+        if self.fail_next is not None:
+            error, self.fail_next = self.fail_next, None
+            raise error
+
+    async def _swap_input_sompi(self, merchant_payout_usd: Decimal) -> int:
+        rate = await self._rate()
+        if rate <= 0:
+            raise SwapQuoteError("mock provider has no positive KAS/USD rate")
+        effective = rate * (BPS - self.spread_bps) / BPS
+        return int((merchant_payout_usd * SOMPI_PER_KAS / effective).to_integral_value(rounding=ROUND_CEILING))
+
+    async def get_fixed_quote(self, *, rail: StablecoinRail, merchant_payout_usd: Decimal) -> ProviderQuote:
+        self._maybe_fail()
+        swap_input = await self._swap_input_sompi(merchant_payout_usd)
+        now = self._now()
+        return ProviderQuote(
+            provider=self.name,
+            rail=rail,
+            merchant_payout_usd=merchant_payout_usd,
+            swap_input_sompi=swap_input,
+            rate_id="mockrate_" + _digest("rate", rail.value, format(merchant_payout_usd, "f"), str(swap_input))[:32],
+            valid_until=now + timedelta(seconds=MOCK_QUOTE_TTL_SECONDS),
+            min_amount_kas=self.min_amount_kas,
+            max_amount_kas=self.max_amount_kas,
+            partner_commission_bps=0,
+        )
+
+    async def create_fixed_order(
+        self,
+        *,
+        rail: StablecoinRail,
+        merchant_payout_usd: Decimal,
+        payout_address: str,
+        refund_address: str,
+        rate_id: str,
+    ) -> SwapOrderResult:
+        self._maybe_fail()
+        swap_input = await self._swap_input_sompi(merchant_payout_usd)
+        self._sequence += 1
+        created = self._now()
+        seq = str(self._sequence)
+        order_id = (
+            "mock_"
+            + _digest("order", rail.value, payout_address, refund_address, rate_id, created.isoformat(), seq)[:32]
+        )
+        order = SwapOrderResult(
+            provider=self.name,
+            swap_order_id=order_id,
+            rail=rail,
+            deposit_address=self.deposit_address,
+            deposit_amount_sompi=swap_input,
+            expected_payout_amount=merchant_payout_usd,
+            payout_address=payout_address,
+            refund_address=refund_address,
+            rate_id=rate_id,
+            valid_until=created + timedelta(seconds=MOCK_QUOTE_TTL_SECONDS),
+            status=SwapOrderStatus.WAITING,
+            raw_status="waiting",
+        )
+        self._orders[order_id] = order
+        self._polls[order_id] = 0
+        return order
+
+    @staticmethod
+    def stablecoin_tx_hash(rail: StablecoinRail, swap_order_id: str) -> str:
+        digest = _digest("payout", rail.value, swap_order_id)
+        return "0x" + digest if rail is StablecoinRail.BASE_USDC else digest
+
+    @staticmethod
+    def swap_tx_hash(swap_order_id: str) -> str:
+        return _digest("swap", swap_order_id)
+
+    async def get_order_status(self, *, swap_order_id: str) -> SwapOrderResult:
+        """Called by the router only after the buyer's 2-output transaction is verified: advances one lifecycle step
+        per poll (`steps_to_finish` polls to FINISHED). Unknown ids are unknown (404-like)."""
+        self._maybe_fail()
+        order = self._orders.get(swap_order_id)
+        if order is None:
+            raise SwapProviderUnavailableError(f"mock swap order {swap_order_id} is unknown")
+        polls = self._polls[swap_order_id] + 1
+        self._polls[swap_order_id] = polls
+        if polls >= self.steps_to_finish:
+            status = SwapOrderStatus.FINISHED
+        else:
+            status = MOCK_LIFECYCLE[min(polls - 1, len(MOCK_LIFECYCLE) - 2)]
+        swap_hash = self.swap_tx_hash(swap_order_id) if status is not SwapOrderStatus.CONFIRMING else None
+        payout_hash = (
+            self.stablecoin_tx_hash(order.rail, swap_order_id)
+            if status in (SwapOrderStatus.SENDING, SwapOrderStatus.FINISHED)
+            else None
+        )
+        updated = order.model_copy(
+            update={
+                "status": status,
+                "raw_status": status.value,
+                "swap_tx_hash": swap_hash,
+                "merchant_stablecoin_tx_hash": payout_hash if status is SwapOrderStatus.FINISHED else None,
+            }
+        )
+        self._orders[swap_order_id] = updated
+        return updated

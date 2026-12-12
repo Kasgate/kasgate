@@ -52,6 +52,7 @@ from app.models import (
     Endpoint,
     Merchant,
     Settlement,
+    StablecoinSettlement,
     Webhook,
     WebhookDelivery,
     WebhookEvent,
@@ -280,6 +281,30 @@ def settlement_event_data(settlement: Settlement, endpoint_slug: str) -> dict[st
         "usd_value": _decimal(settlement.usd_value_at_settlement),
         "request_method": settlement.request_method,
         "request_path": settlement.request_path,
+        "settled_at": _iso(settlement.settled_at),
+    }
+
+
+def stablecoin_settlement_block(settlement: StablecoinSettlement) -> dict[str, Any]:
+    """Wave 4B: the stablecoin_settlement block of pay.* webhook payloads, with all 3 reconciliation hashes
+    (buyer_kas_txid, swap_order_id / swap_tx_hash, merchant_stablecoin_tx_hash). Additive: payloads of KAS-native
+    orders never carry it, so existing receivers see no change."""
+    return {
+        "settlement_id": str(settlement.id),
+        "rail": settlement.rail,
+        "provider": settlement.provider,
+        "status": settlement.status,
+        "fee_bearer": "buyer",
+        "merchant_payout_usd": _decimal(settlement.merchant_payout_usd),
+        "merchant_payout_address": settlement.merchant_payout_address,
+        "swap_deposit_address": settlement.swap_deposit_address,
+        "swap_input_sompi": _sompi(settlement.swap_input_sompi),
+        "protocol_fee_sompi": _sompi(settlement.protocol_fee_sompi),
+        "total_buyer_sompi": _sompi(settlement.total_buyer_sompi),
+        "buyer_kas_txid": settlement.buyer_kas_txid,
+        "swap_order_id": settlement.swap_order_id,
+        "swap_tx_hash": settlement.swap_tx_hash,
+        "merchant_stablecoin_tx_hash": settlement.merchant_stablecoin_tx_hash,
         "settled_at": _iso(settlement.settled_at),
     }
 

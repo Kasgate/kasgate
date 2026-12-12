@@ -214,6 +214,71 @@ class Settings(BaseSettings):
     faucet_amount_sompi: int = Field(default=5_000_000_000, ge=1, le=1_000_000_000_000)
     faucet_daily_cap_sompi: int = Field(default=500_000_000_000, ge=1)
     faucet_max_network_fee_sompi: int = Field(default=10_000_000, ge=1)
+    # Wave 4B stablecoin swap router (app/swap): non-custodial KAS -> USDC (Base) / USDT (TRC20) Pay settlement.
+    # SWAP_ENABLED unset = on for testnet-10 (mock provider) and OFF on mainnet until explicitly enabled.
+    # SWAP_PROVIDER_MODE: "mock" (deterministic TN10 provider, refused on mainnet) or "live" (ChangeNOW primary,
+    # Changelly fallback; needs their API credentials). Partner commission is always 0%.
+    swap_enabled: bool | None = None
+    swap_provider_mode: Literal["mock", "live"] = "mock"
+    changenow_api_key: SecretStr | None = None
+    changenow_base_url: str = "https://api.changenow.io/v2"
+    changelly_api_key: SecretStr | None = None
+    # Changelly v2 RSA private key (PEM, or hex-encoded DER as Changelly issues it) that signs every request.
+    changelly_api_secret: SecretStr | None = None
+    changelly_base_url: str = "https://api.changelly.com/v2"
+    swap_provider_timeout_seconds: float = Field(default=10.0, gt=0, le=60)
+    swap_oracle_min_sources: int = Field(default=3, ge=1, le=4)
+    swap_oracle_max_dispersion_bps: int = Field(default=100, ge=0, le=10_000)
+    swap_oracle_max_age_seconds: int = Field(default=60, ge=1, le=3600)
+    swap_max_spread_bps: int = Field(default=200, ge=0, le=10_000)
+    swap_circuit_failure_threshold: int = Field(default=3, ge=1, le=100)
+    swap_circuit_cooldown_seconds: int = Field(default=60, ge=1, le=86_400)
+    # Confirmed Beta volume caps (USD, server-side, per UTC day for the daily ones).
+    swap_beta_max_checkout_usd: Decimal = Field(default=Decimal("250"), gt=0)
+    swap_beta_daily_merchant_cap_usd: Decimal = Field(default=Decimal("2500"), gt=0)
+    swap_beta_daily_global_cap_usd: Decimal = Field(default=Decimal("10000"), gt=0)
+    # Mock provider (testnet-10 only): its spread vs the gateway KAS/USD rate, in bps.
+    swap_mock_spread_bps: int = Field(default=50, ge=0, le=1_000)
+
+    @field_validator("changenow_api_key", "changelly_api_key", "changelly_api_secret")
+    @classmethod
+    def _swap_secret(cls, v: SecretStr | None) -> SecretStr | None:
+        if v is None or not v.get_secret_value().strip():
+            return None
+        return SecretStr(v.get_secret_value().strip())
+
+    @property
+    def swap_active(self) -> bool:
+        """SWAP_ENABLED, defaulting to on for testnet-10 and off for every other network."""
+        if self.swap_enabled is not None:
+            return self.swap_enabled
+        return self.kaspa_network == "kaspa:testnet-10"
+
+    @property
+    def changelly_configured(self) -> bool:
+        return self.changelly_api_key is not None and self.changelly_api_secret is not None
+
+    @model_validator(mode="after")
+    def _swap_settings(self) -> "Settings":
+        if not self.swap_active:
+            return self
+        if self.swap_provider_mode == "live" and self.changenow_api_key is None and not self.changelly_configured:
+            raise ValueError(
+                "SWAP_PROVIDER_MODE=live needs CHANGENOW_API_KEY and/or CHANGELLY_API_KEY + CHANGELLY_API_SECRET"
+            )
+        if (
+            not self.swap_beta_max_checkout_usd
+            <= self.swap_beta_daily_merchant_cap_usd
+            <= (self.swap_beta_daily_global_cap_usd)
+        ):
+            raise ValueError(
+                "swap Beta caps must satisfy SWAP_BETA_MAX_CHECKOUT_USD <= SWAP_BETA_DAILY_MERCHANT_CAP_USD <= "
+                "SWAP_BETA_DAILY_GLOBAL_CAP_USD"
+            )
+        for name in ("changenow_base_url", "changelly_base_url"):
+            if not getattr(self, name).startswith("https://"):
+                raise ValueError(f"{name.upper()} must be an https:// URL")
+        return self
 
     @field_validator("faucet_private_key")
     @classmethod
@@ -496,6 +561,10 @@ def mainnet_strict_problems(settings: "Settings") -> list[str]:
             problems.append(f"{name.upper()} enables a testnet-only faucet/demo/sandbox feature")
     if settings.channels_enabled:
         problems.append("CHANNELS_ENABLED is testnet-10 only")
+    if settings.swap_active and settings.swap_provider_mode != "live":
+        problems.append(
+            "SWAP_PROVIDER_MODE=mock is testnet-10 only: a mainnet stablecoin swap must use SWAP_PROVIDER_MODE=live"
+        )
     return problems
 
 

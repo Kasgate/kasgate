@@ -15,7 +15,7 @@ from sqlalchemy.pool import NullPool
 from app.models import Base
 from tests.conftest import PgServer, alembic_config
 
-HEAD_REVISION = "0022_chain_meta"
+HEAD_REVISION = "0023_stablecoin_settlements"
 
 
 def _diff(connection: Connection) -> list[Any]:
@@ -1498,3 +1498,93 @@ async def test_0022_chain_meta_upgrade_and_downgrade(pg_server: PgServer) -> Non
     await asyncio.to_thread(command.upgrade, config, "head")
     assert await _scalar(url, "SELECT version_num FROM alembic_version") == HEAD_REVISION
     assert await _scalar(url, "SELECT count(*) FROM pg_tables WHERE tablename = 'chain_meta'") == 1
+
+
+async def test_0023_stablecoin_settlements_upgrade_and_downgrade(pg_server: PgServer) -> None:
+    """0023 adds stablecoin_settlements (1:1 with pay_orders, 3-hash columns); constraints hold; the downgrade is
+    guarded while settlements exist and round-trips cleanly once they are exported."""
+    from sqlalchemy.exc import DBAPIError, IntegrityError
+
+    url = pg_server.make_url("kasgate_0023")
+    pg_server.create_database("kasgate_0023")
+    config = alembic_config(url)
+    await asyncio.to_thread(command.upgrade, config, "head")
+    assert await _scalar(url, "SELECT version_num FROM alembic_version") == HEAD_REVISION
+    order = (
+        "INSERT INTO pay_orders (id, session_id, merchant_id, status, reconciliation_status, settlement_asset, "
+        "settlement_chain, rail, settlement_address, deposit_address, amount_usd, gross_sompi, kas_usd_rate, "
+        "platform_fee_sompi, platform_fee_usd, net_settlement_sompi, net_settlement_usd, receipt_id, "
+        "rate_locked_at, rate_expires_at) SELECT gen_random_uuid(), 'pay_{n}', id, 'pending', 'pending', "
+        "'USDC', 'base', 'usdc:base', 'a', 'a', 12.50, 10000000000, 0.125, 150000000, 0.19, 9850000000, 12.31, "
+        "'rcpt_{n}', now(), now() FROM merchants LIMIT 1"
+    )
+    settlement = (
+        "INSERT INTO stablecoin_settlements (id, pay_order_id, merchant_id, network, rail, provider, status, "
+        "merchant_payout_usd, merchant_payout_address, buyer_refund_address, swap_deposit_address, treasury_address, "
+        "swap_input_sompi, protocol_fee_sompi, total_buyer_sompi, oracle_kas_usd, oracle_sources_used, "
+        "oracle_dispersion_bps, spread_bps, rate_id, quote_expires_at, swap_order_id, buyer_kas_txid, "
+        "merchant_stablecoin_tx_hash, settled_at) SELECT gen_random_uuid(), id, merchant_id, 'kaspa:testnet-10', "
+        "{rail}, {provider}, {status}, 12.5, '0xabc', 'kaspatest:refund', 'kaspatest:deposit', {treasury}, "
+        "{x}, {fee}, {total}, 0.125, 4, 0, 50, 'rate', now(), {order_id}, {txid}, {payout}, {settled} "
+        "FROM pay_orders WHERE session_id = 'pay_{n}'"
+    )
+
+    def row(n: str, **overrides: str) -> str:
+        values = {
+            "rail": "'base:usdc'",
+            "provider": "'mock'",
+            "status": "'waiting'",
+            "treasury": "'kaspatest:treasury'",
+            "x": "10000000000",
+            "fee": "150000000",
+            "total": "10150000000",
+            "order_id": f"'mock_{n}'",
+            "txid": "NULL",
+            "payout": "NULL",
+            "settled": "NULL",
+        }
+        values.update(overrides)
+        return settlement.format(n=n, **values)
+
+    await _execute(
+        url,
+        "INSERT INTO merchants (id, kaspa_address, display_name, api_key_hash) "
+        "VALUES (gen_random_uuid(), 'a', 'm', repeat('a', 64))",
+        *(order.format(n=n) for n in ("1", "2", "3")),
+        row("1"),
+        row(
+            "2",
+            status="'finished'",
+            order_id="'mock_2'",
+            txid="'" + "b" * 64 + "'",
+            payout="'0x" + "c" * 64 + "'",
+            settled="now()",
+        ),
+    )
+    assert await _scalar(url, "SELECT count(*) FROM stablecoin_settlements") == 2
+    for bad in (
+        row("1", order_id="'mock_9'"),  # one settlement per pay order
+        row("3", order_id="'mock_1'"),  # swap_order_id unique per provider
+        row("3", rail="'usdt:bnb'"),  # unknown rail
+        row("3", provider="'custodial'"),  # unknown provider
+        row("3", status="'settled'"),  # unknown status
+        row("3", total="1"),  # total = swap input + protocol fee
+        row("3", fee="0", total="10000000000"),  # both outputs positive
+        row("3", treasury="'kaspatest:refund'"),  # refund address is never the treasury
+        row("3", status="'finished'"),  # finished needs settled_at
+        row("3", settled="now()", status="'finished'", txid="'" + "d" * 64 + "'"),  # and all three hashes
+        row("3", txid="'" + "b" * 64 + "'"),  # buyer txid unique
+    ):
+        with pytest.raises(IntegrityError):
+            await _execute(url, bad)
+
+    with pytest.raises(DBAPIError, match="export them before downgrading"):
+        await asyncio.to_thread(command.downgrade, config, "0022_chain_meta")
+    await _execute(url, "DELETE FROM stablecoin_settlements")
+    await asyncio.to_thread(command.downgrade, config, "0022_chain_meta")
+    assert await _scalar(url, "SELECT version_num FROM alembic_version") == "0022_chain_meta"
+    assert await _scalar(url, "SELECT count(*) FROM pg_tables WHERE tablename = 'stablecoin_settlements'") == 0
+    assert await _scalar(url, "SELECT count(*) FROM pay_orders") == 3  # pay orders are untouched
+    await asyncio.to_thread(command.upgrade, config, "head")
+    assert await _scalar(url, "SELECT version_num FROM alembic_version") == HEAD_REVISION
+    assert await _scalar(url, "SELECT count(*) FROM pg_tables WHERE tablename = 'stablecoin_settlements'") == 1
