@@ -19,6 +19,7 @@ import {
   TransactionBuildError,
 } from "./errors.js";
 import { type KaspaWasm, type WasmPendingTransaction, loadKaspa } from "./kaspa.js";
+import { AtomicUtxoLedger } from "./atomic.js";
 import { type BuyerKey, scriptForAddress } from "./keys.js";
 import { bytesToHex, paymentPayload } from "./protocol.js";
 
@@ -67,6 +68,8 @@ export interface PaymentBuilderOptions {
   /** How long spent inputs stay hidden and unconfirmed change stays usable, in milliseconds. */
   quarantineMs?: number;
   clock?: () => number;
+  /** A UTXO ledger shared with other payers of the same key (`KasGateClient` shares it with `payAtomicTwoOutput`); default: a private one. */
+  ledger?: AtomicUtxoLedger;
 }
 
 interface SafeTransaction {
@@ -127,50 +130,13 @@ function wasmEntry(entry: UtxoEntry, payerAddress: string, payerScript: string):
  * official Kaspa WASM SDK (GitHub release, see KASPA_WASM_PATH), loaded on first use.
  */
 export function createPaymentBuilder(key: BuyerKey, options: PaymentBuilderOptions = {}): PaymentBuilder {
-  const quarantineMs = options.quarantineMs ?? DEFAULT_UTXO_QUARANTINE_MS;
-  const clock = options.clock ?? Date.now;
-  const spent = new Map<string, number>();
-  const change = new Map<string, { entry: UtxoEntry; expires: number }>();
-
-  const prune = (): void => {
-    const now = clock();
-    for (const [k, expires] of spent) if (expires <= now) spent.delete(k);
-    for (const [k, value] of change) if (value.expires <= now) change.delete(k);
-  };
+  const ledger = options.ledger ?? new AtomicUtxoLedger(options.quarantineMs ?? DEFAULT_UTXO_QUARANTINE_MS, options.clock ?? Date.now);
 
   return async (params) => {
     const kaspa = await loadKaspa(options.kaspa);
-    prune();
-    const offered = [
-      ...params.utxos.filter((entry) => !spent.has(outpointKey(entry.outpoint))),
-      ...[...change.values()]
-        .map((value) => value.entry)
-        .filter(
-          (entry) =>
-            !spent.has(outpointKey(entry.outpoint)) &&
-            !params.utxos.some((known) => outpointKey(known.outpoint) === outpointKey(entry.outpoint)),
-        ),
-    ];
+    const offered = ledger.available(params.utxos);
     const built = await buildPaymentTransaction(kaspa, key, { ...params, utxos: offered });
-    const expires = clock() + quarantineMs;
-    for (const outpoint of built.spentOutpoints) {
-      spent.set(outpointKey(outpoint), expires);
-      change.delete(outpointKey(outpoint));
-    }
-    if (built.changeSompi > 0n) {
-      const changeOutpoint = { transactionId: built.txId, index: 2 };
-      change.set(outpointKey(changeOutpoint), {
-        expires,
-        entry: {
-          outpoint: changeOutpoint,
-          amount: built.changeSompi,
-          scriptPublicKey: { version: 0, script: key.script },
-          address: key.address,
-          blockDaaScore: 0n,
-          isCoinbase: false,
-        },
-      });
-    }
+    ledger.markSpent(built, key);
     return built;
   };
 }

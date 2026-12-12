@@ -37,7 +37,7 @@ import {
   RpcError,
   TransactionBuildError,
 } from "./errors.js";
-import { type KaspaWasm, type WasmPendingTransaction, createRpcUtxoProvider, loadKaspa } from "./kaspa.js";
+import { type KaspaWasm, type WasmPendingTransaction, createRpcUtxoProvider, loadKaspa, scrubRpcError } from "./kaspa.js";
 import { BuyerKey, decodeKaspaAddress, scriptForKaspaAddress } from "./keys.js";
 import type { Outpoint, UtxoEntry } from "./payment.js";
 import { bytesToHex } from "./protocol.js";
@@ -105,6 +105,13 @@ interface SafeTx {
   outputs: Array<{ value: string; scriptPublicKey: string; covenant?: unknown }>;
   gas: string;
   payload: string;
+}
+
+/** What the ledger needs from a signed payment (a 402 BuiltPayment or an atomic BuiltAtomicTwoOutput). */
+export interface LedgerPayment {
+  txId: string;
+  spentOutpoints: Outpoint[];
+  changeSompi: bigint;
 }
 
 const MAX_PLANNED_TRANSACTIONS = 8;
@@ -476,7 +483,7 @@ export function createRpcTransactionSubmitter(options: RpcTransactionSubmitterOp
       return String(result.transactionId);
     } catch (cause) {
       if (cause instanceof KasGateError) throw cause;
-      throw new RpcError(`submit_transaction failed: ${String(cause)}`, { cause });
+      throw new RpcError(`submit_transaction failed: ${scrubRpcError(cause, options.rpcUrl)}`);
     } finally {
       await rpc.disconnect().catch(() => undefined);
     }
@@ -484,8 +491,9 @@ export function createRpcTransactionSubmitter(options: RpcTransactionSubmitterOp
 }
 
 /**
- * Hides outpoints spent by atomic payments and offers their unconfirmed change, each for a bounded time (the node's
- * confirmed UTXO set lags one block). Used by `KasGateClient.payAtomicTwoOutput`.
+ * Hides outpoints spent by payments and offers their unconfirmed change, each for a bounded time (the node's
+ * confirmed UTXO set lags one block). `KasGateClient` shares ONE ledger between its 402 payment builder and
+ * `payAtomicTwoOutput`, so back-to-back payments of either kind never select the same UTXO.
  */
 export class AtomicUtxoLedger {
   readonly #spent = new Map<string, number>();
@@ -513,7 +521,7 @@ export class AtomicUtxoLedger {
   }
 
   /** Broadcast accepted: hide the inputs, expose the change. */
-  markSpent(built: BuiltAtomicTwoOutput, key: BuyerKey): void {
+  markSpent(built: LedgerPayment, key: BuyerKey): void {
     this.quarantine(built);
     if (built.changeSompi > 0n) {
       const outpoint = { transactionId: built.txId, index: 2 };
@@ -532,7 +540,7 @@ export class AtomicUtxoLedger {
   }
 
   /** Outcome unknown: hide the inputs, never trust the change. */
-  quarantine(built: BuiltAtomicTwoOutput): void {
+  quarantine(built: LedgerPayment): void {
     const expires = this.#clock() + this.#ttl;
     for (const outpoint of built.spentOutpoints) {
       this.#spent.set(outpointKey(outpoint), expires);

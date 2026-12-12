@@ -86,7 +86,9 @@ class AtomicTwoOutputPayment:
 
 def _strict_sompi(value: object, label: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
-        raise ConfigurationError(f"{label} must be an int number of sompi (got {type(value).__name__})")
+        raise ConfigurationError(
+            f"{label} must be an int number of sompi (got {type(value).__name__})"
+        )
     if value <= 0:
         raise ConfigurationError(f"{label} must be > 0 sompi")
     if value > MAX_U64:
@@ -104,12 +106,14 @@ def _strict_address(value: object, label: str, network: str) -> str:
         raise ConfigurationError(f"{label} must be a lowercase Kaspa address")
     head, sep, payload = value.partition(":")
     if sep != ":" or head != prefix:
-        raise ConfigurationError(f"{label} {value!r} is not a '{prefix}:' address on {network}")
+        raise ConfigurationError(
+            f"{label} {value!r} is not a '{prefix}:' address on {network}"
+        )
     if not payload or any(ch not in _ADDRESS_CHARSET for ch in payload):
         raise ConfigurationError(f"{label} is not a valid Kaspa address")
     try:
         valid = bool(kaspa.Address.validate(value))
-    except Exception:
+    except Exception:  # noqa: BLE001 - any parser failure means "not a valid address"
         valid = False
     if not valid:
         raise ConfigurationError(f"{label} has an invalid Kaspa address checksum")
@@ -134,22 +138,34 @@ def validate_atomic_two_output(
     """
     if network not in NETWORK_ADDRESS_PREFIX:
         raise ConfigurationError(f"unsupported network {network!r}")
-    if isinstance(min_output_sompi, bool) or not isinstance(min_output_sompi, int) or min_output_sompi < 1:
+    if (
+        isinstance(min_output_sompi, bool)
+        or not isinstance(min_output_sompi, int)
+        or min_output_sompi < 1
+    ):
         raise ConfigurationError("min_output_sompi must be an int >= 1")
     swap = _strict_sompi(swap_input_sompi, "swap_input_sompi")
     fee = _strict_sompi(protocol_fee_sompi, "protocol_fee_sompi")
     if swap + fee > MAX_U64:
-        raise ConfigurationError("swap_input_sompi + protocol_fee_sompi exceeds the u64 range")
+        raise ConfigurationError(
+            "swap_input_sompi + protocol_fee_sompi exceeds the u64 range"
+        )
     deposit = _strict_address(deposit_address, "deposit_address", network)
     treasury = _strict_address(treasury_address, "treasury_address", network)
     if deposit == treasury:
-        raise ConfigurationError("deposit_address must differ from treasury_address (Output 1 != Output 2)")
+        raise ConfigurationError(
+            "deposit_address must differ from treasury_address (Output 1 != Output 2)"
+        )
     if payer_address is not None:
         payer = payer_address.strip().lower()
         if deposit == payer:
-            raise ConfigurationError("deposit_address must not be the buyer's own address")
+            raise ConfigurationError(
+                "deposit_address must not be the buyer's own address"
+            )
         if treasury == payer:
-            raise ConfigurationError("treasury_address must not be the buyer's own address")
+            raise ConfigurationError(
+                "treasury_address must not be the buyer's own address"
+            )
     if swap < min_output_sompi or fee < min_output_sompi:
         raise TransactionBuildError(
             f"refusing to build outputs {swap}/{fee}: both must be >= {min_output_sompi} sompi (KIP-9 output floor)"
@@ -179,7 +195,10 @@ def _plan(
         "entries": [kaspa.UtxoEntryReference.from_dict(e) for e in entries],
         "change_address": payer,
         "network_id": kaspa.NetworkId(NETWORK_ID[network]),
-        "outputs": [kaspa.PaymentOutput(kaspa.Address(address), amount) for address, amount in outputs],
+        "outputs": [
+            kaspa.PaymentOutput(kaspa.Address(address), amount)
+            for address, amount in outputs
+        ],
         "priority_fee": 0,
     }
     if payload:
@@ -224,15 +243,21 @@ def _select(
                 pending = _plan(candidate, payer, network, outputs, payload)
             except Exception as exc:
                 if "Insufficient funds" in str(exc) and count == len(ordered):
-                    raise InsufficientFundsError(f"{payer_str} cannot fund {needed} sompi plus network fee") from exc
+                    raise InsufficientFundsError(
+                        f"{payer_str} cannot fund {needed} sompi plus network fee"
+                    ) from exc
                 last_error = exc
                 continue
             if len(pending) != 1:
-                last_error = TransactionBuildError(f"payment needs {len(pending)} chained transactions")
+                last_error = TransactionBuildError(
+                    f"payment needs {len(pending)} chained transactions"
+                )
                 continue
             change = _change_of(pending[0])
             if 0 < change < min_change_sompi:
-                last_error = DustChangeError(f"change of {change} sompi is below {min_change_sompi}; adding inputs")
+                last_error = DustChangeError(
+                    f"change of {change} sompi is below {min_change_sompi}; adding inputs"
+                )
                 continue
             return pending[0]
         count += 1
@@ -272,7 +297,11 @@ def build_atomic_two_output_transaction(
         or max_network_fee_sompi < 0
     ):
         raise ConfigurationError("max_network_fee_sompi must be an int >= 0")
-    if isinstance(min_change_sompi, bool) or not isinstance(min_change_sompi, int) or min_change_sompi < 1:
+    if (
+        isinstance(min_change_sompi, bool)
+        or not isinstance(min_change_sompi, int)
+        or min_change_sompi < 1
+    ):
         raise ConfigurationError("min_change_sompi must be an int >= 1")
     if payload is not None and not isinstance(payload, bytes):
         raise ConfigurationError("payload must be bytes or None")
@@ -299,12 +328,25 @@ def build_atomic_two_output_transaction(
         )
     needed = swap + fee
     if sum(entry_amount(e) for e in ordered) < needed:
-        raise InsufficientFundsError(f"balance of {payer_str} is below the required {needed} sompi")
+        raise InsufficientFundsError(
+            f"balance of {payer_str} is below the required {needed} sompi"
+        )
 
     outputs = [(deposit, swap), (treasury, fee)]
-    item = _select(ordered, payer, payer_str, network, outputs, payload, max_network_fee_sompi, min_change_sompi)
+    item = _select(
+        ordered,
+        payer,
+        payer_str,
+        network,
+        outputs,
+        payload,
+        max_network_fee_sompi,
+        min_change_sompi,
+    )
     if item.transaction_type != "final":
-        raise TransactionBuildError("generator produced a batch transaction instead of a final payment")
+        raise TransactionBuildError(
+            "generator produced a batch transaction instead of a final payment"
+        )
     if item.fee_amount > max_network_fee_sompi:
         raise NetworkFeeTooHighError(item.fee_amount, max_network_fee_sompi)
     try:
@@ -326,13 +368,20 @@ def build_atomic_two_output_transaction(
     spent: list[Outpoint] = []
     input_total = 0
     for tx_input in tx.inputs:
-        key = (str(tx_input.previous_outpoint.transaction_id), int(tx_input.previous_outpoint.index))
+        key = (
+            str(tx_input.previous_outpoint.transaction_id),
+            int(tx_input.previous_outpoint.index),
+        )
         if key not in by_outpoint:
-            raise TransactionBuildError("transaction spends an outpoint that was not offered to the builder")
+            raise TransactionBuildError(
+                "transaction spends an outpoint that was not offered to the builder"
+            )
         spent.append(key)
         input_total += entry_amount(by_outpoint[key])
     if input_total != swap + fee + change_value + int(item.fee_amount):
-        raise TransactionBuildError("inputs do not balance the two outputs, the change and the network fee exactly")
+        raise TransactionBuildError(
+            "inputs do not balance the two outputs, the change and the network fee exactly"
+        )
     recomputed = str(kaspa.Transaction.from_dict(tx.to_dict()).finalize())
     if recomputed != tx.id:
         raise TransactionBuildError("transaction id does not match its recomputed hash")
@@ -343,7 +392,10 @@ def build_atomic_two_output_transaction(
             "address": payer_str,
             "outpoint": {"transactionId": tx.id, "index": 2},
             "amount": change_value,
-            "scriptPublicKey": {"version": 0, "script": built_outputs[2].script_public_key.script},
+            "scriptPublicKey": {
+                "version": 0,
+                "script": built_outputs[2].script_public_key.script,
+            },
             "blockDaaScore": 0,
             "isCoinbase": False,
             "covenantId": None,
@@ -386,24 +438,52 @@ def verify_atomic_layout(
             or str(out.script_public_key.script).lower() != script
             or int(out.script_public_key.version) != version
         ):
-            role = "Output 1 (swap deposit)" if index == 0 else "Output 2 (protocol fee)"
-            raise TransactionBuildError(f"{role} does not carry exactly {value} sompi to {address}")
+            role = (
+                "Output 1 (swap deposit)" if index == 0 else "Output 2 (protocol fee)"
+            )
+            raise TransactionBuildError(
+                f"{role} does not carry exactly {value} sompi to {address}"
+            )
     if len(built) == 3:
-        if str(built[2].script_public_key.script).lower() != _script_of(payer_address)[1]:
-            raise TransactionBuildError("change output does not return to the payer address")
+        if (
+            str(built[2].script_public_key.script).lower()
+            != _script_of(payer_address)[1]
+        ):
+            raise TransactionBuildError(
+                "change output does not return to the payer address"
+            )
         if int(built[2].value) < min_change_sompi:
-            raise TransactionBuildError("change output is below the minimum change floor")
+            raise TransactionBuildError(
+                "change output is below the minimum change floor"
+            )
     if bytes.fromhex(tx.payload or "") != (payload or b""):
-        raise TransactionBuildError("signed transaction does not carry the expected payload")
+        raise TransactionBuildError(
+            "signed transaction does not carry the expected payload"
+        )
+    if int(tx.version) != 0 or int(tx.gas) != 0:
+        raise TransactionBuildError("only native version-0 transactions are built")
+    if any(out.get("covenant") is not None for out in tx.to_dict()["outputs"]):
+        raise TransactionBuildError(
+            "an output carries a covenant binding; only plain outputs are built"
+        )
 
 
-async def broadcast_atomic_two_output(payment: AtomicTwoOutputPayment, submit: TransactionSubmitter) -> str:
+async def broadcast_atomic_two_output(
+    payment: AtomicTwoOutputPayment, submit: TransactionSubmitter
+) -> str:
     """Broadcast ``payment`` with ``submit`` and require the node to report exactly its txid."""
     if payment.transaction is None:
-        raise TransactionBuildError("the payment carries no signed transaction to broadcast")
+        raise TransactionBuildError(
+            "the payment carries no signed transaction to broadcast"
+        )
     reported = await submit(payment.transaction)
-    if not isinstance(reported, str) or reported.strip().lower() != payment.tx_id.lower():
-        raise RpcError(f"the node reported txid {reported!r} for the atomic payment {payment.tx_id}")
+    if (
+        not isinstance(reported, str)
+        or reported.strip().lower() != payment.tx_id.lower()
+    ):
+        raise RpcError(
+            f"the node reported txid {reported!r} for the atomic payment {payment.tx_id}"
+        )
     return payment.tx_id
 
 

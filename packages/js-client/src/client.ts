@@ -52,6 +52,7 @@ import {
   PaymentRejectedError,
   PaymentStatusUnknownError,
   PaymentReplayedError,
+  PriceCapExceededError,
   PrivateEnvelopeError,
   PrivateKeyMismatch,
   PrivateModeUnavailable,
@@ -533,7 +534,7 @@ export class KasGateClient {
   readonly #kaspa: KaspaWasm | undefined;
   readonly #rpcUrl: string | undefined;
   readonly #customUtxoProvider: boolean;
-  readonly #atomicLedger = new AtomicUtxoLedger();
+  readonly #ledger = new AtomicUtxoLedger();
   readonly #unavailableRetryDelayMs: number | undefined;
   readonly #manifestFloors = new Map<string, bigint>();
   #lastRefundsReadTimestamp = 0;
@@ -628,7 +629,10 @@ export class KasGateClient {
       });
     this.#paymentBuilder =
       options.paymentBuilder ??
-      createPaymentBuilder(this.#key, options.kaspa !== undefined ? { kaspa: options.kaspa } : {});
+      createPaymentBuilder(this.#key, {
+        ledger: this.#ledger,
+        ...(options.kaspa !== undefined ? { kaspa: options.kaspa } : {}),
+      });
     this.#unavailableRetryDelayMs = options.unavailableRetryDelayMs;
     this.#kaspa = options.kaspa;
     this.#rpcUrl = options.rpcUrl;
@@ -654,10 +658,14 @@ export class KasGateClient {
    * `swapInputSompi` to `depositAddress`, Output 2 = exactly `protocolFeeSompi` to `treasuryAddress` and change
    * (if any, >= 0.3 KAS) back to this client's address. Both amounts must be positive safe integers or bigints (u64),
    * both addresses lowercase, checksum-valid and on this client's network (`kaspatest:` / `kaspa:`), distinct from
-   * each other and from the buyer's own address; all checked before any UTXO is fetched. `maxTotalSompi` optionally
-   * caps Output 1 + Output 2; `maxPriceSompi` (the 402 circuit breaker) does not apply. `submit` broadcasts the
-   * signed transaction (default: wRPC on this client's network; required with a custom `utxoProvider`). Atomic
-   * payments are serialised with 402 payments; their spent inputs and change are tracked for the next atomic payment.
+   * each other and from the buyer's own address; all checked before any UTXO is fetched. The spend (Output 1 +
+   * Output 2, the network fee comes on top) is held to this client's budget exactly like a 402 payment: it must not
+   * exceed `maxPriceSompi` (`PriceCapExceededError`) nor the remaining `sessionBudgetSompi` (`BudgetExceededError`);
+   * it is reserved before anything is fetched or signed, committed once the node accepted the broadcast and released
+   * on any build, sign or broadcast failure. `maxTotalSompi` optionally sets a tighter cap on Output 1 + Output 2.
+   * `submit` broadcasts the signed transaction (default: wRPC on this client's network; required with a custom
+   * `utxoProvider`). Atomic payments are serialised with 402 payments and share their UTXO ledger, so back-to-back
+   * payments of either kind never select the same UTXO.
    * Hand the returned `txId` to `POST /v1/pay/stablecoin/settlements/{id}/payment` as `buyer_kas_txid`.
    */
   async payAtomicTwoOutput(
@@ -681,20 +689,30 @@ export class KasGateClient {
       });
     }
     const submitter = submit;
+    const total = plan.swapInputSompi + plan.protocolFeeSompi;
+    // The 402 circuit breaker applies to a settlement too: a quote above maxPriceSompi is refused before anything is fetched.
+    if (total > this.maxPriceSompi) throw new PriceCapExceededError(total, this.maxPriceSompi);
     return this.#serialized(async () => {
-      const kaspa = await loadKaspa(this.#kaspa);
-      const confirmed = await this.#utxoProvider(this.address);
-      const utxos = this.#atomicLedger.available(confirmed);
-      const built = await buildAtomicTwoOutputTransaction(kaspa, this.#key, { ...merged, utxos, network: plan.network });
+      if (this.budget !== null) await this.budget.reserve(total);
       try {
-        await broadcastAtomicTwoOutput(built, submitter);
+        const kaspa = await loadKaspa(this.#kaspa);
+        const confirmed = await this.#utxoProvider(this.address);
+        const utxos = this.#ledger.available(confirmed);
+        const built = await buildAtomicTwoOutputTransaction(kaspa, this.#key, { ...merged, utxos, network: plan.network });
+        try {
+          await broadcastAtomicTwoOutput(built, submitter);
+        } catch (err) {
+          // The node may or may not have it: hide its inputs, never trust its change.
+          this.#ledger.quarantine(built);
+          throw err;
+        }
+        this.#ledger.markSpent(built, this.#key);
+        if (this.budget !== null) await this.budget.commit(total);
+        return built;
       } catch (err) {
-        // The node may or may not have it: hide its inputs, never trust its change.
-        this.#atomicLedger.quarantine(built);
+        if (this.budget !== null) await this.budget.release(total);
         throw err;
       }
-      this.#atomicLedger.markSpent(built, this.#key);
-      return built;
     });
   }
 

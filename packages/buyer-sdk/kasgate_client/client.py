@@ -85,6 +85,7 @@ from .exceptions import (
     PaymentRejectedError,
     PaymentReplayedError,
     PaymentStatusUnknownError,
+    PriceCapExceededError,
     PrivateEnvelopeInvalid,
     PrivateKeyMismatch,
     PrivateModeUnavailable,
@@ -463,8 +464,10 @@ class KasGateClient:
 
         Both amounts must be strict positive ints (u64), both addresses lowercase, checksum-valid and on this client's
         network (``kaspatest:`` / ``kaspa:``), distinct from each other and from the buyer's own address; all of
-        this is checked before any UTXO is fetched. ``max_total_sompi`` optionally caps Output 1 + Output 2.
-        ``max_price_sompi`` (the 402 circuit breaker) does not apply: a settlement is priced by its quote.
+        this is checked before any UTXO is fetched. The spend (Output 1 + Output 2; the network fee comes on top) is held to this client's circuit breaker exactly
+        like a 402 payment: above ``max_price_sompi`` it raises ``PriceCapExceededError`` before any UTXO is fetched
+        (raise the client's ``max_price_sompi`` for a larger settlement). ``max_total_sompi`` optionally sets a
+        tighter cap on Output 1 + Output 2; it can never loosen ``max_price_sompi``.
         ``submit`` broadcasts the signed ``kaspa.Transaction``; default: this client's wRPC node (required when a
         custom ``utxo_provider`` was given). Payments are serialised with 402 payments and share the UTXO ledger.
         Hand the returned ``tx_id`` to ``POST /v1/pay/stablecoin/settlements/{id}/payment`` as ``buyer_kas_txid``.
@@ -480,6 +483,9 @@ class KasGateClient:
             min_output_sompi=floor,
             max_total_sompi=max_total_sompi,
         )
+        total = swap_input_sompi + protocol_fee_sompi
+        if total > self.max_price_sompi:
+            raise PriceCapExceededError(total, self.max_price_sompi)
         submitter = submit
         if submitter is None and self._rpc_provider is not None:
             submitter = self._rpc_provider.submit

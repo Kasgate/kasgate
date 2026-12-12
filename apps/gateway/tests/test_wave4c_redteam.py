@@ -1130,3 +1130,84 @@ async def test_direct_kas_vs_stablecoin_race_at_sync_time(
     if winner == "direct":
         row = await _row(swap_db, data["id"])
         assert row.status == "failed" and row.error_code == "order_already_settled"
+
+
+# ============================================================================== 5. SDK -> verifier wire compatibility
+
+
+def _buyer_sdk() -> Any:
+    """The Python buyer SDK straight from the repo (it is not installed in the gateway environment)."""
+    import sys
+    from pathlib import Path
+
+    sdk_dir = str(Path(__file__).resolve().parents[3] / "packages" / "buyer-sdk")
+    if sdk_dir not in sys.path:
+        sys.path.insert(0, sdk_dir)
+    import kasgate_client.atomic as atomic
+
+    return atomic
+
+
+@pytest.mark.parametrize("swap", [30_000_000, 8_040_201_006, 123_456_789_012], ids=["tiny", "odd", "large"])
+async def test_sdk_built_two_output_tx_passes_the_l1_settlement_verifier(swap: int) -> None:
+    """A REAL transaction built and signed by the buyer SDK is accepted by the production L1 verifier (exact sompi,
+    exact scripts, change last), and the same transaction fails it the moment either output is off by one sompi."""
+    from app.settlement_verifier.kaspa_l1 import default_protocol_fee_sompi
+
+    atomic = _buyer_sdk()
+    key = PrivateKey("11" * 32)
+    payer = key.to_address("testnet").to_string()
+    fee = default_protocol_fee_sompi(swap)
+    funds = swap + fee + 50_000_000_000
+    utxo = {
+        "address": payer,
+        "outpoint": {"transactionId": "aa" * 32, "index": 0},
+        "amount": funds,
+        "scriptPublicKey": {"version": 0, "script": str(pay_to_address_script(Address(payer)).script)},
+        "blockDaaScore": 1000,
+        "isCoinbase": False,
+        "covenantId": None,
+    }
+    payment = atomic.build_atomic_two_output_transaction(
+        private_key=key,
+        network="kaspa:testnet-10",
+        utxo_entries=[utxo],
+        deposit_address=L1_DEPOSIT,
+        swap_input_sompi=swap,
+        treasury_address=L1_TREASURY,
+        protocol_fee_sompi=fee,
+    )
+    built = payment.transaction.outputs
+    assert [int(o.value) for o in built[:2]] == [swap, fee] and len(built) == 3
+    addresses = [L1_DEPOSIT, L1_TREASURY, payer]
+    record = KaspaTxRecord(
+        txid=payment.tx_id,
+        outputs=tuple(
+            KaspaTxOutput(
+                index=i,
+                amount_sompi=int(o.value),
+                address=addresses[i],
+                script_public_key=str(o.script_public_key.script).lower(),
+                script_version=int(o.script_public_key.version),
+            )
+            for i, o in enumerate(built)
+        ),
+        is_accepted=True,
+        accepting_block_hash=L1_BLOCK,
+        daa_score=L1_DAA,
+    )
+
+    async def verify(rec: KaspaTxRecord, expected_swap: int = swap, expected_fee: int = fee) -> L1SettlementProof:
+        return await KaspaL1SettlementVerifier(FakeLookup(rec)).verify(
+            buyer_kas_txid=payment.tx_id,
+            swap_deposit_address=L1_DEPOSIT,
+            treasury_address=L1_TREASURY,
+            expected_swap_input_sompi=expected_swap,
+            expected_protocol_fee_sompi=expected_fee,
+        )
+
+    proof = await verify(record)
+    assert proof.verified and proof.failure_reason is None
+    assert (proof.swap_output_sompi, proof.fee_output_sompi) == (swap, fee)
+    assert not (await verify(record, expected_swap=swap + 1)).verified
+    assert not (await verify(record, expected_fee=fee + 1)).verified

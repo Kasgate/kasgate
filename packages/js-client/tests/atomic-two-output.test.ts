@@ -9,6 +9,7 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   AtomicUtxoLedger,
+  BudgetExceededError,
   BuyerKey,
   ConfigurationError,
   DustChangeError,
@@ -16,6 +17,7 @@ import {
   KasGateClient,
   MAX_U64_SOMPI,
   NetworkFeeTooHighError,
+  PriceCapExceededError,
   RpcError,
   TransactionBuildError,
   broadcastAtomicTwoOutput,
@@ -33,6 +35,8 @@ import {
   type UtxoEntry,
 } from "../src/index.js";
 import { p2shAddress } from "../src/channel-script.js";
+import { scrubRpcError } from "../src/kaspa.js";
+import { jsonResponse, receiptHeader, requiredHeader } from "./helpers.js";
 
 const wasmPath = process.env.KASPA_WASM_PATH?.trim();
 const onCI = process.env.GITHUB_ACTIONS === "true";
@@ -254,6 +258,78 @@ describe("payAtomicTwoOutput / KasGateClient.payAtomicTwoOutput refuse before fe
 });
 
 
+describe("N4: node errors never carry the (keyed) RPC URL", () => {
+  const url = "wss://node.example/ws?apikey=SECRET123";
+  it("scrubRpcError removes the configured URL and any other ws/http(s) URL", () => {
+    for (const cause of [new Error(`connect to ${url} failed`), `connect to ${url} failed`, new Error("GET https://other.example/x?token=SECRET123 refused")]) {
+      const text = scrubRpcError(cause, url);
+      expect(text).not.toContain("SECRET123");
+      expect(text).toContain("<rpc-url>");
+    }
+    expect(scrubRpcError(new Error("x".repeat(1_000)), url)).toHaveLength(303);
+  });
+});
+
+// ---------------------------------------------------------------- M1: the client's budget and price cap apply
+
+describe("KasGateClient.payAtomicTwoOutput enforces maxPriceSompi and sessionBudgetSompi", () => {
+  const BIG_SWAP = 5_075_000_000n; // 50.75 KAS
+  const BIG_FEE = 76_125_000n;
+  const spy = () => {
+    const calls = { utxos: 0, submits: 0 };
+    return {
+      calls,
+      utxoProvider: async () => {
+        calls.utxos += 1;
+        return [utxo(0, 1_000n * KAS)];
+      },
+      submit: async () => {
+        calls.submits += 1;
+        return "00".repeat(32);
+      },
+    };
+  };
+
+  it("a 0.5 KAS session budget with a 0.5 KAS maxPriceSompi rejects a 50.75 KAS atomic call, touching nothing", async () => {
+    const s = spy();
+    const client = new KasGateClient(PAYER_KEY, {
+      maxPriceSompi: KAS / 2n,
+      sessionBudgetSompi: KAS / 2n,
+      utxoProvider: s.utxoProvider,
+    });
+    await expect(
+      client.payAtomicTwoOutput({ ...params({ swapInputSompi: BIG_SWAP, protocolFeeSompi: BIG_FEE }), submit: s.submit }),
+    ).rejects.toBeInstanceOf(PriceCapExceededError);
+    expect(s.calls).toEqual({ utxos: 0, submits: 0 });
+    expect(client.budgetSnapshot()).toMatchObject({ spentSompi: 0n, reservedSompi: 0n, remainingSompi: KAS / 2n });
+  });
+
+  it("maxPriceSompi applies even without a session budget", async () => {
+    const s = spy();
+    const client = new KasGateClient(PAYER_KEY, { maxPriceSompi: KAS, utxoProvider: s.utxoProvider });
+    await expect(
+      client.payAtomicTwoOutput({ ...params({ swapInputSompi: BIG_SWAP, protocolFeeSompi: BIG_FEE }), submit: s.submit }),
+    ).rejects.toBeInstanceOf(PriceCapExceededError);
+    expect(s.calls).toEqual({ utxos: 0, submits: 0 });
+    expect(client.budgetSnapshot()).toBeNull();
+  });
+
+  it("the remaining session budget applies even when the call is below maxPriceSompi", async () => {
+    const s = spy();
+    const client = new KasGateClient(PAYER_KEY, {
+      maxPriceSompi: 100n * KAS,
+      sessionBudgetSompi: 10n * KAS,
+      utxoProvider: s.utxoProvider,
+    });
+    await expect(
+      client.payAtomicTwoOutput({ ...params({ swapInputSompi: BIG_SWAP, protocolFeeSompi: BIG_FEE }), submit: s.submit }),
+    ).rejects.toBeInstanceOf(BudgetExceededError);
+    expect(s.calls).toEqual({ utxos: 0, submits: 0 });
+    expect(client.budgetSnapshot()).toMatchObject({ spentSompi: 0n, reservedSompi: 0n, remainingSompi: 10n * KAS });
+  });
+});
+
+
 // ---------------------------------------------------------------- signing with the official Kaspa WASM SDK
 
 function loadWasm(): KaspaWasm {
@@ -379,6 +455,7 @@ describe.skipIf(wasmPath === undefined && !onCI)("atomic 2-output signing (kaspa
     const sent: SafeJson[] = [];
     const client = new KasGateClient(PAYER_KEY, {
       kaspa: kaspa(),
+      maxPriceSompi: 1_000n * KAS,
       utxoProvider: async () => [utxo(0, 200n * KAS), utxo(1, 200n * KAS)],
     });
     const submit = async (serialized: string): Promise<string> => {
@@ -407,5 +484,91 @@ describe.skipIf(wasmPath === undefined && !onCI)("atomic 2-output signing (kaspa
     expect(ledger.available(confirmed).map((e) => e.outpoint)).toEqual([{ transactionId: built.txId, index: 2 }]);
     now = 1_001;
     expect(ledger.available(confirmed)).toEqual(confirmed);
+  });
+
+  it("M1: a successful atomic call commits SWAP + FEE to the session budget", async () => {
+    const client = new KasGateClient(PAYER_KEY, {
+      kaspa: kaspa(),
+      maxPriceSompi: 100n * KAS,
+      sessionBudgetSompi: 150n * KAS,
+      utxoProvider: async () => [utxo(0, 300n * KAS)],
+    });
+    const before = client.budgetSnapshot();
+    expect(before).toMatchObject({ spentSompi: 0n, remainingSompi: 150n * KAS });
+    const built = await client.payAtomicTwoOutput({ ...params(), submit: async (s) => (JSON.parse(s) as SafeJson).id });
+    expect(built.totalBuyerSompi).toBe(SWAP + FEE);
+    expect(client.budgetSnapshot()).toMatchObject({
+      spentSompi: SWAP + FEE,
+      reservedSompi: 0n,
+      remainingSompi: 150n * KAS - SWAP - FEE,
+    });
+  });
+
+  it("M1: a failed broadcast (or build) releases the reservation and leaves the budget untouched", async () => {
+    let fundsMode = false;
+    const client = new KasGateClient(PAYER_KEY, {
+      kaspa: kaspa(),
+      maxPriceSompi: 100n * KAS,
+      sessionBudgetSompi: 150n * KAS,
+      utxoProvider: async () => (fundsMode ? [utxo(5, 1n * KAS)] : [utxo(0, 300n * KAS), utxo(1, 300n * KAS)]), // each failed broadcast quarantines its inputs
+    });
+    const untouched = { spentSompi: 0n, reservedSompi: 0n, remainingSompi: 150n * KAS };
+    await expect(
+      client.payAtomicTwoOutput({
+        ...params(),
+        submit: async () => {
+          throw new RpcError("connection reset");
+        },
+      }),
+    ).rejects.toThrow(RpcError);
+    expect(client.budgetSnapshot()).toMatchObject(untouched);
+    await expect(client.payAtomicTwoOutput({ ...params(), submit: async () => "ff".repeat(32) })).rejects.toThrow(RpcError); // wrong txid
+    expect(client.budgetSnapshot()).toMatchObject(untouched);
+    fundsMode = true;
+    await expect(client.payAtomicTwoOutput({ ...params(), submit: async (s) => (JSON.parse(s) as SafeJson).id })).rejects.toThrow(
+      InsufficientFundsError,
+    );
+    expect(client.budgetSnapshot()).toMatchObject(untouched);
+  });
+
+  it("L2: back-to-back 402 + atomic (and atomic + 402) calls never double-select a UTXO", async () => {
+    const confirmed = [utxo(0, 200n * KAS), utxo(1, 200n * KAS)]; // the node's confirmed set lags: always the same two
+    const key = (o: { transactionId: string; index: number }): string => `${o.transactionId}:${o.index}`;
+    const paidInputs: string[][] = [];
+    const makeClient = () =>
+      new KasGateClient(PAYER_KEY, {
+        kaspa: kaspa(),
+        useFreeTrials: false,
+        unavailableRetryDelayMs: 0,
+        maxPriceSompi: 1_000n * KAS,
+        utxoProvider: async () => confirmed,
+        fetch: (async (_input: unknown, init?: RequestInit) => {
+          const signature = new Headers(init?.headers).get("PAYMENT-SIGNATURE");
+          if (signature === null) {
+            return jsonResponse(402, { error: "payment_required" }, { "PAYMENT-REQUIRED": requiredHeader() });
+          }
+          const sig = JSON.parse(Buffer.from(signature, "base64").toString("utf8")) as { txId: string; rawTx: string };
+          const raw = JSON.parse(sig.rawTx) as { inputs: Array<{ previousOutpoint: { transactionId: string; index: number } }> };
+          paidInputs.push(raw.inputs.map((input) => key(input.previousOutpoint)));
+          return jsonResponse(200, { ok: true }, { "PAYMENT-RESPONSE": receiptHeader(sig.txId) });
+        }) as unknown as typeof fetch,
+      });
+    const submit = async (s: string): Promise<string> => (JSON.parse(s) as SafeJson).id;
+
+    // 402 first, then atomic
+    const a = makeClient();
+    expect((await a.get("https://gateway.test/p/demo")).status).toBe(200);
+    const atomic = await a.payAtomicTwoOutput({ ...params(), submit });
+    const first402 = paidInputs[0] ?? [];
+    expect(first402.length).toBeGreaterThan(0);
+    expect(atomic.spentOutpoints.map(key).filter((k) => first402.includes(k))).toEqual([]);
+
+    // atomic first, then 402
+    paidInputs.length = 0;
+    const b = makeClient();
+    const atomicFirst = await b.payAtomicTwoOutput({ ...params(), submit });
+    expect((await b.get("https://gateway.test/p/demo")).status).toBe(200);
+    const spentByAtomic = atomicFirst.spentOutpoints.map(key);
+    expect((paidInputs[0] ?? []).filter((k) => spentByAtomic.includes(k))).toEqual([]);
   });
 });
