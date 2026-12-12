@@ -1,11 +1,15 @@
+import base64
 import ipaddress
 import math
+import re
 import uuid
 from datetime import UTC, datetime
 from decimal import Decimal
 from functools import lru_cache
 from typing import Literal
+from urllib.parse import parse_qs, unquote, urlsplit
 
+from cryptography.fernet import Fernet
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -20,6 +24,42 @@ X402_VERSION: int = 2
 X402_SCHEME: str = "kaspa-exact-v1"
 X402_ASSET: str = "KAS"
 DEFAULT_MIN_OUTPUT_SOMPI: int = 20_000_000
+# KasGate Pay platform-fee defaults (PLATFORM_FEE_BPS / PLATFORM_FEE_MIN_SOMPI env): 150 bps and 0.2 KAS, the same
+# numbers as the k402 v1 contract. They configure KasGate Pay ONLY: the 402 proxy wire contract stays fixed at
+# max(ceil(1.5%), MIN_OUTPUT_SOMPI) (schemas.compute_fee_split, kaspa_engine.minimum_fee_sompi) because the buyer SDKs
+# validate the fee split of every 402 challenge against exactly that formula.
+PLATFORM_FEE_MIN_SOMPI: int = 20_000_000
+PLATFORM_FEE_BPS_MAX: int = 1_000
+PLATFORM_FEE_MIN_SOMPI_MAX: int = 10_000_000_000  # 100 KAS ceiling
+
+# mainnet_strict: substrings that mark a testnet/devnet/simnet node URL (case-insensitive) ...
+TN10_RPC_INDICATORS: tuple[str, ...] = ("testnet", "tn10", "tn11", "devnet", "simnet", "electron-10")
+# ... and the testnet/devnet wRPC/gRPC/P2P ports (matched as whole ports, so :172100 is not :17210).
+TESTNET_RPC_PORTS: tuple[str, ...] = ("16210", "16211", "17210", "17211", "17310", "18210", "18211")
+MAINNET_MIN_PASSWORD_LENGTH: int = 8
+MIN_ENCRYPTION_KEY_DISTINCT_BYTES: int = 8
+# mainnet_strict: hostnames that may never be the public hostnames of a mainnet gateway: documentation placeholders
+# (and their subdomains) and the live testnet-10 deployment (the defaults of GATEWAY_PUBLIC_HOSTNAMES).
+PLACEHOLDER_DOMAINS: tuple[str, ...] = ("example.com", "example.org", "example.invalid")
+TN10_PUBLIC_HOSTNAMES: tuple[str, ...] = ("gw-kasgate.dagvault.io", "kasgate.dagvault.io")
+LOCAL_ORIGIN_MARKERS: tuple[str, ...] = ("localhost", "127.0.0.1", "[::1]", "0.0.0.0")  # noqa: S104
+# mainnet_strict: DATABASE_URL / REDIS_URL passwords that are template placeholders or well-known dev defaults.
+PLACEHOLDER_PASSWORD_MARKERS: tuple[str, ...] = (
+    "change-me",
+    "change_me",
+    "changeme",
+    "replace-me",
+    "replace_me",
+    "placeholder",
+    "your-password",
+    "your_password",
+)
+PLACEHOLDER_PASSWORDS: frozenset[str] = frozenset(
+    {"password", "postgres", "kasgate", "kasgate1", "redis", "secret", "admin", "root", "test", "dev", "example"}
+)
+PASSWORD_QUERY_KEYS: frozenset[str] = frozenset({"password", "passwd", "pwd", "pass"})
+# mainnet_strict: an enabled setting whose name contains one of these is a testnet-only feature (flag or key).
+TESTNET_ONLY_FLAG_MARKERS: tuple[str, ...] = ("faucet", "demo", "sandbox", "mock")
 
 NETWORK_ADDRESS_PREFIX: dict[str, str] = {
     "kaspa:testnet-10": "kaspatest",
@@ -46,6 +86,12 @@ class Settings(BaseSettings):
     kaspa_rpc_timeout_seconds: float = Field(default=10.0, gt=0, le=120)
     kasgate_treasury_address: str
     min_output_sompi: int = Field(default=DEFAULT_MIN_OUTPUT_SOMPI, ge=1)
+    # KasGate Pay fee: max(ceil(gross * PLATFORM_FEE_BPS / 10_000), PLATFORM_FEE_MIN_SOMPI), capped at the gross.
+    # Defaults (150 bps, 0.2 KAS) equal the k402 v1 contract values. These configure KasGate Pay ONLY: the 402 proxy
+    # wire contract stays fixed at 1.5% / MIN_OUTPUT_SOMPI (buyer SDKs validate every 402 fee split against it) until
+    # the SDKs support dynamic fee negotiation. PLATFORM_FEE_MIN_SOMPI must lie in [MIN_OUTPUT_SOMPI, 100 KAS].
+    platform_fee_bps: int = Field(default=PLATFORM_FEE_BPS, ge=0, le=PLATFORM_FEE_BPS_MAX)
+    platform_fee_min_sompi: int = Field(default=PLATFORM_FEE_MIN_SOMPI, ge=0)
     encryption_key: str = Field(min_length=44, max_length=44)
     database_url: str
     redis_url: str
@@ -288,6 +334,169 @@ class Settings(BaseSettings):
         if self.kas_usd_price_url != default_coingecko and self.oracle_source_coingecko == default_coingecko:
             self.oracle_source_coingecko = self.kas_usd_price_url
         return self
+
+    @model_validator(mode="after")
+    def _platform_fee_min_bounded(self) -> "Settings":
+        if not self.min_output_sompi <= self.platform_fee_min_sompi <= PLATFORM_FEE_MIN_SOMPI_MAX:
+            raise ValueError(
+                f"PLATFORM_FEE_MIN_SOMPI must be between MIN_OUTPUT_SOMPI ({self.min_output_sompi}, the KIP-9 output "
+                f"floor) and {PLATFORM_FEE_MIN_SOMPI_MAX} sompi (100 KAS), got {self.platform_fee_min_sompi}"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _mainnet_strict(self) -> "Settings":
+        """kaspa:mainnet fails closed at startup on any testnet leftover, placeholder secret or testnet-only flag."""
+        if self.kaspa_network != "kaspa:mainnet":
+            return self
+        problems = mainnet_strict_problems(self)
+        if problems:
+            raise ValueError("mainnet_strict: refusing to start on kaspa:mainnet: " + "; ".join(problems))
+        return self
+
+
+def _strings(value: object) -> list[str]:
+    if isinstance(value, SecretStr):
+        return [value.get_secret_value()]
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [text for item in value for text in _strings(item)]
+    if isinstance(value, BaseModel):
+        return [text for item in value.model_dump().values() for text in _strings(item)]
+    if value is None or isinstance(value, (bool, int, float, Decimal, datetime)):
+        return []
+    return [str(value)]
+
+
+def _weak_password_reason(url: str) -> str | None:
+    """Why the password of a DATABASE_URL / REDIS_URL is unusable on mainnet (None = fine).
+
+    Looks at the userinfo password and at `?password=`-style query parameters; a missing or empty password, a
+    template placeholder (change-me*, ...), a well-known default (postgres, kasgate1, ...) and anything shorter than
+    MAINNET_MIN_PASSWORD_LENGTH are all refused.
+    """
+    lowered = url.lower()
+    if any(marker in lowered for marker in PLACEHOLDER_PASSWORD_MARKERS):
+        return "a placeholder or default password"
+    try:
+        parts = urlsplit(url)
+        passwords = [] if parts.password is None else [parts.password]
+        query = parse_qs(parts.query, keep_blank_values=True)
+    except ValueError:
+        return "an unparseable URL"
+    for key, values in query.items():
+        if key.lower() in PASSWORD_QUERY_KEYS:
+            passwords.extend(values)
+    if not passwords or not any(item.strip() for item in passwords):
+        return "no password"
+    for raw in passwords:
+        password = unquote(raw).strip().lower()
+        if not password:
+            return "an empty password"
+        if password in PLACEHOLDER_PASSWORDS or any(marker in password for marker in PLACEHOLDER_PASSWORD_MARKERS):
+            return "a placeholder or default password"
+        if len(password) < MAINNET_MIN_PASSWORD_LENGTH:
+            return f"a password shorter than {MAINNET_MIN_PASSWORD_LENGTH} characters"
+    return None
+
+
+def _url_host(value: str) -> str:
+    candidate = value.strip().lower()
+    try:
+        host = urlsplit(candidate if "://" in candidate else f"//{candidate}").hostname
+    except ValueError:
+        host = None
+    return host or candidate
+
+
+def _is_placeholder_host(host: str) -> bool:
+    return any(host == domain or host.endswith(f".{domain}") for domain in PLACEHOLDER_DOMAINS)
+
+
+def _is_tn10_host(host: str) -> bool:
+    return host in TN10_PUBLIC_HOSTNAMES
+
+
+def _flag_enabled(value: object) -> bool:
+    """A bool flag that is on, or a key/secret that is set. Amounts and caps are inert on their own."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, SecretStr):
+        return bool(value.get_secret_value().strip())
+    return False
+
+
+def _encryption_key_problems(key: str) -> list[str]:
+    try:
+        Fernet(key.encode("ascii"))
+        raw = base64.urlsafe_b64decode(key.encode("ascii"))
+    except (ValueError, UnicodeEncodeError, TypeError):
+        return ["ENCRYPTION_KEY is not a valid Fernet key (32 url-safe base64-encoded bytes)"]
+    if len(set(raw)) < MIN_ENCRYPTION_KEY_DISTINCT_BYTES:
+        return ["ENCRYPTION_KEY is a degenerate low-entropy key; generate it with Fernet.generate_key()"]
+    return []
+
+
+def _rpc_problems(rpc_url: str | None) -> list[str]:
+    url = (rpc_url or "").strip().lower()
+    if not url:
+        return ["KASPA_RPC_URL is empty: set the wRPC URL of your own synced mainnet node"]
+    hits = [marker for marker in TN10_RPC_INDICATORS if marker in url]
+    hits.extend(f":{port}" for port in TESTNET_RPC_PORTS if re.search(rf":{port}(?!\d)", url))
+    if hits:
+        return [f"KASPA_RPC_URL points at a testnet/devnet node ({', '.join(hits)})"]
+    return []
+
+
+def _public_surface_problems(settings: "Settings") -> list[str]:
+    problems: list[str] = []
+    for origin in settings.cors_origins:
+        lowered = origin.strip().lower()
+        if "*" in lowered or any(marker in lowered for marker in LOCAL_ORIGIN_MARKERS):
+            problems.append(f"CORS_ORIGINS contains {origin!r} (wildcard or localhost origin)")
+    hosts = {
+        "GATEWAY_PUBLIC_HOSTNAMES": [_url_host(item) for item in settings.gateway_public_hostnames],
+        "PUBLIC_BASE_URL": [_url_host(settings.public_base_url)],
+        "KASGATE_PUBLIC_ORIGIN": [_url_host(settings.kasgate_public_origin)] if settings.kasgate_public_origin else [],
+    }
+    for name, values in hosts.items():
+        for host in values:
+            if _is_placeholder_host(host):
+                problems.append(f"{name} contains the placeholder host {host!r}")
+            elif _is_tn10_host(host):
+                problems.append(f"{name} contains the testnet-10 host {host!r}")
+    if any(host in LOCAL_ORIGIN_MARKERS for host in hosts["PUBLIC_BASE_URL"]):
+        problems.append("PUBLIC_BASE_URL is a localhost URL")
+    if not settings.gateway_public_hostnames:
+        problems.append("GATEWAY_PUBLIC_HOSTNAMES is empty: set the own public hostnames of the mainnet gateway")
+    if not settings.gateway_public_ips:
+        problems.append(
+            "GATEWAY_PUBLIC_IPS is empty: set the own public IPs (the own-IP SSRF guard is inert without them)"
+        )
+    return problems
+
+
+def mainnet_strict_problems(settings: "Settings") -> list[str]:
+    """Every reason these settings may not run on kaspa:mainnet (empty = clean). Pure; used by _mainnet_strict."""
+    problems: list[str] = []
+    fields = type(settings).model_fields
+    for name in fields:
+        if any("kaspatest:" in text.lower() for text in _strings(getattr(settings, name))):
+            problems.append(f"{name.upper()} contains a kaspatest: (testnet) address")
+    for name in ("database_url", "redis_url"):
+        reason = _weak_password_reason(getattr(settings, name))
+        if reason is not None:
+            problems.append(f"{name.upper()} uses {reason}")
+    problems.extend(_encryption_key_problems(settings.encryption_key))
+    problems.extend(_rpc_problems(settings.kaspa_rpc_url))
+    problems.extend(_public_surface_problems(settings))
+    for name in fields:
+        if any(marker in name for marker in TESTNET_ONLY_FLAG_MARKERS) and _flag_enabled(getattr(settings, name)):
+            problems.append(f"{name.upper()} enables a testnet-only faucet/demo/sandbox feature")
+    if settings.channels_enabled:
+        problems.append("CHANNELS_ENABLED is testnet-10 only")
+    return problems
 
 
 @lru_cache(maxsize=1)

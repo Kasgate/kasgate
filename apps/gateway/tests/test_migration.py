@@ -15,7 +15,7 @@ from sqlalchemy.pool import NullPool
 from app.models import Base
 from tests.conftest import PgServer, alembic_config
 
-HEAD_REVISION = "0021_pay_orders_refunds"
+HEAD_REVISION = "0022_chain_meta"
 
 
 def _diff(connection: Connection) -> list[Any]:
@@ -1439,3 +1439,62 @@ async def test_0021_pay_orders_refunds_upgrade_and_downgrade(pg_server: PgServer
     await asyncio.to_thread(command.upgrade, config, "head")
     assert await _scalar(url, "SELECT version_num FROM alembic_version") == HEAD_REVISION
     assert await _scalar(url, tables) == 2
+
+
+async def test_0022_seeds_testnet10_marker_for_a_populated_database(pg_server: PgServer) -> None:
+    """M1: a database with pre-0022 data is a live testnet-10 database; 0022 marks it so mainnet can never claim it."""
+    url = pg_server.make_url("kasgate_0022_seed")
+    pg_server.create_database("kasgate_0022_seed")
+    config = alembic_config(url)
+    await asyncio.to_thread(command.upgrade, config, "0021_pay_orders_refunds")
+    await _execute(
+        url,
+        "INSERT INTO merchants (id, kaspa_address, display_name, api_key_hash) "
+        "VALUES (gen_random_uuid(), 'a', 'm', repeat('a', 64))",
+    )
+    await asyncio.to_thread(command.upgrade, config, "head")
+    assert await _scalar(url, "SELECT version_num FROM alembic_version") == HEAD_REVISION
+    assert await _scalar(url, "SELECT network FROM chain_meta WHERE id = 1") == "kaspa:testnet-10"
+    assert await _scalar(url, "SELECT count(*) FROM chain_meta") == 1
+    # Downgrade + re-upgrade re-seeds idempotently (ON CONFLICT DO NOTHING keeps one row).
+    await asyncio.to_thread(command.downgrade, config, "0021_pay_orders_refunds")
+    await asyncio.to_thread(command.upgrade, config, "head")
+    assert await _scalar(url, "SELECT count(*) FROM chain_meta") == 1
+
+
+async def test_0022_leaves_an_empty_database_unclaimed(pg_server: PgServer) -> None:
+    url = pg_server.make_url("kasgate_0022_empty")
+    pg_server.create_database("kasgate_0022_empty")
+    await asyncio.to_thread(command.upgrade, alembic_config(url), "head")
+    assert await _scalar(url, "SELECT count(*) FROM chain_meta") == 0
+
+
+async def test_0022_chain_meta_upgrade_and_downgrade(pg_server: PgServer) -> None:
+    """0022 adds the single-row chain_meta marker; the downgrade drops it cleanly and a re-upgrade restores it."""
+    from sqlalchemy.exc import IntegrityError
+
+    url = pg_server.make_url("kasgate_0022")
+    pg_server.create_database("kasgate_0022")
+    config = alembic_config(url)
+    await asyncio.to_thread(command.upgrade, config, "head")
+    assert await _scalar(url, "SELECT version_num FROM alembic_version") == HEAD_REVISION
+    assert await _scalar(url, "SELECT count(*) FROM chain_meta") == 0  # the gateway, not the migration, claims it
+    await _execute(url, "INSERT INTO chain_meta (id, network) VALUES (1, 'kaspa:testnet-10')")
+    assert await _scalar(url, "SELECT created_at IS NOT NULL FROM chain_meta WHERE id = 1") is True
+    for bad in (
+        "INSERT INTO chain_meta (id, network) VALUES (2, 'kaspa:mainnet')",  # single row only
+        "INSERT INTO chain_meta (id, network) VALUES (1, 'kaspa:mainnet')",  # primary key
+        "UPDATE chain_meta SET network = ''",  # network must be set
+    ):
+        with pytest.raises(IntegrityError):
+            await _execute(url, bad)
+    # ON CONFLICT DO NOTHING keeps the first claim.
+    await _execute(url, "INSERT INTO chain_meta (id, network) VALUES (1, 'kaspa:mainnet') ON CONFLICT (id) DO NOTHING")
+    assert await _scalar(url, "SELECT network FROM chain_meta WHERE id = 1") == "kaspa:testnet-10"
+
+    await asyncio.to_thread(command.downgrade, config, "0021_pay_orders_refunds")
+    assert await _scalar(url, "SELECT version_num FROM alembic_version") == "0021_pay_orders_refunds"
+    assert await _scalar(url, "SELECT count(*) FROM pg_tables WHERE tablename = 'chain_meta'") == 0
+    await asyncio.to_thread(command.upgrade, config, "head")
+    assert await _scalar(url, "SELECT version_num FROM alembic_version") == HEAD_REVISION
+    assert await _scalar(url, "SELECT count(*) FROM pg_tables WHERE tablename = 'chain_meta'") == 1

@@ -8,6 +8,7 @@ import fakeredis
 import httpx
 import pytest
 import pytest_asyncio
+from cryptography.fernet import Fernet
 from fastapi import FastAPI
 from kaspa import PrivateKey
 from pydantic import SecretStr, ValidationError
@@ -185,12 +186,16 @@ def test_refuses_to_start_off_testnet(monkeypatch: pytest.MonkeyPatch) -> None:
     mainnet_treasury = PrivateKey("01" * 32).to_address("mainnet").to_string()
     base: dict[str, Any] = {
         "kasgate_treasury_address": mainnet_treasury,
-        "encryption_key": "a" * 44,
-        "database_url": "postgresql+asyncpg://x/x",
-        "redis_url": "redis://localhost/0",
+        "encryption_key": Fernet.generate_key().decode(),  # mainnet_strict builds a real Fernet
+        "database_url": "postgresql+asyncpg://kasgate:Zq7v-9xKp2LmW4rT@postgres:5432/kasgate",
+        "redis_url": "redis://:Hd8s-Q2nV7cYp0eX@redis:6379/0",
         "kaspa_network": "kaspa:mainnet",
-        "public_base_url": "https://gw.example",
-    }
+        "kaspa_rpc_url": "ws://kaspad:17110",
+        "public_base_url": "https://gw.kasgate.example",
+        "gateway_public_hostnames": ["gw.kasgate.example"],
+        "gateway_public_ips": ["203.0.113.7"],
+        "cors_origins": ["https://kasgate.example"],
+    }  # a fully valid mainnet_strict config
     with pytest.raises(ValidationError, match="testnet only"):
         Settings(_env_file=None, faucet_private_key=FAUCET_KEY, **base)  # type: ignore[call-arg,arg-type]
     assert Settings(_env_file=None, **base).faucet_enabled is False  # type: ignore[call-arg,arg-type]
