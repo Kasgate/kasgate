@@ -2721,3 +2721,111 @@ class WebhookEventTypes(BaseModel):
     signature_header: str = WEBHOOK_SIGNATURE_HEADER
     timestamp_header: str = WEBHOOK_TIMESTAMP_HEADER
     timestamp_tolerance_seconds: int = WEBHOOK_TIMESTAMP_TOLERANCE_SECONDS
+
+
+# ---------------------------------------------------------------- Wave 4B stablecoin swap settlement (KasGate Pay)
+
+StablecoinRailName = Literal["base:usdc", "tron:usdt"]
+STABLECOIN_USD_PATTERN: Final = r"^(0|[1-9][0-9]{0,6})(\.[0-9]{1,6})?$"
+
+
+class StablecoinQuoteRequest(StrictModel):
+    """POST /v1/pay/stablecoin/quote: what the buyer would pay for the merchant to receive exactly the amount."""
+
+    settlement_rail: StablecoinRailName
+    merchant_payout_usd: str = Field(pattern=STABLECOIN_USD_PATTERN, max_length=16)
+
+
+class StablecoinSettlementCreate(StrictModel):
+    """POST /v1/pay/stablecoin/settlements: settle a pending Pay order in USDC (Base) or USDT (TRC20)."""
+
+    session_id: str = Field(pattern=r"^pay_[0-9a-f]{32}$")
+    settlement_rail: StablecoinRailName
+    merchant_payout_address: str = Field(min_length=1, max_length=128)
+    buyer_refund_address: str = Field(min_length=1, max_length=128)
+
+
+class StablecoinPaymentSubmit(StrictModel):
+    """POST /v1/pay/stablecoin/settlements/{id}/payment: the buyer's atomic 2-output Kaspa transaction id."""
+
+    buyer_kas_txid: str = Field(pattern=r"^[0-9a-fA-F]{64}$")
+
+
+class StablecoinTxOutput(BaseModel):
+    role: Literal["swap_deposit", "protocol_fee"]
+    address: str
+    amount_sompi: int
+
+
+class StablecoinQuoteOut(BaseModel):
+    provider: str
+    rail: StablecoinRailName
+    fee_bearer: Literal["buyer"] = "buyer"
+    merchant_payout_usd: str
+    swap_input_sompi: int
+    protocol_fee_sompi: int
+    total_buyer_sompi: int
+    implied_kas_usd: str
+    oracle_kas_usd: str
+    oracle_sources_used: int
+    oracle_dispersion_bps: int
+    spread_bps: int
+    partner_commission_bps: int
+    min_amount_kas: str
+    max_amount_kas: str
+    treasury_address: str
+    valid_until: datetime
+
+
+class StablecoinSettlementOut(BaseModel):
+    """A stablecoin settlement with its atomic 2-output split and the 3-hash reconciliation fields."""
+
+    id: uuid.UUID
+    pay_order_id: uuid.UUID
+    session_id: str
+    network: str
+    rail: StablecoinRailName
+    provider: str
+    status: str
+    provider_status: str | None
+    fee_bearer: Literal["buyer"] = "buyer"
+    merchant_payout_usd: str
+    merchant_payout_address: str
+    buyer_refund_address: str
+    swap_deposit_address: str
+    treasury_address: str
+    swap_input_sompi: int
+    protocol_fee_sompi: int
+    total_buyer_sompi: int
+    outputs: list[StablecoinTxOutput]
+    oracle_kas_usd: str
+    oracle_sources_used: int
+    oracle_dispersion_bps: int
+    spread_bps: int
+    rate_id: str
+    quote_expires_at: datetime
+    buyer_kas_txid: str | None
+    swap_order_id: str
+    swap_tx_hash: str | None
+    merchant_stablecoin_tx_hash: str | None
+    receipt: dict[str, Any] | None
+    error_code: str | None
+    error_message: str | None
+    created_at: datetime
+    updated_at: datetime
+    settled_at: datetime | None
+
+
+class StablecoinConfigOut(BaseModel):
+    enabled: bool
+    network: str
+    provider_mode: Literal["mock", "live"]
+    rails: list[StablecoinRailName]
+    fee_bearer: Literal["buyer"] = "buyer"
+    platform_fee_bps: int
+    platform_fee_min_sompi: int
+    partner_commission_bps: int = 0
+    max_spread_bps: int
+    beta_max_checkout_usd: str
+    beta_daily_merchant_cap_usd: str
+    beta_daily_global_cap_usd: str
