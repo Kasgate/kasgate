@@ -1,4 +1,9 @@
-"""kasgate-receipt-v1: RFC 8785 JCS, BIP-340 tagged-hash verify, and the signed receipt model."""
+"""kasgate-receipt-v1 / -v2: RFC 8785 JCS, BIP-340 tagged-hash verify, and the signed receipt model.
+
+v1 (tag `KasGate-Receipt-v1`) has no network field and was only ever issued on testnet-10, so it verifies only for
+`network="kaspa:testnet-10"`. v2 (tag `KasGate-Receipt-v2`) adds the signed `network` and optional `gateway_origin`;
+`verify_receipt` requires `network` to equal the verifier's network (and the origin, when one is pinned).
+"""
 
 from __future__ import annotations
 
@@ -9,12 +14,27 @@ from datetime import datetime
 from typing import Any, Mapping, Sequence
 
 import httpx
-from pydantic import BaseModel, ConfigDict, StrictInt, StrictStr, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    StrictInt,
+    StrictStr,
+    field_validator,
+    model_validator,
+)
+from typing_extensions import Self
 
 from .exceptions import ReceiptInvalid
 
 SCHEME = "kasgate-receipt-v1"
 RECEIPT_TAG = "KasGate-Receipt-v1"
+SCHEME_V2 = "kasgate-receipt-v2"
+RECEIPT_TAG_V2 = "KasGate-Receipt-v2"
+RECEIPT_TAGS: dict[str, str] = {SCHEME: RECEIPT_TAG, SCHEME_V2: RECEIPT_TAG_V2}
+RECEIPT_NETWORKS = frozenset({"kaspa:testnet-10", "kaspa:mainnet"})
+# v1 receipts carry no network; they were only ever issued on testnet-10.
+V1_RECEIPT_NETWORK = "kaspa:testnet-10"
+GATEWAY_ORIGIN_RE = re.compile(r"^https?://[a-z0-9.\-]+(?::[0-9]{1,5})?$")
 HEX32_RE = re.compile(r"^[0-9a-f]{64}$")
 HEX64_RE = re.compile(r"^[0-9a-f]{128}$")
 SETTLED_AT_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z$")
@@ -176,6 +196,30 @@ def schnorr_verify(public_key: bytes, message: bytes, signature: bytes) -> bool:
     return True
 
 
+def _check_versioned_fields(scheme: str, network: str | None, gateway_origin: str | None) -> None:
+    """v1 carries neither §network§ nor §gateway_origin§ (they would be unsigned); v2 requires a known §network§."""
+    if scheme == SCHEME:
+        if network is not None or gateway_origin is not None:
+            raise ValueError("a kasgate-receipt-v1 carries no network or gateway_origin")
+        return
+    if network not in RECEIPT_NETWORKS:
+        raise ValueError("kasgate-receipt-v2 requires network kaspa:testnet-10 or kaspa:mainnet")
+    if gateway_origin is not None and (
+        len(gateway_origin) > 255 or GATEWAY_ORIGIN_RE.fullmatch(gateway_origin) is None
+    ):
+        raise ValueError("gateway_origin must be a lowercase http(s) origin")
+
+
+def _with_version_fields(
+    receipt: DeliveryReceipt | ChannelDeliveryReceipt, fields: dict[str, str | int]
+) -> dict[str, str | int]:
+    if receipt.scheme == SCHEME_V2 and receipt.network is not None:
+        fields["network"] = receipt.network
+        if receipt.gateway_origin is not None:
+            fields["gateway_origin"] = receipt.gateway_origin
+    return fields
+
+
 class ReceiptSigningPubkey(BaseModel):
     """One entry from GET /.well-known/x402 `receipt_signing_pubkeys`."""
 
@@ -195,7 +239,8 @@ class ReceiptSigningPubkey(BaseModel):
 
 
 class DeliveryReceipt(BaseModel):
-    """The kasgate-receipt-v1 object, including the sibling `gateway_signature`."""
+    """The kasgate-receipt-v1 / -v2 object, including the sibling `gateway_signature` (v2 adds `network` and an
+    optional `gateway_origin`, both signed)."""
 
     model_config = ConfigDict(extra="ignore", frozen=True, strict=True)
 
@@ -208,13 +253,20 @@ class DeliveryReceipt(BaseModel):
     settled_at: StrictStr
     txid: StrictStr
     gateway_signature: StrictStr
+    network: StrictStr | None = None
+    gateway_origin: StrictStr | None = None
 
     @field_validator("scheme")
     @classmethod
     def _scheme(cls, value: str) -> str:
-        if value != SCHEME:
-            raise ValueError(f"scheme must be {SCHEME}")
+        if value not in RECEIPT_TAGS:
+            raise ValueError(f"scheme must be {SCHEME} or {SCHEME_V2}")
         return value
+
+    @model_validator(mode="after")
+    def _versioned_fields(self) -> Self:
+        _check_versioned_fields(self.scheme, self.network, self.gateway_origin)
+        return self
 
     @field_validator("key_id", "request_sha256", "response_sha256")
     @classmethod
@@ -245,7 +297,12 @@ class DeliveryReceipt(BaseModel):
         return value
 
     def canonical_dict(self) -> dict[str, str | int]:
-        return {name: getattr(self, name) for name in CANONICAL_FIELDS}
+        return _with_version_fields(self, {name: getattr(self, name) for name in CANONICAL_FIELDS})
+
+    @property
+    def receipt_network(self) -> str:
+        """The network the receipt is bound to (v1: testnet-10, the only network v1 was issued on)."""
+        return V1_RECEIPT_NETWORK if self.network is None else self.network
 
 
 class ChannelDeliveryReceipt(BaseModel):
@@ -269,13 +326,20 @@ class ChannelDeliveryReceipt(BaseModel):
     settled_at: StrictStr
     settled_sompi: StrictInt
     gateway_signature: StrictStr
+    network: StrictStr | None = None
+    gateway_origin: StrictStr | None = None
 
     @field_validator("scheme")
     @classmethod
     def _scheme(cls, value: str) -> str:
-        if value != SCHEME:
-            raise ValueError(f"scheme must be {SCHEME}")
+        if value not in RECEIPT_TAGS:
+            raise ValueError(f"scheme must be {SCHEME} or {SCHEME_V2}")
         return value
+
+    @model_validator(mode="after")
+    def _versioned_fields(self) -> Self:
+        _check_versioned_fields(self.scheme, self.network, self.gateway_origin)
+        return self
 
     @field_validator("payment_kind")
     @classmethod
@@ -313,7 +377,14 @@ class ChannelDeliveryReceipt(BaseModel):
         return value
 
     def canonical_dict(self) -> dict[str, str | int]:
-        return {name: getattr(self, name) for name in CHANNEL_CANONICAL_FIELDS}
+        return _with_version_fields(
+            self, {name: getattr(self, name) for name in CHANNEL_CANONICAL_FIELDS}
+        )
+
+    @property
+    def receipt_network(self) -> str:
+        """The network the receipt is bound to (v1: testnet-10, the only network v1 was issued on)."""
+        return V1_RECEIPT_NETWORK if self.network is None else self.network
 
 
 class PaymentKasGateExtensions(BaseModel):
@@ -459,6 +530,34 @@ def _check_expected_channel(
         )
 
 
+def check_receipt_network(
+    receipt: DeliveryReceipt | ChannelDeliveryReceipt,
+    network: str,
+    gateway_origin: str | None = None,
+) -> None:
+    """Raise `ReceiptInvalid` unless the receipt is bound to `network` (and `gateway_origin`, when pinned)."""
+    if network not in RECEIPT_NETWORKS:
+        raise ReceiptInvalid(f"unsupported verifier network {network!r}")
+    if receipt.scheme not in RECEIPT_TAGS:
+        raise ReceiptInvalid(f"scheme must be {SCHEME} or {SCHEME_V2}")
+    if receipt.receipt_network != network:
+        if receipt.scheme == SCHEME:
+            raise ReceiptInvalid(
+                f"kasgate-receipt-v1 has no network binding and is valid on {V1_RECEIPT_NETWORK} only, not {network}"
+            )
+        raise ReceiptInvalid(
+            f"receipt network {receipt.receipt_network} differs from the expected network {network}"
+        )
+    if (
+        gateway_origin is not None
+        and receipt.scheme == SCHEME_V2
+        and receipt.gateway_origin != gateway_origin
+    ):
+        raise ReceiptInvalid(
+            f"receipt gateway_origin {receipt.gateway_origin!r} differs from {gateway_origin!r}"
+        )
+
+
 def receipt_body_of(response: httpx.Response) -> bytes:
     """The exact body bytes a receipt's `response_sha256` covers.
 
@@ -485,8 +584,15 @@ def verify_receipt(
     request_method: str | None = None,
     request_target: str | None = None,
     request_body: bytes | bytearray | None = None,
+    network: str = V1_RECEIPT_NETWORK,
+    gateway_origin: str | None = None,
 ) -> DeliveryReceipt | ChannelDeliveryReceipt:
-    """Stateless kasgate-receipt-v1 check: scheme, body SHA-256, JCS, tagged hash, BIP-340.
+    """Stateless kasgate-receipt-v1 / -v2 check: scheme, network binding, body SHA-256, JCS, tagged hash, BIP-340.
+
+    `network` is the network the caller expects (default `kaspa:testnet-10`; pass `kaspa:mainnet` on mainnet).
+    A v2 receipt must carry exactly that `network`; a v1 receipt (no network field) is accepted only for
+    `kaspa:testnet-10`, so a testnet receipt can never be replayed as a mainnet one. With `gateway_origin` set,
+    a v2 receipt must carry exactly that origin (v1 receipts predate origin binding).
 
     `gateway_pubkey` is a 32-byte lowercase hex x-only pubkey, or the published
     `receipt_signing_pubkeys` list (a `key_id` entry is accepted when
@@ -506,8 +612,7 @@ def verify_receipt(
     (`private_call_of(response).request_envelope`) as `request_body`.
     """
     parsed = parse_delivery_receipt(receipt)
-    if parsed.scheme != SCHEME:
-        raise ReceiptInvalid(f"scheme must be {SCHEME}")
+    check_receipt_network(parsed, network, gateway_origin)
     expected = channel_id is not None or sequence is not None or settled_sompi is not None
     if expected and not isinstance(parsed, ChannelDeliveryReceipt):
         raise ReceiptInvalid("expected a channel-paid receipt")
@@ -546,7 +651,7 @@ def verify_receipt(
         raise
     except Exception as exc:
         raise ReceiptInvalid(f"receipt signature cannot be decoded: {exc}") from exc
-    prehash = tagged_hash(RECEIPT_TAG, jcs_dumps(parsed.canonical_dict()))
+    prehash = tagged_hash(RECEIPT_TAGS[parsed.scheme], jcs_dumps(parsed.canonical_dict()))
     if not schnorr_verify(pubkey, prehash, signature):
         raise ReceiptInvalid("gateway_signature is not a valid BIP-340 signature over the receipt")
     return parsed

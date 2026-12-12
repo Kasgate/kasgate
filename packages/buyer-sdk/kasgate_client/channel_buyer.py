@@ -1,4 +1,4 @@
-"""Buyer side of kasgate-channels-v1 (testnet-10): open a covenant channel, pay with vouchers, refund after timeout.
+"""Buyer side of kasgate-channels-v1 (testnet-10; mainnet behind `allow_mainnet=True`): open a covenant channel, pay with vouchers, refund after timeout.
 
 Voucher safety rules (the gateway accepts exactly `sequence == last + 1` and `settled == last_settled + price`):
 
@@ -37,6 +37,7 @@ from .channel_chain import (
     wait_for_entry,
 )
 from .channel_protocol import (
+    ADDRESS_NETWORK_TYPES,
     CHANNEL_REJECTED,
     HEADER_CHANNEL_VOUCHER,
     SAFETY_MARGIN_DAA,
@@ -50,6 +51,7 @@ from .channel_protocol import (
     encode_voucher_header,
     expected_script_public_key,
     fits_capacity,
+    network_byte,
     parse_private_key_hex,
     redeem_script,
     resolve_network,
@@ -71,6 +73,7 @@ from .constants import (
 from .exceptions import (
     ChannelCapacityError,
     ChannelExpiringError,
+    ChannelNetworkError,
     ChannelProtocolError,
     ChannelRefundNotAvailableError,
     ChannelStateError,
@@ -127,15 +130,23 @@ class ChannelBuyer:
         receipt_signing_pubkeys: list[Any] | None = None,
     ) -> None:
         self.network = resolve_network(network, allow_mainnet=allow_mainnet)
+        # Only reachable for mainnet after the explicit opt-in above.
+        self._allow_mainnet = self.network == "mainnet"
         self._key = parse_private_key_hex(private_key_hex)
         self.buyer_pubkey = xonly_pubkey_hex(self._key)
-        self.address = str(self._key.to_public_key().to_address("testnet").to_string())
+        self.address = str(
+            self._key.to_public_key()
+            .to_address(ADDRESS_NETWORK_TYPES[self.network])
+            .to_string()
+        )
         self.max_spend_per_call_sompi = kas_to_sompi(max_spend_per_call_kas)
         if self.max_spend_per_call_sompi <= 0:
             raise ConfigurationError("max_spend_per_call_kas must be positive")
         self.max_network_fee_sompi = max_network_fee_sompi
         self._gateway = gateway_url.rstrip("/")
-        self._chain = chain if chain is not None else KaspaRpcChain(rpc_url)
+        self._chain = (
+            chain if chain is not None else KaspaRpcChain(rpc_url, network=self.network)
+        )
         self._own_chain = chain is None
         self._http = (
             http_client
@@ -191,7 +202,7 @@ class ChannelBuyer:
             raise ChannelProtocolError(
                 f"malformed channel params from the gateway: {exc.error_count()} errors"
             ) from exc
-        verify_params(params)
+        verify_params(params, network=self.network, allow_mainnet=self._allow_mainnet)
         return params
 
     async def open(self, slug: str, capacity_sompi: int) -> ChannelRecord:
@@ -220,9 +231,12 @@ class ChannelBuyer:
                 "capacity is too small for even one call at this price"
             )
 
-        redeem = redeem_script(params, self.buyer_pubkey)
-        expected_spk = expected_script_public_key(params, self.buyer_pubkey).hex()
-        address = channel_address(params, self.buyer_pubkey)
+        mainnet = self._allow_mainnet
+        redeem = redeem_script(params, self.buyer_pubkey, allow_mainnet=mainnet)
+        expected_spk = expected_script_public_key(
+            params, self.buyer_pubkey, allow_mainnet=mainnet
+        ).hex()
+        address = channel_address(params, self.buyer_pubkey, allow_mainnet=mainnet)
         entries = await self._chain.utxos(self.address)
         plan = build_funding_tx(
             entries,
@@ -301,12 +315,14 @@ class ChannelBuyer:
         is optional extra confirmation), repair the local outpoint/open DAA, then register it with the gateway.
         Broadcasts nothing."""
         async with self._lock_for(channel_id):
-            record = self._store.load(channel_id)
+            record = self._load(channel_id)
             if record.status in ("closed", "refunded"):
                 raise ChannelStateError(
                     f"channel {channel_id} is already {record.status}"
                 )
-            address = channel_address(record.params, record.buyer_pubkey)
+            address = channel_address(
+                record.params, record.buyer_pubkey, allow_mainnet=self._allow_mainnet
+            )
             matches = [
                 e
                 for e in await self._chain.utxos(address)
@@ -323,7 +339,9 @@ class ChannelBuyer:
             entry = matches[0]
             if (
                 spk_hex_of_entry(entry["utxoEntry"]["scriptPublicKey"])
-                != expected_script_public_key(record.params, record.buyer_pubkey).hex()
+                != expected_script_public_key(
+                    record.params, record.buyer_pubkey, allow_mainnet=self._allow_mainnet
+                ).hex()
             ):
                 raise ChannelProtocolError(
                     "on-chain channel output script differs from the locally compiled channel"
@@ -371,6 +389,7 @@ class ChannelBuyer:
             capacity_sompi=record.capacity_sompi,
             merchant_pubkey=record.params.merchant_pubkey,
             expected_price_sompi=record.price_sompi,
+            network=record.params.network,
         ).to_json_body()
         for attempt in range(OPEN_RETRIES):
             response = await self._http.post(
@@ -451,6 +470,16 @@ class ChannelBuyer:
 
     # ------------------------------------------------------------------------------------- pay
 
+    def _load(self, channel_id: str) -> ChannelRecord:
+        """The stored record, refused when it belongs to another network than this buyer's (no cross-network reuse)."""
+        record = self._store.load(channel_id)
+        if record.params.network != self.network:
+            raise ChannelNetworkError(
+                f"channel {channel_id} was opened on {record.params.network}; this buyer is configured for "
+                f"{self.network}"
+            )
+        return record
+
     def _lock_for(self, covenant_id: str) -> asyncio.Lock:
         lock = self._locks.get(covenant_id)
         if lock is None:
@@ -480,7 +509,12 @@ class ChannelBuyer:
             raise ChannelCapacityError(
                 f"voucher {sequence} (settled {settled}) would exceed the channel capacity {record.capacity_sompi}"
             )
-        digest = voucher_digest(bytes.fromhex(record.covenant_id), sequence, settled)
+        digest = voucher_digest(
+            bytes.fromhex(record.covenant_id),
+            sequence,
+            settled,
+            network_byte(record.params.network),
+        )
         sig = sign_digest_bip340(digest, self._key)
         return PendingVoucher(sequence=sequence, settled_sompi=settled, sig=sig.hex())
 
@@ -511,7 +545,7 @@ class ChannelBuyer:
             else f"{self._gateway}/{url.lstrip('/')}"
         )
         async with self._lock_for(channel_id):
-            record = self._store.load(channel_id)
+            record = self._load(channel_id)
             if record.status not in ("open",):
                 raise ChannelStateError(
                     f"channel {channel_id} is {record.status}, not open"
@@ -641,7 +675,7 @@ class ChannelBuyer:
             receipt = await self._lookup_channel_receipt(channel_id, sequence)
         if receipt is None:
             raise ReceiptMissing(
-                f"kasgate-receipt-v1 is missing from the header, trailer, and "
+                f"kasgate-receipt is missing from the header, trailer, and "
                 f"GET {RECEIPTS_PATH}/channel:<channel_id>:<sequence>"
             )
         sent = response.request
@@ -657,6 +691,7 @@ class ChannelBuyer:
                 sent.url.raw_path.decode("latin-1")
             ),
             request_body=sent.content or b"",
+            network=f"kaspa:{self.network}",
         )
 
     @staticmethod
@@ -692,19 +727,21 @@ class ChannelBuyer:
         return updated
 
     def state(self, channel_id: str) -> ChannelRecord:
-        return self._store.load(channel_id)
+        return self._load(channel_id)
 
     # ------------------------------------------------------------------------------------- refund
 
     async def refund(self, channel_id: str) -> str:
         """Refund the channel to the buyer wallet once its UTXO is `timeout_daa` old; returns the refund txid."""
         async with self._lock_for(channel_id):
-            record = self._store.load(channel_id)
+            record = self._load(channel_id)
             if record.status in ("closed", "refunded"):
                 raise ChannelStateError(
                     f"channel {channel_id} is already {record.status}"
                 )
-            address = channel_address(record.params, record.buyer_pubkey)
+            address = channel_address(
+                record.params, record.buyer_pubkey, allow_mainnet=self._allow_mainnet
+            )
             utxos = await self._chain.utxos(address)
             entry = find_entry(utxos, record.funding_txid, record.output_index)
             if entry is None:
@@ -721,7 +758,9 @@ class ChannelBuyer:
                 if (
                     spk_hex_of_entry(entry["utxoEntry"]["scriptPublicKey"])
                     != expected_script_public_key(
-                        record.params, record.buyer_pubkey
+                        record.params,
+                        record.buyer_pubkey,
+                        allow_mainnet=self._allow_mainnet,
                     ).hex()
                 ):
                     raise ChannelProtocolError(
@@ -748,6 +787,7 @@ class ChannelBuyer:
                 self.address,
                 await self._chain.feerate(),
                 max_network_fee_sompi=self.max_network_fee_sompi,
+                allow_mainnet=self._allow_mainnet,
             )
             self.last_refund = plan
             txid = await self._chain.submit(plan.tx)

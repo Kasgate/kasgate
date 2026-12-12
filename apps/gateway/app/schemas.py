@@ -2532,6 +2532,8 @@ WEBHOOK_TIMESTAMP_HEADER = "X-KasGate-Timestamp"
 WEBHOOK_EVENT_ID_HEADER = "X-KasGate-Event-Id"
 WEBHOOK_EVENT_TYPE_HEADER = "X-KasGate-Event-Type"
 WEBHOOK_DELIVERY_ID_HEADER = "X-KasGate-Delivery-Id"
+# Wave 4A cross-network replay hardening: the envelope's top-level `network`, echoed on every delivery.
+WEBHOOK_NETWORK_HEADER = "X-KasGate-Network"
 WEBHOOK_TIMESTAMP_TOLERANCE_SECONDS = 300
 WebhookEventType = Literal[
     "payment.settled",

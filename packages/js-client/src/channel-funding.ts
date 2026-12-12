@@ -210,6 +210,7 @@ function newTransaction(
 }
 
 function measureMass(kaspa: KaspaChannelWasm, tx: ChannelWasmTransaction): bigint {
+  // Mass parameters are identical on testnet-10 and mainnet (same as Python `channel_chain._network_id`).
   return BigInt(kaspa.calculateTransactionMass(NETWORK_ID_TESTNET, tx));
 }
 

@@ -1,4 +1,4 @@
-/** Drop-in fetch client that pays KasGate HTTP 402 challenges on kaspa:testnet-10. */
+/** Drop-in fetch client that pays KasGate HTTP 402 challenges on kaspa:testnet-10 (default) or kaspa:mainnet. */
 
 import { discover, type DiscoverOptions, type DiscoverResult } from "./catalog.js";
 import { SpendBudget, type BudgetSnapshot } from "./budget.js";
@@ -32,7 +32,10 @@ import {
   MAX_CREDIT_PAGE_BUDGET,
   MAX_RETRY_AFTER_SECONDS,
   MAX_STATUS_CREDITS,
+  NETWORK_ADDRESS_PREFIX,
+  NETWORK_MAINNET,
   NETWORK_TESTNET,
+  isKasGateNetwork,
   PREPAID_BALANCE_READ_PURPOSE,
   PREPAID_REFUNDS_READ_PURPOSE,
   REFUND_STATUS_PATH,
@@ -230,7 +233,7 @@ export interface KasGateClientOptions {
   paymentBuilder?: PaymentBuilder;
   /** A loaded Kaspa WASM SDK (default: the official SDK folder named by KASPA_WASM_PATH, imported on first payment). */
   kaspa?: KaspaWasm;
-  /** wRPC URL for UTXO lookups (default: the public Resolver for testnet-10). */
+  /** wRPC URL for UTXO lookups (default: the public Resolver for the client's network). */
   rpcUrl?: string;
   fetch?: FetchLike;
   verifyResponseHash?: boolean;
@@ -524,9 +527,9 @@ export class KasGateClient {
 
   constructor(privateKeyHex: string, options: KasGateClientOptions = {}) {
     const network = options.network ?? NETWORK_TESTNET;
-    if (network !== NETWORK_TESTNET) {
+    if (!isKasGateNetwork(network)) {
       throw new NetworkMismatchError(
-        `this client pays only on ${NETWORK_TESTNET}; refused network ${network}`,
+        `unsupported network ${network}; this client pays on ${NETWORK_TESTNET} or ${NETWORK_MAINNET}`,
       );
     }
     const maxPrice = asBigint(
@@ -560,7 +563,8 @@ export class KasGateClient {
       );
     }
 
-    this.#key = BuyerKey.fromHex(privateKeyHex);
+    // The wallet address is derived on the client's network, so a challenge for the other network is refused.
+    this.#key = BuyerKey.fromHex(privateKeyHex, `${NETWORK_ADDRESS_PREFIX[network]}:`);
     this.address = this.#key.address;
     this.network = network;
     this.maxPriceSompi = maxPrice;
@@ -604,6 +608,7 @@ export class KasGateClient {
     this.#utxoProvider =
       options.utxoProvider ??
       createRpcUtxoProvider({
+        network,
         ...(options.rpcUrl !== undefined ? { rpcUrl: options.rpcUrl } : {}),
         ...(options.kaspa !== undefined ? { kaspa: options.kaspa } : {}),
       });
@@ -1168,13 +1173,13 @@ export class KasGateClient {
     }
     if (receipt === undefined) {
       throw new ReceiptMissing(
-        `kasgate-receipt-v1 is missing from the header, trailer, and GET ${RECEIPTS_PATH}/{txid}`,
+        `kasgate-receipt is missing from the header, trailer, and GET ${RECEIPTS_PATH}/{txid}`,
       );
     }
     if (isChannelReceipt(receipt)) {
       throw new ReceiptInvalid("channel-paid receipt is not valid for an on-chain or prepaid call");
     }
-    verifyReceipt(receipt, response.bodyBytes, this.#deliveryPubkey());
+    verifyReceipt(receipt, response.bodyBytes, this.#deliveryPubkey(), { network: this.network });
   }
 
   /**
@@ -1215,7 +1220,7 @@ export class KasGateClient {
     }
     if (receipt === undefined) {
       throw new ReceiptMissing(
-        `kasgate-receipt-v1 is missing from the header, trailer, and GET ${RECEIPTS_PATH}/channel:<channel_id>:<sequence>`,
+        `kasgate-receipt is missing from the header, trailer, and GET ${RECEIPTS_PATH}/channel:<channel_id>:<sequence>`,
       );
     }
     const expected: VerifyReceiptBind = {
@@ -1225,6 +1230,7 @@ export class KasGateClient {
       requestMethod: bind.requestMethod,
       requestTarget: bind.requestTarget,
       requestBody: bind.requestBody,
+      network: this.network,
     };
     verifyReceipt(receipt, receiptBodyBytes(wrapped), this.#deliveryPubkey(), expected);
   }

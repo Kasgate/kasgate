@@ -1,0 +1,94 @@
+{
+  "body": "{\"ok\":true,\"network\":\"vector\"}",
+  "pubkey": "142715675faf8da1ecc4d51e0b9e539fa0d52fdd96ed60dbe99adb15d6b05ad9",
+  "receipts": {
+    "mainnet_channel_v2": {
+      "channel_id": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef",
+      "endpoint_slug": "kas-price",
+      "gateway_origin": "https://gw.kasgate.example",
+      "gateway_signature": "656ea6bf9f15fbc40c842d486007d190c120469556b7673b450feb1555b4d754771bfd1d2187dd2a8b1d2820aec8a870ec00e74e783d272540a180637ee4d8a9",
+      "key_id": "142715675faf8da1ecc4d51e0b9e539fa0d52fdd96ed60dbe99adb15d6b05ad9",
+      "network": "kaspa:mainnet",
+      "payment_kind": "channel",
+      "request_sha256": "a92c07a919d6bbc0dd93b2443015c174df20d426fc7e8a97e9acce632b6b6ee1",
+      "response_sha256": "9eefa5bf8e6893dbe15aca6756eca43b742207268c12c781881e290f7ff20324",
+      "response_status": 200,
+      "scheme": "kasgate-receipt-v2",
+      "sequence": 3,
+      "settled_at": "2026-12-12T00:00:00.000Z",
+      "settled_sompi": 180000000
+    },
+    "mainnet_v2": {
+      "endpoint_slug": "kas-price",
+      "gateway_origin": "https://gw.kasgate.example",
+      "gateway_signature": "568ebadf3c0b086c74380b0f7d70517d7a53ab394b0bd56361ce6fdb70bce4dc07c5d007de3f9b40372118d6bdb919260ee64348949d2c29b11c26a4ba745e8e",
+      "key_id": "142715675faf8da1ecc4d51e0b9e539fa0d52fdd96ed60dbe99adb15d6b05ad9",
+      "network": "kaspa:mainnet",
+      "request_sha256": "a92c07a919d6bbc0dd93b2443015c174df20d426fc7e8a97e9acce632b6b6ee1",
+      "response_sha256": "9eefa5bf8e6893dbe15aca6756eca43b742207268c12c781881e290f7ff20324",
+      "response_status": 200,
+      "scheme": "kasgate-receipt-v2",
+      "settled_at": "2026-12-12T00:00:00.000Z",
+      "txid": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+    },
+    "tn10_channel_v1": {
+      "channel_id": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef",
+      "endpoint_slug": "kas-price",
+      "gateway_signature": "7adaaea2fa9ccb56bfcb66f7553dee1538907e052ef62801554389a1f3c70bc980a9fc3fd9ad5cb52dd77f49cef89c2b78728e5eafc3db3f28ab7fe77e8361c9",
+      "key_id": "142715675faf8da1ecc4d51e0b9e539fa0d52fdd96ed60dbe99adb15d6b05ad9",
+      "payment_kind": "channel",
+      "request_sha256": "a92c07a919d6bbc0dd93b2443015c174df20d426fc7e8a97e9acce632b6b6ee1",
+      "response_sha256": "9eefa5bf8e6893dbe15aca6756eca43b742207268c12c781881e290f7ff20324",
+      "response_status": 200,
+      "scheme": "kasgate-receipt-v1",
+      "sequence": 3,
+      "settled_at": "2026-12-12T00:00:00.000Z",
+      "settled_sompi": 180000000
+    },
+    "tn10_channel_v2": {
+      "channel_id": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef",
+      "endpoint_slug": "kas-price",
+      "gateway_origin": "http://gateway.test",
+      "gateway_signature": "8151164ce07c4284e71b9f4bbc5c51075caa9e228370f4bdcddd578c4ace81ba2f7c4abb4c55376a7606e78e7b17a3c558671a3f42b863af5f29ca9fe43bdb02",
+      "key_id": "142715675faf8da1ecc4d51e0b9e539fa0d52fdd96ed60dbe99adb15d6b05ad9",
+      "network": "kaspa:testnet-10",
+      "payment_kind": "channel",
+      "request_sha256": "a92c07a919d6bbc0dd93b2443015c174df20d426fc7e8a97e9acce632b6b6ee1",
+      "response_sha256": "9eefa5bf8e6893dbe15aca6756eca43b742207268c12c781881e290f7ff20324",
+      "response_status": 200,
+      "scheme": "kasgate-receipt-v2",
+      "sequence": 3,
+      "settled_at": "2026-12-12T00:00:00.000Z",
+      "settled_sompi": 180000000
+    },
+    "tn10_v1": {
+      "endpoint_slug": "kas-price",
+      "gateway_signature": "658ca1b71fcb0382d6cc7ffc3b20f9af4b41702b676692f12ff85d69814677715b819d56cc758cf805bcb02ab5b605a46f8a078c9c6a2c9743a27cb36c2451ef",
+      "key_id": "142715675faf8da1ecc4d51e0b9e539fa0d52fdd96ed60dbe99adb15d6b05ad9",
+      "request_sha256": "a92c07a919d6bbc0dd93b2443015c174df20d426fc7e8a97e9acce632b6b6ee1",
+      "response_sha256": "9eefa5bf8e6893dbe15aca6756eca43b742207268c12c781881e290f7ff20324",
+      "response_status": 200,
+      "scheme": "kasgate-receipt-v1",
+      "settled_at": "2026-12-12T00:00:00.000Z",
+      "txid": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+    },
+    "tn10_v2": {
+      "endpoint_slug": "kas-price",
+      "gateway_origin": "http://gateway.test",
+      "gateway_signature": "7ef66a10bd8cd501123b3711ecdb659fd1f77ca48c4a5acf0ee888836bd2019fd9f4dda36c4e823f0cefff456fafdd9807822fdf15fd67df2b920dd21d489723",
+      "key_id": "142715675faf8da1ecc4d51e0b9e539fa0d52fdd96ed60dbe99adb15d6b05ad9",
+      "network": "kaspa:testnet-10",
+      "request_sha256": "a92c07a919d6bbc0dd93b2443015c174df20d426fc7e8a97e9acce632b6b6ee1",
+      "response_sha256": "9eefa5bf8e6893dbe15aca6756eca43b742207268c12c781881e290f7ff20324",
+      "response_status": 200,
+      "scheme": "kasgate-receipt-v2",
+      "settled_at": "2026-12-12T00:00:00.000Z",
+      "txid": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+    }
+  },
+  "request": {
+    "body": "{\"q\":1}",
+    "method": "POST",
+    "target": "/p/kas-price?q=1"
+  }
+}

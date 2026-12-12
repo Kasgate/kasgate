@@ -2192,7 +2192,9 @@ class KasGateClient:
             raise ReceiptInvalid(
                 "channel-paid receipt is not valid for an on-chain or prepaid call"
             )
-        verify_receipt(receipt, response.content, self._delivery_pubkey())
+        verify_receipt(
+            receipt, response.content, self._delivery_pubkey(), network=self.network
+        )
 
     def _settlement_hash(
         self, response: httpx.Response

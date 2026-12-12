@@ -1,9 +1,14 @@
-/** Channel params and `ChannelOpenIn` for kasgate-channels-v1 (testnet-10 only): strict parsing and the pin checks.
+/** Channel params and `ChannelOpenIn` for kasgate-channels-v1: strict parsing and the pin checks.
+ *
+ * Networks: `testnet-10` (network byte 0x02, `kaspatest:`) by default; `mainnet` (0x01, `kaspa:`) only with the explicit
+ * `allowMainnet: true` opt-in (Python `allow_mainnet=True`), which defaults to false and fails closed with
+ * `ChannelNetworkError`. The network is bound into the covenant (network byte), the voucher digest (network byte) and
+ * the signed channel-open message (line 2), so nothing signed on one network verifies on the other.
  *
  * Mirrors `packages/buyer-sdk/kasgate_client/channel_protocol.py` (`ChannelParams`, `verify_params`,
  * `ChannelOpenRequest`, `resolve_network`). Nothing is committed (no sompi leaves the wallet) until every pin below
  * holds: `source_sha256`, `compiler_version`, `voucher_tag`, `network`, `timeout_daa`, `max_miner_fee_sompi` and a
- * `kaspatest:` P2PK `treasury_address`.
+ * P2PK `treasury_address` on the channel's network.
  */
 
 import { schnorr, secp256k1 } from "@noble/curves/secp256k1.js";
@@ -11,18 +16,23 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, concatBytes, hexToBytes, utf8ToBytes } from "@noble/hashes/utils.js";
 import type { ChannelParams } from "./channel.js";
 import {
+  CHANNEL_ADDRESS_PREFIXES,
   CHANNEL_COMPILER_VERSION,
+  CHANNEL_NETWORK_BYTES,
+  CHANNEL_NETWORK_BYTE_MAINNET,
+  CHANNEL_NETWORK_BYTE_TESTNET,
   CHANNEL_OPEN_DOMAIN,
-  CHANNEL_OPEN_NETWORK_LINE,
   CHANNEL_OPEN_TAG,
   CHANNEL_SLUG_RE,
   CHANNEL_MAX_MINER_FEE_SOMPI,
   CHANNEL_SOURCE_SHA256,
   CHANNEL_TIMEOUT_DAA,
   CHANNEL_VOUCHER_TAG,
+  type ChannelNetwork,
+  MAINNET_CHANNEL_OPT_IN_HINT,
   MAX_SCRIPT_INT,
-  NETWORK_ID_TESTNET,
 } from "./constants.js";
+import type { ChannelVoucher } from "./channel.js";
 import { ChannelNetworkError, ChannelProtocolError } from "./errors.js";
 import { decodeP2pkAddress } from "./keys.js";
 
@@ -55,6 +65,8 @@ export interface ChannelOpenFields {
   capacitySompi: bigint;
   /** 64 lowercase hex exactly as the request sends it; leave out to send none (the signed last line is then empty). */
   merchantPubkey?: string | undefined;
+  /** Signed line 2 of the open message: `testnet-10` (default) or `mainnet`. */
+  network?: ChannelNetwork | undefined;
 }
 
 export interface VerifiedChannelParams {
@@ -64,22 +76,98 @@ export interface VerifiedChannelParams {
   merchantPubkey: Uint8Array;
 }
 
-export interface VerifyChannelParamsOptions {
-  /** When set, `treasury_address` must equal it exactly (the buyer's own pin of the gateway treasury). */
-  expectedTreasuryAddress?: string;
+export interface ChannelNetworkOptions {
+  /** Opt in to mainnet channels. Default false: mainnet fails closed with `ChannelNetworkError`. */
+  allowMainnet?: boolean;
 }
 
-/** Mainnet is refused, and channels-v1 only exists on testnet-10; returns the canonical network name. */
-export function resolveChannelNetwork(network: string): typeof NETWORK_ID_TESTNET {
+export interface VerifyChannelParamsOptions extends ChannelNetworkOptions {
+  /** When set, `treasury_address` must equal it exactly (the buyer's own pin of the gateway treasury). */
+  expectedTreasuryAddress?: string;
+  /** When set, `params.network` must equal it (the buyer's own network). */
+  network?: ChannelNetwork;
+}
+
+/**
+ * Canonical channel network name (`testnet-10` or `mainnet`; `kaspa:`-prefixed forms accepted). Mainnet is refused
+ * unless `allowMainnet` is true (Python `resolve_network(..., allow_mainnet=True)`).
+ */
+export function resolveChannelNetwork(network: string, options: ChannelNetworkOptions = {}): ChannelNetwork {
   if (MAINNET_NAMES.has(network)) {
-    throw new ChannelNetworkError(
-      "mainnet is refused: kasgate-channels-v1 exists on testnet-10 only (there is no mainnet contract)",
-    );
+    if (options.allowMainnet !== true) {
+      throw new ChannelNetworkError(`mainnet is refused: ${MAINNET_CHANNEL_OPT_IN_HINT}`);
+    }
+    return "mainnet";
   }
   if (!TESTNET_NAMES.has(network)) {
-    throw new ChannelNetworkError(`unsupported network ${JSON.stringify(network)}; channels-v1 supports testnet-10`);
+    throw new ChannelNetworkError(
+      `unsupported network ${JSON.stringify(network)}; channels-v1 supports testnet-10 (and mainnet with the opt-in)`,
+    );
   }
-  return NETWORK_ID_TESTNET;
+  return "testnet-10";
+}
+
+/** Covenant / voucher network byte: 0x02 for testnet-10, 0x01 for mainnet. */
+export function channelNetworkByte(network: ChannelNetwork): number {
+  return CHANNEL_NETWORK_BYTES[network];
+}
+
+function u64le(value: bigint, field: string): Uint8Array {
+  if (typeof value !== "bigint" || value < 0n || value > MAX_SCRIPT_INT) {
+    throw new ChannelProtocolError(`${field} must be a bigint 0..2**63-1`);
+  }
+  const out = new Uint8Array(8);
+  new DataView(out.buffer).setBigUint64(0, value, true);
+  return out;
+}
+
+/**
+ * Voucher digest the buyer signs and the covenant checks with CSFS:
+ * `SHA256(SHA256(tag) || SHA256(tag) || network_byte || covenant_id || u64le(sequence) || u64le(settled_sompi))` with
+ * tag `KasGate-Channel-Voucher-v1` (Python `voucher_digest`). The network byte is inside the digest.
+ */
+export function channelVoucherDigest(
+  covenantId: Uint8Array | string,
+  sequence: bigint,
+  settledSompi: bigint,
+  networkByte: number = CHANNEL_NETWORK_BYTE_TESTNET,
+): Uint8Array {
+  if (networkByte !== CHANNEL_NETWORK_BYTE_TESTNET && networkByte !== CHANNEL_NETWORK_BYTE_MAINNET) {
+    throw new ChannelNetworkError(`unsupported channel network byte 0x${Number(networkByte).toString(16).padStart(2, "0")}`);
+  }
+  const id = typeof covenantId === "string" ? covenantIdBytes(covenantId) : covenantId;
+  if (!(id instanceof Uint8Array) || id.length !== 32) throw new ChannelProtocolError("covenant_id must be 32 bytes");
+  const tagHash = sha256(utf8ToBytes(CHANNEL_VOUCHER_TAG));
+  return sha256(
+    concatBytes(tagHash, tagHash, Uint8Array.of(networkByte), id, u64le(sequence, "sequence"), u64le(settledSompi, "settled_sompi")),
+  );
+}
+
+function covenantIdBytes(hex: string): Uint8Array {
+  if (!HEX32_RE.test(hex)) throw new ChannelProtocolError("covenant_id must be 32-byte lowercase hex");
+  return hexToBytes(hex);
+}
+
+/**
+ * True when `voucher.sig` is the buyer's BIP-340 signature of the voucher digest on `network` (Python `verify_voucher`).
+ * A testnet-10 voucher never verifies against mainnet (and vice versa). Mainnet needs `allowMainnet`.
+ */
+export function verifyChannelVoucher(
+  voucher: ChannelVoucher,
+  buyerPubkeyHex: string,
+  options: ChannelNetworkOptions & { network?: string } = {},
+): boolean {
+  const network = resolveChannelNetwork(options.network ?? "testnet-10", options);
+  if (typeof buyerPubkeyHex !== "string" || !HEX32_RE.test(buyerPubkeyHex)) {
+    throw new ChannelProtocolError("buyer_pubkey must be 64 lowercase hex characters");
+  }
+  if (typeof voucher.sig !== "string" || !HEX64_RE.test(voucher.sig)) return false;
+  const digest = channelVoucherDigest(voucher.covenant_id, voucher.sequence, voucher.settled_sompi, channelNetworkByte(network));
+  try {
+    return schnorr.verify(hexToBytes(voucher.sig), digest, hexToBytes(buyerPubkeyHex));
+  } catch {
+    return false;
+  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -117,14 +205,13 @@ export function parseChannelParams(text: string): ChannelParams {
   }
   if (!isRecord(body)) throw new ChannelProtocolError("malformed channel params from the gateway: not an object");
   const network = requireString(body, "network");
-  if (network !== NETWORK_ID_TESTNET) {
-    if (MAINNET_NAMES.has(network) || network.includes("mainnet")) {
-      throw new ChannelNetworkError("the gateway offered a mainnet channel; channels-v1 exists on testnet-10 only");
-    }
-    throw new ChannelNetworkError(`the gateway offered network ${JSON.stringify(network)}; channels-v1 is testnet-10 only`);
+  if (network !== "testnet-10" && network !== "mainnet") {
+    throw new ChannelNetworkError(
+      `the gateway offered network ${JSON.stringify(network)}; channels-v1 supports testnet-10 and mainnet`,
+    );
   }
   return {
-    network: NETWORK_ID_TESTNET,
+    network,
     merchant_pubkey: requireHex32(body, "merchant_pubkey"),
     treasury_address: requireString(body, "treasury_address"),
     timeout_daa: requirePositiveInteger(body, "timeout_daa"),
@@ -146,10 +233,14 @@ function isOnCurve(xOnly: Uint8Array): boolean {
   }
 }
 
-/** Refuse anything that differs from the pinned contract before a single sompi is committed. */
+/**
+ * Refuse anything that differs from the pinned contract before a single sompi is committed. Mainnet params need
+ * `allowMainnet`; with `options.network` set, the params must be for exactly that network.
+ */
 export function verifyChannelParams(params: ChannelParams, options: VerifyChannelParamsOptions = {}): VerifiedChannelParams {
-  if (params.network !== NETWORK_ID_TESTNET) {
-    throw new ChannelNetworkError("channel params are not for testnet-10");
+  const network = resolveChannelNetwork(String(params.network), options);
+  if (options.network !== undefined && network !== resolveChannelNetwork(options.network, options)) {
+    throw new ChannelNetworkError(`channel params are for ${network}, not ${options.network}`);
   }
   if (params.source_sha256 !== CHANNEL_SOURCE_SHA256) {
     throw new ChannelProtocolError("gateway source_sha256 differs from the pinned channel.sil");
@@ -171,11 +262,13 @@ export function verifyChannelParams(params: ChannelParams, options: VerifyChanne
   if (params.price_sompi < 1n || params.price_sompi > MAX_SCRIPT_INT) {
     throw new ChannelProtocolError("gateway price_sompi is out of range");
   }
-  if (!params.treasury_address.startsWith("kaspatest:")) {
-    if (params.treasury_address.startsWith("kaspa:")) {
-      throw new ChannelNetworkError("treasury_address is a mainnet address; channels-v1 is testnet-10 only");
+  const prefix = `${CHANNEL_ADDRESS_PREFIXES[network]}:`;
+  if (!params.treasury_address.startsWith(prefix)) {
+    const other = network === "mainnet" ? "kaspatest:" : "kaspa:";
+    if (params.treasury_address.startsWith(other)) {
+      throw new ChannelNetworkError(`treasury_address is not a ${network} address (expected the ${prefix} prefix)`);
     }
-    throw new ChannelProtocolError("treasury_address is not a kaspatest: address");
+    throw new ChannelProtocolError(`treasury_address is not a ${prefix} address`);
   }
   if (options.expectedTreasuryAddress !== undefined && params.treasury_address !== options.expectedTreasuryAddress) {
     throw new ChannelProtocolError("gateway treasury_address differs from the treasury this buyer pinned");
@@ -184,7 +277,7 @@ export function verifyChannelParams(params: ChannelParams, options: VerifyChanne
   try {
     treasuryKey = decodeP2pkAddress(params.treasury_address).publicKey;
   } catch (cause) {
-    throw new ChannelProtocolError("gateway treasury_address is not a valid kaspatest: P2PK address", { cause });
+    throw new ChannelProtocolError(`gateway treasury_address is not a valid ${prefix} P2PK address`, { cause });
   }
   const merchantPubkey = hexToBytes(params.merchant_pubkey);
   if (!isOnCurve(merchantPubkey)) {
@@ -217,11 +310,14 @@ function validateOpenFields(fields: ChannelOpenFields): void {
   if (merchantPubkey !== undefined && (typeof merchantPubkey !== "string" || !HEX32_RE.test(merchantPubkey))) {
     throw new ChannelProtocolError("ChannelOpenIn.merchant_pubkey must be 32-byte lowercase hex");
   }
+  if (fields.network !== undefined && fields.network !== "testnet-10" && fields.network !== "mainnet") {
+    throw new ChannelNetworkError("the channel-open network must be testnet-10 or mainnet");
+  }
 }
 
 /**
  * The message the buyer signs to register a channel: eight lines joined by LF (no extra trailing LF):
- * `kasgate-channel-open-v1`, `testnet-10`, slug, funding_txid, output_index (decimal), buyer_pubkey, capacity_sompi
+ * `kasgate-channel-open-v1`, the network (`testnet-10` or `mainnet`), slug, funding_txid, output_index (decimal), buyer_pubkey, capacity_sompi
  * (decimal) and merchant_pubkey (64 lowercase hex exactly as the request sends it, or an EMPTY line when it sends none,
  * so the message then ends with one LF). Every field is validated first, so no value can contain an LF.
  */
@@ -230,7 +326,7 @@ export function channelOpenMessage(fields: ChannelOpenFields): Uint8Array {
   return utf8ToBytes(
     [
       CHANNEL_OPEN_DOMAIN,
-      CHANNEL_OPEN_NETWORK_LINE,
+      fields.network ?? "testnet-10",
       fields.slug,
       fields.fundingTxid,
       String(fields.outputIndex),

@@ -1,4 +1,4 @@
-"""Merchant side of kasgate-channels-v1 (testnet-10): close a channel locally with the merchant's own key.
+"""Merchant side of kasgate-channels-v1 (testnet-10; mainnet behind `allow_mainnet=True`): close a channel locally with the merchant's own key.
 
 `ChannelMerchant.close(channel_id)` fetches the latest voucher (`GET /v1/merchant/channels/{id}/latest`, merchant API
 key), verifies its signature and amounts, builds the close transaction per the contract's output rule, signs it with
@@ -39,7 +39,7 @@ from .channel_protocol import (
     resolve_network,
     spk_hex_of_entry,
     verify_params,
-    voucher_digest,
+    verify_voucher,
     xonly_pubkey_hex,
 )
 from .exceptions import (
@@ -50,7 +50,6 @@ from .exceptions import (
     ConfigurationError,
     error_details,
 )
-from .receipt import schnorr_verify
 
 LATEST_PATH: Final = "/v1/merchant/channels/{channel_id}/latest"
 PARAMS_PATH: Final = "/v1/channels/params"
@@ -113,6 +112,8 @@ class ChannelMerchant:
         http_timeout: float = DEFAULT_HTTP_TIMEOUT,
     ) -> None:
         self.network = resolve_network(network, allow_mainnet=allow_mainnet)
+        # Only reachable for mainnet after the explicit opt-in above.
+        self._allow_mainnet = self.network == "mainnet"
         if (merchant_key_file is None) == (merchant_private_key_hex is None):
             raise ConfigurationError(
                 "pass exactly one of merchant_key_file and merchant_private_key_hex"
@@ -127,7 +128,9 @@ class ChannelMerchant:
             raise ConfigurationError("a merchant API key is required to read vouchers")
         self._api_key = api_key
         self._gateway = gateway_url.rstrip("/")
-        self._chain = chain if chain is not None else KaspaRpcChain(rpc_url)
+        self._chain = (
+            chain if chain is not None else KaspaRpcChain(rpc_url, network=self.network)
+        )
         self._own_chain = chain is None
         self._http = (
             http_client
@@ -180,7 +183,7 @@ class ChannelMerchant:
             raise ChannelProtocolError(
                 f"malformed channel params: {exc.error_count()} errors"
             ) from exc
-        verify_params(params)
+        verify_params(params, network=self.network, allow_mainnet=self._allow_mainnet)
         return params
 
     async def plan_close(self, channel_id: str) -> tuple[ClosePlan, Voucher]:
@@ -211,11 +214,11 @@ class ChannelMerchant:
             settled_sompi=raw.settled_sompi,
             sig=raw.sig,
         )
-        digest = voucher_digest(
-            bytes.fromhex(voucher.covenant_id), voucher.sequence, voucher.settled_sompi
-        )
-        if not schnorr_verify(
-            bytes.fromhex(channel.buyer_pubkey), digest, bytes.fromhex(voucher.sig)
+        if not verify_voucher(
+            voucher,
+            channel.buyer_pubkey,
+            network=self.network,
+            allow_mainnet=self._allow_mainnet,
         ):
             raise ChannelProtocolError(
                 "voucher signature does not verify against the buyer key"
@@ -238,17 +241,21 @@ class ChannelMerchant:
                 "timeout_daa": channel.timeout_daa,
             }
         )
-        verify_params(params)
+        verify_params(params, network=self.network, allow_mainnet=self._allow_mainnet)
         if xonly_pubkey_hex(self._key) != channel.merchant_pubkey:
             raise ChannelStateError(
                 "the merchant key does not belong to this channel's merchant_pubkey"
             )
-        compiled_spk = expected_script_public_key(params, channel.buyer_pubkey).hex()
+        compiled_spk = expected_script_public_key(
+            params, channel.buyer_pubkey, allow_mainnet=self._allow_mainnet
+        ).hex()
         if compiled_spk != channel.script_public_key:
             raise ChannelProtocolError(
                 "script compiled from the channel snapshot differs from its script_public_key"
             )
-        address = channel_address(params, channel.buyer_pubkey)
+        address = channel_address(
+            params, channel.buyer_pubkey, allow_mainnet=self._allow_mainnet
+        )
         entry = find_entry(
             await self._chain.utxos(address),
             channel.funding_tx_id,
@@ -270,7 +277,13 @@ class ChannelMerchant:
                 "on-chain channel UTXO differs from the gateway's record"
             )
         plan = build_close_tx(
-            entry, channel, voucher, params, self._key, await self._chain.feerate()
+            entry,
+            channel,
+            voucher,
+            params,
+            self._key,
+            await self._chain.feerate(),
+            allow_mainnet=self._allow_mainnet,
         )
         return plan, voucher
 

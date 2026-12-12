@@ -8,7 +8,7 @@
 import { schnorr } from "@noble/curves/secp256k1.js";
 import { blake2b } from "@noble/hashes/blake2.js";
 import { bytesToHex, hexToBytes, utf8ToBytes } from "@noble/hashes/utils.js";
-import { ADDRESS_PREFIX_TESTNET, PRIVATE_KEY_RE } from "./constants.js";
+import { ADDRESS_PREFIX_MAINNET, ADDRESS_PREFIX_TESTNET, PRIVATE_KEY_RE } from "./constants.js";
 import { ConfigurationError } from "./errors.js";
 
 const CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
@@ -16,7 +16,7 @@ const PERSONAL_MESSAGE_KEY = utf8ToBytes("PersonalMessageSigningHash");
 export const ADDRESS_VERSION_PUBKEY = 0;
 /** Compressed ECDSA public-key address version; 33-byte payload. */
 export const ADDRESS_VERSION_PUBKEY_ECDSA = 1;
-/** Script-hash (P2SH) address version; `kaspatest:p…` for a channel redeem script. */
+/** Script-hash (P2SH) address version; `kaspatest:p…` (or `kaspa:p…`) for a channel redeem script. */
 export const ADDRESS_VERSION_SCRIPT_HASH = 8;
 
 const ADDRESS_PAYLOAD_LENGTH: { readonly [version: number]: number } = {
@@ -77,21 +77,24 @@ function fromFiveBitGroups(groups: readonly number[]): Uint8Array {
   return Uint8Array.from(out);
 }
 
-function requireTestnetPrefix(prefix: string): string {
+const KNOWN_PREFIXES: ReadonlySet<string> = new Set([ADDRESS_PREFIX_TESTNET, ADDRESS_PREFIX_MAINNET]);
+
+function requireKnownPrefix(prefix: string): string {
   if (!/^[a-z]+:$/.test(prefix)) {
-    throw new ConfigurationError("address prefix must look like 'kaspatest:'");
+    throw new ConfigurationError("address prefix must look like 'kaspatest:' or 'kaspa:'");
   }
-  if (prefix !== `${ADDRESS_PREFIX_TESTNET}:`) {
-    throw new ConfigurationError("only kaspatest addresses are supported");
+  if (!KNOWN_PREFIXES.has(prefix.slice(0, -1))) {
+    throw new ConfigurationError("only kaspatest: (testnet-10) and kaspa: (mainnet) addresses are supported");
   }
   return prefix;
 }
 
-/** Encode a Kaspa address from a version byte and payload. Testnet-10 only (`kaspatest:`); mainnet is refused.
+/** Encode a Kaspa address from a version byte and payload: `kaspatest:` (testnet-10) or `kaspa:` (mainnet).
+ * Which network is acceptable is enforced by the callers (402 challenge validation, the channel network gate).
  * Known versions: 0 Schnorr pubkey / 32 bytes, 1 ECDSA / 33 bytes, 8 P2SH / 32 bytes.
  */
 export function addressFromPayload(prefix: string, version: number, payload: Uint8Array): string {
-  const prefixColon = requireTestnetPrefix(prefix);
+  const prefixColon = requireKnownPrefix(prefix);
   if (!Number.isInteger(version) || version < 0 || version > 255) {
     throw new ConfigurationError("address version must be a byte");
   }
@@ -115,7 +118,7 @@ export function addressFromPayload(prefix: string, version: number, payload: Uin
   return `${prefixColon}${groups.map((v) => CHARSET.charAt(v)).join("")}${checksumChars.join("")}`;
 }
 
-/** P2PK Schnorr address (`kaspatest:q...`) of an x-only public key. Testnet-10 only; mainnet is refused. */
+/** P2PK Schnorr address (`kaspatest:q...` or `kaspa:q...`) of an x-only public key. */
 export function p2pkAddress(prefix: string, xOnlyPublicKey: Uint8Array): string {
   if (xOnlyPublicKey.length !== 32) {
     throw new ConfigurationError("x-only public key must be 32 bytes");
@@ -139,8 +142,8 @@ export function decodeP2pkAddress(address: string): { prefix: string; publicKey:
   const payload = values.slice(0, -8);
   const prefixValues = [...prefix].map((ch) => ch.charCodeAt(0) & 31);
   const checksum = polymod([...prefixValues, 0, ...values]);
-  if (prefix !== ADDRESS_PREFIX_TESTNET) {
-    throw new ConfigurationError("only kaspatest addresses are supported");
+  if (!KNOWN_PREFIXES.has(prefix)) {
+    throw new ConfigurationError("only kaspatest: (testnet-10) and kaspa: (mainnet) addresses are supported");
   }
   if (checksum !== 0n) throw new ConfigurationError("invalid Kaspa address checksum");
   const bytes = fromFiveBitGroups(payload);
