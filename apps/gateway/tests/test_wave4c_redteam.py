@@ -675,11 +675,6 @@ async def test_payout_hash_reuse_and_case_variants_never_settle_two_orders(
     assert holders == 1
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="RED-TEAM FINDING: the payout-hash UNIQUE guard compares lower(hash) only, so the 0x-stripped spelling "
-    "of an already-used Base payout hash is not detected as reuse (MockDestinationVerifier treats both as one tx)",
-)
 async def test_finding_0x_stripped_payout_hash_variant_is_detected_as_reuse(
     client: httpx.AsyncClient, app: FastAPI, swap_db: async_sessionmaker[AsyncSession], signed: None
 ) -> None:

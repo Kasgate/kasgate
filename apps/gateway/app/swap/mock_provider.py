@@ -8,6 +8,7 @@ Refused on kaspa:mainnet (config.mainnet_strict and the constructor both refuse 
 
 import hashlib
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_CEILING, Decimal
 from typing import Final
@@ -27,6 +28,8 @@ from app.swap.types import (
 # A fixed testnet-10 deposit address (P2PK of the public test secret 0x0d * 32): distinct from any treasury.
 MOCK_DEPOSIT_SECRET_HEX: Final = "0d" * 32
 MOCK_QUOTE_TTL_SECONDS: Final = 600
+# The txid a confirm is verifying right now, per task: (swap_order_id, txid). Never shared between confirms.
+_CANDIDATE_PAYIN: ContextVar[tuple[str, str] | None] = ContextVar("mock_swap_candidate_payin", default=None)
 MOCK_LIFECYCLE: Final[tuple[SwapOrderStatus, ...]] = (
     SwapOrderStatus.CONFIRMING,
     SwapOrderStatus.EXCHANGING,
@@ -84,6 +87,11 @@ class MockSwapProvider:
         `swap_tx_hash == buyer_kas_txid` once it sees the deposit. The latest submission wins (an earlier one may have
         failed verification)."""
         self._buyer_txids[swap_order_id] = buyer_kas_txid.strip().lower()
+
+    def set_candidate_buyer_txid(self, swap_order_id: str, buyer_kas_txid: str) -> None:
+        """While THIS confirm verifies its txid, the mock's read-only peek reports it as the order's payin hash (like a
+        provider that saw the deposit), without touching the recorded payin of the txid that is (or gets) bound."""
+        _CANDIDATE_PAYIN.set((swap_order_id, buyer_kas_txid.strip().lower()))
 
     def override_payin_hash(self, swap_order_id: str, payin_hash: str | None) -> None:
         """Test hook: report `payin_hash` (None: no payinHash) instead of the bound buyer txid."""
@@ -202,7 +210,18 @@ class MockSwapProvider:
         order = self._orders.get(swap_order_id)
         if order is None:
             raise SwapProviderUnavailableError(f"mock swap order {swap_order_id} is unknown")
-        return self._render(order, self._polls[swap_order_id])
+        polls = self._polls[swap_order_id]
+        rendered = self._render(order, polls)
+        candidate = _CANDIDATE_PAYIN.get()
+        # Only once the mock has seen the deposit (a lifecycle step): before that it reports no payin hash at all.
+        if (
+            polls > 0
+            and candidate is not None
+            and candidate[0] == swap_order_id
+            and swap_order_id not in self._overrides
+        ):
+            return rendered.model_copy(update={"swap_tx_hash": candidate[1]})
+        return rendered
 
     async def get_order_status(self, *, swap_order_id: str) -> SwapOrderResult:
         """Called by the router only after the buyer's 2-output transaction is verified (post-verification sync

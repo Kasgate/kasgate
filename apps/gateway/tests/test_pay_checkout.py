@@ -341,16 +341,28 @@ async def test_created_at_daa_is_none_when_engine_cannot_tell(pay: PayHarness) -
 
 
 @pytest.mark.parametrize(("asset", "chain", "address", "canonical"), STABLE_RAILS)
-async def test_create_stablecoin_sessions_deposit_to_tn10_treasury(
+async def test_stablecoin_sessions_are_never_custodial(
     pay: PayHarness, asset: str, chain: str, address: str, canonical: str
 ) -> None:
+    # Wave 4C: a demo stablecoin session is a TN10 sandbox simulation (the treasury is a display placeholder that a
+    # txid can never settle); a live one is the non-custodial swap flow (usdc:base / usdt:trc20 only, merchant key).
     session = await pay.create(
-        settlement_asset=asset.lower(), settlement_chain=chain.upper(), settlement_address=address
+        demo=True, settlement_asset=asset.lower(), settlement_chain=chain.upper(), settlement_address=address
     )
     assert session["settlement_asset"] == asset and session["settlement_chain"] == chain
     assert session["settlement_address"] == canonical
-    assert session["deposit_address"] == TREASURY
+    assert session["deposit_address"] == TREASURY and session["stablecoin_settlement"] is None
     assert session["rail"] == f"{asset.lower()}:{chain}"
+    txid = pay.pay(session, f"custodial-{asset}-{chain}")
+    refused = await pay.confirm(session["session_id"], {"txid": txid})
+    assert (refused.status_code, refused.json()["error"]) == (422, "stablecoin_sandbox_only")
+    assert pay.chain.calls == [] and await pay.redis.get(txid_lock_key(txid)) is None
+    live = await pay.client.post(
+        "/v1/pay/sessions",
+        json=session_body(settlement_asset=asset, settlement_chain=chain, settlement_address=address),
+    )
+    expected = (401, "merchant_auth_required") if (asset, chain) in {("USDC", "base"), ("USDT", "trc20")} else None
+    assert (live.status_code, live.json()["error"]) == (expected or (422, "stablecoin_rail_not_live"))
 
 
 @pytest.mark.parametrize(
