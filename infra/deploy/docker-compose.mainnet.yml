@@ -9,6 +9,16 @@
 # Ports stay on loopback and default to values distinct from the testnet-10 stack (8000/3000/5432/6379), so both can
 # run side by side behind nginx (deploy/nginx-mainnet.conf.example). `!override` replaces the base port lists instead
 # of appending to them (Docker Compose v2.24+).
+#
+# Option 1 (primary Mainnet Beta path): external mainnet RPC/REST, NO local kaspad. The `kaspad` service below belongs to
+# the `node` profile of infra/docker-compose.yml, so it is never created unless you pass `--profile node` (Option 2).
+# KASPA_RPC_URL (an external wss:// mainnet wRPC Borsh node) is REQUIRED: compose stops with a message when it is unset.
+# KASPA_REST_URL, BASE_RPC_URL, TRON_SOLIDITY_URL and TRON_API_KEY reach the gateway through its env_file (below).
+# Before the first start, from any machine that has the env file (read-only; it only probes the external endpoints):
+#   python3 deploy/preflight-mainnet-rpc.py --env-file .env.mainnet
+# Production domain: kasgate.app (site) and api.kasgate.app (gateway); see infra/.env.mainnet.example.
+# NOTHING here is started on the testnet-10 VPS until Kyle gives the explicit mainnet cutover go-ahead; until then
+# kasgate.dagvault.io stays live on testnet-10 (it gets a 301 to https://kasgate.app at cutover).
 
 name: ${COMPOSE_PROJECT_NAME:-kasgate-mainnet}
 
@@ -26,6 +36,7 @@ services:
       - ${KASGATE_ENV_FILE:-.env.mainnet}
     environment:
       KASPA_NETWORK: kaspa:mainnet
+      KASPA_RPC_URL: "${KASPA_RPC_URL:?KASPA_RPC_URL is required on mainnet (external wss:// Borsh node for Option 1, ws://kaspad:17110 for Option 2)}"
     ports: !override
       - "${GATEWAY_BIND:-127.0.0.1}:${MAINNET_GATEWAY_PORT:-18000}:8000"
 

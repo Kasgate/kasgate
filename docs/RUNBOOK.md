@@ -502,13 +502,13 @@ Do not go to mainnet until every box is ticked.
 - [ ] `RATE_LIMIT_ENABLED=true` and `RATE_LIMIT_FAIL_CLOSED=true` (the defaults). The funded-test configuration (`RATE_LIMIT_ENABLED=false`) must never reach production.
 - [ ] `SETTLEMENT_MODE=accepted` (the default). `mempool` is for testnet demos only.
 - [ ] Review `RL_*` values against expected traffic. All limits are per IP.
-- [ ] Decide on the Kaspa connection. The current decision is **public nodes** (`KASPA_RPC_URL` empty). On testnet-10 about half the nodes the Resolver hands out never answered; the engine retries 3 times and works around it, but expect occasional `503 rpc_unavailable`. Moving to an own node is a one-line change later ([section 8](#8-optional-own-node)).
+- [ ] Decide on the Kaspa connection. On the testnet-10 beta the decision is **public nodes** (`KASPA_RPC_URL` empty); on **mainnet** `KASPA_RPC_URL` must be set (an external wss:// node for Option 1, or your own node for Option 2: [section 8A](#8a-mainnet-beta-pre-staging-option-1-external-rpc)). On testnet-10 about half the nodes the Resolver hands out never answered; the engine retries 3 times and works around it, but expect occasional `503 rpc_unavailable`. Moving to an own node is a one-line change later ([section 8](#8-optional-own-node)).
 
 **The mainnet switch**
 
 1. Complete [section 6](#6-test-suites) on testnet-10 against the exact production images.
 2. Create a mainnet treasury address (`kaspa:q...`) you control offline.
-3. In `infra/.env`: `KASPA_NETWORK=kaspa:mainnet`, `KASGATE_TREASURY_ADDRESS=kaspa:q...`, `PUBLIC_BASE_URL=https://pay.example.com`, `CORS_ORIGINS=["https://app.example.com"]`, fresh secrets. Leave `KASPA_RPC_URL` empty for public nodes.
+3. In `infra/.env`: `KASPA_NETWORK=kaspa:mainnet`, `KASGATE_TREASURY_ADDRESS=kaspa:q...`, `PUBLIC_BASE_URL=https://pay.example.com`, `CORS_ORIGINS=["https://app.example.com"]`, fresh secrets. `KASPA_RPC_URL` must NOT be empty on mainnet (`mainnet_strict` refuses to start): set an external mainnet wss:// Borsh node (Option 1) or your own node (Option 2), see [section 8A](#8a-mainnet-beta-pre-staging-option-1-external-rpc). The testnet-10 beta keeps it empty.
 4. `cd infra && docker compose up -d --build` (the web image must be rebuilt: `NEXT_PUBLIC_*` are build-time).
 5. Use a **new database**. Do not reuse testnet merchants and settlements: addresses carry a network prefix and mixing them breaks the payout checks. Run `docker compose down -v` on a fresh host, or point `POSTGRES_DB` at a new database.
 6. Check `/healthz` (`network: "kaspa:mainnet"`, all true), register a merchant with KasWare on mainnet, and make one real payment of 0.6 KAS from a small funded wallet; verify the split on `https://explorer.kaspa.org/txs/<txid>` (output 0 merchant, output 1 treasury). Mainnet coins have value: start with the minimum price and a low `max_price_kas` cap.
@@ -598,9 +598,34 @@ If the downgrade refuses because refunds, ledger rows or expiry settings exist, 
 
 Revision `0016_statement_indexes` creates `ix_settlements_merchant_occurred` and `ix_channels_merchant_updated` with plain `CREATE INDEX`, not `CREATE INDEX CONCURRENTLY`. Postgres takes a lock that briefly blocks writes on `settlements` and `channels` while the indexes build. Run `alembic upgrade head` (including a gateway start that applies it automatically) in a quiet window.
 
+## 8A. Mainnet Beta pre-staging: Option 1 (external RPC)
+
+> **TN10 STAYS LIVE.** The VPS (`51.79.172.254`) keeps running the testnet-10 stack, unchanged, until Kyle gives the explicit mainnet cutover go-ahead (after Waves 4B and 4C, the swap partner keys and the live test swap of at most $10). Pre-staging is configuration, documentation and a read-only probe only: do not SSH in to change anything, do not start `docker-compose.mainnet.yml` there, do not repoint the tunnel or DNS, and do not touch its database or Redis.
+
+**Option 1** (primary Mainnet Beta path) keeps the current OVHcloud VPS and uses **external** mainnet endpoints, with no local `kaspad`: Kaspa mainnet wRPC (Borsh) pinned in `KASPA_RPC_URL`, the Kaspa REST indexer, Base mainnet RPC (chain id 8453) and the Tron solidity node. **Option 2** (scale-up, [section 8](#8-optional-own-node)) is the self-hosted `kaspad` in `infra/node/`; it is kept intact and is not part of Option 1. Production domain: **`kasgate.app`** (site `https://kasgate.app`, gateway `https://api.kasgate.app`); the existing `kasgate.dagvault.io` stays live on testnet-10 and is redirected (301) to `https://kasgate.app` only at cutover, after Kyle's approval ([DEPLOY.md section 9.4](DEPLOY.md#94-production-domain-kasgateapp)). Variables, defaults and the Option 1 / Option 2 comparison: [DEPLOY.md section 9](DEPLOY.md#9-mainnet-beta-deployment-paths-option-1-and-option-2).
+
+```bash
+cp infra/.env.mainnet.example infra/.env.mainnet            # git-ignored, mode 600; real secrets only
+python3 infra/deploy/preflight-mainnet-rpc.py --env-file infra/.env.mainnet     # exit 0 required
+```
+
+The pre-flight is read-only: it only reads from the external endpoints (`get_server_info`, three REST `GET`s, `eth_chainId`, `getblockbynum` for block 0) and sends nothing to the VPS, a database or Redis. Compose validation, also read-only: `cd infra && docker compose -p kasgate-mainnet --env-file .env.mainnet -f docker-compose.yml -f deploy/docker-compose.prod.yml -f deploy/docker-compose.mainnet.yml config --quiet` (Compose v2.24+; `kaspad` is absent from the service list unless `--profile node` is given).
+
+| Pre-flight result | Meaning and action |
+| --- | --- |
+| `wrong_network` (wRPC or REST) | The endpoint is testnet-10 or another network. Fix the URL; never proceed. |
+| `not_synced` / `no_utxo_index` | The node is behind or runs without `--utxoindex`. Use another node; the gateway would refuse it too. |
+| `chain_id_mismatch` (Base) | Not chain 8453 (for example Base Sepolia 0x14a34). Fix `BASE_RPC_URL`. |
+| `wrong_genesis` / `not_solidity_path` (Tron) | Not Tron mainnet, or the URL contains `/wallet` or `/walletsolidity`: give the base URL only. |
+| `timeout` / `unreachable` / `tls_error` / `http_status` | Provider outage, rate limit (HTTP 429) or a bad URL or key. Retry once, then switch provider. A public resolver node can be dead: re-run. |
+| `response_too_large` / `malformed_reply` / `id_mismatch` / `rpc_error` | The endpoint is not speaking the expected protocol. Do not use it. |
+| `invalid_url` | The URL has the wrong scheme (https/wss required; http/ws only on loopback), userinfo, a fragment, or a query where none is allowed. |
+
+Keep the pre-flight output free of secrets when you share it: it prints `scheme://host` only, but a provider that keys by subdomain or path means the raw URL itself is a secret.
+
 ## 8. Optional own node
 
-Public nodes are the current choice. Run your own `kaspad` later for reliability: set `KASPA_RPC_URL` to it and the gateway connects with a fixed wRPC Borsh URL instead of the Resolver.
+Public nodes are the current choice on testnet-10 (Option 2 for mainnet: see [section 8A](#8a-mainnet-beta-pre-staging-option-1-external-rpc)). Run your own `kaspad` later for reliability: set `KASPA_RPC_URL` to it and the gateway connects with a fixed wRPC Borsh URL instead of the Resolver.
 
 * **Sizing (mainnet):** minimum **8 CPU cores, 16 GB RAM, 640 GB SSD** (local SSD or NVMe, not network storage); preferred 12 to 16 cores, 32 GB and 1 TB. A 4 vCPU / 12 GB host fails. Plan several hours for the initial sync, and treat the node as ready only when `isSynced` is true.
 * **Compose profile:** `cd infra && docker compose --profile node up -d`, then set `KASPA_RPC_URL=ws://kaspad:17210` (testnet-10) or `ws://kaspad:17110` (mainnet) together with `KASPAD_TESTNET`, `KASPAD_P2P_PORT` and `KASPAD_RPC_BORSH_PORT` (values are in `infra/.env.example`). Keep `KASPA_RPC_URL` empty until `isSynced` is true.
@@ -628,6 +653,7 @@ Public nodes are the current choice. Run your own `kaspad` later for reliability
 | Funded tests all skip. | No key (`KASGATE_TEST_PAYER_KEY_FILE` or `KASGATE_TEST_PAYER_KEY`), or the gateway reports `kaspa_rpc:false`, or the gateway is not on testnet-10. Run `pytest -rs` to see each skip reason. |
 | Funded tests fail with 502 right after settling. | Synthetic DNS: set `KASGATE_TEST_UPSTREAM_URL=https://1.1.1.1/cdn-cgi/trace`. |
 | Many integration tests fail with 429. | The gateway runs with rate limits on. Set `RATE_LIMIT_ENABLED=false` for test runs (never in production). |
+| Mainnet gateway exits at startup with `KASPA_RPC_URL is empty`. | `mainnet_strict` needs a pinned mainnet wRPC URL; the public Resolver is testnet-10 only ([section 8A](#8a-mainnet-beta-pre-staging-option-1-external-rpc)). |
 | `docker compose` complains `PUBLIC_BASE_URL is required`. | `infra/.env` is missing or you ran compose from a directory other than `infra/`. |
 
 ## 10. Verified results

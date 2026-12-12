@@ -138,7 +138,7 @@ Wallet challenges use `Domain: api.<domain>`. A paid call through the Tunnel mus
 
 ## 7. After the beta (not now)
 
-Switching to mainnet is a separate, deliberate change: new `kaspa:` treasury address, `KASPA_NETWORK=kaspa:mainnet`, rebuild the web image, and the production checklist in [RUNBOOK.md](RUNBOOK.md#7-production-checklist). Do not put the mainnet treasury into `infra/.env` while the beta is still on testnet-10.
+Switching to mainnet is a separate, deliberate change: new `kaspa:` treasury address, `KASPA_NETWORK=kaspa:mainnet`, rebuild the web image, and the production checklist in [RUNBOOK.md](RUNBOOK.md#7-production-checklist). Do not put the mainnet treasury into `infra/.env` while the beta is still on testnet-10. The prepared Mainnet Beta paths, and what must be true before the switch, are in [section 9](#9-mainnet-beta-deployment-paths-option-1-and-option-2).
 
 ## 8. Go-live checklist
 
@@ -184,3 +184,69 @@ Complete every item before inviting testers.
 
 - [ ] The site is clearly marked as a testnet beta. The invite posts in the operator's notes are ready to send (they were drafted, not published, during prep).
 - [ ] You are ready to point testers at `/beta`, the official faucet, and [docs/beta/TEST_PLAN.md](beta/TEST_PLAN.md).
+
+## 9. Mainnet Beta deployment paths (Option 1 and Option 2)
+
+**Status: pre-staged only.** Nothing in this section runs on the live VPS. The testnet-10 beta described in sections 1 to 8 stays exactly as it is until the project owner (Kyle) gives the explicit mainnet cutover go-ahead, which comes only after Waves 4B and 4C are merged, the swap partner keys (ChangeNOW / Changelly) are in hand, and the live test swap of at most $10 has passed. The mainnet stack uses its own compose project, env file, Postgres and Redis ([`infra/.env.mainnet.example`](../infra/.env.mainnet.example), [`infra/deploy/docker-compose.mainnet.yml`](../infra/deploy/docker-compose.mainnet.yml)), so preparing it never touches the testnet-10 stack.
+
+| | **Option 1 (primary): VPS + external RPC/REST** | **Option 2 (scale-up): own `kaspad`** |
+| --- | --- | --- |
+| Host | the current OVHcloud VPS (no hardware upgrade up front) | a dedicated host sized for mainnet (8+ cores, 16+ GB, 640+ GB SSD; [`infra/node/README.md`](../infra/node/README.md)) |
+| Kaspa wRPC | `KASPA_RPC_URL=wss://<external mainnet Borsh node>` | `KASPA_RPC_URL=ws://kaspad:17110` (compose `node` profile) |
+| Local `kaspad` container | none; the `node` profile is never enabled | yes (`--profile node`) |
+| Kaspa REST, Base, Tron | external (below) | external (below): a node does not replace these |
+| Cost and risk | lowest; depends on third-party uptime and rate limits | highest control; node ops, disk and sync time |
+| Pre-flight | `preflight-mainnet-rpc.py` (all four checks) | the same script for REST/Base/Tron, plus `infra/node/check-sync.py` for the node |
+
+`infra/node/` (self-hosted `kaspad`, provisioning, `check-sync.py`) is unchanged and remains the Option 2 path. Moving from Option 1 to Option 2 later is one variable (`KASPA_RPC_URL`) plus starting the node profile.
+
+### 9.1 External endpoints (Option 1)
+
+| Variable | Default / example | What the gateway needs from it |
+| --- | --- | --- |
+| `KASPA_RPC_URL` | `wss://<host>/kaspa/mainnet/wrpc/borsh` | wRPC **Borsh**. **Required and non-empty on mainnet**: `mainnet_strict` refuses an empty value, so unlike the testnet-10 beta the gateway cannot use the public Resolver on mainnet; pin one node. It must report network `mainnet`, `isSynced=true` and `hasUtxoIndex=true` (the same handshake `kaspa_engine.py` runs on every connect). A testnet marker or port in the URL stops the gateway at startup. |
+| `KASPA_REST_URL` | `https://api.kaspa.org` | Kaspa REST indexer for L1 transaction lookups. Must be the mainnet indexer (`/info/network` reports `kaspa-mainnet`). |
+| `BASE_RPC_URL` | `https://mainnet.base.org` | Base mainnet JSON-RPC, `eth_chainId` = `0x2105` (8453). The default is a public, rate-limited endpoint: use a keyed provider for real traffic and treat the URL as a secret. |
+| `TRON_SOLIDITY_URL` | `https://api.trongrid.io` | Tron **solidity** node base URL (no path). Only `/walletsolidity/...` (irreversible blocks) is used, never `/wallet/...`. Block 0 must be the Tron mainnet genesis `00000000000000001ebf88508a03865c71d452e25f4d51194196a1d22b6653dc`. |
+| `TRON_API_KEY` | empty | Optional TronGrid key, sent only as the `TRON-PRO-API-KEY` header over https. |
+
+Wave 4B notes: the gateway settings model ignores unknown variables, so the last four names are safe in `.env.mainnet` today; the settlement verifiers take those URLs as constructor arguments and the gateway wiring that reads these names lands with the 4C feature PRs. The existing KAS/USD oracle variables (`ORACLE_MIN_SOURCES`, `ORACLE_MAX_STALENESS_SECONDS`, `ORACLE_TIMEOUT_SECONDS`, `ORACLE_OUTLIER_MAX_DEVIATION`, `ORACLE_CACHE_TTL_SECONDS`, `ORACLE_SOURCE_*`) are listed, commented out at their code defaults, in the env template. The swap partner keys have no variable names in the codebase yet; they are added by the PR that wires them and never committed.
+
+### 9.2 Pre-flight (read-only)
+
+```bash
+cp infra/.env.mainnet.example infra/.env.mainnet     # git-ignored; fill in KASPA_RPC_URL etc.
+python3 infra/deploy/preflight-mainnet-rpc.py --env-file infra/.env.mainnet          # human summary
+python3 infra/deploy/preflight-mainnet-rpc.py --env-file infra/.env.mainnet --json   # machine-readable
+```
+
+It probes the four endpoints and exits 0 only when all pass; it needs Python 3 plus the `kaspa` SDK (`kaspa==2.1.0`, as in `apps/gateway/requirements.txt`) for the wRPC check, and nothing else.
+
+| Check | Passes when |
+| --- | --- |
+| `kaspa_wrpc` | `get_server_info`: network is `mainnet` (`kaspa:` prefix accepted, as in `kaspa_engine.py`), `isSynced` and `hasUtxoIndex` are exactly `true`, `virtualDaaScore` is a valid integer. Prints the DAA score and latency. With `KASPA_RPC_URL` unset it uses the public Resolver (pre-flight only). |
+| `kaspa_rest` | `/info/network` is `kaspa-mainnet`, `/info/virtual-chain-blue-score` has an integer `blueScore`, `/info/kaspad` has `isSynced: true`. |
+| `base_evm_rpc` | `eth_chainId` returns canonical hex `0x2105`, with a valid JSON-RPC 2.0 envelope and the integer id that was sent. |
+| `tron_solidity_rest` | `POST /walletsolidity/getblockbynum {"num": 0}` returns the mainnet genesis `blockID`. |
+
+It fails closed (exit 1) on any mismatch, unsynced node, missing UTXO index, malformed or oversized reply (256 KiB cap), non-200 status (redirects are never followed), timeout or unreachable endpoint; exit 2 is a usage error. Settings come from the flags, the process environment or `--env-file` (in that order); only the five variables above are read from the file. It never writes anywhere and never prints a secret: endpoints appear as `scheme://host[:port]` only, exceptions are reduced to fixed messages, and the Tron key is only ever a request header. It accepts `https://` and `wss://`, and plain `http://` / `ws://` for loopback hosts only.
+
+### 9.3 Order of work for the cutover (not started)
+
+1. Waves 4B and 4C merged; ChangeNOW / Changelly partner keys received; the Base and Tron providers chosen.
+2. Fill `infra/.env.mainnet` and keep the pre-flight green (re-run it right before the cutover: public endpoints change).
+3. Live test swap of at most $10 passes.
+4. Kyle gives the explicit mainnet cutover approval. Only then follow [RUNBOOK.md section 8A](RUNBOOK.md#8a-mainnet-beta-pre-staging-option-1-external-rpc) to start the mainnet stack next to the testnet-10 one (distinct ports and project name), point the `kasgate.app` hostnames at it ([section 9.4](#94-production-domain-kasgateapp)) and add the redirect from `kasgate.dagvault.io`.
+
+### 9.4 Production domain: `kasgate.app`
+
+Mainnet Beta runs on **`kasgate.app`** (registered on Cloudflare Registrar, so DNS and TLS stay in the same Cloudflare account as the Tunnel). The layout matches [`infra/.env.mainnet.example`](../infra/.env.mainnet.example) and [`infra/deploy/nginx-mainnet.conf.example`](../infra/deploy/nginx-mainnet.conf.example):
+
+| Hostname | Serves | Setting |
+| --- | --- | --- |
+| `https://kasgate.app` (and `https://www.kasgate.app`) | web app | `CORS_ORIGINS`, `KASGATE_PUBLIC_ORIGIN=https://kasgate.app` |
+| `https://api.kasgate.app` | gateway | `PUBLIC_BASE_URL` (it must equal the web build's `NEXT_PUBLIC_GATEWAY_URL` exactly, so rebuild the web image after any change) |
+
+`GATEWAY_PUBLIC_HOSTNAMES=["api.kasgate.app","kasgate.app"]` feeds the gateway's self-SSRF guard. `mainnet_strict` rejects placeholder and testnet-10 hostnames, so no `dagvault.io` name may appear in `.env.mainnet`.
+
+**Old testnet-10 hostname.** `kasgate.dagvault.io` (gateway `gw-kasgate.dagvault.io`) stays live and untouched on the testnet-10 stack until Kyle gives the explicit cutover approval. At cutover, and not before, `kasgate.dagvault.io` gets a **301 redirect to `https://kasgate.app`** (path and query preserved), normally as a Cloudflare Redirect Rule on the `dagvault.io` zone; a commented nginx variant is at the end of `nginx-mainnet.conf.example`. We recommend not redirecting `gw-kasgate.dagvault.io`: a 301 turns POSTs into GETs and would break testnet-10 SDK clients that still use it. Nothing in this PR changes DNS, the Tunnel, Cloudflare or the VPS.
