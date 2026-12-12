@@ -1,0 +1,97 @@
+"""Wave 4B (PR-4B-2): standalone settlement verification engine for the 3-hash non-custodial USDC/USDT rail.
+
+* ``kaspa_l1``: atomic 2-output Kaspa L1 check (swap deposit + protocol fee in ONE accepted transaction).
+* ``interface``: the ``DestinationVerifier`` protocol, ``DestinationArrivalProof`` and exact 6-decimal helpers.
+* ``evm_base``: USDC on Base (EVM JSON-RPC receipt + ERC-20 ``Transfer`` log decoding).
+* ``tron_trc20``: USDT on TRC20 (Tron HTTP API tx info + ``Transfer`` log decoding).
+* ``mock``: deterministic offline / TN10 destination verifier.
+
+Read-only and fail closed throughout; nothing here signs, submits or moves funds, and nothing is wired into the
+gateway's routes yet (PR-4B-1 owns the swap flow).
+"""
+
+from app.settlement_verifier._common import (
+    ERC20_TRANSFER_TOPIC0,
+    KASPA_MAINNET,
+    KASPA_TESTNET_10,
+    KaspaNetwork,
+    SettlementVerificationError,
+)
+from app.settlement_verifier.evm_base import (
+    BASE_USDC_CONTRACT,
+    BASE_USDC_DECIMALS,
+    BASE_USDC_RAIL,
+    BaseUsdcVerifier,
+    HttpxJsonRpcTransport,
+    JsonRpcTransport,
+)
+from app.settlement_verifier.interface import (
+    DEFAULT_MIN_CONFIRMATIONS,
+    STABLECOIN_DECIMALS,
+    DestinationArrivalProof,
+    DestinationVerifier,
+    atomic_to_usdc_decimal,
+    usdc_decimal_to_atomic,
+)
+from app.settlement_verifier.kaspa_l1 import (
+    FEE_FLOOR_SOMPI,
+    MAX_SWAP_INPUT_SOMPI,
+    KaspaEngineTxLookup,
+    KaspaL1SettlementVerifier,
+    KaspaTxLookup,
+    KaspaTxOutput,
+    KaspaTxRecord,
+    L1SettlementProof,
+    RestKaspaTxLookup,
+    default_protocol_fee_sompi,
+    verify_atomic_l1_settlement,
+)
+from app.settlement_verifier.mock import MOCK_RAIL, MockArrival, MockDestinationVerifier
+from app.settlement_verifier.tron_trc20 import (
+    TRON_USDT_CONTRACT,
+    TRON_USDT_DECIMALS,
+    TRON_USDT_RAIL,
+    HttpxTronTransport,
+    TronHttpTransport,
+    TronUsdtVerifier,
+)
+
+__all__ = [
+    "BASE_USDC_CONTRACT",
+    "BASE_USDC_DECIMALS",
+    "BASE_USDC_RAIL",
+    "DEFAULT_MIN_CONFIRMATIONS",
+    "ERC20_TRANSFER_TOPIC0",
+    "FEE_FLOOR_SOMPI",
+    "KASPA_MAINNET",
+    "KASPA_TESTNET_10",
+    "MAX_SWAP_INPUT_SOMPI",
+    "MOCK_RAIL",
+    "STABLECOIN_DECIMALS",
+    "TRON_USDT_CONTRACT",
+    "TRON_USDT_DECIMALS",
+    "TRON_USDT_RAIL",
+    "BaseUsdcVerifier",
+    "DestinationArrivalProof",
+    "DestinationVerifier",
+    "HttpxJsonRpcTransport",
+    "HttpxTronTransport",
+    "JsonRpcTransport",
+    "KaspaEngineTxLookup",
+    "KaspaL1SettlementVerifier",
+    "KaspaNetwork",
+    "KaspaTxLookup",
+    "KaspaTxOutput",
+    "KaspaTxRecord",
+    "L1SettlementProof",
+    "MockArrival",
+    "MockDestinationVerifier",
+    "RestKaspaTxLookup",
+    "SettlementVerificationError",
+    "TronHttpTransport",
+    "TronUsdtVerifier",
+    "atomic_to_usdc_decimal",
+    "default_protocol_fee_sompi",
+    "usdc_decimal_to_atomic",
+    "verify_atomic_l1_settlement",
+]
