@@ -1,6 +1,7 @@
 """Streaming micro-call vault (`streaming_vault.sil`): pinning, P2SH derivation, batch voucher digest and verifier.
 
-TESTNET-10 ONLY (KCOS-17). Batch voucher digest (byte-identical to the on-chain CSFS check in `batch_close`):
+Live on TESTNET-10 only (KCOS-17); mainnet (0x01) only with an explicit `mainnet_enabled=True`.
+Batch voucher digest (byte-identical to the on-chain CSFS check in `batch_close`):
 
     digest = SHA256(TH || TH || network(1) || cov_id(32) || u64le(sequence) || u64le(batch_calls) || u64le(settled))
     TH     = SHA256(b"KasGate-Streaming-Vault-v1")
@@ -27,17 +28,18 @@ from app.covenants._common import (
     check_dispatch_tags,
     compile_bytecode,
     load_pinned_source,
+    network_for,
+    network_script_public_key,
     p2sh_address,
     p2sh_script_public_key,
     require_covenant_id,
     require_int,
+    require_network,
     require_signature,
-    require_tn10,
     require_xonly_pubkey,
     schnorr_ok,
     settlement_figures,
     tagged_digest,
-    tn10_script_public_key,
     u64le,
 )
 
@@ -72,16 +74,18 @@ def redeem_script(
     timeout_age_daa: int = TIMEOUT_AGE_DAA,
     max_miner_fee: int = MAX_MINER_FEE_SOMPI,
     network: object = NETWORK_BYTE,
+    mainnet_enabled: bool = False,
 ) -> bytes:
     """Vault redeem script; constructor order matches `StreamingVault(buyer, seller, treasury_spk, network, ...)`."""
-    net = require_tn10(network)
+    net = network_for(network, mainnet_enabled=mainnet_enabled)
     buyer = require_xonly_pubkey("buyer_pubkey", buyer_pubkey)
     seller = require_xonly_pubkey("seller_pubkey", seller_pubkey)
     if buyer == seller:
         raise CovenantError("same_party", "buyer and seller keys must differ")
     timeout = require_int("timeout_age_daa", timeout_age_daa, minimum=1)
     fee = require_int("max_miner_fee", max_miner_fee, maximum=MIN_OUT)
-    return _redeem(buyer, seller, tn10_script_public_key(treasury_address), net, timeout, fee)
+    treasury_spk = network_script_public_key(treasury_address, net)
+    return _redeem(buyer, seller, treasury_spk, net.network_byte, timeout, fee)
 
 
 def vault_script_public_key(
@@ -91,10 +95,18 @@ def vault_script_public_key(
     *,
     timeout_age_daa: int = TIMEOUT_AGE_DAA,
     max_miner_fee: int = MAX_MINER_FEE_SOMPI,
+    network: object = NETWORK_BYTE,
+    mainnet_enabled: bool = False,
 ) -> bytes:
     """P2SH script public key (u16 version || script) the funding output must carry."""
     redeem = redeem_script(
-        buyer_pubkey, seller_pubkey, treasury_address, timeout_age_daa=timeout_age_daa, max_miner_fee=max_miner_fee
+        buyer_pubkey,
+        seller_pubkey,
+        treasury_address,
+        timeout_age_daa=timeout_age_daa,
+        max_miner_fee=max_miner_fee,
+        network=network,
+        mainnet_enabled=mainnet_enabled,
     )
     return p2sh_script_public_key(redeem)
 
@@ -106,19 +118,33 @@ def vault_address(
     *,
     timeout_age_daa: int = TIMEOUT_AGE_DAA,
     max_miner_fee: int = MAX_MINER_FEE_SOMPI,
+    network: object = NETWORK_BYTE,
+    mainnet_enabled: bool = False,
 ) -> str:
-    """`kaspatest:` P2SH address of the vault."""
+    """P2SH address of the vault (`kaspatest:` by default, `kaspa:` on an explicitly enabled mainnet)."""
     redeem = redeem_script(
-        buyer_pubkey, seller_pubkey, treasury_address, timeout_age_daa=timeout_age_daa, max_miner_fee=max_miner_fee
+        buyer_pubkey,
+        seller_pubkey,
+        treasury_address,
+        timeout_age_daa=timeout_age_daa,
+        max_miner_fee=max_miner_fee,
+        network=network,
+        mainnet_enabled=mainnet_enabled,
     )
-    return p2sh_address(redeem)
+    return p2sh_address(redeem, network_for(network, mainnet_enabled=mainnet_enabled))
 
 
 def batch_voucher_digest(
-    network: object, covenant_id: bytes, sequence: int, batch_calls: int, settled_sompi: int
+    network: object,
+    covenant_id: bytes,
+    sequence: int,
+    batch_calls: int,
+    settled_sompi: int,
+    *,
+    mainnet_enabled: bool = False,
 ) -> bytes:
     """The exact 32-byte digest the buyer signs and `batch_close` recomputes on-chain."""
-    net = require_tn10(network)
+    net = require_network(network, mainnet_enabled=mainnet_enabled)
     cov = require_covenant_id(covenant_id)
     return tagged_digest(
         STREAMING_TAG_HASH,
@@ -139,9 +165,13 @@ def sign_streaming_batch_voucher(
     batch_calls: int,
     settled_sompi: int,
     aux: bytes = bytes(32),
+    mainnet_enabled: bool = False,
 ) -> bytes:
     """BIP-340 signature of a batch voucher (buyer SDK / tests helper; the gateway never holds buyer keys)."""
-    return sign_schnorr(batch_voucher_digest(network, covenant_id, sequence, batch_calls, settled_sompi), secret, aux)
+    digest = batch_voucher_digest(
+        network, covenant_id, sequence, batch_calls, settled_sompi, mainnet_enabled=mainnet_enabled
+    )
+    return sign_schnorr(digest, secret, aux)
 
 
 @dataclass(frozen=True, slots=True)
@@ -170,13 +200,15 @@ def verify_streaming_batch_voucher(
     max_miner_fee: int = MAX_MINER_FEE_SOMPI,
     previous_sequence: int | None = None,
     previous_settled_sompi: int = 0,
+    mainnet_enabled: bool = False,
 ) -> StreamingBatchVoucher:
     """Check a buyer batch voucher exactly as `batch_close` would; raises `CovenantError` on any mismatch.
 
-    Checks: network 0x02, 32-byte covenant id / x-only key, 64-byte sig, `sequence >= 1`, `batch_calls >= 1`,
+    Checks: network 0x02 (0x01 only with `mainnet_enabled=True`),
+    32-byte covenant id / x-only key, 64-byte sig, `sequence >= 1`, `batch_calls >= 1`,
     fee / MIN_OUT math, optional capacity and monotonicity against the previously accepted voucher, then Schnorr.
     """
-    net = require_tn10(network)
+    net = require_network(network, mainnet_enabled=mainnet_enabled)
     cov = require_covenant_id(covenant_id)
     buyer = require_xonly_pubkey("buyer_pubkey", buyer_pubkey)
     sig = require_signature("signature", signature)
@@ -190,7 +222,7 @@ def verify_streaming_batch_voucher(
     if settled < require_int("previous_settled_sompi", previous_settled_sompi):
         raise CovenantError("settled_decreased", "settled_sompi must not decrease")
     figures = settlement_figures(settled, capacity_sompi, max_miner_fee)
-    digest = batch_voucher_digest(net, cov, seq, calls, settled)
+    digest = batch_voucher_digest(net, cov, seq, calls, settled, mainnet_enabled=mainnet_enabled)
     if not schnorr_ok(digest, buyer, sig):
         raise CovenantError("bad_signature", "voucher signature does not verify under the buyer key")
     return StreamingBatchVoucher(cov, buyer, seq, calls, settled, digest, figures)

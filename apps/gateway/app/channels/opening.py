@@ -9,7 +9,14 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.channels.chain import ChainLookup, ChannelNode, find_utxo
-from app.channels.covenant import MIN_CAPACITY_SOMPI, p2sh_address, p2sh_script_public_key, redeem_script
+from app.channels.covenant import (
+    MAINNET_NETWORK_BYTE,
+    MIN_CAPACITY_SOMPI,
+    NETWORK_BYTE,
+    p2sh_address,
+    p2sh_script_public_key,
+    redeem_script,
+)
 from app.channels.errors import ChannelError
 from app.channels.params import ChannelParamsOut
 from app.channels.voucher import MAX_SCRIPT_INT, ZERO_COVENANT_ID
@@ -52,12 +59,21 @@ def expected_script_public_key(params: ChannelParamsOut, buyer_pubkey: bytes) ->
 
 
 def channel_address(params: ChannelParamsOut, buyer_pubkey: bytes) -> str:
-    return p2sh_address(_redeem(params, buyer_pubkey))
+    return p2sh_address(_redeem(params, buyer_pubkey), network_byte(params))
+
+
+def network_byte(params: ChannelParamsOut) -> int:
+    """Channel network byte of the params the buyer compiled (0x02 testnet-10; 0x01 only on a gated-on mainnet)."""
+    return MAINNET_NETWORK_BYTE if params.network == "mainnet" else NETWORK_BYTE
 
 
 def _redeem(params: ChannelParamsOut, buyer_pubkey: bytes) -> bytes:
     return redeem_script(
-        buyer_pubkey, bytes.fromhex(params.merchant_pubkey), params.treasury_address, params.timeout_daa
+        buyer_pubkey,
+        bytes.fromhex(params.merchant_pubkey),
+        params.treasury_address,
+        params.timeout_daa,
+        network_byte(params),
     )
 
 

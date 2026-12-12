@@ -10,7 +10,7 @@ from kaspa import ScriptPublicKey, address_from_script_public_key
 from pydantic import BaseModel, ConfigDict
 
 from app.channels.chain import ChainLookup, ChannelNode, find_utxo
-from app.channels.covenant import CLOSE_DISPATCH_TAG, REFUND_DISPATCH_TAG, as_binary
+from app.channels.covenant import CLOSE_DISPATCH_TAG, NETWORK_BYTE, REFUND_DISPATCH_TAG, as_binary
 from app.payments import RpcUnavailableError
 
 logger = logging.getLogger(__name__)
@@ -92,17 +92,28 @@ def classify_spend(signature_script_hex: str) -> SpendKind | None:
     return None
 
 
-def _address(script_public_key_hex: str) -> str:
+_SDK_NETWORK: Final = {NETWORK_BYTE: "testnet", 0x01: "mainnet"}
+
+
+def _address(script_public_key_hex: str, network: int = NETWORK_BYTE) -> str:
+    """Address of a funding SPK on `network` (`kaspatest:` by default, `kaspa:` for 0x01)."""
     raw = bytes.fromhex(script_public_key_hex)
     spk = ScriptPublicKey(int.from_bytes(raw[:2], "big"), as_binary(raw[2:]))
-    return str(address_from_script_public_key(spk, "testnet").to_string())
+    return str(address_from_script_public_key(spk, _SDK_NETWORK[network]).to_string())
 
 
-async def watch_once(node: ChannelNode, lookup: ChainLookup, store: ChannelStore, hook: ChannelEventHook) -> int:
+async def watch_once(
+    node: ChannelNode,
+    lookup: ChainLookup,
+    store: ChannelStore,
+    hook: ChannelEventHook,
+    *,
+    network: int = NETWORK_BYTE,
+) -> int:
     """One pass over open channels; returns how many changed state. Node/API failures skip to the next pass."""
     changed = 0
     for channel in await store.list_open_channels():
-        address = _address(channel.script_public_key)
+        address = _address(channel.script_public_key, network)
         try:
             entries = await node.utxos_for_address(address)
         except RpcUnavailableError:
@@ -144,11 +155,15 @@ async def run_channel_watcher(
     store: ChannelStore,
     hook: ChannelEventHook,
     interval: float = WATCH_INTERVAL_SECONDS,
+    *,
+    network: int = NETWORK_BYTE,
 ) -> None:
-    """Background loop started from the app lifespan when CHANNELS_ENABLED; cancel the task to stop it."""
+    """Background loop started from the app lifespan when CHANNELS_ENABLED; cancel the task to stop it.
+
+    `network`: channel network byte (0x02 testnet-10 default; 0x01 only on a gated-on mainnet gateway)."""
     while True:
         try:
-            await watch_once(node, lookup, store, hook)
+            await watch_once(node, lookup, store, hook, network=network)
         except asyncio.CancelledError:
             raise
         except Exception:

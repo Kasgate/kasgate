@@ -1,0 +1,74 @@
+# KasGate dedicated MAINNET Kaspa node (rusty-kaspa `kaspad` v2.1.0) — Wave 4A mainnet launch prep.
+#
+# Standalone compose file for a DEDICATED mainnet host (8–16 vCPU, 32 GB RAM, 1 TB local NVMe; see README.md).
+# It is NOT part of infra/docker-compose.yml and starts nothing on the TN10 gateway host. Testnet-10 stays live until
+# cutover: the gateway keeps KASPA_NETWORK=kaspa:testnet-10 and mainnet covenants / channels stay gated off.
+#
+#   docker compose -f infra/node/docker-compose.mainnet-node.yml up -d                 # start / IBD
+#   docker compose -f infra/node/docker-compose.mainnet-node.yml ps                    # kaspad-mainnet healthy = RPC up
+#   docker compose -f infra/node/docker-compose.mainnet-node.yml --profile check run --rm sync-check   # synced?
+#
+# Ports (rusty-kaspa v2.1.0 mainnet defaults): P2P 16111 is the ONLY port open to the internet. wRPC Borsh 17110 is
+# published on 127.0.0.1 only (reach it over an SSH tunnel / WireGuard; never open it in the firewall). gRPC (16110)
+# stays on kaspad's loopback default inside the container and wRPC JSON (18110) is not enabled.
+# Image: same release build and multi-arch index digest as the TN10 `kaspad` service in infra/docker-compose.yml.
+
+name: kasgate-mainnet-node
+
+services:
+  kaspad-mainnet:
+    image: kaspanet/rusty-kaspad:v2.1.0@sha256:f85da74b9514584451f83a2cbea3aa93f700248302fe7e3e0ab17288f93c905b
+    restart: unless-stopped
+    stop_grace_period: 2m
+    environment:
+      # kaspad reads its network from the environment: false = mainnet (no netsuffix). Never true on this host.
+      KASPAD_TESTNET: "false"
+      KASPAD_RAM_SCALE: ${KASPAD_RAM_SCALE:-1.0}
+    command:
+      - kaspad
+      - --yes
+      - --nologfiles
+      - --disable-upnp
+      - --utxoindex
+      - --appdir=/app/data
+      - --listen=0.0.0.0:16111
+      - --rpclisten-borsh=0.0.0.0:17110
+    volumes:
+      - kaspad-mainnet-data:/app/data
+    ports:
+      - "16111:16111/tcp"
+      # Loopback only. KASPAD_RPC_BIND may point at a private (WireGuard) address for a remote gateway; never 0.0.0.0.
+      - "${KASPAD_RPC_BIND:-127.0.0.1}:17110:17110/tcp"
+    healthcheck:
+      # RPC responsive (busybox nc ships in the image). Being SYNCED is checked by the sync-check service below,
+      # which asks get_server_info for networkId == mainnet, isSynced and hasUtxoIndex.
+      test: ["CMD-SHELL", "nc -z -w 3 127.0.0.1 17110"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 120s
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
+
+  # One-shot sync check (profile `check`): exits 0 only when the node answers get_server_info with
+  # networkId=mainnet, isSynced=true and hasUtxoIndex=true. Built from the gateway image so it uses the same kaspa SDK
+  # (kaspa==2.1.0) the gateway's network guard uses. Run it before any cutover step.
+  sync-check:
+    profiles: ["check"]
+    build:
+      context: ../../apps/gateway
+    image: kasgate-gateway-sync-check:local
+    restart: "no"
+    entrypoint: ["python", "/check/check-sync.py"]
+    command: ["--url", "ws://kaspad-mainnet:17110", "--network", "mainnet"]
+    volumes:
+      - ./check-sync.py:/check/check-sync.py:ro
+    depends_on:
+      kaspad-mainnet:
+        condition: service_healthy
+
+volumes:
+  kaspad-mainnet-data:

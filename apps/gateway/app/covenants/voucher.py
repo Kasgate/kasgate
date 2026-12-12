@@ -39,17 +39,18 @@ from app.covenants._common import (
     compile_bytecode,
     covenant_fee,
     load_pinned_source,
+    network_for,
+    network_script_public_key,
     p2sh_address,
     p2sh_script_public_key,
     require_covenant_id,
     require_int,
+    require_network,
     require_signature,
-    require_tn10,
     require_xonly_pubkey,
     schnorr_ok,
     settlement_figures,
     tagged_digest,
-    tn10_script_public_key,
     u64le,
 )
 
@@ -86,16 +87,18 @@ def redeem_script(
     expiry_age_daa: int = EXPIRY_AGE_DAA,
     max_miner_fee: int = MAX_MINER_FEE_SOMPI,
     network: object = NETWORK_BYTE,
+    mainnet_enabled: bool = False,
 ) -> bytes:
     """Redeem script; order matches `ComputeVoucher(holder, seller, treasury_spk, network, expiry_age_daa, fee)`."""
-    net = require_tn10(network)
+    net = network_for(network, mainnet_enabled=mainnet_enabled)
     holder = require_xonly_pubkey("holder_pubkey", holder_pubkey)
     seller = require_xonly_pubkey("seller_pubkey", seller_pubkey)
     if holder == seller:
         raise CovenantError("same_party", "holder and seller keys must differ")
     expiry = require_int("expiry_age_daa", expiry_age_daa, minimum=1)
     fee = require_int("max_miner_fee", max_miner_fee, maximum=MIN_OUT)
-    return _redeem(holder, seller, tn10_script_public_key(treasury_address), net, expiry, fee)
+    treasury_spk = network_script_public_key(treasury_address, net)
+    return _redeem(holder, seller, treasury_spk, net.network_byte, expiry, fee)
 
 
 def voucher_script_public_key(
@@ -105,10 +108,18 @@ def voucher_script_public_key(
     *,
     expiry_age_daa: int = EXPIRY_AGE_DAA,
     max_miner_fee: int = MAX_MINER_FEE_SOMPI,
+    network: object = NETWORK_BYTE,
+    mainnet_enabled: bool = False,
 ) -> bytes:
     """P2SH script public key (u16 version || script) the voucher funding output must carry."""
     redeem = redeem_script(
-        holder_pubkey, seller_pubkey, treasury_address, expiry_age_daa=expiry_age_daa, max_miner_fee=max_miner_fee
+        holder_pubkey,
+        seller_pubkey,
+        treasury_address,
+        expiry_age_daa=expiry_age_daa,
+        max_miner_fee=max_miner_fee,
+        network=network,
+        mainnet_enabled=mainnet_enabled,
     )
     return p2sh_script_public_key(redeem)
 
@@ -120,21 +131,35 @@ def voucher_address(
     *,
     expiry_age_daa: int = EXPIRY_AGE_DAA,
     max_miner_fee: int = MAX_MINER_FEE_SOMPI,
+    network: object = NETWORK_BYTE,
+    mainnet_enabled: bool = False,
 ) -> str:
-    """`kaspatest:` P2SH address of the compute voucher."""
+    """P2SH address of the compute voucher (`kaspatest:` by default, `kaspa:` on an explicitly enabled mainnet)."""
     redeem = redeem_script(
-        holder_pubkey, seller_pubkey, treasury_address, expiry_age_daa=expiry_age_daa, max_miner_fee=max_miner_fee
+        holder_pubkey,
+        seller_pubkey,
+        treasury_address,
+        expiry_age_daa=expiry_age_daa,
+        max_miner_fee=max_miner_fee,
+        network=network,
+        mainnet_enabled=mainnet_enabled,
     )
-    return p2sh_address(redeem)
+    return p2sh_address(redeem, network_for(network, mainnet_enabled=mainnet_enabled))
 
 
 def transfer_digest(
-    network: object, covenant_id: bytes, holder_pubkey: bytes, sub_agent_pubkey: bytes, cap_sompi: int
+    network: object,
+    covenant_id: bytes,
+    holder_pubkey: bytes,
+    sub_agent_pubkey: bytes,
+    cap_sompi: int,
+    *,
+    mainnet_enabled: bool = False,
 ) -> bytes:
     """Exact 32-byte digest the holder signs to delegate up to `cap_sompi` to `sub_agent_pubkey`."""
     return tagged_digest(
         TRANSFER_TAG_HASH,
-        require_tn10(network),
+        require_network(network, mainnet_enabled=mainnet_enabled),
         require_covenant_id(covenant_id),
         require_xonly_pubkey("holder_pubkey", holder_pubkey),
         require_xonly_pubkey("sub_agent_pubkey", sub_agent_pubkey),
@@ -143,12 +168,18 @@ def transfer_digest(
 
 
 def redemption_digest(
-    network: object, covenant_id: bytes, redeemer_pubkey: bytes, sequence: int, amount_sompi: int
+    network: object,
+    covenant_id: bytes,
+    redeemer_pubkey: bytes,
+    sequence: int,
+    amount_sompi: int,
+    *,
+    mainnet_enabled: bool = False,
 ) -> bytes:
     """Exact 32-byte digest the redeemer signs: `amount_sompi` is what the single settling spend pays, at `sequence`."""
     return tagged_digest(
         REDEMPTION_TAG_HASH,
-        require_tn10(network),
+        require_network(network, mainnet_enabled=mainnet_enabled),
         require_covenant_id(covenant_id),
         require_xonly_pubkey("redeemer_pubkey", redeemer_pubkey),
         u64le("sequence", sequence),
@@ -165,9 +196,13 @@ def sign_voucher_transfer(
     sub_agent_pubkey: bytes,
     cap_sompi: int,
     aux: bytes = bytes(32),
+    mainnet_enabled: bool = False,
 ) -> bytes:
     """Holder signature of a transfer (agent SDK / tests helper; the gateway holds no agent keys)."""
-    return sign_schnorr(transfer_digest(network, covenant_id, holder_pubkey, sub_agent_pubkey, cap_sompi), secret, aux)
+    digest = transfer_digest(
+        network, covenant_id, holder_pubkey, sub_agent_pubkey, cap_sompi, mainnet_enabled=mainnet_enabled
+    )
+    return sign_schnorr(digest, secret, aux)
 
 
 def sign_voucher_redemption(
@@ -179,9 +214,13 @@ def sign_voucher_redemption(
     sequence: int,
     amount_sompi: int,
     aux: bytes = bytes(32),
+    mainnet_enabled: bool = False,
 ) -> bytes:
     """Redeemer signature of a redemption (agent SDK / tests helper)."""
-    return sign_schnorr(redemption_digest(network, covenant_id, redeemer_pubkey, sequence, amount_sompi), secret, aux)
+    digest = redemption_digest(
+        network, covenant_id, redeemer_pubkey, sequence, amount_sompi, mainnet_enabled=mainnet_enabled
+    )
+    return sign_schnorr(digest, secret, aux)
 
 
 @dataclass(frozen=True, slots=True)
@@ -218,9 +257,10 @@ def verify_voucher_transfer(
     cap_sompi: int,
     signature: bytes,
     voucher_value_sompi: int | None = None,
+    mainnet_enabled: bool = False,
 ) -> VoucherTransfer:
     """Check a holder -> sub-agent delegation as `redeem_delegated` would; raises `CovenantError`."""
-    net = require_tn10(network)
+    net = require_network(network, mainnet_enabled=mainnet_enabled)
     cov = require_covenant_id(covenant_id)
     holder = require_xonly_pubkey("holder_pubkey", holder_pubkey)
     sub_agent = require_xonly_pubkey("sub_agent_pubkey", sub_agent_pubkey)
@@ -232,7 +272,7 @@ def verify_voucher_transfer(
         raise CovenantError("below_min_out", "cap is too small to ever redeem (seller output < MIN_OUT after fee)")
     if voucher_value_sompi is not None and cap > require_int("voucher_value_sompi", voucher_value_sompi, minimum=1):
         raise CovenantError("over_capacity", "cap exceeds the voucher UTXO value")
-    digest = transfer_digest(net, cov, holder, sub_agent, cap)
+    digest = transfer_digest(net, cov, holder, sub_agent, cap, mainnet_enabled=mainnet_enabled)
     if not schnorr_ok(digest, holder, sig):
         raise CovenantError("bad_signature", "transfer signature does not verify under the holder key")
     return VoucherTransfer(cov, holder, sub_agent, cap, sig, digest)
@@ -253,6 +293,7 @@ def verify_voucher_redemption(
     previous_sequence: int | None = None,
     previous_amount_sompi: int = 0,
     active_redeemer_pubkey: bytes | str | None = None,
+    mainnet_enabled: bool = False,
 ) -> VoucherRedemption:
     """Check a redemption as `redeem` (redeemer == holder) or `redeem_delegated` (a verified `transfer` to
     the redeemer, `amount <= cap`) would; raises `CovenantError` on any mismatch.
@@ -260,7 +301,7 @@ def verify_voucher_redemption(
     `active_redeemer_pubkey`: the one redeemer the gateway has bound to this voucher (single active redeemer
     invariant). When set, any other redeemer is rejected with `redeemer_mismatch`.
     """
-    net = require_tn10(network)
+    net = require_network(network, mainnet_enabled=mainnet_enabled)
     cov = require_covenant_id(covenant_id)
     holder = require_xonly_pubkey("holder_pubkey", holder_pubkey)
     redeemer = require_xonly_pubkey("redeemer_pubkey", redeemer_pubkey)
@@ -280,6 +321,7 @@ def verify_voucher_redemption(
         # Re-verify so a hand-built VoucherTransfer cannot bypass the holder signature.
         verify_voucher_transfer(
             network=net,
+            mainnet_enabled=mainnet_enabled,
             covenant_id=cov,
             holder_pubkey=holder,
             sub_agent_pubkey=redeemer,
@@ -295,7 +337,7 @@ def verify_voucher_redemption(
     if amount < require_int("previous_amount_sompi", previous_amount_sompi):
         raise CovenantError("amount_decreased", "amount_sompi must not decrease")
     figures = settlement_figures(amount, voucher_value_sompi, max_miner_fee)
-    digest = redemption_digest(net, cov, redeemer, seq, amount)
+    digest = redemption_digest(net, cov, redeemer, seq, amount, mainnet_enabled=mainnet_enabled)
     if not schnorr_ok(digest, redeemer, sig):
         raise CovenantError("bad_signature", "redemption signature does not verify under the redeemer key")
     return VoucherRedemption(cov, redeemer, delegated, seq, amount, digest, figures)

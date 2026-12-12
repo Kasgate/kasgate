@@ -213,12 +213,20 @@ def create_app() -> FastAPI:
         except Exception:
             logger.warning("health check: redis unreachable", exc_info=True)
         rpc_ok = kaspa_engine.is_connected()
+        # Node handshake (get_server_info): network guard + sync state; None = unknown / not connected yet.
+        node_network_ok = kaspa_engine.node_network_ok if rpc_ok else None
+        node_synced = kaspa_engine.node_synced if rpc_ok else None
+        virtual_daa_score = kaspa_engine.node_virtual_daa_score if rpc_ok else None
+        node_ok = node_network_ok is not False and node_synced is not False
         return HealthStatus(
-            status="ok" if database_ok and redis_ok and rpc_ok else "degraded",
+            status="ok" if database_ok and redis_ok and rpc_ok and node_ok else "degraded",
             network=settings.kaspa_network,
             database=database_ok,
             redis=redis_ok,
             kaspa_rpc=rpc_ok,
+            node_network_ok=node_network_ok,
+            node_synced=node_synced,
+            virtual_daa_score=virtual_daa_score,
         )
 
     return app

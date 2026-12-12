@@ -464,12 +464,47 @@ async def test_healthz_reports_dependencies(client: httpx.AsyncClient, seeded: S
         "database": True,
         "redis": True,
         "kaspa_rpc": True,
+        "node_network_ok": None,
+        "node_synced": None,
+        "virtual_daa_score": None,
     }
     monkeypatch.setattr(main.kaspa_engine, "is_connected", lambda: False)
     degraded = await client.get("/healthz")
     assert degraded.status_code == 200
     assert degraded.json()["status"] == "degraded"
     assert degraded.json()["kaspa_rpc"] is False
+
+
+async def test_healthz_reports_node_network_and_sync(client: httpx.AsyncClient, seeded: Seed, monkeypatch: Any) -> None:
+    """Wave 4A: node handshake fields (get_server_info) next to every existing field; unsynced degrades."""
+    from app import main
+
+    engine = main.kaspa_engine
+    monkeypatch.setattr(engine, "is_connected", lambda: True)
+    monkeypatch.setattr(engine, "node_network_ok", True)
+    monkeypatch.setattr(engine, "node_synced", True)
+    monkeypatch.setattr(engine, "node_virtual_daa_score", 987_654_321)
+    synced = (await client.get("/healthz")).json()
+    assert synced == {
+        "status": "ok",
+        "network": "kaspa:testnet-10",
+        "database": True,
+        "redis": True,
+        "kaspa_rpc": True,
+        "node_network_ok": True,
+        "node_synced": True,
+        "virtual_daa_score": 987_654_321,
+    }
+    monkeypatch.setattr(engine, "node_synced", False)
+    syncing = (await client.get("/healthz")).json()
+    assert (syncing["status"], syncing["node_synced"], syncing["kaspa_rpc"]) == ("degraded", False, True)
+    monkeypatch.setattr(engine, "node_synced", True)
+    monkeypatch.setattr(engine, "node_network_ok", False)
+    assert (await client.get("/healthz")).json()["status"] == "degraded"
+    # Not connected: stale node state is never reported.
+    monkeypatch.setattr(engine, "is_connected", lambda: False)
+    down = (await client.get("/healthz")).json()
+    assert (down["node_network_ok"], down["node_synced"], down["virtual_daa_score"]) == (None, None, None)
 
 
 async def test_cors_exposes_payment_headers(client: httpx.AsyncClient, seeded: Seed) -> None:

@@ -4330,6 +4330,21 @@ components:
           type: boolean
         kaspa_rpc:
           type: boolean
+        node_network_ok:
+          type:
+          - boolean
+          - 'null'
+          description: The node's get_server_info networkId equals KASPA_NETWORK (null while not connected or unknown).
+        node_synced:
+          type:
+          - boolean
+          - 'null'
+          description: The node's get_server_info isSynced (null while not connected or unknown); false degrades status.
+        virtual_daa_score:
+          type:
+          - integer
+          - 'null'
+          description: The node's virtual DAA score at the last handshake or health poll (null while unknown).
       type: object
       required:
       - status

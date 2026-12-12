@@ -2,6 +2,10 @@
 
 The gateway compiles the same `channel.sil` the buyer SDK compiles, with the same constructor arguments, and requires
 the funding output's script public key to match byte for byte. It never builds, signs or submits a transaction.
+
+Wave 4A: the compile / address helpers take the 1-byte network (`NETWORK_BYTE` 0x02 testnet-10 by default,
+`MAINNET_NETWORK_BYTE` 0x01 for offline mainnet vectors). Runtime use of mainnet is gated in `app.channels.params`.
+The pinned `channel.sil` (and its 1.5% / 0.2 KAS fee constants) is the same on both networks.
 """
 
 import hashlib
@@ -21,6 +25,12 @@ COMPILER_VERSION: Final = "kaspa==2.1.0 bundled SilverScript (byte-identical to 
 NETWORK_ID: Final = "kaspa:testnet-10"
 ADDRESS_PREFIX: Final = "kaspatest"
 NETWORK_BYTE: Final = 0x02
+MAINNET_NETWORK_ID: Final = "kaspa:mainnet"
+MAINNET_ADDRESS_PREFIX: Final = "kaspa"
+MAINNET_NETWORK_BYTE: Final = 0x01
+ADDRESS_PREFIX_BY_NETWORK_BYTE: Final = {NETWORK_BYTE: ADDRESS_PREFIX, MAINNET_NETWORK_BYTE: MAINNET_ADDRESS_PREFIX}
+NETWORK_BYTE_BY_ID: Final = {NETWORK_ID: NETWORK_BYTE, MAINNET_NETWORK_ID: MAINNET_NETWORK_BYTE}
+_SDK_NETWORK_BY_BYTE: Final = {NETWORK_BYTE: "testnet", MAINNET_NETWORK_BYTE: "mainnet"}
 TIMEOUT_DAA: Final = 864_000
 SAFETY_MARGIN_DAA: Final = 36_000
 MIN_CAPACITY_SOMPI: Final = 500_000_000
@@ -45,6 +55,13 @@ def as_binary(data: bytes) -> "Binary":
     return cast("Binary", data)
 
 
+def require_channel_network(network: object) -> int:
+    """The channel network byte: 0x02 (testnet-10) or 0x01 (mainnet); `ValueError` for anything else (incl. bool)."""
+    if isinstance(network, bool) or not isinstance(network, int) or network not in _SDK_NETWORK_BY_BYTE:
+        raise ValueError("channel network must be 0x02 (testnet-10) or 0x01 (mainnet)")
+    return network
+
+
 def script_public_key_bytes(address: str) -> bytes:
     """Serialized script public key (u16 big-endian version || script) of a Kaspa address."""
     spk = pay_to_address_script(Address(address))
@@ -52,13 +69,15 @@ def script_public_key_bytes(address: str) -> bytes:
 
 
 @lru_cache(maxsize=1024)
-def redeem_script(buyer_pubkey: bytes, merchant_pubkey: bytes, treasury_address: str, timeout_daa: int) -> bytes:
+def redeem_script(
+    buyer_pubkey: bytes, merchant_pubkey: bytes, treasury_address: str, timeout_daa: int, network: int = NETWORK_BYTE
+) -> bytes:
     """Channel redeem script for one (buyer, merchant) pair; argument order matches `channel.sil`."""
     constructor = [
         buyer_pubkey,
         merchant_pubkey,
         script_public_key_bytes(treasury_address),
-        bytes([NETWORK_BYTE]),
+        bytes([require_channel_network(network)]),
         timeout_daa,
         MAX_MINER_FEE_SOMPI,
     ]
@@ -70,9 +89,11 @@ def p2sh_script_public_key(redeem: bytes) -> bytes:
     return int(spk.version).to_bytes(2, "big") + bytes.fromhex(str(spk.script))
 
 
-def p2sh_address(redeem: bytes) -> str:
+def p2sh_address(redeem: bytes, network: int = NETWORK_BYTE) -> str:
+    """P2SH address of `redeem`: `kaspatest:` for 0x02 (default), `kaspa:` for 0x01."""
     spk = ScriptBuilder.from_script(as_binary(redeem)).create_pay_to_script_hash_script()
-    return str(address_from_script_public_key(spk, "testnet").to_string())
+    sdk_network = _SDK_NETWORK_BY_BYTE[require_channel_network(network)]
+    return str(address_from_script_public_key(spk, sdk_network).to_string())
 
 
 def _check_dispatch_tags() -> None:

@@ -15,11 +15,14 @@ Every crypto and settlement rule comes from app.covenants (one source of truth):
 network="kaspa:testnet-10" off the event loop, and a CovenantError is mapped to an HTTP status (bad_signature 401,
 wrong_network 403, ordering conflicts 409, everything else 422). Any other exception is a real 500.
 
-Every endpoint is testnet-10 only (403 "covenants_testnet_only"), answers Cache-Control: no-store, and fails closed with
+Every endpoint is testnet-10 only (403 "covenants_testnet_only"): Wave 4A parameterizes the router by network, but a
+mainnet gateway is refused with the same 403 unless the explicit runtime opt-in is on (`covenants_mainnet_enabled` /
+KASGATE_MAINNET_COVENANTS_ENABLED, default off; see app.covenants._common). Every endpoint answers
+Cache-Control: no-store, and fails closed with
 503 "redis_unavailable" when Redis is unavailable. Every Redis key the router writes carries a bounded TTL.
 
-Registration digests (this module; same BIP-340 tagged-hash construction SHA256(TH || TH || 0x02 || ...) as the
-contracts, integers u64 little-endian):
+Registration digests (this module; same BIP-340 tagged-hash construction SHA256(TH || TH || network || ...) as the
+contracts, network 0x02 on testnet-10 / 0x01 on mainnet, integers u64 little-endian):
 - KasGate-Streaming-Vault-Register-v1: cov_id, buyer, seller, capacity_sompi (signed by the buyer)
 - KasGate-Node-Stake-Register-v1: cov_id, node, stake_sompi, unbond_age_daa (pinned), len(slug), slug (by the node)
 - KasGate-Compute-Voucher-Issue-v1: cov_id, issuer, holder, seller, amount_sompi, expiry_age_daa (pinned) (by issuer)
@@ -54,6 +57,8 @@ logger = logging.getLogger("kasgate.covenants")
 
 COVENANTS_NETWORK: Final = "kaspa:testnet-10"
 NETWORK_BYTE: Final = b"\x02"
+CovenantsNetworkId = Literal["kaspa:testnet-10", "kaspa:mainnet"]
+_NETWORKS_BY_ID: Final = {net.network_id: net for net in cov.NETWORKS}
 
 MIN_STREAMING_CAPACITY_SOMPI: Final = 500_000_000
 MIN_VOUCHER_SOMPI: Final = 2 * cov.MIN_OUT
@@ -108,17 +113,21 @@ def _u64(value: int) -> bytes:
     return struct.pack("<Q", value)
 
 
-def _digest(tag: str, *parts: bytes) -> bytes:
-    return tagged_hash(tag, NETWORK_BYTE + b"".join(parts))
+def _digest(tag: str, *parts: bytes, network: bytes = NETWORK_BYTE) -> bytes:
+    return tagged_hash(tag, network + b"".join(parts))
 
 
 def registration_digest_streaming(
-    covenant_id: bytes, buyer_pubkey: bytes, seller_pubkey: bytes, capacity_sompi: int
+    covenant_id: bytes, buyer_pubkey: bytes, seller_pubkey: bytes, capacity_sompi: int, *, network: bytes = NETWORK_BYTE
 ) -> bytes:
-    return _digest(TAG_REGISTER_STREAMING, covenant_id, buyer_pubkey, seller_pubkey, _u64(capacity_sompi))
+    return _digest(
+        TAG_REGISTER_STREAMING, covenant_id, buyer_pubkey, seller_pubkey, _u64(capacity_sompi), network=network
+    )
 
 
-def registration_digest_staking(covenant_id: bytes, node_pubkey: bytes, node_slug: str, stake_sompi: int) -> bytes:
+def registration_digest_staking(
+    covenant_id: bytes, node_pubkey: bytes, node_slug: str, stake_sompi: int, *, network: bytes = NETWORK_BYTE
+) -> bytes:
     slug = node_slug.encode("utf-8")
     return _digest(
         TAG_REGISTER_STAKING,
@@ -128,11 +137,18 @@ def registration_digest_staking(covenant_id: bytes, node_pubkey: bytes, node_slu
         _u64(cov.UNBOND_AGE_DAA),
         _u64(len(slug)),
         slug,
+        network=network,
     )
 
 
 def registration_digest_voucher(
-    covenant_id: bytes, issuer_pubkey: bytes, holder_pubkey: bytes, seller_pubkey: bytes, amount_sompi: int
+    covenant_id: bytes,
+    issuer_pubkey: bytes,
+    holder_pubkey: bytes,
+    seller_pubkey: bytes,
+    amount_sompi: int,
+    *,
+    network: bytes = NETWORK_BYTE,
 ) -> bytes:
     return _digest(
         TAG_ISSUE_VOUCHER,
@@ -142,6 +158,7 @@ def registration_digest_voucher(
         seller_pubkey,
         _u64(amount_sompi),
         _u64(cov.EXPIRY_AGE_DAA),
+        network=network,
     )
 
 
@@ -150,6 +167,11 @@ def registration_digest_voucher(
 
 def get_covenants_network() -> str:
     return get_settings().kaspa_network
+
+
+def get_covenants_mainnet_enabled() -> bool:
+    """Runtime mainnet opt-in (default False until cutover); config.py is untouched, see cov.mainnet_runtime_enabled."""
+    return cov.mainnet_runtime_enabled()
 
 
 def get_covenants_treasury() -> str:
@@ -235,18 +257,45 @@ class CovenantRoute(APIRoute):
         return handler
 
 
-async def require_testnet(network: Annotated[str, Depends(get_covenants_network)]) -> None:
-    if network != COVENANTS_NETWORK:
+async def require_covenants_network(
+    network: Annotated[str, Depends(get_covenants_network)],
+    mainnet_enabled: Annotated[bool, Depends(get_covenants_mainnet_enabled)],
+) -> cov.CovenantNetwork:
+    """The network this gateway serves covenants on: testnet-10, or mainnet only behind the explicit runtime opt-in."""
+    net = _NETWORKS_BY_ID.get(network)
+    if net is None:
         raise CovenantApiError(
             403, "covenants_testnet_only", "KasGate covenants are available on kaspa:testnet-10 only"
         )
+    if net.is_mainnet and mainnet_enabled is not True:
+        raise CovenantApiError(
+            403,
+            "covenants_testnet_only",
+            "KasGate covenants are available on kaspa:testnet-10 only (mainnet is disabled until cutover)",
+        )
+    return net
+
+
+require_testnet = require_covenants_network
+"""Backwards-compatible name of the router-wide network gate."""
+CovenantNet = Annotated[cov.CovenantNetwork, Depends(require_covenants_network)]
+
+
+def _gate(net: cov.CovenantNetwork) -> dict[str, Any]:
+    """Network kwargs for every app.covenants call (the router gate above already enforced the mainnet opt-in)."""
+    return {"network": net.network_id, "mainnet_enabled": net.is_mainnet}
+
+
+def _require_record_network(record_network: str, net: cov.CovenantNetwork) -> None:
+    if record_network != net.network_id:
+        raise CovenantApiError(409, "network_mismatch", "this record was registered on another network")
 
 
 router = APIRouter(
     prefix="/v1/covenants",
     tags=["covenants"],
     route_class=CovenantRoute,
-    dependencies=[Depends(require_testnet)],
+    dependencies=[Depends(require_covenants_network)],
 )
 write_limit = Depends(limit_by_ip(RATE_LIMIT_COVENANTS_WRITE))
 read_limit = Depends(limit_by_ip(RATE_LIMIT_COVENANTS_READ))
@@ -386,7 +435,7 @@ class CloseFigures(_State):
 
 class StreamingVault(_State):
     vault_id: str
-    network: Literal["kaspa:testnet-10"] = COVENANTS_NETWORK
+    network: CovenantsNetworkId = COVENANTS_NETWORK
     asset: Literal["KAS"] = "KAS"
     kind: Literal["streaming"] = "streaming"
     status: Literal["active"] = "active"
@@ -423,7 +472,7 @@ class FraudProof(_State):
 
 class StakingVault(_State):
     vault_id: str
-    network: Literal["kaspa:testnet-10"] = COVENANTS_NETWORK
+    network: CovenantsNetworkId = COVENANTS_NETWORK
     asset: Literal["KAS"] = "KAS"
     kind: Literal["staking"] = "staking"
     # "spent": the funding outpoint left the node's UTXO index (unbonded, slashed or otherwise spent); never listed.
@@ -470,7 +519,7 @@ class Redemption(_State):
 
 class Voucher(_State):
     voucher_id: str
-    network: Literal["kaspa:testnet-10"] = COVENANTS_NETWORK
+    network: CovenantsNetworkId = COVENANTS_NETWORK
     asset: Literal["KAS"] = "KAS"
     kind: Literal["voucher"] = "voucher"
     voucher_model: Literal["covenant-bound-kas"] = "covenant-bound-kas"
@@ -699,14 +748,14 @@ def _ordered(pin: cov.ContractPin, wanted: tuple[str, ...]) -> list[str]:
 
 
 @router.get("/params", dependencies=[Depends(params_read_limit)])
-async def covenant_params(treasury: Annotated[str, Depends(get_covenants_treasury)]) -> JSONResponse:
-    params = cov.get_covenant_params()
+async def covenant_params(treasury: Annotated[str, Depends(get_covenants_treasury)], net: CovenantNet) -> JSONResponse:
+    params = cov.get_covenant_params(**_gate(net))
     stream_pin, stake_pin, voucher_pin = params.streaming_vault, params.node_staking_vault, params.compute_voucher
-    slash_spk = await _crypto(cov.tn10_slash_script_public_key, address=treasury)
+    slash_spk = await _crypto(cov.slash_script_public_key, address=treasury, **_gate(net))
     return JSONResponse(
         content={
-            "network": COVENANTS_NETWORK,
-            "mainnet_enabled": False,
+            "network": net.network_id,
+            "mainnet_enabled": net.is_mainnet,
             "asset": "KAS",
             "network_byte": params.network_byte,
             "address_prefix": params.address_prefix,
@@ -775,6 +824,7 @@ async def streaming_register(
     request: Request,
     redis: Annotated[Redis, Depends(get_redis)],
     treasury: Annotated[str, Depends(get_covenants_treasury)],
+    net: CovenantNet,
 ) -> JSONResponse:
     body = await parse_body(request, StreamingRegisterRequest)
     covenant_id = _covenant_id(body.covenant_id)
@@ -785,12 +835,16 @@ async def streaming_register(
     buyer, seller = _b(body.buyer_pubkey), _b(body.seller_pubkey)
     # Raises same_party for buyer == seller; the SPK is what the funding output must carry.
     spk = await _crypto(
-        cov.streaming_vault_script_public_key, buyer_pubkey=buyer, seller_pubkey=seller, treasury_address=treasury
+        cov.streaming_vault_script_public_key,
+        buyer_pubkey=buyer,
+        seller_pubkey=seller,
+        treasury_address=treasury,
+        **_gate(net),
     )
     address = await _crypto(
-        cov.streaming_vault_address, buyer_pubkey=buyer, seller_pubkey=seller, treasury_address=treasury
+        cov.streaming_vault_address, buyer_pubkey=buyer, seller_pubkey=seller, treasury_address=treasury, **_gate(net)
     )
-    digest = registration_digest_streaming(covenant_id, buyer, seller, body.capacity_sompi)
+    digest = registration_digest_streaming(covenant_id, buyer, seller, body.capacity_sompi, network=net.network_byte)
     await asyncio.to_thread(_require_signature, digest, body.buyer_pubkey, body.buyer_sig, "buyer_sig registration")
     vault_id = f"cvs_{secrets.token_hex(16)}"
     expires_at, _ = _expiry(RECORD_TTL_SECONDS)
@@ -802,6 +856,7 @@ async def streaming_register(
         seller_pubkey=body.seller_pubkey,
         capacity_sompi=body.capacity_sompi,
         buyer_sig=body.buyer_sig,
+        network=net.network_id,
         vault_address=address,
         script_public_key=spk.hex(),
         timeout_age_daa=cov.STREAMING_TIMEOUT_AGE_DAA,
@@ -824,6 +879,7 @@ async def streaming_batch(
     vault_id: str,
     request: Request,
     redis: Annotated[Redis, Depends(get_redis)],
+    net: CovenantNet,
 ) -> JSONResponse:
     _valid_id(_STREAMING_ID_RE, vault_id, "vault")
     body = await parse_body(request, StreamingBatchRequest)
@@ -832,11 +888,12 @@ async def streaming_batch(
         vault = await _load(redis, key, StreamingVault)
         if vault is None:
             raise _not_found("vault")
+        _require_record_network(vault.network, net)
         if body.batch_calls < vault.last_batch_calls:
             raise CovenantApiError(409, "batch_calls_decreased", "batch_calls must not decrease")
         verified = await _crypto(
             cov.verify_streaming_batch_voucher,
-            network=COVENANTS_NETWORK,
+            **_gate(net),
             covenant_id=_b(vault.covenant_id),
             buyer_pubkey=_b(vault.buyer_pubkey),
             sequence=body.sequence,
@@ -968,6 +1025,7 @@ async def staking_register(
     redis: Annotated[Redis, Depends(get_redis)],
     treasury: Annotated[str, Depends(get_covenants_treasury)],
     utxo_index: Annotated[UtxoIndex | None, Depends(get_covenants_utxo_index)],
+    net: CovenantNet,
 ) -> JSONResponse:
     body = await parse_body(request, StakingRegisterRequest)
     covenant_id = _covenant_id(body.covenant_id)
@@ -981,12 +1039,12 @@ async def staking_register(
         raise CovenantApiError(422, "invalid_request", "funding_txid and funding_index go together")
     node = _b(body.node_pubkey)
     # The canonical TN10 slash destination is the gateway treasury; the node may never pay itself (self_slash_spk).
-    slash_spk = await _crypto(cov.tn10_slash_script_public_key, address=treasury)
+    slash_spk = await _crypto(cov.slash_script_public_key, address=treasury, **_gate(net))
     cov.validate_slash_spk(slash_spk, node_pubkey=node, canonical_treasury_spk=slash_spk)
     # Funding always uses state ACTIVE (init_state 0) and the pinned UNBOND_AGE_DAA / MIN_STAKE_SOMPI.
-    spk = await _crypto(cov.staking_vault_script_public_key, node_pubkey=node, slash_address=treasury)
-    address = await _crypto(cov.staking_vault_address, node_pubkey=node, slash_address=treasury)
-    digest = registration_digest_staking(covenant_id, node, body.node_slug, body.stake_sompi)
+    spk = await _crypto(cov.staking_vault_script_public_key, node_pubkey=node, slash_address=treasury, **_gate(net))
+    address = await _crypto(cov.staking_vault_address, node_pubkey=node, slash_address=treasury, **_gate(net))
+    digest = registration_digest_staking(covenant_id, node, body.node_slug, body.stake_sompi, network=net.network_byte)
     await asyncio.to_thread(_require_signature, digest, body.node_pubkey, body.node_sig, "node_sig registration")
     verified = body.funding_txid is not None and body.funding_index is not None
     if body.funding_txid is not None and body.funding_index is not None:
@@ -1004,6 +1062,7 @@ async def staking_register(
     expires_at, score = _expiry(ttl)
     now = _iso(_now())
     vault = StakingVault(
+        network=net.network_id,
         vault_id=vault_id,
         covenant_id=body.covenant_id,
         node_pubkey=body.node_pubkey,
@@ -1058,6 +1117,7 @@ async def staking_slash_proof(
     redis: Annotated[Redis, Depends(get_redis)],
     treasury: Annotated[str, Depends(get_covenants_treasury)],
     node: Annotated[UtxoIndex | None, Depends(get_covenants_utxo_index)],
+    net: CovenantNet,
 ) -> JSONResponse:
     """Permissionless: anyone may submit two different payloads for one epoch that the node signed."""
     _valid_id(_STAKING_ID_RE, vault_id, "vault")
@@ -1073,7 +1133,8 @@ async def staking_slash_proof(
         existing = await _refresh_liveness(redis, node, existing)
         if existing.status == "spent":
             raise CovenantApiError(409, "vault_spent", "this staking vault's funding output is already spent")
-    expected_slash_spk = await _crypto(cov.tn10_slash_script_public_key, address=treasury)
+    _require_record_network(existing.network, net)
+    expected_slash_spk = await _crypto(cov.slash_script_public_key, address=treasury, **_gate(net))
     async with exclusive(redis, f"staking:{vault_id}"):
         vault = await _load(redis, key, StakingVault)
         if vault is None:
@@ -1086,7 +1147,7 @@ async def staking_slash_proof(
             raise CovenantApiError(409, "funding_unverified", "this staking vault's funding was never verified")
         proof = await _crypto(
             cov.verify_equivocation_proof,
-            network=COVENANTS_NETWORK,
+            **_gate(net),
             covenant_id=_b(vault.covenant_id),
             node_pubkey=_b(vault.node_pubkey),
             epoch_hash=_b(body.epoch_hash),
@@ -1200,6 +1261,7 @@ async def voucher_issue(
     request: Request,
     redis: Annotated[Redis, Depends(get_redis)],
     treasury: Annotated[str, Depends(get_covenants_treasury)],
+    net: CovenantNet,
 ) -> JSONResponse:
     body = await parse_body(request, VoucherIssueRequest)
     covenant_id = _covenant_id(body.covenant_id)
@@ -1209,15 +1271,24 @@ async def voucher_issue(
     cov.settlement_figures(body.amount_sompi, body.amount_sompi)
     holder, seller = _b(body.holder_pubkey), _b(body.seller_pubkey)
     spk = await _crypto(
-        cov.voucher_script_public_key, holder_pubkey=holder, seller_pubkey=seller, treasury_address=treasury
+        cov.voucher_script_public_key,
+        holder_pubkey=holder,
+        seller_pubkey=seller,
+        treasury_address=treasury,
+        **_gate(net),
     )
-    address = await _crypto(cov.voucher_address, holder_pubkey=holder, seller_pubkey=seller, treasury_address=treasury)
-    digest = registration_digest_voucher(covenant_id, _b(body.issuer_pubkey), holder, seller, body.amount_sompi)
+    address = await _crypto(
+        cov.voucher_address, holder_pubkey=holder, seller_pubkey=seller, treasury_address=treasury, **_gate(net)
+    )
+    digest = registration_digest_voucher(
+        covenant_id, _b(body.issuer_pubkey), holder, seller, body.amount_sompi, network=net.network_byte
+    )
     await asyncio.to_thread(_require_signature, digest, body.issuer_pubkey, body.issuer_sig, "issuer_sig")
     voucher_id = f"cvv_{secrets.token_hex(16)}"
     expires_at, _ = _expiry(RECORD_TTL_SECONDS)
     now = _iso(_now())
     voucher = Voucher(
+        network=net.network_id,
         voucher_id=voucher_id,
         covenant_id=body.covenant_id,
         issuer_pubkey=body.issuer_pubkey,
@@ -1252,6 +1323,7 @@ async def voucher_transfer(
     voucher_id: str,
     request: Request,
     redis: Annotated[Redis, Depends(get_redis)],
+    net: CovenantNet,
 ) -> JSONResponse:
     """Single delegation: the holder delegates up to cap_sompi to exactly one sub-agent, once."""
     _valid_id(_VOUCHER_ID_RE, voucher_id, "voucher")
@@ -1261,13 +1333,14 @@ async def voucher_transfer(
         voucher = await _load(redis, key, Voucher)
         if voucher is None:
             raise _not_found("voucher")
+        _require_record_network(voucher.network, net)
         if voucher.status != "active":
             raise _not_active()
         if voucher.delegation is not None:
             raise CovenantApiError(409, "already_delegated", "this voucher is already delegated to a sub-agent")
         transfer = await _crypto(
             cov.verify_voucher_transfer,
-            network=COVENANTS_NETWORK,
+            **_gate(net),
             covenant_id=_b(voucher.covenant_id),
             holder_pubkey=_b(voucher.holder_pubkey),
             sub_agent_pubkey=_b(body.sub_agent_pubkey),
@@ -1294,6 +1367,7 @@ async def voucher_redeem(
     voucher_id: str,
     request: Request,
     redis: Annotated[Redis, Depends(get_redis)],
+    net: CovenantNet,
 ) -> JSONResponse:
     """Single spend by the one active redeemer (the sub-agent when delegated, otherwise the holder)."""
     _valid_id(_VOUCHER_ID_RE, voucher_id, "voucher")
@@ -1303,6 +1377,7 @@ async def voucher_redeem(
         voucher = await _load(redis, key, Voucher)
         if voucher is None:
             raise _not_found("voucher")
+        _require_record_network(voucher.network, net)
         if voucher.status != "active":
             raise _not_active()
         covenant_id = _b(voucher.covenant_id)
@@ -1320,7 +1395,7 @@ async def voucher_redeem(
             )
         redemption = await _crypto(
             cov.verify_voucher_redemption,
-            network=COVENANTS_NETWORK,
+            **_gate(net),
             covenant_id=covenant_id,
             holder_pubkey=holder,
             redeemer_pubkey=_b(body.redeemer_pubkey),

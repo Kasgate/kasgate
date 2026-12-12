@@ -112,6 +112,7 @@ NETWORK_TYPE_BY_CONFIG: Final[dict[str, str]] = {
 }
 
 NATIVE_SUBNETWORK_ID: Final[str] = "0" * 40
+NETWORK_ID_PREFIX: Final[str] = "kaspa:"
 TX_ID_PATTERN: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{64}")
 HEX_PATTERN: Final[re.Pattern[str]] = re.compile(r"(?:[0-9a-f]{2})*")
 P2PK_SCHNORR_SCRIPT: Final[re.Pattern[str]] = re.compile(r"20([0-9a-f]{64})ac")
@@ -199,6 +200,27 @@ def network_id_for(network: str) -> str:
         return NETWORK_ID_BY_CONFIG[network]
     except KeyError as exc:
         raise ValueError(f"unsupported Kaspa network: {network}") from exc
+
+
+def normalize_node_network_id(value: object) -> str | None:
+    """``networkId`` as a node reports it (``get_server_info``), normalised: lowercase, no ``kaspa:`` prefix.
+
+    ``"testnet-10"`` / ``"kaspa:testnet-10"`` -> ``"testnet-10"``, ``"mainnet"`` / ``"kaspa:mainnet"`` -> ``"mainnet"``.
+    None for anything that is not a non-empty string.
+    """
+    if not isinstance(value, str):
+        return None
+    network = value.strip().lower()
+    network = network.removeprefix(NETWORK_ID_PREFIX)
+    return network or None
+
+
+class NodeNetworkMismatchError(RpcUnavailableError):
+    """The connected node serves another network than ``KASPA_NETWORK``; the connection is refused and dropped.
+
+    A mainnet gateway must never talk to a testnet-10 node or vice versa. ``code`` stays ``rpc_unavailable`` so
+    every caller fails closed exactly as if the node were down.
+    """
 
 
 def rpc_url_for(settings: Settings) -> str | None:
@@ -387,6 +409,13 @@ class KaspaEngine:
         self._settings = settings
         self._network_id = NetworkId(network_id_for(settings.kaspa_network))
         self._network_type = NETWORK_TYPE_BY_CONFIG[settings.kaspa_network]
+        self._expected_node_network = network_id_for(settings.kaspa_network)
+        # Node handshake state (``get_server_info``), refreshed on every connect and by the supervisor's health poll.
+        # None = unknown (never connected, or a client without ``get_server_info``); surfaced by ``/healthz``.
+        self.node_network_ok: bool | None = None
+        self.node_network_id: str | None = None
+        self.node_synced: bool | None = None
+        self.node_virtual_daa_score: int | None = None
         self._client_factory: RpcClientFactory = client_factory or self._default_client_factory
         self._connect_timeout = (
             settings.kaspa_connect_timeout_seconds if connect_timeout_seconds is None else connect_timeout_seconds
@@ -470,19 +499,103 @@ class KaspaEngine:
                     last_error = f"Kaspa node connection failed: {exc}"
                 else:
                     if client.is_connected:
-                        logger.info("connected to Kaspa node on %s", self._settings.kaspa_network)
-                        return client
-                    last_error = "Kaspa node connection could not be established"
+                        try:
+                            await self._check_node(client)
+                        except NodeNetworkMismatchError as exc:
+                            # Hard fail: never keep (or retry into) a connection to a node on the wrong network.
+                            logger.error("refusing Kaspa node connection: %s", exc.message)
+                            self._client = None
+                            await self._disconnect_quietly(client)
+                            raise
+                        except TimeoutError:
+                            last_error = "Kaspa node did not answer get_server_info in time"
+                            await self._disconnect_quietly(client)
+                        except Exception as exc:
+                            last_error = f"Kaspa node get_server_info failed: {exc}"
+                            await self._disconnect_quietly(client)
+                        else:
+                            logger.info("connected to Kaspa node on %s", self._settings.kaspa_network)
+                            return client
+                    else:
+                        last_error = "Kaspa node connection could not be established"
                 logger.warning("Kaspa connect attempt %d/%d failed: %s", attempt + 1, CONNECT_ATTEMPTS, last_error)
                 self._client = None
                 client = None
             raise RpcUnavailableError(last_error)
+
+    async def _check_node(self, client: RpcClientProtocol) -> None:
+        """Network + sync handshake: ``get_server_info`` must report ``networkId`` == ``KASPA_NETWORK``.
+
+        Raises ``NodeNetworkMismatchError`` on a network mismatch (or a missing / malformed ``networkId``), and lets
+        a timeout or RPC error propagate, so an unverified connection is never used. A client without
+        ``get_server_info`` (test doubles only; ``kaspa.RpcClient`` always has it) leaves the state unknown.
+        """
+        get_server_info = getattr(client, "get_server_info", None)
+        if get_server_info is None or not callable(get_server_info):
+            self.node_network_ok = None
+            self.node_network_id = None
+            self.node_synced = None
+            self.node_virtual_daa_score = None
+            return
+        info = _as_dict(await asyncio.wait_for(get_server_info(), self._rpc_timeout))
+        self._apply_server_info(info)
+
+    def _apply_server_info(self, info: dict[str, Any]) -> None:
+        reported = normalize_node_network_id(info.get("networkId"))
+        self.node_network_id = reported
+        if reported != self._expected_node_network:
+            self.node_network_ok = False
+            self.node_synced = None
+            self.node_virtual_daa_score = None
+            raise NodeNetworkMismatchError(
+                f"Kaspa node reports network {reported or 'unknown'!r} but KASPA_NETWORK is "
+                f"{self._settings.kaspa_network} ({self._expected_node_network})"
+            )
+        self.node_network_ok = True
+        synced = info.get("isSynced")
+        self.node_synced = synced if isinstance(synced, bool) else None
+        score = info.get("virtualDaaScore")
+        valid_score = isinstance(score, int) and not isinstance(score, bool) and score >= 0
+        self.node_virtual_daa_score = score if valid_score else None
+
+    async def refresh_node_status(self) -> None:
+        """Re-run the network / sync handshake on the live connection (supervisor health poll).
+
+        A network mismatch drops the client (the supervisor then keeps refusing to reconnect); any other failure
+        keeps the connection and marks the sync state unknown.
+        """
+        client = self._client
+        if client is None or not client.is_connected:
+            return
+        try:
+            await self._check_node(client)
+        except NodeNetworkMismatchError as exc:
+            logger.error("dropping Kaspa node connection: %s", exc.message)
+            await self._drop_client()
+        except Exception as exc:
+            logger.warning("Kaspa node status poll failed: %s", exc)
+            self.node_synced = None
+
+    def node_status(self) -> dict[str, Any]:
+        """Last known node handshake state for ``/healthz``: network check, sync flag and virtual DAA score."""
+        return {
+            "node_network_ok": self.node_network_ok,
+            "node_synced": self.node_synced,
+            "virtual_daa_score": self.node_virtual_daa_score,
+        }
+
+    async def _disconnect_quietly(self, client: RpcClientProtocol) -> None:
+        try:
+            await asyncio.wait_for(client.disconnect(), self._rpc_timeout)
+        except Exception as exc:
+            logger.debug("ignoring disconnect error after a failed node handshake: %s", exc)
 
     async def _supervise(self) -> None:
         delay = self._backoff_initial
         while not self._stopping:
             if self.is_connected():
                 delay = self._backoff_initial
+                await self.refresh_node_status()
                 await asyncio.sleep(HEALTH_POLL_SECONDS)
                 continue
             try:
