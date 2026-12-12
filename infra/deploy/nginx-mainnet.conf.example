@@ -49,7 +49,7 @@ upstream kasgate_mainnet_web {
 server {
     listen 443 ssl;
     http2 on;
-    server_name api.kasgate.app;
+    server_name gw.kasgate.app;
 
     ssl_certificate     /etc/ssl/kasgate-mainnet/fullchain.pem;
     ssl_certificate_key /etc/ssl/kasgate-mainnet/privkey.pem;
@@ -122,23 +122,15 @@ server {
 
 server {
     listen 80;
-    server_name api.kasgate.app kasgate.app www.kasgate.app;
+    server_name gw.kasgate.app kasgate.app www.kasgate.app;
     return 301 https://$host$request_uri;
 }
 
-# ---------------------------------------------------------------- cutover redirect (NOT active: kept as a comment)
-# Production domain: kasgate.app. At cutover, and only after Kyle's explicit approval, the old testnet-10 SITE hostname
-# kasgate.dagvault.io gets a 301 to https://kasgate.app. Until then kasgate.dagvault.io and gw-kasgate.dagvault.io stay
-# live and untouched on the testnet-10 stack. That hostname is served through the Cloudflare Tunnel on the dagvault.io
-# zone, so the redirect is normally a Cloudflare Redirect Rule there (301, preserve path and query string) rather than
-# nginx. If it is ever done in nginx, it belongs in a separate server block like this one. Do NOT redirect the testnet
-# gateway hostname gw-kasgate.dagvault.io: a 301 turns POSTs into GETs and breaks the testnet-10 SDK clients.
-#
-# server {
-#     listen 443 ssl;
-#     http2 on;
-#     server_name kasgate.dagvault.io;
-#     ssl_certificate     /etc/ssl/kasgate-dagvault/fullchain.pem;
-#     ssl_certificate_key /etc/ssl/kasgate-dagvault/privkey.pem;
-#     return 301 https://kasgate.app$request_uri;
-# }
+# ---------------------------------------------------------------- hostname layout and cutover (comments only)
+# Mainnet Beta: kasgate.app (web) + gw.kasgate.app (gateway), the server blocks above.
+# TN10 testnet is a SEPARATE stack and is not configured here: testnet.kasgate.app (web) + gw-testnet.kasgate.app
+# (gateway), with gw-kasgate.dagvault.io kept as a live API alias and kasgate.dagvault.io/* 301-redirected to
+# testnet.kasgate.app/*. Those names, and the redirects, live in Cloudflare (Tunnel routes and Redirect Rules).
+# Until cutover, kasgate.app/* is a temporary 302 to testnet.kasgate.app/* in Cloudflare. CUTOVER, only after Kyle's
+# explicit approval: remove that 302 and point kasgate.app + gw.kasgate.app at this stack. There is no extra 301 from
+# kasgate.dagvault.io at cutover: it already redirects to testnet.kasgate.app.

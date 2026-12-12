@@ -236,17 +236,26 @@ It fails closed (exit 1) on any mismatch, unsynced node, missing UTXO index, mal
 1. Waves 4B and 4C merged; ChangeNOW / Changelly partner keys received; the Base and Tron providers chosen.
 2. Fill `infra/.env.mainnet` and keep the pre-flight green (re-run it right before the cutover: public endpoints change).
 3. Live test swap of at most $10 passes.
-4. Kyle gives the explicit mainnet cutover approval. Only then follow [RUNBOOK.md section 8A](RUNBOOK.md#8a-mainnet-beta-pre-staging-option-1-external-rpc) to start the mainnet stack next to the testnet-10 one (distinct ports and project name), point the `kasgate.app` hostnames at it ([section 9.4](#94-production-domain-kasgateapp)) and add the redirect from `kasgate.dagvault.io`.
+4. Kyle gives the explicit mainnet cutover approval. Only then follow [RUNBOOK.md section 8A](RUNBOOK.md#8a-mainnet-beta-pre-staging-option-1-external-rpc) to start the mainnet stack next to the testnet-10 one (distinct ports and project name) and cut over the hostnames ([section 9.4](#94-hostname-layout-kasgateapp)): remove the temporary 302 on `kasgate.app` and point `kasgate.app` + `gw.kasgate.app` at the mainnet stack.
 
-### 9.4 Production domain: `kasgate.app`
+### 9.4 Hostname layout (`kasgate.app`)
 
-Mainnet Beta runs on **`kasgate.app`** (registered on Cloudflare Registrar, so DNS and TLS stay in the same Cloudflare account as the Tunnel). The layout matches [`infra/.env.mainnet.example`](../infra/.env.mainnet.example) and [`infra/deploy/nginx-mainnet.conf.example`](../infra/deploy/nginx-mainnet.conf.example):
+`kasgate.app` is registered on Cloudflare (DNS, TLS and the Tunnel share one account). Approved layout:
 
-| Hostname | Serves | Setting |
-| --- | --- | --- |
-| `https://kasgate.app` (and `https://www.kasgate.app`) | web app | `CORS_ORIGINS`, `KASGATE_PUBLIC_ORIGIN=https://kasgate.app` |
-| `https://api.kasgate.app` | gateway | `PUBLIC_BASE_URL` (it must equal the web build's `NEXT_PUBLIC_GATEWAY_URL` exactly, so rebuild the web image after any change) |
+| Network | Web | Gateway | Notes |
+| --- | --- | --- | --- |
+| **TN10 testnet** (live, rolling out) | `testnet.kasgate.app` | `gw-testnet.kasgate.app` | `gw-kasgate.dagvault.io` stays a live API alias; `kasgate.dagvault.io/*` 301-redirects to `testnet.kasgate.app/*` |
+| **Mainnet Beta** (reserved for cutover) | `kasgate.app` (and `www`) | `gw.kasgate.app` | until cutover `kasgate.app/*` is a **temporary 302** to `testnet.kasgate.app/*` |
 
-`GATEWAY_PUBLIC_HOSTNAMES=["api.kasgate.app","kasgate.app"]` feeds the gateway's self-SSRF guard. `mainnet_strict` rejects placeholder and testnet-10 hostnames, so no `dagvault.io` name may appear in `.env.mainnet`.
+The mainnet side matches [`infra/.env.mainnet.example`](../infra/.env.mainnet.example) and [`infra/deploy/nginx-mainnet.conf.example`](../infra/deploy/nginx-mainnet.conf.example):
 
-**Old testnet-10 hostname.** `kasgate.dagvault.io` (gateway `gw-kasgate.dagvault.io`) stays live and untouched on the testnet-10 stack until Kyle gives the explicit cutover approval. At cutover, and not before, `kasgate.dagvault.io` gets a **301 redirect to `https://kasgate.app`** (path and query preserved), normally as a Cloudflare Redirect Rule on the `dagvault.io` zone; a commented nginx variant is at the end of `nginx-mainnet.conf.example`. We recommend not redirecting `gw-kasgate.dagvault.io`: a 301 turns POSTs into GETs and would break testnet-10 SDK clients that still use it. Nothing in this PR changes DNS, the Tunnel, Cloudflare or the VPS.
+| Setting | Value |
+| --- | --- |
+| `PUBLIC_BASE_URL` | `https://gw.kasgate.app` (must equal the web build's `NEXT_PUBLIC_GATEWAY_URL` exactly, so rebuild the web image after any change) |
+| `CORS_ORIGINS` | `["https://kasgate.app","https://www.kasgate.app"]` |
+| `KASGATE_PUBLIC_ORIGIN` | `https://kasgate.app` |
+| `GATEWAY_PUBLIC_HOSTNAMES` | `["gw.kasgate.app","kasgate.app"]` (feeds the gateway's self-SSRF guard) |
+
+`mainnet_strict` rejects placeholder and `dagvault.io` testnet-10 hostnames; do not put any testnet hostname (`testnet.kasgate.app`, `gw-testnet.kasgate.app`, `dagvault.io`) into `.env.mainnet`.
+
+**Cutover (not started; needs Kyle's explicit approval).** Remove the temporary 302 on `kasgate.app`, then point `kasgate.app` (and `www`) and `gw.kasgate.app` at the mainnet stack. No new redirect from `kasgate.dagvault.io` is needed: it already 301s to `testnet.kasgate.app`, which keeps serving TN10. Cloudflare changes (Tunnel routes, Redirect Rules, DNS) are made by the operator in the Cloudflare dashboard; nothing in this PR changes DNS, the Tunnel, Cloudflare or the VPS.

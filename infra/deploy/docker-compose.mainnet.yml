@@ -16,9 +16,10 @@
 # KASPA_REST_URL, BASE_RPC_URL, TRON_SOLIDITY_URL and TRON_API_KEY reach the gateway through its env_file (below).
 # Before the first start, from any machine that has the env file (read-only; it only probes the external endpoints):
 #   python3 deploy/preflight-mainnet-rpc.py --env-file .env.mainnet
-# Production domain: kasgate.app (site) and api.kasgate.app (gateway); see infra/.env.mainnet.example.
+# Mainnet hostnames: kasgate.app (web) + gw.kasgate.app (gateway); see infra/.env.mainnet.example. TN10 testnet lives on
+# testnet.kasgate.app + gw-testnet.kasgate.app (and the gw-kasgate.dagvault.io alias) and is not touched by this file.
 # NOTHING here is started on the testnet-10 VPS until Kyle gives the explicit mainnet cutover go-ahead; until then
-# kasgate.dagvault.io stays live on testnet-10 (it gets a 301 to https://kasgate.app at cutover).
+# kasgate.app/* is a temporary 302 to testnet.kasgate.app/*.
 
 name: ${COMPOSE_PROJECT_NAME:-kasgate-mainnet}
 
