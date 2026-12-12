@@ -76,16 +76,22 @@ class MockSwapProvider:
         self._sequence = 0
         self._buyer_txids: dict[str, str] = {}
         self._overrides: dict[str, str | None] = {}
+        self._payout_overrides: dict[str, str] = {}
         self.fail_next: Exception | None = None
 
     def bind_buyer_txid(self, swap_order_id: str, buyer_kas_txid: str) -> None:
         """Record the buyer's submitted Kaspa txid: like a real provider's payinHash, the mock then reports
-        `swap_tx_hash == buyer_kas_txid` once it sees the deposit. The first binding wins."""
-        self._buyer_txids.setdefault(swap_order_id, buyer_kas_txid.strip().lower())
+        `swap_tx_hash == buyer_kas_txid` once it sees the deposit. The latest submission wins (an earlier one may have
+        failed verification)."""
+        self._buyer_txids[swap_order_id] = buyer_kas_txid.strip().lower()
 
     def override_payin_hash(self, swap_order_id: str, payin_hash: str | None) -> None:
         """Test hook: report `payin_hash` (None: no payinHash) instead of the bound buyer txid."""
         self._overrides[swap_order_id] = payin_hash
+
+    def override_payout_hash(self, swap_order_id: str, payout_hash: str) -> None:
+        """Test hook: report `payout_hash` as the merchant's stablecoin payout hash once the order finishes."""
+        self._payout_overrides[swap_order_id] = payout_hash
 
     def polls(self, swap_order_id: str) -> int:
         return self._polls.get(swap_order_id, 0)
@@ -176,7 +182,7 @@ class MockSwapProvider:
         else:
             swap_hash = self._buyer_txids.get(swap_order_id, self.swap_tx_hash(swap_order_id))
         payout_hash = (
-            self.stablecoin_tx_hash(order.rail, swap_order_id)
+            self._payout_overrides.get(swap_order_id, self.stablecoin_tx_hash(order.rail, swap_order_id))
             if status in (SwapOrderStatus.SENDING, SwapOrderStatus.FINISHED)
             else None
         )

@@ -50,6 +50,7 @@ from app.schemas import (
 )
 from app.security import get_current_merchant
 from app.swap.addresses import parse_rail
+from app.swap.binding import provider_reply_mismatch
 from app.swap.caps import check_single_checkout, enforce_beta_caps
 from app.swap.router import StablecoinSettlementRouter, build_router
 from app.swap.types import (
@@ -79,6 +80,8 @@ router: APIRouter = APIRouter(prefix="/pay/stablecoin", tags=["pay"], include_in
 
 TXID_LOCK_TTL_SECONDS: Final = 600
 ORDER_ALREADY_SETTLED: Final = "order_already_settled"
+PROVIDER_STATUS_MISMATCH: Final = "provider_status_mismatch"
+DUPLICATE_PAYOUT_TX_HASH: Final = "duplicate_payout_tx_hash"
 CHECKOUT_SESSION_TTL_FALLBACK_SECONDS: Final = 86_400
 NO_STORE: Final = {"Cache-Control": "no-store"}
 
@@ -490,20 +493,34 @@ async def submit_stablecoin_payment(
             raise StablecoinApiError(409, "settlement_already_paid", "this settlement is bound to another txid")
         if SwapOrderStatus(row.status) in TERMINAL_STATUSES:
             raise StablecoinApiError(409, "settlement_closed", f"this settlement is {row.status}")
+        if order.status != "pending":
+            raise StablecoinApiError(
+                409, ORDER_ALREADY_SETTLED, "the KasGate Pay order was already settled another way"
+            )
         if _now() > row.quote_expires_at:
             await _expire(maker, settlement_id)
             raise StablecoinApiError(409, "quote_expired", "the fixed-rate quote expired before the payment arrived")
         await _claim_txid(redis, settings, txid, owner)
+        bound = False
         try:
             await _verify_payment(route, buyer_verifier(request), maker, row, txid)
-        except StablecoinApiError:
-            await _release_txid(redis, settings, txid, owner)
-            raise
-        try:
             async with maker.begin() as db:
                 locked, order = await _load(db, merchant, settlement_id, for_update=True)
                 if locked.buyer_kas_txid is not None and locked.buyer_kas_txid != txid:
                     raise StablecoinApiError(409, "settlement_already_paid", "this settlement is bound to another txid")
+                # Re-checked under the row lock: a concurrent expiry / failure may have closed the settlement while
+                # the payment was being verified (the txid is then never bound).
+                if locked.buyer_kas_txid is None and SwapOrderStatus(locked.status) in TERMINAL_STATUSES:
+                    code = (
+                        "settlement_expired" if locked.status == SwapOrderStatus.EXPIRED.value else "settlement_closed"
+                    )
+                    raise StablecoinApiError(409, code, f"this settlement is {locked.status}")
+                # The parent order is locked too: a direct-KAS checkout may have settled it in the meantime.
+                await db.refresh(order, with_for_update=True)
+                if order.status != "pending":
+                    raise StablecoinApiError(
+                        409, ORDER_ALREADY_SETTLED, "the KasGate Pay order was already settled another way"
+                    )
                 locked.buyer_kas_txid = txid
                 if STATUS_RANK[SwapOrderStatus(locked.status)] < STATUS_RANK[SwapOrderStatus.CONFIRMING]:
                     locked.status = SwapOrderStatus.CONFIRMING.value
@@ -515,13 +532,16 @@ async def submit_stablecoin_payment(
                     data=_event_data(order, locked),
                     source_id=f"{order.session_id}:swap:{locked.id}:{EVENT_KAS_CONFIRMED}",
                 )
+            bound = True
         except IntegrityError:
             await _release_txid(redis, settings, txid, owner)
             raise StablecoinApiError(409, "txid_already_used", "this txid is bound to another settlement") from None
-        except StablecoinApiError:
-            # e.g. settlement_already_paid: a concurrent submission bound another txid first. This txid was verified
-            # but never bound, so release its locks (only locks this settlement owns) instead of holding them 600 s.
-            await _release_txid(redis, settings, txid, owner)
+        except BaseException:
+            # Any failure before the bind commits (a verification or bind error, settlement_already_paid, an expired
+            # or closed settlement, an already settled order, a 500): this txid was verified at most, never bound, so
+            # its locks are released instead of stranding the buyer's txid for the lock TTL.
+            if not bound:
+                await _release_txid(redis, settings, txid, owner)
             raise
         await _persist_txid(redis, settings, txid, owner)
         await _invalidate_checkout_session(redis, order.session_id, settlement_id)
@@ -572,11 +592,15 @@ async def _verify_payment(
     payin_txid: str | None = None
     try:
         status = await route.peek_order_status(row.provider, row.swap_order_id)
-        deposit_confirmed = (
-            status.status not in RELEASED_STATUSES
-            and STATUS_RANK[status.status] >= STATUS_RANK[SwapOrderStatus.CONFIRMING]
-        )
-        payin_txid = status.swap_tx_hash
+        mismatch = provider_reply_mismatch(row, status)
+        if mismatch is not None:
+            logger.warning("swap order %s: %s; its status is not trusted for %s", row.swap_order_id, mismatch, txid)
+        else:
+            deposit_confirmed = (
+                status.status not in RELEASED_STATUSES
+                and STATUS_RANK[status.status] >= STATUS_RANK[SwapOrderStatus.CONFIRMING]
+            )
+            payin_txid = status.swap_tx_hash
     except SwapError:
         logger.warning("could not read swap order %s before verifying %s", row.swap_order_id, txid)
     try:
@@ -609,8 +633,6 @@ def _apply(row: StablecoinSettlement, result: SwapOrderResult) -> None:
     row.provider_status = result.raw_status
     if result.swap_tx_hash is not None:
         row.swap_tx_hash = result.swap_tx_hash
-    if result.merchant_stablecoin_tx_hash is not None:
-        row.merchant_stablecoin_tx_hash = result.merchant_stablecoin_tx_hash
     current = SwapOrderStatus(row.status)
     target = result.status
     if target in RELEASED_STATUSES:
@@ -652,6 +674,37 @@ async def _sync(
         row, order = await _load(db, merchant, settlement_id, for_update=True)
         if SwapOrderStatus(row.status) in TERMINAL_STATUSES:
             return settlement_out(row, order.session_id)
+        mismatch = None if result.status in RELEASED_STATUSES else provider_reply_mismatch(row, result)
+        if mismatch is not None:
+            # Fail closed: nothing the provider reported is stored, the order is not touched, no receipt, no webhook.
+            row.provider_status = result.raw_status
+            row.status = SwapOrderStatus.FAILED.value
+            row.error_code = PROVIDER_STATUS_MISMATCH
+            row.error_message = f"provider status reply rejected: {mismatch}"[:500]
+            row.settled_at = None
+            await db.flush()
+            await db.refresh(row)
+            logger.warning("stablecoin settlement %s: %s: %s", settlement_id, PROVIDER_STATUS_MISMATCH, mismatch)
+            return settlement_out(row, order.session_id)
+        payout_hash = None if result.merchant_stablecoin_tx_hash is None else result.merchant_stablecoin_tx_hash.lower()
+        if payout_hash is not None and payout_hash != row.merchant_stablecoin_tx_hash:
+            try:
+                async with db.begin_nested():
+                    row.merchant_stablecoin_tx_hash = payout_hash
+                    await db.flush()
+            except IntegrityError:
+                # The same payout transaction already settled another order: this settlement never finishes.
+                await db.refresh(row)
+                row.provider_status = result.raw_status
+                row.status = SwapOrderStatus.FAILED.value
+                row.error_code = DUPLICATE_PAYOUT_TX_HASH
+                row.error_message = "the provider's payout transaction hash already settled another order"
+                row.merchant_stablecoin_tx_hash = None
+                row.settled_at = None
+                await db.flush()
+                await db.refresh(row)
+                logger.warning("stablecoin settlement %s: %s", settlement_id, DUPLICATE_PAYOUT_TX_HASH)
+                return settlement_out(row, order.session_id)
         _apply(row, result)
         if result.status is SwapOrderStatus.FINISHED and row.merchant_stablecoin_tx_hash is not None:
             finished_at = _now()

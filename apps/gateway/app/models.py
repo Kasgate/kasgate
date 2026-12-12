@@ -1373,6 +1373,13 @@ class StablecoinSettlement(TimestampMixin, Base):
             postgresql_where="buyer_kas_txid IS NOT NULL",
         ),
         Index("ix_stablecoin_settlements_provider_swap_order_id", "provider", "swap_order_id", unique=True),
+        Index(
+            "uq_stablecoin_settlements_rail_payout_hash",
+            "rail",
+            "merchant_stablecoin_tx_hash",
+            unique=True,
+            postgresql_where="merchant_stablecoin_tx_hash IS NOT NULL",
+        ),
         CheckConstraint(f"rail IN ({_sql_in(STABLECOIN_RAILS)})", name="rail_known"),
         CheckConstraint(f"provider IN ({_sql_in(STABLECOIN_PROVIDERS)})", name="provider_known"),
         CheckConstraint(f"status IN ({_sql_in(STABLECOIN_STATUSES)})", name="status_known"),

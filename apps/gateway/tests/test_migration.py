@@ -1574,10 +1574,32 @@ async def test_0023_stablecoin_settlements_upgrade_and_downgrade(pg_server: PgSe
         row("3", status="'finished'"),  # finished needs settled_at
         row("3", settled="now()", status="'finished'", txid="'" + "d" * 64 + "'"),  # and all three hashes
         row("3", txid="'" + "b" * 64 + "'"),  # buyer txid unique
+        row(  # one payout transaction per rail can settle one order only
+            "3", status="'finished'", txid="'" + "e" * 64 + "'", payout="'0x" + "c" * 64 + "'", settled="now()"
+        ),
     ):
         with pytest.raises(IntegrityError):
             await _execute(url, bad)
 
+    payout_index = await _scalar(
+        url, "SELECT indexdef FROM pg_indexes WHERE indexname = 'uq_stablecoin_settlements_rail_payout_hash'"
+    )
+    assert isinstance(payout_index, str)
+    assert "UNIQUE" in payout_index and "(rail, merchant_stablecoin_tx_hash)" in payout_index
+    assert "merchant_stablecoin_tx_hash IS NOT NULL" in payout_index
+    # The same payout hash on ANOTHER rail is a different transaction and stays allowed.
+    await _execute(
+        url,
+        row(
+            "3",
+            rail="'tron:usdt'",
+            status="'finished'",
+            txid="'" + "f" * 64 + "'",
+            payout="'0x" + "c" * 64 + "'",
+            settled="now()",
+        ),
+    )
+    await _execute(url, "DELETE FROM stablecoin_settlements WHERE rail = 'tron:usdt'")
     with pytest.raises(DBAPIError, match="export them before downgrading"):
         await asyncio.to_thread(command.downgrade, config, "0022_chain_meta")
     await _execute(url, "DELETE FROM stablecoin_settlements")

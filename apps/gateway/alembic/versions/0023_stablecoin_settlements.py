@@ -122,6 +122,14 @@ def upgrade() -> None:
         ["provider", "swap_order_id"],
         unique=True,
     )
+    # One merchant payout transaction can settle one order only (stored lower-case by the gateway).
+    op.create_index(
+        "uq_stablecoin_settlements_rail_payout_hash",
+        "stablecoin_settlements",
+        ["rail", "merchant_stablecoin_tx_hash"],
+        unique=True,
+        postgresql_where=sa.text("merchant_stablecoin_tx_hash IS NOT NULL"),
+    )
 
 
 def downgrade() -> None:
