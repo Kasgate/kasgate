@@ -9,7 +9,7 @@ import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 
 export const KASGATE_PAY_VERSION = "1.0.0";
 /** The one public script URL merchants embed. */
-export const KASGATE_PAY_SCRIPT_URL = "https://kasgate.dagvault.io/pay/v1/auto.js";
+export const KASGATE_PAY_SCRIPT_URL = "https://testnet.kasgate.app/pay/v1/auto.js";
 export const KASGATE_PAY_NETWORK = "kaspa:testnet-10" as const;
 export const KASGATE_RECEIPT_SCHEME = "kasgate-receipt-v1" as const;
 /** Window event dispatched by auto.js when a receipt is issued. */

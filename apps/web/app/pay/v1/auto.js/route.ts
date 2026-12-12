@@ -10,7 +10,7 @@ const HEADERS = {
   "Cross-Origin-Resource-Policy": "cross-origin",
 };
 
-/** https://kasgate.dagvault.io/pay/v1/auto.js: the one-line KasGate Pay embed (zero dependencies, testnet-10). */
+/** https://testnet.kasgate.app/pay/v1/auto.js: the one-line KasGate Pay embed (zero dependencies, testnet-10). */
 export function GET(): Response {
   return new Response(KASGATE_PAY_AUTO_JS, { status: 200, headers: HEADERS });
 }

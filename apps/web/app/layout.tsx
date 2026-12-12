@@ -6,7 +6,7 @@ import { BETA_BANNER_BOOT_SCRIPT } from "@/lib/beta";
 import { IS_TESTNET } from "@/lib/config";
 import "./globals.css";
 
-const SITE_URL = "https://kasgate.dagvault.io";
+const SITE_URL = "https://testnet.kasgate.app";
 const SOCIAL_DESCRIPTION = "Pay-per-call APIs on Kaspa. HTTP 402, settled in seconds.";
 
 export const metadata: Metadata = {

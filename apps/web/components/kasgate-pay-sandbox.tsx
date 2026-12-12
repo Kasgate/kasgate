@@ -200,6 +200,8 @@ export function KasGatePaySandbox() {
         data-merchant={DEFAULT_MERCHANT}
         data-settlement={DEFAULT_RAIL_ID}
         data-address={getRail(DEFAULT_RAIL_ID).sampleAddress}
+        data-usdc-base-address={getRail("usdc:base").sampleAddress}
+        data-usdt-trc20-address={getRail("usdt:trc20").sampleAddress}
         data-mode="testnet"
         data-demo="true"
         onReady={onReady}
@@ -284,8 +286,9 @@ export function KasGatePaySandbox() {
           </h2>
         </div>
         <p className="mt-1 text-sm text-zinc-400">
-          The script finds each price in the page and adds a <span className="font-medium text-zinc-200">Pay with KasGate Pay</span> button. Tap one, then use{" "}
-          <span className="font-medium text-zinc-200">Simulate TN10 Payment</span>.
+          The script finds each price in the page and adds a <span className="font-medium text-zinc-200">Pay with KasGate Pay</span> button. Tap one, then choose{" "}
+          <span className="font-medium text-zinc-200">Direct KAS</span> and use <span className="font-medium text-zinc-200">Simulate TN10 Payment</span>, or pick{" "}
+          <span className="font-medium text-zinc-200">USDC on Base</span> / <span className="font-medium text-zinc-200">USDT on TRC20</span> for the non-custodial 2-output stablecoin checkout.
         </p>
         <div className="mt-4">
           <Storefront />

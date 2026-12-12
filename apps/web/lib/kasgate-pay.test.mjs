@@ -305,9 +305,9 @@ test("quoteSompi rounds up and rejects bad rates", () => {
 });
 
 test("embed snippet uses the canonical script URL and escapes attributes", () => {
-  assert.equal(KASGATE_PAY_SCRIPT_URL, "https://kasgate.dagvault.io/pay/v1/auto.js");
+  assert.equal(KASGATE_PAY_SCRIPT_URL, "https://testnet.kasgate.app/pay/v1/auto.js");
   const snippet = buildEmbedSnippet({ merchant: 'Bob "<Shop>" & Co', settlement: "usdc:base", address: getRail("usdc:base").sampleAddress });
-  assert.ok(snippet.startsWith('<script src="https://kasgate.dagvault.io/pay/v1/auto.js" '));
+  assert.ok(snippet.startsWith('<script src="https://testnet.kasgate.app/pay/v1/auto.js" '));
   assert.ok(snippet.includes('data-merchant="Bob &quot;&lt;Shop&gt;&quot; &amp; Co"'));
   assert.ok(snippet.includes('data-settlement="usdc:base"'));
   assert.ok(snippet.includes('data-mode="testnet" async><\/script>'));

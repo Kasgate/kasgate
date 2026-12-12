@@ -84,7 +84,8 @@ export async function readOpsBody(request: Request): Promise<Record<string, unkn
 
 export interface PayOpsRequest {
   method?: "GET" | "POST";
-  bearer: string;
+  /** Merchant session / API key; omitted only for the gateway's public reads (e.g. GET /v1/pay/stablecoin/config). */
+  bearer?: string;
   body?: unknown;
   query?: Record<string, string>;
   accept?: string;
@@ -105,7 +106,8 @@ export async function payOpsFetch(path: string, req: PayOpsRequest): Promise<Pay
   if (!path.startsWith("/v1/pay/")) throw new Error("pay ops proxy only reaches /v1/pay/*");
   const url = new URL((req.baseUrl ?? resolvePayOpsBase()) + path);
   for (const [key, value] of Object.entries(req.query ?? {})) url.searchParams.set(key, value);
-  const headers: Record<string, string> = { Accept: req.accept ?? "application/json", Authorization: "Bearer " + req.bearer };
+  const headers: Record<string, string> = { Accept: req.accept ?? "application/json" };
+  if (req.bearer !== undefined) headers.Authorization = "Bearer " + req.bearer;
   if (req.body !== undefined) headers["Content-Type"] = "application/json";
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), req.timeoutMs ?? PAY_OPS_TIMEOUT_MS);
@@ -139,6 +141,12 @@ export function opsError(message: string, status: number, code?: string, extra: 
   return Response.json(code ? { error: text, code } : { error: text }, { status, headers: { ...NO_STORE, ...extra } });
 }
 
+function withHeaders(response: Response, extra: Record<string, string> | undefined): Response {
+  if (!extra) return response;
+  for (const [key, value] of Object.entries(extra)) response.headers.set(key, value);
+  return response;
+}
+
 function upstreamFailure(error: unknown): Response {
   if (error instanceof PayOpsUpstreamError && error.reason === "too_large") return opsError("The KasGate Pay response was too large.", 502, "pay_upstream_too_large");
   if (error instanceof PayOpsUpstreamError && error.reason === "unreachable") return opsError("The KasGate gateway is unreachable. Try again shortly.", 502, "pay_upstream_unreachable");
@@ -165,22 +173,27 @@ function gatewayFailure(raw: PayOpsRaw, notFoundMeansUnavailable: boolean): Resp
  * JSON passthrough: 2xx bodies must be a JSON object (sompi integers are kept exact as strings) and are re-serialised;
  * everything else becomes a clean error.
  */
-export async function proxyPayOpsJson(path: string, req: PayOpsRequest & { notFoundMeansUnavailable?: boolean }): Promise<Response> {
+export async function proxyPayOpsJson(
+  path: string,
+  req: PayOpsRequest & { notFoundMeansUnavailable?: boolean; validate?: (data: unknown) => boolean; extraHeaders?: Record<string, string> },
+): Promise<Response> {
   let raw: PayOpsRaw;
   try {
     raw = await payOpsFetch(path, req);
   } catch (error) {
-    return upstreamFailure(error);
+    return withHeaders(upstreamFailure(error), req.extraHeaders);
   }
-  if (raw.status < 200 || raw.status >= 300) return gatewayFailure(raw, req.notFoundMeansUnavailable === true);
+  if (raw.status < 200 || raw.status >= 300) return withHeaders(gatewayFailure(raw, req.notFoundMeansUnavailable === true), req.extraHeaders);
   let data: unknown;
   try {
     data = parseGatewayJson<unknown>(new TextDecoder("utf-8", { fatal: true }).decode(raw.bytes));
   } catch {
     return upstreamFailure(new PayOpsUpstreamError("unreadable"));
   }
-  if (!data || typeof data !== "object" || Array.isArray(data)) return upstreamFailure(new PayOpsUpstreamError("unreadable"));
-  return Response.json(data, { status: raw.status, headers: NO_STORE });
+  if (!data || typeof data !== "object" || Array.isArray(data)) return withHeaders(upstreamFailure(new PayOpsUpstreamError("unreadable")), req.extraHeaders);
+  // Optional strict shape check of a 2xx body (e.g. the stablecoin settlement's 2-output invariants): fail closed.
+  if (req.validate && !req.validate(data)) return withHeaders(upstreamFailure(new PayOpsUpstreamError("unreadable")), req.extraHeaders);
+  return Response.json(data, { status: raw.status, headers: { ...NO_STORE, ...(req.extraHeaders ?? {}) } });
 }
 
 /** Export passthrough as a download: CSV must be UTF-8 text, JSON must parse; attachment + no-store. */
