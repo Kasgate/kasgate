@@ -2,9 +2,12 @@
 
 Output 2 (the protocol fee) must be an accepted output of `tx_id` paying the treasury EXACTLY `protocol_fee_sompi`.
 Output 1 (the swap input) must be an output of `tx_id` paying the provider's deposit address EXACTLY
-`swap_input_sompi`; when the provider has already swept its deposit (the UTXO is spent), the provider's own order
-status (deposit confirmed) stands in for it. Raises `PaymentVerificationError` (`payment_not_found`,
-`invalid_payment`) or `RpcUnavailableError`.
+`swap_input_sompi`; when the provider has already swept its deposit (the UTXO is spent), the provider's report stands
+in for it ONLY if it is bound to this very transaction: the provider reports the deposit as confirmed (status
+confirming or later) AND its `payinHash` (`provider_payin_txid`, i.e. `swap_tx_hash`) equals `tx_id`. A bare
+"deposit confirmed" flag, a missing payinHash or a payinHash of another transaction is refused, so a transaction that
+only pays the treasury fee can never be bound to a deposit someone else made. Raises `PaymentVerificationError`
+(`payment_not_found`, `invalid_payment`) or `RpcUnavailableError`.
 """
 
 from typing import Any, Protocol
@@ -26,7 +29,18 @@ class BuyerTxVerifier(Protocol):
         treasury_address: str,
         protocol_fee_sompi: int,
         deposit_confirmed_by_provider: bool,
+        provider_payin_txid: str | None,
     ) -> None: ...
+
+
+def normalize_txid(value: str | None) -> str | None:
+    """Lower-case hex of a transaction id (an optional `0x` prefix dropped); None when absent."""
+    if value is None:
+        return None
+    text = value.strip().lower()
+    if text.startswith("0x"):
+        text = text[2:]
+    return text or None
 
 
 def _amounts_of(entries: list[dict[str, Any]], tx_id: str) -> list[int]:
@@ -68,6 +82,7 @@ class NodeBuyerTxVerifier:
         treasury_address: str,
         protocol_fee_sompi: int,
         deposit_confirmed_by_provider: bool,
+        provider_payin_txid: str | None,
     ) -> None:
         fee_outputs = await self._amounts(treasury_address, tx_id)
         if not fee_outputs:
@@ -88,4 +103,16 @@ class NodeBuyerTxVerifier:
         if not deposit_confirmed_by_provider:
             raise PaymentVerificationError(
                 "payment_not_found", f"{tx_id} has no visible output to the swap deposit address yet; retry shortly"
+            )
+        payin = normalize_txid(provider_payin_txid)
+        if payin is None:
+            raise PaymentVerificationError(
+                "payment_not_found",
+                f"the swap deposit of {tx_id} is not visible and the provider has not reported its payinHash yet; "
+                "retry shortly",
+            )
+        if payin != normalize_txid(tx_id):
+            raise PaymentVerificationError(
+                "invalid_payment",
+                f"the swap deposit of {tx_id} is not visible and the provider's payinHash is a different transaction",
             )

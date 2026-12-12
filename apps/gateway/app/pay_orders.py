@@ -29,9 +29,10 @@ from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal
 from typing import TYPE_CHECKING, Any, Final
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import func, select, update
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.sql.elements import ColumnElement
 
 from app.bip340 import public_key_from_secret, sign_schnorr, tagged_hash
 from app.config import get_settings
@@ -342,6 +343,15 @@ def order_event_data(session: "PaySession") -> dict[str, Any]:
     }
 
 
+def not_stablecoin_settled() -> ColumnElement[bool]:
+    """Guard of the checkout upsert: an order already settled through a Wave 4B stablecoin settlement is never
+    overwritten by a direct-KAS checkout write (status, reconciliation_status, kas_tx_id, ... are preserved)."""
+    return and_(
+        PayOrder.status != STABLECOIN_SETTLED,
+        or_(PayOrder.reconciliation_status.is_(None), PayOrder.reconciliation_status != STABLECOIN_SETTLED),
+    )
+
+
 async def _write_order(
     maker: async_sessionmaker[AsyncSession], session: "PaySession", merchant_uuid: uuid.UUID, events: Sequence[str]
 ) -> bool:
@@ -353,7 +363,7 @@ async def _write_order(
     statement = statement.on_conflict_do_update(
         index_elements=["session_id"],
         set_={**{name: statement.excluded[name] for name in _MUTABLE_FIELDS}, "updated_at": func.now()},
-        where=PayOrder.merchant_id == merchant_uuid,
+        where=and_(PayOrder.merchant_id == merchant_uuid, not_stablecoin_settled()),
     )
     async with maker() as db:
         registered = (
@@ -366,6 +376,17 @@ async def _write_order(
             return False
         await db.execute(statement)
         await db.flush()
+        stored = (
+            await db.execute(
+                select(PayOrder.status, PayOrder.reconciliation_status).where(PayOrder.session_id == session.session_id)
+            )
+        ).one_or_none()
+        if stored is not None and STABLECOIN_SETTLED in stored and session.reconciliation_status != STABLECOIN_SETTLED:
+            # The order was settled through a stablecoin settlement: the upsert above left it untouched, and this
+            # direct-KAS write must not queue pay.* events that contradict it either.
+            logger.warning("KasGate Pay order %s is stablecoin-settled; checkout write ignored", session.session_id)
+            await db.commit()
+            return False
         data = order_event_data(session)
         for event_type in events:
             await enqueue_event(
@@ -377,6 +398,9 @@ async def _write_order(
             )
         await db.commit()
     return True
+
+
+STABLECOIN_SETTLED: Final = "stablecoin_settled"
 
 
 async def persist_order(
@@ -435,7 +459,9 @@ def stablecoin_order_event_data(order: PayOrder, settlement: StablecoinSettlemen
     }
 
 
-async def mark_order_stablecoin_settled(db: AsyncSession, order: PayOrder, settlement: StablecoinSettlement) -> bool:
+async def mark_order_stablecoin_settled(
+    db: AsyncSession, order: PayOrder, settlement: StablecoinSettlement, *, settled_at: datetime | None = None
+) -> bool:
     """Inside the caller's transaction: a still-pending order becomes settled / stablecoin_settled with the buyer's
     Kaspa txid and the merchant's stablecoin payout hash. Returns False when the order was no longer pending."""
     mode = SETTLEMENT_MODE_SANDBOX if settlement.provider == "mock" else SETTLEMENT_MODE_L1
@@ -448,7 +474,7 @@ async def mark_order_stablecoin_settled(db: AsyncSession, order: PayOrder, settl
             kas_tx_id=settlement.buyer_kas_txid,
             settlement_tx_hash=settlement.merchant_stablecoin_tx_hash,
             settlement_mode=mode,
-            settled_at=settlement.settled_at,
+            settled_at=settlement.settled_at if settled_at is None else settled_at,
             updated_at=func.now(),
         )
         .returning(PayOrder.id)

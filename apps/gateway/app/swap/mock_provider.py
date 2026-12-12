@@ -74,7 +74,21 @@ class MockSwapProvider:
         self._orders: dict[str, SwapOrderResult] = {}
         self._polls: dict[str, int] = {}
         self._sequence = 0
+        self._buyer_txids: dict[str, str] = {}
+        self._overrides: dict[str, str | None] = {}
         self.fail_next: Exception | None = None
+
+    def bind_buyer_txid(self, swap_order_id: str, buyer_kas_txid: str) -> None:
+        """Record the buyer's submitted Kaspa txid: like a real provider's payinHash, the mock then reports
+        `swap_tx_hash == buyer_kas_txid` once it sees the deposit. The first binding wins."""
+        self._buyer_txids.setdefault(swap_order_id, buyer_kas_txid.strip().lower())
+
+    def override_payin_hash(self, swap_order_id: str, payin_hash: str | None) -> None:
+        """Test hook: report `payin_hash` (None: no payinHash) instead of the bound buyer txid."""
+        self._overrides[swap_order_id] = payin_hash
+
+    def polls(self, swap_order_id: str) -> int:
+        return self._polls.get(swap_order_id, 0)
 
     def _maybe_fail(self) -> None:
         if self.fail_next is not None:
@@ -149,20 +163,18 @@ class MockSwapProvider:
     def swap_tx_hash(swap_order_id: str) -> str:
         return _digest("swap", swap_order_id)
 
-    async def get_order_status(self, *, swap_order_id: str) -> SwapOrderResult:
-        """Called by the router only after the buyer's 2-output transaction is verified: advances one lifecycle step
-        per poll (`steps_to_finish` polls to FINISHED). Unknown ids are unknown (404-like)."""
-        self._maybe_fail()
-        order = self._orders.get(swap_order_id)
-        if order is None:
-            raise SwapProviderUnavailableError(f"mock swap order {swap_order_id} is unknown")
-        polls = self._polls[swap_order_id] + 1
-        self._polls[swap_order_id] = polls
+    def _render(self, order: SwapOrderResult, polls: int) -> SwapOrderResult:
+        swap_order_id = order.swap_order_id
+        if polls <= 0:
+            return order
         if polls >= self.steps_to_finish:
             status = SwapOrderStatus.FINISHED
         else:
             status = MOCK_LIFECYCLE[min(polls - 1, len(MOCK_LIFECYCLE) - 2)]
-        swap_hash = self.swap_tx_hash(swap_order_id) if status is not SwapOrderStatus.CONFIRMING else None
+        if swap_order_id in self._overrides:
+            swap_hash = self._overrides[swap_order_id]
+        else:
+            swap_hash = self._buyer_txids.get(swap_order_id, self.swap_tx_hash(swap_order_id))
         payout_hash = (
             self.stablecoin_tx_hash(order.rail, swap_order_id)
             if status in (SwapOrderStatus.SENDING, SwapOrderStatus.FINISHED)
@@ -176,5 +188,26 @@ class MockSwapProvider:
                 "merchant_stablecoin_tx_hash": payout_hash if status is SwapOrderStatus.FINISHED else None,
             }
         )
+        return updated
+
+    async def peek_order_status(self, *, swap_order_id: str) -> SwapOrderResult:
+        """Read-only status (the pre-verification poll): never advances the mock lifecycle (`_polls`)."""
+        self._maybe_fail()
+        order = self._orders.get(swap_order_id)
+        if order is None:
+            raise SwapProviderUnavailableError(f"mock swap order {swap_order_id} is unknown")
+        return self._render(order, self._polls[swap_order_id])
+
+    async def get_order_status(self, *, swap_order_id: str) -> SwapOrderResult:
+        """Called by the router only after the buyer's 2-output transaction is verified (post-verification sync
+        polls): advances one lifecycle step per poll (`steps_to_finish` polls to FINISHED). Unknown ids are unknown
+        (404-like)."""
+        self._maybe_fail()
+        order = self._orders.get(swap_order_id)
+        if order is None:
+            raise SwapProviderUnavailableError(f"mock swap order {swap_order_id} is unknown")
+        polls = self._polls[swap_order_id] + 1
+        self._polls[swap_order_id] = polls
+        updated = self._render(order, polls)
         self._orders[swap_order_id] = updated
         return updated

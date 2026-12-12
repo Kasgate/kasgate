@@ -27,6 +27,7 @@ from app.swap.protocol import SwapProvider
 from app.swap.types import (
     BPS,
     SOMPI_PER_KAS,
+    InvalidRefundAddressError,
     OracleQuote,
     ProviderQuote,
     StablecoinRail,
@@ -206,18 +207,61 @@ class StablecoinSettlementRouter:
                 raise SwapQuoteError(f"{provider.name} order does not match the requested rail / exact payout")
             # The order's deposit amount is what the buyer pays: re-run every guard on it.
             final = self.check_quote(provider_quote, oracle, swap_input_sompi=order.deposit_amount_sompi)
+            deposit = self._validated_deposit_address(provider.name, order.deposit_address, refund_address)
             validate_refund_address(
                 refund_address,
                 prefix=self.settings.address_prefix,
                 treasury_address=self.settings.kasgate_treasury_address,
-                deposit_address=order.deposit_address,
+                deposit_address=deposit,
             )
-            if order.deposit_address.strip().lower() == self.settings.kasgate_treasury_address.lower():
-                raise SwapQuoteError(f"{provider.name} returned the KasGate treasury as its deposit address")
             valid_until = min(provider_quote.valid_until, order.valid_until)
-            return final.model_copy(update={"valid_until": valid_until, "rate_id": order.rate_id}), order
+            return final.model_copy(update={"valid_until": valid_until, "rate_id": order.rate_id}), order.model_copy(
+                update={"deposit_address": deposit}
+            )
 
         return await self._failover(rail, attempt)
+
+    def _validated_deposit_address(self, provider_name: str, deposit_address: str, refund_address: str) -> str:
+        """The provider-returned swap deposit address, checked exactly like the buyer's refund address: a valid
+        Kaspa address with the active network prefix (checksum verified), never the KasGate treasury and never the
+        buyer's refund address. A bad deposit address is a provider fault (SwapQuoteError), so failover continues."""
+        treasury = self.settings.kasgate_treasury_address.strip().lower()
+        try:
+            deposit = validate_refund_address(
+                deposit_address, prefix=self.settings.address_prefix, treasury_address=treasury
+            )
+        except InvalidRefundAddressError as exc:
+            if deposit_address.strip().lower() == treasury:
+                raise SwapQuoteError(f"{provider_name} returned the KasGate treasury as its deposit address") from None
+            raise SwapQuoteError(
+                f"{provider_name} returned an invalid swap deposit address for this network: {exc.message}"
+            ) from None
+        if deposit == refund_address.strip().lower():
+            raise InvalidRefundAddressError("buyer_refund_address must be buyer-owned, never the swap deposit address")
+        return deposit
+
+    def bind_buyer_txid(self, provider_name: str, swap_order_id: str, buyer_kas_txid: str) -> None:
+        """Tell a provider that records submissions (the testnet-10 mock) which buyer txid was submitted, so its
+        reported payin hash is bound to it. Live providers learn their payinHash from the chain."""
+        binder = getattr(self.provider(provider_name), "bind_buyer_txid", None)
+        if callable(binder):
+            binder(swap_order_id, buyer_kas_txid)
+
+    async def peek_order_status(self, provider_name: str, swap_order_id: str) -> SwapOrderResult:
+        """Read-only status for the pre-verification poll: a provider with a side-effect-free peek (the mock, whose
+        status poll advances its lifecycle) is peeked; live providers' status reads have no side effects."""
+        provider = self.provider(provider_name)
+        peek = getattr(provider, "peek_order_status", None)
+        if not callable(peek):
+            return await self.order_status(provider_name, swap_order_id)
+        try:
+            result = await peek(swap_order_id=swap_order_id)
+        except (SwapProviderUnavailableError, SwapQuoteError):
+            self.breaker.record_failure(provider.name)
+            raise
+        if not isinstance(result, SwapOrderResult) or result.swap_order_id != swap_order_id:
+            raise SwapQuoteError("provider answered for a different swap order")
+        return result
 
     async def order_status(self, provider_name: str, swap_order_id: str) -> SwapOrderResult:
         provider = self.provider(provider_name)

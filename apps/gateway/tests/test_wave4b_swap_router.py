@@ -396,11 +396,12 @@ async def test_node_verifier_checks_both_outputs_exactly() -> None:
         "treasury_address": TREASURY,
         "protocol_fee_sompi": 20_000_000,
         "deposit_confirmed_by_provider": False,
+        "provider_payin_txid": None,
     }
     await NodeBuyerTxVerifier(FakeUtxos({TREASURY: [(TXID, 20_000_000)], deposit: [(TXID, 1_000)]})).verify(**kw)
-    # Deposit already swept by the provider: the provider's own confirmation stands in for Output 1.
+    # Deposit already swept by the provider: its confirmation stands in for Output 1 only when bound to this txid.
     await NodeBuyerTxVerifier(FakeUtxos({TREASURY: [(TXID, 20_000_000)]})).verify(
-        **{**kw, "deposit_confirmed_by_provider": True}
+        **{**kw, "deposit_confirmed_by_provider": True, "provider_payin_txid": TXID.upper()}
     )
     cases = {
         "payment_not_found": FakeUtxos({deposit: [(TXID, 1_000)]}),
@@ -917,11 +918,12 @@ async def test_end_to_end_three_hash_settlement(
         "swap_input_sompi": x,
         "treasury_address": TREASURY,
         "protocol_fee_sompi": fee,
-        "deposit_confirmed_by_provider": True,
+        "deposit_confirmed_by_provider": False,
+        "provider_payin_txid": None,
     }
     assert out["status"] == "finished" and out["settled_at"] is not None
     assert out["buyer_kas_txid"] == TXID
-    assert out["swap_tx_hash"] == MockSwapProvider.swap_tx_hash(out["swap_order_id"])
+    assert out["swap_tx_hash"] == TXID  # the mock reports the bound buyer txid as its payin hash
     assert out["merchant_stablecoin_tx_hash"] == MockSwapProvider.stablecoin_tx_hash(
         StablecoinRail.BASE_USDC, out["swap_order_id"]
     )
@@ -1026,7 +1028,10 @@ async def test_status_sync_walks_the_lifecycle(
     paid = await client.post(
         f"/v1/pay/stablecoin/settlements/{sid}/payment", json={"buyer_kas_txid": "ee" * 32}, headers=auth
     )
-    assert paid.json()["status"] == "exchanging" and paid.json()["merchant_stablecoin_tx_hash"] is None
+    # The pre-verification poll is read-only: the payment's own sync is the first lifecycle step.
+    assert paid.json()["status"] == "confirming" and paid.json()["merchant_stablecoin_tx_hash"] is None
+    exchanging = await client.post(sync, headers=auth)
+    assert exchanging.json()["status"] == "exchanging"
     sending = await client.post(sync, headers=auth)
     assert sending.json()["status"] == "sending" and sending.json()["swap_tx_hash"] is not None
     finished = await client.post(sync, headers=auth)
@@ -1185,3 +1190,357 @@ async def test_swap_disabled_answers_404(
         "/v1/pay/stablecoin/settlements", json=_create_body(await _order(sessionmaker, merchant_id)), headers=auth
     )
     assert response.status_code == 404 and response.json()["error"] == "stablecoin_settlement_disabled"
+
+
+# ---------------------------------------------------------------- 01 review fixes (M1, M2, L1, L3)
+
+
+async def _rate() -> Decimal:
+    return RATE
+
+
+def _mock_router(app: FastAPI, **kw: Any) -> MockSwapProvider:
+    mock = MockSwapProvider(network="kaspa:testnet-10", rate=_rate, **kw)
+    app.state.swap_router = StablecoinSettlementRouter(
+        settings=get_settings(), providers=[mock], oracle=GatewayRateOracleFeed(_rate)
+    )
+    return mock
+
+
+async def _created(
+    client: httpx.AsyncClient, maker: async_sessionmaker[AsyncSession]
+) -> tuple[uuid.UUID, dict[str, str], str, dict[str, Any]]:
+    merchant_id, auth = await _merchant(client, maker)
+    session_id = await _order(maker, merchant_id)
+    created = await client.post("/v1/pay/stablecoin/settlements", json=_create_body(session_id), headers=auth)
+    assert created.status_code == 201, created.text
+    data: dict[str, Any] = created.json()
+    return merchant_id, auth, session_id, data
+
+
+def _node_verifier(app: FastAPI, data: dict[str, Any], txid: str, *, deposit_visible: bool) -> None:
+    utxos: dict[str, list[tuple[str, int]]] = {TREASURY: [(txid, data["protocol_fee_sompi"])]}
+    if deposit_visible:
+        utxos[data["swap_deposit_address"]] = [(txid, data["swap_input_sompi"])]
+    app.state.swap_buyer_verifier = NodeBuyerTxVerifier(FakeUtxos(utxos))
+
+
+async def test_m1_node_verifier_binds_the_swept_deposit_fallback_to_the_payin_hash() -> None:
+    deposit = mock_deposit_address()
+    swept = NodeBuyerTxVerifier(FakeUtxos({TREASURY: [(TXID, 20_000_000)]}))
+    kw: dict[str, Any] = {
+        "tx_id": TXID,
+        "deposit_address": deposit,
+        "swap_input_sompi": 1_000,
+        "treasury_address": TREASURY,
+        "protocol_fee_sompi": 20_000_000,
+        "deposit_confirmed_by_provider": True,
+    }
+    for payin in (None, "", "cd" * 32, "0x" + "cd" * 32):
+        with pytest.raises(PaymentVerificationError) as caught:
+            await swept.verify(**kw, provider_payin_txid=payin)
+        assert caught.value.code == ("payment_not_found" if not payin else "invalid_payment"), payin
+    await swept.verify(**kw, provider_payin_txid="0x" + TXID.upper())
+    # Not confirmed by the provider: a matching payin hash alone is not enough either.
+    with pytest.raises(PaymentVerificationError) as caught:
+        await swept.verify(**{**kw, "deposit_confirmed_by_provider": False}, provider_payin_txid=TXID)
+    assert caught.value.code == "payment_not_found"
+
+
+@pytest.mark.parametrize("provider_finished", [False, True])
+async def test_m1_fee_only_txid_with_a_mismatched_provider_payin_hash_is_rejected(
+    client: httpx.AsyncClient,
+    app: FastAPI,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    redis: Any,
+    provider_finished: bool,
+) -> None:
+    mock = _mock_router(app, steps_to_finish=1 if provider_finished else 3)
+    merchant_id, auth, _, data = await _created(client, sessionmaker)
+    sid, order_id = data["id"], data["swap_order_id"]
+    fee_only = "f1" * 32
+    if provider_finished:
+        # Someone else's deposit was swept and the order is finished; the submitted txid only paid the treasury fee.
+        mock._polls[order_id] = 1
+    else:
+        mock._polls[order_id] = 1  # confirming
+    mock.override_payin_hash(order_id, "d0" * 32)
+    _node_verifier(app, data, fee_only, deposit_visible=False)
+    response = await client.post(
+        f"/v1/pay/stablecoin/settlements/{sid}/payment", json={"buyer_kas_txid": fee_only}, headers=auth
+    )
+    assert response.status_code == 422 and response.json()["error"] == "invalid_payment", response.text
+    for key in (
+        scoped_redis_key("kaspa:testnet-10", "swap", "txid", fee_only),
+        f"kasgate:pay:txid:{fee_only}",
+    ):
+        assert not await redis.exists(key)
+    async with sessionmaker() as db:
+        row = await db.get(StablecoinSettlement, uuid.UUID(sid))
+    assert row is not None and row.buyer_kas_txid is None and row.status in ("waiting", "created")
+    assert merchant_id
+
+
+async def test_m1_fee_only_txid_is_rejected_when_the_provider_reports_no_payin_hash(
+    client: httpx.AsyncClient, app: FastAPI, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    mock = _mock_router(app, steps_to_finish=3)
+    _, auth, _, data = await _created(client, sessionmaker)
+    mock._polls[data["swap_order_id"]] = 1
+    mock.override_payin_hash(data["swap_order_id"], None)
+    fee_only = "f2" * 32
+    _node_verifier(app, data, fee_only, deposit_visible=False)
+    response = await client.post(
+        f"/v1/pay/stablecoin/settlements/{data['id']}/payment", json={"buyer_kas_txid": fee_only}, headers=auth
+    )
+    assert response.status_code == 409 and response.json()["error"] == "payment_not_found", response.text
+
+
+async def test_m1_matching_payin_hash_with_a_spent_deposit_utxo_passes(
+    client: httpx.AsyncClient,
+    app: FastAPI,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    override_settings: SettingsOverride,
+) -> None:
+    override_settings(receipt_signing_key=RECEIPT_KEY)
+    mock = _mock_router(app, steps_to_finish=2)
+    _, auth, session_id, data = await _created(client, sessionmaker)
+    # The provider already saw and swept the buyer's deposit (confirming) and reports it as its payinHash.
+    mock._polls[data["swap_order_id"]] = 1
+    txid = "b2" * 32
+    _node_verifier(app, data, txid, deposit_visible=False)
+    paid = await client.post(
+        f"/v1/pay/stablecoin/settlements/{data['id']}/payment", json={"buyer_kas_txid": txid}, headers=auth
+    )
+    assert paid.status_code == 200, paid.text
+    out = paid.json()
+    assert out["buyer_kas_txid"] == txid and out["status"] == "finished"
+    assert out["swap_tx_hash"] == txid and out["receipt"]["stablecoin_settlement"]["swap_tx_hash"] == txid
+    async with sessionmaker() as db:
+        order = (await db.execute(select(PayOrder).where(PayOrder.session_id == session_id))).scalar_one()
+    assert (order.status, order.reconciliation_status) == ("settled", "stablecoin_settled")
+
+
+async def test_m1_pre_verification_poll_never_advances_the_mock_lifecycle(
+    client: httpx.AsyncClient, app: FastAPI, sessionmaker: async_sessionmaker[AsyncSession], redis: Any
+) -> None:
+    mock = _mock_router(app, steps_to_finish=1)  # one advancing poll would reach FINISHED
+    _, auth, _, data = await _created(client, sessionmaker)
+    order_id = data["swap_order_id"]
+    verifier = FakeVerifier(redis)
+    verifier.error = PaymentVerificationError("payment_not_found", "not yet")
+    app.state.swap_buyer_verifier = verifier
+    url = f"/v1/pay/stablecoin/settlements/{data['id']}/payment"
+    for _ in range(3):
+        retry = await client.post(url, json={"buyer_kas_txid": TXID}, headers=auth)
+        assert retry.status_code == 409 and retry.json()["error"] == "payment_not_found"
+    assert mock.polls(order_id) == 0
+    assert [call["deposit_confirmed_by_provider"] for call in verifier.calls] == [False, False, False]
+    assert (await mock.peek_order_status(swap_order_id=order_id)).status is SwapOrderStatus.WAITING
+    verifier.error = None
+    paid = await client.post(url, json={"buyer_kas_txid": TXID}, headers=auth)
+    assert paid.status_code == 200 and paid.json()["status"] == "finished"
+    assert mock.polls(order_id) == 1  # only the post-verification sync advanced it
+
+
+async def test_m2_persist_order_never_overwrites_a_stablecoin_settled_order(
+    client: httpx.AsyncClient,
+    app: FastAPI,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    redis: Any,
+    override_settings: SettingsOverride,
+) -> None:
+    from app.pay_checkout import PaySession, session_key
+    from app.pay_orders import persist_order
+
+    override_settings(receipt_signing_key=RECEIPT_KEY)
+    app.state.swap_buyer_verifier = FakeVerifier(redis)
+    merchant_id, auth, session_id, data = await _created(client, sessionmaker)
+    paid = await client.post(
+        f"/v1/pay/stablecoin/settlements/{data['id']}/payment", json={"buyer_kas_txid": TXID}, headers=auth
+    )
+    assert paid.json()["status"] == "finished"
+    async with sessionmaker() as db:
+        before = (await db.execute(select(PayOrder).where(PayOrder.session_id == session_id))).scalar_one()
+        snapshot = (before.status, before.reconciliation_status, before.kas_tx_id, before.settlement_tx_hash)
+    assert snapshot[:3] == ("settled", "stablecoin_settled", TXID)
+
+    # A direct-KAS checkout write of the same session (settle-time, strict) built from a stale pending session.
+    created = await client.post(
+        "/v1/pay/sessions",
+        json={
+            "merchant_id": str(merchant_id),
+            "item_name": "Sticker",
+            "amount_usd": "10.00",
+            "settlement_asset": "KAS",
+            "settlement_chain": "kaspa",
+            "settlement_address": REFUND,
+        },
+        headers=auth,
+    )
+    assert created.status_code == 201, created.text
+    raw = await redis.get(session_key(created.json()["session_id"]))
+    stale = PaySession.model_validate_json(raw).model_copy(
+        update={
+            "session_id": session_id,
+            "status": "settled",
+            "reconciliation_status": "reconciled",
+            "kas_tx_id": "ee" * 32,
+            "settlement_tx_hash": "ee" * 32,
+        }
+    )
+    await persist_order(sessionmaker, stale, ["pay.kas_confirmed", "pay.reconciled"], strict=True)
+    async with sessionmaker() as db:
+        after = (await db.execute(select(PayOrder).where(PayOrder.session_id == session_id))).scalar_one()
+        events = (await db.execute(select(WebhookEvent).where(WebhookEvent.merchant_id == merchant_id))).scalars().all()
+    assert (after.status, after.reconciliation_status, after.kas_tx_id, after.settlement_tx_hash) == snapshot
+    assert "pay.reconciled" not in {event.event_type for event in events}
+
+
+async def test_m2_binding_a_stablecoin_payment_closes_the_direct_kas_checkout_session(
+    client: httpx.AsyncClient,
+    app: FastAPI,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    redis: Any,
+) -> None:
+    from app.pay_checkout import session_key, session_settled_key
+
+    mock = _mock_router(app, steps_to_finish=4)
+    merchant_id, auth = await _merchant(client, sessionmaker)
+    created = await client.post(
+        "/v1/pay/sessions",
+        json={
+            "merchant_id": str(merchant_id),
+            "item_name": "Sticker",
+            "amount_usd": "10.00",
+            "settlement_asset": "KAS",
+            "settlement_chain": "kaspa",
+            "settlement_address": REFUND,
+        },
+        headers=auth,
+    )
+    assert created.status_code == 201, created.text
+    session_id = created.json()["session_id"]
+    settlement = await client.post("/v1/pay/stablecoin/settlements", json=_create_body(session_id), headers=auth)
+    assert settlement.status_code == 201, settlement.text
+    sid = settlement.json()["id"]
+    assert not await redis.exists(session_settled_key(session_id))  # creating alone leaves checkout open
+    verifier = FakeVerifier(redis)
+    app.state.swap_buyer_verifier = verifier
+    verifier.error = PaymentVerificationError("invalid_payment", "bad")
+    bad = await client.post(
+        f"/v1/pay/stablecoin/settlements/{sid}/payment", json={"buyer_kas_txid": "aa" * 32}, headers=auth
+    )
+    assert bad.status_code == 422 and not await redis.exists(session_settled_key(session_id))
+    verifier.error = None
+    paid = await client.post(
+        f"/v1/pay/stablecoin/settlements/{sid}/payment", json={"buyer_kas_txid": TXID}, headers=auth
+    )
+    assert paid.status_code == 200, paid.text
+    guard = await redis.get(session_settled_key(session_id))
+    assert (guard.decode() if isinstance(guard, bytes) else guard) == f"swap:{sid}"
+    stored = json.loads(await redis.get(session_key(session_id)))
+    assert (stored["status"], stored["reconciliation_status"]) == ("settled", "stablecoin_settled")
+    confirm = await client.post(f"/v1/pay/sessions/{session_id}/confirm", json={"txid": "ac" * 32})
+    assert confirm.status_code == 409 and confirm.json()["error"] == "session_already_settled", confirm.text
+    async with sessionmaker() as db:
+        order = (await db.execute(select(PayOrder).where(PayOrder.session_id == session_id))).scalar_one()
+    assert order.status == "pending" and mock.polls(settlement.json()["swap_order_id"]) == 1
+
+
+async def test_m2_sync_does_not_finish_when_the_order_was_already_settled(
+    client: httpx.AsyncClient,
+    app: FastAPI,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    redis: Any,
+    override_settings: SettingsOverride,
+) -> None:
+    override_settings(receipt_signing_key=RECEIPT_KEY)
+    _mock_router(app, steps_to_finish=3)
+    app.state.swap_buyer_verifier = FakeVerifier(redis)
+    merchant_id, auth, session_id, data = await _created(client, sessionmaker)
+    sid = data["id"]
+    paid = await client.post(
+        f"/v1/pay/stablecoin/settlements/{sid}/payment", json={"buyer_kas_txid": TXID}, headers=auth
+    )
+    assert paid.json()["status"] == "confirming"
+    # The direct-KAS checkout settled the order in the meantime.
+    async with sessionmaker() as db:
+        await db.execute(
+            update(PayOrder)
+            .where(PayOrder.session_id == session_id)
+            .values(status="settled", reconciliation_status="reconciled", kas_tx_id="cc" * 32)
+        )
+        await db.commit()
+    sync = f"/v1/pay/stablecoin/settlements/{sid}/sync"
+    await client.post(sync, headers=auth)
+    done = await client.post(sync, headers=auth)
+    body = done.json()
+    assert done.status_code == 200, done.text
+    assert body["status"] == "failed" and body["error_code"] == "order_already_settled"
+    assert body["settled_at"] is None and body["receipt"] is None
+    again = await client.post(sync, headers=auth)
+    assert again.json()["status"] == "failed" and again.json()["error_code"] == "order_already_settled"
+    async with sessionmaker() as db:
+        order = (await db.execute(select(PayOrder).where(PayOrder.session_id == session_id))).scalar_one()
+        events = (await db.execute(select(WebhookEvent).where(WebhookEvent.merchant_id == merchant_id))).scalars().all()
+    assert (order.status, order.reconciliation_status, order.kas_tx_id) == ("settled", "reconciled", "cc" * 32)
+    assert "pay.stablecoin_settled" not in {event.event_type for event in events}
+    assert not await redis.exists(f"kasgate:receipt:{TXID}")
+
+
+async def test_l1_second_txid_lock_is_released_when_the_settlement_is_already_paid(
+    client: httpx.AsyncClient, app: FastAPI, sessionmaker: async_sessionmaker[AsyncSession], redis: Any
+) -> None:
+    from app.pay_checkout import txid_lock_key
+    from app.proxy import lock_key as shared_tx_lock_key
+
+    _mock_router(app, steps_to_finish=4)
+    _, auth, _, data = await _created(client, sessionmaker)
+    sid = data["id"]
+    first, second = "a1" * 32, "a2" * 32
+
+    class RacingVerifier(FakeVerifier):
+        async def verify(self, **kwargs: Any) -> None:
+            await super().verify(**kwargs)
+            if kwargs["tx_id"] == second:
+                # A concurrent submission binds the first txid while this one is being verified.
+                async with sessionmaker() as db:
+                    await db.execute(
+                        update(StablecoinSettlement)
+                        .where(StablecoinSettlement.id == uuid.UUID(sid))
+                        .values(buyer_kas_txid=first, status="confirming")
+                    )
+                    await db.commit()
+
+    app.state.swap_buyer_verifier = RacingVerifier(redis)
+    response = await client.post(
+        f"/v1/pay/stablecoin/settlements/{sid}/payment", json={"buyer_kas_txid": second}, headers=auth
+    )
+    assert response.status_code == 409 and response.json()["error"] == "settlement_already_paid", response.text
+    for key in (
+        scoped_redis_key("kaspa:testnet-10", "swap", "txid", second),
+        txid_lock_key(second),
+        shared_tx_lock_key(second),
+    ):
+        assert not await redis.exists(key), key
+    async with sessionmaker() as db:
+        row = await db.get(StablecoinSettlement, uuid.UUID(sid))
+    assert row is not None and row.buyer_kas_txid == first
+
+
+async def test_l3_open_order_rejects_a_bad_provider_deposit_address() -> None:
+    treasury = get_settings().kasgate_treasury_address
+    kaspatest_deposit = mock_deposit_address()
+    mainnet_deposit = PrivateKey("0e" * 32).to_address("mainnet").to_string()
+    bad_checksum = kaspatest_deposit[:-1] + ("q" if kaspatest_deposit[-1] != "q" else "p")
+    for deposit in ("not-an-address", mainnet_deposit, bad_checksum, treasury, treasury.upper()):
+        provider = FakeProvider("changenow", deposit=deposit)
+        with pytest.raises(SwapQuoteError):
+            await _router(provider).open_order(StablecoinRail.BASE_USDC, Decimal("10"), USDC_PAYOUT, REFUND)
+        assert provider.calls == ["quote", "order"]
+    # Failover: a primary returning the treasury is skipped, the fallback's valid deposit is used.
+    primary = FakeProvider("changenow", deposit=treasury)
+    fallback = FakeProvider("changelly")
+    _, order = await _router(primary, fallback).open_order(StablecoinRail.BASE_USDC, Decimal("10"), USDC_PAYOUT, REFUND)
+    assert order.provider == "changelly" and order.deposit_address == mock_deposit_address()

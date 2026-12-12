@@ -78,6 +78,8 @@ logger = logging.getLogger("kasgate.pay.stablecoin")
 router: APIRouter = APIRouter(prefix="/pay/stablecoin", tags=["pay"], include_in_schema=False)
 
 TXID_LOCK_TTL_SECONDS: Final = 600
+ORDER_ALREADY_SETTLED: Final = "order_already_settled"
+CHECKOUT_SESSION_TTL_FALLBACK_SECONDS: Final = 86_400
 NO_STORE: Final = {"Cache-Control": "no-store"}
 
 CurrentMerchant = Annotated[Merchant, Depends(get_current_merchant)]
@@ -287,6 +289,34 @@ async def _txid_in_ledger(maker: async_sessionmaker[AsyncSession], txid: str, se
     return False
 
 
+async def _invalidate_checkout_session(redis: Redis, session_id: str, settlement_id: uuid.UUID) -> None:
+    """Once a stablecoin settlement binds the buyer's verified txid, close the direct-KAS Pay checkout of the same
+    session, using pay_checkout's own keys (read-only reference, pay_checkout.py is not modified):
+
+    * `kasgate:pay:session:settled:<id>` is set (SET NX): the confirm path's one-settlement guard then refuses;
+    * the session JSON at `kasgate:pay:session:<id>` is marked status=settled / reconciliation_status=
+      stablecoin_settled, so confirm refuses BEFORE it locks or verifies any txid.
+
+    Best effort: the database guard (mark_order_stablecoin_settled / persist_order) stays authoritative."""
+    from app.pay_checkout import SETTLED_RETENTION_SECONDS, PaySession, session_key, session_settled_key
+
+    marker = f"swap:{settlement_id}"
+    try:
+        await redis.set(session_settled_key(session_id), marker, nx=True, ex=SETTLED_RETENTION_SECONDS)
+        key = session_key(session_id)
+        raw = await redis.get(key)
+        if raw is None:
+            return
+        session = PaySession.model_validate_json(raw)
+        if session.status == "settled":
+            return
+        closed = session.model_copy(update={"status": "settled", "reconciliation_status": "stablecoin_settled"})
+        ttl = await redis.ttl(key)
+        await redis.set(key, closed.model_dump_json(), ex=ttl if ttl and ttl > 0 else SETTLED_RETENTION_SECONDS)
+    except Exception:
+        logger.warning("could not close the Pay checkout session of stablecoin settlement %s", settlement_id)
+
+
 # ---------------------------------------------------------------- routes
 
 
@@ -488,7 +518,13 @@ async def submit_stablecoin_payment(
         except IntegrityError:
             await _release_txid(redis, settings, txid, owner)
             raise StablecoinApiError(409, "txid_already_used", "this txid is bound to another settlement") from None
+        except StablecoinApiError:
+            # e.g. settlement_already_paid: a concurrent submission bound another txid first. This txid was verified
+            # but never bound, so release its locks (only locks this settlement owns) instead of holding them 600 s.
+            await _release_txid(redis, settings, txid, owner)
+            raise
         await _persist_txid(redis, settings, txid, owner)
+        await _invalidate_checkout_session(redis, order.session_id, settlement_id)
         return await _sync(route, maker, redis, merchant, settlement_id, settings)
     except StablecoinApiError as exc:
         return exc.response()
@@ -530,13 +566,17 @@ async def _verify_payment(
             raise StablecoinApiError(409, "txid_already_used", "this txid has already been used for another payment")
     except (SQLAlchemyError, OSError):
         raise StablecoinApiError(503, "service_unavailable", "the payment ledger is unavailable; retry") from None
+    # Read-only poll: it must not advance a provider lifecycle (the mock advances only on post-verification syncs).
+    route.bind_buyer_txid(row.provider, row.swap_order_id, txid)
     deposit_confirmed = False
+    payin_txid: str | None = None
     try:
-        status = await route.order_status(row.provider, row.swap_order_id)
+        status = await route.peek_order_status(row.provider, row.swap_order_id)
         deposit_confirmed = (
             status.status not in RELEASED_STATUSES
             and STATUS_RANK[status.status] >= STATUS_RANK[SwapOrderStatus.CONFIRMING]
         )
+        payin_txid = status.swap_tx_hash
     except SwapError:
         logger.warning("could not read swap order %s before verifying %s", row.swap_order_id, txid)
     try:
@@ -547,6 +587,7 @@ async def _verify_payment(
             treasury_address=row.treasury_address,
             protocol_fee_sompi=row.protocol_fee_sompi,
             deposit_confirmed_by_provider=deposit_confirmed,
+            provider_payin_txid=payin_txid,
         )
     except RpcUnavailableError:
         raise StablecoinApiError(503, "rpc_unavailable", "the Kaspa node is unavailable; retry") from None
@@ -613,10 +654,26 @@ async def _sync(
             return settlement_out(row, order.session_id)
         _apply(row, result)
         if result.status is SwapOrderStatus.FINISHED and row.merchant_stablecoin_tx_hash is not None:
+            finished_at = _now()
+            marked = await mark_order_stablecoin_settled(db, order, row, settled_at=finished_at)
+            if not marked:
+                # The Pay order was already settled another way (direct-KAS checkout): never finish the stablecoin
+                # settlement, never sign a receipt and never queue pay.stablecoin_settled.
+                row.status = SwapOrderStatus.FAILED.value
+                row.error_code = ORDER_ALREADY_SETTLED
+                row.error_message = (
+                    "the KasGate Pay order was already settled another way (e.g. direct-KAS checkout); "
+                    "this stablecoin settlement is not finished and needs manual reconciliation"
+                )
+                row.settled_at = None
+                await db.flush()
+                await db.refresh(row)
+                logger.warning("stablecoin settlement %s: %s", settlement_id, ORDER_ALREADY_SETTLED)
+                return settlement_out(row, order.session_id)
             row.status = SwapOrderStatus.FINISHED.value
             row.error_code = None
             row.error_message = None
-            row.settled_at = _now()
+            row.settled_at = finished_at
             signed = await asyncio.to_thread(
                 sign_stablecoin_settlement_receipt,
                 settings,
@@ -626,7 +683,6 @@ async def _sync(
             row.receipt_proof = signed
             receipt = dict(signed) if signed is not None else None
             await db.flush()
-            await mark_order_stablecoin_settled(db, order, row)
             await db.refresh(order)
             await enqueue_event(
                 db,
