@@ -315,3 +315,42 @@ async def test_new_endpoint_defaults_to_unlisted_and_still_serves_proxy(
     await redis.delete("kasgate:catalog:v4", "kasgate:directory:v4")  # type: ignore[attr-defined]
     catalog_slugs = {item["slug"] for item in (await client.get("/v1/catalog")).json()["items"]}
     assert "default-unlisted" in catalog_slugs
+
+
+async def test_admin_only_directory_blocks_public_self_listing(
+    client: httpx.AsyncClient, seeded: Seed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "allow_public_self_listing", False)
+
+    denied_create = await client.post(
+        "/v1/endpoints",
+        json=endpoint_payload(slug="blocked-self-list", is_public_listed=True),
+        headers=bearer(seeded),
+    )
+    assert denied_create.status_code == 403
+
+    created = await client.post(
+        "/v1/endpoints",
+        json=endpoint_payload(slug="unlisted-ok"),
+        headers=bearer(seeded),
+    )
+    assert created.status_code == 201
+    ep_id = created.json()["id"]
+    assert created.json()["is_public_listed"] is False
+
+    denied_patch = await client.patch(
+        f"/v1/endpoints/{ep_id}",
+        json={"is_public_listed": True},
+        headers=bearer(seeded),
+    )
+    assert denied_patch.status_code == 403
+
+    still_ok = await client.patch(
+        f"/v1/endpoints/{ep_id}",
+        json={"is_public_listed": False},
+        headers=bearer(seeded),
+    )
+    assert still_ok.status_code == 200
+    assert (await client.get("/p/unlisted-ok")).status_code == 402

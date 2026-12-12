@@ -198,6 +198,14 @@ def _headers_or_422(headers: dict[str, str]) -> bytes | None:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
+def _listing_allowed_or_403(requested_listed: bool | None) -> None:
+    if requested_listed is True and not get_settings().allow_public_self_listing:
+        raise HTTPException(
+            status_code=403,
+            detail="public directory listing is admin-approved only on this network",
+        )
+
+
 def _upstream_target_or_422(url: str, merchant: Merchant) -> None:
     """N6: no upstream at the gateway's own origin / hostnames / IPs or any internal /_* path (unless admin-flagged)."""
     try:
@@ -518,6 +526,7 @@ async def create_endpoint(payload: EndpointCreate, merchant: CurrentMerchant, se
     )
     if payload.private_hd_xpub is not None:
         await _check_hd_xpub_unused(session, payload.private_hd_xpub)
+    _listing_allowed_or_403(payload.is_public_listed)
     _upstream_target_or_422(str(payload.upstream_url), merchant)
     encrypted = _headers_or_422(payload.upstream_headers)
     explicit_slug = payload.slug
@@ -696,6 +705,8 @@ async def update_endpoint(
         _apply_price_update(endpoint, changes)
     if "upstream_headers" in changes:
         endpoint.upstream_headers_encrypted = _headers_or_422(changes.pop("upstream_headers"))
+    if "is_public_listed" in changes:
+        _listing_allowed_or_403(changes["is_public_listed"])
     if "upstream_url" in changes:
         _upstream_target_or_422(str(payload.upstream_url), merchant)
         endpoint.upstream_url = str(payload.upstream_url)
@@ -865,6 +876,7 @@ async def _plan_import(
             staged.append((operation, None, f"cannot be imported: {exc.errors()[0]['msg']}"))
             continue
         staged.append((operation, validated, None))
+    _listing_allowed_or_403(payload.is_public_listed)
     bases = {slug_base(operation) for operation, candidate, _ in staged if candidate is not None}
     taken = await _taken_slugs(session, bases)
     plans: list[_ImportPlan] = []
