@@ -249,24 +249,29 @@ async def test_payer_lookup_failure_never_breaks_settlement(
     assert settled["status"] == "settled" and settled["payer_address"] is None
 
 
-async def test_stablecoin_rail_is_kas_confirmed_then_sandbox_settled(
+async def test_demo_stablecoin_rail_refuses_a_txid_and_is_sandbox_settled(
     pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession]
 ) -> None:
+    # Wave 4C: no stablecoin session is ever paid to the treasury. A demo stablecoin session is a TN10 sandbox
+    # simulation only (live usdc:base checkout is the non-custodial swap flow, see test_wave4c_pay_wiring.py).
     merchant_id, auth = await _merchant(pay, sessionmaker, "ops-usdc")
-    settled = await _settled(
+    session = await _order_session(
         pay,
         merchant_id,
         auth,
-        "ops-usdc-pay",
+        demo=True,
         settlement_asset="USDC",
         settlement_chain="base",
         settlement_address=EVM_INPUT,
     )
-    assert settled["reconciliation_status"] == "reconciled"
-    assert settled["kas_tx_id"] == _tx("ops-usdc-pay")
-    assert settled["settlement_mode"] == "tn10_sandbox"
-    assert settled["settlement_tx_hash"] == settled["payout"]["payout_tx_ref"] != settled["kas_tx_id"]
-    assert await _events(sessionmaker, merchant_id) == ["pay.kas_confirmed", "pay.stablecoin_settled", "pay.reconciled"]
+    refused = await pay.confirm(session["session_id"], {"txid": pay.pay(session, "ops-usdc-pay")})
+    assert (refused.status_code, refused.json()["error"]) == (422, "stablecoin_sandbox_only")
+    assert pay.chain.calls == [] and await _events(sessionmaker, merchant_id) == []
+    settled = (await pay.confirm(session["session_id"], {"sandbox_simulate": True})).json()
+    assert settled["status"] == "settled" and settled["reconciliation_status"] == "reconciled"
+    assert settled["kas_tx_id"] is None and settled["settlement_mode"] == "tn10_sandbox"
+    assert settled["settlement_tx_hash"] == settled["payout"]["payout_tx_ref"]
+    assert await _events(sessionmaker, merchant_id) == ["pay.stablecoin_settled", "pay.reconciled"]
 
 
 async def test_demo_simulation_is_tagged_tn10_sandbox(
@@ -450,16 +455,20 @@ async def test_stablecoin_refunds_are_sandbox_only(
     pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession]
 ) -> None:
     merchant_id, auth = await _merchant(pay, sessionmaker, "ops-stable-refund")
-    settled = await _settled(
+    # Wave 4C: a usdt:bnb order exists only as a TN10 demo (no custodial stablecoin deposit any more).
+    session = await _order_session(
         pay,
         merchant_id,
         auth,
-        "ops-stable-refund-pay",
+        demo=True,
         settlement_asset="USDT",
         settlement_chain="bnb",
         settlement_address=EVM_ADDRESS,
         customer_refund_address=EVM_INPUT,
     )
+    simulated = await pay.confirm(session["session_id"], {"sandbox_simulate": True})
+    assert simulated.status_code == 200, simulated.text
+    settled = simulated.json()
     sid = settled["session_id"]
     response = await pay.client.post(
         f"/v1/pay/orders/{sid}/refunds", json={"asset": "USDT", "amount_usd": "2.00"}, headers=auth
@@ -638,14 +647,29 @@ async def test_unauthenticated_l1_kas_paying_an_attackers_address_is_not_persist
     await _assert_not_in_books(pay, sessionmaker, merchant_id, auth, session["session_id"])
 
 
-async def test_unauthenticated_stablecoin_checkout_is_not_persisted_and_fires_no_webhook(
+async def test_unauthenticated_stablecoin_checkout_is_refused_and_never_reaches_the_books(
     pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession]
 ) -> None:
+    # Wave 4C: a live stablecoin checkout opens a swap order on the merchant's books, so it needs the merchant's key;
+    # an unauthenticated one is refused before anything is persisted (and a demo one is never persisted).
     merchant_id, auth = await _merchant(pay, sessionmaker, "ops-anon-usdc")
-    session = await pay.create(
-        merchant_id=merchant_id, settlement_asset="USDC", settlement_chain="base", settlement_address=EVM_INPUT
+    body = session_body(
+        merchant_id=merchant_id,
+        settlement_asset="USDC",
+        settlement_chain="base",
+        settlement_address=EVM_INPUT,
+        buyer_refund_address=OTHER_ADDRESS,
     )
-    settled = (await pay.confirm(session["session_id"], {"txid": pay.pay(session, "ops-anon-usdc-pay")})).json()
+    refused = await pay.client.post("/v1/pay/sessions", json=body)
+    assert (refused.status_code, refused.json()["error"]) == (401, "merchant_auth_required")
+    session = await pay.create(
+        merchant_id=merchant_id,
+        demo=True,
+        settlement_asset="USDC",
+        settlement_chain="base",
+        settlement_address=EVM_INPUT,
+    )
+    settled = (await pay.confirm(session["session_id"], {"sandbox_simulate": True})).json()
     assert settled["status"] == "settled" and settled["settlement_asset"] == "USDC"
     await _assert_not_in_books(pay, sessionmaker, merchant_id, auth, session["session_id"])
 
@@ -694,8 +718,9 @@ async def test_authenticated_demo_orders_stay_visible_and_labelled(
 
 def test_csv_appends_demo_authentication_and_settlement_mode_after_the_original_columns() -> None:
     assert CSV_COLUMNS[19] == "refund_tx_hashes"
-    assert CSV_COLUMNS[20:] == ("demo", "merchant_authenticated", "settlement_mode")
-    assert len(CSV_COLUMNS) == 23
+    assert CSV_COLUMNS[20:23] == ("demo", "merchant_authenticated", "settlement_mode")
+    assert CSV_COLUMNS[23:] == ("rail", "provider", "buyer_kas_txid", "swap_tx_hash", "merchant_stablecoin_tx_hash")
+    assert len(CSV_COLUMNS) == 28
 
 
 @pytest.mark.parametrize("path", ["/v1/pay/orders", "/v1/pay/export.csv", "/v1/pay/export.json"])

@@ -51,6 +51,7 @@ from app.models import (
     Merchant,
     PayOrder,
     PayRefund,
+    StablecoinSettlement,
 )
 from app.pay_checkout import (
     NO_STORE,
@@ -130,6 +131,13 @@ CSV_COLUMNS: Final = (
     "demo",
     "merchant_authenticated",
     "settlement_mode",
+    # Wave 4C 3-hash reconciliation of non-custodial stablecoin settlements (empty for KAS-native orders, except
+    # buyer_kas_txid: the buyer's Kaspa txid of any paid order).
+    "rail",
+    "provider",
+    "buyer_kas_txid",
+    "swap_tx_hash",
+    "merchant_stablecoin_tx_hash",
 )
 _FORMULA_TRIGGERS: Final = ("=", "+", "-", "@", "\t", "\r")
 
@@ -235,7 +243,57 @@ def refund_payload(refund: PayRefund, order: PayOrder) -> dict[str, Any]:
     }
 
 
-def order_payload(order: PayOrder, refunds: Sequence[PayRefund] | None = None) -> dict[str, Any]:
+def three_hash_fields(order: PayOrder, settlement: StablecoinSettlement | None) -> dict[str, Any]:
+    """The 3-hash reconciliation of an order: its stablecoin settlement's rail and provider, the buyer's Kaspa txid,
+    the provider's swap (payin) hash and the merchant's stablecoin payout hash (only once the payout was verified)."""
+    if settlement is None:
+        return {
+            "rail": None,
+            "provider": None,
+            "buyer_kas_txid": order.kas_tx_id,
+            "swap_tx_hash": None,
+            "merchant_stablecoin_tx_hash": None,
+        }
+    return {
+        "rail": settlement.rail,
+        "provider": settlement.provider,
+        "buyer_kas_txid": settlement.buyer_kas_txid,
+        "swap_tx_hash": settlement.swap_tx_hash,
+        "merchant_stablecoin_tx_hash": settlement.merchant_stablecoin_tx_hash,
+    }
+
+
+def stablecoin_settlement_payload(settlement: StablecoinSettlement | None) -> dict[str, Any] | None:
+    if settlement is None:
+        return None
+    return {
+        "settlement_id": str(settlement.id),
+        "status": settlement.status,
+        "rail": settlement.rail,
+        "provider": settlement.provider,
+        "swap_order_id": settlement.swap_order_id,
+        "buyer_kas_txid": settlement.buyer_kas_txid,
+        "swap_tx_hash": settlement.swap_tx_hash,
+        "merchant_stablecoin_tx_hash": settlement.merchant_stablecoin_tx_hash,
+        "error_code": settlement.error_code,
+        "settled_at": _iso(settlement.settled_at),
+    }
+
+
+async def _settlements_of(db: AsyncSession, order_ids: Sequence[uuid.UUID]) -> dict[uuid.UUID, StablecoinSettlement]:
+    """The stablecoin settlement (at most one, UNIQUE pay_order_id) of each order: the export's left join."""
+    if not order_ids:
+        return {}
+    rows = await db.execute(select(StablecoinSettlement).where(StablecoinSettlement.pay_order_id.in_(list(order_ids))))
+    return {row.pay_order_id: row for row in rows.scalars()}
+
+
+def order_payload(
+    order: PayOrder,
+    refunds: Sequence[PayRefund] | None = None,
+    settlement: StablecoinSettlement | None = None,
+) -> dict[str, Any]:
+    hashes = three_hash_fields(order, settlement)
     payload: dict[str, Any] = {
         "session_id": order.session_id,
         "order_id": order.order_id,
@@ -278,6 +336,13 @@ def order_payload(order: PayOrder, refunds: Sequence[PayRefund] | None = None) -
         "refunded_usd": _usd(order.refunded_usd),
         "created_at": _iso(order.created_at),
         "settled_at": _iso(order.settled_at),
+        # Wave 4C 3-hash reconciliation ("rail" above stays the checkout rail label, e.g. usdc:base).
+        "stablecoin_rail": hashes["rail"],
+        "provider": hashes["provider"],
+        "buyer_kas_txid": hashes["buyer_kas_txid"],
+        "swap_tx_hash": hashes["swap_tx_hash"],
+        "merchant_stablecoin_tx_hash": hashes["merchant_stablecoin_tx_hash"],
+        "stablecoin_settlement": stablecoin_settlement_payload(settlement),
     }
     if refunds is not None:
         payload["refunds"] = [refund_payload(refund, order) for refund in refunds]
@@ -449,9 +514,10 @@ async def list_orders(
             .all()
         )
         summary = await _summary(db, where)
+        settlements = await _settlements_of(db, [order.id for order in orders])
     return _json(
         {
-            "orders": [order_payload(order) for order in orders],
+            "orders": [order_payload(order, settlement=settlements.get(order.id)) for order in orders],
             "total": summary["order_count"],
             "limit": limit,
             "offset": offset,
@@ -470,9 +536,10 @@ async def get_order(
         async with maker() as db:
             order = await _owned_order(db, merchant, session_id)
             refunds = await _refunds_of(db, order)
+            settlements = await _settlements_of(db, [order.id])
     except PayApiError as exc:
         return exc.response()
-    return _json(order_payload(order, refunds))
+    return _json(order_payload(order, refunds, settlements.get(order.id)))
 
 
 # ---------------------------------------------------------------- refunds
@@ -916,8 +983,11 @@ def csv_safe(value: object) -> str:
 
 async def _export_rows(
     maker: async_sessionmaker[AsyncSession], where: Sequence[ColumnElement[bool]], *, with_summary: bool = True
-) -> tuple[list[PayOrder], dict[uuid.UUID, list[PayRefund]], dict[str, Any], bool]:
-    """The rows (at most EXPORT_ROW_LIMIT), their refunds, the summary, and whether more rows matched (truncated)."""
+) -> tuple[
+    list[PayOrder], dict[uuid.UUID, list[PayRefund]], dict[uuid.UUID, StablecoinSettlement], dict[str, Any], bool
+]:
+    """The rows (at most EXPORT_ROW_LIMIT), their refunds, their stablecoin settlements (left join: absent for
+    KAS-native orders), the summary, and whether more rows matched (truncated)."""
     limit = EXPORT_ROW_LIMIT
     async with maker() as db:
         # One extra row tells a truncated export from one that has exactly `limit` rows.
@@ -946,12 +1016,14 @@ async def _export_rows(
             ).scalars()
             for refund in rows:
                 refunds[refund.pay_order_id].append(refund)
+        settlements = await _settlements_of(db, [order.id for order in orders])
         summary = await _summary(db, where) if with_summary else {}
-    return orders, refunds, summary, truncated
+    return orders, refunds, settlements, summary, truncated
 
 
-def csv_row(order: PayOrder, refunds: Sequence[PayRefund]) -> list[str]:
+def csv_row(order: PayOrder, refunds: Sequence[PayRefund], settlement: StablecoinSettlement | None = None) -> list[str]:
     hashes = ";".join(r.tx_hash for r in refunds if r.status == PAY_REFUND_COMPLETED and r.tx_hash)
+    three = three_hash_fields(order, settlement)
     values: list[object] = [
         _iso(order.created_at),
         order.session_id,
@@ -976,6 +1048,11 @@ def csv_row(order: PayOrder, refunds: Sequence[PayRefund]) -> list[str]:
         "true" if order.demo else "false",
         "true" if order.merchant_authenticated else "false",
         order.settlement_mode,
+        three["rail"],
+        three["provider"],
+        three["buyer_kas_txid"],
+        three["swap_tx_hash"],
+        three["merchant_stablecoin_tx_hash"],
     ]
     return [csv_safe(value) for value in values]
 
@@ -993,12 +1070,12 @@ async def export_csv(
         where = _filters(merchant, status, order_id, from_ts, to_ts)
     except PayApiError as exc:
         return exc.response()
-    orders, refunds, _, truncated = await _export_rows(maker, where, with_summary=False)
+    orders, refunds, settlements, _, truncated = await _export_rows(maker, where, with_summary=False)
     buffer = io.StringIO()
     writer = csv.writer(buffer, lineterminator="\r\n", quoting=csv.QUOTE_MINIMAL)
     writer.writerow(CSV_COLUMNS)
     for order in orders:
-        writer.writerow(csv_row(order, refunds[order.id]))
+        writer.writerow(csv_row(order, refunds[order.id], settlements.get(order.id)))
     return Response(
         content=buffer.getvalue(),
         media_type="text/csv; charset=utf-8",
@@ -1023,7 +1100,7 @@ async def export_json(
         where = _filters(merchant, status, order_id, from_ts, to_ts)
     except PayApiError as exc:
         return exc.response()
-    orders, refunds, summary, truncated = await _export_rows(maker, where)
+    orders, refunds, settlements, summary, truncated = await _export_rows(maker, where)
     return _json(
         {
             "exported_at_utc": _iso(datetime.now(UTC)),
@@ -1031,6 +1108,6 @@ async def export_json(
             "truncated": truncated,
             "limit": EXPORT_ROW_LIMIT,
             "summary": summary,
-            "orders": [order_payload(order, refunds[order.id]) for order in orders],
+            "orders": [order_payload(order, refunds[order.id], settlements.get(order.id)) for order in orders],
         }
     )

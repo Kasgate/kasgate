@@ -29,6 +29,19 @@ Security invariants of /confirm:
 
 Settlement-address validation and L1 verification come from app.pay_addresses (owned by 02). Until that module is on
 main, a local testnet-10 shim with the same call signatures and result fields is used (PAY_ADDRESSES_SOURCE).
+
+Stablecoin rails are NON-CUSTODIAL (Wave 4C): KasGate never takes a deposit, so no stablecoin session is ever paid to
+the treasury.
+
+7. A live (non-demo) usdc:base / usdt:trc20 session IS a stablecoin settlement (app.pay_routes / app.swap): it is
+   opened with the merchant's API key, needs the buyer's own Kaspa "buyer_refund_address", enforces the Beta caps
+   ($250 per checkout, $2,500 per merchant per day, $10,000 globally per day), creates the provider's fixed-rate swap
+   order and returns the buyer's ONE atomic 2-output Kaspa transaction in "stablecoin_settlement": Output 1 (the exact
+   swap input to the provider's deposit address) and Output 2 (the protocol fee to the treasury). Its confirm binds the
+   buyer's txid to the settlement (txid locked BEFORE verification, both outputs verified exactly) and closes the
+   direct-KAS path, so the session can never settle twice. The merchant is paid in USDC / USDT by the provider; the
+   settlement finishes only once that payout is proven on its destination chain (app.swap.poller syncs it).
+8. Other stablecoin rails (and every demo stablecoin session) are TN10 sandbox simulations only: a txid is refused.
 """
 
 import asyncio
@@ -40,6 +53,7 @@ import json
 import logging
 import re
 import secrets
+import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -52,14 +66,14 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
-from sqlalchemy import select
+from sqlalchemy import delete, exists, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.bip340 import public_key_from_secret, sign_schnorr, tagged_hash
 from app.config import SOMPI_PER_KAS, get_settings
 from app.deps import RateProvider, get_oracle, get_redis, get_sessionmaker
-from app.models import Merchant, PrepaidDeposit, Settlement
+from app.models import Merchant, PayOrder, PrepaidDeposit, Settlement, StablecoinSettlement
 from app.oracle import OracleUnavailableError
 from app.pay_orders import (
     EVENT_KAS_CONFIRMED,
@@ -72,11 +86,14 @@ from app.pay_orders import (
     LineItem,
     OrderPersistenceError,
     itemized_receipt_fields,
+    kas_str,
     line_items_total,
     pay_figures,
     persist_order,
     receipt_id_for,
     sign_itemized_receipt,
+    usd_of_sompi,
+    usd_str,
 )
 from app.pay_router import (
     DIRECT_KAS_RAILS,
@@ -92,11 +109,24 @@ from app.pay_router import (
     rail_label,
     select_router,
 )
+from app.pay_routes import (
+    StablecoinApiError,
+    bind_stablecoin_payment,
+    expire_unpaid_settlement,
+    open_stablecoin_settlement,
+    resolve_buyer_verifier,
+    resolve_destination_verifier,
+    resolve_swap_router,
+    settlement_out,
+)
 from app.payments import PaymentVerificationError
 from app.proxy import REPLAY_LOCK_TTL_SECONDS
 from app.proxy import lock_key as shared_tx_lock_key
 from app.receipts import RECEIPT_SCHEME, receipt_redis_key, sign_receipt, signing_secret, store_receipt
+from app.schemas import StablecoinSettlementOut
 from app.security import API_KEY_PREFIX, RateLimit, hash_api_key, limit_by_ip
+from app.swap.caps import check_single_checkout
+from app.swap.types import StablecoinRail, SwapError
 from app.x402_v2 import canonical_json
 
 logger = logging.getLogger("kasgate.pay")
@@ -133,6 +163,12 @@ _AMOUNT_RE: Final = re.compile(r"^(0|[1-9][0-9]{0,4})(\.[0-9]{1,2})?$")
 _CONTROL_RE: Final = re.compile(r"[\x00-\x1f\x7f]")
 _REFERENCE_PATTERN: Final = r"^[A-Za-z0-9][A-Za-z0-9_.:/#-]{0,127}$"
 PAYER_LOOKUP_TIMEOUT_SECONDS: float = 3.0
+
+# Live (non-custodial) stablecoin checkout rails: (asset, chain) -> the swap router's rail.
+SWAP_CHECKOUT_RAILS: Final[dict[tuple[str, str], StablecoinRail]] = {
+    ("USDC", "base"): StablecoinRail.BASE_USDC,
+    ("USDT", "trc20"): StablecoinRail.TRON_USDT,
+}
 
 RATE_LIMIT_PAY: Final = RateLimit("pay_checkout", "rl_unpaid_proxy_per_minute", 60)
 
@@ -513,6 +549,8 @@ class CreateSessionRequest(BaseModel):
     invoice_id: str | None = Field(default=None, pattern=_REFERENCE_PATTERN)
     line_items: list[LineItem] | None = Field(default=None, min_length=1, max_length=MAX_LINE_ITEMS)
     customer_refund_address: str | None = Field(default=None, min_length=1, max_length=128)
+    # Wave 4C: the buyer's own Kaspa address the swap provider refunds to (live usdc:base / usdt:trc20 checkout only).
+    buyer_refund_address: str | None = Field(default=None, min_length=1, max_length=128)
 
     @field_validator("item_name")
     @classmethod
@@ -539,6 +577,52 @@ class ConfirmRequest(BaseModel):
 
     txid: str | None = Field(default=None, pattern=r"^[0-9a-fA-F]{64}$")
     sandbox_simulate: bool = False
+
+
+class StablecoinCheckoutOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+    role: Literal["swap_deposit", "protocol_fee"]
+    address: str
+    amount_sompi: int = Field(ge=1)
+
+
+class StablecoinBetaCaps(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+    max_checkout_usd: str
+    daily_merchant_cap_usd: str
+    daily_global_cap_usd: str
+
+
+class StablecoinCheckout(BaseModel):
+    """The non-custodial settlement of a live stablecoin session: the buyer's ONE atomic 2-output Kaspa transaction
+    (Output 1: swap input to the provider's deposit address, Output 2: protocol fee to the treasury; the buyer pays
+    all) and its 3 reconciliation hashes once known."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+    settlement_id: str
+    rail: str
+    provider: str
+    status: str
+    fee_bearer: Literal["buyer"] = "buyer"
+    merchant_payout_usd: str
+    merchant_payout_address: str
+    deposit_address: str
+    swap_input_sompi: int = Field(ge=1)
+    treasury_address: str
+    protocol_fee_sompi: int = Field(ge=1)
+    total_buyer_sompi: int = Field(ge=1)
+    outputs: list[StablecoinCheckoutOutput]
+    buyer_refund_address: str
+    quote_expires_at: str
+    beta_caps: StablecoinBetaCaps
+    swap_order_id: str
+    buyer_kas_txid: str | None = None
+    swap_tx_hash: str | None = None
+    merchant_stablecoin_tx_hash: str | None = None
+    error_code: str | None = None
 
 
 class PaySession(BaseModel):
@@ -593,6 +677,8 @@ class PaySession(BaseModel):
     settlement_tx_hash: str | None = None
     settlement_mode: Literal["l1", "tn10_sandbox"] | None = None
     itemized_receipt: dict[str, Any] | None = None
+    # Wave 4C: set only on a live (non-custodial) stablecoin session.
+    stablecoin_settlement: StablecoinCheckout | None = None
 
 
 def _summarize(exc: ValidationError) -> str:
@@ -837,9 +923,41 @@ async def create_session(
             message = getattr(exc, "message", "settlement_address is not valid for this rail")
             raise PayApiError(422, str(code), str(message)) from None
         settlement_address = _target_str(target, "address", body.settlement_address)
+        swap_rail = SWAP_CHECKOUT_RAILS.get((asset, chain))
+        if body.buyer_refund_address is not None and (swap_rail is None or body.demo):
+            raise PayApiError(
+                422,
+                "buyer_refund_address_unsupported",
+                "buyer_refund_address applies only to a live (non-demo) usdc:base or usdt:trc20 checkout",
+            )
+        if (asset, chain) in STABLECOIN_RAILS and not body.demo:
+            if swap_rail is None:
+                raise PayApiError(
+                    422,
+                    "stablecoin_rail_not_live",
+                    f"{rail_label(asset, chain)} is a TN10 demo rail only; live stablecoin checkout is non-custodial "
+                    "and supports usdc:base (USDC on Base) and usdt:trc20 (USDT on TRC20)",
+                )
+            stablecoin_session = await _create_stablecoin_session(
+                request,
+                redis,
+                maker,
+                oracle,
+                body,
+                amount=amount,
+                asset=asset,
+                chain=chain,
+                rail=swap_rail,
+                settlement_address=settlement_address,
+                customer_refund_address=refund_address,
+                authenticated=authenticated,
+            )
+            return _session_response(stablecoin_session, 201)
         if (asset, chain) in DIRECT_KAS_RAILS:
             deposit_address = settlement_address
         else:
+            # TN10 demo stablecoin session: it settles only by sandbox_simulate (confirm refuses any txid), so the
+            # treasury is a display placeholder here and never receives a deposit.
             deposit_address = get_settings().kasgate_treasury_address
         if not deposit_address.startswith("kaspatest:"):
             raise PayApiError(403, "pay_testnet_only", "deposit address is not a testnet-10 address")
@@ -921,17 +1039,342 @@ def _refund_address(validator: ValidateSettlementAddress, address: str | None) -
     return _target_str(target, "address", address)
 
 
+# ---------------------------------------------------------------- non-custodial stablecoin checkout (Wave 4C)
+
+
+def _swap_failure(exc: SwapError) -> PayApiError:
+    return PayApiError(exc.status_code, exc.code, exc.message)
+
+
+def _beta_caps() -> StablecoinBetaCaps:
+    settings = get_settings()
+    return StablecoinBetaCaps(
+        max_checkout_usd=format(settings.swap_beta_max_checkout_usd, "f"),
+        daily_merchant_cap_usd=format(settings.swap_beta_daily_merchant_cap_usd, "f"),
+        daily_global_cap_usd=format(settings.swap_beta_daily_global_cap_usd, "f"),
+    )
+
+
+def stablecoin_checkout_block(out: StablecoinSettlementOut) -> StablecoinCheckout:
+    """The session's view of its settlement: the two outputs, the Beta caps and the reconciliation hashes."""
+    return StablecoinCheckout(
+        settlement_id=str(out.id),
+        rail=out.rail,
+        provider=out.provider,
+        status=out.status,
+        merchant_payout_usd=out.merchant_payout_usd,
+        merchant_payout_address=out.merchant_payout_address,
+        deposit_address=out.swap_deposit_address,
+        swap_input_sompi=out.swap_input_sompi,
+        treasury_address=out.treasury_address,
+        protocol_fee_sompi=out.protocol_fee_sompi,
+        total_buyer_sompi=out.total_buyer_sompi,
+        outputs=[
+            StablecoinCheckoutOutput(
+                role="swap_deposit", address=out.swap_deposit_address, amount_sompi=out.swap_input_sompi
+            ),
+            StablecoinCheckoutOutput(
+                role="protocol_fee", address=out.treasury_address, amount_sompi=out.protocol_fee_sompi
+            ),
+        ],
+        buyer_refund_address=out.buyer_refund_address,
+        quote_expires_at=_iso(out.quote_expires_at),
+        beta_caps=_beta_caps(),
+        swap_order_id=out.swap_order_id,
+        buyer_kas_txid=out.buyer_kas_txid,
+        swap_tx_hash=out.swap_tx_hash,
+        merchant_stablecoin_tx_hash=out.merchant_stablecoin_tx_hash,
+        error_code=out.error_code,
+    )
+
+
+def apply_stablecoin_settlement(session: PaySession, out: StablecoinSettlementOut) -> PaySession:
+    """The session with its settlement's live state. Once the buyer's txid is bound the session is closed for any
+    other payment (status settled, kas_confirmed); it is stablecoin_settled only once the settlement FINISHED (payout
+    proven on its destination chain), with the merchant's payout hash and the Receipt v2."""
+    update: dict[str, Any] = {"stablecoin_settlement": stablecoin_checkout_block(out)}
+    if out.buyer_kas_txid is not None:
+        update.update(
+            status="settled",
+            settlement_kind="l1",
+            txid=out.buyer_kas_txid,
+            kas_tx_id=out.buyer_kas_txid,
+            reconciliation_status="kas_confirmed",
+        )
+    if out.status == "finished" and out.settled_at is not None:
+        update.update(
+            reconciliation_status="stablecoin_settled",
+            settled_at=_iso(out.settled_at),
+            settlement_tx_hash=out.merchant_stablecoin_tx_hash,
+            settlement_mode=SETTLEMENT_MODE_SANDBOX if out.provider == "mock" else SETTLEMENT_MODE_L1,
+            receipt=out.receipt,
+        )
+    return session.model_copy(update=update)
+
+
+async def _order_pk(maker: async_sessionmaker[AsyncSession], session_id: str) -> uuid.UUID:
+    async with maker() as db:
+        pk = (await db.execute(select(PayOrder.id).where(PayOrder.session_id == session_id))).scalar_one_or_none()
+    if pk is None:
+        raise PayApiError(503, "service_unavailable", "the order could not be recorded; retry")
+    return pk
+
+
+async def _drop_unopened_order(maker: async_sessionmaker[AsyncSession], order_pk: uuid.UUID) -> None:
+    """The settlement could not be opened: remove the still-pending order row it would have settled (it has no
+    settlement, no payment and no events), so the merchant's books never show a checkout that never existed."""
+    try:
+        async with maker.begin() as db:
+            await db.execute(
+                delete(PayOrder).where(
+                    PayOrder.id == order_pk,
+                    PayOrder.status == "pending",
+                    ~exists().where(StablecoinSettlement.pay_order_id == order_pk),
+                )
+            )
+    except SQLAlchemyError:
+        logger.warning("could not drop the unopened stablecoin order %s", order_pk, exc_info=True)
+
+
+async def _finalize_order(
+    maker: async_sessionmaker[AsyncSession], order_pk: uuid.UUID, row: StablecoinSettlement, rate: Decimal
+) -> tuple[Decimal, Decimal]:
+    """The order's figures become the 2-output split (gross = X + F, platform fee = F, net = X; the merchant receives
+    the exact invoice in stablecoin). Returns (platform fee USD, net USD)."""
+    fee_usd = usd_of_sompi(row.protocol_fee_sompi, rate)
+    net_usd = Decimal(row.merchant_payout_usd).quantize(Decimal("0.01"))
+    async with maker.begin() as db:
+        await db.execute(
+            update(PayOrder)
+            .where(PayOrder.id == order_pk, PayOrder.status == "pending")
+            .values(
+                deposit_address=row.swap_deposit_address,
+                gross_sompi=row.total_buyer_sompi,
+                platform_fee_sompi=row.protocol_fee_sompi,
+                platform_fee_usd=fee_usd,
+                net_settlement_sompi=row.swap_input_sompi,
+                net_settlement_usd=net_usd,
+                rate_expires_at=row.quote_expires_at,
+            )
+        )
+    return fee_usd, net_usd
+
+
+async def _create_stablecoin_session(
+    request: Request,
+    redis: Redis,
+    maker: async_sessionmaker[AsyncSession],
+    oracle: RateProvider,
+    body: CreateSessionRequest,
+    *,
+    amount: Decimal,
+    asset: str,
+    chain: str,
+    rail: StablecoinRail,
+    settlement_address: str,
+    customer_refund_address: str | None,
+    authenticated: bool,
+) -> PaySession:
+    """A live stablecoin session: Beta caps + the provider's fixed-rate order + the settlement (app.pay_routes), and
+    the buyer's 2-output payment instructions. KasGate never receives a deposit."""
+    settings = get_settings()
+    if not settings.swap_active:
+        raise PayApiError(404, "stablecoin_settlement_disabled", "stablecoin settlement is not enabled")
+    if not authenticated:
+        raise PayApiError(
+            401,
+            "merchant_auth_required",
+            "a live stablecoin checkout opens a swap order on the merchant's books: send the merchant API key "
+            "(Authorization: Bearer kg_...)",
+        )
+    if body.buyer_refund_address is None:
+        raise PayApiError(
+            422,
+            "buyer_refund_address_required",
+            "a stablecoin checkout needs buyer_refund_address: the buyer's own Kaspa address the swap provider "
+            "refunds to (never the KasGate treasury)",
+        )
+    route = resolve_swap_router(request.app.state)
+    try:
+        parsed, payout, refund = route.validate_inputs(rail.value, settlement_address, body.buyer_refund_address)
+        check_single_checkout(settings, amount)
+    except SwapError as exc:
+        raise _swap_failure(exc) from None
+    rate, source = await _rate(oracle, allow_fallback=False)
+    base_quote = quote_sompi(amount, rate)
+    now = _now()
+    session_id = f"pay_{secrets.token_hex(16)}"
+    provisional = PaySession(
+        session_id=session_id,
+        status="pending",
+        network=PAY_NETWORK,
+        merchant_id=body.merchant_id,
+        merchant_authenticated=True,
+        item_name=body.item_name,
+        sku=body.sku,
+        origin_url=body.origin_url,
+        amount_usd=format(amount, "f"),
+        quoted_sompi=max(base_quote, 1),
+        kas_usd_rate=format(rate, "f"),
+        kas_usd_rate_source=source,
+        settlement_asset=asset,
+        settlement_chain=chain,
+        settlement_address=payout,
+        rail=rail_label(asset, chain),
+        # Placeholder until the provider's order exists (replaced below, before the session is ever returned).
+        deposit_address=settings.kasgate_treasury_address,
+        demo=False,
+        created_at=_iso(now),
+        created_at_daa=None,
+        expires_at=_iso(now + timedelta(seconds=SESSION_TTL_SECONDS)),
+        order_id=body.order_id,
+        invoice_id=body.invoice_id,
+        line_items=body.line_items,
+        customer_refund_address=customer_refund_address,
+        rate_locked_at=_iso(now),
+        rate_expires_at=_iso(now + timedelta(seconds=RATE_LOCK_SECONDS)),
+        rate_lock_seconds=RATE_LOCK_SECONDS,
+        receipt_id=receipt_id_for(session_id),
+        **pay_figures(max(base_quote, 1), amount, rate).as_session_fields(),
+    )
+    try:
+        recorded = await persist_order(maker, provisional, strict=True)
+    except OrderPersistenceError:
+        raise PayApiError(503, "service_unavailable", "the order could not be recorded; retry") from None
+    if not recorded:
+        raise PayApiError(404, "merchant_not_found", "merchant_id is not a registered merchant")
+    order_pk = await _order_pk(maker, session_id)
+    try:
+        row = await open_stablecoin_settlement(
+            route,
+            maker,
+            settings,
+            merchant_id=uuid.UUID(body.merchant_id),
+            pay_order_id=order_pk,
+            amount_usd=amount,
+            rail=parsed,
+            payout_address=payout,
+            refund_address=refund,
+        )
+    except SwapError as exc:
+        await _drop_unopened_order(maker, order_pk)
+        raise _swap_failure(exc) from None
+    except Exception:
+        await _drop_unopened_order(maker, order_pk)
+        logger.exception("could not open the stablecoin settlement of %s", session_id)
+        raise PayApiError(503, "service_unavailable", "the stablecoin checkout could not be opened; retry") from None
+    try:
+        fee_usd, net_usd = await _finalize_order(maker, order_pk, row, rate)
+        expires = min(now + timedelta(seconds=SESSION_TTL_SECONDS), row.quote_expires_at)
+        session = provisional.model_copy(
+            update={
+                "quoted_sompi": row.total_buyer_sompi,
+                "deposit_address": row.swap_deposit_address,
+                "expires_at": _iso(expires),
+                "rate_expires_at": _iso(row.quote_expires_at),
+                "platform_fee_sompi": row.protocol_fee_sompi,
+                "platform_fee_kas": kas_str(row.protocol_fee_sompi),
+                "platform_fee_usd": usd_str(fee_usd),
+                "net_settlement_sompi": row.swap_input_sompi,
+                "net_settlement_kas": kas_str(row.swap_input_sompi),
+                "net_settlement_usd": usd_str(net_usd),
+                "stablecoin_settlement": stablecoin_checkout_block(settlement_out(row, session_id)),
+            }
+        )
+        stored = await redis.set(
+            session_key(session_id),
+            session.model_dump_json(),
+            ex=SESSION_TTL_SECONDS + EXPIRED_RETENTION_SECONDS,
+            nx=True,
+        )
+        if not stored:
+            raise RedisError("session id collision")
+    except (RedisError, SQLAlchemyError):
+        # The buyer never saw this session: close its settlement so it cannot be paid and releases its cap volume.
+        await expire_unpaid_settlement(maker, row.id)
+        raise PayApiError(503, "service_unavailable", "session store unavailable; retry") from None
+    return session
+
+
+async def _overlay_stablecoin(maker: async_sessionmaker[AsyncSession], session: PaySession) -> PaySession:
+    """Best effort, read-only: the stored session with its settlement's current state from the database."""
+    block = session.stablecoin_settlement
+    if block is None:
+        return session
+    try:
+        async with maker() as db:
+            row = (
+                await db.execute(
+                    select(StablecoinSettlement)
+                    .join(PayOrder, PayOrder.id == StablecoinSettlement.pay_order_id)
+                    .where(
+                        StablecoinSettlement.id == uuid.UUID(block.settlement_id),
+                        PayOrder.session_id == session.session_id,
+                    )
+                )
+            ).scalar_one_or_none()
+    except (SQLAlchemyError, OSError, ValueError):
+        logger.warning("could not read the stablecoin settlement of %s", session.session_id, exc_info=True)
+        return session
+    return session if row is None else apply_stablecoin_settlement(session, settlement_out(row, session.session_id))
+
+
+async def _confirm_stablecoin(
+    request: Request, redis: Redis, maker: async_sessionmaker[AsyncSession], session: PaySession, txid: str
+) -> PaySession:
+    """Bind the buyer's 2-output txid to the session's settlement (app.pay_routes.bind_stablecoin_payment: the txid is
+    locked BEFORE it is verified, both outputs are verified exactly, the direct-KAS path is closed), sync it once and
+    store the session's new state."""
+    block = session.stablecoin_settlement
+    if block is None:
+        raise _not_found()
+    try:
+        async with maker() as db:
+            merchant = await db.get(Merchant, uuid.UUID(session.merchant_id))
+    except (SQLAlchemyError, OSError):
+        raise PayApiError(503, "service_unavailable", "merchant lookup unavailable") from None
+    if merchant is None or not merchant.is_active:
+        raise PayApiError(403, "merchant_disabled", "the merchant of this checkout is not active")
+    state = request.app.state
+    try:
+        out = await bind_stablecoin_payment(
+            resolve_swap_router(state),
+            resolve_buyer_verifier(state),
+            resolve_destination_verifier(state),
+            maker,
+            redis,
+            merchant,
+            uuid.UUID(block.settlement_id),
+            txid,
+            get_settings(),
+        )
+    except StablecoinApiError as exc:
+        raise PayApiError(exc.status_code, exc.code, exc.message) from None
+    except SwapError as exc:
+        raise _swap_failure(exc) from None
+    try:
+        current = await _load_session(redis, session.session_id)
+    except PayApiError:
+        current = session
+    updated = apply_stablecoin_settlement(current, out)
+    key = session_key(session.session_id)
+    ttl = await redis.ttl(key)
+    await redis.set(key, updated.model_dump_json(), ex=ttl if ttl and ttl > 0 else SETTLED_RETENTION_SECONDS)
+    return updated
+
+
 @router.get("/sessions/{session_id}")
 async def get_session(
     session_id: str,
     redis: Annotated[Redis, Depends(get_redis)],
     network: Annotated[str, Depends(get_pay_network)],
+    maker: Annotated[async_sessionmaker[AsyncSession], Depends(get_sessionmaker)],
 ) -> JSONResponse:
     try:
         _require_testnet(network)
         if not _SESSION_ID_RE.fullmatch(session_id):
             raise _not_found()
-        session = await _load_session(redis, session_id)
+        session = await _overlay_stablecoin(maker, await _load_session(redis, session_id))
     except PayApiError as exc:
         return exc.response()
     return _session_response(session)
@@ -1408,6 +1851,20 @@ async def confirm_session(
             raise PayApiError(403, "sandbox_simulate_forbidden", "sandbox_simulate is testnet-10 only")
         _require_testnet(network)
         session = await _load_session(redis, session_id)
+        if session.stablecoin_settlement is not None:
+            # Live stablecoin session: ONLY the non-custodial 2-output bind (never the direct-KAS / sandbox path).
+            if txid is None:
+                raise PayApiError(
+                    422, "stablecoin_txid_required", "a stablecoin checkout settles only with the buyer's 2-output txid"
+                )
+            return _session_response(await _confirm_stablecoin(request, redis, maker, session, txid))
+        if txid is not None and (session.settlement_asset, session.settlement_chain) in STABLECOIN_RAILS:
+            raise PayApiError(
+                422,
+                "stablecoin_sandbox_only",
+                "this stablecoin session is a TN10 demo: it settles only with sandbox_simulate (KasGate never takes a "
+                "stablecoin deposit; live usdc:base / usdt:trc20 checkout is non-custodial)",
+            )
         _check_confirmable(session, _now())
         if body.sandbox_simulate and not session.demo:
             raise PayApiError(403, "sandbox_simulate_forbidden", "sandbox_simulate needs a demo session on testnet-10")

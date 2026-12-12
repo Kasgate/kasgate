@@ -4,7 +4,7 @@ import asyncio
 import contextlib
 import functools
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterable, Iterator
 from contextlib import asynccontextmanager
 
 import httpx
@@ -39,6 +39,7 @@ from app.oracle import KasUsdOracle
 from app.pay_addresses import lookup_payer_address
 from app.pay_checkout import router as pay_checkout_router
 from app.pay_ops import router as pay_ops_router
+from app.pay_routes import router as pay_stablecoin_router
 from app.prepaid import router as prepaid_router
 from app.private402 import PrivateConfigError
 from app.proxy import NoStorePaidMiddleware
@@ -62,6 +63,7 @@ from app.schemas import (
     HealthStatus,
 )
 from app.security import PrivateRequestPrivacyMiddleware, RateLimited, build_upstream_client, build_webhook_client
+from app.swap.runtime import start_swap_runtime
 from app.trials import router as trials_router
 from app.webhooks import WebhookDispatcher
 from app.webhooks import router as webhooks_router
@@ -71,6 +73,26 @@ logger = logging.getLogger("kasgate.main")
 APP_VERSION = "1.0.0"
 
 __all__ = ["app", "create_app", "kaspa_engine"]
+
+STABLECOIN_ROUTE_PREFIX = "/v1/pay/stablecoin/"
+STABLECOIN_ROUTE_MARKER = "/pay/stablecoin/"
+
+
+def iter_leaf_routes(routes: Iterable[object]) -> Iterator[object]:
+    """Every endpoint route, descending into included routers: recent FastAPI keeps an included router as one
+    lazy route (its ``original_router``) instead of copying its routes onto the app."""
+    for route in routes:
+        nested = getattr(route, "original_router", None)
+        if nested is not None:
+            yield from iter_leaf_routes(nested.routes)
+        else:
+            yield route
+
+
+def stablecoin_route_count(app: FastAPI) -> int:
+    """How many routes serve /v1/pay/stablecoin/* (one per operation when mounted exactly once). A lazily included
+    route still carries its router-relative path (/pay/stablecoin/...), a copied one the full /v1/... path."""
+    return sum(1 for route in iter_leaf_routes(app.routes) if STABLECOIN_ROUTE_MARKER in getattr(route, "path", ""))
 
 
 @asynccontextmanager
@@ -119,6 +141,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.pay_payer_lookup = functools.partial(lookup_payer_address, http_client=lookup_client)
     channel_watcher: asyncio.Task[None] | None = None
     await kaspa_engine.start()
+    # Wave 4C: stablecoin swap router, buyer 2-output verifier, destination-chain payout verifier and the background
+    # swap poller (app.swap.runtime); stopped before the HTTP clients, Redis and the database close.
+    swap_runtime = start_swap_runtime(
+        app.state,
+        settings,
+        get_sessionmaker(),
+        http_client=http_client,
+        rate=app.state.oracle.get_rate,
+        engine=kaspa_engine,
+    )
     if settings.channels_enabled:
         channel_watcher = asyncio.create_task(
             run_channel_watcher(
@@ -128,6 +160,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
+        await swap_runtime.stop()
         if channel_watcher is not None:
             channel_watcher.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -193,6 +226,10 @@ def create_app() -> FastAPI:
     app.include_router(pay_ops_router)
     app.include_router(openapi_spec_router)
     app.include_router(covenants_router)
+    # /v1/pay/stablecoin/* (app.pay_routes) is mounted by app.receipts on its /v1 router. Mount it here only if that
+    # ever stops being the case, so the stablecoin routes always exist exactly once (never duplicated).
+    if stablecoin_route_count(app) == 0:
+        app.include_router(pay_stablecoin_router, prefix="/v1")
 
     @app.exception_handler(RateLimited)
     async def rate_limited_handler(_request: Request, exc: RateLimited) -> JSONResponse:
