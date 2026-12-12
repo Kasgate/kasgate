@@ -5,11 +5,48 @@ with what KasGate stored when the order was opened and the buyer's transaction w
 payout address and amount, the swap deposit address and amount and, once the buyer's txid is bound, the provider's
 payin hash. A provider (or a spoofed reply) can therefore never finish a settlement for a different payout, a
 different deposit or another buyer transaction.
+
+The merchant payout hash is canonicalized per rail before it is verified or stored (Wave 4C): base:usdc as
+"0x" + 64 lower-case hex, tron:usdt as bare 64 lower-case hex. "0x<hex>" and "<hex>" name the same transaction, so
+storing either spelling as reported would let one payout slip past the (rail, payout hash) UNIQUE index and settle
+a second order. A reply whose payout hash is not exactly 64 hex digits (after an optional 0x) is a mismatch.
 """
+
+import re
+from typing import Final
 
 from app.models import StablecoinSettlement
 from app.swap.types import StablecoinRail, SwapOrderResult
 from app.swap.verifier import normalize_txid
+
+_HEX64: Final = re.compile(r"[0-9a-fA-F]{64}")
+
+
+class MalformedPayoutHashError(ValueError):
+    """The provider's merchant payout hash is not a 64-hex-digit transaction hash."""
+
+
+def canonical_payout_hash(rail: StablecoinRail | str, value: str) -> str:
+    """The one stored / verified / signed spelling of a merchant payout hash on its rail.
+
+    base:usdc -> "0x" + 64 lower-case hex; tron:usdt -> 64 lower-case hex (no prefix). An optional "0x" / "0X"
+    prefix is accepted on input; anything else (wrong length, non-hex, whitespace, empty) raises
+    MalformedPayoutHashError.
+    """
+    parsed = rail if isinstance(rail, StablecoinRail) else StablecoinRail(rail)
+    raw = value[2:] if value[:2] in ("0x", "0X") else value
+    if _HEX64.fullmatch(raw) is None:
+        raise MalformedPayoutHashError(f"the {parsed.value} payout hash must be 64 hex digits (optional 0x prefix)")
+    raw = raw.lower()
+    return "0x" + raw if parsed is StablecoinRail.BASE_USDC else raw
+
+
+def reported_payout_hash(row: StablecoinSettlement, result: SwapOrderResult) -> str | None:
+    """The reply's merchant payout hash in canonical form for the settlement's rail (None when not reported yet).
+    Raises MalformedPayoutHashError; provider_reply_mismatch reports that case as a mismatch first."""
+    if result.merchant_stablecoin_tx_hash is None:
+        return None
+    return canonical_payout_hash(row.rail, result.merchant_stablecoin_tx_hash)
 
 
 def _same_payout_address(rail: str, stored: str, reported: str) -> bool:
@@ -40,4 +77,8 @@ def provider_reply_mismatch(row: StablecoinSettlement, result: SwapOrderResult) 
     reported = normalize_txid(result.swap_tx_hash)
     if reported is not None and row.buyer_kas_txid is not None and reported != normalize_txid(row.buyer_kas_txid):
         return "the provider's payin hash is not the buyer's bound Kaspa transaction"
+    try:
+        reported_payout_hash(row, result)
+    except MalformedPayoutHashError as exc:
+        return str(exc)
     return None

@@ -55,7 +55,7 @@ from app.schemas import (
 )
 from app.security import get_current_merchant
 from app.swap.addresses import parse_rail
-from app.swap.binding import provider_reply_mismatch
+from app.swap.binding import MalformedPayoutHashError, provider_reply_mismatch, reported_payout_hash
 from app.swap.caps import check_single_checkout, enforce_beta_caps
 from app.swap.destination import (
     DestinationCheck,
@@ -750,8 +750,11 @@ async def _check_destination(
     """Destination-chain proof of a FINISHED reply's merchant payout hash, against the STORED settlement fields
     (rail, merchant payout address, invoice amount). None when there is nothing to prove yet, or when the reply does
     not even match the stored settlement (the sync then fails it closed without asking any chain)."""
-    payout = result.merchant_stablecoin_tx_hash
-    if result.status is not SwapOrderStatus.FINISHED or payout is None or provider_reply_mismatch(row, result):
+    if result.status is not SwapOrderStatus.FINISHED or provider_reply_mismatch(row, result):
+        return None
+    # The canonical spelling of the payout hash on this rail: exactly what is verified, stored, signed and sent.
+    payout = reported_payout_hash(row, result)
+    if payout is None:
         return None
     try:
         return await destination.check(
@@ -813,6 +816,13 @@ async def _sync(
         if SwapOrderStatus(row.status) in TERMINAL_STATUSES:
             return settlement_out(row, order.session_id)
         mismatch = None if result.status in RELEASED_STATUSES else provider_reply_mismatch(row, result)
+        # Canonical per rail (base: 0x + lower hex, tron: bare lower hex), so "0x<hex>" and "<hex>" are ONE value for
+        # the (rail, payout hash) UNIQUE index. A malformed payout hash is a provider mismatch, whatever the status.
+        payout_hash: str | None = None
+        try:
+            payout_hash = reported_payout_hash(row, result)
+        except MalformedPayoutHashError as exc:
+            mismatch = mismatch or str(exc)
         if mismatch is not None:
             # Fail closed: nothing the provider reported is stored, the order is not touched, no receipt, no webhook.
             row.provider_status = result.raw_status
@@ -824,7 +834,6 @@ async def _sync(
             await db.refresh(row)
             logger.warning("stablecoin settlement %s: %s: %s", settlement_id, PROVIDER_STATUS_MISMATCH, mismatch)
             return settlement_out(row, order.session_id)
-        payout_hash = None if result.merchant_stablecoin_tx_hash is None else result.merchant_stablecoin_tx_hash.lower()
         if payout_hash is not None and payout_hash != row.merchant_stablecoin_tx_hash:
             try:
                 async with db.begin_nested():

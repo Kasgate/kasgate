@@ -25,10 +25,16 @@ import app.main as app_main
 from app.chain_guard import scoped_redis_key
 from app.config import get_settings
 from app.models import PayOrder, StablecoinSettlement, WebhookEvent
-from app.pay_routes import DESTINATION_UNCONFIRMED, DESTINATION_VERIFICATION_FAILED
+from app.pay_routes import (
+    DESTINATION_UNCONFIRMED,
+    DESTINATION_VERIFICATION_FAILED,
+    DUPLICATE_PAYOUT_TX_HASH,
+    PROVIDER_STATUS_MISMATCH,
+)
 from app.pay_routes import router as stablecoin_router
 from app.receipts import current_key_id, verify_receipt
 from app.settlement_verifier import DestinationArrivalProof
+from app.swap.binding import MalformedPayoutHashError, canonical_payout_hash
 from app.swap.destination import (
     RAIL_TOKEN_CONTRACTS,
     RAIL_VERIFIER_LABELS,
@@ -38,6 +44,7 @@ from app.swap.destination import (
     build_destination_verifier,
 )
 from app.swap.mock_provider import MockSwapProvider, mock_deposit_address
+from app.swap.oracle import GatewayRateOracleFeed
 from app.swap.poller import SwapPoller, poller_config
 from app.swap.router import StablecoinSettlementRouter
 from app.swap.types import StablecoinRail, SwapOrderResult, SwapOrderStatus, SwapProviderUnavailableError
@@ -50,7 +57,7 @@ from tests.test_pay_checkout import (  # noqa: F401  (pytest fixture)
 )
 from tests.test_pay_ops import PAY_EVENTS
 from tests.test_pay_ops import _merchant as _ops_merchant
-from tests.test_wave4b_swap_router import REFUND, TRON_PAYOUT, USDC_PAYOUT, FakeVerifier, _mock_router
+from tests.test_wave4b_swap_router import REFUND, TRON_PAYOUT, USDC_PAYOUT, FakeVerifier, _mock_router, _rate
 
 RAILS = [
     pytest.param("USDC", "base", USDC_PAYOUT, StablecoinRail.BASE_USDC, id="base:usdc"),
@@ -733,3 +740,152 @@ async def test_direct_kas_checkout_is_unchanged(
         assert (await db.execute(select(StablecoinSettlement))).first() is None
     assert PAY_EVENTS  # subscribed to every pay.* event; the KAS flow queues no stablecoin event
     assert "pay.stablecoin_settled" not in await _events(sessionmaker, merchant_id)
+
+
+# ---------------------------------------------------------------- payout-hash canonicalization (0x / bare-hex replay)
+
+PAYOUT_HEX = "9f" * 32
+
+
+class HashScriptedMock(MockSwapProvider):
+    """The mock provider, reporting a scripted merchant payout hash spelling per swap order once it is finished."""
+
+    def __init__(self, **kw: Any) -> None:
+        super().__init__(network="kaspa:testnet-10", rate=_rate, **kw)
+        self.payout_hashes: dict[str, str] = {}
+
+    async def get_order_status(self, *, swap_order_id: str) -> SwapOrderResult:
+        result = await super().get_order_status(swap_order_id=swap_order_id)
+        forced = self.payout_hashes.get(swap_order_id)
+        if forced is not None and result.merchant_stablecoin_tx_hash is not None:
+            result = result.model_copy(update={"merchant_stablecoin_tx_hash": forced})
+        return result
+
+
+def _hash_mock(app: FastAPI) -> HashScriptedMock:
+    mock = HashScriptedMock(steps_to_finish=2)
+    app.state.swap_router = StablecoinSettlementRouter(
+        settings=get_settings(), providers=[mock], oracle=GatewayRateOracleFeed(_rate)
+    )
+    return mock
+
+
+async def _settled_payloads(maker: async_sessionmaker[AsyncSession], merchant_id: str) -> list[dict[str, Any]]:
+    async with maker() as db:
+        rows = await db.execute(
+            select(WebhookEvent.payload).where(
+                WebhookEvent.merchant_id == uuid.UUID(merchant_id),
+                WebhookEvent.event_type == "pay.stablecoin_settled",
+            )
+        )
+    return [row[0] for row in rows]
+
+
+def test_canonical_payout_hash_per_rail() -> None:
+    base, tron = StablecoinRail.BASE_USDC, StablecoinRail.TRON_USDT
+    for spelling in (PAYOUT_HEX, "0x" + PAYOUT_HEX, "0X" + PAYOUT_HEX.upper(), PAYOUT_HEX.upper()):
+        assert canonical_payout_hash(base, spelling) == "0x" + PAYOUT_HEX
+        assert canonical_payout_hash(tron, spelling) == PAYOUT_HEX
+        assert canonical_payout_hash("base:usdc", spelling) == "0x" + PAYOUT_HEX
+    for bad in (
+        "",
+        "   ",
+        "0x",
+        "0x1234",
+        "zz" * 32,
+        "0x" + "g" * 64,
+        PAYOUT_HEX + "00",
+        " " + PAYOUT_HEX,
+        "0x0x" + PAYOUT_HEX,
+    ):
+        for rail in (base, tron):
+            with pytest.raises(MalformedPayoutHashError):
+                canonical_payout_hash(rail, bad)
+
+
+@pytest.mark.parametrize(
+    ("asset", "chain", "rail", "first", "second", "canonical"),
+    [
+        pytest.param(
+            "USDC", "base", StablecoinRail.BASE_USDC, "0x" + PAYOUT_HEX, PAYOUT_HEX, "0x" + PAYOUT_HEX, id="base"
+        ),
+        pytest.param(
+            "USDT", "trc20", StablecoinRail.TRON_USDT, PAYOUT_HEX, "0X" + PAYOUT_HEX.upper(), PAYOUT_HEX, id="tron"
+        ),
+    ],
+)
+async def test_a_payout_hash_spelled_differently_cannot_settle_a_second_order(
+    pay: PayHarness,
+    app: FastAPI,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    redis: Any,
+    asset: str,
+    chain: str,
+    rail: StablecoinRail,
+    first: str,
+    second: str,
+    canonical: str,
+) -> None:
+    mock = _hash_mock(app)
+    app.state.swap_buyer_verifier = FakeVerifier(redis)
+    arrival = _scripted(app, rail, "ok")
+    merchant_id, auth = await _merchant(pay, sessionmaker)
+    one = await _locked(pay, merchant_id, auth, asset, chain, order_id="ORD-first")
+    two = await _locked(pay, merchant_id, auth, asset, chain, order_id="ORD-second")
+    mock.payout_hashes[one["stablecoin_settlement"]["swap_order_id"]] = first
+    mock.payout_hashes[two["stablecoin_settlement"]["swap_order_id"]] = second
+    await _bind(pay, one, _txid(f"replay-1-{rail.value}"))
+    poller = _poller(app, sessionmaker)
+    assert (await poller.poll_once()).finished == 1
+
+    settled = await _row(sessionmaker, one["stablecoin_settlement"]["settlement_id"])
+    assert settled.status == "finished" and settled.merchant_stablecoin_tx_hash == canonical
+    assert arrival.calls[-1]["tx_hash"] == canonical  # the destination chain is asked about the canonical hash
+    assert settled.receipt_proof is not None
+    assert settled.receipt_proof["stablecoin_settlement"]["merchant_stablecoin_tx_hash"] == canonical
+    payloads = await _settled_payloads(sessionmaker, merchant_id)
+    assert [p["data"]["stablecoin_settlement"]["merchant_stablecoin_tx_hash"] for p in payloads] == [canonical]
+
+    await _bind(pay, two, _txid(f"replay-2-{rail.value}"))
+    report = await poller.poll_once()
+    assert (report.polled, report.finished, report.failed) == (1, 0, 1)
+    replay = await _row(sessionmaker, two["stablecoin_settlement"]["settlement_id"])
+    assert (replay.status, replay.error_code) == ("failed", DUPLICATE_PAYOUT_TX_HASH)
+    assert replay.merchant_stablecoin_tx_hash is None and replay.receipt_proof is None and replay.settled_at is None
+    order = await _order(sessionmaker, two["session_id"])
+    assert order.reconciliation_status != "stablecoin_settled" and order.settlement_tx_hash is None
+    assert len(await _settled_payloads(sessionmaker, merchant_id)) == 1  # no second webhook
+    async with sessionmaker() as db:
+        hashes = (await db.execute(select(StablecoinSettlement.merchant_stablecoin_tx_hash))).scalars().all()
+    assert sorted(h for h in hashes if h is not None) == [canonical]
+
+
+@pytest.mark.parametrize("bad", ["0x1234", "zz" * 32, "0x" + "g" * 64, "", "   ", PAYOUT_HEX + "00"])
+@pytest.mark.parametrize(("asset", "chain", "payout", "rail"), RAILS)
+async def test_a_malformed_payout_hash_fails_closed_as_a_provider_mismatch(
+    pay: PayHarness,
+    app: FastAPI,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    redis: Any,
+    asset: str,
+    chain: str,
+    payout: str,
+    rail: StablecoinRail,
+    bad: str,
+) -> None:
+    mock = _hash_mock(app)
+    app.state.swap_buyer_verifier = FakeVerifier(redis)
+    arrival = _scripted(app, rail, "ok")
+    merchant_id, auth = await _merchant(pay, sessionmaker)
+    session = await _locked(pay, merchant_id, auth, asset, chain)
+    mock.payout_hashes[session["stablecoin_settlement"]["swap_order_id"]] = bad
+    await _bind(pay, session, _txid(f"malformed-{rail.value}-{bad}"))
+    report = await _poller(app, sessionmaker).poll_once()
+    assert (report.polled, report.failed, report.finished) == (1, 1, 0)
+    row = await _row(sessionmaker, session["stablecoin_settlement"]["settlement_id"])
+    assert (row.status, row.error_code) == ("failed", PROVIDER_STATUS_MISMATCH)
+    assert row.merchant_stablecoin_tx_hash is None and row.receipt_proof is None and row.settled_at is None
+    assert arrival.calls == []  # never verified, never stored
+    order = await _order(sessionmaker, session["session_id"])
+    assert order.reconciliation_status != "stablecoin_settled" and order.settlement_tx_hash is None
+    assert await _events(sessionmaker, merchant_id) == ["pay.kas_confirmed"]
