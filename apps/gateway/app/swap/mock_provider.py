@@ -7,12 +7,18 @@ Refused on kaspa:mainnet (config.mainnet_strict and the constructor both refuse 
 """
 
 import hashlib
+import logging
+import time
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_CEILING, Decimal
 from typing import Final
 
+import httpx
+
+from app.swap.changenow import API_KEY_HEADER, FROM_CURRENCY, FROM_NETWORK, RAIL_TICKERS
+from app.swap.http_common import positive_decimal, redact
 from app.swap.types import (
     BPS,
     PROVIDER_MOCK,
@@ -23,6 +29,7 @@ from app.swap.types import (
     SwapOrderStatus,
     SwapProviderUnavailableError,
     SwapQuoteError,
+    kas_to_sompi_ceil,
 )
 
 # A fixed testnet-10 deposit address (P2PK of the public test secret 0x0d * 32): distinct from any treasury.
@@ -48,6 +55,89 @@ def _digest(*parts: str) -> str:
     return hashlib.sha256("\n".join(("kasgate-mock-swap-v1", *parts)).encode()).hexdigest()
 
 
+
+logger = logging.getLogger(__name__)
+LIVE_QUOTE_RATE_PREFIX: Final = "mockcn_"
+DEFAULT_LIVE_QUOTE_CACHE_TTL_SECONDS: Final = 30.0
+
+
+class ChangeNowReadOnlyQuoteFetcher:
+    """Read-only ChangeNOW v2 `estimated-amount` fetcher for TN10 mock quotes.
+
+    Strictly read-only: NEVER calls POST /exchange and NEVER returns a deposit address.
+    Caches successful quotes briefly and returns None on any error so MockSwapProvider falls back cleanly.
+    """
+
+    def __init__(
+        self,
+        *,
+        api_key: str,
+        base_url: str = "https://api.changenow.io/v2",
+        http_client: httpx.AsyncClient,
+        timeout_seconds: float = 5.0,
+        cache_ttl_seconds: float = DEFAULT_LIVE_QUOTE_CACHE_TTL_SECONDS,
+    ) -> None:
+        self._api_key = api_key.strip()
+        self._base = base_url.rstrip("/")
+        self._http = http_client
+        self._timeout = timeout_seconds
+        self._ttl = cache_ttl_seconds
+        self._cache: dict[tuple[StablecoinRail, Decimal], tuple[float, int]] = {}
+
+    async def fetch_swap_input_sompi(self, rail: StablecoinRail, merchant_payout_usd: Decimal) -> int | None:
+        if not self._api_key or rail not in RAIL_TICKERS:
+            return None
+        key = (rail, merchant_payout_usd)
+        now = time.monotonic()
+        cached = self._cache.get(key)
+        if cached is not None and cached[0] > now:
+            return cached[1]
+        to_currency, to_network = RAIL_TICKERS[rail]
+        params = {
+            "fromCurrency": FROM_CURRENCY,
+            "fromNetwork": FROM_NETWORK,
+            "toCurrency": to_currency,
+            "toNetwork": to_network,
+            "toAmount": format(merchant_payout_usd, "f"),
+            "flow": "fixed-rate",
+            "type": "reverse",
+        }
+        headers = {API_KEY_HEADER: self._api_key, "Accept": "application/json"}
+        try:
+            response = await self._http.get(
+                f"{self._base}/exchange/estimated-amount",
+                params=params,
+                headers=headers,
+                timeout=self._timeout,
+            )
+        except httpx.HTTPError as exc:
+            logger.warning(
+                "TN10 read-only ChangeNOW quote failed (%s); falling back to mock rate",
+                redact(type(exc).__name__, self._api_key),
+            )
+            return None
+        if response.status_code != 200:
+            logger.info(
+                "TN10 read-only ChangeNOW quote returned HTTP %s for %s $%s; falling back to mock rate",
+                response.status_code,
+                rail.value,
+                format(merchant_payout_usd, "f"),
+            )
+            return None
+        try:
+            payload = response.json()
+            if not isinstance(payload, dict):
+                return None
+            from_amount = positive_decimal(payload.get("fromAmount"), "fromAmount")
+            sompi = kas_to_sompi_ceil(from_amount)
+        except Exception:
+            return None
+        if len(self._cache) >= 256:
+            self._cache = {k: v for k, v in self._cache.items() if v[0] > now}
+        self._cache[key] = (now + self._ttl, sompi)
+        return sompi
+
+
 class MockSwapProvider:
     name: str = PROVIDER_MOCK
     supported_rails: frozenset[StablecoinRail] = frozenset(StablecoinRail)
@@ -62,6 +152,7 @@ class MockSwapProvider:
         max_amount_kas: Decimal = Decimal("5000000"),
         steps_to_finish: int = 1,
         now: Callable[[], datetime] | None = None,
+        live_quote_fetcher: Callable[[StablecoinRail, Decimal], Awaitable[int | None]] | None = None,
     ) -> None:
         if network != "kaspa:testnet-10":
             raise SwapProviderUnavailableError("the mock swap provider is testnet-10 only")
@@ -73,6 +164,7 @@ class MockSwapProvider:
         self.max_amount_kas = max_amount_kas
         self.steps_to_finish = max(1, steps_to_finish)
         self._now = now or (lambda: datetime.now(UTC))
+        self._live_quote_fetcher = live_quote_fetcher
         self.deposit_address = mock_deposit_address()
         self._orders: dict[str, SwapOrderResult] = {}
         self._polls: dict[str, int] = {}
@@ -116,16 +208,26 @@ class MockSwapProvider:
         effective = rate * (BPS - self.spread_bps) / BPS
         return int((merchant_payout_usd * SOMPI_PER_KAS / effective).to_integral_value(rounding=ROUND_CEILING))
 
+    async def _swap_input_sompi_for_rail(
+        self, rail: StablecoinRail, merchant_payout_usd: Decimal
+    ) -> tuple[int, bool]:
+        if self._live_quote_fetcher is not None:
+            live_sompi = await self._live_quote_fetcher(rail, merchant_payout_usd)
+            if live_sompi is not None and live_sompi > 0:
+                return live_sompi, True
+        return await self._swap_input_sompi(merchant_payout_usd), False
+
     async def get_fixed_quote(self, *, rail: StablecoinRail, merchant_payout_usd: Decimal) -> ProviderQuote:
         self._maybe_fail()
-        swap_input = await self._swap_input_sompi(merchant_payout_usd)
+        swap_input, is_live = await self._swap_input_sompi_for_rail(rail, merchant_payout_usd)
         now = self._now()
+        prefix = LIVE_QUOTE_RATE_PREFIX if is_live else "mockrate_"
         return ProviderQuote(
             provider=self.name,
             rail=rail,
             merchant_payout_usd=merchant_payout_usd,
             swap_input_sompi=swap_input,
-            rate_id="mockrate_" + _digest("rate", rail.value, format(merchant_payout_usd, "f"), str(swap_input))[:32],
+            rate_id=prefix + _digest("rate", rail.value, format(merchant_payout_usd, "f"), str(swap_input))[:32],
             valid_until=now + timedelta(seconds=MOCK_QUOTE_TTL_SECONDS),
             min_amount_kas=self.min_amount_kas,
             max_amount_kas=self.max_amount_kas,
@@ -142,7 +244,7 @@ class MockSwapProvider:
         rate_id: str,
     ) -> SwapOrderResult:
         self._maybe_fail()
-        swap_input = await self._swap_input_sompi(merchant_payout_usd)
+        swap_input, _ = await self._swap_input_sompi_for_rail(rail, merchant_payout_usd)
         self._sequence += 1
         created = self._now()
         seq = str(self._sequence)

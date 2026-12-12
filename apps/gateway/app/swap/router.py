@@ -21,10 +21,11 @@ from app.swap.addresses import parse_rail, validate_payout_address, validate_ref
 from app.swap.changelly import ChangellyV2Provider, RsaSha256Signer
 from app.swap.changenow import ChangeNowV2Provider
 from app.swap.circuit import CircuitBreaker
-from app.swap.mock_provider import MockSwapProvider
+from app.swap.mock_provider import LIVE_QUOTE_RATE_PREFIX, ChangeNowReadOnlyQuoteFetcher, MockSwapProvider
 from app.swap.oracle import GatewayRateOracleFeed, MultiSourceOracleFeed, OracleBoundsValidator, OracleFeed
 from app.swap.protocol import SwapProvider
 from app.swap.types import (
+    PROVIDER_MOCK,
     BPS,
     SOMPI_PER_KAS,
     InvalidRefundAddressError,
@@ -122,7 +123,12 @@ class StablecoinSettlementRouter:
         if x < self.settings.min_output_sompi:
             raise SwapLiquidityBoundsError("swap input is below the KIP-9 minimum output")
         spread, implied = spread_bps(oracle.kas_usd_rate, quote.merchant_payout_usd, x)
-        if spread > self.settings.swap_max_spread_bps:
+        is_mock_live_quote = (
+            self.settings.swap_provider_mode == "mock"
+            and quote.provider == PROVIDER_MOCK
+            and quote.rate_id.startswith(LIVE_QUOTE_RATE_PREFIX)
+        )
+        if not is_mock_live_quote and spread > self.settings.swap_max_spread_bps:
             raise SwapSpreadExceededError(
                 f"{quote.provider} spread {spread} bps exceeds the {self.settings.swap_max_spread_bps} bps guard"
             )
@@ -287,7 +293,21 @@ def build_router(
 ) -> StablecoinSettlementRouter:
     """Mock mode (testnet-10 default): `MockSwapProvider` + the gateway rate. Live: ChangeNOW -> Changelly."""
     if settings.swap_provider_mode == "mock":
-        mock = MockSwapProvider(network=settings.kaspa_network, rate=rate, spread_bps=settings.swap_mock_spread_bps)
+        live_quote_fetcher = None
+        if settings.changenow_api_key is not None:
+            fetcher = ChangeNowReadOnlyQuoteFetcher(
+                api_key=settings.changenow_api_key.get_secret_value(),
+                base_url=settings.changenow_base_url,
+                http_client=http_client,
+                timeout_seconds=min(settings.swap_provider_timeout_seconds, 5.0),
+            )
+            live_quote_fetcher = fetcher.fetch_swap_input_sompi
+        mock = MockSwapProvider(
+            network=settings.kaspa_network,
+            rate=rate,
+            spread_bps=settings.swap_mock_spread_bps,
+            live_quote_fetcher=live_quote_fetcher,
+        )
         return StablecoinSettlementRouter(settings=settings, providers=[mock], oracle=GatewayRateOracleFeed(rate))
     providers: list[SwapProvider] = []
     if settings.changenow_api_key is not None:
