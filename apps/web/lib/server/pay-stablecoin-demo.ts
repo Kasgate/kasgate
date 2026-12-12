@@ -83,7 +83,7 @@ function checkSameOrigin(request: Request): Response | null {
   if (!host) return opsError("Forbidden origin.", 403, "forbidden_origin");
   try {
     const parsed = new URL(origin);
-    if (parsed.host.toLowerCase() !== host.split(",")[0].trim().toLowerCase()) {
+    if (parsed.host.toLowerCase() !== (host.split(",")[0] ?? "").trim().toLowerCase()) {
       return opsError("Demo stablecoin endpoint is same-origin only.", 403, "forbidden_origin");
     }
   } catch {
