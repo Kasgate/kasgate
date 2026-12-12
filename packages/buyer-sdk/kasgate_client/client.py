@@ -11,13 +11,20 @@ import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal
-from urllib.parse import quote
 from typing import Any, Self
+from urllib.parse import quote
 
 import httpx
 import kaspa
 from pydantic import BaseModel, ConfigDict, StrictBool, StrictStr
 
+from .atomic import (
+    AtomicTwoOutputPayment,
+    TransactionSubmitter,
+    broadcast_atomic_two_output,
+    build_atomic_two_output_transaction,
+    validate_atomic_two_output,
+)
 from .catalog import CatalogPage, DiscoverResult, filter_items_by_min_score
 from .challenge import decode_challenge, validate_challenge
 from .constants import (
@@ -436,6 +443,74 @@ class KasGateClient:
             await self._http.aclose()
         if self._rpc_provider is not None:
             await self._rpc_provider.aclose()
+
+    # ------------------------------------------------------------------ KasGate Pay: atomic 2-output payment
+
+    async def pay_atomic_two_output(
+        self,
+        *,
+        deposit_address: str,
+        swap_input_sompi: int,
+        treasury_address: str,
+        protocol_fee_sompi: int,
+        max_total_sompi: int | None = None,
+        submit: TransactionSubmitter | None = None,
+        payload: bytes | None = None,
+    ) -> AtomicTwoOutputPayment:
+        """Pay a KasGate Pay stablecoin settlement: ONE signed Kaspa L1 transaction with Output 1 = exactly
+        ``swap_input_sompi`` to ``deposit_address``, Output 2 = exactly ``protocol_fee_sompi`` to
+        ``treasury_address`` and change (if any, >= 0.3 KAS) back to this client's address, then broadcast it.
+
+        Both amounts must be strict positive ints (u64), both addresses lowercase, checksum-valid and on this client's
+        network (``kaspatest:`` / ``kaspa:``), distinct from each other and from the buyer's own address; all of
+        this is checked before any UTXO is fetched. ``max_total_sompi`` optionally caps Output 1 + Output 2.
+        ``max_price_sompi`` (the 402 circuit breaker) does not apply: a settlement is priced by its quote.
+        ``submit`` broadcasts the signed ``kaspa.Transaction``; default: this client's wRPC node (required when a
+        custom ``utxo_provider`` was given). Payments are serialised with 402 payments and share the UTXO ledger.
+        Hand the returned ``tx_id`` to ``POST /v1/pay/stablecoin/settlements/{id}/payment`` as ``buyer_kas_txid``.
+        """
+        floor = self.min_output_sompi if self.min_output_sompi is not None else DEFAULT_MIN_OUTPUT_SOMPI
+        validate_atomic_two_output(
+            network=self.network,
+            deposit_address=deposit_address,
+            swap_input_sompi=swap_input_sompi,
+            treasury_address=treasury_address,
+            protocol_fee_sompi=protocol_fee_sompi,
+            payer_address=self.address,
+            min_output_sompi=floor,
+            max_total_sompi=max_total_sompi,
+        )
+        submitter = submit
+        if submitter is None and self._rpc_provider is not None:
+            submitter = self._rpc_provider.submit
+        if submitter is None:
+            raise ConfigurationError(
+                "pay_atomic_two_output needs submit=... when the client was built with a custom utxo_provider"
+            )
+        async with self._pay_lock:
+            confirmed = await self._utxo_provider(self.address)
+            entries = self._ledger.available(confirmed)
+            payment = build_atomic_two_output_transaction(
+                private_key=self._private_key,
+                network=self.network,
+                utxo_entries=entries,
+                deposit_address=deposit_address,
+                swap_input_sompi=swap_input_sompi,
+                treasury_address=treasury_address,
+                protocol_fee_sompi=protocol_fee_sompi,
+                max_network_fee_sompi=self.max_network_fee_sompi,
+                min_output_sompi=floor,
+                max_total_sompi=max_total_sompi,
+                payload=payload,
+            )
+            try:
+                await broadcast_atomic_two_output(payment, submitter)
+            except BaseException:
+                # The node may or may not have the transaction: hide its inputs, never trust its change.
+                self._ledger.quarantine(payment)
+                raise
+            self._ledger.mark_spent(payment)
+        return payment
 
     # ------------------------------------------------------------------ public HTTP verbs
 

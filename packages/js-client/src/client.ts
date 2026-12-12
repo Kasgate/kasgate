@@ -95,7 +95,17 @@ import {
   type UtxoEntry,
   createPaymentBuilder,
 } from "./payment.js";
-import { type KaspaWasm, createRpcUtxoProvider } from "./kaspa.js";
+import { type KaspaWasm, createRpcUtxoProvider, loadKaspa } from "./kaspa.js";
+import {
+  type AtomicTwoOutputParams,
+  AtomicUtxoLedger,
+  type BuiltAtomicTwoOutput,
+  type TransactionSubmitter,
+  broadcastAtomicTwoOutput,
+  buildAtomicTwoOutputTransaction,
+  createRpcTransactionSubmitter,
+  validateAtomicTwoOutput,
+} from "./atomic.js";
 import {
   parsePrepaidBalance,
   parsePrepaidRefund,
@@ -520,6 +530,10 @@ export class KasGateClient {
   readonly #customFetch: boolean;
   readonly #utxoProvider: UtxoProvider;
   readonly #paymentBuilder: PaymentBuilder;
+  readonly #kaspa: KaspaWasm | undefined;
+  readonly #rpcUrl: string | undefined;
+  readonly #customUtxoProvider: boolean;
+  readonly #atomicLedger = new AtomicUtxoLedger();
   readonly #unavailableRetryDelayMs: number | undefined;
   readonly #manifestFloors = new Map<string, bigint>();
   #lastRefundsReadTimestamp = 0;
@@ -616,6 +630,9 @@ export class KasGateClient {
       options.paymentBuilder ??
       createPaymentBuilder(this.#key, options.kaspa !== undefined ? { kaspa: options.kaspa } : {});
     this.#unavailableRetryDelayMs = options.unavailableRetryDelayMs;
+    this.#kaspa = options.kaspa;
+    this.#rpcUrl = options.rpcUrl;
+    this.#customUtxoProvider = options.utxoProvider !== undefined;
     if (options.sessionBudgetSompi !== undefined) {
       const cap = asBigint(options.sessionBudgetSompi, maxPrice, "session_budget_sompi");
       this.budget = new SpendBudget(maxPrice, cap);
@@ -630,6 +647,55 @@ export class KasGateClient {
 
   toJSON(): string {
     return this.toString();
+  }
+
+  /**
+   * KasGate Pay stablecoin settlement: build, sign and broadcast ONE Kaspa L1 transaction with Output 1 = exactly
+   * `swapInputSompi` to `depositAddress`, Output 2 = exactly `protocolFeeSompi` to `treasuryAddress` and change
+   * (if any, >= 0.3 KAS) back to this client's address. Both amounts must be positive safe integers or bigints (u64),
+   * both addresses lowercase, checksum-valid and on this client's network (`kaspatest:` / `kaspa:`), distinct from
+   * each other and from the buyer's own address; all checked before any UTXO is fetched. `maxTotalSompi` optionally
+   * caps Output 1 + Output 2; `maxPriceSompi` (the 402 circuit breaker) does not apply. `submit` broadcasts the
+   * signed transaction (default: wRPC on this client's network; required with a custom `utxoProvider`). Atomic
+   * payments are serialised with 402 payments; their spent inputs and change are tracked for the next atomic payment.
+   * Hand the returned `txId` to `POST /v1/pay/stablecoin/settlements/{id}/payment` as `buyer_kas_txid`.
+   */
+  async payAtomicTwoOutput(
+    params: AtomicTwoOutputParams & { submit?: TransactionSubmitter },
+  ): Promise<BuiltAtomicTwoOutput> {
+    const merged: AtomicTwoOutputParams = {
+      ...params,
+      maxNetworkFeeSompi: params.maxNetworkFeeSompi ?? this.maxNetworkFeeSompi,
+      ...(params.minOutputSompi === undefined && this.minOutputSompi !== null ? { minOutputSompi: this.minOutputSompi } : {}),
+    };
+    const plan = validateAtomicTwoOutput(merged, { network: this.network, payerAddress: this.address });
+    let submit = params.submit;
+    if (submit === undefined) {
+      if (this.#customUtxoProvider) {
+        throw new ConfigurationError("payAtomicTwoOutput needs a submit function when the client has a custom utxoProvider");
+      }
+      submit = createRpcTransactionSubmitter({
+        network: plan.network,
+        ...(this.#rpcUrl !== undefined ? { rpcUrl: this.#rpcUrl } : {}),
+        ...(this.#kaspa !== undefined ? { kaspa: this.#kaspa } : {}),
+      });
+    }
+    const submitter = submit;
+    return this.#serialized(async () => {
+      const kaspa = await loadKaspa(this.#kaspa);
+      const confirmed = await this.#utxoProvider(this.address);
+      const utxos = this.#atomicLedger.available(confirmed);
+      const built = await buildAtomicTwoOutputTransaction(kaspa, this.#key, { ...merged, utxos, network: plan.network });
+      try {
+        await broadcastAtomicTwoOutput(built, submitter);
+      } catch (err) {
+        // The node may or may not have it: hide its inputs, never trust its change.
+        this.#atomicLedger.quarantine(built);
+        throw err;
+      }
+      this.#atomicLedger.markSpent(built, this.#key);
+      return built;
+    });
   }
 
   budgetSnapshot(): BudgetSnapshot | null {

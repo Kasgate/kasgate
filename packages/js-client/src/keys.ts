@@ -238,3 +238,57 @@ export function verifyMessage(message: string, signatureHex: string, xOnlyPublic
     return false;
   }
 }
+
+
+/** A decoded Kaspa address: prefix (without the colon), version byte and payload. */
+export interface DecodedKaspaAddress {
+  prefix: string;
+  version: number;
+  payload: Uint8Array;
+}
+
+/**
+ * Strictly decode any supported Kaspa address (`kaspatest:` / `kaspa:`; version 0 Schnorr P2PK, 1 ECDSA P2PK,
+ * 8 P2SH): lowercase only, no whitespace, known prefix, bech32 charset, valid checksum, exact payload length.
+ */
+export function decodeKaspaAddress(address: string): DecodedKaspaAddress {
+  if (typeof address !== "string" || address.length === 0) throw new ConfigurationError("invalid Kaspa address");
+  if (address !== address.toLowerCase()) throw new ConfigurationError("Kaspa addresses must be lowercase");
+  const colon = address.indexOf(":");
+  if (colon <= 0) throw new ConfigurationError("invalid Kaspa address");
+  const prefix = address.slice(0, colon);
+  if (!KNOWN_PREFIXES.has(prefix)) {
+    throw new ConfigurationError("only kaspatest: (testnet-10) and kaspa: (mainnet) addresses are supported");
+  }
+  const values: number[] = [];
+  for (const ch of address.slice(colon + 1)) {
+    const idx = CHARSET.indexOf(ch);
+    if (idx < 0) throw new ConfigurationError("invalid Kaspa address");
+    values.push(idx);
+  }
+  if (values.length <= 8) throw new ConfigurationError("invalid Kaspa address");
+  const prefixValues = [...prefix].map((ch) => ch.charCodeAt(0) & 31);
+  if (polymod([...prefixValues, 0, ...values]) !== 0n) throw new ConfigurationError("invalid Kaspa address checksum");
+  const groups = values.slice(0, -8);
+  const bytes = fromFiveBitGroups(groups);
+  const version = bytes[0];
+  if (version === undefined) throw new ConfigurationError("invalid Kaspa address");
+  const expected = ADDRESS_PAYLOAD_LENGTH[version];
+  if (expected === undefined) throw new ConfigurationError("unsupported Kaspa address version");
+  const payload = bytes.slice(1);
+  if (payload.length !== expected) throw new ConfigurationError("invalid Kaspa address payload length");
+  // Canonical encoding only: re-encoding must give back the exact same string (no padding tricks).
+  if (addressFromPayload(`${prefix}:`, version, payload) !== address) {
+    throw new ConfigurationError("non-canonical Kaspa address");
+  }
+  return { prefix, version, payload };
+}
+
+/** Script public key script (no version) paying a decoded address: P2PK Schnorr, P2PK ECDSA or P2SH. */
+export function scriptForKaspaAddress(address: string): string {
+  const { version, payload } = decodeKaspaAddress(address);
+  const hex = bytesToHex(payload);
+  if (version === ADDRESS_VERSION_PUBKEY) return `20${hex}ac`;
+  if (version === ADDRESS_VERSION_PUBKEY_ECDSA) return `21${hex}ab`;
+  return `aa20${hex}87`;
+}
