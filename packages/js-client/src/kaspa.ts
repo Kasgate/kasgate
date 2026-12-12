@@ -139,6 +139,17 @@ export function utxoFromRpc(raw: unknown): UtxoEntry {
   };
 }
 
+/**
+ * A node error as a short string that can never carry a keyed RPC endpoint: the configured URL (and any other
+ * ws/http(s) URL in the text) is replaced by "<rpc-url>", and the text is capped at 300 characters.
+ */
+export function scrubRpcError(cause: unknown, rpcUrl?: string): string {
+  let text = cause instanceof Error ? cause.message : String(cause);
+  if (rpcUrl !== undefined && rpcUrl.length > 0) text = text.split(rpcUrl).join("<rpc-url>");
+  text = text.replace(/\b(?:wss?|https?):\/\/[^\s"'<>)]+/gi, "<rpc-url>");
+  return text.length > 300 ? `${text.slice(0, 300)}...` : text;
+}
+
 export interface RpcUtxoProviderOptions {
   /** Explicit wRPC URL; default: the public Resolver for `network`. */
   rpcUrl?: string;
@@ -162,7 +173,7 @@ export function createRpcUtxoProvider(options: RpcUtxoProviderOptions = {}): (ad
       return response.entries.map(utxoFromRpc);
     } catch (cause) {
       if (cause instanceof KasGateError) throw cause;
-      throw new KasGateError(`cannot read UTXOs from a Kaspa node: ${String(cause)}`, { cause });
+      throw new KasGateError(`cannot read UTXOs from a Kaspa node: ${scrubRpcError(cause, options.rpcUrl)}`);
     } finally {
       await rpc.disconnect().catch(() => undefined);
     }

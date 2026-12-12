@@ -9,17 +9,44 @@ and adds our own unconfirmed change outputs, each for a bounded time.
 from __future__ import annotations
 
 import contextlib
+import re
 import time
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import Any, Protocol
 
 import kaspa
 
 from .constants import NETWORK_ID
 from .exceptions import RpcError
-from .transaction import BuiltPayment, Outpoint, entry_outpoint
+from .transaction import Outpoint, entry_outpoint
 
 UtxoProvider = Callable[[str], Awaitable[list[dict[str, Any]]]]
+
+
+_URL_RE = re.compile(r"\b(?:wss?|https?)://[^\s<>)\"']+", re.IGNORECASE)
+
+
+def scrub_rpc_error(exc: object, rpc_url: str | None = None) -> str:
+    """A node error as a short string that can never carry a keyed RPC endpoint: the configured URL (and any other
+    ws/http(s) URL in the text) becomes ``<rpc-url>`` and the text is capped at 300 characters."""
+    text = str(exc)
+    if rpc_url:
+        text = text.replace(rpc_url, "<rpc-url>")
+    text = _URL_RE.sub("<rpc-url>", text)
+    return text if len(text) <= 300 else f"{text[:300]}..."
+
+
+class SpentPayment(Protocol):
+    """What the ledger needs from a signed payment (a 402 `BuiltPayment` or an `AtomicTwoOutputPayment`)."""
+
+    @property
+    def tx_id(self) -> str: ...
+
+    @property
+    def spent_outpoints(self) -> tuple[Outpoint, ...]: ...
+
+    @property
+    def change_entry(self) -> dict[str, Any] | None: ...
 
 
 class UtxoLedger:
@@ -50,7 +77,7 @@ class UtxoLedger:
                 usable.append(entry)
         return usable
 
-    def mark_spent(self, built: BuiltPayment) -> None:
+    def mark_spent(self, built: SpentPayment) -> None:
         """Payment accepted (or possibly accepted): hide its inputs and expose its change."""
         expiry = self._clock() + self._ttl
         for outpoint in built.spent_outpoints:
@@ -59,7 +86,7 @@ class UtxoLedger:
         if built.change_entry is not None:
             self._change[(built.tx_id, 2)] = (built.change_entry, expiry)
 
-    def quarantine(self, built: BuiltPayment) -> None:
+    def quarantine(self, built: SpentPayment) -> None:
         """Outcome unknown: hide the inputs but do not trust the change output."""
         expiry = self._clock() + self._ttl
         for outpoint in built.spent_outpoints:
@@ -91,8 +118,8 @@ class RpcUtxoProvider:
                     retry_interval=500,
                     strategy="fallback",
                 )
-            except Exception as exc:
-                raise RpcError(f"cannot connect to a Kaspa node: {exc}") from exc
+            except Exception as exc:  # noqa: BLE001 - re-raised as a scrubbed RpcError
+                raise RpcError(f"cannot connect to a Kaspa node: {scrub_rpc_error(exc, self._rpc_url)}") from None
             self._rpc = rpc
         return self._rpc
 
@@ -100,9 +127,24 @@ class RpcUtxoProvider:
         rpc = await self._client()
         try:
             response = await rpc.get_utxos_by_addresses({"addresses": [address]})
-        except Exception as exc:
-            raise RpcError(f"get_utxos_by_addresses failed: {exc}") from exc
+        except Exception as exc:  # noqa: BLE001 - re-raised as a scrubbed RpcError
+            raise RpcError(f"get_utxos_by_addresses failed: {scrub_rpc_error(exc, self._rpc_url)}") from None
         return list(response["entries"])
+
+    async def submit(self, tx: Any) -> str:
+        """Broadcast a signed `kaspa.Transaction` (used by `KasGateClient.pay_atomic_two_output`); returns the txid
+        the node reports."""
+        rpc = await self._client()
+        try:
+            info = await rpc.get_server_info()
+            if str(info.get("networkId")) != NETWORK_ID[self._network]:
+                raise RpcError(f"refusing to broadcast: the node is not on {NETWORK_ID[self._network]}")
+            result = await rpc.submit_transaction({"transaction": tx, "allowOrphan": False})
+        except RpcError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - re-raised as a scrubbed RpcError
+            raise RpcError(f"submit_transaction failed: {scrub_rpc_error(exc, self._rpc_url)}") from None
+        return str(result["transactionId"])
 
     async def aclose(self) -> None:
         if self._rpc is not None:

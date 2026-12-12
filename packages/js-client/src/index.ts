@@ -119,7 +119,17 @@ export {
   ChannelSignerError,
   ChannelStateError,
 } from "./errors.js";
-export { BuyerKey, addressFromPayload, p2pkAddress, personalMessageDigest, scriptForAddress, verifyMessage } from "./keys.js";
+export {
+  BuyerKey,
+  addressFromPayload,
+  decodeKaspaAddress,
+  p2pkAddress,
+  personalMessageDigest,
+  scriptForAddress,
+  scriptForKaspaAddress,
+  verifyMessage,
+  type DecodedKaspaAddress,
+} from "./keys.js";
 export {
   p2shAddress,
   p2shScriptPublicKeyHex,
@@ -225,6 +235,25 @@ export {
   type RequestOptions,
   type UtxoProvider,
 } from "./client.js";
+export {
+  AtomicUtxoLedger,
+  MAX_U64_SOMPI,
+  broadcastAtomicTwoOutput,
+  buildAtomicTwoOutputTransaction,
+  createRpcTransactionSubmitter,
+  payAtomicTwoOutput,
+  strictAddress,
+  strictSompi,
+  validateAtomicTwoOutput,
+  verifyAtomicLayout,
+  type AtomicTwoOutputParams,
+  type AtomicTwoOutputPlan,
+  type BuiltAtomicTwoOutput,
+  type PayAtomicTwoOutputOptions,
+  type RpcTransactionSubmitterOptions,
+  type SompiInput,
+  type TransactionSubmitter,
+} from "./atomic.js";
 export {
   buildPaymentTransaction,
   createPaymentBuilder,

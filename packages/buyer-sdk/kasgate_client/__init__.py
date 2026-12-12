@@ -1,5 +1,14 @@
 """kasgate_client: pay KasGate HTTP 402 challenges in KAS from any httpx call."""
 
+from .atomic import (
+    AtomicTwoOutputPayment,
+    TransactionSubmitter,
+    broadcast_atomic_two_output,
+    build_atomic_two_output_transaction,
+    pay_atomic_two_output,
+    validate_atomic_two_output,
+    verify_atomic_layout,
+)
 from .catalog import CatalogEndpoint, CatalogPage, DiscoverResult, Reputation, SellerInfo
 from .channel_buyer import ChannelBuyer
 from .channel_merchant import ChannelMerchant, CloseResult
@@ -198,6 +207,13 @@ from .trials import (
 )
 
 __all__ = [
+    "AtomicTwoOutputPayment",
+    "TransactionSubmitter",
+    "broadcast_atomic_two_output",
+    "build_atomic_two_output_transaction",
+    "pay_atomic_two_output",
+    "validate_atomic_two_output",
+    "verify_atomic_layout",
     "ENCRYPTED_CONTENT_TYPE",
     "HEADER_ENCRYPTED",
     "HEADER_PRIVATE_INDEX",
