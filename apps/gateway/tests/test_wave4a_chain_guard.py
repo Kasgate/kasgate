@@ -181,6 +181,9 @@ def test_platform_fee_defaults_match_contract() -> None:
     assert schemas.compute_fee_split(2_000_000_000).fee_sompi == 30_000_000
     assert schemas.compute_fee_split(100_000_000).fee_sompi == 20_000_000
     assert schemas.min_price_sompi() == 60_000_000
+    # An explicit floor keeps the exact CONTRACT v2.1 math the buyer SDKs mirror.
+    assert schemas.compute_fee_split(100_000_000, 1).fee_sompi == 1_500_000
+    assert schemas.min_price_sompi(1) == 3
     assert pay_orders.platform_fee_sompi(100 * 100_000_000) == 150_000_000
     assert pay_orders.platform_fee_sompi(5 * 100_000_000) == 20_000_000
 
@@ -220,6 +223,9 @@ def test_platform_fee_overrides_flow_through(monkeypatch: pytest.MonkeyPatch) ->
     assert schemas.compute_fee_split(2_000_000_000).fee_sompi == 60_000_000
     assert schemas.compute_fee_split(200_000_000).fee_sompi == 50_000_000
     assert schemas.min_price_sompi() == 50_000_000 + 2 * 20_000_000
+    # An explicitly passed floor is never raised (contract/SDK parity).
+    assert schemas.compute_fee_split(200_000_000, 1).fee_sompi == 6_000_000
+    assert schemas.min_price_sompi(1) == 3
     # Pay: same rate and floor, still capped at the gross.
     assert pay_orders.platform_fee_sompi(100 * 100_000_000) == 300_000_000
     assert pay_orders.platform_fee_sompi(5 * 100_000_000) == 50_000_000

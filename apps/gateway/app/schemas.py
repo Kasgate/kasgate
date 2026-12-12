@@ -163,7 +163,7 @@ def compute_fee_split(total_sompi: int, min_output_sompi: int | None = None) -> 
     if total_sompi <= 0:
         raise ValueError("total_sompi must be positive")
     pct_fee = (total_sompi * settings.platform_fee_bps + BPS_DENOMINATOR - 1) // BPS_DENOMINATOR
-    fee = max(pct_fee, _fee_floor(floor))
+    fee = max(pct_fee, _fee_floor(floor, explicit=min_output_sompi is not None))
     merchant = total_sompi - fee
     if merchant < 2 * floor:
         raise ValueError(
@@ -181,11 +181,14 @@ def min_price_sompi(min_output_sompi: int | None = None) -> int:
     would make the tx non-standard. A 2*floor merchant output leaves room for change >= ~0.3 KAS.
     """
     floor = get_settings().min_output_sompi if min_output_sompi is None else min_output_sompi
-    return _fee_floor(floor) + 2 * floor
+    return _fee_floor(floor, explicit=min_output_sompi is not None) + 2 * floor
 
 
-def _fee_floor(min_output_sompi: int) -> int:
-    """Smallest treasury output: the KIP-9 output floor, raised to PLATFORM_FEE_MIN_SOMPI when that is higher."""
+def _fee_floor(min_output_sompi: int, *, explicit: bool) -> int:
+    """Smallest treasury output: the configured KIP-9 output floor, raised to PLATFORM_FEE_MIN_SOMPI when that is
+    higher. An explicitly passed floor is used as is (CONTRACT v2.1 `max(ceil(1.5%), floor)`, as the SDKs compute)."""
+    if explicit:
+        return min_output_sompi
     return max(min_output_sompi, get_settings().platform_fee_min_sompi)
 
 
