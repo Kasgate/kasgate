@@ -152,16 +152,18 @@ class FeeSplit(BaseModel):
 
 
 def compute_fee_split(total_sompi: int, min_output_sompi: int | None = None) -> FeeSplit:
-    """Output 1 (treasury) fee = max(ceil(total * 150 / 10_000), MIN_OUTPUT_SOMPI); Output 0 (merchant) = total - fee.
+    """Output 1 (treasury) fee = max(ceil(total * PLATFORM_FEE_BPS / 10_000), MIN_OUTPUT_SOMPI, PLATFORM_FEE_MIN_SOMPI);
+    Output 0 (merchant) = total - fee. Defaults: 150 bps and 0.2 KAS (identical to the CONTRACT v2.1 split).
 
     The fee never drops below the KIP-9 output floor, so the treasury output is always relayable.
     Raises ValueError when the merchant output would fall below the floor.
     """
-    floor = get_settings().min_output_sompi if min_output_sompi is None else min_output_sompi
+    settings = get_settings()
+    floor = settings.min_output_sompi if min_output_sompi is None else min_output_sompi
     if total_sompi <= 0:
         raise ValueError("total_sompi must be positive")
-    pct_fee = (total_sompi * PLATFORM_FEE_BPS + BPS_DENOMINATOR - 1) // BPS_DENOMINATOR
-    fee = max(pct_fee, floor)
+    pct_fee = (total_sompi * settings.platform_fee_bps + BPS_DENOMINATOR - 1) // BPS_DENOMINATOR
+    fee = max(pct_fee, _fee_floor(floor))
     merchant = total_sompi - fee
     if merchant < 2 * floor:
         raise ValueError(
@@ -179,7 +181,12 @@ def min_price_sompi(min_output_sompi: int | None = None) -> int:
     would make the tx non-standard. A 2*floor merchant output leaves room for change >= ~0.3 KAS.
     """
     floor = get_settings().min_output_sompi if min_output_sompi is None else min_output_sompi
-    return 3 * floor
+    return _fee_floor(floor) + 2 * floor
+
+
+def _fee_floor(min_output_sompi: int) -> int:
+    """Smallest treasury output: the KIP-9 output floor, raised to PLATFORM_FEE_MIN_SOMPI when that is higher."""
+    return max(min_output_sompi, get_settings().platform_fee_min_sompi)
 
 
 def check_on_chain_price(price_sompi: int) -> None:

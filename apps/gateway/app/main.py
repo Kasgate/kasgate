@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.api_routes import router as api_router
 from app.api_routes import well_known_router
+from app.chain_guard import verify_chain_markers
 from app.channel_gateway import SqlChannelStore, webhook_hook
 from app.channel_gateway import merchant_router as channels_merchant_router
 from app.channel_gateway import router as channels_router
@@ -77,6 +78,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
     await check_database_schema(db_engine)
     redis: Redis = Redis.from_url(settings.redis_url, decode_responses=True)
+    await verify_chain_markers(get_sessionmaker(), redis, settings)
     http_client = build_upstream_client()
     app.state.redis = redis
     app.state.http_client = http_client

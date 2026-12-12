@@ -1,0 +1,60 @@
+# Mainnet override (Wave 4A). Mainnet stays gated off: this file does nothing unless an operator starts it explicitly.
+# Always layered on infra/docker-compose.yml (and the production override), with its OWN project name and env file so
+# containers, networks and volumes (pgdata, redisdata, kaspad-data) never mix with the testnet-10 stack:
+#
+#   cd infra
+#   docker compose -p kasgate-mainnet --env-file .env.mainnet \
+#     -f docker-compose.yml -f deploy/docker-compose.prod.yml -f deploy/docker-compose.mainnet.yml up -d --build
+#
+# Ports stay on loopback and default to values distinct from the testnet-10 stack (8000/3000/5432/6379), so both can
+# run side by side behind nginx (deploy/nginx-mainnet.conf.example). `!override` replaces the base port lists instead
+# of appending to them (Docker Compose v2.24+).
+
+name: ${COMPOSE_PROJECT_NAME:-kasgate-mainnet}
+
+services:
+  postgres:
+    ports: !override
+      - "127.0.0.1:${MAINNET_POSTGRES_PORT:-15432}:5432"
+
+  redis:
+    ports: !override
+      - "127.0.0.1:${MAINNET_REDIS_PORT:-16379}:6379"
+
+  gateway:
+    env_file: !override
+      - ${KASGATE_ENV_FILE:-.env.mainnet}
+    environment:
+      KASPA_NETWORK: kaspa:mainnet
+    ports: !override
+      - "${GATEWAY_BIND:-127.0.0.1}:${MAINNET_GATEWAY_PORT:-18000}:8000"
+
+  web:
+    build:
+      args:
+        NEXT_PUBLIC_KASPA_NETWORK: kaspa:mainnet
+    environment:
+      NEXT_PUBLIC_KASPA_NETWORK: kaspa:mainnet
+      GATEKEEPER_HEALTH_URL: ${GATEKEEPER_HEALTH_URL:-}
+    ports: !override
+      - "${WEB_BIND:-127.0.0.1}:${MAINNET_WEB_PORT:-13000}:3000"
+
+  # Own mainnet node (docker compose ... --profile node up -d): mainnet ports by default.
+  kaspad:
+    environment:
+      KASPAD_TESTNET: ${KASPAD_TESTNET:-false}
+    command: !override
+      - kaspad
+      - --yes
+      - --nologfiles
+      - --disable-upnp
+      - --utxoindex
+      - --appdir=/app/data
+      - --listen=0.0.0.0:${KASPAD_P2P_PORT:-16111}
+      - --rpclisten-borsh=0.0.0.0:${KASPAD_RPC_BORSH_PORT:-17110}
+    expose: !override
+      - "${KASPAD_RPC_BORSH_PORT:-17110}"
+    ports: !override
+      - "${KASPAD_P2P_PORT:-16111}:${KASPAD_P2P_PORT:-16111}/tcp"
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z -w 3 127.0.0.1 ${KASPAD_RPC_BORSH_PORT:-17110}"]

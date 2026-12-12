@@ -34,6 +34,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.bip340 import public_key_from_secret, sign_schnorr, tagged_hash
+from app.config import get_settings
 from app.models import Merchant, PayOrder
 from app.webhooks import enqueue_event
 from app.x402_v2 import canonical_json
@@ -45,8 +46,6 @@ logger = logging.getLogger("kasgate.pay.orders")
 
 SOMPI_PER_KAS: Final = 100_000_000
 RATE_LOCK_SECONDS: Final = 900
-PLATFORM_FEE_BPS: Final = 150
-PLATFORM_FEE_MIN_SOMPI: Final = 20_000_000
 MAX_LINE_ITEMS: Final = 100
 MAX_LINE_QUANTITY: Final = 1_000_000
 PAY_NETWORK: Final = "kaspa:testnet-10"
@@ -109,10 +108,12 @@ def line_items_total(items: Sequence[LineItem]) -> Decimal:
 
 
 def platform_fee_sompi(gross_sompi: int) -> int:
-    """`max(ceil(gross * 150 / 10_000), 20_000_000)`, capped at the gross (only a dust order could reach the cap)."""
+    """`max(ceil(gross * PLATFORM_FEE_BPS / 10_000), PLATFORM_FEE_MIN_SOMPI)` (defaults 150 bps / 0.2 KAS), capped at
+    the gross (only a dust order could reach the cap)."""
     if gross_sompi <= 0:
         raise ValueError("gross_sompi must be positive")
-    fee = max((gross_sompi * PLATFORM_FEE_BPS + 9_999) // 10_000, PLATFORM_FEE_MIN_SOMPI)
+    settings = get_settings()
+    fee = max((gross_sompi * settings.platform_fee_bps + 9_999) // 10_000, settings.platform_fee_min_sompi)
     return min(fee, gross_sompi)
 
 

@@ -5,7 +5,9 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from functools import lru_cache
 from typing import Literal
+from urllib.parse import unquote, urlsplit
 
+from cryptography.fernet import Fernet
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -20,6 +22,29 @@ X402_VERSION: int = 2
 X402_SCHEME: str = "kaspa-exact-v1"
 X402_ASSET: str = "KAS"
 DEFAULT_MIN_OUTPUT_SOMPI: int = 20_000_000
+# Default platform-fee floor in sompi (0.2 KAS): PLATFORM_FEE_MIN_SOMPI. PLATFORM_FEE_BPS above is the default rate
+# and the contract floor that the 402 on-chain verifier (kaspa_engine.minimum_fee_sompi) still enforces.
+PLATFORM_FEE_MIN_SOMPI: int = 20_000_000
+PLATFORM_FEE_BPS_MAX: int = 1_000
+
+# mainnet_strict: substrings that mark a testnet-10 node URL (case-insensitive).
+TN10_RPC_INDICATORS: tuple[str, ...] = ("testnet", "electron-10", ":16210", ":17210")
+# mainnet_strict: DATABASE_URL / REDIS_URL passwords that are template placeholders or well-known dev defaults.
+PLACEHOLDER_PASSWORD_MARKERS: tuple[str, ...] = (
+    "change-me",
+    "change_me",
+    "changeme",
+    "replace-me",
+    "replace_me",
+    "placeholder",
+    "your-password",
+    "your_password",
+)
+PLACEHOLDER_PASSWORDS: frozenset[str] = frozenset(
+    {"password", "postgres", "kasgate", "redis", "secret", "admin", "root", "test", "dev", "example"}
+)
+# mainnet_strict: an enabled setting whose name contains one of these is a testnet-only feature (flag or key).
+TESTNET_ONLY_FLAG_MARKERS: tuple[str, ...] = ("faucet", "demo", "sandbox", "mock")
 
 NETWORK_ADDRESS_PREFIX: dict[str, str] = {
     "kaspa:testnet-10": "kaspatest",
@@ -46,6 +71,10 @@ class Settings(BaseSettings):
     kaspa_rpc_timeout_seconds: float = Field(default=10.0, gt=0, le=120)
     kasgate_treasury_address: str
     min_output_sompi: int = Field(default=DEFAULT_MIN_OUTPUT_SOMPI, ge=1)
+    # Platform fee shared by the 402 proxy and KasGate Pay: max(ceil(gross * PLATFORM_FEE_BPS / 10_000),
+    # PLATFORM_FEE_MIN_SOMPI). Defaults (150 bps, 0.2 KAS) are the live testnet-10 contract values.
+    platform_fee_bps: int = Field(default=PLATFORM_FEE_BPS, ge=0, le=PLATFORM_FEE_BPS_MAX)
+    platform_fee_min_sompi: int = Field(default=PLATFORM_FEE_MIN_SOMPI, ge=0)
     encryption_key: str = Field(min_length=44, max_length=44)
     database_url: str
     redis_url: str
@@ -288,6 +317,89 @@ class Settings(BaseSettings):
         if self.kas_usd_price_url != default_coingecko and self.oracle_source_coingecko == default_coingecko:
             self.oracle_source_coingecko = self.kas_usd_price_url
         return self
+
+    @model_validator(mode="after")
+    def _platform_fee_supported(self) -> "Settings":
+        if self.platform_fee_bps < PLATFORM_FEE_BPS:
+            raise ValueError(
+                f"PLATFORM_FEE_BPS below {PLATFORM_FEE_BPS} is not supported yet: the 402 on-chain verifier "
+                f"(kaspa_engine.minimum_fee_sompi) still enforces the {PLATFORM_FEE_BPS} bps contract floor, so a "
+                "lower rate would reject every k402 payment"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _mainnet_strict(self) -> "Settings":
+        """kaspa:mainnet fails closed at startup on any testnet leftover, placeholder secret or testnet-only flag."""
+        if self.kaspa_network != "kaspa:mainnet":
+            return self
+        problems = mainnet_strict_problems(self)
+        if problems:
+            raise ValueError("mainnet_strict: refusing to start on kaspa:mainnet: " + "; ".join(problems))
+        return self
+
+
+def _strings(value: object) -> list[str]:
+    if isinstance(value, SecretStr):
+        return [value.get_secret_value()]
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [text for item in value for text in _strings(item)]
+    if isinstance(value, BaseModel):
+        return [text for item in value.model_dump().values() for text in _strings(item)]
+    if value is None or isinstance(value, (bool, int, float, Decimal, datetime)):
+        return []
+    return [str(value)]
+
+
+def _placeholder_password(url: str) -> bool:
+    lowered = url.lower()
+    if any(marker in lowered for marker in PLACEHOLDER_PASSWORD_MARKERS):
+        return True
+    try:
+        password = urlsplit(url).password
+    except ValueError:
+        return True
+    if password is None:
+        return False
+    password = unquote(password).strip().lower()
+    return not password or password in PLACEHOLDER_PASSWORDS
+
+
+def _flag_enabled(value: object) -> bool:
+    """A bool flag that is on, or a key/secret that is set. Amounts and caps are inert on their own."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, SecretStr):
+        return bool(value.get_secret_value().strip())
+    return False
+
+
+def mainnet_strict_problems(settings: "Settings") -> list[str]:
+    """Every reason these settings may not run on kaspa:mainnet (empty = clean). Pure; used by _mainnet_strict."""
+    problems: list[str] = []
+    fields = type(settings).model_fields
+    for name in fields:
+        if any("kaspatest:" in text.lower() for text in _strings(getattr(settings, name))):
+            problems.append(f"{name.upper()} contains a kaspatest: (testnet) address")
+    for name in ("database_url", "redis_url"):
+        if _placeholder_password(getattr(settings, name)):
+            problems.append(f"{name.upper()} uses a placeholder or default password")
+    try:
+        Fernet(settings.encryption_key.encode("ascii"))
+    except (ValueError, UnicodeEncodeError, TypeError):
+        problems.append("ENCRYPTION_KEY is not a valid Fernet key (32 url-safe base64-encoded bytes)")
+    rpc_url = (settings.kaspa_rpc_url or "").lower()
+    hits = [marker for marker in TN10_RPC_INDICATORS if marker in rpc_url]
+    if hits:
+        problems.append(f"KASPA_RPC_URL points at a testnet-10 node ({', '.join(hits)})")
+    for name in fields:
+        if any(marker in name for marker in TESTNET_ONLY_FLAG_MARKERS) and _flag_enabled(getattr(settings, name)):
+            problems.append(f"{name.upper()} enables a testnet-only faucet/demo/sandbox feature")
+    if settings.channels_enabled:
+        problems.append("CHANNELS_ENABLED is testnet-10 only")
+    return problems
 
 
 @lru_cache(maxsize=1)

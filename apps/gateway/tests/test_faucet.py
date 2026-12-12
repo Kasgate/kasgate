@@ -8,6 +8,7 @@ import fakeredis
 import httpx
 import pytest
 import pytest_asyncio
+from cryptography.fernet import Fernet
 from fastapi import FastAPI
 from kaspa import PrivateKey
 from pydantic import SecretStr, ValidationError
@@ -185,7 +186,7 @@ def test_refuses_to_start_off_testnet(monkeypatch: pytest.MonkeyPatch) -> None:
     mainnet_treasury = PrivateKey("01" * 32).to_address("mainnet").to_string()
     base: dict[str, Any] = {
         "kasgate_treasury_address": mainnet_treasury,
-        "encryption_key": "a" * 44,
+        "encryption_key": Fernet.generate_key().decode(),  # mainnet_strict builds a real Fernet
         "database_url": "postgresql+asyncpg://x/x",
         "redis_url": "redis://localhost/0",
         "kaspa_network": "kaspa:mainnet",

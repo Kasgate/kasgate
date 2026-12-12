@@ -1320,6 +1320,7 @@ async def _build_directory(session: AsyncSession, redis: Redis) -> DirectoryMani
     return DirectoryManifest(
         network=settings.kaspa_network,
         gateway_base_url=settings.public_base_url,
+        platform_fee_bps=settings.platform_fee_bps,
         min_output_sompi=settings.min_output_sompi,
         generated_at=moment,
         endpoints=entries,

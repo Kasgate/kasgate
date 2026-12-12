@@ -1278,3 +1278,22 @@ class PayRefund(TimestampMixin, Base):
             "(status = 'completed') = (completed_at IS NOT NULL AND tx_hash IS NOT NULL)", name="completed_has_payout"
         ),
     )
+
+
+# ---------------------------------------------------------------- chain marker (0022, Wave 4A)
+
+
+class ChainMeta(Base):
+    """Single row (id = 1) naming the Kaspa network this database belongs to; written on first boot and asserted on
+    every boot by app/chain_guard.py, so a gateway can never run against another network's database."""
+
+    __tablename__ = "chain_meta"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    network: Mapped[str] = mapped_column(String(32), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    __table_args__ = (
+        CheckConstraint("id = 1", name="single_row"),
+        CheckConstraint("network <> ''", name="network_not_empty"),
+    )

@@ -1,0 +1,122 @@
+# KasGate mainnet nginx example (Wave 4A). Copy to /etc/nginx/conf.d/kasgate-mainnet.conf and adapt server names,
+# certificates and upstream ports (MAINNET_GATEWAY_PORT / MAINNET_WEB_PORT in infra/.env.mainnet). Mainnet stays gated
+# off: nothing installs this file automatically.
+#
+# Edge rate limits complement the gateway's own Redis limits (RL_*): unpaid /p/ requests (no PAYMENT-SIGNATURE,
+# prepaid, trial or channel-voucher header, i.e. 402 challenge traffic) and /_kasrelay/ get their own per-IP request
+# and connection zones, so a flood of free 402 challenges cannot starve paid calls.
+# Behind Cloudflare, uncomment the real_ip block so $binary_remote_addr is the client, not the edge.
+
+# ---------------------------------------------------------------- http-level zones (inside the http {} context)
+
+# set_real_ip_from 173.245.48.0/20;   # one line per Cloudflare range: https://www.cloudflare.com/ips/
+# real_ip_header CF-Connecting-IP;
+
+# Empty key = not limited by the unpaid zones (nginx skips requests whose key is empty).
+map "$http_payment_signature$http_x_kasgate_prepaid$http_x_kasgate_trial$http_x_kasgate_channel_voucher" $kasgate_unpaid_key {
+    ""      $binary_remote_addr;
+    default "";
+}
+
+limit_req_zone  $kasgate_unpaid_key  zone=kasgate_unpaid_402:20m rate=5r/s;
+limit_conn_zone $kasgate_unpaid_key  zone=kasgate_unpaid_conn:20m;
+limit_req_zone  $binary_remote_addr  zone=kasgate_kasrelay:20m   rate=20r/s;
+limit_conn_zone $binary_remote_addr  zone=kasgate_kasrelay_conn:20m;
+limit_req_zone  $binary_remote_addr  zone=kasgate_api:20m        rate=30r/s;
+limit_conn_zone $binary_remote_addr  zone=kasgate_conn_per_ip:20m;
+
+limit_req_status  429;
+limit_conn_status 429;
+limit_req_log_level warn;
+
+upstream kasgate_mainnet_gateway {
+    server 127.0.0.1:18000;
+    keepalive 32;
+}
+
+upstream kasgate_mainnet_web {
+    server 127.0.0.1:13000;
+    keepalive 16;
+}
+
+# ---------------------------------------------------------------- gateway (PUBLIC_BASE_URL)
+
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name api.example.com;
+
+    ssl_certificate     /etc/ssl/kasgate-mainnet/fullchain.pem;
+    ssl_certificate_key /etc/ssl/kasgate-mainnet/privkey.pem;
+
+    # A PAYMENT-SIGNATURE header carries a signed transaction (up to 40,960 bytes; see docs/RUNBOOK.md section 7).
+    large_client_header_buffers 4 64k;
+    client_max_body_size 2m;
+
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_set_header Host $host;
+    # Overwrite (never append) so clients cannot forge their IP; FORWARDED_ALLOW_IPS must list this proxy.
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_connect_timeout 5s;
+    proxy_send_timeout 35s;
+    # Above UPSTREAM_TIMEOUT_SECONDS (30 s) plus settlement, so the gateway answers its own timeouts.
+    proxy_read_timeout 45s;
+    proxy_buffering off;
+
+    limit_conn kasgate_conn_per_ip 50;
+
+    # Paid proxy: unpaid 402 challenge traffic is limited per IP; paid/prepaid/trial calls skip these zones.
+    location /p/ {
+        limit_req  zone=kasgate_unpaid_402 burst=20 nodelay;
+        limit_conn kasgate_unpaid_conn 10;
+        limit_req  zone=kasgate_api burst=60 nodelay;
+        proxy_pass http://kasgate_mainnet_gateway;
+    }
+
+    # KasRelay node endpoints.
+    location /_kasrelay/ {
+        limit_req  zone=kasgate_kasrelay burst=40 nodelay;
+        limit_conn kasgate_kasrelay_conn 20;
+        proxy_pass http://kasgate_mainnet_gateway;
+    }
+
+    location / {
+        limit_req zone=kasgate_api burst=60 nodelay;
+        proxy_pass http://kasgate_mainnet_gateway;
+    }
+}
+
+# ---------------------------------------------------------------- web app (CORS_ORIGINS)
+
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name example.com www.example.com;
+
+    ssl_certificate     /etc/ssl/kasgate-mainnet/fullchain.pem;
+    ssl_certificate_key /etc/ssl/kasgate-mainnet/privkey.pem;
+
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_connect_timeout 5s;
+    proxy_read_timeout 30s;
+
+    limit_conn kasgate_conn_per_ip 50;
+
+    location / {
+        limit_req zone=kasgate_api burst=60 nodelay;
+        proxy_pass http://kasgate_mainnet_web;
+    }
+}
+
+server {
+    listen 80;
+    server_name api.example.com example.com www.example.com;
+    return 301 https://$host$request_uri;
+}
