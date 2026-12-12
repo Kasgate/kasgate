@@ -1,14 +1,20 @@
-"""Shared TN10 invariants, strict input validation, fee math, pinning and P2SH helpers for KasGate covenants v2.
+"""Shared invariants, strict input validation, fee math, pinning and P2SH helpers for KasGate covenants v2.
 
-Everything here is testnet-10 only (KCOS-17). Mainnet values are reserved for mainnet launch and
-intentionally absent: any network other than `kaspa:testnet-10` (network byte 0x02) fails closed with
-`CovenantError("wrong_network")`.
+Live on testnet-10 only (KCOS-17). Wave 4A parameterizes every helper by network (`TESTNET_10`: byte 0x02,
+`kaspatest:`; `MAINNET`: byte 0x01, `kaspa:`), but mainnet stays OFF until cutover:
+
+- Pure compile / verify helpers take `network` (default 0x02) and `mainnet_enabled: bool = False`; mainnet fails closed
+  with `CovenantError("wrong_network")` unless the caller explicitly passes `mainnet_enabled=True` (offline vectors).
+- Runtime callers (the gateway API) resolve the network with `runtime_network()`, which refuses mainnet with
+  `CovenantError("mainnet_disabled")` unless the explicit opt-in `mainnet_runtime_enabled()` is on (setting
+  `covenants_mainnet_enabled` when it exists, else env `KASGATE_MAINNET_COVENANTS_ENABLED`; default False).
 
 The helpers only ever see public keys, digests, signatures and amounts. They hold no keys and never build, sign or
 submit a transaction.
 """
 
 import hashlib
+import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -41,8 +47,17 @@ ZERO_COVENANT_ID: Final = bytes(32)
 MAX_MINER_FEE_SOMPI: Final = 2_000_000
 """TN10 default miner-fee allowance subtracted from refunds / change (same as channel.sil)."""
 
+MAINNET_NETWORK_ID: Final = "kaspa:mainnet"
+MAINNET_ADDRESS_PREFIX: Final = "kaspa"
+MAINNET_NETWORK_BYTE: Final = b"\x01"
+MAINNET_ENABLED_SETTING: Final = "covenants_mainnet_enabled"
+"""Optional gateway setting (not defined in config.py until cutover) that turns mainnet covenants / channels on."""
+MAINNET_ENABLED_ENV: Final = "KASGATE_MAINNET_COVENANTS_ENABLED"
+"""Env fallback for the same opt-in when the setting does not exist; only 1 / true / yes / on enable it."""
+
 _SECP_P: Final = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFC2F
 _NETWORK_ALIASES: Final = frozenset({"kaspa:testnet-10", "testnet-10"})
+_TRUTHY: Final = frozenset({"1", "true", "yes", "on"})
 
 
 class CovenantError(ValueError):
@@ -52,6 +67,103 @@ class CovenantError(ValueError):
         super().__init__(f"{code}: {message}")
         self.code = code
         self.message = message
+
+
+@dataclass(frozen=True, slots=True)
+class CovenantNetwork:
+    """One Kaspa network a covenant can be compiled for: ids, address prefix and the 1-byte domain separator."""
+
+    network_id: str
+    """Gateway `KASPA_NETWORK` spelling: `kaspa:testnet-10` / `kaspa:mainnet`."""
+    name: str
+    """Node `networkId`: `testnet-10` / `mainnet`."""
+    address_prefix: str
+    network_byte: bytes
+    """Domain separator committed into every digest and passed to every contract constructor."""
+    sdk_network: str
+    """Network name the kaspa SDK's `address_from_script_public_key` expects: `testnet` / `mainnet`."""
+    aliases: frozenset[str]
+
+    @property
+    def is_mainnet(self) -> bool:
+        return self.network_byte == MAINNET_NETWORK_BYTE
+
+
+TESTNET_10: Final = CovenantNetwork(
+    NETWORK_ID, "testnet-10", ADDRESS_PREFIX, NETWORK_BYTE, "testnet", frozenset({NETWORK_ID, "testnet-10", "testnet"})
+)
+MAINNET: Final = CovenantNetwork(
+    MAINNET_NETWORK_ID,
+    "mainnet",
+    MAINNET_ADDRESS_PREFIX,
+    MAINNET_NETWORK_BYTE,
+    "mainnet",
+    frozenset({MAINNET_NETWORK_ID, "mainnet"}),
+)
+NETWORKS: Final = (TESTNET_10, MAINNET)
+
+
+def resolve_network(network: object) -> CovenantNetwork:
+    """Map a network spec (CovenantNetwork, byte 0x01/0x02 as int or bytes, or a name) to its CovenantNetwork.
+
+    Does NOT apply the mainnet gate (see `network_for` / `runtime_network`). Anything else, incl. `bool`, fails
+    closed with `wrong_network`.
+    """
+    if isinstance(network, CovenantNetwork) and network in NETWORKS:
+        return network
+    if isinstance(network, bool):
+        raise CovenantError("wrong_network", "network must not be a bool")
+    for net in NETWORKS:
+        if isinstance(network, int) and network == net.network_byte[0]:
+            return net
+        if isinstance(network, bytes | bytearray) and bytes(network) == net.network_byte:
+            return net
+        if isinstance(network, str) and network in net.aliases:
+            return net
+    raise CovenantError("wrong_network", "unknown network (expected 0x02 testnet-10 or 0x01 mainnet)")
+
+
+def network_for(network: object, *, mainnet_enabled: bool = False) -> CovenantNetwork:
+    """`resolve_network` plus the mainnet gate: mainnet needs an explicit `mainnet_enabled=True` (wrong_network)."""
+    net = resolve_network(network)
+    if net.is_mainnet and mainnet_enabled is not True:
+        raise CovenantError(
+            "wrong_network", "mainnet covenants are disabled until mainnet cutover (explicit opt-in required)"
+        )
+    return net
+
+
+def require_network(network: object, *, mainnet_enabled: bool = False) -> bytes:
+    """Network byte of `network` (0x02 testnet-10; 0x01 mainnet only with `mainnet_enabled=True`)."""
+    return network_for(network, mainnet_enabled=mainnet_enabled).network_byte
+
+
+def mainnet_runtime_enabled(settings: object | None = None) -> bool:
+    """Runtime opt-in for mainnet covenants / channels. False unless explicitly enabled.
+
+    Reads the boolean `covenants_mainnet_enabled` off the gateway settings when that field exists (config.py does not
+    define it before cutover), else env `KASGATE_MAINNET_COVENANTS_ENABLED` (1 / true / yes / on).
+    """
+    if settings is None:
+        from app.config import get_settings  # lazy: keeps this module importable without gateway settings
+
+        settings = get_settings()
+    value = getattr(settings, MAINNET_ENABLED_SETTING, None)
+    if isinstance(value, bool):
+        return value
+    return os.getenv(MAINNET_ENABLED_ENV, "").strip().lower() in _TRUTHY
+
+
+def runtime_network(kaspa_network: object, *, settings: object | None = None) -> CovenantNetwork:
+    """The covenant network a running gateway on `kaspa_network` may serve.
+
+    Testnet-10 always; mainnet only with `mainnet_runtime_enabled()` (else `mainnet_disabled`); anything else
+    `wrong_network`. `settings` is forwarded to `mainnet_runtime_enabled` (None = the gateway settings).
+    """
+    net = resolve_network(kaspa_network)
+    if net.is_mainnet and not mainnet_runtime_enabled(settings):
+        raise CovenantError("mainnet_disabled", "mainnet covenants are disabled on this gateway until mainnet cutover")
+    return net
 
 
 def require_tn10(network: object) -> bytes:
@@ -211,20 +323,31 @@ def p2pk_script_public_key(pubkey: bytes) -> bytes:
     return b"\x00\x00\x20" + require_xonly_pubkey("pubkey", pubkey) + b"\xac"
 
 
-def tn10_script_public_key(address: str) -> bytes:
-    """Serialized SPK (u16 big-endian version || script) of a valid `kaspatest:` address."""
-    if not isinstance(address, str) or not address.startswith(f"{ADDRESS_PREFIX}:") or not Address.validate(address):
-        raise CovenantError("bad_address", "address must be a valid kaspatest: address")
+def network_script_public_key(address: str, network: CovenantNetwork = TESTNET_10) -> bytes:
+    """Serialized SPK (u16 big-endian version || script) of a valid address on `network` (its prefix only)."""
+    prefix = network.address_prefix
+    if not isinstance(address, str) or not address.startswith(f"{prefix}:") or not Address.validate(address):
+        raise CovenantError("bad_address", f"address must be a valid {prefix}: address")
     spk = pay_to_address_script(Address(address))
     return int(spk.version).to_bytes(2, "big") + bytes.fromhex(str(spk.script))
 
 
+def network_p2pk_script_public_key(address: str, network: CovenantNetwork = TESTNET_10) -> bytes:
+    """SPK of a P2PK Schnorr address on `network` (the only payout kind the v2 contracts accept)."""
+    spk = network_script_public_key(address, network)
+    if len(spk) != 36 or spk[:3] != b"\x00\x00\x20" or spk[-1:] != b"\xac":
+        raise CovenantError("bad_address", f"address must be a {network.address_prefix}: P2PK Schnorr address")
+    return spk
+
+
+def tn10_script_public_key(address: str) -> bytes:
+    """Serialized SPK (u16 big-endian version || script) of a valid `kaspatest:` address."""
+    return network_script_public_key(address, TESTNET_10)
+
+
 def tn10_p2pk_script_public_key(address: str) -> bytes:
     """SPK of a `kaspatest:` P2PK Schnorr address (the only payout kind the v2 contracts accept)."""
-    spk = tn10_script_public_key(address)
-    if len(spk) != 36 or spk[:3] != b"\x00\x00\x20" or spk[-1:] != b"\xac":
-        raise CovenantError("bad_address", "address must be a kaspatest: P2PK Schnorr address")
-    return spk
+    return network_p2pk_script_public_key(address, TESTNET_10)
 
 
 def p2sh_script_public_key(redeem: bytes) -> bytes:
@@ -232,6 +355,7 @@ def p2sh_script_public_key(redeem: bytes) -> bytes:
     return int(spk.version).to_bytes(2, "big") + bytes.fromhex(str(spk.script))
 
 
-def p2sh_address(redeem: bytes) -> str:
+def p2sh_address(redeem: bytes, network: CovenantNetwork = TESTNET_10) -> str:
+    """P2SH address of `redeem` on `network` (`kaspatest:` by default, `kaspa:` for MAINNET)."""
     spk = ScriptBuilder.from_script(as_binary(redeem)).create_pay_to_script_hash_script()
-    return str(address_from_script_public_key(spk, "testnet").to_string())
+    return str(address_from_script_public_key(spk, network.sdk_network).to_string())

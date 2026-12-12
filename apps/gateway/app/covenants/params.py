@@ -1,4 +1,8 @@
-"""`get_covenant_params()`: the immutable TN10 parameter set of KasGate covenants v2 (for PR 2 / API exposure)."""
+"""`get_covenant_params()`: the immutable parameter set of KasGate covenants v2 (for PR 2 / API exposure).
+
+TN10 by default; `get_covenant_params(MAINNET, mainnet_enabled=True)` gives the mainnet set (network byte 0x01,
+`kaspa:` prefix) for offline vectors / cutover prep. Fee constants, pins and policy ages are network-independent.
+"""
 
 from functools import lru_cache
 from typing import Final, Literal
@@ -7,7 +11,6 @@ from pydantic import BaseModel, ConfigDict
 
 from app.covenants import staking, streaming, voucher
 from app.covenants._common import (
-    ADDRESS_PREFIX,
     COMPILER_VERSION,
     FEE_BPS,
     FEE_DENOMINATOR,
@@ -17,8 +20,8 @@ from app.covenants._common import (
     MAX_SCRIPT_INT,
     MIN_OUT,
     NETWORK_BYTE,
-    NETWORK_ID,
     CovenantError,
+    network_for,
     require_int,
 )
 
@@ -114,13 +117,13 @@ class ContractPin(BaseModel):
 
 
 class CovenantParams(BaseModel):
-    """TN10-only parameters. Mainnet values are reserved for mainnet launch and are not representable here."""
+    """Covenant parameters for one network (TN10 by default; mainnet only via an explicit opt-in)."""
 
     model_config = _FROZEN
 
-    network: Literal["kaspa:testnet-10"]
-    address_prefix: Literal["kaspatest"]
-    network_byte: Literal[2]
+    network: Literal["kaspa:testnet-10", "kaspa:mainnet"]
+    address_prefix: Literal["kaspatest", "kaspa"]
+    network_byte: Literal[2, 1]
     compiler_version: str
     min_out_sompi: int
     fee_per_mille: int
@@ -156,13 +159,21 @@ def _pin(name: str, source_file: str, sha: str, tags: dict[str, bytes], domains:
     )
 
 
-@lru_cache(maxsize=1)
-def get_covenant_params() -> CovenantParams:
-    """The single, frozen TN10 covenant parameter set (same instance on every call)."""
+def get_covenant_params(network: object = NETWORK_BYTE, *, mainnet_enabled: bool = False) -> CovenantParams:
+    """The frozen covenant parameter set of `network` (TN10 by default; same instance on every call).
+
+    Mainnet fails closed with `wrong_network` unless `mainnet_enabled=True` is passed explicitly.
+    """
+    return _covenant_params(network_for(network, mainnet_enabled=mainnet_enabled).network_byte)
+
+
+@lru_cache(maxsize=2)
+def _covenant_params(network_byte: bytes) -> CovenantParams:
+    net = network_for(network_byte, mainnet_enabled=True)  # already gated by get_covenant_params
     return CovenantParams(
-        network=NETWORK_ID,
-        address_prefix=ADDRESS_PREFIX,
-        network_byte=NETWORK_BYTE[0],
+        network=net.network_id,
+        address_prefix=net.address_prefix,
+        network_byte=net.network_byte[0],
         compiler_version=COMPILER_VERSION,
         min_out_sompi=MIN_OUT,
         fee_per_mille=FEE_PER_MILLE,

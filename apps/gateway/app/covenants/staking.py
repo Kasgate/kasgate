@@ -1,6 +1,7 @@
 """KasRelay node staking vault (`node_staking_vault.sil`): pinning, P2SH derivation, equivocation proofs.
 
-TESTNET-10 ONLY (KCOS-17), non-custodial with zero admin keys. Two-phase unbonding with SilverScript state
+Live on TESTNET-10 only (KCOS-17; mainnet 0x01 only with an explicit `mainnet_enabled=True`), non-custodial with
+zero admin keys. Two-phase unbonding with SilverScript state
 (`int state`: 0 = ACTIVE, 1 = UNBONDING):
 
 - `initiate_unbond` (operator, ACTIVE only) re-locks the full stake (minus at most `max_miner_fee`, and never below
@@ -34,15 +35,18 @@ from app.covenants._common import (
     check_dispatch_tags,
     compile_bytecode,
     load_pinned_source,
+    network_for,
+    network_script_public_key,
     p2pk_script_public_key,
     p2sh_address,
     p2sh_script_public_key,
     require_bytes,
     require_covenant_id,
     require_int,
+    require_network,
     require_signature,
-    require_tn10,
     require_xonly_pubkey,
+    resolve_network,
     schnorr_ok,
     tagged_digest,
     tn10_script_public_key,
@@ -93,6 +97,11 @@ def tn10_slash_script_public_key(address: str) -> bytes:
     return tn10_script_public_key(address)
 
 
+def slash_script_public_key(address: str, network: object = NETWORK_BYTE, *, mainnet_enabled: bool = False) -> bytes:
+    """Slash destination SPK of a burn / treasury address on `network` (`kaspa:` only with `mainnet_enabled=True`)."""
+    return network_script_public_key(address, network_for(network, mainnet_enabled=mainnet_enabled))
+
+
 @lru_cache(maxsize=1024)
 def _redeem(
     node: bytes, slash_spk: bytes, network: bytes, min_stake: int, unbond_age: int, fee: int, state: int
@@ -123,19 +132,20 @@ def redeem_script(
     state: int = STATE_ACTIVE,
     canonical_treasury_spk: bytes | None = None,
     network: object = NETWORK_BYTE,
+    mainnet_enabled: bool = False,
 ) -> bytes:
     """Redeem script; argument order matches the `NodeStakingVault` constructor (..., max_miner_fee, init_state).
 
     Funding always uses `state=STATE_ACTIVE`; `state=STATE_UNBONDING` gives the script `initiate_unbond` must create.
     """
-    net = require_tn10(network)
+    net = network_for(network, mainnet_enabled=mainnet_enabled)
     node = require_xonly_pubkey("node_pubkey", node_pubkey)
     min_stake, fee = _check_stake_params(min_stake_sompi, max_miner_fee)
     unbond_age = require_int("unbond_age_daa", unbond_age_daa, minimum=1)
     slash_spk = validate_slash_spk(
-        tn10_slash_script_public_key(slash_address), node_pubkey=node, canonical_treasury_spk=canonical_treasury_spk
+        network_script_public_key(slash_address, net), node_pubkey=node, canonical_treasury_spk=canonical_treasury_spk
     )
-    return _redeem(node, slash_spk, net, min_stake, unbond_age, fee, _check_state(state))
+    return _redeem(node, slash_spk, net.network_byte, min_stake, unbond_age, fee, _check_state(state))
 
 
 def vault_script_public_key(
@@ -146,6 +156,8 @@ def vault_script_public_key(
     unbond_age_daa: int = UNBOND_AGE_DAA,
     max_miner_fee: int = MAX_MINER_FEE_SOMPI,
     state: int = STATE_ACTIVE,
+    network: object = NETWORK_BYTE,
+    mainnet_enabled: bool = False,
 ) -> bytes:
     """P2SH script public key (u16 version || script) of the stake UTXO in `state`."""
     redeem = redeem_script(
@@ -155,6 +167,8 @@ def vault_script_public_key(
         unbond_age_daa=unbond_age_daa,
         max_miner_fee=max_miner_fee,
         state=state,
+        network=network,
+        mainnet_enabled=mainnet_enabled,
     )
     return p2sh_script_public_key(redeem)
 
@@ -167,8 +181,10 @@ def vault_address(
     unbond_age_daa: int = UNBOND_AGE_DAA,
     max_miner_fee: int = MAX_MINER_FEE_SOMPI,
     state: int = STATE_ACTIVE,
+    network: object = NETWORK_BYTE,
+    mainnet_enabled: bool = False,
 ) -> str:
-    """`kaspatest:` P2SH address of the staking vault in `state` (ACTIVE by default)."""
+    """P2SH address of the staking vault in `state` (ACTIVE by default; `kaspatest:` unless mainnet is enabled)."""
     redeem = redeem_script(
         node_pubkey,
         slash_address,
@@ -176,15 +192,19 @@ def vault_address(
         unbond_age_daa=unbond_age_daa,
         max_miner_fee=max_miner_fee,
         state=state,
+        network=network,
+        mainnet_enabled=mainnet_enabled,
     )
-    return p2sh_address(redeem)
+    return p2sh_address(redeem, resolve_network(network))
 
 
-def equivocation_digest(network: object, covenant_id: bytes, epoch_hash: bytes, payload: bytes) -> bytes:
+def equivocation_digest(
+    network: object, covenant_id: bytes, epoch_hash: bytes, payload: bytes, *, mainnet_enabled: bool = False
+) -> bytes:
     """The exact 32-byte digest a node signs per (epoch, payload) and `slash` recomputes on-chain."""
     return tagged_digest(
         EQUIVOCATION_TAG_HASH,
-        require_tn10(network),
+        require_network(network, mainnet_enabled=mainnet_enabled),
         require_covenant_id(covenant_id),
         require_bytes("epoch_hash", epoch_hash, 32),
         require_bytes("payload", payload, 32),
@@ -192,10 +212,18 @@ def equivocation_digest(network: object, covenant_id: bytes, epoch_hash: bytes, 
 
 
 def sign_epoch_payload(
-    secret: bytes, *, network: object, covenant_id: bytes, epoch_hash: bytes, payload: bytes, aux: bytes = bytes(32)
+    secret: bytes,
+    *,
+    network: object,
+    covenant_id: bytes,
+    epoch_hash: bytes,
+    payload: bytes,
+    aux: bytes = bytes(32),
+    mainnet_enabled: bool = False,
 ) -> bytes:
     """BIP-340 signature of one epoch payload (node operator / tests helper; the gateway holds no node keys)."""
-    return sign_schnorr(equivocation_digest(network, covenant_id, epoch_hash, payload), secret, aux)
+    digest = equivocation_digest(network, covenant_id, epoch_hash, payload, mainnet_enabled=mainnet_enabled)
+    return sign_schnorr(digest, secret, aux)
 
 
 @dataclass(frozen=True, slots=True)
@@ -227,15 +255,17 @@ def verify_equivocation_proof(
     max_miner_fee: int = MAX_MINER_FEE_SOMPI,
     slash_spk: bytes | None = None,
     expected_slash_spk: bytes | None = None,
+    mainnet_enabled: bool = False,
 ) -> EquivocationProof:
     """Check an equivocation proof exactly as `slash` would; raises `CovenantError` on any mismatch.
 
-    Requires network 0x02, a non-zero covenant id, `payload_a != payload_b`, both Schnorr sigs valid under
+    Requires network 0x02 (0x01 only with `mainnet_enabled=True`), a non-zero covenant id, `payload_a != payload_b`,
+    both Schnorr sigs valid under
     `node_pubkey` and, when `stake_sompi` is given, `stake >= min_stake_sompi` (`under_staked`: such a vault is not
     slashable on-chain). When `slash_spk` is given it must not be `p2pk(node_pubkey)`; when `expected_slash_spk` is
     given, `slash_spk` is required and must equal it.
     """
-    net = require_tn10(network)
+    net = require_network(network, mainnet_enabled=mainnet_enabled)
     cov = require_covenant_id(covenant_id)
     node = require_xonly_pubkey("node_pubkey", node_pubkey)
     epoch = require_bytes("epoch_hash", epoch_hash, 32)
@@ -253,8 +283,8 @@ def verify_equivocation_proof(
     min_out: int | None = None
     if stake_sompi is not None:
         min_out = slash_min_output(stake_sompi=stake_sompi, min_stake_sompi=min_stake, max_miner_fee=fee)
-    digest_a = equivocation_digest(net, cov, epoch, pa)
-    digest_b = equivocation_digest(net, cov, epoch, pb)
+    digest_a = equivocation_digest(net, cov, epoch, pa, mainnet_enabled=mainnet_enabled)
+    digest_b = equivocation_digest(net, cov, epoch, pb, mainnet_enabled=mainnet_enabled)
     if not schnorr_ok(digest_a, node, sa):
         raise CovenantError("bad_signature", "sig_a does not verify under node_pubkey")
     if not schnorr_ok(digest_b, node, sb):

@@ -17,6 +17,8 @@ production, point `KASPA_RPC_URL` at a node you run yourself. This folder covers
     the host's public IP to advertise `--externalip`.
   * This matches the `serverVersion: 2.1.0` reported by the public testnet-10 nodes, and the SDK `kaspa==2.1.0`.
 * `provision.sh`: one-shot setup for a fresh Ubuntu 24.04 host (Docker, ufw, systemd unit).
+* `docker-compose.mainnet-node.yml` + `check-sync.py`: the standalone dedicated mainnet node and its sync check
+  (Wave 4A, before cutover; see "Dedicated mainnet node" below).
 
 ## Ports
 
@@ -109,6 +111,84 @@ compose file publishes nothing except P2P. Postgres and Redis bind to 127.0.0.1,
    ```
    Alternatively, watch `docker compose logs -f kaspad` for steady "Accepted block" lines.
    Until `isSynced` is true, leave `KASPA_RPC_URL` empty so the gateway keeps using the Resolver.
+
+## Dedicated mainnet node (Wave 4A, before cutover)
+
+Mainnet prep runs on its own host, next to the live testnet-10 setup. Nothing in this section changes the TN10
+gateway: it keeps `KASPA_NETWORK=kaspa:testnet-10`, and mainnet covenants and channels stay gated off (see
+"Gateway guards" below) until the cutover is signed off.
+
+### Host
+
+* A dedicated machine for kaspad alone: no gateway, Postgres or Redis on it.
+* 8–16 vCPU (12–16 preferred), 32 GB RAM, 1 TB local NVMe (no network or burst storage), Ubuntu 24.04, a stable
+  uplink of about 80 Mbit/s or more. This is the "Preferred" column of the hardware table above. Mainnet at 10 BPS
+  with `--utxoindex` should not run at the minimum spec.
+* Provision it with `sudo infra/node/provision.sh --repo-dir /opt/kasgate --network mainnet` for Docker and ufw
+  (SSH plus TCP 16111). Its systemd unit runs the `kaspad` service of `infra/docker-compose.yml`, which keeps the
+  RPC port inside the compose network. Run either that service or the standalone file below on a host, never both,
+  because both bind P2P 16111. On a dedicated host, prefer the standalone file:
+  `systemctl disable --now kasgate-kaspad.service`.
+
+### Run
+
+`infra/node/docker-compose.mainnet-node.yml` is standalone, with project name `kasgate-mainnet-node`:
+
+```
+docker compose -f infra/node/docker-compose.mainnet-node.yml config --quiet   # validate
+docker compose -f infra/node/docker-compose.mainnet-node.yml up -d            # start; IBD takes hours
+docker compose -f infra/node/docker-compose.mainnet-node.yml ps               # kaspad-mainnet "healthy" = RPC up
+docker compose -f infra/node/docker-compose.mainnet-node.yml logs -f kaspad-mainnet
+```
+
+* Image: the same pinned `kaspanet/rusty-kaspad:v2.1.0@sha256:f85da74b…905b` as the TN10 service. Mainnet is selected
+  with `KASPAD_TESTNET=false` and no netsuffix.
+* Flags: `--utxoindex` (the gateway needs it), `--listen=0.0.0.0:16111`, `--rpclisten-borsh=0.0.0.0:17110`,
+  `--disable-upnp`, `--nologfiles`. The data lives in the volume `kaspad-mainnet-data`.
+* Ports: P2P 16111/tcp is published, and it is the only port to open in the firewall. wRPC Borsh 17110 is published on
+  `127.0.0.1` only. `KASPAD_RPC_BIND` may move it to a private WireGuard address for a remote gateway; never set it
+  to `0.0.0.0`. gRPC 16110 stays on kaspad's loopback default, and wRPC JSON 18110 is off.
+* Healthcheck: `nc -z 127.0.0.1 17110` only shows that the RPC port answers. It does not show that the node is synced.
+
+### Verify sync before cutover
+
+`infra/node/check-sync.py` runs the same `get_server_info` handshake the gateway runs on every connect. It exits 0 only
+when `networkId == mainnet`, `isSynced == true` and `hasUtxoIndex == true`. The other exit codes are 1 (still
+syncing), 2 (wrong network or no UTXO index) and 3 (unreachable). It prints one JSON line that includes
+`virtual_daa_score`.
+
+```
+# on the node host, using the gateway image (same kaspa==2.1.0 SDK):
+docker compose -f infra/node/docker-compose.mainnet-node.yml --profile check run --rm sync-check
+# or from anywhere with the kaspa SDK, through an SSH tunnel (ssh -L 17110:127.0.0.1:17110 node-host):
+python3 infra/node/check-sync.py --url ws://127.0.0.1:17110 --network mainnet
+```
+
+Cutover checklist (sync verification only; the cutover itself is a separate, reviewed change):
+
+1. `sync-check` exits 0 several times over at least an hour, and `virtual_daa_score` keeps rising.
+2. A staging gateway with `KASPA_NETWORK=kaspa:mainnet` and `KASPA_RPC_URL=ws://<node>:17110` reports
+   `/healthz` → `node_network_ok: true` and `node_synced: true`.
+3. Until then, the production gateway stays on testnet-10 and nothing on it is switched.
+
+### Gateway guards
+
+* **Node handshake.** On every connect, `KaspaEngine` calls `get_server_info` and requires the node's `networkId`
+  (normalised: `mainnet` or `testnet-10`) to equal `KASPA_NETWORK` and `hasUtxoIndex` to be exactly `true`. If either
+  fails, the engine drops the connection. The supervisor keeps retrying with backoff and refuses the connection on
+  every attempt until the node reports the expected network, `isSynced: true` and `hasUtxoIndex: true` (fail
+  closed). A mainnet gateway can never use a TN10 node, and a TN10 gateway can never use a mainnet node. A node that
+  is still syncing (`isSynced` not exactly `true`) stays connected, so `/healthz` shows it, but every payment,
+  UTXO and chain call fails closed with `rpc_unavailable` until it is synced. The supervisor re-checks every 5 s.
+* **`/healthz`.** It reports `node_network_ok`, `node_synced`, `node_utxo_index` and `virtual_daa_score` alongside the existing
+  `status` / `network` / `database` / `redis` / `kaspa_rpc` fields. Each new field is `null` until a handshake has
+  run, and keeps its last value after a refusal (for example `node_network_ok: false`). `status` is `degraded` unless
+  all three node flags are `true`.
+* **Mainnet covenants and channels are off by default.** They are network-parameterized (network byte `0x01`, the
+  `kaspa:` prefix), but a runtime caller gets `403 covenants_testnet_only` (covenants) or "testnet-10 only"
+  (channels) unless the explicit opt-in is on. The opt-in is the setting `covenants_mainnet_enabled`, which config.py
+  does not define before cutover, or else the env `KASGATE_MAINNET_COVENANTS_ENABLED=true`. Fee constants and the
+  `channel.sil` pin are identical on both networks.
 
 ## Upgrades
 
