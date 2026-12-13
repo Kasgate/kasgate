@@ -129,6 +129,7 @@ class Merchant(TimestampMixin, Base):
     kaspa_address: Mapped[str] = mapped_column(String(100), nullable=False)
     display_name: Mapped[str] = mapped_column(String(120), nullable=False)
     email: Mapped[str | None] = mapped_column(String(320), nullable=True)
+    contact_handle: Mapped[str | None] = mapped_column(String(64), nullable=True)
     api_key_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="true")
     # CONTRACT v2.13: default prepaid credit expiry for this merchant's buyers (None = never expires).

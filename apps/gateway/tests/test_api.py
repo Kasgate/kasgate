@@ -705,3 +705,25 @@ async def test_quote_of_a_usd_endpoint_fails_closed_when_the_oracle_is_down(
     assert response.status_code == 503
     assert response.json()["error"] == "price_unavailable"
     assert response.headers["retry-after"]
+
+
+def test_merchant_create_accepts_optional_contact_handle_and_rejects_invalid() -> None:
+    from pydantic import ValidationError
+
+    from app.schemas import MerchantCreate
+
+    base = {
+        "kaspa_address": "kaspatest:qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqhqrxplya",
+        "display_name": "Builder Co",
+        "challenge": "kasgate-register-challenge-0123456789",
+        "public_key": "a" * 64,
+        "signature": "b" * 128,
+    }
+    with_at = MerchantCreate.model_validate({**base, "contact_handle": "@KasBuilder_1"})
+    assert with_at.contact_handle == "@KasBuilder_1"
+    without_at = MerchantCreate.model_validate({**base, "contact_handle": "kasbuilder"})
+    assert without_at.contact_handle == "@kasbuilder"
+    blank = MerchantCreate.model_validate({**base, "contact_handle": "   "})
+    assert blank.contact_handle is None
+    with pytest.raises(ValidationError):
+        MerchantCreate.model_validate({**base, "contact_handle": "not a valid handle!"})

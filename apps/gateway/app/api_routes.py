@@ -299,6 +299,7 @@ async def create_merchant(
         kaspa_address=payload.kaspa_address,
         display_name=payload.display_name,
         email=email,
+        contact_handle=payload.contact_handle,
         api_key_hash=hash_api_key(api_key),
     )
     session.add(merchant)

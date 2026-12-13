@@ -510,6 +510,7 @@ export interface MerchantCreate {
   kaspa_address: string;
   display_name: string;
   email?: string | null;
+  contact_handle?: string | null;
   challenge: string;
   public_key: string;
   /** Sent exactly as the wallet returned it; the gateway normalises hex / Base64. */
@@ -521,6 +522,7 @@ export interface MerchantRead {
   kaspa_address: string;
   display_name: string;
   email: string | null;
+  contact_handle?: string | null;
   is_active: boolean;
   created_at: IsoDateTime;
   /** CONTRACT v2.13: default prepaid credit expiry in days after the latest deposit (null = never expires). */

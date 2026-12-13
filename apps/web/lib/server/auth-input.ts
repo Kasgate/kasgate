@@ -1,7 +1,7 @@
 import "server-only";
 import { isPublicKey, isSignatureToken } from "../kasware";
 import type { AuthVerifyRequest, MerchantCreate } from "../types";
-import { checkDisplayName, checkKaspaAddress, checkOptionalEmail, type Check } from "../validation";
+import { checkDisplayName, checkKaspaAddress, checkOptionalContactHandle, checkOptionalEmail, type Check } from "../validation";
 
 interface WalletProof {
   kaspa_address: string;
@@ -34,7 +34,10 @@ export function checkMerchantCreate(body: Record<string, unknown>): Check<Mercha
   if (!name.ok) return name;
   const email = checkOptionalEmail(body.email);
   if (!email.ok) return email;
+  const handle = checkOptionalContactHandle(body.contact_handle);
+  if (!handle.ok) return handle;
   const value: MerchantCreate = { ...proof.value, display_name: name.value };
   if (email.value) value.email = email.value;
+  if (handle.value) value.contact_handle = handle.value;
   return { ok: true, value };
 }

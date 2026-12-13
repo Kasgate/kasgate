@@ -1071,6 +1071,7 @@ class MerchantCreate(StrictModel):
     kaspa_address: str
     display_name: str = Field(min_length=1, max_length=120)
     email: EmailStr | None = None
+    contact_handle: str | None = Field(default=None, max_length=64)
     challenge: str = Field(min_length=16, max_length=512)
     public_key: str = Field(pattern=r"^(?:[0-9a-f]{64}|0[23][0-9a-f]{64})$")
     signature: str = Field(pattern=r"^[0-9a-f]{128}$")
@@ -1085,6 +1086,22 @@ class MerchantCreate(StrictModel):
     def _sig(cls, v: object) -> object:
         return normalise_signature(v)
 
+    @field_validator("contact_handle", mode="before")
+    @classmethod
+    def _handle(cls, v: object) -> object:
+        if v is None:
+            return None
+        if not isinstance(v, str):
+            return v
+        cleaned = v.strip()
+        if not cleaned:
+            return None
+        if not cleaned.startswith("@"):
+            cleaned = f"@{cleaned}"
+        if not re.fullmatch(r"@[A-Za-z0-9_]{1,32}", cleaned):
+            raise ValueError("contact_handle must be an X handle like @builderhandle (1-32 letters, numbers, or _)")
+        return cleaned
+
     @field_validator("kaspa_address")
     @classmethod
     def _addr(cls, v: str) -> str:
@@ -1096,6 +1113,7 @@ class MerchantRead(ReadModel):
     kaspa_address: str
     display_name: str
     email: str | None
+    contact_handle: str | None = None
     is_active: bool
     created_at: datetime
     prepaid_expiry_days: int | None = None

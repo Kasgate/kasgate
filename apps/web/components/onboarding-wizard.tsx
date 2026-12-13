@@ -8,7 +8,7 @@ import { ApiError, apiFetch } from "@/lib/api-client";
 import { privateConfigErrorMessage } from "@/lib/private-402";
 import { curlCreateEndpoint, curlDiscover, curlPaid, curlRegisterMerchant, pythonSnippet } from "@/lib/snippets";
 import type { EndpointCreate, EndpointRead, MerchantCreate, MerchantKeyIssued, MerchantRead } from "@/lib/types";
-import { checkDisplayName, checkKaspaAddress, checkOptionalEmail } from "@/lib/validation";
+import { checkDisplayName, checkKaspaAddress, checkOptionalContact } from "@/lib/validation";
 import { formatEndpointPrice } from "@/lib/format";
 import { CodeBlock } from "./code-block";
 import { ApiKeyReveal } from "./api-key-reveal";
@@ -97,27 +97,28 @@ export function OnboardingWizard({ initialMerchant }: { initialMerchant: Merchan
 function MerchantStep({ onDone }: { onDone: (created: MerchantKeyIssued) => void }) {
   const [address, setAddress] = useState("");
   const [displayName, setDisplayName] = useState("");
-  const [email, setEmail] = useState("");
+  const [contact, setContact] = useState("");
   const [touched, setTouched] = useState(false);
 
   const addressCheck = checkKaspaAddress(address);
   const nameCheck = checkDisplayName(displayName);
-  const emailCheck = checkOptionalEmail(email);
+  const contactCheck = checkOptionalContact(contact);
 
   function precheck(options?: { skipAddress?: boolean }): string | null {
     setTouched(true);
     if (!options?.skipAddress && !addressCheck.ok) return addressCheck.error;
     if (!nameCheck.ok) return nameCheck.error;
-    if (!emailCheck.ok) return emailCheck.error;
+    if (!contactCheck.ok) return contactCheck.error;
     return null;
   }
 
   async function register(proof: WalletProof): Promise<void> {
     // proof.kaspa_address is the checked, lower-cased address the wallet signed for (it may have been auto-filled from
     // KasWare in this same click, so it must not be read from this closure's stale form state).
-    if (!nameCheck.ok || !emailCheck.ok) throw new Error("Fix the highlighted fields first");
+    if (!nameCheck.ok || !contactCheck.ok) throw new Error("Fix the highlighted fields first");
     const body: MerchantCreate = { ...proof, display_name: nameCheck.value };
-    if (emailCheck.value) body.email = emailCheck.value;
+    if (contactCheck.value.email) body.email = contactCheck.value.email;
+    if (contactCheck.value.contact_handle) body.contact_handle = contactCheck.value.contact_handle;
     try {
       const created = await apiFetch<MerchantKeyIssued>("/api/merchants", { method: "POST", body });
       onDone(created);
@@ -142,8 +143,22 @@ function MerchantStep({ onDone }: { onDone: (created: MerchantKeyIssued) => void
         <Field label="Display name" htmlFor="display-name" error={touched && !nameCheck.ok ? nameCheck.error : null} hint="Shown next to your endpoints in the directory">
           <input id="display-name" className="input" value={displayName} onChange={(e) => setDisplayName(e.target.value)} placeholder="Acme Data" maxLength={120} autoComplete="organization" />
         </Field>
-        <Field label="Email (optional)" htmlFor="email" error={touched && !emailCheck.ok ? emailCheck.error : null} hint="Only for account notices">
-          <input id="email" type="email" className="input" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" autoComplete="email" />
+        <Field
+          label="Email or X handle (optional)"
+          htmlFor="contact"
+          error={touched && !contactCheck.ok ? contactCheck.error : null}
+          hint="Want white-glove setup or a featured spot in /directory? Leave your email or @handle so we can reach you."
+        >
+          <input
+            id="contact"
+            type="text"
+            className="input"
+            value={contact}
+            onChange={(e) => setContact(e.target.value)}
+            placeholder="you@example.com or @builderhandle"
+            autoComplete="email"
+            spellCheck={false}
+          />
         </Field>
       </div>
       <p className="rounded-lg border border-zinc-800 bg-zinc-950 p-3 text-xs text-zinc-500">

@@ -55,6 +55,33 @@ export function checkOptionalEmail(input: unknown): Check<string | null> {
   return ok(value);
 }
 
+const HANDLE_RE = /^@[A-Za-z0-9_]{1,32}$/;
+
+export function checkOptionalContactHandle(input: unknown): Check<string | null> {
+  if (input === undefined || input === null) return ok(null);
+  if (typeof input !== "string") return fail("X handle must be a string");
+  const trimmed = input.trim();
+  if (trimmed === "") return ok(null);
+  const normalized = trimmed.startsWith("@") ? trimmed : `@${trimmed}`;
+  if (!HANDLE_RE.test(normalized)) return fail("Enter a valid X handle like @builderhandle");
+  return ok(normalized);
+}
+
+export function checkOptionalContact(input: unknown): Check<{ email: string | null; contact_handle: string | null }> {
+  if (input === undefined || input === null) return ok({ email: null, contact_handle: null });
+  if (typeof input !== "string") return fail("Contact must be a string");
+  const trimmed = input.trim();
+  if (trimmed === "") return ok({ email: null, contact_handle: null });
+  if (!trimmed.startsWith("@") && trimmed.includes("@")) {
+    const email = checkOptionalEmail(trimmed);
+    if (!email.ok) return fail("Enter a valid email or X @handle");
+    return ok({ email: email.value, contact_handle: null });
+  }
+  const handle = checkOptionalContactHandle(trimmed);
+  if (!handle.ok) return fail("Enter a valid email or X @handle");
+  return ok({ email: null, contact_handle: handle.value });
+}
+
 export function checkEndpointName(input: unknown): Check<string> {
   if (typeof input !== "string") return fail("Name is required");
   const value = input.trim();
