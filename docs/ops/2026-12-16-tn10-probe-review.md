@@ -24,3 +24,11 @@ Redacted operations summary. Investigation details are kept outside this reposit
 - Code: `apps/gateway/app/api_routes.py`. The catalog loads the full listed snapshot through an ORM query that contains no user input (cached briefly), then applies the search text as a case-insensitive substring filter in Python. The search text never reaches SQL.
 - Safe replay with a harmless union-style search string returned 200, 532 bytes, zero items, the same as the logged responses. The body is the normal public catalog envelope.
 - Verdict: benign. The input is treated as literal search text.
+
+## 3. Removal of a test/probe merchant on TN10
+
+- Identified one merchant created on Dec 14 (~14:25 ICT) by automated probing, owning exactly 20 endpoints, none publicly listed. No other merchant's rows referenced those endpoints.
+- A full database backup was taken on the server before any deletion.
+- Deleted in a single transaction, scoped to that merchant id, children first. Rows deleted: trial_calls 11, trial_daily_counts 11, trial_usages 11, stablecoin_settlements 1, pay_orders 9, endpoints 20, merchants 1; webhooks, webhook_events, webhook_deliveries, pay_refunds, settlements and other referencing tables 0.
+- The `m5` merchant and the official demo merchants and endpoints were left untouched.
+- Post-checks: gateway `/healthz` 200; `/v1/catalog` lists exactly the 6 official demo endpoints (demo-httpbin, kas-price, kaspa-network, kaspa-address, kaspa-node-tn10-smoke, private-402-demo); no probe merchant or probe endpoints remain in the database. No deploy or restart was performed.
