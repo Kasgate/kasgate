@@ -10,3 +10,17 @@ Redacted operations summary. Investigation details are kept outside this reposit
 - Reproduced on Dec 16 with a fresh demo session (no funds involved): quote 200, settlement 404 with the same response.
 - Today: yes, any visitor on `https://testnet.kasgate.app/pay` who chooses a USDC/USDT rail and locks the quote reaches this 404. Merchant-authenticated, non-demo orders through a merchant's own proxy are not affected.
 - Proposed fix (not shipped): a small client-side change in the checkout script so sandbox/demo sessions keep live quotes but complete the lock step with the existing local sandbox simulation, plus a regression test. Roughly 5–15 lines.
+
+## 2. Suspicious requests that returned HTTP 200 (read-only verification)
+
+### 2a. Health endpoint with URL-like query parameters (Dec 14, ~19:27 ICT)
+- 14 GET requests to the web app's health endpoint, each with a different query parameter name carrying a cloud-metadata URL. Every response was HTTP 200 with a 15-byte body. The log lines are still present.
+- Code: `apps/web/app/api/health/route.ts`. The handler takes no request argument, ignores the query string entirely, performs no outbound request, and always returns `{"status":"ok"}`.
+- Safe replay with a harmless placeholder URL returned 200, 15 bytes, `{"status":"ok"}`, identical to the plain request.
+- Verdict: benign. Nothing was fetched server-side and nothing sensitive was returned.
+
+### 2b. Catalog search with SQL-like input (Dec 15, ~04:16 ICT)
+- A small burst of requests to the public catalog with SQL-like text in the search parameter; the union-style ones returned HTTP 200 with a 532-byte body (an empty result page). Malformed values in typed filter parameters were rejected with 422, and a SQL-like slug returned 404. The log lines are still present.
+- Code: `apps/gateway/app/api_routes.py`. The catalog loads the full listed snapshot through an ORM query that contains no user input (cached briefly), then applies the search text as a case-insensitive substring filter in Python. The search text never reaches SQL.
+- Safe replay with a harmless union-style search string returned 200, 532 bytes, zero items, the same as the logged responses. The body is the normal public catalog envelope.
+- Verdict: benign. The input is treated as literal search text.
