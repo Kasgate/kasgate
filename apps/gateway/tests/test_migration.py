@@ -7,6 +7,7 @@ import pytest
 from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
+from alembic.script import ScriptDirectory
 from sqlalchemy import inspect, text
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -15,7 +16,9 @@ from sqlalchemy.pool import NullPool
 from app.models import Base
 from tests.conftest import PgServer, alembic_config
 
-HEAD_REVISION = "0023_stablecoin_settlements"
+# Derived from the Alembic script directory so adding a migration never requires editing this file.
+HEAD_REVISION = ScriptDirectory.from_config(alembic_config("postgresql+asyncpg://unused/unused")).get_current_head()
+assert HEAD_REVISION is not None, "alembic must have exactly one head"
 
 
 def _diff(connection: Connection) -> list[Any]:

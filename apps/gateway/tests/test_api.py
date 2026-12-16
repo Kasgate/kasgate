@@ -420,7 +420,10 @@ async def test_directory_is_public_listed_only_and_cached_for_30s(
     assert "max-age=30" in first.headers["cache-control"]
     assert 0 < await redis.ttl("kasgate:directory:v4") <= 30
 
-    await client.post("/v1/endpoints", json=endpoint_payload(slug="newly-listed", is_public_listed=True), headers=bearer(seeded))
+    await client.post("/v1/endpoints", json=endpoint_payload(
+        slug="newly-listed",
+        is_public_listed=True,
+    ), headers=bearer(seeded))
     second = await client.get("/v1/directory")
     assert second.json() == first.json()
 
@@ -636,7 +639,11 @@ async def test_directory_lists_usd_and_kas_prices(client: httpx.AsyncClient, see
     await client.post(
         "/v1/endpoints",
         json=endpoint_payload(
-            slug="usd-listed", price_currency=PriceCurrency.USD, price_usd_micros=USD_MICROS, name="USD Feed"
+            slug="usd-listed",
+            price_currency=PriceCurrency.USD,
+            price_usd_micros=USD_MICROS,
+            name="USD Feed",
+            is_public_listed=True,
         ),
         headers=bearer(seeded),
     )

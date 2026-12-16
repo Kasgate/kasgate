@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 import httpx
+import pytest
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -66,7 +67,11 @@ async def test_catalog_and_well_known_list_only_public_listed_endpoints(
     )
     assert hidden.status_code == 201
     listed = await client.post(
-        "/v1/endpoints", json=endpoint_payload(slug="catalog-extra", description="listed extra", is_public_listed=True), headers=bearer(seeded)
+        "/v1/endpoints", json=endpoint_payload(
+            slug="catalog-extra",
+            description="listed extra",
+            is_public_listed=True,
+        ), headers=bearer(seeded)
     )
     assert listed.status_code == 201
 
@@ -118,7 +123,10 @@ async def test_catalog_is_cached_for_30s_and_omits_unlisted_until_expiry(
     assert first.status_code == 200
     assert 0 < await redis.ttl("kasgate:catalog:v4") <= 30
     created = await client.post(
-        "/v1/endpoints", json=endpoint_payload(slug="catalog-cached-later", is_public_listed=True), headers=bearer(seeded)
+        "/v1/endpoints", json=endpoint_payload(
+            slug="catalog-cached-later",
+            is_public_listed=True,
+        ), headers=bearer(seeded)
     )
     assert created.status_code == 201
     second = await client.get("/v1/catalog")
@@ -238,14 +246,24 @@ async def test_llms_txt_describes_agent_payment_and_leaks_no_secrets(
 async def test_agent_roles_tag_filter_and_validate(client: httpx.AsyncClient, seeded: Seed) -> None:
     tagged = await client.post(
         "/v1/endpoints",
-        json=endpoint_payload(slug="role-coding", agent_roles=["coding", "data"], category="dev-tools", is_public_listed=True),
+        json=endpoint_payload(
+            slug="role-coding",
+            agent_roles=["coding", "data"],
+            category="dev-tools",
+            is_public_listed=True,
+        ),
         headers=bearer(seeded),
     )
     assert tagged.status_code == 201
     assert tagged.json()["agent_roles"] == ["coding", "data"]
     cheap = await client.post(
         "/v1/endpoints",
-        json=endpoint_payload(slug="role-finance", agent_roles=["finance"], price_sompi=PRICE_SOMPI // 10, is_public_listed=True),
+        json=endpoint_payload(
+            slug="role-finance",
+            agent_roles=["finance"],
+            price_sompi=PRICE_SOMPI // 10,
+            is_public_listed=True,
+        ),
         headers=bearer(seeded),
     )
     assert cheap.status_code == 201

@@ -160,7 +160,12 @@ async def test_quote_catalog_directory_and_402_expose_effective_increment(
 ) -> None:
     created = await client.post(
         "/v1/endpoints",
-        json=endpoint_payload(slug="cps-public", channel_price_sompi=CHEAP, channels_enabled=True, is_public_listed=True),
+        json=endpoint_payload(
+            slug="cps-public",
+            channel_price_sompi=CHEAP,
+            channels_enabled=True,
+            is_public_listed=True,
+        ),
         headers=bearer(seeded),
     )
     assert created.status_code == 201, created.text
