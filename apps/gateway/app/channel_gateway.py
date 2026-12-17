@@ -38,7 +38,7 @@ from app.channels import (
     close_fee,
     verify_open,
 )
-from app.channels.voucher import CLOSE_FEE_BPS, MAX_SCRIPT_INT
+from app.channels.voucher import CLOSE_FEE_BPS, FEE_FLOOR_SOMPI, MAX_SCRIPT_INT
 from app.config import get_settings
 from app.deps import PaymentVerifier, get_db_session, get_engine, get_redis
 from app.fees import MIN_VAULT_CLOSE_SOMPI
@@ -194,9 +194,16 @@ def channel_capacity_over_beta_cap(capacity_sompi: int) -> bool:
     return cap is not None and capacity_sompi > cap
 
 
-def with_channel_beta_limits(params: ChannelParamsOut) -> ChannelParamsOut:
-    """Channel params plus the beta capacity cap, so a buyer sees the limit before funding."""
-    return params.model_copy(update={"max_capacity_sompi": channel_beta_capacity_cap_sompi()})
+def with_channel_beta_limits(params: ChannelParamsOut) -> dict[str, Any]:
+    """Channel params JSON plus the beta capacity cap and the explicit on-chain close fee, so a buyer sees both
+    before funding. Added as extra response keys only: ChannelParamsOut itself is unchanged, because the buyer SDK
+    tests build it and require every one of its fields."""
+    return {
+        **params.model_dump(mode="json"),
+        "close_fee_bps": CLOSE_FEE_BPS,
+        "close_fee_floor_sompi": FEE_FLOOR_SOMPI,
+        "max_capacity_sompi": channel_beta_capacity_cap_sompi(),
+    }
 
 
 def vault_closable(settled_sompi: int) -> bool:
@@ -334,7 +341,7 @@ async def get_channel_params(
             params = channel_params(endpoint, payout_address, get_settings())
         except ChannelError as exc:
             return _channel_error(exc)
-        return JSONResponse(content=with_channel_beta_limits(params).model_dump(mode="json"))
+        return JSONResponse(content=with_channel_beta_limits(params))
     try:
         channel_params(endpoint, payout_address, get_settings())  # same refusals before an index is spent
     except ChannelError as exc:
@@ -350,7 +357,7 @@ async def get_channel_params(
         return _unavailable("service_unavailable", "channel params are temporarily unavailable")
     params = channel_params(endpoint, payout_address, get_settings(), merchant_pubkey=derived.xonly_pubkey)
     return JSONResponse(
-        content=with_channel_beta_limits(params).model_dump(mode="json"), headers={"Cache-Control": "no-store"}
+        content=with_channel_beta_limits(params), headers={"Cache-Control": "no-store"}
     )
 
 

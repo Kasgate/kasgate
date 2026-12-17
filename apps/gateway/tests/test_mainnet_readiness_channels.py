@@ -1,4 +1,4 @@
-"""KA-51: Mainnet Beta channel capacity cap and the explicit on-chain channel close fee (150 bps, pinned covenant)."""
+"""Mainnet Beta channel capacity cap and the explicit on-chain channel close fee (150 bps, pinned covenant)."""
 
 import hashlib
 from typing import Any

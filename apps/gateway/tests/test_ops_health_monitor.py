@@ -1,4 +1,4 @@
-"""KA-51: unit tests for infra/ops/health_monitor.py (mocked HTTP; no network, no webhook is contacted)."""
+"""Unit tests for infra/ops/health_monitor.py (mocked HTTP; no network, no webhook is contacted)."""
 
 import importlib.util
 import json

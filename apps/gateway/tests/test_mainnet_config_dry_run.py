@@ -1,4 +1,4 @@
-"""KA-51: no-real-funds Mainnet Beta configuration dry run.
+"""No-real-funds Mainnet Beta configuration dry run.
 
 Loads a mainnet_strict-clean gateway configuration (KASPA_NETWORK=kaspa:mainnet, PLATFORM_FEE_BPS=75,
 CHANNEL_BETA_MAX_CAPACITY_SOMPI=500000000000) and serves the gateway's public routes with it. Nothing here connects
