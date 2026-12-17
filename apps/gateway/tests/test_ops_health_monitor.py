@@ -185,3 +185,119 @@ def test_invalid_timeout_and_cooldown_exit_2_without_echoing_the_value(tmp_path:
 def test_valid_timeout_and_cooldown_accepted(tmp_path: Path) -> None:
     assert run_args(tmp_path, ["--timeout", "2.5", "--cooldown", "0"], {})[0] == 0
     assert run_args(tmp_path, [], {"MONITOR_TIMEOUT_SECONDS": "5", "MONITOR_COOLDOWN_SECONDS": "60"})[0] == 0
+
+
+# ---------------------------------------------------------------- Kaspa RPC failover alerts
+
+PRIMARY = "wss://primary.example.net/kaspa/mainnet/wrpc/borsh"
+FALLBACK = "wss://fallback.example.org/kaspa/mainnet/wrpc/borsh"
+
+
+def rpc_body(url: str, using: bool, count: int) -> dict[str, Any]:
+    return {
+        **HEALTHY,
+        "rpc_configured_nodes": 3,
+        "rpc_active_url": url,
+        "rpc_using_fallback": using,
+        "rpc_failover_count": count,
+    }
+
+
+def run_rpc(tmp_path: Path, body: dict[str, Any], *, webhook: str = WEBHOOK, status: int = 204) -> tuple[int, FakeHttp]:
+    http = FakeHttp({f"{GW}/healthz": (200, body)})
+
+    def post(url: str, payload: dict[str, Any], timeout: float) -> int:
+        http.posts.append((url, payload))
+        return status
+
+    code = hm.main(
+        ["--gateway-url", GW, "--state-file", str(tmp_path / "state.json")],
+        fetch=http.get,
+        post=post,
+        clock=lambda: 1_000.0,
+        env={"ALERT_WEBHOOK_URL": webhook} if webhook else {},
+    )
+    return code, http
+
+
+def test_failover_alerts_immediately_even_when_healthz_is_ok(tmp_path: Path) -> None:
+    code, http = run_rpc(tmp_path, rpc_body(PRIMARY, False, 0))
+    assert code == 0 and http.posts == []  # first run on the primary: just recorded
+    code, http = run_rpc(tmp_path, rpc_body(FALLBACK, True, 1))
+    assert code == 0  # /healthz is "ok" on the fallback node
+    assert len(http.posts) == 1
+    payload = http.posts[0][1]
+    assert payload["status"] == "failover"
+    assert "failover #1" in payload["text"] and FALLBACK in payload["text"] and PRIMARY in payload["text"]
+    # Same state again: no repeat.
+    code, http = run_rpc(tmp_path, rpc_body(FALLBACK, True, 1))
+    assert http.posts == []
+
+
+def test_every_failover_count_increase_alerts_without_cooldown(tmp_path: Path) -> None:
+    run_rpc(tmp_path, rpc_body(PRIMARY, False, 0))
+    for count, url, using in ((1, FALLBACK, True), (2, PRIMARY, False), (3, FALLBACK, True)):
+        _, http = run_rpc(tmp_path, rpc_body(url, using, count))
+        assert len(http.posts) == 1 and f"failover #{count}" in http.posts[0][1]["text"]
+
+
+def test_first_run_already_on_a_fallback_alerts(tmp_path: Path) -> None:
+    _, http = run_rpc(tmp_path, rpc_body(FALLBACK, True, 1))
+    assert len(http.posts) == 1 and "fallback node" in http.posts[0][1]["text"]
+
+
+def test_switch_to_fallback_after_a_gateway_restart_alerts(tmp_path: Path) -> None:
+    run_rpc(tmp_path, rpc_body(PRIMARY, False, 4))
+    _, http = run_rpc(tmp_path, rpc_body(FALLBACK, True, 1))  # counter reset by a restart, but the node switched
+    assert len(http.posts) == 1 and "restarted on the fallback" in http.posts[0][1]["text"]
+
+
+def test_failback_to_primary_is_reported(tmp_path: Path) -> None:
+    run_rpc(tmp_path, rpc_body(FALLBACK, True, 1))
+    _, http = run_rpc(tmp_path, rpc_body(PRIMARY, False, 1))
+    assert len(http.posts) == 1 and "failed back to the primary" in http.posts[0][1]["text"]
+
+
+def test_failed_failover_delivery_is_retried_next_run(tmp_path: Path) -> None:
+    run_rpc(tmp_path, rpc_body(PRIMARY, False, 0))
+    _, http = run_rpc(tmp_path, rpc_body(FALLBACK, True, 1), status=500)
+    assert len(http.posts) == 1
+    _, http = run_rpc(tmp_path, rpc_body(FALLBACK, True, 1))
+    assert len(http.posts) == 1 and "failover #1" in http.posts[0][1]["text"]
+
+
+def test_failover_and_failure_alert_are_both_sent(tmp_path: Path) -> None:
+    run_rpc(tmp_path, rpc_body(PRIMARY, False, 0))
+    body = {**rpc_body(FALLBACK, True, 1), "status": "degraded", "node_synced": False}
+    code, http = run_rpc(tmp_path, body)
+    assert code == 1
+    assert sorted(payload["status"] for _, payload in http.posts) == ["alert", "failover"]
+
+
+def test_gateway_without_failover_fields_never_alerts_failover(tmp_path: Path) -> None:
+    code, http = run_rpc(tmp_path, dict(HEALTHY))
+    assert code == 0 and http.posts == []
+    state = json.loads((tmp_path / "state.json").read_text())
+    assert "rpc" not in state
+
+
+def test_detect_failover_ignores_malformed_snapshots() -> None:
+    assert hm.rpc_snapshot({"rpc_failover_count": "1", "rpc_using_fallback": True, "rpc_active_url": "x"}) is None
+    assert hm.rpc_snapshot({"rpc_failover_count": True, "rpc_using_fallback": True, "rpc_active_url": "x"}) is None
+    assert hm.detect_failover({"junk": 1}, None) is None
+    current = hm.rpc_snapshot(rpc_body(PRIMARY, False, 0))
+    assert current is not None and hm.detect_failover({"junk": 1}, current) is None
+
+
+def test_restart_onto_the_same_fallback_with_lower_count_alerts(tmp_path: Path) -> None:
+    run_rpc(tmp_path, rpc_body(FALLBACK, True, 5))
+    _, http = run_rpc(tmp_path, rpc_body(FALLBACK, True, 5))
+    assert http.posts == []
+    _, http = run_rpc(tmp_path, rpc_body(FALLBACK, True, 1))  # restarted, back on the same fallback
+    assert len(http.posts) == 1 and "restarted on the fallback" in http.posts[0][1]["text"]
+
+
+def test_restart_onto_the_primary_with_lower_count_does_not_alert(tmp_path: Path) -> None:
+    run_rpc(tmp_path, rpc_body(PRIMARY, False, 5))
+    _, http = run_rpc(tmp_path, rpc_body(PRIMARY, False, 0))
+    assert http.posts == []

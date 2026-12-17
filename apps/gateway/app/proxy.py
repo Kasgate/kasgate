@@ -1426,6 +1426,9 @@ def _verification_failure(exc: PaymentVerificationError, required: PaymentRequir
         return _error(503, "rpc_unavailable", exc.message, headers={"Retry-After": "5"})
     if exc.code == "payment_replayed":
         return _error(409, "payment_replayed", exc.message)
+    if exc.code == "quorum_disagreement":
+        # An independent pinned node reports different outputs: refused at once, not retryable.
+        return _error(409, "quorum_disagreement", exc.message)
     return _error(402, exc.code if exc.code in _VERIFICATION_CODES else "tx_rejected", exc.message, required=required)
 
 
@@ -2118,6 +2121,8 @@ async def _pay_with_k402(
         if isinstance(exc, RpcUnavailableError):
             logger.warning("k402 payment not verified, node unavailable: %s", exc.message)
             return _error(503, "rpc_unavailable", exc.message, headers={"Retry-After": "5"})
+        if exc.code == "quorum_disagreement":
+            return _error(409, "quorum_disagreement", exc.message)
         code = exc.code if exc.code in _K402_VERIFICATION_CODES else "tx_rejected"
         return await _challenge_error(request, redis, endpoint, merchant_address, oracle, code, exc.message)
     except Exception:
@@ -2250,6 +2255,8 @@ async def _exact_failure(
         return _error(503, "rpc_unavailable", exc.message, headers={"Retry-After": "5"})
     if exc.code == "payment_replayed":
         return _error(409, "payment_replayed", exc.message)
+    if exc.code == "quorum_disagreement":
+        return _error(409, "quorum_disagreement", exc.message)
     code = exc.code if exc.code in _EXACT_V2_VERIFICATION_CODES else "tx_rejected"
     return await _challenge_error(request, redis, endpoint, merchant_address, oracle, code, exc.message)
 

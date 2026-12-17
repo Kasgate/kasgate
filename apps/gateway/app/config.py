@@ -37,6 +37,10 @@ PLATFORM_FEE_MIN_SOMPI_MAX: int = 10_000_000_000  # 100 KAS ceiling
 TN10_RPC_INDICATORS: tuple[str, ...] = ("testnet", "tn10", "tn11", "devnet", "simnet", "electron-10")
 # ... and the testnet/devnet wRPC/gRPC/P2P ports (matched as whole ports, so :172100 is not :17210).
 TESTNET_RPC_PORTS: tuple[str, ...] = ("16210", "16211", "17210", "17211", "17310", "18210", "18211")
+# Pinned public wRPC failover: KASPA_RPC_FALLBACK_URLS holds at most this many fallbacks after KASPA_RPC_URL.
+MAX_RPC_FALLBACK_URLS: int = 2
+# Hostname suffixes treated as private (plaintext ws:// is allowed to them on mainnet, like single-label hostnames).
+PRIVATE_HOST_SUFFIXES: tuple[str, ...] = (".internal", ".local", ".lan", ".localhost", ".home.arpa")
 MAINNET_MIN_PASSWORD_LENGTH: int = 8
 MIN_ENCRYPTION_KEY_DISTINCT_BYTES: int = 8
 # mainnet_strict: hostnames that may never be the public hostnames of a mainnet gateway: documentation placeholders
@@ -83,6 +87,20 @@ class Settings(BaseSettings):
 
     kaspa_network: KaspaNetwork = "kaspa:testnet-10"
     kaspa_rpc_url: str | None = None
+    # Pinned failover: comma-separated wRPC Borsh URLs tried in order after KASPA_RPC_URL (empty = single node, as
+    # before). At most MAX_RPC_FALLBACK_URLS; requires KASPA_RPC_URL. See KaspaEngine for failover and failback.
+    kaspa_rpc_fallback_urls: str = ""
+    # Independent multi-node confirmation before a Kaspa L1 payment is marked paid. Always on for kaspa:mainnet with two
+    # or more pinned URLs; KASPA_RPC_REQUIRE_QUORUM=true turns it on anywhere (then at least KASPA_RPC_QUORUM_NODES
+    # pinned URLs are required). KASPA_RPC_QUORUM_NODES counts the active node too (2 = one independent second node).
+    kaspa_rpc_require_quorum: bool = False
+    kaspa_rpc_quorum_nodes: int = Field(default=2, ge=2, le=1 + MAX_RPC_FALLBACK_URLS)
+    kaspa_rpc_quorum_timeout_seconds: float = Field(default=15.0, gt=0, le=120)
+    # Mainnet refuses to start with fewer pinned URLs than KASPA_RPC_QUORUM_NODES (never silently single-node), unless
+    # this explicit opt-out is set (a single self-hosted mainnet node).
+    kaspa_rpc_allow_single_node: bool = False
+    # After a failover, the primary is re-probed at most this often; the gateway fails back only when it is healthy.
+    kaspa_rpc_failback_seconds: float = Field(default=300.0, ge=5, le=86_400)
     kaspa_connect_timeout_seconds: float = Field(default=6.0, gt=0, le=120)
     kaspa_rpc_timeout_seconds: float = Field(default=10.0, gt=0, le=120)
     kasgate_treasury_address: str
@@ -359,6 +377,28 @@ class Settings(BaseSettings):
         return tuple(ipaddress.ip_network(item) for item in self.trusted_proxy_ips)
 
     @property
+    def rpc_fallback_urls(self) -> list[str]:
+        """KASPA_RPC_FALLBACK_URLS split on commas, stripped, blanks dropped (in order)."""
+        return [item.strip() for item in self.kaspa_rpc_fallback_urls.split(",") if item.strip()]
+
+    @property
+    def rpc_urls(self) -> list[str]:
+        """Pinned wRPC URLs in failover order (primary first); empty = the public Resolver (testnet-10 only)."""
+        primary = (self.kaspa_rpc_url or "").strip()
+        return [primary, *self.rpc_fallback_urls] if primary else []
+
+    @property
+    def rpc_quorum_active(self) -> bool:
+        """Payments need a second pinned node's confirmation: on mainnet (unless KASPA_RPC_ALLOW_SINGLE_NODE), or the
+        explicit flag. Startup guarantees enough pinned URLs whenever this is True."""
+        if self.kaspa_rpc_require_quorum:
+            return True
+        if self.kaspa_network != "kaspa:mainnet":
+            return False
+        # The single-node opt-out only matters when fewer nodes than the quorum are pinned.
+        return not (self.kaspa_rpc_allow_single_node and len(self.rpc_urls) < self.kaspa_rpc_quorum_nodes)
+
+    @property
     def address_prefix(self) -> str:
         return NETWORK_ADDRESS_PREFIX[self.kaspa_network]
 
@@ -373,6 +413,53 @@ class Settings(BaseSettings):
         if self.prepaid_debit_orphan_age_seconds < floor:
             raise ValueError(
                 f"PREPAID_DEBIT_ORPHAN_AGE_SECONDS must be at least 3 x UPSTREAM_TIMEOUT_SECONDS + 60 ({floor:g})"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _rpc_pinning(self) -> "Settings":
+        """KASPA_RPC_FALLBACK_URLS / quorum shape, on every network (an empty fallback list changes nothing)."""
+        fallbacks = self.rpc_fallback_urls
+        if fallbacks and not (self.kaspa_rpc_url or "").strip():
+            raise ValueError("KASPA_RPC_FALLBACK_URLS requires KASPA_RPC_URL (the primary pinned node)")
+        if len(fallbacks) > MAX_RPC_FALLBACK_URLS:
+            raise ValueError(
+                f"KASPA_RPC_FALLBACK_URLS takes at most {MAX_RPC_FALLBACK_URLS} URLs, got {len(fallbacks)}"
+            )
+        primary = (self.kaspa_rpc_url or "").strip()
+        if primary:
+            try:
+                primary_parts = urlsplit(primary)
+                primary_ok = primary_parts.scheme.lower() in ("ws", "wss") and bool(primary_parts.hostname)
+            except ValueError:
+                primary_ok = False
+            if not primary_ok:
+                raise ValueError("KASPA_RPC_URL must be a ws:// or wss:// URL")
+        for url in fallbacks:
+            try:
+                parts = urlsplit(url)
+                ok = parts.scheme.lower() in ("ws", "wss") and bool(parts.hostname)
+            except ValueError:
+                ok = False
+            if not ok:
+                raise ValueError(f"KASPA_RPC_FALLBACK_URLS entry {redact_rpc_url(url)!r} is not a ws:// or wss:// URL")
+        normalized = [normalize_rpc_url(url) for url in self.rpc_urls]
+        if len(set(normalized)) != len(normalized):
+            raise ValueError("KASPA_RPC_URL and KASPA_RPC_FALLBACK_URLS must all be different nodes")
+        if self.kaspa_rpc_require_quorum and len(self.rpc_urls) < self.kaspa_rpc_quorum_nodes:
+            raise ValueError(
+                f"KASPA_RPC_REQUIRE_QUORUM needs at least KASPA_RPC_QUORUM_NODES={self.kaspa_rpc_quorum_nodes} pinned "
+                f"URLs (KASPA_RPC_URL + KASPA_RPC_FALLBACK_URLS), got {len(self.rpc_urls)}"
+            )
+        if (
+            self.kaspa_network == "kaspa:mainnet"
+            and not self.kaspa_rpc_allow_single_node
+            and len(self.rpc_urls) < self.kaspa_rpc_quorum_nodes
+        ):
+            raise ValueError(
+                f"kaspa:mainnet needs at least KASPA_RPC_QUORUM_NODES={self.kaspa_rpc_quorum_nodes} pinned node URLs "
+                f"(KASPA_RPC_URL + KASPA_RPC_FALLBACK_URLS) for 2-node payment confirmation, got {len(self.rpc_urls)}; "
+                "set KASPA_RPC_ALLOW_SINGLE_NODE=true only for a single self-hosted mainnet node"
             )
         return self
 
@@ -510,14 +597,69 @@ def _encryption_key_problems(key: str) -> list[str]:
     return []
 
 
-def _rpc_problems(rpc_url: str | None) -> list[str]:
+def redact_rpc_url(url: str) -> str:
+    """scheme://host[:port]/path of a node URL: never userinfo, query or fragment (safe for logs and /healthz)."""
+    try:
+        parts = urlsplit(url.strip())
+        host = parts.hostname or ""
+        port = f":{parts.port}" if parts.port else ""
+    except ValueError:
+        return "<unparseable url>"
+    if ":" in host:
+        host = f"[{host}]"
+    return f"{parts.scheme.lower()}://{host}{port}{parts.path}"
+
+
+def normalize_rpc_url(url: str) -> str:
+    """Canonical form of a node URL for duplicate detection: lowercase scheme and host, trailing dot of an FQDN
+    removed, default port (:443 for wss, :80 for ws) removed, trailing slashes of the path removed."""
+    try:
+        parts = urlsplit(url.strip())
+        scheme = parts.scheme.lower()
+        host = (parts.hostname or "").lower().rstrip(".")
+        port = parts.port
+    except ValueError:
+        return url.strip().lower()
+    if ":" in host:
+        host = f"[{host}]"
+    default = {"wss": 443, "ws": 80}.get(scheme)
+    port_text = "" if port is None or port == default else f":{port}"
+    return f"{scheme}://{host}{port_text}{parts.path.rstrip('/')}"
+
+
+def _is_private_host(host: str) -> bool:
+    """A host plaintext ws:// may reach on mainnet: a single-label name (a compose service), a private suffix, or a
+    loopback / private / link-local IP. Everything else is a remote public host and must use wss://. Numeric, hex or
+    octal single-label encodings of an IP (134744072, 0x08080808) count as remote."""
+    host = host.strip().lower().rstrip(".")
+    if not host:
+        return False
+    if host.isdigit() or re.fullmatch(r"0x[0-9a-f]+", host):
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return "." not in host or host == "localhost" or host.endswith(PRIVATE_HOST_SUFFIXES)
+    return ip.is_private or ip.is_loopback or ip.is_link_local
+
+
+def _rpc_problems(rpc_url: str | None, name: str = "KASPA_RPC_URL") -> list[str]:
     url = (rpc_url or "").strip().lower()
     if not url:
         return ["KASPA_RPC_URL is empty: set the wRPC URL of your own synced mainnet node"]
     hits = [marker for marker in TN10_RPC_INDICATORS if marker in url]
     hits.extend(f":{port}" for port in TESTNET_RPC_PORTS if re.search(rf":{port}(?!\d)", url))
     if hits:
-        return [f"KASPA_RPC_URL points at a testnet/devnet node ({', '.join(hits)})"]
+        return [f"{name} points at a testnet/devnet node ({', '.join(hits)})"]
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname or ""
+    except ValueError:
+        return [f"{name} is not a valid URL"]
+    if parts.scheme not in ("ws", "wss"):
+        return [f"{name} must be a ws:// (private hosts only) or wss:// URL"]
+    if parts.scheme == "ws" and not _is_private_host(host):
+        return [f"{name} uses plaintext ws:// to the remote host {host!r}: a public node must be pinned as wss://"]
     return []
 
 
@@ -562,6 +704,8 @@ def mainnet_strict_problems(settings: "Settings") -> list[str]:
             problems.append(f"{name.upper()} uses {reason}")
     problems.extend(_encryption_key_problems(settings.encryption_key))
     problems.extend(_rpc_problems(settings.kaspa_rpc_url))
+    for url in settings.rpc_fallback_urls:
+        problems.extend(_rpc_problems(url, "KASPA_RPC_FALLBACK_URLS"))
     problems.extend(_public_surface_problems(settings))
     for name in fields:
         if any(marker in name for marker in TESTNET_ONLY_FLAG_MARKERS) and _flag_enabled(getattr(settings, name)):

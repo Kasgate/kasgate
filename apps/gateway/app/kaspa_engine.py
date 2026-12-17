@@ -53,8 +53,10 @@ import json
 import logging
 import random
 import re
+import time
 import uuid
 from collections.abc import Awaitable, Callable, Iterable
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Final, Protocol, TypeVar
@@ -82,6 +84,7 @@ from app.config import (
     PLATFORM_FEE_BPS,
     Settings,
     get_settings,
+    redact_rpc_url,
 )
 from app.exact_v2 import ExactV2Verification, verify_exact_v2
 from app.fees import X402_FEE_BPS_V2
@@ -142,6 +145,12 @@ DEFAULT_BACKOFF_MAX_SECONDS: Final[float] = 30.0
 DEFAULT_ACCEPTANCE_POLL_SECONDS: Final[float] = 0.5
 HEALTH_POLL_SECONDS: Final[float] = 5.0
 CONNECT_ATTEMPTS: Final[int] = 3
+DEFAULT_QUORUM_POLL_SECONDS: Final[float] = 0.5
+SERVED_NODES: ContextVar[set[int] | None] = ContextVar("kasgate_served_nodes", default=None)
+"""Per-task set of pinned node indexes that served the current payment's node calls (None = no payment in flight).
+
+Each payment verification starts a fresh set; every successful node call in it records the node that answered, and the
+2-node confirmation then asks only nodes outside that set, so no node can confirm its own answer."""
 # CONTRACT v2.3: payments drawing from more than 16 payer addresses' UTXOs are rejected (invalid_payment_header).
 MAX_LOOKUP_ADDRESSES: Final[int] = 16
 
@@ -248,6 +257,27 @@ def rpc_url_for(settings: Settings) -> str | None:
     """``KASPA_RPC_URL`` stripped; None (use the public Resolver) when unset, empty or whitespace only."""
     url = (settings.kaspa_rpc_url or "").strip()
     return url or None
+
+
+def rpc_urls_for(settings: Settings) -> tuple[str, ...]:
+    """Pinned wRPC URLs in failover order (KASPA_RPC_URL, then KASPA_RPC_FALLBACK_URLS); () = the public Resolver."""
+    return tuple(settings.rpc_urls)
+
+
+class QuorumUnconfirmedError(RpcUnavailableError):
+    """No independent second pinned node confirmed the payment (yet): it is NOT marked paid. Retryable (503)."""
+
+
+class QuorumDisagreementError(PaymentVerificationError):
+    """An independent pinned node reports different outputs for the transaction than the node that verified it.
+
+    Definitive and NOT retryable ("quorum_disagreement"): callers answer 409 and never mark the payment paid.
+    """
+
+    retryable: bool = False
+
+    def __init__(self, message: str) -> None:
+        super().__init__("quorum_disagreement", message)
 
 
 def _script_key(address: str, *, what: str, code: str) -> ScriptKey:
@@ -430,8 +460,30 @@ class KaspaEngine:
         backoff_initial_seconds: float = DEFAULT_BACKOFF_INITIAL_SECONDS,
         backoff_max_seconds: float = DEFAULT_BACKOFF_MAX_SECONDS,
         acceptance_poll_seconds: float = DEFAULT_ACCEPTANCE_POLL_SECONDS,
+        url_client_factory: Callable[[str], RpcClientProtocol] | None = None,
+        failback_seconds: float | None = None,
+        quorum_timeout_seconds: float | None = None,
+        quorum_poll_seconds: float = DEFAULT_QUORUM_POLL_SECONDS,
     ) -> None:
         self._settings = settings
+        # Pinned failover (KASPA_RPC_URL + KASPA_RPC_FALLBACK_URLS). One URL (or none: the Resolver) keeps the
+        # single-node behaviour exactly; with two or more, every node failure moves to the next pinned URL.
+        self._rpc_urls: tuple[str, ...] = rpc_urls_for(settings)
+        self._active_index = 0
+        self.rpc_failover_count = 0
+        self.rpc_last_failover_at: datetime | None = None
+        self._url_client_factory: Callable[[str], RpcClientProtocol] = url_client_factory or self._client_for_url
+        self._failback_seconds = settings.kaspa_rpc_failback_seconds if failback_seconds is None else failback_seconds
+        self._primary_probe_at = 0.0
+        self._quorum_nodes = settings.kaspa_rpc_quorum_nodes if settings.rpc_quorum_active else 1
+        self._quorum_timeout = (
+            settings.kaspa_rpc_quorum_timeout_seconds if quorum_timeout_seconds is None else quorum_timeout_seconds
+        )
+        self._quorum_poll = quorum_poll_seconds
+        self._witnesses: dict[int, RpcClientProtocol] = {}
+        # id(client) -> pinned node index, recorded when the client is created for that index (survives failovers, so a
+        # call that was in flight on a node that is no longer active is still attributed to that node).
+        self._client_nodes: dict[int, int] = {}
         self._network_id = NetworkId(network_id_for(settings.kaspa_network))
         self._network_type = NETWORK_TYPE_BY_CONFIG[settings.kaspa_network]
         self._expected_node_network = network_id_for(settings.kaspa_network)
@@ -457,12 +509,169 @@ class KaspaEngine:
 
     # ------------------------------------------------------------------ lifecycle
 
+    def _client_for_url(self, url: str) -> RpcClientProtocol:
+        return RpcClient(url=url, encoding="borsh", network_id=self._network_id)  # type: ignore[return-value]
+
     def _default_client_factory(self) -> RpcClientProtocol:
-        """Fixed wRPC Borsh URL (our own kaspad, e.g. ``ws://kaspad:17210``) when set, else the public Resolver."""
-        url = rpc_url_for(self._settings)
-        if url is not None:
-            return RpcClient(url=url, encoding="borsh", network_id=self._network_id)  # type: ignore[return-value]
+        """The ACTIVE pinned wRPC Borsh URL (own kaspad, e.g. ``ws://kaspad:17210``, or a vetted public wss:// node)
+        when one is set, else the public Resolver (testnet-10 only; mainnet refuses to start without a pinned URL)."""
+        if self._rpc_urls:
+            client = self._url_client_factory(self._rpc_urls[self._active_index])
+            self._remember_node(client, self._active_index)
+            return client
         return RpcClient(resolver=Resolver(), encoding="borsh", network_id=self._network_id)  # type: ignore[return-value]
+
+    # ------------------------------------------------------------------ pinned failover / failback
+
+    @property
+    def can_fail_over(self) -> bool:
+        """Two or more pinned URLs: node failures move to the next one instead of retrying the same node."""
+        return len(self._rpc_urls) >= 2
+
+    @property
+    def quorum_active(self) -> bool:
+        """Payments are confirmed on an independent second pinned node before they count as paid."""
+        return self._quorum_nodes >= 2
+
+    def _remember_node(self, client: object, index: int) -> None:
+        if len(self._client_nodes) > 64:
+            self._client_nodes.clear()
+        self._client_nodes[id(client)] = index
+
+    # ------------------------------------------------------------------ which nodes served a payment
+
+    def begin_served_nodes(self) -> None:
+        """Start tracking, for this task, which pinned nodes serve the current payment's node calls."""
+        SERVED_NODES.set(set() if self.quorum_active else None)
+
+    def _note_served(self, client: object) -> None:
+        served = SERVED_NODES.get()
+        if served is None or not self.quorum_active:
+            return
+        index = self._client_nodes.get(id(client)) if self._rpc_urls else None
+        # -1 = a node whose pinned index is unknown: the confirmation then fails closed.
+        served.add(index if index is not None else -1)
+
+    def take_served_nodes(self) -> frozenset[int]:
+        """The nodes that served this task's current payment (resets the tracking). Empty = nothing was tracked."""
+        served = SERVED_NODES.get()
+        SERVED_NODES.set(None)
+        return frozenset(served) if served else frozenset()
+
+    def rpc_active_url(self) -> str | None:
+        """The active pinned node's ROLE label: "primary", "fallback1", "fallback2" (None = the public Resolver).
+
+        Never a URL: hostnames may be private / internal and URL paths may carry provider API keys, so /healthz
+        publishes only the position in the pinned list."""
+        if not self._rpc_urls:
+            return None
+        return "primary" if self._active_index == 0 else f"fallback{self._active_index}"
+
+    def rpc_status(self) -> dict[str, Any]:
+        """Failover telemetry for ``/healthz`` (no credentials or query strings, ever)."""
+        last = self.rpc_last_failover_at
+        return {
+            "rpc_configured_nodes": len(self._rpc_urls),
+            "rpc_active_url": self.rpc_active_url(),
+            "rpc_using_fallback": self._active_index != 0,
+            "rpc_failover_count": self.rpc_failover_count,
+            "rpc_last_failover_at": last.isoformat() if last is not None else None,
+            "rpc_quorum_nodes": self._quorum_nodes if self.quorum_active else 1,
+        }
+
+    def _fail_over(self, reason: str) -> bool:
+        """Move to the next pinned URL (wrapping to the primary); False (no-op) with fewer than two pinned URLs."""
+        if not self.can_fail_over:
+            return False
+        old = self._active_index
+        self._active_index = (old + 1) % len(self._rpc_urls)
+        self.rpc_failover_count += 1
+        self.rpc_last_failover_at = datetime.now(UTC)
+        if self._active_index != 0:
+            self._primary_probe_at = time.monotonic() + self._failback_seconds
+        logger.warning(
+            "Kaspa RPC failover #%d: %s -> %s (%s)",
+            self.rpc_failover_count,
+            redact_rpc_url(self._rpc_urls[old]),
+            redact_rpc_url(self._rpc_urls[self._active_index]),
+            reason,
+        )
+        return True
+
+    async def _drop_failed(self, client: RpcClientProtocol | None, reason: str) -> None:
+        """Drop the client that just failed. With pinned fallbacks, also fail over, but only when that client is still
+        the active one (a concurrent caller may already have moved on), so one outage moves exactly one step."""
+        if not self.can_fail_over:
+            await self._drop_client()
+            return
+        async with self._connect_lock:
+            if client is not None and self._client is not client:
+                return
+            dropped, self._client = self._client, None
+            self._fail_over(reason)
+        if dropped is not None:
+            await self._disconnect_quietly(dropped)
+
+    def _info_healthy(self, info: dict[str, Any]) -> bool:
+        return (
+            normalize_node_network_id(info.get("networkId")) == self._expected_node_network
+            and info.get("isSynced") is True
+            and info.get("hasUtxoIndex") is True
+        )
+
+    async def _connect_checked(self, url: str, index: int) -> tuple[RpcClientProtocol, dict[str, Any]]:
+        """A fresh client on ``url`` (pinned index ``index``) whose get_server_info is healthy, else raises."""
+        client = self._url_client_factory(url)
+        self._remember_node(client, index)
+        try:
+            await asyncio.wait_for(
+                client.connect(
+                    block_async_connect=True,
+                    strategy="fallback",
+                    timeout_duration=max(1, int(self._connect_timeout * 1000)),
+                ),
+                self._connect_timeout * 1.25,
+            )
+            info = await self._require_healthy(client, url)
+        except BaseException:
+            await self._disconnect_quietly(client)
+            raise
+        return client, info
+
+    async def _require_healthy(self, client: RpcClientProtocol, url: str) -> dict[str, Any]:
+        get_server_info = getattr(client, "get_server_info", None)
+        if not client.is_connected or get_server_info is None or not callable(get_server_info):
+            raise RpcUnavailableError(f"Kaspa node {redact_rpc_url(url)} is not connected")
+        info = _as_dict(await asyncio.wait_for(get_server_info(), self._rpc_timeout))
+        if not self._info_healthy(info):
+            raise RpcUnavailableError(
+                f"Kaspa node {redact_rpc_url(url)} is not a synced, UTXO-indexed {self._expected_node_network} node"
+            )
+        return info
+
+    async def _probe_primary(self) -> None:
+        """While on a fallback: at most once per KASPA_RPC_FAILBACK_SECONDS, fail back to the primary if it is healthy.
+
+        The probe uses its own client; the live fallback connection is only replaced after the primary passed the
+        full handshake, so a primary that is still flaky never causes a flap."""
+        self._primary_probe_at = time.monotonic() + self._failback_seconds
+        try:
+            candidate, info = await self._connect_checked(self._rpc_urls[0], index=0)
+        except Exception as exc:
+            logger.info("Kaspa RPC primary still unhealthy, staying on the fallback: %s", exc)
+            return
+        async with self._connect_lock:
+            old, self._client = self._client, candidate
+            previous = self._active_index
+            self._active_index = 0
+            self._apply_server_info(info)
+        logger.warning(
+            "Kaspa RPC failback: %s -> %s (primary healthy again)",
+            redact_rpc_url(self._rpc_urls[previous]),
+            redact_rpc_url(self._rpc_urls[0]),
+        )
+        if old is not None and old is not candidate:
+            await self._disconnect_quietly(old)
 
     async def start(self) -> None:
         """Connect (best effort) and launch the background reconnect supervisor. Async; idempotent."""
@@ -488,6 +697,8 @@ class KaspaEngine:
                 await asyncio.wait_for(client.disconnect(), self._rpc_timeout)
             except Exception as exc:
                 logger.warning("Kaspa RPC disconnect failed: %s", exc)
+        for index in list(self._witnesses):
+            await self._drop_witness(index)
 
     def is_connected(self) -> bool:
         client = self._client
@@ -506,9 +717,11 @@ class KaspaEngine:
                 if not self._handshake_verified():
                     await self._recheck_cached(client)
                 return client
-            per_attempt = self._connect_timeout / CONNECT_ATTEMPTS
+            attempts = max(CONNECT_ATTEMPTS, len(self._rpc_urls)) if self.can_fail_over else CONNECT_ATTEMPTS
+            per_attempt = self._connect_timeout / attempts
             last_error = "Kaspa node connection could not be established"
-            for attempt in range(CONNECT_ATTEMPTS):
+            refusal: RpcUnavailableError | None = None
+            for attempt in range(attempts):
                 if client is None:
                     client = self._client_factory()
                 self._client = client
@@ -535,7 +748,9 @@ class KaspaEngine:
                             logger.error("refusing Kaspa node connection: %s", exc.message)
                             self._client = None
                             await self._disconnect_quietly(client)
-                            raise
+                            if not self.can_fail_over:
+                                raise
+                            refusal, last_error = exc, exc.message
                         except TimeoutError:
                             last_error = "Kaspa node did not answer get_server_info in time"
                             await self._disconnect_quietly(client)
@@ -543,13 +758,25 @@ class KaspaEngine:
                             last_error = f"Kaspa node get_server_info failed: {exc}"
                             await self._disconnect_quietly(client)
                         else:
-                            logger.info("connected to Kaspa node on %s", self._settings.kaspa_network)
-                            return client
+                            if self.can_fail_over and self.node_network_ok is True and self.node_synced is not True:
+                                # With pinned fallbacks an unsynced node is skipped instead of kept and gated.
+                                last_error = "Kaspa node is not synced (isSynced is not true)"
+                                await self._disconnect_quietly(client)
+                            else:
+                                logger.info(
+                                    "connected to Kaspa node on %s (%s)",
+                                    self._settings.kaspa_network,
+                                    self.rpc_active_url() or "resolver",
+                                )
+                                return client
                     else:
                         last_error = "Kaspa node connection could not be established"
-                logger.warning("Kaspa connect attempt %d/%d failed: %s", attempt + 1, CONNECT_ATTEMPTS, last_error)
+                logger.warning("Kaspa connect attempt %d/%d failed: %s", attempt + 1, attempts, last_error)
                 self._client = None
                 client = None
+                self._fail_over(last_error)
+            if refusal is not None and last_error == refusal.message:
+                raise refusal
             raise RpcUnavailableError(last_error)
 
     def _handshake_verified(self) -> bool:
@@ -580,6 +807,9 @@ class KaspaEngine:
     async def _ready_client(self) -> RpcClientProtocol:
         """A connected client that is safe for payment / UTXO / chain calls (network, UTXO index and sync verified)."""
         client = await self._connect_once()
+        if self.can_fail_over and self.node_network_ok is True and self.node_synced is not True:
+            await self._drop_failed(client, "Kaspa node is not synced (isSynced is not true)")
+            client = await self._connect_once()
         self._require_synced()
         return client
 
@@ -639,10 +869,15 @@ class KaspaEngine:
             await self._check_node(client)
         except NODE_REFUSALS as exc:
             logger.error("dropping Kaspa node connection: %s", exc.message)
-            await self._drop_client()
+            await self._drop_failed(client, exc.message)
         except Exception as exc:
             logger.warning("Kaspa node status poll failed: %s", exc)
             self.node_synced = None
+            if self.can_fail_over:
+                await self._drop_failed(client, f"health poll failed: {exc}")
+        else:
+            if self.can_fail_over and self.node_network_ok is True and self.node_synced is not True:
+                await self._drop_failed(client, "Kaspa node is not synced (isSynced is not true)")
 
     def node_status(self) -> dict[str, Any]:
         """Last known node handshake state for ``/healthz``: network, sync, UTXO index and virtual DAA score."""
@@ -665,6 +900,8 @@ class KaspaEngine:
             if self.is_connected():
                 delay = self._backoff_initial
                 await self.refresh_node_status()
+                if self._active_index != 0 and self.is_connected() and time.monotonic() >= self._primary_probe_at:
+                    await self._probe_primary()
                 await asyncio.sleep(HEALTH_POLL_SECONDS)
                 continue
             try:
@@ -715,6 +952,7 @@ class KaspaEngine:
         owners of the embedded input scripts. Missing or mismatching entries raise ``invalid_payment_header``; an
         unreachable or failing node raises ``RpcUnavailableError``.
         """
+        self.begin_served_nodes()
         tx_dict = tx.to_dict()
         embedded_values, embedded_scripts = self._read_inputs(tx_dict)
         outpoints = self._read_outpoints(tx_dict)
@@ -767,6 +1005,9 @@ class KaspaEngine:
         already_accepted = await self._submit(tx, verified.tx_id)
         if accepted_mode and not already_accepted:
             await self._wait_for_acceptance(verified.tx_id, start_hash)
+        await self.confirm_outputs_on_quorum(
+            verified.tx_id, self._tx_outputs(tx, (0, 1)), allow_mempool=not accepted_mode
+        )
         return verified
 
     # ------------------------------------------------------------------ k402 kaspa-utxo (CONTRACT v2.9)
@@ -787,6 +1028,7 @@ class KaspaEngine:
         visible yet, or a split error from ``check_k402_outputs``. A spent merchant or treasury output that is no
         longer in the mempool or UTXO index cannot be checked and is refused, never assumed.
         """
+        self.begin_served_nodes()
         self._check_k402_network(offer)
         floor = self._settings.min_output_sompi
         accepted_mode = self._settings.settlement_mode == "accepted"
@@ -809,6 +1051,9 @@ class KaspaEngine:
                         raise PaymentVerificationError(
                             "payment_not_found", f"transaction {tx_id} is not accepted yet; retry shortly"
                         ) from exc
+            await self.confirm_outputs_on_quorum(
+                tx_id, self._k402_paid_outputs(in_mempool, offer), allow_mempool=not accepted_mode
+            )
             return verified
         accepted_outputs = await self._k402_utxo_outputs(addresses, tx_id)
         if not accepted_outputs:
@@ -816,7 +1061,20 @@ class KaspaEngine:
                 "payment_not_found",
                 f"transaction {tx_id} pays neither the merchant nor the treasury on this node yet; retry shortly",
             )
-        return check_k402_outputs(tx_id, accepted_outputs, offer, floor)
+        verified = check_k402_outputs(tx_id, accepted_outputs, offer, floor)
+        await self.confirm_outputs_on_quorum(
+            tx_id, self._k402_paid_outputs(accepted_outputs, offer), allow_mempool=False
+        )
+        return verified
+
+    @staticmethod
+    def _k402_paid_outputs(outputs: OutputMap, offer: K402UtxoOffer) -> OutputMap:
+        """The outputs of a verified k402 payment that pay the merchant or the facilitator (never payer change)."""
+        wanted = {
+            _script_key(offer.pay_to, what="pay_to", code="invalid_payment_header"),
+            _script_key(offer.facilitator_fee.to, what="facilitator_fee.to", code="invalid_payment_header"),
+        }
+        return {index: entry for index, entry in outputs.items() if entry[1] in wanted}
 
     def _check_k402_network(self, offer: K402UtxoOffer) -> None:
         settings = self._settings
@@ -859,6 +1117,11 @@ class KaspaEngine:
         response = await self._rpc(
             "get_utxos_by_addresses", lambda client: client.get_utxos_by_addresses({"addresses": addresses})
         )
+        return self._utxo_outputs(response, tx_id)
+
+    @staticmethod
+    def _utxo_outputs(response: object, tx_id: str) -> OutputMap:
+        """Unspent outputs of ``tx_id`` in a ``get_utxos_by_addresses`` reply, by output index."""
         outputs: OutputMap = {}
         for entry in _as_list(_as_dict(response).get("entries")):
             entry_dict = _as_dict(entry)
@@ -880,6 +1143,156 @@ class KaspaEngine:
                 )
             outputs[index] = (amount, script)
         return outputs
+
+    # ------------------------------------------------------------------ independent second-node confirmation
+
+    @staticmethod
+    def _tx_outputs(tx: Transaction, indices: Iterable[int]) -> OutputMap:
+        """``{index: (value, script)}`` of the given outputs of a locally verified transaction."""
+        outputs: OutputMap = {}
+        tx_outputs = tx.outputs
+        for index in indices:
+            if 0 <= index < len(tx_outputs):
+                script = parse_script_key(tx_outputs[index].script_public_key)
+                if script is not None:
+                    outputs[index] = (int(tx_outputs[index].value), script)
+        return outputs
+
+    def _address_for_script(self, script: ScriptKey) -> str:
+        version, script_hex = script
+        # The stub types the script as the opaque Binary class; the binding accepts bytes.
+        spk = ScriptPublicKey(version, bytes.fromhex(script_hex))  # type: ignore[arg-type]
+        return str(address_from_script_public_key(spk, self._network_type).to_string()).lower()
+
+    def _witness_order(self, exclude: frozenset[int]) -> list[int]:
+        """Pinned nodes other than those in @@exclude@@ (the nodes that served the payment), primary first."""
+        return [index for index in range(len(self._rpc_urls)) if index not in exclude]
+
+    async def _witness_client(self, index: int) -> RpcClientProtocol:
+        client = self._witnesses.get(index)
+        url = self._rpc_urls[index]
+        if client is not None and client.is_connected:
+            await self._require_healthy(client, url)
+            return client
+        self._witnesses.pop(index, None)
+        client, _info = await self._connect_checked(url, index)
+        self._witnesses[index] = client
+        return client
+
+    async def _drop_witness(self, index: int) -> None:
+        client = self._witnesses.pop(index, None)
+        if client is not None:
+            await self._disconnect_quietly(client)
+
+    async def _witness_sees(self, index: int, tx_id: str, expected: OutputMap, *, allow_mempool: bool) -> bool:
+        """True when node ``index`` reports every expected output identically; False while any is missing.
+        A different value or script for an expected output is ``QuorumDisagreementError``."""
+        client = await self._witness_client(index)
+        addresses = sorted({self._address_for_script(script) for _value, script in expected.values()})
+        utxo_response = await asyncio.wait_for(
+            client.get_utxos_by_addresses({"addresses": addresses}), self._rpc_timeout
+        )
+        seen: OutputMap = dict(self._utxo_outputs(utxo_response, tx_id))
+        if allow_mempool:
+            mempool_response = await asyncio.wait_for(
+                client.get_mempool_entries_by_addresses(
+                    {"addresses": addresses, "includeOrphanPool": False, "filterTransactionPool": False}
+                ),
+                self._rpc_timeout,
+            )
+            for output_index, entry in (self._k402_mempool_outputs(mempool_response, tx_id) or {}).items():
+                seen.setdefault(output_index, entry)
+        for output_index, entry in expected.items():
+            other = seen.get(output_index)
+            if other is not None and other != entry:
+                role = "primary" if index == 0 else f"fallback{index}"
+                # Server log only: the node URL (host / path may be internal). The client-facing message uses the
+                # safe role label, never the URL.
+                logger.warning(
+                    "Kaspa node %s (%s) disagrees on output %d of %s",
+                    role,
+                    redact_rpc_url(self._rpc_urls[index]),
+                    output_index,
+                    tx_id,
+                )
+                raise QuorumDisagreementError(
+                    f"an independent Kaspa node ({role}) disagrees on output {output_index} of "
+                    f"{tx_id}; the payment is not marked paid"
+                )
+        return all(output_index in seen for output_index in expected)
+
+    async def confirm_outputs_on_quorum(
+        self,
+        tx_id: str,
+        expected: OutputMap,
+        *,
+        allow_mempool: bool,
+        exclude_indices: frozenset[int] | None = None,
+    ) -> None:
+        """Before a Kaspa L1 payment counts as paid, independent pinned node(s) must report the same paying outputs
+        (UTXO index; also the mempool when ``allow_mempool``, i.e. mempool settlement).
+
+        ``exclude_indices`` are the pinned node indexes that served this payment's verification / lookup / submit /
+        acceptance poll. When None, they are the nodes recorded for this task since the payment's verification began
+        (``begin_served_nodes``). Those nodes are never asked: a node can never confirm its own answer, even if the
+        active node changed (failover or failback) between verification and confirmation.
+
+        No-op unless quorum is active. Needs KASPA_RPC_QUORUM_NODES - 1 confirmations; polls up to
+        KASPA_RPC_QUORUM_TIMEOUT_SECONDS for propagation. Fails closed (``RpcUnavailableError``, retryable 503) when the
+        verifying nodes are unknown, when ``expected`` is empty, or when too few independent nodes remain. Raises
+        ``QuorumDisagreementError`` (``quorum_disagreement``, non-retryable 409) at once on a conflicting answer, and
+        ``QuorumUnconfirmedError`` (``rpc_unavailable``, retryable 503) when no independent node could confirm.
+        """
+        if not self.quorum_active:
+            return
+        served = self.take_served_nodes()
+        exclude = served if exclude_indices is None else frozenset(exclude_indices)
+        if not exclude or -1 in exclude or any(not 0 <= index < len(self._rpc_urls) for index in exclude):
+            logger.warning("payment %s: the node that verified it is unknown; not marked paid", tx_id)
+            raise RpcUnavailableError(
+                f"payment {tx_id}: the Kaspa node that verified it could not be identified; retry shortly"
+            )
+        if not expected:
+            logger.warning("payment %s: no paying outputs to confirm on a second node; not marked paid", tx_id)
+            raise RpcUnavailableError(f"payment {tx_id}: no paying outputs to confirm on a second node")
+        needed = self._quorum_nodes - 1
+        witnesses = self._witness_order(exclude)
+        if len(witnesses) < needed:
+            logger.warning("payment %s: fewer than %d independent Kaspa nodes remain; not marked paid", tx_id, needed)
+            raise QuorumUnconfirmedError(
+                f"payment {tx_id} cannot be confirmed by {needed} independent Kaspa node(s); retry shortly"
+            )
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self._quorum_timeout
+        confirmed: set[int] = set()
+        last = "no independent node answered"
+        while True:
+            for index in witnesses:
+                if index in confirmed:
+                    continue
+                url = redact_rpc_url(self._rpc_urls[index])
+                try:
+                    if await self._witness_sees(index, tx_id, expected, allow_mempool=allow_mempool):
+                        confirmed.add(index)
+                    else:
+                        last = f"{url} does not report the payment yet"
+                except QuorumDisagreementError as exc:
+                    logger.error("quorum disagreement for %s: %s", tx_id, exc.message)
+                    raise
+                except Exception as exc:
+                    last = f"{url} could not be checked: {exc}"
+                    await self._drop_witness(index)
+                if len(confirmed) >= needed:
+                    logger.info("payment %s confirmed by %d independent Kaspa node(s)", tx_id, len(confirmed))
+                    return
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                break
+            await asyncio.sleep(min(self._quorum_poll, remaining))
+        logger.warning("payment %s not confirmed by an independent Kaspa node: %s", tx_id, last)
+        raise QuorumUnconfirmedError(
+            f"payment {tx_id} is not yet confirmed by an independent second Kaspa node; retry shortly"
+        )
 
     # ------------------------------------------------------------------ prepaid refund payouts (CONTRACT v2.13)
 
@@ -1126,6 +1539,7 @@ class KaspaEngine:
     async def resolve_exact_v2_inputs(self, verification: ExactV2Verification) -> None:
         """Every embedded UTXO entry must exist on the node (confirmed UTXO set or mempool outputs) with the same
         amount and script; queried by the owners of the input scripts (at most 16)."""
+        self.begin_served_nodes()
         addresses = list(verification.lookup_addresses)
         if len(addresses) > MAX_LOOKUP_ADDRESSES:
             raise PaymentVerificationError(
@@ -1170,6 +1584,9 @@ class KaspaEngine:
         already_accepted = await self._submit(tx, tx_id)
         if not already_accepted:
             await self._wait_for_acceptance(tx_id, start_hash)
+        await self.confirm_outputs_on_quorum(
+            tx_id, self._tx_outputs(tx, (verification.payment_output_index,)), allow_mempool=False
+        )
         return verification.payment
 
     # ------------------------------------------------------------------ pure checks
@@ -1427,7 +1844,9 @@ class KaspaEngine:
         for attempt in range(2):
             client = await self._ready_client()
             try:
-                return await asyncio.wait_for(call(client), self._rpc_timeout)
+                result = await asyncio.wait_for(call(client), self._rpc_timeout)
+                self._note_served(client)
+                return result
             except TimeoutError:
                 last_error = f"Kaspa node did not answer {name} in time"
             except Exception as exc:
@@ -1435,7 +1854,7 @@ class KaspaEngine:
                 if not self._is_transport_error(message):
                     raise RpcUnavailableError(f"Kaspa node could not serve {name}: {message}") from exc
                 last_error = f"Kaspa node connection error during {name}: {message}"
-            await self._drop_client()
+            await self._drop_failed(client, last_error)
             logger.warning("%s attempt %d failed: %s", name, attempt + 1, last_error)
         raise RpcUnavailableError(last_error)
 
@@ -1456,18 +1875,20 @@ class KaspaEngine:
             remaining = deadline - loop.time()
             if remaining <= 0:
                 break
+            client: RpcClientProtocol | None = None
             try:
                 client = await asyncio.wait_for(self._ready_client(), remaining)
                 response = await asyncio.wait_for(
                     client.get_virtual_chain_from_block(request), min(self._rpc_timeout, remaining)
                 )
+                self._note_served(client)
             except (TimeoutError, RpcUnavailableError) as exc:
                 logger.warning("virtual chain poll for %s failed: %s", tx_id, exc)
                 response = None
             except Exception as exc:
                 logger.warning("virtual chain poll for %s failed: %s", tx_id, exc)
                 if self._is_transport_error(str(exc)):
-                    await self._drop_client()
+                    await self._drop_failed(client, f"virtual chain poll failed: {exc}")
                 response = None
             if response is not None and self._is_accepted(response, tx_id):
                 return
@@ -1493,12 +1914,14 @@ class KaspaEngine:
         """
         last_error: str = "unknown error"
         for attempt in range(2):
+            client: RpcClientProtocol | None = None
             try:
                 client = await self._ready_client()
                 await asyncio.wait_for(
                     client.submit_transaction({"transaction": tx, "allowOrphan": False}),
                     self._rpc_timeout,
                 )
+                self._note_served(client)
                 return False
             except PaymentVerificationError:
                 raise
@@ -1507,17 +1930,24 @@ class KaspaEngine:
             except Exception as exc:
                 message = str(exc)
                 if self._is_duplicate(message, tx_id):
+                    self._note_served(client)
                     logger.info("transaction %s already known to the node with a matching nonce", tx_id)
                     return bool(ALREADY_ACCEPTED_PATTERN.search(message))
                 if not self._is_transport_error(message):
                     raise PaymentVerificationError("tx_rejected", f"node rejected the transaction: {message}") from exc
                 last_error = f"Kaspa node connection error: {message}"
-            await self._drop_client()
+            await self._drop_failed(client, last_error)
             logger.warning("submit attempt %d for %s failed: %s", attempt + 1, tx_id, last_error)
         raise RpcUnavailableError(last_error)
 
     async def utxos_for_address(self, address: str) -> list[dict[str, Any]]:
-        """Node UTXO entries (RPC form) of one address; ``RpcUnavailableError`` if the node is down."""
+        """Node UTXO entries (RPC form) of one address; ``RpcUnavailableError`` if the node is down.
+
+        Starts a fresh served-node record for this task when none is open, so an external verifier (KasGate Pay L1,
+        stablecoin swap buyer tx) that looks the payment up here and then asks for the 2-node confirmation excludes
+        exactly the node that answered this lookup."""
+        if self.quorum_active and SERVED_NODES.get() is None:
+            self.begin_served_nodes()
         response = await self._rpc(
             "get_utxos_by_addresses", lambda client: client.get_utxos_by_addresses({"addresses": [address]})
         )

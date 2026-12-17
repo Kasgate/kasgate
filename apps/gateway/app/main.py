@@ -273,6 +273,8 @@ def create_app() -> FastAPI:
         node_utxo_index = kaspa_engine.node_utxo_index
         virtual_daa_score = kaspa_engine.node_virtual_daa_score
         node_ok = node_network_ok is True and node_synced is True and node_utxo_index is True
+        # Pinned failover telemetry: running on a fallback is still "ok" (the health monitor alerts on the failover).
+        rpc = kaspa_engine.rpc_status()
         return HealthStatus(
             status="ok" if database_ok and redis_ok and rpc_ok and node_ok else "degraded",
             network=settings.kaspa_network,
@@ -283,6 +285,12 @@ def create_app() -> FastAPI:
             node_synced=node_synced,
             node_utxo_index=node_utxo_index,
             virtual_daa_score=virtual_daa_score,
+            rpc_configured_nodes=rpc["rpc_configured_nodes"],
+            rpc_active_url=rpc["rpc_active_url"],
+            rpc_using_fallback=rpc["rpc_using_fallback"],
+            rpc_failover_count=rpc["rpc_failover_count"],
+            rpc_last_failover_at=rpc["rpc_last_failover_at"],
+            rpc_quorum_nodes=rpc["rpc_quorum_nodes"],
         )
 
     return app

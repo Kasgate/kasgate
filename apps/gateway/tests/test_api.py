@@ -487,6 +487,12 @@ async def test_healthz_reports_dependencies(client: httpx.AsyncClient, seeded: S
         "node_synced": True,
         "node_utxo_index": True,
         "virtual_daa_score": None,
+        "rpc_configured_nodes": 0,
+        "rpc_active_url": None,
+        "rpc_using_fallback": False,
+        "rpc_failover_count": 0,
+        "rpc_last_failover_at": None,
+        "rpc_quorum_nodes": 1,
     }
     monkeypatch.setattr(main.kaspa_engine, "is_connected", lambda: False)
     degraded = await client.get("/healthz")
@@ -516,6 +522,12 @@ async def test_healthz_reports_node_network_and_sync(client: httpx.AsyncClient, 
         "node_synced": True,
         "node_utxo_index": True,
         "virtual_daa_score": 987_654_321,
+        "rpc_configured_nodes": 0,
+        "rpc_active_url": None,
+        "rpc_using_fallback": False,
+        "rpc_failover_count": 0,
+        "rpc_last_failover_at": None,
+        "rpc_quorum_nodes": 1,
     }
     # Connected but a flag is False or unknown (None, e.g. after a failed status poll): degraded, never "ok".
     for flag in ("node_network_ok", "node_synced", "node_utxo_index"):

@@ -24,7 +24,7 @@ from typing import Any, Final, Literal, get_args
 from kaspa import Address, pay_to_address_script
 from pydantic import BaseModel, ConfigDict
 
-from app.payments import RpcUnavailableError
+from app.payments import PaymentVerificationError, RpcUnavailableError
 
 SettlementAsset = Literal["KAS", "USDC", "USDT"]
 SettlementChain = Literal["kaspa", "base", "solana", "bnb", "trc20"]
@@ -522,6 +522,9 @@ async def verify_pay_l1_settlement(
         return _result("engine_error", txid, address)
     if _engine_network(kaspa_engine) != expected_network:
         return _result("network_mismatch", txid, address)
+    begin = getattr(kaspa_engine, "begin_served_nodes", None)
+    if callable(begin):
+        begin()  # 2-node confirmation: remember exactly which node serves the lookup below
     try:
         expected_script = _expected_script(address)
         entries = await asyncio.wait_for(kaspa_engine.utxos_for_address(address), timeout=timeout_s)
@@ -533,6 +536,7 @@ async def verify_pay_l1_settlement(
         return _result("engine_error", txid, address)
     paid = 0
     foreign = False
+    paying: dict[int, tuple[int, Any]] = {}
     seen: set[tuple[str, int]] = set()
     daa_scores: list[int] = []
     for entry in entries:
@@ -552,6 +556,7 @@ async def verify_pay_l1_settlement(
         seen.add(key)
         if script == expected_script:
             paid += amount
+            paying[index] = (amount, script)
             ok, score = _block_daa_score(entry.get("utxoEntry") if isinstance(entry, dict) else None)
             if not ok:
                 return _result("engine_error", txid, address)
@@ -564,6 +569,17 @@ async def verify_pay_l1_settlement(
     lowest = min(daa_scores) if daa_scores else None
     if paid < min_amount_sompi:
         return _result("underpaid", txid, address, paid_sompi=paid, accepted=True, min_block_daa_score=lowest)
+    if getattr(kaspa_engine, "quorum_active", False) is True:
+        # Pinned multi-node mode: an independent second node must report the same paying outputs before "verified".
+        try:
+            await kaspa_engine.confirm_outputs_on_quorum(txid, paying, allow_mempool=False)
+        except PaymentVerificationError as exc:
+            if getattr(exc, "code", None) == "quorum_disagreement":
+                # An independent node reports different outputs: definitive, not retryable.
+                return _result("quorum_disagreement", txid, address)
+            return _result("rpc_unavailable", txid, address)
+        except Exception:
+            return _result("engine_error", txid, address)
     return _result("verified", txid, address, paid_sompi=paid, accepted=True, min_block_daa_score=lowest)
 
 
