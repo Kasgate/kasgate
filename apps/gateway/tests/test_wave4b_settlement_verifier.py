@@ -227,9 +227,48 @@ async def test_l1_explicit_fee_higher_than_floor_is_enforced() -> None:
     assert proof.failure_reason == "underpaid_fee_output"
 
 
-async def test_l1_explicit_fee_below_protocol_minimum_rejected() -> None:
-    proof = await _verify(_ok_lookup(), expected_protocol_fee_sompi=FEE - 1)
-    assert proof.failure_reason == "fee_below_protocol_minimum"
+async def test_l1_explicit_fee_below_legacy_protocol_minimum_is_checked_as_quoted() -> None:
+    # Fee schedule v2: a quoted fee below the legacy 1.5 % minimum is accepted as-is.
+    assert (await _verify(_ok_lookup(), expected_protocol_fee_sompi=FEE - 1)).verified
+    # ... but the treasury output must still reach the quoted fee.
+    proof = await _verify(_ok_lookup((DEP_TN, SWAP), (TRE_TN, FEE - 2)), expected_protocol_fee_sompi=FEE - 1)
+    assert proof.failure_reason == "underpaid_fee_output"
+
+
+# ============================================================================================ fee schedule v2 quotes
+
+
+async def test_l1_zero_fee_single_output_settlement_passes() -> None:
+    proof = await _verify(_ok_lookup((DEP_TN, SWAP)), expected_protocol_fee_sompi=0)
+    assert proof.verified and proof.failure_reason is None
+    assert (proof.swap_output_sompi, proof.fee_output_sompi) == (SWAP, 0)
+    # The swap deposit must still be paid in full.
+    proof = await _verify(_ok_lookup((DEP_TN, SWAP - 1)), expected_protocol_fee_sompi=0)
+    assert proof.failure_reason == "underpaid_swap_output"
+    # Without a quoted fee the legacy default still requires the treasury output.
+    assert (await _verify(_ok_lookup((DEP_TN, SWAP)))).failure_reason == "missing_fee_output"
+
+
+async def test_l1_hundred_kas_swap_at_075_percent_passes() -> None:
+    swap, fee = 10_000_000_000, 75_000_000  # 100 KAS at 0.75 %
+    proof = await _verify(
+        _ok_lookup((DEP_TN, swap), (TRE_TN, fee)), expected_swap_input_sompi=swap, expected_protocol_fee_sompi=fee
+    )
+    assert proof.verified and proof.failure_reason is None
+    assert (proof.swap_output_sompi, proof.fee_output_sompi) == (swap, fee)
+
+
+async def test_l1_mismatched_quoted_fee_still_fails() -> None:
+    swap, fee = 10_000_000_000, 75_000_000
+    under = await _verify(
+        _ok_lookup((DEP_TN, swap), (TRE_TN, fee - 1)), expected_swap_input_sompi=swap, expected_protocol_fee_sompi=fee
+    )
+    assert not under.verified and under.failure_reason == "underpaid_fee_output"
+    missing = await _verify(_ok_lookup((DEP_TN, swap)), expected_swap_input_sompi=swap, expected_protocol_fee_sompi=fee)
+    assert not missing.verified and missing.failure_reason == "missing_fee_output"
+    # A zero quote does not excuse an underpaid swap deposit either.
+    zero = await _verify(_ok_lookup((DEP_TN, swap - 1)), expected_swap_input_sompi=swap, expected_protocol_fee_sompi=0)
+    assert not zero.verified and zero.failure_reason == "underpaid_swap_output"
 
 
 # ============================================================================================ L1 red team
@@ -350,7 +389,7 @@ async def test_l1_bad_expected_swap_amount(amount: Any) -> None:
     assert proof.failure_reason == "invalid_expected_swap_input_sompi"
 
 
-@pytest.mark.parametrize("fee", [0, -5, True, 3.0, "30000000"])
+@pytest.mark.parametrize("fee", [-1, -5, True, 3.0, "30000000"])
 async def test_l1_bad_expected_fee_amount(fee: Any) -> None:
     assert (await _verify(_ok_lookup(), expected_protocol_fee_sompi=fee)).failure_reason == (
         "invalid_expected_protocol_fee_sompi"

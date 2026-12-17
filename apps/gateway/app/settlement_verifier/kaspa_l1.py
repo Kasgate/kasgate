@@ -3,8 +3,12 @@
 The buyer funds a settlement with ONE Kaspa transaction (``buyer_kas_txid``) that must carry, atomically:
 
 * output(s) paying ``swap_deposit_address`` at least ``expected_swap_input_sompi`` (X), and
-* output(s) paying ``treasury_address`` at least ``expected_protocol_fee_sompi`` (F, default
-  ``max(ceil(X * 1.5%), 20_000_000)``, the ``channels/voucher.py`` / ``covenants/_common.py`` convention).
+* output(s) paying ``treasury_address`` at least ``expected_protocol_fee_sompi`` (F, the fee the gateway quoted for
+  the settlement; when omitted, the legacy default ``max(ceil(X * 1.5%), 20_000_000)``, the
+  ``channels/voucher.py`` / ``covenants/_common.py`` convention). There is no legacy 1.5 % floor on a quoted fee: fee
+  schedule v2 quotes (0.75 %, or 0 when waived under 26.67 KAS or on the testnet-10 launch tier) are checked as-is.
+  With a quoted F of 0 the settlement is a single-output payment: only the swap deposit output is required and no
+  treasury output is expected.
 
 Both sums are read from the SAME transaction record, so a split-tx bypass (swap in tx A, fee in tx B) can never
 verify: whichever txid is presented, the other output is missing. ``swap_deposit_address != treasury_address`` is
@@ -430,13 +434,11 @@ class KaspaL1SettlementVerifier:
             swap_expected = strict_int(
                 expected_swap_input_sompi, "expected_swap_input_sompi", minimum=1, maximum=MAX_SWAP_INPUT_SOMPI
             )
-            floor_fee = default_protocol_fee_sompi(swap_expected)
             if expected_protocol_fee_sompi is None:
-                fee_expected = floor_fee
+                fee_expected = default_protocol_fee_sompi(swap_expected)
             else:
-                fee_expected = strict_int(expected_protocol_fee_sompi, "expected_protocol_fee_sompi", minimum=1)
-                if fee_expected < floor_fee:
-                    return fail("fee_below_protocol_minimum")
+                # The quoted fee as-is (fee schedule v2), including 0: no legacy 1.5 % floor.
+                fee_expected = strict_int(expected_protocol_fee_sompi, "expected_protocol_fee_sompi", minimum=0)
             min_score = None if min_daa_score is None else strict_int(min_daa_score, "min_daa_score")
             depth = strict_int(min_daa_depth, "min_daa_depth")
             known_current = None if current_daa_score is None else strict_int(current_daa_score, "current_daa_score")
@@ -552,11 +554,11 @@ class KaspaL1SettlementVerifier:
         swap_paid, fee_paid = min(swap_total, MAX_UINT64), min(fee_total, MAX_UINT64)
         if swap_count == 0:
             return fail("missing_swap_output")
-        if fee_count == 0:
+        if fee_expected > 0 and fee_count == 0:
             return fail("missing_fee_output")
         if swap_total < swap_expected:
             return fail("underpaid_swap_output")
-        if fee_total < fee_expected:
+        if fee_expected > 0 and fee_total < fee_expected:
             return fail("underpaid_fee_output")
         return L1SettlementProof(
             buyer_kas_txid=txid,
