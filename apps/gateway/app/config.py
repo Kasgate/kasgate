@@ -169,6 +169,9 @@ class Settings(BaseSettings):
     response_hash_enabled: bool = True
     # kasgate-channels-v1: covenant payment channels. testnet-10 only; enabling it elsewhere refuses to start.
     channels_enabled: bool = False
+    # Mainnet Beta channel capacity cap (KA-51): the largest funding output POST /v1/channels records, in sompi.
+    # Default 5,000 KAS; 0 disables the cap. Over-cap opens are refused with 400 channel_capacity_exceeds_beta_cap.
+    channel_beta_max_capacity_sompi: int = Field(default=500_000_000_000, ge=0, le=2**63 - 1)
     # kasgate-reputation-v1: the recompute job rebuilds seller_reputation on this interval (default 15 minutes).
     reputation_job_enabled: bool = True
     reputation_interval_seconds: float = Field(default=900.0, gt=0, le=86_400)

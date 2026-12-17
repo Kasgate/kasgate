@@ -11,6 +11,7 @@ ChannelErrorCode = Literal[
     "amount_mismatch",
     "no_covenant_id",
     "below_min_capacity",
+    "channel_capacity_exceeds_beta_cap",
     "bad_voucher_encoding",
 ]
 

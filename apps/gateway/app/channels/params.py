@@ -24,7 +24,7 @@ from app.channels.covenant import (
     require_channel_network,
 )
 from app.channels.errors import ChannelError
-from app.channels.voucher import VOUCHER_TAG
+from app.channels.voucher import CLOSE_FEE_BPS, FEE_FLOOR_SOMPI, VOUCHER_TAG
 from app.covenants._common import mainnet_runtime_enabled
 
 Hex32 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
@@ -65,6 +65,12 @@ class ChannelParamsOut(BaseModel):
     min_capacity_sompi: int = MIN_CAPACITY_SOMPI
     max_miner_fee_sompi: int = MAX_MINER_FEE_SOMPI
     price_sompi: Annotated[int, Field(gt=0)]
+    close_fee_bps: int = CLOSE_FEE_BPS
+    """On-chain close fee rate of the pinned channel covenant, in bps (150 = 1.5 %; floor 0.2 KAS)."""
+    close_fee_floor_sompi: int = FEE_FLOOR_SOMPI
+    """Minimum on-chain close fee (0.2 KAS)."""
+    max_capacity_sompi: int | None = None
+    """Mainnet Beta channel capacity cap (CHANNEL_BETA_MAX_CAPACITY_SOMPI); null when the cap is disabled (0)."""
     source_sha256: Hex32 = SOURCE_SHA256
     compiler_version: str = COMPILER_VERSION
     voucher_tag: Literal["KasGate-Channel-Voucher-v1"] = VOUCHER_TAG

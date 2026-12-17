@@ -27,6 +27,7 @@ from app.channels import (
     ChannelError,
     ChannelNode,
     ChannelOpenIn,
+    ChannelParamsOut,
     ChannelSnapshot,
     CloseBy,
     OpenChannelRef,
@@ -37,7 +38,7 @@ from app.channels import (
     close_fee,
     verify_open,
 )
-from app.channels.voucher import MAX_SCRIPT_INT
+from app.channels.voucher import CLOSE_FEE_BPS, MAX_SCRIPT_INT
 from app.config import get_settings
 from app.deps import PaymentVerifier, get_db_session, get_engine, get_redis
 from app.fees import MIN_VAULT_CLOSE_SOMPI
@@ -181,6 +182,23 @@ def channels_accepted_on(endpoint: Endpoint) -> bool:
     return channels_enabled() and endpoint.channels_enabled
 
 
+def channel_beta_capacity_cap_sompi() -> int | None:
+    """The Mainnet Beta channel capacity cap in sompi, or None when CHANNEL_BETA_MAX_CAPACITY_SOMPI is 0 (disabled)."""
+    cap = get_settings().channel_beta_max_capacity_sompi
+    return cap if cap > 0 else None
+
+
+def channel_capacity_over_beta_cap(capacity_sompi: int) -> bool:
+    """True when `capacity_sompi` is above the beta cap (a capacity exactly at the cap passes)."""
+    cap = channel_beta_capacity_cap_sompi()
+    return cap is not None and capacity_sompi > cap
+
+
+def with_channel_beta_limits(params: ChannelParamsOut) -> ChannelParamsOut:
+    """Channel params plus the beta capacity cap, so a buyer sees the limit before funding."""
+    return params.model_copy(update={"max_capacity_sompi": channel_beta_capacity_cap_sompi()})
+
+
 def vault_closable(settled_sompi: int) -> bool:
     """The contract rule (`closable`) AND the fee-schedule minimum vault close (0.41 KAS, app.fees)."""
     return settled_sompi >= MIN_VAULT_CLOSE_SOMPI and closable(settled_sompi)
@@ -316,7 +334,7 @@ async def get_channel_params(
             params = channel_params(endpoint, payout_address, get_settings())
         except ChannelError as exc:
             return _channel_error(exc)
-        return JSONResponse(content=params.model_dump(mode="json"))
+        return JSONResponse(content=with_channel_beta_limits(params).model_dump(mode="json"))
     try:
         channel_params(endpoint, payout_address, get_settings())  # same refusals before an index is spent
     except ChannelError as exc:
@@ -331,7 +349,9 @@ async def get_channel_params(
         logger.exception("channel params binding store unavailable")
         return _unavailable("service_unavailable", "channel params are temporarily unavailable")
     params = channel_params(endpoint, payout_address, get_settings(), merchant_pubkey=derived.xonly_pubkey)
-    return JSONResponse(content=params.model_dump(mode="json"), headers={"Cache-Control": "no-store"})
+    return JSONResponse(
+        content=with_channel_beta_limits(params).model_dump(mode="json"), headers={"Cache-Control": "no-store"}
+    )
 
 
 def get_channel_lookup(request: Request) -> ChainLookup:
@@ -399,6 +419,17 @@ async def open_channel(
         return _disabled(endpoint)
     if not await asyncio.to_thread(open_signature_valid, body):
         return _signature_invalid()
+    if channel_capacity_over_beta_cap(body.capacity_sompi):
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": "channel_capacity_exceeds_beta_cap",
+                "message": (
+                    f"capacity_sompi {body.capacity_sompi} exceeds the beta channel capacity cap of "
+                    f"{channel_beta_capacity_cap_sompi()} sompi; nothing was recorded"
+                ),
+            },
+        )
     existing = await _recorded_channel(session, body.funding_txid, body.output_index)
     if existing is not None:
         return _channel_exists(existing, body.buyer_pubkey)
@@ -523,6 +554,8 @@ class ChannelRead(BaseModel):
     script_public_key: Annotated[StrictStr, Field(pattern=r"^[0-9a-f]+$")]
     capacity_sompi: Sompi
     price_sompi: Sompi
+    close_fee_bps: Sompi = CLOSE_FEE_BPS
+    """On-chain close fee rate of the pinned channel covenant (150 bps = 1.5 %, floor 0.2 KAS)."""
     funding_tx_id: Hex64
     output_index: Sompi
     last_sequence: Sompi

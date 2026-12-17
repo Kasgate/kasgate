@@ -189,6 +189,9 @@ def test_params_derive_merchant_xonly_key() -> None:
         "min_capacity_sompi": 500_000_000,
         "max_miner_fee_sompi": 2_000_000,
         "price_sompi": PRICE,
+        "close_fee_bps": 150,  # on-chain close fee of the pinned channel.sil (1.5 %, floor 0.2 KAS)
+        "close_fee_floor_sompi": 20_000_000,
+        "max_capacity_sompi": None,  # filled by GET /v1/channels/params from CHANNEL_BETA_MAX_CAPACITY_SOMPI
         "source_sha256": SOURCE_SHA256,
         "compiler_version": covenant.COMPILER_VERSION,
         "voucher_tag": "KasGate-Channel-Voucher-v1",

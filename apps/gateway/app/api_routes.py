@@ -30,8 +30,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.channel_gateway import listing_channel_price_sompi
-from app.config import SOMPI_PER_KAS, X402_SCHEME, get_settings
+from app.config import PLATFORM_FEE_BPS, SOMPI_PER_KAS, X402_SCHEME, get_settings
 from app.deps import RateProvider, get_db_session, get_http_client, get_oracle, get_redis, get_sessionmaker
+from app.fees import MAINNET_NETWORK, X402_FEE_BPS_V2
 from app.models import (
     Endpoint,
     Merchant,
@@ -1333,6 +1334,8 @@ async def _build_directory(session: AsyncSession, redis: Redis) -> DirectoryMani
     ]
     return DirectoryManifest(
         network=settings.kaspa_network,
+        # 402 rate: mainnet is fee version 2 only (100 bps); testnet-10 keeps the 150 bps contract value.
+        platform_fee_bps=X402_FEE_BPS_V2 if settings.kaspa_network == MAINNET_NETWORK else PLATFORM_FEE_BPS,
         gateway_base_url=settings.public_base_url,
         min_output_sompi=settings.min_output_sompi,
         generated_at=moment,
