@@ -1,16 +1,17 @@
-"""KasGate Pay (KCOS-19, testnet-10): settlement-address validation and Kaspa L1 settlement verification.
+"""KasGate Pay (KCOS-19): settlement-address validation and Kaspa L1 settlement verification (mainnet and TN10).
 
 Two public entry points:
 
 * `validate_settlement_address(asset, chain, address, *, network)`: strict, canonicalising validation of a merchant's
   settlement target for one of the seven supported `(asset, chain)` rails. Every input is checked for hygiene first
   (whitespace, control characters, invisible and non-ASCII characters, size), then the address is validated with the
-  chain's real checksum scheme: Kaspa Bech32 (40-bit polymod, `kaspatest:` only on testnet-10), EVM EIP-55
+  chain's real checksum scheme: Kaspa Bech32 (40-bit polymod; the prefix must match the network: `kaspa:` on
+  kaspa:mainnet, `kaspatest:` on kaspa:testnet-10; a cross-network address is refused), EVM EIP-55
   (Keccak-256), Solana Base58 (exactly 32 bytes) and Tron Base58Check (`0x41` + 20 bytes + double-SHA256 checksum).
-* `verify_pay_l1_settlement(txid, ...)`: read-only proof that a Kaspa testnet-10 transaction paid at least
+* `verify_pay_l1_settlement(txid, ...)`: read-only proof that a Kaspa (mainnet or testnet-10) transaction paid at least
   `min_amount_sompi` to an expected address, using the gateway's `KaspaEngine` (`app.kaspa_engine`).
 
-Nothing here signs, submits or moves funds. Testnet-10 only: mainnet `kaspa:` addresses are refused.
+Nothing here signs, submits or moves funds. Supported networks: kaspa:mainnet and kaspa:testnet-10.
 """
 
 from __future__ import annotations
@@ -42,6 +43,7 @@ SUPPORTED_RAILS: frozenset[tuple[SettlementAsset, SettlementChain]] = frozenset(
 )
 
 TESTNET_10: Final = "kaspa:testnet-10"
+MAINNET: Final = "kaspa:mainnet"
 MAX_INPUT_CHARS: Final = 128
 MAX_SOMPI: Final = (1 << 64) - 1
 DEFAULT_TIMEOUT_S: Final = 15.0
@@ -128,7 +130,7 @@ _KASPA_CHARSET_INDEX: Final = {char: index for index, char in enumerate(_KASPA_C
 _KASPA_GENERATORS: Final = (0x98F2BC8E61, 0x79B76D99E2, 0xF33E5FB3C4, 0xAE2EABE2A8, 0x1E4F43E470)
 _KASPA_CHECKSUM_CHARS: Final = 8
 _KASPA_PAYLOAD_BYTES: Final = {0: 32, 1: 33, 8: 32}  # Schnorr pubkey, ECDSA pubkey, script hash
-_KASPA_HRP_BY_NETWORK: Final = {TESTNET_10: "kaspatest"}
+_KASPA_HRP_BY_NETWORK: Final = {TESTNET_10: "kaspatest", MAINNET: "kaspa"}
 
 
 def _kaspa_polymod(values: list[int]) -> int:
@@ -164,9 +166,15 @@ def _validate_kaspa(address: str, network: str) -> str:
     if not separator or ":" in body:
         raise SettlementAddressError("invalid_kaspa_address", "a Kaspa address must look like '<prefix>:<payload>'")
     expected_prefix = _KASPA_HRP_BY_NETWORK[network]
-    if prefix == "kaspa":
+    # Cross-network addresses are refused outright (a payment to them could never settle on this network).
+    if prefix == "kaspa" and expected_prefix != "kaspa":
         raise SettlementAddressError(
             "mainnet_address_rejected", f"mainnet 'kaspa:' addresses are refused on {network}; use '{expected_prefix}:'"
+        )
+    if prefix == "kaspatest" and expected_prefix != "kaspatest":
+        raise SettlementAddressError(
+            "testnet_address_rejected",
+            f"testnet 'kaspatest:' addresses are refused on {network}; use '{expected_prefix}:'",
         )
     if prefix != expected_prefix:
         raise SettlementAddressError("invalid_kaspa_prefix", f"a Kaspa address must start with '{expected_prefix}:'")
@@ -356,8 +364,8 @@ def validate_settlement_address(
 ) -> ValidatedSettlementTarget:
     """Validate `address` for the `(asset, chain)` rail and return the canonical target.
 
-    Raises `SettlementAddressError` (never another exception type for bad input). Only `network ==
-    "kaspa:testnet-10"` is supported, for every rail.
+    Raises `SettlementAddressError` (never another exception type for bad input). `network` must be
+    "kaspa:mainnet" or "kaspa:testnet-10"; a Kaspa address must carry that network's prefix.
     """
     asset = _check_text(asset, "asset")
     chain = _check_text(chain, "chain")
@@ -370,7 +378,9 @@ def validate_settlement_address(
     if (asset, chain) not in SUPPORTED_RAILS:
         raise SettlementAddressError("unsupported_rail", "this asset and chain pair is not a supported settlement rail")
     if network not in _KASPA_HRP_BY_NETWORK:
-        raise SettlementAddressError("unsupported_network", "unsupported network; only kaspa:testnet-10 is supported")
+        raise SettlementAddressError(
+            "unsupported_network", "unsupported network; only kaspa:mainnet and kaspa:testnet-10 are supported"
+        )
     if chain == "kaspa":
         canonical = _validate_kaspa(address, network)
     elif chain in {"base", "bnb"}:
@@ -586,6 +596,7 @@ async def verify_pay_l1_settlement(
 # ---------------------------------------------------------------- best-effort payer address (Wave 3 merchant ops)
 
 PAYER_LOOKUP_API_BASE: Final = "https://api-tn10.kaspa.org"
+PAYER_LOOKUP_API_BASES: Final = {TESTNET_10: PAYER_LOOKUP_API_BASE, MAINNET: "https://api.kaspa.org"}
 
 
 def payer_address_from_transaction(body: object, *, network: str = TESTNET_10) -> str | None:
@@ -608,11 +619,20 @@ def payer_address_from_transaction(body: object, *, network: str = TESTNET_10) -
 
 
 async def lookup_payer_address(
-    txid: str, *, http_client: Any, base_url: str = PAYER_LOOKUP_API_BASE, timeout_s: float = 3.0
+    txid: str,
+    *,
+    http_client: Any,
+    base_url: str | None = None,
+    timeout_s: float = 3.0,
+    network: str = TESTNET_10,
 ) -> str | None:
-    """Read-only GET of the public TN10 REST API; never raises (None on any trouble)."""
+    """Read-only GET of the network's public Kaspa REST API; never raises (None on any trouble)."""
     if not isinstance(txid, str) or not _TXID_RE.fullmatch(txid):
         return None
+    if base_url is None:
+        base_url = PAYER_LOOKUP_API_BASES.get(network)
+        if base_url is None:
+            return None
     try:
         async with asyncio.timeout(timeout_s):
             response = await http_client.get(
@@ -621,6 +641,6 @@ async def lookup_payer_address(
             )
         if response.status_code != 200:
             return None
-        return payer_address_from_transaction(response.json())
+        return payer_address_from_transaction(response.json(), network=network)
     except Exception:
         return None

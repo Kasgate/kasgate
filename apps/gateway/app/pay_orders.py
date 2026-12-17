@@ -1,4 +1,4 @@
-"""KasGate Pay merchant ops core (Wave 3 Track A, testnet-10 only, strictly non-custodial).
+"""KasGate Pay merchant ops core (Wave 3 Track A, kaspa:mainnet and testnet-10, strictly non-custodial).
 
 Pure helpers shared by the checkout (app.pay_checkout) and the merchant ops API (app.pay_ops):
 
@@ -51,7 +51,6 @@ SOMPI_PER_KAS: Final = 100_000_000
 RATE_LOCK_SECONDS: Final = 900
 MAX_LINE_ITEMS: Final = 100
 MAX_LINE_QUANTITY: Final = 1_000_000
-PAY_NETWORK: Final = "kaspa:testnet-10"
 RECEIPT_ID_TAG: Final = "kasgate-pay-receipt-id-v1"
 PERSIST_ATTEMPTS: Final = 2
 PERSIST_RETRY_DELAY_SECONDS: float = 0.05
@@ -199,7 +198,7 @@ def itemized_receipt_fields(session: "PaySession", *, issued_at_utc: str, secret
     authenticated one or for another merchant's."""
     return {
         "scheme": ITEMIZED_RECEIPT_SCHEME,
-        "network": PAY_NETWORK,
+        "network": session.network,
         "key_id": public_key_from_secret(secret).hex(),
         "receipt_id": session.receipt_id,
         "session_id": session.session_id,
@@ -330,7 +329,7 @@ def order_event_data(session: "PaySession") -> dict[str, Any]:
         "session_id": session.session_id,
         "order_id": session.order_id,
         "invoice_id": session.invoice_id,
-        "network": PAY_NETWORK,
+        "network": session.network,
         "status": session.status,
         "reconciliation_status": session.reconciliation_status,
         "rail": session.rail,

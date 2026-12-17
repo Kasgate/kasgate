@@ -202,7 +202,7 @@ def test_settlement_address_error_carries_code_and_message() -> None:
     assert info.value.message == str(info.value)
 
 
-@pytest.mark.parametrize("network", ["kaspa:mainnet", "kaspa:testnet-11", "mainnet", "ethereum"])
+@pytest.mark.parametrize("network", ["kaspa:testnet-11", "kaspa:testnet-12", "mainnet", "ethereum"])
 def test_unsupported_networks_are_rejected_for_every_rail(network: str) -> None:
     for (asset, chain), address in RAIL_ADDRESSES.items():
         assert _error_code(asset, chain, address, network) == "unsupported_network"
@@ -216,6 +216,45 @@ def test_kaspa_testnet_address_versions_are_accepted(label: str, address: str) -
     assert address.startswith("kaspatest:"), label
     assert Address.validate(address)
     assert validate_settlement_address("KAS", "kaspa", address).address == address
+
+
+# The v1 (ECDSA) mainnet address from the launch checklist, plus v0 (Schnorr) and v8 (P2SH) mainnet addresses.
+ECDSA_MAIN = "kaspa:qypmlhndw5zfe4g2zt4wzfpumn3h6shcf0g6fhjcajnl78s4f7jwczsejhn4fjr"
+P2SH_MAIN = address_from_script_public_key(pay_to_script_hash_script(b"\x51"), "mainnet").to_string()  # type: ignore[arg-type]
+MAINNET = "kaspa:mainnet"
+
+
+@pytest.mark.parametrize(("label", "address"), [("schnorr", SCHNORR_MAIN), ("ecdsa", ECDSA_MAIN), ("p2sh", P2SH_MAIN)])
+def test_kaspa_mainnet_address_versions_are_accepted_on_mainnet(label: str, address: str) -> None:
+    assert address.startswith("kaspa:"), label
+    assert Address.validate(address)
+    target = validate_settlement_address("KAS", "kaspa", address, network=MAINNET)
+    assert (target.address, target.network) == (address, MAINNET)
+
+
+def test_kaspa_v1_ecdsa_mainnet_address_is_version_1() -> None:
+    assert len(ECDSA_MAIN.split(":")[1]) == 63  # 33-byte compressed ECDSA key
+    assert validate_settlement_address("KAS", "kaspa", ECDSA_MAIN, network=MAINNET).address == ECDSA_MAIN
+
+
+@pytest.mark.parametrize("address", [SCHNORR_TN, ECDSA_TN, P2SH_TN])
+def test_kaspa_testnet_address_is_rejected_on_mainnet(address: str) -> None:
+    assert _error_code("KAS", "kaspa", address, MAINNET) == "testnet_address_rejected"
+
+
+def test_kaspa_mainnet_validation_keeps_checksum_and_case_rules() -> None:
+    assert _error_code("KAS", "kaspa", SCHNORR_MAIN[:-1] + ("q" if SCHNORR_MAIN[-1] != "q" else "p"), MAINNET) == (
+        "invalid_checksum"
+    )
+    assert _error_code("KAS", "kaspa", SCHNORR_MAIN.upper(), MAINNET) in {"invalid_kaspa_prefix", "mixed_case_address"}
+    assert _error_code("KAS", "kaspa", "kaspadev:" + SCHNORR_MAIN.split(":")[1], MAINNET) == "invalid_kaspa_prefix"
+
+
+def test_non_kaspa_rails_validate_the_same_on_mainnet() -> None:
+    for (asset, chain), address in RAIL_ADDRESSES.items():
+        if chain == "kaspa":
+            continue
+        assert validate_settlement_address(asset, chain, address, network=MAINNET).network == MAINNET
 
 
 def test_kaspa_mainnet_address_is_rejected_on_tn10() -> None:
@@ -689,9 +728,9 @@ async def test_min_amount_of_one_sompi_is_allowed() -> None:
     assert (result.verified, result.paid_sompi) == (True, 1)
 
 
-async def test_expected_network_other_than_tn10_is_a_network_mismatch() -> None:
+async def test_unsupported_expected_network_is_a_network_mismatch() -> None:
     engine = FakeEngine([_utxo(TXID, 0, 100, SCHNORR_TN)])
-    result = await _verify(engine, expected_network="kaspa:mainnet")
+    result = await _verify(engine, expected_network="kaspa:testnet-11")
     assert (result.verified, result.reason) == (False, "network_mismatch")
     assert engine.calls == []
 
@@ -701,6 +740,25 @@ async def test_engine_on_another_network_is_a_network_mismatch() -> None:
     result = await _verify(engine)
     assert (result.verified, result.reason) == (False, "network_mismatch")
     assert engine.calls == []
+
+
+async def test_testnet_expected_address_on_mainnet_is_refused_before_any_lookup() -> None:
+    engine = FakeEngine([_utxo(TXID, 0, 100, SCHNORR_TN)], network="kaspa:mainnet")
+    result = await _verify(engine, expected_network="kaspa:mainnet")
+    assert (result.verified, result.reason) == (False, "invalid_expected_address")
+    assert engine.calls == []
+
+
+async def test_mainnet_engine_and_mainnet_address_verify() -> None:
+    engine = FakeEngine([_utxo(TXID, 0, 100, SCHNORR_MAIN)], network="kaspa:mainnet")
+    result = await _verify(engine, expected_address=SCHNORR_MAIN, expected_network="kaspa:mainnet")
+    assert (result.verified, result.reason, result.paid_sompi) == (True, "verified", 100)
+
+
+async def test_tn10_engine_never_verifies_a_mainnet_payment() -> None:
+    engine = FakeEngine([_utxo(TXID, 0, 100, SCHNORR_MAIN)], network=TN10)
+    result = await _verify(engine, expected_address=SCHNORR_MAIN, expected_network="kaspa:mainnet")
+    assert (result.verified, result.reason) == (False, "network_mismatch")
 
 
 async def test_engine_on_tn10_passes_the_network_check() -> None:
@@ -1049,3 +1107,45 @@ def test_default_timeout_is_15_seconds() -> None:
 
     default = inspect.signature(verify_pay_l1_settlement).parameters["timeout_s"].default
     assert default == 15.0
+
+
+# ------------------------------------------------------------------------------------- payer lookup (per network)
+
+
+class _LookupResponse:
+    def __init__(self, body: object) -> None:
+        self.status_code = 200
+        self._body = body
+
+    def json(self) -> object:
+        return self._body
+
+
+class _LookupClient:
+    def __init__(self, address: str) -> None:
+        self.urls: list[str] = []
+        self.address = address
+
+    async def get(self, url: str, params: object = None) -> _LookupResponse:
+        self.urls.append(url)
+        return _LookupResponse({"inputs": [{"previous_outpoint_address": self.address}]})
+
+
+async def test_payer_lookup_uses_the_mainnet_api_and_mainnet_prefix() -> None:
+    from app.pay_addresses import lookup_payer_address
+
+    client = _LookupClient(SCHNORR_MAIN)
+    assert await lookup_payer_address(TXID, http_client=client, network="kaspa:mainnet") == SCHNORR_MAIN
+    assert client.urls == [f"https://api.kaspa.org/transactions/{TXID}"]
+    # A testnet payer address is never returned on mainnet (and vice versa).
+    assert await lookup_payer_address(TXID, http_client=_LookupClient(SCHNORR_TN), network="kaspa:mainnet") is None
+    assert await lookup_payer_address(TXID, http_client=_LookupClient(SCHNORR_MAIN), network=TN10) is None
+
+
+async def test_payer_lookup_defaults_to_the_tn10_api() -> None:
+    from app.pay_addresses import lookup_payer_address
+
+    client = _LookupClient(SCHNORR_TN)
+    assert await lookup_payer_address(TXID, http_client=client) == SCHNORR_TN
+    assert client.urls == [f"https://api-tn10.kaspa.org/transactions/{TXID}"]
+    assert await lookup_payer_address(TXID, http_client=client, network="kaspa:testnet-11") is None

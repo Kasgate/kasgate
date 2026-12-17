@@ -1,4 +1,4 @@
-"""KasGate Pay merchant ops API (Wave 3 Track A, testnet-10 only, strictly non-custodial).
+"""KasGate Pay merchant ops API (Wave 3 Track A, kaspa:mainnet and testnet-10, strictly non-custodial).
 
 Merchant-authenticated (Bearer kg_ API key or kgs_ dashboard session), scoped to the caller's own orders, and always
 `Cache-Control: no-store`:
@@ -12,8 +12,9 @@ Merchant-authenticated (Bearer kg_ API key or kgs_ dashboard session), scoped to
 
 Non-custodial: the gateway never holds, moves or signs funds. A refund is an INSTRUCTION (recipient, amount, payout
 URI, memo) that the merchant pays from their own wallet; the gateway only verifies the merchant's KAS payout on L1
-(read-only UTXO index) before recording it. TN10 stablecoin refunds and demo-order refunds can only be simulated
-(`settlement_mode: "tn10_sandbox"`), which is what testnet-10 offers today.
+(read-only UTXO index) before recording it, on the gateway's own network (kaspa:mainnet or kaspa:testnet-10). TN10
+stablecoin refunds and demo-order refunds can only be simulated (`settlement_mode: "tn10_sandbox"`), and a simulated
+refund is refused on kaspa:mainnet.
 
 Replay safety (Kyle's standing rule): a payout tx_hash is unique across all refunds (DB unique index) and is locked in
 Redis (the same pay/proxy txid locks the checkout uses) BEFORE it is verified on L1; it can never be an order's own
@@ -72,13 +73,13 @@ from app.pay_checkout import (
     get_pay_engine,
     get_pay_network,
     get_settlement_validator,
+    kaspa_address_prefix,
     sandbox_signing_secret,
     txid_in_ledger,
 )
 from app.pay_orders import (
     EVENT_REFUND_COMPLETED,
     EVENT_REFUND_CREATED,
-    PAY_NETWORK,
     RATE_LOCK_SECONDS,
     SETTLEMENT_MODE_L1,
     SETTLEMENT_MODE_SANDBOX,
@@ -298,13 +299,15 @@ def order_payload(
     order: PayOrder,
     refunds: Sequence[PayRefund] | None = None,
     settlement: StablecoinSettlement | None = None,
+    *,
+    network: str,
 ) -> dict[str, Any]:
     hashes = three_hash_fields(order, settlement)
     payload: dict[str, Any] = {
         "session_id": order.session_id,
         "order_id": order.order_id,
         "invoice_id": order.invoice_id,
-        "network": PAY_NETWORK,
+        "network": network,
         "status": order.status,
         "reconciliation_status": order.reconciliation_status,
         "demo": order.demo,
@@ -494,6 +497,7 @@ def _refund_not_found() -> PayApiError:
 async def list_orders(
     merchant: Annotated[Merchant, Depends(get_current_merchant)],
     maker: Annotated[async_sessionmaker[AsyncSession], Depends(get_sessionmaker)],
+    network: Annotated[str, Depends(get_pay_network)],
     status: Annotated[OrderStatusFilter | None, Query()] = None,
     order_id: Annotated[str | None, Query(min_length=1, max_length=128)] = None,
     from_ts: Annotated[str | None, Query(min_length=1, max_length=40)] = None,
@@ -523,7 +527,7 @@ async def list_orders(
         settlements = await _settlements_of(db, [order.id for order in orders])
     return _json(
         {
-            "orders": [order_payload(order, settlement=settlements.get(order.id)) for order in orders],
+            "orders": [order_payload(order, settlement=settlements.get(order.id), network=network) for order in orders],
             "total": summary["order_count"],
             "limit": limit,
             "offset": offset,
@@ -537,6 +541,7 @@ async def get_order(
     session_id: str,
     merchant: Annotated[Merchant, Depends(get_current_merchant)],
     maker: Annotated[async_sessionmaker[AsyncSession], Depends(get_sessionmaker)],
+    network: Annotated[str, Depends(get_pay_network)],
 ) -> JSONResponse:
     try:
         async with maker() as db:
@@ -545,7 +550,7 @@ async def get_order(
             settlements = await _settlements_of(db, [order.id])
     except PayApiError as exc:
         return exc.response()
-    return _json(order_payload(order, refunds, settlements.get(order.id)))
+    return _json(order_payload(order, refunds, settlements.get(order.id), network=network))
 
 
 # ---------------------------------------------------------------- refunds
@@ -591,7 +596,7 @@ def _refund_chain(body: RefundCreateRequest, order: PayOrder) -> str:
 
 
 def _refund_recipient(
-    validator: ValidateSettlementAddress, body: RefundCreateRequest, order: PayOrder, chain: str
+    validator: ValidateSettlementAddress, body: RefundCreateRequest, order: PayOrder, chain: str, network: str
 ) -> str:
     candidates = (
         [body.recipient_address]
@@ -602,7 +607,7 @@ def _refund_recipient(
         if candidate is None:
             continue
         try:
-            target = validator(body.asset, chain, candidate, network=PAY_NETWORK)
+            target = validator(body.asset, chain, candidate, network=network)
         except PAY_ADDRESSES.settlement_address_error as exc:
             if body.recipient_address is not None:
                 message = getattr(exc, "message", "not a valid address")
@@ -614,13 +619,13 @@ def _refund_recipient(
         422,
         "recipient_address_required",
         "no valid refund address on file for this asset; send recipient_address "
-        + ("(a kaspatest: address)" if body.asset == "KAS" else "(an EIP-55 EVM address)"),
+        + (f"(a {kaspa_address_prefix(network)} address)" if body.asset == "KAS" else "(an EIP-55 EVM address)"),
     )
 
 
 def _payout_uri(asset: str, chain: str, recipient: str, refund_sompi: int, refund_usd: Decimal, memo: str) -> str:
     if asset == "KAS":
-        # The recipient already carries its network prefix (kaspatest:...): never prefix it twice.
+        # The recipient already carries its network prefix (kaspa:... / kaspatest:...): never prefix it twice.
         return f"{recipient}?amount={kas_str(refund_sompi)}&message={memo}"
     return f"{asset.lower()}:{chain}:{recipient}?amount={usd_str(refund_usd)}&message={memo}"
 
@@ -635,6 +640,7 @@ async def create_refund(
     request: Request,
     merchant: Annotated[Merchant, Depends(get_current_merchant)],
     maker: Annotated[async_sessionmaker[AsyncSession], Depends(get_sessionmaker)],
+    network: Annotated[str, Depends(get_pay_network)],
     validator: Annotated[ValidateSettlementAddress, Depends(get_settlement_validator)],
     engine: Annotated[Any, Depends(get_pay_engine)],
 ) -> JSONResponse:
@@ -647,7 +653,7 @@ async def create_refund(
             if order.status != "settled":
                 raise PayApiError(409, "order_not_settled", "only settled orders can be refunded")
             chain = _refund_chain(body, order)
-            recipient = _refund_recipient(validator, body, order, chain)
+            recipient = _refund_recipient(validator, body, order, chain, network)
             committed = (
                 await db.execute(
                     select(
@@ -770,7 +776,7 @@ def check_refund_verification(result: object, *, txid: str, refund: PayRefund) -
 
 
 async def _verify_refund_payout(
-    redis: Redis, claim: _TxidClaim, refund: PayRefund, verifier: VerifyPayL1Settlement, engine: Any
+    redis: Redis, claim: _TxidClaim, refund: PayRefund, verifier: VerifyPayL1Settlement, engine: Any, network: str
 ) -> None:
     try:
         async with asyncio.timeout(REFUND_VERIFY_TIMEOUT_SECONDS):
@@ -779,7 +785,7 @@ async def _verify_refund_payout(
                 expected_address=refund.recipient_address,
                 min_amount_sompi=refund.refund_sompi,
                 kaspa_engine=engine,
-                expected_network=PAY_NETWORK,
+                expected_network=network,
             )
             result = await outcome if inspect.isawaitable(outcome) else outcome
         check_refund_verification(result, txid=claim.txid, refund=refund)
@@ -817,7 +823,9 @@ def _tx_hash_reused() -> PayApiError:
     )
 
 
-async def _refund_receipt(order: PayOrder, refund: PayRefund, completed_at: datetime) -> dict[str, Any] | None:
+async def _refund_receipt(
+    order: PayOrder, refund: PayRefund, completed_at: datetime, network: str
+) -> dict[str, Any] | None:
     secret = signing_secret(get_settings())
     if secret is None:
         return None
@@ -825,7 +833,7 @@ async def _refund_receipt(order: PayOrder, refund: PayRefund, completed_at: date
         secret = sandbox_signing_secret(secret)
     fields: dict[str, Any] = {
         "scheme": REFUND_RECEIPT_SCHEME,
-        "network": PAY_NETWORK,
+        "network": network,
         "key_id": public_key_from_secret(secret).hex(),
         "refund_id": refund.refund_id,
         "session_id": order.session_id,
@@ -927,7 +935,7 @@ async def confirm_refund(
                 await _claim_txid(redis, claim)
             except PayApiError:
                 raise _tx_hash_reused() from None
-            await _verify_refund_payout(redis, claim, refund, verifier, engine)
+            await _verify_refund_payout(redis, claim, refund, verifier, engine, network)
         completed_at = datetime.now(UTC)
         try:
             async with maker() as db:
@@ -937,7 +945,7 @@ async def confirm_refund(
                     raise _already_completed()
                 refund.tx_hash = tx_hash
                 refund.settlement_mode = mode
-                refund.refund_receipt = await _refund_receipt(order, refund, completed_at)
+                refund.refund_receipt = await _refund_receipt(order, refund, completed_at, network)
                 refund.status = PAY_REFUND_COMPLETED
                 refund.completed_at = completed_at
                 order.refund_count += 1
@@ -1097,6 +1105,7 @@ async def export_csv(
 async def export_json(
     merchant: Annotated[Merchant, Depends(get_current_merchant)],
     maker: Annotated[async_sessionmaker[AsyncSession], Depends(get_sessionmaker)],
+    network: Annotated[str, Depends(get_pay_network)],
     status: Annotated[OrderStatusFilter | None, Query()] = None,
     order_id: Annotated[str | None, Query(min_length=1, max_length=128)] = None,
     from_ts: Annotated[str | None, Query(min_length=1, max_length=40)] = None,
@@ -1110,10 +1119,12 @@ async def export_json(
     return _json(
         {
             "exported_at_utc": _iso(datetime.now(UTC)),
-            "network": PAY_NETWORK,
+            "network": network,
             "truncated": truncated,
             "limit": EXPORT_ROW_LIMIT,
             "summary": summary,
-            "orders": [order_payload(order, refunds[order.id], settlements.get(order.id)) for order in orders],
+            "orders": [
+                order_payload(order, refunds[order.id], settlements.get(order.id), network=network) for order in orders
+            ],
         }
     )

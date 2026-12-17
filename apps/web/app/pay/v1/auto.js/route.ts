@@ -1,4 +1,5 @@
-import { KASGATE_PAY_AUTO_JS } from "@/lib/kasgate-pay-auto-js";
+import { KASPA_NETWORK } from "@/lib/config";
+import { kasgatePayAutoJs } from "@/lib/kasgate-pay-auto-js";
 
 export const dynamic = "force-static";
 
@@ -10,9 +11,12 @@ const HEADERS = {
   "Cross-Origin-Resource-Policy": "cross-origin",
 };
 
-/** https://testnet.kasgate.app/pay/v1/auto.js: the one-line KasGate Pay embed (zero dependencies, testnet-10). */
+/** The build's network (NEXT_PUBLIC_KASPA_NETWORK): live-only on kaspa:mainnet, demo / sandbox on testnet-10. */
+const AUTO_JS = kasgatePayAutoJs(KASPA_NETWORK);
+
+/** /pay/v1/auto.js: the one-line KasGate Pay embed (zero dependencies) for this deployment's Kaspa network. */
 export function GET(): Response {
-  return new Response(KASGATE_PAY_AUTO_JS, { status: 200, headers: HEADERS });
+  return new Response(AUTO_JS, { status: 200, headers: HEADERS });
 }
 
 export function HEAD(): Response {

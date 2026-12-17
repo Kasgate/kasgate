@@ -417,7 +417,10 @@ async def test_transient_destination_result_stays_sending_then_settles_on_the_ne
 
 
 async def test_unconfigured_live_rail_never_finishes(
-    pay: PayHarness, app: FastAPI, sessionmaker: async_sessionmaker[AsyncSession], redis: Any,
+    pay: PayHarness,
+    app: FastAPI,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    redis: Any,
     legacy_tron_rail: None,
 ) -> None:
     _mock_router(app, steps_to_finish=2)
@@ -513,7 +516,10 @@ async def test_mock_destination_verifier_records_only_mock_provider_payouts() ->
 
 
 async def test_poller_isolates_a_failing_settlement(
-    pay: PayHarness, app: FastAPI, sessionmaker: async_sessionmaker[AsyncSession], redis: Any,
+    pay: PayHarness,
+    app: FastAPI,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    redis: Any,
     legacy_tron_rail: None,
 ) -> None:
     mock = _mock_router(app, steps_to_finish=2)
@@ -1124,3 +1130,44 @@ async def test_n1_a_bad_poller_env_refuses_startup_and_still_closes_everything(
         async with application.router.lifespan_context(application):
             pytest.fail("startup must refuse a malformed SWAP_POLLER_INTERVAL_SECONDS")
     assert engine.stopped and db.closed and fake_redis.closed
+
+
+# ---------------------------------------------------------------- kaspa:mainnet live usdc:base checkout
+
+
+async def test_mainnet_live_usdc_base_checkout_uses_mainnet_kaspa_addresses(
+    pay: PayHarness,
+    app: FastAPI,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from kaspa import PrivateKey
+
+    import app.pay_checkout as pay_checkout_module
+    import app.pay_routes as pay_routes_module
+
+    treasury = PrivateKey("0f" * 32).to_address("mainnet").to_string()
+    refund = PrivateKey("0e" * 32).to_address("mainnet").to_string()
+    mainnet = get_settings().model_copy(
+        update={"kaspa_network": "kaspa:mainnet", "kasgate_treasury_address": treasury, "swap_enabled": True}
+    )
+    monkeypatch.setattr(pay_checkout_module, "get_settings", lambda: mainnet)
+    monkeypatch.setattr(pay_routes_module, "get_settings", lambda: mainnet)
+    mock = MockSwapProvider(network="kaspa:testnet-10", rate=_rate)
+    mock.deposit_address = PrivateKey("0d" * 32).to_address("mainnet").to_string()
+    app.state.swap_router = StablecoinSettlementRouter(
+        settings=mainnet, providers=[mock], oracle=GatewayRateOracleFeed(_rate)
+    )
+    pay.use_network("kaspa:mainnet")
+    merchant_id, auth = await _merchant(pay, sessionmaker)
+    testnet_refund = await _checkout(pay, merchant_id, auth)  # REFUND is a kaspatest: address
+    assert testnet_refund.status_code == 422, testnet_refund.text
+    created = await _checkout(pay, merchant_id, auth, buyer_refund_address=refund)
+    assert created.status_code == 201, created.text
+    session = created.json()
+    assert session["network"] == "kaspa:mainnet" and session["demo"] is False
+    settlement = session["stablecoin_settlement"]
+    assert settlement["buyer_refund_address"] == refund
+    assert settlement["deposit_address"] == mock.deposit_address
+    assert settlement["deposit_address"].startswith("kaspa:") and settlement["treasury_address"] == treasury
+    assert settlement["merchant_payout_address"].lower() == USDC_PAYOUT.lower()

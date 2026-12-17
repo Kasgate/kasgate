@@ -624,6 +624,8 @@ def test_mainnet_env_template_has_no_testnet_or_demo_keys() -> None:
     assert not any("change-me" in value.lower() for value in values.values())
     for key in ("PLATFORM_FEE_BPS", "PLATFORM_FEE_MIN_SOMPI", "UPSTREAM_ADMIN_MERCHANT_IDS", "GATEWAY_PUBLIC_IPS"):
         assert key in values
+    # The locked Mainnet Beta Pay schedule: 0.75% with the 0.2 KAS minimum fee output (0% under 26.67 KAS).
+    assert (values["PLATFORM_FEE_BPS"], values["PLATFORM_FEE_MIN_SOMPI"]) == ("75", "20000000")
 
 
 def test_mainnet_compose_never_inherits_the_testnet_netsuffix() -> None:

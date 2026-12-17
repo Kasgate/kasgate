@@ -1308,7 +1308,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/PayConfig'
         '403':
-          description: pay_testnet_only
+          description: pay_network_unsupported
           content:
             application/json:
               schema:
@@ -1351,7 +1351,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApiError'
         '403':
-          description: pay_testnet_only, merchant_disabled or merchant_id_mismatch
+          description: pay_network_unsupported, pay_network_mismatch, sandbox_forbidden, merchant_disabled or merchant_id_mismatch
           content:
             application/json:
               schema:
@@ -1405,7 +1405,7 @@ paths:
             Cache-Control:
               $ref: '#/components/headers/CacheControlNoStore'
         '403':
-          description: pay_testnet_only
+          description: pay_network_unsupported
           content:
             application/json:
               schema:
@@ -1459,7 +1459,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApiError'
         '403':
-          description: pay_testnet_only or sandbox_simulate_forbidden
+          description: pay_network_unsupported, pay_network_mismatch or sandbox_simulate_forbidden
           content:
             application/json:
               schema:
@@ -4652,9 +4652,6 @@ components:
             enum:
             - kas:kaspa
             - usdc:base
-            - usdt:bnb
-            - usdt:base
-            - usdt:solana
       required:
       - network
       - sandbox_enabled
