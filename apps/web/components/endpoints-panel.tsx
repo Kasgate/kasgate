@@ -6,6 +6,7 @@ import { useState } from "react";
 import { ApiError, apiFetch, errorMessage } from "@/lib/api-client";
 import { privateConfigErrorMessage } from "@/lib/private-402";
 import { listedPrice } from "@/lib/format";
+import { settlementRouteLabel } from "@/lib/settlement-route";
 import type { EndpointRead, EndpointUpdate } from "@/lib/types";
 import { CopyButton } from "./copy-button";
 import { EndpointForm } from "./endpoint-form";
@@ -113,6 +114,28 @@ export function EndpointsPanel({ endpoints, onChanged, onUnauthorized }: Props) 
                   <div className="flex flex-wrap items-center gap-2">
                     <h3 className="font-medium text-zinc-100">{endpoint.name}</h3>
                     <StatusBadge status={endpoint.is_active ? "active" : "inactive"} />
+                    {settlementRouteLabel(endpoint) ? (
+                      <span
+                        className={
+                          "badge " +
+                          (settlementRouteLabel(endpoint) === "Direct L1"
+                            ? "border-kas-700 bg-kas-900/40 text-kas-300"
+                            : "border-sky-800 bg-sky-500/10 text-sky-300")
+                        }
+                        data-settlement-route={settlementRouteLabel(endpoint)}
+                        title={
+                          settlementRouteLabel(endpoint) === "Direct L1"
+                            ? "20 KAS or more per call: settles directly on Kaspa L1"
+                            : "Under 20 KAS per call: routed via the vault and settled in batches"
+                        }
+                      >
+                        {settlementRouteLabel(endpoint)}
+                      </span>
+                    ) : endpoint.pricing_mode === "metered" || endpoint.price_currency === "USD" ? (
+                      <span className="badge border-zinc-700 bg-zinc-900 text-zinc-400" data-settlement-route="per-quote" title="Quoted in KAS per call: 20 KAS or more settles Direct L1, smaller amounts are Vault-batched">
+                        Direct L1 / Vault-batched per quote
+                      </span>
+                    ) : null}
                     {endpoint.is_public_listed ? <span className="badge border-zinc-700 bg-zinc-900 text-zinc-400">listed</span> : null}
                     {endpoint.prepaid_only ? <span className="badge border-kas-800 bg-kas-500/10 text-kas-300">prepaid only</span> : null}
                     {endpoint.channels_enabled ? <span className="badge border-amber-800 bg-amber-950/50 text-amber-300">Payment channels (Testnet)</span> : null}

@@ -152,8 +152,34 @@ export const SETTLEMENT_RAILS: readonly SettlementRail[] = [
 export const SETTLEMENT_RAIL_IDS: readonly SettlementRailId[] = SETTLEMENT_RAILS.map((r) => r.id);
 /** Rails no longer offered for new checkouts (USDT on TRON / TRC-20 is retired); kept above so past orders still display. */
 export const RETIRED_RAIL_IDS: readonly SettlementRailId[] = ["usdt:trc20"];
-/** Rails a merchant can choose today: Direct KAS, USDC on Base and Solana, USDT on BNB, Base and Solana. */
+/** Rails listed on the site (every rail except the retired ones), live and coming-soon alike. */
 export const OFFERED_SETTLEMENT_RAILS: readonly SettlementRail[] = SETTLEMENT_RAILS.filter((r) => !RETIRED_RAIL_IDS.includes(r.id));
+/**
+ * Mainnet Beta: live payouts are Direct KAS and USDC on Base only. USDC on Solana and USDT on BNB, Base and Solana
+ * are shown as "Coming soon" and cannot be chosen for new checkouts (they are added right after launch).
+ */
+export const COMING_SOON_RAIL_IDS: readonly SettlementRailId[] = ["usdc:solana", "usdt:bnb", "usdt:base", "usdt:solana"];
+export const COMING_SOON_LABEL = "Coming soon";
+/** Rails a merchant can choose for a new checkout today: Direct KAS and USDC on Base. */
+export const LIVE_SETTLEMENT_RAIL_IDS: readonly SettlementRailId[] = ["kas:kaspa", "usdc:base"];
+export function isComingSoonRail(id: SettlementRailId): boolean {
+  return COMING_SOON_RAIL_IDS.includes(id);
+}
+export function isLiveSettlementRail(id: SettlementRailId): boolean {
+  return LIVE_SETTLEMENT_RAIL_IDS.includes(id);
+}
+export type RailLaunchStatus = "live" | "coming_soon" | "retired";
+export function railLaunchStatus(id: SettlementRailId): RailLaunchStatus {
+  if (RETIRED_RAIL_IDS.includes(id)) return "retired";
+  return isComingSoonRail(id) ? "coming_soon" : "live";
+}
+/** Rails shown in rail pickers, in display order: live rails first (Direct KAS, USDC on Base), then the coming-soon rails. */
+export const RAIL_PICKER_RAILS: readonly SettlementRail[] = [
+  ...LIVE_SETTLEMENT_RAIL_IDS.map((id) => SETTLEMENT_RAILS.find((r) => r.id === id)!),
+  ...COMING_SOON_RAIL_IDS.map((id) => SETTLEMENT_RAILS.find((r) => r.id === id)!),
+];
+export const MAINNET_BETA_RAILS_TEXT =
+  "Direct KAS and USDC on Base live for Mainnet Beta, with USDC on Solana and USDT on BNB, Base, and Solana coming soon.";
 export const DEFAULT_RAIL_ID: SettlementRailId = "usdc:base";
 
 export function isSettlementRailId(value: unknown): value is SettlementRailId {
@@ -616,6 +642,13 @@ export function checkCreateSessionRequest(body: unknown): Check<CreatePaySession
   if (!rail) return { ok: false, error: "settlement_asset/settlement_chain: unsupported rail.", code: "unsupported_rail" };
   if (RETIRED_RAIL_IDS.includes(rail)) {
     return { ok: false, error: "settlement_asset/settlement_chain: " + rail + " (USDT on TRON) is no longer offered.", code: "unsupported_rail" };
+  }
+  if (isComingSoonRail(rail)) {
+    return {
+      ok: false,
+      error: "settlement_asset/settlement_chain: " + rail + " (" + getRail(rail).label + ") is coming soon; use kas:kaspa (Direct KAS) or usdc:base.",
+      code: "unsupported_rail",
+    };
   }
   const pair = railToAssetChain(rail);
   out.settlement_asset = pair.settlement_asset;

@@ -4,16 +4,29 @@ export interface NavLink {
   label: string;
 }
 
-/** Primary links in the desktop header and at the top of the mobile menu. */
+/** Primary links at the top of the mobile menu (every destination in two taps). */
 export const PRIMARY_NAV: readonly NavLink[] = [
+  { href: "/gatekeeper", label: "GateKeeper" },
+  { href: "/pay", label: "KasGate Pay" },
   { href: "/quickstart", label: "Quickstart" },
   { href: "/docs", label: "Docs" },
-  { href: "/pay", label: "KasGate Pay" },
-  { href: "/gatekeeper", label: "GateKeeper" },
   { href: "/directory", label: "Directory" },
-  { href: "/beta", label: "Beta" },
+  { href: "/beta", label: "Beta Guide" },
   { href: "/dashboard", label: "Dashboard" },
 ];
+
+/** Desktop header, single row: GateKeeper, KasGate Pay, Developers (dropdown), Dashboard. */
+export const DESKTOP_NAV_BEFORE: readonly NavLink[] = [
+  { href: "/gatekeeper", label: "GateKeeper" },
+  { href: "/pay", label: "KasGate Pay" },
+];
+export const DEVELOPERS_NAV: readonly NavLink[] = [
+  { href: "/quickstart", label: "Quickstart" },
+  { href: "/docs", label: "Docs" },
+  { href: "/directory", label: "Directory" },
+  { href: "/beta", label: "Beta Guide" },
+];
+export const DESKTOP_NAV_AFTER: readonly NavLink[] = [{ href: "/dashboard", label: "Dashboard" }];
 
 export const FOOTER_GROUPS: readonly { title: string; links: readonly NavLink[] }[] = [
   {

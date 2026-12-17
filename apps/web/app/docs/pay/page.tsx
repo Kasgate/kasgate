@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { CodeBlock } from "@/components/code-block";
-import { buildEmbedSnippet, getRail, KASGATE_PAY_SCRIPT_URL, PAY_STEPS, PAY_WEBHOOK_EVENTS, RECONCILIATION_STATUSES, OFFERED_SETTLEMENT_RAILS } from "@/lib/kasgate-pay";
+import { buildEmbedSnippet, getRail, KASGATE_PAY_SCRIPT_URL, PAY_STEPS, PAY_WEBHOOK_EVENTS, RECONCILIATION_STATUSES, RAIL_PICKER_RAILS, isComingSoonRail, MAINNET_BETA_RAILS_TEXT } from "@/lib/kasgate-pay";
 
 export const metadata: Metadata = {
   title: "KasGate Pay: 60-second merchant guide",
@@ -435,30 +435,60 @@ export default function KasGatePayDocsPage() {
       <CodeBlock code={EXPORT_SAMPLE} title="bash" />
 
       <h2 className="mt-12 text-xl font-semibold text-zinc-50">Settlement rails</h2>
-      <p className="mt-2 text-sm text-zinc-400">Stablecoin rails pay out 1:1 in USD value. Direct KAS is opt-in and skips the payout leg.</p>
-      <div className="mt-4 overflow-x-auto rounded-lg border border-zinc-800">
+      <p className="mt-2 text-sm text-zinc-400" data-rails-summary="">
+        {MAINNET_BETA_RAILS_TEXT} Stablecoin rails pay out 1:1 in USD value. Direct KAS is opt-in and skips the payout leg. Coming-soon rails
+        cannot be selected for new checkouts yet: a session that asks for one is refused.
+      </p>
+      <div className="mt-4 hidden overflow-x-auto rounded-lg border border-zinc-800 sm:block">
         <table className="w-full min-w-[34rem] text-left text-sm">
           <thead className="bg-zinc-900/70 text-xs uppercase tracking-wide text-zinc-500">
             <tr>
               <th className="px-3 py-2 font-medium">data-settlement</th>
               <th className="px-3 py-2 font-medium">Payout</th>
               <th className="px-3 py-2 font-medium">Address format</th>
+              <th className="px-3 py-2 font-medium">Status</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-zinc-800">
-            {OFFERED_SETTLEMENT_RAILS.map((r) => (
-              <tr key={r.id}>
+            {RAIL_PICKER_RAILS.map((r) => (
+              <tr key={r.id} data-rail-row={r.id} data-rail-status={isComingSoonRail(r.id) ? "coming_soon" : "live"}>
                 <td className="px-3 py-2 font-mono text-xs text-zinc-200">{r.id}</td>
                 <td className="px-3 py-2 text-zinc-300">
                   {r.badge}
                   {r.direct ? <span className="ml-2 text-xs text-zinc-500">(opt-in)</span> : null}
                 </td>
                 <td className="px-3 py-2 text-zinc-400">{r.formatHint}</td>
+                <td className="px-3 py-2">
+                  {isComingSoonRail(r.id) ? (
+                    <span className="whitespace-nowrap rounded-full border border-amber-700/70 bg-amber-950/50 px-2 py-0.5 text-xs font-semibold text-amber-200">Coming soon</span>
+                  ) : (
+                    <span className="whitespace-nowrap rounded-full border border-emerald-700/70 bg-emerald-950/50 px-2 py-0.5 text-xs font-semibold text-emerald-200">Live</span>
+                  )}
+                </td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
+      <ul className="mt-4 space-y-2 sm:hidden" data-rail-cards="">
+        {RAIL_PICKER_RAILS.map((r) => (
+          <li key={r.id} className="rounded-lg border border-zinc-800 p-3 text-sm" data-rail-row={r.id} data-rail-status={isComingSoonRail(r.id) ? "coming_soon" : "live"}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-mono text-xs text-zinc-200">{r.id}</span>
+              {isComingSoonRail(r.id) ? (
+                <span className="whitespace-nowrap rounded-full border border-amber-700/70 bg-amber-950/50 px-2 py-0.5 text-xs font-semibold text-amber-200">Coming soon</span>
+              ) : (
+                <span className="whitespace-nowrap rounded-full border border-emerald-700/70 bg-emerald-950/50 px-2 py-0.5 text-xs font-semibold text-emerald-200">Live</span>
+              )}
+            </div>
+            <p className="mt-1 text-zinc-300">
+              {r.badge}
+              {r.direct ? <span className="ml-2 text-xs text-zinc-500">(opt-in)</span> : null}
+            </p>
+            <p className="mt-0.5 text-xs text-zinc-500">{r.formatHint}</p>
+          </li>
+        ))}
+      </ul>
 
       <h2 className="mt-12 text-xl font-semibold text-zinc-50">How the money moves (non-custodial)</h2>
       <ul className="mt-3 list-disc space-y-2 pl-5 text-sm text-zinc-400">

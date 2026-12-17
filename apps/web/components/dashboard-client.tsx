@@ -21,6 +21,44 @@ import { StablecoinSettlementPanel } from "./stablecoin-settlement-panel";
 import { TaxExport } from "./tax-export";
 import { ErrorBanner, Spinner } from "./ui";
 
+const DASHBOARD_SECTIONS: readonly (readonly [string, string])[] = [
+  ["overview", "Overview"],
+  ["endpoints", "Endpoints"],
+  ["settlements", "Settlements"],
+  ["pay", "KasGate Pay"],
+  ["channels", "Channels & prepaid"],
+  ["refunds", "Refunds & credit"],
+  ["integrations", "Trials & webhooks"],
+];
+
+/**
+ * Dashboard section switcher: a sticky, horizontally scrollable tab bar on small screens (375px) and a sticky
+ * sidebar on large screens. Each tab jumps to its section; every section stays on the page.
+ */
+function DashboardSectionNav() {
+  return (
+    <nav
+      aria-label="Dashboard sections"
+      data-dashboard-nav=""
+      className="sticky top-16 z-20 -mx-4 mb-6 border-b border-zinc-800/80 bg-zinc-950/95 px-4 py-2 backdrop-blur lg:top-20 lg:mx-0 lg:mb-0 lg:self-start lg:border-b-0 lg:bg-transparent lg:px-0 lg:py-0"
+    >
+      <ul className="flex flex-wrap gap-1.5 pb-1 lg:flex-col lg:overflow-visible lg:rounded-xl lg:border lg:border-zinc-800 lg:bg-zinc-950/60 lg:p-2">
+        {DASHBOARD_SECTIONS.map(([id, label]) => (
+          <li key={id} className="flex-none">
+            <a
+              href={"#dash-" + id}
+              data-dashboard-nav-item={id}
+              className="inline-flex min-h-[44px] items-center whitespace-nowrap rounded-lg border border-zinc-800 px-3 text-sm text-zinc-300 hover:border-zinc-600 hover:text-zinc-100 lg:flex lg:w-full lg:border-transparent"
+            >
+              {label}
+            </a>
+          </li>
+        ))}
+      </ul>
+    </nav>
+  );
+}
+
 export function DashboardClient() {
   const [merchant, setMerchant] = useState<MerchantRead | null>(null);
   const [endpoints, setEndpoints] = useState<EndpointRead[]>([]);
@@ -87,22 +125,22 @@ export function DashboardClient() {
   }
 
   return (
-    <div className="mx-auto max-w-6xl space-y-8 px-4 py-8">
+    <div className="mx-auto max-w-7xl space-y-8 px-4 py-8">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold text-zinc-100">{merchant ? merchant.display_name : "Dashboard"}</h1>
           {merchant ? <p className="font-mono text-xs text-zinc-500">payouts → {shortAddress(merchant.kaspa_address)}</p> : null}
         </div>
-        <div className="flex gap-2">
-          <button type="button" className="btn-secondary" onClick={() => setReloadKey((k) => k + 1)}>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" className="btn-secondary whitespace-nowrap" onClick={() => setReloadKey((k) => k + 1)}>
             <RefreshCw className="h-4 w-4" aria-hidden />
             Refresh
           </button>
-          <button type="button" className="btn-secondary" onClick={() => void rotateKey()} disabled={rotating || !merchant}>
+          <button type="button" className="btn-secondary whitespace-nowrap" onClick={() => void rotateKey()} disabled={rotating || !merchant}>
             <KeyRound className="h-4 w-4" aria-hidden />
             {rotating ? "Rotating…" : "Rotate key"}
           </button>
-          <button type="button" className="btn-ghost" onClick={() => void signOut()}>
+          <button type="button" className="btn-ghost whitespace-nowrap" onClick={() => void signOut()}>
             <LogOut className="h-4 w-4" aria-hidden />
             Sign out
           </button>
@@ -114,20 +152,37 @@ export function DashboardClient() {
       {loading ? <Spinner label="Loading your dashboard…" /> : null}
 
       {!loading && merchant ? (
-        <>
-          <TaxExport range={range} onRangeChange={setRange} endpoints={endpoints} />
-          <AnalyticsPanel range={range} reloadKey={reloadKey} />
-          <EndpointsPanel endpoints={endpoints} onChanged={() => setReloadKey((k) => k + 1)} onUnauthorized={toLogin} />
-          <SettlementsPanel endpoints={endpoints} reloadKey={reloadKey} />
-          <PayOpsPanel reloadKey={reloadKey} onUnauthorized={toLogin} />
-          <StablecoinSettlementPanel onUnauthorized={toLogin} />
-          <ChannelsPanel reloadKey={reloadKey} onUnauthorized={toLogin} />
-          <PrepaidPanel endpoints={endpoints} reloadKey={reloadKey} />
-          <RefundsPanel merchant={merchant} reloadKey={reloadKey} onMerchantChange={setMerchant} onUnauthorized={toLogin} />
-          <AutoCreditPanel reloadKey={reloadKey} onUnauthorized={toLogin} />
-          <TrialsPanel endpoints={endpoints} reloadKey={reloadKey} />
-          <WebhooksPanel reloadKey={reloadKey} />
-        </>
+        <div className="lg:grid lg:grid-cols-[13rem_minmax(0,1fr)] lg:gap-8" data-dashboard-layout="">
+          <DashboardSectionNav />
+          <div className="min-w-0 space-y-10">
+            <div id="dash-overview" className="min-w-0 scroll-mt-32 space-y-8 lg:scroll-mt-24" data-dashboard-section="overview">
+              <TaxExport range={range} onRangeChange={setRange} endpoints={endpoints} />
+              <AnalyticsPanel range={range} reloadKey={reloadKey} />
+            </div>
+            <div id="dash-endpoints" className="min-w-0 scroll-mt-32 space-y-8 lg:scroll-mt-24" data-dashboard-section="endpoints">
+              <EndpointsPanel endpoints={endpoints} onChanged={() => setReloadKey((k) => k + 1)} onUnauthorized={toLogin} />
+            </div>
+            <div id="dash-settlements" className="min-w-0 scroll-mt-32 space-y-8 lg:scroll-mt-24" data-dashboard-section="settlements">
+              <SettlementsPanel endpoints={endpoints} reloadKey={reloadKey} />
+            </div>
+            <div id="dash-pay" className="min-w-0 scroll-mt-32 space-y-8 lg:scroll-mt-24" data-dashboard-section="pay">
+              <PayOpsPanel reloadKey={reloadKey} onUnauthorized={toLogin} />
+              <StablecoinSettlementPanel onUnauthorized={toLogin} />
+            </div>
+            <div id="dash-channels" className="min-w-0 scroll-mt-32 space-y-8 lg:scroll-mt-24" data-dashboard-section="channels">
+              <ChannelsPanel reloadKey={reloadKey} onUnauthorized={toLogin} />
+              <PrepaidPanel endpoints={endpoints} reloadKey={reloadKey} />
+            </div>
+            <div id="dash-refunds" className="min-w-0 scroll-mt-32 space-y-8 lg:scroll-mt-24" data-dashboard-section="refunds">
+              <RefundsPanel merchant={merchant} reloadKey={reloadKey} onMerchantChange={setMerchant} onUnauthorized={toLogin} />
+              <AutoCreditPanel reloadKey={reloadKey} onUnauthorized={toLogin} />
+            </div>
+            <div id="dash-integrations" className="min-w-0 scroll-mt-32 space-y-8 lg:scroll-mt-24" data-dashboard-section="integrations">
+              <TrialsPanel endpoints={endpoints} reloadKey={reloadKey} />
+              <WebhooksPanel reloadKey={reloadKey} />
+            </div>
+          </div>
+        </div>
       ) : null}
     </div>
   );

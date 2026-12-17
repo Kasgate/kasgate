@@ -57,6 +57,20 @@ export const CHECKOUT_RAILS: readonly CheckoutRail[] = [
 /** Rails offered in the dashboard selector: Direct KAS and USDC on Base (tron:usdt is retired). */
 export const SELECTABLE_CHECKOUT_RAILS: readonly CheckoutRail[] = CHECKOUT_RAILS.filter((r) => r.id !== "tron:usdt");
 
+/** Mainnet Beta coming-soon stablecoin rails: displayed in the dashboard selector, always disabled and never selectable. */
+export interface ComingSoonCheckoutRail {
+  id: "solana:usdc" | "bnb:usdt" | "base:usdt" | "solana:usdt";
+  label: string;
+  asset: "USDC" | "USDT";
+  chain: string;
+}
+export const COMING_SOON_CHECKOUT_RAILS: readonly ComingSoonCheckoutRail[] = [
+  { id: "solana:usdc", label: "USDC on Solana", asset: "USDC", chain: "Solana" },
+  { id: "bnb:usdt", label: "USDT on BNB Smart Chain", asset: "USDT", chain: "BNB Smart Chain" },
+  { id: "base:usdt", label: "USDT on Base", asset: "USDT", chain: "Base" },
+  { id: "solana:usdt", label: "USDT on Solana", asset: "USDT", chain: "Solana" },
+];
+
 export function isStablecoinRail(value: unknown): value is StablecoinRailName {
   return typeof value === "string" && (STABLECOIN_RAIL_NAMES as readonly string[]).includes(value);
 }

@@ -1,27 +1,86 @@
 "use client";
 
-import { Menu, X } from "lucide-react";
+import { ChevronDown, Menu, X } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useId, useState } from "react";
-import { FOOTER_GROUPS, PRIMARY_NAV } from "@/lib/site-nav";
+import { useEffect, useId, useRef, useState } from "react";
+import { DESKTOP_NAV_AFTER, DESKTOP_NAV_BEFORE, DEVELOPERS_NAV, FOOTER_GROUPS, PRIMARY_NAV } from "@/lib/site-nav";
 
 function isActive(pathname: string, href: string): boolean {
   return href === "/" ? pathname === "/" : pathname === href || pathname.startsWith(href + "/");
 }
 
-/** Desktop header links with the current page highlighted. */
+/** Desktop header links in one row, with a Developers dropdown (click, keyboard and Escape friendly). */
 export function DesktopNav() {
   const pathname = usePathname() ?? "/";
+  const [open, setOpen] = useState(false);
+  const menuId = useId();
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const devActive = DEVELOPERS_NAV.some((item) => isActive(pathname, item.href));
+
+  useEffect(() => {
+    setOpen(false);
+  }, [pathname]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    const onDown = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("keydown", onKey);
+    document.addEventListener("mousedown", onDown);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("mousedown", onDown);
+    };
+  }, [open]);
+
+  const linkClass = (active: boolean) =>
+    "rounded-md px-3 py-2 transition hover:bg-zinc-800/70 hover:text-zinc-100 " + (active ? "text-zinc-100" : "text-zinc-400");
+
   return (
-    <nav aria-label="Main" className="hidden items-center gap-1 text-sm lg:flex">
-      {PRIMARY_NAV.map((item) => (
-        <Link
-          key={item.href}
-          href={item.href}
-          aria-current={isActive(pathname, item.href) ? "page" : undefined}
-          className={"rounded-md px-3 py-1.5 transition hover:bg-zinc-800/70 hover:text-zinc-100 " + (isActive(pathname, item.href) ? "text-zinc-100" : "text-zinc-400")}
+    <nav aria-label="Main" className="hidden items-center gap-1 text-sm lg:flex" data-desktop-nav="">
+      {DESKTOP_NAV_BEFORE.map((item) => (
+        <Link key={item.href} href={item.href} aria-current={isActive(pathname, item.href) ? "page" : undefined} className={linkClass(isActive(pathname, item.href))}>
+          {item.label}
+        </Link>
+      ))}
+      <div ref={wrapRef} className="relative" onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOpen(false); }}>
+        <button
+          type="button"
+          className={"inline-flex items-center gap-1 " + linkClass(devActive)}
+          aria-expanded={open}
+          aria-controls={menuId}
+          aria-haspopup="true"
+          data-developers-toggle=""
+          onClick={() => setOpen((v) => !v)}
         >
+          Developers
+          <ChevronDown className={"h-4 w-4 transition " + (open ? "rotate-180" : "")} aria-hidden />
+        </button>
+        {open ? (
+          <div id={menuId} className="absolute left-0 top-full z-40 mt-2 w-48 rounded-lg border border-zinc-800 bg-zinc-950 p-1.5 shadow-2xl" data-developers-menu="">
+            <ul>
+              {DEVELOPERS_NAV.map((item) => (
+                <li key={item.href}>
+                  <Link
+                    href={item.href}
+                    aria-current={isActive(pathname, item.href) ? "page" : undefined}
+                    className={"block rounded-md px-3 py-2 hover:bg-zinc-800/70 hover:text-zinc-100 " + (isActive(pathname, item.href) ? "text-zinc-100" : "text-zinc-300")}
+                  >
+                    {item.label}
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+      </div>
+      {DESKTOP_NAV_AFTER.map((item) => (
+        <Link key={item.href} href={item.href} aria-current={isActive(pathname, item.href) ? "page" : undefined} className={linkClass(isActive(pathname, item.href))}>
           {item.label}
         </Link>
       ))}
@@ -52,7 +111,7 @@ export function MobileNav() {
     <div className="lg:hidden">
       <button
         type="button"
-        className="btn-ghost h-10 w-10 p-0"
+        className="btn-ghost h-11 w-11 p-0"
         aria-expanded={open}
         aria-controls={panelId}
         aria-label={open ? "Close menu" : "Open menu"}

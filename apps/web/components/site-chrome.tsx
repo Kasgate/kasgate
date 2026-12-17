@@ -8,17 +8,19 @@ export function SiteHeader() {
   return (
     <header className="sticky top-0 z-30 border-b border-zinc-800/80 bg-zinc-950/90 backdrop-blur">
       <div className="relative mx-auto flex h-16 max-w-6xl items-center justify-between gap-3 px-4">
-        <Link href="/" className="flex min-w-0 items-center gap-2 font-semibold text-zinc-100">
+        <Link href="/" className="flex min-h-[44px] min-w-0 items-center gap-2 font-semibold text-zinc-100">
           <KasGateMark className="h-7 w-auto flex-none" />
           <span>
             Kas<span className="text-kas-400">Gate</span>
           </span>
-          <span className="badge ml-1 border-zinc-700 bg-zinc-900 font-mono text-zinc-400 max-sm:hidden">{NETWORK_LABEL}</span>
         </Link>
         <DesktopNav />
-        <div className="flex flex-none items-center gap-1">
-          <Link href="/onboarding" className="btn-primary px-3 py-1.5 text-xs sm:px-4 sm:py-2 sm:text-sm">
-            Get started
+        <div className="flex flex-none items-center gap-1.5 sm:gap-2">
+          <span className="badge border-zinc-700 bg-zinc-900 font-mono text-zinc-400 max-lg:hidden" data-network-pill="">
+            {NETWORK_LABEL}
+          </span>
+          <Link href="/onboarding" className="btn-primary min-h-[44px] px-3 text-xs sm:px-4 sm:text-sm" data-get-started="">
+            Get Started
           </Link>
           <MobileNav />
         </div>
