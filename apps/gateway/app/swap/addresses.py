@@ -4,7 +4,13 @@ import hashlib
 import re
 from typing import Final
 
-from app.swap.types import InvalidPayoutAddressError, InvalidRefundAddressError, StablecoinRail, UnsupportedRailError
+from app.swap.types import (
+    ACTIVE_RAILS,
+    InvalidPayoutAddressError,
+    InvalidRefundAddressError,
+    StablecoinRail,
+    UnsupportedRailError,
+)
 
 _EVM_RE: Final = re.compile(r"^0x[0-9a-fA-F]{40}$")
 _EVM_ZERO: Final = "0x" + "0" * 40
@@ -16,11 +22,29 @@ _KASPA_CHARSET: Final = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
 _KASPA_PAYLOAD_LENGTHS: Final = frozenset({61, 63})  # P2PK Schnorr / P2SH (61), P2PK ECDSA (63)
 
 
+#: Checkout-rail spellings of stablecoin rails (the Pay checkout names USDT on TRC20 ``usdt:trc20``).
+RAIL_ALIASES: Final[dict[str, str]] = {"usdt:trc20": StablecoinRail.TRON_USDT.value}
+
+
+def normalize_rail(value: str) -> str:
+    """Trim, lower-case and map checkout aliases, so every spelling of a rail is judged the same way."""
+    text = value.strip().lower()
+    return RAIL_ALIASES.get(text, text)
+
+
 def parse_rail(value: str) -> StablecoinRail:
     try:
-        return StablecoinRail(value.strip().lower())
+        return StablecoinRail(normalize_rail(value))
     except ValueError:
-        raise UnsupportedRailError(f"{value!r} is not a supported stablecoin rail (base:usdc, tron:usdt)") from None
+        raise UnsupportedRailError(f"{value!r} is not a supported stablecoin rail (base:usdc)") from None
+
+
+def require_active_rail(rail: StablecoinRail) -> StablecoinRail:
+    """The rail for a NEW quote or settlement; a known but retired rail (tron:usdt) is refused with 422."""
+    if rail not in ACTIVE_RAILS:
+        offered = ", ".join(r.value for r in ACTIVE_RAILS)
+        raise UnsupportedRailError(f"{rail.value!r} is no longer offered; supported stablecoin rails: {offered}")
+    return rail
 
 
 def base58_decode(value: str) -> bytes:

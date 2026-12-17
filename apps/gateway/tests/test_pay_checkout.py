@@ -86,7 +86,6 @@ STABLE_RAILS: list[tuple[str, str, str, str]] = [
     ("USDC", "base", EVM_INPUT, EVM_ADDRESS),
     ("USDC", "solana", SOLANA_ADDRESS, SOLANA_ADDRESS),
     ("USDT", "bnb", EVM_ADDRESS, EVM_ADDRESS),
-    ("USDT", "trc20", TRON_ADDRESS, TRON_ADDRESS),
     ("USDT", "base", EVM_INPUT, EVM_ADDRESS),
     ("USDT", "solana", SOLANA_ADDRESS, SOLANA_ADDRESS),
 ]
@@ -272,6 +271,18 @@ def _verify_sandbox_receipt(receipt: dict[str, Any], pubkey: str = SANDBOX_PUBKE
 # ---------------------------------------------------------------- config
 
 
+@pytest.mark.parametrize("demo", [True, False])
+async def test_retired_tron_rail_is_refused_for_new_sessions(pay: PayHarness, demo: bool) -> None:
+    # USDT on TRC20 (tron:usdt) is retired at launch: new checkout sessions on it are refused.
+    response = await pay.client.post(
+        "/v1/pay/sessions",
+        json=session_body(
+            demo=demo, settlement_asset="USDT", settlement_chain="trc20", settlement_address=TRON_ADDRESS
+        ),
+    )
+    assert (response.status_code, response.json()["error"]) == (422, "unsupported_rail")
+
+
 async def test_config_reports_tn10_rails(pay: PayHarness) -> None:
     response = await pay.client.get("/v1/pay/config")
     assert response.status_code == 200
@@ -286,7 +297,6 @@ async def test_config_reports_tn10_rails(pay: PayHarness) -> None:
         "usdc:base",
         "usdc:solana",
         "usdt:bnb",
-        "usdt:trc20",
         "usdt:base",
         "usdt:solana",
     ]
@@ -976,7 +986,7 @@ async def test_session_lock_expiry_during_slow_verify_still_settles_once(pay: Pa
 
 async def test_concurrent_sandbox_confirms_settle_once(pay: PayHarness) -> None:
     session = await pay.create(
-        demo=True, settlement_asset="USDT", settlement_chain="trc20", settlement_address=TRON_ADDRESS
+        demo=True, settlement_asset="USDT", settlement_chain="bnb", settlement_address=EVM_ADDRESS
     )
     responses = await asyncio.gather(
         *(pay.confirm(session["session_id"], {"sandbox_simulate": True}) for _ in range(6))
@@ -1451,3 +1461,18 @@ async def test_quote_reservation_exhaustion_is_503(pay: PayHarness, monkeypatch:
     response = await pay.client.post("/v1/pay/sessions", json=session_body())
     assert (response.status_code, response.json()["error"]) == (503, "quote_unavailable")
     assert await pay.redis.get(active_quote_key(first["deposit_address"], first["quoted_sompi"])) == first["session_id"]
+
+
+@pytest.mark.parametrize(
+    ("asset", "chain"),
+    [("usdt", "TRC20"), (" USDT ", "trc20"), ("USDT", " trc20 "), ("tron", "usdt"), ("TRON", " USDT")],
+)
+async def test_retired_tron_rail_variants_are_refused_with_unsupported_rail(
+    pay: PayHarness, asset: str, chain: str
+) -> None:
+    # Case and whitespace variants, and the swap-side name tron:usdt, get the same 422 unsupported_rail.
+    response = await pay.client.post(
+        "/v1/pay/sessions",
+        json=session_body(settlement_asset=asset, settlement_chain=chain, settlement_address=TRON_ADDRESS),
+    )
+    assert (response.status_code, response.json()["error"]) == (422, "unsupported_rail")

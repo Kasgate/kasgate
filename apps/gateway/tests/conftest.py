@@ -645,3 +645,19 @@ def override_settings(monkeypatch: pytest.MonkeyPatch) -> Iterator[SettingsOverr
     yield apply
     monkeypatch.undo()
     get_settings.cache_clear()
+
+
+
+@pytest.fixture
+def legacy_tron_rail(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Re-enable the retired tron:usdt rail so a test can create a tron settlement the way it existed before
+    retirement, then exercise how such historical rows are read, synced and settled."""
+    import app.pay_checkout as pay_checkout
+    import app.swap.addresses as swap_addresses
+    from app.swap.types import StablecoinRail
+
+    monkeypatch.setattr(
+        swap_addresses, "ACTIVE_RAILS", (StablecoinRail.BASE_USDC, StablecoinRail.TRON_USDT), raising=True
+    )
+    monkeypatch.setitem(pay_checkout.SWAP_CHECKOUT_RAILS, ("USDT", "trc20"), StablecoinRail.TRON_USDT)
+    monkeypatch.setattr(pay_checkout, "RETIRED_CHECKOUT_RAILS", frozenset())

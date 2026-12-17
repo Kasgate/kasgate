@@ -3,7 +3,7 @@ import Link from "next/link";
 
 export const metadata: Metadata = {
   title: "ZK receipts trial (Testnet)",
-  description: "A research trial that commits a batch of receipts to one Merkle root and proves it on Kaspa testnet-10.",
+  description: "A research trial that commits a batch of receipts to one Merkle root and checks a zero-knowledge proof of it in a local dry run (nothing broadcast).",
 };
 
 export default function ZkReceiptsDocsPage() {
@@ -14,9 +14,9 @@ export default function ZkReceiptsDocsPage() {
         <span className="badge border-amber-800 bg-amber-950/50 font-mono text-amber-300">Testnet</span>
       </div>
       <p className="mt-4 text-zinc-400">
-        ZK receipts is a research trial on Kaspa testnet-10. It takes a batch of up to 8 KasGate receipts, commits them to a single value
-        called a Merkle root, and puts a zero-knowledge proof of that commitment on testnet-10. Anyone can then check on-chain that the root
-        commits to a batch of that size.
+        ZK receipts is a research trial. It takes a batch of up to 8 KasGate receipts, commits them to a single value called a Merkle root,
+        and builds a zero-knowledge proof of that commitment. So far the proof and the transaction that would carry it have only been
+        verified in a local dry run: nothing has been broadcast to Kaspa testnet-10 (or mainnet), so there is no on-chain proof to check yet.
       </p>
 
       <h2 className="mt-10 text-xl font-medium text-zinc-100">What the proof shows</h2>
@@ -34,7 +34,7 @@ export default function ZkReceiptsDocsPage() {
 
       <h2 className="mt-10 text-xl font-medium text-zinc-100">A research trial</h2>
       <ul className="mt-3 list-disc space-y-3 pl-5 text-sm text-zinc-400">
-        <li>This is an experiment on testnet-10 only. No mainnet claim is made.</li>
+        <li>This is an experiment. The proof and its transaction were verified in a local dry run and were not broadcast on testnet-10. No mainnet claim is made.</li>
         <li>The proof system&apos;s setup was run as a trial by a single party, so it should not be relied on outside this trial.</li>
         <li>Payments and receipts work exactly the same without it. A missing or failed proof never affects a payment or a receipt.</li>
       </ul>

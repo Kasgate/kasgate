@@ -1,6 +1,7 @@
 "use client";
 
 import { CheckCircle2, CircleAlert, Receipt, ShoppingBag } from "lucide-react";
+import Link from "next/link";
 import Script from "next/script";
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { CodeBlock } from "@/components/code-block";
@@ -19,7 +20,7 @@ import {
   KASGATE_PAY_ITEMIZED_RECEIPT_EVENT,
   KASGATE_PAY_RECEIPT_EVENT,
   MAX_MERCHANT_CHARS,
-  SETTLEMENT_RAILS,
+  OFFERED_SETTLEMENT_RAILS,
   type SettlementRailId,
   validateSettlementAddress,
 } from "@/lib/kasgate-pay";
@@ -204,7 +205,6 @@ export function KasGatePaySandbox() {
         data-settlement={DEFAULT_RAIL_ID}
         data-address={getRail(DEFAULT_RAIL_ID).sampleAddress}
         data-usdc-base-address={getRail("usdc:base").sampleAddress}
-        data-usdt-trc20-address={getRail("usdt:trc20").sampleAddress}
         data-stablecoin-endpoint="/api/pay/demo/stablecoin"
         data-mode="testnet"
         data-demo="true"
@@ -217,7 +217,7 @@ export function KasGatePaySandbox() {
         </h2>
         <p className="mt-1 text-sm text-zinc-400">Buyers always pay in testnet KAS. Pick the rail the merchant settles on; every rail is testnet-only here.</p>
         <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4" role="radiogroup" aria-label="Settlement rail">
-          {SETTLEMENT_RAILS.map((r) => {
+          {OFFERED_SETTLEMENT_RAILS.map((r) => {
             const active = r.id === railId;
             return (
               <button
@@ -312,11 +312,22 @@ export function KasGatePaySandbox() {
         <p className="mt-1 text-sm text-zinc-400">
           The script finds each price in the page and adds a <span className="font-medium text-zinc-200">Pay with KasGate Pay</span> button. Tap one, then choose{" "}
           <span className="font-medium text-zinc-200">Direct KAS</span> and use <span className="font-medium text-zinc-200">Simulate TN10 Payment</span>, or pick{" "}
-          <span className="font-medium text-zinc-200">USDC on Base</span> / <span className="font-medium text-zinc-200">USDT on TRC20</span> for the non-custodial 2-output stablecoin checkout.
+          <span className="font-medium text-zinc-200">USDC on Base</span> for the non-custodial stablecoin checkout.
         </p>
         <div className="mt-4">
           <Storefront />
         </div>
+        <p className="mt-3 text-xs text-zinc-500" data-checkout-consent="">
+          By paying you agree to the{" "}
+          <Link href="/legal/terms" className="text-kas-400 hover:underline">
+            Terms
+          </Link>{" "}
+          and the{" "}
+          <Link href="/legal/risk" className="text-kas-400 hover:underline">
+            Risk Disclosure
+          </Link>
+          . Every checkout shows the fee preview before you sign.
+        </p>
         {!ready ? <p className="mt-3 text-xs text-zinc-500">Loading /pay/v1/auto.js…</p> : null}
       </section>
 

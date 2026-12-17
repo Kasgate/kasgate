@@ -3,6 +3,8 @@
  * Zero-dependency vanilla JS. Every string from the page, the merchant or the API is rendered with textContent;
  * the script never builds HTML from strings. Kaspa testnet-10 only.
  */
+import { KASGATE_PAY_QR_JS } from "./kasgate-pay-qr-js";
+
 export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
   "use strict";
   if (typeof window === "undefined" || typeof document === "undefined") return;
@@ -33,7 +35,8 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     "usdt:solana": { label: "USDT on Solana", badge: "1:1 USD \u2192 USDT on Solana", format: "solana", direct: false },
     "kas:kaspa": { label: "Direct KAS (testnet-10)", badge: "Direct KAS", format: "kaspatest", direct: true }
   };
-  var STEPS = ["Pay KAS on L1", "L1 Verified", "1:1 USD Payout Routed", "kasgate-receipt-v1 Issued"];
+  // Plain-language progress (no chain jargon); step 3 reads "Settling USDC" / "Settling USDT" on stablecoin payouts.
+  var STEPS = ["Waiting for payment", "Confirming on Kaspa", "Settling payout", "Paid"];
   // Official Kaspa coin brand mark (kaspa.org/assets "Icon / Green"; geometry verbatim, viewBox cropped to the coin).
   var KASPA_GREEN = "#70C7BA";
   var KASPA_COIN_VIEWBOX = "41.5 41.5 114 114";
@@ -44,7 +47,8 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     "base:usdc": { label: "USDC on Base", sub: "Merchant gets USDC", asset: "USDC", chain: "Base", stable: true, payoutRail: "usdc:base" },
     "tron:usdt": { label: "USDT on TRC20", sub: "Merchant gets USDT", asset: "USDT", chain: "TRON (TRC20)", stable: true, payoutRail: "usdt:trc20" }
   };
-  var STABLE_ORDER = ["direct:kas", "base:usdc", "tron:usdt"];
+  // tron:usdt (USDT on TRC20) is retired: Direct KAS and USDC on Base are offered.
+  var STABLE_ORDER = ["direct:kas", "base:usdc"];
   var SWAP_STATUSES = ["created", "waiting", "confirming", "exchanging", "sending", "finished", "failed", "refunded", "expired"];
   var SWAP_STEPS = ["Waiting for payment", "Confirming on Kaspa", "Exchanging", "Sending payout", "Finished"];
   var HOLD_STATUSES = ["verifying", "hold"];
@@ -55,10 +59,21 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
   var UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
   var STABLE_EVENT = "kasgate-pay:stablecoin-settled";
   var REFUND_HELP = "A Kaspa testnet-10 address you own (kaspatest:\u2026). If the swap cannot complete, the provider refunds your KAS here. Never enter a KasGate treasury, exchange deposit or merchant address.";
+  var PAY_FEE_RULE = "0% under 26.67 KAS, 0.75% from 26.67 KAS";
+  var SWAP_SPREAD_LABEL = "Swap Spread (includes 0.4% partner fee)";
+  // Typical Kaspa L1 network fee (estimate only; the buyer's wallet sets the real fee and pays it to miners at cost).
+  var L1_FEE_ESTIMATE_SOMPI = "10000";
+  // Legal pages live on the KasGate web origin that serves this script, never on a gateway API host (data-api-base).
+  var LEGAL_ORIGIN = "https://kasgate.app";
+  // QR encoder (lib/qr.ts compiled by esbuild; defines KGQR.encodeQr / KGQR.qrSvgPath inside this closure only).
+  ${KASGATE_PAY_QR_JS}
 
   // ---- helpers ------------------------------------------------------------------------------------------------
   function hasOwn(obj, key) { return Object.prototype.hasOwnProperty.call(obj, key); }
   function isRail(id) { return typeof id === "string" && hasOwn(RAILS, id); }
+  // usdt:trc20 (USDT on TRON) is retired for new checkouts; kept in RAILS so past sessions still display.
+  var RETIRED_RAILS = ["usdt:trc20"];
+  function isOfferedRail(id) { return isRail(id) && RETIRED_RAILS.indexOf(id) < 0; }
   function clip(value, max) {
     var s = typeof value === "string" ? value : "";
     s = s.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
@@ -532,9 +547,24 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
       return "";
     }
   }
+  function resolveLegalBase() {
+    var explicit = attr("data-legal-base");
+    var src = ownScript && ownScript.src ? ownScript.src : "";
+    var raw = explicit || src;
+    if (raw) {
+      try {
+        var u = new URL(raw, window.location ? window.location.href : undefined);
+        if (u.protocol === "https:" || u.protocol === "http:") return u.origin;
+      } catch (e) {
+        /* fall through to the default legal origin */
+      }
+    }
+    return LEGAL_ORIGIN;
+  }
   var config = {
+    legalBase: resolveLegalBase(),
     merchant: clip(attr("data-merchant") || (document.title || "Merchant"), 80) || "Merchant",
-    settlement: isRail(attr("data-settlement")) ? attr("data-settlement") : "usdc:base",
+    settlement: isOfferedRail(attr("data-settlement")) ? attr("data-settlement") : "usdc:base",
     address: (attr("data-address") || "").trim(),
     merchantId: "",
     demo: attr("data-demo") === "true",
@@ -644,7 +674,11 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     ".banner.success{background:#e5f7ea;color:#1f6a35}.banner.warning{background:#fff1e6;color:#8a3d00}.banner.danger{background:#fde8e8;color:#9b1c1c}" +
     ".step.fail .dot{border-color:#c81e1e;color:#c81e1e}" +
     ".hash{padding:8px 0;border-bottom:1px solid #ececf0;min-width:0}.hash:last-child{border-bottom:0}" +
-    ".hash .hk{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:13px;color:#6c6c70}";
+    ".hash .hk{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:13px;color:#6c6c70}" +
+    ".qr{display:flex;justify-content:center;margin:10px 0 2px}.qr svg{width:184px;height:184px;max-width:100%;border-radius:8px;background:#fff;border:1px solid #ececf0}" +
+    ".fl{border-bottom:1px solid #ececf0;padding:4px 0 6px;min-width:0}.fl:last-child{border-bottom:0}.fl .row{border-bottom:0;padding:2px 0}.fl .sub{margin-top:0;font-size:12px}" +
+    ".consent{font-size:12px;color:#6c6c70;margin-top:10px;text-align:center;line-height:1.4}.consent a{color:#0a84ff;text-decoration:underline}" +
+    "a.btn{text-decoration:none}";
 
   // ---- price detection --------------------------------------------------------------------------------------
   function priceSource(el) {
@@ -970,7 +1004,8 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     var x = sompiOf(d.swap_input_sompi), f = sompiOf(d.protocol_fee_sompi), t = sompiOf(d.total_buyer_sompi);
     if (x === null || f === null || t === null || x <= BigInt(0) || x + f !== t) return null;
     if (!kasTestAddr(d.treasury_address) || typeof d.valid_until !== "string" || !isFinite(Date.parse(d.valid_until))) return null;
-    return { x: x, f: f, t: t, treasury: d.treasury_address, validUntil: d.valid_until, provider: clip(String(d.provider), 32) };
+    var spread = typeof d.spread_bps === "number" && isFinite(d.spread_bps) && Math.floor(d.spread_bps) === d.spread_bps && d.spread_bps >= 0 && d.spread_bps <= 10000 ? d.spread_bps : null;
+    return { x: x, f: f, t: t, treasury: d.treasury_address, validUntil: d.valid_until, provider: clip(String(d.provider), 32), spreadBps: spread };
   }
   /** A settlement must describe this checkout: same session and rail, X + F = total, outputs match, deposit != treasury. */
   function checkStableSettlement(d, expect) {
@@ -1004,9 +1039,9 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
         detail: "The swap provider is reviewing this payment. Funds stay with the provider until the review clears; if it does not, the KAS is refunded to your refund address. No action is needed right now." };
     }
     var map = {
-      created: [0, "neutral", "Waiting for your payment", "Send ONE testnet-10 transaction with both outputs before the quote expires."],
-      waiting: [0, "neutral", "Waiting for your payment", "Send ONE testnet-10 transaction with both outputs before the quote expires."],
-      confirming: [1, "progress", "Confirming on Kaspa", "Your transaction was found and both outputs are being confirmed."],
+      created: [0, "neutral", "Waiting for payment", "Send ONE testnet-10 transaction exactly as shown before the quote expires."],
+      waiting: [0, "neutral", "Waiting for payment", "Send ONE testnet-10 transaction exactly as shown before the quote expires."],
+      confirming: [1, "progress", "Confirming on Kaspa", "Your payment was found and is being confirmed on Kaspa."],
       exchanging: [2, "progress", "Exchanging KAS", "The swap provider is exchanging the deposit at the fixed rate."],
       sending: [3, "progress", "Sending the merchant payout", "The stablecoin payout is on its way to the merchant."],
       finished: [5, "success", "Finished", "The merchant received the exact invoice amount. All three settlement hashes are recorded."],
@@ -1061,7 +1096,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     opts = opts || {};
     var price = parsePrice(opts.amount !== undefined ? opts.amount : opts.price);
     if (!price) throw new Error("KasGate Pay: invalid USD amount");
-    var railId = isRail(opts.settlement) ? opts.settlement : config.settlement;
+    var railId = isOfferedRail(opts.settlement) ? opts.settlement : config.settlement;
     var address = typeof opts.address === "string" && opts.address.trim() ? opts.address.trim() : config.address;
     var merchant = clip(typeof opts.merchant === "string" && opts.merchant ? opts.merchant : config.merchant, 80) || "Merchant";
     var merchantId = typeof opts.merchantId === "string" && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(opts.merchantId) ? opts.merchantId
@@ -1112,7 +1147,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     var directWrap = null;
     for (var i = 0; i < STEPS.length; i++) {
       var dot = h("span", { className: "dot", text: String(i + 1) });
-      var li = h("li", { className: "step", "data-step": String(i + 1) }, [dot, h("span", { text: STEPS[i] })]);
+      var li = h("li", { className: "step", "data-step": String(i + 1) }, [dot, h("span", { text: i === 2 && !rail.direct ? "Settling " + asset : STEPS[i] })]);
       stepEls.push({ li: li, dot: dot });
       stepList.appendChild(li);
     }
@@ -1158,6 +1193,166 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     ]);
     var orderLine = orderId || invoiceId ? h("div", { className: "sub mono", "data-kasgate-order": "", text: (orderId ? "Order " + orderId : "") + (orderId && invoiceId ? " \u00b7 " : "") + (invoiceId ? "Invoice " + invoiceId : "") }) : null;
 
+    // ---- Pre-sign fee preview (Call / Order, KasGate Fee, L1 Network Fee, Swap Spread) ----
+    function feePreview(kind) {
+      var rows = {};
+      function line(key, label) {
+        var v = h("span", { className: "vw", "data-kasgate-fee-value": key });
+        var d = h("div", { className: "sub", "data-kasgate-fee-note": key });
+        var box = h("div", { className: "fl", "data-kasgate-fee-line": key }, [h("div", { className: "row" }, [h("span", { className: "kw", text: label }), v]), d]);
+        rows[key] = { v: v, d: d, box: box };
+        return box;
+      }
+      var el = h("div", { className: "card", hidden: kind === "stable" ? "hidden" : null, "data-kasgate-fee-preview": kind }, [
+        h("div", { className: "head" }, [h("strong", { text: "Before you pay" }), h("span", { className: "badge rail", text: "No hidden fees" })]),
+        line("order", "Call / Order"),
+        line("kasgate_fee", "KasGate Fee"),
+        line("network_fee", "L1 Network Fee"),
+        line("swap_spread", SWAP_SPREAD_LABEL)
+      ]);
+      function set(key, value, note) {
+        var r = rows[key];
+        if (value === null) { r.box.setAttribute("hidden", "hidden"); return; }
+        r.box.removeAttribute("hidden");
+        r.v.textContent = value;
+        r.d.textContent = note || "";
+      }
+      return { el: el, set: set };
+    }
+    function kasText(sompi) { return sompiToKas(sompi) + " KAS"; }
+    function setNetworkFee(fp) { fp.set("network_fee", "\u2248 " + kasText(BigInt(L1_FEE_ESTIMATE_SOMPI)), "Estimated. Paid at cost to Kaspa miners by your wallet; KasGate keeps none of it."); }
+    var directFees = feePreview("direct");
+    directFees.set("order", "$" + price.amount, "Fetching the KAS amount\u2026");
+    directFees.set("kasgate_fee", PAY_FEE_RULE, "Included in the price and paid from the merchant's amount.");
+    setNetworkFee(directFees);
+    directFees.set("swap_spread", null);
+    function renderDirectFees(s) {
+      var gross = sompiOf(s.quoted_sompi);
+      if (gross === null) return;
+      var fee = kasToSompi(typeof s.platform_fee_kas === "string" ? s.platform_fee_kas : "");
+      if (fee === null) fee = platformFee(gross);
+      directFees.set("order", "$" + price.amount, "\u2248 " + kasText(gross) + " at the locked rate");
+      directFees.set("kasgate_fee", fee === BigInt(0) ? "0 KAS" : kasText(fee),
+        (fee === BigInt(0) ? (gross >= BigInt(2667000000) ? "0% (testnet-10 launch tier)" : "0% under 26.67 KAS") : "0.75% from 26.67 KAS") + ". Included in the price; the merchant pays it, you pay nothing extra.");
+      setNetworkFee(directFees);
+      directFees.set("swap_spread", null);
+    }
+    function renderStableFees(x, f) {
+      var bps = sc.quote && typeof sc.quote.spreadBps === "number" ? sc.quote.spreadBps : null;
+      scFees.set("order", "$" + price.amount, "The merchant receives exactly $" + price.amount + " " + STABLE_RAILS[sc.rail].asset + ".");
+      scFees.set("kasgate_fee", f === BigInt(0) ? "0 KAS" : kasText(f),
+        f === BigInt(0) ? (sc.feeBps === 0 ? "0% (testnet-10 launch tier)." : "0% under 26.67 KAS.") : feePctText() + " from 26.67 KAS. Sent as its own output to KasGate.");
+      setNetworkFee(scFees);
+      scFees.set("swap_spread", bps === null ? "Inside output 1" : "\u2248 " + kasText((x * BigInt(bps)) / BigInt(10000)),
+        (bps === null ? "Set by the quote (at most 2%)" : "\u2248 " + (bps / 100) + "% of the swap deposit") + ". Via ChangeNOW; already inside the swap deposit.");
+      scFees.el.removeAttribute("hidden");
+    }
+    function legalUrl(path) { return config.legalBase + path; }
+    function consentLine() {
+      return h("div", { className: "consent", "data-kasgate-consent": "" }, [
+        "By paying you agree to the ",
+        h("a", { href: legalUrl("/legal/terms"), target: "_blank", rel: "noopener noreferrer", text: "Terms" }),
+        " and the ",
+        h("a", { href: legalUrl("/legal/risk"), target: "_blank", rel: "noopener noreferrer", text: "Risk Disclosure" }),
+        "."
+      ]);
+    }
+
+    // ---- Multi-wallet: KasWare extension + universal kaspa: URI (QR, deep link, copy) ----
+    var qrBox = h("div", { className: "qr", "data-kasgate-qr": "" });
+    var uriLink = h("a", { className: "btn primary", href: "#", "data-kasgate-open-wallet": "", text: "Open in Kaspa wallet" });
+    var kaswareBtn = h("button", { className: "btn secondary", type: "button", hidden: "hidden", "data-kasgate-kasware": "", text: "Pay with KasWare", onclick: function () { payWithKasware(); } });
+    var uriCopy = h("button", { className: "link", type: "button", text: "Copy link", "aria-label": "Copy kaspa: payment link", onclick: function () { if (st.payUri) copyText(st.payUri, uriCopy); } });
+    var walletNote = h("div", { className: "sub", "data-kasgate-wallet-note": "" });
+    var walletMsg = h("div", { className: "msg", role: "status", "aria-live": "polite", "data-kasgate-wallet-msg": "" });
+    var walletCard = h("div", { className: "card", hidden: "hidden", "data-kasgate-wallets": "" }, [
+      h("div", { className: "head" }, [h("strong", { text: "Pay from any Kaspa wallet" }), uriCopy]),
+      walletNote,
+      qrBox,
+      h("div", { className: "stack" }, [kaswareBtn, uriLink]),
+      walletMsg,
+      consentLine()
+    ]);
+    function kaswareReady() { return !!(window.kasware && typeof window.kasware.sendKaspa === "function"); }
+    function paymentUri(addr, sompi) { return addr.toLowerCase() + "?amount=" + sompiToKas(sompi); }
+    function drawQr(text) {
+      while (qrBox.firstChild) qrBox.removeChild(qrBox.firstChild);
+      try {
+        var m = KGQR.encodeQr(text);
+        var dim = m.size + 8, ns = "http://www.w3.org/2000/svg";
+        var svg = document.createElementNS(ns, "svg");
+        svg.setAttribute("viewBox", "0 0 " + dim + " " + dim);
+        svg.setAttribute("role", "img");
+        svg.setAttribute("aria-label", "Kaspa payment QR code");
+        svg.setAttribute("shape-rendering", "crispEdges");
+        var bg = document.createElementNS(ns, "rect");
+        bg.setAttribute("width", String(dim)); bg.setAttribute("height", String(dim)); bg.setAttribute("fill", "#ffffff");
+        var path = document.createElementNS(ns, "path");
+        path.setAttribute("d", KGQR.qrSvgPath(m, 4)); path.setAttribute("fill", "#000000");
+        svg.appendChild(bg); svg.appendChild(path);
+        qrBox.appendChild(svg);
+      } catch (e) { /* no QR; the link and copy button still work */ }
+    }
+    function renderWallet(s) {
+      var amt = sompiOf(s.quoted_sompi);
+      if (amt === null || amt <= BigInt(0) || !kasTestAddr(s.deposit_address) || s.status !== "pending") { walletCard.setAttribute("hidden", "hidden"); return; }
+      st.payUri = paymentUri(s.deposit_address, amt);
+      drawQr(st.payUri);
+      var live = st.mode === "live";
+      if (live) {
+        uriLink.setAttribute("href", st.payUri);
+        uriLink.removeAttribute("hidden");
+        walletNote.textContent = "Scan with Kaspium, Kaspa NG, Tangem or any Kaspa wallet, or open it on this device. The exact amount is filled in for you.";
+      } else {
+        uriLink.setAttribute("hidden", "hidden");
+        walletNote.textContent = "Sandbox demo: this QR shows the payment format only. Do not send KAS to it.";
+      }
+      if (live && kaswareReady()) kaswareBtn.removeAttribute("hidden"); else kaswareBtn.setAttribute("hidden", "hidden");
+      walletCard.removeAttribute("hidden");
+    }
+    function txidOf(res) {
+      if (typeof res !== "string") return null;
+      var t = res.trim().toLowerCase();
+      if (/^[0-9a-f]{64}$/.test(t)) return t;
+      try {
+        var o = JSON.parse(res);
+        var keys = ["id", "transactionId", "txid", "txId"];
+        for (var k = 0; o && typeof o === "object" && k < keys.length; k++) {
+          var v = o[keys[k]];
+          if (typeof v === "string" && /^[0-9a-f]{64}$/.test(v.trim().toLowerCase())) return v.trim().toLowerCase();
+        }
+      } catch (e) { /* not JSON */ }
+      return null;
+    }
+    function payWithKasware() {
+      var w = window.kasware;
+      if (!st.session || st.mode !== "live" || st.settling || !kaswareReady()) return;
+      var amt = sompiOf(st.session.quoted_sompi);
+      if (amt === null || amt <= BigInt(0) || amt > BigInt(9007199254740991)) return;
+      var to = st.session.deposit_address;
+      kaswareBtn.setAttribute("disabled", "disabled");
+      walletMsg.className = "msg note";
+      walletMsg.textContent = "Confirm the payment in KasWare\u2026";
+      Promise.resolve(typeof w.requestAccounts === "function" ? w.requestAccounts() : null).then(function () {
+        return w.sendKaspa(to, Number(amt));
+      }).then(function (res) {
+        if (!alive()) return;
+        kaswareBtn.removeAttribute("disabled");
+        var txid = txidOf(res);
+        if (!txid) { walletMsg.className = "msg err"; walletMsg.textContent = "KasWare did not return a transaction id. If you paid, paste the txid below."; return; }
+        walletMsg.className = "msg ok";
+        walletMsg.textContent = "Sent from KasWare. Confirming on Kaspa\u2026";
+        txInput.value = txid;
+        submitTxid();
+      }, function (e) {
+        if (!alive()) return;
+        kaswareBtn.removeAttribute("disabled");
+        var text = e && e.message ? String(e.message) : String(e || "");
+        walletMsg.className = "msg err";
+        walletMsg.textContent = /reject|denied|cancel|declined|closed/i.test(text) || (e && e.code === 4001) ? "Payment cancelled in KasWare." : "KasWare could not send this payment. You can scan the QR code instead.";
+      });
+    }
+
     var addressOk = validateAddress(railId, address);
 
     // ---- Wave 4C rail selector + non-custodial stablecoin checkout UI ----
@@ -1197,8 +1392,8 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     var refundInput = h("input", { id: "kgp-refund", type: "text", autocomplete: "off", autocapitalize: "off", spellcheck: "false", maxlength: "128",
       placeholder: "kaspatest:\u2026 (your own wallet)", "aria-describedby": "kgp-refund-help", "data-kasgate-refund-input": "",
       oninput: function () { refundMsg.textContent = ""; refundInput.removeAttribute("aria-invalid"); } });
-    var quoteBtn = h("button", { className: "btn primary", type: "button", "data-kasgate-stable-quote": "", onclick: function () { getStableQuote(); } }, [svgMark(18), "Get 2-output quote"]);
-    var lockBtn = h("button", { className: "btn primary", type: "button", hidden: "hidden", "data-kasgate-stable-lock": "", text: "Lock quote & show payment outputs", onclick: function () { openStableSettlement(); } });
+    var quoteBtn = h("button", { className: "btn primary", type: "button", "data-kasgate-stable-quote": "", onclick: function () { getStableQuote(); } }, [svgMark(18), "Get quote"]);
+    var lockBtn = h("button", { className: "btn primary", type: "button", hidden: "hidden", "data-kasgate-stable-lock": "", text: "Lock quote & show what to pay", onclick: function () { openStableSettlement(); } });
     var scMsg = h("div", { className: "msg note", role: "status", "aria-live": "polite", "data-kasgate-stable-msg": "" });
     function copyBtn(label, get) {
       var b = h("button", { className: "link", type: "button", text: "Copy", "aria-label": label, onclick: function () { var v = get(); if (v) copyText(v, b); } });
@@ -1220,8 +1415,10 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     var totalAmt = h("span", { className: "vw tot", "data-kasgate-total-kas": "" });
     var scExpiry = h("span", { className: "vw cd", "data-kasgate-stable-countdown": "", text: "--:--" });
     var scBuyerNote = h("div", { className: "msg note", "data-kasgate-buyer-pays-all": "" });
+    var bdTitle = h("strong", { "data-kasgate-breakdown-title": "", text: "One transaction" });
+    var scFees = feePreview("stable");
     var breakdownCard = h("div", { className: "card", hidden: "hidden", "data-kasgate-two-output": "" }, [
-      h("div", { className: "head" }, [h("strong", { text: "One transaction, two outputs" }), h("span", { className: "badge rail", text: "Buyer pays all" })]),
+      h("div", { className: "head" }, [bdTitle, h("span", { className: "badge rail", text: "Buyer pays all" })]),
       h("div", { className: "out", "data-kasgate-output": "1" }, [
         h("div", { className: "row" }, [h("span", { className: "kw", text: "Output 1 \u00b7 Swap deposit (provider)" }), o1Amt]), o1Sompi,
         h("div", { className: "addr" }, [o1Addr, o1Copy])
@@ -1239,7 +1436,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     var scSimBtn = h("button", { className: "btn primary", type: "button", hidden: "hidden", "data-kasgate-stable-simulate": "", onclick: function () { simulateStablePayment(); } }, [svgMark(18), "Simulate TN10 payment"]);
     var scTxMsg = h("div", { className: "msg", role: "status", "aria-live": "polite" });
     var scPayCard = h("div", { className: "card", hidden: "hidden", "data-kasgate-stable-pay": "" }, [
-      h("div", { className: "field" }, [h("label", { for: "kgp-stable-txid", text: "Sent both outputs? Paste your TN10 txid" }), scTxInput]),
+      h("div", { className: "field" }, [h("label", { for: "kgp-stable-txid", text: "Already paid? Paste your TN10 txid" }), scTxInput]),
       h("div", { className: "stack", style: "margin-top:8px" }, [scSimBtn, scTxBtn]),
       scTxMsg
     ]);
@@ -1279,8 +1476,10 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
           refundMsg
         ]),
         h("div", { className: "stack" }, [quoteBtn, lockBtn]),
+        consentLine(),
         scMsg
       ]),
+      scFees.el,
       breakdownCard,
       scPayCard,
       scStatusCard,
@@ -1300,6 +1499,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
       railCard,
       directWrap = h("div", { "data-kasgate-direct": "" }, [
       lockCard,
+      directFees.el,
       h("div", { className: "card" }, [
         h("div", { className: "row" }, [h("span", { className: "k", text: "Settlement" }), h("span", { className: "v" }, [h("span", { className: "badge rail", text: rail.badge })])]),
         h("div", { className: "row" }, [h("span", { className: "k", text: "Network" }), h("span", { className: "v", text: "Kaspa testnet-10" })]),
@@ -1313,6 +1513,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
         h("div", { className: "k", style: "font-size:13px", text: "Send TN10 KAS to this deposit address" }),
         h("div", { className: "addr" }, [depositEl, depositCopy])
       ]),
+      walletCard,
       h("div", { className: "card" }, [stepList, statusEl, payoutEl]),
       h("div", { className: "stack" }, [simulateBtn, retryBtn]),
       txCard
@@ -1354,6 +1555,8 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
       rateEl.textContent = "1 KAS = $" + String(s.kas_usd_rate).replace(/(\.\d*?[1-9])0+$|\.0+$/, "$1") + (s.kas_usd_rate_source === "fallback" ? " (fallback rate)" : "");
       depositEl.textContent = s.deposit_address;
       lockedEl.textContent = "$" + price.amount + " USD" + (rail.direct ? " = " + formatKas(String(s.quoted_sompi)) : " \u2192 " + price.amount + " " + asset + " (1:1)");
+      renderDirectFees(s);
+      renderWallet(s);
     }
     function lockExpiry(s) {
       return typeof s.rate_expires_at === "string" && isFinite(Date.parse(s.rate_expires_at)) ? s.rate_expires_at : s.expires_at;
@@ -1449,7 +1652,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
         ? "Issued and signed by the KasGate gateway (BIP-340, tag KasGate-Receipt-v1). This browser does not verify the signature: your server should verify it via GET /v1/pay/sessions/{session_id} before fulfilling."
         : "Local demo receipt: unsigned and not from the gateway (the payment backend was unreachable). Same fields and hashes as a live receipt. Never fulfil an order from it.";
       receiptCard.removeAttribute("hidden");
-      setStatus("Paid. kasgate-receipt-v1 issued.", "ok");
+      setStatus("Paid. Your receipt is ready.", "ok");
       // kasgate-pay:receipt only ever carries gateway-issued receipts; local demo receipts use a separate event.
       var detail = { session_id: st.session ? st.session.session_id : null, receipt: JSON.parse(canonical(receipt)) };
       if (!signed) detail.demo = true;
@@ -1470,14 +1673,14 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
       txMsg.className = "msg";
       txCard.setAttribute("hidden", "hidden");
       setStep(1);
-      setStatus(s.settlement_kind === "sandbox_simulated" ? "Testnet payment simulated and verified." : "L1 payment verified on testnet-10.");
+      setStatus(s.settlement_kind === "sandbox_simulated" ? "Payment confirmed on Kaspa (simulated testnet payment)." : "Payment confirmed on Kaspa testnet-10.");
       later(function () {
         setStep(2);
         payoutEl.textContent = describePayout(s.payout);
-        setStatus(rail.direct ? "KAS settled directly to the merchant." : "1:1 USD payout routed.");
+        setStatus(rail.direct ? "KAS settled directly to the merchant." : "Settling " + asset + " to the merchant.");
         later(function () {
           if (s.receipt && typeof s.receipt === "object") issueReceipt(s.receipt);
-          else { setStep(3); setStatus("Settled. The gateway has no receipt signing key configured, so no receipt was issued.", "ok"); }
+          else { setStep(3); setStatus("Paid. This gateway does not issue signed receipts yet.", "ok"); }
           var signedReceipt = st.mode === "live" && !!s.receipt && s.receipt.demo !== true && typeof s.receipt.gateway_signature === "string" && HEX128.test(s.receipt.gateway_signature);
           showItemized(s, signedReceipt);
         }, 600);
@@ -1632,6 +1835,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
       stableWrap.removeAttribute("hidden");
       sc.quote = null;
       breakdownCard.setAttribute("hidden", "hidden");
+      scFees.el.setAttribute("hidden", "hidden");
       lockBtn.setAttribute("hidden", "hidden");
       quoteBtn.removeAttribute("hidden");
       if (sc.tick) { clearInterval(sc.tick); sc.tick = null; }
@@ -1720,8 +1924,12 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
       o1Copy.hidden = !deposit;
       o2Copy.hidden = !treasury;
       totalAmt.textContent = sompiToKas(t) + " KAS";
-      scBuyerNote.textContent = (f === BigInt(0) ? "Buyer pays all: send output 1 in ONE Kaspa testnet-10 transaction (no protocol fee on the launch tier)." : "Buyer pays all: put BOTH outputs in ONE Kaspa testnet-10 transaction.") + " The merchant receives exactly $" + price.amount + " " + STABLE_RAILS[sc.rail].asset + "; the swap spread (at most 2%) is inside output 1, the Kaspa network fee is paid at cost, and KasGate never holds either output.";
+      bdTitle.textContent = f === BigInt(0) ? "One transaction, one output" : "One transaction, two outputs";
+      // Zero fee: either the testnet-10 launch tier (0 bps) or the 0% under 26.67 KAS waiver (fee below the 0.2 KAS minimum).
+      var zeroWhy = sc.feeBps === 0 ? "no KasGate fee on the testnet-10 launch tier" : "no KasGate fee: 0% under 26.67 KAS";
+      scBuyerNote.textContent = (f === BigInt(0) ? "Buyer pays all: send the single swap-deposit output in ONE Kaspa testnet-10 transaction (" + zeroWhy + ")." : "Buyer pays all: put BOTH outputs in ONE Kaspa testnet-10 transaction.") + " The merchant receives exactly $" + price.amount + " " + STABLE_RAILS[sc.rail].asset + "; the swap spread (at most 2%) is inside output 1, the Kaspa network fee is paid at cost, and KasGate never holds either output.";
       sc.validUntil = validUntil;
+      renderStableFees(x, f);
       breakdownCard.removeAttribute("hidden");
       startStableTick();
     }
@@ -1870,7 +2078,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
         return;
       }
       if (!sc.sim) {
-        scSet(s.buyer_kas_txid ? "Payment bound. Tracking the swap\u2026" : "Send both outputs in one TN10 transaction, then paste its txid.", "note");
+        scSet(s.buyer_kas_txid ? "Payment bound. Tracking the swap\u2026" : "Send the payment in one TN10 transaction, then paste its txid.", "note");
         if (!sc.poll) sc.poll = setInterval(pollStable, 3000);
       }
     }
@@ -1892,7 +2100,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
       if (sc.sim) { runStableSim(value); return; }
       var s = sc.settlement;
       setBusy(true);
-      scTxMsg.textContent = "Verifying both outputs on testnet-10\u2026";
+      scTxMsg.textContent = "Confirming your payment on Kaspa\u2026";
       scTxMsg.className = "msg note";
       stableApi("/settlements/" + encodeURIComponent(s.id) + "/payment", "POST", { buyer_kas_txid: value }).then(function (res) {
         if (!alive()) return;
@@ -1925,7 +2133,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     function simStableQuote() {
       var a = simAmounts();
       if (!a) { scSet("Could not compute a sandbox quote.", "err"); return; }
-      sc.quote = { x: a.x, f: a.f, t: a.t, treasury: null, validUntil: new Date(Date.now() + 600000).toISOString(), provider: "mock" };
+      sc.quote = { x: a.x, f: a.f, t: a.t, treasury: null, validUntil: new Date(Date.now() + 600000).toISOString(), provider: "mock", spreadBps: MOCK_SPREAD_BPS };
       showBreakdown(a.x, a.f, a.t, null, null, sc.quote.validUntil);
       lockBtn.removeAttribute("hidden");
     }
@@ -2015,7 +2223,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
       applySession(res.data);
       if (st.session.status === "pending" && !checkExpiry(st.session)) {
         enableActions(true);
-        setStatus(st.session.demo ? "Waiting for your TN10 payment, or simulate one." : "Waiting for your TN10 payment\u2026");
+        setStatus(st.session.demo ? "Waiting for payment, or simulate one." : "Waiting for payment\u2026");
       }
       st.poll = setInterval(function () {
         if (!alive() || !st.session || st.settling) return;
@@ -2040,7 +2248,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
       if (typeof next.merchantId !== "string") config.merchantId = merchantIdFrom(config.merchant);
     }
     if (typeof next.merchantId === "string" && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(next.merchantId)) config.merchantId = next.merchantId;
-    if (isRail(next.settlement)) config.settlement = next.settlement;
+    if (isOfferedRail(next.settlement)) config.settlement = next.settlement;
     if (typeof next.address === "string") config.address = next.address.trim();
     if (typeof next.demo === "boolean") config.demo = next.demo;
     if (typeof next.orderId === "string") config.orderId = orderRef(next.orderId);

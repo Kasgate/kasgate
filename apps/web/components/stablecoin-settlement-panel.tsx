@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isValidSessionId } from "@/lib/kasgate-pay";
 import {
   BETA_CAPS,
-  CHECKOUT_RAILS,
+  SELECTABLE_CHECKOUT_RAILS,
   checkoutCapError,
   getCheckoutRail,
   isValidSettlementId,
@@ -25,6 +25,8 @@ import {
   type StablecoinQuote,
   type StablecoinSettlement,
 } from "@/lib/kasgate-pay-stablecoin";
+import { FeePreview } from "./fee-preview";
+import { buildPayFeePreview } from "@/lib/fee-preview";
 import { BetaCapsNotice, SettlementHashes, SwapLifecycle, TwoOutputBreakdownView } from "./stablecoin-views";
 import { ErrorBanner } from "./ui";
 
@@ -126,7 +128,7 @@ export function StablecoinSettlementPanel({ onUnauthorized }: { onUnauthorized: 
 
   const caps = config?.caps ?? BETA_CAPS;
   const railInfo = getCheckoutRail(rail);
-  const stableRail = rail === "base:usdc" || rail === "tron:usdt" ? rail : null;
+  const stableRail = rail === "base:usdc" ? rail : null;
   const payoutCheck = stableRail ? validatePayoutAddress(stableRail, payout.trim()) : null;
   const refundCheck = validateBuyerRefundAddress(refund, { treasuryAddress: quote?.treasury_address ?? settlement?.treasury_address ?? null });
   const amountError = amountUsd ? (STABLECOIN_USD_RE.test(amountUsd) ? checkoutCapError(amountUsd, caps) : "Enter a USD amount such as 49.99.") : "Enter the order's USD amount.";
@@ -247,7 +249,7 @@ export function StablecoinSettlementPanel({ onUnauthorized }: { onUnauthorized: 
             Stablecoin settlement
           </h2>
           <p className="mt-1 text-sm text-zinc-400">
-            Settle a pending KasGate Pay order in USDC on Base or USDT on TRC20. Non-custodial: the buyer sends one testnet-10 transaction with two outputs and you receive the exact invoice amount.
+            Settle a pending KasGate Pay order in USDC on Base. Non-custodial: the buyer sends one testnet-10 transaction (two outputs, or one when no KasGate fee applies) and you receive the exact invoice amount.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -262,8 +264,8 @@ export function StablecoinSettlementPanel({ onUnauthorized }: { onUnauthorized: 
       {configError ? <p className="mt-2 text-xs text-zinc-500">{configError}</p> : null}
       {config && !config.enabled ? <p className="mt-2 text-xs text-amber-300">Stablecoin settlement is not enabled on this gateway yet.</p> : null}
 
-      <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-3" role="radiogroup" aria-label="Settlement rail">
-        {CHECKOUT_RAILS.map((r) => {
+      <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2" role="radiogroup" aria-label="Settlement rail">
+        {SELECTABLE_CHECKOUT_RAILS.map((r) => {
           const active = r.id === rail;
           const enabled = r.id === "direct:kas" || !config || config.rails.includes(r.id);
           return (
@@ -337,7 +339,7 @@ export function StablecoinSettlementPanel({ onUnauthorized }: { onUnauthorized: 
             </label>
             <div className="flex flex-wrap gap-2">
               <button type="button" className="btn-secondary" disabled={busy !== null || Boolean(amountError)} onClick={() => void previewQuote()} data-action="quote">
-                {busy === "quote" ? "Quoting…" : "Preview 2-output quote"}
+                {busy === "quote" ? "Quoting…" : "Preview quote"}
               </button>
               <button type="button" className="btn-primary" disabled={busy !== null || (Boolean(settlement) && !terminal)} onClick={() => void openSettlement()} data-action="open">
                 {busy === "open" ? "Opening…" : "Open settlement"}
@@ -346,6 +348,7 @@ export function StablecoinSettlementPanel({ onUnauthorized }: { onUnauthorized: 
           </div>
           <div className="min-w-0 space-y-3">
             {breakdown ? (
+              <>
               <TwoOutputBreakdownView
                 breakdown={breakdown}
                 depositAddress={settlement?.swap_deposit_address ?? null}
@@ -354,11 +357,20 @@ export function StablecoinSettlementPanel({ onUnauthorized }: { onUnauthorized: 
                 asset={settlement ? getCheckoutRail(settlement.rail).asset : railInfo.asset}
                 feeBps={config?.platform_fee_bps}
                 feeMinSompi={config?.platform_fee_min_sompi}
-                spreadBps={quote?.spread_bps}
+                spreadBps={quote?.spread_bps ?? settlement?.spread_bps ?? undefined}
               />
+              <FeePreview
+                lines={buildPayFeePreview({
+                  amountUsd: settlement?.merchant_payout_usd ?? quote?.merchant_payout_usd ?? amountUsd,
+                  orderSompi: breakdown.swapInputSompi,
+                  feeBps: config?.platform_fee_bps,
+                  swapSpreadBps: quote?.spread_bps ?? settlement?.spread_bps ?? null,
+                })}
+              />
+              </>
             ) : (
               <p className="rounded-lg border border-dashed border-zinc-800 p-4 text-sm text-zinc-500">
-                Preview a quote or open a settlement to see the two outputs: Output 1 to the swap provider&apos;s deposit address and Output 2, the protocol fee {feeRuleText(config?.platform_fee_bps, config?.platform_fee_min_sompi)}, to the KasGate treasury.
+                Preview a quote or open a settlement to see what the buyer pays: Output 1 to the swap provider&apos;s deposit address and Output 2, the protocol fee {feeRuleText(config?.platform_fee_bps, config?.platform_fee_min_sompi)}, to the KasGate treasury.
               </p>
             )}
           </div>
@@ -404,7 +416,7 @@ export function StablecoinSettlementPanel({ onUnauthorized }: { onUnauthorized: 
               <div className="flex flex-col gap-2 sm:flex-row">
                 <input
                   className="input min-w-0 flex-1 font-mono text-xs"
-                  placeholder="Buyer's 64-hex TN10 txid (both outputs)"
+                  placeholder="Buyer's 64-hex TN10 txid"
                   aria-label="Buyer KAS txid"
                   value={txid}
                   onChange={(e) => setTxid(e.target.value.trim())}

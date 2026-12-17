@@ -220,6 +220,7 @@ async def test_end_to_end_checkout_bind_poll_destination_verify_and_settle(
     chain: str,
     payout: str,
     rail: StablecoinRail,
+    legacy_tron_rail: None,
 ) -> None:
     _mock_router(app, steps_to_finish=4)
     buyer = FakeVerifier(redis)
@@ -353,6 +354,7 @@ async def test_destination_mismatch_fails_closed_without_receipt_or_webhook(
     rail: StablecoinRail,
     mode: str,
     reason: str,
+    legacy_tron_rail: None,
 ) -> None:
     _mock_router(app, steps_to_finish=2)
     app.state.swap_buyer_verifier = FakeVerifier(redis)
@@ -415,7 +417,8 @@ async def test_transient_destination_result_stays_sending_then_settles_on_the_ne
 
 
 async def test_unconfigured_live_rail_never_finishes(
-    pay: PayHarness, app: FastAPI, sessionmaker: async_sessionmaker[AsyncSession], redis: Any
+    pay: PayHarness, app: FastAPI, sessionmaker: async_sessionmaker[AsyncSession], redis: Any,
+    legacy_tron_rail: None,
 ) -> None:
     _mock_router(app, steps_to_finish=2)
     app.state.swap_buyer_verifier = FakeVerifier(redis)
@@ -510,7 +513,8 @@ async def test_mock_destination_verifier_records_only_mock_provider_payouts() ->
 
 
 async def test_poller_isolates_a_failing_settlement(
-    pay: PayHarness, app: FastAPI, sessionmaker: async_sessionmaker[AsyncSession], redis: Any
+    pay: PayHarness, app: FastAPI, sessionmaker: async_sessionmaker[AsyncSession], redis: Any,
+    legacy_tron_rail: None,
 ) -> None:
     mock = _mock_router(app, steps_to_finish=2)
     app.state.swap_buyer_verifier = FakeVerifier(redis)
@@ -831,6 +835,7 @@ async def test_a_payout_hash_spelled_differently_cannot_settle_a_second_order(
     first: str,
     second: str,
     canonical: str,
+    legacy_tron_rail: None,
 ) -> None:
     mock = _hash_mock(app)
     app.state.swap_buyer_verifier = FakeVerifier(redis)
@@ -878,6 +883,7 @@ async def test_a_malformed_payout_hash_fails_closed_as_a_provider_mismatch(
     payout: str,
     rail: StablecoinRail,
     bad: str,
+    legacy_tron_rail: None,
 ) -> None:
     mock = _hash_mock(app)
     app.state.swap_buyer_verifier = FakeVerifier(redis)

@@ -2821,13 +2821,16 @@ class WebhookEventTypes(BaseModel):
 # ---------------------------------------------------------------- Wave 4B stablecoin swap settlement (KasGate Pay)
 
 StablecoinRailName = Literal["base:usdc", "tron:usdt"]
+# Request rail names are free text so case / whitespace variants and retired aliases (usdt:trc20) reach the rail check
+# and get the same 422 unsupported_rail as the exact retired name, instead of a schema literal_error.
+StablecoinRailInput = Annotated[str, Field(min_length=1, max_length=32)]
 STABLECOIN_USD_PATTERN: Final = r"^(0|[1-9][0-9]{0,6})(\.[0-9]{1,6})?$"
 
 
 class StablecoinQuoteRequest(StrictModel):
     """POST /v1/pay/stablecoin/quote: what the buyer would pay for the merchant to receive exactly the amount."""
 
-    settlement_rail: StablecoinRailName
+    settlement_rail: StablecoinRailInput
     merchant_payout_usd: str = Field(pattern=STABLECOIN_USD_PATTERN, max_length=16)
 
 
@@ -2835,7 +2838,7 @@ class StablecoinSettlementCreate(StrictModel):
     """POST /v1/pay/stablecoin/settlements: settle a pending Pay order in USDC (Base) or USDT (TRC20)."""
 
     session_id: str = Field(pattern=r"^pay_[0-9a-f]{32}$")
-    settlement_rail: StablecoinRailName
+    settlement_rail: StablecoinRailInput
     merchant_payout_address: str = Field(min_length=1, max_length=128)
     buyer_refund_address: str = Field(min_length=1, max_length=128)
 

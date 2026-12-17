@@ -8,6 +8,7 @@ import {
   BETA_CAPS,
   betaCapsNotice,
   CHECKOUT_RAILS,
+  SELECTABLE_CHECKOUT_RAILS,
   checkoutCapError,
   checkPaymentSubmit,
   checkQuoteRequest,
@@ -87,9 +88,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ---------------------------------------------------------------- library
 
-test("rails: Direct KAS, USDC on Base, USDT on TRC20 in selector order", () => {
+test("rails: Direct KAS and USDC on Base are selectable; the retired tron:usdt stays readable", () => {
   assert.deepEqual(CHECKOUT_RAILS.map((r) => r.id), ["direct:kas", "base:usdc", "tron:usdt"]);
-  assert.deepEqual(CHECKOUT_RAILS.map((r) => r.label), ["Direct KAS", "USDC on Base", "USDT on TRC20"]);
+  assert.deepEqual(SELECTABLE_CHECKOUT_RAILS.map((r) => r.id), ["direct:kas", "base:usdc"]);
+  assert.deepEqual(SELECTABLE_CHECKOUT_RAILS.map((r) => r.label), ["Direct KAS", "USDC on Base"]);
   assert.ok(isCheckoutRailId("tron:usdt") && !isCheckoutRailId("usdt:trc20") && !isCheckoutRailId("solana:usdc"));
 });
 
@@ -177,7 +179,8 @@ test("buyer_refund_address: checksummed kaspatest:, lower-cased, never treasury 
 });
 
 test("proxy request validation: whitelisted fields, schema patterns", () => {
-  assert.deepEqual(checkQuoteRequest({ settlement_rail: "tron:usdt", merchant_payout_usd: "49.99" }).value, { settlement_rail: "tron:usdt", merchant_payout_usd: "49.99" });
+  assert.deepEqual(checkQuoteRequest({ settlement_rail: "base:usdc", merchant_payout_usd: "49.99" }).value, { settlement_rail: "base:usdc", merchant_payout_usd: "49.99" });
+  assert.equal(checkQuoteRequest({ settlement_rail: "tron:usdt", merchant_payout_usd: "49.99" }).ok, false, "retired tron:usdt is refused for new quotes");
   for (const bad of [null, [], { settlement_rail: "base:usdc" }, { settlement_rail: "usdc:base", merchant_payout_usd: "1" }, { settlement_rail: "base:usdc", merchant_payout_usd: "1.1234567" },
     { settlement_rail: "base:usdc", merchant_payout_usd: "0" }, { settlement_rail: "base:usdc", merchant_payout_usd: "01" }, { settlement_rail: "base:usdc", merchant_payout_usd: "1", extra: 1 }]) {
     assert.equal(checkQuoteRequest(bad).ok, false, JSON.stringify(bad));
@@ -185,6 +188,7 @@ test("proxy request validation: whitelisted fields, schema patterns", () => {
   const create = { session_id: SID, settlement_rail: "base:usdc", merchant_payout_address: EVM, buyer_refund_address: BUYER.toUpperCase() };
   assert.deepEqual(checkSettlementCreate(create).value, { ...create, buyer_refund_address: BUYER });
   assert.equal(checkSettlementCreate({ ...create, session_id: "pay_x" }).ok, false);
+  assert.equal(checkSettlementCreate({ ...create, settlement_rail: "tron:usdt", merchant_payout_address: TRON }).ok, false, "retired tron:usdt is refused for new settlements");
   assert.equal(checkSettlementCreate({ ...create, merchant_payout_address: TRON }).ok, false);
   assert.equal(checkSettlementCreate({ ...create, buyer_refund_address: EVM }).ok, false);
   assert.equal(checkSettlementCreate({ ...create, treasury: TREASURY }).ok, false);
@@ -455,7 +459,7 @@ const railBtn = (root, id) => findAll(root, (n) => n.getAttribute("data-kasgate-
 
 test("auto.js: helper parity with the library (lifecycle, refund address, fee, settlement checks)", () => {
   const { api } = loadAutoJs(() => [404, {}]);
-  assert.deepEqual([...api.stablecoinRails], ["direct:kas", "base:usdc", "tron:usdt"]);
+  assert.deepEqual([...api.stablecoinRails], ["direct:kas", "base:usdc"]);
   for (const s of SWAP_STATUSES) for (const raw of [s, "verifying", "hold", null]) {
     const a = api.describeSwap(s, raw);
     const b = describeSwapStatus(s, raw);
@@ -547,7 +551,8 @@ test("auto.js: live stablecoin checkout: rail switch, refund validation, quote, 
   assert.deepEqual(open.body, { session_id: SID, settlement_rail: "base:usdc", merchant_payout_address: EVM, buyer_refund_address: BUYER });
   assert.equal(byAttr(root, "data-kasgate-output1-address").textContent, DEPOSIT);
   assert.ok(!byAttr(root, "data-kasgate-stable-pay").hasAttribute("hidden"));
-  assert.ok(railBtn(root, "tron:usdt").hasAttribute("disabled"));
+  assert.equal(railBtn(root, "tron:usdt"), undefined, "the retired tron:usdt rail is not offered");
+  assert.ok(railBtn(root, "direct:kas").hasAttribute("disabled"));
   assert.equal(byAttr(root, "data-kasgate-swap-lifecycle").getAttribute("data-status"), "waiting");
   const txInput = findAll(root, (n) => n.getAttribute("id") === "kgp-stable-txid")[0];
   txInput.value = TXID;
@@ -580,11 +585,11 @@ test("auto.js: sandbox (demo session, no merchant session) falls back to a MockS
     if (path === "/api/pay/stablecoin/config") return [200, CONFIG];
     if (path === "/api/pay/stablecoin/quote") return [401, { error: "Not signed in" }];
     return [500, {}];
-  }, { "data-demo": "true", "data-usdt-trc20-address": TRON });
+  }, { "data-demo": "true", "data-usdc-base-address": EVM });
   api.openCheckout({ amount: "49.99", item: "Hoodie" });
   await sleep(30);
   const root = sheetOf(body);
-  railBtn(root, "tron:usdt").click();
+  railBtn(root, "base:usdc").click();
   await sleep(20);
   byAttr(root, "data-kasgate-refund-input").value = BUYER;
   byAttr(root, "data-kasgate-stable-quote").click();
@@ -612,8 +617,8 @@ test("auto.js: sandbox (demo session, no merchant session) falls back to a MockS
   assert.equal(byAttr(root, "data-kasgate-swap-lifecycle").getAttribute("data-status"), "finished");
   const done = events.find((e) => e.type === "kasgate-pay:stablecoin-settled");
   assert.equal(done.detail.sandbox, true);
-  assert.equal(done.detail.rail, "tron:usdt");
-  assert.match(done.detail.merchant_stablecoin_tx_hash, /^[0-9a-f]{64}$/);
+  assert.equal(done.detail.rail, "base:usdc");
+  assert.match(done.detail.merchant_stablecoin_tx_hash, /^0x[0-9a-f]{64}$/);
   api.close();
 });
 
@@ -626,10 +631,11 @@ test("auto.js: stablecoin rails respect the $250 Beta cap and a missing payout a
   await sleep(20);
   assert.ok(byAttr(root, "data-kasgate-stable-quote").hasAttribute("disabled"));
   assert.match(byAttr(root, "data-kasgate-stable-msg").textContent, /capped at \$250 per checkout/);
-  api.openCheckout({ amount: "20.00", item: "Small" });
+  // A Direct KAS order has no Base payout address to fall back to, so USDC on Base has no payout address here.
+  api.openCheckout({ amount: "20.00", item: "Small", settlement: "kas:kaspa", address: BUYER });
   await sleep(20);
   root = sheetOf(body);
-  railBtn(root, "tron:usdt").click();
+  railBtn(root, "base:usdc").click();
   await sleep(20);
   assert.ok(byAttr(root, "data-kasgate-stable-quote").hasAttribute("disabled"));
   assert.match(byAttr(root, "data-kasgate-stable-msg").textContent, /payout address/);
@@ -659,7 +665,7 @@ test("M1: cross-origin embed without data-stablecoin-endpoint disables USDC/USDT
   await sleep(30);
   const root = sheetOf(body);
   assert.ok(railBtn(root, "base:usdc").hasAttribute("disabled"));
-  assert.ok(railBtn(root, "tron:usdt").hasAttribute("disabled"));
+  assert.equal(railBtn(root, "tron:usdt"), undefined, "the retired tron:usdt rail is not offered");
   assert.ok(!railBtn(root, "direct:kas").hasAttribute("disabled"));
   assert.equal(byAttr(root, "data-kasgate-rail-note").textContent, NO_ENDPOINT_MSG);
   railBtn(root, "base:usdc").click();

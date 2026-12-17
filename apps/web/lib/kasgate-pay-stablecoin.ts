@@ -47,11 +47,15 @@ export interface CheckoutRail {
   payoutHint: string;
 }
 
+/** Every rail a settlement may carry, including the retired tron:usdt (so historical settlements still display). */
 export const CHECKOUT_RAILS: readonly CheckoutRail[] = [
   { id: "direct:kas", label: "Direct KAS", short: "KAS", asset: "KAS", chain: "Kaspa testnet-10", stablecoin: false, payoutHint: "kaspatest:… address" },
   { id: "base:usdc", label: "USDC on Base", short: "USDC", asset: "USDC", chain: "Base", stablecoin: true, payoutHint: "0x followed by 40 hex characters" },
-  { id: "tron:usdt", label: "USDT on TRC20", short: "USDT", asset: "USDT", chain: "TRON (TRC20)", stablecoin: true, payoutHint: "34-character Base58Check T… address" },
+  { id: "tron:usdt", label: "USDT on TRC20 (retired)", short: "USDT", asset: "USDT", chain: "TRON (TRC20)", stablecoin: true, payoutHint: "34-character Base58Check T… address" },
 ];
+
+/** Rails offered in the dashboard selector: Direct KAS and USDC on Base (tron:usdt is retired). */
+export const SELECTABLE_CHECKOUT_RAILS: readonly CheckoutRail[] = CHECKOUT_RAILS.filter((r) => r.id !== "tron:usdt");
 
 export function isStablecoinRail(value: unknown): value is StablecoinRailName {
   return typeof value === "string" && (STABLECOIN_RAIL_NAMES as readonly string[]).includes(value);
@@ -297,7 +301,8 @@ export function checkQuoteRequest(body: unknown): Check<StablecoinQuoteRequest> 
   if (!b) return fail("Request body must be a JSON object.");
   const extra = onlyKeys(b, ["settlement_rail", "merchant_payout_usd"]);
   if (extra) return fail(extra);
-  if (!isStablecoinRail(b.settlement_rail)) return fail("settlement_rail must be base:usdc or tron:usdt.");
+  if (b.settlement_rail === "tron:usdt") return fail("settlement_rail tron:usdt (USDT on TRC20) is no longer offered; use base:usdc.");
+  if (!isStablecoinRail(b.settlement_rail)) return fail("settlement_rail must be base:usdc.");
   if (typeof b.merchant_payout_usd !== "string" || b.merchant_payout_usd.length > 16 || !STABLECOIN_USD_RE.test(b.merchant_payout_usd)) {
     return fail("merchant_payout_usd must be a USD decimal string with at most 6 decimals.");
   }
@@ -311,7 +316,8 @@ export function checkSettlementCreate(body: unknown): Check<StablecoinSettlement
   const extra = onlyKeys(b, ["session_id", "settlement_rail", "merchant_payout_address", "buyer_refund_address"]);
   if (extra) return fail(extra);
   if (!isValidSessionId(b.session_id)) return fail("session_id must be a pay_<32 hex> Pay session id.");
-  if (!isStablecoinRail(b.settlement_rail)) return fail("settlement_rail must be base:usdc or tron:usdt.");
+  if (b.settlement_rail === "tron:usdt") return fail("settlement_rail tron:usdt (USDT on TRC20) is no longer offered; use base:usdc.");
+  if (!isStablecoinRail(b.settlement_rail)) return fail("settlement_rail must be base:usdc.");
   const payout = validatePayoutAddress(b.settlement_rail, b.merchant_payout_address);
   if (!payout.ok) return fail(payout.error);
   const refund = validateBuyerRefundAddress(b.buyer_refund_address);
@@ -443,6 +449,8 @@ export interface StablecoinSettlement {
   created_at: string;
   updated_at: string;
   settled_at: string | null;
+  /** Swap spread of the locked quote in bps, when the gateway reports it (drives the Swap Spread line). */
+  spread_bps: number | null;
 }
 
 const HEX64 = /^[0-9a-f]{64}$/i;
@@ -486,6 +494,7 @@ export function parseStablecoinSettlement(raw: unknown): StablecoinSettlement | 
     swap_tx_hash: (b.swap_tx_hash as string | null | undefined) ?? null, merchant_stablecoin_tx_hash: (b.merchant_stablecoin_tx_hash as string | null | undefined) ?? null,
     error_code: err(b.error_code, 64), error_message: err(b.error_message, 300), created_at: b.created_at, updated_at: b.updated_at,
     settled_at: (b.settled_at as string | null | undefined) ?? null,
+    spread_bps: isNonNegInt(b.spread_bps) && b.spread_bps <= 10_000 ? b.spread_bps : null,
   };
 }
 
@@ -577,7 +586,7 @@ export function stablecoinErrorMessage(data: unknown, status: number): string {
   return stablecoinErrorText(code, fallback);
 }
 
-/** "max(1.5%, 0.2 KAS)" rendered from the gateway's /config (platform_fee_bps, platform_fee_min_sompi). */
+/** "0% under 26.67 KAS, 0.75% from 26.67 KAS" rendered from the gateway's /config (platform_fee_bps, platform_fee_min_sompi). */
 export function feeRuleText(feeBps: number = DEFAULT_PROTOCOL_FEE_BPS, feeMinSompi: bigint = DEFAULT_PROTOCOL_FEE_MIN_SOMPI): string {
   if (feeBps === 0) return "0% (launch tier, no fee output)";
   if (feeBps > 0) {

@@ -1,0 +1,97 @@
+import type { Metadata } from "next";
+import { LegalPage } from "@/components/legal-page";
+
+export const metadata: Metadata = { title: "Risk & Non-Custodial Disclaimer", description: "Risks of paying and getting paid in KAS and stablecoins with KasGate: volatility, final on-chain transactions, swaps and beta software." };
+
+export default function RiskPage() {
+  return (
+    <LegalPage
+      current="/legal/risk"
+      title="Risk & Non-Custodial Disclaimer"
+      intro={
+        <p>
+          Paying and getting paid in crypto has risks that card payments do not. Please read this before you pay or accept payments with KasGate. Nothing here is
+          financial, investment, legal or tax advice.
+        </p>
+      }
+      sections={[
+        {
+          id: "non-custodial",
+          title: "KasGate is non-custodial",
+          body: (
+            <p>
+              Payments go from the buyer&apos;s wallet straight to the merchant on the Kaspa network. KasGate never holds, controls or can move your funds, never asks for
+              your private keys or seed phrase, and cannot recover funds sent to a wrong address or lost with a wallet.
+            </p>
+          ),
+        },
+        {
+          id: "volatility",
+          title: "KAS price volatility",
+          body: (
+            <p>
+              The price of KAS can rise or fall sharply, even within minutes. A checkout locks a KAS amount for a short time; after that a new quote is needed. KAS you hold
+              or receive may be worth less later. Merchants who want a fixed dollar amount can choose a stablecoin payout.
+            </p>
+          ),
+        },
+        {
+          id: "irreversible",
+          title: "On-chain transactions are final",
+          body: (
+            <p>
+              A Kaspa transaction cannot be cancelled, reversed or charged back once it is broadcast. Always check the amount and address in the pre-sign preview before you
+              sign. Refunds, if any, are made by the merchant under the merchant&apos;s own policy.
+            </p>
+          ),
+        },
+        {
+          id: "swaps",
+          title: "Stablecoin swaps via ChangeNOW",
+          body: (
+            <>
+              <p>
+                When a merchant is paid in USDC or USDT, the buyer&apos;s KAS is sent to a swap order at ChangeNOW, a third-party exchange service, which pays the stablecoin to
+                the merchant. The swap spread (which includes a 0.4% partner fee) is shown before you pay.
+              </p>
+              <p>
+                ChangeNOW may delay, review (including identity and anti-money-laundering checks), refund or decline a swap. If a swap does not complete, the KAS is
+                refunded by ChangeNOW to the buyer&apos;s refund address. Stablecoins also carry their own risks, such as the issuer or the network they run on.
+              </p>
+            </>
+          ),
+        },
+        {
+          id: "network",
+          title: "Network, wallet and software risks",
+          body: (
+            <p>
+              The Kaspa network, wallets and browser extensions can have outages, bugs or congestion. Network fees are paid to Kaspa miners and are set by your wallet.
+              Keep your wallet software up to date and your seed phrase offline.
+            </p>
+          ),
+        },
+        {
+          id: "beta",
+          title: "Beta software",
+          body: (
+            <p>
+              KasGate is beta software. It may contain bugs, change without notice or be unavailable. On testnet-10, test KAS has no value. On mainnet, start with small
+              amounts and use limits that match your risk.
+            </p>
+          ),
+        },
+        {
+          id: "legal",
+          title: "Legal and tax",
+          body: (
+            <p>
+              Crypto rules differ by country and change often. You are responsible for knowing whether you may use crypto payments where you live and for reporting and
+              paying any taxes. The dashboard exports (CSV and JSON) help with records but are not tax advice.
+            </p>
+          ),
+        },
+      ]}
+    />
+  );
+}

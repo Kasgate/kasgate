@@ -234,7 +234,7 @@ export default function AnyLanguageDocsPage() {
         <CodeBlock title="shell" code={RECEIPT_LOOKUP} />
       </div>
       <p className="mt-3 text-sm text-zinc-400">
-        To commit a batch of receipts to one Merkle root with a proof on testnet-10, see the{" "}
+        To commit a batch of receipts to one Merkle root with a zero-knowledge proof (verified in a local dry run, not broadcast), see the{" "}
         <Link href="/docs/zk-receipts" className="text-kas-400 hover:underline">
           ZK receipts trial
         </Link>

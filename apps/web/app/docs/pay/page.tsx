@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { CodeBlock } from "@/components/code-block";
-import { buildEmbedSnippet, getRail, KASGATE_PAY_SCRIPT_URL, PAY_STEPS, PAY_WEBHOOK_EVENTS, RECONCILIATION_STATUSES, SETTLEMENT_RAILS } from "@/lib/kasgate-pay";
+import { buildEmbedSnippet, getRail, KASGATE_PAY_SCRIPT_URL, PAY_STEPS, PAY_WEBHOOK_EVENTS, RECONCILIATION_STATUSES, OFFERED_SETTLEMENT_RAILS } from "@/lib/kasgate-pay";
 
 export const metadata: Metadata = {
   title: "KasGate Pay: 60-second merchant guide",
@@ -33,7 +33,7 @@ const STABLECOIN_ENDPOINT_CONTRACT = `// data-stablecoin-endpoint = the base URL
 // JSON bodies, responses over 256 KiB are discarded). Forward each one to the gateway with YOUR kg_ API key; never put the key in the page.
 GET   {endpoint}/config                         ->  GET  /v1/pay/stablecoin/config                       (public)
 POST  {endpoint}/quote                          ->  POST /v1/pay/stablecoin/quote
-        { "settlement_rail": "base:usdc" | "tron:usdt", "merchant_payout_usd": "49.99" }
+        { "settlement_rail": "base:usdc", "merchant_payout_usd": "49.99" }
 POST  {endpoint}/settlements                    ->  POST /v1/pay/stablecoin/settlements          (201)
         { "session_id": "pay_<32 hex>", "settlement_rail": "base:usdc", "merchant_payout_address": "0x...", "buyer_refund_address": "kaspatest:..." }
 GET   {endpoint}/settlements/{id}               ->  GET  /v1/pay/stablecoin/settlements/{id}
@@ -128,8 +128,8 @@ window.KasGatePay.openCheckout({
   item: "T-shirt",
   merchant: "My Store",       // optional, defaults to data-merchant
   merchantId: "my-store",     // optional, defaults to data-merchant-id or a slug of the name
-  settlement: "usdt:trc20",   // optional, defaults to data-settlement
-  address: "TPVYRBxpCP1o6aAzYsBphfKDC3xDknvcLY",
+  settlement: "usdt:bnb",    // optional, defaults to data-settlement
+  address: "0x17c84a8830744d0e437ec040b8E0af076e8EABD3",
   orderId: "ORD-1001",        // optional, data-order-id
   invoiceId: "INV-2026-0001", // optional, data-invoice-id
   sku: "TEE-01",              // optional, data-sku
@@ -173,8 +173,8 @@ const SESSION_SAMPLE = `// GET /v1/pay/sessions/{session_id} once settled (abrid
   "quoted_sompi": 29000000000,
   "kas_usd_rate": "0.10000000",
   "settlement_asset": "USDT",
-  "settlement_chain": "trc20",
-  "settlement_address": "TPVYRBxpCP1o6aAzYsBphfKDC3xDknvcLY",
+  "settlement_chain": "bnb",
+  "settlement_address": "0x17c84a8830744d0e437ec040b8E0af076e8EABD3",
   "deposit_address": "kaspatest:...",
   "settlement_kind": "l1",
   "txid": "<64 lowercase hex: Kaspa testnet-10 payment txid>",
@@ -182,7 +182,7 @@ const SESSION_SAMPLE = `// GET /v1/pay/sessions/{session_id} once settled (abrid
     "router": "tn10-sandbox-bridge",
     "mode": "swap_bridge_1to1_usd",
     "payout_asset": "USDT",
-    "payout_chain": "trc20",
+    "payout_chain": "bnb",
     "payout_amount_usd": "29.00",
     "status": "simulated_settled",
     "...": "..."
@@ -292,7 +292,7 @@ export default function KasGatePayDocsPage() {
         </li>
         <li>
           Optional stablecoin checkout: <code className="font-mono text-zinc-300">data-stablecoin-endpoint</code> (your server&apos;s proxy for the stablecoin routes),{" "}
-          <code className="font-mono text-zinc-300">data-usdc-base-address</code> and <code className="font-mono text-zinc-300">data-usdt-trc20-address</code> (see{" "}
+          <code className="font-mono text-zinc-300">data-usdc-base-address</code> (see{" "}
           <a href="#stablecoin-endpoint" className="text-kas-400 hover:text-kas-300">
             stablecoin rails on your own site
           </a>
@@ -312,10 +312,10 @@ export default function KasGatePayDocsPage() {
         Stablecoin rails on your own site: <code className="font-mono text-base">data-stablecoin-endpoint</code>
       </h2>
       <p className="mt-2 text-sm text-zinc-400">
-        The gateway&apos;s USDC on Base and USDT on TRC20 routes are merchant-authenticated, so a browser on your site cannot call them directly. Add{" "}
+        The gateway&apos;s USDC on Base route is merchant-authenticated, so a browser on your site cannot call them directly. Add{" "}
         <code className="font-mono text-zinc-300">data-stablecoin-endpoint</code> pointing at a small proxy on your own server (it holds your API key), plus{" "}
-        <code className="font-mono text-zinc-300">data-usdc-base-address</code> / <code className="font-mono text-zinc-300">data-usdt-trc20-address</code> for the payout addresses.
-        The checkout is non-custodial: one testnet-10 transaction with two outputs, and you receive exactly the invoice amount.
+        <code className="font-mono text-zinc-300">data-usdc-base-address</code> for the payout address.
+        The checkout is non-custodial: one testnet-10 transaction (two outputs, or a single output when no KasGate fee applies: 0% under 26.67 KAS), and you receive exactly the invoice amount.
       </p>
       <ul className="mt-3 list-disc space-y-1 pl-5 text-sm text-zinc-400">
         <li>
@@ -446,7 +446,7 @@ export default function KasGatePayDocsPage() {
             </tr>
           </thead>
           <tbody className="divide-y divide-zinc-800">
-            {SETTLEMENT_RAILS.map((r) => (
+            {OFFERED_SETTLEMENT_RAILS.map((r) => (
               <tr key={r.id}>
                 <td className="px-3 py-2 font-mono text-xs text-zinc-200">{r.id}</td>
                 <td className="px-3 py-2 text-zinc-300">

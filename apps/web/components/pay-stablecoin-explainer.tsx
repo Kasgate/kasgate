@@ -38,7 +38,7 @@ export function StablecoinCheckoutExplainer() {
       <div className="flex flex-wrap items-center gap-2">
         <ArrowRightLeft className="h-5 w-5 text-kas-400" aria-hidden />
         <h2 id="pay-stablecoin" className="text-lg font-semibold text-zinc-50">
-          Stablecoin checkout: Direct KAS, USDC on Base or USDT on TRC20
+          Stablecoin checkout: Direct KAS or USDC on Base
         </h2>
         <span className="badge border-amber-700 bg-amber-950/60 font-mono text-amber-200">Testnet-10 Beta</span>
       </div>

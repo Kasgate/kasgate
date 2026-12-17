@@ -18,8 +18,11 @@ class StablecoinRail(StrEnum):
     TRON_USDT = "tron:usdt"
 
 
-# Priority order: USDC on Base is the Beta primary rail, USDT on TRC20 the second.
+# Priority order: USDC on Base is the only stablecoin rail offered at launch.
 RAIL_PRIORITY: Final[tuple[StablecoinRail, ...]] = (StablecoinRail.BASE_USDC, StablecoinRail.TRON_USDT)
+ACTIVE_RAILS: Final[tuple[StablecoinRail, ...]] = (StablecoinRail.BASE_USDC,)
+# Rails offered for NEW quotes and settlements (config lists these). tron:usdt (USDT on TRC20) is retired at
+# launch; existing tron:usdt settlements stay readable and keep syncing.
 
 
 class SwapOrderStatus(StrEnum):
