@@ -1265,7 +1265,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
         f === BigInt(0) ? (sc.feeBps === 0 ? "0% (testnet-10 launch tier)." : "0% under 26.67 KAS.") : feePctText() + " from 26.67 KAS. Sent as its own output to KasGate.");
       setNetworkFee(scFees);
       scFees.set("swap_spread", bps === null ? "Inside output 1" : "\u2248 " + kasText((x * BigInt(bps)) / BigInt(10000)),
-        (bps === null ? "Set by the quote (at most 2%)" : "\u2248 " + (bps / 100) + "% of the swap deposit") + ". Via ChangeNOW; already inside the swap deposit.");
+        (bps === null ? "Set by the live fixed-rate quote" : "\u2248 " + (bps / 100) + "% of the swap deposit") + ". Via ChangeNOW; already inside the swap deposit.");
       scFees.el.removeAttribute("hidden");
     }
     function legalUrl(path) { return config.legalBase + path; }
@@ -1967,7 +1967,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
       bdTitle.textContent = f === BigInt(0) ? "One transaction, one output" : "One transaction, two outputs";
       // Zero fee: either the testnet-10 launch tier (0 bps) or the 0% under 26.67 KAS waiver (fee below the 0.2 KAS minimum).
       var zeroWhy = sc.feeBps === 0 ? "no KasGate fee on the testnet-10 launch tier" : "no KasGate fee: 0% under 26.67 KAS";
-      scBuyerNote.textContent = (f === BigInt(0) ? "Buyer pays all: send the single swap-deposit output in ONE Kaspa testnet-10 transaction (" + zeroWhy + ")." : "Buyer pays all: put BOTH outputs in ONE Kaspa testnet-10 transaction.") + " The merchant receives exactly $" + price.amount + " " + STABLE_RAILS[sc.rail].asset + "; the swap spread (at most 2%) is inside output 1, the Kaspa network fee is paid at cost, and KasGate never holds either output.";
+      scBuyerNote.textContent = (f === BigInt(0) ? "Buyer pays all: send the single swap-deposit output in ONE Kaspa testnet-10 transaction (" + zeroWhy + ")." : "Buyer pays all: put BOTH outputs in ONE Kaspa testnet-10 transaction.") + " The merchant receives exactly $" + price.amount + " " + STABLE_RAILS[sc.rail].asset + "; the swap spread from the live fixed-rate quote is inside output 1, the Kaspa network fee is paid at cost, and KasGate never holds either output.";
       sc.validUntil = validUntil;
       renderStableFees(x, f);
       breakdownCard.removeAttribute("hidden");

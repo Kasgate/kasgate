@@ -106,13 +106,13 @@ export function EndpointsPanel({ endpoints, onChanged, onUnauthorized }: Props) 
           .
         </div>
       ) : (
-        <ul className="grid gap-3">
+        <ul className="grid grid-cols-[minmax(0,1fr)] gap-3">
           {endpoints.map((endpoint) => (
-            <li key={endpoint.id} className="card p-4">
-              <div className="flex flex-wrap items-start justify-between gap-3">
+            <li key={endpoint.id} className="card min-w-0 p-4">
+              <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <h3 className="font-medium text-zinc-100">{endpoint.name}</h3>
+                    <h3 className="min-w-0 break-words font-medium text-zinc-100">{endpoint.name}</h3>
                     <StatusBadge status={endpoint.is_active ? "active" : "inactive"} />
                     {settlementRouteLabel(endpoint) ? (
                       <span
@@ -161,7 +161,7 @@ export function EndpointsPanel({ endpoints, onChanged, onUnauthorized }: Props) 
                     {endpoint.upstream_url}
                   </p>
                 </div>
-                <div className="text-right">
+                <div className="ml-auto min-w-0 max-w-full text-right [overflow-wrap:anywhere]">
                   <div className="font-mono text-lg font-semibold text-zinc-100">{listedPrice(endpoint).primary}</div>
                   <div className="font-mono text-xs text-zinc-500">{endpoint.pricing_mode === "metered" ? "billed from prepaid" : `${listedPrice(endpoint).secondary} / call`}</div>
                   <div className="mt-1 font-mono text-xs text-zinc-500">{endpoint.allowed_methods.join(" · ")}</div>

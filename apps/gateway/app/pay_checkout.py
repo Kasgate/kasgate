@@ -99,7 +99,6 @@ from app.pay_router import (
     DIRECT_KAS_RAILS,
     PAY_NETWORK,
     STABLECOIN_RAILS,
-    SUPPORTED_RAILS,
     PayoutError,
     PayoutNetworkError,
     PayoutRecord,
@@ -132,7 +131,9 @@ from app.x402_v2 import canonical_json
 
 logger = logging.getLogger("kasgate.pay")
 
-SCRIPT_URL: Final = "https://kasgate.dagvault.io/pay/v1/auto.js"
+# Default public origin of the KasGate web app, which serves /pay/v1/auto.js.
+DEFAULT_WEB_ORIGIN: Final = "https://kasgate.app"
+AUTO_JS_PATH: Final = "/pay/v1/auto.js"
 SESSION_TTL_SECONDS: Final = 900
 # Expired sessions stay readable for an hour so /confirm can answer 410 rather than 404.
 EXPIRED_RETENTION_SECONDS: Final = 3600
@@ -174,7 +175,7 @@ SWAP_CHECKOUT_RAILS: Final[dict[tuple[str, str], StablecoinRail]] = {
 RETIRED_CHECKOUT_RAILS: Final[frozenset[tuple[str, str]]] = frozenset(
     {("USDT", "trc20"), ("TRON", "usdt"), ("USDC", "solana"), ("SOLANA", "usdc"), ("USDC", "sol")}
 )
-# Mainnet Beta coming-soon rails (USDT on BNB, Base and Solana): listed in GET /v1/pay/config but refused for new
+# Mainnet Beta coming-soon rails (USDT on BNB, Base and Solana): not listed in GET /v1/pay/config and refused for new
 # checkout sessions until they launch (historical sessions stay readable). Live rails are Direct KAS and USDC on Base.
 COMING_SOON_CHECKOUT_RAILS: Final[frozenset[tuple[str, str]]] = frozenset(
     {("USDT", "bnb"), ("USDT", "base"), ("USDT", "solana")}
@@ -191,6 +192,9 @@ def is_kusdt_request(asset: str, chain: str) -> bool:
 RATE_LIMIT_PAY: Final = RateLimit("pay_checkout", "rl_unpaid_proxy_per_minute", 60)
 
 router = APIRouter(prefix="/v1/pay", tags=["pay"])
+# Rails reported by GET /v1/pay/config: the live rails only (Direct KAS and USDC on Base). Coming-soon rails are
+# never reported as supported; creating a session on them is still refused with 422 unsupported_rail.
+LIVE_CONFIG_RAILS: Final[tuple[str, ...]] = ("kas:kaspa", "usdc:base")
 
 
 def session_key(session_id: str) -> str:
@@ -898,6 +902,15 @@ def _check_confirmable(session: PaySession, now: datetime) -> None:
         raise PayApiError(410, "session_expired", "this checkout session has expired; create a new one")
 
 
+
+def pay_script_url() -> str:
+    """auto.js URL on the configured KasGate web origin (KASGATE_PUBLIC_ORIGIN), else https://kasgate.app."""
+    origin = (get_settings().kasgate_public_origin or "").strip().rstrip("/")
+    if not origin.lower().startswith(("https://", "http://")):
+        origin = DEFAULT_WEB_ORIGIN
+    return origin + AUTO_JS_PATH
+
+
 # ---------------------------------------------------------------- endpoints
 
 
@@ -915,10 +928,10 @@ async def pay_config(
         content={
             "network": PAY_NETWORK,
             "sandbox_enabled": True,
-            "script_url": SCRIPT_URL,
+            "script_url": pay_script_url(),
             "kas_usd_rate": format(rate, "f"),
             "kas_usd_rate_source": source,
-            "supported_rails": list(SUPPORTED_RAILS),
+            "supported_rails": list(LIVE_CONFIG_RAILS),
         }
     )
 
