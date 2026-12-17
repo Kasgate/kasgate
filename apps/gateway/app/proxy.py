@@ -958,7 +958,7 @@ async def _dead_letter_settlement(redis: Redis, payload: str) -> None:
 
 def _locked_quote_rate(required: PaymentRequired) -> Decimal | None:
     """The KAS/USD rate locked into a USD-priced challenge, if any."""
-    if required.extra is None:
+    if required.extra is None or required.extra.kasUsdRate is None:
         return None
     try:
         rate = Decimal(required.extra.kasUsdRate)
@@ -2428,7 +2428,8 @@ async def _pay_with_exact_v2(
 # ---------------------------------------------------------------- prepaid credit (CONTRACT v2.11)
 #
 # A buyer deposits once with an ordinary kaspa-exact-v1 split payment (output 0 merchant, output 1 treasury, fee
-# max(1.5 %, 0.2 KAS), total >= 0.6 KAS; app/prepaid.py) and is credited the merchant share. Later calls carry
+# max(fee-version rate, 0.2 KAS): 1.0 % at fee version 2, legacy 1.5 % at v1; total >= 0.6 KAS; app/prepaid.py)
+# and is credited the merchant share. Later calls carry
 # `X-KasGate-Prepaid: Base64(JSON{nonce, signature})`, where `signature` signs the debit challenge minted by
 # POST /v1/prepaid/challenge (build_prepaid_debit_message: domain, payer, merchant, method, path + query, body hash,
 # amount, nonce, expiry). The gateway rebuilds that message from the stored challenge AND the request it is actually

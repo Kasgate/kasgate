@@ -1,6 +1,7 @@
 """Verification of the buyer's single atomic 2-output Kaspa L1 transaction (read-only; nothing is submitted).
 
-Output 2 (the protocol fee) must be an accepted output of `tx_id` paying the treasury EXACTLY `protocol_fee_sompi`.
+Output 2 (the protocol fee) must be an accepted output of `tx_id` paying the treasury EXACTLY `protocol_fee_sompi` (no
+Output 2 exists when `protocol_fee_sompi` is 0, the KasGate Pay 0% launch tier).
 Output 1 (the swap input) must be an output of `tx_id` paying the provider's deposit address EXACTLY
 `swap_input_sompi`; when the provider has already swept its deposit (the UTXO is spent), the provider's report stands
 in for it ONLY if it is bound to this very transaction: the provider reports the deposit as confirmed (status
@@ -84,15 +85,18 @@ class NodeBuyerTxVerifier:
         deposit_confirmed_by_provider: bool,
         provider_payin_txid: str | None,
     ) -> None:
-        fee_outputs = await self._amounts(treasury_address, tx_id)
-        if not fee_outputs:
-            raise PaymentVerificationError(
-                "payment_not_found", f"{tx_id} has no accepted output to the KasGate treasury yet; retry shortly"
-            )
-        if protocol_fee_sompi not in fee_outputs:
-            raise PaymentVerificationError(
-                "invalid_payment", f"{tx_id} does not pay the treasury exactly {protocol_fee_sompi} sompi"
-            )
+        # KasGate Pay 0% launch tier: no Output 2 exists, so there is no treasury output to check. The deposit
+        # binding below (deposit output of tx_id, or the provider's payinHash == tx_id) still applies.
+        if protocol_fee_sompi > 0:
+            fee_outputs = await self._amounts(treasury_address, tx_id)
+            if not fee_outputs:
+                raise PaymentVerificationError(
+                    "payment_not_found", f"{tx_id} has no accepted output to the KasGate treasury yet; retry shortly"
+                )
+            if protocol_fee_sompi not in fee_outputs:
+                raise PaymentVerificationError(
+                    "invalid_payment", f"{tx_id} does not pay the treasury exactly {protocol_fee_sompi} sompi"
+                )
         deposit_outputs = await self._amounts(deposit_address, tx_id)
         if deposit_outputs:
             if swap_input_sompi not in deposit_outputs:

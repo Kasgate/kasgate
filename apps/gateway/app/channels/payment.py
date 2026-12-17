@@ -20,6 +20,7 @@ from app.channels.voucher import (
     close_fee,
     voucher_digest,
 )
+from app.fees import MIN_VAULT_CLOSE_SOMPI
 
 MAX_HEADER_LENGTH: Final = 1024
 _STRICT = ConfigDict(strict=True, frozen=True, extra="forbid")
@@ -120,5 +121,5 @@ def check_voucher(
         settled_sompi=voucher.settled_sompi,
         sig=voucher.sig,
         fee_at_close_sompi=fee,
-        closable=closable(voucher.settled_sompi),
+        closable=voucher.settled_sompi >= MIN_VAULT_CLOSE_SOMPI and closable(voucher.settled_sompi),
     )

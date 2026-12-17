@@ -84,6 +84,7 @@ from app.config import (
     get_settings,
 )
 from app.exact_v2 import ExactV2Verification, verify_exact_v2
+from app.fees import X402_FEE_BPS_V2
 from app.kaspa_types import TX_ID_RE
 from app.payments import PaymentVerificationError as PaymentVerificationError
 from app.payments import PayoutSighting
@@ -286,9 +287,12 @@ def _has_prefix(address: str, prefix: str) -> bool:
     return address.strip().lower().startswith(f"{prefix}:")
 
 
-def minimum_fee_sompi(total_sompi: int, min_output_sompi: int) -> int:
-    """CONTRACT v2.1 floor for Output 1: ``max(ceil(total * 150 / 10_000), MIN_OUTPUT_SOMPI)``."""
-    percentage = -(-total_sompi * PLATFORM_FEE_BPS // BPS_DENOMINATOR)
+def minimum_fee_sompi(total_sompi: int, min_output_sompi: int, fee_bps: int = PLATFORM_FEE_BPS) -> int:
+    """CONTRACT v2.1 floor for Output 1: ``max(ceil(total * fee_bps / 10_000), MIN_OUTPUT_SOMPI)``.
+
+    ``fee_bps`` is the challenge's fee-version rate: 150 (legacy v1, the default) or 100 (fee version 2).
+    """
+    percentage = -(-total_sompi * fee_bps // BPS_DENOMINATOR)
     return max(percentage, min_output_sompi)
 
 
@@ -342,11 +346,12 @@ def check_k402_outputs(tx_id: str, outputs: OutputMap, offer: K402UtxoOffer, min
             "invalid_fee_split", f"merchant output must be exactly {expected_merchant} sompi, got {merchant_value}"
         )
     total = merchant_value + fee_value
-    minimum_fee = minimum_fee_sompi(total, min_output_sompi)
+    # The offer's exact fee was checked above; this floor uses the lowest live rate (fee version 2, 1.0 %).
+    minimum_fee = minimum_fee_sompi(total, min_output_sompi, X402_FEE_BPS_V2)
     if fee_value < minimum_fee:
         raise PaymentVerificationError(
             "invalid_fee_split",
-            f"treasury output {fee_value} is below max(ceil(1.5%), MIN_OUTPUT_SOMPI) of the total ({minimum_fee})",
+            f"treasury output {fee_value} is below max(ceil(1.0%), MIN_OUTPUT_SOMPI) of the total ({minimum_fee})",
         )
     if merchant_value < 2 * min_output_sompi:
         raise PaymentVerificationError(
@@ -1329,11 +1334,12 @@ class KaspaEngine:
             raise PaymentVerificationError(
                 "underpaid", f"payment total {total} does not equal required amount {required.amount}"
             )
-        minimum_fee = minimum_fee_sompi(total, floor)
+        minimum_fee = minimum_fee_sompi(total, floor, required.fee_bps)
         if fee_out.value < minimum_fee:
             raise PaymentVerificationError(
                 "invalid_fee_split",
-                f"platform fee {fee_out.value} is below max(ceil(1.5%), MIN_OUTPUT_SOMPI) of the payment total "
+                f"platform fee {fee_out.value} is below max(ceil({required.fee_bps / 100}%), MIN_OUTPUT_SOMPI) of the "
+                "payment total "
                 f"({minimum_fee})",
             )
         merchant_floor = 2 * floor

@@ -75,10 +75,16 @@ def sompi_to_kas(sompi: int) -> Decimal:
 
 
 def protocol_fee_sompi(swap_input_sompi: int, fee_bps: int, fee_min_sompi: int) -> int:
-    """Output 2: `max(ceil(X * PLATFORM_FEE_BPS / 10_000), PLATFORM_FEE_MIN_SOMPI)` (exact integer ceiling)."""
+    """Output 2: exactly `ceil(X * PLATFORM_FEE_BPS / 10_000)` when that reaches PLATFORM_FEE_MIN_SOMPI (from 26.67 KAS
+    at 75 bps with the 0.2 KAS floor); otherwise the KasGate Pay fee is waived: exactly 0 and the settlement has no
+    Output 2 at all (also when `fee_bps == 0`, the testnet-10 launch tier).
+    """
     if swap_input_sompi <= 0:
         raise ValueError("swap_input_sompi must be positive")
-    return max((swap_input_sompi * fee_bps + BPS - 1) // BPS, fee_min_sompi)
+    if fee_bps == 0:
+        return 0
+    pct = (swap_input_sompi * fee_bps + BPS - 1) // BPS
+    return pct if pct >= fee_min_sompi else 0
 
 
 class SwapError(Exception):
@@ -185,7 +191,7 @@ class SwapQuote(_Frozen):
     rail: StablecoinRail
     merchant_payout_usd: Decimal
     swap_input_sompi: int = Field(gt=0)
-    protocol_fee_sompi: int = Field(gt=0)
+    protocol_fee_sompi: int = Field(ge=0)
     total_buyer_sompi: int = Field(gt=0)
     implied_kas_usd: Decimal
     oracle_kas_usd: Decimal

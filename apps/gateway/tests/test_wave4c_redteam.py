@@ -402,7 +402,7 @@ async def test_l1_output_tampering_fails_closed(outputs: list[tuple[str, int]], 
     assert not proof.verified and proof.failure_reason == reason
 
 
-async def test_l1_treasury_as_deposit_and_fee_below_the_protocol_floor_fail_before_any_lookup() -> None:
+async def test_l1_treasury_as_deposit_fails_before_any_lookup_and_a_low_quoted_fee_is_checked_as_is() -> None:
     lookup = FakeLookup(_record([(L1_TREASURY, SWAP + FEE)]))
     verifier = KaspaL1SettlementVerifier(lookup)
     same = await verifier.verify(
@@ -419,8 +419,10 @@ async def test_l1_treasury_as_deposit_and_fee_below_the_protocol_floor_fail_befo
         expected_swap_input_sompi=SWAP,
         expected_protocol_fee_sompi=FEE - 1,
     )
-    assert cheap.failure_reason == "fee_below_protocol_minimum"
-    assert lookup.calls == 0
+    # Fee schedule v2: a quoted fee below the legacy floor is checked as-is, so the lookup runs and the record
+    # (treasury output only) fails on the missing swap output.
+    assert cheap.failure_reason == "missing_swap_output"
+    assert lookup.calls == 1
 
 
 def test_refund_address_cannot_be_the_treasury_or_the_deposit() -> None:

@@ -613,7 +613,7 @@ class StablecoinCheckout(BaseModel):
     deposit_address: str
     swap_input_sompi: int = Field(ge=1)
     treasury_address: str
-    protocol_fee_sompi: int = Field(ge=1)
+    protocol_fee_sompi: int = Field(ge=0)
     total_buyer_sompi: int = Field(ge=1)
     outputs: list[StablecoinCheckoutOutput]
     buyer_refund_address: str
@@ -672,6 +672,10 @@ class PaySession(BaseModel):
     rate_lock_seconds: int | None = None
     receipt_id: str | None = None
     platform_fee_sompi: int | None = None
+    # Fee schedule v2: the Pay rate applied (75 bps default, 0 = launch tier) and the route: direct L1 at >= 26.67 KAS,
+    # vault / voucher below it (app.fees). None on sessions stored before this release.
+    platform_fee_bps: int | None = None
+    settlement_route: Literal["direct_l1", "vault_voucher"] | None = None
     platform_fee_kas: str | None = None
     platform_fee_usd: str | None = None
     net_settlement_sompi: int | None = None
@@ -1078,8 +1082,14 @@ def stablecoin_checkout_block(out: StablecoinSettlementOut) -> StablecoinCheckou
             StablecoinCheckoutOutput(
                 role="swap_deposit", address=out.swap_deposit_address, amount_sompi=out.swap_input_sompi
             ),
-            StablecoinCheckoutOutput(
-                role="protocol_fee", address=out.treasury_address, amount_sompi=out.protocol_fee_sompi
+            *(
+                [
+                    StablecoinCheckoutOutput(
+                        role="protocol_fee", address=out.treasury_address, amount_sompi=out.protocol_fee_sompi
+                    )
+                ]
+                if out.protocol_fee_sompi > 0
+                else []
             ),
         ],
         buyer_refund_address=out.buyer_refund_address,

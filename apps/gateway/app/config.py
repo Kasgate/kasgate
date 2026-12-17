@@ -19,15 +19,16 @@ KaspaNetwork = Literal["kaspa:testnet-10", "kaspa:mainnet"]
 
 SOMPI_PER_KAS: int = 100_000_000
 PLATFORM_FEE_BPS: int = 150
+"""Legacy 402 v1 rate (fee version 1, testnet-10 only; see app.fees). KasGate Pay uses PAY_FEE_BPS_DEFAULT."""
 BPS_DENOMINATOR: int = 10_000
 X402_VERSION: int = 2
 X402_SCHEME: str = "kaspa-exact-v1"
 X402_ASSET: str = "KAS"
 DEFAULT_MIN_OUTPUT_SOMPI: int = 20_000_000
-# KasGate Pay platform-fee defaults (PLATFORM_FEE_BPS / PLATFORM_FEE_MIN_SOMPI env): 150 bps and 0.2 KAS, the same
-# numbers as the k402 v1 contract. They configure KasGate Pay ONLY: the 402 proxy wire contract stays fixed at
-# max(ceil(1.5%), MIN_OUTPUT_SOMPI) (schemas.compute_fee_split, kaspa_engine.minimum_fee_sompi) because the buyer SDKs
-# validate the fee split of every 402 challenge against exactly that formula.
+# KasGate Pay platform-fee defaults (PLATFORM_FEE_BPS / PLATFORM_FEE_MIN_SOMPI env): 75 bps (0.75 %) and 0.2 KAS.
+# PLATFORM_FEE_BPS=0 is the testnet-10 launch tier (zero fee, no fee output). They configure KasGate Pay ONLY: the 402
+# proxy rate is the fee version negotiated per request (app.fees: v2 100 bps, legacy v1 150 bps on testnet-10 only).
+PAY_FEE_BPS_DEFAULT: int = 75
 PLATFORM_FEE_MIN_SOMPI: int = 20_000_000
 PLATFORM_FEE_BPS_MAX: int = 1_000
 PLATFORM_FEE_MIN_SOMPI_MAX: int = 10_000_000_000  # 100 KAS ceiling
@@ -86,11 +87,11 @@ class Settings(BaseSettings):
     kaspa_rpc_timeout_seconds: float = Field(default=10.0, gt=0, le=120)
     kasgate_treasury_address: str
     min_output_sompi: int = Field(default=DEFAULT_MIN_OUTPUT_SOMPI, ge=1)
-    # KasGate Pay fee: max(ceil(gross * PLATFORM_FEE_BPS / 10_000), PLATFORM_FEE_MIN_SOMPI), capped at the gross.
-    # Defaults (150 bps, 0.2 KAS) equal the k402 v1 contract values. These configure KasGate Pay ONLY: the 402 proxy
-    # wire contract stays fixed at 1.5% / MIN_OUTPUT_SOMPI (buyer SDKs validate every 402 fee split against it) until
-    # the SDKs support dynamic fee negotiation. PLATFORM_FEE_MIN_SOMPI must lie in [MIN_OUTPUT_SOMPI, 100 KAS].
-    platform_fee_bps: int = Field(default=PLATFORM_FEE_BPS, ge=0, le=PLATFORM_FEE_BPS_MAX)
+    # KasGate Pay fee: max(ceil(gross * PLATFORM_FEE_BPS / 10_000), PLATFORM_FEE_MIN_SOMPI), capped at the gross, and
+    # exactly 0 (no fee output) when PLATFORM_FEE_BPS=0 (the testnet-10 launch tier). Default 75 bps (0.75 %), 0.2 KAS.
+    # These configure KasGate Pay ONLY; the 402 proxy rate is the negotiated fee version (app.fees).
+    # PLATFORM_FEE_MIN_SOMPI must lie in [MIN_OUTPUT_SOMPI, 100 KAS].
+    platform_fee_bps: int = Field(default=PAY_FEE_BPS_DEFAULT, ge=0, le=PLATFORM_FEE_BPS_MAX)
     platform_fee_min_sompi: int = Field(default=PLATFORM_FEE_MIN_SOMPI, ge=0)
     encryption_key: str = Field(min_length=44, max_length=44)
     database_url: str

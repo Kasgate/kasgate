@@ -4,6 +4,24 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
 
 ## Unreleased
 
+### Changed: fee schedule v2 and the dual-rate 402 handshake (gateway, testnet-10; CONTRACT v2.15)
+
+- KasGate Pay: 0 % under 26.67 KAS, 0.75 % (75 bps, exact, no floor) from 26.67 KAS: below the 0.2 KAS minimum the fee is
+  waived with no treasury output (Pay orders and stablecoin settlements); direct L1 from 26.67 KAS. The testnet-10 launch tier sets
+  `PLATFORM_FEE_BPS=0`, which now means no fee and no treasury output (not the 0.2 KAS floor).
+- GateKeeper / HTTP 402: 1.0 % (100 bps) for clients that send `X-KasGate-Fee-Version: 2` on the probe and the paid
+  retry. Fee version 2 challenges carry `extra.feeVersion = 2` and `extra.feeBps = 100` and the response header
+  `X-KasGate-Fee-Version: 2`. Without the header (or with `1`) the gateway keeps the exact legacy 150 bps shape; any
+  other value is 400 `unsupported_fee_version`. Direct L1 from 20 KAS; smaller calls are cheaper through a vault.
+- The 1.5 % v1 fallback retires 2 weeks after the new SDKs are published on testnet-10: target **2026-12-31**.
+- **Mainnet Beta is fee version 2 only (1.0 %, no 1.5 % fallback)**: on `kaspa:mainnet` the gateway always issues fee
+  version 2 and refuses a challenge without it.
+- KasRelay: 1.5 % placeholder in the published schedule only (not billed).
+- Minimum fee output 0.2 KAS above 0 bps; minimum vault close 0.41 KAS (`closable`, `min_closable_settled_sompi` and the
+  `channel_price_sompi` floor). L1 network fees pass through at cost; the stablecoin swap spread is its own line
+  (`line_items` on quotes and settlements).
+- New `GET /v1/fees`. Migration `0026_stablecoin_fee_launch_tier` allows a zero protocol fee on stablecoin settlements.
+
 ### Changed: buyer SDK signs channel registration and checks the registration answer (Python, testnet-10)
 
 - `ChannelBuyer.open` and `register` send `buyer_sig` (BIP-340 over the `KasGate-Channel-Open-v1` digest of the open

@@ -175,8 +175,8 @@ def _router(
 # ---------------------------------------------------------------- atomic 2-output math (buyer pays all)
 
 
-def test_protocol_fee_is_150_bps_with_a_0_2_kas_floor_and_exact_integer_ceiling() -> None:
-    assert protocol_fee_sompi(1_000_000_000, 150, 20_000_000) == 20_000_000  # 1.5% of 10 KAS < 0.2 KAS floor
+def test_protocol_fee_is_exact_bps_waived_below_the_0_2_kas_minimum() -> None:
+    assert protocol_fee_sompi(1_000_000_000, 150, 20_000_000) == 0  # 1.5% of 10 KAS < 0.2 KAS: waived
     assert protocol_fee_sompi(2_000_000_000, 150, 20_000_000) == 30_000_000  # exact
     assert protocol_fee_sompi(2_000_000_001, 150, 20_000_000) == 30_000_001  # ceil(30_000_000.015)
     assert protocol_fee_sompi(10**17 + 1, 150, 20_000_000) == (10**17 * 150 + 150 + 9_999) // 10_000
@@ -189,7 +189,7 @@ async def test_quote_split_is_two_exact_outputs_and_the_merchant_receives_exactl
     quote = await _router(provider).quote(StablecoinRail.BASE_USDC, Decimal("10.00"))
     assert quote.merchant_payout_usd == Decimal("10.00")
     assert quote.swap_input_sompi == 8_040_201_006
-    assert quote.protocol_fee_sompi == (8_040_201_006 * 150 + 9_999) // 10_000 == 120_603_016
+    assert quote.protocol_fee_sompi == (8_040_201_006 * 75 + 9_999) // 10_000 == 60_301_508  # Pay default 0.75 %
     assert quote.total_buyer_sompi == quote.swap_input_sompi + quote.protocol_fee_sompi
     assert quote.treasury_address == TREASURY
     assert quote.partner_commission_bps == 0
@@ -896,7 +896,7 @@ async def test_end_to_end_three_hash_settlement(
     assert created.status_code == 201, created.text
     data = created.json()
     x, fee = data["swap_input_sompi"], data["protocol_fee_sompi"]
-    assert fee == max((x * 150 + 9_999) // 10_000, 20_000_000)
+    assert fee == (x * 75 + 9_999) // 10_000 >= 20_000_000  # exact 0.75 % from 26.67 KAS
     assert data["total_buyer_sompi"] == x + fee
     assert data["merchant_payout_usd"] == "10.000000" and data["status"] == "waiting"
     assert data["outputs"] == [

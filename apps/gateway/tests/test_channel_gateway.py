@@ -21,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import app.channel_gateway as channel_gateway
 from app.bip340 import public_key_from_secret, sign_schnorr
-from app.channel_gateway import SqlChannelStore, min_closable_settled_sompi, webhook_hook
+from app.channel_gateway import SqlChannelStore, min_closable_settled_sompi, vault_closable, webhook_hook
 from app.channels import MAX_MINER_FEE_SOMPI, ChannelError, VerifiedOpen, closable, close_fee
 from app.channels.voucher import ChannelNetwork, voucher_digest
 from app.config import get_settings
@@ -720,7 +720,7 @@ async def test_merchant_api_keeps_open_snapshots_after_payout_change(
         assert (await session.get(Merchant, seeded.merchant_id)).kaspa_address == new_address
 
 
-async def test_closable_flips_at_point_four_kas(
+async def test_closable_flips_at_the_minimum_vault_close(
     client: httpx.AsyncClient,
     sessionmaker: async_sessionmaker[AsyncSession],
     channels_on: None,
@@ -730,7 +730,8 @@ async def test_closable_flips_at_point_four_kas(
     )
     await insert_channel(sessionmaker, seed, price=20_000_000)
     auth = bearer(seed.api_key)
-    for sequence, expect_closable in ((1, False), (2, True)):
+    # 0.4 KAS is closable on chain, but the gateway reports closable from the 0.41 KAS minimum vault close.
+    for sequence, expect_closable in ((1, False), (2, False), (3, True)):
         response = await client.get("/p/cheap", headers=voucher_header(sequence, sequence * 20_000_000))
         assert response.status_code == 200
         (item,) = (await client.get("/v1/merchant/channels", headers=auth)).json()
@@ -854,7 +855,9 @@ async def test_endpoint_off_with_global_on_can_be_toggled(
 async def test_min_closable_settled_is_derived_from_close_fee() -> None:
     threshold = min_closable_settled_sompi()
     assert threshold > 0
-    assert not closable(threshold - 1)
+    assert threshold == 41_000_000  # the 0.41 KAS minimum vault close (fee schedule v2)
+    assert not vault_closable(threshold - 1)
+    assert vault_closable(threshold)
     assert closable(threshold)
     assert close_fee(threshold) == close_fee(0) or closable(threshold)
 

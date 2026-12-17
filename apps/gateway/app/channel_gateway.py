@@ -40,6 +40,7 @@ from app.channels import (
 from app.channels.voucher import MAX_SCRIPT_INT
 from app.config import get_settings
 from app.deps import PaymentVerifier, get_db_session, get_engine, get_redis
+from app.fees import MIN_VAULT_CLOSE_SOMPI
 from app.models import Channel, ChannelStatus, Endpoint, Merchant, PriceCurrency
 from app.payments import PaymentVerificationError
 from app.private_hd import (
@@ -180,7 +181,18 @@ def channels_accepted_on(endpoint: Endpoint) -> bool:
     return channels_enabled() and endpoint.channels_enabled
 
 
+def vault_closable(settled_sompi: int) -> bool:
+    """The contract rule (`closable`) AND the fee-schedule minimum vault close (0.41 KAS, app.fees)."""
+    return settled_sompi >= MIN_VAULT_CLOSE_SOMPI and closable(settled_sompi)
+
+
 def min_closable_settled_sompi() -> int:
+    """Smallest settled_sompi the gateway reports as closable: the contract minimum derived from `close_fee` (0.4 KAS
+    under the current floor), raised to the fee-schedule minimum vault close (0.41 KAS)."""
+    return max(_contract_min_closable_settled_sompi(), MIN_VAULT_CLOSE_SOMPI)
+
+
+def _contract_min_closable_settled_sompi() -> int:
     """Smallest settled_sompi for which `closable` is true, derived from `close_fee` (not a literal 0.4 KAS)."""
     fee_floor = close_fee(0)
     lo, hi = fee_floor, fee_floor * 4
@@ -552,7 +564,7 @@ def channel_read(channel: Channel, deadline: CloseBy | None) -> ChannelRead:
         last_sequence=channel.last_sequence,
         last_settled_sompi=channel.last_settled_sompi,
         close_fee_sompi=close_fee(channel.last_settled_sompi),
-        closable=closable(channel.last_settled_sompi),
+        closable=vault_closable(channel.last_settled_sompi),
         min_closable_settled_sompi=min_closable_settled_sompi(),
         open_daa=channel.open_daa,
         timeout_daa=channel.timeout_daa,

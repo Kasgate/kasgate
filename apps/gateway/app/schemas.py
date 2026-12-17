@@ -33,6 +33,15 @@ from app.config import (
     KaspaNetwork,
     get_settings,
 )
+from app.fees import (
+    FEE_VERSION_V1,
+    FEE_VERSION_V2,
+    X402_FEE_BPS_MAX,
+    X402_FEE_BPS_V1,
+    X402_FEE_BPS_V2,
+    current_fee_version,
+    x402_fee_bps,
+)
 from app.kaspa_types import KASPA_ADDRESS_RE as KASPA_ADDRESS_RE
 from app.kaspa_types import MAX_SOMPI as MAX_SOMPI
 from app.kaspa_types import SOMPI_STR_RE as SOMPI_STR_RE
@@ -151,8 +160,13 @@ class FeeSplit(BaseModel):
     fee_sompi: int
 
 
-def compute_fee_split(total_sompi: int, min_output_sompi: int | None = None) -> FeeSplit:
-    """Output 1 (treasury) fee = max(ceil(total * 150 / 10_000), MIN_OUTPUT_SOMPI); Output 0 (merchant) = total - fee.
+def compute_fee_split(
+    total_sompi: int, min_output_sompi: int | None = None, fee_bps: int = PLATFORM_FEE_BPS
+) -> FeeSplit:
+    """Output 1 (treasury) fee = max(ceil(total * fee_bps / 10_000), MIN_OUTPUT_SOMPI); Output 0 = total - fee.
+
+    `fee_bps` is the 402 fee-version rate (app.fees): 150 for the legacy v1 challenge (the default, so existing
+    callers keep the v1 split), 100 for fee version 2.
 
     The fee never drops below the KIP-9 output floor, so the treasury output is always relayable.
     Raises ValueError when the merchant output would fall below the floor.
@@ -160,7 +174,9 @@ def compute_fee_split(total_sompi: int, min_output_sompi: int | None = None) -> 
     floor = get_settings().min_output_sompi if min_output_sompi is None else min_output_sompi
     if total_sompi <= 0:
         raise ValueError("total_sompi must be positive")
-    pct_fee = (total_sompi * PLATFORM_FEE_BPS + BPS_DENOMINATOR - 1) // BPS_DENOMINATOR
+    if not 0 < fee_bps <= X402_FEE_BPS_MAX:
+        raise ValueError(f"fee_bps must be in 1..{X402_FEE_BPS_MAX}")
+    pct_fee = (total_sompi * fee_bps + BPS_DENOMINATOR - 1) // BPS_DENOMINATOR
     fee = max(pct_fee, floor)
     merchant = total_sompi - fee
     if merchant < 2 * floor:
@@ -187,22 +203,22 @@ def check_on_chain_price(price_sompi: int) -> None:
     compute_fee_split(price_sompi)
 
 
-MIN_CHANNEL_PRICE_SOMPI: Final = 40_000_000
-"""Channel red-team ruling 3: smallest channel_price_sompi (0.4 KAS, the smallest closable settled amount, i.e.
+MIN_CHANNEL_PRICE_SOMPI: Final = 41_000_000
+"""Channel red-team ruling 3: smallest channel_price_sompi (0.41 KAS, the fee-schedule minimum vault close, i.e.
 `app.channel_gateway.min_closable_settled_sompi()`), so the first voucher on any channel can already be closed."""
 
 
 def _channel_price_floor(value: int) -> int:
     if value < MIN_CHANNEL_PRICE_SOMPI:
         raise ValueError(
-            f"channel_price_sompi must be at least {MIN_CHANNEL_PRICE_SOMPI} sompi (0.4 KAS, the smallest closable "
+            f"channel_price_sompi must be at least {MIN_CHANNEL_PRICE_SOMPI} sompi (0.41 KAS, the minimum vault close "
             "settled amount), so the first voucher on a channel can be closed"
         )
     return value
 
 
 ChannelPriceSompi = Annotated[StrictInt, Field(le=MAX_SOMPI), AfterValidator(_channel_price_floor)]
-"""channel_price_sompi on endpoint create and update: a strict JSON integer (no string, float or bool) >= 0.4 KAS."""
+"""channel_price_sompi on endpoint create and update: a strict JSON integer (no string, float or bool) >= 0.41 KAS."""
 
 
 def check_channel_price_sompi(
@@ -515,20 +531,44 @@ class PlatformFee(StrictModel):
 
 
 class PaymentRequiredExtra(StrictModel):
-    """Scheme-specific quote metadata locked into the challenge. Present on USD-priced quotes only."""
+    """Scheme-specific metadata locked into the challenge.
+
+    `kasUsdRate` / `quotedAt`: USD-priced quotes only (both or neither). `feeVersion` / `feeBps`: fee version 2
+    challenges only (both or neither; app.fees). A legacy v1 challenge on a KAS-priced endpoint has no `extra`.
+    """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    kasUsdRate: Annotated[str, Field(pattern=r"^[0-9]+(?:\.[0-9]+)?$")]
-    quotedAt: datetime
+    kasUsdRate: Annotated[str, Field(pattern=r"^[0-9]+(?:\.[0-9]+)?$")] | None = None
+    quotedAt: datetime | None = None
+    feeVersion: Literal[2] | None = None
+    feeBps: Annotated[int, Field(ge=0, le=X402_FEE_BPS_MAX)] | None = None
 
     @field_validator("kasUsdRate")
     @classmethod
-    def _rate(cls, v: str) -> str:
+    def _rate(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
         rate = Decimal(v)
         if not rate.is_finite() or rate <= 0:
             raise ValueError("kasUsdRate must be a positive finite decimal string")
         return format(rate, "f")
+
+    @model_validator(mode="after")
+    def _pairs(self) -> Self:
+        if (self.kasUsdRate is None) != (self.quotedAt is None):
+            raise ValueError("kasUsdRate and quotedAt go together")
+        if (self.feeVersion is None) != (self.feeBps is None):
+            raise ValueError("feeVersion and feeBps go together")
+        if self.kasUsdRate is None and self.feeVersion is None:
+            raise ValueError("extra must carry a USD quote or a fee version")
+        return self
+
+    @model_serializer(mode="wrap")
+    def _omit_absent(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        # Absent pairs are omitted on the wire, so a v1 USD quote keeps its exact legacy shape.
+        data: dict[str, Any] = handler(self)
+        return {key: value for key, value in data.items() if value is not None}
 
 
 class PaymentRequired(X402Header):
@@ -554,7 +594,9 @@ class PaymentRequired(X402Header):
     def _check_split(self) -> Self:
         for addr in (self.payTo, self.platformFee.feeTo):
             validate_kaspa_address(addr, self.network)
-        split = compute_fee_split(int(self.amount))
+        if self.network == "kaspa:mainnet" and self.fee_version != FEE_VERSION_V2:
+            raise ValueError("mainnet challenges are fee version 2 only (no 150 bps fallback)")
+        split = compute_fee_split(int(self.amount), fee_bps=self.fee_bps)
         if int(self.platformFee.feeAmount) != split.fee_sompi:
             raise ValueError(f"platformFee.feeAmount must be {split.fee_sompi} for amount {self.amount}")
         return self
@@ -570,6 +612,18 @@ class PaymentRequired(X402Header):
         if isinstance(data, dict) and "accepts" in data:
             return cls.model_validate(PaymentRequiredEnvelope.model_validate(data).v1_terms().model_dump())
         return cls.model_validate(data)
+
+    @property
+    def fee_version(self) -> int:
+        """2 when the challenge carries `extra.feeVersion`, else the legacy 1."""
+        return FEE_VERSION_V2 if self.extra is not None and self.extra.feeVersion == FEE_VERSION_V2 else FEE_VERSION_V1
+
+    @property
+    def fee_bps(self) -> int:
+        """The rate this challenge was priced at: `extra.feeBps` (fee version 2) or the legacy 150."""
+        if self.extra is not None and self.extra.feeVersion == FEE_VERSION_V2 and self.extra.feeBps is not None:
+            return self.extra.feeBps
+        return X402_FEE_BPS_V1
 
     @property
     def merchant_amount_sompi(self) -> int:
@@ -588,8 +642,18 @@ class PaymentRequired(X402Header):
         expires_at: datetime,
         extra: PaymentRequiredExtra | None = None,
     ) -> Self:
+        """Terms at the current request's fee version (app.fees): v2 adds `extra.feeVersion` / `extra.feeBps`."""
         settings = get_settings()
-        split = compute_fee_split(price_sompi)
+        version = current_fee_version()
+        fee_bps = x402_fee_bps(version)
+        if version == FEE_VERSION_V2:
+            update = {"feeVersion": FEE_VERSION_V2, "feeBps": fee_bps}
+            extra = (
+                PaymentRequiredExtra.model_validate(update)
+                if extra is None
+                else PaymentRequiredExtra.model_validate({**extra.model_dump(exclude_none=True), **update})
+            )
+        split = compute_fee_split(price_sompi, fee_bps=fee_bps)
         return cls(
             nonce=nonce,
             expiresAt=expires_at,
@@ -870,9 +934,10 @@ class K402UtxoOffer(StrictModel):
             raise ValueError(f"k402 network must be '{expected_network}' on this gateway")
         for address in (self.pay_to, self.facilitator_fee.to):
             validate_kaspa_address(address, settings.kaspa_network)
-        split = compute_fee_split(self.total_sompi)
-        if int(self.facilitator_fee.sompi) != split.fee_sompi:
-            raise ValueError(f"facilitator_fee.sompi must be {split.fee_sompi} for a {self.total_sompi} sompi total")
+        rates = (X402_FEE_BPS_V2,) if settings.kaspa_network == "kaspa:mainnet" else (X402_FEE_BPS_V1, X402_FEE_BPS_V2)
+        fees = [compute_fee_split(self.total_sompi, fee_bps=bps).fee_sompi for bps in rates]
+        if int(self.facilitator_fee.sompi) not in fees:
+            raise ValueError(f"facilitator_fee.sompi must be {fees[0]} for a {self.total_sompi} sompi total")
         if self.total_sompi < min_price_sompi():
             raise ValueError(f"offer total must be at least {min_price_sompi()} sompi")
         return self
@@ -905,11 +970,11 @@ class K402UtxoOffer(StrictModel):
         tag_sompi: int,
         description: str = "",
     ) -> Self:
-        """Offer for ``price_sompi + tag_sompi`` split exactly like a v1 challenge of that total."""
+        """Offer for ``price_sompi + tag_sompi`` split like a challenge of that total at the current fee version."""
         if not 0 <= tag_sompi < K402_TAG_SPACE:
             raise ValueError("tag_sompi is outside the k402 tag space")
         settings = get_settings()
-        split = compute_fee_split(price_sompi + tag_sompi)
+        split = compute_fee_split(price_sompi + tag_sompi, fee_bps=x402_fee_bps())
         return cls(
             network=k402_network_label(settings.kaspa_network),
             amount_sompi=str(split.merchant_sompi),
@@ -1262,7 +1327,7 @@ class EndpointCreate(StrictModel):
     """kasgate-channels-v1: opt this endpoint into covenant-channel payments (also requires CHANNELS_ENABLED)."""
     channel_price_sompi: ChannelPriceSompi | None = None
     """KasRelay P3 c2: optional lower voucher increment for channel payers; null = use price_sompi. A strict integer,
-    at least MIN_CHANNEL_PRICE_SOMPI (0.4 KAS)."""
+    at least MIN_CHANNEL_PRICE_SOMPI (0.41 KAS)."""
     free_trial_calls: FreeTrialCalls = 0
     """CONTRACT v2.12: unpaid calls each buyer key gets on this endpoint (0 = no free trial)."""
     trial_daily_cap: TrialDailyCap = TRIAL_DAILY_CAP_DEFAULT
@@ -1356,7 +1421,7 @@ class EndpointUpdate(StrictModel):
     """kasgate-channels-v1: opt in or out of covenant-channel payments for this endpoint."""
     channel_price_sompi: ChannelPriceSompi | None = None
     """KasRelay P3 c2: set or clear (null) the channel increment; already-open channels keep their snapshot. A strict
-    integer, at least MIN_CHANNEL_PRICE_SOMPI (0.4 KAS)."""
+    integer, at least MIN_CHANNEL_PRICE_SOMPI (0.41 KAS)."""
     free_trial_calls: FreeTrialCalls | None = None
     trial_daily_cap: TrialDailyCap | None = None
     prepaid_expiry_days: PrepaidExpiryDays | None = None
@@ -2787,6 +2852,49 @@ class StablecoinTxOutput(BaseModel):
     amount_sompi: int
 
 
+class FeeLineItem(BaseModel):
+    """One itemized line of a stablecoin quote / settlement.
+
+    The swap spread (provider rate vs the oracle, inside the `max_bps` buffer) is its own line, separate from the
+    KasGate fee; the Kaspa network fee is passed through at cost.
+    """
+
+    kind: Literal["swap_input", "swap_spread", "kasgate_fee", "network_fee"]
+    label: str
+    amount_sompi: int | None
+    bps: int | None = None
+    max_bps: int | None = None
+    included_in: Literal["swap_input"] | None = None
+    pass_through: bool = False
+
+
+def stablecoin_fee_lines(
+    *,
+    swap_input_sompi: int,
+    protocol_fee_sompi: int,
+    spread_bps: int,
+    max_spread_bps: int,
+    platform_fee_bps: int | None,
+) -> list[FeeLineItem]:
+    """Itemized lines: swap input, swap spread (included in the swap input), KasGate fee, network fee (at cost)."""
+    spread_sompi = swap_input_sompi * max(spread_bps, 0) // BPS_DENOMINATOR
+    return [
+        FeeLineItem(kind="swap_input", label="Swap input (paid to the swap provider)", amount_sompi=swap_input_sompi),
+        FeeLineItem(
+            kind="swap_spread",
+            label="Swap spread (provider rate vs market, within the buffer)",
+            amount_sompi=spread_sompi,
+            bps=spread_bps,
+            max_bps=max_spread_bps,
+            included_in="swap_input",
+        ),
+        FeeLineItem(kind="kasgate_fee", label="KasGate fee", amount_sompi=protocol_fee_sompi, bps=platform_fee_bps),
+        FeeLineItem(
+            kind="network_fee", label="Kaspa network fee (passed through at cost)", amount_sompi=None, pass_through=True
+        ),
+    ]
+
+
 class StablecoinQuoteOut(BaseModel):
     provider: str
     rail: StablecoinRailName
@@ -2805,6 +2913,7 @@ class StablecoinQuoteOut(BaseModel):
     max_amount_kas: str
     treasury_address: str
     valid_until: datetime
+    line_items: list[FeeLineItem] = Field(default_factory=list)
 
 
 class StablecoinSettlementOut(BaseModel):
@@ -2844,6 +2953,7 @@ class StablecoinSettlementOut(BaseModel):
     created_at: datetime
     updated_at: datetime
     settled_at: datetime | None
+    line_items: list[FeeLineItem] = Field(default_factory=list)
 
 
 class StablecoinConfigOut(BaseModel):
@@ -2856,6 +2966,7 @@ class StablecoinConfigOut(BaseModel):
     platform_fee_min_sompi: int
     partner_commission_bps: int = 0
     max_spread_bps: int
+    pay_direct_l1_min_sompi: int = 2_667_000_000
     beta_max_checkout_usd: str
     beta_daily_merchant_cap_usd: str
     beta_daily_global_cap_usd: str

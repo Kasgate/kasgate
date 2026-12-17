@@ -106,11 +106,11 @@ def _verify_signed(doc: dict[str, Any], digest: Any) -> bool:
 # ---------------------------------------------------------------- pure helpers
 
 
-def test_platform_fee_is_1_5_percent_with_a_0_2_kas_floor_capped_at_gross() -> None:
-    assert platform_fee_sompi(100 * 100_000_000) == 150_000_000
-    assert platform_fee_sompi(100 * 100_000_000 + 1) == 150_000_001  # ceil
-    assert platform_fee_sompi(5 * 100_000_000) == 20_000_000  # 0.075 KAS < 0.2 KAS floor
-    assert platform_fee_sompi(10_000_000) == 10_000_000  # never more than the gross
+def test_platform_fee_is_0_75_percent_and_waived_below_the_0_2_kas_minimum() -> None:
+    assert platform_fee_sompi(100 * 100_000_000) == 75_000_000
+    assert platform_fee_sompi(100 * 100_000_000 + 1) == 75_000_001  # ceil
+    assert platform_fee_sompi(5 * 100_000_000) == 0  # 0.0375 KAS < 0.2 KAS: waived, no fee output
+    assert platform_fee_sompi(10_000_000) == 0
     with pytest.raises(ValueError):
         platform_fee_sompi(0)
 
@@ -161,9 +161,9 @@ async def test_session_carries_order_fields_rate_lock_fees_and_is_persisted(
     assert (
         session["platform_fee_sompi"]
         == fee
-        == 150_000_000
-        + (session["quoted_sompi"] * 150 % 10_000 > 0)
-        + ((session["quoted_sompi"] - 10_000_000_000) * 150 // 10_000)
+        == 75_000_000
+        + (session["quoted_sompi"] * 75 % 10_000 > 0)
+        + ((session["quoted_sompi"] - 10_000_000_000) * 75 // 10_000)
     )
     assert session["net_settlement_sompi"] == session["quoted_sompi"] - fee
     assert Decimal(session["platform_fee_usd"]) + Decimal(session["net_settlement_usd"]) == Decimal("12.50")
