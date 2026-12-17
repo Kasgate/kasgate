@@ -135,9 +135,25 @@ export default function QuickstartPage() {
         runs on Kaspa testnet-10 with free test coins that have no value. KasGate has not had an independent security audit; do not use mainnet funds.
       </p>
       <p className="mt-3 text-sm text-zinc-400">
-        The platform fee is <span className="text-zinc-200">max(1.5%, 0.2 KAS)</span> per paid call, sent to the treasury in the same transaction as the merchant&apos;s share.
+        The platform fee is <span className="text-zinc-200">max(1.0%, 0.2 KAS)</span> per paid call, sent to the treasury in the same transaction as the merchant&apos;s share.
         The minimum price is <span className="text-zinc-200">0.6 KAS</span>. KasGate never holds your funds.
       </p>
+      <ul className="mt-3 list-disc space-y-1 pl-5 text-sm text-zinc-400" data-fee-schedule="">
+        <li>
+          <span className="text-zinc-200">Paid API calls (HTTP 402):</span> 1.0%. Calls of 20 KAS or more settle directly on L1; smaller calls are
+          cheaper through prepaid credit or a payment channel.
+        </li>
+        <li>
+          <span className="text-zinc-200">KasGate Pay:</span> 0% under 26.67 KAS, 0.75% from 26.67 KAS (0% during the testnet-10 launch). Payments of 26.67 KAS or more settle directly on L1.
+        </li>
+        <li>
+          <span className="text-zinc-200">KasRelay:</span> 1.5% (coming soon).
+        </li>
+        <li>
+          Minimum fee for paid API calls 0.2 KAS. Minimum channel close 0.41 KAS. Kaspa network fees are passed through at cost, and a stablecoin
+          swap spread is shown as its own line.
+        </li>
+      </ul>
       <nav aria-label="Tracks" className="mt-6 flex flex-wrap gap-3">
         <a href="#sellers" className="btn-primary px-5 py-2.5">
           Sell your API
@@ -171,7 +187,7 @@ export default function QuickstartPage() {
                 upstream header keeps your own API key out of buyers&apos; hands.
               </li>
               <li>
-                <strong className="text-zinc-200">Price per call</strong>: in KAS (or USD), at least 0.6 KAS for an on-chain payment. The fee is max(1.5%, 0.2 KAS) of the price
+                <strong className="text-zinc-200">Price per call</strong>: in KAS (or USD), at least 0.6 KAS for an on-chain payment. The fee is max(1.0%, 0.2 KAS) of the price
                 and the rest is yours.
               </li>
               <li>
@@ -274,7 +290,7 @@ export default function QuickstartPage() {
         <h2 className="text-lg font-semibold text-zinc-100">Good to know</h2>
         <ul className="mt-3 list-disc space-y-1.5 pl-5">
           <li>Testnet-10 only for now: network <Code>kaspa:testnet-10</Code>, addresses starting with <Code>kaspatest:</Code>. Mainnet is not launched.</li>
-          <li>Fee: max(1.5%, 0.2 KAS) per paid call. Minimum price 0.6 KAS. Prepaid credit allows smaller prices; see the SDK README.</li>
+          <li>Fee: max(1.0%, 0.2 KAS) per paid call. Minimum price 0.6 KAS. Prepaid credit allows smaller prices; see the SDK README.</li>
           <li>
             More: <TextLink href="/beta">beta guide</TextLink>, <TextLink href="/directory">directory</TextLink>,{" "}
             <Ext href={`${GITHUB_REPO_URL}/issues/new?template=bug_report.yml`}>report a bug</Ext>.

@@ -23,7 +23,7 @@ export function closableLabel(status: ChannelStatusName, closable: boolean): str
   return closable ? "Closable now" : "Not yet closable";
 }
 
-/** Threshold shown next to closable, e.g. "closable from 0.4 KAS". */
+/** Threshold shown next to closable, e.g. "closable from 0.41 KAS". */
 export function closableFromLabel(minClosableSettledSompi: string | bigint): string {
   return `closable from ${formatKas(minClosableSettledSompi, 1)} KAS`;
 }

@@ -49,7 +49,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
   var SWAP_STEPS = ["Waiting for payment", "Confirming on Kaspa", "Exchanging", "Sending payout", "Finished"];
   var HOLD_STATUSES = ["verifying", "hold"];
   var BETA_DEFAULT = { checkout: "250", merchant: "2500", global: "10000" };
-  var FEE_BPS_DEFAULT = 150;
+  var FEE_BPS_DEFAULT = 75;
   var FEE_MIN_DEFAULT = "20000000";
   var MOCK_SPREAD_BPS = 50;
   var UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -283,13 +283,12 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     var frac = s.slice(s.length - 8).replace(/0+$/, "");
     return (neg ? "-" : "") + s.slice(0, s.length - 8) + (frac ? "." + frac : "");
   }
-  /** Platform fee: max(ceil(1.5%), 0.2 KAS) of the KAS amount, never above it. */
+  /** Fallback platform fee when the session has none: 0% under 26.67 KAS, ceil(0.75%) from 26.67 KAS. */
   function platformFee(gross) {
     if (gross <= BigInt(0)) return BigInt(0);
-    var pct = (gross * BigInt(15) + BigInt(999)) / BigInt(1000);
-    var min = BigInt(20000000);
-    var fee = pct > min ? pct : min;
-    return fee > gross ? gross : fee;
+    var pct = (gross * BigInt(FEE_BPS_DEFAULT) + BigInt(9999)) / BigInt(10000);
+    if (pct < BigInt(20000000)) return BigInt(0); // waived under 26.67 KAS (below the 0.2 KAS minimum)
+    return pct > gross ? gross : pct;
   }
   function pickStr(v, re) { return typeof v === "string" && re.test(v) ? v : null; }
   /**
@@ -880,8 +879,9 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
   }
   /** Output 2: max(ceil(X * bps / 10000), min) (app.swap.types.protocol_fee_sompi). */
   function stableFee(x, bps, min) {
+    if (Number(bps) === 0) return BigInt(0); // launch tier: no Output 2
     var pct = (x * BigInt(bps) + BigInt(9999)) / BigInt(10000);
-    return pct > min ? pct : min;
+    return pct >= min ? pct : BigInt(0); // waived below the minimum: no Output 2
   }
   function kasTestAddr(a) { return typeof a === "string" && validateAddress("kas:kaspa", a.toLowerCase()); }
   /** Buyer-owned refund address: a checksummed kaspatest: address, never the treasury or the swap deposit address. */
@@ -984,10 +984,11 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     if (x === null || f === null || t === null || x <= BigInt(0) || x + f !== t) return null;
     if (!kasTestAddr(d.swap_deposit_address) || !kasTestAddr(d.treasury_address) || d.swap_deposit_address.toLowerCase() === d.treasury_address.toLowerCase()) return null;
     if (d.outputs !== undefined) {
-      if (!Array.isArray(d.outputs) || d.outputs.length !== 2) return null;
+      // Two outputs, or only the swap deposit when the protocol fee is 0 (testnet-10 launch tier).
+      if (!Array.isArray(d.outputs) || d.outputs.length !== (f === BigInt(0) ? 1 : 2)) return null;
       var o1 = d.outputs[0], o2 = d.outputs[1];
-      if (!o1 || !o2 || o1.role !== "swap_deposit" || o2.role !== "protocol_fee") return null;
-      if (o1.address !== d.swap_deposit_address || o2.address !== d.treasury_address || sompiOf(o1.amount_sompi) !== x || sompiOf(o2.amount_sompi) !== f) return null;
+      if (!o1 || o1.role !== "swap_deposit" || o1.address !== d.swap_deposit_address || sompiOf(o1.amount_sompi) !== x) return null;
+      if (f > BigInt(0) && (!o2 || o2.role !== "protocol_fee" || o2.address !== d.treasury_address || sompiOf(o2.amount_sompi) !== f)) return null;
     }
     function hx(v, re) { return v === null || v === undefined || (typeof v === "string" && re.test(v)); }
     if (!hx(d.buyer_kas_txid, /^[0-9a-f]{64}$/i) || !hx(d.swap_tx_hash, /^(0x)?[0-9a-f]{64}$/i) || !hx(d.merchant_stablecoin_tx_hash, /^(0x)?[0-9a-f]{64}$/i)) return null;
@@ -1210,10 +1211,10 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     var o2Amt = h("span", { className: "vw", "data-kasgate-output2-kas": "" });
     var o2Sompi = h("div", { className: "sub mono", "data-kasgate-output2-sompi": "" });
     var o2Title = h("span", { className: "kw", "data-kasgate-output2-title": "" });
-    /** "1.5%" / "0.2 KAS" from the gateway's /config (platform_fee_bps, platform_fee_min_sompi); defaults until it loads. */
+    /** "0.75%" / "0.2 KAS" from the gateway's /config (platform_fee_bps, platform_fee_min_sompi); defaults until it loads. */
     function feePctText() { var w = Math.floor(sc.feeBps / 100), f = sc.feeBps % 100; return w + (f ? "." + (f < 10 ? "0" : "") + String(f).replace(/0$/, "") : "") + "%"; }
     function feeMinText() { return sompiToKas(BigInt(sc.feeMin)).replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "") + " KAS"; }
-    function renderFeeTitle() { o2Title.textContent = "Output 2 \u00b7 KasGate protocol fee (max " + feePctText() + ", " + feeMinText() + ")"; }
+    function renderFeeTitle() { o2Title.textContent = sc.feeBps === 0 ? "Output 2 \u00b7 KasGate protocol fee (0%, launch tier)" : "Output 2 \u00b7 KasGate protocol fee (" + feePctText() + "; 0% while under the " + feeMinText() + " minimum)"; }
     var o2Addr = h("div", { className: "mono", "data-kasgate-output2-address": "" });
     var o2Copy = copyBtn("Copy KasGate treasury address", function () { return sc.settlement ? sc.settlement.treasury_address : sc.quote && sc.quote.treasury ? sc.quote.treasury : ""; });
     var totalAmt = h("span", { className: "vw tot", "data-kasgate-total-kas": "" });
@@ -1422,7 +1423,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
       rows.push(kvRow("Gross", "$" + r.gross_usd + " USD"));
       rows.push(kvRow("Paid in KAS", r.kas_amount + " KAS"));
       rows.push(kvRow("Spot rate", "1 KAS = $" + r.kas_usd_rate.replace(/(\.\d*?[1-9])0+$|\.0+$/, "$1")));
-      rows.push(kvRow("Platform fee (max 1.5%, 0.2 KAS)", r.platform_fee_kas + " KAS"));
+      rows.push(kvRow("Platform fee", r.platform_fee_kas + " KAS"));
       rows.push(kvRow("Net settlement", r.net_settlement_kas + " KAS"));
       rows.push(kvBlock("L1 kas_tx_id", r.kas_tx_id || "\u2014"));
       rows.push(kvBlock("Settlement hash" + (r.settlement_asset ? " (" + r.settlement_asset + " " + r.settlement_chain + ")" : ""), r.settlement_tx_hash || "\u2014",
@@ -1708,7 +1709,9 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
       o1Amt.textContent = sompiToKas(x) + " KAS";
       o1Sompi.textContent = groupInt(x) + " sompi";
       o2Amt.textContent = sompiToKas(f) + " KAS";
-      o2Sompi.textContent = groupInt(f) + " sompi \u00b7 " + (pct < BigInt(sc.feeMin) ? feeMinText() + " minimum" : feePctText() + " of output 1");
+      o2Sompi.textContent = groupInt(f) + " sompi \u00b7 " + (f === BigInt(0) ? "waived" : feePctText() + " of output 1");
+      var o2Box = breakdownCard.querySelector("[data-kasgate-output='2']");
+      if (o2Box) { if (f === BigInt(0)) o2Box.setAttribute("hidden", "hidden"); else o2Box.removeAttribute("hidden"); }
       o1Addr.textContent = deposit || "Provider deposit address issued when you lock the quote";
       o2Addr.textContent = treasury || "KasGate treasury address issued by the live gateway quote";
       // Prose placeholders wrap at word boundaries; real addresses (no spaces) still break anywhere.
@@ -1717,7 +1720,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
       o1Copy.hidden = !deposit;
       o2Copy.hidden = !treasury;
       totalAmt.textContent = sompiToKas(t) + " KAS";
-      scBuyerNote.textContent = "Buyer pays all: put BOTH outputs in ONE Kaspa testnet-10 transaction. The merchant receives exactly $" + price.amount + " " + STABLE_RAILS[sc.rail].asset + "; the swap spread is inside output 1 and KasGate never holds either output.";
+      scBuyerNote.textContent = (f === BigInt(0) ? "Buyer pays all: send output 1 in ONE Kaspa testnet-10 transaction (no protocol fee on the launch tier)." : "Buyer pays all: put BOTH outputs in ONE Kaspa testnet-10 transaction.") + " The merchant receives exactly $" + price.amount + " " + STABLE_RAILS[sc.rail].asset + "; the swap spread (at most 2%) is inside output 1, the Kaspa network fee is paid at cost, and KasGate never holds either output.";
       sc.validUntil = validUntil;
       breakdownCard.removeAttribute("hidden");
       startStableTick();

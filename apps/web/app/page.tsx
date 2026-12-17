@@ -28,7 +28,7 @@ export default async function LandingPage() {
     getMinOutputSompi(),
     IS_TESTNET ? getLatestSettlementUrl() : Promise.resolve(undefined),
   ]);
-  const feeNote = floor === null ? "1.5%, with a small flat minimum on low-priced calls" : `1.5%, or a flat ${formatKas(floor)} KAS on calls up to ${formatKas(flatFeeMaxPriceSompi(floor))} KAS`;
+  const feeNote = floor === null ? "1.0%, with a small flat minimum on low-priced calls" : `1.0%, or a flat ${formatKas(floor)} KAS on calls up to ${formatKas(flatFeeMaxPriceSompi(floor))} KAS`;
   const minPrice = floor === null ? null : `${formatKas(minPriceSompi(floor))} KAS`;
 
   return (
@@ -43,7 +43,7 @@ export default async function LandingPage() {
           Get paid in <span className="text-kas-400">KAS</span> every time your API is called
         </h1>
         <p className="mx-auto mt-5 max-w-2xl text-lg text-zinc-400">
-          KasGate wraps any HTTP API in a pay-per-call paywall. No SDK, no deploy, no custody. Humans and AI agents pay on-chain; the platform fee is 1.5% with a small flat minimum on low-priced calls.
+          KasGate wraps any HTTP API in a pay-per-call paywall. No SDK, no deploy, no custody. Humans and AI agents pay on-chain; the platform fee is 1.0% with a small flat minimum on low-priced calls.
         </p>
         <div className="mt-8 flex flex-wrap justify-center gap-3">
           <a href="#try-it-now" className="btn-primary px-6 py-3 text-base">
@@ -110,7 +110,7 @@ export default async function LandingPage() {
 
       <section className="mx-auto max-w-6xl px-4 py-8">
         <dl className="mx-auto mt-0 grid max-w-3xl grid-cols-3 gap-4 text-left">
-          <Metric value="1.5%" label="platform fee" />
+          <Metric value="1.0%" label="platform fee" />
           <Metric value={minPrice ?? "—"} label="minimum price per call" />
           <Metric value="0" label="lines of code" />
         </dl>

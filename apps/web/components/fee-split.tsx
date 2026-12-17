@@ -1,8 +1,8 @@
 import { computeFeeSplit, flatFeeMaxPriceSompi, formatBps, formatKas, formatSompi, isFlatFee, shareBps } from "@/lib/sompi";
 
 /**
- * Live price breakdown (integer maths, CONTRACT v2.1): fee = max(ceil(price x 1.5%), F). Below the flat-fee threshold the
- * treasury takes the flat floor F (shown in KAS, formatted from F); above it the fee is 1.5%.
+ * Live price breakdown (integer maths, CONTRACT v2.15 fee version 2): fee = max(ceil(price x 1.0%), F). Below the flat-fee threshold the
+ * treasury takes the flat floor F (shown in KAS, formatted from F); above it the fee is 1.0%.
  */
 export function FeeSplitView({ totalSompi, minOutput }: { totalSompi: bigint; minOutput: bigint }) {
   const split = computeFeeSplit(totalSompi, minOutput);
@@ -17,7 +17,7 @@ export function FeeSplitView({ totalSompi, minOutput }: { totalSompi: bigint; mi
     <div className="space-y-3 rounded-lg border border-zinc-800 bg-zinc-950 p-4">
       <div className="flex items-center justify-between gap-2 text-xs">
         <span className={`badge ${flat ? "border-amber-800 bg-amber-950/50 text-amber-300" : "border-zinc-700 bg-zinc-900 text-zinc-300"}`}>
-          {flat ? `flat ${formatKas(minOutput)} KAS fee` : "1.5% fee"}
+          {flat ? `flat ${formatKas(minOutput)} KAS fee` : "1.0% fee"}
         </span>
         <span className="font-mono text-zinc-500">
           {merchantPct}% / {feePct}%
@@ -34,8 +34,8 @@ export function FeeSplitView({ totalSompi, minOutput }: { totalSompi: bigint; mi
       </dl>
       <p className="text-xs text-zinc-500">
         {flat
-          ? `Prices up to ${formatKas(flatFeeMaxPriceSompi(minOutput))} KAS pay the flat ${formatKas(minOutput)} KAS fee (the on-chain output floor); above that the fee is 1.5%.`
-          : "1.5% of the price, rounded up, and never below the on-chain output floor."}{" "}
+          ? `Prices up to ${formatKas(flatFeeMaxPriceSompi(minOutput))} KAS pay the flat ${formatKas(minOutput)} KAS fee (the on-chain output floor); above that the fee is 1.0%.`
+          : "1.0% of the price, rounded up, and never below the on-chain output floor."}{" "}
         Two exact outputs in one transaction: outputs[0] to you, outputs[1] to the KasGate treasury. Non-custodial.
       </p>
     </div>

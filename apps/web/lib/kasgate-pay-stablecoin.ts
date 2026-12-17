@@ -4,7 +4,7 @@
  * (apps/gateway/app/pay_routes.py + schemas.py), the atomic 2-output breakdown and the swap lifecycle mapping.
  *
  * Buyer pays all: ONE Kaspa transaction carries Output 1 (swap_input_sompi to the swap provider's deposit address) and
- * Output 2 (the protocol fee max(1.5%, 0.2 KAS) to the KasGate treasury). The merchant receives exactly the invoice
+ * Output 2 (the protocol fee max(0.75%, 0.2 KAS) to the KasGate treasury; no Output 2 at 0%). The merchant receives exactly the invoice
  * amount S in USDC (Base) or USDT (TRC20). KasGate never holds either output.
  */
 import { isEvmAddress, isKaspaTestnetAddress, isTronAddress, isValidSessionId, type Check } from "./kasgate-pay";
@@ -17,8 +17,10 @@ function fail<T>(error: string): Check<T> {
 }
 
 export const SOMPI_PER_KAS = 100_000_000n;
-/** Gateway defaults (config.py PLATFORM_FEE_BPS / PLATFORM_FEE_MIN_SOMPI); the live config overrides them. */
-export const DEFAULT_PROTOCOL_FEE_BPS = 150;
+/** Gateway defaults (KasGate Pay 0.75 % / 0.2 KAS minimum); the live config overrides them (0 bps on the testnet-10 launch tier). */
+export const DEFAULT_PROTOCOL_FEE_BPS = 75;
+/** The swap spread is bounded by a 2 % buffer and shown as its own line (inside Output 1). */
+export const SWAP_SPREAD_BUFFER_BPS = 200;
 export const DEFAULT_PROTOCOL_FEE_MIN_SOMPI = 20_000_000n;
 
 /** Beta caps (config.py swap_beta_*): per checkout, per merchant per day, global per day (USD). */
@@ -151,15 +153,22 @@ export function formatSompiGrouped(sompi: bigint): string {
 export function protocolFeeSompi(swapInputSompi: bigint, feeBps: number = DEFAULT_PROTOCOL_FEE_BPS, feeMinSompi: bigint = DEFAULT_PROTOCOL_FEE_MIN_SOMPI): bigint {
   if (swapInputSompi <= 0n) throw new Error("swap_input_sompi must be positive");
   if (!Number.isInteger(feeBps) || feeBps < 0) throw new Error("fee bps must be a non-negative integer");
+  if (feeBps === 0) return 0n; // launch tier: no fee and no Output 2, not the minimum
   const pct = (swapInputSompi * BigInt(feeBps) + 9_999n) / 10_000n;
-  return pct > feeMinSompi ? pct : feeMinSompi;
+  return pct >= feeMinSompi ? pct : 0n; // waived below the minimum (under 26.67 KAS at 0.75 %): no Output 2
+}
+
+/** The swap spread inside Output 1, in sompi: floor(X * spread_bps / 10_000) (shown as its own line). */
+export function swapSpreadSompi(swapInputSompi: bigint, spreadBps: number): bigint {
+  if (swapInputSompi <= 0n || !Number.isInteger(spreadBps) || spreadBps < 0) return 0n;
+  return (swapInputSompi * BigInt(spreadBps)) / 10_000n;
 }
 
 export interface TwoOutputBreakdown {
   swapInputSompi: bigint;
   protocolFeeSompi: bigint;
   totalSompi: bigint;
-  /** True when Output 2 is the 0.2 KAS floor rather than 1.5%. */
+  /** True when Output 2 is the 0.2 KAS floor rather than the percentage. */
   feeIsMinimum: boolean;
   /** The figures add up (X + F = total) and F follows the fee rule. */
   consistent: boolean;
@@ -458,10 +467,11 @@ export function parseStablecoinSettlement(raw: unknown): StablecoinSettlement | 
   const t = toSompi(b.total_buyer_sompi);
   if (x === null || f === null || t === null || x <= 0n || x + f !== t) return null;
   if (b.outputs !== undefined) {
-    if (!Array.isArray(b.outputs) || b.outputs.length !== 2) return null;
+    // Two outputs, or a single swap deposit output when the protocol fee is 0 (testnet-10 launch tier).
+    if (!Array.isArray(b.outputs) || b.outputs.length !== (f === 0n ? 1 : 2)) return null;
     const [o1, o2] = b.outputs.map(asObject);
-    if (!o1 || !o2 || o1.role !== "swap_deposit" || o2.role !== "protocol_fee") return null;
-    if (o1.address !== deposit || toSompi(o1.amount_sompi) !== x || o2.address !== treasury || toSompi(o2.amount_sompi) !== f) return null;
+    if (!o1 || o1.role !== "swap_deposit" || o1.address !== deposit || toSompi(o1.amount_sompi) !== x) return null;
+    if (f > 0n && (!o2 || o2.role !== "protocol_fee" || o2.address !== treasury || toSompi(o2.amount_sompi) !== f)) return null;
   }
   if (!isIso(b.quote_expires_at) || !isIso(b.created_at) || !isIso(b.updated_at) || !(b.settled_at === null || b.settled_at === undefined || isIso(b.settled_at))) return null;
   if (!optHex(b.buyer_kas_txid, HEX64) || !optHex(b.swap_tx_hash, PAYOUT_HASH) || !optHex(b.merchant_stablecoin_tx_hash, PAYOUT_HASH)) return null;
@@ -569,6 +579,16 @@ export function stablecoinErrorMessage(data: unknown, status: number): string {
 
 /** "max(1.5%, 0.2 KAS)" rendered from the gateway's /config (platform_fee_bps, platform_fee_min_sompi). */
 export function feeRuleText(feeBps: number = DEFAULT_PROTOCOL_FEE_BPS, feeMinSompi: bigint = DEFAULT_PROTOCOL_FEE_MIN_SOMPI): string {
+  if (feeBps === 0) return "0% (launch tier, no fee output)";
+  if (feeBps > 0) {
+    // KasGate Pay: waived below the minimum fee, exact percentage from the threshold where it reaches it.
+    const centiKas = (feeMinSompi * 10_000n / BigInt(feeBps) + 500_000n) / 1_000_000n;
+    const threshold = (centiKas / 100n).toString() + "." + (centiKas % 100n).toString().padStart(2, "0");
+    const w = Math.floor(feeBps / 100);
+    const fr = feeBps % 100;
+    const rate = w + (fr ? "." + String(fr).padStart(2, "0").replace(/0$/, "") : "") + "%";
+    return "0% under " + threshold + " KAS, " + rate + " from " + threshold + " KAS";
+  }
   const whole = Math.floor(feeBps / 100);
   const frac = feeBps % 100;
   const pct = whole + (frac ? "." + String(frac).padStart(2, "0").replace(/0$/, "") : "") + "%";

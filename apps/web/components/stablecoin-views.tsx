@@ -4,8 +4,11 @@ import {
   BETA_CAPS,
   describeSwapStatus,
   feeRuleText,
+  formatSompiAsKas,
   LIFECYCLE_STEPS,
   settlementHashes,
+  swapSpreadSompi,
+  SWAP_SPREAD_BUFFER_BPS,
   type BetaCaps,
   type StablecoinSettlement,
   type StatusTone,
@@ -35,6 +38,7 @@ export function TwoOutputBreakdownView({
   asset,
   feeBps,
   feeMinSompi,
+  spreadBps,
 }: {
   breakdown: TwoOutputBreakdown;
   depositAddress: string | null;
@@ -43,16 +47,20 @@ export function TwoOutputBreakdownView({
   asset: string;
   feeBps?: number;
   feeMinSompi?: bigint;
+  spreadBps?: number;
 }) {
   const feeRule = feeRuleText(feeBps, feeMinSompi);
-  const outputs = [
+  const noFee = breakdown.protocolFeeSompi === 0n;
+  const spread = spreadBps === undefined ? null : swapSpreadSompi(breakdown.swapInputSompi, spreadBps);
+  const allOutputs = [
     { n: 1, title: "Swap deposit (provider)", kas: breakdown.swapInputKas, sompi: breakdown.swapInputSompi, address: depositAddress, pending: "Issued when the settlement opens", note: "Fixed-rate reverse quote; the swap spread is inside this output." },
     { n: 2, title: "KasGate protocol fee", kas: breakdown.protocolFeeKas, sompi: breakdown.protocolFeeSompi, address: treasuryAddress, pending: "KasGate treasury", note: breakdown.feeIsMinimum ? feeRule + ": the minimum applies." : feeRule + ": the percentage of output 1 applies." },
   ];
+  const outputs = noFee ? allOutputs.slice(0, 1) : allOutputs;
   return (
     <div className="min-w-0 space-y-3" data-two-output="">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-sm font-medium text-zinc-100">One Kaspa transaction, two outputs</p>
+        <p className="text-sm font-medium text-zinc-100">{noFee ? "One Kaspa transaction, one output (no protocol fee)" : "One Kaspa transaction, two outputs"}</p>
         <span className="badge border-kas-700 bg-kas-900/40 text-kas-200">Buyer pays all</span>
       </div>
       <ol className="grid min-w-0 gap-3 md:grid-cols-2">
@@ -71,12 +79,28 @@ export function TwoOutputBreakdownView({
           </li>
         ))}
       </ol>
+      <dl className="grid min-w-0 gap-1 rounded-lg border border-zinc-800 px-3 py-2 text-xs" data-fee-lines="">
+        {spread !== null ? (
+          <div className="flex flex-wrap justify-between gap-2" data-fee-line="swap_spread">
+            <dt className="text-zinc-400">Swap spread (inside Output 1, max {SWAP_SPREAD_BUFFER_BPS / 100}%)</dt>
+            <dd className="font-mono text-zinc-200">{formatSompiAsKas(spread)} KAS</dd>
+          </div>
+        ) : null}
+        <div className="flex flex-wrap justify-between gap-2" data-fee-line="kasgate_fee">
+          <dt className="text-zinc-400">KasGate fee</dt>
+          <dd className="font-mono text-zinc-200">{noFee ? "0 KAS" : breakdown.protocolFeeKas + " KAS"}</dd>
+        </div>
+        <div className="flex flex-wrap justify-between gap-2" data-fee-line="network_fee">
+          <dt className="text-zinc-400">Kaspa network fee</dt>
+          <dd className="text-zinc-200">At cost, paid by the buyer&apos;s wallet</dd>
+        </div>
+      </dl>
       <div className="flex flex-wrap items-baseline justify-between gap-2 rounded-lg border border-zinc-800 px-3 py-2">
         <span className="text-sm text-zinc-400">Total the buyer sends</span>
         <span className="font-mono text-base font-semibold text-zinc-50">{breakdown.totalKas} KAS</span>
       </div>
       <p className="text-xs text-zinc-400">
-        Buyer pays all: both outputs go in ONE testnet-10 transaction. The merchant receives exactly{" "}
+        Buyer pays all: {noFee ? "the output goes" : "both outputs go"} in ONE testnet-10 transaction. The merchant receives exactly{" "}
         <span className="font-medium text-zinc-200">{"$" + merchantPayoutUsd + " " + asset}</span>; KasGate never holds either output.
         {breakdown.consistent ? null : <span className="ml-1 text-red-300">The figures do not add up; do not pay.</span>}
       </p>
