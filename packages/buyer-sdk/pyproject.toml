@@ -33,7 +33,7 @@ kasgate-channel = "kasgate_client.channel_cli:main"
 packages = ["kasgate_client"]
 
 [tool.setuptools.package-data]
-kasgate_client = ["py.typed", "channel.sil"]
+kasgate_client = ["py.typed", "channel.sil", "channel_v1_150bps.sil"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

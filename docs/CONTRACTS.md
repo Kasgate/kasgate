@@ -701,8 +701,20 @@ Injectable seams (typed `Protocol`s, so 03 can name its implementations freely):
 
 Constants: `NETWORK_BYTE = 0x02`, `MAX_MINER_FEE_SOMPI = 2_000_000`, `MIN_OUTPUT_SOMPI = 20_000_000`, `TIMEOUT_DAA = 864000`,
 `SAFETY_MARGIN_DAA = 36000`, `MIN_CAPACITY_SOMPI = 500_000_000`. Pinned source `app/channels/channel.sil`,
-`source_sha256 = 16b3e70a9c9d333072dde4df5d32bf858c8fd5291ffac8ce7a9ac6689c73b221`, asserted at import (and the close/refund dispatch
+`source_sha256 = 239012b18f9a2ff97dcc2a2a677ed750dd55cc56ab27d57d074c850969e49338`, asserted at import (and the close/refund dispatch
 tags with it); `compiler_version` = `kaspa==2.1.0` bundled SilverScript, byte-identical to silverc v1.0.2 @7eb0463 (verified on TN10).
+
+**Close fee 1.0 % (100 bps), legacy 1.5 % channels kept.** `channel.sil` computes the close fee as
+`max((settled * 10 + 999) / 1000, 20_000_000)` (ceil of 1.0 %, floor 0.2 KAS), the GateKeeper rate. Every new channel opens on
+this covenant (`source_sha256` above; `verify_open` accepts only it). The earlier 1.5 % source stays pinned as
+`app/channels/channel_v1_150bps.sil`, `LEGACY_SOURCE_SHA256 = 16b3e70a9c9d333072dde4df5d32bf858c8fd5291ffac8ce7a9ac6689c73b221`, so channels opened on it keep
+closing at 150 bps: the gateway recompiles a recorded channel's `script_public_key` against both pinned sources
+(`detect_channel_close_fee_bps`, cached) and uses the matching rate for voucher reserve, closability, close figures, statements and
+`ChannelRead.close_fee_bps` (100 or 150). No column or migration. A row matching neither falls back to 100 with a warning (the
+on-chain covenant enforces its own rate regardless). `GET /v1/channels/params` sends `X-KasGate-Channel-Close-Fee-Bps: 100`.
+Buyer SDKs select the source from `ChannelParams.source_sha256` (either pinned hash is accepted); a merchant close picks the source
+whose script reproduces the snapshot. Bytecode length, entry signatures, dispatch tags (`ecabfcc8` / `17a2027b`) and
+`MAX_FEE_BASE` (kept at `(2**63 - 1 - 999) // 15` so both covenants share one voucher bound) are unchanged.
 
 **Wave 3 hardening (TN10 only; pin above supersedes `76c21489…`).** `channel.sil` now (1) requires `tx.inputs.length == 1` in BOTH
 `close` and `refund` (no output aliasing across covenant inputs), (2) rejects an all-zero covenant id in `close`
@@ -750,7 +762,8 @@ Merge order: **#36 first (now on main), then #35**.
   column to be true. A voucher against an endpoint that is not opted in is `402` `reason=channels_disabled`. Optional
   `channel_price_sompi` on the same CRUD models is specified in "Channel price (KasRelay Phase 3 c1)" below.
 - Output 1 of a close pays the treasury PUBLIC address `KASGATE_TREASURY_ADDRESS` (already validated as `kaspatest:` on testnet-10).
-- Fee per close = `max(ceil(settled * 15 / 1000), 20_000_000)` sompi to output 1; output 0 = merchant (`settled - fee`). Integer
+- Fee per close = `max(ceil(settled * 10 / 1000), 20_000_000)` sompi to output 1 (`* 15` for channels opened on the earlier
+  1.5 % covenant, see the pin above); output 0 = merchant (`settled - fee`). Integer
   sompi only, no floats. Testnet only; mainnet fee is Kyle's decision.
 - Channel calls are EXCLUDED from reputation v1 (they write no `settlements` / `prepaid_debits` row) and never write
   `PAYMENT-RESPONSE`. Channel-paid responses DO issue a `kasgate-receipt-v1` with `payment_kind: "channel"` (header
@@ -938,7 +951,11 @@ It renders the redeem script by splicing constructor-argument pushes into a 334-
 byte-identical to `silverscript.compile` / `silverc` (silverscript-lang 1.0.2 @7eb0463, also the SilverScript
 bundled in kaspa 2.1.0). The source pin is the same as the gateway:
 
-`source_sha256 = 16b3e70a9c9d333072dde4df5d32bf858c8fd5291ffac8ce7a9ac6689c73b221`.
+`source_sha256 = 239012b18f9a2ff97dcc2a2a677ed750dd55cc56ab27d57d074c850969e49338`.
+
+The earlier 1.5 % skeleton is kept as `scripts/channel-template-v1-150bps.json` (`LEGACY_PARTS_150BPS`, pin
+`16b3e70a9c9d333072dde4df5d32bf858c8fd5291ffac8ce7a9ac6689c73b221`) and rendered with `renderChannelRedeem(args, { sourceSha256 })` for a channel
+opened on it; `closeFeeBpsForSource` maps a pin to 100 or 150 bps.
 
 Constructor argument order (matches `channel.sil`): `(buyer, seller, treasury_spk, network, timeout_age_daa, max_miner_fee)`.
 Slot counts in the redeem script: buyer ×3, seller ×2, treasury_spk ×1, network ×1, timeout_daa ×1, max_miner_fee ×2.

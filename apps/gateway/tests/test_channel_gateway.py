@@ -23,7 +23,7 @@ import app.channel_gateway as channel_gateway
 from app.bip340 import public_key_from_secret, sign_schnorr
 from app.channel_gateway import SqlChannelStore, min_closable_settled_sompi, vault_closable, webhook_hook
 from app.channels import MAX_MINER_FEE_SOMPI, ChannelError, VerifiedOpen, closable, close_fee
-from app.channels.voucher import ChannelNetwork, voucher_digest
+from app.channels.voucher import LEGACY_CLOSE_FEE_BPS, ChannelNetwork, voucher_digest
 from app.config import get_settings
 from app.models import Channel, ChannelStatus, Endpoint, PrepaidDebit, Settlement, Webhook, WebhookEvent
 from app.schemas import HEADER_CHANNEL_VOUCHER, HEADER_PAYMENT_RESPONSE, HEADER_RECEIPT, HEADER_RESPONSE_HASH
@@ -96,6 +96,7 @@ async def insert_channel(
     last_sequence: int = 0,
     last_settled: int = 0,
     status: ChannelStatus = ChannelStatus.OPEN,
+    script_public_key: str = "00",
 ) -> None:
     async with maker() as session:
         session.add(
@@ -113,7 +114,7 @@ async def insert_channel(
                 last_settled_sompi=last_settled,
                 last_voucher_sig=sign(covenant, last_sequence, last_settled) if last_sequence else None,
                 status=status,
-                script_public_key="00",
+                script_public_key=script_public_key,
                 merchant_pubkey=MERCHANT_PK,
                 price_sompi=price,
             )
@@ -131,9 +132,12 @@ async def channel_row(maker: async_sessionmaker[AsyncSession], covenant: str = C
 
 def test_close_fee_and_closable_are_exact_integer_sompi() -> None:
     assert close_fee(1) == 20_000_000
-    assert close_fee(1_333_333_334) == 20_000_001  # ceil(20_000_000.01)
-    assert close_fee(1_333_333_333) == 20_000_000
-    assert close_fee(10**17) == 15 * 10**14
+    assert close_fee(2_000_000_001) == 20_000_001  # 1.0 %: ceil(20_000_000.01)
+    assert close_fee(2_000_000_000) == 20_000_000
+    assert close_fee(10**17) == 10**15
+    # channels opened on the earlier 1.5 % covenant keep their rate
+    assert close_fee(1_333_333_334, LEGACY_CLOSE_FEE_BPS) == 20_000_001
+    assert close_fee(10**17, LEGACY_CLOSE_FEE_BPS) == 15 * 10**14
     assert not closable(39_999_999)
     assert closable(40_000_000)
 
@@ -455,7 +459,7 @@ async def test_open_inserts_only_from_verified_open_and_emits_event(
         await session.commit()
     params = await client.get("/v1/channels/params", params={"slug": "weather"})
     assert params.status_code == 200
-    assert params.json()["source_sha256"].startswith("16b3e70a")
+    assert params.json()["source_sha256"].startswith("239012b1")  # the 1.0 % covenant
     body = signed(
         {
             "slug": "weather",

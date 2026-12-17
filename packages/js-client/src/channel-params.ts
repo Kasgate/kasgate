@@ -8,7 +8,7 @@
  * Mirrors `packages/buyer-sdk/kasgate_client/channel_protocol.py` (`ChannelParams`, `verify_params`,
  * `ChannelOpenRequest`, `resolve_network`). Nothing is committed (no sompi leaves the wallet) until every pin below
  * holds: `source_sha256`, `compiler_version`, `voucher_tag`, `network`, `timeout_daa`, `max_miner_fee_sompi` and a
- * P2PK `treasury_address` on the channel's network.
+ * P2PK (Schnorr or ECDSA) or P2SH `treasury_address` on the channel's network.
  */
 
 import { schnorr, secp256k1 } from "@noble/curves/secp256k1.js";
@@ -25,6 +25,7 @@ import {
   CHANNEL_OPEN_TAG,
   CHANNEL_SLUG_RE,
   CHANNEL_MAX_MINER_FEE_SOMPI,
+  CHANNEL_LEGACY_SOURCE_SHA256_150BPS,
   CHANNEL_SOURCE_SHA256,
   CHANNEL_TIMEOUT_DAA,
   CHANNEL_VOUCHER_TAG,
@@ -34,7 +35,7 @@ import {
 } from "./constants.js";
 import type { ChannelVoucher } from "./channel.js";
 import { ChannelNetworkError, ChannelProtocolError } from "./errors.js";
-import { decodeP2pkAddress } from "./keys.js";
+import { scriptForKaspaAddress } from "./keys.js";
 
 const HEX32_RE = /^[0-9a-f]{64}$/;
 const HEX64_RE = /^[0-9a-f]{128}$/;
@@ -242,7 +243,8 @@ export function verifyChannelParams(params: ChannelParams, options: VerifyChanne
   if (options.network !== undefined && network !== resolveChannelNetwork(options.network, options)) {
     throw new ChannelNetworkError(`channel params are for ${network}, not ${options.network}`);
   }
-  if (params.source_sha256 !== CHANNEL_SOURCE_SHA256) {
+  // The current covenant (1.0 % close fee) or, for a channel opened earlier, the pinned 1.5 % covenant.
+  if (params.source_sha256 !== CHANNEL_SOURCE_SHA256 && params.source_sha256 !== CHANNEL_LEGACY_SOURCE_SHA256_150BPS) {
     throw new ChannelProtocolError("gateway source_sha256 differs from the pinned channel.sil");
   }
   if (params.compiler_version !== CHANNEL_COMPILER_VERSION) {
@@ -273,20 +275,19 @@ export function verifyChannelParams(params: ChannelParams, options: VerifyChanne
   if (options.expectedTreasuryAddress !== undefined && params.treasury_address !== options.expectedTreasuryAddress) {
     throw new ChannelProtocolError("gateway treasury_address differs from the treasury this buyer pinned");
   }
-  let treasuryKey: Uint8Array;
+  // The treasury may be a Schnorr P2PK (version 0), an ECDSA P2PK (version 1, `kaspa:qyp…`) or a P2SH address; its
+  // serialized script public key (u16 version 0 || script) is what the covenant constructor commits to.
+  let treasuryScript: Uint8Array;
   try {
-    treasuryKey = decodeP2pkAddress(params.treasury_address).publicKey;
+    treasuryScript = hexToBytes(scriptForKaspaAddress(params.treasury_address));
   } catch (cause) {
-    throw new ChannelProtocolError(`gateway treasury_address is not a valid ${prefix} P2PK address`, { cause });
+    throw new ChannelProtocolError(`gateway treasury_address is not a valid ${prefix} address`, { cause });
   }
   const merchantPubkey = hexToBytes(params.merchant_pubkey);
   if (!isOnCurve(merchantPubkey)) {
     throw new ChannelProtocolError("gateway merchant_pubkey is not a valid x-only secp256k1 key");
   }
-  const treasurySpk = new Uint8Array(treasuryKey.length + 4);
-  treasurySpk.set([0x00, 0x00, 0x20], 0);
-  treasurySpk.set(treasuryKey, 3);
-  treasurySpk[treasurySpk.length - 1] = 0xac;
+  const treasurySpk = concatBytes(Uint8Array.of(0x00, 0x00), treasuryScript);
   return { params, treasurySpk, merchantPubkey };
 }
 

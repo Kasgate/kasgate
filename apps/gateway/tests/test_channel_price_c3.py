@@ -40,7 +40,7 @@ from tests.test_channels import (
     utxo_entry,
 )
 
-PINNED_SHA = "16b3e70a9c9d333072dde4df5d32bf858c8fd5291ffac8ce7a9ac6689c73b221"
+PINNED_SHA = "239012b18f9a2ff97dcc2a2a677ed750dd55cc56ab27d57d074c850969e49338"
 ON_CHAIN_PRICE = 60_000_000  # 0.6 KAS on-chain minimum
 CHANNEL_INCREMENT = 1_000_000  # 0.01 KAS, legal only as a channel increment
 
@@ -78,22 +78,22 @@ def _voucher(sequence: int, settled: int) -> VoucherIn:
 
 
 def test_close_fee_crossover_and_max_script_int() -> None:
-    assert close_fee(1_333_333_333) == 20_000_000  # ceil(19_999_999.995) -> floor applies
-    assert close_fee(1_333_333_334) == 20_000_001  # ceil(20_000_000.01)
+    assert close_fee(1_999_999_999) == 20_000_000  # 1.0 %: ceil(19_999_999.99) -> floor applies
+    assert close_fee(2_000_000_001) == 20_000_001  # ceil(20_000_000.01)
     assert MAX_SCRIPT_INT == 2**63 - 1
     assert MAX_FEE_BASE_SOMPI == 614_891_469_123_651_653 == (MAX_SCRIPT_INT - 999) // 15  # == channel.sil MAX_FEE_BASE
-    assert close_fee(MAX_FEE_BASE_SOMPI) == 9223372036854775  # integer ceil, not float
+    assert close_fee(MAX_FEE_BASE_SOMPI) == 6148914691236517  # integer ceil, not float
     for too_big in (MAX_FEE_BASE_SOMPI + 1, MAX_SCRIPT_INT):  # settled * 15 + 999 would overflow int64 in the script
         with pytest.raises(VoucherError) as err:
             close_fee(too_big)
         assert err.value.code == "out_of_range"
-    for settled, fee in ((1_333_333_333, 20_000_000), (1_333_333_334, 20_000_001)):
+    for settled, fee in ((1_999_999_999, 20_000_000), (2_000_000_001, 20_000_001)):
         figures = close_figures(settled)
         assert figures.close_fee_sompi == figures.treasury_output_sompi == fee
         assert figures.merchant_output_sompi == settled - fee
     top = close_figures(MAX_FEE_BASE_SOMPI)
-    assert top.treasury_output_sompi == 9223372036854775
-    assert top.merchant_output_sompi == MAX_FEE_BASE_SOMPI - 9223372036854775
+    assert top.treasury_output_sompi == 6148914691236517
+    assert top.merchant_output_sompi == MAX_FEE_BASE_SOMPI - 6148914691236517
 
 
 # --- item 2: min capacity 5 KAS -------------------------------------------------------------------------------------

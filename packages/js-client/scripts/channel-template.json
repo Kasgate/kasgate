@@ -1,7 +1,7 @@
 {
   "format": "kasgate-channel-script-template-v1",
   "source": "channel.sil",
-  "source_sha256": "16b3e70a9c9d333072dde4df5d32bf858c8fd5291ffac8ce7a9ac6689c73b221",
+  "source_sha256": "239012b18f9a2ff97dcc2a2a677ed750dd55cc56ab27d57d074c850969e49338",
   "compiler": "silverc silverscript-lang 1.0.2 @7eb0463 (artifact compiler_version 0.1.2)",
   "constructor": [
     "buyer",
@@ -47,7 +47,7 @@
       "arg": "buyer"
     },
     {
-      "const": "d769b9be547978a16954795f9502e7039302e8039604002d31017804002d3101a0637877685679789404002d3101a26903000020"
+      "const": "d769b9be547978a16954795a9502e7039302e8039604002d31017804002d3101a0637877685679789404002d3101a26903000020"
     },
     {
       "arg": "seller"

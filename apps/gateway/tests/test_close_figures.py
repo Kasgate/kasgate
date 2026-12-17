@@ -32,24 +32,37 @@ def test_close_figures_match_close_fee_and_sum_to_settled() -> None:
 
 
 def test_twenty_million_minimum_crossover() -> None:
-    """Last settled amount still on the 0.2 KAS floor; one sompi more is ceil(20_000_000.01)."""
-    assert close_fee(1_333_333_333) == 20_000_000
-    below = close_figures(1_333_333_333)
+    """Last settled amount still on the 0.2 KAS floor at 1.0 %; one sompi more is ceil(20_000_000.01)."""
+    assert close_fee(2_000_000_000) == 20_000_000
+    below = close_figures(2_000_000_000)
     assert below.close_fee_sompi == below.treasury_output_sompi == 20_000_000
-    assert below.merchant_output_sompi == 1_313_333_333
-    above = close_figures(1_333_333_334)
+    assert below.merchant_output_sompi == 1_980_000_000
+    above = close_figures(2_000_000_001)
+    assert above.close_fee_sompi == above.treasury_output_sompi == 20_000_001
+    assert above.merchant_output_sompi == 1_980_000_000
+
+
+def test_legacy_150_bps_crossover_is_unchanged() -> None:
+    """A channel opened on the earlier 1.5 % covenant keeps its 1.5 % close split."""
+    below = close_figures(1_333_333_333, 150)
+    assert below.close_fee_sompi == below.treasury_output_sompi == 20_000_000
+    above = close_figures(1_333_333_334, 150)
     assert above.close_fee_sompi == above.treasury_output_sompi == 20_000_001
     assert above.merchant_output_sompi == 1_313_333_333
+    assert above.close_fee_bps == 150
+    assert check_close_outputs(1_333_333_334, 1_313_333_333, 20_000_001, 150) == above
+    with pytest.raises(VoucherError):  # the 1.0 % split is not a legal close of a 1.5 % channel
+        check_close_outputs(3_000_000_000, 2_970_000_000, 30_000_000, 150)
 
 
 def test_ceil_rounding_is_exact_integer_sompi() -> None:
-    # 1_333_333_334 * 15 / 1000 = 20_000_000.01 -> 20_000_001
-    assert close_figures(1_333_333_334).close_fee_sompi == 20_000_001
-    # 1_333_333_400 * 15 / 1000 = 20_000_001 exactly; one sompi more ceils to 20_000_002
-    assert close_fee(1_333_333_400) == 20_000_001
-    figures = close_figures(1_333_333_401)
+    # 2_000_000_001 * 10 / 1000 = 20_000_000.01 -> 20_000_001
+    assert close_figures(2_000_000_001).close_fee_sompi == 20_000_001
+    # 2_000_000_100 * 10 / 1000 = 20_000_001 exactly; one sompi more ceils to 20_000_002
+    assert close_fee(2_000_000_100) == 20_000_001
+    figures = close_figures(2_000_000_101)
     assert figures.close_fee_sompi == figures.treasury_output_sompi == 20_000_002
-    assert figures.merchant_output_sompi == 1_333_333_401 - 20_000_002
+    assert figures.merchant_output_sompi == 2_000_000_101 - 20_000_002
 
 
 def test_closable_boundary_is_point_four_kas() -> None:
@@ -112,9 +125,10 @@ def test_close_figures_model_rejects_a_mismatched_split() -> None:
 def test_max_fee_base_settled_is_exact_integer_fee() -> None:
     """MAX_FEE_BASE is the largest legal settled amount (channel.sil int64 guard); integer ceil is exact."""
     settled = MAX_FEE_BASE_SOMPI
-    fee = (settled * 15 + 999) // 1000
+    fee = (settled * 10 + 999) // 1000
     assert settled == (2**63 - 1 - 999) // 15
-    assert fee == 9_223_372_036_854_775
+    assert fee == 6_148_914_691_236_517
+    assert close_fee(settled, 150) == 9_223_372_036_854_775
     assert close_fee(settled) == fee
     figures = close_figures(settled)
     assert figures.settled_sompi == settled

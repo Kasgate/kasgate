@@ -55,7 +55,7 @@ class Env:
         self.tmp_path = tmp_path
         self.cid = ""
 
-    async def open(self) -> None:
+    async def open(self, capacity: int = CAPACITY) -> None:
         async with ChannelBuyer(
             BUYER_KEY,
             "http://gw.test",
@@ -63,7 +63,7 @@ class Env:
             chain=self.chain,
             http_client=self.gw.client(),
         ) as buyer:
-            self.cid = (await buyer.open(SLUG, CAPACITY)).covenant_id
+            self.cid = (await buyer.open(SLUG, capacity)).covenant_id
 
     def voucher(self, sequence: int, settled: int, key: str = BUYER_KEY) -> None:
         """Make the gateway report `(sequence, settled)` with a real buyer signature (price rules bypassed here)."""
@@ -146,6 +146,45 @@ async def test_close_with_change_builds_three_outputs_and_signs_locally(
     assert (
         bytes.fromhex(env.gw.channels[env.cid]["last_voucher_sig"]) in sigscript
     )  # the buyer's voucher sig is revealed
+
+
+async def test_legacy_150bps_channel_still_pays_and_closes_at_its_agreed_rate(
+    tmp_path: Path,
+) -> None:
+    """A channel funded on the earlier 1.5 % covenant before the gateway moved new opens to 1.0 % keeps working."""
+    env = Env(tmp_path)
+    env.gw.legacy_150bps_opens = True  # the gateway before the upgrade
+    await env.open(3_000_000_000)
+    assert env.gw.close_fee_bps(env.gw.channels[env.cid]) == cp.LEGACY_CLOSE_FEE_BPS
+    env.gw.legacy_150bps_opens = False  # upgraded gateway: params now pin the 1.0 % covenant
+    settled = 2_500_000_000
+    env.voucher(3, settled)
+    async with env.merchant() as merchant:
+        result = await merchant.close(env.cid)
+    fee = cp.close_fee(settled, cp.LEGACY_CLOSE_FEE_BPS)
+    assert fee == 37_500_000 and cp.close_fee(settled) == 25_000_000  # 1.5 %, not the new 1.0 %
+    (tx,) = env.chain.submitted[1:]
+    outs = outputs_of(tx)
+    assert result.treasury_fee_sompi == fee and result.merchant_sompi == settled - fee
+    assert outs[0] == (settled - fee, p2pk(MERCHANT_PUB))
+    assert outs[1] == (fee, kaspa.pay_to_address_script(kaspa.Address(TREASURY)).script)
+    legacy_params = cp.ChannelParams.model_validate(
+        {**env.gw.params.model_dump(mode="json"), "source_sha256": cp.LEGACY_SOURCE_SHA256}
+    )
+    sigscript = bytes.fromhex(tx.to_dict()["inputs"][0]["signatureScript"])
+    assert cp.redeem_script(legacy_params, BUYER_PUB) in sigscript  # spent with the legacy redeem script
+
+
+async def test_new_channel_closes_at_100_bps(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    await env.open(3_000_000_000)
+    assert env.gw.close_fee_bps(env.gw.channels[env.cid]) == cp.CLOSE_FEE_BPS == 100
+    settled = 2_500_000_000
+    env.voucher(3, settled)
+    async with env.merchant() as merchant:
+        result = await merchant.close(env.cid)
+    assert result.treasury_fee_sompi == cp.close_fee(settled) == 25_000_000  # 1.0 %
+    assert result.merchant_sompi == settled - 25_000_000
 
 
 @pytest.mark.parametrize(

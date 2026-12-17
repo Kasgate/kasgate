@@ -1,9 +1,12 @@
 /** Channel redeem-script renderer for the locked kasgate-channels-v1 `channel.sil` (testnet-10; mainnet behind an explicit opt-in).
  *
- * PARTS is generated from `scripts/channel-template.json` by `scripts/gen-channel-script.py`. Do not edit it by hand.
- * The compiled script is a fixed 334-byte skeleton with the six constructor arguments spliced in as pushes;
+ * PARTS is generated from `scripts/channel-template.json` (the 1.0 % close-fee covenant new channels open on) and
+ * LEGACY_PARTS_150BPS from `scripts/channel-template-v1-150bps.json` (the earlier 1.5 % covenant, kept so channels
+ * opened on it can still be refunded or closed) by `scripts/gen-channel-script.py`. Do not edit them by hand.
+ * Each compiled script is a fixed 334-byte skeleton with the six constructor arguments spliced in as pushes;
  * JS does not need a SilverScript compiler. Byte-identical to `silverc` (silverscript-lang 1.0.2 @7eb0463) and to
- * kaspa 2.1.0's bundled SilverScript for source_sha256 16b3e70a9c9d333072dde4df5d32bf858c8fd5291ffac8ce7a9ac6689c73b221.
+ * kaspa 2.1.0's bundled SilverScript for source_sha256 239012b18f9a2ff97dcc2a2a677ed750dd55cc56ab27d57d074c850969e49338 (current) and
+ * 16b3e70a9c9d333072dde4df5d32bf858c8fd5291ffac8ce7a9ac6689c73b221 (legacy 1.5 %).
  *
  * Network byte 0x02 (testnet-10, `kaspatest:` P2SH) is the default; 0x01 (mainnet, `kaspa:`) is refused unless the
  * caller passes `{ allowMainnet: true }` (fails closed with `ConfigurationError` otherwise).
@@ -15,6 +18,7 @@ import { bytesToHex } from "@noble/hashes/utils.js";
 import {
   CHANNEL_NETWORK_BYTE_MAINNET,
   CHANNEL_NETWORK_BYTE_TESTNET,
+  CHANNEL_LEGACY_SOURCE_SHA256_150BPS,
   CHANNEL_SOURCE_SHA256,
   ADDRESS_PREFIX_TESTNET,
   MAX_SCRIPT_INT,
@@ -22,8 +26,11 @@ import {
 import { ConfigurationError } from "./errors.js";
 import { ADDRESS_VERSION_SCRIPT_HASH, addressFromPayload } from "./keys.js";
 
-if (CHANNEL_SOURCE_SHA256 !== "16b3e70a9c9d333072dde4df5d32bf858c8fd5291ffac8ce7a9ac6689c73b221") {
+if (CHANNEL_SOURCE_SHA256 !== "239012b18f9a2ff97dcc2a2a677ed750dd55cc56ab27d57d074c850969e49338") {
   throw new ConfigurationError("CHANNEL_SOURCE_SHA256 does not match the channel-script template pin");
+}
+if (CHANNEL_LEGACY_SOURCE_SHA256_150BPS !== "16b3e70a9c9d333072dde4df5d32bf858c8fd5291ffac8ce7a9ac6689c73b221") {
+  throw new ConfigurationError("CHANNEL_LEGACY_SOURCE_SHA256_150BPS does not match the legacy channel-script template pin");
 }
 
 export interface ChannelRedeemArgs {
@@ -47,6 +54,31 @@ type Part =
 
 /** Generated skeleton: constant hex segments alternating with constructor-arg slots. */
 const PARTS: readonly Part[] = [
+  { const: "7604ecabfcc887637553798201419d7552798201409d757882599f69757682599f6975b3519c695379" },
+  { arg: "seller" },
+  { const: "ac697800a2697600a06976084588888888888808a16920651caff06167ff8acd747fe8953918e85f4969e1679880667d0f4791998412afb9cf762000000000000000000000000000000000000000000000000000000000000000008791697852797e" },
+  { arg: "network" },
+  { const: "7e787e547958cd7e537958cd7e557978a8" },
+  { arg: "buyer" },
+  { const: "d769b9be547978a16954795a9502e7039302e8039604002d31017804002d3101a0637877685679789404002d3101a26903000020" },
+  { arg: "seller" },
+  { const: "7e01ac7e00c258795379949c6900c378876951c252799c6951c3" },
+  { arg: "treasury_spk" },
+  { const: "8769537958799476" },
+  { arg: "max_miner_fee" },
+  { const: "9404002d3101a26303000020" },
+  { arg: "buyer" },
+  { const: "7e01ac7eb4539c6952c25279" },
+  { arg: "max_miner_fee" },
+  { const: "94a26952c37887697567b4529c69687575757575757575757575755167760417a2027b876375768201419d75b3519c69" },
+  { arg: "timeout_daa" },
+  { const: "7600050000000001a569b176" },
+  { arg: "buyer" },
+  { const: "ac697551676a6868" },
+];
+
+/** Generated skeleton of the earlier 1.5 % covenant (no new channel opens on it; existing ones still render). */
+const LEGACY_PARTS_150BPS: readonly Part[] = [
   { const: "7604ecabfcc887637553798201419d7552798201409d757882599f69757682599f6975b3519c695379" },
   { arg: "seller" },
   { const: "ac697800a2697600a06976084588888888888808a16920651caff06167ff8acd747fe8953918e85f4969e1679880667d0f4791998412afb9cf762000000000000000000000000000000000000000000000000000000000000000008791697852797e" },
@@ -79,7 +111,14 @@ function hexToBytes(hex: string): Uint8Array {
   return out;
 }
 
-const CONST_BYTES: readonly (Uint8Array | undefined)[] = PARTS.map((p) => ("const" in p ? hexToBytes(p.const) : undefined));
+function constBytes(parts: readonly Part[]): readonly (Uint8Array | undefined)[] {
+  return parts.map((p) => ("const" in p ? hexToBytes(p.const) : undefined));
+}
+
+const TEMPLATES: ReadonlyMap<string, { parts: readonly Part[]; constants: readonly (Uint8Array | undefined)[] }> = new Map([
+  [CHANNEL_SOURCE_SHA256, { parts: PARTS, constants: constBytes(PARTS) }],
+  [CHANNEL_LEGACY_SOURCE_SHA256_150BPS, { parts: LEGACY_PARTS_150BPS, constants: constBytes(LEGACY_PARTS_150BPS) }],
+]);
 
 /** Data push as silverc emits byte args: empty -> OP_0, else len-prefixed (0x4c/0x4d/0x4e for long data). No OP_N shortcut. */
 export function pushData(data: Uint8Array): Uint8Array {
@@ -149,6 +188,11 @@ function requireMaxMinerFee(value: unknown): bigint {
 export interface RenderChannelRedeemOptions {
   /** Opt in to the mainnet network byte 0x01. Default false: mainnet is refused. */
   allowMainnet?: boolean;
+  /**
+   * Covenant source to render: `CHANNEL_SOURCE_SHA256` (default, 1.0 % close fee; every new channel) or
+   * `CHANNEL_LEGACY_SOURCE_SHA256_150BPS` (a channel opened earlier on the 1.5 % covenant). Anything else throws.
+   */
+  sourceSha256?: string;
 }
 
 /** Render the channel redeem script. Throws if the arguments are illegal, or mainnet without `allowMainnet`. */
@@ -165,6 +209,10 @@ export function renderChannelRedeem(args: ChannelRedeemArgs, options: RenderChan
   } else if (!Number.isInteger(args.network) || args.network !== CHANNEL_NETWORK_BYTE_TESTNET) {
     throw new ConfigurationError("channel network byte must be 0x02 (testnet-10) or 0x01 (mainnet, opt-in)");
   }
+  const template = TEMPLATES.get(options.sourceSha256 ?? CHANNEL_SOURCE_SHA256);
+  if (template === undefined) {
+    throw new ConfigurationError("unknown channel covenant source_sha256");
+  }
   const timeoutDaa = requireTimeoutDaa(args.timeoutDaa);
   const maxMinerFee = requireMaxMinerFee(args.maxMinerFee);
   const encoded = {
@@ -175,8 +223,8 @@ export function renderChannelRedeem(args: ChannelRedeemArgs, options: RenderChan
     timeout_daa: pushInt(timeoutDaa),
     max_miner_fee: pushInt(maxMinerFee),
   };
-  const chunks = PARTS.map((part, i) => {
-    const constant = CONST_BYTES[i];
+  const chunks = template.parts.map((part, i) => {
+    const constant = template.constants[i];
     if (constant !== undefined) return constant;
     if (!("arg" in part)) {
       throw new ConfigurationError("internal: channel-script template part is missing an arg");

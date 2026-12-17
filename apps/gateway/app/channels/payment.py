@@ -5,19 +5,21 @@ import binascii
 import json
 from typing import Annotated, Final, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError
 
 from app.bip340 import verify_schnorr
 from app.channels.covenant import MAX_MINER_FEE_SOMPI, SAFETY_MARGIN_DAA
 from app.channels.errors import ChannelError, VoucherRejected
 from app.channels.status import closable
 from app.channels.voucher import (
+    CLOSE_FEE_BPS,
     MAX_FEE_BASE_SOMPI,
     MAX_SCRIPT_INT,
     MIN_OUTPUT_SOMPI,
     ZERO_COVENANT_ID,
     ChannelNetwork,
-    close_fee,
+    close_fee_for_bps,
+    require_close_fee_bps,
     voucher_digest,
 )
 from app.fees import MIN_VAULT_CLOSE_SOMPI
@@ -49,6 +51,8 @@ class ChannelSnapshot(BaseModel):
     last_sequence: Annotated[int, Field(ge=0)]
     last_settled_sompi: Annotated[int, Field(ge=0)]
     status: Literal["open", "closed", "refunded"]
+    # Close fee rate of the channel's covenant: 100 bps (channel.sil) or 150 bps (a channel opened on the 1.5 % one).
+    close_fee_bps: Annotated[int, AfterValidator(require_close_fee_bps)] = CLOSE_FEE_BPS
 
 
 class VoucherAccepted(BaseModel):
@@ -106,7 +110,7 @@ def check_voucher(
         raise VoucherRejected("bad_amount", f"settled_sompi must be {channel.last_settled_sompi + price_sompi}")
     if voucher.settled_sompi > MAX_FEE_BASE_SOMPI:
         raise VoucherRejected("over_capacity", "settled_sompi exceeds the covenant fee-base bound")
-    fee = close_fee(voucher.settled_sompi)
+    fee = close_fee_for_bps(voucher.settled_sompi, channel.close_fee_bps)
     if voucher.settled_sompi + fee + MIN_OUTPUT_SOMPI + MAX_MINER_FEE_SOMPI > channel.capacity_sompi:
         raise VoucherRejected("over_capacity", "channel capacity is exhausted")
     if current_daa >= channel.open_daa + channel.timeout_daa - SAFETY_MARGIN_DAA:
@@ -121,5 +125,7 @@ def check_voucher(
         settled_sompi=voucher.settled_sompi,
         sig=voucher.sig,
         fee_at_close_sompi=fee,
-        closable=voucher.settled_sompi >= MIN_VAULT_CLOSE_SOMPI and closable(voucher.settled_sompi),
+        closable=(
+            voucher.settled_sompi >= MIN_VAULT_CLOSE_SOMPI and closable(voucher.settled_sompi, channel.close_fee_bps)
+        ),
     )

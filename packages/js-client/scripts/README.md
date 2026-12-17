@@ -1,7 +1,7 @@
 # Channel-script template
 
 `channel-template.json` is the language-neutral bytecode skeleton of the locked `apps/gateway/app/channels/channel.sil`.
-`gen-channel-script.py` writes `src/channel-script.ts` from that JSON (the `PARTS` array). Run it from this directory:
+`gen-channel-script.py` writes `src/channel-script.ts` from that JSON (the `PARTS` array). `channel-template-v1-150bps.json` is the skeleton of the earlier 1.5 % covenant (`LEGACY_PARTS_150BPS`), kept so channels opened on it still render and close at 150 bps. Run it from this directory:
 
 ```bash
 python3 gen-channel-script.py
@@ -12,7 +12,7 @@ Do not edit `PARTS` by hand. The TypeScript renderer pins testnet-10 (`network` 
 ## Re-deriving the JSON (only if `channel.sil` changes)
 
 1. Confirm `sha256sum` of `apps/gateway/app/channels/channel.sil` is still
-   `16b3e70a9c9d333072dde4df5d32bf858c8fd5291ffac8ce7a9ac6689c73b221`. If the source changed, the pin in
+   `239012b18f9a2ff97dcc2a2a677ed750dd55cc56ab27d57d074c850969e49338`. If the source changed, the pin in
    `app/channels/covenant.py`, `packages/js-client/src/constants.ts` and this JSON must be updated together.
 2. Build `silverc` from silverscript-lang 1.0.2 at git commit `7eb0463` (do not commit the binary):
 

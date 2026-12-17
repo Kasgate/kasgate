@@ -83,9 +83,16 @@ SIGNED_VECTOR = {
 }
 # Pinned compile output for (BUYER_KEY, MERCHANT_KEY, TREASURY, 864000, 2_000_000): any compiler or source drift fails.
 PINNED_SPK = (
-    "0000aa2091ebaa002a2dd119f6802c00e37ea93172d781c290e0031524b3d0aa4ef1e57187"
+    "0000aa200bb833a1cf8bcfbaf2cbdf1427591d3a6fbb8e0ef8150e4333a56f701d48be9187"
 )
 PINNED_REDEEM_SHA256 = (
+    "951b482b785c0023dcb410095607ed70eef8b88dc863e2022737ccb90c4b8fba"
+)
+# The same constructor on the earlier 1.5 % covenant (channel_v1_150bps.sil): the pins from before the 1.0 % change.
+LEGACY_PINNED_SPK = (
+    "0000aa2091ebaa002a2dd119f6802c00e37ea93172d781c290e0031524b3d0aa4ef1e57187"
+)
+LEGACY_PINNED_REDEEM_SHA256 = (
     "55cdf6b084debffab1eb0728c41feaaab1b7211dab8a934b5f6dede79d1d1119"
 )
 
@@ -290,7 +297,46 @@ def test_close_threshold_is_exactly_0_4_kas() -> None:
     assert not closable(39_999_999)
     assert closable(40_000_000)
     assert close_fee(40_000_000) == 20_000_000
-    assert close_fee(2_000_000_000) == 30_000_000  # 1.5 %
+    assert close_fee(2_000_000_000) == 20_000_000  # 1.0 % == the 0.2 KAS floor
+    assert close_fee(3_000_000_000) == 30_000_000  # 1.0 %
+    assert close_fee(2_000_000_001) == 20_000_001  # 1.0 %, rounded up
+    # a channel opened on the earlier 1.5 % covenant keeps its rate and the same floor / threshold
+    assert not closable(39_999_999, cp.LEGACY_CLOSE_FEE_BPS)
+    assert closable(40_000_000, cp.LEGACY_CLOSE_FEE_BPS)
+    assert close_fee(2_000_000_000, cp.LEGACY_CLOSE_FEE_BPS) == 30_000_000  # 1.5 %
+    with pytest.raises(ChannelProtocolError):
+        close_fee(2_000_000_000, 125)
+
+
+def test_close_fee_matches_the_gateway_at_both_covenant_rates() -> None:
+    for settled in (0, 1, 40_000_000, 1_333_333_333, 2_000_000_001, 10**12, MAX_FEE_BASE):
+        for bps in (cp.CLOSE_FEE_BPS, cp.LEGACY_CLOSE_FEE_BPS):
+            assert close_fee(settled, bps) == gw_close_fee(settled, bps)
+            assert cp.fits_capacity(settled, 10**15, bps) == (
+                settled + gw_close_fee(settled, bps) + 22_000_000 <= 10**15
+            )
+
+
+def test_legacy_150bps_channel_compiles_to_its_original_script() -> None:
+    legacy = ChannelParams.model_validate(
+        {**params().model_dump(), "source_sha256": cp.LEGACY_SOURCE_SHA256}
+    )
+    cp.verify_params(legacy)
+    assert cp.close_fee_bps_of(legacy) == 150
+    assert cp.close_fee_bps_of(params()) == 100
+    assert cp.expected_script_public_key(legacy, BUYER_PUB).hex() == LEGACY_PINNED_SPK
+    assert (
+        hashlib.sha256(cp.redeem_script(legacy, BUYER_PUB)).hexdigest()
+        == LEGACY_PINNED_REDEEM_SHA256
+    )
+    assert hashlib.sha256(cp.LEGACY_SOURCE_PATH.read_bytes()).hexdigest() == cp.LEGACY_SOURCE_SHA256
+    gateway_legacy = (
+        Path(__file__).resolve().parents[3] / "apps/gateway/app/channels/channel_v1_150bps.sil"
+    )
+    assert cp.LEGACY_SOURCE_PATH.read_bytes() == gateway_legacy.read_bytes()
+    unknown = ChannelParams.model_validate({**params().model_dump(), "source_sha256": "ab" * 32})
+    with pytest.raises(ChannelProtocolError):
+        cp.verify_params(unknown)
 
 
 # ------------------------------------------------------------------------------------------- models and params
@@ -403,8 +449,9 @@ def test_fee_and_capacity_helpers_stop_at_max_fee_base() -> None:
     assert (
         close_fee(MAX_FEE_BASE)
         == gw_close_fee(MAX_FEE_BASE)
-        == (MAX_FEE_BASE * 15 + 999) // 1000
+        == (MAX_FEE_BASE * 10 + 999) // 1000
     )
+    assert close_fee(MAX_FEE_BASE, cp.LEGACY_CLOSE_FEE_BPS) == (MAX_FEE_BASE * 15 + 999) // 1000
     for bad in (MAX_FEE_BASE + 1, cp.MAX_SCRIPT_INT, -1):
         with pytest.raises(ChannelProtocolError):
             close_fee(bad)

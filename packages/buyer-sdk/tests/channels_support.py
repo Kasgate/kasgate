@@ -21,7 +21,14 @@ from app.channels import (
     decode_voucher_header,
     expected_script_public_key,
 )
+from app.channels.covenant import (
+    LEGACY_SOURCE_SHA256,
+    detect_channel_close_fee_bps,
+    p2sh_script_public_key,
+    redeem_script,
+)
 from app.channels.errors import ChannelError
+from app.channels.voucher import CLOSE_FEE_BPS, LEGACY_CLOSE_FEE_BPS
 from conftest import MERCHANT_KEY, OTHER_KEY, PAYER_KEY, TREASURY
 
 from kasgate_client.channel_protocol import xonly_pubkey_hex
@@ -167,6 +174,9 @@ class FakeGateway:
         self.drop_request_once = False  # lose the request before the gateway sees it
         self.force_reject: tuple[int, dict[str, Any]] | None = None
         self.params_override: dict[str, Any] | None = None
+        # True = behave like a gateway from before the 1.0 % covenant: serve and accept the 1.5 % covenant, so a test can
+        # create a legacy channel and then flip this off (the gateway upgrade) to check it still pays and closes.
+        self.legacy_150bps_opens = False
         self.params_drop: set[str] = set()  # fields removed from the served params
         self.channel_id_override: str | None = None
         self.status = "open"
@@ -192,6 +202,8 @@ class FakeGateway:
         path = request.url.path
         if path == "/v1/channels/params":
             body = self.params.model_dump(mode="json")
+            if self.legacy_150bps_opens:
+                body["source_sha256"] = LEGACY_SOURCE_SHA256
             body.update(self.params_override or {})
             for name in self.params_drop:
                 body.pop(name, None)
@@ -247,6 +259,17 @@ class FakeGateway:
             )
         buyer = bytes.fromhex(body["buyer_pubkey"])
         spk = expected_script_public_key(self.params, buyer).hex()
+        if self.legacy_150bps_opens:
+            spk = p2sh_script_public_key(
+                redeem_script(
+                    buyer,
+                    bytes.fromhex(self.params.merchant_pubkey),
+                    self.params.treasury_address,
+                    self.params.timeout_daa,
+                    2,
+                    LEGACY_CLOSE_FEE_BPS,
+                )
+            ).hex()
         for items in self.chain.utxo_sets.values():
             for item in items:
                 if item["outpoint"] == {
@@ -329,7 +352,19 @@ class FakeGateway:
             last_sequence=ch["last_sequence"],
             last_settled_sompi=ch["last_settled_sompi"],
             status=self.status,
+            close_fee_bps=self.close_fee_bps(ch),
         )
+
+    def close_fee_bps(self, ch: dict[str, Any]) -> int:
+        """The gateway's zero-migration rule: the rate of whichever pinned covenant reproduces the recorded script."""
+        bps = detect_channel_close_fee_bps(
+            ch["script_public_key"],
+            bytes.fromhex(ch["buyer_pubkey"]),
+            bytes.fromhex(ch["merchant_pubkey"]),
+            self.params.treasury_address,
+            ch["timeout_daa"],
+        )
+        return CLOSE_FEE_BPS if bps is None else bps
 
     @staticmethod
     def _reject(reason: str, message: str = "") -> httpx.Response:
@@ -405,8 +440,9 @@ class FakeGateway:
             "output_index": ch["output_index"],
             "last_sequence": ch["last_sequence"],
             "last_settled_sompi": settled,
-            "close_fee_sompi": close_fee(settled),
-            "closable": closable(settled),
+            "close_fee_sompi": close_fee(settled, self.close_fee_bps(ch)),
+            "close_fee_bps": self.close_fee_bps(ch),
+            "closable": closable(settled, self.close_fee_bps(ch)),
             "open_daa": ch["open_daa"],
             "timeout_daa": ch["timeout_daa"],
             "close_by_daa": ch["open_daa"] + ch["timeout_daa"] - 36000,

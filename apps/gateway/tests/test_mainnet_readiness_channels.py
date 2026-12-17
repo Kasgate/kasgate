@@ -146,7 +146,7 @@ async def test_params_show_cap_and_close_fee_up_front_in_headers(
     assert response.status_code == 200
     assert set(response.json()) == BODY_KEYS  # strict ChannelParamsOut body: no extra keys
     ChannelParamsOut.model_validate(response.json())
-    assert response.headers["X-KasGate-Channel-Close-Fee-Bps"] == "150"
+    assert response.headers["X-KasGate-Channel-Close-Fee-Bps"] == "100"
     assert response.headers["X-KasGate-Channel-Close-Fee-Floor-Sompi"] == "20000000"
     assert response.headers["X-KasGate-Channel-Max-Capacity-Sompi"] == str(CAP)
     override_settings(channel_beta_max_capacity_sompi="0")
@@ -180,7 +180,8 @@ def test_openapi_documents_channel_limit_headers_in_both_copies() -> None:
         assert "close_fee_bps" in schemas["ChannelRead"]["required"]
 
 
-def test_close_fee_is_150_bps_with_floor_as_pinned_in_the_covenant() -> None:
-    assert CLOSE_FEE_BPS == 150
-    assert close_fee(100 * 100_000_000) == 150_000_000  # 1.5 % of 100 KAS
-    assert close_fee(1_000_000_000) == 20_000_000  # 0.2 KAS floor below ~13.33 KAS settled
+def test_close_fee_is_100_bps_with_floor_as_pinned_in_the_covenant() -> None:
+    assert CLOSE_FEE_BPS == 100
+    assert close_fee(100 * 100_000_000) == 100_000_000  # 1.0 % of 100 KAS (the GateKeeper rate)
+    assert close_fee(1_000_000_000) == 20_000_000  # 0.2 KAS floor below 20 KAS settled
+    assert close_fee(100 * 100_000_000, 150) == 150_000_000  # a channel opened on the earlier 1.5 % covenant

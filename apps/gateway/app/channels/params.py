@@ -5,6 +5,7 @@ explicit runtime opt-in is on (`app.covenants._common.mainnet_runtime_enabled`, 
 refuses CHANNELS_ENABLED off testnet-10 until cutover, so this is defense in depth.
 """
 
+import logging
 from typing import Annotated, Final, Literal, Protocol
 
 from kaspa import Address, pay_to_address_script
@@ -18,14 +19,18 @@ from app.channels.covenant import (
     MAX_MINER_FEE_SOMPI,
     MIN_CAPACITY_SOMPI,
     NETWORK_BYTE,
+    NETWORK_BYTE_BY_ID,
     NETWORK_ID,
     SOURCE_SHA256,
     TIMEOUT_DAA,
+    detect_channel_close_fee_bps,
     require_channel_network,
 )
 from app.channels.errors import ChannelError
-from app.channels.voucher import VOUCHER_TAG
+from app.channels.voucher import CLOSE_FEE_BPS, VOUCHER_TAG
 from app.covenants._common import mainnet_runtime_enabled
+
+logger = logging.getLogger(__name__)
 
 Hex32 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 _P2PK_SCRIPT_HEX_LEN: Final = 68
@@ -149,3 +154,37 @@ def channel_params(
         treasury_address=settings.kasgate_treasury_address,
         price_sompi=price,
     )
+
+
+def recorded_channel_close_fee_bps(
+    settings: ChannelsSettings,
+    *,
+    script_public_key: str,
+    buyer_pubkey: str,
+    merchant_pubkey: str,
+    timeout_daa: int,
+) -> int:
+    """Close fee rate (bps) of a recorded channel, from its open-time snapshot: 100 when its script public key is the
+    current `channel.sil` covenant, 150 when it is the earlier 1.5 % covenant. No stored column or migration is needed:
+    every channel row keeps `script_public_key`, `buyer_pubkey`, `merchant_pubkey` and `timeout_daa` from its open.
+
+    If neither covenant reproduces the recorded script (only possible if the treasury address changed after the
+    channel opened), the current 100 bps rate is returned and a warning is logged. The covenant itself still enforces
+    its own rate on chain; this only affects the figures the gateway reports and its capacity reserve."""
+    network = NETWORK_BYTE_BY_ID.get(settings.kaspa_network, NETWORK_BYTE)
+    try:
+        buyer = bytes.fromhex(buyer_pubkey.strip())
+        merchant = bytes.fromhex(merchant_pubkey.strip())
+    except ValueError:
+        buyer = merchant = b""
+    bps = (
+        detect_channel_close_fee_bps(
+            script_public_key.strip(), buyer, merchant, settings.kasgate_treasury_address, timeout_daa, network
+        )
+        if len(buyer) == 32 and len(merchant) == 32
+        else None
+    )
+    if bps is None:
+        logger.warning("channel close fee: recorded script matches no pinned covenant; using %d bps", CLOSE_FEE_BPS)
+        return CLOSE_FEE_BPS
+    return bps

@@ -25,6 +25,7 @@ from .channel_protocol import (
     Voucher,
     closable,
     close_fee,
+    close_fee_bps_of,
     compile_channel,
     p2pk_spk,
     p2sh_spk_object,
@@ -513,13 +514,14 @@ def build_close_tx(
     `params` must carry the channel's SNAPSHOT `merchant_pubkey`/`timeout_daa`, never live params."""
     settled = voucher.settled_sompi
     capacity = entry_amount(channel_entry)
-    if not closable(settled):
+    fee_bps = close_fee_bps_of(params)  # 100, or 150 for a channel on the earlier 1.5 % covenant
+    if not closable(settled, fee_bps):
         raise ChannelNotClosableError(
             f"settled {settled} sompi is below the close threshold (needs settled - fee >= {MIN_OUTPUT_SOMPI})"
         )
     if settled > capacity:
         raise ChannelProtocolError("voucher settles more than the channel capacity")
-    fee = close_fee(settled)
+    fee = close_fee(settled, fee_bps)
     remainder = capacity - settled
     three_outputs = remainder - MAX_MINER_FEE_SOMPI >= MIN_OUTPUT_SOMPI
     merchant_pub = bytes.fromhex(xonly_pubkey_hex(merchant_key))
