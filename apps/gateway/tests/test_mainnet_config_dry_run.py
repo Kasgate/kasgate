@@ -1,0 +1,205 @@
+"""No-real-funds Mainnet Beta configuration dry run.
+
+Loads a mainnet_strict-clean gateway configuration (KASPA_NETWORK=kaspa:mainnet, PLATFORM_FEE_BPS=75,
+CHANNEL_BETA_MAX_CAPACITY_SOMPI=500000000000) and serves the gateway's public routes with it. Nothing here connects
+to a Kaspa node, a swap provider or any chain: the database is the local test Postgres, Redis is fakeredis and the
+node is the stub engine. No keys, no funds, no deploys.
+"""
+
+import base64
+import hashlib
+import json
+from collections.abc import Iterator
+from typing import Any
+
+import httpx
+import pytest
+from cryptography.fernet import Fernet
+from kaspa import PrivateKey
+from pydantic import ValidationError
+
+import app.api_routes as api_routes
+import app.channel_gateway as channel_gateway
+import app.fees_routes as fees_routes
+import app.proxy as proxy
+from app.channels import VerifiedOpen
+from app.config import Settings, get_settings
+from app.fees import PAY_DIRECT_L1_MIN_SOMPI, pay_fee_sompi
+from app.kaspa_types import validate_kaspa_address
+from app.schemas import HEADER_PAYMENT_REQUIRED
+from tests.channel_open_support import signed
+from tests.conftest import TREASURY, Seed
+from tests.test_channel_gateway import BUYER, BUYER_SECRET, MERCHANT_PK, OPEN_DAA
+from tests.test_channel_gateway import channels_on as channels_on
+
+MAINNET_TREASURY = PrivateKey("0a" * 32).to_address("mainnet").to_string()
+CAP = 500_000_000_000
+V2 = {"X-KasGate-Fee-Version": "2"}
+
+
+def mainnet_env(**overrides: str) -> dict[str, str]:
+    env = {
+        "KASPA_NETWORK": "kaspa:mainnet",
+        "PLATFORM_FEE_BPS": "75",
+        "CHANNEL_BETA_MAX_CAPACITY_SOMPI": "500000000000",
+        "KASGATE_TREASURY_ADDRESS": MAINNET_TREASURY,
+        "KASPA_RPC_URL": "wss://mainnet-wrpc.example.invalid/kaspa/mainnet/wrpc/borsh",
+        "PUBLIC_BASE_URL": "https://gw.kasgate.app",
+        "GATEWAY_PUBLIC_HOSTNAMES": '["gw.kasgate.app","kasgate.app"]',
+        "GATEWAY_PUBLIC_IPS": '["203.0.113.7"]',
+        "CORS_ORIGINS": '["https://kasgate.app","https://www.kasgate.app"]',
+        "DATABASE_URL": "postgresql+asyncpg://kasgate:Zq7v-9xKp2LmW4rT@postgres:5432/kasgate_mainnet",
+        "REDIS_URL": "redis://:Hd8s-Q2nV7cYp0eX@redis:6379/0",
+        "ENCRYPTION_KEY": Fernet.generate_key().decode(),
+    }
+    env.update(overrides)
+    return env
+
+
+def load_mainnet(monkeypatch: pytest.MonkeyPatch, **overrides: str) -> Settings:
+    for key, value in mainnet_env(**overrides).items():
+        monkeypatch.setenv(key, value)
+    return Settings(_env_file=None)
+
+
+def raw_required(response: httpx.Response) -> dict[str, Any]:
+    header = response.headers[HEADER_PAYMENT_REQUIRED]
+    return dict(json.loads(base64.b64decode(header + "=" * (-len(header) % 4))))
+
+
+def kaspa_exact_entries(response: httpx.Response) -> list[dict[str, Any]]:
+    return [e for e in response.json()["accepts"] if e.get("scheme") == "kaspa-exact-v1"]
+
+
+# ---------------------------------------------------------------- configuration
+
+
+def test_mainnet_beta_configuration_loads_clean(monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = load_mainnet(monkeypatch)
+    assert settings.kaspa_network == "kaspa:mainnet"
+    assert settings.platform_fee_bps == 75
+    assert settings.channel_beta_max_capacity_sompi == CAP
+    assert settings.channels_enabled is False  # channels stay off on mainnet at launch
+
+
+def test_mainnet_configuration_with_kaspatest_treasury_refuses_to_load(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(ValidationError, match="must start with .kaspa:. on kaspa:mainnet"):
+        load_mainnet(monkeypatch, KASGATE_TREASURY_ADDRESS=TREASURY)
+
+
+def test_kaspatest_addresses_are_rejected_on_mainnet() -> None:
+    assert validate_kaspa_address(MAINNET_TREASURY, "kaspa:mainnet") == MAINNET_TREASURY
+    with pytest.raises(ValueError, match="'kaspa:' prefix"):
+        validate_kaspa_address(TREASURY, "kaspa:mainnet")
+    with pytest.raises(ValueError, match="'kaspa:' prefix"):
+        validate_kaspa_address(PrivateKey("0b" * 32).to_address("testnet").to_string(), "kaspa:mainnet")
+
+
+# ---------------------------------------------------------------- routes served with the mainnet configuration
+
+
+@pytest.fixture
+def mainnet_routes(monkeypatch: pytest.MonkeyPatch) -> Iterator[Settings]:
+    """Every route module reads the mainnet view of the running test settings (same DB, Redis and stub node)."""
+    base = get_settings()
+    view = base.model_copy(
+        update={
+            "kaspa_network": "kaspa:mainnet",
+            "platform_fee_bps": 75,
+            "channel_beta_max_capacity_sompi": CAP,
+        }
+    )
+    for module in (api_routes, fees_routes, proxy, channel_gateway):
+        monkeypatch.setattr(module, "get_settings", lambda: view)
+    import app.fees as fees
+
+    monkeypatch.setattr("app.config.get_settings", lambda: view)
+    assert fees.current_fee_version() == 2
+    yield view
+
+
+async def test_mainnet_402_is_v2_only_100_bps(
+    client: httpx.AsyncClient, seeded: Seed, mainnet_routes: Settings
+) -> None:
+    for headers in ({}, {"X-KasGate-Fee-Version": "1"}, V2):
+        response = await client.get("/p/weather", headers=headers)
+        assert response.status_code == 402, response.text
+        raw = raw_required(response)
+        assert raw["extra"] == {"feeVersion": 2, "feeBps": 100}, headers
+        for entry in kaspa_exact_entries(response):
+            assert entry["extra"] == {"feeVersion": 2, "feeBps": 100}
+        assert "150" not in json.dumps(raw.get("extra"))
+
+
+async def test_mainnet_fees_schedule(client: httpx.AsyncClient, mainnet_routes: Settings) -> None:
+    data = (await client.get("/v1/fees")).json()
+    assert data["network"] == "kaspa:mainnet"
+    assert data["pay"]["fee_bps"] == 75
+    assert data["pay"]["direct_l1_min_sompi"] == PAY_DIRECT_L1_MIN_SOMPI == 2_667_000_000
+    assert data["gatekeeper_402"]["v2_fee_bps"] == 100
+    assert data["gatekeeper_402"]["v1_fallback_fee_bps"] is None  # no 150 bps v1 fallback on mainnet
+    # Pay: 0 % under 26.67 KAS (fee waived), exactly 0.75 % from 26.67 KAS.
+    assert pay_fee_sompi(26 * 100_000_000, 75, 20_000_000) == 0  # under 26.67 KAS: waived
+    assert pay_fee_sompi(10 * 100_000_000, 75, 20_000_000) == 0
+    assert pay_fee_sompi(PAY_DIRECT_L1_MIN_SOMPI, 75, 20_000_000) == 20_002_500
+    assert pay_fee_sompi(100 * 100_000_000, 75, 20_000_000) == 75_000_000
+
+
+async def test_mainnet_directory_reports_100_bps(
+    client: httpx.AsyncClient, seeded: Seed, redis: Any, mainnet_routes: Settings
+) -> None:
+    await redis.flushall()
+    response = await client.get("/v1/directory")
+    assert response.status_code == 200
+    body = json.loads(response.content)
+    assert body["network"] == "kaspa:mainnet"
+    assert body["platform_fee_bps"] == 100
+
+
+async def test_testnet_directory_keeps_150_bps(client: httpx.AsyncClient, redis: Any) -> None:
+    await redis.flushall()
+    body = (await client.get("/v1/directory")).json()
+    assert body["network"] == "kaspa:testnet-10"
+    assert body["platform_fee_bps"] == 150
+
+
+async def test_channel_capacity_cap_rejects_above_5000_kas(
+    client: httpx.AsyncClient,
+    seeded: Seed,
+    channels_on: None,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Channels are testnet-10 only at launch; the cap is checked on the channel open path with the beta cap set."""
+
+    async def fake_verify_open(node: Any, lookup: Any, params: Any, body: Any) -> VerifiedOpen:
+        return VerifiedOpen(
+            covenant_id=hashlib.sha256(body.funding_txid.encode()).hexdigest(),
+            open_daa=OPEN_DAA,
+            capacity_sompi=body.capacity_sompi,
+            script_public_key="0000aa20" + "11" * 32 + "87",
+            merchant_pubkey=MERCHANT_PK,
+        )
+
+    monkeypatch.setattr(channel_gateway, "verify_open", fake_verify_open)
+    view = get_settings().model_copy(update={"channel_beta_max_capacity_sompi": CAP})
+    monkeypatch.setattr(channel_gateway, "get_settings", lambda: view)
+
+    def body(capacity: int, tag: str) -> dict[str, Any]:
+        return signed(
+            {
+                "slug": "weather",
+                "funding_txid": hashlib.sha256(tag.encode()).hexdigest(),
+                "output_index": 0,
+                "buyer_pubkey": BUYER,
+                "capacity_sompi": capacity,
+            },
+            BUYER_SECRET,
+        )
+
+    over = await client.post("/v1/channels", json=body(CAP + 1, "dry-run-over"))
+    assert (over.status_code, over.json()["error"]) == (400, "channel_capacity_exceeds_beta_cap")
+    at = await client.post("/v1/channels", json=body(CAP, "dry-run-at"))
+    assert at.status_code == 201, at.text
+    params = await client.get("/v1/channels/params", params={"slug": "weather"})
+    assert params.headers["X-KasGate-Channel-Max-Capacity-Sompi"] == str(CAP)
+    assert params.headers["X-KasGate-Channel-Close-Fee-Bps"] == "150"  # pinned covenant, see the cutover runbook

@@ -34,6 +34,10 @@ MAX_FEE_BASE_SOMPI: Final = (MAX_SCRIPT_INT - 999) // 15
 ZERO_COVENANT_ID: Final = bytes(32)
 _FEE_NUM: Final = 15
 _FEE_DEN: Final = 1000
+# The close fee rate the pinned channel.sil enforces on chain: 15 per mille = 150 bps = 1.5 %. It is compiled into
+# the covenant (and pinned by SOURCE_SHA256), so it is the same on testnet-10 and mainnet; see
+# docs/ops/MAINNET_BETA_CUTOVER_RUNBOOK.md.
+CLOSE_FEE_BPS: Final = _FEE_NUM * 10_000 // _FEE_DEN
 
 
 class ChannelNetwork(IntEnum):

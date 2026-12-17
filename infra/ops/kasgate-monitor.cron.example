@@ -1,0 +1,11 @@
+# KasGate health monitor: every 2 minutes. Install with `crontab -e` (as the deploy user) after replacing paths.
+# Keep ALERT_WEBHOOK_URL in a root/deploy-user-only file (mode 600), never in the crontab line itself.
+#
+# /etc/kasgate/monitor.env (mode 600):
+#   MONITOR_GATEWAY_URL=http://127.0.0.1:18000
+#   MONITOR_WEB_URL=http://127.0.0.1:13000
+#   MONITOR_EXPECT_NETWORK=kaspa:mainnet
+#   MONITOR_STATE_FILE=/var/lib/kasgate/health-monitor.state.json
+#   ALERT_WEBHOOK_URL=<your alert webhook>
+
+*/2 * * * * set -a; . /etc/kasgate/monitor.env; set +a; /usr/bin/python3 /opt/kasgate/infra/ops/health_monitor.py >> /var/log/kasgate/health-monitor.log 2>&1

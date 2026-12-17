@@ -1,0 +1,6 @@
+# KasGate Postgres backup (daily 03:17 UTC) and weekly restore drill (Sundays 04:17 UTC).
+# Compose mode runs pg_dump / pg_restore inside the mainnet stack's postgres container.
+# Install with `crontab -e` after replacing paths; create /var/log/kasgate first.
+
+17 3 * * * /opt/kasgate/infra/ops/pg_backup.sh --compose-project kasgate-mainnet --env-file /opt/kasgate/infra/.env.mainnet --dir /var/backups/kasgate-mainnet --retention-days 14 >> /var/log/kasgate/backup.log 2>&1
+17 4 * * 0 /opt/kasgate/infra/ops/pg_restore_drill.sh --compose-project kasgate-mainnet --env-file /opt/kasgate/infra/.env.mainnet --dir /var/backups/kasgate-mainnet >> /var/log/kasgate/restore-drill.log 2>&1

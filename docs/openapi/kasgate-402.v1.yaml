@@ -1029,7 +1029,31 @@ paths:
           maxLength: 64
       responses:
         '200':
-          description: Channel parameters for this endpoint
+          description: 'Channel parameters for this endpoint. The JSON body is exactly ChannelParams. Three response
+
+            headers state the channel limits up front: X-KasGate-Channel-Close-Fee-Bps (150: the on-chain close fee
+
+            of the pinned channel covenant is 1.5 % of the settled amount), X-KasGate-Channel-Close-Fee-Floor-Sompi
+
+            (20000000: the 0.2 KAS minimum close fee) and X-KasGate-Channel-Max-Capacity-Sompi (the beta channel
+
+            capacity cap in sompi, 500000000000 = 5,000 KAS by default; 0 means the cap is disabled).'
+          headers:
+            X-KasGate-Channel-Close-Fee-Bps:
+              description: On-chain channel close fee rate in bps (150 = 1.5 %), fixed by the pinned covenant.
+              schema:
+                type: integer
+                minimum: 0
+            X-KasGate-Channel-Close-Fee-Floor-Sompi:
+              description: Minimum on-chain channel close fee in sompi (20000000 = 0.2 KAS).
+              schema:
+                type: integer
+                minimum: 0
+            X-KasGate-Channel-Max-Capacity-Sompi:
+              description: Beta channel capacity cap in sompi (CHANNEL_BETA_MAX_CAPACITY_SOMPI); 0 means disabled.
+              schema:
+                type: integer
+                minimum: 0
           content:
             application/json:
               schema:
@@ -3816,6 +3840,10 @@ components:
         price_sompi:
           type: integer
           minimum: 0
+        close_fee_bps:
+          type: integer
+          minimum: 0
+          description: On-chain close fee rate of the pinned channel covenant in bps (150 = 1.5 %, floor 0.2 KAS).
         funding_tx_id:
           type: string
           pattern: ^[0-9a-f]{64}$
@@ -3875,6 +3903,7 @@ components:
       - script_public_key
       - capacity_sompi
       - price_sompi
+      - close_fee_bps
       - funding_tx_id
       - output_index
       - last_sequence

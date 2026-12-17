@@ -30,8 +30,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.channel_gateway import listing_channel_price_sompi
-from app.config import SOMPI_PER_KAS, X402_SCHEME, get_settings
+from app.config import PLATFORM_FEE_BPS, SOMPI_PER_KAS, X402_SCHEME, get_settings
 from app.deps import RateProvider, get_db_session, get_http_client, get_oracle, get_redis, get_sessionmaker
+from app.fees import MAINNET_NETWORK, X402_FEE_BPS_V2
 from app.models import (
     Endpoint,
     Merchant,
@@ -1333,6 +1334,8 @@ async def _build_directory(session: AsyncSession, redis: Redis) -> DirectoryMani
     ]
     return DirectoryManifest(
         network=settings.kaspa_network,
+        # 402 rate: mainnet is fee version 2 only (100 bps); testnet-10 keeps the 150 bps contract value.
+        platform_fee_bps=X402_FEE_BPS_V2 if settings.kaspa_network == MAINNET_NETWORK else PLATFORM_FEE_BPS,
         gateway_base_url=settings.public_base_url,
         min_output_sompi=settings.min_output_sompi,
         generated_at=moment,
@@ -1867,6 +1870,9 @@ async def catalog_item(
 
 
 def render_llms_txt() -> str:
+    # 402 fee: mainnet is fee version 2 only (1.0 %); testnet-10 keeps the legacy 1.5 % default challenge.
+    rate = "1.0%" if get_settings().kaspa_network == MAINNET_NETWORK else "1.5%"
+    merchant_pct = "99.0" if get_settings().kaspa_network == MAINNET_NETWORK else "98.5"
     settings = get_settings()
     base = settings.public_base_url
     network = settings.kaspa_network
@@ -1903,8 +1909,9 @@ def render_llms_txt() -> str:
         "## Fee split and price floor\n"
         "\n"
         "Every payment is a single non-custodial Kaspa transaction:\n"
-        "- output 0 is the merchant (payTo): the price minus the platform fee (98.5% once the fee is the 1.5% rate).\n"
-        "- output 1 is the platform treasury (feeTo): max(1.5% of the price, 0.2 KAS).\n"
+        f"- output 0 is the merchant (payTo): the price minus the platform fee ({merchant_pct}% once the fee is the "
+        f"{rate} rate).\n"
+        f"- output 1 is the platform treasury (feeTo): max({rate} of the price, 0.2 KAS).\n"
         "- outputs 2+ may only be change back to the buyer.\n"
         "\n"
         "The minimum endpoint price is 0.6 KAS (60,000,000 sompi). At that price the merchant receives 0.4 KAS and\n"
