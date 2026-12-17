@@ -1290,11 +1290,14 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     var uriCopy = h("button", { className: "link", type: "button", text: "Copy link", "aria-label": "Copy kaspa: payment link", onclick: function () { if (st.payUri) copyText(st.payUri, uriCopy); } });
     var walletNote = h("div", { className: "sub", "data-kasgate-wallet-note": "" });
     var walletMsg = h("div", { className: "msg", role: "status", "aria-live": "polite", "data-kasgate-wallet-msg": "" });
+    var walletHelp = h("div", { className: "sub", hidden: "hidden", "data-kasgate-wallet-help": "",
+      text: "Opens wallets that support kaspa: links (like Kaspium). On Tangem or another wallet, scan the QR or copy the address and exact amount below." });
     var walletCard = h("div", { className: "card", hidden: "hidden", "data-kasgate-wallets": "" }, [
       h("div", { className: "head" }, [h("strong", { text: "Pay from any Kaspa wallet" }), uriCopy]),
       walletNote,
       qrBox,
       h("div", { className: "stack" }, [kaswareBtn, uriLink]),
+      walletHelp,
       walletMsg,
       consentLine()
     ]);
@@ -1327,9 +1330,11 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
       if (live) {
         uriLink.setAttribute("href", st.payUri);
         uriLink.removeAttribute("hidden");
+        walletHelp.removeAttribute("hidden");
         walletNote.textContent = "Scan with Kaspium, Kaspa NG, Tangem or any Kaspa wallet, or open it on this device. The exact amount is filled in for you.";
       } else {
         uriLink.setAttribute("hidden", "hidden");
+        walletHelp.setAttribute("hidden", "hidden");
         walletNote.textContent = "Sandbox demo: this QR shows the payment format only. Do not send KAS to it.";
       }
       if (live && kaswareReady()) kaswareBtn.removeAttribute("hidden"); else kaswareBtn.setAttribute("hidden", "hidden");
