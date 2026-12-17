@@ -3,6 +3,7 @@ import Link from "next/link";
 import { CodeBlock } from "@/components/code-block";
 import { FaucetBox } from "@/components/faucet-box";
 import { HowItWorksSwitcher } from "@/components/how-it-works-switcher";
+import { PoweredByKaspa } from "@/components/powered-by-kaspa";
 import { NetworkPill } from "@/components/site-chrome";
 import { TryItNow } from "@/components/try-it-now";
 import { ADDRESS_PREFIX, DEMO_ENDPOINT_SLUG, GATEWAY_PUBLIC_URL, IS_TESTNET, KASPA_NETWORK, KASWARE_URL, NETWORK_LABEL, TESTNET_FAUCET_URL } from "@/lib/config";
@@ -79,6 +80,9 @@ export default async function LandingPage() {
           <Link href="/onboarding" className="btn-secondary min-h-[44px] w-full px-6 py-3 text-base sm:w-auto" data-hero-cta="monetize">
             Monetize an API
           </Link>
+        </div>
+        <div className="mt-10 flex justify-center sm:mt-12" data-hero-powered-by="">
+          <PoweredByKaspa />
         </div>
       </section>
 

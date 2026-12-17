@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { KasGateMark } from "@/components/kasgate-mark";
+import { PoweredByKaspa } from "@/components/powered-by-kaspa";
 import { DesktopNav, MobileNav } from "@/components/mobile-nav";
 import { GITHUB_REPO_URL, IS_TESTNET } from "@/lib/config";
 import { FOOTER_GROUPS, SUPPORT_EMAIL } from "@/lib/site-nav";
@@ -59,7 +60,10 @@ export function SiteFooter() {
             </div>
           ))}
         </div>
-        <div className="mt-8 flex flex-col gap-3 border-t border-zinc-800/80 pt-6 text-xs sm:flex-row sm:items-center sm:justify-between">
+        <div className="mt-8 flex justify-center sm:justify-start" data-footer-powered-by="">
+          <PoweredByKaspa />
+        </div>
+        <div className="mt-6 flex flex-col gap-3 border-t border-zinc-800/80 pt-6 text-xs sm:flex-row sm:items-center sm:justify-between">
           <p>
             © KasGate · Operated by Kyle Fry, Hanoi, Vietnam. Non-custodial: payments settle directly on the Kaspa network.
           </p>
