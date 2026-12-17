@@ -1026,6 +1026,10 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     var spread = typeof d.spread_bps === "number" && isFinite(d.spread_bps) && Math.floor(d.spread_bps) === d.spread_bps && d.spread_bps >= 0 && d.spread_bps <= 10000 ? d.spread_bps : null;
     return { x: x, f: f, t: t, treasury: d.treasury_address, validUntil: d.valid_until, provider: clip(String(d.provider), 32), spreadBps: spread };
   }
+  /** Public label for a quote's swap provider id: never shows an internal provider name. */
+  function swapPartnerLabel(provider) {
+    return String(provider).trim().toLowerCase() === "mock" ? "the simulated swap partner (testnet-10)" : "our swap liquidity partner";
+  }
   /** A settlement must describe this checkout: same session and rail, X + F = total, outputs match, deposit != treasury. */
   function checkStableSettlement(d, expect) {
     expect = expect || {};
@@ -1265,7 +1269,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
         f === BigInt(0) ? (sc.feeBps === 0 ? "0% (testnet-10 launch tier)." : "0% under 26.67 KAS.") : feePctText() + " from 26.67 KAS. Sent as its own output to KasGate.");
       setNetworkFee(scFees);
       scFees.set("swap_spread", bps === null ? "Inside output 1" : "\u2248 " + kasText((x * BigInt(bps)) / BigInt(10000)),
-        (bps === null ? "Set by the live fixed-rate quote" : "\u2248 " + (bps / 100) + "% of the swap deposit") + ". Via ChangeNOW; already inside the swap deposit.");
+        (bps === null ? "Set by the live fixed-rate quote" : "\u2248 " + (bps / 100) + "% of the swap deposit") + ". Via our swap liquidity partner; already inside the swap deposit.");
       scFees.el.removeAttribute("hidden");
     }
     function legalUrl(path) { return config.legalBase + path; }
@@ -2026,7 +2030,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
         if (!readRefund()) return;
         showBreakdown(q.x, q.f, q.t, null, q.treasury, q.validUntil);
         lockBtn.removeAttribute("hidden");
-        scSet("Fixed-rate quote from " + q.provider + ". Lock it to get the provider deposit address.", "note");
+        scSet("Fixed-rate quote from " + swapPartnerLabel(q.provider) + ". Lock it to get the provider deposit address.", "note");
       }, function () { if (alive()) { setBusy(false); handleStableFailure(null, "quote"); } });
     }
     function openStableSettlement() {

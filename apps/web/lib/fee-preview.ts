@@ -5,7 +5,7 @@
  *   1. Call / Order      merchant amount (USD and KAS)
  *   2. KasGate Fee       Pay: 0% under 26.67 KAS, 0.75% from 26.67 KAS; 402 / GateKeeper: 1.0%
  *   3. L1 Network Fee    estimated, paid at cost to Kaspa miners (KasGate keeps none of it)
- *   4. Swap Spread       stablecoin swaps only (ChangeNOW at launch), includes the 0.4% partner fee
+ *   4. Swap Spread       stablecoin swaps only (swap liquidity partner), includes the 0.4% partner fee
  */
 import { platformFeeSompi, sompiToKas } from "./kasgate-pay";
 import { computeFeeSplit } from "./sompi";
@@ -97,7 +97,7 @@ export function buildPayFeePreview(input: PayFeePreviewInput): FeePreviewLine[] 
       label: SWAP_SPREAD_LABEL,
       value: spread === null || !Number.isInteger(spread) || spread < 0 ? "Shown with the quote" : bpsText(spread),
       detail: order !== null && spread !== null && Number.isInteger(spread) && spread >= 0 ? "\u2248 " + kas((order * BigInt(spread)) / 10_000n) : null,
-      note: "Stablecoin swaps only, via ChangeNOW. Inside the swap deposit; the merchant still receives the exact amount.",
+      note: "Stablecoin swaps only, via our swap liquidity partner. Inside the swap deposit; the merchant still receives the exact amount.",
     });
   }
   return lines;

@@ -94,7 +94,7 @@ export default function TermsPage() {
           title: "Third-party services",
           body: (
             <p>
-              Some features rely on others: the Kaspa network and its miners, wallet software such as KasWare, and, for stablecoin payouts, the swap provider ChangeNOW. Those
+              Some features rely on others: the Kaspa network and its miners, wallet software such as KasWare, and, for stablecoin payouts, our swap liquidity partner. Those
               services have their own terms, fees, limits and checks (including identity or anti-money-laundering reviews). KasGate does not control them and is not
               responsible for their availability or decisions.
             </p>

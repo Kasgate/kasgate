@@ -114,6 +114,7 @@ from app.pay_routes import (
     bound_stablecoin_payment,
     expire_unpaid_settlement,
     open_stablecoin_settlement,
+    public_swap_message,
     resolve_buyer_verifier,
     resolve_destination_verifier,
     resolve_swap_router,
@@ -1102,7 +1103,7 @@ def _refund_address(validator: ValidateSettlementAddress, address: str | None) -
 
 
 def _swap_failure(exc: SwapError) -> PayApiError:
-    return PayApiError(exc.status_code, exc.code, exc.message)
+    return PayApiError(exc.status_code, exc.code, public_swap_message(exc.message))
 
 
 def _beta_caps() -> StablecoinBetaCaps:

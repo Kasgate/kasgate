@@ -25,6 +25,7 @@ verification: a pending / unconfirmed payout keeps it in flight (status sending)
 
 import asyncio
 import logging
+import re
 import uuid
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -118,8 +119,17 @@ class StablecoinApiError(Exception):
         )
 
 
+# Swap partner names never appear in user-facing HTTP error messages; internal adapter errors keep them for logs.
+_SWAP_PARTNER_NAME_RE: Final = re.compile(r"change[\s_-]?now|changelly", re.IGNORECASE)
+
+
+def public_swap_message(message: str) -> str:
+    """Replace any swap partner name in a message that is returned to API clients."""
+    return _SWAP_PARTNER_NAME_RE.sub("swap liquidity partner", message)
+
+
 def _swap_error(exc: SwapError) -> JSONResponse:
-    return StablecoinApiError(exc.status_code, exc.code, exc.message).response()
+    return StablecoinApiError(exc.status_code, exc.code, public_swap_message(exc.message)).response()
 
 
 def _now() -> datetime:

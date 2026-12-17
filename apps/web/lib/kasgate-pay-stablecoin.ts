@@ -621,3 +621,13 @@ export function feeRuleText(feeBps: number = DEFAULT_PROTOCOL_FEE_BPS, feeMinSom
 export function stablecoinErrorText(code: unknown, fallback: string): string {
   return typeof code === "string" && Object.prototype.hasOwnProperty.call(STABLECOIN_ERROR_TEXT, code) ? STABLECOIN_ERROR_TEXT[code]! : fallback;
 }
+
+/**
+ * User-facing label for a settlement's internal swap provider id. Internal ids such as the live
+ * partner names are never rendered; only the testnet-10 simulated provider gets its own label.
+ */
+export function swapProviderLabel(provider: string | null | undefined): string {
+  return typeof provider === "string" && provider.trim().toLowerCase() === "mock"
+    ? "Simulated swap partner (TN10)"
+    : "Swap liquidity partner";
+}

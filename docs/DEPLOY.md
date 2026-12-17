@@ -187,7 +187,7 @@ Complete every item before inviting testers.
 
 ## 9. Mainnet Beta deployment paths (Option 1 and Option 2)
 
-**Status: pre-staged only.** Nothing in this section runs on the live VPS. The testnet-10 beta described in sections 1 to 8 stays exactly as it is until the project owner (Kyle) gives the explicit mainnet cutover go-ahead, which comes only after Waves 4B and 4C are merged, the swap partner keys (ChangeNOW / Changelly) are in hand, and the live test swap of at most $10 has passed. The mainnet stack uses its own compose project, env file, Postgres and Redis ([`infra/.env.mainnet.example`](../infra/.env.mainnet.example), [`infra/deploy/docker-compose.mainnet.yml`](../infra/deploy/docker-compose.mainnet.yml)), so preparing it never touches the testnet-10 stack.
+**Status: pre-staged only.** Nothing in this section runs on the live VPS. The testnet-10 beta described in sections 1 to 8 stays exactly as it is until the project owner (Kyle) gives the explicit mainnet cutover go-ahead, which comes only after Waves 4B and 4C are merged, the swap liquidity partner keys are in hand, and the live test swap of at most $10 has passed. The mainnet stack uses its own compose project, env file, Postgres and Redis ([`infra/.env.mainnet.example`](../infra/.env.mainnet.example), [`infra/deploy/docker-compose.mainnet.yml`](../infra/deploy/docker-compose.mainnet.yml)), so preparing it never touches the testnet-10 stack.
 
 | | **Option 1 (primary): VPS + external RPC/REST** | **Option 2 (scale-up): own `kaspad`** |
 | --- | --- | --- |
@@ -233,7 +233,7 @@ It fails closed (exit 1) on any mismatch, unsynced node, missing UTXO index, mal
 
 ### 9.3 Order of work for the cutover (not started)
 
-1. Waves 4B and 4C merged; ChangeNOW / Changelly partner keys received; the Base and Tron providers chosen.
+1. Waves 4B and 4C merged; swap liquidity partner keys received; the Base and Tron providers chosen.
 2. Fill `infra/.env.mainnet` and keep the pre-flight green (re-run it right before the cutover: public endpoints change).
 3. Live test swap of at most $10 passes.
 4. Kyle gives the explicit mainnet cutover approval. Only then follow [RUNBOOK.md section 8A](RUNBOOK.md#8a-mainnet-beta-pre-staging-option-1-external-rpc) to start the mainnet stack next to the testnet-10 one (distinct ports and project name) and cut over the hostnames ([section 9.4](#94-hostname-layout-kasgateapp)): remove the temporary 302 on `kasgate.app` and point `kasgate.app` + `gw.kasgate.app` at the mainnet stack.

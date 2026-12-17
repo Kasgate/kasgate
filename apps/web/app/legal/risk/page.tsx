@@ -47,16 +47,16 @@ export default function RiskPage() {
         },
         {
           id: "swaps",
-          title: "Stablecoin swaps via ChangeNOW",
+          title: "Stablecoin swaps via our swap liquidity partner",
           body: (
             <>
               <p>
-                When a merchant is paid in USDC or USDT, the buyer&apos;s KAS is sent to a swap order at ChangeNOW, a third-party exchange service, which pays the stablecoin to
+                When a merchant is paid in USDC or USDT, the buyer&apos;s KAS is sent to a swap order at our swap liquidity partner, a third-party exchange service, which pays the stablecoin to
                 the merchant. The swap spread (which includes a 0.4% partner fee) is shown before you pay.
               </p>
               <p>
-                ChangeNOW may delay, review (including identity and anti-money-laundering checks), refund or decline a swap. If a swap does not complete, the KAS is
-                refunded by ChangeNOW to the buyer&apos;s refund address. Stablecoins also carry their own risks, such as the issuer or the network they run on.
+                The swap liquidity partner may delay, review (including identity and anti-money-laundering checks), refund or decline a swap. If a swap does not complete, the KAS is
+                refunded by the swap liquidity partner to the buyer&apos;s refund address. Stablecoins also carry their own risks, such as the issuer or the network they run on.
               </p>
             </>
           ),
