@@ -10,8 +10,8 @@ function networkFor(value) {
   delete env.NEXT_PUBLIC_KASPA_NETWORK;
   if (value !== undefined) env.NEXT_PUBLIC_KASPA_NETWORK = value;
   const out = spawnSync(
-    process.execPath,
-    ["--import", "tsx", "--input-type=module", "-e", 'const c = await import("./lib/config.ts"); console.log(JSON.stringify({ n: c.KASPA_NETWORK, t: c.IS_TESTNET }));'],
+    new URL("../node_modules/.bin/tsx", import.meta.url).pathname,
+    ["--input-type=module", "-e", 'import c from "./lib/config.ts"; console.log(JSON.stringify({ n: c.KASPA_NETWORK, t: c.IS_TESTNET }));'],
     { cwd: new URL("..", import.meta.url), env, encoding: "utf8" },
   );
   assert.equal(out.status, 0, out.stderr);
