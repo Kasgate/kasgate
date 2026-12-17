@@ -89,6 +89,9 @@ STABLE_RAILS: list[tuple[str, str, str, str]] = [
     ("USDT", "base", EVM_INPUT, EVM_ADDRESS),
     ("USDT", "solana", SOLANA_ADDRESS, SOLANA_ADDRESS),
 ]
+# Mainnet Beta: only USDC on Base is a live stablecoin rail; the other four are coming soon (refused for new sessions).
+LIVE_STABLE_RAILS: list[tuple[str, str, str, str]] = [r for r in STABLE_RAILS if (r[0], r[1]) == ("USDC", "base")]
+COMING_SOON_RAILS: list[tuple[str, str, str, str]] = [r for r in STABLE_RAILS if r[0] == "USDT"]
 
 
 def _tx(label: str) -> str:
@@ -283,6 +286,52 @@ async def test_retired_tron_rail_is_refused_for_new_sessions(pay: PayHarness, de
     assert (response.status_code, response.json()["error"]) == (422, "unsupported_rail")
 
 
+@pytest.mark.parametrize("demo", [True, False])
+@pytest.mark.parametrize(("asset", "chain", "address", "canonical"), COMING_SOON_RAILS)
+async def test_coming_soon_rails_are_refused_for_new_sessions(
+    pay: PayHarness, asset: str, chain: str, address: str, canonical: str, demo: bool
+) -> None:
+    # Mainnet Beta: USDT on BNB, Base and Solana are coming soon. New sessions on them get the
+    # same 422 unsupported_rail as the web checkout, in any case or with surrounding whitespace, demo or not.
+    for sent_asset, sent_chain in [(asset, chain), (asset.lower(), chain.upper()), (f" {asset} ", f" {chain} ")]:
+        response = await pay.client.post(
+            "/v1/pay/sessions",
+            json=session_body(
+                demo=demo, settlement_asset=sent_asset, settlement_chain=sent_chain, settlement_address=address
+            ),
+        )
+        assert response.status_code == 422, response.text
+        body = response.json()
+        assert body["error"] == "unsupported_rail"
+        expected = f"{asset.lower()}:{chain.lower()} is coming soon; use kas:kaspa (Direct KAS) or usdc:base"
+        assert body["message"] == expected
+
+
+@pytest.mark.parametrize("demo", [True, False])
+@pytest.mark.parametrize(
+    ("asset", "chain"), [("USDC", "solana"), ("usdc", "SOLANA"), (" USDC ", " solana "), ("SOLANA", "usdc")]
+)
+async def test_usdc_on_solana_is_removed_like_tron(pay: PayHarness, asset: str, chain: str, demo: bool) -> None:
+    # USDC on Base is the only USDC rail: USDC on Solana gets the same 422 unsupported_rail as retired Tron.
+    response = await pay.client.post(
+        "/v1/pay/sessions",
+        json=session_body(demo=demo, settlement_asset=asset, settlement_chain=chain, settlement_address=SOLANA_ADDRESS),
+    )
+    assert response.status_code == 422, response.text
+    assert response.json()["error"] == "unsupported_rail"
+    assert "no longer offered" in response.json()["message"]
+
+
+async def test_live_rails_still_open_sessions_next_to_coming_soon_refusal(pay: PayHarness) -> None:
+    kas = await pay.client.post("/v1/pay/sessions", json=session_body())
+    assert kas.status_code == 201, kas.text
+    usdc = await pay.client.post(
+        "/v1/pay/sessions",
+        json=session_body(demo=True, settlement_asset="USDC", settlement_chain="base", settlement_address=EVM_INPUT),
+    )
+    assert usdc.status_code == 201, usdc.text
+
+
 async def test_config_reports_tn10_rails(pay: PayHarness) -> None:
     response = await pay.client.get("/v1/pay/config")
     assert response.status_code == 200
@@ -295,7 +344,6 @@ async def test_config_reports_tn10_rails(pay: PayHarness) -> None:
     assert data["supported_rails"] == [
         "kas:kaspa",
         "usdc:base",
-        "usdc:solana",
         "usdt:bnb",
         "usdt:base",
         "usdt:solana",
@@ -350,7 +398,7 @@ async def test_created_at_daa_is_none_when_engine_cannot_tell(pay: PayHarness) -
     assert (await pay.create())["created_at_daa"] is None
 
 
-@pytest.mark.parametrize(("asset", "chain", "address", "canonical"), STABLE_RAILS)
+@pytest.mark.parametrize(("asset", "chain", "address", "canonical"), LIVE_STABLE_RAILS)
 async def test_stablecoin_sessions_are_never_custodial(
     pay: PayHarness, asset: str, chain: str, address: str, canonical: str
 ) -> None:
@@ -986,7 +1034,7 @@ async def test_session_lock_expiry_during_slow_verify_still_settles_once(pay: Pa
 
 async def test_concurrent_sandbox_confirms_settle_once(pay: PayHarness) -> None:
     session = await pay.create(
-        demo=True, settlement_asset="USDT", settlement_chain="bnb", settlement_address=EVM_ADDRESS
+        demo=True, settlement_asset="USDC", settlement_chain="base", settlement_address=EVM_ADDRESS
     )
     responses = await asyncio.gather(
         *(pay.confirm(session["session_id"], {"sandbox_simulate": True}) for _ in range(6))
@@ -1135,7 +1183,7 @@ def test_check_verification_fails_closed_without_freshness_proof(
 # ---------------------------------------------------------------- confirm: TN10 sandbox simulation
 
 
-@pytest.mark.parametrize(("asset", "chain", "address", "canonical"), STABLE_RAILS)
+@pytest.mark.parametrize(("asset", "chain", "address", "canonical"), LIVE_STABLE_RAILS)
 async def test_sandbox_simulate_on_demo_session_produces_bridge_payout(
     pay: PayHarness, asset: str, chain: str, address: str, canonical: str
 ) -> None:

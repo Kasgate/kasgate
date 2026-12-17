@@ -22,6 +22,8 @@ export const DESKTOP_NAV_BEFORE: readonly NavLink[] = [
 ];
 export const DEVELOPERS_NAV: readonly NavLink[] = [
   { href: "/quickstart", label: "Quickstart" },
+  { href: "/quickstart#buyers", label: "Agent Quickstart" },
+  { href: "/openapi.json", label: "OpenAPI spec" },
   { href: "/docs", label: "Docs" },
   { href: "/directory", label: "Directory" },
   { href: "/beta", label: "Beta Guide" },
@@ -46,6 +48,8 @@ export const FOOTER_GROUPS: readonly { title: string; links: readonly NavLink[] 
       { href: "/docs", label: "Docs" },
       { href: "/docs/pay", label: "Pay merchant guide" },
       { href: "/docs/zk-receipts", label: "ZK receipts" },
+      { href: "/quickstart#buyers", label: "Agent Quickstart" },
+      { href: "/openapi.json", label: "OpenAPI spec" },
       { href: "/directory/manifest.json", label: "Directory manifest" },
     ],
   },

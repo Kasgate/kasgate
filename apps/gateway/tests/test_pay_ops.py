@@ -455,14 +455,14 @@ async def test_stablecoin_refunds_are_sandbox_only(
     pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession]
 ) -> None:
     merchant_id, auth = await _merchant(pay, sessionmaker, "ops-stable-refund")
-    # Wave 4C: a usdt:bnb order exists only as a TN10 demo (no custodial stablecoin deposit any more).
+    # Wave 4C: a usdc:base order exists here only as a TN10 demo (no custodial stablecoin deposit any more).
     session = await _order_session(
         pay,
         merchant_id,
         auth,
         demo=True,
-        settlement_asset="USDT",
-        settlement_chain="bnb",
+        settlement_asset="USDC",
+        settlement_chain="base",
         settlement_address=EVM_ADDRESS,
         customer_refund_address=EVM_INPUT,
     )
@@ -471,12 +471,12 @@ async def test_stablecoin_refunds_are_sandbox_only(
     settled = simulated.json()
     sid = settled["session_id"]
     response = await pay.client.post(
-        f"/v1/pay/orders/{sid}/refunds", json={"asset": "USDT", "amount_usd": "2.00"}, headers=auth
+        f"/v1/pay/orders/{sid}/refunds", json={"asset": "USDC", "amount_usd": "2.00"}, headers=auth
     )
     assert response.status_code == 201, response.text
     refund = response.json()
-    assert refund["chain"] == "bnb" and refund["recipient_address"] == EVM_ADDRESS
-    assert refund["payout_uri"] == f"usdt:bnb:{EVM_ADDRESS}?amount=2.00&message={refund['memo']}"
+    assert refund["chain"] == "base" and refund["recipient_address"] == EVM_ADDRESS
+    assert refund["payout_uri"] == f"usdc:base:{EVM_ADDRESS}?amount=2.00&message={refund['memo']}"
     url = f"/v1/pay/orders/{sid}/refunds/{refund['refund_id']}/confirm"
     response = await pay.client.post(url, json={"tx_hash": "ab" * 32}, headers=auth)
     assert (response.status_code, response.json()["error"]) == (422, "stablecoin_refund_unverifiable")

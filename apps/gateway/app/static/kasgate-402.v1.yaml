@@ -4409,7 +4409,7 @@ components:
           type:
           - string
           - 'null'
-          description: The pinned node in use as a role label (primary, fallback1, fallback2; null means the public Resolver). Never a URL, hostname, path or credential.
+          description: The pinned node in use as a role label (primary, fallback1 to fallback4; null means the public Resolver). Never a URL, hostname, path or credential.
         rpc_using_fallback:
           type: boolean
           default: false
@@ -4652,7 +4652,6 @@ components:
             enum:
             - kas:kaspa
             - usdc:base
-            - usdc:solana
             - usdt:bnb
             - usdt:base
             - usdt:solana

@@ -49,16 +49,17 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
   };
   // tron:usdt (USDT on TRC20) is retired: Direct KAS and USDC on Base are offered.
   var STABLE_ORDER = ["direct:kas", "base:usdc"];
-  // Mainnet Beta: USDC on Solana and USDT on BNB, Base and Solana are shown as disabled "Coming soon" options.
+  // Mainnet Beta: USDT on BNB, Base and Solana are shown as disabled "Coming soon" options (USDC on Solana is removed).
   var COMING_SOON_RAILS = [
-    { id: "solana:usdc", label: "USDC on Solana" },
     { id: "bnb:usdt", label: "USDT on BNB Chain" },
     { id: "base:usdt", label: "USDT on Base" },
     { id: "solana:usdt", label: "USDT on Solana" }
   ];
-  var COMING_SOON_SETTLEMENTS = ["usdc:solana", "usdt:bnb", "usdt:base", "usdt:solana"];
+  var COMING_SOON_SETTLEMENTS = ["usdt:bnb", "usdt:base", "usdt:solana"];
   var COMING_SOON_TEXT = "Coming soon";
-  function isComingSoonSettlement(id) { return typeof id === "string" && COMING_SOON_SETTLEMENTS.indexOf(id) >= 0; }
+  // Rail ids are matched case- and whitespace-insensitively (" USDT:BNB " is usdt:bnb), so a coming-soon rail is never missed.
+  function railNorm(id) { return typeof id === "string" ? id.trim().toLowerCase() : id; }
+  function isComingSoonSettlement(id) { return typeof id === "string" && COMING_SOON_SETTLEMENTS.indexOf(railNorm(id)) >= 0; }
   var SWAP_STATUSES = ["created", "waiting", "confirming", "exchanging", "sending", "finished", "failed", "refunded", "expired"];
   var SWAP_STEPS = ["Waiting for payment", "Confirming on Kaspa", "Exchanging", "Sending payout", "Finished"];
   var HOLD_STATUSES = ["verifying", "hold"];
@@ -81,8 +82,8 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
   // ---- helpers ------------------------------------------------------------------------------------------------
   function hasOwn(obj, key) { return Object.prototype.hasOwnProperty.call(obj, key); }
   function isRail(id) { return typeof id === "string" && hasOwn(RAILS, id); }
-  // usdt:trc20 (USDT on TRON) is retired for new checkouts; kept in RAILS so past sessions still display.
-  var RETIRED_RAILS = ["usdt:trc20"];
+  // usdt:trc20 (USDT on TRON) and usdc:solana (USDC on Solana) are removed for new checkouts; kept in RAILS so past sessions still display.
+  var RETIRED_RAILS = ["usdt:trc20", "usdc:solana"];
   function isOfferedRail(id) { return isRail(id) && RETIRED_RAILS.indexOf(id) < 0; }
   // A merchant embed that names a coming-soon rail is not payable: never silently swap it for another rail.
   function clip(value, max) {
@@ -575,7 +576,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
   var config = {
     legalBase: resolveLegalBase(),
     merchant: clip(attr("data-merchant") || (document.title || "Merchant"), 80) || "Merchant",
-    settlement: isOfferedRail(attr("data-settlement")) ? attr("data-settlement") : "usdc:base",
+    settlement: isOfferedRail(railNorm(attr("data-settlement"))) ? railNorm(attr("data-settlement")) : "usdc:base",
     settlementComingSoon: isComingSoonSettlement(attr("data-settlement")),
     address: (attr("data-address") || "").trim(),
     merchantId: "",
@@ -1111,7 +1112,8 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     opts = opts || {};
     var price = parsePrice(opts.amount !== undefined ? opts.amount : opts.price);
     if (!price) throw new Error("KasGate Pay: invalid USD amount");
-    var railId = isOfferedRail(opts.settlement) ? opts.settlement : config.settlement;
+    var requestedRail = railNorm(opts.settlement);
+    var railId = isOfferedRail(requestedRail) ? requestedRail : config.settlement;
     var railComingSoon = isComingSoonSettlement(railId);
     var address = typeof opts.address === "string" && opts.address.trim() ? opts.address.trim() : config.address;
     var merchant = clip(typeof opts.merchant === "string" && opts.merchant ? opts.merchant : config.merchant, 80) || "Merchant";
@@ -2281,7 +2283,8 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
       if (typeof next.merchantId !== "string") config.merchantId = merchantIdFrom(config.merchant);
     }
     if (typeof next.merchantId === "string" && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(next.merchantId)) config.merchantId = next.merchantId;
-    if (isOfferedRail(next.settlement)) { config.settlement = next.settlement; config.settlementComingSoon = isComingSoonSettlement(next.settlement); }
+    var nextRail = railNorm(next.settlement);
+    if (isOfferedRail(nextRail)) { config.settlement = nextRail; config.settlementComingSoon = isComingSoonSettlement(nextRail); }
     if (typeof next.address === "string") config.address = next.address.trim();
     if (typeof next.demo === "boolean") config.demo = next.demo;
     if (typeof next.orderId === "string") config.orderId = orderRef(next.orderId);

@@ -251,12 +251,20 @@ async def test_channel_capacity_cap_rejects_above_5000_kas(
 # ---------------------------------------------------------------- pinned public nodes + failover + quorum
 
 PUBLIC_PRIMARY = "wss://luna.kaspa.blue/kaspa/mainnet/wrpc/borsh"
-PUBLIC_FALLBACKS = "wss://isla.kaspa.red/kaspa/mainnet/wrpc/borsh,wss://eric.kaspa.stream/kaspa/mainnet/wrpc/borsh"
+PUBLIC_FALLBACKS = ",".join(
+    [
+        "wss://isla.kaspa.red/kaspa/mainnet/wrpc/borsh",
+        "wss://eric.kaspa.stream/kaspa/mainnet/wrpc/borsh",
+        "wss://dina.kaspa.green/kaspa/mainnet/wrpc/borsh",
+        "wss://eva.kaspa.green/kaspa/mainnet/wrpc/borsh",
+    ]
+)
 
 
 def test_pinned_public_wss_nodes_with_fallbacks_load_on_mainnet(monkeypatch: pytest.MonkeyPatch) -> None:
     settings = load_mainnet(monkeypatch, KASPA_RPC_URL=PUBLIC_PRIMARY, KASPA_RPC_FALLBACK_URLS=PUBLIC_FALLBACKS)
     assert settings.rpc_urls == [PUBLIC_PRIMARY, *PUBLIC_FALLBACKS.split(",")]
+    assert len(settings.rpc_urls) == 5  # 1 primary + 4 fallbacks
     assert settings.rpc_quorum_active is True  # automatic on mainnet with >= 2 pinned nodes
     assert settings.kaspa_rpc_quorum_nodes == 2
     assert settings.channel_beta_max_capacity_sompi == CAP  # beta caps stay low
@@ -288,7 +296,7 @@ def test_unsafe_pinned_nodes_refuse_mainnet(
 @pytest.mark.parametrize(
     ("overrides", "message"),
     [
-        ({"KASPA_RPC_FALLBACK_URLS": PUBLIC_FALLBACKS + ",wss://emma.kaspa.stream/x"}, "at most 2"),
+        ({"KASPA_RPC_FALLBACK_URLS": PUBLIC_FALLBACKS + ",wss://emma.kaspa.stream/x"}, "at most 4"),
         ({"KASPA_RPC_FALLBACK_URLS": PUBLIC_PRIMARY}, "must all be different"),
         ({"KASPA_RPC_FALLBACK_URLS": "https://isla.kaspa.red/x"}, "not a ws:// or wss:// URL"),
         ({"KASPA_RPC_REQUIRE_QUORUM": "true", "KASPA_RPC_FALLBACK_URLS": ""}, "KASPA_RPC_REQUIRE_QUORUM needs"),

@@ -52,7 +52,7 @@ export function TryItNow({ gatewayUrl, slug, addressPrefix, network, settlementU
   const busy = phase === "challenge" || phase === "trial";
 
   return (
-    <div className="card flex flex-col p-5 text-left sm:p-6" id="try-it-now">
+    <div className="card flex flex-col p-5 text-left sm:p-6" data-try-it-now-card="">
       <div className="flex items-center gap-2">
         <span className="badge border-kas-700 bg-kas-900/40 font-mono text-kas-300">no wallet</span>
         <span className="font-mono text-xs text-zinc-500">live on {network}</span>

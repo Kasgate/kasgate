@@ -559,7 +559,7 @@ class KaspaEngine:
         return frozenset(served) if served else frozenset()
 
     def rpc_active_url(self) -> str | None:
-        """The active pinned node's ROLE label: "primary", "fallback1", "fallback2" (None = the public Resolver).
+        """The active pinned node's ROLE label: "primary", "fallback1" ... "fallback4" (None = the public Resolver).
 
         Never a URL: hostnames may be private / internal and URL paths may carry provider API keys, so /healthz
         publishes only the position in the pinned list."""

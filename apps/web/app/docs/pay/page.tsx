@@ -128,7 +128,7 @@ window.KasGatePay.openCheckout({
   item: "T-shirt",
   merchant: "My Store",       // optional, defaults to data-merchant
   merchantId: "my-store",     // optional, defaults to data-merchant-id or a slug of the name
-  settlement: "usdt:bnb",    // optional, defaults to data-settlement
+  settlement: "usdc:base",   // optional, defaults to data-settlement
   address: "0x17c84a8830744d0e437ec040b8E0af076e8EABD3",
   orderId: "ORD-1001",        // optional, data-order-id
   invoiceId: "INV-2026-0001", // optional, data-invoice-id

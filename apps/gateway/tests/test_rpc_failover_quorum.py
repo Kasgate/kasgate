@@ -327,7 +327,7 @@ async def test_quorum_disagreement_is_refused_immediately() -> None:
     # Client-facing message: safe role label only, never the node URL.
     assert "wss://" not in exc.value.message and "ws://" not in exc.value.message
     assert "node-b" not in exc.value.message and "node-c" not in exc.value.message
-    assert "(fallback1)" in exc.value.message or "(fallback2)" in exc.value.message
+    assert any(f"(fallback{i})" in exc.value.message for i in range(1, 5))
 
 
 async def test_quorum_unreachable_second_nodes_leave_the_payment_unconfirmed() -> None:

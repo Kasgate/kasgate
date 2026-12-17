@@ -1,8 +1,20 @@
 import Link from "next/link";
 import { KasGateMark } from "@/components/kasgate-mark";
 import { DesktopNav, MobileNav } from "@/components/mobile-nav";
-import { GITHUB_REPO_URL, NETWORK_LABEL } from "@/lib/config";
+import { GITHUB_REPO_URL, IS_TESTNET } from "@/lib/config";
 import { FOOTER_GROUPS, SUPPORT_EMAIL } from "@/lib/site-nav";
+
+/** Network pill text: switches to the mainnet wording only when the site is built for mainnet (at cutover). */
+export const NETWORK_PILL_TEXT = IS_TESTNET ? "testnet beta · Kaspa testnet-10" : "mainnet beta · Kaspa mainnet";
+
+export function NetworkPill({ className = "" }: { className?: string }) {
+  return (
+    <span className={"network-pill " + className} data-network-pill="">
+      <span className="h-1.5 w-1.5 flex-none rounded-full bg-[#72b9a8]" aria-hidden />
+      {NETWORK_PILL_TEXT}
+    </span>
+  );
+}
 
 export function SiteHeader() {
   return (
@@ -11,14 +23,12 @@ export function SiteHeader() {
         <Link href="/" className="flex min-h-[44px] min-w-0 items-center gap-2 font-semibold text-zinc-100">
           <KasGateMark className="h-7 w-auto flex-none" />
           <span>
-            Kas<span className="text-kas-400">Gate</span>
+            Kas<span className="text-[#49eacb]">Gate</span>
           </span>
         </Link>
         <DesktopNav />
         <div className="flex flex-none items-center gap-1.5 sm:gap-2">
-          <span className="badge border-zinc-700 bg-zinc-900 font-mono text-zinc-400 max-lg:hidden" data-network-pill="">
-            {NETWORK_LABEL}
-          </span>
+          <NetworkPill className="max-lg:hidden" />
           <Link href="/onboarding" className="btn-primary min-h-[44px] px-3 text-xs sm:px-4 sm:text-sm" data-get-started="">
             Get Started
           </Link>
