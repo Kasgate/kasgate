@@ -4,7 +4,13 @@ import hashlib
 import re
 from typing import Final
 
-from app.swap.types import InvalidPayoutAddressError, InvalidRefundAddressError, StablecoinRail, UnsupportedRailError
+from app.swap.types import (
+    ACTIVE_RAILS,
+    InvalidPayoutAddressError,
+    InvalidRefundAddressError,
+    StablecoinRail,
+    UnsupportedRailError,
+)
 
 _EVM_RE: Final = re.compile(r"^0x[0-9a-fA-F]{40}$")
 _EVM_ZERO: Final = "0x" + "0" * 40
@@ -21,6 +27,14 @@ def parse_rail(value: str) -> StablecoinRail:
         return StablecoinRail(value.strip().lower())
     except ValueError:
         raise UnsupportedRailError(f"{value!r} is not a supported stablecoin rail (base:usdc, tron:usdt)") from None
+
+
+def require_active_rail(rail: StablecoinRail) -> StablecoinRail:
+    """The rail for a NEW quote or settlement; a known but retired rail (tron:usdt) is refused with 422."""
+    if rail not in ACTIVE_RAILS:
+        offered = ", ".join(r.value for r in ACTIVE_RAILS)
+        raise UnsupportedRailError(f"{rail.value!r} is no longer offered; supported stablecoin rails: {offered}")
+    return rail
 
 
 def base58_decode(value: str) -> bytes:

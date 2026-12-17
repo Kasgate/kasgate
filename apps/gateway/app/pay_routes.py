@@ -55,7 +55,7 @@ from app.schemas import (
     stablecoin_fee_lines,
 )
 from app.security import get_current_merchant
-from app.swap.addresses import parse_rail
+from app.swap.addresses import parse_rail, require_active_rail
 from app.swap.binding import MalformedPayoutHashError, provider_reply_mismatch, reported_payout_hash
 from app.swap.caps import check_single_checkout, enforce_beta_caps
 from app.swap.destination import (
@@ -66,7 +66,7 @@ from app.swap.destination import (
 )
 from app.swap.router import StablecoinSettlementRouter, build_router
 from app.swap.types import (
-    RAIL_PRIORITY,
+    ACTIVE_RAILS,
     RELEASED_STATUSES,
     STATUS_RANK,
     TERMINAL_STATUSES,
@@ -387,7 +387,7 @@ async def stablecoin_config() -> StablecoinConfigOut:
         enabled=settings.swap_active,
         network=settings.kaspa_network,
         provider_mode=settings.swap_provider_mode,
-        rails=[rail.value for rail in RAIL_PRIORITY],
+        rails=[rail.value for rail in ACTIVE_RAILS],
         platform_fee_bps=settings.platform_fee_bps,
         platform_fee_min_sompi=settings.platform_fee_min_sompi,
         max_spread_bps=settings.swap_max_spread_bps,
@@ -408,7 +408,7 @@ async def stablecoin_quote(
         if amount <= 0:
             raise StablecoinApiError(422, "invalid_amount", "merchant_payout_usd must be positive")
         check_single_checkout(settings, amount)
-        quote = await swap_router(request).quote(parse_rail(body.settlement_rail), amount)
+        quote = await swap_router(request).quote(require_active_rail(parse_rail(body.settlement_rail)), amount)
     except StablecoinApiError as exc:
         return exc.response()
     except SwapError as exc:
@@ -453,6 +453,7 @@ async def create_stablecoin_settlement(
     try:
         _require_enabled(settings)
         route = swap_router(request)
+        require_active_rail(parse_rail(body.settlement_rail))
         rail, payout, refund = route.validate_inputs(
             body.settlement_rail, body.merchant_payout_address, body.buyer_refund_address
         )

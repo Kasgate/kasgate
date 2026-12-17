@@ -871,6 +871,32 @@ def _create_body(session_id: str, **overrides: str) -> dict[str, str]:
     return body
 
 
+async def test_retired_tron_rail_is_refused_for_new_quotes_and_settlements(
+    client: httpx.AsyncClient, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    merchant_id, auth = await _merchant(client, sessionmaker)
+    quote = await client.post(
+        "/v1/pay/stablecoin/quote",
+        json={"settlement_rail": "tron:usdt", "merchant_payout_usd": "10.00"},
+        headers=auth,
+    )
+    assert (quote.status_code, quote.json()["error"]) == (422, "unsupported_rail")
+    created = await client.post(
+        "/v1/pay/stablecoin/settlements",
+        json=_create_body(
+            await _order(sessionmaker, merchant_id), settlement_rail="tron:usdt", merchant_payout_address=TRON_PAYOUT
+        ),
+        headers=auth,
+    )
+    assert (created.status_code, created.json()["error"]) == (422, "unsupported_rail")
+    base = await client.post(
+        "/v1/pay/stablecoin/quote",
+        json={"settlement_rail": "base:usdc", "merchant_payout_usd": "10.00"},
+        headers=auth,
+    )
+    assert base.status_code == 200, base.text
+
+
 async def test_end_to_end_three_hash_settlement(
     client: httpx.AsyncClient,
     app: FastAPI,
@@ -885,7 +911,7 @@ async def test_end_to_end_three_hash_settlement(
     session_id = await _order(sessionmaker, merchant_id, "10.00")
 
     config = await client.get("/v1/pay/stablecoin/config")
-    assert config.json()["rails"] == ["base:usdc", "tron:usdt"] and config.json()["provider_mode"] == "mock"
+    assert config.json()["rails"] == ["base:usdc"] and config.json()["provider_mode"] == "mock"
     quote = await client.post(
         "/v1/pay/stablecoin/quote", json={"settlement_rail": "base:usdc", "merchant_payout_usd": "10.00"}, headers=auth
     )
@@ -1002,7 +1028,8 @@ async def test_failed_verification_releases_the_txid_lock(
 
 
 async def test_status_sync_walks_the_lifecycle(
-    client: httpx.AsyncClient, app: FastAPI, sessionmaker: async_sessionmaker[AsyncSession], redis: Any
+    client: httpx.AsyncClient, app: FastAPI, sessionmaker: async_sessionmaker[AsyncSession], redis: Any,
+    legacy_tron_rail: None,
 ) -> None:
     async def rate() -> Decimal:
         return RATE
@@ -1051,7 +1078,7 @@ async def test_create_validates_rail_addresses_order_and_merchant(
     cases = [
         (_create_body(session_id, settlement_rail="usdt:bnb"), 422, None),
         (_create_body(session_id, merchant_payout_address="0x" + "0" * 40), 422, "invalid_payout_address"),
-        (_create_body(session_id, settlement_rail="tron:usdt"), 422, "invalid_payout_address"),
+        (_create_body(session_id, settlement_rail="tron:usdt"), 422, "unsupported_rail"),
         (_create_body(session_id, buyer_refund_address=TREASURY), 422, "invalid_refund_address"),
         (_create_body(session_id, buyer_refund_address=mock_deposit_address()), 422, "invalid_refund_address"),
         (_create_body("pay_" + "f" * 32), 404, "order_not_found"),

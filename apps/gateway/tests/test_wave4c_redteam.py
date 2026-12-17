@@ -948,7 +948,8 @@ async def test_cross_rail_payout_address_is_refused(
 
 
 async def test_cross_rail_status_reply_cannot_switch_a_tron_settlement_to_base(
-    client: httpx.AsyncClient, app: FastAPI, swap_db: async_sessionmaker[AsyncSession], signed: None
+    client: httpx.AsyncClient, app: FastAPI, swap_db: async_sessionmaker[AsyncSession], signed: None,
+    legacy_tron_rail: None,
 ) -> None:
     mock = TamperedMock(network="kaspa:testnet-10", rate=_rate)
     mock.tamper = {"rail": StablecoinRail.BASE_USDC, "payout_address": USDC_PAYOUT}
@@ -961,7 +962,8 @@ async def test_cross_rail_status_reply_cannot_switch_a_tron_settlement_to_base(
 
 
 async def test_a_txid_settled_once_can_not_be_replayed_by_another_merchant_or_an_order(
-    client: httpx.AsyncClient, app: FastAPI, swap_db: async_sessionmaker[AsyncSession], redis: Any, signed: None
+    client: httpx.AsyncClient, app: FastAPI, swap_db: async_sessionmaker[AsyncSession], redis: Any, signed: None,
+    legacy_tron_rail: None,
 ) -> None:
     _install(app)
     app.state.swap_buyer_verifier = SlowVerifier()

@@ -41,7 +41,6 @@ SUPPORTED_RAILS: Final[tuple[str, ...]] = (
     "usdc:base",
     "usdc:solana",
     "usdt:bnb",
-    "usdt:trc20",
     "usdt:base",
     "usdt:solana",
 )

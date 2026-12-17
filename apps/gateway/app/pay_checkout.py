@@ -168,8 +168,9 @@ PAYER_LOOKUP_TIMEOUT_SECONDS: float = 3.0
 # Live (non-custodial) stablecoin checkout rails: (asset, chain) -> the swap router's rail.
 SWAP_CHECKOUT_RAILS: Final[dict[tuple[str, str], StablecoinRail]] = {
     ("USDC", "base"): StablecoinRail.BASE_USDC,
-    ("USDT", "trc20"): StablecoinRail.TRON_USDT,
 }
+# Retired rails: refused for new checkout sessions (historical sessions stay readable).
+RETIRED_CHECKOUT_RAILS: Final[frozenset[tuple[str, str]]] = frozenset({("USDT", "trc20")})
 
 RATE_LIMIT_PAY: Final = RateLimit("pay_checkout", "rl_unpaid_proxy_per_minute", 60)
 
@@ -915,6 +916,8 @@ async def create_session(
         body = await _parse_body(request, CreateSessionRequest)
         amount = parse_amount_usd(body.amount_usd, demo=body.demo)
         asset, chain = body.settlement_asset.upper(), body.settlement_chain.lower()
+        if (asset, chain) in RETIRED_CHECKOUT_RAILS:
+            raise PayApiError(422, "unsupported_rail", f"{rail_label(asset, chain)} is no longer offered")
         if (asset, chain) not in DIRECT_KAS_RAILS and (asset, chain) not in STABLECOIN_RAILS:
             raise PayApiError(422, "unsupported_rail", f"{rail_label(asset, chain)} is not a supported rail")
         if body.line_items is not None and line_items_total(body.line_items) != amount:
@@ -937,7 +940,7 @@ async def create_session(
             raise PayApiError(
                 422,
                 "buyer_refund_address_unsupported",
-                "buyer_refund_address applies only to a live (non-demo) usdc:base or usdt:trc20 checkout",
+                "buyer_refund_address applies only to a live (non-demo) usdc:base checkout",
             )
         if (asset, chain) in STABLECOIN_RAILS and not body.demo:
             if swap_rail is None:
@@ -945,7 +948,7 @@ async def create_session(
                     422,
                     "stablecoin_rail_not_live",
                     f"{rail_label(asset, chain)} is a TN10 demo rail only; live stablecoin checkout is non-custodial "
-                    "and supports usdc:base (USDC on Base) and usdt:trc20 (USDT on TRC20)",
+                    "and supports usdc:base (USDC on Base)",
                 )
             stablecoin_session = await _create_stablecoin_session(
                 request,

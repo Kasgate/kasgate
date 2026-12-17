@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isValidSessionId } from "@/lib/kasgate-pay";
 import {
   BETA_CAPS,
-  CHECKOUT_RAILS,
+  SELECTABLE_CHECKOUT_RAILS,
   checkoutCapError,
   getCheckoutRail,
   isValidSettlementId,
@@ -128,7 +128,7 @@ export function StablecoinSettlementPanel({ onUnauthorized }: { onUnauthorized: 
 
   const caps = config?.caps ?? BETA_CAPS;
   const railInfo = getCheckoutRail(rail);
-  const stableRail = rail === "base:usdc" || rail === "tron:usdt" ? rail : null;
+  const stableRail = rail === "base:usdc" ? rail : null;
   const payoutCheck = stableRail ? validatePayoutAddress(stableRail, payout.trim()) : null;
   const refundCheck = validateBuyerRefundAddress(refund, { treasuryAddress: quote?.treasury_address ?? settlement?.treasury_address ?? null });
   const amountError = amountUsd ? (STABLECOIN_USD_RE.test(amountUsd) ? checkoutCapError(amountUsd, caps) : "Enter a USD amount such as 49.99.") : "Enter the order's USD amount.";
@@ -249,7 +249,7 @@ export function StablecoinSettlementPanel({ onUnauthorized }: { onUnauthorized: 
             Stablecoin settlement
           </h2>
           <p className="mt-1 text-sm text-zinc-400">
-            Settle a pending KasGate Pay order in USDC on Base or USDT on TRC20. Non-custodial: the buyer sends one testnet-10 transaction (two outputs, or one when no KasGate fee applies) and you receive the exact invoice amount.
+            Settle a pending KasGate Pay order in USDC on Base. Non-custodial: the buyer sends one testnet-10 transaction (two outputs, or one when no KasGate fee applies) and you receive the exact invoice amount.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -264,8 +264,8 @@ export function StablecoinSettlementPanel({ onUnauthorized }: { onUnauthorized: 
       {configError ? <p className="mt-2 text-xs text-zinc-500">{configError}</p> : null}
       {config && !config.enabled ? <p className="mt-2 text-xs text-amber-300">Stablecoin settlement is not enabled on this gateway yet.</p> : null}
 
-      <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-3" role="radiogroup" aria-label="Settlement rail">
-        {CHECKOUT_RAILS.map((r) => {
+      <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2" role="radiogroup" aria-label="Settlement rail">
+        {SELECTABLE_CHECKOUT_RAILS.map((r) => {
           const active = r.id === rail;
           const enabled = r.id === "direct:kas" || !config || config.rails.includes(r.id);
           return (

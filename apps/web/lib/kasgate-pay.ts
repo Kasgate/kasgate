@@ -150,6 +150,10 @@ export const SETTLEMENT_RAILS: readonly SettlementRail[] = [
 ];
 
 export const SETTLEMENT_RAIL_IDS: readonly SettlementRailId[] = SETTLEMENT_RAILS.map((r) => r.id);
+/** Rails no longer offered for new checkouts (USDT on TRON / TRC-20 is retired); kept above so past orders still display. */
+export const RETIRED_RAIL_IDS: readonly SettlementRailId[] = ["usdt:trc20"];
+/** Rails a merchant can choose today: Direct KAS, USDC on Base and Solana, USDT on BNB, Base and Solana. */
+export const OFFERED_SETTLEMENT_RAILS: readonly SettlementRail[] = SETTLEMENT_RAILS.filter((r) => !RETIRED_RAIL_IDS.includes(r.id));
 export const DEFAULT_RAIL_ID: SettlementRailId = "usdc:base";
 
 export function isSettlementRailId(value: unknown): value is SettlementRailId {
@@ -608,6 +612,7 @@ export function checkCreateSessionRequest(body: unknown): Check<CreatePaySession
   out.amount_usd = price.value.amountUsd;
   const rail = assetChainToRail(b.settlement_asset, b.settlement_chain);
   if (!rail) return fail("settlement_asset/settlement_chain: unsupported rail.");
+  if (RETIRED_RAIL_IDS.includes(rail)) return fail("settlement_asset/settlement_chain: " + rail + " (USDT on TRON) is no longer offered.");
   const pair = railToAssetChain(rail);
   out.settlement_asset = pair.settlement_asset;
   out.settlement_chain = pair.settlement_chain;

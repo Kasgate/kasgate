@@ -181,14 +181,14 @@ test("checkCreateSessionRequest enforces the gateway CreateSessionRequest shape"
     item_name: "T-shirt",
     amount_usd: "29.00",
     settlement_asset: "usdt",
-    settlement_chain: "TRC20",
-    settlement_address: "TPVYRBxpCP1o6aAzYsBphfKDC3xDknvcLY",
+    settlement_chain: "BNB",
+    settlement_address: "0x17c84a8830744d0e437ec040b8E0af076e8EABD3",
     origin_url: "https://shop.example/products/tee",
     demo: true,
   };
   const r = checkCreateSessionRequest({ ...base, extra: "dropped" });
   assert.equal(r.ok, true);
-  assert.deepEqual(r.ok && r.value, { ...base, settlement_asset: "USDT", settlement_chain: "trc20" });
+  assert.deepEqual(r.ok && r.value, { ...base, settlement_asset: "USDT", settlement_chain: "bnb" });
   assert.equal(checkCreateSessionRequest({ ...base, demo: undefined }).ok && checkCreateSessionRequest({ ...base, demo: undefined }).value.demo, false);
   for (const bad of [
     { merchant_id: "bad id" },
@@ -201,8 +201,9 @@ test("checkCreateSessionRequest enforces the gateway CreateSessionRequest shape"
     { amount_usd: "0.49", demo: true },
     { amount_usd: "250.01", demo: true },
     { settlement_chain: "ethereum" },
-    { settlement_address: "0x8080ba8A09D295Db21441702c4e4b06EF4CAB20d" },
+    { settlement_address: "TPVYRBxpCP1o6aAzYsBphfKDC3xDknvcLY" },
     { settlement_address: " TPVYRBxpCP1o6aAzYsBphfKDC3xDknvcLY" },
+    { settlement_asset: "USDT", settlement_chain: "trc20", settlement_address: "TPVYRBxpCP1o6aAzYsBphfKDC3xDknvcLY" },
     { item_name: "bad\u0000name" },
     { item_name: "x".repeat(201) },
     { sku: "bad sku" },

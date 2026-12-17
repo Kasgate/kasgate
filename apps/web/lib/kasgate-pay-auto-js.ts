@@ -47,7 +47,8 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     "base:usdc": { label: "USDC on Base", sub: "Merchant gets USDC", asset: "USDC", chain: "Base", stable: true, payoutRail: "usdc:base" },
     "tron:usdt": { label: "USDT on TRC20", sub: "Merchant gets USDT", asset: "USDT", chain: "TRON (TRC20)", stable: true, payoutRail: "usdt:trc20" }
   };
-  var STABLE_ORDER = ["direct:kas", "base:usdc", "tron:usdt"];
+  // tron:usdt (USDT on TRC20) is retired: Direct KAS and USDC on Base are offered.
+  var STABLE_ORDER = ["direct:kas", "base:usdc"];
   var SWAP_STATUSES = ["created", "waiting", "confirming", "exchanging", "sending", "finished", "failed", "refunded", "expired"];
   var SWAP_STEPS = ["Waiting for payment", "Confirming on Kaspa", "Exchanging", "Sending payout", "Finished"];
   var HOLD_STATUSES = ["verifying", "hold"];
@@ -69,6 +70,9 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
   // ---- helpers ------------------------------------------------------------------------------------------------
   function hasOwn(obj, key) { return Object.prototype.hasOwnProperty.call(obj, key); }
   function isRail(id) { return typeof id === "string" && hasOwn(RAILS, id); }
+  // usdt:trc20 (USDT on TRON) is retired for new checkouts; kept in RAILS so past sessions still display.
+  var RETIRED_RAILS = ["usdt:trc20"];
+  function isOfferedRail(id) { return isRail(id) && RETIRED_RAILS.indexOf(id) < 0; }
   function clip(value, max) {
     var s = typeof value === "string" ? value : "";
     s = s.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
@@ -544,7 +548,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
   }
   var config = {
     merchant: clip(attr("data-merchant") || (document.title || "Merchant"), 80) || "Merchant",
-    settlement: isRail(attr("data-settlement")) ? attr("data-settlement") : "usdc:base",
+    settlement: isOfferedRail(attr("data-settlement")) ? attr("data-settlement") : "usdc:base",
     address: (attr("data-address") || "").trim(),
     merchantId: "",
     demo: attr("data-demo") === "true",
@@ -1076,7 +1080,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     opts = opts || {};
     var price = parsePrice(opts.amount !== undefined ? opts.amount : opts.price);
     if (!price) throw new Error("KasGate Pay: invalid USD amount");
-    var railId = isRail(opts.settlement) ? opts.settlement : config.settlement;
+    var railId = isOfferedRail(opts.settlement) ? opts.settlement : config.settlement;
     var address = typeof opts.address === "string" && opts.address.trim() ? opts.address.trim() : config.address;
     var merchant = clip(typeof opts.merchant === "string" && opts.merchant ? opts.merchant : config.merchant, 80) || "Merchant";
     var merchantId = typeof opts.merchantId === "string" && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(opts.merchantId) ? opts.merchantId
@@ -2228,7 +2232,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
       if (typeof next.merchantId !== "string") config.merchantId = merchantIdFrom(config.merchant);
     }
     if (typeof next.merchantId === "string" && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(next.merchantId)) config.merchantId = next.merchantId;
-    if (isRail(next.settlement)) config.settlement = next.settlement;
+    if (isOfferedRail(next.settlement)) config.settlement = next.settlement;
     if (typeof next.address === "string") config.address = next.address.trim();
     if (typeof next.demo === "boolean") config.demo = next.demo;
     if (typeof next.orderId === "string") config.orderId = orderRef(next.orderId);
