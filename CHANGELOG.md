@@ -6,7 +6,8 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
 
 ### Changed: fee schedule v2 and the dual-rate 402 handshake (gateway, testnet-10; CONTRACT v2.15)
 
-- KasGate Pay: 0.75 % (75 bps) code default; direct L1 from 26.67 KAS. The testnet-10 launch tier sets
+- KasGate Pay: 0 % under 26.67 KAS, 0.75 % (75 bps, exact, no floor) from 26.67 KAS: below the 0.2 KAS minimum the fee is
+  waived with no treasury output (Pay orders and stablecoin settlements); direct L1 from 26.67 KAS. The testnet-10 launch tier sets
   `PLATFORM_FEE_BPS=0`, which now means no fee and no treasury output (not the 0.2 KAS floor).
 - GateKeeper / HTTP 402: 1.0 % (100 bps) for clients that send `X-KasGate-Fee-Version: 2` on the probe and the paid
   retry. Fee version 2 challenges carry `extra.feeVersion = 2` and `extra.feeBps = 100` and the response header

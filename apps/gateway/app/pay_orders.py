@@ -37,7 +37,7 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from app.bip340 import public_key_from_secret, sign_schnorr, tagged_hash
 from app.config import get_settings
-from app.fees import PAY_FEE_BPS_DEFAULT, pay_settlement_route, percentage_fee_sompi
+from app.fees import PAY_FEE_BPS_DEFAULT, pay_fee_sompi, pay_settlement_route
 from app.models import Merchant, PayOrder, StablecoinSettlement
 from app.webhooks import enqueue_event, stablecoin_settlement_block
 from app.x402_v2 import canonical_json
@@ -111,13 +111,13 @@ def line_items_total(items: Sequence[LineItem]) -> Decimal:
 
 
 def platform_fee_sompi(gross_sompi: int) -> int:
-    """`max(ceil(gross * PLATFORM_FEE_BPS / 10_000), PLATFORM_FEE_MIN_SOMPI)` (env settings; defaults 75 bps / 0.2 KAS),
-    capped at the gross (only a dust order could reach the cap), and exactly 0 when PLATFORM_FEE_BPS=0 (launch tier: no
-    fee and no fee output). KasGate Pay only: the 402 proxy rate is the negotiated fee version (app.fees)."""
+    """`ceil(gross * PLATFORM_FEE_BPS / 10_000)` (env settings; defaults 75 bps / 0.2 KAS minimum), waived to exactly 0
+    (no fee output) when that is below PLATFORM_FEE_MIN_SOMPI, i.e. under 26.67 KAS at 75 bps, and when
+    PLATFORM_FEE_BPS=0 (launch tier). KasGate Pay only: the 402 proxy rate is the negotiated fee version (app.fees)."""
     if gross_sompi <= 0:
         raise ValueError("gross_sompi must be positive")
     settings = get_settings()
-    fee = percentage_fee_sompi(gross_sompi, settings.platform_fee_bps, settings.platform_fee_min_sompi)
+    fee = pay_fee_sompi(gross_sompi, settings.platform_fee_bps, settings.platform_fee_min_sompi)
     return min(fee, gross_sompi)
 
 

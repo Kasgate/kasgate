@@ -433,11 +433,11 @@ The public schedule is served at **GET /v1/fees** (public, no auth) and defined 
 
 | Product | Fee | Direct L1 from | Below that |
 | --- | --- | --- | --- |
-| KasGate Pay | **0.75 %** (75 bps, code default `PAY_FEE_BPS_DEFAULT`); testnet-10 launch tier `PLATFORM_FEE_BPS=0` (no fee output at all) | 26.67 KAS (2_667_000_000 sompi) | vault / voucher |
+| KasGate Pay | **0 % under 26.67 KAS, 0.75 % from 26.67 KAS** (75 bps, code default `PAY_FEE_BPS_DEFAULT`); testnet-10 launch tier `PLATFORM_FEE_BPS=0` (no fee output at all) | 26.67 KAS (2_667_000_000 sompi) | vault / voucher |
 | GateKeeper / HTTP 402 | **1.0 %** (100 bps, fee version 2) | 20 KAS (2_000_000_000 sompi) | vault / voucher (prepaid balance or channel) |
 | KasRelay | 1.5 % placeholder, not billed yet (docs only) | — | — |
 
-- **Minimum fee output** 0.2 KAS (20_000_000 sompi) whenever the rate is above 0 bps. At 0 bps there is no fee and no treasury output (not the 0.2 KAS floor): a Pay order has `platform_fee_sompi = 0`, and a stablecoin settlement is a single-output transaction to the swap deposit address (migration **0026** relaxes `ck_stablecoin_settlements_outputs_positive` to `protocol_fee_sompi >= 0`).
+- **Minimum fee output** 0.2 KAS (20_000_000 sompi) for HTTP 402 whenever the rate is above 0 bps. **KasGate Pay waiver:** when `ceil(gross * bps / 10_000)` is below 0.2 KAS (under 26.67 KAS at 75 bps) the Pay fee (and the stablecoin protocol fee) is waived: 0 sompi, no treasury output, 100 % to the merchant or the swap deposit; from there it is exactly `ceil(gross * bps / 10_000)` (`app.fees.pay_fee_sompi`). At 0 bps there is no fee and no treasury output (not the 0.2 KAS floor): a Pay order has `platform_fee_sompi = 0`, and a stablecoin settlement is a single-output transaction to the swap deposit address (migration **0026** relaxes `ck_stablecoin_settlements_outputs_positive` to `protocol_fee_sompi >= 0`).
 - **Minimum vault close** 0.41 KAS (41_000_000 sompi): the gateway reports a channel `closable` (and `min_closable_settled_sompi`) from 0.41 KAS, and `channel_price_sompi` must be at least 0.41 KAS so the first voucher is closable. The deployed channel covenant still closes from 0.4 KAS and its close fee stays as compiled; repricing the covenant needs a new covenant version.
 - **L1 network fees** are passed through at cost. **Stablecoin swap spread** (bounded by the 2 % buffer) is its own line: quotes and settlements carry `line_items` (`swap_input`, `swap_spread` within it, `kasgate_fee`, `network_fee`).
 - Pay sessions carry `platform_fee_bps` and `settlement_route` (`direct_l1` from 26.67 KAS, else `vault`, advisory). The treasury address is unchanged.

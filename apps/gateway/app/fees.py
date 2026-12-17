@@ -100,6 +100,20 @@ def percentage_fee_sompi(amount_sompi: int, fee_bps: int, min_sompi: int) -> int
     return max((amount_sompi * fee_bps + 9_999) // 10_000, min_sompi)
 
 
+def pay_fee_sompi(amount_sompi: int, fee_bps: int, min_sompi: int) -> int:
+    """KasGate Pay fee with the small-payment waiver: exactly ceil(amount * bps / 10_000) when that reaches the
+    minimum fee output (from 26.67 KAS at 75 bps with the 0.2 KAS floor), otherwise 0 (fee waived, no treasury
+    output: 100 % goes to the merchant or the swap deposit). Also 0 when bps == 0 (launch tier)."""
+    if amount_sompi <= 0:
+        raise ValueError("amount_sompi must be positive")
+    if fee_bps < 0:
+        raise ValueError("fee_bps must be >= 0")
+    if fee_bps == 0:
+        return 0
+    pct = (amount_sompi * fee_bps + 9_999) // 10_000
+    return pct if pct >= min_sompi else 0
+
+
 def pay_settlement_route(gross_sompi: int) -> Literal["direct_l1", "vault_voucher"]:
     """KasGate Pay routing: direct L1 at >= 26.67 KAS, vault / voucher below it."""
     return "direct_l1" if gross_sompi >= PAY_DIRECT_L1_MIN_SOMPI else "vault_voucher"

@@ -277,7 +277,7 @@ def test_platform_fee_defaults_match_contract() -> None:
     assert schemas.compute_fee_split(100_000_000, 1).fee_sompi == 1_500_000
     assert schemas.min_price_sompi(1) == 3
     assert pay_orders.platform_fee_sompi(100 * 100_000_000) == 75_000_000
-    assert pay_orders.platform_fee_sompi(5 * 100_000_000) == 20_000_000
+    assert pay_orders.platform_fee_sompi(5 * 100_000_000) == 0  # below the 0.2 KAS minimum: waived
 
 
 def test_platform_fee_env_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -330,8 +330,8 @@ def test_402_challenge_ignores_platform_fee_settings(monkeypatch: pytest.MonkeyP
     assert schemas.min_price_sompi() == min_price == 60_000_000
     # ... while Pay picks both up.
     assert pay_orders.platform_fee_sompi(2_000_000_000) == 40_000_000
-    assert pay_orders.platform_fee_sompi(100_000_000) == 30_000_000
-    assert pay_orders.platform_fee_sompi(10_000_000) == 10_000_000  # capped at the gross
+    assert pay_orders.platform_fee_sompi(100_000_000) == 0  # 2 % = 2M < the 0.3 KAS minimum: waived
+    assert pay_orders.platform_fee_sompi(10_000_000) == 0
 
 
 @pytest.mark.parametrize(
@@ -357,15 +357,15 @@ def test_lowering_min_output_keeps_the_main_402_floor(monkeypatch: pytest.Monkey
     assert schemas.compute_fee_split(2_000_000_000).fee_sompi == 30_000_000
     # KasGate Pay keeps its own (higher) floor.
     monkeypatch.setattr(pay_orders, "get_settings", lambda: low)
-    assert pay_orders.platform_fee_sompi(100_000_000) == 20_000_000
+    assert pay_orders.platform_fee_sompi(100_000_000) == 0  # 0.75 % < 0.2 KAS: waived
 
 
 def test_pay_fee_overrides_flow_through(monkeypatch: pytest.MonkeyPatch) -> None:
     custom = get_settings().model_copy(update={"platform_fee_bps": 300, "platform_fee_min_sompi": 50_000_000})
     monkeypatch.setattr(pay_orders, "get_settings", lambda: custom)
     assert pay_orders.platform_fee_sompi(100 * 100_000_000) == 300_000_000
-    assert pay_orders.platform_fee_sompi(5 * 100_000_000) == 50_000_000
-    assert pay_orders.platform_fee_sompi(10_000_000) == 10_000_000
+    assert pay_orders.platform_fee_sompi(5 * 100_000_000) == 0  # 3 % = 15M < the 0.5 KAS minimum: waived
+    assert pay_orders.platform_fee_sompi(10_000_000) == 0
     zero = custom.model_copy(update={"platform_fee_bps": 0})
     monkeypatch.setattr(pay_orders, "get_settings", lambda: zero)
     assert pay_orders.platform_fee_sompi(100 * 100_000_000) == 0  # 0 bps is the zero-fee launch tier: no floor

@@ -21,6 +21,7 @@ from app.fees import (
     X402_FEE_BPS_V1,
     X402_FEE_BPS_V2,
     parse_fee_version,
+    pay_fee_sompi,
     pay_settlement_route,
     percentage_fee_sompi,
     x402_settlement_route,
@@ -151,9 +152,18 @@ def test_swap_protocol_fee_zero_tier_and_itemized_spread() -> None:
 # ---------------------------------------------------------------- KasGate Pay
 
 
-def test_pay_default_is_075_percent_with_02_kas_minimum() -> None:
-    assert platform_fee_sompi(10_000_000_000) == 75_000_000
-    assert platform_fee_sompi(1_000_000_000) == 20_000_000
+def test_pay_default_is_075_percent_and_waived_under_26_67_kas() -> None:
+    assert platform_fee_sompi(10_000_000_000) == 75_000_000  # exactly 0.75 %
+    assert platform_fee_sompi(1_000_000_000) == 0  # 10 KAS: waived, no treasury output
+    # The waiver ends where ceil(gross * 75 / 10_000) reaches the 0.2 KAS minimum (just under 26.67 KAS).
+    assert platform_fee_sompi(2_666_666_533) == 0
+    assert platform_fee_sompi(2_666_666_534) == 20_000_000
+    assert platform_fee_sompi(PAY_DIRECT_L1_MIN_SOMPI) == 20_002_500
+    assert pay_fee_sompi(10_000_000_000, 0, 20_000_000) == 0
+    assert protocol_fee_sompi(1_000_000_000, 75, 20_000_000) == 0  # stablecoin settlement: single output
+    assert protocol_fee_sompi(PAY_DIRECT_L1_MIN_SOMPI, 75, 20_000_000) == 20_002_500
+    figures = pay_figures(1_000_000_000, __import__("decimal").Decimal("1.00"), __import__("decimal").Decimal("0.1"))
+    assert (figures.platform_fee_sompi, figures.net_settlement_sompi) == (0, 1_000_000_000)
 
 
 def test_pay_zero_launch_tier_has_no_fee(override_settings: SettingsOverride) -> None:

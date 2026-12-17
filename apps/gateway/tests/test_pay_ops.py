@@ -106,11 +106,11 @@ def _verify_signed(doc: dict[str, Any], digest: Any) -> bool:
 # ---------------------------------------------------------------- pure helpers
 
 
-def test_platform_fee_is_0_75_percent_with_a_0_2_kas_floor_capped_at_gross() -> None:
+def test_platform_fee_is_0_75_percent_and_waived_below_the_0_2_kas_minimum() -> None:
     assert platform_fee_sompi(100 * 100_000_000) == 75_000_000
     assert platform_fee_sompi(100 * 100_000_000 + 1) == 75_000_001  # ceil
-    assert platform_fee_sompi(5 * 100_000_000) == 20_000_000  # 0.0375 KAS < 0.2 KAS floor
-    assert platform_fee_sompi(10_000_000) == 10_000_000  # never more than the gross
+    assert platform_fee_sompi(5 * 100_000_000) == 0  # 0.0375 KAS < 0.2 KAS: waived, no fee output
+    assert platform_fee_sompi(10_000_000) == 0
     with pytest.raises(ValueError):
         platform_fee_sompi(0)
 
