@@ -6,7 +6,7 @@ Networks: `testnet-10` (network byte 0x02, `kaspatest:` addresses) is the defaul
 compiles a covenant fails closed with `ChannelNetworkError`. The network byte is part of both the covenant constructor and
 the voucher digest, so a voucher signed for one network never verifies against the other.
 
-Built exactly to `docs/CONTRACTS.md` (channels-v1) and `/workspace/kasgate-channels-v1.md`:
+Built exactly to `docs/CONTRACTS.md` (channels-v1):
 
 * the pinned covenant source (`channel.sil`, sha256 `SOURCE_SHA256`) is bundled and compiled locally with the
   `kaspa==2.1.0` SilverScript compiler; constructor arguments are

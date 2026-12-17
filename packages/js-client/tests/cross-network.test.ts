@@ -31,7 +31,7 @@ import {
   CHANNEL_TIMEOUT_DAA,
   CHANNEL_VOUCHER_TAG,
 } from "../src/constants.js";
-import { ChannelNetworkError, NetworkMismatchError, ReceiptInvalid, TransactionBuildError } from "../src/errors.js";
+import { ChannelNetworkError, ChannelProtocolError, NetworkMismatchError, ReceiptInvalid, TransactionBuildError } from "../src/errors.js";
 import { BuyerKey, p2pkAddress } from "../src/keys.js";
 import { payerNetwork } from "../src/payment.js";
 import { verifyReceipt } from "../src/receipt.js";
@@ -437,6 +437,14 @@ describe("channel close fee covenants: 1.0 % for new channels, 1.5 % kept for ch
     );
     expect(bytesToHex(derived.redeem)).toBe(vector.redeem);
     expect(derived.address).toBe(vector.address);
+  });
+
+  it("accepts a version-1 ECDSA treasury and still refuses a script-hash (P2SH) treasury", () => {
+    const ecdsa = paramsFor("mainnet", REDEEM.mainnet_ecdsa_treasury.treasury, CHANNEL_SOURCE_SHA256);
+    expect(ecdsa.treasurySpk.length).toBe(37);
+    expect(bytesToHex(ecdsa.treasurySpk).slice(0, 6)).toBe("000021");
+    const p2sh = p2shAddress(hexToBytes(REDEEM["testnet-10"].redeem), "kaspatest:");
+    expect(() => paramsFor("testnet-10", p2sh, CHANNEL_SOURCE_SHA256)).toThrow(ChannelProtocolError);
   });
 
   it("refuses an unknown covenant source", () => {

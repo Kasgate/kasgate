@@ -8,7 +8,7 @@
  * Mirrors `packages/buyer-sdk/kasgate_client/channel_protocol.py` (`ChannelParams`, `verify_params`,
  * `ChannelOpenRequest`, `resolve_network`). Nothing is committed (no sompi leaves the wallet) until every pin below
  * holds: `source_sha256`, `compiler_version`, `voucher_tag`, `network`, `timeout_daa`, `max_miner_fee_sompi` and a
- * P2PK (Schnorr or ECDSA) or P2SH `treasury_address` on the channel's network.
+ * P2PK (Schnorr or ECDSA) `treasury_address` on the channel's network.
  */
 
 import { schnorr, secp256k1 } from "@noble/curves/secp256k1.js";
@@ -35,7 +35,12 @@ import {
 } from "./constants.js";
 import type { ChannelVoucher } from "./channel.js";
 import { ChannelNetworkError, ChannelProtocolError } from "./errors.js";
-import { scriptForKaspaAddress } from "./keys.js";
+import {
+  ADDRESS_VERSION_PUBKEY,
+  ADDRESS_VERSION_PUBKEY_ECDSA,
+  decodeKaspaAddress,
+  scriptForKaspaAddress,
+} from "./keys.js";
 
 const HEX32_RE = /^[0-9a-f]{64}$/;
 const HEX64_RE = /^[0-9a-f]{128}$/;
@@ -275,13 +280,18 @@ export function verifyChannelParams(params: ChannelParams, options: VerifyChanne
   if (options.expectedTreasuryAddress !== undefined && params.treasury_address !== options.expectedTreasuryAddress) {
     throw new ChannelProtocolError("gateway treasury_address differs from the treasury this buyer pinned");
   }
-  // The treasury may be a Schnorr P2PK (version 0), an ECDSA P2PK (version 1, `kaspa:qyp…`) or a P2SH address; its
-  // serialized script public key (u16 version 0 || script) is what the covenant constructor commits to.
+  // The treasury must be a P2PK address: Schnorr (version 0) or ECDSA (version 1, `kaspa:qyp…`). A script-hash
+  // (P2SH, version 8) treasury is refused. Its serialized script public key (u16 version 0 || script) is what the
+  // covenant constructor commits to.
   let treasuryScript: Uint8Array;
   try {
+    const decoded = decodeKaspaAddress(params.treasury_address);
+    if (decoded.version !== ADDRESS_VERSION_PUBKEY && decoded.version !== ADDRESS_VERSION_PUBKEY_ECDSA) {
+      throw new ChannelProtocolError("gateway treasury_address must be a P2PK address (version 0 or version 1)");
+    }
     treasuryScript = hexToBytes(scriptForKaspaAddress(params.treasury_address));
   } catch (cause) {
-    throw new ChannelProtocolError(`gateway treasury_address is not a valid ${prefix} address`, { cause });
+    throw new ChannelProtocolError(`gateway treasury_address is not a valid ${prefix} P2PK address`, { cause });
   }
   const merchantPubkey = hexToBytes(params.merchant_pubkey);
   if (!isOnCurve(merchantPubkey)) {

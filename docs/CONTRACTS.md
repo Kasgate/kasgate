@@ -669,7 +669,7 @@ Testnet. Additive: no existing field changes.
 
 ## CONTRACT kasgate-channels-v1 — 02 ↔ 03 interfaces (AGREED by 03; 01 rulings applied)
 
-Spec: `/workspace/kasgate-channels-v1.md` (LOCKED by 01). This section pins the code-level seams; The gateway half (03) is the last subsection below. Testnet-10 only. The gateway holds no
+This section pins the code-level seams; The gateway half (03) is the last subsection below. Testnet-10 only. The gateway holds no
 keys and NEVER builds, signs or submits a transaction: the merchant SDK builds, signs and broadcasts the close locally.
 
 ### What 02 exposes (package `app.channels`, strict Pydantic v2, async where it touches the chain)
