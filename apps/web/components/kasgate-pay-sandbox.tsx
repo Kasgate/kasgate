@@ -1,6 +1,7 @@
 "use client";
 
 import { CheckCircle2, CircleAlert, Receipt, ShoppingBag } from "lucide-react";
+import Link from "next/link";
 import Script from "next/script";
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { CodeBlock } from "@/components/code-block";
@@ -312,11 +313,22 @@ export function KasGatePaySandbox() {
         <p className="mt-1 text-sm text-zinc-400">
           The script finds each price in the page and adds a <span className="font-medium text-zinc-200">Pay with KasGate Pay</span> button. Tap one, then choose{" "}
           <span className="font-medium text-zinc-200">Direct KAS</span> and use <span className="font-medium text-zinc-200">Simulate TN10 Payment</span>, or pick{" "}
-          <span className="font-medium text-zinc-200">USDC on Base</span> / <span className="font-medium text-zinc-200">USDT on TRC20</span> for the non-custodial 2-output stablecoin checkout.
+          <span className="font-medium text-zinc-200">USDC on Base</span> / <span className="font-medium text-zinc-200">USDT on TRC20</span> for the non-custodial stablecoin checkout.
         </p>
         <div className="mt-4">
           <Storefront />
         </div>
+        <p className="mt-3 text-xs text-zinc-500" data-checkout-consent="">
+          By paying you agree to the{" "}
+          <Link href="/legal/terms" className="text-kas-400 hover:underline">
+            Terms
+          </Link>{" "}
+          and the{" "}
+          <Link href="/legal/risk" className="text-kas-400 hover:underline">
+            Risk Disclosure
+          </Link>
+          . Every checkout shows the fee preview before you sign.
+        </p>
         {!ready ? <p className="mt-3 text-xs text-zinc-500">Loading /pay/v1/auto.js…</p> : null}
       </section>
 

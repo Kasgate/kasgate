@@ -1,43 +1,27 @@
 import Link from "next/link";
 import { KasGateMark } from "@/components/kasgate-mark";
+import { DesktopNav, MobileNav } from "@/components/mobile-nav";
 import { GITHUB_REPO_URL, NETWORK_LABEL } from "@/lib/config";
-
-const NAV = [
-  { href: "/quickstart", label: "Quickstart" },
-  { href: "/docs", label: "Docs" },
-  { href: "/beta", label: "Beta" },
-  { href: "/directory", label: "Directory" },
-  { href: "/gatekeeper", label: "GateKeeper" },
-  { href: "/pay", label: "KasGate Pay" },
-  { href: "/onboarding", label: "Onboarding", hideOnMobile: true },
-  { href: "/dashboard", label: "Dashboard" },
-] as const;
+import { FOOTER_GROUPS, SUPPORT_EMAIL } from "@/lib/site-nav";
 
 export function SiteHeader() {
   return (
-    <header className="sticky top-0 z-30 border-b border-zinc-800/80 bg-zinc-950/80 backdrop-blur">
-      <div className="mx-auto flex min-h-14 max-w-6xl flex-wrap items-center justify-between gap-x-4 gap-y-1 px-4 py-2">
-        <Link href="/" className="flex items-center gap-2 font-semibold text-zinc-100">
-          <KasGateMark className="h-7 w-auto" />
+    <header className="sticky top-0 z-30 border-b border-zinc-800/80 bg-zinc-950/90 backdrop-blur">
+      <div className="relative mx-auto flex h-16 max-w-6xl items-center justify-between gap-3 px-4">
+        <Link href="/" className="flex min-w-0 items-center gap-2 font-semibold text-zinc-100">
+          <KasGateMark className="h-7 w-auto flex-none" />
           <span>
             Kas<span className="text-kas-400">Gate</span>
           </span>
-          <span className="badge ml-1 border-zinc-700 max-sm:hidden bg-zinc-900 font-mono text-zinc-400">{NETWORK_LABEL}</span>
+          <span className="badge ml-1 border-zinc-700 bg-zinc-900 font-mono text-zinc-400 max-sm:hidden">{NETWORK_LABEL}</span>
         </Link>
-        <nav className="flex flex-wrap items-center gap-1 text-sm">
-          {NAV.map((item) => (
-            <Link
-              key={item.href}
-              href={item.href}
-              className={`rounded-md px-3 py-1.5 text-zinc-400 transition hover:bg-zinc-800/70 hover:text-zinc-100${"hideOnMobile" in item ? " max-sm:hidden" : ""}`}
-            >
-              {item.label}
-            </Link>
-          ))}
-          <Link href="/onboarding" className="btn-primary ml-1 px-2.5 py-1 text-xs sm:ml-2 sm:px-4 sm:py-2 sm:text-sm">
+        <DesktopNav />
+        <div className="flex flex-none items-center gap-1">
+          <Link href="/onboarding" className="btn-primary px-3 py-1.5 text-xs sm:px-4 sm:py-2 sm:text-sm">
             Get started
           </Link>
-        </nav>
+          <MobileNav />
+        </div>
       </div>
     </header>
   );
@@ -45,43 +29,36 @@ export function SiteHeader() {
 
 export function SiteFooter() {
   return (
-    <footer className="border-t border-zinc-800/80 py-8 text-sm text-zinc-500">
-      <div className="mx-auto flex max-w-6xl flex-col items-center justify-between gap-3 px-4 sm:flex-row">
-        <p>© KasGate. Non-custodial: payments settle directly on the Kaspa network.</p>
-        <div className="flex flex-wrap justify-center gap-4 font-mono text-xs">
-          <Link href="/quickstart" className="hover:text-zinc-300">
-            /quickstart
-          </Link>
-          <Link href="/docs" className="hover:text-zinc-300">
-            /docs
-          </Link>
-          <Link href="/beta" className="hover:text-zinc-300">
-            /beta
-          </Link>
-          <Link href="/directory" className="hover:text-zinc-300">
-            /directory
-          </Link>
-          <Link href="/gatekeeper" className="hover:text-zinc-300">
-            /gatekeeper
-          </Link>
-          <Link href="/pay" className="hover:text-zinc-300">
-            /pay
-          </Link>
-          <Link href="/onboarding" className="hover:text-zinc-300">
-            /onboarding
-          </Link>
-          <Link href="/dashboard" className="hover:text-zinc-300">
-            /dashboard
-          </Link>
-          <Link href="/prepaid/refunds" className="hover:text-zinc-300">
-            /prepaid/refunds
-          </Link>
-          <a href="/directory/manifest.json" className="hover:text-zinc-300">
-            /directory/manifest.json
-          </a>
-          <a href={GITHUB_REPO_URL} className="hover:text-zinc-300" rel="noreferrer">
-            GitHub
-          </a>
+    <footer className="border-t border-zinc-800/80 py-10 text-sm text-zinc-500">
+      <div className="mx-auto max-w-6xl px-4">
+        <div className="grid grid-cols-2 gap-6 sm:grid-cols-4">
+          {FOOTER_GROUPS.map((group) => (
+            <div key={group.title} className="min-w-0">
+              <p className="text-xs font-medium uppercase tracking-wide text-zinc-400">{group.title}</p>
+              <ul className="mt-2 space-y-1.5">
+                {group.links.map((item) => (
+                  <li key={item.href}>
+                    <a href={item.href} className="hover:text-zinc-300">
+                      {item.label}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
+        </div>
+        <div className="mt-8 flex flex-col gap-3 border-t border-zinc-800/80 pt-6 text-xs sm:flex-row sm:items-center sm:justify-between">
+          <p>
+            © KasGate · Operated by Kyle Fry, Hanoi, Vietnam. Non-custodial: payments settle directly on the Kaspa network.
+          </p>
+          <div className="flex flex-wrap gap-4">
+            <a href={"mailto:" + SUPPORT_EMAIL} className="hover:text-zinc-300">
+              {SUPPORT_EMAIL}
+            </a>
+            <a href={GITHUB_REPO_URL} className="hover:text-zinc-300" rel="noreferrer">
+              GitHub
+            </a>
+          </div>
         </div>
       </div>
     </footer>

@@ -924,10 +924,10 @@ export function checkConfirmRequest(body: unknown): Check<ConfirmPaySessionReque
 // Progress, receipts, snippets -------------------------------------------------------------------------------------
 
 export const PAY_STEPS: readonly { key: string; label: string }[] = [
-  { key: "pay", label: "Pay KAS on L1" },
-  { key: "verified", label: "L1 Verified" },
-  { key: "payout", label: "1:1 USD Payout Routed" },
-  { key: "receipt", label: "kasgate-receipt-v1 Issued" },
+  { key: "pay", label: "Waiting for payment" },
+  { key: "verified", label: "Confirming on Kaspa" },
+  { key: "payout", label: "Settling payout" },
+  { key: "receipt", label: "Paid" },
 ];
 
 /** Completed steps (0-4) for a session: pending = 0; settled = 3, or 4 once a receipt is attached. */

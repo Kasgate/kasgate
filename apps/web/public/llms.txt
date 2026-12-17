@@ -45,8 +45,8 @@ Scheme accepted: kaspa-exact-v1. Paid path prefix on the gateway: /p/{slug} and 
 
 Every payment is a single non-custodial Kaspa transaction:
 
-- output 0 is the merchant (payTo): the price minus the platform fee (98.5% once the fee is the 1.5% rate).
-- output 1 is the platform treasury (feeTo): max(1.5% of the price, 0.2 KAS).
+- output 0 is the merchant (payTo): the price minus the platform fee (99.0% once the fee is the 1.0% rate).
+- output 1 is the platform treasury (feeTo): max(1.0% of the price, 0.2 KAS) (fee version 2, sent with X-KasGate-Fee-Version: 2).
 - outputs 2+ may only be change back to the buyer.
 
 The minimum endpoint price is 0.6 KAS (60,000,000 sompi). At that price the merchant receives 0.4 KAS and

@@ -254,7 +254,7 @@ const PAYOUT = {
 const nodeSha = (s) => createHash("sha256").update(s, "utf8").digest("hex");
 
 test("progress steps and receipt helpers", () => {
-  assert.deepEqual(PAY_STEPS.map((s) => s.label), ["Pay KAS on L1", "L1 Verified", "1:1 USD Payout Routed", "kasgate-receipt-v1 Issued"]);
+  assert.deepEqual(PAY_STEPS.map((s) => s.label), ["Waiting for payment", "Confirming on Kaspa", "Settling payout", "Paid"]);
   assert.equal(completedSteps({ status: "pending", payout: null, receipt: null }), 0);
   assert.equal(completedSteps({ status: "settled", payout: PAYOUT, receipt: null }), 3);
   assert.equal(completedSteps({ status: "settled", payout: PAYOUT, receipt: {} }), 4);

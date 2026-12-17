@@ -19,7 +19,7 @@ const FEATURES = (feeNote: string) =>
   { icon: Gauge, title: "Live analytics", body: "Daily revenue, per-endpoint breakdowns and a full settlements table with transaction IDs." },
   { icon: Hexagon, title: "Fast finality on Kaspa", body: "Sub-second blocks mean buyers pay and get a response in a single round trip." },
   { icon: ShieldCheck, title: "Private 402 (testnet)", body: "Request and response bodies can be encrypted between buyer and seller, so KasGate only relays ciphertext. Payment headers, amounts and timing stay visible.", href: "/docs/private-402" },
-  { icon: Layers, title: "ZK receipts trial (testnet)", body: "A research trial that commits a batch of receipts to one Merkle root and proves it on Kaspa testnet-10. Payments and receipts work the same without it.", href: "/docs/zk-receipts" },
+  { icon: Layers, title: "ZK receipts trial (research)", body: "A research trial that commits a batch of receipts to one Merkle root with a zero-knowledge proof, so far verified in a local dry run (not broadcast). Payments and receipts work the same without it.", href: "/docs/zk-receipts" },
   { icon: Activity, title: "GateKeeper (testnet)", body: "KasGate's native testnet-10 AI agent: paid Kaspa L1 intelligence endpoints, autonomous smart routing, MCP tools, and a 24/7 public canary.", href: "/gatekeeper" },
 ] as const;
 

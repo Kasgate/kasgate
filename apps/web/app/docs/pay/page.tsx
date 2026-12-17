@@ -315,7 +315,7 @@ export default function KasGatePayDocsPage() {
         The gateway&apos;s USDC on Base and USDT on TRC20 routes are merchant-authenticated, so a browser on your site cannot call them directly. Add{" "}
         <code className="font-mono text-zinc-300">data-stablecoin-endpoint</code> pointing at a small proxy on your own server (it holds your API key), plus{" "}
         <code className="font-mono text-zinc-300">data-usdc-base-address</code> / <code className="font-mono text-zinc-300">data-usdt-trc20-address</code> for the payout addresses.
-        The checkout is non-custodial: one testnet-10 transaction with two outputs, and you receive exactly the invoice amount.
+        The checkout is non-custodial: one testnet-10 transaction (two outputs, or a single output when no KasGate fee applies: 0% under 26.67 KAS), and you receive exactly the invoice amount.
       </p>
       <ul className="mt-3 list-disc space-y-1 pl-5 text-sm text-zinc-400">
         <li>

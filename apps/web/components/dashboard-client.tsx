@@ -115,7 +115,7 @@ export function DashboardClient() {
 
       {!loading && merchant ? (
         <>
-          <TaxExport range={range} onRangeChange={setRange} />
+          <TaxExport range={range} onRangeChange={setRange} endpoints={endpoints} />
           <AnalyticsPanel range={range} reloadKey={reloadKey} />
           <EndpointsPanel endpoints={endpoints} onChanged={() => setReloadKey((k) => k + 1)} onUnauthorized={toLogin} />
           <SettlementsPanel endpoints={endpoints} reloadKey={reloadKey} />

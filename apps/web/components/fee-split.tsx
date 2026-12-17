@@ -1,3 +1,5 @@
+import { FeePreview } from "@/components/fee-preview";
+import { buildCallFeePreview } from "@/lib/fee-preview";
 import { computeFeeSplit, flatFeeMaxPriceSompi, formatBps, formatKas, formatSompi, isFlatFee, shareBps } from "@/lib/sompi";
 
 /**
@@ -38,6 +40,7 @@ export function FeeSplitView({ totalSompi, minOutput }: { totalSompi: bigint; mi
           : "1.0% of the price, rounded up, and never below the on-chain output floor."}{" "}
         Two exact outputs in one transaction: outputs[0] to you, outputs[1] to the KasGate treasury. Non-custodial.
       </p>
+      <FeePreview lines={buildCallFeePreview({ priceSompi: totalSompi, minOutputSompi: minOutput })} title="What the buyer sees before signing" />
     </div>
   );
 }

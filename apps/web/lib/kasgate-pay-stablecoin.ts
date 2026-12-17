@@ -443,6 +443,8 @@ export interface StablecoinSettlement {
   created_at: string;
   updated_at: string;
   settled_at: string | null;
+  /** Swap spread of the locked quote in bps, when the gateway reports it (drives the Swap Spread line). */
+  spread_bps: number | null;
 }
 
 const HEX64 = /^[0-9a-f]{64}$/i;
@@ -486,6 +488,7 @@ export function parseStablecoinSettlement(raw: unknown): StablecoinSettlement | 
     swap_tx_hash: (b.swap_tx_hash as string | null | undefined) ?? null, merchant_stablecoin_tx_hash: (b.merchant_stablecoin_tx_hash as string | null | undefined) ?? null,
     error_code: err(b.error_code, 64), error_message: err(b.error_message, 300), created_at: b.created_at, updated_at: b.updated_at,
     settled_at: (b.settled_at as string | null | undefined) ?? null,
+    spread_bps: isNonNegInt(b.spread_bps) && b.spread_bps <= 10_000 ? b.spread_bps : null,
   };
 }
 
@@ -577,7 +580,7 @@ export function stablecoinErrorMessage(data: unknown, status: number): string {
   return stablecoinErrorText(code, fallback);
 }
 
-/** "max(1.5%, 0.2 KAS)" rendered from the gateway's /config (platform_fee_bps, platform_fee_min_sompi). */
+/** "0% under 26.67 KAS, 0.75% from 26.67 KAS" rendered from the gateway's /config (platform_fee_bps, platform_fee_min_sompi). */
 export function feeRuleText(feeBps: number = DEFAULT_PROTOCOL_FEE_BPS, feeMinSompi: bigint = DEFAULT_PROTOCOL_FEE_MIN_SOMPI): string {
   if (feeBps === 0) return "0% (launch tier, no fee output)";
   if (feeBps > 0) {
