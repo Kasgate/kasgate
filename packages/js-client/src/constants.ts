@@ -107,8 +107,21 @@ export const CHANNEL_OPEN_DOMAIN = "kasgate-channel-open-v1";
 export const CHANNEL_OPEN_NETWORK_LINE = "testnet-10";
 /** The gateway's slug rule (`SLUG_RE`): 3..64 characters of lowercase letters, digits and inner hyphens. */
 export const CHANNEL_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{1,62}[a-z0-9])$/;
+/** sha256 of the pinned `channel.sil` every new channel opens on (close fee 1.0 % = 100 bps, floor 0.2 KAS). */
 export const CHANNEL_SOURCE_SHA256 =
+  "239012b18f9a2ff97dcc2a2a677ed750dd55cc56ab27d57d074c850969e49338";
+/** sha256 of the earlier 1.5 % covenant (`channel_v1_150bps.sil`): channels opened on it keep closing at 150 bps. */
+export const CHANNEL_LEGACY_SOURCE_SHA256_150BPS =
   "16b3e70a9c9d333072dde4df5d32bf858c8fd5291ffac8ce7a9ac6689c73b221";
+/** On-chain close fee of the current channel covenant: 100 bps (1.0 %), the GateKeeper rate. */
+export const CHANNEL_CLOSE_FEE_BPS = 100n;
+/** On-chain close fee of a channel opened on the earlier 1.5 % covenant. */
+export const CHANNEL_LEGACY_CLOSE_FEE_BPS = 150n;
+/** Close fee rate (bps) by covenant source_sha256. */
+export const CHANNEL_CLOSE_FEE_BPS_BY_SOURCE: Readonly<Record<string, bigint>> = Object.freeze({
+  [CHANNEL_SOURCE_SHA256]: CHANNEL_CLOSE_FEE_BPS,
+  [CHANNEL_LEGACY_SOURCE_SHA256_150BPS]: CHANNEL_LEGACY_CLOSE_FEE_BPS,
+});
 export const CHANNEL_COMPILER_VERSION =
   "kaspa==2.1.0 bundled SilverScript (byte-identical to silverc v1.0.2 @7eb0463)";
 export const CHANNEL_TIMEOUT_DAA = 864_000n;
@@ -118,7 +131,7 @@ export const CHANNEL_MAX_MINER_FEE_SOMPI = 2_000_000n;
 export const CHANNEL_FEE_FLOOR_SOMPI = DEFAULT_MIN_OUTPUT_SOMPI;
 export const CHANNEL_MIN_OUTPUT_SOMPI = DEFAULT_MIN_OUTPUT_SOMPI;
 export const MAX_SCRIPT_INT = 2n ** 63n - 1n;
-/** Largest `settled` the covenant accepts: `(2**63 - 1 - 999) / 15`, so `settled * 15 + 999` never overflows int64 (channel.sil MAX_FEE_BASE). */
+/** Largest `settled` both channel covenants accept: `(2**63 - 1 - 999) / 15`, so `settled * 15 + 999` never overflows int64 (channel.sil MAX_FEE_BASE). */
 export const CHANNEL_MAX_FEE_BASE_SOMPI = (MAX_SCRIPT_INT - 999n) / 15n;
 /** The all-zero covenant id: what an input without a covenant id resolves to in the script. `channel.sil` rejects it. */
 export const CHANNEL_ZERO_COVENANT_ID = "00".repeat(32);

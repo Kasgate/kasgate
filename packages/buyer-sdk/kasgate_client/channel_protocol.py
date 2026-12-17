@@ -6,7 +6,7 @@ Networks: `testnet-10` (network byte 0x02, `kaspatest:` addresses) is the defaul
 compiles a covenant fails closed with `ChannelNetworkError`. The network byte is part of both the covenant constructor and
 the voucher digest, so a voucher signed for one network never verifies against the other.
 
-Built exactly to `docs/CONTRACTS.md` (channels-v1) and `/workspace/kasgate-channels-v1.md`:
+Built exactly to `docs/CONTRACTS.md` (channels-v1):
 
 * the pinned covenant source (`channel.sil`, sha256 `SOURCE_SHA256`) is bundled and compiled locally with the
   `kaspa==2.1.0` SilverScript compiler; constructor arguments are
@@ -14,10 +14,14 @@ Built exactly to `docs/CONTRACTS.md` (channels-v1) and `/workspace/kasgate-chann
   0x01 (mainnet, opt-in);
 * voucher digest = ``SHA256(TAG_HASH || TAG_HASH || network || covenant_id || u64le(sequence) || u64le(settled))``
   with ``TAG_HASH = SHA256("KasGate-Channel-Voucher-v1")``, signed with BIP-340 by the buyer key; `settled` is at most
-  ``MAX_FEE_BASE_SOMPI`` (so ``settled * 15 + 999`` fits int64 in the script) and `covenant_id` is never all zero;
+  ``MAX_FEE_BASE_SOMPI`` (so ``settled * 15 + 999`` fits int64 in either covenant) and `covenant_id` is never all zero;
 * the voucher header is unpadded base64url of the JCS (sorted keys, no whitespace) JSON
   ``{covenant_id, sequence, settled_sompi, sig}``;
-* close fee = ``max(ceil(settled * 15 / 1000), 20_000_000)``; a close needs ``settled - fee >= 20_000_000``.
+* close fee = ``max(ceil(settled * 10 / 1000), 20_000_000)`` (1.0 %, the GateKeeper rate); a close needs
+  ``settled - fee >= 20_000_000``. Channels opened on the earlier 1.5 % covenant (`channel_v1_150bps.sil`, sha256
+  `LEGACY_SOURCE_SHA256`) keep closing at ``max(ceil(settled * 15 / 1000), 20_000_000)``: the SDK picks the covenant
+  source and fee rate from the channel's `source_sha256` (buyer records) or by matching its script public key (merchant
+  close), so those channels refund and close exactly as before.
 
 Pydantic v2: request models forbid unknown fields, response models ignore them and keep typed, required fields.
 """
@@ -48,8 +52,23 @@ from .exceptions import ChannelNetworkError, ChannelProtocolError
 
 SOURCE_PATH: Final = Path(__file__).with_name("channel.sil")
 SOURCE_SHA256: Final = (
+    "239012b18f9a2ff97dcc2a2a677ed750dd55cc56ab27d57d074c850969e49338"
+)
+# The earlier 1.5 % covenant: no new channel opens on it, but channels already funded on it close at 150 bps.
+LEGACY_SOURCE_PATH: Final = Path(__file__).with_name("channel_v1_150bps.sil")
+LEGACY_SOURCE_SHA256: Final = (
     "16b3e70a9c9d333072dde4df5d32bf858c8fd5291ffac8ce7a9ac6689c73b221"
 )
+CLOSE_FEE_BPS: Final = 100
+LEGACY_CLOSE_FEE_BPS: Final = 150
+CLOSE_FEE_BPS_BY_SOURCE: Final[dict[str, int]] = {
+    SOURCE_SHA256: CLOSE_FEE_BPS,
+    LEGACY_SOURCE_SHA256: LEGACY_CLOSE_FEE_BPS,
+}
+_SOURCE_PATH_BY_SHA256: Final[dict[str, Path]] = {
+    SOURCE_SHA256: SOURCE_PATH,
+    LEGACY_SOURCE_SHA256: LEGACY_SOURCE_PATH,
+}
 COMPILER_VERSION: Final = (
     "kaspa==2.1.0 bundled SilverScript (byte-identical to silverc v1.0.2 @7eb0463)"
 )
@@ -69,7 +88,8 @@ MIN_OUTPUT_SOMPI: Final = 20_000_000
 FEE_FLOOR_SOMPI: Final = 20_000_000
 SAFETY_MARGIN_DAA: Final = 36_000
 MAX_SCRIPT_INT: Final = 2**63 - 1
-# (2**63 - 1 - 999) // 15: the largest `settled` for which `settled * 15 + 999` fits int64 (== channel.sil MAX_FEE_BASE).
+# (2**63 - 1 - 999) // 15: the largest `settled` for which `settled * 15 + 999` fits int64 (== MAX_FEE_BASE of both
+# channel covenants).
 MAX_FEE_BASE_SOMPI: Final = (MAX_SCRIPT_INT - 999) // 15
 ZERO_COVENANT_ID: Final = bytes(32)
 MAX_VOUCHER_HEADER_CHARS: Final = 1024
@@ -292,22 +312,39 @@ class ChannelLatest(BaseModel):
 # ----------------------------------------------------------------------------------------------- math
 
 
-def close_fee(settled_sompi: int) -> int:
-    """Treasury fee of a close: max(ceil(settled * 15 / 1000), 20_000_000), exact to the sompi."""
+def close_fee_bps_of(params: ChannelParams) -> int:
+    """Close fee rate of the covenant `params` pin: 100 bps (current) or 150 bps (the earlier 1.5 % covenant)."""
+    try:
+        return CLOSE_FEE_BPS_BY_SOURCE[params.source_sha256]
+    except KeyError:
+        raise ChannelProtocolError(
+            "gateway source_sha256 differs from the pinned channel.sil"
+        ) from None
+
+
+def close_fee(settled_sompi: int, fee_bps: int = CLOSE_FEE_BPS) -> int:
+    """Treasury fee of a close: max(ceil(settled * fee_bps / 10_000), 20_000_000), exact to the sompi.
+
+    100 bps (default) for channels on the current covenant; pass `LEGACY_CLOSE_FEE_BPS` (150) for a channel opened on
+    the earlier 1.5 % covenant."""
     if not 0 <= settled_sompi <= MAX_FEE_BASE_SOMPI:
         raise ChannelProtocolError("settled_sompi outside 0..MAX_FEE_BASE_SOMPI")
-    return max(-(-settled_sompi * 15 // 1000), FEE_FLOOR_SOMPI)
+    if isinstance(fee_bps, bool) or fee_bps not in CLOSE_FEE_BPS_BY_SOURCE.values():
+        raise ChannelProtocolError(f"close fee rate {fee_bps!r} bps is not a known covenant rate")
+    return max(-(-settled_sompi * fee_bps // 10_000), FEE_FLOOR_SOMPI)
 
 
-def closable(settled_sompi: int) -> bool:
-    """The contract needs `settled - fee >= 0.2 KAS` (i.e. settled >= 0.4 KAS)."""
+def closable(settled_sompi: int, fee_bps: int = CLOSE_FEE_BPS) -> bool:
+    """The contract needs `settled - fee >= 0.2 KAS` (i.e. settled >= 0.4 KAS, at either rate)."""
     return (
         settled_sompi > 0
-        and settled_sompi - close_fee(settled_sompi) >= MIN_OUTPUT_SOMPI
+        and settled_sompi - close_fee(settled_sompi, fee_bps) >= MIN_OUTPUT_SOMPI
     )
 
 
-def fits_capacity(settled_sompi: int, capacity_sompi: int) -> bool:
+def fits_capacity(
+    settled_sompi: int, capacity_sompi: int, fee_bps: int = CLOSE_FEE_BPS
+) -> bool:
     """The gateway's pay rule: `settled + fee(settled) + 0.2 KAS + max_miner_fee <= capacity`.
 
     A `settled` above `MAX_FEE_BASE_SOMPI` never fits: the covenant rejects it (int64 overflow guard)."""
@@ -315,7 +352,7 @@ def fits_capacity(settled_sompi: int, capacity_sompi: int) -> bool:
         return False
     return (
         settled_sompi
-        + close_fee(settled_sompi)
+        + close_fee(settled_sompi, fee_bps)
         + MIN_OUTPUT_SOMPI
         + MAX_MINER_FEE_SOMPI
         <= capacity_sompi
@@ -529,13 +566,19 @@ def p2pk_spk(pubkey: bytes) -> bytes:
 # ----------------------------------------------------------------------------------------------- compile
 
 
-@lru_cache(maxsize=1)
-def load_source() -> str:
-    raw = SOURCE_PATH.read_bytes()
-    digest = hashlib.sha256(raw).hexdigest()
-    if digest != SOURCE_SHA256:
+@lru_cache(maxsize=2)
+def load_source(source_sha256: str = SOURCE_SHA256) -> str:
+    """The bundled covenant source with this sha256: the current `channel.sil` (default) or the 1.5 % legacy one."""
+    path = _SOURCE_PATH_BY_SHA256.get(source_sha256)
+    if path is None:
         raise ChannelProtocolError(
-            f"bundled channel.sil sha256 {digest} differs from the pinned {SOURCE_SHA256}"
+            "gateway source_sha256 differs from the pinned channel.sil"
+        )
+    raw = path.read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    if digest != source_sha256:
+        raise ChannelProtocolError(
+            f"bundled {path.name} sha256 {digest} differs from the pinned {source_sha256}"
         )
     return raw.decode("utf-8")
 
@@ -561,11 +604,8 @@ def verify_params(
         raise ChannelNetworkError(
             f"gateway channel params are for {params.network}; this client is configured for {network}"
         )
-    if params.source_sha256 != SOURCE_SHA256:
-        raise ChannelProtocolError(
-            "gateway source_sha256 differs from the pinned channel.sil"
-        )
-    load_source()
+    # The current covenant, or the pinned 1.5 % covenant for a channel opened on it (load_source refuses anything else).
+    load_source(params.source_sha256)
     if params.compiler_version != COMPILER_VERSION:
         raise ChannelProtocolError(
             "gateway compiler_version differs from the pinned compiler"
@@ -593,6 +633,7 @@ def _compile(
     timeout_daa: int,
     max_miner_fee: int,
     network_byte_value: int = NETWORK_BYTE_TESTNET,
+    source_sha256: str = SOURCE_SHA256,
 ) -> Any:
     from kaspa.experimental import silverscript
 
@@ -604,7 +645,7 @@ def _compile(
         timeout_daa,
         max_miner_fee,
     ]
-    return silverscript.compile(load_source(), constructor)
+    return silverscript.compile(load_source(source_sha256), constructor)
 
 
 def compile_channel(
@@ -620,6 +661,7 @@ def compile_channel(
             params.timeout_daa,
             params.max_miner_fee_sompi,
             network_byte(params.network),
+            params.source_sha256,
         )
     except ChannelProtocolError:
         raise

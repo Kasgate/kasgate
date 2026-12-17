@@ -48,6 +48,7 @@ from .channel_protocol import (
     ChannelParams,
     Voucher,
     channel_address,
+    close_fee_bps_of,
     encode_voucher_header,
     expected_script_public_key,
     fits_capacity,
@@ -226,7 +227,9 @@ class ChannelBuyer:
             raise ConfigurationError(
                 f"capacity_sompi must be at least {params.min_capacity_sompi}"
             )
-        if not fits_capacity(params.price_sompi, capacity_sompi):
+        if not fits_capacity(
+            params.price_sompi, capacity_sompi, close_fee_bps_of(params)
+        ):
             raise ConfigurationError(
                 "capacity is too small for even one call at this price"
             )
@@ -505,7 +508,9 @@ class ChannelBuyer:
                 f"per-call price {record.price_sompi} sompi exceeds max_spend_per_call_kas "
                 f"({self.max_spend_per_call_sompi} sompi)"
             )
-        if not fits_capacity(settled, record.capacity_sompi):
+        if not fits_capacity(
+            settled, record.capacity_sompi, close_fee_bps_of(record.params)
+        ):
             raise ChannelCapacityError(
                 f"voucher {sequence} (settled {settled}) would exceed the channel capacity {record.capacity_sompi}"
             )

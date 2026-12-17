@@ -29,7 +29,7 @@ constructor arguments, so a compiler upgrade can never silently move an address.
 |---|---|---|
 | `NETWORK_ID` / `NETWORK_BYTE` | `kaspa:testnet-10` / `b"\x02"` | Committed as a `byte[1]` constructor arg, checked on-chain, and included in every signed digest. |
 | `MIN_OUT` | `20_000_000` sompi (0.2 KAS) | Floor for every payout output, and the treasury fee floor. |
-| Fee | `fee = max(ceil(amount * 15 / 1000), MIN_OUT)` | Written as `(amount * 15 + 999) // 1000`. `FEE_PER_MILLE = 15`, which is the same rate as `FEE_BPS = 150` (1.5%, identical to `channel.sil`). |
+| Fee | `fee = max(ceil(amount * 15 / 1000), MIN_OUT)` | Written as `(amount * 15 + 999) // 1000`. `FEE_PER_MILLE = 15`, which is the same rate as `FEE_BPS = 150` (1.5%, identical to the earlier `channel_v1_150bps.sil` channel covenant; `channel.sil` now closes at 1.0 %). |
 | `MAX_FEE_BASE_SOMPI` | `614_891_469_123_651_653` | `(2**63 - 1 - 999) // 15`. `settled` / `amount` above this would overflow int64 in `* 15 + 999`. It is guarded with `require(... <= MAX_FEE_BASE)` in every settling entrypoint and enforced in Python. (`614_891_469_123_651_720` is wrong: `720 * 15 + 999` still overflows.) |
 | `MAX_MINER_FEE_SOMPI` | `2_000_000` | Allowance deducted from change, refund, unbond and slash outputs. |
 | `MAX_SCRIPT_INT` | `2**63 - 1` | `int as byte[8]` is `OpNum2Bin`, a signed 8-byte number. Below `2**63` it equals u64le. |

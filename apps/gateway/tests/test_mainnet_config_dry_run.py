@@ -9,13 +9,14 @@ node is the stub engine. No keys, no funds, no deploys.
 import base64
 import hashlib
 import json
+import re
 from collections.abc import Iterator
 from typing import Any
 
 import httpx
 import pytest
 from cryptography.fernet import Fernet
-from kaspa import PrivateKey
+from kaspa import Address, PrivateKey
 from pydantic import ValidationError
 
 import app.api_routes as api_routes
@@ -23,16 +24,24 @@ import app.channel_gateway as channel_gateway
 import app.fees_routes as fees_routes
 import app.proxy as proxy
 from app.channels import VerifiedOpen
+from app.channels.covenant import MAINNET_NETWORK_BYTE, redeem_script, script_public_key_bytes
+from app.channels.voucher import CLOSE_FEE_BPS, LEGACY_CLOSE_FEE_BPS
 from app.config import Settings, get_settings
 from app.fees import PAY_DIRECT_L1_MIN_SOMPI, pay_fee_sompi
-from app.kaspa_types import validate_kaspa_address
+from app.kaspa_types import serialized_script_public_key, validate_kaspa_address
 from app.schemas import HEADER_PAYMENT_REQUIRED
+from app.settlement_verifier._common import KASPA_MAINNET
+from app.settlement_verifier._common import validate_kaspa_address as validate_settlement_kaspa_address
 from tests.channel_open_support import signed
 from tests.conftest import TREASURY, Seed
 from tests.test_channel_gateway import BUYER, BUYER_SECRET, MERCHANT_PK, OPEN_DAA
 from tests.test_channel_gateway import channels_on as channels_on
 
 MAINNET_TREASURY = PrivateKey("0a" * 32).to_address("mainnet").to_string()
+# Mainnet Beta treasury / fee wallet (public address only; version 1 ECDSA P2PK, 33-byte compressed key payload).
+# It becomes KASGATE_TREASURY_ADDRESS (the fee / treasury address) only at cutover, on the project owner's go-ahead;
+# the TN10 configuration keeps its own kaspatest: treasury unchanged.
+MAINNET_FEE_ADDRESS = "kaspa:qypmlhndw5zfe4g2zt4wzfpumn3h6shcf0g6fhjcajnl78s4f7jwczsejhn4fjr"
 CAP = 500_000_000_000
 V2 = {"X-KasGate-Fee-Version": "2"}
 
@@ -93,6 +102,40 @@ def test_kaspatest_addresses_are_rejected_on_mainnet() -> None:
         validate_kaspa_address(TREASURY, "kaspa:mainnet")
     with pytest.raises(ValueError, match="'kaspa:' prefix"):
         validate_kaspa_address(PrivateKey("0b" * 32).to_address("testnet").to_string(), "kaspa:mainnet")
+
+
+# ---------------------------------------------------------------- mainnet fee / treasury address (version 1 ECDSA)
+
+
+def test_mainnet_fee_address_is_a_clean_version_1_ecdsa_mainnet_address() -> None:
+    assert Address.validate(MAINNET_FEE_ADDRESS)
+    assert str(Address(MAINNET_FEE_ADDRESS).version) == "PubKeyECDSA"
+    assert MAINNET_FEE_ADDRESS.startswith("kaspa:qyp")
+    # every gateway validator accepts it on mainnet ...
+    assert validate_kaspa_address(MAINNET_FEE_ADDRESS, "kaspa:mainnet") == MAINNET_FEE_ADDRESS
+    assert validate_settlement_kaspa_address(MAINNET_FEE_ADDRESS, KASPA_MAINNET) == MAINNET_FEE_ADDRESS
+    # ... pays to an ECDSA P2PK script (OP_DATA_33 <compressed key> OP_CHECKSIGECDSA) ...
+    spk = serialized_script_public_key(MAINNET_FEE_ADDRESS)
+    assert re.fullmatch(r"000021(02|03)[0-9a-f]{64}ab", spk), spk
+    assert script_public_key_bytes(MAINNET_FEE_ADDRESS).hex() == spk
+    # ... and is refused on testnet-10
+    with pytest.raises(ValueError, match="'kaspatest:' prefix"):
+        validate_kaspa_address(MAINNET_FEE_ADDRESS, "kaspa:testnet-10")
+
+
+def test_mainnet_configuration_loads_clean_with_the_mainnet_fee_address(monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = load_mainnet(monkeypatch, KASGATE_TREASURY_ADDRESS=MAINNET_FEE_ADDRESS)
+    assert settings.kasgate_treasury_address == MAINNET_FEE_ADDRESS
+    assert settings.kaspa_network == "kaspa:mainnet"
+
+
+def test_channel_covenant_compiles_with_the_mainnet_fee_address() -> None:
+    buyer = bytes.fromhex(BUYER)
+    merchant = bytes.fromhex(MERCHANT_PK)
+    treasury_spk = script_public_key_bytes(MAINNET_FEE_ADDRESS)
+    for bps in (CLOSE_FEE_BPS, LEGACY_CLOSE_FEE_BPS):
+        script = redeem_script(buyer, merchant, MAINNET_FEE_ADDRESS, OPEN_DAA, MAINNET_NETWORK_BYTE, bps)
+        assert treasury_spk in script
 
 
 # ---------------------------------------------------------------- routes served with the mainnet configuration
@@ -202,6 +245,7 @@ async def test_channel_capacity_cap_rejects_above_5000_kas(
     assert at.status_code == 201, at.text
     params = await client.get("/v1/channels/params", params={"slug": "weather"})
     assert params.headers["X-KasGate-Channel-Max-Capacity-Sompi"] == str(CAP)
+<<<<<<< HEAD
     assert params.headers["X-KasGate-Channel-Close-Fee-Bps"] == "150"  # pinned covenant, see the cutover runbook
 
 
@@ -278,3 +322,6 @@ def test_fallbacks_need_a_primary_on_any_network(monkeypatch: pytest.MonkeyPatch
     with pytest.raises(ValidationError) as exc:
         Settings(_env_file=None)
     assert "KASPA_RPC_FALLBACK_URLS requires KASPA_RPC_URL" in str(exc.value)
+=======
+    assert params.headers["X-KasGate-Channel-Close-Fee-Bps"] == "100"  # pinned covenant, see the cutover runbook
+>>>>>>> origin/main

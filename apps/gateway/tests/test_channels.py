@@ -170,7 +170,7 @@ async def run_open(node: FakeNode, lookup: FakeLookup | None = None, **body: Any
 
 
 def test_source_hash_is_pinned_and_checked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    assert SOURCE_SHA256 == "16b3e70a9c9d333072dde4df5d32bf858c8fd5291ffac8ce7a9ac6689c73b221"
+    assert SOURCE_SHA256 == "239012b18f9a2ff97dcc2a2a677ed750dd55cc56ab27d57d074c850969e49338"
     tampered = tmp_path / "channel.sil"
     tampered.write_bytes(covenant.SOURCE_PATH.read_bytes() + b"\n")
     monkeypatch.setattr(covenant, "SOURCE_PATH", tampered)
@@ -447,8 +447,9 @@ def test_check_voucher_rejects_tampered_amount_signature() -> None:
 
 def test_close_fee_closable_and_close_by() -> None:
     assert close_fee(1) == 20_000_000
-    assert close_fee(1_333_333_334) == 20_000_001
-    assert close_fee(2_000_000_000) == 30_000_000
+    assert close_fee(2_000_000_001) == 20_000_001  # 1.0 %
+    assert close_fee(3_000_000_000) == 30_000_000
+    assert close_fee(2_000_000_000, 150) == 30_000_000  # a channel on the earlier 1.5 % covenant
     assert closable(40_000_000) and not closable(39_999_999) and not closable(0)
     now = datetime(2026, 12, 3, tzinfo=UTC)
     window = close_by(1_000_000, 864_000, 1_000_000, now=now)

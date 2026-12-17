@@ -13,6 +13,8 @@ from .catalog import CatalogEndpoint, CatalogPage, DiscoverResult, Reputation, S
 from .channel_buyer import ChannelBuyer
 from .channel_merchant import ChannelMerchant, CloseResult
 from .channel_protocol import (
+    CLOSE_FEE_BPS as CHANNEL_CLOSE_FEE_BPS,
+    LEGACY_CLOSE_FEE_BPS as CHANNEL_LEGACY_CLOSE_FEE_BPS,
     ChannelOpenRequest,
     ChannelParams,
     Voucher,
@@ -20,6 +22,7 @@ from .channel_protocol import (
     channel_open_message,
     closable,
     close_fee,
+    close_fee_bps_of,
     decode_voucher_header,
     encode_voucher_header,
     network_byte,
@@ -250,6 +253,9 @@ __all__ = [
     "channel_open_message",
     "closable",
     "close_fee",
+    "close_fee_bps_of",
+    "CHANNEL_CLOSE_FEE_BPS",
+    "CHANNEL_LEGACY_CLOSE_FEE_BPS",
     "decode_voucher_header",
     "encode_voucher_header",
     "network_byte",

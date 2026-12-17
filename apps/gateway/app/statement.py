@@ -18,8 +18,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import ColumnElement
 from sqlalchemy.sql.expression import cast, null
 
-from app.channels import close_figures
-from app.channels.voucher import VoucherError
+from app.channels import close_figures, recorded_channel_close_fee_bps
+from app.channels.voucher import CLOSE_FEE_BPS, VoucherError
+from app.config import get_settings
 from app.models import Channel, ChannelStatus, Endpoint, PrepaidDeposit, Settlement, SettlementStatus
 from app.schemas import SLUG_RE
 
@@ -123,14 +124,17 @@ class StatementDataError(Exception):
         super().__init__(f"statement data error: channel {channel_id} close is {code}")
 
 
-def channel_statement_amounts(status: ChannelStatus, last_settled_sompi: int) -> tuple[int, int, int]:
+def channel_statement_amounts(
+    status: ChannelStatus, last_settled_sompi: int, close_fee_bps: int = CLOSE_FEE_BPS
+) -> tuple[int, int, int]:
     """`(gross, fee, net)` for a closed or refunded channel.
 
     A close uses a3's `close_figures` (itself derived from the existing `close_fee`):
     gross = settled, fee = output 1, net = merchant output 0. A timeout refund never
     pays the merchant or the treasury, so all three are 0 (`last_settled_sompi` stays
     informational on the row). Infeasible closes (`close_figures` raises) are not
-    given invented amounts.
+    given invented amounts. `close_fee_bps` is the channel covenant's rate (150 for a channel opened on the earlier
+    1.5 % covenant).
     """
     if last_settled_sompi < 0:
         raise ValueError("last_settled_sompi must be >= 0")
@@ -138,7 +142,7 @@ def channel_statement_amounts(status: ChannelStatus, last_settled_sompi: int) ->
         return 0, 0, 0
     if status is not ChannelStatus.CLOSED:
         raise ValueError("only closed or refunded channels appear on the statement")
-    figures = close_figures(last_settled_sompi)
+    figures = close_figures(last_settled_sompi, close_fee_bps)
     return figures.settled_sompi, figures.close_fee_sompi, figures.merchant_output_sompi
 
 
@@ -164,9 +168,11 @@ def _endpoint_scope(slug: str | None, kind: str | None) -> list[ColumnElement[bo
     return filters
 
 
-def _channel_amounts(status: ChannelStatus, last_settled_sompi: int, channel_id: str) -> tuple[int, int, int]:
+def _channel_amounts(
+    status: ChannelStatus, last_settled_sompi: int, channel_id: str, close_fee_bps: int = CLOSE_FEE_BPS
+) -> tuple[int, int, int]:
     try:
-        return channel_statement_amounts(status, last_settled_sompi)
+        return channel_statement_amounts(status, last_settled_sompi, close_fee_bps)
     except VoucherError as exc:
         raise StatementDataError(channel_id, exc.code) from exc
 
@@ -245,7 +251,15 @@ async def load_operator_statement(
 
     channel_rows = (
         await session.execute(
-            select(Channel.status, Channel.last_settled_sompi, Channel.covenant_id)
+            select(
+                Channel.status,
+                Channel.last_settled_sompi,
+                Channel.covenant_id,
+                Channel.script_public_key,
+                Channel.buyer_pubkey,
+                Channel.merchant_pubkey,
+                Channel.timeout_daa,
+            )
             .join(Endpoint, Endpoint.slug == Channel.slug)
             .where(*channel_filters)
         )
@@ -255,9 +269,17 @@ async def load_operator_statement(
     channel_gross = 0
     channel_fee = 0
     channel_net = 0
-    for status, settled, covenant in channel_rows:
+    settings = get_settings()
+    for status, settled, covenant, spk, buyer, merchant, timeout in channel_rows:
         channel_key = str(covenant).strip()
-        amounts = _channel_amounts(ChannelStatus(status), _as_int(settled), channel_key)
+        fee_bps = recorded_channel_close_fee_bps(
+            settings,
+            script_public_key=str(spk),
+            buyer_pubkey=str(buyer),
+            merchant_pubkey=str(merchant),
+            timeout_daa=_as_int(timeout),
+        )
+        amounts = _channel_amounts(ChannelStatus(status), _as_int(settled), channel_key, fee_bps)
         channel_amounts[channel_key] = amounts
         channel_count += 1
         channel_gross += amounts[0]

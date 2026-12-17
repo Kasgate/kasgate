@@ -15,7 +15,7 @@
 import { type BuyerKey } from "./keys.js";
 import { schnorr } from "@noble/curves/secp256k1.js";
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
-import { fitsCapacity } from "./channel.js";
+import { closeFeeBpsForSource, fitsCapacity } from "./channel.js";
 import { type ChannelChain } from "./channel-chain.js";
 import {
   type ChannelSigner,
@@ -128,7 +128,7 @@ export function deriveChannelAddress(
       timeoutDaa: verified.params.timeout_daa,
       maxMinerFee: verified.params.max_miner_fee_sompi,
     },
-    { allowMainnet: options.allowMainnet === true },
+    { allowMainnet: options.allowMainnet === true, sourceSha256: verified.params.source_sha256 },
   );
   return {
     redeem,
@@ -341,7 +341,7 @@ export class ChannelBuyer {
     if (capacitySompi < params.min_capacity_sompi) {
       throw new ConfigurationError(`capacitySompi must be at least ${params.min_capacity_sompi}`);
     }
-    if (!fitsCapacity(params.price_sompi, capacitySompi)) {
+    if (!fitsCapacity(params.price_sompi, capacitySompi, closeFeeBpsForSource(params.source_sha256))) {
       throw new ConfigurationError("capacity is too small for even one call at this price");
     }
     const kaspa = await this.#wasm();
