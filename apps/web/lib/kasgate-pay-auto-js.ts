@@ -1783,6 +1783,10 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
       var refund = readRefund();
       if (!refund) return;
       if (sc.sim) { simStableOpen(refund); return; }
+      // Public /pay demo and sandbox sessions can show a live quote, but they have no merchant pay order, so the live
+      // settlement route answers 404 (order_not_found). Lock those quotes with the local sandbox simulation instead.
+      // Merchant checkouts (not demo, non-sandbox session) keep opening live settlements.
+      if (sandboxOk() || wantDemo) { startStableSim("this is a Testnet-10 sandbox checkout, so the quote is locked locally."); return; }
       if (!st.session || st.mode !== "live" || st.session.status !== "pending") {
         if (sandboxOk()) { startStableSim("this checkout session is a local sandbox."); return; }
         scSet("The checkout session is not ready yet. Try again in a moment.", "err");
