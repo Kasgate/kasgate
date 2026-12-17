@@ -283,13 +283,12 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     var frac = s.slice(s.length - 8).replace(/0+$/, "");
     return (neg ? "-" : "") + s.slice(0, s.length - 8) + (frac ? "." + frac : "");
   }
-  /** Fallback platform fee when the session has none: max(ceil(0.75%), 0.2 KAS) of the KAS amount, never above it. */
+  /** Fallback platform fee when the session has none: 0% under 26.67 KAS, ceil(0.75%) from 26.67 KAS. */
   function platformFee(gross) {
     if (gross <= BigInt(0)) return BigInt(0);
     var pct = (gross * BigInt(FEE_BPS_DEFAULT) + BigInt(9999)) / BigInt(10000);
-    var min = BigInt(20000000);
-    var fee = pct > min ? pct : min;
-    return fee > gross ? gross : fee;
+    if (pct < BigInt(20000000)) return BigInt(0); // waived under 26.67 KAS (below the 0.2 KAS minimum)
+    return pct > gross ? gross : pct;
   }
   function pickStr(v, re) { return typeof v === "string" && re.test(v) ? v : null; }
   /**
@@ -882,7 +881,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
   function stableFee(x, bps, min) {
     if (Number(bps) === 0) return BigInt(0); // launch tier: no Output 2
     var pct = (x * BigInt(bps) + BigInt(9999)) / BigInt(10000);
-    return pct > min ? pct : min;
+    return pct >= min ? pct : BigInt(0); // waived below the minimum: no Output 2
   }
   function kasTestAddr(a) { return typeof a === "string" && validateAddress("kas:kaspa", a.toLowerCase()); }
   /** Buyer-owned refund address: a checksummed kaspatest: address, never the treasury or the swap deposit address. */
@@ -1215,7 +1214,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     /** "0.75%" / "0.2 KAS" from the gateway's /config (platform_fee_bps, platform_fee_min_sompi); defaults until it loads. */
     function feePctText() { var w = Math.floor(sc.feeBps / 100), f = sc.feeBps % 100; return w + (f ? "." + (f < 10 ? "0" : "") + String(f).replace(/0$/, "") : "") + "%"; }
     function feeMinText() { return sompiToKas(BigInt(sc.feeMin)).replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "") + " KAS"; }
-    function renderFeeTitle() { o2Title.textContent = sc.feeBps === 0 ? "Output 2 \u00b7 KasGate protocol fee (0%, launch tier)" : "Output 2 \u00b7 KasGate protocol fee (max " + feePctText() + ", " + feeMinText() + ")"; }
+    function renderFeeTitle() { o2Title.textContent = sc.feeBps === 0 ? "Output 2 \u00b7 KasGate protocol fee (0%, launch tier)" : "Output 2 \u00b7 KasGate protocol fee (" + feePctText() + "; 0% while under the " + feeMinText() + " minimum)"; }
     var o2Addr = h("div", { className: "mono", "data-kasgate-output2-address": "" });
     var o2Copy = copyBtn("Copy KasGate treasury address", function () { return sc.settlement ? sc.settlement.treasury_address : sc.quote && sc.quote.treasury ? sc.quote.treasury : ""; });
     var totalAmt = h("span", { className: "vw tot", "data-kasgate-total-kas": "" });
@@ -1710,7 +1709,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
       o1Amt.textContent = sompiToKas(x) + " KAS";
       o1Sompi.textContent = groupInt(x) + " sompi";
       o2Amt.textContent = sompiToKas(f) + " KAS";
-      o2Sompi.textContent = groupInt(f) + " sompi \u00b7 " + (pct < BigInt(sc.feeMin) ? feeMinText() + " minimum" : feePctText() + " of output 1");
+      o2Sompi.textContent = groupInt(f) + " sompi \u00b7 " + (f === BigInt(0) ? "waived" : feePctText() + " of output 1");
       var o2Box = breakdownCard.querySelector("[data-kasgate-output='2']");
       if (o2Box) { if (f === BigInt(0)) o2Box.setAttribute("hidden", "hidden"); else o2Box.removeAttribute("hidden"); }
       o1Addr.textContent = deposit || "Provider deposit address issued when you lock the quote";

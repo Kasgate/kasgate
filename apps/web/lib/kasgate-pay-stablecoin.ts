@@ -155,7 +155,7 @@ export function protocolFeeSompi(swapInputSompi: bigint, feeBps: number = DEFAUL
   if (!Number.isInteger(feeBps) || feeBps < 0) throw new Error("fee bps must be a non-negative integer");
   if (feeBps === 0) return 0n; // launch tier: no fee and no Output 2, not the minimum
   const pct = (swapInputSompi * BigInt(feeBps) + 9_999n) / 10_000n;
-  return pct > feeMinSompi ? pct : feeMinSompi;
+  return pct >= feeMinSompi ? pct : 0n; // waived below the minimum (under 26.67 KAS at 0.75 %): no Output 2
 }
 
 /** The swap spread inside Output 1, in sompi: floor(X * spread_bps / 10_000) (shown as its own line). */
@@ -580,6 +580,15 @@ export function stablecoinErrorMessage(data: unknown, status: number): string {
 /** "max(1.5%, 0.2 KAS)" rendered from the gateway's /config (platform_fee_bps, platform_fee_min_sompi). */
 export function feeRuleText(feeBps: number = DEFAULT_PROTOCOL_FEE_BPS, feeMinSompi: bigint = DEFAULT_PROTOCOL_FEE_MIN_SOMPI): string {
   if (feeBps === 0) return "0% (launch tier, no fee output)";
+  if (feeBps > 0) {
+    // KasGate Pay: waived below the minimum fee, exact percentage from the threshold where it reaches it.
+    const centiKas = (feeMinSompi * 10_000n / BigInt(feeBps) + 500_000n) / 1_000_000n;
+    const threshold = (centiKas / 100n).toString() + "." + (centiKas % 100n).toString().padStart(2, "0");
+    const w = Math.floor(feeBps / 100);
+    const fr = feeBps % 100;
+    const rate = w + (fr ? "." + String(fr).padStart(2, "0").replace(/0$/, "") : "") + "%";
+    return "0% under " + threshold + " KAS, " + rate + " from " + threshold + " KAS";
+  }
   const whole = Math.floor(feeBps / 100);
   const frac = feeBps % 100;
   const pct = whole + (frac ? "." + String(frac).padStart(2, "0").replace(/0$/, "") : "") + "%";

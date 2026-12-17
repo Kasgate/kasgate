@@ -376,7 +376,7 @@ export function KasGatePaySandbox() {
         </h2>
         <p className="mb-3 mt-1 text-sm text-zinc-400">
           Rendered on settlement from the <span className="font-mono">kasgate-pay:itemized-receipt</span> event: order and invoice ids, line items, the locked KAS amount and spot rate,
-          the platform fee (the larger of 0.75% or 0.2 KAS; 0% during the testnet-10 launch), net settlement, the L1 txid, the settlement hash and the signature proof.
+          the platform fee (0% under 26.67 KAS, 0.75% from 26.67 KAS; 0% during the testnet-10 launch), net settlement, the L1 txid, the settlement hash and the signature proof.
         </p>
         {itemized ? (
           <div data-testid="pay-itemized-viewer">

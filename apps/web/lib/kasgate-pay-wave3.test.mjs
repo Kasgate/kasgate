@@ -105,10 +105,10 @@ test("rate lock countdown, platform fee and fixed-point KAS", () => {
   assert.equal(rateLockRemainingSeconds("garbage", now), null);
   assert.equal(rateLockRemainingSeconds(undefined, now), null);
   // max(1.5%, 0.2 KAS), rounded up, never above the gross amount.
-  assert.equal(platformFeeSompi(339_800_000_00n), 5_097_000_00n);
-  assert.equal(platformFeeSompi(1_000_000_000n), 20_000_000n);
-  assert.equal(platformFeeSompi(10_000_000n), 10_000_000n);
-  assert.equal(platformFeeSompi(1_333_333_334n), 20_000_001n);
+  assert.equal(platformFeeSompi(339_800_000_00n), 2_548_500_00n); // exact 0.75 % from 26.67 KAS
+  assert.equal(platformFeeSompi(1_000_000_000n), 0n); // waived under 26.67 KAS
+  assert.equal(platformFeeSompi(10_000_000n), 0n);
+  assert.equal(platformFeeSompi(2_666_666_534n), 20_000_000n); // first charged amount
   assert.equal(platformFeeSompi(0n), 0n);
   assert.equal(kasToSompi("0.2"), 20_000_000n);
   assert.equal(kasToSompi("339.8"), 33_980_000_000n);
@@ -163,8 +163,8 @@ test("itemized receipt: derived from the session, gateway fields preferred, host
   assert.equal(r.gross_usd, "33.98");
   assert.equal(r.kas_amount, "339.8");
   assert.equal(r.scheme, "kasgate-pay-itemized-receipt-v1");
-  assert.equal(r.platform_fee_kas, "5.097");
-  assert.equal(r.net_settlement_kas, "334.703");
+  assert.equal(r.platform_fee_kas, "2.5485");
+  assert.equal(r.net_settlement_kas, "337.2515");
   assert.equal(r.kas_tx_id, "e".repeat(64));
   assert.equal(r.settlement_tx_hash, "d".repeat(64));
   assert.equal(r.tn10_sandbox, true);
@@ -193,7 +193,7 @@ test("itemized receipt: derived from the session, gateway fields preferred, host
   assert.equal(hostile.settlement_tx_hash, "d".repeat(64));
   // L1: receipt lines use the gateway limits and are validated per line, so a valid "1" unit price is kept (normalised to "1.00") and unknown keys dropped.
   assert.equal(JSON.stringify(hostile.line_items), JSON.stringify([{ name: "x", quantity: 1, unit_usd: "1.00" }]));
-  assert.equal(hostile.platform_fee_kas, "5.097");
+  assert.equal(hostile.platform_fee_kas, "2.5485");
   assert.equal(buildItemizedReceipt({ ...SETTLED, status: "pending" }), null);
   assert.equal(buildItemizedReceipt({ ...SETTLED, session_id: "pay_../../x" }), null);
 });
@@ -396,7 +396,7 @@ test("auto.js: renders the itemized receipt with a tn10_sandbox badge on settlem
   const card = byAttr(body, "data-kasgate-itemized-receipt");
   assert.ok(!card.hasAttribute("hidden"), "itemized receipt visible");
   const text = card.textContent;
-  for (const s of ["rcpt_0001", "ORD-1001", "INV-77", "2 \u00d7 Sticker pack \u00b7 STK-5", "$9.98", "$33.98 USD", "339.8 KAS", "5.097 KAS", "334.703 KAS", "tn10_sandbox", "f".repeat(128), "Copy JSON", "Download JSON"]) {
+  for (const s of ["rcpt_0001", "ORD-1001", "INV-77", "2 \u00d7 Sticker pack \u00b7 STK-5", "$9.98", "$33.98 USD", "339.8 KAS", "2.5485 KAS", "337.2515 KAS", "tn10_sandbox", "f".repeat(128), "Copy JSON", "Download JSON"]) {
     assert.ok(text.includes(s), "receipt shows " + s);
   }
   assert.ok(byAttr(body, "data-kasgate-sandbox-badge"));

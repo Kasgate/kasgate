@@ -31,7 +31,6 @@ import {
   twoOutputBreakdown,
   validateBuyerRefundAddress,
   validatePayoutAddress,
-  feeRuleText,
 } from "./kasgate-pay-stablecoin.ts";
 import { platformFeeSompi } from "./kasgate-pay.ts";
 import { closableFromLabel } from "./channels.ts";
@@ -117,25 +116,26 @@ test("swap lifecycle: every status maps to a step, tone and copy; verifying / ho
   assert.equal(describeSwapStatus("finished").tone, "success");
 });
 
-test("protocol fee: max(ceil(1.5% of X), 0.2 KAS), exact integer ceiling", () => {
-  assert.equal(protocolFeeSompi(1_000_000_000n), 20_000_000n);
-  assert.equal(protocolFeeSompi(1_333_333_334n), 20_000_001n);
-  assert.equal(protocolFeeSompi(X), F);
+test("protocol fee: exact ceil(bps of X), waived below the 0.2 KAS minimum", () => {
+  assert.equal(protocolFeeSompi(1_000_000_000n, 150), 0n); // 15M < 0.2 KAS: waived, no Output 2
+  assert.equal(protocolFeeSompi(1_333_333_334n, 150), 20_000_001n);
+  assert.equal(protocolFeeSompi(X, 150), F);
   assert.equal(protocolFeeSompi(10_000n, 150, 0n), 150n);
   assert.equal(protocolFeeSompi(10_001n, 150, 0n), 151n);
   assert.throws(() => protocolFeeSompi(0n));
 });
 
 test("2-output breakdown: X + F = total, fee rule and KAS / sompi formatting", () => {
-  const b = twoOutputBreakdown(String(X), String(F), String(X + F));
+  const b = twoOutputBreakdown(String(X), String(F), String(X + F), 150);
   assert.ok(b && b.consistent && !b.feeIsMinimum);
   assert.equal(b.swapInputKas, "502.41206031");
   assert.equal(b.protocolFeeKas, "7.53618091");
   assert.equal(b.totalKas, "509.94824122");
-  const min = twoOutputBreakdown(500_000_000, 20_000_000, 520_000_000);
-  assert.ok(min.consistent && min.feeIsMinimum);
-  assert.equal(twoOutputBreakdown(X, F + 1n, X + F + 1n).consistent, false);
-  assert.equal(twoOutputBreakdown(X, F, X + F + 1n).consistent, false);
+  const waived = twoOutputBreakdown(500_000_000, 0, 500_000_000);
+  assert.ok(waived.consistent && !waived.feeIsMinimum);
+  assert.equal(twoOutputBreakdown(500_000_000, 20_000_000, 520_000_000).consistent, false);
+  assert.equal(twoOutputBreakdown(X, F + 1n, X + F + 1n, 150).consistent, false);
+  assert.equal(twoOutputBreakdown(X, F, X + F + 1n, 150).consistent, false);
   assert.equal(twoOutputBreakdown(0, 0, 0), null);
   assert.equal(formatSompiAsKas(123_456_789_000_000n), "1,234,567.89");
   assert.equal(toSompi("9007199254740993"), 9007199254740993n);
@@ -753,19 +753,19 @@ test("L2: a gateway-shaped 401/404 from the merchant proxy still falls back to t
 });
 
 test("N1: fee copy follows platform_fee_bps / platform_fee_min_sompi, with defaults before /config loads", async () => {
-  assert.equal(feeRuleText(), "max(1.5%, 0.2 KAS)");
-  assert.equal(feeRuleText(100, 50_000_000n), "max(1%, 0.5 KAS)");
-  assert.equal(feeRuleText(125, 20_000_000n), "max(1.25%, 0.2 KAS)");
-  assert.equal(feeRuleText(105, 100_000_000n), "max(1.05%, 1 KAS)");
+  assert.equal(feeRuleText(), "0% under 26.67 KAS, 0.75% from 26.67 KAS");
+  assert.equal(feeRuleText(100, 50_000_000n), "0% under 50.00 KAS, 1% from 50.00 KAS");
+  assert.equal(feeRuleText(125, 20_000_000n), "0% under 16.00 KAS, 1.25% from 16.00 KAS");
+  assert.equal(feeRuleText(105, 100_000_000n), "0% under 95.24 KAS, 1.05% from 95.24 KAS");
   const cfg = { ...CONFIG, platform_fee_bps: 100, platform_fee_min_sompi: 50000000 };
   const { api, body } = loadAutoJs((path, reqBody) => (path === "/api/pay/stablecoin/config" ? [200, cfg] : liveResponder(path, reqBody)), { "data-usdc-base-address": EVM });
   api.openCheckout({ amount: "49.99", item: "Hoodie" });
   await sleep(30);
   const root = sheetOf(body);
-  assert.match(byAttr(root, "data-kasgate-output2-title").textContent, /KasGate protocol fee \(max 1\.5%, 0\.2 KAS\)/);
+  assert.match(byAttr(root, "data-kasgate-output2-title").textContent, /KasGate protocol fee \(0\.75%; 0% while under the 0\.2 KAS minimum\)/);
   railBtn(root, "base:usdc").click();
   await sleep(40);
-  assert.match(byAttr(root, "data-kasgate-output2-title").textContent, /KasGate protocol fee \(max 1%, 0\.5 KAS\)/);
+  assert.match(byAttr(root, "data-kasgate-output2-title").textContent, /KasGate protocol fee \(1%; 0% while under the 0\.5 KAS minimum\)/);
   api.close();
 });
 
@@ -828,11 +828,14 @@ test("M1 docs/snippet: data-stablecoin-endpoint is validated and emitted by the 
 
 test("fee schedule v2: Pay 0.75 % default, 0 bps launch tier has no fee and no Output 2", () => {
   assert.equal(protocolFeeSompi(10_000_000_000n), 75_000_000n);
-  assert.equal(protocolFeeSompi(1_000_000_000n), 20_000_000n);
+  assert.equal(protocolFeeSompi(1_000_000_000n), 0n);
   assert.equal(protocolFeeSompi(10_000_000_000n, 0), 0n);
   assert.equal(platformFeeSompi(10_000_000_000n), 75_000_000n);
   assert.equal(platformFeeSompi(10_000_000_000n, 0n), 0n);
-  assert.equal(feeRuleText(), "max(0.75%, 0.2 KAS)");
+  assert.equal(feeRuleText(), "0% under 26.67 KAS, 0.75% from 26.67 KAS");
+  assert.equal(platformFeeSompi(1_000_000_000n), 0n);
+  assert.equal(platformFeeSompi(2_666_666_533n), 0n);
+  assert.equal(platformFeeSompi(2_667_000_000n), 20_002_500n);
   assert.equal(feeRuleText(0), "0% (launch tier, no fee output)");
   const zero = twoOutputBreakdown(X, 0n, X, 0);
   assert.ok(zero && zero.consistent && zero.protocolFeeSompi === 0n);

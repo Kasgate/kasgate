@@ -21,7 +21,7 @@ export const KASGATE_PAY_DEMO_RECEIPT_EVENT = "kasgate-pay:demo-receipt";
 export const KASGATE_PAY_ITEMIZED_RECEIPT_EVENT = "kasgate-pay:itemized-receipt";
 /** The gateway locks the KAS/USD rate of a checkout for 15 minutes (rate_lock_seconds). */
 export const RATE_LOCK_SECONDS = 900;
-/** KasGate Pay platform fee: max(0.75%, 0.2 KAS) of the KAS quote by default; 0 bps (launch tier) means no fee. */
+/** KasGate Pay platform fee: 0% under 26.67 KAS, 0.75% from 26.67 KAS by default; 0 bps (launch tier) means no fee. */
 export const PLATFORM_FEE_BPS = 75n;
 export const PLATFORM_FEE_MIN_SOMPI = 20_000_000n;
 export const SOMPI_PER_KAS_BIG = 100_000_000n;
@@ -788,12 +788,13 @@ export function sompiToKas(sompi: bigint): string {
   return (negative ? "-" : "") + whole.toString() + (frac ? "." + frac : "");
 }
 
-/** Platform fee in sompi: max(ceil(gross * bps / 10_000), 0.2 KAS), never more than the gross amount; 0 at 0 bps. */
+/** Platform fee in sompi: ceil(gross * bps / 10_000) from 26.67 KAS (0.75 %), 0 below the 0.2 KAS minimum and at 0 bps. */
 export function platformFeeSompi(gross: bigint, feeBps: bigint = PLATFORM_FEE_BPS): bigint {
   if (gross <= 0n || feeBps <= 0n) return 0n;
   const pct = (gross * feeBps + 9_999n) / 10_000n;
-  const fee = pct > PLATFORM_FEE_MIN_SOMPI ? pct : PLATFORM_FEE_MIN_SOMPI;
-  return fee > gross ? gross : fee;
+  // Waived (no fee output) below the 0.2 KAS minimum, i.e. under 26.67 KAS at 0.75 %; exact percentage from there.
+  if (pct < PLATFORM_FEE_MIN_SOMPI) return 0n;
+  return pct > gross ? gross : pct;
 }
 
 /**
@@ -859,7 +860,7 @@ function strOrNull(value: unknown, re: RegExp): string | null {
 
 /**
  * Builds the itemized receipt of a settled session, preferring the gateway's itemized_receipt fields and falling back
- * to values derived from the session (fee = max(platform_fee_bps, 0.2 KAS) of the quote, 0.75 % by default). Every field is format-checked, so a
+ * to values derived from the session (fee = platform_fee_bps of the quote, waived below the 0.2 KAS minimum: 0% under 26.67 KAS, 0.75% from 26.67 KAS by default). Every field is format-checked, so a
  * hostile or malformed value is dropped rather than displayed. Null for sessions that are not settled.
  */
 export function buildItemizedReceipt(session: unknown): ItemizedReceiptView | null {
