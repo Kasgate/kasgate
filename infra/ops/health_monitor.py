@@ -15,6 +15,11 @@ Environment (command-line flags win):
 Checks: GET /healthz (HTTP 200 and status "ok"), and inside it database, redis, kaspa_rpc, node_synced and
 node_network_ok all true; optional GET <web>/api/health; GET /v1/fees (HTTP 200 and a fee schedule);
 
+Kaspa RPC failover: /healthz also reports rpc_active_url, rpc_using_fallback and rpc_failover_count (pinned primary +
+fallback nodes). Every run compares them with the state file and sends a "failover" alert IMMEDIATELY (no cooldown)
+whenever rpc_failover_count increases, the active node switches (to a fallback, or back to the primary), or the first
+run finds the gateway already on a fallback, even when /healthz itself is "ok" on the fallback node.
+
 Exit codes: 0 healthy, 1 unhealthy (alert sent or suppressed by the cooldown), 2 usage / configuration error.
 The webhook URL is never printed or written to the state file.
 """
@@ -52,6 +57,7 @@ class Check:
 @dataclass
 class Report:
     checks: list[Check] = field(default_factory=list)
+    rpc: dict[str, Any] | None = None
 
     @property
     def failures(self) -> list[Check]:
@@ -110,13 +116,74 @@ def _get_json(fetch: Fetch, url: str, timeout: float) -> tuple[int | None, Any, 
 def check_healthz(
     fetch: Fetch, gateway: str, timeout: float, expect_network: str | None
 ) -> list[Check]:
+    return healthz_report(fetch, gateway, timeout, expect_network)[0]
+
+
+def rpc_snapshot(data: Any) -> dict[str, Any] | None:
+    """The failover fields of a /healthz body, or None when the gateway does not report them (or malformed)."""
+    if not isinstance(data, dict):
+        return None
+    count = data.get("rpc_failover_count")
+    using = data.get("rpc_using_fallback")
+    url = data.get("rpc_active_url")
+    if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+        return None
+    if not isinstance(using, bool) or not (url is None or isinstance(url, str)):
+        return None
+    return {"rpc_active_url": url, "rpc_using_fallback": using, "rpc_failover_count": count}
+
+
+def detect_failover(
+    previous: Any, current: Mapping[str, Any] | None
+) -> str | None:
+    """A human-readable failover event between two rpc snapshots, or None when nothing changed."""
+    if current is None:
+        return None
+    url = current["rpc_active_url"]
+    using = current["rpc_using_fallback"]
+    where = f"{'fallback' if using else 'primary'} node {url}"
+    prev = rpc_snapshot(previous)
+    if prev is None:
+        return f"gateway is running on the {where}" if using else None
+    count, prev_count = current["rpc_failover_count"], prev["rpc_failover_count"]
+    if count > prev_count:
+        return f"failover #{count}: now on the {where} (was {prev['rpc_active_url']})"
+    if count < prev_count and using:
+        # The counter only grows, so a lower count means the gateway restarted, and it came back on a fallback.
+        return f"gateway restarted on the {where} (failover count {prev_count} -> {count})"
+    if url != prev["rpc_active_url"]:
+        if using:
+            return f"switched to the {where} (was {prev['rpc_active_url']})"
+        return f"failed back to the {where} (was {prev['rpc_active_url']})"
+    if using and not prev["rpc_using_fallback"]:
+        return f"gateway is running on the {where}"
+    return None
+
+
+def failover_payload(message: str, gateway: str, now: float) -> dict[str, Any]:
+    text = f"KasGate monitor: RPC FAILOVER ({gateway}) - {message}"
+    return {
+        "text": text,
+        "content": text,
+        "service": "kasgate",
+        "status": "failover",
+        "gateway": gateway,
+        "checked_at": int(now),
+        "failures": [{"check": "rpc_failover", "detail": message}],
+    }
+
+
+def healthz_report(
+    fetch: Fetch, gateway: str, timeout: float, expect_network: str | None
+) -> tuple[list[Check], dict[str, Any] | None]:
+    """The /healthz checks and the parsed body (None when it could not be read as a JSON object)."""
     status, data, error = _get_json(fetch, f"{gateway}/healthz", timeout)
     if status is None:
-        return [Check("healthz", False, error)]
+        return [Check("healthz", False, error)], None
     if status != 200:
-        return [Check("healthz", False, f"HTTP {status}")]
+        return [Check("healthz", False, f"HTTP {status}")], data if isinstance(data, dict) else None
     if not isinstance(data, dict):
-        return [Check("healthz", False, "response is not a JSON object")]
+        return [Check("healthz", False, "response is not a JSON object")], None
     checks = [
         Check("healthz", data.get("status") == "ok", f"status={data.get('status')!r}")
     ]
@@ -137,7 +204,7 @@ def check_healthz(
                 f"network={network!r}, expected {expect_network!r}",
             )
         )
-    return checks
+    return checks, data
 
 
 def check_web(fetch: Fetch, web: str, timeout: float) -> Check:
@@ -164,7 +231,8 @@ def run_checks(
     expect_network: str | None = None,
 ) -> Report:
     gateway = gateway.rstrip("/")
-    report = Report(check_healthz(fetch, gateway, timeout, expect_network))
+    checks, data = healthz_report(fetch, gateway, timeout, expect_network)
+    report = Report(checks, rpc_snapshot(data))
     if web:
         report.checks.append(check_web(fetch, web.rstrip("/"), timeout))
     report.checks.append(check_fees(fetch, gateway, timeout))
@@ -322,6 +390,26 @@ def main(
                 new_state = dict(state)
     elif action is not None:
         sent = "no ALERT_WEBHOOK_URL"
+
+    # Failover alerts bypass the cooldown: every failover is reported once, as soon as a run sees it.
+    failover = detect_failover(state.get("rpc"), report.rpc)
+    failover_sent = None
+    rpc_state = report.rpc if report.rpc is not None else state.get("rpc")
+    if failover is not None:
+        failover_sent = "no ALERT_WEBHOOK_URL"
+        if webhook:
+            try:
+                status = post(webhook, failover_payload(failover, args.gateway_url, now), args.timeout)
+                failover_sent = f"HTTP {status}"
+                if status >= 300:
+                    rpc_state = state.get("rpc")  # delivery failed: alert again on the next run
+            except (OSError, ValueError) as exc:
+                failover_sent = f"failed ({type(exc).__name__})"
+                rpc_state = state.get("rpc")
+    if rpc_state is not None:
+        new_state = {**new_state, "rpc": rpc_state}
+    else:
+        new_state = {key: value for key, value in new_state.items() if key != "rpc"}
     try:
         save_state(args.state_file, new_state)
     except OSError as exc:
@@ -336,6 +424,8 @@ def main(
         "alert": sent if action is not None else None,
         "checks": {c.name: c.ok for c in report.checks},
         "failures": [{"check": c.name, "detail": c.detail} for c in report.failures],
+        "rpc_failover": failover,
+        "rpc_failover_alert": failover_sent,
     }
     print(json.dumps(summary, sort_keys=True))
     return 0 if report.ok else 1

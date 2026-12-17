@@ -1899,6 +1899,19 @@ class HealthStatus(BaseModel):
     """The node's get_server_info hasUtxoIndex (None while unknown); anything but True degrades the status."""
     virtual_daa_score: int | None = None
     """The node's virtual DAA score at the last handshake / health poll (None while unknown)."""
+    rpc_configured_nodes: int = 0
+    """Pinned wRPC URLs (KASPA_RPC_URL + KASPA_RPC_FALLBACK_URLS); 0 = the public Resolver (testnet-10 only)."""
+    rpc_active_url: str | None = None
+    """The pinned node in use as a role label: "primary", "fallback1" or "fallback2" (null = public Resolver). Never a
+    URL, hostname, path or credential."""
+    rpc_using_fallback: bool = False
+    """True while the gateway runs on a fallback node instead of the primary KASPA_RPC_URL."""
+    rpc_failover_count: int = 0
+    """Failovers since the gateway started (a failback to the primary is not counted)."""
+    rpc_last_failover_at: str | None = None
+    """ISO 8601 UTC time of the last failover (None = none since start)."""
+    rpc_quorum_nodes: int = 1
+    """Nodes that must agree before a Kaspa L1 payment is marked paid (1 = the active node alone)."""
 
 
 # ---------------------------------------------------------------- public agent catalog (additive to /v1/directory)

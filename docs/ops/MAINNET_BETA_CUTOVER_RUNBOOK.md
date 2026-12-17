@@ -13,12 +13,13 @@ and hostname layout), [RUNBOOK.md section 8A](../RUNBOOK.md#8a-mainnet-beta-pre-
 | Item | Mainnet Beta |
 | --- | --- |
 | Host | The same VPS that runs the TN10 beta. The mainnet stack is a separate compose project (`kasgate-mainnet`) with its own env file, Postgres and Redis, on separate loopback ports. |
-| TN10 | **Stays live until cutover**, unchanged (its own `kaspatest:` treasury, the 150 bps v1 402 fallback and the 1.5 % channel close for channels opened there). **At cutover** the TN10 stack is shut down, the legacy 1.5 % fee path is retired with it, and `testnet.kasgate.app` / `gw-testnet.kasgate.app` redirect (301) to `https://kasgate.app` (section 5.1). Keep the TN10 stack's data, volumes and backups until the rollback window closes (section 8). |
+| TN10 | **Stays live until cutover**, unchanged (its own `kaspatest:` treasury, the 150 bps v1 402 fallback and, for channels opened there before the channel-fee upgrade, the 1.5 % channel close; new TN10 channel opens use 1.0 % (100 bps) since that upgrade). **At cutover** the TN10 stack is shut down, the legacy 1.5 % fee path is retired with it, and `testnet.kasgate.app` / `gw-testnet.kasgate.app` redirect (301) to `https://kasgate.app` (section 5.1). Keep the TN10 stack's data, volumes and backups until the rollback window closes (section 8). |
 | Hostnames | `kasgate.app` (and `www`) = web app, `gw.kasgate.app` = gateway. Until cutover `kasgate.app/*` is a temporary 302 to the TN10 site. After cutover `testnet.kasgate.app` and `gw-testnet.kasgate.app` are permanent redirects to `https://kasgate.app`. |
 | Fee / treasury address | `kaspa:qypmlhndw5zfe4g2zt4wzfpumn3h6shcf0g6fhjcajnl78s4f7jwczsejhn4fjr` (version 1 ECDSA P2PK, 33-byte payload) as `KASGATE_TREASURY_ADDRESS`, the mainnet fee address (section 3). Applied **only at cutover**, on the project owner's go-ahead; TN10 keeps its current treasury. |
 | Stablecoin swaps | **ChangeNOW only at launch.** Changelly is deferred to after launch: leave `CHANGELLY_API_KEY` / `CHANGELLY_API_SECRET` unset. `SWAP_PROVIDER_MODE=live`. |
 | KasGate Pay fee | **"0% under 26.67 KAS, 0.75% from 26.67 KAS"** (`PLATFORM_FEE_BPS=75`; the fee is waived below 26.67 KAS, so no Pay order pays more than 0.75 %). |
 | 402 (GateKeeper) | **Fee version 2 only, 1.0 % (100 bps).** Mainnet has no 150 bps v1 fallback. |
+| Kaspa nodes | **Three pinned free public wRPC Borsh nodes** (no paid node): primary + 2 fallbacks from separate clusters, automatic failover with cooldown-limited failback, and 2-node confirmation before any Kaspa L1 payment is marked paid (section 2). |
 | `/v1/directory` | `platform_fee_bps: 100` on `kaspa:mainnet` (150 stays on TN10 for the legacy contract). |
 | Channels | `CHANNELS_ENABLED=false` on mainnet at launch (`mainnet_strict` refuses to start otherwise). The beta capacity cap `CHANNEL_BETA_MAX_CAPACITY_SOMPI=500000000000` (5,000 KAS; `0` disables) is enforced on `POST /v1/channels` (400 `channel_capacity_exceeds_beta_cap`) and reported in the `X-KasGate-Channel-Max-Capacity-Sompi` response header of `GET /v1/channels/params` (`0` = disabled). |
 
@@ -52,23 +53,108 @@ Mainnet stays v2-only at 1.0 %: channels are off at launch (`CHANNELS_ENABLED=fa
 opened on the 1.0 % covenant. The 1.5 % covenant only exists for channels opened on TN10 and retires with the TN10
 stack at cutover (section 5.1).
 
-## 2. Pinned mainnet `KASPA_RPC_URL`: recommendation
+## 2. Pinned mainnet Kaspa nodes: free public primary + 2 fallbacks, automatic failover, 2-node confirmation
 
-Mainnet refuses an empty `KASPA_RPC_URL` (no public Resolver), so one mainnet wRPC Borsh endpoint must be pinned. The
-node must report `networkId = mainnet`, `isSynced = true` and `hasUtxoIndex = true`.
+Mainnet refuses an empty `KASPA_RPC_URL` (no unpinned public Resolver), so the gateway talks only to wRPC Borsh
+endpoints pinned in the env file. Every pinned node must report `networkId = mainnet`, `isSynced = true` and
+`hasUtxoIndex = true`. For Mainnet Beta we pin **three free public nodes from separately hosted clusters** (no paid
+node): one primary in `KASPA_RPC_URL` and two fallbacks in `KASPA_RPC_FALLBACK_URLS`. Running our own `kaspad`
+(Option 2 in DEPLOY.md section 9) stays the scale-up path once the host meets the node minimums in
+[`infra/node/README.md`](../../infra/node/README.md) (16-32 GB RAM, 640 GB+ NVMe, hours of initial sync).
 
-| | (A) Own `kaspad` mainnet node on the same VPS | (B) Dedicated / pinned external mainnet wRPC endpoint |
-| --- | --- | --- |
-| RAM | Mainnet node minimum 16 GB, preferred 32 GB ([`infra/node/README.md`](../../infra/node/README.md)). The current VPS is a small host (about 2 vCPU / 4 GB, see DEPLOY.md), shared with the TN10 stack, Postgres, Redis, gateway and web. | None on the VPS. |
-| Disk | 640 GB SSD minimum, 1 TB preferred, local NVMe; slow storage causes stalls during pruning. | None on the VPS. |
-| Sync time | Hours for initial block download (about 1.4 h to several hours depending on hardware and storage), restarted from scratch if interrupted. | None; the provider's node is already synced. |
-| Reliability | Full control, no third-party rate limits; but a node that does not fit in RAM is killed by the OOM killer and takes the gateway's payment verification down with it. | Depends on the provider (outage, rate limits, endpoint changes). Mitigated by the health monitor and by keeping a second vetted endpoint ready to swap in. |
-| Cost / effort | Needs a hardware upgrade or a dedicated host before cutover. | Provider account / endpoint only; can be ready before cutover. |
+### 2.1 Vetted endpoints (live read-only preflight, 2026-12-17)
 
-**Recommendation: (B).** Pin one dedicated (keyed / private) mainnet wRPC Borsh endpoint in `KASPA_RPC_URL`, verify it
-with `infra/deploy/preflight-mainnet-rpc.py`, and keep one pre-vetted backup endpoint documented next to it for a quick
-switch. Move to (A) only after a host upgrade that meets the node minimums (Option 2 in DEPLOY.md section 9).
-If the chosen provider puts a key in the URL, treat the whole URL as a secret.
+All three are Kaspa Public Node Network (PNN) nodes, the community-run network behind the official `Resolver`
+(`rpc/wrpc/client/Resolvers.toml` in rusty-kaspa). Each sits in a different cluster on its own domain (`kaspa.blue`,
+`kaspa.red`, `kaspa.stream`), so one cluster or DNS zone going down leaves the other two. They are free, TLS-only and
+need no key, so the URLs are not secrets.
+
+| Role | URL | Cluster | Preflight result |
+| --- | --- | --- | --- |
+| Primary | `wss://luna.kaspa.blue/kaspa/mainnet/wrpc/borsh` | kaspa.blue | PASS: mainnet, synced, UTXO index, v2.1.0, connect ~110 ms, median RPC ~7 ms, clean disconnect |
+| Fallback 1 | `wss://isla.kaspa.red/kaspa/mainnet/wrpc/borsh` | kaspa.red | PASS: mainnet, synced, UTXO index, v2.1.0, connect ~105-120 ms, median RPC ~6-9 ms, clean disconnect |
+| Fallback 2 | `wss://eric.kaspa.stream/kaspa/mainnet/wrpc/borsh` | kaspa.stream | PASS: mainnet, synced, UTXO index, v2.1.0, connect ~190 ms, median RPC ~45 ms, clean disconnect |
+| Spare | `wss://eva.kaspa.green/kaspa/mainnet/wrpc/borsh` | kaspa.green | PASS: mainnet, synced, UTXO index, v2.3.0, slower (connect ~500-600 ms, RPC ~120 ms); swap in if one of the three is retired |
+
+Why these: the fastest passing node in each of three different clusters, all within a few DAA scores of each other,
+and `eric.kaspa.stream` is one of the canonical node names listed in the rusty-kaspa resolver config, so it is the
+least likely to be renamed. Two runs (sampling 16 Resolver picks plus the canonical names) passed 10 of 17 candidates;
+the `kaspa-ng.org` hosts used by some wallets did not accept wRPC Borsh connections, and two canonical
+`kaspa.green` / `kaspa.blue` names did not connect. Latencies were measured from an outside host; re-run the check from
+the VPS at cutover.
+
+Caveat: all three are PNN nodes. They are independently hosted clusters, not independent software operators. Running
+our own node later (or adding a provider outside PNN as a fallback) removes that shared dependency.
+
+### 2.2 Re-run the preflight at cutover
+
+```bash
+# from the gateway virtualenv or image (needs the kaspa SDK); read-only: get_server_info + get_block_dag_info only
+python infra/ops/vet_mainnet_rpc.py --from-env --require 3       # KASPA_RPC_URL + KASPA_RPC_FALLBACK_URLS
+python infra/ops/vet_mainnet_rpc.py --resolver 16 --require 3    # discovery: sample public Resolver picks
+```
+
+It passes a node only when it uses `wss://`, reports mainnet, `isSynced` and `hasUtxoIndex` exactly true, lags the best
+node by at most 600 DAA scores, connects in under 3 s with a median RPC under 1 s, and disconnects cleanly. It exits 0
+only when at least `--require` nodes pass. It prints `scheme://host/path` only, never credentials or query strings.
+If a pinned node fails, replace it with the best passing node from another cluster.
+
+### 2.3 Settings
+
+```bash
+KASPA_RPC_URL=wss://luna.kaspa.blue/kaspa/mainnet/wrpc/borsh
+KASPA_RPC_FALLBACK_URLS=wss://isla.kaspa.red/kaspa/mainnet/wrpc/borsh,wss://eric.kaspa.stream/kaspa/mainnet/wrpc/borsh
+# On by default on mainnet; shown for clarity.
+KASPA_RPC_REQUIRE_QUORUM=true
+KASPA_RPC_QUORUM_NODES=2
+KASPA_RPC_QUORUM_TIMEOUT_SECONDS=15
+KASPA_RPC_FAILBACK_SECONDS=300
+CHANNEL_BETA_MAX_CAPACITY_SOMPI=500000000000   # 5,000 KAS beta cap (unchanged)
+```
+
+Startup refuses: a fallback list without `KASPA_RPC_URL`; more than 2 fallbacks; duplicate nodes (compared after
+normalizing case, a trailing dot on the host, the default `:443` / `:80` port and a trailing slash); a primary or
+fallback that is not `ws://` / `wss://`; on mainnet, any pinned URL that looks like a testnet/devnet node or that uses
+plaintext `ws://` to a remote public host, including numeric, hex or octal single-label encodings of an IP address
+(plaintext stays allowed only for private hosts such as `ws://kaspad:17110`).
+
+**Mainnet never silently runs single-node confirmation.** On mainnet, startup also refuses fewer pinned URLs than
+`KASPA_RPC_QUORUM_NODES` (default 2), unless `KASPA_RPC_ALLOW_SINGLE_NODE=true` is set explicitly for a single
+self-hosted mainnet node. `KASPA_RPC_REQUIRE_QUORUM=true` with fewer pinned URLs than `KASPA_RPC_QUORUM_NODES` is
+refused on any network. The node handshake still refuses any node on the wrong network or without a UTXO index.
+testnet-10 is unchanged: `KASPA_RPC_FALLBACK_URLS` is empty by default and quorum is off unless asked for.
+
+### 2.4 Failover and failback
+
+- The gateway uses the primary. When a connect, handshake or RPC call fails (connection error, timeout, `isSynced`
+  not true, `hasUtxoIndex` not true, wrong network), it drops that node and moves to the next pinned URL (primary,
+  fallback 1, fallback 2, then back to the primary). Concurrent failures of the same connection move it one step only.
+  With every pinned node down, payment calls fail closed (503, retryable), as with a single node.
+- While on a fallback, the supervisor probes the primary at most once every `KASPA_RPC_FAILBACK_SECONDS` (default
+  300 s). It fails back only after the primary passes the full handshake on a separate connection, so a flaky
+  primary does not cause flapping. A failback is not counted as a failover.
+- `/healthz` reports `rpc_configured_nodes`, `rpc_active_url` (a role label only: `primary`, `fallback1` or `fallback2`; never a URL, hostname, path or credential), `rpc_using_fallback`,
+  `rpc_failover_count`, `rpc_last_failover_at` and `rpc_quorum_nodes`. Running on a healthy fallback is still
+  `"status": "ok"`. The health monitor alerts on the failover itself (section 7).
+
+### 2.5 2-node confirmation before a payment counts as paid
+
+On mainnet (unless `KASPA_RPC_ALLOW_SINGLE_NODE=true` with a single pinned node), or with
+`KASPA_RPC_REQUIRE_QUORUM=true` anywhere, every Kaspa L1 payment is checked on an independent second pinned node
+before it is marked paid. The second node is never one of the nodes that served this payment's lookup, input check,
+submit or acceptance poll, even if a failover or failback changed the active node in between; if the verifying node
+cannot be identified, the payment is not marked paid (503, retryable). That covers 402 `kaspa-exact-v1` /
+`kaspa-exact-v2` settlement, prepaid top-ups, k402 `kaspa-utxo`, KasGate Pay L1 settlement checks, and the
+stablecoin swap buyer transaction (its treasury fee and deposit outputs). The second node must report the same paying outputs (merchant and fee outputs only, never payer change) in its
+UTXO index (or its mempool too when `SETTLEMENT_MODE=mempool`). It polls for up to
+`KASPA_RPC_QUORUM_TIMEOUT_SECONDS` to allow for propagation.
+
+- Agreement: the payment proceeds as before.
+- A different amount or script for a paying output: refused at once with a non-retryable `quorum_disagreement`
+  (HTTP 409 on the 402 paths, 422 on the stablecoin swap path, `quorum_disagreement` on KasGate Pay) and logged.
+  Not paid.
+- Second node unreachable, unsynced, or not seeing the payment yet: not paid. The buyer gets the usual retryable
+  `rpc_unavailable` (503) and retries the same payment; a resubmitted duplicate is idempotent.
 
 ## 3. Owner-supplied inputs required at cutover
 
@@ -79,7 +165,7 @@ If the chosen provider puts a key in the URL, treat the whole URL as a secret.
    `infra/.env.mainnet` **only at cutover, on the project owner's go-ahead**; the TN10 configuration and its treasury
    stay as they are. Never a `kaspatest:` address.
 2. **ChangeNOW live API key**, plus the **Base refund address** and **Kaspa (`kaspa:`) refund address** for the live smoke-test swap of at most $10.
-3. **Pinned mainnet `KASPA_RPC_URL`** (section 2), and the backup endpoint.
+3. **Pinned mainnet nodes**: `KASPA_RPC_URL` + `KASPA_RPC_FALLBACK_URLS` (section 2; the vetted free public defaults need no account or key).
 4. **DNS / Cloudflare cutover go-ahead**: explicit approval to remove the temporary 302 on `kasgate.app` and route `kasgate.app` + `gw.kasgate.app` to the mainnet stack.
 5. Fresh mainnet secrets: `POSTGRES_PASSWORD`, `REDIS_PASSWORD`, `ENCRYPTION_KEY` (and a mainnet receipt signing key only if one is approved). Generated by the owner, stored only in `infra/.env.mainnet` (mode 600), never committed.
 6. An alert destination for `ALERT_WEBHOOK_URL` (section 7).
@@ -91,8 +177,10 @@ If the chosen provider puts a key in the URL, treat the whole URL as a secret.
 - [ ] `cp infra/.env.mainnet.example infra/.env.mainnet && chmod 600 infra/.env.mainnet`; fill section 3 inputs.
 - [ ] In `.env.mainnet` (written at cutover, after the go-ahead): `KASGATE_TREASURY_ADDRESS=kaspa:qypmlhndw5zfe4g2zt4wzfpumn3h6shcf0g6fhjcajnl78s4f7jwczsejhn4fjr`, `KASPA_NETWORK=kaspa:mainnet`, `PLATFORM_FEE_BPS=75`, `SWAP_PROVIDER_MODE=live`, `SWAP_ENABLED=true` only when the ChangeNOW key is in place, `CHANNELS_ENABLED=false`, no Changelly keys, no faucet / demo / sandbox flags, no TN10 hostnames.
 - [ ] `python3 infra/deploy/preflight-mainnet-rpc.py --env-file infra/.env.mainnet` exits 0 (re-run right before cutover).
+- [ ] `python infra/ops/vet_mainnet_rpc.py --from-env --require 3` (with `.env.mainnet` loaded) passes all three pinned nodes, run from the VPS (section 2.2).
 - [ ] `cd infra && docker compose -p kasgate-mainnet --env-file .env.mainnet -f docker-compose.yml -f deploy/docker-compose.prod.yml -f deploy/docker-compose.mainnet.yml config --quiet`.
 - [ ] A backup of the TN10 stack exists and a restore drill passed (section 7).
+- [ ] **Publish the updated Python Buyer SDK (`kasgate-client`) and JS SDK (`@kasgate/client`) packages containing the 1.0 % (100 bps) channel close covenant BEFORE Mainnet Beta goes live**, so merchants and integrators never install a 1.5 % SDK version.
 - [ ] Owner go-ahead recorded.
 
 ## 5. Cutover steps (only after the go-ahead)
@@ -149,7 +237,7 @@ Scripts (stdlib / bash only) in [`infra/ops/`](../../infra/ops/):
 
 | File | Purpose |
 | --- | --- |
-| `health_monitor.py` | Checks `/healthz` (status, database, redis, kaspa_rpc, node_synced, node_network_ok), optional web `/api/health`, `/v1/fees`; posts a JSON alert (`text` + `content`, Slack / Discord compatible) to `ALERT_WEBHOOK_URL`, deduplicated with a cooldown state file; exit 1 when unhealthy. |
+| `health_monitor.py` | Checks `/healthz` (status, database, redis, kaspa_rpc, node_synced, node_network_ok), optional web `/api/health`, `/v1/fees`; posts a JSON alert (`text` + `content`, Slack / Discord compatible) to `ALERT_WEBHOOK_URL`, deduplicated with a cooldown state file; exit 1 when unhealthy. **Kaspa node failover:** compares `rpc_failover_count`, `rpc_active_url` and `rpc_using_fallback` with the state file and sends a `failover` alert at once, with no cooldown, whenever the count goes up, the active node switches to a fallback (or fails back to the primary), or the first run finds the gateway already on a fallback, even when `/healthz` is `ok` on the fallback. A failed delivery is retried on the next run. |
 | `kasgate-monitor.cron.example` | Monitor every 2 minutes. |
 | `pg_backup.sh` | `pg_dump` custom format (compressed), sha256 checksum, non-empty / readable archive check, retention pruning. |
 | `pg_restore_drill.sh` | Verifies the newest backup's checksum, restores it into a throwaway `kasgate_restore_drill_*` database, compares every table's row count and `alembic_version`, then drops the throwaway database. The source database is only read. |
