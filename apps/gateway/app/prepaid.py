@@ -42,6 +42,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
 from app.deps import PaymentVerifier, RateProvider, get_db_session, get_engine, get_oracle, get_redis
+from app.fees import x402_fee_bps
 from app.kaspa_types import validate_kaspa_address
 from app.ledger import (
     credit_expiry,
@@ -341,7 +342,7 @@ async def quote_deposit(
         logger.exception("prepaid balance lookup failed")
         return _store_unavailable()
     current = 0 if balance is None else balance.balance_sompi
-    split = compute_fee_split(payload.amount_sompi)
+    split = compute_fee_split(payload.amount_sompi, fee_bps=x402_fee_bps())
     try:
         # Same rule as deposit(): debits whose upstream call is still in flight count against the cap.
         in_flight = 0 if balance is None else await in_flight_debit_sompi(session, balance.id)

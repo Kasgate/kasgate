@@ -20,7 +20,7 @@ from tests.test_api import USD_MICROS, bearer, endpoint_payload
 from tests.test_channel_gateway import BUYER, BUYER_SECRET, CAPACITY, MERCHANT_PK, OPEN_DAA, set_endpoint_channels
 from tests.test_openapi_import import body as import_body
 
-CHEAP = 40_000_000  # 0.4 KAS: the channel increment floor (red-team ruling 3), below the 0.6 KAS on-chain floor
+CHEAP = 41_000_000  # 0.41 KAS: the channel increment floor (the minimum vault close), below the 0.6 KAS on-chain floor
 
 
 async def _enable_channels(

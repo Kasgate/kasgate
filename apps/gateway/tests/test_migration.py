@@ -1572,7 +1572,7 @@ async def test_0023_stablecoin_settlements_upgrade_and_downgrade(pg_server: PgSe
         row("3", provider="'custodial'"),  # unknown provider
         row("3", status="'settled'"),  # unknown status
         row("3", total="1"),  # total = swap input + protocol fee
-        row("3", fee="0", total="10000000000"),  # both outputs positive
+        row("3", fee="-1", total="9999999999"),  # swap input positive, protocol fee >= 0 (0 is the launch tier)
         row("3", treasury="'kaspatest:refund'"),  # refund address is never the treasury
         row("3", status="'finished'"),  # finished needs settled_at
         row("3", settled="now()", status="'finished'", txid="'" + "d" * 64 + "'"),  # and all three hashes

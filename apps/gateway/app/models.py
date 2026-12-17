@@ -1385,7 +1385,7 @@ class StablecoinSettlement(TimestampMixin, Base):
         CheckConstraint(f"provider IN ({_sql_in(STABLECOIN_PROVIDERS)})", name="provider_known"),
         CheckConstraint(f"status IN ({_sql_in(STABLECOIN_STATUSES)})", name="status_known"),
         CheckConstraint("merchant_payout_usd > 0", name="payout_positive"),
-        CheckConstraint("swap_input_sompi > 0 AND protocol_fee_sompi > 0", name="outputs_positive"),
+        CheckConstraint("swap_input_sompi > 0 AND protocol_fee_sompi >= 0", name="outputs_positive"),
         CheckConstraint("total_buyer_sompi = swap_input_sompi + protocol_fee_sompi", name="total_is_sum"),
         CheckConstraint("oracle_kas_usd > 0", name="oracle_positive"),
         CheckConstraint("spread_bps >= 0 AND oracle_dispersion_bps >= 0", name="bps_not_negative"),

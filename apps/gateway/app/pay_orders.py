@@ -4,8 +4,9 @@ Pure helpers shared by the checkout (app.pay_checkout) and the merchant ops API 
 
 * Order matching inputs: `order_id`, `invoice_id`, `line_items` and `customer_refund_address` on a session.
 * Locked-in pricing: the KAS/USD rate is locked for RATE_LOCK_SECONDS (900 s, the session lifetime).
-* Platform fee on TN10 Pay orders: `max(ceil(gross_sompi * 1.5%), 0.2 KAS)`, capped at the gross (accounting only:
-  the gateway never takes custody; the live 402 / mainnet fee configuration is untouched).
+* Platform fee on Pay orders: `max(ceil(gross_sompi * PLATFORM_FEE_BPS / 10_000), 0.2 KAS)` (default 0.75 %), capped at
+  the gross, and exactly 0 when PLATFORM_FEE_BPS=0 (the testnet-10 launch tier). Accounting only: the gateway never
+  takes custody. Direct L1 applies at >= 26.67 KAS; below it a Pay payment routes through vault / voucher (app.fees).
 * Itemized receipts: `kasgate-pay-itemized-receipt-v1`, BIP-340 signed (sandbox key for demo sessions).
 * Durable storage: sessions of AUTHENTICATED merchants are upserted into `pay_orders` on create (best effort, never
   breaking the Redis checkout path); SETTLED sessions of any REGISTERED merchant (auto.js checkouts carry no
@@ -26,7 +27,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import and_, func, or_, select, update
@@ -36,6 +37,7 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from app.bip340 import public_key_from_secret, sign_schnorr, tagged_hash
 from app.config import get_settings
+from app.fees import PAY_FEE_BPS_DEFAULT, pay_settlement_route, percentage_fee_sompi
 from app.models import Merchant, PayOrder, StablecoinSettlement
 from app.webhooks import enqueue_event, stablecoin_settlement_block
 from app.x402_v2 import canonical_json
@@ -109,13 +111,13 @@ def line_items_total(items: Sequence[LineItem]) -> Decimal:
 
 
 def platform_fee_sompi(gross_sompi: int) -> int:
-    """`max(ceil(gross * PLATFORM_FEE_BPS / 10_000), PLATFORM_FEE_MIN_SOMPI)` (env settings; defaults 150 bps / 0.2 KAS,
-    the k402 v1 values), capped at the gross (only a dust order could reach the cap). KasGate Pay only: the 402 proxy
-    keeps the fixed contract split (schemas.compute_fee_split)."""
+    """`max(ceil(gross * PLATFORM_FEE_BPS / 10_000), PLATFORM_FEE_MIN_SOMPI)` (env settings; defaults 75 bps / 0.2 KAS),
+    capped at the gross (only a dust order could reach the cap), and exactly 0 when PLATFORM_FEE_BPS=0 (launch tier: no
+    fee and no fee output). KasGate Pay only: the 402 proxy rate is the negotiated fee version (app.fees)."""
     if gross_sompi <= 0:
         raise ValueError("gross_sompi must be positive")
     settings = get_settings()
-    fee = max((gross_sompi * settings.platform_fee_bps + 9_999) // 10_000, settings.platform_fee_min_sompi)
+    fee = percentage_fee_sompi(gross_sompi, settings.platform_fee_bps, settings.platform_fee_min_sompi)
     return min(fee, gross_sompi)
 
 
@@ -143,9 +145,13 @@ class PayFigures:
     platform_fee_usd: Decimal
     net_settlement_sompi: int
     net_settlement_usd: Decimal
+    platform_fee_bps: int = PAY_FEE_BPS_DEFAULT
+    settlement_route: Literal["direct_l1", "vault_voucher"] = "direct_l1"
 
     def as_session_fields(self) -> dict[str, Any]:
         return {
+            "platform_fee_bps": self.platform_fee_bps,
+            "settlement_route": self.settlement_route,
             "platform_fee_sompi": self.platform_fee_sompi,
             "platform_fee_kas": kas_str(self.platform_fee_sompi),
             "platform_fee_usd": usd_str(self.platform_fee_usd),
@@ -163,6 +169,8 @@ def pay_figures(gross_sompi: int, amount_usd: Decimal, rate: Decimal) -> PayFigu
         platform_fee_usd=fee_usd,
         net_settlement_sompi=gross_sompi - fee,
         net_settlement_usd=amount_usd - fee_usd,
+        platform_fee_bps=get_settings().platform_fee_bps,
+        settlement_route=pay_settlement_route(gross_sompi),
     )
 
 

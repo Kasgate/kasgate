@@ -189,7 +189,7 @@ async def test_quote_split_is_two_exact_outputs_and_the_merchant_receives_exactl
     quote = await _router(provider).quote(StablecoinRail.BASE_USDC, Decimal("10.00"))
     assert quote.merchant_payout_usd == Decimal("10.00")
     assert quote.swap_input_sompi == 8_040_201_006
-    assert quote.protocol_fee_sompi == (8_040_201_006 * 150 + 9_999) // 10_000 == 120_603_016
+    assert quote.protocol_fee_sompi == (8_040_201_006 * 75 + 9_999) // 10_000 == 60_301_508  # Pay default 0.75 %
     assert quote.total_buyer_sompi == quote.swap_input_sompi + quote.protocol_fee_sompi
     assert quote.treasury_address == TREASURY
     assert quote.partner_commission_bps == 0
@@ -896,7 +896,7 @@ async def test_end_to_end_three_hash_settlement(
     assert created.status_code == 201, created.text
     data = created.json()
     x, fee = data["swap_input_sompi"], data["protocol_fee_sompi"]
-    assert fee == max((x * 150 + 9_999) // 10_000, 20_000_000)
+    assert fee == max((x * 75 + 9_999) // 10_000, 20_000_000)
     assert data["total_buyer_sompi"] == x + fee
     assert data["merchant_payout_usd"] == "10.000000" and data["status"] == "waiting"
     assert data["outputs"] == [

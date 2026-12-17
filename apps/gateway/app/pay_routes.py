@@ -52,6 +52,7 @@ from app.schemas import (
     StablecoinSettlementCreate,
     StablecoinSettlementOut,
     StablecoinTxOutput,
+    stablecoin_fee_lines,
 )
 from app.security import get_current_merchant
 from app.swap.addresses import parse_rail
@@ -204,7 +205,15 @@ def settlement_out(row: StablecoinSettlement, session_id: str) -> StablecoinSett
             StablecoinTxOutput(
                 role="swap_deposit", address=row.swap_deposit_address, amount_sompi=row.swap_input_sompi
             ),
-            StablecoinTxOutput(role="protocol_fee", address=row.treasury_address, amount_sompi=row.protocol_fee_sompi),
+            *(
+                [
+                    StablecoinTxOutput(
+                        role="protocol_fee", address=row.treasury_address, amount_sompi=row.protocol_fee_sompi
+                    )
+                ]
+                if row.protocol_fee_sompi > 0
+                else []
+            ),
         ],
         oracle_kas_usd=format(row.oracle_kas_usd, "f"),
         oracle_sources_used=row.oracle_sources_used,
@@ -221,6 +230,13 @@ def settlement_out(row: StablecoinSettlement, session_id: str) -> StablecoinSett
         if row.status == SwapOrderStatus.FINISHED.value
         else None,
         receipt=row.receipt_proof,
+        line_items=stablecoin_fee_lines(
+            swap_input_sompi=row.swap_input_sompi,
+            protocol_fee_sompi=row.protocol_fee_sompi,
+            spread_bps=row.spread_bps,
+            max_spread_bps=get_settings().swap_max_spread_bps,
+            platform_fee_bps=None,
+        ),
         error_code=row.error_code,
         error_message=row.error_message,
         created_at=row.created_at,
@@ -414,6 +430,13 @@ async def stablecoin_quote(
         max_amount_kas=format(quote.max_amount_kas, "f"),
         treasury_address=quote.treasury_address,
         valid_until=quote.valid_until,
+        line_items=stablecoin_fee_lines(
+            swap_input_sompi=quote.swap_input_sompi,
+            protocol_fee_sompi=quote.protocol_fee_sompi,
+            spread_bps=quote.spread_bps,
+            max_spread_bps=settings.swap_max_spread_bps,
+            platform_fee_bps=settings.platform_fee_bps,
+        ),
     )
 
 

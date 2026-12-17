@@ -1101,6 +1101,24 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /v1/fees:
+    get:
+      tags:
+      - public
+      operationId: getFeeSchedule
+      summary: Get the fee schedule
+      description: 'The public fee schedule. HTTP 402 clients opt into fee version 2 (1.0 %) by sending
+        X-KasGate-Fee-Version: 2 on the probe and on the paid retry; a fee version 2 challenge carries
+        extra.feeVersion = 2 and extra.feeBps = 100 and its response carries X-KasGate-Fee-Version: 2. Any other
+        header value is refused with 400 unsupported_fee_version.'
+      security: []
+      responses:
+        '200':
+          description: Fee schedule
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FeeSchedule'
   /v1/merchant/channels:
     get:
       tags:
@@ -5434,7 +5452,12 @@ components:
       type: object
     PaymentRequiredExtra:
       additionalProperties: false
-      description: Scheme-specific quote metadata locked into the challenge. Present on USD-priced quotes only.
+      description: 'Scheme-specific metadata locked into the challenge. kasUsdRate and quotedAt (both or neither)
+        are present on USD-priced quotes. feeVersion and feeBps (both or neither) are present on fee version 2
+        challenges, issued when the request carries X-KasGate-Fee-Version: 2. Without them the challenge is the
+        legacy v1 shape at 150 bps (the v1 fallback retires on 2026-12-31).
+        Clients validate feeBps and refuse a challenge outside 0..150.'
+      minProperties: 2
       properties:
         kasUsdRate:
           pattern: ^[0-9]+(?:\.[0-9]+)?$
@@ -5442,9 +5465,57 @@ components:
         quotedAt:
           format: date-time
           type: string
+        feeVersion:
+          const: 2
+          type: integer
+        feeBps:
+          description: Basis points of platformFee.feeAmount (100 for fee version 2).
+          maximum: 150
+          minimum: 0
+          type: integer
+      type: object
+    FeeSchedule:
+      additionalProperties: false
+      description: The public fee schedule (fee schedule v2). L1 network fees are passed through at cost; a
+        stablecoin swap spread is shown as its own line.
+      properties:
+        network:
+          type: string
+        pay:
+          additionalProperties: true
+          description: 'KasGate Pay: fee_bps is the live rate (0 during the testnet-10 launch tier), default_fee_bps
+            the standard 0.75 %. Payments of at least direct_l1_min_sompi (26.67 KAS) settle directly on L1.'
+          type: object
+        gatekeeper_402:
+          additionalProperties: true
+          description: 'HTTP 402: 1.0 % (v2_fee_bps) for clients that send X-KasGate-Fee-Version: 2. v1_fallback_fee_bps
+            (150) is the legacy rate for clients without the header until v1_fallback_retirement_target. Calls of at
+            least direct_l1_min_sompi (20 KAS) settle directly on L1; smaller calls are cheaper through a vault
+            (prepaid balance or channel).'
+          type: object
+        kasrelay:
+          additionalProperties: true
+          description: Placeholder rate (1.5 %); not billed yet.
+          type: object
+        min_vault_close_sompi:
+          type: integer
+        network_fee:
+          const: pass_through_at_cost
+          type: string
+        swap_spread:
+          const: itemized_separately
+          type: string
+        swap_spread_buffer_bps:
+          type: integer
       required:
-      - kasUsdRate
-      - quotedAt
+      - network
+      - pay
+      - gatekeeper_402
+      - kasrelay
+      - min_vault_close_sompi
+      - network_fee
+      - swap_spread
+      - swap_spread_buffer_bps
       type: object
     PaymentResponse:
       additionalProperties: false

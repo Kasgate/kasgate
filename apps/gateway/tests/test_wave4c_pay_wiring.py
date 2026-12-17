@@ -240,7 +240,7 @@ async def test_end_to_end_checkout_bind_poll_destination_verify_and_settle(
     )
     assert block["deposit_address"] == mock_deposit_address() == session["deposit_address"] != TREASURY
     assert block["treasury_address"] == TREASURY
-    assert fee == max((x * 150 + 9_999) // 10_000, 20_000_000)
+    assert fee == max((x * 75 + 9_999) // 10_000, 20_000_000)
     assert block["total_buyer_sompi"] == x + fee == session["quoted_sompi"]
     assert block["outputs"] == [
         {"role": "swap_deposit", "address": mock_deposit_address(), "amount_sompi": x},

@@ -26,7 +26,12 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import app.channel_gateway as channel_gateway
 from app.bip340 import public_key_from_secret, sign_schnorr
-from app.channel_gateway import SqlChannelStore, min_closable_settled_sompi
+from app.channel_gateway import (
+    SqlChannelStore,
+    _contract_min_closable_settled_sompi,
+    min_closable_settled_sompi,
+    vault_closable,
+)
 from app.channels import (
     MAX_MINER_FEE_SOMPI,
     ChannelParamsOut,
@@ -70,7 +75,8 @@ __all__ = ["channels_on"]
 
 MIN_OUT = 20_000_000
 CHEAP = 10_000_000  # 0.1 KAS: below the 0.4 KAS floor; only reachable by a row written before ruling 3 (or by SQL)
-FLOOR = 40_000_000  # 0.4 KAS: ruling 3's smallest channel_price_sompi (the closable threshold)
+CONTRACT_MIN = 40_000_000  # 0.4 KAS: the smallest settled amount channel.sil can close (0.2 KAS fee + 0.2 KAS out)
+FLOOR = 41_000_000  # 0.41 KAS: the minimum vault close (fee schedule v2), ruling 3's smallest channel_price_sompi
 COVENANT_ID = "cd" * 32  # covenant id the faked chain reports for FUNDING_TXID:0
 
 
@@ -435,15 +441,18 @@ async def test_rt_unknown_channel_is_refused_without_a_node_call(
 
 
 def test_rt_close_below_min_closable_is_refused_and_threshold_is_exact() -> None:
-    threshold = min_closable_settled_sompi()
-    assert threshold == 40_000_000
-    for settled in (1, CHEAP, threshold - 1):
+    assert _contract_min_closable_settled_sompi() == CONTRACT_MIN
+    for settled in (1, CHEAP, CONTRACT_MIN - 1):
         assert not closable(settled)
         with pytest.raises(VoucherError) as err:
             close_figures(settled)
         assert err.value.code == "close_infeasible"
-    figures = close_figures(threshold)
+    figures = close_figures(CONTRACT_MIN)
     assert (figures.merchant_output_sompi, figures.treasury_output_sompi) == (MIN_OUT, MIN_OUT)
+    threshold = min_closable_settled_sompi()  # gateway policy: the 0.41 KAS minimum vault close
+    assert threshold == FLOOR
+    assert not vault_closable(threshold - 1)
+    assert vault_closable(threshold)
 
 
 def test_rt_close_outputs_reject_any_one_sompi_shift() -> None:
@@ -558,8 +567,8 @@ async def test_rt_sub_threshold_increment_serves_calls_that_cannot_be_closed(
     assert response.json()["closable"] is False
     assert (await client.get("/p/weather", headers=voucher_header(4, 4 * CHEAP))).status_code == 200
     assert closable(4 * CHEAP)
-    assert -(-min_closable_settled_sompi() // CHEAP) - 1 == 3
-    assert -(-min_closable_settled_sompi() // 1) - 1 == 39_999_999
+    assert -(-_contract_min_closable_settled_sompi() // CHEAP) - 1 == 3
+    assert -(-_contract_min_closable_settled_sompi() // 1) - 1 == 39_999_999
 
 
 async def test_rt_open_channel_keeps_its_snapshot_through_price_changes_at_the_voucher_path(
@@ -608,18 +617,18 @@ async def test_rt_l_channel_price_write_rejects_non_int_json(
 async def test_rt_channel_price_floor_is_enforced_on_create_and_update(
     client: httpx.AsyncClient, seeded: Seed, value: int
 ) -> None:
-    """Ruling 3: channel_price_sompi >= 40_000_000 (0.4 KAS, the closable threshold), 422 below it."""
+    """Ruling 3: channel_price_sompi >= 41_000_000 (0.41 KAS, the minimum vault close), 422 below it."""
     assert min_closable_settled_sompi() == FLOOR
     patched = await client.patch(
         f"/v1/endpoints/{seeded.endpoint_id}", json={"channel_price_sompi": value}, headers=bearer(seeded)
     )
     assert patched.status_code == 422, patched.text
-    assert "at least 40000000 sompi" in patched.text
+    assert "at least 41000000 sompi" in patched.text
     created = await client.post(
         "/v1/endpoints", json=endpoint_payload(slug="rt-floor", channel_price_sompi=value), headers=bearer(seeded)
     )
     assert created.status_code == 422, created.text
-    assert "at least 40000000 sompi" in created.text
+    assert "at least 41000000 sompi" in created.text
 
 
 async def test_rt_channel_price_at_the_floor_is_accepted_and_its_first_voucher_is_closable(
@@ -635,6 +644,7 @@ async def test_rt_channel_price_at_the_floor_is_accepted_and_its_first_voucher_i
     )
     assert created.status_code == 201, created.text
     assert closable(FLOOR)
+    assert vault_closable(FLOOR)
 
 
 # ---------------------------------------------------------------- finding M1: signed registration

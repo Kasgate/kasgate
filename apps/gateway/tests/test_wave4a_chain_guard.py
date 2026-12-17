@@ -266,7 +266,8 @@ def test_mainnet_strict_reports_all_problems_at_once() -> None:
 
 def test_platform_fee_defaults_match_contract() -> None:
     settings = Settings()
-    assert settings.platform_fee_bps == PLATFORM_FEE_BPS == 150
+    assert PLATFORM_FEE_BPS == 150  # the legacy 402 v1 rate (CONTRACT v2.1 split math below)
+    assert settings.platform_fee_bps == 75  # KasGate Pay default (fee schedule v2); TN10 launch tier sets 0
     assert settings.platform_fee_min_sompi == PLATFORM_FEE_MIN_SOMPI == 20_000_000
     # Default splits are exactly the CONTRACT v2.1 numbers.
     assert schemas.compute_fee_split(2_000_000_000).fee_sompi == 30_000_000
@@ -275,7 +276,7 @@ def test_platform_fee_defaults_match_contract() -> None:
     # An explicit floor keeps the exact CONTRACT v2.1 math the buyer SDKs mirror.
     assert schemas.compute_fee_split(100_000_000, 1).fee_sompi == 1_500_000
     assert schemas.min_price_sompi(1) == 3
-    assert pay_orders.platform_fee_sompi(100 * 100_000_000) == 150_000_000
+    assert pay_orders.platform_fee_sompi(100 * 100_000_000) == 75_000_000
     assert pay_orders.platform_fee_sompi(5 * 100_000_000) == 20_000_000
 
 
@@ -367,7 +368,7 @@ def test_pay_fee_overrides_flow_through(monkeypatch: pytest.MonkeyPatch) -> None
     assert pay_orders.platform_fee_sompi(10_000_000) == 10_000_000
     zero = custom.model_copy(update={"platform_fee_bps": 0})
     monkeypatch.setattr(pay_orders, "get_settings", lambda: zero)
-    assert pay_orders.platform_fee_sompi(100 * 100_000_000) == 50_000_000  # only the floor remains
+    assert pay_orders.platform_fee_sompi(100 * 100_000_000) == 0  # 0 bps is the zero-fee launch tier: no floor
 
 
 async def test_directory_manifest_keeps_the_contract_fee_bps(client: Any, monkeypatch: pytest.MonkeyPatch) -> None:
