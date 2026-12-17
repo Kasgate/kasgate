@@ -41,6 +41,18 @@ on `kaspa:testnet-10`, never on `kaspa:mainnet`.
   The SDK fails closed rather than donate to the miner; any extra UTXO resolves it.
 
 
+## Fees (fee schedule v2, CONTRACT v2.15)
+
+- `KasGateClient` sends `X-KasGate-Fee-Version: 2` on the 402 probe and on the paid retry, so a call pays 1.0 %
+  (100 bps, 0.2 KAS floor) to the treasury. `advertised_fee_bps` validates the challenge's `extra.feeBps` and fails
+  closed outside 0..150 bps, on an unknown `extra.feeVersion`, or on `feeBps` without `feeVersion`.
+- A legacy challenge without a fee version is still checked at 1.5 % on testnet-10 only; that fallback retires on
+  2026-12-31. Mainnet is fee version 2 only.
+- Calls below 20 KAS (`DIRECT_L1_MIN_SOMPI`) are cheaper through a vault: with `auto_vault_route=True` (the default) the
+  client pays such a call from a prepaid balance it already knows about (after a deposit or a prepaid call on that
+  endpoint) and falls back to a normal on-chain payment when the balance is short. It never funds a balance on its own.
+- Receipts do not encode a rate, so receipts from fee version 1 and 2 payments both verify with `verify_receipt`.
+
 ## Catalog discovery
 
 `KasGateClient.discover(gateway_url)` (and the same method on `KasGateSyncClient`) fetches the public catalog
@@ -68,7 +80,7 @@ prices below the 0.6 KAS on-chain minimum become possible.
 ```python
 async with KasGateClient(PRIVATE_KEY_HEX, max_price_kas="0.01") as client:
     receipt = await client.prepaid_deposit("https://gw.example", "weather", 100_000_000)  # 1 KAS total
-    # credit = merchant share (output 0); fee = max(1.5 %, 0.2 KAS) to the treasury (output 1)
+    # credit = merchant share (output 0); fee = max(1.0 %, 0.2 KAS) to the treasury (output 1), fee version 2
     response = await client.prepaid_request("GET", "https://gw.example/p/weather/today?city=hanoi")
     print(prepaid_receipt_of(response))   # debitId, nonce, amountSompi, balanceSompi, status
     print(await client.prepaid_balance("https://gw.example", "weather"))
@@ -277,7 +289,7 @@ export KASGATE_MERCHANT_KEY_FILE=/secure/merchant.key KASGATE_API_KEY=kg_...
 kasgate-channel close --channel-id <channel_id> --network testnet-10 [--gateway URL]
 ```
 
-A channel is closable once `settled >= 0.4 KAS` (`settled - fee >= 0.2 KAS`, `fee = max(ceil(1.5 %), 0.2 KAS)`).
+The channel covenant can close once `settled >= 0.4 KAS` (`settled - fee >= 0.2 KAS`, `fee = max(ceil(1.5 %), 0.2 KAS)`, as compiled into the covenant); the gateway reports a channel closable from the 0.41 KAS minimum vault close.
 
 **Close notes.** The close is compiled from the channel's gateway snapshot (`merchant_pubkey`, `script_public_key`,
 `timeout_daa`, `buyer_pubkey`), never from live params; it is refused (`ChannelSnapshotMissingError`) when the snapshot

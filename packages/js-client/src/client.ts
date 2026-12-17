@@ -27,6 +27,8 @@ import {
   RECEIPTS_PATH,
   HEADER_TRIAL_OFFER,
   HEADER_TRIAL_RECEIPT,
+  FEE_VERSION,
+  HEADER_FEE_VERSION,
   IDEMPOTENT_METHODS,
   MANIFEST_TIMEOUT_MS,
   MAX_CREDIT_PAGE_BUDGET,
@@ -459,7 +461,10 @@ function settlementHash(
 }
 
 function headerMap(init?: Headers | Record<string, string>): Headers {
-  return new Headers(init);
+  const headers = new Headers(init);
+  // Dual-rate 402 handshake: opt into fee version 2 (1.0 %) explicitly on every /p/{slug} request (probe and retry).
+  headers.set(HEADER_FEE_VERSION, String(FEE_VERSION));
+  return headers;
 }
 
 function asBigint(value: bigint | number | undefined, fallback: bigint, label: string): bigint {

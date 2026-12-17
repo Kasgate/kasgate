@@ -686,3 +686,29 @@ async def test_budgeted_call_commits_on_a_private_response_invalid_that_carries_
             budget = structured(await client.call_tool("get_budget", {}))
         assert result.is_error and "PrivateResponseInvalid" in result.content[0].text
         assert budget["spent_sompi"] == spent and budget["reserved_sompi"] == 0
+
+async def test_quote_is_requested_at_fee_version_2_and_reports_the_rate() -> None:
+    fee = max(-(-PRICE * 100 // 10_000), 20_000_000)
+    fake = FakeGateway(required=challenge(PRICE, fee_amount=fee, extra={"feeVersion": 2, "feeBps": 100}))
+    seen: list[httpx.Request] = []
+    handler = gateway_with_catalog(fake)
+
+    def recording(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return handler(request)
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(recording))
+    cfg = Config(gateway_url="http://gateway.test", buyer_private_key=None, max_price_sompi=20 * KAS)
+    server = build_server(cfg, http_client=http, buyer=None)
+    async with Client(server) as client:
+        quote = structured(await client.call_tool("quote_endpoint", {"slug": "demo-abc123"}))
+    assert quote["fee_bps"] == 100 and quote["platform_fee_kas"] == "0.2"
+    assert quote["direct_l1_recommended"] is False  # 15 KAS < 20 KAS: a prepaid balance is cheaper
+    assert all(request.headers.get("X-KasGate-Fee-Version") == "2" for request in seen)
+
+
+async def test_legacy_quote_reports_150_bps() -> None:
+    server, _ = make_server(FakeGateway())
+    async with Client(server) as client:
+        quote = structured(await client.call_tool("quote_endpoint", {"slug": "demo-abc123"}))
+    assert quote["fee_bps"] == 150

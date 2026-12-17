@@ -4,7 +4,21 @@ from __future__ import annotations
 
 SOMPI_PER_KAS = 100_000_000
 PLATFORM_FEE_BPS = 150
+"""Legacy 402 v1 rate (fee version 1, testnet-10 only; the fallback retires on 2026-12-31)."""
 BPS_DENOMINATOR = 10_000
+
+# Fee schedule v2 (dual-rate 402 handshake). This SDK always sends `X-KasGate-Fee-Version: 2` and validates the
+# advertised `extra.feeBps` (fail closed outside 0..150). A legacy challenge without `extra.feeVersion` is still
+# validated at 150 bps on testnet-10; mainnet is v2-only.
+HEADER_FEE_VERSION = "X-KasGate-Fee-Version"
+FEE_VERSION = 2
+FEE_BPS_V1 = 150
+FEE_BPS_V2 = 100
+MAX_ADVERTISED_FEE_BPS = 150
+DIRECT_L1_MIN_SOMPI = 2_000_000_000
+"""20 KAS: 402 calls below this route through vault / voucher (prepaid balance) when one is available."""
+MIN_VAULT_CLOSE_SOMPI = 41_000_000
+"""0.41 KAS: the smallest settled amount the gateway reports as closable."""
 
 X402_VERSION = 2
 X402_SCHEME = "kaspa-exact-v1"

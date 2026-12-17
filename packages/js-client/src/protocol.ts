@@ -8,6 +8,7 @@ import {
   KASPA_ADDRESS_RE,
   NONCE_RE,
   PAYMENT_PAYLOAD_PREFIX,
+  MAX_ADVERTISED_FEE_BPS,
   PLATFORM_FEE_BPS,
   SCHNORR_HEX_RE,
   SOMPI_PER_KAS,
@@ -62,15 +63,18 @@ export function minPriceSompi(minOutputSompi: bigint = DEFAULT_MIN_OUTPUT_SOMPI)
 
 /**
  * Return [merchantSompi, feeSompi] under CONTRACT v2.1 / v2.3.
- * fee = max(ceil(total * 150 / 10_000), minOutputSompi); merchant = total - fee.
+ * fee = max(ceil(total * feeBps / 10_000), minOutputSompi); merchant = total - fee. feeBps is 150 for a legacy
+ * v1 challenge (the default) or the advertised extra.feeBps of a fee version 2 challenge (100).
  */
 export function computeFeeSplit(
   totalSompi: bigint,
   minOutputSompi: bigint = DEFAULT_MIN_OUTPUT_SOMPI,
+  feeBps: bigint = PLATFORM_FEE_BPS,
 ): [bigint, bigint] {
   if (totalSompi <= 0n) throw new Error("total_sompi must be positive");
   if (minOutputSompi < 1n) throw new Error("min_output_sompi must be >= 1");
-  const percentageFee = (totalSompi * PLATFORM_FEE_BPS + BPS_DENOMINATOR - 1n) / BPS_DENOMINATOR;
+  if (feeBps < 0n || feeBps > MAX_ADVERTISED_FEE_BPS) throw new Error("fee_bps must be in 0..150");
+  const percentageFee = (totalSompi * feeBps + BPS_DENOMINATOR - 1n) / BPS_DENOMINATOR;
   const fee = percentageFee > minOutputSompi ? percentageFee : minOutputSompi;
   const merchant = totalSompi - fee;
   if (merchant < 2n * minOutputSompi) {
@@ -162,8 +166,12 @@ export interface PlatformFee {
 }
 
 export interface PaymentRequiredExtra {
-  kasUsdRate: string;
-  quotedAt: string;
+  /** USD-priced endpoints only (with quotedAt). */
+  kasUsdRate?: string;
+  quotedAt?: string;
+  /** Fee version 2 challenges only: validated by advertisedFeeBps (fail closed). Kept as received. */
+  feeVersion?: unknown;
+  feeBps?: unknown;
 }
 
 export interface PaymentRequired {
@@ -209,11 +217,23 @@ export function parsePlatformFee(value: unknown): PlatformFee {
 
 function parseExtra(value: unknown): PaymentRequiredExtra | undefined {
   if (value === undefined || value === null) return undefined;
-  if (!isRecord(value) || typeof value.kasUsdRate !== "string" || typeof value.quotedAt !== "string") {
+  if (!isRecord(value)) throw new Error("extra is not a PaymentRequiredExtra");
+  const out: PaymentRequiredExtra = {};
+  const hasRate = value.kasUsdRate !== undefined || value.quotedAt !== undefined;
+  if (hasRate) {
+    if (typeof value.kasUsdRate !== "string" || typeof value.quotedAt !== "string") {
+      throw new Error("extra is not a PaymentRequiredExtra");
+    }
+    if (!/^[0-9]+(?:\.[0-9]+)?$/.test(value.kasUsdRate)) throw new Error("invalid kasUsdRate");
+    out.kasUsdRate = value.kasUsdRate;
+    out.quotedAt = value.quotedAt;
+  }
+  if (value.feeVersion !== undefined) out.feeVersion = value.feeVersion;
+  if (value.feeBps !== undefined) out.feeBps = value.feeBps;
+  if (!hasRate && out.feeVersion === undefined && out.feeBps === undefined) {
     throw new Error("extra is not a PaymentRequiredExtra");
   }
-  if (!/^[0-9]+(?:\.[0-9]+)?$/.test(value.kasUsdRate)) throw new Error("invalid kasUsdRate");
-  return { kasUsdRate: value.kasUsdRate, quotedAt: value.quotedAt };
+  return out;
 }
 
 export function parsePaymentRequired(data: unknown): PaymentRequired {

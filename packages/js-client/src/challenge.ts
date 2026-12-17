@@ -2,6 +2,10 @@
 
 import {
   DEFAULT_MIN_OUTPUT_SOMPI,
+  FEE_BPS_V1,
+  FEE_VERSION,
+  MAX_ADVERTISED_FEE_BPS,
+  NETWORK_MAINNET,
   HEADER_PAYMENT_REQUIRED,
   MIN_CHALLENGE_TTL_SECONDS,
   NETWORK_ADDRESS_PREFIX,
@@ -79,6 +83,36 @@ export interface ValidateChallengeOptions {
  * The cap is enforced on the recomputed total, never on a field the server could have forged
  * independently of `amount`.
  */
+/**
+ * The rate to validate a challenge's fee split against (dual-rate 402 handshake, fail closed):
+ * extra.feeVersion === 2 requires an integer extra.feeBps in 0..150; any other fee version, or feeBps without
+ * feeVersion, is refused. No fee version (legacy v1): 150 bps on testnet-10; refused on mainnet (v2-only).
+ */
+export function advertisedFeeBps(challenge: PaymentRequired, network: string): bigint {
+  const version = challenge.extra?.feeVersion;
+  const bps = challenge.extra?.feeBps;
+  if (version === undefined || version === null) {
+    if (bps !== undefined && bps !== null) {
+      throw new FeeSplitMismatchError("extra.feeBps is advertised without extra.feeVersion");
+    }
+    if (network === NETWORK_MAINNET) {
+      throw new ProtocolMismatchError(
+        "mainnet challenges must be fee version 2 (extra.feeVersion = 2); there is no 1.5 % fallback",
+      );
+    }
+    return FEE_BPS_V1;
+  }
+  if (version !== FEE_VERSION) {
+    throw new ProtocolMismatchError(`unsupported extra.feeVersion ${JSON.stringify(version)}; expected ${FEE_VERSION}`);
+  }
+  if (typeof bps !== "number" || !Number.isInteger(bps) || bps < 0 || BigInt(bps) > MAX_ADVERTISED_FEE_BPS) {
+    throw new FeeSplitMismatchError(
+      `extra.feeBps ${JSON.stringify(bps)} is outside 0..${MAX_ADVERTISED_FEE_BPS}; refusing to pay`,
+    );
+  }
+  return BigInt(bps);
+}
+
 export function validateChallenge(
   challenge: PaymentRequired,
   options: ValidateChallengeOptions,
@@ -130,8 +164,9 @@ export function validateChallenge(
   const total = totalSompi(challenge);
   let merchant: bigint;
   let fee: bigint;
+  const bps = advertisedFeeBps(challenge, network);
   try {
-    [merchant, fee] = computeFeeSplit(total, minOutputSompi);
+    [merchant, fee] = computeFeeSplit(total, minOutputSompi, bps);
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
     throw new FeeSplitMismatchError(
@@ -140,7 +175,7 @@ export function validateChallenge(
   }
   if (feeSompi(challenge) !== fee) {
     throw new FeeSplitMismatchError(
-      `platformFee.feeAmount=${feeSompi(challenge)} but max(ceil(${total} * 150 / 10000), ${minOutputSompi}) = ${fee}`,
+      `platformFee.feeAmount=${feeSompi(challenge)} but max(ceil(${total} * ${bps} / 10000), ${minOutputSompi}) = ${fee}`,
     );
   }
   if (merchant < 2n * minOutputSompi || fee < minOutputSompi) {

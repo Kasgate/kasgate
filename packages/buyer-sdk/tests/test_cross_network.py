@@ -21,6 +21,7 @@ import pytest
 from conftest import (
     MERCHANT_KEY,
     PAYER_KEY,
+    PRICE,
     TREASURY_KEY,
     address_of,
     challenge,
@@ -424,14 +425,20 @@ def on(network: str, key: str) -> str:
 def test_challenge_for_one_network_is_refused_by_a_payer_on_the_other(
     origin: str, target: str
 ) -> None:
+    # Mainnet is v2-only (fee schedule v2): its challenges advertise feeVersion 2 at 100 bps.
+    v2: dict[str, Any] = (
+        {"fee_amount": max(-(-PRICE * 100 // 10_000), 20_000_000), "extra": {"feeVersion": 2, "feeBps": 100}}
+        if origin == "kaspa:mainnet"
+        else {}
+    )
     offer = challenge(
-        network=origin, pay_to=on(origin, MERCHANT_KEY), fee_to=on(origin, TREASURY_KEY)
+        network=origin, pay_to=on(origin, MERCHANT_KEY), fee_to=on(origin, TREASURY_KEY), **v2
     )
     validate_challenge(offer, network=origin, cap_sompi=10**12)
     with pytest.raises(sdk.NetworkMismatchError):
         validate_challenge(offer, network=target, cap_sompi=10**12)
     mixed = challenge(
-        network=origin, pay_to=on(target, MERCHANT_KEY), fee_to=on(origin, TREASURY_KEY)
+        network=origin, pay_to=on(target, MERCHANT_KEY), fee_to=on(origin, TREASURY_KEY), **v2
     )
     with pytest.raises(sdk.NetworkMismatchError):
         validate_challenge(mixed, network=origin, cap_sompi=10**12)

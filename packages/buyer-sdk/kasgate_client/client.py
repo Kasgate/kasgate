@@ -40,9 +40,12 @@ from .constants import (
     DEFAULT_MIN_OUTPUT_SOMPI,
     DEFAULT_PAID_READ_TIMEOUT_SECONDS,
     DEFAULT_UTXO_QUARANTINE_SECONDS,
+    DIRECT_L1_MIN_SOMPI,
     DIRECTORY_PATH,
+    FEE_VERSION,
     GATEWAY_MAX_HEADER_BYTES,
     GATEWAY_MAX_RAW_TX_CHARS,
+    HEADER_FEE_VERSION,
     HEADER_PAYMENT_REQUIRED,
     HEADER_PAYMENT_RESPONSE,
     HEADER_PAYMENT_SIGNATURE,
@@ -322,6 +325,7 @@ class KasGateClient:
         paid_read_timeout_seconds: float = DEFAULT_PAID_READ_TIMEOUT_SECONDS,
         private_mode: bool = False,
         private_pins: Mapping[str, str] | None = None,
+        auto_vault_route: bool = True,
         **httpx_kwargs: Any,
     ) -> None:
         if network not in NETWORK_ADDRESS_PREFIX:
@@ -410,6 +414,10 @@ class KasGateClient:
             if http_client is not None
             else httpx.AsyncClient(**httpx_kwargs)
         )
+        # Dual-rate 402 handshake: opt into fee version 2 (1.0 %) explicitly on every gateway request.
+        self._http.headers[HEADER_FEE_VERSION] = str(FEE_VERSION)
+        self.auto_vault_route = auto_vault_route
+        self._prepaid_known: set[str] = set()
         if (
             not isinstance(paid_read_timeout_seconds, (int, float))
             or isinstance(paid_read_timeout_seconds, bool)
@@ -632,6 +640,9 @@ class KasGateClient:
                 pinned_fee_to=self.pinned_fee_to,
                 expected_pay_to=expected_pay_to,
             )
+            routed = await self._vault_route(method, url, kwargs, challenge, cap, private)
+            if routed is not None:
+                return routed
             try:
                 async with self._pay_lock:
                     return await self._pay_and_retry(
@@ -643,6 +654,40 @@ class KasGateClient:
                 # The gateway forgot the nonce before touching the node: nothing was broadcast. Ask for a fresh one.
                 response = await self._send(method, url, kwargs, private)
         raise AssertionError("unreachable")  # pragma: no cover
+
+    async def _vault_route(
+        self,
+        method: str,
+        url: str | httpx.URL,
+        kwargs: dict[str, Any],
+        challenge: PaymentRequired,
+        cap: int,
+        private: _PrivateCall | None,
+    ) -> httpx.Response | None:
+        """Fee schedule v2 routing: a call below 20 KAS (`DIRECT_L1_MIN_SOMPI`) is paid from this client's prepaid
+        balance at the endpoint (vault / voucher) instead of a direct L1 payment, whose 0.2 KAS minimum fee would
+        exceed 1.0 %. Only endpoints where this client already funded or used a prepaid balance are tried, so a buyer
+        without one sends no extra request. Returns None to pay on L1: auto-routing is off, the call is 20 KAS or
+        more, Private 402 is on, or the balance cannot cover the call (nothing is debited then). Nothing is ever
+        funded here."""
+        if not self.auto_vault_route or private is not None or challenge.total_sompi >= DIRECT_L1_MIN_SOMPI:
+            return None
+        target = httpx.URL(str(url))
+        key = self._prepaid_key(self._origin(target), target.raw_path.decode("ascii"))
+        if key is None or key not in self._prepaid_known:
+            return None
+        try:
+            return await self._prepaid_call(method, url, cap, kwargs, None)
+        except InsufficientPrepaidBalanceError:
+            self._prepaid_known.discard(key)
+            return None
+
+    @staticmethod
+    def _prepaid_key(origin: str, path: str) -> str | None:
+        try:
+            return f"{origin}|{slug_of(path.split('?', 1)[0])}"
+        except InvalidChallengeError:
+            return None
 
     async def _resolve_min_output(self, url: str | httpx.URL) -> int:
         """Return the output floor: the pinned constructor value, else the gateway manifest, else the default."""
@@ -872,7 +917,9 @@ class KasGateClient:
                 self._ledger.quarantine(built)
                 mark_payment_in_flight(exc)
                 raise
-            return self._finish_deposit(paid, built, merchant)
+            receipt = self._finish_deposit(paid, built, merchant)
+            self._prepaid_known.add(f"{origin}|{slug}")
+            return receipt
 
     def _finish_deposit(
         self, response: httpx.Response, built: BuiltPayment, credit: int
@@ -1424,6 +1471,9 @@ class KasGateClient:
             }
         )
         response.extensions[PREPAID_RECEIPT_EXTENSION] = filled
+        known = self._prepaid_key(origin, path)
+        if known is not None:
+            self._prepaid_known.add(known)
         await self._enforce_delivery_receipt(
             response, txid=f"prepaid:{receipt.debitId}", nested=receipt.receipt
         )

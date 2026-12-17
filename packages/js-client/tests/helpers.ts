@@ -46,6 +46,7 @@ export function requiredHeader(overrides: Partial<PaymentRequired> = {}): string
     platformFee: body.platformFee,
     nonce: body.nonce,
     expiresAt: body.expiresAt,
+    ...(body.extra === undefined ? {} : { extra: body.extra }),
   });
 }
 

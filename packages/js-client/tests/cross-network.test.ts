@@ -287,6 +287,8 @@ function challengeOn(net: Net, addressNet: Net = net) {
     network: net,
     payTo: addressOn(addressNet, MERCHANT_KEY),
     platformFee: { feeTo: addressOn(addressNet, TREASURY_KEY), feeAmount: FEE_SOMPI.toString() },
+    // Mainnet is fee version 2 only (no 1.5 % fallback); the 0.2 KAS floor fee is the same at 100 and 150 bps here.
+    ...(net === MAINNET ? { extra: { feeVersion: 2, feeBps: 100 } } : {}),
   });
 }
 
