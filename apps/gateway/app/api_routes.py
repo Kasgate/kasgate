@@ -1870,6 +1870,9 @@ async def catalog_item(
 
 
 def render_llms_txt() -> str:
+    # 402 fee: mainnet is fee version 2 only (1.0 %); testnet-10 keeps the legacy 1.5 % default challenge.
+    rate = "1.0%" if get_settings().kaspa_network == MAINNET_NETWORK else "1.5%"
+    merchant_pct = "99.0" if get_settings().kaspa_network == MAINNET_NETWORK else "98.5"
     settings = get_settings()
     base = settings.public_base_url
     network = settings.kaspa_network
@@ -1906,8 +1909,9 @@ def render_llms_txt() -> str:
         "## Fee split and price floor\n"
         "\n"
         "Every payment is a single non-custodial Kaspa transaction:\n"
-        "- output 0 is the merchant (payTo): the price minus the platform fee (98.5% once the fee is the 1.5% rate).\n"
-        "- output 1 is the platform treasury (feeTo): max(1.5% of the price, 0.2 KAS).\n"
+        f"- output 0 is the merchant (payTo): the price minus the platform fee ({merchant_pct}% once the fee is the "
+        f"{rate} rate).\n"
+        f"- output 1 is the platform treasury (feeTo): max({rate} of the price, 0.2 KAS).\n"
         "- outputs 2+ may only be change back to the buyer.\n"
         "\n"
         "The minimum endpoint price is 0.6 KAS (60,000,000 sompi). At that price the merchant receives 0.4 KAS and\n"

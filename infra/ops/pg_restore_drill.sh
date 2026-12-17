@@ -23,6 +23,59 @@ PROJECT=""
 SERVICE="postgres"
 ENV_FILE=""
 
+# If BACKUP_DATABASE_URL is set, split it into the libpq variables PGHOST / PGPORT / PGUSER / PGPASSWORD /
+# PGDATABASE (exported), so credentials never appear on a command line (/proc/*/cmdline). Supports
+# postgresql:// and postgres:// URLs, percent-encoded user/password, host:port, and ?host=/unix/socket.
+urldecode() {
+  local s="${1//+/ }" out="" hex
+  while [[ "$s" =~ ^([^%]*)%([0-9A-Fa-f]{2})(.*)$ ]]; do
+    hex="${BASH_REMATCH[2]}"
+    out+="${BASH_REMATCH[1]}"
+    printf -v hex '%b' "\\x${hex}"
+    out+="$hex"
+    s="${BASH_REMATCH[3]}"
+  done
+  printf '%s' "${out}${s}"
+}
+
+apply_backup_database_url() {
+  local url="${BACKUP_DATABASE_URL:-}" rest query="" userinfo="" hostport db host
+  [[ -n "$url" ]] || return 0
+  case "$url" in
+    postgresql://*|postgres://*) ;;
+    *) die "BACKUP_DATABASE_URL must start with postgresql:// or postgres://" ;;
+  esac
+  rest="${url#*://}"
+  if [[ "$rest" == *\?* ]]; then query="${rest#*\?}"; rest="${rest%%\?*}"; fi
+  if [[ "$rest" == *@* ]]; then userinfo="${rest%@*}"; rest="${rest##*@}"; fi
+  if [[ "$rest" == */* ]]; then db="${rest#*/}"; hostport="${rest%%/*}"; else db=""; hostport="$rest"; fi
+  if [[ -n "$userinfo" ]]; then
+    export PGUSER="$(urldecode "${userinfo%%:*}")"
+    [[ "$userinfo" == *:* ]] && export PGPASSWORD="$(urldecode "${userinfo#*:}")"
+  fi
+  if [[ "$hostport" == \[*\]* ]]; then
+    host="${hostport%%\]*}"; host="${host#\[}"
+    [[ "$hostport" == *\]:* ]] && export PGPORT="${hostport##*\]:}"
+  elif [[ "$hostport" == *:* ]]; then
+    host="${hostport%%:*}"; export PGPORT="${hostport##*:}"
+  else
+    host="$hostport"
+  fi
+  [[ -n "$host" ]] && export PGHOST="$(urldecode "$host")"
+  [[ -n "$db" ]] && export PGDATABASE="$(urldecode "$db")"
+  local IFS='&' kv
+  for kv in $query; do
+    case "$kv" in
+      host=*) export PGHOST="$(urldecode "${kv#host=}")" ;;
+      port=*) export PGPORT="$(urldecode "${kv#port=}")" ;;
+      user=*) export PGUSER="$(urldecode "${kv#user=}")" ;;
+      password=*) export PGPASSWORD="$(urldecode "${kv#password=}")" ;;
+      dbname=*) export PGDATABASE="$(urldecode "${kv#dbname=}")" ;;
+    esac
+  done
+  unset BACKUP_DATABASE_URL
+}
+
 die() { printf 'pg_restore_drill: %s\n' "$*" >&2; exit 1; }
 log() { printf '[%s] pg_restore_drill: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*"; }
 
@@ -59,19 +112,11 @@ if [[ -n "$PROJECT" ]]; then
   restore() { "${COMPOSE[@]}" exec -T "$SERVICE" pg_restore -U "$PG_USER" --dbname="$1" --no-owner --no-privileges --exit-on-error; }
 else
   command -v psql >/dev/null 2>&1 && command -v pg_restore >/dev/null 2>&1 || die "psql and pg_restore are required"
-  CONN_ARGS=()
-  if [[ -n "${BACKUP_DATABASE_URL:-}" ]]; then
-    url="${BACKUP_DATABASE_URL%\?*}"
-    ADMIN_DB="${url##*/}"
-    BASE="${url%/*}"
-    CONN_ARGS=()
-    sql() { local db="$1"; shift; psql -X -v ON_ERROR_STOP=1 "${BASE}/${db}" "$@"; }
-  else
-    ADMIN_DB="${PGDATABASE:-postgres}"
-    sql() { local db="$1"; shift; psql -X -v ON_ERROR_STOP=1 -d "$db" "$@"; }
-  fi
+  apply_backup_database_url
+  ADMIN_DB="${PGDATABASE:-postgres}"
+  sql() { local db="$1"; shift; psql -X -v ON_ERROR_STOP=1 -d "$db" "$@"; }
   DB="${DB:-$ADMIN_DB}"
-  restore() { sql "$1" -c 'select 1' >/dev/null; pg_restore --dbname="${BASE:+$BASE/}$1" --no-owner --no-privileges --exit-on-error; }
+  restore() { pg_restore --dbname="$1" --no-owner --no-privileges --exit-on-error; }
 fi
 [[ "$DB" =~ ^[A-Za-z0-9_-]+$ ]] || die "database name must be letters, digits, - or _"
 
@@ -81,7 +126,12 @@ if [[ -z "$ARCHIVE" ]]; then
 fi
 [[ -f "$ARCHIVE" ]] || die "archive not found: ${ARCHIVE}"
 [[ -f "${ARCHIVE}.sha256" ]] || die "checksum file missing: ${ARCHIVE}.sha256"
-( cd "$(dirname "$ARCHIVE")" && sha256sum --quiet -c "$(basename "$ARCHIVE").sha256" ) || die "checksum mismatch for ${ARCHIVE}"
+# Compare the digest of $ARCHIVE itself with the digest recorded in its .sha256 file (first field). `sha256sum -c`
+# would instead check whatever file name is written inside the .sha256 file.
+ACTUAL_SHA="$(sha256sum -- "$ARCHIVE" | cut -d' ' -f1)"
+EXPECTED_SHA="$(awk 'NR == 1 { print tolower($1) }' "${ARCHIVE}.sha256")"
+[[ "$EXPECTED_SHA" =~ ^[0-9a-f]{64}$ ]] || die "checksum file is malformed: ${ARCHIVE}.sha256"
+[[ "$ACTUAL_SHA" == "$EXPECTED_SHA" ]] || die "checksum mismatch for ${ARCHIVE}"
 log "checksum OK: $(basename "$ARCHIVE")"
 
 DRILL_DB="kasgate_restore_drill_$(date -u +%Y%m%d%H%M%S)_$$"

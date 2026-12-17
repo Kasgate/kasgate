@@ -27,7 +27,6 @@ from app.channels import (
     ChannelError,
     ChannelNode,
     ChannelOpenIn,
-    ChannelParamsOut,
     ChannelSnapshot,
     CloseBy,
     OpenChannelRef,
@@ -194,15 +193,19 @@ def channel_capacity_over_beta_cap(capacity_sompi: int) -> bool:
     return cap is not None and capacity_sompi > cap
 
 
-def with_channel_beta_limits(params: ChannelParamsOut) -> dict[str, Any]:
-    """Channel params JSON plus the beta capacity cap and the explicit on-chain close fee, so a buyer sees both
-    before funding. Added as extra response keys only: ChannelParamsOut itself is unchanged, because the buyer SDK
-    tests build it and require every one of its fields."""
+CHANNEL_CLOSE_FEE_BPS_HEADER: Final = "X-KasGate-Channel-Close-Fee-Bps"
+CHANNEL_CLOSE_FEE_FLOOR_HEADER: Final = "X-KasGate-Channel-Close-Fee-Floor-Sompi"
+CHANNEL_MAX_CAPACITY_HEADER: Final = "X-KasGate-Channel-Max-Capacity-Sompi"
+
+
+def channel_beta_limit_headers() -> dict[str, str]:
+    """Response headers of GET /v1/channels/params: the pinned on-chain close fee (150 bps, floor 0.2 KAS) and the
+    beta capacity cap in sompi (`0` = cap disabled). Headers keep the JSON body exactly ChannelParamsOut."""
+    cap = channel_beta_capacity_cap_sompi()
     return {
-        **params.model_dump(mode="json"),
-        "close_fee_bps": CLOSE_FEE_BPS,
-        "close_fee_floor_sompi": FEE_FLOOR_SOMPI,
-        "max_capacity_sompi": channel_beta_capacity_cap_sompi(),
+        CHANNEL_CLOSE_FEE_BPS_HEADER: str(CLOSE_FEE_BPS),
+        CHANNEL_CLOSE_FEE_FLOOR_HEADER: str(FEE_FLOOR_SOMPI),
+        CHANNEL_MAX_CAPACITY_HEADER: str(cap if cap is not None else 0),
     }
 
 
@@ -341,7 +344,7 @@ async def get_channel_params(
             params = channel_params(endpoint, payout_address, get_settings())
         except ChannelError as exc:
             return _channel_error(exc)
-        return JSONResponse(content=with_channel_beta_limits(params))
+        return JSONResponse(content=params.model_dump(mode="json"), headers=channel_beta_limit_headers())
     try:
         channel_params(endpoint, payout_address, get_settings())  # same refusals before an index is spent
     except ChannelError as exc:
@@ -357,7 +360,8 @@ async def get_channel_params(
         return _unavailable("service_unavailable", "channel params are temporarily unavailable")
     params = channel_params(endpoint, payout_address, get_settings(), merchant_pubkey=derived.xonly_pubkey)
     return JSONResponse(
-        content=with_channel_beta_limits(params), headers={"Cache-Control": "no-store"}
+        content=params.model_dump(mode="json"),
+        headers={"Cache-Control": "no-store", **channel_beta_limit_headers()},
     )
 
 

@@ -42,7 +42,6 @@ class FakeHttp:
         self.routes: dict[str, tuple[int, Any]] = {
             f"{GW}/healthz": (200, HEALTHY),
             f"{GW}/v1/fees": (200, {"network": "kaspa:mainnet", "pay": {"fee_bps": 75}}),
-            f"{GW}/v1/pay/stablecoin/config": (200, {"enabled": True, "provider_mode": "live"}),
             f"{WEB}/api/health": (200, {"status": "ok"}),
         }
         self.routes.update(routes or {})
@@ -108,22 +107,6 @@ def test_unreachable_gateway_alerts(tmp_path: Path) -> None:
     assert code == 1 and "unreachable" in summary["failures"][0]["detail"]
 
 
-def test_swap_circuit_breaker_tripped_alerts(tmp_path: Path) -> None:
-    http = FakeHttp({f"{GW}/v1/pay/stablecoin/config": (200, {"enabled": True, "circuit_breaker": "open"})})
-    code, summary = run(http, tmp_path)
-    assert code == 1
-    assert summary["failures"] == [{"check": "swap_circuit_breaker", "detail": "open"}]
-    http2 = FakeHttp(
-        {f"{GW}/v1/pay/stablecoin/config": (200, {"providers": [{"circuit_open": True}, {"circuit_open": True}]})}
-    )
-    assert run(http2, tmp_path / "b")[0] == 1
-
-
-def test_circuit_breaker_not_reported_is_not_a_failure(tmp_path: Path) -> None:
-    code, summary = run(FakeHttp(), tmp_path)
-    assert code == 0 and "swap_circuit_breaker" not in summary["checks"]
-
-
 def test_web_health_and_expected_network(tmp_path: Path) -> None:
     http = FakeHttp({f"{WEB}/api/health": (503, {})})
     assert run(http, tmp_path)[0] == 1
@@ -160,3 +143,45 @@ def test_webhook_url_is_never_printed_or_stored(tmp_path: Path, capsys: pytest.C
     run(http, tmp_path)
     assert "SECRET-TOKEN" not in capsys.readouterr().out
     assert "SECRET-TOKEN" not in (tmp_path / "state.json").read_text()
+
+
+BAD_SECONDS = ["nan", "inf", "-inf", "Infinity", "abc", "", "1e999"]
+
+
+def run_args(tmp_path: Path, extra: list[str], env: dict[str, str]) -> tuple[int, str]:
+    import io
+    from contextlib import redirect_stderr, redirect_stdout
+
+    err = io.StringIO()
+    args = ["--gateway-url", GW, "--state-file", str(tmp_path / "state.json"), *extra]
+    http = FakeHttp()
+    with redirect_stdout(io.StringIO()), redirect_stderr(err):
+        code = hm.main(args, fetch=http.get, post=http.post, clock=lambda: 1.0, env=env)
+    return code, err.getvalue()
+
+
+SECRET_VALUE = "hunter2-not-a-number"
+
+
+def test_invalid_timeout_and_cooldown_exit_2_without_echoing_the_value(tmp_path: Path) -> None:
+    for flag in ("--timeout", "--cooldown"):
+        for bad in [*BAD_SECONDS, SECRET_VALUE]:
+            code, err = run_args(tmp_path, [flag, bad], {})
+            assert code == 2, (flag, bad)
+            assert SECRET_VALUE not in err and (bad == "" or bad not in err or bad in {"inf"})
+    for bad in ["0", "-1", "-0.5"]:
+        assert run_args(tmp_path, ["--timeout", bad], {})[0] == 2
+    assert run_args(tmp_path, ["--cooldown", "-1"], {})[0] == 2
+    for env in (
+        {"MONITOR_TIMEOUT_SECONDS": "nan"},
+        {"MONITOR_TIMEOUT_SECONDS": "inf"},
+        {"MONITOR_COOLDOWN_SECONDS": "-inf"},
+        {"MONITOR_COOLDOWN_SECONDS": SECRET_VALUE},
+    ):
+        code, err = run_args(tmp_path, [], env)
+        assert code == 2 and SECRET_VALUE not in err
+
+
+def test_valid_timeout_and_cooldown_accepted(tmp_path: Path) -> None:
+    assert run_args(tmp_path, ["--timeout", "2.5", "--cooldown", "0"], {})[0] == 0
+    assert run_args(tmp_path, [], {"MONITOR_TIMEOUT_SECONDS": "5", "MONITOR_COOLDOWN_SECONDS": "60"})[0] == 0

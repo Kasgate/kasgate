@@ -1,7 +1,7 @@
 # KasGate Mainnet Beta cutover runbook
 
 This runbook is the single checklist for moving KasGate from the testnet-10 (TN10) beta to the **Mainnet Beta**.
-It prepares the switch; it does not perform it. **Nothing in this document runs until the project owner (Kyle) gives
+It prepares the switch; it does not perform it. **Nothing in this document runs until the project owner gives
 the explicit cutover go-ahead.** No step here changes DNS, Cloudflare, the Tunnel or the VPS by itself.
 
 Related: [DEPLOY.md section 9](../DEPLOY.md#9-mainnet-beta-deployment-paths-option-1-and-option-2) (deployment paths
@@ -19,7 +19,7 @@ and hostname layout), [RUNBOOK.md section 8A](../RUNBOOK.md#8a-mainnet-beta-pre-
 | KasGate Pay fee | **"0% under 26.67 KAS, 0.75% from 26.67 KAS"** (`PLATFORM_FEE_BPS=75`; the fee is waived below 26.67 KAS, so no Pay order pays more than 0.75 %). |
 | 402 (GateKeeper) | **Fee version 2 only, 1.0 % (100 bps).** Mainnet has no 150 bps v1 fallback. |
 | `/v1/directory` | `platform_fee_bps: 100` on `kaspa:mainnet` (150 stays on TN10 for the legacy contract). |
-| Channels | `CHANNELS_ENABLED=false` on mainnet at launch (`mainnet_strict` refuses to start otherwise). The beta capacity cap `CHANNEL_BETA_MAX_CAPACITY_SOMPI=500000000000` (5,000 KAS; `0` disables) is enforced on `POST /v1/channels` (400 `channel_capacity_exceeds_beta_cap`) and shown as `max_capacity_sompi` in `GET /v1/channels/params`. |
+| Channels | `CHANNELS_ENABLED=false` on mainnet at launch (`mainnet_strict` refuses to start otherwise). The beta capacity cap `CHANNEL_BETA_MAX_CAPACITY_SOMPI=500000000000` (5,000 KAS; `0` disables) is enforced on `POST /v1/channels` (400 `channel_capacity_exceeds_beta_cap`) and reported in the `X-KasGate-Channel-Max-Capacity-Sompi` response header of `GET /v1/channels/params` (`0` = disabled). |
 
 ### 1.1 Channel close fee: 1.5 % on chain, shown up front
 
@@ -32,7 +32,9 @@ Changing mainnet channels to 100 bps therefore needs a **new covenant version** 
 addresses and new SDK test vectors in three codebases), which cannot be done safely inside the launch change. Instead,
 the exact close fee is surfaced before anyone funds a channel, so there is no mismatch with the advertised rate:
 
-- `GET /v1/channels/params` returns `close_fee_bps: 150` and `close_fee_floor_sompi: 20000000`.
+- `GET /v1/channels/params` returns the response headers `X-KasGate-Channel-Close-Fee-Bps: 150` and
+  `X-KasGate-Channel-Close-Fee-Floor-Sompi: 20000000` (plus `X-KasGate-Channel-Max-Capacity-Sompi`). The JSON body
+  stays exactly the strict `ChannelParams` object.
 - Merchant channel reads (`GET /v1/merchant/channels...`) return `close_fee_bps: 150` next to `close_fee_sompi`.
 - This runbook and the launch notes state 1.5 % (minimum 0.2 KAS) for channel closes.
 
@@ -116,7 +118,7 @@ Scripts (stdlib / bash only) in [`infra/ops/`](../../infra/ops/):
 
 | File | Purpose |
 | --- | --- |
-| `health_monitor.py` | Checks `/healthz` (status, database, redis, kaspa_rpc, node_synced, node_network_ok), optional web `/api/health`, `/v1/fees`, and the swap circuit breaker when reported; posts a JSON alert (`text` + `content`, Slack / Discord compatible) to `ALERT_WEBHOOK_URL`, deduplicated with a cooldown state file; exit 1 when unhealthy. |
+| `health_monitor.py` | Checks `/healthz` (status, database, redis, kaspa_rpc, node_synced, node_network_ok), optional web `/api/health`, `/v1/fees`; posts a JSON alert (`text` + `content`, Slack / Discord compatible) to `ALERT_WEBHOOK_URL`, deduplicated with a cooldown state file; exit 1 when unhealthy. |
 | `kasgate-monitor.cron.example` | Monitor every 2 minutes. |
 | `pg_backup.sh` | `pg_dump` custom format (compressed), sha256 checksum, non-empty / readable archive check, retention pruning. |
 | `pg_restore_drill.sh` | Verifies the newest backup's checksum, restores it into a throwaway `kasgate_restore_drill_*` database, compares every table's row count and `alembic_version`, then drops the throwaway database. The source database is only read. |

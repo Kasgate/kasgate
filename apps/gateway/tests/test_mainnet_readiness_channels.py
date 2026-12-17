@@ -1,6 +1,7 @@
 """Mainnet Beta channel capacity cap and the explicit on-chain channel close fee (150 bps, pinned covenant)."""
 
 import hashlib
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -119,19 +120,64 @@ async def test_configured_cap_is_honoured(
     assert (await client.post("/v1/channels", json=open_body(CAP + 1, "raised-cap"))).status_code == 201
 
 
-async def test_params_show_cap_and_close_fee_up_front(
+BODY_KEYS = {
+    "network",
+    "merchant_pubkey",
+    "treasury_address",
+    "timeout_daa",
+    "min_capacity_sompi",
+    "max_miner_fee_sompi",
+    "price_sompi",
+    "source_sha256",
+    "compiler_version",
+    "voucher_tag",
+}
+
+
+async def test_params_show_cap_and_close_fee_up_front_in_headers(
     client: httpx.AsyncClient,
     seeded: Seed,
     channels_on: None,
-    override_settings: SettingsOverride,  # noqa: F811
+    override_settings: SettingsOverride,
 ) -> None:
-    params = (await client.get("/v1/channels/params", params={"slug": "weather"})).json()
-    assert params["max_capacity_sompi"] == CAP
-    assert params["close_fee_bps"] == 150
-    assert params["close_fee_floor_sompi"] == 20_000_000
+    from app.channels.params import ChannelParamsOut
+
+    response = await client.get("/v1/channels/params", params={"slug": "weather"})
+    assert response.status_code == 200
+    assert set(response.json()) == BODY_KEYS  # strict ChannelParamsOut body: no extra keys
+    ChannelParamsOut.model_validate(response.json())
+    assert response.headers["X-KasGate-Channel-Close-Fee-Bps"] == "150"
+    assert response.headers["X-KasGate-Channel-Close-Fee-Floor-Sompi"] == "20000000"
+    assert response.headers["X-KasGate-Channel-Max-Capacity-Sompi"] == str(CAP)
     override_settings(channel_beta_max_capacity_sompi="0")
-    params = (await client.get("/v1/channels/params", params={"slug": "weather"})).json()
-    assert params["max_capacity_sompi"] is None
+    response = await client.get("/v1/channels/params", params={"slug": "weather"})
+    assert set(response.json()) == BODY_KEYS
+    assert response.headers["X-KasGate-Channel-Max-Capacity-Sompi"] == "0"  # 0 = cap disabled
+
+
+def test_openapi_documents_channel_limit_headers_in_both_copies() -> None:
+    import yaml
+
+    root = Path(__file__).resolve().parents[3]
+    copies = [
+        root / "docs" / "openapi" / "kasgate-402.v1.yaml",
+        root / "apps" / "gateway" / "app" / "static" / "kasgate-402.v1.yaml",
+    ]
+    texts = [c.read_text() for c in copies]
+    assert texts[0] == texts[1]
+    for text in texts:
+        spec = yaml.safe_load(text)
+        headers = spec["paths"]["/v1/channels/params"]["get"]["responses"]["200"]["headers"]
+        assert set(headers) >= {
+            "X-KasGate-Channel-Close-Fee-Bps",
+            "X-KasGate-Channel-Close-Fee-Floor-Sompi",
+            "X-KasGate-Channel-Max-Capacity-Sompi",
+        }
+        schemas = spec["components"]["schemas"]
+        assert schemas["ChannelParams"].get("additionalProperties") is False
+        assert "close_fee_bps" not in schemas["ChannelParams"]["properties"]
+        assert "close_fee_bps" in schemas["ChannelRead"]["properties"]
+        assert "close_fee_bps" in schemas["ChannelRead"]["required"]
 
 
 def test_close_fee_is_150_bps_with_floor_as_pinned_in_the_covenant() -> None:

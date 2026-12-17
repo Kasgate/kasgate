@@ -5,7 +5,8 @@
 #                          [--compose-project NAME [--compose-service postgres] [--env-file FILE]]
 #
 # Direct mode (default): uses the standard libpq variables (PGHOST, PGPORT, PGUSER, PGPASSWORD, PGDATABASE) or
-#   BACKUP_DATABASE_URL (postgresql://...). Nothing secret is passed on the command line or printed.
+#   BACKUP_DATABASE_URL (postgresql://...), which is split into those variables so no password is ever passed on
+#   the command line or printed.
 # Compose mode (--compose-project): runs pg_dump inside the compose `postgres` service as POSTGRES_USER.
 #
 # Writes <dir>/<db>-<UTC stamp>.dump (pg_dump --format=custom --compress=9) and <archive>.sha256, verifies the
@@ -19,6 +20,59 @@ DB_ARG=""
 PROJECT=""
 SERVICE="postgres"
 ENV_FILE=""
+
+# If BACKUP_DATABASE_URL is set, split it into the libpq variables PGHOST / PGPORT / PGUSER / PGPASSWORD /
+# PGDATABASE (exported), so credentials never appear on a command line (/proc/*/cmdline). Supports
+# postgresql:// and postgres:// URLs, percent-encoded user/password, host:port, and ?host=/unix/socket.
+urldecode() {
+  local s="${1//+/ }" out="" hex
+  while [[ "$s" =~ ^([^%]*)%([0-9A-Fa-f]{2})(.*)$ ]]; do
+    hex="${BASH_REMATCH[2]}"
+    out+="${BASH_REMATCH[1]}"
+    printf -v hex '%b' "\\x${hex}"
+    out+="$hex"
+    s="${BASH_REMATCH[3]}"
+  done
+  printf '%s' "${out}${s}"
+}
+
+apply_backup_database_url() {
+  local url="${BACKUP_DATABASE_URL:-}" rest query="" userinfo="" hostport db host
+  [[ -n "$url" ]] || return 0
+  case "$url" in
+    postgresql://*|postgres://*) ;;
+    *) die "BACKUP_DATABASE_URL must start with postgresql:// or postgres://" ;;
+  esac
+  rest="${url#*://}"
+  if [[ "$rest" == *\?* ]]; then query="${rest#*\?}"; rest="${rest%%\?*}"; fi
+  if [[ "$rest" == *@* ]]; then userinfo="${rest%@*}"; rest="${rest##*@}"; fi
+  if [[ "$rest" == */* ]]; then db="${rest#*/}"; hostport="${rest%%/*}"; else db=""; hostport="$rest"; fi
+  if [[ -n "$userinfo" ]]; then
+    export PGUSER="$(urldecode "${userinfo%%:*}")"
+    [[ "$userinfo" == *:* ]] && export PGPASSWORD="$(urldecode "${userinfo#*:}")"
+  fi
+  if [[ "$hostport" == \[*\]* ]]; then
+    host="${hostport%%\]*}"; host="${host#\[}"
+    [[ "$hostport" == *\]:* ]] && export PGPORT="${hostport##*\]:}"
+  elif [[ "$hostport" == *:* ]]; then
+    host="${hostport%%:*}"; export PGPORT="${hostport##*:}"
+  else
+    host="$hostport"
+  fi
+  [[ -n "$host" ]] && export PGHOST="$(urldecode "$host")"
+  [[ -n "$db" ]] && export PGDATABASE="$(urldecode "$db")"
+  local IFS='&' kv
+  for kv in $query; do
+    case "$kv" in
+      host=*) export PGHOST="$(urldecode "${kv#host=}")" ;;
+      port=*) export PGPORT="$(urldecode "${kv#port=}")" ;;
+      user=*) export PGUSER="$(urldecode "${kv#user=}")" ;;
+      password=*) export PGPASSWORD="$(urldecode "${kv#password=}")" ;;
+      dbname=*) export PGDATABASE="$(urldecode "${kv#dbname=}")" ;;
+    esac
+  done
+  unset BACKUP_DATABASE_URL
+}
 
 die() { printf 'pg_backup: %s\n' "$*" >&2; exit 1; }
 log() { printf '[%s] pg_backup: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*"; }
@@ -56,14 +110,12 @@ if [[ -n "$PROJECT" ]]; then
   list() { "${COMPOSE[@]}" exec -T "$SERVICE" pg_restore --list; }
 else
   command -v pg_dump >/dev/null 2>&1 || die "pg_dump is required"
-  CONN=()
-  [[ -n "${BACKUP_DATABASE_URL:-}" ]] && CONN=(--dbname="$BACKUP_DATABASE_URL")
+  apply_backup_database_url
   DB="${DB_ARG:-${PGDATABASE:-}}"
-  if [[ -n "$DB_ARG" ]]; then CONN=(--dbname="$DB_ARG"); fi
   if [[ -z "$DB" ]]; then
-    DB="$(psql "${CONN[@]}" -X -At -c 'select current_database()')" || die "cannot connect to the database"
+    DB="$(psql -X -At -c 'select current_database()')" || die "cannot connect to the database"
   fi
-  dump() { pg_dump "${CONN[@]}" --format=custom --compress=9 --no-owner; }
+  dump() { pg_dump --dbname="$DB" --format=custom --compress=9 --no-owner; }
   list() { pg_restore --list; }
 fi
 [[ "$DB" =~ ^[A-Za-z0-9_-]+$ ]] || die "database name must be letters, digits, - or _"
@@ -85,6 +137,12 @@ mv "$PARTIAL" "$ARCHIVE"
 log "wrote $(du -h "$ARCHIVE" | cut -f1) archive (${ENTRIES} entries) and checksum"
 
 log "pruning archives older than ${RETENTION_DAYS} days in ${BACKUP_DIR}"
-find "$BACKUP_DIR" -maxdepth 1 -type f \( -name "${DB}-*.dump" -o -name "${DB}-*.dump.sha256" \) \
-  -mtime +"$((RETENTION_DAYS - 1))" -print -delete
+while IFS= read -r -d '' old_file; do
+  base="$(basename "$old_file")"
+  stamp="${base#"${DB}-"}"; stamp="${stamp%.sha256}"; stamp="${stamp%.dump}"
+  [[ "$stamp" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || continue  # only archives this script wrote
+  printf '%s\n' "$old_file"
+  rm -f -- "$old_file"
+done < <(find "$BACKUP_DIR" -maxdepth 1 -type f \( -name "${DB}-*.dump" -o -name "${DB}-*.dump.sha256" \) \
+  -mtime +"$((RETENTION_DAYS - 1))" -print0)
 log "done: ${ARCHIVE}"

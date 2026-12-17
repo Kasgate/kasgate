@@ -14,8 +14,6 @@ Environment (command-line flags win):
 
 Checks: GET /healthz (HTTP 200 and status "ok"), and inside it database, redis, kaspa_rpc, node_synced and
 node_network_ok all true; optional GET <web>/api/health; GET /v1/fees (HTTP 200 and a fee schedule);
-optional swap circuit breaker state when /v1/pay/stablecoin/config reports one (circuit_open /
-circuit_breaker_open / circuit_breaker / providers[].circuit_open); absent means "not reported", not a failure.
 
 Exit codes: 0 healthy, 1 unhealthy (alert sent or suppressed by the cooldown), 2 usage / configuration error.
 The webhook URL is never printed or written to the state file.
@@ -25,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import sys
 import tempfile
@@ -68,7 +67,9 @@ class Report:
 
 def http_get(url: str, timeout: float) -> tuple[int, bytes]:
     """GET `url`; returns (status, body). HTTP error statuses are returned, network errors raise OSError."""
-    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
+    request = urllib.request.Request(
+        url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"}
+    )
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             return int(response.status), bytes(response.read(MAX_BODY_BYTES))
@@ -106,7 +107,9 @@ def _get_json(fetch: Fetch, url: str, timeout: float) -> tuple[int | None, Any, 
     return status, _json(body), ""
 
 
-def check_healthz(fetch: Fetch, gateway: str, timeout: float, expect_network: str | None) -> list[Check]:
+def check_healthz(
+    fetch: Fetch, gateway: str, timeout: float, expect_network: str | None
+) -> list[Check]:
     status, data, error = _get_json(fetch, f"{gateway}/healthz", timeout)
     if status is None:
         return [Check("healthz", False, error)]
@@ -114,16 +117,26 @@ def check_healthz(fetch: Fetch, gateway: str, timeout: float, expect_network: st
         return [Check("healthz", False, f"HTTP {status}")]
     if not isinstance(data, dict):
         return [Check("healthz", False, "response is not a JSON object")]
-    checks = [Check("healthz", data.get("status") == "ok", f"status={data.get('status')!r}")]
+    checks = [
+        Check("healthz", data.get("status") == "ok", f"status={data.get('status')!r}")
+    ]
     for key in ("database", "redis", "kaspa_rpc", "node_synced", "node_network_ok"):
         value = data.get(key)
         checks.append(Check(key, value is True, f"{key}={value!r}"))
     if "node_utxo_index" in data:
         value = data.get("node_utxo_index")
-        checks.append(Check("node_utxo_index", value is True, f"node_utxo_index={value!r}"))
+        checks.append(
+            Check("node_utxo_index", value is True, f"node_utxo_index={value!r}")
+        )
     if expect_network:
         network = data.get("network")
-        checks.append(Check("network", network == expect_network, f"network={network!r}, expected {expect_network!r}"))
+        checks.append(
+            Check(
+                "network",
+                network == expect_network,
+                f"network={network!r}, expected {expect_network!r}",
+            )
+        )
     return checks
 
 
@@ -143,34 +156,6 @@ def check_fees(fetch: Fetch, gateway: str, timeout: float) -> Check:
     return Check("fees", ok, f"HTTP {status}")
 
 
-def _circuit_open(data: Mapping[str, Any]) -> bool | None:
-    """True / False when the payload reports a swap circuit breaker state, None when it reports none."""
-    for key in ("circuit_open", "circuit_breaker_open"):
-        if isinstance(data.get(key), bool):
-            return bool(data[key])
-    breaker = data.get("circuit_breaker")
-    if isinstance(breaker, str):
-        return breaker.lower() in {"open", "tripped"}
-    if isinstance(breaker, dict) and isinstance(breaker.get("open"), bool):
-        return bool(breaker["open"])
-    providers = data.get("providers")
-    if isinstance(providers, list):
-        states = [p.get("circuit_open") for p in providers if isinstance(p, dict) and "circuit_open" in p]
-        if states:
-            return all(state is True for state in states)
-    return None
-
-
-def check_swap_circuit(fetch: Fetch, gateway: str, timeout: float) -> Check | None:
-    status, data, _error = _get_json(fetch, f"{gateway}/v1/pay/stablecoin/config", timeout)
-    if status != 200 or not isinstance(data, dict):
-        return None  # stablecoin settlement not served here: nothing to check
-    state = _circuit_open(data)
-    if state is None:
-        return None
-    return Check("swap_circuit_breaker", not state, "open" if state else "closed")
-
-
 def run_checks(
     fetch: Fetch,
     gateway: str,
@@ -183,13 +168,12 @@ def run_checks(
     if web:
         report.checks.append(check_web(fetch, web.rstrip("/"), timeout))
     report.checks.append(check_fees(fetch, gateway, timeout))
-    circuit = check_swap_circuit(fetch, gateway, timeout)
-    if circuit is not None:
-        report.checks.append(circuit)
     return report
 
 
-def alert_payload(report: Report, gateway: str, recovered: bool, now: float) -> dict[str, Any]:
+def alert_payload(
+    report: Report, gateway: str, recovered: bool, now: float
+) -> dict[str, Any]:
     if recovered:
         text = f"KasGate monitor: RECOVERED ({gateway}) - all checks healthy"
     else:
@@ -239,9 +223,28 @@ def decide_alert(
     fingerprint = report.fingerprint()
     last_sent = state.get("last_alert_at")
     same = was_failing and state.get("fingerprint") == fingerprint
-    if same and isinstance(last_sent, int | float) and now - float(last_sent) < cooldown:
+    if (
+        same
+        and isinstance(last_sent, int | float)
+        and now - float(last_sent) < cooldown
+    ):
         return None, dict(state)
     return "alert", {"failing": True, "fingerprint": fingerprint, "last_alert_at": now}
+
+
+def parse_seconds(
+    raw: object, *, minimum: float, exclusive: bool = False
+) -> float | None:
+    """Parse a seconds value; None unless it is a finite number >= minimum (> minimum when exclusive)."""
+    try:
+        value = float(str(raw).strip())
+    except ValueError:
+        return None
+    if not math.isfinite(value):
+        return None
+    if value < minimum or (exclusive and value == minimum):
+        return None
+    return value
 
 
 def main(
@@ -254,26 +257,47 @@ def main(
 ) -> int:
     env = os.environ if env is None else env
     parser = argparse.ArgumentParser(description="KasGate health monitor")
-    parser.add_argument("--gateway-url", default=env.get("MONITOR_GATEWAY_URL", DEFAULT_GATEWAY_URL))
+    parser.add_argument(
+        "--gateway-url", default=env.get("MONITOR_GATEWAY_URL", DEFAULT_GATEWAY_URL)
+    )
     parser.add_argument("--web-url", default=env.get("MONITOR_WEB_URL") or None)
-    parser.add_argument("--expect-network", default=env.get("MONITOR_EXPECT_NETWORK") or None)
+    parser.add_argument(
+        "--expect-network", default=env.get("MONITOR_EXPECT_NETWORK") or None
+    )
     parser.add_argument(
         "--state-file",
         default=env.get("MONITOR_STATE_FILE")
         or os.path.join(tempfile.gettempdir(), "kasgate-health-monitor.state.json"),
     )
-    parser.add_argument("--cooldown", type=float, default=float(env.get("MONITOR_COOLDOWN_SECONDS", "1800")))
-    parser.add_argument("--timeout", type=float, default=float(env.get("MONITOR_TIMEOUT_SECONDS", "10")))
+    parser.add_argument(
+        "--cooldown", default=env.get("MONITOR_COOLDOWN_SECONDS", "1800")
+    )
+    parser.add_argument("--timeout", default=env.get("MONITOR_TIMEOUT_SECONDS", "10"))
     parser.add_argument("--no-recovery-alert", action="store_true")
     try:
         args = parser.parse_args(argv)
     except SystemExit as exc:
         return 0 if exc.code == 0 else 2
-    if args.cooldown < 0 or args.timeout <= 0:
-        print("health_monitor: --cooldown must be >= 0 and --timeout > 0", file=sys.stderr)
+    cooldown = parse_seconds(args.cooldown, minimum=0.0)
+    timeout = parse_seconds(args.timeout, minimum=0.0, exclusive=True)
+    if cooldown is None:
+        print(
+            "health_monitor: cooldown (--cooldown / MONITOR_COOLDOWN_SECONDS) must be a finite number >= 0",
+            file=sys.stderr,
+        )
         return 2
+    if timeout is None:
+        print(
+            "health_monitor: timeout (--timeout / MONITOR_TIMEOUT_SECONDS) must be a finite number > 0",
+            file=sys.stderr,
+        )
+        return 2
+    args.cooldown = cooldown
+    args.timeout = timeout
 
-    report = run_checks(fetch, args.gateway_url, args.web_url, args.timeout, args.expect_network)
+    report = run_checks(
+        fetch, args.gateway_url, args.web_url, args.timeout, args.expect_network
+    )
     now = clock()
     state = load_state(args.state_file)
     action, new_state = decide_alert(report, state, now, args.cooldown)
@@ -284,7 +308,11 @@ def main(
     sent = "none"
     if action is not None and webhook:
         try:
-            status = post(webhook, alert_payload(report, args.gateway_url, action == "recovered", now), args.timeout)
+            status = post(
+                webhook,
+                alert_payload(report, args.gateway_url, action == "recovered", now),
+                args.timeout,
+            )
             sent = f"HTTP {status}"
             if status >= 300 and action == "alert":
                 new_state = dict(state)  # delivery failed: retry on the next run
@@ -297,7 +325,10 @@ def main(
     try:
         save_state(args.state_file, new_state)
     except OSError as exc:
-        print(f"health_monitor: cannot write state file ({type(exc).__name__})", file=sys.stderr)
+        print(
+            f"health_monitor: cannot write state file ({type(exc).__name__})",
+            file=sys.stderr,
+        )
 
     summary = {
         "ok": report.ok,

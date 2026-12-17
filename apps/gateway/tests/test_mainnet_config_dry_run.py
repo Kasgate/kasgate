@@ -200,6 +200,6 @@ async def test_channel_capacity_cap_rejects_above_5000_kas(
     assert (over.status_code, over.json()["error"]) == (400, "channel_capacity_exceeds_beta_cap")
     at = await client.post("/v1/channels", json=body(CAP, "dry-run-at"))
     assert at.status_code == 201, at.text
-    params = (await client.get("/v1/channels/params", params={"slug": "weather"})).json()
-    assert params["max_capacity_sompi"] == CAP
-    assert params["close_fee_bps"] == 150  # pinned covenant: shown up front, see the cutover runbook
+    params = await client.get("/v1/channels/params", params={"slug": "weather"})
+    assert params.headers["X-KasGate-Channel-Max-Capacity-Sompi"] == str(CAP)
+    assert params.headers["X-KasGate-Channel-Close-Fee-Bps"] == "150"  # pinned covenant, see the cutover runbook
