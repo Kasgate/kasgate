@@ -22,11 +22,21 @@ _KASPA_CHARSET: Final = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
 _KASPA_PAYLOAD_LENGTHS: Final = frozenset({61, 63})  # P2PK Schnorr / P2SH (61), P2PK ECDSA (63)
 
 
+#: Checkout-rail spellings of stablecoin rails (the Pay checkout names USDT on TRC20 ``usdt:trc20``).
+RAIL_ALIASES: Final[dict[str, str]] = {"usdt:trc20": StablecoinRail.TRON_USDT.value}
+
+
+def normalize_rail(value: str) -> str:
+    """Trim, lower-case and map checkout aliases, so every spelling of a rail is judged the same way."""
+    text = value.strip().lower()
+    return RAIL_ALIASES.get(text, text)
+
+
 def parse_rail(value: str) -> StablecoinRail:
     try:
-        return StablecoinRail(value.strip().lower())
+        return StablecoinRail(normalize_rail(value))
     except ValueError:
-        raise UnsupportedRailError(f"{value!r} is not a supported stablecoin rail (base:usdc, tron:usdt)") from None
+        raise UnsupportedRailError(f"{value!r} is not a supported stablecoin rail (base:usdc)") from None
 
 
 def require_active_rail(rail: StablecoinRail) -> StablecoinRail:

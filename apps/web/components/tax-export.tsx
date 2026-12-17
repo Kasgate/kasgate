@@ -2,14 +2,12 @@
 
 import { Download } from "lucide-react";
 import { apiFetch } from "@/lib/api-client";
-import { PAY_ORDER_EXPORT_COLUMNS, payOrderExportRows, SETTLEMENT_EXPORT_COLUMNS, settlementExportRows, type ExportRow } from "@/lib/csv-export";
+import { collectPages, EXPORT_PAGE_SIZE } from "@/lib/export-paging";
+import { PAY_ORDER_EXPORT_COLUMNS, payOrderExportRows, SETTLEMENT_EXPORT_COLUMNS, settlementExportRows } from "@/lib/csv-export";
 import type { PayOrdersPage } from "@/lib/pay-ops";
 import { isValidRange, rangeToQuery, type DateRange } from "@/lib/range";
 import { TAX_CSV_COLUMNS, type EndpointRead, type SettlementRead } from "@/lib/types";
-import { ExportButtons } from "./export-buttons";
-
-const PAGE = 200;
-const MAX_PAGES = 50;
+import { ExportButtons, type ExportResult } from "./export-buttons";
 
 function inRange(iso: string | null | undefined, range: DateRange): boolean {
   if (!iso) return false;
@@ -17,30 +15,32 @@ function inRange(iso: string | null | undefined, range: DateRange): boolean {
   return day >= range.from && day <= range.to;
 }
 
-async function loadSettlements(range: DateRange, endpoints: readonly EndpointRead[]): Promise<ExportRow[]> {
-  const all: SettlementRead[] = [];
-  for (let page = 0; page < MAX_PAGES; page++) {
-    const rows = await apiFetch<SettlementRead[]>("/api/settlements?limit=" + PAGE + "&offset=" + page * PAGE);
-    all.push(...rows);
-    if (rows.length < PAGE) break;
-  }
+const settlementKey = (r: SettlementRead) => r.created_at;
+/** A settlement is never settled before it was created, so settled_at is the latest day it can match the range on. */
+const settlementLatest = (r: SettlementRead) => (r.settled_at && r.settled_at > r.created_at ? r.settled_at : r.created_at);
+
+async function loadSettlements(range: DateRange, endpoints: readonly EndpointRead[]): Promise<ExportResult> {
+  const page = await collectPages<SettlementRead>(
+    (_limit, offset) => apiFetch<SettlementRead[]>("/api/settlements?limit=" + EXPORT_PAGE_SIZE + "&offset=" + offset),
+    range,
+    settlementKey,
+    settlementLatest,
+  );
   const slugById = new Map(endpoints.map((e) => [e.id, e.slug]));
-  return settlementExportRows(all.filter((r) => inRange(r.settled_at ?? r.created_at, range)), slugById);
+  return { rows: settlementExportRows(page.rows.filter((r) => inRange(r.settled_at ?? r.created_at, range)), slugById), truncated: page.truncated };
 }
 
-async function loadPayOrders(range: DateRange): Promise<ExportRow[]> {
-  const orders: PayOrdersPage["orders"] = [];
-  for (let page = 0; page < MAX_PAGES; page++) {
-    const qs = new URLSearchParams({ from_ts: range.from, to_ts: range.to, limit: String(PAGE), offset: String(page * PAGE) });
+async function loadPayOrders(range: DateRange): Promise<ExportResult> {
+  // The gateway filters this list by created_at (from_ts/to_ts), so the ordering key is also the range key.
+  const page = await collectPages<PayOrdersPage["orders"][number]>(async (limit, offset) => {
+    const qs = new URLSearchParams({ from_ts: range.from, to_ts: range.to, limit: String(limit), offset: String(offset) });
     const res = await fetch("/api/pay/orders?" + qs.toString(), { credentials: "same-origin", cache: "no-store" });
-    if (res.status === 503 || res.status === 404) break; // KasGate Pay not enabled on this gateway: nothing to export
+    if (res.status === 503 || res.status === 404) return null; // KasGate Pay not enabled on this gateway: nothing to export
     if (!res.ok) throw new Error("Pay orders could not be loaded (HTTP " + res.status + ").");
     const data = (await res.json()) as PayOrdersPage;
-    const batch = Array.isArray(data.orders) ? data.orders : [];
-    orders.push(...batch);
-    if (batch.length < PAGE || orders.length >= (typeof data.total === "number" ? data.total : Infinity)) break;
-  }
-  return payOrderExportRows(orders);
+    return Array.isArray(data.orders) ? data.orders : [];
+  }, range, (o) => (typeof o.created_at === "string" ? o.created_at : null));
+  return { rows: payOrderExportRows(page.rows), truncated: page.truncated };
 }
 
 export function TaxExport({ range, onRangeChange, endpoints = [] }: { range: DateRange; onRangeChange: (next: DateRange) => void; endpoints?: readonly EndpointRead[] }) {
@@ -93,7 +93,7 @@ export function TaxExport({ range, onRangeChange, endpoints = [] }: { range: Dat
           <ExportButtons kind="pay-orders" columns={PAY_ORDER_EXPORT_COLUMNS} load={() => loadPayOrders(range)} disabled={!valid} />
         </div>
       </div>
-      <p className="mt-3 text-[11px] text-zinc-600">Built in your browser. CSV follows RFC 4180; cells that start with =, +, -, @, tab or CR are prefixed with &apos; so spreadsheets never run them as formulas.</p>
+      <p className="mt-3 text-[11px] text-zinc-600">Built in your browser. CSV follows RFC 4180; cells that start with =, +, -, @, |, their full-width forms, or leading whitespace or control characters before them are prefixed with &apos; so spreadsheets never run them as formulas.</p>
     </section>
   );
 }

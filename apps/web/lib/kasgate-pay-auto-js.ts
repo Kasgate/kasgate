@@ -63,7 +63,8 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
   var SWAP_SPREAD_LABEL = "Swap Spread (includes 0.4% partner fee)";
   // Typical Kaspa L1 network fee (estimate only; the buyer's wallet sets the real fee and pays it to miners at cost).
   var L1_FEE_ESTIMATE_SOMPI = "10000";
-  var LEGAL_ORIGIN = "https://testnet.kasgate.app";
+  // Legal pages live on the KasGate web origin that serves this script, never on a gateway API host (data-api-base).
+  var LEGAL_ORIGIN = "https://kasgate.app";
   // QR encoder (lib/qr.ts compiled by esbuild; defines KGQR.encodeQr / KGQR.qrSvgPath inside this closure only).
   ${KASGATE_PAY_QR_JS}
 
@@ -546,7 +547,22 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
       return "";
     }
   }
+  function resolveLegalBase() {
+    var explicit = attr("data-legal-base");
+    var src = ownScript && ownScript.src ? ownScript.src : "";
+    var raw = explicit || src;
+    if (raw) {
+      try {
+        var u = new URL(raw, window.location ? window.location.href : undefined);
+        if (u.protocol === "https:" || u.protocol === "http:") return u.origin;
+      } catch (e) {
+        /* fall through to the default legal origin */
+      }
+    }
+    return LEGAL_ORIGIN;
+  }
   var config = {
+    legalBase: resolveLegalBase(),
     merchant: clip(attr("data-merchant") || (document.title || "Merchant"), 80) || "Merchant",
     settlement: isOfferedRail(attr("data-settlement")) ? attr("data-settlement") : "usdc:base",
     address: (attr("data-address") || "").trim(),
@@ -1231,7 +1247,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
         (bps === null ? "Set by the quote (at most 2%)" : "\u2248 " + (bps / 100) + "% of the swap deposit") + ". Via ChangeNOW; already inside the swap deposit.");
       scFees.el.removeAttribute("hidden");
     }
-    function legalUrl(path) { return (config.apiBase || LEGAL_ORIGIN) + path; }
+    function legalUrl(path) { return config.legalBase + path; }
     function consentLine() {
       return h("div", { className: "consent", "data-kasgate-consent": "" }, [
         "By paying you agree to the ",

@@ -137,3 +137,75 @@ test("auto.js parses and ships the pre-sign preview, wallets and the Terms conse
   assert.ok(KASGATE_PAY_AUTO_JS.includes("0% under 26.67 KAS"));
   assert.ok(KASGATE_PAY_AUTO_JS.includes("testnet-10 launch tier"));
 });
+
+// ---- QA round 2 fixes -------------------------------------------------------------------------------------------
+
+test("csv: formula triggers hidden behind whitespace, control characters or a BOM are neutralised", () => {
+  for (const v of [" =1+1", "\n=1+1", "\uFEFF=1+1", "\uFF1D1+1", "\u0000=1+1", "\u00A0@SUM(A1)", "\t", "|cmd", " \uFF0B1", "\u200B-2"]) {
+    assert.equal(neutralizeFormula(v), "'" + v, JSON.stringify(v));
+  }
+  for (const v of ["plain", " text", "a=b", "1+1", "\uFEFFplain", "   "]) assert.equal(neutralizeFormula(v), v, JSON.stringify(v));
+  assert.equal(csvField(" =1+1"), "' =1+1");
+});
+
+test("export paging: stops early once rows are older than the range and flags the row cap", async () => {
+  const { collectPages, EXPORT_TRUNCATED_MESSAGE } = await import("./export-paging.ts");
+  const range = { from: "2026-12-01", to: "2026-12-10" };
+  // 5 rows a day from 2026-12-20 back to 2026-11-01, newest first.
+  const days = [];
+  for (let d = Date.UTC(2026, 11, 20); d >= Date.UTC(2026, 10, 1); d -= 86_400_000) for (let i = 0; i < 5; i++) days.push(new Date(d).toISOString());
+  const rows = days.map((created_at) => ({ created_at, settled_at: created_at }));
+  let calls = 0;
+  const fetchPage = async (limit, offset) => {
+    calls++;
+    return rows.slice(offset, offset + limit);
+  };
+  const early = await collectPages(fetchPage, range, (r) => r.created_at, undefined, 10, 50);
+  assert.equal(early.truncated, false);
+  assert.ok(calls < 50 && calls < Math.ceil(rows.length / 10), "stopped before reading the whole list: " + calls);
+  assert.ok(early.rows.some((r) => r.created_at.startsWith("2026-11-30")));
+
+  // A row created before the range but settled inside it keeps paging alive.
+  const late = [{ created_at: "2026-11-20T00:00:00Z", settled_at: "2026-12-05T00:00:00Z" }];
+  const mixed = [...rows.slice(0, 100), ...late, ...rows.slice(100)];
+  const kept = await collectPages(async (limit, offset) => mixed.slice(offset, offset + limit), range, (r) => r.created_at, (r) => (r.settled_at > r.created_at ? r.settled_at : r.created_at), 10, 50);
+  assert.ok(kept.rows.includes(late[0]), "late-settled row is still fetched");
+
+  // More rows inside the range than the cap allows: truncated.
+  const dense = Array.from({ length: 40 }, (_, i) => ({ created_at: "2026-12-05T00:00:0" + (i % 10) + "Z" }));
+  const cut = await collectPages(async (limit, offset) => dense.slice(offset, offset + limit), range, (r) => r.created_at, undefined, 10, 3);
+  assert.equal(cut.rows.length, 30);
+  assert.equal(cut.truncated, true);
+
+  // Exactly the cap, and the list ends there: not truncated.
+  const ended = await collectPages(async (limit, offset) => dense.slice(0, 30).slice(offset, offset + limit).concat(offset + limit === 30 ? [] : []), range, (r) => r.created_at, undefined, 10, 3);
+  assert.equal(ended.truncated, true, "a full last page at the cap cannot rule out more rows");
+  const short = await collectPages(async (limit, offset) => dense.slice(0, 25).slice(offset, offset + limit), range, (r) => r.created_at, undefined, 10, 3);
+  assert.equal(short.truncated, false);
+
+  // Unavailable list (null) is an empty, complete export.
+  const none = await collectPages(async () => null, range, (r) => r.created_at);
+  assert.deepEqual(none, { rows: [], truncated: false });
+  assert.match(EXPORT_TRUNCATED_MESSAGE, /10,000-row limit; narrow the date range/);
+});
+
+test("auto.js legal links use data-legal-base or the script origin, never the API base or testnet", () => {
+  assert.ok(KASGATE_PAY_AUTO_JS.includes('var LEGAL_ORIGIN = "https://kasgate.app";'));
+  assert.ok(KASGATE_PAY_AUTO_JS.includes('attr("data-legal-base")'));
+  assert.ok(KASGATE_PAY_AUTO_JS.includes("function legalUrl(path) { return config.legalBase + path; }"));
+  assert.ok(!KASGATE_PAY_AUTO_JS.includes("https://testnet.kasgate.app"));
+  assert.ok(!KASGATE_PAY_AUTO_JS.includes("config.apiBase || LEGAL_ORIGIN"));
+});
+
+test("pay sessions: retired Tron rail variants are refused with unsupported_rail", async () => {
+  const { checkCreateSessionRequest } = await import("./kasgate-pay.ts");
+  const base = { merchant_id: "demo-store", amount_usd: "29.00", settlement_address: "TPVYRBxpCP1o6aAzYsBphfKDC3xDknvcLY", demo: true };
+  for (const [asset, chain] of [["USDT", "trc20"], ["usdt", "TRC20"], [" USDT", "trc20 "], ["tron", "usdt"], ["TRON", " USDT"]]) {
+    const r = checkCreateSessionRequest({ ...base, settlement_asset: asset, settlement_chain: chain });
+    assert.equal(r.ok, false, asset + ":" + chain);
+    assert.equal(r.code, "unsupported_rail", asset + ":" + chain);
+  }
+  const unknown = checkCreateSessionRequest({ ...base, settlement_asset: "USDC", settlement_chain: "ethereum" });
+  assert.equal(unknown.ok, false);
+  assert.equal(unknown.code, "unsupported_rail");
+});

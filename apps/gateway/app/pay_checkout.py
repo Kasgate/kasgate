@@ -170,7 +170,7 @@ SWAP_CHECKOUT_RAILS: Final[dict[tuple[str, str], StablecoinRail]] = {
     ("USDC", "base"): StablecoinRail.BASE_USDC,
 }
 # Retired rails: refused for new checkout sessions (historical sessions stay readable).
-RETIRED_CHECKOUT_RAILS: Final[frozenset[tuple[str, str]]] = frozenset({("USDT", "trc20")})
+RETIRED_CHECKOUT_RAILS: Final[frozenset[tuple[str, str]]] = frozenset({("USDT", "trc20"), ("TRON", "usdt")})
 
 RATE_LIMIT_PAY: Final = RateLimit("pay_checkout", "rl_unpaid_proxy_per_minute", 60)
 
@@ -543,6 +543,12 @@ class CreateSessionRequest(BaseModel):
     amount_usd: str = Field(min_length=1, max_length=16)
     settlement_asset: str = Field(pattern=r"^[A-Za-z]{2,10}$")
     settlement_chain: str = Field(pattern=r"^[A-Za-z0-9]{2,16}$")
+
+    @field_validator("settlement_asset", "settlement_chain", mode="before")
+    @classmethod
+    def _trim_rail(cls, value: object) -> object:
+        # Surrounding whitespace never changes which rail is meant; trim so " trc20" is judged like "trc20".
+        return value.strip() if isinstance(value, str) else value
     settlement_address: str = Field(min_length=1, max_length=128)
     origin_url: str | None = Field(default=None, min_length=1, max_length=2048)
     demo: bool = False

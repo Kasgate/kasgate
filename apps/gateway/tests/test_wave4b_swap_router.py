@@ -1868,3 +1868,36 @@ async def test_l4_unexpected_errors_release_the_txid_locks(
     )
     assert ok.status_code == 200 and ok.json()["buyer_kas_txid"] == "c2" * 32
     assert await _locks_held(redis, "c2" * 32) == [True, True, True]  # permanent once bound
+
+
+@pytest.mark.parametrize("rail", ["TRON:USDT", " tron:usdt ", "usdt:trc20", "USDT:TRC20"])
+async def test_retired_tron_rail_variants_are_refused_with_unsupported_rail(
+    client: httpx.AsyncClient, sessionmaker: async_sessionmaker[AsyncSession], rail: str
+) -> None:
+    merchant_id, auth = await _merchant(client, sessionmaker)
+    quote = await client.post(
+        "/v1/pay/stablecoin/quote",
+        json={"settlement_rail": rail, "merchant_payout_usd": "10.00"},
+        headers=auth,
+    )
+    assert (quote.status_code, quote.json()["error"]) == (422, "unsupported_rail")
+    created = await client.post(
+        "/v1/pay/stablecoin/settlements",
+        json=_create_body(
+            await _order(sessionmaker, merchant_id), settlement_rail=rail, merchant_payout_address=TRON_PAYOUT
+        ),
+        headers=auth,
+    )
+    assert (created.status_code, created.json()["error"]) == (422, "unsupported_rail")
+
+
+async def test_active_rail_case_variant_is_accepted_on_quote(
+    client: httpx.AsyncClient, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    _, auth = await _merchant(client, sessionmaker)
+    quote = await client.post(
+        "/v1/pay/stablecoin/quote",
+        json={"settlement_rail": " BASE:USDC ", "merchant_payout_usd": "10.00"},
+        headers=auth,
+    )
+    assert quote.status_code == 200, quote.text

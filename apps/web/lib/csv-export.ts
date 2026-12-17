@@ -8,12 +8,40 @@ import type { SettlementRead } from "./types";
 /** Leading characters a spreadsheet may treat as a formula or control sequence (OWASP CSV injection). */
 export const FORMULA_PREFIXES: readonly string[] = ["=", "+", "-", "@", "\t", "\r"];
 
+/** Formula triggers, including "|", a leading line feed or NUL, and the full-width forms of = + - @ |. */
+const FORMULA_TRIGGERS: ReadonlySet<string> = new Set(["=", "+", "-", "@", "|", "\n", "\u0000", "\uFF1D", "\uFF0B", "\uFF0D", "\uFF20", "\uFF5C"]);
+
+/** Whitespace, control characters and invisible marks a spreadsheet may skip before reading a formula. */
+function isIgnorableLead(ch: string): boolean {
+  const code = ch.charCodeAt(0);
+  return (
+    code <= 0x20 ||
+    (code >= 0x7f && code <= 0x9f) ||
+    code === 0x00a0 ||
+    code === 0x1680 ||
+    (code >= 0x2000 && code <= 0x200f) ||
+    code === 0x2028 ||
+    code === 0x2029 ||
+    code === 0x202f ||
+    code === 0x205f ||
+    code === 0x3000 ||
+    code === 0xfeff
+  );
+}
+
 export type ExportValue = string | number | bigint | boolean | null | undefined;
 export type ExportRow = Record<string, ExportValue>;
 
-/** Prefixes a single quote to text that starts with a formula character, so it is shown as text, never evaluated. */
+/**
+ * Prefixes a single quote to text a spreadsheet could evaluate as a formula: text starting with a formula character,
+ * a tab, CR, LF or NUL, or with whitespace / control characters / a BOM followed by a formula character.
+ */
 export function neutralizeFormula(text: string): string {
-  return text.length > 0 && FORMULA_PREFIXES.includes(text[0]!) ? "'" + text : text;
+  if (text.length === 0) return text;
+  if (FORMULA_PREFIXES.includes(text[0]!) || text[0] === "\n" || text[0] === "\u0000") return "'" + text;
+  let i = 0;
+  while (i < text.length && isIgnorableLead(text[i]!)) i++;
+  return i < text.length && FORMULA_TRIGGERS.has(text[i]!) ? "'" + text : text;
 }
 
 /** One CSV field: neutralised text, quoted (with doubled quotes) when it holds a comma, quote, CR or LF. */

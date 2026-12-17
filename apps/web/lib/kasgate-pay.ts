@@ -166,7 +166,7 @@ export function getRail(id: SettlementRailId): SettlementRail {
   return rail;
 }
 
-export type Check<T> = { ok: true; value: T } | { ok: false; error: string };
+export type Check<T> = { ok: true; value: T } | { ok: false; error: string; code?: string };
 function ok<T>(value: T): Check<T> {
   return { ok: true, value };
 }
@@ -424,7 +424,9 @@ export function railToAssetChain(id: SettlementRailId): { settlement_asset: "USD
 /** Gateway {settlement_asset, settlement_chain} -> rail id, or null for an unsupported pair. */
 export function assetChainToRail(asset: unknown, chain: unknown): SettlementRailId | null {
   if (typeof asset !== "string" || typeof chain !== "string") return null;
-  const id = asset.toLowerCase() + ":" + chain.toLowerCase();
+  const id = asset.trim().toLowerCase() + ":" + chain.trim().toLowerCase();
+  // tron:usdt is the swap-side name of the retired USDT on TRON rail.
+  if (id === "tron:usdt") return "usdt:trc20";
   return isSettlementRailId(id) ? id : null;
 }
 
@@ -611,8 +613,10 @@ export function checkCreateSessionRequest(body: unknown): Check<CreatePaySession
   if (out.demo && (price.value.cents < DEMO_MIN_USD_CENTS || price.value.cents > DEMO_MAX_USD_CENTS)) return fail("amount_usd: demo checkouts are $0.50 to $250.00.");
   out.amount_usd = price.value.amountUsd;
   const rail = assetChainToRail(b.settlement_asset, b.settlement_chain);
-  if (!rail) return fail("settlement_asset/settlement_chain: unsupported rail.");
-  if (RETIRED_RAIL_IDS.includes(rail)) return fail("settlement_asset/settlement_chain: " + rail + " (USDT on TRON) is no longer offered.");
+  if (!rail) return { ok: false, error: "settlement_asset/settlement_chain: unsupported rail.", code: "unsupported_rail" };
+  if (RETIRED_RAIL_IDS.includes(rail)) {
+    return { ok: false, error: "settlement_asset/settlement_chain: " + rail + " (USDT on TRON) is no longer offered.", code: "unsupported_rail" };
+  }
   const pair = railToAssetChain(rail);
   out.settlement_asset = pair.settlement_asset;
   out.settlement_chain = pair.settlement_chain;

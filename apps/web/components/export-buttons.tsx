@@ -3,6 +3,13 @@
 import { FileJson, FileSpreadsheet } from "lucide-react";
 import { useState } from "react";
 import { exportFileName, toCsv, toJsonExport, type ExportRow } from "@/lib/csv-export";
+import { EXPORT_TRUNCATED_MESSAGE } from "@/lib/export-paging";
+
+/** Rows to export, plus whether the loader hit its row limit before covering the whole period. */
+export interface ExportResult {
+  rows: ExportRow[];
+  truncated: boolean;
+}
 
 function download(name: string, type: string, text: string) {
   const blob = new Blob([text], { type });
@@ -18,15 +25,18 @@ function download(name: string, type: string, text: string) {
 }
 
 /** Client-side Export CSV / Export JSON for tax and accounting. load() returns every row to export. */
-export function ExportButtons({ kind, columns, load, disabled }: { kind: string; columns: readonly string[]; load: () => Promise<ExportRow[]>; disabled?: boolean }) {
+export function ExportButtons({ kind, columns, load, disabled }: { kind: string; columns: readonly string[]; load: () => Promise<ExportResult>; disabled?: boolean }) {
   const [busy, setBusy] = useState<"csv" | "json" | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [truncated, setTruncated] = useState(false);
 
   async function run(format: "csv" | "json") {
     setBusy(format);
     setError(null);
+    setTruncated(false);
     try {
-      const rows = await load();
+      const { rows, truncated: cut } = await load();
+      setTruncated(cut);
       if (format === "csv") download(exportFileName(kind, "csv"), "text/csv;charset=utf-8", "\uFEFF" + toCsv(columns, rows));
       else download(exportFileName(kind, "json"), "application/json", toJsonExport(kind, columns, rows));
     } catch (e) {
@@ -50,6 +60,11 @@ export function ExportButtons({ kind, columns, load, disabled }: { kind: string;
         <span role="alert" className="text-xs text-red-300">
           {error}
         </span>
+      ) : null}
+      {truncated ? (
+        <p role="alert" data-export-truncated={kind} className="w-full rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+          {EXPORT_TRUNCATED_MESSAGE}
+        </p>
       ) : null}
     </div>
   );

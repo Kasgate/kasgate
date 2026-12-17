@@ -1461,3 +1461,18 @@ async def test_quote_reservation_exhaustion_is_503(pay: PayHarness, monkeypatch:
     response = await pay.client.post("/v1/pay/sessions", json=session_body())
     assert (response.status_code, response.json()["error"]) == (503, "quote_unavailable")
     assert await pay.redis.get(active_quote_key(first["deposit_address"], first["quoted_sompi"])) == first["session_id"]
+
+
+@pytest.mark.parametrize(
+    ("asset", "chain"),
+    [("usdt", "TRC20"), (" USDT ", "trc20"), ("USDT", " trc20 "), ("tron", "usdt"), ("TRON", " USDT")],
+)
+async def test_retired_tron_rail_variants_are_refused_with_unsupported_rail(
+    pay: PayHarness, asset: str, chain: str
+) -> None:
+    # Case and whitespace variants, and the swap-side name tron:usdt, get the same 422 unsupported_rail.
+    response = await pay.client.post(
+        "/v1/pay/sessions",
+        json=session_body(settlement_asset=asset, settlement_chain=chain, settlement_address=TRON_ADDRESS),
+    )
+    assert (response.status_code, response.json()["error"]) == (422, "unsupported_rail")
