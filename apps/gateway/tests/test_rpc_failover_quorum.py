@@ -324,6 +324,10 @@ async def test_quorum_disagreement_is_refused_immediately() -> None:
         await engine.confirm_outputs_on_quorum(TX, expected((0, MERCHANT, 500_000_000)), allow_mempool=False)
     assert exc.value.code == "quorum_disagreement" and exc.value.retryable is False
     assert not isinstance(exc.value, RpcUnavailableError)
+    # Client-facing message: safe role label only, never the node URL.
+    assert "wss://" not in exc.value.message and "ws://" not in exc.value.message
+    assert "node-b" not in exc.value.message and "node-c" not in exc.value.message
+    assert "(fallback1)" in exc.value.message or "(fallback2)" in exc.value.message
 
 
 async def test_quorum_unreachable_second_nodes_leave_the_payment_unconfirmed() -> None:

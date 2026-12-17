@@ -1205,8 +1205,18 @@ class KaspaEngine:
         for output_index, entry in expected.items():
             other = seen.get(output_index)
             if other is not None and other != entry:
+                role = "primary" if index == 0 else f"fallback{index}"
+                # Server log only: the node URL (host / path may be internal). The client-facing message uses the
+                # safe role label, never the URL.
+                logger.warning(
+                    "Kaspa node %s (%s) disagrees on output %d of %s",
+                    role,
+                    redact_rpc_url(self._rpc_urls[index]),
+                    output_index,
+                    tx_id,
+                )
                 raise QuorumDisagreementError(
-                    f"Kaspa node {redact_rpc_url(self._rpc_urls[index])} disagrees on output {output_index} of "
+                    f"an independent Kaspa node ({role}) disagrees on output {output_index} of "
                     f"{tx_id}; the payment is not marked paid"
                 )
         return all(output_index in seen for output_index in expected)
