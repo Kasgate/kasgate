@@ -18,6 +18,10 @@ import httpx
 from kasgate_client import (
     DEFAULT_CREDIT_PAGE_BUDGET,
     DEFAULT_MAX_PRICE_SOMPI,
+    DIRECT_L1_MIN_SOMPI,
+    FEE_BPS_V1,
+    FEE_VERSION,
+    HEADER_FEE_VERSION,
     MAX_STATUS_CREDITS,
     CreditObservation,
     KasGateClient,
@@ -424,6 +428,9 @@ def build_server(
             "through GateKeeper's smart router (paid from GateKeeper's own spend guard, never above the per-call max)."
         ),
     )
+    if http_client is not None:
+        # Fee schedule v2: quotes and catalog reads opt into the 1.0 % fee version, like the paying client.
+        http_client.headers[HEADER_FEE_VERSION] = str(FEE_VERSION)
     state: dict[str, Any] = {"http": http_client, "buyer": buyer}
     budget = SpendBudget(
         per_call_max_sompi=cfg.max_price_sompi,
@@ -433,7 +440,9 @@ def build_server(
     def public_http() -> httpx.AsyncClient:
         if state["http"] is None:
             state["http"] = httpx.AsyncClient(
-                timeout=cfg.timeout_seconds, follow_redirects=False
+                timeout=cfg.timeout_seconds,
+                follow_redirects=False,
+                headers={HEADER_FEE_VERSION: str(FEE_VERSION)},
             )
         return state["http"]
 
@@ -657,18 +666,25 @@ def build_server(
 
     @server.tool()
     async def quote_endpoint(slug: str) -> dict[str, Any]:
-        """Return the price quote for an endpoint (total, merchant share, platform fee) without paying anything."""
+        """Return the price quote for an endpoint (total, merchant share, platform fee) without paying anything.
+
+        The quote is requested at fee version 2 (1.0 % of metered spend, at least 0.2 KAS); calls under 20 KAS are
+        cheaper from a prepaid balance (prepaid_deposit once, then call_prepaid_endpoint)."""
         quote = await get_json(f"/v1/quote/{validate_slug(slug)}")
         try:
             total = int(quote["amount"])
             fee = int(quote["platformFee"]["feeAmount"])
-        except (KeyError, TypeError, ValueError) as exc:
+            extra = quote.get("extra") or {}
+            fee_bps = int(extra["feeBps"]) if extra.get("feeVersion") == FEE_VERSION else FEE_BPS_V1
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
             raise ToolError("gateway returned a malformed quote") from exc
         return {
             "quote": quote,
             "total_kas": sompi_to_kas(total),
             "merchant_kas": sompi_to_kas(total - fee),
             "platform_fee_kas": sompi_to_kas(fee),
+            "fee_bps": fee_bps,
+            "direct_l1_recommended": total >= DIRECT_L1_MIN_SOMPI,
         }
 
     @server.tool()
@@ -743,7 +759,7 @@ def build_server(
         """Fund a prepaid balance at the merchant behind `slug` with ONE on-chain payment (CONTRACT v2.11).
 
         `amount_kas` is the deposit total (at least 0.6 KAS): the merchant share (output 0) becomes credit, the
-        platform fee max(1.5 %, 0.2 KAS) goes to the treasury (output 1). The deposit is reserved against the
+        platform fee max(1.0 %, 0.2 KAS) at fee version 2 goes to the treasury (output 1). The deposit is reserved against the
         session budget and the per-call maximum before anything is signed, and committed only on success.
         """
         slug = validate_slug(slug)

@@ -1,8 +1,22 @@
 /** Protocol constants. Mirrors packages/buyer-sdk/kasgate_client/constants.py and docs/CONTRACTS.md. */
 
 export const SOMPI_PER_KAS = 100_000_000n;
+/** Legacy 402 v1 rate (fee version 1, testnet-10 only; the fallback retires on 2026-12-31). */
 export const PLATFORM_FEE_BPS = 150n;
 export const BPS_DENOMINATOR = 10_000n;
+
+// Fee schedule v2 (dual-rate 402 handshake). This client always sends X-KasGate-Fee-Version: 2 and validates the
+// advertised extra.feeBps (fail closed outside 0..150). A legacy challenge without extra.feeVersion is still
+// validated at 150 bps on testnet-10; mainnet is v2-only.
+export const HEADER_FEE_VERSION = "X-KasGate-Fee-Version";
+export const FEE_VERSION = 2;
+export const FEE_BPS_V1 = 150n;
+export const FEE_BPS_V2 = 100n;
+export const MAX_ADVERTISED_FEE_BPS = 150n;
+/** 20 KAS: 402 calls below this are cheaper through vault / voucher (prepaid balance or channel). */
+export const DIRECT_L1_MIN_SOMPI = 2_000_000_000n;
+/** 0.41 KAS: the smallest settled amount the gateway reports as closable. */
+export const MIN_VAULT_CLOSE_SOMPI = 41_000_000n;
 
 export const X402_VERSION = 2;
 export const X402_SCHEME = "kaspa-exact-v1";

@@ -16,7 +16,7 @@ from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .receipt import PaymentExtensions
 from .constants import (
@@ -25,6 +25,8 @@ from .constants import (
     GATEWAY_MAX_HEADER_BYTES,
     GATEWAY_MAX_RAW_TX_CHARS,
     PAYMENT_PAYLOAD_PREFIX,
+    FEE_VERSION,
+    MAX_ADVERTISED_FEE_BPS,
     PLATFORM_FEE_BPS,
     SOMPI_PER_KAS,
 )
@@ -64,19 +66,25 @@ def min_price_sompi(min_output_sompi: int = DEFAULT_MIN_OUTPUT_SOMPI) -> int:
 
 
 def compute_fee_split(
-    total_sompi: int, min_output_sompi: int = DEFAULT_MIN_OUTPUT_SOMPI
+    total_sompi: int,
+    min_output_sompi: int = DEFAULT_MIN_OUTPUT_SOMPI,
+    fee_bps: int = PLATFORM_FEE_BPS,
 ) -> tuple[int, int]:
     """Return (merchant_sompi, fee_sompi) under CONTRACT v2.1 / v2.3.
 
-    fee = max(ceil(total * 150 / 10_000), min_output_sompi); merchant = total - fee. Raises ValueError when the
-    merchant output would fall below 2 * min_output_sompi (total < 3 * min_output_sompi).
+    fee = max(ceil(total * fee_bps / 10_000), min_output_sompi); merchant = total - fee. `fee_bps` is 150 for a
+    legacy v1 challenge (the default) or the advertised `extra.feeBps` of a fee version 2 challenge (100).
+    Raises ValueError when the merchant output would fall below 2 * min_output_sompi (total < 3 * min_output_sompi)
+    or when fee_bps is outside 0..150.
     """
     if total_sompi <= 0:
         raise ValueError("total_sompi must be positive")
     if min_output_sompi < 1:
         raise ValueError("min_output_sompi must be >= 1")
+    if isinstance(fee_bps, bool) or not isinstance(fee_bps, int) or not 0 <= fee_bps <= MAX_ADVERTISED_FEE_BPS:
+        raise ValueError(f"fee_bps must be an integer in 0..{MAX_ADVERTISED_FEE_BPS}")
     percentage_fee = (
-        total_sompi * PLATFORM_FEE_BPS + BPS_DENOMINATOR - 1
+        total_sompi * fee_bps + BPS_DENOMINATOR - 1
     ) // BPS_DENOMINATOR
     fee = max(percentage_fee, min_output_sompi)
     merchant = total_sompi - fee
@@ -173,12 +181,26 @@ class PlatformFee(BaseModel):
 
 
 class PaymentRequiredExtra(BaseModel):
-    """USD quote metadata locked into a challenge (USD-priced endpoints only)."""
+    """Challenge metadata: the USD quote (USD-priced endpoints) and/or the fee version 2 terms.
+
+    `feeVersion` / `feeBps` are read leniently here (any JSON value) so `validate_challenge` can refuse a malformed
+    or out-of-range advertisement with a clear error instead of a decode failure.
+    """
 
     model_config = ConfigDict(extra="ignore", frozen=True)
 
-    kasUsdRate: Annotated[str, Field(pattern=r"^[0-9]+(?:\.[0-9]+)?$")]
-    quotedAt: datetime
+    kasUsdRate: Annotated[str, Field(pattern=r"^[0-9]+(?:\.[0-9]+)?$")] | None = None
+    quotedAt: datetime | None = None
+    feeVersion: object = None
+    feeBps: object = None
+
+    @model_validator(mode="after")
+    def _pairs(self) -> PaymentRequiredExtra:
+        if (self.kasUsdRate is None) != (self.quotedAt is None):
+            raise ValueError("kasUsdRate and quotedAt go together")
+        if self.kasUsdRate is None and self.feeVersion is None and self.feeBps is None:
+            raise ValueError("extra carries neither a USD quote nor a fee version")
+        return self
 
 
 class PaymentRequired(X402Header):
@@ -225,6 +247,13 @@ class PaymentRequired(X402Header):
     @property
     def fee_sompi(self) -> int:
         return int(self.platformFee.feeAmount)
+
+    @property
+    def fee_version(self) -> int:
+        """2 when the challenge advertises `extra.feeVersion == 2`, else the legacy 1."""
+        if self.extra is not None and self.extra.feeVersion == FEE_VERSION:
+            return 2
+        return 1
 
     @property
     def merchant_sompi(self) -> int:

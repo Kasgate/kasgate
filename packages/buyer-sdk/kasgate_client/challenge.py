@@ -8,9 +8,13 @@ import httpx
 
 from .constants import (
     DEFAULT_MIN_OUTPUT_SOMPI,
+    FEE_BPS_V1,
+    FEE_VERSION,
     HEADER_PAYMENT_REQUIRED,
+    MAX_ADVERTISED_FEE_BPS,
     MIN_CHALLENGE_TTL_SECONDS,
     NETWORK_ADDRESS_PREFIX,
+    NETWORK_MAINNET,
     X402_ASSET,
     X402_SCHEME,
     X402_VERSION,
@@ -40,6 +44,34 @@ def decode_challenge(response: httpx.Response) -> PaymentRequired | None:
         ) from exc
 
 
+def advertised_fee_bps(challenge: PaymentRequired, network: str) -> int:
+    """The rate to validate the challenge's fee split against (dual-rate 402 handshake, fail closed).
+
+    * `extra.feeVersion == 2`: `extra.feeBps` must be an integer in 0..150; that rate is used.
+    * Any other `extra.feeVersion` value, or `feeBps` without `feeVersion`: refused.
+    * No fee version (legacy v1 challenge): 150 bps on testnet-10. Mainnet is v2-only, so a legacy challenge is
+      refused there.
+    """
+    extra = challenge.extra
+    version = None if extra is None else extra.feeVersion
+    bps = None if extra is None else extra.feeBps
+    if version is None:
+        if bps is not None:
+            raise FeeSplitMismatchError("extra.feeBps is advertised without extra.feeVersion")
+        if network == NETWORK_MAINNET:
+            raise ProtocolMismatchError(
+                "mainnet challenges must be fee version 2 (extra.feeVersion = 2); there is no 1.5 % fallback"
+            )
+        return FEE_BPS_V1
+    if isinstance(version, bool) or version != FEE_VERSION:
+        raise ProtocolMismatchError(f"unsupported extra.feeVersion {version!r}; expected {FEE_VERSION}")
+    if isinstance(bps, bool) or not isinstance(bps, int) or not 0 <= bps <= MAX_ADVERTISED_FEE_BPS:
+        raise FeeSplitMismatchError(
+            f"extra.feeBps {bps!r} is outside 0..{MAX_ADVERTISED_FEE_BPS}; refusing to pay"
+        )
+    return bps
+
+
 def validate_challenge(
     challenge: PaymentRequired,
     *,
@@ -52,7 +84,9 @@ def validate_challenge(
 ) -> tuple[int, int]:
     """Validate the challenge and return (merchant_sompi, fee_sompi) recomputed locally.
 
-    CONTRACT v2.1 split: fee = max(ceil(total * 150 / 10_000), min_output_sompi), merchant = total - fee, and both
+    CONTRACT v2.1 split: fee = max(ceil(total * fee_bps / 10_000), min_output_sompi), merchant = total - fee, where
+    fee_bps is the advertised `extra.feeBps` of a fee version 2 challenge (bounded 0..150, see
+    `advertised_fee_bps`) or 150 for a legacy testnet-10 challenge, and both
     outputs must be >= min_output_sompi (the floor comes from DirectoryManifest.min_output_sompi; the contract
     default is 20_000_000). The challenge must also be unexpired (CONTRACT v2 `expiresAt`).
 
@@ -99,16 +133,17 @@ def validate_challenge(
             f"challenge expires at {challenge.expiresAt.isoformat()} ({remaining:.1f}s left); refusing to pay"
         )
 
+    fee_bps = advertised_fee_bps(challenge, network)
     total = challenge.total_sompi
     try:
-        merchant, fee = compute_fee_split(total, min_output_sompi)
+        merchant, fee = compute_fee_split(total, min_output_sompi, fee_bps)
     except ValueError as exc:
         raise FeeSplitMismatchError(
             f"amount {total} cannot be split (fee >= {min_output_sompi}, merchant >= {2 * min_output_sompi} sompi): {exc}"
         ) from exc
     if challenge.fee_sompi != fee:
         raise FeeSplitMismatchError(
-            f"platformFee.feeAmount={challenge.fee_sompi} but max(ceil({total} * 150 / 10000), "
+            f"platformFee.feeAmount={challenge.fee_sompi} but max(ceil({total} * {fee_bps} / 10000), "
             f"{min_output_sompi}) = {fee}"
         )
     if merchant < 2 * min_output_sompi or fee < min_output_sompi:
