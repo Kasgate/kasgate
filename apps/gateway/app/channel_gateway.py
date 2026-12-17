@@ -35,6 +35,7 @@ from app.channels import (
     closable,
     close_by,
     close_fee,
+    recorded_channel_close_fee_bps,
     verify_open,
 )
 from app.channels.voucher import CLOSE_FEE_BPS, FEE_FLOOR_SOMPI, MAX_SCRIPT_INT
@@ -199,8 +200,9 @@ CHANNEL_MAX_CAPACITY_HEADER: Final = "X-KasGate-Channel-Max-Capacity-Sompi"
 
 
 def channel_beta_limit_headers() -> dict[str, str]:
-    """Response headers of GET /v1/channels/params: the pinned on-chain close fee (150 bps, floor 0.2 KAS) and the
-    beta capacity cap in sompi (`0` = cap disabled). Headers keep the JSON body exactly ChannelParamsOut."""
+    """Response headers of GET /v1/channels/params: the on-chain close fee of the covenant new channels open on
+    (100 bps, floor 0.2 KAS, the GateKeeper rate) and the beta capacity cap in sompi (`0` = cap disabled). Headers keep
+    the JSON body exactly ChannelParamsOut."""
     cap = channel_beta_capacity_cap_sompi()
     return {
         CHANNEL_CLOSE_FEE_BPS_HEADER: str(CLOSE_FEE_BPS),
@@ -209,34 +211,46 @@ def channel_beta_limit_headers() -> dict[str, str]:
     }
 
 
-def vault_closable(settled_sompi: int) -> bool:
+def vault_closable(settled_sompi: int, close_fee_bps: int = CLOSE_FEE_BPS) -> bool:
     """The contract rule (`closable`) AND the fee-schedule minimum vault close (0.41 KAS, app.fees)."""
-    return settled_sompi >= MIN_VAULT_CLOSE_SOMPI and closable(settled_sompi)
+    return settled_sompi >= MIN_VAULT_CLOSE_SOMPI and closable(settled_sompi, close_fee_bps)
 
 
-def min_closable_settled_sompi() -> int:
+def min_closable_settled_sompi(close_fee_bps: int = CLOSE_FEE_BPS) -> int:
     """Smallest settled_sompi the gateway reports as closable: the contract minimum derived from `close_fee` (0.4 KAS
-    under the current floor), raised to the fee-schedule minimum vault close (0.41 KAS)."""
-    return max(_contract_min_closable_settled_sompi(), MIN_VAULT_CLOSE_SOMPI)
+    under the current floor, at 100 and at 150 bps), raised to the fee-schedule minimum vault close (0.41 KAS)."""
+    return max(_contract_min_closable_settled_sompi(close_fee_bps), MIN_VAULT_CLOSE_SOMPI)
 
 
-def _contract_min_closable_settled_sompi() -> int:
+def _contract_min_closable_settled_sompi(close_fee_bps: int = CLOSE_FEE_BPS) -> int:
     """Smallest settled_sompi for which `closable` is true, derived from `close_fee` (not a literal 0.4 KAS)."""
-    fee_floor = close_fee(0)
+    fee_floor = close_fee(0, close_fee_bps)
     lo, hi = fee_floor, fee_floor * 4
-    while not closable(hi):
+    while not closable(hi, close_fee_bps):
         hi *= 2
     while lo < hi:
         mid = (lo + hi) // 2
-        if closable(mid):
+        if closable(mid, close_fee_bps):
             hi = mid
         else:
             lo = mid + 1
     return lo
 
 
+def channel_close_fee_bps(channel: Channel) -> int:
+    """Close fee rate of a recorded channel's covenant: 100 bps (opened on `channel.sil`) or 150 bps (opened on the
+    earlier 1.5 % covenant), recognised from the row's script public key snapshot (see `app.channels.params`)."""
+    return recorded_channel_close_fee_bps(
+        get_settings(),
+        script_public_key=channel.script_public_key,
+        buyer_pubkey=channel.buyer_pubkey,
+        merchant_pubkey=channel.merchant_pubkey,
+        timeout_daa=channel.timeout_daa,
+    )
+
+
 def snapshot_of(channel: Channel) -> ChannelSnapshot:
-    """02's ChannelSnapshot from the (locked) row."""
+    """The ChannelSnapshot of the (locked) row, with the close fee rate of the channel's own covenant."""
     return ChannelSnapshot(
         covenant_id=channel.covenant_id,
         buyer_pubkey=channel.buyer_pubkey,
@@ -246,6 +260,7 @@ def snapshot_of(channel: Channel) -> ChannelSnapshot:
         last_sequence=channel.last_sequence,
         last_settled_sompi=channel.last_settled_sompi,
         status=channel.status.value,
+        close_fee_bps=channel_close_fee_bps(channel),
     )
 
 
@@ -566,7 +581,8 @@ class ChannelRead(BaseModel):
     capacity_sompi: Sompi
     price_sompi: Sompi
     close_fee_bps: Sompi = CLOSE_FEE_BPS
-    """On-chain close fee rate of the pinned channel covenant (150 bps = 1.5 %, floor 0.2 KAS)."""
+    """On-chain close fee rate of this channel's covenant (floor 0.2 KAS): 100 bps (1.0 %) for channels opened on the
+    current covenant, 150 bps (1.5 %) for channels opened earlier on the 1.5 % covenant, which keep that rate."""
     funding_tx_id: Hex64
     output_index: Sompi
     last_sequence: Sompi
@@ -593,6 +609,7 @@ class ChannelLatestRead(BaseModel):
 
 def channel_read(channel: Channel, deadline: CloseBy | None) -> ChannelRead:
     open_ = channel.status is ChannelStatus.OPEN
+    fee_bps = channel_close_fee_bps(channel)
     return ChannelRead(
         channel_id=channel.covenant_id,
         covenant_id=channel.covenant_id,
@@ -603,13 +620,14 @@ def channel_read(channel: Channel, deadline: CloseBy | None) -> ChannelRead:
         script_public_key=channel.script_public_key,
         capacity_sompi=channel.capacity_sompi,
         price_sompi=channel.price_sompi,
+        close_fee_bps=fee_bps,
         funding_tx_id=channel.funding_tx_id,
         output_index=channel.output_index,
         last_sequence=channel.last_sequence,
         last_settled_sompi=channel.last_settled_sompi,
-        close_fee_sompi=close_fee(channel.last_settled_sompi),
-        closable=vault_closable(channel.last_settled_sompi),
-        min_closable_settled_sompi=min_closable_settled_sompi(),
+        close_fee_sompi=close_fee(channel.last_settled_sompi, fee_bps),
+        closable=vault_closable(channel.last_settled_sompi, fee_bps),
+        min_closable_settled_sompi=min_closable_settled_sompi(fee_bps),
         open_daa=channel.open_daa,
         timeout_daa=channel.timeout_daa,
         close_by_daa=channel.open_daa + channel.timeout_daa - SAFETY_MARGIN_DAA,

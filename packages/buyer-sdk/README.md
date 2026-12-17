@@ -289,7 +289,7 @@ export KASGATE_MERCHANT_KEY_FILE=/secure/merchant.key KASGATE_API_KEY=kg_...
 kasgate-channel close --channel-id <channel_id> --network testnet-10 [--gateway URL]
 ```
 
-The channel covenant can close once `settled >= 0.4 KAS` (`settled - fee >= 0.2 KAS`, `fee = max(ceil(1.5 %), 0.2 KAS)`, as compiled into the covenant); the gateway reports a channel closable from the 0.41 KAS minimum vault close.
+The channel covenant can close once `settled >= 0.4 KAS` (`settled - fee >= 0.2 KAS`, `fee = max(ceil(1.0 %), 0.2 KAS)`, as compiled into the covenant; channels opened on the earlier 1.5 % covenant keep `max(ceil(1.5 %), 0.2 KAS)` and the SDK picks that rate from the channel's `source_sha256`); the gateway reports a channel closable from the 0.41 KAS minimum vault close.
 
 **Close notes.** The close is compiled from the channel's gateway snapshot (`merchant_pubkey`, `script_public_key`,
 `timeout_daa`, `buyer_pubkey`), never from live params; it is refused (`ChannelSnapshotMissingError`) when the snapshot

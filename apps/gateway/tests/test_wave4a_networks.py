@@ -56,7 +56,7 @@ SELLER = public_key_from_secret(SELLER_SECRET)
 COV_ID = hashlib.sha256(b"wave4a-covenant").digest()
 EPOCH = hashlib.sha256(b"epoch").digest()
 PAYLOAD = hashlib.sha256(b"payload").digest()
-CHANNEL_PIN = "16b3e70a9c9d333072dde4df5d32bf858c8fd5291ffac8ce7a9ac6689c73b221"
+CHANNEL_PIN = "239012b18f9a2ff97dcc2a2a677ed750dd55cc56ab27d57d074c850969e49338"
 
 
 @pytest.fixture(autouse=True)

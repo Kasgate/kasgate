@@ -26,6 +26,7 @@ from app.channels.params import (
     channel_increment_sompi,
     channel_params,
     merchant_xonly_pubkey,
+    recorded_channel_close_fee_bps,
 )
 from app.channels.payment import ChannelSnapshot, VoucherAccepted, VoucherIn, check_voucher, decode_voucher_header
 from app.channels.status import CloseBy, CloseFigures, check_close_outputs, closable, close_by, close_fee, close_figures
@@ -79,6 +80,7 @@ __all__ = [
     "decode_voucher_header",
     "expected_script_public_key",
     "merchant_xonly_pubkey",
+    "recorded_channel_close_fee_bps",
     "run_channel_watcher",
     "verify_open",
     "watch_once",

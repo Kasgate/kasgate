@@ -6,11 +6,13 @@ pragma silverscript ^0.1.0;
 //   with TAG_HASH = sha256("KasGate-Channel-Voucher-v1")  (BIP-340 tagged-hash construction)
 // The digest is checked with CSFS (checkMsgSig = OpCheckSigFromStack, Schnorr over the 32-byte digest).
 // Every entrypoint requires a single-input transaction (no output aliasing across covenant inputs); close also rejects an
-// all-zero covenant id and caps settled at MAX_FEE_BASE so that settled * 15 + 999 never overflows int64.
+// all-zero covenant id and caps settled at MAX_FEE_BASE so that settled * 10 + 999 never overflows int64.
+// Close fee: 1.0% (100 bps, ceil(settled * 10 / 1000)) with a 0.2 KAS floor, the same rate as the GateKeeper fee.
+// Channels opened on the earlier 1.5% covenant (channel_v1_150bps.sil) keep closing at 1.5% under that script.
 contract Channel(pubkey buyer, pubkey seller, byte[] treasury_spk, byte[1] network, int timeout_age_daa, int max_miner_fee) {
     int constant FEE_FLOOR = 20000000;   // 0.2 KAS
     int constant MIN_OUT = 20000000;     // every output must be >= 0.2 KAS (storage-mass policy, enforced by script)
-    int constant MAX_FEE_BASE = 614891469123651653;  // (2**63 - 1 - 999) / 15: settled * 15 + 999 never overflows int64
+    int constant MAX_FEE_BASE = 614891469123651653;  // (2**63 - 1 - 999) / 15, kept from v1 so both covenants share one voucher bound
 
     // Seller close with the highest buyer voucher.
     entry close(sig seller_sig, datasig voucher_sig, int sequence, int settled) {
@@ -29,7 +31,7 @@ contract Channel(pubkey buyer, pubkey seller, byte[] treasury_spk, byte[1] netwo
         int capacity = tx.inputs[this.activeInputIndex].value;
         require(settled <= capacity);
 
-        int pct = (settled * 15 + 999) / 1000;
+        int pct = (settled * 10 + 999) / 1000;  // 1.0% (100 bps), rounded up
         int fee = FEE_FLOOR;
         if (pct > FEE_FLOOR) {
             fee = pct;

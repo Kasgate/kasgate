@@ -6,6 +6,9 @@ import {
   CHANNEL_MIN_CAPACITY_SOMPI,
   CHANNEL_PARAMS_DEFAULTS,
   CHANNEL_SOURCE_SHA256,
+  CHANNEL_LEGACY_SOURCE_SHA256_150BPS,
+  CHANNEL_CLOSE_FEE_BPS,
+  CHANNEL_LEGACY_CLOSE_FEE_BPS,
   CHANNEL_TIMEOUT_DAA,
   CHANNEL_VOUCHER_TAG,
   CHANNEL_ZERO_COVENANT_ID,
@@ -16,6 +19,7 @@ import {
   clampFeerate,
   closeDustToMiner,
   closeFee,
+  closeFeeBpsForSource,
   closable,
   feeMass,
   fitsCapacity,
@@ -31,6 +35,26 @@ import {
  * at origin/main 8b07865 (the same formulas as PRs #41, #46, #47).
  */
 const FEE_VECTORS: { settled: bigint; close_fee: bigint; closable: boolean }[] = [
+  { settled: 0n, close_fee: 20_000_000n, closable: false },
+  { settled: 1n, close_fee: 20_000_000n, closable: false },
+  { settled: 19_999_999n, close_fee: 20_000_000n, closable: false },
+  { settled: 20_000_000n, close_fee: 20_000_000n, closable: false },
+  { settled: 39_999_999n, close_fee: 20_000_000n, closable: false },
+  { settled: 40_000_000n, close_fee: 20_000_000n, closable: true },
+  { settled: 40_000_001n, close_fee: 20_000_000n, closable: true },
+  { settled: 60_000_000n, close_fee: 20_000_000n, closable: true },
+  { settled: 82_000_000n, close_fee: 20_000_000n, closable: true },
+  { settled: 500_000_000n, close_fee: 20_000_000n, closable: true },
+  { settled: 1_333_333_334n, close_fee: 20_000_000n, closable: true },
+  { settled: 2_000_000_000n, close_fee: 20_000_000n, closable: true },
+  { settled: 2_000_000_001n, close_fee: 20_000_001n, closable: true },
+  { settled: 3_000_000_000n, close_fee: 30_000_000n, closable: true },
+  { settled: 1_000_000_000_000n, close_fee: 10_000_000_000n, closable: true },
+  { settled: 614_891_469_123_651_653n, close_fee: 6_148_914_691_236_517n, closable: true }, // MAX_FEE_BASE
+];
+
+/** The earlier 1.5 % covenant (channels opened before the 1.0 % change keep this rate). */
+const LEGACY_150_FEE_VECTORS: { settled: bigint; close_fee: bigint; closable: boolean }[] = [
   { settled: 0n, close_fee: 20_000_000n, closable: false },
   { settled: 1n, close_fee: 20_000_000n, closable: false },
   { settled: 19_999_999n, close_fee: 20_000_000n, closable: false },
@@ -59,6 +83,11 @@ const FITS_VECTORS: { settled: bigint; capacity: bigint; fits: boolean }[] = [
   { settled: 60_000_000n, capacity: 500_000_000n, fits: true },
   { settled: 500_000_000n, capacity: 500_000_000n, fits: false },
   { settled: 500_000_000n, capacity: 1_000_000_000n, fits: true },
+  { settled: 2_000_000_001n, capacity: 2_042_000_001n, fits: false },
+  { settled: 2_000_000_001n, capacity: 2_042_000_002n, fits: true },
+];
+
+const LEGACY_150_FITS_VECTORS: { settled: bigint; capacity: bigint; fits: boolean }[] = [
   { settled: 1_333_333_334n, capacity: 1_375_333_334n, fits: false },
   { settled: 1_333_333_334n, capacity: 1_375_333_335n, fits: true },
 ];
@@ -258,6 +287,22 @@ describe("channel close fee and closable", () => {
     expect(closable(40_000_000n)).toBe(true);
   });
 
+  it("keeps the 1.5 % rate for a channel opened on the earlier covenant", () => {
+    expect(CHANNEL_CLOSE_FEE_BPS).toBe(100n);
+    expect(CHANNEL_LEGACY_CLOSE_FEE_BPS).toBe(150n);
+    for (const row of LEGACY_150_FEE_VECTORS) {
+      expect(closeFee(row.settled, CHANNEL_LEGACY_CLOSE_FEE_BPS), `legacy fee at ${row.settled}`).toBe(row.close_fee);
+      expect(closable(row.settled, CHANNEL_LEGACY_CLOSE_FEE_BPS)).toBe(row.closable);
+    }
+    for (const row of LEGACY_150_FITS_VECTORS) {
+      expect(fitsCapacity(row.settled, row.capacity, CHANNEL_LEGACY_CLOSE_FEE_BPS)).toBe(row.fits);
+    }
+    expect(closeFeeBpsForSource(CHANNEL_SOURCE_SHA256)).toBe(100n);
+    expect(closeFeeBpsForSource(CHANNEL_LEGACY_SOURCE_SHA256_150BPS)).toBe(150n);
+    expect(() => closeFeeBpsForSource("ab".repeat(32))).toThrow(ChannelProtocolError);
+    expect(() => closeFee(1n, 125n)).toThrow(ChannelProtocolError);
+  });
+
   it("refuses settled outside 0..MAX_FEE_BASE, but closable short-circuits non-positive values", () => {
     expect(closable(-1n)).toBe(false);
     expect(closable(0n)).toBe(false);
@@ -265,7 +310,8 @@ describe("channel close fee and closable", () => {
     expect(() => closeFee(-1n)).toThrow(/settled_sompi outside 0\.\.614891469123651653/);
     expect(() => closeFee(MAX_SCRIPT_INT + 1n)).toThrow(ChannelProtocolError);
     expect(() => closable(MAX_SCRIPT_INT + 1n)).toThrow(ChannelProtocolError);
-    expect(closeFee(CHANNEL_MAX_FEE_BASE_SOMPI)).toBe(9_223_372_036_854_775n);
+    expect(closeFee(CHANNEL_MAX_FEE_BASE_SOMPI)).toBe(6_148_914_691_236_517n);
+    expect(closeFee(CHANNEL_MAX_FEE_BASE_SOMPI, CHANNEL_LEGACY_CLOSE_FEE_BPS)).toBe(9_223_372_036_854_775n);
   });
 
   it("pins MAX_FEE_BASE = (2**63 - 1 - 999) / 15 and rejects one sompi above it (channel.sil overflow guard)", () => {
@@ -360,7 +406,7 @@ describe("protocol types and pinned constants", () => {
       timeout_daa: 864_000n,
       min_capacity_sompi: 500_000_000n,
       max_miner_fee_sompi: 2_000_000n,
-      source_sha256: "16b3e70a9c9d333072dde4df5d32bf858c8fd5291ffac8ce7a9ac6689c73b221",
+      source_sha256: "239012b18f9a2ff97dcc2a2a677ed750dd55cc56ab27d57d074c850969e49338",
       compiler_version:
         "kaspa==2.1.0 bundled SilverScript (byte-identical to silverc v1.0.2 @7eb0463)",
       voucher_tag: "KasGate-Channel-Voucher-v1",

@@ -35,7 +35,7 @@ NETWORK_BYTE: Final = b"\x02"
 MIN_OUT: Final = 20_000_000
 """Every covenant output must carry at least 0.2 KAS (20,000,000 sompi); also the treasury fee floor."""
 FEE_PER_MILLE: Final = 15
-"""Treasury fee numerator over 1000: fee = max(ceil(amount * 15 / 1000), MIN_OUT) (1.5%, as in channel.sil)."""
+"""Treasury fee numerator over 1000: fee = max(ceil(amount * 15 / 1000), MIN_OUT) (1.5%, the legacy channel rate)."""
 FEE_DENOMINATOR: Final = 1000
 FEE_BPS: Final = 150
 """The same fee rate in basis points (15 / 1000 == 150 / 10_000)."""

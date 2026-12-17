@@ -28,12 +28,14 @@ from .channel_chain import (
     find_entry,
 )
 from .channel_protocol import (
+    CLOSE_FEE_BPS_BY_SOURCE,
     MAX_MINER_FEE_SOMPI,
     ChannelLatest,
     ChannelParams,
     Voucher,
     channel_address,
     closable,
+    close_fee_bps_of,
     expected_script_public_key,
     parse_private_key_hex,
     resolve_network,
@@ -223,10 +225,6 @@ class ChannelMerchant:
             raise ChannelProtocolError(
                 "voucher signature does not verify against the buyer key"
             )
-        if not closable(voucher.settled_sompi):
-            raise ChannelNotClosableError(
-                f"settled {voucher.settled_sompi} sompi is below the close threshold (0.4 KAS)"
-            )
         if channel.merchant_pubkey is None or channel.script_public_key is None:
             raise ChannelSnapshotMissingError(
                 "the gateway did not return merchant_pubkey and script_public_key for this channel; "
@@ -235,23 +233,42 @@ class ChannelMerchant:
         # Compile from the channel's snapshot (merchant_pubkey, timeout_daa, buyer_pubkey). Only the treasury address
         # comes from the params endpoint (it is not snapshotted); the SPK assertions below pin it.
         live = await self._params(channel.slug)
-        params = live.model_copy(
-            update={
-                "merchant_pubkey": channel.merchant_pubkey,
-                "timeout_daa": channel.timeout_daa,
-            }
-        )
-        verify_params(params, network=self.network, allow_mainnet=self._allow_mainnet)
         if xonly_pubkey_hex(self._key) != channel.merchant_pubkey:
             raise ChannelStateError(
                 "the merchant key does not belong to this channel's merchant_pubkey"
             )
-        compiled_spk = expected_script_public_key(
-            params, channel.buyer_pubkey, allow_mainnet=self._allow_mainnet
-        ).hex()
-        if compiled_spk != channel.script_public_key:
+        # The live params pin the covenant new channels open on (1.0 % close fee). A channel opened earlier on the
+        # 1.5 % covenant keeps that script: try the live source first, then the other pinned source, and close with
+        # whichever reproduces the snapshot script_public_key byte for byte (and at that covenant's fee rate).
+        sources = [live.source_sha256] + [
+            sha for sha in CLOSE_FEE_BPS_BY_SOURCE if sha != live.source_sha256
+        ]
+        params: ChannelParams | None = None
+        compiled_spk = ""
+        for source_sha256 in sources:
+            candidate = live.model_copy(
+                update={
+                    "merchant_pubkey": channel.merchant_pubkey,
+                    "timeout_daa": channel.timeout_daa,
+                    "source_sha256": source_sha256,
+                }
+            )
+            verify_params(
+                candidate, network=self.network, allow_mainnet=self._allow_mainnet
+            )
+            spk = expected_script_public_key(
+                candidate, channel.buyer_pubkey, allow_mainnet=self._allow_mainnet
+            ).hex()
+            if spk == channel.script_public_key:
+                params, compiled_spk = candidate, spk
+                break
+        if params is None:
             raise ChannelProtocolError(
                 "script compiled from the channel snapshot differs from its script_public_key"
+            )
+        if not closable(voucher.settled_sompi, close_fee_bps_of(params)):
+            raise ChannelNotClosableError(
+                f"settled {voucher.settled_sompi} sompi is below the close threshold (0.4 KAS)"
             )
         address = channel_address(
             params, channel.buyer_pubkey, allow_mainnet=self._allow_mainnet

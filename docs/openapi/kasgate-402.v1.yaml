@@ -1031,16 +1031,18 @@ paths:
         '200':
           description: 'Channel parameters for this endpoint. The JSON body is exactly ChannelParams. Three response
 
-            headers state the channel limits up front: X-KasGate-Channel-Close-Fee-Bps (150: the on-chain close fee
+            headers state the channel limits up front: X-KasGate-Channel-Close-Fee-Bps (100: the on-chain close fee
 
-            of the pinned channel covenant is 1.5 % of the settled amount), X-KasGate-Channel-Close-Fee-Floor-Sompi
+            of the pinned channel covenant is 1.0 % of the settled amount), X-KasGate-Channel-Close-Fee-Floor-Sompi
 
             (20000000: the 0.2 KAS minimum close fee) and X-KasGate-Channel-Max-Capacity-Sompi (the beta channel
 
             capacity cap in sompi, 500000000000 = 5,000 KAS by default; 0 means the cap is disabled).'
           headers:
             X-KasGate-Channel-Close-Fee-Bps:
-              description: On-chain channel close fee rate in bps (150 = 1.5 %), fixed by the pinned covenant.
+              description: On-chain channel close fee rate in bps (100 = 1.0 %), fixed by the pinned covenant. New
+                channels open on this covenant; channels opened earlier on the 1.5 % covenant keep closing at 150
+                (see ChannelRead.close_fee_bps).
               schema:
                 type: integer
                 minimum: 0
@@ -3843,7 +3845,9 @@ components:
         close_fee_bps:
           type: integer
           minimum: 0
-          description: On-chain close fee rate of the pinned channel covenant in bps (150 = 1.5 %, floor 0.2 KAS).
+          description: On-chain close fee rate of this channel's covenant in bps, floor 0.2 KAS. 100 (1.0 %) for
+            channels opened on the current covenant; 150 (1.5 %) for channels opened earlier on the 1.5 % covenant,
+            which keep that rate until they close.
         funding_tx_id:
           type: string
           pattern: ^[0-9a-f]{64}$

@@ -24,13 +24,14 @@ import { validateChallenge } from "../src/challenge.js";
 import { KasGateClient } from "../src/client.js";
 import {
   CHANNEL_COMPILER_VERSION,
+  CHANNEL_LEGACY_SOURCE_SHA256_150BPS,
   CHANNEL_MAX_MINER_FEE_SOMPI,
   CHANNEL_MIN_CAPACITY_SOMPI,
   CHANNEL_SOURCE_SHA256,
   CHANNEL_TIMEOUT_DAA,
   CHANNEL_VOUCHER_TAG,
 } from "../src/constants.js";
-import { ChannelNetworkError, NetworkMismatchError, ReceiptInvalid, TransactionBuildError } from "../src/errors.js";
+import { ChannelNetworkError, ChannelProtocolError, NetworkMismatchError, ReceiptInvalid, TransactionBuildError } from "../src/errors.js";
 import { BuyerKey, p2pkAddress } from "../src/keys.js";
 import { payerNetwork } from "../src/payment.js";
 import { verifyReceipt } from "../src/receipt.js";
@@ -349,6 +350,8 @@ interface RedeemVectors {
   merchant: string;
   "testnet-10": { treasury: string; redeem: string; address: string };
   mainnet: { treasury: string; redeem: string; address: string };
+  legacy_150bps: Record<"testnet-10" | "mainnet", { treasury: string; redeem: string; address: string }>;
+  mainnet_ecdsa_treasury: { treasury: string; redeem: string; address: string };
 }
 const REDEEM = JSON.parse(
   readFileSync(fileURLToPath(new URL("./vectors/channel-redeem-networks.json", import.meta.url)), "utf8"),
@@ -392,3 +395,59 @@ describe("cross-network: covenant parity with the Python SDK (kaspa SilverScript
   });
 });
 
+describe("channel close fee covenants: 1.0 % for new channels, 1.5 % kept for channels opened earlier", () => {
+  const paramsFor = (net: "testnet-10" | "mainnet", treasury: string, sourceSha256: string) =>
+    verifyChannelParams(
+      parseChannelParams(
+        JSON.stringify({
+          network: net,
+          merchant_pubkey: REDEEM.merchant,
+          treasury_address: treasury,
+          timeout_daa: Number(CHANNEL_TIMEOUT_DAA),
+          min_capacity_sompi: Number(CHANNEL_MIN_CAPACITY_SOMPI),
+          max_miner_fee_sompi: Number(CHANNEL_MAX_MINER_FEE_SOMPI),
+          price_sompi: 60_000_000,
+          source_sha256: sourceSha256,
+          compiler_version: CHANNEL_COMPILER_VERSION,
+          voucher_tag: CHANNEL_VOUCHER_TAG,
+        }),
+      ),
+      { network: net, allowMainnet: true },
+    );
+
+  it.each(["testnet-10", "mainnet"] as const)("a %s channel on the legacy 1.5 %% covenant renders its original script", (net) => {
+    const vector = REDEEM.legacy_150bps[net];
+    const derived = deriveChannelAddress(
+      paramsFor(net, vector.treasury, CHANNEL_LEGACY_SOURCE_SHA256_150BPS),
+      hexToBytes(REDEEM.buyer),
+      { allowMainnet: true },
+    );
+    expect(bytesToHex(derived.redeem)).toBe(vector.redeem);
+    expect(derived.address).toBe(vector.address);
+    expect(vector.redeem).not.toBe(REDEEM[net].redeem);
+  });
+
+  it("a mainnet version-1 ECDSA treasury address (kaspa:qyp...) renders the same script as Python", () => {
+    const vector = REDEEM.mainnet_ecdsa_treasury;
+    expect(vector.treasury.startsWith("kaspa:qyp")).toBe(true);
+    const derived = deriveChannelAddress(
+      paramsFor("mainnet", vector.treasury, CHANNEL_SOURCE_SHA256),
+      hexToBytes(REDEEM.buyer),
+      { allowMainnet: true },
+    );
+    expect(bytesToHex(derived.redeem)).toBe(vector.redeem);
+    expect(derived.address).toBe(vector.address);
+  });
+
+  it("accepts a version-1 ECDSA treasury and still refuses a script-hash (P2SH) treasury", () => {
+    const ecdsa = paramsFor("mainnet", REDEEM.mainnet_ecdsa_treasury.treasury, CHANNEL_SOURCE_SHA256);
+    expect(ecdsa.treasurySpk.length).toBe(37);
+    expect(bytesToHex(ecdsa.treasurySpk).slice(0, 6)).toBe("000021");
+    const p2sh = p2shAddress(hexToBytes(REDEEM["testnet-10"].redeem), "kaspatest:");
+    expect(() => paramsFor("testnet-10", p2sh, CHANNEL_SOURCE_SHA256)).toThrow(ChannelProtocolError);
+  });
+
+  it("refuses an unknown covenant source", () => {
+    expect(() => paramsFor("testnet-10", REDEEM["testnet-10"].treasury, "ab".repeat(32))).toThrow();
+  });
+});

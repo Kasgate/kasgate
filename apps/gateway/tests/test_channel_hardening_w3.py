@@ -61,9 +61,11 @@ COPIES: Final = (
     REPO / "packages" / "buyer-sdk" / "kasgate_client" / "channel.sil",
     REPO / "research" / "channels" / "channel.sil",
 )
-PINNED_SHA256: Final = "16b3e70a9c9d333072dde4df5d32bf858c8fd5291ffac8ce7a9ac6689c73b221"
+PINNED_SHA256: Final = "239012b18f9a2ff97dcc2a2a677ed750dd55cc56ab27d57d074c850969e49338"
+LEGACY_PINNED_SHA256: Final = "16b3e70a9c9d333072dde4df5d32bf858c8fd5291ffac8ce7a9ac6689c73b221"
 SOURCE: Final = covenant.SOURCE
 LOGIC: Final = "\n".join(line for line in SOURCE.splitlines() if "// TXSIG" not in line)
+LEGACY_LOGIC: Final = "\n".join(line for line in covenant.LEGACY_SOURCE.splitlines() if "// TXSIG" not in line)
 
 MAX_MINER_FEE: Final = 1_000_000
 MIN_OUT: Final = 20_000_000
@@ -100,8 +102,9 @@ def ctor() -> list[Any]:
     return [BUYER_KEY, SELLER_PUB, TREASURY_SPK, bytes([2]), TIMEOUT_AGE_DAA, MAX_MINER_FEE]
 
 
-def close_outputs(settled: int, capacity: int) -> list[dict[str, Any]]:
-    fee = max((settled * 15 + 999) // 1000, MIN_OUT)  # integer ceil, exact for any settled (Python ints never overflow)
+def close_outputs(settled: int, capacity: int, fee_per_mille: int = 10) -> list[dict[str, Any]]:
+    # integer ceil, exact for any settled (Python ints never overflow); 10 per mille = channel.sil, 15 = legacy 1.5 %
+    fee = max((settled * fee_per_mille + 999) // 1000, MIN_OUT)
     outputs: list[dict[str, Any]] = [
         {"value": settled - fee, "script": OUT0_SPK},
         {"value": fee, "script": TREASURY_SPK[2:].hex()},
@@ -112,22 +115,24 @@ def close_outputs(settled: int, capacity: int) -> list[dict[str, Any]]:
     return outputs
 
 
-def run(entry: str, args: list[Any], scenario: dict[str, Any]) -> str | None:
+def run(entry: str, args: list[Any], scenario: dict[str, Any], logic: str = LOGIC) -> str | None:
     """None on success, else the failing source statement."""
-    result = silverscript.debug_call(LOGIC, entry, args=args, constructor_args=ctor(), tx=scenario)
+    result = silverscript.debug_call(logic, entry, args=args, constructor_args=ctor(), tx=scenario)
     if result.success:
         return None
     failure = result.failure
     assert failure is not None and failure.frames
     line = failure.frames[0].line
     assert line is not None
-    return LOGIC.splitlines()[line - 1].strip()
+    return logic.splitlines()[line - 1].strip()
 
 
-def close_scenario(settled: int = 60_000_000, capacity: int = 100_000_000_000) -> dict[str, Any]:
+def close_scenario(
+    settled: int = 60_000_000, capacity: int = 100_000_000_000, fee_per_mille: int = 10
+) -> dict[str, Any]:
     return {
         "inputs": [{"utxo_value": capacity, "covenant_id": COV.hex(), "sequence": 0}],
-        "outputs": close_outputs(settled, capacity),
+        "outputs": close_outputs(settled, capacity, fee_per_mille),
     }
 
 
@@ -150,6 +155,29 @@ def test_three_copies_are_byte_identical_and_pinned() -> None:
     assert set(digests.values()) == {PINNED_SHA256}
     assert len({path.read_bytes() for path in COPIES}) == 1
     assert SOURCE_SHA256 == PINNED_SHA256
+    assert covenant.LEGACY_SOURCE_SHA256 == LEGACY_PINNED_SHA256
+    assert hashlib.sha256(covenant.LEGACY_SOURCE_PATH.read_bytes()).hexdigest() == LEGACY_PINNED_SHA256
+
+
+def test_on_chain_close_fee_is_100_bps_and_legacy_covenant_keeps_150_bps() -> None:
+    """Run the close entrypoint itself: channel.sil takes exactly 1.0 % (with the 0.2 KAS floor), and a channel on the
+    earlier covenant still closes only at exactly 1.5 %. Each covenant rejects the other's split."""
+    settled = 10_000_000_000  # 100 KAS: 1.0 % = 1 KAS, 1.5 % = 1.5 KAS (both above the floor)
+    new_split = close_scenario(settled, fee_per_mille=10)
+    legacy_split = close_scenario(settled, fee_per_mille=15)
+    assert new_split["outputs"][1]["value"] == 100_000_000
+    assert legacy_split["outputs"][1]["value"] == 150_000_000
+    assert run("close", close_args(settled=settled), new_split) is None
+    assert run("close", close_args(settled=settled), legacy_split, LEGACY_LOGIC) is None
+    assert run("close", close_args(settled=settled), legacy_split) == "require(tx.outputs[0].value == settled - fee);"
+    assert run("close", close_args(settled=settled), new_split, LEGACY_LOGIC) == (
+        "require(tx.outputs[0].value == settled - fee);"
+    )
+    # the 0.2 KAS floor is unchanged in both
+    floor = 1_000_000_000  # 10 KAS: 1.0 % and 1.5 % are both below 0.2 KAS
+    assert close_scenario(floor)["outputs"][1]["value"] == MIN_OUT
+    assert run("close", close_args(settled=floor), close_scenario(floor)) is None
+    assert run("close", close_args(settled=floor), close_scenario(floor, fee_per_mille=15), LEGACY_LOGIC) is None
 
 
 def test_dispatch_tags_unchanged_by_the_hardening() -> None:
@@ -238,7 +266,8 @@ def test_settled_at_max_fee_base_passes_and_one_above_is_rejected() -> None:
 
 
 def test_close_fee_boundary() -> None:
-    assert close_fee(MAX_FEE_BASE_SOMPI) == (MAX_FEE_BASE_SOMPI * 15 + 999) // 1000
+    assert close_fee(MAX_FEE_BASE_SOMPI) == (MAX_FEE_BASE_SOMPI * 10 + 999) // 1000
+    assert close_fee(MAX_FEE_BASE_SOMPI, 150) == (MAX_FEE_BASE_SOMPI * 15 + 999) // 1000
     for bad in (MAX_FEE_BASE_SOMPI + 1, MAX_SCRIPT_INT, -1):
         with pytest.raises(VoucherError) as err:
             close_fee(bad)

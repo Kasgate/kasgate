@@ -11,6 +11,8 @@
 
 import {
   BPS_DENOMINATOR,
+  CHANNEL_CLOSE_FEE_BPS,
+  CHANNEL_CLOSE_FEE_BPS_BY_SOURCE,
   CHANNEL_COMPILER_VERSION,
   CHANNEL_MAX_FEE_BASE_SOMPI,
   CHANNEL_MAX_MINER_FEE_SOMPI,
@@ -25,7 +27,6 @@ import {
   type ChannelNetwork,
   MIN_RELAY_FEERATE,
   NETWORK_ID_TESTNET,
-  PLATFORM_FEE_BPS,
 } from "./constants.js";
 import { ChannelProtocolError, ChannelTransactionError } from "./errors.js";
 
@@ -79,28 +80,51 @@ export const CHANNEL_PARAMS_DEFAULTS = {
 } as const;
 
 /**
- * Treasury fee of a close: `max(ceil(settled * 15 / 1000), 20_000_000)` sompi.
- * 15/1000 is the same 1.5% as `PLATFORM_FEE_BPS / BPS_DENOMINATOR`; the floor is `DEFAULT_MIN_OUTPUT_SOMPI`.
+ * Close fee rate (bps) of the covenant with this `source_sha256`: 100n for the current `channel.sil`, 150n for a
+ * channel opened on the earlier 1.5 % covenant. Throws for an unknown source.
  */
-export function closeFee(settledSompi: bigint): bigint {
+export function closeFeeBpsForSource(sourceSha256: string): bigint {
+  const bps = CHANNEL_CLOSE_FEE_BPS_BY_SOURCE[sourceSha256];
+  if (bps === undefined) throw new ChannelProtocolError("unknown channel covenant source_sha256");
+  return bps;
+}
+
+function requireCloseFeeBps(feeBps: bigint): bigint {
+  if (!Object.values(CHANNEL_CLOSE_FEE_BPS_BY_SOURCE).includes(feeBps)) {
+    throw new ChannelProtocolError(`channel close fee rate ${feeBps} bps is not a known covenant rate`);
+  }
+  return feeBps;
+}
+
+/**
+ * Treasury fee of a close: `max(ceil(settled * feeBps / 10_000), 20_000_000)` sompi. The current covenant charges
+ * 100 bps (1.0 %, `(settled * 10 + 999) / 1000` on chain); pass `CHANNEL_LEGACY_CLOSE_FEE_BPS` (150n) for a channel
+ * opened on the earlier 1.5 % covenant. The floor is `DEFAULT_MIN_OUTPUT_SOMPI`.
+ */
+export function closeFee(settledSompi: bigint, feeBps: bigint = CHANNEL_CLOSE_FEE_BPS): bigint {
   if (settledSompi < 0n || settledSompi > CHANNEL_MAX_FEE_BASE_SOMPI) {
     throw new ChannelProtocolError(`settled_sompi outside 0..${CHANNEL_MAX_FEE_BASE_SOMPI} (channel.sil MAX_FEE_BASE)`);
   }
-  const percentage = (settledSompi * PLATFORM_FEE_BPS + BPS_DENOMINATOR - 1n) / BPS_DENOMINATOR;
+  const bps = requireCloseFeeBps(feeBps);
+  const percentage = (settledSompi * bps + BPS_DENOMINATOR - 1n) / BPS_DENOMINATOR;
   return percentage > DEFAULT_MIN_OUTPUT_SOMPI ? percentage : DEFAULT_MIN_OUTPUT_SOMPI;
 }
 
-/** The contract needs `settled - fee >= 0.2 KAS` (i.e. settled >= 0.4 KAS under the current floor). */
-export function closable(settledSompi: bigint): boolean {
-  return settledSompi > 0n && settledSompi - closeFee(settledSompi) >= DEFAULT_MIN_OUTPUT_SOMPI;
+/** The contract needs `settled - fee >= 0.2 KAS` (i.e. settled >= 0.4 KAS under the current floor, at either rate). */
+export function closable(settledSompi: bigint, feeBps: bigint = CHANNEL_CLOSE_FEE_BPS): boolean {
+  return settledSompi > 0n && settledSompi - closeFee(settledSompi, feeBps) >= DEFAULT_MIN_OUTPUT_SOMPI;
 }
 
 /** The gateway's pay rule: `settled + fee(settled) + 0.2 KAS + max_miner_fee <= capacity`. */
-export function fitsCapacity(settledSompi: bigint, capacitySompi: bigint): boolean {
+export function fitsCapacity(
+  settledSompi: bigint,
+  capacitySompi: bigint,
+  feeBps: bigint = CHANNEL_CLOSE_FEE_BPS,
+): boolean {
   // The covenant rejects a settled above MAX_FEE_BASE (int64 overflow guard), so it never fits any capacity.
   if (settledSompi > CHANNEL_MAX_FEE_BASE_SOMPI) return false;
   return (
-    settledSompi + closeFee(settledSompi) + DEFAULT_MIN_OUTPUT_SOMPI + CHANNEL_MAX_MINER_FEE_SOMPI <=
+    settledSompi + closeFee(settledSompi, feeBps) + DEFAULT_MIN_OUTPUT_SOMPI + CHANNEL_MAX_MINER_FEE_SOMPI <=
     capacitySompi
   );
 }

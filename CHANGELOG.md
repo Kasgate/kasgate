@@ -4,6 +4,22 @@ All notable changes to KasGate. Contract versions refer to [docs/CONTRACTS.md](d
 
 ## Unreleased
 
+### Changed: channel close fee 1.0 % (100 bps), channels opened at 1.5 % keep closing at 1.5 %
+
+- `channel.sil` (gateway, Python buyer SDK, research copy) closes at `max(ceil(settled * 1.0 %), 0.2 KAS)`, the GateKeeper
+  rate. New source pin `239012b18f9a2ff97dcc2a2a677ed750dd55cc56ab27d57d074c850969e49338`; bytecode length, dispatch tags and
+  `MAX_FEE_BASE` are unchanged. `GET /v1/channels/params` sends `X-KasGate-Channel-Close-Fee-Bps: 100`.
+- The earlier covenant is kept as `channel_v1_150bps.sil` (pin `16b3e70a…b221`). The gateway recognises a recorded channel's
+  covenant from its stored `script_public_key` (no migration) and applies 150 bps to those channels for voucher reserve,
+  closability, close figures, statements and `ChannelRead.close_fee_bps`; new channels report 100.
+- Python SDK: `CHANNEL_CLOSE_FEE_BPS` (100), `CHANNEL_LEGACY_CLOSE_FEE_BPS` (150), `close_fee_bps_of(params)`; buyer and
+  merchant flows pick the covenant by `source_sha256` / the snapshot script. JS client: `CHANNEL_CLOSE_FEE_BPS`,
+  `CHANNEL_LEGACY_CLOSE_FEE_BPS`, `closeFeeBpsForSource`, `renderChannelRedeem(args, { sourceSha256 })`; the channel params
+  check accepts an ECDSA (`kaspa:qyp…`) or P2SH treasury address as well as Schnorr P2PK. Earlier SDK releases refuse the
+  new `source_sha256` until upgraded.
+- Mainnet Beta cutover runbook: 1.0 % channel close fee, the mainnet fee / treasury address (applied only at cutover), and
+  the cutover step that shuts down TN10, retires the 1.5 % fee path and redirects the testnet hostnames to `https://kasgate.app`.
+
 ### Changed: fee schedule v2 and the dual-rate 402 handshake (gateway, testnet-10; CONTRACT v2.15)
 
 - KasGate Pay: 0 % under 26.67 KAS, 0.75 % (75 bps, exact, no floor) from 26.67 KAS: below the 0.2 KAS minimum the fee is

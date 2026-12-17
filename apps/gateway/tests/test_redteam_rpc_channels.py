@@ -91,9 +91,10 @@ async def set_channel_price(maker: async_sessionmaker[AsyncSession], slug: str, 
         await session.commit()
 
 
-def covenant_close_fee(settled: int) -> int:
-    """channel.sil, literally: pct = (settled * 15 + 999) / 1000 (integer division), fee = max(pct, FEE_FLOOR)."""
-    pct = (settled * 15 + 999) // 1000
+def covenant_close_fee(settled: int, fee_per_mille: int = 10) -> int:
+    """channel.sil, literally: pct = (settled * 10 + 999) / 1000 (integer division), fee = max(pct, FEE_FLOOR).
+    `fee_per_mille=15` is the earlier 1.5 % covenant (channel_v1_150bps.sil)."""
+    pct = (settled * fee_per_mille + 999) // 1000
     return pct if pct > 20_000_000 else 20_000_000
 
 
@@ -491,9 +492,11 @@ async def test_rt_voucher_window_ends_before_the_refund_window_with_a_lagging_no
 def test_rt_close_fee_equals_the_covenant_integer_formula() -> None:
     rng = random.Random(1515)  # noqa: S311
     samples = [1, 39_999_999, 40_000_000, 1_333_333_332, 1_333_333_333, 1_333_333_334, 1_333_333_400, 10**12 + 1]
+    samples += [1_999_999_999, 2_000_000_000, 2_000_000_001, 2_000_000_100, 2_000_000_101]
     samples += [rng.randrange(1, 10**15) for _ in range(5000)]
     for settled in samples:
         assert close_fee(settled) == covenant_close_fee(settled), settled
+        assert close_fee(settled, 150) == covenant_close_fee(settled, 15), settled
         fig = close_figures(settled) if closable(settled) else None
         if fig is not None:
             assert fig.merchant_output_sompi + fig.treasury_output_sompi == settled
@@ -537,6 +540,7 @@ def test_rt_script_integer_bound_for_the_fee_computation() -> None:
     bound = (MAX_SCRIPT_INT - 999) // 15
     assert bound == MAX_FEE_BASE_SOMPI == 614_891_469_123_651_653
     assert close_fee(bound) == covenant_close_fee(bound)
+    assert close_fee(bound, 150) == covenant_close_fee(bound, 15)
     with pytest.raises(VoucherError) as err:
         close_fee(bound + 1)  # Python has no overflow; the script would, so the helper refuses
     assert err.value.code == "out_of_range"

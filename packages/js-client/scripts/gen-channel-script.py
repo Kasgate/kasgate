@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Regenerate src/channel-script.ts from channel-template.json.
+"""Regenerate src/channel-script.ts from channel-template.json and channel-template-v1-150bps.json.
 
-The JSON is the language-neutral bytecode skeleton of the locked channel.sil
-(source_sha256 16b3e70a9c9d333072dde4df5d32bf858c8fd5291ffac8ce7a9ac6689c73b221).
-Do not edit the PARTS array in the TypeScript file by hand.
+channel-template.json is the language-neutral bytecode skeleton of the locked channel.sil (1.0 % close fee,
+source_sha256 239012b18f9a2ff97dcc2a2a677ed750dd55cc56ab27d57d074c850969e49338). channel-template-v1-150bps.json is the
+skeleton of the earlier 1.5 % covenant (source_sha256 16b3e70a9c9d333072dde4df5d32bf858c8fd5291ffac8ce7a9ac6689c73b221),
+kept so channels opened on it can still be rendered (refund, close). Do not edit the PARTS arrays by hand.
 
 Re-deriving the JSON from silverc (only needed if channel.sil itself changes):
   1. Build silverc from silverscript-lang 1.0.2 at git commit 7eb0463:
@@ -25,25 +26,41 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 SRC = HERE.parent / "src" / "channel-script.ts"
 TEMPLATE = HERE / "channel-template.json"
+LEGACY_TEMPLATE = HERE / "channel-template-v1-150bps.json"
+SOURCE_SHA256 = "239012b18f9a2ff97dcc2a2a677ed750dd55cc56ab27d57d074c850969e49338"
+LEGACY_SOURCE_SHA256 = "16b3e70a9c9d333072dde4df5d32bf858c8fd5291ffac8ce7a9ac6689c73b221"
+
+
+def _parts(path: Path, expected_sha: str) -> str:
+    t = json.loads(path.read_text())
+    if t["source_sha256"] != expected_sha:
+        raise SystemExit(f"unexpected source_sha256 in {path}: {t['source_sha256']}")
+    return ",\n".join(
+        f'  {{ const: "{p["const"]}" }}' if "const" in p else f'  {{ arg: "{p["arg"]}" }}' for p in t["parts"]
+    )
 
 
 def main() -> None:
-    t = json.loads(TEMPLATE.read_text())
-    if t["source_sha256"] != "16b3e70a9c9d333072dde4df5d32bf858c8fd5291ffac8ce7a9ac6689c73b221":
-        raise SystemExit(f"unexpected source_sha256 in {TEMPLATE}: {t['source_sha256']}")
-    parts_ts = ",\n".join(
-        f'  {{ const: "{p["const"]}" }}' if "const" in p else f'  {{ arg: "{p["arg"]}" }}' for p in t["parts"]
+    SRC.write_text(
+        _TS.format(
+            parts=_parts(TEMPLATE, SOURCE_SHA256),
+            legacy_parts=_parts(LEGACY_TEMPLATE, LEGACY_SOURCE_SHA256),
+            source_sha256=SOURCE_SHA256,
+            legacy_source_sha256=LEGACY_SOURCE_SHA256,
+        )
     )
-    SRC.write_text(_TS.format(parts=parts_ts, source_sha256=t["source_sha256"]))
     print(f"wrote {SRC}")
 
 
 _TS = '''/** Channel redeem-script renderer for the locked kasgate-channels-v1 `channel.sil` (testnet-10; mainnet behind an explicit opt-in).
  *
- * PARTS is generated from `scripts/channel-template.json` by `scripts/gen-channel-script.py`. Do not edit it by hand.
- * The compiled script is a fixed 334-byte skeleton with the six constructor arguments spliced in as pushes;
+ * PARTS is generated from `scripts/channel-template.json` (the 1.0 % close-fee covenant new channels open on) and
+ * LEGACY_PARTS_150BPS from `scripts/channel-template-v1-150bps.json` (the earlier 1.5 % covenant, kept so channels
+ * opened on it can still be refunded or closed) by `scripts/gen-channel-script.py`. Do not edit them by hand.
+ * Each compiled script is a fixed 334-byte skeleton with the six constructor arguments spliced in as pushes;
  * JS does not need a SilverScript compiler. Byte-identical to `silverc` (silverscript-lang 1.0.2 @7eb0463) and to
- * kaspa 2.1.0's bundled SilverScript for source_sha256 {source_sha256}.
+ * kaspa 2.1.0's bundled SilverScript for source_sha256 {source_sha256} (current) and
+ * {legacy_source_sha256} (legacy 1.5 %).
  *
  * Network byte 0x02 (testnet-10, `kaspatest:` P2SH) is the default; 0x01 (mainnet, `kaspa:`) is refused unless the
  * caller passes `{{ allowMainnet: true }}` (fails closed with `ConfigurationError` otherwise).
@@ -55,6 +72,7 @@ import {{ bytesToHex }} from "@noble/hashes/utils.js";
 import {{
   CHANNEL_NETWORK_BYTE_MAINNET,
   CHANNEL_NETWORK_BYTE_TESTNET,
+  CHANNEL_LEGACY_SOURCE_SHA256_150BPS,
   CHANNEL_SOURCE_SHA256,
   ADDRESS_PREFIX_TESTNET,
   MAX_SCRIPT_INT,
@@ -64,6 +82,9 @@ import {{ ADDRESS_VERSION_SCRIPT_HASH, addressFromPayload }} from "./keys.js";
 
 if (CHANNEL_SOURCE_SHA256 !== "{source_sha256}") {{
   throw new ConfigurationError("CHANNEL_SOURCE_SHA256 does not match the channel-script template pin");
+}}
+if (CHANNEL_LEGACY_SOURCE_SHA256_150BPS !== "{legacy_source_sha256}") {{
+  throw new ConfigurationError("CHANNEL_LEGACY_SOURCE_SHA256_150BPS does not match the legacy channel-script template pin");
 }}
 
 export interface ChannelRedeemArgs {{
@@ -90,6 +111,11 @@ const PARTS: readonly Part[] = [
 {parts},
 ];
 
+/** Generated skeleton of the earlier 1.5 % covenant (no new channel opens on it; existing ones still render). */
+const LEGACY_PARTS_150BPS: readonly Part[] = [
+{legacy_parts},
+];
+
 function hexToBytes(hex: string): Uint8Array {{
   if (hex.length % 2 !== 0) throw new ConfigurationError("odd-length hex in channel-script template");
   const out = new Uint8Array(hex.length / 2);
@@ -99,7 +125,14 @@ function hexToBytes(hex: string): Uint8Array {{
   return out;
 }}
 
-const CONST_BYTES: readonly (Uint8Array | undefined)[] = PARTS.map((p) => ("const" in p ? hexToBytes(p.const) : undefined));
+function constBytes(parts: readonly Part[]): readonly (Uint8Array | undefined)[] {{
+  return parts.map((p) => ("const" in p ? hexToBytes(p.const) : undefined));
+}}
+
+const TEMPLATES: ReadonlyMap<string, {{ parts: readonly Part[]; constants: readonly (Uint8Array | undefined)[] }}> = new Map([
+  [CHANNEL_SOURCE_SHA256, {{ parts: PARTS, constants: constBytes(PARTS) }}],
+  [CHANNEL_LEGACY_SOURCE_SHA256_150BPS, {{ parts: LEGACY_PARTS_150BPS, constants: constBytes(LEGACY_PARTS_150BPS) }}],
+]);
 
 /** Data push as silverc emits byte args: empty -> OP_0, else len-prefixed (0x4c/0x4d/0x4e for long data). No OP_N shortcut. */
 export function pushData(data: Uint8Array): Uint8Array {{
@@ -169,6 +202,11 @@ function requireMaxMinerFee(value: unknown): bigint {{
 export interface RenderChannelRedeemOptions {{
   /** Opt in to the mainnet network byte 0x01. Default false: mainnet is refused. */
   allowMainnet?: boolean;
+  /**
+   * Covenant source to render: `CHANNEL_SOURCE_SHA256` (default, 1.0 % close fee; every new channel) or
+   * `CHANNEL_LEGACY_SOURCE_SHA256_150BPS` (a channel opened earlier on the 1.5 % covenant). Anything else throws.
+   */
+  sourceSha256?: string;
 }}
 
 /** Render the channel redeem script. Throws if the arguments are illegal, or mainnet without `allowMainnet`. */
@@ -185,6 +223,10 @@ export function renderChannelRedeem(args: ChannelRedeemArgs, options: RenderChan
   }} else if (!Number.isInteger(args.network) || args.network !== CHANNEL_NETWORK_BYTE_TESTNET) {{
     throw new ConfigurationError("channel network byte must be 0x02 (testnet-10) or 0x01 (mainnet, opt-in)");
   }}
+  const template = TEMPLATES.get(options.sourceSha256 ?? CHANNEL_SOURCE_SHA256);
+  if (template === undefined) {{
+    throw new ConfigurationError("unknown channel covenant source_sha256");
+  }}
   const timeoutDaa = requireTimeoutDaa(args.timeoutDaa);
   const maxMinerFee = requireMaxMinerFee(args.maxMinerFee);
   const encoded = {{
@@ -195,8 +237,8 @@ export function renderChannelRedeem(args: ChannelRedeemArgs, options: RenderChan
     timeout_daa: pushInt(timeoutDaa),
     max_miner_fee: pushInt(maxMinerFee),
   }};
-  const chunks = PARTS.map((part, i) => {{
-    const constant = CONST_BYTES[i];
+  const chunks = template.parts.map((part, i) => {{
+    const constant = template.constants[i];
     if (constant !== undefined) return constant;
     if (!("arg" in part)) {{
       throw new ConfigurationError("internal: channel-script template part is missing an arg");
