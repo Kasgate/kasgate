@@ -2,7 +2,8 @@
 
 import { ArrowRightLeft, RefreshCw, Search } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { isValidSessionId, KUSDT_TILE } from "@/lib/kasgate-pay";
+import { isValidSessionId, kaspaPayPrefix, KUSDT_TILE } from "@/lib/kasgate-pay";
+import { NETWORK_LABEL } from "@/lib/config";
 import {
   BETA_CAPS,
   COMING_SOON_CHECKOUT_RAILS,
@@ -251,7 +252,7 @@ export function StablecoinSettlementPanel({ onUnauthorized }: { onUnauthorized: 
             Stablecoin settlement
           </h2>
           <p className="mt-1 text-sm text-zinc-400">
-            Settle a pending KasGate Pay order in USDC on Base. Non-custodial: the buyer sends one testnet-10 transaction (two outputs, or one when no KasGate fee applies) and you receive the exact invoice amount.
+            Settle a pending KasGate Pay order in USDC on Base. Non-custodial: the buyer sends one {NETWORK_LABEL} transaction (two outputs, or one when no KasGate fee applies) and you receive the exact invoice amount.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -362,7 +363,7 @@ export function StablecoinSettlementPanel({ onUnauthorized }: { onUnauthorized: 
               <input
                 id="sc-refund"
                 className="input mt-1 font-mono text-xs"
-                placeholder="kaspatest:…"
+                placeholder={kaspaPayPrefix() + "…"}
                 value={refund}
                 onChange={(e) => setRefund(e.target.value)}
                 aria-invalid={(touched || Boolean(refund)) && !refundCheck.ok}

@@ -1,16 +1,24 @@
 import { sha256 } from "@noble/hashes/sha2.js";
 import { keccak_256 } from "@noble/hashes/sha3.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
+import { KASPA_NETWORK } from "./config";
+import type { KaspaNetwork } from "./types";
 
 /**
- * KasGate Pay (testnet-10 only): shared rail definitions, strict validators and the canonical /v1/pay/* contract
- * used by the web proxy routes, the embeddable /pay/v1/auto.js script and the /pay sandbox.
+ * KasGate Pay (kaspa:mainnet or testnet-10, per NEXT_PUBLIC_KASPA_NETWORK): shared rail definitions, strict validators
+ * and the canonical /v1/pay/* contract used by the web proxy routes, the embeddable /pay/v1/auto.js script and the
+ * /pay sandbox. Demo / sandbox flows exist on testnet-10 only.
  */
 
 export const KASGATE_PAY_VERSION = "1.0.0";
-/** The one public script URL merchants embed. */
-export const KASGATE_PAY_SCRIPT_URL = "https://testnet.kasgate.app/pay/v1/auto.js";
-export const KASGATE_PAY_NETWORK = "kaspa:testnet-10" as const;
+export const KASGATE_PAY_NETWORK: KaspaNetwork = KASPA_NETWORK;
+const PAY_IS_MAINNET = KASGATE_PAY_NETWORK === "kaspa:mainnet";
+/** The one public script URL merchants embed (this deployment's network). */
+export const KASGATE_PAY_SCRIPT_URL = PAY_IS_MAINNET ? "https://kasgate.app/pay/v1/auto.js" : "https://testnet.kasgate.app/pay/v1/auto.js";
+/** The Kaspa address prefix of a network: "kaspa:" on mainnet, "kaspatest:" on testnet-10. */
+export function kaspaPayPrefix(network: KaspaNetwork = KASGATE_PAY_NETWORK): "kaspa:" | "kaspatest:" {
+  return network === "kaspa:mainnet" ? "kaspa:" : "kaspatest:";
+}
 export const KASGATE_RECEIPT_SCHEME = "kasgate-receipt-v1" as const;
 /** Window event dispatched by auto.js when a receipt is issued. */
 /** Fired with { session_id, receipt } only for gateway-issued receipts. */
@@ -139,12 +147,14 @@ export const SETTLEMENT_RAILS: readonly SettlementRail[] = [
   {
     id: "kas:kaspa",
     asset: "KAS",
-    chain: "Kaspa testnet-10",
-    label: "Direct KAS (testnet-10)",
+    chain: PAY_IS_MAINNET ? "Kaspa mainnet" : "Kaspa testnet-10",
+    label: PAY_IS_MAINNET ? "Direct KAS (mainnet)" : "Direct KAS (testnet-10)",
     badge: "Direct KAS",
     format: "kaspatest",
-    formatHint: "kaspatest: address with a valid checksum",
-    sampleAddress: "kaspatest:qr22vwxf6g3v4mfqy0xql3urrls2f8u6hw7x09x34q4ncsvvzxqh6r4nv4tp5",
+    formatHint: PAY_IS_MAINNET ? "kaspa: address with a valid checksum" : "kaspatest: address with a valid checksum",
+    sampleAddress: PAY_IS_MAINNET
+      ? "kaspa:qypmlhndw5zfe4g2zt4wzfpumn3h6shcf0g6fhjcajnl78s4f7jwczsejhn4fjr"
+      : "kaspatest:qr22vwxf6g3v4mfqy0xql3urrls2f8u6hw7x09x34q4ncsvvzxqh6r4nv4tp5",
     direct: true,
   },
 ];
@@ -295,23 +305,37 @@ function kaspaPolymod(values: readonly number[]): bigint {
 }
 
 /**
- * Kaspa testnet address: lowercase "kaspatest:" + cashaddr-style base32 payload with an 8-character (40-bit)
- * checksum. Accepts Schnorr (version 0, 61 chars), ECDSA (version 1, 63 chars) and P2SH (version 8, 61 chars).
+ * Kaspa address of one network: lowercase "kaspa:" (mainnet) or "kaspatest:" (testnet-10) + cashaddr-style base32
+ * payload with an 8-character (40-bit) checksum. Accepts Schnorr (version 0, 61 chars), ECDSA (version 1, 63 chars)
+ * and P2SH (version 8, 61 chars). An address of the other network is rejected.
  */
-export function isKaspaTestnetAddress(value: string): boolean {
-  const match = /^kaspatest:([qpzry9x8gf2tvdw0s3jn54khce6mua7l]{61,63})$/.exec(value);
+export function isKaspaAddressForNetwork(value: string, network: KaspaNetwork): boolean {
+  const hrp = network === "kaspa:mainnet" ? "kaspa" : "kaspatest";
+  if (typeof value !== "string" || !value.startsWith(hrp + ":")) return false;
+  const match = /^[a-z]+:([qpzry9x8gf2tvdw0s3jn54khce6mua7l]{61,63})$/.exec(value);
   const data = match?.[1];
   if (!data || data.length === 62) return false;
   const values = [...data].map((ch) => KASPA_CHARSET.indexOf(ch));
-  const prefix = [..."kaspatest"].map((ch) => ch.charCodeAt(0) & 31);
+  const prefix = [...hrp].map((ch) => ch.charCodeAt(0) & 31);
   if (kaspaPolymod([...prefix, 0, ...values]) !== 0n) return false;
-  const version = (values[0] ?? 0) >> 2;
+  // The version byte is the first 8 payload bits: 5 bits of values[0] and the top 3 bits of values[1].
+  const version = ((values[0] ?? 0) << 3) | ((values[1] ?? 0) >> 2);
   if (data.length === 61) return version === 0 || version === 8;
   return version === 1;
 }
 
+/** Kaspa testnet-10 address ("kaspatest:..."), checksum verified. */
+export function isKaspaTestnetAddress(value: string): boolean {
+  return isKaspaAddressForNetwork(value, "kaspa:testnet-10");
+}
+
+/** A Kaspa address of this deployment's Pay network (kaspa: on mainnet, kaspatest: on testnet-10). */
+export function isKaspaPayAddress(value: string, network: KaspaNetwork = KASGATE_PAY_NETWORK): boolean {
+  return isKaspaAddressForNetwork(value, network);
+}
+
 /** Strict client-side format check of a merchant settlement address for the selected rail. */
-export function validateSettlementAddress(railId: SettlementRailId, input: unknown): Check<string> {
+export function validateSettlementAddress(railId: SettlementRailId, input: unknown, network: KaspaNetwork = KASGATE_PAY_NETWORK): Check<string> {
   const rail = getRail(railId);
   if (typeof input !== "string" || input.trim() === "") return fail(rail.label + " settlement address is required.");
   const value = input.trim();
@@ -325,8 +349,12 @@ export function validateSettlementAddress(railId: SettlementRailId, input: unkno
     case "tron":
       return isTronAddress(value) ? ok(value) : fail("Expected a TRON address: " + rail.formatHint + ", with a valid checksum.");
     case "kaspatest":
+      if (network === "kaspa:mainnet") {
+        if (value.startsWith("kaspatest:")) return fail("This KasGate Pay deployment runs on Kaspa mainnet: use a kaspa: address.");
+        return isKaspaAddressForNetwork(value, network) ? ok(value) : fail("Expected a kaspa: address with a valid checksum.");
+      }
       if (value.startsWith("kaspa:")) return fail("KasGate Pay runs on testnet-10 only: use a kaspatest: address.");
-      return isKaspaTestnetAddress(value) ? ok(value) : fail("Expected a " + rail.formatHint + ".");
+      return isKaspaTestnetAddress(value) ? ok(value) : fail("Expected a kaspatest: address with a valid checksum.");
   }
 }
 
@@ -420,7 +448,7 @@ export function paySessionMatchesRequest(
   if (typeof s.session_id !== "string" || !SESSION_ID_RE.test(s.session_id)) return false;
   if (expected.sessionId && s.session_id !== expected.sessionId) return false;
   if (s.status !== "pending" && s.status !== "settled") return false;
-  if (typeof s.deposit_address !== "string" || !s.deposit_address.startsWith("kaspatest:")) return false;
+  if (typeof s.deposit_address !== "string" || !s.deposit_address.startsWith(kaspaPayPrefix())) return false;
   if (s.network !== undefined && s.network !== KASGATE_PAY_NETWORK) return false;
   const got = parseUsdPrice(typeof s.amount_usd === "number" ? String(s.amount_usd) : s.amount_usd);
   const want = parseUsdPrice(expected.amountUsd);
@@ -710,7 +738,7 @@ export function checkCreateSessionRequest(body: unknown): Check<CreatePaySession
     out.line_items = items.value;
   }
   if (b.customer_refund_address !== undefined && b.customer_refund_address !== null) {
-    if (!isCustomerRefundAddress(b.customer_refund_address)) return fail("customer_refund_address: a kaspatest: address or an EVM 0x address.");
+    if (!isCustomerRefundAddress(b.customer_refund_address)) return fail("customer_refund_address: a " + kaspaPayPrefix() + " address or an EVM 0x address.");
     out.customer_refund_address = b.customer_refund_address;
   }
   return ok(out);
@@ -790,10 +818,10 @@ export function parseLineItemsAttr(text: unknown): Check<PayLineItem[]> {
   return checkLineItems(parsed);
 }
 
-/** A customer refund address: a TN10 kaspatest: address or an EVM 0x address (gateway _refund_address). */
-export function isCustomerRefundAddress(value: unknown): value is string {
+/** A customer refund address: a Kaspa address of the Pay network (kaspa: / kaspatest:) or an EVM 0x address (gateway _refund_address). */
+export function isCustomerRefundAddress(value: unknown, network: KaspaNetwork = KASGATE_PAY_NETWORK): value is string {
   if (typeof value !== "string" || value.length > 100 || value !== value.trim() || value === "") return false;
-  return isKaspaTestnetAddress(value) || isEvmAddress(value);
+  return isKaspaAddressForNetwork(value, network) || isEvmAddress(value);
 }
 
 export const RECEIPT_MAX_LINE_ITEMS = 100;
@@ -1123,7 +1151,9 @@ export function buildEmbedSnippet(opts: { merchant: string; settlement: Settleme
     opts.settlement +
     '" data-address="' +
     escapeAttr(opts.address) +
-    '" data-mode="testnet"' +
+    '" data-mode="' +
+    (PAY_IS_MAINNET ? "mainnet" : "testnet") +
+    '"' +
     (endpoint ? ' data-stablecoin-endpoint="' + escapeAttr(endpoint) + '"' : "") +
     " async><\/script>"
   );

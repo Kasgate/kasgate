@@ -1,6 +1,8 @@
-"""KasGate Pay checkout API (KCOS-19): hosted USD checkout sessions settled on Kaspa testnet-10.
+"""KasGate Pay checkout API (KCOS-19): hosted USD checkout sessions settled on Kaspa L1 (kaspa:mainnet or testnet-10).
 
-Endpoints (all testnet-10 only; any other network answers 403 "pay_testnet_only"):
+Endpoints (kaspa:mainnet and kaspa:testnet-10; any other network answers 403 "pay_network_unsupported").
+Sandbox flows (demo sessions, demo stablecoin rails, sandbox_simulate) exist on kaspa:testnet-10 only and are refused
+with 403 on kaspa:mainnet; GET /v1/pay/config reports "sandbox_enabled": false there.
 
 * GET  /v1/pay/config                        - network, script URL, KAS/USD rate and the supported rails.
 * POST /v1/pay/sessions                      - quote an immutable server-side session (201, 15 minute expiry).
@@ -98,13 +100,16 @@ from app.pay_orders import (
 from app.pay_router import (
     DIRECT_KAS_RAILS,
     PAY_NETWORK,
+    PAY_NETWORKS,
     STABLECOIN_RAILS,
     PayoutError,
     PayoutNetworkError,
     PayoutRecord,
     PayoutRouter,
     SettlementEvidence,
+    as_pay_network,
     default_routers,
+    is_sandbox_network,
     rail_label,
     select_router,
 )
@@ -189,6 +194,7 @@ def is_kusdt_request(asset: str, chain: str) -> bool:
     """True when a (trimmed, case-insensitive) settlement pair names the coming-soon kUSDT rail."""
     a, c = asset.strip().lower(), chain.strip().lower()
     return a in KUSDT_IDENTIFIERS or c in KUSDT_IDENTIFIERS or f"{a}:{c}" in KUSDT_IDENTIFIERS
+
 
 RATE_LIMIT_PAY: Final = RateLimit("pay_checkout", "rl_unpaid_proxy_per_minute", 60)
 
@@ -570,6 +576,7 @@ class CreateSessionRequest(BaseModel):
     def _trim_rail(cls, value: object) -> object:
         # Surrounding whitespace never changes which rail is meant; trim so " trc20" is judged like "trc20".
         return value.strip() if isinstance(value, str) else value
+
     settlement_address: str = Field(min_length=1, max_length=128)
     origin_url: str | None = Field(default=None, min_length=1, max_length=2048)
     demo: bool = False
@@ -663,7 +670,7 @@ class PaySession(BaseModel):
     # Wave 4C: a live stablecoin session is "processing" once the buyer's txid is bound and until its payout is
     # verified on the destination chain; "failed" / "refunded" / "expired" if the settlement ends without settling.
     status: Literal["pending", "processing", "settled", "failed", "refunded", "expired"]
-    network: Literal["kaspa:testnet-10"]
+    network: Literal["kaspa:testnet-10", "kaspa:mainnet"]
     merchant_id: str
     merchant_authenticated: bool
     item_name: str | None
@@ -835,9 +842,23 @@ async def _current_daa(engine: Any) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
 
 
+def _require_pay_network(network: str) -> None:
+    """KasGate Pay runs on kaspa:mainnet and kaspa:testnet-10; any other configured network is refused (403)."""
+    if network not in PAY_NETWORKS:
+        raise PayApiError(403, "pay_network_unsupported", "KasGate Pay runs on kaspa:mainnet and kaspa:testnet-10 only")
+
+
 def _require_testnet(network: str) -> None:
-    if network != PAY_NETWORK:
-        raise PayApiError(403, "pay_testnet_only", "KasGate Pay is available on kaspa:testnet-10 only")
+    """Sandbox / simulated / demo flows: testnet-10 only, never on kaspa:mainnet (403)."""
+    if not is_sandbox_network(network):
+        raise PayApiError(
+            403, "pay_testnet_only", "sandbox and simulated payments are available on kaspa:testnet-10 only"
+        )
+
+
+def kaspa_address_prefix(network: str) -> str:
+    """The Kaspa address prefix of a Pay network: "kaspa:" on mainnet, "kaspatest:" on testnet-10."""
+    return "kaspa:" if network == "kaspa:mainnet" else "kaspatest:"
 
 
 def _text(value: object) -> str | None:
@@ -903,7 +924,6 @@ def _check_confirmable(session: PaySession, now: datetime) -> None:
         raise PayApiError(410, "session_expired", "this checkout session has expired; create a new one")
 
 
-
 def pay_script_url() -> str:
     """auto.js URL on the configured KasGate web origin (KASGATE_PUBLIC_ORIGIN), else https://kasgate.app."""
     origin = (get_settings().kasgate_public_origin or "").strip().rstrip("/")
@@ -921,14 +941,15 @@ async def pay_config(
     oracle: Annotated[RateProvider, Depends(get_oracle)],
 ) -> JSONResponse:
     try:
-        _require_testnet(network)
+        _require_pay_network(network)
         rate, source = await _rate(oracle, allow_fallback=True)
     except PayApiError as exc:
         return exc.response()
     return JSONResponse(
         content={
-            "network": PAY_NETWORK,
-            "sandbox_enabled": True,
+            "network": network,
+            # Sandbox / simulated payments are testnet-10 only: always false on kaspa:mainnet.
+            "sandbox_enabled": is_sandbox_network(network),
             "script_url": pay_script_url(),
             "kas_usd_rate": format(rate, "f"),
             "kas_usd_rate_source": source,
@@ -948,8 +969,10 @@ async def create_session(
     engine: Annotated[Any, Depends(get_pay_engine)],
 ) -> JSONResponse:
     try:
-        _require_testnet(network)
+        _require_pay_network(network)
         body = await _parse_body(request, CreateSessionRequest)
+        if body.demo and not is_sandbox_network(network):
+            raise PayApiError(403, "sandbox_forbidden", "demo / sandbox checkout is available on kaspa:testnet-10 only")
         amount = parse_amount_usd(body.amount_usd, demo=body.demo)
         asset, chain = body.settlement_asset.upper(), body.settlement_chain.lower()
         if (asset, chain) in RETIRED_CHECKOUT_RAILS:
@@ -975,9 +998,9 @@ async def create_session(
                 f"line_items add up to {line_items_total(body.line_items)} USD, not amount_usd {amount}",
             )
         authenticated = await _merchant_authenticated(request, body.merchant_id, maker)
-        refund_address = _refund_address(validator, body.customer_refund_address)
+        refund_address = _refund_address(validator, body.customer_refund_address, network)
         try:
-            target = validator(asset, chain, body.settlement_address, network=PAY_NETWORK)
+            target = validator(asset, chain, body.settlement_address, network=network)
         except PAY_ADDRESSES.settlement_address_error as exc:
             code = getattr(exc, "code", "invalid_settlement_address")
             message = getattr(exc, "message", "settlement_address is not valid for this rail")
@@ -1011,6 +1034,7 @@ async def create_session(
                 settlement_address=settlement_address,
                 customer_refund_address=refund_address,
                 authenticated=authenticated,
+                network=network,
             )
             return _session_response(stablecoin_session, 201)
         if (asset, chain) in DIRECT_KAS_RAILS:
@@ -1019,8 +1043,8 @@ async def create_session(
             # TN10 demo stablecoin session: it settles only by sandbox_simulate (confirm refuses any txid), so the
             # treasury is a display placeholder here and never receives a deposit.
             deposit_address = get_settings().kasgate_treasury_address
-        if not deposit_address.startswith("kaspatest:"):
-            raise PayApiError(403, "pay_testnet_only", "deposit address is not a testnet-10 address")
+        if not deposit_address.startswith(kaspa_address_prefix(network)):
+            raise PayApiError(403, "pay_network_mismatch", f"the deposit address is not a {network} address")
         rate, source = await _rate(oracle, allow_fallback=body.demo)
         base_quote = quote_sompi(amount, rate)
         min_output = get_settings().min_output_sompi
@@ -1038,7 +1062,7 @@ async def create_session(
         session = PaySession(
             session_id=session_id,
             status="pending",
-            network=PAY_NETWORK,
+            network=as_pay_network(network),
             merchant_id=body.merchant_id,
             merchant_authenticated=authenticated,
             item_name=body.item_name,
@@ -1086,13 +1110,13 @@ async def create_session(
     return _session_response(session, 201)
 
 
-def _refund_address(validator: ValidateSettlementAddress, address: str | None) -> str | None:
-    """A TN10 Kaspa address (kaspatest:...) or an EIP-55 EVM address, canonicalised; 422 otherwise."""
+def _refund_address(validator: ValidateSettlementAddress, address: str | None, network: str) -> str | None:
+    """A Kaspa address of `network` (kaspa: on mainnet, kaspatest: on TN10) or an EIP-55 EVM address; 422 otherwise."""
     if address is None:
         return None
     asset, chain = ("KAS", "kaspa") if address.lower().startswith("kaspa") else ("USDC", "base")
     try:
-        target = validator(asset, chain, address, network=PAY_NETWORK)
+        target = validator(asset, chain, address, network=network)
     except PAY_ADDRESSES.settlement_address_error as exc:
         message = getattr(exc, "message", "not a valid address")
         raise PayApiError(422, "invalid_customer_refund_address", f"customer_refund_address: {message}") from None
@@ -1254,6 +1278,7 @@ async def _create_stablecoin_session(
     settlement_address: str,
     customer_refund_address: str | None,
     authenticated: bool,
+    network: str,
 ) -> PaySession:
     """A live stablecoin session: Beta caps + the provider's fixed-rate order + the settlement (app.pay_routes), and
     the buyer's 2-output payment instructions. KasGate never receives a deposit."""
@@ -1287,7 +1312,7 @@ async def _create_stablecoin_session(
     provisional = PaySession(
         session_id=session_id,
         status="pending",
-        network=PAY_NETWORK,
+        network=as_pay_network(network),
         merchant_id=body.merchant_id,
         merchant_authenticated=True,
         item_name=body.item_name,
@@ -1455,7 +1480,7 @@ async def get_session(
     maker: Annotated[async_sessionmaker[AsyncSession], Depends(get_sessionmaker)],
 ) -> JSONResponse:
     try:
-        _require_testnet(network)
+        _require_pay_network(network)
         if not _SESSION_ID_RE.fullmatch(session_id):
             raise _not_found()
         session = await _overlay_stablecoin(maker, await _load_session(redis, session_id))
@@ -1538,7 +1563,9 @@ async def _check_ledger(redis: Redis, claim: _TxidClaim, maker: async_sessionmak
 
 _UNAVAILABLE_REASONS: Final = frozenset({"rpc_unavailable", "engine_error"})
 _NOT_FOUND_REASONS: Final = frozenset({"tx_not_found", "wrong_recipient"})
-_NETWORK_REASONS: Final = frozenset({"network_mismatch", "pay_testnet_only", "unsupported_network"})
+_NETWORK_REASONS: Final = frozenset(
+    {"network_mismatch", "pay_testnet_only", "pay_network_unsupported", "unsupported_network"}
+)
 
 
 def _reason_failure(reason: str) -> PayApiError:
@@ -1551,7 +1578,7 @@ def _reason_failure(reason: str) -> PayApiError:
     if reason == "underpaid":
         return PayApiError(402, "l1_underpaid", "the payment is below the quoted amount")
     if reason in _NETWORK_REASONS:
-        return PayApiError(403, "pay_testnet_only", "KasGate Pay is available on kaspa:testnet-10 only")
+        return PayApiError(403, "pay_network_mismatch", "the payment could not be verified on this gateway's network")
     return PayApiError(402, "l1_verification_failed", f"the payment could not be verified ({reason[:64]})")
 
 
@@ -1619,7 +1646,7 @@ async def _verify_l1(
                 expected_address=session.deposit_address,
                 min_amount_sompi=session.quoted_sompi,
                 kaspa_engine=engine,
-                expected_network=PAY_NETWORK,
+                expected_network=session.network,
             )
             result = await outcome if inspect.isawaitable(outcome) else outcome
         check_verification(result, txid=claim.txid, session=session)
@@ -1931,10 +1958,12 @@ async def confirm_session(
         txid = body.txid.lower() if body.txid is not None else None
         if (txid is None) == (not body.sandbox_simulate):
             raise PayApiError(422, "confirm_mode_invalid", "send exactly one of txid or sandbox_simulate=true")
-        if body.sandbox_simulate and network != PAY_NETWORK:
+        if body.sandbox_simulate and not is_sandbox_network(network):
             raise PayApiError(403, "sandbox_simulate_forbidden", "sandbox_simulate is testnet-10 only")
-        _require_testnet(network)
+        _require_pay_network(network)
         session = await _load_session(redis, session_id)
+        if session.network != network:
+            raise PayApiError(403, "pay_network_mismatch", f"this session was created on {session.network}")
         if session.stablecoin_settlement is not None:
             # Live stablecoin session: ONLY the non-custodial 2-output bind (never the direct-KAS / sandbox path).
             if txid is None:

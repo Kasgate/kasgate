@@ -7,7 +7,16 @@
  * Output 2 (the protocol fee max(0.75%, 0.2 KAS) to the KasGate treasury; no Output 2 at 0%). The merchant receives exactly the invoice
  * amount S in USDC (Base) or USDT (TRC20). KasGate never holds either output.
  */
-import { isEvmAddress, isKaspaTestnetAddress, isTronAddress, isValidSessionId, type Check } from "./kasgate-pay";
+import { isEvmAddress, isKaspaAddressForNetwork, isTronAddress, isValidSessionId, KASGATE_PAY_NETWORK, type Check } from "./kasgate-pay";
+import type { KaspaNetwork } from "./types";
+
+const SC_IS_MAINNET = KASGATE_PAY_NETWORK === "kaspa:mainnet";
+const SC_NET_NAME = SC_IS_MAINNET ? "Kaspa mainnet" : "Kaspa testnet-10";
+const SC_HRP = SC_IS_MAINNET ? "kaspa" : "kaspatest";
+/** A Kaspa address of this deployment's Pay network, lower-cased input expected. */
+function isPayKaspaAddress(value: string, network: KaspaNetwork = KASGATE_PAY_NETWORK): boolean {
+  return isKaspaAddressForNetwork(value, network);
+}
 
 function ok<T>(value: T): Check<T> {
   return { ok: true, value };
@@ -49,7 +58,7 @@ export interface CheckoutRail {
 
 /** Every rail a settlement may carry, including the retired tron:usdt (so historical settlements still display). */
 export const CHECKOUT_RAILS: readonly CheckoutRail[] = [
-  { id: "direct:kas", label: "Direct KAS", short: "KAS", asset: "KAS", chain: "Kaspa testnet-10", stablecoin: false, payoutHint: "kaspatest:… address" },
+  { id: "direct:kas", label: "Direct KAS", short: "KAS", asset: "KAS", chain: SC_NET_NAME, stablecoin: false, payoutHint: SC_HRP + ":… address" },
   { id: "base:usdc", label: "USDC on Base", short: "USDC", asset: "USDC", chain: "Base", stablecoin: true, payoutHint: "0x followed by 40 hex characters" },
   { id: "tron:usdt", label: "USDT on TRC20 (retired)", short: "USDT", asset: "USDT", chain: "TRON (TRC20)", stablecoin: true, payoutHint: "34-character Base58Check T… address" },
 ];
@@ -268,18 +277,24 @@ export function validatePayoutAddress(rail: StablecoinRailName, input: unknown):
 }
 
 export const REFUND_ADDRESS_HELP =
-  "A Kaspa testnet-10 address you own (kaspatest:…). If the swap cannot complete, the provider refunds your KAS here. Never enter a KasGate treasury, exchange deposit or merchant address.";
+  "A " + SC_NET_NAME + " address you own (" + SC_HRP + ":…). If the swap cannot complete, the provider refunds your KAS here. Never enter a KasGate treasury, exchange deposit or merchant address.";
 
 /**
  * The buyer-owned Kaspa refund address (swap/addresses.py validate_refund_address): required, a checksummed
  * kaspatest: address (lower-cased like the gateway), never the KasGate treasury or the swap deposit address.
  */
-export function validateBuyerRefundAddress(input: unknown, opts: { treasuryAddress?: string | null; depositAddress?: string | null } = {}): Check<string> {
-  if (typeof input !== "string" || input.trim() === "") return fail("Enter your own Kaspa testnet-10 refund address.");
+export function validateBuyerRefundAddress(
+  input: unknown,
+  opts: { treasuryAddress?: string | null; depositAddress?: string | null; network?: KaspaNetwork } = {},
+): Check<string> {
+  const network = opts.network ?? KASGATE_PAY_NETWORK;
+  const mainnet = network === "kaspa:mainnet";
+  if (typeof input !== "string" || input.trim() === "") return fail("Enter your own " + (mainnet ? "Kaspa mainnet" : "Kaspa testnet-10") + " refund address.");
   const value = input.trim().toLowerCase();
   if (value.length > 128) return fail("The refund address is too long.");
-  if (value.startsWith("kaspa:")) return fail("Mainnet addresses are not accepted: this checkout runs on Kaspa testnet-10 (kaspatest:…).");
-  if (!isKaspaTestnetAddress(value)) return fail("Enter a valid kaspatest: address (checksum verified).");
+  if (!mainnet && value.startsWith("kaspa:")) return fail("Mainnet addresses are not accepted: this checkout runs on Kaspa testnet-10 (kaspatest:…).");
+  if (mainnet && value.startsWith("kaspatest:")) return fail("Testnet addresses are not accepted: this checkout runs on Kaspa mainnet (kaspa:…).");
+  if (!isPayKaspaAddress(value, network)) return fail("Enter a valid " + (mainnet ? "kaspa:" : "kaspatest:") + " address (checksum verified).");
   if (opts.treasuryAddress && value === opts.treasuryAddress.trim().toLowerCase()) return fail("The refund address must be buyer-owned, never the KasGate treasury.");
   if (opts.depositAddress && value === opts.depositAddress.trim().toLowerCase()) return fail("The refund address must be buyer-owned, never the swap deposit address.");
   return ok(value);
@@ -427,7 +442,7 @@ export function parseStablecoinQuote(raw: unknown): StablecoinQuote | null {
   const t = toSompi(b.total_buyer_sompi);
   if (x === null || f === null || t === null || x <= 0n || x + f !== t) return null;
   if (!isDecimal(b.merchant_payout_usd) || !isDecimal(b.implied_kas_usd) || !isDecimal(b.oracle_kas_usd) || !isNonNegInt(b.spread_bps)) return null;
-  if (typeof b.treasury_address !== "string" || !isKaspaTestnetAddress(b.treasury_address.toLowerCase()) || !isIso(b.valid_until)) return null;
+  if (typeof b.treasury_address !== "string" || !isPayKaspaAddress(b.treasury_address.toLowerCase()) || !isIso(b.valid_until)) return null;
   return {
     provider: b.provider, rail: b.rail, fee_bearer: "buyer", merchant_payout_usd: b.merchant_payout_usd, swap_input_sompi: x, protocol_fee_sompi: f,
     total_buyer_sompi: t, implied_kas_usd: b.implied_kas_usd, oracle_kas_usd: b.oracle_kas_usd, spread_bps: b.spread_bps,
@@ -482,7 +497,7 @@ export function parseStablecoinSettlement(raw: unknown): StablecoinSettlement | 
   if (typeof b.swap_deposit_address !== "string" || typeof b.treasury_address !== "string") return null;
   const deposit = b.swap_deposit_address;
   const treasury = b.treasury_address;
-  if (!isKaspaTestnetAddress(deposit.toLowerCase()) || !isKaspaTestnetAddress(treasury.toLowerCase()) || deposit.toLowerCase() === treasury.toLowerCase()) return null;
+  if (!isPayKaspaAddress(deposit.toLowerCase()) || !isPayKaspaAddress(treasury.toLowerCase()) || deposit.toLowerCase() === treasury.toLowerCase()) return null;
   const x = toSompi(b.swap_input_sompi);
   const f = toSompi(b.protocol_fee_sompi);
   const t = toSompi(b.total_buyer_sompi);
@@ -535,7 +550,7 @@ export function settlementHashes(s: Pick<StablecoinSettlement, "rail" | "buyer_k
     key, label, chain, value, short: value ? shortenHash(value) : "Pending",
   });
   return [
-    row("buyer_kas_txid", "Buyer KAS txid", "Kaspa testnet-10", s.buyer_kas_txid),
+    row("buyer_kas_txid", "Buyer KAS txid", SC_NET_NAME, s.buyer_kas_txid),
     row("swap_order_id", "Swap provider order ID", "", s.swap_order_id),
     row("swap_tx_hash", "Provider deposit (payin) tx", "Kaspa", s.swap_tx_hash),
     row("merchant_stablecoin_tx_hash", "Merchant payout hash", payoutChain, s.merchant_stablecoin_tx_hash),
@@ -546,7 +561,7 @@ export function settlementHashes(s: Pick<StablecoinSettlement, "rail" | "buyer_k
 export const STABLECOIN_ERROR_TEXT: Record<string, string> = {
   stablecoin_settlement_disabled: "Stablecoin settlement is not enabled on this gateway.",
   swap_cap_exceeded: "This checkout would exceed a Beta cap. Pay with Direct KAS or try a smaller amount.",
-  invalid_refund_address: "The refund address was rejected. Use a kaspatest: address you own.",
+  invalid_refund_address: "The refund address was rejected. Use a " + SC_HRP + ": address you own.",
   invalid_payout_address: "The merchant payout address was rejected for this rail.",
   invalid_amount: "The amount was rejected. Enter a positive USD amount such as 49.99.",
   unsupported_rail: "This rail is not supported.",
@@ -567,7 +582,7 @@ export const STABLECOIN_ERROR_TEXT: Record<string, string> = {
   quote_expired: "The fixed-rate quote expired before the payment arrived. Start a new checkout.",
   txid_already_used: "This transaction id was already used for another payment.",
   order_already_settled: "This order was already settled another way.",
-  payment_not_found: "That transaction was not found on Kaspa testnet-10 yet. Check the txid, wait for it to confirm, and try again.",
+  payment_not_found: "That transaction was not found on " + SC_NET_NAME + " yet. Check the txid, wait for it to confirm, and try again.",
   invalid_payment: "That transaction does not pay both outputs exactly as quoted, so it was not accepted.",
   invalid_fee_split: "That transaction does not pay both outputs exactly as quoted, so it was not accepted.",
   invalid_payout: "That transaction does not pay the quoted outputs, so it was not accepted.",

@@ -65,6 +65,7 @@ from app.schemas import (
     HealthStatus,
 )
 from app.security import PrivateRequestPrivacyMiddleware, RateLimited, build_upstream_client, build_webhook_client
+from app.security_headers import SecurityHeadersMiddleware
 from app.swap.runtime import SwapRuntime, start_swap_runtime
 from app.trials import router as trials_router
 from app.webhooks import WebhookDispatcher
@@ -139,8 +140,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     lookup_client = httpx.AsyncClient(timeout=10.0, follow_redirects=False)
     channel_lookup = PublicApiLookup(lookup_client)
     app.state.channel_lookup = channel_lookup
-    # KasGate Pay merchant ops: best-effort payer address of a verified payment (public TN10 REST API, read-only).
-    app.state.pay_payer_lookup = functools.partial(lookup_payer_address, http_client=lookup_client)
+    # KasGate Pay merchant ops: best-effort payer address of a verified payment (the network's public REST API,
+    # read-only).
+    app.state.pay_payer_lookup = functools.partial(
+        lookup_payer_address, http_client=lookup_client, network=settings.kaspa_network
+    )
     channel_watcher: asyncio.Task[None] | None = None
     await kaspa_engine.start()
     # Wave 4C: stablecoin swap router, buyer 2-output verifier, destination-chain payout verifier and the background
@@ -216,6 +220,8 @@ def create_app() -> FastAPI:
         max_age=600,
     )
     app.add_middleware(NoStorePaidMiddleware)
+    # Baseline security headers (nosniff, frame DENY, referrer policy, HSTS over HTTPS / on mainnet) on every response.
+    app.add_middleware(SecurityHeadersMiddleware, kaspa_network=settings.kaspa_network)
     # Outermost: an encrypted request's caller IP is hashed and cleared before any other code or log sees it.
     app.add_middleware(PrivateRequestPrivacyMiddleware)
     app.include_router(api_router)

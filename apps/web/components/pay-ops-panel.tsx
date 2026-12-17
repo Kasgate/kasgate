@@ -2,7 +2,8 @@
 
 import { ChevronDown, ChevronLeft, ChevronRight, Download, ReceiptText, RotateCcw, Search, ShieldCheck, Undo2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { buildItemizedReceipt, isValidOrderRef, rawItemizedReceipt } from "@/lib/kasgate-pay";
+import { buildItemizedReceipt, isValidOrderRef, kaspaPayPrefix, rawItemizedReceipt } from "@/lib/kasgate-pay";
+import { NETWORK_LABEL } from "@/lib/config";
 import {
   dayToIso,
   hasItemizedReceipt,
@@ -319,10 +320,10 @@ function RefundModal({ order, onClose, onCompleted }: { order: PayOrder; onClose
                 value={recipient}
                 onChange={(e) => setRecipient(e.target.value)}
                 aria-invalid={!recipientOk}
-                placeholder={asset === "KAS" ? "kaspatest:…" : "0x… (EVM address)"}
+                placeholder={asset === "KAS" ? kaspaPayPrefix() + "…" : "0x… (EVM address)"}
               />
               <p className={"mt-1 text-xs " + (recipientOk ? "text-zinc-500" : "text-red-400")}>
-                {recipientOk ? "Pre-filled from the captured payer address; edit it if the customer asked for another." : asset === "KAS" ? "Enter a kaspatest: address with a valid checksum." : "Enter an EVM 0x address (Base / BNB)."}
+                {recipientOk ? "Pre-filled from the captured payer address; edit it if the customer asked for another." : asset === "KAS" ? "Enter a " + kaspaPayPrefix() + " address with a valid checksum." : "Enter an EVM 0x address (Base / BNB)."}
               </p>
             </div>
             <div>
@@ -408,7 +409,7 @@ function RefundModal({ order, onClose, onCompleted }: { order: PayOrder; onClose
                   <input type="checkbox" checked={simulate} disabled={sandboxOnly} onChange={(e) => setSimulate(e.target.checked)} data-testid="refund-simulate" /> TN10 sandbox: simulate the payout (no funds move)
                 </label>
               ) : (
-                <p className="text-xs text-zinc-500">Real KAS refunds are proven with the payout tx hash, which the gateway verifies on testnet-10 L1.</p>
+                <p className="text-xs text-zinc-500">Real KAS refunds are proven with the payout tx hash, which the gateway verifies on {NETWORK_LABEL} L1.</p>
               )}
               <div className="flex justify-end">
                 <button type="button" className="btn-primary" disabled={busy} onClick={() => void confirmPayout(step.refund.refund_id)} data-testid="refund-confirm">

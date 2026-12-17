@@ -13,6 +13,7 @@ import httpx
 import pytest
 import pytest_asyncio
 from fastapi import FastAPI
+from kaspa import PrivateKey
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -126,6 +127,7 @@ class FakeChain:
     locked_at_call: list[tuple[bool, bool]] = field(default_factory=list)
     on_call: Callable[[str], Awaitable[None]] | None = None
     redis: Any = None
+    network: str = "kaspa:testnet-10"
 
     async def __call__(
         self,
@@ -156,7 +158,7 @@ class FakeChain:
 
         if self.reason is not None:
             return result(self.reason)
-        assert expected_network == "kaspa:testnet-10"
+        assert expected_network == self.network
         seen = self.accepted.get(txid)
         if seen is None or seen[0] != expected_address:
             return result("tx_not_found")
@@ -203,6 +205,7 @@ class PayHarness:
 
     def use_network(self, network: str) -> None:
         self.app.dependency_overrides[get_pay_network] = lambda: network
+        self.chain.network = network
 
     async def create(self, headers: dict[str, str] | None = None, **overrides: Any) -> dict[str, Any]:
         response = await self.client.post("/v1/pay/sessions", json=session_body(**overrides), headers=headers)
@@ -396,13 +399,107 @@ async def test_config_falls_back_when_oracle_down(pay: PayHarness) -> None:
     assert Decimal(data["kas_usd_rate"]) > 0
 
 
-async def test_every_pay_endpoint_refuses_mainnet(pay: PayHarness) -> None:
+# ---------------------------------------------------------------- kaspa:mainnet (live Pay, sandbox refused)
+
+# v0 (Schnorr) and v1 (ECDSA) mainnet addresses: the merchant's payout address and the buyer's refund address.
+MAINNET_ECDSA_ADDRESS = "kaspa:qypmlhndw5zfe4g2zt4wzfpumn3h6shcf0g6fhjcajnl78s4f7jwczsejhn4fjr"
+MAINNET_REFUND_ADDRESS = PrivateKey("0e" * 32).to_address("mainnet").to_string()
+
+
+async def test_config_on_mainnet_is_live_without_sandbox(pay: PayHarness) -> None:
     pay.use_network("kaspa:mainnet")
-    assert (await pay.client.get("/v1/pay/config")).json()["error"] == "pay_testnet_only"
+    response = await pay.client.get("/v1/pay/config")
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["network"] == "kaspa:mainnet"
+    assert data["sandbox_enabled"] is False
+    assert data["supported_rails"] == ["kas:kaspa", "usdc:base"]
+
+
+async def test_pay_refuses_networks_it_does_not_run_on(pay: PayHarness) -> None:
+    pay.use_network("kaspa:testnet-11")
+    response = await pay.client.get("/v1/pay/config")
+    assert (response.status_code, response.json()["error"]) == (403, "pay_network_unsupported")
     response = await pay.client.post("/v1/pay/sessions", json=session_body())
-    assert (response.status_code, response.json()["error"]) == (403, "pay_testnet_only")
+    assert (response.status_code, response.json()["error"]) == (403, "pay_network_unsupported")
     response = await pay.client.get("/v1/pay/sessions/pay_" + "0" * 32)
-    assert response.status_code == 403
+    assert (response.status_code, response.json()["error"]) == (403, "pay_network_unsupported")
+
+
+@pytest.mark.parametrize("address", [MAINNET_ADDRESS, MAINNET_ECDSA_ADDRESS], ids=["v0-schnorr", "v1-ecdsa"])
+async def test_mainnet_direct_kas_checkout_settles_on_l1(pay: PayHarness, address: str) -> None:
+    pay.use_network("kaspa:mainnet")
+    session = await pay.create(settlement_address=address, customer_refund_address=MAINNET_REFUND_ADDRESS)
+    assert session["network"] == "kaspa:mainnet"
+    assert session["deposit_address"] == address == session["settlement_address"]
+    assert session["customer_refund_address"] == MAINNET_REFUND_ADDRESS
+    assert session["demo"] is False
+    fetched = await pay.client.get(f"/v1/pay/sessions/{session['session_id']}")
+    assert fetched.status_code == 200 and fetched.json()["network"] == "kaspa:mainnet"
+    response = await pay.confirm(session["session_id"], {"txid": pay.pay(session, "mainnet-" + address[-6:])})
+    assert response.status_code == 200, response.text
+    settled = response.json()
+    assert (settled["status"], settled["settlement_kind"]) == ("settled", "l1")
+    assert settled["payout"]["network"] == "kaspa:mainnet"
+    assert (settled["payout"]["router"], settled["payout"]["status"]) == ("direct-kas-l1", "settled_l1")
+    assert pay.chain.calls  # verified on L1 against the mainnet network
+
+
+async def test_mainnet_refuses_cross_network_addresses(pay: PayHarness) -> None:
+    pay.use_network("kaspa:mainnet")
+    response = await pay.client.post("/v1/pay/sessions", json=session_body(settlement_address=MERCHANT_ADDRESS))
+    assert (response.status_code, response.json()["error"]) == (422, "testnet_address_rejected")
+    response = await pay.client.post(
+        "/v1/pay/sessions",
+        json=session_body(settlement_address=MAINNET_ADDRESS, customer_refund_address=OTHER_ADDRESS),
+    )
+    assert (response.status_code, response.json()["error"]) == (422, "invalid_customer_refund_address")
+    assert pay.executions == 0
+
+
+async def test_mainnet_refuses_every_sandbox_path(pay: PayHarness) -> None:
+    pay.use_network("kaspa:mainnet")
+    response = await pay.client.post(
+        "/v1/pay/sessions", json=session_body(settlement_address=MAINNET_ADDRESS, demo=True, amount_usd="1.00")
+    )
+    assert (response.status_code, response.json()["error"]) == (403, "sandbox_forbidden")
+    response = await pay.client.post(
+        "/v1/pay/sessions",
+        json=session_body(settlement_asset="USDC", settlement_chain="base", settlement_address=EVM_ADDRESS, demo=True),
+    )
+    assert (response.status_code, response.json()["error"]) == (403, "sandbox_forbidden")
+    live = await pay.create(settlement_address=MAINNET_ADDRESS)
+    response = await pay.confirm(live["session_id"], {"sandbox_simulate": True})
+    assert (response.status_code, response.json()["error"]) == (403, "sandbox_simulate_forbidden")
+    assert pay.executions == 0
+    assert pay.chain.calls == []
+
+
+async def test_mainnet_live_usdc_base_needs_a_mainnet_refund_address(pay: PayHarness) -> None:
+    pay.use_network("kaspa:mainnet")
+    response = await pay.client.post(
+        "/v1/pay/sessions",
+        json=session_body(
+            settlement_asset="USDC",
+            settlement_chain="base",
+            settlement_address=EVM_ADDRESS,
+            customer_refund_address=OTHER_ADDRESS,
+        ),
+    )
+    assert (response.status_code, response.json()["error"]) == (422, "invalid_customer_refund_address")
+
+
+async def test_tn10_pay_behaviour_is_unchanged(pay: PayHarness) -> None:
+    data = (await pay.client.get("/v1/pay/config")).json()
+    assert (data["network"], data["sandbox_enabled"]) == ("kaspa:testnet-10", True)
+    response = await pay.client.post("/v1/pay/sessions", json=session_body(settlement_address=MAINNET_ADDRESS))
+    assert (response.status_code, response.json()["error"]) == (422, "mainnet_address_rejected")
+    response = await pay.client.post("/v1/pay/sessions", json=session_body(settlement_address=MAINNET_ECDSA_ADDRESS))
+    assert (response.status_code, response.json()["error"]) == (422, "mainnet_address_rejected")
+    demo = await pay.create(demo=True, amount_usd="1.00")
+    assert demo["network"] == "kaspa:testnet-10" and demo["deposit_address"].startswith("kaspatest:")
+    response = await pay.confirm(demo["session_id"], {"sandbox_simulate": True})
+    assert response.status_code == 200 and response.json()["settlement_kind"] == "sandbox_simulated"
 
 
 # ---------------------------------------------------------------- sessions
@@ -1154,7 +1251,7 @@ def _result(**overrides: Any) -> FakeVerification:
         ({"verified": False, "reason": "tx_not_found"}, 402, "l1_payment_not_found"),
         ({"verified": False, "reason": "wrong_recipient"}, 402, "l1_payment_not_found"),
         ({"verified": False, "reason": "underpaid"}, 402, "l1_underpaid"),
-        ({"verified": False, "reason": "network_mismatch"}, 403, "pay_testnet_only"),
+        ({"verified": False, "reason": "network_mismatch"}, 403, "pay_network_mismatch"),
         ({"verified": False, "reason": "invalid_txid"}, 402, "l1_verification_failed"),
         ({"expected_address": OTHER_ADDRESS}, 402, "l1_payment_not_found"),
         ({"confirmations_or_accepted": False}, 402, "l1_payment_not_found"),
@@ -1304,8 +1401,9 @@ async def test_sandbox_simulate_is_forbidden_on_mainnet(pay: PayHarness) -> None
     pay.use_network("kaspa:mainnet")
     response = await pay.confirm(session["session_id"], {"sandbox_simulate": True})
     assert (response.status_code, response.json()["error"]) == (403, "sandbox_simulate_forbidden")
+    # A TN10 session can never settle on another network (and vice versa).
     response = await pay.confirm(session["session_id"], {"txid": pay.pay(session, "mainnet")})
-    assert (response.status_code, response.json()["error"]) == (403, "pay_testnet_only")
+    assert (response.status_code, response.json()["error"]) == (403, "pay_network_mismatch")
     assert pay.executions == 0
     assert pay.chain.calls == []
 
@@ -1332,9 +1430,21 @@ async def test_sandbox_bridge_router_refuses_mainnet() -> None:
         await SandboxStablecoinBridgeRouter().execute(_evidence("USDC", "base", network="kaspa:mainnet"))
 
 
-async def test_direct_kas_router_refuses_mainnet() -> None:
-    with pytest.raises(PayoutNetworkError):
-        await DirectKasPayoutRouter().execute(_evidence("KAS", "kaspa", network="kaspa:mainnet", txid=_tx("m")))
+async def test_direct_kas_router_settles_l1_on_mainnet() -> None:
+    record = await DirectKasPayoutRouter().execute(_evidence("KAS", "kaspa", network="kaspa:mainnet", txid=_tx("m")))
+    assert (record.network, record.status, record.payout_tx_ref) == ("kaspa:mainnet", "settled_l1", _tx("m"))
+
+
+async def test_direct_kas_router_refuses_a_simulation_on_mainnet() -> None:
+    with pytest.raises(PayoutNetworkError) as caught:
+        await DirectKasPayoutRouter().execute(_evidence("KAS", "kaspa", network="kaspa:mainnet"))
+    assert caught.value.code == "pay_testnet_only"
+
+
+async def test_direct_kas_router_refuses_unknown_networks() -> None:
+    with pytest.raises(PayoutNetworkError) as caught:
+        await DirectKasPayoutRouter().execute(_evidence("KAS", "kaspa", network="kaspa:testnet-11", txid=_tx("x")))
+    assert caught.value.code == "pay_network_unsupported"
 
 
 async def test_routers_refuse_rails_they_do_not_own() -> None:

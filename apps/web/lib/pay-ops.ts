@@ -5,7 +5,8 @@
  */
 import {
   isEvmAddress,
-  isKaspaTestnetAddress,
+  isKaspaPayAddress,
+  kaspaPayPrefix,
   isValidOrderRef,
   isValidSessionId,
   RECONCILIATION_STATUSES,
@@ -158,10 +159,10 @@ export function isValidTimestampParam(value: unknown): value is string {
   return probe.getUTCFullYear() === y && probe.getUTCMonth() === m - 1 && probe.getUTCDate() === d;
 }
 
-/** Recipient address format for a refund asset (gateway validation): kaspatest: for KAS; an EVM 0x address for USDC / USDT. */
+/** Recipient address format for a refund asset (gateway validation): a Kaspa address of the Pay network (kaspa: / kaspatest:) for KAS; an EVM 0x address for USDC / USDT. */
 export function isRefundRecipient(asset: RefundAsset, value: unknown): value is string {
   if (typeof value !== "string" || value === "" || value.length > 100 || value !== value.trim()) return false;
-  if (asset === "KAS") return isKaspaTestnetAddress(value);
+  if (asset === "KAS") return isKaspaPayAddress(value);
   return isEvmAddress(value);
 }
 
@@ -200,7 +201,7 @@ export function checkRefundRequest(body: unknown): Check<CreatePayRefundRequest>
   }
   if (b.recipient_address !== undefined && b.recipient_address !== null && b.recipient_address !== "") {
     if (!isRefundRecipient(b.asset, b.recipient_address)) {
-      return fail(b.asset === "KAS" ? "recipient_address: a kaspatest: address with a valid checksum." : "recipient_address: an EVM 0x address for " + b.asset + " on base or bnb.");
+      return fail(b.asset === "KAS" ? "recipient_address: a " + kaspaPayPrefix() + " address with a valid checksum." : "recipient_address: an EVM 0x address for " + b.asset + " on base or bnb.");
     }
     out.recipient_address = b.recipient_address;
   }
@@ -337,7 +338,7 @@ export function hasItemizedReceipt(order: Pick<PayOrder, "status" | "kas_tx_id">
  */
 export function safePayoutUri(value: unknown): string | null {
   if (typeof value !== "string" || value.length > 512 || /[\s\u0000-\u001f\u007f<>"'`\\]/.test(value)) return null;
-  if (/^kaspatest:[a-z0-9]+(?:\?.*)?$/.test(value)) return value;
+  if (value.startsWith(kaspaPayPrefix()) && /^kaspa(?:test)?:[a-z0-9]+(?:\?.*)?$/.test(value)) return value;
   if (/^(?:usdc|usdt):(?:base|bnb):0x[0-9a-fA-F]{40}(?:\?.*)?$/.test(value)) return value;
   return null;
 }

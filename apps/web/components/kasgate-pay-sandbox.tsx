@@ -17,6 +17,7 @@ import {
   ITEMIZED_RECEIPT_SCHEME,
   type ItemizedReceiptView,
   KASGATE_PAY_DEMO_RECEIPT_EVENT,
+  KASGATE_PAY_NETWORK,
   KASGATE_PAY_ITEMIZED_RECEIPT_EVENT,
   KASGATE_PAY_RECEIPT_EVENT,
   MAX_MERCHANT_CHARS,
@@ -51,7 +52,7 @@ function asItemizedReceipt(value: unknown): ItemizedReceiptView | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const r = value as Record<string, unknown>;
   const strings = ["session_id", "gross_usd", "kas_amount", "kas_usd_rate", "platform_fee_kas", "net_settlement_kas", "settlement_asset", "settlement_chain"];
-  if (r.scheme !== ITEMIZED_RECEIPT_SCHEME || r.network !== "kaspa:testnet-10" || !strings.every((k) => typeof r[k] === "string")) return null;
+  if (r.scheme !== ITEMIZED_RECEIPT_SCHEME || r.network !== KASGATE_PAY_NETWORK || !strings.every((k) => typeof r[k] === "string")) return null;
   if (!Array.isArray(r.line_items) || !r.proof || typeof r.proof !== "object") return null;
   return value as ItemizedReceiptView;
 }
