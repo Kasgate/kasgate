@@ -38,7 +38,8 @@ export function netlocOf(url: string): string | null {
 export const EXPECTED_AUTH_DOMAIN: string | null = netlocOf(GATEWAY_PUBLIC_URL);
 
 export const SOMPI_PER_KAS = 100_000_000n;
-export const PLATFORM_FEE_BPS = 150n;
+/** HTTP 402 platform fee, fee version 2 (1.0 %): what current SDKs pay (the legacy 1.5 % v1 fallback retires 2026-12-31). */
+export const PLATFORM_FEE_BPS = 100n;
 export const BPS_DENOMINATOR = 10_000n;
 /** Largest total price whose decimal string still fits SompiStr (max 18 digits, CONTRACT v2). */
 export const MAX_SOMPI = 999_999_999_999_999_999n;

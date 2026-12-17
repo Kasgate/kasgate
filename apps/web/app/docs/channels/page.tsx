@@ -43,7 +43,7 @@ export default function ChannelsDocsPage() {
       <ul className="mt-3 list-disc space-y-3 pl-5 text-sm text-zinc-400">
         <li>Channels are off by default. Turn them on for each endpoint where you want them. Only endpoints with a fixed KAS price can use channels.</li>
         <li>
-          You can close a channel once at least 0.4 KAS has been paid through it. Below that, a close can&apos;t pay out, and if the buyer refunds after the timeout, those payments
+          You can close a channel once at least 0.41 KAS (the minimum channel close) has been paid through it. Below that, a close can&apos;t pay out, and if the buyer refunds after the timeout, those payments
           are lost.
         </li>
         <li>Close before the close-by time shown in your dashboard. After the timeout, the buyer can refund the full deposit.</li>

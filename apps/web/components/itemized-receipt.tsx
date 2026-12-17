@@ -88,7 +88,7 @@ export function ItemizedReceipt({ receipt, raw, title = "Itemized receipt", test
         <Row label="Gross" value={"$" + receipt.gross_usd + " USD"} />
         <Row label="Paid in KAS" value={receipt.kas_amount + " KAS"} />
         <Row label="Spot rate" value={"1 KAS = $" + receipt.kas_usd_rate.replace(/(\.\d*?[1-9])0+$|\.0+$/, "$1")} />
-        <Row label="Platform fee (max of 1.5% or 0.2 KAS)" value={receipt.platform_fee_kas + " KAS"} />
+        <Row label="Platform fee" value={receipt.platform_fee_kas + " KAS"} />
         <Row label="Net settlement" value={receipt.net_settlement_kas + " KAS"} />
         <Row label="L1 kas_tx_id" value={receipt.kas_tx_id ?? "—"} mono />
         <Row label={"Settlement hash" + (receipt.settlement_asset ? " (" + receipt.settlement_asset + " " + receipt.settlement_chain + ")" : "")} value={receipt.settlement_tx_hash ?? "—"} mono />

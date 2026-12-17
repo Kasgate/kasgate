@@ -118,7 +118,7 @@ function PricingRules({ floor }: { floor: bigint | null }) {
         <li>
           F is the gateway&apos;s <code className="font-mono">min_output_sompi</code> (live pricing is unavailable right now; the onboarding form shows it).
         </li>
-        <li>Platform fee = max(ceil(price × 150 / 10,000), F): 1.5% with a flat minimum of F.</li>
+        <li>Platform fee = max(ceil(price × 100 / 10,000), F): 1.0% with a flat minimum of F.</li>
         <li>Minimum endpoint price = 3F, because the merchant output must be at least 2F.</li>
       </ul>
     );
@@ -129,7 +129,7 @@ function PricingRules({ floor }: { floor: bigint | null }) {
         F = <code className="font-mono">min_output_sompi</code> = {formatSompi(floor)} sompi ({formatKas(floor)} KAS).
       </li>
       <li>
-        Platform fee = max(ceil(price × 150 / 10,000), F): a flat {formatKas(floor)} KAS on prices up to {formatKas(flatFeeMaxPriceSompi(floor))} KAS, 1.5% above that.
+        Platform fee = max(ceil(price × 100 / 10,000), F): a flat {formatKas(floor)} KAS on prices up to {formatKas(flatFeeMaxPriceSompi(floor))} KAS, 1.0% above that.
       </li>
       <li>
         Minimum endpoint price = 3F = {formatSompi(minPriceSompi(floor))} sompi ({formatKas(minPriceSompi(floor))} KAS), because the merchant output must be at least 2F ={" "}

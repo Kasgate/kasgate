@@ -11,7 +11,7 @@ Auth (CONTRACT v2.2):
 - The cookie `kg_session` (httpOnly, SameSite=Lax, Secure unless `KASGATE_COOKIE_SECURE=false`) only ever holds a `kgs_` session token, with Max-Age from the gateway `expires_at`. A `kg_` API key is never stored in a cookie. Route handlers call the gateway with `Authorization: Bearer <kgs_ token>`.
 - Register and rotate-key return `api_key` + `session_token` + `expires_at`. The session token goes into the cookie; the `api_key` is returned in that one response body, shown once in a confirm-to-continue panel and kept only in React state.
 
-Pricing (CONTRACT v2.1 + v2.3): never hardcoded. `GET /api/pricing` reads `min_output_sompi` (F) from the gateway `/v1/directory` manifest. `lib/sompi.ts`: `feeSompi(price, F) = max(ceil(price*150/10000), F)`, merchant = price - fee, `minPriceSompi(F) = 3F` (treasury output >= F, merchant output >= 2F so a change output still fits the storage-mass limit). The same helpers drive the live split preview, the form validation and the `app/api/endpoints*` handlers. Below the flat-fee threshold (`floor(F*10000/150)`) the UI shows the flat fee instead of 1.5%.
+Pricing (CONTRACT v2.1 + v2.3): never hardcoded. `GET /api/pricing` reads `min_output_sompi` (F) from the gateway `/v1/directory` manifest. `lib/sompi.ts`: `feeSompi(price, F) = max(ceil(price*100/10000), F)` (fee version 2, 1.0 %), merchant = price - fee, `minPriceSompi(F) = 3F` (treasury output >= F, merchant output >= 2F so a change output still fits the storage-mass limit). The same helpers drive the live split preview, the form validation and the `app/api/endpoints*` handlers. Below the flat-fee threshold (`floor(F*10000/150)`) the UI shows the flat fee instead of 1.5%.
 
 ## Sign-out (CONTRACT v2.4)
 

@@ -12,7 +12,7 @@ const SOCIAL_DESCRIPTION = "Pay-per-call APIs on Kaspa. HTTP 402, settled in sec
 export const metadata: Metadata = {
   title: { default: "KasGate — monetize any API with Kaspa", template: "%s · KasGate" },
   description:
-    "Put any HTTP API behind a non-custodial Kaspa paywall in 60 seconds. x402-style pay-per-call, 1.5% fee (small flat minimum on low prices), zero code.",
+    "Put any HTTP API behind a non-custodial Kaspa paywall in 60 seconds. x402-style pay-per-call, 1.0% fee (small flat minimum on low prices), zero code.",
   applicationName: "KasGate",
   metadataBase: new URL(SITE_URL),
   openGraph: {

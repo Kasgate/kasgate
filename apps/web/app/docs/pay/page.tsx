@@ -380,7 +380,7 @@ export default function KasGatePayDocsPage() {
       <h2 className="mt-12 text-xl font-semibold text-zinc-50">Itemized cryptographic receipts</h2>
       <p className="mb-3 mt-2 text-sm text-zinc-400">
         When a checkout settles, the sheet renders an itemized receipt with Copy JSON and Download JSON buttons: <code className="font-mono text-zinc-300">receipt_id</code>, order and invoice ids,
-        line items, gross USD, the KAS amount and spot rate, the platform fee (the larger of 1.5% or 0.2 KAS), net settlement, the L1 <code className="font-mono text-zinc-300">kas_tx_id</code>,
+        line items, gross USD, the KAS amount and spot rate, the platform fee (the larger of 0.75% or 0.2 KAS; 0% during the testnet-10 launch), net settlement, the L1 <code className="font-mono text-zinc-300">kas_tx_id</code>,
         the settlement hash (with a <code className="font-mono text-zinc-300">tn10_sandbox</code> badge for simulated settlements) and the signature proof from the gateway-signed
         kasgate-receipt-v1. The same object is dispatched as <code className="font-mono text-zinc-300">kasgate-pay:itemized-receipt</code>. As with every receipt, verify it on your server
         before fulfilling.

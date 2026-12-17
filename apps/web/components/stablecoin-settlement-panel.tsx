@@ -354,6 +354,7 @@ export function StablecoinSettlementPanel({ onUnauthorized }: { onUnauthorized: 
                 asset={settlement ? getCheckoutRail(settlement.rail).asset : railInfo.asset}
                 feeBps={config?.platform_fee_bps}
                 feeMinSompi={config?.platform_fee_min_sompi}
+                spreadBps={quote?.spread_bps}
               />
             ) : (
               <p className="rounded-lg border border-dashed border-zinc-800 p-4 text-sm text-zinc-500">

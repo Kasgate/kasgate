@@ -22,6 +22,8 @@ import {
   parseStablecoinSettlement,
   protocolFeeSompi,
   settlementHashes,
+  swapSpreadSompi,
+  SWAP_SPREAD_BUFFER_BPS,
   stablecoinErrorText,
   STABLECOIN_ERROR_TEXT,
   SWAP_STATUSES,
@@ -29,7 +31,10 @@ import {
   twoOutputBreakdown,
   validateBuyerRefundAddress,
   validatePayoutAddress,
+  feeRuleText,
 } from "./kasgate-pay-stablecoin.ts";
+import { platformFeeSompi } from "./kasgate-pay.ts";
+import { closableFromLabel } from "./channels.ts";
 import {
   STABLECOIN_CONFIG_CORS,
   stablecoinConfig,
@@ -817,4 +822,39 @@ test("M1 docs/snippet: data-stablecoin-endpoint is validated and emitted by the 
   assert.ok(!buildEmbedSnippet(base).includes("data-stablecoin-endpoint"));
   assert.ok(buildEmbedSnippet({ ...base, stablecoinEndpoint: "https://shop.example/sc" }).includes('data-stablecoin-endpoint="https://shop.example/sc" async>'));
   assert.ok(!buildEmbedSnippet({ ...base, stablecoinEndpoint: "javascript:alert(1)" }).includes("data-stablecoin-endpoint"));
+});
+
+// ---------------------------------------------------------------- fee schedule v2
+
+test("fee schedule v2: Pay 0.75 % default, 0 bps launch tier has no fee and no Output 2", () => {
+  assert.equal(protocolFeeSompi(10_000_000_000n), 75_000_000n);
+  assert.equal(protocolFeeSompi(1_000_000_000n), 20_000_000n);
+  assert.equal(protocolFeeSompi(10_000_000_000n, 0), 0n);
+  assert.equal(platformFeeSompi(10_000_000_000n), 75_000_000n);
+  assert.equal(platformFeeSompi(10_000_000_000n, 0n), 0n);
+  assert.equal(feeRuleText(), "max(0.75%, 0.2 KAS)");
+  assert.equal(feeRuleText(0), "0% (launch tier, no fee output)");
+  const zero = twoOutputBreakdown(X, 0n, X, 0);
+  assert.ok(zero && zero.consistent && zero.protocolFeeSompi === 0n);
+  assert.equal(swapSpreadSompi(10_000_000_000n, 50), 50_000_000n);
+  assert.equal(SWAP_SPREAD_BUFFER_BPS, 200);
+  assert.equal(closableFromLabel(41_000_000n), "closable from 0.41 KAS");
+});
+
+test("fee schedule v2: a zero-fee settlement has exactly one output (library and auto.js agree)", () => {
+  const single = settlement({
+    protocol_fee_sompi: 0, total_buyer_sompi: Number(X),
+    outputs: [{ role: "swap_deposit", address: DEPOSIT, amount_sompi: Number(X) }],
+  });
+  assert.ok(parseStablecoinSettlement(single));
+  // A zero fee with a stray second output, or a positive fee with one output, is refused.
+  assert.equal(parseStablecoinSettlement(settlement({ protocol_fee_sompi: 0, total_buyer_sompi: Number(X) })), null);
+  assert.equal(parseStablecoinSettlement(settlement({ outputs: [settlement().outputs[0]] })), null);
+  const { api } = loadAutoJs(() => [404, {}]);
+  assert.ok(api.checkStablecoinSettlement(single, { sessionId: SID, rail: "base:usdc" }));
+  assert.equal(api.checkStablecoinSettlement(settlement({ protocol_fee_sompi: 0, total_buyer_sompi: Number(X) }), {}), null);
+  assert.equal(api.checkStablecoinSettlement(settlement({ outputs: [settlement().outputs[0]] }), {}), null);
+  assert.equal(api.stablecoinFeeSompi(String(X), 0), "0");
+  assert.equal(api.stablecoinFeeSompi("10000000000", 75), "75000000");
+  api.close();
 });
