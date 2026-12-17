@@ -8,7 +8,9 @@ import {
   MAINNET_BETA_RAILS_TEXT,
   OFFERED_SETTLEMENT_RAILS,
   RAIL_PICKER_RAILS,
+  KUSDT_TILE,
   checkCreateSessionRequest,
+  isKusdtIdentifier,
   getRail,
   isComingSoonRail,
   railLaunchStatus,
@@ -201,7 +203,7 @@ test("auto.js checkout: Direct KAS and USDC on Base selectable; three coming-soo
   const root = sheetOf(body);
   const group = findAll(root, (n) => n.hasAttribute("data-kasgate-rail-selector"))[0];
   const buttons = findAll(group, (n) => n.hasAttribute("data-kasgate-rail"));
-  assert.deepEqual(buttons.map((b) => b.getAttribute("data-kasgate-rail")), ["direct:kas", "base:usdc", ...SOON_IDS]);
+  assert.deepEqual(buttons.map((b) => b.getAttribute("data-kasgate-rail")), ["direct:kas", "base:usdc", ...SOON_IDS, "kusdt:kaspa"]);
   for (const id of ["direct:kas", "base:usdc"]) {
     const b = railBtn(root, id);
     assert.equal(b.hasAttribute("disabled"), false, id);
@@ -302,4 +304,72 @@ test("homepage and nav use the approved layout copy", () => {
   assert.ok(src("components/site-chrome.tsx").includes("Get Started"));
   const dash = src("components/dashboard-client.tsx");
   assert.ok(dash.includes("data-dashboard-nav") && dash.includes("lg:flex-col"));
+});
+
+test("auto.js checkout: the kUSDT tile is disabled, and an embed naming kUSDT is refused, never swapped", async () => {
+  const { api, body } = loadAutoJs((path) => (path === "/api/pay/config" ? [200, PAY_CONFIG] : [404, {}]));
+  api.openCheckout({ amount: "49.99", item: "Hoodie" });
+  await sleep(30);
+  const k = railBtn(sheetOf(body), "kusdt:kaspa");
+  assert.ok(k, "kUSDT tile rendered");
+  assert.equal(k.hasAttribute("disabled"), true);
+  assert.equal(k.getAttribute("aria-disabled"), "true");
+  assert.equal(k.getAttribute("data-kasgate-rail-status"), "coming_soon");
+  assert.ok(k.textContent.includes("kUSDT on Kaspa L1 \u00b7 Coming soon (experimental)"), k.textContent);
+  assert.ok(k.textContent.includes("Bridged USDT on Kaspa via Trestly. Under evaluation and not yet selectable."));
+  api.close();
+  for (const settlement of ["kusdt:kaspa", " KASPA:KUSDT", "KUSDT"]) {
+    const t = loadAutoJs((path) => (path === "/api/pay/config" ? [200, PAY_CONFIG] : [404, {}]), { "data-settlement": settlement });
+    t.api.openCheckout({ amount: "49.99", item: "Hoodie" });
+    await sleep(30);
+    const status = findAll(sheetOf(t.body), (n) => n.hasAttribute("data-kasgate-status"))[0];
+    const text = status ? status.textContent : findAll(sheetOf(t.body), (n) => /coming soon\./.test(n._text || "")).map((n) => n._text).join(" |");
+    assert.match(text, /kUSDT on Kaspa L1 is coming soon\. This merchant must use Direct KAS or USDC on Base\./, settlement);
+    assert.equal(t.calls.filter((c) => c.path === "/api/pay/sessions").length, 0, settlement);
+    t.api.close();
+  }
+});
+
+// ---------------------------------------------------------------- kUSDT on Kaspa L1 (experimental, coming soon)
+const KUSDT_VARIANTS = [
+  ["KUSDT", "kaspa"],
+  ["kusdt", "KASPA"],
+  [" kaspa ", "kusdt"],
+  ["KASPA", " KUSDT "],
+  ["kusdt", "kaspa"],
+  ["KUSDT", "kaspa "],
+];
+
+test("kUSDT: new checkout sessions naming kUSDT are refused as coming soon (422 unsupported_rail)", () => {
+  const base = { merchant_id: "demo-store", amount_usd: "29.00", demo: true, settlement_address: getRail("kas:kaspa").sampleAddress };
+  for (const [settlement_asset, settlement_chain] of KUSDT_VARIANTS) {
+    const r = checkCreateSessionRequest({ ...base, settlement_asset, settlement_chain });
+    assert.equal(r.ok, false, settlement_asset + ":" + settlement_chain);
+    assert.equal(r.code, "unsupported_rail");
+    assert.match(r.error, /kusdt:kaspa \(kUSDT on Kaspa L1\) is coming soon; use kas:kaspa \(Direct KAS\) or usdc:base\./);
+  }
+  for (const id of ["kusdt:kaspa", " KASPA:KUSDT", "kusdt "]) assert.equal(isKusdtIdentifier(id), true, id);
+  assert.equal(isKusdtIdentifier("usdt:kaspa"), false);
+  const live = checkCreateSessionRequest({ ...base, settlement_asset: "USDC", settlement_chain: "base", settlement_address: getRail("usdc:base").sampleAddress });
+  assert.equal(live.ok, true);
+});
+
+test("kUSDT: disabled experimental tile is rendered after the coming-soon USDT rails everywhere", () => {
+  assert.equal(KUSDT_TILE.title, "kUSDT on Kaspa L1 \u00b7 Coming soon (experimental)");
+  assert.equal(KUSDT_TILE.sub, "Bridged USDT on Kaspa via Trestly. Under evaluation and not yet selectable.");
+  for (const file of ["components/kasgate-pay-sandbox.tsx", "components/stablecoin-settlement-panel.tsx", "app/docs/pay/page.tsx"]) {
+    const text = src(file);
+    assert.match(text, /KUSDT_TILE/, file);
+    assert.match(text, /data-rail(-row)?=\{KUSDT_TILE\.id\}/, file);
+    assert.ok(!/audit|Tether|\bdate\b/i.test(KUSDT_TILE.title + KUSDT_TILE.sub), "no audit, issuer or date claims");
+  }
+  for (const file of ["components/kasgate-pay-sandbox.tsx", "components/stablecoin-settlement-panel.tsx"]) {
+    const text = src(file);
+    const tile = text.slice(text.indexOf("data-rail={KUSDT_TILE.id}"));
+    assert.match(text.slice(0, text.indexOf("data-rail={KUSDT_TILE.id}")), /COMING_SOON|isComingSoonRail/, file + " comes after coming-soon rails");
+    assert.match(tile.slice(0, 400), /disabled/, file);
+  }
+  const auto = KASGATE_PAY_AUTO_JS;
+  assert.ok(auto.includes("kUSDT on Kaspa L1 \\u00b7 Coming soon (experimental)") || auto.includes("kUSDT on Kaspa L1 \u00b7 Coming soon (experimental)"));
+  assert.ok(auto.includes("Bridged USDT on Kaspa via Trestly. Under evaluation and not yet selectable."));
 });

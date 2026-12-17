@@ -60,6 +60,9 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
   // Rail ids are matched case- and whitespace-insensitively (" USDT:BNB " is usdt:bnb), so a coming-soon rail is never missed.
   function railNorm(id) { return typeof id === "string" ? id.trim().toLowerCase() : id; }
   function isComingSoonSettlement(id) { return typeof id === "string" && COMING_SOON_SETTLEMENTS.indexOf(railNorm(id)) >= 0; }
+  // kUSDT on Kaspa L1: disabled experimental tile; an embed naming it is refused as coming soon, never swapped.
+  var KUSDT_IDS = ["kusdt:kaspa", "kaspa:kusdt", "kusdt"];
+  function isKusdtSettlement(id) { return typeof id === "string" && KUSDT_IDS.indexOf(railNorm(id)) >= 0; }
   var SWAP_STATUSES = ["created", "waiting", "confirming", "exchanging", "sending", "finished", "failed", "refunded", "expired"];
   var SWAP_STEPS = ["Waiting for payment", "Confirming on Kaspa", "Exchanging", "Sending payout", "Finished"];
   var HOLD_STATUSES = ["verifying", "hold"];
@@ -576,8 +579,8 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
   var config = {
     legalBase: resolveLegalBase(),
     merchant: clip(attr("data-merchant") || (document.title || "Merchant"), 80) || "Merchant",
-    settlement: isOfferedRail(railNorm(attr("data-settlement"))) ? railNorm(attr("data-settlement")) : "usdc:base",
-    settlementComingSoon: isComingSoonSettlement(attr("data-settlement")),
+    settlement: isOfferedRail(railNorm(attr("data-settlement"))) ? railNorm(attr("data-settlement")) : isKusdtSettlement(attr("data-settlement")) ? "kusdt:kaspa" : "usdc:base",
+    settlementComingSoon: isComingSoonSettlement(attr("data-settlement")) || isKusdtSettlement(attr("data-settlement")),
     address: (attr("data-address") || "").trim(),
     merchantId: "",
     demo: attr("data-demo") === "true",
@@ -1113,8 +1116,8 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     var price = parsePrice(opts.amount !== undefined ? opts.amount : opts.price);
     if (!price) throw new Error("KasGate Pay: invalid USD amount");
     var requestedRail = railNorm(opts.settlement);
-    var railId = isOfferedRail(requestedRail) ? requestedRail : config.settlement;
-    var railComingSoon = isComingSoonSettlement(railId);
+    var railId = isOfferedRail(requestedRail) ? requestedRail : isKusdtSettlement(requestedRail) ? "kusdt:kaspa" : config.settlement;
+    var railComingSoon = isComingSoonSettlement(railId) || railId === "kusdt:kaspa";
     var address = typeof opts.address === "string" && opts.address.trim() ? opts.address.trim() : config.address;
     var merchant = clip(typeof opts.merchant === "string" && opts.merchant ? opts.merchant : config.merchant, 80) || "Merchant";
     var merchantId = typeof opts.merchantId === "string" && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(opts.merchantId) ? opts.merchantId
@@ -1148,7 +1151,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
       prevOverflow: document.documentElement.style.overflow, returnFocus: document.activeElement, onKey: null
     };
     sheet = st;
-    var rail = RAILS[railId];
+    var rail = RAILS[railId] || (railId === "kusdt:kaspa" ? { label: "kUSDT on Kaspa L1", badge: "kUSDT on Kaspa L1", format: "kaspatest", direct: false } : undefined);
 
     var closeBtn = h("button", { className: "close", type: "button", "aria-label": "Close KasGate Pay", text: "\u00d7", onclick: closeCheckout });
     var modeBadge = h("span", { className: "badge tn", text: "Testnet-10" });
@@ -1404,6 +1407,15 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
         railGroup.appendChild(b);
       })(COMING_SOON_RAILS[ci]);
     }
+    (function () {
+      var k = h("button", { type: "button", role: "radio", "aria-checked": "false", "aria-disabled": "true", disabled: "disabled", "data-kasgate-rail": "kusdt:kaspa", "data-kasgate-rail-status": "coming_soon", title: "kUSDT on Kaspa L1 \u00b7 Coming soon (experimental). Bridged USDT on Kaspa via Trestly. Under evaluation and not yet selectable." }, [
+        h("span", { className: "segt", text: "kUSDT on Kaspa L1 \u00b7 Coming soon (experimental)" }),
+        h("span", { className: "segs", text: "Bridged USDT on Kaspa via Trestly. Under evaluation and not yet selectable." })
+      ]);
+      k.style.gridColumn = "1 / -1";
+      railBtns["kusdt:kaspa"] = k;
+      railGroup.appendChild(k);
+    })();
     var railNote = h("div", { className: "msg note", role: "status", "data-kasgate-rail-note": "" });
     var railCard = h("div", { className: "card", "data-kasgate-rail-card": "" }, [
       h("div", { className: "k", style: "font-size:13px;margin-bottom:8px", text: "Pay with" }),
@@ -2215,7 +2227,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     renderFeeTitle();
     if (railComingSoon) {
       kasEl.textContent = "Checkout unavailable";
-      setStatus(rail.label + " is coming soon. This merchant must use Direct KAS or USDC on Base.", "err");
+      setStatus((railId === "kusdt:kaspa" ? "kUSDT on Kaspa L1" : rail.label) + " is coming soon. This merchant must use Direct KAS or USDC on Base.", "err");
       depositEl.textContent = "\u2014";
       railCard.setAttribute("hidden", "hidden");
       return { close: closeCheckout };
@@ -2284,7 +2296,8 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     }
     if (typeof next.merchantId === "string" && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(next.merchantId)) config.merchantId = next.merchantId;
     var nextRail = railNorm(next.settlement);
-    if (isOfferedRail(nextRail)) { config.settlement = nextRail; config.settlementComingSoon = isComingSoonSettlement(nextRail); }
+    if (isKusdtSettlement(nextRail)) { config.settlement = "kusdt:kaspa"; config.settlementComingSoon = true; }
+    else if (isOfferedRail(nextRail)) { config.settlement = nextRail; config.settlementComingSoon = isComingSoonSettlement(nextRail); }
     if (typeof next.address === "string") config.address = next.address.trim();
     if (typeof next.demo === "boolean") config.demo = next.demo;
     if (typeof next.orderId === "string") config.orderId = orderRef(next.orderId);

@@ -163,6 +163,26 @@ export const OFFERED_SETTLEMENT_RAILS: readonly SettlementRail[] = SETTLEMENT_RA
  */
 export const COMING_SOON_RAIL_IDS: readonly SettlementRailId[] = ["usdt:bnb", "usdt:base", "usdt:solana"];
 export const COMING_SOON_LABEL = "Coming soon";
+/**
+ * kUSDT on Kaspa L1 (bridged USDT on Kaspa via Trestly): a disabled, experimental payout tile shown after the
+ * coming-soon USDT rails. It is never selectable, and new checkouts that name it are refused as coming soon.
+ */
+export const KUSDT_TILE = {
+  id: "kusdt:kaspa",
+  label: "kUSDT on Kaspa L1",
+  status: "Coming soon (experimental)",
+  title: "kUSDT on Kaspa L1 · Coming soon (experimental)",
+  sub: "Bridged USDT on Kaspa via Trestly. Under evaluation and not yet selectable.",
+} as const;
+const KUSDT_IDS = new Set(["kusdt:kaspa", "kaspa:kusdt", "kusdt"]);
+/** True for the kUSDT identifiers kusdt:kaspa, kaspa:kusdt or kusdt (any case, surrounding whitespace ignored). */
+export function isKusdtIdentifier(value: unknown): boolean {
+  return typeof value === "string" && KUSDT_IDS.has(value.trim().toLowerCase());
+}
+function isKusdtRequest(asset: unknown, chain: unknown): boolean {
+  if (isKusdtIdentifier(asset) || isKusdtIdentifier(chain)) return typeof asset === "string" && typeof chain === "string";
+  return typeof asset === "string" && typeof chain === "string" && isKusdtIdentifier(asset.trim() + ":" + chain.trim());
+}
 /** Rails a merchant can choose for a new checkout today: Direct KAS and USDC on Base. */
 export const LIVE_SETTLEMENT_RAIL_IDS: readonly SettlementRailId[] = ["kas:kaspa", "usdc:base"];
 export function isComingSoonRail(id: SettlementRailId): boolean {
@@ -641,6 +661,13 @@ export function checkCreateSessionRequest(body: unknown): Check<CreatePaySession
   out.demo = b.demo === true;
   if (out.demo && (price.value.cents < DEMO_MIN_USD_CENTS || price.value.cents > DEMO_MAX_USD_CENTS)) return fail("amount_usd: demo checkouts are $0.50 to $250.00.");
   out.amount_usd = price.value.amountUsd;
+  if (isKusdtRequest(b.settlement_asset, b.settlement_chain)) {
+    return {
+      ok: false,
+      error: "settlement_asset/settlement_chain: kusdt:kaspa (kUSDT on Kaspa L1) is coming soon; use kas:kaspa (Direct KAS) or usdc:base.",
+      code: "unsupported_rail",
+    };
+  }
   const rail = assetChainToRail(b.settlement_asset, b.settlement_chain);
   if (!rail) return { ok: false, error: "settlement_asset/settlement_chain: unsupported rail.", code: "unsupported_rail" };
   if (RETIRED_RAIL_IDS.includes(rail)) {

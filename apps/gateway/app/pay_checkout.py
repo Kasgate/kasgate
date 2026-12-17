@@ -179,6 +179,14 @@ RETIRED_CHECKOUT_RAILS: Final[frozenset[tuple[str, str]]] = frozenset(
 COMING_SOON_CHECKOUT_RAILS: Final[frozenset[tuple[str, str]]] = frozenset(
     {("USDT", "bnb"), ("USDT", "base"), ("USDT", "solana")}
 )
+# kUSDT on Kaspa L1 (experimental, coming soon): kusdt:kaspa, kaspa:kusdt, or bare kusdt in either field.
+KUSDT_IDENTIFIERS: Final[frozenset[str]] = frozenset({"kusdt:kaspa", "kaspa:kusdt", "kusdt"})
+
+
+def is_kusdt_request(asset: str, chain: str) -> bool:
+    """True when a (trimmed, case-insensitive) settlement pair names the coming-soon kUSDT rail."""
+    a, c = asset.strip().lower(), chain.strip().lower()
+    return a in KUSDT_IDENTIFIERS or c in KUSDT_IDENTIFIERS or f"{a}:{c}" in KUSDT_IDENTIFIERS
 
 RATE_LIMIT_PAY: Final = RateLimit("pay_checkout", "rl_unpaid_proxy_per_minute", 60)
 
@@ -932,6 +940,12 @@ async def create_session(
         asset, chain = body.settlement_asset.upper(), body.settlement_chain.lower()
         if (asset, chain) in RETIRED_CHECKOUT_RAILS:
             raise PayApiError(422, "unsupported_rail", f"{rail_label(asset, chain)} is no longer offered")
+        if is_kusdt_request(asset, chain):
+            raise PayApiError(
+                422,
+                "unsupported_rail",
+                "kusdt:kaspa (kUSDT on Kaspa L1) is coming soon; use kas:kaspa (Direct KAS) or usdc:base",
+            )
         if (asset, chain) in COMING_SOON_CHECKOUT_RAILS:
             raise PayApiError(
                 422,

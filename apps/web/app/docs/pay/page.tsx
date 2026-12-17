@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { CodeBlock } from "@/components/code-block";
-import { buildEmbedSnippet, getRail, KASGATE_PAY_SCRIPT_URL, PAY_STEPS, PAY_WEBHOOK_EVENTS, RECONCILIATION_STATUSES, RAIL_PICKER_RAILS, isComingSoonRail, MAINNET_BETA_RAILS_TEXT } from "@/lib/kasgate-pay";
+import { buildEmbedSnippet, getRail, KASGATE_PAY_SCRIPT_URL, PAY_STEPS, PAY_WEBHOOK_EVENTS, RECONCILIATION_STATUSES, KUSDT_TILE, RAIL_PICKER_RAILS, isComingSoonRail, MAINNET_BETA_RAILS_TEXT } from "@/lib/kasgate-pay";
 
 export const metadata: Metadata = {
   title: "KasGate Pay: 60-second merchant guide",
@@ -467,6 +467,17 @@ export default function KasGatePayDocsPage() {
                 </td>
               </tr>
             ))}
+            <tr data-rail-row={KUSDT_TILE.id} data-rail-status="coming_soon">
+              <td className="px-3 py-2 font-mono text-xs text-zinc-400">{KUSDT_TILE.id}</td>
+              <td className="px-3 py-2 text-zinc-400">
+                {KUSDT_TILE.title}
+                <span className="block text-xs text-zinc-500">{KUSDT_TILE.sub}</span>
+              </td>
+              <td className="px-3 py-2 text-zinc-500">Not yet selectable</td>
+              <td className="px-3 py-2">
+                <span className="whitespace-nowrap rounded-full border border-amber-700/70 bg-amber-950/50 px-2 py-0.5 text-xs font-semibold text-amber-200">{KUSDT_TILE.status}</span>
+              </td>
+            </tr>
           </tbody>
         </table>
       </div>
@@ -488,6 +499,14 @@ export default function KasGatePayDocsPage() {
             <p className="mt-0.5 text-xs text-zinc-500">{r.formatHint}</p>
           </li>
         ))}
+        <li className="rounded-lg border border-dashed border-zinc-800 p-3 text-sm text-zinc-400" data-rail-row={KUSDT_TILE.id} data-rail-status="coming_soon">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-mono text-xs text-zinc-400">{KUSDT_TILE.id}</span>
+            <span className="whitespace-nowrap rounded-full border border-amber-700/70 bg-amber-950/50 px-2 py-0.5 text-xs font-semibold text-amber-200">{KUSDT_TILE.status}</span>
+          </div>
+          <p className="mt-1">{KUSDT_TILE.title}</p>
+          <p className="mt-0.5 text-xs text-zinc-500">{KUSDT_TILE.sub}</p>
+        </li>
       </ul>
 
       <h2 className="mt-12 text-xl font-semibold text-zinc-50">How the money moves (non-custodial)</h2>

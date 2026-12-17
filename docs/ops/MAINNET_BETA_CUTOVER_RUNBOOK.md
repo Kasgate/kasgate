@@ -186,7 +186,7 @@ UTXO index (or its mempool too when `SETTLEMENT_MODE=mempool`). It polls for up 
 - [ ] `cp infra/.env.mainnet.example infra/.env.mainnet && chmod 600 infra/.env.mainnet`; fill section 3 inputs.
 - [ ] In `.env.mainnet` (written at cutover, after the go-ahead): `KASGATE_TREASURY_ADDRESS=kaspa:qypmlhndw5zfe4g2zt4wzfpumn3h6shcf0g6fhjcajnl78s4f7jwczsejhn4fjr`, `KASPA_NETWORK=kaspa:mainnet`, `PLATFORM_FEE_BPS=75`, `SWAP_PROVIDER_MODE=live`, `SWAP_ENABLED=true` only when the ChangeNOW key is in place, `CHANNELS_ENABLED=false`, no Changelly keys, no faucet / demo / sandbox flags, no TN10 hostnames.
 - [ ] `python3 infra/deploy/preflight-mainnet-rpc.py --env-file infra/.env.mainnet` exits 0 (re-run right before cutover).
-- [ ] `python infra/ops/vet_mainnet_rpc.py --from-env --require 3` (with `.env.mainnet` loaded) passes all three pinned nodes, run from the VPS (section 2.2).
+- [ ] `python infra/ops/vet_mainnet_rpc.py --from-env --require 5` (with `.env.mainnet` loaded) passes all five pinned nodes, run from the VPS (section 2.2).
 - [ ] `cd infra && docker compose -p kasgate-mainnet --env-file .env.mainnet -f docker-compose.yml -f deploy/docker-compose.prod.yml -f deploy/docker-compose.mainnet.yml config --quiet`.
 - [ ] A backup of the TN10 stack exists and a restore drill passed (section 7).
 - [ ] **Publish the updated Python Buyer SDK (`kasgate-client`) and JS SDK (`@kasgate/client`) packages containing the 1.0 % (100 bps) channel close covenant BEFORE Mainnet Beta goes live**, so merchants and integrators never install a 1.5 % SDK version.

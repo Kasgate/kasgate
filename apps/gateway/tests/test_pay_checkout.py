@@ -322,6 +322,33 @@ async def test_usdc_on_solana_is_removed_like_tron(pay: PayHarness, asset: str, 
     assert "no longer offered" in response.json()["message"]
 
 
+@pytest.mark.parametrize("demo", [True, False])
+@pytest.mark.parametrize(
+    ("asset", "chain"),
+    [
+        ("KUSDT", "kaspa"),
+        ("kusdt", "KASPA"),
+        (" kaspa ", "kusdt"),
+        ("KASPA", " KUSDT "),
+        ("kusdt", "kaspa"),
+        ("KUSDT", "kaspa "),
+    ],
+)
+async def test_kusdt_on_kaspa_is_refused_as_coming_soon(pay: PayHarness, asset: str, chain: str, demo: bool) -> None:
+    # kUSDT on Kaspa L1 is an experimental coming-soon payout: same 422 unsupported_rail as the USDT coming-soon rails.
+    response = await pay.client.post(
+        "/v1/pay/sessions",
+        json=session_body(
+            demo=demo, settlement_asset=asset, settlement_chain=chain, settlement_address=MERCHANT_ADDRESS
+        ),
+    )
+    assert response.status_code == 422, response.text
+    assert response.json() == {
+        "error": "unsupported_rail",
+        "message": "kusdt:kaspa (kUSDT on Kaspa L1) is coming soon; use kas:kaspa (Direct KAS) or usdc:base",
+    }
+
+
 async def test_live_rails_still_open_sessions_next_to_coming_soon_refusal(pay: PayHarness) -> None:
     kas = await pay.client.post("/v1/pay/sessions", json=session_body())
     assert kas.status_code == 201, kas.text

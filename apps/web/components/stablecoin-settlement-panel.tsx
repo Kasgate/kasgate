@@ -2,7 +2,7 @@
 
 import { ArrowRightLeft, RefreshCw, Search } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { isValidSessionId } from "@/lib/kasgate-pay";
+import { isValidSessionId, KUSDT_TILE } from "@/lib/kasgate-pay";
 import {
   BETA_CAPS,
   COMING_SOON_CHECKOUT_RAILS,
@@ -312,6 +312,23 @@ export function StablecoinSettlementPanel({ onUnauthorized }: { onUnauthorized: 
             <span className="block text-xs text-zinc-500">{"Merchant receives " + r.asset + " · " + r.chain}</span>
           </button>
         ))}
+        <button
+          type="button"
+          role="radio"
+          aria-checked={false}
+          aria-disabled="true"
+          disabled
+          data-rail={KUSDT_TILE.id}
+          data-rail-status="coming_soon"
+          title={KUSDT_TILE.title + ". " + KUSDT_TILE.sub}
+          className="min-w-0 cursor-not-allowed rounded-lg border border-dashed border-zinc-800 bg-zinc-950/40 px-3 py-2 text-left text-sm text-zinc-400 disabled:opacity-60 sm:col-span-2"
+        >
+          <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span className="font-medium">{KUSDT_TILE.label}</span>
+            <span className="rounded-full border border-amber-700/70 bg-amber-950/50 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-200">{KUSDT_TILE.status}</span>
+          </span>
+          <span className="block text-xs text-zinc-500">{KUSDT_TILE.sub}</span>
+        </button>
       </div>
       <p className="mt-2 text-xs text-zinc-500" data-coming-soon-note="">
         Direct KAS and USDC on Base are live for Mainnet Beta. USDT on BNB, Base, and Solana are coming soon and cannot be selected yet.
