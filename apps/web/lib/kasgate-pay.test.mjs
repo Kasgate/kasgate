@@ -180,15 +180,15 @@ test("checkCreateSessionRequest enforces the gateway CreateSessionRequest shape"
     merchant_id: "demo-store",
     item_name: "T-shirt",
     amount_usd: "29.00",
-    settlement_asset: "usdt",
-    settlement_chain: "BNB",
+    settlement_asset: "usdc",
+    settlement_chain: "base",
     settlement_address: "0x17c84a8830744d0e437ec040b8E0af076e8EABD3",
     origin_url: "https://shop.example/products/tee",
     demo: true,
   };
   const r = checkCreateSessionRequest({ ...base, extra: "dropped" });
   assert.equal(r.ok, true);
-  assert.deepEqual(r.ok && r.value, { ...base, settlement_asset: "USDT", settlement_chain: "bnb" });
+  assert.deepEqual(r.ok && r.value, { ...base, settlement_asset: "USDC", settlement_chain: "base" });
   assert.equal(checkCreateSessionRequest({ ...base, demo: undefined }).ok && checkCreateSessionRequest({ ...base, demo: undefined }).value.demo, false);
   for (const bad of [
     { merchant_id: "bad id" },

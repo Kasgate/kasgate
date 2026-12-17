@@ -38,7 +38,7 @@ TN10_RPC_INDICATORS: tuple[str, ...] = ("testnet", "tn10", "tn11", "devnet", "si
 # ... and the testnet/devnet wRPC/gRPC/P2P ports (matched as whole ports, so :172100 is not :17210).
 TESTNET_RPC_PORTS: tuple[str, ...] = ("16210", "16211", "17210", "17211", "17310", "18210", "18211")
 # Pinned public wRPC failover: KASPA_RPC_FALLBACK_URLS holds at most this many fallbacks after KASPA_RPC_URL.
-MAX_RPC_FALLBACK_URLS: int = 2
+MAX_RPC_FALLBACK_URLS: int = 4
 # Hostname suffixes treated as private (plaintext ws:// is allowed to them on mainnet, like single-label hostnames).
 PRIVATE_HOST_SUFFIXES: tuple[str, ...] = (".internal", ".local", ".lan", ".localhost", ".home.arpa")
 MAINNET_MIN_PASSWORD_LENGTH: int = 8

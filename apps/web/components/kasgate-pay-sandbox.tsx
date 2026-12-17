@@ -20,7 +20,9 @@ import {
   KASGATE_PAY_ITEMIZED_RECEIPT_EVENT,
   KASGATE_PAY_RECEIPT_EVENT,
   MAX_MERCHANT_CHARS,
-  OFFERED_SETTLEMENT_RAILS,
+  KUSDT_TILE,
+  RAIL_PICKER_RAILS,
+  isComingSoonRail,
   type SettlementRailId,
   validateSettlementAddress,
 } from "@/lib/kasgate-pay";
@@ -188,6 +190,7 @@ export function KasGatePaySandbox() {
   }, []);
 
   function selectRail(id: SettlementRailId) {
+    if (isComingSoonRail(id)) return;
     setRailId(id);
     setAddress(getRail(id).sampleAddress);
   }
@@ -215,24 +218,61 @@ export function KasGatePaySandbox() {
         <h2 id="pay-settlement" className="text-lg font-semibold text-zinc-50">
           1. Choose how the merchant is paid
         </h2>
-        <p className="mt-1 text-sm text-zinc-400">Buyers always pay in testnet KAS. Pick the rail the merchant settles on; every rail is testnet-only here.</p>
+        <p className="mt-1 text-sm text-zinc-400">Buyers always pay in testnet KAS. Pick the rail the merchant settles on; every rail is testnet-only here. Direct KAS and USDC on Base are live for Mainnet Beta; USDT on BNB, Base, and Solana are coming soon and cannot be selected yet.</p>
         <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4" role="radiogroup" aria-label="Settlement rail">
-          {OFFERED_SETTLEMENT_RAILS.map((r) => {
+          {RAIL_PICKER_RAILS.map((r) => {
             const active = r.id === railId;
+            const soon = isComingSoonRail(r.id);
             return (
               <button
                 key={r.id}
                 type="button"
                 role="radio"
                 aria-checked={active}
-                onClick={() => selectRail(r.id)}
-                className={"min-h-11 min-w-0 rounded-lg border px-3 py-2 text-left text-sm transition " + (active ? "border-kas-500 bg-kas-900/30 text-zinc-50" : "border-zinc-800 bg-zinc-950 text-zinc-300 hover:border-zinc-600")}
+                aria-disabled={soon ? true : undefined}
+                disabled={soon}
+                data-rail={r.id}
+                data-rail-status={soon ? "coming_soon" : "live"}
+                title={soon ? r.label + ": Coming soon" : undefined}
+                onClick={() => {
+                  if (!soon) selectRail(r.id);
+                }}
+                className={
+                  "min-h-11 min-w-0 rounded-lg border px-3 py-2 text-left text-sm transition " +
+                  (soon
+                    ? "cursor-not-allowed border-dashed border-zinc-800 bg-zinc-950/40 text-zinc-400 disabled:opacity-70"
+                    : active
+                      ? "border-kas-500 bg-kas-900/30 text-zinc-50"
+                      : "border-zinc-800 bg-zinc-950 text-zinc-300 hover:border-zinc-600")
+                }
               >
-                <span className="block font-medium">{r.label}</span>
+                <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <span className="font-medium">{r.label}</span>
+                  {soon ? (
+                    <span className="rounded-full border border-amber-700/70 bg-amber-950/50 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-200">Coming soon</span>
+                  ) : null}
+                </span>
                 <span className="block font-mono text-xs text-zinc-500">{r.id}</span>
               </button>
             );
           })}
+          <button
+            type="button"
+            role="radio"
+            aria-checked={false}
+            aria-disabled="true"
+            disabled
+            data-rail={KUSDT_TILE.id}
+            data-rail-status="coming_soon"
+            title={KUSDT_TILE.title + ". " + KUSDT_TILE.sub}
+            className="min-h-11 min-w-0 cursor-not-allowed rounded-lg border border-dashed border-zinc-800 bg-zinc-950/40 px-3 py-2 text-left text-sm text-zinc-400 disabled:opacity-70 sm:col-span-2"
+          >
+            <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span className="font-medium">{KUSDT_TILE.label}</span>
+              <span className="rounded-full border border-amber-700/70 bg-amber-950/50 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-200">{KUSDT_TILE.status}</span>
+            </span>
+            <span className="block text-xs text-zinc-500">{KUSDT_TILE.sub}</span>
+          </button>
         </div>
 
         <div className="mt-5 grid gap-4 md:grid-cols-2">

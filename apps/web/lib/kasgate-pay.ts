@@ -150,10 +150,59 @@ export const SETTLEMENT_RAILS: readonly SettlementRail[] = [
 ];
 
 export const SETTLEMENT_RAIL_IDS: readonly SettlementRailId[] = SETTLEMENT_RAILS.map((r) => r.id);
-/** Rails no longer offered for new checkouts (USDT on TRON / TRC-20 is retired); kept above so past orders still display. */
-export const RETIRED_RAIL_IDS: readonly SettlementRailId[] = ["usdt:trc20"];
-/** Rails a merchant can choose today: Direct KAS, USDC on Base and Solana, USDT on BNB, Base and Solana. */
+/**
+ * Rails no longer offered for new checkouts (USDT on TRON / TRC-20 and USDC on Solana are removed); kept above so past
+ * orders still display. USDC on Base is the only USDC rail.
+ */
+export const RETIRED_RAIL_IDS: readonly SettlementRailId[] = ["usdt:trc20", "usdc:solana"];
+/** Rails listed on the site (every rail except the retired ones), live and coming-soon alike. */
 export const OFFERED_SETTLEMENT_RAILS: readonly SettlementRail[] = SETTLEMENT_RAILS.filter((r) => !RETIRED_RAIL_IDS.includes(r.id));
+/**
+ * Mainnet Beta: live payouts are Direct KAS and USDC on Base only. USDT on BNB, Base and Solana
+ * are shown as "Coming soon" and cannot be chosen for new checkouts (they are added right after launch).
+ */
+export const COMING_SOON_RAIL_IDS: readonly SettlementRailId[] = ["usdt:bnb", "usdt:base", "usdt:solana"];
+export const COMING_SOON_LABEL = "Coming soon";
+/**
+ * kUSDT on Kaspa L1 (bridged USDT on Kaspa via Trestly): a disabled, experimental payout tile shown after the
+ * coming-soon USDT rails. It is never selectable, and new checkouts that name it are refused as coming soon.
+ */
+export const KUSDT_TILE = {
+  id: "kusdt:kaspa",
+  label: "kUSDT on Kaspa L1",
+  status: "Coming soon (experimental)",
+  title: "kUSDT on Kaspa L1 · Coming soon (experimental)",
+  sub: "Bridged USDT on Kaspa via Trestly. Under evaluation and not yet selectable.",
+} as const;
+const KUSDT_IDS = new Set(["kusdt:kaspa", "kaspa:kusdt", "kusdt"]);
+/** True for the kUSDT identifiers kusdt:kaspa, kaspa:kusdt or kusdt (any case, surrounding whitespace ignored). */
+export function isKusdtIdentifier(value: unknown): boolean {
+  return typeof value === "string" && KUSDT_IDS.has(value.trim().toLowerCase());
+}
+function isKusdtRequest(asset: unknown, chain: unknown): boolean {
+  if (isKusdtIdentifier(asset) || isKusdtIdentifier(chain)) return typeof asset === "string" && typeof chain === "string";
+  return typeof asset === "string" && typeof chain === "string" && isKusdtIdentifier(asset.trim() + ":" + chain.trim());
+}
+/** Rails a merchant can choose for a new checkout today: Direct KAS and USDC on Base. */
+export const LIVE_SETTLEMENT_RAIL_IDS: readonly SettlementRailId[] = ["kas:kaspa", "usdc:base"];
+export function isComingSoonRail(id: SettlementRailId): boolean {
+  return COMING_SOON_RAIL_IDS.includes(id);
+}
+export function isLiveSettlementRail(id: SettlementRailId): boolean {
+  return LIVE_SETTLEMENT_RAIL_IDS.includes(id);
+}
+export type RailLaunchStatus = "live" | "coming_soon" | "retired";
+export function railLaunchStatus(id: SettlementRailId): RailLaunchStatus {
+  if (RETIRED_RAIL_IDS.includes(id)) return "retired";
+  return isComingSoonRail(id) ? "coming_soon" : "live";
+}
+/** Rails shown in rail pickers, in display order: live rails first (Direct KAS, USDC on Base), then the coming-soon rails. */
+export const RAIL_PICKER_RAILS: readonly SettlementRail[] = [
+  ...LIVE_SETTLEMENT_RAIL_IDS.map((id) => SETTLEMENT_RAILS.find((r) => r.id === id)!),
+  ...COMING_SOON_RAIL_IDS.map((id) => SETTLEMENT_RAILS.find((r) => r.id === id)!),
+];
+export const MAINNET_BETA_RAILS_TEXT =
+  "Direct KAS and USDC on Base live for Mainnet Beta, with USDT on BNB, Base, and Solana coming soon.";
 export const DEFAULT_RAIL_ID: SettlementRailId = "usdc:base";
 
 export function isSettlementRailId(value: unknown): value is SettlementRailId {
@@ -612,10 +661,24 @@ export function checkCreateSessionRequest(body: unknown): Check<CreatePaySession
   out.demo = b.demo === true;
   if (out.demo && (price.value.cents < DEMO_MIN_USD_CENTS || price.value.cents > DEMO_MAX_USD_CENTS)) return fail("amount_usd: demo checkouts are $0.50 to $250.00.");
   out.amount_usd = price.value.amountUsd;
+  if (isKusdtRequest(b.settlement_asset, b.settlement_chain)) {
+    return {
+      ok: false,
+      error: "settlement_asset/settlement_chain: kusdt:kaspa (kUSDT on Kaspa L1) is coming soon; use kas:kaspa (Direct KAS) or usdc:base.",
+      code: "unsupported_rail",
+    };
+  }
   const rail = assetChainToRail(b.settlement_asset, b.settlement_chain);
   if (!rail) return { ok: false, error: "settlement_asset/settlement_chain: unsupported rail.", code: "unsupported_rail" };
   if (RETIRED_RAIL_IDS.includes(rail)) {
-    return { ok: false, error: "settlement_asset/settlement_chain: " + rail + " (USDT on TRON) is no longer offered.", code: "unsupported_rail" };
+    return { ok: false, error: "settlement_asset/settlement_chain: " + rail + " (" + getRail(rail).label + ") is no longer offered; use kas:kaspa (Direct KAS) or usdc:base.", code: "unsupported_rail" };
+  }
+  if (isComingSoonRail(rail)) {
+    return {
+      ok: false,
+      error: "settlement_asset/settlement_chain: " + rail + " (" + getRail(rail).label + ") is coming soon; use kas:kaspa (Direct KAS) or usdc:base.",
+      code: "unsupported_rail",
+    };
   }
   const pair = railToAssetChain(rail);
   out.settlement_asset = pair.settlement_asset;

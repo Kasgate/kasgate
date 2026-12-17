@@ -35,11 +35,11 @@ STABLECOIN_RAILS: Final[frozenset[tuple[str, str]]] = frozenset(
         ("USDT", "solana"),
     }
 )
-# Canonical order for GET /v1/pay/config.
+# Canonical order for GET /v1/pay/config. usdc:solana is removed (USDC on Base is the only USDC rail); it stays in
+# STABLECOIN_RAILS only so historical sessions still read and route.
 SUPPORTED_RAILS: Final[tuple[str, ...]] = (
     "kas:kaspa",
     "usdc:base",
-    "usdc:solana",
     "usdt:bnb",
     "usdt:base",
     "usdt:solana",

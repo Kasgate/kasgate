@@ -725,11 +725,12 @@ async def test_stablecoin_checkout_needs_the_merchant_key_and_a_swap_rail(
         settlement_address=USDC_PAYOUT,
         buyer_refund_address=None,
     )
-    assert (custodial.status_code, custodial.json()["error"]) == (422, "stablecoin_rail_not_live")
+    # usdt:bnb is a Mainnet Beta coming-soon rail: refused before any custody or refund-address check.
+    assert (custodial.status_code, custodial.json()["error"]) == (422, "unsupported_rail")
     with_refund = await _checkout(
         pay, merchant_id, auth, settlement_asset="USDT", settlement_chain="bnb", settlement_address=USDC_PAYOUT
     )
-    assert (with_refund.status_code, with_refund.json()["error"]) == (422, "buyer_refund_address_unsupported")
+    assert (with_refund.status_code, with_refund.json()["error"]) == (422, "unsupported_rail")
 
 
 async def test_direct_kas_checkout_is_unchanged(

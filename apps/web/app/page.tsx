@@ -1,19 +1,54 @@
-import { Activity, ArrowRight, Bot, ExternalLink, FileSpreadsheet, Gauge, Hexagon, Layers, Lock, ShieldCheck, Wallet, Zap } from "lucide-react";
+import { Activity, Bot, ExternalLink, FileSpreadsheet, Gauge, Hexagon, Layers, Lock, ShieldCheck, Wallet, Zap } from "lucide-react";
 import Link from "next/link";
 import { CodeBlock } from "@/components/code-block";
 import { FaucetBox } from "@/components/faucet-box";
+import { HowItWorksSwitcher } from "@/components/how-it-works-switcher";
+import { PoweredByKaspa } from "@/components/powered-by-kaspa";
+import { NetworkPill } from "@/components/site-chrome";
 import { TryItNow } from "@/components/try-it-now";
 import { ADDRESS_PREFIX, DEMO_ENDPOINT_SLUG, GATEWAY_PUBLIC_URL, IS_TESTNET, KASPA_NETWORK, KASWARE_URL, NETWORK_LABEL, TESTNET_FAUCET_URL } from "@/lib/config";
-import { getLatestSettlementUrl, getMinOutputSompi } from "@/lib/server/gateway";
+import { getLatestSettlementUrl } from "@/lib/server/gateway";
 import { curlCreateEndpoint, curlRegisterMerchant } from "@/lib/snippets";
-import { flatFeeMaxPriceSompi, formatKas, minPriceSompi } from "@/lib/sompi";
 
 export const dynamic = "force-dynamic";
 
-const FEATURES = (feeNote: string) =>
+const PRODUCTS = [
+  {
+    id: "gatekeeper",
+    name: "GateKeeper / 402",
+    badge: "LIVE",
+    badgeClass: "border-[#6bb5a3] bg-[#6bb5a3] text-[#0a1412]",
+    accent: true,
+    body: "Pay-per-call metering and vault-batched HTTP 402 micro-payments for APIs and AI agents.",
+    href: "/gatekeeper",
+    cta: "Try demo →",
+  },
+  {
+    id: "kasgate-pay",
+    name: "KasGate Pay",
+    badge: "BETA",
+    badgeClass: "border-[#6fb3be]/30 bg-[#193135] text-[#6fb3be]",
+    accent: false,
+    body: "Instant non-custodial merchant checkout in KAS, with 1:1 USDC payouts on Base.",
+    href: "/pay",
+    cta: "Try demo →",
+  },
+  {
+    id: "kasrelay",
+    name: "KasRelay",
+    badge: "COMING SOON",
+    badgeClass: "border-white/10 bg-[#1d2628] text-[#93a3a5]",
+    accent: false,
+    body: "Sell access to your Kaspa node per call, with public health checks, operator staking and KAS compute-credit vouchers.",
+    href: "/docs/kasrelay",
+    cta: "View specs →",
+  },
+] as const;
+
+const FEATURES =
   [
   { icon: Zap, title: "60-second, zero-code onboarding", body: "Paste your upstream API URL, set a price in KAS, get a live proxy URL. Your API stays untouched." },
-  { icon: Lock, title: "Non-custodial by design", body: `Each paid call is one Kaspa transaction: your share straight to your address, the platform fee (${feeNote}) to the treasury. We never hold your funds.` },
+  { icon: Lock, title: "Non-custodial by design", body: `Each paid call is one Kaspa transaction: your share straight to your address, the 1.0% platform fee to the treasury. We never hold your funds.` },
   { icon: Bot, title: "Built for AI agents", body: "x402-style HTTP 402 handshake plus a public directory and machine-readable manifest that agents can crawl." },
   { icon: FileSpreadsheet, title: "Tax-ready ledger", body: "Every settlement records KAS and the USD value at settlement. Export a CSV for your accountant in one click." },
   { icon: Gauge, title: "Live analytics", body: "Daily revenue, per-endpoint breakdowns and a full settlements table with transaction IDs." },
@@ -24,83 +59,110 @@ const FEATURES = (feeNote: string) =>
 ] as const;
 
 export default async function LandingPage() {
-  const [floor, settlementUrl] = await Promise.all([
-    getMinOutputSompi(),
-    IS_TESTNET ? getLatestSettlementUrl() : Promise.resolve(undefined),
-  ]);
-  const feeNote = floor === null ? "1.0%, with a small flat minimum on low-priced calls" : `1.0%, or a flat ${formatKas(floor)} KAS on calls up to ${formatKas(flatFeeMaxPriceSompi(floor))} KAS`;
-  const minPrice = floor === null ? null : `${formatKas(minPriceSompi(floor))} KAS`;
+  const settlementUrl = IS_TESTNET ? await getLatestSettlementUrl() : undefined;
 
   return (
     <div>
-      <section className="mx-auto max-w-6xl px-4 pb-10 pt-14 text-center sm:pt-20">
-        {IS_TESTNET ? (
-          <span className="badge border-amber-700 bg-amber-950/60 font-mono text-amber-200">testnet beta · Kaspa {NETWORK_LABEL}</span>
-        ) : (
-          <span className="badge border-kas-700 bg-kas-900/40 font-mono text-kas-300">live on Kaspa {NETWORK_LABEL}</span>
-        )}
-        <h1 className="mx-auto mt-6 max-w-3xl text-4xl font-bold tracking-tight text-zinc-50 sm:text-6xl">
-          Get paid in <span className="text-kas-400">KAS</span> every time your API is called
+      <div className="hero-glow">
+      <section className="mx-auto max-w-6xl px-4 pb-12 pt-14 text-center sm:pb-16 sm:pt-20" data-home-hero="">
+        <NetworkPill />
+        <h1 className="mx-auto mt-6 max-w-4xl text-4xl font-bold tracking-tight text-zinc-50 sm:text-6xl">
+          <span className="hidden sm:block">Non-Custodial Payments &amp; Pay-Per-Call APIs for Kaspa</span>
+          <span className="sm:hidden">Instant Payment Rails on Kaspa</span>
         </h1>
-        <p className="mx-auto mt-5 max-w-2xl text-lg text-zinc-400">
-          KasGate wraps any HTTP API in a pay-per-call paywall. No SDK, no deploy, no custody. Humans and AI agents pay on-chain; the platform fee is 1.0% with a small flat minimum on low-priced calls.
+        <p className="mx-auto mt-6 max-w-2xl text-base text-zinc-400 sm:text-lg" data-hero-subhead="">
+          Instant checkout and metered HTTP 402 API monetization built directly on Kaspa&apos;s 10 BPS BlockDAG, with KasRelay node access coming soon.
         </p>
-        <div className="mt-8 flex flex-wrap justify-center gap-3">
-          <a href="#try-it-now" className="btn-primary px-6 py-3 text-base">
-            Try it now, no wallet
-            <ArrowRight className="h-4 w-4" aria-hidden />
+        <div className="mx-auto mt-10 flex max-w-md flex-col items-stretch justify-center gap-3 sm:max-w-none sm:flex-row sm:items-center">
+          <a href="#try-it-now" className="btn-primary min-h-[44px] w-full px-6 py-3 text-base sm:w-auto" data-hero-cta="try">
+            Try it now — no wallet →
           </a>
-          <Link href="/quickstart" className="btn-secondary px-6 py-3 text-base">
-            Quickstart
-          </Link>
-          <Link href="/onboarding" className="btn-secondary px-6 py-3 text-base">
+          <Link href="/onboarding" className="btn-secondary min-h-[44px] w-full px-6 py-3 text-base sm:w-auto" data-hero-cta="monetize">
             Monetize an API
           </Link>
-          <Link href="/directory" className="btn-secondary px-6 py-3 text-base">
-            Browse the directory
-          </Link>
-          <Link href="/pay" className="btn-secondary px-6 py-3 text-base">
-            KasGate Pay demo
-          </Link>
-          <Link href="/gatekeeper" className="btn-secondary px-6 py-3 text-base">
-            GateKeeper
-          </Link>
-          <Link href="/beta" className="btn-secondary px-6 py-3 text-base">
-            Beta guide
-          </Link>
+        </div>
+        <div className="mt-10 flex justify-center sm:mt-12" data-hero-powered-by="">
+          <PoweredByKaspa />
         </div>
       </section>
 
-      <section className="mx-auto max-w-6xl px-4 pb-8" aria-labelledby="kasgate-pay-cta">
-        <div className="card relative overflow-hidden border-kas-800/70 bg-gradient-to-br from-kas-900/30 via-zinc-950 to-zinc-950 p-6 sm:p-8">
-          <div className="flex flex-col gap-6 md:flex-row md:items-center md:justify-between">
-            <div className="min-w-0 max-w-2xl">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="badge border-kas-700 bg-kas-900/40 font-mono text-kas-300">new</span>
-                <span className="badge border-amber-700 bg-amber-950/60 font-mono text-amber-200">testnet-10</span>
+      <section className="mx-auto max-w-6xl px-4 pb-12 sm:pb-16" aria-labelledby="products-heading" data-product-cards="">
+        <h2 id="products-heading" className="sr-only">
+          Products
+        </h2>
+        <div className="grid gap-5 md:grid-cols-3">
+          {PRODUCTS.map((p) => (
+            <article
+              key={p.name}
+              data-product-card={p.id}
+              className={
+                "card flex min-w-0 flex-col p-6 sm:p-7 " +
+                (p.accent
+                  ? "border-[#72b9a8]/55 bg-[linear-gradient(135deg,rgba(114,185,168,0.08),transparent_45%)] shadow-[0_0_28px_rgba(114,185,168,0.16),inset_0_1px_0_rgba(114,185,168,0.25)]"
+                  : "")
+              }
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-lg font-semibold text-zinc-50">{p.name}</h3>
+                <span className={"badge font-mono " + p.badgeClass} data-product-badge={p.badge}>
+                  {p.badge}
+                </span>
               </div>
-              <h2 id="kasgate-pay-cta" className="mt-3 text-2xl font-bold tracking-tight text-zinc-50 sm:text-3xl">
-                Try KasGate Pay Demo
-              </h2>
-              <p className="mt-2 text-zinc-400">
-                One script tag turns any price on your page into an Apple Pay-style KAS checkout. Choose a 1:1 USD payout in USDC on Base or Solana, or USDT on BNB, Base or Solana (simulated in this testnet sandbox), or Direct KAS, with a signed kasgate-receipt-v1 for every order.
-              </p>
-            </div>
-            <div className="flex flex-wrap gap-3 md:flex-none">
-              <Link href="/pay" className="btn-primary px-6 py-3 text-base">
-                Try KasGate Pay Demo
-                <ArrowRight className="h-4 w-4" aria-hidden />
+              <p className="mt-3 flex-1 text-sm text-zinc-400">{p.body}</p>
+              <Link href={p.href} className="mt-6 inline-flex min-h-[44px] items-center font-medium text-kas-300 hover:text-kas-200 hover:underline">
+                {p.cta}
               </Link>
-              <Link href="/docs/pay" className="btn-secondary px-6 py-3 text-base">
-                60-second guide
-              </Link>
-            </div>
-          </div>
+            </article>
+          ))}
         </div>
+      </section>
+      </div>
+
+      <section className="mx-auto max-w-6xl px-4 pb-12 sm:pb-16" aria-labelledby="fees-heading" data-fee-strip="">
+        <h2 id="fees-heading" className="sr-only">
+          Fees
+        </h2>
+        <div className="rounded-xl border border-[#72b9a8]/15 bg-[#111a1b]">
+          <dl className="grid grid-cols-3 divide-x divide-[#72b9a8]/15">
+            <div className="min-w-0 px-2 py-3 text-center sm:px-6 sm:py-5" data-fee="kasgate-pay">
+              <dt className="text-[11px] font-medium text-zinc-300 sm:text-sm">KasGate Pay:</dt>
+              <dd className="mt-0.5 font-mono text-sm font-bold text-kas-300 sm:mt-1 sm:text-2xl">0.75%</dd>
+              <dd className="mt-0.5 text-[10px] leading-tight text-zinc-500 sm:mt-1 sm:text-xs">
+                {IS_TESTNET ? (
+                  <span className="text-kas-300" data-fee-launch-tier="">
+                    0% TN10 launch tier
+                  </span>
+                ) : null}
+                <span className="hidden sm:inline">{IS_TESTNET ? " · " : ""}Direct L1 from 26.67 KAS</span>
+              </dd>
+            </div>
+            <div className="min-w-0 px-2 py-3 text-center sm:px-6 sm:py-5" data-fee="gatekeeper">
+              <dt className="text-[11px] font-medium text-zinc-300 sm:text-sm">GateKeeper / 402:</dt>
+              <dd className="mt-0.5 font-mono text-sm font-bold text-kas-300 sm:mt-1 sm:text-2xl">1.0%</dd>
+              <dd className="mt-0.5 hidden text-xs text-zinc-500 sm:mt-1 sm:block">Direct L1 from 20 KAS</dd>
+            </div>
+            <div className="min-w-0 px-2 py-3 text-center sm:px-6 sm:py-5" data-fee="kasrelay">
+              <dt className="text-[11px] font-medium text-zinc-300 sm:text-sm">KasRelay:</dt>
+              <dd className="mt-0.5 font-mono text-sm font-bold text-zinc-300 sm:mt-1 sm:text-2xl" data-fee-kasrelay="">
+                1.5% <span className="whitespace-nowrap text-[10px] font-medium text-zinc-500 sm:text-base">(coming soon)</span>
+              </dd>
+            </div>
+          </dl>
+          <p className="border-t border-[#72b9a8]/15 px-3 py-2.5 text-center text-[11px] leading-relaxed text-zinc-500 sm:py-3 sm:text-xs" data-fee-footnote="">
+            0.2 KAS min fee output · 0.41 KAS min vault close · L1 network fees at cost · Stablecoin swap spreads itemized separately.
+          </p>
+        </div>
+      </section>
+
+      <section className="mx-auto max-w-6xl px-4 pb-16 sm:pb-20" aria-labelledby="how-heading">
+        <h2 id="how-heading" className="mb-6 text-center text-2xl font-semibold text-zinc-100 sm:text-3xl">
+          How it works
+        </h2>
+        <HowItWorksSwitcher />
       </section>
 
       {IS_TESTNET && (
-        <section className="mx-auto max-w-6xl px-4 pb-6" aria-label="Try KasGate">
+        <section id="try-it-now" className="mx-auto max-w-6xl scroll-mt-20 px-4 py-16 sm:py-20" aria-label="Try KasGate">
           <div className="grid gap-4 md:grid-cols-2">
             <TryItNow gatewayUrl={GATEWAY_PUBLIC_URL} slug={DEMO_ENDPOINT_SLUG} addressPrefix={ADDRESS_PREFIX} network={KASPA_NETWORK} settlementUrl={settlementUrl} />
             <PayForReal />
@@ -108,17 +170,9 @@ export default async function LandingPage() {
         </section>
       )}
 
-      <section className="mx-auto max-w-6xl px-4 py-8">
-        <dl className="mx-auto mt-0 grid max-w-3xl grid-cols-3 gap-4 text-left">
-          <Metric value="1.0%" label="platform fee" />
-          <Metric value={minPrice ?? "—"} label="minimum price per call" />
-          <Metric value="0" label="lines of code" />
-        </dl>
-      </section>
-
-      <section className="mx-auto max-w-6xl px-4 py-12">
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {FEATURES(feeNote).map((f) => (
+      <section className="mx-auto max-w-6xl px-4 py-16 sm:py-20">
+        <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
+          {FEATURES.map((f) => (
             <div key={f.title} className="card p-5">
               <f.icon className="h-5 w-5 text-kas-400" aria-hidden />
               <h2 className="mt-3 font-medium text-zinc-100">
@@ -136,7 +190,7 @@ export default async function LandingPage() {
         </div>
       </section>
 
-      <section className="mx-auto max-w-4xl px-4 py-12">
+      <section className="mx-auto max-w-4xl px-4 py-16 sm:py-20">
         <h2 className="text-center text-2xl font-semibold text-zinc-100">Onboard from your terminal</h2>
         <p className="mb-6 mt-2 text-center text-sm text-zinc-400">Prefer curl to clicking? The wizard does exactly this.</p>
         <div className="space-y-3">
@@ -145,32 +199,6 @@ export default async function LandingPage() {
         </div>
       </section>
 
-      <section className="mx-auto max-w-4xl px-4 py-12">
-        <h2 className="mb-6 text-center text-2xl font-semibold text-zinc-100">How a paid call works</h2>
-        <ol className="grid gap-3 sm:grid-cols-4">
-          {[
-            ["1", "Call", "Buyer requests your proxy URL."],
-            ["2", "402", "KasGate replies with exact KAS payment terms."],
-            ["3", "Pay", "Buyer signs one transaction: you + fee outputs."],
-            ["4", "Data", "KasGate verifies, forwards upstream, returns the response."],
-          ].map(([n, title, body]) => (
-            <li key={n} className="card p-4">
-              <span className="font-mono text-xs text-kas-400">0{n}</span>
-              <h3 className="mt-1 font-medium text-zinc-100">{title}</h3>
-              <p className="mt-1 text-sm text-zinc-400">{body}</p>
-            </li>
-          ))}
-        </ol>
-      </section>
-    </div>
-  );
-}
-
-function Metric({ value, label }: { value: string; label: string }) {
-  return (
-    <div className="card p-4">
-      <dd className="font-mono text-3xl font-bold text-kas-300">{value}</dd>
-      <dt className="text-sm text-zinc-500">{label}</dt>
     </div>
   );
 }

@@ -13,7 +13,7 @@ export const metadata: Metadata = {
 
 const POINTS = [
   { icon: Layers, title: "One line of HTML", body: "Add auto.js and every price on the page gets a Pay with KasGate Pay button." },
-  { icon: Coins, title: "Direct KAS or stablecoins", body: "Buyers choose Direct KAS or USDC on Base; stablecoin rails pay the merchant the exact amount (Beta)." },
+  { icon: Coins, title: "Direct KAS or stablecoins", body: "Buyers choose Direct KAS or USDC on Base, live for Mainnet Beta; USDT on BNB, Base, and Solana are coming soon. Stablecoin rails pay the merchant the exact amount (Beta)." },
   { icon: ShieldCheck, title: "Any Kaspa wallet", body: "Buyers scan a kaspa: QR code with Kaspium, Kaspa NG or Tangem, or pay in one click with KasWare. Non-custodial: no keys are ever requested." },
   { icon: BadgeCheck, title: "Signed receipts", body: "Every completed checkout returns a kasgate-receipt-v1 you can store and verify." },
 ] as const;
