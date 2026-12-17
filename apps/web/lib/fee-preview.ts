@@ -5,14 +5,14 @@
  *   1. Call / Order      merchant amount (USD and KAS)
  *   2. KasGate Fee       Pay: 0% under 26.67 KAS, 0.75% from 26.67 KAS; 402 / GateKeeper: 1.0%
  *   3. L1 Network Fee    estimated, paid at cost to Kaspa miners (KasGate keeps none of it)
- *   4. Swap Spread       stablecoin swaps only (swap liquidity partner), includes the 0.4% partner fee
+ *   4. Swap Spread       stablecoin swaps only (swap liquidity partner), included in the locked fixed-rate quote
  */
 import { platformFeeSompi, sompiToKas } from "./kasgate-pay";
 import { computeFeeSplit } from "./sompi";
 
 export const PAY_FEE_RULE_TEXT = "0% under 26.67 KAS, 0.75% from 26.67 KAS";
 export const GATEKEEPER_FEE_RULE_TEXT = "1.0%";
-export const SWAP_SPREAD_LABEL = "Swap Spread (includes 0.4% partner fee)";
+export const SWAP_SPREAD_LABEL = "Swap Spread";
 export const SWAP_PARTNER_FEE_BPS = 40;
 /** The Pay fee waiver cut-off as written in public copy (26.67 KAS = 0.2 KAS minimum / 0.75%). */
 export const PAY_WAIVER_CUTOFF_KAS = "26.67";
@@ -97,7 +97,7 @@ export function buildPayFeePreview(input: PayFeePreviewInput): FeePreviewLine[] 
       label: SWAP_SPREAD_LABEL,
       value: spread === null || !Number.isInteger(spread) || spread < 0 ? "Shown with the quote" : bpsText(spread),
       detail: order !== null && spread !== null && Number.isInteger(spread) && spread >= 0 ? "\u2248 " + kas((order * BigInt(spread)) / 10_000n) : null,
-      note: "Stablecoin swaps only, via our swap liquidity partner. Inside the swap deposit; the merchant still receives the exact amount.",
+      note: "The locked fixed-rate quote includes conversion, network and swap liquidity partner costs. The exact KAS sent and the exact stablecoin received are shown before you confirm.",
     });
   }
   return lines;

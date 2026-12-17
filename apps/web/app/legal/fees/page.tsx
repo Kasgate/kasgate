@@ -8,7 +8,7 @@ export const metadata: Metadata = { title: "Fee Disclosure", description: "Every
 const ROWS = [
   { product: "KasGate Pay (checkout)", fee: PAY_FEE_RULE_TEXT, note: "No fee on orders under 26.67 KAS; exactly 0.75% from 26.67 KAS up. Paid from the merchant's amount; the buyer pays the listed price." },
   { product: "GateKeeper / HTTP 402 (pay-per-call APIs)", fee: GATEKEEPER_FEE_RULE_TEXT, note: "1.0% of the call price, rounded up, never below the on-chain output floor (a small flat minimum on very low prices)." },
-  { product: SWAP_SPREAD_LABEL, fee: "Shown per quote", note: "Stablecoin (USDC / USDT) payouts only, via our swap liquidity partner. The spread is inside the swap deposit and includes the partner's 0.4% fee." },
+  { product: SWAP_SPREAD_LABEL, fee: "Shown per quote", note: "Stablecoin (USDC / USDT) payouts only, via our swap liquidity partner. The spread is inside the swap deposit. The locked fixed-rate quote includes conversion, network and swap liquidity partner costs, and the exact KAS sent and the exact stablecoin received are shown before you confirm." },
   { product: "L1 Network Fee", fee: "At cost", note: "Paid to Kaspa miners by the buyer's wallet. KasGate keeps none of it." },
 ] as const;
 

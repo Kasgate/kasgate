@@ -52,7 +52,7 @@ export default function RiskPage() {
             <>
               <p>
                 When a merchant is paid in USDC or USDT, the buyer&apos;s KAS is sent to a swap order at our swap liquidity partner, a third-party exchange service, which pays the stablecoin to
-                the merchant. The swap spread (which includes a 0.4% partner fee) is shown before you pay.
+                the merchant. The swap spread is shown before you pay.
               </p>
               <p>
                 The swap liquidity partner may delay, review (including identity and anti-money-laundering checks), refund or decline a swap. If a swap does not complete, the KAS is

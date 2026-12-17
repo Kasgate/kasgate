@@ -74,7 +74,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
   var STABLE_EVENT = "kasgate-pay:stablecoin-settled";
   var REFUND_HELP = "A Kaspa testnet-10 address you own (kaspatest:\u2026). If the swap cannot complete, the provider refunds your KAS here. Never enter a KasGate treasury, exchange deposit or merchant address.";
   var PAY_FEE_RULE = "0% under 26.67 KAS, 0.75% from 26.67 KAS";
-  var SWAP_SPREAD_LABEL = "Swap Spread (includes 0.4% partner fee)";
+  var SWAP_SPREAD_LABEL = "Swap Spread";
   // Typical Kaspa L1 network fee (estimate only; the buyer's wallet sets the real fee and pays it to miners at cost).
   var L1_FEE_ESTIMATE_SOMPI = "10000";
   // Legal pages live on the KasGate web origin that serves this script, never on a gateway API host (data-api-base).
@@ -1269,7 +1269,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
         f === BigInt(0) ? (sc.feeBps === 0 ? "0% (testnet-10 launch tier)." : "0% under 26.67 KAS.") : feePctText() + " from 26.67 KAS. Sent as its own output to KasGate.");
       setNetworkFee(scFees);
       scFees.set("swap_spread", bps === null ? "Inside output 1" : "\u2248 " + kasText((x * BigInt(bps)) / BigInt(10000)),
-        (bps === null ? "Set by the live fixed-rate quote" : "\u2248 " + (bps / 100) + "% of the swap deposit") + ". Via our swap liquidity partner; already inside the swap deposit.");
+        (bps === null ? "Set by the live fixed-rate quote" : "\u2248 " + (bps / 100) + "% of the swap deposit") + ". The locked fixed-rate quote includes conversion, network and swap liquidity partner costs. The exact KAS sent and the exact stablecoin received are shown before you confirm.");
       scFees.el.removeAttribute("hidden");
     }
     function legalUrl(path) { return config.legalBase + path; }
