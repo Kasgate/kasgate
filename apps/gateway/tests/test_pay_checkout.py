@@ -365,16 +365,28 @@ async def test_config_reports_tn10_rails(pay: PayHarness) -> None:
     data = response.json()
     assert data["network"] == "kaspa:testnet-10"
     assert data["sandbox_enabled"] is True
-    assert data["script_url"] == "https://kasgate.dagvault.io/pay/v1/auto.js"
+    assert data["script_url"] == "https://kasgate.app/pay/v1/auto.js"
     assert data["kas_usd_rate"] == "0.12500000"
     assert data["kas_usd_rate_source"] == "oracle"
-    assert data["supported_rails"] == [
-        "kas:kaspa",
-        "usdc:base",
-        "usdt:bnb",
-        "usdt:base",
-        "usdt:solana",
-    ]
+    # Live rails only: the coming-soon USDT rails are not reported as supported.
+    assert data["supported_rails"] == ["kas:kaspa", "usdc:base"]
+
+
+async def test_config_script_url_uses_configured_web_origin(
+    pay: PayHarness, override_settings: SettingsOverride
+) -> None:
+    override_settings(kasgate_public_origin="https://testnet.kasgate.app/")
+    data = (await pay.client.get("/v1/pay/config")).json()
+    assert data["script_url"] == "https://testnet.kasgate.app/pay/v1/auto.js"
+    assert data["supported_rails"] == ["kas:kaspa", "usdc:base"]
+
+
+async def test_config_script_url_ignores_non_http_web_origin(
+    pay: PayHarness, override_settings: SettingsOverride
+) -> None:
+    override_settings(kasgate_public_origin="testnet.kasgate.app")
+    data = (await pay.client.get("/v1/pay/config")).json()
+    assert data["script_url"] == "https://kasgate.app/pay/v1/auto.js"
 
 
 async def test_config_falls_back_when_oracle_down(pay: PayHarness) -> None:

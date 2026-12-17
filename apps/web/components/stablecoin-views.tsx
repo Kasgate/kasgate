@@ -8,7 +8,6 @@ import {
   LIFECYCLE_STEPS,
   settlementHashes,
   swapSpreadSompi,
-  SWAP_SPREAD_BUFFER_BPS,
   type BetaCaps,
   type StablecoinSettlement,
   type StatusTone,
@@ -82,7 +81,7 @@ export function TwoOutputBreakdownView({
       <dl className="grid min-w-0 gap-1 rounded-lg border border-zinc-800 px-3 py-2 text-xs" data-fee-lines="">
         {spread !== null ? (
           <div className="flex flex-wrap justify-between gap-2" data-fee-line="swap_spread">
-            <dt className="text-zinc-400">Swap spread (inside Output 1, max {SWAP_SPREAD_BUFFER_BPS / 100}%)</dt>
+            <dt className="text-zinc-400">Swap spread (inside Output 1, from the fixed-rate quote)</dt>
             <dd className="font-mono text-zinc-200">{formatSompiAsKas(spread)} KAS</dd>
           </div>
         ) : null}

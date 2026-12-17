@@ -74,9 +74,15 @@ export default async function LandingPage() {
           Instant checkout and metered HTTP 402 API monetization built directly on Kaspa&apos;s 10 BPS BlockDAG, with KasRelay node access coming soon.
         </p>
         <div className="mx-auto mt-10 flex max-w-md flex-col items-stretch justify-center gap-3 sm:max-w-none sm:flex-row sm:items-center">
-          <a href="#try-it-now" className="btn-primary min-h-[44px] w-full px-6 py-3 text-base sm:w-auto" data-hero-cta="try">
-            Try it now — no wallet →
-          </a>
+          {IS_TESTNET ? (
+            <a href="#try-it-now" className="btn-primary min-h-[44px] w-full px-6 py-3 text-base sm:w-auto" data-hero-cta="try">
+              Try it now — no wallet →
+            </a>
+          ) : (
+            <Link href="/pay" className="btn-primary min-h-[44px] w-full px-6 py-3 text-base sm:w-auto" data-hero-cta="pay">
+              Accept KAS &amp; USDC →
+            </Link>
+          )}
           <Link href="/onboarding" className="btn-secondary min-h-[44px] w-full px-6 py-3 text-base sm:w-auto" data-hero-cta="monetize">
             Monetize an API
           </Link>

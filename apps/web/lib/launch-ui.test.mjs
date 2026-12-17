@@ -69,7 +69,7 @@ test("fee preview: Pay is 0% under 26.67 KAS and 0.75% from 26.67 KAS", () => {
   assert.deepEqual(big.map((l) => l.label), ["Call / Order", "KasGate Fee", "L1 Network Fee", SWAP_SPREAD_LABEL]);
   assert.equal(big[1].value, "0.75 KAS");
   assert.equal(big[3].value, "0.5%");
-  assert.equal(SWAP_SPREAD_LABEL, "Swap Spread (includes 0.4% partner fee)");
+  assert.equal(SWAP_SPREAD_LABEL, "Swap Spread");
 });
 
 test("fee preview: 402 / GateKeeper is 1.0% with no swap line", () => {
@@ -128,7 +128,7 @@ test("auto.js QR port encodes exactly like lib/qr.ts", () => {
 
 test("auto.js parses and ships the pre-sign preview, wallets and the Terms consent line", () => {
   assert.doesNotThrow(() => new Function(KASGATE_PAY_AUTO_JS));
-  for (const s of ["Call / Order", "KasGate Fee", "L1 Network Fee", "Swap Spread (includes 0.4% partner fee)", "0% under 26.67 KAS, 0.75% from 26.67 KAS",
+  for (const s of ["Call / Order", "KasGate Fee", "L1 Network Fee", "Swap Spread", "0% under 26.67 KAS, 0.75% from 26.67 KAS",
     "By paying you agree to the ", "/legal/terms", "/legal/risk", "Pay with KasWare", "Open in Kaspa wallet", "KGQR.encodeQr", "Waiting for payment", "Confirming on Kaspa", "Paid"]) {
     assert.ok(KASGATE_PAY_AUTO_JS.includes(s), s);
   }

@@ -16,6 +16,7 @@ import {
   feeRuleText,
   REFUND_ADDRESS_HELP,
   stablecoinErrorMessage,
+  swapProviderLabel,
   STABLECOIN_USD_RE,
   TERMINAL_SWAP_STATUSES,
   twoOutputBreakdown,
@@ -449,7 +450,7 @@ export function StablecoinSettlementPanel({ onUnauthorized }: { onUnauthorized: 
             <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
               <span className="break-all font-mono text-zinc-300">{settlement.id}</span>
               <span>· {getCheckoutRail(settlement.rail).label}</span>
-              <span>· {settlement.provider}</span>
+              <span>· {swapProviderLabel(settlement.provider)}</span>
               <span>{"· $" + settlement.merchant_payout_usd}</span>
             </div>
             <SwapLifecycle status={settlement.status} providerStatus={settlement.provider_status} errorMessage={settlement.error_message} />

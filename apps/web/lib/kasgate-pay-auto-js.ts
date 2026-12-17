@@ -74,7 +74,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
   var STABLE_EVENT = "kasgate-pay:stablecoin-settled";
   var REFUND_HELP = "A Kaspa testnet-10 address you own (kaspatest:\u2026). If the swap cannot complete, the provider refunds your KAS here. Never enter a KasGate treasury, exchange deposit or merchant address.";
   var PAY_FEE_RULE = "0% under 26.67 KAS, 0.75% from 26.67 KAS";
-  var SWAP_SPREAD_LABEL = "Swap Spread (includes 0.4% partner fee)";
+  var SWAP_SPREAD_LABEL = "Swap Spread";
   // Typical Kaspa L1 network fee (estimate only; the buyer's wallet sets the real fee and pays it to miners at cost).
   var L1_FEE_ESTIMATE_SOMPI = "10000";
   // Legal pages live on the KasGate web origin that serves this script, never on a gateway API host (data-api-base).
@@ -1026,6 +1026,10 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     var spread = typeof d.spread_bps === "number" && isFinite(d.spread_bps) && Math.floor(d.spread_bps) === d.spread_bps && d.spread_bps >= 0 && d.spread_bps <= 10000 ? d.spread_bps : null;
     return { x: x, f: f, t: t, treasury: d.treasury_address, validUntil: d.valid_until, provider: clip(String(d.provider), 32), spreadBps: spread };
   }
+  /** Public label for a quote's swap provider id: never shows an internal provider name. */
+  function swapPartnerLabel(provider) {
+    return String(provider).trim().toLowerCase() === "mock" ? "the simulated swap partner (testnet-10)" : "our swap liquidity partner";
+  }
   /** A settlement must describe this checkout: same session and rail, X + F = total, outputs match, deposit != treasury. */
   function checkStableSettlement(d, expect) {
     expect = expect || {};
@@ -1265,7 +1269,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
         f === BigInt(0) ? (sc.feeBps === 0 ? "0% (testnet-10 launch tier)." : "0% under 26.67 KAS.") : feePctText() + " from 26.67 KAS. Sent as its own output to KasGate.");
       setNetworkFee(scFees);
       scFees.set("swap_spread", bps === null ? "Inside output 1" : "\u2248 " + kasText((x * BigInt(bps)) / BigInt(10000)),
-        (bps === null ? "Set by the quote (at most 2%)" : "\u2248 " + (bps / 100) + "% of the swap deposit") + ". Via ChangeNOW; already inside the swap deposit.");
+        (bps === null ? "Set by the live fixed-rate quote" : "\u2248 " + (bps / 100) + "% of the swap deposit") + ". The locked fixed-rate quote includes conversion, network and swap liquidity partner costs. The exact KAS sent and the exact stablecoin received are shown before you confirm.");
       scFees.el.removeAttribute("hidden");
     }
     function legalUrl(path) { return config.legalBase + path; }
@@ -1286,11 +1290,14 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
     var uriCopy = h("button", { className: "link", type: "button", text: "Copy link", "aria-label": "Copy kaspa: payment link", onclick: function () { if (st.payUri) copyText(st.payUri, uriCopy); } });
     var walletNote = h("div", { className: "sub", "data-kasgate-wallet-note": "" });
     var walletMsg = h("div", { className: "msg", role: "status", "aria-live": "polite", "data-kasgate-wallet-msg": "" });
+    var walletHelp = h("div", { className: "sub", hidden: "hidden", "data-kasgate-wallet-help": "",
+      text: "Opens wallets that support kaspa: links (like Kaspium). On Tangem or another wallet, scan the QR or copy the address and exact amount below." });
     var walletCard = h("div", { className: "card", hidden: "hidden", "data-kasgate-wallets": "" }, [
       h("div", { className: "head" }, [h("strong", { text: "Pay from any Kaspa wallet" }), uriCopy]),
       walletNote,
       qrBox,
       h("div", { className: "stack" }, [kaswareBtn, uriLink]),
+      walletHelp,
       walletMsg,
       consentLine()
     ]);
@@ -1323,9 +1330,11 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
       if (live) {
         uriLink.setAttribute("href", st.payUri);
         uriLink.removeAttribute("hidden");
+        walletHelp.removeAttribute("hidden");
         walletNote.textContent = "Scan with Kaspium, Kaspa NG, Tangem or any Kaspa wallet, or open it on this device. The exact amount is filled in for you.";
       } else {
         uriLink.setAttribute("hidden", "hidden");
+        walletHelp.setAttribute("hidden", "hidden");
         walletNote.textContent = "Sandbox demo: this QR shows the payment format only. Do not send KAS to it.";
       }
       if (live && kaswareReady()) kaswareBtn.removeAttribute("hidden"); else kaswareBtn.setAttribute("hidden", "hidden");
@@ -1967,7 +1976,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
       bdTitle.textContent = f === BigInt(0) ? "One transaction, one output" : "One transaction, two outputs";
       // Zero fee: either the testnet-10 launch tier (0 bps) or the 0% under 26.67 KAS waiver (fee below the 0.2 KAS minimum).
       var zeroWhy = sc.feeBps === 0 ? "no KasGate fee on the testnet-10 launch tier" : "no KasGate fee: 0% under 26.67 KAS";
-      scBuyerNote.textContent = (f === BigInt(0) ? "Buyer pays all: send the single swap-deposit output in ONE Kaspa testnet-10 transaction (" + zeroWhy + ")." : "Buyer pays all: put BOTH outputs in ONE Kaspa testnet-10 transaction.") + " The merchant receives exactly $" + price.amount + " " + STABLE_RAILS[sc.rail].asset + "; the swap spread (at most 2%) is inside output 1, the Kaspa network fee is paid at cost, and KasGate never holds either output.";
+      scBuyerNote.textContent = (f === BigInt(0) ? "Buyer pays all: send the single swap-deposit output in ONE Kaspa testnet-10 transaction (" + zeroWhy + ")." : "Buyer pays all: put BOTH outputs in ONE Kaspa testnet-10 transaction.") + " The merchant receives exactly $" + price.amount + " " + STABLE_RAILS[sc.rail].asset + "; the swap spread from the live fixed-rate quote is inside output 1, the Kaspa network fee is paid at cost, and KasGate never holds either output.";
       sc.validUntil = validUntil;
       renderStableFees(x, f);
       breakdownCard.removeAttribute("hidden");
@@ -2026,7 +2035,7 @@ export const KASGATE_PAY_AUTO_JS: string = String.raw`(function () {
         if (!readRefund()) return;
         showBreakdown(q.x, q.f, q.t, null, q.treasury, q.validUntil);
         lockBtn.removeAttribute("hidden");
-        scSet("Fixed-rate quote from " + q.provider + ". Lock it to get the provider deposit address.", "note");
+        scSet("Fixed-rate quote from " + swapPartnerLabel(q.provider) + ". Lock it to get the provider deposit address.", "note");
       }, function () { if (alive()) { setBusy(false); handleStableFailure(null, "quote"); } });
     }
     function openStableSettlement() {

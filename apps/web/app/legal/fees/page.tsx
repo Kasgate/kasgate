@@ -8,7 +8,7 @@ export const metadata: Metadata = { title: "Fee Disclosure", description: "Every
 const ROWS = [
   { product: "KasGate Pay (checkout)", fee: PAY_FEE_RULE_TEXT, note: "No fee on orders under 26.67 KAS; exactly 0.75% from 26.67 KAS up. Paid from the merchant's amount; the buyer pays the listed price." },
   { product: "GateKeeper / HTTP 402 (pay-per-call APIs)", fee: GATEKEEPER_FEE_RULE_TEXT, note: "1.0% of the call price, rounded up, never below the on-chain output floor (a small flat minimum on very low prices)." },
-  { product: SWAP_SPREAD_LABEL, fee: "Shown per quote", note: "Stablecoin (USDC / USDT) payouts only, via ChangeNOW. The spread is inside the swap deposit and includes ChangeNOW's 0.4% partner fee." },
+  { product: SWAP_SPREAD_LABEL, fee: "Shown per quote", note: "Stablecoin (USDC / USDT) payouts only, via our swap liquidity partner. The spread is inside the swap deposit. The locked fixed-rate quote includes conversion, network and swap liquidity partner costs, and the exact KAS sent and the exact stablecoin received are shown before you confirm." },
   { product: "L1 Network Fee", fee: "At cost", note: "Paid to Kaspa miners by the buyer's wallet. KasGate keeps none of it." },
 ] as const;
 
@@ -60,7 +60,7 @@ export default function FeesPage() {
           title: "Stablecoin swaps",
           body: (
             <p>
-              Merchants can be paid in USDC or USDT. The buyer&apos;s KAS goes to a ChangeNOW swap order (ChangeNOW only at launch). The {SWAP_SPREAD_LABEL.toLowerCase()} is
+              Merchants can be paid in USDC or USDT. The buyer&apos;s KAS goes to a swap order with our swap liquidity partner. The {SWAP_SPREAD_LABEL.toLowerCase()} is
               the difference between the market rate and the swap rate, it is shown before you pay, and the merchant still receives the exact invoice amount. KasGate keeps
               no part of the spread.
             </p>

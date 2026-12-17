@@ -25,7 +25,7 @@ export default function PrivacyPage() {
                 public on the Kaspa blockchain.
               </li>
               <li>
-                <span className="text-zinc-200">Stablecoin payouts:</span> the payout and refund addresses and the swap order details needed to track the swap with ChangeNOW.
+                <span className="text-zinc-200">Stablecoin payouts:</span> the payout and refund addresses and the swap order details needed to track the swap with our swap liquidity partner.
               </li>
               <li>
                 <span className="text-zinc-200">Technical data:</span> IP address, request time and path, and user agent in server logs, used for security, rate limiting and
@@ -81,7 +81,7 @@ export default function PrivacyPage() {
           body: (
             <ul className="list-disc space-y-1 pl-5">
               <li>the merchant you pay (order, amount, transaction and receipt details);</li>
-              <li>ChangeNOW, only for stablecoin payouts, to create and track the swap;</li>
+              <li>our swap liquidity partner, only for stablecoin payouts, to create and track the swap;</li>
               <li>infrastructure providers that host and protect the Service (servers, DNS and network security);</li>
               <li>authorities, only when the law requires it.</li>
             </ul>
