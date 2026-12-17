@@ -13,6 +13,7 @@ only pays the treasury fee can never be bound to a deposit someone else made. Ra
 
 from typing import Any, Protocol
 
+from app.kaspa_engine import OutputMap, _script_key, parse_script_key
 from app.payments import PaymentVerificationError, RpcUnavailableError
 
 
@@ -66,13 +67,18 @@ class NodeBuyerTxVerifier:
     def __init__(self, source: UtxoSource) -> None:
         self._source = source
 
-    async def _amounts(self, address: str, tx_id: str) -> list[int]:
+    async def _entries(self, address: str, tx_id: str) -> tuple[list[int], OutputMap]:
+        """(amounts, {output index: (amount, script)}) of the accepted outputs of tx_id paying address."""
         try:
-            return _amounts_of(await self._source.utxos_for_address(address), tx_id)
+            entries = await self._source.utxos_for_address(address)
+            return _amounts_of(entries, tx_id), _outputs_of(entries, tx_id, address)
         except PaymentVerificationError:
             raise
         except Exception as exc:
             raise RpcUnavailableError(f"node UTXO lookup failed: {type(exc).__name__}") from None
+
+    async def _amounts(self, address: str, tx_id: str) -> list[int]:
+        return (await self._entries(address, tx_id))[0]
 
     async def verify(
         self,
@@ -85,10 +91,15 @@ class NodeBuyerTxVerifier:
         deposit_confirmed_by_provider: bool,
         provider_payin_txid: str | None,
     ) -> None:
+        begin = getattr(self._source, "begin_served_nodes", None)
+        if callable(begin):
+            begin()  # 2-node confirmation: remember exactly which node serves the lookups below
+        seen: OutputMap = {}
         # KasGate Pay 0% launch tier: no Output 2 exists, so there is no treasury output to check. The deposit
         # binding below (deposit output of tx_id, or the provider's payinHash == tx_id) still applies.
         if protocol_fee_sompi > 0:
-            fee_outputs = await self._amounts(treasury_address, tx_id)
+            fee_outputs, fee_seen = await self._entries(treasury_address, tx_id)
+            seen.update(fee_seen)
             if not fee_outputs:
                 raise PaymentVerificationError(
                     "payment_not_found", f"{tx_id} has no accepted output to the KasGate treasury yet; retry shortly"
@@ -97,12 +108,14 @@ class NodeBuyerTxVerifier:
                 raise PaymentVerificationError(
                     "invalid_payment", f"{tx_id} does not pay the treasury exactly {protocol_fee_sompi} sompi"
                 )
-        deposit_outputs = await self._amounts(deposit_address, tx_id)
+        deposit_outputs, deposit_seen = await self._entries(deposit_address, tx_id)
         if deposit_outputs:
             if swap_input_sompi not in deposit_outputs:
                 raise PaymentVerificationError(
                     "invalid_payment", f"{tx_id} does not pay the swap deposit exactly {swap_input_sompi} sompi"
                 )
+            seen.update(deposit_seen)
+            await self._confirm_on_quorum(tx_id, seen)
             return
         if not deposit_confirmed_by_provider:
             raise PaymentVerificationError(
@@ -120,3 +133,41 @@ class NodeBuyerTxVerifier:
                 "invalid_payment",
                 f"the swap deposit of {tx_id} is not visible and the provider's payinHash is a different transaction",
             )
+        await self._confirm_on_quorum(tx_id, seen)
+
+    async def _confirm_on_quorum(self, tx_id: str, seen: OutputMap) -> None:
+        """Pinned multi-node mode: an independent node (never the one that served the lookups above) must report the
+        same treasury fee / deposit outputs before the txid is bound. No-op when quorum is off or the source is not the
+        gateway engine. Disagreement propagates as PaymentVerificationError(quorum_disagreement); an unreachable or
+        unconfirmed second node as RpcUnavailableError (retryable)."""
+        if getattr(self._source, "quorum_active", False) is not True:
+            return
+        confirm = getattr(self._source, "confirm_outputs_on_quorum", None)
+        if not callable(confirm):
+            raise RpcUnavailableError("2-node confirmation is unavailable on this node source")
+        await confirm(tx_id, seen, allow_mempool=False)
+
+
+def _outputs_of(entries: list[dict[str, Any]], tx_id: str, address: str) -> OutputMap:
+    """Accepted outputs of tx_id paying address, by output index, as (amount, (version, script hex))."""
+    outputs: dict[int, tuple[int, tuple[int, str]]] = {}
+    address_script = _script_key(address, what="address", code="invalid_payment")
+    for entry in entries:
+        outpoint = entry.get("outpoint") if isinstance(entry, dict) else None
+        utxo = entry.get("utxoEntry") if isinstance(entry, dict) else None
+        if not isinstance(outpoint, dict) or not isinstance(utxo, dict):
+            continue
+        entry_tx = outpoint.get("transactionId")
+        if not isinstance(entry_tx, str) or entry_tx.lower() != tx_id:
+            continue
+        index, amount = outpoint.get("index"), utxo.get("amount")
+        if (
+            isinstance(index, bool)
+            or not isinstance(index, int)
+            or isinstance(amount, bool)
+            or not isinstance(amount, int)
+        ):
+            continue
+        script = parse_script_key(utxo.get("scriptPublicKey")) or address_script
+        outputs[index] = (amount, script)
+    return outputs

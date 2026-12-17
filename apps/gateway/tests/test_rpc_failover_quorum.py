@@ -136,7 +136,7 @@ async def test_single_pinned_node_never_fails_over() -> None:
     status = engine.rpc_status()
     assert status == {
         "rpc_configured_nodes": 1,
-        "rpc_active_url": A,
+        "rpc_active_url": "primary",
         "rpc_using_fallback": False,
         "rpc_failover_count": 0,
         "rpc_last_failover_at": None,
@@ -153,6 +153,7 @@ async def test_testnet_default_has_no_fallbacks_and_no_quorum() -> None:
     assert engine.rpc_status()["rpc_quorum_nodes"] == 1
     assert engine.rpc_status()["rpc_using_fallback"] is False
     # A no-op: nothing is contacted when quorum is off.
+    await engine.utxos_for_address(MERCHANT)
     await engine.confirm_outputs_on_quorum(TX, expected((0, MERCHANT, 5)), allow_mempool=False)
 
 
@@ -188,7 +189,7 @@ async def test_connect_fails_over_to_the_next_pinned_node(broken: dict[str, Any]
     client = await engine._ready_client()
     assert client is nodes[B]
     status = engine.rpc_status()
-    assert status["rpc_active_url"] == B and status["rpc_using_fallback"] is True
+    assert status["rpc_active_url"] == "fallback1" and status["rpc_using_fallback"] is True
     assert status["rpc_failover_count"] == 1 and status["rpc_last_failover_at"] is not None
     assert engine.node_synced is True and engine.node_utxo_index is True and engine.node_network_ok is True
     assert not nodes[A].connected  # the broken primary is never kept
@@ -240,7 +241,7 @@ async def test_health_poll_fails_over_when_the_active_node_goes_unsynced() -> No
     nodes[A].synced = False
     await engine.refresh_node_status()
     assert not engine.is_connected()
-    assert engine.rpc_status()["rpc_active_url"] == B
+    assert engine.rpc_status()["rpc_active_url"] == "fallback1"
     assert await engine._ready_client() is nodes[B]
 
 
@@ -250,7 +251,7 @@ async def test_concurrent_failures_move_one_step_only() -> None:
     client = await engine._ready_client()
     await asyncio.gather(*(engine._drop_failed(client, "boom") for _ in range(5)))
     assert engine.rpc_failover_count == 1
-    assert engine.rpc_status()["rpc_active_url"] == B
+    assert engine.rpc_status()["rpc_active_url"] == "fallback1"
 
 
 async def test_failback_to_a_healthy_primary_without_counting_a_failover() -> None:
@@ -261,14 +262,14 @@ async def test_failback_to_a_healthy_primary_without_counting_a_failover() -> No
     assert engine.rpc_status()["rpc_using_fallback"] is True
     # Primary still down: the probe keeps the fallback and pushes the next probe out (no flapping).
     await engine._probe_primary()
-    assert engine.rpc_status()["rpc_active_url"] == B and nodes[B].connected
+    assert engine.rpc_status()["rpc_active_url"] == "fallback1" and nodes[B].connected
     loop_probe_at = engine._primary_probe_at
     assert loop_probe_at > 0
     # Primary healthy again: fail back, fallback connection closed, failover count unchanged.
     nodes[A].connect_error = None
     await engine._probe_primary()
     status = engine.rpc_status()
-    assert status["rpc_active_url"] == A and status["rpc_using_fallback"] is False
+    assert status["rpc_active_url"] == "primary" and status["rpc_using_fallback"] is False
     assert status["rpc_failover_count"] == 1
     assert engine._client is nodes[A] and not nodes[B].connected
 
@@ -279,7 +280,7 @@ async def test_failback_refuses_an_unsynced_primary() -> None:
     engine = make_engine(nodes, [A, B, C])
     await engine._ready_client()
     await engine._probe_primary()
-    assert engine.rpc_status()["rpc_active_url"] == B
+    assert engine.rpc_status()["rpc_active_url"] == "fallback1"
     assert not nodes[A].connected
 
 
@@ -304,10 +305,11 @@ async def test_quorum_passes_when_a_second_node_reports_the_same_outputs() -> No
     engine = quorum_engine(nodes)
     await engine._ready_client()
     assert engine.quorum_active and engine.rpc_status()["rpc_quorum_nodes"] == 2
+    await engine.utxos_for_address(MERCHANT)
     await engine.confirm_outputs_on_quorum(
         TX, expected((0, MERCHANT, 500_000_000), (1, FEE_TO, 20_000_000)), allow_mempool=False
     )
-    assert nodes[A].utxo_calls == 0  # never the active node itself
+    assert nodes[A].utxo_calls == 1  # its own lookup only; A is never asked to confirm itself
     assert nodes[B].utxo_calls == 1
 
 
@@ -317,9 +319,11 @@ async def test_quorum_disagreement_is_refused_immediately() -> None:
     nodes[C].utxos = [utxo(MERCHANT, 0, 500_000_000)]
     engine = quorum_engine(nodes)
     await engine._ready_client()
+    await engine.utxos_for_address(MERCHANT)
     with pytest.raises(QuorumDisagreementError) as exc:
         await engine.confirm_outputs_on_quorum(TX, expected((0, MERCHANT, 500_000_000)), allow_mempool=False)
-    assert exc.value.code == "rpc_unavailable" and exc.value.retryable
+    assert exc.value.code == "quorum_disagreement" and exc.value.retryable is False
+    assert not isinstance(exc.value, RpcUnavailableError)
 
 
 async def test_quorum_unreachable_second_nodes_leave_the_payment_unconfirmed() -> None:
@@ -328,6 +332,7 @@ async def test_quorum_unreachable_second_nodes_leave_the_payment_unconfirmed() -
     nodes[C].connect_error = ConnectionError("connection refused")
     engine = quorum_engine(nodes)
     await engine._ready_client()
+    await engine.utxos_for_address(MERCHANT)
     with pytest.raises(QuorumUnconfirmedError) as exc:
         await engine.confirm_outputs_on_quorum(TX, expected((0, MERCHANT, 500_000_000)), allow_mempool=False)
     assert not isinstance(exc.value, QuorumDisagreementError)
@@ -339,6 +344,7 @@ async def test_quorum_unsynced_or_missing_payment_is_unconfirmed() -> None:
     nodes[B].synced = False
     engine = quorum_engine(nodes)
     await engine._ready_client()
+    await engine.utxos_for_address(MERCHANT)
     with pytest.raises(QuorumUnconfirmedError):
         await engine.confirm_outputs_on_quorum(TX, expected((0, MERCHANT, 500_000_000)), allow_mempool=False)
 
@@ -349,6 +355,7 @@ async def test_quorum_falls_through_to_the_next_independent_node() -> None:
     nodes[C].utxos = [utxo(MERCHANT, 0, 500_000_000)]
     engine = quorum_engine(nodes)
     await engine._ready_client()
+    await engine.utxos_for_address(MERCHANT)
     await engine.confirm_outputs_on_quorum(TX, expected((0, MERCHANT, 500_000_000)), allow_mempool=False)
 
 
@@ -358,9 +365,10 @@ async def test_quorum_witness_is_never_the_active_node_after_failover() -> None:
     nodes[B].utxos = [utxo(MERCHANT, 0, 500_000_000)]  # only the ACTIVE node (B) knows it: not independent
     engine = quorum_engine(nodes)
     assert await engine._ready_client() is nodes[B]
+    await engine.utxos_for_address(MERCHANT)
     with pytest.raises(QuorumUnconfirmedError):
         await engine.confirm_outputs_on_quorum(TX, expected((0, MERCHANT, 500_000_000)), allow_mempool=False)
-    assert nodes[B].utxo_calls == 0
+    assert nodes[B].utxo_calls == 1  # only its own lookup; B is never asked to confirm itself
 
 
 async def test_quorum_waits_for_propagation_within_the_timeout() -> None:
@@ -373,6 +381,7 @@ async def test_quorum_waits_for_propagation_within_the_timeout() -> None:
         nodes[B].utxos = [utxo(MERCHANT, 0, 500_000_000)]
 
     task = asyncio.create_task(propagate())
+    await engine.utxos_for_address(MERCHANT)
     await engine.confirm_outputs_on_quorum(TX, expected((0, MERCHANT, 500_000_000)), allow_mempool=False)
     await task
 
@@ -380,7 +389,7 @@ async def test_quorum_waits_for_propagation_within_the_timeout() -> None:
 async def test_mainnet_with_fallbacks_turns_quorum_on_automatically() -> None:
     settings = settings_for([A, B], kaspa_network="kaspa:mainnet")
     assert settings.rpc_quorum_active is True
-    assert settings_for([A], kaspa_network="kaspa:mainnet").rpc_quorum_active is False
+    assert settings_for([A], kaspa_network="kaspa:mainnet").rpc_quorum_active is False  # explicit single-node opt-out
     assert settings_for([A, B]).rpc_quorum_active is False  # testnet-10 stays single-node unless asked
 
 
@@ -409,7 +418,7 @@ class QuorumStubEngine:
     [
         (None, "verified"),
         (QuorumUnconfirmedError("not yet"), "rpc_unavailable"),
-        (QuorumDisagreementError("x"), "rpc_unavailable"),
+        (QuorumDisagreementError("x"), "quorum_disagreement"),
     ],
 )
 async def test_pay_l1_settlement_needs_the_second_node(error: BaseException | None, reason: str) -> None:
@@ -458,9 +467,180 @@ async def test_healthz_reports_failover_telemetry(monkeypatch: pytest.MonkeyPatc
         body = (await c.get("/healthz")).json()
     assert body["status"] == "ok"  # healthy on the fallback; the monitor alerts on the failover itself
     assert body["rpc_configured_nodes"] == 3
-    assert body["rpc_active_url"] == B
+    assert body["rpc_active_url"] == "fallback1"
     assert body["rpc_using_fallback"] is True
     assert body["rpc_failover_count"] == 1
     assert isinstance(body["rpc_last_failover_at"], str)
     assert body["rpc_quorum_nodes"] == 1
     assert "u:p" not in str(body) and "k=v" not in str(body)
+    assert "node-a" not in str(body) and "node-b" not in str(body) and "wrpc" not in str(body)
+
+
+# ---------------------------------------------------------------- QA round 2: verifying node tracking (H1)
+
+
+async def test_h1a_pay_l1_never_confirms_on_the_node_that_served_the_lookup() -> None:
+    """Node A answers the lookup (with a fake UTXO) and a health poll then fails over to B: the confirmation must ask
+    B, never A, and fail because B does not confirm."""
+    nodes = three_nodes()
+    nodes[A].utxos = [utxo(MERCHANT, 0, 500_000_000)]  # only the lying node A shows it
+    engine = quorum_engine(nodes)
+    assert await engine._ready_client() is nodes[A]
+
+    original = nodes[A].get_utxos_by_addresses
+
+    async def lookup_then_break(request: dict[str, Any]) -> dict[str, Any]:
+        result = await original(request)
+        nodes[A].rpc_error = ConnectionError("websocket disconnected")  # next health poll fails
+        return result
+
+    nodes[A].get_utxos_by_addresses = lookup_then_break  # type: ignore[method-assign]
+    lookups_before = nodes[A].utxo_calls
+    # Run the lookup part, then the failover, then the confirmation, as verify_pay_l1_settlement does in sequence.
+    engine.begin_served_nodes()
+    entries = await engine.utxos_for_address(MERCHANT)
+    assert entries
+    await engine.refresh_node_status()
+    assert engine.rpc_status()["rpc_active_url"] == "fallback1"
+    with pytest.raises(QuorumUnconfirmedError):
+        await engine.confirm_outputs_on_quorum(TX, expected((0, MERCHANT, 500_000_000)), allow_mempool=False)
+    assert nodes[A].utxo_calls == lookups_before + 1  # A served the lookup and was never asked again
+
+
+async def test_h1a_pay_l1_end_to_end_fails_when_second_node_does_not_confirm() -> None:
+    nodes = three_nodes()
+    nodes[A].utxos = [utxo(MERCHANT, 0, 500_000_000)]
+    engine = quorum_engine(nodes)
+    await engine._ready_client()
+    result = await verify_pay_l1_settlement(
+        TX, expected_address=MERCHANT, min_amount_sompi=100_000_000, kaspa_engine=engine
+    )
+    assert result.reason == "rpc_unavailable"
+    assert nodes[B].utxo_calls + nodes[C].utxo_calls >= 1
+
+
+async def test_h1b_failback_between_verification_and_confirmation_excludes_the_verifying_fallback() -> None:
+    """Verification runs on fallback B, then the primary A is restored: confirmation must exclude B and ask A."""
+    nodes = three_nodes()
+    nodes[A].connect_error = ConnectionError("connection refused")
+    nodes[B].utxos = [utxo(MERCHANT, 0, 500_000_000)]  # only B shows it; A does not
+    engine = quorum_engine(nodes)
+    assert await engine._ready_client() is nodes[B]
+    engine.begin_served_nodes()
+    assert await engine.utxos_for_address(MERCHANT)
+    nodes[A].connect_error = None
+    await engine._probe_primary()
+    assert engine.rpc_status()["rpc_active_url"] == "primary"
+    b_calls = nodes[B].utxo_calls
+    with pytest.raises(QuorumUnconfirmedError):
+        await engine.confirm_outputs_on_quorum(TX, expected((0, MERCHANT, 500_000_000)), allow_mempool=False)
+    assert nodes[B].utxo_calls == b_calls  # B never re-confirms its own answer
+    assert nodes[A].utxo_calls >= 1
+
+
+async def test_h1b_failback_confirms_when_the_primary_agrees() -> None:
+    nodes = three_nodes()
+    nodes[A].connect_error = ConnectionError("connection refused")
+    nodes[B].utxos = [utxo(MERCHANT, 0, 500_000_000)]
+    engine = quorum_engine(nodes)
+    await engine._ready_client()
+    engine.begin_served_nodes()
+    await engine.utxos_for_address(MERCHANT)
+    nodes[A].connect_error = None
+    nodes[A].utxos = [utxo(MERCHANT, 0, 500_000_000)]
+    await engine._probe_primary()
+    await engine.confirm_outputs_on_quorum(TX, expected((0, MERCHANT, 500_000_000)), allow_mempool=False)
+
+
+async def test_untracked_verification_fails_closed() -> None:
+    nodes = three_nodes()
+    nodes[B].utxos = [utxo(MERCHANT, 0, 500_000_000)]
+    engine = quorum_engine(nodes)
+    await engine._ready_client()
+    engine.begin_served_nodes()  # nothing recorded
+    with pytest.raises(RpcUnavailableError):
+        await engine.confirm_outputs_on_quorum(TX, expected((0, MERCHANT, 500_000_000)), allow_mempool=False)
+
+
+async def test_n1_empty_expected_fails_closed_when_quorum_active() -> None:
+    nodes = three_nodes()
+    engine = quorum_engine(nodes)
+    await engine._ready_client()
+    await engine.utxos_for_address(MERCHANT)
+    with pytest.raises(RpcUnavailableError):
+        await engine.confirm_outputs_on_quorum(TX, {}, allow_mempool=False)
+
+
+async def test_explicit_exclude_indices_are_honoured() -> None:
+    nodes = three_nodes()
+    nodes[A].utxos = [utxo(MERCHANT, 0, 500_000_000)]
+    nodes[C].utxos = [utxo(MERCHANT, 0, 500_000_000)]
+    engine = quorum_engine(nodes)
+    await engine._ready_client()
+    with pytest.raises(QuorumUnconfirmedError):
+        await engine.confirm_outputs_on_quorum(
+            TX, expected((0, MERCHANT, 500_000_000)), allow_mempool=False, exclude_indices=frozenset({0, 2})
+        )
+    with pytest.raises(RpcUnavailableError):
+        await engine.confirm_outputs_on_quorum(
+            TX, expected((0, MERCHANT, 500_000_000)), allow_mempool=False, exclude_indices=frozenset()
+        )
+
+
+# ---------------------------------------------------------------- stablecoin swap buyer tx (M2)
+
+
+def swap_engine(nodes: dict[str, FakeNode]) -> KaspaEngine:
+    return quorum_engine(nodes)
+
+
+async def _swap_verify(engine: KaspaEngine, deposit: str) -> None:
+    from app.swap.verifier import NodeBuyerTxVerifier
+
+    await NodeBuyerTxVerifier(engine).verify(
+        tx_id=TX,
+        deposit_address=deposit,
+        swap_input_sompi=400_000_000,
+        treasury_address=FEE_TO,
+        protocol_fee_sompi=20_000_000,
+        deposit_confirmed_by_provider=False,
+        provider_payin_txid=None,
+    )
+
+
+async def test_swap_buyer_tx_quorum_passes_on_agreement() -> None:
+    nodes = three_nodes()
+    for url in (A, B):
+        nodes[url].utxos = [utxo(FEE_TO, 1, 20_000_000), utxo(MERCHANT, 0, 400_000_000)]
+    await _swap_verify(swap_engine(nodes), MERCHANT)
+    assert nodes[A].utxo_calls == 2 and nodes[B].utxo_calls == 1  # B: one combined witness lookup
+
+
+async def test_swap_buyer_tx_quorum_disagreement_is_rejected() -> None:
+    nodes = three_nodes()
+    nodes[A].utxos = [utxo(FEE_TO, 1, 20_000_000), utxo(MERCHANT, 0, 400_000_000)]
+    nodes[B].utxos = [utxo(FEE_TO, 1, 10_000_000), utxo(MERCHANT, 0, 400_000_000)]
+    nodes[C].utxos = [utxo(FEE_TO, 1, 20_000_000), utxo(MERCHANT, 0, 400_000_000)]
+    with pytest.raises(QuorumDisagreementError):
+        await _swap_verify(swap_engine(nodes), MERCHANT)
+
+
+async def test_swap_buyer_tx_quorum_unreachable_or_missing_is_retryable() -> None:
+    nodes = three_nodes()
+    nodes[A].utxos = [utxo(FEE_TO, 1, 20_000_000), utxo(MERCHANT, 0, 400_000_000)]
+    nodes[B].connect_error = ConnectionError("connection refused")
+    nodes[C].connect_error = ConnectionError("connection refused")
+    with pytest.raises(QuorumUnconfirmedError):
+        await _swap_verify(swap_engine(nodes), MERCHANT)
+    nodes = three_nodes()
+    nodes[A].utxos = [utxo(FEE_TO, 1, 20_000_000), utxo(MERCHANT, 0, 400_000_000)]
+    with pytest.raises(QuorumUnconfirmedError):
+        await _swap_verify(swap_engine(nodes), MERCHANT)  # B and C do not show the outputs
+
+
+async def test_swap_buyer_tx_without_quorum_is_unchanged() -> None:
+    nodes = three_nodes()
+    nodes[A].utxos = [utxo(FEE_TO, 1, 20_000_000), utxo(MERCHANT, 0, 400_000_000)]
+    engine = make_engine(nodes, [A])
+    await _swap_verify(engine, MERCHANT)
+    assert nodes[B].utxo_calls == 0

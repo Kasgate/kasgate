@@ -4409,7 +4409,7 @@ components:
           type:
           - string
           - 'null'
-          description: The pinned node in use, as scheme://host[:port]/path only (never credentials or a query string).
+          description: The pinned node in use as a role label (primary, fallback1, fallback2; null means the public Resolver). Never a URL, hostname, path or credential.
         rpc_using_fallback:
           type: boolean
           default: false

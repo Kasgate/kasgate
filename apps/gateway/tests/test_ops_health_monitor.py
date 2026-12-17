@@ -249,7 +249,7 @@ def test_first_run_already_on_a_fallback_alerts(tmp_path: Path) -> None:
 def test_switch_to_fallback_after_a_gateway_restart_alerts(tmp_path: Path) -> None:
     run_rpc(tmp_path, rpc_body(PRIMARY, False, 4))
     _, http = run_rpc(tmp_path, rpc_body(FALLBACK, True, 1))  # counter reset by a restart, but the node switched
-    assert len(http.posts) == 1 and "switched to the fallback" in http.posts[0][1]["text"]
+    assert len(http.posts) == 1 and "restarted on the fallback" in http.posts[0][1]["text"]
 
 
 def test_failback_to_primary_is_reported(tmp_path: Path) -> None:
@@ -287,3 +287,17 @@ def test_detect_failover_ignores_malformed_snapshots() -> None:
     assert hm.detect_failover({"junk": 1}, None) is None
     current = hm.rpc_snapshot(rpc_body(PRIMARY, False, 0))
     assert current is not None and hm.detect_failover({"junk": 1}, current) is None
+
+
+def test_restart_onto_the_same_fallback_with_lower_count_alerts(tmp_path: Path) -> None:
+    run_rpc(tmp_path, rpc_body(FALLBACK, True, 5))
+    _, http = run_rpc(tmp_path, rpc_body(FALLBACK, True, 5))
+    assert http.posts == []
+    _, http = run_rpc(tmp_path, rpc_body(FALLBACK, True, 1))  # restarted, back on the same fallback
+    assert len(http.posts) == 1 and "restarted on the fallback" in http.posts[0][1]["text"]
+
+
+def test_restart_onto_the_primary_with_lower_count_does_not_alert(tmp_path: Path) -> None:
+    run_rpc(tmp_path, rpc_body(PRIMARY, False, 5))
+    _, http = run_rpc(tmp_path, rpc_body(PRIMARY, False, 0))
+    assert http.posts == []

@@ -13,7 +13,7 @@ and hostname layout), [RUNBOOK.md section 8A](../RUNBOOK.md#8a-mainnet-beta-pre-
 | Item | Mainnet Beta |
 | --- | --- |
 | Host | The same VPS that runs the TN10 beta. The mainnet stack is a separate compose project (`kasgate-mainnet`) with its own env file, Postgres and Redis, on separate loopback ports. |
-| TN10 | **Stays live until cutover**, unchanged (its own `kaspatest:` treasury, the 150 bps v1 402 fallback and the 1.5 % channel close for channels opened there). **At cutover** the TN10 stack is shut down, the legacy 1.5 % fee path is retired with it, and `testnet.kasgate.app` / `gw-testnet.kasgate.app` redirect (301) to `https://kasgate.app` (section 5.1). Keep the TN10 stack's data, volumes and backups until the rollback window closes (section 8). |
+| TN10 | **Stays live until cutover**, unchanged (its own `kaspatest:` treasury, the 150 bps v1 402 fallback and, for channels opened there before the channel-fee upgrade, the 1.5 % channel close; new TN10 channel opens use 1.0 % (100 bps) since that upgrade). **At cutover** the TN10 stack is shut down, the legacy 1.5 % fee path is retired with it, and `testnet.kasgate.app` / `gw-testnet.kasgate.app` redirect (301) to `https://kasgate.app` (section 5.1). Keep the TN10 stack's data, volumes and backups until the rollback window closes (section 8). |
 | Hostnames | `kasgate.app` (and `www`) = web app, `gw.kasgate.app` = gateway. Until cutover `kasgate.app/*` is a temporary 302 to the TN10 site. After cutover `testnet.kasgate.app` and `gw-testnet.kasgate.app` are permanent redirects to `https://kasgate.app`. |
 | Fee / treasury address | `kaspa:qypmlhndw5zfe4g2zt4wzfpumn3h6shcf0g6fhjcajnl78s4f7jwczsejhn4fjr` (version 1 ECDSA P2PK, 33-byte payload) as `KASGATE_TREASURY_ADDRESS`, the mainnet fee address (section 3). Applied **only at cutover**, on the project owner's go-ahead; TN10 keeps its current treasury. |
 | Stablecoin swaps | **ChangeNOW only at launch.** Changelly is deferred to after launch: leave `CHANGELLY_API_KEY` / `CHANGELLY_API_SECRET` unset. `SWAP_PROVIDER_MODE=live`. |
@@ -104,7 +104,7 @@ If a pinned node fails, replace it with the best passing node from another clust
 ```bash
 KASPA_RPC_URL=wss://luna.kaspa.blue/kaspa/mainnet/wrpc/borsh
 KASPA_RPC_FALLBACK_URLS=wss://isla.kaspa.red/kaspa/mainnet/wrpc/borsh,wss://eric.kaspa.stream/kaspa/mainnet/wrpc/borsh
-# Automatic on mainnet with >= 2 pinned URLs; shown for clarity.
+# On by default on mainnet; shown for clarity.
 KASPA_RPC_REQUIRE_QUORUM=true
 KASPA_RPC_QUORUM_NODES=2
 KASPA_RPC_QUORUM_TIMEOUT_SECONDS=15
@@ -112,12 +112,17 @@ KASPA_RPC_FAILBACK_SECONDS=300
 CHANNEL_BETA_MAX_CAPACITY_SOMPI=500000000000   # 5,000 KAS beta cap (unchanged)
 ```
 
-Startup refuses: a fallback list without `KASPA_RPC_URL`; more than 2 fallbacks; duplicate nodes; a fallback that is
-not `ws://` / `wss://`; on mainnet, any pinned URL that looks like a testnet/devnet node or that uses plaintext
-`ws://` to a remote public host (plaintext stays allowed only for private hosts such as `ws://kaspad:17110`);
-and `KASPA_RPC_REQUIRE_QUORUM=true` with fewer pinned URLs than `KASPA_RPC_QUORUM_NODES`. The node handshake still
-refuses any node on the wrong network or without a UTXO index. testnet-10 is unchanged: `KASPA_RPC_FALLBACK_URLS` is
-empty by default and quorum is off unless asked for.
+Startup refuses: a fallback list without `KASPA_RPC_URL`; more than 2 fallbacks; duplicate nodes (compared after
+normalizing case, a trailing dot on the host, the default `:443` / `:80` port and a trailing slash); a primary or
+fallback that is not `ws://` / `wss://`; on mainnet, any pinned URL that looks like a testnet/devnet node or that uses
+plaintext `ws://` to a remote public host, including numeric, hex or octal single-label encodings of an IP address
+(plaintext stays allowed only for private hosts such as `ws://kaspad:17110`).
+
+**Mainnet never silently runs single-node confirmation.** On mainnet, startup also refuses fewer pinned URLs than
+`KASPA_RPC_QUORUM_NODES` (default 2), unless `KASPA_RPC_ALLOW_SINGLE_NODE=true` is set explicitly for a single
+self-hosted mainnet node. `KASPA_RPC_REQUIRE_QUORUM=true` with fewer pinned URLs than `KASPA_RPC_QUORUM_NODES` is
+refused on any network. The node handshake still refuses any node on the wrong network or without a UTXO index.
+testnet-10 is unchanged: `KASPA_RPC_FALLBACK_URLS` is empty by default and quorum is off unless asked for.
 
 ### 2.4 Failover and failback
 
@@ -128,21 +133,26 @@ empty by default and quorum is off unless asked for.
 - While on a fallback, the supervisor probes the primary at most once every `KASPA_RPC_FAILBACK_SECONDS` (default
   300 s). It fails back only after the primary passes the full handshake on a separate connection, so a flaky
   primary does not cause flapping. A failback is not counted as a failover.
-- `/healthz` reports `rpc_configured_nodes`, `rpc_active_url` (scheme, host and path only), `rpc_using_fallback`,
+- `/healthz` reports `rpc_configured_nodes`, `rpc_active_url` (a role label only: `primary`, `fallback1` or `fallback2`; never a URL, hostname, path or credential), `rpc_using_fallback`,
   `rpc_failover_count`, `rpc_last_failover_at` and `rpc_quorum_nodes`. Running on a healthy fallback is still
   `"status": "ok"`. The health monitor alerts on the failover itself (section 7).
 
 ### 2.5 2-node confirmation before a payment counts as paid
 
-With two or more pinned URLs on mainnet (or `KASPA_RPC_REQUIRE_QUORUM=true` anywhere), every Kaspa L1 payment is
-checked on an independent second pinned node, never the active one, before it is marked paid. That covers 402
-`kaspa-exact-v1` / `kaspa-exact-v2` settlement, prepaid top-ups, k402 `kaspa-utxo`, and KasGate Pay L1 settlement
-checks. The second node must report the same paying outputs (merchant and fee outputs only, never payer change) in its
+On mainnet (unless `KASPA_RPC_ALLOW_SINGLE_NODE=true` with a single pinned node), or with
+`KASPA_RPC_REQUIRE_QUORUM=true` anywhere, every Kaspa L1 payment is checked on an independent second pinned node
+before it is marked paid. The second node is never one of the nodes that served this payment's lookup, input check,
+submit or acceptance poll, even if a failover or failback changed the active node in between; if the verifying node
+cannot be identified, the payment is not marked paid (503, retryable). That covers 402 `kaspa-exact-v1` /
+`kaspa-exact-v2` settlement, prepaid top-ups, k402 `kaspa-utxo`, KasGate Pay L1 settlement checks, and the
+stablecoin swap buyer transaction (its treasury fee and deposit outputs). The second node must report the same paying outputs (merchant and fee outputs only, never payer change) in its
 UTXO index (or its mempool too when `SETTLEMENT_MODE=mempool`). It polls for up to
 `KASPA_RPC_QUORUM_TIMEOUT_SECONDS` to allow for propagation.
 
 - Agreement: the payment proceeds as before.
-- A different amount or script for a paying output: refused at once and logged as a quorum disagreement. Not paid.
+- A different amount or script for a paying output: refused at once with a non-retryable `quorum_disagreement`
+  (HTTP 409 on the 402 paths, 422 on the stablecoin swap path, `quorum_disagreement` on KasGate Pay) and logged.
+  Not paid.
 - Second node unreachable, unsynced, or not seeing the payment yet: not paid. The buyer gets the usual retryable
   `rpc_unavailable` (503) and retries the same payment; a resubmitted duplicate is idempotent.
 
@@ -170,6 +180,7 @@ UTXO index (or its mempool too when `SETTLEMENT_MODE=mempool`). It polls for up 
 - [ ] `python infra/ops/vet_mainnet_rpc.py --from-env --require 3` (with `.env.mainnet` loaded) passes all three pinned nodes, run from the VPS (section 2.2).
 - [ ] `cd infra && docker compose -p kasgate-mainnet --env-file .env.mainnet -f docker-compose.yml -f deploy/docker-compose.prod.yml -f deploy/docker-compose.mainnet.yml config --quiet`.
 - [ ] A backup of the TN10 stack exists and a restore drill passed (section 7).
+- [ ] **Publish the updated Python Buyer SDK (`kasgate-client`) and JS SDK (`@kasgate/client`) packages containing the 1.0 % (100 bps) channel close covenant BEFORE Mainnet Beta goes live**, so merchants and integrators never install a 1.5 % SDK version.
 - [ ] Owner go-ahead recorded.
 
 ## 5. Cutover steps (only after the go-ahead)

@@ -34,6 +34,8 @@ os.environ.update(
         "DATABASE_URL": "postgresql+asyncpg://postgres@/unused?host=/nonexistent",
         "PUBLIC_BASE_URL": "http://gateway.test",
         "CORS_ORIGINS": '["http://localhost:3000"]',
+        # Most mainnet tests configure one node; the mainnet 2-node startup rule is tested explicitly with this unset.
+        "KASPA_RPC_ALLOW_SINGLE_NODE": "true",
     }
 )
 

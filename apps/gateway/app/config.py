@@ -96,6 +96,9 @@ class Settings(BaseSettings):
     kaspa_rpc_require_quorum: bool = False
     kaspa_rpc_quorum_nodes: int = Field(default=2, ge=2, le=1 + MAX_RPC_FALLBACK_URLS)
     kaspa_rpc_quorum_timeout_seconds: float = Field(default=15.0, gt=0, le=120)
+    # Mainnet refuses to start with fewer pinned URLs than KASPA_RPC_QUORUM_NODES (never silently single-node), unless
+    # this explicit opt-out is set (a single self-hosted mainnet node).
+    kaspa_rpc_allow_single_node: bool = False
     # After a failover, the primary is re-probed at most this often; the gateway fails back only when it is healthy.
     kaspa_rpc_failback_seconds: float = Field(default=300.0, ge=5, le=86_400)
     kaspa_connect_timeout_seconds: float = Field(default=6.0, gt=0, le=120)
@@ -386,10 +389,14 @@ class Settings(BaseSettings):
 
     @property
     def rpc_quorum_active(self) -> bool:
-        """Payments need a second pinned node's confirmation: mainnet with >= 2 pinned URLs, or the explicit flag."""
+        """Payments need a second pinned node's confirmation: on mainnet (unless KASPA_RPC_ALLOW_SINGLE_NODE), or the
+        explicit flag. Startup guarantees enough pinned URLs whenever this is True."""
         if self.kaspa_rpc_require_quorum:
             return True
-        return self.kaspa_network == "kaspa:mainnet" and len(self.rpc_urls) >= 2
+        if self.kaspa_network != "kaspa:mainnet":
+            return False
+        # The single-node opt-out only matters when fewer nodes than the quorum are pinned.
+        return not (self.kaspa_rpc_allow_single_node and len(self.rpc_urls) < self.kaspa_rpc_quorum_nodes)
 
     @property
     def address_prefix(self) -> str:
@@ -419,17 +426,40 @@ class Settings(BaseSettings):
             raise ValueError(
                 f"KASPA_RPC_FALLBACK_URLS takes at most {MAX_RPC_FALLBACK_URLS} URLs, got {len(fallbacks)}"
             )
+        primary = (self.kaspa_rpc_url or "").strip()
+        if primary:
+            try:
+                primary_parts = urlsplit(primary)
+                primary_ok = primary_parts.scheme.lower() in ("ws", "wss") and bool(primary_parts.hostname)
+            except ValueError:
+                primary_ok = False
+            if not primary_ok:
+                raise ValueError("KASPA_RPC_URL must be a ws:// or wss:// URL")
         for url in fallbacks:
-            parts = urlsplit(url)
-            if parts.scheme.lower() not in ("ws", "wss") or not parts.hostname:
+            try:
+                parts = urlsplit(url)
+                ok = parts.scheme.lower() in ("ws", "wss") and bool(parts.hostname)
+            except ValueError:
+                ok = False
+            if not ok:
                 raise ValueError(f"KASPA_RPC_FALLBACK_URLS entry {redact_rpc_url(url)!r} is not a ws:// or wss:// URL")
-        normalized = [redact_rpc_url(url).lower() for url in self.rpc_urls]
+        normalized = [normalize_rpc_url(url) for url in self.rpc_urls]
         if len(set(normalized)) != len(normalized):
             raise ValueError("KASPA_RPC_URL and KASPA_RPC_FALLBACK_URLS must all be different nodes")
         if self.kaspa_rpc_require_quorum and len(self.rpc_urls) < self.kaspa_rpc_quorum_nodes:
             raise ValueError(
                 f"KASPA_RPC_REQUIRE_QUORUM needs at least KASPA_RPC_QUORUM_NODES={self.kaspa_rpc_quorum_nodes} pinned "
                 f"URLs (KASPA_RPC_URL + KASPA_RPC_FALLBACK_URLS), got {len(self.rpc_urls)}"
+            )
+        if (
+            self.kaspa_network == "kaspa:mainnet"
+            and not self.kaspa_rpc_allow_single_node
+            and len(self.rpc_urls) < self.kaspa_rpc_quorum_nodes
+        ):
+            raise ValueError(
+                f"kaspa:mainnet needs at least KASPA_RPC_QUORUM_NODES={self.kaspa_rpc_quorum_nodes} pinned node URLs "
+                f"(KASPA_RPC_URL + KASPA_RPC_FALLBACK_URLS) for 2-node payment confirmation, got {len(self.rpc_urls)}; "
+                "set KASPA_RPC_ALLOW_SINGLE_NODE=true only for a single self-hosted mainnet node"
             )
         return self
 
@@ -580,11 +610,31 @@ def redact_rpc_url(url: str) -> str:
     return f"{parts.scheme.lower()}://{host}{port}{parts.path}"
 
 
+def normalize_rpc_url(url: str) -> str:
+    """Canonical form of a node URL for duplicate detection: lowercase scheme and host, trailing dot of an FQDN
+    removed, default port (:443 for wss, :80 for ws) removed, trailing slashes of the path removed."""
+    try:
+        parts = urlsplit(url.strip())
+        scheme = parts.scheme.lower()
+        host = (parts.hostname or "").lower().rstrip(".")
+        port = parts.port
+    except ValueError:
+        return url.strip().lower()
+    if ":" in host:
+        host = f"[{host}]"
+    default = {"wss": 443, "ws": 80}.get(scheme)
+    port_text = "" if port is None or port == default else f":{port}"
+    return f"{scheme}://{host}{port_text}{parts.path.rstrip('/')}"
+
+
 def _is_private_host(host: str) -> bool:
     """A host plaintext ws:// may reach on mainnet: a single-label name (a compose service), a private suffix, or a
-    loopback / private / link-local IP. Everything else is a remote public host and must use wss://."""
+    loopback / private / link-local IP. Everything else is a remote public host and must use wss://. Numeric, hex or
+    octal single-label encodings of an IP (134744072, 0x08080808) count as remote."""
     host = host.strip().lower().rstrip(".")
     if not host:
+        return False
+    if host.isdigit() or re.fullmatch(r"0x[0-9a-f]+", host):
         return False
     try:
         ip = ipaddress.ip_address(host)
@@ -606,6 +656,8 @@ def _rpc_problems(rpc_url: str | None, name: str = "KASPA_RPC_URL") -> list[str]
         host = parts.hostname or ""
     except ValueError:
         return [f"{name} is not a valid URL"]
+    if parts.scheme not in ("ws", "wss"):
+        return [f"{name} must be a ws:// (private hosts only) or wss:// URL"]
     if parts.scheme == "ws" and not _is_private_host(host):
         return [f"{name} uses plaintext ws:// to the remote host {host!r}: a public node must be pinned as wss://"]
     return []

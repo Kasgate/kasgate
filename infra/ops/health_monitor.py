@@ -148,6 +148,9 @@ def detect_failover(
     count, prev_count = current["rpc_failover_count"], prev["rpc_failover_count"]
     if count > prev_count:
         return f"failover #{count}: now on the {where} (was {prev['rpc_active_url']})"
+    if count < prev_count and using:
+        # The counter only grows, so a lower count means the gateway restarted, and it came back on a fallback.
+        return f"gateway restarted on the {where} (failover count {prev_count} -> {count})"
     if url != prev["rpc_active_url"]:
         if using:
             return f"switched to the {where} (was {prev['rpc_active_url']})"

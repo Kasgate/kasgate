@@ -1902,7 +1902,8 @@ class HealthStatus(BaseModel):
     rpc_configured_nodes: int = 0
     """Pinned wRPC URLs (KASPA_RPC_URL + KASPA_RPC_FALLBACK_URLS); 0 = the public Resolver (testnet-10 only)."""
     rpc_active_url: str | None = None
-    """The pinned node in use, as scheme://host[:port]/path only (never credentials or a query string)."""
+    """The pinned node in use as a role label: "primary", "fallback1" or "fallback2" (null = public Resolver). Never a
+    URL, hostname, path or credential."""
     rpc_using_fallback: bool = False
     """True while the gateway runs on a fallback node instead of the primary KASPA_RPC_URL."""
     rpc_failover_count: int = 0
