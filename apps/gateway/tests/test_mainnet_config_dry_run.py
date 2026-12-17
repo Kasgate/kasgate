@@ -203,3 +203,78 @@ async def test_channel_capacity_cap_rejects_above_5000_kas(
     params = await client.get("/v1/channels/params", params={"slug": "weather"})
     assert params.headers["X-KasGate-Channel-Max-Capacity-Sompi"] == str(CAP)
     assert params.headers["X-KasGate-Channel-Close-Fee-Bps"] == "150"  # pinned covenant, see the cutover runbook
+
+
+# ---------------------------------------------------------------- pinned public nodes + failover + quorum
+
+PUBLIC_PRIMARY = "wss://luna.kaspa.blue/kaspa/mainnet/wrpc/borsh"
+PUBLIC_FALLBACKS = "wss://isla.kaspa.red/kaspa/mainnet/wrpc/borsh,wss://eric.kaspa.stream/kaspa/mainnet/wrpc/borsh"
+
+
+def test_pinned_public_wss_nodes_with_fallbacks_load_on_mainnet(monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = load_mainnet(monkeypatch, KASPA_RPC_URL=PUBLIC_PRIMARY, KASPA_RPC_FALLBACK_URLS=PUBLIC_FALLBACKS)
+    assert settings.rpc_urls == [PUBLIC_PRIMARY, *PUBLIC_FALLBACKS.split(",")]
+    assert settings.rpc_quorum_active is True  # automatic on mainnet with >= 2 pinned nodes
+    assert settings.kaspa_rpc_quorum_nodes == 2
+    assert settings.channel_beta_max_capacity_sompi == CAP  # beta caps stay low
+
+
+def test_single_pinned_public_node_loads_without_quorum(monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = load_mainnet(monkeypatch, KASPA_RPC_URL=PUBLIC_PRIMARY)
+    assert settings.rpc_fallback_urls == [] and settings.rpc_quorum_active is False
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"KASPA_RPC_URL": "ws://luna.kaspa.blue/kaspa/mainnet/wrpc/borsh"}, "plaintext ws://"),
+        ({"KASPA_RPC_URL": "ws://1.1.1.1:17110"}, "plaintext ws://"),
+        ({"KASPA_RPC_FALLBACK_URLS": "ws://isla.kaspa.red/kaspa/mainnet/wrpc/borsh"}, "plaintext ws://"),
+        ({"KASPA_RPC_FALLBACK_URLS": "wss://muon-10.kaspa.blue/kaspa/testnet-10/wrpc/borsh"}, "testnet/devnet"),
+        ({"KASPA_RPC_URL": ""}, "KASPA_RPC_URL is empty"),
+    ],
+)
+def test_unsafe_pinned_nodes_refuse_mainnet(
+    monkeypatch: pytest.MonkeyPatch, overrides: dict[str, str], message: str
+) -> None:
+    with pytest.raises(ValidationError) as exc:
+        load_mainnet(monkeypatch, **overrides)
+    assert message in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"KASPA_RPC_FALLBACK_URLS": PUBLIC_FALLBACKS + ",wss://emma.kaspa.stream/x"}, "at most 2"),
+        ({"KASPA_RPC_FALLBACK_URLS": PUBLIC_PRIMARY}, "must all be different"),
+        ({"KASPA_RPC_FALLBACK_URLS": "https://isla.kaspa.red/x"}, "not a ws:// or wss:// URL"),
+        ({"KASPA_RPC_REQUIRE_QUORUM": "true", "KASPA_RPC_FALLBACK_URLS": ""}, "KASPA_RPC_REQUIRE_QUORUM needs"),
+        (
+            {
+                "KASPA_RPC_REQUIRE_QUORUM": "true",
+                "KASPA_RPC_QUORUM_NODES": "3",
+                "KASPA_RPC_FALLBACK_URLS": "wss://a.b/c",
+            },
+            "KASPA_RPC_REQUIRE_QUORUM needs",
+        ),
+    ],
+)
+def test_bad_fallback_or_quorum_settings_refuse_to_load(
+    monkeypatch: pytest.MonkeyPatch, overrides: dict[str, str], message: str
+) -> None:
+    with pytest.raises(ValidationError) as exc:
+        load_mainnet(monkeypatch, KASPA_RPC_URL=PUBLIC_PRIMARY, **overrides)
+    assert message in str(exc.value)
+
+
+def test_private_plaintext_node_still_allowed_on_mainnet(monkeypatch: pytest.MonkeyPatch) -> None:
+    for url in ("ws://kaspad:17110", "ws://10.0.0.5:17110", "ws://kaspad.internal:17110"):
+        assert load_mainnet(monkeypatch, KASPA_RPC_URL=url).kaspa_rpc_url == url
+
+
+def test_fallbacks_need_a_primary_on_any_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("KASPA_RPC_URL", "")
+    monkeypatch.setenv("KASPA_RPC_FALLBACK_URLS", "wss://isla.kaspa.red/x")
+    with pytest.raises(ValidationError) as exc:
+        Settings(_env_file=None)
+    assert "KASPA_RPC_FALLBACK_URLS requires KASPA_RPC_URL" in str(exc.value)

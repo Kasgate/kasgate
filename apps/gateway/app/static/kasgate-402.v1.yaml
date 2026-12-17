@@ -4397,6 +4397,32 @@ components:
           - integer
           - 'null'
           description: The node's virtual DAA score at the last handshake or health poll (null while unknown).
+        rpc_configured_nodes:
+          type: integer
+          default: 0
+          description: Pinned wRPC URLs (primary + fallbacks); 0 means the public Resolver (testnet-10 only).
+        rpc_active_url:
+          type:
+          - string
+          - 'null'
+          description: The pinned node in use, as scheme://host[:port]/path only (never credentials or a query string).
+        rpc_using_fallback:
+          type: boolean
+          default: false
+          description: True while the gateway runs on a fallback node instead of the primary.
+        rpc_failover_count:
+          type: integer
+          default: 0
+          description: Failovers since the gateway started (a failback to the primary is not counted).
+        rpc_last_failover_at:
+          type:
+          - string
+          - 'null'
+          description: ISO 8601 UTC time of the last failover (null when none since start).
+        rpc_quorum_nodes:
+          type: integer
+          default: 1
+          description: Nodes that must agree before a Kaspa L1 payment is marked paid (1 means the active node alone).
       type: object
       required:
       - status
