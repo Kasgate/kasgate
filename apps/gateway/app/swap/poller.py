@@ -24,7 +24,7 @@ import os
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Final
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -43,6 +43,11 @@ IN_FLIGHT_STATUSES: Final[tuple[str, ...]] = (
     SwapOrderStatus.EXCHANGING.value,
     SwapOrderStatus.SENDING.value,
 )
+AWAITING_DEPOSIT_STATUSES: Final[tuple[str, ...]] = (
+    SwapOrderStatus.CREATED.value,
+    SwapOrderStatus.WAITING.value,
+)
+UNPAID_POLL_GRACE_SECONDS: Final = 300
 DEFAULT_INTERVAL_SECONDS: Final = 15.0
 DEFAULT_BATCH_SIZE: Final = 50
 MAX_BATCHES_PER_TICK: Final = 20
@@ -150,15 +155,28 @@ class SwapPoller:
             return report
         self.ticks += 1
         moment = now or datetime.now(UTC)
+        # A snapshot taken once per tick (oldest first, bounded): each settlement is synced at most once per tick.
+        # Poll awaiting-deposit settlements BEFORE expiring stale ones so a deposit sent just before quote_expires_at
+        # (and already reported by the provider) is auto-bound instead of prematurely expired.
+        budget = self.batch_size * self.max_batches
+        paid_rows = await self._in_flight(budget)
+        remaining = max(0, budget - len(paid_rows))
+        awaiting_rows = await self._awaiting_deposit(moment, remaining) if remaining > 0 else []
+        keep_open: set[uuid.UUID] = set()
+        for settlement_id, merchant_id in paid_rows:
+            await self._sync_one(settlement_id, merchant_id, settings, report)
+        for settlement_id, merchant_id in awaiting_rows:
+            out_status = await self._sync_one(settlement_id, merchant_id, settings, report)
+            if out_status in AWAITING_DEPOSIT_STATUSES:
+                keep_open.add(settlement_id)
         for settlement_id in await self._stale_unpaid(moment):
+            if settlement_id in keep_open:
+                continue
             try:
                 await expire_unpaid_settlement(self._maker, settlement_id)
                 report.expired += 1
             except Exception:
                 logger.warning("swap poller could not expire settlement %s", settlement_id, exc_info=True)
-        # A snapshot taken once per tick (oldest first, bounded): each settlement is synced at most once per tick.
-        for settlement_id, merchant_id in await self._in_flight(self.batch_size * self.max_batches):
-            await self._sync_one(settlement_id, merchant_id, settings, report)
         return report
 
     async def _stale_unpaid(self, now: datetime) -> list[uuid.UUID]:
@@ -169,7 +187,9 @@ class SwapPoller:
                 .where(
                     StablecoinSettlement.buyer_kas_txid.is_(None),
                     StablecoinSettlement.status.not_in(terminal),
-                    StablecoinSettlement.quote_expires_at < now,
+                    # Only after the deposit grace window, so a deposit sent just before quote_expires_at can still be
+                    # auto-detected even if its sync errored or was squeezed out of this tick's batch budget.
+                    StablecoinSettlement.quote_expires_at < now - timedelta(seconds=UNPAID_POLL_GRACE_SECONDS),
                 )
                 .order_by(StablecoinSettlement.quote_expires_at)
                 .limit(self.batch_size)
@@ -187,12 +207,29 @@ class SwapPoller:
         async with self._maker() as db:
             return [(row[0], row[1]) for row in await db.execute(query)]
 
+    async def _awaiting_deposit(self, now: datetime, limit: int) -> list[tuple[uuid.UUID, uuid.UUID]]:
+        model = StablecoinSettlement
+        grace_floor = now - timedelta(seconds=UNPAID_POLL_GRACE_SECONDS)
+        query = (
+            select(model.id, model.merchant_id)
+            .where(
+                model.status.in_(AWAITING_DEPOSIT_STATUSES),
+                model.buyer_kas_txid.is_(None),
+                model.quote_expires_at >= grace_floor,
+            )
+            .order_by(model.updated_at, model.id)
+            .limit(limit)
+        )
+        async with self._maker() as db:
+            return [(row[0], row[1]) for row in await db.execute(query)]
+
     async def _sync_one(
         self, settlement_id: uuid.UUID, merchant_id: uuid.UUID, settings: Settings, report: PollReport
-    ) -> None:
+    ) -> str | None:
         from app.pay_routes import (
             StablecoinApiError,
             reconcile_stablecoin_settlement,
+            resolve_buyer_verifier,
             resolve_destination_verifier,
             resolve_swap_router,
         )
@@ -211,6 +248,7 @@ class SwapPoller:
                 settlement_id,
                 settings,
                 resolve_destination_verifier(self._state),
+                verifier=resolve_buyer_verifier(self._state),
             )
         except asyncio.CancelledError:
             raise
@@ -218,15 +256,18 @@ class SwapPoller:
             report.errors += 1
             report.errored_ids.append(settlement_id)
             logger.warning("swap poller: settlement %s not synced (%s)", settlement_id, exc)
-            return
+            return None
         except Exception:
             report.errors += 1
             report.errored_ids.append(settlement_id)
             logger.warning("swap poller: settlement %s raised while syncing", settlement_id, exc_info=True)
-            return
+            return None
         if out.status == SwapOrderStatus.FINISHED.value:
             report.finished += 1
-        elif out.status in IN_FLIGHT_STATUSES:
+        elif out.status == SwapOrderStatus.EXPIRED.value:
+            report.expired += 1
+        elif out.status in IN_FLIGHT_STATUSES or out.status in AWAITING_DEPOSIT_STATUSES:
             report.in_flight += 1
         else:
             report.failed += 1
+        return out.status

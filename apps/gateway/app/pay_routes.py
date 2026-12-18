@@ -27,7 +27,7 @@ import asyncio
 import logging
 import re
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING, Annotated, Any, Final
 
@@ -98,6 +98,10 @@ PROVIDER_STATUS_MISMATCH: Final = "provider_status_mismatch"
 DUPLICATE_PAYOUT_TX_HASH: Final = "duplicate_payout_tx_hash"
 DESTINATION_VERIFICATION_FAILED: Final = "destination_verification_failed"
 DESTINATION_UNCONFIRMED: Final = "destination_unconfirmed"
+UNPAID_POLL_GRACE_SECONDS: Final = 300
+# Upper bound on a settlement's deposit window: a provider timestamp further out is clamped to this.
+MAX_SWAP_QUOTE_TTL_SECONDS: Final = 3600
+_TXID_RE: Final = re.compile(r"^[0-9a-f]{64}$")
 CHECKOUT_SESSION_TTL_FALLBACK_SECONDS: Final = 86_400
 NO_STORE: Final = {"Cache-Control": "no-store"}
 
@@ -398,7 +402,7 @@ async def stablecoin_config() -> StablecoinConfigOut:
         network=settings.kaspa_network,
         provider_mode=settings.swap_provider_mode,
         rails=[rail.value for rail in ACTIVE_RAILS],
-        platform_fee_bps=settings.platform_fee_bps,
+        platform_fee_bps=settings.swap_protocol_fee_bps,
         platform_fee_min_sompi=settings.platform_fee_min_sompi,
         max_spread_bps=settings.swap_max_spread_bps,
         beta_max_checkout_usd=format(settings.swap_beta_max_checkout_usd, "f"),
@@ -445,7 +449,7 @@ async def stablecoin_quote(
             protocol_fee_sompi=quote.protocol_fee_sompi,
             spread_bps=quote.spread_bps,
             max_spread_bps=settings.swap_max_spread_bps,
-            platform_fee_bps=settings.platform_fee_bps,
+            platform_fee_bps=settings.swap_protocol_fee_bps,
         ),
     )
 
@@ -549,7 +553,10 @@ async def open_stablecoin_settlement(
             oracle_dispersion_bps=quote.oracle_dispersion_bps,
             spread_bps=quote.spread_bps,
             rate_id=quote.rate_id,
-            quote_expires_at=quote.valid_until,
+            quote_expires_at=min(
+                max(swap_order.valid_until, quote.valid_until),
+                now + timedelta(seconds=MAX_SWAP_QUOTE_TTL_SECONDS),
+            ),
             swap_order_id=swap_order.swap_order_id,
         )
         db.add(row)
@@ -619,7 +626,6 @@ async def bind_stablecoin_payment(
     only when verification or the bind fails, and become permanent once bound. Raises StablecoinApiError / SwapError."""
     _require_enabled(settings)
     txid = buyer_kas_txid.lower()
-    owner = f"swap:{settlement_id}"
     async with maker() as db:
         row, order = await _load(db, merchant, settlement_id)
     if row.buyer_kas_txid == txid:
@@ -630,9 +636,30 @@ async def bind_stablecoin_payment(
         raise StablecoinApiError(409, "settlement_closed", f"this settlement is {row.status}")
     if order.status != "pending":
         raise StablecoinApiError(409, ORDER_ALREADY_SETTLED, "the KasGate Pay order was already settled another way")
-    if _now() > row.quote_expires_at:
+    # Same deposit grace window as automatic detection and the poller's expiry.
+    if _now() > row.quote_expires_at + timedelta(seconds=UNPAID_POLL_GRACE_SECONDS):
         await _expire(maker, settlement_id)
         raise StablecoinApiError(409, "quote_expired", "the fixed-rate quote expired before the payment arrived")
+    await _claim_verify_and_bind(
+        route, verifier, maker, redis, merchant, row, order, txid, settings
+    )
+    return await _sync(route, maker, redis, merchant, settlement_id, settings, destination, verifier=verifier)
+
+
+async def _claim_verify_and_bind(
+    route: StablecoinSettlementRouter,
+    verifier: BuyerTxVerifier,
+    maker: async_sessionmaker[AsyncSession],
+    redis: Redis,
+    merchant: Merchant,
+    row: StablecoinSettlement,
+    order: PayOrder,
+    txid: str,
+    settings: Settings,
+) -> StablecoinSettlement:
+    """Shared Redis-locked L1 verification + row-locked DB bind for manual submit and automatic deposit detection."""
+    settlement_id = row.id
+    owner = f"swap:{settlement_id}"
     await _claim_txid(redis, settings, txid, owner)
     bound = False
     try:
@@ -681,7 +708,9 @@ async def bind_stablecoin_payment(
     if committed is not None and committed.buyer_kas_txid == txid:
         route.bind_buyer_txid(committed.provider, committed.swap_order_id, txid)
     await _invalidate_checkout_session(redis, order.session_id, settlement_id)
-    return await _sync(route, maker, redis, merchant, settlement_id, settings, destination)
+    if committed is None:
+        raise StablecoinApiError(404, "settlement_not_found", "stablecoin settlement not found")
+    return committed
 
 
 @router.post(
@@ -696,7 +725,14 @@ async def sync_stablecoin_settlement(
     try:
         _require_enabled(settings)
         return await _sync(
-            swap_router(request), maker, redis, merchant, settlement_id, settings, destination_verifier(request)
+            swap_router(request),
+            maker,
+            redis,
+            merchant,
+            settlement_id,
+            settings,
+            destination_verifier(request),
+            verifier=buyer_verifier(request),
         )
     except StablecoinApiError as exc:
         return exc.response()
@@ -826,6 +862,45 @@ async def _check_destination(
         return DestinationCheck(DestinationOutcome.PENDING, "destination_verifier_error")
 
 
+async def _try_auto_bind_from_provider(
+    route: StablecoinSettlementRouter,
+    verifier: BuyerTxVerifier,
+    maker: async_sessionmaker[AsyncSession],
+    redis: Redis,
+    merchant: Merchant,
+    row: StablecoinSettlement,
+    order: PayOrder,
+    settings: Settings,
+) -> tuple[StablecoinSettlement | None, bool]:
+    """Peek provider status for an unpaid settlement; if a valid 64-hex payinHash is reported, run the exact same
+    Redis txid lock + L1 NodeBuyerTxVerifier verification + bind as manual submit. Returns (bound_row, saw_payin)."""
+    if order.status != "pending":
+        return None, False
+    try:
+        status = await route.peek_order_status(row.provider, row.swap_order_id)
+    except SwapError as exc:
+        logger.warning("swap auto-detect: could not peek order %s (%s)", row.swap_order_id, exc)
+        return None, False
+    if status.status in RELEASED_STATUSES:
+        return None, False
+    mismatch = provider_reply_mismatch(row, status)
+    if mismatch is not None:
+        logger.warning("swap auto-detect: order %s reply mismatch (%s)", row.swap_order_id, mismatch)
+        return None, False
+    raw_hash = (status.swap_tx_hash or "").strip().lower()
+    if not _TXID_RE.match(raw_hash):
+        return None, False
+    try:
+        bound = await _claim_verify_and_bind(
+            route, verifier, maker, redis, merchant, row, order, raw_hash, settings
+        )
+    except (StablecoinApiError, SwapError) as exc:
+        # Transient verification errors (mempool / RPC) or rejected txids leave the settlement open to retry cleanly.
+        logger.warning("swap auto-detect: settlement %s payin %s not bound yet (%s)", row.id, raw_hash, exc)
+        return None, True
+    return bound, True
+
+
 async def reconcile_stablecoin_settlement(
     route: StablecoinSettlementRouter,
     maker: async_sessionmaker[AsyncSession],
@@ -834,10 +909,11 @@ async def reconcile_stablecoin_settlement(
     settlement_id: uuid.UUID,
     settings: Settings,
     destination: SettlementDestinationVerifier,
+    verifier: BuyerTxVerifier | None = None,
 ) -> StablecoinSettlementOut:
-    """One provider poll + destination-chain verification + (on success) settle, receipt and webhook: the exact logic
-    of POST /settlements/{id}/sync, for the background poller (app.swap.poller)."""
-    return await _sync(route, maker, redis, merchant, settlement_id, settings, destination)
+    """One provider poll + optional auto-detect bind + destination-chain verification + (on success) settle, receipt
+    and webhook: the exact logic of POST /settlements/{id}/sync, for the background poller (app.swap.poller)."""
+    return await _sync(route, maker, redis, merchant, settlement_id, settings, destination, verifier=verifier)
 
 
 async def _sync(
@@ -848,17 +924,28 @@ async def _sync(
     settlement_id: uuid.UUID,
     settings: Settings,
     destination: SettlementDestinationVerifier,
+    verifier: BuyerTxVerifier | None = None,
 ) -> StablecoinSettlementOut:
     async with maker() as db:
         row, order = await _load(db, merchant, settlement_id)
     if SwapOrderStatus(row.status) in TERMINAL_STATUSES:
         return settlement_out(row, order.session_id)
     if row.buyer_kas_txid is None:
-        if _now() > row.quote_expires_at:
-            await _expire(maker, settlement_id)
-        async with maker() as db:
-            row, order = await _load(db, merchant, settlement_id)
-            return settlement_out(row, order.session_id)
+        now = _now()
+        grace_cutoff = row.quote_expires_at + timedelta(seconds=UNPAID_POLL_GRACE_SECONDS)
+        if verifier is not None and now <= grace_cutoff:
+            bound_row, _saw_payin = await _try_auto_bind_from_provider(
+                route, verifier, maker, redis, merchant, row, order, settings
+            )
+            if bound_row is not None:
+                row = bound_row
+        if row.buyer_kas_txid is None:
+            # Expire only once the grace window has passed, matching the poller's _stale_unpaid.
+            if now > grace_cutoff:
+                await _expire(maker, settlement_id)
+            async with maker() as db:
+                row, order = await _load(db, merchant, settlement_id)
+                return settlement_out(row, order.session_id)
     from app.receipts import sign_stablecoin_settlement_receipt, store_receipt
 
     result = await route.order_status(row.provider, row.swap_order_id)

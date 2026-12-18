@@ -709,7 +709,12 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
     ".qr{display:flex;justify-content:center;margin:10px 0 2px}.qr svg{width:184px;height:184px;max-width:100%;border-radius:8px;background:#fff;border:1px solid #ececf0}" +
     ".fl{border-bottom:1px solid #ececf0;padding:4px 0 6px;min-width:0}.fl:last-child{border-bottom:0}.fl .row{border-bottom:0;padding:2px 0}.fl .sub{margin-top:0;font-size:12px}" +
     ".consent{font-size:12px;color:#6c6c70;margin-top:10px;text-align:center;line-height:1.4}.consent a{color:#0a84ff;text-decoration:underline}" +
-    "a.btn{text-decoration:none}";
+    "a.btn{text-decoration:none}" +
+    ".amt-act{display:inline-flex;align-items:center;gap:6px;flex-shrink:0}" +
+    "details.fallback{width:100%}details.fallback summary{cursor:pointer;font-size:13px;font-weight:600;color:#6c6c70;list-style:none;display:flex;align-items:center;justify-content:space-between;padding:2px 0;user-select:none}" +
+    "details.fallback summary::-webkit-details-marker{display:none}" +
+    "details.fallback summary::after{content:'+';font-size:16px;font-weight:500;color:#8e8e93}details.fallback[open] summary::after{content:'−'}" +
+    "details.fallback .fb-body{margin-top:10px}";
 
   // ---- price detection --------------------------------------------------------------------------------------
   function priceSource(el) {
@@ -1280,7 +1285,7 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
       var bps = sc.quote && typeof sc.quote.spreadBps === "number" ? sc.quote.spreadBps : null;
       scFees.set("order", "$" + price.amount, "The merchant receives exactly $" + price.amount + " " + STABLE_RAILS[sc.rail].asset + ".");
       scFees.set("kasgate_fee", f === BigInt(0) ? "0 KAS" : kasText(f),
-        f === BigInt(0) ? (sc.feeBps === 0 ? "0% (testnet-10 launch tier)." : "0% under 26.67 KAS.") : feePctText() + " from 26.67 KAS. Sent as its own output to KasGate.");
+        f === BigInt(0) ? (sc.feeBps === 0 ? (IS_MAINNET ? "0% on-chain protocol fee (single-output swap)." : "0% (testnet-10 launch tier).") : "0% under 26.67 KAS.") : feePctText() + " from 26.67 KAS. Sent as its own output to KasGate.");
       setNetworkFee(scFees);
       scFees.set("swap_spread", bps === null ? "Inside output 1" : "\u2248 " + kasText((x * BigInt(bps)) / BigInt(10000)),
         (bps === null ? "Set by the live fixed-rate quote" : "\u2248 " + (bps / 100) + "% of the swap deposit") + ". The locked fixed-rate quote includes conversion, network and swap liquidity partner costs. The exact KAS sent and the exact stablecoin received are shown before you confirm.");
@@ -1317,8 +1322,8 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
     ]);
     function kaswareReady() { return !!(window.kasware && typeof window.kasware.sendKaspa === "function"); }
     function paymentUri(addr, sompi) { return addr.toLowerCase() + "?amount=" + sompiToKas(sompi); }
-    function drawQr(text) {
-      while (qrBox.firstChild) qrBox.removeChild(qrBox.firstChild);
+    function drawQrInto(box, text) {
+      while (box.firstChild) box.removeChild(box.firstChild);
       try {
         var m = KGQR.encodeQr(text);
         var dim = m.size + 8, ns = "http://www.w3.org/2000/svg";
@@ -1332,9 +1337,10 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
         var path = document.createElementNS(ns, "path");
         path.setAttribute("d", KGQR.qrSvgPath(m, 4)); path.setAttribute("fill", "#000000");
         svg.appendChild(bg); svg.appendChild(path);
-        qrBox.appendChild(svg);
+        box.appendChild(svg);
       } catch (e) { /* no QR; the link and copy button still work */ }
     }
+    function drawQr(text) { drawQrInto(qrBox, text); }
     function renderWallet(s) {
       var amt = sompiOf(s.quoted_sompi);
       if (amt === null || amt <= BigInt(0) || !kasTestAddr(s.deposit_address) || s.status !== "pending") { walletCard.setAttribute("hidden", "hidden"); return; }
@@ -1400,7 +1406,7 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
     var addressOk = validateAddress(railId, address);
 
     // ---- Wave 4C rail selector + non-custodial stablecoin checkout UI ----
-    var sc = { rail: "direct:kas", cfg: null, cfgState: "idle", quote: null, settlement: null, sim: false, busy: false, poll: null, tick: null, caps: BETA_DEFAULT, feeBps: FEE_BPS_DEFAULT, feeMin: FEE_MIN_DEFAULT };
+    var sc = { rail: "direct:kas", cfg: null, cfgState: "idle", quote: null, settlement: null, sim: false, busy: false, poll: null, tick: null, caps: BETA_DEFAULT, feeBps: FEE_BPS_DEFAULT, feeMin: FEE_MIN_DEFAULT, o1Kas: "" };
     st.sc = sc;
     var payoutOpts = opts.stablecoinPayouts && typeof opts.stablecoinPayouts === "object" ? opts.stablecoinPayouts : {};
     function payoutFor(id) {
@@ -1462,9 +1468,19 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
       return b;
     }
     var o1Amt = h("span", { className: "vw", "data-kasgate-output1-kas": "" });
+    var o1AmtCopy = copyBtn("Copy exact KAS amount", function () { return sc.o1Kas || ""; });
+    o1AmtCopy.hidden = true;
     var o1Sompi = h("div", { className: "sub mono", "data-kasgate-output1-sompi": "" });
     var o1Addr = h("div", { className: "mono", "data-kasgate-output1-address": "" });
     var o1Copy = copyBtn("Copy swap deposit address", function () { return sc.settlement ? sc.settlement.swap_deposit_address : ""; });
+    var scQrBox = h("div", { className: "qr", "data-kasgate-stable-qr": "" });
+    var scUriLink = h("a", { className: "btn primary", href: "#", "data-kasgate-stable-open-wallet": "", text: "Open in Kaspa wallet" });
+    var scQrHelp = h("div", { className: "sub", "data-kasgate-stable-qr-help": "", text: "Scan with Tangem, Kaspium, or any Kaspa wallet \u2014 or copy the address and exact amount below." });
+    var scQrWrap = h("div", { className: "out", hidden: "hidden", "data-kasgate-stable-qr-card": "" }, [
+      scQrHelp,
+      scQrBox,
+      h("div", { className: "stack", style: "margin-top:10px" }, [scUriLink])
+    ]);
     var o2Amt = h("span", { className: "vw", "data-kasgate-output2-kas": "" });
     var o2Sompi = h("div", { className: "sub mono", "data-kasgate-output2-sompi": "" });
     var o2Title = h("span", { className: "kw", "data-kasgate-output2-title": "" });
@@ -1481,8 +1497,9 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
     var scFees = feePreview("stable");
     var breakdownCard = h("div", { className: "card", hidden: "hidden", "data-kasgate-two-output": "" }, [
       h("div", { className: "head" }, [bdTitle, h("span", { className: "badge rail", text: "Buyer pays all" })]),
+      scQrWrap,
       h("div", { className: "out", "data-kasgate-output": "1" }, [
-        h("div", { className: "row" }, [h("span", { className: "kw", text: "Output 1 \u00b7 Swap deposit (provider)" }), o1Amt]), o1Sompi,
+        h("div", { className: "row" }, [h("span", { className: "kw", text: "Output 1 \u00b7 Swap deposit (provider)" }), h("span", { className: "amt-act" }, [o1Amt, o1AmtCopy])]), o1Sompi,
         h("div", { className: "addr" }, [o1Addr, o1Copy])
       ]),
       h("div", { className: "out", "data-kasgate-output": "2" }, [
@@ -1497,10 +1514,17 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
     var scTxBtn = h("button", { className: "btn secondary", type: "button", "data-kasgate-stable-submit": "", text: "Submit " + NET_TAG + "txid", onclick: function () { submitStableTxid(); } });
     var scSimBtn = h("button", { className: "btn primary", type: "button", hidden: "hidden", "data-kasgate-stable-simulate": "", onclick: function () { simulateStablePayment(); } }, [svgMark(18), "Simulate TN10 payment"]);
     var scTxMsg = h("div", { className: "msg", role: "status", "aria-live": "polite" });
+    var scFallback = h("details", { className: "fallback", "data-kasgate-stable-txid-fallback": "" }, [
+      h("summary", { text: "Already paid? Paste txid" }),
+      h("div", { className: "fb-body" }, [
+        h("div", { className: "field" }, [h("label", { for: "kgp-stable-txid", text: "Optional fallback: paste your " + NET_TAG + "txid" }), scTxInput]),
+        h("div", { className: "stack", style: "margin-top:8px" }, [scTxBtn]),
+        scTxMsg
+      ])
+    ]);
     var scPayCard = h("div", { className: "card", hidden: "hidden", "data-kasgate-stable-pay": "" }, [
-      h("div", { className: "field" }, [h("label", { for: "kgp-stable-txid", text: "Already paid? Paste your " + NET_TAG + "txid" }), scTxInput]),
-      h("div", { className: "stack", style: "margin-top:8px" }, [scSimBtn, scTxBtn]),
-      scTxMsg
+      scSimBtn,
+      scFallback
     ]);
     var swapStepEls = [];
     var swapList = h("ol", { className: "steps", "aria-label": "Swap progress", "data-kasgate-swap-steps": "" });
@@ -1973,7 +1997,9 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
     function showBreakdown(x, f, t, deposit, treasury, validUntil) {
       var pct = (x * BigInt(sc.feeBps) + BigInt(9999)) / BigInt(10000);
       renderFeeTitle();
-      o1Amt.textContent = sompiToKas(x) + " KAS";
+      sc.o1Kas = sompiToKas(x);
+      o1Amt.textContent = sc.o1Kas + " KAS";
+      o1AmtCopy.hidden = !deposit;
       o1Sompi.textContent = groupInt(x) + " sompi";
       o2Amt.textContent = sompiToKas(f) + " KAS";
       o2Sompi.textContent = groupInt(f) + " sompi \u00b7 " + (f === BigInt(0) ? "waived" : feePctText() + " of output 1");
@@ -1989,7 +2015,7 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
       totalAmt.textContent = sompiToKas(t) + " KAS";
       bdTitle.textContent = f === BigInt(0) ? "One transaction, one output" : "One transaction, two outputs";
       // Zero fee: either the testnet-10 launch tier (0 bps) or the 0% under 26.67 KAS waiver (fee below the 0.2 KAS minimum).
-      var zeroWhy = sc.feeBps === 0 ? "no KasGate fee on the testnet-10 launch tier" : "no KasGate fee: 0% under 26.67 KAS";
+      var zeroWhy = sc.feeBps === 0 ? (IS_MAINNET ? "no on-chain KasGate protocol fee" : "no KasGate fee on the testnet-10 launch tier") : "no KasGate fee: 0% under 26.67 KAS";
       scBuyerNote.textContent = (f === BigInt(0) ? "Buyer pays all: send the single swap-deposit output in ONE " + NET_NAME + " transaction (" + zeroWhy + ")." : "Buyer pays all: put BOTH outputs in ONE " + NET_NAME + " transaction.") + " The merchant receives exactly $" + price.amount + " " + STABLE_RAILS[sc.rail].asset + "; the swap spread from the live fixed-rate quote is inside output 1, the Kaspa network fee is paid at cost, and KasGate never holds either output.";
       sc.validUntil = validUntil;
       renderStableFees(x, f);
@@ -2128,6 +2154,15 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
       showBreakdown(x, f, t, s.swap_deposit_address, s.treasury_address || null, s.quote_expires_at);
       var v = renderSwapStatus(s);
       renderHashes(s);
+      if (!s.buyer_kas_txid && !v.terminal && f === BigInt(0) && kasTestAddr(s.swap_deposit_address)) {
+        var scUri = paymentUri(s.swap_deposit_address, x);
+        drawQrInto(scQrBox, scUri);
+        if (sc.sim) { scUriLink.setAttribute("hidden", "hidden"); }
+        else { scUriLink.setAttribute("href", scUri); scUriLink.removeAttribute("hidden"); }
+        scQrWrap.removeAttribute("hidden");
+      } else {
+        scQrWrap.setAttribute("hidden", "hidden");
+      }
       if (!s.buyer_kas_txid && !v.terminal) scPayCard.removeAttribute("hidden"); else scPayCard.setAttribute("hidden", "hidden");
       if (sc.sim) scSimBtn.removeAttribute("hidden"); else scSimBtn.setAttribute("hidden", "hidden");
       if (v.terminal) {
@@ -2141,16 +2176,16 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
         return;
       }
       if (!sc.sim) {
-        scSet(s.buyer_kas_txid ? "Payment bound. Tracking the swap\u2026" : "Send the payment in one " + NET_TAG + "transaction, then paste its txid.", "note");
+        scSet(s.buyer_kas_txid ? "Payment bound. Tracking the swap\u2026" : (f === BigInt(0) ? "Scan the QR or send the exact KAS amount shown. Payment is detected automatically." : "Send both outputs in one " + NET_TAG + "transaction. Payment is detected automatically."), "note");
         if (!sc.poll) sc.poll = setInterval(pollStable, 3000);
       }
     }
     function pollStable() {
       if (!alive() || !sc.settlement || sc.busy || sc.sim) return;
       var s = sc.settlement;
-      // Once the buyer's txid is bound, sync polls the provider; before that a plain read catches expiry.
+      // Poll /sync even before buyer_kas_txid is bound so the gateway auto-detects the deposit on-chain.
       var path = "/settlements/" + encodeURIComponent(s.id);
-      (s.buyer_kas_txid ? stableApi(path + "/sync", "POST") : stableApi(path, "GET")).then(function (res) {
+      stableApi(path + "/sync", "POST").then(function (res) {
         if (!alive() || !res.ok || sc.settlement !== s) return;
         var next = checkStableSettlement(res.data, { id: s.id, sessionId: s.session_id, rail: s.rail, usd: price.amount });
         if (next) applyStable(next);

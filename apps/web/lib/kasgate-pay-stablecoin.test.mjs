@@ -867,3 +867,54 @@ test("fee schedule v2: a zero-fee settlement has exactly one output (library and
   assert.equal(api.stablecoinFeeSompi("10000000000", 75), "75000000");
   api.close();
 });
+
+test("auto.js: 1-output USDC checkout renders scannable QR, wallet link, collapsed txid fallback, and auto-detects via /sync", async () => {
+  let syncCalls = 0;
+  const zeroCfg = { ...CONFIG, platform_fee_bps: 0 };
+  const zeroQuote = { ...QUOTE, protocol_fee_sompi: 0, total_buyer_sompi: Number(X) };
+  const oneOut = (over = {}) => settlement({
+    protocol_fee_sompi: 0,
+    total_buyer_sompi: Number(X),
+    outputs: [{ role: "swap_deposit", address: DEPOSIT, amount_sompi: Number(X) }],
+    ...over,
+  });
+  const { api, body, events } = loadAutoJs((path, reqBody, method) => {
+    if (path === "/api/pay/config") return [200, PAY_CONFIG];
+    if (path === "/api/pay/sessions") return [201, paySession(reqBody, false)];
+    if (path.startsWith("/api/pay/sessions/")) return [200, paySession({ merchant_id: "demo-store", item_name: "Hoodie", amount_usd: "49.99" }, false)];
+    if (path === "/api/pay/stablecoin/config") return [200, zeroCfg];
+    if (path === "/api/pay/stablecoin/quote") return [200, zeroQuote];
+    if (path === "/api/pay/stablecoin/settlements" && method === "POST") return [201, oneOut({ buyer_refund_address: reqBody.buyer_refund_address })];
+    if (path.endsWith("/sync")) {
+      syncCalls++;
+      return [200, oneOut({ buyer_kas_txid: TXID, swap_tx_hash: TXID, merchant_stablecoin_tx_hash: PAYOUT_HASH, status: "finished", provider_status: "finished", settled_at: new Date().toISOString() })];
+    }
+    return [200, oneOut()];
+  });
+  api.openCheckout({ amount: "49.99", item: "Hoodie" });
+  await sleep(30);
+  const root = sheetOf(body);
+  railBtn(root, "base:usdc").click();
+  await sleep(20);
+  byAttr(root, "data-kasgate-refund-input").value = BUYER;
+  byAttr(root, "data-kasgate-stable-quote").click();
+  await sleep(20);
+  // Before locking, no deposit address exists yet so QR card stays hidden.
+  assert.ok(byAttr(root, "data-kasgate-stable-qr-card").hasAttribute("hidden"));
+  byAttr(root, "data-kasgate-stable-lock").click();
+  await sleep(20);
+  assert.equal(byAttr(root, "data-kasgate-breakdown-title").textContent, "One transaction, one output");
+  assert.ok(!byAttr(root, "data-kasgate-stable-qr-card").hasAttribute("hidden"));
+  const openLink = byAttr(root, "data-kasgate-stable-open-wallet");
+  assert.ok(openLink.getAttribute("href").startsWith(DEPOSIT.toLowerCase() + "?amount="));
+  assert.match(byAttr(root, "data-kasgate-stable-qr-help").textContent, /Tangem, Kaspium/);
+  const fallback = byAttr(root, "data-kasgate-stable-txid-fallback");
+  assert.ok(!fallback.hasAttribute("open"), "txid paste fallback starts collapsed");
+  // Without ever pasting a txid, automatic polling calls /sync and settles the checkout.
+  await sleep(3200);
+  assert.ok(syncCalls >= 1);
+  assert.equal(byAttr(root, "data-kasgate-swap-lifecycle").getAttribute("data-status"), "finished");
+  assert.ok(byAttr(root, "data-kasgate-stable-qr-card").hasAttribute("hidden"));
+  assert.ok(events.some((e) => e.type === "kasgate-pay:stablecoin-settled"));
+  api.close();
+});
