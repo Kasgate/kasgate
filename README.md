@@ -2,7 +2,7 @@
 
 **A zero-code x402 v2 pay-per-call gateway on Kaspa.** Put KasGate in front of any HTTP API and callers, including AI agents, pay per request in KAS. No SDK on the merchant side, no deploy, no custody.
 
-> **Status: testnet-verified, mainnet not yet launched.** Everything below has been exercised on Kaspa testnet-10 with real transactions. KasGate has not had an independent security audit. Do not use it with mainnet funds yet.
+> **Status: Mainnet Beta.** KasGate is in Mainnet Beta on Kaspa mainnet. It is non-custodial: KasGate never holds funds or private keys. It has been internally red-teamed and has not yet had an independent security audit; an independent third-party security audit is planned. Start with small amounts. The steps below were exercised on Kaspa testnet-10, which remains available for testing with free test KAS.
 
 A public testnet-10 beta is being prepared. Testers should start at `/beta` on the site (KasWare, the official TN-10 faucet, registering an API, the buyer SDK, and how to report bugs) and follow [docs/beta/TEST_PLAN.md](docs/beta/TEST_PLAN.md). Operators bringing up the public stack should follow [docs/DEPLOY.md](docs/DEPLOY.md).
 

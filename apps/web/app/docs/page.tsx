@@ -28,6 +28,10 @@ export default function DocsIndexPage() {
         <span className="badge border-amber-800 bg-amber-950/50 font-mono text-amber-300">Testnet</span>
       </div>
       <p className="mt-4 text-zinc-400">KasGate runs on Kaspa testnet-10. Payments use free testnet KAS, not real money. Start with the quickstart, then pick a guide.</p>
+      <div className="mt-6 rounded-lg border border-amber-800/70 bg-amber-950/40 px-4 py-3 text-sm text-amber-200">
+        <span className="font-semibold text-amber-100">Mainnet Beta status:</span> Mainnet Beta is non-custodial, so KasGate never holds funds or private keys. It has been
+        internally red-teamed, and an independent third-party security audit is planned. Start with small amounts.
+      </div>
       <ul className="mt-8 space-y-3">
         {GUIDES.map((g) => (
           <li key={g.href}>
