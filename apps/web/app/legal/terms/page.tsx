@@ -1,3 +1,4 @@
+import { IS_TESTNET } from "@/lib/config";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { LegalPage, OperatorDetails } from "@/components/legal-page";
@@ -102,10 +103,10 @@ export default function TermsPage() {
         },
         {
           id: "beta",
-          title: "Beta software and testnet",
+          title: IS_TESTNET ? "Beta software and testnet" : "Beta software",
           body: (
             <p>
-              The Service is in beta. Features may change, pause or be removed, and the testnet-10 site uses test KAS that has no value. Mainnet features are released
+              The Service is in beta. Features may change, pause or be removed, {IS_TESTNET ? "and the testnet-10 site uses test KAS that has no value." : "and Mainnet Beta uses real KAS."} Mainnet features are released
               gradually and may have limits on amounts or volume.
             </p>
           ),

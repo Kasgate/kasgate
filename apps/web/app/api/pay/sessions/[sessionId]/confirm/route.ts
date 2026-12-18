@@ -1,3 +1,4 @@
+import { DEMO_DISABLED_CODE, DEMO_DISABLED_MESSAGE, serverDemoFlowsEnabled } from "@/lib/demo-gate";
 import { checkConfirmRequest, isValidSessionId } from "@/lib/kasgate-pay";
 import { forwardPay, payError, payPreflight, readPayBody } from "@/lib/server/pay-proxy";
 
@@ -13,6 +14,8 @@ export async function POST(request: Request, context: Context): Promise<Response
   if (body === null) return payError("Request body must be a JSON object (max 8 KB).", 400, "invalid_request");
   const checked = checkConfirmRequest(body);
   if (!checked.ok) return payError(checked.error, 422, "invalid_request");
+  // Simulated (sandbox) payments are testnet-10 only.
+  if ("sandbox_simulate" in checked.value && !serverDemoFlowsEnabled()) return payError(DEMO_DISABLED_MESSAGE, 403, DEMO_DISABLED_CODE);
   return forwardPay("/v1/pay/sessions/" + encodeURIComponent(sessionId) + "/confirm", { method: "POST", body: checked.value });
 }
 

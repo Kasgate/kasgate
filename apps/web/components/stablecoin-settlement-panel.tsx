@@ -3,7 +3,7 @@
 import { ArrowRightLeft, RefreshCw, Search } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isValidSessionId, kaspaPayPrefix, KUSDT_TILE } from "@/lib/kasgate-pay";
-import { NETWORK_LABEL } from "@/lib/config";
+import { NETWORK_LABEL, IS_TESTNET } from "@/lib/config";
 import {
   BETA_CAPS,
   COMING_SOON_CHECKOUT_RAILS,
@@ -256,7 +256,7 @@ export function StablecoinSettlementPanel({ onUnauthorized }: { onUnauthorized: 
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <span className="badge border-amber-700 bg-amber-950/60 font-mono text-amber-200">Testnet-10 · Beta</span>
+          <span className="badge border-amber-700 bg-amber-950/60 font-mono text-amber-200">{IS_TESTNET ? "Testnet-10 · Beta" : "Mainnet Beta"}</span>
           <span className="badge border-zinc-700 bg-zinc-900 font-mono text-zinc-300" data-provider-mode="">
             {config ? (config.provider_mode === "mock" ? "MockSwapProvider" : "Live provider") : "Provider: …"}
           </span>
@@ -459,7 +459,7 @@ export function StablecoinSettlementPanel({ onUnauthorized }: { onUnauthorized: 
               <div className="flex flex-col gap-2 sm:flex-row">
                 <input
                   className="input min-w-0 flex-1 font-mono text-xs"
-                  placeholder="Buyer's 64-hex TN10 txid"
+                  placeholder={IS_TESTNET ? "Buyer's 64-hex TN10 txid" : "Buyer's 64-hex Kaspa txid"}
                   aria-label="Buyer KAS txid"
                   value={txid}
                   onChange={(e) => setTxid(e.target.value.trim())}

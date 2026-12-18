@@ -1,9 +1,10 @@
+import { IS_TESTNET } from "@/lib/config";
 import type { Metadata } from "next";
 import Link from "next/link";
 
 export const metadata: Metadata = {
   title: "Docs",
-  description: "KasGate how-to guides for sellers and buyers on Kaspa testnet-10.",
+  description: IS_TESTNET ? "KasGate how-to guides for sellers and buyers on Kaspa testnet-10." : "KasGate how-to guides for sellers and buyers on Kaspa mainnet.",
 };
 
 const GUIDES: { href: string; title: string; body: string }[] = [
@@ -11,7 +12,7 @@ const GUIDES: { href: string; title: string; body: string }[] = [
   { href: "/quickstart", title: "Quickstart", body: "Sell a paid API, or call one from Python or JavaScript and pay in KAS." },
   { href: "/docs/any-language", title: "Any language via HTTP 402", body: "Call paid endpoints from cURL, Python, JS/TS, Go, Rust, C#, Java, PHP or Ruby with plain HTTP, plus OpenAPI 3.1 downloads for codegen." },
   { href: "/docs/channels", title: "Payment channels", body: "Pay for many calls with a single on-chain deposit, then close when you choose." },
-  { href: "/docs/covenants", title: "Covenant upgrades", body: "Streaming micro-call vaults, KasRelay node staking vaults and covenant-bound KAS compute-credit vouchers, with live testnet-10 parameters." },
+  { href: "/docs/covenants", title: "Covenant upgrades", body: "Streaming micro-call vaults, KasRelay node staking vaults and covenant-bound KAS compute-credit vouchers, with live " + (IS_TESTNET ? "testnet-10" : "network") + " parameters." },
   { href: "/docs/reputation", title: "Seller reputation", body: "How a seller's score is earned, and how buyers filter by it." },
   { href: "/docs/kasrelay", title: "Selling Kaspa node access", body: "List your Kaspa node as a paid endpoint and show its health to buyers." },
   { href: "/docs/metered-pricing", title: "Metered pricing", body: "Charge for what each call actually uses, up to a maximum you set." },
@@ -25,9 +26,13 @@ export default function DocsIndexPage() {
     <div className="mx-auto max-w-3xl px-4 py-12">
       <div className="flex items-center gap-3">
         <h1 className="text-3xl font-bold tracking-tight text-zinc-50">Docs</h1>
-        <span className="badge border-amber-800 bg-amber-950/50 font-mono text-amber-300">Testnet</span>
+        {IS_TESTNET ? (
+          <span className="badge border-amber-800 bg-amber-950/50 font-mono text-amber-300">Testnet</span>
+        ) : (
+          <span className="badge border-kas-800 bg-kas-900/30 font-mono text-kas-300">Mainnet Beta</span>
+        )}
       </div>
-      <p className="mt-4 text-zinc-400">KasGate runs on Kaspa testnet-10. Payments use free testnet KAS, not real money. Start with the quickstart, then pick a guide.</p>
+      <p className="mt-4 text-zinc-400">{IS_TESTNET ? "KasGate runs on Kaspa testnet-10. Payments use free testnet KAS, not real money." : "KasGate Mainnet Beta runs on Kaspa mainnet with real KAS. KasGate is non-custodial and never holds funds or private keys."} Start with the quickstart, then pick a guide.</p>
       <div className="mt-6 rounded-lg border border-amber-800/70 bg-amber-950/40 px-4 py-3 text-sm text-amber-200">
         <span className="font-semibold text-amber-100">Mainnet Beta status:</span> Mainnet Beta is non-custodial, so KasGate never holds funds or private keys. It has been
         internally red-teamed, and an independent third-party security audit is planned. Start with small amounts.

@@ -1,4 +1,6 @@
+import { IS_TESTNET } from "@/lib/config";
 import type { Metadata } from "next";
+import { networkSample } from "@/lib/network-copy";
 import Link from "next/link";
 import { CodeBlock } from "@/components/code-block";
 import { CopyButton } from "@/components/copy-button";
@@ -15,10 +17,14 @@ export default function ChannelsDocsPage() {
     <div className="mx-auto max-w-3xl px-4 py-12">
       <div className="flex items-center gap-3">
         <h1 className="text-3xl font-bold tracking-tight text-zinc-50">Payment channels</h1>
-        <span className="badge border-amber-800 bg-amber-950/50 font-mono text-amber-300">Testnet</span>
+        {IS_TESTNET ? (
+          <span className="badge border-amber-800 bg-amber-950/50 font-mono text-amber-300">Testnet</span>
+        ) : (
+          <span className="badge border-kas-800 bg-kas-900/30 font-mono text-kas-300">Mainnet Beta</span>
+        )}
       </div>
       <p className="mt-4 text-zinc-400">
-        Payment channels are available on Kaspa testnet-10 only. Payments use free testnet KAS, not real money. A payment channel lets a buyer pay for many calls with a single
+        {IS_TESTNET ? "Payment channels are available on Kaspa testnet-10 only. Payments use free testnet KAS, not real money." : "Payment channels run on Kaspa mainnet."} A payment channel lets a buyer pay for many calls with a single
         on-chain deposit. Each call is then paid off-chain with a signed voucher, so calls are fast and cost no network fee per call.
       </p>
 
@@ -50,7 +56,7 @@ export default function ChannelsDocsPage() {
         <li>Close command (your key stays on your machine and is read from a local file):</li>
       </ul>
       <div className="mt-3 space-y-2">
-        <CodeBlock code={CLOSE_COMMAND} title="shell" />
+        <CodeBlock code={networkSample(CLOSE_COMMAND)} title="shell" />
         <CopyButton value={CLOSE_COMMAND} label="Copy command" />
       </div>
 

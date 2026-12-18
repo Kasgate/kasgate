@@ -4,7 +4,7 @@ import { ChevronLeft, ChevronRight, Terminal } from "lucide-react";
 import { useEffect, useState } from "react";
 import { ApiError, apiFetch, errorMessage } from "@/lib/api-client";
 import { buildCloseCommand, channelStatusChip, closableFromLabel, closableLabel, closeByLabel } from "@/lib/channels";
-import { GATEWAY_PUBLIC_URL, TESTNET_EXPLORER_URL } from "@/lib/config";
+import { GATEWAY_PUBLIC_URL, TESTNET_EXPLORER_URL, IS_TESTNET } from "@/lib/config";
 import { shortHash } from "@/lib/format";
 import type { ChannelRead } from "@/lib/types";
 import { CopyButton } from "./copy-button";
@@ -63,10 +63,10 @@ export function ChannelsPanel({ reloadKey, onUnauthorized }: { reloadKey: number
             <h2 id="channels-heading" className="text-lg font-medium text-zinc-100">
               Channels
             </h2>
-            <span className="badge border-amber-800 bg-amber-950/50 text-amber-300">Testnet</span>
+            <span className="badge border-amber-800 bg-amber-950/50 text-amber-300">{IS_TESTNET ? "Testnet" : "Mainnet Beta"}</span>
           </div>
           <p className="text-xs text-zinc-500">
-            Non-custodial payment channels on Testnet-10. Amounts are KAS plus exact sompi. The gateway has no USD-at-settlement value for channels, so none is shown.
+            Non-custodial payment channels on {IS_TESTNET ? "Testnet-10" : "Kaspa mainnet"}. Amounts are KAS plus exact sompi. The gateway has no USD-at-settlement value for channels, so none is shown.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -151,7 +151,7 @@ export function ChannelsPanel({ reloadKey, onUnauthorized }: { reloadKey: number
             {!loading && rows.length === 0 && !error ? (
               <tr>
                 <td colSpan={9} className="td py-8 text-center text-zinc-500">
-                  No channels yet. They appear here when a buyer opens a payment channel to one of your endpoints on Testnet-10.
+                  No channels yet. They appear here when a buyer opens a payment channel to one of your endpoints{IS_TESTNET ? " on Testnet-10" : ""}.
                 </td>
               </tr>
             ) : null}
