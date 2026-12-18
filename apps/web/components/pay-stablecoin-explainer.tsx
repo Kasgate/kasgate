@@ -1,6 +1,7 @@
 import { ArrowRightLeft, ShieldCheck } from "lucide-react";
 import { KaspaCoinMark } from "@/components/kaspa-coin-mark";
 import { BetaCapsNotice, TwoOutputBreakdownView } from "@/components/stablecoin-views";
+import { IS_TESTNET } from "@/lib/config";
 import { HOLD_PROVIDER_STATUSES, LIFECYCLE_STEPS, protocolFeeSompi, twoOutputBreakdown } from "@/lib/kasgate-pay-stablecoin";
 
 /** The auto.js button as it renders on a light page (black button) and on a dark page (white button). */
@@ -40,10 +41,14 @@ export function StablecoinCheckoutExplainer() {
         <h2 id="pay-stablecoin" className="text-lg font-semibold text-zinc-50">
           Stablecoin checkout: Direct KAS or USDC on Base
         </h2>
-        <span className="badge border-amber-700 bg-amber-950/60 font-mono text-amber-200">Testnet-10 Beta</span>
+        {IS_TESTNET ? (
+          <span className="badge border-amber-700 bg-amber-950/60 font-mono text-amber-200">Testnet-10 Beta</span>
+        ) : (
+          <span className="badge border-kas-800 bg-kas-900/30 font-mono text-kas-300">Mainnet Beta</span>
+        )}
       </div>
       <p className="mt-2 max-w-3xl text-sm text-zinc-400">
-        The buyer always pays in KAS. On a stablecoin rail, a fixed-rate swap (MockSwapProvider on testnet-10) turns one buyer transaction into the merchant&apos;s exact USDC amount (USDC on Base is the live stablecoin rail for Mainnet Beta; USDT on BNB, Base, and Solana are coming soon). Nothing is custodied: the buyer&apos;s wallet sends both outputs directly.
+        The buyer always pays in KAS. On a stablecoin rail, a fixed-rate swap {IS_TESTNET ? "(MockSwapProvider on testnet-10) " : ""}turns one buyer transaction into the merchant&apos;s exact USDC amount (USDC on Base is the live stablecoin rail for Mainnet Beta; USDT on BNB, Base, and Solana are coming soon). Nothing is custodied: the buyer&apos;s wallet sends both outputs directly.
       </p>
       <BetaCapsNotice className="mt-4" />
       <div className="mt-5 grid min-w-0 gap-6 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">

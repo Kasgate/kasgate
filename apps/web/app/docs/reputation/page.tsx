@@ -1,4 +1,6 @@
+import { IS_TESTNET } from "@/lib/config";
 import type { Metadata } from "next";
+import { networkSample } from "@/lib/network-copy";
 import Link from "next/link";
 import { CodeBlock } from "@/components/code-block";
 
@@ -15,10 +17,14 @@ export default function ReputationDocsPage() {
     <div className="mx-auto max-w-3xl px-4 py-12">
       <div className="flex items-center gap-3">
         <h1 className="text-3xl font-bold tracking-tight text-zinc-50">Seller reputation</h1>
-        <span className="badge border-amber-800 bg-amber-950/50 font-mono text-amber-300">Testnet</span>
+        {IS_TESTNET ? (
+          <span className="badge border-amber-800 bg-amber-950/50 font-mono text-amber-300">Testnet</span>
+        ) : (
+          <span className="badge border-kas-800 bg-kas-900/30 font-mono text-kas-300">Mainnet Beta</span>
+        )}
       </div>
       <p className="mt-4 text-zinc-400">
-        Sellers earn a reputation score from 0 to 100, based on real paid calls on Kaspa testnet-10. It helps buyers pick reliable endpoints.
+        Sellers earn a reputation score from 0 to 100, based on real paid calls on {IS_TESTNET ? "Kaspa testnet-10" : "Kaspa mainnet"}. It helps buyers pick reliable endpoints.
       </p>
 
       <h2 className="mt-10 text-xl font-medium text-zinc-100">How a score is earned</h2>
@@ -42,8 +48,8 @@ export default function ReputationDocsPage() {
         Set a minimum score (0-100) to see only sellers at or above it. Sellers without a score yet are left out while a minimum is set.
       </p>
       <div className="mt-3 space-y-3">
-        <CodeBlock code={PY_SNIPPET} title="python" />
-        <CodeBlock code={JS_SNIPPET} title="javascript" />
+        <CodeBlock code={networkSample(PY_SNIPPET)} title="python" />
+        <CodeBlock code={networkSample(JS_SNIPPET)} title="javascript" />
       </div>
       <p className="mt-3 text-sm text-zinc-400">
         In the MCP server, pass <code className="font-mono text-zinc-300">min_score</code> to <code className="font-mono text-zinc-300">search_catalog</code>. In the directory,

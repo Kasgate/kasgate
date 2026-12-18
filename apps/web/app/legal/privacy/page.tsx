@@ -1,3 +1,4 @@
+import { IS_TESTNET } from "@/lib/config";
 import type { Metadata } from "next";
 import { LegalPage, OperatorDetails } from "@/components/legal-page";
 import { LEGAL_EMAIL } from "@/lib/site-nav";
@@ -52,7 +53,7 @@ export default function PrivacyPage() {
                   <span className="text-zinc-200">Session cookie</span> (strictly necessary): keeps a merchant signed in to the dashboard. It is HTTP-only and expires on its own.
                 </li>
                 <li>
-                  <span className="text-zinc-200">Local storage</span>: remembers small preferences, such as hiding the testnet banner.
+                  <span className="text-zinc-200">Local storage</span>: remembers small preferences, {IS_TESTNET ? "such as hiding the testnet banner." : "such as dismissed notices."}
                 </li>
                 <li>
                   <span className="text-zinc-200">Analytics</span>: the website does not use third-party analytics, advertising or tracking cookies. The &quot;analytics&quot; in the

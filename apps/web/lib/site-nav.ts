@@ -1,3 +1,5 @@
+import { IS_TESTNET } from "./config";
+
 /** Site-wide navigation: one source for the header, the mobile menu and the footer, so every page is one or two taps away. */
 export interface NavLink {
   href: string;
@@ -5,7 +7,7 @@ export interface NavLink {
 }
 
 /** Primary links at the top of the mobile menu (every destination in two taps). */
-export const PRIMARY_NAV: readonly NavLink[] = [
+const PRIMARY_NAV_ALL: readonly NavLink[] = [
   { href: "/gatekeeper", label: "GateKeeper" },
   { href: "/pay", label: "KasGate Pay" },
   { href: "/quickstart", label: "Quickstart" },
@@ -20,7 +22,7 @@ export const DESKTOP_NAV_BEFORE: readonly NavLink[] = [
   { href: "/gatekeeper", label: "GateKeeper" },
   { href: "/pay", label: "KasGate Pay" },
 ];
-export const DEVELOPERS_NAV: readonly NavLink[] = [
+const DEVELOPERS_NAV_ALL: readonly NavLink[] = [
   { href: "/quickstart", label: "Quickstart" },
   { href: "/quickstart#buyers", label: "Agent Quickstart" },
   { href: "/openapi.json", label: "OpenAPI spec" },
@@ -30,7 +32,7 @@ export const DEVELOPERS_NAV: readonly NavLink[] = [
 ];
 export const DESKTOP_NAV_AFTER: readonly NavLink[] = [{ href: "/dashboard", label: "Dashboard" }];
 
-export const FOOTER_GROUPS: readonly { title: string; links: readonly NavLink[] }[] = [
+const FOOTER_GROUPS_ALL: readonly { title: string; links: readonly NavLink[] }[] = [
   {
     title: "Product",
     links: [
@@ -77,3 +79,16 @@ export const FOOTER_GROUPS: readonly { title: string; links: readonly NavLink[] 
 
 export const SUPPORT_EMAIL = "support@kasgate.app";
 export const LEGAL_EMAIL = "legal@kasgate.app";
+
+/**
+ * /beta is the testnet-10 tester guide. Mainnet Beta is a live service, so its links are dropped from the header,
+ * mobile menu and footer on mainnet; testnet-10 keeps them unchanged.
+ */
+const TESTNET_GUIDE_HREF = "/beta";
+function forNetwork(links: readonly NavLink[]): readonly NavLink[] {
+  return IS_TESTNET ? links : links.filter((link) => link.href !== TESTNET_GUIDE_HREF);
+}
+
+export const PRIMARY_NAV: readonly NavLink[] = forNetwork(PRIMARY_NAV_ALL);
+export const DEVELOPERS_NAV: readonly NavLink[] = forNetwork(DEVELOPERS_NAV_ALL);
+export const FOOTER_GROUPS: readonly { title: string; links: readonly NavLink[] }[] = FOOTER_GROUPS_ALL.map((group) => ({ ...group, links: forNetwork(group.links) }));

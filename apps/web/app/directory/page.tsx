@@ -1,3 +1,4 @@
+import { IS_TESTNET } from "@/lib/config";
 import type { Metadata } from "next";
 import { Suspense } from "react";
 import Link from "next/link";
@@ -26,7 +27,7 @@ export default async function DirectoryPage() {
             <Link href="/docs/private-402" className="text-kas-400 hover:underline">
               Private 402
             </Link>{" "}
-            badge marks testnet endpoints whose request and response bodies are encrypted between buyer and seller.
+            badge marks {IS_TESTNET ? "testnet " : ""}endpoints whose request and response bodies are encrypted between buyer and seller.
           </p>
         </div>
         <a href="/directory/manifest.json" className="btn-secondary font-mono text-xs">

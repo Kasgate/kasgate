@@ -2,7 +2,7 @@
 
 import { Loader2 } from "lucide-react";
 import { useId, useMemo, useState, type FormEvent } from "react";
-import { ADDRESS_PREFIX } from "@/lib/config";
+import { ADDRESS_PREFIX, IS_TESTNET } from "@/lib/config";
 import { checkPrivatePubkey, checkPrivateXpub } from "@/lib/private-402";
 import { microsToUsdPlain, parseUsdToMicros } from "@/lib/format";
 import { formatKas, formatSompi, meetsOutputFloor, minPriceReason, parseKasToSompi, sompiToKasPlain } from "@/lib/sompi";
@@ -330,10 +330,10 @@ export function EndpointForm(props: Props) {
         </p>
       </div>
       <div className="rounded-lg border border-zinc-800 bg-zinc-950/50 p-4">
-        <Toggle id={`${uid}-private`} checked={privateEnabled} onChange={setPrivateEnabled} label="Private 402 (testnet)" />
+        <Toggle id={`${uid}-private`} checked={privateEnabled} onChange={setPrivateEnabled} label={IS_TESTNET ? "Private 402 (testnet)" : "Private 402"} />
         <p className="mt-1.5 text-xs text-zinc-500">
           Encrypts request and response bodies between the buyer and your API, so KasGate only relays ciphertext. Payment headers, amounts and timing stay
-          visible. Testnet-10 only, on any endpoint with a fixed KAS price, prepaid only or not.{" "}
+          visible. {IS_TESTNET ? "Testnet-10 only, on" : "On"} any endpoint with a fixed KAS price, prepaid only or not.{" "}
           <a href="/docs/private-402" target="_blank" rel="noopener noreferrer" className="text-kas-400 hover:underline">
             How Private 402 works
           </a>
@@ -362,7 +362,7 @@ export function EndpointForm(props: Props) {
 
       {channelsEligible ? (
         <div>
-          <Toggle id={`${uid}-channels`} checked={channelsEnabled} onChange={setChannelsEnabled} label="Payment channels (Testnet)" />
+          <Toggle id={`${uid}-channels`} checked={channelsEnabled} onChange={setChannelsEnabled} label={IS_TESTNET ? "Payment channels (Testnet)" : "Payment channels"} />
           <p className="mt-1.5 text-xs text-zinc-500">Off by default. Only endpoints with a fixed KAS price can use channels.</p>
         </div>
       ) : null}

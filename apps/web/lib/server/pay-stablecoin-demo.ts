@@ -1,4 +1,5 @@
 import "server-only";
+import { demoDisabledResponse, serverDemoFlowsEnabled } from "@/lib/demo-gate";
 import { clientIpFromForwardedFor, parseTrustedProxyHops } from "./client-ip";
 import { opsError } from "./pay-ops-proxy";
 import {
@@ -93,6 +94,8 @@ function checkSameOrigin(request: Request): Response | null {
 }
 
 function guardDemoRequest(request: Request, requireSameOrigin: boolean): { ok: true; bearer: string } | { ok: false; response: Response } {
+  // Mainnet Beta: the public /pay demo proxy does not exist (404), before any origin, rate-limit or key check.
+  if (!serverDemoFlowsEnabled()) return { ok: false, response: demoDisabledResponse() };
   if (requireSameOrigin) {
     const originErr = checkSameOrigin(request);
     if (originErr) return { ok: false, response: originErr };

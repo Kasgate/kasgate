@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useMemo, useState } from "react";
+import { IS_TESTNET } from "@/lib/config";
 import { FeePreview } from "@/components/fee-preview";
 import { buildPayFeePreview, PAY_FEE_RULE_TEXT } from "@/lib/fee-preview";
 import { parseUsdToMicros } from "@/lib/format";
@@ -51,7 +52,7 @@ export function PayFeePreviewDemo() {
               </button>
             ))}
           </div>
-          <p className="text-xs text-zinc-500">Illustration at 1 KAS = $0.10 (testnet-10 demo rate) and a 0.5% example swap spread. A real checkout locks a live rate and shows the provider&apos;s actual spread.</p>
+          <p className="text-xs text-zinc-500">Illustration at 1 KAS = $0.10 ({IS_TESTNET ? "testnet-10 demo rate" : "example rate"}) and a 0.5% example swap spread. A real checkout locks a live rate and shows the provider&apos;s actual spread.</p>
         </div>
         {lines ? <FeePreview lines={lines} /> : <p className="rounded-lg border border-dashed border-zinc-800 p-4 text-sm text-zinc-500">Enter an amount between $0.01 and $1,000,000.</p>}
       </div>

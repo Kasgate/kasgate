@@ -1,4 +1,6 @@
+import { IS_TESTNET } from "@/lib/config";
 import type { Metadata } from "next";
+import { networkSample } from "@/lib/network-copy";
 import Link from "next/link";
 import { CodeBlock } from "@/components/code-block";
 
@@ -38,11 +40,15 @@ export default function Private402DocsPage() {
     <div className="mx-auto max-w-3xl px-4 py-12">
       <div className="flex items-center gap-3">
         <h1 className="text-3xl font-bold tracking-tight text-zinc-50">Private 402</h1>
-        <span className="badge border-amber-800 bg-amber-950/50 font-mono text-amber-300">Testnet</span>
+        {IS_TESTNET ? (
+          <span className="badge border-amber-800 bg-amber-950/50 font-mono text-amber-300">Testnet</span>
+        ) : (
+          <span className="badge border-kas-800 bg-kas-900/30 font-mono text-kas-300">Mainnet Beta</span>
+        )}
       </div>
       <p className="mt-4 text-zinc-400">
         Private 402 encrypts the request and response bodies of a paid call between the buyer and the seller. KasGate passes the encrypted
-        bodies along without being able to read them. It is available on Kaspa testnet-10 only.
+        bodies along without being able to read them. {IS_TESTNET ? "It is available on Kaspa testnet-10 only." : "It is not enabled for Mainnet Beta yet."}
       </p>
 
       <h2 className="mt-10 text-xl font-medium text-zinc-100">What is hidden</h2>
@@ -63,9 +69,9 @@ export default function Private402DocsPage() {
         <li>The protection is meant for passive observers and for a KasGate gateway that passes messages along unchanged. It does not protect against a gateway that actively swaps keys.</li>
       </ul>
 
-      <h2 className="mt-10 text-xl font-medium text-zinc-100">Testnet only</h2>
+      <h2 className="mt-10 text-xl font-medium text-zinc-100">{IS_TESTNET ? "Testnet only" : "Availability"}</h2>
       <p className="mt-3 text-sm text-zinc-400">
-        Private 402 runs on Kaspa testnet-10 only. Trying to turn it on elsewhere is refused. Payments use free testnet KAS, not real money. It can be turned on for any endpoint with a fixed KAS price, whether the endpoint is prepaid only or also accepts on-chain
+        {IS_TESTNET ? "Private 402 runs on Kaspa testnet-10 only. Trying to turn it on elsewhere is refused. Payments use free testnet KAS, not real money." : "Private 402 is not enabled for Mainnet Beta yet; trying to turn it on is refused."} It can be turned on for any endpoint with a fixed KAS price, whether the endpoint is prepaid only or also accepts on-chain
         payments. USD-priced and metered endpoints can&apos;t use it.
       </p>
 
@@ -81,7 +87,7 @@ export default function Private402DocsPage() {
           tool, on your own machine. It is watch-only and starts with kpub or ktub. Never share your seed phrase or an extended private key (kprv or ktrv).
         </li>
         <li>
-          In the dashboard, open the endpoint form, turn on <span className="text-zinc-200">Private 402 (testnet)</span>, and paste the X25519
+          In the dashboard, open the endpoint form, turn on <span className="text-zinc-200">{IS_TESTNET ? "Private 402 (testnet)" : "Private 402"}</span>, and paste the X25519
           public key and the watch-only xpub. Make sure the endpoint has a fixed KAS price, then save. It can be prepaid only or accept on-chain
           payments.
         </li>
@@ -99,12 +105,12 @@ export default function Private402DocsPage() {
         error instead of sending or returning plaintext.
       </p>
       <div className="mt-4 space-y-3">
-        <CodeBlock code={PY_ONCHAIN_SNIPPET} title="python: pay on-chain per call" />
-        <CodeBlock code={PY_SNIPPET} title="python: pay from prepaid credit" />
-        <CodeBlock code={JS_SNIPPET} title="javascript: pay on-chain per call" />
+        <CodeBlock code={networkSample(PY_ONCHAIN_SNIPPET)} title="python: pay on-chain per call" />
+        <CodeBlock code={networkSample(PY_SNIPPET)} title="python: pay from prepaid credit" />
+        <CodeBlock code={networkSample(JS_SNIPPET)} title="javascript: pay on-chain per call" />
       </div>
       <p className="mt-3 text-sm text-zinc-400">
-        In this testnet phase, free trial calls are encrypted in the Python SDK, and the JavaScript SDK refuses trial calls in privateMode. Payment-channel calls stay plaintext. Receipts still work: they are computed over the
+        {IS_TESTNET ? "In this testnet phase, free" : "Free"} trial calls are encrypted in the Python SDK, and the JavaScript SDK refuses trial calls in privateMode. Payment-channel calls stay plaintext. Receipts still work: they are computed over the
         encrypted bytes as sent and received.
       </p>
 

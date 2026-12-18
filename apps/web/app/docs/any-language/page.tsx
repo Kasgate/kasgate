@@ -1,4 +1,6 @@
+import { IS_TESTNET } from "@/lib/config";
 import type { Metadata } from "next";
+import { networkSample } from "@/lib/network-copy";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { ExternalLink } from "lucide-react";
@@ -12,7 +14,7 @@ export const metadata: Metadata = {
     "Call KasGate paid endpoints from any language with plain HTTP 402: PAYMENT-REQUIRED, X-KasGate-Prepaid, X-KasGate-Channel-Voucher, receipts and OpenAPI 3.1. Kaspa testnet-10.",
 };
 
-const SITE_URL = "https://testnet.kasgate.app";
+const SITE_URL = IS_TESTNET ? "https://testnet.kasgate.app" : "https://kasgate.app";
 const GATEWAY_OPENAPI_JSON = `${ANY_LANGUAGE_GATEWAY}/v1/openapi.json`;
 
 const FLOW = `GET /p/kas-price HTTP/1.1
@@ -114,7 +116,11 @@ export default function AnyLanguageDocsPage() {
     <div className="mx-auto max-w-3xl px-4 py-12">
       <div className="flex flex-wrap items-center gap-3">
         <h1 className="text-3xl font-bold tracking-tight text-zinc-50">Works in any language via HTTP 402</h1>
-        <span className="badge border-amber-800 bg-amber-950/50 font-mono text-amber-300">Testnet</span>
+        {IS_TESTNET ? (
+          <span className="badge border-amber-800 bg-amber-950/50 font-mono text-amber-300">Testnet</span>
+        ) : (
+          <span className="badge border-kas-800 bg-kas-900/30 font-mono text-kas-300">Mainnet Beta</span>
+        )}
       </div>
       <p className="mt-4 text-zinc-400">
         KasGate paid endpoints speak plain HTTP. Any language with an HTTP client can call one: read the <Code>402</Code> challenge, retry with one payment header, and
@@ -123,8 +129,7 @@ export default function AnyLanguageDocsPage() {
         <a href="#three-ways-to-pay" className="text-kas-400 hover:underline">
           three ways to pay
         </a>
-        ). Everything runs on Kaspa testnet-10 with
-        free test KAS that has no value.
+        ). {IS_TESTNET ? "Everything runs on Kaspa testnet-10 with free test KAS that has no value." : "Everything runs on Kaspa mainnet with real KAS."}
       </p>
 
       <h2 className="mt-10 text-xl font-medium text-zinc-100">The standard 402 flow</h2>
@@ -143,8 +148,8 @@ export default function AnyLanguageDocsPage() {
         </li>
       </ol>
       <div className="mt-4 space-y-3">
-        <CodeBlock title="http" code={FLOW} />
-        <CodeBlock title="402 JSON body (decoded terms)" code={TERMS} />
+        <CodeBlock title="http" code={networkSample(FLOW)} />
+        <CodeBlock title="402 JSON body (decoded terms)" code={networkSample(TERMS)} />
       </div>
 
       <h3 className="mt-8 text-base font-medium text-zinc-100">Payment and receipt headers</h3>
@@ -189,7 +194,7 @@ export default function AnyLanguageDocsPage() {
 
       <h2 className="mt-10 text-xl font-medium text-zinc-100">Try it in your language</h2>
       <p className="mt-3 text-sm text-zinc-400">
-        Each example calls the live demo endpoint <Code>{ANY_LANGUAGE_DEMO_URL}</Code>: it reads the 402 terms, retries with a prepaid debit and prints the receipt.
+        Each example calls {IS_TESTNET ? "the live demo endpoint" : "the paid endpoint"} <Code>{ANY_LANGUAGE_DEMO_URL}</Code>: it reads the 402 terms, retries with a prepaid debit and prints the receipt.
         Complete, runnable projects for every language are in{" "}
         <Ext href={ANY_LANGUAGE_EXAMPLES_URL}>examples/any-language</Ext> in the KasGate repository.
       </p>
@@ -231,7 +236,7 @@ export default function AnyLanguageDocsPage() {
         <Code>404 receipt_not_found</Code>. Check its <Code>gateway_signature</Code> against the published receipt signing key.
       </p>
       <div className="mt-4">
-        <CodeBlock title="shell" code={RECEIPT_LOOKUP} />
+        <CodeBlock title="shell" code={networkSample(RECEIPT_LOOKUP)} />
       </div>
       <p className="mt-3 text-sm text-zinc-400">
         To commit a batch of receipts to one Merkle root with a zero-knowledge proof (verified in a local dry run, not broadcast), see the{" "}
@@ -261,7 +266,7 @@ export default function AnyLanguageDocsPage() {
         </li>
       </ul>
       <div className="mt-4">
-        <CodeBlock title="shell · codegen" code={CODEGEN} />
+        <CodeBlock title="shell · codegen" code={networkSample(CODEGEN)} />
       </div>
       <p className="mt-3 text-sm text-zinc-400">
         Generated clients cover the JSON API (quotes, catalog, receipts, prepaid and channels). The paid call itself is the 402 flow above, which works with any HTTP

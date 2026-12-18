@@ -1,4 +1,6 @@
+import { IS_TESTNET } from "@/lib/config";
 import type { Metadata } from "next";
+import { networkSample } from "@/lib/network-copy";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { CodeBlock } from "@/components/code-block";
@@ -127,7 +129,7 @@ function buildRows(live: unknown): ParamRow[] {
   const fee = asCount(pick(live, ["fee_per_mille"]), 1);
   const floor = asCount(pick(live, ["min_out_sompi"]), 1);
   return [
-    row("Network", pick(live, ["network"]) === "kaspa:testnet-10" ? "kaspa:testnet-10" : undefined, d.network),
+    row("Network", pick(live, ["network"]) === (IS_TESTNET ? "kaspa:testnet-10" : "kaspa:mainnet") ? (pick(live, ["network"]) as string) : undefined, IS_TESTNET ? d.network : "kaspa:mainnet"),
     row("Asset", asKas(pick(live, ["asset"])), d.asset),
     row("Streaming vault domain", asTag(pick(live, ["streaming", "domain_separator"])), d.streaming.domain_separator),
     counted("Streaming refund age (timeout_age_daa)", ["streaming", "timeout_age_daa"], 1, formatDaa, d.streaming.timeout_age_daa),
@@ -244,7 +246,7 @@ type Source = "live" | "partial" | "fallback";
 const BADGE: Record<Source, { label: string; className: string }> = {
   live: { label: "live", className: "border-emerald-800 bg-emerald-950/50 text-emerald-300" },
   partial: { label: "partial", className: "border-amber-800 bg-amber-950/50 text-amber-300" },
-  fallback: { label: "testnet-10 defaults", className: "border-zinc-700 bg-zinc-900 text-zinc-300" },
+  fallback: { label: IS_TESTNET ? "testnet-10 defaults" : "static defaults", className: "border-zinc-700 bg-zinc-900 text-zinc-300" },
 };
 
 export default async function CovenantsDocsPage() {
@@ -258,26 +260,30 @@ export default async function CovenantsDocsPage() {
     <div className="mx-auto max-w-3xl px-4 py-12">
       <div className="flex flex-wrap items-center gap-3">
         <h1 className="text-3xl font-bold tracking-tight text-zinc-50">Covenant upgrades</h1>
-        <span className="badge border-amber-800 bg-amber-950/50 font-mono text-amber-300">Testnet</span>
+        {IS_TESTNET ? (
+          <span className="badge border-amber-800 bg-amber-950/50 font-mono text-amber-300">Testnet</span>
+        ) : (
+          <span className="badge border-kas-800 bg-kas-900/30 font-mono text-kas-300">Mainnet Beta</span>
+        )}
       </div>
       <p className="mt-4 text-zinc-400">
         Three SilverScript covenants move more of a KasGate payment into Kaspa script itself: streaming micro-call vaults, KasRelay node staking vaults and
-        covenant-bound compute-credit vouchers. Everything here runs on Kaspa testnet-10, is priced in free test KAS that has no value, and is non-custodial.
+        covenant-bound compute-credit vouchers. {IS_TESTNET ? "Everything here runs on Kaspa testnet-10, is priced in free test KAS that has no value, and is non-custodial." : "Everything here is priced in KAS and is non-custodial."}
         The gateway is a registry and verifier: it holds no key, and it never builds, signs or submits a transaction.
       </p>
       <p className="mt-3 text-sm text-zinc-400">
         Two kinds of operation appear below. <strong className="font-medium text-zinc-300">Spend paths</strong> (<Code>coop_close</Code>, <Code>batch_close</Code>,{" "}
         <Code>refund</Code>, <Code>initiate_unbond</Code>, <Code>complete_unbond</Code>, <Code>slash</Code>, <Code>redeem</Code>, <Code>redeem_delegated</Code>) are
-        entry points of the Kaspa script. You build and sign those transactions yourself and submit them to a testnet-10 node.{" "}
+        entry points of the Kaspa script. You build and sign those transactions yourself and submit them to a {IS_TESTNET ? "testnet-10" : "Kaspa"} node.{" "}
         <strong className="font-medium text-zinc-300">Gateway routes</strong> under <Code>/v1/covenants/*</Code> only register, verify and report state. Request
         bodies are strict JSON: amounts are integers in sompi (not quoted strings), and an unknown field is a 422.
       </p>
 
-      <h2 className="mt-10 text-xl font-medium text-zinc-100">Testnet-10 parameters</h2>
+      <h2 className="mt-10 text-xl font-medium text-zinc-100">{IS_TESTNET ? "Testnet-10 parameters" : "Covenant parameters"}</h2>
       <p className="mt-3 text-sm text-zinc-400">
         {source === "live" && <>Live from the gateway, read fresh on each page load. </>}
-        {source === "partial" && <>Live from the gateway, read fresh on each page load. Rows marked default were not in the gateway document and show the testnet-10 default. </>}
-        {source === "fallback" && <>The gateway could not be reached just now, so these are the static testnet-10 defaults. They refresh on their own once it answers. </>}
+        {source === "partial" && <>Live from the gateway, read fresh on each page load. Rows marked default were not in the gateway document and show the {IS_TESTNET ? "testnet-10" : "static"} default. </>}
+        {source === "fallback" && <>The gateway could not be reached just now, so these are the static {IS_TESTNET ? "testnet-10" : ""} defaults. They refresh on their own once it answers. </>}
         The same document is at <Code>GET /api/covenants/params</Code>.{" "}
         <span className={"badge font-mono " + badge.className} data-testid="params-source" data-source={source}>
           {badge.label}
@@ -304,10 +310,10 @@ export default async function CovenantsDocsPage() {
         </table>
       </div>
       <div className="mt-4">
-        <CodeBlock title="shell" code={PARAMS_EXAMPLE} />
+        <CodeBlock title="shell" code={networkSample(PARAMS_EXAMPLE)} />
       </div>
       <p className="mt-3 text-sm text-zinc-400">
-        These are testnet-10 test values. Mainnet parameters are reserved for launch and will be published here when they are final.
+        {IS_TESTNET ? "These are testnet-10 test values. Mainnet parameters are reserved for launch and will be published here when they are final." : "Values marked default are the published static defaults; the live values come from the gateway."}
       </p>
 
       <h2 id="streaming" className="mt-10 scroll-mt-20 text-xl font-medium text-zinc-100">1. Streaming micro-call vaults</h2>
@@ -338,7 +344,7 @@ export default async function CovenantsDocsPage() {
         <Code>batch_close</Code>.
       </p>
       <div className="mt-4">
-        <CodeBlock title="shell · /v1/covenants/streaming/*" code={streamingExample(f)} />
+        <CodeBlock title="shell · /v1/covenants/streaming/*" code={networkSample(streamingExample(f))} />
       </div>
 
       <h2 id="staking" className="mt-10 scroll-mt-20 text-xl font-medium text-zinc-100">2. KasRelay node staking vaults</h2>
@@ -356,7 +362,7 @@ export default async function CovenantsDocsPage() {
         </Path>
         <Path name="initiate_unbond → complete_unbond">
           Withdrawing takes two steps. <Code>initiate_unbond</Code> moves the stake from the <Code>ACTIVE</Code> to the <Code>UNBONDING</Code> state and restarts its
-          age. <Code>complete_unbond</Code> only works once the cooldown, <Code>unbond_age_daa</Code> = {formatCount(f.unbond)} on testnet-10 ({formatSpan(f.unbond)}),
+          age. <Code>complete_unbond</Code> only works once the cooldown, <Code>unbond_age_daa</Code> = {formatCount(f.unbond)}{IS_TESTNET ? " on testnet-10" : ""} ({formatSpan(f.unbond)}),
           has passed. The stake stays slashable the whole time, so a node cannot leave the moment it misbehaves.
         </Path>
         <Path name="slash">
@@ -368,11 +374,10 @@ export default async function CovenantsDocsPage() {
       </ul>
       <p className="mt-3 text-sm text-zinc-400">
         A node must sign at most one payload per epoch, because a second, different one is exactly the proof that slashes it. The staking routes below register a
-        stake, list stakes whose funding output the gateway verified, and accept proofs. The minimum stake and cooldown are testnet-10 test values; mainnet
-        parameters are reserved for launch.
+        stake, list stakes whose funding output the gateway verified, and accept proofs. {IS_TESTNET ? "The minimum stake and cooldown are testnet-10 test values; mainnet parameters are reserved for launch." : "The minimum stake and cooldown are the values shown in the parameters above."}
       </p>
       <div className="mt-4">
-        <CodeBlock title="shell · /v1/covenants/staking/*" code={stakingExample(f)} />
+        <CodeBlock title="shell · /v1/covenants/staking/*" code={networkSample(stakingExample(f))} />
       </div>
 
       <h2 id="vouchers" className="mt-10 scroll-mt-20 text-xl font-medium text-zinc-100">3. Covenant-bound KAS compute-credit vouchers</h2>
@@ -397,11 +402,11 @@ export default async function CovenantsDocsPage() {
       </ul>
       <p className="mt-3 text-sm text-zinc-400">
         The gateway accepts redemptions from exactly one active redeemer per voucher, the sub-agent once delegated and otherwise the holder, so settling one
-        redeemer&apos;s calls never forfeits another&apos;s. On testnet-10 these are covenant-bound KAS vouchers, not tokens: there is no KCC-20 token standard or
-        indexer live on testnet-10, so the credit stays plain KAS held by the script.
+        redeemer&apos;s calls never forfeits another&apos;s. {IS_TESTNET ? "On testnet-10 these" : "These"} are covenant-bound KAS vouchers, not tokens: there is no KCC-20 token standard or
+        indexer live {IS_TESTNET ? "on testnet-10" : "on Kaspa"}, so the credit stays plain KAS held by the script.
       </p>
       <div className="mt-4">
-        <CodeBlock title="shell · /v1/covenants/vouchers/*" code={voucherExample(f)} />
+        <CodeBlock title="shell · /v1/covenants/vouchers/*" code={networkSample(voucherExample(f))} />
       </div>
 
       <h2 className="mt-10 text-xl font-medium text-zinc-100">Using them from your code</h2>

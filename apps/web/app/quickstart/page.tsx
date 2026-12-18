@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { networkSample } from "@/lib/network-copy";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { ExternalLink, Rocket } from "lucide-react";
@@ -9,7 +10,7 @@ import { DEMO_ENDPOINT_SLUG, GATEWAY_PUBLIC_URL, GITHUB_REPO_URL, IS_TESTNET, KA
 
 export const metadata: Metadata = {
   title: "Quickstart",
-  description: "Live in 5 minutes: sell a paid API with KasGate, or call one from Python or JavaScript and pay in KAS. Testnet-10.",
+  description: IS_TESTNET ? "Live in 5 minutes: sell a paid API with KasGate, or call one from Python or JavaScript and pay in KAS. Testnet-10." : "Live in 5 minutes: sell a paid API with KasGate, or call one from Python or JavaScript and pay in KAS. Kaspa mainnet.",
 };
 
 const SDK_GIT = `git+${GITHUB_REPO_URL}.git`;
@@ -24,6 +25,8 @@ npm install ./kasgate/packages/js-client
 #    https://github.com/kaspanet/rusty-kaspa/releases, unzip it, then point to its Node build
 export KASPA_WASM_PATH=$PWD/kaspa-wasm32-sdk/nodejs/kaspa`;
 const DEMO_URL = `${GATEWAY_PUBLIC_URL}/p/${DEMO_ENDPOINT_SLUG}`;
+/** Mainnet Beta has no public demo endpoint: samples call the seller's own /p/<slug> URL. */
+const SAMPLE_URL = IS_TESTNET ? DEMO_URL : `${GATEWAY_PUBLIC_URL}/p/<your-slug>`;
 
 const CURL_402 = `# Call your paid URL with no payment: the gateway answers HTTP 402 with the exact terms.
 curl -i ${GATEWAY_PUBLIC_URL}/p/<your-slug>
@@ -54,7 +57,7 @@ const SDK_EXAMPLE = `import os
 from kasgate_client import KasGateSyncClient, receipt_of, trial_receipt_of
 
 KEY = os.environ["KASGATE_BUYER_KEY"]  # 64 hex chars: the funded kaspatest: key from buyer.key
-URL = "${DEMO_URL}"
+URL = "${SAMPLE_URL}"
 
 # 1. Free trial call: signs a trial text and never spends KAS (while the endpoint offers one).
 with KasGateSyncClient(KEY, network="kaspa:testnet-10") as client:
@@ -72,7 +75,7 @@ const key = process.env.KASGATE_BUYER_KEY; // 64 hex chars: the funded kaspatest
 const client = new KasGateClient(key, { network: "kaspa:testnet-10", useFreeTrials: false });
 
 // Answers the 402 with one real Kaspa transaction (0.6 KAS), refusing anything above 1 KAS.
-const response = await client.get("${DEMO_URL}", { maxSpendKas: "1" });
+const response = await client.get("${SAMPLE_URL}", { maxSpendKas: "1" });
 console.log(response.status, receiptOf(response)?.txId);`;
 
 const MCP_CONFIG = `{
@@ -127,12 +130,12 @@ export default function QuickstartPage() {
     <div className="mx-auto max-w-3xl px-4 py-12">
       <span className="badge border-amber-800 bg-amber-950/50 font-mono text-amber-300">
         <Rocket className="mr-1 h-3 w-3" aria-hidden />
-        quickstart · testnet beta · {NETWORK_LABEL}
+        quickstart · {IS_TESTNET ? "testnet beta" : "mainnet beta"} · {NETWORK_LABEL}
       </span>
       <h1 className="mt-4 text-3xl font-bold tracking-tight text-zinc-50">Live in 5 minutes</h1>
       <p className="mt-4 text-zinc-400">
         Two tracks: put a paywall in front of your API and get paid in KAS per call, or call a paid API from Python or an MCP client and pay on-chain. Everything here
-        runs on Kaspa testnet-10 with free test coins that have no value. KasGate is in Mainnet Beta and is non-custodial: it never holds funds or private keys. It has
+        {IS_TESTNET ? "runs on Kaspa testnet-10 with free test coins that have no value" : "runs on Kaspa mainnet with real KAS"}. KasGate is in Mainnet Beta and is non-custodial: it never holds funds or private keys. It has
         been internally red-teamed and has not yet had an independent security audit; an independent third-party security audit is planned. Start with small amounts on
         mainnet.
       </p>
@@ -146,7 +149,7 @@ export default function QuickstartPage() {
           cheaper through prepaid credit or a payment channel.
         </li>
         <li>
-          <span className="text-zinc-200">KasGate Pay:</span> 0% under 26.67 KAS, 0.75% from 26.67 KAS (0% during the testnet-10 launch). Payments of 26.67 KAS or more settle directly on L1.
+          <span className="text-zinc-200">KasGate Pay:</span> 0% under 26.67 KAS, 0.75% from 26.67 KAS{IS_TESTNET ? " (0% during the testnet-10 launch)" : ""}. Payments of 26.67 KAS or more settle directly on L1.
         </li>
         <li>
           <span className="text-zinc-200">KasRelay:</span> 1.5% (coming soon).
@@ -170,11 +173,11 @@ export default function QuickstartPage() {
 
       <section id="sellers" className="mt-14 scroll-mt-20">
         <h2 className="text-2xl font-semibold text-zinc-50">Sellers: your first paid API in 5 minutes</h2>
-        <p className="mt-2 text-sm text-zinc-400">You need a public HTTP API and the KasWare wallet on Testnet 10. No code changes on your side.</p>
+        <p className="mt-2 text-sm text-zinc-400">You need a public HTTP API and the KasWare wallet on {IS_TESTNET ? "Testnet 10" : "Mainnet"}. No code changes on your side.</p>
         <ol className="mt-6 space-y-4">
           <Step n={1} title="Sign in with KasWare">
             <p>
-              Install <Ext href={KASWARE_URL}>KasWare</Ext>, create a wallet and switch it to <strong className="text-zinc-200">Testnet 10</strong>. First time here: open{" "}
+              Install <Ext href={KASWARE_URL}>KasWare</Ext>, create a wallet and switch it to <strong className="text-zinc-200">{IS_TESTNET ? "Testnet 10" : "Mainnet"}</strong>. First time here: open{" "}
               <TextLink href="/onboarding">/onboarding</TextLink>, choose a display name and sign the login challenge. KasWare signs a message; it does not send funds.
               Your API key is shown once, so store it. Already registered: <TextLink href="/login">/login</TextLink> takes you to your{" "}
               <TextLink href="/dashboard">dashboard</TextLink>.
@@ -206,12 +209,12 @@ export default function QuickstartPage() {
             </p>
           </Step>
           <Step n={4} title="Test it with curl: you should see the 402">
-            <CodeBlock title="shell" code={CURL_402} />
+            <CodeBlock title="shell" code={networkSample(CURL_402)} />
             <p>
               A 402 with a <Code>payment-required</Code> header means your paywall is live. A paying buyer signs one transaction, outputs[0] to you and outputs[1] to the
               treasury, retries, and gets your API&apos;s response. Watch settlements and revenue in the dashboard.
             </p>
-            <CodeBlock title="shell" code={CURL_DEMO} />
+            {IS_TESTNET ? <CodeBlock title="shell" code={CURL_DEMO} /> : null}
           </Step>
         </ol>
       </section>
@@ -223,39 +226,48 @@ export default function QuickstartPage() {
         </p>
         <ol className="mt-6 space-y-4">
           <Step n={1} title="Install the Python SDK">
-            <CodeBlock title="shell" code={INSTALL_SDK} />
+            <CodeBlock title="shell" code={networkSample(INSTALL_SDK)} />
             <p>
               This installs <Code>kasgate-client</Code> from the public repository (it is not on PyPI yet). Source and README:{" "}
               <Ext href={`${GITHUB_REPO_URL}/tree/main/packages/buyer-sdk`}>packages/buyer-sdk</Ext>.
             </p>
           </Step>
-          <Step n={2} title="Create a testnet key">
-            <CodeBlock title="shell" code={KEYGEN} />
-            <p>Use a separate key from your seller wallet. It prints your <Code>kaspatest:</Code> address; keep <Code>buyer.key</Code> private.</p>
+          <Step n={2} title={IS_TESTNET ? "Create a testnet key" : "Create a buyer key"}>
+            <CodeBlock title="shell" code={networkSample(KEYGEN)} />
+            <p>Use a separate key from your seller wallet. It prints your <Code>{IS_TESTNET ? "kaspatest:" : "kaspa:"}</Code> address; keep <Code>buyer.key</Code> private.</p>
           </Step>
+          {!IS_TESTNET ? (
+          <Step n={3} title="Fund your buyer wallet with KAS">
+            <p>
+              Send a small amount of KAS from your KasWare wallet (or an exchange) to the <Code>kaspa:</Code> address printed above. Each paid call spends the
+              endpoint&apos;s price plus a small network fee. Start with small amounts.
+            </p>
+          </Step>
+          ) : (
           <Step n={3} title="Get test KAS from the on-site faucet">
             <p>
               Paste your <Code>kaspatest:</Code> address below. One claim per address and per IP every 24 hours. If the faucet is empty, the official TN10 faucet and the Kaspa
               Discord <Code>#testnet</Code> channel are the fallback (see the <TextLink href="/beta">beta guide</TextLink>).
             </p>
-            {IS_TESTNET ? <FaucetBox /> : null}
+            <FaucetBox />
           </Step>
+          )}
           <Step n={4} title="Make a free trial call and a paid call">
-            <CodeBlock title="python · KasGateSyncClient" code={SDK_EXAMPLE} />
+            <CodeBlock title="python · KasGateSyncClient" code={networkSample(SDK_EXAMPLE)} />
             <p>
-              <Code>trial_request</Code> uses a free trial and never pays; each buyer key gets as many trial calls as the endpoint offers (the demo offers 1). The second client pays: the call costs 0.6 KAS plus
+              <Code>trial_request</Code> uses a free trial and never pays; each buyer key gets as many trial calls as the endpoint offers {IS_TESTNET ? "(the demo offers 1)" : "(if it offers any)"}. The second client pays: the call costs 0.6 KAS plus
               a small network fee, and <Code>receipt_of</Code> returns the transaction id you can open on the{" "}
-              <Ext href="https://tn10.kaspa.stream">TN10 explorer</Ext>. Run <Code>export KASGATE_BUYER_KEY=$(cat buyer.key)</Code> first. Async code uses{" "}
+              {IS_TESTNET ? <Ext href="https://tn10.kaspa.stream">TN10 explorer</Ext> : <Ext href="https://explorer.kaspa.org">Kaspa explorer</Ext>}. Run <Code>export KASGATE_BUYER_KEY=$(cat buyer.key)</Code> first. Async code uses{" "}
               <Code>KasGateClient</Code> with the same arguments.
             </p>
           </Step>
           <Step n={5} title="Or pay from JavaScript">
-            <CodeBlock title="shell" code={INSTALL_JS} />
-            <CodeBlock title="javascript · KasGateClient" code={JS_SDK_EXAMPLE} />
+            <CodeBlock title="shell" code={networkSample(INSTALL_JS)} />
+            <CodeBlock title="javascript · KasGateClient" code={networkSample(JS_SDK_EXAMPLE)} />
             <p>
               The TypeScript SDK lives in{" "}
               <Ext href={`${GITHUB_REPO_URL}/tree/main/packages/js-client`}>packages/js-client</Ext> (it is not on npm yet). It finds your UTXOs over the Kaspa node resolver, builds and signs
-              one real transaction with the official Kaspa WASM SDK, and <Code>receiptOf</Code> returns the settled transaction id. This paid call was verified on testnet-10. Needs Node 22 or newer.
+              one real transaction with the official Kaspa WASM SDK, and <Code>receiptOf</Code> returns the settled transaction id. {IS_TESTNET ? "This paid call was verified on testnet-10. " : ""}Needs Node 22 or newer.
             </p>
           </Step>
         </ol>
@@ -266,8 +278,8 @@ export default function QuickstartPage() {
           your MCP client config. Prefer the key file (mode 600) over putting the key in the config.
         </p>
         <div className="mt-4 space-y-4">
-          <CodeBlock title="shell" code={INSTALL_MCP} />
-          <CodeBlock title="mcp client config (json)" code={MCP_CONFIG} />
+          <CodeBlock title="shell" code={networkSample(INSTALL_MCP)} />
+          <CodeBlock title="mcp client config (json)" code={networkSample(MCP_CONFIG)} />
         </div>
         <p className="mt-3 text-sm text-zinc-400">
           Tools include <Code>search_catalog</Code>, <Code>inspect_endpoint</Code>, <Code>quote_endpoint</Code>, <Code>get_budget</Code>, <Code>call_free_trial</Code> and{" "}
@@ -281,7 +293,7 @@ export default function QuickstartPage() {
         <p className="mt-2 text-sm text-zinc-400">
           Call a paid URL with any HTTP client: the gateway answers <Code>402</Code> with a <Code>PAYMENT-REQUIRED</Code> header, you retry with one payment
           header (<Code>X-KasGate-Prepaid</Code>, <Code>X-KasGate-Channel-Voucher</Code> or an L1 <Code>PAYMENT-SIGNATURE</Code>), and get <Code>200</Code> plus a signed receipt.
-          The examples call the live testnet-10 demo endpoint. The HTTP calls need no SDK, but the payment header must be signed: see the note under the examples.
+          {IS_TESTNET ? "The examples call the live testnet-10 demo endpoint." : "The examples call a paid endpoint from the directory."} The HTTP calls need no SDK, but the payment header must be signed: see the note under the examples.
         </p>
         <div className="mt-6">
           <AnyLanguageTabs />
@@ -291,10 +303,10 @@ export default function QuickstartPage() {
       <section className="mt-16 rounded-lg border border-zinc-800 bg-zinc-900/40 p-5 text-sm text-zinc-400">
         <h2 className="text-lg font-semibold text-zinc-100">Good to know</h2>
         <ul className="mt-3 list-disc space-y-1.5 pl-5">
-          <li>The steps on this page use testnet-10: network <Code>kaspa:testnet-10</Code>, addresses starting with <Code>kaspatest:</Code>. KasGate is in Mainnet Beta; start with small amounts on mainnet.</li>
+          <li>{IS_TESTNET ? <>The steps on this page use testnet-10: network <Code>kaspa:testnet-10</Code>, addresses starting with <Code>kaspatest:</Code>. KasGate is in Mainnet Beta; start with small amounts on mainnet.</> : <>The steps on this page use Kaspa mainnet: network <Code>kaspa:mainnet</Code>, addresses starting with <Code>kaspa:</Code>. KasGate is in Mainnet Beta; start with small amounts.</>}</li>
           <li>Fee: max(1.0%, 0.2 KAS) per paid call. Minimum price 0.6 KAS. Prepaid credit allows smaller prices; see the SDK README.</li>
           <li>
-            More: <TextLink href="/beta">beta guide</TextLink>, <TextLink href="/directory">directory</TextLink>,{" "}
+            More: {IS_TESTNET ? (<><TextLink href="/beta">beta guide</TextLink>, </>) : null}<TextLink href="/directory">directory</TextLink>,{" "}
             <Ext href={`${GITHUB_REPO_URL}/issues/new?template=bug_report.yml`}>report a bug</Ext>.
           </li>
           <li>

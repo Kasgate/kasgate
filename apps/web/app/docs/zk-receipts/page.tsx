@@ -1,3 +1,4 @@
+import { IS_TESTNET } from "@/lib/config";
 import type { Metadata } from "next";
 import Link from "next/link";
 
@@ -16,7 +17,7 @@ export default function ZkReceiptsDocsPage() {
       <p className="mt-4 text-zinc-400">
         ZK receipts is a research trial. It takes a batch of up to 8 KasGate receipts, commits them to a single value called a Merkle root,
         and builds a zero-knowledge proof of that commitment. So far the proof and the transaction that would carry it have only been
-        verified in a local dry run: nothing has been broadcast to Kaspa testnet-10 (or mainnet), so there is no on-chain proof to check yet.
+        verified in a local dry run: nothing has been broadcast to {IS_TESTNET ? "Kaspa testnet-10 (or mainnet)" : "Kaspa"}, so there is no on-chain proof to check yet.
       </p>
 
       <h2 className="mt-10 text-xl font-medium text-zinc-100">What the proof shows</h2>
@@ -34,7 +35,7 @@ export default function ZkReceiptsDocsPage() {
 
       <h2 className="mt-10 text-xl font-medium text-zinc-100">A research trial</h2>
       <ul className="mt-3 list-disc space-y-3 pl-5 text-sm text-zinc-400">
-        <li>This is an experiment. The proof and its transaction were verified in a local dry run and were not broadcast on testnet-10. No mainnet claim is made.</li>
+        <li>This is an experiment. The proof and its transaction were verified in a local dry run and were not broadcast on {IS_TESTNET ? "testnet-10" : "Kaspa"}. No mainnet claim is made.</li>
         <li>The proof system&apos;s setup was run as a trial by a single party, so it should not be relied on outside this trial.</li>
         <li>Payments and receipts work exactly the same without it. A missing or failed proof never affects a payment or a receipt.</li>
       </ul>

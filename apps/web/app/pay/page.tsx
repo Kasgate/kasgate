@@ -1,16 +1,25 @@
 import { ArrowRight, BadgeCheck, Coins, Layers, ShieldCheck } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
+import { CodeBlock } from "@/components/code-block";
 import { KasGateMark } from "@/components/kasgate-mark";
 import { KasGatePaySandbox } from "@/components/kasgate-pay-sandbox";
 import { PayFeePreviewDemo } from "@/components/pay-fee-preview-demo";
 import { PayButtonPreview, StablecoinCheckoutExplainer } from "@/components/pay-stablecoin-explainer";
+import { IS_TESTNET } from "@/lib/config";
+import { buildEmbedSnippet, getRail } from "@/lib/kasgate-pay";
 
-export const metadata: Metadata = {
-  title: "KasGate Pay (Testnet Demo)",
-  description:
-    "Try KasGate Pay on Kaspa testnet-10: a one-line script that detects prices, opens an Apple Pay-like checkout, and issues a kasgate-receipt-v1.",
-};
+export const metadata: Metadata = IS_TESTNET
+  ? {
+      title: "KasGate Pay (Testnet Demo)",
+      description:
+        "Try KasGate Pay on Kaspa testnet-10: a one-line script that detects prices, opens an Apple Pay-like checkout, and issues a kasgate-receipt-v1.",
+    }
+  : {
+      title: "KasGate Pay (Mainnet Beta)",
+      description:
+        "KasGate Pay on Kaspa mainnet: a one-line script that detects prices, opens an Apple Pay-like checkout, and issues a kasgate-receipt-v1.",
+    };
 
 const POINTS = [
   { icon: Layers, title: "One line of HTML", body: "Add auto.js and every price on the page gets a Pay with KasGate Pay button." },
@@ -19,27 +28,91 @@ const POINTS = [
   { icon: BadgeCheck, title: "Signed receipts", body: "Every completed checkout returns a kasgate-receipt-v1 you can store and verify." },
 ] as const;
 
+/** Mainnet Beta: the live one-line embed (no sandbox store, no simulated payments). */
+const MAINNET_EMBED = buildEmbedSnippet({ merchant: "My Store", settlement: "usdc:base", address: getRail("usdc:base").sampleAddress });
+
+function MainnetIntegration() {
+  return (
+    <section id="pay-embed" aria-labelledby="pay-embed-heading" className="mt-12 min-w-0 scroll-mt-20" data-pay-live-integration="">
+      <h2 id="pay-embed-heading" className="text-lg font-semibold text-zinc-50">
+        Add KasGate Pay to your site
+      </h2>
+      <p className="mb-3 mt-1 text-sm text-zinc-400">
+        Paste this one line before {"</body>"} and replace the merchant name and settlement address with yours. Every price on the page then gets a{" "}
+        <span className="font-medium text-zinc-200">Pay with KasGate Pay</span> button. Buyers pay in KAS on Kaspa mainnet; payments are live and settle on-chain.
+      </p>
+      <CodeBlock code={MAINNET_EMBED} title="html" />
+      <ol className="mt-4 list-decimal space-y-1.5 pl-5 text-sm text-zinc-400">
+        <li>
+          Mark prices with <code className="font-mono text-zinc-300">data-kasgate-price</code>, schema.org markup, or a <code className="font-mono text-zinc-300">kasgate-price</code> class.
+        </li>
+        <li>
+          Set <code className="font-mono text-zinc-300">data-settlement</code> to <code className="font-mono text-zinc-300">kas:kaspa</code> (Direct KAS) or{" "}
+          <code className="font-mono text-zinc-300">usdc:base</code> (USDC on Base), with your address on that rail in <code className="font-mono text-zinc-300">data-address</code>.
+        </li>
+        <li>
+          Listen for the <code className="font-mono text-zinc-300">kasgate-pay:receipt</code> event and verify the signed receipt on your server before fulfilling an order.
+        </li>
+      </ol>
+      <div className="mt-5 flex flex-wrap gap-3">
+        <Link href="/onboarding" className="btn-primary px-5 py-2.5">
+          Get started
+          <ArrowRight className="h-4 w-4" aria-hidden />
+        </Link>
+        <Link href="/docs/pay" className="btn-secondary px-5 py-2.5">
+          Full merchant guide
+        </Link>
+      </div>
+      <p className="mt-4 text-xs text-zinc-500" data-checkout-consent="">
+        By paying you agree to the{" "}
+        <Link href="/legal/terms" className="text-kas-400 hover:underline">
+          Terms
+        </Link>{" "}
+        and the{" "}
+        <Link href="/legal/risk" className="text-kas-400 hover:underline">
+          Risk Disclosure
+        </Link>
+        . Every checkout shows the fee preview before you sign.
+      </p>
+    </section>
+  );
+}
+
 export default function KasGatePayPage() {
   return (
     <div className="mx-auto max-w-6xl px-4 py-12">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="badge border-amber-700 bg-amber-950/60 font-mono text-amber-200">Kaspa testnet-10 only</span>
+        {IS_TESTNET ? (
+          <span className="badge border-amber-700 bg-amber-950/60 font-mono text-amber-200">Kaspa testnet-10 only</span>
+        ) : (
+          <span className="badge border-kas-800 bg-kas-900/30 font-mono text-kas-300">Mainnet Beta · Kaspa mainnet</span>
+        )}
         <span className="badge border-zinc-700 bg-zinc-900 font-mono text-zinc-400">auto.js v1.0.0</span>
       </div>
       <div className="mt-4 flex items-center gap-3 sm:gap-4" data-product-brand="">
         <KasGateMark className="h-10 w-auto flex-none sm:h-14" />
         <h1 className="min-w-0 text-3xl font-bold tracking-tight text-zinc-50 sm:text-5xl">
-          Try <span className="text-kas-400">KasGate Pay</span>
+          {IS_TESTNET ? "Try " : ""}
+          <span className="text-kas-400">KasGate Pay</span>
         </h1>
       </div>
       <p className="mt-4 max-w-3xl text-lg text-zinc-400">
-        A one-line checkout for any web page. Buyers pay in KAS; you choose how you are paid. This sandbox runs on testnet-10: test KAS has no value and no real funds move.
+        {IS_TESTNET
+          ? "A one-line checkout for any web page. Buyers pay in KAS; you choose how you are paid. This sandbox runs on testnet-10: test KAS has no value and no real funds move."
+          : "A one-line checkout for any web page. Buyers pay in KAS; you choose how you are paid. Mainnet Beta runs on Kaspa mainnet with real KAS: KasGate is non-custodial and never holds funds or private keys. Start with small amounts."}
       </p>
       <div className="mt-6 flex flex-wrap gap-3">
-        <a href="#pay-store" className="btn-primary px-5 py-2.5">
-          Open the sandbox store
-          <ArrowRight className="h-4 w-4" aria-hidden />
-        </a>
+        {IS_TESTNET ? (
+          <a href="#pay-store" className="btn-primary px-5 py-2.5">
+            Open the sandbox store
+            <ArrowRight className="h-4 w-4" aria-hidden />
+          </a>
+        ) : (
+          <a href="#pay-embed" className="btn-primary px-5 py-2.5" data-pay-cta="embed">
+            Set up KasGate Pay
+            <ArrowRight className="h-4 w-4" aria-hidden />
+          </a>
+        )}
         <Link href="/docs/pay" className="btn-secondary px-5 py-2.5">
           60-second merchant guide
         </Link>
@@ -68,9 +141,13 @@ export default function KasGatePayPage() {
         <PayFeePreviewDemo />
       </div>
 
-      <div className="mt-12">
-        <KasGatePaySandbox />
-      </div>
+      {IS_TESTNET ? (
+        <div className="mt-12">
+          <KasGatePaySandbox />
+        </div>
+      ) : (
+        <MainnetIntegration />
+      )}
     </div>
   );
 }

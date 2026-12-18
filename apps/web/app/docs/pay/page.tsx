@@ -1,4 +1,6 @@
+import { IS_TESTNET } from "@/lib/config";
 import type { Metadata } from "next";
+import { networkSample } from "@/lib/network-copy";
 import Link from "next/link";
 import { CodeBlock } from "@/components/code-block";
 import { buildEmbedSnippet, getRail, KASGATE_PAY_SCRIPT_URL, PAY_STEPS, PAY_WEBHOOK_EVENTS, RECONCILIATION_STATUSES, KUSDT_TILE, RAIL_PICKER_RAILS, isComingSoonRail, MAINNET_BETA_RAILS_TEXT } from "@/lib/kasgate-pay";
@@ -239,8 +241,8 @@ export function verifyPaySession(session, publishedKeys /* receipt_signing_pubke
 
 const RECONCILIATION_HELP: Record<(typeof RECONCILIATION_STATUSES)[number], string> = {
   pending: "Quote created; waiting for the buyer's KAS payment.",
-  kas_confirmed: "The L1 KAS payment is verified on testnet-10.",
-  stablecoin_settled: "The 1:1 USDC or USDT payout is recorded (simulated on the TN10 sandbox).",
+  kas_confirmed: IS_TESTNET ? "The L1 KAS payment is verified on testnet-10." : "The L1 KAS payment is verified on Kaspa mainnet.",
+  stablecoin_settled: IS_TESTNET ? "The 1:1 USDC or USDT payout is recorded (simulated on the TN10 sandbox)." : "The 1:1 USDC or USDT payout is recorded.",
   reconciled: "Payment, payout and receipt are matched to the order. Direct KAS orders reconcile once KAS is confirmed.",
 };
 
@@ -255,15 +257,30 @@ export default function KasGatePayDocsPage() {
       </p>
       <div className="mt-2 flex flex-wrap items-center gap-3">
         <h1 className="text-3xl font-bold tracking-tight text-zinc-50">KasGate Pay in 60 seconds</h1>
-        <span className="badge border-amber-800 bg-amber-950/50 font-mono text-amber-300">Testnet-10</span>
+        {IS_TESTNET ? (
+          <span className="badge border-amber-800 bg-amber-950/50 font-mono text-amber-300">Testnet-10</span>
+        ) : (
+          <span className="badge border-kas-800 bg-kas-900/30 font-mono text-kas-300">Mainnet Beta</span>
+        )}
       </div>
       <p className="mt-4 text-zinc-400">
-        KasGate Pay turns any web page into a KAS checkout with one script tag. Buyers pay in KAS on Kaspa L1; you choose how you are paid. Everything here runs on Kaspa testnet-10: test KAS has no
-        value and no real funds move. Try it first in the{" "}
-        <Link href="/pay" className="text-kas-400 hover:text-kas-300">
-          live sandbox
-        </Link>
-        .
+        KasGate Pay turns any web page into a KAS checkout with one script tag. Buyers pay in KAS on Kaspa L1; you choose how you are paid. {IS_TESTNET ? (
+          <>
+            Everything here runs on Kaspa testnet-10: test KAS has no value and no real funds move. Try it first in the{" "}
+            <Link href="/pay" className="text-kas-400 hover:text-kas-300">
+              live sandbox
+            </Link>
+            .
+          </>
+        ) : (
+          <>
+            Mainnet Beta runs on Kaspa mainnet with real KAS. KasGate is non-custodial and never holds funds or private keys. Start with small amounts. See the{" "}
+            <Link href="/pay" className="text-kas-400 hover:text-kas-300">
+              integration guide
+            </Link>
+            .
+          </>
+        )}
       </p>
 
       <h2 className="mt-10 text-xl font-semibold text-zinc-50">Step 1: add the script</h2>
@@ -271,7 +288,7 @@ export default function KasGatePayDocsPage() {
         Paste this before <code className="font-mono text-zinc-300">{"</body>"}</code>. The script is served from{" "}
         <code className="break-all font-mono text-zinc-300">{KASGATE_PAY_SCRIPT_URL}</code>, has no dependencies, and renders its UI in an isolated Shadow DOM so your CSS and its CSS never clash.
       </p>
-      <CodeBlock code={SNIPPET} title="html" />
+      <CodeBlock code={networkSample(SNIPPET)} title="html" />
       <ul className="mt-3 list-disc space-y-1 pl-5 text-sm text-zinc-400">
         <li>
           <code className="font-mono text-zinc-300">data-merchant</code>: the name buyers see on the checkout sheet.
@@ -283,11 +300,11 @@ export default function KasGatePayDocsPage() {
           <code className="font-mono text-zinc-300">data-address</code>: your payout address on that rail (checked for format before any checkout opens).
         </li>
         <li>
-          <code className="font-mono text-zinc-300">data-mode=&quot;testnet&quot;</code>: required; KasGate Pay runs on testnet-10 only.
+          {IS_TESTNET ? (<><code className="font-mono text-zinc-300">data-mode=&quot;testnet&quot;</code>: required; KasGate Pay runs on testnet-10 only.</>) : (<><code className="font-mono text-zinc-300">data-mode=&quot;mainnet&quot;</code>: KasGate Pay runs on Kaspa mainnet with live payments only.</>)}
         </li>
         <li>
           Optional: <code className="font-mono text-zinc-300">data-merchant-id</code> (your stable id; defaults to a slug of the name),{" "}
-          <code className="font-mono text-zinc-300">data-demo=&quot;true&quot;</code> (sandbox sessions with the Simulate TN10 Payment button, plus a clearly labelled local simulation if the backend is unreachable; never use it on a live store), and{" "}
+          {IS_TESTNET ? (<><code className="font-mono text-zinc-300">data-demo=&quot;true&quot;</code> (sandbox sessions with the Simulate TN10 Payment button, plus a clearly labelled local simulation if the backend is unreachable; never use it on a live store),{" "}</>) : null}and{" "}
           <code className="font-mono text-zinc-300">data-api-base</code> (defaults to the script&apos;s origin).
         </li>
         <li>
@@ -315,7 +332,7 @@ export default function KasGatePayDocsPage() {
         The gateway&apos;s USDC on Base route is merchant-authenticated, so a browser on your site cannot call them directly. Add{" "}
         <code className="font-mono text-zinc-300">data-stablecoin-endpoint</code> pointing at a small proxy on your own server (it holds your API key), plus{" "}
         <code className="font-mono text-zinc-300">data-usdc-base-address</code> for the payout address.
-        The checkout is non-custodial: one testnet-10 transaction (two outputs, or a single output when no KasGate fee applies: 0% under 26.67 KAS), and you receive exactly the invoice amount.
+        The checkout is non-custodial: one {IS_TESTNET ? "testnet-10" : "Kaspa mainnet"} transaction (two outputs, or a single output when no KasGate fee applies: 0% under 26.67 KAS), and you receive exactly the invoice amount.
       </p>
       <ul className="mt-3 list-disc space-y-1 pl-5 text-sm text-zinc-400">
         <li>
@@ -323,12 +340,12 @@ export default function KasGatePayDocsPage() {
           <q>This merchant hasn&apos;t connected stablecoin settlement. Pay with Direct KAS.</q> and no request is sent. Direct KAS keeps working.
         </li>
         <li>
-          On the KasGate site itself (same origin) the default <code className="font-mono text-zinc-300">/api/pay/stablecoin</code> proxy uses your signed-in merchant session. With{" "}
-          <code className="font-mono text-zinc-300">data-demo=&quot;true&quot;</code> the checkout runs a clearly labelled local sandbox simulation and calls nothing.
+          On the KasGate site itself (same origin) the default <code className="font-mono text-zinc-300">/api/pay/stablecoin</code> proxy uses your signed-in merchant session. {IS_TESTNET ? (<>With{" "}
+          <code className="font-mono text-zinc-300">data-demo=&quot;true&quot;</code> the checkout runs a clearly labelled local sandbox simulation and calls nothing.</>) : "Without it, Direct KAS still works."}
         </li>
       </ul>
-      <CodeBlock code={STABLECOIN_ENDPOINT_MARKUP} title="html" />
-      <CodeBlock code={STABLECOIN_ENDPOINT_CONTRACT} title="request / response contract" />
+      <CodeBlock code={networkSample(STABLECOIN_ENDPOINT_MARKUP)} title="html" />
+      <CodeBlock code={networkSample(STABLECOIN_ENDPOINT_CONTRACT)} title="request / response contract" />
 
       <h2 className="mt-10 text-xl font-semibold text-zinc-50">Step 2: mark your prices</h2>
       <p className="mb-3 mt-2 text-sm text-zinc-400">
@@ -340,11 +357,11 @@ export default function KasGatePayDocsPage() {
         <code className="font-mono text-zinc-300">data-kasgate-item</code> or schema.org <code className="font-mono text-zinc-300">itemprop=&quot;name&quot;</code>. Add{" "}
         <code className="font-mono text-zinc-300">data-kasgate-ignore</code> to skip an element.
       </p>
-      <CodeBlock code={PRICE_MARKUP} title="html" />
+      <CodeBlock code={networkSample(PRICE_MARKUP)} title="html" />
 
       <h2 className="mt-10 text-xl font-semibold text-zinc-50">Step 3: get paid</h2>
       <p className="mt-2 text-sm text-zinc-400">
-        A <span className="text-zinc-200">Pay with KasGate Pay</span> button appears next to each price. The checkout sheet shows the USD price, a live testnet KAS quote, your settlement rail, and a TN10 deposit address. Progress is shown live:
+        A <span className="text-zinc-200">Pay with KasGate Pay</span> button appears next to each price. The checkout sheet shows the USD price, a live {IS_TESTNET ? "testnet " : ""}KAS quote, your settlement rail, and a {IS_TESTNET ? "TN10 " : "Kaspa "}deposit address. Progress is shown live:
       </p>
       <ol className="mt-3 grid gap-2 sm:grid-cols-2">
         {PAY_STEPS.map((s, i) => (
@@ -366,7 +383,7 @@ export default function KasGatePayDocsPage() {
         <code className="font-mono text-zinc-300">invoice_id</code>, <code className="font-mono text-zinc-300">sku</code> and <code className="font-mono text-zinc-300">line_items</code>, and a
         session that echoes a different order or invoice id is refused.
       </p>
-      <CodeBlock code={ORDER_MARKUP} title="html" />
+      <CodeBlock code={networkSample(ORDER_MARKUP)} title="html" />
 
       <h2 className="mt-12 text-xl font-semibold text-zinc-50">Locked-in pricing and the 15-minute rate lock</h2>
       <p className="mt-2 text-sm text-zinc-400">
@@ -380,12 +397,12 @@ export default function KasGatePayDocsPage() {
       <h2 className="mt-12 text-xl font-semibold text-zinc-50">Itemized cryptographic receipts</h2>
       <p className="mb-3 mt-2 text-sm text-zinc-400">
         When a checkout settles, the sheet renders an itemized receipt with Copy JSON and Download JSON buttons: <code className="font-mono text-zinc-300">receipt_id</code>, order and invoice ids,
-        line items, gross USD, the KAS amount and spot rate, the platform fee (0% under 26.67 KAS, 0.75% from 26.67 KAS; 0% during the testnet-10 launch), net settlement, the L1 <code className="font-mono text-zinc-300">kas_tx_id</code>,
-        the settlement hash (with a <code className="font-mono text-zinc-300">tn10_sandbox</code> badge for simulated settlements) and the signature proof from the gateway-signed
+        line items, gross USD, the KAS amount and spot rate, the platform fee (0% under 26.67 KAS, 0.75% from 26.67 KAS; 0% during the {IS_TESTNET ? "testnet-10 launch" : "launch"}), net settlement, the L1 <code className="font-mono text-zinc-300">kas_tx_id</code>,
+        the settlement hash{IS_TESTNET ? (<> (with a <code className="font-mono text-zinc-300">tn10_sandbox</code> badge for simulated settlements)</>) : null} and the signature proof from the gateway-signed
         kasgate-receipt-v1. The same object is dispatched as <code className="font-mono text-zinc-300">kasgate-pay:itemized-receipt</code>. As with every receipt, verify it on your server
         before fulfilling.
       </p>
-      <CodeBlock code={ITEMIZED_SAMPLE} title="json" />
+      <CodeBlock code={networkSample(ITEMIZED_SAMPLE)} title="json" />
 
       <h2 className="mt-12 text-xl font-semibold text-zinc-50">Reconciliation states</h2>
       <p className="mt-2 text-sm text-zinc-400">
@@ -413,7 +430,7 @@ export default function KasGatePayDocsPage() {
         {PAY_WEBHOOK_EVENTS.map((e) => (
           <li key={e.type} className="flex min-w-0 flex-wrap gap-x-3 gap-y-1">
             <code className="font-mono text-zinc-200">{e.type}</code>
-            <span className="min-w-0">{e.description}</span>
+            <span className="min-w-0">{IS_TESTNET ? e.description : networkSample(e.description).replace(" (verified on L1, or simulated on the TN10 sandbox)", " (verified on L1)").replace(" in the TN10 sandbox", "")}</span>
           </li>
         ))}
       </ul>
@@ -422,9 +439,9 @@ export default function KasGatePayDocsPage() {
       <p className="mb-3 mt-2 text-sm text-zinc-400">
         Refunds never pass through KasGate. From the dashboard&apos;s <span className="text-zinc-200">KasGate Pay operations</span> panel, choose Refund on a settled order, pick KAS, USDC or USDT,
         a full or partial amount and the customer&apos;s address (pre-filled from the captured payer address). KasGate returns a pre-filled wallet payout URI with a QR code and a memo; you send
-        the refund from your own wallet and log its 64-hex KAS tx hash, which the gateway verifies on testnet-10 L1 and links a refund receipt to the original sale. TN10 stablecoin refunds and demo-order refunds can only be simulated (<code className="font-mono text-zinc-300">sandbox_simulate: true</code>). Refund ids are <code className="font-mono text-zinc-300">rfd_</code> followed by 32 hex characters.
+        the refund from your own wallet and log its 64-hex KAS tx hash, which the gateway verifies on {IS_TESTNET ? "testnet-10" : "Kaspa mainnet"} L1 and links a refund receipt to the original sale. {IS_TESTNET ? (<>TN10 stablecoin refunds and demo-order refunds can only be simulated (<code className="font-mono text-zinc-300">sandbox_simulate: true</code>). </>) : null}Refund ids are <code className="font-mono text-zinc-300">rfd_</code> followed by 32 hex characters.
       </p>
-      <CodeBlock code={REFUND_SAMPLE} title="bash" />
+      <CodeBlock code={networkSample(REFUND_SAMPLE)} title="bash" />
 
       <h2 className="mt-12 text-xl font-semibold text-zinc-50">Accounting and tax exports</h2>
       <p className="mb-3 mt-2 text-sm text-zinc-400">
@@ -432,7 +449,7 @@ export default function KasGatePayDocsPage() {
         <code className="font-mono text-zinc-300">Export JSON</code>), or straight from the gateway. <code className="font-mono text-zinc-300">from_ts</code> and{" "}
         <code className="font-mono text-zinc-300">to_ts</code> are ISO-8601 timestamps (UTC).
       </p>
-      <CodeBlock code={EXPORT_SAMPLE} title="bash" />
+      <CodeBlock code={networkSample(EXPORT_SAMPLE)} title="bash" />
 
       <h2 className="mt-12 text-xl font-semibold text-zinc-50">Settlement rails</h2>
       <p className="mt-2 text-sm text-zinc-400" data-rails-summary="">
@@ -512,19 +529,19 @@ export default function KasGatePayDocsPage() {
       <h2 className="mt-12 text-xl font-semibold text-zinc-50">How the money moves (non-custodial)</h2>
       <ul className="mt-3 list-disc space-y-2 pl-5 text-sm text-zinc-400">
         <li>
-          <span className="text-zinc-200">Buyer pays KAS on L1.</span> Each checkout is an immutable server-side quote that expires after 15 minutes. For Direct KAS the deposit address is your own kaspatest: address; for stablecoin rails it is the KasGate testnet-10 settlement address.
+          <span className="text-zinc-200">Buyer pays KAS on L1.</span> Each checkout is an immutable server-side quote that expires after 15 minutes. For Direct KAS the deposit address is your own {IS_TESTNET ? "kaspatest:" : "kaspa:"} address; for stablecoin rails it is the KasGate {IS_TESTNET ? "testnet-10" : "mainnet"} settlement address.
         </li>
         <li>
-          <span className="text-zinc-200">Sequencer verifies on L1.</span> KasGate checks that the transaction was accepted on testnet-10, pays the deposit address, and covers the quoted sompi. Each txid can settle only one checkout.
+          <span className="text-zinc-200">Sequencer verifies on L1.</span> KasGate checks that the transaction was accepted on {IS_TESTNET ? "testnet-10" : "Kaspa mainnet"}, pays the deposit address, and covers the quoted sompi. Each txid can settle only one checkout.
         </li>
         <li>
-          <span className="text-zinc-200">Facilitator routes the payout.</span> For Direct KAS the buyer&apos;s transaction is the payout. For stablecoin rails the facilitator records a 1:1 USD swap/bridge payout to your address on the chosen chain; on this testnet sandbox that record is simulated and nothing is sent on any stablecoin chain.
+          <span className="text-zinc-200">Facilitator routes the payout.</span> For Direct KAS the buyer&apos;s transaction is the payout. For stablecoin rails the facilitator records a 1:1 USD swap/bridge payout to your address on the chosen chain{IS_TESTNET ? "; on this testnet sandbox that record is simulated and nothing is sent on any stablecoin chain." : "."}
         </li>
         <li>
           <span className="text-zinc-200">Receipt issued.</span> The gateway signs a kasgate-receipt-v1 that commits to the quote (amount, rail, addresses), the payout record and the L1 txid.
         </li>
       </ul>
-      <p className="mt-3 text-sm text-zinc-500">KasGate Pay never asks for a private key, and Direct KAS settles straight to your own address. On this testnet sandbox, no real assets are moved.</p>
+      <p className="mt-3 text-sm text-zinc-500">KasGate Pay never asks for a private key, and Direct KAS settles straight to your own address.{IS_TESTNET ? " On this testnet sandbox, no real assets are moved." : ""}</p>
 
       <h2 className="mt-12 text-xl font-semibold text-zinc-50">window.KasGatePay API</h2>
       <p className="mb-3 mt-2 text-sm text-zinc-400">
@@ -532,21 +549,21 @@ export default function KasGatePayDocsPage() {
         <code className="font-mono text-zinc-300">kasgate-pay:receipt</code> event on <code className="font-mono text-zinc-300">window</code> with{" "}
         <code className="font-mono text-zinc-300">{"detail: { session_id, receipt }"}</code> when the gateway issues a receipt. The browser does not verify the signature: pass{" "}
         <code className="font-mono text-zinc-300">session_id</code> to your server and verify there. If the backend is unreachable, checkout shows &quot;Checkout unavailable, try again&quot;
-        with a Retry button; only with <code className="font-mono text-zinc-300">data-demo=&quot;true&quot;</code> does it run a local simulation, whose unsigned receipt arrives on a
-        separate <code className="font-mono text-zinc-300">kasgate-pay:demo-receipt</code> event.
+        with a Retry button{IS_TESTNET ? (<>; only with <code className="font-mono text-zinc-300">data-demo=&quot;true&quot;</code> does it run a local simulation, whose unsigned receipt arrives on a
+        separate <code className="font-mono text-zinc-300">kasgate-pay:demo-receipt</code> event.</>) : "."}
       </p>
-      <CodeBlock code={API_SAMPLE} title="javascript" />
+      <CodeBlock code={networkSample(API_SAMPLE)} title="javascript" />
 
       <h2 className="mt-12 text-xl font-semibold text-zinc-50">Verify a kasgate-receipt-v1</h2>
       <p className="mb-3 mt-2 text-sm text-zinc-400">
         A settled session carries its payout and a gateway-signed <code className="font-mono text-zinc-300">kasgate-receipt-v1</code>. The receipt is also served at{" "}
         <code className="font-mono text-zinc-300">GET /v1/receipts/{"{txid}"}</code>.
       </p>
-      <CodeBlock code={SESSION_SAMPLE} title="json" />
+      <CodeBlock code={networkSample(SESSION_SAMPLE)} title="json" />
       <ol className="mt-4 list-decimal space-y-2 pl-5 text-sm text-zinc-400">
         <li>
           Check <code className="font-mono text-zinc-300">scheme</code> is <code className="font-mono text-zinc-300">kasgate-receipt-v1</code> and the session&apos;s{" "}
-          <code className="font-mono text-zinc-300">network</code> is <code className="font-mono text-zinc-300">kaspa:testnet-10</code>.
+          <code className="font-mono text-zinc-300">network</code> is <code className="font-mono text-zinc-300">{IS_TESTNET ? "kaspa:testnet-10" : "kaspa:mainnet"}</code>.
         </li>
         <li>
           Check <code className="font-mono text-zinc-300">key_id</code> is one of the gateway&apos;s published <code className="font-mono text-zinc-300">receipt_signing_pubkeys</code> (from{" "}
@@ -558,16 +575,17 @@ export default function KasGatePayDocsPage() {
         </li>
         <li>
           Recompute <code className="font-mono text-zinc-300">request_sha256</code> (SHA-256 of the JCS quote) and <code className="font-mono text-zinc-300">response_sha256</code> (SHA-256 of the
-          JCS payout), and match <code className="font-mono text-zinc-300">endpoint_slug</code> (<code className="font-mono text-zinc-300">pay/&lt;merchant_id&gt;</code>, or{" "}
-          <code className="font-mono text-zinc-300">pay-sandbox/&lt;merchant_id&gt;</code> for simulations) and <code className="font-mono text-zinc-300">txid</code>.
+          JCS payout), and match <code className="font-mono text-zinc-300">endpoint_slug</code> (<code className="font-mono text-zinc-300">pay/&lt;merchant_id&gt;</code>{IS_TESTNET ? (<>, or{" "}
+          <code className="font-mono text-zinc-300">pay-sandbox/&lt;merchant_id&gt;</code> for simulations</>) : null}) and <code className="font-mono text-zinc-300">txid</code>.
         </li>
         <li>
           Match <code className="font-mono text-zinc-300">amount_usd</code>, the rail and <code className="font-mono text-zinc-300">settlement_address</code> against your order before fulfilling it.
         </li>
       </ol>
       <div className="mt-4">
-        <CodeBlock code={VERIFY_SAMPLE} title="javascript" />
+        <CodeBlock code={networkSample(VERIFY_SAMPLE)} title="javascript" />
       </div>
+      {IS_TESTNET ? (
       <p className="mt-3 text-sm text-zinc-500">
         Sandbox simulations (<code className="font-mono text-zinc-400">data-demo=&quot;true&quot;</code>, $0.50 to $250.00) settle with{" "}
         <code className="font-mono text-zinc-400">settlement_kind: &quot;sandbox_simulated&quot;</code> and a <code className="font-mono text-zinc-400">pay-sandbox/</code> receipt. If the payment
@@ -575,6 +593,7 @@ export default function KasGatePayDocsPage() {
         <code className="font-mono text-zinc-400">kasgate-pay:demo-receipt</code> event, never <code className="font-mono text-zinc-400">kasgate-pay:receipt</code>) carries <code className="font-mono text-zinc-400">&quot;demo&quot;: true</code>,{" "}
         <code className="font-mono text-zinc-400">&quot;key_id&quot;: &quot;demo-unsigned&quot;</code> and a null signature. Never fulfil an order from a sandbox or unsigned receipt.
       </p>
+      ) : null}
     </div>
   );
 }

@@ -1,9 +1,10 @@
 import type { Metadata } from "next";
+import { redirect } from "next/navigation";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { ExternalLink, FlaskConical } from "lucide-react";
 import { BETA_LINKS } from "@/lib/beta";
-import { NETWORK_LABEL } from "@/lib/config";
+import { IS_TESTNET, NETWORK_LABEL } from "@/lib/config";
 import { getMinOutputSompi } from "@/lib/server/gateway";
 import { flatFeeMaxPriceSompi, formatKas, formatSompi, minPriceSompi } from "@/lib/sompi";
 
@@ -14,6 +15,8 @@ export const metadata: Metadata = {
 export const dynamic = "force-dynamic";
 
 export default async function BetaPage() {
+  // The testnet-10 tester guide (faucet, kaspatest: addresses, Testnet 10 in KasWare) is not part of Mainnet Beta.
+  if (!IS_TESTNET) redirect("/quickstart");
   const floor = await getMinOutputSompi();
 
   return (

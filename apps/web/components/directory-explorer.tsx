@@ -3,6 +3,7 @@
 import { Search } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useMemo, useState } from "react";
+import { IS_TESTNET } from "@/lib/config";
 import { listedPrice, shortAddress } from "@/lib/format";
 import { ROLE_LABELS, parseRole } from "@/lib/node-health";
 import { MIN_SCORE_OPTIONS, meetsMinScore, parseMinScore } from "@/lib/reputation";
@@ -126,7 +127,7 @@ export function DirectoryExplorer({ entries }: { entries: DirectoryEntry[] }) {
                 ))}
                 {e.prepaid_only ? <span className="badge border-kas-800 bg-kas-500/10 text-kas-300">prepaid only</span> : null}
                 {e.private402 ? (
-                  <span className="badge border-violet-800 bg-violet-500/10 text-violet-300" title="Request and response bodies are encrypted between buyer and seller (testnet)">
+                  <span className="badge border-violet-800 bg-violet-500/10 text-violet-300" title={IS_TESTNET ? "Request and response bodies are encrypted between buyer and seller (testnet)" : "Request and response bodies are encrypted between buyer and seller"}>
                     Private 402
                   </span>
                 ) : null}

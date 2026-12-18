@@ -2,6 +2,7 @@
 
 import { Activity, AlertTriangle, CheckCircle2, Clock, RefreshCw, ShieldAlert, WifiOff } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import { IS_TESTNET } from "@/lib/config";
 import { formatDateTime } from "@/lib/format";
 import {
   formatNumericSompiAsKas,
@@ -20,19 +21,19 @@ const STATUS_META: Record<
     label: "Healthy",
     badgeClass: "border-emerald-700/80 bg-emerald-950/60 text-emerald-300",
     dotClass: "bg-emerald-400",
-    description: "All recent testnet-10 canary probes succeeded.",
+    description: IS_TESTNET ? "All recent testnet-10 canary probes succeeded." : "All recent canary probes succeeded.",
   },
   degraded: {
     label: "Degraded",
     badgeClass: "border-amber-700/80 bg-amber-950/60 text-amber-300",
     dotClass: "bg-amber-400",
-    description: "One or more recent testnet-10 canary probes failed or slowed down.",
+    description: IS_TESTNET ? "One or more recent testnet-10 canary probes failed or slowed down." : "One or more recent canary probes failed or slowed down.",
   },
   down: {
     label: "Down",
     badgeClass: "border-red-700/80 bg-red-950/60 text-red-300",
     dotClass: "bg-red-400",
-    description: "Recent testnet-10 canary probes are failing.",
+    description: IS_TESTNET ? "Recent testnet-10 canary probes are failing." : "Recent canary probes are failing.",
   },
   offline: {
     label: "Offline",
@@ -101,7 +102,7 @@ export function GateKeeperHealthPanel() {
             )}
           </div>
           <p className="mt-1.5 text-sm text-zinc-400">
-            {loading ? "Loading latest Kaspa testnet-10 canary feed…" : statusMeta.description}
+            {loading ? (IS_TESTNET ? "Loading latest Kaspa testnet-10 canary feed…" : "Loading latest Kaspa mainnet canary feed…") : statusMeta.description}
           </p>
         </div>
 
@@ -130,15 +131,15 @@ export function GateKeeperHealthPanel() {
         </div>
 
         <div className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-4">
-          <dt className="text-xs uppercase tracking-wide text-zinc-500">Daily testnet spend vs cap</dt>
+          <dt className="text-xs uppercase tracking-wide text-zinc-500">{IS_TESTNET ? "Daily testnet spend vs cap" : "Daily spend vs cap"}</dt>
           <dd className="mt-1 font-mono text-lg font-semibold text-zinc-100">
             {formatNumericSompiAsKas(current.spend_today_sompi)} / {formatNumericSompiAsKas(current.daily_cap_sompi)} KAS
           </dd>
-          <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-zinc-800" role="progressbar" aria-valuenow={spendPct} aria-valuemin={0} aria-valuemax={100} aria-label="Daily testnet spend cap utilization">
+          <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-zinc-800" role="progressbar" aria-valuenow={spendPct} aria-valuemin={0} aria-valuemax={100} aria-label={IS_TESTNET ? "Daily testnet spend cap utilization" : "Daily spend cap utilization"}>
             <div className={`h-full rounded-full transition-all ${barClass}`} style={{ width: `${spendPct}%` }} />
           </div>
           <p className="mt-1.5 font-mono text-xs text-zinc-500">
-            {current.daily_cap_sompi > 0 ? `${spendPct}% of daily cap (testnet KAS)` : "Cap reported when canary is live"}
+            {current.daily_cap_sompi > 0 ? `${spendPct}% of daily cap${IS_TESTNET ? " (testnet KAS)" : ""}` : "Cap reported when canary is live"}
           </p>
         </div>
 
@@ -148,7 +149,7 @@ export function GateKeeperHealthPanel() {
             <Clock className="h-3.5 w-3.5 shrink-0 text-zinc-500" aria-hidden />
             <span className="break-words">{loading || current.status === "offline" ? "—" : formatDateTime(current.updated_at)}</span>
           </dd>
-          <p className="mt-1.5 font-mono text-xs text-zinc-500">Network: {current.network}</p>
+          <p className="mt-1.5 font-mono text-xs text-zinc-500">Network: {IS_TESTNET ? current.network : "kaspa:mainnet"}</p>
         </div>
       </dl>
 
@@ -159,7 +160,7 @@ export function GateKeeperHealthPanel() {
             <p className="font-medium text-zinc-200">Canary feed is currently offline</p>
             <p className="mt-1 text-xs text-zinc-400">
               This panel reads live probes from <code className="font-mono text-zinc-300">/api/gatekeeper/health</code>. When the public canary feed
-              is reachable, recent checks, latency, payment modes, and testnet spend appear here automatically.
+              is reachable, recent checks, latency, payment modes, and {IS_TESTNET ? "testnet " : ""}spend appear here automatically.
             </p>
           </div>
         </div>

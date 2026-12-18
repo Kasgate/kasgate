@@ -1,5 +1,7 @@
 "use client";
 
+import { networkSample } from "@/lib/network-copy";
+
 import Link from "next/link";
 import { useId, useRef, useState, type KeyboardEvent } from "react";
 import { CodeBlock } from "./code-block";
@@ -73,7 +75,7 @@ export function AnyLanguageTabs({ showLinks = true }: { showLinks?: boolean }) {
         ))}
       </div>
       <div role="tabpanel" id={baseId + "-panel"} aria-labelledby={baseId + "-tab-" + current.id} className="min-w-0" data-active-lang={current.id}>
-        <CodeBlock title={current.title} code={current.code} />
+        <CodeBlock title={current.title} code={networkSample(current.code)} />
       </div>
       <p className="text-xs text-zinc-500">
         Any HTTP client can speak the 402 flow. <code className="font-mono text-zinc-400">KASGATE_PREPAID</code> is a signed prepaid debit for this one call: minting it takes{" "}

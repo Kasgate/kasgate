@@ -1,3 +1,4 @@
+import { IS_TESTNET } from "@/lib/config";
 import type { Metadata } from "next";
 import { LegalPage } from "@/components/legal-page";
 
@@ -77,7 +78,7 @@ export default function RiskPage() {
           body: (
             <>
               <p>
-                KasGate is beta software. It may contain bugs, change without notice or be unavailable. On testnet-10, test KAS has no value. On mainnet, start with small
+                KasGate is beta software. It may contain bugs, change without notice or be unavailable. {IS_TESTNET ? "On testnet-10, test KAS has no value. On mainnet, start" : "On mainnet, start"} with small
                 amounts and use limits that match your risk.
               </p>
               <p>

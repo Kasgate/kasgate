@@ -3,7 +3,7 @@
 import { ChevronDown, ChevronLeft, ChevronRight, Download, RotateCcw, Search, ShieldCheck, Undo2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { buildItemizedReceipt, isValidOrderRef, kaspaPayPrefix, rawItemizedReceipt } from "@/lib/kasgate-pay";
-import { NETWORK_LABEL } from "@/lib/config";
+import { IS_TESTNET, NETWORK_LABEL } from "@/lib/config";
 import { KasGateMark } from "./kasgate-mark";
 import {
   dayToIso,
@@ -215,7 +215,7 @@ function RefundModal({ order, onClose, onCompleted }: { order: PayOrder; onClose
   async function confirmPayout(refundId: string) {
     const hash = txHash.trim();
     if (!simulate && !sandboxOnlyRef.current && !isValidPayoutTxHash(hash)) {
-      setError("Paste the 64-hex KAS payout transaction hash, or use the TN10 sandbox simulation where it is offered.");
+      setError(IS_TESTNET ? "Paste the 64-hex KAS payout transaction hash, or use the TN10 sandbox simulation where it is offered." : "Paste the 64-hex KAS payout transaction hash.");
       return;
     }
     setBusy(true);
@@ -235,7 +235,8 @@ function RefundModal({ order, onClose, onCompleted }: { order: PayOrder; onClose
   }
 
   const payoutAsset = step.kind === "payout" ? (step.refund.asset ?? asset) : asset;
-  const sandboxAllowedForPayout = order.demo === true || payoutAsset !== "KAS";
+  // Simulated payouts exist on testnet-10 only; on mainnet every refund payout needs its L1 tx hash.
+  const sandboxAllowedForPayout = IS_TESTNET && (order.demo === true || payoutAsset !== "KAS");
   const sandboxOnly = sandboxAllowedForPayout && payoutAsset !== "KAS";
   sandboxOnlyRef.current = sandboxOnly;
 
@@ -592,7 +593,7 @@ export function PayOpsPanel({ reloadKey, onUnauthorized }: { reloadKey: number; 
             <KasGateMark className="h-6 w-auto flex-none" />
             KasGate Pay operations
           </h2>
-          <p className="text-xs text-zinc-500">Testnet-10 checkouts: order matching, reconciliation, non-custodial refunds and accounting exports.</p>
+          <p className="text-xs text-zinc-500">{IS_TESTNET ? "Testnet-10" : "Mainnet"} checkouts: order matching, reconciliation, non-custodial refunds and accounting exports.</p>
         </div>
         <button type="button" className="btn-secondary px-3 py-1.5 text-xs" onClick={() => setTick((t) => t + 1)} disabled={loading}>
           <RotateCcw className="h-3.5 w-3.5" aria-hidden />

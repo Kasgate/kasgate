@@ -1,4 +1,5 @@
 import type { NextRequest } from "next/server";
+import { DEMO_DISABLED_CODE, DEMO_DISABLED_MESSAGE, serverDemoFlowsEnabled } from "@/lib/demo-gate";
 import { isValidSessionId } from "@/lib/kasgate-pay";
 import { checkRefundConfirmRequest, isValidRefundId, sessionPath } from "@/lib/pay-ops";
 import { opsError, proxyPayOpsJson, readOpsBody } from "@/lib/server/pay-ops-proxy";
@@ -10,6 +11,11 @@ type Context = { params: Promise<{ sessionId: string; refundId: string }> };
 
 /** POST /api/pay/orders/{sessionId}/refunds/{refundId}/confirm -> gateway confirm ({tx_hash} | {sandbox_simulate: true}). */
 export async function POST(request: NextRequest, context: Context): Promise<Response> {
+  // Simulated refund payouts are testnet-10 only; on mainnet every payout must be proven with its L1 tx hash.
+  const probe = await readOpsBody(request.clone());
+  if (probe?.sandbox_simulate === true && !serverDemoFlowsEnabled()) {
+    return opsError(DEMO_DISABLED_MESSAGE, 403, DEMO_DISABLED_CODE);
+  }
   const auth = await requireSession(request);
   if (!isAuth(auth)) return auth;
   const { sessionId, refundId } = await context.params;

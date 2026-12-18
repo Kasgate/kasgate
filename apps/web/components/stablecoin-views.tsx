@@ -13,13 +13,14 @@ import {
   type StatusTone,
   type TwoOutputBreakdown,
 } from "@/lib/kasgate-pay-stablecoin";
+import { IS_TESTNET } from "@/lib/config";
 import { CopyButton } from "./copy-button";
 
 /** Beta caps notice ($250 per checkout, $2,500 per merchant per day, $10,000 global per day by default). */
 export function BetaCapsNotice({ caps = BETA_CAPS, className = "" }: { caps?: BetaCaps; className?: string }) {
   return (
     <p className={"rounded-lg border border-amber-700/60 bg-amber-950/40 px-3 py-2 text-xs font-medium text-amber-200 " + className} data-beta-caps="">
-      {betaCapsNotice(caps)} Kaspa testnet-10 only.
+      {betaCapsNotice(caps)}{IS_TESTNET ? " Kaspa testnet-10 only." : ""}
     </p>
   );
 }
@@ -99,7 +100,7 @@ export function TwoOutputBreakdownView({
         <span className="font-mono text-base font-semibold text-zinc-50">{breakdown.totalKas} KAS</span>
       </div>
       <p className="text-xs text-zinc-400">
-        Buyer pays all: {noFee ? "the output goes" : "both outputs go"} in ONE testnet-10 transaction. The merchant receives exactly{" "}
+        Buyer pays all: {noFee ? "the output goes" : "both outputs go"} in ONE {IS_TESTNET ? "testnet-10" : "Kaspa mainnet"} transaction. The merchant receives exactly{" "}
         <span className="font-medium text-zinc-200">{"$" + merchantPayoutUsd + " " + asset}</span>; KasGate never holds either output.
         {breakdown.consistent ? null : <span className="ml-1 text-red-300">The figures do not add up; do not pay.</span>}
       </p>

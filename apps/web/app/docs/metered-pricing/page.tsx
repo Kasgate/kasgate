@@ -1,3 +1,4 @@
+import { IS_TESTNET } from "@/lib/config";
 import type { Metadata } from "next";
 import Link from "next/link";
 
@@ -11,10 +12,14 @@ export default function MeteredPricingDocsPage() {
     <div className="mx-auto max-w-3xl px-4 py-12">
       <div className="flex items-center gap-3">
         <h1 className="text-3xl font-bold tracking-tight text-zinc-50">Metered pricing</h1>
-        <span className="badge border-amber-800 bg-amber-950/50 font-mono text-amber-300">Testnet</span>
+        {IS_TESTNET ? (
+          <span className="badge border-amber-800 bg-amber-950/50 font-mono text-amber-300">Testnet</span>
+        ) : (
+          <span className="badge border-kas-800 bg-kas-900/30 font-mono text-kas-300">Mainnet Beta</span>
+        )}
       </div>
       <p className="mt-4 text-zinc-400">
-        With metered pricing, a call costs what it actually uses instead of a fixed price. Metered endpoints are priced in KAS on Kaspa testnet-10.
+        With metered pricing, a call costs what it actually uses instead of a fixed price. Metered endpoints are priced in KAS on {IS_TESTNET ? "Kaspa testnet-10" : "Kaspa mainnet"}.
       </p>
 
       <h2 className="mt-10 text-xl font-medium text-zinc-100">For sellers</h2>
