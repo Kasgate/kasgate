@@ -16,12 +16,12 @@ function run(code, env = {}) {
 }
 
 test("demo gate: enabled on testnet-10 only; a runtime KASPA_NETWORK of mainnet disables it; unknown values fail closed", () => {
-  const code = 'import { demoFlowsEnabled } from "./lib/demo-gate.ts"; console.log(JSON.stringify([demoFlowsEnabled("kaspa:testnet-10"), demoFlowsEnabled("kaspa:mainnet"), demoFlowsEnabled("kaspa:testnet-10", "kaspa:mainnet"), demoFlowsEnabled("kaspa:testnet-10", "mainnet"), demoFlowsEnabled("kaspa:mainnet", "kaspa:testnet-10"), demoFlowsEnabled("kaspa:testnet-10", ""), demoFlowsEnabled("kaspa:testnet-10", "kaspa:testnet-10"), demoFlowsEnabled("kaspa:testnet-10", "garbage")]))';
+  const code = 'import * as gate from "./lib/demo-gate.ts"; const { demoFlowsEnabled } = { ...gate, ...(gate.default ?? {}) }; console.log(JSON.stringify([demoFlowsEnabled("kaspa:testnet-10"), demoFlowsEnabled("kaspa:mainnet"), demoFlowsEnabled("kaspa:testnet-10", "kaspa:mainnet"), demoFlowsEnabled("kaspa:testnet-10", "mainnet"), demoFlowsEnabled("kaspa:mainnet", "kaspa:testnet-10"), demoFlowsEnabled("kaspa:testnet-10", ""), demoFlowsEnabled("kaspa:testnet-10", "kaspa:testnet-10"), demoFlowsEnabled("kaspa:testnet-10", "garbage")]))';
   assert.deepEqual(JSON.parse(run(code)), [true, false, false, false, false, true, true, false]);
 });
 
 test("demo gate: server check follows the build network", () => {
-  const code = 'import { serverDemoFlowsEnabled } from "./lib/demo-gate.ts"; console.log(serverDemoFlowsEnabled())';
+  const code = 'import * as gate from "./lib/demo-gate.ts"; const { serverDemoFlowsEnabled } = { ...gate, ...(gate.default ?? {}) }; console.log(serverDemoFlowsEnabled())';
   assert.equal(run(code, { NEXT_PUBLIC_KASPA_NETWORK: "kaspa:mainnet", KASPA_NETWORK: undefined }), "false");
   assert.equal(run(code, { NEXT_PUBLIC_KASPA_NETWORK: "kaspa:mainnet", KASPA_NETWORK: "kaspa:testnet-10" }), "false");
   assert.equal(run(code, { NEXT_PUBLIC_KASPA_NETWORK: "kaspa:testnet-10", KASPA_NETWORK: undefined }), "true");
@@ -78,7 +78,7 @@ test("mainnet build drops the testnet guide links from header, mobile menu and f
 
 test("networkSample rewrites docs samples for mainnet and leaves testnet-10 samples unchanged", () => {
   const sample = JSON.stringify('# Try\ncurl https://testnet.kasgate.app/x\n"network": "kaspa:testnet-10",\n"payTo": "kaspatest:...",\ndata-mode="testnet"\n--network testnet-10\n/path/to/testnet-buyer.key');
-  const code = 'import { networkSample } from "./lib/network-copy.ts"; const s = ' + sample + '; console.log(JSON.stringify([networkSample(s, true), networkSample(s, false)]))';
+  const code = 'import * as copy from "./lib/network-copy.ts"; const { networkSample } = { ...copy, ...(copy.default ?? {}) }; const s = ' + sample + '; console.log(JSON.stringify([networkSample(s, true), networkSample(s, false)]))';
   const [t, m] = JSON.parse(run(code));
   assert.equal(t, JSON.parse(sample));
   assert.ok(!/testnet|kaspatest/i.test(m), m);
