@@ -176,7 +176,7 @@ class ProviderQuote(_Frozen):
     rail: StablecoinRail
     merchant_payout_usd: Decimal = Field(gt=0)
     swap_input_sompi: int = Field(gt=0)
-    rate_id: str = Field(min_length=1, max_length=128)
+    rate_id: str = Field(min_length=1, max_length=1024)
     valid_until: datetime
     min_amount_kas: Decimal = Field(ge=0)
     max_amount_kas: Decimal = Field(gt=0)

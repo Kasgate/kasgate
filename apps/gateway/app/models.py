@@ -1351,7 +1351,7 @@ class StablecoinSettlement(TimestampMixin, Base):
     oracle_sources_used: Mapped[int] = mapped_column(Integer, nullable=False)
     oracle_dispersion_bps: Mapped[int] = mapped_column(Integer, nullable=False)
     spread_bps: Mapped[int] = mapped_column(Integer, nullable=False)
-    rate_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    rate_id: Mapped[str] = mapped_column(String(1024), nullable=False)
     quote_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     buyer_kas_txid: Mapped[str | None] = mapped_column(String(64), nullable=True)
     swap_order_id: Mapped[str] = mapped_column(String(128), nullable=False)
