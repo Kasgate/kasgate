@@ -132,7 +132,9 @@ export default function QuickstartPage() {
       <h1 className="mt-4 text-3xl font-bold tracking-tight text-zinc-50">Live in 5 minutes</h1>
       <p className="mt-4 text-zinc-400">
         Two tracks: put a paywall in front of your API and get paid in KAS per call, or call a paid API from Python or an MCP client and pay on-chain. Everything here
-        runs on Kaspa testnet-10 with free test coins that have no value. KasGate has not had an independent security audit; do not use mainnet funds.
+        runs on Kaspa testnet-10 with free test coins that have no value. KasGate is in Mainnet Beta and is non-custodial: it never holds funds or private keys. It has
+        been internally red-teamed and has not yet had an independent security audit; an independent third-party security audit is planned. Start with small amounts on
+        mainnet.
       </p>
       <p className="mt-3 text-sm text-zinc-400">
         The platform fee is <span className="text-zinc-200">max(1.0%, 0.2 KAS)</span> per paid call, sent to the treasury in the same transaction as the merchant&apos;s share.
@@ -289,7 +291,7 @@ export default function QuickstartPage() {
       <section className="mt-16 rounded-lg border border-zinc-800 bg-zinc-900/40 p-5 text-sm text-zinc-400">
         <h2 className="text-lg font-semibold text-zinc-100">Good to know</h2>
         <ul className="mt-3 list-disc space-y-1.5 pl-5">
-          <li>Testnet-10 only for now: network <Code>kaspa:testnet-10</Code>, addresses starting with <Code>kaspatest:</Code>. Mainnet is not launched.</li>
+          <li>The steps on this page use testnet-10: network <Code>kaspa:testnet-10</Code>, addresses starting with <Code>kaspatest:</Code>. KasGate is in Mainnet Beta; start with small amounts on mainnet.</li>
           <li>Fee: max(1.0%, 0.2 KAS) per paid call. Minimum price 0.6 KAS. Prepaid credit allows smaller prices; see the SDK README.</li>
           <li>
             More: <TextLink href="/beta">beta guide</TextLink>, <TextLink href="/directory">directory</TextLink>,{" "}

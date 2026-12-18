@@ -29,8 +29,9 @@ export default async function BetaPage() {
         directly, and retries; KasGate verifies the payment on-chain and forwards the call upstream. Funds never pass through KasGate.
       </p>
       <div className="mt-6 rounded-lg border border-amber-800/70 bg-amber-950/40 px-4 py-3 text-sm text-amber-200">
-        This beta runs on Kaspa testnet-10 (TN10). Every payment uses free testnet KAS, which has no value. KasGate has not had an independent security audit; do not use
-        it with mainnet funds.
+        This guide covers testing on Kaspa testnet-10 (TN10). Every payment here uses free testnet KAS, which has no value. KasGate is in Mainnet Beta: it is
+        non-custodial, so KasGate never holds funds or private keys. It has been internally red-teamed and has not yet had an independent security audit; an independent
+        third-party security audit is planned. Start with small amounts on mainnet.
       </div>
 
       <h2 className="mt-12 text-xl font-semibold text-zinc-100">Tester guide</h2>

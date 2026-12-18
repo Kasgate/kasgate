@@ -23,7 +23,7 @@ We aim to acknowledge a report within 3 working days and to tell you what we pla
 | `main` | Yes |
 | Anything else | No |
 
-KasGate is currently **testnet-verified only; mainnet has not launched**, and it has not had an independent security audit. Treat it accordingly.
+KasGate is currently in **Mainnet Beta**. It is non-custodial (KasGate never holds funds or private keys) and has been internally red-teamed, but it has not yet had an independent security audit; an independent third-party security audit is planned. Treat it accordingly, and start with small amounts.
 
 ## In scope
 

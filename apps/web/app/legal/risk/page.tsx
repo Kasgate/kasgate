@@ -75,10 +75,16 @@ export default function RiskPage() {
           id: "beta",
           title: "Beta software",
           body: (
-            <p>
-              KasGate is beta software. It may contain bugs, change without notice or be unavailable. On testnet-10, test KAS has no value. On mainnet, start with small
-              amounts and use limits that match your risk.
-            </p>
+            <>
+              <p>
+                KasGate is beta software. It may contain bugs, change without notice or be unavailable. On testnet-10, test KAS has no value. On mainnet, start with small
+                amounts and use limits that match your risk.
+              </p>
+              <p>
+                Mainnet Beta is non-custodial: KasGate never holds funds or private keys. It has been internally red-teamed, and an independent third-party security audit
+                is planned. Start with small amounts.
+              </p>
+            </>
           ),
         },
         {
