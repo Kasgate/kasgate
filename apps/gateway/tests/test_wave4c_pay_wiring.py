@@ -216,12 +216,14 @@ async def test_end_to_end_checkout_bind_poll_destination_verify_and_settle(
     app: FastAPI,
     sessionmaker: async_sessionmaker[AsyncSession],
     redis: Any,
+    override_settings: SettingsOverride,
     asset: str,
     chain: str,
     payout: str,
     rail: StablecoinRail,
     legacy_tron_rail: None,
 ) -> None:
+    override_settings(swap_protocol_fee_bps="75")
     _mock_router(app, steps_to_finish=4)
     buyer = FakeVerifier(redis)
     app.state.swap_buyer_verifier = buyer

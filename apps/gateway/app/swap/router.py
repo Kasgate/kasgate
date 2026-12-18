@@ -132,7 +132,7 @@ class StablecoinSettlementRouter:
             raise SwapSpreadExceededError(
                 f"{quote.provider} spread {spread} bps exceeds the {self.settings.swap_max_spread_bps} bps guard"
             )
-        fee = protocol_fee_sompi(x, self.settings.platform_fee_bps, self.settings.platform_fee_min_sompi)
+        fee = protocol_fee_sompi(x, self.settings.swap_protocol_fee_bps, self.settings.platform_fee_min_sompi)
         return SwapQuote(
             provider=quote.provider,
             rail=quote.rail,

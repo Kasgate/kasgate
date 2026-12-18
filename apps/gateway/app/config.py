@@ -256,6 +256,9 @@ class Settings(BaseSettings):
     swap_oracle_max_dispersion_bps: int = Field(default=100, ge=0, le=10_000)
     swap_oracle_max_age_seconds: int = Field(default=60, ge=1, le=3600)
     swap_max_spread_bps: int = Field(default=200, ge=0, le=10_000)
+    # On-chain KasGate protocol fee for stablecoin swaps (bps of swap input). Default 0 keeps swap checkouts
+    # single-output (compatible with 1-output wallets); Direct KAS Pay keeps PLATFORM_FEE_BPS=75 separately.
+    swap_protocol_fee_bps: int = Field(default=0, ge=0, le=PLATFORM_FEE_BPS_MAX)
     swap_circuit_failure_threshold: int = Field(default=3, ge=1, le=100)
     swap_circuit_cooldown_seconds: int = Field(default=60, ge=1, le=86_400)
     # Confirmed Beta volume caps (USD, server-side, per UTC day for the daily ones).

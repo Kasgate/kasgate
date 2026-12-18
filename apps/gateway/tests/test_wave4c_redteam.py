@@ -527,9 +527,11 @@ async def test_api_tampered_outputs_are_refused_released_and_retryable(
     app: FastAPI,
     swap_db: async_sessionmaker[AsyncSession],
     redis: Any,
+    override_settings: SettingsOverride,
     signed: None,
     attack: str,
 ) -> None:
+    override_settings(swap_protocol_fee_bps="75")
     _install(app)
     merchant_id, auth, data = await _settlement(client, swap_db)
     assert data["swap_deposit_address"] == DEPOSIT and data["treasury_address"] == TREASURY
@@ -630,8 +632,10 @@ async def test_spoofed_pre_verification_peek_cannot_vouch_for_a_fee_only_transac
     app: FastAPI,
     swap_db: async_sessionmaker[AsyncSession],
     redis: Any,
+    override_settings: SettingsOverride,
     tamper: dict[str, Any],
 ) -> None:
+    override_settings(swap_protocol_fee_bps="75")
     mock = PeekSpoofMock(network="kaspa:testnet-10", rate=_rate)
     _install(app, mock)
     merchant_id, auth, data = await _settlement(client, swap_db)

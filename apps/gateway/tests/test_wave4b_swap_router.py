@@ -184,7 +184,10 @@ def test_protocol_fee_is_exact_bps_waived_below_the_0_2_kas_minimum() -> None:
         protocol_fee_sompi(0, 150, 20_000_000)
 
 
-async def test_quote_split_is_two_exact_outputs_and_the_merchant_receives_exactly_s() -> None:
+async def test_quote_split_is_two_exact_outputs_and_the_merchant_receives_exactly_s(
+    override_settings: SettingsOverride,
+) -> None:
+    override_settings(swap_protocol_fee_bps="75")
     provider = FakeProvider("changenow", swap_input=8_040_201_006)
     quote = await _router(provider).quote(StablecoinRail.BASE_USDC, Decimal("10.00"))
     assert quote.merchant_payout_usd == Decimal("10.00")
@@ -904,7 +907,7 @@ async def test_end_to_end_three_hash_settlement(
     redis: Any,
     override_settings: SettingsOverride,
 ) -> None:
-    override_settings(receipt_signing_key=RECEIPT_KEY)
+    override_settings(receipt_signing_key=RECEIPT_KEY, swap_protocol_fee_bps="75")
     verifier = FakeVerifier(redis)
     app.state.swap_buyer_verifier = verifier
     merchant_id, auth = await _merchant(client, sessionmaker)
@@ -1280,8 +1283,10 @@ async def test_m1_fee_only_txid_with_a_mismatched_provider_payin_hash_is_rejecte
     app: FastAPI,
     sessionmaker: async_sessionmaker[AsyncSession],
     redis: Any,
+    override_settings: SettingsOverride,
     provider_finished: bool,
 ) -> None:
+    override_settings(swap_protocol_fee_bps="75")
     mock = _mock_router(app, steps_to_finish=1 if provider_finished else 3)
     merchant_id, auth, _, data = await _created(client, sessionmaker)
     sid, order_id = data["id"], data["swap_order_id"]
@@ -1309,8 +1314,12 @@ async def test_m1_fee_only_txid_with_a_mismatched_provider_payin_hash_is_rejecte
 
 
 async def test_m1_fee_only_txid_is_rejected_when_the_provider_reports_no_payin_hash(
-    client: httpx.AsyncClient, app: FastAPI, sessionmaker: async_sessionmaker[AsyncSession]
+    client: httpx.AsyncClient,
+    app: FastAPI,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    override_settings: SettingsOverride,
 ) -> None:
+    override_settings(swap_protocol_fee_bps="75")
     mock = _mock_router(app, steps_to_finish=3)
     _, auth, _, data = await _created(client, sessionmaker)
     mock._polls[data["swap_order_id"]] = 1
@@ -1329,7 +1338,7 @@ async def test_m1_matching_payin_hash_with_a_spent_deposit_utxo_passes(
     sessionmaker: async_sessionmaker[AsyncSession],
     override_settings: SettingsOverride,
 ) -> None:
-    override_settings(receipt_signing_key=RECEIPT_KEY)
+    override_settings(receipt_signing_key=RECEIPT_KEY, swap_protocol_fee_bps="75")
     mock = _mock_router(app, steps_to_finish=2)
     _, auth, session_id, data = await _created(client, sessionmaker)
     # The provider already saw and swept the buyer's deposit (confirming) and reports it as its payinHash.
