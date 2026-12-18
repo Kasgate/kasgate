@@ -1,9 +1,10 @@
 "use client";
 
-import { ChevronDown, ChevronLeft, ChevronRight, Download, ReceiptText, RotateCcw, Search, ShieldCheck, Undo2, X } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, Download, RotateCcw, Search, ShieldCheck, Undo2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { buildItemizedReceipt, isValidOrderRef, kaspaPayPrefix, rawItemizedReceipt } from "@/lib/kasgate-pay";
 import { NETWORK_LABEL } from "@/lib/config";
+import { KasGateMark } from "./kasgate-mark";
 import {
   dayToIso,
   hasItemizedReceipt,
@@ -588,7 +589,7 @@ export function PayOpsPanel({ reloadKey, onUnauthorized }: { reloadKey: number; 
       <div className="flex flex-wrap items-end justify-between gap-2">
         <div className="min-w-0">
           <h2 id="payops-heading" className="flex items-center gap-2 text-lg font-medium text-zinc-100">
-            <ReceiptText className="h-5 w-5 text-kas-400" aria-hidden />
+            <KasGateMark className="h-6 w-auto flex-none" />
             KasGate Pay operations
           </h2>
           <p className="text-xs text-zinc-500">Testnet-10 checkouts: order matching, reconciliation, non-custodial refunds and accounting exports.</p>

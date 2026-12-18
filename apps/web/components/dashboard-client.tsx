@@ -16,6 +16,7 @@ import { TrialsPanel } from "./trials-panel";
 import { WebhooksPanel } from "./webhooks-panel";
 import { SettlementsPanel } from "./settlements-panel";
 import { ChannelsPanel } from "./channels-panel";
+import { KasGateMark } from "./kasgate-mark";
 import { PayOpsPanel } from "./pay-ops-panel";
 import { StablecoinSettlementPanel } from "./stablecoin-settlement-panel";
 import { TaxExport } from "./tax-export";
@@ -127,9 +128,12 @@ export function DashboardClient() {
   return (
     <div className="mx-auto max-w-7xl space-y-8 px-4 py-8">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
+        <div className="flex min-w-0 items-center gap-3" data-product-brand="">
+          <KasGateMark className="h-9 w-auto flex-none" />
+          <div className="min-w-0">
           <h1 className="text-2xl font-semibold text-zinc-100">{merchant ? merchant.display_name : "Dashboard"}</h1>
           {merchant ? <p className="font-mono text-xs text-zinc-500">payouts → {shortAddress(merchant.kaspa_address)}</p> : null}
+          </div>
         </div>
         <div className="flex flex-wrap gap-2">
           <button type="button" className="btn-secondary whitespace-nowrap" onClick={() => setReloadKey((k) => k + 1)}>

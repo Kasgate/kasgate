@@ -11,6 +11,7 @@ import type { EndpointCreate, EndpointRead, MerchantCreate, MerchantKeyIssued, M
 import { checkDisplayName, checkKaspaAddress, checkOptionalContact } from "@/lib/validation";
 import { formatEndpointPrice } from "@/lib/format";
 import { CodeBlock } from "./code-block";
+import { KasGateMark } from "./kasgate-mark";
 import { ApiKeyReveal } from "./api-key-reveal";
 import { CopyButton } from "./copy-button";
 import { EndpointForm } from "./endpoint-form";
@@ -33,11 +34,14 @@ export function OnboardingWizard({ initialMerchant }: { initialMerchant: Merchan
 
   return (
     <div className="mx-auto max-w-3xl px-4 py-10">
-      <div className="mb-8">
+      <div className="mb-8 flex items-start gap-3" data-product-brand="">
+        <KasGateMark className="mt-0.5 h-9 w-auto flex-none" />
+        <div className="min-w-0">
         <h1 className="text-2xl font-semibold text-zinc-100">Monetize your API in 60 seconds</h1>
         <p className="mt-1 text-sm text-zinc-400">
           No code changes. Three steps on Kaspa {NETWORK_LABEL}: connect a payout address, point us at your API, share the live proxy URL.
         </p>
+        </div>
       </div>
 
       <ol className="mb-8 grid grid-cols-3 gap-2" aria-label="Progress">

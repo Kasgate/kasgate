@@ -1,4 +1,5 @@
 import { ArrowRightLeft, ShieldCheck } from "lucide-react";
+import { KasGateMark } from "@/components/kasgate-mark";
 import { KaspaCoinMark } from "@/components/kaspa-coin-mark";
 import { BetaCapsNotice, TwoOutputBreakdownView } from "@/components/stablecoin-views";
 import { HOLD_PROVIDER_STATUSES, LIFECYCLE_STEPS, protocolFeeSompi, twoOutputBreakdown } from "@/lib/kasgate-pay-stablecoin";
@@ -14,7 +15,17 @@ export function PayButtonPreview() {
       {tiles.map((t) => (
         <div key={t.name} className={"flex min-w-0 flex-col items-center gap-3 rounded-xl p-5 " + t.surface}>
           <span className={"inline-flex min-h-[44px] max-w-full items-center gap-2 rounded-[10px] border px-[18px] py-2.5 text-[15px] font-semibold shadow-sm " + t.button} data-preview-button="">
-            <KaspaCoinMark className="h-[18px] w-[18px] flex-none" />
+            <span
+              className={
+                "inline-flex h-[26px] w-[26px] flex-none items-center justify-center rounded-[7px] " +
+                (t.name === "Light page"
+                  ? "bg-[#0b1a22] shadow-[inset_0_0_0_1px_rgba(143,240,214,0.28)]"
+                  : "bg-[#eefaf6] shadow-[inset_0_0_0_1px_rgba(3,18,26,0.12)]")
+              }
+              aria-hidden
+            >
+              <KasGateMark className="h-5 w-auto" />
+            </span>
             Pay with KasGate Pay
           </span>
           <span className={"text-xs " + t.caption}>{t.name}</span>

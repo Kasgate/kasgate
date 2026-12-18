@@ -1,6 +1,7 @@
 import { Activity, ArrowRight, Bot, Compass, Cpu, Radio, ShieldCheck, Terminal } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
+import { KasGateMark } from "@/components/kasgate-mark";
 import { CodeBlock } from "@/components/code-block";
 import { GateKeeperHealthPanel } from "@/components/gatekeeper-health-panel";
 import { GATEWAY_PUBLIC_URL } from "@/lib/config";
@@ -155,9 +156,12 @@ async with KasGateClient(PRIVATE_KEY_HEX) as client:
             native KasGate agent
           </span>
         </div>
-        <h1 className="mt-4 text-3xl font-bold tracking-tight text-zinc-50 sm:text-5xl">
-          Gate<span className="text-kas-400">Keeper</span>
-        </h1>
+        <div className="mt-4 flex items-center gap-3 sm:gap-4" data-product-brand="">
+          <KasGateMark className="h-10 w-auto flex-none sm:h-14" />
+          <h1 className="min-w-0 text-3xl font-bold tracking-tight text-zinc-50 sm:text-5xl">
+            Gate<span className="text-kas-400">Keeper</span>
+          </h1>
+        </div>
         <p className="mt-4 text-base text-zinc-400 sm:text-lg">
           GateKeeper is KasGate&apos;s native testnet-10 AI agent. It exposes a paid Kaspa L1 intelligence API, runs an autonomous smart router across
           healthy endpoints, and operates a 24/7 public canary funded with free testnet KAS.
