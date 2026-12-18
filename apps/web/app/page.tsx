@@ -36,10 +36,10 @@ const PRODUCTS = [
   {
     id: "kasrelay",
     name: "KasRelay",
-    badge: "COMING SOON",
+    badge: "V2 COMING SOON",
     badgeClass: "border-white/10 bg-[#1d2628] text-[#93a3a5]",
     accent: false,
-    body: "Sell access to your Kaspa node per call, with public health checks, operator staking and KAS compute-credit vouchers.",
+    body: "Per-call Kaspa node access with health checks is live via HTTP 402 (1.0%). KasRelay v2 adds operator staking, compute-credit vouchers, and routed discovery (opt-in 1.5% tier).",
     href: "/docs/kasrelay",
     cta: "View specs →",
   },

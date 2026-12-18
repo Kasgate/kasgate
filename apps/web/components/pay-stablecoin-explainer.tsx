@@ -97,7 +97,7 @@ export function StablecoinCheckoutExplainer() {
           </div>
           <div className="flex items-center gap-3 rounded-lg border border-zinc-800 p-3 text-xs text-zinc-400">
             <KaspaCoinMark className="h-8 w-8 flex-none" title="Kaspa" />
-            <p>The checkout button carries the official Kaspa coin mark from the Kaspa brand kit.</p>
+            <p>The checkout button carries the official KasGate mark. This official Kaspa coin mark from the Kaspa brand kit represents Kaspa on the KAS → USDC flow.</p>
           </div>
         </div>
       </div>
