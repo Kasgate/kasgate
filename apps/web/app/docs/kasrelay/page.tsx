@@ -17,6 +17,11 @@ export default function KasrelayDocsPage() {
         If you run a Kaspa testnet-10 node, you can sell access to it through KasGate. Buyers pay in testnet KAS for each call, and the directory shows them how healthy your node
         is.
       </p>
+      <p className="mt-4 rounded-lg border border-kas-800 bg-kas-500/5 p-3 text-sm text-zinc-300" data-kasrelay-availability="">
+        Basic <code className="font-mono text-zinc-200">role=kaspa-node</code> endpoints and <code className="font-mono text-zinc-200">/v1/info</code> health checks are available now at the standard 1.0%
+        HTTP 402 fee. The opt-in <strong className="font-medium text-zinc-100">KasRelay v2</strong> marketplace tier (1.5%: operator staking, KAS compute-credit vouchers and routed discovery) launches
+        after the Beta.
+      </p>
 
       <h2 className="mt-10 text-xl font-medium text-zinc-100">For sellers</h2>
       <ol className="mt-3 list-decimal space-y-3 pl-5 text-sm text-zinc-400">
