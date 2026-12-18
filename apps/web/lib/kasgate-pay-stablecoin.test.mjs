@@ -437,7 +437,7 @@ function loadAutoJs(responder, attrs = {}, origin = "https://shop.example") {
   class CustomEvent { constructor(type, init) { this.type = type; this.detail = init && init.detail; } }
   const context = vm.createContext({
     window, document, URL, console, setTimeout, clearTimeout, setInterval, clearInterval, BigInt, Uint8Array, unescape, encodeURIComponent,
-    fetch, AbortController, CustomEvent, navigator: {}, Blob,
+    fetch, AbortController, CustomEvent, navigator: {}, Blob, TextEncoder,
   });
   vm.runInContext(KASGATE_PAY_AUTO_JS, context);
   return { api: window.KasGatePay, body, events, calls };
@@ -917,4 +917,104 @@ test("auto.js: 1-output USDC checkout renders scannable QR, wallet link, collaps
   assert.ok(byAttr(root, "data-kasgate-stable-qr-card").hasAttribute("hidden"));
   assert.ok(events.some((e) => e.type === "kasgate-pay:stablecoin-settled"));
   api.close();
+});
+
+// ---------------------------------------------------------------- plain-address Kaspa payment QR codes
+
+import { encodeQr as kgEncodeQr, qrSvgPath as kgQrSvgPath } from "./qr.ts";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+
+const plainPath = (text) => kgQrSvgPath(kgEncodeQr(text), 4);
+function qrPathOf(box) {
+  const paths = findAll(box, (n) => n.tagName === "PATH");
+  assert.equal(paths.length, 1, "QR box holds exactly one SVG path");
+  return paths[0].getAttribute("d") ?? "";
+}
+const HELP = /Scan the address with Tangem, Kaspium, or any Kaspa wallet, then enter or copy the exact KAS amount below\./;
+
+test("auto.js: Direct KAS Pay QR encodes the plain deposit address (no ?amount=) with exact-amount and address Copy buttons", async () => {
+  const { api, body } = loadAutoJs(liveResponder, { "data-stablecoin-endpoint": null, "data-usdc-base-address": EVM });
+  api.openCheckout({ amount: "49.99", item: "Hoodie" });
+  await sleep(30);
+  const root = sheetOf(body);
+  railBtn(root, "direct:kas").click();
+  await sleep(30);
+  const card = byAttr(root, "data-kasgate-wallets");
+  assert.ok(card && !card.hasAttribute("hidden"), "wallet card visible for a live pending Direct KAS session");
+  const d = qrPathOf(byAttr(root, "data-kasgate-qr"));
+  assert.equal(d, plainPath(DEPOSIT.toLowerCase()), "Direct KAS QR payload is the plain lowercase deposit address");
+  assert.notEqual(d, plainPath(DEPOSIT.toLowerCase() + "?amount=499.9"));
+  assert.match(byAttr(root, "data-kasgate-wallet-note").textContent, HELP);
+  // Deep link keeps the amount so wallets that open kaspa: links directly pre-fill it.
+  assert.equal(byAttr(root, "data-kasgate-open-wallet").getAttribute("href"), DEPOSIT.toLowerCase() + "?amount=499.9");
+  const rows = byAttr(root, "data-kasgate-direct-pay-rows");
+  assert.equal(byAttr(rows, "data-kasgate-direct-kas").textContent, "499.9 KAS");
+  const labels = findAll(rows, (n) => n.tagName === "BUTTON").map((b) => b.getAttribute("aria-label"));
+  assert.deepEqual(labels, ["Copy exact KAS amount", "Copy TN10 deposit address"]);
+  api.close();
+});
+
+test("auto.js: 1-output USDC checkout QR encodes the plain swap deposit address (no ?amount=)", async () => {
+  const zeroCfg = { ...CONFIG, platform_fee_bps: 0 };
+  const zeroQuote = { ...QUOTE, protocol_fee_sompi: 0, total_buyer_sompi: Number(X) };
+  const oneOut = (over = {}) => settlement({
+    protocol_fee_sompi: 0,
+    total_buyer_sompi: Number(X),
+    outputs: [{ role: "swap_deposit", address: DEPOSIT, amount_sompi: Number(X) }],
+    ...over,
+  });
+  const { api, body } = loadAutoJs((path, reqBody, method) => {
+    if (path === "/api/pay/config") return [200, PAY_CONFIG];
+    if (path === "/api/pay/sessions") return [201, paySession(reqBody, false)];
+    if (path.startsWith("/api/pay/sessions/")) return [200, paySession({ merchant_id: "demo-store", item_name: "Hoodie", amount_usd: "49.99" }, false)];
+    if (path === "/api/pay/stablecoin/config") return [200, zeroCfg];
+    if (path === "/api/pay/stablecoin/quote") return [200, zeroQuote];
+    if (path === "/api/pay/stablecoin/settlements" && method === "POST") return [201, oneOut({ buyer_refund_address: reqBody.buyer_refund_address })];
+    return [200, oneOut()];
+  });
+  api.openCheckout({ amount: "49.99", item: "Hoodie" });
+  await sleep(30);
+  const root = sheetOf(body);
+  railBtn(root, "base:usdc").click();
+  await sleep(20);
+  byAttr(root, "data-kasgate-refund-input").value = BUYER;
+  byAttr(root, "data-kasgate-stable-quote").click();
+  await sleep(20);
+  byAttr(root, "data-kasgate-stable-lock").click();
+  await sleep(20);
+  assert.ok(!byAttr(root, "data-kasgate-stable-qr-card").hasAttribute("hidden"));
+  const d = qrPathOf(byAttr(root, "data-kasgate-stable-qr"));
+  assert.equal(d, plainPath(DEPOSIT.toLowerCase()), "1-output USDC QR payload is the plain lowercase swap deposit address");
+  assert.notEqual(d, plainPath(DEPOSIT.toLowerCase() + "?amount=502.41206031"));
+  assert.match(byAttr(root, "data-kasgate-stable-qr-help").textContent, HELP);
+  assert.equal(byAttr(root, "data-kasgate-stable-open-wallet").getAttribute("href"), DEPOSIT.toLowerCase() + "?amount=502.41206031");
+  assert.equal(byAttr(root, "data-kasgate-output1-kas").textContent, "502.41206031 KAS");
+  const labels = findAll(root, (n) => n.tagName === "BUTTON").map((b) => b.getAttribute("aria-label"));
+  assert.ok(labels.includes("Copy exact KAS amount"));
+  assert.ok(labels.includes("Copy swap deposit address"));
+  api.close();
+});
+
+test("apps/web: no Kaspa checkout QR is drawn from a ?amount= payment URI", () => {
+  const src = readFileSync(new URL("./kasgate-pay-auto-js.ts", import.meta.url), "utf8");
+  const calls = [...src.matchAll(/\b(?:drawQr|drawQrInto|encodeQr)\s*\(([^;]*?)\)\s*;/g)].map((m) => m[0]);
+  assert.ok(calls.length >= 3, "found the QR draw calls");
+  for (const c of calls) {
+    assert.doesNotMatch(c, /amount=|paymentUri|payUri|scUri/, c);
+  }
+  assert.match(src, /drawQr\(qrPayload\(s\.deposit_address\)\)/);
+  assert.match(src, /drawQrInto\(scQrBox, qrPayload\(s\.swap_deposit_address\)\)/);
+  // Every <QrCode> in the React app: only the merchant refund payout URI (which carries the refund memo) is rendered there.
+  const roots = ["app", "components", "lib"].map((d) => new URL("../" + d + "/", import.meta.url).pathname);
+  const qrUsers = [];
+  const walk = (dir) => {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      const p = join(dir, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (/\.(tsx?|mjs)$/.test(e.name) && !/\.test\.mjs$/.test(e.name) && /<QrCode\b/.test(readFileSync(p, "utf8"))) qrUsers.push(p.replace(/^.*\/apps\/web\//, ""));
+    }
+  };
+  for (const r of roots) walk(r);
+  assert.deepEqual(qrUsers.sort(), ["components/pay-ops-panel.tsx"]);
 });
