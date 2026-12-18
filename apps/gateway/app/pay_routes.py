@@ -99,6 +99,8 @@ DUPLICATE_PAYOUT_TX_HASH: Final = "duplicate_payout_tx_hash"
 DESTINATION_VERIFICATION_FAILED: Final = "destination_verification_failed"
 DESTINATION_UNCONFIRMED: Final = "destination_unconfirmed"
 UNPAID_POLL_GRACE_SECONDS: Final = 300
+# Upper bound on a settlement's deposit window: a provider timestamp further out is clamped to this.
+MAX_SWAP_QUOTE_TTL_SECONDS: Final = 3600
 _TXID_RE: Final = re.compile(r"^[0-9a-f]{64}$")
 CHECKOUT_SESSION_TTL_FALLBACK_SECONDS: Final = 86_400
 NO_STORE: Final = {"Cache-Control": "no-store"}
@@ -551,7 +553,10 @@ async def open_stablecoin_settlement(
             oracle_dispersion_bps=quote.oracle_dispersion_bps,
             spread_bps=quote.spread_bps,
             rate_id=quote.rate_id,
-            quote_expires_at=max(swap_order.valid_until, quote.valid_until),
+            quote_expires_at=min(
+                max(swap_order.valid_until, quote.valid_until),
+                now + timedelta(seconds=MAX_SWAP_QUOTE_TTL_SECONDS),
+            ),
             swap_order_id=swap_order.swap_order_id,
         )
         db.add(row)
@@ -631,7 +636,8 @@ async def bind_stablecoin_payment(
         raise StablecoinApiError(409, "settlement_closed", f"this settlement is {row.status}")
     if order.status != "pending":
         raise StablecoinApiError(409, ORDER_ALREADY_SETTLED, "the KasGate Pay order was already settled another way")
-    if _now() > row.quote_expires_at:
+    # Same deposit grace window as automatic detection and the poller's expiry.
+    if _now() > row.quote_expires_at + timedelta(seconds=UNPAID_POLL_GRACE_SECONDS):
         await _expire(maker, settlement_id)
         raise StablecoinApiError(409, "quote_expired", "the fixed-rate quote expired before the payment arrived")
     await _claim_verify_and_bind(
@@ -926,16 +932,16 @@ async def _sync(
         return settlement_out(row, order.session_id)
     if row.buyer_kas_txid is None:
         now = _now()
-        saw_payin = False
         grace_cutoff = row.quote_expires_at + timedelta(seconds=UNPAID_POLL_GRACE_SECONDS)
         if verifier is not None and now <= grace_cutoff:
-            bound_row, saw_payin = await _try_auto_bind_from_provider(
+            bound_row, _saw_payin = await _try_auto_bind_from_provider(
                 route, verifier, maker, redis, merchant, row, order, settings
             )
             if bound_row is not None:
                 row = bound_row
         if row.buyer_kas_txid is None:
-            if now > row.quote_expires_at and (not saw_payin or now > grace_cutoff):
+            # Expire only once the grace window has passed, matching the poller's _stale_unpaid.
+            if now > grace_cutoff:
                 await _expire(maker, settlement_id)
             async with maker() as db:
                 row, order = await _load(db, merchant, settlement_id)

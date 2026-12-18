@@ -187,7 +187,9 @@ class SwapPoller:
                 .where(
                     StablecoinSettlement.buyer_kas_txid.is_(None),
                     StablecoinSettlement.status.not_in(terminal),
-                    StablecoinSettlement.quote_expires_at < now,
+                    # Only after the deposit grace window, so a deposit sent just before quote_expires_at can still be
+                    # auto-detected even if its sync errored or was squeezed out of this tick's batch budget.
+                    StablecoinSettlement.quote_expires_at < now - timedelta(seconds=UNPAID_POLL_GRACE_SECONDS),
                 )
                 .order_by(StablecoinSettlement.quote_expires_at)
                 .limit(self.batch_size)

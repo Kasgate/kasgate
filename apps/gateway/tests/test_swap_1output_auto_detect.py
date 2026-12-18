@@ -34,6 +34,7 @@ from app.swap.types import (
 )
 from app.swap.verifier import NodeBuyerTxVerifier
 from tests.conftest import PAYER_ADDRESS
+from tests.test_pay_checkout import pay  # noqa: F401  (pytest fixture; redefined as a test parameter)
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 TREASURY = "kaspatest:qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqhqrxplya"
@@ -339,3 +340,152 @@ def test_poller_constants_and_mainnet_env_template() -> None:
     lowered = body.lower()
     for forbidden in ("changenow", "changelly", "0.4%"):
         assert forbidden not in lowered
+
+
+# ---------------------------------------------------------------- QA follow-ups: grace window + TTL cap
+
+
+async def _set_expiry(maker: Any, settlement_id: str, when: datetime) -> None:
+    from sqlalchemy import update
+
+    from app.models import StablecoinSettlement
+
+    async with maker() as db:
+        await db.execute(
+            update(StablecoinSettlement)
+            .where(StablecoinSettlement.id == uuid.UUID(settlement_id))
+            .values(quote_expires_at=when)
+        )
+        await db.commit()
+
+
+async def _db_row(maker: Any, settlement_id: str) -> Any:
+    from app.models import StablecoinSettlement
+
+    async with maker() as db:
+        return await db.get(StablecoinSettlement, uuid.UUID(settlement_id))
+
+
+async def test_poller_keeps_unpaid_settlements_open_through_the_grace_window(
+    pay: Any,  # noqa: F811  (the pay fixture is imported from test_pay_checkout)
+    app: Any,
+    sessionmaker: Any,
+    redis: Any,
+) -> None:
+    """Inside quote_expires_at + 300 s an unpaid settlement is NOT expired, even when its sync raises a transient
+    error or it is squeezed out of the tick's batch budget; it IS expired once past quote_expires_at + 300 s."""
+    from app.swap.types import SwapProviderUnavailableError
+    from tests.test_wave4b_swap_router import FakeVerifier, _mock_router
+    from tests.test_wave4c_pay_wiring import _locked, _merchant
+
+    mock = _mock_router(app, steps_to_finish=3)
+    app.state.swap_buyer_verifier = FakeVerifier(redis)
+    merchant_id, auth = await _merchant(pay, sessionmaker)
+    errored = await _locked(pay, merchant_id, auth, order_id="ORD-grace-error")
+    squeezed = await _locked(pay, merchant_id, auth, order_id="ORD-grace-budget")
+    errored_id = errored["stablecoin_settlement"]["settlement_id"]
+    squeezed_id = squeezed["stablecoin_settlement"]["settlement_id"]
+    errored_order = errored["stablecoin_settlement"]["swap_order_id"]
+    now = datetime.now(UTC)
+    for sid in (errored_id, squeezed_id):
+        await _set_expiry(sessionmaker, sid, now - timedelta(seconds=60))  # expired 60 s ago: inside the grace window
+
+    original = mock.peek_order_status
+
+    async def flaky(*, swap_order_id: str) -> Any:
+        if swap_order_id == errored_order:
+            raise SwapProviderUnavailableError("provider timeout")
+        return await original(swap_order_id=swap_order_id)
+
+    mock.peek_order_status = flaky  # type: ignore[method-assign]
+    # batch budget of 1: the second awaiting settlement is squeezed out of this tick.
+    poller = SwapPoller(app.state, sessionmaker, interval_seconds=3600, batch_size=1, max_batches=1)
+    report = await poller.poll_once(now=now)
+    assert report.expired == 0
+    assert (await _db_row(sessionmaker, errored_id)).status == "waiting"
+    assert (await _db_row(sessionmaker, squeezed_id)).status == "waiting"
+
+    # A plain successful sync inside the grace window (no deposit reported yet) also keeps it open.
+    mock.peek_order_status = original  # type: ignore[method-assign]
+    wide = SwapPoller(app.state, sessionmaker, interval_seconds=3600, batch_size=50, max_batches=1)
+    assert (await wide.poll_once(now=now)).expired == 0
+    assert (await _db_row(sessionmaker, errored_id)).status == "waiting"
+    assert (await _db_row(sessionmaker, squeezed_id)).status == "waiting"
+
+    # Past the grace window both are expired.
+    later = now + timedelta(seconds=UNPAID_POLL_GRACE_SECONDS)
+    done = await wide.poll_once(now=later)
+    assert done.expired == 2
+    assert (await _db_row(sessionmaker, errored_id)).status == "expired"
+    assert (await _db_row(sessionmaker, squeezed_id)).status == "expired"
+
+
+async def test_manual_txid_fallback_works_inside_the_grace_window(
+    client: Any, app: Any, sessionmaker: Any, redis: Any
+) -> None:
+    from tests.test_wave4b_swap_router import FakeVerifier, _created, _mock_router
+
+    _mock_router(app, steps_to_finish=3)
+    app.state.swap_buyer_verifier = FakeVerifier(redis)
+    _, auth, _, data = await _created(client, sessionmaker)
+    await _set_expiry(sessionmaker, data["id"], datetime.now(UTC) - timedelta(seconds=60))
+    txid = "c3" * 32
+    paid = await client.post(
+        f"/v1/pay/stablecoin/settlements/{data['id']}/payment", json={"buyer_kas_txid": txid}, headers=auth
+    )
+    assert paid.status_code == 200, paid.text
+    assert paid.json()["buyer_kas_txid"] == txid
+
+
+async def test_open_stablecoin_settlement_caps_the_deposit_window_at_one_hour(monkeypatch: pytest.MonkeyPatch) -> None:
+    s = _settings()
+    provider = _StubProvider(quote_ttl_seconds=120, order_ttl_seconds=7 * 24 * 3600)
+    router = StablecoinSettlementRouter(settings=s, providers=[provider], oracle=GatewayRateOracleFeed(_fixed_rate))
+
+    class _FakeSession:
+        def add(self, obj: Any) -> None:
+            return None
+
+        async def flush(self) -> None:
+            return None
+
+        async def refresh(self, obj: Any) -> None:
+            return None
+
+        def expunge(self, obj: Any) -> None:
+            return None
+
+    class _FakeCtx:
+        async def __aenter__(self) -> _FakeSession:
+            return _FakeSession()
+
+        async def __aexit__(self, *args: Any) -> None:
+            return None
+
+    class _FakeMaker:
+        def begin(self) -> _FakeCtx:
+            return _FakeCtx()
+
+    async def _noop_caps(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr("app.pay_routes.enforce_beta_caps", _noop_caps)
+    from app.pay_routes import MAX_SWAP_QUOTE_TTL_SECONDS
+
+    assert MAX_SWAP_QUOTE_TTL_SECONDS == 3600
+    before = datetime.now(UTC)
+    row = await open_stablecoin_settlement(
+        router,
+        _FakeMaker(),  # type: ignore[arg-type]
+        s,
+        merchant_id=uuid.uuid4(),
+        pay_order_id=uuid.uuid4(),
+        amount_usd=Decimal("10.00"),
+        rail=StablecoinRail.BASE_USDC,
+        payout_address=PAYOUT,
+        refund_address=REFUND,
+    )
+    after = datetime.now(UTC)
+    assert provider.last_order_valid_until is not None
+    assert provider.last_order_valid_until > before + timedelta(seconds=3600)
+    assert before + timedelta(seconds=3600) <= row.quote_expires_at <= after + timedelta(seconds=3600)

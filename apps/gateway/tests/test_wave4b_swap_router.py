@@ -1116,7 +1116,8 @@ async def test_expired_quote_is_refused_and_released(
         await db.execute(
             update(StablecoinSettlement)
             .where(StablecoinSettlement.id == uuid.UUID(sid))
-            .values(quote_expires_at=_now() - timedelta(seconds=1))
+            # Past the 5-minute deposit grace window shared by manual txid submission and automatic detection.
+            .values(quote_expires_at=_now() - timedelta(seconds=301))
         )
         await db.commit()
     late = await client.post(
