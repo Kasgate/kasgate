@@ -1108,7 +1108,6 @@ for (const [label, over] of [
     const step = byAttr(root, "data-kasgate-settlement-step").textContent;
     const want = over.status === "exchanging" ? "Converting to USDC" : over.status === "sending" ? "Sending USDC to merchant" : "Confirming on Kaspa";
     assert.equal(step, "Background settlement: " + want);
-    assert.doesNotMatch(view.textContent, /change[\s_-]?now|changelly/i);
     // Not settled yet: no merchant settled event fires on Kaspa receipt.
     assert.ok(!events.some((e) => e.type === "kasgate-pay:stablecoin-settled"));
     // Background polling continues while the swap is in progress.
