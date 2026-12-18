@@ -1248,7 +1248,7 @@ test("auto.js: modal header and footer carry the official KasGate mark", () => {
   api.close();
 });
 
-test("auto.js: embeddable Pay with KasGate Pay button carries the official KasGate mark", () => {
+test("auto.js: embeddable Pay with KasGate Pay button carries the official Kaspa coin mark", () => {
   const { api, body } = loadAutoJs((path) => (path === "/api/pay/config" ? [200, PAY_CONFIG] : [404, {}]));
   const price = new FakeEl("span");
   price.setAttribute("data-kasgate-price", "9.99");
@@ -1261,10 +1261,26 @@ test("auto.js: embeddable Pay with KasGate Pay button carries the official KasGa
   assert.ok(host, "button injected next to the price");
   const button = findAll(host, (n) => n.tagName === "BUTTON")[0];
   assert.match(button.textContent, /Pay with KasGate Pay/);
-  const marks = kasgateMarks(button);
-  assert.equal(marks.length, 1);
-  assertOfficialKasGateMark(marks[0]);
-  assert.equal(kaspaCoins(button).length, 0, "button no longer shows the Kaspa coin");
+  const coins = kaspaCoins(button);
+  assert.equal(coins.length, 1, "button shows the official Kaspa coin mark");
+  assert.equal(coins[0].ns, "http://www.w3.org/2000/svg");
+  assert.equal(coins[0].getAttribute("viewBox"), KASPA_COIN_VIEWBOX);
+  const coinPath = coins[0].children.find((c) => c.tagName === "PATH");
+  assert.equal(coinPath.getAttribute("d"), KASPA_COIN_PATH);
+  assert.equal(coinPath.getAttribute("fill"), KASPA_GREEN);
+  assert.equal(kasgateMarks(button).length, 0, "button does not show the KasGate mark");
+  assert.equal(findAll(button, (n) => (n.className || "").split(" ").includes("kgm")).length, 0, "button has no contrast tile");
+
+  // The modal header, footer and confirmed / settled views keep the official KasGate mark.
+  api.openCheckout({ amount: "49.99", item: "Hoodie" });
+  const sheet = sheetOf(body);
+  const brand = findAll(sheet, (n) => (n.className || "").split(" ").includes("brand"))[0];
+  assert.equal(kasgateMarks(brand).length, 1);
+  assertOfficialKasGateMark(kasgateMarks(brand)[0]);
+  const foot = findAll(sheet, (n) => (n.className || "").split(" ").includes("foot"))[0];
+  const lockups = findAll(foot, (n) => n.hasAttribute("data-kasgate-brand-lockup"));
+  assert.equal(lockups.length, 1);
+  assertOfficialKasGateMark(kasgateMarks(lockups[0])[0]);
   api.close();
 });
 

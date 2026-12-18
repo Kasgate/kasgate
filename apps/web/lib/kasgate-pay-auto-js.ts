@@ -699,9 +699,7 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
     "*{box-sizing:border-box}" +
     "button{all:unset;box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;max-width:100%;padding:10px 18px;border-radius:10px;background:#000;color:#fff;font:600 15px/1.2 " + FONT + ";cursor:pointer;text-align:center;border:1px solid rgba(255,255,255,.22);box-shadow:0 1px 2px rgba(0,0,0,.25);-webkit-tap-highlight-color:transparent}" +
     "button:hover{background:#1c1c1e}button:focus-visible{outline:3px solid #49eacb;outline-offset:2px}" +
-    "@media (prefers-color-scheme:dark){button{background:#fff;color:#000;border-color:rgba(0,0,0,.12)}button:hover{background:#e5e5ea}}" +
-    ".kgm{display:inline-flex;align-items:center;justify-content:center;flex:none;width:26px;height:26px;border-radius:7px;background:#0b1a22;box-shadow:inset 0 0 0 1px rgba(143,240,214,.28)}.kgm svg{display:block}" +
-    "@media (prefers-color-scheme:dark){.kgm{background:#eefaf6;box-shadow:inset 0 0 0 1px rgba(3,18,26,.12)}}";
+    "@media (prefers-color-scheme:dark){button{background:#fff;color:#000;border-color:rgba(0,0,0,.12)}button:hover{background:#e5e5ea}}";
   var SHEET_CSS = ":host{all:initial}" +
     "*{box-sizing:border-box}" +
     ".backdrop{position:fixed;inset:0;z-index:2147483646;display:flex;align-items:flex-end;justify-content:center;background:rgba(0,0,0,.55);font-family:" + FONT + ";-webkit-font-smoothing:antialiased}" +
@@ -822,7 +820,7 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
     host.setAttribute("data-kasgate-pay-button", "");
     var root = host.attachShadow ? host.attachShadow({ mode: "open" }) : host;
     root.appendChild(h("style", { text: BUTTON_CSS }));
-    var btn = h("button", { type: "button", "aria-label": label, onclick: function (e) { e.preventDefault(); e.stopPropagation(); onClick(); } }, [h("span", { className: "kgm", "aria-hidden": "true" }, [kasgateMark(20)]), "Pay with KasGate Pay"]);
+    var btn = h("button", { type: "button", "aria-label": label, onclick: function (e) { e.preventDefault(); e.stopPropagation(); onClick(); } }, [svgMark(18), "Pay with KasGate Pay"]);
     root.appendChild(btn);
     return host;
   }
