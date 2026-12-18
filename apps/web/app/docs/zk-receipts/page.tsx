@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 
 export const metadata: Metadata = {
-  title: "ZK receipts trial (Testnet)",
+  title: "ZK receipts trial (local dry run)",
   description: "A research trial that commits a batch of receipts to one Merkle root and checks a zero-knowledge proof of it in a local dry run (nothing broadcast).",
 };
 
@@ -11,7 +11,7 @@ export default function ZkReceiptsDocsPage() {
     <div className="mx-auto max-w-3xl px-4 py-12">
       <div className="flex items-center gap-3">
         <h1 className="text-3xl font-bold tracking-tight text-zinc-50">ZK receipts</h1>
-        <span className="badge border-amber-800 bg-amber-950/50 font-mono text-amber-300">Testnet</span>
+        <span className="badge border-amber-800 bg-amber-950/50 font-mono text-amber-300">Dry run</span>
       </div>
       <p className="mt-4 text-zinc-400">
         ZK receipts is a research trial. It takes a batch of up to 8 KasGate receipts, commits them to a single value called a Merkle root,
