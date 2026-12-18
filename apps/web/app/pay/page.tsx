@@ -1,6 +1,7 @@
 import { ArrowRight, BadgeCheck, Coins, Layers, ShieldCheck } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
+import { KasGateMark } from "@/components/kasgate-mark";
 import { KasGatePaySandbox } from "@/components/kasgate-pay-sandbox";
 import { PayFeePreviewDemo } from "@/components/pay-fee-preview-demo";
 import { PayButtonPreview, StablecoinCheckoutExplainer } from "@/components/pay-stablecoin-explainer";
@@ -25,9 +26,12 @@ export default function KasGatePayPage() {
         <span className="badge border-amber-700 bg-amber-950/60 font-mono text-amber-200">Kaspa testnet-10 only</span>
         <span className="badge border-zinc-700 bg-zinc-900 font-mono text-zinc-400">auto.js v1.0.0</span>
       </div>
-      <h1 className="mt-4 text-3xl font-bold tracking-tight text-zinc-50 sm:text-5xl">
-        Try <span className="text-kas-400">KasGate Pay</span>
-      </h1>
+      <div className="mt-4 flex items-center gap-3 sm:gap-4" data-product-brand="">
+        <KasGateMark className="h-10 w-auto flex-none sm:h-14" />
+        <h1 className="min-w-0 text-3xl font-bold tracking-tight text-zinc-50 sm:text-5xl">
+          Try <span className="text-kas-400">KasGate Pay</span>
+        </h1>
+      </div>
       <p className="mt-4 max-w-3xl text-lg text-zinc-400">
         A one-line checkout for any web page. Buyers pay in KAS; you choose how you are paid. This sandbox runs on testnet-10: test KAS has no value and no real funds move.
       </p>

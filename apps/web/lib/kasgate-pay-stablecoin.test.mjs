@@ -479,7 +479,7 @@ test("auto.js: helper parity with the library (lifecycle, refund address, fee, s
   assert.equal(api.stablecoinEndpoint(), "https://kasgate.test/api/pay/stablecoin");
 });
 
-test("auto.js: Pay with KasGate Pay button carries the official Kaspa coin mark (createElementNS)", () => {
+test("auto.js: KAS action buttons in the checkout carry the official Kaspa coin mark (createElementNS)", () => {
   const { api, body } = loadAutoJs((path) => (path === "/api/pay/config" ? [200, PAY_CONFIG] : [404, {}]));
   api.openCheckout({ amount: "49.99", item: "Hoodie" });
   const marks = findAll(sheetOf(body), (n) => n.tagName === "SVG" && n.hasAttribute("data-kaspa-coin-mark"));
@@ -1191,5 +1191,112 @@ test("auto.js: 2-output USDC checkout keeps the existing swap status view (insta
   assert.ok(isHidden(byAttr(root, "data-kasgate-kaspa-received")));
   assert.ok(!isHidden(byAttr(root, "data-kasgate-swap-lifecycle")));
   assert.equal(byAttr(root, "data-kasgate-swap-lifecycle").getAttribute("data-status"), "exchanging");
+  api.close();
+});
+
+// ---------------------------------------------------------------- official KasGate mark in KasGate Pay
+import { readFileSync as readMarkFile } from "node:fs";
+
+const OFFICIAL_MARK_SOURCE = readMarkFile(new URL("../components/kasgate-mark.tsx", import.meta.url), "utf8");
+
+/** Every points="..." value of the official <KasGateMark /> component, in document order. */
+function officialMarkPoints() {
+  return [...OFFICIAL_MARK_SOURCE.matchAll(/<polygon points="([^"]+)"/g)].map((m) => m[1]);
+}
+
+function assertOfficialKasGateMark(svg) {
+  assert.ok(svg, "KasGate mark is rendered");
+  assert.equal(svg.tagName, "SVG");
+  assert.equal(svg.ns, "http://www.w3.org/2000/svg");
+  assert.equal(svg.getAttribute("viewBox"), "120 70 162 252");
+  assert.equal(svg.getAttribute("aria-hidden"), "true");
+  const polygons = findAll(svg, (n) => n.tagName === "POLYGON").map((n) => n.getAttribute("points"));
+  const official = officialMarkPoints();
+  assert.equal(official.length, 14, "official mark has 2 brackets + 12 cube faces");
+  assert.deepEqual(polygons, official, "exact official KasGate mark geometry");
+  const lines = findAll(svg, (n) => n.tagName === "LINE");
+  assert.equal(lines.length, 4, "four links between the cubes");
+  assert.ok(!findAll(svg, (n) => n.hasAttribute("data-kaspa-coin-mark")).length);
+}
+
+const kasgateMarks = (root) => findAll(root, (n) => n.tagName === "SVG" && n.hasAttribute("data-kasgate-mark"));
+const kaspaCoins = (root) => findAll(root, (n) => n.tagName === "SVG" && n.hasAttribute("data-kaspa-coin-mark"));
+
+test("auto.js: official KasGate mark matches components/kasgate-mark.tsx and is built without innerHTML", () => {
+  assert.match(OFFICIAL_MARK_SOURCE, /viewBox="120 70 162 252"/);
+  assert.ok(KASGATE_PAY_AUTO_JS.includes('viewBox: KASGATE_MARK_VIEWBOX'));
+  for (const pts of officialMarkPoints()) assert.ok(KASGATE_PAY_AUTO_JS.includes('"' + pts + '"'), pts);
+  assert.ok(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write/.test(KASGATE_PAY_AUTO_JS));
+});
+
+test("auto.js: modal header and footer carry the official KasGate mark", () => {
+  const { api, body } = loadAutoJs((path) => (path === "/api/pay/config" ? [200, PAY_CONFIG] : [404, {}]));
+  api.openCheckout({ amount: "49.99", item: "Hoodie" });
+  const sheet = sheetOf(body);
+  const brand = findAll(sheet, (n) => (n.className || "").split(" ").includes("brand"))[0];
+  const headerMarks = kasgateMarks(brand);
+  assert.equal(headerMarks.length, 1);
+  assertOfficialKasGateMark(headerMarks[0]);
+  assert.equal(kaspaCoins(brand).length, 0, "header no longer shows the Kaspa coin next to KasGate Pay");
+  assert.match(brand.textContent, /KasGate Pay/);
+  const foot = findAll(sheet, (n) => (n.className || "").split(" ").includes("foot"))[0];
+  const lockups = findAll(foot, (n) => n.hasAttribute("data-kasgate-brand-lockup"));
+  assert.equal(lockups.length, 1);
+  assertOfficialKasGateMark(kasgateMarks(lockups[0])[0]);
+  assert.match(lockups[0].textContent, /Powered by KasGate/);
+  assert.match(foot.textContent, /Non-custodial/);
+  api.close();
+});
+
+test("auto.js: embeddable Pay with KasGate Pay button carries the official KasGate mark", () => {
+  const { api, body } = loadAutoJs((path) => (path === "/api/pay/config" ? [200, PAY_CONFIG] : [404, {}]));
+  const price = new FakeEl("span");
+  price.setAttribute("data-kasgate-price", "9.99");
+  price.setAttribute("data-kasgate-item", "Sticker");
+  price.parentNode = body;
+  const root = new FakeEl("div");
+  root.querySelectorAll = (sel) => (String(sel).includes("data-kasgate-price") ? [price] : []);
+  api.scan(root);
+  const host = findAll(body, (n) => n.hasAttribute("data-kasgate-pay-button"))[0];
+  assert.ok(host, "button injected next to the price");
+  const button = findAll(host, (n) => n.tagName === "BUTTON")[0];
+  assert.match(button.textContent, /Pay with KasGate Pay/);
+  const marks = kasgateMarks(button);
+  assert.equal(marks.length, 1);
+  assertOfficialKasGateMark(marks[0]);
+  assert.equal(kaspaCoins(button).length, 0, "button no longer shows the Kaspa coin");
+  api.close();
+});
+
+test("auto.js: confirmed-on-Kaspa and USDC settled views carry the subtle KasGate lockup", async () => {
+  const { api, root } = await openOneOutputUsdc((n) =>
+    n <= 1
+      ? { buyer_kas_txid: L1_TXID, status: "exchanging", provider_status: "exchanging" }
+      : { buyer_kas_txid: L1_TXID, swap_tx_hash: L1_TXID, merchant_stablecoin_tx_hash: PAYOUT_HASH, status: "finished", provider_status: "finished", settled_at: new Date().toISOString() },
+  );
+  await sleep(3200);
+  const view = byAttr(root, "data-kasgate-kaspa-received");
+  assert.ok(!isHidden(view));
+  assert.equal(view.getAttribute("data-state"), "received");
+  let lockups = findAll(view, (n) => n.hasAttribute("data-kasgate-brand-lockup"));
+  assert.equal(lockups.length, 1);
+  assertOfficialKasGateMark(kasgateMarks(lockups[0])[0]);
+  assert.match(lockups[0].textContent, /Powered by KasGate/);
+  await sleep(3200);
+  assert.equal(view.getAttribute("data-state"), "settled");
+  assert.equal(byAttr(root, "data-kasgate-kaspa-received-title").textContent, "USDC settled");
+  lockups = findAll(view, (n) => n.hasAttribute("data-kasgate-brand-lockup"));
+  assert.equal(lockups.length, 1);
+  assertOfficialKasGateMark(kasgateMarks(lockups[0])[0]);
+  api.close();
+});
+
+test("auto.js: Kaspa coin mark is kept on KAS payment actions (simulate, quote)", () => {
+  const { api, body } = loadAutoJs((path) => (path === "/api/pay/config" ? [200, PAY_CONFIG] : [404, {}]));
+  api.openCheckout({ amount: "49.99", item: "Hoodie" });
+  const sheet = sheetOf(body);
+  const coins = kaspaCoins(sheet);
+  assert.ok(coins.length >= 1, "Kaspa coin still used for KAS actions");
+  for (const c of coins) assert.equal(c.getAttribute("viewBox"), KASPA_COIN_VIEWBOX);
   api.close();
 });

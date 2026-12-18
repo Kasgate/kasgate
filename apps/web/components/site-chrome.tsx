@@ -60,7 +60,13 @@ export function SiteFooter() {
             </div>
           ))}
         </div>
-        <div className="mt-8 flex justify-center sm:justify-start" data-footer-powered-by="">
+        <div className="mt-8 flex flex-wrap items-center justify-center gap-x-6 gap-y-4 sm:justify-start" data-footer-powered-by="">
+          <Link href="/" className="flex min-h-[44px] items-center gap-2 font-semibold text-zinc-100" data-footer-kasgate="">
+            <KasGateMark className="h-7 w-auto flex-none" />
+            <span>
+              Kas<span className="text-[#49eacb]">Gate</span>
+            </span>
+          </Link>
           <PoweredByKaspa />
         </div>
         <div className="mt-6 flex flex-col gap-3 border-t border-zinc-800/80 pt-6 text-xs sm:flex-row sm:items-center sm:justify-between">

@@ -552,6 +552,58 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
     return svg;
   }
 
+  /** The official KasGate mark: two bracket halves forming a tall hexagon around four linked cubes (same geometry as the site logo), built with createElementNS. */
+  var KASGATE_MARK_VIEWBOX = "120 70 162 252";
+  function kasgateMark(height) {
+    var ns = "http://www.w3.org/2000/svg";
+    function node(tag, attrs, kids) {
+      var n = document.createElementNS(ns, tag);
+      for (var k in attrs) if (hasOwn(attrs, k)) n.setAttribute(k, attrs[k]);
+      if (kids) for (var i = 0; i < kids.length; i++) n.appendChild(kids[i]);
+      return n;
+    }
+    var svg = node("svg", {
+      viewBox: KASGATE_MARK_VIEWBOX,
+      width: String(Math.round(height * 162 / 252 * 100) / 100),
+      height: String(height),
+      "aria-hidden": "true",
+      focusable: "false",
+      "data-kasgate-mark": ""
+    });
+    svg.appendChild(node("g", { fill: "#47c2a3" }, [
+      node("polygon", { points: "179,77 179,90 139,113 139,278 179,301 179,314 128,284 128,107" }),
+      node("polygon", { points: "223,77 223,90 263,113 263,278 223,301 223,314 274,284 274,107" })
+    ]));
+    svg.appendChild(node("g", { stroke: "#8ff0d6", "stroke-width": "3", "stroke-linecap": "round" }, [
+      node("line", { x1: "201", y1: "182", x2: "168", y2: "203" }),
+      node("line", { x1: "201", y1: "182", x2: "234", y2: "203" }),
+      node("line", { x1: "168", y1: "203", x2: "201", y2: "223" }),
+      node("line", { x1: "234", y1: "203", x2: "201", y2: "223" })
+    ]));
+    var faces = [
+      ["188.5,174.75 201,182 201,196.5 188.5,189.25", "#3fb596"],
+      ["201,182 213.5,174.75 213.5,189.25 201,196.5", "#2b8670"],
+      ["201,167.5 213.5,174.75 201,182 188.5,174.75", "#66dcc0"],
+      ["155.5,195.75 168,203 168,217.5 155.5,210.25", "#3fb596"],
+      ["168,203 180.5,195.75 180.5,210.25 168,217.5", "#2b8670"],
+      ["168,188.5 180.5,195.75 168,203 155.5,195.75", "#66dcc0"],
+      ["221.5,195.75 234,203 234,217.5 221.5,210.25", "#3fb596"],
+      ["234,203 246.5,195.75 246.5,210.25 234,217.5", "#2b8670"],
+      ["234,188.5 246.5,195.75 234,203 221.5,195.75", "#66dcc0"],
+      ["188.5,215.75 201,223 201,237.5 188.5,230.25", "#3fb596"],
+      ["201,223 213.5,215.75 213.5,230.25 201,237.5", "#2b8670"],
+      ["201,208.5 213.5,215.75 201,223 188.5,215.75", "#66dcc0"]
+    ];
+    var cubes = node("g", { stroke: "#03121a", "stroke-width": "1.1", "stroke-linejoin": "round" });
+    for (var f = 0; f < faces.length; f++) cubes.appendChild(node("polygon", { points: faces[f][0], fill: faces[f][1] }));
+    svg.appendChild(cubes);
+    return svg;
+  }
+  /** Subtle "Powered by KasGate" lockup with the official mark (modal footer and confirmed / settled views). */
+  function kasgateLockup(cls) {
+    return h("div", { className: "kg-lockup" + (cls ? " " + cls : ""), "data-kasgate-brand-lockup": "" }, [kasgateMark(16), h("span", { text: "Powered by KasGate" })]);
+  }
+
   // ---- configuration ----------------------------------------------------------------------------------------
   function findOwnScript() {
     var cur = document.currentScript;
@@ -647,7 +699,9 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
     "*{box-sizing:border-box}" +
     "button{all:unset;box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;max-width:100%;padding:10px 18px;border-radius:10px;background:#000;color:#fff;font:600 15px/1.2 " + FONT + ";cursor:pointer;text-align:center;border:1px solid rgba(255,255,255,.22);box-shadow:0 1px 2px rgba(0,0,0,.25);-webkit-tap-highlight-color:transparent}" +
     "button:hover{background:#1c1c1e}button:focus-visible{outline:3px solid #49eacb;outline-offset:2px}" +
-    "@media (prefers-color-scheme:dark){button{background:#fff;color:#000;border-color:rgba(0,0,0,.12)}button:hover{background:#e5e5ea}}";
+    "@media (prefers-color-scheme:dark){button{background:#fff;color:#000;border-color:rgba(0,0,0,.12)}button:hover{background:#e5e5ea}}" +
+    ".kgm{display:inline-flex;align-items:center;justify-content:center;flex:none;width:26px;height:26px;border-radius:7px;background:#0b1a22;box-shadow:inset 0 0 0 1px rgba(143,240,214,.28)}.kgm svg{display:block}" +
+    "@media (prefers-color-scheme:dark){.kgm{background:#eefaf6;box-shadow:inset 0 0 0 1px rgba(3,18,26,.12)}}";
   var SHEET_CSS = ":host{all:initial}" +
     "*{box-sizing:border-box}" +
     ".backdrop{position:fixed;inset:0;z-index:2147483646;display:flex;align-items:flex-end;justify-content:center;background:rgba(0,0,0,.55);font-family:" + FONT + ";-webkit-font-smoothing:antialiased}" +
@@ -683,6 +737,9 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
     "[hidden]{display:none!important}" +
     ".stack{display:grid;gap:8px;margin-top:12px}" +
     ".foot{margin-top:12px;font-size:11px;color:#8e8e93;text-align:center}" +
+    ".kg-lockup{display:flex;align-items:center;justify-content:center;gap:6px;font-size:11px;font-weight:600;letter-spacing:.01em;color:#6c6c70}.kg-lockup svg{display:block;flex:none}" +
+    ".foot .kg-lockup{margin-bottom:6px}.krecv .kg-lockup{margin-top:14px;padding-top:10px;border-top:1px solid #ececf0}" +
+    ".brand svg[data-kasgate-mark]{display:block;flex:none}" +
     ".kw{color:#6c6c70;flex:1 1 auto;min-width:0;overflow-wrap:anywhere}.vw{text-align:right;flex:0 1 auto;min-width:0;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}" +
     ".cd{font:700 20px/1.1 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:.04em}.sbx{background:#ede9fe;color:#5b21b6;margin-left:6px}" +
     ".acts{display:flex;flex-wrap:wrap;gap:2px;justify-content:flex-end}" +
@@ -765,7 +822,7 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
     host.setAttribute("data-kasgate-pay-button", "");
     var root = host.attachShadow ? host.attachShadow({ mode: "open" }) : host;
     root.appendChild(h("style", { text: BUTTON_CSS }));
-    var btn = h("button", { type: "button", "aria-label": label, onclick: function (e) { e.preventDefault(); e.stopPropagation(); onClick(); } }, [svgMark(18), "Pay with KasGate Pay"]);
+    var btn = h("button", { type: "button", "aria-label": label, onclick: function (e) { e.preventDefault(); e.stopPropagation(); onClick(); } }, [h("span", { className: "kgm", "aria-hidden": "true" }, [kasgateMark(20)]), "Pay with KasGate Pay"]);
     root.appendChild(btn);
     return host;
   }
@@ -1589,7 +1646,8 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
     var kasRecvCard = h("div", { className: "card krecv", role: "status", "aria-live": "polite", hidden: "hidden", "data-kasgate-kaspa-received": "" }, [
       krIcon, krTitle, krSub, krPill,
       h("div", { className: "krecv-links" }, [krKasRow, krBaseRow]),
-      h("div", { className: "stack", style: "margin-top:14px" }, [krDone])
+      h("div", { className: "stack", style: "margin-top:14px" }, [krDone]),
+      kasgateLockup()
     ]);
     var scTopCard = h("div", { className: "card" }, [
         capsEl,
@@ -1622,7 +1680,7 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
 
     var sheetEl = h("div", { className: "sheet", role: "dialog", "aria-modal": "true", "aria-label": "KasGate Pay checkout" }, [
       h("div", { className: "grab", "aria-hidden": "true" }),
-      h("div", { className: "head" }, [h("div", { className: "brand" }, [svgMark(22), h("span", { text: "KasGate Pay" }), modeBadge]), closeBtn]),
+      h("div", { className: "head" }, [h("div", { className: "brand" }, [kasgateMark(26), h("span", { text: "KasGate Pay" }), modeBadge]), closeBtn]),
       h("div", { className: "card" }, [
         h("div", { className: "sub", text: merchant }),
         h("div", { text: item, style: "font-weight:600;font-size:15px;overflow-wrap:anywhere" }),
@@ -1655,7 +1713,7 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
       stableWrap,
       itemizedCard,
       receiptCard,
-      h("div", { className: "foot", text: IS_MAINNET ? "Kaspa mainnet: real KAS. Send the exact amount shown. Non-custodial: KAS settles on L1; stablecoin swaps pay the merchant directly." : "Kaspa testnet-10 only. Test KAS has no value; no real funds move. Non-custodial: KAS settles on L1; stablecoin swaps pay the merchant directly." })
+      h("div", { className: "foot" }, [kasgateLockup(), h("div", { text: IS_MAINNET ? "Kaspa mainnet: real KAS. Send the exact amount shown. Non-custodial: KAS settles on L1; stablecoin swaps pay the merchant directly." : "Kaspa testnet-10 only. Test KAS has no value; no real funds move. Non-custodial: KAS settles on L1; stablecoin swaps pay the merchant directly."  })])
     ]);
     var backdrop = h("div", { className: "backdrop", onclick: function (e) { if (e.target === backdrop) closeCheckout(); } }, [sheetEl]);
     root.appendChild(backdrop);
