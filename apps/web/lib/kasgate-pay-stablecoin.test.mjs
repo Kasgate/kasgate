@@ -1018,3 +1018,178 @@ test("apps/web: no Kaspa checkout QR is drawn from a ?amount= payment URI", () =
   for (const r of roots) walk(r);
   assert.deepEqual(qrUsers.sort(), ["components/pay-ops-panel.tsx"]);
 });
+
+// ---------------------------------------------------------------- instant "Payment received on Kaspa" (1-output USDC checkout)
+
+const KAS_RECEIVED_TITLE = "Payment received on Kaspa";
+const KAS_RECEIVED_SUB = "Your KAS payment is confirmed on-chain. USDC is settling to the merchant in the background (~2\u20133 min) \u2014 you can safely close this window.";
+const L1_TXID = "7c1e9a4b2d6f8e0a3c5b7d9f1e3a5c7b9d1f3e5a7c9b1d3f5e7a9c1b3d5f7e9a";
+
+/** Drives a live 1-output USDC checkout up to the open settlement; /sync answers come from `syncState`. */
+async function openOneOutputUsdc(syncState, fee = 0) {
+  const feeN = Number(fee);
+  const cfg = { ...CONFIG, platform_fee_bps: feeN ? 150 : 0 };
+  const quote = { ...QUOTE, protocol_fee_sompi: feeN, total_buyer_sompi: Number(X) + feeN };
+  const settle = (over = {}) => settlement({
+    protocol_fee_sompi: feeN,
+    total_buyer_sompi: Number(X) + feeN,
+    outputs: feeN
+      ? [{ role: "swap_deposit", address: DEPOSIT, amount_sompi: Number(X) }, { role: "protocol_fee", address: TREASURY, amount_sompi: feeN }]
+      : [{ role: "swap_deposit", address: DEPOSIT, amount_sompi: Number(X) }],
+    ...over,
+  });
+  const state = { syncs: 0, current: {} };
+  const loaded = loadAutoJs((path, reqBody, method) => {
+    if (path === "/api/pay/config") return [200, PAY_CONFIG];
+    if (path === "/api/pay/sessions") return [201, paySession(reqBody, false)];
+    if (path.startsWith("/api/pay/sessions/")) return [200, paySession({ merchant_id: "demo-store", item_name: "Hoodie", amount_usd: "49.99" }, false)];
+    if (path === "/api/pay/stablecoin/config") return [200, cfg];
+    if (path === "/api/pay/stablecoin/quote") return [200, quote];
+    if (path === "/api/pay/stablecoin/settlements" && method === "POST") return [201, settle({ buyer_refund_address: reqBody.buyer_refund_address })];
+    if (path.endsWith("/sync")) {
+      state.syncs++;
+      return [200, settle(syncState(state.syncs, state))];
+    }
+    return [200, settle()];
+  });
+  loaded.api.openCheckout({ amount: "49.99", item: "Hoodie" });
+  await sleep(30);
+  const root = sheetOf(loaded.body);
+  railBtn(root, "base:usdc").click();
+  await sleep(20);
+  byAttr(root, "data-kasgate-refund-input").value = BUYER;
+  byAttr(root, "data-kasgate-stable-quote").click();
+  await sleep(20);
+  byAttr(root, "data-kasgate-stable-lock").click();
+  await sleep(20);
+  return { ...loaded, root, state };
+}
+const isHidden = (n) => !!n && n.hasAttribute("hidden");
+
+for (const [label, over] of [
+  ["buyer_kas_txid bound while waiting", { buyer_kas_txid: L1_TXID, status: "waiting", provider_status: "waiting" }],
+  ["confirming", { buyer_kas_txid: L1_TXID, status: "confirming", provider_status: "confirming" }],
+  ["exchanging", { buyer_kas_txid: L1_TXID, status: "exchanging", provider_status: "exchanging" }],
+  ["sending", { buyer_kas_txid: L1_TXID, status: "sending", provider_status: "sending" }],
+  ["exchanging before the txid is echoed", { buyer_kas_txid: null, status: "exchanging", provider_status: "exchanging" }],
+]) {
+  test(`auto.js: 1-output USDC shows "Payment received on Kaspa" and hides the payment request on ${label}`, async () => {
+    const { api, body: loadedBody, root, events, state } = await openOneOutputUsdc(() => over);
+    // Before payment: the payment request is visible and the confirmed view is hidden.
+    assert.ok(!isHidden(byAttr(root, "data-kasgate-two-output")));
+    assert.ok(!isHidden(byAttr(root, "data-kasgate-stable-qr-card")));
+    assert.ok(!isHidden(byAttr(root, "data-kasgate-stable-pay")));
+    assert.ok(isHidden(byAttr(root, "data-kasgate-kaspa-received")));
+    await sleep(3200);
+    const view = byAttr(root, "data-kasgate-kaspa-received");
+    assert.ok(!isHidden(view), "confirmed-on-Kaspa view is shown");
+    assert.equal(view.getAttribute("data-state"), "received");
+    assert.equal(byAttr(root, "data-kasgate-kaspa-received-title").textContent, KAS_RECEIVED_TITLE);
+    assert.equal(byAttr(root, "data-kasgate-kaspa-received-sub").textContent, KAS_RECEIVED_SUB);
+    // QR, countdown, deposit request and "Already paid? Paste txid" fallback are all hidden.
+    assert.ok(isHidden(byAttr(root, "data-kasgate-two-output")), "breakdown (QR, deposit address, countdown) hidden");
+    assert.ok(isHidden(byAttr(root, "data-kasgate-stable-qr-card")), "QR hidden");
+    assert.ok(isHidden(byAttr(root, "data-kasgate-stable-pay")), "txid fallback card hidden");
+    assert.ok(isHidden(byAttr(root, "data-kasgate-stable-txid-fallback").parentNode), "paste txid fallback hidden");
+    assert.ok(isHidden(byAttr(root, "data-kasgate-stable-countdown").parentNode.parentNode), "countdown hidden");
+    assert.ok(isHidden(byAttr(root, "data-kasgate-stable-setup")), "refund / quote card hidden");
+    assert.ok(isHidden(byAttr(root, "data-kasgate-swap-lifecycle")), "swap status card replaced by the indicator");
+    const link = byAttr(root, "data-kasgate-kaspa-tx-link");
+    if (over.buyer_kas_txid) {
+      assert.ok(!isHidden(byAttr(root, "data-kasgate-kaspa-tx-row")));
+      assert.equal(link.getAttribute("href"), "https://tn10.kaspa.stream/txs/" + L1_TXID);
+      assert.equal(link.getAttribute("target"), "_blank");
+      assert.equal(link.getAttribute("rel"), "noopener noreferrer");
+      assert.equal(byAttr(root, "data-kasgate-kaspa-tx").textContent, L1_TXID);
+    } else {
+      assert.ok(isHidden(byAttr(root, "data-kasgate-kaspa-tx-row")), "no explorer link without a txid");
+    }
+    assert.ok(isHidden(byAttr(root, "data-kasgate-base-tx-row")), "no Base payout link before settlement");
+    const step = byAttr(root, "data-kasgate-settlement-step").textContent;
+    const want = over.status === "exchanging" ? "Converting to USDC" : over.status === "sending" ? "Sending USDC to merchant" : "Confirming on Kaspa";
+    assert.equal(step, "Background settlement: " + want);
+    // Not settled yet: no merchant settled event fires on Kaspa receipt.
+    assert.ok(!events.some((e) => e.type === "kasgate-pay:stablecoin-settled"));
+    // Background polling continues while the swap is in progress.
+    const before = state.syncs;
+    await sleep(3200);
+    assert.ok(state.syncs > before, "polling continues in the confirmed-on-Kaspa state");
+    assert.equal(byAttr(root, "data-kasgate-swap-lifecycle").getAttribute("data-status"), over.status, "backend status is shown truthfully");
+    // Close works and does not fake a settled callback.
+    byAttr(root, "data-kasgate-kaspa-received-close").click();
+    assert.equal(sheetOf(loadedBody), undefined);
+    assert.ok(!events.some((e) => e.type === "kasgate-pay:stablecoin-settled"));
+    api.close();
+  });
+}
+
+test("auto.js: 1-output USDC transitions live from Payment received on Kaspa to USDC settled with the Base explorer link", async () => {
+  const { api, root, events, state } = await openOneOutputUsdc((n) =>
+    n <= 1
+      ? { buyer_kas_txid: L1_TXID, status: "exchanging", provider_status: "exchanging" }
+      : n === 2
+        ? { buyer_kas_txid: L1_TXID, status: "sending", provider_status: "sending" }
+        : { buyer_kas_txid: L1_TXID, swap_tx_hash: L1_TXID, merchant_stablecoin_tx_hash: PAYOUT_HASH, status: "finished", provider_status: "finished", settled_at: new Date().toISOString() },
+  );
+  await sleep(3200);
+  const view = byAttr(root, "data-kasgate-kaspa-received");
+  assert.ok(!isHidden(view));
+  assert.equal(byAttr(root, "data-kasgate-kaspa-received-title").textContent, KAS_RECEIVED_TITLE);
+  assert.equal(byAttr(root, "data-kasgate-settlement-step").textContent, "Background settlement: Converting to USDC");
+  assert.ok(!events.some((e) => e.type === "kasgate-pay:stablecoin-settled"));
+  await sleep(3100);
+  assert.equal(byAttr(root, "data-kasgate-kaspa-received-title").textContent, KAS_RECEIVED_TITLE);
+  assert.equal(byAttr(root, "data-kasgate-settlement-step").textContent, "Background settlement: Sending USDC to merchant");
+  assert.ok(isHidden(byAttr(root, "data-kasgate-two-output")));
+  await sleep(3100);
+  assert.ok(state.syncs >= 3);
+  assert.equal(view.getAttribute("data-state"), "settled");
+  assert.equal(byAttr(root, "data-kasgate-kaspa-received-title").textContent, "USDC settled");
+  assert.equal(byAttr(root, "data-kasgate-settlement-step").textContent, "USDC settled on Base");
+  const base = byAttr(root, "data-kasgate-base-tx-link");
+  assert.ok(!isHidden(byAttr(root, "data-kasgate-base-tx-row")));
+  assert.equal(base.getAttribute("href"), "https://sepolia.basescan.org/tx/" + PAYOUT_HASH);
+  assert.equal(base.getAttribute("rel"), "noopener noreferrer");
+  assert.equal(byAttr(root, "data-kasgate-kaspa-tx-link").getAttribute("href"), "https://tn10.kaspa.stream/txs/" + L1_TXID);
+  assert.ok(isHidden(byAttr(root, "data-kasgate-two-output")) && isHidden(byAttr(root, "data-kasgate-stable-pay")));
+  assert.equal(byAttr(root, "data-kasgate-swap-lifecycle").getAttribute("data-status"), "finished");
+  const settled = events.filter((e) => e.type === "kasgate-pay:stablecoin-settled");
+  assert.equal(settled.length, 1, "settled event fires once, only on finished");
+  assert.equal(settled[0].detail.merchant_stablecoin_tx_hash, PAYOUT_HASH);
+  const after = state.syncs;
+  await sleep(3200);
+  assert.equal(state.syncs, after, "polling stops once finished");
+  api.close();
+});
+
+for (const end of ["failed", "refunded"]) {
+  test(`auto.js: 1-output USDC leaves the happy confirmed state when the background swap ends ${end}`, async () => {
+    const { api, root, events } = await openOneOutputUsdc((n) =>
+      n <= 1
+        ? { buyer_kas_txid: L1_TXID, status: "sending", provider_status: "sending" }
+        : { buyer_kas_txid: L1_TXID, status: end, provider_status: end, error_message: "swap did not complete" },
+    );
+    await sleep(3200);
+    assert.equal(byAttr(root, "data-kasgate-kaspa-received-title").textContent, KAS_RECEIVED_TITLE);
+    await sleep(3100);
+    const view = byAttr(root, "data-kasgate-kaspa-received");
+    assert.ok(!isHidden(view));
+    assert.equal(view.getAttribute("data-state"), "closed");
+    assert.notEqual(byAttr(root, "data-kasgate-kaspa-received-title").textContent, KAS_RECEIVED_TITLE);
+    assert.match(byAttr(root, "data-kasgate-kaspa-received-title").textContent, end === "failed" ? /Settlement failed/ : /refunded/i);
+    assert.doesNotMatch(byAttr(root, "data-kasgate-kaspa-received-sub").textContent, /safely close/);
+    assert.ok(isHidden(byAttr(root, "data-kasgate-two-output")) && isHidden(byAttr(root, "data-kasgate-stable-pay")), "no payment request after a failed swap");
+    assert.ok(isHidden(byAttr(root, "data-kasgate-base-tx-row")));
+    assert.ok(!events.some((e) => e.type === "kasgate-pay:stablecoin-settled"));
+    api.close();
+  });
+}
+
+test("auto.js: 2-output USDC checkout keeps the existing swap status view (instant Kaspa view is 1-output only)", async () => {
+  const { api, root } = await openOneOutputUsdc(() => ({ buyer_kas_txid: L1_TXID, status: "exchanging", provider_status: "exchanging" }), F);
+  await sleep(3200);
+  assert.ok(isHidden(byAttr(root, "data-kasgate-kaspa-received")));
+  assert.ok(!isHidden(byAttr(root, "data-kasgate-swap-lifecycle")));
+  assert.equal(byAttr(root, "data-kasgate-swap-lifecycle").getAttribute("data-status"), "exchanging");
+  api.close();
+});

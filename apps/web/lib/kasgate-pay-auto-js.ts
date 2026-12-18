@@ -710,6 +710,13 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
     ".fl{border-bottom:1px solid #ececf0;padding:4px 0 6px;min-width:0}.fl:last-child{border-bottom:0}.fl .row{border-bottom:0;padding:2px 0}.fl .sub{margin-top:0;font-size:12px}" +
     ".consent{font-size:12px;color:#6c6c70;margin-top:10px;text-align:center;line-height:1.4}.consent a{color:#0a84ff;text-decoration:underline}" +
     "a.btn{text-decoration:none}" +
+    ".krecv{text-align:center;padding:18px 14px}.krecv-ic{width:48px;height:48px;border-radius:50%;background:#e5f7ea;color:#1f6a35;display:flex;align-items:center;justify-content:center;margin:0 auto 10px;font-size:26px;font-weight:700}" +
+    ".krecv-ic.warn{background:#fff1e6;color:#8a3d00}.krecv-ic.bad{background:#fde8e8;color:#9b1c1c}" +
+    ".krecv-h{display:block;font-size:19px;line-height:1.3;margin:0 0 6px;overflow-wrap:anywhere}.krecv-sub{font-size:13.5px;line-height:1.45;color:#3a3a3c;margin:0;overflow-wrap:anywhere}" +
+    ".krecv-pill{display:inline-flex;align-items:center;gap:7px;margin-top:12px;padding:6px 12px;border-radius:999px;background:#e8f1ff;color:#0b4fa8;font-size:12.5px;font-weight:600;max-width:100%}" +
+    ".krecv-pill.ok{background:#e5f7ea;color:#1f6a35}.krecv-pill.warn{background:#fff1e6;color:#8a3d00}.krecv-pill.bad{background:#fde8e8;color:#9b1c1c}.krecv-pill.hold{background:#fff4d6;color:#7a4b00}" +
+    ".krecv-spin{width:10px;height:10px;border-radius:50%;border:2px solid currentColor;border-right-color:transparent;animation:kgpspin 0.9s linear infinite;flex:none}@keyframes kgpspin{to{transform:rotate(360deg)}}@media (prefers-reduced-motion:reduce){.krecv-spin{animation:none}}" +
+    ".krecv-links{display:flex;flex-direction:column;gap:6px;margin-top:12px;font-size:13px}.krecv-links a{color:#0a84ff;text-decoration:underline;overflow-wrap:anywhere}.krecv-links .mono{font-size:11.5px;color:#6c6c70;overflow-wrap:anywhere}" +
     ".amt-act{display:inline-flex;align-items:center;gap:6px;flex-shrink:0}" +
     "details.fallback{width:100%}details.fallback summary{cursor:pointer;font-size:13px;font-weight:600;color:#6c6c70;list-style:none;display:flex;align-items:center;justify-content:space-between;padding:2px 0;user-select:none}" +
     "details.fallback summary::-webkit-details-marker{display:none}" +
@@ -1422,7 +1429,7 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
     var addressOk = validateAddress(railId, address);
 
     // ---- Wave 4C rail selector + non-custodial stablecoin checkout UI ----
-    var sc = { rail: "direct:kas", cfg: null, cfgState: "idle", quote: null, settlement: null, sim: false, busy: false, poll: null, tick: null, caps: BETA_DEFAULT, feeBps: FEE_BPS_DEFAULT, feeMin: FEE_MIN_DEFAULT, o1Kas: "" };
+    var sc = { kasSeen: false, rail: "direct:kas", cfg: null, cfgState: "idle", quote: null, settlement: null, sim: false, busy: false, poll: null, tick: null, caps: BETA_DEFAULT, feeBps: FEE_BPS_DEFAULT, feeMin: FEE_MIN_DEFAULT, o1Kas: "" };
     st.sc = sc;
     var payoutOpts = opts.stablecoinPayouts && typeof opts.stablecoinPayouts === "object" ? opts.stablecoinPayouts : {};
     function payoutFor(id) {
@@ -1564,13 +1571,36 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
       h("div", { className: "sub", text: "Buyer KAS txid \u2192 provider order ID \u2192 provider deposit tx \u2192 merchant payout hash" }),
       hashBody
     ]);
-    var stableWrap = h("div", { hidden: "hidden", "data-kasgate-stablecoin": "" }, [
-      h("div", { className: "card" }, [
+    // Instant "Payment received on Kaspa" view for the 1-output USDC checkout: shown as soon as the buyer's KAS is
+    // detected on Kaspa L1, so the buyer can close the window while USDC settles to the merchant in the background.
+    var krIcon = h("div", { className: "krecv-ic", "aria-hidden": "true", text: "\u2713" });
+    var krTitle = h("strong", { className: "krecv-h", "data-kasgate-kaspa-received-title": "" });
+    var krSub = h("p", { className: "krecv-sub", "data-kasgate-kaspa-received-sub": "" });
+    var krSpin = h("span", { className: "krecv-spin", "aria-hidden": "true" });
+    var krPillText = h("span", { "data-kasgate-settlement-step": "" });
+    var krPill = h("div", { className: "krecv-pill", "data-kasgate-settlement-indicator": "" }, [krSpin, krPillText]);
+    var krKasLink = h("a", { href: "#", target: "_blank", rel: "noopener noreferrer", "data-kasgate-kaspa-tx-link": "", text: "View your KAS payment on the Kaspa explorer" });
+    var krKasHex = h("div", { className: "mono", "data-kasgate-kaspa-tx": "" });
+    var krKasRow = h("div", { hidden: "hidden", "data-kasgate-kaspa-tx-row": "" }, [krKasLink, krKasHex]);
+    var krBaseLink = h("a", { href: "#", target: "_blank", rel: "noopener noreferrer", "data-kasgate-base-tx-link": "", text: "View the USDC payout on the Base explorer" });
+    var krBaseHex = h("div", { className: "mono", "data-kasgate-base-tx": "" });
+    var krBaseRow = h("div", { hidden: "hidden", "data-kasgate-base-tx-row": "" }, [krBaseLink, krBaseHex]);
+    var krDone = h("button", { className: "btn secondary", type: "button", "data-kasgate-kaspa-received-close": "", text: "Close", onclick: function () { closeCheckout(); } });
+    var kasRecvCard = h("div", { className: "card krecv", role: "status", "aria-live": "polite", hidden: "hidden", "data-kasgate-kaspa-received": "" }, [
+      krIcon, krTitle, krSub, krPill,
+      h("div", { className: "krecv-links" }, [krKasRow, krBaseRow]),
+      h("div", { className: "stack", style: "margin-top:14px" }, [krDone])
+    ]);
+    var scTopCard = h("div", { className: "card" }, [
         capsEl,
         scReceives,
         h("div", { className: "row", style: "display:block;margin-top:6px" }, [scPayoutLabel, scPayoutEl])
-      ]),
-      h("div", { className: "card" }, [
+      ]);
+    var stableWrap = h("div", { hidden: "hidden", "data-kasgate-stablecoin": "" });
+    stableWrap.appendChild(kasRecvCard);
+    stableWrap.appendChild(scTopCard);
+    var scRest = [
+      h("div", { className: "card", "data-kasgate-stable-setup": "" }, [
         h("div", { className: "field" }, [
           h("label", { for: "kgp-refund", text: "Your Kaspa refund address (buyer-owned)" }),
           refundInput,
@@ -1586,7 +1616,9 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
       scPayCard,
       scStatusCard,
       hashCard
-    ]);
+    ];
+    for (var swi = 0; swi < scRest.length; swi++) stableWrap.appendChild(scRest[swi]);
+    var scSetupCard = scRest[0];
 
     var sheetEl = h("div", { className: "sheet", role: "dialog", "aria-modal": "true", "aria-label": "KasGate Pay checkout" }, [
       h("div", { className: "grab", "aria-hidden": "true" }),
@@ -2045,7 +2077,7 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
         if (!alive()) return;
         var ms = Date.parse(sc.validUntil || "");
         if (!isFinite(ms)) { scExpiry.textContent = "\u2014"; return; }
-        if (sc.settlement && (sc.settlement.buyer_kas_txid || describeSwap(sc.settlement.status).terminal)) {
+        if (sc.settlement && (kasReceivedOnL1(sc.settlement) || describeSwap(sc.settlement.status).terminal)) {
           scExpiry.textContent = sc.settlement.buyer_kas_txid ? "Paid" : "Closed";
           if (sc.tick) { clearInterval(sc.tick); sc.tick = null; }
           return;
@@ -2160,6 +2192,88 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
       }
       hashCard.removeAttribute("hidden");
     }
+    /** True once the buyer's KAS is detected on Kaspa L1: txid bound, or the swap moved past waiting for payment. */
+    function kasReceivedOnL1(s) {
+      if (!s) return false;
+      if (typeof s.buyer_kas_txid === "string" && /^[0-9a-f]{64}$/i.test(s.buyer_kas_txid)) return true;
+      return s.status === "confirming" || s.status === "exchanging" || s.status === "sending";
+    }
+    function kaspaTxUrl(txid) {
+      return (IS_MAINNET ? "https://explorer.kaspa.org/txs/" : "https://tn10.kaspa.stream/txs/") + encodeURIComponent(String(txid).toLowerCase());
+    }
+    function baseTxUrl(hash) {
+      var hx = String(hash).toLowerCase();
+      return (IS_MAINNET ? "https://basescan.org/tx/" : "https://sepolia.basescan.org/tx/") + encodeURIComponent(hx.indexOf("0x") === 0 ? hx : "0x" + hx);
+    }
+    function setHidden(el, on) { if (on) el.setAttribute("hidden", "hidden"); else el.removeAttribute("hidden"); }
+    var KAS_RECEIVED_TITLE = "Payment received on Kaspa";
+    var KAS_RECEIVED_SUB = "Your KAS payment is confirmed on-chain. USDC is settling to the merchant in the background (~2\u20133 min) \u2014 you can safely close this window.";
+    /**
+     * 1-output USDC checkout only. Buyer-facing view switch: once the KAS payment is on Kaspa L1, replace the payment
+     * request (QR, deposit address, countdown, txid fallback) with a confirmed state. Backend status is untouched.
+     */
+    function renderKasReceived(s, v, f) {
+      var oneOutputUsdc = s.rail === "base:usdc" && f === BigInt(0);
+      var received = kasReceivedOnL1(s);
+      if (received) sc.kasSeen = true;
+      var show = oneOutputUsdc && (received || (sc.kasSeen && v.terminal) || (v.status === "finished" && received));
+      if (!show) {
+        setHidden(kasRecvCard, true);
+        setHidden(scTopCard, false);
+        setHidden(scSetupCard, false);
+        return false;
+      }
+      var asset = STABLE_RAILS[s.rail].asset;
+      var tone = "", icon = "\u2713", pill = "", spinning = true;
+      if (v.status === "finished") {
+        krTitle.textContent = asset + " settled";
+        krSub.textContent = "The merchant received exactly $" + price.amount + " " + asset + " on Base. Your payment is complete.";
+        pill = asset + " settled on Base"; tone = "ok"; spinning = false;
+      } else if (v.status === "failed" || v.status === "refunded") {
+        krTitle.textContent = v.status === "refunded" ? "Payment refunded to you" : "Settlement failed";
+        krSub.textContent = v.detail + (s.error_message ? " (" + clip(String(s.error_message), 160) + ")" : "");
+        pill = v.title; tone = v.status === "failed" ? "bad" : "warn"; icon = "!"; spinning = false;
+      } else if (v.status === "expired") {
+        krTitle.textContent = v.title;
+        krSub.textContent = v.detail;
+        pill = v.title; tone = "warn"; icon = "!"; spinning = false;
+      } else {
+        krTitle.textContent = KAS_RECEIVED_TITLE;
+        if (v.hold) {
+          krSub.textContent = "Your KAS payment is confirmed on-chain. " + v.detail + " You can safely close this window.";
+          pill = "Background settlement: payment under review"; tone = "hold";
+        } else {
+          krSub.textContent = KAS_RECEIVED_SUB;
+          pill = "Background settlement: " + (v.status === "exchanging" ? "Converting to " + asset : v.status === "sending" ? "Sending " + asset + " to merchant" : "Confirming on Kaspa");
+        }
+      }
+      krIcon.textContent = icon;
+      krIcon.className = "krecv-ic" + (tone === "bad" ? " bad" : tone === "warn" ? " warn" : "");
+      krPill.className = "krecv-pill" + (tone ? " " + tone : "");
+      krPillText.textContent = pill;
+      setHidden(krSpin, !spinning);
+      var kas = typeof s.buyer_kas_txid === "string" && /^[0-9a-f]{64}$/i.test(s.buyer_kas_txid) ? s.buyer_kas_txid.toLowerCase() : "";
+      if (kas) { krKasLink.setAttribute("href", kaspaTxUrl(kas)); krKasHex.textContent = kas; }
+      setHidden(krKasRow, !kas);
+      var base = v.status === "finished" && typeof s.merchant_stablecoin_tx_hash === "string" && /^(0x)?[0-9a-f]{64}$/i.test(s.merchant_stablecoin_tx_hash) ? s.merchant_stablecoin_tx_hash : "";
+      if (base) { krBaseLink.setAttribute("href", baseTxUrl(base)); krBaseHex.textContent = base.toLowerCase().indexOf("0x") === 0 ? base.toLowerCase() : "0x" + base.toLowerCase(); }
+      setHidden(krBaseRow, !base);
+      kasRecvCard.setAttribute("data-state", v.status === "finished" ? "settled" : v.terminal ? "closed" : "received");
+      setHidden(kasRecvCard, false);
+      // Leave the payment-request view: no QR, deposit address, countdown or txid fallback, so the buyer never pays twice.
+      setHidden(scTopCard, true);
+      setHidden(scSetupCard, true);
+      setHidden(scFees.el, true);
+      setHidden(breakdownCard, true);
+      setHidden(scQrWrap, true);
+      setHidden(scPayCard, true);
+      setHidden(scStatusCard, true);
+      setHidden(railCard, true);
+      // Keep the confirmed view uncluttered; the settlement hashes return once USDC has settled.
+      setHidden(hashCard, v.status !== "finished");
+      if (sc.tick) { clearInterval(sc.tick); sc.tick = null; }
+      return true;
+    }
     function applyStable(s) {
       sc.settlement = s;
       var x = sompiOf(s.swap_input_sompi), f = sompiOf(s.protocol_fee_sompi), t = sompiOf(s.total_buyer_sompi);
@@ -2180,11 +2294,12 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
         scQrWrap.setAttribute("hidden", "hidden");
       }
       if (!s.buyer_kas_txid && !v.terminal) scPayCard.removeAttribute("hidden"); else scPayCard.setAttribute("hidden", "hidden");
+      var kasView = renderKasReceived(s, v, f);
       if (sc.sim) scSimBtn.removeAttribute("hidden"); else scSimBtn.setAttribute("hidden", "hidden");
       if (v.terminal) {
         if (sc.poll) { clearInterval(sc.poll); sc.poll = null; }
         if (v.status === "finished") {
-          scSet("Settled: the merchant received exactly $" + price.amount + " " + STABLE_RAILS[s.rail].asset + " (" + (sc.sim ? "sandbox simulation" : NET_SHORT) + ").", "ok");
+          if (!kasView) scSet("Settled: the merchant received exactly $" + price.amount + " " + STABLE_RAILS[s.rail].asset + " (" + (sc.sim ? "sandbox simulation" : NET_SHORT) + ").", "ok");
           var detail = { settlement_id: s.id, session_id: s.session_id, rail: s.rail, buyer_kas_txid: s.buyer_kas_txid, swap_tx_hash: s.swap_tx_hash, merchant_stablecoin_tx_hash: s.merchant_stablecoin_tx_hash };
           if (sc.sim) detail.sandbox = true;
           try { window.dispatchEvent(new CustomEvent(STABLE_EVENT, { detail: detail })); } catch (e) { /* ignore */ }
