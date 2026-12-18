@@ -1309,19 +1309,33 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
     var uriCopy = h("button", { className: "link", type: "button", text: "Copy link", "aria-label": "Copy kaspa: payment link", onclick: function () { if (st.payUri) copyText(st.payUri, uriCopy); } });
     var walletNote = h("div", { className: "sub", "data-kasgate-wallet-note": "" });
     var walletMsg = h("div", { className: "msg", role: "status", "aria-live": "polite", "data-kasgate-wallet-msg": "" });
+    var directExactKas = "";
+    var directKasAmt = h("span", { className: "vw", "data-kasgate-direct-kas": "" });
+    var directKasCopy = copyBtn("Copy exact KAS amount", function () { return directExactKas; });
+    var directAddrCopy = copyBtn("Copy " + NET_TAG + "deposit address", function () { return st.session && st.session.deposit_address ? st.session.deposit_address : ""; });
+    var directPayRows = h("div", { "data-kasgate-direct-pay-rows": "" }, [
+      h("div", { className: "row" }, [h("span", { className: "kw", text: "Exact KAS amount to send" }), h("span", { className: "amt-act" }, [directKasAmt, directKasCopy])]),
+      h("div", { className: "row" }, [h("span", { className: "kw", text: "Deposit address" }), directAddrCopy])
+    ]);
     var walletHelp = h("div", { className: "sub", hidden: "hidden", "data-kasgate-wallet-help": "",
-      text: "Opens wallets that support kaspa: links (like Kaspium). On Tangem or another wallet, scan the QR or copy the address and exact amount below." });
+      text: "\"Open in Kaspa wallet\" opens wallets that support kaspa: links (like Kaspium) with the amount filled in." });
     var walletCard = h("div", { className: "card", hidden: "hidden", "data-kasgate-wallets": "" }, [
       h("div", { className: "head" }, [h("strong", { text: "Pay from any Kaspa wallet" }), uriCopy]),
       walletNote,
       qrBox,
+      directPayRows,
       h("div", { className: "stack" }, [kaswareBtn, uriLink]),
       walletHelp,
       walletMsg,
       consentLine()
     ]);
     function kaswareReady() { return !!(window.kasware && typeof window.kasware.sendKaspa === "function"); }
+    // Deep link / "Copy link": kaspa:<address>?amount=<exact KAS> pre-fills the amount when a wallet opens it directly.
     function paymentUri(addr, sompi) { return addr.toLowerCase() + "?amount=" + sompiToKas(sompi); }
+    // QR payload: the plain lowercase kaspa:/kaspatest: address only. Some wallet QR scanners (Tangem) reject
+    // the "?amount=" query as unrecognized, while a plain address scans in every Kaspa wallet.
+    function qrPayload(addr) { return String(addr).toLowerCase(); }
+    var QR_SCAN_HELP = "Scan the address with Tangem, Kaspium, or any Kaspa wallet, then enter or copy the exact KAS amount below.";
     function drawQrInto(box, text) {
       while (box.firstChild) box.removeChild(box.firstChild);
       try {
@@ -1345,13 +1359,15 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
       var amt = sompiOf(s.quoted_sompi);
       if (amt === null || amt <= BigInt(0) || !kasTestAddr(s.deposit_address) || s.status !== "pending") { walletCard.setAttribute("hidden", "hidden"); return; }
       st.payUri = paymentUri(s.deposit_address, amt);
-      drawQr(st.payUri);
+      drawQr(qrPayload(s.deposit_address));
+      directExactKas = sompiToKas(amt);
+      directKasAmt.textContent = directExactKas + " KAS";
       var live = st.mode === "live";
       if (live) {
         uriLink.setAttribute("href", st.payUri);
         uriLink.removeAttribute("hidden");
         walletHelp.removeAttribute("hidden");
-        walletNote.textContent = "Scan with Kaspium, Kaspa NG, Tangem or any Kaspa wallet, or open it on this device. The exact amount is filled in for you.";
+        walletNote.textContent = QR_SCAN_HELP;
       } else {
         uriLink.setAttribute("hidden", "hidden");
         walletHelp.setAttribute("hidden", "hidden");
@@ -1475,7 +1491,7 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
     var o1Copy = copyBtn("Copy swap deposit address", function () { return sc.settlement ? sc.settlement.swap_deposit_address : ""; });
     var scQrBox = h("div", { className: "qr", "data-kasgate-stable-qr": "" });
     var scUriLink = h("a", { className: "btn primary", href: "#", "data-kasgate-stable-open-wallet": "", text: "Open in Kaspa wallet" });
-    var scQrHelp = h("div", { className: "sub", "data-kasgate-stable-qr-help": "", text: "Scan with Tangem, Kaspium, or any Kaspa wallet \u2014 or copy the address and exact amount below." });
+    var scQrHelp = h("div", { className: "sub", "data-kasgate-stable-qr-help": "", text: QR_SCAN_HELP });
     var scQrWrap = h("div", { className: "out", hidden: "hidden", "data-kasgate-stable-qr-card": "" }, [
       scQrHelp,
       scQrBox,
@@ -2156,7 +2172,7 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
       renderHashes(s);
       if (!s.buyer_kas_txid && !v.terminal && f === BigInt(0) && kasTestAddr(s.swap_deposit_address)) {
         var scUri = paymentUri(s.swap_deposit_address, x);
-        drawQrInto(scQrBox, scUri);
+        drawQrInto(scQrBox, qrPayload(s.swap_deposit_address));
         if (sc.sim) { scUriLink.setAttribute("hidden", "hidden"); }
         else { scUriLink.setAttribute("href", scUri); scUriLink.removeAttribute("hidden"); }
         scQrWrap.removeAttribute("hidden");
