@@ -7,6 +7,9 @@ from typing import Any, Final
 from app.swap.types import SwapOrderStatus, SwapQuoteError
 
 MAX_ERROR_CHARS: Final = 200
+# Upper bound of a provider's opaque fixed-rate quote token (rateId). Live providers return tokens well over the
+# 128-char default for other provider strings, so quote tokens get their own, wider bound.
+MAX_RATE_ID_CHARS: Final = 1024
 # Provider status -> router status (unknown statuses fail closed in the caller).
 PROVIDER_STATUS_MAP: Final[dict[str, SwapOrderStatus]] = {
     "new": SwapOrderStatus.WAITING,

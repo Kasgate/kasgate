@@ -23,6 +23,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 from app.swap.http_common import (
+    MAX_RATE_ID_CHARS,
     map_status,
     optional_decimal,
     optional_hash,
@@ -161,7 +162,7 @@ class ChangellyV2Provider:
             rail=rail,
             merchant_payout_usd=merchant_payout_usd,
             swap_input_sompi=kas_to_sompi_ceil(positive_decimal(entry.get("amountFrom"), "amountFrom")),
-            rate_id=required_str(entry, "id"),
+            rate_id=required_str(entry, "id", max_length=MAX_RATE_ID_CHARS),
             valid_until=parse_time(entry.get("expiredAt"), now + DEFAULT_QUOTE_TTL),
             min_amount_kas=optional_decimal(entry.get("minFrom"), "minFrom", Decimal(0)),
             max_amount_kas=optional_decimal(entry.get("maxFrom"), "maxFrom", NO_MAX_KAS),

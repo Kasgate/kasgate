@@ -18,6 +18,7 @@ from typing import Any, Final
 import httpx
 
 from app.swap.http_common import (
+    MAX_RATE_ID_CHARS,
     map_status,
     optional_decimal,
     optional_hash,
@@ -133,7 +134,7 @@ class ChangeNowV2Provider:
             rail=rail,
             merchant_payout_usd=merchant_payout_usd,
             swap_input_sompi=kas_to_sompi_ceil(from_amount),
-            rate_id=required_str(estimate, "rateId"),
+            rate_id=required_str(estimate, "rateId", max_length=MAX_RATE_ID_CHARS),
             valid_until=parse_time(estimate.get("validUntil"), now + DEFAULT_QUOTE_TTL),
             min_amount_kas=optional_decimal(bounds.get("minAmount"), "minAmount", Decimal(0)),
             max_amount_kas=optional_decimal(bounds.get("maxAmount"), "maxAmount", NO_MAX_KAS),
