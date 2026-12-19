@@ -918,7 +918,8 @@ async def test_end_to_end_three_hash_settlement(
     session_id = await _order(sessionmaker, merchant_id, "10.00")
 
     config = await client.get("/v1/pay/stablecoin/config")
-    assert config.json()["rails"] == ["base:usdc", "bnb:usdt", "solana:usdt"] and config.json()["provider_mode"] == "mock"
+    assert config.json()["rails"] == ["base:usdc", "bnb:usdt", "solana:usdt"]
+    assert config.json()["provider_mode"] == "mock"
     quote = await client.post(
         "/v1/pay/stablecoin/quote", json={"settlement_rail": "base:usdc", "merchant_payout_usd": "10.00"}, headers=auth
     )
