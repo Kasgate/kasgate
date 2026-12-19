@@ -6,9 +6,10 @@ import { CodeBlock } from "@/components/code-block";
 import { GATEWAY_PUBLIC_URL } from "@/lib/config";
 
 export const metadata: Metadata = {
-  title: "GateKeeper (Testnet)",
-  description:
-    "Developer guide for GateKeeper on Kaspa testnet-10: paid L1 intelligence API, smart router, public health feed, spend caps, and MCP setup.",
+  title: IS_TESTNET ? "GateKeeper (Testnet)" : "GateKeeper (Mainnet Beta)",
+  description: IS_TESTNET
+    ? "Developer guide for GateKeeper on Kaspa testnet-10: paid L1 intelligence API, smart router, public health feed, spend caps, and MCP setup."
+    : "Developer guide for GateKeeper on Kaspa mainnet: paid L1 intelligence API, smart router, public health feed, spend caps, and MCP setup.",
 };
 
 const HEALTH_SAMPLE = `{

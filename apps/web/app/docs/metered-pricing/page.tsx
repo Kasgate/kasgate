@@ -3,8 +3,10 @@ import type { Metadata } from "next";
 import Link from "next/link";
 
 export const metadata: Metadata = {
-  title: "Metered pricing (Testnet)",
-  description: "Charge for what each call actually uses, up to a maximum you set. Kaspa testnet-10.",
+  title: IS_TESTNET ? "Metered pricing (Testnet)" : "Metered pricing (Mainnet Beta)",
+  description: IS_TESTNET
+    ? "Charge for what each call actually uses, up to a maximum you set. Kaspa testnet-10."
+    : "Charge for what each call actually uses, up to a maximum you set. Kaspa mainnet.",
 };
 
 export default function MeteredPricingDocsPage() {

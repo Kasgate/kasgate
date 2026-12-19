@@ -5,8 +5,10 @@ import Link from "next/link";
 import { CodeBlock } from "@/components/code-block";
 
 export const metadata: Metadata = {
-  title: "Seller reputation (Testnet)",
-  description: "How a KasGate seller's reputation score is earned, and how buyers filter endpoints by it. Kaspa testnet-10.",
+  title: IS_TESTNET ? "Seller reputation (Testnet)" : "Seller reputation (Mainnet Beta)",
+  description: IS_TESTNET
+    ? "How a KasGate seller's reputation score is earned, and how buyers filter endpoints by it. Kaspa testnet-10."
+    : "How a KasGate seller's reputation score is earned, and how buyers filter endpoints by it. Kaspa mainnet.",
 };
 
 const PY_SNIPPET = `found = await client.discover("https://gw-kasgate.dagvault.io", query="weather", min_score=60)`;
