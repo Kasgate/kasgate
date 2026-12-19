@@ -308,7 +308,10 @@ async def test_coming_soon_rails_are_refused_for_new_sessions(
         assert response.status_code == 422, response.text
         body = response.json()
         assert body["error"] == "unsupported_rail"
-        expected = f"{asset.lower()}:{chain.lower()} is coming soon; use kas:kaspa (Direct KAS), usdc:base, usdt:bnb, or usdt:solana"
+        expected = (
+            f"{asset.lower()}:{chain.lower()} is coming soon; "
+            "use kas:kaspa (Direct KAS), usdc:base, usdt:bnb, or usdt:solana"
+        )
         assert body["message"] == expected
 
 
@@ -350,7 +353,10 @@ async def test_kusdt_on_kaspa_is_refused_as_coming_soon(pay: PayHarness, asset: 
     assert response.status_code == 422, response.text
     assert response.json() == {
         "error": "unsupported_rail",
-        "message": "kusdt:kaspa (kUSDT on Kaspa L1) is coming soon; use kas:kaspa (Direct KAS), usdc:base, usdt:bnb, or usdt:solana",
+        "message": (
+            "kusdt:kaspa (kUSDT on Kaspa L1) is coming soon; "
+            "use kas:kaspa (Direct KAS), usdc:base, usdt:bnb, or usdt:solana"
+        ),
     }
 
 
@@ -557,7 +563,8 @@ async def test_stablecoin_sessions_are_never_custodial(
         "/v1/pay/sessions",
         json=session_body(settlement_asset=asset, settlement_chain=chain, settlement_address=address),
     )
-    expected = (401, "merchant_auth_required") if (asset, chain) in {("USDC", "base"), ("USDT", "bnb"), ("USDT", "solana"), ("USDT", "trc20")} else None
+    live_rails = {("USDC", "base"), ("USDT", "bnb"), ("USDT", "solana"), ("USDT", "trc20")}
+    expected = (401, "merchant_auth_required") if (asset, chain) in live_rails else None
     assert (live.status_code, live.json()["error"]) == (expected or (422, "stablecoin_rail_not_live"))
 
 
