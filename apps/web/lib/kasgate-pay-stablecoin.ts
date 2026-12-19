@@ -7,7 +7,7 @@
  * Output 2 (the protocol fee max(0.75%, 0.2 KAS) to the KasGate treasury; no Output 2 at 0%). The merchant receives exactly the invoice
  * amount S in USDC (Base) or USDT (TRC20). KasGate never holds either output.
  */
-import { isEvmAddress, isKaspaAddressForNetwork, isTronAddress, isValidSessionId, KASGATE_PAY_NETWORK, type Check } from "./kasgate-pay";
+import { isEvmAddress, isKaspaAddressForNetwork, isSolanaAddress, isTronAddress, isValidSessionId, KASGATE_PAY_NETWORK, type Check } from "./kasgate-pay";
 import type { KaspaNetwork } from "./types";
 
 const SC_IS_MAINNET = KASGATE_PAY_NETWORK === "kaspa:mainnet";
@@ -41,8 +41,8 @@ export interface BetaCaps {
 }
 
 /** Gateway StablecoinRailName. */
-export type StablecoinRailName = "base:usdc" | "tron:usdt";
-export const STABLECOIN_RAIL_NAMES: readonly StablecoinRailName[] = ["base:usdc", "tron:usdt"];
+export type StablecoinRailName = "base:usdc" | "bnb:usdt" | "solana:usdt" | "tron:usdt";
+export const STABLECOIN_RAIL_NAMES: readonly StablecoinRailName[] = ["base:usdc", "bnb:usdt", "solana:usdt", "tron:usdt"];
 /** Checkout rail selector: Direct KAS (the regular KAS checkout) or one of the two stablecoin rails. */
 export type CheckoutRailId = "direct:kas" | StablecoinRailName;
 
@@ -60,6 +60,8 @@ export interface CheckoutRail {
 export const CHECKOUT_RAILS: readonly CheckoutRail[] = [
   { id: "direct:kas", label: "Direct KAS", short: "KAS", asset: "KAS", chain: SC_NET_NAME, stablecoin: false, payoutHint: SC_HRP + ":… address" },
   { id: "base:usdc", label: "USDC on Base", short: "USDC", asset: "USDC", chain: "Base", stablecoin: true, payoutHint: "0x followed by 40 hex characters" },
+  { id: "bnb:usdt", label: "USDT on BNB Smart Chain", short: "USDT", asset: "USDT", chain: "BNB Smart Chain", stablecoin: true, payoutHint: "0x followed by 40 hex characters" },
+  { id: "solana:usdt", label: "USDT on Solana", short: "USDT", asset: "USDT", chain: "Solana", stablecoin: true, payoutHint: "base58 public key, 32 to 44 characters" },
   { id: "tron:usdt", label: "USDT on TRC20 (retired)", short: "USDT", asset: "USDT", chain: "TRON (TRC20)", stablecoin: true, payoutHint: "34-character Base58Check T… address" },
 ];
 
@@ -68,15 +70,13 @@ export const SELECTABLE_CHECKOUT_RAILS: readonly CheckoutRail[] = CHECKOUT_RAILS
 
 /** Mainnet Beta coming-soon stablecoin rails: displayed in the dashboard selector, always disabled and never selectable. */
 export interface ComingSoonCheckoutRail {
-  id: "bnb:usdt" | "base:usdt" | "solana:usdt";
+  id: "base:usdt";
   label: string;
   asset: "USDC" | "USDT";
   chain: string;
 }
 export const COMING_SOON_CHECKOUT_RAILS: readonly ComingSoonCheckoutRail[] = [
-  { id: "bnb:usdt", label: "USDT on BNB Smart Chain", asset: "USDT", chain: "BNB Smart Chain" },
   { id: "base:usdt", label: "USDT on Base", asset: "USDT", chain: "Base" },
-  { id: "solana:usdt", label: "USDT on Solana", asset: "USDT", chain: "Solana" },
 ];
 
 export function isStablecoinRail(value: unknown): value is StablecoinRailName {
@@ -266,10 +266,15 @@ export function validatePayoutAddress(rail: StablecoinRailName, input: unknown):
   if (typeof input !== "string" || input.trim() === "") return fail("The merchant payout address is required.");
   if (input.trim() !== input) return fail("The payout address must not carry surrounding whitespace.");
   if (input.length > 128) return fail("The payout address is too long.");
-  if (rail === "base:usdc") {
-    if (!/^0x[0-9a-fA-F]{40}$/.test(input)) return fail("A USDC on Base payout address is 0x followed by 40 hex characters.");
+  if (rail === "base:usdc" || rail === "bnb:usdt") {
+    const label = rail === "base:usdc" ? "USDC on Base" : "USDT on BNB Smart Chain";
+    if (!/^0x[0-9a-fA-F]{40}$/.test(input)) return fail("A " + label + " payout address is 0x followed by 40 hex characters.");
     if (/^0x0{40}$/i.test(input)) return fail("The zero address can never receive a payout.");
     if (!isEvmAddress(input)) return fail("EIP-55 checksum does not match. Paste the address exactly as your wallet shows it.");
+    return ok(input);
+  }
+  if (rail === "solana:usdt") {
+    if (!isSolanaAddress(input)) return fail("A USDT on Solana payout address is a 32-byte Base58 Solana public key (32 to 44 characters).");
     return ok(input);
   }
   if (input.length !== 34 || !input.startsWith("T") || !isTronAddress(input)) return fail("A USDT on TRC20 payout address is a 34-character Base58Check T… address with a valid checksum.");

@@ -17,28 +17,43 @@ from dataclasses import dataclass
 from typing import ClassVar, Final
 
 from app.settlement_verifier._common import MAX_UINT64, MAX_UINT256, SettlementVerificationError, strict_int
-from app.settlement_verifier.evm_base import BASE_USDC_CONTRACT, BASE_USDC_RAIL
+from app.settlement_verifier.evm_base import BASE_USDC_CONTRACT, BASE_USDC_RAIL, BNB_USDT_CONTRACT, BNB_USDT_RAIL
 from app.settlement_verifier.interface import (
     DEFAULT_MIN_CONFIRMATIONS,
     MAX_CONFIRMATIONS,
     DestinationArrivalProof,
 )
+from app.settlement_verifier.solana_spl import SOLANA_USDT_MINT, SOLANA_USDT_RAIL
 from app.settlement_verifier.tron_trc20 import TRON_USDT_CONTRACT, TRON_USDT_RAIL
+from app.swap.addresses import base58_decode
 
 MOCK_RAIL: Final = "mock"
 MOCK_TOKEN_CONTRACT: Final = "mock-usdc"  # noqa: S105 - a label, not a secret
-FORBIDDEN_RAILS: Final = frozenset({BASE_USDC_RAIL, TRON_USDT_RAIL})
-FORBIDDEN_TOKEN_CONTRACTS: Final = frozenset({BASE_USDC_CONTRACT.lower(), TRON_USDT_CONTRACT.lower()})
+FORBIDDEN_RAILS: Final = frozenset({BASE_USDC_RAIL, BNB_USDT_RAIL, SOLANA_USDT_RAIL, TRON_USDT_RAIL})
+FORBIDDEN_TOKEN_CONTRACTS: Final = frozenset(
+    {BASE_USDC_CONTRACT.lower(), BNB_USDT_CONTRACT.lower(), SOLANA_USDT_MINT.lower(), TRON_USDT_CONTRACT.lower()}
+)
 _TX_HASH_RE: Final = re.compile(r"^(?:0[xX])?([0-9a-fA-F]{64})$")
 _EVM_RE: Final = re.compile(r"^0x[0-9a-fA-F]{40}$")
 
 
 def _normalize_tx(value: object) -> str:
-    """64 lowercase hex characters; a leading ``0x`` is accepted and stripped (so both spellings match)."""
-    match = _TX_HASH_RE.fullmatch(value) if isinstance(value, str) else None
-    if match is None:
-        raise SettlementVerificationError("invalid_tx_hash", "a mock tx hash is 64 hex characters (0x optional)")
-    return match.group(1).lower()
+    """64 lowercase hex characters (0x stripped) or a case-sensitive 64-byte Base58 Solana signature."""
+    if not isinstance(value, str) or not value or value != value.strip():
+        raise SettlementVerificationError("invalid_tx_hash", "a mock tx hash must be 64 hex chars or 64-byte Base58")
+    match = _TX_HASH_RE.fullmatch(value)
+    if match is not None:
+        return match.group(1).lower()
+    if 64 <= len(value) <= 100:
+        try:
+            decoded = base58_decode(value)
+        except ValueError:
+            decoded = b""
+        if len(decoded) == 64 and decoded != b"\x00" * 64:
+            return value
+    raise SettlementVerificationError(
+        "invalid_tx_hash", "a mock tx hash is 64 hex characters (0x optional) or 64-byte Base58"
+    )
 
 
 def _normalize_address(value: object, field: str) -> str:

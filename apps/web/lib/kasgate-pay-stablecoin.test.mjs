@@ -89,9 +89,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // ---------------------------------------------------------------- library
 
 test("rails: Direct KAS and USDC on Base are selectable; the retired tron:usdt stays readable", () => {
-  assert.deepEqual(CHECKOUT_RAILS.map((r) => r.id), ["direct:kas", "base:usdc", "tron:usdt"]);
-  assert.deepEqual(SELECTABLE_CHECKOUT_RAILS.map((r) => r.id), ["direct:kas", "base:usdc"]);
-  assert.deepEqual(SELECTABLE_CHECKOUT_RAILS.map((r) => r.label), ["Direct KAS", "USDC on Base"]);
+  assert.deepEqual(CHECKOUT_RAILS.map((r) => r.id), ["direct:kas", "base:usdc", "bnb:usdt", "solana:usdt", "tron:usdt"]);
+  assert.deepEqual(SELECTABLE_CHECKOUT_RAILS.map((r) => r.id), ["direct:kas", "base:usdc", "bnb:usdt", "solana:usdt"]);
+  assert.deepEqual(SELECTABLE_CHECKOUT_RAILS.map((r) => r.label), ["Direct KAS", "USDC on Base", "USDT on BNB Smart Chain", "USDT on Solana"]);
+  assert.equal(validatePayoutAddress("bnb:usdt", EVM).ok, true);
+  assert.equal(validatePayoutAddress("solana:usdt", getRail("usdt:solana").sampleAddress).ok, true);
+  assert.equal(validatePayoutAddress("solana:usdt", EVM).ok, false);
   assert.ok(isCheckoutRailId("tron:usdt") && !isCheckoutRailId("usdt:trc20") && !isCheckoutRailId("solana:usdc"));
 });
 
@@ -459,7 +462,7 @@ const railBtn = (root, id) => findAll(root, (n) => n.getAttribute("data-kasgate-
 
 test("auto.js: helper parity with the library (lifecycle, refund address, fee, settlement checks)", () => {
   const { api } = loadAutoJs(() => [404, {}]);
-  assert.deepEqual([...api.stablecoinRails], ["direct:kas", "base:usdc"]);
+  assert.deepEqual([...api.stablecoinRails], ["direct:kas", "base:usdc", "bnb:usdt", "solana:usdt"]);
   for (const s of SWAP_STATUSES) for (const raw of [s, "verifying", "hold", null]) {
     const a = api.describeSwap(s, raw);
     const b = describeSwapStatus(s, raw);

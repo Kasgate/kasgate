@@ -15,12 +15,23 @@ KAS_QUANTUM: Final = Decimal("0.00000001")
 
 class StablecoinRail(StrEnum):
     BASE_USDC = "base:usdc"
+    BNB_USDT = "bnb:usdt"
+    SOLANA_USDT = "solana:usdt"
     TRON_USDT = "tron:usdt"
 
 
-# Priority order: USDC on Base is the only stablecoin rail offered at launch.
-RAIL_PRIORITY: Final[tuple[StablecoinRail, ...]] = (StablecoinRail.BASE_USDC, StablecoinRail.TRON_USDT)
-ACTIVE_RAILS: Final[tuple[StablecoinRail, ...]] = (StablecoinRail.BASE_USDC,)
+# Priority order: USDC on Base, USDT on BNB Smart Chain, and USDT on Solana are live for Mainnet Beta.
+RAIL_PRIORITY: Final[tuple[StablecoinRail, ...]] = (
+    StablecoinRail.BASE_USDC,
+    StablecoinRail.BNB_USDT,
+    StablecoinRail.SOLANA_USDT,
+    StablecoinRail.TRON_USDT,
+)
+ACTIVE_RAILS: Final[tuple[StablecoinRail, ...]] = (
+    StablecoinRail.BASE_USDC,
+    StablecoinRail.BNB_USDT,
+    StablecoinRail.SOLANA_USDT,
+)
 # Rails offered for NEW quotes and settlements (config lists these). tron:usdt (USDT on TRC20) is retired at
 # launch; existing tron:usdt settlements stay readable and keep syncing.
 

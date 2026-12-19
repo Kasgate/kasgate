@@ -57,17 +57,17 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
   var STABLE_RAILS = {
     "direct:kas": { label: "Direct KAS", sub: "Standard KAS checkout", asset: "KAS", chain: NET_NAME, stable: false },
     "base:usdc": { label: "USDC on Base", sub: "Merchant gets USDC", asset: "USDC", chain: "Base", stable: true, payoutRail: "usdc:base" },
+    "bnb:usdt": { label: "USDT on BNB Chain", sub: "Merchant gets USDT", asset: "USDT", chain: "BNB Smart Chain", stable: true, payoutRail: "usdt:bnb" },
+    "solana:usdt": { label: "USDT on Solana", sub: "Merchant gets USDT", asset: "USDT", chain: "Solana", stable: true, payoutRail: "usdt:solana" },
     "tron:usdt": { label: "USDT on TRC20", sub: "Merchant gets USDT", asset: "USDT", chain: "TRON (TRC20)", stable: true, payoutRail: "usdt:trc20" }
   };
   // tron:usdt (USDT on TRC20) is retired: Direct KAS and USDC on Base are offered.
-  var STABLE_ORDER = ["direct:kas", "base:usdc"];
+  var STABLE_ORDER = ["direct:kas", "base:usdc", "bnb:usdt", "solana:usdt"];
   // Mainnet Beta: USDT on BNB, Base and Solana are shown as disabled "Coming soon" options (USDC on Solana is removed).
   var COMING_SOON_RAILS = [
-    { id: "bnb:usdt", label: "USDT on BNB Chain" },
-    { id: "base:usdt", label: "USDT on Base" },
-    { id: "solana:usdt", label: "USDT on Solana" }
+    { id: "base:usdt", label: "USDT on Base" }
   ];
-  var COMING_SOON_SETTLEMENTS = ["usdt:bnb", "usdt:base", "usdt:solana"];
+  var COMING_SOON_SETTLEMENTS = ["usdt:base"];
   var COMING_SOON_TEXT = "Coming soon";
   // Rail ids are matched case- and whitespace-insensitively (" USDT:BNB " is usdt:bnb), so a coming-soon rail is never missed.
   function railNorm(id) { return typeof id === "string" ? id.trim().toLowerCase() : id; }
@@ -299,7 +299,7 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
     return { items: out, cents: total };
   }
   function isRefundAddress(v) {
-    return typeof v === "string" && (validateAddress("kas:kaspa", v) || validateAddress("usdc:base", v));
+    return typeof v === "string" && (validateAddress("kas:kaspa", v) || validateAddress("usdc:base", v) || validateAddress("usdt:solana", v));
   }
   /** "MM:SS" countdown (minutes capped at 99). */
   function formatCountdown(seconds) {
@@ -651,7 +651,7 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
     mode: IS_MAINNET ? "mainnet" : "testnet",
     apiBase: resolveApiBase(),
     stablecoinEndpoint: "",
-    payouts: { "base:usdc": "", "tron:usdt": "" }
+    payouts: { "base:usdc": "", "bnb:usdt": "", "solana:usdt": "", "tron:usdt": "" }
   };
   /**
    * Stablecoin settlement endpoint. The gateway's /v1/pay/stablecoin/* routes are merchant-authenticated, so the browser
@@ -682,6 +682,8 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
   }
   var NO_STABLE_ENDPOINT = "This merchant hasn't connected stablecoin settlement. Pay with Direct KAS.";
   config.payouts["base:usdc"] = (attr("data-usdc-base-address") || "").trim();
+  config.payouts["bnb:usdt"] = (attr("data-usdt-bnb-address") || "").trim();
+  config.payouts["solana:usdt"] = (attr("data-usdt-solana-address") || "").trim();
   config.payouts["tron:usdt"] = (attr("data-usdt-trc20-address") || "").trim();
   config.merchantId = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(attr("data-merchant-id") || "") ? attr("data-merchant-id") : merchantIdFrom(config.merchant);
   // Page-wide order metadata from the script tag; per-element data-* attributes take precedence (validated per checkout).
@@ -2472,7 +2474,7 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
     renderFeeTitle();
     if (railComingSoon) {
       kasEl.textContent = "Checkout unavailable";
-      setStatus((railId === "kusdt:kaspa" ? "kUSDT on Kaspa L1" : rail.label) + " is coming soon. This merchant must use Direct KAS or USDC on Base.", "err");
+      setStatus((railId === "kusdt:kaspa" ? "kUSDT on Kaspa L1" : rail.label) + " is coming soon. This merchant must use Direct KAS, USDC on Base, USDT on BNB, or USDT on Solana.", "err");
       depositEl.textContent = "\u2014";
       railCard.setAttribute("hidden", "hidden");
       return { close: closeCheckout };

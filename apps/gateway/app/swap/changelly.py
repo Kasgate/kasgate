@@ -45,6 +45,8 @@ from app.swap.types import (
 FROM_TICKER: Final = "kas"
 RAIL_TICKERS: Final[dict[StablecoinRail, str]] = {
     StablecoinRail.BASE_USDC: "usdcbase",
+    StablecoinRail.BNB_USDT: "usdtbsc",
+    StablecoinRail.SOLANA_USDT: "usdtsol",
     StablecoinRail.TRON_USDT: "usdtrx",
 }
 DEFAULT_TIMEOUT_SECONDS: Final = 10.0

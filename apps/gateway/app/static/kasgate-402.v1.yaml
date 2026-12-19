@@ -4652,6 +4652,8 @@ components:
             enum:
             - kas:kaspa
             - usdc:base
+            - usdt:bnb
+            - usdt:solana
       required:
       - network
       - sandbox_enabled

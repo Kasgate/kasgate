@@ -37,21 +37,32 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from app.config import Settings
 from app.settlement_verifier import (
     BASE_USDC_CONTRACT,
+    BASE_USDC_DECIMALS,
     BASE_USDC_RAIL,
+    BNB_USDT_CONTRACT,
+    BNB_USDT_DECIMALS,
+    BNB_USDT_RAIL,
     DEFAULT_MIN_CONFIRMATIONS,
+    DEFAULT_SOLANA_MIN_CONFIRMATIONS,
     MOCK_RAIL,
+    SOLANA_USDT_DECIMALS,
+    SOLANA_USDT_MINT,
+    SOLANA_USDT_RAIL,
     TRON_MAINNET_GENESIS_BLOCK_ID,
     TRON_USDT_CONTRACT,
+    TRON_USDT_DECIMALS,
     TRON_USDT_RAIL,
     BaseUsdcVerifier,
+    BnbUsdtVerifier,
     DestinationArrivalProof,
     DestinationVerifier,
     HttpxJsonRpcTransport,
     HttpxTronTransport,
     MockDestinationVerifier,
     SettlementVerificationError,
+    SolanaUsdtVerifier,
     TronUsdtVerifier,
-    usdc_decimal_to_atomic,
+    decimal_to_atomic,
 )
 from app.settlement_verifier.mock import MOCK_TOKEN_CONTRACT
 from app.swap.binding import MalformedPayoutHashError, canonical_payout_hash
@@ -62,11 +73,21 @@ logger = logging.getLogger("kasgate.swap.destination")
 # Our rail -> the settlement_verifier rail label and token contract a live verifier must use.
 RAIL_VERIFIER_LABELS: Final[dict[StablecoinRail, str]] = {
     StablecoinRail.BASE_USDC: BASE_USDC_RAIL,
+    StablecoinRail.BNB_USDT: BNB_USDT_RAIL,
+    StablecoinRail.SOLANA_USDT: SOLANA_USDT_RAIL,
     StablecoinRail.TRON_USDT: TRON_USDT_RAIL,
 }
 RAIL_TOKEN_CONTRACTS: Final[dict[StablecoinRail, str]] = {
     StablecoinRail.BASE_USDC: BASE_USDC_CONTRACT,
+    StablecoinRail.BNB_USDT: BNB_USDT_CONTRACT,
+    StablecoinRail.SOLANA_USDT: SOLANA_USDT_MINT,
     StablecoinRail.TRON_USDT: TRON_USDT_CONTRACT,
+}
+RAIL_TOKEN_DECIMALS: Final[dict[StablecoinRail, int]] = {
+    StablecoinRail.BASE_USDC: BASE_USDC_DECIMALS,
+    StablecoinRail.BNB_USDT: BNB_USDT_DECIMALS,
+    StablecoinRail.SOLANA_USDT: SOLANA_USDT_DECIMALS,
+    StablecoinRail.TRON_USDT: TRON_USDT_DECIMALS,
 }
 DESTINATION_HTTP_TIMEOUT_SECONDS: Final = 15.0
 MAX_MIN_CONFIRMATIONS: Final = 10_000
@@ -132,15 +153,20 @@ class SettlementDestinationVerifier(Protocol):
     ) -> DestinationCheck: ...
 
 
-def normalize_payout_hash(value: str) -> str:
-    """Lower-case hex without a ``0x`` prefix (EVM hashes carry it, TRC20 ids do not; both name one transaction)."""
-    text = value.strip().lower()
-    return text[2:] if text.startswith("0x") else text
+def normalize_payout_hash(value: str, rail: StablecoinRail | None = None) -> str:
+    """Normalize a payout hash: EVM/Tron 64-hex hashes strip 0x and lower-case; Solana Base58 is exact."""
+    text = value.strip()
+    if rail is StablecoinRail.SOLANA_USDT:
+        return text
+    raw = text[2:] if text[:2] in ("0x", "0X") else text
+    if len(raw) == 64 and all(c in "0123456789abcdefABCDEF" for c in raw):
+        return raw.lower()
+    return text
 
 
 def _same_recipient(rail: StablecoinRail, stored: str, proven: str) -> bool:
-    """EVM addresses compare case-insensitively (EIP-55 is only a checksum); Tron Base58Check compares exactly."""
-    if rail is StablecoinRail.BASE_USDC:
+    """EVM addresses compare case-insensitively (EIP-55 is only a checksum); Base58 (Solana / Tron) compares exactly."""
+    if rail in (StablecoinRail.BASE_USDC, StablecoinRail.BNB_USDT):
         return stored.strip().lower() == proven.strip().lower()
     return stored.strip() == proven.strip()
 
@@ -164,6 +190,7 @@ class RailDestinationVerifier:
         *,
         token_contracts: Mapping[StablecoinRail, str],
         rail_labels: Mapping[StablecoinRail, str],
+        token_decimals: Mapping[StablecoinRail, int] | None = None,
         min_confirmations: Mapping[StablecoinRail, int] | None = None,
         http_client: httpx.AsyncClient | None = None,
     ) -> None:
@@ -173,6 +200,7 @@ class RailDestinationVerifier:
         self._verifiers = dict(verifiers)
         self._tokens = {rail: token.strip().lower() for rail, token in token_contracts.items()}
         self._labels = dict(rail_labels)
+        self._decimals = dict(RAIL_TOKEN_DECIMALS) if token_decimals is None else dict(token_decimals)
         self._min_confirmations = dict.fromkeys(StablecoinRail, DEFAULT_MIN_CONFIRMATIONS)
         if min_confirmations is not None:
             for rail, minimum in min_confirmations.items():
@@ -208,7 +236,7 @@ class RailDestinationVerifier:
         if verifier is None:
             return _pending(UNCONFIGURED)
         try:
-            expected = usdc_decimal_to_atomic(amount_usd, rounding="up")
+            expected = decimal_to_atomic(amount_usd, decimals=self._decimals[rail], rounding="up")
         except SettlementVerificationError as exc:
             return _rejected(exc.code)
         minimum = self._min_confirmations[rail]
@@ -242,7 +270,7 @@ class RailDestinationVerifier:
         # Defence in depth: the verifier said yes, so its proof must match the stored settlement field by field.
         if proof.rail != self._labels[rail]:
             return _rejected("wrong_rail", proof)
-        if normalize_payout_hash(proof.tx_hash) != normalize_payout_hash(tx_hash):
+        if normalize_payout_hash(proof.tx_hash, rail) != normalize_payout_hash(tx_hash, rail):
             return _rejected("tx_hash_mismatch", proof)
         if proof.token_contract.strip().lower() != self._tokens[rail]:
             return _rejected("wrong_token_contract", proof)
@@ -272,6 +300,7 @@ class Tn10MockDestinationVerifier(RailDestinationVerifier):
             dict.fromkeys(StablecoinRail, self.mock),
             token_contracts=dict.fromkeys(StablecoinRail, MOCK_TOKEN_CONTRACT),
             rail_labels=dict.fromkeys(StablecoinRail, MOCK_RAIL),
+            token_decimals=dict.fromkeys(StablecoinRail, BASE_USDC_DECIMALS),
         )
 
     def record_mock_payout(self, reported: SwapOrderResult) -> None:
@@ -282,7 +311,9 @@ class Tn10MockDestinationVerifier(RailDestinationVerifier):
             self.mock.register_arrival(
                 tx_hash=canonical_payout_hash(reported.rail, reported.merchant_stablecoin_tx_hash),
                 recipient=reported.payout_address,
-                amount_atomic=usdc_decimal_to_atomic(reported.expected_payout_amount, rounding="up"),
+                amount_atomic=decimal_to_atomic(
+                    reported.expected_payout_amount, decimals=self._decimals[reported.rail], rounding="up"
+                ),
                 confirmations=DEFAULT_MIN_CONFIRMATIONS,
             )
         except (SettlementVerificationError, MalformedPayoutHashError) as exc:
@@ -313,9 +344,13 @@ class DestinationEnv(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 
     base_rpc_url: str | None = Field(default=None, min_length=1, max_length=2048)
+    bnb_rpc_url: str | None = Field(default=None, min_length=1, max_length=2048)
+    solana_rpc_url: str | None = Field(default=None, min_length=1, max_length=2048)
     tron_api_url: str | None = Field(default=None, min_length=1, max_length=2048)
     tron_api_key: SecretStr | None = None
     base_min_confirmations: int = Field(default=DEFAULT_MIN_CONFIRMATIONS, ge=1, le=MAX_MIN_CONFIRMATIONS)
+    bnb_min_confirmations: int = Field(default=DEFAULT_MIN_CONFIRMATIONS, ge=1, le=MAX_MIN_CONFIRMATIONS)
+    solana_min_confirmations: int = Field(default=DEFAULT_SOLANA_MIN_CONFIRMATIONS, ge=1, le=MAX_MIN_CONFIRMATIONS)
     tron_min_confirmations: int = Field(default=DEFAULT_MIN_CONFIRMATIONS, ge=1, le=MAX_MIN_CONFIRMATIONS)
 
 
@@ -351,9 +386,13 @@ def destination_env(environ: Mapping[str, str] | None = None) -> DestinationEnv:
     key = env_text(env, "SWAP_DEST_TRON_API_KEY")
     return DestinationEnv(
         base_rpc_url=env_text(env, "SWAP_DEST_BASE_RPC_URL"),
+        bnb_rpc_url=env_text(env, "SWAP_DEST_BNB_RPC_URL") or env_text(env, "SWAP_DEST_BSC_RPC_URL"),
+        solana_rpc_url=env_text(env, "SWAP_DEST_SOLANA_RPC_URL"),
         tron_api_url=env_text(env, "SWAP_DEST_TRON_API_URL"),
         tron_api_key=None if key is None else SecretStr(key),
         base_min_confirmations=env_int(env, "SWAP_DEST_BASE_MIN_CONFIRMATIONS", DEFAULT_MIN_CONFIRMATIONS),
+        bnb_min_confirmations=env_int(env, "SWAP_DEST_BNB_MIN_CONFIRMATIONS", DEFAULT_MIN_CONFIRMATIONS),
+        solana_min_confirmations=env_int(env, "SWAP_DEST_SOLANA_MIN_CONFIRMATIONS", DEFAULT_SOLANA_MIN_CONFIRMATIONS),
         tron_min_confirmations=env_int(env, "SWAP_DEST_TRON_MIN_CONFIRMATIONS", DEFAULT_MIN_CONFIRMATIONS),
     )
 
@@ -372,6 +411,20 @@ def build_live_destination_verifier(
             )
         except SettlementVerificationError as exc:
             logger.error("SWAP_DEST_BASE_RPC_URL is unusable (%s): base:usdc payouts cannot be verified", exc.code)
+    if env.bnb_rpc_url is not None:
+        try:
+            verifiers[StablecoinRail.BNB_USDT] = BnbUsdtVerifier(
+                HttpxJsonRpcTransport(env.bnb_rpc_url, client=client)
+            )
+        except SettlementVerificationError as exc:
+            logger.error("SWAP_DEST_BNB_RPC_URL is unusable (%s): bnb:usdt payouts cannot be verified", exc.code)
+    if env.solana_rpc_url is not None:
+        try:
+            verifiers[StablecoinRail.SOLANA_USDT] = SolanaUsdtVerifier(
+                HttpxJsonRpcTransport(env.solana_rpc_url, client=client)
+            )
+        except SettlementVerificationError as exc:
+            logger.error("SWAP_DEST_SOLANA_RPC_URL is unusable (%s): solana:usdt payouts cannot be verified", exc.code)
     if env.tron_api_url is not None:
         key = None if env.tron_api_key is None else env.tron_api_key.get_secret_value()
         try:
@@ -390,6 +443,8 @@ def build_live_destination_verifier(
         rail_labels=RAIL_VERIFIER_LABELS,
         min_confirmations={
             StablecoinRail.BASE_USDC: env.base_min_confirmations,
+            StablecoinRail.BNB_USDT: env.bnb_min_confirmations,
+            StablecoinRail.SOLANA_USDT: env.solana_min_confirmations,
             StablecoinRail.TRON_USDT: env.tron_min_confirmations,
         },
         http_client=client if owned else None,

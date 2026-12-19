@@ -464,6 +464,8 @@ async def test_live_destination_verifier_fails_closed_when_a_rail_is_unconfigure
         live,
         environ={
             "SWAP_DEST_BASE_RPC_URL": "https://base.example/rpc",
+            "SWAP_DEST_BNB_RPC_URL": "https://bnb.example/rpc",
+            "SWAP_DEST_SOLANA_RPC_URL": "https://solana.example/rpc",
             "SWAP_DEST_TRON_API_URL": "https://tron.example",
             "SWAP_DEST_TRON_API_KEY": "tron-secret-key",
         },
@@ -729,14 +731,14 @@ async def test_stablecoin_checkout_needs_the_merchant_key_and_a_swap_rail(
         merchant_id,
         auth,
         settlement_asset="USDT",
-        settlement_chain="bnb",
+        settlement_chain="base",
         settlement_address=USDC_PAYOUT,
         buyer_refund_address=None,
     )
-    # usdt:bnb is a Mainnet Beta coming-soon rail: refused before any custody or refund-address check.
+    # usdt:base is a Mainnet Beta coming-soon rail: refused before any custody or refund-address check.
     assert (custodial.status_code, custodial.json()["error"]) == (422, "unsupported_rail")
     with_refund = await _checkout(
-        pay, merchant_id, auth, settlement_asset="USDT", settlement_chain="bnb", settlement_address=USDC_PAYOUT
+        pay, merchant_id, auth, settlement_asset="USDT", settlement_chain="base", settlement_address=USDC_PAYOUT
     )
     assert (with_refund.status_code, with_refund.json()["error"]) == (422, "unsupported_rail")
 

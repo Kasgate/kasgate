@@ -77,14 +77,12 @@ class DestinationVerifier(Protocol):
         ...
 
 
-def usdc_decimal_to_atomic(amount: Decimal | str | int, *, rounding: Rounding = "exact") -> int:
-    """A positive 6-decimal stablecoin amount (USDC / USDT) as integer atomic units, via ``Decimal`` only.
-
-    ``rounding="exact"`` (default) refuses sub-atomic precision (e.g. ``"0.0000001"``); ``"up"`` / ``"down"``
-    round to the 6th decimal (use ``"up"`` for an amount the merchant must receive in full).
-    ``float``, ``bool``, NaN, infinities, zero, negatives and amounts above uint256 raise
-    ``SettlementVerificationError("invalid_amount")``.
-    """
+def decimal_to_atomic(
+    amount: Decimal | str | int, *, decimals: int = STABLECOIN_DECIMALS, rounding: Rounding = "exact"
+) -> int:
+    """A positive stablecoin amount as integer atomic units for a token with ``decimals`` decimal places."""
+    if isinstance(decimals, bool) or not isinstance(decimals, int) or not 0 <= decimals <= 36:
+        raise SettlementVerificationError("invalid_decimals", "decimals must be an integer in [0, 36]")
     if isinstance(amount, bool) or not isinstance(amount, Decimal | str | int):
         raise SettlementVerificationError("invalid_amount", "amount must be a Decimal, a decimal string or an int")
     if isinstance(amount, str):
@@ -102,21 +100,36 @@ def usdc_decimal_to_atomic(amount: Decimal | str | int, *, rounding: Rounding = 
         raise SettlementVerificationError("invalid_rounding", "rounding must be 'exact', 'up' or 'down'")
     if value.adjusted() > 78:  # far above uint256 atomic units; refuse before any big-precision arithmetic
         raise SettlementVerificationError("invalid_amount", "amount exceeds uint256 atomic units")
+    scale = Decimal(10) ** decimals
+    quantum = Decimal(1).scaleb(-decimals)
     with localcontext() as context:
         context.prec = 120
         try:
             if rounding == "up":
-                quantized = value.quantize(_QUANTUM, rounding=ROUND_CEILING)
+                quantized = value.quantize(quantum, rounding=ROUND_CEILING)
             else:
-                quantized = value.quantize(_QUANTUM, rounding=ROUND_FLOOR)
+                quantized = value.quantize(quantum, rounding=ROUND_FLOOR)
         except InvalidOperation as exc:
             raise SettlementVerificationError("invalid_amount", "amount cannot be represented") from exc
         if rounding == "exact" and quantized != value:
-            raise SettlementVerificationError("sub_atomic_precision", "amount has more than 6 decimal places")
-        atomic = int(quantized * _ATOMIC_SCALE)
+            raise SettlementVerificationError(
+                "sub_atomic_precision", f"amount has more than {decimals} decimal places"
+            )
+        atomic = int(quantized * scale)
     if not 0 < atomic <= MAX_UINT256:
         raise SettlementVerificationError("invalid_amount", "amount is zero after rounding or exceeds uint256")
     return atomic
+
+
+def usdc_decimal_to_atomic(amount: Decimal | str | int, *, rounding: Rounding = "exact") -> int:
+    """A positive 6-decimal stablecoin amount (USDC / USDT) as integer atomic units, via ``Decimal`` only.
+
+    ``rounding="exact"`` (default) refuses sub-atomic precision (e.g. ``"0.0000001"``); ``"up"`` / ``"down"``
+    round to the 6th decimal (use ``"up"`` for an amount the merchant must receive in full).
+    ``float``, ``bool``, NaN, infinities, zero, negatives and amounts above uint256 raise
+    ``SettlementVerificationError("invalid_amount")``.
+    """
+    return decimal_to_atomic(amount, decimals=STABLECOIN_DECIMALS, rounding=rounding)
 
 
 def atomic_to_usdc_decimal(amount_atomic: int) -> Decimal:

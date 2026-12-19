@@ -16,6 +16,7 @@ import re
 from typing import Final
 
 from app.models import StablecoinSettlement
+from app.swap.addresses import base58_decode
 from app.swap.types import StablecoinRail, SwapOrderResult
 from app.swap.verifier import normalize_txid
 
@@ -29,16 +30,25 @@ class MalformedPayoutHashError(ValueError):
 def canonical_payout_hash(rail: StablecoinRail | str, value: str) -> str:
     """The one stored / verified / signed spelling of a merchant payout hash on its rail.
 
-    base:usdc -> "0x" + 64 lower-case hex; tron:usdt -> 64 lower-case hex (no prefix). An optional "0x" / "0X"
-    prefix is accepted on input; anything else (wrong length, non-hex, whitespace, empty) raises
-    MalformedPayoutHashError.
+    base:usdc / bnb:usdt -> "0x" + 64 lower-case hex; tron:usdt -> 64 lower-case hex (no prefix); solana:usdt ->
+    canonical case-sensitive 64-byte Base58 transaction signature. Anything else raises MalformedPayoutHashError.
     """
     parsed = rail if isinstance(rail, StablecoinRail) else StablecoinRail(rail)
+    if parsed is StablecoinRail.SOLANA_USDT:
+        if not value or value != value.strip() or not (64 <= len(value) <= 100):
+            raise MalformedPayoutHashError("the solana:usdt payout hash must be a 64-byte Base58 transaction signature")
+        try:
+            decoded = base58_decode(value)
+        except ValueError as exc:
+            raise MalformedPayoutHashError(f"invalid solana:usdt payout hash: {exc}") from None
+        if len(decoded) != 64 or decoded == b"\x00" * 64:
+            raise MalformedPayoutHashError("the solana:usdt payout hash must decode to a non-zero 64-byte signature")
+        return value
     raw = value[2:] if value[:2] in ("0x", "0X") else value
     if _HEX64.fullmatch(raw) is None:
         raise MalformedPayoutHashError(f"the {parsed.value} payout hash must be 64 hex digits (optional 0x prefix)")
     raw = raw.lower()
-    return "0x" + raw if parsed is StablecoinRail.BASE_USDC else raw
+    return "0x" + raw if parsed in (StablecoinRail.BASE_USDC, StablecoinRail.BNB_USDT) else raw
 
 
 def reported_payout_hash(row: StablecoinSettlement, result: SwapOrderResult) -> str | None:
@@ -50,8 +60,8 @@ def reported_payout_hash(row: StablecoinSettlement, result: SwapOrderResult) -> 
 
 
 def _same_payout_address(rail: str, stored: str, reported: str) -> bool:
-    """EVM hex addresses are case-insensitive (EIP-55 is only a checksum); Tron Base58Check is exact."""
-    if rail == StablecoinRail.BASE_USDC.value:
+    """EVM hex addresses are case-insensitive (EIP-55 is only a checksum); Base58 (Solana / Tron) is exact."""
+    if rail in (StablecoinRail.BASE_USDC.value, StablecoinRail.BNB_USDT.value):
         return stored.strip().lower() == reported.strip().lower()
     return stored.strip() == reported.strip()
 

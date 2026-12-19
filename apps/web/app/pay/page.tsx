@@ -23,7 +23,7 @@ export const metadata: Metadata = IS_TESTNET
 
 const POINTS = [
   { icon: Layers, title: "One line of HTML", body: "Add auto.js and every price on the page gets a Pay with KasGate Pay button." },
-  { icon: Coins, title: "Direct KAS or stablecoins", body: "Buyers choose Direct KAS or USDC on Base, live for Mainnet Beta; USDT on BNB, Base, and Solana are coming soon. Stablecoin rails pay the merchant the exact amount (Beta)." },
+  { icon: Coins, title: "Direct KAS or stablecoins", body: "Buyers choose Direct KAS, USDC on Base, USDT on BNB, or USDT on Solana — live for Mainnet Beta (USDT on Base coming soon). Stablecoin rails pay the merchant the exact amount (Beta)." },
   { icon: ShieldCheck, title: "Any Kaspa wallet", body: "Buyers scan a kaspa: QR code with Kaspium, Kaspa NG or Tangem, or pay in one click with KasWare. Non-custodial: no keys are ever requested." },
   { icon: BadgeCheck, title: "Signed receipts", body: "Every completed checkout returns a kasgate-receipt-v1 you can store and verify." },
 ] as const;
@@ -47,8 +47,9 @@ function MainnetIntegration() {
           Mark prices with <code className="font-mono text-zinc-300">data-kasgate-price</code>, schema.org markup, or a <code className="font-mono text-zinc-300">kasgate-price</code> class.
         </li>
         <li>
-          Set <code className="font-mono text-zinc-300">data-settlement</code> to <code className="font-mono text-zinc-300">kas:kaspa</code> (Direct KAS) or{" "}
-          <code className="font-mono text-zinc-300">usdc:base</code> (USDC on Base), with your address on that rail in <code className="font-mono text-zinc-300">data-address</code>.
+          Set <code className="font-mono text-zinc-300">data-settlement</code> to <code className="font-mono text-zinc-300">kas:kaspa</code> (Direct KAS),{" "}
+          <code className="font-mono text-zinc-300">usdc:base</code> (USDC on Base), <code className="font-mono text-zinc-300">usdt:bnb</code> (USDT on BNB), or{" "}
+          <code className="font-mono text-zinc-300">usdt:solana</code> (USDT on Solana), with your address on that rail in <code className="font-mono text-zinc-300">data-address</code>.
         </li>
         <li>
           Listen for the <code className="font-mono text-zinc-300">kasgate-pay:receipt</code> event and verify the signed receipt on your server before fulfilling an order.
