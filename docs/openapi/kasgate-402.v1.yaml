@@ -1127,6 +1127,78 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /v1/public/feed:
+    get:
+      tags:
+      - public
+      operationId: getPublicPaymentFeed
+      summary: Public feed of settled KasGate Pay payments
+      description: 'Unauthenticated, read-only feed of settled, non-demo KasGate Pay payments (direct KAS and live
+        stablecoin rails) for public indexers and visualizers. Each item carries exactly six public fields: txid (the
+        Kaspa L1 transaction id), rail, timestamp (settled_at, ISO-8601 UTC ending in Z), amount_sompi, settlement_asset
+        and settlement_network. No merchant, session, receipt, order, invoice, address, item or swap partner data is
+        ever included, and the opaque next_cursor encodes only (settled_at, txid).
+
+
+        Ordering: without since, newest first (settled_at DESC, txid DESC) and a cursor returns strictly older rows.
+        With since (ISO-8601 with a zone, settled_at >= since), oldest first (settled_at ASC, txid ASC) and a cursor
+        returns strictly newer rows, so a poller walks forward with since plus next_cursor. Rate-limited per client IP.
+        Readable from any browser origin (Access-Control-Allow-Origin: *).'
+      security: []
+      parameters:
+      - name: since
+        in: query
+        required: false
+        description: ISO-8601 timestamp with a zone (Z or an explicit offset), e.g. 2026-12-19T08:07:26.335Z. Returns
+          payments settled at or after this instant, oldest first. Naive or malformed values are 422.
+        schema:
+          type: string
+          maxLength: 64
+      - name: cursor
+        in: query
+        required: false
+        description: Opaque next_cursor from a previous response.
+        schema:
+          type: string
+          maxLength: 256
+      - name: limit
+        in: query
+        required: false
+        description: Page size (default 50, 1 to 100).
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 50
+      responses:
+        '200':
+          description: A page of settled payments
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PublicPaymentFeed'
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlPublic5'
+            Access-Control-Allow-Origin:
+              schema:
+                type: string
+                enum:
+                - '*'
+        '422':
+          description: Invalid since, malformed cursor, or limit outside 1 to 100
+          content:
+            application/json:
+              schema:
+                oneOf:
+                - $ref: '#/components/schemas/ApiError'
+                - $ref: '#/components/schemas/HTTPValidationError'
+        '429':
+          description: rate_limited
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
   /v1/fees:
     get:
       tags:
@@ -3299,6 +3371,11 @@ components:
         type: string
         enum:
         - public, max-age=60
+    CacheControlPublic5:
+      schema:
+        type: string
+        enum:
+        - public, max-age=5
     CacheControlNoStore:
       schema:
         type: string
@@ -6885,6 +6962,62 @@ components:
       - settled_at
       - gateway_signature
       additionalProperties: false
+    PublicPaymentFeedItem:
+      type: object
+      description: One settled, non-demo KasGate Pay payment. Exactly these six public fields.
+      additionalProperties: false
+      properties:
+        txid:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+          description: Kaspa L1 transaction id of the buyer's payment.
+        rail:
+          type: string
+          description: Settlement rail, e.g. kas:kaspa, usdc:base, usdt:bnb, usdt:solana.
+        timestamp:
+          type: string
+          format: date-time
+          description: Settlement time, ISO-8601 UTC ending in Z.
+        amount_sompi:
+          type: integer
+          format: int64
+          description: Exact gross amount of the payment in sompi.
+        settlement_asset:
+          type: string
+          description: Asset the merchant settles in, e.g. KAS, USDC, USDT.
+        settlement_network:
+          type: string
+          description: Network the merchant settles on, e.g. kaspa, base, bnb, solana.
+      required:
+      - txid
+      - rail
+      - timestamp
+      - amount_sompi
+      - settlement_asset
+      - settlement_network
+    PublicPaymentFeed:
+      type: object
+      additionalProperties: false
+      properties:
+        network:
+          type: string
+          description: The gateway's Kaspa network identifier.
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PublicPaymentFeedItem'
+        next_cursor:
+          type:
+          - string
+          - 'null'
+          description: Opaque cursor for the next page when has_more is true, otherwise null.
+        has_more:
+          type: boolean
+      required:
+      - network
+      - items
+      - next_cursor
+      - has_more
     ReceiptLookupId:
       type: string
       pattern: ^(?:[0-9a-f]{64}|prepaid:[0-9a-f-]{36}|channel:[0-9a-f]{64}:[1-9][0-9]{0,18})$
