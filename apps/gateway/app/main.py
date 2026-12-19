@@ -46,6 +46,8 @@ from app.prepaid import router as prepaid_router
 from app.private402 import PrivateConfigError
 from app.proxy import NoStorePaidMiddleware
 from app.proxy import router as proxy_router
+from app.public_feed import PublicFeedCorsMiddleware
+from app.public_feed import router as public_feed_router
 from app.receipts import router as receipts_router
 from app.refunds import router as refunds_router
 from app.reputation import ReputationJob
@@ -224,7 +226,10 @@ def create_app() -> FastAPI:
     app.add_middleware(SecurityHeadersMiddleware, kaspa_network=settings.kaspa_network)
     # Outermost: an encrypted request's caller IP is hashed and cleared before any other code or log sees it.
     app.add_middleware(PrivateRequestPrivacyMiddleware)
+    # Outermost of all: public CORS (Access-Control-Allow-Origin: *) on GET /v1/public/feed only.
+    app.add_middleware(PublicFeedCorsMiddleware)
     app.include_router(api_router)
+    app.include_router(public_feed_router, prefix="/v1")
     app.include_router(well_known_router)
     app.include_router(refunds_router)
     app.include_router(failed_delivery_router)
