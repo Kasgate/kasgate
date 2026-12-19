@@ -19,18 +19,18 @@ _CONSTRAINT = "ck_stablecoin_settlements_rail_known"
 
 
 def upgrade() -> None:
-    op.drop_constraint(_CONSTRAINT, _TABLE, type_="check")
+    op.drop_constraint(op.f(_CONSTRAINT), _TABLE, type_="check")
     op.create_check_constraint(
-        _CONSTRAINT,
+        op.f(_CONSTRAINT),
         _TABLE,
         "rail IN ('base:usdc', 'bnb:usdt', 'solana:usdt', 'tron:usdt')",
     )
 
 
 def downgrade() -> None:
-    op.drop_constraint(_CONSTRAINT, _TABLE, type_="check")
+    op.drop_constraint(op.f(_CONSTRAINT), _TABLE, type_="check")
     op.create_check_constraint(
-        _CONSTRAINT,
+        op.f(_CONSTRAINT),
         _TABLE,
         "rail IN ('base:usdc', 'tron:usdt')",
     )
