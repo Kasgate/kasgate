@@ -4,17 +4,18 @@ import { BetaBanner } from "@/components/beta-banner";
 import { SiteFooter, SiteHeader } from "@/components/site-chrome";
 import { BETA_BANNER_BOOT_SCRIPT } from "@/lib/beta";
 import { IS_TESTNET } from "@/lib/config";
+import { OG_IMAGE_URL, rootNetworkMetadata } from "@/lib/seo";
 import "./globals.css";
 
-const SITE_URL = IS_TESTNET ? "https://testnet.kasgate.app" : "https://kasgate.app";
-const SOCIAL_DESCRIPTION = "Pay-per-call APIs on Kaspa. HTTP 402, settled in seconds.";
+const SOCIAL_DESCRIPTION =
+  "KasGate Pay: non-custodial $KAS checkout with Direct KAS and USDC/USDT stablecoin settlement. GateKeeper: HTTP 402 pay-per-call APIs on Kaspa.";
 
 export const metadata: Metadata = {
   title: { default: "KasGate — monetize any API with Kaspa", template: "%s · KasGate" },
   description:
-    "Put any HTTP API behind a non-custodial Kaspa paywall in 60 seconds. x402-style pay-per-call, 1.0% fee (small flat minimum on low prices), zero code.",
+    "KasGate Pay: non-custodial $KAS checkout with Direct KAS and USDC/USDT stablecoin settlement. GateKeeper: HTTP 402 pay-per-call APIs on Kaspa.",
   applicationName: "KasGate",
-  metadataBase: new URL(SITE_URL),
+  ...rootNetworkMetadata(),
   icons: {
     icon: [
       { url: "/favicon.ico", sizes: "16x16 32x32 48x48" },
@@ -28,16 +29,16 @@ export const metadata: Metadata = {
   openGraph: {
     type: "website",
     siteName: "KasGate",
-    url: SITE_URL,
+    url: "/",
     title: "KasGate",
     description: SOCIAL_DESCRIPTION,
-    images: [{ url: "/og.png?v=2", width: 1200, height: 630, alt: "KasGate: pay-per-call APIs on Kaspa" }],
+    images: [{ url: OG_IMAGE_URL, width: 1200, height: 630, alt: "KasGate: pay-per-call APIs on Kaspa" }],
   },
   twitter: {
     card: "summary_large_image",
     title: "KasGate",
     description: SOCIAL_DESCRIPTION,
-    images: ["/og.png?v=2"],
+    images: [OG_IMAGE_URL],
   },
 };
 

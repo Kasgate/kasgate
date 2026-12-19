@@ -3,8 +3,9 @@ import { Mail, MapPin, Scale, User } from "lucide-react";
 import Link from "next/link";
 import { LEGAL_PAGES, LEGAL_UPDATED } from "@/components/legal-page";
 import { LEGAL_EMAIL, SUPPORT_EMAIL } from "@/lib/site-nav";
+import { pageMetadata } from "@/lib/seo";
 
-export const metadata: Metadata = { title: "Contact", description: "Contact KasGate: support@kasgate.app and legal@kasgate.app. Operated by Kyle Fry, Hanoi, Vietnam." };
+export const metadata: Metadata = pageMetadata({ title: "Contact", description: "Contact KasGate: support@kasgate.app and legal@kasgate.app. Operated by Kyle Fry, Hanoi, Vietnam.", path: "/contact" });
 
 const CARDS = [
   { icon: Mail, title: "Support", body: "Help with checkouts, the dashboard, SDKs and integrations.", href: "mailto:" + SUPPORT_EMAIL, link: SUPPORT_EMAIL },

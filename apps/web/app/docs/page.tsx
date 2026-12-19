@@ -1,11 +1,10 @@
 import { IS_TESTNET } from "@/lib/config";
 import type { Metadata } from "next";
 import Link from "next/link";
+import { pageMetadata } from "@/lib/seo";
 
-export const metadata: Metadata = {
-  title: "Docs",
-  description: IS_TESTNET ? "KasGate how-to guides for sellers and buyers on Kaspa testnet-10." : "KasGate how-to guides for sellers and buyers on Kaspa mainnet.",
-};
+export const metadata: Metadata = pageMetadata({ title: "Docs",
+  description: IS_TESTNET ? "KasGate how-to guides for sellers and buyers on Kaspa testnet-10." : "KasGate how-to guides for sellers and buyers on Kaspa mainnet.", path: "/docs" });
 
 const GUIDES: { href: string; title: string; body: string }[] = [
   { href: "/docs/pay", title: "KasGate Pay (new)", body: "Add a one-line KAS checkout to any page: price detection, Direct KAS, USDC on Base, USDT on BNB, and USDT on Solana live for Mainnet Beta (USDT on Base coming soon) and signed receipts, in 60 seconds." },

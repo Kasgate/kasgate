@@ -2,8 +2,9 @@ import { IS_TESTNET } from "@/lib/config";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { LegalPage, OperatorDetails } from "@/components/legal-page";
+import { pageMetadata } from "@/lib/seo";
 
-export const metadata: Metadata = { title: "Terms of Service", description: "The terms for using KasGate, KasGate Pay, GateKeeper and the KasGate website." };
+export const metadata: Metadata = pageMetadata({ title: "Terms of Service", description: "The terms for using KasGate, KasGate Pay, GateKeeper and the KasGate website.", path: "/legal/terms" });
 
 export default function TermsPage() {
   return (

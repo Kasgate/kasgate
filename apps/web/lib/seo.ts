@@ -1,0 +1,313 @@
+import type { Metadata, MetadataRoute } from "next";
+import { IS_TESTNET } from "./config";
+
+/** Public site origins. Mainnet Beta is kasgate.app; the free TN10 sandbox is testnet.kasgate.app. */
+export const MAINNET_SITE_URL = "https://kasgate.app";
+export const TESTNET_SITE_URL = "https://testnet.kasgate.app";
+export const MAINNET_GATEWAY_URL = "https://gw.kasgate.app";
+export const MAINNET_API_URL = "https://api.kasgate.app";
+export const TESTNET_GATEWAY_URL = "https://gw-testnet.kasgate.app";
+
+/** Shared social preview image, always served from the mainnet host. */
+export const OG_IMAGE_URL = `${MAINNET_SITE_URL}/og.png?v=2`;
+const OG_IMAGE = { url: OG_IMAGE_URL, width: 1200, height: 630, alt: "KasGate: KasGate Pay checkout and GateKeeper pay-per-call APIs on Kaspa" };
+
+export function siteUrl(isTestnet: boolean = IS_TESTNET): string {
+  return isTestnet ? TESTNET_SITE_URL : MAINNET_SITE_URL;
+}
+
+/** Absolute URL for a site path on the given network's host. */
+export function absoluteUrl(path: string, isTestnet: boolean = IS_TESTNET): string {
+  const base = siteUrl(isTestnet);
+  return path === "/" ? base : `${base}${path.startsWith("/") ? path : `/${path}`}`;
+}
+
+export interface PageSeo {
+  title: string;
+  description: string;
+  /** Site path, e.g. "/pay". Use "/" for the homepage. */
+  path: string;
+  /** Use the title verbatim instead of the root "%s · KasGate" template (homepage). */
+  absoluteTitle?: boolean;
+  /** Extra alternates to keep (e.g. the directory manifest type link). */
+  alternates?: Metadata["alternates"];
+}
+
+/**
+ * One metadata shape for every public page: title, description, canonical, Open Graph and Twitter card,
+ * all pointing at the shared og image. Canonicals resolve against the root layout's network-aware metadataBase.
+ */
+export function pageMetadata(seo: PageSeo, isTestnet: boolean = IS_TESTNET): Metadata {
+  const url = absoluteUrl(seo.path, isTestnet);
+  return {
+    title: seo.absoluteTitle ? { absolute: seo.title } : seo.title,
+    description: seo.description,
+    alternates: { ...(seo.alternates ?? {}), canonical: seo.path },
+    openGraph: {
+      type: "website",
+      siteName: "KasGate",
+      url,
+      title: seo.title,
+      description: seo.description,
+      images: [OG_IMAGE],
+    },
+    twitter: {
+      card: "summary_large_image",
+      title: seo.title,
+      description: seo.description,
+      images: [OG_IMAGE_URL],
+    },
+  };
+}
+
+/** Root layout metadata that depends on the network: metadataBase, and noindex/nofollow on the testnet sandbox. */
+export function rootNetworkMetadata(isTestnet: boolean = IS_TESTNET): Metadata {
+  const meta: Metadata = { metadataBase: new URL(siteUrl(isTestnet)) };
+  if (isTestnet) meta.robots = { index: false, follow: false };
+  return meta;
+}
+
+export const HOME_SEO = {
+  mainnet: {
+    title: "KasGate — KasGate Pay checkout and GateKeeper HTTP 402 APIs on Kaspa",
+    description:
+      "KasGate Pay: non-custodial $KAS checkout with Direct KAS and USDC/USDT stablecoin settlement. GateKeeper: HTTP 402 pay-per-call APIs. Both live on Kaspa mainnet.",
+  },
+  testnet: {
+    title: "KasGate — KasGate Pay checkout and GateKeeper HTTP 402 APIs on Kaspa testnet-10",
+    description:
+      "KasGate Pay: non-custodial $KAS checkout with Direct KAS and USDC/USDT stablecoin settlement. GateKeeper: HTTP 402 pay-per-call APIs. Testnet-10 sandbox.",
+  },
+} as const;
+
+export function homeMetadata(isTestnet: boolean = IS_TESTNET): Metadata {
+  const copy = isTestnet ? HOME_SEO.testnet : HOME_SEO.mainnet;
+  return pageMetadata({ title: copy.title, description: copy.description, path: "/", absoluteTitle: true }, isTestnet);
+}
+
+// ---- Sitemap and robots ------------------------------------------------------------------------------------------
+
+/**
+ * Public, indexable pages. Audited against every page.tsx under app/. Excluded: /dashboard, /login, /onboarding
+ * (account pages), /beta (testnet-only guide that redirects to /quickstart on mainnet) and all /api/* routes.
+ */
+export const PUBLIC_ROUTES: readonly string[] = [
+  "/",
+  "/pay",
+  "/gatekeeper",
+  "/quickstart",
+  "/docs",
+  "/docs/pay",
+  "/docs/gatekeeper",
+  "/docs/any-language",
+  "/docs/channels",
+  "/docs/covenants",
+  "/docs/kasrelay",
+  "/docs/metered-pricing",
+  "/docs/private-402",
+  "/docs/reputation",
+  "/docs/zk-receipts",
+  "/directory",
+  "/prepaid/refunds",
+  "/contact",
+  "/legal",
+  "/legal/terms",
+  "/legal/privacy",
+  "/legal/fees",
+  "/legal/risk",
+  "/legal/acceptable-use",
+];
+
+/** Paths search engines should not crawl on mainnet. */
+export const PRIVATE_PATHS: readonly string[] = ["/api/", "/dashboard", "/login", "/onboarding"];
+
+export function sitemapEntries(isTestnet: boolean = IS_TESTNET): MetadataRoute.Sitemap {
+  if (isTestnet) return [];
+  return PUBLIC_ROUTES.map((path) => ({
+    url: absoluteUrl(path, false),
+    changeFrequency: path === "/" || path === "/directory" ? "daily" : "weekly",
+    priority: path === "/" ? 1 : path === "/pay" || path === "/gatekeeper" ? 0.9 : path.startsWith("/legal") ? 0.3 : 0.7,
+  }));
+}
+
+export function robotsRules(isTestnet: boolean = IS_TESTNET): MetadataRoute.Robots {
+  if (isTestnet) return { rules: { userAgent: "*", disallow: "/" } };
+  return {
+    rules: { userAgent: "*", allow: "/", disallow: [...PRIVATE_PATHS] },
+    sitemap: `${MAINNET_SITE_URL}/sitemap.xml`,
+    host: MAINNET_SITE_URL,
+  };
+}
+
+// ---- /llms.txt ---------------------------------------------------------------------------------------------------
+
+const DOC_PAGES: readonly (readonly [string, string])[] = [
+  ["/docs", "Docs index"],
+  ["/docs/pay", "KasGate Pay merchant guide (auto.js embed, rails, receipts)"],
+  ["/docs/gatekeeper", "GateKeeper developer guide (HTTP 402, spend caps, MCP setup)"],
+  ["/docs/any-language", "Calling paid endpoints from any language over HTTP 402, plus OpenAPI 3.1"],
+  ["/docs/channels", "Payment channels"],
+  ["/docs/metered-pricing", "Metered pricing"],
+  ["/docs/private-402", "Private 402 (encrypted request and response bodies)"],
+  ["/docs/reputation", "Seller reputation"],
+  ["/docs/covenants", "Covenant upgrades"],
+  ["/docs/kasrelay", "Selling Kaspa node access (KasRelay)"],
+  ["/docs/zk-receipts", "ZK receipts trial (local dry run)"],
+];
+
+function mainnetLlms(): string {
+  const site = MAINNET_SITE_URL;
+  return [
+    "# KasGate",
+    "",
+    "> KasGate Mainnet Beta is LIVE on kaspa:mainnet. KasGate offers two non-custodial payment products on Kaspa:",
+    "> KasGate Pay (merchant checkout) and GateKeeper (HTTP 402 Payment Required pay-per-call APIs).",
+    "",
+    `- Website: ${site}`,
+    `- Gateway: ${MAINNET_GATEWAY_URL}`,
+    `- API: ${MAINNET_API_URL}`,
+    "- Network: kaspa:mainnet (address prefix kaspa:)",
+    "",
+    "## KasGate Pay",
+    "",
+    "Non-custodial checkout for merchants, added with one line of HTML: the auto.js script",
+    `(${site}/pay/v1/auto.js). KasGate never holds merchant or buyer funds; payments settle on-chain to the`,
+    "merchant, and every checkout can issue a signed kasgate-receipt-v1.",
+    "",
+    "Four live settlement rails:",
+    "",
+    "- Direct KAS: the buyer pays in KAS. Protocol fee 0.75% on orders from 26.67 KAS (no protocol fee under 26.67 KAS).",
+    "- USDC on Base: the merchant receives USDC on Base.",
+    "- USDT on BNB: the merchant receives USDT on BNB.",
+    "- USDT on Solana: the merchant receives USDT on Solana.",
+    "",
+    "The stablecoin rails (USDC on Base, USDT on BNB, USDT on Solana) have a 0% on-chain protocol fee.",
+    "Their locked quotes include conversion, network, and swap liquidity partner costs, and the exact KAS sent",
+    "and stablecoin received are shown before the buyer confirms.",
+    "",
+    `Product page: ${site}/pay`,
+    `Merchant guide: ${site}/docs/pay`,
+    "",
+    "## GateKeeper: HTTP 402 Payment Required",
+    "",
+    "Pay-per-call APIs on Kaspa. A request without payment gets HTTP 402 Payment Required with a payment challenge;",
+    "the caller pays in KAS and retries with the payment. Protocol fee 1.0%. Calls of 20 KAS or more settle",
+    "direct L1; calls below 20 KAS are batched through prepaid vaults.",
+    "",
+    `Product page: ${site}/gatekeeper`,
+    `Quickstart: ${site}/quickstart`,
+    "",
+    "## Testnet sandbox",
+    "",
+    `The free TN10 sandbox stays live at ${TESTNET_SITE_URL} (kaspa:testnet-10, gateway ${TESTNET_GATEWAY_URL}).`,
+    "",
+    "## Public routes",
+    "",
+    `- ${site}/pay: KasGate Pay`,
+    `- ${site}/gatekeeper: GateKeeper`,
+    `- ${site}/quickstart: Quickstart for sellers and buyers`,
+    ...DOC_PAGES.map(([path, label]) => `- ${site}${path}: ${label}`),
+    `- ${site}/directory: API directory`,
+    `- ${site}/directory/manifest.json: machine-readable directory manifest`,
+    `- ${site}/openapi.json: OpenAPI 3.1 specification`,
+    `- GET ${MAINNET_GATEWAY_URL}/v1/public/feed: public read-only feed of settled KasGate Pay payments`,
+    `- ${site}/legal: terms, privacy, fees, risk and acceptable use policies`,
+    `- ${site}/contact: contact`,
+    "",
+  ].join("\n");
+}
+
+function testnetLlms(): string {
+  const site = TESTNET_SITE_URL;
+  return [
+    "# KasGate (Testnet-10 sandbox)",
+    "",
+    "> This is the free KasGate sandbox on kaspa:testnet-10. Testnet KAS has no value; do not send mainnet funds here.",
+    `> KasGate Mainnet Beta is live on kaspa:mainnet at ${MAINNET_SITE_URL}.`,
+    "",
+    `- Website: ${site}`,
+    `- Gateway: ${TESTNET_GATEWAY_URL}`,
+    "- Network: kaspa:testnet-10 (address prefix kaspatest:)",
+    "- Mainnet Beta: " + MAINNET_SITE_URL + " (gateway " + MAINNET_GATEWAY_URL + ", API " + MAINNET_API_URL + ")",
+    "",
+    "## Products on the sandbox",
+    "",
+    "- KasGate Pay: one-line auto.js non-custodial checkout demo (Direct KAS and stablecoin settlement demos).",
+    "- GateKeeper: HTTP 402 Payment Required pay-per-call APIs. Protocol fee 1.0%. Calls of 20 KAS or more settle",
+    "  direct L1; calls below 20 KAS are batched through prepaid vaults.",
+    "",
+    "## Public routes",
+    "",
+    `- ${site}/pay: KasGate Pay demo`,
+    `- ${site}/gatekeeper: GateKeeper`,
+    `- ${site}/quickstart: Quickstart for sellers and buyers`,
+    `- ${site}/beta: Testnet beta guide`,
+    ...DOC_PAGES.map(([path, label]) => `- ${site}${path}: ${label}`),
+    `- ${site}/directory: API directory`,
+    `- ${site}/directory/manifest.json: machine-readable directory manifest`,
+    `- ${site}/openapi.json: OpenAPI 3.1 specification`,
+    "",
+  ].join("\n");
+}
+
+export function llmsTxt(isTestnet: boolean = IS_TESTNET): string {
+  return isTestnet ? testnetLlms() : mainnetLlms();
+}
+
+// ---- JSON-LD -----------------------------------------------------------------------------------------------------
+
+/** Serialize JSON-LD safely for an inline <script>: "<" becomes \u003c so "</script>" can never appear. */
+export function serializeJsonLd(data: unknown): string {
+  return JSON.stringify(data).replace(/</g, "\\u003c");
+}
+
+const ORGANIZATION_ID = `${MAINNET_SITE_URL}/#organization`;
+
+export function organizationJsonLd(): Record<string, unknown> {
+  return {
+    "@context": "https://schema.org",
+    "@type": "Organization",
+    "@id": ORGANIZATION_ID,
+    name: "KasGate",
+    url: MAINNET_SITE_URL,
+    logo: `${MAINNET_SITE_URL}/icon-192.png`,
+    sameAs: ["https://x.com/KasGateHQ", "https://github.com/Kasgate/kasgate"],
+  };
+}
+
+export function webSiteJsonLd(isTestnet: boolean = IS_TESTNET): Record<string, unknown> {
+  return {
+    "@context": "https://schema.org",
+    "@type": "WebSite",
+    "@id": `${siteUrl(isTestnet)}/#website`,
+    name: "KasGate",
+    url: siteUrl(isTestnet),
+    publisher: { "@id": ORGANIZATION_ID },
+  };
+}
+
+export function softwareApplicationJsonLd(product: "pay" | "gatekeeper", isTestnet: boolean = IS_TESTNET): Record<string, unknown> {
+  const network = isTestnet ? "Kaspa testnet-10" : "Kaspa mainnet";
+  const common = {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    applicationCategory: "BusinessApplication",
+    operatingSystem: "Web",
+    publisher: { "@id": ORGANIZATION_ID },
+    image: OG_IMAGE_URL,
+  };
+  if (product === "pay") {
+    return {
+      ...common,
+      name: "KasGate Pay",
+      url: absoluteUrl("/pay", isTestnet),
+      description: `Non-custodial $KAS merchant checkout on ${network}, added with one line of auto.js, with Direct KAS and USDC/USDT stablecoin settlement.`,
+    };
+  }
+  return {
+    ...common,
+    name: "KasGate GateKeeper",
+    url: absoluteUrl("/gatekeeper", isTestnet),
+    description: `HTTP 402 Payment Required pay-per-call APIs on ${network}, settled in KAS.`,
+  };
+}

@@ -6,12 +6,11 @@ import { DirectoryExplorer } from "@/components/directory-explorer";
 import { gatewayRequest } from "@/lib/server/gateway";
 import { formatKas } from "@/lib/sompi";
 import type { DirectoryManifest } from "@/lib/types";
+import { pageMetadata } from "@/lib/seo";
 
-export const metadata: Metadata = {
-  title: "API Directory",
-  description: "Search pay-per-call APIs priced in KAS. Machine-readable feed at /directory/manifest.json.",
-  alternates: { types: { "application/json": "/directory/manifest.json" } },
-};
+export const metadata: Metadata = pageMetadata({ title: "API Directory",
+  description: "Search pay-per-call APIs priced in KAS. Machine-readable feed at /directory/manifest.json.", path: "/directory", alternates: { types: { "application/json": "/directory/manifest.json" } } });
+
 export const dynamic = "force-dynamic";
 
 export default async function DirectoryPage() {

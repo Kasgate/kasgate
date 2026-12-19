@@ -1,8 +1,9 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { LEGAL_PAGES } from "@/components/legal-page";
+import { pageMetadata } from "@/lib/seo";
 
-export const metadata: Metadata = { title: "Legal", description: "KasGate terms, privacy, risk, fee and acceptable use policies." };
+export const metadata: Metadata = pageMetadata({ title: "Legal", description: "KasGate terms, privacy, risk, fee and acceptable use policies.", path: "/legal" });
 
 export default function LegalIndexPage() {
   return (

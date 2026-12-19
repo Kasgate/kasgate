@@ -8,10 +8,8 @@ import { AnyLanguageTabs } from "@/components/any-language-tabs";
 import { FaucetBox } from "@/components/faucet-box";
 import { DEMO_ENDPOINT_SLUG, GATEWAY_PUBLIC_URL, GITHUB_REPO_URL, IS_TESTNET, KASWARE_URL, NETWORK_LABEL } from "@/lib/config";
 
-export const metadata: Metadata = {
-  title: "Quickstart",
-  description: IS_TESTNET ? "Live in 5 minutes: sell a paid API with KasGate, or call one from Python or JavaScript and pay in KAS. Testnet-10." : "Live in 5 minutes: sell a paid API with KasGate, or call one from Python or JavaScript and pay in KAS. Kaspa mainnet.",
-};
+export const metadata: Metadata = pageMetadata({ title: "Quickstart",
+  description: IS_TESTNET ? "Live in 5 minutes: sell a paid API with KasGate, or call one from Python or JavaScript and pay in KAS. Testnet-10." : "Live in 5 minutes: sell a paid API with KasGate, or call one from Python or JavaScript and pay in KAS. Kaspa mainnet.", path: "/quickstart" });
 
 const SDK_GIT = `git+${GITHUB_REPO_URL}.git`;
 const INSTALL_SDK = `pip install "${SDK_GIT}#subdirectory=packages/buyer-sdk"`;
@@ -51,6 +49,7 @@ print("address:", kaspa.PrivateKey(key).to_address("testnet").to_string())
 open("buyer.key", "w").write(key)
 PY
 chmod 600 buyer.key`;
+import { pageMetadata } from "@/lib/seo";
 
 const SDK_EXAMPLE = `import os
 

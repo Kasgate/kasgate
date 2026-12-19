@@ -9,8 +9,12 @@ import { TryItNow } from "@/components/try-it-now";
 import { ADDRESS_PREFIX, DEMO_ENDPOINT_SLUG, GATEWAY_PUBLIC_URL, IS_TESTNET, KASPA_NETWORK, KASWARE_URL, NETWORK_LABEL, TESTNET_FAUCET_URL } from "@/lib/config";
 import { getLatestSettlementUrl } from "@/lib/server/gateway";
 import { curlCreateEndpoint, curlRegisterMerchant } from "@/lib/snippets";
+import { JsonLd } from "@/components/json-ld";
+import { homeMetadata, organizationJsonLd, webSiteJsonLd } from "@/lib/seo";
 
 export const dynamic = "force-dynamic";
+
+export const metadata = homeMetadata();
 
 const PRODUCTS = [
   {
@@ -63,6 +67,7 @@ export default async function LandingPage() {
 
   return (
     <div>
+      <JsonLd data={[organizationJsonLd(), webSiteJsonLd()]} />
       <div className="hero-glow">
       <section className="mx-auto max-w-6xl px-4 pb-12 pt-14 text-center sm:pb-16 sm:pt-20" data-home-hero="">
         <NetworkPill />
