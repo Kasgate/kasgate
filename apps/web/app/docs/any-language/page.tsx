@@ -7,13 +7,12 @@ import { ExternalLink } from "lucide-react";
 import { AnyLanguageTabs } from "@/components/any-language-tabs";
 import { CodeBlock } from "@/components/code-block";
 import { ANY_LANGUAGE_DEMO_URL, ANY_LANGUAGE_EXAMPLES_URL, ANY_LANGUAGE_GATEWAY } from "@/lib/any-language-snippets";
+import { pageMetadata } from "@/lib/seo";
 
-export const metadata: Metadata = {
-  title: IS_TESTNET ? "Works in any language via HTTP 402 (Testnet)" : "Works in any language via HTTP 402 (Mainnet Beta)",
+export const metadata: Metadata = pageMetadata({ title: IS_TESTNET ? "Works in any language via HTTP 402 (Testnet)" : "Works in any language via HTTP 402 (Mainnet Beta)",
   description: IS_TESTNET
     ? "Call KasGate paid endpoints from any language with plain HTTP 402: PAYMENT-REQUIRED, X-KasGate-Prepaid, X-KasGate-Channel-Voucher, receipts and OpenAPI 3.1. Kaspa testnet-10."
-    : "Call KasGate paid endpoints from any language with plain HTTP 402: PAYMENT-REQUIRED, X-KasGate-Prepaid, X-KasGate-Channel-Voucher, receipts and OpenAPI 3.1. Kaspa mainnet.",
-};
+    : "Call KasGate paid endpoints from any language with plain HTTP 402: PAYMENT-REQUIRED, X-KasGate-Prepaid, X-KasGate-Channel-Voucher, receipts and OpenAPI 3.1. Kaspa mainnet.", path: "/docs/any-language" });
 
 const SITE_URL = IS_TESTNET ? "https://testnet.kasgate.app" : "https://kasgate.app";
 const GATEWAY_OPENAPI_JSON = `${ANY_LANGUAGE_GATEWAY}/v1/openapi.json`;

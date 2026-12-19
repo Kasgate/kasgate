@@ -4,13 +4,12 @@ import { networkSample } from "@/lib/network-copy";
 import Link from "next/link";
 import { CodeBlock } from "@/components/code-block";
 import { GATEWAY_PUBLIC_URL } from "@/lib/config";
+import { pageMetadata } from "@/lib/seo";
 
-export const metadata: Metadata = {
-  title: IS_TESTNET ? "GateKeeper (Testnet)" : "GateKeeper (Mainnet Beta)",
+export const metadata: Metadata = pageMetadata({ title: IS_TESTNET ? "GateKeeper (Testnet)" : "GateKeeper (Mainnet Beta)",
   description: IS_TESTNET
     ? "Developer guide for GateKeeper on Kaspa testnet-10: paid L1 intelligence API, smart router, public health feed, spend caps, and MCP setup."
-    : "Developer guide for GateKeeper on Kaspa mainnet: paid L1 intelligence API, smart router, public health feed, spend caps, and MCP setup.",
-};
+    : "Developer guide for GateKeeper on Kaspa mainnet: paid L1 intelligence API, smart router, public health feed, spend caps, and MCP setup.", path: "/docs/gatekeeper" });
 
 const HEALTH_SAMPLE = `{
   "status": "healthy",

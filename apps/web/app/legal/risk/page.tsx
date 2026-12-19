@@ -1,8 +1,9 @@
 import { IS_TESTNET } from "@/lib/config";
 import type { Metadata } from "next";
 import { LegalPage } from "@/components/legal-page";
+import { pageMetadata } from "@/lib/seo";
 
-export const metadata: Metadata = { title: "Risk & Non-Custodial Disclaimer", description: "Risks of paying and getting paid in KAS and stablecoins with KasGate: volatility, final on-chain transactions, swaps and beta software." };
+export const metadata: Metadata = pageMetadata({ title: "Risk & Non-Custodial Disclaimer", description: "Risks of paying and getting paid in KAS and stablecoins with KasGate: volatility, final on-chain transactions, swaps and beta software.", path: "/legal/risk" });
 
 export default function RiskPage() {
   return (

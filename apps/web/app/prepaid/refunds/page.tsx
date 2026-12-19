@@ -1,10 +1,9 @@
 import type { Metadata } from "next";
 import { BuyerRefunds } from "@/components/buyer-refunds";
+import { pageMetadata } from "@/lib/seo";
 
-export const metadata: Metadata = {
-  title: "Prepaid refunds",
-  description: "Ask a KasGate merchant to pay back unused prepaid credit, withdraw a request, and follow its status.",
-};
+export const metadata: Metadata = pageMetadata({ title: "Prepaid refunds",
+  description: "Ask a KasGate merchant to pay back unused prepaid credit, withdraw a request, and follow its status.", path: "/prepaid/refunds" });
 export const dynamic = "force-dynamic";
 
 type Props = { searchParams: Promise<Record<string, string | string[] | undefined>> };

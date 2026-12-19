@@ -2,8 +2,9 @@ import { IS_TESTNET } from "@/lib/config";
 import type { Metadata } from "next";
 import { LegalPage, OperatorDetails } from "@/components/legal-page";
 import { LEGAL_EMAIL } from "@/lib/site-nav";
+import { pageMetadata } from "@/lib/seo";
 
-export const metadata: Metadata = { title: "Privacy Policy", description: "What data KasGate collects, why, how long it is kept, and your choices, including cookies and analytics." };
+export const metadata: Metadata = pageMetadata({ title: "Privacy Policy", description: "What data KasGate collects, why, how long it is kept, and your choices, including cookies and analytics.", path: "/legal/privacy" });
 
 export default function PrivacyPage() {
   return (

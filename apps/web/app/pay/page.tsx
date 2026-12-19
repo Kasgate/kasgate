@@ -8,8 +8,10 @@ import { PayFeePreviewDemo } from "@/components/pay-fee-preview-demo";
 import { PayButtonPreview, StablecoinCheckoutExplainer } from "@/components/pay-stablecoin-explainer";
 import { IS_TESTNET } from "@/lib/config";
 import { buildEmbedSnippet, getRail } from "@/lib/kasgate-pay";
+import { JsonLd } from "@/components/json-ld";
+import { pageMetadata, softwareApplicationJsonLd } from "@/lib/seo";
 
-export const metadata: Metadata = IS_TESTNET
+export const metadata: Metadata = pageMetadata({ ...(IS_TESTNET
   ? {
       title: "KasGate Pay (Testnet Demo)",
       description:
@@ -19,7 +21,7 @@ export const metadata: Metadata = IS_TESTNET
       title: "KasGate Pay (Mainnet Beta)",
       description:
         "KasGate Pay on Kaspa mainnet: a one-line script that detects prices, opens an Apple Pay-like checkout, and issues a kasgate-receipt-v1.",
-    };
+    }), path: "/pay" });
 
 const POINTS = [
   { icon: Layers, title: "One line of HTML", body: "Add auto.js and every price on the page gets a Pay with KasGate Pay button." },
@@ -82,6 +84,7 @@ function MainnetIntegration() {
 export default function KasGatePayPage() {
   return (
     <div className="mx-auto max-w-6xl px-4 py-12">
+      <JsonLd data={softwareApplicationJsonLd("pay")} />
       <div className="flex flex-wrap items-center gap-2">
         {IS_TESTNET ? (
           <span className="badge border-amber-700 bg-amber-950/60 font-mono text-amber-200">Kaspa testnet-10 only</span>

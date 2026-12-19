@@ -1,8 +1,9 @@
 import type { Metadata } from "next";
 import { LegalPage } from "@/components/legal-page";
 import { LEGAL_EMAIL } from "@/lib/site-nav";
+import { pageMetadata } from "@/lib/seo";
 
-export const metadata: Metadata = { title: "Acceptable Use Policy", description: "What you may not sell or do with KasGate." };
+export const metadata: Metadata = pageMetadata({ title: "Acceptable Use Policy", description: "What you may not sell or do with KasGate.", path: "/legal/acceptable-use" });
 
 const PROHIBITED = [
   "Anything illegal where you or your buyers are, or that helps someone break the law.",

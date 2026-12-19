@@ -2,8 +2,9 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { LegalPage } from "@/components/legal-page";
 import { GATEKEEPER_FEE_RULE_TEXT, PAY_FEE_RULE_TEXT, SWAP_SPREAD_LABEL } from "@/lib/fee-preview";
+import { pageMetadata } from "@/lib/seo";
 
-export const metadata: Metadata = { title: "Fee Disclosure", description: "Every KasGate fee: KasGate Pay 0% under 26.67 KAS and 0.75% from 26.67 KAS, GateKeeper / 402 1.0%, swap spread, and Kaspa network fees at cost." };
+export const metadata: Metadata = pageMetadata({ title: "Fee Disclosure", description: "Every KasGate fee: KasGate Pay 0% under 26.67 KAS and 0.75% from 26.67 KAS, GateKeeper / 402 1.0%, swap spread, and Kaspa network fees at cost.", path: "/legal/fees" });
 
 const ROWS = [
   { product: "KasGate Pay (checkout)", fee: PAY_FEE_RULE_TEXT, note: "No fee on orders under 26.67 KAS; exactly 0.75% from 26.67 KAS up. Paid from the merchant's amount; the buyer pays the listed price." },

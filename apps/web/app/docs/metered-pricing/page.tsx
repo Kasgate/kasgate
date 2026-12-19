@@ -1,13 +1,12 @@
 import { IS_TESTNET } from "@/lib/config";
 import type { Metadata } from "next";
 import Link from "next/link";
+import { pageMetadata } from "@/lib/seo";
 
-export const metadata: Metadata = {
-  title: IS_TESTNET ? "Metered pricing (Testnet)" : "Metered pricing (Mainnet Beta)",
+export const metadata: Metadata = pageMetadata({ title: IS_TESTNET ? "Metered pricing (Testnet)" : "Metered pricing (Mainnet Beta)",
   description: IS_TESTNET
     ? "Charge for what each call actually uses, up to a maximum you set. Kaspa testnet-10."
-    : "Charge for what each call actually uses, up to a maximum you set. Kaspa mainnet.",
-};
+    : "Charge for what each call actually uses, up to a maximum you set. Kaspa mainnet.", path: "/docs/metered-pricing" });
 
 export default function MeteredPricingDocsPage() {
   return (

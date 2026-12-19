@@ -1,11 +1,10 @@
 import { IS_TESTNET } from "@/lib/config";
 import type { Metadata } from "next";
 import Link from "next/link";
+import { pageMetadata } from "@/lib/seo";
 
-export const metadata: Metadata = {
-  title: "ZK receipts trial (local dry run)",
-  description: "A research trial that commits a batch of receipts to one Merkle root and checks a zero-knowledge proof of it in a local dry run (nothing broadcast).",
-};
+export const metadata: Metadata = pageMetadata({ title: "ZK receipts trial (local dry run)",
+  description: "A research trial that commits a batch of receipts to one Merkle root and checks a zero-knowledge proof of it in a local dry run (nothing broadcast).", path: "/docs/zk-receipts" });
 
 export default function ZkReceiptsDocsPage() {
   return (

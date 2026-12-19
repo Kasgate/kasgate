@@ -1,0 +1,212 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  HOME_SEO,
+  OG_IMAGE_URL,
+  PRIVATE_PATHS,
+  PUBLIC_ROUTES,
+  homeMetadata,
+  llmsTxt,
+  organizationJsonLd,
+  pageMetadata,
+  robotsRules,
+  rootNetworkMetadata,
+  serializeJsonLd,
+  sitemapEntries,
+  softwareApplicationJsonLd,
+  webSiteJsonLd,
+} from "./seo.ts";
+
+const root = fileURLToPath(new URL("..", import.meta.url));
+const FORBIDDEN = new RegExp(["change" + "now", "change" + "lly", "0" + "\\.4\\s?%", "small " + "flat minimum"].join("|"), "i");
+
+// ---- /llms.txt ---------------------------------------------------------------------------------------------------
+
+test("llms.txt mainnet: states Mainnet Beta is live and covers KasGate Pay and GateKeeper", () => {
+  const txt = llmsTxt(false);
+  for (const fact of [
+    "KasGate Mainnet Beta is LIVE on kaspa:mainnet",
+    "https://kasgate.app",
+    "https://gw.kasgate.app",
+    "https://api.kasgate.app",
+    "auto.js",
+    "Direct KAS",
+    "0.75%",
+    "26.67 KAS",
+    "USDC on Base",
+    "USDT on BNB",
+    "USDT on Solana",
+    "0% on-chain protocol fee",
+    "locked quotes include conversion, network, and swap liquidity partner costs",
+    "HTTP 402 Payment Required",
+    "1.0%",
+    "direct L1",
+    "20 KAS",
+    "prepaid vaults",
+    "https://testnet.kasgate.app",
+    "kaspa:testnet-10",
+    "https://kasgate.app/pay",
+    "https://kasgate.app/gatekeeper",
+    "https://kasgate.app/quickstart",
+    "https://kasgate.app/docs",
+    "https://kasgate.app/directory",
+    "GET https://gw.kasgate.app/v1/public/feed",
+  ]) assert.ok(txt.includes(fact), "mainnet llms.txt missing: " + fact);
+  assert.doesNotMatch(txt, /Mainnet\s+is not launched/i);
+  assert.doesNotMatch(txt, FORBIDDEN);
+});
+
+test("llms.txt testnet: labels the TN10 sandbox and points to live Mainnet Beta", () => {
+  const txt = llmsTxt(true);
+  for (const fact of ["kaspa:testnet-10", "sandbox", "https://testnet.kasgate.app", "https://gw-testnet.kasgate.app", "Mainnet Beta is live", "https://kasgate.app"]) {
+    assert.ok(txt.includes(fact), "testnet llms.txt missing: " + fact);
+  }
+  assert.doesNotMatch(txt, FORBIDDEN);
+});
+
+test("llms.txt route replaces the static public file and serves text/plain", () => {
+  assert.equal(existsSync(join(root, "public/llms.txt")), false);
+  const route = readFileSync(join(root, "app/llms.txt/route.ts"), "utf8");
+  assert.match(route, /text\/plain; charset=utf-8/);
+  assert.match(route, /llmsTxt\(\)/);
+});
+
+// ---- sitemap -----------------------------------------------------------------------------------------------------
+
+function pageRoutes(dir, out = []) {
+  for (const name of readdirSync(dir)) {
+    const p = join(dir, name);
+    if (statSync(p).isDirectory()) pageRoutes(p, out);
+    else if (name === "page.tsx") {
+      const r = "/" + relative(join(root, "app"), dir).split("\\").join("/");
+      out.push(r === "/." || r === "/" ? "/" : r.replace(/\/$/, ""));
+    }
+  }
+  return out;
+}
+
+test("sitemap: mainnet lists every public page and excludes account, api and testnet-only routes", () => {
+  const entries = sitemapEntries(false);
+  const urls = entries.map((e) => e.url);
+  assert.deepEqual(urls, PUBLIC_ROUTES.map((p) => (p === "/" ? "https://kasgate.app" : "https://kasgate.app" + p)));
+  for (const must of ["https://kasgate.app", "https://kasgate.app/pay", "https://kasgate.app/gatekeeper", "https://kasgate.app/quickstart", "https://kasgate.app/docs", "https://kasgate.app/docs/pay", "https://kasgate.app/directory", "https://kasgate.app/legal/privacy", "https://kasgate.app/legal/terms"]) {
+    assert.ok(urls.includes(must), "sitemap missing " + must);
+  }
+  for (const u of urls) {
+    assert.doesNotMatch(u, /\/(dashboard|login|onboarding|beta|api)(\/|$)/, u);
+    assert.ok(u.startsWith("https://kasgate.app"), u);
+  }
+  // Every page.tsx is either in the sitemap or explicitly excluded.
+  const excluded = ["/dashboard", "/login", "/onboarding", "/beta"];
+  const all = pageRoutes(join(root, "app")).map((r) => (r === "/." ? "/" : r));
+  for (const r of all) assert.ok(PUBLIC_ROUTES.includes(r) || excluded.includes(r), "unaudited page route: " + r);
+  for (const r of PUBLIC_ROUTES) assert.ok(all.includes(r), "sitemap route has no page: " + r);
+  for (const r of excluded) assert.ok(all.includes(r), "excluded route missing: " + r);
+});
+
+test("sitemap: testnet returns no entries", () => {
+  assert.deepEqual(sitemapEntries(true), []);
+});
+
+// ---- robots ------------------------------------------------------------------------------------------------------
+
+test("robots: mainnet allows public pages, disallows private paths, advertises sitemap", () => {
+  const r = robotsRules(false);
+  assert.deepEqual(r.rules, { userAgent: "*", allow: "/", disallow: [...PRIVATE_PATHS] });
+  for (const p of ["/api/", "/dashboard", "/login", "/onboarding"]) assert.ok(PRIVATE_PATHS.includes(p), p);
+  assert.equal(r.sitemap, "https://kasgate.app/sitemap.xml");
+});
+
+test("robots: testnet disallows everything and has no sitemap", () => {
+  assert.deepEqual(robotsRules(true), { rules: { userAgent: "*", disallow: "/" } });
+});
+
+// ---- metadata ----------------------------------------------------------------------------------------------------
+
+test("root metadata: network-aware metadataBase, testnet noindex/nofollow", () => {
+  assert.equal(String(rootNetworkMetadata(false).metadataBase), "https://kasgate.app/");
+  assert.equal(rootNetworkMetadata(false).robots, undefined);
+  assert.equal(String(rootNetworkMetadata(true).metadataBase), "https://testnet.kasgate.app/");
+  assert.deepEqual(rootNetworkMetadata(true).robots, { index: false, follow: false });
+  const layout = readFileSync(join(root, "app/layout.tsx"), "utf8");
+  assert.match(layout, /\.\.\.rootNetworkMetadata\(\)/);
+  assert.ok(!layout.includes("small " + "flat minimum"));
+});
+
+test("page metadata helper: canonical, Open Graph and Twitter card with the shared og image", () => {
+  const m = pageMetadata({ title: "Quickstart", description: "Desc", path: "/quickstart" }, false);
+  assert.equal(m.title, "Quickstart");
+  assert.equal(m.description, "Desc");
+  assert.equal(m.alternates?.canonical, "/quickstart");
+  assert.equal(m.openGraph?.url, "https://kasgate.app/quickstart");
+  assert.equal(m.openGraph?.title, "Quickstart");
+  assert.equal(m.openGraph?.description, "Desc");
+  assert.equal(OG_IMAGE_URL, "https://kasgate.app/og.png?v=2");
+  assert.deepEqual(m.openGraph?.images, [{ url: OG_IMAGE_URL, width: 1200, height: 630, alt: m.openGraph.images[0].alt }]);
+  assert.equal(m.twitter?.card, "summary_large_image");
+  assert.equal(m.twitter?.title, "Quickstart");
+  assert.equal(m.twitter?.description, "Desc");
+  assert.deepEqual(m.twitter?.images, [OG_IMAGE_URL]);
+  const t = pageMetadata({ title: "Quickstart", description: "Desc", path: "/quickstart" }, true);
+  assert.equal(t.openGraph?.url, "https://testnet.kasgate.app/quickstart");
+  const d = pageMetadata({ title: "API Directory", description: "D", path: "/directory", alternates: { types: { "application/json": "/directory/manifest.json" } } }, false);
+  assert.deepEqual(d.alternates, { types: { "application/json": "/directory/manifest.json" }, canonical: "/directory" });
+});
+
+test("homepage metadata covers KasGate Pay and GateKeeper, no outdated fee copy", () => {
+  for (const isTestnet of [false, true]) {
+    const m = homeMetadata(isTestnet);
+    const title = m.title.absolute;
+    for (const s of ["KasGate Pay", "GateKeeper", "HTTP 402"]) assert.ok(title.includes(s), title);
+    for (const s of ["non-custodial $KAS checkout", "Direct KAS", "USDC/USDT stablecoin settlement", "HTTP 402 pay-per-call APIs"]) assert.ok(m.description.includes(s), m.description);
+    assert.equal(m.alternates?.canonical, "/");
+    assert.equal(m.openGraph?.url, isTestnet ? "https://testnet.kasgate.app" : "https://kasgate.app");
+    assert.doesNotMatch(title + m.description, FORBIDDEN);
+  }
+  assert.match(HOME_SEO.mainnet.description, /Kaspa mainnet/);
+  assert.match(HOME_SEO.testnet.description, /Testnet-10/);
+});
+
+test("every public page uses the shared metadata helper with its own path", () => {
+  for (const p of PUBLIC_ROUTES) {
+    const src = readFileSync(join(root, "app", p === "/" ? "" : p, "page.tsx"), "utf8");
+    if (p === "/") assert.match(src, /export const metadata = homeMetadata\(\);/);
+    else assert.ok(src.includes('path: "' + p + '"') && src.includes("pageMetadata("), p);
+  }
+});
+
+// ---- JSON-LD -----------------------------------------------------------------------------------------------------
+
+test("JSON-LD serialization escapes '<' so script tags cannot be broken out of", () => {
+  const out = serializeJsonLd({ a: "<\/script><script>alert(1)<\/script>" });
+  assert.doesNotMatch(out, /</);
+  assert.equal(JSON.parse(out).a, "<\/script><script>alert(1)<\/script>");
+});
+
+test("JSON-LD: Organization and WebSite", () => {
+  const org = organizationJsonLd();
+  assert.equal(org["@type"], "Organization");
+  assert.equal(org.name, "KasGate");
+  assert.equal(org.url, "https://kasgate.app");
+  assert.equal(org.logo, "https://kasgate.app/icon-192.png");
+  assert.deepEqual(org.sameAs, ["https://x.com/KasGateHQ", "https://github.com/Kasgate/kasgate"]);
+  assert.equal(webSiteJsonLd(false).url, "https://kasgate.app");
+  assert.equal(webSiteJsonLd(true).url, "https://testnet.kasgate.app");
+  assert.equal(webSiteJsonLd(false)["@type"], "WebSite");
+});
+
+test("JSON-LD: SoftwareApplication for KasGate Pay and GateKeeper is network-aware", () => {
+  const pay = softwareApplicationJsonLd("pay", false);
+  assert.equal(pay["@type"], "SoftwareApplication");
+  assert.equal(pay.name, "KasGate Pay");
+  assert.equal(pay.url, "https://kasgate.app/pay");
+  assert.match(pay.description, /Kaspa mainnet/);
+  const gk = softwareApplicationJsonLd("gatekeeper", true);
+  assert.equal(gk.url, "https://testnet.kasgate.app/gatekeeper");
+  assert.match(gk.description, /HTTP 402/);
+  assert.match(gk.description, /testnet-10/);
+  for (const d of [pay, gk, organizationJsonLd(), webSiteJsonLd(false)]) assert.doesNotMatch(JSON.stringify(d), FORBIDDEN);
+});

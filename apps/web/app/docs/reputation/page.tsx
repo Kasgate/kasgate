@@ -3,13 +3,12 @@ import type { Metadata } from "next";
 import { networkSample } from "@/lib/network-copy";
 import Link from "next/link";
 import { CodeBlock } from "@/components/code-block";
+import { pageMetadata } from "@/lib/seo";
 
-export const metadata: Metadata = {
-  title: IS_TESTNET ? "Seller reputation (Testnet)" : "Seller reputation (Mainnet Beta)",
+export const metadata: Metadata = pageMetadata({ title: IS_TESTNET ? "Seller reputation (Testnet)" : "Seller reputation (Mainnet Beta)",
   description: IS_TESTNET
     ? "How a KasGate seller's reputation score is earned, and how buyers filter endpoints by it. Kaspa testnet-10."
-    : "How a KasGate seller's reputation score is earned, and how buyers filter endpoints by it. Kaspa mainnet.",
-};
+    : "How a KasGate seller's reputation score is earned, and how buyers filter endpoints by it. Kaspa mainnet.", path: "/docs/reputation" });
 
 const PY_SNIPPET = `found = await client.discover("https://gw-kasgate.dagvault.io", query="weather", min_score=60)`;
 const JS_SNIPPET = `const found = await discover("https://gw-kasgate.dagvault.io", { query: "weather", minScore: 60 });`;

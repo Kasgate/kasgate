@@ -1,13 +1,12 @@
 import { IS_TESTNET } from "@/lib/config";
 import type { Metadata } from "next";
 import Link from "next/link";
+import { pageMetadata } from "@/lib/seo";
 
-export const metadata: Metadata = {
-  title: IS_TESTNET ? "Selling Kaspa node access (Testnet)" : "Selling Kaspa node access (Mainnet Beta)",
+export const metadata: Metadata = pageMetadata({ title: IS_TESTNET ? "Selling Kaspa node access (Testnet)" : "Selling Kaspa node access (Mainnet Beta)",
   description: IS_TESTNET
     ? "List your Kaspa node as a paid KasGate endpoint and show its health to buyers. Kaspa testnet-10."
-    : "List your Kaspa node as a paid KasGate endpoint and show its health to buyers. Kaspa mainnet.",
-};
+    : "List your Kaspa node as a paid KasGate endpoint and show its health to buyers. Kaspa mainnet.", path: "/docs/kasrelay" });
 
 export default function KasrelayDocsPage() {
   return (

@@ -6,13 +6,13 @@ import { KasGateMark } from "@/components/kasgate-mark";
 import { CodeBlock } from "@/components/code-block";
 import { GateKeeperHealthPanel } from "@/components/gatekeeper-health-panel";
 import { GATEWAY_PUBLIC_URL, IS_TESTNET } from "@/lib/config";
+import { JsonLd } from "@/components/json-ld";
+import { pageMetadata, softwareApplicationJsonLd } from "@/lib/seo";
 
-export const metadata: Metadata = {
-  title: IS_TESTNET ? "GateKeeper (Testnet)" : "GateKeeper (Mainnet Beta)",
+export const metadata: Metadata = pageMetadata({ title: IS_TESTNET ? "GateKeeper (Testnet)" : "GateKeeper (Mainnet Beta)",
   description: IS_TESTNET
-    ? "GateKeeper is KasGate's native testnet-10 AI agent: paid Kaspa L1 intelligence API, autonomous smart router, and 24/7 public canary."
-    : "GateKeeper is KasGate's native AI agent: paid Kaspa L1 intelligence API, autonomous smart router, and 24/7 public canary.",
-};
+    ? "GateKeeper on Kaspa testnet-10: HTTP 402 Payment Required pay-per-call APIs, paid Kaspa L1 data, smart routing, and a 24/7 public canary."
+    : "GateKeeper on Kaspa mainnet: HTTP 402 Payment Required pay-per-call APIs, paid Kaspa L1 data, smart routing, and a 24/7 public canary.", path: "/gatekeeper" });
 
 const PILLARS = [
   {
@@ -149,6 +149,7 @@ async with KasGateClient(PRIVATE_KEY_HEX) as client:
 
   return (
     <div className="mx-auto max-w-6xl px-4 py-10 sm:py-14">
+      <JsonLd data={softwareApplicationJsonLd("gatekeeper")} />
       <section className="max-w-3xl">
         <div className="flex flex-wrap items-center gap-2">
           {IS_TESTNET ? (

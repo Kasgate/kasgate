@@ -7,11 +7,10 @@ import { BETA_LINKS } from "@/lib/beta";
 import { IS_TESTNET, NETWORK_LABEL } from "@/lib/config";
 import { getMinOutputSompi } from "@/lib/server/gateway";
 import { flatFeeMaxPriceSompi, formatKas, formatSompi, minPriceSompi } from "@/lib/sompi";
+import { pageMetadata } from "@/lib/seo";
 
-export const metadata: Metadata = {
-  title: "Testnet beta",
-  description: "How to test KasGate on Kaspa testnet-10: install KasWare, get free TN10 KAS, register as a merchant, pay an endpoint, report bugs.",
-};
+export const metadata: Metadata = pageMetadata({ title: "Testnet beta",
+  description: "How to test KasGate on Kaspa testnet-10: install KasWare, get free TN10 KAS, register as a merchant, pay an endpoint, report bugs.", path: "/beta" });
 export const dynamic = "force-dynamic";
 
 export default async function BetaPage() {

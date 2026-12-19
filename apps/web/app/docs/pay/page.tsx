@@ -4,13 +4,12 @@ import { networkSample } from "@/lib/network-copy";
 import Link from "next/link";
 import { CodeBlock } from "@/components/code-block";
 import { buildEmbedSnippet, getRail, KASGATE_PAY_SCRIPT_URL, PAY_STEPS, PAY_WEBHOOK_EVENTS, RECONCILIATION_STATUSES, KUSDT_TILE, RAIL_PICKER_RAILS, isComingSoonRail, MAINNET_BETA_RAILS_TEXT } from "@/lib/kasgate-pay";
+import { pageMetadata } from "@/lib/seo";
 
-export const metadata: Metadata = {
-  title: "KasGate Pay: 60-second merchant guide",
+export const metadata: Metadata = pageMetadata({ title: "KasGate Pay: 60-second merchant guide",
   description: IS_TESTNET
     ? "Add KasGate Pay to any page with one script tag on Kaspa testnet-10: settlement rails, price attributes, the window.KasGatePay API and kasgate-receipt-v1 verification."
-    : "Add KasGate Pay to any page with one script tag on Kaspa mainnet: settlement rails, price attributes, the window.KasGatePay API and kasgate-receipt-v1 verification.",
-};
+    : "Add KasGate Pay to any page with one script tag on Kaspa mainnet: settlement rails, price attributes, the window.KasGatePay API and kasgate-receipt-v1 verification.", path: "/docs/pay" });
 
 const SNIPPET = buildEmbedSnippet({ merchant: "My Store", settlement: "usdc:base", address: getRail("usdc:base").sampleAddress });
 
@@ -206,6 +205,7 @@ const SESSION_SAMPLE = `// GET /v1/pay/sessions/{session_id} once settled (abrid
 const VERIFY_SAMPLE = `import { schnorr } from "@noble/curves/secp256k1.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, concatBytes, hexToBytes, utf8ToBytes } from "@noble/hashes/utils.js";
+import { pageMetadata } from "@/lib/seo";
 
 // RFC 8785 (JCS) for the flat JSON these objects contain: sorted keys, no whitespace.
 const jcs = (v) =>
