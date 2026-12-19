@@ -2,7 +2,7 @@ import { ArrowRightLeft, ShieldCheck } from "lucide-react";
 import { KaspaCoinMark } from "@/components/kaspa-coin-mark";
 import { BetaCapsNotice, TwoOutputBreakdownView } from "@/components/stablecoin-views";
 import { IS_TESTNET } from "@/lib/config";
-import { HOLD_PROVIDER_STATUSES, LIFECYCLE_STEPS, protocolFeeSompi, twoOutputBreakdown } from "@/lib/kasgate-pay-stablecoin";
+import { HOLD_PROVIDER_STATUSES, LIFECYCLE_STEPS, twoOutputBreakdown } from "@/lib/kasgate-pay-stablecoin";
 
 /** The auto.js button as it renders on a light page (black button) and on a dark page (white button). */
 export function PayButtonPreview() {
@@ -29,17 +29,17 @@ export function PayButtonPreview() {
 const EXAMPLE_USD = "49.99";
 const EXAMPLE_BASE_SOMPI = 49_990_000_000n;
 const EXAMPLE_X = (EXAMPLE_BASE_SOMPI * 10_000n + 9_949n) / 9_950n;
-const EXAMPLE_F = protocolFeeSompi(EXAMPLE_X);
+const EXAMPLE_F = 0n;
 
 /** /pay: how the non-custodial stablecoin checkout works (Wave 4C, testnet-10 Beta). */
 export function StablecoinCheckoutExplainer() {
-  const breakdown = twoOutputBreakdown(EXAMPLE_X, EXAMPLE_F, EXAMPLE_X + EXAMPLE_F);
+  const breakdown = twoOutputBreakdown(EXAMPLE_X, EXAMPLE_F, EXAMPLE_X + EXAMPLE_F, 0);
   return (
     <section aria-labelledby="pay-stablecoin" className="card min-w-0 p-4 sm:p-6" data-stablecoin-explainer="">
       <div className="flex flex-wrap items-center gap-2">
         <ArrowRightLeft className="h-5 w-5 text-kas-400" aria-hidden />
         <h2 id="pay-stablecoin" className="text-lg font-semibold text-zinc-50">
-          Stablecoin checkout: Direct KAS or USDC on Base
+          Stablecoin checkout: Direct KAS, USDC on Base, USDT on BNB &amp; Solana
         </h2>
         {IS_TESTNET ? (
           <span className="badge border-amber-700 bg-amber-950/60 font-mono text-amber-200">Testnet-10 Beta</span>
@@ -48,13 +48,13 @@ export function StablecoinCheckoutExplainer() {
         )}
       </div>
       <p className="mt-2 max-w-3xl text-sm text-zinc-400">
-        The buyer always pays in KAS. On a stablecoin rail, a fixed-rate swap {IS_TESTNET ? "(MockSwapProvider on testnet-10) " : ""}turns one buyer transaction into the merchant&apos;s exact USDC amount (USDC on Base is the live stablecoin rail for Mainnet Beta; USDT on BNB, Base, and Solana are coming soon). Nothing is custodied: the buyer&apos;s wallet sends both outputs directly.
+        The buyer always pays in KAS via a single-output plain-address Kaspa QR that works with every Kaspa wallet. On a stablecoin rail, a locked fixed-rate quote {IS_TESTNET ? "(simulated on testnet-10) " : ""}turns one buyer transaction into the merchant&apos;s exact USDC or USDT payout on Base, BNB Smart Chain, or Solana (USDT on Base is coming soon). There is a 0% on-chain KasGate protocol fee — the locked quote includes conversion, network, and swap liquidity partner costs, and KasGate never custodies funds.
       </p>
       <BetaCapsNotice className="mt-4" />
       <div className="mt-5 grid min-w-0 gap-6 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
         <div className="min-w-0">
-          {breakdown ? <TwoOutputBreakdownView breakdown={breakdown} depositAddress={null} treasuryAddress={null} merchantPayoutUsd={EXAMPLE_USD} asset="USDC" /> : null}
-          <p className="mt-2 text-xs text-zinc-500">Example only: $49.99 at 1 KAS = $0.10 with a 0.5% swap spread. Every checkout uses its own live fixed-rate quote.</p>
+          {breakdown ? <TwoOutputBreakdownView breakdown={breakdown} depositAddress={null} treasuryAddress={null} merchantPayoutUsd={EXAMPLE_USD} asset="USDC / USDT" feeBps={0} /> : null}
+          <p className="mt-2 text-xs text-zinc-500">Example only: $49.99 at 1 KAS = $0.10. Every checkout uses its own live fixed-rate quote (includes conversion, network, and swap liquidity partner costs; 0% on-chain KasGate protocol fee).</p>
         </div>
         <div className="min-w-0 space-y-4">
           <div>

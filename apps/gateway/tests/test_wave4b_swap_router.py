@@ -220,7 +220,11 @@ async def test_mock_provider_reverse_quote_has_no_float_drift() -> None:
 def test_rail_validation() -> None:
     assert parse_rail("base:usdc") is StablecoinRail.BASE_USDC
     assert parse_rail("TRON:USDT") is StablecoinRail.TRON_USDT
-    for bad in ("usdt:bnb", "solana:usdc", "kas:kaspa", ""):
+    assert parse_rail("bnb:usdt") is StablecoinRail.BNB_USDT
+    assert parse_rail("usdt:bnb") is StablecoinRail.BNB_USDT
+    assert parse_rail("solana:usdt") is StablecoinRail.SOLANA_USDT
+    assert parse_rail("usdt:solana") is StablecoinRail.SOLANA_USDT
+    for bad in ("base:usdt", "solana:usdc", "kas:kaspa", ""):
         with pytest.raises(UnsupportedRailError):
             parse_rail(bad)
 
@@ -914,7 +918,8 @@ async def test_end_to_end_three_hash_settlement(
     session_id = await _order(sessionmaker, merchant_id, "10.00")
 
     config = await client.get("/v1/pay/stablecoin/config")
-    assert config.json()["rails"] == ["base:usdc"] and config.json()["provider_mode"] == "mock"
+    assert config.json()["rails"] == ["base:usdc", "bnb:usdt", "solana:usdt"]
+    assert config.json()["provider_mode"] == "mock"
     quote = await client.post(
         "/v1/pay/stablecoin/quote", json={"settlement_rail": "base:usdc", "merchant_payout_usd": "10.00"}, headers=auth
     )
@@ -1079,7 +1084,7 @@ async def test_create_validates_rail_addresses_order_and_merchant(
     _, other_auth = await _merchant(client, sessionmaker)
     session_id = await _order(sessionmaker, merchant_id)
     cases = [
-        (_create_body(session_id, settlement_rail="usdt:bnb"), 422, None),
+        (_create_body(session_id, settlement_rail="base:usdt"), 422, None),
         (_create_body(session_id, merchant_payout_address="0x" + "0" * 40), 422, "invalid_payout_address"),
         (_create_body(session_id, settlement_rail="tron:usdt"), 422, "unsupported_rail"),
         (_create_body(session_id, buyer_refund_address=TREASURY), 422, "invalid_refund_address"),

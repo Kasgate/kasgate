@@ -43,6 +43,8 @@ FROM_NETWORK: Final = "kas"
 # rail -> (toCurrency, toNetwork) in ChangeNOW v2 notation (legacy tickers: usdcbase / usdttrc20).
 RAIL_TICKERS: Final[dict[StablecoinRail, tuple[str, str]]] = {
     StablecoinRail.BASE_USDC: ("usdc", "base"),
+    StablecoinRail.BNB_USDT: ("usdt", "bsc"),
+    StablecoinRail.SOLANA_USDT: ("usdt", "sol"),
     StablecoinRail.TRON_USDT: ("usdt", "trx"),
 }
 DEFAULT_TIMEOUT_SECONDS: Final = 10.0

@@ -112,7 +112,7 @@ class StablecoinSettlementBlock(BaseModel):
 
     settlement_id: str = Field(pattern=r"^[0-9a-f-]{36}$")
     session_id: str = Field(pattern=r"^pay_[0-9a-f]{32}$")
-    rail: Literal["base:usdc", "tron:usdt"]
+    rail: Literal["base:usdc", "bnb:usdt", "solana:usdt", "tron:usdt"]
     provider: Literal["mock", "changenow", "changelly"]
     fee_bearer: Literal["buyer"] = "buyer"
     merchant_payout_usd: str = Field(pattern=r"^(0|[1-9][0-9]*)\.[0-9]{6}$")

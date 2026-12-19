@@ -131,7 +131,7 @@ export function StablecoinSettlementPanel({ onUnauthorized }: { onUnauthorized: 
 
   const caps = config?.caps ?? BETA_CAPS;
   const railInfo = getCheckoutRail(rail);
-  const stableRail = rail === "base:usdc" ? rail : null;
+  const stableRail = rail !== "direct:kas" ? rail : null;
   const payoutCheck = stableRail ? validatePayoutAddress(stableRail, payout.trim()) : null;
   const refundCheck = validateBuyerRefundAddress(refund, { treasuryAddress: quote?.treasury_address ?? settlement?.treasury_address ?? null });
   const amountError = amountUsd ? (STABLECOIN_USD_RE.test(amountUsd) ? checkoutCapError(amountUsd, caps) : "Enter a USD amount such as 49.99.") : "Enter the order's USD amount.";
@@ -333,7 +333,7 @@ export function StablecoinSettlementPanel({ onUnauthorized }: { onUnauthorized: 
         </button>
       </div>
       <p className="mt-2 text-xs text-zinc-500" data-coming-soon-note="">
-        Direct KAS and USDC on Base are live for Mainnet Beta. USDT on BNB, Base, and Solana are coming soon and cannot be selected yet.
+        Direct KAS, USDC on Base, USDT on BNB Smart Chain, and USDT on Solana are live for Mainnet Beta. USDT on Base is coming soon and cannot be selected yet.
       </p>
 
       {!stableRail ? (

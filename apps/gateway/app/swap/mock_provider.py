@@ -17,6 +17,7 @@ from typing import Final
 
 import httpx
 
+from app.swap.addresses import base58_encode
 from app.swap.changenow import API_KEY_HEADER, FROM_CURRENCY, FROM_NETWORK, RAIL_TICKERS
 from app.swap.http_common import positive_decimal, redact
 from app.swap.types import (
@@ -273,7 +274,12 @@ class MockSwapProvider:
     @staticmethod
     def stablecoin_tx_hash(rail: StablecoinRail, swap_order_id: str) -> str:
         digest = _digest("payout", rail.value, swap_order_id)
-        return "0x" + digest if rail is StablecoinRail.BASE_USDC else digest
+        if rail in (StablecoinRail.BASE_USDC, StablecoinRail.BNB_USDT):
+            return "0x" + digest
+        if rail is StablecoinRail.SOLANA_USDT:
+            sig_bytes = bytes.fromhex(digest) + bytes.fromhex(_digest("payout-hi", rail.value, swap_order_id))
+            return base58_encode(sig_bytes)
+        return digest
 
     @staticmethod
     def swap_tx_hash(swap_order_id: str) -> str:

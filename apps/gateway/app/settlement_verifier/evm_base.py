@@ -42,6 +42,10 @@ BASE_USDC_CONTRACT: Final = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
 BASE_USDC_DECIMALS: Final = 6
 BASE_CHAIN_ID: Final = 8453
 BASE_USDC_RAIL: Final = "base_usdc"
+BNB_USDT_CONTRACT: Final = "0x55d398326f99059fF775485246999027B3197955"
+BNB_USDT_DECIMALS: Final = 18
+BNB_CHAIN_ID: Final = 56
+BNB_USDT_RAIL: Final = "bnb_bep20_usdt"
 DEFAULT_TIMEOUT_S: Final = 15.0
 
 _TX_HASH_RE: Final = re.compile(r"^0x[0-9a-fA-F]{64}$")
@@ -286,4 +290,25 @@ class BaseUsdcVerifier:
             block_number=block,
             confirmations=confirmations,
             verified=True,
+        )
+
+
+class BnbUsdtVerifier(BaseUsdcVerifier):
+    """``DestinationVerifier`` for BEP-20 USDT on BNB Smart Chain (chain ID 56, 18 decimals, read-only JSON-RPC)."""
+
+    def __init__(
+        self,
+        transport: JsonRpcTransport,
+        *,
+        token_contract: str = BNB_USDT_CONTRACT,
+        timeout_s: float = DEFAULT_TIMEOUT_S,
+        rail: str = BNB_USDT_RAIL,
+        expected_chain_id: int = BNB_CHAIN_ID,
+    ) -> None:
+        super().__init__(
+            transport,
+            token_contract=token_contract,
+            timeout_s=timeout_s,
+            rail=rail,
+            expected_chain_id=expected_chain_id,
         )

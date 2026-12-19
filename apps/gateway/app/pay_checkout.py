@@ -175,6 +175,8 @@ PAYER_LOOKUP_TIMEOUT_SECONDS: float = 3.0
 # Live (non-custodial) stablecoin checkout rails: (asset, chain) -> the swap router's rail.
 SWAP_CHECKOUT_RAILS: Final[dict[tuple[str, str], StablecoinRail]] = {
     ("USDC", "base"): StablecoinRail.BASE_USDC,
+    ("USDT", "bnb"): StablecoinRail.BNB_USDT,
+    ("USDT", "solana"): StablecoinRail.SOLANA_USDT,
 }
 # Retired rails: refused for new checkout sessions (historical sessions stay readable).
 # USDC on Solana is removed (USDC on Base is the only USDC rail), like USDT on TRON.
@@ -183,9 +185,7 @@ RETIRED_CHECKOUT_RAILS: Final[frozenset[tuple[str, str]]] = frozenset(
 )
 # Mainnet Beta coming-soon rails (USDT on BNB, Base and Solana): not listed in GET /v1/pay/config and refused for new
 # checkout sessions until they launch (historical sessions stay readable). Live rails are Direct KAS and USDC on Base.
-COMING_SOON_CHECKOUT_RAILS: Final[frozenset[tuple[str, str]]] = frozenset(
-    {("USDT", "bnb"), ("USDT", "base"), ("USDT", "solana")}
-)
+COMING_SOON_CHECKOUT_RAILS: Final[frozenset[tuple[str, str]]] = frozenset({("USDT", "base")})
 # kUSDT on Kaspa L1 (experimental, coming soon): kusdt:kaspa, kaspa:kusdt, or bare kusdt in either field.
 KUSDT_IDENTIFIERS: Final[frozenset[str]] = frozenset({"kusdt:kaspa", "kaspa:kusdt", "kusdt"})
 
@@ -201,7 +201,7 @@ RATE_LIMIT_PAY: Final = RateLimit("pay_checkout", "rl_unpaid_proxy_per_minute", 
 router = APIRouter(prefix="/v1/pay", tags=["pay"])
 # Rails reported by GET /v1/pay/config: the live rails only (Direct KAS and USDC on Base). Coming-soon rails are
 # never reported as supported; creating a session on them is still refused with 422 unsupported_rail.
-LIVE_CONFIG_RAILS: Final[tuple[str, ...]] = ("kas:kaspa", "usdc:base")
+LIVE_CONFIG_RAILS: Final[tuple[str, ...]] = ("kas:kaspa", "usdc:base", "usdt:bnb", "usdt:solana")
 
 
 def session_key(session_id: str) -> str:
@@ -981,13 +981,15 @@ async def create_session(
             raise PayApiError(
                 422,
                 "unsupported_rail",
-                "kusdt:kaspa (kUSDT on Kaspa L1) is coming soon; use kas:kaspa (Direct KAS) or usdc:base",
+                "kusdt:kaspa (kUSDT on Kaspa L1) is coming soon; "
+                "use kas:kaspa (Direct KAS), usdc:base, usdt:bnb, or usdt:solana",
             )
         if (asset, chain) in COMING_SOON_CHECKOUT_RAILS:
             raise PayApiError(
                 422,
                 "unsupported_rail",
-                f"{rail_label(asset, chain)} is coming soon; use kas:kaspa (Direct KAS) or usdc:base",
+                f"{rail_label(asset, chain)} is coming soon; "
+                "use kas:kaspa (Direct KAS), usdc:base, usdt:bnb, or usdt:solana",
             )
         if (asset, chain) not in DIRECT_KAS_RAILS and (asset, chain) not in STABLECOIN_RAILS:
             raise PayApiError(422, "unsupported_rail", f"{rail_label(asset, chain)} is not a supported rail")
@@ -1011,7 +1013,8 @@ async def create_session(
             raise PayApiError(
                 422,
                 "buyer_refund_address_unsupported",
-                "buyer_refund_address applies only to a live (non-demo) usdc:base checkout",
+                "buyer_refund_address applies only to a live (non-demo) stablecoin checkout "
+                "(usdc:base, usdt:bnb, usdt:solana)",
             )
         if (asset, chain) in STABLECOIN_RAILS and not body.demo:
             if swap_rail is None:
@@ -1019,7 +1022,7 @@ async def create_session(
                     422,
                     "stablecoin_rail_not_live",
                     f"{rail_label(asset, chain)} is a TN10 demo rail only; live stablecoin checkout is non-custodial "
-                    "and supports usdc:base (USDC on Base)",
+                    "and supports usdc:base (USDC on Base), usdt:bnb (USDT on BNB), and usdt:solana (USDT on Solana)",
                 )
             stablecoin_session = await _create_stablecoin_session(
                 request,

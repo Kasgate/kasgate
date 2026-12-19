@@ -165,7 +165,7 @@ async def test_0027_widens_rate_id_and_long_tokens_persist(pg_server: PgServer) 
     config = alembic_config(url)
     await asyncio.to_thread(command.upgrade, config, "0026_stablecoin_fee_launch_tier")
     assert await _rate_id_length(url) == 128
-    await asyncio.to_thread(command.upgrade, config, "head")
+    await asyncio.to_thread(command.upgrade, config, "0027_stablecoin_rate_id_length")
     assert await _scalar(url, "SELECT version_num FROM alembic_version") == "0027_stablecoin_rate_id_length"
     assert await _rate_id_length(url) == 1024
 

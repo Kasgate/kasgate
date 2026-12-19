@@ -22,8 +22,13 @@ _KASPA_CHARSET: Final = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
 _KASPA_PAYLOAD_LENGTHS: Final = frozenset({61, 63})  # P2PK Schnorr / P2SH (61), P2PK ECDSA (63)
 
 
-#: Checkout-rail spellings of stablecoin rails (the Pay checkout names USDT on TRC20 ``usdt:trc20``).
-RAIL_ALIASES: Final[dict[str, str]] = {"usdt:trc20": StablecoinRail.TRON_USDT.value}
+#: Checkout-rail spellings of stablecoin rails (Pay checkout uses asset:chain, e.g. usdc:base / usdt:bnb / usdt:solana).
+RAIL_ALIASES: Final[dict[str, str]] = {
+    "usdt:trc20": StablecoinRail.TRON_USDT.value,
+    "usdc:base": StablecoinRail.BASE_USDC.value,
+    "usdt:bnb": StablecoinRail.BNB_USDT.value,
+    "usdt:solana": StablecoinRail.SOLANA_USDT.value,
+}
 
 
 def normalize_rail(value: str) -> str:
@@ -36,7 +41,8 @@ def parse_rail(value: str) -> StablecoinRail:
     try:
         return StablecoinRail(normalize_rail(value))
     except ValueError:
-        raise UnsupportedRailError(f"{value!r} is not a supported stablecoin rail (base:usdc)") from None
+        offered = ", ".join(r.value for r in ACTIVE_RAILS)
+        raise UnsupportedRailError(f"{value!r} is not a supported stablecoin rail ({offered})") from None
 
 
 def require_active_rail(rail: StablecoinRail) -> StablecoinRail:
@@ -45,6 +51,17 @@ def require_active_rail(rail: StablecoinRail) -> StablecoinRail:
         offered = ", ".join(r.value for r in ACTIVE_RAILS)
         raise UnsupportedRailError(f"{rail.value!r} is no longer offered; supported stablecoin rails: {offered}")
     return rail
+
+
+def base58_encode(raw: bytes) -> str:
+    """Encode bytes into canonical Base58 (preserving leading zero bytes as leading '1's)."""
+    leading = len(raw) - len(raw.lstrip(b"\x00"))
+    number = int.from_bytes(raw, "big")
+    chars: list[str] = []
+    while number:
+        number, rem = divmod(number, 58)
+        chars.append(_BASE58_ALPHABET[rem])
+    return "1" * leading + "".join(reversed(chars))
 
 
 def base58_decode(value: str) -> bytes:
@@ -70,10 +87,24 @@ def base58check_decode(value: str) -> bytes:
     return payload
 
 
-def validate_evm_address(address: str) -> str:
+def validate_evm_address(address: str, *, rail: StablecoinRail = StablecoinRail.BASE_USDC) -> str:
     if not _EVM_RE.fullmatch(address):
-        raise InvalidPayoutAddressError("a base:usdc payout address must be 0x followed by 40 hex characters")
+        raise InvalidPayoutAddressError(f"a {rail.value} payout address must be 0x followed by 40 hex characters")
     if address.lower() == _EVM_ZERO:
+        raise InvalidPayoutAddressError("the zero address can never receive a payout")
+    return address
+
+
+def validate_solana_address(address: str) -> str:
+    if not (32 <= len(address) <= 44):
+        raise InvalidPayoutAddressError("a solana:usdt payout address must be a 32-byte Base58 Solana public key")
+    try:
+        raw = base58_decode(address)
+    except ValueError as exc:
+        raise InvalidPayoutAddressError(f"invalid solana:usdt payout address: {exc}") from None
+    if len(raw) != 32:
+        raise InvalidPayoutAddressError("a solana:usdt payout address must decode to exactly 32 bytes")
+    if raw == b"\x00" * 32:
         raise InvalidPayoutAddressError("the zero address can never receive a payout")
     return address
 
@@ -95,8 +126,10 @@ def validate_payout_address(rail: StablecoinRail, address: str) -> str:
     candidate = address.strip()
     if candidate != address or not candidate:
         raise InvalidPayoutAddressError("the payout address must not be empty or carry surrounding whitespace")
-    if rail is StablecoinRail.BASE_USDC:
-        return validate_evm_address(candidate)
+    if rail in (StablecoinRail.BASE_USDC, StablecoinRail.BNB_USDT):
+        return validate_evm_address(candidate, rail=rail)
+    if rail is StablecoinRail.SOLANA_USDT:
+        return validate_solana_address(candidate)
     return validate_tron_address(candidate)
 
 
