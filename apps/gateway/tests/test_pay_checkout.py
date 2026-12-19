@@ -557,7 +557,7 @@ async def test_stablecoin_sessions_are_never_custodial(
         "/v1/pay/sessions",
         json=session_body(settlement_asset=asset, settlement_chain=chain, settlement_address=address),
     )
-    expected = (401, "merchant_auth_required") if (asset, chain) in {("USDC", "base"), ("USDT", "trc20")} else None
+    expected = (401, "merchant_auth_required") if (asset, chain) in {("USDC", "base"), ("USDT", "bnb"), ("USDT", "solana"), ("USDT", "trc20")} else None
     assert (live.status_code, live.json()["error"]) == (expected or (422, "stablecoin_rail_not_live"))
 
 
