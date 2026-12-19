@@ -7,9 +7,10 @@ import { CodeBlock } from "@/components/code-block";
 import { STATIC_TN10_COVENANT_PARAMS, loadCovenantParams } from "@/lib/server/covenants-params-proxy";
 
 export const metadata: Metadata = {
-  title: "Covenant upgrades (Testnet)",
-  description:
-    "Streaming micro-call vaults, KasRelay node staking vaults and covenant-bound KAS compute-credit vouchers on Kaspa testnet-10. KAS only, non-custodial.",
+  title: IS_TESTNET ? "Covenant upgrades (Testnet)" : "Covenant upgrades (Mainnet Beta)",
+  description: IS_TESTNET
+    ? "Streaming micro-call vaults, KasRelay node staking vaults and covenant-bound KAS compute-credit vouchers on Kaspa testnet-10. KAS only, non-custodial."
+    : "Streaming micro-call vaults, KasRelay node staking vaults and covenant-bound KAS compute-credit vouchers on Kaspa mainnet. KAS only, non-custodial.",
 };
 
 /** Rendered per request (the gateway fetch inside keeps a one minute data cache), so a build never bakes in fallback values. */

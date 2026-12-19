@@ -3,8 +3,10 @@ import type { Metadata } from "next";
 import Link from "next/link";
 
 export const metadata: Metadata = {
-  title: "Selling Kaspa node access (Testnet)",
-  description: "List your Kaspa node as a paid KasGate endpoint and show its health to buyers. Kaspa testnet-10.",
+  title: IS_TESTNET ? "Selling Kaspa node access (Testnet)" : "Selling Kaspa node access (Mainnet Beta)",
+  description: IS_TESTNET
+    ? "List your Kaspa node as a paid KasGate endpoint and show its health to buyers. Kaspa testnet-10."
+    : "List your Kaspa node as a paid KasGate endpoint and show its health to buyers. Kaspa mainnet.",
 };
 
 export default function KasrelayDocsPage() {

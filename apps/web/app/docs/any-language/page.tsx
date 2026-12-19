@@ -9,9 +9,10 @@ import { CodeBlock } from "@/components/code-block";
 import { ANY_LANGUAGE_DEMO_URL, ANY_LANGUAGE_EXAMPLES_URL, ANY_LANGUAGE_GATEWAY } from "@/lib/any-language-snippets";
 
 export const metadata: Metadata = {
-  title: "Works in any language via HTTP 402 (Testnet)",
-  description:
-    "Call KasGate paid endpoints from any language with plain HTTP 402: PAYMENT-REQUIRED, X-KasGate-Prepaid, X-KasGate-Channel-Voucher, receipts and OpenAPI 3.1. Kaspa testnet-10.",
+  title: IS_TESTNET ? "Works in any language via HTTP 402 (Testnet)" : "Works in any language via HTTP 402 (Mainnet Beta)",
+  description: IS_TESTNET
+    ? "Call KasGate paid endpoints from any language with plain HTTP 402: PAYMENT-REQUIRED, X-KasGate-Prepaid, X-KasGate-Channel-Voucher, receipts and OpenAPI 3.1. Kaspa testnet-10."
+    : "Call KasGate paid endpoints from any language with plain HTTP 402: PAYMENT-REQUIRED, X-KasGate-Prepaid, X-KasGate-Channel-Voucher, receipts and OpenAPI 3.1. Kaspa mainnet.",
 };
 
 const SITE_URL = IS_TESTNET ? "https://testnet.kasgate.app" : "https://kasgate.app";

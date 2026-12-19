@@ -7,8 +7,9 @@ import { buildEmbedSnippet, getRail, KASGATE_PAY_SCRIPT_URL, PAY_STEPS, PAY_WEBH
 
 export const metadata: Metadata = {
   title: "KasGate Pay: 60-second merchant guide",
-  description:
-    "Add KasGate Pay to any page with one script tag on Kaspa testnet-10: settlement rails, price attributes, the window.KasGatePay API and kasgate-receipt-v1 verification.",
+  description: IS_TESTNET
+    ? "Add KasGate Pay to any page with one script tag on Kaspa testnet-10: settlement rails, price attributes, the window.KasGatePay API and kasgate-receipt-v1 verification."
+    : "Add KasGate Pay to any page with one script tag on Kaspa mainnet: settlement rails, price attributes, the window.KasGatePay API and kasgate-receipt-v1 verification.",
 };
 
 const SNIPPET = buildEmbedSnippet({ merchant: "My Store", settlement: "usdc:base", address: getRail("usdc:base").sampleAddress });

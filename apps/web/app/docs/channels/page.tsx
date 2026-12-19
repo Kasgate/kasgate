@@ -6,8 +6,10 @@ import { CodeBlock } from "@/components/code-block";
 import { CopyButton } from "@/components/copy-button";
 
 export const metadata: Metadata = {
-  title: "Payment channels (Testnet)",
-  description: "Payment channels are available on Kaspa testnet-10 only. Pay for many calls with a single on-chain deposit.",
+  title: IS_TESTNET ? "Payment channels (Testnet)" : "Payment channels (Mainnet Beta)",
+  description: IS_TESTNET
+    ? "Payment channels are available on Kaspa testnet-10 only. Pay for many calls with a single on-chain deposit."
+    : "Payment channels run on Kaspa mainnet. Pay for many calls with a single on-chain deposit.",
 };
 
 const CLOSE_COMMAND = "KASGATE_MERCHANT_KEY_FILE=/path/to/merchant.key KASGATE_API_KEY=kg_... kasgate-channel close --channel-id <id> --network testnet-10";
