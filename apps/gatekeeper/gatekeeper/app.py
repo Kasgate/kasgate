@@ -48,6 +48,7 @@ from fastapi import APIRouter, Depends, FastAPI, Header, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from pydantic import (
+    AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
@@ -65,7 +66,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from gatekeeper.alerts import AlertDispatcher, AlertTarget, WebhookUrlRejected
-from gatekeeper.audit_log import ReceiptNotFoundError, SettlementConflictError, SQLiteAuditLog
+from gatekeeper.audit_log import ReceiptNotFoundError, SettlementConflictError, SQLiteAuditLog, valid_settlement_id
 from gatekeeper.canary import (
     DEFAULT_CANARY_INTERVAL_SECONDS,
     DEFAULT_PAID_EVERY_CYCLES,
@@ -866,7 +867,13 @@ class SessionKeyIssueBody(BaseModel):
     allowed_merchants: Annotated[list[StrictStr], Field(max_length=100)] = []
 
 
-_SettlementId = Annotated[StrictStr, Field(min_length=1, max_length=256)]
+def _settlement_id(value: str | None) -> str | None:
+    if value is not None and not valid_settlement_id(value):
+        raise ValueError("settlement id must be printable with no surrounding whitespace")
+    return value
+
+
+_SettlementId = Annotated[StrictStr, Field(min_length=1, max_length=256), AfterValidator(_settlement_id)]
 
 
 class ReservationBody(BaseModel):
@@ -966,6 +973,8 @@ def _build_v2_router() -> APIRouter:
             raise ApiError(404, "reservation_not_found", "reservation is unknown or already finalised") from exc
         except SettlementConflictError as exc:
             raise ApiError(409, "settlement_conflict", "receipt is already bound to a different settlement") from exc
+        except ValueError as exc:
+            raise ApiError(422, "invalid_settlement_id", "txid or zk_receipt_id is invalid") from exc
         except LedgerError as exc:
             raise ApiError(503, "ledger_unavailable", "spend ledger unavailable") from exc
         result: dict[str, Any] = {"reservation_id": entry.reservation_id, "status": entry.status}
@@ -1057,6 +1066,8 @@ def _build_v2_router() -> APIRouter:
             raise ApiError(404, "receipt_not_found", "audit receipt not found") from exc
         except SettlementConflictError as exc:
             raise ApiError(409, "settlement_conflict", "receipt is already bound to a different settlement") from exc
+        except ValueError as exc:
+            raise ApiError(422, "invalid_settlement_id", "txid or zk_receipt_id is invalid") from exc
         except LedgerError as exc:
             raise ApiError(503, "audit_unavailable", "audit log unavailable") from exc
         return receipt.to_dict()

@@ -21,6 +21,7 @@ from gatekeeper.audit_log import (
     InMemoryAuditLog,
     SQLiteAuditLog,
     new_receipt,
+    valid_settlement_id,
 )
 from gatekeeper.circuit_breaker import KillSwitchRegistry
 from gatekeeper.policy import (
@@ -283,9 +284,17 @@ class PolicyEngine:
     # -- Phase 2: kill switches, audit receipts, alerts (caller holds self._lock) ---
 
     def _agent_locked(self, req: EvaluationRequest) -> str | None:
+        """Authoritative agent: the session key's bound agent_id wins over any caller-supplied agent_id."""
+        bound = self.session_keys.agent_id_locked(req.session_key_id)
+        if bound is not None:
+            return bound
         if isinstance(req.agent_id, str) and req.agent_id:
             return req.agent_id
-        return self.session_keys.agent_id_locked(req.session_key_id)
+        return None
+
+    def _agent_mismatch_locked(self, req: EvaluationRequest) -> bool:
+        bound = self.session_keys.agent_id_locked(req.session_key_id)
+        return bound is not None and req.agent_id is not None and req.agent_id != bound
 
     def _origin_locked(self, req: EvaluationRequest) -> str | None:
         if req.origin is None:
@@ -399,6 +408,8 @@ class PolicyEngine:
         guarded = self._guard_locked(req)
         if guarded is not None:
             return guarded
+        if self._agent_mismatch_locked(req):
+            return self._deny("session_key_agent_mismatch")
         amount = req.amount_sompi
         if not _is_sompi(amount, allow_zero=False):
             return self._deny("invalid_amount")
@@ -524,6 +535,9 @@ class PolicyEngine:
     async def commit(
         self, reservation_id: str, *, txid: str | None = None, zk_receipt_id: str | None = None
     ) -> LedgerEntry:
+        for name, value in (("txid", txid), ("zk_receipt_id", zk_receipt_id)):
+            if value is not None and not valid_settlement_id(value):
+                raise ValueError(f"{name} is invalid")
         entry = await self._transition(reservation_id, "committed")
         if txid is not None or zk_receipt_id is not None:
             receipt = self.audit_log.for_reservation(reservation_id)
