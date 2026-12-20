@@ -12,8 +12,8 @@ from gatekeeper.v2_store import SQLiteDatabase
 
 Scope = Literal["global", "agent", "session_key"]
 SCOPES: tuple[str, ...] = ("global", "agent", "session_key")
-BreakerKind = Literal["consecutive_5xx", "denial_burst", "price_spike_streak"]
-BREAKER_KINDS: tuple[str, ...] = ("consecutive_5xx", "denial_burst", "price_spike_streak")
+BreakerKind = Literal["consecutive_5xx", "denial_burst", "price_spike_streak", "dispute_audit_failed"]
+BREAKER_KINDS: tuple[str, ...] = ("consecutive_5xx", "denial_burst", "price_spike_streak", "dispute_audit_failed")
 
 
 class KillSwitchError(ValueError):
@@ -157,7 +157,7 @@ class KillSwitchRegistry:
             if trip is not None:
                 return trip
         if origin is not None:
-            for kind in ("consecutive_5xx", "price_spike_streak"):
+            for kind in ("consecutive_5xx", "price_spike_streak", "dispute_audit_failed"):
                 trip = self._trips.get((kind, origin))
                 if trip is not None:
                     return trip
@@ -166,6 +166,10 @@ class KillSwitchRegistry:
             if trip is not None:
                 return trip
         return None
+
+    def trip_origin_dispute(self, origin: str, dispute_id: str) -> BreakerTrip | None:
+        """Phase 3: pause spend to the given origin after a failed escrow response audit (dispute trigger)."""
+        return self._trip("dispute_audit_failed", origin, f"dispute_audit_failed:{dispute_id}")
 
     def report_upstream_outcome(self, origin: str | None, status_code: int) -> list[BreakerTrip]:
         """Record an upstream HTTP status after payment; trips consecutive-5xx breakers for the origin and globally."""
