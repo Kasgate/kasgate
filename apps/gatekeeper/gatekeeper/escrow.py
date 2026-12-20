@@ -305,6 +305,9 @@ class EscrowManager:
         merchant_id: object = None,
         session_key_id: object = None,
         agent_id: object = None,
+        kas_usd_price: object = None,
+        quoted_at: object = None,
+        expected_usd: object = None,
     ) -> EscrowRecord:
         if isinstance(amount_sompi, bool) or not isinstance(amount_sompi, int) or not 0 < amount_sompi <= MAX_SOMPI:
             raise EscrowError("invalid_amount", 422)
@@ -364,6 +367,9 @@ class EscrowManager:
                     expected_recipient=str(merchant_address),
                     session_key_id=skid,
                     agent_id=resolved_agent,
+                    kas_usd_price=kas_usd_price,
+                    quoted_at=quoted_at,
+                    expected_usd=expected_usd,
                 ),
                 reserve=True,
             )

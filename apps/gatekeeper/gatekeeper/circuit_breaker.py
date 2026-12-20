@@ -31,6 +31,21 @@ class Freeze:
         return {"scope": self.scope, "target_id": self.target_id, "reason": self.reason, "frozen_at": self.frozen_at}
 
 
+#: Scope each automated breaker is keyed by when the offending request identifies one.
+BREAKER_SCOPES: dict[str, str] = {
+    "consecutive_5xx": "origin",
+    "denial_burst": "agent",
+    "price_spike_streak": "origin",
+    "dispute_audit_failed": "origin",
+}
+BREAKER_RESET_SCOPES: tuple[str, ...] = ("global", "origin", "agent")
+
+
+def breaker_scope(kind: str, target: str | None) -> str:
+    """Return global for an untargeted trip, otherwise the scope (origin / agent) the kind is keyed by."""
+    return "global" if not target else BREAKER_SCOPES.get(kind, "origin")
+
+
 @dataclass(frozen=True)
 class BreakerTrip:
     kind: str
@@ -38,8 +53,18 @@ class BreakerTrip:
     tripped_at: float
     detail: str
 
+    @property
+    def scope(self) -> str:
+        return breaker_scope(self.kind, self.target)
+
     def to_dict(self) -> dict[str, Any]:
-        return {"kind": self.kind, "target": self.target, "tripped_at": self.tripped_at, "detail": self.detail}
+        return {
+            "kind": self.kind,
+            "scope": self.scope,
+            "target": self.target,
+            "tripped_at": self.tripped_at,
+            "detail": self.detail,
+        }
 
 
 @dataclass(frozen=True)
@@ -172,12 +197,16 @@ class KillSwitchRegistry:
         return self._trip("dispute_audit_failed", origin, f"dispute_audit_failed:{dispute_id}")
 
     def report_upstream_outcome(self, origin: str | None, status_code: int) -> list[BreakerTrip]:
-        """Record an upstream HTTP status after payment; trips consecutive-5xx breakers for the origin and globally."""
+        """Record an upstream HTTP status after payment.
+
+        Trips the consecutive-5xx breaker scoped to the offending origin; falls back to the global breaker only
+        when the origin is unknown, so one failing origin never freezes spend to unrelated origins.
+        """
         threshold = self.config.max_consecutive_5xx
         if threshold is None:
             return []
         trips: list[BreakerTrip] = []
-        for target in [""] + ([origin] if origin else []):
+        for target in [origin if origin else ""]:
             if status_code >= 500:
                 self._5xx[target] = self._5xx.get(target, 0) + 1
                 if self._5xx[target] >= threshold:
@@ -189,11 +218,16 @@ class KillSwitchRegistry:
         return trips
 
     def record_denial(self, agent_id: str | None, origin: str | None, reason: str) -> list[BreakerTrip]:
+        """Record a policy denial.
+
+        The denial-burst breaker is scoped to the offending agent (global only when the agent is unknown) and the
+        price-spike streak breaker to the offending origin (global only when the origin is unknown).
+        """
         trips: list[BreakerTrip] = []
         now = float(self.clock())
         burst = self.config.denial_burst_threshold
         if burst is not None:
-            for target in [""] + ([agent_id] if agent_id else []):
+            for target in [agent_id if agent_id else ""]:
                 window = self._denials.setdefault(target, deque())
                 window.append(now)
                 while window and window[0] <= now - self.config.denial_burst_window_sec:
@@ -204,7 +238,7 @@ class KillSwitchRegistry:
                         trips.append(trip)
         spike = self.config.price_spike_streak_threshold
         if spike is not None:
-            for target in [""] + ([origin] if origin else []):
+            for target in [origin if origin else ""]:
                 if reason == "quote_deviation_exceeded":
                     self._spikes[target] = self._spikes.get(target, 0) + 1
                     if self._spikes[target] >= spike:
@@ -217,21 +251,27 @@ class KillSwitchRegistry:
 
     def record_allow(self, origin: str | None) -> None:
         if self.config.price_spike_streak_threshold is not None:
-            self._spikes[""] = 0
-            if origin:
-                self._spikes[origin] = 0
+            self._spikes[origin if origin else ""] = 0
 
-    def reset(self, kind: object = None, target: object = None) -> int:
-        """Reset auto-tripped breakers: all (kind None), one kind, or one (kind, target). Returns count reset."""
+    def reset(self, kind: object = None, target: object = None, scope: object = None) -> int:
+        """Reset auto-tripped breakers: all (kind None), one kind, one (kind, target), or by scope.
+
+        scope narrows the reset to global trips, origin-scoped trips or agent-scoped trips; combine it with
+        target to reset one origin or agent. Returns count reset.
+        """
         if kind is not None and kind not in BREAKER_KINDS:
             raise KillSwitchError("kind must be consecutive_5xx, denial_burst or price_spike_streak")
         if target is not None and (not isinstance(target, str) or len(target) > 512):
             raise KillSwitchError("target is invalid")
+        if scope is not None and scope not in BREAKER_RESET_SCOPES:
+            raise KillSwitchError("scope must be one of global, origin, agent")
         removed = 0
         for key in list(self._trips):
             if kind is not None and key[0] != kind:
                 continue
             if target is not None and key[1] != target:
+                continue
+            if scope is not None and breaker_scope(key[0], key[1] or None) != scope:
                 continue
             del self._trips[key]
             removed += 1
@@ -244,9 +284,11 @@ class KillSwitchRegistry:
         return removed
 
     def status(self) -> dict[str, Any]:
+        trips = [t.to_dict() for t in self._trips.values()]
         return {
             "freezes": [f.to_dict() for f in self._freezes.values()],
-            "tripped_breakers": [t.to_dict() for t in self._trips.values()],
+            "tripped_breakers": trips,
+            "scoped_breakers": {scope: [t for t in trips if t["scope"] == scope] for scope in BREAKER_RESET_SCOPES},
             "config": {
                 "max_consecutive_5xx": self.config.max_consecutive_5xx,
                 "denial_burst_threshold": self.config.denial_burst_threshold,
