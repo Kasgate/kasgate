@@ -30,6 +30,7 @@ from gatekeeper.alerts import AlertDispatcher
 from gatekeeper.circuit_breaker import KillSwitchRegistry
 from gatekeeper.disputes import DisputeEvidenceBundle, seal_dispute_bundle
 from gatekeeper.policy import MAX_SOMPI, RouteRejected, canonical_origin, normalize_route
+from gatekeeper.policy_engine import EvaluationRequest, PolicyEngine, ReservationNotFoundError
 from gatekeeper.response_auditor import (
     ResponseAuditInput,
     ResponseAuditPolicy,
@@ -114,6 +115,7 @@ class EscrowRecord:
     release_txid: str | None = None
     refund_txid: str | None = None
     dispute_id: str | None = None
+    reservation_id: str | None = None
     created_at: float = 0.0
     updated_at: float = 0.0
     audit_result: ResponseAuditResult | None = None
@@ -137,6 +139,7 @@ class EscrowRecord:
             "release_txid": self.release_txid,
             "refund_txid": self.refund_txid,
             "dispute_id": self.dispute_id,
+            "reservation_id": self.reservation_id,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
             "audit_result": None if self.audit_result is None else self.audit_result.to_dict(),
@@ -170,6 +173,7 @@ class EscrowRecord:
             release_txid=opt("release_txid"),
             refund_txid=opt("refund_txid"),
             dispute_id=opt("dispute_id"),
+            reservation_id=opt("reservation_id"),
             created_at=float(data["created_at"]),
             updated_at=float(data["updated_at"]),
             audit_result=None if audit is None else ResponseAuditResult.from_dict(audit),
@@ -203,7 +207,9 @@ class EscrowManager:
         backend: SQLiteEscrowStore | None = None,
         signing_secret: str | None = None,
         clock: Callable[[], float] | None = None,
+        policy_engine: PolicyEngine | None = None,
     ) -> None:
+        self.policy_engine = policy_engine
         self.policy_hash = policy_hash
         self.session_keys = session_keys
         self.kill_switches = kill_switches
@@ -328,6 +334,8 @@ class EscrowManager:
             raise EscrowError("invalid_session_key_id", 422)
         if agent_id is not None and not _valid_id(agent_id):
             raise EscrowError("invalid_agent_id", 422)
+        if session_key_id is None and agent_id is None:
+            raise EscrowError("agent_identity_required", 422)
         if audit_policy is None:
             ap = ResponseAuditPolicy()
         elif isinstance(audit_policy, ResponseAuditPolicy):
@@ -338,34 +346,49 @@ class EscrowManager:
             except ValueError as exc:
                 raise EscrowError("invalid_audit_policy", 422) from exc
 
+        engine = self.policy_engine
+        if engine is None:
+            raise EscrowError("policy_engine_unavailable", 503)
         async with self._lock:
             resolved_agent: str | None = agent_id if isinstance(agent_id, str) else None
             skid = session_key_id if isinstance(session_key_id, str) else None
+            # Every spend control (denylist/allowlist, caps, session-key budget, kill switches, breakers) is enforced
+            # by the policy engine, which also atomically reserves the amount against the spend windows.
+            decision = await engine.evaluate(
+                EvaluationRequest(
+                    amount_sompi=int(amount_sompi),
+                    origin=canon_origin,
+                    path=route,
+                    merchant_id=merchant_id,
+                    challenge_recipient=str(merchant_address),
+                    expected_recipient=str(merchant_address),
+                    session_key_id=skid,
+                    agent_id=resolved_agent,
+                ),
+                reserve=True,
+            )
+            if not decision.allowed:
+                status = 403
+                if decision.reason in {"ledger_unavailable", "audit_unavailable", "kill_switch_unavailable"}:
+                    status = 503
+                raise EscrowError(decision.reason, status)
+            reservation_id = decision.reservation_id
             if skid is not None:
                 async with self.session_keys.lock:
-                    bound, denial = self._check_session_key_locked(
-                        skid, resolved_agent, canon_origin, merchant_id if isinstance(merchant_id, str) else None
-                    )
-                if denial is not None:
-                    raise EscrowError(denial, 409 if denial != "session_key_unknown" else 404)
-                resolved_agent = bound
-            try:
-                freeze = self.kill_switches.check_frozen(resolved_agent, skid)
-                trip = self.kill_switches.check_open(resolved_agent, canon_origin)
-            except LedgerError:
-                raise
-            except Exception as exc:  # noqa: BLE001 - kill-switch store outage fails closed
-                raise LedgerError("kill-switch store unavailable") from exc
-            if freeze is not None:
-                raise EscrowError("kill_switch_active", 409)
-            if trip is not None:
-                raise EscrowError("circuit_breaker_open", 409)
-
+                    bound = self.session_keys.agent_id_locked(skid)
+                if bound is not None:
+                    resolved_agent = bound
             now = self.now()
             escrow_id = "esc_" + secrets.token_hex(16)
-            lock_txid = self.adapter.lock_funds(escrow_id, str(buyer_address), str(merchant_address), int(amount_sompi))
-            if not isinstance(lock_txid, str) or not lock_txid:
-                raise EscrowError("escrow_adapter_error", 503)
+            try:
+                lock_txid = self.adapter.lock_funds(
+                    escrow_id, str(buyer_address), str(merchant_address), int(amount_sompi)
+                )
+                if not isinstance(lock_txid, str) or not lock_txid:
+                    raise EscrowError("escrow_adapter_error", 503)
+            except BaseException:
+                await self._finalize_reservation(reservation_id, "released")
+                raise
             rec = EscrowRecord(
                 escrow_id=escrow_id,
                 policy_hash=self.policy_hash,
@@ -381,11 +404,28 @@ class EscrowManager:
                 audit_policy=ap,
                 state="locked",
                 lock_txid=lock_txid,
+                reservation_id=reservation_id,
                 created_at=now,
                 updated_at=now,
             )
-            self._persist_locked(rec)
+            try:
+                self._persist_locked(rec)
+            except BaseException:
+                await self._finalize_reservation(reservation_id, "released")
+                raise
             return rec
+
+    async def _finalize_reservation(self, reservation_id: str | None, target: str, txid: str | None = None) -> None:
+        """Commit or release the linked spend reservation; already-finalised reservations are a no-op."""
+        if reservation_id is None or self.policy_engine is None:
+            return
+        try:
+            if target == "committed":
+                await self.policy_engine.commit(reservation_id, txid=txid)
+            else:
+                await self.policy_engine.release(reservation_id)
+        except ReservationNotFoundError:
+            return
 
     # -- reads ---------------------------------------------------------------------------------------------------------
 
@@ -454,6 +494,9 @@ class EscrowManager:
                 if not isinstance(txid, str) or not txid:
                     raise EscrowError("escrow_adapter_error", 503)
                 updated = replace(rec, state="released", release_txid=txid, updated_at=now, audit_result=result)
+                # Finalise the spend reservation first: if persisting the escrow then fails, a retry re-runs the
+                # release and treats the already-committed reservation as a no-op.
+                await self._finalize_reservation(rec.reservation_id, "committed", txid)
                 self._persist_locked(updated)
                 return updated, result, None
 
@@ -506,6 +549,7 @@ class EscrowManager:
             if not isinstance(txid, str) or not txid:
                 raise EscrowError("escrow_adapter_error", 503)
             updated = replace(rec, state="refunded", refund_txid=txid, updated_at=now)
+            await self._finalize_reservation(rec.reservation_id, "released")
             self._persist_locked(updated)
             return updated
 

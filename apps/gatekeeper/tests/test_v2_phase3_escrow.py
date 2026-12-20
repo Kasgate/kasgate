@@ -66,6 +66,7 @@ class Env:
             backend=SQLiteEscrowStore(self.db) if self.db is not None else None,
             signing_secret=secret,
             clock=self.clock,
+            policy_engine=self.engine,
         )
         events = self.events
 
@@ -86,6 +87,8 @@ class Env:
             "origin": ORIGIN,
             "path": "/v1/data",
         }
+        if "session_key_id" not in kw:
+            args["agent_id"] = "agentT"
         args.update(kw)
         return await self.manager.lock(**args)
 
@@ -348,7 +351,8 @@ async def test_lock_binds_agent_to_session_key_and_fails_closed() -> None:
     await expect_error(env.lock(session_key_id="sk_unknown"), "session_key_unknown")
     env.switches.freeze("agent", "agentA")
     await expect_error(env.lock(session_key_id=key.session_key_id), "kill_switch_active")
-    await expect_error(env.lock(session_key_id=key.session_key_id, agent_id="zzz"), "session_key_agent_mismatch")
+    # The engine checks freezes before the agent binding; either way the spoofed lock is denied (fail closed).
+    await expect_error(env.lock(session_key_id=key.session_key_id, agent_id="zzz"), "kill_switch_active")
     env.switches.unfreeze("agent", "agentA")
     await env.keys.revoke(key.session_key_id)
     await expect_error(env.lock(session_key_id=key.session_key_id), "session_key_revoked")
@@ -450,7 +454,7 @@ async def test_sqlite_outage_fails_closed(tmp_path: Path) -> None:
     rec = await env.lock()
     assert env.db is not None
     env.db.close()
-    with pytest.raises(StoreError):
+    with pytest.raises((StoreError, EscrowError)):
         await env.lock()
     with pytest.raises(StoreError):
         await env.manager.release_after_audit(rec.escrow_id, PASSING)
@@ -494,6 +498,7 @@ LOCK_BODY = {
     "origin": ORIGIN,
     "path": "/v1/data",
     "audit_policy": STRICT,
+    "agent_id": "agentT",
 }
 
 
@@ -639,15 +644,31 @@ async def test_http_session_key_agent_binding(tmp_path: Path) -> None:
             )
         ).json()
         skid = key["session_key_id"]
-        r = await c.post("/v2/escrow/lock", json={**LOCK_BODY, "session_key_id": skid, "agent_id": "zzz"}, headers=AUTH)
-        assert r.status_code == 409 and r.json()["error"] == "session_key_agent_mismatch"
-        r = await c.post("/v2/escrow/lock", json={**LOCK_BODY, "session_key_id": skid}, headers=AUTH)
+        r = await c.post(
+            "/v2/escrow/lock",
+            json={**{k: v for k, v in LOCK_BODY.items() if k != "agent_id"}, "session_key_id": skid, "agent_id": "zzz"},
+            headers=AUTH,
+        )
+        assert r.status_code == 403 and r.json()["error"] == "session_key_agent_mismatch"
+        r = await c.post(
+            "/v2/escrow/lock",
+            json={**{k: v for k, v in LOCK_BODY.items() if k != "agent_id"}, "session_key_id": skid},
+            headers=AUTH,
+        )
         assert r.status_code == 201 and r.json()["agent_id"] == "agentA"
         await c.post("/v2/kill-switch/freeze", json={"scope": "agent", "target_id": "agentA"}, headers=AUTH)
-        r = await c.post("/v2/escrow/lock", json={**LOCK_BODY, "session_key_id": skid, "agent_id": "zzz"}, headers=AUTH)
-        assert r.status_code == 409
-        r = await c.post("/v2/escrow/lock", json={**LOCK_BODY, "session_key_id": skid}, headers=AUTH)
-        assert r.status_code == 409 and r.json()["error"] == "kill_switch_active"
+        r = await c.post(
+            "/v2/escrow/lock",
+            json={**{k: v for k, v in LOCK_BODY.items() if k != "agent_id"}, "session_key_id": skid, "agent_id": "zzz"},
+            headers=AUTH,
+        )
+        assert r.status_code == 403
+        r = await c.post(
+            "/v2/escrow/lock",
+            json={**{k: v for k, v in LOCK_BODY.items() if k != "agent_id"}, "session_key_id": skid},
+            headers=AUTH,
+        )
+        assert r.status_code == 403 and r.json()["error"] == "kill_switch_active"
 
 
 async def test_http_sqlite_restart_durability_and_disabled_without_policy(tmp_path: Path) -> None:

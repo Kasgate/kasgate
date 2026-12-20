@@ -28,6 +28,11 @@ from pydantic import (
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 MAX_BODY_BYTES = 65_536
 
+
+def _reject_nonstandard_json(constant: str) -> Any:
+    raise ValueError(f"non-standard JSON constant {constant}")
+
+
 FAILURE_ORDER: tuple[str, ...] = (
     "upstream_timeout",
     "non_2xx_status",
@@ -253,7 +258,7 @@ def audit_response(
             failures.add("invalid_json")
         else:
             try:
-                parsed = json.loads(raw.decode("utf-8"))
+                parsed = json.loads(raw.decode("utf-8"), parse_constant=_reject_nonstandard_json)
                 parsed_ok = True
             except (UnicodeDecodeError, ValueError, RecursionError):
                 failures.add("invalid_json")

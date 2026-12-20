@@ -655,16 +655,15 @@ def _alert_dispatcher(cfg: GateKeeperApiSettings) -> AlertDispatcher | None:
     return AlertDispatcher(safe) if safe else None
 
 
-def _dispute_secret(cfg: GateKeeperApiSettings) -> str | None:
+def _dispute_secret(cfg: GateKeeperApiSettings) -> tuple[str | None, bool]:
     secret = cfg.dispute_signing_secret.get_secret_value() if cfg.dispute_signing_secret is not None else None
     if secret is not None and len(secret) < MIN_SIGNING_SECRET_CHARS:
         logger.error(
-            "GATEKEEPER_DISPUTE_SIGNING_SECRET is shorter than %d characters; dispute bundles use the unkeyed "
-            "content digest instead",
+            "GATEKEEPER_DISPUTE_SIGNING_SECRET is set but shorter than %d characters; v2 fails closed",
             MIN_SIGNING_SECRET_CHARS,
         )
-        return None
-    return secret
+        return None, False
+    return secret, True
 
 
 def create_app(
@@ -717,19 +716,6 @@ def create_app(
                     keys = SessionKeyStore(backend=SQLiteSessionKeyStore(db) if db is not None else None)
                 state.kill_switches = KillSwitchRegistry(db=db, config=_breaker_config(cfg))
                 state.alerts = _alert_dispatcher(cfg)
-                secret = _dispute_secret(cfg)
-                try:
-                    state.escrow = EscrowManager(
-                        policy_hash=loaded_policy.policy_hash,
-                        session_keys=keys,
-                        kill_switches=state.kill_switches,
-                        alerts=state.alerts,
-                        backend=SQLiteEscrowStore(db) if db is not None else None,
-                        signing_secret=secret,
-                    )
-                except LedgerError:
-                    state.policy_error = "v2_store_unavailable"
-                    logger.error("escrow/dispute records in the v2 store are unreadable; v2 fails closed")
                 state.policy_engine = PolicyEngine(
                     loaded_policy,
                     ledger=SQLiteSpendLedger(db) if db is not None else None,
@@ -738,6 +724,22 @@ def create_app(
                     kill_switches=state.kill_switches,
                     alerts=state.alerts,
                 )
+                secret, secret_ok = _dispute_secret(cfg)
+                if not secret_ok:
+                    state.policy_error = "dispute_signing_secret_invalid"
+                try:
+                    state.escrow = EscrowManager(
+                        policy_hash=loaded_policy.policy_hash,
+                        session_keys=keys,
+                        kill_switches=state.kill_switches,
+                        alerts=state.alerts,
+                        backend=SQLiteEscrowStore(db) if db is not None else None,
+                        signing_secret=secret,
+                        policy_engine=state.policy_engine,
+                    )
+                except LedgerError:
+                    state.policy_error = "v2_store_unavailable"
+                    logger.error("escrow/dispute records in the v2 store are unreadable; v2 fails closed")
     if state.policy_engine is not None and state.session_keys is None:
         state.session_keys = state.policy_engine.session_keys
     if state.session_keys is None:
@@ -751,8 +753,11 @@ def create_app(
             session_keys=state.policy_engine.session_keys,
             kill_switches=state.kill_switches,
             alerts=state.policy_engine.alerts,
-            signing_secret=_dispute_secret(cfg),
+            signing_secret=_dispute_secret(cfg)[0],
+            policy_engine=state.policy_engine,
         )
+        if not _dispute_secret(cfg)[1]:
+            state.policy_error = "dispute_signing_secret_invalid"
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -985,6 +990,12 @@ class EscrowLockBody(BaseModel):
     merchant_id: Annotated[StrictStr, Field(min_length=1, max_length=128)] | None = None
     session_key_id: Annotated[StrictStr, Field(min_length=1, max_length=128)] | None = None
     agent_id: Annotated[StrictStr, Field(min_length=1, max_length=128)] | None = None
+
+    @model_validator(mode="after")
+    def _identity(self) -> EscrowLockBody:
+        if self.session_key_id is None and self.agent_id is None:
+            raise ValueError("agent_id or session_key_id is required")
+        return self
 
 
 class ResponseAuditBody(BaseModel):
