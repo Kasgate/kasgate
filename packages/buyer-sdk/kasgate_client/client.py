@@ -11,12 +11,13 @@ import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal
-from typing import Any, Self
+from typing import Any
 from urllib.parse import quote
 
 import httpx
 import kaspa
 from pydantic import BaseModel, ConfigDict, StrictBool, StrictStr
+from typing_extensions import Self
 
 from .atomic import (
     AtomicTwoOutputPayment,

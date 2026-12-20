@@ -15,7 +15,7 @@ import hmac
 import json
 import time
 import uuid
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -154,7 +154,7 @@ def validate_trial_challenge(
         body_hash,
     ):
         raise InvalidChallengeError("trial challenge is for another payer, endpoint, method, path or body")
-    if challenge.expires_at.tzinfo is None or challenge.expires_at <= (now or datetime.now(UTC)):
+    if challenge.expires_at.tzinfo is None or challenge.expires_at <= (now or datetime.now(timezone.utc)):
         raise InvalidChallengeError("trial challenge has already expired")
     expected = build_trial_call_message(
         domain=domain,
