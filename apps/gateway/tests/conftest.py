@@ -36,6 +36,11 @@ os.environ.update(
         "CORS_ORIGINS": '["http://localhost:3000"]',
         # Most mainnet tests configure one node; the mainnet 2-node startup rule is tested explicitly with this unset.
         "KASPA_RPC_ALLOW_SINGLE_NODE": "true",
+        # Suites written before the public-listing guardrails publish freely; tests/test_directory_anti_spam.py
+        # turns each guardrail back on explicitly.
+        "PUBLIC_LISTING_MIN_SETTLED_PAYMENTS": "0",
+        "PUBLIC_LISTING_HEALTH_CHECK_ENABLED": "false",
+        "PUBLIC_LISTING_MAX_PER_SELLER": "0",
     }
 )
 
@@ -647,7 +652,6 @@ def override_settings(monkeypatch: pytest.MonkeyPatch) -> Iterator[SettingsOverr
     yield apply
     monkeypatch.undo()
     get_settings.cache_clear()
-
 
 
 @pytest.fixture

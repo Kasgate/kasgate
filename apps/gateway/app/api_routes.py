@@ -33,6 +33,11 @@ from app.channel_gateway import listing_channel_price_sompi
 from app.config import PLATFORM_FEE_BPS, SOMPI_PER_KAS, X402_SCHEME, get_settings
 from app.deps import RateProvider, get_db_session, get_http_client, get_oracle, get_redis, get_sessionmaker
 from app.fees import MAINNET_NETWORK, X402_FEE_BPS_V2
+from app.listing_guard import (
+    check_listing_eligibility,
+    check_public_listing_upstream,
+    settled_payment_stats,
+)
 from app.models import (
     Endpoint,
     Merchant,
@@ -517,7 +522,12 @@ async def _check_hd_xpub_unused(session: AsyncSession, xpub: str, *, exclude_id:
 
 
 @router.post("/endpoints", status_code=status.HTTP_201_CREATED, response_model=EndpointRead, tags=["endpoints"])
-async def create_endpoint(payload: EndpointCreate, merchant: CurrentMerchant, session: DbSession) -> EndpointRead:
+async def create_endpoint(
+    payload: EndpointCreate,
+    merchant: CurrentMerchant,
+    session: DbSession,
+    http_client: Annotated[httpx.AsyncClient, Depends(get_http_client)],
+) -> EndpointRead:
     check_private_config(
         enabled=payload.private_402_enabled,
         pubkey=payload.private_pubkey,
@@ -530,6 +540,9 @@ async def create_endpoint(payload: EndpointCreate, merchant: CurrentMerchant, se
         await _check_hd_xpub_unused(session, payload.private_hd_xpub)
     _listing_allowed_or_403(payload.is_public_listed)
     _upstream_target_or_422(str(payload.upstream_url), merchant)
+    if payload.is_public_listed:
+        await check_listing_eligibility(session, merchant.id, new_listings=1)
+        await check_public_listing_upstream(http_client, str(payload.upstream_url), merchant.id)
     encrypted = _headers_or_422(payload.upstream_headers)
     explicit_slug = payload.slug
     for _ in range(1 if explicit_slug else MAX_SLUG_ATTEMPTS):
@@ -685,11 +698,17 @@ def _apply_price_update(endpoint: Endpoint, changes: dict[str, Any]) -> None:
 
 @router.patch("/endpoints/{endpoint_id}", response_model=EndpointRead, tags=["endpoints"])
 async def update_endpoint(
-    endpoint_id: uuid.UUID, payload: EndpointUpdate, merchant: CurrentMerchant, session: DbSession
+    endpoint_id: uuid.UUID,
+    payload: EndpointUpdate,
+    merchant: CurrentMerchant,
+    session: DbSession,
+    http_client: Annotated[httpx.AsyncClient, Depends(get_http_client)],
 ) -> EndpointRead:
     endpoint = await _owned_endpoint(session, merchant, endpoint_id)
     previous_hd_xpub = endpoint.private_hd_xpub
+    previous_upstream_url = endpoint.upstream_url
     changes: dict[str, Any] = payload.model_dump(exclude_unset=True)
+    was_public = endpoint.is_public_listed and endpoint.is_active
     changed_fields = sorted(changes)
     nulled = sorted(name for name in _NON_NULLABLE_UPDATE_FIELDS if name in changes and changes[name] is None)
     if nulled:
@@ -715,6 +734,13 @@ async def update_endpoint(
         changes.pop("upstream_url")
     for field, value in changes.items():
         setattr(endpoint, field, value)
+    # Anti-spam guardrails apply when an endpoint becomes an active public listing, and the upstream checks apply
+    # again when the upstream URL of a public listing changes. Editing an already-public listing never hits the cap.
+    will_public = endpoint.is_public_listed and endpoint.is_active
+    if will_public and not was_public:
+        await check_listing_eligibility(session, merchant.id, new_listings=1, exclude_endpoint_id=endpoint.id)
+    if will_public and (not was_public or endpoint.upstream_url != previous_upstream_url):
+        await check_public_listing_upstream(http_client, endpoint.upstream_url, merchant.id)
     try:
         check_private_config(
             enabled=endpoint.private_402_enabled,
@@ -1004,6 +1030,16 @@ async def import_openapi(
             chosen.append((plan, currency, amount))
     if errors:
         raise RequestValidationError(errors)
+
+    if payload.is_public_listed and chosen:
+        await check_listing_eligibility(session, merchant.id, new_listings=len(chosen))
+        checked: set[str] = set()
+        for plan, _currency, _amount in chosen:
+            assert plan.candidate is not None  # noqa: S101 - guaranteed by the selection loop above
+            url = str(plan.candidate.upstream_url)
+            if url not in checked:
+                checked.add(url)
+                await check_public_listing_upstream(http_client, url, merchant.id)
 
     endpoints: list[Endpoint] = []
     for plan, currency, amount in chosen:
@@ -1359,7 +1395,6 @@ async def _directory_body(session: AsyncSession, redis: Redis) -> str | bytes:
     return body
 
 
-
 @router.get(
     "/public/latest-settlement",
     response_model=PublicLatestSettlement,
@@ -1621,7 +1656,11 @@ def _catalog_item(
 
 
 async def _listed_catalog_rows(session: AsyncSession) -> list[tuple[Endpoint, str, str]]:
-    """Return (endpoint, cursor) for every active, publicly listed endpoint of an active merchant."""
+    """Return (endpoint, cursor, seller name) for every active, publicly listed endpoint of an active merchant.
+
+    Ordered by the seller's settled payment count, then settled volume (sompi), both descending, so proven active
+    sellers rank above brand-new listings; ties fall back to the previous order (created_at, id) ascending.
+    """
     rows = (
         await session.execute(
             select(Endpoint, Merchant.display_name)
@@ -1635,7 +1674,9 @@ async def _listed_catalog_rows(session: AsyncSession) -> list[tuple[Endpoint, st
             .limit(CATALOG_MAX_ENTRIES)
         )
     ).all()
-    return [(endpoint, encode_catalog_cursor(endpoint.created_at, endpoint.id), name) for endpoint, name in rows]
+    stats = await settled_payment_stats(session, {endpoint.merchant_id for endpoint, _ in rows})
+    ordered = sorted(rows, key=lambda row: tuple(-n for n in stats.get(row[0].merchant_id, (0, 0))))
+    return [(endpoint, encode_catalog_cursor(endpoint.created_at, endpoint.id), name) for endpoint, name in ordered]
 
 
 async def _catalog_snapshot(session: AsyncSession, redis: Redis) -> dict[str, Any]:

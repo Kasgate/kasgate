@@ -130,6 +130,15 @@ class Settings(BaseSettings):
     # When False (e.g. testnet), /v1/catalog & /v1/directory are admin-approved only: public POST/PATCH/import
     # callers cannot self-set is_public_listed=True.
     allow_public_self_listing: bool = True
+    # Anti-spam guardrails for permissionless public self-listing (POST/PATCH /v1/endpoints, OpenAPI import).
+    # A seller needs at least this many settled payments before an endpoint of theirs may be listed publicly
+    # (0 disables the gate). Admin-flagged platform merchants (UPSTREAM_ADMIN_MERCHANT_IDS) are exempt.
+    public_listing_min_settled_payments: int = Field(default=1, ge=0)
+    # At most this many active public listings per seller (0 disables the cap). Admin-flagged merchants are exempt.
+    public_listing_max_per_seller: int = Field(default=5, ge=0)
+    # Live reachability check of the upstream URL before an endpoint becomes (or stays, with a new URL) public.
+    public_listing_health_check_enabled: bool = True
+    public_listing_health_check_timeout_seconds: float = Field(default=5.0, gt=0, le=30)
     cors_origins: list[str] = ["http://localhost:3000"]
     payment_max_age_seconds: int = Field(default=120, ge=10, le=3600)
     settlement_mode: Literal["accepted", "mempool"] = "accepted"
