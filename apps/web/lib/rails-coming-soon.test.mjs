@@ -18,28 +18,27 @@ import {
 import { COMING_SOON_CHECKOUT_RAILS, SELECTABLE_CHECKOUT_RAILS } from "./kasgate-pay-stablecoin.ts";
 import { KASGATE_PAY_AUTO_JS } from "./kasgate-pay-auto-js.ts";
 
-const COMING_SOON = ["usdt:base"];
+const COMING_SOON = []; // USDT on Base is live; no stablecoin rail is coming soon.
 const src = (p) => readFileSync(new URL("../" + p, import.meta.url), "utf8");
 
-test("launch rails: only Direct KAS and USDC on Base are live; the three USDT rails are coming soon; Tron and USDC on Solana are removed", () => {
-  assert.deepEqual([...LIVE_SETTLEMENT_RAIL_IDS], ["kas:kaspa", "usdc:base", "usdt:bnb", "usdt:solana"]);
+test("launch rails: Direct KAS and all four stablecoin rails (incl. USDT on Base) are live; Tron and USDC on Solana are removed", () => {
+  assert.deepEqual([...LIVE_SETTLEMENT_RAIL_IDS], ["kas:kaspa", "usdc:base", "usdt:base", "usdt:bnb", "usdt:solana"]);
   assert.deepEqual([...COMING_SOON_RAIL_IDS], COMING_SOON);
-  assert.deepEqual(RAIL_PICKER_RAILS.map((r) => r.id), ["kas:kaspa", "usdc:base", "usdt:bnb", "usdt:solana", ...COMING_SOON]);
-  assert.deepEqual(RAIL_PICKER_RAILS.map((r) => railLaunchStatus(r.id)), ["live", "live", "live", "live", "coming_soon"]);
-  for (const id of COMING_SOON) assert.equal(isComingSoonRail(id), true, id);
+  assert.deepEqual(RAIL_PICKER_RAILS.map((r) => r.id), ["kas:kaspa", "usdc:base", "usdt:base", "usdt:bnb", "usdt:solana"]);
+  assert.deepEqual(RAIL_PICKER_RAILS.map((r) => railLaunchStatus(r.id)), ["live", "live", "live", "live", "live"]);
+  assert.equal(isComingSoonRail("usdt:base"), false);
   assert.equal(railLaunchStatus("usdt:trc20"), "retired");
   assert.equal(railLaunchStatus("usdc:solana"), "retired");
   assert.ok(!RAIL_PICKER_RAILS.some((r) => r.id === "usdt:trc20" || r.id === "usdc:solana"));
-  assert.ok(!OFFERED_SETTLEMENT_RAILS.some((r) => r.id === "usdc:solana"));
   assert.equal(OFFERED_SETTLEMENT_RAILS.length, 5);
   // USDC on Base is the only USDC option.
   assert.deepEqual(RAIL_PICKER_RAILS.filter((r) => r.id.startsWith("usdc:")).map((r) => r.id), ["usdc:base"]);
-  assert.match(MAINNET_BETA_RAILS_TEXT, /^Direct KAS, USDC on Base, USDT on BNB, and USDT on Solana live for Mainnet Beta, with USDT on Base coming soon\.$/);
+  assert.match(MAINNET_BETA_RAILS_TEXT, /^Direct KAS, USDC on Base, USDT on Base, USDT on BNB, and USDT on Solana live for Mainnet Beta\.$/);
 });
 
 test("dashboard: selectable checkout rails are Direct KAS and USDC on Base; three coming-soon USDT rails are display-only", () => {
-  assert.deepEqual(SELECTABLE_CHECKOUT_RAILS.map((r) => r.id), ["direct:kas", "base:usdc", "bnb:usdt", "solana:usdt"]);
-  assert.deepEqual(COMING_SOON_CHECKOUT_RAILS.map((r) => r.label), ["USDT on Base"]);
+  assert.deepEqual(SELECTABLE_CHECKOUT_RAILS.map((r) => r.id), ["direct:kas", "base:usdc", "base:usdt", "bnb:usdt", "solana:usdt"]);
+  assert.deepEqual(COMING_SOON_CHECKOUT_RAILS.map((r) => r.label), []);
   const panel = src("components/stablecoin-settlement-panel.tsx");
   assert.match(panel, /COMING_SOON_CHECKOUT_RAILS\.map/);
   assert.match(panel, /data-rail-status="coming_soon"[\s\S]*?disabled/);
@@ -61,21 +60,15 @@ test("/pay sandbox and docs rail table render coming-soon rails disabled with a 
   assert.match(docs, /Coming soon<\/span>/);
   assert.match(docs, /Live<\/span>/);
   assert.match(docs, /MAINNET_BETA_RAILS_TEXT/);
-  assert.match(src("app/docs/page.tsx"), /Direct KAS, USDC on Base, USDT on BNB, and USDT on Solana live for Mainnet Beta/);
+  assert.match(src("app/docs/page.tsx"), /Direct KAS, USDC on Base, USDT on Base, USDT on BNB, and USDT on Solana live for Mainnet Beta/);
   assert.ok(!src("app/docs/page.tsx").includes("six settlement rails"));
 });
 
-test("pay sessions: the three coming-soon rails are refused with unsupported_rail; live rails still pass", () => {
+test("pay sessions: USDT on Base is live and accepted; retired rails are still refused", () => {
   const base = { merchant_id: "demo-store", amount_usd: "29.00", demo: true };
-  for (const id of COMING_SOON) {
-    const [asset, chain] = id.split(":");
-    const r = checkCreateSessionRequest({ ...base, settlement_asset: asset.toUpperCase(), settlement_chain: chain, settlement_address: getRail(id).sampleAddress });
-    assert.equal(r.ok, false, id);
-    assert.equal(r.code, "unsupported_rail", id);
-    assert.match(r.error, /coming soon/);
-    const v = checkCreateSessionRequest({ ...base, settlement_asset: " " + asset, settlement_chain: chain.toUpperCase() + " ", settlement_address: getRail(id).sampleAddress });
-    assert.equal(v.ok, false, id + " variant");
-    assert.equal(v.code, "unsupported_rail");
+  for (const [asset, chain] of [["USDT", "base"], [" usdt", "BASE "]]) {
+    const r = checkCreateSessionRequest({ ...base, settlement_asset: asset, settlement_chain: chain, settlement_address: getRail("usdt:base").sampleAddress });
+    assert.equal(r.ok, true, "usdt:base is live: " + JSON.stringify(r));
   }
   for (const [asset, chain] of [["USDC", "solana"], [" usdc", "SOLANA "]]) {
     const removed = checkCreateSessionRequest({ ...base, settlement_asset: asset, settlement_chain: chain, settlement_address: getRail("usdc:solana").sampleAddress });
@@ -194,88 +187,42 @@ const PAY_CONFIG = { network: "kaspa:testnet-10", sandbox_enabled: true, script_
 const sheetOf = (body) => findAll(body, (n) => n.hasAttribute("data-kasgate-pay-sheet"))[0];
 const railBtn = (root, id) => findAll(root, (n) => n.getAttribute("data-kasgate-rail") === id)[0];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const SOON_IDS = ["base:usdt"];
 
-test("auto.js checkout: Direct KAS and USDC on Base selectable; three coming-soon rails shown disabled and not selectable", async () => {
+test("auto.js checkout: Direct KAS and all four stablecoin rails (incl. USDT on Base) are selectable; only kUSDT is disabled", async () => {
   const { api, body } = loadAutoJs((path) => (path === "/api/pay/config" ? [200, PAY_CONFIG] : [404, {}]));
   api.openCheckout({ amount: "49.99", item: "Hoodie" });
   await sleep(30);
   const root = sheetOf(body);
   const group = findAll(root, (n) => n.hasAttribute("data-kasgate-rail-selector"))[0];
   const buttons = findAll(group, (n) => n.hasAttribute("data-kasgate-rail"));
-  assert.deepEqual(buttons.map((b) => b.getAttribute("data-kasgate-rail")), ["direct:kas", "base:usdc", "bnb:usdt", "solana:usdt", ...SOON_IDS, "kusdt:kaspa"]);
-  for (const id of ["direct:kas", "base:usdc"]) {
+  assert.deepEqual(buttons.map((b) => b.getAttribute("data-kasgate-rail")), ["direct:kas", "base:usdc", "base:usdt", "bnb:usdt", "solana:usdt", "kusdt:kaspa"]);
+  for (const id of ["direct:kas", "base:usdc", "base:usdt", "bnb:usdt", "solana:usdt"]) {
     const b = railBtn(root, id);
     assert.equal(b.hasAttribute("disabled"), false, id);
     assert.notEqual(b.getAttribute("data-kasgate-rail-status"), "coming_soon");
   }
-  for (const id of SOON_IDS) {
-    const b = railBtn(root, id);
-    assert.equal(b.hasAttribute("disabled"), true, id);
-    assert.equal(b.getAttribute("aria-disabled"), "true", id);
-    assert.equal(b.getAttribute("data-kasgate-rail-status"), "coming_soon", id);
-    assert.match(b.textContent, /Coming soon/, id);
-    b.click();
-    await sleep(5);
-    assert.equal(b.getAttribute("aria-checked"), "false", id);
-    assert.equal(railBtn(root, "direct:kas").getAttribute("aria-checked"), "true", id + " click must not change the rail");
-  }
   assert.equal(railBtn(root, "tron:usdt"), undefined);
-  railBtn(root, "base:usdc").click();
+  const base = railBtn(root, "base:usdt");
+  assert.ok(!/Coming soon/.test(base.textContent), base.textContent);
+  base.click();
   await sleep(10);
-  assert.equal(railBtn(root, "base:usdc").getAttribute("aria-checked"), "true");
-  for (const id of SOON_IDS) assert.equal(railBtn(root, id).hasAttribute("disabled"), true, id + " stays disabled after switching");
+  assert.equal(railBtn(root, "base:usdt").getAttribute("aria-checked"), "true");
   api.close();
 });
 
-test("auto.js checkout: a merchant embed naming a coming-soon settlement rail is refused, never swapped for another rail", async () => {
-  for (const id of COMING_SOON) {
-    const { api, body, calls } = loadAutoJs((path) => (path === "/api/pay/config" ? [200, PAY_CONFIG] : [404, {}]), {
-      "data-settlement": id,
-      "data-address": getRail(id).sampleAddress,
+test("auto.js checkout: a merchant embed naming USDT on Base is payable, not refused as coming soon", async () => {
+  for (const variant of ["usdt:base", "USDT:BASE", "  usdt:base "]) {
+    const { api, body } = loadAutoJs((path) => (path === "/api/pay/config" ? [200, PAY_CONFIG] : [404, {}]), {
+      "data-settlement": variant,
+      "data-address": getRail("usdt:base").sampleAddress,
     });
     api.openCheckout({ amount: "49.99", item: "Hoodie" });
     await sleep(30);
-    const status = findAll(sheetOf(body), (n) => n.hasAttribute("data-kasgate-status"))[0];
-    const text = status ? status.textContent : findAll(sheetOf(body), (n) => /coming soon\./.test(n._text || "")).map((n) => n._text).join(" |");
-    assert.match(text, /is coming soon\. This merchant must use Direct KAS, USDC on Base, USDT on BNB, or USDT on Solana\./, id);
-    assert.equal(calls.filter((c) => c.path === "/api/pay/sessions").length, 0, id + " must not open a session");
-    api.close();
-  }
-  const ok = loadAutoJs((path) => (path === "/api/pay/config" ? [200, PAY_CONFIG] : [404, {}]));
-  ok.api.openCheckout({ amount: "49.99", item: "Hoodie" });
-  await sleep(30);
-  assert.equal(findAll(sheetOf(ok.body), (n) => /is coming soon\. This merchant/.test(n._text || "")).length, 0);
-  ok.api.close();
-});
-
-test("auto.js checkout: coming-soon rails are recognised in any case or with surrounding whitespace", async () => {
-  for (const id of COMING_SOON) {
-    for (const variant of [id.toUpperCase(), "  " + id + " ", " " + id.toUpperCase() + "\t"]) {
-      const { api, body, calls } = loadAutoJs((path) => (path === "/api/pay/config" ? [200, PAY_CONFIG] : [404, {}]), {
-        "data-settlement": variant,
-        "data-address": getRail(id).sampleAddress,
-      });
-      api.openCheckout({ amount: "49.99", item: "Hoodie" });
-      await sleep(30);
-      const status = findAll(sheetOf(body), (n) => n.hasAttribute("data-kasgate-status"))[0];
-      const text = status ? status.textContent : findAll(sheetOf(body), (n) => /coming soon\./.test(n._text || "")).map((n) => n._text).join(" |");
-      assert.match(text, /is coming soon\. This merchant must use Direct KAS, USDC on Base, USDT on BNB, or USDT on Solana\./, JSON.stringify(variant));
-      assert.equal(calls.filter((c) => c.path === "/api/pay/sessions").length, 0, JSON.stringify(variant));
-      api.close();
-    }
-    const { api, body, calls } = loadAutoJs((path) => (path === "/api/pay/config" ? [200, PAY_CONFIG] : [404, {}]));
-    api.openCheckout({ amount: "49.99", item: "Hoodie", settlement: " " + id.toUpperCase() + " ", address: getRail(id).sampleAddress });
-    await sleep(30);
-    const status = findAll(sheetOf(body), (n) => n.hasAttribute("data-kasgate-status"))[0];
-    const text = status ? status.textContent : findAll(sheetOf(body), (n) => /coming soon\./.test(n._text || "")).map((n) => n._text).join(" |");
-    assert.match(text, /is coming soon\./, "openCheckout " + id);
-    assert.equal(calls.filter((c) => c.path === "/api/pay/sessions").length, 0, "openCheckout " + id);
+    assert.equal(findAll(sheetOf(body), (n) => /is coming soon\. This merchant/.test(n._text || "")).length, 0, variant);
     api.close();
   }
 });
 
-// ---------------------------------------------------------------- homepage layout + dashboard settlement labels
 test("dashboard: endpoint settlement labels are Direct L1 from 20 KAS, Vault-batched below", async () => {
   const { settlementRouteLabel, VAULT_THRESHOLD_SOMPI } = await import("./settlement-route.ts");
   assert.equal(VAULT_THRESHOLD_SOMPI, 2_000_000_000n);
@@ -324,7 +271,7 @@ test("auto.js checkout: the kUSDT tile is disabled, and an embed naming kUSDT is
     await sleep(30);
     const status = findAll(sheetOf(t.body), (n) => n.hasAttribute("data-kasgate-status"))[0];
     const text = status ? status.textContent : findAll(sheetOf(t.body), (n) => /coming soon\./.test(n._text || "")).map((n) => n._text).join(" |");
-    assert.match(text, /kUSDT on Kaspa L1 is coming soon\. This merchant must use Direct KAS, USDC on Base, USDT on BNB, or USDT on Solana\./, settlement);
+    assert.match(text, /kUSDT on Kaspa L1 is coming soon\. This merchant must use Direct KAS, USDC on Base, USDT on Base, USDT on BNB, or USDT on Solana\./, settlement);
     assert.equal(t.calls.filter((c) => c.path === "/api/pay/sessions").length, 0, settlement);
     t.api.close();
   }
@@ -346,7 +293,7 @@ test("kUSDT: new checkout sessions naming kUSDT are refused as coming soon (422 
     const r = checkCreateSessionRequest({ ...base, settlement_asset, settlement_chain });
     assert.equal(r.ok, false, settlement_asset + ":" + settlement_chain);
     assert.equal(r.code, "unsupported_rail");
-    assert.match(r.error, /kusdt:kaspa \(kUSDT on Kaspa L1\) is coming soon; use kas:kaspa \(Direct KAS\), usdc:base, usdt:bnb, or usdt:solana\./);
+    assert.match(r.error, /kusdt:kaspa \(kUSDT on Kaspa L1\) is coming soon; use kas:kaspa \(Direct KAS\), usdc:base, usdt:base, usdt:bnb, or usdt:solana\./);
   }
   for (const id of ["kusdt:kaspa", " KASPA:KUSDT", "kusdt "]) assert.equal(isKusdtIdentifier(id), true, id);
   assert.equal(isKusdtIdentifier("usdt:kaspa"), false);

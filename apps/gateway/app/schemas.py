@@ -2833,7 +2833,7 @@ class WebhookEventTypes(BaseModel):
 
 # ---------------------------------------------------------------- Wave 4B stablecoin swap settlement (KasGate Pay)
 
-StablecoinRailName = Literal["base:usdc", "bnb:usdt", "solana:usdt", "tron:usdt"]
+StablecoinRailName = Literal["base:usdc", "base:usdt", "bnb:usdt", "solana:usdt", "tron:usdt"]
 # Request rail names are free text so case / whitespace variants and retired aliases (usdt:trc20) reach the rail check
 # and get the same 422 unsupported_rail as the exact retired name, instead of a schema literal_error.
 StablecoinRailInput = Annotated[str, Field(min_length=1, max_length=32)]

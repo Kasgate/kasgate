@@ -25,7 +25,7 @@ export const metadata: Metadata = pageMetadata({ ...(IS_TESTNET
 
 const POINTS = [
   { icon: Layers, title: "One line of HTML", body: "Add auto.js and every price on the page gets a Pay with KasGate Pay button." },
-  { icon: Coins, title: "Direct KAS or stablecoins", body: "Buyers choose Direct KAS, USDC on Base, USDT on BNB, or USDT on Solana — live for Mainnet Beta (USDT on Base coming soon). Stablecoin rails pay the merchant the exact amount (Beta)." },
+  { icon: Coins, title: "Direct KAS or stablecoins", body: "Buyers choose Direct KAS, USDC on Base, USDT on Base, USDT on BNB, or USDT on Solana — all live for Mainnet Beta. Stablecoin rails pay the merchant the exact amount (Beta)." },
   { icon: ShieldCheck, title: "Any Kaspa wallet", body: "Buyers scan a kaspa: QR code with Kaspium, Kaspa NG or Tangem, or pay in one click with KasWare. Non-custodial: no keys are ever requested." },
   { icon: BadgeCheck, title: "Signed receipts", body: "Every completed checkout returns a kasgate-receipt-v1 you can store and verify." },
 ] as const;
@@ -50,7 +50,7 @@ function MainnetIntegration() {
         </li>
         <li>
           Set <code className="font-mono text-zinc-300">data-settlement</code> to <code className="font-mono text-zinc-300">kas:kaspa</code> (Direct KAS),{" "}
-          <code className="font-mono text-zinc-300">usdc:base</code> (USDC on Base), <code className="font-mono text-zinc-300">usdt:bnb</code> (USDT on BNB), or{" "}
+          <code className="font-mono text-zinc-300">usdc:base</code> (USDC on Base), <code className="font-mono text-zinc-300">usdt:base</code> (USDT on Base), <code className="font-mono text-zinc-300">usdt:bnb</code> (USDT on BNB), or{" "}
           <code className="font-mono text-zinc-300">usdt:solana</code> (USDT on Solana), with your address on that rail in <code className="font-mono text-zinc-300">data-address</code>.
         </li>
         <li>

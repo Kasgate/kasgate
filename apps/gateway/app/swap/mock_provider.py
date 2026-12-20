@@ -274,7 +274,7 @@ class MockSwapProvider:
     @staticmethod
     def stablecoin_tx_hash(rail: StablecoinRail, swap_order_id: str) -> str:
         digest = _digest("payout", rail.value, swap_order_id)
-        if rail in (StablecoinRail.BASE_USDC, StablecoinRail.BNB_USDT):
+        if rail in (StablecoinRail.BASE_USDC, StablecoinRail.BASE_USDT, StablecoinRail.BNB_USDT):
             return "0x" + digest
         if rail is StablecoinRail.SOLANA_USDT:
             sig_bytes = bytes.fromhex(digest) + bytes.fromhex(_digest("payout-hi", rail.value, swap_order_id))

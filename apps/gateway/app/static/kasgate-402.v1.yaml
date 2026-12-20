@@ -4729,6 +4729,7 @@ components:
             enum:
             - kas:kaspa
             - usdc:base
+            - usdt:base
             - usdt:bnb
             - usdt:solana
       required:
@@ -6973,7 +6974,7 @@ components:
           description: Kaspa L1 transaction id of the buyer's payment.
         rail:
           type: string
-          description: Settlement rail, e.g. kas:kaspa, usdc:base, usdt:bnb, usdt:solana.
+          description: Settlement rail, e.g. kas:kaspa, usdc:base, usdt:base, usdt:bnb, usdt:solana.
         timestamp:
           type: string
           format: date-time

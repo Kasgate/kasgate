@@ -17,7 +17,14 @@ from dataclasses import dataclass
 from typing import ClassVar, Final
 
 from app.settlement_verifier._common import MAX_UINT64, MAX_UINT256, SettlementVerificationError, strict_int
-from app.settlement_verifier.evm_base import BASE_USDC_CONTRACT, BASE_USDC_RAIL, BNB_USDT_CONTRACT, BNB_USDT_RAIL
+from app.settlement_verifier.evm_base import (
+    BASE_USDC_CONTRACT,
+    BASE_USDC_RAIL,
+    BASE_USDT_CONTRACT,
+    BASE_USDT_RAIL,
+    BNB_USDT_CONTRACT,
+    BNB_USDT_RAIL,
+)
 from app.settlement_verifier.interface import (
     DEFAULT_MIN_CONFIRMATIONS,
     MAX_CONFIRMATIONS,
@@ -29,9 +36,15 @@ from app.swap.addresses import base58_decode
 
 MOCK_RAIL: Final = "mock"
 MOCK_TOKEN_CONTRACT: Final = "mock-usdc"  # noqa: S105 - a label, not a secret
-FORBIDDEN_RAILS: Final = frozenset({BASE_USDC_RAIL, BNB_USDT_RAIL, SOLANA_USDT_RAIL, TRON_USDT_RAIL})
+FORBIDDEN_RAILS: Final = frozenset({BASE_USDC_RAIL, BASE_USDT_RAIL, BNB_USDT_RAIL, SOLANA_USDT_RAIL, TRON_USDT_RAIL})
 FORBIDDEN_TOKEN_CONTRACTS: Final = frozenset(
-    {BASE_USDC_CONTRACT.lower(), BNB_USDT_CONTRACT.lower(), SOLANA_USDT_MINT.lower(), TRON_USDT_CONTRACT.lower()}
+    {
+        BASE_USDC_CONTRACT.lower(),
+        BASE_USDT_CONTRACT.lower(),
+        BNB_USDT_CONTRACT.lower(),
+        SOLANA_USDT_MINT.lower(),
+        TRON_USDT_CONTRACT.lower(),
+    }
 )
 _TX_HASH_RE: Final = re.compile(r"^(?:0[xX])?([0-9a-fA-F]{64})$")
 _EVM_RE: Final = re.compile(r"^0x[0-9a-fA-F]{40}$")

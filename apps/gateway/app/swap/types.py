@@ -15,20 +15,23 @@ KAS_QUANTUM: Final = Decimal("0.00000001")
 
 class StablecoinRail(StrEnum):
     BASE_USDC = "base:usdc"
+    BASE_USDT = "base:usdt"
     BNB_USDT = "bnb:usdt"
     SOLANA_USDT = "solana:usdt"
     TRON_USDT = "tron:usdt"
 
 
-# Priority order: USDC on Base, USDT on BNB Smart Chain, and USDT on Solana are live for Mainnet Beta.
+# Priority order: USDC on Base, USDT on Base, USDT on BNB Smart Chain, and USDT on Solana are live.
 RAIL_PRIORITY: Final[tuple[StablecoinRail, ...]] = (
     StablecoinRail.BASE_USDC,
+    StablecoinRail.BASE_USDT,
     StablecoinRail.BNB_USDT,
     StablecoinRail.SOLANA_USDT,
     StablecoinRail.TRON_USDT,
 )
 ACTIVE_RAILS: Final[tuple[StablecoinRail, ...]] = (
     StablecoinRail.BASE_USDC,
+    StablecoinRail.BASE_USDT,
     StablecoinRail.BNB_USDT,
     StablecoinRail.SOLANA_USDT,
 )

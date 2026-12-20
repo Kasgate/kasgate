@@ -30,7 +30,8 @@ class MalformedPayoutHashError(ValueError):
 def canonical_payout_hash(rail: StablecoinRail | str, value: str) -> str:
     """The one stored / verified / signed spelling of a merchant payout hash on its rail.
 
-    base:usdc / bnb:usdt -> "0x" + 64 lower-case hex; tron:usdt -> 64 lower-case hex (no prefix); solana:usdt ->
+    base:usdc / base:usdt / bnb:usdt -> "0x" + 64 lower-case hex; tron:usdt -> 64 lower-case hex (no prefix);
+    solana:usdt ->
     canonical case-sensitive 64-byte Base58 transaction signature. Anything else raises MalformedPayoutHashError.
     """
     parsed = rail if isinstance(rail, StablecoinRail) else StablecoinRail(rail)
@@ -48,7 +49,8 @@ def canonical_payout_hash(rail: StablecoinRail | str, value: str) -> str:
     if _HEX64.fullmatch(raw) is None:
         raise MalformedPayoutHashError(f"the {parsed.value} payout hash must be 64 hex digits (optional 0x prefix)")
     raw = raw.lower()
-    return "0x" + raw if parsed in (StablecoinRail.BASE_USDC, StablecoinRail.BNB_USDT) else raw
+    evm = parsed in (StablecoinRail.BASE_USDC, StablecoinRail.BASE_USDT, StablecoinRail.BNB_USDT)
+    return "0x" + raw if evm else raw
 
 
 def reported_payout_hash(row: StablecoinSettlement, result: SwapOrderResult) -> str | None:
@@ -61,7 +63,7 @@ def reported_payout_hash(row: StablecoinSettlement, result: SwapOrderResult) -> 
 
 def _same_payout_address(rail: str, stored: str, reported: str) -> bool:
     """EVM hex addresses are case-insensitive (EIP-55 is only a checksum); Base58 (Solana / Tron) is exact."""
-    if rail in (StablecoinRail.BASE_USDC.value, StablecoinRail.BNB_USDT.value):
+    if rail in (StablecoinRail.BASE_USDC.value, StablecoinRail.BASE_USDT.value, StablecoinRail.BNB_USDT.value):
         return stored.strip().lower() == reported.strip().lower()
     return stored.strip() == reported.strip()
 

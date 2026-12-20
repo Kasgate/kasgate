@@ -1302,7 +1302,7 @@ class ChainMeta(Base):
 
 # ---------------------------------------------------------------- stablecoin settlements (0023, Wave 4B)
 
-STABLECOIN_RAILS: tuple[str, ...] = ("base:usdc", "bnb:usdt", "solana:usdt", "tron:usdt")
+STABLECOIN_RAILS: tuple[str, ...] = ("base:usdc", "base:usdt", "bnb:usdt", "solana:usdt", "tron:usdt")
 STABLECOIN_PROVIDERS: tuple[str, ...] = ("mock", "changenow", "changelly")
 STABLECOIN_STATUSES: tuple[str, ...] = (
     "created",

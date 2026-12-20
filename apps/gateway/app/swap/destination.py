@@ -39,6 +39,9 @@ from app.settlement_verifier import (
     BASE_USDC_CONTRACT,
     BASE_USDC_DECIMALS,
     BASE_USDC_RAIL,
+    BASE_USDT_CONTRACT,
+    BASE_USDT_DECIMALS,
+    BASE_USDT_RAIL,
     BNB_USDT_CONTRACT,
     BNB_USDT_DECIMALS,
     BNB_USDT_RAIL,
@@ -53,6 +56,7 @@ from app.settlement_verifier import (
     TRON_USDT_DECIMALS,
     TRON_USDT_RAIL,
     BaseUsdcVerifier,
+    BaseUsdtVerifier,
     BnbUsdtVerifier,
     DestinationArrivalProof,
     DestinationVerifier,
@@ -73,18 +77,21 @@ logger = logging.getLogger("kasgate.swap.destination")
 # Our rail -> the settlement_verifier rail label and token contract a live verifier must use.
 RAIL_VERIFIER_LABELS: Final[dict[StablecoinRail, str]] = {
     StablecoinRail.BASE_USDC: BASE_USDC_RAIL,
+    StablecoinRail.BASE_USDT: BASE_USDT_RAIL,
     StablecoinRail.BNB_USDT: BNB_USDT_RAIL,
     StablecoinRail.SOLANA_USDT: SOLANA_USDT_RAIL,
     StablecoinRail.TRON_USDT: TRON_USDT_RAIL,
 }
 RAIL_TOKEN_CONTRACTS: Final[dict[StablecoinRail, str]] = {
     StablecoinRail.BASE_USDC: BASE_USDC_CONTRACT,
+    StablecoinRail.BASE_USDT: BASE_USDT_CONTRACT,
     StablecoinRail.BNB_USDT: BNB_USDT_CONTRACT,
     StablecoinRail.SOLANA_USDT: SOLANA_USDT_MINT,
     StablecoinRail.TRON_USDT: TRON_USDT_CONTRACT,
 }
 RAIL_TOKEN_DECIMALS: Final[dict[StablecoinRail, int]] = {
     StablecoinRail.BASE_USDC: BASE_USDC_DECIMALS,
+    StablecoinRail.BASE_USDT: BASE_USDT_DECIMALS,
     StablecoinRail.BNB_USDT: BNB_USDT_DECIMALS,
     StablecoinRail.SOLANA_USDT: SOLANA_USDT_DECIMALS,
     StablecoinRail.TRON_USDT: TRON_USDT_DECIMALS,
@@ -166,7 +173,7 @@ def normalize_payout_hash(value: str, rail: StablecoinRail | None = None) -> str
 
 def _same_recipient(rail: StablecoinRail, stored: str, proven: str) -> bool:
     """EVM addresses compare case-insensitively (EIP-55 is only a checksum); Base58 (Solana / Tron) compares exactly."""
-    if rail in (StablecoinRail.BASE_USDC, StablecoinRail.BNB_USDT):
+    if rail in (StablecoinRail.BASE_USDC, StablecoinRail.BASE_USDT, StablecoinRail.BNB_USDT):
         return stored.strip().lower() == proven.strip().lower()
     return stored.strip() == proven.strip()
 
@@ -411,6 +418,12 @@ def build_live_destination_verifier(
             )
         except SettlementVerificationError as exc:
             logger.error("SWAP_DEST_BASE_RPC_URL is unusable (%s): base:usdc payouts cannot be verified", exc.code)
+        try:
+            verifiers[StablecoinRail.BASE_USDT] = BaseUsdtVerifier(
+                HttpxJsonRpcTransport(env.base_rpc_url, client=client)
+            )
+        except SettlementVerificationError as exc:
+            logger.error("SWAP_DEST_BASE_RPC_URL is unusable (%s): base:usdt payouts cannot be verified", exc.code)
     if env.bnb_rpc_url is not None:
         try:
             verifiers[StablecoinRail.BNB_USDT] = BnbUsdtVerifier(
@@ -443,6 +456,7 @@ def build_live_destination_verifier(
         rail_labels=RAIL_VERIFIER_LABELS,
         min_confirmations={
             StablecoinRail.BASE_USDC: env.base_min_confirmations,
+            StablecoinRail.BASE_USDT: env.base_min_confirmations,
             StablecoinRail.BNB_USDT: env.bnb_min_confirmations,
             StablecoinRail.SOLANA_USDT: env.solana_min_confirmations,
             StablecoinRail.TRON_USDT: env.tron_min_confirmations,

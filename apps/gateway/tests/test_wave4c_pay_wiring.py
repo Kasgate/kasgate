@@ -457,7 +457,7 @@ async def test_live_destination_verifier_fails_closed_when_a_rail_is_unconfigure
         await none.aclose()
     base_only = build_destination_verifier(live, environ={"SWAP_DEST_BASE_RPC_URL": "https://base.example/rpc"})
     try:
-        assert base_only.configured_rails == frozenset({StablecoinRail.BASE_USDC})
+        assert base_only.configured_rails == frozenset({StablecoinRail.BASE_USDC, StablecoinRail.BASE_USDT})
     finally:
         await base_only.aclose()
     both = build_destination_verifier(
@@ -735,12 +735,13 @@ async def test_stablecoin_checkout_needs_the_merchant_key_and_a_swap_rail(
         settlement_address=USDC_PAYOUT,
         buyer_refund_address=None,
     )
-    # usdt:base is a Mainnet Beta coming-soon rail: refused before any custody or refund-address check.
-    assert (custodial.status_code, custodial.json()["error"]) == (422, "unsupported_rail")
+    # usdt:base is a live swap rail: a checkout without the buyer's refund address is refused like usdc:base.
+    assert (custodial.status_code, custodial.json()["error"]) == (422, "buyer_refund_address_required")
     with_refund = await _checkout(
         pay, merchant_id, auth, settlement_asset="USDT", settlement_chain="base", settlement_address=USDC_PAYOUT
     )
-    assert (with_refund.status_code, with_refund.json()["error"]) == (422, "unsupported_rail")
+    assert with_refund.status_code == 201, with_refund.text
+    assert with_refund.json()["stablecoin_settlement"]["rail"] == "base:usdt"
 
 
 async def test_direct_kas_checkout_is_unchanged(

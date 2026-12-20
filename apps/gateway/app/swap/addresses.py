@@ -26,6 +26,7 @@ _KASPA_PAYLOAD_LENGTHS: Final = frozenset({61, 63})  # P2PK Schnorr / P2SH (61),
 RAIL_ALIASES: Final[dict[str, str]] = {
     "usdt:trc20": StablecoinRail.TRON_USDT.value,
     "usdc:base": StablecoinRail.BASE_USDC.value,
+    "usdt:base": StablecoinRail.BASE_USDT.value,
     "usdt:bnb": StablecoinRail.BNB_USDT.value,
     "usdt:solana": StablecoinRail.SOLANA_USDT.value,
 }
@@ -126,7 +127,7 @@ def validate_payout_address(rail: StablecoinRail, address: str) -> str:
     candidate = address.strip()
     if candidate != address or not candidate:
         raise InvalidPayoutAddressError("the payout address must not be empty or carry surrounding whitespace")
-    if rail in (StablecoinRail.BASE_USDC, StablecoinRail.BNB_USDT):
+    if rail in (StablecoinRail.BASE_USDC, StablecoinRail.BASE_USDT, StablecoinRail.BNB_USDT):
         return validate_evm_address(candidate, rail=rail)
     if rail is StablecoinRail.SOLANA_USDT:
         return validate_solana_address(candidate)

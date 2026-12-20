@@ -92,9 +92,9 @@ STABLE_RAILS: list[tuple[str, str, str, str]] = [
 ]
 # Mainnet Beta: only USDC on Base is a live stablecoin rail; the other four are coming soon (refused for new sessions).
 LIVE_STABLE_RAILS: list[tuple[str, str, str, str]] = [
-    r for r in STABLE_RAILS if (r[0], r[1]) in {("USDC", "base"), ("USDT", "bnb"), ("USDT", "solana")}
+    r for r in STABLE_RAILS if (r[0], r[1]) in {("USDC", "base"), ("USDT", "base"), ("USDT", "bnb"), ("USDT", "solana")}
 ]
-COMING_SOON_RAILS: list[tuple[str, str, str, str]] = [r for r in STABLE_RAILS if (r[0], r[1]) == ("USDT", "base")]
+COMING_SOON_RAILS: list[tuple[str, str, str, str]] = []  # no stablecoin rail is coming soon any more
 
 
 def _tx(label: str) -> str:
@@ -291,28 +291,11 @@ async def test_retired_tron_rail_is_refused_for_new_sessions(pay: PayHarness, de
     assert (response.status_code, response.json()["error"]) == (422, "unsupported_rail")
 
 
-@pytest.mark.parametrize("demo", [True, False])
-@pytest.mark.parametrize(("asset", "chain", "address", "canonical"), COMING_SOON_RAILS)
-async def test_coming_soon_rails_are_refused_for_new_sessions(
-    pay: PayHarness, asset: str, chain: str, address: str, canonical: str, demo: bool
-) -> None:
-    # Mainnet Beta: USDT on BNB, Base and Solana are coming soon. New sessions on them get the
-    # same 422 unsupported_rail as the web checkout, in any case or with surrounding whitespace, demo or not.
-    for sent_asset, sent_chain in [(asset, chain), (asset.lower(), chain.upper()), (f" {asset} ", f" {chain} ")]:
-        response = await pay.client.post(
-            "/v1/pay/sessions",
-            json=session_body(
-                demo=demo, settlement_asset=sent_asset, settlement_chain=sent_chain, settlement_address=address
-            ),
-        )
-        assert response.status_code == 422, response.text
-        body = response.json()
-        assert body["error"] == "unsupported_rail"
-        expected = (
-            f"{asset.lower()}:{chain.lower()} is coming soon; "
-            "use kas:kaspa (Direct KAS), usdc:base, usdt:bnb, or usdt:solana"
-        )
-        assert body["message"] == expected
+def test_no_stablecoin_rail_is_coming_soon() -> None:
+    # USDT on Base was the last coming-soon stablecoin rail; it is live now.
+    from app.pay_checkout import COMING_SOON_CHECKOUT_RAILS
+
+    assert COMING_SOON_RAILS == [] and frozenset() == COMING_SOON_CHECKOUT_RAILS
 
 
 @pytest.mark.parametrize("demo", [True, False])
@@ -355,7 +338,7 @@ async def test_kusdt_on_kaspa_is_refused_as_coming_soon(pay: PayHarness, asset: 
         "error": "unsupported_rail",
         "message": (
             "kusdt:kaspa (kUSDT on Kaspa L1) is coming soon; "
-            "use kas:kaspa (Direct KAS), usdc:base, usdt:bnb, or usdt:solana"
+            "use kas:kaspa (Direct KAS), usdc:base, usdt:base, usdt:bnb, or usdt:solana"
         ),
     }
 
@@ -380,7 +363,7 @@ async def test_config_reports_tn10_rails(pay: PayHarness) -> None:
     assert data["kas_usd_rate"] == "0.12500000"
     assert data["kas_usd_rate_source"] == "oracle"
     # Live rails only: the coming-soon USDT rails are not reported as supported.
-    assert data["supported_rails"] == ["kas:kaspa", "usdc:base", "usdt:bnb", "usdt:solana"]
+    assert data["supported_rails"] == ["kas:kaspa", "usdc:base", "usdt:base", "usdt:bnb", "usdt:solana"]
 
 
 async def test_config_script_url_uses_configured_web_origin(
@@ -389,7 +372,7 @@ async def test_config_script_url_uses_configured_web_origin(
     override_settings(kasgate_public_origin="https://testnet.kasgate.app/")
     data = (await pay.client.get("/v1/pay/config")).json()
     assert data["script_url"] == "https://testnet.kasgate.app/pay/v1/auto.js"
-    assert data["supported_rails"] == ["kas:kaspa", "usdc:base", "usdt:bnb", "usdt:solana"]
+    assert data["supported_rails"] == ["kas:kaspa", "usdc:base", "usdt:base", "usdt:bnb", "usdt:solana"]
 
 
 async def test_config_script_url_ignores_non_http_web_origin(
@@ -421,7 +404,7 @@ async def test_config_on_mainnet_is_live_without_sandbox(pay: PayHarness) -> Non
     data = response.json()
     assert data["network"] == "kaspa:mainnet"
     assert data["sandbox_enabled"] is False
-    assert data["supported_rails"] == ["kas:kaspa", "usdc:base", "usdt:bnb", "usdt:solana"]
+    assert data["supported_rails"] == ["kas:kaspa", "usdc:base", "usdt:base", "usdt:bnb", "usdt:solana"]
 
 
 async def test_pay_refuses_networks_it_does_not_run_on(pay: PayHarness) -> None:
@@ -563,7 +546,7 @@ async def test_stablecoin_sessions_are_never_custodial(
         "/v1/pay/sessions",
         json=session_body(settlement_asset=asset, settlement_chain=chain, settlement_address=address),
     )
-    live_rails = {("USDC", "base"), ("USDT", "bnb"), ("USDT", "solana"), ("USDT", "trc20")}
+    live_rails = {("USDC", "base"), ("USDT", "base"), ("USDT", "bnb"), ("USDT", "solana"), ("USDT", "trc20")}
     expected = (401, "merchant_auth_required") if (asset, chain) in live_rails else None
     assert (live.status_code, live.json()["error"]) == (expected or (422, "stablecoin_rail_not_live"))
 

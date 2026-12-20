@@ -73,8 +73,9 @@ def test_active_rails_and_aliases() -> None:
 
     assert require_active_rail(StablecoinRail.BNB_USDT) is StablecoinRail.BNB_USDT
     assert require_active_rail(StablecoinRail.SOLANA_USDT) is StablecoinRail.SOLANA_USDT
-    with pytest.raises(UnsupportedRailError):
-        parse_rail("base:usdt")
+    assert parse_rail("base:usdt") is StablecoinRail.BASE_USDT
+    assert parse_rail("usdt:base") is StablecoinRail.BASE_USDT
+    assert StablecoinRail.BASE_USDT in ACTIVE_RAILS
     with pytest.raises(UnsupportedRailError):
         parse_rail("solana:usdc")
 
