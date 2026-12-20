@@ -202,7 +202,9 @@ async def test_consecutive_5xx_trips_only_offending_origin_within_gate() -> None
     assert elapsed < 0.5
     # isolation: an unrelated origin keeps spending
     assert (await engine.evaluate(req(1, origin=OTHER, agent_id="agentB"))).allowed
-    assert (await engine.evaluate(req(1, origin=None, agent_id="agentB"))).allowed
+    # a request that omits its origin cannot prove it is unrelated, so it fails closed
+    omitted = await engine.evaluate(req(1, origin=None, agent_id="agentB"))
+    assert not omitted.allowed and omitted.reason == "circuit_breaker_open"
     status = switches.status()
     assert status["scoped_breakers"]["origin"] == status["tripped_breakers"]
     assert status["scoped_breakers"]["global"] == [] and status["scoped_breakers"]["agent"] == []
@@ -233,9 +235,11 @@ async def test_denial_burst_trips_only_offending_agent_within_gate() -> None:
     results = await asyncio.gather(*(engine.evaluate(req(1, agent_id="noisy")) for _ in range(16)))
     assert time.perf_counter() - started < 0.5
     assert all(r.reason == "circuit_breaker_open" for r in results)
-    # isolation: unrelated agents (and requests without an agent) keep spending, even on the same origin
+    # isolation: an unrelated agent keeps spending, even on the same origin
     assert (await engine.evaluate(req(1, agent_id="quiet"))).allowed
-    assert (await engine.evaluate(req(1))).allowed
+    # a request that identifies no agent cannot prove it is unrelated, so it fails closed
+    anonymous = await engine.evaluate(req(1))
+    assert not anonymous.allowed and anonymous.reason == "circuit_breaker_open"
     assert switches.status()["scoped_breakers"]["agent"][0]["target"] == "noisy"
     assert switches.reset("denial_burst", "noisy", "agent") == 1
     assert (await engine.evaluate(req(1, agent_id="noisy"))).allowed
@@ -349,3 +353,137 @@ async def test_http_scoped_breaker_isolation_status_and_reset(tmp_path: Path) ->
         reset = await c.post("/v2/circuit-breaker/reset", headers=AUTH, json={"scope": "origin"})
         assert reset.json()["reset"] == 1
         assert await reason(origin=ORIGIN, agent_id="quiet") == "allowed"
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# QA follow-up: fail closed when origin / agent is omitted while a scoped breaker is open; origin reset normalization
+# --------------------------------------------------------------------------------------------------------------------
+
+
+def _breaker_app(tmp_path: Path, **cfg: Any) -> Any:
+    manifest = tmp_path / "policy.json"
+    manifest.write_text(json.dumps({"schema_version": "gatekeeper.policy.v2", **cfg.pop("policy", {})}))
+    settings = GateKeeperApiSettings(
+        GATEKEEPER_DATA_DIR=tmp_path,
+        GATEKEEPER_ORIGIN_TOKEN=TOKEN,
+        GATEKEEPER_CANARY_ENABLED=False,
+        GATEKEEPER_POLICY_PATH=manifest,
+        GATEKEEPER_V2_DB_PATH=tmp_path / "v2.sqlite",
+        **cfg,
+    )
+    return create_app(settings, auto_wire=False)
+
+
+async def test_http_agent_denial_burst_blocks_requests_without_agent_identity(tmp_path: Path) -> None:
+    app = _breaker_app(
+        tmp_path,
+        policy={"max_per_call_sompi": 5},
+        GATEKEEPER_BREAKER_DENIAL_BURST_THRESHOLD=3,
+        GATEKEEPER_BREAKER_DENIAL_BURST_WINDOW_SEC=60,
+    )
+    async with _client(app) as c:
+        for _ in range(3):
+            r = await c.post(
+                "/v2/policy/evaluate", headers=AUTH, json={"amount_sompi": 10, "origin": ORIGIN, "agent_id": "noisy"}
+            )
+            assert r.json()["reason"] == "per_call_sompi_exceeded"
+        status = (await c.get("/v2/kill-switch/status", headers=AUTH)).json()
+        assert {(t["kind"], t["target"]) for t in status["scoped_breakers"]["agent"]} == {("denial_burst", "noisy")}
+        started = time.perf_counter()
+        anon = (await c.post("/v2/policy/evaluate", headers=AUTH, json={"amount_sompi": 1, "origin": ORIGIN})).json()
+        assert time.perf_counter() - started < 0.5
+        assert anon["allowed"] is False and anon["reason"] == "circuit_breaker_open"
+        assert anon["details"]["kind"] == "denial_burst" and anon["details"]["target"] == "noisy"
+        healthy = (
+            await c.post(
+                "/v2/policy/evaluate", headers=AUTH, json={"amount_sompi": 1, "origin": ORIGIN, "agent_id": "healthy"}
+            )
+        ).json()
+        assert healthy["allowed"] is True
+
+
+async def _assert_origin_breaker_blocks_missing_origin(c: httpx.AsyncClient, kind: str) -> None:
+    status = (await c.get("/v2/kill-switch/status", headers=AUTH)).json()
+    assert {(t["kind"], t["target"]) for t in status["scoped_breakers"]["origin"]} == {(kind, ORIGIN)}
+    started = time.perf_counter()
+    ev = (await c.post("/v2/policy/evaluate", headers=AUTH, json={"amount_sompi": 1, "agent_id": "agentT"})).json()
+    assert time.perf_counter() - started < 0.5
+    assert ev["allowed"] is False and ev["reason"] == "circuit_breaker_open" and ev["details"]["kind"] == kind
+    lock_body = {k: v for k, v in LOCK.items() if k != "origin"}
+    lock = await c.post("/v2/escrow/lock", headers=AUTH, json=lock_body)
+    assert lock.status_code == 403 and lock.json()["error"] == "circuit_breaker_open", lock.text
+    other_ev = (
+        await c.post(
+            "/v2/policy/evaluate", headers=AUTH, json={"amount_sompi": 1, "agent_id": "agentT", "origin": OTHER}
+        )
+    ).json()
+    assert other_ev["allowed"] is True
+    other_lock = await c.post("/v2/escrow/lock", headers=AUTH, json={**lock_body, "origin": OTHER})
+    assert other_lock.status_code == 201, other_lock.text
+
+
+async def test_http_origin_5xx_breaker_blocks_requests_without_origin(tmp_path: Path) -> None:
+    async with _client(_breaker_app(tmp_path, GATEKEEPER_BREAKER_MAX_CONSECUTIVE_5XX=3)) as c:
+        for _ in range(3):
+            r = await c.post(
+                "/v2/circuit-breaker/report-outcome", headers=AUTH, json={"status_code": 503, "origin": ORIGIN}
+            )
+            assert r.status_code == 200
+        await _assert_origin_breaker_blocks_missing_origin(c, "consecutive_5xx")
+
+
+async def test_http_origin_dispute_breaker_blocks_requests_without_origin(tmp_path: Path) -> None:
+    async with _client(_breaker_app(tmp_path)) as c:
+        locked = await c.post("/v2/escrow/lock", headers=AUTH, json=LOCK)
+        assert locked.status_code == 201, locked.text
+        eid = locked.json()["escrow_id"]
+        r = await c.post(
+            f"/v2/escrow/{eid}/audit-and-release", headers=AUTH, json={"status_code": 500, "body_text": "x"}
+        )
+        assert r.status_code == 200 and r.json()["escrow"]["state"] == "disputed"
+        await _assert_origin_breaker_blocks_missing_origin(c, "dispute_audit_failed")
+
+
+async def test_blank_origin_or_agent_fails_closed_like_omitted() -> None:
+    switches = KillSwitchRegistry(config=BreakerConfig(max_consecutive_5xx=1, denial_burst_threshold=1))
+    switches.report_upstream_outcome(ORIGIN, 500)
+    assert switches.check_open("agentB", "   ") is not None
+    assert switches.check_open("agentB", OTHER) is None
+    switches.reset()
+    switches.record_denial("noisy", OTHER, "denylisted")
+    assert switches.check_open("", OTHER) is not None
+    assert switches.check_open(None, OTHER) is not None
+    assert switches.check_open("healthy", OTHER) is None
+
+
+async def test_http_reset_normalizes_origin_target(tmp_path: Path) -> None:
+    async with _client(_breaker_app(tmp_path, GATEKEEPER_BREAKER_MAX_CONSECUTIVE_5XX=1)) as c:
+        r = await c.post(
+            "/v2/circuit-breaker/report-outcome", headers=AUTH, json={"status_code": 503, "origin": ORIGIN}
+        )
+        assert [t["target"] for t in r.json()["tripped"]] == [ORIGIN]
+        body = {"amount_sompi": 1, "origin": ORIGIN, "agent_id": "agentT"}
+        assert (await c.post("/v2/policy/evaluate", headers=AUTH, json=body)).json()["reason"] == "circuit_breaker_open"
+        reset = await c.post(
+            "/v2/circuit-breaker/reset",
+            headers=AUTH,
+            json={"target": "HTTPS://API.EXAMPLE.COM:443/", "scope": "origin"},
+        )
+        assert reset.status_code == 200 and reset.json()["reset"] == 1
+        assert (await c.post("/v2/policy/evaluate", headers=AUTH, json=body)).json()["allowed"] is True
+
+        # without an explicit scope, origin-scoped trips are still matched canonically
+        await c.post("/v2/circuit-breaker/report-outcome", headers=AUTH, json={"status_code": 503, "origin": ORIGIN})
+        reset = await c.post("/v2/circuit-breaker/reset", headers=AUTH, json={"target": "HTTPS://API.EXAMPLE.COM:443/"})
+        assert reset.json()["reset"] == 1
+        assert (await c.post("/v2/policy/evaluate", headers=AUTH, json=body)).json()["allowed"] is True
+
+
+def test_reset_target_falls_back_to_exact_string_and_keeps_agent_targets_exact() -> None:
+    switches = KillSwitchRegistry(config=BreakerConfig(max_consecutive_5xx=1, denial_burst_threshold=1))
+    switches.report_upstream_outcome(ORIGIN, 500)
+    assert switches.reset(target="not a url", scope="origin") == 0
+    switches.record_denial("AgentX", OTHER, "denylisted")
+    assert switches.reset(target="agentx", scope="agent") == 0
+    assert switches.reset(target="AgentX", scope="agent") == 1
+    assert switches.reset(target=ORIGIN, scope="origin") == 1

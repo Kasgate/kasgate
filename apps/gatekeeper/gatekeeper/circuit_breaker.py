@@ -8,6 +8,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from gatekeeper.policy import RouteRejected, canonical_origin
 from gatekeeper.v2_store import SQLiteDatabase
 
 Scope = Literal["global", "agent", "session_key"]
@@ -30,6 +31,9 @@ class Freeze:
     def to_dict(self) -> dict[str, Any]:
         return {"scope": self.scope, "target_id": self.target_id, "reason": self.reason, "frozen_at": self.frozen_at}
 
+
+ORIGIN_BREAKER_KINDS: tuple[str, ...] = ("consecutive_5xx", "price_spike_streak", "dispute_audit_failed")
+AGENT_BREAKER_KINDS: tuple[str, ...] = ("denial_burst",)
 
 #: Scope each automated breaker is keyed by when the offending request identifies one.
 BREAKER_SCOPES: dict[str, str] = {
@@ -177,18 +181,38 @@ class KillSwitchRegistry:
         return trip
 
     def check_open(self, agent_id: str | None, origin: str | None) -> BreakerTrip | None:
+        """Return the open breaker blocking this request, if any.
+
+        A request that does not identify its origin (or agent) cannot prove it is unrelated to an open
+        origin-scoped (or agent-scoped) breaker, so it fails closed while any such breaker is open.
+        """
         for kind in BREAKER_KINDS:
             trip = self._trips.get((kind, ""))
             if trip is not None:
                 return trip
-        if origin is not None:
-            for kind in ("consecutive_5xx", "price_spike_streak", "dispute_audit_failed"):
+        if origin is None or not origin.strip():
+            trip = self._any_scoped(ORIGIN_BREAKER_KINDS)
+            if trip is not None:
+                return trip
+        else:
+            for kind in ORIGIN_BREAKER_KINDS:
                 trip = self._trips.get((kind, origin))
                 if trip is not None:
                     return trip
-        if agent_id is not None:
-            trip = self._trips.get(("denial_burst", agent_id))
+        if agent_id is None or not agent_id.strip():
+            trip = self._any_scoped(AGENT_BREAKER_KINDS)
             if trip is not None:
+                return trip
+        else:
+            for kind in AGENT_BREAKER_KINDS:
+                trip = self._trips.get((kind, agent_id))
+                if trip is not None:
+                    return trip
+        return None
+
+    def _any_scoped(self, kinds: tuple[str, ...]) -> BreakerTrip | None:
+        for (kind, target), trip in self._trips.items():
+            if target and kind in kinds:
                 return trip
         return None
 
@@ -257,7 +281,8 @@ class KillSwitchRegistry:
         """Reset auto-tripped breakers: all (kind None), one kind, one (kind, target), or by scope.
 
         scope narrows the reset to global trips, origin-scoped trips or agent-scoped trips; combine it with
-        target to reset one origin or agent. Returns count reset.
+        target to reset one origin or agent. Origin targets are matched after canonical origin normalization
+        (exact string when the target is not a valid origin). Returns count reset.
         """
         if kind is not None and kind not in BREAKER_KINDS:
             raise KillSwitchError("kind must be consecutive_5xx, denial_burst or price_spike_streak")
@@ -265,14 +290,23 @@ class KillSwitchRegistry:
             raise KillSwitchError("target is invalid")
         if scope is not None and scope not in BREAKER_RESET_SCOPES:
             raise KillSwitchError("scope must be one of global, origin, agent")
+        origin_target: object = target
+        if isinstance(target, str) and scope in (None, "origin"):
+            try:
+                origin_target = canonical_origin(target)
+            except RouteRejected:
+                origin_target = target
         removed = 0
         for key in list(self._trips):
             if kind is not None and key[0] != kind:
                 continue
-            if target is not None and key[1] != target:
+            key_scope = breaker_scope(key[0], key[1] or None)
+            if scope is not None and key_scope != scope:
                 continue
-            if scope is not None and breaker_scope(key[0], key[1] or None) != scope:
-                continue
+            if target is not None:
+                wanted = origin_target if key_scope == "origin" and scope in (None, "origin") else target
+                if key[1] != wanted:
+                    continue
             del self._trips[key]
             removed += 1
             if key[0] == "consecutive_5xx":
