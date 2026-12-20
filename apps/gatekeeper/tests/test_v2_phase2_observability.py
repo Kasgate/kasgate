@@ -442,8 +442,9 @@ async def test_denial_burst_breaker_trips_per_agent_and_resets() -> None:
     assert all(r.reason == "circuit_breaker_open" for r in results)
     tripped = {(t["kind"], t["target"]) for t in switches.status()["tripped_breakers"]}
     assert ("denial_burst", "noisy") in tripped
+    assert ("denial_burst", None) not in tripped  # scoped to the offending agent, not global
     switches.reset("denial_burst", "noisy")
-    # the global denial-burst breaker (same threshold) also tripped; reset it explicitly
+    # scoped reset leaves other breakers alone; a global denial-burst trip is no longer created for keyed agents
     switches.reset("denial_burst", "")
     assert (await engine.evaluate(req(1, agent_id="quiet"))).allowed
     switches.reset("denial_burst")

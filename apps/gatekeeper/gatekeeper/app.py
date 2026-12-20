@@ -973,6 +973,7 @@ class BreakerResetBody(BaseModel):
 
     kind: Literal["consecutive_5xx", "denial_burst", "price_spike_streak", "dispute_audit_failed"] | None = None
     target: Annotated[StrictStr, Field(max_length=512)] | None = None
+    scope: Literal["global", "origin", "agent"] | None = None
 
 
 class EscrowLockBody(BaseModel):
@@ -990,6 +991,9 @@ class EscrowLockBody(BaseModel):
     merchant_id: Annotated[StrictStr, Field(min_length=1, max_length=128)] | None = None
     session_key_id: Annotated[StrictStr, Field(min_length=1, max_length=128)] | None = None
     agent_id: Annotated[StrictStr, Field(min_length=1, max_length=128)] | None = None
+    expected_usd: Annotated[StrictStr, Field(max_length=32)] | None = None
+    kas_usd_price: Annotated[StrictStr, Field(max_length=32)] | None = None
+    quoted_at: StrictStr | float | None = None
 
     @model_validator(mode="after")
     def _identity(self) -> EscrowLockBody:
@@ -1229,7 +1233,7 @@ def _build_v2_router() -> APIRouter:
     async def reset_breaker(body: BreakerResetBody, st: StateDep) -> dict[str, Any]:
         switches = _switches(st)
         try:
-            count = switches.reset(body.kind, body.target)
+            count = switches.reset(body.kind, body.target, body.scope)
         except KillSwitchError as exc:
             raise ApiError(422, "invalid_circuit_breaker", str(exc)) from exc
         return {"reset": count}
@@ -1281,6 +1285,9 @@ def _build_v2_router() -> APIRouter:
                 merchant_id=body.merchant_id,
                 session_key_id=body.session_key_id,
                 agent_id=body.agent_id,
+                kas_usd_price=body.kas_usd_price,
+                quoted_at=body.quoted_at,
+                expected_usd=body.expected_usd,
             )
         except EscrowError as exc:
             raise _escrow_error(exc) from exc
