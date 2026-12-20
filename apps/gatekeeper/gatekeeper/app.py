@@ -51,6 +51,7 @@ from pydantic import (
     ConfigDict,
     Field,
     SecretStr,
+    StrictBool,
     StrictInt,
     StrictStr,
     ValidationError,
@@ -74,6 +75,9 @@ from gatekeeper.canary import (
     load_spend_guard,
 )
 from gatekeeper.health_feed import HealthFeedStore, PublicHealthFeed
+from gatekeeper.policy import PolicyError, load_policy_from_env
+from gatekeeper.policy_engine import EvaluationRequest, LedgerError, PolicyEngine, ReservationNotFoundError
+from gatekeeper.session_keys import SessionKeyError, SessionKeyStore
 
 __all__ = [
     "NETWORK",
@@ -331,6 +335,9 @@ class GateKeeperState:
     router: RouterProtocol | None = None
     spend_guard: SpendGuardProtocol | None = None
     runner: CanaryRunner | None = None
+    policy_engine: PolicyEngine | None = None
+    session_keys: SessionKeyStore | None = None
+    policy_error: str | None = None
     owned_closers: list[Callable[[], Awaitable[None]]] = field(default_factory=list)
 
 
@@ -571,6 +578,9 @@ def _load_l1_client() -> tuple[L1ClientProtocol, Callable[[], Awaitable[None]]] 
 # --------------------------------------------------------------------------------------------------------------------
 
 
+error_responses_v2: dict[int | str, dict[str, Any]] = {code: {"model": ErrorBody} for code in (401, 403, 404, 422, 503)}
+
+
 def create_app(
     settings: GateKeeperApiSettings | None = None,
     *,
@@ -583,6 +593,8 @@ def create_app(
     canary_http_client: httpx.AsyncClient | None = None,
     auto_wire: bool = True,
     clock: Callable[[], datetime] | None = None,
+    policy_engine: PolicyEngine | None = None,
+    session_keys: SessionKeyStore | None = None,
 ) -> FastAPI:
     """Build the GateKeeper app. Injected collaborators win; auto_wire fills gaps from PR 1 at startup."""
     cfg = settings or GateKeeperApiSettings()
@@ -593,7 +605,23 @@ def create_app(
         l1_client=l1_client,
         router=router,
         spend_guard=spend_guard,
+        policy_engine=policy_engine,
+        session_keys=session_keys,
     )
+    if state.policy_engine is None:
+        try:
+            loaded_policy = load_policy_from_env()
+        except PolicyError:
+            # Fail closed: v2 endpoints deny every evaluation until a valid policy is loaded.
+            loaded_policy = None
+            state.policy_error = "policy_invalid"
+            logger.error("GATEKEEPER_POLICY_PATH is set but the policy manifest is invalid; v2 policy fails closed")
+        if loaded_policy is not None:
+            state.policy_engine = PolicyEngine(loaded_policy, session_keys=session_keys)
+    if state.policy_engine is not None and state.session_keys is None:
+        state.session_keys = state.policy_engine.session_keys
+    if state.session_keys is None:
+        state.session_keys = session_keys or SessionKeyStore()
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -707,7 +735,143 @@ def create_app(
             raise ApiError(502, "router_invalid_result", "router returned an invalid result") from exc
 
     application.include_router(paid)
+    application.include_router(_build_v2_router())
     return application
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# GateKeeper v2 Phase 1 (GK-2.1): policy and scoped session keys
+# --------------------------------------------------------------------------------------------------------------------
+
+
+class PolicyEvaluateBody(BaseModel):
+    """Body of POST /v2/policy/evaluate."""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    amount_sompi: Annotated[StrictInt, Field(gt=0)]
+    origin: StrictStr | None = None
+    path: Annotated[StrictStr, Field(max_length=MAX_ROUTE_PATH_CHARS)] = "/"
+    merchant_id: Annotated[StrictStr, Field(max_length=128)] | None = None
+    challenge_recipient: Annotated[StrictStr, Field(max_length=128)] | None = None
+    expected_recipient: Annotated[StrictStr, Field(max_length=128)] | None = None
+    catalog_baseline_sompi: Annotated[StrictInt, Field(ge=0)] | None = None
+    expected_sompi: Annotated[StrictInt, Field(ge=0)] | None = None
+    expected_usd: Annotated[StrictStr, Field(max_length=32)] | None = None
+    kas_usd_price: Annotated[StrictStr, Field(max_length=32)] | None = None
+    quoted_at: StrictStr | float | None = None
+    session_key_id: Annotated[StrictStr, Field(max_length=128)] | None = None
+    reserve: StrictBool = False
+
+
+class SessionKeyIssueBody(BaseModel):
+    """Body of POST /v2/session-keys."""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    agent_id: Annotated[StrictStr, Field(min_length=1, max_length=128)]
+    ttl_seconds: Annotated[StrictInt, Field(ge=1, le=30 * 86_400)]
+    max_cumulative_sompi: Annotated[StrictInt, Field(ge=0)]
+    allowed_origins: Annotated[list[StrictStr], Field(max_length=100)] = []
+    allowed_merchants: Annotated[list[StrictStr], Field(max_length=100)] = []
+
+
+class ReservationBody(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    reservation_id: Annotated[StrictStr, Field(min_length=1, max_length=64)]
+
+
+def _build_v2_router() -> APIRouter:
+    """All /v2 routes sit behind the same origin-token check as the paid v1 routes."""
+    v2 = APIRouter(prefix="/v2", tags=["policy-v2"], dependencies=[Depends(require_origin_token)])
+
+    def _engine(st: GateKeeperState) -> PolicyEngine:
+        if st.policy_error is not None:
+            raise ApiError(503, "policy_invalid", "the configured policy manifest is invalid; v2 fails closed")
+        if st.policy_engine is None:
+            raise ApiError(503, "policy_not_configured", "no GateKeeper v2 policy is configured")
+        return st.policy_engine
+
+    @v2.get("/policy", responses=error_responses_v2)
+    async def get_policy(st: StateDep) -> dict[str, Any]:
+        if st.policy_error is not None:
+            return {"enabled": False, "error": "policy_invalid"}
+        engine = st.policy_engine
+        if engine is None:
+            return {"enabled": False}
+        return {
+            "enabled": True,
+            "schema_version": engine.policy.schema_version,
+            "policy_hash": engine.policy_hash,
+            "policy": engine.policy.model_dump(mode="json"),
+        }
+
+    @v2.post("/policy/evaluate", responses=error_responses_v2)
+    async def evaluate_policy(body: PolicyEvaluateBody, st: StateDep) -> dict[str, Any]:
+        if st.policy_error is not None or st.policy_engine is None:
+            reason = "policy_invalid" if st.policy_error is not None else "policy_not_configured"
+            return {"allowed": False, "reason": reason, "policy_hash": None, "details": {}, "reservation_id": None}
+        data = body.model_dump()
+        reserve = bool(data.pop("reserve"))
+        decision = await st.policy_engine.evaluate(EvaluationRequest(**data), reserve=reserve)
+        return decision.model_dump(mode="json")
+
+    async def _finish(body: ReservationBody, st: StateDep, action: str) -> dict[str, Any]:
+        engine = _engine(st)
+        try:
+            entry = await (
+                engine.commit(body.reservation_id) if action == "committed" else engine.release(body.reservation_id)
+            )
+        except ReservationNotFoundError as exc:
+            raise ApiError(404, "reservation_not_found", "reservation is unknown or already finalised") from exc
+        except LedgerError as exc:
+            raise ApiError(503, "ledger_unavailable", "spend ledger unavailable") from exc
+        return {"reservation_id": entry.reservation_id, "status": entry.status}
+
+    @v2.post("/policy/commit", responses=error_responses_v2)
+    async def commit_reservation(body: ReservationBody, st: StateDep) -> dict[str, Any]:
+        return await _finish(body, st, "committed")
+
+    @v2.post("/policy/release", responses=error_responses_v2)
+    async def release_reservation(body: ReservationBody, st: StateDep) -> dict[str, Any]:
+        return await _finish(body, st, "released")
+
+    @v2.post("/session-keys", status_code=201, responses=error_responses_v2)
+    async def issue_session_key(body: SessionKeyIssueBody, st: StateDep) -> dict[str, Any]:
+        engine = _engine(st)
+        store = st.session_keys or engine.session_keys
+        try:
+            key = await store.issue(
+                policy_hash=engine.policy_hash,
+                agent_id=body.agent_id,
+                ttl_seconds=body.ttl_seconds,
+                max_cumulative_sompi=body.max_cumulative_sompi,
+                allowed_origins=body.allowed_origins,
+                allowed_merchants=body.allowed_merchants,
+            )
+        except SessionKeyError as exc:
+            raise ApiError(422, "invalid_session_key_request", str(exc)) from exc
+        return key.public_dict()
+
+    @v2.get("/session-keys", responses=error_responses_v2)
+    async def list_session_keys(st: StateDep) -> dict[str, Any]:
+        _engine(st)
+        store = st.session_keys
+        keys = await store.list_keys() if store is not None else []
+        now = store.now() if store is not None else 0.0
+        return {"session_keys": [{**k.public_dict(), "expired": now >= k.expires_at} for k in keys]}
+
+    @v2.post("/session-keys/{session_key_id}/revoke", responses=error_responses_v2)
+    async def revoke_session_key(session_key_id: str, st: StateDep) -> dict[str, Any]:
+        _engine(st)
+        store = st.session_keys
+        key = await store.revoke(session_key_id) if store is not None else None
+        if key is None:
+            raise ApiError(404, "session_key_not_found", "session key not found")
+        return key.public_dict()
+
+    return v2
 
 
 app = create_app()

@@ -62,6 +62,8 @@ GateKeeper is KasGate's non-custodial spend-control layer for autonomous AI agen
 
 ### Phase 1 — Core Spend Controls
 
+> **Implementation status:** Phase 1 (Milestone GK-2.1) is implemented in `apps/gatekeeper/` (versioned policy manifest, multi-window KAS & USD velocity limits, merchant/endpoint allowlists and denylists, quote-deviation guardrails, and scoped TTL session keys, exposed under `/v2/policy` and `/v2/session-keys`). It stays disabled unless `GATEKEEPER_POLICY_PATH` is set, so GateKeeper v1 behaviour is unchanged by default. Phase 2 and Phase 3 remain roadmap items.
+
 Focus: Prevent runaway agent spend, rogue endpoints, and manipulated quotes before a single transaction is signed.
 
 | Capability | Specification |

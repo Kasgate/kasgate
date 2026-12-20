@@ -125,6 +125,7 @@ class GateKeeperSettings(BaseSettings):
     kaspa_rest_url: str = Field(default=DEFAULT_KASPA_REST_URL, alias="KASPA_REST_URL")
     allow_local_rest_url: bool = Field(default=False, alias="GATEKEEPER_ALLOW_LOCAL_REST_URL")
     gatekeeper_data_dir: Path = Field(default=Path("data/gatekeeper"), alias="GATEKEEPER_DATA_DIR")
+    policy_path: Path | None = Field(default=None, alias="GATEKEEPER_POLICY_PATH")
 
     wallet_private_key: SecretStr | None = Field(default=None, alias="GATEKEEPER_WALLET_PRIVATE_KEY")
     wallet_address: str | None = Field(default=None, alias="GATEKEEPER_WALLET_ADDRESS")
