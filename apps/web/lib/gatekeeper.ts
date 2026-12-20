@@ -1,6 +1,15 @@
+import { KASPA_NETWORK } from "./config";
 import { formatKas } from "./sompi";
 
 export type PublicHealthStatus = "healthy" | "degraded" | "down" | "offline";
+
+export type PublicHealthNetwork = "kaspa:testnet-10" | "kaspa:mainnet";
+
+const VALID_NETWORKS: ReadonlySet<string> = new Set<PublicHealthNetwork>(["kaspa:testnet-10", "kaspa:mainnet"]);
+
+function isPublicHealthNetwork(value: unknown): value is PublicHealthNetwork {
+  return typeof value === "string" && VALID_NETWORKS.has(value);
+}
 
 export interface PublicHealthCheck {
   target: string;
@@ -16,7 +25,7 @@ export interface PublicHealthCheck {
 
 export interface PublicHealthFeed {
   status: PublicHealthStatus;
-  network: "kaspa:testnet-10";
+  network: PublicHealthNetwork;
   updated_at: string;
   canary_interval_seconds: number;
   uptime_24h_pct: number;
@@ -66,11 +75,11 @@ function parseCheck(raw: unknown): PublicHealthCheck | null {
   };
 }
 
-/** Clean fallback payload returned when GATEKEEPER_HEALTH_URL is unset or unreachable. */
-export function offlineHealthFeed(now: Date = new Date()): PublicHealthFeed {
+/** Clean fallback payload returned when GATEKEEPER_HEALTH_URL is unset or unreachable. Reports the build's configured network. */
+export function offlineHealthFeed(now: Date = new Date(), network: PublicHealthNetwork = KASPA_NETWORK): PublicHealthFeed {
   return {
     status: "offline",
-    network: "kaspa:testnet-10",
+    network,
     updated_at: now.toISOString(),
     canary_interval_seconds: 0,
     uptime_24h_pct: 0,
@@ -86,7 +95,7 @@ export function parsePublicHealthFeed(raw: unknown): PublicHealthFeed | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const r = raw as Record<string, unknown>;
   if (typeof r.status !== "string" || !VALID_STATUSES.has(r.status)) return null;
-  if (r.network !== "kaspa:testnet-10") return null;
+  if (!isPublicHealthNetwork(r.network)) return null;
   if (typeof r.updated_at !== "string" || r.updated_at.trim() === "") return null;
   if (!isFiniteNonNeg(r.canary_interval_seconds)) return null;
   if (!isFiniteNonNeg(r.uptime_24h_pct)) return null;
@@ -104,7 +113,7 @@ export function parsePublicHealthFeed(raw: unknown): PublicHealthFeed | null {
 
   return {
     status: r.status as PublicHealthStatus,
-    network: "kaspa:testnet-10",
+    network: r.network,
     updated_at: r.updated_at,
     canary_interval_seconds: Math.round(r.canary_interval_seconds),
     uptime_24h_pct: Math.min(100, Math.max(0, Number(r.uptime_24h_pct.toFixed(2)))),
