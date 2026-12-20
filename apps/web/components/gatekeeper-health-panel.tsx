@@ -149,7 +149,7 @@ export function GateKeeperHealthPanel() {
             <Clock className="h-3.5 w-3.5 shrink-0 text-zinc-500" aria-hidden />
             <span className="break-words">{loading || current.status === "offline" ? "—" : formatDateTime(current.updated_at)}</span>
           </dd>
-          <p className="mt-1.5 font-mono text-xs text-zinc-500">Network: {IS_TESTNET ? current.network : "kaspa:mainnet"}</p>
+          <p className="mt-1.5 font-mono text-xs text-zinc-500">Network: {current.network}</p>
         </div>
       </dl>
 

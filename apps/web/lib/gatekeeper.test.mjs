@@ -8,6 +8,11 @@ import {
   spendUtilizationPct,
 } from "./gatekeeper.ts";
 
+// Mirrors lib/config.ts: unset defaults to kaspa:testnet-10; anything not containing "testnet" is kaspa:mainnet.
+const CONFIGURED_NETWORK = (process.env.NEXT_PUBLIC_KASPA_NETWORK ?? "kaspa:testnet-10").trim().toLowerCase().includes("testnet")
+  ? "kaspa:testnet-10"
+  : "kaspa:mainnet";
+
 const VALID_FEED = {
   status: "healthy",
   network: "kaspa:testnet-10",
@@ -36,7 +41,7 @@ test("offlineHealthFeed matches the PublicHealthFeed contract", () => {
   const fixed = new Date("2026-12-11T08:00:00.000Z");
   const feed = offlineHealthFeed(fixed);
   assert.equal(feed.status, "offline");
-  assert.equal(feed.network, "kaspa:testnet-10");
+  assert.equal(feed.network, CONFIGURED_NETWORK);
   assert.equal(feed.updated_at, "2026-12-11T08:00:00.000Z");
   assert.equal(feed.uptime_24h_pct, 0);
   assert.equal(feed.spend_today_sompi, 0);
@@ -61,9 +66,32 @@ test("parsePublicHealthFeed accepts a valid feed, normalizes fields, and truncat
   assert.ok(parsed.checks[0].error.endsWith("…"));
 });
 
-test("parsePublicHealthFeed rejects non-testnet, unknown status, or malformed checks", () => {
+test("parsePublicHealthFeed accepts kaspa:testnet-10 and kaspa:mainnet and preserves the reported network", () => {
+  const testnet = parsePublicHealthFeed({ ...VALID_FEED, network: "kaspa:testnet-10" });
+  assert.ok(testnet);
+  assert.equal(testnet.network, "kaspa:testnet-10");
+  const mainnet = parsePublicHealthFeed({ ...VALID_FEED, network: "kaspa:mainnet" });
+  assert.ok(mainnet);
+  assert.equal(mainnet.network, "kaspa:mainnet");
+  assert.deepEqual({ ...mainnet, network: "kaspa:testnet-10" }, testnet);
+});
+
+test("offlineHealthFeed reports the configured network", () => {
+  const fixed = new Date("2026-12-11T08:00:00.000Z");
+  assert.equal(offlineHealthFeed(fixed, "kaspa:mainnet").network, "kaspa:mainnet");
+  assert.equal(offlineHealthFeed(fixed, "kaspa:testnet-10").network, "kaspa:testnet-10");
+  // Default follows NEXT_PUBLIC_KASPA_NETWORK, which is unset in the test run and defaults to kaspa:testnet-10.
+  assert.equal(offlineHealthFeed(fixed).network, CONFIGURED_NETWORK);
+  assert.deepEqual(parsePublicHealthFeed(offlineHealthFeed(fixed, "kaspa:mainnet")), offlineHealthFeed(fixed, "kaspa:mainnet"));
+});
+
+test("parsePublicHealthFeed rejects unknown networks, unknown status, or malformed checks", () => {
   assert.equal(parsePublicHealthFeed(null), null);
-  assert.equal(parsePublicHealthFeed({ ...VALID_FEED, network: "kaspa:mainnet" }), null);
+  assert.equal(parsePublicHealthFeed({ ...VALID_FEED, network: "kaspa:devnet" }), null);
+  assert.equal(parsePublicHealthFeed({ ...VALID_FEED, network: "mainnet" }), null);
+  assert.equal(parsePublicHealthFeed({ ...VALID_FEED, network: "KASPA:MAINNET" }), null);
+  assert.equal(parsePublicHealthFeed({ ...VALID_FEED, network: undefined }), null);
+  assert.equal(parsePublicHealthFeed({ ...VALID_FEED, network: 1 }), null);
   assert.equal(parsePublicHealthFeed({ ...VALID_FEED, status: "unknown" }), null);
   assert.equal(parsePublicHealthFeed({ ...VALID_FEED, spend_today_sompi: -1 }), null);
   assert.equal(
