@@ -28,6 +28,7 @@ from typing import Any, Protocol, runtime_checkable
 
 from gatekeeper.alerts import AlertDispatcher
 from gatekeeper.circuit_breaker import KillSwitchRegistry
+from gatekeeper.config import TN10_NETWORK, has_network_address_prefix, validate_network
 from gatekeeper.disputes import DisputeEvidenceBundle, seal_dispute_bundle
 from gatekeeper.policy import MAX_SOMPI, RouteRejected, canonical_origin, normalize_route
 from gatekeeper.policy_engine import EvaluationRequest, PolicyEngine, ReservationNotFoundError
@@ -208,7 +209,9 @@ class EscrowManager:
         signing_secret: str | None = None,
         clock: Callable[[], float] | None = None,
         policy_engine: PolicyEngine | None = None,
+        network: str = TN10_NETWORK,
     ) -> None:
+        self.network = validate_network(network)
         self.policy_engine = policy_engine
         self.policy_hash = policy_hash
         self.session_keys = session_keys
@@ -313,6 +316,11 @@ class EscrowManager:
             raise EscrowError("invalid_amount", 422)
         if not _valid_address(buyer_address) or not _valid_address(merchant_address):
             raise EscrowError("invalid_address", 422)
+        if not has_network_address_prefix(buyer_address, self.network) or not has_network_address_prefix(
+            merchant_address, self.network
+        ):
+            # Fail closed: both parties must carry the address prefix paired with the configured network.
+            raise EscrowError("network_address_mismatch", 422)
         if (
             isinstance(timeout_seconds, bool)
             or not isinstance(timeout_seconds, int)

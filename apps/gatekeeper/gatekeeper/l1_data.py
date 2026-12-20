@@ -1,4 +1,4 @@
-"""Async Kaspa testnet-10 L1 REST data client with strict Pydantic v2 models."""
+"""Async Kaspa L1 REST data client (testnet-10 by default, mainnet opt-in) with strict Pydantic v2 models."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import math
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, Final
 from urllib.parse import quote
 
 import httpx
@@ -16,11 +16,13 @@ from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationEr
 
 from gatekeeper.config import (
     DEFAULT_KASPA_REST_URL,
+    MAINNET_NETWORK,
     TN10_NETWORK,
     ConfigError,
     GateKeeperSettings,
+    validate_address_for_network,
     validate_kaspa_rest_url,
-    validate_tn10_address,
+    validate_network,
     validate_tx_id,
 )
 
@@ -35,6 +37,10 @@ MAX_ESTIMATED_FEE_SANITY_SOMPI = 100_000_000_000  # 1,000 KAS ceiling
 
 _RETRYABLE_STATUS_CODES = frozenset({408, 429, 500, 502, 503, 504})
 _ALLOWED_TN10_NETWORK_NAMES = frozenset({"kaspa-testnet-10", "testnet-10", "kaspa:testnet-10"})
+_ALLOWED_NETWORK_NAMES: Final[dict[str, frozenset[str]]] = {
+    TN10_NETWORK: _ALLOWED_TN10_NETWORK_NAMES,
+    MAINNET_NETWORK: frozenset({"kaspa-mainnet", "mainnet", "kaspa:mainnet"}),
+}
 
 
 def _parse_strict_non_negative_int(value: Any) -> int:
@@ -196,7 +202,7 @@ def _validate_float_param(value: float, name: str, *, min_value: float, max_valu
 
 
 class L1DataClient:
-    """Async Kaspa testnet-10 REST client with bounded retries, byte cap, and strict parsing."""
+    """Async Kaspa REST client bound to one network, with bounded retries, byte cap, and strict parsing."""
 
     def __init__(
         self,
@@ -210,7 +216,9 @@ class L1DataClient:
         allow_local_rest_url: bool = False,
         transport: httpx.AsyncBaseTransport | None = None,
         clock: Callable[[], datetime] | None = None,
+        network: str = TN10_NETWORK,
     ) -> None:
+        self._network = validate_network(network)
         validated_timeout = _validate_float_param(
             timeout_seconds, "timeout_seconds", min_value=0.0, max_value=60.0, allow_zero=False
         )
@@ -235,7 +243,7 @@ class L1DataClient:
         if not isinstance(allow_local_rest_url, bool):
             raise ConfigError("allow_local_rest_url must be a boolean")
 
-        self._base_url = validate_kaspa_rest_url(base_url, allow_local=allow_local_rest_url)
+        self._base_url = validate_kaspa_rest_url(base_url, allow_local=allow_local_rest_url, network=self._network)
         self._timeout_seconds = validated_timeout
         self._total_deadline_seconds = validated_deadline
         self._max_retries = max_retries
@@ -266,7 +274,13 @@ class L1DataClient:
             allow_local_rest_url=settings.allow_local_rest_url,
             transport=transport,
             clock=clock,
+            network=settings.kaspa_network,
         )
+
+    @property
+    def network(self) -> str:
+        """The Kaspa network this client is bound to."""
+        return self._network
 
     async def __aenter__(self) -> L1DataClient:
         return self
@@ -356,7 +370,7 @@ class L1DataClient:
         raise L1DataError(f"L1 REST request failed for {path}") from last_error
 
     async def verify_network(self, *, _deadline: float | None = None) -> _BlockDagReply:
-        """Verify the upstream REST node reports `kaspa:testnet-10` (fail-closed)."""
+        """Verify the upstream REST node reports this client's configured network (fail-closed)."""
         deadline = _deadline if _deadline is not None else (time.monotonic() + self._total_deadline_seconds)
         dag_raw = await self._get_json("/info/blockdag", deadline=deadline)
         try:
@@ -364,8 +378,10 @@ class L1DataClient:
         except ValidationError as exc:
             raise L1DataError(_format_validation_error("blockdag", exc)) from exc
 
-        if dag.networkName.strip().lower() not in _ALLOWED_TN10_NETWORK_NAMES:
-            raise L1DataError(f"refusing non-testnet-10 network status; expected {TN10_NETWORK}")
+        if dag.networkName.strip().lower() not in _ALLOWED_NETWORK_NAMES[self._network]:
+            if self._network == TN10_NETWORK:
+                raise L1DataError(f"refusing non-testnet-10 network status; expected {TN10_NETWORK}")
+            raise L1DataError(f"refusing non-mainnet network status; expected {self._network}")
 
         self._network_verified = True
         return dag
@@ -391,7 +407,7 @@ class L1DataClient:
             raise L1DataError(_format_validation_error("network status", exc)) from exc
 
         return NetworkStatus(
-            network=TN10_NETWORK,
+            network=self._network,
             virtual_daa_score=dag.virtualDaaScore,
             blue_score=blue.blueScore,
             block_count=dag.blockCount,
@@ -438,7 +454,7 @@ class L1DataClient:
         )
 
     async def get_address_summary(self, address: str) -> AddressSummary:
-        normalized = validate_tn10_address(address)
+        normalized = validate_address_for_network(address, self._network)
         deadline = time.monotonic() + self._total_deadline_seconds
         await self._ensure_network_verified(deadline)
         encoded = quote(normalized, safe=":")

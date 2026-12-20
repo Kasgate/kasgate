@@ -92,7 +92,7 @@ def test_settings_defaults_are_testnet10_and_safe(monkeypatch: pytest.MonkeyPatc
     assert settings.max_daily_sompi == DEFAULT_MAX_DAILY_SOMPI
 
 
-@pytest.mark.parametrize("bad_network", ["kaspa:mainnet", "mainnet", "kaspa:testnet-11", "KASPA:TESTNET-10", ""])
+@pytest.mark.parametrize("bad_network", ["mainnet", "kaspa:testnet-11", "KASPA:TESTNET-10", "KASPA:MAINNET", ""])
 def test_settings_reject_non_tn10_network(monkeypatch: pytest.MonkeyPatch, bad_network: str) -> None:
     monkeypatch.setenv("KASPA_NETWORK", bad_network)
     with pytest.raises((ConfigError, ValidationError)):

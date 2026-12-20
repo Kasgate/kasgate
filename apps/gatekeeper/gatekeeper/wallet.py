@@ -1,21 +1,22 @@
-"""Dedicated Kaspa testnet-10 wallet wrapper (`kaspatest:` only, zero secret logging)."""
+"""Dedicated Kaspa wallet wrapper (`kaspatest:` on testnet-10, `kaspa:` on mainnet, zero secret logging)."""
 
 from __future__ import annotations
 
 import secrets
 from decimal import Decimal
-from typing import Literal
 
 from kaspa import PrivateKey
 from pydantic import SecretStr
 
 from gatekeeper.config import (
+    MAINNET_NETWORK,
     SOMPI_PER_KAS,
     TN10_NETWORK,
     ConfigError,
     GateKeeperSettings,
+    validate_address_for_network,
+    validate_network,
     validate_private_key_hex,
-    validate_tn10_address,
 )
 from gatekeeper.l1_data import AddressSummary, L1DataClient
 
@@ -45,7 +46,7 @@ class WalletError(RuntimeError):
 
 
 class TN10Wallet:
-    """Dedicated Kaspa testnet-10 wallet (`kaspatest:` only).
+    """Dedicated Kaspa wallet bound to one network (`kaspatest:` on testnet-10, `kaspa:` on mainnet).
 
     Private key material is held privately as a `SecretStr` and is never logged, printed,
     or included in `repr()`/`str()` output.
@@ -56,7 +57,9 @@ class TN10Wallet:
         *,
         private_key_hex: SecretStr | str | None = None,
         address: str | None = None,
+        network: str = TN10_NETWORK,
     ) -> None:
+        self._network = validate_network(network)
         self._private_key: SecretStr | None = None
         self._public_key_hex: str | None = None
 
@@ -66,35 +69,36 @@ class TN10Wallet:
             try:
                 key_obj = PrivateKey(validated_hex)
                 pub_obj = key_obj.to_public_key()
-                derived_address = validate_tn10_address(pub_obj.to_address("testnet").to_string())
+                hrp = "mainnet" if self._network == MAINNET_NETWORK else "testnet"
+                derived_address = validate_address_for_network(pub_obj.to_address(hrp).to_string(), self._network)
             except ConfigError:
                 raise
             except Exception as exc:
-                raise WalletError("failed to derive testnet-10 address from private key") from exc
+                raise WalletError(f"failed to derive {self._network} address from private key") from exc
 
             if address is not None:
-                expected = validate_tn10_address(address)
+                expected = validate_address_for_network(address, self._network)
                 if expected != derived_address:
-                    raise ConfigError("configured wallet_address does not match derived testnet-10 key address")
+                    raise ConfigError(f"configured wallet_address does not match derived {self._network} key address")
 
             self._private_key = SecretStr(validated_hex)
             self._public_key_hex = str(pub_obj.to_string()).lower()
             self._address = derived_address
         elif address is not None:
-            self._address = validate_tn10_address(address)
+            self._address = validate_address_for_network(address, self._network)
         else:
-            raise ConfigError("TN10Wallet requires either private_key_hex or a kaspatest: address")
+            raise ConfigError("TN10Wallet requires either private_key_hex or an address on its configured network")
 
     @classmethod
-    def generate(cls) -> TN10Wallet:
-        """Generate a fresh random secp256k1 testnet-10 wallet."""
+    def generate(cls, network: str = TN10_NETWORK) -> TN10Wallet:
+        """Generate a fresh random secp256k1 wallet on `network` (testnet-10 by default)."""
         raw_hex = secrets.token_hex(32)
-        return cls(private_key_hex=SecretStr(raw_hex))
+        return cls(private_key_hex=SecretStr(raw_hex), network=network)
 
     @classmethod
-    def watch_only(cls, address: str) -> TN10Wallet:
-        """Create a watch-only testnet-10 wallet for a `kaspatest:` address."""
-        return cls(address=address)
+    def watch_only(cls, address: str, network: str = TN10_NETWORK) -> TN10Wallet:
+        """Create a watch-only wallet for an address on `network` (testnet-10 by default)."""
+        return cls(address=address, network=network)
 
     @classmethod
     def from_settings(cls, settings: GateKeeperSettings) -> TN10Wallet:
@@ -102,11 +106,12 @@ class TN10Wallet:
         return cls(
             private_key_hex=settings.wallet_private_key,
             address=settings.wallet_address,
+            network=settings.kaspa_network,
         )
 
     @property
-    def network(self) -> Literal["kaspa:testnet-10"]:
-        return TN10_NETWORK
+    def network(self) -> str:
+        return self._network
 
     @property
     def address(self) -> str:
@@ -140,7 +145,7 @@ class TN10Wallet:
         return sompi_to_kas(await self.get_balance_sompi(l1))
 
     def __repr__(self) -> str:
-        return f"TN10Wallet(network={TN10_NETWORK!r}, address={self._address!r}, can_sign={self.can_sign!r})"
+        return f"TN10Wallet(network={self._network!r}, address={self._address!r}, can_sign={self.can_sign!r})"
 
     def __str__(self) -> str:
         return self.__repr__()

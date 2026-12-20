@@ -79,6 +79,7 @@ from gatekeeper.canary import (
     load_spend_guard,
 )
 from gatekeeper.circuit_breaker import BreakerConfig, KillSwitchError, KillSwitchRegistry
+from gatekeeper.config import ConfigError, has_network_address_prefix, load_settings, validate_network
 from gatekeeper.disputes import MIN_SIGNING_SECRET_CHARS, verify_dispute_bundle
 from gatekeeper.escrow import EscrowError, EscrowManager, valid_dispute_id, valid_escrow_id
 from gatekeeper.health_feed import HealthFeedStore, PublicHealthFeed
@@ -112,6 +113,7 @@ __all__ = [
 logger = logging.getLogger("gatekeeper.app")
 
 NETWORK: Final = "kaspa:testnet-10"
+NetworkName = Literal["kaspa:testnet-10", "kaspa:mainnet"]
 SERVICE: Final = "kasgate-gatekeeper"
 API_PREFIX: Final = "/v1/gatekeeper"
 OPENAPI_PATH: Final = f"{API_PREFIX}/openapi.json"
@@ -126,6 +128,11 @@ MAX_ROUTE_BODY_BYTES: Final = 65_536
 MAX_REQUEST_BYTES: Final = 131_072
 
 _KASPATEST_RE = re.compile(r"^kaspatest:[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{61,63}$")
+_MAINNET_ADDRESS_RE = re.compile(r"^kaspa:[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{61,63}$")
+_ADDRESS_RE_BY_NETWORK: Final[dict[str, re.Pattern[str]]] = {
+    "kaspa:testnet-10": _KASPATEST_RE,
+    "kaspa:mainnet": _MAINNET_ADDRESS_RE,
+}
 _TX_ID_RE = re.compile(r"^[0-9a-f]{64}$")
 _SHA256_RE = _TX_ID_RE
 _BAD_PATH_CHARS = re.compile(r"[\x00-\x1f\x7f\\#]")
@@ -228,7 +235,7 @@ class HealthzBody(BaseModel):
 
     status: Literal["ok"] = "ok"
     service: Literal["kasgate-gatekeeper"] = SERVICE
-    network: Literal["kaspa:testnet-10"] = NETWORK
+    network: NetworkName = NETWORK
 
 
 def _validate_request_path(path: str) -> str:
@@ -375,6 +382,7 @@ class GateKeeperState:
     alerts: AlertDispatcher | None = None
     kill_switches: KillSwitchRegistry | None = None
     escrow: EscrowManager | None = None
+    network: str = NETWORK
     owned_closers: list[Callable[[], Awaitable[None]]] = field(default_factory=list)
 
 
@@ -527,28 +535,31 @@ async def _call_l1(call: Awaitable[BaseModel]) -> dict[str, Any]:
     except Exception as exc:
         names = _mro_names(exc)
         if "L1NotFoundError" in names:
-            raise ApiError(404, "not_found", "resource not found on kaspa testnet-10") from exc
+            raise ApiError(404, "not_found", "resource not found on the configured kaspa network") from exc
         if "ConfigError" in names or isinstance(exc, ValueError):
-            raise ApiError(422, "invalid_request", "request rejected by the testnet-10 L1 client") from exc
+            raise ApiError(422, "invalid_request", "request rejected by the L1 client") from exc
         if isinstance(exc, TimeoutError):
-            raise ApiError(504, "l1_timeout", "kaspa testnet-10 REST API timed out") from exc
+            raise ApiError(504, "l1_timeout", "kaspa REST API timed out") from exc
         logger.warning("L1 call failed: %s", type(exc).__name__)
-        raise ApiError(502, "l1_unavailable", "kaspa testnet-10 REST API request failed") from exc
+        raise ApiError(502, "l1_unavailable", "kaspa REST API request failed") from exc
     return result.model_dump(mode="json")
 
 
 def _require_l1(state: GateKeeperState) -> L1ClientProtocol:
     if state.l1_client is None:
-        raise ApiError(503, "l1_unavailable", "no testnet-10 L1 client is configured")
+        raise ApiError(503, "l1_unavailable", "no L1 client is configured")
     return state.l1_client
 
 
-def _check_address(address: str) -> str:
+def _check_address(address: str, network: str = NETWORK) -> str:
     normalized = address.strip().lower()
-    if normalized.startswith("kaspa:"):
+    if network == "kaspa:testnet-10" and normalized.startswith("kaspa:"):
         raise ApiError(422, "mainnet_address_forbidden", "GateKeeper is testnet-10 only; use a kaspatest: address")
-    if not _KASPATEST_RE.fullmatch(normalized):
-        raise ApiError(422, "invalid_address", "address must be a kaspatest: address")
+    if network == "kaspa:mainnet" and normalized.startswith("kaspatest:"):
+        raise ApiError(422, "testnet_address_forbidden", "GateKeeper is on kaspa:mainnet; use a kaspa: address")
+    if not _ADDRESS_RE_BY_NETWORK[network].fullmatch(normalized):
+        prefix = "kaspa:" if network == "kaspa:mainnet" else "kaspatest:"
+        raise ApiError(422, "invalid_address", f"address must be a {prefix} address")
     return normalized
 
 
@@ -593,6 +604,16 @@ def _route_error(exc: Exception) -> ApiError:
 # --------------------------------------------------------------------------------------------------------------------
 # Auto-wiring of PR 1
 # --------------------------------------------------------------------------------------------------------------------
+
+
+def _resolve_network(network: str | None) -> str:
+    """Explicit network wins; otherwise the validated KASPA_NETWORK setting (testnet-10 by default, fail-closed)."""
+    if network is not None:
+        return validate_network(network)
+    try:
+        return load_settings().kaspa_network
+    except Exception as exc:
+        raise ConfigError("invalid GateKeeper network configuration; refusing to start") from exc
 
 
 def _load_l1_client() -> tuple[L1ClientProtocol, Callable[[], Awaitable[None]]] | None:
@@ -680,19 +701,22 @@ def create_app(
     clock: Callable[[], datetime] | None = None,
     policy_engine: PolicyEngine | None = None,
     session_keys: SessionKeyStore | None = None,
+    network: str | None = None,
 ) -> FastAPI:
     """Build the GateKeeper app. Injected collaborators win; auto_wire fills gaps from PR 1 at startup."""
     cfg = settings or GateKeeperApiSettings()
+    active_network = _resolve_network(network)
     run_canary = cfg.canary_enabled if canary_enabled is None else canary_enabled
     state = GateKeeperState(
         settings=cfg,
-        store=health_store or HealthFeedStore(cfg.data_dir, clock=clock),
+        store=health_store or HealthFeedStore(cfg.data_dir, clock=clock, network=active_network),
         l1_client=l1_client,
         router=router,
         spend_guard=spend_guard,
         policy_engine=policy_engine,
         session_keys=session_keys,
     )
+    state.network = active_network
     if state.policy_engine is None:
         try:
             loaded_policy = load_policy_file(cfg.policy_path) if cfg.policy_path is not None else load_policy_from_env()
@@ -736,6 +760,7 @@ def create_app(
                         backend=SQLiteEscrowStore(db) if db is not None else None,
                         signing_secret=secret,
                         policy_engine=state.policy_engine,
+                        network=active_network,
                     )
                 except LedgerError:
                     state.policy_error = "v2_store_unavailable"
@@ -755,6 +780,7 @@ def create_app(
             alerts=state.policy_engine.alerts,
             signing_secret=_dispute_secret(cfg)[0],
             policy_engine=state.policy_engine,
+            network=active_network,
         )
         if not _dispute_secret(cfg)[1]:
             state.policy_error = "dispute_signing_secret_invalid"
@@ -778,6 +804,7 @@ def create_app(
             spend_guard=state.spend_guard,
             paid_probe=paid_probe,
             clock=clock,
+            network=active_network,
         )
         if run_canary:
             state.runner.start()
@@ -799,7 +826,7 @@ def create_app(
     application = FastAPI(
         title="KasGate GateKeeper",
         version="0.1.0",
-        description="GateKeeper paid 402 API on Kaspa testnet-10 (served behind the KasGate gateway).",
+        description="GateKeeper paid 402 API on Kaspa (served behind the KasGate gateway).",
         openapi_url=OPENAPI_PATH,
         docs_url=None,
         redoc_url=None,
@@ -815,7 +842,7 @@ def create_app(
 
     @application.get("/healthz", tags=["free"])
     async def healthz() -> HealthzBody:
-        return HealthzBody()
+        return HealthzBody(network=cast(NetworkName, state.network))
 
     @application.get(f"{API_PREFIX}/health", tags=["free"])
     async def health(st: StateDep) -> PublicHealthFeed:
@@ -852,7 +879,7 @@ def create_app(
     @paid.get("/l1/address/{address}", responses=error_responses)
     async def l1_address(address: str, st: StateDep) -> dict[str, Any]:
         client = _require_l1(st)
-        return await _call_l1(client.get_address_summary(_check_address(address)))
+        return await _call_l1(client.get_address_summary(_check_address(address, st.network)))
 
     @paid.get("/l1/tx/{tx_id}", responses=error_responses)
     async def l1_tx(tx_id: str, st: StateDep) -> dict[str, Any]:
@@ -1055,6 +1082,15 @@ def _build_v2_router() -> APIRouter:
             return {"allowed": False, "reason": reason, "policy_hash": None, "details": {}, "reservation_id": None}
         data = body.model_dump()
         reserve = bool(data.pop("reserve"))
+        for field_name in ("challenge_recipient", "expected_recipient"):
+            recipient = data.get(field_name)
+            if recipient is not None and not has_network_address_prefix(recipient, st.network):
+                # Fail closed before evaluation: no reservation is created for a cross-network recipient.
+                raise ApiError(
+                    403,
+                    "network_address_mismatch",
+                    f"{field_name} does not use the address prefix of the configured network",
+                )
         decision = await st.policy_engine.evaluate(EvaluationRequest(**data), reserve=reserve)
         return decision.model_dump(mode="json")
 

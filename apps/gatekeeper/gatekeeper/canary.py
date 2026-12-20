@@ -75,6 +75,7 @@ logger = logging.getLogger("gatekeeper.canary")
 DEFAULT_CANARY_INTERVAL_SECONDS: Final = 300
 DEFAULT_PAID_EVERY_CYCLES: Final = 12
 L1_TARGET_NAME: Final = "kaspa-tn10-l1"
+MAINNET_L1_TARGET_NAME: Final = "kaspa-mainnet-l1"
 CANARY_MEMO_PREFIX: Final = "gatekeeper_canary"
 _TX_ID_RE = re.compile(r"^[0-9a-f]{64}$")
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$")
@@ -248,7 +249,9 @@ class CanaryRunner:
         paid_probe: PaidProbe | None = None,
         clock: Callable[[], datetime] | None = None,
         timer: Callable[[], float] = time.perf_counter,
+        network: str = "kaspa:testnet-10",
     ) -> None:
+        self._l1_target_name = MAINNET_L1_TARGET_NAME if network == "kaspa:mainnet" else L1_TARGET_NAME
         self._store = store
         self._config = config
         self._http = http_client
@@ -342,7 +345,7 @@ class CanaryRunner:
         except Exception as exc:
             error = _error_text(exc)
         return CanaryCheckResult(
-            target=L1_TARGET_NAME,
+            target=self._l1_target_name,
             kind="l1_network",
             ok=ok,
             latency_ms=self._elapsed_ms(started),
