@@ -9,6 +9,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
 from gatekeeper.policy import MAX_SOMPI, RouteRejected, canonical_origin
+from gatekeeper.v2_store import SQLiteSessionKeyStore, StoredSessionKey
 
 MAX_SESSION_TTL_SEC = 30 * 86_400
 _ID_MAX = 128
@@ -56,14 +57,63 @@ def _valid_id(value: object) -> bool:
     return isinstance(value, str) and 0 < len(value) <= _ID_MAX and value == value.strip()
 
 
-class SessionKeyStore:
-    """In-memory session key registry with atomic cumulative-spend reservations under an asyncio.Lock."""
+def _stored(key: SessionKey) -> StoredSessionKey:
+    return StoredSessionKey(
+        session_key_id=key.session_key_id,
+        policy_hash=key.policy_hash,
+        agent_id=key.agent_id,
+        expires_at=key.expires_at,
+        max_cumulative_sompi=key.max_cumulative_sompi,
+        spent_sompi=key.spent_sompi,
+        allowed_origins=key.allowed_origins,
+        allowed_merchants=key.allowed_merchants,
+        revoked=key.revoked,
+        created_at=key.created_at,
+    )
 
-    def __init__(self, clock: Callable[[], float] | None = None) -> None:
+
+class SessionKeyStore:
+    """Session key registry with atomic cumulative-spend reservations under an asyncio.Lock.
+
+    In-memory by default; when backed by a SQLiteSessionKeyStore, keys, spent amounts, revocation state and open
+    reservations are persisted and reloaded on construction (survive process restarts).
+
+    Reservation accounting after revocation is deterministic: revoking a key drops its held reservations (so they no
+    longer count as reserved) but remembers them, so a later commit of such a reservation still adds its amount to
+    the revoked key's spent_sompi; a later release discards it without changing spent_sompi.
+    """
+
+    def __init__(
+        self, clock: Callable[[], float] | None = None, *, backend: SQLiteSessionKeyStore | None = None
+    ) -> None:
         self._clock = clock or time.time
+        self._backend = backend
         self._keys: dict[str, SessionKey] = {}
-        self._reservations: dict[str, str] = {}
+        # reservation_id -> (session_key_id, amount_sompi); kept after revocation until commit/release.
+        self._reservations: dict[str, tuple[str, int]] = {}
         self.lock = asyncio.Lock()
+        if backend is not None:
+            stored, reservations = backend.load()
+            for sid, sk in stored.items():
+                self._keys[sid] = SessionKey(
+                    session_key_id=sk.session_key_id,
+                    policy_hash=sk.policy_hash,
+                    agent_id=sk.agent_id,
+                    expires_at=sk.expires_at,
+                    max_cumulative_sompi=sk.max_cumulative_sompi,
+                    spent_sompi=sk.spent_sompi,
+                    allowed_origins=sk.allowed_origins,
+                    allowed_merchants=sk.allowed_merchants,
+                    revoked=sk.revoked,
+                    created_at=sk.created_at,
+                    reservations=dict(sk.reservations),
+                )
+            held_amounts = {rid: amt for sk in stored.values() for rid, amt in sk.reservations.items()}
+            for rid, kid in reservations.items():
+                amount = held_amounts.get(rid)
+                if amount is None:
+                    amount = backend.reservation_amount(rid) or 0
+                self._reservations[rid] = (kid, amount)
 
     def now(self) -> float:
         return float(self._clock())
@@ -117,6 +167,8 @@ class SessionKeyStore:
                 allowed_merchants=tuple(sorted(set(merchants))),
                 created_at=now,
             )
+            if self._backend is not None:
+                self._backend.save_key(_stored(key))
             self._keys[key.session_key_id] = key
             return key
 
@@ -135,9 +187,9 @@ class SessionKeyStore:
             if key is None:
                 return None
             key.revoked = True
-            for reservation_id in list(key.reservations):
-                self._reservations.pop(reservation_id, None)
-            key.reservations.clear()
+            key.reservations.clear()  # open reservations stay remembered in self._reservations for later commits
+            if self._backend is not None:
+                self._backend.revoke(_stored(key))
             return key
 
     # -- validation and spend (caller must hold `self.lock`) --------------------------------------------------------
@@ -171,22 +223,42 @@ class SessionKeyStore:
             return "session_key_budget_exceeded"
         return None
 
+    def agent_id_locked(self, session_key_id: object) -> str | None:
+        if not isinstance(session_key_id, str):
+            return None
+        key = self._keys.get(session_key_id)
+        return None if key is None else key.agent_id
+
     def reserve_locked(self, session_key_id: str, reservation_id: str, amount_sompi: int) -> None:
         key = self._keys[session_key_id]
+        if self._backend is not None:
+            self._backend.save_reservation(_stored(key), reservation_id, amount_sompi)
         key.reservations[reservation_id] = amount_sompi
-        self._reservations[reservation_id] = session_key_id
+        self._reservations[reservation_id] = (session_key_id, amount_sompi)
 
     def commit_locked(self, reservation_id: str) -> None:
-        session_key_id = self._reservations.pop(reservation_id, None)
-        if session_key_id is None:
+        mapped = self._reservations.get(reservation_id)
+        if mapped is None:
             return
+        session_key_id, amount = mapped
         key = self._keys[session_key_id]
-        key.spent_sompi += key.reservations.pop(reservation_id, 0)
+        if self._backend is not None:
+            persisted = _stored(key)
+            persisted.spent_sompi += amount
+            self._backend.finish_reservation(persisted, reservation_id)
+        self._reservations.pop(reservation_id, None)
+        key.reservations.pop(reservation_id, None)
+        key.spent_sompi += amount
 
     def release_locked(self, reservation_id: str) -> None:
-        session_key_id = self._reservations.pop(reservation_id, None)
-        if session_key_id is not None:
-            self._keys[session_key_id].reservations.pop(reservation_id, None)
+        mapped = self._reservations.get(reservation_id)
+        if mapped is None:
+            return
+        key = self._keys[mapped[0]]
+        if self._backend is not None:
+            self._backend.finish_reservation(_stored(key), reservation_id)
+        self._reservations.pop(reservation_id, None)
+        key.reservations.pop(reservation_id, None)
 
     def has_reservation_locked(self, reservation_id: str) -> bool:
         return reservation_id in self._reservations

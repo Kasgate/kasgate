@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import logging
 import time
 import uuid
 from collections.abc import Callable
@@ -13,6 +15,14 @@ from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from gatekeeper.alerts import AlertDispatcher
+from gatekeeper.audit_log import (
+    AuditReceipt,
+    InMemoryAuditLog,
+    SQLiteAuditLog,
+    new_receipt,
+)
+from gatekeeper.circuit_breaker import KillSwitchRegistry
 from gatekeeper.policy import (
     MAX_SOMPI,
     GateKeeperPolicy,
@@ -22,6 +32,9 @@ from gatekeeper.policy import (
     usd_to_micro,
 )
 from gatekeeper.session_keys import SessionKeyStore
+from gatekeeper.v2_store import LedgerError as StoreLedgerError
+
+logger = logging.getLogger(__name__)
 
 SOMPI_PER_KAS = 100_000_000
 WINDOW_SECONDS: dict[str, int] = {"hourly": 3600, "daily": 86_400, "monthly": 2_592_000}
@@ -30,7 +43,7 @@ MAX_WINDOW_SECONDS = max(WINDOW_SECONDS.values())
 ReservationStatus = Literal["reserved", "committed", "released"]
 
 
-class LedgerError(RuntimeError):
+class LedgerError(StoreLedgerError):
     """Raised by a spend ledger backend when it cannot persist or read state."""
 
 
@@ -102,6 +115,7 @@ class EvaluationRequest:
     kas_usd_price: Any = None
     quoted_at: Any = None
     session_key_id: Any = None
+    agent_id: Any = None
     extra: dict[str, Any] = field(default_factory=dict)
 
 
@@ -178,6 +192,9 @@ class PolicyEngine:
         ledger: SpendLedger | None = None,
         session_keys: SessionKeyStore | None = None,
         clock: Callable[[], float] | None = None,
+        audit_log: InMemoryAuditLog | SQLiteAuditLog | None = None,
+        kill_switches: KillSwitchRegistry | None = None,
+        alerts: AlertDispatcher | None = None,
     ) -> None:
         self.policy = policy
         self.policy_hash = policy.policy_hash
@@ -185,6 +202,9 @@ class PolicyEngine:
         self.clock = clock or time.time
         self.session_keys = session_keys if session_keys is not None else SessionKeyStore(clock=self.clock)
         self._lock = asyncio.Lock()
+        self.audit_log: InMemoryAuditLog | SQLiteAuditLog = audit_log if audit_log is not None else InMemoryAuditLog()
+        self.kill_switches = kill_switches if kill_switches is not None else KillSwitchRegistry(clock=self.clock)
+        self.alerts = alerts
 
     def _deny(self, reason: str, **details: Any) -> PolicyDecision:
         return PolicyDecision(allowed=False, reason=reason, policy_hash=self.policy_hash, details=details)
@@ -255,13 +275,130 @@ class PolicyEngine:
     async def evaluate(self, req: EvaluationRequest, *, reserve: bool = False) -> PolicyDecision:
         try:
             async with self._lock:
-                return self._evaluate_locked(req, reserve=reserve)
+                decision = self._evaluate_locked(req, reserve=reserve)
+                return self._observe_locked(req, decision)
         except Exception:  # noqa: BLE001 - any unexpected failure must fail closed
             return self._deny("policy_evaluation_error")
+
+    # -- Phase 2: kill switches, audit receipts, alerts (caller holds self._lock) ---
+
+    def _agent_locked(self, req: EvaluationRequest) -> str | None:
+        if isinstance(req.agent_id, str) and req.agent_id:
+            return req.agent_id
+        return self.session_keys.agent_id_locked(req.session_key_id)
+
+    def _origin_locked(self, req: EvaluationRequest) -> str | None:
+        if req.origin is None:
+            return None
+        try:
+            return canonical_origin(req.origin)
+        except RouteRejected:
+            return None
+
+    def _guard_locked(self, req: EvaluationRequest) -> PolicyDecision | None:
+        agent = self._agent_locked(req)
+        session_key_id = req.session_key_id if isinstance(req.session_key_id, str) else None
+        try:
+            freeze = self.kill_switches.check_frozen(agent, session_key_id)
+        except Exception:  # noqa: BLE001 - kill-switch store outage fails closed
+            return self._deny("kill_switch_unavailable")
+        if freeze is not None:
+            return self._deny("kill_switch_active", scope=freeze.scope, target_id=freeze.target_id)
+        trip = self.kill_switches.check_open(agent, self._origin_locked(req))
+        if trip is not None:
+            return self._deny("circuit_breaker_open", kind=trip.kind, target=trip.target)
+        return None
+
+    def _observe_locked(self, req: EvaluationRequest, decision: PolicyDecision) -> PolicyDecision:
+        agent = self._agent_locked(req)
+        origin = decision.details.get("origin") or self._origin_locked(req)
+        origin = origin if isinstance(origin, str) else None
+        session_key_id = req.session_key_id if isinstance(req.session_key_id, str) else None
+        guarded = decision.reason in {"kill_switch_active", "circuit_breaker_open", "kill_switch_unavailable"}
+        if not decision.allowed and not guarded:
+            for trip in self.kill_switches.record_denial(agent, origin, decision.reason):
+                self._alert("circuit_breaker_tripped", kind=trip.kind, target=trip.target, detail=trip.detail)
+        elif decision.allowed:
+            self.kill_switches.record_allow(origin)
+            self._budget_milestones_locked()
+        if self.alerts is not None and not decision.allowed:
+            if decision.reason == "quote_deviation_exceeded":
+                self._alert("quote_deviation_blocked", reason=decision.reason, agent_id=agent, origin=origin)
+            elif not guarded or decision.reason != "kill_switch_unavailable":
+                self._alert("policy_denied", reason=decision.reason, agent_id=agent, origin=origin)
+        amount = decision.amount_sompi
+        if amount is None and _is_sompi(req.amount_sompi, allow_zero=False):
+            amount = int(req.amount_sompi)
+        receipt = new_receipt(
+            policy_hash=decision.policy_hash,
+            session_key_id=session_key_id,
+            agent_id=agent,
+            decision="allow" if decision.allowed else "deny",
+            reason=decision.reason,
+            amount_sompi=amount,
+            amount_micro_usd=decision.amount_micro_usd,
+            origin=origin,
+            path=decision.details.get("route") if isinstance(decision.details.get("route"), str) else None,
+            merchant_id=req.merchant_id if isinstance(req.merchant_id, str) else None,
+            reservation_id=decision.reservation_id,
+            decision_timestamp=float(self.clock()),
+        )
+        try:
+            self.audit_log.append(receipt)
+        except Exception:  # noqa: BLE001 - an unauditable decision fails closed
+            if decision.reservation_id is not None:
+                self._undo_reservation_locked(decision.reservation_id)
+            return self._deny("audit_unavailable")
+        details = dict(decision.details)
+        details["receipt_id"] = receipt.receipt_id
+        return decision.model_copy(update={"details": details})
+
+    def _undo_reservation_locked(self, reservation_id: str) -> None:
+        try:
+            entry = self.ledger.get(reservation_id)
+            if entry is not None:
+                entry.status = "released"
+                self.ledger.put(entry)
+        except Exception:  # noqa: BLE001
+            logger.warning("could not release reservation after audit failure")
+        self.session_keys.release_locked(reservation_id)
+
+    def _alert(self, event_type: str, **details: Any) -> None:
+        if self.alerts is None:
+            return
+        with contextlib.suppress(Exception):  # alerting never affects evaluation
+            self.alerts.emit(event_type, self.policy_hash, **details)
+
+    def _budget_milestones_locked(self) -> None:
+        if self.alerts is None:
+            return
+        try:
+            now = float(self.clock())
+            entries = self.ledger.entries_since(now - MAX_WINDOW_SECONDS)
+            for window, seconds in WINDOW_SECONDS.items():
+                in_window = [e for e in entries if e.ts > now - seconds]
+                sompi_cap = getattr(self.policy, f"max_{window}_sompi")
+                if sompi_cap is not None:
+                    self.alerts.observe_budget(
+                        f"{window}_sompi", sum(e.amount_sompi for e in in_window), sompi_cap, self.policy_hash
+                    )
+                usd_cap = self.policy.usd_cap_micro(f"max_{window}_usd")
+                if usd_cap is not None and all(e.amount_micro_usd is not None for e in in_window):
+                    self.alerts.observe_budget(
+                        f"{window}_usd", sum(e.amount_micro_usd or 0 for e in in_window), usd_cap, self.policy_hash
+                    )
+        except Exception:  # noqa: BLE001
+            logger.debug("budget milestone check skipped")
+
+    def notify(self, event_type: str, **details: Any) -> None:
+        self._alert(event_type, **details)
 
     def _evaluate_locked(self, req: EvaluationRequest, *, reserve: bool) -> PolicyDecision:
         policy = self.policy
         now = float(self.clock())
+        guarded = self._guard_locked(req)
+        if guarded is not None:
+            return guarded
         amount = req.amount_sompi
         if not _is_sompi(amount, allow_zero=False):
             return self._deny("invalid_amount")
@@ -384,8 +521,23 @@ class PolicyEngine:
                 self.session_keys.release_locked(reservation_id)
             return entry
 
-    async def commit(self, reservation_id: str) -> LedgerEntry:
-        return await self._transition(reservation_id, "committed")
+    async def commit(
+        self, reservation_id: str, *, txid: str | None = None, zk_receipt_id: str | None = None
+    ) -> LedgerEntry:
+        entry = await self._transition(reservation_id, "committed")
+        if txid is not None or zk_receipt_id is not None:
+            receipt = self.audit_log.for_reservation(reservation_id)
+            if receipt is not None:
+                self.audit_log.attach_settlement(receipt.receipt_id, txid=txid, zk_receipt_id=zk_receipt_id)
+        return entry
 
     async def release(self, reservation_id: str) -> LedgerEntry:
         return await self._transition(reservation_id, "released")
+
+    def receipt_for_reservation(self, reservation_id: str) -> AuditReceipt | None:
+        return self.audit_log.for_reservation(reservation_id)
+
+    def attach_settlement(
+        self, receipt_id: str, *, txid: str | None = None, zk_receipt_id: str | None = None
+    ) -> AuditReceipt:
+        return self.audit_log.attach_settlement(receipt_id, txid=txid, zk_receipt_id=zk_receipt_id)

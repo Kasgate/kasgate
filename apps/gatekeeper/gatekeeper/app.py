@@ -31,6 +31,7 @@ from __future__ import annotations
 import asyncio
 import hmac
 import importlib
+import json
 import logging
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
@@ -45,7 +46,7 @@ from urllib.parse import unquote
 import httpx
 from fastapi import APIRouter, Depends, FastAPI, Header, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -63,6 +64,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from gatekeeper.alerts import AlertDispatcher, AlertTarget, WebhookUrlRejected
+from gatekeeper.audit_log import ReceiptNotFoundError, SettlementConflictError, SQLiteAuditLog
 from gatekeeper.canary import (
     DEFAULT_CANARY_INTERVAL_SECONDS,
     DEFAULT_PAID_EVERY_CYCLES,
@@ -74,10 +77,12 @@ from gatekeeper.canary import (
     SpendGuardProtocol,
     load_spend_guard,
 )
+from gatekeeper.circuit_breaker import BreakerConfig, KillSwitchError, KillSwitchRegistry
 from gatekeeper.health_feed import HealthFeedStore, PublicHealthFeed
-from gatekeeper.policy import PolicyError, load_policy_from_env
+from gatekeeper.policy import PolicyError, RouteRejected, canonical_origin, load_policy_file, load_policy_from_env
 from gatekeeper.policy_engine import EvaluationRequest, LedgerError, PolicyEngine, ReservationNotFoundError
 from gatekeeper.session_keys import SessionKeyError, SessionKeyStore
+from gatekeeper.v2_store import SQLiteDatabase, SQLiteSessionKeyStore, SQLiteSpendLedger, StoreError
 
 __all__ = [
     "NETWORK",
@@ -147,6 +152,23 @@ class GateKeeperApiSettings(BaseSettings):
     paid_canary_every_cycles: int = Field(default=DEFAULT_PAID_EVERY_CYCLES, ge=1, alias="GATEKEEPER_PAID_CANARY_EVERY")
     origin_token: SecretStr | None = Field(default=None, alias="GATEKEEPER_ORIGIN_TOKEN")
     require_origin_token: bool = Field(default=True, alias="GATEKEEPER_REQUIRE_ORIGIN_TOKEN")
+    policy_path: Path | None = Field(default=None, alias="GATEKEEPER_POLICY_PATH")
+    v2_db_path: Path | None = Field(default=None, alias="GATEKEEPER_V2_DB_PATH")
+    alert_webhook_url: str | None = Field(default=None, alias="GATEKEEPER_ALERT_WEBHOOK_URL")
+    alert_webhook_secret: SecretStr | None = Field(default=None, alias="GATEKEEPER_ALERT_WEBHOOK_SECRET")
+    alert_telegram_bot_token: SecretStr | None = Field(default=None, alias="GATEKEEPER_ALERT_TELEGRAM_BOT_TOKEN")
+    alert_telegram_chat_id: str | None = Field(default=None, alias="GATEKEEPER_ALERT_TELEGRAM_CHAT_ID")
+    alert_slack_webhook_url: str | None = Field(default=None, alias="GATEKEEPER_ALERT_SLACK_WEBHOOK_URL")
+    breaker_max_consecutive_5xx: int | None = Field(default=None, ge=1, alias="GATEKEEPER_BREAKER_MAX_CONSECUTIVE_5XX")
+    breaker_denial_burst_threshold: int | None = Field(
+        default=None, ge=1, alias="GATEKEEPER_BREAKER_DENIAL_BURST_THRESHOLD"
+    )
+    breaker_denial_burst_window_sec: float = Field(
+        default=60.0, gt=0, le=86_400, alias="GATEKEEPER_BREAKER_DENIAL_BURST_WINDOW_SEC"
+    )
+    breaker_price_spike_streak_threshold: int | None = Field(
+        default=None, ge=1, alias="GATEKEEPER_BREAKER_PRICE_SPIKE_STREAK_THRESHOLD"
+    )
     max_per_call_sompi: int = Field(default=DEFAULT_MAX_PER_CALL_SOMPI, gt=0, alias="GATEKEEPER_MAX_PER_CALL_SOMPI")
     max_daily_sompi: int = Field(default=DEFAULT_MAX_DAILY_SOMPI, gt=0, alias="GATEKEEPER_MAX_DAILY_SOMPI")
 
@@ -338,6 +360,9 @@ class GateKeeperState:
     policy_engine: PolicyEngine | None = None
     session_keys: SessionKeyStore | None = None
     policy_error: str | None = None
+    v2_db: SQLiteDatabase | None = None
+    alerts: AlertDispatcher | None = None
+    kill_switches: KillSwitchRegistry | None = None
     owned_closers: list[Callable[[], Awaitable[None]]] = field(default_factory=list)
 
 
@@ -581,6 +606,43 @@ def _load_l1_client() -> tuple[L1ClientProtocol, Callable[[], Awaitable[None]]] 
 error_responses_v2: dict[int | str, dict[str, Any]] = {code: {"model": ErrorBody} for code in (401, 403, 404, 422, 503)}
 
 
+def _breaker_config(cfg: GateKeeperApiSettings) -> BreakerConfig:
+    return BreakerConfig(
+        max_consecutive_5xx=cfg.breaker_max_consecutive_5xx,
+        denial_burst_threshold=cfg.breaker_denial_burst_threshold,
+        denial_burst_window_sec=cfg.breaker_denial_burst_window_sec,
+        price_spike_streak_threshold=cfg.breaker_price_spike_streak_threshold,
+    )
+
+
+def _alert_dispatcher(cfg: GateKeeperApiSettings) -> AlertDispatcher | None:
+    """Build the alert dispatcher from optional env config; invalid (SSRF) targets are dropped, never fatal."""
+    targets: list[AlertTarget] = []
+    if cfg.alert_webhook_url:
+        secret = cfg.alert_webhook_secret.get_secret_value() if cfg.alert_webhook_secret is not None else None
+        targets.append(AlertTarget("webhook", cfg.alert_webhook_url, secret=secret or None))
+    if cfg.alert_telegram_bot_token is not None and cfg.alert_telegram_chat_id:
+        token = cfg.alert_telegram_bot_token.get_secret_value()
+        targets.append(
+            AlertTarget(
+                "telegram", f"https://api.telegram.org/bot{token}/sendMessage", chat_id=cfg.alert_telegram_chat_id
+            )
+        )
+    if cfg.alert_slack_webhook_url:
+        targets.append(AlertTarget("slack", cfg.alert_slack_webhook_url))
+    safe: list[AlertTarget] = []
+    for target in targets:
+        try:
+            safe.append(target)
+            AlertDispatcher([target])
+        except (WebhookUrlRejected, ValueError):
+            safe.pop()
+            logger.error(
+                "alert target of kind %s rejected by SSRF/format validation; alerts to it are disabled", target.kind
+            )
+    return AlertDispatcher(safe) if safe else None
+
+
 def create_app(
     settings: GateKeeperApiSettings | None = None,
     *,
@@ -610,18 +672,41 @@ def create_app(
     )
     if state.policy_engine is None:
         try:
-            loaded_policy = load_policy_from_env()
+            loaded_policy = load_policy_file(cfg.policy_path) if cfg.policy_path is not None else load_policy_from_env()
         except PolicyError:
             # Fail closed: v2 endpoints deny every evaluation until a valid policy is loaded.
             loaded_policy = None
             state.policy_error = "policy_invalid"
             logger.error("GATEKEEPER_POLICY_PATH is set but the policy manifest is invalid; v2 policy fails closed")
         if loaded_policy is not None:
-            state.policy_engine = PolicyEngine(loaded_policy, session_keys=session_keys)
+            db: SQLiteDatabase | None = None
+            if cfg.v2_db_path is not None:
+                try:
+                    db = SQLiteDatabase(cfg.v2_db_path)
+                except StoreError:
+                    state.policy_error = "v2_store_unavailable"
+                    logger.error("GATEKEEPER_V2_DB_PATH is set but the v2 store is unavailable; v2 fails closed")
+            if state.policy_error is None:
+                state.v2_db = db
+                keys = session_keys
+                if keys is None:
+                    keys = SessionKeyStore(backend=SQLiteSessionKeyStore(db) if db is not None else None)
+                state.kill_switches = KillSwitchRegistry(db=db, config=_breaker_config(cfg))
+                state.alerts = _alert_dispatcher(cfg)
+                state.policy_engine = PolicyEngine(
+                    loaded_policy,
+                    ledger=SQLiteSpendLedger(db) if db is not None else None,
+                    session_keys=keys,
+                    audit_log=SQLiteAuditLog(db) if db is not None else None,
+                    kill_switches=state.kill_switches,
+                    alerts=state.alerts,
+                )
     if state.policy_engine is not None and state.session_keys is None:
         state.session_keys = state.policy_engine.session_keys
     if state.session_keys is None:
         state.session_keys = session_keys or SessionKeyStore()
+    if state.kill_switches is None and state.policy_engine is not None:
+        state.kill_switches = state.policy_engine.kill_switches
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -645,9 +730,13 @@ def create_app(
         )
         if run_canary:
             state.runner.start()
+        if state.alerts is not None:
+            state.alerts.start()
         try:
             yield
         finally:
+            if state.alerts is not None:
+                await state.alerts.stop()
             await state.runner.stop()
             for closer in reversed(state.owned_closers):
                 try:
@@ -761,6 +850,7 @@ class PolicyEvaluateBody(BaseModel):
     kas_usd_price: Annotated[StrictStr, Field(max_length=32)] | None = None
     quoted_at: StrictStr | float | None = None
     session_key_id: Annotated[StrictStr, Field(max_length=128)] | None = None
+    agent_id: Annotated[StrictStr, Field(max_length=128)] | None = None
     reserve: StrictBool = False
 
 
@@ -776,10 +866,56 @@ class SessionKeyIssueBody(BaseModel):
     allowed_merchants: Annotated[list[StrictStr], Field(max_length=100)] = []
 
 
+_SettlementId = Annotated[StrictStr, Field(min_length=1, max_length=256)]
+
+
 class ReservationBody(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
 
     reservation_id: Annotated[StrictStr, Field(min_length=1, max_length=64)]
+
+
+class CommitBody(ReservationBody):
+    """Body of POST /v2/policy/commit; optional settlement binding."""
+
+    txid: _SettlementId | None = None
+    zk_receipt_id: _SettlementId | None = None
+
+
+class SettlementBody(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    txid: _SettlementId | None = None
+    zk_receipt_id: _SettlementId | None = None
+
+
+class KillSwitchBody(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    scope: Literal["global", "agent", "session_key"]
+    target_id: Annotated[StrictStr, Field(min_length=1, max_length=128)] | None = None
+    reason: Annotated[StrictStr, Field(min_length=1, max_length=256)] = "manual_freeze"
+
+
+class UnfreezeBody(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    scope: Literal["global", "agent", "session_key"]
+    target_id: Annotated[StrictStr, Field(min_length=1, max_length=128)] | None = None
+
+
+class OutcomeBody(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    status_code: Annotated[StrictInt, Field(ge=100, le=599)]
+    origin: Annotated[StrictStr, Field(max_length=512)] | None = None
+
+
+class BreakerResetBody(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    kind: Literal["consecutive_5xx", "denial_burst", "price_spike_streak"] | None = None
+    target: Annotated[StrictStr, Field(max_length=512)] | None = None
 
 
 def _build_v2_router() -> APIRouter:
@@ -817,20 +953,32 @@ def _build_v2_router() -> APIRouter:
         decision = await st.policy_engine.evaluate(EvaluationRequest(**data), reserve=reserve)
         return decision.model_dump(mode="json")
 
-    async def _finish(body: ReservationBody, st: StateDep, action: str) -> dict[str, Any]:
+    async def _finish(body: ReservationBody, st: GateKeeperState, action: str) -> dict[str, Any]:
         engine = _engine(st)
         try:
-            entry = await (
-                engine.commit(body.reservation_id) if action == "committed" else engine.release(body.reservation_id)
-            )
+            if action == "committed":
+                txid = body.txid if isinstance(body, CommitBody) else None
+                zk = body.zk_receipt_id if isinstance(body, CommitBody) else None
+                entry = await engine.commit(body.reservation_id, txid=txid, zk_receipt_id=zk)
+            else:
+                entry = await engine.release(body.reservation_id)
         except ReservationNotFoundError as exc:
             raise ApiError(404, "reservation_not_found", "reservation is unknown or already finalised") from exc
+        except SettlementConflictError as exc:
+            raise ApiError(409, "settlement_conflict", "receipt is already bound to a different settlement") from exc
         except LedgerError as exc:
             raise ApiError(503, "ledger_unavailable", "spend ledger unavailable") from exc
-        return {"reservation_id": entry.reservation_id, "status": entry.status}
+        result: dict[str, Any] = {"reservation_id": entry.reservation_id, "status": entry.status}
+        if action == "committed":
+            receipt = engine.receipt_for_reservation(entry.reservation_id)
+            if receipt is not None:
+                result["receipt_id"] = receipt.receipt_id
+                result["txid"] = receipt.txid
+                result["zk_receipt_id"] = receipt.zk_receipt_id
+        return result
 
     @v2.post("/policy/commit", responses=error_responses_v2)
-    async def commit_reservation(body: ReservationBody, st: StateDep) -> dict[str, Any]:
+    async def commit_reservation(body: CommitBody, st: StateDep) -> dict[str, Any]:
         return await _finish(body, st, "committed")
 
     @v2.post("/policy/release", responses=error_responses_v2)
@@ -870,6 +1018,116 @@ def _build_v2_router() -> APIRouter:
         if key is None:
             raise ApiError(404, "session_key_not_found", "session key not found")
         return key.public_dict()
+
+    # -- Phase 2 (GK-2.2): audit receipts ---
+
+    @v2.get("/audit/receipts", responses=error_responses_v2)
+    async def list_receipts(
+        st: StateDep,
+        agent_id: str | None = None,
+        session_key_id: str | None = None,
+        decision: Literal["allow", "deny"] | None = None,
+        since: float | None = None,
+        limit: int = 100,
+        format: Literal["json", "jsonl"] = "json",  # noqa: A002
+    ) -> Any:
+        engine = _engine(st)
+        if not 1 <= limit <= 10_000:
+            raise ApiError(422, "invalid_limit", "limit must be between 1 and 10000")
+        try:
+            receipts = engine.audit_log.query(
+                agent_id=agent_id, session_key_id=session_key_id, decision=decision, since=since, limit=limit
+            )
+        except LedgerError as exc:
+            raise ApiError(503, "audit_unavailable", "audit log unavailable") from exc
+        rows = [r.to_dict() for r in receipts]
+        if format == "jsonl":
+            body = "".join(json.dumps(row, sort_keys=True, separators=(",", ":")) + "\n" for row in rows)
+            return Response(content=body, media_type="application/x-ndjson")
+        return {"receipts": rows, "count": len(rows)}
+
+    @v2.post("/audit/receipts/{receipt_id}/settlement", responses=error_responses_v2)
+    async def attach_settlement(receipt_id: str, body: SettlementBody, st: StateDep) -> dict[str, Any]:
+        engine = _engine(st)
+        if body.txid is None and body.zk_receipt_id is None:
+            raise ApiError(422, "settlement_required", "txid or zk_receipt_id is required")
+        try:
+            receipt = engine.attach_settlement(receipt_id, txid=body.txid, zk_receipt_id=body.zk_receipt_id)
+        except ReceiptNotFoundError as exc:
+            raise ApiError(404, "receipt_not_found", "audit receipt not found") from exc
+        except SettlementConflictError as exc:
+            raise ApiError(409, "settlement_conflict", "receipt is already bound to a different settlement") from exc
+        except LedgerError as exc:
+            raise ApiError(503, "audit_unavailable", "audit log unavailable") from exc
+        return receipt.to_dict()
+
+    # -- Phase 2 (GK-2.2): kill switches and circuit breakers ---
+
+    def _switches(st: GateKeeperState) -> KillSwitchRegistry:
+        _engine(st)
+        switches = st.kill_switches
+        if switches is None:
+            raise ApiError(503, "policy_not_configured", "no GateKeeper v2 policy is configured")
+        return switches
+
+    @v2.get("/kill-switch/status", responses=error_responses_v2)
+    async def kill_switch_status(st: StateDep) -> dict[str, Any]:
+        try:
+            return _switches(st).status()
+        except LedgerError as exc:
+            raise ApiError(503, "kill_switch_unavailable", "kill-switch store unavailable") from exc
+
+    @v2.post("/kill-switch/freeze", responses=error_responses_v2)
+    async def kill_switch_freeze(body: KillSwitchBody, st: StateDep) -> dict[str, Any]:
+        switches = _switches(st)
+        try:
+            freeze = switches.freeze(body.scope, body.target_id, body.reason)
+        except KillSwitchError as exc:
+            raise ApiError(422, "invalid_kill_switch", str(exc)) from exc
+        except LedgerError as exc:
+            raise ApiError(503, "kill_switch_unavailable", "kill-switch store unavailable") from exc
+        engine = _engine(st)
+        engine.notify("kill_switch_frozen", scope=freeze.scope, target_id=freeze.target_id, reason=freeze.reason)
+        return {"frozen": True, **freeze.to_dict()}
+
+    @v2.post("/kill-switch/unfreeze", responses=error_responses_v2)
+    async def kill_switch_unfreeze(body: UnfreezeBody, st: StateDep) -> dict[str, Any]:
+        switches = _switches(st)
+        try:
+            removed = switches.unfreeze(body.scope, body.target_id)
+        except KillSwitchError as exc:
+            raise ApiError(422, "invalid_kill_switch", str(exc)) from exc
+        except LedgerError as exc:
+            raise ApiError(503, "kill_switch_unavailable", "kill-switch store unavailable") from exc
+        return {"frozen": False, "scope": body.scope, "target_id": body.target_id, "was_frozen": removed}
+
+    @v2.post("/circuit-breaker/report-outcome", responses=error_responses_v2)
+    async def report_outcome(body: OutcomeBody, st: StateDep) -> dict[str, Any]:
+        switches = _switches(st)
+        origin: str | None = None
+        if body.origin is not None:
+            try:
+                origin = canonical_origin(body.origin)
+            except RouteRejected:
+                raise ApiError(422, "invalid_origin", "origin is malformed") from None
+        trips = switches.report_upstream_outcome(origin, body.status_code)
+        engine = _engine(st)
+        for trip in trips:
+            engine.notify("circuit_breaker_tripped", kind=trip.kind, target=trip.target, detail=trip.detail)
+        return {
+            "recorded": True,
+            "tripped": [t.to_dict() for t in trips],
+            "open": switches.check_open(None, origin) is not None,
+        }
+
+    @v2.post("/circuit-breaker/reset", responses=error_responses_v2)
+    async def reset_breaker(body: BreakerResetBody, st: StateDep) -> dict[str, Any]:
+        switches = _switches(st)
+        try:
+            count = switches.reset(body.kind, body.target)
+        except KillSwitchError as exc:
+            raise ApiError(422, "invalid_circuit_breaker", str(exc)) from exc
+        return {"reset": count}
 
     return v2
 
