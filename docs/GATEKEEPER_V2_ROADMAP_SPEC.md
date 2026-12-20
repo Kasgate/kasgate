@@ -62,7 +62,7 @@ GateKeeper is KasGate's non-custodial spend-control layer for autonomous AI agen
 
 ### Phase 1 — Core Spend Controls
 
-> **Implementation status:** Phase 1 (Milestone GK-2.1) is implemented in `apps/gatekeeper/` (versioned policy manifest, multi-window KAS & USD velocity limits, merchant/endpoint allowlists and denylists, quote-deviation guardrails, and scoped TTL session keys, exposed under `/v2/policy` and `/v2/session-keys`). It stays disabled unless `GATEKEEPER_POLICY_PATH` is set, so GateKeeper v1 behaviour is unchanged by default. Phase 2 and Phase 3 remain roadmap items.
+> **Implementation status:** Phase 1 (Milestone GK-2.1) and Phase 2 (Milestone GK-2.2) are implemented in `apps/gatekeeper/`. Phase 1 adds the versioned policy manifest, multi-window KAS & USD velocity limits, merchant/endpoint allowlists and denylists, quote-deviation guardrails, and scoped TTL session keys, exposed under `/v2/policy` and `/v2/session-keys`. Phase 2 adds policy-bound audit receipts with optional Kaspa L1 txid / ZK receipt binding (`/v2/audit/receipts`), manual kill switches and automated circuit breakers for consecutive upstream 5xx responses, denial bursts and price-spike streaks (`/v2/kill-switch/*`, `/v2/circuit-breaker/*`), non-blocking HMAC-SHA256 signed HTTP webhook, Telegram and Slack alerts with SSRF protection, and optional SQLite durability for the spend ledger, session keys, audit receipts and manual kill switches (`GATEKEEPER_V2_DB_PATH`). GateKeeper v2 stays disabled unless a policy is configured (`GATEKEEPER_POLICY_PATH`), so GateKeeper v1 behaviour is unchanged by default. Phase 3 remains a roadmap item.
 
 Focus: Prevent runaway agent spend, rogue endpoints, and manipulated quotes before a single transaction is signed.
 

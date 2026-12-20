@@ -126,6 +126,7 @@ class GateKeeperSettings(BaseSettings):
     allow_local_rest_url: bool = Field(default=False, alias="GATEKEEPER_ALLOW_LOCAL_REST_URL")
     gatekeeper_data_dir: Path = Field(default=Path("data/gatekeeper"), alias="GATEKEEPER_DATA_DIR")
     policy_path: Path | None = Field(default=None, alias="GATEKEEPER_POLICY_PATH")
+    v2_db_path: Path | None = Field(default=None, alias="GATEKEEPER_V2_DB_PATH")
 
     wallet_private_key: SecretStr | None = Field(default=None, alias="GATEKEEPER_WALLET_PRIVATE_KEY")
     wallet_address: str | None = Field(default=None, alias="GATEKEEPER_WALLET_ADDRESS")
