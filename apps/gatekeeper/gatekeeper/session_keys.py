@@ -223,6 +223,12 @@ class SessionKeyStore:
             return "session_key_budget_exceeded"
         return None
 
+    def record_locked(self, session_key_id: object) -> SessionKey | None:
+        """Return the session key record (caller holds the store lock), or None if unknown."""
+        if not isinstance(session_key_id, str):
+            return None
+        return self._keys.get(session_key_id)
+
     def agent_id_locked(self, session_key_id: object) -> str | None:
         if not isinstance(session_key_id, str):
             return None

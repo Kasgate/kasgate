@@ -1,4 +1,5 @@
-"""GateKeeper v2 Phase 2 (GK-2.2): optional SQLite durability for v2 spend, session keys, receipts and kill switches."""
+"""GateKeeper v2 Phase 2/3: optional SQLite durability for v2 spend, session keys, receipts, kill switches,
+escrows and disputes."""
 
 from __future__ import annotations
 
@@ -6,7 +7,7 @@ import json
 import os
 import sqlite3
 import threading
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -70,6 +71,23 @@ CREATE TABLE IF NOT EXISTS kill_switches (
     reason TEXT NOT NULL,
     frozen_at REAL NOT NULL,
     PRIMARY KEY (scope, target_id)
+);
+CREATE TABLE IF NOT EXISTS escrow_records (
+    escrow_id TEXT PRIMARY KEY,
+    state TEXT NOT NULL CHECK (state IN ('locked', 'released', 'disputed', 'refunded')),
+    agent_id TEXT,
+    origin TEXT,
+    created_at REAL NOT NULL,
+    body TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS escrow_records_state ON escrow_records (state);
+CREATE TABLE IF NOT EXISTS dispute_bundles (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    dispute_id TEXT NOT NULL UNIQUE,
+    escrow_id TEXT NOT NULL UNIQUE,
+    origin TEXT,
+    created_at REAL NOT NULL,
+    body TEXT NOT NULL
 );
 """
 
@@ -308,3 +326,55 @@ class SQLiteSessionKeyStore:
             "SELECT amount_sompi FROM session_reservations WHERE reservation_id = ?", (reservation_id,)
         )
         return int(rows[0]["amount_sompi"]) if rows else None
+
+
+class SQLiteEscrowStore:
+    """Persistence for Phase 3 escrow records and signed dispute bundles (atomic, fail-closed via StoreError)."""
+
+    def __init__(self, db: SQLiteDatabase) -> None:
+        self.db = db
+
+    def load_escrows(self) -> list[dict[str, Any]]:
+        rows = self.db.execute("SELECT body FROM escrow_records ORDER BY created_at, escrow_id")
+        return [json.loads(r["body"]) for r in rows]
+
+    def load_disputes(self) -> list[dict[str, Any]]:
+        return [json.loads(r["body"]) for r in self.db.execute("SELECT body FROM dispute_bundles ORDER BY seq")]
+
+    @staticmethod
+    def _escrow_upsert(record: Mapping[str, Any]) -> tuple[str, tuple[Any, ...]]:
+        return (
+            "INSERT INTO escrow_records (escrow_id, state, agent_id, origin, created_at, body) "
+            "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(escrow_id) DO UPDATE "
+            "SET state = excluded.state, body = excluded.body",
+            (
+                record["escrow_id"],
+                record["state"],
+                record.get("agent_id"),
+                record.get("origin"),
+                float(record["created_at"]),
+                json.dumps(record, sort_keys=True, separators=(",", ":")),
+            ),
+        )
+
+    def save_escrow(self, record: Mapping[str, Any]) -> None:
+        self.db.transaction([self._escrow_upsert(record)])
+
+    def save_dispute(self, record: Mapping[str, Any], bundle: Mapping[str, Any]) -> None:
+        """Atomically persist a disputed escrow record together with its evidence bundle."""
+        self.db.transaction(
+            [
+                self._escrow_upsert(record),
+                (
+                    "INSERT INTO dispute_bundles (dispute_id, escrow_id, origin, created_at, body) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (
+                        bundle["dispute_id"],
+                        bundle["escrow_id"],
+                        bundle.get("origin"),
+                        float(bundle["created_at"]),
+                        json.dumps(bundle, sort_keys=True, separators=(",", ":")),
+                    ),
+                ),
+            ]
+        )

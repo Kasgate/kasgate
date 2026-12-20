@@ -79,11 +79,20 @@ from gatekeeper.canary import (
     load_spend_guard,
 )
 from gatekeeper.circuit_breaker import BreakerConfig, KillSwitchError, KillSwitchRegistry
+from gatekeeper.disputes import MIN_SIGNING_SECRET_CHARS, verify_dispute_bundle
+from gatekeeper.escrow import EscrowError, EscrowManager, valid_dispute_id, valid_escrow_id
 from gatekeeper.health_feed import HealthFeedStore, PublicHealthFeed
 from gatekeeper.policy import PolicyError, RouteRejected, canonical_origin, load_policy_file, load_policy_from_env
 from gatekeeper.policy_engine import EvaluationRequest, LedgerError, PolicyEngine, ReservationNotFoundError
+from gatekeeper.response_auditor import MAX_BODY_BYTES, ResponseAuditInput, ResponseAuditPolicy
 from gatekeeper.session_keys import SessionKeyError, SessionKeyStore
-from gatekeeper.v2_store import SQLiteDatabase, SQLiteSessionKeyStore, SQLiteSpendLedger, StoreError
+from gatekeeper.v2_store import (
+    SQLiteDatabase,
+    SQLiteEscrowStore,
+    SQLiteSessionKeyStore,
+    SQLiteSpendLedger,
+    StoreError,
+)
 
 __all__ = [
     "NETWORK",
@@ -155,6 +164,7 @@ class GateKeeperApiSettings(BaseSettings):
     require_origin_token: bool = Field(default=True, alias="GATEKEEPER_REQUIRE_ORIGIN_TOKEN")
     policy_path: Path | None = Field(default=None, alias="GATEKEEPER_POLICY_PATH")
     v2_db_path: Path | None = Field(default=None, alias="GATEKEEPER_V2_DB_PATH")
+    dispute_signing_secret: SecretStr | None = Field(default=None, alias="GATEKEEPER_DISPUTE_SIGNING_SECRET")
     alert_webhook_url: str | None = Field(default=None, alias="GATEKEEPER_ALERT_WEBHOOK_URL")
     alert_webhook_secret: SecretStr | None = Field(default=None, alias="GATEKEEPER_ALERT_WEBHOOK_SECRET")
     alert_telegram_bot_token: SecretStr | None = Field(default=None, alias="GATEKEEPER_ALERT_TELEGRAM_BOT_TOKEN")
@@ -364,6 +374,7 @@ class GateKeeperState:
     v2_db: SQLiteDatabase | None = None
     alerts: AlertDispatcher | None = None
     kill_switches: KillSwitchRegistry | None = None
+    escrow: EscrowManager | None = None
     owned_closers: list[Callable[[], Awaitable[None]]] = field(default_factory=list)
 
 
@@ -644,6 +655,17 @@ def _alert_dispatcher(cfg: GateKeeperApiSettings) -> AlertDispatcher | None:
     return AlertDispatcher(safe) if safe else None
 
 
+def _dispute_secret(cfg: GateKeeperApiSettings) -> tuple[str | None, bool]:
+    secret = cfg.dispute_signing_secret.get_secret_value() if cfg.dispute_signing_secret is not None else None
+    if secret is not None and len(secret) < MIN_SIGNING_SECRET_CHARS:
+        logger.error(
+            "GATEKEEPER_DISPUTE_SIGNING_SECRET is set but shorter than %d characters; v2 fails closed",
+            MIN_SIGNING_SECRET_CHARS,
+        )
+        return None, False
+    return secret, True
+
+
 def create_app(
     settings: GateKeeperApiSettings | None = None,
     *,
@@ -702,12 +724,40 @@ def create_app(
                     kill_switches=state.kill_switches,
                     alerts=state.alerts,
                 )
+                secret, secret_ok = _dispute_secret(cfg)
+                if not secret_ok:
+                    state.policy_error = "dispute_signing_secret_invalid"
+                try:
+                    state.escrow = EscrowManager(
+                        policy_hash=loaded_policy.policy_hash,
+                        session_keys=keys,
+                        kill_switches=state.kill_switches,
+                        alerts=state.alerts,
+                        backend=SQLiteEscrowStore(db) if db is not None else None,
+                        signing_secret=secret,
+                        policy_engine=state.policy_engine,
+                    )
+                except LedgerError:
+                    state.policy_error = "v2_store_unavailable"
+                    logger.error("escrow/dispute records in the v2 store are unreadable; v2 fails closed")
     if state.policy_engine is not None and state.session_keys is None:
         state.session_keys = state.policy_engine.session_keys
     if state.session_keys is None:
         state.session_keys = session_keys or SessionKeyStore()
     if state.kill_switches is None and state.policy_engine is not None:
         state.kill_switches = state.policy_engine.kill_switches
+    if state.escrow is None and state.policy_engine is not None and state.kill_switches is not None:
+        # Engine injected by the caller: share its session keys, kill switches and alert dispatcher.
+        state.escrow = EscrowManager(
+            policy_hash=state.policy_engine.policy_hash,
+            session_keys=state.policy_engine.session_keys,
+            kill_switches=state.kill_switches,
+            alerts=state.policy_engine.alerts,
+            signing_secret=_dispute_secret(cfg)[0],
+            policy_engine=state.policy_engine,
+        )
+        if not _dispute_secret(cfg)[1]:
+            state.policy_error = "dispute_signing_secret_invalid"
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -921,8 +971,52 @@ class OutcomeBody(BaseModel):
 class BreakerResetBody(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
 
-    kind: Literal["consecutive_5xx", "denial_burst", "price_spike_streak"] | None = None
+    kind: Literal["consecutive_5xx", "denial_burst", "price_spike_streak", "dispute_audit_failed"] | None = None
     target: Annotated[StrictStr, Field(max_length=512)] | None = None
+
+
+class EscrowLockBody(BaseModel):
+    """Body of POST /v2/escrow/lock."""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    amount_sompi: Annotated[StrictInt, Field(gt=0, le=(1 << 63) - 1)]
+    buyer_address: Annotated[StrictStr, Field(min_length=1, max_length=128)]
+    merchant_address: Annotated[StrictStr, Field(min_length=1, max_length=128)]
+    timeout_seconds: Annotated[StrictInt, Field(ge=1, le=30 * 86_400)]
+    audit_policy: ResponseAuditPolicy = ResponseAuditPolicy()
+    origin: Annotated[StrictStr, Field(max_length=512)] | None = None
+    path: Annotated[StrictStr, Field(max_length=MAX_ROUTE_PATH_CHARS)] = "/"
+    merchant_id: Annotated[StrictStr, Field(min_length=1, max_length=128)] | None = None
+    session_key_id: Annotated[StrictStr, Field(min_length=1, max_length=128)] | None = None
+    agent_id: Annotated[StrictStr, Field(min_length=1, max_length=128)] | None = None
+
+    @model_validator(mode="after")
+    def _identity(self) -> EscrowLockBody:
+        if self.session_key_id is None and self.agent_id is None:
+            raise ValueError("agent_id or session_key_id is required")
+        return self
+
+
+class ResponseAuditBody(BaseModel):
+    """Body of POST /v2/escrow/{escrow_id}/audit-and-release: the observed upstream response."""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    status_code: Annotated[StrictInt, Field(ge=100, le=599)] | None = None
+    body_text: Annotated[StrictStr, Field(max_length=MAX_BODY_BYTES)] | None = None
+    body_base64: Annotated[StrictStr, Field(max_length=2 * MAX_BODY_BYTES)] | None = None
+    body_sha256: Annotated[StrictStr, Field(pattern=r"^[0-9a-f]{64}$")] | None = None
+    body_length: Annotated[StrictInt, Field(ge=0, le=MAX_BODY_BYTES)] | None = None
+    latency_ms: Annotated[StrictInt, Field(ge=0, le=86_400_000)] | None = None
+    signature_valid: StrictBool | None = None
+    timed_out: StrictBool = False
+
+    @model_validator(mode="after")
+    def _one_body(self) -> ResponseAuditBody:
+        if self.body_text is not None and self.body_base64 is not None:
+            raise ValueError("supply at most one of body_text or body_base64")
+        return self
 
 
 def _build_v2_router() -> APIRouter:
@@ -1139,6 +1233,147 @@ def _build_v2_router() -> APIRouter:
         except KillSwitchError as exc:
             raise ApiError(422, "invalid_circuit_breaker", str(exc)) from exc
         return {"reset": count}
+
+    # -- Phase 3 (GK-2.3): conditional escrow, response auditing and disputes ---
+
+    def _escrow(st: GateKeeperState) -> EscrowManager:
+        _engine(st)
+        if st.escrow is None:
+            raise ApiError(503, "escrow_unavailable", "escrow manager unavailable")
+        return st.escrow
+
+    def _escrow_error(exc: EscrowError) -> ApiError:
+        return ApiError(exc.status, exc.code, exc.code.replace("_", " "))
+
+    def _store_down(exc: Exception) -> ApiError:
+        return ApiError(503, "escrow_unavailable", "escrow store unavailable")
+
+    def _check_escrow_id(escrow_id: str) -> str:
+        if not valid_escrow_id(escrow_id):
+            raise ApiError(404, "escrow_not_found", "escrow not found")
+        return escrow_id
+
+    def _check_limit(limit: int) -> int:
+        if not 1 <= limit <= 10_000:
+            raise ApiError(422, "invalid_limit", "limit must be between 1 and 10000")
+        return limit
+
+    def _canon_origin_param(origin: str | None) -> str | None:
+        if origin is None:
+            return None
+        try:
+            return canonical_origin(origin)
+        except RouteRejected:
+            raise ApiError(422, "invalid_origin", "origin is malformed") from None
+
+    @v2.post("/escrow/lock", status_code=201, responses=error_responses_v2)
+    async def escrow_lock(body: EscrowLockBody, st: StateDep) -> dict[str, Any]:
+        mgr = _escrow(st)
+        try:
+            rec = await mgr.lock(
+                amount_sompi=body.amount_sompi,
+                buyer_address=body.buyer_address,
+                merchant_address=body.merchant_address,
+                timeout_seconds=body.timeout_seconds,
+                audit_policy=body.audit_policy,
+                origin=body.origin,
+                path=body.path,
+                merchant_id=body.merchant_id,
+                session_key_id=body.session_key_id,
+                agent_id=body.agent_id,
+            )
+        except EscrowError as exc:
+            raise _escrow_error(exc) from exc
+        except LedgerError as exc:
+            raise _store_down(exc) from exc
+        return rec.to_dict()
+
+    @v2.get("/escrow", responses=error_responses_v2)
+    async def escrow_list(
+        st: StateDep,
+        state: Literal["locked", "released", "disputed", "refunded"] | None = None,
+        agent_id: str | None = None,
+        origin: str | None = None,
+        limit: int = 100,
+    ) -> dict[str, Any]:
+        mgr = _escrow(st)
+        _check_limit(limit)
+        canon = _canon_origin_param(origin)
+        try:
+            rows = await mgr.list_escrows(state=state, agent_id=agent_id, origin=canon, limit=limit)
+        except LedgerError as exc:
+            raise _store_down(exc) from exc
+        return {"escrows": [r.to_dict() for r in rows], "count": len(rows)}
+
+    @v2.get("/escrow/{escrow_id}", responses=error_responses_v2)
+    async def escrow_get(escrow_id: str, st: StateDep) -> dict[str, Any]:
+        mgr = _escrow(st)
+        try:
+            rec = await mgr.get(_check_escrow_id(escrow_id))
+        except EscrowError as exc:
+            raise _escrow_error(exc) from exc
+        except LedgerError as exc:
+            raise _store_down(exc) from exc
+        return rec.to_dict()
+
+    @v2.post("/escrow/{escrow_id}/audit-and-release", responses=error_responses_v2)
+    async def escrow_audit_and_release(escrow_id: str, body: ResponseAuditBody, st: StateDep) -> dict[str, Any]:
+        mgr = _escrow(st)
+        audit_input = ResponseAuditInput(**body.model_dump())
+        try:
+            rec, result, bundle = await mgr.release_after_audit(_check_escrow_id(escrow_id), audit_input)
+        except EscrowError as exc:
+            raise _escrow_error(exc) from exc
+        except LedgerError as exc:
+            raise _store_down(exc) from exc
+        return {
+            "escrow": rec.to_dict(),
+            "audit_result": result.to_dict(),
+            "dispute": None if bundle is None else {**bundle.to_dict(), "verified": _verified(st, bundle.to_dict())},
+        }
+
+    def _verified(st: GateKeeperState, bundle: dict[str, Any]) -> bool:
+        mgr = st.escrow
+        return verify_dispute_bundle(bundle, secret=mgr.signing_secret if mgr is not None else None)
+
+    @v2.post("/escrow/{escrow_id}/refund", responses=error_responses_v2)
+    async def escrow_refund(escrow_id: str, st: StateDep) -> dict[str, Any]:
+        mgr = _escrow(st)
+        try:
+            rec = await mgr.refund_on_timeout(_check_escrow_id(escrow_id))
+        except EscrowError as exc:
+            raise _escrow_error(exc) from exc
+        except LedgerError as exc:
+            raise _store_down(exc) from exc
+        return rec.to_dict()
+
+    @v2.get("/disputes", responses=error_responses_v2)
+    async def disputes_list(
+        st: StateDep, escrow_id: str | None = None, origin: str | None = None, limit: int = 100
+    ) -> dict[str, Any]:
+        mgr = _escrow(st)
+        _check_limit(limit)
+        canon = _canon_origin_param(origin)
+        try:
+            rows = await mgr.list_disputes(escrow_id=escrow_id, origin=canon, limit=limit)
+        except LedgerError as exc:
+            raise _store_down(exc) from exc
+        out = [{**b.to_dict(), "verified": _verified(st, b.to_dict())} for b in rows]
+        return {"disputes": out, "count": len(out)}
+
+    @v2.get("/disputes/{dispute_id}", responses=error_responses_v2)
+    async def disputes_get(dispute_id: str, st: StateDep) -> dict[str, Any]:
+        mgr = _escrow(st)
+        if not valid_dispute_id(dispute_id):
+            raise ApiError(404, "dispute_not_found", "dispute not found")
+        try:
+            bundle = await mgr.get_dispute(dispute_id)
+        except EscrowError as exc:
+            raise _escrow_error(exc) from exc
+        except LedgerError as exc:
+            raise _store_down(exc) from exc
+        data = bundle.to_dict()
+        return {**data, "verified": _verified(st, data)}
 
     return v2
 
