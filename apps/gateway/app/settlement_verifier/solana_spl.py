@@ -52,26 +52,6 @@ def _validate_solana_signature(value: object) -> str:
     return value
 
 
-def _extract_account_keys(tx_obj: object) -> list[str]:
-    if not isinstance(tx_obj, dict):
-        return []
-    message = tx_obj.get("message")
-    if not isinstance(message, dict):
-        return []
-    raw_keys = message.get("accountKeys")
-    if not isinstance(raw_keys, list):
-        return []
-    keys: list[str] = []
-    for item in raw_keys:
-        if isinstance(item, str):
-            keys.append(item)
-        elif isinstance(item, dict) and isinstance(item.get("pubkey"), str):
-            keys.append(item["pubkey"])
-        else:
-            keys.append("")
-    return keys
-
-
 def _parse_token_amount(entry: dict[str, Any]) -> int:
     ui = entry.get("uiTokenAmount")
     if not isinstance(ui, dict):
@@ -85,14 +65,10 @@ def _parse_token_amount(entry: dict[str, Any]) -> int:
     return amount
 
 
-def sum_solana_token_deltas(
-    meta: dict[str, Any],
-    *,
-    account_keys: list[str],
-    token_mint: str,
-    recipient: str,
-) -> tuple[int, int]:
-    """Return (summed positive atomic delta, matching account count) for ``token_mint`` owned by ``recipient``."""
+def _token_balances_by_owner(
+    meta: dict[str, Any], *, token_mint: str
+) -> tuple[dict[int, tuple[str | None, int]], dict[int, tuple[str | None, int]]]:
+    """Index ``preTokenBalances`` / ``postTokenBalances`` of ``token_mint`` by ``accountIndex`` -> (owner, amount)."""
     pre_list = meta.get("preTokenBalances")
     post_list = meta.get("postTokenBalances")
     if pre_list is None:
@@ -102,47 +78,63 @@ def sum_solana_token_deltas(
     if not isinstance(pre_list, list) or not isinstance(post_list, list):
         raise SettlementVerificationError("malformed_reply", "preTokenBalances / postTokenBalances must be lists")
 
-    def _matches(entry: object) -> tuple[int, int] | None:
-        if not isinstance(entry, dict):
-            raise SettlementVerificationError("malformed_reply", "token balance entry must be an object")
-        if entry.get("mint") != token_mint:
-            return None
-        idx = entry.get("accountIndex")
-        if isinstance(idx, bool) or not isinstance(idx, int) or idx < 0:
-            raise SettlementVerificationError(
-                "malformed_reply", "token balance accountIndex must be a non-negative int"
-            )
-        owner = entry.get("owner")
-        acct_key = account_keys[idx] if idx < len(account_keys) else ""
-        if owner != recipient and acct_key != recipient:
-            return None
-        return idx, _parse_token_amount(entry)
+    def _index(entries: list[Any]) -> dict[int, tuple[str | None, int]]:
+        out: dict[int, tuple[str | None, int]] = {}
+        for entry in entries:
+            if not isinstance(entry, dict):
+                raise SettlementVerificationError("malformed_reply", "token balance entry must be an object")
+            if entry.get("mint") != token_mint:
+                continue
+            idx = entry.get("accountIndex")
+            if isinstance(idx, bool) or not isinstance(idx, int) or idx < 0:
+                raise SettlementVerificationError(
+                    "malformed_reply", "token balance accountIndex must be a non-negative int"
+                )
+            owner = entry.get("owner")
+            out[idx] = (owner if isinstance(owner, str) else None, _parse_token_amount(entry))
+        return out
 
-    pre_by_index: dict[int, int] = {}
-    for entry in pre_list:
-        matched = _matches(entry)
-        if matched is not None:
-            idx, amount = matched
-            pre_by_index[idx] = amount
+    return _index(pre_list), _index(post_list)
 
-    post_by_index: dict[int, int] = {}
-    for entry in post_list:
-        matched = _matches(entry)
-        if matched is not None:
-            idx, amount = matched
-            post_by_index[idx] = amount
 
+def _owner_deltas(
+    pre: dict[int, tuple[str | None, int]], post: dict[int, tuple[str | None, int]], owner: str
+) -> tuple[int, int]:
+    """Return (net ``post - pre`` delta, touched account count) over every token account of ``owner``.
+
+    An account counts for ``owner`` when either its pre or post entry names ``owner`` (a closed account is
+    missing from post, a newly created one from pre). Negative deltas (outflows) are included, so moving
+    tokens between the owner's own accounts nets to zero.
+    """
     total = 0
-    matches = 0
-    for idx, post_amount in post_by_index.items():
-        pre_amount = pre_by_index.get(idx, 0)
-        delta = post_amount - pre_amount
-        if delta > 0:
-            total += delta
-            matches += 1
-            if total > MAX_UINT256:
-                raise SettlementVerificationError("malformed_reply", "summed token delta exceeds uint256")
-    return total, matches
+    touched = 0
+    for idx in sorted(set(pre) | set(post)):
+        pre_entry = pre.get(idx)
+        post_entry = post.get(idx)
+        owners = {e[0] for e in (pre_entry, post_entry) if e is not None}
+        if owner not in owners:
+            continue
+        touched += 1
+        total += (post_entry[1] if post_entry is not None else 0) - (pre_entry[1] if pre_entry is not None else 0)
+    if abs(total) > MAX_UINT256:
+        raise SettlementVerificationError("malformed_reply", "net token delta exceeds uint256")
+    return total, touched
+
+
+def sum_solana_token_deltas(
+    meta: dict[str, Any],
+    *,
+    account_keys: list[str],
+    token_mint: str,
+    recipient: str,
+) -> tuple[int, int]:
+    """Return (net atomic delta, touched account count) for ``token_mint`` across every account owned by ``recipient``.
+
+    ``account_keys`` is kept for call compatibility; ownership is decided by the balance entries' ``owner`` field.
+    """
+    del account_keys
+    pre, post = _token_balances_by_owner(meta, token_mint=token_mint)
+    return _owner_deltas(pre, post, recipient)
 
 
 class SolanaUsdtVerifier:
@@ -188,6 +180,7 @@ class SolanaUsdtVerifier:
     ) -> DestinationArrivalProof:
         tx = ""
         recipient = ""
+        sender: str | None = None
         amount = 0
         slot = 0
         confirmations = 0
@@ -215,8 +208,7 @@ class SolanaUsdtVerifier:
                 if min_block_number is None
                 else strict_int(min_block_number, "min_block_number", minimum=0, maximum=MAX_UINT256)
             )
-            if expected_sender is not None:
-                _validate_solana_pubkey(expected_sender, "sender")
+            sender = None if expected_sender is None else _validate_solana_pubkey(expected_sender, "expected_sender")
         except SettlementVerificationError as exc:
             return fail(exc.code)
 
@@ -232,7 +224,10 @@ class SolanaUsdtVerifier:
             meta = reply.get("meta")
             if not isinstance(meta, dict):
                 return fail("malformed_reply")
-            if meta.get("err") is not None:
+            if "err" not in meta:
+                # A finalized transaction's meta always carries "err" (null on success); a missing key is malformed.
+                return fail("malformed_reply")
+            if meta["err"] is not None:
                 return fail("tx_reverted")
             raw_slot = reply.get("slot")
             if isinstance(raw_slot, bool) or not isinstance(raw_slot, int) or raw_slot < 0:
@@ -246,13 +241,10 @@ class SolanaUsdtVerifier:
             if raw_latest < slot:
                 return fail("block_ahead_of_head")
             confirmations = raw_latest - slot + 1
-            account_keys = _extract_account_keys(reply.get("transaction"))
-            amount, matches = sum_solana_token_deltas(
-                meta,
-                account_keys=account_keys,
-                token_mint=self._token_mint,
-                recipient=recipient,
-            )
+            pre_balances, post_balances = _token_balances_by_owner(meta, token_mint=self._token_mint)
+            net, matches = _owner_deltas(pre_balances, post_balances, recipient)
+            amount = max(net, 0)
+            sender_delta = 0 if sender is None else _owner_deltas(pre_balances, post_balances, sender)[0]
         except TimeoutError:
             return fail("rpc_timeout")
         except SettlementVerificationError as exc:
@@ -263,6 +255,9 @@ class SolanaUsdtVerifier:
         if confirmations < minimum:
             return fail("insufficient_confirmations")
         if matches == 0:
+            return fail("no_matching_transfer")
+        if sender is not None and sender_delta >= 0:
+            # expected_sender must be the source: its own token accounts of this mint must show a net decrease.
             return fail("no_matching_transfer")
         if amount < expected:
             return fail("underpaid")

@@ -1557,7 +1557,7 @@ def test_mock_is_flagged_and_refuses_real_rails_and_contracts() -> None:
     assert MockDestinationVerifier.is_mock is True and MockDestinationVerifier().is_mock is True
     assert not getattr(BaseUsdcVerifier(FakeRpc(None)), "is_mock", False)
     assert not getattr(TronUsdtVerifier(FakeTron({})), "is_mock", False)
-    assert {"base_usdc", "bnb_bep20_usdt", "solana_spl_usdt", "tron_trc20_usdt"} == FORBIDDEN_RAILS
+    assert {"base_usdc", "base_usdt", "bnb_bep20_usdt", "solana_spl_usdt", "tron_trc20_usdt"} == FORBIDDEN_RAILS
     for rail in ("base_usdc", "BASE_USDC", " tron_trc20_usdt ", "Tron_TRC20_USDT"):
         with pytest.raises(ValueError):
             MockDestinationVerifier(rail=rail)

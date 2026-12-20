@@ -333,7 +333,7 @@ export function StablecoinSettlementPanel({ onUnauthorized }: { onUnauthorized: 
         </button>
       </div>
       <p className="mt-2 text-xs text-zinc-500" data-coming-soon-note="">
-        Direct KAS, USDC on Base, USDT on BNB Smart Chain, and USDT on Solana are live for Mainnet Beta. USDT on Base is coming soon and cannot be selected yet.
+        Direct KAS, USDC on Base, USDT on Base, USDT on BNB Smart Chain, and USDT on Solana are live for Mainnet Beta.
       </p>
 
       {!stableRail ? (

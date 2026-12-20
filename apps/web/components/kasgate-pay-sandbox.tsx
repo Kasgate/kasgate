@@ -209,6 +209,7 @@ export function KasGatePaySandbox() {
         data-settlement={DEFAULT_RAIL_ID}
         data-address={getRail(DEFAULT_RAIL_ID).sampleAddress}
         data-usdc-base-address={getRail("usdc:base").sampleAddress}
+        data-usdt-base-address={getRail("usdt:base").sampleAddress}
         data-usdt-bnb-address={getRail("usdt:bnb").sampleAddress}
         data-usdt-solana-address={getRail("usdt:solana").sampleAddress}
         data-stablecoin-endpoint="/api/pay/demo/stablecoin"
@@ -221,7 +222,7 @@ export function KasGatePaySandbox() {
         <h2 id="pay-settlement" className="text-lg font-semibold text-zinc-50">
           1. Choose how the merchant is paid
         </h2>
-        <p className="mt-1 text-sm text-zinc-400">Buyers always pay in testnet KAS. Pick the rail the merchant settles on; every rail is testnet-only here. Direct KAS, USDC on Base, USDT on BNB Smart Chain, and USDT on Solana are live for Mainnet Beta; USDT on Base is coming soon and cannot be selected yet.</p>
+        <p className="mt-1 text-sm text-zinc-400">Buyers always pay in testnet KAS. Pick the rail the merchant settles on; every rail is testnet-only here. Direct KAS, USDC on Base, USDT on Base, USDT on BNB Smart Chain, and USDT on Solana are live for Mainnet Beta.</p>
         <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4" role="radiogroup" aria-label="Settlement rail">
           {RAIL_PICKER_RAILS.map((r) => {
             const active = r.id === railId;

@@ -41,8 +41,8 @@ export interface BetaCaps {
 }
 
 /** Gateway StablecoinRailName. */
-export type StablecoinRailName = "base:usdc" | "bnb:usdt" | "solana:usdt" | "tron:usdt";
-export const STABLECOIN_RAIL_NAMES: readonly StablecoinRailName[] = ["base:usdc", "bnb:usdt", "solana:usdt", "tron:usdt"];
+export type StablecoinRailName = "base:usdc" | "base:usdt" | "bnb:usdt" | "solana:usdt" | "tron:usdt";
+export const STABLECOIN_RAIL_NAMES: readonly StablecoinRailName[] = ["base:usdc", "base:usdt", "bnb:usdt", "solana:usdt", "tron:usdt"];
 /** Checkout rail selector: Direct KAS (the regular KAS checkout) or one of the two stablecoin rails. */
 export type CheckoutRailId = "direct:kas" | StablecoinRailName;
 
@@ -60,6 +60,7 @@ export interface CheckoutRail {
 export const CHECKOUT_RAILS: readonly CheckoutRail[] = [
   { id: "direct:kas", label: "Direct KAS", short: "KAS", asset: "KAS", chain: SC_NET_NAME, stablecoin: false, payoutHint: SC_HRP + ":… address" },
   { id: "base:usdc", label: "USDC on Base", short: "USDC", asset: "USDC", chain: "Base", stablecoin: true, payoutHint: "0x followed by 40 hex characters" },
+  { id: "base:usdt", label: "USDT on Base", short: "USDT", asset: "USDT", chain: "Base", stablecoin: true, payoutHint: "0x followed by 40 hex characters" },
   { id: "bnb:usdt", label: "USDT on BNB Smart Chain", short: "USDT", asset: "USDT", chain: "BNB Smart Chain", stablecoin: true, payoutHint: "0x followed by 40 hex characters" },
   { id: "solana:usdt", label: "USDT on Solana", short: "USDT", asset: "USDT", chain: "Solana", stablecoin: true, payoutHint: "base58 public key, 32 to 44 characters" },
   { id: "tron:usdt", label: "USDT on TRC20 (retired)", short: "USDT", asset: "USDT", chain: "TRON (TRC20)", stablecoin: true, payoutHint: "34-character Base58Check T… address" },
@@ -68,16 +69,14 @@ export const CHECKOUT_RAILS: readonly CheckoutRail[] = [
 /** Rails offered in the dashboard selector: Direct KAS and USDC on Base (tron:usdt is retired). */
 export const SELECTABLE_CHECKOUT_RAILS: readonly CheckoutRail[] = CHECKOUT_RAILS.filter((r) => r.id !== "tron:usdt");
 
-/** Mainnet Beta coming-soon stablecoin rails: displayed in the dashboard selector, always disabled and never selectable. */
+/** Mainnet Beta coming-soon stablecoin rails: displayed in the dashboard selector, always disabled and never selectable. None left: USDT on Base is live. */
 export interface ComingSoonCheckoutRail {
   id: "base:usdt";
   label: string;
   asset: "USDC" | "USDT";
   chain: string;
 }
-export const COMING_SOON_CHECKOUT_RAILS: readonly ComingSoonCheckoutRail[] = [
-  { id: "base:usdt", label: "USDT on Base", asset: "USDT", chain: "Base" },
-];
+export const COMING_SOON_CHECKOUT_RAILS: readonly ComingSoonCheckoutRail[] = [];
 
 export function isStablecoinRail(value: unknown): value is StablecoinRailName {
   return typeof value === "string" && (STABLECOIN_RAIL_NAMES as readonly string[]).includes(value);
@@ -266,8 +265,8 @@ export function validatePayoutAddress(rail: StablecoinRailName, input: unknown):
   if (typeof input !== "string" || input.trim() === "") return fail("The merchant payout address is required.");
   if (input.trim() !== input) return fail("The payout address must not carry surrounding whitespace.");
   if (input.length > 128) return fail("The payout address is too long.");
-  if (rail === "base:usdc" || rail === "bnb:usdt") {
-    const label = rail === "base:usdc" ? "USDC on Base" : "USDT on BNB Smart Chain";
+  if (rail === "base:usdc" || rail === "base:usdt" || rail === "bnb:usdt") {
+    const label = rail === "base:usdc" ? "USDC on Base" : rail === "base:usdt" ? "USDT on Base" : "USDT on BNB Smart Chain";
     if (!/^0x[0-9a-fA-F]{40}$/.test(input)) return fail("A " + label + " payout address is 0x followed by 40 hex characters.");
     if (/^0x0{40}$/i.test(input)) return fail("The zero address can never receive a payout.");
     if (!isEvmAddress(input)) return fail("EIP-55 checksum does not match. Paste the address exactly as your wallet shows it.");
