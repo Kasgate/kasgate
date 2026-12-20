@@ -1,11 +1,11 @@
-"""Environment-driven settings for GateKeeper (testnet-10 only, fail-closed)."""
+"""Environment-driven settings for GateKeeper (kaspa:testnet-10 by default, kaspa:mainnet opt-in, fail-closed)."""
 
 from __future__ import annotations
 
 import math
 import re
 from pathlib import Path
-from typing import Literal
+from typing import Final, Literal
 from urllib.parse import urlparse
 
 from kaspa import Address
@@ -13,40 +13,111 @@ from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 TN10_NETWORK: Literal["kaspa:testnet-10"] = "kaspa:testnet-10"
+MAINNET_NETWORK: Literal["kaspa:mainnet"] = "kaspa:mainnet"
+SUPPORTED_NETWORKS: Final[frozenset[str]] = frozenset({TN10_NETWORK, MAINNET_NETWORK})
 TN10_ADDRESS_PREFIX = "kaspatest:"
+MAINNET_ADDRESS_PREFIX = "kaspa:"
 DEFAULT_KASPA_REST_URL = "https://api-tn10.kaspa.org"
+DEFAULT_MAINNET_REST_URL = "https://api.kaspa.org"
 DEFAULT_MAX_PER_CALL_SOMPI = 100_000_000  # 1.0 KAS
 DEFAULT_MAX_DAILY_SOMPI = 1_000_000_000  # 10.0 KAS
 SOMPI_PER_KAS = 100_000_000
 MAX_SQLITE_INT = (1 << 63) - 1
 
 ALLOWED_TN10_REST_HOSTS = frozenset({"api-tn10.kaspa.org"})
+ALLOWED_MAINNET_REST_HOSTS = frozenset({"api.kaspa.org"})
+
+_ADDRESS_PREFIX_BY_NETWORK: Final[dict[str, str]] = {
+    TN10_NETWORK: TN10_ADDRESS_PREFIX,
+    MAINNET_NETWORK: MAINNET_ADDRESS_PREFIX,
+}
+_REST_HOSTS_BY_NETWORK: Final[dict[str, frozenset[str]]] = {
+    TN10_NETWORK: ALLOWED_TN10_REST_HOSTS,
+    MAINNET_NETWORK: ALLOWED_MAINNET_REST_HOSTS,
+}
+_DEFAULT_REST_URL_BY_NETWORK: Final[dict[str, str]] = {
+    TN10_NETWORK: DEFAULT_KASPA_REST_URL,
+    MAINNET_NETWORK: DEFAULT_MAINNET_REST_URL,
+}
+_ADDRESS_RE_BY_NETWORK: Final[dict[str, re.Pattern[str]]] = {
+    TN10_NETWORK: re.compile(r"^kaspatest:[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{61,63}$"),
+    MAINNET_NETWORK: re.compile(r"^kaspa:[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{61,63}$"),
+}
 _LOCAL_REST_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
-_KASPATEST_RE = re.compile(r"^kaspatest:[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{61,63}$")
 _TX_ID_RE = re.compile(r"^[0-9a-f]{64}$")
 _PRIVATE_KEY_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 class ConfigError(ValueError):
-    """Raised when GateKeeper configuration violates testnet-10 safety invariants."""
+    """Raised when GateKeeper configuration violates network safety invariants."""
 
 
-def validate_tn10_address(value: str) -> str:
-    """Strictly validate a lowercase Kaspa testnet-10 address (`kaspatest:` + valid checksum)."""
+def validate_network(value: str) -> str:
+    """Return `value` if it is exactly one of the supported networks; otherwise fail closed."""
+    if (
+        not isinstance(value, str)
+        or value != value.strip()
+        or value != value.lower()
+        or value not in SUPPORTED_NETWORKS
+    ):
+        raise ConfigError(f"unsupported network; GateKeeper permits only {sorted(SUPPORTED_NETWORKS)}")
+    return value
+
+
+def address_prefix_for_network(network: str) -> str:
+    """Address prefix required on `network` (`kaspatest:` on testnet-10, `kaspa:` on mainnet)."""
+    return _ADDRESS_PREFIX_BY_NETWORK[validate_network(network)]
+
+
+def default_rest_url_for_network(network: str) -> str:
+    """Default public REST URL paired with `network`."""
+    return _DEFAULT_REST_URL_BY_NETWORK[validate_network(network)]
+
+
+def allowed_rest_hosts_for_network(network: str) -> frozenset[str]:
+    """Remote REST hosts allowed for `network` (never the other network's host)."""
+    return _REST_HOSTS_BY_NETWORK[validate_network(network)]
+
+
+def validate_address_for_network(value: str, network: str = TN10_NETWORK) -> str:
+    """Strictly validate a lowercase Kaspa address for `network` (prefix + charset + valid checksum)."""
+    prefix = address_prefix_for_network(network)
     if not isinstance(value, str):
         raise ConfigError("address must be a string")
     if value != value.strip() or value != value.lower():
         raise ConfigError("address must be lowercase without leading or trailing whitespace")
-    if value.startswith("kaspa:"):
+    if network == TN10_NETWORK and value.startswith(MAINNET_ADDRESS_PREFIX):
         raise ConfigError("mainnet 'kaspa:' addresses are forbidden; GateKeeper is testnet-10 only")
-    if not value.startswith(TN10_ADDRESS_PREFIX):
-        raise ConfigError(f"address must start with '{TN10_ADDRESS_PREFIX}'")
-    if not _KASPATEST_RE.fullmatch(value):
-        raise ConfigError("malformed Kaspa testnet-10 address")
+    if network == MAINNET_NETWORK and value.startswith(TN10_ADDRESS_PREFIX):
+        raise ConfigError("testnet 'kaspatest:' addresses are forbidden when KASPA_NETWORK is kaspa:mainnet")
+    if not value.startswith(prefix):
+        raise ConfigError(f"address must start with '{prefix}'")
+    if not _ADDRESS_RE_BY_NETWORK[network].fullmatch(value):
+        raise ConfigError(f"malformed Kaspa {network} address")
     if not Address.validate(value):
-        raise ConfigError("invalid Kaspa testnet-10 address checksum")
+        raise ConfigError(f"invalid Kaspa {network} address checksum")
     return value
+
+
+def validate_tn10_address(value: str) -> str:
+    """Strictly validate a lowercase Kaspa testnet-10 address (`kaspatest:` + valid checksum)."""
+    return validate_address_for_network(value, TN10_NETWORK)
+
+
+def has_network_address_prefix(value: object, network: str = TN10_NETWORK) -> bool:
+    """True when `value` is a string carrying exactly the address prefix paired with `network`.
+
+    Prefix-only check for request fields that historically accept placeholder addresses; the other network's
+    prefix is always rejected.
+    """
+    prefix = address_prefix_for_network(network)
+    if not isinstance(value, str):
+        return False
+    normalized = value.strip().lower()
+    if network == MAINNET_NETWORK and normalized.startswith(TN10_ADDRESS_PREFIX):
+        return False
+    return normalized.startswith(prefix)
 
 
 def validate_tx_id(value: str) -> str:
@@ -73,8 +144,9 @@ def validate_private_key_hex(value: str) -> str:
     return value
 
 
-def validate_kaspa_rest_url(value: str, *, allow_local: bool = False) -> str:
-    """Validate `KASPA_REST_URL` against an explicit TN10 host allowlist (fail-closed)."""
+def validate_kaspa_rest_url(value: str, *, allow_local: bool = False, network: str = TN10_NETWORK) -> str:
+    """Validate `KASPA_REST_URL` against the explicit host allowlist paired with `network` (fail-closed)."""
+    allowed_hosts = allowed_rest_hosts_for_network(network)
     if not isinstance(value, str):
         raise ConfigError("KASPA_REST_URL must be a string")
     if value != value.strip():
@@ -96,22 +168,21 @@ def validate_kaspa_rest_url(value: str, *, allow_local: bool = False) -> str:
         raise ConfigError("KASPA_REST_URL hostname must be canonical ASCII without a trailing dot")
 
     host = raw_host.lower()
-    if host in ALLOWED_TN10_REST_HOSTS:
+    if host in allowed_hosts:
         if parsed.scheme != "https":
-            raise ConfigError("remote TN10 REST endpoint must use https://")
+            raise ConfigError(f"remote {network} REST endpoint must use https://")
         return cleaned
 
     if allow_local and host in _LOCAL_REST_HOSTS:
         return cleaned
 
     raise ConfigError(
-        "KASPA_REST_URL host is not in the testnet-10 allowlist; "
-        f"allowed remote hosts: {sorted(ALLOWED_TN10_REST_HOSTS)}"
+        f"KASPA_REST_URL host is not in the {network} allowlist; allowed remote hosts: {sorted(allowed_hosts)}"
     )
 
 
 class GateKeeperSettings(BaseSettings):
-    """Strict, fail-closed settings for GateKeeper on Kaspa testnet-10."""
+    """Strict, fail-closed settings for GateKeeper on Kaspa testnet-10 (default) or mainnet."""
 
     model_config = SettingsConfigDict(
         env_prefix="",
@@ -149,17 +220,15 @@ class GateKeeperSettings(BaseSettings):
 
     @field_validator("kaspa_network")
     @classmethod
-    def _require_tn10_network(cls, value: str) -> str:
-        if value != value.strip() or value != value.lower() or value != TN10_NETWORK:
-            raise ConfigError(f"unsupported network; GateKeeper only permits '{TN10_NETWORK}'")
-        return value
+    def _require_supported_network(cls, value: str) -> str:
+        return validate_network(value)
 
     @field_validator("wallet_address")
     @classmethod
-    def _validate_wallet_address(cls, value: str | None) -> str | None:
+    def _normalize_wallet_address(cls, value: str | None) -> str | None:
         if value is None or value == "":
             return None
-        return validate_tn10_address(value)
+        return value
 
     @field_validator("wallet_private_key")
     @classmethod
@@ -180,10 +249,16 @@ class GateKeeperSettings(BaseSettings):
 
     @model_validator(mode="after")
     def _validate_cross_fields(self) -> GateKeeperSettings:
+        if "kaspa_rest_url" not in self.model_fields_set:
+            # Not explicitly configured: pair the default REST URL with the selected network.
+            self.kaspa_rest_url = default_rest_url_for_network(self.kaspa_network)
         self.kaspa_rest_url = validate_kaspa_rest_url(
             self.kaspa_rest_url,
             allow_local=self.allow_local_rest_url,
+            network=self.kaspa_network,
         )
+        if self.wallet_address is not None:
+            self.wallet_address = validate_address_for_network(self.wallet_address, self.kaspa_network)
         if self.max_per_call_sompi > self.max_daily_sompi:
             raise ConfigError("max_per_call_sompi cannot exceed max_daily_sompi")
         return self

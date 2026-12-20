@@ -135,7 +135,7 @@ class PublicHealthFeed(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
 
     status: HealthStatus
-    network: Literal["kaspa:testnet-10"] = FEED_NETWORK
+    network: Literal["kaspa:testnet-10", "kaspa:mainnet"] = FEED_NETWORK
     updated_at: StrictStr
     canary_interval_seconds: Annotated[StrictInt, Field(ge=0)]
     uptime_24h_pct: Annotated[float, Field(ge=0.0, le=100.0, allow_inf_nan=False)]
@@ -194,10 +194,14 @@ class HealthFeedStore:
         data_dir: Path | str,
         *,
         clock: Callable[[], datetime] | None = None,
+        network: str = FEED_NETWORK,
         window: timedelta = HEALTH_WINDOW,
     ) -> None:
         if window <= timedelta(0):
             raise ValueError("window must be positive")
+        if network not in ("kaspa:testnet-10", "kaspa:mainnet"):
+            raise ValueError("network must be 'kaspa:testnet-10' or 'kaspa:mainnet'")
+        self._network = network
         self._data_dir = Path(data_dir)
         self._path = self._data_dir / FEED_FILENAME
         self._clock: Callable[[], datetime] = clock or (lambda: datetime.now(UTC))
@@ -280,6 +284,7 @@ class HealthFeedStore:
                 status = "offline"
         return PublicHealthFeed(
             status=status,
+            network=self._network,  # type: ignore[arg-type]
             updated_at=isoformat_utc(now),
             canary_interval_seconds=canary_interval_seconds,
             uptime_24h_pct=compute_uptime_pct(runs),
