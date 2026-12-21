@@ -3,7 +3,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { pageMetadata } from "@/lib/seo";
 
-export const metadata: Metadata = pageMetadata({ title: "Docs",
+export const metadata: Metadata = pageMetadata({ title: "Docs", socialTitle: "KasGate Docs",
   description: IS_TESTNET ? "KasGate how-to guides for sellers and buyers on Kaspa testnet-10." : "KasGate how-to guides for sellers and buyers on Kaspa mainnet.", path: "/docs" });
 
 const GUIDES: { href: string; title: string; body: string }[] = [
