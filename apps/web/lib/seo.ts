@@ -29,6 +29,8 @@ export interface PageSeo {
   path: string;
   /** Use the title verbatim instead of the root "%s · KasGate" template (homepage). */
   absoluteTitle?: boolean;
+  /** Optional Open Graph / Twitter title when it should differ from the page title (e.g. "KasGate Docs"). */
+  socialTitle?: string;
   /** Extra alternates to keep (e.g. the directory manifest type link). */
   alternates?: Metadata["alternates"];
 }
@@ -47,13 +49,13 @@ export function pageMetadata(seo: PageSeo, isTestnet: boolean = IS_TESTNET): Met
       type: "website",
       siteName: "KasGate",
       url,
-      title: seo.title,
+      title: seo.socialTitle ?? seo.title,
       description: seo.description,
       images: [OG_IMAGE],
     },
     twitter: {
       card: "summary_large_image",
-      title: seo.title,
+      title: seo.socialTitle ?? seo.title,
       description: seo.description,
       images: [OG_IMAGE_URL],
     },

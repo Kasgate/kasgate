@@ -156,6 +156,25 @@ test("page metadata helper: canonical, Open Graph and Twitter card with the shar
   assert.deepEqual(d.alternates, { types: { "application/json": "/directory/manifest.json" }, canonical: "/directory" });
 });
 
+test("socialTitle overrides Open Graph and Twitter titles without changing the page title", () => {
+  const m = pageMetadata({ title: "Docs", socialTitle: "KasGate Docs", description: "D", path: "/docs" }, false);
+  assert.equal(m.title, "Docs");
+  assert.equal(m.openGraph?.title, "KasGate Docs");
+  assert.equal(m.twitter?.title, "KasGate Docs");
+});
+
+test("/docs uses social title 'KasGate Docs'; /pay descriptions mention 1-line HTML checkout and stablecoin settlement", () => {
+  const docs = readFileSync(join(root, "app/docs/page.tsx"), "utf8");
+  assert.match(docs, /title: "Docs", socialTitle: "KasGate Docs"/);
+  const pay = readFileSync(join(root, "app/pay/page.tsx"), "utf8");
+  const descs = [...pay.matchAll(/description:\s*"([^"]+)"/g)].map((x) => x[1]);
+  assert.equal(descs.length, 2);
+  for (const d of descs) {
+    for (const s of ["1-line HTML checkout", "non-custodial USDC/USDT stablecoin settlement", "zero KAS volatility"]) assert.ok(d.includes(s), d);
+    assert.doesNotMatch(d, FORBIDDEN);
+  }
+});
+
 test("homepage metadata covers KasGate Pay and GateKeeper, no outdated fee copy", () => {
   for (const isTestnet of [false, true]) {
     const m = homeMetadata(isTestnet);

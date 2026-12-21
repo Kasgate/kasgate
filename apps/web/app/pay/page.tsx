@@ -15,12 +15,12 @@ export const metadata: Metadata = pageMetadata({ ...(IS_TESTNET
   ? {
       title: "KasGate Pay (Testnet Demo)",
       description:
-        "Try KasGate Pay on Kaspa testnet-10: a one-line script that detects prices, opens an Apple Pay-like checkout, and issues a kasgate-receipt-v1.",
+        "Try KasGate Pay on Kaspa testnet-10: 1-line HTML checkout with non-custodial USDC/USDT stablecoin settlement and zero KAS volatility, plus signed kasgate-receipt-v1 receipts.",
     }
   : {
       title: "KasGate Pay (Mainnet Beta)",
       description:
-        "KasGate Pay on Kaspa mainnet: a one-line script that detects prices, opens an Apple Pay-like checkout, and issues a kasgate-receipt-v1.",
+        "KasGate Pay on Kaspa mainnet: 1-line HTML checkout with non-custodial USDC/USDT stablecoin settlement and zero KAS volatility, plus signed kasgate-receipt-v1 receipts.",
     }), path: "/pay" });
 
 const POINTS = [
