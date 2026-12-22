@@ -1,0 +1,885 @@
+"use client";
+
+import { AlertTriangle, CheckCircle2, Clock, ExternalLink, RefreshCw, ShieldCheck, Smartphone, Wallet } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { IS_TESTNET, KASPA_NETWORK } from "@/lib/config";
+import { isKaspaPayAddress } from "@/lib/kasgate-pay";
+import {
+  buildCanonicalKaspaUri,
+  detectInjectedWallets,
+  payWithWalletTarget,
+  sompiToKasDecimal,
+  WALLET_TARGETS,
+  type WalletTargetId,
+} from "@/lib/kaspa-uri";
+import {
+  classifyLinkSessionConflict,
+  formatCountdown,
+  formatFiatDisplay,
+  mergeSession,
+  parseSompiSafe,
+  resolveDisplayState,
+  sessionCountdownExpiry,
+  sessionRequiredSompi,
+  type PayDisplayState,
+  type PaySessionV2,
+  type PublicPaymentLink,
+} from "@/lib/pay-links";
+import { CopyButton } from "./copy-button";
+import { KasGateMark } from "./kasgate-mark";
+import { QrCode } from "./qr-code";
+import { ErrorBanner, Spinner } from "./ui";
+
+const STEP_ORDER: readonly { key: "ready_to_pay" | "payment_detected" | "confirmed"; label: string }[] = [
+  { key: "ready_to_pay", label: "Ready to pay" },
+  { key: "payment_detected", label: "Payment detected" },
+  { key: "confirmed", label: "Confirmed" },
+];
+
+function stablecoinOutputs(session: PaySessionV2 | null): { role: string; address: string; amount_sompi: string | number }[] {
+  const outputs = session?.stablecoin_settlement?.outputs;
+  if (!Array.isArray(outputs)) return [];
+  return outputs.filter((item) => item && typeof item.address === "string" && item.address.length > 0);
+}
+
+function remainingFiatText(session: PaySessionV2, currency: string): string | null {
+  if (session.underpaid_fiat !== null && session.underpaid_fiat !== undefined && session.underpaid_fiat !== "") {
+    return formatFiatDisplay(session.underpaid_fiat, currency);
+  }
+  const remSompi = parseSompiSafe(session.underpaid_sompi);
+  const rateNum = Number(session.kas_usd_rate ?? session.rate_usd_per_kas ?? "");
+  if (remSompi !== null && Number.isFinite(rateNum) && rateNum > 0) {
+    const kasNum = Number(sompiToKasDecimal(remSompi));
+    if (Number.isFinite(kasNum)) return formatFiatDisplay(kasNum * rateNum, currency);
+  }
+  return null;
+}
+
+function StatusStepper({ state }: { state: PayDisplayState }) {
+  const activeIdx =
+    state === "confirmed" ? 2 : state === "payment_detected" ? 1 : 0;
+
+  return (
+    <ol
+      aria-label="Payment progress"
+      data-testid="pay-status-stepper"
+      className="grid grid-cols-3 gap-2 rounded-xl border border-zinc-800 bg-zinc-950/70 p-3"
+    >
+      {STEP_ORDER.map((step, idx) => {
+        const done = idx < activeIdx || (state === "confirmed" && idx === 2);
+        const current = idx === activeIdx && state !== "confirmed";
+        return (
+          <li
+            key={step.key}
+            data-step={step.key}
+            data-active={current ? "true" : "false"}
+            data-done={done ? "true" : "false"}
+            className="flex min-w-0 flex-col items-center gap-1.5 text-center"
+          >
+            <span
+              className={
+                "flex h-6 w-6 items-center justify-center rounded-full text-xs font-semibold " +
+                (done
+                  ? "bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-500/50"
+                  : current
+                    ? "bg-teal-500/20 text-teal-200 ring-1 ring-teal-400/60"
+                    : "bg-zinc-900 text-zinc-500 ring-1 ring-zinc-800")
+              }
+            >
+              {done ? "✓" : idx + 1}
+            </span>
+            <span
+              className={
+                "text-xs leading-tight " +
+                (done ? "font-medium text-emerald-300" : current ? "font-medium text-zinc-100" : "text-zinc-500")
+              }
+            >
+              {step.label}
+            </span>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+export function PayLinkCheckout({ slug }: { slug: string }) {
+  const [link, setLink] = useState<PublicPaymentLink | null>(null);
+  const [loadingLink, setLoadingLink] = useState(true);
+  const [linkError, setLinkError] = useState<string | null>(null);
+  const [notFound, setNotFound] = useState(false);
+
+  const [customAmount, setCustomAmount] = useState("");
+  const [buyerRefundAddress, setBuyerRefundAddress] = useState("");
+  const [customError, setCustomError] = useState<string | null>(null);
+  const [refreshNotSupported, setRefreshNotSupported] = useState(false);
+  const [sessionOpenConflict, setSessionOpenConflict] = useState(false);
+  const lastSessionBody = useRef<{ fiatAmount?: string; refundAddr?: string }>({});
+
+  const [session, setSession] = useState<PaySessionV2 | null>(null);
+  const [creatingSession, setCreatingSession] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [sessionError, setSessionError] = useState<string | null>(null);
+
+  const [walletNotice, setWalletNotice] = useState<string | null>(null);
+  const [walletBusy, setWalletBusy] = useState<WalletTargetId | null>(null);
+  const [injected, setInjected] = useState<{ kasware: boolean; kastle: boolean }>({ kasware: false, kastle: false });
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const quoteEpoch = useRef(0);
+
+  useEffect(() => {
+    setInjected(detectInjectedWallets());
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoadingLink(true);
+    setLinkError(null);
+    setNotFound(false);
+
+    fetch("/api/pay/links/public/" + encodeURIComponent(slug), { cache: "no-store" })
+      .then(async (res) => {
+        if (cancelled) return;
+        if (res.status === 404) {
+          setNotFound(true);
+          return;
+        }
+        const data = (await res.json().catch(() => null)) as (PublicPaymentLink & { error?: string }) | null;
+        if (!res.ok || !data) {
+          setLinkError(data?.error ?? "This payment link could not be loaded right now.");
+          return;
+        }
+        setLink(data);
+      })
+      .catch(() => {
+        if (!cancelled) setLinkError("Unable to reach KasGate Pay right now. Please try again.");
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingLink(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [slug]);
+
+  const startSession = useCallback(
+    async (fiatAmount?: string, refundAddr?: string) => {
+      if (!link) return;
+      setCreatingSession(true);
+      setSessionError(null);
+      setWalletNotice(null);
+      setRefreshNotSupported(false);
+      lastSessionBody.current = { fiatAmount, refundAddr };
+      try {
+        const body: Record<string, string> = {};
+        if (fiatAmount) body.fiat_amount = fiatAmount;
+        if (refundAddr && refundAddr.trim()) body.buyer_refund_address = refundAddr.trim();
+        const res = await fetch("/api/pay/links/public/" + encodeURIComponent(link.slug) + "/sessions", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+          cache: "no-store",
+        });
+        const data = (await res.json().catch(() => null)) as (PaySessionV2 & { error?: string; code?: string }) | null;
+        if (!res.ok || !data || !data.session_id) {
+          if (res.status === 410) {
+            const code = String(data?.code ?? "").toLowerCase();
+            const closed = code === "pay_link_expired" ? "expired" : "inactive";
+            setLink((prev) => (prev ? { ...prev, status: closed } : prev));
+            return;
+          }
+          if (res.status === 409) {
+            const code = String(data?.code ?? "").toLowerCase();
+            const msg = String(data?.error ?? "").toLowerCase();
+            if (code === "stablecoin_payout_address_unavailable" || msg.includes("payout_address_unavailable")) {
+              setSessionError("This merchant has not finished setting up " + link.settlement_asset + " payouts for this link yet. Please contact the merchant.");
+              return;
+            }
+            const conflict = classifyLinkSessionConflict(res.status, data?.code, data?.error);
+            if (conflict === "completed") {
+              setSessionOpenConflict(false);
+              setLink((prev) => (prev ? { ...prev, status: "completed" } : prev));
+              return;
+            }
+            if (conflict === "session_open") {
+              // Another checkout for this single-use link is still live: not the same as "already paid".
+              setSessionOpenConflict(true);
+              return;
+            }
+          }
+          setSessionError(data?.error ?? "Could not create a payment quote. Please try again.");
+          return;
+        }
+        quoteEpoch.current += 1;
+        setSessionOpenConflict(false);
+        setSession(data);
+        setNowMs(Date.now());
+      } catch {
+        setSessionError("Network error while creating payment quote. Please try again.");
+      } finally {
+        setCreatingSession(false);
+      }
+    },
+    [link],
+  );
+
+  useEffect(() => {
+    if (
+      link &&
+      link.status === "active" &&
+      link.amount_mode === "fixed" &&
+      link.settlement_asset === "KAS" &&
+      !session &&
+      !creatingSession &&
+      !sessionError &&
+      !sessionOpenConflict
+    ) {
+      void startSession();
+    }
+  }, [link, session, creatingSession, sessionError, sessionOpenConflict, startSession]);
+
+  const displayState = useMemo<PayDisplayState>(
+    () => (session ? resolveDisplayState(session, nowMs) : "ready_to_pay"),
+    [session, nowMs],
+  );
+
+  useEffect(() => {
+    if (!session || displayState === "confirmed") return;
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [session, displayState]);
+
+  useEffect(() => {
+    if (!session?.session_id) return;
+    if (displayState === "confirmed" || displayState === "failed" || displayState === "refunded") return;
+    let cancelled = false;
+    const poll = window.setInterval(async () => {
+      try {
+        const epoch = quoteEpoch.current;
+        const res = await fetch("/api/pay/sessions/" + encodeURIComponent(session.session_id), { cache: "no-store" });
+        if (!res.ok || cancelled) return;
+        const updated = (await res.json().catch(() => null)) as PaySessionV2 | null;
+        if (!cancelled && updated && updated.session_id && epoch === quoteEpoch.current) {
+          setSession((prev) => mergeSession(prev, updated));
+          setNowMs(Date.now());
+        }
+      } catch {
+        /* retry on next interval */
+      }
+    }, displayState === "quote_expired" ? 12000 : 4000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(poll);
+    };
+  }, [session?.session_id, displayState]);
+
+  async function refreshQuote() {
+    if (!session?.session_id) return;
+    setRefreshing(true);
+    setSessionError(null);
+    setWalletNotice(null);
+    try {
+      const res = await fetch("/api/pay/sessions/" + encodeURIComponent(session.session_id) + "/refresh", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+        cache: "no-store",
+      });
+      const data = (await res.json().catch(() => null)) as (PaySessionV2 & { error?: string; code?: string }) | null;
+      if (!res.ok || !data) {
+        if (res.status === 409 && (data?.code === "session_not_refreshable" || String(data?.error ?? "").toLowerCase().includes("not refreshable"))) {
+          setRefreshNotSupported(true);
+          return;
+        }
+        setSessionError(data?.error ?? "Could not refresh quote right now. Try again.");
+        return;
+      }
+      setRefreshNotSupported(false);
+      quoteEpoch.current += 1;
+      setSession((prev) => mergeSession(prev, data));
+      setNowMs(Date.now());
+    } catch {
+      setSessionError("Network error while refreshing quote. Please try again.");
+    } finally {
+      setRefreshing(false);
+    }
+  }
+
+  function handlePreSessionSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!link) return;
+    let formattedAmount: string | undefined;
+    if (link.amount_mode === "custom") {
+      const trimmed = customAmount.trim();
+      if (!/^(0|[1-9][0-9]{0,6})(?:\.[0-9]{1,2})?$/.test(trimmed) || !/[1-9]/.test(trimmed)) {
+        setCustomError("Enter a valid positive amount (for example 12.50).");
+        return;
+      }
+      const num = Number(trimmed);
+      const min = link.min_fiat_amount !== null && link.min_fiat_amount !== undefined ? Number(link.min_fiat_amount) : null;
+      const max = link.max_fiat_amount !== null && link.max_fiat_amount !== undefined ? Number(link.max_fiat_amount) : null;
+      if (min !== null && Number.isFinite(min) && num < min) {
+        setCustomError("Minimum amount is " + formatFiatDisplay(min, link.fiat_currency) + ".");
+        return;
+      }
+      if (max !== null && Number.isFinite(max) && num > max) {
+        setCustomError("Maximum amount is " + formatFiatDisplay(max, link.fiat_currency) + ".");
+        return;
+      }
+      formattedAmount = num.toFixed(2);
+    }
+    const trimmedRefund = buyerRefundAddress.trim();
+    if (link.settlement_asset !== "KAS") {
+      if (!trimmedRefund) {
+        setCustomError("Enter your Kaspa refund address (" + (IS_TESTNET ? "kaspatest:..." : "kaspa:...") + ") to continue.");
+        return;
+      }
+      if (!isKaspaPayAddress(trimmedRefund)) {
+        setCustomError("Enter a valid Kaspa refund address (" + (IS_TESTNET ? "kaspatest:..." : "kaspa:...") + ").");
+        return;
+      }
+    }
+    setCustomError(null);
+    void startSession(formattedAmount, trimmedRefund || undefined);
+  }
+
+  const currency = session?.fiat_currency ?? link?.fiat_currency ?? "USD";
+  const fiatDisplay = formatFiatDisplay(session?.amount_usd ?? link?.fiat_amount, currency);
+  const stableOutputs = stablecoinOutputs(session);
+  const isStablecoinCheckout = Boolean(session?.stablecoin_settlement) || (link?.settlement_asset ?? "KAS") !== "KAS";
+  const depositAddress =
+    session?.stablecoin_settlement?.deposit_address ||
+    stableOutputs.find((item) => item.role === "swap_deposit")?.address ||
+    session?.deposit_address ||
+    "";
+
+  const underpaidSompi = parseSompiSafe(session?.underpaid_sompi);
+  const fullSompi = session ? sessionRequiredSompi(session) : null;
+  const activeSompi = displayState === "underpaid" && underpaidSompi !== null ? underpaidSompi : fullSompi;
+  const activeKasText = activeSompi !== null ? sompiToKasDecimal(activeSompi) : null;
+
+  const kaspaUri = useMemo(() => {
+    if (!depositAddress || activeSompi === null) return null;
+    try {
+      return buildCanonicalKaspaUri({
+        address: depositAddress,
+        amountSompi: activeSompi,
+        memo: session?.memo ?? session?.intent_id ?? session?.session_id,
+        label: link?.merchant_display_name ?? link?.title,
+        network: KASPA_NETWORK,
+      });
+    } catch {
+      return null;
+    }
+  }, [depositAddress, activeSompi, session?.memo, session?.intent_id, session?.session_id, link?.merchant_display_name, link?.title]);
+
+  const expiresAtIso = sessionCountdownExpiry(session);
+  const secondsLeft = useMemo(() => {
+    if (!expiresAtIso) return null;
+    const ms = Date.parse(expiresAtIso);
+    if (!Number.isFinite(ms)) return null;
+    return Math.max(0, Math.ceil((ms - nowMs) / 1000));
+  }, [expiresAtIso, nowMs]);
+
+  const rateNumeric = Number(session?.kas_usd_rate ?? session?.rate_usd_per_kas ?? "");
+  const rateSuffix = Number.isFinite(rateNumeric) && rateNumeric > 0 ? " · 1 KAS = $" + rateNumeric.toFixed(4) : "";
+
+  async function handleWalletTap(walletId: WalletTargetId) {
+    if (!kaspaUri || !depositAddress || activeSompi === null) return;
+    setWalletBusy(walletId);
+    setWalletNotice(null);
+    try {
+      const outcome = await payWithWalletTarget(walletId, depositAddress, activeSompi, kaspaUri, KASPA_NETWORK);
+      if (outcome.kind === "broadcast") {
+        setWalletNotice("Payment sent! Confirming on Kaspa now…");
+      } else if (outcome.kind === "fallback_uri") {
+        setWalletNotice(outcome.note);
+        window.location.assign(outcome.uri);
+      } else {
+        setWalletNotice(outcome.message);
+      }
+    } finally {
+      setWalletBusy(null);
+    }
+  }
+
+  return (
+    <div className="mx-auto max-w-xl px-4 py-8 sm:py-12" data-testid="pay-link-checkout">
+      <div className="mb-6 flex items-center justify-between gap-3">
+        <div className="flex items-center gap-2">
+          <KasGateMark className="h-6 w-auto" />
+          <span className="text-sm font-medium text-zinc-200">KasGate Pay</span>
+        </div>
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-zinc-800 bg-zinc-900/80 px-2.5 py-1 text-xs text-zinc-400">
+          <ShieldCheck className="h-3.5 w-3.5 text-teal-400" aria-hidden />
+          {IS_TESTNET ? "Testnet-10 Sandbox" : "Non-custodial checkout"}
+        </span>
+      </div>
+
+      {loadingLink ? (
+        <div className="card p-8 text-center">
+          <Spinner label="Loading payment link…" />
+        </div>
+      ) : notFound ? (
+        <div className="card space-y-2 p-6 text-center" data-testid="pay-link-not-found">
+          <h1 className="text-xl font-semibold text-zinc-100">Payment link not found</h1>
+          <p className="text-sm text-zinc-400">Double-check the URL with the merchant who sent it to you.</p>
+        </div>
+      ) : linkError || !link ? (
+        <div className="card space-y-3 p-6">
+          <ErrorBanner message={linkError ?? "Unable to load payment link."} />
+        </div>
+      ) : link.status !== "active" ? (
+        <div className="card space-y-3 p-6 text-center" data-testid={"pay-link-status-" + link.status}>
+          {link.status === "completed" ? (
+            <>
+              <CheckCircle2 className="mx-auto h-10 w-10 text-emerald-400" aria-hidden />
+              <h1 className="text-xl font-semibold text-zinc-100">This payment link is already paid</h1>
+              <p className="text-sm text-zinc-400">
+                {link.merchant_display_name} created this as a single-use link and it has been completed.
+              </p>
+            </>
+          ) : link.status === "expired" ? (
+            <>
+              <Clock className="mx-auto h-10 w-10 text-amber-400" aria-hidden />
+              <h1 className="text-xl font-semibold text-zinc-100">This payment link has expired</h1>
+              <p className="text-sm text-zinc-400">
+                Ask {link.merchant_display_name} for a fresh payment link to continue.
+              </p>
+            </>
+          ) : (
+            <>
+              <AlertTriangle className="mx-auto h-10 w-10 text-zinc-400" aria-hidden />
+              <h1 className="text-xl font-semibold text-zinc-100">This payment link is currently unavailable</h1>
+              <p className="text-sm text-zinc-400">
+                {link.merchant_display_name} has paused this checkout link.
+              </p>
+            </>
+          )}
+        </div>
+      ) : (
+        <div className="card space-y-6 p-5 sm:p-6">
+          <header className="space-y-1.5 border-b border-zinc-800 pb-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-medium uppercase tracking-wider text-teal-400" data-testid="pay-merchant-name">
+                {link.merchant_display_name}
+              </p>
+              <span className="rounded-full border border-zinc-800 bg-zinc-900 px-2.5 py-0.5 text-[11px] text-zinc-400">
+                {link.reusable ? "Reusable link" : "Single-use link"}
+              </span>
+            </div>
+            <h1 className="text-xl font-semibold text-zinc-100" data-testid="pay-link-title">
+              {link.title}
+            </h1>
+            {link.description ? <p className="text-sm text-zinc-400">{link.description}</p> : null}
+          </header>
+
+          {sessionOpenConflict && !session ? (
+            <div className="space-y-3 text-center" role="status" data-testid="pay-link-session-open">
+              <Clock className="mx-auto h-10 w-10 text-amber-400" aria-hidden />
+              <h2 className="text-xl font-semibold text-zinc-100">Another checkout is already in progress for this link</h2>
+              <p className="text-sm text-zinc-400">
+                This is a single-use link, and another checkout for it is still open. If that checkout is yours, return to
+                the tab or device where you started it. Otherwise, wait for it to finish or expire, then check again. If you
+                already sent a payment, it will still be matched to the checkout it was sent for.
+              </p>
+              <button
+                type="button"
+                className="btn-primary w-full justify-center"
+                disabled={creatingSession}
+                onClick={() =>
+                  void startSession(lastSessionBody.current.fiatAmount, lastSessionBody.current.refundAddr)
+                }
+                data-testid="session-open-check-again-btn"
+              >
+                <RefreshCw className={"h-4 w-4 " + (creatingSession ? "animate-spin" : "")} aria-hidden />
+                {creatingSession ? "Checking…" : "Check again"}
+              </button>
+            </div>
+          ) : (link.amount_mode === "custom" || link.settlement_asset !== "KAS") && !session ? (
+            <form onSubmit={handlePreSessionSubmit} className="space-y-4" data-testid="custom-amount-form">
+              {link.amount_mode === "fixed" ? (
+                <div className="rounded-xl border border-zinc-800 bg-zinc-950/80 p-4 text-center">
+                  <p className="text-xs uppercase tracking-wider text-zinc-500">Total due</p>
+                  <p className="mt-1 text-3xl font-semibold tracking-tight text-zinc-100">
+                    {formatFiatDisplay(link.fiat_amount, link.fiat_currency)}
+                  </p>
+                </div>
+              ) : (
+                <div>
+                  <label htmlFor="custom-fiat-amount" className="label">
+                    Amount ({link.fiat_currency || "USD"})
+                  </label>
+                  <div className="relative mt-1">
+                    <input
+                      id="custom-fiat-amount"
+                      type="text"
+                      inputMode="decimal"
+                      className="input w-full text-lg font-medium"
+                      placeholder="25.00"
+                      value={customAmount}
+                      onChange={(e) => setCustomAmount(e.target.value)}
+                      data-testid="custom-amount-input"
+                    />
+                  </div>
+                  {link.min_fiat_amount || link.max_fiat_amount ? (
+                    <p className="mt-1.5 text-xs text-zinc-500">
+                      {link.min_fiat_amount ? "Min " + formatFiatDisplay(link.min_fiat_amount, link.fiat_currency) : ""}
+                      {link.min_fiat_amount && link.max_fiat_amount ? " · " : ""}
+                      {link.max_fiat_amount ? "Max " + formatFiatDisplay(link.max_fiat_amount, link.fiat_currency) : ""}
+                    </p>
+                  ) : null}
+                </div>
+              )}
+              {link.settlement_asset !== "KAS" ? (
+                <div>
+                  <label htmlFor="buyer-refund-address" className="label">
+                    Your Kaspa refund address (required)
+                  </label>
+                  <input
+                    id="buyer-refund-address"
+                    type="text"
+                    className="input mt-1 w-full font-mono text-xs"
+                    placeholder={IS_TESTNET ? "kaspatest:..." : "kaspa:..."}
+                    value={buyerRefundAddress}
+                    onChange={(e) => setBuyerRefundAddress(e.target.value)}
+                    data-testid="buyer-refund-address-input"
+                  />
+                  <p className="mt-1 text-xs text-zinc-500">
+                    Required for {link.settlement_asset} checkout. Used only if a refund is needed.
+                  </p>
+                </div>
+              ) : null}
+              {customError ? (
+                <p className="text-sm text-red-400" role="alert" data-testid="custom-amount-error">
+                  {customError}
+                </p>
+              ) : null}
+              <ErrorBanner message={sessionError} />
+              <button
+                type="submit"
+                className="btn-primary w-full justify-center py-3 text-base"
+                disabled={
+                  creatingSession ||
+                  (link.settlement_asset !== "KAS" && !isKaspaPayAddress(buyerRefundAddress.trim()))
+                }
+                data-testid="custom-amount-submit"
+              >
+                {creatingSession ? "Locking exchange rate…" : "Continue to payment"}
+              </button>
+            </form>
+          ) : creatingSession && !session ? (
+            <div className="py-6 text-center">
+              <Spinner label="Locking your exchange rate…" />
+            </div>
+          ) : sessionError && !session ? (
+            <div className="space-y-3">
+              <ErrorBanner message={sessionError} />
+              <button type="button" className="btn-primary w-full justify-center" onClick={() => void startSession()}>
+                Try again
+              </button>
+            </div>
+          ) : session ? (
+            <div className="space-y-5" data-testid="pay-session-active">
+              <div className="rounded-xl border border-zinc-800 bg-zinc-950/80 p-4 text-center">
+                <p className="text-xs uppercase tracking-wider text-zinc-500">Total due</p>
+                <p className="mt-1 text-3xl font-semibold tracking-tight text-zinc-100" data-testid="pay-fiat-total">
+                  {fiatDisplay}
+                </p>
+                {activeKasText ? (
+                  <p className="mt-1 font-mono text-sm text-zinc-400" data-testid="pay-kas-secondary">
+                    {activeKasText} KAS{rateSuffix}
+                  </p>
+                ) : null}
+              </div>
+
+              <StatusStepper state={displayState} />
+
+              {displayState === "ready_to_pay" ? (
+                <div
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-800 bg-zinc-950/60 px-3.5 py-2.5 text-xs"
+                  data-testid="rate-lock-bar"
+                >
+                  <span className="inline-flex items-center gap-1.5 text-zinc-300">
+                    <Clock className="h-3.5 w-3.5 text-teal-400" aria-hidden />
+                    {secondsLeft !== null ? (
+                      <>
+                        Rate locked for{" "}
+                        <strong className="font-mono text-zinc-100" data-testid="rate-countdown">
+                          {formatCountdown(secondsLeft)}
+                        </strong>
+                      </>
+                    ) : (
+                      "Exchange rate locked"
+                    )}
+                  </span>
+                  {!isStablecoinCheckout ? (
+                  <button
+                    type="button"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-xs font-medium text-zinc-200 hover:border-zinc-500 disabled:opacity-50"
+                    onClick={() => void refreshQuote()}
+                    disabled={refreshing}
+                    data-testid="refresh-quote-btn"
+                  >
+                    <RefreshCw className={"h-3.5 w-3.5 " + (refreshing ? "animate-spin" : "")} aria-hidden />
+                    {refreshing ? "Refreshing…" : "Refresh quote"}
+                  </button>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {displayState === "quote_expired" ? (
+                <div
+                  className="space-y-3 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4"
+                  role="alert"
+                  data-testid="state-quote-expired"
+                >
+                  <div className="flex items-start gap-2.5">
+                    <AlertTriangle className="mt-0.5 h-5 w-5 flex-none text-amber-300" aria-hidden />
+                    <div className="min-w-0">
+                      <h2 className="text-sm font-semibold text-amber-200">Quote expired</h2>
+                      <p className="mt-1 text-xs text-amber-100/90">
+                        {isStablecoinCheckout && !link.reusable
+                          ? "The locked exchange rate window ended before payment was received."
+                          : "The locked exchange rate window ended before payment was received. Refresh to lock a new rate and continue."}
+                      </p>
+                    </div>
+                  </div>
+                  {isStablecoinCheckout && !link.reusable ? (
+                    <p className="text-xs text-amber-100/90" data-testid="single-use-quote-expired-note">
+                      This single-use link&apos;s quote has expired and cannot be restarted here. Ask{" "}
+                      {link.merchant_display_name} for a new payment link. If you already sent a payment, wait: it is
+                      still checked automatically and will show here once detected.
+                    </p>
+                  ) : isStablecoinCheckout ? (
+                    <button
+                      type="button"
+                      className="btn-primary w-full justify-center"
+                      onClick={() => {
+                        const prevFiat = session?.amount_usd ? String(session.amount_usd) : undefined;
+                        setSession(null);
+                        setRefreshNotSupported(false);
+                        void startSession(prevFiat, buyerRefundAddress.trim() || undefined);
+                      }}
+                      disabled={creatingSession}
+                      data-testid="start-fresh-quote-btn"
+                    >
+                      Start fresh quote
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn-primary w-full justify-center"
+                      onClick={() => void refreshQuote()}
+                      disabled={refreshing}
+                      data-testid="expired-refresh-btn"
+                    >
+                      <RefreshCw className={"h-4 w-4 " + (refreshing ? "animate-spin" : "")} aria-hidden />
+                      {refreshing ? "Locking fresh rate…" : "Refresh quote"}
+                    </button>
+                  )}
+                </div>
+              ) : null}
+
+              {displayState === "underpaid" ? (
+                <div
+                  className="space-y-2 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4"
+                  role="alert"
+                  data-testid="state-underpaid"
+                >
+                  <div className="flex items-start gap-2.5">
+                    <AlertTriangle className="mt-0.5 h-5 w-5 flex-none text-amber-300" aria-hidden />
+                    <div className="min-w-0">
+                      <h2 className="text-sm font-semibold text-amber-200">Additional amount needed</h2>
+                      <p className="mt-1 text-xs text-amber-100/90">
+                        We received a partial payment. Send the remaining{" "}
+                        <strong className="text-amber-100" data-testid="underpaid-remaining">
+                          {remainingFiatText(session, currency)
+                            ? remainingFiatText(session, currency) + " (" + (activeKasText ?? "—") + " KAS)"
+                            : (activeKasText ?? "—") + " KAS"}
+                        </strong>{" "}
+                        using the updated QR code or wallet button below to complete your order.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              ) : null}
+
+              {displayState === "payment_detected" ? (
+                <div
+                  className="flex items-center gap-3 rounded-xl border border-teal-500/40 bg-teal-500/10 p-4"
+                  data-testid="state-payment-detected"
+                >
+                  <Spinner label="Payment detected — finishing confirmation…" />
+                </div>
+              ) : null}
+
+              {displayState === "confirmed" ? (
+                <div
+                  className="space-y-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-5 text-center"
+                  data-testid="state-confirmed"
+                >
+                  <CheckCircle2 className="mx-auto h-10 w-10 text-emerald-400" aria-hidden />
+                  <h2 className="text-lg font-semibold text-emerald-200">Payment confirmed</h2>
+                  <p className="text-sm text-emerald-100/90">
+                    Your {fiatDisplay} payment to {link.merchant_display_name} is complete.
+                  </p>
+                  {session.txid || session.kas_tx_id ? (
+                    <div className="pt-2">
+                      <CopyButton value={String(session.txid ?? session.kas_tx_id)} label="Copy receipt ID" />
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {(displayState === "ready_to_pay" || displayState === "underpaid") && stableOutputs.length > 0 ? (
+                <div className="space-y-3 rounded-xl border border-zinc-800 bg-zinc-950/60 p-4" data-testid="stablecoin-outputs">
+                  <div>
+                    <h2 className="text-sm font-semibold text-zinc-100">
+                      {stableOutputs.length > 1 ? "Send these two Kaspa payments together" : "Send this Kaspa payment"}
+                    </h2>
+                    <p className="mt-1 text-xs text-zinc-400">
+                      {stableOutputs.length > 1
+                        ? "Pay both amounts in one wallet transaction. Output 1 is the " + link.settlement_asset + " conversion deposit. Output 2 is the KasGate service fee."
+                        : "Output 1 is the " + link.settlement_asset + " conversion deposit."}
+                    </p>
+                  </div>
+                  <ol className="space-y-3">
+                    {stableOutputs.map((output, index) => {
+                      const amount = parseSompiSafe(output.amount_sompi);
+                      const kas = amount !== null ? sompiToKasDecimal(amount) : null;
+                      const label = output.role === "protocol_fee" ? "KasGate service fee" : "Conversion deposit";
+                      return (
+                        <li key={output.role + output.address} className="rounded-lg border border-zinc-800 bg-zinc-900/60 p-3" data-testid={"stablecoin-output-" + (index + 1)}>
+                          <p className="text-xs font-medium uppercase tracking-wider text-teal-300">
+                            Output {index + 1}: {label}
+                          </p>
+                          <p className="mt-2 break-all font-mono text-xs text-zinc-200" data-testid={"stablecoin-output-" + (index + 1) + "-address"}>
+                            {output.address}
+                          </p>
+                          <p className="mt-1 font-mono text-sm text-zinc-100" data-testid={"stablecoin-output-" + (index + 1) + "-amount"}>
+                            {kas ? kas + " KAS" : "—"}
+                          </p>
+                          <div className="mt-2 flex flex-wrap gap-2">
+                            <CopyButton value={output.address} label={"Copy output " + (index + 1) + " address"} />
+                            {kas ? <CopyButton value={kas} label={"Copy output " + (index + 1) + " amount"} /> : null}
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ol>
+                </div>
+              ) : null}
+
+              {(displayState === "ready_to_pay" || displayState === "underpaid") && kaspaUri && stableOutputs.length <= 1 ? (
+                <div className="space-y-4">
+                  <div className="flex flex-col items-center gap-3 rounded-xl border border-zinc-800 bg-zinc-950/60 p-4">
+                    <div className="rounded-xl bg-white p-3 shadow-sm">
+                      <QrCode
+                        value={kaspaUri}
+                        size={208}
+                        label={"Kaspa payment QR code for " + fiatDisplay}
+                        testId="kaspa-uri-qr"
+                      />
+                    </div>
+                    <p className="text-center text-xs text-zinc-400">
+                      Scan with your Kaspa wallet or tap a wallet below to pre-fill the exact amount.
+                    </p>
+                    <div className="flex flex-wrap justify-center gap-2">
+                      <a href={kaspaUri} className="btn-primary text-sm" data-testid="open-kaspa-uri">
+                        <Smartphone className="h-4 w-4" aria-hidden />
+                        Open in Kaspa wallet
+                      </a>
+                      <CopyButton value={depositAddress} label="Copy address" />
+                      {activeKasText ? <CopyButton value={activeKasText} label="Copy KAS amount" /> : null}
+                    </div>
+                  </div>
+
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <h2 className="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wider text-zinc-400">
+                        <Wallet className="h-3.5 w-3.5 text-teal-400" aria-hidden />
+                        Pay with your wallet
+                      </h2>
+                      <CopyButton value={kaspaUri} label="Copy payment link" className="text-xs" />
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-3" data-testid="wallet-targets-grid">
+                      {WALLET_TARGETS.map((wallet) => {
+                        const detected =
+                          (wallet.id === "kasware" && injected.kasware) ||
+                          (wallet.id === "kastle" && injected.kastle);
+                        return (
+                          <button
+                            key={wallet.id}
+                            type="button"
+                            onClick={() => void handleWalletTap(wallet.id)}
+                            disabled={walletBusy !== null}
+                            data-testid={"wallet-btn-" + wallet.id}
+                            className="flex min-h-[54px] flex-col items-start justify-center rounded-xl border border-zinc-800 bg-zinc-950/80 px-3 py-2 text-left transition hover:border-teal-500/60 hover:bg-zinc-900 disabled:opacity-50"
+                          >
+                            <span className="flex w-full items-center justify-between gap-1 text-sm font-medium text-zinc-100">
+                              <span className="truncate">{wallet.name}</span>
+                              <ExternalLink className="h-3 w-3 flex-none text-zinc-500" aria-hidden />
+                            </span>
+                            <span className="mt-0.5 text-[11px] text-zinc-500">
+                              {detected ? "Detected in browser" : wallet.hint}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {walletNotice ? (
+                      <p
+                        className="rounded-lg border border-zinc-800 bg-zinc-900/70 px-3 py-2 text-xs text-zinc-300"
+                        data-testid="wallet-notice"
+                      >
+                        {walletNotice}
+                      </p>
+                    ) : null}
+                  </div>
+                </div>
+              ) : null}
+
+              {refreshNotSupported && !link.reusable ? (
+                <div
+                  className="space-y-2.5 rounded-xl border border-zinc-700 bg-zinc-900/80 p-3.5 text-xs text-zinc-200"
+                  role="status"
+                  data-testid="refresh-not-supported"
+                >
+                  <p>
+                    This stablecoin quote cannot be extended in place, and this single-use link cannot start a new quote
+                    here. Ask {link.merchant_display_name} for a new payment link. If you already sent a payment, wait: it
+                    is still checked automatically.
+                  </p>
+                </div>
+              ) : refreshNotSupported ? (
+                <div
+                  className="space-y-2.5 rounded-xl border border-zinc-700 bg-zinc-900/80 p-3.5 text-xs text-zinc-200"
+                  role="status"
+                  data-testid="refresh-not-supported"
+                >
+                  <p>This stablecoin quote cannot be extended in place. Start a fresh quote to lock a new exchange rate.</p>
+                  <button
+                    type="button"
+                    className="btn-secondary text-xs"
+                    onClick={() => {
+                      const prevFiat = session?.amount_usd ? String(session.amount_usd) : undefined;
+                      setSession(null);
+                      setRefreshNotSupported(false);
+                      void startSession(prevFiat, buyerRefundAddress.trim() || undefined);
+                    }}
+                    data-testid="start-fresh-quote-btn"
+                  >
+                    Start fresh quote
+                  </button>
+                </div>
+              ) : null}
+              <ErrorBanner message={sessionError} />
+            </div>
+          ) : null}
+        </div>
+      )}
+    </div>
+  );
+}

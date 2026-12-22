@@ -1,10 +1,11 @@
 "use client";
 
 import { Download } from "lucide-react";
+import { useState } from "react";
 import { apiFetch } from "@/lib/api-client";
 import { collectPages, EXPORT_PAGE_SIZE } from "@/lib/export-paging";
 import { PAY_ORDER_EXPORT_COLUMNS, payOrderExportRows, SETTLEMENT_EXPORT_COLUMNS, settlementExportRows } from "@/lib/csv-export";
-import type { PayOrdersPage } from "@/lib/pay-ops";
+import { dayToIso, EXPORT_ASSETS, type ExportAsset, type PayOrdersPage } from "@/lib/pay-ops";
 import { isValidRange, rangeToQuery, type DateRange } from "@/lib/range";
 import { TAX_CSV_COLUMNS, type EndpointRead, type SettlementRead } from "@/lib/types";
 import { ExportButtons, type ExportResult } from "./export-buttons";
@@ -43,9 +44,67 @@ async function loadPayOrders(range: DateRange): Promise<ExportResult> {
   return { rows: payOrderExportRows(page.rows), truncated: page.truncated };
 }
 
+const PAY_EXPORT_TRUNCATED_WARNING = "Export limited to 10,000 rows — narrow the date range or settlement asset filter for complete records.";
+
 export function TaxExport({ range, onRangeChange, endpoints = [] }: { range: DateRange; onRangeChange: (next: DateRange) => void; endpoints?: readonly EndpointRead[] }) {
   const valid = isValidRange(range);
   const href = "/api/tax-report?" + rangeToQuery(range);
+  const [asset, setAsset] = useState<ExportAsset>("ALL");
+  const [payBusy, setPayBusy] = useState<"csv" | "json" | null>(null);
+  const [payTruncated, setPayTruncated] = useState(false);
+  const [payError, setPayError] = useState<string | null>(null);
+
+  async function runPayExport(format: "csv" | "json") {
+    if (!valid) return;
+    setPayBusy(format);
+    setPayError(null);
+    try {
+      const qs = new URLSearchParams({ format, asset });
+      const fromIso = dayToIso(range.from);
+      const toIso = dayToIso(range.to, true);
+      if (fromIso) qs.set("from", fromIso);
+      if (toIso) qs.set("to", toIso);
+      const res = await fetch("/api/pay/export?" + qs.toString(), { credentials: "same-origin", cache: "no-store" });
+      if (!res.ok) {
+        let message = "Export failed (HTTP " + res.status + ").";
+        try {
+          const parsed = JSON.parse(await res.text()) as { error?: unknown };
+          if (typeof parsed.error === "string") message = parsed.error;
+        } catch {
+          /* keep generic */
+        }
+        setPayError(message);
+        return;
+      }
+      const blob = await res.blob();
+      let truncated = res.headers.get("x-kasgate-export-truncated") === "true";
+      if (format === "json") {
+        try {
+          const parsed = JSON.parse(await blob.text()) as { truncated?: unknown };
+          if (parsed && typeof parsed === "object" && parsed.truncated === true) truncated = true;
+        } catch {
+          /* header decides */
+        }
+      }
+      setPayTruncated(truncated);
+      const disp = res.headers.get("content-disposition");
+      const m = disp ? /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(disp) : null;
+      const name = (m?.[1] ? m[1].replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 120) : "") || "kasgate-pay-orders." + format;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = name;
+      a.rel = "noopener";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch {
+      setPayError("Network error — check your connection and try again.");
+    } finally {
+      setPayBusy(null);
+    }
+  }
 
   return (
     <section className="card p-5" aria-labelledby="range-heading">
@@ -91,6 +150,55 @@ export function TaxExport({ range, onRangeChange, endpoints = [] }: { range: Dat
           <p className="text-sm text-zinc-200">KasGate Pay orders & receipts</p>
           <p className="mb-2 text-xs text-zinc-500">Checkouts in the period with fees, net settlement, txids and receipt ids.</p>
           <ExportButtons kind="pay-orders" columns={PAY_ORDER_EXPORT_COLUMNS} load={() => loadPayOrders(range)} disabled={!valid} />
+          <div className="mt-3 flex flex-wrap items-end gap-2" data-testid="tax-pay-export">
+            <div>
+              <label htmlFor="tax-pay-asset" className="label">
+                Settlement asset
+              </label>
+              <select
+                id="tax-pay-asset"
+                className="input"
+                value={asset}
+                onChange={(e) => setAsset(e.target.value as ExportAsset)}
+                data-testid="tax-pay-asset"
+              >
+                {EXPORT_ASSETS.map((item) => (
+                  <option key={item} value={item}>
+                    {item}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={!valid || payBusy !== null}
+              onClick={() => void runPayExport("csv")}
+              data-testid="tax-pay-export-csv"
+            >
+              <Download className="h-4 w-4" aria-hidden />
+              {payBusy === "csv" ? "Preparing…" : "Bookkeeping CSV"}
+            </button>
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={!valid || payBusy !== null}
+              onClick={() => void runPayExport("json")}
+              data-testid="tax-pay-export-json"
+            >
+              {payBusy === "json" ? "Preparing…" : "Bookkeeping JSON"}
+            </button>
+          </div>
+          {payTruncated ? (
+            <p className="mt-2 text-xs text-amber-300" role="status" data-testid="tax-pay-export-truncated">
+              {PAY_EXPORT_TRUNCATED_WARNING}
+            </p>
+          ) : null}
+          {payError ? (
+            <p className="mt-2 text-xs text-red-400" role="alert">
+              {payError}
+            </p>
+          ) : null}
         </div>
       </div>
       <p className="mt-3 text-[11px] text-zinc-600">Built in your browser. CSV follows RFC 4180; cells that start with =, +, -, @, |, their full-width forms, or leading whitespace or control characters before them are prefixed with &apos; so spreadsheets never run them as formulas.</p>

@@ -1021,7 +1021,7 @@ test("apps/web: no Kaspa checkout QR is drawn from a ?amount= payment URI", () =
     }
   };
   for (const r of roots) walk(r);
-  assert.deepEqual(qrUsers.sort(), ["components/pay-ops-panel.tsx"]);
+  assert.deepEqual(qrUsers.sort(), ["components/pay-ops-panel.tsx", "components/pay-v2-checkout.tsx"]);
 });
 
 // ---------------------------------------------------------------- instant "Payment received on Kaspa" (1-output USDC checkout)

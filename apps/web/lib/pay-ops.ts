@@ -25,6 +25,8 @@ export const ORDERS_DEFAULT_LIMIT = 50;
 export const ORDERS_MAX_LIMIT = 200;
 export const EXPORT_FORMATS = ["csv", "json"] as const;
 export type ExportFormat = (typeof EXPORT_FORMATS)[number];
+export const EXPORT_ASSETS = ["ALL", "KAS", "USDC", "USDT"] as const;
+export type ExportAsset = (typeof EXPORT_ASSETS)[number];
 
 /** A refund attached to an order (GET /v1/pay/orders/{session_id} refunds[]). */
 export interface PayRefund {
@@ -292,6 +294,23 @@ export function checkExportQuery(params: URLSearchParams): Check<{ format: Expor
     if (!isValidOrderRef(orderId)) return fail("order_id: 1-128 characters of A-Z, a-z, 0-9, _ . : # / -.");
     query.order_id = orderId;
   }
+  const assetRaw = params.get("asset");
+  if (assetRaw !== null && assetRaw !== "") {
+    const asset = assetRaw.trim().toUpperCase();
+    if (!(EXPORT_ASSETS as readonly string[]).includes(asset)) {
+      return fail("asset: one of " + EXPORT_ASSETS.join(", ") + ".");
+    }
+    query.asset = asset;
+  }
+  for (const key of ["from", "to"] as const) {
+    const value = params.get(key);
+    if (value === null || value === "") continue;
+    if (!isValidTimestampParam(value)) return fail(key + ": unix seconds, YYYY-MM-DD or an ISO 8601 timestamp.");
+    query[key] = toIsoTimestamp(value, key === "to");
+  }
+  if (query.from && query.to && Date.parse(query.from) > Date.parse(query.to)) {
+    return fail("from must not be after to.");
+  }
   const rangeError = checkRange(params, query);
   if (rangeError) return fail(rangeError);
   return ok({ format, path: format === "csv" ? "/v1/pay/export.csv" : "/v1/pay/export.json", query });
@@ -304,11 +323,12 @@ export function exportFileName(format: ExportFormat, query: QueryRecord, now: Da
     const d = new Date(tsMillis(v));
     return Number.isNaN(d.getTime()) ? "" : d.toISOString().slice(0, 10);
   };
-  const from = label(query.from_ts);
-  const to = label(query.to_ts);
+  const from = label(query.from ?? query.from_ts);
+  const to = label(query.to ?? query.to_ts);
   const range = from || to ? (from || "start") + "_" + (to || "now") : "all_" + now.toISOString().slice(0, 10);
   const status = query.status ? "_" + query.status : "";
-  return "kasgate-pay-orders_" + range + status + "." + format;
+  const asset = query.asset && query.asset !== "ALL" ? "_" + query.asset.toLowerCase() : "";
+  return "kasgate-pay-orders_" + range + status + asset + "." + format;
 }
 
 export function sessionPath(sessionId: string): string {
