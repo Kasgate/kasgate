@@ -12,8 +12,8 @@ import {
   WALLET_TARGETS,
 } from "./kaspa-uri.ts";
 
-const MAINNET_ADDR = "kaspa:qyp4p2l4w3e8v6x2c5m8n7b4v2c1x3z5a7s9d0f2g4h6j8k1l3m5n7p9q2r4s";
-const TESTNET_ADDR = "kaspatest:qyp4p2l4w3e8v6x2c5m8n7b4v2c1x3z5a7s9d0f2g4h6j8k1l3m5n7p9q2r4s";
+const MAINNET_ADDR = "kaspa:qypmlhndw5zfe4g2zt4wzfpumn3h6shcf0g6fhjcajnl78s4f7jwczsejhn4fjr";
+const TESTNET_ADDR = "kaspatest:qr22vwxf6g3v4mfqy0xql3urrls2f8u6hw7x09x34q4ncsvvzxqh6r4nv4tp5";
 
 test("normalizeKaspaAddress enforces exact HRP and rejects double-prefixing", () => {
   assert.equal(normalizeKaspaAddress("  " + MAINNET_ADDR.toUpperCase() + "  ", "kaspa:mainnet"), MAINNET_ADDR);
@@ -101,4 +101,16 @@ test("WALLET_TARGETS includes all 6 required wallets and deep-link validator fai
     kasware: true,
     kastle: true,
   });
+});
+
+test("normalizeKaspaAddress rejects a corrupted bech32 checksum", () => {
+  const badMain = MAINNET_ADDR.slice(0, -1) + (MAINNET_ADDR.endsWith("q") ? "p" : "q");
+  const badTest = TESTNET_ADDR.slice(0, -1) + (TESTNET_ADDR.endsWith("q") ? "p" : "q");
+  assert.notEqual(badMain, MAINNET_ADDR);
+  assert.throws(() => normalizeKaspaAddress(badMain, "kaspa:mainnet"), /checksum/);
+  assert.throws(() => normalizeKaspaAddress(badTest, "kaspa:testnet-10"), /checksum/);
+  assert.throws(
+    () => buildCanonicalKaspaUri({ address: badTest, amountSompi: 100_000_000n, network: "kaspa:testnet-10" }),
+    /checksum/,
+  );
 });

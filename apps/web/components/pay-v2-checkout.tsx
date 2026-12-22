@@ -1,13 +1,12 @@
 "use client";
 
 import { AlertTriangle, CheckCircle2, Clock, ExternalLink, RefreshCw, ShieldCheck, Smartphone, Wallet } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { IS_TESTNET, KASPA_NETWORK } from "@/lib/config";
 import { isKaspaPayAddress } from "@/lib/kasgate-pay";
 import {
   buildCanonicalKaspaUri,
   detectInjectedWallets,
-  kasDecimalToSompi,
   payWithWalletTarget,
   sompiToKasDecimal,
   WALLET_TARGETS,
@@ -45,17 +44,33 @@ function parseSompiSafe(raw: string | number | null | undefined): bigint | null 
 }
 
 function sessionRequiredSompi(session: PaySessionV2): bigint | null {
-  const fromSompi = parseSompiSafe(session.amount_sompi ?? session.total_sompi);
-  if (fromSompi !== null) return fromSompi;
-  const kasStr = session.kas_amount ?? session.total_kas;
-  if (kasStr !== null && kasStr !== undefined && String(kasStr).trim() !== "") {
-    try {
-      return kasDecimalToSompi(String(kasStr));
-    } catch {
-      return null;
-    }
-  }
+  const quoted = parseSompiSafe(session.quoted_sompi);
+  if (quoted !== null) return quoted;
+  const stableTotal = parseSompiSafe(session.stablecoin_settlement?.total_buyer_sompi);
+  if (stableTotal !== null) return stableTotal;
   return null;
+}
+
+function mergeSession(prev: PaySessionV2 | null, next: PaySessionV2): PaySessionV2 {
+  if (!prev || prev.session_id !== next.session_id) return next;
+  const merged: PaySessionV2 = { ...prev, ...next };
+  // A poll that omits the locked quote must not wipe the amount the QR and wallet buttons use.
+  if ((next.quoted_sompi === undefined || next.quoted_sompi === null) && prev.quoted_sompi != null) {
+    merged.quoted_sompi = prev.quoted_sompi;
+  }
+  if ((next.stablecoin_settlement === undefined || next.stablecoin_settlement === null) && prev.stablecoin_settlement) {
+    merged.stablecoin_settlement = prev.stablecoin_settlement;
+  }
+  if ((next.amount_usd === undefined || next.amount_usd === null || next.amount_usd === "") && prev.amount_usd != null) {
+    merged.amount_usd = prev.amount_usd;
+  }
+  return merged;
+}
+
+function stablecoinOutputs(session: PaySessionV2 | null): { role: string; address: string; amount_sompi: string | number }[] {
+  const outputs = session?.stablecoin_settlement?.outputs;
+  if (!Array.isArray(outputs)) return [];
+  return outputs.filter((item) => item && typeof item.address === "string" && item.address.length > 0);
 }
 
 function remainingFiatText(session: PaySessionV2, currency: string): string | null {
@@ -139,6 +154,7 @@ export function PayLinkCheckout({ slug }: { slug: string }) {
   const [walletBusy, setWalletBusy] = useState<WalletTargetId | null>(null);
   const [injected, setInjected] = useState<{ kasware: boolean; kastle: boolean }>({ kasware: false, kastle: false });
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const quoteEpoch = useRef(0);
 
   useEffect(() => {
     setInjected(detectInjectedWallets());
@@ -186,7 +202,6 @@ export function PayLinkCheckout({ slug }: { slug: string }) {
       try {
         const body: Record<string, string> = {};
         if (fiatAmount) body.fiat_amount = fiatAmount;
-        if (link.settlement_asset) body.settlement_asset = link.settlement_asset;
         if (refundAddr && refundAddr.trim()) body.buyer_refund_address = refundAddr.trim();
         const res = await fetch("/api/pay/links/public/" + encodeURIComponent(link.slug) + "/sessions", {
           method: "POST",
@@ -196,6 +211,12 @@ export function PayLinkCheckout({ slug }: { slug: string }) {
         });
         const data = (await res.json().catch(() => null)) as (PaySessionV2 & { error?: string; code?: string }) | null;
         if (!res.ok || !data || !data.session_id) {
+          if (res.status === 410) {
+            const code = String(data?.code ?? "").toLowerCase();
+            const closed = code === "pay_link_expired" ? "expired" : "inactive";
+            setLink((prev) => (prev ? { ...prev, status: closed } : prev));
+            return;
+          }
           if (res.status === 409) {
             const code = String(data?.code ?? "").toLowerCase();
             const msg = String(data?.error ?? "").toLowerCase();
@@ -211,6 +232,7 @@ export function PayLinkCheckout({ slug }: { slug: string }) {
           setSessionError(data?.error ?? "Could not create a payment quote. Please try again.");
           return;
         }
+        quoteEpoch.current += 1;
         setSession(data);
         setNowMs(Date.now());
       } catch {
@@ -249,21 +271,22 @@ export function PayLinkCheckout({ slug }: { slug: string }) {
 
   useEffect(() => {
     if (!session?.session_id) return;
-    if (displayState === "confirmed" || displayState === "quote_expired") return;
+    if (displayState === "confirmed" || displayState === "failed" || displayState === "refunded") return;
     let cancelled = false;
     const poll = window.setInterval(async () => {
       try {
+        const epoch = quoteEpoch.current;
         const res = await fetch("/api/pay/sessions/" + encodeURIComponent(session.session_id), { cache: "no-store" });
         if (!res.ok || cancelled) return;
         const updated = (await res.json().catch(() => null)) as PaySessionV2 | null;
-        if (!cancelled && updated && updated.session_id) {
-          setSession((prev) => ({ ...(prev ?? {}), ...updated }));
+        if (!cancelled && updated && updated.session_id && epoch === quoteEpoch.current) {
+          setSession((prev) => mergeSession(prev, updated));
           setNowMs(Date.now());
         }
       } catch {
         /* retry on next interval */
       }
-    }, 4000);
+    }, displayState === "quote_expired" ? 12000 : 4000);
     return () => {
       cancelled = true;
       window.clearInterval(poll);
@@ -292,7 +315,8 @@ export function PayLinkCheckout({ slug }: { slug: string }) {
         return;
       }
       setRefreshNotSupported(false);
-      setSession((prev) => ({ ...(prev ?? {}), ...data }));
+      quoteEpoch.current += 1;
+      setSession((prev) => mergeSession(prev, data));
       setNowMs(Date.now());
     } catch {
       setSessionError("Network error while refreshing quote. Please try again.");
@@ -325,22 +349,34 @@ export function PayLinkCheckout({ slug }: { slug: string }) {
       formattedAmount = num.toFixed(2);
     }
     const trimmedRefund = buyerRefundAddress.trim();
-    if (link.settlement_asset !== "KAS" && trimmedRefund && !isKaspaPayAddress(trimmedRefund)) {
-      setCustomError("Enter a valid Kaspa refund address (" + (IS_TESTNET ? "kaspatest:..." : "kaspa:...") + "), or leave it blank.");
-      return;
+    if (link.settlement_asset !== "KAS") {
+      if (!trimmedRefund) {
+        setCustomError("Enter your Kaspa refund address (" + (IS_TESTNET ? "kaspatest:..." : "kaspa:...") + ") to continue.");
+        return;
+      }
+      if (!isKaspaPayAddress(trimmedRefund)) {
+        setCustomError("Enter a valid Kaspa refund address (" + (IS_TESTNET ? "kaspatest:..." : "kaspa:...") + ").");
+        return;
+      }
     }
     setCustomError(null);
     void startSession(formattedAmount, trimmedRefund || undefined);
   }
 
   const currency = session?.fiat_currency ?? link?.fiat_currency ?? "USD";
-  const fiatDisplay = formatFiatDisplay(session?.fiat_amount ?? session?.amount_usd ?? link?.fiat_amount, currency);
-  const depositAddress = session?.deposit_address ?? session?.address ?? "";
+  const fiatDisplay = formatFiatDisplay(session?.amount_usd ?? link?.fiat_amount, currency);
+  const stableOutputs = stablecoinOutputs(session);
+  const isStablecoinCheckout = Boolean(session?.stablecoin_settlement) || (link?.settlement_asset ?? "KAS") !== "KAS";
+  const depositAddress =
+    session?.stablecoin_settlement?.deposit_address ||
+    stableOutputs.find((item) => item.role === "swap_deposit")?.address ||
+    session?.deposit_address ||
+    "";
 
   const underpaidSompi = parseSompiSafe(session?.underpaid_sompi);
   const fullSompi = session ? sessionRequiredSompi(session) : null;
   const activeSompi = displayState === "underpaid" && underpaidSompi !== null ? underpaidSompi : fullSompi;
-  const activeKasText = activeSompi !== null ? sompiToKasDecimal(activeSompi) : (session?.kas_amount ? String(session.kas_amount) : null);
+  const activeKasText = activeSompi !== null ? sompiToKasDecimal(activeSompi) : null;
 
   const kaspaUri = useMemo(() => {
     if (!depositAddress || activeSompi === null) return null;
@@ -357,7 +393,7 @@ export function PayLinkCheckout({ slug }: { slug: string }) {
     }
   }, [depositAddress, activeSompi, session?.memo, session?.intent_id, session?.session_id, link?.merchant_display_name, link?.title]);
 
-  const expiresAtIso = session?.expires_at ?? session?.rate_locked_until ?? null;
+  const expiresAtIso = session?.rate_expires_at ?? session?.stablecoin_settlement?.quote_expires_at ?? session?.expires_at ?? null;
   const secondsLeft = useMemo(() => {
     if (!expiresAtIso) return null;
     const ms = Date.parse(expiresAtIso);
@@ -496,7 +532,7 @@ export function PayLinkCheckout({ slug }: { slug: string }) {
               {link.settlement_asset !== "KAS" ? (
                 <div>
                   <label htmlFor="buyer-refund-address" className="label">
-                    Kaspa refund address (optional)
+                    Your Kaspa refund address (required)
                   </label>
                   <input
                     id="buyer-refund-address"
@@ -508,7 +544,7 @@ export function PayLinkCheckout({ slug }: { slug: string }) {
                     data-testid="buyer-refund-address-input"
                   />
                   <p className="mt-1 text-xs text-zinc-500">
-                    Used only if a refund is needed during {link.settlement_asset} settlement.
+                    Required for {link.settlement_asset} checkout. Used only if a refund is needed.
                   </p>
                 </div>
               ) : null}
@@ -521,7 +557,10 @@ export function PayLinkCheckout({ slug }: { slug: string }) {
               <button
                 type="submit"
                 className="btn-primary w-full justify-center py-3 text-base"
-                disabled={creatingSession}
+                disabled={
+                  creatingSession ||
+                  (link.settlement_asset !== "KAS" && !isKaspaPayAddress(buyerRefundAddress.trim()))
+                }
                 data-testid="custom-amount-submit"
               >
                 {creatingSession ? "Locking exchange rate…" : "Continue to payment"}
@@ -572,6 +611,7 @@ export function PayLinkCheckout({ slug }: { slug: string }) {
                       "Exchange rate locked"
                     )}
                   </span>
+                  {!isStablecoinCheckout ? (
                   <button
                     type="button"
                     className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-xs font-medium text-zinc-200 hover:border-zinc-500 disabled:opacity-50"
@@ -582,6 +622,7 @@ export function PayLinkCheckout({ slug }: { slug: string }) {
                     <RefreshCw className={"h-3.5 w-3.5 " + (refreshing ? "animate-spin" : "")} aria-hidden />
                     {refreshing ? "Refreshing…" : "Refresh quote"}
                   </button>
+                  ) : null}
                 </div>
               ) : null}
 
@@ -600,16 +641,33 @@ export function PayLinkCheckout({ slug }: { slug: string }) {
                       </p>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    className="btn-primary w-full justify-center"
-                    onClick={() => void refreshQuote()}
-                    disabled={refreshing}
-                    data-testid="expired-refresh-btn"
-                  >
-                    <RefreshCw className={"h-4 w-4 " + (refreshing ? "animate-spin" : "")} aria-hidden />
-                    {refreshing ? "Locking fresh rate…" : "Refresh quote"}
-                  </button>
+                  {isStablecoinCheckout ? (
+                    <button
+                      type="button"
+                      className="btn-primary w-full justify-center"
+                      onClick={() => {
+                        const prevFiat = session?.amount_usd ? String(session.amount_usd) : undefined;
+                        setSession(null);
+                        setRefreshNotSupported(false);
+                        void startSession(prevFiat, buyerRefundAddress.trim() || undefined);
+                      }}
+                      disabled={creatingSession}
+                      data-testid="start-fresh-quote-btn"
+                    >
+                      Start fresh quote
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn-primary w-full justify-center"
+                      onClick={() => void refreshQuote()}
+                      disabled={refreshing}
+                      data-testid="expired-refresh-btn"
+                    >
+                      <RefreshCw className={"h-4 w-4 " + (refreshing ? "animate-spin" : "")} aria-hidden />
+                      {refreshing ? "Locking fresh rate…" : "Refresh quote"}
+                    </button>
+                  )}
                 </div>
               ) : null}
 
@@ -664,7 +722,46 @@ export function PayLinkCheckout({ slug }: { slug: string }) {
                 </div>
               ) : null}
 
-              {(displayState === "ready_to_pay" || displayState === "underpaid") && kaspaUri ? (
+              {(displayState === "ready_to_pay" || displayState === "underpaid") && stableOutputs.length > 0 ? (
+                <div className="space-y-3 rounded-xl border border-zinc-800 bg-zinc-950/60 p-4" data-testid="stablecoin-outputs">
+                  <div>
+                    <h2 className="text-sm font-semibold text-zinc-100">
+                      {stableOutputs.length > 1 ? "Send these two Kaspa payments together" : "Send this Kaspa payment"}
+                    </h2>
+                    <p className="mt-1 text-xs text-zinc-400">
+                      {stableOutputs.length > 1
+                        ? "Pay both amounts in one wallet transaction. Output 1 is the " + link.settlement_asset + " conversion deposit. Output 2 is the KasGate service fee."
+                        : "Output 1 is the " + link.settlement_asset + " conversion deposit."}
+                    </p>
+                  </div>
+                  <ol className="space-y-3">
+                    {stableOutputs.map((output, index) => {
+                      const amount = parseSompiSafe(output.amount_sompi);
+                      const kas = amount !== null ? sompiToKasDecimal(amount) : null;
+                      const label = output.role === "protocol_fee" ? "KasGate service fee" : "Conversion deposit";
+                      return (
+                        <li key={output.role + output.address} className="rounded-lg border border-zinc-800 bg-zinc-900/60 p-3" data-testid={"stablecoin-output-" + (index + 1)}>
+                          <p className="text-xs font-medium uppercase tracking-wider text-teal-300">
+                            Output {index + 1}: {label}
+                          </p>
+                          <p className="mt-2 break-all font-mono text-xs text-zinc-200" data-testid={"stablecoin-output-" + (index + 1) + "-address"}>
+                            {output.address}
+                          </p>
+                          <p className="mt-1 font-mono text-sm text-zinc-100" data-testid={"stablecoin-output-" + (index + 1) + "-amount"}>
+                            {kas ? kas + " KAS" : "—"}
+                          </p>
+                          <div className="mt-2 flex flex-wrap gap-2">
+                            <CopyButton value={output.address} label={"Copy output " + (index + 1) + " address"} />
+                            {kas ? <CopyButton value={kas} label={"Copy output " + (index + 1) + " amount"} /> : null}
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ol>
+                </div>
+              ) : null}
+
+              {(displayState === "ready_to_pay" || displayState === "underpaid") && kaspaUri && stableOutputs.length <= 1 ? (
                 <div className="space-y-4">
                   <div className="flex flex-col items-center gap-3 rounded-xl border border-zinc-800 bg-zinc-950/60 p-4">
                     <div className="rounded-xl bg-white p-3 shadow-sm">
@@ -744,7 +841,7 @@ export function PayLinkCheckout({ slug }: { slug: string }) {
                     type="button"
                     className="btn-secondary text-xs"
                     onClick={() => {
-                      const prevFiat = session?.fiat_amount ? String(session.fiat_amount) : undefined;
+                      const prevFiat = session?.amount_usd ? String(session.amount_usd) : undefined;
                       setSession(null);
                       setRefreshNotSupported(false);
                       void startSession(prevFiat, buyerRefundAddress.trim() || undefined);

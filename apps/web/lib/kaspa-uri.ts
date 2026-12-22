@@ -1,4 +1,5 @@
 import { KASPA_NETWORK, MAX_SOMPI, SOMPI_PER_KAS } from "./config";
+import { isKaspaPayAddress } from "./kasgate-pay";
 import { getKasware, isWalletRejection, txIdFromSendResult, walletErrorText } from "./kasware";
 import type { KaspaNetwork } from "./types";
 
@@ -37,8 +38,8 @@ export function normalizeKaspaAddress(address: string, network: KaspaNetwork = K
     throw new Error(`Kaspa address must start with ${expectedHrp} for ${network}.`);
   }
   const re = network === "kaspa:mainnet" ? MAINNET_ADDR_RE : TESTNET_ADDR_RE;
-  if (!re.test(trimmed)) {
-    throw new Error("Invalid Kaspa address format.");
+  if (!re.test(trimmed) || !isKaspaPayAddress(trimmed, network)) {
+    throw new Error("Invalid Kaspa address format or checksum.");
   }
   return trimmed;
 }

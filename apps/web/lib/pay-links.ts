@@ -15,15 +15,14 @@ export type PaymentLinkStatus = (typeof PAYMENT_LINK_STATUSES)[number];
 export const PAYMENT_LINK_ASSETS = ["KAS", "USDC", "USDT"] as const;
 export type PaymentLinkSettlementAsset = (typeof PAYMENT_LINK_ASSETS)[number];
 
-export const EXPORT_ASSETS = ["ALL", "KAS", "USDC", "USDT"] as const;
-export type ExportAsset = (typeof EXPORT_ASSETS)[number];
-
 export const PAY_DISPLAY_STATES = [
   "ready_to_pay",
   "payment_detected",
   "confirmed",
   "quote_expired",
   "underpaid",
+  "failed",
+  "refunded",
 ] as const;
 export type PayDisplayState = (typeof PAY_DISPLAY_STATES)[number];
 
@@ -45,10 +44,11 @@ export interface PublicPaymentLink {
 }
 
 export interface MerchantPaymentLink extends PublicPaymentLink {
+  url?: string;
+  is_active?: boolean;
+  completed_at?: string | null;
   created_at?: string | null;
   updated_at?: string | null;
-  session_count?: number;
-  paid_count?: number;
 }
 
 export interface PaySessionV2 {
@@ -56,13 +56,10 @@ export interface PaySessionV2 {
   status?: string;
   display_state?: PayDisplayState;
   deposit_address?: string;
-  address?: string;
-  kas_amount?: string | number | null;
-  total_kas?: string | number | null;
-  amount_sompi?: string | number | null;
-  total_sompi?: string | number | null;
-  fiat_amount?: string | number | null;
+  quoted_sompi?: string | number | null;
   amount_usd?: string | number | null;
+  rate_expires_at?: string | null;
+  stablecoin_settlement?: StablecoinCheckoutBlock | null;
   fiat_currency?: string | null;
   kas_usd_rate?: string | number | null;
   rate_usd_per_kas?: string | number | null;
@@ -78,6 +75,27 @@ export interface PaySessionV2 {
   settlement_asset?: string | null;
   merchant_display_name?: string | null;
   title?: string | null;
+  [key: string]: unknown;
+}
+
+export interface StablecoinCheckoutOutput {
+  role: "swap_deposit" | "protocol_fee" | string;
+  address: string;
+  amount_sompi: string | number;
+}
+
+export interface StablecoinCheckoutBlock {
+  settlement_id?: string;
+  rail?: string;
+  status?: string;
+  deposit_address?: string;
+  swap_input_sompi?: string | number | null;
+  treasury_address?: string;
+  protocol_fee_sompi?: string | number | null;
+  total_buyer_sompi?: string | number | null;
+  outputs?: StablecoinCheckoutOutput[];
+  buyer_refund_address?: string;
+  quote_expires_at?: string;
   [key: string]: unknown;
 }
 
@@ -98,7 +116,7 @@ export interface CreatePaymentLinkInput {
 export interface UpdatePaymentLinkInput {
   title?: string;
   description?: string | null;
-  status?: "active" | "inactive";
+  is_active?: boolean;
   reusable?: boolean;
   expires_at?: string | null;
   fiat_amount?: string | null;
@@ -109,13 +127,12 @@ export interface UpdatePaymentLinkInput {
 
 export interface CreatePublicLinkSessionInput {
   fiat_amount?: string;
-  settlement_asset?: PaymentLinkSettlementAsset;
   buyer_refund_address?: string;
 }
 
 const LINK_ID_RE = /^[A-Za-z0-9_-]{3,64}$/;
-const LINK_SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{1,63}$/;
-const FIAT_DECIMAL_RE = /^(0|[1-9][0-9]{0,6})(?:.[0-9]{1,2})?$/;
+const LINK_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
+const FIAT_DECIMAL_RE = /^(0|[1-9][0-9]{0,6})(?:\.[0-9]{1,2})?$/;
 const CURRENCY_RE = /^[A-Z]{3}$/;
 const CONTROL_RE = /[\u0000-\u001f\u007f]/;
 
@@ -131,16 +148,19 @@ export function isValidLinkId(value: unknown): value is string {
   return typeof value === "string" && LINK_ID_RE.test(value);
 }
 
+/** Lowercases a payment link slug and returns it only if it matches the gateway slug format. */
+export function normalizeLinkSlug(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const slug = value.trim().toLowerCase();
+  return LINK_SLUG_RE.test(slug) ? slug : null;
+}
+
 export function isValidLinkSlug(value: unknown): value is string {
-  return typeof value === "string" && LINK_SLUG_RE.test(value);
+  return normalizeLinkSlug(value) !== null;
 }
 
 export function isPaymentLinkAsset(value: unknown): value is PaymentLinkSettlementAsset {
   return typeof value === "string" && (PAYMENT_LINK_ASSETS as readonly string[]).includes(value);
-}
-
-export function isExportAsset(value: unknown): value is ExportAsset {
-  return typeof value === "string" && (EXPORT_ASSETS as readonly string[]).includes(value);
 }
 
 export function isPayDisplayState(value: unknown): value is PayDisplayState {
@@ -266,8 +286,9 @@ export function checkCreatePaymentLinkBody(body: unknown): Check<CreatePaymentLi
   }
 
   if (b.slug !== undefined && b.slug !== null && b.slug !== "") {
-    if (!isValidLinkSlug(b.slug)) return fail("slug: 2 to 64 letters, numbers, hyphens, or underscores.");
-    out.slug = b.slug;
+    const normalizedSlug = normalizeLinkSlug(b.slug);
+    if (!normalizedSlug) return fail("slug: 1 to 64 lowercase letters, numbers, or hyphens, not starting or ending with a hyphen.");
+    out.slug = normalizedSlug;
   }
 
   return ok(out);
@@ -276,7 +297,7 @@ export function checkCreatePaymentLinkBody(body: unknown): Check<CreatePaymentLi
 const UPDATE_LINK_KEYS = new Set([
   "title",
   "description",
-  "status",
+  "is_active",
   "reusable",
   "expires_at",
   "fiat_amount",
@@ -314,11 +335,11 @@ export function checkUpdatePaymentLinkBody(body: unknown): Check<UpdatePaymentLi
     }
   }
 
-  if (b.status !== undefined) {
-    if (b.status !== "active" && b.status !== "inactive") {
-      return fail("status: must be active or inactive.");
+  if (b.is_active !== undefined) {
+    if (typeof b.is_active !== "boolean") {
+      return fail("is_active: must be a boolean.");
     }
-    out.status = b.status;
+    out.is_active = b.is_active;
   }
 
   if (b.reusable !== undefined) {
@@ -374,7 +395,7 @@ export function checkUpdatePaymentLinkBody(body: unknown): Check<UpdatePaymentLi
   return ok(out);
 }
 
-const PUBLIC_SESSION_KEYS = new Set(["fiat_amount", "settlement_asset", "buyer_refund_address"]);
+const PUBLIC_SESSION_KEYS = new Set(["fiat_amount", "buyer_refund_address"]);
 
 export function checkCreatePublicLinkSessionBody(body: unknown): Check<CreatePublicLinkSessionInput> {
   if (body === undefined || body === null) return ok({});
@@ -390,12 +411,6 @@ export function checkCreatePublicLinkSessionBody(body: unknown): Check<CreatePub
     const amt = parsePositiveFiat(b.fiat_amount);
     if (!amt) return fail("fiat_amount: enter a positive amount with up to 2 decimal places.");
     out.fiat_amount = amt;
-  }
-  if (b.settlement_asset !== undefined && b.settlement_asset !== null && b.settlement_asset !== "") {
-    if (!isPaymentLinkAsset(b.settlement_asset)) {
-      return fail("settlement_asset: one of KAS, USDC, or USDT.");
-    }
-    out.settlement_asset = b.settlement_asset;
   }
   if (b.buyer_refund_address !== undefined && b.buyer_refund_address !== null && b.buyer_refund_address !== "") {
     if (typeof b.buyer_refund_address !== "string" || !isKaspaPayAddress(b.buyer_refund_address.trim())) {

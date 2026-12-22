@@ -150,6 +150,55 @@ export function TaxExport({ range, onRangeChange, endpoints = [] }: { range: Dat
           <p className="text-sm text-zinc-200">KasGate Pay orders & receipts</p>
           <p className="mb-2 text-xs text-zinc-500">Checkouts in the period with fees, net settlement, txids and receipt ids.</p>
           <ExportButtons kind="pay-orders" columns={PAY_ORDER_EXPORT_COLUMNS} load={() => loadPayOrders(range)} disabled={!valid} />
+          <div className="mt-3 flex flex-wrap items-end gap-2" data-testid="tax-pay-export">
+            <div>
+              <label htmlFor="tax-pay-asset" className="label">
+                Settlement asset
+              </label>
+              <select
+                id="tax-pay-asset"
+                className="input"
+                value={asset}
+                onChange={(e) => setAsset(e.target.value as ExportAsset)}
+                data-testid="tax-pay-asset"
+              >
+                {EXPORT_ASSETS.map((item) => (
+                  <option key={item} value={item}>
+                    {item}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={!valid || payBusy !== null}
+              onClick={() => void runPayExport("csv")}
+              data-testid="tax-pay-export-csv"
+            >
+              <Download className="h-4 w-4" aria-hidden />
+              {payBusy === "csv" ? "Preparing…" : "Bookkeeping CSV"}
+            </button>
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={!valid || payBusy !== null}
+              onClick={() => void runPayExport("json")}
+              data-testid="tax-pay-export-json"
+            >
+              {payBusy === "json" ? "Preparing…" : "Bookkeeping JSON"}
+            </button>
+          </div>
+          {payTruncated ? (
+            <p className="mt-2 text-xs text-amber-300" role="status" data-testid="tax-pay-export-truncated">
+              {PAY_EXPORT_TRUNCATED_WARNING}
+            </p>
+          ) : null}
+          {payError ? (
+            <p className="mt-2 text-xs text-red-400" role="alert">
+              {payError}
+            </p>
+          ) : null}
         </div>
       </div>
       <p className="mt-3 text-[11px] text-zinc-600">Built in your browser. CSV follows RFC 4180; cells that start with =, +, -, @, |, their full-width forms, or leading whitespace or control characters before them are prefixed with &apos; so spreadsheets never run them as formulas.</p>

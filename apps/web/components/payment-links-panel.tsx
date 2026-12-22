@@ -156,16 +156,20 @@ export function PaymentLinksPanel({ reloadKey, onUnauthorized }: { reloadKey: nu
   }
 
   async function handleToggleActive(link: MerchantPaymentLink) {
-    const nextStatus = link.status === "active" ? "inactive" : "active";
+    const nextActive = link.status !== "active";
     setBusyId(link.id);
     setError(null);
     try {
       const updated = await linksFetch<MerchantPaymentLink>("/api/pay/links/" + encodeURIComponent(link.id), {
         method: "PATCH",
-        body: { status: nextStatus },
+        body: { is_active: nextActive },
       });
       setLinks((prev) =>
-        prev.map((item) => (item.id === link.id ? { ...item, ...updated, status: updated?.status ?? nextStatus } : item)),
+        prev.map((item) =>
+          item.id === link.id
+            ? { ...item, ...updated, status: updated?.status ?? (nextActive ? "active" : "inactive") }
+            : item,
+        ),
       );
     } catch (e) {
       if ((e as { status?: number }).status === 401) {

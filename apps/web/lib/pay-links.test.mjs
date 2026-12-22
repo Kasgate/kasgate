@@ -8,6 +8,7 @@ import {
   formatFiatDisplay,
   isValidLinkId,
   isValidLinkSlug,
+  normalizeLinkSlug,
   paymentLinkPublicUrl,
   resolveDisplayState,
 } from "./pay-links.ts";
@@ -22,6 +23,12 @@ test("payment link ID and slug validators reject traversal and invalid character
   assert.equal(isValidLinkSlug("coffee-shop-1"), true);
   assert.equal(isValidLinkSlug("bad/slug"), false);
   assert.equal(isValidLinkSlug(".."), false);
+  assert.equal(isValidLinkSlug("a"), true);
+  assert.equal(normalizeLinkSlug("Coffee-Shop"), "coffee-shop");
+  assert.equal(isValidLinkSlug("coffee_shop"), false);
+  assert.equal(isValidLinkSlug("coffee-"), false);
+  assert.equal(isValidLinkSlug("-coffee"), false);
+  assert.equal(normalizeLinkSlug("bad_slug"), null);
 });
 
 test("checkCreatePaymentLinkBody validates fixed and custom payment links", () => {
@@ -54,6 +61,7 @@ test("checkCreatePaymentLinkBody validates fixed and custom payment links", () =
   }
 
   assert.equal(checkCreatePaymentLinkBody({ title: "Bad", amount_mode: "fixed", fiat_amount: "0" }).ok, false);
+  assert.equal(checkCreatePaymentLinkBody({ title: "Bad decimal", amount_mode: "fixed", fiat_amount: "12a50" }).ok, false);
   assert.equal(
     checkCreatePaymentLinkBody({ title: "Bad range", amount_mode: "custom", min_fiat_amount: "50", max_fiat_amount: "10" }).ok,
     false,
@@ -62,12 +70,17 @@ test("checkCreatePaymentLinkBody validates fixed and custom payment links", () =
 });
 
 test("checkUpdatePaymentLinkBody and checkCreatePublicLinkSessionBody validate strictly", () => {
-  assert.equal(checkUpdatePaymentLinkBody({ status: "inactive" }).ok, true);
+  const paused = checkUpdatePaymentLinkBody({ is_active: false });
+  assert.equal(paused.ok, true);
+  if (paused.ok) assert.deepEqual(paused.value, { is_active: false });
+  assert.equal(checkUpdatePaymentLinkBody({ is_active: true }).ok, true);
+  assert.equal(checkUpdatePaymentLinkBody({ is_active: "false" }).ok, false);
+  assert.equal(checkUpdatePaymentLinkBody({ status: "inactive" }).ok, false);
   assert.equal(checkUpdatePaymentLinkBody({ status: "deleted" }).ok, false);
   assert.equal(checkUpdatePaymentLinkBody({}).ok, false);
 
   assert.equal(checkCreatePublicLinkSessionBody({}).ok, true);
-  const s = checkCreatePublicLinkSessionBody({ fiat_amount: "12.5", settlement_asset: "USDT" });
+  const s = checkCreatePublicLinkSessionBody({ fiat_amount: "12.5" });
   assert.equal(s.ok, true);
   if (s.ok) assert.equal(s.value.fiat_amount, "12.50");
   assert.equal(checkCreatePublicLinkSessionBody({ fiat_amount: "-5" }).ok, false);
@@ -123,15 +136,15 @@ test("proxyPayOpsJson handles GET array, PATCH, DELETE 204, and POST quote refre
   const patchRes = await proxyPayOpsJson("/v1/pay/links/lnk_1", {
     method: "PATCH",
     bearer: "kgs_test",
-    body: { status: "inactive" },
+    body: { is_active: false },
     baseUrl: "http://gateway.local",
     fetchImpl: async (_url, init) => {
       assert.equal(init?.method, "PATCH");
-      return new Response(JSON.stringify({ id: "lnk_1", status: "inactive" }), { status: 200 });
+      return new Response(JSON.stringify({ id: "lnk_1", status: "inactive", is_active: false }), { status: 200 });
     },
   });
   assert.equal(patchRes.status, 200);
-  assert.deepEqual(await patchRes.json(), { id: "lnk_1", status: "inactive" });
+  assert.deepEqual(await patchRes.json(), { id: "lnk_1", status: "inactive", is_active: false });
 
   const delRes = await proxyPayOpsJson("/v1/pay/links/lnk_1", {
     method: "DELETE",
@@ -159,11 +172,12 @@ test("proxyPayOpsJson handles GET array, PATCH, DELETE 204, and POST quote refre
 
 test("checkCreatePublicLinkSessionBody validates optional buyer_refund_address", () => {
   const validAddr = "kaspatest:qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqhqrxplya";
-  const okRes = checkCreatePublicLinkSessionBody({ fiat_amount: "15.00", settlement_asset: "USDC", buyer_refund_address: validAddr });
+  const okRes = checkCreatePublicLinkSessionBody({ fiat_amount: "15.00", buyer_refund_address: validAddr });
   assert.equal(okRes.ok, true);
   if (okRes.ok) assert.equal(okRes.value.buyer_refund_address, validAddr);
 
-  const badRes = checkCreatePublicLinkSessionBody({ settlement_asset: "USDC", buyer_refund_address: "not-an-address" });
+  const badRes = checkCreatePublicLinkSessionBody({ buyer_refund_address: "not-an-address" });
+  assert.equal(checkCreatePublicLinkSessionBody({ settlement_asset: "USDC" }).ok, false);
   assert.equal(badRes.ok, false);
 });
 
