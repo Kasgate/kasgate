@@ -1468,3 +1468,24 @@ class StablecoinSettlement(TimestampMixin, Base):
             name="settled_has_three_hashes",
         ),
     )
+
+
+class PosStaffPin(TimestampMixin, Base):
+    """A merchant's counter-mode POS staff PIN (read-only unlock credential; never grants owner access)."""
+
+    __tablename__ = "pos_staff_pins"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    merchant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("merchants.id", ondelete="CASCADE"), nullable=False
+    )
+    label: Mapped[str] = mapped_column(String(80), nullable=False)
+    pin_hash: Mapped[str] = mapped_column(String(256), nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="true")
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        Index("ix_pos_staff_pins_merchant_id", "merchant_id"),
+        Index("ix_pos_staff_pins_merchant_active", "merchant_id", "is_active"),
+        CheckConstraint("length(btrim(label)) > 0", name="label_not_empty"),
+    )

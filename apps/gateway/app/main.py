@@ -43,6 +43,8 @@ from app.pay_checkout import router as pay_checkout_router
 from app.pay_links import router as pay_links_router
 from app.pay_ops import router as pay_ops_router
 from app.pay_routes import router as pay_stablecoin_router
+from app.pos_routes import PosTokenIsolationMiddleware
+from app.pos_routes import router as pos_router
 from app.prepaid import router as prepaid_router
 from app.private402 import PrivateConfigError
 from app.proxy import NoStorePaidMiddleware
@@ -201,6 +203,7 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
     # Inside CORS: resolves X-KasGate-Fee-Version (dual-rate 402, app.fees) for every request.
+    app.add_middleware(PosTokenIsolationMiddleware)
     app.add_middleware(FeeVersionMiddleware)
     app.add_middleware(
         CORSMiddleware,
@@ -249,6 +252,7 @@ def create_app() -> FastAPI:
     app.include_router(pay_checkout_router)
     app.include_router(pay_ops_router)
     app.include_router(pay_links_router)
+    app.include_router(pos_router)
     app.include_router(openapi_spec_router)
     app.include_router(covenants_router)
     # /v1/pay/stablecoin/* (app.pay_routes) is mounted by app.receipts on its /v1 router. Mount it here only if that
