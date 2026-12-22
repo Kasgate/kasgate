@@ -4,14 +4,19 @@ import {
   checkCreatePaymentLinkBody,
   checkCreatePublicLinkSessionBody,
   checkUpdatePaymentLinkBody,
+  classifyLinkSessionConflict,
   formatCountdown,
   formatFiatDisplay,
   isValidLinkId,
   isValidLinkSlug,
+  mergeSession,
   normalizeLinkSlug,
   paymentLinkPublicUrl,
   resolveDisplayState,
+  sessionCountdownExpiry,
+  sessionRequiredSompi,
 } from "./pay-links.ts";
+import * as publicSessionsRoute from "../app/api/pay/links/public/[slug]/sessions/route.ts";
 import { checkExportQuery, exportFileName } from "./pay-ops.ts";
 import { proxyPayOpsJson } from "./server/pay-ops-proxy.ts";
 
@@ -193,4 +198,216 @@ test("proxyPayOpsJson handles DELETE 200 returning deactivated payment link JSON
   });
   assert.equal(del200.status, 200);
   assert.deepEqual(await del200.json(), { id: "lnk_1", slug: "coffee", status: "inactive" });
+});
+
+// ---- Round 3: H1 payload parsing against gateway (PR #154) session responses ----
+
+const GW_DEPOSIT = "kaspatest:qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqhqrxplya";
+const GW_TREASURY = "kaspatest:qrqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqd7yhv8p";
+
+/** KAS link session as the gateway returns it from POST /v1/pay/links/public/{slug}/sessions (201). */
+function gatewayKasSession(overrides = {}) {
+  return {
+    session_id: "pay_0123456789abcdef0123456789abcdef",
+    status: "pending",
+    network: "kaspa:testnet-10",
+    merchant_id: "m_1",
+    merchant_authenticated: true,
+    item_name: "Coffee",
+    sku: null,
+    origin_url: null,
+    amount_usd: "25.00",
+    quoted_sompi: 25012345678,
+    kas_usd_rate: "0.1000",
+    kas_usd_rate_source: "oracle",
+    settlement_asset: "KAS",
+    settlement_chain: "kaspa",
+    settlement_address: GW_DEPOSIT,
+    rail: "kaspa_l1",
+    deposit_address: GW_DEPOSIT,
+    demo: false,
+    created_at: "2026-12-22T09:00:00Z",
+    created_at_daa: 123456,
+    expires_at: "2026-12-22T09:15:00Z",
+    settled_at: null,
+    settlement_kind: null,
+    txid: null,
+    rate_locked_at: "2026-12-22T09:00:00Z",
+    rate_expires_at: "2026-12-22T09:15:00Z",
+    rate_lock_seconds: 900,
+    stablecoin_settlement: null,
+    display_state: "ready_to_pay",
+    underpaid_sompi: 0,
+    ...overrides,
+  };
+}
+
+/** Stablecoin (USDC) link session: quoted_sompi mirrors total_buyer_sompi; 2 outputs when the protocol fee is non-zero. */
+function gatewayStablecoinSession(overrides = {}) {
+  const swapInput = 24800000000;
+  const fee = 100000000;
+  return gatewayKasSession({
+    quoted_sompi: swapInput + fee,
+    settlement_asset: "USDC",
+    settlement_chain: "solana",
+    rail: "stablecoin",
+    expires_at: "2026-12-22T09:15:00Z",
+    rate_expires_at: "2026-12-22T09:20:00Z",
+    platform_fee_sompi: fee,
+    stablecoin_settlement: {
+      settlement_id: "scs_1",
+      rail: "solana_usdc",
+      status: "awaiting_deposit",
+      deposit_address: GW_DEPOSIT,
+      swap_input_sompi: swapInput,
+      treasury_address: GW_TREASURY,
+      protocol_fee_sompi: fee,
+      total_buyer_sompi: swapInput + fee,
+      outputs: [
+        { role: "swap_deposit", address: GW_DEPOSIT, amount_sompi: swapInput },
+        { role: "protocol_fee", address: GW_TREASURY, amount_sompi: fee },
+      ],
+      buyer_refund_address: GW_DEPOSIT,
+      quote_expires_at: "2026-12-22T09:20:00Z",
+    },
+    ...overrides,
+  });
+}
+
+test("sessionRequiredSompi reads quoted_sompi from a gateway KAS link session", () => {
+  const s = gatewayKasSession();
+  for (const legacy of ["amount_sompi", "total_sompi", "kas_amount"]) assert.equal(legacy in s, false);
+  assert.equal(sessionRequiredSompi(s), 25012345678n);
+  assert.equal(sessionRequiredSompi(gatewayKasSession({ quoted_sompi: "25012345678" })), 25012345678n);
+  assert.equal(sessionRequiredSompi(gatewayKasSession({ quoted_sompi: 9007199254740993 })), null); // unsafe JSON number
+});
+
+test("sessionRequiredSompi falls back to stablecoin_settlement.total_buyer_sompi", () => {
+  const s = gatewayStablecoinSession({ quoted_sompi: null });
+  assert.equal(s.stablecoin_settlement.total_buyer_sompi, 24900000000);
+  assert.equal(sessionRequiredSompi(s), 24900000000n);
+  const missing = gatewayStablecoinSession();
+  delete missing.quoted_sompi;
+  assert.equal(sessionRequiredSompi(missing), 24900000000n);
+  // quoted_sompi wins when present (gateway sets it to total_buyer_sompi for stablecoin sessions)
+  assert.equal(sessionRequiredSompi(gatewayStablecoinSession()), 24900000000n);
+});
+
+test("sessionRequiredSompi sums the 2-output stablecoin settlement (swap deposit + protocol fee)", () => {
+  const s = gatewayStablecoinSession({ quoted_sompi: null });
+  s.stablecoin_settlement = { ...s.stablecoin_settlement, total_buyer_sompi: null };
+  assert.equal(s.stablecoin_settlement.outputs.length, 2);
+  assert.equal(sessionRequiredSompi(s), 24800000000n + 100000000n);
+  // 1-output settlement (zero protocol fee)
+  const one = gatewayStablecoinSession({ quoted_sompi: null });
+  one.stablecoin_settlement = {
+    ...one.stablecoin_settlement,
+    total_buyer_sompi: null,
+    outputs: [{ role: "swap_deposit", address: GW_DEPOSIT, amount_sompi: "24800000000" }],
+  };
+  assert.equal(sessionRequiredSompi(one), 24800000000n);
+  // malformed output -> null rather than a wrong total
+  const bad = gatewayStablecoinSession({ quoted_sompi: null });
+  bad.stablecoin_settlement = {
+    ...bad.stablecoin_settlement,
+    total_buyer_sompi: null,
+    outputs: [{ role: "swap_deposit", address: GW_DEPOSIT, amount_sompi: 24800000000 }, { role: "protocol_fee", address: GW_TREASURY }],
+  };
+  assert.equal(sessionRequiredSompi(bad), null);
+  assert.equal(sessionRequiredSompi(gatewayKasSession({ quoted_sompi: 0 })), null);
+  assert.equal(sessionRequiredSompi(null), null);
+});
+
+test("mergeSession keeps the refreshed quoted_sompi and does not let a sparse poll wipe it", () => {
+  const prev = gatewayKasSession();
+  const refreshed = gatewayKasSession({ quoted_sompi: 24700000001, expires_at: "2026-12-22T09:30:00Z", rate_expires_at: "2026-12-22T09:30:00Z" });
+  const merged = mergeSession(prev, refreshed);
+  assert.equal(merged.quoted_sompi, 24700000001);
+  assert.equal(sessionRequiredSompi(merged), 24700000001n);
+  assert.equal(merged.expires_at, "2026-12-22T09:30:00Z");
+
+  const sparsePoll = { session_id: prev.session_id, status: "pending", display_state: "ready_to_pay" };
+  const polled = mergeSession(merged, sparsePoll);
+  assert.equal(polled.quoted_sompi, 24700000001);
+  assert.equal(sessionRequiredSompi(polled), 24700000001n);
+
+  const stable = gatewayStablecoinSession();
+  const stablePoll = mergeSession(stable, { session_id: stable.session_id, display_state: "payment_detected", stablecoin_settlement: null });
+  assert.equal(stablePoll.stablecoin_settlement.total_buyer_sompi, 24900000000);
+  assert.equal(sessionRequiredSompi(stablePoll), 24900000000n);
+
+  const other = gatewayKasSession({ session_id: "pay_ffffffffffffffffffffffffffffffff", quoted_sompi: 5 });
+  assert.equal(mergeSession(prev, other), other);
+});
+
+test("sessionCountdownExpiry prefers expires_at over rate_expires_at", () => {
+  assert.equal(sessionCountdownExpiry(gatewayStablecoinSession()), "2026-12-22T09:15:00Z");
+  assert.equal(sessionCountdownExpiry(gatewayStablecoinSession({ expires_at: null })), "2026-12-22T09:20:00Z");
+  const noRate = gatewayStablecoinSession({ expires_at: null, rate_expires_at: null });
+  assert.equal(sessionCountdownExpiry(noRate), "2026-12-22T09:20:00Z");
+  assert.equal(sessionCountdownExpiry(null), null);
+});
+
+test("classifyLinkSessionConflict separates pay_link_session_open from pay_link_completed", () => {
+  assert.equal(classifyLinkSessionConflict(409, "pay_link_completed", "this single-use payment link has already been paid"), "completed");
+  assert.equal(classifyLinkSessionConflict(409, "pay_link_session_open", "a checkout for this single-use payment link is already open"), "session_open");
+  assert.equal(classifyLinkSessionConflict(409, "stablecoin_payout_address_unavailable", "no payout address"), null);
+  assert.equal(classifyLinkSessionConflict(409, "session_not_refreshable", "not refreshable"), null);
+  assert.equal(classifyLinkSessionConflict(410, "pay_link_completed", ""), null);
+  // no code: fall back to the gateway message, never to "already paid" for an open checkout
+  assert.equal(classifyLinkSessionConflict(409, undefined, "a checkout for this single-use payment link is already open"), "session_open");
+  assert.equal(classifyLinkSessionConflict(409, undefined, "this single-use payment link has already been paid"), "completed");
+  assert.equal(classifyLinkSessionConflict(409, undefined, "conflict"), null);
+});
+
+// ---- Round 3: public session POST body handling ----
+
+function streamBody(chunks) {
+  const enc = new TextEncoder();
+  return new ReadableStream({
+    start(controller) {
+      for (const c of chunks) controller.enqueue(enc.encode(c));
+      controller.close();
+    },
+  });
+}
+
+async function postPublicSession(body, headers = {}) {
+  const init = { method: "POST", headers: { "Content-Type": "application/json", ...headers } };
+  if (body !== undefined) {
+    init.body = body;
+    init.duplex = "half";
+  }
+  const req = new Request("http://localhost/api/pay/links/public/coffee/sessions", init);
+  return publicSessionsRoute.POST(req, { params: Promise.resolve({ slug: "coffee" }) });
+}
+
+test("public link session POST returns 400 on malformed JSON with or without Content-Length", async () => {
+  const noLen = await postPublicSession(streamBody(["{not json"]));
+  assert.equal(noLen.status, 400);
+  const withLen = await postPublicSession("{not json", { "Content-Length": "9" });
+  assert.equal(withLen.status, 400);
+  const badUtf8 = await postPublicSession(new Uint8Array([0x7b, 0xff, 0x7d]));
+  assert.equal(badUtf8.status, 400);
+});
+
+test("public link session POST enforces a streaming 8 KB body cap with 413", async () => {
+  const big = JSON.stringify({ fiat_amount: "1".padEnd(9000, "0") });
+  const declared = await postPublicSession(big, { "Content-Length": String(big.length) });
+  assert.equal(declared.status, 413);
+  const streamed = await postPublicSession(streamBody([big.slice(0, 5000), big.slice(5000)]));
+  assert.equal(streamed.status, 413);
+  const exactly = "{" + " ".repeat(8192 - 2) + "}";
+  assert.equal(new TextEncoder().encode(exactly).byteLength, 8192);
+  const atCap = await postPublicSession(streamBody([exactly]));
+  assert.notEqual(atCap.status, 413);
+  assert.notEqual(atCap.status, 400);
+});
+
+test("public link session POST treats an empty or whitespace-only body as {}", async () => {
+  for (const body of [undefined, "", "   \n"]) {
+    const res = await postPublicSession(body === undefined ? undefined : streamBody([body]));
+    assert.notEqual(res.status, 400, "empty body must not be rejected as malformed: " + JSON.stringify(body));
+    assert.notEqual(res.status, 413);
+  }
 });

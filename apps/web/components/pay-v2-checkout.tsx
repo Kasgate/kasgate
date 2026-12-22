@@ -13,9 +13,14 @@ import {
   type WalletTargetId,
 } from "@/lib/kaspa-uri";
 import {
+  classifyLinkSessionConflict,
   formatCountdown,
   formatFiatDisplay,
+  mergeSession,
+  parseSompiSafe,
   resolveDisplayState,
+  sessionCountdownExpiry,
+  sessionRequiredSompi,
   type PayDisplayState,
   type PaySessionV2,
   type PublicPaymentLink,
@@ -30,42 +35,6 @@ const STEP_ORDER: readonly { key: "ready_to_pay" | "payment_detected" | "confirm
   { key: "payment_detected", label: "Payment detected" },
   { key: "confirmed", label: "Confirmed" },
 ];
-
-function parseSompiSafe(raw: string | number | null | undefined): bigint | null {
-  if (raw === null || raw === undefined || raw === "") return null;
-  if (typeof raw === "number") {
-    if (!Number.isSafeInteger(raw) || raw <= 0) return null;
-    return BigInt(raw);
-  }
-  const trimmed = String(raw).trim();
-  if (!/^[0-9]{1,18}$/.test(trimmed)) return null;
-  const val = BigInt(trimmed);
-  return val > 0n ? val : null;
-}
-
-function sessionRequiredSompi(session: PaySessionV2): bigint | null {
-  const quoted = parseSompiSafe(session.quoted_sompi);
-  if (quoted !== null) return quoted;
-  const stableTotal = parseSompiSafe(session.stablecoin_settlement?.total_buyer_sompi);
-  if (stableTotal !== null) return stableTotal;
-  return null;
-}
-
-function mergeSession(prev: PaySessionV2 | null, next: PaySessionV2): PaySessionV2 {
-  if (!prev || prev.session_id !== next.session_id) return next;
-  const merged: PaySessionV2 = { ...prev, ...next };
-  // A poll that omits the locked quote must not wipe the amount the QR and wallet buttons use.
-  if ((next.quoted_sompi === undefined || next.quoted_sompi === null) && prev.quoted_sompi != null) {
-    merged.quoted_sompi = prev.quoted_sompi;
-  }
-  if ((next.stablecoin_settlement === undefined || next.stablecoin_settlement === null) && prev.stablecoin_settlement) {
-    merged.stablecoin_settlement = prev.stablecoin_settlement;
-  }
-  if ((next.amount_usd === undefined || next.amount_usd === null || next.amount_usd === "") && prev.amount_usd != null) {
-    merged.amount_usd = prev.amount_usd;
-  }
-  return merged;
-}
 
 function stablecoinOutputs(session: PaySessionV2 | null): { role: string; address: string; amount_sompi: string | number }[] {
   const outputs = session?.stablecoin_settlement?.outputs;
@@ -144,6 +113,8 @@ export function PayLinkCheckout({ slug }: { slug: string }) {
   const [buyerRefundAddress, setBuyerRefundAddress] = useState("");
   const [customError, setCustomError] = useState<string | null>(null);
   const [refreshNotSupported, setRefreshNotSupported] = useState(false);
+  const [sessionOpenConflict, setSessionOpenConflict] = useState(false);
+  const lastSessionBody = useRef<{ fiatAmount?: string; refundAddr?: string }>({});
 
   const [session, setSession] = useState<PaySessionV2 | null>(null);
   const [creatingSession, setCreatingSession] = useState(false);
@@ -199,6 +170,7 @@ export function PayLinkCheckout({ slug }: { slug: string }) {
       setSessionError(null);
       setWalletNotice(null);
       setRefreshNotSupported(false);
+      lastSessionBody.current = { fiatAmount, refundAddr };
       try {
         const body: Record<string, string> = {};
         if (fiatAmount) body.fiat_amount = fiatAmount;
@@ -224,8 +196,15 @@ export function PayLinkCheckout({ slug }: { slug: string }) {
               setSessionError("This merchant has not finished setting up " + link.settlement_asset + " payouts for this link yet. Please contact the merchant.");
               return;
             }
-            if (!link.reusable || code.includes("completed") || msg.includes("already") || msg.includes("completed")) {
+            const conflict = classifyLinkSessionConflict(res.status, data?.code, data?.error);
+            if (conflict === "completed") {
+              setSessionOpenConflict(false);
               setLink((prev) => (prev ? { ...prev, status: "completed" } : prev));
+              return;
+            }
+            if (conflict === "session_open") {
+              // Another checkout for this single-use link is still live: not the same as "already paid".
+              setSessionOpenConflict(true);
               return;
             }
           }
@@ -233,6 +212,7 @@ export function PayLinkCheckout({ slug }: { slug: string }) {
           return;
         }
         quoteEpoch.current += 1;
+        setSessionOpenConflict(false);
         setSession(data);
         setNowMs(Date.now());
       } catch {
@@ -252,11 +232,12 @@ export function PayLinkCheckout({ slug }: { slug: string }) {
       link.settlement_asset === "KAS" &&
       !session &&
       !creatingSession &&
-      !sessionError
+      !sessionError &&
+      !sessionOpenConflict
     ) {
       void startSession();
     }
-  }, [link, session, creatingSession, sessionError, startSession]);
+  }, [link, session, creatingSession, sessionError, sessionOpenConflict, startSession]);
 
   const displayState = useMemo<PayDisplayState>(
     () => (session ? resolveDisplayState(session, nowMs) : "ready_to_pay"),
@@ -393,7 +374,7 @@ export function PayLinkCheckout({ slug }: { slug: string }) {
     }
   }, [depositAddress, activeSompi, session?.memo, session?.intent_id, session?.session_id, link?.merchant_display_name, link?.title]);
 
-  const expiresAtIso = session?.rate_expires_at ?? session?.stablecoin_settlement?.quote_expires_at ?? session?.expires_at ?? null;
+  const expiresAtIso = sessionCountdownExpiry(session);
   const secondsLeft = useMemo(() => {
     if (!expiresAtIso) return null;
     const ms = Date.parse(expiresAtIso);
@@ -494,7 +475,29 @@ export function PayLinkCheckout({ slug }: { slug: string }) {
             {link.description ? <p className="text-sm text-zinc-400">{link.description}</p> : null}
           </header>
 
-          {(link.amount_mode === "custom" || link.settlement_asset !== "KAS") && !session ? (
+          {sessionOpenConflict && !session ? (
+            <div className="space-y-3 text-center" role="status" data-testid="pay-link-session-open">
+              <Clock className="mx-auto h-10 w-10 text-amber-400" aria-hidden />
+              <h2 className="text-xl font-semibold text-zinc-100">Another checkout is already in progress for this link</h2>
+              <p className="text-sm text-zinc-400">
+                This is a single-use link, and another checkout for it is still open. If that checkout is yours, return to
+                the tab or device where you started it. Otherwise, wait for it to finish or expire, then check again. If you
+                already sent a payment, it will still be matched to the checkout it was sent for.
+              </p>
+              <button
+                type="button"
+                className="btn-primary w-full justify-center"
+                disabled={creatingSession}
+                onClick={() =>
+                  void startSession(lastSessionBody.current.fiatAmount, lastSessionBody.current.refundAddr)
+                }
+                data-testid="session-open-check-again-btn"
+              >
+                <RefreshCw className={"h-4 w-4 " + (creatingSession ? "animate-spin" : "")} aria-hidden />
+                {creatingSession ? "Checking…" : "Check again"}
+              </button>
+            </div>
+          ) : (link.amount_mode === "custom" || link.settlement_asset !== "KAS") && !session ? (
             <form onSubmit={handlePreSessionSubmit} className="space-y-4" data-testid="custom-amount-form">
               {link.amount_mode === "fixed" ? (
                 <div className="rounded-xl border border-zinc-800 bg-zinc-950/80 p-4 text-center">
@@ -637,11 +640,19 @@ export function PayLinkCheckout({ slug }: { slug: string }) {
                     <div className="min-w-0">
                       <h2 className="text-sm font-semibold text-amber-200">Quote expired</h2>
                       <p className="mt-1 text-xs text-amber-100/90">
-                        The locked exchange rate window ended before payment was received. Refresh to lock a new rate and continue.
+                        {isStablecoinCheckout && !link.reusable
+                          ? "The locked exchange rate window ended before payment was received."
+                          : "The locked exchange rate window ended before payment was received. Refresh to lock a new rate and continue."}
                       </p>
                     </div>
                   </div>
-                  {isStablecoinCheckout ? (
+                  {isStablecoinCheckout && !link.reusable ? (
+                    <p className="text-xs text-amber-100/90" data-testid="single-use-quote-expired-note">
+                      This single-use link&apos;s quote has expired and cannot be restarted here. Ask{" "}
+                      {link.merchant_display_name} for a new payment link. If you already sent a payment, wait: it is
+                      still checked automatically and will show here once detected.
+                    </p>
+                  ) : isStablecoinCheckout ? (
                     <button
                       type="button"
                       className="btn-primary w-full justify-center"
@@ -830,7 +841,19 @@ export function PayLinkCheckout({ slug }: { slug: string }) {
                 </div>
               ) : null}
 
-              {refreshNotSupported ? (
+              {refreshNotSupported && !link.reusable ? (
+                <div
+                  className="space-y-2.5 rounded-xl border border-zinc-700 bg-zinc-900/80 p-3.5 text-xs text-zinc-200"
+                  role="status"
+                  data-testid="refresh-not-supported"
+                >
+                  <p>
+                    This stablecoin quote cannot be extended in place, and this single-use link cannot start a new quote
+                    here. Ask {link.merchant_display_name} for a new payment link. If you already sent a payment, wait: it
+                    is still checked automatically.
+                  </p>
+                </div>
+              ) : refreshNotSupported ? (
                 <div
                   className="space-y-2.5 rounded-xl border border-zinc-700 bg-zinc-900/80 p-3.5 text-xs text-zinc-200"
                   role="status"

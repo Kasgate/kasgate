@@ -447,6 +447,91 @@ export function formatCountdown(seconds: number): string {
   return String(mins).padStart(2, "0") + ":" + String(secs).padStart(2, "0");
 }
 
+/** Parses a positive integer sompi amount (number or digit string) into a bigint, or null when unusable. */
+export function parseSompiSafe(raw: unknown): bigint | null {
+  if (raw === null || raw === undefined || raw === "") return null;
+  if (typeof raw === "number") {
+    if (!Number.isSafeInteger(raw) || raw <= 0) return null;
+    return BigInt(raw);
+  }
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!/^[0-9]{1,18}$/.test(trimmed)) return null;
+  const val = BigInt(trimmed);
+  return val > 0n ? val : null;
+}
+
+function sumStablecoinOutputs(outputs: unknown): bigint | null {
+  if (!Array.isArray(outputs) || outputs.length === 0) return null;
+  let total = 0n;
+  for (const item of outputs) {
+    if (!item || typeof item !== "object") return null;
+    const amount = parseSompiSafe((item as { amount_sompi?: unknown }).amount_sompi);
+    if (amount === null) return null;
+    total += amount;
+  }
+  return total > 0n ? total : null;
+}
+
+/**
+ * Sompi the buyer must send for a checkout session, read from the gateway session payload:
+ * quoted_sompi (KAS and stablecoin sessions both carry it), else stablecoin_settlement.total_buyer_sompi,
+ * else the sum of stablecoin_settlement.outputs (swap deposit + protocol fee). Null when none is usable.
+ */
+export function sessionRequiredSompi(session: PaySessionV2 | null | undefined): bigint | null {
+  if (!session) return null;
+  const quoted = parseSompiSafe(session.quoted_sompi);
+  if (quoted !== null) return quoted;
+  const stableTotal = parseSompiSafe(session.stablecoin_settlement?.total_buyer_sompi);
+  if (stableTotal !== null) return stableTotal;
+  return sumStablecoinOutputs(session.stablecoin_settlement?.outputs);
+}
+
+/**
+ * Merges a polled or refreshed session over the previous one. A response that omits the locked quote
+ * (or the stablecoin block / USD amount) keeps the previous values; a response that carries a new
+ * quoted_sompi (for example after a quote refresh) always replaces the old one.
+ */
+export function mergeSession(prev: PaySessionV2 | null, next: PaySessionV2): PaySessionV2 {
+  if (!prev || prev.session_id !== next.session_id) return next;
+  const merged: PaySessionV2 = { ...prev, ...next };
+  if ((next.quoted_sompi === undefined || next.quoted_sompi === null) && prev.quoted_sompi != null) {
+    merged.quoted_sompi = prev.quoted_sompi;
+  }
+  if ((next.stablecoin_settlement === undefined || next.stablecoin_settlement === null) && prev.stablecoin_settlement) {
+    merged.stablecoin_settlement = prev.stablecoin_settlement;
+  }
+  if ((next.amount_usd === undefined || next.amount_usd === null || next.amount_usd === "") && prev.amount_usd != null) {
+    merged.amount_usd = prev.amount_usd;
+  }
+  return merged;
+}
+
+/** Timestamp the buyer-facing countdown runs to: the session expiry first, then the rate-lock expiry. */
+export function sessionCountdownExpiry(session: PaySessionV2 | null | undefined): string | null {
+  if (!session) return null;
+  return session.expires_at ?? session.rate_expires_at ?? session.stablecoin_settlement?.quote_expires_at ?? null;
+}
+
+export type LinkSessionConflict = "completed" | "session_open" | null;
+
+/**
+ * Classifies a 409 from POST public link sessions. The gateway answers pay_link_completed once a single-use
+ * link is paid and pay_link_session_open while an earlier checkout for it is still live; the two must not be
+ * conflated. stablecoin_payout_address_unavailable and unknown conflicts return null (shown as an error).
+ */
+export function classifyLinkSessionConflict(status: number, code: unknown, message?: unknown): LinkSessionConflict {
+  if (status !== 409) return null;
+  const c = typeof code === "string" ? code.trim().toLowerCase() : "";
+  if (c === "pay_link_completed") return "completed";
+  if (c === "pay_link_session_open") return "session_open";
+  if (c !== "") return null;
+  const m = typeof message === "string" ? message.toLowerCase() : "";
+  if (m.includes("already open") || m.includes("in progress")) return "session_open";
+  if (m.includes("already been paid") || m.includes("already paid")) return "completed";
+  return null;
+}
+
 /** Resolves the buyer-facing plain-language display state from a gateway session payload. */
 export function resolveDisplayState(session: PaySessionV2, nowMs: number = Date.now()): PayDisplayState {
   if (isPayDisplayState(session.display_state)) {

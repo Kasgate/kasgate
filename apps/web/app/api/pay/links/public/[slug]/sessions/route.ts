@@ -1,5 +1,5 @@
 import { checkCreatePublicLinkSessionBody, normalizeLinkSlug } from "@/lib/pay-links";
-import { opsError, proxyPayOpsJson } from "@/lib/server/pay-ops-proxy";
+import { opsError, PayOpsUpstreamError, proxyPayOpsJson, readCappedBytes } from "@/lib/server/pay-ops-proxy";
 import { checkSameOrigin } from "@/lib/server/route";
 
 export const dynamic = "force-dynamic";
@@ -16,15 +16,23 @@ export async function POST(request: Request, context: Context): Promise<Response
   const normalized = normalizeLinkSlug(slug);
   if (!normalized) return opsError("Invalid payment link slug.", 400, "invalid_slug");
 
-  let text: string;
+  // Streaming 8 KB cap: rejects on the declared Content-Length and cancels the stream as soon as it passes the cap.
+  let bytes: Uint8Array;
   try {
-    text = await request.text();
-  } catch {
+    bytes = await readCappedBytes(request.body, MAX_BODY_BYTES, request.headers.get("content-length"));
+  } catch (error) {
+    if (error instanceof PayOpsUpstreamError && error.reason === "too_large") {
+      return opsError("Request body must be a JSON object (max 8 KB).", 413, "payload_too_large");
+    }
     return opsError("Request body could not be read.", 400, "invalid_request");
   }
-  if (new TextEncoder().encode(text).byteLength > MAX_BODY_BYTES) {
-    return opsError("Request body must be a JSON object (max 8 KB).", 400, "invalid_request");
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return opsError("Request body must be valid JSON.", 400, "invalid_request");
   }
+  // An empty or whitespace-only body is an empty object; anything else must parse as JSON (with or without Content-Length).
   let rawBody: unknown = {};
   if (text.trim() !== "") {
     try {
