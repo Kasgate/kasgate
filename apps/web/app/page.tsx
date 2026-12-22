@@ -3,6 +3,7 @@ import Link from "next/link";
 import { CodeBlock } from "@/components/code-block";
 import { FaucetBox } from "@/components/faucet-box";
 import { HowItWorksSwitcher } from "@/components/how-it-works-switcher";
+import { PaySuiteHighlights } from "@/components/pay-surfaces";
 import { PoweredByKaspa } from "@/components/powered-by-kaspa";
 import { NetworkPill } from "@/components/site-chrome";
 import { TryItNow } from "@/components/try-it-now";
@@ -30,8 +31,8 @@ const PRODUCTS = [
   {
     id: "kasgate-pay",
     name: "KasGate Pay",
-    badge: "BETA",
-    badgeClass: "border-[#6fb3be]/30 bg-[#193135] text-[#6fb3be]",
+    badge: null,
+    badgeClass: "",
     accent: false,
     body: "Instant non-custodial merchant checkout in KAS, with 1:1 USDC payouts on Base.",
     href: "/pay",
@@ -115,9 +116,11 @@ export default async function LandingPage() {
             >
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-lg font-semibold text-zinc-50">{p.name}</h3>
-                <span className={"badge font-mono " + p.badgeClass} data-product-badge={p.badge}>
-                  {p.badge}
-                </span>
+                {p.badge ? (
+                  <span className={"badge font-mono " + p.badgeClass} data-product-badge={p.badge}>
+                    {p.badge}
+                  </span>
+                ) : null}
               </div>
               <p className="mt-3 flex-1 text-sm text-zinc-400">{p.body}</p>
               <Link href={p.href} className="mt-6 inline-flex min-h-[44px] items-center font-medium text-kas-300 hover:text-kas-200 hover:underline">
@@ -128,6 +131,20 @@ export default async function LandingPage() {
         </div>
       </section>
       </div>
+
+      <section className="mx-auto max-w-6xl px-4 pb-12 sm:pb-16" aria-label="KasGate Pay features" data-home-pay-suite="">
+        <div className="card min-w-0 p-5 sm:p-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="text-lg font-semibold text-zinc-50">
+              <span className="text-kas-400">KasGate Pay</span> for online stores, invoices, and in-person sales
+            </h2>
+            <Link href="/pay" className="inline-flex min-h-[44px] items-center font-medium text-kas-300 hover:text-kas-200 hover:underline">
+              Explore KasGate Pay
+            </Link>
+          </div>
+          <PaySuiteHighlights className="mt-4" heading="What you get" />
+        </div>
+      </section>
 
       <section className="mx-auto max-w-6xl px-4 pb-12 sm:pb-16" aria-labelledby="fees-heading" data-fee-strip="">
         <h2 id="fees-heading" className="sr-only">

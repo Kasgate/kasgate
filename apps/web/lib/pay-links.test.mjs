@@ -15,6 +15,8 @@ import {
   resolveDisplayState,
   sessionCountdownExpiry,
   sessionRequiredSompi,
+  hasSignedReceipt,
+  sessionSignedReceiptHref,
 } from "./pay-links.ts";
 import * as publicSessionsRoute from "../app/api/pay/links/public/[slug]/sessions/route.ts";
 import { checkExportQuery, exportFileName } from "./pay-ops.ts";
@@ -409,5 +411,110 @@ test("public link session POST treats an empty or whitespace-only body as {}", a
     const res = await postPublicSession(body === undefined ? undefined : streamBody([body]));
     assert.notEqual(res.status, 400, "empty body must not be rejected as malformed: " + JSON.stringify(body));
     assert.notEqual(res.status, 413);
+  }
+});
+
+const RECEIPT_TXID = "AB".repeat(32);
+const SIGNED_RECEIPT = { scheme: "kasgate-receipt-v1", signature: "cd".repeat(64), txid: RECEIPT_TXID.toLowerCase() };
+
+test("hasSignedReceipt is true only for a non-empty receipt object or string", () => {
+  assert.equal(hasSignedReceipt({ receipt: SIGNED_RECEIPT }), true);
+  assert.equal(hasSignedReceipt({ receipt: "signed" }), true);
+  assert.equal(hasSignedReceipt({ receipt: null }), false);
+  assert.equal(hasSignedReceipt({ receipt: undefined }), false);
+  assert.equal(hasSignedReceipt({}), false);
+  assert.equal(hasSignedReceipt({ receipt: {} }), false);
+  assert.equal(hasSignedReceipt({ receipt: "" }), false);
+  assert.equal(hasSignedReceipt({ receipt: "   " }), false);
+  assert.equal(hasSignedReceipt({ receipt: [] }), false);
+  assert.equal(hasSignedReceipt(null), false);
+  assert.equal(hasSignedReceipt(undefined), false);
+});
+
+test("sessionSignedReceiptHref links only when a signed receipt and a 64-hex txid are present", () => {
+  const lower = RECEIPT_TXID.toLowerCase();
+  assert.equal(sessionSignedReceiptHref({ receipt: SIGNED_RECEIPT, txid: RECEIPT_TXID }), "/v1/receipts/" + lower);
+  assert.equal(sessionSignedReceiptHref({ receipt: SIGNED_RECEIPT, txid: null, kas_tx_id: lower }), "/v1/receipts/" + lower);
+  // receipt null or omitted: no link, while the confirmed txid itself stays available to render.
+  const noReceipt = { receipt: null, txid: lower, display_state: "confirmed" };
+  assert.equal(sessionSignedReceiptHref(noReceipt), null);
+  assert.equal(noReceipt.txid, lower);
+  assert.equal(sessionSignedReceiptHref({ txid: lower }), null);
+  assert.equal(sessionSignedReceiptHref({ receipt: {}, txid: lower }), null);
+  assert.equal(sessionSignedReceiptHref({ receipt: "", txid: lower }), null);
+  // receipt present but txid invalid or missing.
+  assert.equal(sessionSignedReceiptHref({ receipt: SIGNED_RECEIPT, txid: "not-a-txid" }), null);
+  assert.equal(sessionSignedReceiptHref({ receipt: SIGNED_RECEIPT, txid: lower.slice(1) }), null);
+  assert.equal(sessionSignedReceiptHref({ receipt: SIGNED_RECEIPT, txid: null }), null);
+  assert.equal(sessionSignedReceiptHref(null), null);
+});
+
+test("mergeSession keeps an attached receipt across sparse polls and honours an explicit null", () => {
+  const settled = gatewayKasSession({ status: "settled", display_state: "confirmed", txid: "ab".repeat(32), receipt: SIGNED_RECEIPT });
+  const sparse = mergeSession(settled, { session_id: settled.session_id, display_state: "confirmed" });
+  assert.deepEqual(sparse.receipt, SIGNED_RECEIPT);
+  assert.equal(sessionSignedReceiptHref(sparse), "/v1/receipts/" + "ab".repeat(32));
+
+  const explicitNull = mergeSession(settled, { session_id: settled.session_id, display_state: "confirmed", receipt: null });
+  assert.equal(explicitNull.receipt, null);
+  assert.equal(sessionSignedReceiptHref(explicitNull), null);
+
+  const attachedLater = mergeSession(gatewayKasSession({ receipt: null }), settled);
+  assert.deepEqual(attachedLater.receipt, SIGNED_RECEIPT);
+});
+
+test("checkout and POS gate the signed receipt link on the attached receipt", async () => {
+  const { readFile } = await import("node:fs/promises");
+  for (const file of ["../components/pay-v2-checkout.tsx", "../components/pos-counter.tsx"]) {
+    const src = await readFile(new URL(file, import.meta.url), "utf8");
+    assert.match(src, /sessionSignedReceiptHref\(/, file + " must use sessionSignedReceiptHref");
+    assert.doesNotMatch(src, /\/v1\/receipts\/" \+ encodeURIComponent/, file + " must not build the receipt link from the txid alone");
+  }
+});
+
+test("/pay and /docs/pay showcase Pay Links, In-Person POS, WooCommerce and Shopify with the right links", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const surfaces = await readFile(new URL("../components/pay-surfaces.tsx", import.meta.url), "utf8");
+  for (const page of ["../app/pay/page.tsx", "../app/docs/pay/page.tsx"]) {
+    const src = await readFile(new URL(page, import.meta.url), "utf8");
+    assert.match(src, /<PaySurfaces[ />]/, page + " renders the merchant surfaces showcase");
+  }
+  assert.match(surfaces, /href: "\/dashboard#dash-pay",\s*cta: "Create a Pay Link"/);
+  assert.match(surfaces, /href: "\/pos",\s*cta: "Open In-Person POS"/);
+  assert.ok(!surfaces.includes('"/pay/pos"'), "POS links to /pos, not /pay/pos");
+  assert.ok(surfaces.includes('WOOCOMMERCE_PLUGIN_URL = "https://github.com/Kasgate/kasgate/tree/main/plugins/woocommerce-kasgate-pay"'));
+  assert.ok(surfaces.includes('SHOPIFY_PLUGIN_URL = "https://github.com/Kasgate/kasgate/tree/main/plugins/shopify-kasgate-pay"'));
+  assert.match(surfaces, /<a href=\{href\} target="_blank" rel="noopener noreferrer"/, "external plugin links open safely in a new tab");
+  for (const title of ["Pay Links", "In-Person POS", "WooCommerce", "Shopify"]) assert.ok(surfaces.includes('title: "' + title + '"'), title);
+  assert.match(surfaces, /grid min-w-0 gap-4 md:grid-cols-2/, "showcase is one column on mobile and two on desktop");
+  const copy = surfaces.slice(surfaces.indexOf("const SURFACES"), surfaces.indexOf("export function PaySurfaces"));
+  assert.doesNotMatch(copy, /[\u2013\u2014]/, "showcase copy has no em or en dashes");
+  assert.doesNotMatch(copy, /partner|commission|https?:\/\/(?!github\.com\/Kasgate)/i, "showcase copy stays generic and links only to the KasGate repository");
+  const pay = await readFile(new URL("../app/pay/page.tsx", import.meta.url), "utf8");
+  const header = pay.slice(pay.indexOf('<div className="flex flex-wrap items-center gap-2">'), pay.indexOf("data-product-brand"));
+  assert.ok(header.includes("Kaspa mainnet") && !/beta/i.test(header), "/pay header badge no longer says Beta");
+});
+
+test("KasGate Pay suite strip on / and /pay lists every capability with inline Shopify and WooCommerce logos", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const surfaces = await readFile(new URL("../components/pay-surfaces.tsx", import.meta.url), "utf8");
+  for (const page of ["../app/page.tsx", "../app/pay/page.tsx"]) {
+    const src = await readFile(new URL(page, import.meta.url), "utf8");
+    assert.ok(src.includes("<PaySuiteHighlights"), page + " renders the KasGate Pay suite strip");
+  }
+  for (const label of ["Pay Links", "In-Person POS", "One-line HTML embed (auto.js)", "WooCommerce", "Shopify", "Direct KAS and USDC/USDT multi-chain settlement", "Buy KAS by card", "Cash out KAS", "Merchant Dashboard", "BIP-340 signed receipts"]) {
+    assert.ok(surfaces.includes('label: "' + label + '"'), label);
+  }
+  assert.match(surfaces, /export function ShopifyLogo/);
+  assert.match(surfaces, /export function WooCommerceLogo/);
+  assert.ok(surfaces.includes('fill="#95BF46"') && surfaces.includes('fill="#5E8E3E"') && surfaces.includes('fill="#7F54B3"'), "brand colours");
+  assert.equal((surfaces.match(/aria-hidden="true"/g) || []).length >= 2, true, "logos are decorative");
+  assert.doesNotMatch(surfaces, /<img|url\(http/, "logos are inline SVG, never hotlinked");
+  assert.ok(!surfaces.includes("lucide-react\";\nimport { ArrowRight, ExternalLink, Link2, ShoppingBag"), "no generic shopping icons");
+  assert.doesNotMatch(surfaces, /ShoppingBag|ShoppingCart/, "generic shopping icons replaced by brand logos");
+  for (const file of ["../app/page.tsx", "../app/pay/page.tsx", "../app/docs/pay/page.tsx", "../components/pay-surfaces.tsx"]) {
+    const src = await readFile(new URL(file, import.meta.url), "utf8");
+    const visible = src.replace(/PaySessionV2|pay-v2|PayV2/g, "");
+    assert.doesNotMatch(visible, /KasGate Pay v2/i, file + " calls it simply KasGate Pay");
   }
 });

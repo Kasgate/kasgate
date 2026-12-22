@@ -236,10 +236,13 @@ test("homepage and nav use the approved layout copy", () => {
   const home = src("app/page.tsx");
   assert.ok(home.includes("Try it now — no wallet →") && home.includes("Monetize an API"));
   assert.ok(home.includes("min-h-[44px] w-full") && home.includes("sm:w-auto"));
-  for (const s of ["GateKeeper / 402", "LIVE", "BETA", "COMING SOON", "Try demo →", "View specs →", "1.5% <span", "(coming soon)</span>"]) assert.ok(home.includes(s), s);
+  for (const s of ["GateKeeper / 402", "LIVE", "COMING SOON", "Try demo →", "View specs →", "1.5% <span", "(coming soon)</span>"]) assert.ok(home.includes(s), s);
   assert.ok(home.includes("0.2 KAS min fee output · 0.41 KAS min vault close · L1 network fees at cost · Stablecoin swap spreads itemized separately."));
   assert.ok(home.includes("Non-Custodial Payments &amp; Pay-Per-Call APIs for Kaspa") && home.includes("Instant Payment Rails on Kaspa"));
   assert.ok(!home.includes("1:1 stablecoin settlement on Kaspa L1"), "Pay card must not claim L1 stablecoin settlement");
+  const payCard = home.slice(home.indexOf('id: "kasgate-pay"'), home.indexOf('id: "kasrelay"'));
+  assert.ok(payCard.includes("KasGate Pay") && !/beta/i.test(payCard), "KasGate Pay card shows no Beta badge");
+  assert.ok(!home.includes('badge: "BETA"'), "homepage KasGate Pay card has no BETA badge");
   const how = src("components/how-it-works-switcher.tsx");
   assert.ok(how.includes('label: "Direct L1 Call"') && how.includes('label: "Micro-Call Vault"'));
   for (const s of ["1. API Call Initiated", "2. Immediate L1 Settlement", "3. Data Delivered", "1. Vault Funded Once", "2. Off-Chain Metering", "3. Batched L1 Settlement"]) assert.ok(how.includes(s), s);

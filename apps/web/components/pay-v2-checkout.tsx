@@ -21,6 +21,7 @@ import {
   resolveDisplayState,
   sessionCountdownExpiry,
   sessionRequiredSompi,
+  sessionSignedReceiptHref,
   type PayDisplayState,
   type PaySessionV2,
   type PublicPaymentLink,
@@ -410,10 +411,10 @@ export function PayLinkCheckout({ slug, buyKasEnabled = false }: { slug: string;
         ? confirmedTxidRaw.trim()
         : null;
   // Signed receipts are stored by txid and served publicly by the gateway (GET /v1/receipts/{txid}).
+  // Only link the receipt when the gateway actually attached one, so the link never points at a 404.
+  const receiptPath = sessionSignedReceiptHref(session);
   const receiptUrl =
-    confirmedTxid && /^[0-9a-f]{64}$/.test(confirmedTxid) && /^https?:\/\//.test(GATEWAY_PUBLIC_URL)
-      ? GATEWAY_PUBLIC_URL + "/v1/receipts/" + encodeURIComponent(confirmedTxid)
-      : null;
+    receiptPath && /^https?:\/\//.test(GATEWAY_PUBLIC_URL) ? GATEWAY_PUBLIC_URL + receiptPath : null;
   const currency = session?.fiat_currency ?? link?.fiat_currency ?? "USD";
   const fiatDisplay = formatFiatDisplay(session?.amount_usd ?? link?.fiat_amount, currency);
   const stableOutputs = stablecoinOutputs(session);
