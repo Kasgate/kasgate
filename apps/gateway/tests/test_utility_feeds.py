@@ -676,3 +676,241 @@ async def test_weather_rejects_invalid_queries(
     response = await client.get("/internal/feeds/weather", params=params, headers=_headers())
     assert response.status_code == 422, response.text
     assert upstream.requests == []
+
+
+# ---------------------------------------------------------------- review regressions
+
+
+async def test_url_to_markdown_handles_adversarial_deep_html_quickly(
+    client: httpx.AsyncClient, upstream: Upstream
+) -> None:
+    import time
+    import tracemalloc
+
+    deep_lists = "<ul><li>" * 3000 + "deep" + "</li></ul>" * 3000
+    deep_quotes = "<blockquote>" * 3000 + "quoted" + "</blockquote>" * 3000
+    many_blocks = "<div>" * 20000 + "<p>x</p>" * 20000
+    body = "<html><body>" + deep_lists + deep_quotes + many_blocks + "<p>" + "word " * 300000 + "</p></body></html>"
+    _serve_page(upstream, body)
+    tracemalloc.start()
+    started = time.monotonic()
+    response = await client.get(
+        "/internal/feeds/url-to-markdown", params={"url": "https://public.example/"}, headers=_headers()
+    )
+    elapsed = time.monotonic() - started
+    _, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["truncated"] is True
+    assert len(data["markdown"].encode("utf-8")) <= 50 * 1024
+    assert elapsed < 5.0, elapsed
+    assert peak < 64 * 1024 * 1024, peak
+
+
+def test_markdown_converter_caps_nesting_and_buffer() -> None:
+    from app.utility_feeds import MAX_NESTING_DEPTH, _HtmlToMarkdown
+
+    parser = _HtmlToMarkdown("https://public.example/")
+    parser.feed("<ul>" * 40 + "<li>item</li>" + "</ul>" * 40 + "<blockquote>" * 40 + "q" + "</blockquote>" * 40)
+    parser.close()
+    md = parser.markdown()
+    indents = [len(line) - len(line.lstrip(" ")) for line in md.splitlines() if "item" in line]
+    assert indents and max(indents) <= 2 * (MAX_NESTING_DEPTH - 1)
+    quote_lines = [line for line in md.splitlines() if line.startswith(">")]
+    assert quote_lines and max(line.count(">") for line in quote_lines) <= MAX_NESTING_DEPTH
+
+    small = _HtmlToMarkdown("https://public.example/", buffer_limit=1024)
+    small.feed("<p>" + "abcdefgh " * 5000 + "</p>")
+    small.close()
+    assert small.truncated is True
+    assert len(small.markdown().encode("utf-8")) <= 1024 + 8
+
+
+@pytest.mark.parametrize("location", ["http://[::1", "http://[bad/", "//[::1/x"])
+async def test_url_to_markdown_malformed_redirect_location_is_not_500(
+    client: httpx.AsyncClient, upstream: Upstream, location: str
+) -> None:
+    upstream.handler = lambda request: httpx.Response(302, headers={"location": location})
+    response = await client.get(
+        "/internal/feeds/url-to-markdown", params={"url": "https://public.example/"}, headers=_headers()
+    )
+    assert response.status_code in (400, 422, 502), response.text
+
+
+@pytest.mark.parametrize("url", ["http://[::1", "https://[::1", "http://[bad.example/"])
+async def test_url_to_markdown_malformed_input_url_is_not_500(
+    client: httpx.AsyncClient, upstream: Upstream, url: str
+) -> None:
+    _serve_page(upstream)
+    response = await client.get("/internal/feeds/url-to-markdown", params={"url": url}, headers=_headers())
+    assert response.status_code in (400, 422, 502), response.text
+
+
+async def test_url_to_markdown_ignores_malformed_hrefs(client: httpx.AsyncClient, upstream: Upstream) -> None:
+    html = (
+        '<html><head><link rel="canonical" href="http://[::1"></head><body>'
+        '<p><a href="http://[::1">broken</a> and <a href="/ok">fine</a></p>'
+        '<p><a href="https://[bad/">also broken</a></p></body></html>'
+    )
+    _serve_page(upstream, html)
+    response = await client.get(
+        "/internal/feeds/url-to-markdown", params={"url": "https://public.example/"}, headers=_headers()
+    )
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["canonical"] is None
+    assert "broken" in data["markdown"]
+    assert "[broken](" not in data["markdown"]
+    assert "[fine](https://public.example/ok)" in data["markdown"]
+
+
+async def test_url_to_markdown_requests_identity_encoding(client: httpx.AsyncClient, upstream: Upstream) -> None:
+    _serve_page(upstream)
+    response = await client.get(
+        "/internal/feeds/url-to-markdown", params={"url": "https://public.example/"}, headers=_headers()
+    )
+    assert response.status_code == 200
+    assert upstream.requests[0].headers["accept-encoding"] == "identity"
+
+
+async def test_url_to_markdown_rejects_encoded_bodies(client: httpx.AsyncClient, upstream: Upstream) -> None:
+    import gzip
+
+    _serve_page(upstream, gzip.compress(PAGE.encode()), {**HTML_HEADERS, "content-encoding": "gzip"})
+    response = await client.get(
+        "/internal/feeds/url-to-markdown", params={"url": "https://public.example/"}, headers=_headers()
+    )
+    assert response.status_code == 502
+
+
+@pytest.mark.parametrize("href", ["javascript:alert(1)", "data:text/html,hi", "file:///etc/passwd"])
+async def test_url_to_markdown_canonical_ignores_non_http_schemes(
+    client: httpx.AsyncClient, upstream: Upstream, href: str
+) -> None:
+    _serve_page(upstream, f'<html><head><link rel="canonical" href="{href}"></head><body><p>x</p></body></html>')
+    response = await client.get(
+        "/internal/feeds/url-to-markdown", params={"url": "https://public.example/"}, headers=_headers()
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["canonical"] is None
+
+
+async def test_url_to_markdown_canonical_keeps_https(client: httpx.AsyncClient, upstream: Upstream) -> None:
+    _serve_page(
+        upstream,
+        '<html><head><link rel="canonical" href="https://public.example/c"></head><body><p>x</p></body></html>',
+    )
+    response = await client.get(
+        "/internal/feeds/url-to-markdown", params={"url": "https://public.example/"}, headers=_headers()
+    )
+    assert response.json()["canonical"] == "https://public.example/c"
+
+
+async def test_rdap_requests_identity_encoding(client: httpx.AsyncClient, upstream: Upstream) -> None:
+    _dns_handler(upstream)
+    response = await client.get("/internal/feeds/dns-whois", params={"domain": "example.com"}, headers=_headers())
+    assert response.status_code == 200
+    rdap = [r for r in upstream.requests if r.url.host == "rdap.org"]
+    assert rdap and all(r.headers["accept-encoding"] == "identity" for r in rdap)
+    assert response.json()["rdap"] is not None
+
+
+async def test_rdap_oversized_body_degrades_to_null(client: httpx.AsyncClient, upstream: Upstream) -> None:
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "rdap.org":
+            return httpx.Response(200, content=b'{"pad": "' + b"a" * (1024 * 1024 + 10) + b'"}')
+        return httpx.Response(200, json=DOH[request.url.params["type"]])
+
+    upstream.handler = handle
+    response = await client.get("/internal/feeds/dns-whois", params={"domain": "example.com"}, headers=_headers())
+    assert response.status_code == 200, response.text
+    assert response.json()["rdap"] is None
+    assert response.json()["dns"]["a"] == ["93.184.216.34"]
+
+
+async def test_rdap_encoded_body_degrades_to_null(client: httpx.AsyncClient, upstream: Upstream) -> None:
+    import gzip
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "rdap.org":
+            return httpx.Response(
+                200,
+                content=gzip.compress(__import__("json").dumps(RDAP).encode()),
+                headers={"content-encoding": "gzip"},
+            )
+        return httpx.Response(200, json=DOH[request.url.params["type"]])
+
+    upstream.handler = handle
+    response = await client.get("/internal/feeds/dns-whois", params={"domain": "example.com"}, headers=_headers())
+    assert response.status_code == 200
+    assert response.json()["rdap"] is None
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        "http://rdap.example.org/domain/example.com",
+        "https://127.0.0.1/domain/example.com",
+        "https://169.254.169.254/",
+        "https://10.0.0.1/",
+        "https://[::1]/",
+        "https://[::1",
+        "file:///etc/passwd",
+    ],
+)
+async def test_rdap_redirect_to_unsafe_target_degrades_to_null(
+    client: httpx.AsyncClient, upstream: Upstream, location: str
+) -> None:
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "rdap.org":
+            return httpx.Response(302, headers={"location": location})
+        if request.url.host in {"cloudflare-dns.com"}:
+            return httpx.Response(200, json=DOH[request.url.params["type"]])
+        return httpx.Response(200, json=RDAP)
+
+    upstream.handler = handle
+    response = await client.get("/internal/feeds/dns-whois", params={"domain": "example.com"}, headers=_headers())
+    assert response.status_code == 200, response.text
+    assert response.json()["rdap"] is None
+    assert all(r.url.host in {"rdap.org", "cloudflare-dns.com"} for r in upstream.requests)
+
+
+async def test_rdap_redirect_to_hostname_resolving_privately_degrades_to_null(
+    client: httpx.AsyncClient, upstream: Upstream, fake_dns: dict[str, list[str]]
+) -> None:
+    fake_dns["internal-rdap.example"] = ["192.168.0.10"]
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "rdap.org":
+            return httpx.Response(302, headers={"location": "https://internal-rdap.example/domain/example.com"})
+        if request.url.host == "cloudflare-dns.com":
+            return httpx.Response(200, json=DOH[request.url.params["type"]])
+        return httpx.Response(200, json=RDAP)
+
+    upstream.handler = handle
+    response = await client.get("/internal/feeds/dns-whois", params={"domain": "example.com"}, headers=_headers())
+    assert response.status_code == 200
+    assert response.json()["rdap"] is None
+    assert not any(r.url.host == "internal-rdap.example" for r in upstream.requests)
+
+
+async def test_rdap_invalid_url_degrades_to_null(client: httpx.AsyncClient, upstream: Upstream) -> None:
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "rdap.org":
+            raise httpx.InvalidURL("bad url")
+        return httpx.Response(200, json=DOH[request.url.params["type"]])
+
+    upstream.handler = handle
+    response = await client.get("/internal/feeds/dns-whois", params={"domain": "example.com"}, headers=_headers())
+    assert response.status_code == 200, response.text
+    assert response.json()["rdap"] is None
+
+
+async def test_weather_timeout_returns_504(client: httpx.AsyncClient, upstream: Upstream) -> None:
+    def handle(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("slow", request=request)
+
+    upstream.handler = handle
+    response = await client.get("/internal/feeds/weather", params={"lat": "21", "lon": "105"}, headers=_headers())
+    assert response.status_code == 504

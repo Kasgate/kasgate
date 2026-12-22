@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import ipaddress
+import json
 import logging
 import re
 from datetime import UTC, datetime
@@ -46,6 +47,9 @@ URL_MAX_LENGTH = 2048
 URL_MAX_REDIRECTS = 3
 URL_MAX_BODY_BYTES = 2 * 1024 * 1024
 MARKDOWN_MAX_BYTES = 50 * 1024
+MARKDOWN_BUFFER_MARGIN_BYTES = 4 * 1024
+MAX_NESTING_DEPTH = 16
+RDAP_MAX_BODY_BYTES = 1024 * 1024
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _HTML_CONTENT_TYPES = ("text/html", "application/xhtml+xml")
 _DEFAULT_PORTS = {"http": 80, "https": 443}
@@ -262,7 +266,13 @@ def _charset(content_type: str) -> str | None:
     return match.group(1) if match else None
 
 
+def _is_identity_encoded(response: httpx.Response) -> bool:
+    encoding = response.headers.get("content-encoding", "").strip().lower()
+    return encoding in {"", "identity"}
+
+
 async def _read_bounded(response: httpx.Response) -> bytes:
+    """Read the body (callers refuse non-identity encodings first), stopping past the 2 MiB limit."""
     chunks: list[bytes] = []
     size = 0
     async for chunk in response.aiter_bytes():
@@ -276,6 +286,7 @@ async def _read_bounded(response: httpx.Response) -> bytes:
 async def fetch_public_page(client: httpx.AsyncClient, url: str) -> FetchedPage:
     """Fetch a page, following at most 3 redirects by hand and re-validating every hop against the SSRF rules."""
     current = url.strip()
+    hop = 0
     try:
         async with asyncio.timeout(UTILITY_FETCH_TIMEOUT_SECONDS):
             for hop in range(URL_MAX_REDIRECTS + 1):
@@ -283,7 +294,12 @@ async def fetch_public_page(client: httpx.AsyncClient, url: str) -> FetchedPage:
                 request = client.build_request(
                     "GET",
                     current,
-                    headers={"User-Agent": USER_AGENT, "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1"},
+                    headers={
+                        "User-Agent": USER_AGENT,
+                        "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1",
+                        # Ask for an unencoded body so the byte cap below counts the bytes actually received.
+                        "Accept-Encoding": "identity",
+                    },
                     timeout=httpx.Timeout(UTILITY_FETCH_TIMEOUT_SECONDS),
                 )
                 response = await client.send(request, stream=True, follow_redirects=False)
@@ -291,12 +307,17 @@ async def fetch_public_page(client: httpx.AsyncClient, url: str) -> FetchedPage:
                     if response.status_code in _REDIRECT_STATUSES and response.headers.get("location"):
                         if hop == URL_MAX_REDIRECTS:
                             raise UrlFetchError(422, f"url redirected more than {URL_MAX_REDIRECTS} times")
-                        current = urljoin(current, response.headers["location"])
+                        try:
+                            current = urljoin(current, response.headers["location"])
+                        except ValueError as exc:
+                            raise UrlFetchError(502, "page redirected to an invalid location") from exc
                         continue
                     if response.status_code >= 400:
                         raise UrlFetchError(502, f"page answered with HTTP {response.status_code}")
                     if 300 <= response.status_code < 400:
                         raise UrlFetchError(502, "page answered with a redirect without a location")
+                    if not _is_identity_encoded(response):
+                        raise UrlFetchError(502, "page answered with an unsupported content encoding")
                     content_type = response.headers.get("content-type", "")
                     if content_type and not content_type.lower().startswith(_HTML_CONTENT_TYPES):
                         raise UrlFetchError(422, "url did not return an HTML page")
@@ -311,6 +332,10 @@ async def fetch_public_page(client: httpx.AsyncClient, url: str) -> FetchedPage:
         raise
     except (TimeoutError, httpx.TimeoutException) as exc:
         raise UrlFetchError(504, "page did not answer in time") from exc
+    except httpx.InvalidURL as exc:
+        raise UrlFetchError(422 if hop == 0 else 502, "url is not a valid URL") from exc
+    except ValueError as exc:
+        raise UrlFetchError(422 if hop == 0 else 502, "url is not a valid URL") from exc
     except (httpx.HTTPError, OSError) as exc:
         # A connection refused by the SSRF-guarded transport (for example DNS rebinding) lands here too.
         raise UrlFetchError(502, "page could not be fetched") from exc
@@ -330,51 +355,108 @@ _VOID_TAGS = frozenset({"br", "hr", "img", "input", "meta", "link", "source", "w
 
 
 class _HtmlToMarkdown(HTMLParser):
-    """Small streaming HTML-to-Markdown converter (headings, links, lists, paragraphs, quotes, code)."""
+    """Small streaming HTML-to-Markdown converter (headings, links, lists, paragraphs, quotes, code).
 
-    def __init__(self, base_url: str) -> None:
+    Every callback is O(1) apart from the emitted text itself: trailing-character state replaces joining the output,
+    list and blockquote nesting is capped at MAX_NESTING_DEPTH, and output stops being buffered once it exceeds
+    MARKDOWN_MAX_BYTES plus a small margin (``truncated`` is then True).
+    """
+
+    def __init__(self, base_url: str, buffer_limit: int = MARKDOWN_MAX_BYTES + MARKDOWN_BUFFER_MARGIN_BYTES) -> None:
         super().__init__(convert_charrefs=True)
         self.base_url = base_url
         self.title: str | None = None
         self.description: str | None = None
         self.canonical: str | None = None
+        self.truncated = False
+        self._buffer_limit = buffer_limit
+        self._bytes = 0
         self._out: list[str] = []
+        self._tail = ""  # last two characters written to _out
+        self._has_content = False  # whether _out holds any non-whitespace character
         self._skip: list[str] = []
         self._in_title = False
         self._title_parts: list[str] = []
         self._pre_depth = 0
         self._quote_depth = 0
+        self._quote_ignored = 0
         self._lists: list[list[int]] = []  # [ordered (1/0), counter]
+        self._lists_ignored = 0
         self._links: list[tuple[str | None, list[str]]] = []
+        self._links_ignored = 0
+
+    # -- O(1) state helpers
+
+    def _ends_with(self, suffix: str) -> bool:
+        return self._tail.endswith(suffix)
+
+    def _ends_line(self) -> bool:
+        """True when nothing was written yet or the last character is a newline."""
+        return not self._tail or self._tail.endswith("\n")
+
+    def _write(self, text: str) -> None:
+        if not text or self.truncated:
+            return
+        size = len(text.encode("utf-8", errors="replace"))
+        if self._bytes + size > self._buffer_limit:
+            room = self._buffer_limit - self._bytes
+            text = text.encode("utf-8", errors="replace")[: max(room, 0)].decode("utf-8", errors="ignore")
+            self.truncated = True
+            size = len(text.encode("utf-8"))
+            if not text:
+                return
+        self._out.append(text)
+        self._bytes += size
+        self._tail = (self._tail + text)[-2:]
+        if not self._has_content and text.strip("\x00 \t\r\n"):
+            self._has_content = True
 
     def _emit(self, text: str) -> None:
         if self._links:
-            self._links[-1][1].append(text)
+            if not self.truncated:
+                self._links[-1][1].append(text)
         else:
-            self._out.append(text)
-
-    def _text(self) -> str:
-        return "".join(self._out)
+            self._write(text)
 
     def _block(self) -> None:
         if self._links:
             return
-        text = self._text()
-        if not text.strip() or text.endswith("\n\n"):
+        if not self._has_content or self._ends_with("\n\n"):
             return
-        self._out.append("\n" if text.endswith("\n") else "\n\n")
+        self._write("\n" if self._ends_with("\n") else "\n\n")
+
+    # -- metadata
 
     def _meta(self, attrs: dict[str, str | None]) -> None:
         name = (attrs.get("name") or attrs.get("property") or "").lower()
         content = attrs.get("content")
         if content and self.description is None and name in {"description", "og:description"}:
-            self.description = " ".join(content.split()) or None
+            self.description = " ".join(content[:2000].split()) or None
 
     def _link_tag(self, attrs: dict[str, str | None]) -> None:
         rels = (attrs.get("rel") or "").lower().split()
         href = attrs.get("href")
-        if "canonical" in rels and href and self.canonical is None:
-            self.canonical = urljoin(self.base_url, href.strip())
+        if "canonical" not in rels or not href or self.canonical is not None:
+            return
+        try:
+            candidate = urljoin(self.base_url, href.strip())
+            scheme = urlsplit(candidate).scheme.lower()
+        except ValueError:
+            return
+        if scheme in {"http", "https"}:
+            self.canonical = candidate
+
+    def _link_target(self, href: str) -> str | None:
+        if not href:
+            return None
+        try:
+            target = urljoin(self.base_url, href)
+            scheme = urlsplit(target).scheme.lower()
+        except ValueError:
+            return None
+        return target if scheme in {"http", "https", "mailto"} else None
+
+    # -- parser callbacks
 
     def handle_starttag(self, tag: str, attrs_list: list[tuple[str, str | None]]) -> None:
         attrs = dict(attrs_list)
@@ -390,7 +472,7 @@ class _HtmlToMarkdown(HTMLParser):
         if tag in _SKIP_TAGS:
             self._skip.append(tag)
             return
-        if self._skip:
+        if self._skip or self.truncated:
             return
         if tag == "pre":
             self._block()
@@ -409,14 +491,17 @@ class _HtmlToMarkdown(HTMLParser):
             self._emit("---")
             self._block()
         elif tag in {"ul", "ol"}:
+            if len(self._lists) >= MAX_NESTING_DEPTH:
+                self._lists_ignored += 1
+                return
             if self._lists:
-                if not self._text().endswith("\n"):
+                if not self._ends_line():
                     self._emit("\n")
             else:
                 self._block()
             self._lists.append([1 if tag == "ol" else 0, 0])
         elif tag == "li":
-            if self._text() and not self._text().endswith("\n"):
+            if self._tail and not self._ends_with("\n"):
                 self._emit("\n")
             indent = "  " * max(len(self._lists) - 1, 0)
             if self._lists and self._lists[-1][0]:
@@ -425,14 +510,16 @@ class _HtmlToMarkdown(HTMLParser):
             else:
                 self._emit(f"{indent}- ")
         elif tag == "blockquote":
+            if self._quote_depth >= MAX_NESTING_DEPTH:
+                self._quote_ignored += 1
+                return
             self._block()
             self._quote_depth += 1
         elif tag == "a":
-            href = (attrs.get("href") or "").strip()
-            target = urljoin(self.base_url, href) if href else None
-            if target is not None and urlsplit(target).scheme.lower() not in {"http", "https", "mailto"}:
-                target = None
-            self._links.append((target, []))
+            if self._links:  # nested anchors: flatten into the open link
+                self._links_ignored += 1
+                return
+            self._links.append((self._link_target((attrs.get("href") or "").strip()), []))
         elif tag == "code":
             self._emit(_CODE_MARK)
         elif tag in {"strong", "b"}:
@@ -451,16 +538,18 @@ class _HtmlToMarkdown(HTMLParser):
         if tag == "title" and self._in_title:
             self._in_title = False
             if self.title is None:
-                self.title = " ".join("".join(self._title_parts).split()) or None
+                self.title = " ".join("".join(self._title_parts).split())[:500] or None
             return
         if self._skip:
             if tag == self._skip[-1]:
                 self._skip.pop()
             return
+        if self.truncated and not self._links:
+            return
         if tag == "pre":
             if self._pre_depth:
                 self._pre_depth -= 1
-                if not self._text().endswith("\n"):
+                if not self._ends_line():
                     self._emit("\n")
                 self._emit(_FENCE_MARK)
                 self._block()
@@ -470,25 +559,33 @@ class _HtmlToMarkdown(HTMLParser):
         if tag in _HEADINGS or tag in _BLOCK_TAGS:
             self._block()
         elif tag in {"ul", "ol"}:
+            if self._lists_ignored:
+                self._lists_ignored -= 1
+                return
             if self._lists:
                 self._lists.pop()
             if not self._lists:
                 self._block()
         elif tag == "li":
-            if self._text() and not self._text().endswith("\n"):
+            if self._tail and not self._ends_with("\n"):
                 self._emit("\n")
         elif tag == "blockquote":
+            if self._quote_ignored:
+                self._quote_ignored -= 1
+                return
             self._quote_depth = max(self._quote_depth - 1, 0)
             self._block()
+        elif tag == "a" and self._links_ignored:
+            self._links_ignored -= 1
         elif tag == "a" and self._links:
             target, parts = self._links.pop()
             text = " ".join("".join(parts).split())
             if target and text:
-                self._emit(f"[{text}]({target})")
+                self._write(f"[{text}]({target})")
             elif target:
-                self._emit(target)
+                self._write(target)
             else:
-                self._emit(text)
+                self._write(text)
         elif tag == "code":
             self._emit(_CODE_MARK)
         elif tag in {"strong", "b"}:
@@ -498,9 +595,10 @@ class _HtmlToMarkdown(HTMLParser):
 
     def handle_data(self, data: str) -> None:
         if self._in_title:
-            self._title_parts.append(data)
+            if sum(len(part) for part in self._title_parts) < 2000:
+                self._title_parts.append(data[:2000])
             return
-        if self._skip:
+        if self._skip or self.truncated:
             return
         if self._pre_depth:
             self._emit(data.replace("\x00", ""))
@@ -508,29 +606,25 @@ class _HtmlToMarkdown(HTMLParser):
         text = re.sub(r"\s+", " ", data.replace("\x00", ""))
         if not text:
             return
-        current = self._text()
-        if text == " " and (not current or current.endswith(("\n", " "))):
+        if text == " " and (self._ends_line() or self._ends_with(" ")):
             return
-        if self._quote_depth and not self._links and (not current or current.endswith("\n")):
+        if self._quote_depth and not self._links and self._ends_line():
             self._emit("> " * self._quote_depth)
         self._emit(text)
 
     def markdown(self) -> str:
         while self._links:
             _, parts = self._links.pop()
-            self._emit("".join(parts))
+            self._write("".join(parts))
         raw = "".join(self._out)
         pieces = raw.split(_FENCE_MARK)
         rendered: list[str] = []
-        in_fence = False
         for index, piece in enumerate(pieces):
             if index % 2 == 1 and index < len(pieces) - (0 if len(pieces) % 2 == 0 else 1):
                 body = piece.strip("\n").replace(_CODE_MARK, "")
                 rendered.append("\n\n" + FENCE + "\n" + body + "\n" + FENCE + "\n\n")
-                in_fence = True
             else:
                 rendered.append(piece.replace(_CODE_MARK, "\x02"))
-        del in_fence
         text = "".join(rendered)
         if text.count("\x02") % 2:
             head, _, tail = text.rpartition("\x02")
@@ -551,12 +645,12 @@ class _HtmlToMarkdown(HTMLParser):
         return text + "\n" if text else ""
 
 
-def html_to_markdown(html: str, base_url: str) -> tuple[str, str | None, str | None, str | None]:
-    """Return (markdown, title, description, canonical) for an HTML document."""
+def html_to_markdown(html: str, base_url: str) -> tuple[str, str | None, str | None, str | None, bool]:
+    """Return (markdown, title, description, canonical, truncated) for an HTML document."""
     parser = _HtmlToMarkdown(base_url)
     parser.feed(html)
     parser.close()
-    return parser.markdown(), parser.title, parser.description, parser.canonical
+    return parser.markdown(), parser.title, parser.description, parser.canonical, parser.truncated
 
 
 def cap_markdown(markdown: str, limit: int = MARKDOWN_MAX_BYTES) -> tuple[str, bool]:
@@ -599,8 +693,11 @@ async def url_to_markdown(
         page = await fetch_public_page(client, url)
     except UrlFetchError as exc:
         raise _error(exc.status_code, exc.detail) from exc
-    markdown, title, description, canonical = html_to_markdown(decode_html(page.body, page.charset), page.final_url)
+    markdown, title, description, canonical, buffer_truncated = html_to_markdown(
+        decode_html(page.body, page.charset), page.final_url
+    )
     markdown, truncated = cap_markdown(markdown)
+    truncated = truncated or buffer_truncated
     return UrlToMarkdownFeed(
         url=url,
         final_url=page.final_url,
@@ -1016,27 +1113,52 @@ def parse_rdap(payload: Any) -> RdapInfo:
     )
 
 
+async def _read_rdap_body(response: httpx.Response) -> bytes | None:
+    if not _is_identity_encoded(response):
+        return None
+    chunks: list[bytes] = []
+    size = 0
+    async for chunk in response.aiter_bytes():
+        size += len(chunk)
+        if size > RDAP_MAX_BODY_BYTES:
+            return None
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 async def fetch_rdap(client: httpx.AsyncClient, domain: str) -> RdapInfo | None:
-    """RDAP lookup following a few redirects by hand. Any failure yields None (never fails the endpoint)."""
+    """RDAP lookup following a few redirects by hand. Any failure yields None (never fails the endpoint).
+
+    Every hop must be https and resolve to a public address, and bodies are read raw (no decompression) with a
+    1 MiB cap.
+    """
     url = RDAP_URL + domain
     try:
         async with asyncio.timeout(UTILITY_FETCH_TIMEOUT_SECONDS):
             for _ in range(RDAP_MAX_REDIRECTS + 1):
-                response = await client.get(
-                    url,
-                    headers={"Accept": "application/rdap+json"},
-                    timeout=UTILITY_FETCH_TIMEOUT_SECONDS,
-                    follow_redirects=False,
-                )
-                if response.status_code in _REDIRECT_STATUSES and response.headers.get("location"):
-                    url = urljoin(url, response.headers["location"])
-                    if urlsplit(url).scheme != "https":
-                        return None
-                    continue
-                if response.status_code != 200:
+                if urlsplit(url).scheme != "https":
                     return None
-                return parse_rdap(response.json())
-    except (TimeoutError, httpx.HTTPError, ValueError, OSError):
+                await ensure_public_target(url)
+                request = client.build_request(
+                    "GET",
+                    url,
+                    headers={"Accept": "application/rdap+json", "Accept-Encoding": "identity"},
+                    timeout=httpx.Timeout(UTILITY_FETCH_TIMEOUT_SECONDS),
+                )
+                response = await client.send(request, stream=True, follow_redirects=False)
+                try:
+                    if response.status_code in _REDIRECT_STATUSES and response.headers.get("location"):
+                        url = urljoin(url, response.headers["location"])
+                        continue
+                    if response.status_code != 200:
+                        return None
+                    body = await _read_rdap_body(response)
+                    if body is None:
+                        return None
+                    return parse_rdap(json.loads(body))
+                finally:
+                    await response.aclose()
+    except (TimeoutError, httpx.HTTPError, httpx.InvalidURL, UrlFetchError, ValueError, OSError):
         logger.info("RDAP lookup failed for %s", domain, exc_info=True)
     return None
 
@@ -1280,6 +1402,8 @@ async def weather(
         feed = await fetch_weather(client, location)
     except HTTPException:
         raise
+    except httpx.TimeoutException as exc:
+        raise _error(504, "weather source did not answer in time") from exc
     except (httpx.HTTPError, ValueError, OSError) as exc:
         raise _error(502, "weather source is unavailable") from exc
     await _cache_set(redis, key, feed, WEATHER_CACHE_TTL_SECONDS)
