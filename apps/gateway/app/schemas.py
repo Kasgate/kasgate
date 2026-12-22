@@ -2674,6 +2674,10 @@ WebhookEventType = Literal[
     "pay.reconciled",
     "pay.refund_created",
     "pay.refund_completed",
+    "payment.detected",
+    "payment.confirmed",
+    "settlement.completed",
+    "payment.expired",
 ]
 WebhookDeliveryStatus = Literal["pending", "delivering", "succeeded", "dead"]
 _LOCAL_HOST_SUFFIXES = (".localhost", ".local", ".internal", ".lan", ".home.arpa", ".localdomain")

@@ -922,6 +922,11 @@ WEBHOOK_EVENT_TYPES: tuple[str, ...] = (
     "pay.reconciled",
     "pay.refund_created",
     "pay.refund_completed",
+    # KasGate Pay v2 plain-language lifecycle events (existing pay.* events are unchanged)
+    "payment.detected",
+    "payment.confirmed",
+    "settlement.completed",
+    "payment.expired",
 )
 WEBHOOK_TEST_EVENT = "webhook.test"
 WEBHOOK_EVENT_TYPES_SQL = ", ".join(f"'{name}'" for name in (*WEBHOOK_EVENT_TYPES, WEBHOOK_TEST_EVENT))
@@ -1203,8 +1208,13 @@ class PayOrder(TimestampMixin, Base):
     refund_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     refunded_sompi: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
     refunded_usd: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0, server_default="0")
+    # Pay v2: the shareable payment link this checkout session was opened from (None for ordinary sessions).
+    pay_link_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("pay_links.id", ondelete="SET NULL"), nullable=True
+    )
 
     __table_args__ = (
+        Index("ix_pay_orders_pay_link_id", "pay_link_id"),
         Index("ix_pay_orders_session_id", "session_id", unique=True),
         Index("ix_pay_orders_receipt_id", "receipt_id", unique=True),
         Index("ix_pay_orders_kas_tx_id", "kas_tx_id", unique=True, postgresql_where="kas_tx_id IS NOT NULL"),
@@ -1227,6 +1237,65 @@ class PayOrder(TimestampMixin, Base):
         CheckConstraint("refunded_sompi BETWEEN 0 AND gross_sompi", name="refunded_within_gross"),
         CheckConstraint("refunded_usd >= 0 AND refunded_usd <= amount_usd", name="refunded_usd_within_gross"),
         CheckConstraint("refund_count >= 0", name="refund_count_not_negative"),
+    )
+
+
+PAY_LINK_AMOUNT_MODES: tuple[str, ...] = ("fixed", "custom")
+PAY_LINK_SETTLEMENT_ASSETS: tuple[str, ...] = ("KAS", "USDC", "USDT")
+
+
+class PayLink(TimestampMixin, Base):
+    """A shareable no-code KasGate Pay payment link of a merchant (fixed price or customer-entered amount).
+
+    Opening a link creates an ordinary non-custodial Pay checkout session bound to the link (pay_orders.pay_link_id).
+    A single-use link (reusable = False) is completed exactly once, atomically, when a bound payment confirms.
+    """
+
+    __tablename__ = "pay_links"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    merchant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("merchants.id", ondelete="CASCADE"), nullable=False
+    )
+    slug: Mapped[str] = mapped_column(String(64), nullable=False)
+    title: Mapped[str] = mapped_column(String(120), nullable=False)
+    description: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    amount_mode: Mapped[str] = mapped_column(String(8), nullable=False)
+    fiat_amount: Mapped[Decimal | None] = mapped_column(Numeric(18, 2), nullable=True)
+    min_fiat_amount: Mapped[Decimal | None] = mapped_column(Numeric(18, 2), nullable=True)
+    max_fiat_amount: Mapped[Decimal | None] = mapped_column(Numeric(18, 2), nullable=True)
+    fiat_currency: Mapped[str] = mapped_column(String(8), nullable=False, default="USD", server_default="USD")
+    settlement_asset: Mapped[str] = mapped_column(String(8), nullable=False, default="KAS", server_default="KAS")
+    reusable: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="true")
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="true")
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        Index("ix_pay_links_slug", "slug", unique=True),
+        Index("ix_pay_links_merchant_id", "merchant_id"),
+        Index("ix_pay_links_merchant_created", "merchant_id", "created_at"),
+        CheckConstraint("slug ~ '^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$'", name="slug_format"),
+        CheckConstraint("length(btrim(title)) > 0", name="title_not_empty"),
+        CheckConstraint(f"amount_mode IN ({_sql_in(PAY_LINK_AMOUNT_MODES)})", name="amount_mode_known"),
+        CheckConstraint(f"settlement_asset IN ({_sql_in(PAY_LINK_SETTLEMENT_ASSETS)})", name="settlement_asset_known"),
+        CheckConstraint(
+            "(amount_mode = 'fixed' AND fiat_amount IS NOT NULL AND fiat_amount > 0)"
+            " OR (amount_mode = 'custom' AND fiat_amount IS NULL)",
+            name="fixed_has_amount",
+        ),
+        CheckConstraint(
+            "amount_mode = 'custom' OR (min_fiat_amount IS NULL AND max_fiat_amount IS NULL)",
+            name="bounds_custom_only",
+        ),
+        CheckConstraint(
+            "(min_fiat_amount IS NULL OR min_fiat_amount > 0) AND (max_fiat_amount IS NULL OR max_fiat_amount > 0)",
+            name="bounds_positive",
+        ),
+        CheckConstraint(
+            "min_fiat_amount IS NULL OR max_fiat_amount IS NULL OR min_fiat_amount <= max_fiat_amount",
+            name="bounds_ordered",
+        ),
     )
 
 

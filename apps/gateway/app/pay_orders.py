@@ -38,7 +38,7 @@ from sqlalchemy.sql.elements import ColumnElement
 from app.bip340 import public_key_from_secret, sign_schnorr, tagged_hash
 from app.config import get_settings
 from app.fees import PAY_FEE_BPS_DEFAULT, pay_fee_sompi, pay_settlement_route
-from app.models import Merchant, PayOrder, StablecoinSettlement
+from app.models import Merchant, PayLink, PayOrder, StablecoinSettlement
 from app.webhooks import enqueue_event, stablecoin_settlement_block
 from app.x402_v2 import canonical_json
 
@@ -308,6 +308,7 @@ def _order_values(session: "PaySession") -> dict[str, Any]:
         "rate_locked_at": _dt(session.rate_locked_at) or created,
         "rate_expires_at": _dt(session.rate_expires_at) or datetime.fromisoformat(session.expires_at),
         "settled_at": _dt(session.settled_at),
+        "pay_link_id": None if session.pay_link_id is None else uuid.UUID(session.pay_link_id),
     }
 
 
@@ -396,13 +397,15 @@ async def _write_order(
             return False
         data = order_event_data(session)
         for event_type in events:
-            await enqueue_event(
+            await enqueue_pay_events(
                 db,
                 merchant_id=merchant_uuid,
                 event_type=event_type,
                 data=data,
                 source_id=f"{session.session_id}:{event_type}",
             )
+        if session.pay_link_id is not None and session.status == "settled":
+            await complete_single_use_link(db, session.pay_link_id)
         await db.commit()
     return True
 
@@ -439,6 +442,69 @@ async def persist_order(
     if strict:
         raise OrderPersistenceError(session.session_id)
     return False
+
+
+# ---------------------------------------------------------------- Pay v2 plain-language webhook events
+
+EVENT_PAYMENT_DETECTED: Final = "payment.detected"
+EVENT_PAYMENT_CONFIRMED: Final = "payment.confirmed"
+EVENT_SETTLEMENT_COMPLETED: Final = "settlement.completed"
+EVENT_PAYMENT_EXPIRED: Final = "payment.expired"
+# Legacy pay.* event -> the Pay v2 events announced for the same transition (delivered only to subscribers of each).
+V2_EVENT_ALIASES: Final[dict[str, tuple[str, ...]]] = {
+    EVENT_KAS_CONFIRMED: (EVENT_PAYMENT_DETECTED, EVENT_PAYMENT_CONFIRMED),
+    EVENT_RECONCILED: (EVENT_SETTLEMENT_COMPLETED,),
+    EVENT_STABLECOIN_SETTLED: (EVENT_PAYMENT_CONFIRMED, EVENT_SETTLEMENT_COMPLETED),
+}
+# A stablecoin buyer's bound Kaspa txid is "payment detected"; it is confirmed only once the payout is verified.
+STABLECOIN_BOUND_ALIASES: Final[tuple[str, ...]] = (EVENT_PAYMENT_DETECTED,)
+
+
+async def enqueue_pay_events(
+    db: AsyncSession,
+    *,
+    merchant_id: uuid.UUID,
+    event_type: str,
+    data: dict[str, Any],
+    source_id: str,
+    aliases: tuple[str, ...] | None = None,
+) -> None:
+    """Queue a legacy pay.* event exactly as before, then its Pay v2 equivalents, each with its own deterministic id."""
+    await enqueue_event(db, merchant_id=merchant_id, event_type=event_type, data=data, source_id=source_id)
+    for alias in V2_EVENT_ALIASES.get(event_type, ()) if aliases is None else aliases:
+        await enqueue_event(
+            db,
+            merchant_id=merchant_id,
+            event_type=alias,
+            data={**data, "legacy_event_type": event_type},
+            source_id=source_id,
+        )
+
+
+async def complete_single_use_link(db: AsyncSession, pay_link_id: uuid.UUID | str | None) -> bool:
+    """Inside the caller's transaction: complete a single-use payment link exactly once. The conditional UPDATE locks
+    the row, so of concurrent confirmations of sessions opened from the same link only the first completes it."""
+    if pay_link_id is None:
+        return False
+    link_uuid = pay_link_id if isinstance(pay_link_id, uuid.UUID) else uuid.UUID(str(pay_link_id))
+    result = await db.execute(
+        update(PayLink)
+        .where(PayLink.id == link_uuid, PayLink.reusable.is_(False), PayLink.completed_at.is_(None))
+        .values(completed_at=func.now(), updated_at=func.now())
+        .returning(PayLink.id)
+    )
+    return result.first() is not None
+
+
+async def complete_link_for_session(maker: async_sessionmaker[AsyncSession], pay_link_id: str | None) -> None:
+    """Best effort, after a payment confirmed: complete the single-use link the session was opened from."""
+    if pay_link_id is None:
+        return
+    try:
+        async with maker.begin() as db:
+            await complete_single_use_link(db, pay_link_id)
+    except Exception:
+        logger.warning("could not complete the single-use payment link of a confirmed session", exc_info=True)
 
 
 # ---------------------------------------------------------------- Wave 4B stablecoin settlements
@@ -487,3 +553,32 @@ async def mark_order_stablecoin_settled(
         .returning(PayOrder.id)
     )
     return result.scalar_one_or_none() is not None
+
+
+async def enqueue_payment_expired(
+    maker: async_sessionmaker[AsyncSession],
+    *,
+    merchant_id: str,
+    session_id: str,
+    expires_at: str,
+    data: dict[str, Any],
+) -> None:
+    """payment.expired for an unpaid checkout whose quote expired; idempotent per session and quote window."""
+    try:
+        merchant_uuid = uuid.UUID(merchant_id)
+    except ValueError:
+        return
+    try:
+        async with maker() as db:
+            if (await db.execute(select(Merchant.id).where(Merchant.id == merchant_uuid))).first() is None:
+                return
+            await enqueue_event(
+                db,
+                merchant_id=merchant_uuid,
+                event_type=EVENT_PAYMENT_EXPIRED,
+                data=data,
+                source_id=f"{session_id}:{EVENT_PAYMENT_EXPIRED}:{expires_at}",
+            )
+            await db.commit()
+    except Exception:
+        logger.warning("could not queue payment.expired for %s", session_id, exc_info=True)

@@ -31,7 +31,7 @@ import re
 import secrets
 import uuid
 from collections.abc import Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Annotated, Any, Final, Literal
 
@@ -108,6 +108,17 @@ REFUND_VERIFY_TIMEOUT_SECONDS: float = 30.0
 LIST_LIMIT_MAX: Final = 200
 EXPORT_ROW_LIMIT: int = 10_000
 STABLECOIN_DEFAULT_CHAIN: Final = {"USDC": "base", "USDT": "bnb"}
+BOOKKEEPING_COLUMNS: Final = (
+    "created_at",
+    "confirmed_at",
+    "fiat_amount",
+    "fiat_currency",
+    "settlement_asset",
+    "settled_amount",
+    "exchange_rate_snapshot",
+    "kaspa_tx_hash",
+    "bookkeeping_settlement_tx_hash",
+)
 CSV_COLUMNS: Final = (
     "timestamp_utc",
     "session_id",
@@ -139,7 +150,11 @@ CSV_COLUMNS: Final = (
     "buyer_kas_txid",
     "swap_tx_hash",
     "merchant_stablecoin_tx_hash",
+    # Pay v2 tax & bookkeeping columns (appended; earlier columns are unchanged).
+    *BOOKKEEPING_COLUMNS,
 )
+EXPORT_ASSETS: Final = ("ALL", "KAS", "USDC", "USDT")
+_DATE_ONLY_RE: Final = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _FORMULA_TRIGGERS: Final = ("=", "+", "-", "@", "\t", "\r")
 
 _SESSION_ID_RE: Final = re.compile(r"^pay_[0-9a-f]{32}$")
@@ -353,6 +368,9 @@ def order_payload(
         "merchant_stablecoin_tx_hash": hashes["merchant_stablecoin_tx_hash"],
         "stablecoin_settlement": stablecoin_settlement_payload(settlement),
     }
+    for name, value in bookkeeping_fields(order, settlement).items():
+        payload.setdefault(name, value)
+    payload["payout_settlement_tx_hash"] = bookkeeping_fields(order, settlement)["settlement_tx_hash"]
     if refunds is not None:
         payload["refunds"] = [refund_payload(refund, order) for refund in refunds]
     return payload
@@ -411,6 +429,39 @@ def _filters(
         where.append(PayOrder.created_at >= start)
     if end is not None:
         where.append(PayOrder.created_at <= end)
+    return where
+
+
+def _export_filters(
+    merchant: Merchant,
+    status: OrderStatusFilter | None,
+    order_id: str | None,
+    from_ts: str | None,
+    to_ts: str | None,
+    from_: str | None,
+    to: str | None,
+    asset: str | None,
+) -> list[ColumnElement[bool]]:
+    """Export filters: the existing status / order_id / from_ts / to_ts plus Pay v2 `from`, `to` and `asset`.
+
+    `from` / `to` accept an ISO date (YYYY-MM-DD, UTC) or an ISO timestamp. A date-only `to` includes that whole day.
+    `asset` is ALL (default), KAS, USDC or USDT, case-insensitive.
+    """
+    where = _filters(merchant, status, order_id, from_ts, to_ts)
+    if from_ is not None:
+        where.append(PayOrder.created_at >= _parse_ts(from_, "from"))
+    if to is not None:
+        end = _parse_ts(to, "to")
+        if end is not None and _DATE_ONLY_RE.fullmatch(to.strip()):
+            where.append(PayOrder.created_at < end + timedelta(days=1))
+        elif end is not None:
+            where.append(PayOrder.created_at <= end)
+    if asset is not None:
+        value = asset.strip().upper()
+        if value not in EXPORT_ASSETS:
+            raise PayApiError(422, "invalid_request", "asset must be ALL, KAS, USDC or USDT")
+        if value != "ALL":
+            where.append(PayOrder.settlement_asset == value)
     return where
 
 
@@ -1035,6 +1086,47 @@ async def _export_rows(
     return orders, refunds, settlements, summary, truncated
 
 
+def _stable_amount(value: Decimal) -> str:
+    return format(Decimal(value).quantize(Decimal("0.000001")), "f")
+
+
+def bookkeeping_fields(order: PayOrder, settlement: StablecoinSettlement | None) -> dict[str, Any]:
+    """Pay v2 tax & bookkeeping fields of one order, exact to the unit (CSV column order follows this dict).
+
+    KAS orders: settled_amount is the net KAS settlement (8 decimals) and kaspa_tx_hash the L1 txid; there is no
+    destination-chain payout hash. Stablecoin orders: settled_amount is the merchant's exact stablecoin payout
+    (6 decimals) once the settlement is FINISHED, kaspa_tx_hash the buyer's Kaspa txid, and settlement_tx_hash the
+    payout hash verified on its destination chain. Unsettled orders have no settled_amount / confirmed_at.
+    """
+    settled = order.status == "settled" or order.reconciliation_status == "stablecoin_settled"
+    if settlement is not None:
+        finished = settlement.status == "finished"
+        asset = order.settlement_asset
+        settled_amount = _stable_amount(settlement.merchant_payout_usd) if finished else None
+        kaspa_tx = settlement.buyer_kas_txid
+        payout_hash = verified_payout_hash(settlement)
+        confirmed_at = settlement.settled_at if finished else None
+        rate = settlement.oracle_kas_usd
+    else:
+        asset = order.settlement_asset
+        settled_amount = kas_str(order.net_settlement_sompi) if settled else None
+        kaspa_tx = order.kas_tx_id
+        payout_hash = None
+        confirmed_at = order.settled_at if settled else None
+        rate = order.kas_usd_rate
+    return {
+        "created_at": _iso(order.created_at),
+        "confirmed_at": _iso(confirmed_at),
+        "fiat_amount": _usd(order.amount_usd),
+        "fiat_currency": "USD",
+        "settlement_asset": asset,
+        "settled_amount": settled_amount,
+        "exchange_rate_snapshot": format(Decimal(rate), "f"),
+        "kaspa_tx_hash": kaspa_tx,
+        "settlement_tx_hash": payout_hash,
+    }
+
+
 def csv_row(order: PayOrder, refunds: Sequence[PayRefund], settlement: StablecoinSettlement | None = None) -> list[str]:
     hashes = ";".join(r.tx_hash for r in refunds if r.status == PAY_REFUND_COMPLETED and r.tx_hash)
     three = three_hash_fields(order, settlement)
@@ -1067,6 +1159,7 @@ def csv_row(order: PayOrder, refunds: Sequence[PayRefund], settlement: Stablecoi
         three["buyer_kas_txid"],
         three["swap_tx_hash"],
         three["merchant_stablecoin_tx_hash"],
+        *bookkeeping_fields(order, settlement).values(),
     ]
     return [csv_safe(value) for value in values]
 
@@ -1079,9 +1172,12 @@ async def export_csv(
     order_id: Annotated[str | None, Query(min_length=1, max_length=128)] = None,
     from_ts: Annotated[str | None, Query(min_length=1, max_length=40)] = None,
     to_ts: Annotated[str | None, Query(min_length=1, max_length=40)] = None,
+    from_: Annotated[str | None, Query(alias="from", min_length=1, max_length=40)] = None,
+    to: Annotated[str | None, Query(min_length=1, max_length=40)] = None,
+    asset: Annotated[str | None, Query(min_length=1, max_length=8)] = None,
 ) -> Response:
     try:
-        where = _filters(merchant, status, order_id, from_ts, to_ts)
+        where = _export_filters(merchant, status, order_id, from_ts, to_ts, from_, to, asset)
     except PayApiError as exc:
         return exc.response()
     orders, refunds, settlements, _, truncated = await _export_rows(maker, where, with_summary=False)
@@ -1110,9 +1206,12 @@ async def export_json(
     order_id: Annotated[str | None, Query(min_length=1, max_length=128)] = None,
     from_ts: Annotated[str | None, Query(min_length=1, max_length=40)] = None,
     to_ts: Annotated[str | None, Query(min_length=1, max_length=40)] = None,
+    from_: Annotated[str | None, Query(alias="from", min_length=1, max_length=40)] = None,
+    to: Annotated[str | None, Query(min_length=1, max_length=40)] = None,
+    asset: Annotated[str | None, Query(min_length=1, max_length=8)] = None,
 ) -> JSONResponse:
     try:
-        where = _filters(merchant, status, order_id, from_ts, to_ts)
+        where = _export_filters(merchant, status, order_id, from_ts, to_ts, from_, to, asset)
     except PayApiError as exc:
         return exc.response()
     orders, refunds, settlements, summary, truncated = await _export_rows(maker, where)
