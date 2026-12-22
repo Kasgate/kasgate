@@ -477,7 +477,7 @@ test("/pay and /docs/pay showcase Pay Links, In-Person POS, WooCommerce and Shop
   const surfaces = await readFile(new URL("../components/pay-surfaces.tsx", import.meta.url), "utf8");
   for (const page of ["../app/pay/page.tsx", "../app/docs/pay/page.tsx"]) {
     const src = await readFile(new URL(page, import.meta.url), "utf8");
-    assert.ok(src.includes("<PaySurfaces />"), page + " renders the merchant surfaces showcase");
+    assert.match(src, /<PaySurfaces[ />]/, page + " renders the merchant surfaces showcase");
   }
   assert.match(surfaces, /href: "\/dashboard#dash-pay",\s*cta: "Create a Pay Link"/);
   assert.match(surfaces, /href: "\/pos",\s*cta: "Open In-Person POS"/);
@@ -489,8 +489,32 @@ test("/pay and /docs/pay showcase Pay Links, In-Person POS, WooCommerce and Shop
   assert.match(surfaces, /grid min-w-0 gap-4 md:grid-cols-2/, "showcase is one column on mobile and two on desktop");
   const copy = surfaces.slice(surfaces.indexOf("const SURFACES"), surfaces.indexOf("export function PaySurfaces"));
   assert.doesNotMatch(copy, /[\u2013\u2014]/, "showcase copy has no em or en dashes");
-  assert.doesNotMatch(copy, /changelly|guardarian|changenow/i, "showcase copy names no fiat partners");
+  assert.doesNotMatch(copy, /partner|commission|https?:\/\/(?!github\.com\/Kasgate)/i, "showcase copy stays generic and links only to the KasGate repository");
   const pay = await readFile(new URL("../app/pay/page.tsx", import.meta.url), "utf8");
   const header = pay.slice(pay.indexOf('<div className="flex flex-wrap items-center gap-2">'), pay.indexOf("data-product-brand"));
   assert.ok(header.includes("Kaspa mainnet") && !/beta/i.test(header), "/pay header badge no longer says Beta");
+});
+
+test("KasGate Pay suite strip on / and /pay lists every capability with inline Shopify and WooCommerce logos", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const surfaces = await readFile(new URL("../components/pay-surfaces.tsx", import.meta.url), "utf8");
+  for (const page of ["../app/page.tsx", "../app/pay/page.tsx"]) {
+    const src = await readFile(new URL(page, import.meta.url), "utf8");
+    assert.ok(src.includes("<PaySuiteHighlights"), page + " renders the KasGate Pay suite strip");
+  }
+  for (const label of ["Pay Links", "In-Person POS", "One-line HTML embed (auto.js)", "WooCommerce", "Shopify", "Direct KAS and USDC/USDT multi-chain settlement", "Buy KAS by card", "Cash out KAS", "Merchant Dashboard", "BIP-340 signed receipts"]) {
+    assert.ok(surfaces.includes('label: "' + label + '"'), label);
+  }
+  assert.match(surfaces, /export function ShopifyLogo/);
+  assert.match(surfaces, /export function WooCommerceLogo/);
+  assert.ok(surfaces.includes('fill="#95BF46"') && surfaces.includes('fill="#5E8E3E"') && surfaces.includes('fill="#7F54B3"'), "brand colours");
+  assert.equal((surfaces.match(/aria-hidden="true"/g) || []).length >= 2, true, "logos are decorative");
+  assert.doesNotMatch(surfaces, /<img|url\(http/, "logos are inline SVG, never hotlinked");
+  assert.ok(!surfaces.includes("lucide-react\";\nimport { ArrowRight, ExternalLink, Link2, ShoppingBag"), "no generic shopping icons");
+  assert.doesNotMatch(surfaces, /ShoppingBag|ShoppingCart/, "generic shopping icons replaced by brand logos");
+  for (const file of ["../app/page.tsx", "../app/pay/page.tsx", "../app/docs/pay/page.tsx", "../components/pay-surfaces.tsx"]) {
+    const src = await readFile(new URL(file, import.meta.url), "utf8");
+    const visible = src.replace(/PaySessionV2|pay-v2|PayV2/g, "");
+    assert.doesNotMatch(visible, /KasGate Pay v2/i, file + " calls it simply KasGate Pay");
+  }
 });

@@ -5,7 +5,7 @@ import { CodeBlock } from "@/components/code-block";
 import { KasGateMark } from "@/components/kasgate-mark";
 import { KasGatePaySandbox } from "@/components/kasgate-pay-sandbox";
 import { PayFeePreviewDemo } from "@/components/pay-fee-preview-demo";
-import { PaySurfaces } from "@/components/pay-surfaces";
+import { PaySuiteHighlights, PaySurfaces } from "@/components/pay-surfaces";
 import { PayButtonPreview, StablecoinCheckoutExplainer } from "@/components/pay-stablecoin-explainer";
 import { IS_TESTNET } from "@/lib/config";
 import { buildEmbedSnippet, getRail } from "@/lib/kasgate-pay";
@@ -147,7 +147,9 @@ export default function KasGatePayPage() {
       </div>
       ) : null}
 
-      <PaySurfaces />
+      <PaySuiteHighlights className="mt-8 rounded-xl border border-zinc-800 bg-zinc-950/40 p-4 sm:p-5" />
+
+      <PaySurfaces className="mt-6" />
 
       <ul className="mt-10 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {POINTS.map(({ icon: Icon, title, body }) => (

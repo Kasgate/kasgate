@@ -3,6 +3,7 @@ import Link from "next/link";
 import { CodeBlock } from "@/components/code-block";
 import { FaucetBox } from "@/components/faucet-box";
 import { HowItWorksSwitcher } from "@/components/how-it-works-switcher";
+import { PaySuiteHighlights } from "@/components/pay-surfaces";
 import { PoweredByKaspa } from "@/components/powered-by-kaspa";
 import { NetworkPill } from "@/components/site-chrome";
 import { TryItNow } from "@/components/try-it-now";
@@ -130,6 +131,20 @@ export default async function LandingPage() {
         </div>
       </section>
       </div>
+
+      <section className="mx-auto max-w-6xl px-4 pb-12 sm:pb-16" aria-label="KasGate Pay features" data-home-pay-suite="">
+        <div className="card min-w-0 p-5 sm:p-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="text-lg font-semibold text-zinc-50">
+              <span className="text-kas-400">KasGate Pay</span> for online stores, invoices, and in-person sales
+            </h2>
+            <Link href="/pay" className="inline-flex min-h-[44px] items-center font-medium text-kas-300 hover:text-kas-200 hover:underline">
+              Explore KasGate Pay
+            </Link>
+          </div>
+          <PaySuiteHighlights className="mt-4" heading="What you get" />
+        </div>
+      </section>
 
       <section className="mx-auto max-w-6xl px-4 pb-12 sm:pb-16" aria-labelledby="fees-heading" data-fee-strip="">
         <h2 id="fees-heading" className="sr-only">
