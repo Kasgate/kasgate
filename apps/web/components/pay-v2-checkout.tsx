@@ -25,6 +25,7 @@ import {
   type PaySessionV2,
   type PublicPaymentLink,
 } from "@/lib/pay-links";
+import { isOnrampEligible, isSafeHttpsUrl, ONRAMP_DISCLOSURE, parseOnrampResponse } from "@/lib/pay-phase-c";
 import { CopyButton } from "./copy-button";
 import { KasGateMark } from "./kasgate-mark";
 import { QrCode } from "./qr-code";
@@ -35,6 +36,11 @@ const STEP_ORDER: readonly { key: "ready_to_pay" | "payment_detected" | "confirm
   { key: "payment_detected", label: "Payment detected" },
   { key: "confirmed", label: "Confirmed" },
 ];
+
+/** True when the session carries any stablecoin settlement block (single- or multi-output). */
+function isStablecoinCheckoutFor(session: PaySessionV2 | null): boolean {
+  return Boolean(session?.stablecoin_settlement);
+}
 
 function stablecoinOutputs(session: PaySessionV2 | null): { role: string; address: string; amount_sompi: string | number }[] {
   const outputs = session?.stablecoin_settlement?.outputs;
@@ -126,6 +132,8 @@ export function PayLinkCheckout({ slug }: { slug: string }) {
   const [injected, setInjected] = useState<{ kasware: boolean; kastle: boolean }>({ kasware: false, kastle: false });
   const [nowMs, setNowMs] = useState(() => Date.now());
   const quoteEpoch = useRef(0);
+  const [onrampWidgetUrl, setOnrampWidgetUrl] = useState<string | null>(null);
+  const onrampProbedFor = useRef<string | null>(null);
 
   useEffect(() => {
     setInjected(detectInjectedWallets());
@@ -343,6 +351,41 @@ export function PayLinkCheckout({ slug }: { slug: string }) {
     setCustomError(null);
     void startSession(formattedAmount, trimmedRefund || undefined);
   }
+
+  const onrampEligible =
+    session !== null &&
+    (link?.settlement_asset ?? "KAS") === "KAS" &&
+    !isStablecoinCheckoutFor(session) &&
+    isOnrampEligible(session, displayState);
+
+  // Probe the fiat on-ramp at most once per session id, and only while the session is eligible.
+  // Any failure or disabled response leaves the option hidden with no error shown.
+  useEffect(() => {
+    const sessionId = session?.session_id;
+    if (!sessionId) {
+      setOnrampWidgetUrl(null);
+      return;
+    }
+    if (!onrampEligible || onrampProbedFor.current === sessionId) return;
+    onrampProbedFor.current = sessionId;
+    setOnrampWidgetUrl(null);
+    fetch("/api/pay/sessions/" + encodeURIComponent(sessionId) + "/onramp", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+      cache: "no-store",
+    })
+      .then(async (res) => {
+        const data: unknown = res.ok ? await res.json().catch(() => null) : null;
+        const parsed = parseOnrampResponse(data);
+        // Ignore a late answer that belongs to a session that is no longer current.
+        if (onrampProbedFor.current !== sessionId) return;
+        setOnrampWidgetUrl(parsed.enabled && isSafeHttpsUrl(parsed.widget_url) ? parsed.widget_url : null);
+      })
+      .catch(() => {
+        if (onrampProbedFor.current === sessionId) setOnrampWidgetUrl(null);
+      });
+  }, [session?.session_id, onrampEligible]);
 
   const currency = session?.fiat_currency ?? link?.fiat_currency ?? "USD";
   const fiatDisplay = formatFiatDisplay(session?.amount_usd ?? link?.fiat_amount, currency);
@@ -838,6 +881,31 @@ export function PayLinkCheckout({ slug }: { slug: string }) {
                       </p>
                     ) : null}
                   </div>
+                </div>
+              ) : null}
+
+              {onrampEligible && onrampWidgetUrl && onrampProbedFor.current === session?.session_id && isSafeHttpsUrl(onrampWidgetUrl) ? (
+                <div
+                  className="space-y-2.5 rounded-xl border border-zinc-800 bg-zinc-950/60 p-4"
+                  data-testid="onramp-option"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="text-xs font-medium uppercase tracking-wider text-zinc-400">Don&apos;t have KAS yet?</h2>
+                  </div>
+                  <a
+                    href={onrampWidgetUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="btn-secondary w-full justify-center text-sm"
+                    data-testid="onramp-card-link"
+                  >
+                    <ExternalLink className="h-4 w-4" aria-hidden />
+                    Pay with Card / Apple Pay
+                  </a>
+                  <p className="text-xs leading-relaxed text-zinc-400" data-testid="onramp-disclosure">
+                    {ONRAMP_DISCLOSURE} Opens our fiat partner in a new tab. This page keeps checking for your payment
+                    and updates automatically once it is sent.
+                  </p>
                 </div>
               ) : null}
 

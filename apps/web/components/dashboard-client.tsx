@@ -17,6 +17,7 @@ import { WebhooksPanel } from "./webhooks-panel";
 import { SettlementsPanel } from "./settlements-panel";
 import { ChannelsPanel } from "./channels-panel";
 import { KasGateMark } from "./kasgate-mark";
+import { OfframpHooksPanel } from "./offramp-hooks-panel";
 import { PayOpsPanel } from "./pay-ops-panel";
 import { PaymentLinksPanel } from "./payment-links-panel";
 import { PosPinsPanel } from "./pos-pins-panel";
@@ -174,6 +175,7 @@ export function DashboardClient() {
             <div id="dash-pay" className="min-w-0 scroll-mt-32 space-y-8 lg:scroll-mt-24" data-dashboard-section="pay">
               <PaymentLinksPanel reloadKey={reloadKey} onUnauthorized={toLogin} />
               <PosPinsPanel merchantId={merchant.id} reloadKey={reloadKey} onUnauthorized={toLogin} />
+              <OfframpHooksPanel reloadKey={reloadKey} onUnauthorized={toLogin} />
               <PayOpsPanel reloadKey={reloadKey} onUnauthorized={toLogin} />
               <StablecoinSettlementPanel onUnauthorized={toLogin} />
             </div>
