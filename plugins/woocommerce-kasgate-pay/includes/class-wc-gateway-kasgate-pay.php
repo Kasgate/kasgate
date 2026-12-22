@@ -93,14 +93,21 @@ class WC_Gateway_KasGate_Pay extends WC_Payment_Gateway {
 	 */
 	public function get_icon() {
 		$style     = 'max-height:24px;width:auto;display:inline-block;vertical-align:middle;';
-		$icon_html = '';
+		$logos     = '';
 		foreach ( array( array( $this->icon, 'KasGate Pay' ), array( $this->kaspa_icon, 'Kaspa' ) ) as $logo ) {
 			if ( empty( $logo[0] ) ) {
 				continue;
 			}
-			$src        = function_exists( 'esc_url' ) ? esc_url( $logo[0] ) : htmlspecialchars( (string) $logo[0], ENT_QUOTES, 'UTF-8' );
-			$alt        = function_exists( 'esc_attr__' ) ? esc_attr__( $logo[1], 'kasgate-pay-for-woocommerce' ) : ( function_exists( 'esc_attr' ) ? esc_attr( $logo[1] ) : $logo[1] );
-			$icon_html .= ( '' === $icon_html ? '' : ' ' ) . '<img src="' . $src . '" alt="' . $alt . '" style="' . $style . '" />';
+			$src    = function_exists( 'esc_url' ) ? esc_url( $logo[0] ) : htmlspecialchars( (string) $logo[0], ENT_QUOTES, 'UTF-8' );
+			$alt    = function_exists( 'esc_attr__' ) ? esc_attr__( $logo[1], 'kasgate-pay-for-woocommerce' ) : ( function_exists( 'esc_attr' ) ? esc_attr( $logo[1] ) : $logo[1] );
+			$logos .= ( '' === $logos ? '' : ' ' ) . '<img src="' . $src . '" alt="' . $alt . '" style="' . $style . '" />';
+		}
+		$icon_html = '';
+		if ( '' !== $logos ) {
+			// Dark pill by default so the logos stay crisp on light checkout backgrounds, even when JavaScript is off.
+			// kasgate-checkout-badge.js switches data-kasgate-theme to "dark" on dark checkout backgrounds.
+			$pill_style = 'display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:999px;background:#0B0F14;color:#FFFFFF;border:1px solid rgba(255,255,255,0.14);line-height:1;vertical-align:middle;';
+			$icon_html  = '<span class="kasgate-pay-badge" data-kasgate-pay-badge="1" data-kasgate-theme="light" style="' . $pill_style . '">' . $logos . '</span>';
 		}
 		if ( function_exists( 'apply_filters' ) ) {
 			return apply_filters( 'woocommerce_gateway_icon', $icon_html, $this->id );

@@ -63,6 +63,34 @@ function kasgate_pay_wc_init(): void {
 add_action( 'plugins_loaded', 'kasgate_pay_wc_init', 11 );
 
 /**
+ * Load the contrast aware checkout badge assets, only on the checkout page.
+ */
+function kasgate_pay_wc_enqueue_checkout_badge(): void {
+	if ( ! function_exists( 'is_checkout' ) || ! is_checkout() ) {
+		return;
+	}
+	if ( ! function_exists( 'wp_enqueue_style' ) || ! function_exists( 'wp_enqueue_script' ) || ! function_exists( 'plugins_url' ) ) {
+		return;
+	}
+	wp_enqueue_style(
+		'kasgate-pay-checkout-badge',
+		plugins_url( 'assets/kasgate-checkout-badge.css', KASGATE_PAY_WC_FILE ),
+		array(),
+		KASGATE_PAY_WC_VERSION
+	);
+	wp_enqueue_script(
+		'kasgate-pay-checkout-badge',
+		plugins_url( 'assets/kasgate-checkout-badge.js', KASGATE_PAY_WC_FILE ),
+		array(),
+		KASGATE_PAY_WC_VERSION,
+		true
+	);
+}
+if ( function_exists( 'add_action' ) ) {
+	add_action( 'wp_enqueue_scripts', 'kasgate_pay_wc_enqueue_checkout_badge' );
+}
+
+/**
  * Admin notice when WooCommerce is not active.
  */
 function kasgate_pay_wc_missing_woocommerce_notice(): void {

@@ -189,6 +189,39 @@ check( 'B1 get_icon img has alt="KasGate Pay"', false !== strpos( $icon_html, 'a
 check( 'B1 get_icon keeps the standard woocommerce_gateway_icon filter', false !== strpos( $src, "apply_filters( 'woocommerce_gateway_icon', \$icon_html, \$this->id )" ) );
 check( 'B1 default checkout title is KasGate Pay', 'KasGate Pay' === $gateway->title );
 
+// --- B4: contrast aware checkout badge ----------------------------------------------------
+foreach ( array( 'kasgate-checkout-badge.css', 'kasgate-checkout-badge.js' ) as $asset ) {
+	$path = $plugin . '/assets/' . $asset;
+	check( "B4 assets/{$asset} exists", is_file( $path ) );
+	check( "B4 assets/{$asset} is non-empty", is_file( $path ) && filesize( $path ) > 0 );
+}
+$badge_css = (string) file_get_contents( $plugin . '/assets/kasgate-checkout-badge.css' );
+$badge_js  = (string) file_get_contents( $plugin . '/assets/kasgate-checkout-badge.js' );
+check( 'B4 css styles the light theme default dark pill', false !== strpos( $badge_css, '.kasgate-pay-badge' ) && false !== stripos( $badge_css, '#0b0f14' ) );
+check( 'B4 css styles the dark theme elevated pill', false !== strpos( $badge_css, '[data-kasgate-theme="dark"]' ) && false !== stripos( $badge_css, '#1a222d' ) );
+check( 'B4 css keeps logos crisp and auto width', false !== strpos( $badge_css, 'width: auto' ) && 1 === preg_match( '/max-height:\s*2[0-4]px/', $badge_css ) );
+check( 'B4 css and js load no external resources', 0 === preg_match( '#https?://|@import|url\(#i', $badge_css . $badge_js ) );
+check( 'B4 js reads data-kasgate-pay-badge and sets data-kasgate-theme', false !== strpos( $badge_js, '[data-kasgate-pay-badge]' ) && false !== strpos( $badge_js, 'data-kasgate-theme' ) );
+check( 'B4 js uses the 0.4 luminance threshold', false !== strpos( $badge_js, '0.4' ) );
+check( 'B4 js listens to updated_checkout and guards jQuery', false !== strpos( $badge_js, 'updated_checkout' ) && false !== strpos( $badge_js, 'window.jQuery' ) );
+check( 'B4 js observes DOM changes for dynamic checkouts', false !== strpos( $badge_js, 'MutationObserver' ) );
+check( 'B4 js runs on DOMContentLoaded or immediately', false !== strpos( $badge_js, 'DOMContentLoaded' ) && false !== strpos( $badge_js, "document.readyState === 'loading'" ) );
+
+check( 'B4 get_icon wraps logos in the kasgate-pay-badge pill', false !== strpos( $icon_html, '<span class="kasgate-pay-badge"' ) && substr( rtrim( $icon_html ), -7 ) === '</span>' );
+check( 'B4 pill has data-kasgate-pay-badge="1"', false !== strpos( $icon_html, 'data-kasgate-pay-badge="1"' ) );
+check( 'B4 pill defaults to data-kasgate-theme="light"', false !== strpos( $icon_html, 'data-kasgate-theme="light"' ) );
+check( 'B4 pill has dark inline fallback surface and white text', false !== strpos( $icon_html, 'background:#0B0F14' ) && false !== strpos( $icon_html, 'color:#FFFFFF' ) );
+check( 'B4 pill is inline-flex with rounded corners', false !== strpos( $icon_html, 'display:inline-flex' ) && false !== strpos( $icon_html, 'border-radius:999px' ) );
+check( 'B4 pill contains both bundled icons', false !== strpos( $icon_html, 'assets/kasgate-icon.png' ) && false !== strpos( $icon_html, 'assets/kaspa-icon.png' ) );
+check( 'B4 pill contains no Powered by tagline', false === stripos( $icon_html, 'powered' ) );
+
+$boot_src2 = (string) file_get_contents( $plugin . '/kasgate-pay-for-woocommerce.php' );
+check( 'B4 badge assets are enqueued on wp_enqueue_scripts', false !== strpos( $boot_src2, "add_action( 'wp_enqueue_scripts', 'kasgate_pay_wc_enqueue_checkout_badge' )" ) );
+check( 'B4 enqueue is limited to is_checkout()', 1 === preg_match( "/function kasgate_pay_wc_enqueue_checkout_badge.*?is_checkout\(\)/s", $boot_src2 ) );
+check( 'B4 enqueue is guarded for missing WordPress helpers', 1 === preg_match( "/function kasgate_pay_wc_enqueue_checkout_badge.*?function_exists\( 'wp_enqueue_style' \).*?function_exists\( 'wp_enqueue_script' \)/s", $boot_src2 ) );
+check( 'B4 enqueue loads the local css and js assets', false !== strpos( $boot_src2, "plugins_url( 'assets/kasgate-checkout-badge.css', KASGATE_PAY_WC_FILE )" ) && false !== strpos( $boot_src2, "plugins_url( 'assets/kasgate-checkout-badge.js', KASGATE_PAY_WC_FILE )" ) );
+check( 'B4 hook registration guarded when add_action is missing', false !== strpos( $boot_src2, "if ( function_exists( 'add_action' ) ) {" ) );
+
 // --- B2: checkout copy mentions KAS, USDC, and USDT with clean punctuation -----------------
 $form_desc  = (string) ( $gateway->form_fields['description']['default'] ?? '' );
 $form_title = (string) ( $gateway->form_fields['title']['default'] ?? '' );

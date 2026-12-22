@@ -1,0 +1,32 @@
+/*
+ * KasGate Pay checkout badge: a contrast aware pill around the official KasGate and Kaspa logos.
+ * Default (and the fallback when JavaScript is off) is the dark pill for light checkout backgrounds.
+ */
+
+.kasgate-pay-badge {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	padding: 3px 9px;
+	border-radius: 999px;
+	background: #0b0f14 !important;
+	color: #ffffff !important;
+	border: 1px solid rgba(255, 255, 255, 0.14) !important;
+	box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
+	line-height: 1;
+	vertical-align: middle;
+}
+
+.kasgate-pay-badge[data-kasgate-theme="dark"] {
+	background: #1a222d !important;
+	color: #ffffff !important;
+	border-color: rgba(255, 255, 255, 0.18) !important;
+	box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+
+.kasgate-pay-badge img {
+	max-height: 22px;
+	width: auto;
+	display: inline-block;
+	vertical-align: middle;
+}
