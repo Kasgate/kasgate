@@ -38,6 +38,7 @@ import { GATEWAY_PUBLIC_URL } from "@/lib/config";
 import { CopyButton } from "./copy-button";
 import { KasGateMark } from "./kasgate-mark";
 import { KaspaLogo } from "./kaspa-logo";
+import { PoweredByKaspa } from "./powered-by-kaspa";
 import { QrCode } from "./qr-code";
 import { ErrorBanner, Spinner } from "./ui";
 
@@ -1021,6 +1022,11 @@ export function PayLinkCheckout({ slug, buyKasEnabled = false }: { slug: string;
           ) : null}
         </div>
       )}
+
+      {/* Subtle trust badge at the foot of the hosted checkout (link and payment session screens). */}
+      <footer className="mt-8 flex justify-center opacity-80" data-testid="pay-checkout-powered-by">
+        <PoweredByKaspa />
+      </footer>
     </div>
   );
 }
