@@ -347,6 +347,35 @@ export default function KasGatePayDocsPage() {
         </ul>
       </section>
 
+      <section id="pos-setup" aria-labelledby="pos-setup-heading" className="mt-12 min-w-0 scroll-mt-24" data-docs-pos-setup="">
+        <h2 id="pos-setup-heading" className="text-xl font-semibold text-zinc-50">
+          In-Person POS: how it works
+        </h2>
+        <p className="mt-2 text-sm text-zinc-400">
+          In-Person POS turns any phone or tablet into a KasGate Pay register for your counter. Set it up in three quick steps:
+        </p>
+        <ol className="mt-3 list-decimal space-y-2 pl-5 text-sm text-zinc-400">
+          <li>
+            In the{" "}
+            <Link href="/dashboard#dash-pay" className="text-kas-400 hover:text-kas-300">
+              Merchant Dashboard
+            </Link>
+            , create a staff PIN with 4 to 8 digits for each person who uses the register.
+          </li>
+          <li>
+            Open{" "}
+            <Link href="/pos" className="text-kas-400 hover:text-kas-300">
+              the POS register
+            </Link>{" "}
+            on any phone or tablet, enter your Merchant ID and the staff PIN, and tap Unlock Register.
+          </li>
+          <li>
+            Ring up each sale and show the QR charge to the customer. The payment confirms instantly on screen, and staff never see or change your
+            owner payout settings.
+          </li>
+        </ol>
+      </section>
+
       <h2 className="mt-10 text-xl font-semibold text-zinc-50">Step 1: add the script</h2>
       <p className="mb-3 mt-2 text-sm text-zinc-400">
         Paste this before <code className="font-mono text-zinc-300">{"</body>"}</code>. The script is served from{" "}

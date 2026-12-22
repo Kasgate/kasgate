@@ -12,6 +12,7 @@ import {
   VolumeX,
   X,
 } from "lucide-react";
+import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { GATEWAY_PUBLIC_URL } from "@/lib/config";
 import { isKaspaPayAddress } from "@/lib/kasgate-pay";
@@ -840,6 +841,16 @@ export function PosCounter({ initialMerchantId }: { initialMerchantId?: string }
             >
               {unlocking ? "Unlocking…" : "Unlock Register"}
             </button>
+            <p className={"mt-4 text-center text-xs leading-relaxed " + mutedTextClass} data-testid="pos-unlock-help">
+              New to KasGate POS? Create your Merchant ID and staff PIN in the{" "}
+              <Link href="/dashboard#dash-pay" className="whitespace-nowrap underline underline-offset-2 hover:opacity-80">
+                Merchant Dashboard
+              </Link>{" "}
+              ·{" "}
+              <Link href="/docs/pay#pos-setup" className="whitespace-nowrap underline underline-offset-2 hover:opacity-80">
+                How POS works
+              </Link>
+            </p>
           </div>
         ) : activeCharge && activeDisplayState === "confirmed" ? (
           /* SCREEN 3: Full-Screen Instant Confirmation */

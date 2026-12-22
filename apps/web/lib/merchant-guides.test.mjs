@@ -77,3 +77,20 @@ test("/docs and /docs/pay cover the full live KasGate Pay suite with current cop
   }
   assert.doesNotMatch(pay.replace(/PaySessionV2|pay-v2|PayV2|kasgate-receipt-v1|KasGate-Receipt-v1/g, ""), /v2/i, "/docs/pay has no v2 in KasGate Pay copy");
 });
+
+test("/pos unlock screen links first time merchants to the dashboard and the /docs/pay POS how to", () => {
+  const pos = src("components/pos-counter.tsx");
+  const help = pos.slice(pos.indexOf('data-testid="pos-unlock-help"') - 200, pos.indexOf('data-testid="pos-unlock-help"') + 700);
+  assert.ok(pos.indexOf('data-testid="pos-unlock-submit"') < pos.indexOf('data-testid="pos-unlock-help"'), "helper sits below the Unlock Register button");
+  assert.ok(help.includes("New to KasGate POS? Create your Merchant ID and staff PIN in the"));
+  assert.ok(help.includes('<Link href="/dashboard#dash-pay"'));
+  assert.ok(help.includes('<Link href="/docs/pay#pos-setup"'));
+  assert.ok(help.includes("Merchant Dashboard") && help.includes("How POS works"));
+  const docs = src("app/docs/pay/page.tsx");
+  assert.match(docs, /<section id="pos-setup"[^>]*className="[^"]*scroll-mt-24/);
+  const section = docs.slice(docs.indexOf('id="pos-setup"'), docs.indexOf("</section>", docs.indexOf('id="pos-setup"')));
+  for (const s of ["4 to 8 digits", 'href="/dashboard#dash-pay"', 'href="/pos"', "QR charge", "payout settings"]) assert.ok(section.includes(s), s);
+  assert.equal((section.match(/<li>/g) || []).length, 3, "three steps");
+  assert.doesNotMatch(section + help, /[\u2013\u2014]/, "no em or en dashes");
+  assert.doesNotMatch(section, /\bv2\b/i);
+});
