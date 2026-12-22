@@ -32,7 +32,8 @@ on `kaspa:testnet-10`, never on `kaspa:mainnet`.
   one re-challenge (`payment_expired`); nothing is spent in between.
 - **Inputs.** Change is either 0 or at least 30_000_000 sompi; the builder adds UTXOs rather than emit small change and
   raises `DustChangeError` (an `InsufficientFundsError`) instead of donating it to the miner. At most 16 distinct input
-  addresses are used.
+  addresses are used. Fund fresh buyer or test wallets with at least 1 KAS, so the change left after a 0.60 KAS call stays
+  above Kaspa's 0.30 KAS storage-mass floor (funding with barely ~0.65 KAS can fail with `DustChangeError`).
 - **Payer proof (v2.6).** `PAYMENT-SIGNATURE` carries `payerProof`, `kaspa.sign_message("kasgate:v1:<nonce>:<txId>", key)`
   as 128 hex (`kasgate_client.payer_proof_message`), so a mempool observer cannot present your signed transaction as
   their own. The SDK self-verifies the proof before sending.
