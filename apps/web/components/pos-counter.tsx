@@ -21,21 +21,25 @@ import {
   mergeSession,
   resolveDisplayState,
   sessionCountdownExpiry,
-  sessionRequiredSompi,
+  parseSompiSafe,
   type PayDisplayState,
   type PaySessionV2,
   type PaymentLinkSettlementAsset,
-  type StablecoinCheckoutOutput,
 } from "@/lib/pay-links";
 import {
   applyKeypadKey,
   applyKeypadPreset,
+  effectivePosQrSompi,
+  formatCentsUsd,
   formatKeypadDisplay,
   isValidPosMerchantId,
   isValidPosPin,
   keypadToChargeAmount,
   POS_PRESET_AMOUNTS,
+  posPaymentView,
   shortTxHash,
+  shouldShowPosRefreshQuote,
+  sumConfirmedReceiptCents,
   type PosReceipt,
   type PosUnlockSession,
 } from "@/lib/pos";
@@ -125,14 +129,6 @@ function playConfirmationChime(): void {
   }
 }
 
-function stablecoinOutputs(session: PaySessionV2 | null): StablecoinCheckoutOutput[] {
-  const outputs = session?.stablecoin_settlement?.outputs;
-  if (!Array.isArray(outputs)) return [];
-  return outputs.filter(
-    (item) => item && typeof item.address === "string" && item.address.length > 0,
-  );
-}
-
 function formatReceiptTime(iso: string | null | undefined): string {
   if (!iso) return "—";
   const d = new Date(iso);
@@ -195,10 +191,11 @@ export function PosCounter({ initialMerchantId }: { initialMerchantId?: string }
   const [activeCharge, setActiveCharge] = useState<PaySessionV2 | null>(null);
   const [activeChargeItem, setActiveChargeItem] = useState<string>("");
   const [activeChargeAsset, setActiveChargeAsset] = useState<PaymentLinkSettlementAsset>("KAS");
-  const [activeChargeRefund, setActiveChargeRefund] = useState<string>("");
   const [refreshingQuote, setRefreshingQuote] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const chimedSessionRef = useRef<string | null>(null);
+  // Resolves once the mount-time lock has cleared any stale scoped POS cookie, so a quick unlock cannot race it.
+  const mountLockRef = useRef<Promise<void> | null>(null);
 
   // Today's receipts drawer
   const [receiptsOpen, setReceiptsOpen] = useState(false);
@@ -243,6 +240,17 @@ export function PosCounter({ initialMerchantId }: { initialMerchantId?: string }
     });
   }, []);
 
+  // A reload on a shared counter tablet always starts locked: drop any still-live scoped POS cookie.
+  useEffect(() => {
+    mountLockRef.current = fetch("/api/pos/lock", {
+      method: "POST",
+      credentials: "same-origin",
+      cache: "no-store",
+    })
+      .then(() => undefined)
+      .catch(() => undefined);
+  }, []);
+
   const returnToLocked = useCallback((message?: string) => {
     setSession(null);
     setActiveCharge(null);
@@ -267,6 +275,7 @@ export function PosCounter({ initialMerchantId }: { initialMerchantId?: string }
     }
     setUnlocking(true);
     try {
+      if (mountLockRef.current) await mountLockRef.current;
       const unlocked = await posApiFetch<PosUnlockSession>("/api/pos/unlock", {
         method: "POST",
         body: { merchant_id: trimmedMerchant, pin },
@@ -290,6 +299,8 @@ export function PosCounter({ initialMerchantId }: { initialMerchantId?: string }
       } else {
         setUnlockError(httpErr.message || "Could not unlock register.");
       }
+      // Always clear the entered PIN after a failed unlock attempt.
+      setPin("");
     } finally {
       setUnlocking(false);
     }
@@ -380,7 +391,6 @@ export function PosCounter({ initialMerchantId }: { initialMerchantId?: string }
       setActiveCharge(created);
       setActiveChargeItem(itemLabel.trim());
       setActiveChargeAsset(selectedAsset);
-      setActiveChargeRefund(needsRefundAddress ? buyerRefundAddress.trim() : "");
       setNowMs(Date.now());
     } catch (err) {
       const httpErr = err as PosHttpError;
@@ -462,35 +472,19 @@ export function PosCounter({ initialMerchantId }: { initialMerchantId?: string }
     }
   }, [activeDisplayState, activeSessionId, soundEnabled]);
 
-  // Refresh quote (tries /api/pay/sessions/[id]/refresh first for KAS, falls back to fresh charge)
+  // Refresh quote: only offered once the quote has expired. Never creates a new POS charge silently;
+  // if the refresh fails (e.g. 409 on an expired stablecoin quote) staff see an error and can choose "New charge".
   const handleRefreshQuote = useCallback(async () => {
-    if (!activeCharge) return;
+    if (!activeCharge?.session_id) return;
+    if (!shouldShowPosRefreshQuote(activeDisplayState)) return;
     setRefreshingQuote(true);
     setChargeError(null);
     try {
-      if (activeChargeAsset === "KAS" && activeCharge.session_id) {
-        try {
-          const refreshed = await posApiFetch<PaySessionV2>(
-            "/api/pay/sessions/" + encodeURIComponent(activeCharge.session_id) + "/refresh",
-            { method: "POST" },
-          );
-          setActiveCharge((prev) => mergeSession(prev, refreshed));
-          setNowMs(Date.now());
-          return;
-        } catch {
-          // Fall through to creating a fresh POS charge cleanly
-        }
-      }
-      const amt =
-        keypadToChargeAmount(String(activeCharge.amount_usd ?? "")) ?? chargeAmount ?? "1.00";
-      const fresh = await createChargeRequest({
-        amount: amt,
-        asset: activeChargeAsset,
-        item: activeChargeItem,
-        refundAddress: activeChargeRefund,
-      });
-      chimedSessionRef.current = null;
-      setActiveCharge(fresh);
+      const refreshed = await posApiFetch<PaySessionV2>(
+        "/api/pay/sessions/" + encodeURIComponent(activeCharge.session_id) + "/refresh",
+        { method: "POST" },
+      );
+      setActiveCharge((prev) => mergeSession(prev, refreshed));
       setNowMs(Date.now());
     } catch (err) {
       const httpErr = err as PosHttpError;
@@ -498,19 +492,14 @@ export function PosCounter({ initialMerchantId }: { initialMerchantId?: string }
         returnToLocked("Register session expired. Enter your staff PIN to continue.");
         return;
       }
-      setChargeError(httpErr.message || "Could not refresh quote.");
+      setChargeError(
+        (httpErr.message || "Could not refresh quote.") +
+          ' Tap "New charge" to start a fresh charge for this sale.',
+      );
     } finally {
       setRefreshingQuote(false);
     }
-  }, [
-    activeCharge,
-    activeChargeAsset,
-    activeChargeItem,
-    activeChargeRefund,
-    chargeAmount,
-    createChargeRequest,
-    returnToLocked,
-  ]);
+  }, [activeCharge, activeDisplayState, returnToLocked]);
 
   const handleNextSale = useCallback(() => {
     setActiveCharge(null);
@@ -544,16 +533,24 @@ export function PosCounter({ initialMerchantId }: { initialMerchantId?: string }
   }, [loadReceipts]);
 
   // Derived QR URI & countdown for active charge
-  const requiredSompi = useMemo(() => sessionRequiredSompi(activeCharge), [activeCharge]);
-  const outputs = useMemo(() => stablecoinOutputs(activeCharge), [activeCharge]);
-  const isMultiOutput = outputs.length > 1;
+  const paymentView = useMemo(() => posPaymentView(activeCharge), [activeCharge]);
+  const showSingleQr = paymentView.showSingleQr;
+  const outputEntries = paymentView.outputs;
+  const isMultiOutput = outputEntries.length > 1;
+  const isUnderpaidRemaining =
+    activeDisplayState === "underpaid" && parseSompiSafe(activeCharge?.underpaid_sompi) !== null;
+  const requiredSompi = useMemo(
+    () => effectivePosQrSompi(activeCharge, activeDisplayState),
+    [activeCharge, activeDisplayState],
+  );
 
   const kaspaUri = useMemo(() => {
     if (!activeCharge) return null;
+    if (!showSingleQr) return null;
     const addr =
       activeCharge.deposit_address ??
       activeCharge.stablecoin_settlement?.deposit_address ??
-      outputs[0]?.address;
+      activeCharge.stablecoin_settlement?.outputs?.[0]?.address;
     if (!addr || requiredSompi === null) return null;
     try {
       return buildCanonicalKaspaUri({
@@ -564,7 +561,7 @@ export function PosCounter({ initialMerchantId }: { initialMerchantId?: string }
     } catch {
       return null;
     }
-  }, [activeCharge, requiredSompi, outputs, activeChargeItem]);
+  }, [activeCharge, requiredSompi, showSingleQr, activeChargeItem]);
 
   const countdownSeconds = useMemo(() => {
     const exp = sessionCountdownExpiry(activeCharge);
@@ -575,15 +572,7 @@ export function PosCounter({ initialMerchantId }: { initialMerchantId?: string }
   }, [activeCharge, nowMs]);
 
   const confirmedTodayTotal = useMemo(() => {
-    let sum = 0;
-    for (const r of receipts) {
-      const st = (r.display_state ?? "").toLowerCase();
-      if (st === "confirmed" || st === "settled" || st === "completed") {
-        const n = Number(r.amount_usd);
-        if (Number.isFinite(n)) sum += n;
-      }
-    }
-    return sum;
+    return sumConfirmedReceiptCents(receipts);
   }, [receipts]);
 
   // Theme surfaces
@@ -919,6 +908,7 @@ export function PosCounter({ initialMerchantId }: { initialMerchantId?: string }
                   data-testid="pos-qr-kas"
                 >
                   {sompiToKasDecimal(requiredSompi)} KAS
+                  {isUnderpaidRemaining ? " remaining" : ""}
                 </p>
               ) : null}
               {activeChargeItem ? (
@@ -926,7 +916,8 @@ export function PosCounter({ initialMerchantId }: { initialMerchantId?: string }
               ) : null}
             </div>
 
-            {/* Crisp solid white quiet-zone card in both light & dark modes */}
+            {/* Crisp solid white quiet-zone card in both light & dark modes (single-output charges only) */}
+            {showSingleQr ? (
             <div
               className="mt-5 flex items-center justify-center rounded-2xl border border-zinc-200 bg-white p-4 shadow-sm sm:p-5"
               data-testid="pos-qr-card"
@@ -944,6 +935,7 @@ export function PosCounter({ initialMerchantId }: { initialMerchantId?: string }
                 </div>
               )}
             </div>
+            ) : null}
 
             {kaspaUri ? (
               <p className="sr-only" data-testid="pos-qr-uri">
@@ -975,7 +967,7 @@ export function PosCounter({ initialMerchantId }: { initialMerchantId?: string }
               ) : null}
             </div>
 
-            {/* Multi-output stablecoin breakdown when applicable */}
+            {/* 2-output stablecoin charges: list each output's address + exact KAS with copy buttons */}
             {isMultiOutput ? (
               <div
                 className={
@@ -984,24 +976,51 @@ export function PosCounter({ initialMerchantId }: { initialMerchantId?: string }
                 }
                 data-testid="pos-multi-output"
               >
-                <p className="font-semibold">
-                  2-output {activeChargeAsset} settlement ({outputs.length} outputs)
+                <p className="font-semibold">Send these two Kaspa payments together</p>
+                <p className={"mt-1 " + mutedTextClass}>
+                  Pay both amounts in one wallet transaction. Output 1 is the {activeChargeAsset} swap
+                  deposit. Output 2 is the KasGate service fee.
                 </p>
-                <ul className="mt-2 space-y-1.5">
-                  {outputs.map((out, idx) => (
+                <ol className="mt-2 space-y-2.5">
+                  {outputEntries.map((out) => (
                     <li
-                      key={out.role + "-" + idx}
-                      className="flex flex-wrap items-center justify-between gap-2"
+                      key={out.role + "-" + out.index}
+                      className={
+                        "rounded-lg border p-2.5 " +
+                        (lightMode ? "border-zinc-200 bg-white" : "border-zinc-800 bg-zinc-900/60")
+                      }
+                      data-testid={"pos-output-" + out.index}
                     >
-                      <span className={mutedTextClass}>
-                        {out.role === "protocol_fee" ? "Protocol fee" : "Swap deposit"}
-                      </span>
-                      <span className="font-mono font-medium">
-                        {sompiToKasDecimal(out.amount_sompi)} KAS
-                      </span>
+                      <p className="font-medium uppercase tracking-wide">
+                        Output {out.index}: {out.label}
+                      </p>
+                      <p
+                        className="mt-1.5 break-all font-mono"
+                        data-testid={"pos-output-" + out.index + "-address"}
+                      >
+                        {out.address}
+                      </p>
+                      <p
+                        className="mt-1 font-mono text-sm font-medium"
+                        data-testid={"pos-output-" + out.index + "-amount"}
+                      >
+                        {out.amountKas ? out.amountKas + " KAS" : "—"}
+                      </p>
+                      <div className="mt-2 flex flex-wrap gap-2">
+                        <CopyButton
+                          value={out.address}
+                          label={"Copy output " + out.index + " address"}
+                        />
+                        {out.amountKas ? (
+                          <CopyButton
+                            value={out.amountKas}
+                            label={"Copy output " + out.index + " amount"}
+                          />
+                        ) : null}
+                      </div>
                     </li>
                   ))}
-                </ul>
+                </ol>
               </div>
             ) : null}
 
@@ -1011,34 +1030,41 @@ export function PosCounter({ initialMerchantId }: { initialMerchantId?: string }
               </div>
             ) : null}
 
-            <div className="mt-5 grid w-full grid-cols-2 gap-2.5">
-              <button
-                type="button"
-                onClick={() => void handleRefreshQuote()}
-                disabled={refreshingQuote}
-                className={
-                  "inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl border px-3 text-sm font-medium transition " +
-                  keypadBtnClass
-                }
-                data-testid="pos-refresh-quote-btn"
-              >
-                <RefreshCw
-                  className={"h-4 w-4 " + (refreshingQuote ? "animate-spin" : "")}
-                  aria-hidden
-                />
-                {refreshingQuote ? "Refreshing…" : "Refresh Quote"}
-              </button>
+            <div
+              className={
+                "mt-5 grid w-full gap-2.5 " +
+                (shouldShowPosRefreshQuote(activeDisplayState) ? "grid-cols-2" : "grid-cols-1")
+              }
+            >
+              {shouldShowPosRefreshQuote(activeDisplayState) ? (
+                <button
+                  type="button"
+                  onClick={() => void handleRefreshQuote()}
+                  disabled={refreshingQuote}
+                  className={
+                    "inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl border px-3 text-sm font-medium transition " +
+                    keypadBtnClass
+                  }
+                  data-testid="pos-refresh-quote-btn"
+                >
+                  <RefreshCw
+                    className={"h-4 w-4 " + (refreshingQuote ? "animate-spin" : "")}
+                    aria-hidden
+                  />
+                  {refreshingQuote ? "Refreshing…" : "Refresh Quote"}
+                </button>
+              ) : null}
               <button
                 type="button"
                 onClick={handleNextSale}
                 className="btn-danger min-h-[48px] rounded-xl text-sm"
                 data-testid="pos-cancel-charge-btn"
               >
-                Cancel / New
+                {activeDisplayState === "quote_expired" ? "New charge" : "Cancel / New"}
               </button>
             </div>
 
-            {kaspaUri ? (
+            {kaspaUri && showSingleQr ? (
               <div className="mt-3">
                 <CopyButton value={kaspaUri} label="Copy payment URI" />
               </div>
@@ -1241,7 +1267,7 @@ export function PosCounter({ initialMerchantId }: { initialMerchantId?: string }
                 <h2 className="text-base font-semibold">Today&apos;s Register Receipts</h2>
                 <p className={"text-xs " + mutedTextClass}>
                   Read-only · {receipts.length} {receipts.length === 1 ? "sale" : "sales"} ·{" "}
-                  {formatFiatDisplay(confirmedTodayTotal, "USD")} confirmed
+                  {formatCentsUsd(confirmedTodayTotal)} confirmed
                 </p>
               </div>
               <div className="flex items-center gap-1.5">

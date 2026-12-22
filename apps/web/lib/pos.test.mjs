@@ -14,7 +14,17 @@ import {
   posRegisterUrl,
   shortTxHash,
   stripPosToken,
+  effectivePosQrSompi,
+  fiatToCents,
+  formatCentsUsd,
+  posCookieAttributes,
+  posCookieMaxAge,
+  posPaymentView,
+  shouldShowPosRefreshQuote,
+  sumConfirmedReceiptCents,
+  POS_SESSION_COOKIE_PATH,
 } from "./pos.ts";
+import { readFileSync } from "node:fs";
 
 const VALID_TESTNET_ADDR =
   "kaspatest:qp0000000000000000000000000000000000000000000000000000002z2589a";
@@ -160,4 +170,83 @@ test("id validators, register URL builder, and shortTxHash work as expected", ()
   assert.equal(shortTxHash(null), "—");
   assert.equal(shortTxHash("abcdef1234567890fedcba9876543210"), "abcdef12…543210");
   assert.equal(typeof VALID_TESTNET_ADDR, "string");
+});
+
+test("H1: 2-output stablecoin charge suppresses the single QR and lists per-output entries", () => {
+  const session = {
+    session_id: "pay_" + "0".repeat(32),
+    quoted_sompi: "25000000000",
+    stablecoin_settlement: {
+      outputs: [
+        { role: "swap_deposit", address: "kaspatest:qr22vwxf6g3v4mfqy0xql3urrls2f8u6hw7x09x34q4ncsvvzxqh6r4nv4tp5", amount_sompi: "24800000000" },
+        { role: "protocol_fee", address: "kaspatest:qq00000000000000000000000000000000000000000000000000000000000", amount_sompi: "200000000" },
+      ],
+    },
+  };
+  const view = posPaymentView(session);
+  assert.equal(view.showSingleQr, false);
+  assert.equal(view.outputs.length, 2);
+  assert.equal(view.outputs[0].index, 1);
+  assert.equal(view.outputs[0].label, "Swap deposit");
+  assert.equal(view.outputs[0].amountKas, "248");
+  assert.equal(view.outputs[1].label, "KasGate service fee");
+  assert.equal(view.outputs[1].amountKas, "2");
+
+  const single = posPaymentView({ session_id: "x", quoted_sompi: "100", stablecoin_settlement: { outputs: [session.stablecoin_settlement.outputs[0]] } });
+  assert.equal(single.showSingleQr, true);
+  assert.deepEqual(single.outputs, []);
+  assert.equal(posPaymentView({ session_id: "x", quoted_sompi: "100" }).showSingleQr, true);
+});
+
+test("M1: Refresh Quote is shown only for quote_expired", () => {
+  assert.equal(shouldShowPosRefreshQuote("quote_expired"), true);
+  for (const state of ["ready_to_pay", "payment_detected", "underpaid", "confirmed", "failed", "refunded", null, undefined]) {
+    assert.equal(shouldShowPosRefreshQuote(state), false, String(state));
+  }
+});
+
+test("M2: effective QR sompi uses underpaid_sompi while underpaid, quoted_sompi otherwise", () => {
+  const session = { session_id: "x", quoted_sompi: "25000000000", underpaid_sompi: "5000000000" };
+  assert.equal(effectivePosQrSompi(session, "underpaid"), 5000000000n);
+  assert.equal(effectivePosQrSompi(session, "ready_to_pay"), 25000000000n);
+  assert.equal(effectivePosQrSompi(session, "quote_expired"), 25000000000n);
+  assert.equal(effectivePosQrSompi({ ...session, underpaid_sompi: "0" }, "underpaid"), 25000000000n);
+  assert.equal(effectivePosQrSompi({ session_id: "x", quoted_sompi: "25000000000" }, "underpaid"), 25000000000n);
+});
+
+test("L1: POS cookie set/clear attributes are scoped to path /api/pos", () => {
+  assert.equal(POS_SESSION_COOKIE_PATH, "/api/pos");
+  assert.deepEqual(posCookieAttributes(), { httpOnly: true, sameSite: "lax", path: "/api/pos" });
+  const proxySrc = readFileSync(new URL("./server/pos-proxy.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(proxySrc, /path: "\/"/);
+  assert.equal((proxySrc.match(/\.\.\.posCookieAttributes\(\)/g) ?? []).length, 2);
+});
+
+test("L2: POS cookie max-age honours short remaining lifetimes and caps at 8 hours", () => {
+  const now = Date.parse("2026-12-22T10:00:00Z");
+  const at = (sec) => new Date(now + sec * 1000).toISOString();
+  assert.equal(posCookieMaxAge(at(15), now), 15);
+  assert.equal(posCookieMaxAge(at(59), now), 59);
+  assert.equal(posCookieMaxAge(at(0), now), 1);
+  assert.equal(posCookieMaxAge(at(-120), now), 1);
+  assert.equal(posCookieMaxAge(at(3600), now), 3600);
+  assert.equal(posCookieMaxAge(at(60 * 60 * 24), now), 8 * 3600);
+  assert.equal(posCookieMaxAge(undefined, now), 8 * 3600);
+  assert.equal(posCookieMaxAge("not-a-date", now), 8 * 3600);
+});
+
+test("N1: confirmed receipts are summed in integer cents without float drift", () => {
+  const receipts = [
+    { amount_usd: "0.10", display_state: "confirmed" },
+    { amount_usd: "0.20", display_state: "confirmed" },
+    { amount_usd: "99.99", display_state: "quote_expired" },
+  ];
+  const total = sumConfirmedReceiptCents(receipts);
+  assert.equal(total, 30n);
+  assert.equal(formatCentsUsd(total), "$0.30");
+  assert.equal(fiatToCents("1250"), 125000n);
+  assert.equal(fiatToCents("12.5"), 1250n);
+  assert.equal(fiatToCents("abc"), null);
+  assert.equal(formatCentsUsd(sumConfirmedReceiptCents([{ amount_usd: "1234.56", display_state: "settled" }])), "$1,234.56");
+  assert.equal(formatCentsUsd(0n), "$0.00");
 });

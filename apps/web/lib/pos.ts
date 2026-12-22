@@ -2,8 +2,13 @@ import { isKaspaPayAddress, isValidSessionId, type Check } from "./kasgate-pay";
 import {
   isPaymentLinkAsset,
   PAYMENT_LINK_ASSETS,
+  parseSompiSafe,
+  sessionRequiredSompi,
   type PaymentLinkSettlementAsset,
+  type PaySessionV2,
+  type StablecoinCheckoutOutput,
 } from "./pay-links";
+import { sompiToKasDecimal } from "./kaspa-uri";
 import { siteUrl } from "./seo";
 
 /**
@@ -306,4 +311,129 @@ export function shortTxHash(hash: string | null | undefined): string {
   const s = hash.trim();
   if (s.length <= 16) return s;
   return s.slice(0, 8) + "…" + s.slice(-6);
+}
+
+/* ------------------------------------------------------------------ POS checkout view helpers (QA fixes) */
+
+/** Cookie path that limits the scoped staff POS cookie to the /api/pos/* proxy routes. */
+export const POS_SESSION_COOKIE_PATH = "/api/pos";
+/** Maximum lifetime of a POS register cookie (8 hours). */
+export const POS_SESSION_MAX_AGE_SECONDS = 60 * 60 * 8;
+
+/**
+ * Cookie lifetime in seconds for the POS register cookie, derived from the gateway's `expires_at`.
+ * Unlike the merchant session helper, a short positive lifetime is honoured exactly (clamped to >= 1s)
+ * instead of falling back to the maximum; an already-expired timestamp yields 1s. Missing or invalid
+ * timestamps fall back to the 8-hour maximum, which is always capped.
+ */
+export function posCookieMaxAge(expiresAt: unknown, now: number = Date.now()): number {
+  if (typeof expiresAt !== "string" || expiresAt.trim() === "") return POS_SESSION_MAX_AGE_SECONDS;
+  const time = Date.parse(expiresAt);
+  if (Number.isNaN(time)) return POS_SESSION_MAX_AGE_SECONDS;
+  const seconds = Math.floor((time - now) / 1000);
+  return Math.min(Math.max(1, seconds), POS_SESSION_MAX_AGE_SECONDS);
+}
+
+/** Attributes shared by setting and clearing the scoped POS cookie (identical path so clearing always matches). */
+export function posCookieAttributes(): {
+  httpOnly: true;
+  sameSite: "lax";
+  path: typeof POS_SESSION_COOKIE_PATH;
+} {
+  return { httpOnly: true, sameSite: "lax", path: POS_SESSION_COOKIE_PATH };
+}
+
+/** "Refresh Quote" is offered only once the quote has expired (never while a payment is detected or partial). */
+export function shouldShowPosRefreshQuote(state: string | null | undefined): boolean {
+  return state === "quote_expired";
+}
+
+function stablecoinOutputsOf(session: PaySessionV2 | null | undefined): StablecoinCheckoutOutput[] {
+  const outputs = session?.stablecoin_settlement?.outputs;
+  if (!Array.isArray(outputs)) return [];
+  return outputs.filter((item) => item && typeof item.address === "string" && item.address.length > 0);
+}
+
+export interface PosOutputEntry {
+  index: number;
+  role: string;
+  label: string;
+  address: string;
+  amountSompi: bigint | null;
+  amountKas: string | null;
+}
+
+export interface PosPaymentView {
+  /** False for 2-output stablecoin charges: a single QR cannot pay two outputs at once. */
+  showSingleQr: boolean;
+  outputs: PosOutputEntry[];
+}
+
+/** Decides whether the customer sees one QR or the per-output address + amount list. */
+export function posPaymentView(session: PaySessionV2 | null | undefined): PosPaymentView {
+  const outputs = stablecoinOutputsOf(session);
+  if (outputs.length <= 1) return { showSingleQr: true, outputs: [] };
+  return {
+    showSingleQr: false,
+    outputs: outputs.map((out, idx) => {
+      const amount = parseSompiSafe(out.amount_sompi);
+      return {
+        index: idx + 1,
+        role: out.role,
+        label: out.role === "protocol_fee" ? "KasGate service fee" : "Swap deposit",
+        address: out.address,
+        amountSompi: amount,
+        amountKas: amount !== null ? sompiToKasDecimal(amount) : null,
+      };
+    }),
+  };
+}
+
+/**
+ * Sompi amount the QR / KAS display should use: the remaining balance (`underpaid_sompi`) while the charge is
+ * underpaid and a positive remaining amount is known, otherwise the full quoted amount.
+ */
+export function effectivePosQrSompi(
+  session: PaySessionV2 | null | undefined,
+  displayState: string | null | undefined,
+): bigint | null {
+  if (displayState === "underpaid") {
+    const remaining = parseSompiSafe(session?.underpaid_sompi);
+    if (remaining !== null) return remaining;
+  }
+  return sessionRequiredSompi(session);
+}
+
+/** Parses a non-negative decimal dollar amount (string or number) into integer cents without float drift. */
+export function fiatToCents(raw: unknown): bigint | null {
+  if (raw === null || raw === undefined) return null;
+  const s = String(raw).trim();
+  const m = /^(\d{1,12})(?:\.(\d{1,2}))?$/.exec(s);
+  if (!m) return null;
+  const whole = BigInt(m[1]!);
+  const frac = BigInt((m[2] ?? "").padEnd(2, "0") || "0");
+  return whole * 100n + frac;
+}
+
+/** Formats integer cents as "$X.XX" (thousands separators, leading "-" for negatives). */
+export function formatCentsUsd(cents: bigint): string {
+  const negative = cents < 0n;
+  const abs = negative ? -cents : cents;
+  const whole = (abs / 100n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  const frac = (abs % 100n).toString().padStart(2, "0");
+  return (negative ? "-" : "") + "$" + whole + "." + frac;
+}
+
+/** Sums confirmed receipts' `amount_usd` in integer cents. */
+export function sumConfirmedReceiptCents(
+  receipts: readonly { amount_usd: string | number | null; display_state: string | null }[],
+): bigint {
+  let total = 0n;
+  for (const r of receipts) {
+    const st = (r.display_state ?? "").toLowerCase();
+    if (st !== "confirmed" && st !== "settled" && st !== "completed") continue;
+    const cents = fiatToCents(r.amount_usd);
+    if (cents !== null) total += cents;
+  }
+  return total;
 }

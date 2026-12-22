@@ -11,7 +11,7 @@ import {
   readCappedBytes,
   resolvePayOpsBase,
 } from "./pay-ops-proxy";
-import { maxAgeFromExpiry } from "./session";
+import { posCookieAttributes, posCookieMaxAge } from "../pos";
 
 /**
  * Server-side proxy helpers for KasGate Pay v2 Phase B (/api/pos/* -> /v1/pos/*).
@@ -25,7 +25,6 @@ import { maxAgeFromExpiry } from "./session";
 
 export const POS_SESSION_COOKIE = "kg_pos_session";
 export const POS_MAX_REQUEST_BYTES = PAY_OPS_MAX_REQUEST_BYTES;
-const DEFAULT_POS_MAX_AGE = 60 * 60 * 8;
 const NO_STORE = { "Cache-Control": "no-store" } as const;
 
 /** Secure unless KASGATE_COOKIE_SECURE is explicitly "false" / "0" / "no" (default: true). */
@@ -50,14 +49,12 @@ export function setPosSessionCookie(
   if (!POS_TOKEN_RE.test(posToken)) {
     throw new Error("refusing to store an invalid POS token in a cookie");
   }
-  const maxAge = (expiresAt ? maxAgeFromExpiry(expiresAt) : null) ?? DEFAULT_POS_MAX_AGE;
+  const maxAge = posCookieMaxAge(expiresAt);
   response.cookies.set({
     name: POS_SESSION_COOKIE,
     value: posToken,
-    httpOnly: true,
+    ...posCookieAttributes(),
     secure: COOKIE_SECURE,
-    sameSite: "lax",
-    path: "/",
     maxAge,
   });
 }
@@ -66,10 +63,8 @@ export function clearPosSessionCookie(response: NextResponse): void {
   response.cookies.set({
     name: POS_SESSION_COOKIE,
     value: "",
-    httpOnly: true,
+    ...posCookieAttributes(),
     secure: COOKIE_SECURE,
-    sameSite: "lax",
-    path: "/",
     maxAge: 0,
   });
 }
