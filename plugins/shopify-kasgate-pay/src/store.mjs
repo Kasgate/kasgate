@@ -17,6 +17,8 @@ import { dirname } from "node:path";
 
 const MAX_EVENTS = 20000;
 const OPEN_STATUSES = new Set(["started", "pending"]);
+const CLOSED_STATUSES = new Set(["resolved", "rejected", "held", "resolve_failed"]);
+const MAX_CLOSED_TOMBSTONES = 50000;
 
 class BaseStore {
   constructor({ maxSessions = 10000, ttlMs = 24 * 3600 * 1000 } = {}) {
@@ -25,6 +27,8 @@ class BaseStore {
     this.events = new Map();
     this.locks = new Map();
     this.tombstones = new Map(); // shop -> redaction time (ms)
+    this.closedSessions = new Map(); // payment_session_id -> { shop, closedAt } for evicted closed records
+    this.maxClosedTombstones = MAX_CLOSED_TOMBSTONES;
     this.maxSessions = maxSessions;
     this.ttlMs = ttlMs;
   }
@@ -76,6 +80,28 @@ class BaseStore {
     return true;
   }
 
+  _rememberClosed(session, now = Date.now()) {
+    if (!CLOSED_STATUSES.has(session.status)) return;
+    this.closedSessions.delete(session.payment_session_id);
+    this.closedSessions.set(session.payment_session_id, { shop: session.shop, closedAt: now });
+    while (this.closedSessions.size > this.maxClosedTombstones) {
+      this.closedSessions.delete(this.closedSessions.keys().next().value);
+    }
+  }
+
+  /** True when this payment session id belonged to a closed record that was pruned or evicted. */
+  async isClosedSession(id) {
+    return this.closedSessions.has(id);
+  }
+
+  /** Delete a record that is being pruned or evicted, leaving a tombstone if it was closed. */
+  async _evict(id, now = Date.now()) {
+    const s = this.sessions.get(id);
+    if (!s) return false;
+    this._rememberClosed(s, now);
+    return this.deleteSession(id);
+  }
+
   async deleteSession(id) {
     const s = this.sessions.get(id);
     if (!s) return false;
@@ -103,6 +129,9 @@ class BaseStore {
         if (current && current.shop === shop && (await this.deleteSession(s.payment_session_id))) removed += 1;
       });
     }
+    for (const [id, t] of [...this.closedSessions.entries()]) {
+      if (t.shop === shop) this.closedSessions.delete(id);
+    }
     await this.persist();
     return removed;
   }
@@ -118,7 +147,7 @@ class BaseStore {
    */
   _retention(session) {
     if (session.status === "pending") return Math.max(this.ttlMs, 72 * 3600 * 1000);
-    if (session.status === "resolve_failed") return Math.max(this.ttlMs, 30 * 24 * 3600 * 1000);
+    if (session.status === "resolve_failed" || session.status === "held") return Math.max(this.ttlMs, 30 * 24 * 3600 * 1000);
     return this.ttlMs;
   }
 
@@ -131,7 +160,7 @@ class BaseStore {
     let removed = 0;
     for (const s of [...this.sessions.values()]) {
       if (this._age(s, now) > this._retention(s)) {
-        await this.deleteSession(s.payment_session_id);
+        await this._evict(s.payment_session_id, now);
         removed += 1;
       }
     }
@@ -149,12 +178,15 @@ class BaseStore {
     if (this.sessions.size < this.maxSessions) return true;
     await this.prune(now);
     if (this.sessions.size < this.maxSessions) return true;
+    // Evict finished records (resolved/rejected) before records that still need merchant review
+    // (held / resolve_failed); oldest first within each group.
+    const rank = (s) => (s.status === "held" || s.status === "resolve_failed" ? 1 : 0);
     const closed = [...this.sessions.values()]
-      .filter((s) => !OPEN_STATUSES.has(s.status))
-      .sort((a, b) => this._age(b, now) - this._age(a, now));
+      .filter((s) => CLOSED_STATUSES.has(s.status))
+      .sort((a, b) => rank(a) - rank(b) || this._age(b, now) - this._age(a, now));
     for (const s of closed) {
       if (this.sessions.size < this.maxSessions) break;
-      await this.deleteSession(s.payment_session_id);
+      await this._evict(s.payment_session_id, now);
     }
     return this.sessions.size < this.maxSessions;
   }
@@ -213,6 +245,11 @@ export class FileStore extends BaseStore {
       this.slugIndex.set(s.slug, s.payment_session_id);
     }
     for (const id of Array.isArray(data.events) ? data.events : []) this.events.set(id, 0);
+    if (data.closedSessions && typeof data.closedSessions === "object") {
+      for (const [id, t] of Object.entries(data.closedSessions)) {
+        if (t && typeof t === "object") this.closedSessions.set(id, { shop: t.shop, closedAt: t.closedAt });
+      }
+    }
     if (data.tombstones && typeof data.tombstones === "object") {
       for (const [shop, at] of Object.entries(data.tombstones)) if (Number.isFinite(at)) this.tombstones.set(shop, at);
     }
@@ -223,6 +260,7 @@ export class FileStore extends BaseStore {
       sessions: [...this.sessions.values()],
       events: [...this.events.keys()],
       tombstones: Object.fromEntries(this.tombstones),
+      closedSessions: Object.fromEntries(this.closedSessions),
     });
     this.writeChain = this.writeChain.then(async () => {
       await mkdir(dirname(this.path), { recursive: true });

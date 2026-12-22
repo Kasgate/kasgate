@@ -114,6 +114,11 @@ export async function startPayment({ headers, body, config, store, kasgate, now 
       return { status: 200, body: { redirect_url: checkoutRedirect(config.checkoutUrl, existing.slug) } };
     }
 
+    // The closed record may already have been pruned or evicted: its tombstone still blocks reopening.
+    if (await store.isClosedSession(s.payment_session_id)) {
+      return { status: 409, body: { error: "payment_session_closed" } };
+    }
+
     if (!(await store.reserveSlot(begunAt))) return { status: 503, body: { error: "session_store_full" } };
 
     const slug = newSlug(s.payment_session_id);
