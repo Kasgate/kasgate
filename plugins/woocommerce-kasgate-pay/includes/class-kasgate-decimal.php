@@ -8,6 +8,10 @@
 
 declare(strict_types=1);
 
+if ( ! defined( 'ABSPATH' ) && 'cli' !== PHP_SAPI ) {
+	exit;
+}
+
 if ( ! function_exists( 'kasgate_pay_compare_decimal' ) ) {
 	/**
 	 * Compare two non-negative decimal strings exactly (no floats).

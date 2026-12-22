@@ -5,7 +5,7 @@ Accept Kaspa (KAS) payments in your WooCommerce store through the hosted, **non-
 - Buyers are redirected to a hosted KasGate Pay checkout page with a locked USD price, a `kaspa:` QR code and wallet links.
 - Buyers pay from their own Kaspa wallet. Funds settle **directly to your own payout address**. The plugin never asks for, stores or transmits private keys or seed phrases, and KasGate never holds your funds.
 - Signed **HMAC-SHA256** webhooks mark orders paid automatically once the payment is confirmed on-chain.
-- Compatible with WooCommerce High-Performance Order Storage (HPOS) and the Cart/Checkout blocks.
+- Compatible with WooCommerce High-Performance Order Storage (HPOS).
 
 ## Requirements
 

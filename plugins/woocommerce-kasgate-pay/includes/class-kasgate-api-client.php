@@ -15,6 +15,10 @@
 
 declare(strict_types=1);
 
+if ( ! defined( 'ABSPATH' ) && 'cli' !== PHP_SAPI ) {
+	exit;
+}
+
 if ( ! class_exists( 'KasGate_Api_Client' ) ) {
 
 	/**

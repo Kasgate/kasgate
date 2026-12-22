@@ -27,6 +27,8 @@ class WC_Gateway_KasGate_Pay extends WC_Payment_Gateway {
 	public const META_SESSION    = '_kasgate_pay_session_id';
 	public const META_EVENTS     = '_kasgate_pay_event_ids';
 	public const META_MISMATCH   = '_kasgate_pay_amount_mismatch';
+	public const META_PAID       = '_kasgate_pay_paid_session';
+	public const META_NETWORK    = '_kasgate_pay_network';
 
 	private const MAX_WEBHOOK_BYTES = 262144;
 	private const MAX_STORED_EVENTS = 50;
@@ -170,7 +172,7 @@ class WC_Gateway_KasGate_Pay extends WC_Payment_Gateway {
 	}
 
 	/**
-	 * Settlement asset (only KAS is supported for store orders).
+	 * Settlement asset: KAS, USDC or USDT (empty string when the stored value is not supported).
 	 */
 	private function settlement_asset(): string {
 		$asset = strtoupper( trim( (string) $this->get_option( 'settlement_asset', 'KAS' ) ) );
@@ -290,6 +292,79 @@ class WC_Gateway_KasGate_Pay extends WC_Payment_Gateway {
 	}
 
 	/**
+	 * Whether an order may start (or restart) a KasGate Pay checkout.
+	 *
+	 * @param string $status      Order status without the "wc-" prefix.
+	 * @param bool   $mismatch    Whether a previous payment had an amount/currency mismatch.
+	 * @param bool   $is_paid     Whether WooCommerce considers the order paid.
+	 * @param bool   $paid_record Whether a KasGate payment was already recorded for the order.
+	 */
+	public static function order_allows_payment( string $status, bool $mismatch, bool $is_paid, bool $paid_record ): bool {
+		if ( $mismatch || $is_paid || $paid_record ) {
+			return false;
+		}
+		return ! in_array( $status, array( 'cancelled', 'refunded', 'on-hold', 'processing', 'completed', 'trash' ), true );
+	}
+
+	/**
+	 * Whether the order's existing payment link can be reused for this attempt.
+	 */
+	public static function can_reuse_link( string $slug, string $stored_amount, string $amount, string $stored_asset, string $asset, string $stored_network, string $network ): bool {
+		return '' !== $slug
+			&& 1 === preg_match( '/^wc-[a-z0-9]{1,20}-[0-9a-f]{12}$/D', $slug )
+			&& $stored_amount === $amount
+			&& '' !== $asset
+			&& $stored_asset === $asset
+			&& '' !== $network
+			&& $stored_network === $network;
+	}
+
+	/**
+	 * Public, non-sensitive payment link description (never includes order keys or URLs).
+	 */
+	public static function link_description( string $order_number, string $store_name ): string {
+		$clean = static function ( string $v ): string {
+			return trim( preg_replace( '/[\x00-\x1f\x7f]/', ' ', $v ) ?? '' );
+		};
+		return sprintf( 'Order #%s at %s', $clean( $order_number ), $clean( $store_name ) );
+	}
+
+	/**
+	 * Whether an event type means the merchant has been paid.
+	 *
+	 * On stablecoin checkout the legacy pay.kas_confirmed fires when the buyer's KAS is detected,
+	 * while the stablecoin payout is still pending, so it only completes strictly native KAS payments.
+	 *
+	 * @param string               $type Event type.
+	 * @param array<string, mixed> $data Event data.
+	 */
+	public static function event_completes_order( string $type, array $data ): bool {
+		if ( in_array( $type, array( 'payment.confirmed', 'settlement.completed', 'pay.stablecoin_settled', 'pay.reconciled' ), true ) ) {
+			return true;
+		}
+		if ( 'pay.kas_confirmed' !== $type ) {
+			return false;
+		}
+		if ( isset( $data['stablecoin_settlement'] ) && null !== $data['stablecoin_settlement'] && array() !== $data['stablecoin_settlement'] ) {
+			return false;
+		}
+		if ( ! isset( $data['rail'] ) || null === $data['rail'] || '' === $data['rail'] ) {
+			return true;
+		}
+		return is_string( $data['rail'] ) && in_array( strtolower( trim( $data['rail'] ) ), array( 'kas', 'kas:kaspa', 'kaspa:kas' ), true );
+	}
+
+	/**
+	 * HTTP status for a rejected webhook delivery.
+	 */
+	public static function webhook_rejection_status( string $reason ): int {
+		if ( in_array( $reason, array( 'invalid_body_size', 'invalid_json', 'invalid_envelope' ), true ) ) {
+			return 400;
+		}
+		return 401;
+	}
+
+	/**
 	 * Start payment: create a single-use hosted payment link and redirect the buyer to it.
 	 *
 	 * @param int $order_id Order ID.
@@ -304,6 +379,16 @@ class WC_Gateway_KasGate_Pay extends WC_Payment_Gateway {
 		}
 		if ( 'USD' !== $order->get_currency() ) {
 			wc_add_notice( esc_html__( 'KasGate Pay currently accepts orders priced in USD only.', 'kasgate-pay-for-woocommerce' ), 'error' );
+			return $failure;
+		}
+		if ( ! self::order_allows_payment(
+			$order->get_status(),
+			'yes' === $order->get_meta( self::META_MISMATCH, true ),
+			$order->is_paid(),
+			'' !== (string) $order->get_meta( self::META_PAID, true )
+		) ) {
+			// Never reset a cancelled, refunded, paid, or mismatch-held order back to pending.
+			wc_add_notice( esc_html__( 'This order cannot be paid with KasGate Pay. Please contact the store.', 'kasgate-pay-for-woocommerce' ), 'error' );
 			return $failure;
 		}
 		if ( '' === $this->settlement_asset() ) {
@@ -326,7 +411,8 @@ class WC_Gateway_KasGate_Pay extends WC_Payment_Gateway {
 		$existing_slug   = (string) $order->get_meta( self::META_SLUG, true );
 		$existing_amount = (string) $order->get_meta( self::META_AMOUNT, true );
 		$existing_asset  = (string) $order->get_meta( '_kasgate_pay_settlement_asset', true );
-		if ( '' !== $existing_slug && $existing_amount === $amount && $existing_asset === $this->settlement_asset() && 1 === preg_match( '/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/D', $existing_slug ) && ! $order->is_paid() ) {
+		$existing_net    = (string) $order->get_meta( self::META_NETWORK, true );
+		if ( self::can_reuse_link( $existing_slug, $existing_amount, $amount, $existing_asset, $this->settlement_asset(), $existing_net, $this->expected_network() ) && ! $order->is_paid() ) {
 			return array(
 				'result'   => 'success',
 				'redirect' => $checkout_url . '/pay/' . rawurlencode( $existing_slug ),
@@ -348,7 +434,7 @@ class WC_Gateway_KasGate_Pay extends WC_Payment_Gateway {
 		$result = $client->create_payment_link(
 			$slug,
 			sprintf( 'Order %s at %s', (string) $order->get_order_number(), $store_name ),
-			sprintf( 'WooCommerce order %1$s. Return to the store after paying: %2$s', (string) $order->get_order_number(), $this->get_return_url( $order ) ),
+			self::link_description( (string) $order->get_order_number(), $store_name ),
 			$amount,
 			$this->settlement_asset()
 		);
@@ -372,7 +458,7 @@ class WC_Gateway_KasGate_Pay extends WC_Payment_Gateway {
 		$order->update_meta_data( self::META_SLUG, $slug );
 		$order->update_meta_data( self::META_LINK_ID, $link_id );
 		$order->update_meta_data( self::META_AMOUNT, $amount );
-		$order->update_meta_data( '_kasgate_pay_network', $this->expected_network() );
+		$order->update_meta_data( self::META_NETWORK, $this->expected_network() );
 		$order->update_meta_data( '_kasgate_pay_settlement_asset', $this->settlement_asset() );
 		$order->set_payment_method( $this->id );
 		$order->set_payment_method_title( $this->title );
@@ -426,7 +512,8 @@ class WC_Gateway_KasGate_Pay extends WC_Payment_Gateway {
 		$verified = KasGate_Webhook_Verifier::verify( $secret, $headers, $body, $this->expected_network() );
 		if ( ! $verified['ok'] || ! is_array( $verified['event'] ) ) {
 			$this->log( 'webhook rejected: ' . $verified['reason'] );
-			$this->respond( 400, 'invalid_signature' );
+			$status = self::webhook_rejection_status( (string) $verified['reason'] );
+			$this->respond( $status, 401 === $status ? 'unauthorized' : 'invalid_request' );
 		}
 
 		$event = $verified['event'];
@@ -491,11 +578,18 @@ class WC_Gateway_KasGate_Pay extends WC_Payment_Gateway {
 				break;
 
 			case 'payment.confirmed':
-			case 'pay.kas_confirmed':
 			case 'settlement.completed':
 			case 'pay.stablecoin_settled':
 			case 'pay.reconciled':
 				$this->complete_order( $order, $data, $tx, $demo, $type );
+				break;
+
+			case 'pay.kas_confirmed':
+				if ( self::event_completes_order( $type, $data ) ) {
+					$this->complete_order( $order, $data, $tx, $demo, $type );
+				} elseif ( ! $order->is_paid() ) {
+					$order->add_order_note( __( 'KasGate Pay: payment detected on Kaspa, waiting for the stablecoin settlement to complete.', 'kasgate-pay-for-woocommerce' ) );
+				}
 				break;
 
 			case 'payment.expired':
@@ -529,6 +623,13 @@ class WC_Gateway_KasGate_Pay extends WC_Payment_Gateway {
 	private function complete_order( WC_Order $order, array $data, string $tx, bool $demo, string $type ): void {
 		if ( $order->is_paid() ) {
 			return; // Already completed by an earlier event.
+		}
+		if ( $order->has_status( 'refunded' ) || '' !== (string) $order->get_meta( self::META_PAID, true ) ) {
+			return; // Refunded, or a KasGate payment was already recorded (is_paid() is false for refunded orders).
+		}
+		if ( 'yes' === $order->get_meta( self::META_MISMATCH, true ) ) {
+			$order->add_order_note( __( 'KasGate Pay: confirmation ignored because an earlier payment for this order did not match. Please review the order manually.', 'kasgate-pay-for-woocommerce' ) );
+			return;
 		}
 		if ( $demo && 'mainnet' === $this->network ) {
 			$order->add_order_note( __( 'KasGate Pay: ignored a simulated (demo) payment on Mainnet.', 'kasgate-pay-for-woocommerce' ) );
@@ -574,6 +675,7 @@ class WC_Gateway_KasGate_Pay extends WC_Payment_Gateway {
 			return;
 		}
 
+		$order->update_meta_data( self::META_PAID, '' !== $tx ? $tx : 'paid' );
 		$order->payment_complete( $tx );
 		$order->add_order_note(
 			sprintf(

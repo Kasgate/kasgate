@@ -33,12 +33,11 @@ require_once KASGATE_PAY_WC_DIR . 'includes/class-kasgate-webhook-verifier.php';
 require_once KASGATE_PAY_WC_DIR . 'includes/class-kasgate-api-client.php';
 
 /**
- * Declare compatibility with WooCommerce High-Performance Order Storage and Cart/Checkout blocks.
+ * Declare compatibility with WooCommerce High-Performance Order Storage.
  */
 function kasgate_pay_wc_declare_compatibility(): void {
 	if ( class_exists( '\Automattic\WooCommerce\Utilities\FeaturesUtil' ) ) {
 		\Automattic\WooCommerce\Utilities\FeaturesUtil::declare_compatibility( 'custom_order_tables', KASGATE_PAY_WC_FILE, true );
-		\Automattic\WooCommerce\Utilities\FeaturesUtil::declare_compatibility( 'cart_checkout_blocks', KASGATE_PAY_WC_FILE, true );
 	}
 }
 add_action( 'before_woocommerce_init', 'kasgate_pay_wc_declare_compatibility' );
