@@ -482,8 +482,12 @@ test("/pay and /docs/pay showcase Pay Links, In-Person POS, WooCommerce and Shop
   assert.match(surfaces, /href: "\/dashboard#dash-pay",\s*cta: "Create a Pay Link"/);
   assert.match(surfaces, /href: "\/pos",\s*cta: "Open In-Person POS"/);
   assert.ok(!surfaces.includes('"/pay/pos"'), "POS links to /pos, not /pay/pos");
-  assert.ok(surfaces.includes('WOOCOMMERCE_PLUGIN_URL = "https://github.com/Kasgate/kasgate/tree/main/plugins/woocommerce-kasgate-pay"'));
-  assert.ok(surfaces.includes('SHOPIFY_PLUGIN_URL = "https://github.com/Kasgate/kasgate/tree/main/plugins/shopify-kasgate-pay"'));
+  assert.match(surfaces, /id: "woocommerce",[\s\S]*?href: "\/docs\/woocommerce",\s*cta: "WooCommerce install guide",\s*external: false,/);
+  assert.match(surfaces, /id: "shopify",[\s\S]*?href: "\/docs\/shopify",\s*cta: "Shopify setup guide",\s*external: false,/);
+  assert.ok(surfaces.includes('{ id: "woocommerce", label: "WooCommerce", href: "/docs/woocommerce",'), "WooCommerce chip links to the on-site guide");
+  assert.ok(surfaces.includes('{ id: "shopify", label: "Shopify", href: "/docs/shopify",'), "Shopify chip links to the on-site guide");
+  const surfaceLinks = surfaces.slice(surfaces.indexOf("const SURFACES"), surfaces.indexOf("type Highlight")) + surfaces.slice(surfaces.indexOf("const HIGHLIGHTS"), surfaces.indexOf("export function PaySuiteHighlights"));
+  assert.doesNotMatch(surfaceLinks, /github\.com|PLUGIN_URL/, "merchant cards and chips no longer send store owners to GitHub");
   assert.match(surfaces, /<a href=\{href\} target="_blank" rel="noopener noreferrer"/, "external plugin links open safely in a new tab");
   for (const title of ["Pay Links", "In-Person POS", "WooCommerce", "Shopify"]) assert.ok(surfaces.includes('title: "' + title + '"'), title);
   assert.match(surfaces, /grid min-w-0 gap-4 md:grid-cols-2/, "showcase is one column on mobile and two on desktop");

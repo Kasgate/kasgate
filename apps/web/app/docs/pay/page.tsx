@@ -4,8 +4,9 @@ import { networkSample } from "@/lib/network-copy";
 import Link from "next/link";
 import { CodeBlock } from "@/components/code-block";
 import { PaySurfaces } from "@/components/pay-surfaces";
-import { buildEmbedSnippet, getRail, KASGATE_PAY_SCRIPT_URL, PAY_STEPS, PAY_WEBHOOK_EVENTS, RECONCILIATION_STATUSES, KUSDT_TILE, RAIL_PICKER_RAILS, isComingSoonRail, MAINNET_BETA_RAILS_TEXT } from "@/lib/kasgate-pay";
-import { pageMetadata } from "@/lib/seo";
+import { BUY_KAS_WITH_CARD_PATH, CASH_OUT_KAS_PATH } from "@/lib/pay-phase-c";
+import { buildEmbedSnippet, getRail, KASGATE_PAY_SCRIPT_URL, PAY_STEPS, PAY_WEBHOOK_EVENTS, RECONCILIATION_STATUSES, KUSDT_TILE, RAIL_PICKER_RAILS, isComingSoonRail } from "@/lib/kasgate-pay";
+import { MAINNET_GATEWAY_URL, pageMetadata, TESTNET_GATEWAY_URL } from "@/lib/seo";
 
 export const metadata: Metadata = pageMetadata({ title: "KasGate Pay: 60-second merchant guide",
   description: IS_TESTNET
@@ -48,8 +49,8 @@ POST  {endpoint}/settlements/{id}/sync          ->  polls the swap provider and 
 // session, rail, amounts (merchant_payout_usd must equal the checkout price) and both outputs, and refuses anything that does not match.
 
 // Errors: either shape is accepted. A machine code is mapped to plain copy and never shown raw.
-// Gateway shape:  HTTP 4xx/5xx  { "error": "swap_cap_exceeded", "message": "above the $250 Beta per-checkout cap" }
-// Proxy shape:    HTTP 4xx/5xx  { "error": "above the $250 Beta per-checkout cap", "code": "swap_cap_exceeded" }
+// Gateway shape:  HTTP 4xx/5xx  { "error": "swap_cap_exceeded", "message": "above the $250 per-checkout cap" }
+// Proxy shape:    HTTP 4xx/5xx  { "error": "above the $250 per-checkout cap", "code": "swap_cap_exceeded" }
 
 // CORS (your page and your endpoint are on different origins): answer the preflight and allow your page's origin, the Content-Type
 // header and the GET/POST methods. auto.js sends no cookies to a cross-origin endpoint, so authenticate the call yourself.`;
@@ -262,7 +263,7 @@ export default function KasGatePayDocsPage() {
         {IS_TESTNET ? (
           <span className="badge border-amber-800 bg-amber-950/50 font-mono text-amber-300">Testnet-10</span>
         ) : (
-          <span className="badge border-kas-800 bg-kas-900/30 font-mono text-kas-300">Mainnet Beta</span>
+          <span className="badge border-[#6bb5a3] bg-[#6bb5a3] font-mono text-[#0a1412]">LIVE</span>
         )}
       </div>
       <p className="mt-4 text-zinc-400">
@@ -276,7 +277,7 @@ export default function KasGatePayDocsPage() {
           </>
         ) : (
           <>
-            Mainnet Beta runs on Kaspa mainnet with real KAS. KasGate is non-custodial and never holds funds or private keys. Start with small amounts. See the{" "}
+            KasGate Pay runs on Kaspa mainnet with real KAS. KasGate never holds funds or private keys. Start with small amounts. See the{" "}
             <Link href="/pay" className="text-kas-400 hover:text-kas-300">
               integration guide
             </Link>
@@ -286,6 +287,94 @@ export default function KasGatePayDocsPage() {
       </p>
 
       <PaySurfaces />
+
+      <section aria-labelledby="pay-suite-heading" className="mt-10 min-w-0" data-docs-pay-suite="">
+        <h2 id="pay-suite-heading" className="text-xl font-semibold text-zinc-50">
+          The complete KasGate Pay suite
+        </h2>
+        <p className="mt-2 text-sm text-zinc-400">
+          The one-line HTML embed below is one of several ways to accept KasGate Pay. Every option uses the same settlement rails, automatic confirmation, and signed receipts.
+        </p>
+        <ul className="mt-4 grid min-w-0 gap-3 sm:grid-cols-2">
+          {[
+            { href: "/dashboard#dash-pay", title: "Pay Links", body: "Shareable hosted checkout links for invoices, chats, and social posts, created in the merchant dashboard." },
+            { href: "/pos", title: "In-Person POS", body: "Register and counter checkout for physical stores, with staff PINs and QR charges." },
+            { href: "/docs/woocommerce", title: "WooCommerce", body: "Accept KasGate Pay in your WooCommerce store with the KasGate Pay plugin." },
+            { href: "/docs/shopify", title: "Shopify", body: "Accept KasGate Pay at Shopify checkout as an offsite payment method." },
+          ].map((item) => (
+            <li key={item.href} className="min-w-0">
+              <Link href={item.href} className="card block h-full min-w-0 p-4 transition hover:border-zinc-600">
+                <span className="text-sm font-medium text-zinc-100">{item.title}</span>
+                <span className="mt-1 block text-sm text-zinc-400">{item.body}</span>
+              </Link>
+            </li>
+          ))}
+        </ul>
+        <ul className="mt-4 list-disc space-y-2 pl-5 text-sm text-zinc-400">
+          <li>
+            <span className="text-zinc-200">One-line HTML embed (auto.js).</span> Paste one script tag to add a Pay with KasGate Pay button next to each price on any page. Steps 1 to 3 below
+            walk through it.
+          </li>
+          <li>
+            <span className="text-zinc-200">Direct KAS and multi-chain USDC/USDT settlement.</span> Choose Direct KAS, USDC on Base, USDT on Base, USDT on BNB, or USDT on Solana. See{" "}
+            <a href="#settlement-rails" className="text-kas-400 hover:text-kas-300">
+              settlement rails
+            </a>
+            .
+          </li>
+          <li>
+            <span className="text-zinc-200">Automatic on-chain confirmation.</span> KasGate watches Kaspa for the payment and confirms it on its own, so buyers never have to submit a
+            transaction id by hand. Your store or server learns about confirmed payments through signed webhooks.
+          </li>
+          <li>
+            <span className="text-zinc-200">BIP-340 signed receipts.</span> Settled payments carry a gateway-signed receipt. The public signing keys are published at{" "}
+            <code className="break-all font-mono text-zinc-300">{(IS_TESTNET ? TESTNET_GATEWAY_URL : MAINNET_GATEWAY_URL)}/.well-known/kasgate-keys.json</code> and in{" "}
+            <code className="break-all font-mono text-zinc-300">{(IS_TESTNET ? TESTNET_GATEWAY_URL : MAINNET_GATEWAY_URL)}/.well-known/x402</code>.
+          </li>
+          <li>
+            <span className="text-zinc-200">Buy and sell KAS.</span> Buyers who need KAS can{" "}
+            <a href={BUY_KAS_WITH_CARD_PATH} target="_blank" rel="noopener noreferrer" className="text-kas-400 hover:text-kas-300">
+              buy KAS by card
+              <span className="sr-only"> (opens in a new tab)</span>
+            </a>
+            , and merchants can{" "}
+            <a href={CASH_OUT_KAS_PATH} target="_blank" rel="noopener noreferrer" className="text-kas-400 hover:text-kas-300">
+              sell KAS for cash
+              <span className="sr-only"> (opens in a new tab)</span>
+            </a>
+            . Both open a third party service in a new tab.
+          </li>
+        </ul>
+      </section>
+
+      <section id="pos-setup" aria-labelledby="pos-setup-heading" className="mt-12 min-w-0 scroll-mt-24" data-docs-pos-setup="">
+        <h2 id="pos-setup-heading" className="text-xl font-semibold text-zinc-50">
+          In-Person POS: how it works
+        </h2>
+        <p className="mt-2 text-sm text-zinc-400">
+          In-Person POS turns any phone or tablet into a KasGate Pay register for your counter. Set it up in three quick steps:
+        </p>
+        <ol className="mt-3 list-decimal space-y-2 pl-5 text-sm text-zinc-400">
+          <li>
+            In the{" "}
+            <Link href="/dashboard#dash-pay" className="text-kas-400 hover:text-kas-300">
+              Merchant Dashboard
+            </Link>
+            , create a staff PIN with 4 to 8 digits for each person who uses the register.
+          </li>
+          <li>
+            Open{" "}
+            <Link href="/pos" className="text-kas-400 hover:text-kas-300">
+              the POS register
+            </Link>{" "}
+            on any phone or tablet, enter your Merchant ID and the staff PIN, and tap Unlock Register.
+          </li>
+          <li>
+            Ring up each sale and show the QR charge to the customer. The payment confirms instantly on screen, and staff never see or change your
+            owner payout settings.
+          </li>
+        </ol>
+      </section>
 
       <h2 className="mt-10 text-xl font-semibold text-zinc-50">Step 1: add the script</h2>
       <p className="mb-3 mt-2 text-sm text-zinc-400">
@@ -394,7 +483,7 @@ export default function KasGatePayDocsPage() {
         Every quote locks the KAS/USD rate for 15 minutes (<code className="font-mono text-zinc-300">rate_lock_seconds: 900</code>, from{" "}
         <code className="font-mono text-zinc-300">rate_locked_at</code> to <code className="font-mono text-zinc-300">rate_expires_at</code>). The checkout shows the locked USD price next to the KAS
         quote (for stablecoin rails, the 1:1 USDC or USDT amount you receive) and a live <code className="font-mono text-zinc-300">MM:SS</code> countdown that ticks every second. At{" "}
-        <code className="font-mono text-zinc-300">00:00</code> the quote can no longer be paid: the sheet shows <span className="text-zinc-200">Rate lock expired — refresh quote</span> and a
+        <code className="font-mono text-zinc-300">00:00</code> the quote can no longer be paid: the sheet shows <span className="text-zinc-200">Rate lock expired, refresh quote</span> and a
         one-click <span className="text-zinc-200">Refresh quote</span> button that creates a new quote at the current rate.
       </p>
 
@@ -455,9 +544,9 @@ export default function KasGatePayDocsPage() {
       </p>
       <CodeBlock code={networkSample(EXPORT_SAMPLE)} title="bash" />
 
-      <h2 className="mt-12 text-xl font-semibold text-zinc-50">Settlement rails</h2>
+      <h2 id="settlement-rails" className="mt-12 scroll-mt-24 text-xl font-semibold text-zinc-50">Settlement rails</h2>
       <p className="mt-2 text-sm text-zinc-400" data-rails-summary="">
-        {MAINNET_BETA_RAILS_TEXT} Stablecoin rails pay out 1:1 in USD value. Direct KAS is opt-in and skips the payout leg. Coming-soon rails
+        Direct KAS, USDC on Base, USDT on Base, USDT on BNB, and USDT on Solana are live. Stablecoin rails pay out 1:1 in USD value. Direct KAS is opt-in and skips the payout leg. Coming-soon rails
         cannot be selected for new checkouts yet: a session that asks for one is refused.
       </p>
       <div className="mt-4 hidden overflow-x-auto rounded-lg border border-zinc-800 sm:block">

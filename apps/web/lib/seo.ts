@@ -100,6 +100,8 @@ export const PUBLIC_ROUTES: readonly string[] = [
   "/quickstart",
   "/docs",
   "/docs/pay",
+  "/docs/woocommerce",
+  "/docs/shopify",
   "/docs/gatekeeper",
   "/docs/any-language",
   "/docs/channels",
@@ -146,6 +148,8 @@ export function robotsRules(isTestnet: boolean = IS_TESTNET): MetadataRoute.Robo
 const DOC_PAGES: readonly (readonly [string, string])[] = [
   ["/docs", "Docs index"],
   ["/docs/pay", "KasGate Pay merchant guide (auto.js embed, rails, receipts)"],
+  ["/docs/woocommerce", "KasGate Pay for WooCommerce setup guide for store owners"],
+  ["/docs/shopify", "KasGate Pay for Shopify setup guide for store owners"],
   ["/docs/gatekeeper", "GateKeeper developer guide (HTTP 402, spend caps, MCP setup)"],
   ["/docs/any-language", "Calling paid endpoints from any language over HTTP 402, plus OpenAPI 3.1"],
   ["/docs/channels", "Payment channels"],

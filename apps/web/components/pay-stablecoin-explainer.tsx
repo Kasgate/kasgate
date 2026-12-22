@@ -35,10 +35,10 @@ const EXAMPLE_F = 0n;
 export function StablecoinCheckoutExplainer() {
   const breakdown = twoOutputBreakdown(EXAMPLE_X, EXAMPLE_F, EXAMPLE_X + EXAMPLE_F, 0);
   return (
-    <section aria-labelledby="pay-stablecoin" className="card min-w-0 p-4 sm:p-6" data-stablecoin-explainer="">
+    <section aria-labelledby="pay-stablecoin" className="card min-w-0 scroll-mt-24 p-4 sm:p-6" data-stablecoin-explainer="">
       <div className="flex flex-wrap items-center gap-2">
         <ArrowRightLeft className="h-5 w-5 text-kas-400" aria-hidden />
-        <h2 id="pay-stablecoin" className="text-lg font-semibold text-zinc-50">
+        <h2 id="pay-stablecoin" className="scroll-mt-24 text-lg font-semibold text-zinc-50">
           Stablecoin checkout: Direct KAS, USDC on Base, USDT on BNB &amp; Solana
         </h2>
         {IS_TESTNET ? (
