@@ -34,7 +34,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Final
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 from redis.asyncio import Redis
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -46,7 +46,7 @@ from app.pay_orders import (
     EVENT_KAS_CONFIRMED,
     EVENT_STABLECOIN_SETTLED,
     STABLECOIN_BOUND_ALIASES,
-    complete_single_use_link,
+    claim_single_use_link,
     enqueue_pay_events,
     mark_order_stablecoin_settled,
 )
@@ -100,6 +100,7 @@ router: APIRouter = APIRouter(prefix="/pay/stablecoin", tags=["pay"], include_in
 
 TXID_LOCK_TTL_SECONDS: Final = 600
 ORDER_ALREADY_SETTLED: Final = "order_already_settled"
+PAY_LINK_COMPLETED: Final = "pay_link_completed"
 PROVIDER_STATUS_MISMATCH: Final = "provider_status_mismatch"
 DUPLICATE_PAYOUT_TX_HASH: Final = "duplicate_payout_tx_hash"
 DESTINATION_VERIFICATION_FAILED: Final = "destination_verification_failed"
@@ -1036,6 +1037,31 @@ async def _sync(
         if result.status is SwapOrderStatus.FINISHED and row.merchant_stablecoin_tx_hash is not None:
             finished_at = _now()
             marked = await mark_order_stablecoin_settled(db, order, row, settled_at=finished_at)
+            if marked and order.pay_link_id is not None:
+                link_outcome = await claim_single_use_link(db, order.pay_link_id, order.session_id)
+                if link_outcome == "already_claimed":
+                    # Another session already paid this single-use link: never settle a second order for it.
+                    await db.execute(
+                        update(PayOrder)
+                        .where(PayOrder.id == order.id)
+                        .values(
+                            status="pending",
+                            reconciliation_status="kas_confirmed",
+                            settlement_tx_hash=None,
+                            settled_at=None,
+                        )
+                    )
+                    row.status = SwapOrderStatus.FAILED.value
+                    row.error_code = PAY_LINK_COMPLETED
+                    row.error_message = (
+                        "the single-use payment link was already paid by another checkout session; "
+                        "this settlement is not finished and needs manual reconciliation"
+                    )
+                    row.settled_at = None
+                    await db.flush()
+                    await db.refresh(row)
+                    logger.warning("stablecoin settlement %s: %s", settlement_id, PAY_LINK_COMPLETED)
+                    return settlement_out(row, order.session_id)
             if not marked:
                 # The Pay order was already settled another way (direct-KAS checkout): never finish the stablecoin
                 # settlement, never sign a receipt and never queue pay.stablecoin_settled.
@@ -1071,7 +1097,6 @@ async def _sync(
                 data=_event_data(order, row),
                 source_id=f"{order.session_id}:swap:{row.id}:{EVENT_STABLECOIN_SETTLED}",
             )
-            await complete_single_use_link(db, order.pay_link_id)
         await db.flush()
         await db.refresh(row)
         out = settlement_out(row, order.session_id)

@@ -5,6 +5,7 @@
 import asyncio
 import csv
 import io
+import json
 import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_CEILING, Decimal
@@ -234,7 +235,8 @@ async def test_single_use_link_completes_once_on_confirmation(
     link = await _link(pay, auth, reusable=False)
     url = f"/v1/pay/links/public/{link['slug']}/sessions"
     first = (await pay.client.post(url, json={})).json()
-    second = (await pay.client.post(url, json={})).json()
+    second_open = await pay.client.post(url, json={})
+    assert (second_open.status_code, second_open.json()["error"]) == (409, "pay_link_session_open")
     confirmed = await pay.confirm(first["session_id"], {"txid": pay.pay(first, "v2-single-1")})
     assert confirmed.status_code == 200 and confirmed.json()["display_state"] == "confirmed", confirmed.text
     public = (await pay.client.get(f"/v1/pay/links/public/{link['slug']}")).json()
@@ -249,13 +251,15 @@ async def test_single_use_link_completes_once_on_confirmation(
             await db.execute(select(PayOrder.pay_link_id).where(PayOrder.session_id == first["session_id"]))
         ).scalar_one()
     assert completed_at is not None and str(order_link) == link["id"]
-    # A second session opened before completion can still settle; the link stays completed at the first time.
-    late = await pay.confirm(second["session_id"], {"txid": pay.pay(second, "v2-single-2")})
-    assert late.status_code == 200
-    async with sessionmaker() as db:
-        assert (
-            await db.execute(select(PayLink.completed_at).where(PayLink.id == uuid.UUID(link["id"])))
-        ).scalar_one() == completed_at
+    # A stray second session bound to the same single-use link (e.g. opened before this guard existed) cannot settle.
+    stray = await pay.create()
+    raw = await pay.redis.get(session_key(stray["session_id"]))
+    stored = json.loads(raw)
+    stored["pay_link_id"] = link["id"]
+    await pay.redis.set(session_key(stray["session_id"]), json.dumps(stored))
+    late = await pay.confirm(stray["session_id"], {"txid": pay.pay(stray, "v2-single-2")})
+    assert (late.status_code, late.json()["error"]) == (409, "pay_link_completed"), late.text
+    assert (await pay.client.get(f"/v1/pay/sessions/{stray['session_id']}")).json()["status"] == "pending"
     assert (await pay.client.get(f"/v1/pay/links/{link['id']}", headers=auth)).json()["status"] == "completed"
 
 
@@ -519,3 +523,158 @@ async def test_export_date_range_and_asset_filters(
 
 def test_unused_import_guard() -> None:
     assert STUB_DAA > 0 and _tx("x")
+
+
+# ---------------------------------------------------------------- review fixes
+
+
+async def test_concurrent_session_creation_on_single_use_link_opens_one(
+    pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    _, auth = await _merchant(pay, sessionmaker, "v2-open-race")
+    link = await _link(pay, auth, reusable=False)
+    url = f"/v1/pay/links/public/{link['slug']}/sessions"
+    responses = await asyncio.gather(*(pay.client.post(url, json={}) for _ in range(6)))
+    codes = sorted(r.status_code for r in responses)
+    assert codes.count(201) == 1, codes
+    assert all(r.json()["error"] == "pay_link_session_open" for r in responses if r.status_code != 201)
+    # reusable links are not limited
+    multi = await _link(pay, auth, reusable=True)
+    murl = f"/v1/pay/links/public/{multi['slug']}/sessions"
+    again = await asyncio.gather(*(pay.client.post(murl, json={}) for _ in range(3)))
+    assert [r.status_code for r in again] == [201, 201, 201]
+
+
+async def test_single_use_claim_is_released_when_session_creation_fails(
+    pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    _, auth = await _merchant(pay, sessionmaker, "v2-claim-release")
+    link = await _link(pay, auth, reusable=False, amount_mode="custom", fiat_amount=None, min_fiat_amount="1.00")
+    url = f"/v1/pay/links/public/{link['slug']}/sessions"
+    # invalid amount is rejected before any claim; a valid open then succeeds
+    assert (await pay.client.post(url, json={"fiat_amount": "0.10"})).status_code == 422
+    pay.oracle.rate = None
+    failed = await pay.client.post(url, json={"fiat_amount": "2.00"})
+    assert failed.status_code == 503
+    pay.oracle.rate = Decimal("0.12500000")
+    assert (await pay.client.post(url, json={"fiat_amount": "2.00"})).status_code == 201
+
+
+async def test_buyer_cannot_override_link_settlement_asset(
+    pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    _, auth = await _merchant(pay, sessionmaker, "v2-asset-override")
+    kas = await _link(pay, auth, settlement_asset="KAS")
+    for asset in ("USDC", "USDT", "usdc"):
+        response = await pay.client.post(
+            f"/v1/pay/links/public/{kas['slug']}/sessions",
+            json={"settlement_asset": asset, "buyer_refund_address": OTHER_ADDRESS},
+        )
+        assert (response.status_code, response.json()["error"]) == (422, "settlement_asset_mismatch"), response.text
+    ok = await pay.client.post(f"/v1/pay/links/public/{kas['slug']}/sessions", json={"settlement_asset": "kas"})
+    assert ok.status_code == 201 and ok.json()["settlement_asset"] == "KAS"
+    assert ok.json()["merchant_authenticated"] is False
+    usdc = await _link(pay, auth, settlement_asset="USDC")
+    mismatch = await pay.client.post(f"/v1/pay/links/public/{usdc['slug']}/sessions", json={"settlement_asset": "KAS"})
+    assert (mismatch.status_code, mismatch.json()["error"]) == (422, "settlement_asset_mismatch")
+
+
+async def test_usdt_link_keeps_the_merchants_actual_rail(
+    pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    from app.pay_links import RAIL_CHAINS
+
+    assert RAIL_CHAINS["tron:usdt"] == "trc20" and RAIL_CHAINS["bnb:usdt"] == "bnb"
+    assert RAIL_CHAINS["solana:usdt"] == "solana" and RAIL_CHAINS["base:usdt"] == "base"
+
+
+async def test_patch_rejects_past_expires_at(pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession]) -> None:
+    _, auth = await _merchant(pay, sessionmaker, "v2-patch-expiry")
+    link = await _link(pay, auth)
+    past = await pay.client.patch(
+        f"/v1/pay/links/{link['id']}", json={"expires_at": "2000-01-01T00:00:00Z"}, headers=auth
+    )
+    assert (past.status_code, past.json()["error"]) == (422, "invalid_expires_at")
+    future = (datetime.now(UTC) + timedelta(days=2)).isoformat()
+    ok = await pay.client.patch(f"/v1/pay/links/{link['id']}", json={"expires_at": future}, headers=auth)
+    assert ok.status_code == 200 and ok.json()["expires_at"] is not None
+    cleared = await pay.client.patch(f"/v1/pay/links/{link['id']}", json={"expires_at": None}, headers=auth)
+    assert cleared.status_code == 200 and cleared.json()["expires_at"] is None
+
+
+def test_display_state_failed_refunded_and_expired_underpaid() -> None:
+    base = {
+        "session_id": "pay_" + "a" * 32,
+        "network": "kaspa:testnet-10",
+        "merchant_id": "m",
+        "merchant_authenticated": False,
+        "item_name": None,
+        "sku": None,
+        "origin_url": None,
+        "amount_usd": "1.00",
+        "quoted_sompi": 100,
+        "kas_usd_rate": "0.1",
+        "kas_usd_rate_source": "oracle",
+        "settlement_asset": "KAS",
+        "settlement_chain": "kaspa",
+        "settlement_address": "a",
+        "rail": "kas:kaspa",
+        "deposit_address": "a",
+        "demo": False,
+        "created_at": "2026-12-22T00:00:00.000Z",
+        "created_at_daa": 1,
+        "expires_at": "2026-12-22T00:15:00.000Z",
+    }
+    now = datetime(2026, 12, 22, 0, 5, tzinfo=UTC)
+    later = datetime(2026, 12, 22, 0, 20, tzinfo=UTC)
+    for status in ("failed", "refunded"):
+        session = pay_checkout.PaySession.model_validate({**base, "status": status})
+        assert pay_checkout.display_state(session, now) == (status, 0)
+        assert pay_checkout.display_state(session, later) == (status, 0)
+    underpaid = pay_checkout.PaySession.model_validate({**base, "status": "pending", "underpaid_amount_sompi": 7})
+    assert pay_checkout.display_state(underpaid, now) == ("underpaid", 7)
+    assert pay_checkout.display_state(underpaid, later) == ("quote_expired", 0)
+
+
+async def test_refresh_limits_and_link_state(
+    pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, auth = await _merchant(pay, sessionmaker, "v2-refresh-limits")
+    session = await pay.create()
+    sid = session["session_id"]
+    for _ in range(pay_checkout.MAX_QUOTE_REFRESHES):
+        assert (await pay.client.post(f"/v1/pay/sessions/{sid}/refresh")).status_code == 200
+    capped = await pay.client.post(f"/v1/pay/sessions/{sid}/refresh")
+    assert (capped.status_code, capped.json()["error"]) == (409, "refresh_limit_reached")
+
+    link = await _link(pay, auth)
+    opened = (await pay.client.post(f"/v1/pay/links/public/{link['slug']}/sessions", json={})).json()
+    lsid = opened["session_id"]
+    assert (await pay.client.post(f"/v1/pay/sessions/{lsid}/refresh")).status_code == 200
+    await pay.client.delete(f"/v1/pay/links/{link['id']}", headers=auth)
+    refused = await pay.client.post(f"/v1/pay/sessions/{lsid}/refresh")
+    assert (refused.status_code, refused.json()["error"]) == (410, "pay_link_inactive")
+
+
+async def test_export_to_max_date_is_400_not_500(
+    pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    _, auth = await _merchant(pay, sessionmaker, "v2-max-date")
+    for path in ("/v1/pay/export.json", "/v1/pay/export.csv"):
+        response = await pay.client.get(f"{path}?to=9999-12-31", headers=auth)
+        assert (response.status_code, response.json()["error"]) == (400, "invalid_request")
+
+
+async def test_public_link_of_disabled_merchant_is_inactive(
+    pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    from app.models import Merchant
+
+    merchant_id, auth = await _merchant(pay, sessionmaker, "v2-disabled")
+    link = await _link(pay, auth)
+    async with sessionmaker.begin() as db:
+        await db.execute(update(Merchant).where(Merchant.id == uuid.UUID(merchant_id)).values(is_active=False))
+    public = await pay.client.get(f"/v1/pay/links/public/{link['slug']}")
+    assert public.status_code == 200 and public.json()["status"] == "inactive"
+    opened = await pay.client.post(f"/v1/pay/links/public/{link['slug']}/sessions", json={})
+    assert opened.status_code == 410

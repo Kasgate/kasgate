@@ -17,6 +17,7 @@ Every session opened from a link pays exactly like POST /v1/pay/sessions: direct
 own Kaspa address; stablecoin links settle through the non-custodial 2-output swap checkout. KasGate never holds funds.
 """
 
+import json
 import logging
 import re
 import secrets
@@ -29,21 +30,25 @@ from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from redis.asyncio import Redis
+from redis.exceptions import RedisError
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import get_settings
 from app.deps import get_redis, get_sessionmaker
-from app.models import Merchant, PayLink, StablecoinSettlement
+from app.models import Merchant, PayLink, PayOrder, StablecoinSettlement
 from app.pay_checkout import (
+    EXPIRED_RETENTION_SECONDS,
     LINK_SESSION_CONTEXT,
+    SESSION_TTL_SECONDS,
     CreateSessionRequest,
     LinkSessionContext,
     PayApiError,
     _parse_body,
     create_session,
     get_pay_network,
+    session_key,
 )
 from app.pay_orders import usd_str
 from app.security import RateLimit, get_current_merchant, limit_by_ip
@@ -85,17 +90,6 @@ LIST_LIMIT_MAX: Final = 200
 _AMOUNT_RE: Final = re.compile(r"^(0|[1-9][0-9]{0,15})(\.[0-9]{1,2})?$")
 _CONTROL_RE: Final = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _UUID_RE: Final = re.compile(r"^[0-9a-fA-F-]{36}$")
-
-# Pay v2 webhook event names and the legacy pay.* events that already announce the same transition.
-EVENT_PAYMENT_DETECTED: Final = "payment.detected"
-EVENT_PAYMENT_CONFIRMED: Final = "payment.confirmed"
-EVENT_SETTLEMENT_COMPLETED: Final = "settlement.completed"
-EVENT_PAYMENT_EXPIRED: Final = "payment.expired"
-V2_EVENT_ALIASES: Final[dict[str, tuple[str, ...]]] = {
-    "pay.kas_confirmed": (EVENT_PAYMENT_DETECTED, EVENT_PAYMENT_CONFIRMED),
-    "pay.reconciled": (EVENT_SETTLEMENT_COMPLETED,),
-    "pay.stablecoin_settled": (EVENT_SETTLEMENT_COMPLETED,),
-}
 
 router = APIRouter(prefix="/v1/pay/links", tags=["pay"])
 
@@ -449,6 +443,8 @@ async def public_link(
         async with maker() as db:
             link, merchant = await _public_link(db, slug)
             payload = public_payload(link, merchant.display_name)
+            if not merchant.is_active and payload["status"] == "active":
+                payload["status"] = "inactive"
     except PayApiError as exc:
         return exc.response()
     except (SQLAlchemyError, OSError):
@@ -478,17 +474,30 @@ def _link_amount(link: PayLink, requested: str | None) -> Decimal:
     return amount
 
 
-async def _stablecoin_payout_address(db: AsyncSession, merchant_id: uuid.UUID, asset: str) -> str | None:
-    """The merchant's own stablecoin payout address, as used by their latest settlement on a rail of that asset."""
-    rails = ("base:usdc",) if asset == "USDC" else ("base:usdt", "bnb:usdt", "solana:usdt")
-    return (
+RAIL_CHAINS: Final[dict[str, str]] = {
+    "base:usdc": "base",
+    "base:usdt": "base",
+    "bnb:usdt": "bnb",
+    "solana:usdt": "solana",
+    "tron:usdt": "trc20",
+}
+
+
+async def _stablecoin_payout(db: AsyncSession, merchant_id: uuid.UUID, asset: str) -> tuple[str, str] | None:
+    """(checkout chain, merchant payout address) of the merchant's latest settlement on a rail of that asset, so the
+    link pays out on the same rail (and address family) the merchant used before. None when there is none."""
+    rails = ("base:usdc",) if asset == "USDC" else ("base:usdt", "bnb:usdt", "solana:usdt", "tron:usdt")
+    row = (
         await db.execute(
-            select(StablecoinSettlement.merchant_payout_address)
+            select(StablecoinSettlement.rail, StablecoinSettlement.merchant_payout_address)
             .where(StablecoinSettlement.merchant_id == merchant_id, StablecoinSettlement.rail.in_(rails))
             .order_by(StablecoinSettlement.created_at.desc())
             .limit(1)
         )
-    ).scalar_one_or_none()
+    ).one_or_none()
+    if row is None or row[0] not in RAIL_CHAINS:
+        return None
+    return RAIL_CHAINS[row[0]], str(row[1])
 
 
 @router.post(
@@ -515,20 +524,26 @@ async def public_link_session(
             if not merchant.is_active:
                 raise PayApiError(410, "pay_link_inactive", "this payment link is inactive")
             amount = _link_amount(link, body.fiat_amount)
-            asset = link.settlement_asset if body.settlement_asset is None else _asset(body.settlement_asset)
+            if body.settlement_asset is not None and _asset(body.settlement_asset) != link.settlement_asset:
+                raise PayApiError(
+                    422,
+                    "settlement_asset_mismatch",
+                    f"this payment link settles in {link.settlement_asset}; settlement_asset cannot be changed",
+                )
+            asset = link.settlement_asset
             if asset == "KAS":
                 chain, address = "kaspa", merchant.kaspa_address
             else:
-                chain = "base"
-                payout = await _stablecoin_payout_address(db, merchant.id, asset)
+                payout = await _stablecoin_payout(db, merchant.id, asset)
                 if payout is None:
                     raise PayApiError(
                         409,
                         "stablecoin_payout_address_unavailable",
                         "this merchant has no stablecoin payout address on record for this asset yet",
                     )
-                address = payout
+                chain, address = payout
             link_id = str(link.id)
+            single_use = not link.reusable
             merchant_id = str(merchant.id)
             title = link.title
     except PayApiError as exc:
@@ -550,8 +565,41 @@ async def public_link_session(
         session_request = CreateSessionRequest.model_validate(session_body)
     except ValidationError:
         return PayApiError(422, "invalid_request", "the payment link could not open a checkout session").response()
+    link_is_stablecoin = asset != "KAS"
+    claim_key = single_use_claim_key(link_id)
+    claim_token = secrets.token_hex(16)
+    if single_use:
+        # At most one live open checkout per single-use link: atomic claim held for the session lifetime +
+        # retention (an expired quote can still be refreshed within retention). Released if creation fails.
+        try:
+            claimed = await redis.set(claim_key, claim_token, nx=True, ex=SINGLE_USE_CLAIM_TTL_SECONDS)
+        except RedisError:
+            return PayApiError(503, "service_unavailable", "payment links are unavailable; retry").response()
+        if not claimed:
+            try:
+                holder = _text(await redis.get(claim_key))
+            except RedisError:
+                return PayApiError(503, "service_unavailable", "payment links are unavailable; retry").response()
+            if holder is None or not holder.startswith("pay_"):
+                return PayApiError(
+                    409, "pay_link_session_open", "a checkout for this single-use payment link is already open"
+                ).response()
+            # Held by an earlier session: free the claim only if that session can no longer be paid or refreshed.
+            try:
+                holder_gone = await _claim_holder_gone(redis, maker, holder)
+            except (RedisError, SQLAlchemyError, OSError):
+                return PayApiError(503, "service_unavailable", "payment links are unavailable; retry").response()
+            if not holder_gone:
+                return PayApiError(
+                    409, "pay_link_session_open", "a checkout for this single-use payment link is already open"
+                ).response()
+            await _release_claim(redis, claim_key, holder)
+            if not await redis.set(claim_key, claim_token, nx=True, ex=SINGLE_USE_CLAIM_TTL_SECONDS):
+                return PayApiError(
+                    409, "pay_link_session_open", "a checkout for this single-use payment link is already open"
+                ).response()
     token = LINK_SESSION_CONTEXT.set(
-        LinkSessionContext(body=session_request, pay_link_id=link_id, trusted_merchant=asset != "KAS")
+        LinkSessionContext(body=session_request, pay_link_id=link_id, trusted_merchant=link_is_stablecoin)
     )
     try:
         response = await create_session(
@@ -563,20 +611,101 @@ async def public_link_session(
             maker,
             getattr(request.app.state, "engine", None),
         )
+    except BaseException:
+        if single_use:
+            await _release_claim(redis, claim_key, claim_token)
+        raise
     finally:
         LINK_SESSION_CONTEXT.reset(token)
+    if response.status_code != 201 and single_use:
+        await _release_claim(redis, claim_key, claim_token)
     if response.status_code == 201:
         # Re-check after opening: a concurrent confirmation may have completed a single-use link meanwhile.
+        # Fail closed: if the link cannot be re-read, the new session is discarded rather than left payable.
         try:
             async with maker() as db:
                 fresh = await db.get(PayLink, uuid.UUID(link_id))
-                closed = None if fresh is None else link_status(fresh)
+            closed = "inactive" if fresh is None else link_status(fresh)
         except (SQLAlchemyError, OSError):
-            closed = None
-        if closed is not None and closed != "active":
+            await _discard_session(redis, response)
+            if single_use:
+                await _release_claim(redis, claim_key, claim_token)
+            return PayApiError(503, "service_unavailable", "payment links are unavailable; retry").response()
+        if closed != "active":
+            await _discard_session(redis, response)
+            if single_use:
+                await _release_claim(redis, claim_key, claim_token)
             code = 409 if closed == "completed" else 410
             return PayApiError(code, "pay_link_" + closed, f"this payment link is {closed}").response()
+        if single_use:
+            session_id = _response_session_id(response)
+            if session_id is None or not await _replace_claim(redis, claim_key, claim_token, session_id):
+                await _discard_session(redis, response)
+                return PayApiError(503, "service_unavailable", "could not reserve this payment link; retry").response()
     return response
+
+
+SINGLE_USE_CLAIM_TTL_SECONDS: Final = SESSION_TTL_SECONDS + EXPIRED_RETENTION_SECONDS
+
+
+def single_use_claim_key(link_id: str) -> str:
+    return f"kasgate:pay:link:single_use:{link_id}"
+
+
+def _text(value: object) -> str | None:
+    if value is None:
+        return None
+    return value.decode() if isinstance(value, bytes) else str(value)
+
+
+async def _release_claim(redis: Redis, key: str, value: str) -> None:
+    try:
+        if _text(await redis.get(key)) == value:
+            await redis.delete(key)
+    except RedisError:
+        logger.warning("could not release payment link claim %s", key)
+
+
+async def _replace_claim(redis: Redis, key: str, old: str, new: str) -> bool:
+    try:
+        if _text(await redis.get(key)) != old:
+            return False
+        await redis.set(key, new, ex=SINGLE_USE_CLAIM_TTL_SECONDS)
+        return True
+    except RedisError:
+        return False
+
+
+async def _claim_holder_gone(redis: Redis, maker: async_sessionmaker[AsyncSession], session_id: str) -> bool:
+    """True when the session holding a single-use link claim no longer exists in Redis and its order (if any) is not
+    settled. Redis errors propagate (fail closed: the caller answers 503)."""
+    if await redis.exists(session_key(session_id)):
+        return False
+    async with maker() as db:
+        status = (
+            await db.execute(select(PayOrder.status).where(PayOrder.session_id == session_id))
+        ).scalar_one_or_none()
+    return status != "settled"
+
+
+def _response_session_id(response: JSONResponse) -> str | None:
+    try:
+        data = json.loads(bytes(response.body))
+    except ValueError:
+        return None
+    value = data.get("session_id") if isinstance(data, dict) else None
+    return value if isinstance(value, str) else None
+
+
+async def _discard_session(redis: Redis, response: JSONResponse) -> None:
+    """Drop a just-created session that must not stay payable (its id was never returned to the buyer)."""
+    session_id = _response_session_id(response)
+    if session_id is None:
+        return
+    try:
+        await redis.delete(session_key(session_id))
+    except RedisError:
+        logger.warning("could not discard the refused payment link session %s", session_id)
 
 
 def _oracle(request: Request) -> Any:
@@ -656,7 +785,10 @@ async def update_link(
             if body.is_active is not None:
                 link.is_active = body.is_active
             if "expires_at" in changes:
-                link.expires_at = _expiry(body.expires_at)
+                new_expiry = _expiry(body.expires_at)
+                if new_expiry is not None and new_expiry <= _now():
+                    raise PayApiError(422, "invalid_expires_at", "expires_at must be in the future")
+                link.expires_at = new_expiry
             link.updated_at = _now()
             await db.flush()
             await db.refresh(link)

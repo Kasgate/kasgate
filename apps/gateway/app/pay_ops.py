@@ -368,9 +368,10 @@ def order_payload(
         "merchant_stablecoin_tx_hash": hashes["merchant_stablecoin_tx_hash"],
         "stablecoin_settlement": stablecoin_settlement_payload(settlement),
     }
-    for name, value in bookkeeping_fields(order, settlement).items():
+    bookkeeping = bookkeeping_fields(order, settlement)
+    for name, value in bookkeeping.items():
         payload.setdefault(name, value)
-    payload["payout_settlement_tx_hash"] = bookkeeping_fields(order, settlement)["settlement_tx_hash"]
+    payload["payout_settlement_tx_hash"] = bookkeeping["settlement_tx_hash"]
     if refunds is not None:
         payload["refunds"] = [refund_payload(refund, order) for refund in refunds]
     return payload
@@ -453,7 +454,11 @@ def _export_filters(
     if to is not None:
         end = _parse_ts(to, "to")
         if end is not None and _DATE_ONLY_RE.fullmatch(to.strip()):
-            where.append(PayOrder.created_at < end + timedelta(days=1))
+            try:
+                end_exclusive = end + timedelta(days=1)
+            except OverflowError:
+                raise PayApiError(400, "invalid_request", "to is out of the supported date range") from None
+            where.append(PayOrder.created_at < end_exclusive)
         elif end is not None:
             where.append(PayOrder.created_at <= end)
     if asset is not None:

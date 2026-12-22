@@ -25,7 +25,7 @@ import re
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal
 from typing import TYPE_CHECKING, Any, Final, Literal
 
@@ -405,7 +405,10 @@ async def _write_order(
                 source_id=f"{session.session_id}:{event_type}",
             )
         if session.pay_link_id is not None and session.status == "settled":
-            await complete_single_use_link(db, session.pay_link_id)
+            outcome = await claim_single_use_link(db, session.pay_link_id, session.session_id)
+            if outcome == "already_claimed":
+                await db.rollback()
+                raise PayLinkAlreadyCompletedError(session.pay_link_id)
         await db.commit()
     return True
 
@@ -435,6 +438,8 @@ async def persist_order(
     for attempt in range(attempts):
         try:
             return await _write_order(maker, session, merchant_uuid, events)
+        except PayLinkAlreadyCompletedError:
+            raise
         except Exception:
             logger.exception("could not persist KasGate Pay order %s (attempt %d)", session.session_id, attempt + 1)
         if attempt + 1 < attempts:
@@ -481,6 +486,54 @@ async def enqueue_pay_events(
         )
 
 
+class PayLinkAlreadyCompletedError(Exception):
+    """A second payment tried to settle an order of a single-use payment link that another session already completed."""
+
+    def __init__(self, pay_link_id: str) -> None:
+        super().__init__(pay_link_id)
+        self.pay_link_id = pay_link_id
+
+
+async def claim_single_use_link(
+    db: AsyncSession, pay_link_id: uuid.UUID | str, session_id: str
+) -> Literal["claimed", "already_claimed", "reusable", "missing"]:
+    """Inside the caller's transaction: claim a single-use link for `session_id`, exactly once.
+
+    The link row is locked (FOR UPDATE), so concurrent settlements of sessions opened from the same link are
+    serialised. "already_claimed": another session already completed it (the caller must refuse to settle).
+    A repeated claim by the SAME session (a retried settle-time write) succeeds.
+    """
+    link_uuid = pay_link_id if isinstance(pay_link_id, uuid.UUID) else uuid.UUID(str(pay_link_id))
+    link = (await db.execute(select(PayLink).where(PayLink.id == link_uuid).with_for_update())).scalar_one_or_none()
+    if link is None:
+        return "missing"
+    if link.reusable:
+        return "reusable"
+    if link.completed_at is None:
+        link.completed_at = datetime.now(UTC)
+        link.completed_session_id = session_id
+        link.updated_at = datetime.now(UTC)
+        await db.flush()
+        return "claimed"
+    if link.completed_session_id == session_id:
+        return "claimed"
+    return "already_claimed"
+
+
+async def single_use_link_completed_by_other(
+    maker: async_sessionmaker[AsyncSession], pay_link_id: str | None, session_id: str
+) -> bool:
+    """Read-only pre-check before settling: True when the session's single-use link was completed by another
+    session. Raises on database errors (callers fail closed)."""
+    if pay_link_id is None:
+        return False
+    async with maker() as db:
+        link = await db.get(PayLink, uuid.UUID(pay_link_id))
+    if link is None or link.reusable or link.completed_at is None:
+        return False
+    return link.completed_session_id != session_id
+
+
 async def complete_single_use_link(db: AsyncSession, pay_link_id: uuid.UUID | str | None) -> bool:
     """Inside the caller's transaction: complete a single-use payment link exactly once. The conditional UPDATE locks
     the row, so of concurrent confirmations of sessions opened from the same link only the first completes it."""
@@ -496,15 +549,16 @@ async def complete_single_use_link(db: AsyncSession, pay_link_id: uuid.UUID | st
     return result.first() is not None
 
 
-async def complete_link_for_session(maker: async_sessionmaker[AsyncSession], pay_link_id: str | None) -> None:
-    """Best effort, after a payment confirmed: complete the single-use link the session was opened from."""
+async def complete_link_for_session(
+    maker: async_sessionmaker[AsyncSession], pay_link_id: str | None, session_id: str
+) -> bool:
+    """After a payment confirmed (covers sessions whose order row is not persisted): claim the single-use link for
+    this session. Returns False ONLY when another session already completed it. Database errors propagate, so the
+    caller fails closed instead of silently accepting a second settlement."""
     if pay_link_id is None:
-        return
-    try:
-        async with maker.begin() as db:
-            await complete_single_use_link(db, pay_link_id)
-    except Exception:
-        logger.warning("could not complete the single-use payment link of a confirmed session", exc_info=True)
+        return True
+    async with maker.begin() as db:
+        return await claim_single_use_link(db, pay_link_id, session_id) != "already_claimed"
 
 
 # ---------------------------------------------------------------- Wave 4B stablecoin settlements

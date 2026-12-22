@@ -71,6 +71,7 @@ def upgrade() -> None:
         sa.Column("reusable", sa.Boolean(), server_default="true", nullable=False),
         sa.Column("is_active", sa.Boolean(), server_default="true", nullable=False),
         sa.Column("completed_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("completed_session_id", sa.String(length=40), nullable=True),
         sa.Column("expires_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.text("now()"), nullable=False),
         sa.Column("updated_at", sa.DateTime(timezone=True), server_default=sa.text("now()"), nullable=False),
@@ -122,13 +123,17 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.execute(
-        "DELETE FROM webhook_events WHERE event_type IN (" + _sql(_V2_EVENTS) + ")"  # noqa: S608 - constant literals
+        "DELETE FROM webhook_deliveries WHERE event_pk IN (SELECT id FROM webhook_events WHERE event_type IN "
+        "('payment.detected', 'payment.confirmed', 'settlement.completed', 'payment.expired'))"
     )
     op.execute(
-        "UPDATE webhooks SET event_types = array_remove(event_types, e) FROM unnest(ARRAY["
-        + _sql(_V2_EVENTS)
-        + "]::varchar[]) AS e"
-    )  # noqa: E501, S608
+        "DELETE FROM webhook_events WHERE event_type IN "
+        "('payment.detected', 'payment.confirmed', 'settlement.completed', 'payment.expired')"
+    )
+    op.execute(
+        "UPDATE webhooks SET event_types = ARRAY(SELECT elem FROM unnest(event_types) AS elem WHERE elem NOT IN "
+        "('payment.detected', 'payment.confirmed', 'settlement.completed', 'payment.expired'))"
+    )
     op.execute("DELETE FROM webhooks WHERE cardinality(event_types) = 0")
     _event_check((*_OLD_EVENTS, _TEST_EVENT))
     op.drop_index(op.f("ix_pay_orders_pay_link_id"), table_name="pay_orders")

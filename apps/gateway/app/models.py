@@ -1269,6 +1269,8 @@ class PayLink(TimestampMixin, Base):
     reusable: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="true")
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="true")
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # The checkout session whose payment completed a single-use link (a second session can then be refused).
+    completed_session_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (
