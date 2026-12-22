@@ -22,6 +22,7 @@ import {
   mergeSession,
   resolveDisplayState,
   sessionCountdownExpiry,
+  sessionSignedReceiptHref,
   parseSompiSafe,
   type PayDisplayState,
   type PaySessionV2,
@@ -877,9 +878,9 @@ export function PosCounter({ initialMerchantId }: { initialMerchantId?: string }
                 <p className={"font-mono text-xs " + mutedTextClass} data-testid="pos-confirmed-txid">
                   Tx: {shortTxHash(String(activeCharge.txid ?? activeCharge.kas_tx_id))}
                 </p>
-                {/^[0-9a-fA-F]{64}$/.test(String(activeCharge.txid ?? activeCharge.kas_tx_id).trim()) ? (
+                {sessionSignedReceiptHref(activeCharge) ? (
                   <a
-                    href={GATEWAY_PUBLIC_URL + "/v1/receipts/" + encodeURIComponent(String(activeCharge.txid ?? activeCharge.kas_tx_id).trim().toLowerCase())}
+                    href={GATEWAY_PUBLIC_URL + sessionSignedReceiptHref(activeCharge)}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="inline-flex items-center gap-1.5 text-xs font-medium text-teal-500 underline-offset-2 hover:underline"

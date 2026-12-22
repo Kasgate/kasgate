@@ -72,6 +72,8 @@ export interface PaySessionV2 {
   intent_id?: string | null;
   txid?: string | null;
   kas_tx_id?: string | null;
+  /** Signed kasgate-receipt-v1 attached by the gateway once settled; null when receipt signing is off. */
+  receipt?: Record<string, unknown> | string | null;
   settlement_asset?: string | null;
   merchant_display_name?: string | null;
   title?: string | null;
@@ -504,7 +506,41 @@ export function mergeSession(prev: PaySessionV2 | null, next: PaySessionV2): Pay
   if ((next.amount_usd === undefined || next.amount_usd === null || next.amount_usd === "") && prev.amount_usd != null) {
     merged.amount_usd = prev.amount_usd;
   }
+  // A poll that omits receipt keeps a receipt already attached; an explicit null (signing off) is kept as null.
+  if (next.receipt === undefined && prev.receipt !== undefined) {
+    merged.receipt = prev.receipt;
+  }
   return merged;
+}
+
+const RECEIPT_TXID_RE = /^[0-9a-fA-F]{64}$/;
+
+/**
+ * True only when the gateway attached a signed receipt to the session: a non-empty object, or a non-empty
+ * (trimmed) string. null, undefined, {}, "" and arrays are treated as no receipt.
+ */
+export function hasSignedReceipt(session: Pick<PaySessionV2, "receipt"> | null | undefined): boolean {
+  const receipt = session?.receipt;
+  if (receipt === null || receipt === undefined) return false;
+  if (typeof receipt === "string") return receipt.trim().length > 0;
+  if (typeof receipt === "object" && !Array.isArray(receipt)) return Object.keys(receipt).length > 0;
+  return false;
+}
+
+/**
+ * Gateway path of the stored signed receipt, /v1/receipts/<txid>, or null when the session has no signed
+ * receipt or no 64-hex transaction id. Callers prefix the public gateway URL. The transaction id falls back
+ * to kas_tx_id, matching the confirmed transaction id shown in checkout and POS.
+ */
+export function sessionSignedReceiptHref(
+  session: (Pick<PaySessionV2, "receipt" | "txid"> & { kas_tx_id?: string | null }) | null | undefined,
+): string | null {
+  if (!session || !hasSignedReceipt(session)) return null;
+  const raw = session.txid ?? session.kas_tx_id ?? null;
+  if (typeof raw !== "string") return null;
+  const txid = raw.trim();
+  if (!RECEIPT_TXID_RE.test(txid)) return null;
+  return "/v1/receipts/" + encodeURIComponent(txid.toLowerCase());
 }
 
 /** Timestamp the buyer-facing countdown runs to: the session expiry first, then the rate-lock expiry. */

@@ -15,6 +15,8 @@ import {
   resolveDisplayState,
   sessionCountdownExpiry,
   sessionRequiredSompi,
+  hasSignedReceipt,
+  sessionSignedReceiptHref,
 } from "./pay-links.ts";
 import * as publicSessionsRoute from "../app/api/pay/links/public/[slug]/sessions/route.ts";
 import { checkExportQuery, exportFileName } from "./pay-ops.ts";
@@ -409,5 +411,63 @@ test("public link session POST treats an empty or whitespace-only body as {}", a
     const res = await postPublicSession(body === undefined ? undefined : streamBody([body]));
     assert.notEqual(res.status, 400, "empty body must not be rejected as malformed: " + JSON.stringify(body));
     assert.notEqual(res.status, 413);
+  }
+});
+
+const RECEIPT_TXID = "AB".repeat(32);
+const SIGNED_RECEIPT = { scheme: "kasgate-receipt-v1", signature: "cd".repeat(64), txid: RECEIPT_TXID.toLowerCase() };
+
+test("hasSignedReceipt is true only for a non-empty receipt object or string", () => {
+  assert.equal(hasSignedReceipt({ receipt: SIGNED_RECEIPT }), true);
+  assert.equal(hasSignedReceipt({ receipt: "signed" }), true);
+  assert.equal(hasSignedReceipt({ receipt: null }), false);
+  assert.equal(hasSignedReceipt({ receipt: undefined }), false);
+  assert.equal(hasSignedReceipt({}), false);
+  assert.equal(hasSignedReceipt({ receipt: {} }), false);
+  assert.equal(hasSignedReceipt({ receipt: "" }), false);
+  assert.equal(hasSignedReceipt({ receipt: "   " }), false);
+  assert.equal(hasSignedReceipt({ receipt: [] }), false);
+  assert.equal(hasSignedReceipt(null), false);
+  assert.equal(hasSignedReceipt(undefined), false);
+});
+
+test("sessionSignedReceiptHref links only when a signed receipt and a 64-hex txid are present", () => {
+  const lower = RECEIPT_TXID.toLowerCase();
+  assert.equal(sessionSignedReceiptHref({ receipt: SIGNED_RECEIPT, txid: RECEIPT_TXID }), "/v1/receipts/" + lower);
+  assert.equal(sessionSignedReceiptHref({ receipt: SIGNED_RECEIPT, txid: null, kas_tx_id: lower }), "/v1/receipts/" + lower);
+  // receipt null or omitted: no link, while the confirmed txid itself stays available to render.
+  const noReceipt = { receipt: null, txid: lower, display_state: "confirmed" };
+  assert.equal(sessionSignedReceiptHref(noReceipt), null);
+  assert.equal(noReceipt.txid, lower);
+  assert.equal(sessionSignedReceiptHref({ txid: lower }), null);
+  assert.equal(sessionSignedReceiptHref({ receipt: {}, txid: lower }), null);
+  assert.equal(sessionSignedReceiptHref({ receipt: "", txid: lower }), null);
+  // receipt present but txid invalid or missing.
+  assert.equal(sessionSignedReceiptHref({ receipt: SIGNED_RECEIPT, txid: "not-a-txid" }), null);
+  assert.equal(sessionSignedReceiptHref({ receipt: SIGNED_RECEIPT, txid: lower.slice(1) }), null);
+  assert.equal(sessionSignedReceiptHref({ receipt: SIGNED_RECEIPT, txid: null }), null);
+  assert.equal(sessionSignedReceiptHref(null), null);
+});
+
+test("mergeSession keeps an attached receipt across sparse polls and honours an explicit null", () => {
+  const settled = gatewayKasSession({ status: "settled", display_state: "confirmed", txid: "ab".repeat(32), receipt: SIGNED_RECEIPT });
+  const sparse = mergeSession(settled, { session_id: settled.session_id, display_state: "confirmed" });
+  assert.deepEqual(sparse.receipt, SIGNED_RECEIPT);
+  assert.equal(sessionSignedReceiptHref(sparse), "/v1/receipts/" + "ab".repeat(32));
+
+  const explicitNull = mergeSession(settled, { session_id: settled.session_id, display_state: "confirmed", receipt: null });
+  assert.equal(explicitNull.receipt, null);
+  assert.equal(sessionSignedReceiptHref(explicitNull), null);
+
+  const attachedLater = mergeSession(gatewayKasSession({ receipt: null }), settled);
+  assert.deepEqual(attachedLater.receipt, SIGNED_RECEIPT);
+});
+
+test("checkout and POS gate the signed receipt link on the attached receipt", async () => {
+  const { readFile } = await import("node:fs/promises");
+  for (const file of ["../components/pay-v2-checkout.tsx", "../components/pos-counter.tsx"]) {
+    const src = await readFile(new URL(file, import.meta.url), "utf8");
+    assert.match(src, /sessionSignedReceiptHref\(/, file + " must use sessionSignedReceiptHref");
+    assert.doesNotMatch(src, /\/v1\/receipts\/" \+ encodeURIComponent/, file + " must not build the receipt link from the txid alone");
   }
 });
