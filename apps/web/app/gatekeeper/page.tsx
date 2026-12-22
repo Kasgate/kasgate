@@ -35,31 +35,31 @@ const PILLARS = [
 const ENDPOINTS = [
   {
     method: "GET",
-    path: "/v1/gatekeeper/l1/network",
+    path: "/p/gatekeeper/l1/network",
     title: "Network status",
     body: `Live Kaspa ${IS_TESTNET ? "testnet-10" : "mainnet"} virtual DAA score, blue score, block and header counts, difficulty, mempool size, and sync state.`,
   },
   {
     method: "GET",
-    path: "/v1/gatekeeper/l1/fees",
+    path: "/p/gatekeeper/l1/fees",
     title: "Fee estimates",
     body: `Current ${IS_TESTNET ? "testnet-10" : "mainnet"} priority, normal, and low fee-rate estimates plus estimated standard transaction fee in sompi.`,
   },
   {
     method: "GET",
-    path: "/v1/gatekeeper/l1/address/{address}",
+    path: "/p/gatekeeper/l1/address/{address}",
     title: "Address summary",
     body: `Balance in sompi and UTXO count for any checksummed ${IS_TESTNET ? "kaspatest:" : "kaspa:"} address.`,
   },
   {
     method: "GET",
-    path: "/v1/gatekeeper/l1/tx/{tx_id}",
+    path: "/p/gatekeeper/l1/tx/{tx_id}",
     title: "Transaction summary",
     body: `Acceptance status, block time, input/output counts, and total output sompi for a 64-char ${IS_TESTNET ? "testnet-10" : "mainnet"} transaction ID.`,
   },
   {
     method: "POST",
-    path: "/v1/gatekeeper/route",
+    path: "/p/gatekeeper/route",
     title: "Autonomous smart router",
     body: `Routes a request (method, path, optional body, purpose, max_spend_sompi) across healthy ${IS_TESTNET ? "testnet-10" : "mainnet"} providers and returns a verified RouteResult.`,
   },
@@ -96,15 +96,15 @@ export default function GateKeeperPage() {
   const baseUrl = GATEWAY_PUBLIC_URL;
 
   const curlL1Snippet = `# 1. Inspect payment terms (HTTP 402) for a live ${IS_TESTNET ? "testnet-10" : "mainnet"} L1 call
-curl -i "${baseUrl}/v1/gatekeeper/l1/network"
+curl -i "${baseUrl}/p/gatekeeper/l1/network"
 
 # 2. Other L1 intelligence routes
-curl -i "${baseUrl}/v1/gatekeeper/l1/fees"
-curl -i "${baseUrl}/v1/gatekeeper/l1/address/$${IS_TESTNET ? "kaspatest" : "kaspa"}:qq..."
-curl -i "${baseUrl}/v1/gatekeeper/l1/tx/<64-char-tx-id>"`;
+curl -i "${baseUrl}/p/gatekeeper/l1/fees"
+curl -i "${baseUrl}/p/gatekeeper/l1/address/$${IS_TESTNET ? "kaspatest" : "kaspa"}:qq..."
+curl -i "${baseUrl}/p/gatekeeper/l1/tx/<64-char-tx-id>"`;
 
   const curlRouteSnippet = `# Route a paid request through GateKeeper's smart router (RouteRequest)
-curl -sS -X POST "${baseUrl}/v1/gatekeeper/route" \\
+curl -sS -X POST "${baseUrl}/p/gatekeeper/route" \\
   -H "Content-Type: application/json" \\
   -d '{
     "method": "GET",
@@ -117,12 +117,12 @@ curl -sS -X POST "${baseUrl}/v1/gatekeeper/route" \\
 
 async with KasGateClient(PRIVATE_KEY_HEX) as client:
     # Paid L1 network status call (handles the 402 payment automatically)
-    net = await client.get("${baseUrl}/v1/gatekeeper/l1/network")
+    net = await client.get("${baseUrl}/p/gatekeeper/l1/network")
     print(net.json())
 
     # Paid smart-router call (RouteRequest)
     routed = await client.post(
-        "${baseUrl}/v1/gatekeeper/route",
+        "${baseUrl}/p/gatekeeper/route",
         json={
             "method": "GET",
             "path": "/v1/fees/estimate",

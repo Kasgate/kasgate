@@ -39,27 +39,27 @@ export default function GateKeeperDocsPage() {
   const baseUrl = GATEWAY_PUBLIC_URL;
 
   const curlL1 = `# Challenge a paid L1 endpoint (returns HTTP 402 with exact KAS terms)
-curl -i "${baseUrl}/v1/gatekeeper/l1/network"
-curl -i "${baseUrl}/v1/gatekeeper/l1/fees"
-curl -i "${baseUrl}/v1/gatekeeper/l1/address/kaspatest:qq..."
-curl -i "${baseUrl}/v1/gatekeeper/l1/tx/<64-char-tx-id>"`;
+curl -i "${baseUrl}/p/gatekeeper/l1/network"
+curl -i "${baseUrl}/p/gatekeeper/l1/fees"
+curl -i "${baseUrl}/p/gatekeeper/l1/address/kaspatest:qq..."
+curl -i "${baseUrl}/p/gatekeeper/l1/tx/<64-char-tx-id>"`;
 
   const pyL1 = `from kasgate_client import KasGateClient
 
 async with KasGateClient(PRIVATE_KEY_HEX) as client:
-    network = await client.get("${baseUrl}/v1/gatekeeper/l1/network")
-    fees = await client.get("${baseUrl}/v1/gatekeeper/l1/fees")
-    addr = await client.get("${baseUrl}/v1/gatekeeper/l1/address/kaspatest:qq...")
-    tx = await client.get("${baseUrl}/v1/gatekeeper/l1/tx/<64-char-tx-id>")
+    network = await client.get("${baseUrl}/p/gatekeeper/l1/network")
+    fees = await client.get("${baseUrl}/p/gatekeeper/l1/fees")
+    addr = await client.get("${baseUrl}/p/gatekeeper/l1/address/kaspatest:qq...")
+    tx = await client.get("${baseUrl}/p/gatekeeper/l1/tx/<64-char-tx-id>")
     print(network.json(), fees.json())`;
 
   const jsL1 = `import { KasGateClient } from "kasgate-client";
 
 const client = new KasGateClient(key, { network: "kaspa:testnet-10" });
-const response = await client.get("${baseUrl}/v1/gatekeeper/l1/network");
+const response = await client.get("${baseUrl}/p/gatekeeper/l1/network");
 console.log(response.status, await response.json());`;
 
-  const routeSnippet = `curl -sS -X POST "${baseUrl}/v1/gatekeeper/route" \\
+  const routeSnippet = `curl -sS -X POST "${baseUrl}/p/gatekeeper/route" \\
   -H "Content-Type: application/json" \\
   -d '{
     "method": "GET",
@@ -114,19 +114,19 @@ curl -sS "http://localhost:3000/api/gatekeeper/health"`;
       </p>
       <ul className="mt-3 list-disc space-y-2 pl-5 text-sm text-zinc-400">
         <li>
-          <code className="break-all font-mono text-zinc-300">GET /v1/gatekeeper/l1/network</code> — live virtual DAA score, blue score, block and
+          <code className="break-all font-mono text-zinc-300">GET /p/gatekeeper/l1/network</code> — live virtual DAA score, blue score, block and
           header counts, difficulty, mempool size, and sync state.
         </li>
         <li>
-          <code className="break-all font-mono text-zinc-300">GET /v1/gatekeeper/l1/fees</code> — current priority, normal, and low fee-rate
+          <code className="break-all font-mono text-zinc-300">GET /p/gatekeeper/l1/fees</code> — current priority, normal, and low fee-rate
           estimates plus estimated standard transaction fee in sompi.
         </li>
         <li>
-          <code className="break-all font-mono text-zinc-300">GET /v1/gatekeeper/l1/address/&#123;address&#125;</code> — balance in sompi and UTXO
+          <code className="break-all font-mono text-zinc-300">GET /p/gatekeeper/l1/address/&#123;address&#125;</code> — balance in sompi and UTXO
           count for a checksummed <code className="font-mono text-zinc-300">{IS_TESTNET ? "kaspatest:" : "kaspa:"}</code> address.
         </li>
         <li>
-          <code className="break-all font-mono text-zinc-300">GET /v1/gatekeeper/l1/tx/&#123;tx_id&#125;</code> — acceptance status, block time,
+          <code className="break-all font-mono text-zinc-300">GET /p/gatekeeper/l1/tx/&#123;tx_id&#125;</code> — acceptance status, block time,
           input/output counts, and total output sompi for a 64-char {IS_TESTNET ? "testnet-10" : "mainnet"} transaction ID.
         </li>
       </ul>
@@ -138,7 +138,7 @@ curl -sS "http://localhost:3000/api/gatekeeper/health"`;
 
       <h2 className="mt-10 text-xl font-medium text-zinc-100">Smart router</h2>
       <p className="mt-3 text-sm text-zinc-400">
-        <code className="break-all font-mono text-zinc-300">POST /v1/gatekeeper/route</code> accepts a{" "}
+        <code className="break-all font-mono text-zinc-300">POST /p/gatekeeper/route</code> accepts a{" "}
         <code className="font-mono text-zinc-300">RouteRequest</code> (<code className="font-mono text-zinc-300">method</code>,{" "}
         <code className="font-mono text-zinc-300">path</code>, optional <code className="font-mono text-zinc-300">body</code> for non-GET calls,{" "}
         <code className="font-mono text-zinc-300">purpose</code>, and optional <code className="font-mono text-zinc-300">max_spend_sompi</code>,
