@@ -38,7 +38,9 @@ export function validateStartRequest({ headers, body, config }) {
   const shopHeader = headers["shopify-shop-domain"];
   const shop = typeof shopHeader === "string" ? shopHeader.trim().toLowerCase() : "";
   if (!isShopDomain(shop)) return fail(400, "invalid_shop_domain");
-  if (config.shopifyTokens.size > 0 && !config.shopifyTokens.has(shop)) return fail(403, "shop_not_configured");
+  // Fail closed: without a configured shop allowlist no shop is served.
+  if (config.shopifyTokens.size === 0) return fail(503, "no_shops_configured");
+  if (!config.shopifyTokens.has(shop)) return fail(403, "shop_not_configured");
   if (!body || typeof body !== "object" || Array.isArray(body)) return fail(400, "invalid_body");
 
   const id = body.id;
@@ -52,7 +54,7 @@ export function validateStartRequest({ headers, body, config }) {
 
   if (body.kind !== undefined && body.kind !== "sale") return fail(422, "unsupported_kind");
   if (body.test !== undefined && typeof body.test !== "boolean") return fail(400, "invalid_test_flag");
-  if (body.test === true && config.network === "kaspa:mainnet" && process.env.ALLOW_TEST_PAYMENTS_ON_MAINNET !== "true") {
+  if (body.test === true && config.network === "kaspa:mainnet" && !config.allowTestPaymentsOnMainnet) {
     return fail(422, "test_payment_on_mainnet");
   }
 
@@ -90,8 +92,14 @@ export async function startPayment({ headers, body, config, store, kasgate, now 
   if (!config.kasgateApiKey) return { status: 503, body: { error: "kasgate_not_configured" } };
   const s = checked.session;
 
+  const begunAt = now();
   return store.withLock(`start:${s.payment_session_id}`, async () => {
-    const existing = await store.getSession(s.payment_session_id);
+    let existing = await store.getSession(s.payment_session_id);
+    if (existing && (await store.isStale(existing, begunAt))) {
+      // Past the retention TTL: drop the stale correlation so the id cannot be squatted forever.
+      await store.deleteSession(existing.payment_session_id);
+      existing = null;
+    }
     if (existing) {
       // Shopify retries identical requests with the same id. Only resume when the correlation still matches.
       if (existing.shop !== s.shop || existing.expected_amount_cents !== s.cents.toString() || existing.currency !== s.currency) {
@@ -100,6 +108,8 @@ export async function startPayment({ headers, body, config, store, kasgate, now 
       if (["resolved", "rejected"].includes(existing.status)) return { status: 409, body: { error: "payment_session_closed" } };
       return { status: 200, body: { redirect_url: checkoutRedirect(config.checkoutUrl, existing.slug) } };
     }
+
+    if (!(await store.reserveSlot(begunAt))) return { status: 503, body: { error: "session_store_full" } };
 
     const slug = newSlug(s.payment_session_id);
     const created = await kasgate.createPaymentLink({
@@ -112,22 +122,27 @@ export async function startPayment({ headers, body, config, store, kasgate, now 
     if (!created.ok) return { status: 502, body: { error: "payment_link_unavailable" } };
 
     const stamp = new Date(now()).toISOString();
-    await store.putSession({
-      payment_session_id: s.payment_session_id,
-      gid: s.gid,
-      shop: s.shop,
-      slug,
-      link_id: typeof created.data.id === "string" ? created.data.id : null,
-      expected_amount_cents: s.cents.toString(),
-      expected_amount_usd: centsToAmount(s.cents),
-      currency: s.currency,
-      network: config.network,
-      test: s.test,
-      status: "started",
-      kasgate_session_id: null,
-      created_at: stamp,
-      updated_at: stamp,
-    });
+    const stored = await store.insertSession(
+      {
+        payment_session_id: s.payment_session_id,
+        gid: s.gid,
+        shop: s.shop,
+        slug,
+        link_id: typeof created.data.id === "string" ? created.data.id : null,
+        expected_amount_cents: s.cents.toString(),
+        expected_amount_usd: centsToAmount(s.cents),
+        currency: s.currency,
+        network: config.network,
+        settlement_asset: config.settlementAsset,
+        test: s.test,
+        status: "started",
+        kasgate_session_id: null,
+        created_at: stamp,
+        updated_at: stamp,
+      },
+      begunAt,
+    );
+    if (!stored) return { status: 409, body: { error: "shop_redacted" } };
     return { status: 200, body: { redirect_url: checkoutRedirect(config.checkoutUrl, slug) } };
   });
 }

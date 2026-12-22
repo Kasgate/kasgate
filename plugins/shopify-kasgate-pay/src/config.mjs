@@ -85,7 +85,14 @@ export function loadConfig(env = process.env) {
     tokens.set(singleShop, singleToken);
   }
 
+  const nodeEnv = String(env.NODE_ENV || "").trim().toLowerCase();
+  const isProduction = nodeEnv === "production";
+  const startSecret = String(env.SHOPIFY_START_SECRET || "").trim();
+  if (startSecret && startSecret.length < 16) throw new Error("SHOPIFY_START_SECRET must be at least 16 characters");
+  const allowUnauthenticatedStart = String(env.SHOPIFY_ALLOW_UNAUTHENTICATED_START || "").toLowerCase() === "true";
+
   const config = {
+    isProduction,
     port: intEnv(env, "PORT", 8787, 1, 65535),
     host: env.HOST || "0.0.0.0",
     network,
@@ -102,6 +109,16 @@ export function loadConfig(env = process.env) {
     storeFile: String(env.STORE_FILE || "").trim(),
     pendingHours: intEnv(env, "PENDING_EXPIRY_HOURS", 72, 1, 72),
     rejectOnQuoteExpired: String(env.REJECT_ON_QUOTE_EXPIRED || "").toLowerCase() === "true",
+    startSecret,
+    // Start authentication may only be disabled outside production, and only by explicit opt-out.
+    allowUnauthenticatedStart: allowUnauthenticatedStart && !isProduction,
+    allowTestPaymentsOnMainnet: String(env.ALLOW_TEST_PAYMENTS_ON_MAINNET || "").toLowerCase() === "true",
+    trustProxy: String(env.TRUST_PROXY || "").toLowerCase() === "true",
+    startRateLimitPerIp: intEnv(env, "START_RATE_LIMIT_PER_IP", 30, 1, 100000),
+    startRateLimitGlobal: intEnv(env, "START_RATE_LIMIT_GLOBAL", 300, 1, 1000000),
+    startRateLimitWindowSeconds: intEnv(env, "START_RATE_LIMIT_WINDOW_SECONDS", 60, 1, 3600),
+    maxSessions: intEnv(env, "MAX_STORED_SESSIONS", 10000, 1, 10000000),
+    sessionTtlHours: intEnv(env, "SESSION_TTL_HOURS", 24, 1, 24 * 90),
     allowLoopbackUpstreams: String(env.ALLOW_LOOPBACK_UPSTREAMS || "").toLowerCase() === "true" && env.NODE_ENV !== "production",
     httpTimeoutMs: intEnv(env, "HTTP_TIMEOUT_MS", 15000, 1000, 60000),
   };
@@ -114,5 +131,6 @@ export function loadConfig(env = process.env) {
     if (!value) config.missing.push(name);
   }
   if (tokens.size === 0) config.missing.push("SHOPIFY_ACCESS_TOKEN");
+  if (!startSecret && !config.allowUnauthenticatedStart) config.missing.push("SHOPIFY_START_SECRET");
   return config;
 }

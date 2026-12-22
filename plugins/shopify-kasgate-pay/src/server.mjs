@@ -13,9 +13,32 @@ import { verifyShopifyHmac } from "./shopify-hmac.mjs";
 import { startPayment } from "./payment-start.mjs";
 import { applyKasgateEvent } from "./kasgate-events.mjs";
 import { isShopDomain } from "./config.mjs";
+import { checkStartAuth, clientIp } from "./start-auth.mjs";
+import { StartRateLimiter } from "./rate-limit.mjs";
 
 export const START_MAX_BODY = 65536;
 export const COMPLIANCE_TOPICS = ["customers/data_request", "customers/redact", "shop/redact"];
+const COMPLIANCE_DEDUPE_TTL_MS = 48 * 3600 * 1000;
+const COMPLIANCE_DEDUPE_MAX = 20000;
+const WEBHOOK_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
+
+function isPlainObject(v) {
+  return !!v && typeof v === "object" && !Array.isArray(v);
+}
+
+/**
+ * Topic/payload consistency for compliance webhooks. The topic arrives in an unsigned header, so a captured
+ * delivery must not be replayable under a different X-Shopify-Topic (e.g. a customer request replayed as shop/redact).
+ */
+export function complianceTopicMatchesPayload(topic, payload) {
+  if (topic === "shop/redact") {
+    return ["customer", "orders_requested", "orders_to_redact", "data_request"].every((k) => payload[k] === undefined);
+  }
+  if (!isPlainObject(payload.customer)) return false;
+  if (topic === "customers/data_request") return payload.orders_to_redact === undefined;
+  if (topic === "customers/redact") return payload.orders_requested === undefined && payload.data_request === undefined;
+  return false;
+}
 
 class BodyTooLarge extends Error {}
 
@@ -69,7 +92,26 @@ function parseJson(buf) {
   }
 }
 
-export function createBridgeServer({ config, store, kasgate, shopify, log = () => {}, now = () => Date.now() }) {
+export function createBridgeServer({ config, store, kasgate, shopify, log = () => {}, now = () => Date.now(), rateLimiter } = {}) {
+  const limiter =
+    rateLimiter ||
+    new StartRateLimiter({
+      perIp: config.startRateLimitPerIp ?? 30,
+      global: config.startRateLimitGlobal ?? 300,
+      windowSeconds: config.startRateLimitWindowSeconds ?? 60,
+    });
+  const complianceSeen = new Map(); // webhook id -> expiry (ms)
+
+  function complianceDuplicate(id, t) {
+    for (const [k, exp] of complianceSeen) {
+      if (exp <= t) complianceSeen.delete(k);
+      else break;
+    }
+    if (complianceSeen.has(id)) return true;
+    complianceSeen.set(id, t + COMPLIANCE_DEDUPE_TTL_MS);
+    while (complianceSeen.size > COMPLIANCE_DEDUPE_MAX) complianceSeen.delete(complianceSeen.keys().next().value);
+    return false;
+  }
   async function body(req, res, max) {
     try {
       return await readBody(req, max);
@@ -83,6 +125,14 @@ export function createBridgeServer({ config, store, kasgate, shopify, log = () =
   }
 
   async function handleStart(req, res) {
+    const limited = limiter.take(clientIp(req, config.trustProxy), now());
+    if (!limited.allowed) {
+      return send(res, 429, { error: "rate_limited" }, { "Retry-After": String(limited.retryAfter) });
+    }
+    const auth = checkStartAuth(config, req.headers);
+    if (auth === "not_configured") return send(res, 503, { error: "start_auth_not_configured" });
+    if (auth === "unauthorized") return send(res, 401, { error: "unauthorized" });
+    if (!config.shopifyTokens || config.shopifyTokens.size === 0) return send(res, 503, { error: "no_shops_configured" });
     if (config.missing.includes("KASGATE_API_KEY")) return send(res, 503, { error: "kasgate_not_configured" });
     const raw = await body(req, res, START_MAX_BODY);
     if (raw === null) return undefined;
@@ -126,9 +176,15 @@ export function createBridgeServer({ config, store, kasgate, shopify, log = () =
     if (!payload || typeof payload !== "object" || Array.isArray(payload)) return send(res, 400, { error: "invalid_json" });
     const shop = typeof payload.shop_domain === "string" ? payload.shop_domain.trim().toLowerCase() : "";
     if (!isShopDomain(shop)) return send(res, 400, { error: "invalid_shop_domain" });
+    if (!complianceTopicMatchesPayload(topic, payload)) return send(res, 400, { error: "topic_payload_mismatch" });
+    const webhookId = req.headers["x-shopify-webhook-id"];
+    if (webhookId !== undefined) {
+      if (typeof webhookId !== "string" || !WEBHOOK_ID_RE.test(webhookId.trim())) return send(res, 400, { error: "invalid_webhook_id" });
+      if (complianceDuplicate(webhookId.trim(), now())) return send(res, 200, { status: "duplicate" });
+    }
 
     if (topic === "shop/redact") {
-      const removed = await store.deleteShop(shop);
+      const removed = await store.deleteShop(shop, now());
       log(`shop/redact: removed ${removed} payment correlation(s)`);
       return send(res, 200, { status: "redacted" });
     }

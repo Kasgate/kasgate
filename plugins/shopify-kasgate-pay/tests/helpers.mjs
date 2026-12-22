@@ -7,6 +7,7 @@ import { signatureHeader } from "../src/kasgate-signature.mjs";
 export const SECRET = "whsec_test_secret_0123456789";
 export const SHOPIFY_SECRET = "shpss_test_app_secret";
 export const SHOP = "kasgate-test-shop.myshopify.com";
+export const START_SECRET = "start_secret_for_tests_0123";
 
 export function testConfig(overrides = {}) {
   const cfg = loadConfig({
@@ -17,6 +18,7 @@ export function testConfig(overrides = {}) {
     SHOPIFY_API_SECRET: SHOPIFY_SECRET,
     SHOPIFY_SHOP_DOMAIN: SHOP,
     SHOPIFY_ACCESS_TOKEN: "shpat_test_token",
+    SHOPIFY_START_SECRET: START_SECRET,
   });
   return Object.assign(cfg, overrides);
 }
@@ -80,10 +82,15 @@ export function startPayload(overrides = {}) {
   };
 }
 
-export async function postStart(base, payload, shop = SHOP) {
+export async function postStart(base, payload, shop = SHOP, extraHeaders = {}) {
   const res = await fetch(`${base}/shopify/payments/start`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", "Shopify-Shop-Domain": shop, "Shopify-Request-Id": "r1", "Shopify-Api-Version": "2026-10" },
+    headers: (() => {
+      const auth = START_SECRET ? { "X-KasGate-Start-Secret": START_SECRET } : {};
+      const h = { "Content-Type": "application/json", "Shopify-Shop-Domain": shop, "Shopify-Request-Id": "r1", "Shopify-Api-Version": "2026-10", ...auth, ...extraHeaders };
+      for (const k of Object.keys(h)) if (h[k] === undefined) delete h[k];
+      return h;
+    })(),
     body: typeof payload === "string" ? payload : JSON.stringify(payload),
   });
   return { status: res.status, headers: res.headers, json: await res.json().catch(() => null) };
@@ -125,11 +132,11 @@ export function shopifyHmac(secret, body) {
   return createHmac("sha256", secret).update(body).digest("base64");
 }
 
-export async function postCompliance(base, topic, payload, { secret = SHOPIFY_SECRET, hmac } = {}) {
+export async function postCompliance(base, topic, payload, { secret = SHOPIFY_SECRET, hmac, webhookId } = {}) {
   const body = typeof payload === "string" ? payload : JSON.stringify(payload);
   const res = await fetch(`${base}/webhooks/shopify/compliance`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", "X-Shopify-Topic": topic, "X-Shopify-Hmac-Sha256": hmac ?? shopifyHmac(secret, body) },
+    headers: { "Content-Type": "application/json", "X-Shopify-Topic": topic, "X-Shopify-Hmac-Sha256": hmac ?? shopifyHmac(secret, body), ...(webhookId ? { "X-Shopify-Webhook-Id": webhookId } : {}) },
     body,
   });
   return { status: res.status, json: await res.json().catch(() => null) };

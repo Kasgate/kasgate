@@ -11,7 +11,14 @@ const log = (msg) => console.log(`${new Date().toISOString()} ${msg}`);
 const config = loadConfig(process.env);
 if (config.missing.length) log(`warning: missing configuration: ${config.missing.join(", ")} (affected routes answer 503)`);
 
-const store = await createStore(config.storeFile);
+const store = await createStore(config.storeFile, {
+  maxSessions: config.maxSessions,
+  ttlMs: config.sessionTtlHours * 3600 * 1000,
+});
+const pruneTimer = setInterval(() => {
+  store.prune().catch(() => {});
+}, 3600 * 1000);
+pruneTimer.unref();
 const kasgate = new KasgateClient({
   gatewayUrl: config.gatewayUrl,
   apiKey: config.kasgateApiKey,

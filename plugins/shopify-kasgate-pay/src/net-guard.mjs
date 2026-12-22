@@ -72,6 +72,9 @@ export function isPublicIpv6(ip) {
   if ((g[0] & 0xffc0) === 0xfe80) return false; // fe80::/10 link local
   if ((g[0] & 0xff00) === 0xff00) return false; // ff00::/8 multicast
   if (g[0] === 0x2001 && g[1] === 0x0db8) return false; // documentation
+  if (g[0] === 0x2002) return false; // 2002::/16 6to4 (embeds an IPv4 address)
+  if ((g[0] & 0xffc0) === 0xfec0) return false; // fec0::/10 deprecated site-local
+  if (g[0] === 0x64 && g[1] === 0xff9b && g[2] === 0x1) return false; // 64:ff9b:1::/48 local-use NAT64
   return true;
 }
 

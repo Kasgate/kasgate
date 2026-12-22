@@ -14,12 +14,13 @@ const FINAL_TYPES = ["payment.confirmed", "settlement.completed", "pay.kas_confi
  * Legacy pay.kas_confirmed fires when the buyer's KAS is detected on a stablecoin checkout, while the stablecoin
  * payout is still pending, so it only resolves strictly native KAS payments.
  */
-export function eventResolvesPayment(type, data) {
+export function eventResolvesPayment(type, data, settlementAsset = "KAS") {
   if (["payment.confirmed", "settlement.completed", "pay.stablecoin_settled", "pay.reconciled"].includes(type)) return true;
   if (type !== "pay.kas_confirmed") return false;
   const block = data.stablecoin_settlement;
   if (block !== undefined && block !== null && !(typeof block === "object" && !Array.isArray(block) && Object.keys(block).length === 0)) return false;
-  if (data.rail === undefined || data.rail === null || data.rail === "") return true;
+  // Fail closed on a missing rail unless this checkout was created for native KAS settlement.
+  if (data.rail === undefined || data.rail === null || data.rail === "") return settlementAsset === "KAS";
   return typeof data.rail === "string" && NATIVE_KAS_RAILS.includes(data.rail.trim().toLowerCase());
 }
 
@@ -62,10 +63,12 @@ export async function applyKasgateEvent({ event, config, store, shopify, log = (
       await store.recordEvent(event.id);
       return { status: 200, result };
     };
+    // Update-only: if shop/redact deleted the record, never write it back.
     const save = async (patch) => {
       Object.assign(record, patch, { updated_at: new Date(now()).toISOString() });
-      await store.putSession(record);
+      return store.updateSession(record);
     };
+    const gone = { status: 200, result: "ignored_redacted" };
     const retry = (why) => {
       log(`shopify mutation failed (${why}); asking KasGate to retry event ${event.id}`);
       return { status: 502, result: "shopify_unavailable" };
@@ -74,7 +77,7 @@ export async function applyKasgateEvent({ event, config, store, shopify, log = (
     // Bind the KasGate checkout session. A different session on the same single-use link may only deliver final events.
     const kgSession = typeof data.session_id === "string" && KASGATE_SESSION_RE.test(data.session_id) ? data.session_id : "";
     if (kgSession) {
-      if (!record.kasgate_session_id) await save({ kasgate_session_id: kgSession });
+      if (!record.kasgate_session_id && !(await save({ kasgate_session_id: kgSession }))) return gone;
       else if (record.kasgate_session_id !== kgSession && !FINAL_TYPES.includes(type)) return done("ignored_other_session");
     }
 
@@ -82,36 +85,38 @@ export async function applyKasgateEvent({ event, config, store, shopify, log = (
 
     const closed = record.status === "held";
 
-    if (type === "payment.detected" || (type === "pay.kas_confirmed" && !eventResolvesPayment(type, data))) {
+    if (type === "payment.detected" || (type === "pay.kas_confirmed" && !eventResolvesPayment(type, data, record.settlement_asset))) {
       if (closed) return done("ignored_held");
-      if (record.status === "pending") return done("already_pending");
+      if (record.status === "pending" || record.status === "resolve_failed") return done("already_pending");
       const pendingExpiresAt = new Date(now() + config.pendingHours * 3600 * 1000).toISOString();
       const res = await shopify.paymentSessionPending(record.shop, record.gid, { pendingExpiresAt, reason: "PARTNER_ACTION_REQUIRED" });
       if (!res.ok) {
         if (res.retryable) return retry(res.error);
         log(`paymentSessionPending refused for ${record.payment_session_id}: ${res.error}`);
-        return done("pending_refused");
+        return { status: 502, result: "pending_refused" };
       }
-      await save({ status: "pending" });
+      if (!(await save({ status: "pending" }))) return gone;
       return done("pending");
     }
 
-    if (eventResolvesPayment(type, data)) {
+    if (eventResolvesPayment(type, data, record.settlement_asset)) {
       if (closed) return done("ignored_held");
       if (data.demo === true && config.network === "kaspa:mainnet") return done("ignored_demo_on_mainnet");
       if (typeof data.status === "string" && ["failed", "refunded", "expired"].includes(data.status)) return done("ignored_status");
       if (amountCheck(record, data) !== "match") {
-        await save({ status: "held", hold_reason: "amount_mismatch" });
+        if (!(await save({ status: "held", hold_reason: "amount_mismatch" }))) return gone;
         log(`amount mismatch for Shopify payment ${record.payment_session_id}; held for merchant review`);
         return done("held_amount_mismatch");
       }
       const res = await shopify.paymentSessionResolve(record.shop, record.gid);
       if (!res.ok) {
         if (res.retryable) return retry(res.error);
-        log(`paymentSessionResolve refused for ${record.payment_session_id}: ${res.error}`);
-        return done("resolve_refused");
+        // The buyer paid but Shopify refused to resolve: keep the event retryable and flag it for operators.
+        log(`ALERT paymentSessionResolve refused for paid Shopify payment ${record.payment_session_id}: ${res.error}`);
+        await save({ status: "resolve_failed", failure_reason: res.error });
+        return { status: 502, result: "resolve_failed" };
       }
-      await save({ status: "resolved" });
+      if (!(await save({ status: "resolved" }))) return gone;
       return done("resolved");
     }
 
@@ -119,7 +124,7 @@ export async function applyKasgateEvent({ event, config, store, shopify, log = (
       // payment.expired is also emitted when an unpaid checkout's quote window lapses, and the buyer can refresh
       // the quote on the hosted checkout. By default it is only recorded; REJECT_ON_QUOTE_EXPIRED=true rejects.
       if (!config.rejectOnQuoteExpired || closed || record.status === "pending") {
-        await save({ quote_expired_at: new Date(now()).toISOString() });
+        if (!(await save({ quote_expired_at: new Date(now()).toISOString() }))) return gone;
         return done("expired_noted");
       }
       // Shopify has no EXPIRED rejection code; PROCESSING_ERROR is the closest neutral code.
@@ -129,9 +134,10 @@ export async function applyKasgateEvent({ event, config, store, shopify, log = (
       });
       if (!res.ok) {
         if (res.retryable) return retry(res.error);
-        return done("reject_refused");
+        log(`paymentSessionReject refused for ${record.payment_session_id}: ${res.error}`);
+        return { status: 502, result: "reject_refused" };
       }
-      await save({ status: "rejected" });
+      if (!(await save({ status: "rejected" }))) return gone;
       return done("rejected");
     }
 
