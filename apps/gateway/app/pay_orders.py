@@ -475,8 +475,11 @@ async def enqueue_pay_events(
     aliases: tuple[str, ...] | None = None,
 ) -> None:
     """Queue a legacy pay.* event exactly as before, then its Pay v2 equivalents, each with its own deterministic id."""
+    from app.pay_phase_c import dispatch_offramp_hook_if_eligible
+
     await enqueue_event(db, merchant_id=merchant_id, event_type=event_type, data=data, source_id=source_id)
-    for alias in V2_EVENT_ALIASES.get(event_type, ()) if aliases is None else aliases:
+    emitted_aliases = V2_EVENT_ALIASES.get(event_type, ()) if aliases is None else aliases
+    for alias in emitted_aliases:
         await enqueue_event(
             db,
             merchant_id=merchant_id,
@@ -484,6 +487,16 @@ async def enqueue_pay_events(
             data={**data, "legacy_event_type": event_type},
             source_id=source_id,
         )
+    offramp_triggers = (event_type, *emitted_aliases)
+    for trigger in offramp_triggers:
+        if trigger in (EVENT_PAYMENT_CONFIRMED, EVENT_SETTLEMENT_COMPLETED):
+            await dispatch_offramp_hook_if_eligible(
+                db,
+                merchant_id=merchant_id,
+                trigger_event=trigger,
+                data=data,
+                source_id=source_id,
+            )
 
 
 class PayLinkAlreadyCompletedError(Exception):

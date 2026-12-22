@@ -355,6 +355,19 @@ class Settings(BaseSettings):
             raise ValueError("RECEIPT_SIGNING_KEY is testnet only until a mainnet key is approved")
         return self
 
+    # KasGate Pay v2 Phase C: optional non-custodial fiat-to-KAS on-ramp widget configuration.
+    # Unset = on-ramp disabled cleanly (POST /v1/pay/sessions/{id}/onramp returns enabled=false).
+    kasgate_onramp_provider: str | None = None
+    kasgate_onramp_widget_url: str | None = None
+
+    @field_validator("kasgate_onramp_provider", "kasgate_onramp_widget_url")
+    @classmethod
+    def _strip_optional_onramp(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        cleaned = v.strip()
+        return cleaned if cleaned else None
+
     # Shared secret for the internal paid-feed upstreams (GET /internal/feeds/*). KasGate injects it as the feed
     # endpoint's upstream header, so the feeds are reachable only through the paid proxy. Unset = feeds return 404.
     feed_secret: SecretStr | None = None
