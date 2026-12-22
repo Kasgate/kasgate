@@ -70,6 +70,7 @@ from app.security import PrivateRequestPrivacyMiddleware, RateLimited, build_ups
 from app.security_headers import SecurityHeadersMiddleware
 from app.swap.runtime import SwapRuntime, start_swap_runtime
 from app.trials import router as trials_router
+from app.utility_feeds import router as utility_feeds_router
 from app.webhooks import WebhookDispatcher
 from app.webhooks import router as webhooks_router
 
@@ -237,6 +238,7 @@ def create_app() -> FastAPI:
     app.include_router(trials_router)
     app.include_router(faucet_router)
     app.include_router(feeds_router)
+    app.include_router(utility_feeds_router)
     app.include_router(fees_router)
     app.include_router(webhooks_router)
     app.include_router(proxy_router)
