@@ -1,0 +1,27 @@
+# Example Shopify app configuration for the KasGate Pay offsite payments app.
+# Copy to shopify.app.toml and replace the placeholder values. Never commit secrets.
+
+name = "KasGate Pay"
+client_id = "YOUR_SHOPIFY_API_KEY"
+application_url = "https://your-app-host.example.com"
+embedded = false
+
+[access_scopes]
+scopes = "write_payment_sessions,write_payment_gateways"
+
+[auth]
+redirect_urls = ["https://your-app-host.example.com/auth/callback"]
+
+[webhooks]
+api_version = "2026-10"
+
+[[webhooks.subscriptions]]
+compliance_topics = ["customers/data_request", "customers/redact", "shop/redact"]
+uri = "https://your-app-host.example.com/webhooks/shopify/compliance"
+
+# Securing POST /shopify/payments/start:
+# Shopify does not sign offsite payment start requests. Put a trusted reverse proxy in front of the bridge that
+#   1. optionally requires a client certificate (mutual TLS) on the start path, and
+#   2. adds the shared secret header "X-KasGate-Start-Secret: <SHOPIFY_START_SECRET>" (or
+#      "Authorization: Bearer <SHOPIFY_START_SECRET>"), replacing any client-supplied value.
+# Without SHOPIFY_START_SECRET the start endpoint answers 503 (fail closed).
