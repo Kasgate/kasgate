@@ -51,7 +51,10 @@ from app.pay_checkout import (
     CreateSessionRequest,
     LinkSessionContext,
     PayApiError,
+    PayerLookup,
+    VerifyPayL1Settlement,
     _load_session,
+    _maybe_auto_confirm_kas_session,
     _maybe_emit_expired,
     _not_found,
     _overlay_stablecoin,
@@ -60,11 +63,16 @@ from app.pay_checkout import (
     _session_response,
     create_session,
     display_state,
+    get_l1_verifier,
+    get_pay_engine,
     get_pay_network,
+    get_payer_lookup,
+    get_payout_routers,
     get_settlement_validator,
 )
 from app.pay_links import _stablecoin_payout
 from app.pay_orders import LineItem, kas_str, usd_str
+from app.pay_router import PayoutRouter
 from app.security import client_ip, get_current_merchant
 
 logger = logging.getLogger("kasgate.pay.pos")
@@ -863,6 +871,10 @@ async def get_pos_charge(
     redis: Annotated[Redis, Depends(get_redis)],
     network: Annotated[str, Depends(get_pay_network)],
     maker: Annotated[async_sessionmaker[AsyncSession], Depends(get_sessionmaker)],
+    verifier: Annotated[VerifyPayL1Settlement, Depends(get_l1_verifier)],
+    routers: Annotated[tuple[PayoutRouter, ...], Depends(get_payout_routers)],
+    engine: Annotated[Any, Depends(get_pay_engine)],
+    payer_lookup: Annotated[PayerLookup | None, Depends(get_payer_lookup)],
 ) -> JSONResponse:
     try:
         _require_pay_network(network)
@@ -874,6 +886,16 @@ async def get_pos_charge(
             raise _not_found()
     except PayApiError as exc:
         return exc.response()
+    session = await _maybe_auto_confirm_kas_session(
+        redis,
+        session,
+        network=network,
+        verifier=verifier,
+        routers=routers,
+        engine=engine,
+        maker=maker,
+        payer_lookup=payer_lookup,
+    )
     await _maybe_emit_expired(maker, session)
     return _session_response(session)
 
