@@ -1,11 +1,17 @@
 # KasGate Pay for Shopify
 
-An **offsite payments app bridge** that lets Shopify merchants accept Kaspa (KAS) payments through the hosted, **non-custodial** KasGate Pay checkout.
+An **offsite payments app bridge** that lets Shopify merchants accept **KAS, USDC, and USDT** payments through the hosted KasGate Pay checkout with **direct wallet settlement**.
 
-- When a buyer chooses KasGate Pay at Shopify checkout, Shopify asks this bridge to start the payment. The bridge creates a **single-use, fixed-price** KasGate Pay payment link for the order total and returns the hosted checkout URL, where Shopify redirects the buyer.
-- Buyers pay from their own Kaspa wallet. Funds settle **directly to the merchant's own payout address**. The bridge never asks for, stores or handles private keys or seed phrases, and KasGate never holds merchant funds.
+- When a buyer chooses KasGate Pay at Shopify checkout, Shopify asks this bridge to start the payment. The bridge creates a **single use, fixed price** KasGate Pay payment link for the order total and returns the hosted checkout URL, where Shopify redirects the buyer.
+- Buyers pay from their own wallet. Funds settle **directly to the merchant's own payout address**. The bridge never asks for, stores or handles private keys or seed phrases, and KasGate never holds merchant funds.
 - Signed **HMAC-SHA256** KasGate webhooks tell the bridge when the payment is detected and confirmed; the bridge then updates the Shopify payment session through the Payments Apps GraphQL API.
 - Pure Node.js 20+ (ES modules) with **zero runtime dependencies**.
+
+## App branding
+
+The official KasGate logo mark is bundled at `assets/kasgate-icon.png` (192 x 192 PNG). Upload it as the app icon in the Shopify Partners app listing, and use it wherever the checkout branding for KasGate Pay is configured, so buyers see the KasGate logo beside **KasGate Pay**.
+
+The official Kaspa coin mark from the Kaspa brand kit is bundled at `assets/kaspa-icon.png` (192 x 192 PNG). Use it next to the KasGate logo wherever Kaspa branding is shown for KasGate Pay, for example in listing images or checkout branding.
 
 > Payments app extensions require approval as a Shopify Payments Partner. Test on a development store and on Kaspa Testnet before going live.
 
@@ -26,8 +32,8 @@ An **offsite payments app bridge** that lets Shopify merchants accept Kaspa (KAS
 | `SHOPIFY_ACCESS_TOKENS` | yes* | Alternative for several shops: JSON object `{"shop.myshopify.com": "token"}`. *Configure one of the two token options. |
 | `SHOPIFY_START_SECRET` | yes | Shared secret (at least 16 characters) that a trusted reverse proxy adds to every start request, as `X-KasGate-Start-Secret: <secret>` or `Authorization: Bearer <secret>`. Without it `POST /shopify/payments/start` answers `503`. |
 | `SHOPIFY_ALLOW_UNAUTHENTICATED_START` | no | `true` disables start authentication for local testing only. Ignored when `NODE_ENV=production`. |
-| `START_RATE_LIMIT_PER_IP` / `START_RATE_LIMIT_GLOBAL` / `START_RATE_LIMIT_WINDOW_SECONDS` | no | Sliding-window limits on the start endpoint (defaults 30 per IP, 300 global, per 60 s). Over the limit: `429` with `Retry-After`. |
-| `TRUST_PROXY` | no | `true` to rate-limit by the first `X-Forwarded-For` hop. Only enable behind a proxy that overwrites that header. |
+| `START_RATE_LIMIT_PER_IP` / `START_RATE_LIMIT_GLOBAL` / `START_RATE_LIMIT_WINDOW_SECONDS` | no | Sliding window limits on the start endpoint (defaults 30 per IP, 300 global, per 60 s). Over the limit: `429` with `Retry-After`. |
+| `TRUST_PROXY` | no | `true` to rate limit by the first `X-Forwarded-For` hop. Only enable behind a proxy that overwrites that header. |
 | `MAX_STORED_SESSIONS` | no | Maximum stored payment correlations (default 10000). When full, stale and then oldest closed records are removed; if still full of open records, start answers `503`. |
 | `SESSION_TTL_HOURS` | no | Retention for `started` and closed records (default 24). `pending` records are kept at least 72 h and `resolve_failed` records 30 days. Stale records are pruned hourly and on access. |
 | `ALLOW_TEST_PAYMENTS_ON_MAINNET` | no | `true` to accept Shopify test payments while `KASGATE_NETWORK=mainnet` (rejected otherwise). |
@@ -39,7 +45,7 @@ An **offsite payments app bridge** that lets Shopify merchants accept Kaspa (KAS
 | `KASGATE_GATEWAY_URL` | no | Defaults to `https://gw-testnet.kasgate.app` (Testnet) or `https://gw.kasgate.app` (Mainnet). Public `https://` only. |
 | `KASGATE_CHECKOUT_URL` | no | Defaults to `https://testnet.kasgate.app` (Testnet) or `https://kasgate.app` (Mainnet). Public `https://` only. |
 | `KASGATE_SETTLEMENT_ASSET` | no | `KAS` (default), `USDC` or `USDT`. Buyers always pay in KAS. |
-| `STORE_FILE` | no | Path of a JSON file that persists payment correlations. Default: in-memory (lost on restart). |
+| `STORE_FILE` | no | Path of a JSON file that persists payment correlations. Default: in memory (lost on restart). |
 | `PENDING_EXPIRY_HOURS` | no | `pendingExpiresAt` sent with `paymentSessionPending` (default and maximum 72). |
 | `REJECT_ON_QUOTE_EXPIRED` | no | `true` to reject the Shopify payment session when KasGate reports `payment.expired` (see below). Default `false`. |
 | `PORT` / `HOST` | no | Listen port (default `8787`) and host (default `0.0.0.0`). |
@@ -86,13 +92,13 @@ Configure the mandatory compliance webhooks as in `shopify.app.toml.example` (en
    - `payment.expired`: recorded only, by default. KasGate emits this event when an unpaid checkout's quote window lapses, and the buyer can refresh the quote on the checkout page, so rejecting would block a payment that can still complete. With `REJECT_ON_QUOTE_EXPIRED=true`, an unpaid session is rejected instead (`paymentSessionReject`; Shopify has no `EXPIRED` rejection code, so `PROCESSING_ERROR` is sent with the merchant message `EXPIRED: ...`).
    - Legacy `pay.kas_confirmed` resolves only strictly native KAS payments: never when `stablecoin_settlement` is present or `rail` is not KAS, and when `rail` is missing only if the session was created for `KAS` settlement. On a stablecoin checkout it only marks the session pending; `payment.confirmed` / `settlement.completed` / `pay.stablecoin_settled` resolve it.
 4. **Mismatch.** If the confirmed amount does not match, the session is **held** for merchant review: it is not resolved and later events do not resolve it either.
-5. **Retries.** If Shopify is temporarily unavailable (network error, 429, 5xx) the bridge answers `502`, so KasGate redelivers the event later. Duplicate event ids are acknowledged without repeating the Shopify mutation. If Shopify refuses a mutation permanently (non-retryable error), the bridge answers `502` and does not mark the event done; a refused resolve of a paid session sets its status to `resolve_failed` and logs an `ALERT` line for operators.
+5. **Retries.** If Shopify is temporarily unavailable (network error, 429, 5xx) the bridge answers `502`, so KasGate redelivers the event later. Duplicate event ids are acknowledged without repeating the Shopify mutation. If Shopify refuses a mutation permanently (not retryable error), the bridge answers `502` and does not mark the event done; a refused resolve of a paid session sets its status to `resolve_failed` and logs an `ALERT` line for operators.
 
 ## Security
 
 - **KasGate webhooks:** `X-KasGate-Signature: t=<unix>,v1=<hex>[,v1=<hex>]`. The bridge recomputes `HMAC-SHA256(secret, "<t>.<raw body>")`, compares every `v1=` candidate in constant time (`crypto.timingSafeEqual`), and rejects timestamps more than 300 seconds away from now. It also checks `X-KasGate-Timestamp`, the event id/type headers, and that `X-KasGate-Network`, the body `network` and `livemode` all match the configured network. Invalid signatures get `401`; an unconfigured secret gets `503`.
 - **Shopify compliance webhooks:** `X-Shopify-Hmac-Sha256` (base64 HMAC-SHA256 of the raw body with the app secret) is verified in constant time; failures get `401`. `shop/redact` deletes that shop's stored correlations.
-- **Compliance replay protection:** compliance deliveries are deduplicated on `X-Shopify-Webhook-Id`, and the topic must match the payload shape (`customers/data_request` / `customers/redact` require a `customer` object; `shop/redact` must not carry `customer`, `orders_requested`, `orders_to_redact` or `data_request`), so a captured delivery cannot be replayed with a swapped `X-Shopify-Topic`. `shop/redact` takes each session lock and webhook saves never recreate a deleted record, so an in-flight webhook cannot resurrect a redacted shop's session.
+- **Compliance replay protection:** compliance deliveries are deduplicated on `X-Shopify-Webhook-Id`, and the topic must match the payload shape (`customers/data_request` / `customers/redact` require a `customer` object; `shop/redact` must not carry `customer`, `orders_requested`, `orders_to_redact` or `data_request`), so a captured delivery cannot be replayed with a swapped `X-Shopify-Topic`. `shop/redact` takes each session lock and webhook saves never recreate a deleted record, so a webhook still being processed cannot resurrect a redacted shop's session.
 - **Shopify payment start requests** are not signed by Shopify, so the bridge authenticates them itself (next section).
 
 ## Securing the start endpoint
@@ -104,7 +110,7 @@ Shopify does not sign offsite payment start requests. Anyone who can reach `POST
 3. Keep `/webhooks/kasgate` and `/webhooks/shopify/compliance` public over HTTPS: they are authenticated by their HMAC signatures.
 
 The start endpoint is also rate limited per client IP and globally, only serves configured shops, and bounds stored sessions.
-- **Outbound calls** to KasGate and Shopify are HTTPS only, reject credentials in URLs, private/loopback/link-local addresses (including DNS results that resolve to them), never follow redirects, have timeouts and a response size cap. Errors are reduced to short codes and never include URLs, headers or keys.
+- **Outbound calls** to KasGate and Shopify are HTTPS only, reject credentials in URLs, private, loopback, or link local addresses (including DNS results that resolve to them), never follow redirects, have timeouts and a response size cap. Errors are reduced to short codes and never include URLs, headers or keys.
 - Request bodies are capped while streaming (`413` when exceeded) and every response carries `Cache-Control: no-store`.
 
 ## Test on Testnet first
@@ -116,11 +122,11 @@ The start endpoint is also rate limited per client IP and globally, only serves 
 
 ## Mainnet cutover
 
-Set `KASGATE_NETWORK=mainnet`, replace the KasGate API key and webhook secret with Mainnet credentials, create the webhook on Mainnet, and place one small real order to confirm end-to-end completion.
+Set `KASGATE_NETWORK=mainnet`, replace the KasGate API key and webhook secret with Mainnet credentials, create the webhook on Mainnet, and place one small real order to confirm end to end completion.
 
 ## Storage
 
-The default in-memory store loses correlations on restart; set `STORE_FILE` to persist them to a JSON file (single process). For multi-instance deployments, provide a shared implementation of the store interface (`getSession`, `getBySlug`, `putSession`, `listByShop`, `deleteShop`, `hasEvent`, `recordEvent`, `updateSession`, `insertSession`, `prune`, `reserveSlot`, `withLock`).
+The default in memory store loses correlations on restart; set `STORE_FILE` to persist them to a JSON file (single process). For deployments with several instances, provide a shared implementation of the store interface (`getSession`, `getBySlug`, `putSession`, `listByShop`, `deleteShop`, `hasEvent`, `recordEvent`, `updateSession`, `insertSession`, `prune`, `reserveSlot`, `withLock`).
 
 ## Development
 

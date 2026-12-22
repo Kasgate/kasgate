@@ -2,7 +2,7 @@
   "name": "shopify-kasgate-pay",
   "version": "0.1.0",
   "private": true,
-  "description": "KasGate Pay offsite payment bridge for Shopify (non-custodial, zero runtime dependencies)",
+  "description": "KasGate Pay offsite payment bridge for Shopify (direct wallet settlement, zero runtime dependencies)",
   "license": "MIT",
   "type": "module",
   "engines": {

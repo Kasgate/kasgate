@@ -47,6 +47,7 @@ import {
 } from "@/lib/pos";
 import { CopyButton } from "./copy-button";
 import { KasGateMark } from "./kasgate-mark";
+import { KaspaLogo } from "./kaspa-logo";
 import { QrCode } from "./qr-code";
 import { ErrorBanner, Spinner } from "./ui";
 
@@ -609,6 +610,7 @@ export function PosCounter({ initialMerchantId }: { initialMerchantId?: string }
       >
         <div className="flex min-w-0 items-center gap-2.5">
           <KasGateMark className="h-6 w-auto flex-none" />
+          <KaspaLogo className="h-5 w-5 flex-none" />
           <div className="min-w-0">
             <p className="truncate text-sm font-semibold">
               {session ? session.merchant_name : "KasGate POS"}

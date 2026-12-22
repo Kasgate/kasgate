@@ -17,7 +17,7 @@ if ( ! class_exists( 'WC_Payment_Gateway' ) || class_exists( 'WC_Gateway_KasGate
 }
 
 /**
- * Hosted, non-custodial KasGate Pay checkout for WooCommerce.
+ * Hosted KasGate Pay checkout for WooCommerce (KAS, USDC, and USDT).
  */
 class WC_Gateway_KasGate_Pay extends WC_Payment_Gateway {
 
@@ -36,25 +36,83 @@ class WC_Gateway_KasGate_Pay extends WC_Payment_Gateway {
 	/** @var string */
 	public $network = 'testnet';
 
+	/** @var string Checkout icon URL (bundled KasGate logo mark). */
+	public $icon = '';
+
+	/** @var string Checkout icon URL (bundled official Kaspa coin mark). */
+	public $kaspa_icon = '';
+
 	/**
 	 * Constructor.
 	 */
 	public function __construct() {
 		$this->id                 = 'kasgate_pay';
 		$this->method_title       = __( 'KasGate Pay', 'kasgate-pay-for-woocommerce' );
-		$this->method_description = __( 'Accept Kaspa (KAS) payments through the hosted, non-custodial KasGate Pay checkout. Buyers pay from their own Kaspa wallet; funds settle directly to your own payout address. KasGate Pay never holds your funds or keys.', 'kasgate-pay-for-woocommerce' );
+		$this->method_description = __( 'Accept KAS, USDC, and USDT payments through the hosted KasGate Pay checkout with direct wallet settlement. Buyers pay from their own wallet and funds settle directly to your own payout address. KasGate Pay never holds your funds or keys.', 'kasgate-pay-for-woocommerce' );
+		$this->icon               = $this->checkout_icon_url();
+		$this->kaspa_icon         = $this->checkout_icon_url( 'assets/kaspa-icon.png', 'kasgate_pay_wc_kaspa_icon_url' );
 		$this->has_fields         = false;
 		$this->supports           = array( 'products' );
 
 		$this->init_form_fields();
 		$this->init_settings();
 
-		$this->title       = (string) $this->get_option( 'title', __( 'Pay with Kaspa (KasGate Pay)', 'kasgate-pay-for-woocommerce' ) );
-		$this->description = (string) $this->get_option( 'description', __( 'You will be redirected to the secure KasGate Pay checkout to pay in KAS from your Kaspa wallet.', 'kasgate-pay-for-woocommerce' ) );
+		$this->title       = (string) $this->get_option( 'title', __( 'KasGate Pay', 'kasgate-pay-for-woocommerce' ) );
+		$this->description = (string) $this->get_option( 'description', __( 'Pay with KAS, USDC, or USDT via the hosted KasGate Pay checkout.', 'kasgate-pay-for-woocommerce' ) );
 		$this->network     = 'mainnet' === $this->get_option( 'network', 'testnet' ) ? 'mainnet' : 'testnet';
 
 		add_action( 'woocommerce_update_options_payment_gateways_' . $this->id, array( $this, 'process_admin_options' ) );
 		add_action( 'woocommerce_api_kasgate_pay_webhook', array( $this, 'handle_webhook' ) );
+	}
+
+	/**
+	 * URL of the bundled KasGate logo mark shown beside the payment method at checkout.
+	 *
+	 * Resolved against the main plugin file so the URL points at the plugin root, not includes/.
+	 * Falls back to the relative asset path when WordPress helpers are unavailable (standalone tests).
+	 * Filterable through 'kasgate_pay_wc_icon_url'.
+	 */
+	/**
+	 * @param string $asset  Relative asset path inside the plugin.
+	 * @param string $filter Filter that can override the resolved URL.
+	 */
+	private function checkout_icon_url( string $asset = 'assets/kasgate-icon.png', string $filter = 'kasgate_pay_wc_icon_url' ): string {
+		$plugin_file = defined( 'KASGATE_PAY_WC_FILE' ) ? KASGATE_PAY_WC_FILE : dirname( __DIR__ ) . '/kasgate-pay-for-woocommerce.php';
+		$icon        = function_exists( 'plugins_url' ) ? (string) plugins_url( $asset, $plugin_file ) : $asset;
+		if ( function_exists( 'apply_filters' ) ) {
+			$icon = (string) apply_filters( $filter, $icon );
+		}
+		return $icon;
+	}
+
+	/**
+	 * Checkout icon markup: the bundled KasGate logo mark followed by the official Kaspa coin mark,
+	 * each with a fixed maximum height so the logos stay small on any theme.
+	 *
+	 * @return string
+	 */
+	public function get_icon() {
+		$style     = 'max-height:24px;width:auto;display:inline-block;vertical-align:middle;';
+		$logos     = '';
+		foreach ( array( array( $this->icon, 'KasGate Pay' ), array( $this->kaspa_icon, 'Kaspa' ) ) as $logo ) {
+			if ( empty( $logo[0] ) ) {
+				continue;
+			}
+			$src    = function_exists( 'esc_url' ) ? esc_url( $logo[0] ) : htmlspecialchars( (string) $logo[0], ENT_QUOTES, 'UTF-8' );
+			$alt    = function_exists( 'esc_attr__' ) ? esc_attr__( $logo[1], 'kasgate-pay-for-woocommerce' ) : ( function_exists( 'esc_attr' ) ? esc_attr( $logo[1] ) : $logo[1] );
+			$logos .= ( '' === $logos ? '' : ' ' ) . '<img src="' . $src . '" alt="' . $alt . '" style="' . $style . '" />';
+		}
+		$icon_html = '';
+		if ( '' !== $logos ) {
+			// Dark pill by default so the logos stay crisp on light checkout backgrounds, even when JavaScript is off.
+			// kasgate-checkout-badge.js switches data-kasgate-theme to "dark" on dark checkout backgrounds.
+			$pill_style = 'display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:999px;background:#0B0F14;color:#FFFFFF;border:1px solid rgba(255,255,255,0.14);line-height:1;vertical-align:middle;';
+			$icon_html  = '<span class="kasgate-pay-badge" data-kasgate-pay-badge="1" data-kasgate-theme="light" style="' . $pill_style . '">' . $logos . '</span>';
+		}
+		if ( function_exists( 'apply_filters' ) ) {
+			return apply_filters( 'woocommerce_gateway_icon', $icon_html, $this->id );
+		}
+		return $icon_html;
 	}
 
 	/**
@@ -73,14 +131,14 @@ class WC_Gateway_KasGate_Pay extends WC_Payment_Gateway {
 				'title'       => __( 'Title', 'kasgate-pay-for-woocommerce' ),
 				'type'        => 'text',
 				'description' => __( 'Payment method title shown to buyers at checkout.', 'kasgate-pay-for-woocommerce' ),
-				'default'     => __( 'Pay with Kaspa (KasGate Pay)', 'kasgate-pay-for-woocommerce' ),
+				'default'     => __( 'KasGate Pay', 'kasgate-pay-for-woocommerce' ),
 				'desc_tip'    => true,
 			),
 			'description'      => array(
 				'title'       => __( 'Description', 'kasgate-pay-for-woocommerce' ),
 				'type'        => 'textarea',
 				'description' => __( 'Payment method description shown to buyers at checkout.', 'kasgate-pay-for-woocommerce' ),
-				'default'     => __( 'You will be redirected to the secure KasGate Pay checkout to pay in KAS from your Kaspa wallet.', 'kasgate-pay-for-woocommerce' ),
+				'default'     => __( 'Pay with KAS, USDC, or USDT via the hosted KasGate Pay checkout.', 'kasgate-pay-for-woocommerce' ),
 				'desc_tip'    => true,
 			),
 			'network'          => array(
