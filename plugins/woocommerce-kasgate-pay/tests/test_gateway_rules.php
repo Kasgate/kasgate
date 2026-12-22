@@ -11,7 +11,31 @@ declare(strict_types=1);
 
 define( 'ABSPATH', __DIR__ . '/' );
 
-class WC_Payment_Gateway {}
+class WC_Payment_Gateway {
+	/** @var array<string, mixed> */
+	public $form_fields = array();
+
+	public function init_settings(): void {}
+
+	/**
+	 * @param string $key     Option key.
+	 * @param mixed  $default Default value.
+	 * @return mixed
+	 */
+	public function get_option( $key, $default = '' ) {
+		return $default;
+	}
+}
+
+function home_url( string $path = '' ): string {
+	return 'https://store.example' . $path;
+}
+
+function esc_html( string $text ): string {
+	return htmlspecialchars( $text, ENT_QUOTES, 'UTF-8' );
+}
+
+function add_action( string $hook, $callback, int $priority = 10, int $accepted_args = 1 ): void {}
 
 function __( string $text, string $domain = 'default' ): string {
 	return $text;
@@ -130,6 +154,62 @@ foreach ( array( 'class-kasgate-decimal.php', 'class-kasgate-webhook-verifier.ph
 $boot = (string) file_get_contents( $plugin . '/kasgate-pay-for-woocommerce.php' );
 check( 'N2 no cart_checkout_blocks compatibility claim', false === strpos( $boot, 'cart_checkout_blocks' ) );
 check( 'N2 HPOS compatibility kept', false !== strpos( $boot, "'custom_order_tables'" ) );
+
+// --- B1: bundled KasGate checkout icon ----------------------------------------------------
+$icon_file = $plugin . '/assets/kasgate-icon.png';
+check( 'B1 bundled assets/kasgate-icon.png exists', is_file( $icon_file ) );
+check( 'B1 bundled icon is non-empty', is_file( $icon_file ) && filesize( $icon_file ) > 0 );
+$icon_size = is_file( $icon_file ) ? getimagesize( $icon_file ) : false;
+check( 'B1 bundled icon is a PNG image', is_array( $icon_size ) && IMAGETYPE_PNG === $icon_size[2] );
+check( 'B1 assets/index.php exists (directory hygiene)', is_file( $plugin . '/assets/index.php' ) );
+check( 'B1 icon is bundled locally, not hotlinked', false === strpos( $src, "icon' ] = 'http" ) && false === strpos( $src, '$this->icon = \'http' ) && false !== strpos( $src, 'plugins_url( $asset, $plugin_file )' ) && false !== strpos( $src, "'assets/kasgate-icon.png'" ) );
+
+$gateway = new WC_Gateway_KasGate_Pay();
+check( 'B1 gateway icon points to assets/kasgate-icon.png', is_string( $gateway->icon ) && str_ends_with( $gateway->icon, 'assets/kasgate-icon.png' ) );
+$icon_html = (string) $gateway->get_icon();
+check( 'B1 get_icon renders an img tag', false !== strpos( $icon_html, '<img' ) );
+check( 'B1 get_icon img uses the bundled icon', false !== strpos( $icon_html, 'assets/kasgate-icon.png' ) );
+check( 'B1 get_icon img is capped at 24px height', false !== strpos( $icon_html, 'max-height:24px' ) && false !== strpos( $icon_html, 'width:auto' ) );
+
+// --- B3: bundled official Kaspa coin mark beside the KasGate logo ---------------------------
+$kaspa_file = $plugin . '/assets/kaspa-icon.png';
+check( 'B3 bundled assets/kaspa-icon.png exists', is_file( $kaspa_file ) );
+check( 'B3 bundled Kaspa mark is non-empty', is_file( $kaspa_file ) && filesize( $kaspa_file ) > 0 );
+$kaspa_size = is_file( $kaspa_file ) ? getimagesize( $kaspa_file ) : false;
+check( 'B3 bundled Kaspa mark is a PNG image', is_array( $kaspa_size ) && IMAGETYPE_PNG === $kaspa_size[2] );
+check( 'B3 bundled Kaspa mark is at least 192px wide for crisp scaling', is_array( $kaspa_size ) && $kaspa_size[0] >= 192 );
+check( 'B3 Kaspa mark is bundled locally, not hotlinked', false !== strpos( $src, "'assets/kaspa-icon.png'" ) && false === strpos( $src, 'kaspa.org' ) );
+check( 'B3 gateway kaspa_icon points to assets/kaspa-icon.png', is_string( $gateway->kaspa_icon ) && str_ends_with( $gateway->kaspa_icon, 'assets/kaspa-icon.png' ) );
+check( 'B3 get_icon renders two img tags', 2 === substr_count( $icon_html, '<img' ) );
+check( 'B3 get_icon includes the bundled Kaspa mark', false !== strpos( $icon_html, 'assets/kaspa-icon.png' ) );
+check( 'B3 get_icon shows the KasGate logo before the Kaspa mark', false !== strpos( $icon_html, 'assets/kasgate-icon.png' ) && strpos( $icon_html, 'assets/kasgate-icon.png' ) < strpos( $icon_html, 'assets/kaspa-icon.png' ) );
+check( 'B3 get_icon Kaspa mark has alt="Kaspa"', false !== strpos( $icon_html, 'alt="Kaspa"' ) );
+check( 'B3 both icons share the 24px inline sizing', 2 === substr_count( $icon_html, 'style="max-height:24px;width:auto;display:inline-block;vertical-align:middle;"' ) );
+check( 'B1 get_icon img has alt="KasGate Pay"', false !== strpos( $icon_html, 'alt="KasGate Pay"' ) );
+check( 'B1 get_icon keeps the standard woocommerce_gateway_icon filter', false !== strpos( $src, "apply_filters( 'woocommerce_gateway_icon', \$icon_html, \$this->id )" ) );
+check( 'B1 default checkout title is KasGate Pay', 'KasGate Pay' === $gateway->title );
+
+// --- B2: checkout copy mentions KAS, USDC, and USDT with clean punctuation -----------------
+$form_desc  = (string) ( $gateway->form_fields['description']['default'] ?? '' );
+$form_title = (string) ( $gateway->form_fields['title']['default'] ?? '' );
+check( 'B2 form title default is KasGate Pay', 'KasGate Pay' === $form_title );
+$copy = array(
+	'method_description'          => (string) $gateway->method_description,
+	'default checkout description' => (string) $gateway->description,
+	'form description default'    => $form_desc,
+);
+foreach ( $copy as $label => $text ) {
+	foreach ( array( 'KAS', 'USDC', 'USDT' ) as $asset ) {
+		check( "B2 {$label} mentions {$asset}", 1 === preg_match( '/\b' . $asset . '\b/', $text ) );
+	}
+	check( "B2 {$label} has zero hyphenated dashes", 0 === preg_match( '/[A-Za-z]-[A-Za-z]/', $text ) );
+	check( "B2 {$label} has zero em or en dashes", false === strpos( $text, "\u{2014}" ) && false === strpos( $text, "\u{2013}" ) );
+	check( "B2 {$label} has no version label", 0 === preg_match( '/\bv2\b/i', $text ) );
+}
+check( 'B2 constructor and form defaults use the same checkout description', $form_desc === (string) $gateway->description );
+$boot_src = (string) file_get_contents( $plugin . '/kasgate-pay-for-woocommerce.php' );
+check( 'B2 plugin header description mentions KAS, USDC, and USDT', 1 === preg_match( '/Description:.*\bKAS\b.*\bUSDC\b.*\bUSDT\b/', $boot_src ) );
+check( 'B2 plugin header description has zero hyphenated dashes', 1 === preg_match( '/^ \* Description:\s*(.*)$/m', $boot_src, $hdr ) && 0 === preg_match( '/[A-Za-z]-[A-Za-z]/', $hdr[1] ) );
 
 echo "\n{$passed} passed, {$failed} failed\n";
 exit( $failed > 0 ? 1 : 0 );

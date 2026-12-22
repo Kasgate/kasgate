@@ -1,11 +1,12 @@
 # KasGate Pay for WooCommerce
 
-Accept Kaspa (KAS) payments in your WooCommerce store through the hosted, **non-custodial** KasGate Pay checkout.
+Accept **KAS, USDC, and USDT** payments in your WooCommerce store through the hosted KasGate Pay checkout with **direct wallet settlement**.
 
 - Buyers are redirected to a hosted KasGate Pay checkout page with a locked USD price, a `kaspa:` QR code and wallet links.
 - Buyers pay from their own Kaspa wallet. Funds settle **directly to your own payout address**. The plugin never asks for, stores or transmits private keys or seed phrases, and KasGate never holds your funds.
-- Signed **HMAC-SHA256** webhooks mark orders paid automatically once the payment is confirmed on-chain.
-- Compatible with WooCommerce High-Performance Order Storage (HPOS).
+- Signed **HMAC-SHA256** webhooks mark orders paid automatically once the payment is confirmed on chain.
+- The official KasGate logo, bundled locally as `assets/kasgate-icon.png`, and the official Kaspa coin mark, bundled locally as `assets/kaspa-icon.png`, are shown beside **KasGate Pay** at checkout.
+- Compatible with WooCommerce High Performance Order Storage (HPOS).
 
 ## Requirements
 
@@ -30,7 +31,7 @@ Accept Kaspa (KAS) payments in your WooCommerce store through the hosted, **non-
 | Network | **Testnet** (kaspa:testnet-10) or **Mainnet**. Webhooks signed for the other network are rejected. |
 | Gateway URL | Leave empty for the network default: `https://gw-testnet.kasgate.app` (Testnet) or `https://gw.kasgate.app` (Mainnet). Only public `https://` URLs are accepted. |
 | Hosted Checkout Base URL | Leave empty for the network default: `https://testnet.kasgate.app` (Testnet) or `https://kasgate.app` (Mainnet). HTTPS only. |
-| Merchant API Key | Your KasGate merchant API key (`kg_...`). Used only to create a single-use hosted checkout link for each order. |
+| Merchant API Key | Your KasGate merchant API key (`kg_...`). Used only to create a single use hosted checkout link for each order. |
 | Webhook Signing Secret | The `whsec_...` secret of your KasGate webhook (see below). |
 | Settlement Asset | **KAS** (Direct KAS, paid to your Kaspa address), **USDC** or **USDT** (settled to your stablecoin payout address on record with KasGate). Buyers always pay in KAS. |
 
@@ -56,11 +57,11 @@ If you rotate the webhook secret, KasGate signs deliveries with both the new and
 
 1. Set **Network** to **Mainnet**.
 2. Replace the Merchant API Key and Webhook Signing Secret with your Mainnet credentials, and create the webhook on Mainnet with the same store URL.
-3. Clear the Gateway URL and Hosted Checkout Base URL fields (or set the Mainnet defaults) and place one small real order to confirm end-to-end fulfilment.
+3. Clear the Gateway URL and Hosted Checkout Base URL fields (or set the Mainnet defaults) and place one small real order to confirm end to end fulfilment.
 
 ## How it works
 
-1. At checkout the plugin creates a **single-use, fixed-price payment link** for the order total through `POST /v1/pay/links` (authenticated with `Authorization: Bearer kg_...`). The link slug is `wc-<order number>-<random>`.
+1. At checkout the plugin creates a **single use, fixed price payment link** for the order total through `POST /v1/pay/links` (authenticated with `Authorization: Bearer kg_...`). The link slug is `wc-<order number>-<random>`.
 2. The buyer is redirected to the hosted checkout `<Hosted Checkout Base URL>/pay/<slug>`. When the buyer pays, KasGate opens an ordinary checkout session bound to that link; its `order_id` is `link-<slug>`, which lets the plugin find the WooCommerce order.
 3. KasGate delivers signed webhooks to `/?wc-api=kasgate_pay_webhook`:
    - `payment.detected`: an order note is added.

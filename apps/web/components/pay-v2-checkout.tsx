@@ -37,6 +37,7 @@ import {
 import { GATEWAY_PUBLIC_URL } from "@/lib/config";
 import { CopyButton } from "./copy-button";
 import { KasGateMark } from "./kasgate-mark";
+import { KaspaLogo } from "./kaspa-logo";
 import { QrCode } from "./qr-code";
 import { ErrorBanner, Spinner } from "./ui";
 
@@ -480,6 +481,7 @@ export function PayLinkCheckout({ slug, buyKasEnabled = false }: { slug: string;
       <div className="mb-6 flex items-center justify-between gap-3">
         <div className="flex items-center gap-2">
           <KasGateMark className="h-6 w-auto" />
+          <KaspaLogo className="h-5 w-5 flex-none" />
           <span className="text-sm font-medium text-zinc-200">KasGate Pay</span>
         </div>
         <span className="inline-flex items-center gap-1.5 rounded-full border border-zinc-800 bg-zinc-900/80 px-2.5 py-1 text-xs text-zinc-400">

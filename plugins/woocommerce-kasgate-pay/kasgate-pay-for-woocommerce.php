@@ -2,7 +2,7 @@
 /**
  * Plugin Name:       KasGate Pay for WooCommerce
  * Plugin URI:        https://kasgate.app/pay
- * Description:       Accept Kaspa (KAS) payments in WooCommerce through the hosted, non-custodial KasGate Pay checkout, with signed HMAC-SHA256 webhooks for automatic order fulfilment.
+ * Description:       Accept KAS, USDC, and USDT payments in WooCommerce through the hosted KasGate Pay checkout with direct wallet settlement, and signed HMAC SHA256 webhooks for automatic order fulfilment.
  * Version:           1.0.0
  * Requires at least: 6.2
  * Requires PHP:      8.1
