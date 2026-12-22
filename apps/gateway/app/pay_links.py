@@ -42,6 +42,7 @@ from app.pay_checkout import (
     EXPIRED_RETENTION_SECONDS,
     LINK_SESSION_CONTEXT,
     SESSION_TTL_SECONDS,
+    SWAP_CHECKOUT_RAILS,
     CreateSessionRequest,
     LinkSessionContext,
     PayApiError,
@@ -197,9 +198,10 @@ def _expiry(raw: str | None) -> datetime | None:
         return None
     try:
         value = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
-    except ValueError:
+        return (value if value.tzinfo is not None else value.replace(tzinfo=UTC)).astimezone(UTC)
+    except (ValueError, OverflowError):
+        # OverflowError: an extreme timezone offset can push the UTC value outside the representable date range.
         raise PayApiError(422, "invalid_expires_at", "expires_at must be an ISO-8601 timestamp") from None
-    return (value if value.tzinfo is not None else value.replace(tzinfo=UTC)).astimezone(UTC)
 
 
 def _check_slug(slug: str) -> str:
@@ -479,14 +481,14 @@ RAIL_CHAINS: Final[dict[str, str]] = {
     "base:usdt": "base",
     "bnb:usdt": "bnb",
     "solana:usdt": "solana",
-    "tron:usdt": "trc20",
 }
 
 
 async def _stablecoin_payout(db: AsyncSession, merchant_id: uuid.UUID, asset: str) -> tuple[str, str] | None:
     """(checkout chain, merchant payout address) of the merchant's latest settlement on a rail of that asset, so the
     link pays out on the same rail (and address family) the merchant used before. None when there is none."""
-    rails = ("base:usdc",) if asset == "USDC" else ("base:usdt", "bnb:usdt", "solana:usdt", "tron:usdt")
+    # Only rails that are live for new checkouts (retired rails are refused with 422 unsupported_rail).
+    rails = tuple(rail.value for (rail_asset, _chain), rail in SWAP_CHECKOUT_RAILS.items() if rail_asset == asset)
     row = (
         await db.execute(
             select(StablecoinSettlement.rail, StablecoinSettlement.merchant_payout_address)

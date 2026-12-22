@@ -1572,6 +1572,498 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApiError'
+  /v1/pay/sessions/{session_id}/refresh:
+    post:
+      tags:
+      - pay
+      operationId: refreshPaySessionQuote
+      summary: Refresh the quote of an unpaid pay session
+      description: 'Re-quotes an unpaid (or quote-expired) checkout session at the current KAS/USD rate and restarts its 15 minute lock window, keeping the same session id and deposit address. Uses the same integer-sompi ceiling quote as session creation, plus a fresh payment-id nonce. A session can be refreshed at most 10 times and only within 24 hours of its creation. A session opened from a payment link refreshes only while the link and its merchant are active. Cache-Control no-store.'
+      security: []
+      parameters:
+      - name: session_id
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^pay_[0-9a-f]{32}$
+      responses:
+        '200':
+          description: Session with the refreshed quote and a new expiry
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaySession'
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+        '403':
+          description: pay_network_unsupported, pay_network_mismatch or merchant_disabled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '404':
+          description: session_not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '409':
+          description: confirm_in_progress, session_not_refreshable (a payment was detected or bound, the session is settled, or it is a live stablecoin checkout), session_already_settled, refresh_limit_reached or pay_link_completed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '410':
+          description: pay_link_inactive or pay_link_expired
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '422':
+          description: amount_below_min_output
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '429':
+          description: rate_limited
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '503':
+          description: price_unavailable or service_unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+  /v1/pay/links:
+    post:
+      tags:
+      - pay
+      operationId: createPayLink
+      summary: Create a shareable payment link
+      description: 'Creates a no-code payment link for the authenticated merchant. Without a slug, one is generated. Cache-Control no-store.'
+      security:
+      - MerchantBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PayLinkCreateRequest'
+      responses:
+        '201':
+          description: The created payment link
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PayLink'
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+        '401':
+          description: missing or invalid merchant credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '403':
+          description: merchant account is disabled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '409':
+          description: slug_taken or pay_link_limit_reached
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '413':
+          description: request body too large
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '422':
+          description: invalid_json, invalid_request, invalid_slug, reserved_slug, invalid_amount, unsupported_currency, unsupported_asset or invalid_expires_at
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '503':
+          description: service_unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+    get:
+      tags:
+      - pay
+      operationId: listPayLinks
+      summary: List this merchant's payment links
+      description: 'The authenticated merchant''s payment links, newest first. Cache-Control no-store.'
+      security:
+      - MerchantBearer: []
+      parameters:
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 50
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 1000000
+          default: 0
+      responses:
+        '200':
+          description: Payment links, total, limit and offset
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PayLinkList'
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+        '401':
+          description: missing or invalid merchant credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '403':
+          description: merchant account is disabled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '422':
+          description: invalid limit or offset
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '503':
+          description: service_unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+  /v1/pay/links/public/{slug}:
+    get:
+      tags:
+      - pay
+      operationId: getPublicPayLink
+      summary: Buyer-facing payment link
+      description: 'Public view of a payment link: amounts, settlement asset, the merchant display name and the link status (active, completed, expired or inactive; inactive also when the merchant account is disabled). No merchant secrets. Cache-Control no-store.'
+      security: []
+      parameters:
+      - name: slug
+        in: path
+        required: true
+        description: Payment link slug (case-insensitive; 1-64 lowercase letters, digits or hyphens).
+        schema:
+          type: string
+          maxLength: 64
+      responses:
+        '200':
+          description: Public payment link
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PayLinkPublic'
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+        '403':
+          description: pay_network_unsupported
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '404':
+          description: pay_link_not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '429':
+          description: rate_limited
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '503':
+          description: service_unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+  /v1/pay/links/public/{slug}/sessions:
+    post:
+      tags:
+      - pay
+      operationId: createPublicPayLinkSession
+      summary: Open a Pay checkout session from a payment link
+      description: 'Opens an ordinary Pay checkout session bound to the payment link. A fixed link uses its own amount; a custom link needs fiat_amount. The settlement asset is always the link''s own: a different settlement_asset is rejected. Stablecoin links need buyer_refund_address. A single-use link allows only one open checkout at a time. The request body is optional for fixed links. Cache-Control no-store.'
+      security: []
+      parameters:
+      - name: slug
+        in: path
+        required: true
+        description: Payment link slug (case-insensitive; 1-64 lowercase letters, digits or hyphens).
+        schema:
+          type: string
+          maxLength: 64
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PayLinkSessionRequest'
+      responses:
+        '201':
+          description: Quoted checkout session (15 minute expiry)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaySession'
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+        '400':
+          description: invalid_json
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '403':
+          description: pay_network_unsupported
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '404':
+          description: pay_link_not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '409':
+          description: pay_link_completed, amount_mismatch, stablecoin_payout_address_unavailable or pay_link_session_open
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '410':
+          description: pay_link_inactive or pay_link_expired
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '413':
+          description: request body too large
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '422':
+          description: invalid_request, amount_required, invalid_amount, amount_out_of_range, settlement_asset_mismatch or a checkout validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '429':
+          description: rate_limited
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '503':
+          description: price_unavailable or service_unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+  /v1/pay/links/{link_id}:
+    get:
+      tags:
+      - pay
+      operationId: getPayLink
+      summary: One payment link of this merchant
+      description: 'One payment link of the authenticated merchant; 404 for any other merchant''s link. Cache-Control no-store.'
+      security:
+      - MerchantBearer: []
+      parameters:
+      - name: link_id
+        in: path
+        required: true
+        description: Payment link id (UUID).
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: The payment link
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PayLink'
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+        '401':
+          description: missing or invalid merchant credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '403':
+          description: merchant account is disabled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '404':
+          description: pay_link_not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '503':
+          description: service_unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+    patch:
+      tags:
+      - pay
+      operationId: updatePayLink
+      summary: Update a payment link of this merchant
+      description: 'Updates the given fields of one of the authenticated merchant''s payment links. Set is_active to true to reactivate a deactivated link, or expires_at to null to remove the expiry. A new expires_at must be in the future. Cache-Control no-store.'
+      security:
+      - MerchantBearer: []
+      parameters:
+      - name: link_id
+        in: path
+        required: true
+        description: Payment link id (UUID).
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PayLinkUpdateRequest'
+      responses:
+        '200':
+          description: The updated payment link
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PayLink'
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+        '401':
+          description: missing or invalid merchant credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '403':
+          description: merchant account is disabled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '404':
+          description: pay_link_not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '413':
+          description: request body too large
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '422':
+          description: invalid_json, invalid_request, invalid_amount, unsupported_currency, unsupported_asset or invalid_expires_at
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '503':
+          description: service_unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+    delete:
+      tags:
+      - pay
+      operationId: deactivatePayLink
+      summary: Deactivate a payment link of this merchant
+      description: 'Soft-deactivates the payment link (the link is kept) and returns it with status inactive. Cache-Control no-store.'
+      security:
+      - MerchantBearer: []
+      parameters:
+      - name: link_id
+        in: path
+        required: true
+        description: Payment link id (UUID).
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: The deactivated payment link
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PayLink'
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+        '401':
+          description: missing or invalid merchant credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '403':
+          description: merchant account is disabled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '404':
+          description: pay_link_not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '503':
+          description: service_unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
   /v1/pay/orders:
     get:
       tags:
@@ -5398,6 +5890,20 @@ components:
           type:
           - string
           - 'null'
+        display_state:
+          enum:
+          - ready_to_pay
+          - payment_detected
+          - confirmed
+          - quote_expired
+          - underpaid
+          - failed
+          - refunded
+          type: string
+        underpaid_sompi:
+          type: integer
+          minimum: 0
+          description: Sompi still missing after an underpaid payment (0 when none).
         itemized_receipt:
           type:
           - object
@@ -5427,6 +5933,343 @@ components:
       - created_at_daa
       - expires_at
       type: object
+    PayLink:
+      type: object
+      additionalProperties: false
+      description: A merchant's payment link.
+      properties:
+        id:
+          type: string
+          format: uuid
+        slug:
+          type: string
+        url:
+          type: string
+          description: Shareable buyer URL of the link.
+        title:
+          type: string
+        description:
+          type:
+          - string
+          - 'null'
+        amount_mode:
+          enum:
+          - fixed
+          - custom
+          type: string
+        fiat_amount:
+          description: Decimal USD string with at most 2 decimal places.
+          type:
+          - string
+          - 'null'
+        min_fiat_amount:
+          description: Decimal USD string with at most 2 decimal places.
+          type:
+          - string
+          - 'null'
+        max_fiat_amount:
+          description: Decimal USD string with at most 2 decimal places.
+          type:
+          - string
+          - 'null'
+        fiat_currency:
+          type: string
+        settlement_asset:
+          enum:
+          - KAS
+          - USDC
+          - USDT
+          type: string
+        reusable:
+          type: boolean
+        is_active:
+          type: boolean
+        status:
+          enum:
+          - active
+          - completed
+          - expired
+          - inactive
+          type: string
+        completed_at:
+          type:
+          - string
+          - 'null'
+        expires_at:
+          type:
+          - string
+          - 'null'
+        created_at:
+          type: string
+        updated_at:
+          type: string
+      required:
+      - id
+      - slug
+      - url
+      - title
+      - description
+      - amount_mode
+      - fiat_amount
+      - min_fiat_amount
+      - max_fiat_amount
+      - fiat_currency
+      - settlement_asset
+      - reusable
+      - is_active
+      - status
+      - completed_at
+      - expires_at
+      - created_at
+      - updated_at
+    PayLinkList:
+      type: object
+      additionalProperties: false
+      properties:
+        links:
+          type: array
+          items:
+            $ref: '#/components/schemas/PayLink'
+        total:
+          type: integer
+        limit:
+          type: integer
+        offset:
+          type: integer
+      required:
+      - links
+      - total
+      - limit
+      - offset
+    PayLinkPublic:
+      type: object
+      additionalProperties: false
+      description: Buyer-facing view of a payment link.
+      properties:
+        id:
+          type: string
+          format: uuid
+        slug:
+          type: string
+        merchant_display_name:
+          type: string
+        title:
+          type: string
+        description:
+          type:
+          - string
+          - 'null'
+        amount_mode:
+          enum:
+          - fixed
+          - custom
+          type: string
+        fiat_amount:
+          description: Decimal USD string with at most 2 decimal places.
+          type:
+          - string
+          - 'null'
+        min_fiat_amount:
+          description: Decimal USD string with at most 2 decimal places.
+          type:
+          - string
+          - 'null'
+        max_fiat_amount:
+          description: Decimal USD string with at most 2 decimal places.
+          type:
+          - string
+          - 'null'
+        fiat_currency:
+          type: string
+        settlement_asset:
+          enum:
+          - KAS
+          - USDC
+          - USDT
+          type: string
+        reusable:
+          type: boolean
+        status:
+          enum:
+          - active
+          - completed
+          - expired
+          - inactive
+          type: string
+        expires_at:
+          type:
+          - string
+          - 'null'
+      required:
+      - id
+      - slug
+      - merchant_display_name
+      - title
+      - description
+      - amount_mode
+      - fiat_amount
+      - min_fiat_amount
+      - max_fiat_amount
+      - fiat_currency
+      - settlement_asset
+      - reusable
+      - status
+      - expires_at
+    PayLinkCreateRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        slug:
+          type:
+          - string
+          - 'null'
+          maxLength: 64
+          description: Optional custom slug; generated when omitted.
+        title:
+          type:
+          - string
+          - 'null'
+          maxLength: 120
+        description:
+          maxLength: 500
+          type:
+          - string
+          - 'null'
+        amount_mode:
+          enum:
+          - fixed
+          - custom
+          - null
+          type:
+          - string
+          - 'null'
+        fiat_amount:
+          description: Decimal USD string with at most 2 decimal places.
+          type:
+          - string
+          - 'null'
+        min_fiat_amount:
+          description: Decimal USD string with at most 2 decimal places.
+          type:
+          - string
+          - 'null'
+        max_fiat_amount:
+          description: Decimal USD string with at most 2 decimal places.
+          type:
+          - string
+          - 'null'
+        fiat_currency:
+          description: USD (default).
+          type:
+          - string
+          - 'null'
+        settlement_asset:
+          enum:
+          - KAS
+          - USDC
+          - USDT
+          - null
+          type:
+          - string
+          - 'null'
+        reusable:
+          type:
+          - boolean
+          - 'null'
+        expires_at:
+          description: ISO-8601 timestamp.
+          type:
+          - string
+          - 'null'
+      required:
+      - title
+    PayLinkUpdateRequest:
+      type: object
+      additionalProperties: false
+      description: Only the fields present are changed.
+      properties:
+        title:
+          type:
+          - string
+          - 'null'
+          maxLength: 120
+        description:
+          maxLength: 500
+          type:
+          - string
+          - 'null'
+        amount_mode:
+          enum:
+          - fixed
+          - custom
+          - null
+          type:
+          - string
+          - 'null'
+        fiat_amount:
+          description: Decimal USD string with at most 2 decimal places.
+          type:
+          - string
+          - 'null'
+        min_fiat_amount:
+          description: Decimal USD string with at most 2 decimal places.
+          type:
+          - string
+          - 'null'
+        max_fiat_amount:
+          description: Decimal USD string with at most 2 decimal places.
+          type:
+          - string
+          - 'null'
+        fiat_currency:
+          description: USD (default).
+          type:
+          - string
+          - 'null'
+        settlement_asset:
+          enum:
+          - KAS
+          - USDC
+          - USDT
+          - null
+          type:
+          - string
+          - 'null'
+        reusable:
+          type:
+          - boolean
+          - 'null'
+        expires_at:
+          description: ISO-8601 timestamp.
+          type:
+          - string
+          - 'null'
+        is_active:
+          type:
+          - boolean
+          - 'null'
+    PayLinkSessionRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        fiat_amount:
+          description: Required for a custom link; for a fixed link it must equal the link amount.
+          type:
+          - string
+          - 'null'
+          maxLength: 20
+        settlement_asset:
+          description: Optional; must equal the link's settlement asset.
+          type:
+          - string
+          - 'null'
+          maxLength: 8
+        buyer_refund_address:
+          description: Only for stablecoin links; the buyer's own Kaspa refund address.
+          type:
+          - string
+          - 'null'
+          maxLength: 128
     PaymentExtensions:
       additionalProperties: false
       properties:

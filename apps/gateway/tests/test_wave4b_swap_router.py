@@ -1871,7 +1871,7 @@ async def test_l4_unexpected_errors_release_the_txid_locks(
 
     # The same for an unexpected failure of the bind transaction itself.
     with monkeypatch.context() as patch:
-        patch.setattr(pay_routes, "enqueue_event", boom)
+        patch.setattr(pay_routes, "enqueue_pay_events", boom)
         with pytest.raises(RuntimeError, match="boom"):
             await client.post(
                 f"/v1/pay/stablecoin/settlements/{sid}/payment", json={"buyer_kas_txid": "c2" * 32}, headers=auth

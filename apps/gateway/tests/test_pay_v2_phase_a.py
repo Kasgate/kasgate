@@ -584,7 +584,7 @@ async def test_usdt_link_keeps_the_merchants_actual_rail(
 ) -> None:
     from app.pay_links import RAIL_CHAINS
 
-    assert RAIL_CHAINS["tron:usdt"] == "trc20" and RAIL_CHAINS["bnb:usdt"] == "bnb"
+    assert "tron:usdt" not in RAIL_CHAINS and RAIL_CHAINS["bnb:usdt"] == "bnb"
     assert RAIL_CHAINS["solana:usdt"] == "solana" and RAIL_CHAINS["base:usdt"] == "base"
 
 
@@ -678,3 +678,140 @@ async def test_public_link_of_disabled_merchant_is_inactive(
     assert public.status_code == 200 and public.json()["status"] == "inactive"
     opened = await pay.client.post(f"/v1/pay/links/public/{link['slug']}/sessions", json={})
     assert opened.status_code == 410
+
+
+async def _seed_settlement(
+    maker: async_sessionmaker[AsyncSession],
+    merchant_id: str,
+    rail: str,
+    payout_address: str,
+    created_at: datetime,
+) -> None:
+    from app.models import StablecoinSettlement
+
+    order = PayOrder(
+        id=uuid.uuid4(),
+        session_id="pay_" + uuid.uuid4().hex,
+        merchant_id=uuid.UUID(merchant_id),
+        settlement_asset="USDT",
+        settlement_chain="kaspa",
+        rail="kas:kaspa",
+        settlement_address=MERCHANT_ADDRESS,
+        deposit_address=MERCHANT_ADDRESS,
+        amount_usd=Decimal("10.00"),
+        gross_sompi=100_000_000,
+        kas_usd_rate=Decimal("0.10"),
+        platform_fee_sompi=0,
+        platform_fee_usd=Decimal("0.00"),
+        net_settlement_sompi=100_000_000,
+        net_settlement_usd=Decimal("10.00"),
+        receipt_id="kgr_" + uuid.uuid4().hex,
+        rate_locked_at=created_at,
+        rate_expires_at=created_at + timedelta(minutes=15),
+    )
+    async with maker.begin() as db:
+        db.add(order)
+        await db.flush()
+        db.add(
+            StablecoinSettlement(
+                id=uuid.uuid4(),
+                pay_order_id=order.id,
+                merchant_id=uuid.UUID(merchant_id),
+                network="kaspa:testnet-10",
+                rail=rail,
+                provider="mock",
+                merchant_payout_usd=Decimal("10"),
+                merchant_payout_address=payout_address,
+                buyer_refund_address=OTHER_ADDRESS,
+                swap_deposit_address=MERCHANT_ADDRESS,
+                treasury_address=MERCHANT_ADDRESS,
+                swap_input_sompi=100_000_000,
+                protocol_fee_sompi=0,
+                total_buyer_sompi=100_000_000,
+                oracle_kas_usd=Decimal("0.10"),
+                oracle_sources_used=1,
+                oracle_dispersion_bps=0,
+                spread_bps=0,
+                rate_id="seed",
+                quote_expires_at=created_at + timedelta(minutes=15),
+                swap_order_id="seed-" + uuid.uuid4().hex,
+                created_at=created_at,
+            )
+        )
+
+
+@pytest.mark.parametrize(
+    ("live_rail", "live_chain", "live_address"),
+    [
+        ("bnb:usdt", "bnb", "0x" + "b2" * 20),
+        ("solana:usdt", "solana", "So11111111111111111111111111111111111111112"),
+    ],
+)
+async def test_usdt_link_session_skips_a_newer_retired_rail_payout(
+    pay: PayHarness,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    live_rail: str,
+    live_chain: str,
+    live_address: str,
+) -> None:
+    merchant_id, auth = await _merchant(pay, sessionmaker, f"v2-live-rail-{live_chain}")
+    now = datetime.now(UTC)
+    await _seed_settlement(
+        maker=sessionmaker,
+        merchant_id=merchant_id,
+        rail=live_rail,
+        payout_address=live_address,
+        created_at=now - timedelta(days=2),
+    )
+    # A newer settlement on the retired TRON rail must not be picked for a new checkout.
+    await _seed_settlement(
+        maker=sessionmaker,
+        merchant_id=merchant_id,
+        rail="tron:usdt",
+        payout_address="TN3W4H6rK2ce4vX9YnFQHwKENnHjoxb3m9",
+        created_at=now - timedelta(days=1),
+    )
+    link = await _link(pay, auth, settlement_asset="USDT")
+    opened = await pay.client.post(
+        f"/v1/pay/links/public/{link['slug']}/sessions", json={"buyer_refund_address": OTHER_ADDRESS}
+    )
+    assert opened.status_code == 201, opened.text
+    data = opened.json()
+    assert data["settlement_asset"] == "USDT"
+    assert data["settlement_chain"] == live_chain
+    assert data["settlement_address"].lower() == live_address.lower()
+
+
+async def test_usdt_link_with_only_retired_rail_payouts_is_refused(
+    pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    merchant_id, auth = await _merchant(pay, sessionmaker, "v2-retired-rail-only")
+    await _seed_settlement(
+        maker=sessionmaker,
+        merchant_id=merchant_id,
+        rail="tron:usdt",
+        payout_address="TN3W4H6rK2ce4vX9YnFQHwKENnHjoxb3m9",
+        created_at=datetime.now(UTC) - timedelta(days=1),
+    )
+    link = await _link(pay, auth, settlement_asset="USDT")
+    opened = await pay.client.post(
+        f"/v1/pay/links/public/{link['slug']}/sessions", json={"buyer_refund_address": OTHER_ADDRESS}
+    )
+    assert (opened.status_code, opened.json()["error"]) == (409, "stablecoin_payout_address_unavailable")
+
+
+async def test_extreme_expires_at_offset_is_422_not_500(
+    pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    _, auth = await _merchant(pay, sessionmaker, "v2-extreme-expiry")
+    created = await pay.client.post(
+        "/v1/pay/links",
+        json={"title": "Coffee", "fiat_amount": "4.50", "expires_at": "9999-12-31T23:59:59-23:59"},
+        headers=auth,
+    )
+    assert (created.status_code, created.json()["error"]) == (422, "invalid_expires_at"), created.text
+    link = await _link(pay, auth)
+    patched = await pay.client.patch(
+        f"/v1/pay/links/{link['id']}", json={"expires_at": "9999-12-31T23:59:59-23:59"}, headers=auth
+    )
+    assert (patched.status_code, patched.json()["error"]) == (422, "invalid_expires_at"), patched.text
