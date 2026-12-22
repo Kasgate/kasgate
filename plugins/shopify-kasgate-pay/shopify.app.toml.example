@@ -1,0 +1,20 @@
+# Example Shopify app configuration for the KasGate Pay offsite payments app.
+# Copy to shopify.app.toml and replace the placeholder values. Never commit secrets.
+
+name = "KasGate Pay"
+client_id = "YOUR_SHOPIFY_API_KEY"
+application_url = "https://your-app-host.example.com"
+embedded = false
+
+[access_scopes]
+scopes = "write_payment_sessions,write_payment_gateways"
+
+[auth]
+redirect_urls = ["https://your-app-host.example.com/auth/callback"]
+
+[webhooks]
+api_version = "2026-10"
+
+[[webhooks.subscriptions]]
+compliance_topics = ["customers/data_request", "customers/redact", "shop/redact"]
+uri = "https://your-app-host.example.com/webhooks/shopify/compliance"
