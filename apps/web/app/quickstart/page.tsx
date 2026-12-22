@@ -241,6 +241,10 @@ export default function QuickstartPage() {
               Send a small amount of KAS from your KasWare wallet (or an exchange) to the <Code>kaspa:</Code> address printed above. Each paid call spends the
               endpoint&apos;s price plus a small network fee. Start with small amounts.
             </p>
+            <p>
+              Fund fresh buyer or test wallets with at least 1 KAS, so the change left after a 0.60 KAS call stays above Kaspa&apos;s
+              0.30 KAS storage-mass floor. Funding with barely ~0.65 KAS can fail with <Code>DustChangeError</Code>.
+            </p>
           </Step>
           ) : (
           <Step n={3} title="Get test KAS from the on-site faucet">
