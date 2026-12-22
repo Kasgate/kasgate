@@ -7,7 +7,9 @@ export const metadata: Metadata = pageMetadata({ title: "Docs", socialTitle: "Ka
   description: IS_TESTNET ? "KasGate how-to guides for sellers and buyers on Kaspa testnet-10." : "KasGate how-to guides for sellers and buyers on Kaspa mainnet.", path: "/docs" });
 
 const GUIDES: { href: string; title: string; body: string }[] = [
-  { href: "/docs/pay", title: "KasGate Pay (new)", body: "Add a one-line KAS checkout to any page: price detection, Direct KAS, USDC on Base, USDT on Base, USDT on BNB, and USDT on Solana live for Mainnet Beta and signed receipts, in 60 seconds." },
+  { href: "/docs/pay", title: "KasGate Pay", body: "Accept payments with Pay Links, In-Person POS, the one-line HTML embed (auto.js), WooCommerce, and Shopify. Get paid in Direct KAS, USDC, or USDT across supported chains, with automatic on-chain confirmation and BIP-340 signed receipts." },
+  { href: "/docs/woocommerce", title: "KasGate Pay for WooCommerce", body: "Step by step setup for store owners: install the plugin, connect your merchant API key and webhook, choose KAS, USDC, or USDT payouts, and test an order." },
+  { href: "/docs/shopify", title: "KasGate Pay for Shopify", body: "Step by step setup for store owners: connect KasGate Pay as an offsite payment method, set up checkout branding, confirm orders through webhooks, and test on a development store." },
   { href: "/quickstart", title: "Quickstart", body: "Sell a paid API, or call one from Python or JavaScript and pay in KAS." },
   { href: "/docs/any-language", title: "Any language via HTTP 402", body: "Call paid endpoints from cURL, Python, JS/TS, Go, Rust, C#, Java, PHP or Ruby with plain HTTP, plus OpenAPI 3.1 downloads for codegen." },
   { href: "/docs/channels", title: "Payment channels", body: "Pay for many calls with a single on-chain deposit, then close when you choose." },

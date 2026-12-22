@@ -59,8 +59,8 @@ test("/pay sandbox and docs rail table render coming-soon rails disabled with a 
   assert.match(docs, /RAIL_PICKER_RAILS\.map/);
   assert.match(docs, /Coming soon<\/span>/);
   assert.match(docs, /Live<\/span>/);
-  assert.match(docs, /MAINNET_BETA_RAILS_TEXT/);
-  assert.match(src("app/docs/page.tsx"), /Direct KAS, USDC on Base, USDT on Base, USDT on BNB, and USDT on Solana live for Mainnet Beta/);
+  assert.match(docs, /Direct KAS, USDC on Base, USDT on Base, USDT on BNB, and USDT on Solana are live\./);
+  assert.match(src("app/docs/page.tsx"), /Get paid in Direct KAS, USDC, or USDT across supported chains/);
   assert.ok(!src("app/docs/page.tsx").includes("six settlement rails"));
 });
 
@@ -236,7 +236,7 @@ test("homepage and nav use the approved layout copy", () => {
   const home = src("app/page.tsx");
   assert.ok(home.includes("Try it now — no wallet →") && home.includes("Monetize an API"));
   assert.ok(home.includes("min-h-[44px] w-full") && home.includes("sm:w-auto"));
-  for (const s of ["GateKeeper / 402", "LIVE", "COMING SOON", "Try demo →", "View specs →", "1.5% <span", "(coming soon)</span>"]) assert.ok(home.includes(s), s);
+  for (const s of ["GateKeeper / 402", "LIVE", "COMING SOON", "Explore GateKeeper →", "Explore KasGate Pay →", "View specs →", "1.5% <span", "(coming soon)</span>"]) assert.ok(home.includes(s), s);
   assert.ok(home.includes("0.2 KAS min fee output · 0.41 KAS min vault close · L1 network fees at cost · Stablecoin swap spreads itemized separately."));
   assert.ok(home.includes("Non-Custodial Payments &amp; Pay-Per-Call APIs for Kaspa") && home.includes("Instant Payment Rails on Kaspa"));
   assert.ok(!home.includes("1:1 stablecoin settlement on Kaspa L1"), "Pay card must not claim L1 stablecoin settlement");
