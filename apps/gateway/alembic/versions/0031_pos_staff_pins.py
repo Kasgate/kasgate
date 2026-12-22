@@ -23,6 +23,7 @@ def upgrade() -> None:
         sa.Column("merchant_id", sa.UUID(), nullable=False),
         sa.Column("label", sa.String(length=80), nullable=False),
         sa.Column("pin_hash", sa.String(length=256), nullable=False),
+        sa.Column("pin_lookup_hash", sa.String(length=64), nullable=False),
         sa.Column("is_active", sa.Boolean(), server_default="true", nullable=False),
         sa.Column("last_used_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.text("now()"), nullable=False),
@@ -35,9 +36,17 @@ def upgrade() -> None:
     )
     op.create_index(op.f("ix_pos_staff_pins_merchant_id"), "pos_staff_pins", ["merchant_id"])
     op.create_index("ix_pos_staff_pins_merchant_active", "pos_staff_pins", ["merchant_id", "is_active"])
+    op.create_index(
+        "uq_pos_staff_pins_merchant_lookup_active",
+        "pos_staff_pins",
+        ["merchant_id", "pin_lookup_hash"],
+        unique=True,
+        postgresql_where=sa.text("is_active"),
+    )
 
 
 def downgrade() -> None:
+    op.drop_index("uq_pos_staff_pins_merchant_lookup_active", table_name="pos_staff_pins")
     op.drop_index("ix_pos_staff_pins_merchant_active", table_name="pos_staff_pins")
     op.drop_index(op.f("ix_pos_staff_pins_merchant_id"), table_name="pos_staff_pins")
     op.drop_table("pos_staff_pins")

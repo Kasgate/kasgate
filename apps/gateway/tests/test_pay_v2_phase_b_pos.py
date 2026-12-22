@@ -2,17 +2,20 @@
 
 # ruff: noqa: F811  (the pay fixture is imported from test_pay_checkout)
 
+import asyncio
+import hashlib
 import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
 import pytest
-from sqlalchemy import update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app import pos_routes
 from app.models import Merchant, PayOrder, PosStaffPin, StablecoinSettlement
-from app.pos_routes import POS_PIN_MAX_ACTIVE, POS_UNLOCK_MAX_FAILS, hash_pos_pin
+from app.pos_routes import POS_PIN_MAX_ACTIVE, POS_UNLOCK_MAX_FAILS, hash_pos_pin, verify_pos_pin
 from tests.conftest import MERCHANT_ADDRESS, OTHER_ADDRESS, bearer, seed_endpoint
 from tests.test_pay_checkout import PayHarness, pay  # noqa: F401
 
@@ -123,7 +126,15 @@ async def test_pin_active_cap_enforced(pay: PayHarness, sessionmaker: async_sess
     async with sessionmaker() as db:
         dummy_hash = hash_pos_pin("84920")
         for i in range(POS_PIN_MAX_ACTIVE):
-            db.add(PosStaffPin(merchant_id=uuid.UUID(mid), label=f"Staff {i}", pin_hash=dummy_hash, is_active=True))
+            db.add(
+                PosStaffPin(
+                    merchant_id=uuid.UUID(mid),
+                    label=f"Staff {i}",
+                    pin_hash=dummy_hash,
+                    pin_lookup_hash=f"{i:064x}",
+                    is_active=True,
+                )
+            )
         await db.commit()
 
     over = await pay.client.post("/v1/pos/pins", json={"label": "Overflow", "pin": "7391"}, headers=auth)
@@ -515,3 +526,147 @@ async def test_inactive_merchant_cannot_use_existing_pos_token(
     assert res.status_code == 401
     unlock = await pay.client.post("/v1/pos/unlock", json={"merchant_id": mid, "pin": "6392"})
     assert unlock.status_code == 401
+
+
+# ---------------------------------------------------------------- Round 1 review fixes
+
+
+async def test_unlock_rate_limit_is_atomic_under_concurrency(
+    pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    mid, auth = await _merchant(sessionmaker, "pos-rl-race")
+    await _create_pin(pay, auth, label="Counter", pin="9274")
+    responses = await asyncio.gather(
+        *(pay.client.post("/v1/pos/unlock", json={"merchant_id": mid, "pin": "1948"}) for _ in range(20))
+    )
+    codes = [r.status_code for r in responses]
+    assert codes.count(401) <= POS_UNLOCK_MAX_FAILS, codes
+    assert codes.count(401) + codes.count(429) == 20, codes
+    assert codes.count(429) >= 15, codes
+    for r in responses:
+        if r.status_code == 429:
+            assert r.json()["error"] == "rate_limited"
+            assert int(r.headers["retry-after"]) >= 1
+
+
+async def test_unlock_success_clears_the_attempt_counter(
+    pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    mid, auth = await _merchant(sessionmaker, "pos-rl-reset")
+    await _create_pin(pay, auth, label="Counter", pin="9274")
+    for _ in range(POS_UNLOCK_MAX_FAILS):
+        assert (await pay.client.post("/v1/pos/unlock", json={"merchant_id": mid, "pin": "1948"})).status_code == 401
+    assert (await pay.client.post("/v1/pos/unlock", json={"merchant_id": mid, "pin": "9274"})).status_code == 429
+    await pay.redis.delete(pos_routes._unlock_fail_key("127.0.0.1", mid))
+    for key in [k async for k in pay.redis.scan_iter(match="kasgate:pos:unlock:fail:*")]:
+        await pay.redis.delete(key)
+    for _ in range(POS_UNLOCK_MAX_FAILS - 1):
+        assert (await pay.client.post("/v1/pos/unlock", json={"merchant_id": mid, "pin": "1948"})).status_code == 401
+    assert (await pay.client.post("/v1/pos/unlock", json={"merchant_id": mid, "pin": "9274"})).status_code == 200
+    for _ in range(POS_UNLOCK_MAX_FAILS):
+        assert (await pay.client.post("/v1/pos/unlock", json={"merchant_id": mid, "pin": "1948"})).status_code == 401
+
+
+async def test_unlock_fails_closed_when_redis_is_unavailable(
+    pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from redis.exceptions import ConnectionError as RedisConnectionError
+
+    mid, auth = await _merchant(sessionmaker, "pos-rl-down")
+    await _create_pin(pay, auth, label="Counter", pin="9274")
+
+    async def broken(*_args: Any, **_kwargs: Any) -> Any:
+        raise RedisConnectionError("redis down")
+
+    monkeypatch.setattr(pay.redis, "eval", broken)
+    monkeypatch.setattr(pos_routes, "reserve_unlock_attempt", broken)
+    res = await pay.client.post("/v1/pos/unlock", json={"merchant_id": mid, "pin": "9274"})
+    assert res.status_code == 503, res.text
+    assert res.json()["error"] == "service_unavailable"
+
+
+async def test_unlock_runs_exactly_one_scrypt(
+    pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mid, auth = await _merchant(sessionmaker, "pos-one-scrypt")
+    pins = ["7391", "8462", "9274", "6183", "5293", "4826", "3951", "6392", "7482", "3859"]
+    for i, pin in enumerate(pins):
+        await _create_pin(pay, auth, label=f"Staff {i}", pin=pin)
+
+    real = hashlib.scrypt
+    calls = {"n": 0}
+
+    def counting(*args: Any, **kwargs: Any) -> bytes:
+        calls["n"] += 1
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(hashlib, "scrypt", counting)
+
+    async def unlock(merchant_id: str, pin: str) -> int:
+        calls["n"] = 0
+        response = await pay.client.post("/v1/pos/unlock", json={"merchant_id": merchant_id, "pin": pin})
+        assert calls["n"] == 1, (merchant_id, pin, calls["n"])
+        return int(response.status_code)
+
+    assert await unlock(mid, "3859") == 200
+    assert await unlock(mid, "1948") == 401
+    assert await unlock(str(uuid.uuid4()), "3859") == 401
+    assert await unlock("not-a-uuid", "3859") == 401
+
+
+async def test_concurrent_duplicate_pin_creation_is_409_and_deactivation_frees_the_pin(
+    pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    mid, auth = await _merchant(sessionmaker, "pos-dup-race")
+    results = await asyncio.gather(
+        *(
+            pay.client.post("/v1/pos/pins", json={"label": f"Counter {i}", "pin": "7391"}, headers=auth)
+            for i in range(6)
+        )
+    )
+    codes = sorted(r.status_code for r in results)
+    assert codes.count(201) == 1, [(r.status_code, r.text) for r in results]
+    assert codes.count(409) == 5, codes
+    for r in results:
+        if r.status_code == 409:
+            assert r.json()["error"] == "pos_pin_already_exists"
+    created = next(r.json() for r in results if r.status_code == 201)
+    async with sessionmaker() as db:
+        active = (
+            await db.execute(
+                select(func.count())
+                .select_from(PosStaffPin)
+                .where(PosStaffPin.merchant_id == uuid.UUID(mid), PosStaffPin.is_active.is_(True))
+            )
+        ).scalar_one()
+    assert active == 1
+
+    deleted = await pay.client.delete(f"/v1/pos/pins/{created['id']}", headers=auth)
+    assert deleted.status_code == 200
+    again = await pay.client.post("/v1/pos/pins", json={"label": "Counter again", "pin": "7391"}, headers=auth)
+    assert again.status_code == 201, again.text
+    assert (await _unlock(pay, mid, "7391"))["pos_token"].startswith("kgpos_")
+
+
+@pytest.mark.parametrize("value", [True, False])
+async def test_pos_charge_rejects_boolean_fiat_amount(
+    pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession], value: bool
+) -> None:
+    mid, auth = await _merchant(sessionmaker, f"pos-bool-{int(value)}")
+    await _create_pin(pay, auth, label="Counter", pin="5293")
+    tok = (await _unlock(pay, mid, "5293"))["pos_token"]
+    res = await pay.client.post("/v1/pos/charges", json={"fiat_amount": value}, headers=bearer(tok))
+    assert res.status_code == 422, res.text
+
+
+def test_verify_pos_pin_rejects_out_of_bounds_scrypt_parameters() -> None:
+    stored = hash_pos_pin("7391")
+    assert verify_pos_pin("7391", stored) is True
+    parts = stored.split("$")
+    for idx, bad in ((1, "32768"), (1, "1024"), (2, "16"), (3, "2")):
+        altered = list(parts)
+        altered[idx] = bad
+        assert verify_pos_pin("7391", "$".join(altered)) is False, (idx, bad)
+    short_salt = list(parts)
+    short_salt[4] = parts[4][:16]
+    assert verify_pos_pin("7391", "$".join(short_salt)) is False

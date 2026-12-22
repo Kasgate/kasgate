@@ -34,14 +34,15 @@ from typing import Annotated, Any, Final, cast
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from redis.asyncio import Redis
-from redis.exceptions import RedisError, WatchError
-from sqlalchemy import select
-from sqlalchemy.exc import SQLAlchemyError
+from redis.exceptions import RedisError, ResponseError, WatchError
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from app.config import get_settings
 from app.deps import get_redis, get_sessionmaker
 from app.models import Merchant, PayOrder, PosStaffPin
 from app.pay_checkout import (
@@ -85,6 +86,7 @@ _SCRYPT_N: Final = 16384
 _SCRYPT_R: Final = 8
 _SCRYPT_P: Final = 1
 _SCRYPT_DKLEN: Final = 32
+_SCRYPT_SALT_BYTES: Final = 16
 _SCRYPT_MAXMEM: Final = 32 * 1024 * 1024
 
 _PIN_DIGITS_RE: Final = re.compile(r"^[0-9]{4,8}$")
@@ -173,6 +175,18 @@ def hash_pos_pin(pin: str) -> str:
 _DUMMY_PIN_HASH: Final = hash_pos_pin("73915")
 
 
+def pos_pin_lookup_hash(merchant_id: uuid.UUID | str, pin: str) -> str:
+    """Hex HMAC-SHA256 of the merchant-scoped PIN, keyed by the gateway server secret (ENCRYPTION_KEY).
+
+    A deterministic keyed lookup lets unlock find the one candidate PIN with a single indexed query and verify it
+    with exactly one scrypt, independent of how many PINs the merchant has. The key never leaves the server, so the
+    stored value does not reveal the PIN to anyone holding only the database.
+    """
+    key = get_settings().encryption_key.encode("utf-8")
+    message = f"pos-pin:{merchant_id}:{pin}".encode()
+    return hmac.new(key, message, hashlib.sha256).hexdigest()
+
+
 def verify_pos_pin(pin: str, pin_hash: str) -> bool:
     """Constant-time scrypt PIN verification."""
     parts = pin_hash.split("$")
@@ -184,7 +198,11 @@ def verify_pos_pin(pin: str, pin_hash: str) -> bool:
         expected = bytes.fromhex(parts[5])
     except ValueError:
         return False
-    if n < 1024 or r < 1 or p < 1 or not expected:
+    # Only hashes produced by hash_pos_pin are accepted: exact scrypt parameters and sizes, so a stored hash with
+    # inflated parameters can never turn verification into a memory/CPU sink.
+    if (n, r, p) != (_SCRYPT_N, _SCRYPT_R, _SCRYPT_P):
+        return False
+    if len(salt) != _SCRYPT_SALT_BYTES or len(expected) != _SCRYPT_DKLEN:
         return False
     derived = hashlib.scrypt(
         pin.encode("utf-8"),
@@ -221,6 +239,14 @@ def _validate_pin(raw: str) -> str:
     return raw
 
 
+def _pin_exists() -> PayApiError:
+    return PayApiError(
+        409,
+        "pos_pin_already_exists",
+        "an active staff PIN with those digits already exists for this merchant",
+    )
+
+
 def _pin_payload(pin: PosStaffPin) -> dict[str, Any]:
     return {
         "id": str(pin.id),
@@ -248,6 +274,48 @@ def pos_pin_index_key(pin_id: uuid.UUID | str) -> str:
 
 def _unlock_fail_key(ip: str, merchant_id: str) -> str:
     return f"{POS_UNLOCK_FAIL_PREFIX}{ip}:{merchant_id.strip().lower()}"
+
+
+# Atomically count this unlock attempt in the (ip, merchant_id) window and report (count, ttl seconds).
+_RESERVE_UNLOCK_LUA: Final = """
+local count = redis.call('INCR', KEYS[1])
+local ttl = redis.call('TTL', KEYS[1])
+if count == 1 or ttl < 0 then
+  redis.call('EXPIRE', KEYS[1], ARGV[1])
+  ttl = tonumber(ARGV[1])
+end
+return {count, ttl}
+"""
+
+
+async def reserve_unlock_attempt(redis: Redis, key: str) -> tuple[int, int]:
+    """Reserve one unlock attempt BEFORE the PIN is checked; return (attempts in window, seconds until reset).
+
+    Lua on real Redis; where scripting is unavailable (for example fakeredis without Lua support) an equivalent
+    WATCHed MULTI/EXEC keeps the reservation atomic, so concurrent requests can never all pass a stale count.
+    """
+    try:
+        result = await cast("Any", redis.eval(_RESERVE_UNLOCK_LUA, 1, key, str(POS_UNLOCK_WINDOW_SECONDS)))
+        return int(result[0]), int(result[1])
+    except ResponseError:
+        pass
+    async with redis.pipeline(transaction=True) as pipe:
+        for _ in range(POS_REVOKE_ATTEMPTS * 4):
+            try:
+                await pipe.watch(key)
+                raw = await pipe.get(key)
+                ttl = int(await pipe.ttl(key))
+                count = (int(_text(raw)) if raw is not None else 0) + 1
+                reset = raw is None or ttl < 0
+                pipe.multi()  # type: ignore[no-untyped-call]
+                pipe.incr(key)
+                if reset:
+                    pipe.expire(key, POS_UNLOCK_WINDOW_SECONDS)
+                await pipe.execute()
+            except WatchError:
+                continue
+            return count, POS_UNLOCK_WINDOW_SECONDS if reset else ttl
+    raise RedisError("could not reserve a POS unlock attempt: the counter kept changing")
 
 
 async def issue_pos_token(
@@ -437,6 +505,14 @@ class CreatePosChargeRequest(BaseModel):
     item_label: str | None = None
     buyer_refund_address: str | None = None
 
+    @field_validator("fiat_amount", mode="before")
+    @classmethod
+    def _reject_bool_amount(cls, value: object) -> object:
+        # JSON true/false must not be coerced to 1/0 (a $1.00 / $0.00 charge).
+        if isinstance(value, bool):
+            raise ValueError("fiat_amount must be a number or decimal string, not a boolean")
+        return value
+
 
 def _parse_fiat_amount(raw: str | int | float | Decimal) -> Decimal:
     if isinstance(raw, bool):
@@ -487,42 +563,57 @@ async def create_pos_pin(
         body = await _parse_body(request, CreatePosPinRequest)
         label = _validate_label(body.label)
         pin = _validate_pin(body.pin)
-        async with maker() as db:
-            active_pins = (
-                (
+        lookup = pos_pin_lookup_hash(merchant.id, pin)
+        try:
+            async with maker() as db:
+                active_count = (
                     await db.execute(
-                        select(PosStaffPin).where(
+                        select(func.count())
+                        .select_from(PosStaffPin)
+                        .where(
                             PosStaffPin.merchant_id == merchant.id,
                             PosStaffPin.is_active.is_(True),
                         )
                     )
-                )
-                .scalars()
-                .all()
-            )
-            if len(active_pins) >= POS_PIN_MAX_ACTIVE:
-                raise PayApiError(
-                    409,
-                    "pos_pin_limit_reached",
-                    f"merchant has reached the maximum of {POS_PIN_MAX_ACTIVE} active POS staff PINs",
-                )
-            for existing in active_pins:
-                if verify_pos_pin(pin, existing.pin_hash):
+                ).scalar_one()
+                if active_count >= POS_PIN_MAX_ACTIVE:
                     raise PayApiError(
                         409,
-                        "pos_pin_already_exists",
-                        "an active staff PIN with those digits already exists for this merchant",
+                        "pos_pin_limit_reached",
+                        f"merchant has reached the maximum of {POS_PIN_MAX_ACTIVE} active POS staff PINs",
                     )
-            row = PosStaffPin(
-                merchant_id=merchant.id,
-                label=label,
-                pin_hash=hash_pos_pin(pin),
-                is_active=True,
-            )
-            db.add(row)
-            await db.commit()
-            await db.refresh(row)
-            return _json(_pin_payload(row), status_code=201)
+                duplicate = (
+                    await db.execute(
+                        select(PosStaffPin.id).where(
+                            PosStaffPin.merchant_id == merchant.id,
+                            PosStaffPin.pin_lookup_hash == lookup,
+                            PosStaffPin.is_active.is_(True),
+                        )
+                    )
+                ).first()
+                if duplicate is not None:
+                    raise _pin_exists()
+                row = PosStaffPin(
+                    merchant_id=merchant.id,
+                    label=label,
+                    pin_hash=hash_pos_pin(pin),
+                    pin_lookup_hash=lookup,
+                    is_active=True,
+                )
+                db.add(row)
+                try:
+                    await db.commit()
+                except IntegrityError:
+                    # The partial unique index (merchant_id, pin_lookup_hash) WHERE is_active caught a concurrent
+                    # duplicate that the pre-check could not see.
+                    await db.rollback()
+                    raise _pin_exists() from None
+                await db.refresh(row)
+                return _json(_pin_payload(row), status_code=201)
+        except PayApiError:
+            raise
+        except (SQLAlchemyError, OSError):
+            return PayApiError(503, "service_unavailable", "POS PIN service unavailable; retry").response()
     except PayApiError as exc:
         return exc.response()
     except (SQLAlchemyError, OSError):
@@ -597,21 +688,22 @@ async def unlock_pos(
         body = await _parse_body(request, UnlockPosRequest)
         ip = client_ip(request)
         fail_key = _unlock_fail_key(ip, body.merchant_id)
+        # Every attempt is reserved atomically before any PIN work; the 6th and later attempts in the window are
+        # refused without touching the database. A Redis failure here fails closed (503).
         try:
-            current_fails = await redis.get(fail_key)
-            if current_fails is not None and int(_text(current_fails)) >= POS_UNLOCK_MAX_FAILS:
-                ttl = await redis.ttl(fail_key)
-                retry_after = str(max(1, int(ttl) if ttl and ttl > 0 else POS_UNLOCK_WINDOW_SECONDS))
-                return _json(
-                    {
-                        "error": "rate_limited",
-                        "message": "too many failed POS unlock attempts; try again later",
-                    },
-                    status_code=429,
-                    headers={"Retry-After": retry_after},
-                )
-        except RedisError:
+            attempts, ttl = await reserve_unlock_attempt(redis, fail_key)
+        except (RedisError, OSError, ValueError):
             return PayApiError(503, "service_unavailable", "POS unlock unavailable; retry").response()
+        if attempts > POS_UNLOCK_MAX_FAILS:
+            retry_after = str(max(1, ttl if ttl > 0 else POS_UNLOCK_WINDOW_SECONDS))
+            return _json(
+                {
+                    "error": "rate_limited",
+                    "message": "too many failed POS unlock attempts; try again later",
+                },
+                status_code=429,
+                headers={"Retry-After": retry_after},
+            )
 
         merchant_uuid = _parse_uuid(body.merchant_id.strip())
         matched_pin: PosStaffPin | None = None
@@ -621,36 +713,26 @@ async def unlock_pos(
         async with maker() as db:
             if merchant_uuid is not None:
                 merchant = await db.get(Merchant, merchant_uuid)
+            candidate: PosStaffPin | None = None
             if merchant is not None and merchant.is_active:
-                active_pins = (
-                    (
-                        await db.execute(
-                            select(PosStaffPin).where(
-                                PosStaffPin.merchant_id == merchant.id,
-                                PosStaffPin.is_active.is_(True),
-                            )
+                # The partial unique index guarantees at most one active row for (merchant_id, pin_lookup_hash).
+                candidate = (
+                    await db.execute(
+                        select(PosStaffPin).where(
+                            PosStaffPin.merchant_id == merchant.id,
+                            PosStaffPin.pin_lookup_hash == pos_pin_lookup_hash(merchant.id, body.pin),
+                            PosStaffPin.is_active.is_(True),
                         )
                     )
-                    .scalars()
-                    .all()
-                )
-                if not active_pins:
-                    verify_pos_pin(body.pin, _DUMMY_PIN_HASH)
-                else:
-                    # Check every active PIN without early break to keep verification timing uniform.
-                    for candidate in active_pins:
-                        if verify_pos_pin(body.pin, candidate.pin_hash):
-                            matched_pin = candidate
+                ).scalar_one_or_none()
+            # Exactly one scrypt per unlock, whether the merchant is unknown/inactive, the PIN is wrong, or it matches.
+            if candidate is not None:
+                if verify_pos_pin(body.pin, candidate.pin_hash):
+                    matched_pin = candidate
             else:
                 verify_pos_pin(body.pin, _DUMMY_PIN_HASH)
 
             if merchant is None or not merchant.is_active or matched_pin is None:
-                try:
-                    fails = await redis.incr(fail_key)
-                    if fails == 1 or (await redis.ttl(fail_key)) < 0:
-                        await redis.expire(fail_key, POS_UNLOCK_WINDOW_SECONDS)
-                except RedisError:
-                    logger.warning("could not update POS unlock failure counter")
                 return PayApiError(401, "invalid_pos_credentials", "invalid merchant or staff PIN").response()
 
             matched_pin.last_used_at = _now()
