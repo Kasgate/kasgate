@@ -83,8 +83,8 @@ test("M1: per-IP sliding-window rate limit returns 429 with Retry-After", async 
     const limited = await postStart(srv.base, startPayload());
     assert.equal(limited.status, 429);
     assert.ok(Number(limited.headers.get("retry-after")) >= 1);
-    // Unauthenticated floods are limited too.
-    assert.equal((await postStart(srv.base, startPayload(), SHOP, { "X-KasGate-Start-Secret": "nope" })).status, 429);
+    // Bad-secret requests use their own failure bucket and do not consume this budget.
+    assert.equal((await postStart(srv.base, startPayload(), SHOP, { "X-KasGate-Start-Secret": "nope" })).status, 401);
     clock.now += 61_000;
     assert.equal((await postStart(srv.base, startPayload())).status, 200);
   } finally {

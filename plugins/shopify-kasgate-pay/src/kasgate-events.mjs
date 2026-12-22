@@ -14,7 +14,7 @@ const FINAL_TYPES = ["payment.confirmed", "settlement.completed", "pay.kas_confi
  * Legacy pay.kas_confirmed fires when the buyer's KAS is detected on a stablecoin checkout, while the stablecoin
  * payout is still pending, so it only resolves strictly native KAS payments.
  */
-export function eventResolvesPayment(type, data, settlementAsset = "KAS") {
+export function eventResolvesPayment(type, data, settlementAsset) {
   if (["payment.confirmed", "settlement.completed", "pay.stablecoin_settled", "pay.reconciled"].includes(type)) return true;
   if (type !== "pay.kas_confirmed") return false;
   const block = data.stablecoin_settlement;
@@ -85,7 +85,7 @@ export async function applyKasgateEvent({ event, config, store, shopify, log = (
 
     const closed = record.status === "held";
 
-    if (type === "payment.detected" || (type === "pay.kas_confirmed" && !eventResolvesPayment(type, data, record.settlement_asset))) {
+    if (type === "payment.detected" || (type === "pay.kas_confirmed" && !eventResolvesPayment(type, data, record.settlement_asset ?? config.settlementAsset))) {
       if (closed) return done("ignored_held");
       if (record.status === "pending" || record.status === "resolve_failed") return done("already_pending");
       const pendingExpiresAt = new Date(now() + config.pendingHours * 3600 * 1000).toISOString();
@@ -99,7 +99,7 @@ export async function applyKasgateEvent({ event, config, store, shopify, log = (
       return done("pending");
     }
 
-    if (eventResolvesPayment(type, data, record.settlement_asset)) {
+    if (eventResolvesPayment(type, data, record.settlement_asset ?? config.settlementAsset)) {
       if (closed) return done("ignored_held");
       if (data.demo === true && config.network === "kaspa:mainnet") return done("ignored_demo_on_mainnet");
       if (typeof data.status === "string" && ["failed", "refunded", "expired"].includes(data.status)) return done("ignored_status");

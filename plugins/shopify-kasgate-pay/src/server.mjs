@@ -100,6 +100,15 @@ export function createBridgeServer({ config, store, kasgate, shopify, log = () =
       global: config.startRateLimitGlobal ?? 300,
       windowSeconds: config.startRateLimitWindowSeconds ?? 60,
     });
+  // Separate budget for failed start authentication, so forged bad-secret traffic can never exhaust
+  // the legitimate (authenticated) start budget.
+  const authFailureLimiter =
+    rateLimiter?.authFailures ||
+    new StartRateLimiter({
+      perIp: config.startRateLimitPerIp ?? 30,
+      global: (config.startRateLimitGlobal ?? 300) * 2,
+      windowSeconds: config.startRateLimitWindowSeconds ?? 60,
+    });
   const complianceSeen = new Map(); // webhook id -> expiry (ms)
 
   function complianceDuplicate(id, t) {
@@ -125,13 +134,19 @@ export function createBridgeServer({ config, store, kasgate, shopify, log = () =
   }
 
   async function handleStart(req, res) {
-    const limited = limiter.take(clientIp(req, config.trustProxy), now());
+    const ip = clientIp(req, config.trustProxy);
+    // Authenticate before touching the legitimate start budget.
+    const auth = checkStartAuth(config, req.headers);
+    if (auth === "not_configured") return send(res, 503, { error: "start_auth_not_configured" });
+    if (auth === "unauthorized") {
+      const failed = authFailureLimiter.take(ip, now());
+      if (!failed.allowed) return send(res, 429, { error: "rate_limited" }, { "Retry-After": String(failed.retryAfter) });
+      return send(res, 401, { error: "unauthorized" });
+    }
+    const limited = limiter.take(ip, now());
     if (!limited.allowed) {
       return send(res, 429, { error: "rate_limited" }, { "Retry-After": String(limited.retryAfter) });
     }
-    const auth = checkStartAuth(config, req.headers);
-    if (auth === "not_configured") return send(res, 503, { error: "start_auth_not_configured" });
-    if (auth === "unauthorized") return send(res, 401, { error: "unauthorized" });
     if (!config.shopifyTokens || config.shopifyTokens.size === 0) return send(res, 503, { error: "no_shops_configured" });
     if (config.missing.includes("KASGATE_API_KEY")) return send(res, 503, { error: "kasgate_not_configured" });
     const raw = await body(req, res, START_MAX_BODY);

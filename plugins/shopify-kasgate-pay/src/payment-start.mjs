@@ -95,17 +95,22 @@ export async function startPayment({ headers, body, config, store, kasgate, now 
   const begunAt = now();
   return store.withLock(`start:${s.payment_session_id}`, async () => {
     let existing = await store.getSession(s.payment_session_id);
-    if (existing && (await store.isStale(existing, begunAt))) {
+    // Only an unpaid "started" record may be pruned/replaced on retry. Closed or in-review records
+    // (resolved, rejected, held, resolve_failed) are never deleted or reopened, whatever their age.
+    if (existing && existing.status === "started" && (await store.isStale(existing, begunAt))) {
       // Past the retention TTL: drop the stale correlation so the id cannot be squatted forever.
       await store.deleteSession(existing.payment_session_id);
       existing = null;
     }
     if (existing) {
+      // Closed / held records are refused before any other comparison.
+      if (["resolved", "rejected", "held", "resolve_failed"].includes(existing.status)) {
+        return { status: 409, body: { error: "payment_session_closed" } };
+      }
       // Shopify retries identical requests with the same id. Only resume when the correlation still matches.
       if (existing.shop !== s.shop || existing.expected_amount_cents !== s.cents.toString() || existing.currency !== s.currency) {
         return { status: 409, body: { error: "payment_session_conflict" } };
       }
-      if (["resolved", "rejected"].includes(existing.status)) return { status: 409, body: { error: "payment_session_closed" } };
       return { status: 200, body: { redirect_url: checkoutRedirect(config.checkoutUrl, existing.slug) } };
     }
 
