@@ -1574,6 +1574,159 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApiError'
+  /v1/pay/offramp:
+    get:
+      tags:
+      - pay
+      operationId: getPayOfframpConfig
+      summary: Read merchant non-custodial off-ramp partner webhook configuration
+      description: Returns the authenticated merchant's off-ramp webhook hook configuration and curated public HTTPS off-ramp partner catalog. Owner authentication only; POS staff tokens receive HTTP 403. Cache-Control no-store.
+      security:
+      - MerchantBearer: []
+      responses:
+        '200':
+          description: Current off-ramp partner hook configuration and partner catalog
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OfframpConfigResponse'
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '403':
+          description: pos_token_forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+    put:
+      tags:
+      - pay
+      operationId: updatePayOfframpConfig
+      summary: Update merchant non-custodial off-ramp partner webhook configuration
+      description: Saves the authenticated merchant's off-ramp partner hook configuration with strict SSRF-safe public HTTPS webhook_url validation and strict payload validation. Owner authentication only; POS staff tokens receive HTTP 403. Cache-Control no-store.
+      security:
+      - MerchantBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OfframpConfigUpdateRequest'
+      responses:
+        '200':
+          description: Saved off-ramp partner hook configuration and partner catalog
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OfframpConfigResponse'
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '403':
+          description: pos_token_forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '422':
+          description: Validation error (invalid URL, unknown field, invalid min_usd, or missing webhook_url when enabled)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+  /v1/pay/offramp/test:
+    post:
+      tags:
+      - pay
+      operationId: testPayOfframpWebhook
+      summary: Send a signed offramp.test webhook to the saved off-ramp URL
+      description: Rate-limited per merchant. Sends an HMAC-SHA256 signed offramp.test envelope (X-KasGate-Signature) through the SSRF-guarded client with redirects disabled and a short timeout. Owner authentication only; POS staff tokens receive HTTP 403. Cache-Control no-store.
+      security:
+      - MerchantBearer: []
+      responses:
+        '200':
+          description: Delivery outcome for the test webhook
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OfframpTestResponse'
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '403':
+          description: pos_token_forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '422':
+          description: No saved off-ramp webhook_url configured
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '429':
+          description: rate_limited
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+  /v1/pay/sessions/{session_id}/onramp:
+    post:
+      tags:
+      - pay
+      operationId: createPaySessionOnramp
+      summary: Generate a non-custodial fiat-to-KAS on-ramp widget URL for a checkout session
+      description: Public, IP rate-limited endpoint. Eligible strictly for single-output native KAS sessions in ready_to_pay state; passes only the merchant's direct destination_address, exact amount_kas, and amount_usd. Returns enabled=false with a machine-readable reason for multi-output/stablecoin sessions, non-payable states, or unconfigured environments. Cache-Control no-store.
+      security: []
+      parameters:
+      - name: session_id
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^pay_[0-9a-f]{32}$
+      responses:
+        '200':
+          description: On-ramp widget URL or disabled status with reason
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaySessionOnrampResponse'
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+        '404':
+          description: session_not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '429':
+          description: rate_limited
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
   /v1/pay/sessions/{session_id}/refresh:
     post:
       tags:
@@ -8873,3 +9026,204 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/PosReceiptItem'
+    PaySessionOnrampResponse:
+      type: object
+      required:
+      - enabled
+      - provider
+      - widget_url
+      - destination_address
+      - amount_kas
+      - amount_usd
+      - expires_at
+      properties:
+        enabled:
+          type: boolean
+        provider:
+          type:
+          - string
+          - 'null'
+        widget_url:
+          type:
+          - string
+          - 'null'
+        destination_address:
+          type:
+          - string
+          - 'null'
+        amount_kas:
+          type:
+          - string
+          - 'null'
+        amount_usd:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
+        reason:
+          type:
+          - string
+          - 'null'
+          enum:
+          - multi_output_not_supported
+          - session_not_payable
+          - onramp_not_configured
+          - null
+    OfframpPartner:
+      type: object
+      required:
+      - id
+      - name
+      - supported_assets
+      - portal_url
+      - url
+      - description
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        supported_assets:
+          type: array
+          items:
+            type: string
+        portal_url:
+          type: string
+          format: uri
+        url:
+          type: string
+          format: uri
+        description:
+          type: string
+    OfframpConfigBlock:
+      type: object
+      required:
+      - enabled
+      - provider
+      - webhook_url
+      - auto_trigger_events
+      - min_usd
+      - partner_portal_url
+      properties:
+        enabled:
+          type: boolean
+        provider:
+          type:
+          - string
+          - 'null'
+        partner_id:
+          type:
+          - string
+          - 'null'
+        webhook_url:
+          type:
+          - string
+          - 'null'
+        auto_trigger_events:
+          type: array
+          items:
+            type: string
+            enum:
+            - payment.confirmed
+            - settlement.completed
+        min_usd:
+          type:
+          - string
+          - 'null'
+        partner_portal_url:
+          type:
+          - string
+          - 'null'
+    OfframpConfigResponse:
+      type: object
+      required:
+      - config
+      - partners
+      properties:
+        enabled:
+          type: boolean
+        provider:
+          type:
+          - string
+          - 'null'
+        partner_id:
+          type:
+          - string
+          - 'null'
+        webhook_url:
+          type:
+          - string
+          - 'null'
+        auto_trigger_events:
+          type: array
+          items:
+            type: string
+            enum:
+            - payment.confirmed
+            - settlement.completed
+        min_usd:
+          type:
+          - string
+          - 'null'
+        partner_portal_url:
+          type:
+          - string
+          - 'null'
+        config:
+          $ref: '#/components/schemas/OfframpConfigBlock'
+        partners:
+          type: array
+          items:
+            $ref: '#/components/schemas/OfframpPartner'
+    OfframpConfigUpdateRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        enabled:
+          type: boolean
+        provider:
+          type:
+          - string
+          - 'null'
+        partner_id:
+          type:
+          - string
+          - 'null'
+        webhook_url:
+          type:
+          - string
+          - 'null'
+          maxLength: 512
+        auto_trigger_events:
+          type: array
+          items:
+            type: string
+            enum:
+            - payment.confirmed
+            - settlement.completed
+        min_usd:
+          type:
+          - string
+          - number
+          - 'null'
+    OfframpTestResponse:
+      type: object
+      required:
+      - ok
+      - status_code
+      - error
+      properties:
+        ok:
+          type: boolean
+        delivered:
+          type: boolean
+        status_code:
+          type:
+          - integer
+          - 'null'
+        error:
+          type:
+          - string
+          - 'null'
+        event_id:
+          type: string

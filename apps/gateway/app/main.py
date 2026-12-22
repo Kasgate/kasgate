@@ -42,6 +42,7 @@ from app.pay_addresses import lookup_payer_address
 from app.pay_checkout import router as pay_checkout_router
 from app.pay_links import router as pay_links_router
 from app.pay_ops import router as pay_ops_router
+from app.pay_phase_c import router as pay_phase_c_router
 from app.pay_routes import router as pay_stablecoin_router
 from app.pos_routes import PosTokenIsolationMiddleware
 from app.pos_routes import router as pos_router
@@ -252,6 +253,7 @@ def create_app() -> FastAPI:
     app.include_router(pay_checkout_router)
     app.include_router(pay_ops_router)
     app.include_router(pay_links_router)
+    app.include_router(pay_phase_c_router)
     app.include_router(pos_router)
     app.include_router(openapi_spec_router)
     app.include_router(covenants_router)

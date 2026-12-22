@@ -1499,3 +1499,28 @@ class PosStaffPin(TimestampMixin, Base):
         ),
         CheckConstraint("length(btrim(label)) > 0", name="label_not_empty"),
     )
+
+
+OFFRAMP_TRIGGER_EVENTS: tuple[str, ...] = ("payment.confirmed", "settlement.completed")
+
+
+class MerchantOfframpConfig(TimestampMixin, Base):
+    """Merchant non-custodial fiat off-ramp partner webhook configuration (Pay v2 Phase C)."""
+
+    __tablename__ = "merchant_offramp_configs"
+
+    merchant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("merchants.id", ondelete="CASCADE"), primary_key=True
+    )
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    provider: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    webhook_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    auto_trigger_events: Mapped[list[str]] = mapped_column(
+        JSONB,
+        nullable=False,
+        default=lambda: ["settlement.completed"],
+        server_default=text("""'["settlement.completed"]'::jsonb"""),
+    )
+    min_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+
+    __table_args__ = (CheckConstraint("min_usd IS NULL OR min_usd >= 0", name="min_usd_non_negative"),)
