@@ -18,6 +18,7 @@ import { SettlementsPanel } from "./settlements-panel";
 import { ChannelsPanel } from "./channels-panel";
 import { KasGateMark } from "./kasgate-mark";
 import { PayOpsPanel } from "./pay-ops-panel";
+import { PaymentLinksPanel } from "./payment-links-panel";
 import { StablecoinSettlementPanel } from "./stablecoin-settlement-panel";
 import { TaxExport } from "./tax-export";
 import { ErrorBanner, Spinner } from "./ui";
@@ -170,6 +171,7 @@ export function DashboardClient() {
               <SettlementsPanel endpoints={endpoints} reloadKey={reloadKey} />
             </div>
             <div id="dash-pay" className="min-w-0 scroll-mt-32 space-y-8 lg:scroll-mt-24" data-dashboard-section="pay">
+              <PaymentLinksPanel reloadKey={reloadKey} onUnauthorized={toLogin} />
               <PayOpsPanel reloadKey={reloadKey} onUnauthorized={toLogin} />
               <StablecoinSettlementPanel onUnauthorized={toLogin} />
             </div>

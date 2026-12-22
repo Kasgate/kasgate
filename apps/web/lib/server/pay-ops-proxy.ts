@@ -83,7 +83,7 @@ export async function readOpsBody(request: Request): Promise<Record<string, unkn
 }
 
 export interface PayOpsRequest {
-  method?: "GET" | "POST";
+  method?: "GET" | "POST" | "PATCH" | "DELETE";
   /** Merchant session / API key; omitted only for the gateway's public reads (e.g. GET /v1/pay/stablecoin/config). */
   bearer?: string;
   body?: unknown;
@@ -175,7 +175,7 @@ function gatewayFailure(raw: PayOpsRaw, notFoundMeansUnavailable: boolean): Resp
  */
 export async function proxyPayOpsJson(
   path: string,
-  req: PayOpsRequest & { notFoundMeansUnavailable?: boolean; validate?: (data: unknown) => boolean; extraHeaders?: Record<string, string> },
+  req: PayOpsRequest & { notFoundMeansUnavailable?: boolean; allowArray?: boolean; validate?: (data: unknown) => boolean; extraHeaders?: Record<string, string> },
 ): Promise<Response> {
   let raw: PayOpsRaw;
   try {
@@ -184,13 +184,16 @@ export async function proxyPayOpsJson(
     return withHeaders(upstreamFailure(error), req.extraHeaders);
   }
   if (raw.status < 200 || raw.status >= 300) return withHeaders(gatewayFailure(raw, req.notFoundMeansUnavailable === true), req.extraHeaders);
+  if (raw.status === 204 || raw.bytes.byteLength === 0) {
+    return withHeaders(new Response(null, { status: raw.status === 204 ? 204 : raw.status, headers: NO_STORE }), req.extraHeaders);
+  }
   let data: unknown;
   try {
     data = parseGatewayJson<unknown>(new TextDecoder("utf-8", { fatal: true }).decode(raw.bytes));
   } catch {
     return upstreamFailure(new PayOpsUpstreamError("unreadable"));
   }
-  if (!data || typeof data !== "object" || Array.isArray(data)) return withHeaders(upstreamFailure(new PayOpsUpstreamError("unreadable")), req.extraHeaders);
+  if (!data || typeof data !== "object" || (Array.isArray(data) && !req.allowArray)) return withHeaders(upstreamFailure(new PayOpsUpstreamError("unreadable")), req.extraHeaders);
   // Optional strict shape check of a 2xx body (e.g. the stablecoin settlement's 2-output invariants): fail closed.
   if (req.validate && !req.validate(data)) return withHeaders(upstreamFailure(new PayOpsUpstreamError("unreadable")), req.extraHeaders);
   return Response.json(data, { status: raw.status, headers: { ...NO_STORE, ...(req.extraHeaders ?? {}) } });

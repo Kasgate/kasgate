@@ -1,10 +1,11 @@
 "use client";
 
 import { Download } from "lucide-react";
+import { useState } from "react";
 import { apiFetch } from "@/lib/api-client";
 import { collectPages, EXPORT_PAGE_SIZE } from "@/lib/export-paging";
 import { PAY_ORDER_EXPORT_COLUMNS, payOrderExportRows, SETTLEMENT_EXPORT_COLUMNS, settlementExportRows } from "@/lib/csv-export";
-import type { PayOrdersPage } from "@/lib/pay-ops";
+import { dayToIso, EXPORT_ASSETS, type ExportAsset, type PayOrdersPage } from "@/lib/pay-ops";
 import { isValidRange, rangeToQuery, type DateRange } from "@/lib/range";
 import { TAX_CSV_COLUMNS, type EndpointRead, type SettlementRead } from "@/lib/types";
 import { ExportButtons, type ExportResult } from "./export-buttons";
@@ -43,9 +44,67 @@ async function loadPayOrders(range: DateRange): Promise<ExportResult> {
   return { rows: payOrderExportRows(page.rows), truncated: page.truncated };
 }
 
+const PAY_EXPORT_TRUNCATED_WARNING = "Export limited to 10,000 rows — narrow the date range or settlement asset filter for complete records.";
+
 export function TaxExport({ range, onRangeChange, endpoints = [] }: { range: DateRange; onRangeChange: (next: DateRange) => void; endpoints?: readonly EndpointRead[] }) {
   const valid = isValidRange(range);
   const href = "/api/tax-report?" + rangeToQuery(range);
+  const [asset, setAsset] = useState<ExportAsset>("ALL");
+  const [payBusy, setPayBusy] = useState<"csv" | "json" | null>(null);
+  const [payTruncated, setPayTruncated] = useState(false);
+  const [payError, setPayError] = useState<string | null>(null);
+
+  async function runPayExport(format: "csv" | "json") {
+    if (!valid) return;
+    setPayBusy(format);
+    setPayError(null);
+    try {
+      const qs = new URLSearchParams({ format, asset });
+      const fromIso = dayToIso(range.from);
+      const toIso = dayToIso(range.to, true);
+      if (fromIso) qs.set("from", fromIso);
+      if (toIso) qs.set("to", toIso);
+      const res = await fetch("/api/pay/export?" + qs.toString(), { credentials: "same-origin", cache: "no-store" });
+      if (!res.ok) {
+        let message = "Export failed (HTTP " + res.status + ").";
+        try {
+          const parsed = JSON.parse(await res.text()) as { error?: unknown };
+          if (typeof parsed.error === "string") message = parsed.error;
+        } catch {
+          /* keep generic */
+        }
+        setPayError(message);
+        return;
+      }
+      const blob = await res.blob();
+      let truncated = res.headers.get("x-kasgate-export-truncated") === "true";
+      if (format === "json") {
+        try {
+          const parsed = JSON.parse(await blob.text()) as { truncated?: unknown };
+          if (parsed && typeof parsed === "object" && parsed.truncated === true) truncated = true;
+        } catch {
+          /* header decides */
+        }
+      }
+      setPayTruncated(truncated);
+      const disp = res.headers.get("content-disposition");
+      const m = disp ? /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(disp) : null;
+      const name = (m?.[1] ? m[1].replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 120) : "") || "kasgate-pay-orders." + format;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = name;
+      a.rel = "noopener";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch {
+      setPayError("Network error — check your connection and try again.");
+    } finally {
+      setPayBusy(null);
+    }
+  }
 
   return (
     <section className="card p-5" aria-labelledby="range-heading">

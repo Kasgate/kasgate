@@ -7,6 +7,7 @@ import { IS_TESTNET, NETWORK_LABEL } from "@/lib/config";
 import { KasGateMark } from "./kasgate-mark";
 import {
   dayToIso,
+  EXPORT_ASSETS,
   hasItemizedReceipt,
   isRefundable,
   isRefundRecipient,
@@ -16,6 +17,7 @@ import {
   REFUND_ASSETS,
   safePayoutUri,
   type CreatePayRefundResponse,
+  type ExportAsset,
   type PayOrder,
   type PayOrdersPage,
   type PayRefund,
@@ -480,6 +482,7 @@ export function PayOpsPanel({ reloadKey, onUnauthorized }: { reloadKey: number; 
   const [refunding, setRefunding] = useState<PayOrder | null>(null);
   const [tick, setTick] = useState(0);
   const [range, setRange] = useState<DateRange>({ from: "", to: "" });
+  const [exportAsset, setExportAsset] = useState<ExportAsset>("ALL");
   const [exportBusy, setExportBusy] = useState<"csv" | "json" | null>(null);
   const [exportTruncated, setExportTruncated] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
@@ -577,12 +580,19 @@ export function PayOpsPanel({ reloadKey, onUnauthorized }: { reloadKey: number; 
     const qs = new URLSearchParams();
     const from = range.from ? dayToIso(range.from) : null;
     const to = range.to ? dayToIso(range.to, true) : null;
-    if (from) qs.set("from_ts", from);
-    if (to) qs.set("to_ts", to);
+    if (from) {
+      qs.set("from", from);
+      qs.set("from_ts", from);
+    }
+    if (to) {
+      qs.set("to", to);
+      qs.set("to_ts", to);
+    }
+    qs.set("asset", exportAsset);
     if (applied.status) qs.set("status", applied.status);
     if (applied.orderId) qs.set("order_id", applied.orderId);
     return qs.toString();
-  }, [range, applied]);
+  }, [range, exportAsset, applied]);
   const rangeOk = (range.from === "" && range.to === "") || (range.from !== "" && range.to !== "" ? isValidRange(range) : true);
 
   return (
@@ -770,6 +780,18 @@ export function PayOpsPanel({ reloadKey, onUnauthorized }: { reloadKey: number; 
             To
           </label>
           <input id="payops-to" type="date" className="input" value={range.to} min={range.from || undefined} onChange={(e) => setRange((r) => ({ ...r, to: e.target.value }))} />
+        </div>
+        <div>
+          <label htmlFor="payops-asset" className="label">
+            Settlement asset
+          </label>
+          <select id="payops-asset" className="input" value={exportAsset} onChange={(e) => setExportAsset(e.target.value as ExportAsset)} data-testid="export-asset">
+            {EXPORT_ASSETS.map((a) => (
+              <option key={a} value={a}>
+                {a === "ALL" ? "All assets" : a}
+              </option>
+            ))}
+          </select>
         </div>
         {(["csv", "json"] as const).map((format) => (
           <button key={format} type="button" className="btn-secondary" disabled={!rangeOk || exportBusy !== null} onClick={() => void runExport(format)} data-testid={"export-" + format}>
