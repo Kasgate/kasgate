@@ -14,12 +14,11 @@ Auto-trigger:
 from __future__ import annotations
 
 import asyncio
-import hashlib
-import hmac
 import logging
 import re
 import uuid
 from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Annotated, Any, Final
@@ -30,10 +29,11 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from redis.asyncio import Redis
-from sqlalchemy import desc, select
+from sqlalchemy import desc, event, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session, SessionTransaction
 
-from app.config import Settings, get_settings
+from app.config import get_settings
 from app.deps import get_db_session, get_redis
 from app.models import OFFRAMP_TRIGGER_EVENTS, Merchant, MerchantOfframpConfig, Webhook
 from app.pay_checkout import NO_STORE, PayApiError, PaySession, _load_session, display_state
@@ -63,6 +63,13 @@ _SESSION_ID_RE: Final = re.compile(r"^pay_[0-9a-f]{32}$")
 _SOMPI_PER_KAS: Final = 100_000_000
 _OFFRAMP_WEBHOOK_MAX_LENGTH: Final = 512
 _OFFRAMP_MIN_USD_MAX: Final = Decimal("1000000.00")
+_MIN_USD_RE: Final = re.compile(r"^\d{1,7}(\.\d{1,2})?$", re.ASCII)
+_OFFRAMP_DEDUPE_TTL_SECONDS: Final = 7 * 24 * 3600
+_PENDING_INFO_KEY: Final = "kasgate_offramp_pending"
+OFFRAMP_SIGNING_REQUIRED_TEXT: Final = (
+    "Configure an active merchant webhook signing secret before enabling or testing off-ramp hooks"
+)
+_KNOWN_SETTLEMENT_ASSETS: Final = frozenset({"KAS", "USDC", "USDT"})
 _OFFRAMP_TEST_TIMEOUT_SECONDS: Final = 10.0
 
 RATE_LIMIT_PAY_ONRAMP: Final = RateLimit("pay_onramp", "rl_unpaid_proxy_per_minute", 60)
@@ -168,6 +175,8 @@ def _onramp_disabled(session: PaySession, reason: str) -> JSONResponse:
 
 def _build_onramp_widget_url(base_url: str, *, destination_address: str, amount_kas: str, amount_usd: str) -> str:
     """Validate base_url as strict public HTTPS and attach only direct merchant destination and exact amounts."""
+    if "\\" in base_url:
+        raise ValueError("widget url must not contain a backslash")
     validated = validate_webhook_url(base_url)
     parts = urlsplit(validated)
     reserved = {"destination_address", "amount_kas", "amount_usd"}
@@ -246,6 +255,8 @@ async def create_session_onramp(
 
 
 def _validate_offramp_url(value: str) -> str:
+    if "\\" in value:
+        raise ValueError("webhook_url must not contain a backslash")
     if len(value) > _OFFRAMP_WEBHOOK_MAX_LENGTH:
         raise ValueError(f"webhook_url must be at most {_OFFRAMP_WEBHOOK_MAX_LENGTH} characters")
     return validate_webhook_url(value)
@@ -317,24 +328,21 @@ class OfframpConfigUpdate(BaseModel):
             return None
         if isinstance(v, bool):
             raise ValueError("min_usd must not be a boolean")
-        if not isinstance(v, (int, float, str, Decimal)):
+        if isinstance(v, str):
+            raw = v
+        elif isinstance(v, int):
+            raw = str(v)
+        elif isinstance(v, float):
+            raw = repr(v) if "e" not in repr(v).lower() else format(v, "f")
+        elif isinstance(v, Decimal):
+            raw = format(v, "f")
+        else:
             raise ValueError("min_usd must be a non-negative decimal amount or null")
-        raw = v.strip() if isinstance(v, str) else str(v)
-        if not raw:
-            return None
-        try:
-            dec = Decimal(raw)
-        except InvalidOperation as exc:
-            raise ValueError("min_usd must be a valid decimal number") from exc
-        if not dec.is_finite():
-            raise ValueError("min_usd must be a finite number")
-        if dec < Decimal("0"):
-            raise ValueError("min_usd must be greater than or equal to 0")
+        if _MIN_USD_RE.fullmatch(raw) is None:
+            raise ValueError("min_usd must be a decimal amount between 0 and 1000000 with at most 2 decimals")
+        dec = Decimal(raw)
         if dec > _OFFRAMP_MIN_USD_MAX:
-            raise ValueError(f"min_usd must be at most {_OFFRAMP_MIN_USD_MAX}")
-        exp = dec.as_tuple().exponent
-        if isinstance(exp, int) and exp < -2:
-            raise ValueError("min_usd may have at most 2 decimal places")
+            raise ValueError("min_usd must be at most 1000000")
         return dec.quantize(Decimal("0.01"))
 
     @model_validator(mode="after")
@@ -383,8 +391,11 @@ def _serialize_offramp_response(row: MerchantOfframpConfig | None) -> dict[str, 
     }
 
 
-async def offramp_signing_secret(db: AsyncSession, merchant_id: uuid.UUID, settings: Settings) -> str:
-    """Merchant's active webhook signing secret, or a deterministic HMAC-derived secret when none exists."""
+async def offramp_signing_secret(db: AsyncSession, merchant_id: uuid.UUID) -> str | None:
+    """The merchant's active webhook signing secret, or None when there is no usable active merchant webhook.
+
+    Off-ramp deliveries are only ever signed with a secret the merchant already published for its webhooks; no
+    key is derived as a fallback."""
     row = (
         await db.execute(
             select(Webhook.secret_encrypted)
@@ -393,14 +404,21 @@ async def offramp_signing_secret(db: AsyncSession, merchant_id: uuid.UUID, setti
             .limit(1)
         )
     ).scalar_one_or_none()
-    if row is not None:
-        try:
-            return decrypt_secret(bytes(row))
-        except ValueError:
-            logger.warning("could not decrypt webhook secret for merchant %s; falling back to derived key", merchant_id)
-    key = settings.encryption_key.encode("utf-8")
-    digest = hmac.new(key, f"offramp-signing:{merchant_id}".encode(), hashlib.sha256).hexdigest()
-    return f"whsec_{digest}"
+    if row is None:
+        return None
+    try:
+        return decrypt_secret(bytes(row))
+    except ValueError:
+        logger.warning("could not decrypt the active webhook secret for merchant %s", merchant_id)
+        return None
+
+
+def _webhook_secret_required() -> JSONResponse:
+    return JSONResponse(
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        content={"error": "webhook_secret_required", "message": OFFRAMP_SIGNING_REQUIRED_TEXT},
+        headers=NO_STORE,
+    )
 
 
 @router.get("/offramp")
@@ -420,6 +438,8 @@ async def update_offramp_config(
     db: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> JSONResponse:
     """Owner-only update of the merchant's non-custodial off-ramp partner webhook configuration."""
+    if body.enabled and await offramp_signing_secret(db, merchant.id) is None:
+        return _webhook_secret_required()
     row = await db.get(MerchantOfframpConfig, merchant.id)
     now = datetime.now(UTC)
     if row is None:
@@ -466,7 +486,9 @@ async def test_offramp_webhook(
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
 
     settings = get_settings()
-    secret = await offramp_signing_secret(db, merchant.id, settings)
+    secret = await offramp_signing_secret(db, merchant.id)
+    if secret is None:
+        return _webhook_secret_required()
     event_id = event_id_for(OFFRAMP_EVENT_TEST, None)
     envelope: dict[str, Any] = {
         "id": event_id,
@@ -523,44 +545,209 @@ def _extract_amount_usd(data: Mapping[str, Any]) -> Decimal | None:
     return None
 
 
-async def _send_offramp_background(
-    *,
-    url: str,
-    secret: str,
-    event_id: str,
-    envelope: dict[str, Any],
-    timeout_seconds: float,
-) -> AttemptResult | None:
+def _settlement_asset(data: Mapping[str, Any]) -> str | None:
+    """The settled asset: `settlement_asset` when present, else derived from the event's `rail` label.
+
+    Rails are `kas:kaspa` (direct KAS) or `<chain>:<asset>` / `<asset>:<chain>` for stablecoin settlements."""
+    raw = data.get("settlement_asset")
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip().upper()
+    rail = data.get("rail")
+    if isinstance(rail, str):
+        for part in rail.split(":"):
+            asset = part.strip().upper()
+            if asset in _KNOWN_SETTLEMENT_ASSETS:
+                return asset
+    block = data.get("stablecoin_settlement")
+    if isinstance(block, Mapping):
+        nested = block.get("rail")
+        if isinstance(nested, str):
+            for part in nested.split(":"):
+                asset = part.strip().upper()
+                if asset in _KNOWN_SETTLEMENT_ASSETS:
+                    return asset
+    return None
+
+
+def _order_dedupe_id(data: Mapping[str, Any], source_id: str) -> str:
+    for key in ("order_id", "session_id"):
+        raw = data.get(key)
+        if isinstance(raw, str) and raw.strip():
+            return f"{key}:{raw.strip()}"
+    return f"source:{source_id}"
+
+
+@dataclass(frozen=True)
+class _PendingOfframp:
+    merchant_id: uuid.UUID
+    dedupe_id: str
+    url: str
+    secret: str
+    event_id: str
+    envelope: dict[str, Any]
+    timeout_seconds: float
+    transaction: SessionTransaction | None
+
+
+# In-process dedupe guard (fallback when Redis is unavailable, and a second guard within one process).
+_LOCAL_DEDUPE: dict[str, float] = {}
+
+
+def _local_claim(key: str) -> bool:
+    now = asyncio.get_running_loop().time()
+    for stale in [k for k, expires in _LOCAL_DEDUPE.items() if expires <= now]:
+        del _LOCAL_DEDUPE[stale]
+    if key in _LOCAL_DEDUPE:
+        return False
+    _LOCAL_DEDUPE[key] = now + _OFFRAMP_DEDUPE_TTL_SECONDS
+    return True
+
+
+async def _claim_order_dispatch(merchant_id: uuid.UUID, dedupe_id: str) -> bool:
+    """True exactly once per (merchant_id, order): atomic Redis SET NX EX, plus an in-process guard."""
+    key = f"{merchant_id}:{dedupe_id}"
+    redis_claimed: bool | None = None
+    client = _OFFRAMP_DISPATCH_REDIS_OVERRIDE
+    owns_client = False
+    try:
+        if client is None:
+            client = Redis.from_url(get_settings().redis_url, decode_responses=True)
+            owns_client = True
+        redis_claimed = bool(
+            await client.set(f"kasgate:offramp:ready:{key}", "1", nx=True, ex=_OFFRAMP_DEDUPE_TTL_SECONDS)
+        )
+    except Exception:
+        logger.warning("off-ramp dedupe store unavailable; using the in-process guard", exc_info=True)
+        redis_claimed = None
+    finally:
+        if owns_client and client is not None:
+            try:
+                await client.aclose()
+            except Exception:
+                logger.debug("could not close off-ramp dedupe redis client", exc_info=True)
+    if redis_claimed is False:
+        return False
+    return _local_claim(key)
+
+
+_OFFRAMP_DISPATCH_REDIS_OVERRIDE: Redis | None = None
+
+
+def set_offramp_dispatch_redis(client: Redis | None) -> None:
+    """Test hook: override the Redis client used for offramp.settlement_ready dedupe."""
+    global _OFFRAMP_DISPATCH_REDIS_OVERRIDE
+    _OFFRAMP_DISPATCH_REDIS_OVERRIDE = client
+
+
+async def _send_offramp_background(pending: _PendingOfframp) -> AttemptResult | None:
     client = _OFFRAMP_DISPATCH_CLIENT_OVERRIDE
     owns_client = client is None
-    if client is None:
-        client = build_webhook_client(timeout_seconds)
     try:
+        if not await _claim_order_dispatch(pending.merchant_id, pending.dedupe_id):
+            logger.info("offramp.settlement_ready for %s already dispatched; skipping duplicate", pending.dedupe_id)
+            return None
+        if client is None:
+            client = build_webhook_client(pending.timeout_seconds)
         result = await send_webhook(
             client,
-            url=url,
-            secret=secret,
+            url=pending.url,
+            secret=pending.secret,
             delivery_id=uuid.uuid4(),
-            event_id=event_id,
+            event_id=pending.event_id,
             event_type=OFFRAMP_EVENT_SETTLEMENT_READY,
-            body=canonical_body(envelope),
-            timeout_seconds=timeout_seconds,
-            network=str(envelope["network"]),
+            body=canonical_body(pending.envelope),
+            timeout_seconds=pending.timeout_seconds,
+            network=str(pending.envelope["network"]),
         )
         if not result.ok:
             logger.warning(
                 "offramp.settlement_ready delivery %s failed (status=%s): %s",
-                event_id,
+                pending.event_id,
                 result.status_code,
                 result.error,
             )
         return result
     except Exception:
-        logger.warning("offramp.settlement_ready delivery %s raised unexpectedly", event_id, exc_info=True)
+        logger.warning("offramp.settlement_ready delivery %s raised unexpectedly", pending.event_id, exc_info=True)
         return None
     finally:
-        if owns_client:
+        if owns_client and client is not None:
             await client.aclose()
+
+
+def _spawn_pending(items: list[_PendingOfframp]) -> None:
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        logger.warning("no running event loop; %d off-ramp dispatch(es) not scheduled", len(items))
+        return
+    for item in items:
+        task = loop.create_task(_send_offramp_background(item))
+        _BACKGROUND_TASKS.add(task)
+        task.add_done_callback(_BACKGROUND_TASKS.discard)
+
+
+def _is_root_transaction(transaction: SessionTransaction) -> bool:
+    return transaction.parent is None
+
+
+@event.listens_for(Session, "after_commit")
+def _offramp_after_commit(session: Session) -> None:
+    """Schedule queued off-ramp dispatches only once the OUTERMOST transaction has committed.
+
+    Releasing a SAVEPOINT also emits after_commit; that is ignored while a nested transaction is still open."""
+    try:
+        if session.in_nested_transaction():
+            return
+        items = session.info.pop(_PENDING_INFO_KEY, None)
+        if items:
+            _spawn_pending(list(items))
+    except Exception:
+        logger.warning("could not schedule off-ramp dispatches after commit", exc_info=True)
+
+
+@event.listens_for(Session, "after_soft_rollback")
+def _offramp_after_rollback(session: Session, previous_transaction: SessionTransaction) -> None:
+    """Drop queued off-ramp dispatches of a rolled-back transaction (outer rollback drops all; a rolled-back
+    SAVEPOINT drops only the dispatches queued inside it)."""
+    try:
+        items: list[_PendingOfframp] | None = session.info.get(_PENDING_INFO_KEY)
+        if not items:
+            return
+        if _is_root_transaction(previous_transaction):
+            session.info.pop(_PENDING_INFO_KEY, None)
+            return
+        kept = [
+            item
+            for item in items
+            if item.transaction is not previous_transaction
+            and not _descends_from(item.transaction, previous_transaction)
+        ]
+        if kept:
+            session.info[_PENDING_INFO_KEY] = kept
+        else:
+            session.info.pop(_PENDING_INFO_KEY, None)
+    except Exception:
+        session.info.pop(_PENDING_INFO_KEY, None)
+        logger.warning("could not clear off-ramp dispatches after rollback", exc_info=True)
+
+
+def _descends_from(transaction: SessionTransaction | None, ancestor: SessionTransaction) -> bool:
+    current = transaction
+    while current is not None:
+        if current is ancestor:
+            return True
+        current = current.parent
+    return False
+
+
+def _queue_pending(db: AsyncSession, item_factory: Any) -> None:
+    session = db.sync_session
+    items: list[_PendingOfframp] = session.info.setdefault(_PENDING_INFO_KEY, [])
+    item: _PendingOfframp = item_factory(session.get_nested_transaction())
+    if any(existing.merchant_id == item.merchant_id and existing.dedupe_id == item.dedupe_id for existing in items):
+        return
+    items.append(item)
 
 
 async def dispatch_offramp_hook_if_eligible(
@@ -573,8 +760,9 @@ async def dispatch_offramp_hook_if_eligible(
 ) -> str | None:
     """Failure-isolated auto-trigger for offramp.settlement_ready on payment.confirmed / settlement.completed.
 
-    Never raises and never rolls back the caller's payment confirmation or settlement transaction.
-    Returns the scheduled event_id when dispatched, or None when skipped or on error.
+    The dispatch is only QUEUED on the session here; it is scheduled after the outermost transaction commits and
+    dropped if that transaction (or its SAVEPOINT) rolls back. Never raises and never rolls back the caller's
+    payment confirmation or settlement transaction. Returns the queued event_id, or None when skipped or on error.
     """
     if trigger_event not in OFFRAMP_TRIGGER_EVENT_SET:
         return None
@@ -591,10 +779,18 @@ async def dispatch_offramp_hook_if_eligible(
             if amount_usd is None or amount_usd < threshold:
                 return None
             target_url = _validate_offramp_url(config.webhook_url)
-            secret = await offramp_signing_secret(db, merchant_id, settings)
+            secret = await offramp_signing_secret(db, merchant_id)
+            if secret is None:
+                logger.warning(
+                    "merchant %s has off-ramp hooks enabled but no active webhook signing secret; skipping",
+                    merchant_id,
+                )
+                return None
             provider = config.provider
 
-        event_id = event_id_for(OFFRAMP_EVENT_SETTLEMENT_READY, f"{trigger_event}:{source_id}")
+        dedupe_id = _order_dedupe_id(data, source_id)
+        event_id = event_id_for(OFFRAMP_EVENT_SETTLEMENT_READY, f"{merchant_id}:{dedupe_id}")
+        order_id = data.get("order_id")
         envelope: dict[str, Any] = {
             "id": event_id,
             "type": OFFRAMP_EVENT_SETTLEMENT_READY,
@@ -606,25 +802,28 @@ async def dispatch_offramp_hook_if_eligible(
                 "trigger_event": trigger_event,
                 "provider": provider,
                 "amount_usd": f"{amount_usd.quantize(Decimal('0.01')):.2f}",
-                "settlement_asset": data.get("settlement_asset"),
+                "settlement_asset": _settlement_asset(data),
                 "session_id": data.get("session_id"),
-                "order_id": data.get("order_id"),
+                "order_id": order_id,
                 "txid": data.get("txid") or data.get("kas_tx_id") or data.get("merchant_stablecoin_tx_hash"),
                 "source_id": source_id,
             },
         }
         timeout = min(settings.webhook_timeout_seconds, _OFFRAMP_TEST_TIMEOUT_SECONDS)
-        task = asyncio.create_task(
-            _send_offramp_background(
+
+        def build(transaction: SessionTransaction | None) -> _PendingOfframp:
+            return _PendingOfframp(
+                merchant_id=merchant_id,
+                dedupe_id=dedupe_id,
                 url=target_url,
                 secret=secret,
                 event_id=event_id,
                 envelope=envelope,
                 timeout_seconds=timeout,
+                transaction=transaction,
             )
-        )
-        _BACKGROUND_TASKS.add(task)
-        task.add_done_callback(_BACKGROUND_TASKS.discard)
+
+        _queue_pending(db, build)
         return event_id
     except Exception:
         logger.warning(

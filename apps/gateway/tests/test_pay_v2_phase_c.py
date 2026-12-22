@@ -21,7 +21,6 @@ from app.pay_checkout import PaySession, session_key
 from app.pay_orders import EVENT_KAS_CONFIRMED, EVENT_STABLECOIN_SETTLED, enqueue_pay_events
 from app.pay_phase_c import (
     drain_offramp_tasks,
-    offramp_signing_secret,
     set_offramp_dispatch_client,
 )
 from app.schemas import (
@@ -31,13 +30,30 @@ from app.schemas import (
     validate_webhook_url,
 )
 from app.webhooks import encrypt_secret, generate_webhook_secret, verify_signature
-from tests.conftest import MERCHANT_ADDRESS, bearer, seed_endpoint
+from tests.conftest import MERCHANT_ADDRESS, OTHER_ADDRESS, bearer, seed_endpoint
 from tests.test_pay_checkout import PayHarness, pay  # noqa: F401
 
 
 async def _merchant(maker: async_sessionmaker[AsyncSession], slug: str) -> tuple[uuid.UUID, dict[str, str]]:
     seed = await seed_endpoint(maker, slug=slug, address=MERCHANT_ADDRESS)
     return seed.merchant_id, bearer(seed.api_key)
+
+
+async def _seed_webhook(maker: async_sessionmaker[AsyncSession], merchant_id: uuid.UUID) -> str:
+    secret = generate_webhook_secret()
+    async with maker() as db:
+        db.add(
+            Webhook(
+                merchant_id=merchant_id,
+                url="https://hooks.example.com/main",
+                secret_encrypted=encrypt_secret(secret),
+                secret_prefix=secret[:10],
+                event_types=["settlement.completed"],
+                is_active=True,
+            )
+        )
+        await db.commit()
+    return secret
 
 
 async def _store_session(
@@ -275,6 +291,7 @@ async def test_offramp_get_defaults_and_put_roundtrip(
     assert (await pay.client.put("/v1/pay/offramp", json={"enabled": False})).status_code == 401
 
     mid, auth = await _merchant(sessionmaker, "offramp-crud")
+    await _seed_webhook(sessionmaker, mid)
 
     # Default GET
     res_get = await pay.client.get("/v1/pay/offramp", headers=auth)
@@ -535,6 +552,7 @@ async def test_offramp_auto_trigger_dispatch_and_failure_isolation(
     sessionmaker: async_sessionmaker[AsyncSession],
 ) -> None:
     mid, auth = await _merchant(sessionmaker, "offramp-auto")
+    wh_secret = await _seed_webhook(sessionmaker, mid)
 
     # Configure off-ramp hook: enabled, settlement.completed only, min_usd=25.00
     put_res = await pay.client.put(
@@ -563,7 +581,7 @@ async def test_offramp_auto_trigger_dispatch_and_failure_isolation(
     set_offramp_dispatch_client(mock_client)
     try:
         async with sessionmaker() as db:
-            secret = await offramp_signing_secret(db, mid, get_settings())
+            secret = wh_secret
 
             # 1. Below min_usd ($10.00 < $25.00) -> skipped
             await enqueue_pay_events(
@@ -626,6 +644,7 @@ async def test_offramp_auto_trigger_dispatch_and_failure_isolation(
         assert body["data"]["provider"] == "moonpay"
         assert body["data"]["session_id"] == "pay_3"
         assert body["data"]["txid"] == "0xabc123"
+        assert body["data"]["settlement_asset"] == "USDC"
 
         # 4. Failure isolation: outbound failure never raises or breaks payment confirmation
         fail_mode["fail"] = True
@@ -670,3 +689,256 @@ async def test_offramp_auto_trigger_dispatch_and_failure_isolation(
         set_offramp_dispatch_client(None)
         await mock_client.aclose()
         _ = pay_phase_c
+
+
+_ = pay_phase_c
+
+
+# ---------------------------------------------------------------- Round 1 QA fixes
+
+
+async def _enable_offramp(
+    pay: PayHarness, auth: dict[str, str], events: list[str] | None = None, min_usd: str = "0"
+) -> None:
+    res = await pay.client.put(
+        "/v1/pay/offramp",
+        json={
+            "enabled": True,
+            "provider": "moonpay",
+            "webhook_url": "https://hooks.example.com/auto",
+            "auto_trigger_events": events or ["settlement.completed"],
+            "min_usd": min_usd,
+        },
+        headers=auth,
+    )
+    assert res.status_code == 200, res.text
+
+
+class _Capture:
+    def __init__(self) -> None:
+        self.requests: list[httpx.Request] = []
+        self.client = httpx.AsyncClient(transport=httpx.MockTransport(self._handle), follow_redirects=False)
+
+    def _handle(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        return httpx.Response(200, json={"ok": True})
+
+
+async def test_offramp_requires_active_webhook_signing_secret(
+    pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    mid, auth = await _merchant(sessionmaker, "offramp-nosecret")
+    enable = {
+        "enabled": True,
+        "provider": "custom",
+        "webhook_url": "https://hooks.example.com/offramp",
+        "auto_trigger_events": ["settlement.completed"],
+    }
+    res = await pay.client.put("/v1/pay/offramp", json=enable, headers=auth)
+    assert res.status_code == 422
+    assert res.json() == {
+        "error": "webhook_secret_required",
+        "message": "Configure an active merchant webhook signing secret before enabling or testing off-ramp hooks",
+    }
+    async with sessionmaker() as db:
+        assert await db.get(MerchantOfframpConfig, mid) is None
+
+    # Saving disabled settings without an active webhook stays allowed.
+    res = await pay.client.put(
+        "/v1/pay/offramp", json={"enabled": False, "webhook_url": "https://hooks.example.com/offramp"}, headers=auth
+    )
+    assert res.status_code == 200, res.text
+
+    res = await pay.client.post("/v1/pay/offramp/test", headers=auth)
+    assert res.status_code == 422
+    assert res.json()["error"] == "webhook_secret_required"
+
+    # With an active webhook secret, enabling and testing work.
+    await _seed_webhook(sessionmaker, mid)
+    res = await pay.client.put("/v1/pay/offramp", json=enable, headers=auth)
+    assert res.status_code == 200, res.text
+
+
+async def test_offramp_auto_trigger_skips_when_secret_removed(
+    pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    from sqlalchemy import update
+
+    mid, auth = await _merchant(sessionmaker, "offramp-secret-gone")
+    await _seed_webhook(sessionmaker, mid)
+    await _enable_offramp(pay, auth)
+    async with sessionmaker() as db:
+        await db.execute(update(Webhook).where(Webhook.merchant_id == mid).values(is_active=False))
+        await db.commit()
+    cap = _Capture()
+    set_offramp_dispatch_client(cap.client)
+    try:
+        async with sessionmaker() as db:
+            await enqueue_pay_events(
+                db,
+                merchant_id=mid,
+                event_type=EVENT_STABLECOIN_SETTLED,
+                data={"session_id": "pay_s1", "order_id": "ord_s1", "amount_usd": "40.00", "rail": "base:usdc"},
+                source_id="src_secret_gone",
+            )
+            await db.commit()
+        await drain_offramp_tasks()
+        assert cap.requests == []
+    finally:
+        set_offramp_dispatch_client(None)
+        await cap.client.aclose()
+
+
+async def test_offramp_rolled_back_transaction_dispatches_nothing(
+    pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    mid, auth = await _merchant(sessionmaker, "offramp-rollback")
+    await _seed_webhook(sessionmaker, mid)
+    await _enable_offramp(pay, auth)
+    cap = _Capture()
+    set_offramp_dispatch_client(cap.client)
+    try:
+        async with sessionmaker() as db:
+            queued = await pay_phase_c.dispatch_offramp_hook_if_eligible(
+                db,
+                merchant_id=mid,
+                trigger_event="settlement.completed",
+                data={"session_id": "pay_r1", "order_id": "ord_r1", "amount_usd": "40.00"},
+                source_id="src_rb",
+            )
+            assert queued is not None
+            # Nothing is sent before the commit.
+            await drain_offramp_tasks()
+            assert cap.requests == []
+            await db.rollback()
+        await drain_offramp_tasks()
+        assert cap.requests == []
+
+        # Session closed without commit (implicit rollback) also sends nothing.
+        async with sessionmaker() as db:
+            await enqueue_pay_events(
+                db,
+                merchant_id=mid,
+                event_type=EVENT_STABLECOIN_SETTLED,
+                data={"session_id": "pay_r2", "order_id": "ord_r2", "amount_usd": "40.00"},
+                source_id="src_rb2",
+            )
+        await drain_offramp_tasks()
+        assert cap.requests == []
+
+        # A later commit on a fresh transaction does not resurrect the rolled-back dispatch.
+        async with sessionmaker() as db:
+            await db.commit()
+        await drain_offramp_tasks()
+        assert cap.requests == []
+    finally:
+        set_offramp_dispatch_client(None)
+        await cap.client.aclose()
+
+
+async def test_offramp_dedupes_settlement_ready_per_order(
+    pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    mid, auth = await _merchant(sessionmaker, "offramp-dedupe")
+    await _seed_webhook(sessionmaker, mid)
+    await _enable_offramp(pay, auth, events=["payment.confirmed", "settlement.completed"])
+    cap = _Capture()
+    set_offramp_dispatch_client(cap.client)
+    try:
+        # Both triggers inside one transaction.
+        async with sessionmaker() as db:
+            await pay_phase_c.dispatch_offramp_hook_if_eligible(
+                db,
+                merchant_id=mid,
+                trigger_event="payment.confirmed",
+                data={"session_id": "pay_d1", "order_id": "ord_d1", "amount_usd": "40.00", "rail": "kas:kaspa"},
+                source_id="src_d1a",
+            )
+            await pay_phase_c.dispatch_offramp_hook_if_eligible(
+                db,
+                merchant_id=mid,
+                trigger_event="settlement.completed",
+                data={"session_id": "pay_d1", "order_id": "ord_d1", "amount_usd": "40.00", "rail": "kas:kaspa"},
+                source_id="src_d1b",
+            )
+            await db.commit()
+        await drain_offramp_tasks()
+        assert len(cap.requests) == 1
+        body = json.loads(cap.requests[0].content)
+        assert body["data"]["settlement_asset"] == "KAS"
+
+        # The same order in a later, separate transaction is still deduped.
+        async with sessionmaker() as db:
+            await pay_phase_c.dispatch_offramp_hook_if_eligible(
+                db,
+                merchant_id=mid,
+                trigger_event="settlement.completed",
+                data={"session_id": "pay_d1", "order_id": "ord_d1", "amount_usd": "40.00", "rail": "kas:kaspa"},
+                source_id="src_d1c",
+            )
+            await db.commit()
+        await drain_offramp_tasks()
+        assert len(cap.requests) == 1
+
+        # A different order dispatches.
+        async with sessionmaker() as db:
+            await pay_phase_c.dispatch_offramp_hook_if_eligible(
+                db,
+                merchant_id=mid,
+                trigger_event="settlement.completed",
+                data={"session_id": "pay_d2", "order_id": "ord_d2", "amount_usd": "40.00", "rail": "base:usdt"},
+                source_id="src_d2",
+            )
+            await db.commit()
+        await drain_offramp_tasks()
+        assert len(cap.requests) == 2
+        assert json.loads(cap.requests[1].content)["data"]["settlement_asset"] == "USDT"
+    finally:
+        set_offramp_dispatch_client(None)
+        await cap.client.aclose()
+
+
+@pytest.mark.parametrize("bad", ["1e2", "1_000", "+5", "-1", "\u0661\u0660", "10000000", "1.234", " 5", ""])
+async def test_offramp_min_usd_strict_ascii_regex(
+    pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession], bad: str
+) -> None:
+    _, auth = await _merchant(sessionmaker, f"offramp-minbad-{uuid.uuid4().hex[:6]}")
+    res = await pay.client.put("/v1/pay/offramp", json={"enabled": False, "min_usd": bad}, headers=auth)
+    assert res.status_code == 422, f"{bad!r}: {res.status_code} {res.text}"
+
+
+@pytest.mark.parametrize(
+    ("good", "expected"),
+    [("0", "0.00"), ("25", "25.00"), ("25.50", "25.50"), (25, "25.00"), (25.5, "25.50")],
+)
+async def test_offramp_min_usd_accepts_plain_decimals(
+    pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession], good: str | int | float, expected: str
+) -> None:
+    _, auth = await _merchant(sessionmaker, f"offramp-mingood-{uuid.uuid4().hex[:6]}")
+    res = await pay.client.put("/v1/pay/offramp", json={"enabled": False, "min_usd": good}, headers=auth)
+    assert res.status_code == 200, res.text
+    assert res.json()["config"]["min_usd"] == expected
+
+
+async def test_backslash_rejected_in_webhook_and_widget_urls(
+    pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, auth = await _merchant(sessionmaker, "offramp-backslash")
+    res = await pay.client.put(
+        "/v1/pay/offramp",
+        json={"enabled": False, "webhook_url": "https://hooks.example.com/a\\b"},
+        headers=auth,
+    )
+    assert res.status_code == 422, res.text
+
+    seed = await seed_endpoint(sessionmaker, slug="onramp-backslash", address=OTHER_ADDRESS)
+    mid = seed.merchant_id
+    session = await _store_session(pay, merchant_id=str(mid))
+    try:
+        _patch_onramp_env(monkeypatch, provider="moonpay", widget_url="https://buy.example.com/\\widget")
+        r = await pay.client.post(f"/v1/pay/sessions/{session.session_id}/onramp")
+        assert r.status_code == 200
+        assert r.json()["enabled"] is False
+        assert r.json()["reason"] == "onramp_not_configured"
+    finally:
+        _patch_onramp_env(monkeypatch, provider=None, widget_url=None)
