@@ -83,7 +83,7 @@ export async function readOpsBody(request: Request): Promise<Record<string, unkn
 }
 
 export interface PayOpsRequest {
-  method?: "GET" | "POST" | "PATCH" | "DELETE";
+  method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   /** Merchant session / API key; omitted only for the gateway's public reads (e.g. GET /v1/pay/stablecoin/config). */
   bearer?: string;
   body?: unknown;
