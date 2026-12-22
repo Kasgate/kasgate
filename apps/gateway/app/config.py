@@ -327,9 +327,10 @@ class Settings(BaseSettings):
             raise ValueError("FAUCET_PRIVATE_KEY must be 64 hex characters")
         return SecretStr(raw)
 
-    # kasgate-receipt-v1 (docs/CONTRACTS.md): BIP-340 key (64 hex chars) that signs delivery receipts. Unset = no
-    # receipts are issued, GET /v1/receipts/{txid} answers 404 and no receipt_signing_pubkey is published. Testnet
-    # only until Kyle approves a mainnet key; never a treasury, fee, merchant or buyer key.
+    # kasgate-receipt-v1 / v2 (docs/CONTRACTS.md): BIP-340 key (64 hex chars) that signs delivery receipts. Unset = no
+    # receipts are issued, GET /v1/receipts/{txid} answers 404 and no receipt_signing_pubkey is published. Works on
+    # testnet-10 as is; on kaspa:mainnet it needs RECEIPT_SIGNING_MAINNET_ENABLED=true (explicit opt-in). Never a
+    # treasury, fee, merchant or buyer key.
     receipt_signing_key: SecretStr | None = None
     receipt_signing_key_valid_from: datetime = datetime(2026, 12, 3, tzinfo=UTC)
     # Retired public keys (JSON list of {pubkey, valid_from, valid_until}) published for 7 days after rotation.
@@ -349,10 +350,26 @@ class Settings(BaseSettings):
             raise ValueError("RECEIPT_SIGNING_KEY is not a valid BIP-340 secret") from None
         return SecretStr(raw)
 
+    # Explicit opt-in for BIP-340 receipt signing on kaspa:mainnet. Default off: mainnet stays unsigned unless an
+    # operator sets it together with RECEIPT_SIGNING_KEY.
+    receipt_signing_mainnet_enabled: bool = False
+
     @model_validator(mode="after")
-    def _receipt_testnet_only(self) -> "Settings":
-        if self.receipt_signing_key is not None and self.kaspa_network != "kaspa:testnet-10":
-            raise ValueError("RECEIPT_SIGNING_KEY is testnet only until a mainnet key is approved")
+    def _receipt_signing_network_gate(self) -> "Settings":
+        if self.receipt_signing_mainnet_enabled and self.receipt_signing_key is None:
+            raise ValueError(
+                "RECEIPT_SIGNING_MAINNET_ENABLED=true requires RECEIPT_SIGNING_KEY: set the receipt signing key or "
+                "unset RECEIPT_SIGNING_MAINNET_ENABLED"
+            )
+        if (
+            self.receipt_signing_key is not None
+            and self.kaspa_network != "kaspa:testnet-10"
+            and not self.receipt_signing_mainnet_enabled
+        ):
+            raise ValueError(
+                "RECEIPT_SIGNING_KEY on a network other than kaspa:testnet-10 requires "
+                "RECEIPT_SIGNING_MAINNET_ENABLED=true (explicit mainnet opt-in)"
+            )
         return self
 
     # KasGate Pay v2 Phase C: optional non-custodial fiat-to-KAS on-ramp widget configuration.

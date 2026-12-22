@@ -1863,6 +1863,20 @@ async def catalog(
     )
 
 
+@well_known_router.get("/.well-known/kasgate-keys.json", include_in_schema=False)
+async def well_known_kasgate_keys() -> Response:
+    """Public receipt-signing keys of this gateway: the active BIP-340 key plus retired keys still inside their
+    publication window. Both lists are empty (null fields) when no RECEIPT_SIGNING_KEY is configured."""
+    settings = get_settings()
+    pubkey, pubkeys = published_keys(settings)
+    body = {
+        "network": settings.kaspa_network,
+        "receipt_signing_pubkey": pubkey,
+        "receipt_signing_pubkeys": None if pubkeys is None else [k.model_dump(mode="json") for k in pubkeys],
+    }
+    return JSONResponse(content=body, headers={"Cache-Control": "public, max-age=300"})
+
+
 @well_known_router.get("/.well-known/x402", response_model=CatalogPage)
 async def well_known_x402(
     request: Request,
