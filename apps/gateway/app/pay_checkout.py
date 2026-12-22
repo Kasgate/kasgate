@@ -766,6 +766,9 @@ class PaySession(BaseModel):
     refresh_count: int = Field(default=0, ge=0)
     # Pay v2: unspent txids already on deposit_address at session creation (internal; never auto-confirm).
     baseline_txids: list[str] = Field(default_factory=list)
+    # Pay v2: True only when the creation-time baseline snapshot succeeded without truncation (internal).
+    # Older sessions default to False, so auto-confirm then requires a strictly newer block DAA score.
+    baseline_complete: bool = False
 
 
 def _summarize(exc: ValidationError) -> str:
@@ -885,39 +888,49 @@ async def _current_daa(engine: Any) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
 
 
-async def _snapshot_baseline_utxos(engine: Any, address: str) -> tuple[list[str], int | None]:
-    """Snapshot currently unspent txids and max observed blockDaaScore on address at session creation (fail-open)."""
+async def _snapshot_baseline_utxos(engine: Any, address: str) -> tuple[list[str], int | None, bool]:
+    """Snapshot currently unspent txids and max observed blockDaaScore on address at session creation (fail-open).
+
+    The third value is True only when the node answered with a list and every entry was readable and no more than
+    MAX_BASELINE_TXIDS distinct txids existed, so the stored baseline is complete."""
     lookup = getattr(engine, "utxos_for_address", None)
     if lookup is None:
-        return [], None
+        return [], None, False
     try:
         async with asyncio.timeout(DAA_LOOKUP_TIMEOUT_SECONDS):
             entries = await lookup(address)
     except Exception:
         logger.warning("baseline UTXO snapshot unavailable for a KasGate Pay session", exc_info=True)
-        return [], None
+        return [], None, False
     if not isinstance(entries, list):
-        return [], None
+        return [], None, False
     txids: list[str] = []
     seen: set[str] = set()
     max_daa: int | None = None
+    complete = True
     for entry in entries:
         if not isinstance(entry, dict):
             continue
         outpoint = entry.get("outpoint")
         utxo = entry.get("utxoEntry")
         if not isinstance(outpoint, dict) or not isinstance(utxo, dict):
+            complete = False
             continue
         raw_txid = outpoint.get("transactionId")
-        if isinstance(raw_txid, str):
-            txid = raw_txid.lower()
-            if _TXID_RE.fullmatch(txid) and txid not in seen and len(txids) < MAX_BASELINE_TXIDS:
-                seen.add(txid)
+        txid = raw_txid.lower() if isinstance(raw_txid, str) else ""
+        if not _TXID_RE.fullmatch(txid):
+            complete = False
+            continue
+        if txid not in seen:
+            seen.add(txid)
+            if len(txids) < MAX_BASELINE_TXIDS:
                 txids.append(txid)
         daa = _entry_int(utxo.get("blockDaaScore"))
         if daa is not None and daa > 0 and (max_daa is None or daa > max_daa):
             max_daa = daa
-    return txids, max_daa
+    if len(seen) > MAX_BASELINE_TXIDS:
+        complete = False
+    return txids, max_daa, complete
 
 
 def _require_pay_network(network: str) -> None:
@@ -1017,7 +1030,8 @@ def display_state(session: PaySession, now: datetime | None = None) -> tuple[Dis
 
 def _session_response(session: PaySession, status_code: int = 200) -> JSONResponse:
     content = session.model_dump(
-        mode="json", exclude={"pay_link_id", "underpaid_amount_sompi", "refresh_count", "baseline_txids"}
+        mode="json",
+        exclude={"pay_link_id", "underpaid_amount_sompi", "refresh_count", "baseline_txids", "baseline_complete"},
     )
     state, missing = display_state(session)
     content["display_state"] = state
@@ -1173,8 +1187,11 @@ async def create_session(
             )
         created_at_daa = await _current_daa(engine)
         baseline_txids: list[str] = []
+        baseline_complete = False
         if (asset, chain) in DIRECT_KAS_RAILS:
-            baseline_txids, baseline_max_daa = await _snapshot_baseline_utxos(engine, deposit_address)
+            baseline_txids, baseline_max_daa, baseline_complete = await _snapshot_baseline_utxos(
+                engine, deposit_address
+            )
             if created_at_daa is None and baseline_max_daa is not None:
                 created_at_daa = baseline_max_daa
         now = _now()
@@ -1213,6 +1230,7 @@ async def create_session(
             receipt_id=receipt_id_for(session_id),
             pay_link_id=pay_link_id,
             baseline_txids=baseline_txids,
+            baseline_complete=baseline_complete,
             **figures.as_session_fields(),
         )
         try:
@@ -1623,6 +1641,11 @@ async def _maybe_auto_confirm_kas_session(
     lookup = getattr(engine, "utxos_for_address", None)
     if lookup is None:
         return session
+    created_daa = session.created_at_daa
+    # Without a complete baseline, only a strictly newer block DAA score proves the payment came after creation.
+    # With neither a complete baseline nor a valid DAA floor, never auto-confirm (fail closed).
+    if not session.baseline_complete and (created_daa is None or created_daa <= 0):
+        return session
     try:
         acquired = await redis.set(
             session_scan_key(session.session_id),
@@ -1677,7 +1700,6 @@ async def _maybe_auto_confirm_kas_session(
                 min_daas[txid] = daa
 
     baseline = {t.lower() for t in session.baseline_txids}
-    created_daa = session.created_at_daa
     candidates: list[tuple[str, int, int | None]] = []
     for txid, paid_sompi in totals.items():
         if paid_sompi < session.quoted_sompi:
@@ -1685,7 +1707,10 @@ async def _maybe_auto_confirm_kas_session(
         if txid in baseline:
             continue
         daa = min_daas.get(txid)
-        if created_daa is not None and created_daa > 0 and daa is not None and 0 < daa < created_daa:
+        if not session.baseline_complete:
+            if daa is None or created_daa is None or daa <= created_daa:
+                continue
+        elif created_daa is not None and created_daa > 0 and daa is not None and 0 < daa < created_daa:
             continue
         candidates.append((txid, paid_sompi, daa))
     if not candidates:

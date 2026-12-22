@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app import pay_checkout
 from app.models import PayLink, PayOrder, WebhookEvent
 from app.pay_checkout import (
+    MAX_BASELINE_TXIDS,
     PaySession,
     get_l1_verifier,
     get_pay_engine,
@@ -67,10 +68,13 @@ class FakeUtxoEngine:
 def _wire_utxo_engine(pay: PayHarness, engine: FakeUtxoEngine) -> None:
     pay.app.dependency_overrides[get_pay_engine] = lambda: engine
     pay.app.dependency_overrides[get_l1_verifier] = lambda: shim_verify_pay_l1_settlement
+    # Payment-link and POS session creation read the engine from app.state directly.
+    pay.app.state.engine = engine
 
 
 def _unwire_utxo_engine(pay: PayHarness) -> None:
     pay.app.dependency_overrides.pop(get_pay_engine, None)
+    pay.app.state.engine = pay.engine
 
 
 # ---------------------------------------------------------------- (a) Full end-to-end auto-confirm
@@ -418,5 +422,131 @@ async def test_concurrent_polls_never_500_and_settle_once(pay: PayHarness, monke
         assert final.status_code == 200
         assert final.json()["status"] == "settled"
         assert final.json()["txid"] == txid
+    finally:
+        _unwire_utxo_engine(pay)
+
+
+# ---------------------------------------------------------------- (M1) incomplete baseline requires a newer DAA score
+
+
+async def _stored(pay: PayHarness, session_id: str) -> PaySession:
+    raw = await pay.redis.get(session_key(session_id))
+    return PaySession.model_validate(json.loads(raw))
+
+
+async def _status_after_poll(pay: PayHarness, session_id: str) -> dict[str, Any]:
+    await pay.redis.delete(session_scan_key(session_id))
+    resp = await pay.client.get(f"/v1/pay/sessions/{session_id}")
+    assert resp.status_code == 200, resp.text
+    data: dict[str, Any] = resp.json()
+    return data
+
+
+@pytest.mark.parametrize("old_daa", [STUB_DAA, 0, None])
+async def test_incomplete_baseline_from_snapshot_failure_rejects_equal_or_missing_daa(
+    pay: PayHarness, old_daa: int | None
+) -> None:
+    engine = FakeUtxoEngine()
+    engine.utxo_error = RuntimeError("node unavailable at creation")
+    _wire_utxo_engine(pay, engine)
+    try:
+        session = await pay.create(amount_usd="7.00", settlement_address=MERCHANT_ADDRESS)
+        stored = await _stored(pay, session["session_id"])
+        assert stored.baseline_txids == [] and stored.baseline_complete is False
+        assert stored.created_at_daa == STUB_DAA
+        engine.utxo_error = None
+
+        old_tx = _tx(f"incomplete-old-{old_daa}")
+        entry: dict[str, Any] = {
+            "outpoint": {"transactionId": old_tx, "index": 0},
+            "utxoEntry": {"amount": str(session["quoted_sompi"])},
+        }
+        if old_daa is not None:
+            entry["utxoEntry"]["blockDaaScore"] = str(old_daa)
+        engine.utxos[MERCHANT_ADDRESS] = [entry]
+
+        body = await _status_after_poll(pay, session["session_id"])
+        assert body["status"] == "pending" and body["display_state"] == "ready_to_pay"
+        assert pay.executions == 0
+
+        new_tx = _tx("incomplete-new")
+        engine.add_utxo(MERCHANT_ADDRESS, new_tx, session["quoted_sompi"], daa=STUB_DAA + 1)
+        body = await _status_after_poll(pay, session["session_id"])
+        assert body["status"] == "settled" and body["txid"] == new_tx
+    finally:
+        _unwire_utxo_engine(pay)
+
+
+@pytest.mark.parametrize("created_daa", [None, 0])
+async def test_incomplete_baseline_without_daa_floor_never_auto_confirms(
+    pay: PayHarness, created_daa: int | None
+) -> None:
+    engine = FakeUtxoEngine()
+    engine.utxo_error = RuntimeError("node unavailable at creation")
+    _wire_utxo_engine(pay, engine)
+    try:
+        session = await pay.create(amount_usd="7.00", settlement_address=MERCHANT_ADDRESS)
+        stored = await _stored(pay, session["session_id"])
+        await pay.redis.set(
+            session_key(session["session_id"]),
+            stored.model_copy(update={"created_at_daa": created_daa}).model_dump_json(),
+            ex=3600,
+        )
+        engine.utxo_error = None
+        calls_before = len(engine.utxo_calls)
+        engine.add_utxo(MERCHANT_ADDRESS, _tx("no-floor"), session["quoted_sompi"], daa=STUB_DAA + 50)
+
+        body = await _status_after_poll(pay, session["session_id"])
+        assert body["status"] == "pending"
+        assert len(engine.utxo_calls) == calls_before
+        assert pay.executions == 0
+    finally:
+        _unwire_utxo_engine(pay)
+
+
+async def test_truncated_baseline_rejects_equal_daa_and_accepts_newer_daa(pay: PayHarness) -> None:
+    engine = FakeUtxoEngine()
+    _wire_utxo_engine(pay, engine)
+    try:
+        old_txs = [_tx(f"truncated-{i}") for i in range(MAX_BASELINE_TXIDS + 1)]
+        for txid in old_txs:
+            engine.add_utxo(MERCHANT_ADDRESS, txid, 1_000_000, daa=STUB_DAA)
+        truncated_tx = old_txs[-1]
+
+        session = await pay.create(amount_usd="7.00", settlement_address=MERCHANT_ADDRESS)
+        stored = await _stored(pay, session["session_id"])
+        assert len(stored.baseline_txids) == MAX_BASELINE_TXIDS
+        assert stored.baseline_complete is False
+
+        engine.utxos[MERCHANT_ADDRESS] = [
+            {
+                "outpoint": {"transactionId": truncated_tx, "index": 0},
+                "utxoEntry": {"amount": str(session["quoted_sompi"]), "blockDaaScore": str(STUB_DAA)},
+            }
+        ]
+        body = await _status_after_poll(pay, session["session_id"])
+        assert body["status"] == "pending"
+
+        new_tx = _tx("truncated-new")
+        engine.add_utxo(MERCHANT_ADDRESS, new_tx, session["quoted_sompi"], daa=STUB_DAA + 1)
+        body = await _status_after_poll(pay, session["session_id"])
+        assert body["status"] == "settled" and body["txid"] == new_tx
+    finally:
+        _unwire_utxo_engine(pay)
+
+
+async def test_complete_baseline_is_recorded_and_preserved_on_refresh(pay: PayHarness) -> None:
+    engine = FakeUtxoEngine()
+    _wire_utxo_engine(pay, engine)
+    try:
+        engine.add_utxo(MERCHANT_ADDRESS, _tx("complete-old"), 1_000_000, daa=STUB_DAA)
+        session = await pay.create(amount_usd="7.00", settlement_address=MERCHANT_ADDRESS)
+        assert "baseline_complete" not in session
+        stored = await _stored(pay, session["session_id"])
+        assert stored.baseline_complete is True
+        refreshed = await pay.client.post(f"/v1/pay/sessions/{session['session_id']}/refresh")
+        assert refreshed.status_code == 200, refreshed.text
+        assert "baseline_complete" not in refreshed.json()
+        assert (await _stored(pay, session["session_id"])).baseline_complete is True
     finally:
         _unwire_utxo_engine(pay)
