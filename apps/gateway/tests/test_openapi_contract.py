@@ -50,6 +50,7 @@ LIVE_PREFIXES = (
     "/v1/channels",
     "/v1/merchant/channels",
     "/v1/pay",
+    "/v1/pos",
     "/v1/receipts",
     "/v1/catalog",
     "/v1/quote",

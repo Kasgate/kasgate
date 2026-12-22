@@ -50,6 +50,8 @@ tags:
   description: kasgate-channels-v1 payment channels (testnet-10)
 - name: pay
   description: KasGate Pay hosted USD checkout sessions
+- name: pos
+  description: Counter-mode POS staff PIN management and scoped read-only staff endpoints
 - name: system
   description: Health and this specification
 paths:
@@ -3464,6 +3466,351 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /v1/pos/pins:
+    post:
+      tags:
+      - pos
+      operationId: createPosPin
+      summary: Create a counter-mode POS staff PIN
+      description: Creates a salted scrypt-hashed staff PIN for the authenticated merchant (owner auth only; never returns plaintext PIN). Cache-Control no-store.
+      security:
+      - MerchantBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PosPinCreateRequest'
+      responses:
+        '201':
+          description: The created POS staff PIN metadata
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PosPin'
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+        '401':
+          description: missing or invalid merchant credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '403':
+          description: pos_token_forbidden or merchant account disabled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '409':
+          description: pos_pin_limit_reached or pos_pin_already_exists
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '422':
+          description: invalid_label, invalid_pin or weak_pin
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '503':
+          description: service_unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+    get:
+      tags:
+      - pos
+      operationId: listPosPins
+      summary: List this merchant's counter-mode POS staff PINs
+      description: Lists staff PIN metadata for the authenticated merchant (owner auth only). Cache-Control no-store.
+      security:
+      - MerchantBearer: []
+      responses:
+        '200':
+          description: Merchant's POS staff PINs
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PosPinList'
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+        '401':
+          description: missing or invalid merchant credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '403':
+          description: pos_token_forbidden or merchant account disabled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '503':
+          description: service_unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+  /v1/pos/pins/{pin_id}:
+    delete:
+      tags:
+      - pos
+      operationId: deletePosPin
+      summary: Deactivate a POS staff PIN and revoke its active tokens
+      description: Deactivates the staff PIN and immediately revokes every active Redis kgpos_ token issued by it. Cache-Control no-store.
+      security:
+      - MerchantBearer: []
+      parameters:
+      - name: pin_id
+        in: path
+        required: true
+        description: Staff PIN UUID.
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: The deactivated POS staff PIN
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PosPin'
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+        '401':
+          description: missing or invalid merchant credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '403':
+          description: pos_token_forbidden or merchant account disabled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '404':
+          description: pos_pin_not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '503':
+          description: service_unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+  /v1/pos/unlock:
+    post:
+      tags:
+      - pos
+      operationId: unlockPos
+      summary: Unlock counter-mode POS with a merchant ID and staff PIN
+      description: Verifies the staff PIN in constant time (rate limited to 5 failed attempts per 15 minutes per IP and merchant) and issues an 8-hour scoped kgpos_ token. Cache-Control no-store.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PosUnlockRequest'
+      responses:
+        '200':
+          description: Issued POS staff session token and merchant counter metadata
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PosUnlockResponse'
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+        '401':
+          description: invalid_pos_credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '422':
+          description: invalid_json or invalid_request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '429':
+          description: rate_limited
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '503':
+          description: service_unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+  /v1/pos/lock:
+    post:
+      tags:
+      - pos
+      operationId: lockPos
+      summary: Lock counter-mode POS and revoke the active staff token
+      description: Immediately revokes the presenting kgpos_ staff token in Redis. Cache-Control no-store.
+      security:
+      - PosStaffBearer: []
+      responses:
+        '200':
+          description: Token revoked
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PosLockResponse'
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+        '401':
+          description: invalid_pos_token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '503':
+          description: service_unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+  /v1/pos/charges:
+    post:
+      tags:
+      - pos
+      operationId: createPosCharge
+      summary: Create a counter-mode POS charge
+      description: Opens a live KasGate Pay checkout session scoped to the POS staff token's merchant. Cache-Control no-store.
+      security:
+      - PosStaffBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PosChargeCreateRequest'
+      responses:
+        '201':
+          description: Created checkout session
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaySession'
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+        '401':
+          description: invalid_pos_token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '409':
+          description: stablecoin_payout_address_unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '422':
+          description: invalid_amount, unsupported_currency, unsupported_asset or invalid_item_label
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '503':
+          description: service_unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+  /v1/pos/charges/{session_id}:
+    get:
+      tags:
+      - pos
+      operationId: getPosCharge
+      summary: Get one counter-mode POS charge
+      description: Returns the PaySession scoped strictly to the POS staff token's merchant (404 for any other merchant). Cache-Control no-store.
+      security:
+      - PosStaffBearer: []
+      parameters:
+      - name: session_id
+        in: path
+        required: true
+        description: KasGate Pay checkout session id (pay_...).
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Checkout session
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaySession'
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+        '401':
+          description: invalid_pos_token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '404':
+          description: session_not_found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '503':
+          description: service_unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+  /v1/pos/receipts/today:
+    get:
+      tags:
+      - pos
+      operationId: getPosReceiptsToday
+      summary: List today's (UTC) receipts for this POS merchant
+      description: Strictly read-only list of today's UTC orders for the POS staff token's merchant. Contains no merchant secrets, settings, or payout addresses. Cache-Control no-store.
+      security:
+      - PosStaffBearer: []
+      responses:
+        '200':
+          description: Today's UTC receipts
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PosReceiptsTodayResponse'
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+        '401':
+          description: invalid_pos_token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '503':
+          description: service_unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
   /v1/receipts/{txid}:
     get:
       tags:
@@ -3630,6 +3977,10 @@ components:
       type: http
       scheme: bearer
       description: KasGate merchant API key (kg_...) or dashboard session (kgs_...)
+    PosStaffBearer:
+      type: http
+      scheme: bearer
+      description: Scoped counter-mode POS staff token (kgpos_...), also accepted via X-KasGate-POS-Token
     PaymentSignature:
       type: apiKey
       in: header
@@ -8332,3 +8683,193 @@ components:
       - vk_ark_sha256
       additionalProperties: false
       x-kasgate-status: research-trial-offline
+
+    PosPinCreateRequest:
+      type: object
+      additionalProperties: false
+      required:
+      - label
+      - pin
+      properties:
+        label:
+          type: string
+          minLength: 1
+          maxLength: 80
+        pin:
+          type: string
+          minLength: 4
+          maxLength: 8
+          pattern: '^[0-9]{4,8}$'
+    PosPin:
+      type: object
+      required:
+      - id
+      - label
+      - is_active
+      - last_used_at
+      - created_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        label:
+          type: string
+        is_active:
+          type: boolean
+        last_used_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+    PosPinList:
+      type: object
+      required:
+      - pins
+      properties:
+        pins:
+          type: array
+          items:
+            $ref: '#/components/schemas/PosPin'
+    PosUnlockRequest:
+      type: object
+      additionalProperties: false
+      required:
+      - merchant_id
+      - pin
+      properties:
+        merchant_id:
+          type: string
+        pin:
+          type: string
+    PosUnlockResponse:
+      type: object
+      required:
+      - pos_token
+      - expires_at
+      - merchant_id
+      - merchant_name
+      - pin_label
+      - default_settlement_asset
+      - supported_assets
+      properties:
+        pos_token:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
+        merchant_id:
+          type: string
+          format: uuid
+        merchant_name:
+          type: string
+        pin_label:
+          type: string
+        default_settlement_asset:
+          type: string
+          enum:
+          - KAS
+          - USDC
+          - USDT
+        supported_assets:
+          type: array
+          items:
+            type: string
+            enum:
+            - KAS
+            - USDC
+            - USDT
+    PosLockResponse:
+      type: object
+      required:
+      - locked
+      properties:
+        locked:
+          type: boolean
+    PosChargeCreateRequest:
+      type: object
+      additionalProperties: false
+      required:
+      - fiat_amount
+      properties:
+        fiat_amount:
+          type: string
+        fiat_currency:
+          type: string
+          default: USD
+        settlement_asset:
+          type: string
+          enum:
+          - KAS
+          - USDC
+          - USDT
+          default: KAS
+        item_label:
+          type:
+          - string
+          - 'null'
+          maxLength: 120
+        buyer_refund_address:
+          type:
+          - string
+          - 'null'
+    PosReceiptItem:
+      type: object
+      required:
+      - session_id
+      - order_id
+      - created_at
+      - confirmed_at
+      - amount_usd
+      - fiat_currency
+      - settlement_asset
+      - settled_amount
+      - display_state
+      - item_label
+      - kaspa_tx_hash
+      properties:
+        session_id:
+          type: string
+        order_id:
+          type:
+          - string
+          - 'null'
+        created_at:
+          type: string
+          format: date-time
+        confirmed_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        amount_usd:
+          type: string
+        fiat_currency:
+          type: string
+        settlement_asset:
+          type: string
+        settled_amount:
+          type:
+          - string
+          - 'null'
+        display_state:
+          type: string
+        item_label:
+          type:
+          - string
+          - 'null'
+        kaspa_tx_hash:
+          type:
+          - string
+          - 'null'
+    PosReceiptsTodayResponse:
+      type: object
+      required:
+      - receipts
+      properties:
+        receipts:
+          type: array
+          items:
+            $ref: '#/components/schemas/PosReceiptItem'

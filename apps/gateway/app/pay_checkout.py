@@ -577,7 +577,7 @@ class LinkSessionContext:
     """Set by the public payment-link route while it opens a checkout session through create_session."""
 
     body: "CreateSessionRequest"
-    pay_link_id: str
+    pay_link_id: str | None
     trusted_merchant: bool
 
 
