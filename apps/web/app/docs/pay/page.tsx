@@ -3,6 +3,7 @@ import type { Metadata } from "next";
 import { networkSample } from "@/lib/network-copy";
 import Link from "next/link";
 import { CodeBlock } from "@/components/code-block";
+import { PaySurfaces } from "@/components/pay-surfaces";
 import { buildEmbedSnippet, getRail, KASGATE_PAY_SCRIPT_URL, PAY_STEPS, PAY_WEBHOOK_EVENTS, RECONCILIATION_STATUSES, KUSDT_TILE, RAIL_PICKER_RAILS, isComingSoonRail, MAINNET_BETA_RAILS_TEXT } from "@/lib/kasgate-pay";
 import { pageMetadata } from "@/lib/seo";
 
@@ -283,6 +284,8 @@ export default function KasGatePayDocsPage() {
           </>
         )}
       </p>
+
+      <PaySurfaces />
 
       <h2 className="mt-10 text-xl font-semibold text-zinc-50">Step 1: add the script</h2>
       <p className="mb-3 mt-2 text-sm text-zinc-400">

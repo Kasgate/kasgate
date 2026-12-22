@@ -30,8 +30,8 @@ const PRODUCTS = [
   {
     id: "kasgate-pay",
     name: "KasGate Pay",
-    badge: "BETA",
-    badgeClass: "border-[#6fb3be]/30 bg-[#193135] text-[#6fb3be]",
+    badge: null,
+    badgeClass: "",
     accent: false,
     body: "Instant non-custodial merchant checkout in KAS, with 1:1 USDC payouts on Base.",
     href: "/pay",
@@ -115,9 +115,11 @@ export default async function LandingPage() {
             >
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-lg font-semibold text-zinc-50">{p.name}</h3>
-                <span className={"badge font-mono " + p.badgeClass} data-product-badge={p.badge}>
-                  {p.badge}
-                </span>
+                {p.badge ? (
+                  <span className={"badge font-mono " + p.badgeClass} data-product-badge={p.badge}>
+                    {p.badge}
+                  </span>
+                ) : null}
               </div>
               <p className="mt-3 flex-1 text-sm text-zinc-400">{p.body}</p>
               <Link href={p.href} className="mt-6 inline-flex min-h-[44px] items-center font-medium text-kas-300 hover:text-kas-200 hover:underline">

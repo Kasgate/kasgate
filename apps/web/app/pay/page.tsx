@@ -5,6 +5,7 @@ import { CodeBlock } from "@/components/code-block";
 import { KasGateMark } from "@/components/kasgate-mark";
 import { KasGatePaySandbox } from "@/components/kasgate-pay-sandbox";
 import { PayFeePreviewDemo } from "@/components/pay-fee-preview-demo";
+import { PaySurfaces } from "@/components/pay-surfaces";
 import { PayButtonPreview, StablecoinCheckoutExplainer } from "@/components/pay-stablecoin-explainer";
 import { IS_TESTNET } from "@/lib/config";
 import { buildEmbedSnippet, getRail } from "@/lib/kasgate-pay";
@@ -95,7 +96,7 @@ export default function KasGatePayPage() {
         {IS_TESTNET ? (
           <span className="badge border-amber-700 bg-amber-950/60 font-mono text-amber-200">Kaspa testnet-10 only</span>
         ) : (
-          <span className="badge border-kas-800 bg-kas-900/30 font-mono text-kas-300">Mainnet Beta · Kaspa mainnet</span>
+          <span className="badge border-kas-800 bg-kas-900/30 font-mono text-kas-300">Kaspa mainnet</span>
         )}
         <span className="badge border-zinc-700 bg-zinc-900 font-mono text-zinc-400">auto.js v1.0.0</span>
       </div>
@@ -145,6 +146,8 @@ export default function KasGatePayPage() {
         </p>
       </div>
       ) : null}
+
+      <PaySurfaces />
 
       <ul className="mt-10 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {POINTS.map(({ icon: Icon, title, body }) => (

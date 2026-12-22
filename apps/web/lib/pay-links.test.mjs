@@ -471,3 +471,26 @@ test("checkout and POS gate the signed receipt link on the attached receipt", as
     assert.doesNotMatch(src, /\/v1\/receipts\/" \+ encodeURIComponent/, file + " must not build the receipt link from the txid alone");
   }
 });
+
+test("/pay and /docs/pay showcase Pay Links, In-Person POS, WooCommerce and Shopify with the right links", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const surfaces = await readFile(new URL("../components/pay-surfaces.tsx", import.meta.url), "utf8");
+  for (const page of ["../app/pay/page.tsx", "../app/docs/pay/page.tsx"]) {
+    const src = await readFile(new URL(page, import.meta.url), "utf8");
+    assert.ok(src.includes("<PaySurfaces />"), page + " renders the merchant surfaces showcase");
+  }
+  assert.match(surfaces, /href: "\/dashboard#dash-pay",\s*cta: "Create a Pay Link"/);
+  assert.match(surfaces, /href: "\/pos",\s*cta: "Open In-Person POS"/);
+  assert.ok(!surfaces.includes('"/pay/pos"'), "POS links to /pos, not /pay/pos");
+  assert.ok(surfaces.includes('WOOCOMMERCE_PLUGIN_URL = "https://github.com/Kasgate/kasgate/tree/main/plugins/woocommerce-kasgate-pay"'));
+  assert.ok(surfaces.includes('SHOPIFY_PLUGIN_URL = "https://github.com/Kasgate/kasgate/tree/main/plugins/shopify-kasgate-pay"'));
+  assert.match(surfaces, /<a href=\{href\} target="_blank" rel="noopener noreferrer"/, "external plugin links open safely in a new tab");
+  for (const title of ["Pay Links", "In-Person POS", "WooCommerce", "Shopify"]) assert.ok(surfaces.includes('title: "' + title + '"'), title);
+  assert.match(surfaces, /grid min-w-0 gap-4 md:grid-cols-2/, "showcase is one column on mobile and two on desktop");
+  const copy = surfaces.slice(surfaces.indexOf("const SURFACES"), surfaces.indexOf("export function PaySurfaces"));
+  assert.doesNotMatch(copy, /[\u2013\u2014]/, "showcase copy has no em or en dashes");
+  assert.doesNotMatch(copy, /changelly|guardarian|changenow/i, "showcase copy names no fiat partners");
+  const pay = await readFile(new URL("../app/pay/page.tsx", import.meta.url), "utf8");
+  const header = pay.slice(pay.indexOf('<div className="flex flex-wrap items-center gap-2">'), pay.indexOf("data-product-brand"));
+  assert.ok(header.includes("Kaspa mainnet") && !/beta/i.test(header), "/pay header badge no longer says Beta");
+});
