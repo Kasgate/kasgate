@@ -1,4 +1,4 @@
-import { ArrowRight, BadgeCheck, Coins, Layers, ShieldCheck } from "lucide-react";
+import { ArrowRight, BadgeCheck, Coins, CreditCard, Layers, ShieldCheck } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { CodeBlock } from "@/components/code-block";
@@ -9,6 +9,8 @@ import { PayButtonPreview, StablecoinCheckoutExplainer } from "@/components/pay-
 import { IS_TESTNET } from "@/lib/config";
 import { buildEmbedSnippet, getRail } from "@/lib/kasgate-pay";
 import { JsonLd } from "@/components/json-ld";
+import { BUY_KAS_WITH_CARD_NOTE, BUY_KAS_WITH_CARD_PATH } from "@/lib/pay-phase-c";
+import { isFiatBuyEnabled } from "@/lib/server/fiat-redirect";
 import { pageMetadata, softwareApplicationJsonLd } from "@/lib/seo";
 
 export const metadata: Metadata = pageMetadata({ ...(IS_TESTNET
@@ -81,7 +83,11 @@ function MainnetIntegration() {
   );
 }
 
+// Read the runtime env var on every request so the link follows the server configuration without a rebuild.
+export const dynamic = "force-dynamic";
+
 export default function KasGatePayPage() {
+  const buyKasEnabled = isFiatBuyEnabled();
   return (
     <div className="mx-auto max-w-6xl px-4 py-12">
       <JsonLd data={softwareApplicationJsonLd("pay")} />
@@ -121,6 +127,24 @@ export default function KasGatePayPage() {
           60-second merchant guide
         </Link>
       </div>
+
+      {buyKasEnabled ? (
+      <div className="mt-6 max-w-xl rounded-xl border border-zinc-800 bg-zinc-950/60 p-4" data-testid="buy-kas-with-card">
+        <a
+          href={BUY_KAS_WITH_CARD_PATH}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="btn-secondary inline-flex min-h-[40px] items-center gap-1.5 px-4 text-sm"
+          data-testid="buy-kas-with-card-link"
+        >
+          <CreditCard className="h-4 w-4" aria-hidden />
+          Buy KAS with card
+        </a>
+        <p className="mt-2 text-xs leading-relaxed text-zinc-400" data-testid="buy-kas-with-card-note">
+          {BUY_KAS_WITH_CARD_NOTE}
+        </p>
+      </div>
+      ) : null}
 
       <ul className="mt-10 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {POINTS.map(({ icon: Icon, title, body }) => (
