@@ -313,3 +313,101 @@ test("normalizeOfframpConfig sanitises partner links and handles unavailable", (
   assert.equal(off.available, false);
   assert.equal(off.reason, "offramp_not_configured");
 });
+
+// ---- Hosted fiat redirect routes (/go/buy-kas, /go/sell-kas) ------------------------------------------------------
+
+import { buildFiatRedirectResponse, isFiatBuyEnabled, isFiatSellEnabled } from "./server/fiat-redirect.ts";
+import { BUY_KAS_WITH_CARD_PATH, CASH_OUT_KAS_PATH } from "./pay-phase-c.ts";
+
+function assertNotFound(res) {
+  assert.equal(res.status, 404);
+  assert.equal(res.headers.get("cache-control"), "no-store");
+  assert.equal(res.headers.get("location"), null);
+}
+
+test("fiat redirect: unset or empty env value returns 404 with no-store", () => {
+  for (const v of [undefined, "", "   ", "\t\n"]) assertNotFound(buildFiatRedirectResponse(v));
+});
+
+test("fiat redirect: unsafe targets return 404", () => {
+  for (const v of [
+    "http://example.com/buy",
+    "javascript:alert(1)",
+    "data:text/html,hi",
+    "//example.com/buy",
+    "/pay",
+    "https://127.0.0.1/x",
+    "https://localhost/x",
+    "https://10.0.0.1/x",
+    "https://192.168.1.5/x",
+    "https://[::1]/x",
+    "https://user:pass@example.com/x",
+    "https://example.com/a b",
+  ]) {
+    assertNotFound(buildFiatRedirectResponse(v));
+  }
+});
+
+test("fiat redirect: valid public https target returns 302 with no-store and no-referrer", () => {
+  const res = buildFiatRedirectResponse("  https://example.com/buy  ");
+  assert.equal(res.status, 302);
+  assert.equal(res.headers.get("location"), "https://example.com/buy");
+  assert.equal(res.headers.get("cache-control"), "no-store");
+  assert.equal(res.headers.get("referrer-policy"), "no-referrer");
+});
+
+test("fiat redirect: never appends request query parameters", async () => {
+  const { GET: buyGet } = await import("../app/go/buy-kas/route.ts");
+  const { GET: sellGet } = await import("../app/go/sell-kas/route.ts");
+  const prevBuy = process.env.FIAT_ONRAMP_URL;
+  const prevSell = process.env.FIAT_OFFRAMP_URL;
+  try {
+    process.env.FIAT_ONRAMP_URL = "https://example.com/buy";
+    process.env.FIAT_OFFRAMP_URL = "https://example.org/sell?x=1";
+    const buy = buyGet();
+    assert.equal(buy.status, 302);
+    assert.equal(buy.headers.get("location"), "https://example.com/buy");
+    const sell = sellGet();
+    assert.equal(sell.status, 302);
+    assert.equal(sell.headers.get("location"), "https://example.org/sell?x=1");
+    assert.equal(sell.headers.get("referrer-policy"), "no-referrer");
+    delete process.env.FIAT_ONRAMP_URL;
+    delete process.env.FIAT_OFFRAMP_URL;
+    assertNotFound(buyGet());
+    assertNotFound(sellGet());
+  } finally {
+    if (prevBuy === undefined) delete process.env.FIAT_ONRAMP_URL;
+    else process.env.FIAT_ONRAMP_URL = prevBuy;
+    if (prevSell === undefined) delete process.env.FIAT_OFFRAMP_URL;
+    else process.env.FIAT_OFFRAMP_URL = prevSell;
+  }
+});
+
+test("fiat enabled flags are booleans that follow the env vars", () => {
+  const prevBuy = process.env.FIAT_ONRAMP_URL;
+  const prevSell = process.env.FIAT_OFFRAMP_URL;
+  try {
+    delete process.env.FIAT_ONRAMP_URL;
+    delete process.env.FIAT_OFFRAMP_URL;
+    assert.equal(isFiatBuyEnabled(), false);
+    assert.equal(isFiatSellEnabled(), false);
+    process.env.FIAT_ONRAMP_URL = " https://example.com/buy ";
+    process.env.FIAT_OFFRAMP_URL = "http://example.com/sell";
+    assert.equal(isFiatBuyEnabled(), true);
+    assert.equal(isFiatSellEnabled(), false);
+    process.env.FIAT_ONRAMP_URL = "https://user:pass@example.com/buy";
+    process.env.FIAT_OFFRAMP_URL = "https://example.org/sell";
+    assert.equal(isFiatBuyEnabled(), false);
+    assert.equal(isFiatSellEnabled(), true);
+  } finally {
+    if (prevBuy === undefined) delete process.env.FIAT_ONRAMP_URL;
+    else process.env.FIAT_ONRAMP_URL = prevBuy;
+    if (prevSell === undefined) delete process.env.FIAT_OFFRAMP_URL;
+    else process.env.FIAT_OFFRAMP_URL = prevSell;
+  }
+});
+
+test("fiat link paths are same-origin redirect routes, not external URLs", () => {
+  assert.equal(BUY_KAS_WITH_CARD_PATH, "/go/buy-kas");
+  assert.equal(CASH_OUT_KAS_PATH, "/go/sell-kas");
+});

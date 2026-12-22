@@ -63,7 +63,7 @@ function DashboardSectionNav() {
   );
 }
 
-export function DashboardClient() {
+export function DashboardClient({ sellKasEnabled = false }: { sellKasEnabled?: boolean }) {
   const [merchant, setMerchant] = useState<MerchantRead | null>(null);
   const [endpoints, setEndpoints] = useState<EndpointRead[]>([]);
   const [loading, setLoading] = useState(true);
@@ -175,7 +175,7 @@ export function DashboardClient() {
             <div id="dash-pay" className="min-w-0 scroll-mt-32 space-y-8 lg:scroll-mt-24" data-dashboard-section="pay">
               <PaymentLinksPanel reloadKey={reloadKey} onUnauthorized={toLogin} />
               <PosPinsPanel merchantId={merchant.id} reloadKey={reloadKey} onUnauthorized={toLogin} />
-              <OfframpHooksPanel reloadKey={reloadKey} onUnauthorized={toLogin} />
+              <OfframpHooksPanel reloadKey={reloadKey} onUnauthorized={toLogin} sellKasEnabled={sellKasEnabled} />
               <PayOpsPanel reloadKey={reloadKey} onUnauthorized={toLogin} />
               <StablecoinSettlementPanel onUnauthorized={toLogin} />
             </div>

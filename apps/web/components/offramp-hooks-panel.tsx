@@ -8,7 +8,7 @@ import {
   isValidMinUsd,
   normalizeOfframpConfig,
   CASH_OUT_KAS_NOTE,
-  CASH_OUT_KAS_URL,
+  CASH_OUT_KAS_PATH,
   OFFRAMP_TRIGGER_EVENTS,
   type OfframpConfigView,
   type OfframpTriggerEvent,
@@ -47,7 +47,15 @@ const EVENT_LABELS: Record<OfframpTriggerEvent, string> = {
   "settlement.completed": "Settlement completed",
 };
 
-export function OfframpHooksPanel({ reloadKey, onUnauthorized }: { reloadKey: number; onUnauthorized: () => void }) {
+export function OfframpHooksPanel({
+  reloadKey,
+  onUnauthorized,
+  sellKasEnabled = false,
+}: {
+  reloadKey: number;
+  onUnauthorized: () => void;
+  sellKasEnabled?: boolean;
+}) {
   const [config, setConfig] = useState<OfframpConfigView | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -194,9 +202,10 @@ export function OfframpHooksPanel({ reloadKey, onUnauthorized }: { reloadKey: nu
         webhook you choose and never takes custody of your funds.
       </p>
 
+      {sellKasEnabled ? (
       <div className="mt-4 rounded-lg border border-zinc-800 bg-zinc-950/60 p-3.5" data-testid="cash-out-kas">
         <a
-          href={CASH_OUT_KAS_URL}
+          href={CASH_OUT_KAS_PATH}
           target="_blank"
           rel="noopener noreferrer"
           className="btn-secondary inline-flex min-h-[40px] items-center gap-1.5 px-3 text-sm"
@@ -209,6 +218,7 @@ export function OfframpHooksPanel({ reloadKey, onUnauthorized }: { reloadKey: nu
           {CASH_OUT_KAS_NOTE}
         </p>
       </div>
+      ) : null}
 
       {loading ? (
         <div className="mt-4">

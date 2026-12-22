@@ -27,7 +27,7 @@ import {
 } from "@/lib/pay-links";
 import {
   BUY_KAS_WITH_CARD_NOTE,
-  BUY_KAS_WITH_CARD_URL,
+  BUY_KAS_WITH_CARD_PATH,
   isOnrampEligible,
   isSafeHttpsUrl,
   ONRAMP_DISCLOSURE,
@@ -117,7 +117,7 @@ function StatusStepper({ state }: { state: PayDisplayState }) {
   );
 }
 
-export function PayLinkCheckout({ slug }: { slug: string }) {
+export function PayLinkCheckout({ slug, buyKasEnabled = false }: { slug: string; buyKasEnabled?: boolean }) {
   const [link, setLink] = useState<PublicPaymentLink | null>(null);
   const [loadingLink, setLoadingLink] = useState(true);
   const [linkError, setLinkError] = useState<string | null>(null);
@@ -953,14 +953,18 @@ export function PayLinkCheckout({ slug }: { slug: string }) {
                 </div>
               ) : null}
 
-              {onrampEligible && !onrampWidgetUrl && session?.session_id && onrampUnavailableFor === session.session_id ? (
+              {buyKasEnabled &&
+              onrampEligible &&
+              !onrampWidgetUrl &&
+              session?.session_id &&
+              onrampUnavailableFor === session.session_id ? (
                 <div
                   className="space-y-2.5 rounded-xl border border-zinc-800 bg-zinc-950/60 p-4"
                   data-testid="buy-kas-with-card"
                 >
                   <h2 className="text-xs font-medium uppercase tracking-wider text-zinc-400">Don&apos;t have KAS yet?</h2>
                   <a
-                    href={BUY_KAS_WITH_CARD_URL}
+                    href={BUY_KAS_WITH_CARD_PATH}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="btn-secondary w-full justify-center text-sm"
