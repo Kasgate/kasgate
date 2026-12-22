@@ -285,6 +285,10 @@ async def test_event_types_and_strict_payloads(client: httpx.AsyncClient, seeded
         "pay.reconciled",
         "pay.refund_created",
         "pay.refund_completed",
+        "payment.detected",
+        "payment.confirmed",
+        "settlement.completed",
+        "payment.expired",
     }
     for body in (
         {"url": HOOK_URL, "event_types": []},

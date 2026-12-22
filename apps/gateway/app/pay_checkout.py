@@ -47,6 +47,7 @@ the treasury.
 """
 
 import asyncio
+import contextvars
 import hashlib
 import hmac
 import importlib
@@ -75,7 +76,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.bip340 import public_key_from_secret, sign_schnorr, tagged_hash
 from app.config import SOMPI_PER_KAS, get_settings
 from app.deps import RateProvider, get_oracle, get_redis, get_sessionmaker
-from app.models import Merchant, PayOrder, PrepaidDeposit, Settlement, StablecoinSettlement
+from app.models import Merchant, PayLink, PayOrder, PrepaidDeposit, Settlement, StablecoinSettlement
 from app.oracle import OracleUnavailableError
 from app.pay_orders import (
     EVENT_KAS_CONFIRMED,
@@ -87,13 +88,18 @@ from app.pay_orders import (
     SETTLEMENT_MODE_SANDBOX,
     LineItem,
     OrderPersistenceError,
+    PayLinkAlreadyCompletedError,
+    complete_link_for_session,
+    enqueue_payment_expired,
     itemized_receipt_fields,
     kas_str,
     line_items_total,
+    order_event_data,
     pay_figures,
     persist_order,
     receipt_id_for,
     sign_itemized_receipt,
+    single_use_link_completed_by_other,
     usd_of_sompi,
     usd_str,
 )
@@ -196,6 +202,10 @@ def is_kusdt_request(asset: str, chain: str) -> bool:
     a, c = asset.strip().lower(), chain.strip().lower()
     return a in KUSDT_IDENTIFIERS or c in KUSDT_IDENTIFIERS or f"{a}:{c}" in KUSDT_IDENTIFIERS
 
+
+LINK_SESSION_CONTEXT: contextvars.ContextVar["LinkSessionContext | None"] = contextvars.ContextVar(
+    "kasgate_pay_link_session", default=None
+)
 
 RATE_LIMIT_PAY: Final = RateLimit("pay_checkout", "rl_unpaid_proxy_per_minute", 60)
 
@@ -562,6 +572,15 @@ def _not_found() -> PayApiError:
     return PayApiError(404, "session_not_found", "no such checkout session")
 
 
+@dataclass(frozen=True)
+class LinkSessionContext:
+    """Set by the public payment-link route while it opens a checkout session through create_session."""
+
+    body: "CreateSessionRequest"
+    pay_link_id: str
+    trusted_merchant: bool
+
+
 class CreateSessionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True, hide_input_in_errors=True)
 
@@ -724,6 +743,18 @@ class PaySession(BaseModel):
     itemized_receipt: dict[str, Any] | None = None
     # Wave 4C: set only on a live (non-custodial) stablecoin session.
     stablecoin_settlement: StablecoinCheckout | None = None
+    # Pay v2: the payment link this session was opened from (internal; not part of the session response).
+    pay_link_id: str | None = Field(default=None, pattern=r"^[0-9a-f-]{36}$")
+    # Pay v2: sompi still missing after an underpaid L1 payment attempt (0 = none).
+    # Pay v2 response fields: computed per response by _session_response, never stored meaningfully.
+    display_state: (
+        Literal["ready_to_pay", "payment_detected", "confirmed", "quote_expired", "underpaid", "failed", "refunded"]
+        | None
+    ) = None
+    underpaid_sompi: int = Field(default=0, ge=0)
+    underpaid_amount_sompi: int = Field(default=0, ge=0)
+    # Pay v2: how many times this session's quote was refreshed (internal).
+    refresh_count: int = Field(default=0, ge=0)
 
 
 def _summarize(exc: ValidationError) -> str:
@@ -914,8 +945,36 @@ async def _load_session(redis: Redis, session_id: str) -> PaySession:
         raise _not_found() from None
 
 
+DisplayState = Literal[
+    "ready_to_pay", "payment_detected", "confirmed", "quote_expired", "underpaid", "failed", "refunded"
+]
+
+
+def display_state(session: PaySession, now: datetime | None = None) -> tuple[DisplayState, int]:
+    """Plain-language checkout state (Pay v2) and the missing sompi when underpaid."""
+    if session.status == "settled":
+        return "confirmed", 0
+    if session.status == "processing":
+        return "payment_detected", 0
+    if session.status == "expired":
+        return "quote_expired", 0
+    if session.status in ("failed", "refunded"):
+        # Terminal non-settled stablecoin outcomes: reported explicitly, never mislabelled as an expired quote.
+        return session.status, 0
+    moment = now or _now()
+    if moment >= datetime.fromisoformat(session.expires_at):
+        return "quote_expired", 0
+    if session.underpaid_amount_sompi > 0:
+        return "underpaid", session.underpaid_amount_sompi
+    return "ready_to_pay", 0
+
+
 def _session_response(session: PaySession, status_code: int = 200) -> JSONResponse:
-    return JSONResponse(status_code=status_code, content=session.model_dump(mode="json"), headers=NO_STORE)
+    content = session.model_dump(mode="json", exclude={"pay_link_id", "underpaid_amount_sompi", "refresh_count"})
+    state, missing = display_state(session)
+    content["display_state"] = state
+    content["underpaid_sompi"] = missing
+    return JSONResponse(status_code=status_code, content=content, headers=NO_STORE)
 
 
 def _check_confirmable(session: PaySession, now: datetime) -> None:
@@ -971,7 +1030,11 @@ async def create_session(
 ) -> JSONResponse:
     try:
         _require_pay_network(network)
-        body = await _parse_body(request, CreateSessionRequest)
+        link_ctx = LINK_SESSION_CONTEXT.get()
+        body_override = None if link_ctx is None else link_ctx.body
+        pay_link_id = None if link_ctx is None else link_ctx.pay_link_id
+        trusted_merchant = link_ctx is not None and link_ctx.trusted_merchant
+        body = body_override if body_override is not None else await _parse_body(request, CreateSessionRequest)
         if body.demo and not is_sandbox_network(network):
             raise PayApiError(403, "sandbox_forbidden", "demo / sandbox checkout is available on kaspa:testnet-10 only")
         amount = parse_amount_usd(body.amount_usd, demo=body.demo)
@@ -1000,7 +1063,7 @@ async def create_session(
                 "line_items_total_mismatch",
                 f"line_items add up to {line_items_total(body.line_items)} USD, not amount_usd {amount}",
             )
-        authenticated = await _merchant_authenticated(request, body.merchant_id, maker)
+        authenticated = True if trusted_merchant else await _merchant_authenticated(request, body.merchant_id, maker)
         refund_address = _refund_address(validator, body.customer_refund_address, network)
         try:
             target = validator(asset, chain, body.settlement_address, network=network)
@@ -1040,6 +1103,7 @@ async def create_session(
                 customer_refund_address=refund_address,
                 authenticated=authenticated,
                 network=network,
+                pay_link_id=pay_link_id,
             )
             return _session_response(stablecoin_session, 201)
         if (asset, chain) in DIRECT_KAS_RAILS:
@@ -1094,6 +1158,7 @@ async def create_session(
             rate_expires_at=_iso(now + timedelta(seconds=RATE_LOCK_SECONDS)),
             rate_lock_seconds=RATE_LOCK_SECONDS,
             receipt_id=receipt_id_for(session_id),
+            pay_link_id=pay_link_id,
             **figures.as_session_fields(),
         )
         try:
@@ -1284,6 +1349,7 @@ async def _create_stablecoin_session(
     customer_refund_address: str | None,
     authenticated: bool,
     network: str,
+    pay_link_id: str | None = None,
 ) -> PaySession:
     """A live stablecoin session: Beta caps + the provider's fixed-rate order + the settlement (app.pay_routes), and
     the buyer's 2-output payment instructions. KasGate never receives a deposit."""
@@ -1345,6 +1411,7 @@ async def _create_stablecoin_session(
         rate_expires_at=_iso(now + timedelta(seconds=RATE_LOCK_SECONDS)),
         rate_lock_seconds=RATE_LOCK_SECONDS,
         receipt_id=receipt_id_for(session_id),
+        pay_link_id=pay_link_id,
         **pay_figures(max(base_quote, 1), amount, rate).as_session_fields(),
     )
     try:
@@ -1491,6 +1558,7 @@ async def get_session(
         session = await _overlay_stablecoin(maker, await _load_session(redis, session_id))
     except PayApiError as exc:
         return exc.response()
+    await _maybe_emit_expired(maker, session)
     return _session_response(session)
 
 
@@ -1654,7 +1722,12 @@ async def _verify_l1(
                 expected_network=session.network,
             )
             result = await outcome if inspect.isawaitable(outcome) else outcome
-        check_verification(result, txid=claim.txid, session=session)
+        try:
+            check_verification(result, txid=claim.txid, session=session)
+        except PayApiError as exc:
+            if exc.code == "l1_underpaid":
+                await _record_underpaid(redis, session, _int_field(result, "paid_sompi", "amount_sompi"))
+            raise
     except PayApiError:
         await _release_txid(redis, claim)
         raise
@@ -1668,6 +1741,25 @@ async def _verify_l1(
         logger.exception("L1 verification of %s for %s failed unexpectedly", claim.txid, session.session_id)
         await _release_txid(redis, claim)
         raise PayApiError(503, "rpc_unavailable", "the payment could not be verified right now; retry") from None
+
+
+async def _record_underpaid(redis: Redis, session: PaySession, paid_sompi: int | None) -> None:
+    """Best effort: remember how many sompi an underpaid L1 payment is short, for display_state "underpaid"."""
+    if paid_sompi is None or paid_sompi <= 0 or paid_sompi >= session.quoted_sompi:
+        return
+    missing = session.quoted_sompi - paid_sompi
+    if missing == session.underpaid_amount_sompi:
+        return
+    try:
+        key = session_key(session.session_id)
+        ttl = await redis.ttl(key)
+        current = await _load_session(redis, session.session_id)
+        if current.status != "pending":
+            return
+        updated = current.model_copy(update={"underpaid_amount_sompi": missing})
+        await redis.set(key, updated.model_dump_json(), ex=ttl if ttl and ttl > 0 else EXPIRED_RETENTION_SECONDS)
+    except (RedisError, PayApiError):
+        logger.warning("could not record the underpaid amount of %s", session.session_id)
 
 
 def receipt_request_sha256(session: PaySession) -> str:
@@ -1791,6 +1883,14 @@ async def _issue_receipt(
     return receipt
 
 
+def _link_completed() -> PayApiError:
+    return PayApiError(
+        409,
+        "pay_link_completed",
+        "this single-use payment link was already paid by another checkout session; this payment was not settled",
+    )
+
+
 async def _settle(
     redis: Redis,
     session: PaySession,
@@ -1840,6 +1940,18 @@ async def _settle(
         }
     )
     settled = settled.model_copy(update={"itemized_receipt": await _itemized_receipt(settled, settled_at)})
+    link_claimed = False
+    if maker is not None and settled.pay_link_id is not None:
+        # Fail closed before anything is recorded: refuse a second settlement of a single-use link, and refuse to
+        # settle at all when the link state cannot be read.
+        try:
+            taken = await single_use_link_completed_by_other(maker, settled.pay_link_id, settled.session_id)
+        except Exception:
+            await _abandon_settlement(redis, session, txid)
+            raise PayApiError(503, "service_unavailable", "the payment link could not be checked; retry") from None
+        if taken:
+            await _abandon_settlement(redis, session, txid)
+            raise _link_completed()
     if maker is not None:
         events = [EVENT_KAS_CONFIRMED] if txid is not None or kas_rail else []
         if not kas_rail:
@@ -1847,12 +1959,27 @@ async def _settle(
         events.append(EVENT_RECONCILED)
         # Postgres FIRST: Redis must never say "settled" for an order (and webhooks) that was not durably recorded.
         try:
-            await persist_order(maker, settled, events, strict=True)
+            recorded = await persist_order(maker, settled, events, strict=True)
+        except PayLinkAlreadyCompletedError:
+            await _abandon_settlement(redis, session, txid)
+            raise _link_completed() from None
         except OrderPersistenceError:
             await _abandon_settlement(redis, session, txid)
             raise PayApiError(
                 503, "service_unavailable", "the settlement could not be recorded; retry the confirmation"
             ) from None
+        else:
+            link_claimed = recorded
+    if maker is not None and settled.pay_link_id is not None and not link_claimed:
+        # The order row was not persisted: claim the single-use link here, before Redis says "settled".
+        try:
+            claimed = await complete_link_for_session(maker, settled.pay_link_id, settled.session_id)
+        except Exception:
+            await _abandon_settlement(redis, session, txid)
+            raise PayApiError(503, "service_unavailable", "the payment link could not be completed; retry") from None
+        if not claimed:
+            await _abandon_settlement(redis, session, txid)
+            raise _link_completed()
     await redis.set(session_key(session.session_id), settled.model_dump_json(), ex=SETTLED_RETENTION_SECONDS)
     return settled
 
@@ -2000,3 +2127,191 @@ async def confirm_session(
     except RedisError:
         return PayApiError(503, "service_unavailable", "session store unavailable").response()
     return _session_response(settled)
+
+
+MAX_QUOTE_REFRESHES: Final = 10
+MAX_SESSION_LIFETIME_SECONDS: Final = 86_400
+
+
+async def _check_refresh_allowed(maker: async_sessionmaker[AsyncSession], session: PaySession) -> None:
+    """A session opened from a payment link refreshes only while the link is active and its merchant is active;
+    any other session refreshes only while its registered merchant (if any) is active. Fails closed on DB errors."""
+    from app.pay_links import link_status as pay_link_status
+
+    try:
+        async with maker() as db:
+            if session.pay_link_id is not None:
+                row = (
+                    await db.execute(
+                        select(PayLink, Merchant.is_active)
+                        .join(Merchant, Merchant.id == PayLink.merchant_id)
+                        .where(PayLink.id == uuid.UUID(session.pay_link_id))
+                    )
+                ).one_or_none()
+                if row is None:
+                    raise PayApiError(410, "pay_link_inactive", "this payment link is inactive")
+                link, merchant_active = row
+                status = pay_link_status(link)
+                if status == "completed":
+                    raise PayApiError(409, "pay_link_completed", "this single-use payment link has already been paid")
+                if status in ("inactive", "expired") or not merchant_active:
+                    raise PayApiError(
+                        410,
+                        "pay_link_" + (status if status != "active" else "inactive"),
+                        "this payment link is no longer active",
+                    )
+                return
+            try:
+                merchant_uuid = uuid.UUID(session.merchant_id)
+            except ValueError:
+                return
+            active = (
+                await db.execute(select(Merchant.is_active).where(Merchant.id == merchant_uuid))
+            ).scalar_one_or_none()
+            if active is False:
+                raise PayApiError(403, "merchant_disabled", "merchant account is disabled")
+    except (SQLAlchemyError, OSError):
+        raise PayApiError(503, "service_unavailable", "the payment link could not be checked; retry") from None
+
+
+# ---------------------------------------------------------------- Pay v2: 1-click quote refresh
+
+
+async def _maybe_emit_expired(maker: async_sessionmaker[AsyncSession], session: PaySession) -> None:
+    """payment.expired (once per session and quote window) when an unpaid checkout's quote has expired."""
+    state, _ = display_state(session)
+    if state != "quote_expired" or session.status == "settled":
+        return
+    await enqueue_payment_expired(
+        maker,
+        merchant_id=session.merchant_id,
+        session_id=session.session_id,
+        expires_at=session.expires_at,
+        data={
+            **order_event_data(session),
+            "expires_at": session.expires_at,
+            "display_state": "quote_expired",
+        },
+    )
+
+
+@router.post("/sessions/{session_id}/refresh", dependencies=[Depends(limit_by_ip(RATE_LIMIT_PAY))])
+async def refresh_session(
+    session_id: str,
+    redis: Annotated[Redis, Depends(get_redis)],
+    network: Annotated[str, Depends(get_pay_network)],
+    oracle: Annotated[RateProvider, Depends(get_oracle)],
+    maker: Annotated[async_sessionmaker[AsyncSession], Depends(get_sessionmaker)],
+    engine: Annotated[Any, Depends(get_pay_engine)],
+) -> JSONResponse:
+    """Re-quote an unpaid (or quote-expired) checkout session at the current KAS/USD rate and restart its lock window.
+
+    Exact integer-sompi arithmetic (the same ceiling quote as session creation, plus a fresh payment-id nonce). 409
+    once a payment was detected, bound, confirmed or settled, and for live stablecoin sessions (provider fixed-rate).
+    """
+    try:
+        _require_pay_network(network)
+        if not _SESSION_ID_RE.fullmatch(session_id):
+            raise _not_found()
+        lock = session_lock_key(session_id)
+        token = secrets.token_hex(16)
+        if not await redis.set(lock, token, nx=True, ex=SESSION_LOCK_TTL_SECONDS):
+            raise PayApiError(409, "confirm_in_progress", "a confirmation of this session is in progress")
+        try:
+            session = await _load_session(redis, session_id)
+            if session.network != network:
+                raise PayApiError(403, "pay_network_mismatch", f"this session was created on {session.network}")
+            if session.status != "pending" or session.stablecoin_settlement is not None:
+                raise PayApiError(
+                    409,
+                    "session_not_refreshable",
+                    "only an unpaid checkout session can refresh its quote"
+                    if session.stablecoin_settlement is None
+                    else "a stablecoin checkout uses the provider's fixed-rate quote; open a new checkout instead",
+                )
+            if await redis.exists(session_settled_key(session_id)):
+                raise PayApiError(409, "session_already_settled", "this checkout session is already settled")
+            now = _now()
+            if session.refresh_count >= MAX_QUOTE_REFRESHES or now >= datetime.fromisoformat(
+                session.created_at
+            ) + timedelta(seconds=MAX_SESSION_LIFETIME_SECONDS):
+                raise PayApiError(
+                    409,
+                    "refresh_limit_reached",
+                    "this checkout session can no longer refresh its quote; open a new checkout",
+                )
+            await _check_refresh_allowed(maker, session)
+            rate, source = await _rate(oracle, allow_fallback=session.demo)
+            amount = Decimal(session.amount_usd)
+            base_quote = quote_sompi(amount, rate)
+            if base_quote < get_settings().min_output_sompi:
+                raise PayApiError(
+                    422,
+                    "amount_below_min_output",
+                    f"amount_usd quotes {base_quote} sompi; a Kaspa payment output must be at least "
+                    f"{get_settings().min_output_sompi} sompi",
+                )
+            old_quote_key = active_quote_key(session.deposit_address, session.quoted_sompi)
+            quoted_sompi = await _reserve_quote(redis, session.deposit_address, base_quote, session_id)
+            refreshed = session.model_copy(
+                update={
+                    "refresh_count": session.refresh_count + 1,
+                    "quoted_sompi": quoted_sompi,
+                    "kas_usd_rate": format(rate, "f"),
+                    "kas_usd_rate_source": source,
+                    "expires_at": _iso(now + timedelta(seconds=SESSION_TTL_SECONDS)),
+                    "rate_locked_at": _iso(now),
+                    "rate_expires_at": _iso(now + timedelta(seconds=RATE_LOCK_SECONDS)),
+                    "rate_lock_seconds": RATE_LOCK_SECONDS,
+                    "created_at_daa": await _current_daa(engine) or session.created_at_daa,
+                    "underpaid_amount_sompi": 0,
+                    **pay_figures(quoted_sompi, amount, rate).as_session_fields(),
+                }
+            )
+            await redis.set(
+                session_key(session_id),
+                refreshed.model_dump_json(),
+                ex=SESSION_TTL_SECONDS + EXPIRED_RETENTION_SECONDS,
+            )
+            if quoted_sompi != session.quoted_sompi:
+                await _delete_if_held(redis, old_quote_key, session_id)
+        finally:
+            await _delete_if_held(redis, lock, token)
+        await _update_refreshed_order(maker, refreshed)
+        if refreshed.pay_link_id is not None:
+            # Keep a single-use link's open-session claim alive as long as the refreshed session can be paid.
+            from app.pay_links import SINGLE_USE_CLAIM_TTL_SECONDS, single_use_claim_key
+
+            try:
+                key = single_use_claim_key(refreshed.pay_link_id)
+                if _text(await redis.get(key)) == refreshed.session_id:
+                    await redis.expire(key, SINGLE_USE_CLAIM_TTL_SECONDS)
+            except RedisError:
+                logger.warning("could not extend the payment link claim of %s", refreshed.session_id)
+    except PayApiError as exc:
+        return exc.response()
+    except RedisError:
+        return PayApiError(503, "service_unavailable", "session store unavailable").response()
+    return _session_response(refreshed)
+
+
+async def _update_refreshed_order(maker: async_sessionmaker[AsyncSession], session: PaySession) -> None:
+    """Best effort: the persisted pending order (if any) follows the refreshed quote."""
+    try:
+        async with maker.begin() as db:
+            await db.execute(
+                update(PayOrder)
+                .where(PayOrder.session_id == session.session_id, PayOrder.status == "pending")
+                .values(
+                    gross_sompi=session.quoted_sompi,
+                    kas_usd_rate=Decimal(session.kas_usd_rate),
+                    platform_fee_sompi=session.platform_fee_sompi or 0,
+                    platform_fee_usd=Decimal(session.platform_fee_usd or "0"),
+                    net_settlement_sompi=session.net_settlement_sompi or session.quoted_sompi,
+                    net_settlement_usd=Decimal(session.net_settlement_usd or session.amount_usd),
+                    rate_locked_at=datetime.fromisoformat(session.rate_locked_at or session.created_at),
+                    rate_expires_at=datetime.fromisoformat(session.rate_expires_at or session.expires_at),
+                )
+            )
+    except (SQLAlchemyError, OSError, ValueError):
+        logger.warning("could not update the refreshed order %s", session.session_id, exc_info=True)

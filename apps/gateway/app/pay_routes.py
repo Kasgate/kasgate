@@ -34,7 +34,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Final
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 from redis.asyncio import Redis
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -42,7 +42,14 @@ from app.chain_guard import scoped_redis_key
 from app.config import Settings, get_settings
 from app.deps import get_redis, get_sessionmaker
 from app.models import Merchant, PayOrder, StablecoinSettlement
-from app.pay_orders import EVENT_KAS_CONFIRMED, EVENT_STABLECOIN_SETTLED, mark_order_stablecoin_settled
+from app.pay_orders import (
+    EVENT_KAS_CONFIRMED,
+    EVENT_STABLECOIN_SETTLED,
+    STABLECOIN_BOUND_ALIASES,
+    claim_single_use_link,
+    enqueue_pay_events,
+    mark_order_stablecoin_settled,
+)
 from app.pay_orders import stablecoin_order_event_data as _event_data
 from app.payments import PaymentVerificationError, RpcUnavailableError
 from app.schemas import (
@@ -78,7 +85,6 @@ from app.swap.types import (
     SwapOrderStatus,
 )
 from app.swap.verifier import BuyerTxVerifier, NodeBuyerTxVerifier
-from app.webhooks import enqueue_event
 
 if TYPE_CHECKING:
     from app.receipts import StablecoinSettlementBlock
@@ -94,6 +100,7 @@ router: APIRouter = APIRouter(prefix="/pay/stablecoin", tags=["pay"], include_in
 
 TXID_LOCK_TTL_SECONDS: Final = 600
 ORDER_ALREADY_SETTLED: Final = "order_already_settled"
+PAY_LINK_COMPLETED: Final = "pay_link_completed"
 PROVIDER_STATUS_MISMATCH: Final = "provider_status_mismatch"
 DUPLICATE_PAYOUT_TX_HASH: Final = "duplicate_payout_tx_hash"
 DESTINATION_VERIFICATION_FAILED: Final = "destination_verification_failed"
@@ -640,9 +647,7 @@ async def bind_stablecoin_payment(
     if _now() > row.quote_expires_at + timedelta(seconds=UNPAID_POLL_GRACE_SECONDS):
         await _expire(maker, settlement_id)
         raise StablecoinApiError(409, "quote_expired", "the fixed-rate quote expired before the payment arrived")
-    await _claim_verify_and_bind(
-        route, verifier, maker, redis, merchant, row, order, txid, settings
-    )
+    await _claim_verify_and_bind(route, verifier, maker, redis, merchant, row, order, txid, settings)
     return await _sync(route, maker, redis, merchant, settlement_id, settings, destination, verifier=verifier)
 
 
@@ -683,12 +688,13 @@ async def _claim_verify_and_bind(
             if STATUS_RANK[SwapOrderStatus(locked.status)] < STATUS_RANK[SwapOrderStatus.CONFIRMING]:
                 locked.status = SwapOrderStatus.CONFIRMING.value
             await db.flush()
-            await enqueue_event(
+            await enqueue_pay_events(
                 db,
                 merchant_id=merchant.id,
                 event_type=EVENT_KAS_CONFIRMED,
                 data=_event_data(order, locked),
                 source_id=f"{order.session_id}:swap:{locked.id}:{EVENT_KAS_CONFIRMED}",
+                aliases=STABLECOIN_BOUND_ALIASES,
             )
         bound = True
     except IntegrityError:
@@ -891,9 +897,7 @@ async def _try_auto_bind_from_provider(
     if not _TXID_RE.match(raw_hash):
         return None, False
     try:
-        bound = await _claim_verify_and_bind(
-            route, verifier, maker, redis, merchant, row, order, raw_hash, settings
-        )
+        bound = await _claim_verify_and_bind(route, verifier, maker, redis, merchant, row, order, raw_hash, settings)
     except (StablecoinApiError, SwapError) as exc:
         # Transient verification errors (mempool / RPC) or rejected txids leave the settlement open to retry cleanly.
         logger.warning("swap auto-detect: settlement %s payin %s not bound yet (%s)", row.id, raw_hash, exc)
@@ -1033,6 +1037,31 @@ async def _sync(
         if result.status is SwapOrderStatus.FINISHED and row.merchant_stablecoin_tx_hash is not None:
             finished_at = _now()
             marked = await mark_order_stablecoin_settled(db, order, row, settled_at=finished_at)
+            if marked and order.pay_link_id is not None:
+                link_outcome = await claim_single_use_link(db, order.pay_link_id, order.session_id)
+                if link_outcome == "already_claimed":
+                    # Another session already paid this single-use link: never settle a second order for it.
+                    await db.execute(
+                        update(PayOrder)
+                        .where(PayOrder.id == order.id)
+                        .values(
+                            status="pending",
+                            reconciliation_status="kas_confirmed",
+                            settlement_tx_hash=None,
+                            settled_at=None,
+                        )
+                    )
+                    row.status = SwapOrderStatus.FAILED.value
+                    row.error_code = PAY_LINK_COMPLETED
+                    row.error_message = (
+                        "the single-use payment link was already paid by another checkout session; "
+                        "this settlement is not finished and needs manual reconciliation"
+                    )
+                    row.settled_at = None
+                    await db.flush()
+                    await db.refresh(row)
+                    logger.warning("stablecoin settlement %s: %s", settlement_id, PAY_LINK_COMPLETED)
+                    return settlement_out(row, order.session_id)
             if not marked:
                 # The Pay order was already settled another way (direct-KAS checkout): never finish the stablecoin
                 # settlement, never sign a receipt and never queue pay.stablecoin_settled.
@@ -1061,7 +1090,7 @@ async def _sync(
             receipt = dict(signed) if signed is not None else None
             await db.flush()
             await db.refresh(order)
-            await enqueue_event(
+            await enqueue_pay_events(
                 db,
                 merchant_id=merchant.id,
                 event_type=EVENT_STABLECOIN_SETTLED,

@@ -19,7 +19,7 @@ from app import pay_ops, pay_orders
 from app.bip340 import verify_schnorr
 from app.models import PayOrder, PayRefund, WebhookEvent
 from app.pay_checkout import shared_tx_lock_key, txid_lock_key
-from app.pay_ops import CSV_COLUMNS, _parse_ts, csv_safe, refund_receipt_digest, sandbox_refund_ref
+from app.pay_ops import BOOKKEEPING_COLUMNS, CSV_COLUMNS, _parse_ts, csv_safe, refund_receipt_digest, sandbox_refund_ref
 from app.pay_orders import (
     LineItem,
     itemized_receipt_digest,
@@ -719,8 +719,9 @@ async def test_authenticated_demo_orders_stay_visible_and_labelled(
 def test_csv_appends_demo_authentication_and_settlement_mode_after_the_original_columns() -> None:
     assert CSV_COLUMNS[19] == "refund_tx_hashes"
     assert CSV_COLUMNS[20:23] == ("demo", "merchant_authenticated", "settlement_mode")
-    assert CSV_COLUMNS[23:] == ("rail", "provider", "buyer_kas_txid", "swap_tx_hash", "merchant_stablecoin_tx_hash")
-    assert len(CSV_COLUMNS) == 28
+    assert CSV_COLUMNS[23:28] == ("rail", "provider", "buyer_kas_txid", "swap_tx_hash", "merchant_stablecoin_tx_hash")
+    assert CSV_COLUMNS[28:] == BOOKKEEPING_COLUMNS  # Pay v2 bookkeeping columns are appended after these
+    assert len(CSV_COLUMNS) == 37
 
 
 @pytest.mark.parametrize("path", ["/v1/pay/orders", "/v1/pay/export.csv", "/v1/pay/export.json"])
