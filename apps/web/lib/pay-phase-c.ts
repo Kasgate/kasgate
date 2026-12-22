@@ -9,8 +9,19 @@
 export const OFFRAMP_TRIGGER_EVENTS = ["payment.confirmed", "settlement.completed"] as const;
 export type OfframpTriggerEvent = (typeof OFFRAMP_TRIGGER_EVENTS)[number];
 
+/**
+ * Hosted card purchase page for buyers who do not hold KAS yet. Used as the fallback "Buy KAS with card"
+ * link when the inline card option is not configured. Kept in lib so page sources stay generic.
+ */
+export const BUY_KAS_WITH_CARD_URL = "https://changelly.com/buy/kas";
+export const BUY_KAS_WITH_CARD_NOTE = "Paste your Kaspa payment address on the next screen to complete your card purchase.";
+
+/** External cash-out page for merchants. Shown in the dashboard payout area. */
+export const CASH_OUT_KAS_URL = "https://guardarian.com/sell-kas";
+export const CASH_OUT_KAS_NOTE = "Enter your payout details on the next screen to cash out KAS with an external fiat partner.";
+
 export const ONRAMP_DISCLOSURE =
-  "Funds route directly to the merchant's checkout address via our fiat partner — KasGate never holds your money.";
+  "Funds route directly to the merchant's checkout address via our fiat partner. KasGate never holds your money.";
 
 const MAX_URL_LENGTH = 2048;
 const BLOCKED_HOST_SUFFIXES = [".localhost", ".local", ".internal", ".home.arpa", ".lan"] as const;

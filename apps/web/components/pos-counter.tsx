@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { GATEWAY_PUBLIC_URL } from "@/lib/config";
 import { isKaspaPayAddress } from "@/lib/kasgate-pay";
 import { buildCanonicalKaspaUri, sompiToKasDecimal } from "@/lib/kaspa-uri";
 import {
@@ -130,9 +131,9 @@ function playConfirmationChime(): void {
 }
 
 function formatReceiptTime(iso: string | null | undefined): string {
-  if (!iso) return "—";
+  if (!iso) return "-";
   const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "—";
+  if (Number.isNaN(d.getTime())) return "-";
   return d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
 }
 
@@ -700,7 +701,7 @@ export function PosCounter({ initialMerchantId }: { initialMerchantId?: string }
             <div className="text-center">
               <h1 className="text-xl font-semibold">Unlock Register</h1>
               <p className={"mt-1 text-sm " + mutedTextClass}>
-                Enter your 4–8 digit staff PIN to start ringing up sales.
+                Enter your 4 to 8 digit staff PIN to start ringing up sales.
               </p>
             </div>
 
@@ -872,9 +873,22 @@ export function PosCounter({ initialMerchantId }: { initialMerchantId?: string }
             ) : null}
 
             {(activeCharge.txid || activeCharge.kas_tx_id) ? (
-              <p className={"mt-4 font-mono text-xs " + mutedTextClass}>
-                Tx: {shortTxHash(String(activeCharge.txid ?? activeCharge.kas_tx_id))}
-              </p>
+              <div className="mt-4 space-y-2">
+                <p className={"font-mono text-xs " + mutedTextClass} data-testid="pos-confirmed-txid">
+                  Tx: {shortTxHash(String(activeCharge.txid ?? activeCharge.kas_tx_id))}
+                </p>
+                {/^[0-9a-fA-F]{64}$/.test(String(activeCharge.txid ?? activeCharge.kas_tx_id).trim()) ? (
+                  <a
+                    href={GATEWAY_PUBLIC_URL + "/v1/receipts/" + encodeURIComponent(String(activeCharge.txid ?? activeCharge.kas_tx_id).trim().toLowerCase())}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 text-xs font-medium text-teal-500 underline-offset-2 hover:underline"
+                    data-testid="pos-confirmed-receipt-link"
+                  >
+                    View signed receipt
+                  </a>
+                ) : null}
+              </div>
             ) : null}
 
             <button
@@ -1004,7 +1018,7 @@ export function PosCounter({ initialMerchantId }: { initialMerchantId?: string }
                         className="mt-1 font-mono text-sm font-medium"
                         data-testid={"pos-output-" + out.index + "-amount"}
                       >
-                        {out.amountKas ? out.amountKas + " KAS" : "—"}
+                        {out.amountKas ? out.amountKas + " KAS" : "-"}
                       </p>
                       <div className="mt-2 flex flex-wrap gap-2">
                         <CopyButton

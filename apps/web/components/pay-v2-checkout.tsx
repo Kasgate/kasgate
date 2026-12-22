@@ -25,7 +25,15 @@ import {
   type PaySessionV2,
   type PublicPaymentLink,
 } from "@/lib/pay-links";
-import { isOnrampEligible, isSafeHttpsUrl, ONRAMP_DISCLOSURE, parseOnrampResponse } from "@/lib/pay-phase-c";
+import {
+  BUY_KAS_WITH_CARD_NOTE,
+  BUY_KAS_WITH_CARD_URL,
+  isOnrampEligible,
+  isSafeHttpsUrl,
+  ONRAMP_DISCLOSURE,
+  parseOnrampResponse,
+} from "@/lib/pay-phase-c";
+import { GATEWAY_PUBLIC_URL } from "@/lib/config";
 import { CopyButton } from "./copy-button";
 import { KasGateMark } from "./kasgate-mark";
 import { QrCode } from "./qr-code";
@@ -134,6 +142,8 @@ export function PayLinkCheckout({ slug }: { slug: string }) {
   const quoteEpoch = useRef(0);
   const [onrampWidgetUrl, setOnrampWidgetUrl] = useState<string | null>(null);
   const onrampProbedFor = useRef<string | null>(null);
+  // Session id whose on-ramp probe finished with the inline option disabled (fallback card link applies).
+  const [onrampUnavailableFor, setOnrampUnavailableFor] = useState<string | null>(null);
 
   useEffect(() => {
     setInjected(detectInjectedWallets());
@@ -275,7 +285,7 @@ export function PayLinkCheckout({ slug }: { slug: string }) {
       } catch {
         /* retry on next interval */
       }
-    }, displayState === "quote_expired" ? 12000 : 4000);
+    }, displayState === "quote_expired" ? 12000 : 2500);
     return () => {
       cancelled = true;
       window.clearInterval(poll);
@@ -364,6 +374,7 @@ export function PayLinkCheckout({ slug }: { slug: string }) {
     const sessionId = session?.session_id;
     if (!sessionId) {
       setOnrampWidgetUrl(null);
+      setOnrampUnavailableFor(null);
       return;
     }
     if (!onrampEligible || onrampProbedFor.current === sessionId) return;
@@ -380,13 +391,29 @@ export function PayLinkCheckout({ slug }: { slug: string }) {
         const parsed = parseOnrampResponse(data);
         // Ignore a late answer that belongs to a session that is no longer current.
         if (onrampProbedFor.current !== sessionId) return;
-        setOnrampWidgetUrl(parsed.enabled && isSafeHttpsUrl(parsed.widget_url) ? parsed.widget_url : null);
+        const widget = parsed.enabled && isSafeHttpsUrl(parsed.widget_url) ? parsed.widget_url : null;
+        setOnrampWidgetUrl(widget);
+        setOnrampUnavailableFor(widget ? null : sessionId);
       })
       .catch(() => {
-        if (onrampProbedFor.current === sessionId) setOnrampWidgetUrl(null);
+        if (onrampProbedFor.current !== sessionId) return;
+        setOnrampWidgetUrl(null);
+        setOnrampUnavailableFor(sessionId);
       });
   }, [session?.session_id, onrampEligible]);
 
+  const confirmedTxidRaw = session?.txid ?? session?.kas_tx_id ?? null;
+  const confirmedTxid =
+    typeof confirmedTxidRaw === "string" && /^[0-9a-fA-F]{64}$/.test(confirmedTxidRaw.trim())
+      ? confirmedTxidRaw.trim().toLowerCase()
+      : typeof confirmedTxidRaw === "string" && confirmedTxidRaw.trim()
+        ? confirmedTxidRaw.trim()
+        : null;
+  // Signed receipts are stored by txid and served publicly by the gateway (GET /v1/receipts/{txid}).
+  const receiptUrl =
+    confirmedTxid && /^[0-9a-f]{64}$/.test(confirmedTxid) && /^https?:\/\//.test(GATEWAY_PUBLIC_URL)
+      ? GATEWAY_PUBLIC_URL + "/v1/receipts/" + encodeURIComponent(confirmedTxid)
+      : null;
   const currency = session?.fiat_currency ?? link?.fiat_currency ?? "USD";
   const fiatDisplay = formatFiatDisplay(session?.amount_usd ?? link?.fiat_amount, currency);
   const stableOutputs = stablecoinOutputs(session);
@@ -448,7 +475,7 @@ export function PayLinkCheckout({ slug }: { slug: string }) {
   }
 
   return (
-    <div className="mx-auto max-w-xl px-4 py-8 sm:py-12" data-testid="pay-link-checkout">
+    <div className="mx-auto max-w-xl px-4 pb-8 pt-12 sm:pb-12 sm:pt-16" data-testid="pay-link-checkout">
       <div className="mb-6 flex items-center justify-between gap-3">
         <div className="flex items-center gap-2">
           <KasGateMark className="h-6 w-auto" />
@@ -739,8 +766,8 @@ export function PayLinkCheckout({ slug }: { slug: string }) {
                         We received a partial payment. Send the remaining{" "}
                         <strong className="text-amber-100" data-testid="underpaid-remaining">
                           {remainingFiatText(session, currency)
-                            ? remainingFiatText(session, currency) + " (" + (activeKasText ?? "—") + " KAS)"
-                            : (activeKasText ?? "—") + " KAS"}
+                            ? remainingFiatText(session, currency) + " (" + (activeKasText ?? "-") + " KAS)"
+                            : (activeKasText ?? "-") + " KAS"}
                         </strong>{" "}
                         using the updated QR code or wallet button below to complete your order.
                       </p>
@@ -754,7 +781,7 @@ export function PayLinkCheckout({ slug }: { slug: string }) {
                   className="flex items-center gap-3 rounded-xl border border-teal-500/40 bg-teal-500/10 p-4"
                   data-testid="state-payment-detected"
                 >
-                  <Spinner label="Payment detected — finishing confirmation…" />
+                  <Spinner label="Payment detected. Finishing confirmation…" />
                 </div>
               ) : null}
 
@@ -768,9 +795,26 @@ export function PayLinkCheckout({ slug }: { slug: string }) {
                   <p className="text-sm text-emerald-100/90">
                     Your {fiatDisplay} payment to {link.merchant_display_name} is complete.
                   </p>
-                  {session.txid || session.kas_tx_id ? (
-                    <div className="pt-2">
-                      <CopyButton value={String(session.txid ?? session.kas_tx_id)} label="Copy receipt ID" />
+                  {confirmedTxid ? (
+                    <div className="space-y-2 pt-2" data-testid="confirmed-txid-block">
+                      <p className="break-all font-mono text-xs text-emerald-100/90" data-testid="confirmed-txid">
+                        Transaction: {confirmedTxid}
+                      </p>
+                      <div className="flex flex-wrap items-center justify-center gap-2">
+                        <CopyButton value={confirmedTxid} label="Copy transaction ID" />
+                        {receiptUrl ? (
+                          <a
+                            href={receiptUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 text-xs font-medium text-emerald-100 hover:border-emerald-400"
+                            data-testid="confirmed-receipt-link"
+                          >
+                            <ExternalLink className="h-3 w-3" aria-hidden />
+                            View signed receipt
+                          </a>
+                        ) : null}
+                      </div>
                     </div>
                   ) : null}
                 </div>
@@ -802,7 +846,7 @@ export function PayLinkCheckout({ slug }: { slug: string }) {
                             {output.address}
                           </p>
                           <p className="mt-1 font-mono text-sm text-zinc-100" data-testid={"stablecoin-output-" + (index + 1) + "-amount"}>
-                            {kas ? kas + " KAS" : "—"}
+                            {kas ? kas + " KAS" : "-"}
                           </p>
                           <div className="mt-2 flex flex-wrap gap-2">
                             <CopyButton value={output.address} label={"Copy output " + (index + 1) + " address"} />
@@ -905,6 +949,28 @@ export function PayLinkCheckout({ slug }: { slug: string }) {
                   <p className="text-xs leading-relaxed text-zinc-400" data-testid="onramp-disclosure">
                     {ONRAMP_DISCLOSURE} Opens our fiat partner in a new tab. This page keeps checking for your payment
                     and updates automatically once it is sent.
+                  </p>
+                </div>
+              ) : null}
+
+              {onrampEligible && !onrampWidgetUrl && session?.session_id && onrampUnavailableFor === session.session_id ? (
+                <div
+                  className="space-y-2.5 rounded-xl border border-zinc-800 bg-zinc-950/60 p-4"
+                  data-testid="buy-kas-with-card"
+                >
+                  <h2 className="text-xs font-medium uppercase tracking-wider text-zinc-400">Don&apos;t have KAS yet?</h2>
+                  <a
+                    href={BUY_KAS_WITH_CARD_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="btn-secondary w-full justify-center text-sm"
+                    data-testid="buy-kas-with-card-link"
+                  >
+                    <ExternalLink className="h-4 w-4" aria-hidden />
+                    Buy KAS with card
+                  </a>
+                  <p className="text-xs leading-relaxed text-zinc-400" data-testid="buy-kas-with-card-note">
+                    {BUY_KAS_WITH_CARD_NOTE}
                   </p>
                 </div>
               ) : null}
