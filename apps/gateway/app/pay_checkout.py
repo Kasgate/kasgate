@@ -169,10 +169,15 @@ NO_STORE: Final = {"Cache-Control": "no-store"}
 SESSION_KEY_PREFIX: Final = "kasgate:pay:session:"
 SESSION_LOCK_PREFIX: Final = "kasgate:pay:session:lock:"
 SESSION_SETTLED_PREFIX: Final = "kasgate:pay:session:settled:"
+SESSION_SCAN_PREFIX: Final = "kasgate:pay:session:scan:"
 ACTIVE_QUOTE_PREFIX: Final = "kasgate:pay:active_quote:"
 TXID_LOCK_PREFIX: Final = "kasgate:pay:txid:"
+SESSION_SCAN_COOLDOWN_SECONDS: Final = 2
+AUTO_CONFIRM_SCAN_TIMEOUT_SECONDS: float = 5.0
+MAX_BASELINE_TXIDS: Final = 1_000
 
 _SESSION_ID_RE: Final = re.compile(r"^pay_[0-9a-f]{32}$")
+_TXID_RE: Final = re.compile(r"^[0-9a-f]{64}$")
 _AMOUNT_RE: Final = re.compile(r"^(0|[1-9][0-9]{0,4})(\.[0-9]{1,2})?$")
 _CONTROL_RE: Final = re.compile(r"[\x00-\x1f\x7f]")
 _REFERENCE_PATTERN: Final = r"^[A-Za-z0-9][A-Za-z0-9_.:/#-]{0,127}$"
@@ -225,6 +230,10 @@ def session_lock_key(session_id: str) -> str:
 
 def session_settled_key(session_id: str) -> str:
     return f"{SESSION_SETTLED_PREFIX}{session_id}"
+
+
+def session_scan_key(session_id: str) -> str:
+    return f"{SESSION_SCAN_PREFIX}{session_id}"
 
 
 def active_quote_key(deposit_address: str, quoted_sompi: int) -> str:
@@ -755,6 +764,11 @@ class PaySession(BaseModel):
     underpaid_amount_sompi: int = Field(default=0, ge=0)
     # Pay v2: how many times this session's quote was refreshed (internal).
     refresh_count: int = Field(default=0, ge=0)
+    # Pay v2: unspent txids already on deposit_address at session creation (internal; never auto-confirm).
+    baseline_txids: list[str] = Field(default_factory=list)
+    # Pay v2: True only when the creation-time baseline snapshot succeeded without truncation (internal).
+    # Older sessions default to False, so auto-confirm then requires a strictly newer block DAA score.
+    baseline_complete: bool = False
 
 
 def _summarize(exc: ValidationError) -> str:
@@ -874,6 +888,51 @@ async def _current_daa(engine: Any) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
 
 
+async def _snapshot_baseline_utxos(engine: Any, address: str) -> tuple[list[str], int | None, bool]:
+    """Snapshot currently unspent txids and max observed blockDaaScore on address at session creation (fail-open).
+
+    The third value is True only when the node answered with a list and every entry was readable and no more than
+    MAX_BASELINE_TXIDS distinct txids existed, so the stored baseline is complete."""
+    lookup = getattr(engine, "utxos_for_address", None)
+    if lookup is None:
+        return [], None, False
+    try:
+        async with asyncio.timeout(DAA_LOOKUP_TIMEOUT_SECONDS):
+            entries = await lookup(address)
+    except Exception:
+        logger.warning("baseline UTXO snapshot unavailable for a KasGate Pay session", exc_info=True)
+        return [], None, False
+    if not isinstance(entries, list):
+        return [], None, False
+    txids: list[str] = []
+    seen: set[str] = set()
+    max_daa: int | None = None
+    complete = True
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        outpoint = entry.get("outpoint")
+        utxo = entry.get("utxoEntry")
+        if not isinstance(outpoint, dict) or not isinstance(utxo, dict):
+            complete = False
+            continue
+        raw_txid = outpoint.get("transactionId")
+        txid = raw_txid.lower() if isinstance(raw_txid, str) else ""
+        if not _TXID_RE.fullmatch(txid):
+            complete = False
+            continue
+        if txid not in seen:
+            seen.add(txid)
+            if len(txids) < MAX_BASELINE_TXIDS:
+                txids.append(txid)
+        daa = _entry_int(utxo.get("blockDaaScore"))
+        if daa is not None and daa > 0 and (max_daa is None or daa > max_daa):
+            max_daa = daa
+    if len(seen) > MAX_BASELINE_TXIDS:
+        complete = False
+    return txids, max_daa, complete
+
+
 def _require_pay_network(network: str) -> None:
     """KasGate Pay runs on kaspa:mainnet and kaspa:testnet-10; any other configured network is refused (403)."""
     if network not in PAY_NETWORKS:
@@ -970,7 +1029,10 @@ def display_state(session: PaySession, now: datetime | None = None) -> tuple[Dis
 
 
 def _session_response(session: PaySession, status_code: int = 200) -> JSONResponse:
-    content = session.model_dump(mode="json", exclude={"pay_link_id", "underpaid_amount_sompi", "refresh_count"})
+    content = session.model_dump(
+        mode="json",
+        exclude={"pay_link_id", "underpaid_amount_sompi", "refresh_count", "baseline_txids", "baseline_complete"},
+    )
     state, missing = display_state(session)
     content["display_state"] = state
     content["underpaid_sompi"] = missing
@@ -1124,6 +1186,14 @@ async def create_session(
                 f"amount_usd quotes {base_quote} sompi; a Kaspa payment output must be at least {min_output} sompi",
             )
         created_at_daa = await _current_daa(engine)
+        baseline_txids: list[str] = []
+        baseline_complete = False
+        if (asset, chain) in DIRECT_KAS_RAILS:
+            baseline_txids, baseline_max_daa, baseline_complete = await _snapshot_baseline_utxos(
+                engine, deposit_address
+            )
+            if created_at_daa is None and baseline_max_daa is not None:
+                created_at_daa = baseline_max_daa
         now = _now()
         session_id = f"pay_{secrets.token_hex(16)}"
         quoted_sompi = await _reserve_quote(redis, deposit_address, base_quote, session_id)
@@ -1159,6 +1229,8 @@ async def create_session(
             rate_lock_seconds=RATE_LOCK_SECONDS,
             receipt_id=receipt_id_for(session_id),
             pay_link_id=pay_link_id,
+            baseline_txids=baseline_txids,
+            baseline_complete=baseline_complete,
             **figures.as_session_fields(),
         )
         try:
@@ -1544,12 +1616,184 @@ async def _confirm_stablecoin(
     return updated
 
 
+async def _maybe_auto_confirm_kas_session(
+    redis: Redis,
+    session: PaySession,
+    *,
+    network: str,
+    verifier: VerifyPayL1Settlement,
+    routers: tuple[PayoutRouter, ...],
+    engine: Any,
+    maker: async_sessionmaker[AsyncSession],
+    payer_lookup: PayerLookup | None = None,
+) -> PaySession:
+    """Detect and settle an incoming direct KAS payment on-chain during session polling (fail-open, rate-limited)."""
+    if (
+        session.status != "pending"
+        or session.rail != "kas:kaspa"
+        or session.network != network
+        or not session.settlement_address
+        or not session.deposit_address
+        or (session.demo and session.kas_usd_rate_source != "oracle")
+        or _now() >= datetime.fromisoformat(session.expires_at)
+    ):
+        return session
+    lookup = getattr(engine, "utxos_for_address", None)
+    if lookup is None:
+        return session
+    created_daa = session.created_at_daa
+    # Without a complete baseline, only a strictly newer block DAA score proves the payment came after creation.
+    # With neither a complete baseline nor a valid DAA floor, never auto-confirm (fail closed).
+    if not session.baseline_complete and (created_daa is None or created_daa <= 0):
+        return session
+    try:
+        acquired = await redis.set(
+            session_scan_key(session.session_id),
+            "1",
+            nx=True,
+            ex=SESSION_SCAN_COOLDOWN_SECONDS,
+        )
+    except RedisError:
+        logger.warning("direct KAS auto-confirm cooldown check failed for %s", session.session_id)
+        return session
+    if not acquired:
+        return session
+    try:
+        async with asyncio.timeout(AUTO_CONFIRM_SCAN_TIMEOUT_SECONDS):
+            entries = await lookup(session.deposit_address)
+    except Exception:
+        logger.warning("direct KAS auto-confirm UTXO scan failed for %s", session.session_id, exc_info=True)
+        return session
+    if not isinstance(entries, list) or not entries:
+        return session
+
+    totals: dict[str, int] = {}
+    min_daas: dict[str, int] = {}
+    seen_outpoints: set[tuple[str, int]] = set()
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        outpoint = entry.get("outpoint")
+        utxo = entry.get("utxoEntry")
+        if not isinstance(outpoint, dict) or not isinstance(utxo, dict):
+            continue
+        raw_txid = outpoint.get("transactionId")
+        if not isinstance(raw_txid, str):
+            continue
+        txid = raw_txid.lower()
+        if not _TXID_RE.fullmatch(txid):
+            continue
+        raw_idx = outpoint.get("index")
+        if isinstance(raw_idx, int) and not isinstance(raw_idx, bool) and raw_idx >= 0:
+            outpoint_key = (txid, raw_idx)
+            if outpoint_key in seen_outpoints:
+                continue
+            seen_outpoints.add(outpoint_key)
+        amount = _entry_int(utxo.get("amount"))
+        if amount is None or amount <= 0:
+            continue
+        totals[txid] = totals.get(txid, 0) + amount
+        daa = _entry_int(utxo.get("blockDaaScore"))
+        if daa is not None and daa >= 0:
+            prev = min_daas.get(txid)
+            if prev is None or daa < prev:
+                min_daas[txid] = daa
+
+    baseline = {t.lower() for t in session.baseline_txids}
+    candidates: list[tuple[str, int, int | None]] = []
+    for txid, paid_sompi in totals.items():
+        if paid_sompi < session.quoted_sompi:
+            continue
+        if txid in baseline:
+            continue
+        daa = min_daas.get(txid)
+        if not session.baseline_complete:
+            if daa is None or created_daa is None or daa <= created_daa:
+                continue
+        elif created_daa is not None and created_daa > 0 and daa is not None and 0 < daa < created_daa:
+            continue
+        candidates.append((txid, paid_sompi, daa))
+    if not candidates:
+        return session
+
+    candidates.sort(
+        key=lambda item: (
+            0 if item[1] == session.quoted_sompi else 1,
+            item[1],
+            item[2] if item[2] is not None else 2**63 - 1,
+            item[0],
+        )
+    )
+
+    for txid, _paid_sompi, _daa in candidates:
+        try:
+            claimed = bool(
+                await redis.exists(txid_lock_key(txid))
+                or await redis.exists(receipt_redis_key(txid))
+                or await redis.exists(shared_tx_lock_key(txid))
+            )
+        except RedisError:
+            logger.warning("direct KAS auto-confirm claim check failed for %s", session.session_id)
+            return session
+        if claimed:
+            continue
+        try:
+            return await _confirm_locked(
+                redis,
+                session.session_id,
+                txid,
+                network,
+                verifier,
+                routers,
+                engine,
+                maker,
+                payer_lookup,
+            )
+        except PayApiError as exc:
+            if exc.code in ("confirm_in_progress", "session_already_settled"):
+                try:
+                    return await _load_session(redis, session.session_id)
+                except (PayApiError, RedisError):
+                    return session
+            if exc.code in (
+                "txid_already_used",
+                "l1_amount_mismatch",
+                "l1_tx_predates_session",
+                "l1_payment_not_found",
+                "l1_underpaid",
+                "l1_daa_score_missing",
+            ):
+                continue
+            logger.warning(
+                "direct KAS auto-confirm skipped for %s (txid=%s): %s",
+                session.session_id,
+                txid,
+                exc.code,
+            )
+            return session
+        except RedisError:
+            logger.warning("direct KAS auto-confirm hit Redis error for %s", session.session_id)
+            return session
+        except Exception:
+            logger.warning("direct KAS auto-confirm unexpected error for %s", session.session_id, exc_info=True)
+            return session
+
+    try:
+        return await _load_session(redis, session.session_id)
+    except (PayApiError, RedisError):
+        return session
+
+
 @router.get("/sessions/{session_id}")
 async def get_session(
     session_id: str,
     redis: Annotated[Redis, Depends(get_redis)],
     network: Annotated[str, Depends(get_pay_network)],
     maker: Annotated[async_sessionmaker[AsyncSession], Depends(get_sessionmaker)],
+    verifier: Annotated[VerifyPayL1Settlement, Depends(get_l1_verifier)],
+    routers: Annotated[tuple[PayoutRouter, ...], Depends(get_payout_routers)],
+    engine: Annotated[Any, Depends(get_pay_engine)],
+    payer_lookup: Annotated[PayerLookup | None, Depends(get_payer_lookup)],
 ) -> JSONResponse:
     try:
         _require_pay_network(network)
@@ -1558,6 +1802,16 @@ async def get_session(
         session = await _overlay_stablecoin(maker, await _load_session(redis, session_id))
     except PayApiError as exc:
         return exc.response()
+    session = await _maybe_auto_confirm_kas_session(
+        redis,
+        session,
+        network=network,
+        verifier=verifier,
+        routers=routers,
+        engine=engine,
+        maker=maker,
+        payer_lookup=payer_lookup,
+    )
     await _maybe_emit_expired(maker, session)
     return _session_response(session)
 
