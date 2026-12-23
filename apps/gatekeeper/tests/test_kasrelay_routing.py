@@ -17,6 +17,7 @@ from gatekeeper.kasrelay_routing import (
 from gatekeeper.router import (
     NETWORK,
     Candidate,
+    NodeSyncStatus,
     PaymentMode,
     PaymentNotSentError,
     PaymentSentError,
@@ -90,7 +91,7 @@ def _node(
     *,
     price: int = 100_000_000,
     latency_ms: float = 50.0,
-    sync_status: str = "Synced",
+    sync_status: NodeSyncStatus = "Synced",
     uptime_24h: float = 0.99,
     reputation_score: float = 90.0,
     healthy: bool = True,
@@ -108,7 +109,7 @@ def _node(
         prepaid_available=True,
         on_chain_available=True,
         slug=slug,
-        sync_status=sync_status,  # type: ignore[arg-type]
+        sync_status=sync_status,
         uptime_24h=uptime_24h,
         reputation_score=reputation_score,
     )
