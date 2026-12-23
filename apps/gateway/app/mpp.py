@@ -334,6 +334,7 @@ class MppChargeQuote:
     merchant_amount_sompi: int
     fee_address: str | None
     fee_amount_sompi: int
+    memo: str
 
 
 _SOMPI_DECIMAL_RE = re.compile(r"(?:0|[1-9][0-9]{0,19})")
@@ -357,6 +358,10 @@ def quoted_charge_terms(stored: StoredMppChallenge) -> MppChargeQuote | None:
     merchant_amount = details.get("merchantAmountSompi")
     fee_amount = details.get("feeAmountSompi")
     fee_address = details.get("feeAddress")
+    memo = details.get("memo")
+    # The memo binds the paying transaction to this one challenge through its kasgate:v1:<memo> payload.
+    if not isinstance(memo, str) or not memo or memo != stored.v1_nonce:
+        return None
     if not isinstance(merchant, str) or not merchant:
         return None
     if not isinstance(merchant_amount, str) or _SOMPI_DECIMAL_RE.fullmatch(merchant_amount) is None:
@@ -377,6 +382,7 @@ def quoted_charge_terms(stored: StoredMppChallenge) -> MppChargeQuote | None:
         merchant_amount_sompi=int(merchant_amount),
         fee_address=fee_address,
         fee_amount_sompi=int(fee_amount),
+        memo=memo,
     )
 
 

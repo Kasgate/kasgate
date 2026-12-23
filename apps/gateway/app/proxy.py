@@ -217,6 +217,7 @@ from app.schemas import (
     new_k402_payment_id,
     new_k402_tag,
     new_payment_nonce,
+    payment_payload,
     prepaid_body_hash,
     usd_micros_to_prepaid_sompi,
     usd_micros_to_sompi,
@@ -2479,7 +2480,12 @@ async def _pay_with_k402(
             )
         verify_offer = quoted
     try:
-        verified = await engine.verify_k402(tx_id, verify_offer)
+        if mpp_quote is None:
+            verified = await engine.verify_k402(tx_id, verify_offer)
+        else:
+            # MPP txid payments carry no k402 sompi tag, so the transaction must bind itself to this challenge
+            # with the payload kasgate:v1:<memo>; otherwise an unsettled tx could be redeemed on another challenge.
+            verified = await engine.verify_k402(tx_id, verify_offer, required_payload=payment_payload(mpp_quote.memo))
     except PaymentVerificationError as exc:
         await _release_k402_locks(redis, tx_id, payment_id)
         if isinstance(exc, RpcUnavailableError):

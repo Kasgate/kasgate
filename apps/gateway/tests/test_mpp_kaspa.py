@@ -12,12 +12,12 @@ from typing import Any
 
 import httpx
 import pytest
-from kaspa import sign_message
+from kaspa import Address, PaymentOutput, Transaction, create_transactions, sign_message
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.bip340 import verify_schnorr
-from app.kaspa_engine import PaymentVerificationError, VerifiedPayment
+from app.kaspa_engine import KaspaEngine, PaymentVerificationError, VerifiedPayment
 from app.models import Endpoint, Settlement
 from app.mpp import (
     HEADER_AUTHORIZATION,
@@ -62,14 +62,16 @@ from tests.conftest import (
     seed_endpoint,
 )
 from tests.fixtures.receipt_test_key import TEST_RECEIPT_PUBKEY_HEX, TEST_RECEIPT_SECRET_HEX
-from tests.test_k402 import FakeNode, build_tx, hotwallet_outputs, make_engine
+from tests.test_k402 import FakeNode, build_tx, hotwallet_outputs, make_engine, payer_entries
 
 _AUTH_PARAM_RE = re.compile(r'([a-zA-Z0-9_-]+)="([^"]*)"')
 
 
 @pytest.fixture(autouse=True)
 def _stub_k402(stub_engine: StubEngine, monkeypatch: pytest.MonkeyPatch) -> None:
-    async def verify_k402(tx_id: str, offer: K402UtxoOffer) -> VerifiedPayment:
+    async def verify_k402(
+        tx_id: str, offer: K402UtxoOffer, *, required_payload: bytes | None = None
+    ) -> VerifiedPayment:
         err = getattr(stub_engine, "k402_error", None)
         if err is not None:
             raise err
@@ -773,6 +775,30 @@ def l1_node(app: Any) -> Iterator[FakeNode]:
     yield fake
 
 
+def build_memo_tx(outputs: list[tuple[str, int]], memo: str | None, payload: bytes | None = None) -> Transaction:
+    """A payer transaction paying outputs, carrying kasgate:v1:<memo> (or an explicit payload, or none)."""
+    data = payload if payload is not None else (None if memo is None else b"kasgate:v1:" + memo.encode("ascii"))
+    bundle = create_transactions(
+        network_id="testnet-10",
+        entries=payer_entries(),
+        outputs=[PaymentOutput(Address(address), amount) for address, amount in outputs],
+        change_address=PAYER_KEY.to_address("testnet"),
+        priority_fee=0,
+        payload=data,
+    )
+    pending = bundle["transactions"][-1]
+    pending.sign([PAYER_KEY])
+    tx: Transaction = pending.transaction
+    return tx
+
+
+def _quoted_outputs(details: dict[str, Any]) -> list[tuple[str, int]]:
+    return [
+        (details["merchantAddress"], int(details["merchantAmountSompi"])),
+        (details["feeAddress"], int(details["feeAmountSompi"])),
+    ]
+
+
 def _k402_offer_from_402(response: httpx.Response) -> K402UtxoOffer:
     (_, k402, _) = response.json()["accepts"]
     return K402UtxoOffer.model_validate(k402)
@@ -803,7 +829,7 @@ async def test_mpp_txid_settles_exact_quoted_untagged_amounts_with_real_verifier
     override_settings(receipt_signing_key=TEST_RECEIPT_SECRET_HEX)
     charge, details, offer = await _charge_402(client, monkeypatch)
     merchant, fee = int(details["merchantAmountSompi"]), int(details["feeAmountSompi"])
-    tx = build_tx([(details["merchantAddress"], merchant), (details["feeAddress"], fee)])
+    tx = build_memo_tx([(details["merchantAddress"], merchant), (details["feeAddress"], fee)], details["memo"])
     l1_node.add_to_mempool(tx)
 
     resp = await client.get(
@@ -836,7 +862,7 @@ async def test_mpp_txid_one_sompi_short_of_quote_is_402_without_receipt(
         merchant -= 1
     else:
         fee -= 1
-    tx = build_tx([(details["merchantAddress"], merchant), (details["feeAddress"], fee)])
+    tx = build_memo_tx([(details["merchantAddress"], merchant), (details["feeAddress"], fee)], details["memo"])
     l1_node.add_to_mempool(tx)
     resp = await client.get(
         "/p/weather",
@@ -856,7 +882,7 @@ async def test_mpp_txid_paying_the_tagged_k402_amounts_is_not_accepted_as_the_mp
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     charge, _, offer = await _charge_402(client, monkeypatch)
-    tx = build_tx(hotwallet_outputs(offer))
+    tx = build_memo_tx(hotwallet_outputs(offer), _decode_b64url_json(charge["request"])["methodDetails"]["memo"])
     l1_node.add_to_mempool(tx)
     resp = await client.get(
         "/p/weather",
@@ -873,12 +899,7 @@ async def test_mpp_txid_replay_same_rail_and_cross_rail_k402_is_409(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     charge, details, _ = await _charge_402(client, monkeypatch)
-    tx = build_tx(
-        [
-            (details["merchantAddress"], int(details["merchantAmountSompi"])),
-            (details["feeAddress"], int(details["feeAmountSompi"])),
-        ]
-    )
+    tx = build_memo_tx(_quoted_outputs(details), details["memo"])
     l1_node.add_to_mempool(tx)
     first = await client.get(
         "/p/weather",
@@ -939,3 +960,147 @@ async def test_k402_settled_txid_replayed_via_mpp_is_409_and_k402_keeps_its_tagg
     )
     assert replay.status_code == 409, replay.text
     assert HEADER_PAYMENT_RECEIPT not in replay.headers
+
+
+# ---------------------------------------------------------------- MPP txid payload binding (kasgate:v1:<memo>)
+
+
+async def _fresh_charge(client: httpx.AsyncClient, slug: str = "weather") -> dict[str, str]:
+    resp402 = await client.get(f"/p/{slug}")
+    assert resp402.status_code == 402, resp402.text
+    return _parse_www_authenticate_headers(resp402)["charge"]
+
+
+async def _pay_txid(
+    client: httpx.AsyncClient, charge: dict[str, str], tx_id: str, slug: str = "weather"
+) -> httpx.Response:
+    return await client.get(
+        f"/p/{slug}",
+        headers={HEADER_AUTHORIZATION: _encode_credential(charge, {"type": "txid", "txid": tx_id})},
+    )
+
+
+def _assert_paid_with_receipt(resp: httpx.Response) -> None:
+    assert resp.status_code == 200, resp.text
+    assert HEADER_PAYMENT_RECEIPT in resp.headers
+    pr = _decode_b64url_json(resp.headers[HEADER_PAYMENT_RECEIPT])
+    assert pr["status"] == "success" and pr["intent"] == "charge"
+    assert _verify_bip340_receipt(pr["receipt"], resp.content)
+
+
+async def test_victim_mempool_txid_cannot_be_redeemed_on_another_challenge_same_endpoint(
+    client: httpx.AsyncClient,
+    seeded: Seed,
+    l1_node: FakeNode,
+    monkeypatch: pytest.MonkeyPatch,
+    override_settings: SettingsOverride,
+) -> None:
+    override_settings(receipt_signing_key=TEST_RECEIPT_SECRET_HEX)
+    charge_a, details_a, _ = await _charge_402(client, monkeypatch)
+    victim = build_memo_tx(_quoted_outputs(details_a), details_a["memo"])
+    l1_node.add_to_mempool(victim)
+
+    charge_b = await _fresh_charge(client)
+    details_b = _decode_b64url_json(charge_b["request"])["methodDetails"]
+    assert details_b["memo"] != details_a["memo"]
+    assert _quoted_outputs(details_b) == _quoted_outputs(details_a)  # same price: identical outputs
+    stolen = await _pay_txid(client, charge_b, victim.id)
+    assert stolen.status_code == 402, stolen.text
+    assert HEADER_PAYMENT_RECEIPT not in stolen.headers
+
+    # The refused attempt released its locks: the victim still settles challenge A.
+    _assert_paid_with_receipt(await _pay_txid(client, charge_a, victim.id))
+
+
+async def test_victim_mempool_txid_cannot_be_redeemed_on_another_endpoint_same_merchant_and_price(
+    client: httpx.AsyncClient,
+    seeded: Seed,
+    l1_node: FakeNode,
+    monkeypatch: pytest.MonkeyPatch,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    override_settings: SettingsOverride,
+) -> None:
+    override_settings(receipt_signing_key=TEST_RECEIPT_SECRET_HEX)
+    async with sessionmaker() as session:
+        base = await session.get(Endpoint, seeded.endpoint_id)
+        assert base is not None
+        session.add(
+            Endpoint(
+                merchant_id=base.merchant_id,
+                slug="other",
+                name="Other API",
+                upstream_url=base.upstream_url,
+                upstream_headers_encrypted=base.upstream_headers_encrypted,
+                price_currency=base.price_currency,
+                price_sompi=base.price_sompi,
+                allowed_methods=["GET", "POST"],
+                is_active=True,
+            )
+        )
+        await session.commit()
+    charge_a, details_a, _ = await _charge_402(client, monkeypatch)
+    victim = build_memo_tx(_quoted_outputs(details_a), details_a["memo"])
+    l1_node.add_to_mempool(victim)
+
+    charge_other = await _fresh_charge(client, "other")
+    details_other = _decode_b64url_json(charge_other["request"])["methodDetails"]
+    assert _quoted_outputs(details_other) == _quoted_outputs(details_a)
+    stolen = await _pay_txid(client, charge_other, victim.id, "other")
+    assert stolen.status_code == 402, stolen.text
+    assert HEADER_PAYMENT_RECEIPT not in stolen.headers
+
+    _assert_paid_with_receipt(await _pay_txid(client, charge_a, victim.id))
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [None, b"", b"kasgate:v1:00000000000000000000000000000000", b"unrelated"],
+    ids=["missing", "empty", "other-memo", "unrelated"],
+)
+async def test_mpp_txid_without_the_matching_memo_payload_is_402_without_receipt(
+    client: httpx.AsyncClient,
+    seeded: Seed,
+    l1_node: FakeNode,
+    monkeypatch: pytest.MonkeyPatch,
+    payload: bytes | None,
+) -> None:
+    charge, details, _ = await _charge_402(client, monkeypatch)
+    tx = build_memo_tx(_quoted_outputs(details), None, payload=payload)
+    l1_node.add_to_mempool(tx)
+    resp = await _pay_txid(client, charge, tx.id)
+    assert resp.status_code == 402, resp.text
+    assert HEADER_PAYMENT_RECEIPT not in resp.headers
+    assert "charge" in _parse_www_authenticate_headers(resp)
+
+
+async def test_accepted_mpp_txid_payload_is_read_from_the_indexer(
+    client: httpx.AsyncClient,
+    seeded: Seed,
+    l1_node: FakeNode,
+    monkeypatch: pytest.MonkeyPatch,
+    override_settings: SettingsOverride,
+) -> None:
+    """Once accepted, the transaction is only in the UTXO index, so its payload comes from the REST indexer."""
+    override_settings(receipt_signing_key=TEST_RECEIPT_SECRET_HEX)
+    charge_a, details_a, _ = await _charge_402(client, monkeypatch)
+    victim = build_memo_tx(_quoted_outputs(details_a), details_a["memo"])
+    l1_node.accept_into_utxo_index(victim)
+    indexed: dict[str, str | None] = {victim.id: (b"kasgate:v1:" + details_a["memo"].encode()).hex()}
+
+    async def fake_indexed_payload(self: Any, tx_id: str) -> str | None:
+        return indexed.get(tx_id)
+
+    monkeypatch.setattr(KaspaEngine, "_indexed_tx_payload", fake_indexed_payload)
+
+    charge_b = await _fresh_charge(client)
+    stolen = await _pay_txid(client, charge_b, victim.id)
+    assert stolen.status_code == 402, stolen.text
+    assert HEADER_PAYMENT_RECEIPT not in stolen.headers
+
+    indexed[victim.id] = None  # an accepted transaction without a payload is refused
+    no_payload = await _pay_txid(client, charge_a, victim.id)
+    assert no_payload.status_code == 402, no_payload.text
+    assert HEADER_PAYMENT_RECEIPT not in no_payload.headers
+
+    indexed[victim.id] = (b"kasgate:v1:" + details_a["memo"].encode()).hex()
+    _assert_paid_with_receipt(await _pay_txid(client, charge_a, victim.id))

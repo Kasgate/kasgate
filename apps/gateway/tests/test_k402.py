@@ -94,6 +94,7 @@ class FakeNode:
     """Just enough of the wRPC client for `KaspaEngine.verify_k402`: mempool, UTXO index and virtual chain."""
 
     mempool: dict[str, list[dict[str, Any]]] = field(default_factory=dict)  # txid -> outputs
+    payloads: dict[str, str] = field(default_factory=dict)  # txid -> payload hex
     utxos: dict[str, list[tuple[int, int, str]]] = field(default_factory=dict)  # txid -> [(index, value, script)]
     accepted: set[str] = field(default_factory=set)
     accept_on_poll: bool = True
@@ -133,7 +134,15 @@ class FakeNode:
         entries = []
         for address in request["addresses"]:
             receiving = [
-                {"fee": 1, "isOrphan": False, "transaction": {"outputs": outputs, "verboseData": {"transactionId": tx}}}
+                {
+                    "fee": 1,
+                    "isOrphan": False,
+                    "transaction": {
+                        "outputs": outputs,
+                        "payload": self.payloads.get(tx, ""),
+                        "verboseData": {"transactionId": tx},
+                    },
+                }
                 for tx, outputs in self.mempool.items()
                 if any(str(o["scriptPublicKey"]["script"]).lower() in wanted for o in outputs)
             ]
@@ -165,6 +174,7 @@ class FakeNode:
 
     def add_to_mempool(self, tx: Transaction) -> None:
         self.mempool[tx.id] = tx.to_dict()["outputs"]
+        self.payloads[tx.id] = str(tx.to_dict().get("payload") or "")
 
     def accept_into_utxo_index(self, tx: Transaction, *, spent: tuple[int, ...] = ()) -> None:
         outputs = tx.to_dict()["outputs"]

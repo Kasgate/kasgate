@@ -70,7 +70,7 @@ The `request` parameter decodes to the following canonical JSON object:
 - `methodDetails.merchantAmountSompi`: Exact sompi required for the merchant output.
 - `methodDetails.feeAmountSompi`: Exact sompi required for the protocol fee output (`"0"` if none).
 - `methodDetails.feeAddress`: Protocol fee Kaspa address. MUST be omitted when `feeAmountSompi` is `"0"`.
-- `methodDetails.memo`: Challenge nonce bound to the transaction payload (for `rawTx` submissions).
+- `methodDetails.memo`: Challenge nonce bound to the transaction payload. Both `rawTx` and `txid` submissions MUST carry it in the transaction payload.
 
 ### 3.2 `intent="session"` Request Object
 
@@ -132,6 +132,8 @@ Supported `payload` variants:
 1. **`intent="charge"`, `payload.type == "txid"`**:
    - `txid`: 64-character hexadecimal Kaspa L1 transaction ID already broadcast to the network.
    - Verified against the server's L1 output verifier, exact amount/recipient checks, and atomic replay guard.
+   - The transaction MUST include the exact UTF-8 transaction payload `kasgate:v1:<memo>`, where `<memo>` is the `methodDetails.memo` of the challenge being paid. This binds the transaction to that one challenge and prevents an unsettled mempool transaction from being redeemed against another challenge or endpoint. A transaction with a missing, empty, or different payload is rejected with HTTP 402 and no `Payment-Receipt`. The payload is part of the transaction id, so it cannot be changed after broadcast.
+   - Output 0 MUST pay exactly `methodDetails.merchantAmountSompi` to `methodDetails.merchantAddress`, and output 1 MUST pay exactly `methodDetails.feeAmountSompi` to `methodDetails.feeAddress`.
 2. **`intent="charge"`, `payload.type == "rawTx"`**:
    - `rawTx`: JSON-serialized signed Kaspa transaction.
    - `payerAddress`: Kaspa address matching the transaction inputs and network prefix.
@@ -232,6 +234,7 @@ The server MUST NOT emit `Payment-Receipt` on any 4xx or 5xx error response.
 ## 6. Security Considerations
 
 - **Challenge Binding:** Persisting the exact issued `request`, `expires`, `realm`, `intent`, `endpoint_id`, and `digest` server-side prevents clients from substituting cheaper amounts, different endpoints, or modified request bodies.
+- **Transaction Payload Binding:** Every MPP `txid` payment must carry the payload `kasgate:v1:<memo>` of the challenge it pays. Because challenges at the same price quote identical outputs, the payload is what ties an unsettled transaction to one challenge and stops it from being redeemed against a fresh challenge on the same or another endpoint.
 - **Replay Protection:** Both L1 transactions (`txid`, `rawTx`) and prepaid session nonces are guarded by atomic Redis locks and database unique constraints; consumed MPP challenge IDs are deleted upon successful settlement.
 - **Digest Binding:** Non-empty request bodies are bound via RFC 9530 `sha-256=:<base64>:` digests, preventing a paid challenge for one request payload from being reused for a different payload.
 - **Header Sanitization & Isolation:** Auth-param values strip CR, LF, quotes, backslashes, and control characters to prevent HTTP header injection. `Authorization: Payment` credentials are stripped before forwarding requests to upstream origins, while non-Payment `Authorization` headers (e.g. `Bearer`) are forwarded unchanged.
