@@ -81,7 +81,7 @@ The `request` parameter decodes to the following canonical JSON object:
   "amount": "100000000",
   "currency": "KAS",
   "methodDetails": {
-    "depositUrl": "https://gw-kasgate.dagvault.io/v1/prepaid/deposits",
+    "depositUrl": "https://gw-testnet.kasgate.app/v1/prepaid/deposits",
     "network": "kaspa:testnet-10",
     "nonce": "f0e1d2c3b4a5f0e1d2c3b4a5f0e1d2c3",
     "sessionType": "kasgate-prepaid"
@@ -103,7 +103,8 @@ The authentication scheme `Payment` is matched case-insensitively per RFC 9110. 
 ### 4.1 Single-Rail Enforcement & Size Limit
 
 - The `Authorization: Payment` header MUST NOT exceed 65,536 bytes (64 KB); oversized headers are rejected with HTTP `400 Bad Request`.
-- `Authorization: Payment` MUST NOT be combined with any legacy or alternate payment header (`PAYMENT-SIGNATURE`, `X-K402-Payment`, `X-KasGate-Prepaid`, `X-KasGate-Trial`, `X-KasGate-Channel-Voucher`); combinations are rejected with HTTP `400 Bad Request`.
+- `Authorization: Payment` MUST NOT be combined with any legacy or alternate payment header (`PAYMENT-SIGNATURE`, `X-K402-Payment`, `X-KasGate-Prepaid`, `X-KasGate-Trial`, `X-KasGate-Channel-Voucher`); combinations are rejected with HTTP `400 Bad Request`, regardless of the order in which the `Authorization` headers arrive.
+- A request MUST NOT carry more than one `Authorization: Payment` header; multiple such headers are rejected with HTTP `400 Bad Request`. Non-Payment `Authorization` headers (such as `Bearer`) MAY accompany one `Authorization: Payment` header and are forwarded to the upstream unchanged, while every `Authorization: Payment` value is stripped before forwarding.
 
 ### 4.2 Credential JSON Schema
 
@@ -115,7 +116,7 @@ The authentication scheme `Payment` is matched case-insensitively per RFC 9110. 
     "id": "mpp_0123456789abcdef0123456789abcdef",
     "intent": "charge",
     "method": "kaspa",
-    "realm": "gw-kasgate.dagvault.io",
+    "realm": "gw-testnet.kasgate.app",
     "request": "<base64url-nopad JCS JSON>"
   },
   "payload": {
@@ -169,20 +170,19 @@ Decoded canonical JSON structure:
 {
   "challengeId": "mpp_0123456789abcdef0123456789abcdef",
   "intent": "charge",
-  "keysUrl": "https://gw-kasgate.dagvault.io/.well-known/kasgate-keys.json",
+  "keysUrl": "https://gw-testnet.kasgate.app/.well-known/kasgate-keys.json",
   "method": "kaspa",
   "network": "kaspa:testnet-10",
   "receipt": {
     "endpoint_slug": "weather",
-    "key_id": "k1",
-    "network": "kaspa:testnet-10",
-    "request_sha256": "...",
-    "response_sha256": "...",
+    "gateway_signature": "<128-hex BIP-340 Schnorr signature>",
+    "key_id": "<64-hex x-only public key of the signing key>",
+    "request_sha256": "<64-hex>",
+    "response_sha256": "<64-hex>",
     "response_status": 200,
     "scheme": "kasgate-receipt-v1",
     "settled_at": "2026-12-23T12:00:01Z",
-    "signature": "<128-hex BIP-340 Schnorr signature>",
-    "txid": "<64-hex txid or prepaid:debit_id>"
+    "txid": "<64-hex txid or prepaid:<debit_id>>"
   },
   "reference": "<64-hex txid or debit_id>",
   "status": "success",
@@ -190,16 +190,42 @@ Decoded canonical JSON structure:
 }
 ```
 
+The top-level `network` names the gateway's Kaspa network. The inner `receipt` is the gateway's signed receipt object, unchanged:
+
+- On `kaspa:testnet-10` it is `kasgate-receipt-v1` with exactly these fields: `endpoint_slug`, `key_id`, `request_sha256`, `response_sha256`, `response_status`, `scheme` (`"kasgate-receipt-v1"`), `settled_at`, `txid`, and `gateway_signature`. A v1 receipt has no inner `network` field.
+- On `kaspa:mainnet` it is `kasgate-receipt-v2` (`scheme` is `"kasgate-receipt-v2"`), which has the same fields plus the signed `network` and, when configured, the signed `gateway_origin`.
+
+`key_id` is the 64-character lowercase hex x-only secp256k1 public key of the key that signed the receipt. `gateway_signature` is the 128-character lowercase hex BIP-340 Schnorr signature.
+
 When receipt signing is disabled on a development server, `receipt` is `null`.
 
 ### 5.1 BIP-340 Receipt Verification
 
+The public keys are published at `keysUrl` (`/.well-known/kasgate-keys.json`):
+
+```json
+{
+  "network": "kaspa:testnet-10",
+  "receipt_signing_pubkey": "<64-hex active x-only public key, or null>",
+  "receipt_signing_pubkeys": [
+    {
+      "key_id": "<64-hex, equal to pubkey>",
+      "pubkey": "<64-hex>",
+      "valid_from": "<RFC 3339 UTC>",
+      "valid_until": "<RFC 3339 UTC, present on retired keys only>"
+    }
+  ]
+}
+```
+
+`receipt_signing_pubkey` and `receipt_signing_pubkeys` are `null` when the gateway has no receipt signing key configured.
+
 Clients verify `receipt` offline by:
 
-1. Fetching the gateway's active and rotated public keys from `keysUrl` (`/.well-known/kasgate-keys.json`).
-2. Selecting the 32-byte x-only secp256k1 public key matching `receipt.key_id`.
-3. Recomputing the tagged SHA-256 digest over the canonical JSON of the unsigned receipt fields (all fields except `signature`).
-4. Verifying the 64-byte BIP-340 Schnorr `signature` against the digest and public key.
+1. Fetching `keysUrl` and selecting the entry of `receipt_signing_pubkeys` whose `key_id` equals `receipt.key_id`, checking that `receipt.settled_at` falls inside that entry's validity window.
+2. Removing `gateway_signature` from `receipt` and computing the tagged SHA-256 digest of the canonical JSON of the remaining fields, using the tag `KasGate-Receipt-v1` for `scheme` `"kasgate-receipt-v1"` or `KasGate-Receipt-v2` for `"kasgate-receipt-v2"`. A v1 signature never verifies as v2, or the reverse.
+3. Verifying the 64-byte BIP-340 Schnorr `gateway_signature` against that digest and the selected 32-byte x-only public key.
+4. Checking `receipt.request_sha256`, `receipt.response_sha256`, and `receipt.response_status` against the request sent and the response received.
 
 The server MUST NOT emit `Payment-Receipt` on any 4xx or 5xx error response.
 

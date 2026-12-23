@@ -608,3 +608,111 @@ async def test_no_payment_receipt_on_verification_or_upstream_error(
     )
     assert err_500.status_code == 500
     assert HEADER_PAYMENT_RECEIPT not in err_500.headers
+
+
+# ---------------------------------------------------------------- Round 2 regression tests
+
+
+async def test_deeply_nested_json_credential_is_402_not_500(
+    client: httpx.AsyncClient,
+    seeded: Seed,
+) -> None:
+    nested = ("[" * 15000 + "]" * 15000).encode()
+    resp = await client.get(
+        "/p/weather",
+        headers={HEADER_AUTHORIZATION: "Payment " + b64url_encode(nested)},
+    )
+    assert resp.status_code == 402, resp.text
+    assert resp.json()["error"] == "invalid_payment_header"
+    assert HEADER_PAYMENT_RECEIPT not in resp.headers
+    assert HEADER_WWW_AUTHENTICATE in resp.headers
+
+
+async def test_two_authorization_payment_headers_rejected_400(
+    client: httpx.AsyncClient,
+    seeded: Seed,
+    stub_engine: StubEngine,
+    upstream: Upstream,
+) -> None:
+    charge = _parse_www_authenticate_headers(await client.get("/p/weather"))["charge"]
+    a = _encode_credential(charge, {"type": "txid", "txid": "b1" * 32})
+    b = _encode_credential(charge, {"type": "txid", "txid": "b2" * 32})
+    resp = await client.get(
+        "/p/weather",
+        headers=[(HEADER_AUTHORIZATION, a), (HEADER_AUTHORIZATION, "Bearer tok"), (HEADER_AUTHORIZATION, b)],
+    )
+    assert resp.status_code == 400
+    assert HEADER_PAYMENT_RECEIPT not in resp.headers
+    assert upstream.requests == []
+
+
+async def test_bearer_before_payment_plus_payment_signature_rejected_400(
+    client: httpx.AsyncClient,
+    seeded: Seed,
+    stub_engine: StubEngine,
+    upstream: Upstream,
+) -> None:
+    paid = await paid_headers(client, "c1" * 32)
+    charge = _parse_www_authenticate_headers(await client.get("/p/weather"))["charge"]
+    mpp = _encode_credential(charge, {"type": "txid", "txid": "c2" * 32})
+    resp = await client.get(
+        "/p/weather",
+        headers=[
+            (HEADER_AUTHORIZATION, "Bearer tok"),
+            (HEADER_AUTHORIZATION, mpp),
+            (HEADER_PAYMENT_SIGNATURE, paid[HEADER_PAYMENT_SIGNATURE]),
+        ],
+    )
+    assert resp.status_code == 400
+    assert HEADER_PAYMENT_RECEIPT not in resp.headers
+    assert upstream.requests == []
+
+
+@pytest.mark.parametrize("bearer_first", [True, False])
+async def test_bearer_alongside_payment_succeeds_and_only_bearer_is_forwarded(
+    client: httpx.AsyncClient,
+    seeded: Seed,
+    stub_engine: StubEngine,
+    upstream: Upstream,
+    bearer_first: bool,
+) -> None:
+    charge = _parse_www_authenticate_headers(await client.get("/p/weather"))["charge"]
+    mpp = (HEADER_AUTHORIZATION, _encode_credential(charge, {"type": "txid", "txid": "d1" * 32}))
+    bearer = (HEADER_AUTHORIZATION, "Bearer upstream-secret-token")
+    headers = [bearer, mpp] if bearer_first else [mpp, bearer]
+    resp = await client.get("/p/weather", headers=headers)
+    assert resp.status_code == 200, resp.text
+    assert HEADER_PAYMENT_RECEIPT in resp.headers
+    forwarded = upstream.requests[-1].headers.get_list("authorization")
+    assert forwarded == ["Bearer upstream-secret-token"]
+
+
+async def test_upstream_payment_receipt_is_stripped_on_non_mpp_paid_response(
+    client: httpx.AsyncClient,
+    seeded: Seed,
+    stub_engine: StubEngine,
+    upstream: Upstream,
+) -> None:
+    upstream.handler = lambda req: httpx.Response(200, json={"ok": True}, headers={HEADER_PAYMENT_RECEIPT: "forged"})
+    headers = await paid_headers(client, "e1" * 32)
+    resp = await client.get("/p/weather", headers=headers)
+    assert resp.status_code == 200, resp.text
+    assert HEADER_PAYMENT_RECEIPT not in resp.headers
+
+
+async def test_upstream_payment_receipt_cannot_override_gateway_mpp_receipt(
+    client: httpx.AsyncClient,
+    seeded: Seed,
+    stub_engine: StubEngine,
+    upstream: Upstream,
+) -> None:
+    upstream.handler = lambda req: httpx.Response(200, json={"ok": True}, headers={HEADER_PAYMENT_RECEIPT: "forged"})
+    charge = _parse_www_authenticate_headers(await client.get("/p/weather"))["charge"]
+    resp = await client.get(
+        "/p/weather",
+        headers={HEADER_AUTHORIZATION: _encode_credential(charge, {"type": "txid", "txid": "e2" * 32})},
+    )
+    assert resp.status_code == 200, resp.text
+    values = resp.headers.get_list(HEADER_PAYMENT_RECEIPT)
+    assert len(values) == 1 and values[0] != "forged"
+    assert _decode_b64url_json(values[0])["challengeId"] == charge["id"]

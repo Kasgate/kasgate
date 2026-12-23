@@ -1855,8 +1855,11 @@ async def _paywalled_proxy(
     prepaid_header = request.headers.get(HEADER_PREPAID_DEBIT)
     trial_header = request.headers.get(HEADER_TRIAL_CALL)
     channel_header = request.headers.get(HEADER_CHANNEL_VOUCHER)
-    auth_header = request.headers.get(HEADER_AUTHORIZATION)
-    mpp_header = auth_header if is_mpp_authorization_header(auth_header) else None
+    # Every Authorization header is inspected, not only the first: a Bearer (or other scheme) header may precede it.
+    mpp_auth_values = [
+        value for value in request.headers.getlist(HEADER_AUTHORIZATION) if is_mpp_authorization_header(value)
+    ]
+    mpp_header = mpp_auth_values[0] if mpp_auth_values else None
     if (
         not signature_header
         and k402_header is None
@@ -1892,6 +1895,8 @@ async def _paywalled_proxy(
         )
 
     # GateKeeper MPP (method="kaspa"): Authorization: Payment; never combined with any other payment header.
+    if len(mpp_auth_values) > 1:
+        return _error(400, "invalid_payment_header", "send at most one Authorization: Payment header")
     if mpp_header is not None:
         if (
             signature_header

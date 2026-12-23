@@ -491,7 +491,7 @@ def parse_mpp_authorization(header_value: str) -> MppCredential:
         ) from exc
     try:
         data = json.loads(raw_bytes.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError) as exc:
+    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
         raise MppParseError(
             402, "invalid_payment_header", "Authorization: Payment credential is not valid JSON"
         ) from exc
@@ -509,7 +509,7 @@ def resolve_raw_tx_id(payload: MppRawTxPayload) -> str:
         return payload.txId
     try:
         parsed = json.loads(payload.rawTx)
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         raise MppParseError(402, "invalid_payment_header", "rawTx payload is not valid JSON") from exc
     if not isinstance(parsed, dict):
         raise MppParseError(402, "invalid_payment_header", "rawTx payload must be a JSON object")
