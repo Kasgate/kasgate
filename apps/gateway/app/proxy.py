@@ -3586,8 +3586,17 @@ def with_trial_offer(response: Response, endpoint: Endpoint) -> Response:
     if not isinstance(payload, dict) or "trial" in payload:
         return response
     payload["trial"] = offer.model_dump(mode="json")
-    headers = {k: v for k, v in response.headers.items() if k.lower() not in {"content-length", "content-type"}}
-    return JSONResponse(status_code=response.status_code, content=payload, headers=headers)
+    # Copy every header occurrence: a dict would collapse repeated headers such as the two
+    # WWW-Authenticate: Payment challenges (intent="charge" and intent="session").
+    rebuilt = JSONResponse(status_code=response.status_code, content=payload)
+    # Starlette response headers are MutableHeaders: read the raw list, which keeps repeated names.
+    for raw_name, raw_value in response.headers.raw:
+        name = raw_name.decode("latin-1")
+        # JSONResponse sets its own content-type; content-length is recomputed for the new body.
+        if name.lower() in {"content-length", "content-type"}:
+            continue
+        rebuilt.headers.append(name, raw_value.decode("latin-1"))
+    return rebuilt
 
 
 @dataclass(frozen=True)
