@@ -27,7 +27,8 @@ export function isStrictCsrfPath(pathname: string): boolean {
     pathname === "/api/auth" ||
     pathname.startsWith("/api/merchants") ||
     pathname.startsWith("/api/merchant") ||
-    pathname.startsWith("/api/payout")
+    pathname.startsWith("/api/payout") ||
+    pathname === "/api/session"
   );
 }
 

@@ -128,3 +128,85 @@ export function serializeAuthenticationCredential(cred: PublicKeyCredential): Re
     clientExtensionResults: cred.getClientExtensionResults(),
   };
 }
+
+export type WebAuthnErrorContext = "login" | "register" | "step_up";
+
+export interface WebAuthnErrorInfo {
+  /** Plain-English message safe to show to users (never the raw browser WebAuthn text or a W3C URL). */
+  message: string;
+  /** True when a Passkey sign-in failed because no Passkey was found, or the prompt was cancelled or timed out. */
+  showEmailSwitch: boolean;
+}
+
+export const PASSKEY_LOGIN_NOT_FOUND_MESSAGE =
+  "No Passkey found for KasGate on this device, or sign in was cancelled. New here? Sign up with the Email tab first, then add a Passkey in your dashboard.";
+export const PASSKEY_PROMPT_CANCELLED_MESSAGE = "Passkey prompt was cancelled or timed out. Try again when ready.";
+export const PASSKEY_ALREADY_REGISTERED_MESSAGE = "A Passkey for this device is already registered on your account.";
+export const PASSKEY_INVALID_STATE_MESSAGE = "This Passkey cannot be used right now. Try again, or use the Email tab instead.";
+export const PASSKEY_SECURITY_MESSAGE = "Passkeys require a secure HTTPS connection on this site.";
+export const PASSKEY_NOT_SUPPORTED_MESSAGE = "This browser or device does not support Passkeys. Use the Email tab instead.";
+const GENERIC_ERROR_MESSAGE = "Something went wrong. Please try again.";
+
+function errorName(err: unknown): string {
+  if (err && typeof err === "object" && "name" in err && typeof (err as { name: unknown }).name === "string") {
+    return (err as { name: string }).name;
+  }
+  return "";
+}
+
+function errorText(err: unknown): string {
+  if (typeof err === "string") return err;
+  if (err instanceof Error) return err.message;
+  if (err && typeof err === "object" && "message" in err && typeof (err as { message: unknown }).message === "string") {
+    return (err as { message: string }).message;
+  }
+  return "";
+}
+
+/** True when the error looks like a browser WebAuthn cancel, timeout, or "no credential" result. */
+export function isWebAuthnCancelOrTimeout(err: unknown): boolean {
+  const name = errorName(err);
+  if (name === "NotAllowedError" || name === "AbortError") return true;
+  const text = errorText(err).toLowerCase();
+  return text.includes("w3.org/tr/webauthn") || text.includes("timed out or was not allowed");
+}
+
+/** True when a /login Passkey error should offer the inline "Switch to Email sign up" action. */
+export function shouldOfferEmailSignupFromPasskeyError(err: unknown): boolean {
+  return isWebAuthnCancelOrTimeout(err);
+}
+
+/**
+ * Maps browser WebAuthn DOMExceptions (and any message carrying the raw W3C WebAuthn URL) to plain-English copy.
+ * Normal server or API errors pass through unchanged.
+ */
+export function describeWebAuthnError(err: unknown, context: WebAuthnErrorContext): WebAuthnErrorInfo {
+  if (isWebAuthnCancelOrTimeout(err)) {
+    return {
+      message: context === "login" ? PASSKEY_LOGIN_NOT_FOUND_MESSAGE : PASSKEY_PROMPT_CANCELLED_MESSAGE,
+      showEmailSwitch: context === "login",
+    };
+  }
+  const name = errorName(err);
+  if (name === "InvalidStateError") {
+    return {
+      message: context === "register" ? PASSKEY_ALREADY_REGISTERED_MESSAGE : PASSKEY_INVALID_STATE_MESSAGE,
+      showEmailSwitch: false,
+    };
+  }
+  if (name === "SecurityError") return { message: PASSKEY_SECURITY_MESSAGE, showEmailSwitch: false };
+  if (name === "NotSupportedError") return { message: PASSKEY_NOT_SUPPORTED_MESSAGE, showEmailSwitch: false };
+
+  const text = errorText(err).trim();
+  if (text.toLowerCase().includes("w3.org")) {
+    return {
+      message: context === "login" ? PASSKEY_LOGIN_NOT_FOUND_MESSAGE : PASSKEY_PROMPT_CANCELLED_MESSAGE,
+      showEmailSwitch: context === "login",
+    };
+  }
+  return { message: text || GENERIC_ERROR_MESSAGE, showEmailSwitch: false };
+}
+
+export function formatWebAuthnError(err: unknown, context: WebAuthnErrorContext): string {
+  return describeWebAuthnError(err, context).message;
+}
