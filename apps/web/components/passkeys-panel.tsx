@@ -10,6 +10,7 @@ import type {
   PasskeySummary,
 } from "@/lib/types";
 import {
+  formatWebAuthnError,
   isWebAuthnSupported,
   serializeRegistrationCredential,
   toCreationOptions,
@@ -92,7 +93,7 @@ export function PasskeysPanel({
         onUnauthorized();
         return;
       }
-      setError(errorMessage(err));
+      setError(formatWebAuthnError(err, "register"));
     } finally {
       setBusy(false);
     }

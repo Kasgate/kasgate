@@ -14,6 +14,11 @@ import {
   requiresStepUpForPayoutChange,
   SETTLEMENT_ASSET_OPTIONS,
 } from "./walletless.ts";
+import {
+  describeWebAuthnError,
+  formatWebAuthnError,
+  shouldOfferEmailSignupFromPasskeyError,
+} from "./webauthn.ts";
 
 const WEB_ROOT = path.resolve(import.meta.dirname, "..");
 
@@ -401,4 +406,127 @@ test("Dashboard exposes a single unique #dash-security anchor and login tabs sta
   const login = readFileSync(path.join(WEB_ROOT, "components/login-form.tsx"), "utf8");
   const tabs = login.slice(login.indexOf('role="tablist"'), login.indexOf("{method === \"email\" ? <EmailLogin"));
   assert.equal((tabs.match(/whitespace-nowrap/g) ?? []).length, 6);
+});
+
+test("CSRF hardening: DELETE /api/session (sign out) is strict and rejects mutations without Origin or Referer", () => {
+  assert.equal(isStrictCsrfPath("/api/session"), true);
+  assert.equal(isStrictCsrfPath("/api/session/other"), false);
+  const missing = new Request("https://kasgate.app/api/session", { method: "DELETE" });
+  assert.equal(isSameOriginMutation(missing, { siteUrl: "https://kasgate.app" }), false);
+  const cross = new Request("https://kasgate.app/api/session", {
+    method: "DELETE",
+    headers: { origin: "https://evil.example", host: "kasgate.app" },
+  });
+  assert.equal(isSameOriginMutation(cross, { siteUrl: "https://kasgate.app" }), false);
+  const same = new Request("https://kasgate.app/api/session", {
+    method: "DELETE",
+    headers: { origin: "https://kasgate.app", host: "kasgate.app" },
+  });
+  assert.equal(isSameOriginMutation(same, { siteUrl: "https://kasgate.app" }), true);
+  const routeSrc = readFileSync(path.join(WEB_ROOT, "app/api/session/route.ts"), "utf8");
+  assert.equal(routeSrc.includes("checkSameOrigin(request)"), true);
+});
+
+const CHROME_RAW =
+  "The operation either timed out or was not allowed. See: https://www.w3.org/TR/webauthn-2/#sctn-privacy-considerations-client.";
+const LOGIN_COPY =
+  "No Passkey found for KasGate on this device, or sign in was cancelled. New here? Sign up with the Email tab first, then add a Passkey in your dashboard.";
+const PROMPT_COPY = "Passkey prompt was cancelled or timed out. Try again when ready.";
+
+function domError(name, message = CHROME_RAW) {
+  return new DOMException(message, name);
+}
+
+function assertCleanCopy(message) {
+  assert.equal(/[\u2013\u2014]/.test(message), false, "dash found in: " + message);
+  assert.equal(/w3\.org|https?:\/\//i.test(message), false, "raw URL found in: " + message);
+}
+
+test("WebAuthn mapper: NotAllowedError maps by context", () => {
+  const err = domError("NotAllowedError");
+  assert.equal(formatWebAuthnError(err, "login"), LOGIN_COPY);
+  assert.equal(formatWebAuthnError(err, "register"), PROMPT_COPY);
+  assert.equal(formatWebAuthnError(err, "step_up"), PROMPT_COPY);
+  assert.equal(describeWebAuthnError(err, "login").showEmailSwitch, true);
+  assert.equal(describeWebAuthnError(err, "register").showEmailSwitch, false);
+  assert.equal(describeWebAuthnError(err, "step_up").showEmailSwitch, false);
+  assert.equal(shouldOfferEmailSignupFromPasskeyError(err), true);
+});
+
+test("WebAuthn mapper: AbortError maps by context", () => {
+  const err = domError("AbortError", "The operation was aborted.");
+  assert.equal(formatWebAuthnError(err, "login"), LOGIN_COPY);
+  assert.equal(formatWebAuthnError(err, "register"), PROMPT_COPY);
+  assert.equal(formatWebAuthnError(err, "step_up"), PROMPT_COPY);
+  assert.equal(shouldOfferEmailSignupFromPasskeyError(err), true);
+});
+
+test("WebAuthn mapper: raw Chrome WebAuthn string without a DOMException name is mapped", () => {
+  for (const err of [new Error(CHROME_RAW), CHROME_RAW, { message: CHROME_RAW }]) {
+    assert.equal(formatWebAuthnError(err, "login"), LOGIN_COPY);
+    assert.equal(formatWebAuthnError(err, "register"), PROMPT_COPY);
+    assert.equal(formatWebAuthnError(err, "step_up"), PROMPT_COPY);
+  }
+  const other = new Error("Passkey sign-in was cancelled.");
+  assert.equal(formatWebAuthnError(other, "register"), "Passkey sign-in was cancelled.");
+  const otherW3c = new Error("Something failed. See: https://www.w3.org/TR/webauthn-3/");
+  assert.equal(formatWebAuthnError(otherW3c, "step_up"), PROMPT_COPY);
+});
+
+test("WebAuthn mapper: InvalidStateError, SecurityError, NotSupportedError", () => {
+  assert.equal(
+    formatWebAuthnError(domError("InvalidStateError", "The authenticator was previously registered"), "register"),
+    "A Passkey for this device is already registered on your account.",
+  );
+  for (const context of ["login", "step_up"]) {
+    const msg = formatWebAuthnError(domError("InvalidStateError", "invalid state"), context);
+    assert.equal(msg, "This Passkey cannot be used right now. Try again, or use the Email tab instead.");
+  }
+  for (const context of ["login", "register", "step_up"]) {
+    assert.equal(
+      formatWebAuthnError(domError("SecurityError", "The operation is insecure."), context),
+      "Passkeys require a secure HTTPS connection on this site.",
+    );
+    assert.equal(
+      formatWebAuthnError(domError("NotSupportedError", "Unsupported."), context),
+      "This browser or device does not support Passkeys. Use the Email tab instead.",
+    );
+  }
+});
+
+test("WebAuthn mapper: normal server and API errors pass through unchanged", () => {
+  const api = new ApiError("Invalid or expired code", 400, "invalid_code");
+  for (const context of ["login", "register", "step_up"]) {
+    assert.equal(formatWebAuthnError(api, context), "Invalid or expired code");
+    assert.equal(formatWebAuthnError(new Error("Passkey sign-in was cancelled."), context), "Passkey sign-in was cancelled.");
+    assert.equal(describeWebAuthnError(api, context).showEmailSwitch, false);
+  }
+  assert.equal(shouldOfferEmailSignupFromPasskeyError(api), false);
+  assert.equal(formatWebAuthnError(undefined, "login"), "Something went wrong. Please try again.");
+});
+
+test("WebAuthn mapper copy never contains dashes or raw URLs, and every call site uses the mapper", () => {
+  for (const context of ["login", "register", "step_up"]) {
+    for (const name of ["NotAllowedError", "AbortError", "InvalidStateError", "SecurityError", "NotSupportedError"]) {
+      assertCleanCopy(formatWebAuthnError(domError(name), context));
+    }
+    assertCleanCopy(formatWebAuthnError(new Error(CHROME_RAW), context));
+  }
+  for (const file of [
+    "components/login-form.tsx",
+    "components/passkeys-panel.tsx",
+    "components/step-up-modal.tsx",
+    "components/onboarding-wizard.tsx",
+  ]) {
+    const src = readFileSync(path.join(WEB_ROOT, file), "utf8");
+    if (!src.includes("navigator.credentials.")) continue;
+    assert.ok(/describeWebAuthnError|formatWebAuthnError/.test(src), file + " should use the WebAuthn error mapper");
+  }
+  const login = readFileSync(path.join(WEB_ROOT, "components/login-form.tsx"), "utf8");
+  assert.ok(login.includes("Switch to Email sign up"));
+  assert.ok(
+    login.includes(
+      "First time here? Create your account with Email first, then add a Passkey in one tap inside Security &amp; Passkeys.",
+    ),
+  );
 });

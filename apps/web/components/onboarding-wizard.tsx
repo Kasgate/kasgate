@@ -28,6 +28,7 @@ import {
   type Payout409Info,
 } from "@/lib/walletless";
 import {
+  describeWebAuthnError,
   isWebAuthnSupported,
   serializeAuthenticationCredential,
   toRequestOptions,
@@ -153,6 +154,7 @@ function MerchantStep({ onDone }: { onDone: (created: MerchantKeyIssued) => void
   // Passkey state
   const [passkeyBusy, setPasskeyBusy] = useState(false);
   const [passkeyError, setPasskeyError] = useState<string | null>(null);
+  const [passkeyOfferEmail, setPasskeyOfferEmail] = useState(false);
   const webAuthnReady = isWebAuthnSupported();
 
   // Wallet registration state
@@ -235,6 +237,7 @@ function MerchantStep({ onDone }: { onDone: (created: MerchantKeyIssued) => void
     }
     setPasskeyBusy(true);
     setPasskeyError(null);
+    setPasskeyOfferEmail(false);
     try {
       const opts = await apiFetch<PasskeyOptionsResponse>("/api/auth/passkey/login/options", {
         method: "POST",
@@ -251,7 +254,9 @@ function MerchantStep({ onDone }: { onDone: (created: MerchantKeyIssued) => void
       router.replace("/dashboard");
       router.refresh();
     } catch (err) {
-      setPasskeyError(errorMessage(err));
+      const info = describeWebAuthnError(err, "login");
+      setPasskeyError(info.message);
+      setPasskeyOfferEmail(info.showEmailSwitch);
     } finally {
       setPasskeyBusy(false);
     }
@@ -400,7 +405,24 @@ function MerchantStep({ onDone }: { onDone: (created: MerchantKeyIssued) => void
           <p className="text-sm text-zinc-400">
             Already registered a Passkey on this device? Jump straight into your merchant dashboard with one tap.
           </p>
-          <ErrorBanner message={passkeyError} />
+          {passkeyError && passkeyOfferEmail ? (
+            <div className="space-y-2 rounded-lg border border-red-900/70 bg-red-950/40 px-3 py-2 text-sm text-red-300" role="alert">
+              <p>{passkeyError}</p>
+              <button
+                type="button"
+                className="inline-flex items-center rounded-md border border-red-800/70 bg-red-900/30 px-2.5 py-1 text-xs font-semibold text-red-100 hover:bg-red-900/50"
+                onClick={() => {
+                  setPasskeyError(null);
+                  setPasskeyOfferEmail(false);
+                  setAccountMethod("email");
+                }}
+              >
+                Switch to Email sign up
+              </button>
+            </div>
+          ) : (
+            <ErrorBanner message={passkeyError} />
+          )}
           <button type="button" className="btn-primary" onClick={() => void signInPasskey()} disabled={passkeyBusy || !webAuthnReady}>
             <Fingerprint className="h-4 w-4" aria-hidden />
             {passkeyBusy ? "Waiting for Passkey..." : "Sign in with Passkey"}

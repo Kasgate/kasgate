@@ -13,6 +13,7 @@ import type {
 } from "@/lib/types";
 import { stashOneTimeApiKey } from "@/lib/walletless";
 import {
+  describeWebAuthnError,
   isWebAuthnSupported,
   serializeAuthenticationCredential,
   toRequestOptions,
@@ -28,7 +29,7 @@ export function LoginForm() {
 
   return (
     <div className="card space-y-5 p-5 sm:p-6">
-      <div className="grid grid-cols-3 gap-2" role="tablist" aria-label="Sign-in method">
+      <div className="grid grid-cols-3 gap-1.5 sm:gap-2" role="tablist" aria-label="Sign-in method">
         <button
           type="button"
           role="tab"
@@ -251,6 +252,7 @@ function PasskeyLogin({ onFallbackToEmail }: { onFallbackToEmail: () => void }) 
   const [emailHint, setEmailHint] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [offerEmailSwitch, setOfferEmailSwitch] = useState(false);
   const webAuthnReady = isWebAuthnSupported();
 
   async function signInWithPasskey(e: React.FormEvent) {
@@ -261,6 +263,7 @@ function PasskeyLogin({ onFallbackToEmail }: { onFallbackToEmail: () => void }) 
     }
     setBusy(true);
     setError(null);
+    setOfferEmailSwitch(false);
     try {
       const opts = await apiFetch<PasskeyOptionsResponse>("/api/auth/passkey/login/options", {
         method: "POST",
@@ -281,7 +284,9 @@ function PasskeyLogin({ onFallbackToEmail }: { onFallbackToEmail: () => void }) 
       });
       done();
     } catch (err) {
-      setError(errorMessage(err));
+      const info = describeWebAuthnError(err, "login");
+      setError(info.message);
+      setOfferEmailSwitch(info.showEmailSwitch);
     } finally {
       setBusy(false);
     }
@@ -289,10 +294,37 @@ function PasskeyLogin({ onFallbackToEmail }: { onFallbackToEmail: () => void }) 
 
   return (
     <form className="space-y-4" onSubmit={(e) => void signInWithPasskey(e)}>
-      <p className="text-sm text-zinc-400">
-        Sign in with one tap using Face ID, Touch ID, Windows Hello, or a hardware security key.
-      </p>
-      <ErrorBanner message={error} />
+      <div className="space-y-1.5">
+        <p className="text-sm text-zinc-400">
+          Sign in with one tap using Face ID, Touch ID, Windows Hello, or a hardware security key.
+        </p>
+        <p className="text-xs text-zinc-500" data-testid="passkey-first-time-note">
+          First time here? Create your account with Email first, then add a Passkey in one tap inside Security &amp; Passkeys.
+        </p>
+      </div>
+      {error && offerEmailSwitch ? (
+        <div
+          className="space-y-2 rounded-lg border border-red-900/70 bg-red-950/40 px-3 py-2 text-sm text-red-300"
+          role="alert"
+          data-testid="passkey-login-error"
+        >
+          <p>{error}</p>
+          <button
+            type="button"
+            data-testid="passkey-switch-to-email"
+            className="inline-flex items-center rounded-md border border-red-800/70 bg-red-900/30 px-2.5 py-1 text-xs font-semibold text-red-100 hover:bg-red-900/50"
+            onClick={() => {
+              setError(null);
+              setOfferEmailSwitch(false);
+              onFallbackToEmail();
+            }}
+          >
+            Switch to Email sign up
+          </button>
+        </div>
+      ) : (
+        <ErrorBanner message={error} />
+      )}
       {!webAuthnReady ? (
         <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 p-3 text-xs text-amber-200">
           This browser does not support WebAuthn Passkeys.{" "}

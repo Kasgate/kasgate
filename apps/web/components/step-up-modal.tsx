@@ -11,6 +11,7 @@ import type {
   StepUpVerifyResponse,
 } from "@/lib/types";
 import {
+  formatWebAuthnError,
   isWebAuthnSupported,
   serializeAuthenticationCredential,
   toRequestOptions,
@@ -113,7 +114,7 @@ export function StepUpModal({
       });
       await onVerified(res.step_up_token);
     } catch (err) {
-      setError(errorMessage(err));
+      setError(formatWebAuthnError(err, "step_up"));
     } finally {
       setBusy(false);
     }
