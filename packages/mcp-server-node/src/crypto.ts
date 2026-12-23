@@ -1,4 +1,4 @@
-/** Kaspa P2PK Schnorr key management, CashAddr encoding, and message signing. */
+/** Kaspa P2PK Schnorr key management, CashAddr encoding/decoding, and signing. */
 
 import { randomBytes } from "node:crypto";
 import { schnorr } from "@noble/curves/secp256k1.js";
@@ -8,6 +8,8 @@ import { NETWORK_CONFIG, type NetworkName } from "./types.js";
 
 const CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
 const ADDRESS_VERSION_PUBKEY = 0;
+const ADDRESS_VERSION_PUBKEY_ECDSA = 1;
+const ADDRESS_VERSION_SCRIPT_HASH = 8;
 const PERSONAL_MESSAGE_KEY = utf8ToBytes("PersonalMessageSigningHash");
 const PRIVATE_KEY_RE = /^(?:0x)?([0-9a-fA-F]{64})$/;
 
@@ -48,6 +50,21 @@ function toFiveBitGroups(bytes: Uint8Array): number[] {
   return out;
 }
 
+function fromFiveBitGroups(groups: readonly number[]): Uint8Array {
+  const out: number[] = [];
+  let buffer = 0;
+  let bits = 0;
+  for (const value of groups) {
+    buffer = (buffer << 5) | value;
+    bits += 5;
+    if (bits >= 8) {
+      out.push((buffer >> (bits - 8)) & 255);
+      bits -= 8;
+    }
+  }
+  return Uint8Array.from(out);
+}
+
 /** Encode a 32-byte x-only public key as a Kaspa P2PK address (kaspa:q... or kaspatest:q...). */
 export function encodeP2pkAddress(prefix: string, xOnlyPublicKey: Uint8Array): string {
   if (prefix !== "kaspa:" && prefix !== "kaspatest:") {
@@ -66,6 +83,46 @@ export function encodeP2pkAddress(prefix: string, xOnlyPublicKey: Uint8Array): s
     checksum >>= 5n;
   }
   return `${prefix}${groups.map((v) => CHARSET.charAt(v)).join("")}${checksumChars.join("")}`;
+}
+
+/** Decode a Kaspa address to its scriptPublicKey hex (version 0). */
+export function scriptPublicKeyForAddress(address: string): { prefix: string; version: number; scriptHex: string } {
+  const normalized = address.trim().toLowerCase();
+  const colon = normalized.indexOf(":");
+  if (colon <= 0) {
+    throw new Error(`Invalid Kaspa address: ${address}`);
+  }
+  const prefix = normalized.slice(0, colon);
+  if (prefix !== "kaspa" && prefix !== "kaspatest") {
+    throw new Error(`Unsupported Kaspa address prefix: ${prefix}`);
+  }
+  const data = normalized.slice(colon + 1);
+  const values: number[] = [];
+  for (const ch of data) {
+    const idx = CHARSET.indexOf(ch);
+    if (idx < 0) throw new Error(`Invalid character in Kaspa address: ${address}`);
+    values.push(idx);
+  }
+  if (values.length < 8) throw new Error(`Invalid Kaspa address length: ${address}`);
+  const prefixValues = [...prefix].map((ch) => ch.charCodeAt(0) & 31);
+  if (polymod([...prefixValues, 0, ...values]) !== 0n) {
+    throw new Error(`Invalid Kaspa address checksum: ${address}`);
+  }
+  const bytes = fromFiveBitGroups(values.slice(0, -8));
+  if (bytes.length < 33) {
+    throw new Error(`Invalid Kaspa address payload: ${address}`);
+  }
+  const addrVersion = bytes[0];
+  if (addrVersion === ADDRESS_VERSION_PUBKEY) {
+    return { prefix, version: 0, scriptHex: `20${bytesToHex(bytes.slice(1, 33))}ac` };
+  }
+  if (addrVersion === ADDRESS_VERSION_PUBKEY_ECDSA && bytes.length >= 34) {
+    return { prefix, version: 0, scriptHex: `21${bytesToHex(bytes.slice(1, 34))}ab` };
+  }
+  if (addrVersion === ADDRESS_VERSION_SCRIPT_HASH) {
+    return { prefix, version: 0, scriptHex: `aa20${bytesToHex(bytes.slice(1, 33))}87` };
+  }
+  throw new Error(`Unsupported Kaspa address version: ${String(addrVersion)}`);
 }
 
 /** Generate a cryptographically secure 32-byte secp256k1 private key as 64 lowercase hex chars. */
@@ -117,6 +174,14 @@ export class KaspaAgentKey {
 
   static fromHex(privateKeyHex: string, network: NetworkName): KaspaAgentKey {
     return new KaspaAgentKey(privateKeyHex, network);
+  }
+
+  /** Sign a 32-byte transaction sighash digest using BIP-340 Schnorr. */
+  signDigest(digest32: Uint8Array): string {
+    if (digest32.length !== 32) {
+      throw new Error("Sighash digest must be 32 bytes");
+    }
+    return bytesToHex(schnorr.sign(digest32, this.#secret));
   }
 
   /** Sign a Kaspa personal message and return a 128-char lowercase hex BIP-340 Schnorr signature. */

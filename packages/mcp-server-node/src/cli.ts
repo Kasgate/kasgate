@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /** CLI entrypoint for @kasgate/mcp-server (stdio MCP server + wallet init/policy/status). */
 
-import { pathToFileURL } from "node:url";
+import fs from "node:fs";
+import { fileURLToPath } from "node:url";
 import { KasGateAgentClient } from "./gateway.js";
 import { McpStdioServer } from "./mcp.js";
 import {
@@ -300,6 +301,7 @@ export async function runCli(
       policy: effective,
       ledger,
       gatewayUrl: env.KASGATE_GATEWAY_URL ?? wallet.gatewayUrl,
+      kaspaApiUrl: env.KASPA_REST_URL,
     });
     const status = await client.getWalletStatus();
     io.stdout(redactSecrets(JSON.stringify(status, null, 2) + "\n", key.redactionTokens()));
@@ -320,6 +322,7 @@ export async function runCli(
       policy: effective,
       ledger,
       gatewayUrl: env.KASGATE_GATEWAY_URL ?? wallet.gatewayUrl,
+      kaspaApiUrl: env.KASPA_REST_URL,
     });
 
     if (created) {
@@ -341,10 +344,23 @@ export async function runCli(
   return 1;
 }
 
-const isDirectExecution =
-  process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
+/** Symlink-safe direct execution check so npx and node_modules/.bin/kasgate-mcp symlinks run the CLI. */
+function isDirectCliExecution(): boolean {
+  if (process.argv[1] === undefined) return false;
+  try {
+    const invokedReal = fs.realpathSync(process.argv[1]);
+    const selfReal = fs.realpathSync(fileURLToPath(import.meta.url));
+    return invokedReal === selfReal;
+  } catch {
+    try {
+      return process.argv[1] === fileURLToPath(import.meta.url);
+    } catch {
+      return false;
+    }
+  }
+}
 
-if (isDirectExecution) {
+if (isDirectCliExecution()) {
   runCli(process.argv.slice(2))
     .then((code) => {
       process.exitCode = code;

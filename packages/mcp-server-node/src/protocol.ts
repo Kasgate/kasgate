@@ -39,7 +39,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export function splitWwwAuthenticateHeaders(rawValues: readonly string[]): string[] {
   const out: string[] = [];
   for (const raw of rawValues) {
-    // Split on ", Payment " outside of quoted strings
     let current = "";
     let inQuotes = false;
     let escaped = false;
@@ -136,21 +135,34 @@ export function parseMppChallengeHeader(challengeHeader: string): ParsedMppChall
   if (params.intent === "charge") {
     const merchantAddress =
       typeof details.merchantAddress === "string" ? details.merchantAddress : recipient;
-    const merchantAmountSompi =
+    const merchantAmountStr =
       typeof details.merchantAmountSompi === "string"
         ? details.merchantAmountSompi
         : amountSompi.toString();
-    const feeAmountSompi =
+    const feeAmountStr =
       typeof details.feeAmountSompi === "string" ? details.feeAmountSompi : "0";
+    const merchantAmountBig = parseSompiString(merchantAmountStr, "MPP merchantAmountSompi");
+    const feeAmountBig = parseSompiString(feeAmountStr, "MPP feeAmountSompi");
+    if (merchantAmountBig <= 0n) {
+      throw new ProtocolError("MPP charge merchantAmountSompi must be positive");
+    }
+    if (amountSompi < merchantAmountBig + feeAmountBig) {
+      throw new ProtocolError(
+        `MPP charge amount (${amountSompi}) is less than merchantAmountSompi + feeAmountSompi (${merchantAmountBig + feeAmountBig})`,
+      );
+    }
     const feeAddress = typeof details.feeAddress === "string" ? details.feeAddress : null;
+    if (feeAmountBig > 0n && !feeAddress) {
+      throw new ProtocolError("MPP charge advertises positive feeAmountSompi without feeAddress");
+    }
     const memo = typeof details.memo === "string" ? details.memo : "";
     chargeDetails = {
       network,
       paymentId: typeof details.paymentId === "string" ? details.paymentId : null,
       merchantAddress,
-      merchantAmountSompi,
+      merchantAmountSompi: merchantAmountBig.toString(),
       feeAddress,
-      feeAmountSompi,
+      feeAmountSompi: feeAmountBig.toString(),
       memo,
     };
   } else {
@@ -251,7 +263,10 @@ export function parseX402Challenge(headerValue: string | null, body?: unknown): 
     platformFee && typeof platformFee.amount === "string"
       ? parseSompiString(platformFee.amount, "x402 platformFee.amount")
       : 0n;
-  const merchantAmountSompi = amountSompi > feeAmountSompi ? amountSompi - feeAmountSompi : amountSompi;
+  if (feeAmountSompi >= amountSompi) {
+    throw new ProtocolError("x402 platformFee.amount must be less than total amount");
+  }
+  const merchantAmountSompi = amountSompi - feeAmountSompi;
 
   return {
     x402Version: typeof raw.x402Version === "number" ? raw.x402Version : 2,

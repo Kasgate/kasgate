@@ -3,7 +3,7 @@
 import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
 import type { KasGateAgentClient } from "./gateway.js";
-import { SERVER_NAME, SERVER_VERSION, type HttpMethod } from "./types.js";
+import { SERVER_NAME, SERVER_VERSION, type HttpMethod, type PaidCallResult } from "./types.js";
 import { redactSecrets } from "./validation.js";
 
 const SUPPORTED_PROTOCOL_VERSIONS = ["2025-03-26", "2024-11-05"] as const;
@@ -162,7 +162,6 @@ export class McpStdioServer {
       };
     }
 
-    // Notifications do not receive responses
     if (!hasId || req.method.startsWith("notifications/")) {
       return null;
     }
@@ -231,6 +230,7 @@ export class McpStdioServer {
 
     try {
       let data: unknown;
+      let isError = false;
       switch (toolName) {
         case "list_directory":
           data = await this.#client.listDirectory({
@@ -247,8 +247,8 @@ export class McpStdioServer {
           });
           break;
 
-        case "call_paid_endpoint":
-          data = await this.#client.callPaidEndpoint({
+        case "call_paid_endpoint": {
+          const result: PaidCallResult = await this.#client.callPaidEndpoint({
             slug: String(args.slug ?? ""),
             ...(typeof args.subpath === "string" ? { subpath: args.subpath } : {}),
             ...(typeof args.method === "string" ? { method: args.method as HttpMethod } : {}),
@@ -257,7 +257,12 @@ export class McpStdioServer {
               ? { headers: args.headers as Record<string, string> }
               : {}),
           });
+          data = result;
+          if (result.status === 402 || result.status >= 400) {
+            isError = true;
+          }
           break;
+        }
 
         case "wallet_status":
           data = await this.#client.getWalletStatus();
@@ -276,6 +281,7 @@ export class McpStdioServer {
         jsonrpc: "2.0",
         id,
         result: {
+          ...(isError ? { isError: true } : {}),
           content: [
             {
               type: "text",

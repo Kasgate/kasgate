@@ -4,6 +4,7 @@ export * from "./types.js";
 export * from "./sompi.js";
 export * from "./validation.js";
 export * from "./crypto.js";
+export * from "./kaspa-tx.js";
 export * from "./policy.js";
 export * from "./storage.js";
 export * from "./protocol.js";

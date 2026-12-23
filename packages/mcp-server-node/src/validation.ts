@@ -6,6 +6,7 @@ const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
 const ENCODED_TRAVERSAL_RE = /%(?:2e|2f|5c|00|0a|0d)/i;
 const ALLOWED_METHODS: ReadonlySet<string> = new Set(["GET", "POST", "PUT", "DELETE"]);
+const LOCALHOST_HOSTNAMES: ReadonlySet<string> = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
 
 const FORBIDDEN_REQUEST_HEADERS: ReadonlySet<string> = new Set([
   "authorization",
@@ -56,6 +57,9 @@ export function validateSubpath(subpath: unknown): string | null {
   if (CONTROL_CHAR_RE.test(subpath)) {
     throw new ValidationError("subpath contains invalid control characters");
   }
+  if (subpath.startsWith("//")) {
+    throw new ValidationError("subpath must not start with //");
+  }
   if (subpath.includes("\\") || subpath.includes("?") || subpath.includes("#")) {
     throw new ValidationError("subpath must not contain backslashes, query strings, or fragments");
   }
@@ -66,7 +70,7 @@ export function validateSubpath(subpath: unknown): string | null {
     throw new ValidationError("subpath must not contain percent-encoded traversal or control bytes");
   }
 
-  const normalized = subpath.replace(/^\/+/, "");
+  const normalized = subpath.startsWith("/") ? subpath.slice(1) : subpath;
   if (normalized.length === 0) {
     return null;
   }
@@ -109,6 +113,11 @@ export function validateGatewayUrl(url: string): string {
   }
   if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
     throw new ValidationError("Gateway URL must use https: or http:");
+  }
+  if (parsed.protocol === "http:" && !LOCALHOST_HOSTNAMES.has(parsed.hostname.toLowerCase())) {
+    throw new ValidationError(
+      `Plaintext http:// URLs are only permitted for localhost, 127.0.0.1, or [::1] (got ${parsed.hostname})`,
+    );
   }
   if (parsed.username || parsed.password) {
     throw new ValidationError("Gateway URL must not contain embedded credentials");

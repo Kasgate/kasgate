@@ -186,6 +186,7 @@ describe("MCP Stdio Server and End-to-End HTTP 402 / MPP Flows", () => {
         network: "kaspa:testnet-10",
         merchantAddress: "kaspatest:qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqkx9awp4e",
         merchantAmountSompi: "40000000",
+        feeAddress: "kaspatest:qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqkx9awp4e",
         feeAmountSompi: "20000000",
         memo: "abcdef0123456789abcdef0123456789",
       },
@@ -216,7 +217,23 @@ describe("MCP Stdio Server and End-to-End HTTP 402 / MPP Flows", () => {
     ).toString("base64url");
 
     const seenAuthHeaders: string[] = [];
-    const mockFetch = vi.fn(async (_url: string, init?: RequestInit) => {
+    const mockFetch = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/v1/prepaid/challenge")) {
+        const reqBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, string>;
+        return new Response(
+          JSON.stringify({
+            nonce: "server_prepaid_nonce_1234567890ab",
+            message: `KasGate\nPurpose: prepaid-debit\nNonce: server_prepaid_nonce_1234567890ab`,
+            slug: reqBody.slug,
+            payer_address: reqBody.payer_address,
+            method: reqBody.method,
+            path: reqBody.path,
+            body_hash: reqBody.body_hash,
+            amount_sompi: "60000000",
+          }),
+          { status: 201, headers: { "Content-Type": "application/json" } },
+        );
+      }
       const hdrs = (init?.headers ?? {}) as Record<string, string>;
       if (!hdrs.Authorization) {
         return new Response(JSON.stringify({ error: "payment_required" }), {
