@@ -32,7 +32,15 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.channel_gateway import listing_channel_price_sompi
 from app.config import PLATFORM_FEE_BPS, SOMPI_PER_KAS, X402_SCHEME, get_settings
 from app.deps import RateProvider, get_db_session, get_http_client, get_oracle, get_redis, get_sessionmaker
-from app.fees import MAINNET_NETWORK, X402_FEE_BPS_V2
+from app.fees import (
+    FEE_MIN_SOMPI,
+    KASRELAY_FEE_BPS,
+    MAINNET_NETWORK,
+    MIN_VAULT_CLOSE_SOMPI,
+    X402_FEE_BPS_V2,
+    is_kasrelay_endpoint,
+    kasrelay_settlement_route,
+)
 from app.listing_guard import (
     check_listing_eligibility,
     check_public_listing_upstream,
@@ -94,6 +102,11 @@ from app.schemas import (
     EndpointRead,
     EndpointRevenue,
     EndpointUpdate,
+    KasRelayHealthStatus,
+    KasRelayManifest,
+    KasRelayManifestNode,
+    KasRelayNodeHealthSummary,
+    KasRelayPaymentMode,
     MerchantAnalytics,
     MerchantCreate,
     MerchantCreated,
@@ -1903,6 +1916,89 @@ async def well_known_kasgate_keys() -> Response:
         "receipt_signing_pubkeys": None if pubkeys is None else [k.model_dump(mode="json") for k in pubkeys],
     }
     return JSONResponse(content=body, headers={"Cache-Control": "public, max-age=300"})
+
+
+def _kasrelay_health_summary(health: NodeHealth | None) -> KasRelayNodeHealthSummary:
+    if health is None or health.last_checked_at is None:
+        return KasRelayNodeHealthSummary(status="Unknown")
+    status_label: KasRelayHealthStatus
+    if health.is_synced is True:
+        status_label = "Synced"
+    elif health.is_synced is False:
+        status_label = "Syncing"
+    else:
+        status_label = "Down"
+    return KasRelayNodeHealthSummary(
+        status=status_label,
+        is_synced=health.is_synced,
+        latency_ms=health.latency_ms,
+        uptime_24h=health.uptime_24h,
+        last_checked_at=health.last_checked_at,
+    )
+
+
+def _kasrelay_payment_modes(entry: DirectoryEntry) -> list[KasRelayPaymentMode]:
+    modes: list[KasRelayPaymentMode] = []
+    if entry.channel_price_sompi is not None:
+        modes.append("channel_voucher")
+    modes.append("prepaid")
+    if not entry.prepaid_only:
+        modes.append("on_chain")
+    return modes
+
+
+@well_known_router.get(
+    "/.well-known/kasrelay.json",
+    response_model=KasRelayManifest,
+    dependencies=[Depends(limit_by_ip(RATE_LIMIT_UNPAID_PROXY))],
+)
+async def well_known_kasrelay(
+    session: DbSession,
+    redis: Annotated[Redis, Depends(get_redis)],
+) -> KasRelayManifest:
+    """Machine-readable discovery manifest for active public `kaspa-node` KasRelay routes."""
+    directory = await _build_directory(session, redis)
+    nodes: list[KasRelayManifestNode] = []
+    for entry in directory.endpoints:
+        if not is_kasrelay_endpoint(entry.agent_roles):
+            continue
+        effective_sompi = entry.price_sompi or 0
+        route = kasrelay_settlement_route(effective_sompi, prepaid_only=entry.prepaid_only)
+        nodes.append(
+            KasRelayManifestNode(
+                slug=entry.slug,
+                name=entry.name,
+                description=entry.description,
+                proxy_url=entry.proxy_url,
+                pay_to=entry.pay_to,
+                price_currency=entry.price_currency,
+                price_sompi=entry.price_sompi,
+                price_kas=entry.price_kas,
+                price_usd_micros=entry.price_usd_micros,
+                price_usd=entry.price_usd,
+                channel_price_sompi=entry.channel_price_sompi,
+                fee_bps=KASRELAY_FEE_BPS,
+                min_fee_sompi=FEE_MIN_SOMPI,
+                settlement_route=route,
+                payment_modes=_kasrelay_payment_modes(entry),
+                allowed_methods=entry.allowed_methods,
+                prepaid_only=entry.prepaid_only,
+                free_trial_calls=entry.free_trial_calls,
+                health=_kasrelay_health_summary(entry.node_health),
+                reputation=entry.reputation,
+                seller=entry.seller,
+                private402=entry.private402,
+            )
+        )
+    return KasRelayManifest(
+        network=directory.network,
+        gateway_base_url=directory.gateway_base_url,
+        platform_fee_bps=KASRELAY_FEE_BPS,
+        min_fee_sompi=FEE_MIN_SOMPI,
+        min_vault_close_sompi=MIN_VAULT_CLOSE_SOMPI,
+        generated_at=directory.generated_at,
+        nodes=nodes,
+    )
 
 
 @well_known_router.get("/.well-known/x402", response_model=CatalogPage)

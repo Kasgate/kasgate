@@ -294,6 +294,11 @@ async def test_public_fee_schedule(client: httpx.AsyncClient) -> None:
     assert data["gatekeeper_402"]["direct_l1_min_sompi"] == 2_000_000_000
     assert data["gatekeeper_402"]["min_fee_sompi"] == 20_000_000
     assert data["min_vault_close_sompi"] == 41_000_000
-    assert data["kasrelay"] == {"fee_bps": 150, "status": "placeholder_not_billed"}
+    assert data["kasrelay"] == {
+        "fee_bps": 150,
+        "min_fee_sompi": 20_000_000,
+        "direct_l1_min_sompi": 2_000_000_000,
+        "status": "active",
+    }
     assert data["network_fee"] == "pass_through_at_cost"
     assert data["swap_spread"] == "itemized_separately"

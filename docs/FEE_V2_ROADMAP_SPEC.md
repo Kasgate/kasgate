@@ -1,6 +1,6 @@
 # Fee v2 — Service Fee Structure & Backward-Compatible Rollout (Roadmap)
 
-- **Status:** Approved fee structure; rollout in progress ahead of Mainnet Beta
+- **Status:** Approved fee structure; Milestones F2-1 through F2-4 implemented in gateway (KasGate Pay 0.75% / 0% Testnet 10 launch tier, GateKeeper / 402 1.0%, and KasRelay 1.5% active for `kaspa-node` endpoints)
 - **Base Commit:** `4781d4e` (`main`)
 - **Author:** KasGate Engineering
 - **Scope:** The approved per-service fee structure for KasGate Pay, GateKeeper / HTTP 402 and KasRelay, the routing rules between direct L1 payments and the vault path, and the backward-compatible rollout for existing clients

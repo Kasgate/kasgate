@@ -1,4 +1,4 @@
-"""GET /v1/fees: the public fee schedule (fee schedule v2). Read-only, no secrets, no per-merchant data."""
+"""GET /v1/fees: the public fee schedule (fee schedule v2, Milestone F2-4 active). Read-only, no secrets."""
 
 from typing import Literal
 
@@ -9,7 +9,8 @@ from app.config import get_settings
 from app.fees import (
     FEE_MIN_SOMPI,
     HEADER_FEE_VERSION,
-    KASRELAY_FEE_BPS_PLACEHOLDER,
+    KASRELAY_DIRECT_L1_MIN_SOMPI,
+    KASRELAY_FEE_BPS,
     MAINNET_NETWORK,
     MIN_VAULT_CLOSE_SOMPI,
     PAY_DIRECT_L1_MIN_SOMPI,
@@ -40,11 +41,18 @@ class X402Fees(BaseModel):
     direct_l1_min_sompi: int = X402_DIRECT_L1_MIN_SOMPI
 
 
+class KasRelayFees(BaseModel):
+    fee_bps: int = KASRELAY_FEE_BPS
+    min_fee_sompi: int = FEE_MIN_SOMPI
+    direct_l1_min_sompi: int = KASRELAY_DIRECT_L1_MIN_SOMPI
+    status: Literal["active"] = "active"
+
+
 class FeeScheduleOut(BaseModel):
     network: str
     pay: PayFees
     gatekeeper_402: X402Fees
-    kasrelay: dict[str, int | str]
+    kasrelay: KasRelayFees
     min_vault_close_sompi: int = MIN_VAULT_CLOSE_SOMPI
     network_fee: Literal["pass_through_at_cost"] = "pass_through_at_cost"
     swap_spread: Literal["itemized_separately"] = "itemized_separately"
@@ -62,6 +70,6 @@ async def fee_schedule() -> FeeScheduleOut:
             v1_fallback_fee_bps=None if mainnet else X402_FEE_BPS_V1,
             v1_fallback_retirement_target=None if mainnet else V1_FALLBACK_RETIREMENT_DATE,
         ),
-        kasrelay={"fee_bps": KASRELAY_FEE_BPS_PLACEHOLDER, "status": "placeholder_not_billed"},
+        kasrelay=KasRelayFees(),
         swap_spread_buffer_bps=settings.swap_max_spread_bps,
     )

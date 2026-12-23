@@ -729,6 +729,7 @@ def _prepaid_one_step_request_hash(
             "slug": payload.slug,
             "method": payload.method,
             "path": payload.path,
+            "headers": sorted((k.lower(), v) for k, v in payload.headers.items()),
             "body_hash": body_hash,
             "debit_nonce": payload.debit_nonce,
             "debit_expires_at": payload.debit_expires_at.astimezone(UTC).isoformat(),

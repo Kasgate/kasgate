@@ -1,6 +1,6 @@
 # KasRelay Upgrade — Pay-Per-Call Node Access, Agent Routing & Operator Payouts (Post-Mainnet Roadmap)
 
-- **Status:** Post-Mainnet Roadmap Specification *(Mainnet Beta ships first; the upgrade is not live on testnet yet)*
+- **Status:** Core Gateway and GateKeeper implementation complete (enriched 402 challenge, 1.5% KasRelay billing, proof of delivery receipts with `response_bytes`, `Idempotency-Key` safe retries, partial failure safety, `/.well-known/kasrelay.json` manifest, and GateKeeper reputation aware routing)
 - **Base Commit:** `4781d4e` (`main`)
 - **Author:** KasGate Engineering
 - **Scope:** A full-stack upgrade of KasRelay, KasGate's companion layer for selling Kaspa node (and, later, compute and bandwidth) access per call over HTTP 402, integrated with GateKeeper agent discovery and spend guardrails and with KasGate Pay non-custodial settlement

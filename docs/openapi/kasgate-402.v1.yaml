@@ -8460,6 +8460,10 @@ components:
         request_sha256:
           type: string
           pattern: ^[0-9a-f]{64}$
+        response_bytes:
+          type: integer
+          minimum: 0
+          description: Exact response body byte count (present on KasRelay kaspa-node proof-of-delivery receipts)
         response_sha256:
           type: string
           pattern: ^[0-9a-f]{64}$

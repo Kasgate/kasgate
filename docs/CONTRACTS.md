@@ -1347,3 +1347,43 @@ Opt-in, backward-compatible extension allowing a first-time caller to fund a vau
 ### Confirmation Risk Policy & Idempotency Semantics
 * **Confirmation policy:** Funding verification enforces the exact same settlement and confirmation requirements as `POST /v1/prepaid/deposits` and `POST /v1/channels`. Missing, underfunded, wrong-script, or wrong-network funding always fails closed and never registers a payable vault or balance.
 * **Idempotency semantics:** Requests carrying `idempotency_key` serialize through a Redis lock (`60s` TTL) and cache committed outcomes for `24h`. Repeated or concurrent identical requests execute funding and first debit once and return the cached response with `X-KasGate-Idempotent-Replay: true`. Reusing an `idempotency_key` with a different payload returns `409 idempotency_conflict`.
+
+
+## KasRelay Upgrade & Fee v2 Milestone F2-4 (Additive Extension)
+
+Additive gateway and GateKeeper contract for `kaspa-node` KasRelay endpoints and Fee v2 Milestone F2-4 billing. All existing non KasRelay endpoints and clients remain unchanged.
+
+### Fee v2 Milestone F2-4 Billing
+* **KasRelay (`kaspa-node` role endpoints):** **1.5% (`150 bps`)** platform fee with a **0.2 KAS (`20_000_000` sompi)** minimum fee output on direct L1 settlements. Direct L1 applies at **20 KAS (`2_000_000_000` sompi)** and above; smaller calls route through the vault path (prepaid credit or payment channel).
+* **GateKeeper / HTTP 402:** **1.0% (`100 bps`)** (direct L1 from 20 KAS).
+* **KasGate Pay:** **0.75% (`75 bps`)** default (**0%** launch tier on Testnet 10; direct L1 from 26.67 KAS).
+* **Minimum vault close:** **0.41 KAS (`41_000_000` sompi)**. L1 network fees are passed through at cost.
+* **Public schedule:** `GET /v1/fees` reports `kasrelay: { fee_bps: 150, min_fee_sompi: 20000000, direct_l1_min_sompi: 2000000000, status: "active" }`.
+
+### Enriched KasRelay 402 Challenge
+* For endpoints tagged with agent role `kaspa-node`, `PAYMENT-REQUIRED` envelopes and 402 JSON bodies include additive `extensions.kasgate.kasrelay`:
+  * `version`: `1`
+  * `unit_price_sompi`: total call price in sompi
+  * `settlement_route`: `"direct-l1"` or `"vault"`
+  * `nonce`: one time challenge nonce
+  * `ttl_seconds`: challenge time to live in seconds
+  * `operator_share_sompi`: operator payout share in sompi
+  * `platform_fee_sompi`: KasRelay platform fee in sompi
+  * `fee_bps`: `150`
+  * `network_fee_policy`: `"pass_through_at_cost"`
+
+### Proof of Delivery Receipts
+* Signed receipts (`kasgate-receipt-v1` / `kasgate-receipt-v2`) for `kaspa-node` KasRelay calls bind both `response_sha256` and `response_bytes` inside the signed RFC 8785 (JCS) payload. Non KasRelay receipts omit `response_bytes`.
+* Any modification to the delivered response body or byte count fails `verify_receipt(..., response_body=...)` verification.
+
+### Idempotent Safe Retries & Partial Failure Safety
+* Paid calls to `kaspa-node` endpoints carrying `Idempotency-Key` (`^[A-Za-z0-9._:@/-]{1,128}$`) serialize through a Redis lock with compare and delete token release and cache settled outcomes for 24 hours.
+* Identical retries return the cached response with `X-KasGate-Idempotent-Replay: true` without settling a second payment.
+* Reusing an `Idempotency-Key` with a different method, path, query, or body returns `409 idempotency_conflict`. Redis lock or store errors fail closed with `503 service_unavailable`.
+* Upstream timeouts, `5xx` responses, and truncated upstream bodies (`Content-Length` mismatch) never double charge and trigger failed delivery auto credit rules cleanly.
+
+### Machine Readable Discovery Manifest (`GET /.well-known/kasrelay.json`)
+* Serves `schema_version: "kasrelay-manifest-v1"` listing active publicly listed `kaspa-node` routes, unit prices, `fee_bps: 150`, settlement route, supported payment modes, live health summary (`Synced`, `Syncing`, `Down`, or `Unknown` with latency and 24h uptime), reputation score, and network, consistent with `GET /v1/directory?role=kaspa-node`. Unlisted and inactive endpoints are excluded.
+
+### GateKeeper Reputation Aware Node Routing
+* `gatekeeper.kasrelay_routing` ranks KasRelay candidates weighing sync status (`Synced` preferred, `Syncing` deprioritized, `Down` excluded), reputation score, 24h uptime, latency, and price, while enforcing per call caps, concurrency safe session spend caps (`max_session_sompi`), and explicit node/slug allowlists.

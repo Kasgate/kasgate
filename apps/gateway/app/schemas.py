@@ -34,8 +34,11 @@ from app.config import (
     get_settings,
 )
 from app.fees import (
+    FEE_MIN_SOMPI,
     FEE_VERSION_V1,
     FEE_VERSION_V2,
+    KASRELAY_FEE_BPS,
+    MIN_VAULT_CLOSE_SOMPI,
     X402_FEE_BPS_MAX,
     X402_FEE_BPS_V1,
     X402_FEE_BPS_V2,
@@ -647,11 +650,14 @@ class PaymentRequired(X402Header):
         nonce: str,
         expires_at: datetime,
         extra: PaymentRequiredExtra | None = None,
+        *,
+        fee_bps: int | None = None,
     ) -> Self:
         """Terms at the current request's fee version (app.fees): v2 adds `extra.feeVersion` / `extra.feeBps`."""
         settings = get_settings()
         version = current_fee_version()
-        fee_bps = x402_fee_bps(version)
+        resolved_fee_bps = x402_fee_bps(version) if fee_bps is None else fee_bps
+        fee_bps = resolved_fee_bps
         if version == FEE_VERSION_V2:
             update = {"feeVersion": FEE_VERSION_V2, "feeBps": fee_bps}
             extra = (
@@ -719,12 +725,40 @@ class Private402Metadata(StrictModel):
     kid: str
 
 
-class KasGateEnvelopeExtension(BaseModel):
-    """kasgate-private-402-v1: extensions.kasgate of a PAYMENT-REQUIRED envelope from a Private 402 endpoint."""
+class KasRelayChallengeMetadata(BaseModel):
+    """KasRelay 402 challenge metadata: unit price, settlement route, nonce, TTL and auditable fee breakdown."""
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
-    private402: Private402Metadata
+    version: Literal[1] = 1
+    unit_price_sompi: int = Field(ge=1)
+    settlement_route: Literal["direct-l1", "vault"]
+    nonce: Annotated[str, Field(pattern=NONCE_RE)]
+    ttl_seconds: int = Field(ge=1)
+    operator_share_sompi: int = Field(ge=0)
+    platform_fee_sompi: int = Field(ge=0)
+    fee_bps: int = Field(ge=0, le=X402_FEE_BPS_MAX)
+    network_fee_policy: Literal["pass_through_at_cost"] = "pass_through_at_cost"
+
+
+class KasGateEnvelopeExtension(BaseModel):
+    """extensions.kasgate of a PAYMENT-REQUIRED envelope (Private 402 and/or KasRelay metadata)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    private402: Private402Metadata | None = None
+    kasrelay: KasRelayChallengeMetadata | None = None
+
+    @model_validator(mode="after")
+    def _non_empty(self) -> Self:
+        if self.private402 is None and self.kasrelay is None:
+            raise ValueError("kasgate extension must carry private402 or kasrelay metadata")
+        return self
+
+    @model_serializer(mode="wrap")
+    def _omit_absent(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        return {key: value for key, value in data.items() if value is not None}
 
 
 class EnvelopeExtensions(BaseModel):
@@ -796,6 +830,7 @@ class PaymentRequiredEnvelope(BaseModel):
         description: str | None = None,
         error: str | None = None,
         private402: Private402Metadata | None = None,
+        kasrelay: KasRelayChallengeMetadata | None = None,
     ) -> Self:
         accepts: list[ExactV2Requirements | KasGateV1Requirements] = []
         if exact is not None:
@@ -805,7 +840,7 @@ class PaymentRequiredEnvelope(BaseModel):
             x402Version=2,
             resource=ResourceInfo(url=resource_url, description=description),
             accepts=accepts,
-            extensions=_envelope_extensions(exact is not None, private402),
+            extensions=_envelope_extensions(exact is not None, private402, kasrelay),
             error=error,
             **required.model_dump(exclude={"x402Version"}),
         )
@@ -815,6 +850,12 @@ class PaymentRequiredEnvelope(BaseModel):
         if self.extensions is None or self.extensions.kasgate is None:
             return None
         return self.extensions.kasgate.private402
+
+    def kasrelay(self) -> KasRelayChallengeMetadata | None:
+        """extensions.kasgate.kasrelay when the envelope carries one."""
+        if self.extensions is None or self.extensions.kasgate is None:
+            return None
+        return self.extensions.kasgate.kasrelay
 
     def v1_terms(self) -> PaymentRequired:
         return next(e for e in self.accepts if isinstance(e, KasGateV1Requirements)).as_payment_required()
@@ -833,11 +874,19 @@ class PaymentRequiredEnvelope(BaseModel):
         return cls.model_validate(decode_header_json(value, MAX_HEADER_BYTES))
 
 
-def _envelope_extensions(with_identifier: bool, private402: Private402Metadata | None) -> EnvelopeExtensions | None:
-    if not with_identifier and private402 is None:
+def _envelope_extensions(
+    with_identifier: bool,
+    private402: Private402Metadata | None,
+    kasrelay: KasRelayChallengeMetadata | None = None,
+) -> EnvelopeExtensions | None:
+    if not with_identifier and private402 is None and kasrelay is None:
         return None
     identifier = PaymentExtensions.required_identifier().payment_identifier if with_identifier else None
-    kasgate = KasGateEnvelopeExtension(private402=private402) if private402 is not None else None
+    kasgate = (
+        KasGateEnvelopeExtension(private402=private402, kasrelay=kasrelay)
+        if private402 is not None or kasrelay is not None
+        else None
+    )
     return EnvelopeExtensions(payment_identifier=identifier, kasgate=kasgate)
 
 
@@ -975,12 +1024,14 @@ class K402UtxoOffer(StrictModel):
         *,
         tag_sompi: int,
         description: str = "",
+        fee_bps: int | None = None,
     ) -> Self:
         """Offer for ``price_sompi + tag_sompi`` split like a challenge of that total at the current fee version."""
         if not 0 <= tag_sompi < K402_TAG_SPACE:
             raise ValueError("tag_sompi is outside the k402 tag space")
         settings = get_settings()
-        split = compute_fee_split(price_sompi + tag_sompi, fee_bps=x402_fee_bps())
+        resolved_fee_bps = x402_fee_bps() if fee_bps is None else fee_bps
+        split = compute_fee_split(price_sompi + tag_sompi, fee_bps=resolved_fee_bps)
         return cls(
             network=k402_network_label(settings.kaspa_network),
             amount_sompi=str(split.merchant_sompi),
@@ -1116,6 +1167,10 @@ class X402ErrorBody(StrictModel):
         "private_method_unsupported",
         "private_envelope_invalid",
         "private_addresses_exhausted",
+        # KasRelay idempotency (Wave 4)
+        "invalid_idempotency_key",
+        "idempotency_conflict",
+        "idempotency_in_progress",
     ]
     message: str
     k402: Literal["0.2"] | None = None
@@ -1902,6 +1957,60 @@ class DirectoryManifest(BaseModel):
     min_output_sompi: int
     generated_at: datetime
     endpoints: list[DirectoryEntry]
+
+
+KasRelayHealthStatus = Literal["Synced", "Syncing", "Down", "Unknown"]
+KasRelayPaymentMode = Literal["on_chain", "prepaid", "channel_voucher"]
+
+
+class KasRelayNodeHealthSummary(StrictModel):
+    """Live health summary for a KasRelay node in `/.well-known/kasrelay.json`."""
+
+    status: KasRelayHealthStatus
+    is_synced: bool | None = None
+    latency_ms: int | None = Field(default=None, ge=0)
+    uptime_24h: float | None = Field(default=None, ge=0, le=1)
+    last_checked_at: datetime | None = None
+
+
+class KasRelayManifestNode(BaseModel):
+    """One active public `kaspa-node` KasRelay route advertised by `GET /.well-known/kasrelay.json`."""
+
+    slug: str
+    name: str
+    description: str | None
+    proxy_url: str
+    pay_to: str
+    price_currency: PriceCurrency
+    price_sompi: int | None
+    price_kas: str | None
+    price_usd_micros: int | None
+    price_usd: str | None
+    channel_price_sompi: int | None = None
+    fee_bps: int = KASRELAY_FEE_BPS
+    min_fee_sompi: int = FEE_MIN_SOMPI
+    settlement_route: Literal["direct-l1", "vault"]
+    payment_modes: list[KasRelayPaymentMode]
+    allowed_methods: list[str]
+    prepaid_only: bool = False
+    free_trial_calls: int = 0
+    health: KasRelayNodeHealthSummary
+    reputation: Reputation
+    seller: SellerInfo
+    private402: Private402Metadata | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class KasRelayManifest(BaseModel):
+    """Machine-readable discovery manifest served at `GET /.well-known/kasrelay.json`."""
+
+    schema_version: Literal["kasrelay-manifest-v1"] = "kasrelay-manifest-v1"
+    network: KaspaNetwork
+    gateway_base_url: str
+    platform_fee_bps: int = KASRELAY_FEE_BPS
+    min_fee_sompi: int = FEE_MIN_SOMPI
+    min_vault_close_sompi: int = MIN_VAULT_CLOSE_SOMPI
+    generated_at: datetime
+    nodes: list[KasRelayManifestNode]
 
 
 class HealthStatus(BaseModel):

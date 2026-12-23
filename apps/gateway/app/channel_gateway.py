@@ -652,11 +652,18 @@ async def _open_channel_inner(
             status="open",
             close_fee_bps=CLOSE_FEE_BPS,
         )
-        current_daa = verified.open_daa
         try:
-            current_daa = max(current_daa, await cast(ChannelNode, engine).virtual_daa_score())
+            node_daa = await cast(ChannelNode, engine).virtual_daa_score()
         except Exception:
-            logger.debug("could not fetch virtual DAA score for one-step channel open; using open_daa")
+            logger.warning("could not fetch virtual DAA score for one-step channel open; failing closed")
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "error": "rpc_unavailable",
+                    "message": "unable to fetch current DAA score from Kaspa node",
+                },
+            )
+        current_daa = max(verified.open_daa, node_daa)
         try:
             accepted_first = await asyncio.to_thread(
                 check_voucher,
