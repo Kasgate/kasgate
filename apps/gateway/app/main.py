@@ -36,6 +36,7 @@ from app.fees import HEADER_FEE_VERSION, FeeVersionMiddleware
 from app.fees_routes import router as fees_router
 from app.kaspa_engine import engine as kaspa_engine
 from app.ledger import LedgerWorker
+from app.mpp import HEADER_PAYMENT_RECEIPT, HEADER_WWW_AUTHENTICATE
 from app.node_health import NodeHealthJob
 from app.openapi_spec import router as openapi_spec_router
 from app.oracle import KasUsdOracle
@@ -226,6 +227,8 @@ def create_app() -> FastAPI:
             HEADER_RESPONSE_HASH,
             HEADER_RECEIPT,
             HEADER_FEE_VERSION,
+            HEADER_WWW_AUTHENTICATE,
+            HEADER_PAYMENT_RECEIPT,
         ],
         max_age=600,
     )

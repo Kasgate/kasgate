@@ -622,6 +622,7 @@ async def finalize_settled_response(response: Response, request: Request, redis:
     )
     if receipt is None:
         return response
+    request.state.signed_receipt = receipt
     _inject(response, receipt)
     await store_receipt(redis, receipt)
     return response
