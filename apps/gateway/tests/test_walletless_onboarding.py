@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
 import struct
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 import cbor2
@@ -20,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app import walletless_auth
 from app.config import Settings
-from app.models import Merchant
+from app.models import Merchant, PayOrder, StablecoinSettlement
 from app.pay_links import _stablecoin_payout
 from tests.conftest import (
     MERCHANT_ADDRESS,
@@ -94,7 +96,9 @@ class VirtualAuthenticator:
             },
         }
 
-    def create_assertion(self, challenge_b64u: str, *, sign_count: int | None = None) -> dict[str, Any]:
+    def create_assertion(
+        self, challenge_b64u: str, *, sign_count: int | None = None, uv: bool = False
+    ) -> dict[str, Any]:
         if sign_count is None:
             self.sign_count += 1
             sc = self.sign_count
@@ -110,7 +114,7 @@ class VirtualAuthenticator:
             separators=(",", ":"),
         ).encode("utf-8")
         rp_hash = hashlib.sha256(self.rp_id.encode("utf-8")).digest()
-        flags = 0x01  # UP
+        flags = 0x05 if uv else 0x01  # UP | UV, or UP only
         auth_data = rp_hash + bytes([flags]) + struct.pack(">I", sc)
         client_hash = hashlib.sha256(client_data).digest()
         sig = self.key.sign(auth_data + client_hash, ec.ECDSA(hashes.SHA256()))
@@ -397,7 +401,41 @@ async def test_passkey_register_login_replay_defense_and_last_factor_guard(
 
     r_su_pk_opt = await client.post("/v1/auth/step-up/passkey/options", headers=bearer(token))
     assert r_su_pk_opt.status_code == 200
-    su_assertion = auth.create_assertion(r_su_pk_opt.json()["options"]["challenge"], sign_count=2)
+    assert r_su_pk_opt.json()["options"]["userVerification"] == "required"
+    # A step-up assertion without user verification is rejected.
+    no_uv = auth.create_assertion(r_su_pk_opt.json()["options"]["challenge"], sign_count=2)
+    r_no_uv = await client.post(
+        "/v1/auth/step-up/verify",
+        headers=bearer(token),
+        json={"method": "passkey", "challenge_id": r_su_pk_opt.json()["challenge_id"], "credential": no_uv},
+    )
+    assert r_no_uv.status_code == 401, r_no_uv.text
+
+    # MEDIUM-1: a login challenge can never be used for passkey step-up.
+    r_login_opt = await client.post("/v1/auth/passkey/login/options", json={})
+    assert r_login_opt.status_code == 200
+    login_as_stepup = auth.create_assertion(r_login_opt.json()["options"]["challenge"], sign_count=2, uv=True)
+    r_cross = await client.post(
+        "/v1/auth/step-up/verify",
+        headers=bearer(token),
+        json={
+            "method": "passkey",
+            "challenge_id": r_login_opt.json()["challenge_id"],
+            "credential": login_as_stepup,
+        },
+    )
+    assert r_cross.status_code == 401, r_cross.text
+    assert r_cross.json()["error"] == "invalid_or_expired_challenge"
+    # The login challenge was not consumed by the rejected step-up attempt.
+    r_login_ok = await client.post(
+        "/v1/auth/passkey/login/verify",
+        json={"challenge_id": r_login_opt.json()["challenge_id"], "credential": login_as_stepup},
+    )
+    assert r_login_ok.status_code == 200, r_login_ok.text
+
+    r_su_pk_opt = await client.post("/v1/auth/step-up/passkey/options", headers=bearer(token))
+    assert r_su_pk_opt.status_code == 200
+    su_assertion = auth.create_assertion(r_su_pk_opt.json()["options"]["challenge"], sign_count=3, uv=True)
     r_su_pk_ver = await client.post(
         "/v1/auth/step-up/verify",
         headers=bearer(token),
@@ -512,7 +550,7 @@ async def test_payout_setup_step_up_and_kaspa_linking(
     )
     assert r_su_replay.status_code == 403
 
-    # Adding first Kaspa payout address requires valid wallet proof + uniqueness check
+    # A live stablecoin merchant linking a first Kaspa wallet without step-up -> 403 step_up_required
     await register(client, OTHER_KEY)
     ch_other = await get_challenge(client, address=OTHER_ADDRESS, purpose="payout_link")
     p_other = proof_fields(ch_other.challenge, OTHER_KEY)
@@ -527,7 +565,8 @@ async def test_payout_setup_step_up_and_kaspa_linking(
             "pubkey_hex": p_other["public_key"],
         },
     )
-    assert r_dup.status_code == 409
+    # The duplicate check runs before step-up is consumed, so a taken address is still a 409.
+    assert r_dup.status_code == 409, r_dup.text
     assert r_dup.json()["error"] == "kaspa_address_already_registered"
 
     # Valid unique Kaspa wallet proof links kaspa_address
@@ -542,6 +581,34 @@ async def test_payout_setup_step_up_and_kaspa_linking(
             "challenge": ch_own.challenge,
             "signature": p_own["signature"],
             "pubkey_hex": p_own["public_key"],
+        },
+    )
+    assert r_kas.status_code == 403, r_kas.text
+    assert r_kas.json()["error"] == "step_up_required"
+
+    # NIT-1: a malformed request (missing wallet proof) is refused with 422 BEFORE the step-up token is burned.
+    override_settings(resend_api_key="", email_dev_sink_enabled=True)
+    su_link = await _step_up_email(client, redis, token, "payout@example.com")
+    r_malformed = await client.put(
+        "/v1/merchants/me/payout",
+        headers=bearer(token),
+        json={"payout_mode": "kas", "kaspa_address": MERCHANT_ADDRESS, "step_up_token": su_link},
+    )
+    assert r_malformed.status_code == 422, r_malformed.text
+    assert r_malformed.json()["error"] == "wallet_proof_required"
+
+    ch_own2 = await get_challenge(client, address=MERCHANT_ADDRESS, purpose="payout_link")
+    p_own2 = proof_fields(ch_own2.challenge, MERCHANT_KEY)
+    r_kas = await client.put(
+        "/v1/merchants/me/payout",
+        headers=bearer(token),
+        json={
+            "payout_mode": "kas",
+            "kaspa_address": MERCHANT_ADDRESS,
+            "challenge": ch_own2.challenge,
+            "signature": p_own2["signature"],
+            "pubkey_hex": p_own2["public_key"],
+            "step_up_token": su_link,
         },
     )
     assert r_kas.status_code == 200, r_kas.text
@@ -715,3 +782,212 @@ async def test_walletless_guards_and_stablecoin_first_pay_link_and_pos(
     )
     assert r_ep_still_fail.status_code == 409
     assert r_ep_still_fail.json()["detail"]["error"] == "kaspa_payout_required"
+
+
+async def _step_up_email(client: httpx.AsyncClient, redis: Any, token: str, email: str) -> str:
+    r_req = await client.post("/v1/auth/step-up/email/request", headers=bearer(token))
+    assert r_req.status_code == 200, r_req.text
+    code = str(await redis.get(f"test_stepup_otp:{email}"))
+    r_ver = await client.post(
+        "/v1/auth/step-up/verify", headers=bearer(token), json={"method": "email_otp", "code": code}
+    )
+    assert r_ver.status_code == 200, r_ver.text
+    return str(r_ver.json()["step_up_token"])
+
+
+# ---------------------------------------------------------------- red-team follow-up regressions
+
+
+async def test_email_otp_concurrent_redemption_succeeds_once(
+    client: httpx.AsyncClient,
+    redis: Any,
+    override_settings: SettingsOverride,
+) -> None:
+    override_settings(email_dev_sink_enabled=True)
+    email = "race@example.com"
+    assert (await client.post("/v1/auth/email/request", json={"email": email})).status_code == 200
+    code = str(await redis.get(f"test_otp:{email}"))
+    results = await asyncio.gather(
+        *[client.post("/v1/auth/email/verify", json={"email": email, "code": code}) for _ in range(6)]
+    )
+    statuses = sorted(r.status_code for r in results)
+    assert statuses == [200, 401, 401, 401, 401, 401], statuses
+
+
+async def test_email_otp_concurrent_failures_respect_attempt_cap(
+    client: httpx.AsyncClient,
+    redis: Any,
+    override_settings: SettingsOverride,
+) -> None:
+    override_settings(email_dev_sink_enabled=True)
+    email = "cap@example.com"
+    assert (await client.post("/v1/auth/email/request", json={"email": email})).status_code == 200
+    code = str(await redis.get(f"test_otp:{email}"))
+    wrong = "000000" if code != "000000" else "111111"
+    results = await asyncio.gather(
+        *[client.post("/v1/auth/email/verify", json={"email": email, "code": wrong}) for _ in range(5)]
+    )
+    assert all(r.status_code == 401 for r in results)
+    # Five failed attempts burn the code: the correct code no longer works.
+    r_after = await client.post("/v1/auth/email/verify", json={"email": email, "code": code})
+    assert r_after.status_code == 401
+
+
+async def test_live_kaspa_merchant_adding_stablecoin_requires_step_up(
+    client: httpx.AsyncClient,
+    redis: Any,
+    override_settings: SettingsOverride,
+) -> None:
+    override_settings(email_dev_sink_enabled=True)
+    created = await register(client, MERCHANT_KEY, email="kaslive@example.com")
+    token = created.session_token
+    body = {"payout_mode": "stablecoin", "settlement_asset": "usdc:base", "settlement_address": EVM_ADDR_1}
+    r = await client.put("/v1/merchants/me/payout", headers=bearer(token), json=body)
+    assert r.status_code == 403, r.text
+    assert r.json()["error"] == "step_up_required"
+
+
+async def test_switching_payout_mode_on_live_merchant_requires_step_up(
+    client: httpx.AsyncClient,
+    redis: Any,
+    override_settings: SettingsOverride,
+) -> None:
+    override_settings(email_dev_sink_enabled=True)
+    signup = await _signup_email_merchant(client, redis, "modes@example.com")
+    token = signup["session_token"]
+    r1 = await client.put(
+        "/v1/merchants/me/payout",
+        headers=bearer(token),
+        json={"payout_mode": "stablecoin", "settlement_asset": "usdc:base", "settlement_address": EVM_ADDR_1},
+    )
+    assert r1.status_code == 200, r1.text
+
+    # Link a Kaspa address too (live payout exists, so step-up is required).
+    su_link = await _step_up_email(client, redis, token, "modes@example.com")
+    ch = await get_challenge(client, address=MERCHANT_ADDRESS, purpose="payout_link")
+    proof = proof_fields(ch.challenge, MERCHANT_KEY)
+    r_link = await client.put(
+        "/v1/merchants/me/payout",
+        headers=bearer(token),
+        json={
+            "payout_mode": "stablecoin",
+            "settlement_asset": "usdc:base",
+            "settlement_address": EVM_ADDR_1,
+            "kaspa_address": MERCHANT_ADDRESS,
+            "challenge": ch.challenge,
+            "signature": proof["signature"],
+            "pubkey_hex": proof["public_key"],
+            "step_up_token": su_link,
+        },
+    )
+    assert r_link.status_code == 200, r_link.text
+
+    # Switching payout_mode only, without step-up -> 403.
+    r_mode = await client.put("/v1/merchants/me/payout", headers=bearer(token), json={"payout_mode": "kas"})
+    assert r_mode.status_code == 403, r_mode.text
+    assert r_mode.json()["error"] == "step_up_required"
+
+    su_mode = await _step_up_email(client, redis, token, "modes@example.com")
+    r_ok = await client.put(
+        "/v1/merchants/me/payout", headers=bearer(token), json={"payout_mode": "kas", "step_up_token": su_mode}
+    )
+    assert r_ok.status_code == 200, r_ok.text
+    assert r_ok.json()["payout_profile"]["payout_mode"] == "kas"
+
+
+async def _seed_stablecoin_settlement(sessionmaker: async_sessionmaker[AsyncSession], merchant_id: uuid.UUID) -> None:
+    now = datetime.now(UTC)
+    order_id = uuid.uuid4()
+    async with sessionmaker() as db:
+        db.add(
+            PayOrder(
+                id=order_id,
+                session_id=f"pay_{uuid.uuid4().hex[:24]}",
+                merchant_id=merchant_id,
+                status="settled",
+                reconciliation_status="stablecoin_settled",
+                merchant_authenticated=True,
+                settlement_asset="USDC",
+                settlement_chain="base",
+                rail="usdc:base",
+                settlement_address=EVM_ADDR_1,
+                deposit_address=MERCHANT_ADDRESS,
+                amount_usd=Decimal("10.00"),
+                gross_sompi=100_000_000,
+                kas_usd_rate=Decimal("0.10"),
+                platform_fee_sompi=0,
+                platform_fee_usd=Decimal("0.00"),
+                net_settlement_sompi=100_000_000,
+                net_settlement_usd=Decimal("10.00"),
+                receipt_id=f"rcpt_{uuid.uuid4().hex[:16]}",
+                rate_locked_at=now,
+                rate_expires_at=now + timedelta(minutes=15),
+                settled_at=now,
+            )
+        )
+        await db.flush()
+        db.add(
+            StablecoinSettlement(
+                id=uuid.uuid4(),
+                pay_order_id=order_id,
+                merchant_id=merchant_id,
+                network="kaspa:testnet-10",
+                rail="base:usdc",
+                provider="mock",
+                merchant_payout_usd=Decimal("10"),
+                merchant_payout_address=EVM_ADDR_1,
+                buyer_refund_address=OTHER_ADDRESS,
+                swap_deposit_address=MERCHANT_ADDRESS,
+                treasury_address=MERCHANT_ADDRESS,
+                swap_input_sompi=100_000_000,
+                protocol_fee_sompi=0,
+                total_buyer_sompi=100_000_000,
+                oracle_kas_usd=Decimal("0.10"),
+                oracle_sources_used=1,
+                oracle_dispersion_bps=0,
+                spread_bps=0,
+                rate_id="seed",
+                quote_expires_at=now + timedelta(minutes=15),
+                swap_order_id="seed-" + uuid.uuid4().hex,
+                created_at=now,
+            )
+        )
+        await db.commit()
+
+
+async def test_stablecoin_settlement_backed_merchant_requires_step_up(
+    client: httpx.AsyncClient,
+    redis: Any,
+    override_settings: SettingsOverride,
+    sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    override_settings(email_dev_sink_enabled=True)
+    signup = await _signup_email_merchant(client, redis, "settled@example.com")
+    token = signup["session_token"]
+    merchant_id = uuid.UUID(signup["merchant"]["id"])
+    await _seed_stablecoin_settlement(sessionmaker, merchant_id)
+
+    # LOW-5: the profile response counts the prior stablecoin settlement as a configured payout.
+    r_me = await client.get("/v1/merchants/me", headers=bearer(token))
+    assert r_me.status_code == 200
+    assert r_me.json()["payout_configured"] is True
+
+    r = await client.put(
+        "/v1/merchants/me/payout",
+        headers=bearer(token),
+        json={"payout_mode": "stablecoin", "settlement_asset": "usdc:base", "settlement_address": EVM_ADDR_2},
+    )
+    assert r.status_code == 403, r.text
+    assert r.json()["error"] == "step_up_required"
+    su = await _step_up_email(client, redis, token, "settled@example.com")
+    r_ok = await client.put(
+        "/v1/merchants/me/payout",
+        headers=bearer(token),
+        json={
+            "payout_mode": "stablecoin",
+            "settlement_asset": "usdc:base",
+            "settlement_address": EVM_ADDR_2,
+            "step_up_token": su,
+        },
+    )
+    assert r_ok.status_code == 200, r_ok.text

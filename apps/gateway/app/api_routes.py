@@ -262,7 +262,10 @@ async def _rotate_api_key(session: AsyncSession, redis: Redis, merchant: Merchan
     await session.commit()
     await session.refresh(merchant)
     return MerchantCreated(
-        merchant=MerchantRead.model_validate(merchant), api_key=api_key, session_token=token, expires_at=expires_at
+        merchant=await build_merchant_read(session, merchant),
+        api_key=api_key,
+        session_token=token,
+        expires_at=expires_at,
     )
 
 
@@ -320,7 +323,10 @@ async def create_merchant(
         ) from exc
     await session.refresh(merchant)
     return MerchantCreated(
-        merchant=MerchantRead.model_validate(merchant), api_key=api_key, session_token=token, expires_at=expires_at
+        merchant=await build_merchant_read(session, merchant),
+        api_key=api_key,
+        session_token=token,
+        expires_at=expires_at,
     )
 
 
@@ -421,7 +427,9 @@ async def auth_verify(
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="login is temporarily unavailable"
         ) from exc
-    return SessionIssued(merchant=MerchantRead.model_validate(merchant), session_token=token, expires_at=expires_at)
+    return SessionIssued(
+        merchant=await build_merchant_read(session, merchant), session_token=token, expires_at=expires_at
+    )
 
 
 @router.delete(

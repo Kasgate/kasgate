@@ -53,6 +53,7 @@ from app.pay_checkout import (
 )
 from app.pay_orders import usd_str
 from app.security import RateLimit, get_current_merchant, limit_by_ip
+from app.walletless_auth import merchant_has_payout_configured
 
 logger = logging.getLogger("kasgate.pay.links")
 
@@ -498,29 +499,6 @@ RAIL_CHAINS: Final[dict[str, str]] = {
     "bnb:usdt": "bnb",
     "solana:usdt": "solana",
 }
-
-
-async def merchant_has_payout_configured(db: AsyncSession, merchant: Merchant) -> bool:
-    """True when the merchant has either a Kaspa address, a saved stablecoin payout profile, or a prior stablecoin
-    settlement address on record."""
-    if merchant.kaspa_address:
-        return True
-    profile_addr = (
-        await db.execute(
-            select(MerchantPayoutProfile.settlement_address).where(
-                MerchantPayoutProfile.merchant_id == merchant.id,
-                MerchantPayoutProfile.settlement_address.is_not(None),
-            )
-        )
-    ).scalar_one_or_none()
-    if profile_addr:
-        return True
-    prior = (
-        await db.execute(
-            select(StablecoinSettlement.id).where(StablecoinSettlement.merchant_id == merchant.id).limit(1)
-        )
-    ).scalar_one_or_none()
-    return prior is not None
 
 
 async def _stablecoin_payout(db: AsyncSession, merchant_id: uuid.UUID, asset: str) -> tuple[str, str] | None:

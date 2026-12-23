@@ -17,7 +17,7 @@ from fastapi import APIRouter, Depends, Request, Response, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from redis.asyncio import Redis
-from redis.exceptions import RedisError
+from redis.exceptions import RedisError, ResponseError, WatchError
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -30,12 +30,12 @@ from webauthn import (
 )
 from webauthn.helpers import base64url_to_bytes, bytes_to_base64url
 from webauthn.helpers.exceptions import WebAuthnException
-from webauthn.helpers.structs import PublicKeyCredentialDescriptor
+from webauthn.helpers.structs import PublicKeyCredentialDescriptor, UserVerificationRequirement
 
 from app.config import get_settings
 from app.deps import get_db_session, get_http_client, get_redis
 from app.kaspa_types import validate_kaspa_address
-from app.models import Merchant, MerchantPasskey, MerchantPayoutProfile
+from app.models import Merchant, MerchantPasskey, MerchantPayoutProfile, StablecoinSettlement
 from app.pay_addresses import SettlementAddressError, validate_settlement_address
 from app.schemas import MerchantRead, PayoutProfileRead
 from app.security import (
@@ -177,32 +177,124 @@ async def _store_otp(redis: Redis, *, scope: str, subject: str, code: str, merch
     await redis.set(_otp_redis_key(scope, subject), payload, ex=EMAIL_OTP_TTL_SECONDS)
 
 
-async def _verify_and_burn_otp(redis: Redis, *, scope: str, subject: str, code: str) -> bool:
-    key = _otp_redis_key(scope, subject)
-    raw = await redis.get(key)
-    if raw is None:
-        return False
-    text = raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
+# Atomically check one OTP attempt. Returns 1 on match (key deleted), 0 otherwise. On mismatch it counts the
+# failed attempt and deletes the key once the attempt cap is reached, keeping the remaining TTL otherwise.
+_VERIFY_OTP_LUA: Final = """
+local raw = redis.call('GET', KEYS[1])
+if not raw then
+  return 0
+end
+local ok, data = pcall(cjson.decode, raw)
+if not ok or type(data) ~= 'table' or type(data['h']) ~= 'string' then
+  redis.call('DEL', KEYS[1])
+  return 0
+end
+if data['h'] == ARGV[1] then
+  redis.call('DEL', KEYS[1])
+  return 1
+end
+local attempts = (tonumber(data['a']) or 0) + 1
+if attempts >= tonumber(ARGV[2]) then
+  redis.call('DEL', KEYS[1])
+  return 0
+end
+data['a'] = attempts
+local ttl = redis.call('PTTL', KEYS[1])
+if ttl > 0 then
+  redis.call('SET', KEYS[1], cjson.encode(data), 'PX', ttl)
+else
+  redis.call('SET', KEYS[1], cjson.encode(data))
+end
+return 0
+"""
+
+_OTP_VERIFY_ATTEMPTS: Final[int] = 20
+
+
+def _otp_attempt_outcome(text: str, candidate_hash: str) -> tuple[bool, int | None]:
+    """Pure decision for one attempt on a stored OTP record: (matched, next failed-attempt count or None = burn)."""
     try:
         data = json.loads(text)
         stored_hash = str(data["h"])
         attempts = int(data.get("a", 0))
-    except (ValueError, KeyError, TypeError):
-        await redis.delete(key)
-        return False
-    candidate_hash = _otp_hmac(scope, subject, code)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return False, None
     if hmac.compare_digest(stored_hash, candidate_hash):
-        await redis.delete(key)
-        return True
+        return True, None
     attempts += 1
     if attempts >= EMAIL_OTP_MAX_ATTEMPTS:
-        await redis.delete(key)
-    else:
-        ttl = await redis.ttl(key)
-        remaining = int(ttl) if isinstance(ttl, int) and ttl > 0 else EMAIL_OTP_TTL_SECONDS
-        data["a"] = attempts
-        await redis.set(key, json.dumps(data), ex=remaining)
-    return False
+        return False, None
+    return False, attempts
+
+
+async def _verify_and_burn_otp(redis: Redis, *, scope: str, subject: str, code: str) -> bool:
+    """Verify one OTP attempt atomically: single use on success, burned after EMAIL_OTP_MAX_ATTEMPTS failures.
+
+    Lua on real Redis; where scripting is unavailable (for example fakeredis without Lua support) an equivalent
+    WATCHed MULTI/EXEC applies the same decision atomically, so concurrent redemptions of one code succeed once.
+    """
+    key = _otp_redis_key(scope, subject)
+    candidate_hash = _otp_hmac(scope, subject, code)
+    try:
+        result = await cast("Any", redis.eval(_VERIFY_OTP_LUA, 1, key, candidate_hash, str(EMAIL_OTP_MAX_ATTEMPTS)))
+        return int(result) == 1
+    except ResponseError:
+        pass
+    async with redis.pipeline(transaction=True) as pipe:
+        for _ in range(_OTP_VERIFY_ATTEMPTS):
+            try:
+                await pipe.watch(key)
+                raw = await pipe.get(key)
+                if raw is None:
+                    await pipe.unwatch()  # type: ignore[no-untyped-call]
+                    return False
+                text = raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
+                matched, next_attempts = _otp_attempt_outcome(text, candidate_hash)
+                ttl_ms = int(await pipe.pttl(key))
+                pipe.multi()  # type: ignore[no-untyped-call]
+                if matched or next_attempts is None:
+                    pipe.delete(key)
+                else:
+                    data = json.loads(text)
+                    data["a"] = next_attempts
+                    if ttl_ms > 0:
+                        pipe.set(key, json.dumps(data), px=ttl_ms)
+                    else:
+                        pipe.set(key, json.dumps(data))
+                await pipe.execute()
+            except WatchError:
+                continue
+            return matched
+    raise RedisError("could not verify the email code: the stored code kept changing")
+
+
+async def merchant_has_payout_configured(db: AsyncSession, merchant: Merchant) -> bool:
+    """True when the merchant has a Kaspa address, a saved stablecoin payout profile, or a prior stablecoin
+    settlement on record. Shared by the merchant profile responses and the Pay Link / POS payout guards."""
+    if merchant.kaspa_address:
+        return True
+    profile_addr = (
+        await db.execute(
+            select(MerchantPayoutProfile.settlement_address).where(
+                MerchantPayoutProfile.merchant_id == merchant.id,
+                MerchantPayoutProfile.settlement_address.is_not(None),
+            )
+        )
+    ).scalar_one_or_none()
+    if profile_addr:
+        return True
+    prior = (
+        await db.execute(
+            select(StablecoinSettlement.id).where(StablecoinSettlement.merchant_id == merchant.id).limit(1)
+        )
+    ).scalar_one_or_none()
+    return prior is not None
+
+
+async def _merchants_by_email(session: AsyncSession, email: str) -> list[Merchant]:
+    """All merchants whose email matches case-insensitively (defense in depth for legacy mixed-case emails)."""
+    rows = (await session.execute(select(Merchant).where(func.lower(Merchant.email) == email.lower()))).scalars().all()
+    return list(rows)
 
 
 async def build_merchant_read(session: AsyncSession, merchant: Merchant) -> MerchantRead:
@@ -227,9 +319,7 @@ async def build_merchant_read(session: AsyncSession, merchant: Merchant) -> Merc
             settlement_address=None,
             updated_at=merchant.updated_at,
         )
-    payout_configured = bool(merchant.kaspa_address) or bool(
-        profile is not None and profile.settlement_address is not None
-    )
+    payout_configured = await merchant_has_payout_configured(session, merchant)
     return MerchantRead(
         id=merchant.id,
         kaspa_address=merchant.kaspa_address,
@@ -390,10 +480,10 @@ async def email_otp_request(
             "email_delivery_unavailable",
             "email delivery is currently unavailable",
         )
-    existing = (await session.execute(select(Merchant).where(Merchant.email == payload.email))).scalar_one_or_none()
+    matches = await _merchants_by_email(session, payload.email)
     # CRITICAL TAKEOVER DEFENSE: an existing wallet merchant with an unverified contact email
     # (email_verified_at IS NULL) must NEVER be loggable via Email OTP. Silently no-op with uniform 200.
-    if existing is not None and existing.email_verified_at is None:
+    if any(m.email_verified_at is None for m in matches):
         return _ok({"ok": True, "message": UNIFORM_OTP_MESSAGE})
     code = f"{secrets.randbelow(1_000_000):06d}"
     try:
@@ -440,9 +530,10 @@ async def email_otp_verify(
     if not verified:
         return _err(status.HTTP_401_UNAUTHORIZED, "invalid_or_expired_code", "invalid or expired verification code")
 
-    existing = (await session.execute(select(Merchant).where(Merchant.email == payload.email))).scalar_one_or_none()
-    if existing is not None:
-        if existing.email_verified_at is None:
+    matches = await _merchants_by_email(session, payload.email)
+    if matches:
+        existing = matches[0]
+        if any(m.email_verified_at is None for m in matches) or len(matches) > 1:
             return _err(status.HTTP_401_UNAUTHORIZED, "invalid_or_expired_code", "invalid or expired verification code")
         if not existing.is_active:
             return _err(status.HTTP_403_FORBIDDEN, "merchant_disabled", "merchant account is disabled")
@@ -638,6 +729,14 @@ async def list_passkeys(merchant: CurrentMerchant, session: DbSession) -> JSONRe
 
 @router.delete("/auth/passkeys/{passkey_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_passkey(passkey_id: uuid.UUID, merchant: CurrentMerchant, session: DbSession) -> Response:
+    # Serialize concurrent deletions for this merchant so two racing deletes cannot both see 2 passkeys and
+    # remove the last authentication factor.
+    locked = (
+        await session.execute(select(Merchant).where(Merchant.id == merchant.id).with_for_update())
+    ).scalar_one_or_none()
+    if locked is None:
+        return _err(status.HTTP_401_UNAUTHORIZED, "merchant_not_found", "merchant account not found")
+    merchant = locked
     passkey = (
         await session.execute(
             select(MerchantPasskey).where(MerchantPasskey.id == passkey_id, MerchantPasskey.merchant_id == merchant.id)
@@ -673,15 +772,12 @@ async def passkey_login_options(
     settings = get_settings()
     allow_credentials: list[PublicKeyCredentialDescriptor] = []
     if payload is not None and payload.email is not None:
-        merchant = (
-            await session.execute(
-                select(Merchant).where(
-                    Merchant.email == payload.email,
-                    Merchant.email_verified_at.is_not(None),
-                    Merchant.is_active.is_(True),
-                )
-            )
-        ).scalar_one_or_none()
+        candidates = [
+            m
+            for m in await _merchants_by_email(session, payload.email)
+            if m.email_verified_at is not None and m.is_active
+        ]
+        merchant = candidates[0] if len(candidates) == 1 else None
         if merchant is not None:
             cred_ids = (
                 (
@@ -716,6 +812,7 @@ async def _verify_passkey_assertion(
     expected_challenge: bytes,
     credential: dict[str, Any],
     required_merchant_id: uuid.UUID | None = None,
+    require_user_verification: bool = False,
 ) -> tuple[MerchantPasskey, Merchant] | JSONResponse:
     settings = get_settings()
     raw_cred_id = credential.get("id") or credential.get("rawId")
@@ -725,6 +822,7 @@ async def _verify_passkey_assertion(
         select(MerchantPasskey, Merchant)
         .join(Merchant, Merchant.id == MerchantPasskey.merchant_id)
         .where(MerchantPasskey.credential_id == raw_cred_id)
+        .with_for_update(of=MerchantPasskey)
     )
     if required_merchant_id is not None:
         query = query.where(MerchantPasskey.merchant_id == required_merchant_id)
@@ -741,7 +839,7 @@ async def _verify_passkey_assertion(
             expected_origin=settings.effective_webauthn_origins,
             credential_public_key=bytes(passkey.public_key),
             credential_current_sign_count=stored_sign_count,
-            require_user_verification=False,
+            require_user_verification=require_user_verification,
         )
     except (WebAuthnException, ValueError, KeyError, TypeError) as exc:
         logger.warning("passkey assertion verification failed: %s", exc)
@@ -867,6 +965,7 @@ async def step_up_passkey_options(
     options = generate_authentication_options(
         rp_id=settings.effective_webauthn_rp_id,
         allow_credentials=[PublicKeyCredentialDescriptor(id=base64url_to_bytes(cid)) for cid in cred_ids],
+        user_verification=UserVerificationRequirement.REQUIRED,
     )
     challenge_id = secrets.token_urlsafe(24)
     try:
@@ -915,9 +1014,9 @@ async def step_up_verify(
                 "challenge_id and credential are required for passkey step-up",
             )
         try:
+            # Scope-bound: passkey step-up only ever consumes a step-up challenge issued to this merchant,
+            # never a login challenge.
             raw_challenge = await redis.getdel(_stepup_passkey_challenge_key(merchant.id, payload.challenge_id))
-            if raw_challenge is None:
-                raw_challenge = await redis.getdel(_login_challenge_key(payload.challenge_id))
         except RedisError:
             return _err(status.HTTP_503_SERVICE_UNAVAILABLE, "service_unavailable", "step-up unavailable")
         if raw_challenge is None:
@@ -930,6 +1029,7 @@ async def step_up_verify(
             expected_challenge=base64url_to_bytes(challenge_str),
             credential=payload.credential,
             required_merchant_id=merchant.id,
+            require_user_verification=True,
         )
         if isinstance(outcome, JSONResponse):
             return outcome
@@ -1072,58 +1172,56 @@ async def update_merchant_payout(
             validated_settlement_asset = payload.settlement_asset
             validated_settlement_address = target.address
 
+    # Lock the merchant row so concurrent payout updates are serialized.
+    locked = (
+        await session.execute(
+            select(Merchant)
+            .where(Merchant.id == merchant.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if locked is None:
+        return _err(status.HTTP_401_UNAUTHORIZED, "merchant_not_found", "merchant account not found")
+    merchant = locked
+    profile = (
+        await session.execute(select(MerchantPayoutProfile).where(MerchantPayoutProfile.merchant_id == merchant.id))
+    ).scalar_one_or_none()
+
     changing_kaspa = (
         merchant.kaspa_address is not None
         and validated_kaspa is not None
         and validated_kaspa.lower() != merchant.kaspa_address.lower()
     )
     adding_kaspa = merchant.kaspa_address is None and validated_kaspa is not None
+    current_settlement_asset = profile.settlement_asset if profile is not None else None
+    current_settlement_address = profile.settlement_address if profile is not None else None
     changing_stablecoin = (
-        profile is not None
-        and profile.settlement_address is not None
+        current_settlement_address is not None
         and validated_settlement_address is not None
         and (
-            validated_settlement_address != profile.settlement_address
-            or validated_settlement_asset != profile.settlement_asset
+            validated_settlement_address != current_settlement_address
+            or validated_settlement_asset != current_settlement_asset
         )
     )
-    changing_existing_live_payout = changing_kaspa or changing_stablecoin
-
-    # Enforce step-up re-auth when changing an existing live payout address.
-    if changing_existing_live_payout:
-        try:
-            step_up_ok = await _consume_step_up_token(redis, merchant.id, payload.step_up_token)
-        except RedisError:
-            return _err(status.HTTP_503_SERVICE_UNAVAILABLE, "service_unavailable", "payout update unavailable")
-        if not step_up_ok:
-            return _err(
-                status.HTTP_403_FORBIDDEN,
-                "step_up_required",
-                "changing an existing live payout address requires a valid single-use step_up_token",
-            )
+    adding_stablecoin = current_settlement_address is None and validated_settlement_address is not None
+    current_mode = profile.payout_mode if profile is not None else "kas"
+    changing_mode = profile is not None and payload.payout_mode != current_mode
+    mutates_payout = adding_kaspa or changing_kaspa or adding_stablecoin or changing_stablecoin or changing_mode
+    already_has_live_payout = await merchant_has_payout_configured(session, merchant)
+    requires_step_up = already_has_live_payout and mutates_payout
 
     # Adding or changing a Kaspa address requires wallet ownership signature proof + uniqueness check.
+    # The cheap checks (proof present, not registered elsewhere) run BEFORE the single-use step-up token is
+    # consumed, so a malformed request never burns the merchant's token.
+    kaspa_proof_pub: str | None = None
     if (adding_kaspa or changing_kaspa) and validated_kaspa is not None:
-        pub = payload.pubkey_hex or payload.public_key
-        if payload.challenge is None or payload.signature is None or pub is None:
+        kaspa_proof_pub = payload.pubkey_hex or payload.public_key
+        if payload.challenge is None or payload.signature is None or kaspa_proof_pub is None:
             return _err(
                 status.HTTP_422_UNPROCESSABLE_CONTENT,
                 "wallet_proof_required",
                 "challenge, signature, and pubkey_hex are required to link a Kaspa payout address",
-            )
-        proven = await consume_wallet_proof(
-            redis,
-            purpose="payout_link",
-            address=validated_kaspa,
-            challenge=payload.challenge,
-            public_key=pub,
-            signature=payload.signature,
-        )
-        if not proven:
-            return _err(
-                status.HTTP_401_UNAUTHORIZED,
-                "invalid_wallet_proof",
-                "invalid or expired Kaspa wallet ownership signature",
             )
         owner = (
             await session.execute(
@@ -1135,6 +1233,47 @@ async def update_merchant_payout(
                 status.HTTP_409_CONFLICT,
                 "kaspa_address_already_registered",
                 "this Kaspa address is already registered to another merchant",
+            )
+
+    # A merchant that already has a live payout (Kaspa address, saved stablecoin payout, or a prior stablecoin
+    # settlement) must pass step-up re-auth before ANY payout field changes. Only an unconfigured merchant may
+    # set its initial payout without step-up.
+    if requires_step_up:
+        try:
+            step_up_ok = await _consume_step_up_token(redis, merchant.id, payload.step_up_token)
+        except RedisError:
+            return _err(status.HTTP_503_SERVICE_UNAVAILABLE, "service_unavailable", "payout update unavailable")
+        if not step_up_ok:
+            await session.rollback()
+            return _err(
+                status.HTTP_403_FORBIDDEN,
+                "step_up_required",
+                "changing payout settings on an account that already has a live payout requires a valid "
+                "single-use step_up_token",
+            )
+
+    if (adding_kaspa or changing_kaspa) and validated_kaspa is not None and kaspa_proof_pub is not None:
+        if payload.challenge is None or payload.signature is None:
+            await session.rollback()
+            return _err(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                "wallet_proof_required",
+                "challenge, signature, and pubkey_hex are required to link a Kaspa payout address",
+            )
+        proven = await consume_wallet_proof(
+            redis,
+            purpose="payout_link",
+            address=validated_kaspa,
+            challenge=payload.challenge,
+            public_key=kaspa_proof_pub,
+            signature=payload.signature,
+        )
+        if not proven:
+            await session.rollback()
+            return _err(
+                status.HTTP_401_UNAUTHORIZED,
+                "invalid_wallet_proof",
+                "invalid or expired Kaspa wallet ownership signature",
             )
         merchant.kaspa_address = validated_kaspa
 
@@ -1167,9 +1306,9 @@ async def update_merchant_payout(
         )
     await session.refresh(merchant)
 
-    # Send security notice email on live payout address change when verified email + Resend are configured.
+    # Send security notice email on a live payout change when verified email + Resend are configured.
     if (
-        changing_existing_live_payout
+        requires_step_up
         and merchant.email is not None
         and merchant.email_verified_at is not None
         and settings.resend_api_key is not None

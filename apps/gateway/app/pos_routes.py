@@ -70,10 +70,11 @@ from app.pay_checkout import (
     get_payout_routers,
     get_settlement_validator,
 )
-from app.pay_links import _stablecoin_payout, merchant_has_payout_configured
+from app.pay_links import _stablecoin_payout
 from app.pay_orders import LineItem, kas_str, usd_str
 from app.pay_router import PayoutRouter
 from app.security import client_ip, get_current_merchant
+from app.walletless_auth import merchant_has_payout_configured
 
 logger = logging.getLogger("kasgate.pay.pos")
 
