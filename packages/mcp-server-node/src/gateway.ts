@@ -3,6 +3,8 @@
 import { createHash } from "node:crypto";
 import { scriptPublicKeyForAddress, type KaspaAgentKey } from "./crypto.js";
 import {
+  feerateFromEstimate,
+  minFeerateSompiPerGram,
   parseRestUtxos,
   planKaspaPaymentTx,
   signPlannedKaspaTx,
@@ -67,11 +69,21 @@ export interface PaymentSettlementInput {
   key: KaspaAgentKey;
 }
 
+/** Ledger hooks handed to settlement so an L1 spend is persisted before the transaction is broadcast. */
+export interface L1ReservationHooks {
+  /** Persist the L1 spend reservation (called after the pre-sign cap check, before broadcast). */
+  reserve: (amountSompi: bigint, rail: PaymentRail) => string;
+  /** Release the reservation only if building or broadcasting failed before a txid was broadcast. */
+  releaseOnBroadcastFailure: () => void;
+}
+
 export interface PaymentSettlementHeaders {
   rail: PaymentRail;
   headers: Record<string, string>;
   txid?: string | null;
   reference?: string | null;
+  /** Ledger reservation id when the spend was already reserved before broadcast (L1 rails). */
+  reservationId?: string | null;
   /** Exact total spent in sompi (including L1 miner fee if applicable). Defaults to rail's quoted amount. */
   totalSpentSompi?: bigint;
 }
@@ -383,6 +395,7 @@ export class KasGateAgentClient {
         }
       };
 
+      let l1ReservationId: string | null = null;
       const settlement = await this.executeSettlement({
         slug,
         url,
@@ -391,15 +404,36 @@ export class KasGateAgentClient {
         challenges,
         expectedCaip,
         assertPolicyAllows,
+        l1Hooks: {
+          reserve: (amountSompi, rail) => {
+            const entry = this.ledger.recordSpend({ slug, amountSompi, rail, reference: null });
+            l1ReservationId = entry.id;
+            return entry.id;
+          },
+          releaseOnBroadcastFailure: () => {
+            if (l1ReservationId !== null) {
+              this.ledger.releaseSpend(l1ReservationId);
+              l1ReservationId = null;
+            }
+          },
+        },
       });
 
-      // Reserve exact paid amount (including L1 miner fee when applicable) before submitting to gateway
-      const reservation = this.ledger.recordSpend({
-        slug,
-        amountSompi: settlement.totalSpentSompi,
-        rail: settlement.rail,
-        reference: settlement.reference ?? settlement.txid ?? null,
-      });
+      // L1 rails reserve before broadcast (inside settlement). Other rails reserve here, before submitting
+      // the signed credential to the gateway.
+      const reservationId =
+        settlement.reservationId ??
+        l1ReservationId ??
+        this.ledger.recordSpend({
+          slug,
+          amountSompi: settlement.totalSpentSompi,
+          rail: settlement.rail,
+          reference: settlement.reference ?? settlement.txid ?? null,
+        }).id;
+      const reservation = { id: reservationId };
+      const l1Broadcast =
+        settlement.rail !== "mpp-session" &&
+        ((settlement.reservationId ?? l1ReservationId) !== null || settlement.txid !== null);
 
       let paidResponse: Response;
       try {
@@ -412,8 +446,8 @@ export class KasGateAgentClient {
           ...(bodyText !== undefined && method !== "GET" ? { body: bodyText } : {}),
         });
       } catch (err) {
-        // Transport failure before gateway response; release only if no L1 tx was broadcast
-        if (settlement.rail === "mpp-session") {
+        // Transport failure before a gateway response; release only if nothing was broadcast on L1.
+        if (!l1Broadcast) {
           this.ledger.releaseSpend(reservation.id);
         }
         throw err;
@@ -422,13 +456,18 @@ export class KasGateAgentClient {
       const parsedReceipt = parsePaymentReceipt(paidResponse.headers);
       const responseBody = await readResponseBody(paidResponse);
 
-      // Roll back reservation if gateway rejected with 402 without settling
+      // A 402 after an L1 broadcast means the funds were already spent on-chain, so the L1 spend stays
+      // committed. Only prepaid mpp-session debits (and L1 attempts that never broadcast) roll back.
       if (paidResponse.status === 402) {
-        this.ledger.releaseSpend(reservation.id);
+        if (!l1Broadcast) {
+          this.ledger.releaseSpend(reservation.id);
+        }
         throw new PaymentRejectedError(
           402,
           responseBody,
-          `Gateway rejected payment with HTTP 402 (reservation rolled back)`,
+          l1Broadcast
+            ? `Gateway rejected payment with HTTP 402 (L1 transaction was broadcast; spend stays recorded)`
+            : `Gateway rejected payment with HTTP 402 (reservation rolled back)`,
         );
       }
 
@@ -468,14 +507,16 @@ export class KasGateAgentClient {
     challenges: Parsed402Challenges;
     expectedCaip: string;
     assertPolicyAllows: (amountSompi: bigint) => void;
+    l1Hooks: L1ReservationHooks;
   }): Promise<{
     rail: PaymentRail;
     headers: Record<string, string>;
     txid: string | null;
     reference: string | null;
     totalSpentSompi: bigint;
+    reservationId?: string | null;
   }> {
-    const { slug, url, method, bodyText, challenges, expectedCaip, assertPolicyAllows } = input;
+    const { slug, url, method, bodyText, challenges, expectedCaip, assertPolicyAllows, l1Hooks } = input;
 
     // 1. Custom injected provider (used in tests or custom wallet signers)
     if (this.#customPaymentProvider !== null) {
@@ -560,7 +601,10 @@ export class KasGateAgentClient {
       const tx = await this.buildSignAndBroadcastL1Tx({
         outputs,
         payloadUtf8,
+        rail: "mpp-charge",
+        slug,
         assertPolicyAllows,
+        l1Hooks: l1Hooks,
       });
 
       const authHeader = buildMppAuthorizationHeader(charge, {
@@ -573,6 +617,7 @@ export class KasGateAgentClient {
         txid: tx.txId,
         reference: tx.txId,
         totalSpentSompi: tx.totalSpentSompi,
+        reservationId: tx.reservationId,
       };
     }
 
@@ -597,7 +642,10 @@ export class KasGateAgentClient {
       const tx = await this.buildSignAndBroadcastL1Tx({
         outputs,
         payloadUtf8,
+        rail: "x402",
+        slug,
         assertPolicyAllows,
+        l1Hooks,
       });
 
       const payerSignature = this.key.signPayerProof(x402.nonce, tx.txId);
@@ -613,6 +661,7 @@ export class KasGateAgentClient {
         txid: tx.txId,
         reference: tx.txId,
         totalSpentSompi: tx.totalSpentSompi,
+        reservationId: tx.reservationId,
       };
     }
 
@@ -704,11 +753,27 @@ export class KasGateAgentClient {
     };
   }
 
+  private async fetchFeerateSompiPerGram(): Promise<bigint> {
+    try {
+      const resp = await this.safeFetch(`${this.kaspaApiUrl}/info/fee-estimate`, {
+        method: "GET",
+        headers: { Accept: "application/json" },
+      });
+      if (!resp.ok) return minFeerateSompiPerGram(this.network);
+      return feerateFromEstimate((await resp.json()) as unknown, this.network);
+    } catch {
+      return minFeerateSompiPerGram(this.network);
+    }
+  }
+
   private async buildSignAndBroadcastL1Tx(input: {
     outputs: readonly KaspaPaymentOutput[];
     payloadUtf8: string;
+    rail: PaymentRail;
+    slug: string;
     assertPolicyAllows: (amountSompi: bigint) => void;
-  }): Promise<{ txId: string; totalSpentSompi: bigint; minerFeeSompi: bigint }> {
+    l1Hooks: L1ReservationHooks;
+  }): Promise<{ txId: string; totalSpentSompi: bigint; minerFeeSompi: bigint; reservationId: string }> {
     const utxoResp = await this.safeFetch(
       `${this.kaspaApiUrl}/addresses/${encodeURIComponent(this.key.address)}/utxos`,
       {
@@ -723,29 +788,43 @@ export class KasGateAgentClient {
     const utxoRaw = (await utxoResp.json()) as unknown;
     const payerSpk = scriptPublicKeyForAddress(this.key.address);
     const utxos = parseRestUtxos(utxoRaw, payerSpk.scriptHex);
+    const feerateSompiPerGram = await this.fetchFeerateSompiPerGram();
 
     const plan = planKaspaPaymentTx({
       payerAddress: this.key.address,
       utxos,
       outputs: input.outputs,
       payloadUtf8: input.payloadUtf8,
+      feerateSompiPerGram,
     });
 
-    // Enforce per-payment and 24h daily cap on EXACT total including L1 miner fee BEFORE signing!
+    // Enforce per-payment and 24h daily cap on the EXACT total including the compute-mass L1 miner fee BEFORE signing.
     input.assertPolicyAllows(plan.totalSpentSompi);
 
     const signed = signPlannedKaspaTx(plan, this.key);
 
-    const broadcastResp = await this.safeFetch(`${this.kaspaApiUrl}/transactions`, {
-      method: "POST",
-      headers: {
-        Accept: "application/json",
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(signed.submitBody),
-    });
+    // Persist the L1 spend BEFORE broadcasting so a crash or a later 402 cannot lose the on-chain spend.
+    const reservationId = input.l1Hooks.reserve(signed.totalSpentSompi, input.rail);
+
+    let broadcastResp: Response;
+    try {
+      broadcastResp = await this.safeFetch(`${this.kaspaApiUrl}/transactions`, {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(signed.submitBody),
+      });
+    } catch (err) {
+      // Network failure while broadcasting: the transaction may or may not have reached the node, so keep the
+      // reservation committed (fail closed on the daily cap).
+      throw err;
+    }
 
     if (!broadcastResp.ok) {
+      // The node rejected the transaction, so nothing was broadcast: release the reservation.
+      input.l1Hooks.releaseOnBroadcastFailure();
       const errText = await broadcastResp.text();
       throw new Error(`Kaspa REST transaction broadcast failed with HTTP ${broadcastResp.status}: ${errText}`);
     }
@@ -756,10 +835,13 @@ export class KasGateAgentClient {
         ? broadcastJson.transactionId.trim().toLowerCase()
         : signed.txId;
 
+    this.ledger.commitSpend(reservationId, { amountSompi: signed.totalSpentSompi, reference: returnedTxId });
+
     return {
       txId: returnedTxId,
       totalSpentSompi: signed.totalSpentSompi,
       minerFeeSompi: signed.minerFeeSompi,
+      reservationId,
     };
   }
 

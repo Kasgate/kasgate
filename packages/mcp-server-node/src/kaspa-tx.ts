@@ -3,6 +3,7 @@
 import { blake2b } from "@noble/hashes/blake2.js";
 import { bytesToHex, hexToBytes, utf8ToBytes } from "@noble/hashes/utils.js";
 import { scriptPublicKeyForAddress, type KaspaAgentKey } from "./crypto.js";
+import type { NetworkName } from "./types.js";
 
 const SIGNING_KEY = utf8ToBytes("TransactionSigningHash");
 const TX_ID_KEY = utf8ToBytes("TransactionID");
@@ -150,9 +151,87 @@ export function parseRestUtxos(raw: unknown, fallbackScriptHex: string): KaspaRe
   return utxos;
 }
 
-/** Deterministic conservative Kaspa L1 miner fee in sompi. */
-export function estimateMinerFeeSompi(inputCount: number, outputCount: number, payloadBytes: number): bigint {
-  return 3_000n + BigInt(inputCount) * 1_500n + BigInt(outputCount) * 1_000n + BigInt(payloadBytes) * 20n;
+/** Kaspa v0 Schnorr signature script length: 0x41 || 64-byte signature || 0x01. */
+const SCHNORR_SIG_SCRIPT_LEN = 66n;
+/** rusty-kaspa v2.1.0 mass parameters (consensus params mass_per_tx_byte / mass_per_script_pub_key_byte). */
+const MASS_PER_TX_BYTE = 1n;
+const MASS_PER_SCRIPT_PUB_KEY_BYTE = 10n;
+const GRAMS_PER_SIGOP = 1000n;
+
+/** Minimum relay feerate floors in sompi per compute-mass gram. */
+export const MIN_FEERATE_TESTNET_SOMPI_PER_GRAM = 100n;
+export const MIN_FEERATE_MAINNET_SOMPI_PER_GRAM = 1n;
+
+export function minFeerateSompiPerGram(network: NetworkName): bigint {
+  return network === "testnet-10" ? MIN_FEERATE_TESTNET_SOMPI_PER_GRAM : MIN_FEERATE_MAINNET_SOMPI_PER_GRAM;
+}
+
+/**
+ * Kaspa compute mass for a v0 transaction, matching rusty-kaspa v2.1.0
+ * `MassCalculator::calc_non_contextual_masses`:
+ *   estimated serialized size * mass_per_tx_byte
+ *   + sum over outputs of (2 + script length) * mass_per_script_pub_key_byte
+ *   + sum over inputs of sigOpCount * 1000.
+ * A typical 1-input, 3-output payment with the kasgate:v1:<memo> payload has compute mass 2491.
+ */
+export function computeKaspaComputeMass(
+  inputs: ReadonlyArray<{ sigOpCount?: number }>,
+  outputs: ReadonlyArray<{ scriptVersion: number; scriptHex: string }>,
+  payloadBytes: number,
+): bigint {
+  let size = 2n + 8n; // version + input count
+  for (const _input of inputs) {
+    // outpoint (32 + 4) + sig script length (8) + signature script + sequence (8)
+    size += 36n + 8n + SCHNORR_SIG_SCRIPT_LEN + 8n;
+  }
+  size += 8n; // output count
+  let spkMass = 0n;
+  for (const out of outputs) {
+    const scriptLen = BigInt(out.scriptHex.length / 2);
+    size += 8n + 2n + 8n + scriptLen;
+    spkMass += (2n + scriptLen) * MASS_PER_SCRIPT_PUB_KEY_BYTE;
+  }
+  size += 8n + 20n + 8n; // lock time + subnetwork id + gas
+  size += 32n; // payload hash
+  size += 8n + BigInt(payloadBytes); // payload length + payload
+  let sigopMass = 0n;
+  for (const input of inputs) {
+    sigopMass += BigInt(input.sigOpCount ?? 1) * GRAMS_PER_SIGOP;
+  }
+  return size * MASS_PER_TX_BYTE + spkMass + sigopMass;
+}
+
+/** Miner fee priced from compute mass and feerate: ceil(computeMass * feerate). */
+export function minerFeeForMass(computeMass: bigint, feerateSompiPerGram: bigint): bigint {
+  if (feerateSompiPerGram <= 0n) {
+    throw new Error("feerate must be positive");
+  }
+  return computeMass * feerateSompiPerGram;
+}
+
+/**
+ * Read a live feerate (sompi per gram) from a Kaspa REST /info/fee-estimate body.
+ * Uses the larger of normalBuckets[0].feerate and priorityBucket.feerate, then applies the network floor.
+ * Returns the floor when the body is missing or malformed.
+ */
+export function feerateFromEstimate(body: unknown, network: NetworkName): bigint {
+  const floor = minFeerateSompiPerGram(network);
+  let live = 0n;
+  const readRate = (bucket: unknown): bigint => {
+    if (typeof bucket !== "object" || bucket === null) return 0n;
+    const rate = (bucket as Record<string, unknown>).feerate;
+    if (typeof rate !== "number" && typeof rate !== "string") return 0n;
+    const n = Number(rate);
+    if (!Number.isFinite(n) || n <= 0) return 0n;
+    return BigInt(Math.ceil(n));
+  };
+  if (typeof body === "object" && body !== null) {
+    const rec = body as Record<string, unknown>;
+    const normal = Array.isArray(rec.normalBuckets) && rec.normalBuckets.length > 0 ? readRate(rec.normalBuckets[0]) : 0n;
+    const priority = readRate(rec.priorityBucket);
+    live = normal > priority ? normal : priority;
+  }
+  return live > floor ? live : floor;
 }
 
 /** Compute Kaspa v0 SIGHASH_ALL Schnorr signature hash for a given input index. */
@@ -246,12 +325,16 @@ export function planKaspaPaymentTx(input: {
   utxos: readonly KaspaRestUtxo[];
   outputs: readonly KaspaPaymentOutput[];
   payloadUtf8: string;
+  /** Sompi per compute-mass gram; defaults to the testnet-10 floor when omitted. */
+  feerateSompiPerGram?: bigint;
 }): {
   selectedInputs: KaspaRestUtxo[];
   txOutputs: Array<{ amount: bigint; scriptVersion: number; scriptHex: string }>;
   payloadHex: string;
   paymentSumSompi: bigint;
   minerFeeSompi: bigint;
+  computeMass: bigint;
+  feerateSompiPerGram: bigint;
   totalSpentSompi: bigint;
   changeSompi: bigint;
 } {
@@ -278,18 +361,24 @@ export function planKaspaPaymentTx(input: {
     paymentSumSompi += out.amountSompi;
   }
 
+  const feerate = input.feerateSompiPerGram ?? MIN_FEERATE_TESTNET_SOMPI_PER_GRAM;
+  if (feerate <= 0n) {
+    throw new Error("feerate must be positive");
+  }
+  const feeFor = (ins: readonly KaspaRestUtxo[], outs: ReadonlyArray<{ scriptVersion: number; scriptHex: string }>): bigint =>
+    minerFeeForMass(computeKaspaComputeMass(ins.map(() => ({ sigOpCount: 1 })), outs, payloadBytes.length), feerate);
+
   // Sort UTXOs largest-first to minimize input count and miner fee
   const sorted = [...input.utxos].sort((a, b) => (b.amount > a.amount ? 1 : b.amount < a.amount ? -1 : 0));
   const selectedInputs: KaspaRestUtxo[] = [];
   let selectedSum = 0n;
-  let minerFeeSompi = 0n;
+  const changeOutput = { amount: 0n, scriptVersion: payerSpk.version, scriptHex: payerSpk.scriptHex };
 
   for (const utxo of sorted) {
     selectedInputs.push(utxo);
     selectedSum += utxo.amount;
-    const feeWithChange = estimateMinerFeeSompi(selectedInputs.length, txOutputs.length + 1, payloadBytes.length);
-    if (selectedSum >= paymentSumSompi + feeWithChange) {
-      minerFeeSompi = feeWithChange;
+    const feeWithChange = feeFor(selectedInputs, [...txOutputs, changeOutput]);
+    if (selectedSum >= paymentSumSompi + feeWithChange + MIN_CHANGE_SOMPI) {
       break;
     }
   }
@@ -298,31 +387,48 @@ export function planKaspaPaymentTx(input: {
     throw new Error(`No spendable UTXOs found for ${input.payerAddress}`);
   }
 
-  const feeNoChange = estimateMinerFeeSompi(selectedInputs.length, txOutputs.length, payloadBytes.length);
-  if (selectedSum < paymentSumSompi + feeNoChange) {
-    throw new Error(
-      `Insufficient UTXO balance: have ${selectedSum} sompi, need at least ${paymentSumSompi + feeNoChange} sompi`,
-    );
-  }
-
-  let changeSompi = selectedSum - paymentSumSompi - (minerFeeSompi || feeNoChange);
-  if (changeSompi >= MIN_CHANGE_SOMPI) {
-    minerFeeSompi = estimateMinerFeeSompi(selectedInputs.length, txOutputs.length + 1, payloadBytes.length);
+  let minerFeeSompi: bigint;
+  let changeSompi = 0n;
+  const feeWithChange = feeFor(selectedInputs, [...txOutputs, changeOutput]);
+  const feeNoChange = feeFor(selectedInputs, txOutputs);
+  if (selectedSum >= paymentSumSompi + feeWithChange + MIN_CHANGE_SOMPI) {
+    minerFeeSompi = feeWithChange;
     changeSompi = selectedSum - paymentSumSompi - minerFeeSompi;
-    if (changeSompi >= MIN_CHANGE_SOMPI) {
-      txOutputs.push({
-        amount: changeSompi,
-        scriptVersion: payerSpk.version,
-        scriptHex: payerSpk.scriptHex,
-      });
+    txOutputs.push({ ...changeOutput, amount: changeSompi });
+  } else if (selectedSum >= paymentSumSompi + feeNoChange) {
+    // Leftover below the change minimum is donated to the miner, but never below the required fee.
+    minerFeeSompi = selectedSum - paymentSumSompi;
+    changeSompi = 0n;
+  } else {
+    // Try to cover the no-change fee by adding remaining inputs.
+    for (const utxo of sorted) {
+      if (selectedInputs.includes(utxo)) continue;
+      selectedInputs.push(utxo);
+      selectedSum += utxo.amount;
+      if (selectedSum >= paymentSumSompi + feeFor(selectedInputs, txOutputs)) break;
+    }
+    const feeNoChange2 = feeFor(selectedInputs, txOutputs);
+    if (selectedSum < paymentSumSompi + feeNoChange2) {
+      throw new Error(
+        `Insufficient UTXO balance: have ${selectedSum} sompi, need at least ${paymentSumSompi + feeNoChange2} sompi (including L1 miner fee)`,
+      );
+    }
+    const feeWithChange2 = feeFor(selectedInputs, [...txOutputs, changeOutput]);
+    if (selectedSum >= paymentSumSompi + feeWithChange2 + MIN_CHANGE_SOMPI) {
+      minerFeeSompi = feeWithChange2;
+      changeSompi = selectedSum - paymentSumSompi - minerFeeSompi;
+      txOutputs.push({ ...changeOutput, amount: changeSompi });
     } else {
       minerFeeSompi = selectedSum - paymentSumSompi;
       changeSompi = 0n;
     }
-  } else {
-    minerFeeSompi = selectedSum - paymentSumSompi;
-    changeSompi = 0n;
   }
+
+  const computeMass = computeKaspaComputeMass(
+    selectedInputs.map(() => ({ sigOpCount: 1 })),
+    txOutputs,
+    payloadBytes.length,
+  );
 
   return {
     selectedInputs,
@@ -330,6 +436,8 @@ export function planKaspaPaymentTx(input: {
     payloadHex,
     paymentSumSompi,
     minerFeeSompi,
+    computeMass,
+    feerateSompiPerGram: feerate,
     totalSpentSompi: paymentSumSompi + minerFeeSompi,
     changeSompi,
   };

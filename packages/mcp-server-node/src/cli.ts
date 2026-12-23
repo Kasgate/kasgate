@@ -171,9 +171,10 @@ export async function runCli(
     const allowlistMode: AllowlistMode | undefined =
       allowlistModeFlag !== undefined ? parseAllowlistMode(allowlistModeFlag) : undefined;
 
+    const envNetwork = env.KASGATE_NETWORK?.trim() ? validateNetworkName(env.KASGATE_NETWORK.trim()) : undefined;
     const initial = loadOrCreateWallet({
       walletPath,
-      network: network ?? "mainnet",
+      network: network ?? envNetwork ?? "mainnet",
       policy: {
         ...(maxPerPaymentKas ? { maxPerPaymentKas } : {}),
         ...(dailyCapKas ? { dailyCapKas } : {}),
