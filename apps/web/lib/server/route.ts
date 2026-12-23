@@ -19,6 +19,10 @@ export function jsonOk<T>(data: T, status = 200): NextResponse {
 
 /** Maps a gateway failure onto this app's error body, hiding gateway-internal 5xx details. */
 export function fromGatewayFailure(result: Extract<GatewayResult<unknown>, { ok: false }>): NextResponse<ApiErrorBody> {
+  // Email delivery outages are not Kaspa node outages: keep the gateway's own message and code.
+  if (result.status === 503 && result.code === "email_delivery_unavailable") {
+    return jsonError(result.message, 503, "email_delivery_unavailable");
+  }
   if (result.code === "rpc_unavailable" || result.status === 503) {
     return jsonError(KASPA_UNAVAILABLE_MESSAGE, 503, "rpc_unavailable");
   }

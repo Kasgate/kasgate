@@ -51,12 +51,11 @@ export function isSameOriginMutation(request: Request, options: CsrfCheckOptions
   if (!MUTATING_METHODS.has(request.method.toUpperCase())) return true;
 
   const allowedHosts = new Set<string>();
-  const forwardedHost = firstHeaderHost(request.headers.get("x-forwarded-host"));
+  // X-Forwarded-Host is client-controllable unless a trusted proxy strips it, so it is never trusted here.
   const directHost = firstHeaderHost(request.headers.get("host"));
   const requestHost = hostFromUrl(request.url);
   const siteHost = hostFromUrl(options.siteUrl);
 
-  if (forwardedHost) allowedHosts.add(forwardedHost);
   if (directHost) allowedHosts.add(directHost);
   if (requestHost) allowedHosts.add(requestHost);
   if (siteHost) allowedHosts.add(siteHost);

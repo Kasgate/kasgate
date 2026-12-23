@@ -379,6 +379,7 @@ export function PosCounter({ initialMerchantId }: { initialMerchantId?: string }
 
   const handleCharge = useCallback(async () => {
     setChargeError(null);
+    setPayout409(null);
     if (!chargeAmount) {
       setChargeError("Enter a sale amount greater than $0.00.");
       return;
@@ -516,6 +517,7 @@ export function PosCounter({ initialMerchantId }: { initialMerchantId?: string }
     setRawAmount("");
     setItemLabel("");
     setChargeError(null);
+    setPayout409(null);
   }, []);
 
   // Load today's receipts
@@ -1058,10 +1060,10 @@ export function PosCounter({ initialMerchantId }: { initialMerchantId?: string }
               </div>
             ) : null}
 
-            {chargeError ? (
-              <div className="mt-3 w-full">
+            {chargeError || payout409 ? (
+              <div className="mt-3 w-full space-y-2">
                 <PayoutRequiredBanner info={payout409} />
-              <ErrorBanner message={chargeError} />
+                {chargeError ? <ErrorBanner message={chargeError} /> : null}
               </div>
             ) : null}
 
@@ -1208,9 +1210,10 @@ export function PosCounter({ initialMerchantId }: { initialMerchantId?: string }
               ) : null}
             </div>
 
-            {chargeError ? (
-              <div className="mt-3" data-testid="pos-charge-error">
-                <ErrorBanner message={chargeError} />
+            {chargeError || payout409 ? (
+              <div className="mt-3 space-y-2" data-testid="pos-charge-error">
+                <PayoutRequiredBanner info={payout409} />
+                {chargeError ? <ErrorBanner message={chargeError} /> : null}
               </div>
             ) : null}
 

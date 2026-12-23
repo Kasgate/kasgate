@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { ApiError } from "./api-client.ts";
+import { ApiError, apiFetch } from "./api-client.ts";
 import { checkChallenge, PAYOUT_LINK_PURPOSE, STEP_UP_PURPOSE } from "./challenge.ts";
 import { deriveOnboardingChecklist } from "./dashboard-ux.ts";
 import { isSameOriginMutation, isStrictCsrfPath } from "./server/csrf.ts";
@@ -257,4 +257,148 @@ test("Public UI copy in new walletless files contains zero em/en dashes and zero
       assert.equal(pattern.test(src), false, `Forbidden pattern ${pattern} found in ${rel}`);
     }
   }
+});
+
+test("POS charge surfaces payout 409 banner when payout409 is set without chargeError, and clears it on a new charge", () => {
+  const src = readFileSync(path.join(WEB_ROOT, "components/pos-counter.tsx"), "utf8");
+  // Both the charge (QR) view and the keypad view render the banner block on chargeError || payout409.
+  const guards = src.match(/\{chargeError \|\| payout409 \? \(/g) ?? [];
+  assert.equal(guards.length, 2);
+  assert.equal(/\{chargeError \? \(\s*<div[^>]*>\s*<PayoutRequiredBanner/.test(src), false);
+  const keypad = src.slice(src.indexOf('data-testid="pos-keypad-screen"'));
+  assert.ok(keypad.includes("{chargeError || payout409 ? ("));
+  assert.ok(keypad.includes("<PayoutRequiredBanner info={payout409} />"));
+  assert.ok(keypad.includes("{chargeError ? <ErrorBanner message={chargeError} /> : null}"));
+  // Starting a new charge clears any previous payout 409 banner.
+  const handleCharge = src.slice(src.indexOf("const handleCharge = useCallback"), src.indexOf("const handleCharge = useCallback") + 200);
+  assert.ok(handleCharge.includes("setChargeError(null);"));
+  assert.ok(handleCharge.includes("setPayout409(null);"));
+});
+
+test("CSRF allowlist ignores spoofed X-Forwarded-Host and trusts Host, request URL, and NEXT_PUBLIC_SITE_URL only", () => {
+  const spoofed = new Request("http://127.0.0.1:3000/api/auth/email/verify", {
+    method: "POST",
+    headers: { origin: "https://evil.example", host: "kasgate.app", "x-forwarded-host": "evil.example" },
+  });
+  assert.equal(isSameOriginMutation(spoofed, { siteUrl: "https://kasgate.app" }), false);
+  assert.equal(isSameOriginMutation(spoofed), false);
+
+  const spoofedReferer = new Request("https://kasgate.app/api/merchants/me/payout", {
+    method: "PUT",
+    headers: { referer: "https://evil.example/attack", host: "kasgate.app", "x-forwarded-host": "evil.example" },
+  });
+  assert.equal(isSameOriginMutation(spoofedReferer, { siteUrl: "https://kasgate.app" }), false);
+
+  const spoofedNoSiteUrl = new Request("http://internal:3000/api/payout/test", {
+    method: "POST",
+    headers: { origin: "https://evil.example", "x-forwarded-host": "evil.example" },
+  });
+  assert.equal(isSameOriginMutation(spoofedNoSiteUrl), false);
+
+  // Legitimate same-origin requests still pass via Host, request URL, or configured site URL.
+  const byHost = new Request("http://127.0.0.1:3000/api/auth/email/verify", {
+    method: "POST",
+    headers: { origin: "https://kasgate.app", host: "kasgate.app" },
+  });
+  assert.equal(isSameOriginMutation(byHost), true);
+  const byUrl = new Request("https://kasgate.app/api/auth/email/verify", {
+    method: "POST",
+    headers: { origin: "https://kasgate.app" },
+  });
+  assert.equal(isSameOriginMutation(byUrl), true);
+  const bySiteUrl = new Request("http://127.0.0.1:3000/api/merchants/me/payout", {
+    method: "PUT",
+    headers: { referer: "https://kasgate.app/dashboard", host: "127.0.0.1:3000", "x-forwarded-host": "evil.example" },
+  });
+  assert.equal(isSameOriginMutation(bySiteUrl, { siteUrl: "https://kasgate.app" }), true);
+
+  const csrfSrc = readFileSync(path.join(WEB_ROOT, "lib/server/csrf.ts"), "utf8");
+  assert.equal(csrfSrc.includes('request.headers.get("x-forwarded-host")'), false);
+});
+
+test("HTTP 503 email_delivery_unavailable keeps the gateway message while generic 503 still maps to node unavailable", async () => {
+  const { fromGatewayFailure } = await import("./server/route.ts");
+  const { KASPA_UNAVAILABLE_MESSAGE } = await import("./errors.ts");
+
+  const gatewayBody = JSON.stringify({
+    error: "email_delivery_unavailable",
+    detail: "email delivery is currently unavailable",
+    message: "email delivery is currently unavailable",
+  });
+  assert.equal(extractErrorCode(gatewayBody), "email_delivery_unavailable");
+  assert.equal(extractErrorCode(JSON.stringify({ code: "email_delivery_unavailable" })), "email_delivery_unavailable");
+  assert.equal(extractErrorCode(JSON.stringify({ detail: { code: "email_delivery_unavailable" } })), "email_delivery_unavailable");
+
+  const emailDown = fromGatewayFailure({
+    ok: false,
+    status: 503,
+    message: extractErrorMessage(gatewayBody, 503),
+    code: extractErrorCode(gatewayBody),
+  });
+  assert.equal(emailDown.status, 503);
+  const emailDownBody = (await emailDown.json());
+  assert.equal(emailDownBody.error, "email delivery is currently unavailable");
+  assert.equal(emailDownBody.code, "email_delivery_unavailable");
+
+  const generic = fromGatewayFailure({ ok: false, status: 503, message: "upstream exploded" });
+  assert.equal(generic.status, 503);
+  const genericBody = (await generic.json());
+  assert.equal(genericBody.error, KASPA_UNAVAILABLE_MESSAGE);
+  assert.equal(genericBody.code, "rpc_unavailable");
+
+  const originalFetch = globalThis.fetch;
+  const respond = (status, body) => {
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } }));
+  };
+  try {
+    // BFF body shape: { error: message, code }
+    respond(503, { error: "email delivery is currently unavailable", code: "email_delivery_unavailable" });
+    await assert.rejects(apiFetch("/api/auth/email/request", { method: "POST", body: {} }), (err) => {
+      assert.ok(err instanceof ApiError);
+      assert.equal(err.status, 503);
+      assert.equal(err.code, "email_delivery_unavailable");
+      assert.equal(err.message, "email delivery is currently unavailable");
+      return true;
+    });
+    // Raw gateway body shape: top-level {error: code, detail, message}
+    respond(503, {
+      error: "email_delivery_unavailable",
+      detail: "email delivery is currently unavailable",
+      message: "email delivery is currently unavailable",
+    });
+    await assert.rejects(apiFetch("/api/auth/email/request", { method: "POST", body: {} }), (err) => {
+      assert.ok(err instanceof ApiError);
+      assert.equal(err.code, "email_delivery_unavailable");
+      assert.equal(err.message, "email delivery is currently unavailable");
+      return true;
+    });
+    // Nested FastAPI detail.code shape
+    respond(503, { detail: { code: "email_delivery_unavailable", message: "email delivery is currently unavailable" } });
+    await assert.rejects(apiFetch("/api/auth/step-up/email/request", { method: "POST", body: {} }), (err) => {
+      assert.ok(err instanceof ApiError);
+      assert.equal(err.code, "email_delivery_unavailable");
+      return true;
+    });
+    // Generic 503 still falls back to the Kaspa node unavailable message.
+    respond(503, { error: "something else" });
+    await assert.rejects(apiFetch("/api/anything"), (err) => {
+      assert.ok(err instanceof ApiError);
+      assert.equal(err.code, "rpc_unavailable");
+      assert.equal(err.message, KASPA_UNAVAILABLE_MESSAGE);
+      return true;
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("Dashboard exposes a single unique #dash-security anchor and login tabs stay on one line", () => {
+  const passkeys = readFileSync(path.join(WEB_ROOT, "components/passkeys-panel.tsx"), "utf8");
+  const dashboard = readFileSync(path.join(WEB_ROOT, "components/dashboard-client.tsx"), "utf8");
+  assert.equal(passkeys.includes('id="dash-security"'), false);
+  assert.equal((dashboard.match(/id="dash-security"/g) ?? []).length, 1);
+  const login = readFileSync(path.join(WEB_ROOT, "components/login-form.tsx"), "utf8");
+  const tabs = login.slice(login.indexOf('role="tablist"'), login.indexOf("{method === \"email\" ? <EmailLogin"));
+  assert.equal((tabs.match(/whitespace-nowrap/g) ?? []).length, 6);
 });

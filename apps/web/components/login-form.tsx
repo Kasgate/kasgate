@@ -37,8 +37,8 @@ export function LoginForm() {
           onClick={() => setMethod("email")}
           className={
             method === "email"
-              ? "flex items-center justify-center gap-1.5 rounded-lg border border-[#72b9a8]/60 bg-[#72b9a8]/15 px-2.5 py-2 text-xs font-semibold text-kas-100"
-              : "flex items-center justify-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-2 text-xs font-medium text-zinc-400 hover:border-zinc-700 hover:text-zinc-200"
+              ? "flex items-center justify-center gap-1 whitespace-nowrap rounded-lg border border-[#72b9a8]/60 bg-[#72b9a8]/15 px-1.5 py-2 text-xs sm:gap-1.5 sm:px-3 sm:text-sm font-semibold text-kas-100"
+              : "flex items-center justify-center gap-1 whitespace-nowrap rounded-lg border border-zinc-800 bg-zinc-950 px-1.5 py-2 text-xs sm:gap-1.5 sm:px-3 sm:text-sm font-medium text-zinc-400 hover:border-zinc-700 hover:text-zinc-200"
           }
         >
           <Mail className="h-3.5 w-3.5 flex-none" aria-hidden />
@@ -53,8 +53,8 @@ export function LoginForm() {
           onClick={() => setMethod("passkey")}
           className={
             method === "passkey"
-              ? "flex items-center justify-center gap-1.5 rounded-lg border border-[#72b9a8]/60 bg-[#72b9a8]/15 px-2.5 py-2 text-xs font-semibold text-kas-100"
-              : "flex items-center justify-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-2 text-xs font-medium text-zinc-400 hover:border-zinc-700 hover:text-zinc-200"
+              ? "flex items-center justify-center gap-1 whitespace-nowrap rounded-lg border border-[#72b9a8]/60 bg-[#72b9a8]/15 px-1.5 py-2 text-xs sm:gap-1.5 sm:px-3 sm:text-sm font-semibold text-kas-100"
+              : "flex items-center justify-center gap-1 whitespace-nowrap rounded-lg border border-zinc-800 bg-zinc-950 px-1.5 py-2 text-xs sm:gap-1.5 sm:px-3 sm:text-sm font-medium text-zinc-400 hover:border-zinc-700 hover:text-zinc-200"
           }
         >
           <Fingerprint className="h-3.5 w-3.5 flex-none" aria-hidden />
@@ -69,8 +69,8 @@ export function LoginForm() {
           onClick={() => setMethod("wallet")}
           className={
             method === "wallet"
-              ? "flex items-center justify-center gap-1.5 rounded-lg border border-[#72b9a8]/60 bg-[#72b9a8]/15 px-2.5 py-2 text-xs font-semibold text-kas-100"
-              : "flex items-center justify-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-2 text-xs font-medium text-zinc-400 hover:border-zinc-700 hover:text-zinc-200"
+              ? "flex items-center justify-center gap-1 whitespace-nowrap rounded-lg border border-[#72b9a8]/60 bg-[#72b9a8]/15 px-1.5 py-2 text-xs sm:gap-1.5 sm:px-3 sm:text-sm font-semibold text-kas-100"
+              : "flex items-center justify-center gap-1 whitespace-nowrap rounded-lg border border-zinc-800 bg-zinc-950 px-1.5 py-2 text-xs sm:gap-1.5 sm:px-3 sm:text-sm font-medium text-zinc-400 hover:border-zinc-700 hover:text-zinc-200"
           }
         >
           <Wallet className="h-3.5 w-3.5 flex-none" aria-hidden />

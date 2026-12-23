@@ -33,16 +33,18 @@ export function extractErrorMessage(text: string, status: number): string {
   return `Gateway responded with HTTP ${status}`;
 }
 
-/** Machine-readable error code from an X402ErrorBody ({error}) or FastAPI HTTPException ({detail: {error}}), when present. */
+/** Machine-readable error code from an X402ErrorBody ({error}), {code}, or FastAPI HTTPException ({detail: {error}} or {detail: {code}}), when present. */
 export function extractErrorCode(text: string): string | undefined {
   try {
     const parsed: unknown = JSON.parse(text);
     if (parsed && typeof parsed === "object") {
       const obj = parsed as Record<string, unknown>;
       if (typeof obj.error === "string") return obj.error;
+      if (typeof obj.code === "string") return obj.code;
       if (obj.detail && typeof obj.detail === "object" && !Array.isArray(obj.detail)) {
-        const nested = (obj.detail as Record<string, unknown>).error;
-        if (typeof nested === "string") return nested;
+        const detailObj = obj.detail as Record<string, unknown>;
+        if (typeof detailObj.error === "string") return detailObj.error;
+        if (typeof detailObj.code === "string") return detailObj.code;
       }
     }
   } catch {

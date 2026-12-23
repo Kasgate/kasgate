@@ -120,7 +120,6 @@ export function PasskeysPanel({
 
   return (
     <section
-      id="dash-security"
       aria-labelledby="passkeys-heading"
       data-testid="passkeys-panel"
       className="card min-w-0 scroll-mt-56 space-y-4 p-5 sm:scroll-mt-40 lg:scroll-mt-24"
