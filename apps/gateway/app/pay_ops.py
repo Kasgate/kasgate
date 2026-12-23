@@ -89,7 +89,7 @@ from app.pay_orders import (
     usd_of_sompi,
     usd_str,
 )
-from app.receipts import signing_secret
+from app.receipts import receipt_gateway_origin, signing_secret
 from app.security import get_current_merchant
 from app.webhooks import enqueue_event
 from app.x402_v2 import canonical_json
@@ -372,9 +372,67 @@ def order_payload(
     for name, value in bookkeeping.items():
         payload.setdefault(name, value)
     payload["payout_settlement_tx_hash"] = bookkeeping["settlement_tx_hash"]
+    # Unified audit links, shared with the public buyer tax receipt (app.buyer_receipts).
+    payload["kaspa_explorer_url"] = kaspa_explorer_url(bookkeeping["kaspa_tx_hash"], network)
+    payload["payout_explorer_url"] = (
+        payout_explorer_url(order.settlement_chain, bookkeeping["settlement_tx_hash"])
+        if settlement is not None
+        else None
+    )
+    payload["keys_url"] = keys_verification_url()
     if refunds is not None:
         payload["refunds"] = [refund_payload(refund, order) for refund in refunds]
     return payload
+
+
+# ---------------------------------------------------------------- canonical public explorer links (buyer receipts)
+
+
+KEYS_PATH: Final = "/.well-known/kasgate-keys.json"
+_KASPA_TXID_RE: Final = re.compile(r"[0-9a-fA-F]{64}")
+_EVM_TX_HASH_RE: Final = re.compile(r"0x[0-9a-fA-F]{64}")
+_SOLANA_SIGNATURE_RE: Final = re.compile(r"[1-9A-HJ-NP-Za-km-z]{64,96}")
+_KASPA_EXPLORERS: Final = {
+    "kaspa:mainnet": "https://explorer.kaspa.org/txs/",
+    "kaspa:testnet-10": "https://explorer-tn10.kaspa.org/txs/",
+}
+_PAYOUT_EXPLORERS: Final = {
+    "base": "https://basescan.org/tx/",
+    "bnb": "https://bscscan.com/tx/",
+    "solana": "https://solscan.io/tx/",
+}
+
+
+def kaspa_explorer_url(txid: object, network: str) -> str | None:
+    """Canonical Kaspa explorer link of a 64-hex txid on `network`; None for synthetic (tn10-sandbox) or bad refs."""
+    base = _KASPA_EXPLORERS.get(network)
+    if base is None or not isinstance(txid, str) or _KASPA_TXID_RE.fullmatch(txid) is None:
+        return None
+    return base + txid.lower()
+
+
+def payout_explorer_url(chain: object, tx_hash: object) -> str | None:
+    """Canonical destination-chain explorer link of a stablecoin payout hash (Base / BNB 0x + 64 hex, Solana base58
+    signature); None for synthetic sandbox refs, empty or malformed hashes, or an unknown chain."""
+    if not isinstance(chain, str) or not isinstance(tx_hash, str):
+        return None
+    base = _PAYOUT_EXPLORERS.get(chain)
+    if base is None:
+        return None
+    pattern = _SOLANA_SIGNATURE_RE if chain == "solana" else _EVM_TX_HASH_RE
+    if pattern.fullmatch(tx_hash) is None:
+        return None
+    return base + tx_hash
+
+
+def gateway_public_origin() -> str:
+    """The gateway's public origin for verification links (`PUBLIC_BASE_URL`, no trailing slash)."""
+    settings = get_settings()
+    return receipt_gateway_origin(settings) or settings.public_base_url.strip().rstrip("/")
+
+
+def keys_verification_url() -> str:
+    return gateway_public_origin() + KEYS_PATH
 
 
 def _json(content: Any, status_code: int = 200) -> JSONResponse:

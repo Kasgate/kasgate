@@ -163,6 +163,8 @@ class Settings(BaseSettings):
     rl_auth_verify_per_minute: int = Field(default=10, ge=1)
     rl_unpaid_proxy_per_minute: int = Field(default=300, ge=1)
     rl_receipt_lookup_per_minute: int = Field(default=120, ge=1)
+    # Public buyer tax receipts (GET /v1/pay/receipts/{session_id} and its CSV), per client IP.
+    rl_buyer_tax_receipt_per_minute: int = Field(default=60, ge=1)
     # CONTRACT v2.11: cap on one buyer's prepaid balance at one merchant (checked when a deposit is quoted).
     prepaid_max_balance_sompi: int = Field(default=10_000_000_000_000, ge=60_000_000, le=999_999_999_999_999_999)
     # CONTRACT v2.12: free trial calls consumed per client IP per hour (on top of the per-endpoint daily cap).

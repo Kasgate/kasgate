@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.api_routes import router as api_router
 from app.api_routes import well_known_router
+from app.buyer_receipts import router as buyer_receipts_router
 from app.chain_guard import verify_chain_markers
 from app.channel_gateway import SqlChannelStore, webhook_hook
 from app.channel_gateway import merchant_router as channels_merchant_router
@@ -254,6 +255,7 @@ def create_app() -> FastAPI:
     app.include_router(channels_merchant_router)
     app.include_router(pay_checkout_router)
     app.include_router(pay_ops_router)
+    app.include_router(buyer_receipts_router)
     app.include_router(pay_links_router)
     app.include_router(pay_phase_c_router)
     app.include_router(pos_router)
