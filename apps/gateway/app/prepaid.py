@@ -20,6 +20,8 @@ KasGate never holds the coins: the merchant and the treasury were paid on-chain 
 merchant obligation, never a KasGate liability; there is no withdrawal route.
 """
 
+import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -30,6 +32,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Annotated, Final
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
@@ -41,7 +44,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
-from app.deps import PaymentVerifier, RateProvider, get_db_session, get_engine, get_oracle, get_redis
+from app.deps import PaymentVerifier, RateProvider, get_db_session, get_engine, get_http_client, get_oracle, get_redis
 from app.fees import x402_fee_bps
 from app.kaspa_types import validate_kaspa_address
 from app.ledger import (
@@ -51,29 +54,49 @@ from app.ledger import (
     refundable_sompi,
     spendable_sompi,
 )
-from app.models import Endpoint, Merchant, PrepaidBalance, PrepaidDebit, PrepaidDeposit, Settlement
-from app.oracle import OracleUnavailableError
+from app.models import (
+    PREPAID_DEBIT_DEBITED,
+    PREPAID_DEBIT_REFUNDED,
+    Endpoint,
+    Merchant,
+    PrepaidBalance,
+    PrepaidDebit,
+    PrepaidDeposit,
+    Settlement,
+)
+from app.oracle import OracleUnavailableError, usd_value
 from app.payments import PaymentVerificationError
 from app.proxy import (
     REPLAY_LOCK_TTL_SECONDS,
+    RequestRejectedError,
     SettlementTerms,
     StoredPrepaidChallenge,
+    UpstreamFailedError,
+    _call_upstream,
     _dead_letter_settlement,
     _error,
     _find_settlement,
     _lookup_rate,
     _new_settlement,
     _payment_response_header,
+    _prepaid_receipt_header,
+    _record_debit_status,
     _release_payment_locks,
+    _release_prepaid_lock,
+    _settle_metered_debit,
     _settlement_payload,
     _verification_failure,
     lock_key,
+    metered_charge,
     nonce_lock_key,
     payer_public_key,
     prepaid_challenge_key,
     prepaid_deposit_key,
+    prepaid_nonce_lock_key,
     prepaid_only_error,
     prepaid_price,
+    prepare_one_step_upstream,
+    refund_prepaid_debit,
     verify_prepaid_signature,
 )
 from app.schemas import (
@@ -81,7 +104,11 @@ from app.schemas import (
     HEADER_BALANCE_TIMESTAMP,
     HEADER_PAYMENT_RESPONSE,
     HEADER_PAYMENT_SIGNATURE,
+    HEADER_PREPAID_RECEIPT,
+    HEADER_RESPONSE_HASH,
     PREPAID_BALANCE_READ_TOLERANCE_SECONDS,
+    PREPAID_EMPTY_BODY_HASH,
+    PROXY_PATH_PREFIX,
     PaymentRequired,
     PaymentSignature,
     PrepaidBalanceRead,
@@ -92,9 +119,15 @@ from app.schemas import (
     PrepaidDepositQuoteRequest,
     PrepaidDepositRead,
     PrepaidDepositReceipt,
+    PrepaidFundAndPayDebit,
+    PrepaidFundAndPayRequest,
+    PrepaidFundAndPayResponse,
+    PrepaidFundAndPayUpstream,
     build_prepaid_balance_read_message,
+    build_prepaid_debit_message,
     compute_fee_split,
     new_payment_nonce,
+    prepaid_body_hash,
 )
 from app.security import RATE_LIMIT_UNPAID_PROXY, auth_domain, get_current_merchant, limit_by_ip
 from app.webhooks import enqueue_event
@@ -663,6 +696,615 @@ async def deposit(
             HEADER_PAYMENT_RESPONSE: _payment_response_header(verified.tx_id, usd if usd is not None else Decimal(0))
         },
     )
+
+
+# ---------------------------------------------------------------- one-step fund-and-pay (Wave 3.2)
+
+ONE_STEP_IDEMPOTENCY_TTL_SECONDS: Final = 86_400
+ONE_STEP_LOCK_TTL_SECONDS: Final = 60
+ONE_STEP_WAIT_SECONDS: Final = 3.0
+
+
+def _prepaid_one_step_lock_key(idempotency_key: str) -> str:
+    return f"kasgate:idempotency:prepaid_fund_and_pay:lock:{idempotency_key}"
+
+
+def _prepaid_one_step_result_key(idempotency_key: str) -> str:
+    return f"kasgate:idempotency:prepaid_fund_and_pay:result:{idempotency_key}"
+
+
+def _prepaid_one_step_request_hash(
+    *,
+    tx_id: str,
+    deposit_nonce: str,
+    payer_address: str,
+    payload: PrepaidFundAndPayRequest,
+    body_hash: str,
+) -> str:
+    canonical = json.dumps(
+        {
+            "tx_id": tx_id,
+            "deposit_nonce": deposit_nonce,
+            "payer_address": payer_address,
+            "slug": payload.slug,
+            "method": payload.method,
+            "path": payload.path,
+            "body_hash": body_hash,
+            "debit_nonce": payload.debit_nonce,
+            "debit_expires_at": payload.debit_expires_at.astimezone(UTC).isoformat(),
+            "debit_signature": payload.debit_signature,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(canonical).hexdigest()
+
+
+def _cached_one_step_response(raw: str | bytes, request_hash: str) -> JSONResponse | None:
+    try:
+        cached = json.loads(raw)
+        stored_hash = cached["request_hash"]
+        status_code = int(cached["status_code"])
+        body = cached["body"]
+        headers = dict(cached.get("headers") or {})
+    except (ValueError, KeyError, TypeError):
+        return None
+    if stored_hash != request_hash:
+        return JSONResponse(
+            status_code=status.HTTP_409_CONFLICT,
+            content={
+                "error": "idempotency_conflict",
+                "message": "idempotency_key was already used with a different fund-and-pay payload",
+            },
+        )
+    headers["X-KasGate-Idempotent-Replay"] = "true"
+    return JSONResponse(status_code=status_code, content=body, headers=headers)
+
+
+async def _cache_one_step_response(
+    redis: Redis,
+    idempotency_key: str,
+    request_hash: str,
+    status_code: int,
+    body: dict[str, object],
+    headers: dict[str, str],
+) -> None:
+    record = json.dumps(
+        {"request_hash": request_hash, "status_code": status_code, "body": body, "headers": headers},
+        sort_keys=True,
+    )
+    try:
+        await redis.set(_prepaid_one_step_result_key(idempotency_key), record, ex=ONE_STEP_IDEMPOTENCY_TTL_SECONDS)
+    except RedisError:
+        logger.warning("could not cache prepaid fund-and-pay idempotency result for %s", idempotency_key)
+
+
+@router.post(
+    "/fund-and-pay",
+    status_code=status.HTTP_201_CREATED,
+    response_model=PrepaidFundAndPayResponse,
+    responses={
+        402: {"description": "payment missing, invalid, expired, or debit signature invalid"},
+        409: {"description": "replayed transaction/nonce or idempotency conflict"},
+    },
+)
+async def fund_and_pay(
+    request: Request,
+    payload: PrepaidFundAndPayRequest,
+    session: DbSession,
+    redis: Annotated[Redis, Depends(get_redis)],
+    engine: Annotated[PaymentVerifier, Depends(get_engine)],
+    oracle: Annotated[RateProvider, Depends(get_oracle)],
+    client: Annotated[httpx.AsyncClient, Depends(get_http_client)],
+) -> Response:
+    """One-step prepaid vault fund-and-pay: verify deposit, credit balance, debit first call, and proxy upstream."""
+    header = request.headers.get(HEADER_PAYMENT_SIGNATURE)
+    if not header:
+        return _error(
+            402,
+            "payment_required",
+            f"send the paid deposit as {HEADER_PAYMENT_SIGNATURE}; quote it at /v1/prepaid/deposits/quote",
+        )
+    try:
+        signature = PaymentSignature.from_header(header)
+    except ValidationError as exc:
+        description = str(exc).lower()
+        code = "wrong_network" if "prefix" in description or "network" in description else "invalid_payment_header"
+        return _error(402, code, f"{HEADER_PAYMENT_SIGNATURE} header is invalid")
+    except ValueError:
+        return _error(402, "invalid_payment_header", f"{HEADER_PAYMENT_SIGNATURE} header is malformed")
+
+    raw_body = b"" if payload.body is None else payload.body.encode("utf-8")
+    body_hash = prepaid_body_hash(raw_body)
+    req_hash = _prepaid_one_step_request_hash(
+        tx_id=signature.txId,
+        deposit_nonce=signature.nonce,
+        payer_address=signature.payerAddress,
+        payload=payload,
+        body_hash=body_hash,
+    )
+    res_key = _prepaid_one_step_result_key(payload.idempotency_key)
+    idem_lock_key = _prepaid_one_step_lock_key(payload.idempotency_key)
+
+    try:
+        cached_raw = await redis.get(res_key)
+    except RedisError:
+        logger.exception("prepaid fund-and-pay idempotency store unavailable")
+        return _error(503, "service_unavailable", "idempotency store is temporarily unavailable")
+    if cached_raw is not None:
+        cached_resp = _cached_one_step_response(cached_raw, req_hash)
+        if cached_resp is not None:
+            return cached_resp
+
+    lock_acquired = False
+    try:
+        lock_acquired = bool(await redis.set(idem_lock_key, "1", nx=True, ex=ONE_STEP_LOCK_TTL_SECONDS))
+    except RedisError:
+        logger.exception("prepaid fund-and-pay idempotency lock unavailable")
+        return _error(503, "service_unavailable", "idempotency store is temporarily unavailable")
+
+    if not lock_acquired:
+        deadline = time.monotonic() + ONE_STEP_WAIT_SECONDS
+        while time.monotonic() < deadline:
+            await asyncio.sleep(0.05)
+            try:
+                cached_raw = await redis.get(res_key)
+            except RedisError:
+                return _error(503, "service_unavailable", "idempotency store is temporarily unavailable")
+            if cached_raw is not None:
+                cached_resp = _cached_one_step_response(cached_raw, req_hash)
+                if cached_resp is not None:
+                    return cached_resp
+        return JSONResponse(
+            status_code=status.HTTP_409_CONFLICT,
+            content={
+                "error": "idempotency_in_progress",
+                "message": "a fund-and-pay request with this idempotency_key is already in progress",
+            },
+        )
+
+    try:
+        # Double-check result cache after acquiring the idempotency lock.
+        try:
+            cached_raw = await redis.get(res_key)
+        except RedisError:
+            return _error(503, "service_unavailable", "idempotency store is temporarily unavailable")
+        if cached_raw is not None:
+            cached_resp = _cached_one_step_response(cached_raw, req_hash)
+            if cached_resp is not None:
+                return cached_resp
+
+        tx_id, deposit_nonce = signature.txId, signature.nonce
+        try:
+            challenge = await _load_deposit_challenge(redis, deposit_nonce)
+        except RedisError:
+            logger.exception("prepaid deposit challenge store unavailable")
+            return _error(503, "service_unavailable", "payment replay protection is temporarily unavailable")
+        try:
+            existing_settlement = await _find_settlement(session, tx_id, deposit_nonce)
+            if existing_settlement is not None:
+                return _error(409, "payment_replayed", "this transaction or payment nonce was already used")
+            existing_debit = (
+                await session.execute(select(PrepaidDebit.id).where(PrepaidDebit.nonce == payload.debit_nonce))
+            ).first()
+            if existing_debit is not None:
+                return _error(409, "payment_replayed", "this prepaid debit nonce was already used")
+        except SQLAlchemyError:
+            logger.exception("settlement/debit lookup failed")
+            return _store_unavailable()
+
+        if challenge is None:
+            return _error(402, "payment_expired", "the deposit quote is unknown or has expired; request a new quote")
+        quoted_slug, quoted_payer, required = challenge
+        if quoted_slug != payload.slug:
+            return _error(402, "invalid_payment_header", "slug does not match the quoted deposit", required=required)
+        if signature.payerAddress != quoted_payer:
+            return _error(
+                402,
+                "invalid_payment_header",
+                "payerAddress is not the address the deposit was quoted for",
+                required=required,
+            )
+        public_key = payer_public_key(signature.payerAddress)
+        if public_key is None:
+            return _error(
+                402, "invalid_payment_header", "payerAddress must be a P2PK Schnorr address", required=required
+            )
+
+        try:
+            found = await _active_endpoint(session, payload.slug)
+        except SQLAlchemyError:
+            logger.exception("endpoint lookup failed")
+            return _store_unavailable()
+        if found is None:
+            return _not_found(payload.slug)
+        endpoint, merchant_address = found
+        if required.payTo != merchant_address:
+            return _error(402, "payment_expired", "the merchant's payout address changed; request a new quote")
+        if payload.method not in endpoint.allowed_methods:
+            return _error(
+                405,
+                "method_not_allowed",
+                f"{payload.method} is not allowed on this endpoint",
+                headers={"Allow": ", ".join(sorted(endpoint.allowed_methods))},
+            )
+
+        now = datetime.now(UTC)
+        max_expiry = now + timedelta(seconds=get_settings().payment_max_age_seconds + 60)
+        if payload.debit_expires_at <= now or payload.debit_expires_at > max_expiry:
+            return _error(402, "payment_expired", "debit_expires_at is expired or outside the allowed window")
+
+        try:
+            call_amount, call_rate = await prepaid_price(endpoint, oracle)
+        except OracleUnavailableError as exc:
+            logger.warning("USD price unavailable for prepaid fund-and-pay %s: %s", endpoint.slug, exc)
+            return _error(503, "price_unavailable", "KAS/USD price is temporarily unavailable")
+        except ValueError as exc:
+            logger.error("endpoint %s cannot be priced: %s", endpoint.slug, exc)
+            return _error(503, "service_unavailable", "endpoint price is not currently payable")
+
+        # Verify the buyer's signed first debit BEFORE verifying/settling on-chain so a bad debit fails closed.
+        debit_message = build_prepaid_debit_message(
+            domain=auth_domain(),
+            address=signature.payerAddress,
+            merchant_id=endpoint.merchant_id,
+            method=payload.method,
+            path=payload.path,
+            body_hash=body_hash,
+            amount_sompi=call_amount,
+            nonce=payload.debit_nonce,
+            expires_at=payload.debit_expires_at,
+        )
+        if not verify_prepaid_signature(debit_message, payload.debit_signature, public_key):
+            return _error(
+                402,
+                "invalid_payment_header",
+                "debit_signature is not a valid signature by the depositing key over this first call",
+                required=required,
+            )
+
+        # Prepare upstream request BEFORE touching the chain so SSRF/bad paths fail closed with nothing settled.
+        prefix = f"{PROXY_PATH_PREFIX}/{endpoint.slug}"
+        path_and_query = payload.path[len(prefix) :]
+        raw_subpath, _, query = path_and_query.partition("?")
+        path_suffix = raw_subpath.lstrip("/")
+        try:
+            prepared = await prepare_one_step_upstream(endpoint, path_suffix, query, raw_body, payload.headers)
+        except RequestRejectedError as exc:
+            return _error(exc.status_code, exc.error, exc.message)
+
+        # Pure on-chain tx checks (exact merchant + treasury outputs, payload nonce, payerProof).
+        try:
+            pre_verified, tx = engine.verify(signature, required)
+        except PaymentVerificationError as exc:
+            return _verification_failure(exc, required)
+        except Exception:
+            logger.exception("unexpected failure while verifying one-step deposit tx %s", tx_id)
+            return _error(503, "service_unavailable", "payment verification is temporarily unavailable")
+
+        # Claim deposit nonce, tx replay lock, and debit nonce lock together.
+        tx_locked = False
+        debit_locked = False
+        try:
+            if await redis.set(nonce_lock_key(deposit_nonce), tx_id, nx=True, ex=REPLAY_LOCK_TTL_SECONDS):
+                tx_locked = bool(await redis.set(lock_key(tx_id), "1", nx=True, ex=REPLAY_LOCK_TTL_SECONDS))
+                if tx_locked:
+                    debit_locked = bool(
+                        await redis.set(
+                            prepaid_nonce_lock_key(payload.debit_nonce), "1", nx=True, ex=REPLAY_LOCK_TTL_SECONDS
+                        )
+                    )
+                    if not debit_locked:
+                        await _release_payment_locks(redis, tx_id, deposit_nonce)
+                else:
+                    await redis.delete(nonce_lock_key(deposit_nonce))
+        except RedisError:
+            logger.exception("replay lock unavailable")
+            return _error(503, "service_unavailable", "payment replay protection is temporarily unavailable")
+        if not tx_locked or not debit_locked:
+            return _error(409, "payment_replayed", "this transaction or payment nonce is already being processed")
+
+        # Lock balance row and verify cap + sufficiency BEFORE broadcasting/settling on-chain.
+        try:
+            balance_id, _current = await _lock_balance_row(
+                session, endpoint.merchant_id, signature.payerAddress, public_key
+            )
+            await expire_balance_for(session, endpoint.merchant_id, public_key)
+            bal_row = (
+                await session.execute(
+                    select(
+                        PrepaidBalance.balance_sompi,
+                        PrepaidBalance.refund_hold_sompi,
+                        PrepaidBalance.credit_balance_sompi,
+                    ).where(
+                        PrepaidBalance.merchant_id == endpoint.merchant_id,
+                        PrepaidBalance.payer_public_key == public_key,
+                    )
+                )
+            ).one()
+            current_balance = int(bal_row[0])
+            current_hold = int(bal_row[1])
+            credit_before = int(bal_row[2])
+            in_flight = await in_flight_debit_sompi(session, balance_id)
+            cap = get_settings().prepaid_max_balance_sompi
+        except SQLAlchemyError:
+            await session.rollback()
+            await _release_payment_locks(redis, tx_id, deposit_nonce)
+            await _release_prepaid_lock(redis, payload.debit_nonce)
+            logger.exception("prepaid balance lock failed")
+            return _store_unavailable()
+
+        if would_exceed_cap(
+            balance=current_balance, in_flight=in_flight, credit=required.merchant_amount_sompi, cap=cap
+        ):
+            await session.rollback()
+            await _release_payment_locks(redis, tx_id, deposit_nonce)
+            await _release_prepaid_lock(redis, payload.debit_nonce)
+            return _cap_exceeded()
+
+        spendable_after_deposit = (current_balance - current_hold) + required.merchant_amount_sompi
+        if spendable_after_deposit < call_amount:
+            await session.rollback()
+            await _release_payment_locks(redis, tx_id, deposit_nonce)
+            await _release_prepaid_lock(redis, payload.debit_nonce)
+            return _error(
+                402,
+                "insufficient_balance",
+                "deposit credit plus spendable balance does not cover the first call amount",
+                required=required,
+            )
+
+        # Settle deposit on-chain.
+        try:
+            await engine.resolve_inputs(signature, tx)
+            verified = await engine.settle(tx, pre_verified, required)
+        except PaymentVerificationError as exc:
+            await session.rollback()
+            await _release_payment_locks(redis, tx_id, deposit_nonce)
+            await _release_prepaid_lock(redis, payload.debit_nonce)
+            return _verification_failure(exc, required)
+        except Exception:
+            await session.rollback()
+            await _release_payment_locks(redis, tx_id, deposit_nonce)
+            await _release_prepaid_lock(redis, payload.debit_nonce)
+            logger.exception("unexpected failure while settling one-step deposit tx %s", tx_id)
+            return _error(503, "service_unavailable", "payment verification is temporarily unavailable")
+
+        terms = SettlementTerms.for_v1(required)
+        rate = await _lookup_rate(oracle, terms)
+        settlement = _new_settlement(endpoint, merchant_address, terms, verified, rate, request)
+        unrecorded = _settlement_payload(settlement, endpoint.slug)
+        credit = verified.merchant_sompi
+        from_credit = min(call_amount, credit_before)
+        debit_id = uuid.uuid4()
+
+        # Atomic DB transaction: settlement + deposit credit + first debit.
+        try:
+            session.add(settlement)
+            await session.flush()
+            await expire_balance_for(session, endpoint.merchant_id, public_key)
+            _new_expiry, next_expiry = await credit_expiry(session, endpoint)
+            credited = (
+                await session.execute(
+                    update(PrepaidBalance)
+                    .where(
+                        PrepaidBalance.merchant_id == endpoint.merchant_id,
+                        PrepaidBalance.payer_public_key == public_key,
+                        PrepaidBalance.balance_sompi + credit + in_flight <= get_settings().prepaid_max_balance_sompi,
+                        PrepaidBalance.balance_sompi + credit - PrepaidBalance.refund_hold_sompi >= call_amount,
+                    )
+                    .values(
+                        balance_sompi=PrepaidBalance.balance_sompi + credit - call_amount,
+                        deposited_sompi=PrepaidBalance.deposited_sompi + credit,
+                        debited_sompi=PrepaidBalance.debited_sompi + call_amount,
+                        credit_balance_sompi=PrepaidBalance.credit_balance_sompi - from_credit,
+                        expires_at=next_expiry,
+                        updated_at=func.now(),
+                    )
+                    .returning(PrepaidBalance.id, PrepaidBalance.balance_sompi)
+                )
+            ).one_or_none()
+            if credited is None:
+                raise _CapBackstopError
+            bal_id, balance_after_debit = credited
+            deposit_record = PrepaidDeposit(
+                id=uuid.uuid4(),
+                balance_id=bal_id,
+                merchant_id=endpoint.merchant_id,
+                settlement_id=settlement.id,
+                tx_id=verified.tx_id,
+                payer_address=signature.payerAddress,
+                deposit_sompi=verified.total_sompi,
+                fee_sompi=verified.fee_sompi,
+                credit_sompi=credit,
+                created_at=datetime.now(UTC),
+            )
+            session.add(deposit_record)
+            debit_record = PrepaidDebit(
+                id=debit_id,
+                balance_id=bal_id,
+                merchant_id=endpoint.merchant_id,
+                endpoint_id=endpoint.id,
+                nonce=payload.debit_nonce,
+                payer_address=signature.payerAddress,
+                amount_sompi=call_amount,
+                credit_sompi=from_credit,
+                kas_usd_rate=call_rate,
+                usd_value=None if call_rate is None else usd_value(call_amount, call_rate),
+                status=PREPAID_DEBIT_DEBITED,
+                request_method=payload.method,
+                request_path=payload.path,
+                body_hash=None if body_hash == PREPAID_EMPTY_BODY_HASH else body_hash,
+                created_at=datetime.now(UTC),
+            )
+            session.add(debit_record)
+            await session.flush()
+            await enqueue_event(
+                session,
+                merchant_id=endpoint.merchant_id,
+                event_type="prepaid.deposit",
+                data={
+                    "deposit_id": str(deposit_record.id),
+                    "settlement_id": str(settlement.id),
+                    "tx_id": verified.tx_id,
+                    "endpoint_slug": endpoint.slug,
+                    "payer_address": signature.payerAddress,
+                    "deposit_sompi": str(verified.total_sompi),
+                    "fee_sompi": str(verified.fee_sompi),
+                    "credit_sompi": str(credit),
+                    "balance_sompi": str(int(balance_after_debit) + call_amount),
+                },
+                source_id=str(deposit_record.id),
+            )
+            await enqueue_event(
+                session,
+                merchant_id=endpoint.merchant_id,
+                event_type="prepaid.debit",
+                data={
+                    "debit_id": str(debit_id),
+                    "endpoint_id": str(endpoint.id),
+                    "endpoint_slug": endpoint.slug,
+                    "payer_address": signature.payerAddress,
+                    "amount_sompi": str(call_amount),
+                    "balance_sompi": str(int(balance_after_debit)),
+                    "kas_usd_rate": None if call_rate is None else format(call_rate, "f"),
+                    "request_method": payload.method,
+                    "request_path": payload.path,
+                },
+                source_id=str(debit_id),
+            )
+            await session.commit()
+        except _CapBackstopError:
+            await session.rollback()
+            logger.error("one-step deposit tx %s settled but failed cap/balance backstop; dead-lettered", tx_id)
+            await _dead_letter_settlement(
+                redis,
+                json.dumps(
+                    {"prepaidDeposit": json.loads(unrecorded), "reason": "prepaid_cap_exceeded", "creditSompi": credit},
+                    sort_keys=True,
+                ),
+            )
+            return _error(503, "service_unavailable", "payment was accepted but could not be credited; contact support")
+        except IntegrityError:
+            await session.rollback()
+            return _error(409, "payment_replayed", "this transaction or payment nonce was already used")
+        except SQLAlchemyError:
+            await session.rollback()
+            logger.error("one-step deposit tx %s accepted by node but DB commit failed", tx_id, exc_info=True)
+            await _dead_letter_settlement(redis, json.dumps({"prepaidDeposit": json.loads(unrecorded)}, sort_keys=True))
+            return _error(503, "service_unavailable", "payment was accepted but could not be recorded; contact support")
+
+        try:
+            await redis.getdel(prepaid_deposit_key(deposit_nonce))
+        except RedisError:
+            logger.warning("could not consume deposit challenge %s; unique keys still block reuse", deposit_nonce)
+
+        usd = settlement.usd_value_at_settlement
+        payment_resp_hdr = _payment_response_header(verified.tx_id, usd if usd is not None else Decimal(0))
+        deposit_receipt = _receipt(deposit_record, endpoint.slug)
+        balance_now = int(balance_after_debit)
+
+        # Call upstream seller and apply existing failed-delivery rules (refund debit on 5xx/connect error).
+        metering: tuple[int, int, str] | None = None
+        started = time.monotonic()
+        try:
+            upstream_result = await _call_upstream(client, payload.method, prepared)
+        except UpstreamFailedError as exc:
+            logger.warning("upstream failure for one-step prepaid debit %s: %s", debit_id, exc)
+            refunded = await refund_prepaid_debit(session, redis, debit_id, None)
+            debit_status = PREPAID_DEBIT_DEBITED if refunded is None else PREPAID_DEBIT_REFUNDED
+            final_balance = balance_now if refunded is None else refunded
+            receipt_hdr = _prepaid_receipt_header(
+                debit_id, payload.debit_nonce, call_amount, final_balance, debit_status
+            )
+            resp_headers = {
+                HEADER_PAYMENT_RESPONSE: payment_resp_hdr,
+                HEADER_PREPAID_RECEIPT: receipt_hdr,
+            }
+            resp_model = PrepaidFundAndPayResponse(
+                idempotency_key=payload.idempotency_key,
+                deposit=deposit_receipt,
+                debit=PrepaidFundAndPayDebit(
+                    debit_id=debit_id,
+                    nonce=payload.debit_nonce,
+                    amount_sompi=str(call_amount),
+                    balance_sompi=str(final_balance),
+                    status=debit_status,
+                ),
+                upstream=None,
+            )
+            body_dict = resp_model.model_dump(mode="json")
+            await _cache_one_step_response(
+                redis, payload.idempotency_key, req_hash, status.HTTP_502_BAD_GATEWAY, body_dict, resp_headers
+            )
+            return JSONResponse(status_code=status.HTTP_502_BAD_GATEWAY, content=body_dict, headers=resp_headers)
+
+        if upstream_result.status_code >= 500:
+            refunded = await refund_prepaid_debit(session, redis, debit_id, upstream_result.status_code)
+            debit_status = PREPAID_DEBIT_DEBITED if refunded is None else PREPAID_DEBIT_REFUNDED
+            final_balance = balance_now if refunded is None else refunded
+            http_status = upstream_result.status_code
+        elif endpoint.pricing_mode == "metered":
+            units, charged = metered_charge(
+                endpoint,
+                request_bytes=len(prepared.body),
+                response_bytes=len(upstream_result.body),
+                elapsed_seconds=time.monotonic() - started,
+            )
+            settled_bal = await _settle_metered_debit(session, debit_id, charged, upstream_result.status_code)
+            if settled_bal is None:
+                await _record_debit_status(session, debit_id, upstream_result.status_code)
+                charged = call_amount
+                final_balance = balance_now
+            else:
+                final_balance = settled_bal
+            debit_status = PREPAID_DEBIT_DEBITED
+            metering = (units, charged, endpoint.unit or "")
+            http_status = status.HTTP_201_CREATED
+        else:
+            await _record_debit_status(session, debit_id, upstream_result.status_code)
+            debit_status = PREPAID_DEBIT_DEBITED
+            final_balance = balance_now
+            http_status = status.HTTP_201_CREATED
+
+        response_sha256 = hashlib.sha256(upstream_result.body).hexdigest()
+        receipt_hdr = _prepaid_receipt_header(
+            debit_id, payload.debit_nonce, call_amount, final_balance, debit_status, metering
+        )
+        resp_headers = {
+            HEADER_PAYMENT_RESPONSE: payment_resp_hdr,
+            HEADER_PREPAID_RECEIPT: receipt_hdr,
+            HEADER_RESPONSE_HASH: response_sha256,
+        }
+        upstream_headers = {k: v for k, v in upstream_result.headers}
+        resp_model = PrepaidFundAndPayResponse(
+            idempotency_key=payload.idempotency_key,
+            deposit=deposit_receipt,
+            debit=PrepaidFundAndPayDebit(
+                debit_id=debit_id,
+                nonce=payload.debit_nonce,
+                amount_sompi=str(call_amount),
+                balance_sompi=str(final_balance),
+                status=debit_status,
+                charged_sompi=None if metering is None else str(metering[1]),
+                units=None if metering is None else metering[0],
+                unit=None if metering is None else metering[2],
+            ),
+            upstream=PrepaidFundAndPayUpstream(
+                status_code=upstream_result.status_code,
+                headers=upstream_headers,
+                body=upstream_result.body.decode("utf-8", errors="replace"),
+                response_sha256=response_sha256,
+            ),
+        )
+        body_dict = resp_model.model_dump(mode="json")
+        await _cache_one_step_response(redis, payload.idempotency_key, req_hash, http_status, body_dict, resp_headers)
+        return JSONResponse(status_code=http_status, content=body_dict, headers=resp_headers)
+    finally:
+        try:
+            await redis.delete(idem_lock_key)
+        except RedisError:
+            logger.warning("could not release prepaid fund-and-pay lock for %s", payload.idempotency_key)
 
 
 # ---------------------------------------------------------------- debit challenges and balances

@@ -5,7 +5,9 @@ import type {
   MppChargeDetails,
   MppSessionDetails,
   Parsed402Challenges,
+  ParsedChannelOffer,
   ParsedMppChallenge,
+  ParsedPrepaidOffer,
   ParsedX402Challenge,
   PaymentRail,
 } from "./types.js";
@@ -283,6 +285,87 @@ export function parseX402Challenge(headerValue: string | null, body?: unknown): 
   };
 }
 
+export function parsePrepaidOffer(body?: unknown): ParsedPrepaidOffer | null {
+  if (!isRecord(body) || !Array.isArray(body.accepts)) return null;
+  const entry = body.accepts.find(
+    (item) => isRecord(item) && item.scheme === "kasgate-prepaid-v1" && typeof item.network === "string",
+  );
+  if (!isRecord(entry)) return null;
+  if (
+    typeof entry.payTo !== "string" ||
+    typeof entry.merchantId !== "string" ||
+    typeof entry.depositQuoteUrl !== "string" ||
+    typeof entry.depositUrl !== "string" ||
+    typeof entry.challengeUrl !== "string" ||
+    typeof entry.balanceUrl !== "string"
+  ) {
+    return null;
+  }
+  const amountSompi = parseSompiString(entry.amount, "prepaid offer amount");
+  const minDepositSompi = parseSompiString(entry.minDepositSompi, "prepaid offer minDepositSompi");
+  return {
+    scheme: "kasgate-prepaid-v1",
+    network: String(entry.network),
+    amountSompi,
+    payTo: entry.payTo,
+    merchantId: entry.merchantId,
+    prepaidOnly: Boolean(entry.prepaidOnly),
+    minDepositSompi,
+    depositQuoteUrl: entry.depositQuoteUrl,
+    depositUrl: entry.depositUrl,
+    challengeUrl: entry.challengeUrl,
+    balanceUrl: entry.balanceUrl,
+    fundAndPayUrl: typeof entry.fundAndPayUrl === "string" && entry.fundAndPayUrl.trim() !== "" ? entry.fundAndPayUrl : null,
+  };
+}
+
+export function parseChannelOffer(body?: unknown): ParsedChannelOffer | null {
+  if (!isRecord(body) || !Array.isArray(body.accepts)) return null;
+  const entry = body.accepts.find(
+    (item) => isRecord(item) && item.scheme === "kasgate-channel-v1" && typeof item.network === "string",
+  );
+  if (!isRecord(entry)) return null;
+  if (typeof entry.params_url !== "string" || typeof entry.open_url !== "string") return null;
+  const priceSompi = parseSompiString(
+    typeof entry.price_sompi === "number" ? String(entry.price_sompi) : entry.price_sompi,
+    "channel offer price_sompi",
+  );
+  return {
+    scheme: "kasgate-channel-v1",
+    network: String(entry.network),
+    priceSompi,
+    paramsUrl: entry.params_url,
+    openUrl: entry.open_url,
+    oneStepSupported: Boolean(entry.one_step_supported),
+  };
+}
+
+export function buildPrepaidDebitMessage(input: {
+  domain: string;
+  address: string;
+  merchantId: string;
+  method: string;
+  path: string;
+  bodyHash: string;
+  amountSompi: bigint;
+  nonce: string;
+  expiresAtIso: string;
+}): string {
+  return [
+    "KasGate",
+    `Domain: ${input.domain}`,
+    "Purpose: prepaid-debit",
+    `Address: ${input.address}`,
+    `Merchant: ${input.merchantId}`,
+    `Method: ${input.method}`,
+    `Path: ${input.path}`,
+    `Body-Hash: ${input.bodyHash}`,
+    `Amount: ${input.amountSompi.toString()}`,
+    `Nonce: ${input.nonce}`,
+    `Expires: ${input.expiresAtIso}`,
+  ].join("\n");
+}
+
 /** Parse all supported 402 challenges (MPP charge, MPP session, x402) from an HTTP 402 Response. */
 export function parse402Challenges(headers: Headers, body?: unknown): Parsed402Challenges {
   const wwwAuthHeader = headers.get("www-authenticate");
@@ -302,6 +385,8 @@ export function parse402Challenges(headers: Headers, body?: unknown): Parsed402C
   }
 
   const x402 = parseX402Challenge(headers.get("payment-required"), body);
+  const prepaidOffer = parsePrepaidOffer(body);
+  const channelOffer = parseChannelOffer(body);
 
   const availableRails: PaymentRail[] = [];
   if (mppCharge) availableRails.push("mpp-charge");
@@ -314,6 +399,8 @@ export function parse402Challenges(headers: Headers, body?: unknown): Parsed402C
       mppCharge,
       mppSession,
       x402,
+      prepaidOffer,
+      channelOffer,
       availableRails,
       quotedAmountSompi: primary.amountSompi,
       network: primary.network,
@@ -325,6 +412,8 @@ export function parse402Challenges(headers: Headers, body?: unknown): Parsed402C
       mppCharge: null,
       mppSession: null,
       x402,
+      prepaidOffer,
+      channelOffer,
       availableRails,
       quotedAmountSompi: x402.amountSompi,
       network: x402.network,

@@ -1042,6 +1042,7 @@ class PrepaidOffer(StrictModel):
     challengeUrl: str
     # Unsigned GET of this URL returns spendable_sompi (and expires_at); agents should not expect balance_sompi.
     balanceUrl: str
+    fundAndPayUrl: str | None = None
 
 
 # CONTRACT v2.10: a fresh-challenge 402 body lists the kaspa-exact-v1 terms, the k402 offer and the kaspa-x402
@@ -1057,6 +1058,7 @@ class ChannelOffer(StrictModel):
     header: Literal["X-KasGate-Channel-Voucher"] = "X-KasGate-Channel-Voucher"
     params_url: str
     open_url: Literal["/v1/channels"] = "/v1/channels"
+    one_step_supported: bool = True
 
 
 PaymentOffer = Annotated[
@@ -2052,6 +2054,83 @@ class PrepaidDepositReceipt(BaseModel):
     fee_sompi: SompiStr
     credit_sompi: SompiStr
     created_at: datetime
+
+
+IDEMPOTENCY_KEY_RE: Final = r"^[A-Za-z0-9._:-]{8,128}$"
+
+
+class PrepaidFundAndPayRequest(StrictModel):
+    """One-step prepaid fund-and-pay: settle a quoted deposit and execute the first signed prepaid debit atomically.
+
+    `path` is the exact proxy path to call (e.g. "/p/weather" or "/p/weather/today?city=hanoi").
+    `debit_signature` is the depositing key's Schnorr signature over `build_prepaid_debit_message` for that call.
+    """
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, strict=True)
+
+    idempotency_key: Annotated[str, Field(pattern=IDEMPOTENCY_KEY_RE)]
+    slug: Annotated[str, Field(pattern=SLUG_RE)]
+    method: HttpMethod = "GET"
+    path: str = Field(min_length=3, max_length=PREPAID_PATH_MAX_LENGTH)
+    body: str | None = None
+    headers: dict[str, str] = Field(default_factory=dict, max_length=32)
+    debit_nonce: Annotated[str, Field(pattern=NONCE_RE)]
+    debit_expires_at: datetime
+    debit_signature: Annotated[str, Field(pattern=r"^[0-9a-f]{128}$")]
+
+    @field_validator("debit_signature", mode="before")
+    @classmethod
+    def _normalise_debit_sig(cls, v: object) -> object:
+        return normalise_signature(v)
+
+    @field_validator("debit_expires_at", mode="before")
+    @classmethod
+    def _parse_debit_expires_at(cls, v: object) -> object:
+        if isinstance(v, str):
+            parsed = datetime.fromisoformat(v)
+            if parsed.tzinfo is None:
+                raise ValueError("debit_expires_at must include a timezone offset")
+            return parsed
+        return v
+
+    @model_validator(mode="after")
+    def _validate_path_and_body(self) -> Self:
+        prefix = f"{PROXY_PATH_PREFIX}/{self.slug}"
+        rest = self.path[len(prefix) :]
+        if not self.path.startswith(prefix) or (rest and rest[0] not in "/?"):
+            raise ValueError(f"path must be {prefix} or start with {prefix}/ or {prefix}?")
+        if any(ord(ch) < 0x21 or ord(ch) > 0x7E for ch in self.path) or "#" in self.path:
+            raise ValueError("path must be printable ASCII without spaces or a fragment (percent-encode it)")
+        if ".." in self.path.split("?", 1)[0].split("/"):
+            raise ValueError("path must not contain parent directory traversal segments")
+        if self.debit_expires_at.tzinfo is None:
+            raise ValueError("debit_expires_at must include a timezone offset")
+        return self
+
+
+class PrepaidFundAndPayDebit(BaseModel):
+    debit_id: uuid.UUID
+    nonce: str
+    amount_sompi: SompiStr
+    balance_sompi: BalanceSompiStr
+    status: Literal["debited", "refunded"]
+    charged_sompi: SompiStr | None = None
+    units: int | None = None
+    unit: str | None = None
+
+
+class PrepaidFundAndPayUpstream(BaseModel):
+    status_code: int
+    headers: dict[str, str]
+    body: str
+    response_sha256: str
+
+
+class PrepaidFundAndPayResponse(BaseModel):
+    idempotency_key: str
+    deposit: PrepaidDepositReceipt
+    debit: PrepaidFundAndPayDebit
+    upstream: PrepaidFundAndPayUpstream | None = None
 
 
 class PrepaidChallengeRequest(StrictModel):

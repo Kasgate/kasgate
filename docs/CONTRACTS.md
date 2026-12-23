@@ -1312,3 +1312,38 @@ replayed on the other (testnet-10 <-> mainnet, both directions) for the four sig
 - **Tests (offline):** `apps/gateway/tests/test_cross_network_replay.py`, `packages/buyer-sdk/tests/test_cross_network.py`,
   `packages/js-client/tests/cross-network.test.ts` (gateway-signed v1/v2 receipt vectors, Python voucher / open-digest
   / covenant vectors shared with JS).
+
+
+## One-Step Fund-and-Pay Vault Flow (Additive Extension)
+
+Opt-in, backward-compatible extension allowing a first-time caller to fund a vault and execute or record the first paid call in a single atomic gateway request. Existing two-step flows (`POST /v1/prepaid/deposits` + `POST /v1/prepaid/challenge` and `POST /v1/channels` without `first_voucher`) remain unchanged.
+
+### 402 Discovery Advertisement
+* `PrepaidOffer` (`scheme: "kasgate-prepaid-v1"`): additive optional `fundAndPayUrl` (default `{public_base_url}/v1/prepaid/fund-and-pay`).
+* `ChannelOffer` (`scheme: "kasgate-channel-v1"`): additive optional `one_step_supported: true`.
+
+### Prepaid One-Step (`POST /v1/prepaid/fund-and-pay`)
+* **Auth header:** `PAYMENT-SIGNATURE` carrying the signed on-chain deposit transaction for a quote obtained from `POST /v1/prepaid/deposits/quote`.
+* **Request body (`PrepaidFundAndPayRequest`):**
+  * `idempotency_key`: `^[A-Za-z0-9._:-]{8,128}$`
+  * `slug`: target endpoint slug (must match the deposit quote slug)
+  * `method`: HTTP method allowed on the endpoint (default `"GET"`)
+  * `path`: exact proxy path starting with `/p/{slug}` (no traversal segments)
+  * `body`: optional UTF-8 request body string
+  * `headers`: optional forwarded request headers map
+  * `debit_nonce`: 64-character lowercase hex nonce (unique in `prepaid_debits.nonce`)
+  * `debit_expires_at`: timezone-aware ISO-8601 UTC expiry within `payment_max_age_seconds`
+  * `debit_signature`: 128-character lowercase hex Schnorr signature by the depositing P2PK key over `build_prepaid_debit_message(...)`
+* **Atomic behavior:** Verifies `debit_signature`, upstream target SSRF rules, on-chain deposit outputs/fee split, and balance cap BEFORE settling on-chain. Commits `Settlement`, `PrepaidDeposit`, `PrepaidBalance` credit/debit, and `PrepaidDebit` in one database transaction.
+* **Upstream failure handling:** If the upstream call times out, fails to connect (`502`), or returns `5xx`, existing failed-delivery rules apply: the first debit is refunded to the buyer's prepaid balance (`debit.status = "refunded"`) while the deposit credit remains intact. No double debit occurs.
+* **Response (`201 Created`):** `PrepaidFundAndPayResponse` (`idempotency_key`, `deposit`, `debit`, `upstream`) plus `PAYMENT-RESPONSE`, `X-KasGate-Prepaid-Receipt`, and `X-Response-SHA256` headers.
+
+### Covenant Channel One-Step (`POST /v1/channels`)
+* **Additive request fields on `ChannelOpenRequest`:**
+  * `first_voucher` (optional `VoucherIn`): `{ covenant_id, sequence: 1, settled_sompi, sig }` signed by `buyer_pubkey` over `voucher_digest`.
+  * `idempotency_key` (optional): `^[A-Za-z0-9._:-]{8,128}$`
+* **Atomic behavior:** Validates `first_voucher.sequence == 1`, runs `verify_open` (exact script, network, capacity, and confirmation), then runs `check_voucher` before inserting the `Channel` row. Any funding or voucher failure rejects the request (`404` / `422`) with nothing registered. On success, commits `Channel` with `last_sequence = 1`, `last_settled_sompi`, and `last_voucher_sig` atomically and returns `first_voucher` in the `201` response.
+
+### Confirmation Risk Policy & Idempotency Semantics
+* **Confirmation policy:** Funding verification enforces the exact same settlement and confirmation requirements as `POST /v1/prepaid/deposits` and `POST /v1/channels`. Missing, underfunded, wrong-script, or wrong-network funding always fails closed and never registers a payable vault or balance.
+* **Idempotency semantics:** Requests carrying `idempotency_key` serialize through a Redis lock (`60s` TTL) and cache committed outcomes for `24h`. Repeated or concurrent identical requests execute funding and first debit once and return the cached response with `X-KasGate-Idempotent-Replay: true`. Reusing an `idempotency_key` with a different payload returns `409 idempotency_conflict`.

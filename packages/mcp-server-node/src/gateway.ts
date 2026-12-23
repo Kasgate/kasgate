@@ -1,6 +1,6 @@
 /** KasGate HTTP 402 / MPP Agent Wallet client with real L1 & Prepaid execution and fail-closed policy enforcement. */
 
-import { createHash } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import path from "node:path";
 import {
   AgentKeyError,
@@ -32,6 +32,7 @@ import {
 } from "./policy.js";
 import {
   buildMppAuthorizationHeader,
+  buildPrepaidDebitMessage,
   buildX402SignatureHeader,
   parse402Challenges,
   parsePaymentReceipt,
@@ -42,6 +43,8 @@ import type { SpendLedger } from "./storage.js";
 import {
   NETWORK_CONFIG,
   type DirectoryEntry,
+  type FundAndPayOptions,
+  type FundAndPayResult,
   type HttpMethod,
   type NetworkName,
   type PaidCallResult,
@@ -593,6 +596,341 @@ export class KasGateAgentClient {
     });
   }
 
+
+  /**
+   * One-step fund-and-pay vault helper (Wave 3.2):
+   * Uses the gateway's advertised one-step prepaid fund-and-pay endpoint when available,
+   * and falls back cleanly to the existing two-step flow when one-step is not advertised.
+   * Enforces every Agent Wallet guardrail (caps, allowlist, revocation/expiry, lockfile mutex,
+   * https:// and redirect: "error", and compute-mass L1 fee pricing).
+   */
+  async fundAndPay(params: FundAndPayOptions): Promise<FundAndPayResult> {
+    const slug = validateSlug(params.slug);
+    const method = validateHttpMethod(params.method);
+    const subpath = validateSubpath(params.subpath);
+    const cleanHeaders = sanitizeRequestHeaders(params.headers);
+    const url = buildEndpointUrl(this.gatewayUrl, slug, subpath);
+    const idempotencyKey = params.idempotencyKey ?? `idem-${randomUUID()}`;
+
+    // Fail-closed preflight checks before any network I/O
+    this.assertAgentKeyActive();
+    if (!isSlugAllowed(slug, this.policy)) {
+      throw new PolicyError(
+        `Seller slug "${slug}" is not in the approved allowlist (${[...this.policy.allowedSlugs].join(", ") || "none"})`,
+      );
+    }
+
+    const bodyText =
+      params.body === undefined || params.body === null
+        ? undefined
+        : typeof params.body === "string"
+          ? params.body
+          : JSON.stringify(params.body);
+
+    const requestHeaders: Record<string, string> = {
+      Accept: "application/json",
+      ...cleanHeaders,
+    };
+    if (bodyText !== undefined && !Object.keys(requestHeaders).some((k) => k.toLowerCase() === "content-type")) {
+      requestHeaders["Content-Type"] = "application/json";
+    }
+
+    // Probe inside lock to decide one-step vs two-step fallback without racing
+    const probeDecision = await this.ledger.withLock(async () => {
+      const probeResponse = await this.safeFetch(url, {
+        method,
+        headers: requestHeaders,
+        ...(bodyText !== undefined && method !== "GET" ? { body: bodyText } : {}),
+      });
+
+      if (probeResponse.status !== 402) {
+        const usage = this.ledger.getUsage24h(this.usageFilter());
+        return {
+          kind: "direct" as const,
+          result: {
+            mode: "two-step-fallback" as const,
+            idempotencyKey,
+            depositTxId: null,
+            debitId: null,
+            balanceSompi: null,
+            slug,
+            url,
+            status: probeResponse.status,
+            headers: collectResponseHeaders(probeResponse.headers),
+            body: await readResponseBody(probeResponse),
+            payment: null,
+            spendHeadroom: computeSpendHeadroom(this.policy, usage.usedSompi, usage.txCount),
+          },
+        };
+      }
+
+      let probeJson: unknown;
+      try {
+        probeJson = await probeResponse.clone().json();
+      } catch {
+        probeJson = undefined;
+      }
+
+      this.assertAgentKeyActive();
+      const challenges = parse402Challenges(probeResponse.headers, probeJson);
+      const prepaidOffer = challenges.prepaidOffer ?? null;
+      const expectedCaip = NETWORK_CONFIG[this.network].caip;
+
+      // Fall back to existing two-step flow if one-step is not advertised
+      if (prepaidOffer === null || prepaidOffer.fundAndPayUrl === null) {
+        return { kind: "fallback" as const };
+      }
+
+      // Validate advertised URLs against gateway origin (SSRF + https:// enforcement)
+      const fundAndPayUrl = validateGatewayUrl(prepaidOffer.fundAndPayUrl);
+      const depositQuoteUrl = validateGatewayUrl(prepaidOffer.depositQuoteUrl);
+      const gatewayOrigin = new URL(this.gatewayUrl).origin;
+      if (new URL(fundAndPayUrl).origin !== gatewayOrigin || new URL(depositQuoteUrl).origin !== gatewayOrigin) {
+        throw new ProtocolError("Advertised one-step vault URLs do not match the configured gateway origin");
+      }
+      if (prepaidOffer.network !== expectedCaip) {
+        throw new ProtocolError(
+          `Challenge network mismatch: wallet is configured for ${expectedCaip} but prepaid offer advertised ${prepaidOffer.network}`,
+        );
+      }
+
+      const depositAmountSompi =
+        params.depositAmountSompi ??
+        (prepaidOffer.minDepositSompi > prepaidOffer.amountSompi
+          ? prepaidOffer.minDepositSompi
+          : prepaidOffer.amountSompi);
+      if (depositAmountSompi <= 0n) {
+        throw new ProtocolError("depositAmountSompi must be positive");
+      }
+
+      const usageBefore = this.ledger.getUsage24h(this.usageFilter());
+      const assertPolicyAllows = (amountSompi: bigint): void => {
+        const evaluation = evaluatePolicy({
+          slug,
+          amountSompi,
+          policy: this.policy,
+          dailyUsedSompi: usageBefore.usedSompi,
+        });
+        if (!evaluation.allowed) {
+          throw new PolicyError(`Payment blocked by wallet policy: ${evaluation.reasons.join("; ")}`);
+        }
+      };
+
+      // Pre-quote guardrail check
+      assertPolicyAllows(depositAmountSompi);
+
+      // Step 1: Request deposit quote
+      const quoteResp = await this.safeFetch(depositQuoteUrl, {
+        method: "POST",
+        headers: { Accept: "application/json", "Content-Type": "application/json" },
+        body: JSON.stringify({
+          slug,
+          payer_address: this.key.address,
+          amount_sompi: depositAmountSompi.toString(),
+        }),
+      });
+      if (!quoteResp.ok) {
+        throw new PaymentRejectedError(
+          quoteResp.status,
+          await readResponseBody(quoteResp),
+          `POST ${depositQuoteUrl} failed with HTTP ${quoteResp.status}`,
+        );
+      }
+      const quoteData = (await quoteResp.json()) as unknown;
+      if (!isRecord(quoteData) || !isRecord(quoteData.required)) {
+        throw new ProtocolError("Invalid deposit quote response from gateway");
+      }
+      const required = quoteData.required;
+      const quoteNonce = typeof required.nonce === "string" ? required.nonce : "";
+      const quotePayTo = typeof required.payTo === "string" ? required.payTo : "";
+      const quoteTotalSompi = parseSompiString(required.amount, "deposit quote amount");
+      const platformFee = isRecord(required.platformFee) ? required.platformFee : null;
+      const feeTo = platformFee && typeof platformFee.feeTo === "string" ? platformFee.feeTo : null;
+      const feeAmountSompi =
+        platformFee && typeof platformFee.feeAmount === "string"
+          ? parseSompiString(platformFee.feeAmount, "deposit quote feeAmount")
+          : 0n;
+      const merchantAmountSompi = quoteTotalSompi - feeAmountSompi;
+      if (!quoteNonce || !quotePayTo || merchantAmountSompi <= 0n) {
+        throw new ProtocolError("Deposit quote missing required payment terms");
+      }
+
+      // Re-verify agent key and policy against exact deposit quote
+      this.assertAgentKeyActive();
+      assertPolicyAllows(quoteTotalSompi);
+
+      // Step 2: Build, sign, reserve, and broadcast L1 funding tx (compute-mass fee included in cap check!)
+      const outputs: KaspaPaymentOutput[] = [{ address: quotePayTo, amountSompi: merchantAmountSompi }];
+      if (feeAmountSompi > 0n && feeTo) {
+        outputs.push({ address: feeTo, amountSompi: feeAmountSompi });
+      }
+      let l1ReservationId: string | null = null;
+      const tx = await this.buildSignAndBroadcastL1Tx({
+        outputs,
+        payloadUtf8: `kasgate:v1:${quoteNonce}`,
+        rail: "x402",
+        slug,
+        assertPolicyAllows,
+        l1Hooks: {
+          reserve: (amountSompi, rail) => {
+            const entry = this.ledger.recordSpend({
+              slug,
+              amountSompi,
+              rail,
+              reference: null,
+              agentKeyId: this.agentKey?.agentKeyId ?? null,
+              agentLabel: this.agentKey?.label ?? null,
+            });
+            l1ReservationId = entry.id;
+            return entry.id;
+          },
+          releaseOnBroadcastFailure: () => {
+            if (l1ReservationId !== null) {
+              this.ledger.releaseSpend(l1ReservationId);
+              l1ReservationId = null;
+            }
+          },
+        },
+      });
+
+      const payerProof = this.key.signPayerProof(quoteNonce, tx.txId);
+      const paymentSigHeader = Buffer.from(
+        JSON.stringify({
+          txId: tx.txId,
+          nonce: quoteNonce,
+          payerAddress: this.key.address,
+          payerProof,
+        }),
+        "utf8",
+      ).toString("base64");
+
+      // Step 3: Sign first prepaid debit message
+      const parsedTarget = new URL(url);
+      const canonicalPath = `${parsedTarget.pathname}${parsedTarget.search}`;
+      const bodyHash = sha256Hex(bodyText);
+      const debitNonce = randomBytes(32).toString("hex");
+      const nowMs = this.agentKey?.now ? this.agentKey.now() : Date.now();
+      const debitExpiresAtIso = new Date(nowMs + 120_000).toISOString().replace(/\.\d{3}Z$/, "+00:00");
+      const debitMessage = buildPrepaidDebitMessage({
+        domain: parsedTarget.host,
+        address: this.key.address,
+        merchantId: prepaidOffer.merchantId,
+        method,
+        path: canonicalPath,
+        bodyHash,
+        amountSompi: prepaidOffer.amountSompi,
+        nonce: debitNonce,
+        expiresAtIso: debitExpiresAtIso,
+      });
+      const debitSignature = this.key.signMessage(debitMessage);
+
+      let provenanceHeaders: Record<string, string> = {};
+      if (this.agentKey !== null) {
+        const signedProv = signAgentProvenance({
+          agentKey: this.key,
+          attestation: this.agentKey.attestation,
+          method,
+          path: canonicalPath,
+          timestampSec: Math.floor(nowMs / 1000),
+        });
+        provenanceHeaders = {
+          [HEADER_AGENT_SIG]: signedProv[HEADER_AGENT_SIG],
+          [HEADER_AGENT_ATTESTATION]: signedProv[HEADER_AGENT_ATTESTATION],
+        };
+      }
+
+      // Step 4: Execute atomic POST /v1/prepaid/fund-and-pay
+      const oneStepResp = await this.safeFetch(fundAndPayUrl, {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          "PAYMENT-SIGNATURE": paymentSigHeader,
+          ...provenanceHeaders,
+        },
+        body: JSON.stringify({
+          idempotency_key: idempotencyKey,
+          slug,
+          method,
+          path: canonicalPath,
+          body: bodyText ?? null,
+          headers: cleanHeaders,
+          debit_nonce: debitNonce,
+          debit_expires_at: debitExpiresAtIso,
+          debit_signature: debitSignature,
+        }),
+      });
+
+      const respBody = await readResponseBody(oneStepResp);
+      const parsedReceipt = parsePaymentReceipt(oneStepResp.headers);
+
+      // L1 tx was already broadcast, so keep the spend committed even if gateway returns 402
+      this.ledger.commitSpend(tx.reservationId, {
+        amountSompi: tx.totalSpentSompi,
+        reference: tx.txId,
+      });
+
+      if (oneStepResp.status === 402) {
+        throw new PaymentRejectedError(
+          402,
+          respBody,
+          "Gateway rejected one-step fund-and-pay with HTTP 402 (L1 transaction was broadcast; spend stays recorded)",
+        );
+      }
+
+      const debitObj = isRecord(respBody) && isRecord(respBody.debit) ? respBody.debit : null;
+      const upstreamObj = isRecord(respBody) && isRecord(respBody.upstream) ? respBody.upstream : null;
+      const usageAfter = this.ledger.getUsage24h(this.usageFilter());
+
+      return {
+        kind: "direct" as const,
+        result: {
+          mode: "one-step" as const,
+          idempotencyKey,
+          depositTxId: tx.txId,
+          debitId: debitObj && typeof debitObj.debit_id === "string" ? debitObj.debit_id : null,
+          balanceSompi: debitObj && typeof debitObj.balance_sompi === "string" ? debitObj.balance_sompi : null,
+          slug,
+          url,
+          status: upstreamObj && typeof upstreamObj.status_code === "number" ? upstreamObj.status_code : oneStepResp.status,
+          headers: collectResponseHeaders(oneStepResp.headers),
+          body: upstreamObj && "body" in upstreamObj ? upstreamObj.body : respBody,
+          payment: {
+            rail: "x402" as const,
+            txid: tx.txId,
+            reference: tx.txId,
+            amountSompi: tx.totalSpentSompi.toString(),
+            amountKas: sompiToKas(tx.totalSpentSompi),
+            receipt: parsedReceipt.receipt,
+            receiptPresent: parsedReceipt.receipt !== null,
+          },
+          spendHeadroom: computeSpendHeadroom(this.policy, usageAfter.usedSompi, usageAfter.txCount),
+        },
+      };
+    });
+
+    if (probeDecision.kind === "direct") {
+      return probeDecision.result;
+    }
+
+    // Fallback: gateway did not advertise one-step; run the existing two-step callPaidEndpoint flow
+    const fallback = await this.callPaidEndpoint({
+      slug,
+      ...(params.subpath !== undefined ? { subpath: params.subpath } : {}),
+      method,
+      ...(params.body !== undefined ? { body: params.body } : {}),
+      ...(params.headers !== undefined ? { headers: params.headers } : {}),
+    });
+    return {
+      ...fallback,
+      mode: "two-step-fallback",
+      idempotencyKey,
+      depositTxId: fallback.payment?.txid ?? null,
+      debitId: null,
+      balanceSompi: null,
+    };
+  }
+
   private async executeSettlement(input: {
     slug: string;
     url: string;
@@ -1034,3 +1372,11 @@ async function readResponseBody(response: Response): Promise<unknown> {
 }
 
 export { buildX402SignatureHeader };
+
+/** Convenience standalone helper wrapping KasGateAgentClient.fundAndPay(). */
+export async function fundAndPay(
+  client: KasGateAgentClient,
+  params: FundAndPayOptions,
+): Promise<FundAndPayResult> {
+  return client.fundAndPay(params);
+}
