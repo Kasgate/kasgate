@@ -49,7 +49,8 @@ const PAYLOAD_ROWS: { type: string; intent: string; fields: string; use: string 
 export default function MppDocsPage() {
   const gatewayUrl = IS_TESTNET ? TESTNET_GATEWAY_URL : MAINNET_GATEWAY_URL;
   const gatewayHost = gatewayUrl.replace(/^https:\/\//, "");
-  const resource = gatewayUrl + "/p/gatekeeper/l1/network";
+  const resourcePath = IS_TESTNET ? "/p/kaspa-network" : "/p/gatekeeper/l1/network";
+  const resource = gatewayUrl + resourcePath;
   const keysUrl = gatewayUrl + "/.well-known/kasgate-keys.json";
   const network = IS_TESTNET ? "kaspa:testnet-10" : "kaspa:mainnet";
 
@@ -108,8 +109,8 @@ echo '<base64url request>' | tr '_-' '/+' | base64 -d`;
   },
   "payload": {
     "type": "prepaid",
-    "nonce": "<prepaid nonce>",
-    "signature": "<prepaid signature>"
+    "nonce": "<debit nonce from POST /v1/prepaid/challenge>",
+    "signature": "<128 hex character BIP 340 Schnorr signature>"
   }
 }`;
 
@@ -164,7 +165,7 @@ curl -sS "${keysUrl}"`;
         {IS_TESTNET ? " Payments on this sandbox use free testnet KAS, not real money." : ""}
       </p>
       <p className="mt-3 text-sm text-zinc-400">
-        Examples below call the live {IS_TESTNET ? "testnet 10" : "mainnet"} GateKeeper endpoint{" "}
+        Examples below call the live {IS_TESTNET ? "testnet 10 paid demo" : "mainnet GateKeeper"} endpoint{" "}
         <code className="break-all font-mono text-zinc-300">{resource}</code>. For the rest of the GateKeeper API, see the{" "}
         <Link href="/docs/gatekeeper" className="text-kas-400 hover:underline">
           GateKeeper developer guide
@@ -195,6 +196,12 @@ curl -sS "${keysUrl}"`;
         second challenge with <code className="font-mono text-zinc-300">intent=&quot;session&quot;</code>. Pick the one that matches how you want to
         pay, then decode its <code className="font-mono text-zinc-300">request</code> parameter to read the payment terms.
       </p>
+      <p className="mt-3 text-sm text-zinc-400">
+        When the request includes a body, for example a <code className="font-mono text-zinc-300">POST</code>, each{" "}
+        <code className="font-mono text-zinc-300">WWW-Authenticate: Payment</code> challenge on the HTTP 402 also carries{" "}
+        <code className="break-all font-mono text-zinc-300">digest=&quot;sha-256=:&lt;base64&gt;:&quot;</code> (RFC 9530), the SHA 256 digest of that
+        body.
+      </p>
       <div className="mt-4 space-y-3">
         <CodeBlock title="curl · step 1 request" code={step1Curl} />
         <CodeBlock title="http · 402 challenge response" code={step1Response} />
@@ -209,6 +216,11 @@ curl -sS "${keysUrl}"`;
         <code className="font-mono text-zinc-300">expires</code>, exactly as received) and adds a <code className="font-mono text-zinc-300">payload</code>.
         Three payload types are supported.
       </p>
+      <p className="mt-3 text-sm text-zinc-400">
+        If the challenge included a <code className="font-mono text-zinc-300">digest</code> parameter, the credential must also echo it as{" "}
+        <code className="font-mono text-zinc-300">challenge.digest</code>, exactly as received. If it is missing or different, or the body changed
+        since the challenge, the gateway returns HTTP 402 with a fresh challenge.
+      </p>
 
       <h3 className="mt-6 text-base font-medium text-zinc-200">L1 transaction ID</h3>
       <p className="mt-2 text-sm text-zinc-400">
@@ -221,7 +233,8 @@ curl -sS "${keysUrl}"`;
       <h3 className="mt-6 text-base font-medium text-zinc-200">Signed raw transaction</h3>
       <p className="mt-2 text-sm text-zinc-400">
         Instead of broadcasting yourself, send the signed raw transaction together with the payer address and payer signature, and the gateway
-        broadcasts it for you.
+        broadcasts it for you. <code className="font-mono text-zinc-300">rawTx</code> is a JSON serialized signed Kaspa transaction, and{" "}
+        <code className="font-mono text-zinc-300">payerSignature</code> is a 128 hex character BIP 340 Schnorr signature.
       </p>
       <div className="mt-3">
         <CodeBlock title="json · credential.json (payload type rawTx)" code={rawTxCredential} />
@@ -229,8 +242,32 @@ curl -sS "${keysUrl}"`;
 
       <h3 className="mt-6 text-base font-medium text-zinc-200">Prepaid session</h3>
       <p className="mt-2 text-sm text-zinc-400">
-        Answer the session challenge with a prepaid nonce and its signature to spend from a prepaid balance without a new on chain payment for
-        every call.
+        Answer the session challenge with a prepaid debit nonce and its signature to spend from a prepaid balance without a new on chain payment
+        for every call.
+      </p>
+      <ol className="mt-3 list-decimal space-y-2 pl-5 text-sm text-zinc-400">
+        <li>
+          Call <code className="font-mono text-zinc-300">POST /v1/prepaid/challenge</code> on the gateway. It returns the prepaid debit{" "}
+          <code className="font-mono text-zinc-300">nonce</code> and the signing message for this call. The debit is bound to the payer, the endpoint,
+          the HTTP method, the path, and the body.
+        </li>
+        <li>
+          Sign the returned message with the depositing key. The result is a 128 hex character BIP 340 Schnorr signature.
+        </li>
+        <li>
+          Put that debit nonce in <code className="font-mono text-zinc-300">payload.nonce</code> and the signature in{" "}
+          <code className="font-mono text-zinc-300">payload.signature</code>, then echo the session challenge as usual.
+        </li>
+      </ol>
+      <p className="mt-3 text-sm text-zinc-400">
+        Note: <code className="font-mono text-zinc-300">methodDetails.nonce</code> inside the decoded{" "}
+        <code className="font-mono text-zinc-300">request</code> of the <code className="font-mono text-zinc-300">intent=&quot;session&quot;</code>{" "}
+        challenge is not the debit nonce. Always use the nonce returned by{" "}
+        <code className="font-mono text-zinc-300">POST /v1/prepaid/challenge</code>. The prepaid flow is described in the{" "}
+        <Link href="/docs/any-language" className="text-kas-400 hover:underline">
+          any language guide
+        </Link>
+        .
       </p>
       <div className="mt-3">
         <CodeBlock title="json · credential.json (payload type prepaid)" code={prepaidCredential} />
@@ -321,6 +358,9 @@ curl -sS "${keysUrl}"`;
       <p className="mt-10 flex flex-wrap gap-4 border-t border-zinc-800 pt-4 text-sm text-zinc-500">
         <Link href="/docs/gatekeeper" className="text-kas-400 hover:underline">
           GateKeeper developer guide
+        </Link>
+        <Link href="/docs/any-language" className="text-kas-400 hover:underline">
+          Any language via HTTP 402
         </Link>
         <Link href="/docs" className="text-kas-400 hover:underline">
           All docs

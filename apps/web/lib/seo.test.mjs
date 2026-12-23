@@ -87,6 +87,21 @@ test("llms.txt: both networks advertise the GateKeeper MPP method kaspa rail and
   assert.ok(main.includes("https://gw.kasgate.app/.well-known/kasgate-keys.json"));
 });
 
+test("MPP docs page: testnet examples use /p/kaspa-network, mainnet examples use /p/gatekeeper/l1/network", () => {
+  const mpp = readFileSync(join(root, "app/docs/mpp/page.tsx"), "utf8");
+  assert.ok(mpp.includes('const resourcePath = IS_TESTNET ? "/p/kaspa-network" : "/p/gatekeeper/l1/network";'));
+  assert.ok(mpp.includes("const resource = gatewayUrl + resourcePath;"));
+  assert.ok(!mpp.includes('gatewayUrl + "/p/gatekeeper/l1/network"'));
+});
+
+test("MPP docs page: documents prepaid debit nonce source, RFC 9530 digest, and signature formats", () => {
+  const mpp = readFileSync(join(root, "app/docs/mpp/page.tsx"), "utf8");
+  for (const s of ["POST /v1/prepaid/challenge", "methodDetails.nonce", "is not the debit nonce", 'href="/docs/any-language"', "digest=&quot;sha-256=:&lt;base64&gt;:&quot;", "RFC 9530", "challenge.digest", "JSON serialized signed Kaspa transaction", "128 hex character BIP 340 Schnorr signature"]) {
+    assert.ok(mpp.includes(s), "/docs/mpp missing: " + s);
+  }
+  assert.ok((mpp.match(/href="\/docs\/any-language"/g) ?? []).length >= 2, "any language linked from section and footer");
+});
+
 // ---- sitemap -----------------------------------------------------------------------------------------------------
 
 function pageRoutes(dir, out = []) {
