@@ -379,7 +379,9 @@ async def _write_order(
         ).one_or_none()
         if registered is None:
             return False
-        if not session.merchant_authenticated and not _same_address(session.settlement_address, registered[0]):
+        if not session.merchant_authenticated and (
+            registered[0] is None or not _same_address(session.settlement_address, registered[0])
+        ):
             # An unauthenticated session paying anyone but the merchant's own address is not that merchant's order.
             return False
         await db.execute(statement)

@@ -11,3 +11,4 @@ httpx>=0.28,<1.0
 PyYAML>=6.0.2,<7.0
 cryptography>=43,<46
 kaspa==2.1.0
+webauthn>=2.5,<2.8

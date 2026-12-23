@@ -37,7 +37,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import get_settings
 from app.deps import get_redis, get_sessionmaker
-from app.models import Merchant, PayLink, PayOrder, StablecoinSettlement
+from app.models import Merchant, MerchantPayoutProfile, PayLink, PayOrder, StablecoinSettlement
 from app.pay_checkout import (
     EXPIRED_RETENTION_SECONDS,
     LINK_SESSION_CONTEXT,
@@ -167,6 +167,7 @@ class PayLinkCreate(_LinkFields):
     slug: str | None = Field(default=None, min_length=1, max_length=64)
     title: str = Field(min_length=1, max_length=120)
     amount_mode: Literal["fixed", "custom"] = "fixed"
+    is_active: bool | None = None
 
 
 class PayLinkUpdate(_LinkFields):
@@ -339,7 +340,22 @@ async def create_link(
     except PayApiError as exc:
         return exc.response()
     try:
+        desired_active = True if body.is_active is None else body.is_active
         async with maker() as db:
+            if desired_active:
+                has_payout = await merchant_has_payout_configured(db, merchant)
+                if not has_payout:
+                    return PayApiError(
+                        409,
+                        "payout_not_configured",
+                        "configure a Kaspa or stablecoin payout address before activating a payment link",
+                    ).response()
+                if asset == "KAS" and merchant.kaspa_address is None:
+                    return PayApiError(
+                        409,
+                        "kaspa_payout_required",
+                        "a Kaspa payout address is required for Direct KAS payment links",
+                    ).response()
             count = (
                 await db.execute(select(func.count(PayLink.id)).where(PayLink.merchant_id == merchant.id))
             ).scalar_one()
@@ -362,7 +378,7 @@ async def create_link(
                 fiat_currency=currency,
                 settlement_asset=asset,
                 reusable=True if body.reusable is None else body.reusable,
-                is_active=True,
+                is_active=desired_active,
                 expires_at=expires_at,
             )
             try:
@@ -484,10 +500,45 @@ RAIL_CHAINS: Final[dict[str, str]] = {
 }
 
 
+async def merchant_has_payout_configured(db: AsyncSession, merchant: Merchant) -> bool:
+    """True when the merchant has either a Kaspa address, a saved stablecoin payout profile, or a prior stablecoin
+    settlement address on record."""
+    if merchant.kaspa_address:
+        return True
+    profile_addr = (
+        await db.execute(
+            select(MerchantPayoutProfile.settlement_address).where(
+                MerchantPayoutProfile.merchant_id == merchant.id,
+                MerchantPayoutProfile.settlement_address.is_not(None),
+            )
+        )
+    ).scalar_one_or_none()
+    if profile_addr:
+        return True
+    prior = (
+        await db.execute(
+            select(StablecoinSettlement.id).where(StablecoinSettlement.merchant_id == merchant.id).limit(1)
+        )
+    ).scalar_one_or_none()
+    return prior is not None
+
+
 async def _stablecoin_payout(db: AsyncSession, merchant_id: uuid.UUID, asset: str) -> tuple[str, str] | None:
-    """(checkout chain, merchant payout address) of the merchant's latest settlement on a rail of that asset, so the
-    link pays out on the same rail (and address family) the merchant used before. None when there is none."""
-    # Only rails that are live for new checkouts (retired rails are refused with 422 unsupported_rail).
+    """(checkout chain, merchant payout address) from merchant_payout_profiles FIRST, falling back to the merchant's
+    latest settlement on a live rail of that asset. None when there is none."""
+    profile = (
+        await db.execute(
+            select(MerchantPayoutProfile.settlement_asset, MerchantPayoutProfile.settlement_address).where(
+                MerchantPayoutProfile.merchant_id == merchant_id,
+                MerchantPayoutProfile.settlement_asset.is_not(None),
+                MerchantPayoutProfile.settlement_address.is_not(None),
+            )
+        )
+    ).one_or_none()
+    if profile is not None and profile[0] is not None and profile[1] is not None:
+        slug_asset, _, slug_chain = str(profile[0]).partition(":")
+        if slug_asset.upper() == asset.upper() and (asset.upper(), slug_chain) in SWAP_CHECKOUT_RAILS:
+            return slug_chain, str(profile[1])
     rails = tuple(rail.value for (rail_asset, _chain), rail in SWAP_CHECKOUT_RAILS.items() if rail_asset == asset)
     row = (
         await db.execute(
@@ -533,7 +584,19 @@ async def public_link_session(
                     f"this payment link settles in {link.settlement_asset}; settlement_asset cannot be changed",
                 )
             asset = link.settlement_asset
+            if not await merchant_has_payout_configured(db, merchant):
+                raise PayApiError(
+                    409,
+                    "payout_not_configured",
+                    "this merchant has not configured a payout address yet",
+                )
             if asset == "KAS":
+                if merchant.kaspa_address is None:
+                    raise PayApiError(
+                        409,
+                        "kaspa_payout_required",
+                        "this merchant does not have a Kaspa payout address configured for Direct KAS checkout",
+                    )
                 chain, address = "kaspa", merchant.kaspa_address
             else:
                 payout = await _stablecoin_payout(db, merchant.id, asset)
@@ -786,6 +849,19 @@ async def update_link(
                 link.reusable = body.reusable
             if body.is_active is not None:
                 link.is_active = body.is_active
+            if link.is_active:
+                if not await merchant_has_payout_configured(db, merchant):
+                    raise PayApiError(
+                        409,
+                        "payout_not_configured",
+                        "configure a Kaspa or stablecoin payout address before activating a payment link",
+                    )
+                if link.settlement_asset == "KAS" and merchant.kaspa_address is None:
+                    raise PayApiError(
+                        409,
+                        "kaspa_payout_required",
+                        "a Kaspa payout address is required for Direct KAS payment links",
+                    )
             if "expires_at" in changes:
                 new_expiry = _expiry(body.expires_at)
                 if new_expiry is not None and new_expiry <= _now():
