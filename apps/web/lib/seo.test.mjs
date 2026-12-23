@@ -191,7 +191,9 @@ test("MPP docs page: linked from /docs and /docs/gatekeeper, dash free prose, no
     assert.doesNotMatch(m[1], /[\u2014\u2013]/, m[1]);
   }
   assert.doesNotMatch(mpp, FORBIDDEN);
-  assert.doesNotMatch(mpp, /\bv2\b/i);
+  // kaspa-exact-v2 is the GateKeeper protocol scheme identifier, allowed only inside a <code> span.
+  assert.doesNotMatch(mpp.replace(/<code[^>]*>kaspa-exact-v2<\/code>/g, ""), /\bv2\b/i);
+  assert.ok(!mpp.replace(/<code[\s\S]*?<\/code>/g, "").includes("kaspa-exact-v2"), "kaspa-exact-v2 only inside code");
 });
 
 // ---- robots ------------------------------------------------------------------------------------------------------
@@ -311,4 +313,147 @@ test("JSON-LD: SoftwareApplication for KasGate Pay and GateKeeper is network-awa
   assert.match(gk.description, /HTTP 402/);
   assert.match(gk.description, /testnet-10/);
   for (const d of [pay, gk, organizationJsonLd(), webSiteJsonLd(false)]) assert.doesNotMatch(JSON.stringify(d), FORBIDDEN);
+});
+
+// ---- Seller FAQ and "No answer, no charge" ------------------------------------------------------------------
+
+const PARTNER_NAMES = new RegExp(["change" + "now", "change" + "lly", "top" + "per", "uphold", "guard" + "arian", "tran" + "sak", "moon" + "pay", "simp" + "lex"].join("|"), "i");
+const INTERNAL_REFS = new RegExp(["chief of " + "staff", "\\bKA-\\d", "\\bSUE-\\d", "/work" + "space/"].join("|"), "i");
+const IDENTIFIERS = ["kaspa-exact-v2", "X-KasGate-Credit", "X-KasGate-Prepaid-Receipt", "/go/sell-kas", "/go/buy-kas"];
+
+function readSrc(rel) {
+  return readFileSync(join(root, rel), "utf8");
+}
+
+/** Visible JSX prose: drop code blocks, code spans and template literals, then take text nodes and prose string props. */
+function jsxProse(src) {
+  const noCode = src.replace(/<code[\s\S]*?<\/code>/g, "<code></code>").replace(/const \w+ = `[^`]*`;/g, "");
+  const nodes = [...noCode.matchAll(/>([^<>{}]+)</g)].map((m) => m[1]).filter((t) => t.trim() && !t.includes("/"));
+  const props = [...noCode.matchAll(/(?:title|body|detail|use):\s*"([^"]*)"/g)].map((m) => m[1]);
+  return [...nodes, ...props];
+}
+
+function assertCleanProse(chunks, label) {
+  assert.ok(chunks.length > 0, label + ": found prose");
+  for (const chunk of chunks) {
+    assert.doesNotMatch(chunk, /[\u2014\u2013]/, label + ": em or en dash: " + chunk.trim());
+    assert.doesNotMatch(chunk, /-/, label + ": hyphen in prose: " + chunk.trim());
+    assert.doesNotMatch(chunk, /\bnon[- ]?crypto\b/i, label + ": non crypto label: " + chunk.trim());
+  }
+}
+
+test("Seller FAQ for stores new to crypto on /docs/pay, linked from /pay and /docs", () => {
+  const pay = readSrc("app/docs/pay/page.tsx");
+  const start = pay.indexOf('<section id="seller-faq"');
+  const end = pay.indexOf("Step 1: add the script");
+  assert.ok(start > 0 && end > start, "seller FAQ sits before Step 1");
+  const faq = pay.slice(start, end);
+  assert.match(faq, /className="[^"]*scroll-mt-24[^"]*"/);
+  assert.ok(faq.includes("Seller FAQ for stores new to crypto"));
+  for (const q of ["What is KAS?", "Do I need a crypto wallet to start?", "When do I get paid?", "How do I cash out?"]) {
+    assert.ok(faq.includes(q), "seller FAQ missing: " + q);
+  }
+  for (const s of ["about a second", "near zero fees", "USDC or USDT", "6 digit email code", "passkey", "one tap sign in", "payout address", "zero custody", "KasGate never holds", "CASH_OUT_KAS_PATH", "BUY_KAS_WITH_CARD_PATH", "/go/sell-kas", "/go/buy-kas", "non custodial third party partner", "new tab"]) {
+    assert.ok(faq.includes(s), "seller FAQ missing: " + s);
+  }
+  assert.equal((faq.match(/target="_blank"/g) ?? []).length, 2, "cash out and buy links open in a new tab");
+  assert.doesNotMatch(faq, PARTNER_NAMES);
+  assert.doesNotMatch(faq, FORBIDDEN);
+  assert.doesNotMatch(faq, /\bv2\b/i, "no v2 labels in the seller FAQ");
+  assert.doesNotMatch(faq, /\d+(\.\d+)?\s?%|ref_id/, "no commission percentages");
+  assert.doesNotMatch(faq, INTERNAL_REFS);
+  assertCleanProse(jsxProse(faq), "seller FAQ");
+
+  for (const rel of ["app/pay/page.tsx", "app/docs/page.tsx"]) {
+    const src = readSrc(rel);
+    assert.ok(src.includes('href="/docs/pay#seller-faq"'), rel + " links to /docs/pay#seller-faq");
+    const i = src.indexOf('href="/docs/pay#seller-faq"');
+    assertCleanProse(jsxProse(src.slice(i, i + 200)), rel + " jump link");
+  }
+});
+
+test("No answer, no charge trust guarantee on /docs/gatekeeper, /docs/mpp and /gatekeeper, grounded and dash free", () => {
+  for (const rel of ["app/docs/gatekeeper/page.tsx", "app/docs/mpp/page.tsx"]) {
+    const src = readSrc(rel);
+    const start = src.indexOf('<section id="no-answer-no-charge"');
+    assert.ok(start > 0, rel + " has the no answer, no charge section");
+    const end = src.indexOf("</section>", start);
+    const sec = src.slice(start, end);
+    assert.match(sec, /className="[^"]*scroll-mt-24[^"]*"/);
+    for (const s of ["No answer, no charge", 'intent=&quot;session&quot;', 'intent=&quot;charge&quot;', "kaspa-exact-v2", 'status: &quot;refunded&quot;', "X-KasGate-Prepaid-Receipt", "15 minute window", "mid request", "3 total attempts within", "10 minutes", "X-KasGate-Credit", "seller share", "on by", "opt out", "P2PK Schnorr payer key", "treasury fee is not reversed", "<code className=\"font-mono text-zinc-300\">4xx</code>", "not refunded", "Oversized upstream", "not credited", "cannot be reversed"]) {
+      assert.ok(sec.includes(s), rel + " trust section missing: " + s);
+    }
+    // The protocol scheme identifier only ever appears inside a code span.
+    const outsideCode = sec.replace(/<code[\s\S]*?<\/code>/g, "");
+    assert.ok(!outsideCode.includes("kaspa-exact-v2"), rel + ": kaspa-exact-v2 outside code");
+    for (const id of IDENTIFIERS) assert.ok(!outsideCode.includes(id), rel + ": identifier outside code: " + id);
+    assert.doesNotMatch(sec, PARTNER_NAMES);
+    assert.doesNotMatch(sec, FORBIDDEN);
+    assert.doesNotMatch(sec, /\d+(\.\d+)?\s?%|ref_id/);
+    assert.doesNotMatch(sec, INTERNAL_REFS);
+    assertCleanProse(jsxProse(sec), rel + " trust section");
+  }
+  for (const rel of ["app/docs/gatekeeper/page.tsx", "app/docs/mpp/page.tsx"]) {
+    const src = readSrc(rel);
+    const start = src.indexOf('<section id="no-answer-no-charge"');
+    const sec = src.slice(start, src.indexOf("</section>", start));
+    for (const s of ["failing response carries the", "short grace period", "background sweep", "opt out of timeout credits specifically", "not credited on direct Layer 1 payments", "Prepaid calls do refund them.", "do not prove a P2PK Schnorr payer", '>k402</code>', '>x402</code>', '>txid</code>', '>rawTx</code>']) {
+      assert.ok(sec.includes(s), rel + " trust section missing Round 2 detail: " + s);
+    }
+    assert.ok(!sec.includes("retries are used or the 10 minute window"), rel + " still uses the old credit timing wording");
+  }
+  const mppR2 = readSrc("app/docs/mpp/page.tsx");
+  assert.ok(!mppR2.includes("The same rules apply to <code className=" + JSON.stringify("font-mono text-zinc-300") + ">x402</code> and"), "/docs/mpp no longer claims k402 follows every rule");
+  assert.ok(mppR2.includes("payments get the same free retries on the same transaction ID, but they do not get"), "/docs/mpp states k402 retries without credit");
+  const mpp = readSrc("app/docs/mpp/page.tsx");
+  assert.ok(mpp.includes('href="/docs/gatekeeper#no-answer-no-charge"'), "/docs/mpp links to the GateKeeper section");
+  const overview = readSrc("app/gatekeeper/page.tsx");
+  assert.ok(overview.includes("data-gatekeeper-no-answer-no-charge"), "/gatekeeper has the callout");
+  assert.ok(overview.includes('href="/docs/gatekeeper#no-answer-no-charge"'), "/gatekeeper callout links to the guide");
+  const i = overview.indexOf("data-gatekeeper-no-answer-no-charge");
+  const callout = overview.slice(i, overview.indexOf("</div>", i));
+  assert.ok(callout.includes("No answer, no charge."));
+  assertCleanProse(jsxProse(callout), "/gatekeeper callout");
+});
+
+test("llms.txt: both networks list the seller FAQ and the No answer, no charge guarantee, dash free", () => {
+  for (const [isTestnet, site] of [[false, "https://kasgate.app"], [true, "https://testnet.kasgate.app"]]) {
+    const label = isTestnet ? "testnet" : "mainnet";
+    const txt = llmsTxt(isTestnet);
+    const startMarker = "Seller FAQ for stores new to crypto";
+    assert.ok(txt.includes(startMarker), label + " llms.txt missing seller FAQ");
+    assert.ok(txt.includes("Seller FAQ: " + site + "/docs/pay#seller-faq"), label + " llms.txt missing seller FAQ link");
+    assert.ok(txt.includes("No answer, no charge"), label + " llms.txt missing trust guarantee");
+    const lines = txt.split("\n");
+    const blocks = [];
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (line.includes("Seller FAQ for stores new to crypto")) {
+        blocks.push(lines.slice(i, i + 2).join("\n"));
+      } else if (line.startsWith("## No answer, no charge")) {
+        let j = i + 1;
+        while (j < lines.length && !lines[j].startsWith("## ")) j++;
+        blocks.push(lines.slice(i, j).join("\n"));
+      } else if (line.startsWith("- No answer, no charge")) {
+        let j = i + 1;
+        while (j < lines.length && lines[j].startsWith("  ")) j++;
+        blocks.push(lines.slice(i, j).join("\n"));
+      }
+    }
+    assert.equal(blocks.length, 2, label + " llms.txt has the seller FAQ and trust guarantee blocks");
+    const block = blocks.join("\n");
+    for (const s of ['status: "refunded"', "X-KasGate-Prepaid-Receipt", "15 minute window", "3 total attempts within 10 minutes", "X-KasGate-Credit", "4xx", "delivered answer", "refunded", "not credited", "opt out", "opt out of timeout credits specifically", "short grace period", "X-KasGate-Credit", "k402", "rawTx", "txid only", "do not prove a P2PK Schnorr payer key", "P2PK Schnorr", "direct Layer 1 payments", "Prepaid calls do refund them", 'intent="session"', 'intent="charge"', site + "/docs/gatekeeper#no-answer-no-charge", site + "/docs/mpp#no-answer-no-charge"]) {
+      assert.ok(block.includes(s), label + " llms.txt added lines missing: " + s);
+    }
+    let prose = block;
+    for (const id of [...IDENTIFIERS, "kaspa:testnet-10"]) prose = prose.split(id).join("");
+    prose = prose.replace(/https?:\/\/\S+/g, "");
+    prose = prose.replace(/^\s*- /gm, "");
+    assert.doesNotMatch(prose, /[\u2014\u2013]/, label + " llms.txt added lines: em or en dash");
+    assert.doesNotMatch(prose, /-/, label + " llms.txt added lines: hyphen: " + prose);
+    assert.doesNotMatch(block, PARTNER_NAMES);
+    assert.doesNotMatch(block, FORBIDDEN);
+    assert.doesNotMatch(block, /\d+(\.\d+)?\s?%/);
+    assert.doesNotMatch(block, INTERNAL_REFS);
+  }
 });

@@ -436,6 +436,55 @@ export default function KasGatePayDocsPage() {
         </ul>
       </section>
 
+      <section id="seller-faq" aria-labelledby="seller-faq-heading" className="mt-12 min-w-0 scroll-mt-24" data-docs-seller-faq="">
+        <h2 id="seller-faq-heading" className="text-xl font-semibold text-zinc-50">
+          Seller FAQ for stores new to crypto
+        </h2>
+        <p className="mt-2 text-sm text-zinc-400">
+          Plain answers for store owners who have never used crypto before.
+        </p>
+        <dl className="mt-4 grid min-w-0 gap-3">
+          <div className="card min-w-0 p-4">
+            <dt className="text-sm font-medium text-zinc-100">What is KAS?</dt>
+            <dd className="mt-1 text-sm text-zinc-400">
+              KAS is digital cash on the Kaspa network. It settles in about a second with near zero fees. Buyers pay in KAS, and you can keep KAS or settle automatically into USDC or USDT on supported chains.
+            </dd>
+          </div>
+          <div className="card min-w-0 p-4">
+            <dt className="text-sm font-medium text-zinc-100">Do I need a crypto wallet to start?</dt>
+            <dd className="mt-1 text-sm text-zinc-400">
+              No. Open a store with a 6 digit email code and add a passkey for one tap sign in later. Kaspa wallet sign in also works. You only add a payout address before accepting live payments. See{" "}
+              <a href="#walletless-onboarding" className="text-kas-400 hover:text-kas-300">
+                opening a store without a crypto wallet
+              </a>
+              .
+            </dd>
+          </div>
+          <div className="card min-w-0 p-4">
+            <dt className="text-sm font-medium text-zinc-100">When do I get paid?</dt>
+            <dd className="mt-1 text-sm text-zinc-400">
+              As soon as the buyer&apos;s payment confirms on Kaspa. For Direct KAS that typically takes about a second, and the payment goes straight to your payout address with zero custody. KasGate never holds your funds. For USDC or USDT settlement, automatic conversion sends the funds straight to your chosen payout address.
+            </dd>
+          </div>
+          <div className="card min-w-0 p-4">
+            <dt className="text-sm font-medium text-zinc-100">How do I cash out?</dt>
+            <dd className="mt-1 text-sm text-zinc-400">
+              You can{" "}
+              <a href={CASH_OUT_KAS_PATH} target="_blank" rel="noopener noreferrer" className="text-kas-400 hover:text-kas-300">
+                cash out KAS to your bank or card
+                <span className="sr-only"> (opens in a new tab)</span>
+              </a>
+              . Buyers who want KAS can{" "}
+              <a href={BUY_KAS_WITH_CARD_PATH} target="_blank" rel="noopener noreferrer" className="text-kas-400 hover:text-kas-300">
+                buy KAS by card
+                <span className="sr-only"> (opens in a new tab)</span>
+              </a>
+              . Both links (<code className="font-mono text-zinc-300">/go/sell-kas</code> and <code className="font-mono text-zinc-300">/go/buy-kas</code>) open a non custodial third party partner in a new tab, and KasGate never holds the funds.
+            </dd>
+          </div>
+        </dl>
+      </section>
+
       <h2 className="mt-10 text-xl font-semibold text-zinc-50">Step 1: add the script</h2>
       <p className="mb-3 mt-2 text-sm text-zinc-400">
         Paste this before <code className="font-mono text-zinc-300">{"</body>"}</code>. The script is served from{" "}

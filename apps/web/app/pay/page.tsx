@@ -129,6 +129,14 @@ export default function KasGatePayPage() {
         </Link>
       </div>
 
+      <p className="mt-3 text-sm text-zinc-400" data-pay-seller-faq="">
+        New to crypto?{" "}
+        <Link href="/docs/pay#seller-faq" className="text-kas-400 hover:text-kas-300">
+          Read the seller FAQ for stores new to crypto
+        </Link>
+        .
+      </p>
+
       {buyKasEnabled ? (
       <div className="mt-6 max-w-xl rounded-xl border border-zinc-800 bg-zinc-950/60 p-4" data-testid="buy-kas-with-card">
         <a
