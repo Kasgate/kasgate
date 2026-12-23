@@ -376,6 +376,66 @@ export default function KasGatePayDocsPage() {
         </ol>
       </section>
 
+      <section id="walletless-onboarding" aria-labelledby="walletless-onboarding-heading" className="mt-12 min-w-0 scroll-mt-24" data-docs-walletless-onboarding="">
+        <h2 id="walletless-onboarding-heading" className="text-xl font-semibold text-zinc-50">
+          Open a store without a crypto wallet
+        </h2>
+        <p className="mt-2 text-sm text-zinc-400">
+          You do not need a Kaspa wallet to start selling with KasGate Pay. Create your store or sign in with any of these:
+        </p>
+        <ul className="mt-3 list-disc space-y-2 pl-5 text-sm text-zinc-400">
+          <li>
+            <span className="text-zinc-200">Email code.</span> Enter your email and type the 6 digit code we send you. No password and no wallet needed.
+          </li>
+          <li>
+            <span className="text-zinc-200">Passkey.</span> After you create your account with email, add a passkey in Security and Passkeys for one tap sign in with your fingerprint, face, or device PIN.
+          </li>
+          <li>
+            <span className="text-zinc-200">Kaspa wallet.</span> Sign in with your Kaspa wallet as before.
+          </li>
+        </ul>
+        <p className="mt-3 text-sm text-zinc-400">
+          Start at{" "}
+          <Link href="/onboarding" className="text-kas-400 hover:text-kas-300">
+            Get started
+          </Link>{" "}
+          or{" "}
+          <Link href="/login" className="text-kas-400 hover:text-kas-300">
+            sign in
+          </Link>
+          . Stores opened with email add a payout address before they accept live payments.
+        </p>
+      </section>
+
+      <section id="buyer-tax-receipts" aria-labelledby="buyer-tax-receipts-heading" className="mt-12 min-w-0 scroll-mt-24" data-docs-buyer-tax-receipts="">
+        <h2 id="buyer-tax-receipts-heading" className="text-xl font-semibold text-zinc-50">
+          Buyer tax receipts and the unified order view
+        </h2>
+        <p className="mt-2 text-sm text-zinc-400">
+          When a payment settles, the paid confirmation screen shows a unified order audit and tax receipt. The buyer does not need to sign up to use it.
+        </p>
+        <ul className="mt-3 list-disc space-y-2 pl-5 text-sm text-zinc-400">
+          <li>
+            <span className="text-zinc-200">Download Tax CSV.</span> One click downloads a 25 column tax CSV with the order ids, line items, USD totals, the locked KAS rate, and the transaction hashes.
+          </li>
+          <li>
+            <span className="text-zinc-200">Print or Save PDF.</span> Prints a clean 1 page receipt, so saving as PDF gives an accountant ready copy.
+          </li>
+          <li>
+            <span className="text-zinc-200">Permanent receipt link.</span> Every settled order has a receipt page at{" "}
+            <code className="break-all font-mono text-zinc-300">/pay/receipt/&lt;session_id&gt;</code> that the buyer can bookmark or print later. Add{" "}
+            <code className="font-mono text-zinc-300">?print=1</code> to open the print dialog automatically.
+          </li>
+          <li>
+            <span className="text-zinc-200">Unified order view for merchants.</span> The merchant dashboard shows the same order details under Orders &amp; Receipts, with the Kaspa input transaction, the stablecoin payout transaction, and one click Tax CSV and Print or Save PDF buttons for every settled order.
+          </li>
+          <li>
+            <span className="text-zinc-200">BIP 340 verification.</span> Receipts carry a BIP 340 signature. Anyone can check it against the public keys at{" "}
+            <code className="break-all font-mono text-zinc-300">{(IS_TESTNET ? TESTNET_GATEWAY_URL : MAINNET_GATEWAY_URL)}/.well-known/kasgate-keys.json</code>.
+          </li>
+        </ul>
+      </section>
+
       <h2 className="mt-10 text-xl font-semibold text-zinc-50">Step 1: add the script</h2>
       <p className="mb-3 mt-2 text-sm text-zinc-400">
         Paste this before <code className="font-mono text-zinc-300">{"</body>"}</code>. The script is served from{" "}

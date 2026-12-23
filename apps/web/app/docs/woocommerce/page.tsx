@@ -35,7 +35,7 @@ export default function WooCommerceGuidePage() {
             <Link href="/dashboard#dash-pay" className="text-kas-400 hover:text-kas-300">
               KasGate dashboard
             </Link>{" "}
-            to find it.
+            to find it. You can sign in with a 6 digit email code, a passkey, or your Kaspa wallet, so no crypto wallet is needed to get started.
           </li>
         </ul>
       </GuideStep>

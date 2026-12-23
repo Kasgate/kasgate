@@ -61,6 +61,29 @@ Funds never pass through KasGate. Every payment is a single on-chain transaction
 
 The fee is `max(ceil(price x 150 / 10,000), 0.2 KAS)`. The minimum endpoint price is 0.6 KAS, so that both outputs stay above Kaspa's storage-mass limit. At the minimum price a payment is 0.4 KAS to the merchant and 0.2 KAS to the treasury. KasGate holds no private keys.
 
+### GateKeeper Machine Payments Protocol (`method="kaspa"`)
+
+GateKeeper also speaks the Machine Payments Protocol from `draft-httpauth-payment-01` with `method="kaspa"`. The rail is additive: the same HTTP 402 response carries `WWW-Authenticate: Payment` challenges (`intent="charge"`, and `intent="session"` when prepaid sessions apply) alongside the existing x402 `PAYMENT-REQUIRED` and k402 headers. The client retries with `Authorization: Payment <base64url JSON>`, and a successful response returns a `Payment-Receipt` header with a BIP 340 signed receipt and a link to the public keys at `/.well-known/kasgate-keys.json` on the gateway. Existing x402 and k402 clients keep working unchanged. Read the [open companion spec](docs/specs/mpp-method-kaspa-01.md) and the [Machine Payments Protocol guide](https://kasgate.app/docs/mpp).
+
+## KasGate Pay
+
+KasGate Pay is non custodial merchant checkout on Kaspa. Buyers pay in KAS, and merchants choose to settle in Direct KAS, USDC, or USDT on supported chains. Every settled payment is confirmed on chain automatically.
+
+- **Pay Links:** shareable hosted checkout links for invoices, chats, and social posts, created in the merchant dashboard. Overview: [kasgate.app/pay](https://kasgate.app/pay).
+- **Counter Mode POS:** turns any phone or tablet into a register. Staff unlock it with a PIN, ring up a sale, and show the customer a QR charge. Register: [kasgate.app/pos](https://kasgate.app/pos). Setup steps are in the [KasGate Pay guide](https://kasgate.app/docs/pay#pos-setup).
+- **Shopify plugin:** accept KasGate Pay at Shopify checkout as an offsite payment method. Setup guide: [kasgate.app/docs/shopify](https://kasgate.app/docs/shopify).
+- **WooCommerce plugin:** accept KasGate Pay in a WooCommerce store. Setup guide: [kasgate.app/docs/woocommerce](https://kasgate.app/docs/woocommerce).
+- **One line HTML embed:** paste one script tag to add a Pay with KasGate Pay button next to each price on any page.
+- **Buy KAS and Sell KAS:** buyers who need KAS can [buy KAS by card](https://kasgate.app/go/buy-kas), and merchants can [sell KAS for cash](https://kasgate.app/go/sell-kas). Both links open a third party card purchase or cash out partner in a new tab, and KasGate never holds the funds.
+
+### Walletless merchant sign up and sign in
+
+Merchants no longer need a Kaspa wallet to open a store. They can sign up or sign in with a 6 digit code sent to their email, then add a passkey for one tap sign in later. Kaspa wallet sign in still works as before. Start at [kasgate.app/onboarding](https://kasgate.app/onboarding) or [kasgate.app/login](https://kasgate.app/login).
+
+### Buyer tax receipts and the unified order view
+
+Once a payment settles, the paid confirmation screen shows a unified order audit and tax receipt, with no sign up needed for the buyer. From there the buyer can download a 25 column tax CSV in one click, print or save a clean 1 page PDF receipt, or open the permanent receipt page at `/pay/receipt/<session_id>`, which can be bookmarked and printed later. The same unified order view, with the Kaspa input transaction, the stablecoin payout transaction, and one click Tax CSV and Print or Save PDF buttons for every settled order, is in the merchant dashboard under Orders & Receipts. Receipts are signed with BIP 340, and anyone can verify them against the public keys at `/.well-known/kasgate-keys.json` on the gateway (`https://gw.kasgate.app/.well-known/kasgate-keys.json` on mainnet, `https://gw-testnet.kasgate.app/.well-known/kasgate-keys.json` on the testnet).
+
 ## Architecture
 
 | Component | Path | Stack | Role |
