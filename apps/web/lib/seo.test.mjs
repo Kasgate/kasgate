@@ -102,6 +102,35 @@ test("MPP docs page: documents prepaid debit nonce source, RFC 9530 digest, and 
   assert.ok((mpp.match(/href="\/docs\/any-language"/g) ?? []).length >= 2, "any language linked from section and footer");
 });
 
+test("llms.txt: both networks describe walletless merchant sign up and buyer tax receipts", () => {
+  for (const [isTestnet, site, gw] of [[false, "https://kasgate.app", "https://gw.kasgate.app"], [true, "https://testnet.kasgate.app", "https://gw-testnet.kasgate.app"]]) {
+    const txt = llmsTxt(isTestnet);
+    for (const fact of ["6 digit email code", "passkey", "25 column tax CSV", "1 page PDF receipt", "/pay/receipt/<session_id>", "Orders & Receipts", site + "/onboarding", gw + "/.well-known/kasgate-keys.json"]) {
+      assert.ok(txt.includes(fact), (isTestnet ? "testnet" : "mainnet") + " llms.txt missing: " + fact);
+    }
+    assert.doesNotMatch(txt, FORBIDDEN);
+    assert.doesNotMatch(txt, /[\u2014\u2013]/);
+  }
+});
+
+test("KasGate Pay docs cover walletless onboarding and buyer tax receipt downloads, dash free", () => {
+  const pay = readFileSync(join(root, "app/docs/pay/page.tsx"), "utf8");
+  const start = pay.indexOf('id="walletless-onboarding"');
+  const end = pay.indexOf("Step 1: add the script");
+  assert.ok(start > 0 && end > start, "new sections sit before Step 1");
+  const added = pay.slice(start, end);
+  for (const s of ["6 digit code", "Passkey.", "Kaspa wallet.", 'href="/onboarding"', 'href="/login"', "Download Tax CSV", "25 column tax CSV", "Print or Save PDF", "1 page receipt", "/pay/receipt/&lt;session_id&gt;", "Orders &amp; Receipts", "BIP 340 signature", "/.well-known/kasgate-keys.json", "TESTNET_GATEWAY_URL", "MAINNET_GATEWAY_URL"]) {
+    assert.ok(added.includes(s), "/docs/pay new sections missing: " + s);
+  }
+  const textNodes = [...added.replace(/<code[\s\S]*?<\/code>/g, "<code></code>").matchAll(/>([^<>{}]+)</g)].map((m) => m[1]).filter((t) => !t.includes("/"));
+  for (const chunk of textNodes) assert.doesNotMatch(chunk, /[A-Za-z0-9]-[A-Za-z0-9]|[\u2014\u2013]/, "dash in new docs prose: " + chunk.trim());
+  assert.doesNotMatch(added, FORBIDDEN);
+  assert.doesNotMatch(added, /\bv2\b/i);
+  for (const f of ["shopify", "woocommerce"]) {
+    assert.ok(readFileSync(join(root, "app/docs/" + f + "/page.tsx"), "utf8").includes("6 digit email code, a passkey, or your Kaspa wallet"), f + " guide mentions walletless sign in");
+  }
+});
+
 // ---- sitemap -----------------------------------------------------------------------------------------------------
 
 function pageRoutes(dir, out = []) {
