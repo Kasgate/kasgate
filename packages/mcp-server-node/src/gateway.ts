@@ -1,6 +1,19 @@
 /** KasGate HTTP 402 / MPP Agent Wallet client with real L1 & Prepaid execution and fail-closed policy enforcement. */
 
 import { createHash } from "node:crypto";
+import path from "node:path";
+import {
+  AgentKeyError,
+  AgentKeyExpiredError,
+  AgentKeyRevokedError,
+  buildAgentKeyPublicSummary,
+  HEADER_AGENT_ATTESTATION,
+  HEADER_AGENT_SIG,
+  loadRevokedAgentKeyIds,
+  signAgentProvenance,
+  verifyAgentAttestation,
+} from "./agent-keys.js";
+import { buildAgentLedgerSummary, EarnLedger } from "./earn-ledger.js";
 import { scriptPublicKeyForAddress, type KaspaAgentKey } from "./crypto.js";
 import {
   feerateFromEstimate,
@@ -35,6 +48,8 @@ import {
   type Parsed402Challenges,
   type PaymentRail,
   type QuoteResult,
+  type AgentDelegationAttestation,
+  type AgentLedgerSummaryResult,
   type WalletStatusResult,
 } from "./types.js";
 import {
@@ -92,10 +107,20 @@ export type PaymentSettlementProvider = (
   input: PaymentSettlementInput,
 ) => Promise<PaymentSettlementHeaders>;
 
+export interface AgentKeyRuntimeContext {
+  agentKeyId: string;
+  label: string;
+  attestation: AgentDelegationAttestation;
+  revocationListPath?: string;
+  now?: () => number;
+}
+
 export interface KasGateAgentClientOptions {
   key: KaspaAgentKey;
   policy: ParsedPolicy;
   ledger: SpendLedger;
+  earnLedger?: EarnLedger;
+  agentKey?: AgentKeyRuntimeContext | null;
   gatewayUrl?: string;
   kaspaApiUrl?: string;
   fetch?: FetchLike;
@@ -145,6 +170,8 @@ export class KasGateAgentClient {
   readonly key: KaspaAgentKey;
   readonly policy: ParsedPolicy;
   readonly ledger: SpendLedger;
+  readonly earnLedger: EarnLedger;
+  readonly agentKey: AgentKeyRuntimeContext | null;
   readonly network: NetworkName;
   readonly gatewayUrl: string;
   readonly kaspaApiUrl: string;
@@ -155,12 +182,46 @@ export class KasGateAgentClient {
     this.key = options.key;
     this.policy = options.policy;
     this.ledger = options.ledger;
+    this.earnLedger =
+      options.earnLedger ??
+      new EarnLedger(path.join(path.dirname(options.ledger.filePath), "earn-ledger.json"));
+    this.agentKey = options.agentKey ?? null;
     this.network = options.key.network;
     const netCfg = NETWORK_CONFIG[this.network];
     this.gatewayUrl = validateGatewayUrl(options.gatewayUrl ?? netCfg.defaultGatewayUrl);
     this.kaspaApiUrl = validateGatewayUrl(options.kaspaApiUrl ?? netCfg.kaspaApiUrl);
     this.#fetch = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
     this.#customPaymentProvider = options.paymentProvider ?? null;
+  }
+
+  /** Fail closed if running with an agent sub-key that is revoked, expired, or has an invalid attestation. */
+  private assertAgentKeyActive(): void {
+    if (this.agentKey === null) return;
+    if (this.key.publicKeyHex !== this.agentKey.attestation.agentPubkey) {
+      throw new AgentKeyError("Loaded signing key does not match active agent sub-key attestation");
+    }
+    const nowMs = this.agentKey.now ? this.agentKey.now() : Date.now();
+    const revokedIds = this.agentKey.revocationListPath
+      ? loadRevokedAgentKeyIds(this.agentKey.revocationListPath)
+      : undefined;
+    const verified = verifyAgentAttestation(this.agentKey.attestation, {
+      expectedNetwork: this.network,
+      nowMs,
+      revokedIds,
+    });
+    if (!verified.valid) {
+      if (verified.code === "revoked") {
+        throw new AgentKeyRevokedError(this.agentKey.agentKeyId);
+      }
+      if (verified.code === "expired") {
+        throw new AgentKeyExpiredError(this.agentKey.agentKeyId, this.agentKey.attestation.expiresAt);
+      }
+      throw new AgentKeyError(`Agent sub-key attestation rejected: ${verified.reason}`);
+    }
+  }
+
+  private usageFilter(): { agentKeyId?: string } | undefined {
+    return this.agentKey ? { agentKeyId: this.agentKey.agentKeyId } : undefined;
   }
 
   /** Fetch wrapper that disables HTTP redirects and rejects any 3xx response fail-closed. */
@@ -255,7 +316,7 @@ export class KasGateAgentClient {
       headers: { Accept: "application/json" },
     });
 
-    const usage = this.ledger.getUsage24h();
+    const usage = this.ledger.getUsage24h(this.usageFilter());
     const headroom = computeSpendHeadroom(this.policy, usage.usedSompi, usage.txCount);
 
     if (response.status !== 402) {
@@ -329,6 +390,9 @@ export class KasGateAgentClient {
     const cleanHeaders = sanitizeRequestHeaders(params.headers);
     const url = buildEndpointUrl(this.gatewayUrl, slug, subpath);
 
+    // Fail closed on revoked/expired agent sub-key BEFORE making any network call or signing
+    this.assertAgentKeyActive();
+
     // Fail closed on allowlist BEFORE making any network call
     if (!isSlugAllowed(slug, this.policy)) {
       throw new PolicyError(
@@ -360,7 +424,7 @@ export class KasGateAgentClient {
       });
 
       if (probeResponse.status !== 402) {
-        const usage = this.ledger.getUsage24h();
+        const usage = this.ledger.getUsage24h(this.usageFilter());
         return {
           slug,
           url,
@@ -379,9 +443,12 @@ export class KasGateAgentClient {
         probeJson = undefined;
       }
 
+      // Re-verify agent sub-key revocation and expiry inside lock immediately before signing
+      this.assertAgentKeyActive();
+
       const challenges = parse402Challenges(probeResponse.headers, probeJson);
       const expectedCaip = NETWORK_CONFIG[this.network].caip;
-      const usageBefore = this.ledger.getUsage24h();
+      const usageBefore = this.ledger.getUsage24h(this.usageFilter());
 
       const assertPolicyAllows = (amountSompi: bigint): void => {
         const evaluation = evaluatePolicy({
@@ -406,7 +473,14 @@ export class KasGateAgentClient {
         assertPolicyAllows,
         l1Hooks: {
           reserve: (amountSompi, rail) => {
-            const entry = this.ledger.recordSpend({ slug, amountSompi, rail, reference: null });
+            const entry = this.ledger.recordSpend({
+              slug,
+              amountSompi,
+              rail,
+              reference: null,
+              agentKeyId: this.agentKey?.agentKeyId ?? null,
+              agentLabel: this.agentKey?.label ?? null,
+            });
             l1ReservationId = entry.id;
             return entry.id;
           },
@@ -429,11 +503,30 @@ export class KasGateAgentClient {
           amountSompi: settlement.totalSpentSompi,
           rail: settlement.rail,
           reference: settlement.reference ?? settlement.txid ?? null,
+          agentKeyId: this.agentKey?.agentKeyId ?? null,
+          agentLabel: this.agentKey?.label ?? null,
         }).id;
       const reservation = { id: reservationId };
       const l1Broadcast =
         settlement.rail !== "mpp-session" &&
         ((settlement.reservationId ?? l1ReservationId) !== null || settlement.txid !== null);
+
+      let provenanceHeaders: Record<string, string> = {};
+      if (this.agentKey !== null) {
+        const parsedTarget = new URL(url);
+        const nowMs = this.agentKey.now ? this.agentKey.now() : Date.now();
+        const signedProv = signAgentProvenance({
+          agentKey: this.key,
+          attestation: this.agentKey.attestation,
+          method,
+          path: `${parsedTarget.pathname}${parsedTarget.search}`,
+          timestampSec: Math.floor(nowMs / 1000),
+        });
+        provenanceHeaders = {
+          [HEADER_AGENT_SIG]: signedProv[HEADER_AGENT_SIG],
+          [HEADER_AGENT_ATTESTATION]: signedProv[HEADER_AGENT_ATTESTATION],
+        };
+      }
 
       let paidResponse: Response;
       try {
@@ -442,6 +535,7 @@ export class KasGateAgentClient {
           headers: {
             ...requestHeaders,
             ...settlement.headers,
+            ...provenanceHeaders,
           },
           ...(bodyText !== undefined && method !== "GET" ? { body: bodyText } : {}),
         });
@@ -478,7 +572,7 @@ export class KasGateAgentClient {
         });
       }
 
-      const usageAfter = this.ledger.getUsage24h();
+      const usageAfter = this.ledger.getUsage24h(this.usageFilter());
       return {
         slug,
         url,
@@ -845,10 +939,21 @@ export class KasGateAgentClient {
     };
   }
 
+  private getActiveAgentKeySummary() {
+    if (this.agentKey === null) return null;
+    const nowMs = this.agentKey.now ? this.agentKey.now() : Date.now();
+    let revoked = false;
+    if (this.agentKey.revocationListPath) {
+      revoked = loadRevokedAgentKeyIds(this.agentKey.revocationListPath).has(this.agentKey.agentKeyId);
+    }
+    return buildAgentKeyPublicSummary(this.agentKey.attestation, { revoked, nowMs });
+  }
+
   async getWalletStatus(): Promise<WalletStatusResult> {
-    const usage = this.ledger.getUsage24h();
+    const usage = this.ledger.getUsage24h(this.usageFilter());
     const headroom = computeSpendHeadroom(this.policy, usage.usedSompi, usage.txCount);
     const balanceSompi = await this.fetchOnChainBalanceSompi();
+    const agentKeySummary = this.getActiveAgentKeySummary();
 
     return {
       address: this.key.address,
@@ -870,7 +975,20 @@ export class KasGateAgentClient {
         remainingKas: headroom.dailyRemainingKas,
         txCount: headroom.txCount24h,
       },
+      mode: this.agentKey ? "agent-sub-key" : "treasury-wallet",
+      agentKey: agentKeySummary,
     };
+  }
+
+  getLedgerSummary(filter?: { agentKeyId?: string }): AgentLedgerSummaryResult {
+    return buildAgentLedgerSummary({
+      spendLedger: this.ledger,
+      earnLedger: this.earnLedger,
+      policy: this.policy,
+      mode: this.agentKey ? "agent-sub-key" : "treasury-wallet",
+      activeAgentKey: this.getActiveAgentKeySummary(),
+      filterAgentKeyId: filter?.agentKeyId,
+    });
   }
 
   private async fetchOnChainBalanceSompi(): Promise<bigint | null> {

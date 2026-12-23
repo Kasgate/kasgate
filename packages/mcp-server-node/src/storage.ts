@@ -18,12 +18,12 @@ import {
 } from "./types.js";
 import { validateGatewayUrl, validateNetworkName } from "./validation.js";
 
-const STALE_LOCK_MS = 60_000;
+const DEFAULT_STALE_LOCK_MS = 60_000;
 const LOCK_RETRY_MIN_MS = 10;
 const LOCK_RETRY_MAX_MS = 100;
-const LOCK_ACQUIRE_TIMEOUT_MS = 30_000;
+const DEFAULT_LOCK_ACQUIRE_TIMEOUT_MS = 30_000;
 
-/** In-process async mutexes keyed by canonical ledger path. */
+/** In-process async mutexes keyed by canonical file path. */
 const inProcessLocks = new Map<string, Promise<void>>();
 
 export class StorageSecurityError extends Error {
@@ -40,6 +40,14 @@ export class SpendLedgerError extends Error {
   }
 }
 
+export function expandHome(filePath: string): string {
+  if (filePath === "~") return os.homedir();
+  if (filePath.startsWith("~/") || filePath.startsWith("~\\")) {
+    return path.join(os.homedir(), filePath.slice(2));
+  }
+  return path.resolve(filePath);
+}
+
 export function defaultWalletPath(env: NodeJS.ProcessEnv = process.env): string {
   const configured = env.KASGATE_WALLET_PATH?.trim();
   if (configured) {
@@ -54,14 +62,6 @@ export function defaultLedgerPath(walletPath: string, env: NodeJS.ProcessEnv = p
     return expandHome(configured);
   }
   return path.join(path.dirname(walletPath), "spend-ledger.json");
-}
-
-function expandHome(filePath: string): string {
-  if (filePath === "~") return os.homedir();
-  if (filePath.startsWith("~/") || filePath.startsWith("~\\")) {
-    return path.join(os.homedir(), filePath.slice(2));
-  }
-  return path.resolve(filePath);
 }
 
 /** Ensure parent directory exists with owner-only 0700 permissions on POSIX. */
@@ -148,6 +148,171 @@ export function readSecureFile(filePath: string): string {
     return fs.readFileSync(fd, { encoding: "utf8" });
   } finally {
     fs.closeSync(fd);
+  }
+}
+
+/** Return true if a POSIX process with the given PID is currently alive. */
+export function isProcessAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | undefined)?.code;
+    return code === "EPERM";
+  }
+}
+
+export interface FileLockOptions {
+  staleLockMs?: number;
+  timeoutMs?: number;
+  isPidAlive?: (pid: number) => boolean;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Execute an async critical section serialized by both an in-process mutex and a cross-process
+ * lockfile (<targetPath>.lock, O_CREAT | O_EXCL, mode 0600) with PID-liveness stale-lock eviction:
+ * - A lock held by a live PID is NEVER evicted (even if older than staleLockMs).
+ * - A lock whose recorded PID is dead IS evicted.
+ * - A corrupt/unparseable lockfile is evicted only after staleLockMs.
+ */
+export async function withFileLock<T>(
+  targetPath: string,
+  fn: () => Promise<T>,
+  opts: FileLockOptions = {},
+): Promise<T> {
+  const key = path.resolve(targetPath);
+  const prev = inProcessLocks.get(key) ?? Promise.resolve();
+  let releaseInProcess!: () => void;
+  const next = new Promise<void>((resolve) => {
+    releaseInProcess = resolve;
+  });
+  const chained = prev.then(() => next);
+  inProcessLocks.set(key, chained);
+
+  await prev;
+  const lockPath = `${key}.lock`;
+  const staleLockMs = opts.staleLockMs ?? DEFAULT_STALE_LOCK_MS;
+  const timeoutMs = opts.timeoutMs ?? DEFAULT_LOCK_ACQUIRE_TIMEOUT_MS;
+  const checkPidAlive = opts.isPidAlive ?? isProcessAlive;
+
+  let acquired = false;
+  try {
+    ensureSecureDir(path.dirname(lockPath));
+    const deadline = Date.now() + timeoutMs;
+    let attempt = 0;
+
+    while (true) {
+      try {
+        const fd = fs.openSync(
+          lockPath,
+          fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_RDWR,
+          0o600,
+        );
+        try {
+          fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, createdAtMs: Date.now() }), "utf8");
+        } finally {
+          fs.closeSync(fd);
+        }
+        acquired = true;
+        break;
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException | undefined)?.code;
+        if (code !== "EEXIST") {
+          throw err;
+        }
+
+        // Inspect existing lockfile with PID liveness check before deciding whether to evict
+        let shouldEvict = false;
+        try {
+          const stat = fs.lstatSync(lockPath);
+          let lockPid: number | null = null;
+          try {
+            const raw = fs.readFileSync(lockPath, "utf8");
+            const parsed = JSON.parse(raw) as { pid?: unknown };
+            if (typeof parsed.pid === "number" && Number.isInteger(parsed.pid) && parsed.pid > 0) {
+              lockPid = parsed.pid;
+            }
+          } catch {
+            // Unparseable or mid-write lockfile; fall back to mtime age check
+          }
+
+          if (lockPid !== null) {
+            if (!checkPidAlive(lockPid)) {
+              shouldEvict = true;
+            }
+            // If lockPid IS alive, never evict it even if older than staleLockMs
+          } else if (Date.now() - stat.mtimeMs > staleLockMs) {
+            shouldEvict = true;
+          }
+        } catch {
+          // Lockfile vanished between openSync and lstatSync; retry immediately
+          continue;
+        }
+
+        if (shouldEvict) {
+          try {
+            fs.unlinkSync(lockPath);
+            continue;
+          } catch {
+            // Another process may have already unlinked it
+          }
+        }
+
+        if (Date.now() >= deadline) {
+          throw new SpendLedgerError(`Timed out waiting for file lock: ${lockPath}`);
+        }
+        attempt += 1;
+        const delay = Math.min(LOCK_RETRY_MAX_MS, LOCK_RETRY_MIN_MS * attempt);
+        await sleep(delay);
+      }
+    }
+
+    return await fn();
+  } finally {
+    if (acquired) {
+      try {
+        fs.unlinkSync(lockPath);
+      } catch {
+        // Ignore if lockfile was already removed
+      }
+    }
+    releaseInProcess();
+    if (inProcessLocks.get(key) === chained) {
+      inProcessLocks.delete(key);
+    }
+  }
+}
+
+/**
+ * Read a secure file, returning null ONLY when the path does not exist (ENOENT). Symlinks (ELOOP via
+ * O_NOFOLLOW), insecure permissions, and non regular files still throw, so dangling symlinks fail closed
+ * instead of being mistaken for a missing file by an existsSync() pre-check.
+ */
+export function readSecureFileIfExists(filePath: string): string | null {
+  try {
+    return readSecureFile(filePath);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return null;
+    throw err;
+  }
+}
+
+/**
+ * Return true when any directory entry exists at filePath, including a dangling symlink (lstat, never
+ * follows links), so a dangling symlink is never treated as an absent file.
+ */
+export function pathEntryExists(filePath: string): boolean {
+  try {
+    fs.lstatSync(filePath);
+    return true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return false;
+    throw err;
   }
 }
 
@@ -250,7 +415,9 @@ export function loadOrCreateWallet(opts: {
   policy?: Partial<WalletPolicy>;
   gatewayUrl?: string;
 }): { wallet: WalletFile; key: KaspaAgentKey; created: boolean } {
-  if (fs.existsSync(opts.walletPath)) {
+  // lstat (not existsSync) so a dangling symlink at the wallet path fails closed in loadWallet instead of
+  // being silently replaced by a freshly created wallet.
+  if (pathEntryExists(opts.walletPath)) {
     const loaded = loadWallet(opts.walletPath);
     return { ...loaded, created: false };
   }
@@ -293,113 +460,35 @@ export function updateWalletPolicy(
   return { wallet: updated, key };
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 /**
  * Persistent rolling 24-hour spend ledger with in-process mutex + cross-process lockfile,
- * atomic 0600 writes, reservation/rollback support, and fail-closed corruption handling.
+ * PID-liveness stale-lock eviction, atomic 0600 writes, reservation/rollback support,
+ * and fail-closed corruption handling.
  */
 export class SpendLedger {
   readonly filePath: string;
   readonly #now: () => number;
+  readonly #lockOptions: FileLockOptions;
 
-  constructor(filePath: string, now: () => number = () => Date.now()) {
+  constructor(
+    filePath: string,
+    now: () => number = () => Date.now(),
+    lockOptions: FileLockOptions = {},
+  ) {
     this.filePath = path.resolve(filePath);
     this.#now = now;
+    this.#lockOptions = lockOptions;
   }
 
-  /**
-   * Execute an async critical section serialized by both an in-process mutex and a cross-process
-   * lockfile (<ledgerPath>.lock, O_CREAT | O_EXCL, mode 0600) with stale-lock eviction.
-   */
   async withLock<T>(fn: () => Promise<T>): Promise<T> {
-    const key = this.filePath;
-    const prev = inProcessLocks.get(key) ?? Promise.resolve();
-    let releaseInProcess!: () => void;
-    const next = new Promise<void>((resolve) => {
-      releaseInProcess = resolve;
-    });
-    const chained = prev.then(() => next);
-    inProcessLocks.set(key, chained);
-
-    await prev;
-    const lockPath = `${this.filePath}.lock`;
-    let acquired = false;
-    try {
-      await this.acquireFileLock(lockPath);
-      acquired = true;
-      return await fn();
-    } finally {
-      if (acquired) {
-        try {
-          fs.unlinkSync(lockPath);
-        } catch {
-          // Ignore if lockfile was already removed
-        }
-      }
-      releaseInProcess();
-      if (inProcessLocks.get(key) === chained) {
-        inProcessLocks.delete(key);
-      }
-    }
-  }
-
-  private async acquireFileLock(lockPath: string): Promise<void> {
-    ensureSecureDir(path.dirname(lockPath));
-    const deadline = Date.now() + LOCK_ACQUIRE_TIMEOUT_MS;
-    let attempt = 0;
-
-    while (true) {
-      try {
-        const fd = fs.openSync(
-          lockPath,
-          fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_RDWR,
-          0o600,
-        );
-        try {
-          fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, createdAtMs: Date.now() }), "utf8");
-        } finally {
-          fs.closeSync(fd);
-        }
-        return;
-      } catch (err) {
-        const code = (err as NodeJS.ErrnoException | undefined)?.code;
-        if (code !== "EEXIST") {
-          throw err;
-        }
-        // Check for stale lockfile
-        try {
-          const stat = fs.statSync(lockPath);
-          if (Date.now() - stat.mtimeMs > STALE_LOCK_MS) {
-            try {
-              fs.unlinkSync(lockPath);
-              continue;
-            } catch {
-              // Another process may have already unlinked it
-            }
-          }
-        } catch {
-          // Lockfile vanished between openSync and statSync; retry immediately
-          continue;
-        }
-
-        if (Date.now() >= deadline) {
-          throw new SpendLedgerError(`Timed out waiting for spend ledger lock: ${lockPath}`);
-        }
-        attempt += 1;
-        const delay = Math.min(LOCK_RETRY_MAX_MS, LOCK_RETRY_MIN_MS * attempt);
-        await sleep(delay);
-      }
-    }
+    return withFileLock(this.filePath, fn, this.#lockOptions);
   }
 
   private readEntries(): SpendLedgerEntry[] {
-    if (!fs.existsSync(this.filePath)) {
+    const text = readSecureFileIfExists(this.filePath);
+    if (text === null) {
       return [];
     }
-    const text = readSecureFile(this.filePath);
     let parsed: unknown;
     try {
       parsed = JSON.parse(text);
@@ -437,6 +526,8 @@ export class SpendLedger {
         amountSompi: entry.amountSompi,
         rail: entry.rail as PaymentRail,
         reference: typeof entry.reference === "string" ? entry.reference : null,
+        ...(typeof entry.agentKeyId === "string" ? { agentKeyId: entry.agentKeyId } : {}),
+        ...(typeof entry.agentLabel === "string" ? { agentLabel: entry.agentLabel } : {}),
       });
     }
     return valid;
@@ -455,10 +546,22 @@ export class SpendLedger {
     atomicWriteSecureFile(this.filePath, JSON.stringify(nextFile, null, 2) + "\n");
   }
 
+  /** Return all stored spend ledger entries (optionally filtered by agentKeyId). */
+  listEntries(filter?: { agentKeyId?: string }): SpendLedgerEntry[] {
+    const entries = this.readEntries();
+    if (filter?.agentKeyId) {
+      return entries.filter((entry) => entry.agentKeyId === filter.agentKeyId);
+    }
+    return entries;
+  }
+
   /** Return total spend in sompi and transaction count over the rolling 24h window. */
-  getUsage24h(): { usedSompi: bigint; txCount: number } {
+  getUsage24h(filter?: { agentKeyId?: string }): { usedSompi: bigint; txCount: number } {
     const nowMs = this.#now();
-    const active = this.activeEntries(this.readEntries(), nowMs);
+    let active = this.activeEntries(this.readEntries(), nowMs);
+    if (filter?.agentKeyId) {
+      active = active.filter((entry) => entry.agentKeyId === filter.agentKeyId);
+    }
     let total = 0n;
     for (const entry of active) {
       total += parseSompiString(entry.amountSompi, "ledger amountSompi");
@@ -472,6 +575,8 @@ export class SpendLedger {
     amountSompi: bigint;
     rail: PaymentRail;
     reference?: string | null;
+    agentKeyId?: string | null;
+    agentLabel?: string | null;
   }): SpendLedgerEntry {
     if (input.amountSompi <= 0n) {
       throw new SpendLedgerError("Recorded spend amount must be positive");
@@ -485,6 +590,8 @@ export class SpendLedger {
       amountSompi: input.amountSompi.toString(),
       rail: input.rail,
       reference: input.reference ?? null,
+      ...(input.agentKeyId ? { agentKeyId: input.agentKeyId } : {}),
+      ...(input.agentLabel ? { agentLabel: input.agentLabel } : {}),
     };
     this.writeEntries([...active, entry]);
     return entry;

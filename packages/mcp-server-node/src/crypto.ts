@@ -1,8 +1,9 @@
 /** Kaspa P2PK Schnorr key management, CashAddr encoding/decoding, and signing. */
 
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { schnorr } from "@noble/curves/secp256k1.js";
 import { blake2b } from "@noble/hashes/blake2.js";
+import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, hexToBytes, utf8ToBytes } from "@noble/hashes/utils.js";
 import { NETWORK_CONFIG, type NetworkName } from "./types.js";
 
@@ -217,4 +218,81 @@ export class KaspaAgentKey {
   [Symbol.for("nodejs.util.inspect.custom")](): string {
     return `KaspaAgentKey(address=${this.address}, network=${this.network})`;
   }
+}
+
+
+const HEX64_RE = /^[0-9a-f]{64}$/;
+const HEX128_RE = /^[0-9a-f]{128}$/;
+
+/** RFC 8785 (JCS) canonical JSON serialization with deterministic UTF-16 key ordering. */
+export function canonicalJson(value: unknown): string {
+  if (value === null || typeof value === "boolean" || typeof value === "string") {
+    return JSON.stringify(value);
+  }
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) {
+      throw new Error("Canonical JSON does not allow non-finite numbers");
+    }
+    return JSON.stringify(Object.is(value, -0) ? 0 : value);
+  }
+  if (typeof value === "bigint") {
+    return value.toString();
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalJson(item)).join(",")}]`;
+  }
+  if (typeof value === "object") {
+    const rec = value as Record<string, unknown>;
+    const keys = Object.keys(rec)
+      .filter((k) => rec[k] !== undefined)
+      .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    const pairs = keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(rec[k])}`);
+    return `{${pairs.join(",")}}`;
+  }
+  throw new Error(`Unsupported value type in canonical JSON: ${typeof value}`);
+}
+
+/** Standard BIP-340 tagged hash: SHA256(SHA256(tag) || SHA256(tag) || message). */
+export function bip340TaggedHash(tag: string, message: Uint8Array): Uint8Array {
+  const tagHash = sha256(utf8ToBytes(tag));
+  const combined = new Uint8Array(tagHash.length * 2 + message.length);
+  combined.set(tagHash, 0);
+  combined.set(tagHash, tagHash.length);
+  combined.set(message, tagHash.length * 2);
+  return sha256(combined);
+}
+
+/** Verify a 64-byte lowercase hex BIP-340 Schnorr signature against a 32-byte x-only pubkey and 32-byte digest. */
+export function verifyBip340Schnorr(
+  digest32: Uint8Array,
+  publicKeyHex: string,
+  signatureHex: string,
+): boolean {
+  if (digest32.length !== 32) return false;
+  if (!HEX64_RE.test(publicKeyHex) || !HEX128_RE.test(signatureHex)) return false;
+  try {
+    return schnorr.verify(hexToBytes(signatureHex), digest32, hexToBytes(publicKeyHex));
+  } catch {
+    return false;
+  }
+}
+
+/** Compute lowercase hex SHA-256 of UTF-8 text or raw bytes. */
+export function sha256Hex(data: string | Uint8Array): string {
+  const hash = createHash("sha256");
+  if (typeof data === "string") {
+    hash.update(data, "utf8");
+  } else {
+    hash.update(data);
+  }
+  return hash.digest("hex");
+}
+
+/** Constant-time comparison of two lowercase hex strings of equal length. */
+export function timingSafeHexEqual(a: string, b: string): boolean {
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  const bufA = Buffer.from(a.toLowerCase(), "utf8");
+  const bufB = Buffer.from(b.toLowerCase(), "utf8");
+  if (bufA.length !== bufB.length) return false;
+  return timingSafeEqual(bufA, bufB);
 }

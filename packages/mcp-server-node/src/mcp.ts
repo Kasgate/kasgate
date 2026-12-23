@@ -1,4 +1,4 @@
-/** Stdio JSON-RPC 2.0 MCP server exposing exactly 4 safe KasGate Agent Wallet tools. */
+/** Stdio JSON-RPC 2.0 MCP server exposing 5 safe read/pay KasGate Agent Wallet tools. */
 
 import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
@@ -32,7 +32,7 @@ export interface McpToolDefinition {
 }
 
 /**
- * Strictly limited to 4 read/pay tools.
+ * Strictly limited to 5 read/pay tools.
  * Prompt-injection guardrail: no tool exists to raise caps, clear the spend ledger,
  * modify the seller allowlist, or export the wallet private key.
  */
@@ -121,6 +121,21 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
     inputSchema: {
       type: "object",
       properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "agent_ledger_summary",
+    description:
+      "Return a read-only summary of verified earned receipts, spend totals, net KAS balance, and active agent sub-key scope. Never mutates policy or exposes private keys.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        agentKeyId: {
+          type: "string",
+          description: "Optional agent key ID to filter earn and spend totals.",
+        },
+      },
       additionalProperties: false,
     },
   },
@@ -266,6 +281,14 @@ export class McpStdioServer {
 
         case "wallet_status":
           data = await this.#client.getWalletStatus();
+          break;
+
+        case "agent_ledger_summary":
+          data = this.#client.getLedgerSummary({
+            ...(typeof args.agentKeyId === "string" && args.agentKeyId.trim() !== ""
+              ? { agentKeyId: args.agentKeyId.trim() }
+              : {}),
+          });
           break;
 
         default:

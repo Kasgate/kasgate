@@ -14,6 +14,8 @@ const FORBIDDEN_REQUEST_HEADERS: ReadonlySet<string> = new Set([
   "x-k402-payment",
   "x-kasgate-prepaid",
   "x-kasgate-credit",
+  "x-kasgate-agent-sig",
+  "x-kasgate-agent-attestation",
   "host",
   "content-length",
   "transfer-encoding",
@@ -182,4 +184,49 @@ export function redactSecrets(text: string, secrets: readonly string[]): string 
     out = out.replace(new RegExp(escaped, "gi"), "[REDACTED]");
   }
   return out;
+}
+
+const AGENT_KEY_ID_RE = /^[a-z0-9][a-z0-9_-]{1,62}$/;
+const TAG_RE = /^[a-z0-9][a-z0-9._:-]{0,63}$/;
+
+export function validateAgentKeyId(id: unknown): string {
+  if (typeof id !== "string") {
+    throw new ValidationError("agentKeyId must be a string");
+  }
+  const trimmed = id.trim();
+  if (!AGENT_KEY_ID_RE.test(trimmed)) {
+    throw new ValidationError(
+      "Invalid agent key id: must match ^[a-z0-9][a-z0-9_-]{1,62}$ with no slashes or path traversal",
+    );
+  }
+  return trimmed;
+}
+
+export function validateTagList(tags: unknown): string[] {
+  if (tags === undefined || tags === null) {
+    return [];
+  }
+  const rawList =
+    typeof tags === "string"
+      ? tags
+          .split(",")
+          .map((t) => t.trim().toLowerCase())
+          .filter(Boolean)
+      : Array.isArray(tags)
+        ? tags.map((t) => {
+            if (typeof t !== "string") throw new ValidationError("tags must be strings");
+            return t.trim().toLowerCase();
+          }).filter(Boolean)
+        : null;
+  if (rawList === null) {
+    throw new ValidationError("tags must be a comma-separated string or array of strings");
+  }
+  const unique = new Set<string>();
+  for (const tag of rawList) {
+    if (!TAG_RE.test(tag)) {
+      throw new ValidationError(`Invalid tag ${JSON.stringify(tag)}: must match ^[a-z0-9][a-z0-9._:-]{0,63}$`);
+    }
+    unique.add(tag);
+  }
+  return [...unique].sort();
 }

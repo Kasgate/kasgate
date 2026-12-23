@@ -1,6 +1,6 @@
 # Agent Keys & Earn/Spend Hooks (Post-Mainnet Roadmap)
 
-- **Status:** Post-Mainnet Roadmap Specification *(after Mainnet Beta; not live on testnet yet)*
+- **Status:** Phase 1 and Phase 2 Implemented in `@kasgate/mcp-server` (`packages/mcp-server-node`) *(scoped revocable agent sub keys, BIP 340 `X-KasGate-Agent-Sig` provenance, receipt bound earn hooks, and unified earn/spend ledger export; covenant vault binding remains post mainnet)*
 - **Base Commit:** `4781d4e` (`main`)
 - **Author:** KasGate Engineering
 - **Scope:** Scoped, revocable agent sub-keys in `kasgate-mcp` and the buyer SDKs, followed by receipt-bound earn hooks that let agents and workers get paid for the services they provide across KasRelay and KasGate Pay
