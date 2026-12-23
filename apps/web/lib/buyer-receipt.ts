@@ -1,0 +1,725 @@
+import { GATEWAY_PUBLIC_URL, IS_TESTNET, KASPA_NETWORK } from "./config";
+import { payOrderSignedReceiptHref } from "./dashboard-ux";
+import { sessionSignedReceiptHref, type PaySessionV2 } from "./pay-links";
+import type { PayOrder } from "./pay-ops";
+
+export const PAY_SESSION_ID_RE = /^pay_[0-9a-f]{32}$/;
+const HEX_64_RE = /^[0-9a-f]{64}$/;
+const EVM_TX_RE = /^0x[0-9a-f]{64}$/;
+const SOLANA_TX_RE = /^[1-9A-HJ-NP-Za-km-z]{32,100}$/;
+
+export const ALLOWED_EXPLORER_HOSTS: ReadonlySet<string> = new Set([
+  "explorer.kaspa.org",
+  "explorer-tn10.kaspa.org",
+  "tn10.kaspa.stream",
+  "kaspa.stream",
+  "basescan.org",
+  "sepolia.basescan.org",
+  "bscscan.com",
+  "testnet.bscscan.com",
+  "solscan.io",
+  "explorer.solana.com",
+]);
+
+export interface BuyerReceiptLineItem {
+  name: string;
+  quantity: number;
+  unit_price_usd: string;
+  total_usd: string;
+  sku: string | null;
+}
+
+export interface BuyerReceiptKaspaTx {
+  txid: string;
+  explorer_url: string | null;
+}
+
+export interface BuyerReceiptPayoutTx {
+  asset: string;
+  chain: string;
+  tx_hash: string;
+  explorer_url: string | null;
+  status: string;
+}
+
+export interface BuyerReceiptSignedProof {
+  signed: boolean;
+  receipt_id: string | null;
+  key_id: string | null;
+  signature: string | null;
+  keys_url: string | null;
+  receipt_url: string | null;
+  proof: Record<string, unknown> | null;
+}
+
+export interface BuyerTaxReceipt {
+  session_id: string;
+  order_id: string | null;
+  invoice_id: string | null;
+  receipt_id: string | null;
+  network: string;
+  status: string;
+  merchant_name: string;
+  created_at: string | null;
+  settled_at: string | null;
+  rate_locked_at: string | null;
+  amount_usd: string | null;
+  kas_amount: string | null;
+  gross_sompi: string | number | null;
+  kas_usd_rate: string | null;
+  platform_fee_kas: string | null;
+  platform_fee_usd: string | null;
+  net_settlement_kas: string | null;
+  net_settlement_usd: string | null;
+  settlement_asset: string;
+  settlement_chain: string | null;
+  rail: string | null;
+  line_items: BuyerReceiptLineItem[];
+  kaspa_input_tx: BuyerReceiptKaspaTx | null;
+  payout_tx: BuyerReceiptPayoutTx | null;
+  signed_receipt: BuyerReceiptSignedProof;
+}
+
+/**
+ * Public UI copy constants for the Unified Order Audit and Tax Receipt surfaces.
+ * Kept strictly free of em dashes, en dashes, prose hyphens, partner names, and version tags.
+ */
+export const BUYER_RECEIPT_COPY = {
+  cardTitle: "Unified Order Audit & Tax Receipt",
+  cardSubtitle: "One click tax receipt download and on chain audit trail. No sign up required.",
+  downloadCsv: "Download Tax CSV",
+  downloadingCsv: "Downloading CSV...",
+  printOrSavePdf: "Print or Save PDF",
+  openReceiptLink: "Open receipt link",
+  taxCsvShort: "Tax CSV",
+  orderIdLabel: "Order ID",
+  sessionIdLabel: "Session ID",
+  receiptIdLabel: "Receipt ID",
+  merchantLabel: "Merchant",
+  settledAtLabel: "Settled (UTC)",
+  networkLabel: "Network",
+  totalPaidUsdLabel: "Total paid (USD)",
+  paidKasLabel: "Paid amount (KAS)",
+  lockedRateLabel: "Locked USD rate",
+  netSettlementLabel: "Net settlement",
+  platformFeeLabel: "Platform fee",
+  lineItemsHeading: "Tax line items",
+  itemCol: "Item",
+  qtyCol: "Qty",
+  unitUsdCol: "Unit USD",
+  totalUsdCol: "Total USD",
+  kaspaInputHeading: "Kaspa input transaction",
+  payoutHeading: "Stablecoin payout transaction",
+  directKasLabel: "Direct Kaspa settlement",
+  directKasNote: "Settled directly to the merchant Kaspa address with no stablecoin conversion.",
+  viewKaspaExplorer: "View on Kaspa Explorer",
+  signedReceiptHeading: "Signed receipt verification",
+  verifiedBadge: "Signed",
+  pendingBadge: "Pending",
+  keyIdLabel: "Key ID",
+  signatureLabel: "Signature",
+  publicKeysLink: "Public keys",
+  signedReceiptJsonLink: "Signed receipt JSON",
+  notAvailable: "Not available",
+  receiptNotFoundTitle: "Receipt not found",
+  receiptNotFoundBody: "Tax receipts are issued once a payment is confirmed and settled. Check the receipt link with the merchant if your payment is still confirming.",
+  loadingReceipt: "Loading tax receipt...",
+  retryLoad: "Try again",
+  backToHome: "Return to KasGate",
+} as const;
+
+export function isValidPaySessionId(value: unknown): value is string {
+  return typeof value === "string" && PAY_SESSION_ID_RE.test(value);
+}
+
+/**
+ * Validates an external blockchain explorer URL against a strict HTTPS host allowlist.
+ * Rejects javascript:, data:, http:, credentials, and unknown origins.
+ */
+export function safeExplorerUrl(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "https:") return null;
+  if (parsed.username || parsed.password) return null;
+  if (!ALLOWED_EXPLORER_HOSTS.has(parsed.hostname.toLowerCase())) return null;
+  return parsed.toString();
+}
+
+/**
+ * Resolves a public gateway path (e.g. /.well-known/kasgate-keys.json or /v1/receipts/<txid>)
+ * or an https:// URL on the same gateway origin. Rejects javascript:, data:, and foreign origins.
+ */
+export function safeGatewayPublicUrl(value: unknown, gatewayBase: string = GATEWAY_PUBLIC_URL): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const base = gatewayBase.replace(/\/+$/, "");
+  if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
+    if (/[\u0000-\u001f\u007f]/.test(trimmed)) return null;
+    return base ? base + trimmed : trimmed;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+  if (parsed.username || parsed.password) return null;
+  if (base) {
+    try {
+      const baseUrl = new URL(base);
+      if (parsed.origin.toLowerCase() !== baseUrl.origin.toLowerCase()) return null;
+    } catch {
+      return null;
+    }
+  }
+  return parsed.toString();
+}
+
+export function isTestnetNetwork(network: string | null | undefined): boolean {
+  if (!network) return IS_TESTNET;
+  return network.toLowerCase().includes("testnet");
+}
+
+export function formatReceiptNetwork(network: string | null | undefined): string {
+  return isTestnetNetwork(network) ? "Kaspa Testnet 10" : "Kaspa Mainnet";
+}
+
+export function buildKaspaExplorerUrl(txid: string | null | undefined, network?: string | null): string | null {
+  if (typeof txid !== "string") return null;
+  const clean = txid.trim().toLowerCase();
+  if (!HEX_64_RE.test(clean)) return null;
+  const base = isTestnetNetwork(network) ? "https://tn10.kaspa.stream/txs/" : "https://explorer.kaspa.org/txs/";
+  return safeExplorerUrl(base + encodeURIComponent(clean));
+}
+
+export function buildPayoutExplorerUrl(
+  txHash: string | null | undefined,
+  chain: string | null | undefined,
+  network?: string | null,
+): string | null {
+  if (typeof txHash !== "string" || typeof chain !== "string") return null;
+  const rawHash = txHash.trim();
+  const c = chain.trim().toLowerCase();
+  if (!rawHash || !c) return null;
+  const testnet = isTestnetNetwork(network);
+
+  if (c === "base" || c.includes("base")) {
+    const normalized = rawHash.startsWith("0x") || rawHash.startsWith("0X") ? "0x" + rawHash.slice(2).toLowerCase() : "0x" + rawHash.toLowerCase();
+    if (!EVM_TX_RE.test(normalized)) return null;
+    const base = testnet ? "https://sepolia.basescan.org/tx/" : "https://basescan.org/tx/";
+    return safeExplorerUrl(base + encodeURIComponent(normalized));
+  }
+  if (c === "bnb" || c === "bsc" || c.includes("bnb") || c.includes("bsc")) {
+    const normalized = rawHash.startsWith("0x") || rawHash.startsWith("0X") ? "0x" + rawHash.slice(2).toLowerCase() : "0x" + rawHash.toLowerCase();
+    if (!EVM_TX_RE.test(normalized)) return null;
+    const base = testnet ? "https://testnet.bscscan.com/tx/" : "https://bscscan.com/tx/";
+    return safeExplorerUrl(base + encodeURIComponent(normalized));
+  }
+  if (c === "solana" || c.includes("sol")) {
+    if (!SOLANA_TX_RE.test(rawHash)) return null;
+    return safeExplorerUrl("https://solscan.io/tx/" + encodeURIComponent(rawHash));
+  }
+  return null;
+}
+
+export function payoutExplorerLabel(chain: string | null | undefined): string {
+  const c = (chain ?? "").trim().toLowerCase();
+  if (c.includes("base")) return "View on BaseScan";
+  if (c.includes("bnb") || c.includes("bsc")) return "View on BscScan";
+  if (c.includes("sol")) return "View on Solscan";
+  return "View payout explorer";
+}
+
+export function formatChainDisplayName(chain: string | null | undefined): string {
+  const c = (chain ?? "").trim().toLowerCase();
+  if (c === "base") return "Base";
+  if (c === "bnb" || c === "bsc") return "BNB Smart Chain";
+  if (c === "solana") return "Solana";
+  if (c === "kaspa") return "Kaspa";
+  return chain?.trim() || "Kaspa";
+}
+
+export function formatUtcTimestamp(iso: string | null | undefined): string {
+  if (!iso || typeof iso !== "string") return BUYER_RECEIPT_COPY.notAvailable;
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return BUYER_RECEIPT_COPY.notAvailable;
+  const formatted = new Intl.DateTimeFormat("en-US", {
+    timeZone: "UTC",
+    year: "numeric",
+    month: "short",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  }).format(new Date(ms));
+  return formatted + " UTC";
+}
+
+export function formatUsdAmount(value: string | number | null | undefined): string {
+  if (value === null || value === undefined || value === "") return BUYER_RECEIPT_COPY.notAvailable;
+  const n = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(n)) return BUYER_RECEIPT_COPY.notAvailable;
+  return "$" + n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+export function formatKasAmount(value: string | number | null | undefined): string {
+  if (value === null || value === undefined || value === "") return BUYER_RECEIPT_COPY.notAvailable;
+  const n = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(n)) return BUYER_RECEIPT_COPY.notAvailable;
+  return n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 6 }) + " KAS";
+}
+
+export function formatLockedRate(rate: string | number | null | undefined): string {
+  if (rate === null || rate === undefined || rate === "") return BUYER_RECEIPT_COPY.notAvailable;
+  const n = typeof rate === "number" ? rate : Number(rate);
+  if (!Number.isFinite(n) || n <= 0) return BUYER_RECEIPT_COPY.notAvailable;
+  return "1 KAS = $" + n.toFixed(4);
+}
+
+function asNonEmptyString(value: unknown): string | null {
+  if (typeof value === "string") {
+    const t = value.trim();
+    return t.length > 0 ? t : null;
+  }
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  return null;
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+export function normalizeLineItems(raw: unknown, fallbackName?: string | null, fallbackUsd?: string | null): BuyerReceiptLineItem[] {
+  const out: BuyerReceiptLineItem[] = [];
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      const rec = asRecord(item);
+      if (!rec) continue;
+      const name = asNonEmptyString(rec.name) ?? asNonEmptyString(rec.title) ?? "Order item";
+      const qtyRaw = typeof rec.quantity === "number" ? rec.quantity : Number(rec.quantity ?? 1);
+      const quantity = Number.isFinite(qtyRaw) && qtyRaw > 0 ? Math.round(qtyRaw) : 1;
+      const unitUsd =
+        asNonEmptyString(rec.unit_price_usd) ??
+        asNonEmptyString(rec.unit_amount_usd) ??
+        asNonEmptyString(rec.price_usd) ??
+        "0.00";
+      const totalUsd =
+        asNonEmptyString(rec.total_usd) ??
+        asNonEmptyString(rec.line_total_usd) ??
+        (Number.isFinite(Number(unitUsd)) ? (Number(unitUsd) * quantity).toFixed(2) : "0.00");
+      const sku = asNonEmptyString(rec.sku);
+      out.push({ name, quantity, unit_price_usd: unitUsd, total_usd: totalUsd, sku });
+    }
+  }
+  if (out.length === 0 && fallbackUsd && Number.isFinite(Number(fallbackUsd))) {
+    const fixed = Number(fallbackUsd).toFixed(2);
+    out.push({
+      name: asNonEmptyString(fallbackName) ?? "Payment",
+      quantity: 1,
+      unit_price_usd: fixed,
+      total_usd: fixed,
+      sku: null,
+    });
+  }
+  return out;
+}
+
+export function normalizeBuyerTaxReceipt(raw: unknown, gatewayBase: string = GATEWAY_PUBLIC_URL): BuyerTaxReceipt | null {
+  const rec = asRecord(raw);
+  if (!rec) return null;
+  const sessionId = asNonEmptyString(rec.session_id);
+  if (!sessionId || !isValidPaySessionId(sessionId)) return null;
+
+  const network = asNonEmptyString(rec.network) ?? KASPA_NETWORK;
+  const amountUsd = asNonEmptyString(rec.amount_usd);
+  const merchantName = asNonEmptyString(rec.merchant_name) ?? "KasGate Merchant";
+  const settlementAsset = (asNonEmptyString(rec.settlement_asset) ?? "KAS").toUpperCase();
+  const settlementChain = asNonEmptyString(rec.settlement_chain);
+
+  const kaspaTxRec = asRecord(rec.kaspa_input_tx);
+  const kaspaTxid = asNonEmptyString(kaspaTxRec?.txid);
+  const kaspaInputTx: BuyerReceiptKaspaTx | null = kaspaTxid
+    ? {
+        txid: kaspaTxid,
+        explorer_url: safeExplorerUrl(kaspaTxRec?.explorer_url) ?? buildKaspaExplorerUrl(kaspaTxid, network),
+      }
+    : null;
+
+  const payoutRec = asRecord(rec.payout_tx);
+  const payoutHash = asNonEmptyString(payoutRec?.tx_hash);
+  const payoutChain = asNonEmptyString(payoutRec?.chain) ?? settlementChain ?? "";
+  const payoutTx: BuyerReceiptPayoutTx | null = payoutHash
+    ? {
+        asset: (asNonEmptyString(payoutRec?.asset) ?? settlementAsset).toUpperCase(),
+        chain: payoutChain,
+        tx_hash: payoutHash,
+        explorer_url: safeExplorerUrl(payoutRec?.explorer_url) ?? buildPayoutExplorerUrl(payoutHash, payoutChain, network),
+        status: asNonEmptyString(payoutRec?.status) ?? "settled",
+      }
+    : null;
+
+  const signedRec = asRecord(rec.signed_receipt);
+  const proof = asRecord(signedRec?.proof);
+  const signed = Boolean(signedRec?.signed) || Boolean(proof && Object.keys(proof).length > 0);
+  const keysUrl =
+    safeGatewayPublicUrl(signedRec?.keys_url, gatewayBase) ??
+    safeGatewayPublicUrl("/.well-known/kasgate-keys.json", gatewayBase);
+  const receiptUrl = signed ? safeGatewayPublicUrl(signedRec?.receipt_url, gatewayBase) : null;
+
+  return {
+    session_id: sessionId,
+    order_id: asNonEmptyString(rec.order_id),
+    invoice_id: asNonEmptyString(rec.invoice_id),
+    receipt_id: asNonEmptyString(rec.receipt_id) ?? asNonEmptyString(signedRec?.receipt_id),
+    network,
+    status: asNonEmptyString(rec.status) ?? "settled",
+    merchant_name: merchantName,
+    created_at: asNonEmptyString(rec.created_at),
+    settled_at: asNonEmptyString(rec.settled_at),
+    rate_locked_at: asNonEmptyString(rec.rate_locked_at),
+    amount_usd: amountUsd,
+    kas_amount: asNonEmptyString(rec.kas_amount),
+    gross_sompi:
+      typeof rec.gross_sompi === "number" || typeof rec.gross_sompi === "string" ? rec.gross_sompi : null,
+    kas_usd_rate: asNonEmptyString(rec.kas_usd_rate),
+    platform_fee_kas: asNonEmptyString(rec.platform_fee_kas),
+    platform_fee_usd: asNonEmptyString(rec.platform_fee_usd),
+    net_settlement_kas: asNonEmptyString(rec.net_settlement_kas),
+    net_settlement_usd: asNonEmptyString(rec.net_settlement_usd),
+    settlement_asset: settlementAsset,
+    settlement_chain: settlementChain,
+    rail: asNonEmptyString(rec.rail),
+    line_items: normalizeLineItems(rec.line_items, merchantName, amountUsd),
+    kaspa_input_tx: kaspaInputTx,
+    payout_tx: payoutTx,
+    signed_receipt: {
+      signed,
+      receipt_id: asNonEmptyString(signedRec?.receipt_id) ?? asNonEmptyString(rec.receipt_id),
+      key_id: asNonEmptyString(signedRec?.key_id) ?? asNonEmptyString(proof?.key_id),
+      signature: asNonEmptyString(signedRec?.signature) ?? asNonEmptyString(proof?.signature),
+      keys_url: keysUrl,
+      receipt_url: receiptUrl,
+      proof,
+    },
+  };
+}
+
+/** Builds a BuyerTaxReceipt fallback from a confirmed PaySessionV2 on hosted checkout. */
+export function fromPaySession(
+  session: PaySessionV2,
+  link?: {
+    merchant_display_name?: string | null;
+    title?: string | null;
+    settlement_asset?: string | null;
+    settlement_chain?: string | null;
+  } | null,
+  gatewayBase: string = GATEWAY_PUBLIC_URL,
+): BuyerTaxReceipt {
+  const rec = session as unknown as Record<string, unknown>;
+  const network = asNonEmptyString(rec.network) ?? KASPA_NETWORK;
+  const amountUsd = asNonEmptyString(session.amount_usd);
+  const kasAmount = asNonEmptyString(session.kas_amount);
+  const txid = asNonEmptyString(session.txid ?? session.kas_tx_id);
+  const settlementAsset = (
+    asNonEmptyString(rec.settlement_asset) ??
+    asNonEmptyString(link?.settlement_asset) ??
+    "KAS"
+  ).toUpperCase();
+  const settlementChain =
+    asNonEmptyString(rec.settlement_chain) ??
+    asNonEmptyString(link?.settlement_chain) ??
+    (settlementAsset === "KAS" ? "kaspa" : null);
+
+  const payoutHash = asNonEmptyString(rec.settlement_tx_hash) ?? asNonEmptyString(session.stablecoin_settlement?.payout_tx_hash);
+  const payoutTx: BuyerReceiptPayoutTx | null = payoutHash
+    ? {
+        asset: settlementAsset,
+        chain: settlementChain ?? "",
+        tx_hash: payoutHash,
+        explorer_url: buildPayoutExplorerUrl(payoutHash, settlementChain, network),
+        status: asNonEmptyString(session.stablecoin_settlement?.status) ?? "settled",
+      }
+    : null;
+
+  const signedPath = sessionSignedReceiptHref(session);
+  const proof = asRecord(session.receipt);
+  const signed = Boolean(signedPath) || Boolean(proof && Object.keys(proof).length > 0);
+
+  return {
+    session_id: session.session_id,
+    order_id: asNonEmptyString(rec.order_id),
+    invoice_id: asNonEmptyString(rec.invoice_id),
+    receipt_id: asNonEmptyString(rec.receipt_id),
+    network,
+    status: asNonEmptyString(session.status) ?? "settled",
+    merchant_name: asNonEmptyString(link?.merchant_display_name) ?? asNonEmptyString(rec.merchant_name) ?? "KasGate Merchant",
+    created_at: asNonEmptyString(rec.created_at),
+    settled_at: asNonEmptyString(rec.settled_at) ?? asNonEmptyString(rec.confirmed_at),
+    rate_locked_at: asNonEmptyString(rec.rate_locked_at),
+    amount_usd: amountUsd,
+    kas_amount: kasAmount,
+    gross_sompi: asNonEmptyString(session.required_sompi) ?? asNonEmptyString(rec.gross_sompi),
+    kas_usd_rate: asNonEmptyString(session.kas_usd_rate ?? session.rate_usd_per_kas),
+    platform_fee_kas: asNonEmptyString(rec.platform_fee_kas),
+    platform_fee_usd: asNonEmptyString(rec.platform_fee_usd),
+    net_settlement_kas: asNonEmptyString(rec.net_settlement_kas),
+    net_settlement_usd: asNonEmptyString(rec.net_settlement_usd),
+    settlement_asset: settlementAsset,
+    settlement_chain: settlementChain,
+    rail: asNonEmptyString(rec.rail),
+    line_items: normalizeLineItems(rec.line_items, link?.title ?? asNonEmptyString(rec.item_name), amountUsd),
+    kaspa_input_tx: txid ? { txid, explorer_url: buildKaspaExplorerUrl(txid, network) } : null,
+    payout_tx: payoutTx,
+    signed_receipt: {
+      signed,
+      receipt_id: asNonEmptyString(rec.receipt_id),
+      key_id: asNonEmptyString(proof?.key_id),
+      signature: asNonEmptyString(proof?.signature),
+      keys_url: safeGatewayPublicUrl("/.well-known/kasgate-keys.json", gatewayBase),
+      receipt_url: signedPath ? safeGatewayPublicUrl(signedPath, gatewayBase) : null,
+      proof,
+    },
+  };
+}
+
+/** Builds a BuyerTaxReceipt from a merchant dashboard PayOrder (strictly gating signed receipt on receipt_proof). */
+export function fromPayOrder(
+  order: PayOrder,
+  merchantName: string = "KasGate Merchant",
+  gatewayBase: string = GATEWAY_PUBLIC_URL,
+): BuyerTaxReceipt {
+  const network = asNonEmptyString((order as Record<string, unknown>).network) ?? KASPA_NETWORK;
+  const amountUsd = asNonEmptyString(order.amount_usd);
+  const settlementAsset = (asNonEmptyString(order.settlement_asset) ?? "KAS").toUpperCase();
+  const settlementChain = asNonEmptyString(order.settlement_chain);
+  const txid = asNonEmptyString(order.kas_tx_id);
+  const payoutHash = asNonEmptyString(order.settlement_tx_hash);
+
+  const signedPath = payOrderSignedReceiptHref(order);
+  const proof = asRecord((order as { receipt_proof?: unknown }).receipt_proof);
+  const signed = Boolean(signedPath) || Boolean(proof && Object.keys(proof).length > 0);
+
+  return {
+    session_id: order.session_id,
+    order_id: asNonEmptyString(order.order_id),
+    invoice_id: asNonEmptyString(order.invoice_id),
+    receipt_id: asNonEmptyString(order.receipt_id),
+    network,
+    status: asNonEmptyString(order.reconciliation_status) ?? asNonEmptyString(order.status) ?? "settled",
+    merchant_name: asNonEmptyString((order as Record<string, unknown>).merchant_name) ?? merchantName,
+    created_at: asNonEmptyString(order.created_at),
+    settled_at: asNonEmptyString(order.settled_at),
+    rate_locked_at: asNonEmptyString((order as Record<string, unknown>).rate_locked_at),
+    amount_usd: amountUsd,
+    kas_amount: asNonEmptyString(order.kas_amount),
+    gross_sompi: order.gross_sompi ?? null,
+    kas_usd_rate: asNonEmptyString(order.kas_usd_rate),
+    platform_fee_kas: asNonEmptyString(order.platform_fee_kas),
+    platform_fee_usd: asNonEmptyString((order as Record<string, unknown>).platform_fee_usd),
+    net_settlement_kas: asNonEmptyString(order.net_settlement_kas),
+    net_settlement_usd: asNonEmptyString((order as Record<string, unknown>).net_settlement_usd),
+    settlement_asset: settlementAsset,
+    settlement_chain: settlementChain,
+    rail: asNonEmptyString((order as Record<string, unknown>).rail),
+    line_items: normalizeLineItems(order.line_items, order.item_name ?? null, amountUsd),
+    kaspa_input_tx: txid ? { txid, explorer_url: buildKaspaExplorerUrl(txid, network) } : null,
+    payout_tx: payoutHash
+      ? {
+          asset: settlementAsset,
+          chain: settlementChain ?? "",
+          tx_hash: payoutHash,
+          explorer_url: buildPayoutExplorerUrl(payoutHash, settlementChain, network),
+          status: String(order.reconciliation_status || "settled"),
+        }
+      : null,
+    signed_receipt: {
+      signed,
+      receipt_id: asNonEmptyString(order.receipt_id),
+      key_id: asNonEmptyString(proof?.key_id),
+      signature: asNonEmptyString(proof?.signature),
+      keys_url: safeGatewayPublicUrl("/.well-known/kasgate-keys.json", gatewayBase),
+      receipt_url: signedPath ? safeGatewayPublicUrl(signedPath, gatewayBase) : null,
+      proof,
+    },
+  };
+}
+
+export function isOrderSettled(order: PayOrder | null | undefined): boolean {
+  if (!order) return false;
+  const recon = String(order.reconciliation_status ?? "").toLowerCase();
+  const st = String(order.status ?? "").toLowerCase();
+  return (
+    recon === "kas_confirmed" ||
+    recon === "stablecoin_settled" ||
+    recon === "reconciled" ||
+    st === "settled" ||
+    st === "confirmed"
+  );
+}
+
+/**
+ * RFC 4180 CSV cell encoder with spreadsheet formula injection neutralization.
+ * Prefixes values starting with =, +, -, @, tab, or CR with a single quote.
+ */
+export function escapeCsvCell(value: unknown): string {
+  if (value === null || value === undefined) return "";
+  let str = String(value);
+  if (/^[=+\-@\t\r]/.test(str)) {
+    str = "'" + str;
+  }
+  if (/[",\n\r]/.test(str)) {
+    return '"' + str.replace(/"/g, '""') + '"';
+  }
+  return str;
+}
+
+const RECEIPT_CSV_HEADERS = [
+  "session_id",
+  "order_id",
+  "invoice_id",
+  "receipt_id",
+  "network",
+  "status",
+  "merchant_name",
+  "created_at",
+  "settled_at",
+  "rate_locked_at",
+  "amount_usd",
+  "kas_amount",
+  "gross_sompi",
+  "kas_usd_rate",
+  "platform_fee_kas",
+  "platform_fee_usd",
+  "net_settlement_kas",
+  "net_settlement_usd",
+  "settlement_asset",
+  "settlement_chain",
+  "rail",
+  "line_item_name",
+  "line_item_sku",
+  "line_item_quantity",
+  "line_item_unit_price_usd",
+  "line_item_total_usd",
+  "kaspa_input_txid",
+  "kaspa_explorer_url",
+  "payout_asset",
+  "payout_chain",
+  "payout_tx_hash",
+  "payout_explorer_url",
+  "payout_status",
+  "signed_receipt_verified",
+  "signed_receipt_key_id",
+  "signed_receipt_keys_url",
+  "signed_receipt_url",
+] as const;
+
+/** Builds an RFC 4180 formula-safe CSV fallback for demo/offline tax receipt downloads. */
+export function buildBuyerTaxReceiptCsv(receipt: BuyerTaxReceipt): string {
+  const items: BuyerReceiptLineItem[] =
+    receipt.line_items.length > 0
+      ? receipt.line_items
+      : [
+          {
+            name: receipt.merchant_name,
+            quantity: 1,
+            unit_price_usd: receipt.amount_usd ?? "0.00",
+            total_usd: receipt.amount_usd ?? "0.00",
+            sku: null,
+          },
+        ];
+
+  const rows: string[] = [RECEIPT_CSV_HEADERS.join(",")];
+  for (const item of items) {
+    const cells: unknown[] = [
+      receipt.session_id,
+      receipt.order_id ?? "",
+      receipt.invoice_id ?? "",
+      receipt.receipt_id ?? "",
+      receipt.network,
+      receipt.status,
+      receipt.merchant_name,
+      receipt.created_at ?? "",
+      receipt.settled_at ?? "",
+      receipt.rate_locked_at ?? "",
+      receipt.amount_usd ?? "",
+      receipt.kas_amount ?? "",
+      receipt.gross_sompi ?? "",
+      receipt.kas_usd_rate ?? "",
+      receipt.platform_fee_kas ?? "",
+      receipt.platform_fee_usd ?? "",
+      receipt.net_settlement_kas ?? "",
+      receipt.net_settlement_usd ?? "",
+      receipt.settlement_asset,
+      receipt.settlement_chain ?? "",
+      receipt.rail ?? "",
+      item.name,
+      item.sku ?? "",
+      item.quantity,
+      item.unit_price_usd,
+      item.total_usd,
+      receipt.kaspa_input_tx?.txid ?? "",
+      receipt.kaspa_input_tx?.explorer_url ?? "",
+      receipt.payout_tx?.asset ?? "",
+      receipt.payout_tx?.chain ?? "",
+      receipt.payout_tx?.tx_hash ?? "",
+      receipt.payout_tx?.explorer_url ?? "",
+      receipt.payout_tx?.status ?? "",
+      receipt.signed_receipt.signed ? "true" : "false",
+      receipt.signed_receipt.key_id ?? "",
+      receipt.signed_receipt.keys_url ?? "",
+      receipt.signed_receipt.receipt_url ?? "",
+    ];
+    rows.push(cells.map(escapeCsvCell).join(","));
+  }
+  return rows.join("\r\n") + "\r\n";
+}
+
+export function receiptCsvFilename(sessionId: string): string {
+  const safe = isValidPaySessionId(sessionId) ? sessionId : "receipt";
+  return "kasgate-tax-receipt-" + safe + ".csv";
+}
+
+/** Triggers a browser CSV download from /api/pay/receipts/{sessionId}/csv with formula-safe client fallback. */
+export async function downloadBuyerTaxReceiptCsv(receipt: BuyerTaxReceipt): Promise<void> {
+  const filename = receiptCsvFilename(receipt.session_id);
+  let csvText: string | null = null;
+  if (isValidPaySessionId(receipt.session_id)) {
+    try {
+      const response = await fetch("/api/pay/receipts/" + encodeURIComponent(receipt.session_id) + "/csv", {
+        cache: "no-store",
+        headers: { Accept: "text/csv" },
+      });
+      if (response.ok) {
+        const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
+        const text = await response.text();
+        if (text.trim().length > 0 && (contentType.includes("text/csv") || contentType.includes("text/plain") || !text.trim().startsWith("{"))) {
+          csvText = text;
+        }
+      }
+    } catch {
+      csvText = null;
+    }
+  }
+  const finalCsv = csvText ?? buildBuyerTaxReceiptCsv(receipt);
+  const blob = new Blob([finalCsv], { type: "text/csv;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}

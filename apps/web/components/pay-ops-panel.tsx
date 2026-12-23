@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronDown, ChevronLeft, ChevronRight, Download, ExternalLink, FileCheck2, RotateCcw, Search, ShieldCheck, Undo2, X } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, Download, ExternalLink, FileCheck2, Printer, RotateCcw, Search, ShieldCheck, Undo2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { buildItemizedReceipt, isValidOrderRef, kaspaPayPrefix, rawItemizedReceipt } from "@/lib/kasgate-pay";
 import { GATEWAY_PUBLIC_URL, IS_TESTNET, NETWORK_LABEL } from "@/lib/config";
@@ -26,6 +26,16 @@ import {
 } from "@/lib/pay-ops";
 import { formatDateTime, formatUsd, shortHash } from "@/lib/format";
 import { isValidRange, type DateRange } from "@/lib/range";
+import {
+  buildPayoutExplorerUrl,
+  BUYER_RECEIPT_COPY,
+  downloadBuyerTaxReceiptCsv,
+  fromPayOrder,
+  isOrderSettled,
+  isValidPaySessionId,
+  payoutExplorerLabel,
+} from "@/lib/buyer-receipt";
+import { BuyerTaxReceipt } from "./buyer-tax-receipt";
 import { CopyButton } from "./copy-button";
 import { ItemizedReceipt, itemizedReceiptJson } from "./itemized-receipt";
 import { QrCode } from "./qr-code";
@@ -695,6 +705,9 @@ export function PayOpsPanel({ reloadKey, onUnauthorized }: { reloadKey: number; 
                 const receipt = open ? receiptFor(detail) : null;
                 const signedReceiptPath = payOrderSignedReceiptHref(detail);
                 const explorerUrl = kaspaTxExplorerUrl(order.kas_tx_id);
+                const payoutExplorerUrl = buildPayoutExplorerUrl(detail.settlement_tx_hash, detail.settlement_chain);
+                const settled = isOrderSettled(detail);
+                const unifiedReceipt = settled ? fromPayOrder(detail) : null;
                 return [
                   <tr key={order.session_id} className="border-b border-zinc-900 align-top" data-testid="pay-order-row" data-session={order.session_id}>
                     <td className="px-3 py-3">
@@ -743,6 +756,41 @@ export function PayOpsPanel({ reloadKey, onUnauthorized }: { reloadKey: number; 
                             Kaspa Explorer
                           </a>
                         ) : null}
+                        {payoutExplorerUrl ? (
+                          <a
+                            href={payoutExplorerUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="btn-secondary px-2.5 py-1.5 text-xs"
+                            data-testid="row-payout-explorer"
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" aria-hidden />
+                            {payoutExplorerLabel(detail.settlement_chain)}
+                          </a>
+                        ) : null}
+                        {unifiedReceipt && isValidPaySessionId(order.session_id) ? (
+                          <>
+                            <button
+                              type="button"
+                              className="btn-secondary px-2.5 py-1.5 text-xs"
+                              onClick={() => void downloadBuyerTaxReceiptCsv(unifiedReceipt)}
+                              data-testid="row-tax-csv"
+                            >
+                              <Download className="h-3.5 w-3.5" aria-hidden />
+                              {BUYER_RECEIPT_COPY.taxCsvShort}
+                            </button>
+                            <a
+                              href={"/pay/receipt/" + encodeURIComponent(order.session_id) + "?print=1"}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="btn-secondary px-2.5 py-1.5 text-xs"
+                              data-testid="row-print-pdf"
+                            >
+                              <Printer className="h-3.5 w-3.5" aria-hidden />
+                              {BUYER_RECEIPT_COPY.printOrSavePdf}
+                            </a>
+                          </>
+                        ) : null}
                         <button type="button" className="btn-secondary px-2.5 py-1.5 text-xs" aria-expanded={open} onClick={() => void toggle(order)} data-testid="toggle-receipt">
                           <ChevronDown className={"h-3.5 w-3.5 transition " + (open ? "rotate-180" : "")} aria-hidden />
                           Details
@@ -759,6 +807,9 @@ export function PayOpsPanel({ reloadKey, onUnauthorized }: { reloadKey: number; 
                   open ? (
                     <tr key={order.session_id + "-detail"} className="border-b border-zinc-900">
                       <td colSpan={6} className="space-y-3 px-3 pb-4">
+                        {unifiedReceipt ? (
+                          <BuyerTaxReceipt receipt={unifiedReceipt} compact testId="order-unified-audit" />
+                        ) : null}
                         {receipt ? (
                           <ItemizedReceipt receipt={receipt} raw={rawItemizedReceipt(detail)} title="Itemized cryptographic receipt" testId="order-receipt" />
                         ) : (
