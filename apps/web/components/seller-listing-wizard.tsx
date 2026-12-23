@@ -199,7 +199,7 @@ export function SellerListingWizard({ initialSignedIn }: { initialSignedIn: bool
           <div className="min-w-0">
             <p className="text-sm font-medium text-zinc-100">Sign in to publish your API</p>
             <p className="mt-1 text-sm text-zinc-400">
-              Use a 6 digit email code, a passkey, or your Kaspa wallet. You can fill in every step first and sign in right before you publish.
+              Use a 6 digit email code, a passkey, or your Kaspa wallet. Sign in before filling out your listing, and you will return here automatically.
             </p>
           </div>
           <div className="flex shrink-0 flex-wrap gap-2">

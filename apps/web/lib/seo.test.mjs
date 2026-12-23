@@ -544,3 +544,68 @@ test("Round 1 QA: /docs/mcp uses bare network names, network aware init command,
   assert.ok(readSrc("lib/seller-listing.ts").includes("Sign in to publish your listing and return here automatically."));
   assert.ok(!readSrc("lib/seller-listing.ts").includes("still be here"));
 });
+
+// ---- Agent sub keys roadmap guide (/docs/agent-keys) and /sell signed out banner -------------------------------
+
+test("/docs/agent-keys is a public route in the mainnet sitemap and in llms.txt on both networks", () => {
+  assert.ok(PUBLIC_ROUTES.includes("/docs/agent-keys"), "PUBLIC_ROUTES missing /docs/agent-keys");
+  assert.ok(existsSync(join(root, "app/docs/agent-keys/page.tsx")), "page exists");
+  assert.ok(sitemapEntries(false).map((e) => e.url).includes("https://kasgate.app/docs/agent-keys"), "sitemap missing /docs/agent-keys");
+  assert.deepEqual(sitemapEntries(true), [], "testnet sitemap stays empty");
+  for (const [label, txt, site] of [
+    ["mainnet", llmsTxt(false), "https://kasgate.app"],
+    ["testnet", llmsTxt(true), "https://testnet.kasgate.app"],
+  ]) {
+    assert.ok(txt.includes("- " + site + "/docs/agent-keys: "), label + " llms.txt missing /docs/agent-keys");
+    const line = txt.split("\n").find((l) => l.startsWith("- " + site + "/docs/agent-keys: "));
+    assert.match(line, /Roadmap/, label + " llms.txt marks agent keys as roadmap");
+    assert.doesNotMatch(line, /[\u2014\u2013]/);
+    assert.doesNotMatch(line.replace(/^- /, "").replace(/\/docs\/agent-keys/g, ""), /-/, label + " llms.txt agent keys line has a hyphen");
+    assert.doesNotMatch(line, PARTNER_NAMES);
+  }
+});
+
+test("/docs/agent-keys: planned CLI, agent key MCP config, provenance, earn hooks and ledger export, dash free", async () => {
+  const ak = await import("./agent-keys-docs.ts");
+  const page = readSrc("app/docs/agent-keys/page.tsx");
+  const lib = readSrc("lib/agent-keys-docs.ts");
+  const all = page + lib;
+  for (const s of ["--max-per-payment", "--daily-cap", "--expires-in", "--allowed-slugs", "kasgate-mcp agent-key revoke <id>", "kasgate-mcp agent-key list", "kasgate-mcp serve --agent-key <id>", "KASGATE_AGENT_KEY_ID", "KASGATE_NETWORK", "X-KasGate-Agent-Sig", "kasgate-receipt-v1", "response_sha256", "ledger export", "BIP 340", "treasury", "cannot raise its own caps", "owner treasury private key", "Roadmap preview", "not available yet"]) {
+    assert.ok(all.includes(s), "/docs/agent-keys missing: " + s);
+  }
+  assert.equal(
+    ak.agentKeyCreateCommand("testnet"),
+    "kasgate-mcp agent-key create --label research-bot --max-per-payment 1 --daily-cap 10 --expires-in 7d --allowed-slugs weather,kaspa-network --network testnet-10",
+  );
+  assert.ok(ak.agentKeyCreateCommand("mainnet").endsWith("--network mainnet"));
+  assert.equal(ak.LEDGER_EXPORT_COMMANDS, "kasgate-mcp ledger export --format csv\nkasgate-mcp ledger export --format json");
+  for (const [net, id] of [["testnet", "testnet-10"], ["mainnet", "mainnet"]]) {
+    const cfg = JSON.parse(ak.agentKeyMcpConfig(net));
+    assert.equal(cfg.mcpServers.kasgate.env.KASGATE_NETWORK, id);
+    assert.ok(cfg.mcpServers.kasgate.env.KASGATE_AGENT_KEY_ID);
+  }
+  assert.doesNotMatch(all, /kaspa:testnet-10|kaspa:mainnet/, "bare network names only");
+  assert.ok(page.includes('path: "/docs/agent-keys"'));
+  assert.doesNotMatch(all, PARTNER_NAMES);
+  assert.doesNotMatch(all, INTERNAL_REFS);
+  assert.doesNotMatch(all, /\d+(\.\d+)?\s?%|ref_id/, "no commission percentages");
+  assert.doesNotMatch(page, /[\u2014\u2013]/, "no em or en dashes");
+  assertCleanProse(jsxProse(page), "/docs/agent-keys");
+  assertCleanProse([...page.matchAll(/description:\s*\n?\s*"([^"]*)"/g)].map((m) => m[1]), "/docs/agent-keys metadata");
+});
+
+test("/docs and /docs/mcp link to /docs/agent-keys", () => {
+  assert.ok(readSrc("app/docs/page.tsx").includes('href: "/docs/agent-keys"'), "/docs lists /docs/agent-keys");
+  const mcp = readSrc("app/docs/mcp/page.tsx");
+  assert.ok(mcp.includes('href="/docs/agent-keys"'), "/docs/mcp links /docs/agent-keys");
+  const i = mcp.indexOf("Coming next: scoped agent sub keys");
+  assert.ok(i > 0);
+  assertCleanProse(jsxProse(mcp.slice(i, mcp.indexOf("border-t border-zinc-800", i))), "/docs/mcp agent keys link");
+});
+
+test("/sell signed out banner asks visitors to sign in before filling out the listing", () => {
+  const wizard = readSrc("components/seller-listing-wizard.tsx");
+  assert.ok(wizard.includes("Sign in before filling out your listing, and you will return here automatically."));
+  assert.ok(!wizard.includes("fill in every step first"));
+  assert.ok(!wizard.includes("sign in right before you publish"));
+});
