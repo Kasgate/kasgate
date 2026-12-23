@@ -728,6 +728,44 @@ export default function KasGatePayDocsPage() {
         </li>
       </ul>
 
+      <h2 id="supported-wallets" className="mt-12 text-xl font-semibold text-zinc-50">
+        Supported wallets
+      </h2>
+      <p className="mt-2 text-sm text-zinc-400">
+        KasGate Pay works across browser wallets, web wallets, mobile wallets, hardware wallets, and headless autonomous
+        agents. Every browser adapter verifies the connected Kaspa network before signing or broadcasting, and every
+        local QR code is rendered directly in the browser with zero external QR services.
+      </p>
+      <div className="mt-4 grid gap-3 sm:grid-cols-2">
+        <div className="min-w-0 rounded-xl border border-zinc-800 bg-zinc-950/60 p-4">
+          <h3 className="text-sm font-semibold text-zinc-100">Browser and web wallets</h3>
+          <p className="mt-1 text-xs leading-relaxed text-zinc-400">
+            Connect directly with <strong className="text-zinc-200">KasWare</strong>,{" "}
+            <strong className="text-zinc-200">Kastle</strong>, or <strong className="text-zinc-200">KaspaCom</strong>{" "}
+            through the unified wallet selector. KasGate checks that the wallet matches the active network before any
+            signature or transfer prompt.
+          </p>
+        </div>
+        <div className="min-w-0 rounded-xl border border-zinc-800 bg-zinc-950/60 p-4">
+          <h3 className="text-sm font-semibold text-zinc-100">Mobile and hardware wallets via universal QR</h3>
+          <p className="mt-1 text-xs leading-relaxed text-zinc-400">
+            Scan a local <code className="font-mono text-zinc-300">kaspa:</code> QR code or copy exact address and
+            amount details from <strong className="text-zinc-200">Kaspium</strong>,{" "}
+            <strong className="text-zinc-200">Tangem</strong>, <strong className="text-zinc-200">Ledger</strong>{" "}
+            (KasVault), <strong className="text-zinc-200">OneKey</strong>, or{" "}
+            <strong className="text-zinc-200">Kaspa NG</strong>. Atomic two output stablecoin checkouts disable single
+            output QR codes and show both outputs with a transaction ID fallback.
+          </p>
+        </div>
+      </div>
+      <p className="mt-3 text-xs text-zinc-400">
+        Autonomous AI agents can sign payments headlessly through the Python and JavaScript SDKs or the{" "}
+        <Link href="/docs/mcp" className="text-kas-400 hover:underline">
+          KasGate MCP server
+        </Link>
+        .
+      </p>
+
       <h2 className="mt-12 text-xl font-semibold text-zinc-50">How the money moves (non-custodial)</h2>
       <ul className="mt-3 list-disc space-y-2 pl-5 text-sm text-zinc-400">
         <li>

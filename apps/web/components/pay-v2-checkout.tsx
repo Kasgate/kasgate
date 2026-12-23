@@ -1,6 +1,6 @@
 "use client";
 
-import { AlertTriangle, CheckCircle2, Clock, ExternalLink, RefreshCw, ShieldCheck, Smartphone, Wallet } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Clock, ExternalLink, RefreshCw, ShieldCheck, Wallet } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { IS_TESTNET, KASPA_NETWORK } from "@/lib/config";
 import { isKaspaPayAddress } from "@/lib/kasgate-pay";
@@ -46,7 +46,10 @@ import { CopyButton } from "./copy-button";
 import { KasGateMark } from "./kasgate-mark";
 import { KaspaLogo } from "./kaspa-logo";
 import { PoweredByKaspa } from "./powered-by-kaspa";
+import { getWalletAdapter, type WalletId } from "@/lib/wallets";
+import { KaspaQrCard } from "./kaspa-qr-card";
 import { QrCode } from "./qr-code";
+import { WalletConnectorModal } from "./wallet-connector-modal";
 import { ErrorBanner, Spinner } from "./ui";
 
 const STEP_ORDER: readonly { key: "ready_to_pay" | "payment_detected" | "confirmed"; label: string }[] = [
@@ -147,6 +150,12 @@ export function PayLinkCheckout({ slug, buyKasEnabled = false }: { slug: string;
 
   const [walletNotice, setWalletNotice] = useState<string | null>(null);
   const [walletBusy, setWalletBusy] = useState<WalletTargetId | null>(null);
+  const [walletModalOpen, setWalletModalOpen] = useState(false);
+  const [modalWalletBusy, setModalWalletBusy] = useState<WalletId | null>(null);
+  const [modalWalletError, setModalWalletError] = useState<string | null>(null);
+  const [txidBusy, setTxidBusy] = useState(false);
+  const [txidStatus, setTxidStatus] = useState<string | null>(null);
+  const [txidError, setTxidError] = useState<string | null>(null);
   const [injected, setInjected] = useState<{ kasware: boolean; kastle: boolean }>({ kasware: false, kastle: false });
   const [nowMs, setNowMs] = useState(() => Date.now());
   const quoteEpoch = useRef(0);
@@ -494,6 +503,85 @@ export function PayLinkCheckout({ slug, buyKasEnabled = false }: { slug: string;
 
   const rateNumeric = Number(session?.kas_usd_rate ?? session?.rate_usd_per_kas ?? "");
   const rateSuffix = Number.isFinite(rateNumeric) && rateNumeric > 0 ? " · 1 KAS = $" + rateNumeric.toFixed(4) : "";
+
+  async function handleSubmitTxid(submittedTxid: string) {
+    if (!session?.session_id) return;
+    setTxidBusy(true);
+    setTxidError(null);
+    setTxidStatus(null);
+    try {
+      const res = await fetch("/api/pay/sessions/" + encodeURIComponent(session.session_id) + "/confirm", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ txid: submittedTxid }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        const msg =
+          data && typeof data === "object" && typeof (data as { error?: unknown }).error === "string"
+            ? (data as { error: string }).error
+            : "Could not verify that transaction ID yet. Wait a moment and try again.";
+        setTxidError(msg);
+        return;
+      }
+      if (data && typeof data === "object" && typeof (data as { session_id?: unknown }).session_id === "string") {
+        setSession((prev) => mergeSession(prev, data as PaySessionV2));
+      }
+      setTxidStatus("Transaction ID submitted. Checking confirmation on Kaspa now…");
+    } catch {
+      setTxidError("Network error while checking that transaction ID. Try again in a moment.");
+    } finally {
+      setTxidBusy(false);
+    }
+  }
+
+  async function handleModalWalletSelect(walletId: WalletId) {
+    if (walletId === "qr") {
+      setWalletModalOpen(false);
+      setWalletNotice("Scan the local QR code or copy the payment details below.");
+      return;
+    }
+    setModalWalletBusy(walletId);
+    setModalWalletError(null);
+    try {
+      const adapter = getWalletAdapter(walletId);
+      if (stableOutputs.length >= 2) {
+        const out1 = stableOutputs[0];
+        const out2 = stableOutputs[1];
+        const s1 = parseSompiSafe(out1?.amount_sompi);
+        const s2 = parseSompiSafe(out2?.amount_sompi);
+        if (!out1 || !out2 || s1 === null || s2 === null || !adapter.sendAtomicTwoOutput) {
+          throw new Error(
+            "Copy both outputs below and send them in one Kaspa transaction, then paste your transaction ID.",
+          );
+        }
+        const { txid } = await adapter.sendAtomicTwoOutput(
+          [
+            { address: out1.address, sompi: s1 },
+            { address: out2.address, sompi: s2 },
+          ],
+          { expectedGatewayNetwork: KASPA_NETWORK },
+        );
+        setWalletModalOpen(false);
+        setWalletNotice("Payment sent! Confirming on Kaspa now…");
+        await handleSubmitTxid(txid);
+        return;
+      }
+      if (!depositAddress || activeSompi === null) {
+        throw new Error("Payment details are not ready yet.");
+      }
+      const { txid } = await adapter.sendKaspa(depositAddress, activeSompi, {
+        expectedGatewayNetwork: KASPA_NETWORK,
+      });
+      setWalletModalOpen(false);
+      setWalletNotice("Payment sent! Confirming on Kaspa now…");
+      await handleSubmitTxid(txid);
+    } catch (err) {
+      setModalWalletError(err instanceof Error ? err.message : "Wallet payment could not be completed.");
+    } finally {
+      setModalWalletBusy(null);
+    }
+  }
 
   async function handleWalletTap(walletId: WalletTargetId) {
     if (!kaspaUri || !depositAddress || activeSompi === null) return;
@@ -866,27 +954,65 @@ export function PayLinkCheckout({ slug, buyKasEnabled = false }: { slug: string;
                 </div>
               ) : null}
 
-              {(displayState === "ready_to_pay" || displayState === "underpaid") && stableOutputs.length > 0 ? (
+              {(displayState === "ready_to_pay" || displayState === "underpaid") && stableOutputs.length >= 2 ? (
+                <div className="space-y-3" data-testid="stablecoin-outputs">
+                  {(() => {
+                    const out1 = stableOutputs.find((o) => o.role === "swap_deposit") ?? stableOutputs[0];
+                    const out2 = stableOutputs.find((o) => o.role === "protocol_fee") ?? stableOutputs[1];
+                    const s1 = parseSompiSafe(out1?.amount_sompi);
+                    const s2 = parseSompiSafe(out2?.amount_sompi);
+                    if (!out1 || !out2 || s1 === null || s2 === null) return null;
+                    return (
+                      <KaspaQrCard
+                        mode="atomic-two-output"
+                        swapInputSompi={s1}
+                        swapDepositAddress={out1.address}
+                        protocolFeeSompi={s2}
+                        treasuryAddress={out2.address}
+                        settlementAsset={link.settlement_asset}
+                        network={KASPA_NETWORK}
+                        countdownLabel={secondsLeft !== null ? formatCountdown(secondsLeft) : null}
+                        onSubmitTxid={handleSubmitTxid}
+                        txidBusy={txidBusy}
+                        txidStatus={txidStatus}
+                        txidError={txidError}
+                        testId="atomic-two-output-card"
+                      />
+                    );
+                  })()}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setModalWalletError(null);
+                        setWalletModalOpen(true);
+                      }}
+                      className="btn-secondary w-full justify-center text-sm"
+                      data-testid="open-wallet-modal-btn"
+                    >
+                      <Wallet className="h-4 w-4" aria-hidden />
+                      Choose wallet (KasWare, Kastle, KaspaCom)
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+
+              {(displayState === "ready_to_pay" || displayState === "underpaid") && stableOutputs.length === 1 ? (
                 <div className="space-y-3 rounded-xl border border-zinc-800 bg-zinc-950/60 p-4" data-testid="stablecoin-outputs">
                   <div>
-                    <h2 className="text-sm font-semibold text-zinc-100">
-                      {stableOutputs.length > 1 ? "Send these two Kaspa payments together" : "Send this Kaspa payment"}
-                    </h2>
+                    <h2 className="text-sm font-semibold text-zinc-100">Send this Kaspa payment</h2>
                     <p className="mt-1 text-xs text-zinc-400">
-                      {stableOutputs.length > 1
-                        ? "Pay both amounts in one wallet transaction. Output 1 is the " + link.settlement_asset + " conversion deposit. Output 2 is the KasGate service fee."
-                        : "Output 1 is the " + link.settlement_asset + " conversion deposit."}
+                      Output 1 is the {link.settlement_asset} conversion deposit.
                     </p>
                   </div>
                   <ol className="space-y-3">
                     {stableOutputs.map((output, index) => {
                       const amount = parseSompiSafe(output.amount_sompi);
                       const kas = amount !== null ? sompiToKasDecimal(amount) : null;
-                      const label = output.role === "protocol_fee" ? "KasGate service fee" : "Conversion deposit";
                       return (
                         <li key={output.role + output.address} className="rounded-lg border border-zinc-800 bg-zinc-900/60 p-3" data-testid={"stablecoin-output-" + (index + 1)}>
                           <p className="text-xs font-medium uppercase tracking-wider text-teal-300">
-                            Output {index + 1}: {label}
+                            Output {index + 1}: Conversion deposit
                           </p>
                           <p className="mt-2 break-all font-mono text-xs text-zinc-200" data-testid={"stablecoin-output-" + (index + 1) + "-address"}>
                             {output.address}
@@ -905,37 +1031,49 @@ export function PayLinkCheckout({ slug, buyKasEnabled = false }: { slug: string;
                 </div>
               ) : null}
 
-              {(displayState === "ready_to_pay" || displayState === "underpaid") && kaspaUri && stableOutputs.length <= 1 ? (
+              {(displayState === "ready_to_pay" || displayState === "underpaid") && kaspaUri && activeSompi !== null && stableOutputs.length <= 1 ? (
                 <div className="space-y-4">
-                  <div className="flex flex-col items-center gap-3 rounded-xl border border-zinc-800 bg-zinc-950/60 p-4">
-                    <div className="rounded-xl bg-white p-3 shadow-sm">
+                  <KaspaQrCard
+                    mode="single"
+                    address={depositAddress}
+                    amountSompi={activeSompi}
+                    network={KASPA_NETWORK}
+                    uri={kaspaUri}
+                    countdownLabel={secondsLeft !== null ? formatCountdown(secondsLeft) : null}
+                    onSubmitTxid={handleSubmitTxid}
+                    txidBusy={txidBusy}
+                    txidStatus={txidStatus}
+                    txidError={txidError}
+                    qrNode={
                       <QrCode
                         value={kaspaUri}
                         size={208}
                         label={"Kaspa payment QR code for " + fiatDisplay}
                         testId="kaspa-uri-qr"
                       />
-                    </div>
-                    <p className="text-center text-xs text-zinc-400">
-                      Scan with your Kaspa wallet or tap a wallet below to pre-fill the exact amount.
-                    </p>
-                    <div className="flex flex-wrap justify-center gap-2">
-                      <a href={kaspaUri} className="btn-primary text-sm" data-testid="open-kaspa-uri">
-                        <Smartphone className="h-4 w-4" aria-hidden />
-                        Open in Kaspa wallet
-                      </a>
-                      <CopyButton value={depositAddress} label="Copy address" />
-                      {activeKasText ? <CopyButton value={activeKasText} label="Copy KAS amount" /> : null}
-                    </div>
-                  </div>
+                    }
+                  />
 
                   <div className="space-y-2.5">
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <h2 className="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wider text-zinc-400">
                         <Wallet className="h-3.5 w-3.5 text-teal-400" aria-hidden />
                         Pay with your wallet
                       </h2>
-                      <CopyButton value={kaspaUri} label="Copy payment link" className="text-xs" />
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setModalWalletError(null);
+                            setWalletModalOpen(true);
+                          }}
+                          className="btn-secondary px-2.5 py-1 text-xs"
+                          data-testid="open-wallet-modal-btn"
+                        >
+                          Choose wallet
+                        </button>
+                        <CopyButton value={kaspaUri} label="Copy payment link" className="text-xs" />
+                      </div>
                     </div>
                     <div className="grid grid-cols-2 gap-2 sm:grid-cols-3" data-testid="wallet-targets-grid">
                       {WALLET_TARGETS.map((wallet) => {
@@ -949,7 +1087,7 @@ export function PayLinkCheckout({ slug, buyKasEnabled = false }: { slug: string;
                             onClick={() => void handleWalletTap(wallet.id)}
                             disabled={walletBusy !== null}
                             data-testid={"wallet-btn-" + wallet.id}
-                            className="flex min-h-[54px] flex-col items-start justify-center rounded-xl border border-zinc-800 bg-zinc-950/80 px-3 py-2 text-left transition hover:border-teal-500/60 hover:bg-zinc-900 disabled:opacity-50"
+                            className="flex min-h-[54px] min-w-0 flex-col items-start justify-center rounded-xl border border-zinc-800 bg-zinc-950/80 px-3 py-2 text-left transition hover:border-teal-500/60 hover:bg-zinc-900 disabled:opacity-50"
                           >
                             <span className="flex w-full items-center justify-between gap-1 text-sm font-medium text-zinc-100">
                               <span className="truncate">{wallet.name}</span>
@@ -973,6 +1111,16 @@ export function PayLinkCheckout({ slug, buyKasEnabled = false }: { slug: string;
                   </div>
                 </div>
               ) : null}
+
+              <WalletConnectorModal
+                open={walletModalOpen}
+                onClose={() => setWalletModalOpen(false)}
+                onSelect={(id) => void handleModalWalletSelect(id)}
+                mode="pay"
+                busyId={modalWalletBusy}
+                error={modalWalletError}
+                hideQrOption={stableOutputs.length >= 2}
+              />
 
               {onrampEligible && onrampWidgetUrl && onrampProbedFor.current === session?.session_id && isSafeHttpsUrl(onrampWidgetUrl) ? (
                 <div
