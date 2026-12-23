@@ -27,7 +27,7 @@ const GUIDES: { href: string; title: string; body: string }[] = [
   { href: "/docs/zk-receipts", title: "ZK receipts", body: "A research trial that commits a batch of receipts to one Merkle root; the proof is verified in a local dry run, not broadcast." },
   { href: "/docs/gatekeeper", title: "GateKeeper", body: "Paid Kaspa L1 intelligence endpoints, autonomous smart router, public canary health feed, spend caps and MCP tools." },
   { href: "/docs/mcp", title: "MCP server and agent wallet", body: "Connect Claude Desktop, Cursor, or ChatGPT to paid KasGate APIs with one command, and keep AI agent spending safe with per payment caps, a 24 hour daily cap, and an approved seller allowlist." },
-  { href: "/docs/agent-keys", title: "Agent sub keys and earn and spend hooks (roadmap)", body: "Planned scoped agent sub keys that are separate from the owner treasury wallet, with per call and 24 hour limits, expiry, a seller allowlist, instant revocation, provenance signatures, and receipt bound earn hooks with a per agent accounting export." },
+  { href: "/docs/agent-keys", title: "Agent sub keys and earn and spend hooks", body: "Scoped, revocable agent sub keys that are separate from the owner treasury wallet, with per call and 24 hour limits, expiry, a seller allowlist, instant revocation, provenance signatures, and receipt bound earn hooks with a per agent accounting export." },
   { href: "/docs/mpp", title: "Machine Payments Protocol", body: "Pay GateKeeper calls with the standard Payment authentication scheme (method kaspa): read the 402 challenge, retry with a Payment credential, and verify the signed receipt. Works alongside x402 and k402." },
 ];
 

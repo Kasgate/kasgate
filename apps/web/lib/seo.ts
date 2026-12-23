@@ -157,7 +157,7 @@ const DOC_PAGES: readonly (readonly [string, string])[] = [
   ["/docs/gatekeeper", "GateKeeper developer guide (HTTP 402, spend caps, MCP setup)"],
   ["/docs/mpp", "Machine Payments Protocol (method=\"kaspa\") on GateKeeper: WWW-Authenticate: Payment, Authorization: Payment, Payment-Receipt"],
   ["/docs/mcp", "MCP server and KasGate Agent Wallet: one command setup for Claude Desktop, Cursor and ChatGPT, with per payment and 24 hour spend caps"],
-  ["/docs/agent-keys", "Roadmap for scoped agent sub keys: per call and 24 hour limits, expiry, seller allowlist, instant revocation, provenance, and receipt bound earn hooks"],
+  ["/docs/agent-keys", "Scoped, revocable agent sub keys in the KasGate MCP server: per call and 24 hour limits, expiry, seller allowlist, instant revocation, provenance, and receipt bound earn hooks"],
   ["/docs/any-language", "Calling paid endpoints from any language over HTTP 402, plus OpenAPI 3.1"],
   ["/docs/channels", "Payment channels"],
   ["/docs/metered-pricing", "Metered pricing"],

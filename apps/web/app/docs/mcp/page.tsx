@@ -119,9 +119,9 @@ export default function McpDocsPage() {
         in 3 steps with no code, and agents using this MCP server can discover and pay for it.
       </p>
 
-      <h2 className="mt-10 text-xl font-medium text-zinc-100">Coming next: scoped agent sub keys</h2>
+      <h2 className="mt-10 text-xl font-medium text-zinc-100">Scoped agent sub keys</h2>
       <p className="mt-3 text-sm text-zinc-400">
-        The roadmap adds agent sub keys that are separate from your treasury wallet, with their own limits, expiry, and instant revocation. Read the{" "}
+        Give each AI agent its own sub key, separate from your treasury wallet, with its own limits, expiry, and instant revocation. Read the{" "}
         <Link href="/docs/agent-keys" className="text-kas-400 hover:underline">
           agent sub keys guide
         </Link>
@@ -130,7 +130,7 @@ export default function McpDocsPage() {
 
       <p className="mt-10 flex flex-wrap gap-4 border-t border-zinc-800 pt-4 text-sm text-zinc-500">
         <Link href="/docs/agent-keys" className="text-kas-400 hover:underline">
-          Agent sub keys roadmap
+          Agent sub keys
         </Link>
         <Link href="/directory" className="text-kas-400 hover:underline">
           API directory
