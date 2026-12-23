@@ -1,0 +1,918 @@
+/** KasGate HTTP 402 / MPP Agent Wallet client with real L1 & Prepaid execution and fail-closed policy enforcement. */
+
+import { createHash } from "node:crypto";
+import { scriptPublicKeyForAddress, type KaspaAgentKey } from "./crypto.js";
+import {
+  feerateFromEstimate,
+  minFeerateSompiPerGram,
+  parseRestUtxos,
+  planKaspaPaymentTx,
+  signPlannedKaspaTx,
+  type KaspaPaymentOutput,
+} from "./kaspa-tx.js";
+import {
+  computeSpendHeadroom,
+  evaluatePolicy,
+  isSlugAllowed,
+  PolicyError,
+  type ParsedPolicy,
+} from "./policy.js";
+import {
+  buildMppAuthorizationHeader,
+  buildX402SignatureHeader,
+  parse402Challenges,
+  parsePaymentReceipt,
+  ProtocolError,
+} from "./protocol.js";
+import { parseSompiString, sompiToKas } from "./sompi.js";
+import type { SpendLedger } from "./storage.js";
+import {
+  NETWORK_CONFIG,
+  type DirectoryEntry,
+  type HttpMethod,
+  type NetworkName,
+  type PaidCallResult,
+  type Parsed402Challenges,
+  type PaymentRail,
+  type QuoteResult,
+  type WalletStatusResult,
+} from "./types.js";
+import {
+  buildEndpointUrl,
+  sanitizeRequestHeaders,
+  validateGatewayUrl,
+  validateHttpMethod,
+  validateSlug,
+  validateSubpath,
+} from "./validation.js";
+
+export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
+
+export class PaymentRejectedError extends Error {
+  readonly status: number;
+  readonly body: unknown;
+  constructor(status: number, body: unknown, message?: string) {
+    super(message ?? `Payment rejected by gateway with HTTP ${status}`);
+    this.name = "PaymentRejectedError";
+    this.status = status;
+    this.body = body;
+  }
+}
+
+export interface PaymentSettlementInput {
+  slug: string;
+  url: string;
+  method: HttpMethod;
+  bodyText: string | undefined;
+  challenges: Parsed402Challenges;
+  selectedRail: PaymentRail;
+  key: KaspaAgentKey;
+}
+
+/** Ledger hooks handed to settlement so an L1 spend is persisted before the transaction is broadcast. */
+export interface L1ReservationHooks {
+  /** Persist the L1 spend reservation (called after the pre-sign cap check, before broadcast). */
+  reserve: (amountSompi: bigint, rail: PaymentRail) => string;
+  /** Release the reservation only if building or broadcasting failed before a txid was broadcast. */
+  releaseOnBroadcastFailure: () => void;
+}
+
+export interface PaymentSettlementHeaders {
+  rail: PaymentRail;
+  headers: Record<string, string>;
+  txid?: string | null;
+  reference?: string | null;
+  /** Ledger reservation id when the spend was already reserved before broadcast (L1 rails). */
+  reservationId?: string | null;
+  /** Exact total spent in sompi (including L1 miner fee if applicable). Defaults to rail's quoted amount. */
+  totalSpentSompi?: bigint;
+}
+
+export type PaymentSettlementProvider = (
+  input: PaymentSettlementInput,
+) => Promise<PaymentSettlementHeaders>;
+
+export interface KasGateAgentClientOptions {
+  key: KaspaAgentKey;
+  policy: ParsedPolicy;
+  ledger: SpendLedger;
+  gatewayUrl?: string;
+  kaspaApiUrl?: string;
+  fetch?: FetchLike;
+  paymentProvider?: PaymentSettlementProvider;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function sha256Hex(bodyText: string | undefined): string {
+  const bytes = bodyText === undefined ? Buffer.alloc(0) : Buffer.from(bodyText, "utf8");
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
+/** Select the preferred rail from parsed 402 challenges and return its exact quoted amount & network. */
+export function selectPaymentRail(challenges: Parsed402Challenges): {
+  rail: PaymentRail;
+  amountSompi: bigint;
+  network: string;
+} {
+  if (challenges.mppSession) {
+    return {
+      rail: "mpp-session",
+      amountSompi: challenges.mppSession.amountSompi,
+      network: challenges.mppSession.network,
+    };
+  }
+  if (challenges.mppCharge) {
+    return {
+      rail: "mpp-charge",
+      amountSompi: challenges.mppCharge.amountSompi,
+      network: challenges.mppCharge.network,
+    };
+  }
+  if (challenges.x402) {
+    return {
+      rail: "x402",
+      amountSompi: challenges.x402.amountSompi,
+      network: challenges.x402.network,
+    };
+  }
+  throw new ProtocolError("No supported Kaspa payment rail was advertised in the HTTP 402 response");
+}
+
+export class KasGateAgentClient {
+  readonly key: KaspaAgentKey;
+  readonly policy: ParsedPolicy;
+  readonly ledger: SpendLedger;
+  readonly network: NetworkName;
+  readonly gatewayUrl: string;
+  readonly kaspaApiUrl: string;
+  readonly #fetch: FetchLike;
+  readonly #customPaymentProvider: PaymentSettlementProvider | null;
+
+  constructor(options: KasGateAgentClientOptions) {
+    this.key = options.key;
+    this.policy = options.policy;
+    this.ledger = options.ledger;
+    this.network = options.key.network;
+    const netCfg = NETWORK_CONFIG[this.network];
+    this.gatewayUrl = validateGatewayUrl(options.gatewayUrl ?? netCfg.defaultGatewayUrl);
+    this.kaspaApiUrl = validateGatewayUrl(options.kaspaApiUrl ?? netCfg.kaspaApiUrl);
+    this.#fetch = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
+    this.#customPaymentProvider = options.paymentProvider ?? null;
+  }
+
+  /** Fetch wrapper that disables HTTP redirects and rejects any 3xx response fail-closed. */
+  private async safeFetch(url: string, init?: RequestInit): Promise<Response> {
+    const response = await this.#fetch(url, {
+      ...init,
+      redirect: "error",
+    });
+    if (response.status >= 300 && response.status < 400) {
+      throw new ProtocolError(
+        `Unexpected HTTP ${response.status} redirect from ${new URL(url).origin}: redirects are disabled`,
+      );
+    }
+    return response;
+  }
+
+  async listDirectory(params?: { search?: string; category?: string }): Promise<DirectoryEntry[]> {
+    const response = await this.safeFetch(`${this.gatewayUrl}/v1/directory`, {
+      method: "GET",
+      headers: { Accept: "application/json" },
+    });
+    if (!response.ok) {
+      throw new Error(`Directory request failed with HTTP ${response.status}`);
+    }
+    const payload = (await response.json()) as unknown;
+    const rawItems: unknown[] = Array.isArray(payload)
+      ? payload
+      : isRecord(payload) && Array.isArray(payload.items)
+        ? payload.items
+        : isRecord(payload) && Array.isArray(payload.endpoints)
+          ? payload.endpoints
+          : [];
+
+    let entries: DirectoryEntry[] = [];
+    for (const item of rawItems) {
+      if (!isRecord(item) || typeof item.slug !== "string") continue;
+      const slug = item.slug.trim();
+      const priceSompi =
+        typeof item.price_sompi === "number" || typeof item.price_sompi === "string"
+          ? String(item.price_sompi)
+          : null;
+      const priceKas =
+        typeof item.price_kas === "string"
+          ? item.price_kas
+          : priceSompi && /^[0-9]+$/.test(priceSompi)
+            ? sompiToKas(BigInt(priceSompi))
+            : null;
+      const methods = Array.isArray(item.methods)
+        ? item.methods.filter((m): m is string => typeof m === "string")
+        : ["GET"];
+      entries.push({
+        slug,
+        title: typeof item.name === "string" ? item.name : typeof item.title === "string" ? item.title : slug,
+        description: typeof item.description === "string" ? item.description : null,
+        category: typeof item.category === "string" ? item.category : null,
+        priceKas,
+        priceSompi,
+        methods,
+        network: typeof item.network === "string" ? item.network : NETWORK_CONFIG[this.network].caip,
+        paidUrl: typeof item.paid_url === "string" ? item.paid_url : `${this.gatewayUrl}/p/${slug}`,
+      });
+    }
+
+    if (params?.category && params.category.trim() !== "") {
+      const wantCat = params.category.trim().toLowerCase();
+      entries = entries.filter((e) => e.category?.toLowerCase() === wantCat);
+    }
+    if (params?.search && params.search.trim() !== "") {
+      const q = params.search.trim().toLowerCase();
+      entries = entries.filter(
+        (e) =>
+          e.slug.toLowerCase().includes(q) ||
+          e.title.toLowerCase().includes(q) ||
+          (e.description?.toLowerCase().includes(q) ?? false),
+      );
+    }
+    return entries;
+  }
+
+  async quoteEndpoint(params: {
+    slug: string;
+    subpath?: string;
+    method?: HttpMethod;
+  }): Promise<QuoteResult> {
+    const slug = validateSlug(params.slug);
+    const subpath = validateSubpath(params.subpath);
+    const method = validateHttpMethod(params.method);
+    const url = buildEndpointUrl(this.gatewayUrl, slug, subpath);
+
+    const response = await this.safeFetch(url, {
+      method,
+      headers: { Accept: "application/json" },
+    });
+
+    const usage = this.ledger.getUsage24h();
+    const headroom = computeSpendHeadroom(this.policy, usage.usedSompi, usage.txCount);
+
+    if (response.status !== 402) {
+      const allowedByAllowlist = isSlugAllowed(slug, this.policy);
+      return {
+        slug,
+        subpath,
+        url,
+        status: response.status,
+        paymentRequired: false,
+        priceSompi: "0",
+        priceKas: "0",
+        network: NETWORK_CONFIG[this.network].caip,
+        recipient: null,
+        availableRails: [],
+        policy: {
+          allowed: allowedByAllowlist,
+          withinPerPaymentCap: true,
+          withinDailyCap: true,
+          allowedByAllowlist,
+          reasons: allowedByAllowlist
+            ? []
+            : [`Endpoint "${slug}" is not in the approved seller allowlist (mode=${this.policy.allowlistMode})`],
+        },
+        spendHeadroom: headroom,
+      };
+    }
+
+    let bodyJson: unknown;
+    try {
+      bodyJson = await response.clone().json();
+    } catch {
+      bodyJson = undefined;
+    }
+
+    const challenges = parse402Challenges(response.headers, bodyJson);
+    const selected = selectPaymentRail(challenges);
+    const policyEval = evaluatePolicy({
+      slug,
+      amountSompi: selected.amountSompi,
+      policy: this.policy,
+      dailyUsedSompi: usage.usedSompi,
+    });
+
+    return {
+      slug,
+      subpath,
+      url,
+      status: 402,
+      paymentRequired: true,
+      priceSompi: selected.amountSompi.toString(),
+      priceKas: sompiToKas(selected.amountSompi),
+      network: selected.network,
+      recipient: challenges.recipient,
+      availableRails: challenges.availableRails,
+      policy: policyEval,
+      spendHeadroom: headroom,
+    };
+  }
+
+  async callPaidEndpoint(params: {
+    slug: string;
+    subpath?: string;
+    method?: HttpMethod;
+    body?: unknown;
+    headers?: Record<string, string>;
+  }): Promise<PaidCallResult> {
+    const slug = validateSlug(params.slug);
+    const subpath = validateSubpath(params.subpath);
+    const method = validateHttpMethod(params.method);
+    const cleanHeaders = sanitizeRequestHeaders(params.headers);
+    const url = buildEndpointUrl(this.gatewayUrl, slug, subpath);
+
+    // Fail closed on allowlist BEFORE making any network call
+    if (!isSlugAllowed(slug, this.policy)) {
+      throw new PolicyError(
+        `Blocked by seller allowlist: endpoint "${slug}" is not permitted (mode=${this.policy.allowlistMode})`,
+      );
+    }
+
+    const bodyText =
+      params.body === undefined || params.body === null
+        ? undefined
+        : typeof params.body === "string"
+          ? params.body
+          : JSON.stringify(params.body);
+
+    const requestHeaders: Record<string, string> = {
+      Accept: "application/json",
+      ...cleanHeaders,
+    };
+    if (bodyText !== undefined && !Object.keys(requestHeaders).some((k) => k.toLowerCase() === "content-type")) {
+      requestHeaders["Content-Type"] = "application/json";
+    }
+
+    // Serialize cap check -> reserve -> sign/pay -> commit/release across concurrent calls and processes
+    return this.ledger.withLock(async () => {
+      const probeResponse = await this.safeFetch(url, {
+        method,
+        headers: requestHeaders,
+        ...(bodyText !== undefined && method !== "GET" ? { body: bodyText } : {}),
+      });
+
+      if (probeResponse.status !== 402) {
+        const usage = this.ledger.getUsage24h();
+        return {
+          slug,
+          url,
+          status: probeResponse.status,
+          headers: collectResponseHeaders(probeResponse.headers),
+          body: await readResponseBody(probeResponse),
+          payment: null,
+          spendHeadroom: computeSpendHeadroom(this.policy, usage.usedSompi, usage.txCount),
+        };
+      }
+
+      let probeJson: unknown;
+      try {
+        probeJson = await probeResponse.clone().json();
+      } catch {
+        probeJson = undefined;
+      }
+
+      const challenges = parse402Challenges(probeResponse.headers, probeJson);
+      const expectedCaip = NETWORK_CONFIG[this.network].caip;
+      const usageBefore = this.ledger.getUsage24h();
+
+      const assertPolicyAllows = (amountSompi: bigint): void => {
+        const evaluation = evaluatePolicy({
+          slug,
+          amountSompi,
+          policy: this.policy,
+          dailyUsedSompi: usageBefore.usedSompi,
+        });
+        if (!evaluation.allowed) {
+          throw new PolicyError(`Payment blocked by wallet policy: ${evaluation.reasons.join("; ")}`);
+        }
+      };
+
+      let l1ReservationId: string | null = null;
+      const settlement = await this.executeSettlement({
+        slug,
+        url,
+        method,
+        bodyText,
+        challenges,
+        expectedCaip,
+        assertPolicyAllows,
+        l1Hooks: {
+          reserve: (amountSompi, rail) => {
+            const entry = this.ledger.recordSpend({ slug, amountSompi, rail, reference: null });
+            l1ReservationId = entry.id;
+            return entry.id;
+          },
+          releaseOnBroadcastFailure: () => {
+            if (l1ReservationId !== null) {
+              this.ledger.releaseSpend(l1ReservationId);
+              l1ReservationId = null;
+            }
+          },
+        },
+      });
+
+      // L1 rails reserve before broadcast (inside settlement). Other rails reserve here, before submitting
+      // the signed credential to the gateway.
+      const reservationId =
+        settlement.reservationId ??
+        l1ReservationId ??
+        this.ledger.recordSpend({
+          slug,
+          amountSompi: settlement.totalSpentSompi,
+          rail: settlement.rail,
+          reference: settlement.reference ?? settlement.txid ?? null,
+        }).id;
+      const reservation = { id: reservationId };
+      const l1Broadcast =
+        settlement.rail !== "mpp-session" &&
+        ((settlement.reservationId ?? l1ReservationId) !== null || settlement.txid !== null);
+
+      let paidResponse: Response;
+      try {
+        paidResponse = await this.safeFetch(url, {
+          method,
+          headers: {
+            ...requestHeaders,
+            ...settlement.headers,
+          },
+          ...(bodyText !== undefined && method !== "GET" ? { body: bodyText } : {}),
+        });
+      } catch (err) {
+        // Transport failure before a gateway response; release only if nothing was broadcast on L1.
+        if (!l1Broadcast) {
+          this.ledger.releaseSpend(reservation.id);
+        }
+        throw err;
+      }
+
+      const parsedReceipt = parsePaymentReceipt(paidResponse.headers);
+      const responseBody = await readResponseBody(paidResponse);
+
+      // A 402 after an L1 broadcast means the funds were already spent on-chain, so the L1 spend stays
+      // committed. Only prepaid mpp-session debits (and L1 attempts that never broadcast) roll back.
+      if (paidResponse.status === 402) {
+        if (!l1Broadcast) {
+          this.ledger.releaseSpend(reservation.id);
+        }
+        throw new PaymentRejectedError(
+          402,
+          responseBody,
+          l1Broadcast
+            ? `Gateway rejected payment with HTTP 402 (L1 transaction was broadcast; spend stays recorded)`
+            : `Gateway rejected payment with HTTP 402 (reservation rolled back)`,
+        );
+      }
+
+      if (paidResponse.status >= 200 && paidResponse.status < 300) {
+        this.ledger.commitSpend(reservation.id, {
+          amountSompi: settlement.totalSpentSompi,
+          reference: parsedReceipt.reference ?? settlement.reference ?? settlement.txid ?? null,
+        });
+      }
+
+      const usageAfter = this.ledger.getUsage24h();
+      return {
+        slug,
+        url,
+        status: paidResponse.status,
+        headers: collectResponseHeaders(paidResponse.headers),
+        body: responseBody,
+        payment: {
+          rail: settlement.rail,
+          txid: parsedReceipt.txid ?? settlement.txid ?? null,
+          reference: parsedReceipt.reference ?? settlement.reference ?? null,
+          amountSompi: settlement.totalSpentSompi.toString(),
+          amountKas: sompiToKas(settlement.totalSpentSompi),
+          receipt: parsedReceipt.receipt,
+          receiptPresent: parsedReceipt.receipt !== null,
+        },
+        spendHeadroom: computeSpendHeadroom(this.policy, usageAfter.usedSompi, usageAfter.txCount),
+      };
+    });
+  }
+
+  private async executeSettlement(input: {
+    slug: string;
+    url: string;
+    method: HttpMethod;
+    bodyText: string | undefined;
+    challenges: Parsed402Challenges;
+    expectedCaip: string;
+    assertPolicyAllows: (amountSompi: bigint) => void;
+    l1Hooks: L1ReservationHooks;
+  }): Promise<{
+    rail: PaymentRail;
+    headers: Record<string, string>;
+    txid: string | null;
+    reference: string | null;
+    totalSpentSompi: bigint;
+    reservationId?: string | null;
+  }> {
+    const { slug, url, method, bodyText, challenges, expectedCaip, assertPolicyAllows, l1Hooks } = input;
+
+    // 1. Custom injected provider (used in tests or custom wallet signers)
+    if (this.#customPaymentProvider !== null) {
+      const selected = selectPaymentRail(challenges);
+      if (selected.network !== expectedCaip) {
+        throw new ProtocolError(
+          `Challenge network mismatch: wallet is configured for ${expectedCaip} but chosen rail ${selected.rail} advertised ${selected.network}`,
+        );
+      }
+      assertPolicyAllows(selected.amountSompi);
+
+      const res = await this.#customPaymentProvider({
+        slug,
+        url,
+        method,
+        bodyText,
+        challenges,
+        selectedRail: selected.rail,
+        key: this.key,
+      });
+
+      const finalTotal = res.totalSpentSompi ?? selected.amountSompi;
+      if (finalTotal > selected.amountSompi) {
+        assertPolicyAllows(finalTotal);
+      }
+      return {
+        rail: res.rail,
+        headers: res.headers,
+        txid: res.txid ?? null,
+        reference: res.reference ?? null,
+        totalSpentSompi: finalTotal,
+      };
+    }
+
+    // 2. Built-in real settlement: try MPP prepaid session via POST /v1/prepaid/challenge first when advertised
+    if (challenges.mppSession) {
+      if (challenges.mppSession.network !== expectedCaip) {
+        throw new ProtocolError(
+          `Challenge network mismatch: wallet is configured for ${expectedCaip} but mpp-session advertised ${challenges.mppSession.network}`,
+        );
+      }
+      assertPolicyAllows(challenges.mppSession.amountSompi);
+
+      const prepaidResult = await this.tryPrepaidSessionSettlement({
+        slug,
+        url,
+        method,
+        bodyText,
+        mppSession: challenges.mppSession,
+        assertPolicyAllows,
+        canFallbackToL1: Boolean(challenges.mppCharge || challenges.x402),
+      });
+      if (prepaidResult !== null) {
+        return prepaidResult;
+      }
+    }
+
+    // 3. Built-in real L1 settlement for MPP intent="charge" (exact outputs + kasgate:v1:<memo> payload)
+    if (challenges.mppCharge && challenges.mppCharge.chargeDetails) {
+      const charge = challenges.mppCharge;
+      const details = charge.chargeDetails!;
+      if (charge.network !== expectedCaip) {
+        throw new ProtocolError(
+          `Challenge network mismatch: wallet is configured for ${expectedCaip} but mpp-charge advertised ${charge.network}`,
+        );
+      }
+      assertPolicyAllows(charge.amountSompi);
+
+      const outputs: KaspaPaymentOutput[] = [
+        {
+          address: details.merchantAddress,
+          amountSompi: parseSompiString(details.merchantAmountSompi, "merchantAmountSompi"),
+        },
+      ];
+      const feeSompi = parseSompiString(details.feeAmountSompi, "feeAmountSompi");
+      if (feeSompi > 0n && details.feeAddress) {
+        outputs.push({ address: details.feeAddress, amountSompi: feeSompi });
+      }
+      const memo = details.memo || details.paymentId || "";
+      const payloadUtf8 = memo ? `kasgate:v1:${memo}` : "";
+
+      const tx = await this.buildSignAndBroadcastL1Tx({
+        outputs,
+        payloadUtf8,
+        rail: "mpp-charge",
+        slug,
+        assertPolicyAllows,
+        l1Hooks: l1Hooks,
+      });
+
+      const authHeader = buildMppAuthorizationHeader(charge, {
+        type: "txid",
+        txid: tx.txId,
+      });
+      return {
+        rail: "mpp-charge",
+        headers: { Authorization: authHeader },
+        txid: tx.txId,
+        reference: tx.txId,
+        totalSpentSompi: tx.totalSpentSompi,
+        reservationId: tx.reservationId,
+      };
+    }
+
+    // 4. Built-in real L1 settlement for x402 (PAYMENT-SIGNATURE)
+    if (challenges.x402) {
+      const x402 = challenges.x402;
+      if (x402.network !== expectedCaip) {
+        throw new ProtocolError(
+          `Challenge network mismatch: wallet is configured for ${expectedCaip} but x402 advertised ${x402.network}`,
+        );
+      }
+      assertPolicyAllows(x402.amountSompi);
+
+      const outputs: KaspaPaymentOutput[] = [
+        { address: x402.payTo, amountSompi: x402.merchantAmountSompi },
+      ];
+      if (x402.feeAmountSompi > 0n && x402.feeTo) {
+        outputs.push({ address: x402.feeTo, amountSompi: x402.feeAmountSompi });
+      }
+      const payloadUtf8 = x402.nonce ? `kasgate:v1:${x402.nonce}` : "";
+
+      const tx = await this.buildSignAndBroadcastL1Tx({
+        outputs,
+        payloadUtf8,
+        rail: "x402",
+        slug,
+        assertPolicyAllows,
+        l1Hooks,
+      });
+
+      const payerSignature = this.key.signPayerProof(x402.nonce, tx.txId);
+      const sigHeader = buildX402SignatureHeader({
+        challenge: x402,
+        txId: tx.txId,
+        payerAddress: this.key.address,
+        payerSignature,
+      });
+      return {
+        rail: "x402",
+        headers: { "PAYMENT-SIGNATURE": sigHeader },
+        txid: tx.txId,
+        reference: tx.txId,
+        totalSpentSompi: tx.totalSpentSompi,
+        reservationId: tx.reservationId,
+      };
+    }
+
+    throw new ProtocolError("No supported Kaspa payment rail was advertised in the HTTP 402 response");
+  }
+
+  private async tryPrepaidSessionSettlement(input: {
+    slug: string;
+    url: string;
+    method: HttpMethod;
+    bodyText: string | undefined;
+    mppSession: NonNullable<Parsed402Challenges["mppSession"]>;
+    assertPolicyAllows: (amountSompi: bigint) => void;
+    canFallbackToL1: boolean;
+  }): Promise<{
+    rail: PaymentRail;
+    headers: Record<string, string>;
+    txid: null;
+    reference: string;
+    totalSpentSompi: bigint;
+  } | null> {
+    const parsedUrl = new URL(input.url);
+    const reqPath = parsedUrl.pathname + parsedUrl.search;
+    const bodyHash = sha256Hex(input.bodyText);
+
+    const challengeResp = await this.safeFetch(`${this.gatewayUrl}/v1/prepaid/challenge`, {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        slug: input.slug,
+        payer_address: this.key.address,
+        method: input.method,
+        path: reqPath,
+        body_hash: bodyHash,
+      }),
+    });
+
+    if (challengeResp.status === 402 && input.canFallbackToL1) {
+      return null;
+    }
+    if (!challengeResp.ok) {
+      const errBody = await readResponseBody(challengeResp);
+      throw new PaymentRejectedError(
+        challengeResp.status,
+        errBody,
+        `POST /v1/prepaid/challenge failed with HTTP ${challengeResp.status}`,
+      );
+    }
+
+    const ch = (await challengeResp.json()) as unknown;
+    if (
+      !isRecord(ch) ||
+      typeof ch.nonce !== "string" ||
+      typeof ch.message !== "string" ||
+      typeof ch.amount_sompi !== "string"
+    ) {
+      throw new ProtocolError("Invalid response from POST /v1/prepaid/challenge");
+    }
+    if (
+      (typeof ch.slug === "string" && ch.slug !== input.slug) ||
+      (typeof ch.method === "string" && ch.method !== input.method) ||
+      (typeof ch.path === "string" && ch.path !== reqPath) ||
+      (typeof ch.body_hash === "string" && ch.body_hash !== bodyHash) ||
+      (typeof ch.payer_address === "string" && ch.payer_address !== this.key.address)
+    ) {
+      throw new ProtocolError("Prepaid challenge response did not match the requested call parameters");
+    }
+
+    const exactAmount = parseSompiString(ch.amount_sompi, "prepaid challenge amount_sompi");
+    input.assertPolicyAllows(exactAmount);
+
+    const signature = this.key.signMessage(ch.message);
+    const authHeader = buildMppAuthorizationHeader(input.mppSession, {
+      type: "prepaid",
+      nonce: ch.nonce,
+      signature,
+      payerAddress: this.key.address,
+    });
+
+    return {
+      rail: "mpp-session",
+      headers: { Authorization: authHeader },
+      txid: null,
+      reference: ch.nonce,
+      totalSpentSompi: exactAmount,
+    };
+  }
+
+  private async fetchFeerateSompiPerGram(): Promise<bigint> {
+    try {
+      const resp = await this.safeFetch(`${this.kaspaApiUrl}/info/fee-estimate`, {
+        method: "GET",
+        headers: { Accept: "application/json" },
+      });
+      if (!resp.ok) return minFeerateSompiPerGram(this.network);
+      return feerateFromEstimate((await resp.json()) as unknown, this.network);
+    } catch {
+      return minFeerateSompiPerGram(this.network);
+    }
+  }
+
+  private async buildSignAndBroadcastL1Tx(input: {
+    outputs: readonly KaspaPaymentOutput[];
+    payloadUtf8: string;
+    rail: PaymentRail;
+    slug: string;
+    assertPolicyAllows: (amountSompi: bigint) => void;
+    l1Hooks: L1ReservationHooks;
+  }): Promise<{ txId: string; totalSpentSompi: bigint; minerFeeSompi: bigint; reservationId: string }> {
+    const utxoResp = await this.safeFetch(
+      `${this.kaspaApiUrl}/addresses/${encodeURIComponent(this.key.address)}/utxos`,
+      {
+        method: "GET",
+        headers: { Accept: "application/json" },
+      },
+    );
+    if (!utxoResp.ok) {
+      throw new Error(`Kaspa REST UTXO fetch failed with HTTP ${utxoResp.status}`);
+    }
+
+    const utxoRaw = (await utxoResp.json()) as unknown;
+    const payerSpk = scriptPublicKeyForAddress(this.key.address);
+    const utxos = parseRestUtxos(utxoRaw, payerSpk.scriptHex);
+    const feerateSompiPerGram = await this.fetchFeerateSompiPerGram();
+
+    const plan = planKaspaPaymentTx({
+      payerAddress: this.key.address,
+      utxos,
+      outputs: input.outputs,
+      payloadUtf8: input.payloadUtf8,
+      feerateSompiPerGram,
+    });
+
+    // Enforce per-payment and 24h daily cap on the EXACT total including the compute-mass L1 miner fee BEFORE signing.
+    input.assertPolicyAllows(plan.totalSpentSompi);
+
+    const signed = signPlannedKaspaTx(plan, this.key);
+
+    // Persist the L1 spend BEFORE broadcasting so a crash or a later 402 cannot lose the on-chain spend.
+    const reservationId = input.l1Hooks.reserve(signed.totalSpentSompi, input.rail);
+
+    let broadcastResp: Response;
+    try {
+      broadcastResp = await this.safeFetch(`${this.kaspaApiUrl}/transactions`, {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(signed.submitBody),
+      });
+    } catch (err) {
+      // Network failure while broadcasting: the transaction may or may not have reached the node, so keep the
+      // reservation committed (fail closed on the daily cap).
+      throw err;
+    }
+
+    if (!broadcastResp.ok) {
+      // The node rejected the transaction, so nothing was broadcast: release the reservation.
+      input.l1Hooks.releaseOnBroadcastFailure();
+      const errText = await broadcastResp.text();
+      throw new Error(`Kaspa REST transaction broadcast failed with HTTP ${broadcastResp.status}: ${errText}`);
+    }
+
+    const broadcastJson = (await broadcastResp.json()) as unknown;
+    const returnedTxId =
+      isRecord(broadcastJson) && typeof broadcastJson.transactionId === "string"
+        ? broadcastJson.transactionId.trim().toLowerCase()
+        : signed.txId;
+
+    this.ledger.commitSpend(reservationId, { amountSompi: signed.totalSpentSompi, reference: returnedTxId });
+
+    return {
+      txId: returnedTxId,
+      totalSpentSompi: signed.totalSpentSompi,
+      minerFeeSompi: signed.minerFeeSompi,
+      reservationId,
+    };
+  }
+
+  async getWalletStatus(): Promise<WalletStatusResult> {
+    const usage = this.ledger.getUsage24h();
+    const headroom = computeSpendHeadroom(this.policy, usage.usedSompi, usage.txCount);
+    const balanceSompi = await this.fetchOnChainBalanceSompi();
+
+    return {
+      address: this.key.address,
+      network: this.network,
+      caipNetwork: NETWORK_CONFIG[this.network].caip,
+      gatewayUrl: this.gatewayUrl,
+      balanceSompi: balanceSompi !== null ? balanceSompi.toString() : null,
+      balanceKas: balanceSompi !== null ? sompiToKas(balanceSompi) : null,
+      policy: {
+        maxPerPaymentKas: this.policy.raw.maxPerPaymentKas,
+        dailyCapKas: this.policy.raw.dailyCapKas,
+        allowlistMode: this.policy.raw.allowlistMode,
+        allowedSlugs: [...this.policy.raw.allowedSlugs],
+      },
+      spend24h: {
+        usedSompi: headroom.dailyUsedSompi,
+        usedKas: headroom.dailyUsedKas,
+        remainingSompi: headroom.dailyRemainingSompi,
+        remainingKas: headroom.dailyRemainingKas,
+        txCount: headroom.txCount24h,
+      },
+    };
+  }
+
+  private async fetchOnChainBalanceSompi(): Promise<bigint | null> {
+    try {
+      const response = await this.safeFetch(
+        `${this.kaspaApiUrl}/addresses/${encodeURIComponent(this.key.address)}/balance`,
+        {
+          method: "GET",
+          headers: { Accept: "application/json" },
+        },
+      );
+      if (!response.ok) return null;
+      const data = (await response.json()) as unknown;
+      if (isRecord(data) && (typeof data.balance === "number" || typeof data.balance === "string")) {
+        const str = String(data.balance);
+        if (/^[0-9]+$/.test(str)) {
+          return BigInt(str);
+        }
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+}
+
+function collectResponseHeaders(headers: Headers): Record<string, string> {
+  const out: Record<string, string> = {};
+  headers.forEach((value, key) => {
+    out[key] = value;
+  });
+  return out;
+}
+
+async function readResponseBody(response: Response): Promise<unknown> {
+  const text = await response.text();
+  if (text.length === 0) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return text;
+  }
+}
+
+export { buildX402SignatureHeader };

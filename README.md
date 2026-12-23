@@ -117,6 +117,33 @@ pip install -e "packages/buyer-sdk[test]" -e "packages/mcp-server[test]"
 cd apps/web && npm ci && npm run typecheck && npm run lint && npm run build
 ```
 
+## MCP Server and Agent Wallet
+
+Connect Claude Desktop, Cursor, or ChatGPT to KasGate paid endpoints with a local, fail closed Agent Wallet (`packages/mcp-server-node`):
+
+```bash
+npx @kasgate/mcp-server init --network mainnet --max-per-payment 5 --daily-cap 25
+```
+
+Add the MCP server to Claude Desktop, Cursor (`.cursor/mcp.json`), or ChatGPT:
+
+```json
+{
+  "mcpServers": {
+    "kasgate": {
+      "command": "npx",
+      "args": ["-y", "@kasgate/mcp-server"],
+      "env": {
+        "KASGATE_MAX_PER_PAYMENT_KAS": "5",
+        "KASGATE_DAILY_CAP_KAS": "25"
+      }
+    }
+  }
+}
+```
+
+The Agent Wallet stores keys locally with `0600` permissions, enforces exact per payment and persistent 24h daily spend caps plus optional seller allowlists before signing, and exposes only `list_directory`, `quote_endpoint`, `call_paid_endpoint`, and `wallet_status` over stdio. See [`packages/mcp-server-node/README.md`](packages/mcp-server-node/README.md) for CLI and guardrail details.
+
 ## Security model
 
 Details and rationale are in [docs/CONTRACTS.md](docs/CONTRACTS.md) (the `CONTRACT v2.x` sections).

@@ -1,0 +1,518 @@
+/** Strict 0600 wallet and locked atomic 24h spend-ledger persistence. */
+
+import { randomBytes, randomUUID } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { generatePrivateKeyHex, KaspaAgentKey } from "./crypto.js";
+import { compilePolicy, defaultPolicy } from "./policy.js";
+import { parseSompiString } from "./sompi.js";
+import {
+  ROLLING_WINDOW_MS,
+  type NetworkName,
+  type PaymentRail,
+  type SpendLedgerEntry,
+  type SpendLedgerFile,
+  type WalletFile,
+  type WalletPolicy,
+} from "./types.js";
+import { validateGatewayUrl, validateNetworkName } from "./validation.js";
+
+const STALE_LOCK_MS = 60_000;
+const LOCK_RETRY_MIN_MS = 10;
+const LOCK_RETRY_MAX_MS = 100;
+const LOCK_ACQUIRE_TIMEOUT_MS = 30_000;
+
+/** In-process async mutexes keyed by canonical ledger path. */
+const inProcessLocks = new Map<string, Promise<void>>();
+
+export class StorageSecurityError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "StorageSecurityError";
+  }
+}
+
+export class SpendLedgerError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SpendLedgerError";
+  }
+}
+
+export function defaultWalletPath(env: NodeJS.ProcessEnv = process.env): string {
+  const configured = env.KASGATE_WALLET_PATH?.trim();
+  if (configured) {
+    return expandHome(configured);
+  }
+  return path.join(os.homedir(), ".kasgate", "wallet.json");
+}
+
+export function defaultLedgerPath(walletPath: string, env: NodeJS.ProcessEnv = process.env): string {
+  const configured = env.KASGATE_LEDGER_PATH?.trim();
+  if (configured) {
+    return expandHome(configured);
+  }
+  return path.join(path.dirname(walletPath), "spend-ledger.json");
+}
+
+function expandHome(filePath: string): string {
+  if (filePath === "~") return os.homedir();
+  if (filePath.startsWith("~/") || filePath.startsWith("~\\")) {
+    return path.join(os.homedir(), filePath.slice(2));
+  }
+  return path.resolve(filePath);
+}
+
+/** Ensure parent directory exists with owner-only 0700 permissions on POSIX. */
+export function ensureSecureDir(dirPath: string): void {
+  fs.mkdirSync(dirPath, { recursive: true, mode: 0o700 });
+  if (process.platform !== "win32") {
+    try {
+      fs.chmodSync(dirPath, 0o700);
+    } catch {
+      // Best-effort tightening if directory already exists with different owner
+    }
+  }
+}
+
+/** Atomically write a secret or ledger file with strict 0600 permissions, cleaning up temp file on error. */
+export function atomicWriteSecureFile(filePath: string, content: string): void {
+  const dir = path.dirname(filePath);
+  ensureSecureDir(dir);
+  const tmpName = `.${path.basename(filePath)}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+  const tmpPath = path.join(dir, tmpName);
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(tmpPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
+    fs.writeFileSync(fd, content, { encoding: "utf8" });
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = undefined;
+    if (process.platform !== "win32") {
+      fs.chmodSync(tmpPath, 0o600);
+    }
+    fs.renameSync(tmpPath, filePath);
+  } catch (err) {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Ignore close error during cleanup
+      }
+    }
+    try {
+      fs.unlinkSync(tmpPath);
+    } catch {
+      // Ignore unlink error if tmpPath was already moved or never created
+    }
+    throw err;
+  }
+}
+
+/**
+ * Open and read a sensitive file with O_NOFOLLOW while asserting on the opened descriptor that it is
+ * a regular file with no group/other permission bits (0600 or stricter) on POSIX systems.
+ */
+export function readSecureFile(filePath: string): string {
+  const flags =
+    fs.constants.O_RDONLY |
+    (typeof fs.constants.O_NONBLOCK === "number" ? fs.constants.O_NONBLOCK : 0) |
+    (typeof fs.constants.O_NOFOLLOW === "number" ? fs.constants.O_NOFOLLOW : 0);
+
+  let fd: number;
+  try {
+    fd = fs.openSync(filePath, flags);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | undefined)?.code;
+    if (code === "ELOOP") {
+      throw new StorageSecurityError(`Refusing to load symlinked file: ${filePath}`);
+    }
+    throw err;
+  }
+
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) {
+      throw new StorageSecurityError(`Refusing to load non-regular file: ${filePath}`);
+    }
+    if (process.platform !== "win32") {
+      const modeBits = stat.mode & 0o777;
+      if ((modeBits & 0o077) !== 0) {
+        const octal = modeBits.toString(8).padStart(4, "0");
+        throw new StorageSecurityError(
+          `Refusing to load insecure file ${filePath} (mode ${octal}): run chmod 600 "${filePath}"`,
+        );
+      }
+    }
+    return fs.readFileSync(fd, { encoding: "utf8" });
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function validateWalletFile(raw: unknown): WalletFile {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    throw new StorageSecurityError("Wallet file must contain a JSON object");
+  }
+  const rec = raw as Record<string, unknown>;
+  if (rec.version !== 1) {
+    throw new StorageSecurityError(`Unsupported wallet file version: ${JSON.stringify(rec.version)}`);
+  }
+  const network = validateNetworkName(rec.network);
+  if (typeof rec.privateKeyHex !== "string") {
+    throw new StorageSecurityError("Wallet file is missing privateKeyHex");
+  }
+  const key = KaspaAgentKey.fromHex(rec.privateKeyHex, network);
+  if (typeof rec.address === "string" && rec.address !== key.address) {
+    throw new StorageSecurityError("Wallet file address does not match derived public key");
+  }
+  const rawPolicy =
+    typeof rec.policy === "object" && rec.policy !== null && !Array.isArray(rec.policy)
+      ? (rec.policy as Partial<WalletPolicy>)
+      : {};
+  const defaults = defaultPolicy();
+  const compiled = compilePolicy({
+    maxPerPaymentKas: rawPolicy.maxPerPaymentKas ?? defaults.maxPerPaymentKas,
+    dailyCapKas: rawPolicy.dailyCapKas ?? defaults.dailyCapKas,
+    allowlistMode: rawPolicy.allowlistMode ?? defaults.allowlistMode,
+    allowedSlugs: Array.isArray(rawPolicy.allowedSlugs) ? rawPolicy.allowedSlugs : defaults.allowedSlugs,
+  });
+
+  const gatewayUrl =
+    typeof rec.gatewayUrl === "string" && rec.gatewayUrl.trim() !== ""
+      ? validateGatewayUrl(rec.gatewayUrl)
+      : undefined;
+
+  return {
+    version: 1,
+    network,
+    privateKeyHex: rec.privateKeyHex.trim().toLowerCase(),
+    address: key.address,
+    ...(gatewayUrl !== undefined ? { gatewayUrl } : {}),
+    createdAt: typeof rec.createdAt === "string" ? rec.createdAt : new Date().toISOString(),
+    policy: compiled.raw,
+  };
+}
+
+export function loadWallet(walletPath: string): { wallet: WalletFile; key: KaspaAgentKey } {
+  const text = readSecureFile(walletPath);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new StorageSecurityError(`Wallet file at ${walletPath} contains invalid JSON`);
+  }
+  const wallet = validateWalletFile(parsed);
+  const key = KaspaAgentKey.fromHex(wallet.privateKeyHex, wallet.network);
+  return { wallet, key };
+}
+
+export function createWallet(opts: {
+  walletPath: string;
+  network?: NetworkName;
+  policy?: Partial<WalletPolicy>;
+  gatewayUrl?: string;
+  privateKeyHex?: string;
+}): { wallet: WalletFile; key: KaspaAgentKey } {
+  const network = opts.network ?? "mainnet";
+  const privateKeyHex = opts.privateKeyHex ?? generatePrivateKeyHex();
+  const key = KaspaAgentKey.fromHex(privateKeyHex, network);
+  const defaults = defaultPolicy();
+  const compiled = compilePolicy({
+    maxPerPaymentKas: opts.policy?.maxPerPaymentKas ?? defaults.maxPerPaymentKas,
+    dailyCapKas: opts.policy?.dailyCapKas ?? defaults.dailyCapKas,
+    allowlistMode: opts.policy?.allowlistMode ?? defaults.allowlistMode,
+    allowedSlugs: opts.policy?.allowedSlugs ?? defaults.allowedSlugs,
+  });
+  const gatewayUrl =
+    opts.gatewayUrl !== undefined && opts.gatewayUrl.trim() !== ""
+      ? validateGatewayUrl(opts.gatewayUrl)
+      : undefined;
+
+  const wallet: WalletFile = {
+    version: 1,
+    network,
+    privateKeyHex: privateKeyHex.trim().toLowerCase(),
+    address: key.address,
+    ...(gatewayUrl !== undefined ? { gatewayUrl } : {}),
+    createdAt: new Date().toISOString(),
+    policy: compiled.raw,
+  };
+
+  atomicWriteSecureFile(opts.walletPath, JSON.stringify(wallet, null, 2) + "\n");
+  return { wallet, key };
+}
+
+export function loadOrCreateWallet(opts: {
+  walletPath: string;
+  network?: NetworkName;
+  policy?: Partial<WalletPolicy>;
+  gatewayUrl?: string;
+}): { wallet: WalletFile; key: KaspaAgentKey; created: boolean } {
+  if (fs.existsSync(opts.walletPath)) {
+    const loaded = loadWallet(opts.walletPath);
+    return { ...loaded, created: false };
+  }
+  const created = createWallet(opts);
+  return { ...created, created: true };
+}
+
+export function updateWalletPolicy(
+  walletPath: string,
+  updates: Partial<WalletPolicy> & { network?: NetworkName; gatewayUrl?: string },
+): { wallet: WalletFile; key: KaspaAgentKey } {
+  const { wallet } = loadWallet(walletPath);
+  const nextNetwork = updates.network ?? wallet.network;
+  const key = KaspaAgentKey.fromHex(wallet.privateKeyHex, nextNetwork);
+  const compiled = compilePolicy({
+    maxPerPaymentKas: updates.maxPerPaymentKas ?? wallet.policy.maxPerPaymentKas,
+    dailyCapKas: updates.dailyCapKas ?? wallet.policy.dailyCapKas,
+    allowlistMode: updates.allowlistMode ?? wallet.policy.allowlistMode,
+    allowedSlugs: updates.allowedSlugs ?? wallet.policy.allowedSlugs,
+  });
+  const nextGatewayUrl =
+    updates.gatewayUrl !== undefined
+      ? updates.gatewayUrl.trim() === ""
+        ? undefined
+        : validateGatewayUrl(updates.gatewayUrl)
+      : wallet.gatewayUrl;
+
+  const updated: WalletFile = {
+    ...wallet,
+    network: nextNetwork,
+    address: key.address,
+    ...(nextGatewayUrl !== undefined ? { gatewayUrl: nextGatewayUrl } : {}),
+    policy: compiled.raw,
+  };
+  if (nextGatewayUrl === undefined) {
+    delete updated.gatewayUrl;
+  }
+
+  atomicWriteSecureFile(walletPath, JSON.stringify(updated, null, 2) + "\n");
+  return { wallet: updated, key };
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Persistent rolling 24-hour spend ledger with in-process mutex + cross-process lockfile,
+ * atomic 0600 writes, reservation/rollback support, and fail-closed corruption handling.
+ */
+export class SpendLedger {
+  readonly filePath: string;
+  readonly #now: () => number;
+
+  constructor(filePath: string, now: () => number = () => Date.now()) {
+    this.filePath = path.resolve(filePath);
+    this.#now = now;
+  }
+
+  /**
+   * Execute an async critical section serialized by both an in-process mutex and a cross-process
+   * lockfile (<ledgerPath>.lock, O_CREAT | O_EXCL, mode 0600) with stale-lock eviction.
+   */
+  async withLock<T>(fn: () => Promise<T>): Promise<T> {
+    const key = this.filePath;
+    const prev = inProcessLocks.get(key) ?? Promise.resolve();
+    let releaseInProcess!: () => void;
+    const next = new Promise<void>((resolve) => {
+      releaseInProcess = resolve;
+    });
+    const chained = prev.then(() => next);
+    inProcessLocks.set(key, chained);
+
+    await prev;
+    const lockPath = `${this.filePath}.lock`;
+    let acquired = false;
+    try {
+      await this.acquireFileLock(lockPath);
+      acquired = true;
+      return await fn();
+    } finally {
+      if (acquired) {
+        try {
+          fs.unlinkSync(lockPath);
+        } catch {
+          // Ignore if lockfile was already removed
+        }
+      }
+      releaseInProcess();
+      if (inProcessLocks.get(key) === chained) {
+        inProcessLocks.delete(key);
+      }
+    }
+  }
+
+  private async acquireFileLock(lockPath: string): Promise<void> {
+    ensureSecureDir(path.dirname(lockPath));
+    const deadline = Date.now() + LOCK_ACQUIRE_TIMEOUT_MS;
+    let attempt = 0;
+
+    while (true) {
+      try {
+        const fd = fs.openSync(
+          lockPath,
+          fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_RDWR,
+          0o600,
+        );
+        try {
+          fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, createdAtMs: Date.now() }), "utf8");
+        } finally {
+          fs.closeSync(fd);
+        }
+        return;
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException | undefined)?.code;
+        if (code !== "EEXIST") {
+          throw err;
+        }
+        // Check for stale lockfile
+        try {
+          const stat = fs.statSync(lockPath);
+          if (Date.now() - stat.mtimeMs > STALE_LOCK_MS) {
+            try {
+              fs.unlinkSync(lockPath);
+              continue;
+            } catch {
+              // Another process may have already unlinked it
+            }
+          }
+        } catch {
+          // Lockfile vanished between openSync and statSync; retry immediately
+          continue;
+        }
+
+        if (Date.now() >= deadline) {
+          throw new SpendLedgerError(`Timed out waiting for spend ledger lock: ${lockPath}`);
+        }
+        attempt += 1;
+        const delay = Math.min(LOCK_RETRY_MAX_MS, LOCK_RETRY_MIN_MS * attempt);
+        await sleep(delay);
+      }
+    }
+  }
+
+  private readEntries(): SpendLedgerEntry[] {
+    if (!fs.existsSync(this.filePath)) {
+      return [];
+    }
+    const text = readSecureFile(this.filePath);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      throw new SpendLedgerError(`Spend ledger at ${this.filePath} is corrupted (invalid JSON)`);
+    }
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      throw new SpendLedgerError(`Spend ledger at ${this.filePath} has invalid root structure`);
+    }
+    const rec = parsed as Record<string, unknown>;
+    if (rec.version !== 1 || !Array.isArray(rec.entries)) {
+      throw new SpendLedgerError(`Spend ledger at ${this.filePath} has unsupported version or entries field`);
+    }
+    const valid: SpendLedgerEntry[] = [];
+    for (const item of rec.entries) {
+      if (typeof item !== "object" || item === null || Array.isArray(item)) {
+        throw new SpendLedgerError("Spend ledger contains malformed entry");
+      }
+      const entry = item as Record<string, unknown>;
+      if (
+        typeof entry.id !== "string" ||
+        typeof entry.timestampMs !== "number" ||
+        !Number.isFinite(entry.timestampMs) ||
+        typeof entry.slug !== "string" ||
+        typeof entry.amountSompi !== "string" ||
+        typeof entry.rail !== "string"
+      ) {
+        throw new SpendLedgerError("Spend ledger entry is missing required fields");
+      }
+      parseSompiString(entry.amountSompi, "ledger amountSompi");
+      valid.push({
+        id: entry.id,
+        timestampMs: entry.timestampMs,
+        slug: entry.slug,
+        amountSompi: entry.amountSompi,
+        rail: entry.rail as PaymentRail,
+        reference: typeof entry.reference === "string" ? entry.reference : null,
+      });
+    }
+    return valid;
+  }
+
+  private activeEntries(entries: readonly SpendLedgerEntry[], nowMs: number): SpendLedgerEntry[] {
+    const cutoff = nowMs - ROLLING_WINDOW_MS;
+    return entries.filter((entry) => entry.timestampMs > cutoff);
+  }
+
+  private writeEntries(entries: readonly SpendLedgerEntry[]): void {
+    const nextFile: SpendLedgerFile = {
+      version: 1,
+      entries: [...entries],
+    };
+    atomicWriteSecureFile(this.filePath, JSON.stringify(nextFile, null, 2) + "\n");
+  }
+
+  /** Return total spend in sompi and transaction count over the rolling 24h window. */
+  getUsage24h(): { usedSompi: bigint; txCount: number } {
+    const nowMs = this.#now();
+    const active = this.activeEntries(this.readEntries(), nowMs);
+    let total = 0n;
+    for (const entry of active) {
+      total += parseSompiString(entry.amountSompi, "ledger amountSompi");
+    }
+    return { usedSompi: total, txCount: active.length };
+  }
+
+  /** Atomically append a spend record or reservation, pruning expired (>24h) entries, with 0600 permissions. */
+  recordSpend(input: {
+    slug: string;
+    amountSompi: bigint;
+    rail: PaymentRail;
+    reference?: string | null;
+  }): SpendLedgerEntry {
+    if (input.amountSompi <= 0n) {
+      throw new SpendLedgerError("Recorded spend amount must be positive");
+    }
+    const nowMs = this.#now();
+    const active = this.activeEntries(this.readEntries(), nowMs);
+    const entry: SpendLedgerEntry = {
+      id: randomUUID(),
+      timestampMs: nowMs,
+      slug: input.slug,
+      amountSompi: input.amountSompi.toString(),
+      rail: input.rail,
+      reference: input.reference ?? null,
+    };
+    this.writeEntries([...active, entry]);
+    return entry;
+  }
+
+  /** Update a previously reserved ledger entry with final reference/amount on settlement. */
+  commitSpend(id: string, updates?: { amountSompi?: bigint; reference?: string | null }): void {
+    const nowMs = this.#now();
+    const active = this.activeEntries(this.readEntries(), nowMs);
+    const next = active.map((entry) => {
+      if (entry.id !== id) return entry;
+      if (updates?.amountSompi !== undefined && updates.amountSompi <= 0n) {
+        throw new SpendLedgerError("Committed spend amount must be positive");
+      }
+      return {
+        ...entry,
+        ...(updates?.amountSompi !== undefined ? { amountSompi: updates.amountSompi.toString() } : {}),
+        ...(updates?.reference !== undefined ? { reference: updates.reference } : {}),
+      };
+    });
+    this.writeEntries(next);
+  }
+
+  /** Roll back a reserved spend entry when the gateway rejects without settlement. */
+  releaseSpend(id: string): void {
+    const nowMs = this.#now();
+    const active = this.activeEntries(this.readEntries(), nowMs);
+    const filtered = active.filter((entry) => entry.id !== id);
+    this.writeEntries(filtered);
+  }
+}

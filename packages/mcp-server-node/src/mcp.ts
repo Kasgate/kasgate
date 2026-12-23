@@ -1,0 +1,362 @@
+/** Stdio JSON-RPC 2.0 MCP server exposing exactly 4 safe KasGate Agent Wallet tools. */
+
+import { createInterface } from "node:readline";
+import type { Readable, Writable } from "node:stream";
+import type { KasGateAgentClient } from "./gateway.js";
+import { SERVER_NAME, SERVER_VERSION, type HttpMethod, type PaidCallResult } from "./types.js";
+import { redactSecrets } from "./validation.js";
+
+const SUPPORTED_PROTOCOL_VERSIONS = ["2025-03-26", "2024-11-05"] as const;
+
+export interface JsonRpcRequest {
+  jsonrpc: "2.0";
+  id?: string | number | null;
+  method: string;
+  params?: Record<string, unknown>;
+}
+
+export interface JsonRpcResponse {
+  jsonrpc: "2.0";
+  id: string | number | null;
+  result?: unknown;
+  error?: {
+    code: number;
+    message: string;
+  };
+}
+
+export interface McpToolDefinition {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+}
+
+/**
+ * Strictly limited to 4 read/pay tools.
+ * Prompt-injection guardrail: no tool exists to raise caps, clear the spend ledger,
+ * modify the seller allowlist, or export the wallet private key.
+ */
+export const MCP_TOOLS: readonly McpToolDefinition[] = [
+  {
+    name: "list_directory",
+    description:
+      "List public paid endpoints from the KasGate directory with pricing in KAS and sompi. Supports optional search and category filters.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        search: {
+          type: "string",
+          description: "Optional case-insensitive keyword filter across slug, title, and description.",
+        },
+        category: {
+          type: "string",
+          description: "Optional category filter.",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "quote_endpoint",
+    description:
+      "Probe a KasGate endpoint to quote its current price in KAS and sompi, supported payment rails (MPP and x402), and whether it passes local wallet spend policy, without paying.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        slug: {
+          type: "string",
+          description: "Endpoint slug (lowercase alphanumeric and hyphens, e.g. 'kas-price').",
+        },
+        subpath: {
+          type: "string",
+          description: "Optional safe subpath under /p/<slug>/ (no traversal or query strings).",
+        },
+        method: {
+          type: "string",
+          enum: ["GET", "POST", "PUT", "DELETE"],
+          description: "HTTP method to probe (default GET).",
+        },
+      },
+      required: ["slug"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "call_paid_endpoint",
+    description:
+      "Call a KasGate paid endpoint through the fail-closed Agent Wallet guardrail layer. Enforces seller allowlist, per-payment cap, and persistent 24h daily spend cap before signing.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        slug: {
+          type: "string",
+          description: "Endpoint slug (lowercase alphanumeric and hyphens).",
+        },
+        subpath: {
+          type: "string",
+          description: "Optional safe subpath under /p/<slug>/.",
+        },
+        method: {
+          type: "string",
+          enum: ["GET", "POST", "PUT", "DELETE"],
+          description: "HTTP method (default GET).",
+        },
+        body: {
+          description: "Optional JSON object or string request body for POST/PUT/DELETE.",
+        },
+        headers: {
+          type: "object",
+          additionalProperties: { type: "string" },
+          description: "Optional extra request headers (auth and payment headers cannot be overridden).",
+        },
+      },
+      required: ["slug"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "wallet_status",
+    description:
+      "Return the Agent Wallet public Kaspa address, network, balance, active spend caps, 24h spend usage, and seller allowlist. Never exposes private keys.",
+    inputSchema: {
+      type: "object",
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+];
+
+export class McpStdioServer {
+  readonly #client: KasGateAgentClient;
+  readonly #secrets: readonly string[];
+
+  constructor(client: KasGateAgentClient) {
+    this.#client = client;
+    this.#secrets = client.key.redactionTokens();
+  }
+
+  private redact(text: string): string {
+    return redactSecrets(text, this.#secrets);
+  }
+
+  /** Handle a single parsed JSON-RPC 2.0 request. Returns null for notifications. */
+  async handleRequest(msg: unknown): Promise<JsonRpcResponse | null> {
+    if (typeof msg !== "object" || msg === null || Array.isArray(msg)) {
+      return {
+        jsonrpc: "2.0",
+        id: null,
+        error: { code: -32600, message: "Invalid JSON-RPC request" },
+      };
+    }
+
+    const req = msg as Partial<JsonRpcRequest>;
+    const hasId = req.id !== undefined;
+    const id = req.id ?? null;
+
+    if (req.jsonrpc !== "2.0" || typeof req.method !== "string") {
+      if (!hasId) return null;
+      return {
+        jsonrpc: "2.0",
+        id,
+        error: { code: -32600, message: "Invalid JSON-RPC 2.0 envelope" },
+      };
+    }
+
+    if (!hasId || req.method.startsWith("notifications/")) {
+      return null;
+    }
+
+    const params =
+      typeof req.params === "object" && req.params !== null && !Array.isArray(req.params)
+        ? req.params
+        : {};
+
+    switch (req.method) {
+      case "initialize": {
+        const requestedVersion =
+          typeof params.protocolVersion === "string" ? params.protocolVersion : SUPPORTED_PROTOCOL_VERSIONS[0];
+        const negotiated = (SUPPORTED_PROTOCOL_VERSIONS as readonly string[]).includes(requestedVersion)
+          ? requestedVersion
+          : SUPPORTED_PROTOCOL_VERSIONS[0];
+        return {
+          jsonrpc: "2.0",
+          id,
+          result: {
+            protocolVersion: negotiated,
+            capabilities: {
+              tools: {},
+            },
+            serverInfo: {
+              name: SERVER_NAME,
+              version: SERVER_VERSION,
+            },
+          },
+        };
+      }
+
+      case "ping":
+        return { jsonrpc: "2.0", id, result: {} };
+
+      case "tools/list":
+        return {
+          jsonrpc: "2.0",
+          id,
+          result: {
+            tools: MCP_TOOLS,
+          },
+        };
+
+      case "tools/call":
+        return this.handleToolCall(id, params);
+
+      default:
+        return {
+          jsonrpc: "2.0",
+          id,
+          error: { code: -32601, message: `Method not found: ${req.method}` },
+        };
+    }
+  }
+
+  private async handleToolCall(
+    id: string | number | null,
+    params: Record<string, unknown>,
+  ): Promise<JsonRpcResponse> {
+    const toolName = typeof params.name === "string" ? params.name : "";
+    const args =
+      typeof params.arguments === "object" && params.arguments !== null && !Array.isArray(params.arguments)
+        ? (params.arguments as Record<string, unknown>)
+        : {};
+
+    try {
+      let data: unknown;
+      let isError = false;
+      switch (toolName) {
+        case "list_directory":
+          data = await this.#client.listDirectory({
+            ...(typeof args.search === "string" ? { search: args.search } : {}),
+            ...(typeof args.category === "string" ? { category: args.category } : {}),
+          });
+          break;
+
+        case "quote_endpoint":
+          data = await this.#client.quoteEndpoint({
+            slug: String(args.slug ?? ""),
+            ...(typeof args.subpath === "string" ? { subpath: args.subpath } : {}),
+            ...(typeof args.method === "string" ? { method: args.method as HttpMethod } : {}),
+          });
+          break;
+
+        case "call_paid_endpoint": {
+          const result: PaidCallResult = await this.#client.callPaidEndpoint({
+            slug: String(args.slug ?? ""),
+            ...(typeof args.subpath === "string" ? { subpath: args.subpath } : {}),
+            ...(typeof args.method === "string" ? { method: args.method as HttpMethod } : {}),
+            ...(args.body !== undefined ? { body: args.body } : {}),
+            ...(typeof args.headers === "object" && args.headers !== null
+              ? { headers: args.headers as Record<string, string> }
+              : {}),
+          });
+          data = result;
+          if (result.status === 402 || result.status >= 400) {
+            isError = true;
+          }
+          break;
+        }
+
+        case "wallet_status":
+          data = await this.#client.getWalletStatus();
+          break;
+
+        default:
+          return {
+            jsonrpc: "2.0",
+            id,
+            error: { code: -32602, message: `Unknown tool: ${toolName}` },
+          };
+      }
+
+      const safeJson = this.redact(JSON.stringify(data, null, 2));
+      return {
+        jsonrpc: "2.0",
+        id,
+        result: {
+          ...(isError ? { isError: true } : {}),
+          content: [
+            {
+              type: "text",
+              text: safeJson,
+            },
+          ],
+        },
+      };
+    } catch (err) {
+      const rawMessage = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+      const safeMessage = this.redact(rawMessage);
+      return {
+        jsonrpc: "2.0",
+        id,
+        result: {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: safeMessage,
+            },
+          ],
+        },
+      };
+    }
+  }
+
+  /** Attach newline-delimited JSON-RPC 2.0 transport to stdin/stdout. All logs go to stderr only. */
+  serveStdio(
+    stdin: Readable = process.stdin,
+    stdout: Writable = process.stdout,
+    stderr: Writable = process.stderr,
+  ): Promise<void> {
+    return new Promise((resolve) => {
+      const rl = createInterface({
+        input: stdin,
+        crlfDelay: Infinity,
+      });
+
+      let chain = Promise.resolve();
+
+      rl.on("line", (line) => {
+        const trimmed = line.trim();
+        if (trimmed.length === 0) return;
+
+        chain = chain.then(async () => {
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(trimmed);
+          } catch {
+            const parseErr: JsonRpcResponse = {
+              jsonrpc: "2.0",
+              id: null,
+              error: { code: -32700, message: "Parse error: invalid JSON" },
+            };
+            stdout.write(JSON.stringify(parseErr) + "\n");
+            return;
+          }
+
+          try {
+            const response = await this.handleRequest(parsed);
+            if (response !== null) {
+              const serialized = this.redact(JSON.stringify(response));
+              stdout.write(serialized + "\n");
+            }
+          } catch (err) {
+            const msg = this.redact(err instanceof Error ? err.message : String(err));
+            stderr.write(`[kasgate-mcp] internal error: ${msg}\n`);
+          }
+        });
+      });
+
+      rl.on("close", () => {
+        void chain.then(() => resolve());
+      });
+    });
+  }
+}
