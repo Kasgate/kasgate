@@ -35,6 +35,13 @@ import {
   parseOnrampResponse,
 } from "@/lib/pay-phase-c";
 import { GATEWAY_PUBLIC_URL } from "@/lib/config";
+import {
+  fromPaySession,
+  isValidPaySessionId,
+  normalizeBuyerTaxReceipt,
+  type BuyerTaxReceipt as BuyerTaxReceiptData,
+} from "@/lib/buyer-receipt";
+import { BuyerTaxReceipt } from "./buyer-tax-receipt";
 import { CopyButton } from "./copy-button";
 import { KasGateMark } from "./kasgate-mark";
 import { KaspaLogo } from "./kaspa-logo";
@@ -147,6 +154,7 @@ export function PayLinkCheckout({ slug, buyKasEnabled = false }: { slug: string;
   const onrampProbedFor = useRef<string | null>(null);
   // Session id whose on-ramp probe finished with the inline option disabled (fallback card link applies).
   const [onrampUnavailableFor, setOnrampUnavailableFor] = useState<string | null>(null);
+  const [buyerReceipt, setBuyerReceipt] = useState<BuyerTaxReceiptData | null>(null);
 
   useEffect(() => {
     setInjected(detectInjectedWallets());
@@ -454,6 +462,35 @@ export function PayLinkCheckout({ slug, buyKasEnabled = false }: { slug: string;
     if (!Number.isFinite(ms)) return null;
     return Math.max(0, Math.ceil((ms - nowMs) / 1000));
   }, [expiresAtIso, nowMs]);
+
+  const confirmedSessionId = displayState === "confirmed" ? session?.session_id ?? null : null;
+  useEffect(() => {
+    if (!confirmedSessionId || !isValidPaySessionId(confirmedSessionId)) {
+      setBuyerReceipt(null);
+      return;
+    }
+    let cancelled = false;
+    fetch("/api/pay/receipts/" + encodeURIComponent(confirmedSessionId), {
+      cache: "no-store",
+      headers: { Accept: "application/json" },
+    })
+      .then(async (res) => {
+        if (cancelled || !res.ok) return;
+        const data: unknown = await res.json().catch(() => null);
+        const normalized = normalizeBuyerTaxReceipt(data);
+        if (!cancelled && normalized) setBuyerReceipt(normalized);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [confirmedSessionId]);
+
+  const resolvedBuyerReceipt = useMemo(() => {
+    if (displayState !== "confirmed" || !session) return null;
+    if (buyerReceipt && buyerReceipt.session_id === session.session_id) return buyerReceipt;
+    return fromPaySession(session, link);
+  }, [displayState, session, buyerReceipt, link]);
 
   const rateNumeric = Number(session?.kas_usd_rate ?? session?.rate_usd_per_kas ?? "");
   const rateSuffix = Number.isFinite(rateNumeric) && rateNumeric > 0 ? " · 1 KAS = $" + rateNumeric.toFixed(4) : "";
@@ -790,36 +827,41 @@ export function PayLinkCheckout({ slug, buyKasEnabled = false }: { slug: string;
               ) : null}
 
               {displayState === "confirmed" ? (
-                <div
-                  className="space-y-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-5 text-center"
-                  data-testid="state-confirmed"
-                >
-                  <CheckCircle2 className="mx-auto h-10 w-10 text-emerald-400" aria-hidden />
-                  <h2 className="text-lg font-semibold text-emerald-200">Payment confirmed</h2>
-                  <p className="text-sm text-emerald-100/90">
-                    Your {fiatDisplay} payment to {link.merchant_display_name} is complete.
-                  </p>
-                  {confirmedTxid ? (
-                    <div className="space-y-2 pt-2" data-testid="confirmed-txid-block">
-                      <p className="break-all font-mono text-xs text-emerald-100/90" data-testid="confirmed-txid">
-                        Transaction: {confirmedTxid}
-                      </p>
-                      <div className="flex flex-wrap items-center justify-center gap-2">
-                        <CopyButton value={confirmedTxid} label="Copy transaction ID" />
-                        {receiptUrl ? (
-                          <a
-                            href={receiptUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 text-xs font-medium text-emerald-100 hover:border-emerald-400"
-                            data-testid="confirmed-receipt-link"
-                          >
-                            <ExternalLink className="h-3 w-3" aria-hidden />
-                            View signed receipt
-                          </a>
-                        ) : null}
+                <div className="space-y-4">
+                  <div
+                    className="print-hidden space-y-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-5 text-center"
+                    data-testid="state-confirmed"
+                  >
+                    <CheckCircle2 className="mx-auto h-10 w-10 text-emerald-400" aria-hidden />
+                    <h2 className="text-lg font-semibold text-emerald-200">Payment confirmed</h2>
+                    <p className="text-sm text-emerald-100/90">
+                      Your {fiatDisplay} payment to {link.merchant_display_name} is complete.
+                    </p>
+                    {confirmedTxid ? (
+                      <div className="space-y-2 pt-2" data-testid="confirmed-txid-block">
+                        <p className="break-all font-mono text-xs text-emerald-100/90" data-testid="confirmed-txid">
+                          Transaction: {confirmedTxid}
+                        </p>
+                        <div className="flex flex-wrap items-center justify-center gap-2">
+                          <CopyButton value={confirmedTxid} label="Copy transaction ID" />
+                          {receiptUrl ? (
+                            <a
+                              href={receiptUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 text-xs font-medium text-emerald-100 hover:border-emerald-400"
+                              data-testid="confirmed-receipt-link"
+                            >
+                              <ExternalLink className="h-3 w-3" aria-hidden />
+                              View signed receipt
+                            </a>
+                          ) : null}
+                        </div>
                       </div>
-                    </div>
+                    ) : null}
+                  </div>
+                  {resolvedBuyerReceipt ? (
+                    <BuyerTaxReceipt receipt={resolvedBuyerReceipt} testId="checkout-buyer-tax-receipt" />
                   ) : null}
                 </div>
               ) : null}
