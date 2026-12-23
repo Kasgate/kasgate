@@ -380,7 +380,7 @@ test("No answer, no charge trust guarantee on /docs/gatekeeper, /docs/mpp and /g
     const end = src.indexOf("</section>", start);
     const sec = src.slice(start, end);
     assert.match(sec, /className="[^"]*scroll-mt-24[^"]*"/);
-    for (const s of ["No answer, no charge", 'intent=&quot;session&quot;', 'intent=&quot;charge&quot;', "kaspa-exact-v2", 'status: &quot;refunded&quot;', "X-KasGate-Prepaid-Receipt", "15 minute window", "mid request", "3 total attempts within", "10 minutes", "X-KasGate-Credit", "seller share", "on by", "opt out", "P2PK Schnorr key", "treasury fee is not reversed", "<code className=\"font-mono text-zinc-300\">4xx</code>", "not refunded", "Oversized upstream", "not credited", "cannot be reversed"]) {
+    for (const s of ["No answer, no charge", 'intent=&quot;session&quot;', 'intent=&quot;charge&quot;', "kaspa-exact-v2", 'status: &quot;refunded&quot;', "X-KasGate-Prepaid-Receipt", "15 minute window", "mid request", "3 total attempts within", "10 minutes", "X-KasGate-Credit", "seller share", "on by", "opt out", "P2PK Schnorr payer key", "treasury fee is not reversed", "<code className=\"font-mono text-zinc-300\">4xx</code>", "not refunded", "Oversized upstream", "not credited", "cannot be reversed"]) {
       assert.ok(sec.includes(s), rel + " trust section missing: " + s);
     }
     // The protocol scheme identifier only ever appears inside a code span.
@@ -393,6 +393,18 @@ test("No answer, no charge trust guarantee on /docs/gatekeeper, /docs/mpp and /g
     assert.doesNotMatch(sec, INTERNAL_REFS);
     assertCleanProse(jsxProse(sec), rel + " trust section");
   }
+  for (const rel of ["app/docs/gatekeeper/page.tsx", "app/docs/mpp/page.tsx"]) {
+    const src = readSrc(rel);
+    const start = src.indexOf('<section id="no-answer-no-charge"');
+    const sec = src.slice(start, src.indexOf("</section>", start));
+    for (const s of ["failing response carries the", "short grace period", "background sweep", "opt out of timeout credits specifically", "not credited on direct Layer 1 payments", "Prepaid calls do refund them.", "do not prove a P2PK Schnorr payer", '>k402</code>', '>x402</code>', '>txid</code>', '>rawTx</code>']) {
+      assert.ok(sec.includes(s), rel + " trust section missing Round 2 detail: " + s);
+    }
+    assert.ok(!sec.includes("retries are used or the 10 minute window"), rel + " still uses the old credit timing wording");
+  }
+  const mppR2 = readSrc("app/docs/mpp/page.tsx");
+  assert.ok(!mppR2.includes("The same rules apply to <code className=" + JSON.stringify("font-mono text-zinc-300") + ">x402</code> and"), "/docs/mpp no longer claims k402 follows every rule");
+  assert.ok(mppR2.includes("payments get the same free retries on the same transaction ID, but they do not get"), "/docs/mpp states k402 retries without credit");
   const mpp = readSrc("app/docs/mpp/page.tsx");
   assert.ok(mpp.includes('href="/docs/gatekeeper#no-answer-no-charge"'), "/docs/mpp links to the GateKeeper section");
   const overview = readSrc("app/gatekeeper/page.tsx");
@@ -430,7 +442,7 @@ test("llms.txt: both networks list the seller FAQ and the No answer, no charge g
     }
     assert.equal(blocks.length, 2, label + " llms.txt has the seller FAQ and trust guarantee blocks");
     const block = blocks.join("\n");
-    for (const s of ['status: "refunded"', "X-KasGate-Prepaid-Receipt", "15 minute window", "3 total attempts within 10 minutes", "X-KasGate-Credit", "4xx", "delivered answer", "refunded", "not credited", "opt out", "P2PK Schnorr key", 'intent="session"', 'intent="charge"', site + "/docs/gatekeeper#no-answer-no-charge", site + "/docs/mpp#no-answer-no-charge"]) {
+    for (const s of ['status: "refunded"', "X-KasGate-Prepaid-Receipt", "15 minute window", "3 total attempts within 10 minutes", "X-KasGate-Credit", "4xx", "delivered answer", "refunded", "not credited", "opt out", "opt out of timeout credits specifically", "short grace period", "X-KasGate-Credit", "k402", "rawTx", "txid only", "do not prove a P2PK Schnorr payer key", "P2PK Schnorr", "direct Layer 1 payments", "Prepaid calls do refund them", 'intent="session"', 'intent="charge"', site + "/docs/gatekeeper#no-answer-no-charge", site + "/docs/mpp#no-answer-no-charge"]) {
       assert.ok(block.includes(s), label + " llms.txt added lines missing: " + s);
     }
     let prose = block;

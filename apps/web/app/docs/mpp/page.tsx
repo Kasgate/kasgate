@@ -331,13 +331,24 @@ curl -sS "${keysUrl}"`;
         <ol className="mt-3 list-decimal space-y-2 pl-5 text-sm text-zinc-400">
           <li>
             <span className="text-zinc-200">Free retries on the same payment.</span> Resend the same transaction ID for up to 3 total attempts within
-            10 minutes without paying again.
+            10 minutes without paying again. This applies to every direct on chain payment, including{" "}
+            <code className="font-mono text-zinc-300">k402</code> payments and Machine Payments Protocol{" "}
+            <code className="font-mono text-zinc-300">intent=&quot;charge&quot;</code> payments submitted as{" "}
+            <code className="font-mono text-zinc-300">txid</code> only.
           </li>
           <li>
-            <span className="text-zinc-200">Automatic prepaid credit.</span> If the call still fails after the retries are used or the 10 minute window
-            closes, the seller share of that payment is automatically credited to your prepaid balance with that seller, indicated by the{" "}
-            <code className="font-mono text-zinc-300">X-KasGate-Credit</code> header. This applies when the seller has failed delivery credits enabled (on by
-            default; sellers can opt out) and your payment uses a proven P2PK Schnorr key. The small protocol treasury fee is not reversed.
+            <span className="text-zinc-200">Automatic prepaid credit.</span> If the call still fails after the retries are used up, the seller share of
+            that payment is automatically credited to your prepaid balance with that seller, and the failing response carries the{" "}
+            <code className="font-mono text-zinc-300">X-KasGate-Credit</code> header. If the 10 minute retry window closes first, the background sweep
+            applies the credit automatically after the window plus a short grace period. Credits apply only to{" "}
+            <code className="font-mono text-zinc-300">x402</code> (<code className="font-mono text-zinc-300">kaspa-exact-v2</code>) payments and signed{" "}
+            <code className="font-mono text-zinc-300">rawTx</code> Machine Payments Protocol{" "}
+            <code className="font-mono text-zinc-300">intent=&quot;charge&quot;</code> payments with a proven P2PK Schnorr payer key, and only when the seller
+            has failed delivery credits enabled (on by default; sellers can opt out, and can also opt out of timeout credits specifically).{" "}
+            <code className="font-mono text-zinc-300">k402</code> payments and Machine Payments Protocol{" "}
+            <code className="font-mono text-zinc-300">intent=&quot;charge&quot;</code> payments submitted as{" "}
+            <code className="font-mono text-zinc-300">txid</code> only do not get automatic prepaid credit, because they do not prove a P2PK Schnorr payer
+            key. The small protocol treasury fee is not reversed.
           </li>
         </ol>
 
@@ -345,11 +356,12 @@ curl -sS "${keysUrl}"`;
         <p className="mt-2 text-sm text-zinc-400">
           Upstream <code className="font-mono text-zinc-300">4xx</code> responses, such as <code className="font-mono text-zinc-300">400</code> or{" "}
           <code className="font-mono text-zinc-300">404</code> from the API itself, count as a delivered answer and are not refunded. Oversized upstream
-          bodies that the proxy refuses because of its size limit are not credited.
+          bodies that the proxy refuses because of its size limit are not credited on direct Layer 1 payments. Prepaid calls do refund them.
         </p>
         <p className="mt-3 text-sm text-zinc-400">
-          The same rules apply to <code className="font-mono text-zinc-300">x402</code> and <code className="font-mono text-zinc-300">k402</code>{" "}
-          payments. See the{" "}
+          The same rules apply to <code className="font-mono text-zinc-300">x402</code> payments, which can receive the automatic prepaid credit.{" "}
+          <code className="font-mono text-zinc-300">k402</code> payments get the same free retries on the same transaction ID, but they do not get
+          automatic prepaid credit. See the{" "}
           <Link href="/docs/gatekeeper#no-answer-no-charge" className="text-kas-400 hover:underline">
             GateKeeper developer guide
           </Link>{" "}
