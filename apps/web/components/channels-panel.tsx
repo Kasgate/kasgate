@@ -63,7 +63,7 @@ export function ChannelsPanel({ reloadKey, onUnauthorized }: { reloadKey: number
             <h2 id="channels-heading" className="text-lg font-medium text-zinc-100">
               Channels
             </h2>
-            <span className="badge border-amber-800 bg-amber-950/50 text-amber-300">{IS_TESTNET ? "Testnet" : "Mainnet Beta"}</span>
+            <span className="badge border-amber-800 bg-amber-950/50 text-amber-300">{IS_TESTNET ? "Testnet" : "Mainnet"}</span>
           </div>
           <p className="text-xs text-zinc-500">
             Non-custodial payment channels on {IS_TESTNET ? "Testnet-10" : "Kaspa mainnet"}. Amounts are KAS plus exact sompi. The gateway has no USD-at-settlement value for channels, so none is shown.

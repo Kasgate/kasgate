@@ -234,7 +234,7 @@ test("dashboard: endpoint settlement labels are Direct L1 from 20 KAS, Vault-bat
 
 test("homepage and nav use the approved layout copy", () => {
   const home = src("app/page.tsx");
-  assert.ok(home.includes("Try it now — no wallet →") && home.includes("Monetize an API"));
+  assert.ok(home.includes("Try it now, no wallet →") && home.includes("Monetize an API"));
   assert.ok(home.includes("min-h-[44px] w-full") && home.includes("sm:w-auto"));
   for (const s of ["GateKeeper / 402", "LIVE", "COMING SOON", "Explore GateKeeper →", "Explore KasGate Pay →", "View specs →", "1.5% <span", "(coming soon)</span>"]) assert.ok(home.includes(s), s);
   assert.ok(home.includes("0.2 KAS min fee output · 0.41 KAS min vault close · L1 network fees at cost · Stablecoin swap spreads itemized separately."));
@@ -247,7 +247,7 @@ test("homepage and nav use the approved layout copy", () => {
   assert.ok(how.includes('label: "Direct L1 Call"') && how.includes('label: "Micro-Call Vault"'));
   for (const s of ["1. API Call Initiated", "2. Immediate L1 Settlement", "3. Data Delivered", "1. Vault Funded Once", "2. Off-Chain Metering", "3. Batched L1 Settlement"]) assert.ok(how.includes(s), s);
   const chrome = src("components/site-chrome.tsx");
-  assert.ok(chrome.includes('"testnet beta · Kaspa testnet-10"') && chrome.includes('"mainnet beta · Kaspa mainnet"'));
+  assert.ok(chrome.includes('"testnet beta · Kaspa testnet-10"') && chrome.includes('"Live on Kaspa mainnet"'));
   assert.ok(chrome.includes('Kas<span className="text-[#49eacb]">Gate</span>'), "logo wordmark colour unchanged");
   const nav = src("lib/site-nav.ts");
   for (const s of ["GateKeeper", "KasGate Pay", "Quickstart", "Agent Quickstart", "OpenAPI spec", "Docs", "Directory", "Beta Guide", "Dashboard"]) assert.ok(nav.includes('"' + s + '"'), s);

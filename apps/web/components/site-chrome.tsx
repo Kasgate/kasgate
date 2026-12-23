@@ -6,7 +6,7 @@ import { GITHUB_REPO_URL, IS_TESTNET } from "@/lib/config";
 import { FOOTER_GROUPS, SUPPORT_EMAIL } from "@/lib/site-nav";
 
 /** Network pill text: switches to the mainnet wording only when the site is built for mainnet (at cutover). */
-export const NETWORK_PILL_TEXT = IS_TESTNET ? "testnet beta · Kaspa testnet-10" : "mainnet beta · Kaspa mainnet";
+export const NETWORK_PILL_TEXT = IS_TESTNET ? "testnet beta · Kaspa testnet-10" : "Live on Kaspa mainnet";
 
 export function NetworkPill({ className = "" }: { className?: string }) {
   return (

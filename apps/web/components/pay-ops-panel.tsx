@@ -1,9 +1,10 @@
 "use client";
 
-import { ChevronDown, ChevronLeft, ChevronRight, Download, RotateCcw, Search, ShieldCheck, Undo2, X } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, Download, ExternalLink, FileCheck2, RotateCcw, Search, ShieldCheck, Undo2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { buildItemizedReceipt, isValidOrderRef, kaspaPayPrefix, rawItemizedReceipt } from "@/lib/kasgate-pay";
-import { IS_TESTNET, NETWORK_LABEL } from "@/lib/config";
+import { GATEWAY_PUBLIC_URL, IS_TESTNET, NETWORK_LABEL } from "@/lib/config";
+import { kaspaTxExplorerUrl, payOrderSignedReceiptHref } from "@/lib/dashboard-ux";
 import { KasGateMark } from "./kasgate-mark";
 import {
   dayToIso,
@@ -124,7 +125,7 @@ function Kpi({ label, value, testId }: { label: string; value: string; testId?: 
   );
 }
 
-const EXPORT_TRUNCATED_WARNING = "Export limited to 10,000 rows — narrow the date range or order filter for complete records.";
+const EXPORT_TRUNCATED_WARNING = "Export limited to 10,000 rows: narrow the date range or order filter for complete records.";
 
 /** Remaining refundable amounts of an order: gross minus completed refunds, clamped at 0. */
 function remainingRefundable(order: PayOrder): { usd: string; kas: string | null } {
@@ -529,7 +530,7 @@ export function PayOpsPanel({ reloadKey, onUnauthorized }: { reloadKey: number; 
       a.remove();
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch {
-      setExportError("Network error — check your connection and try again.");
+      setExportError("Network error: check your connection and try again.");
     } finally {
       setExportBusy(null);
     }
@@ -692,6 +693,8 @@ export function PayOpsPanel({ reloadKey, onUnauthorized }: { reloadKey: number; 
                 const open = expanded === order.session_id;
                 const detail = details[order.session_id] ?? order;
                 const receipt = open ? receiptFor(detail) : null;
+                const signedReceiptPath = payOrderSignedReceiptHref(detail);
+                const explorerUrl = kaspaTxExplorerUrl(order.kas_tx_id);
                 return [
                   <tr key={order.session_id} className="border-b border-zinc-900 align-top" data-testid="pay-order-row" data-session={order.session_id}>
                     <td className="px-3 py-3">
@@ -716,9 +719,33 @@ export function PayOpsPanel({ reloadKey, onUnauthorized }: { reloadKey: number; 
                     </td>
                     <td className="px-3 py-3">
                       <div className="flex flex-wrap justify-end gap-2">
+                        {signedReceiptPath ? (
+                          <a
+                            href={GATEWAY_PUBLIC_URL + signedReceiptPath}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="btn-secondary px-2.5 py-1.5 text-xs"
+                            data-testid="row-signed-receipt"
+                          >
+                            <FileCheck2 className="h-3.5 w-3.5" aria-hidden />
+                            Signed Receipt
+                          </a>
+                        ) : null}
+                        {explorerUrl ? (
+                          <a
+                            href={explorerUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="btn-secondary px-2.5 py-1.5 text-xs"
+                            data-testid="row-kaspa-explorer"
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" aria-hidden />
+                            Kaspa Explorer
+                          </a>
+                        ) : null}
                         <button type="button" className="btn-secondary px-2.5 py-1.5 text-xs" aria-expanded={open} onClick={() => void toggle(order)} data-testid="toggle-receipt">
                           <ChevronDown className={"h-3.5 w-3.5 transition " + (open ? "rotate-180" : "")} aria-hidden />
-                          Receipt
+                          Details
                         </button>
                         {isRefundable(order) ? (
                           <button type="button" className="btn-secondary px-2.5 py-1.5 text-xs" onClick={() => setRefunding(detail)} data-testid="open-refund">

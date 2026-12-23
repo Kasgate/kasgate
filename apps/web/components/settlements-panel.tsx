@@ -1,6 +1,7 @@
 "use client";
 
-import { ChevronLeft, ChevronRight } from "lucide-react";
+import { ChevronLeft, ChevronRight, ExternalLink } from "lucide-react";
+import { kaspaTxExplorerUrl } from "@/lib/dashboard-ux";
 import { useEffect, useMemo, useState } from "react";
 import { apiFetch, errorMessage } from "@/lib/api-client";
 import { formatDateTime, formatUsd, shortAddress, shortHash } from "@/lib/format";
@@ -87,6 +88,19 @@ export function SettlementsPanel({ endpoints, reloadKey }: { endpoints: Endpoint
                   <div className="flex items-center gap-1 font-mono text-xs text-zinc-300">
                     <span title={row.tx_id}>{shortHash(row.tx_id)}</span>
                     <CopyButton value={row.tx_id} label="" className="!px-1.5 !py-1" />
+                    {kaspaTxExplorerUrl(row.tx_id) ? (
+                      <a
+                        href={kaspaTxExplorerUrl(row.tx_id)!}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="btn-secondary !px-1.5 !py-1 text-[11px]"
+                        title="View on Kaspa Explorer"
+                        aria-label="View transaction on Kaspa Explorer"
+                        data-testid="settlement-explorer-link"
+                      >
+                        <ExternalLink className="h-3 w-3" aria-hidden />
+                      </a>
+                    ) : null}
                   </div>
                   <div className="font-mono text-[11px] text-zinc-600" title={row.payer_address ?? "k402 payment"}>
                     {row.payer_address ? `from ${shortAddress(row.payer_address)}` : "via k402"}

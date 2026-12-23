@@ -256,7 +256,7 @@ export function StablecoinSettlementPanel({ onUnauthorized }: { onUnauthorized: 
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <span className="badge border-amber-700 bg-amber-950/60 font-mono text-amber-200">{IS_TESTNET ? "Testnet-10 · Beta" : "Mainnet Beta"}</span>
+          <span className="badge border-amber-700 bg-amber-950/60 font-mono text-amber-200">{IS_TESTNET ? "Testnet-10 · Beta" : "Mainnet"}</span>
           <span className="badge border-zinc-700 bg-zinc-900 font-mono text-zinc-300" data-provider-mode="">
             {config ? (config.provider_mode === "mock" ? "MockSwapProvider" : "Live provider") : "Provider: …"}
           </span>
@@ -333,7 +333,7 @@ export function StablecoinSettlementPanel({ onUnauthorized }: { onUnauthorized: 
         </button>
       </div>
       <p className="mt-2 text-xs text-zinc-500" data-coming-soon-note="">
-        Direct KAS, USDC on Base, USDT on Base, USDT on BNB Smart Chain, and USDT on Solana are live for Mainnet Beta.
+        Direct KAS, USDC on Base, USDT on Base, USDT on BNB Smart Chain, and USDT on Solana are live on mainnet.
       </p>
 
       {!stableRail ? (
