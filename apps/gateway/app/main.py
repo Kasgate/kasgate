@@ -38,6 +38,7 @@ from app.kaspa_engine import engine as kaspa_engine
 from app.ledger import LedgerWorker
 from app.mpp import HEADER_PAYMENT_RECEIPT, HEADER_WWW_AUTHENTICATE
 from app.node_health import NodeHealthJob
+from app.openapi_discovery import install_discovery_routes
 from app.openapi_spec import router as openapi_spec_router
 from app.oracle import KasUsdOracle
 from app.pay_addresses import lookup_payer_address
@@ -321,6 +322,7 @@ def create_app() -> FastAPI:
             rpc_quorum_nodes=rpc["rpc_quorum_nodes"],
         )
 
+    install_discovery_routes(app)
     return app
 
 
