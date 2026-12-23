@@ -32,7 +32,7 @@ afterEach(() => {
 });
 
 describe("MCP Stdio Server and End-to-End HTTP 402 / MPP Flows", () => {
-  it("exposes ONLY the 4 safe tools and rejects policy-mutation or key-export calls", async () => {
+  it("exposes ONLY the 5 safe tools and rejects policy-mutation or key-export calls", async () => {
     const dir = makeTmpDir();
     const { key } = createWallet({ walletPath: path.join(dir, "wallet.json"), network: "mainnet" });
     const policy = compilePolicy({
@@ -53,8 +53,9 @@ describe("MCP Stdio Server and End-to-End HTTP 402 / MPP Flows", () => {
       "quote_endpoint",
       "call_paid_endpoint",
       "wallet_status",
+      "agent_ledger_summary",
     ]);
-    expect(MCP_TOOLS).toHaveLength(4);
+    expect(MCP_TOOLS).toHaveLength(5);
 
     for (const forbidden of [
       "set_policy",

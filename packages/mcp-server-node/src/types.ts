@@ -60,6 +60,8 @@ export interface SpendLedgerEntry {
   amountSompi: string;
   rail: PaymentRail;
   reference: string | null;
+  agentKeyId?: string | null;
+  agentLabel?: string | null;
 }
 
 export interface SpendLedgerFile {
@@ -191,6 +193,24 @@ export interface PaidCallResult {
   spendHeadroom: SpendHeadroom;
 }
 
+export interface AgentKeyPublicSummary {
+  agentKeyId: string;
+  label: string;
+  ownerPubkey: string;
+  agentPubkey: string;
+  network: NetworkName;
+  maxPerPaymentSompi: string;
+  maxPerPaymentKas: string;
+  dailyCapSompi: string;
+  dailyCapKas: string;
+  allowedSlugs: string[];
+  tags: string[];
+  issuedAt: string;
+  expiresAt: string;
+  revoked: boolean;
+  expired: boolean;
+}
+
 export interface WalletStatusResult {
   address: string;
   network: NetworkName;
@@ -206,4 +226,108 @@ export interface WalletStatusResult {
     remainingKas: string;
     txCount: number;
   };
+  mode?: "treasury-wallet" | "agent-sub-key";
+  agentKey?: AgentKeyPublicSummary | null;
+}
+
+export interface AgentDelegationPayload {
+  version: 1;
+  agentKeyId: string;
+  label: string;
+  ownerPubkey: string;
+  agentPubkey: string;
+  network: NetworkName;
+  maxPerPaymentSompi: string;
+  dailyCapSompi: string;
+  allowedSlugs: string[];
+  tags: string[];
+  issuedAt: string;
+  expiresAt: string;
+}
+
+export interface AgentDelegationAttestation extends AgentDelegationPayload {
+  ownerSignature: string;
+}
+
+export interface AgentKeyFile {
+  version: 1;
+  agentKeyId: string;
+  label: string;
+  network: NetworkName;
+  privateKeyHex: string;
+  address: string;
+  attestation: AgentDelegationAttestation;
+  gatewayUrl?: string;
+}
+
+export interface RevokedAgentKeyEntry {
+  agentKeyId: string;
+  revokedAt: string;
+  reason?: string;
+}
+
+export interface RevocationListFile {
+  version: 1;
+  revoked: RevokedAgentKeyEntry[];
+}
+
+export interface EarnLedgerEntry {
+  receiptId: string;
+  timestampMs: number;
+  settledAt: string;
+  endpointSlug: string;
+  amountSompi: string;
+  destination: string;
+  responseSha256: string;
+  scheme: string;
+  keyId: string;
+  agentKeyId: string | null;
+  txid: string | null;
+}
+
+export interface EarnLedgerFile {
+  version: 1;
+  entries: EarnLedgerEntry[];
+}
+
+export interface UnifiedLedgerRow {
+  type: "spend" | "earn";
+  id: string;
+  timestampMs: number;
+  timestampIso: string;
+  agentKeyId: string | null;
+  slug: string;
+  amountSompi: string;
+  amountKas: string;
+  railOrScheme: string;
+  reference: string | null;
+  destination: string | null;
+}
+
+export interface AgentBucketSummary {
+  agentKeyId: string;
+  spendTotalSompi: string;
+  spendTotalKas: string;
+  earnTotalSompi: string;
+  earnTotalKas: string;
+  netSompi: string;
+  netKas: string;
+  spendCount: number;
+  earnCount: number;
+}
+
+export interface AgentLedgerSummaryResult {
+  mode: "treasury-wallet" | "agent-sub-key";
+  filterAgentKeyId: string | null;
+  activeAgentKey: AgentKeyPublicSummary | null;
+  spendTotalSompi: string;
+  spendTotalKas: string;
+  earnTotalSompi: string;
+  earnTotalKas: string;
+  netSompi: string;
+  netKas: string;
+  spendCount: number;
+  earnCount: number;
+  spendHeadroom: SpendHeadroom;
+  byAgentKey: AgentBucketSummary[];
 }

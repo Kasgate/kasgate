@@ -142,7 +142,7 @@ Add the MCP server to Claude Desktop, Cursor (`.cursor/mcp.json`), or ChatGPT:
 }
 ```
 
-The Agent Wallet stores keys locally with `0600` permissions, enforces exact per payment and persistent 24h daily spend caps plus optional seller allowlists before signing, and exposes only `list_directory`, `quote_endpoint`, `call_paid_endpoint`, and `wallet_status` over stdio. See [`packages/mcp-server-node/README.md`](packages/mcp-server-node/README.md) for CLI and guardrail details.
+The Agent Wallet stores keys locally with `0600` permissions, supports scoped revocable agent sub keys (`kasgate-mcp agent-key create|list|revoke` and `serve --agent-key <id>`) with BIP 340 `X-KasGate-Agent-Sig` provenance and treasury key isolation, verifies gateway signed delivery receipts into a unified earn and spend ledger (`kasgate-mcp earn`, `kasgate-mcp ledger export`), enforces exact per payment and persistent 24h daily spend caps plus optional seller allowlists before signing, and exposes only `list_directory`, `quote_endpoint`, `call_paid_endpoint`, `wallet_status`, and read only `agent_ledger_summary` over stdio. See [`packages/mcp-server-node/README.md`](packages/mcp-server-node/README.md) for CLI and guardrail details.
 
 ## Security model
 

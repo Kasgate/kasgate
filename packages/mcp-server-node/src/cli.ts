@@ -1,8 +1,25 @@
 #!/usr/bin/env node
-/** CLI entrypoint for @kasgate/mcp-server (stdio MCP server + wallet init/policy/status). */
+/** CLI entrypoint for @kasgate/mcp-server (stdio MCP server + wallet, agent-key, earn, and ledger commands). */
 
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
+import {
+  agentKeyFilePath,
+  buildAgentKeyPublicSummary,
+  createAgentSubKey,
+  defaultAgentKeysDir,
+  defaultRevocationListPath,
+  listAgentSubKeys,
+  loadAgentSubKey,
+  resolveAgentSubKeyPolicy,
+  revokeAgentKey,
+} from "./agent-keys.js";
+import {
+  defaultEarnLedgerPath,
+  EarnLedger,
+  exportUnifiedLedger,
+  verifyAndRecordEarnedReceipt,
+} from "./earn-ledger.js";
 import { KasGateAgentClient } from "./gateway.js";
 import { McpStdioServer } from "./mcp.js";
 import {
@@ -13,6 +30,7 @@ import {
 import {
   defaultLedgerPath,
   defaultWalletPath,
+  expandHome,
   loadOrCreateWallet,
   loadWallet,
   SpendLedger,
@@ -25,7 +43,7 @@ import {
   type AllowlistMode,
   type NetworkName,
 } from "./types.js";
-import { redactSecrets, validateNetworkName } from "./validation.js";
+import { redactSecrets, validateNetworkName, validateTagList } from "./validation.js";
 
 export interface CliOutput {
   stdout: (text: string) => void;
@@ -40,6 +58,7 @@ const DEFAULT_OUTPUT: CliOutput = {
 interface ParsedArgs {
   command: string;
   subcommand: string | undefined;
+  arg2: string | undefined;
   flags: Record<string, string | boolean>;
 }
 
@@ -75,6 +94,7 @@ function parseArgs(argv: readonly string[]): ParsedArgs {
   return {
     command: positionals[0] ?? "serve",
     subcommand: positionals[1],
+    arg2: positionals[2],
     flags,
   };
 }
@@ -86,6 +106,7 @@ function flagString(flags: Record<string, string | boolean>, key: string): strin
 
 export function buildClientConfigSnippets(opts: {
   walletPath?: string;
+  agentKeyId?: string;
   maxPerPaymentKas?: string;
   dailyCapKas?: string;
   allowedSlugs?: readonly string[];
@@ -96,6 +117,7 @@ export function buildClientConfigSnippets(opts: {
 } {
   const envBlock: Record<string, string> = {};
   if (opts.walletPath) envBlock.KASGATE_WALLET_PATH = opts.walletPath;
+  if (opts.agentKeyId) envBlock.KASGATE_AGENT_KEY_ID = opts.agentKeyId;
   if (opts.maxPerPaymentKas) envBlock.KASGATE_MAX_PER_PAYMENT_KAS = opts.maxPerPaymentKas;
   if (opts.dailyCapKas) envBlock.KASGATE_DAILY_CAP_KAS = opts.dailyCapKas;
   if (opts.allowedSlugs && opts.allowedSlugs.length > 0) {
@@ -120,23 +142,52 @@ function helpText(): string {
     `${SERVER_NAME} v${SERVER_VERSION}`,
     "",
     "Usage:",
-    "  kasgate-mcp [serve]               Start stdio JSON-RPC 2.0 MCP server (default)",
-    "  kasgate-mcp init [options]        Create or configure local Agent Wallet (0600) and print MCP configs",
-    "  kasgate-mcp policy show           Show active Agent Wallet spend policy",
-    "  kasgate-mcp policy set [options]  Update local spend caps or seller allowlist",
-    "  kasgate-mcp status                Show public Kaspa address, balance, policy, and 24h spend",
+    "  kasgate-mcp [serve] [--agent-key <id>]         Start stdio JSON-RPC 2.0 MCP server (default)",
+    "  kasgate-mcp init [options]                     Create or configure local Agent Wallet (0600) and print MCP configs",
+    "  kasgate-mcp policy show                        Show active Agent Wallet spend policy",
+    "  kasgate-mcp policy set [options]               Update local spend caps or seller allowlist",
+    "  kasgate-mcp status [--agent-key <id>]          Show public Kaspa address, balance, policy, and 24h spend",
+    "  kasgate-mcp agent-key create [options]         Create a scoped, revocable agent sub-key signed by the owner wallet",
+    "  kasgate-mcp agent-key list                     List all agent sub-keys and their scope/revocation status",
+    "  kasgate-mcp agent-key revoke <id>              Immediately revoke an agent sub-key",
+    "  kasgate-mcp earn record [options]              Verify a gateway delivery receipt and record verified earnings",
+    "  kasgate-mcp earn list [--agent-key <id>]       List verified earned receipts",
+    "  kasgate-mcp ledger export --format csv|json    Export unified per-agent earn and spend ledger",
     "",
     "Options for init / policy set:",
-    "  --network <mainnet|testnet-10>    Kaspa network (default: mainnet)",
-    "  --max-per-payment <kas>           Per-payment cap in KAS (default: 5)",
-    "  --daily-cap <kas>                 Rolling 24h daily spend cap in KAS (default: 25)",
-    "  --allow <slug1,slug2>             Comma-separated approved seller slugs",
-    "  --allowlist-mode <open|strict>    Allowlist enforcement mode (default: open)",
-    "  --gateway <url>                   Override KasGate gateway URL",
-    "  --wallet <path>                   Wallet JSON path (default: ~/.kasgate/wallet.json)",
-    "  --non-interactive                 Run init without prompts",
+    "  --network <mainnet|testnet-10>                 Kaspa network (default: mainnet)",
+    "  --max-per-payment <kas>                        Per-payment cap in KAS (default: 5)",
+    "  --daily-cap <kas>                              Rolling 24h daily spend cap in KAS (default: 25)",
+    "  --allow <slug1,slug2>                          Comma-separated approved seller slugs",
+    "  --allowlist-mode <open|strict>                 Allowlist enforcement mode (default: open)",
+    "  --gateway <url>                                Override KasGate gateway URL",
+    "  --wallet <path>                                Wallet JSON path (default: ~/.kasgate/wallet.json)",
+    "",
+    "Options for agent-key create:",
+    "  --label <name>                                 Human label for the agent sub-key",
+    "  --max-per-payment <kas>                        Per-call spending ceiling in KAS",
+    "  --daily-cap <kas>                              Rolling 24h spending cap in KAS",
+    "  --expires-in <duration>                        Lifetime (e.g. 12h, 7d, 30m)",
+    "  --allowed-slugs <slug1,slug2>                  Optional comma-separated seller slug allowlist",
+    "  --tags <tag1,tag2>                             Optional comma-separated KasRelay tags",
     "",
   ].join("\n");
+}
+
+function resolveAgentKeyPath(
+  flags: Record<string, string | boolean>,
+  agentKeysDir: string,
+  env: NodeJS.ProcessEnv,
+): string | null {
+  const directPath = flagString(flags, "agent-key-path") ?? env.KASGATE_AGENT_KEY_PATH?.trim();
+  if (directPath) {
+    return expandHome(directPath);
+  }
+  const keyId = flagString(flags, "agent-key") ?? env.KASGATE_AGENT_KEY_ID?.trim();
+  if (keyId) {
+    return agentKeyFilePath(agentKeysDir, keyId);
+  }
+  return null;
 }
 
 export async function runCli(
@@ -157,6 +208,9 @@ export async function runCli(
 
   const walletPath = flagString(parsed.flags, "wallet") ?? defaultWalletPath(env);
   const ledgerPath = defaultLedgerPath(walletPath, env);
+  const earnLedgerPath = defaultEarnLedgerPath(walletPath, env);
+  const agentKeysDir = defaultAgentKeysDir(walletPath, env);
+  const revocationListPath = defaultRevocationListPath(walletPath, env);
 
   if (parsed.command === "init") {
     const networkFlag = flagString(parsed.flags, "network");
@@ -258,7 +312,6 @@ export async function runCli(
       io.stdout(redactSecrets(text + "\n", key.redactionTokens()));
       return 0;
     }
-
     if (sub === "set") {
       const networkFlag = flagString(parsed.flags, "network");
       const maxPerPaymentKas = flagString(parsed.flags, "max-per-payment");
@@ -267,40 +320,232 @@ export async function runCli(
       const allowlistModeFlag = flagString(parsed.flags, "allowlist-mode");
       const gatewayUrl = flagString(parsed.flags, "gateway");
 
-      const updated = updateWalletPolicy(walletPath, {
-        ...(networkFlag !== undefined ? { network: validateNetworkName(networkFlag) } : {}),
-        ...(maxPerPaymentKas !== undefined ? { maxPerPaymentKas } : {}),
-        ...(dailyCapKas !== undefined ? { dailyCapKas } : {}),
+      const { wallet, key } = updateWalletPolicy(walletPath, {
+        ...(networkFlag ? { network: validateNetworkName(networkFlag) } : {}),
+        ...(maxPerPaymentKas ? { maxPerPaymentKas } : {}),
+        ...(dailyCapKas ? { dailyCapKas } : {}),
         ...(allowFlag !== undefined ? { allowedSlugs: parseAllowlistSlugs(allowFlag) } : {}),
         ...(allowlistModeFlag !== undefined ? { allowlistMode: parseAllowlistMode(allowlistModeFlag) } : {}),
         ...(gatewayUrl !== undefined ? { gatewayUrl } : {}),
       });
+
       const text = JSON.stringify(
         {
+          updated: true,
           walletPath,
-          address: updated.key.address,
-          network: updated.wallet.network,
-          policy: updated.wallet.policy,
+          address: key.address,
+          network: wallet.network,
+          policy: wallet.policy,
         },
         null,
         2,
       );
-      io.stdout(redactSecrets(text + "\n", updated.key.redactionTokens()));
+      io.stdout(redactSecrets(text + "\n", key.redactionTokens()));
+      return 0;
+    }
+    io.stderr(`Unknown policy subcommand: ${sub}. Expected "show" or "set".\n`);
+    return 1;
+  }
+
+  if (parsed.command === "agent-key") {
+    const sub = parsed.subcommand ?? "list";
+    if (sub === "create") {
+      const label = flagString(parsed.flags, "label");
+      const maxPerPaymentKas = flagString(parsed.flags, "max-per-payment");
+      const dailyCapKas = flagString(parsed.flags, "daily-cap");
+      const expiresIn = flagString(parsed.flags, "expires-in");
+      const expiresAt = flagString(parsed.flags, "expires-at");
+      const allowedSlugsFlag = flagString(parsed.flags, "allowed-slugs") ?? flagString(parsed.flags, "allow");
+      const tagsFlag = flagString(parsed.flags, "tags");
+      const gatewayUrl = flagString(parsed.flags, "gateway");
+
+      if (!label || !maxPerPaymentKas || !dailyCapKas || (!expiresIn && !expiresAt)) {
+        io.stderr(
+          "Usage: kasgate-mcp agent-key create --label <name> --max-per-payment <kas> --daily-cap <kas> --expires-in <duration> [--allowed-slugs <csv>] [--tags <csv>]\n",
+        );
+        return 1;
+      }
+
+      const { wallet, key: ownerKey } = loadWallet(walletPath);
+      const created = createAgentSubKey({
+        ownerKey,
+        agentKeysDir,
+        label,
+        maxPerPaymentKas,
+        dailyCapKas,
+        ...(expiresIn ? { expiresIn } : {}),
+        ...(expiresAt ? { expiresAt } : {}),
+        ...(allowedSlugsFlag !== undefined ? { allowedSlugs: parseAllowlistSlugs(allowedSlugsFlag) } : {}),
+        ...(tagsFlag !== undefined ? { tags: validateTagList(tagsFlag) } : {}),
+        gatewayUrl: gatewayUrl ?? wallet.gatewayUrl,
+      });
+
+      const summary = buildAgentKeyPublicSummary(created.attestation);
+      const text = JSON.stringify(
+        {
+          created: true,
+          filePath: created.filePath,
+          address: created.key.address,
+          ...summary,
+          attestation: created.attestation,
+        },
+        null,
+        2,
+      );
+      io.stdout(
+        redactSecrets(text + "\n", [
+          ...ownerKey.redactionTokens(),
+          ...created.key.redactionTokens(),
+        ]),
+      );
       return 0;
     }
 
-    io.stderr(`Unknown policy subcommand: ${sub}. Use "policy show" or "policy set".\n`);
+    if (sub === "list") {
+      const keys = listAgentSubKeys({ agentKeysDir, revocationListPath });
+      io.stdout(JSON.stringify({ agentKeysDir, revocationListPath, keys }, null, 2) + "\n");
+      return 0;
+    }
+
+    if (sub === "revoke") {
+      const targetId = parsed.arg2 ?? flagString(parsed.flags, "id") ?? flagString(parsed.flags, "agent-key");
+      if (!targetId) {
+        io.stderr("Usage: kasgate-mcp agent-key revoke <agent-key-id> [--reason <text>]\n");
+        return 1;
+      }
+      const reason = flagString(parsed.flags, "reason");
+      const result = await revokeAgentKey(revocationListPath, targetId, reason);
+      io.stdout(
+        JSON.stringify(
+          {
+            revoked: true,
+            alreadyRevoked: result.alreadyRevoked,
+            revocationListPath,
+            entry: result.entry,
+          },
+          null,
+          2,
+        ) + "\n",
+      );
+      return 0;
+    }
+
+    io.stderr(`Unknown agent-key subcommand: ${sub}. Expected "create", "list", or "revoke".\n`);
+    return 1;
+  }
+
+  if (parsed.command === "earn") {
+    const sub = parsed.subcommand ?? "list";
+    const earnLedger = new EarnLedger(earnLedgerPath);
+
+    if (sub === "list") {
+      const filterAgentKeyId = flagString(parsed.flags, "agent-key");
+      const entries = earnLedger.listEntries(filterAgentKeyId ? { agentKeyId: filterAgentKeyId } : undefined);
+      io.stdout(JSON.stringify({ earnLedgerPath, count: entries.length, entries }, null, 2) + "\n");
+      return 0;
+    }
+
+    if (sub === "record") {
+      const receiptPath = flagString(parsed.flags, "receipt");
+      const bodyPath = flagString(parsed.flags, "body");
+      const destination = flagString(parsed.flags, "destination");
+      const gatewayPubkey = flagString(parsed.flags, "gateway-pubkey");
+      const amountSompi = flagString(parsed.flags, "amount-sompi");
+      const agentKeyId = flagString(parsed.flags, "agent-key");
+      const receiptDestination = flagString(parsed.flags, "receipt-destination");
+
+      if (!receiptPath || !bodyPath || !destination || !gatewayPubkey) {
+        io.stderr(
+          "Usage: kasgate-mcp earn record --receipt <file.json> --body <file> --destination <addr> --gateway-pubkey <hex> [--amount-sompi <n>] [--agent-key <id>]\n",
+        );
+        return 1;
+      }
+
+      const receiptObj = JSON.parse(fs.readFileSync(expandHome(receiptPath), "utf8")) as unknown;
+      const bodyBytes = fs.readFileSync(expandHome(bodyPath));
+      const entry = await verifyAndRecordEarnedReceipt(
+        receiptObj,
+        bodyBytes,
+        destination,
+        gatewayPubkey,
+        {
+          earnLedger,
+          ...(amountSompi ? { amountSompi } : {}),
+          ...(agentKeyId ? { agentKeyId } : {}),
+          ...(receiptDestination ? { receiptDestination } : {}),
+        },
+      );
+      io.stdout(JSON.stringify({ recorded: true, earnLedgerPath, entry }, null, 2) + "\n");
+      return 0;
+    }
+
+    io.stderr(`Unknown earn subcommand: ${sub}. Expected "record" or "list".\n`);
+    return 1;
+  }
+
+  if (parsed.command === "ledger") {
+    const sub = parsed.subcommand ?? "export";
+    if (sub === "export") {
+      const formatFlag = (flagString(parsed.flags, "format") ?? "json").trim().toLowerCase();
+      if (formatFlag !== "json" && formatFlag !== "csv") {
+        io.stderr(`Unsupported export format ${JSON.stringify(formatFlag)}; expected "json" or "csv".\n`);
+        return 1;
+      }
+      const filterAgentKeyId = flagString(parsed.flags, "agent-key");
+      const spendLedger = new SpendLedger(ledgerPath);
+      const earnLedger = new EarnLedger(earnLedgerPath);
+      const exported = exportUnifiedLedger({
+        spendLedger,
+        earnLedger,
+        format: formatFlag,
+        ...(filterAgentKeyId ? { agentKeyId: filterAgentKeyId } : {}),
+      });
+      io.stdout(exported);
+      return 0;
+    }
+
+    io.stderr(`Unknown ledger subcommand: ${sub}. Expected "export".\n`);
     return 1;
   }
 
   if (parsed.command === "status") {
+    const agentKeyPath = resolveAgentKeyPath(parsed.flags, agentKeysDir, env);
+    const ledger = new SpendLedger(ledgerPath);
+    const earnLedger = new EarnLedger(earnLedgerPath);
+
+    if (agentKeyPath !== null) {
+      // Strictly isolated: NEVER loads ~/.kasgate/wallet.json
+      const { agentKeyFile, key, attestation } = loadAgentSubKey({
+        filePath: agentKeyPath,
+        revocationListPath,
+      });
+      const effective = resolveAgentSubKeyPolicy(attestation, env);
+      const client = new KasGateAgentClient({
+        key,
+        policy: effective,
+        ledger,
+        earnLedger,
+        agentKey: {
+          agentKeyId: agentKeyFile.agentKeyId,
+          label: agentKeyFile.label,
+          attestation,
+          revocationListPath,
+        },
+        gatewayUrl: env.KASGATE_GATEWAY_URL ?? agentKeyFile.gatewayUrl,
+        kaspaApiUrl: env.KASPA_REST_URL,
+      });
+      const status = await client.getWalletStatus();
+      io.stdout(redactSecrets(JSON.stringify(status, null, 2) + "\n", key.redactionTokens()));
+      return 0;
+    }
+
     const { wallet, key } = loadWallet(walletPath);
     const effective = resolveEffectivePolicy(wallet.policy, env);
-    const ledger = new SpendLedger(ledgerPath);
     const client = new KasGateAgentClient({
       key,
       policy: effective,
       ledger,
+      earnLedger,
       gatewayUrl: env.KASGATE_GATEWAY_URL ?? wallet.gatewayUrl,
       kaspaApiUrl: env.KASPA_REST_URL,
     });
@@ -310,6 +555,37 @@ export async function runCli(
   }
 
   if (parsed.command === "serve") {
+    const agentKeyPath = resolveAgentKeyPath(parsed.flags, agentKeysDir, env);
+    const ledger = new SpendLedger(ledgerPath);
+    const earnLedger = new EarnLedger(earnLedgerPath);
+
+    if (agentKeyPath !== null) {
+      // Treasury key isolation: loads ONLY the scoped agent sub-key, NEVER ~/.kasgate/wallet.json
+      const { agentKeyFile, key, attestation } = loadAgentSubKey({
+        filePath: agentKeyPath,
+        revocationListPath,
+      });
+      const effective = resolveAgentSubKeyPolicy(attestation, env);
+      const client = new KasGateAgentClient({
+        key,
+        policy: effective,
+        ledger,
+        earnLedger,
+        agentKey: {
+          agentKeyId: agentKeyFile.agentKeyId,
+          label: agentKeyFile.label,
+          attestation,
+          revocationListPath,
+        },
+        gatewayUrl: env.KASGATE_GATEWAY_URL ?? agentKeyFile.gatewayUrl,
+        kaspaApiUrl: env.KASPA_REST_URL,
+      });
+
+      const server = new McpStdioServer(client);
+      await server.serveStdio();
+      return 0;
+    }
+
     const envNetwork = env.KASGATE_NETWORK ? validateNetworkName(env.KASGATE_NETWORK) : undefined;
     const { wallet, key, created } = loadOrCreateWallet({
       walletPath,
@@ -317,11 +593,11 @@ export async function runCli(
       gatewayUrl: env.KASGATE_GATEWAY_URL,
     });
     const effective = resolveEffectivePolicy(wallet.policy, env);
-    const ledger = new SpendLedger(ledgerPath);
     const client = new KasGateAgentClient({
       key,
       policy: effective,
       ledger,
+      earnLedger,
       gatewayUrl: env.KASGATE_GATEWAY_URL ?? wallet.gatewayUrl,
       kaspaApiUrl: env.KASPA_REST_URL,
     });
