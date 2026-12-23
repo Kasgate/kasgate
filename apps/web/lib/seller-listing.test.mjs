@@ -13,7 +13,7 @@ import {
   testSnippet,
   validateStepOne,
 } from "./seller-listing.ts";
-import { MCP_CLIENTS, mcpClientConfig, mcpEnv } from "./mcp-docs.ts";
+import { MCP_CLIENTS, MCP_DEFAULT_ENV, mcpClientConfig, mcpEnv, mcpNetworkId } from "./mcp-docs.ts";
 import { extractErrorCode } from "./server/gateway-errors.ts";
 
 const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{1,62}[a-z0-9])$/;
@@ -135,9 +135,26 @@ test("MCP configs carry the caps, allowlist and network for every client", () =>
       const cfg = mcpClientConfig(c.id, n);
       for (const k of ["KASGATE_MAX_PER_PAYMENT_KAS", "KASGATE_DAILY_CAP_KAS", "KASGATE_ALLOWED_SLUGS", "KASGATE_NETWORK", "@kasgate/mcp-server"]) assert.ok(cfg.includes(k), c.id + " " + k);
       assert.ok(cfg.includes(n === "testnet" ? "gw-testnet.kasgate.app" : "https://gw.kasgate.app"), c.id + " " + n);
-      assert.ok(cfg.includes(n === "testnet" ? "kaspa:testnet-10" : "kaspa:mainnet"));
+      const parsedEnv = c.id === "chatgpt" ? null : JSON.parse(cfg).mcpServers.kasgate.env;
+      if (parsedEnv) assert.equal(parsedEnv.KASGATE_NETWORK, n === "testnet" ? "testnet-10" : "mainnet");
+      else assert.ok(cfg.includes("KASGATE_NETWORK=" + (n === "testnet" ? "testnet-10" : "mainnet")), c.id + " " + n);
+      assert.ok(!cfg.includes("kaspa:testnet-10") && !cfg.includes("kaspa:mainnet"), c.id + " uses bare network names");
+      assert.ok(cfg.includes(n === "testnet" ? '"KASGATE_ALLOWED_SLUGS": "weather"' : '"KASGATE_ALLOWED_SLUGS": "weather"') || cfg.includes("KASGATE_ALLOWED_SLUGS=weather"), "example allowlist slug is weather");
+      assert.ok(!cfg.includes("weather-forecast-api"));
     }
   }
   assert.equal(JSON.parse(mcpClientConfig("claude", "mainnet")).mcpServers.kasgate.command, "npx");
   assert.equal(mcpEnv("testnet").KASGATE_GATEWAY_URL, "https://gw-testnet.kasgate.app");
+});
+
+test("MCP network names match the Node MCP server (testnet-10 / mainnet) and the example slug is weather", () => {
+  assert.equal(mcpNetworkId("testnet"), "testnet-10");
+  assert.equal(mcpNetworkId("mainnet"), "mainnet");
+  assert.equal(MCP_DEFAULT_ENV.allowedSlugs, "weather");
+});
+
+test("signed out create failure tells the seller to sign in and return, without promising saved details", () => {
+  const f = mapListingFailure(401, undefined, "Not signed in", true);
+  assert.equal(f.message, "Sign in to publish your listing and return here automatically.");
+  assert.doesNotMatch(f.message, /still be here/);
 });

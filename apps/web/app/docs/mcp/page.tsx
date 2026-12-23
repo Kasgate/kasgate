@@ -58,7 +58,7 @@ export default function McpDocsPage() {
         Run the setup command once to create the local agent wallet and save your spending limits. Then start the server. Needs Node.js 20 or newer.
       </p>
       <div className="mt-4 space-y-4">
-        <CodeBlock title="1. create the agent wallet" code="npx @kasgate/mcp-server init" />
+        <CodeBlock title="1. create the agent wallet" code={IS_TESTNET ? "npx @kasgate/mcp-server init --network testnet-10" : "npx @kasgate/mcp-server init --network mainnet"} />
         <CodeBlock title="2. start the MCP server" code="npx @kasgate/mcp-server" />
       </div>
       <p className="mt-3 text-sm text-zinc-400">
@@ -80,7 +80,7 @@ export default function McpDocsPage() {
           <code className="break-all font-mono text-zinc-300">KASGATE_NETWORK</code>
         </dt>
         <dd className="min-w-0 text-zinc-400">
-          <code className="font-mono text-zinc-300">kaspa:testnet-10</code> or <code className="font-mono text-zinc-300">kaspa:mainnet</code>.
+          <code className="font-mono text-zinc-300">testnet-10</code> or <code className="font-mono text-zinc-300">mainnet</code>.
         </dd>
         <dt className="min-w-0">
           <code className="break-all font-mono text-zinc-300">KASGATE_MAX_PER_PAYMENT_KAS</code>

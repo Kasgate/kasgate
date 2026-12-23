@@ -233,7 +233,7 @@ export function mapListingFailure(status: number, code: string | undefined, mess
     return {
       kind: "signed_out",
       title: "Please sign in again",
-      message: "Your session ended. Sign in again and your listing details will still be here.",
+      message: "Sign in to publish your listing and return here automatically.",
       offerUnlisted: false,
     };
   }

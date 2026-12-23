@@ -13,11 +13,11 @@ export const MCP_CLIENTS: readonly { id: McpClient; label: string; file: string;
 export const MCP_DEFAULT_ENV = {
   maxPerPaymentKas: "1",
   dailyCapKas: "10",
-  allowedSlugs: "weather-forecast-api",
+  allowedSlugs: "weather",
 } as const;
 
 export function mcpNetworkId(network: McpNetwork): string {
-  return network === "testnet" ? "kaspa:testnet-10" : "kaspa:mainnet";
+  return network === "testnet" ? "testnet-10" : "mainnet";
 }
 
 export function mcpGatewayUrl(network: McpNetwork): string {

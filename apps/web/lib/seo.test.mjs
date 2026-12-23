@@ -530,3 +530,17 @@ test("cross links to /sell and /docs/mcp from /docs, /quickstart, /directory and
     assertCleanProse(jsxProse(src.slice(i, end)), rel + " new links");
   }
 });
+
+test("Round 1 QA: /docs/mcp uses bare network names, network aware init command, and weather example slug", () => {
+  const page = readSrc("app/docs/mcp/page.tsx");
+  const lib = readSrc("lib/mcp-docs.ts");
+  assert.ok(page.includes('IS_TESTNET ? "npx @kasgate/mcp-server init --network testnet-10" : "npx @kasgate/mcp-server init --network mainnet"'), "network aware init command");
+  assert.ok(page.includes('<code className="font-mono text-zinc-300">testnet-10</code> or <code className="font-mono text-zinc-300">mainnet</code>'), "KASGATE_NETWORK docs text");
+  for (const src of [page, lib, readSrc("components/mcp-config-tabs.tsx")]) {
+    assert.doesNotMatch(src, /kaspa:testnet-10|kaspa:mainnet/, "no kaspa: prefixed KASGATE_NETWORK values");
+    assert.ok(!src.includes("weather-forecast-api") || src.includes("placeholder"), "no weather-forecast-api example");
+  }
+  assert.ok(lib.includes('allowedSlugs: "weather"'));
+  assert.ok(readSrc("lib/seller-listing.ts").includes("Sign in to publish your listing and return here automatically."));
+  assert.ok(!readSrc("lib/seller-listing.ts").includes("still be here"));
+});
