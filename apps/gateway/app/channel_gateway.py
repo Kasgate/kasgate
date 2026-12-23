@@ -329,7 +329,7 @@ async def _listed_endpoint(session: AsyncSession, slug: str) -> tuple[Endpoint, 
             .where(Endpoint.slug == slug, Endpoint.is_active.is_(True), Merchant.is_active.is_(True))
         )
     ).one_or_none()
-    return None if row is None else (row[0], row[1])
+    return None if row is None or row[1] is None else (row[0], row[1])
 
 
 def _not_found() -> JSONResponse:

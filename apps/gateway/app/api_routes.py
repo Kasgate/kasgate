@@ -151,6 +151,7 @@ from app.statement import (
     StatementDataError,
     load_operator_statement,
 )
+from app.walletless_auth import build_merchant_read
 from app.webhooks import endpoint_event_data, enqueue_event
 
 logger = logging.getLogger("kasgate.api")
@@ -261,7 +262,10 @@ async def _rotate_api_key(session: AsyncSession, redis: Redis, merchant: Merchan
     await session.commit()
     await session.refresh(merchant)
     return MerchantCreated(
-        merchant=MerchantRead.model_validate(merchant), api_key=api_key, session_token=token, expires_at=expires_at
+        merchant=await build_merchant_read(session, merchant),
+        api_key=api_key,
+        session_token=token,
+        expires_at=expires_at,
     )
 
 
@@ -319,13 +323,16 @@ async def create_merchant(
         ) from exc
     await session.refresh(merchant)
     return MerchantCreated(
-        merchant=MerchantRead.model_validate(merchant), api_key=api_key, session_token=token, expires_at=expires_at
+        merchant=await build_merchant_read(session, merchant),
+        api_key=api_key,
+        session_token=token,
+        expires_at=expires_at,
     )
 
 
 @router.get("/merchants/me", response_model=MerchantRead, tags=["merchants"])
-async def read_current_merchant(merchant: CurrentMerchant) -> MerchantRead:
-    return MerchantRead.model_validate(merchant)
+async def read_current_merchant(merchant: CurrentMerchant, session: DbSession) -> MerchantRead:
+    return await build_merchant_read(session, merchant)
 
 
 @router.patch("/merchants/me", response_model=MerchantRead, tags=["merchants"])
@@ -342,7 +349,7 @@ async def update_current_merchant(
     session.add(merchant)
     await session.commit()
     await session.refresh(merchant)
-    return MerchantRead.model_validate(merchant)
+    return await build_merchant_read(session, merchant)
 
 
 @router.post("/merchants/me/rotate-key", response_model=MerchantCreated, tags=["merchants"])
@@ -420,7 +427,9 @@ async def auth_verify(
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="login is temporarily unavailable"
         ) from exc
-    return SessionIssued(merchant=MerchantRead.model_validate(merchant), session_token=token, expires_at=expires_at)
+    return SessionIssued(
+        merchant=await build_merchant_read(session, merchant), session_token=token, expires_at=expires_at
+    )
 
 
 @router.delete(
@@ -528,6 +537,14 @@ async def create_endpoint(
     session: DbSession,
     http_client: Annotated[httpx.AsyncClient, Depends(get_http_client)],
 ) -> EndpointRead:
+    if merchant.kaspa_address is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "error": "kaspa_payout_required",
+                "message": "a Kaspa payout address is required to create GateKeeper 402 endpoints",
+            },
+        )
     check_private_config(
         enabled=payload.private_402_enabled,
         pubkey=payload.private_pubkey,
@@ -984,6 +1001,15 @@ async def import_openapi(
     session: DbSession,
     http_client: Annotated[httpx.AsyncClient, Depends(get_http_client)],
 ) -> JSONResponse:
+    if merchant.kaspa_address is None:
+        return JSONResponse(
+            status_code=status.HTTP_409_CONFLICT,
+            content={
+                "error": "kaspa_payout_required",
+                "detail": "a Kaspa payout address is required to create GateKeeper 402 endpoints",
+                "message": "a Kaspa payout address is required to create GateKeeper 402 endpoints",
+            },
+        )
     payload = _import_request_or_422(await _read_import_body(request))
     encrypted = _headers_or_422(payload.upstream_headers)
     try:
@@ -1334,6 +1360,7 @@ async def _build_directory(session: AsyncSession, redis: Redis) -> DirectoryMani
                 Endpoint.is_active.is_(True),
                 Endpoint.is_public_listed.is_(True),
                 Merchant.is_active.is_(True),
+                Merchant.kaspa_address.is_not(None),
             )
             .order_by(Endpoint.created_at, Endpoint.id)
             .limit(DIRECTORY_MAX_ENTRIES)
@@ -1367,6 +1394,7 @@ async def _build_directory(session: AsyncSession, redis: Redis) -> DirectoryMani
             private402=private402_metadata(endpoint),
         )
         for endpoint, display_name, pay_to in rows
+        if pay_to is not None
     ]
     return DirectoryManifest(
         network=settings.kaspa_network,
@@ -1438,7 +1466,7 @@ async def public_latest_settlement(
         fallback_addr = (
             await session.execute(
                 select(Merchant.kaspa_address)
-                .where(Merchant.is_active.is_(True))
+                .where(Merchant.is_active.is_(True), Merchant.kaspa_address.is_not(None))
                 .order_by(Merchant.created_at.asc())
                 .limit(1)
             )
@@ -1500,7 +1528,7 @@ async def quote(
             .where(Endpoint.slug == slug, Endpoint.is_active.is_(True), Merchant.is_active.is_(True))
         )
     ).one_or_none()
-    if row is None:
+    if row is None or row[1] is None:
         body = X402ErrorBody(error="endpoint_not_found", message=f"no active endpoint with slug '{slug}'")
         return JSONResponse(status_code=status.HTTP_404_NOT_FOUND, content=body.model_dump(mode="json"))
     endpoint, pay_to = row

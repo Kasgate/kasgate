@@ -354,6 +354,56 @@ class Settings(BaseSettings):
     # operator sets it together with RECEIPT_SIGNING_KEY.
     receipt_signing_mainnet_enabled: bool = False
 
+    # Email OTP delivery via Resend and Testnet-only QA sink.
+    resend_api_key: SecretStr | None = None
+    email_from: str = "KasGate <no-reply@kasgate.app>"
+    email_dev_sink_enabled: bool = False
+
+    # WebAuthn / FIDO2 passkey relying party settings.
+    webauthn_rp_id: str = ""
+    webauthn_rp_name: str = "KasGate"
+    webauthn_origins: str = ""
+
+    # Rate limits for walletless onboarding & step-up re-authentication.
+    rl_email_otp_request_per_ip_per_minute: int = Field(default=10, ge=1, le=1000)
+    rl_email_otp_request_per_email_per_15m: int = Field(default=5, ge=1, le=100)
+    rl_email_otp_verify_per_ip_per_minute: int = Field(default=20, ge=1, le=1000)
+    rl_email_otp_verify_per_email_per_15m: int = Field(default=10, ge=1, le=100)
+    rl_passkey_auth_per_minute: int = Field(default=20, ge=1, le=1000)
+    rl_payout_update_per_merchant_per_hour: int = Field(default=10, ge=1, le=1000)
+
+    @field_validator("resend_api_key", mode="before")
+    @classmethod
+    def _empty_resend_key(cls, v: object) -> object:
+        if isinstance(v, str) and not v.strip():
+            return None
+        return v
+
+    @model_validator(mode="after")
+    def _email_dev_sink_testnet_only(self) -> "Settings":
+        if self.email_dev_sink_enabled and self.kaspa_network != "kaspa:testnet-10":
+            raise ValueError("EMAIL_DEV_SINK_ENABLED=true is allowed on kaspa:testnet-10 only")
+        return self
+
+    @property
+    def effective_webauthn_rp_id(self) -> str:
+        raw = (self.webauthn_rp_id or "").strip()
+        if raw:
+            return raw
+        return "testnet.kasgate.app" if self.kaspa_network == "kaspa:testnet-10" else "kasgate.app"
+
+    @property
+    def effective_webauthn_origins(self) -> list[str]:
+        raw = (self.webauthn_origins or "").strip()
+        if raw:
+            return [part.strip().rstrip("/") for part in raw.split(",") if part.strip()]
+        origins: list[str] = [f"https://{self.effective_webauthn_rp_id}"]
+        for candidate in (self.kasgate_public_origin, self.public_base_url):
+            cleaned = (candidate or "").strip().rstrip("/")
+            if cleaned and cleaned not in origins:
+                origins.append(cleaned)
+        return origins
+
     @model_validator(mode="after")
     def _receipt_signing_network_gate(self) -> "Settings":
         if self.receipt_signing_mainnet_enabled and self.receipt_signing_key is None:

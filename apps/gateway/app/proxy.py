@@ -1784,7 +1784,7 @@ async def _paywalled_proxy(
             .where(Endpoint.slug == slug, Endpoint.is_active.is_(True), Merchant.is_active.is_(True))
         )
     ).one_or_none()
-    if row is None:
+    if row is None or row[1] is None:
         return _error(404, "endpoint_not_found", f"no active endpoint with slug '{slug}'")
     endpoint, merchant_address = row
     method = request.method.upper()

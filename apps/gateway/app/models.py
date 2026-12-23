@@ -126,9 +126,10 @@ class Merchant(TimestampMixin, Base):
     __tablename__ = "merchants"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    kaspa_address: Mapped[str] = mapped_column(String(100), nullable=False)
+    kaspa_address: Mapped[str | None] = mapped_column(String(100), nullable=True)
     display_name: Mapped[str] = mapped_column(String(120), nullable=False)
     email: Mapped[str | None] = mapped_column(String(320), nullable=True)
+    email_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     contact_handle: Mapped[str | None] = mapped_column(String(64), nullable=True)
     api_key_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="true")
@@ -1524,3 +1525,52 @@ class MerchantOfframpConfig(TimestampMixin, Base):
     min_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
 
     __table_args__ = (CheckConstraint("min_usd IS NULL OR min_usd >= 0", name="min_usd_non_negative"),)
+
+
+PAYOUT_MODES: tuple[str, ...] = ("kas", "stablecoin")
+PAYOUT_SETTLEMENT_ASSETS: tuple[str, ...] = ("usdc:base", "usdt:base", "usdt:bnb", "usdt:solana")
+
+
+class MerchantPayoutProfile(Base):
+    __tablename__ = "merchant_payout_profiles"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    merchant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("merchants.id", ondelete="CASCADE"), nullable=False, unique=True
+    )
+    payout_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="kas", server_default="kas")
+    settlement_asset: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    settlement_address: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        CheckConstraint(f"payout_mode IN ({_sql_list(PAYOUT_MODES)})", name="payout_mode_valid"),
+        CheckConstraint(
+            f"settlement_asset IS NULL OR settlement_asset IN ({_sql_list(PAYOUT_SETTLEMENT_ASSETS)})",
+            name="settlement_asset_valid",
+        ),
+        CheckConstraint("(settlement_asset IS NULL) = (settlement_address IS NULL)", name="settlement_pair"),
+    )
+
+
+class MerchantPasskey(Base):
+    __tablename__ = "merchant_passkeys"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    merchant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("merchants.id", ondelete="CASCADE"), nullable=False
+    )
+    credential_id: Mapped[str] = mapped_column(String(512), nullable=False)
+    public_key: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    sign_count: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
+    label: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        Index("ix_merchant_passkeys_merchant_id", "merchant_id"),
+        Index("ix_merchant_passkeys_credential_id", "credential_id", unique=True),
+        CheckConstraint("sign_count >= 0", name="sign_count_non_negative"),
+    )

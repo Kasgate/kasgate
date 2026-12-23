@@ -74,6 +74,7 @@ from app.pay_links import _stablecoin_payout
 from app.pay_orders import LineItem, kas_str, usd_str
 from app.pay_router import PayoutRouter
 from app.security import client_ip, get_current_merchant
+from app.walletless_auth import merchant_has_payout_configured
 
 logger = logging.getLogger("kasgate.pay.pos")
 
@@ -811,18 +812,31 @@ async def create_pos_charge(
             raise PayApiError(422, "unsupported_asset", "settlement_asset must be KAS, USDC, or USDT")
         item_label = _parse_item_label(body.item_label)
 
-        if asset == "KAS":
-            chain, address = "kaspa", pos.merchant.kaspa_address
-        else:
-            async with maker() as db:
-                payout = await _stablecoin_payout(db, pos.merchant.id, asset)
-            if payout is None:
+        async with maker() as db:
+            has_payout = await merchant_has_payout_configured(db, pos.merchant)
+            if not has_payout:
                 raise PayApiError(
                     409,
-                    "stablecoin_payout_address_unavailable",
-                    "this merchant has no live stablecoin payout address on record for this asset yet",
+                    "payout_not_configured",
+                    "configure a Kaspa or stablecoin payout address before creating POS charges",
                 )
-            chain, address = payout
+            if asset == "KAS":
+                if pos.merchant.kaspa_address is None:
+                    raise PayApiError(
+                        409,
+                        "kaspa_payout_required",
+                        "a Kaspa payout address is required for Direct KAS POS charges",
+                    )
+                chain, address = "kaspa", pos.merchant.kaspa_address
+            else:
+                payout = await _stablecoin_payout(db, pos.merchant.id, asset)
+                if payout is None:
+                    raise PayApiError(
+                        409,
+                        "stablecoin_payout_address_unavailable",
+                        "this merchant has no live stablecoin payout address on record for this asset yet",
+                    )
+                chain, address = payout
 
         amount_str = usd_str(amount)
         session_body: dict[str, Any] = {

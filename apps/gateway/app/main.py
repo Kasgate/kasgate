@@ -75,6 +75,7 @@ from app.security_headers import SecurityHeadersMiddleware
 from app.swap.runtime import SwapRuntime, start_swap_runtime
 from app.trials import router as trials_router
 from app.utility_feeds import router as utility_feeds_router
+from app.walletless_auth import router as walletless_auth_router
 from app.webhooks import WebhookDispatcher
 from app.webhooks import router as webhooks_router
 
@@ -235,6 +236,7 @@ def create_app() -> FastAPI:
     # Outermost of all: public CORS (Access-Control-Allow-Origin: *) on GET /v1/public/feed only.
     app.add_middleware(PublicFeedCorsMiddleware)
     app.include_router(api_router)
+    app.include_router(walletless_auth_router)
     app.include_router(public_feed_router, prefix="/v1")
     app.include_router(well_known_router)
     app.include_router(refunds_router)

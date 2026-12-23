@@ -103,6 +103,12 @@ PAYMENT_PAYLOAD_PREFIX = "kasgate:v1:"
 NONCE_RE = r"^[0-9a-f]{32}$"
 AUTH_PURPOSE = "Sign in to the KasGate merchant dashboard. This does not authorise any payment."
 REGISTER_PURPOSE = "Register this address as a KasGate merchant. This does not authorise any payment."
+PAYOUT_LINK_PURPOSE = (
+    "Link this Kaspa address as your KasGate merchant payout address. This does not authorise any payment."
+)
+STEP_UP_PURPOSE = (
+    "Confirm your identity to update your KasGate merchant payout settings. This does not authorise any payment."
+)
 
 K402_VERSION = "0.2"
 K402_PAYMENT_ID_RE = r"^p_[0-9a-f]{16}$"
@@ -1173,16 +1179,27 @@ class MerchantCreate(StrictModel):
         return validate_kaspa_address(v)
 
 
+class PayoutProfileRead(ReadModel):
+    payout_mode: Literal["kas", "stablecoin"] = "kas"
+    settlement_asset: Literal["usdc:base", "usdt:base", "usdt:bnb", "usdt:solana"] | None = None
+    settlement_address: str | None = None
+    updated_at: datetime | None = None
+
+
 class MerchantRead(ReadModel):
     id: uuid.UUID
-    kaspa_address: str
+    kaspa_address: str | None = None
     display_name: str
     email: str | None
+    email_verified_at: datetime | None = None
     contact_handle: str | None = None
     is_active: bool
     created_at: datetime
     prepaid_expiry_days: int | None = None
     """CONTRACT v2.13: default prepaid credit expiry in days after the latest deposit (None = never expires)."""
+    has_passkey: bool = False
+    payout_configured: bool = False
+    payout_profile: PayoutProfileRead | None = None
 
 
 class MerchantUpdate(StrictModel):
@@ -1219,7 +1236,7 @@ class SessionIssued(BaseModel):
 
 class AuthChallengeRequest(StrictModel):
     kaspa_address: str
-    purpose: Literal["login", "register"] = "login"
+    purpose: Literal["login", "register", "payout_link", "step_up"] = "login"
 
     @field_validator("kaspa_address")
     @classmethod

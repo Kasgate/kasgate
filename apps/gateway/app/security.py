@@ -53,7 +53,9 @@ from app.schemas import (
     HEADER_TRIAL_RECEIPT,
     HEADER_TRIAL_REMAINING,
     NONCE_RE,
+    PAYOUT_LINK_PURPOSE,
     REGISTER_PURPOSE,
+    STEP_UP_PURPOSE,
     X402ErrorBody,
     build_auth_challenge,
 )
@@ -764,8 +766,13 @@ async def resolves_to_own_ip(host: str, port: int, settings: Settings | None = N
 
 AUTH_CHALLENGE_TTL_SECONDS = 300
 AUTH_KEY_PREFIX = "kasgate:auth:"
-AuthPurpose = Literal["login", "register"]
-_PURPOSE_TEXT: dict[AuthPurpose, str] = {"login": AUTH_PURPOSE, "register": REGISTER_PURPOSE}
+AuthPurpose = Literal["login", "register", "payout_link", "step_up"]
+_PURPOSE_TEXT: dict[AuthPurpose, str] = {
+    "login": AUTH_PURPOSE,
+    "register": REGISTER_PURPOSE,
+    "payout_link": PAYOUT_LINK_PURPOSE,
+    "step_up": STEP_UP_PURPOSE,
+}
 _KASPA_NETWORK_NAME: dict[str, str] = {"kaspa:testnet-10": "testnet", "kaspa:mainnet": "mainnet"}
 _NONCE_PATTERN = re.compile(NONCE_RE)
 
@@ -936,6 +943,12 @@ RATE_LIMIT_RECEIPT_LOOKUP = RateLimit("receipt_lookup", "rl_receipt_lookup_per_m
 RATE_LIMIT_PREPAID_REFUND = RateLimit("prepaid_refund", "rl_prepaid_refund_per_minute", 60)
 # Per merchant (not per IP): POST /v1/prepaid/refunds/{id}/payout.
 RATE_LIMIT_REFUND_PAYOUT = RateLimit("refund_payout", "rl_refund_payout_per_merchant_per_minute", 60)
+RATE_LIMIT_EMAIL_OTP_REQUEST_IP = RateLimit("email_otp_req_ip", "rl_email_otp_request_per_ip_per_minute", 60)
+RATE_LIMIT_EMAIL_OTP_REQUEST_EMAIL = RateLimit("email_otp_req_email", "rl_email_otp_request_per_email_per_15m", 900)
+RATE_LIMIT_EMAIL_OTP_VERIFY_IP = RateLimit("email_otp_ver_ip", "rl_email_otp_verify_per_ip_per_minute", 60)
+RATE_LIMIT_EMAIL_OTP_VERIFY_EMAIL = RateLimit("email_otp_ver_email", "rl_email_otp_verify_per_email_per_15m", 900)
+RATE_LIMIT_PASSKEY_AUTH = RateLimit("passkey_auth", "rl_passkey_auth_per_minute", 60)
+RATE_LIMIT_PAYOUT_UPDATE = RateLimit("payout_update", "rl_payout_update_per_merchant_per_hour", 3600)
 
 
 def _parse_ip(value: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
