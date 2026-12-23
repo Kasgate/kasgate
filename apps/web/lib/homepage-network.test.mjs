@@ -26,7 +26,7 @@ test("NEXT_PUBLIC_KASPA_NETWORK: mainnet forms normalise to mainnet, testnet-10 
 test("homepage: mainnet swaps the hero CTA to Accept KAS & USDC -> /pay; testnet-10 keeps Try it now", () => {
   const home = src("app/page.tsx");
   const hero = home.slice(home.indexOf("data-home-hero"), home.indexOf("data-product-cards"));
-  assert.match(hero, /\{IS_TESTNET \? \(\s*<a href="#try-it-now"[^>]*data-hero-cta="try">\s*Try it now — no wallet →\s*<\/a>\s*\) : \(\s*<Link href="\/pay"[^>]*data-hero-cta="pay">\s*Accept KAS &amp; USDC →\s*<\/Link>\s*\)\}/);
+  assert.match(hero, /\{IS_TESTNET \? \(\s*<a href="#try-it-now"[^>]*data-hero-cta="try">\s*Try it now, no wallet →\s*<\/a>\s*\) : \(\s*<Link href="\/pay"[^>]*data-hero-cta="pay">\s*Accept KAS &amp; USDC →\s*<\/Link>\s*\)\}/);
   assert.ok(hero.includes('<Link href="/onboarding" className="btn-secondary min-h-[44px] w-full px-6 py-3 text-base sm:w-auto" data-hero-cta="monetize">'));
   // Same button classes on both networks, and no duplicate "Get Started" in the hero.
   const tryCls = /<a href="#try-it-now" className="([^"]+)"/.exec(hero)?.[1];

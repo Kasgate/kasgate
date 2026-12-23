@@ -410,7 +410,7 @@ export function PaymentLinksPanel({ reloadKey, onUnauthorized }: { reloadKey: nu
               link.min_fiat_amount || link.max_fiat_amount
                 ? " (" +
                   (link.min_fiat_amount ? formatFiatDisplay(link.min_fiat_amount, link.fiat_currency) : "any") +
-                  " – " +
+                  " to " +
                   (link.max_fiat_amount ? formatFiatDisplay(link.max_fiat_amount, link.fiat_currency) : "any") +
                   ")"
                 : "";
@@ -445,7 +445,7 @@ export function PaymentLinksPanel({ reloadKey, onUnauthorized }: { reloadKey: nu
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  <CopyButton value={shareUrl} label="Copy link" className="text-xs" />
+                  <CopyButton value={shareUrl} label="Copy Pay Link" className="text-xs" />
                   <a
                     href={"/pay/" + encodeURIComponent(link.slug)}
                     target="_blank"

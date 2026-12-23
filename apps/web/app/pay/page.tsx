@@ -21,19 +21,19 @@ export const metadata: Metadata = pageMetadata({ ...(IS_TESTNET
         "Try KasGate Pay on Kaspa testnet-10: 1-line HTML checkout with non-custodial USDC/USDT stablecoin settlement and zero KAS volatility, plus signed kasgate-receipt-v1 receipts.",
     }
   : {
-      title: "KasGate Pay (Mainnet Beta)",
+      title: "KasGate Pay",
       description:
         "KasGate Pay on Kaspa mainnet: 1-line HTML checkout with non-custodial USDC/USDT stablecoin settlement and zero KAS volatility, plus signed kasgate-receipt-v1 receipts.",
     }), path: "/pay" });
 
 const POINTS = [
   { icon: Layers, title: "One line of HTML", body: "Add auto.js and every price on the page gets a Pay with KasGate Pay button." },
-  { icon: Coins, title: "Direct KAS or stablecoins", body: "Buyers choose Direct KAS, USDC on Base, USDT on Base, USDT on BNB, or USDT on Solana — all live for Mainnet Beta. Stablecoin rails pay the merchant the exact amount (Beta)." },
+  { icon: Coins, title: "Direct KAS or stablecoins", body: "Buyers choose Direct KAS, USDC on Base, USDT on Base, USDT on BNB, or USDT on Solana, all live on Kaspa mainnet. Stablecoin rails settle directly to your wallet." },
   { icon: ShieldCheck, title: "Any Kaspa wallet", body: "Buyers scan a kaspa: QR code with Kaspium, Kaspa NG or Tangem, or pay in one click with KasWare. Non-custodial: no keys are ever requested." },
   { icon: BadgeCheck, title: "Signed receipts", body: "Every completed checkout returns a kasgate-receipt-v1 you can store and verify." },
 ] as const;
 
-/** Mainnet Beta: the live one-line embed (no sandbox store, no simulated payments). */
+/** Mainnet: the live one-line embed (no sandbox store, no simulated payments). */
 const MAINNET_EMBED = buildEmbedSnippet({ merchant: "My Store", settlement: "usdc:base", address: getRail("usdc:base").sampleAddress });
 
 function MainnetIntegration() {
@@ -110,7 +110,7 @@ export default function KasGatePayPage() {
       <p className="mt-4 max-w-3xl text-lg text-zinc-400">
         {IS_TESTNET
           ? "A one-line checkout for any web page. Buyers pay in KAS; you choose how you are paid. This sandbox runs on testnet-10: test KAS has no value and no real funds move."
-          : "A one-line checkout for any web page. Buyers pay in KAS; you choose how you are paid. Mainnet Beta runs on Kaspa mainnet with real KAS: KasGate is non-custodial and never holds funds or private keys. Start with small amounts."}
+          : "Accept KAS, USDC, and USDT with Pay Links, In-Person POS, WooCommerce, Shopify, or a one-line HTML checkout. Payments settle directly to your wallet on Kaspa mainnet with zero custody."}
       </p>
       <div className="mt-6 flex flex-wrap gap-3">
         {IS_TESTNET ? (

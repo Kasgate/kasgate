@@ -74,7 +74,7 @@ test("mainnet build drops the testnet guide links from header, mobile menu and f
   assert.ok(nav.includes("export const DEVELOPERS_NAV: readonly NavLink[] = forNetwork(DEVELOPERS_NAV_ALL);"));
   assert.match(src("app/beta/page.tsx"), /if \(!IS_TESTNET\) redirect\("\/quickstart"\)/);
   assert.match(src("app/layout.tsx"), /\{IS_TESTNET \? <BetaBanner \/> : null\}/);
-  assert.ok(src("components/site-chrome.tsx").includes('IS_TESTNET ? "testnet beta · Kaspa testnet-10" : "mainnet beta · Kaspa mainnet"'));
+  assert.ok(src("components/site-chrome.tsx").includes('IS_TESTNET ? "testnet beta · Kaspa testnet-10" : "Live on Kaspa mainnet"'));
 });
 
 test("networkSample rewrites docs samples for mainnet and leaves testnet-10 samples unchanged", () => {
@@ -88,7 +88,7 @@ test("networkSample rewrites docs samples for mainnet and leaves testnet-10 samp
 
 test("mainnet copy: testnet-only wording on the key pages sits behind IS_TESTNET", () => {
   const docs = src("app/docs/page.tsx");
-  assert.ok(docs.includes("KasGate Mainnet Beta runs on Kaspa mainnet with real KAS."));
+  assert.ok(docs.includes("KasGate runs on Kaspa mainnet with real KAS."));
   const qs = src("app/quickstart/page.tsx");
   assert.ok(qs.includes('IS_TESTNET ? "Testnet 10" : "Mainnet"'));
   assert.ok(qs.includes("Fund your buyer wallet with KAS"));

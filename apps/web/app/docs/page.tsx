@@ -1,10 +1,16 @@
-import { IS_TESTNET } from "@/lib/config";
 import type { Metadata } from "next";
 import Link from "next/link";
-import { pageMetadata } from "@/lib/seo";
+import { AiAgentsDiscovery } from "@/components/ai-agents-discovery";
+import { GATEWAY_PUBLIC_URL, IS_TESTNET } from "@/lib/config";
+import { MAINNET_GATEWAY_URL, TESTNET_GATEWAY_URL, pageMetadata, siteUrl } from "@/lib/seo";
 
-export const metadata: Metadata = pageMetadata({ title: "Docs", socialTitle: "KasGate Docs",
-  description: IS_TESTNET ? "KasGate how-to guides for sellers and buyers on Kaspa testnet-10." : "KasGate how-to guides for sellers and buyers on Kaspa mainnet.", path: "/docs" });
+export const metadata: Metadata = pageMetadata({
+  title: "Docs", socialTitle: "KasGate Docs",
+  description: IS_TESTNET
+    ? "KasGate how-to guides for sellers, merchants, and AI agents on Kaspa testnet-10."
+    : "KasGate how-to guides for sellers, merchants, and AI agents on Kaspa mainnet.",
+  path: "/docs",
+});
 
 const GUIDES: { href: string; title: string; body: string }[] = [
   { href: "/docs/pay", title: "KasGate Pay", body: "Accept payments with Pay Links, In-Person POS, the one-line HTML embed (auto.js), WooCommerce, and Shopify. Get paid in Direct KAS, USDC, or USDT across supported chains, with automatic on-chain confirmation and BIP-340 signed receipts." },
@@ -23,6 +29,13 @@ const GUIDES: { href: string; title: string; body: string }[] = [
 ];
 
 export default function DocsIndexPage() {
+  const publicSiteUrl = siteUrl();
+  const publicGatewayUrl = GATEWAY_PUBLIC_URL.startsWith("http://localhost")
+    ? IS_TESTNET
+      ? TESTNET_GATEWAY_URL
+      : MAINNET_GATEWAY_URL
+    : GATEWAY_PUBLIC_URL;
+
   return (
     <div className="mx-auto max-w-3xl px-4 py-12">
       <div className="flex items-center gap-3">
@@ -30,14 +43,21 @@ export default function DocsIndexPage() {
         {IS_TESTNET ? (
           <span className="badge border-amber-800 bg-amber-950/50 font-mono text-amber-300">Testnet</span>
         ) : (
-          <span className="badge border-kas-800 bg-kas-900/30 font-mono text-kas-300">Mainnet Beta</span>
+          <span className="badge border-kas-800 bg-kas-900/30 font-mono text-kas-300">Mainnet</span>
         )}
       </div>
-      <p className="mt-4 text-zinc-400">{IS_TESTNET ? "KasGate runs on Kaspa testnet-10. Payments use free testnet KAS, not real money." : "KasGate Mainnet Beta runs on Kaspa mainnet with real KAS. KasGate is non-custodial and never holds funds or private keys."} Start with the quickstart, then pick a guide.</p>
-      <div className="mt-6 rounded-lg border border-amber-800/70 bg-amber-950/40 px-4 py-3 text-sm text-amber-200">
-        <span className="font-semibold text-amber-100">Mainnet Beta status:</span> Mainnet Beta is non-custodial, so KasGate never holds funds or private keys. It has been
-        internally red-teamed, and an independent third-party security audit is planned. Start with small amounts.
+      <p className="mt-4 text-zinc-400">
+        {IS_TESTNET
+          ? "KasGate runs on Kaspa testnet-10. Payments use free testnet KAS, not real money."
+          : "KasGate runs on Kaspa mainnet with real KAS. KasGate is non-custodial and never holds funds or private keys."}{" "}
+        Start with the quickstart, then pick a guide.
+      </p>
+      <div className="mt-6 rounded-lg border border-kas-800/60 bg-kas-950/30 px-4 py-3 text-sm text-zinc-300">
+        <span className="font-semibold text-kas-300">Non-custodial architecture:</span> KasGate never holds merchant or buyer funds or private keys. It has been internally red-teamed, and an independent third-party security audit is planned. Start with small amounts when testing a new integration.
       </div>
+
+      <AiAgentsDiscovery siteUrl={publicSiteUrl} gatewayUrl={publicGatewayUrl} className="mt-6" />
+
       <ul className="mt-8 space-y-3">
         {GUIDES.map((g) => (
           <li key={g.href}>
