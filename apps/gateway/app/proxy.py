@@ -134,6 +134,7 @@ from app.mpp import (
     HEADER_WWW_AUTHENTICATE,
     MPP_INTENT_CHARGE,
     MPP_INTENT_SESSION,
+    MppChargeQuote,
     MppParseError,
     MppPrepaidPayload,
     MppRawTxPayload,
@@ -147,6 +148,7 @@ from app.mpp import (
     issue_mpp_session_header,
     load_mpp_challenge,
     parse_mpp_authorization,
+    quoted_charge_terms,
     resolve_raw_tx_id,
     verify_mpp_challenge_binding,
 )
@@ -215,6 +217,7 @@ from app.schemas import (
     new_k402_payment_id,
     new_k402_tag,
     new_payment_nonce,
+    payment_payload,
     prepaid_body_hash,
     usd_micros_to_prepaid_sompi,
     usd_micros_to_sompi,
@@ -2263,6 +2266,11 @@ async def _pay_with_mpp(
             )
         if not stored.k402_payment_id:
             return await mpp_challenge_failure("payment_expired", "the MPP charge challenge is no longer valid")
+        # The MPP charge quotes the untagged v1 split; the k402 offer behind k402_payment_id adds k402's random
+        # sompi tag. Verify the txid against exactly what WWW-Authenticate: Payment quoted.
+        charge_quote = quoted_charge_terms(stored)
+        if charge_quote is None:
+            return await mpp_challenge_failure("payment_expired", "the MPP charge challenge is no longer valid")
         request.state.mpp_context = MppRequestContext(
             intent=MPP_INTENT_CHARGE, challenge_id=stored.challenge_id, network=stored.network
         )
@@ -2278,6 +2286,7 @@ async def _pay_with_mpp(
             method,
             path,
             f"kaspa-utxo {payload.txid} {stored.k402_payment_id}",
+            mpp_quote=charge_quote,
         )
         if isinstance(resp, UpstreamResponse) and 200 <= resp.status_code < 400:
             try:
@@ -2365,8 +2374,14 @@ async def _pay_with_k402(
     method: str,
     path: str,
     header_value: str,
+    mpp_quote: MppChargeQuote | None = None,
 ) -> Response:
-    """CONTRACT v2.9: a paid call carrying `X-K402-Payment: kaspa-utxo <txid> <payment_id>`."""
+    """CONTRACT v2.9: a paid call carrying `X-K402-Payment: kaspa-utxo <txid> <payment_id>`.
+
+    `mpp_quote` is set only for an MPP `Authorization: Payment` txid credential: the outputs are then checked against
+    the untagged amounts quoted by that MPP challenge instead of the k402 offer's tagged amounts. The replay lookups,
+    locks, settlement row and offer consumption stay exactly the k402 ones.
+    """
     settings = get_settings()
     try:
         payment = K402PaymentHeader.from_header(header_value)
@@ -2449,8 +2464,28 @@ async def _pay_with_k402(
     if not tx_locked:
         return _error(409, "payment_replayed", "this transaction or payment_id is already being processed")
 
+    verify_offer = offer
+    if mpp_quote is not None:
+        quoted = _mpp_exact_offer(offer, mpp_quote)
+        if quoted is None:
+            await _release_k402_locks(redis, tx_id, payment_id)
+            return await _challenge_error(
+                request,
+                redis,
+                endpoint,
+                merchant_address,
+                oracle,
+                "payment_expired",
+                "the MPP charge challenge no longer matches its payment offer; pay the fresh challenge",
+            )
+        verify_offer = quoted
     try:
-        verified = await engine.verify_k402(tx_id, offer)
+        if mpp_quote is None:
+            verified = await engine.verify_k402(tx_id, verify_offer)
+        else:
+            # MPP txid payments carry no k402 sompi tag, so the transaction must bind itself to this challenge
+            # with the payload kasgate:v1:<memo>; otherwise an unsettled tx could be redeemed on another challenge.
+            verified = await engine.verify_k402(tx_id, verify_offer, required_payload=payment_payload(mpp_quote.memo))
     except PaymentVerificationError as exc:
         await _release_k402_locks(redis, tx_id, payment_id)
         if isinstance(exc, RpcUnavailableError):
@@ -2482,6 +2517,31 @@ async def _pay_with_k402(
         )
     finally:
         await _drop_delivery_lock(redis, tx_id)
+
+
+def _mpp_exact_offer(offer: K402UtxoOffer, quote: MppChargeQuote) -> K402UtxoOffer | None:
+    """The stored k402 offer with its tagged amounts replaced by the untagged outputs the MPP challenge quoted.
+
+    Only the amounts change, so the engine runs the same exact output checks (index, locking script, exact merchant
+    and treasury values, fee floor). None when the quote pays a different merchant or fee address than the offer, or
+    does not form a valid offer.
+    """
+    if quote.merchant_address != offer.pay_to:
+        return None
+    fee_to = quote.fee_address or offer.facilitator_fee.to
+    if fee_to != offer.facilitator_fee.to:
+        return None
+    try:
+        return K402UtxoOffer.model_validate(
+            offer.model_dump(mode="json")
+            | {
+                "amount_sompi": str(quote.merchant_amount_sompi),
+                "facilitator_fee": offer.facilitator_fee.model_dump(mode="json")
+                | {"sompi": str(quote.fee_amount_sompi), "to": fee_to},
+            }
+        )
+    except ValidationError:
+        return None
 
 
 async def _release_k402_locks(redis: Redis, tx_id: str, payment_id: str) -> None:

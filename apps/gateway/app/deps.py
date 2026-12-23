@@ -48,7 +48,9 @@ class PaymentVerifier(Protocol):
 
     async def settle(self, tx: Any, verified: Any, required: PaymentRequired) -> VerifiedPaymentLike: ...
 
-    async def verify_k402(self, tx_id: str, offer: K402UtxoOffer) -> VerifiedPaymentLike: ...
+    async def verify_k402(
+        self, tx_id: str, offer: K402UtxoOffer, *, required_payload: bytes | None = None
+    ) -> VerifiedPaymentLike: ...
     # CONTRACT v2.10, community kaspa-x402 `exact` / `kaspa-exact-v2` standard-native
     def verify_exact_v2(
         self,

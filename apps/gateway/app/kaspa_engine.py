@@ -49,6 +49,7 @@ nonce was re-checked against ``required.nonce`` immediately before submission.
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 import logging
 import random
@@ -61,6 +62,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Final, Protocol, TypeVar
 
+import httpx
 from kaspa import (
     Address,
     NetworkId,
@@ -437,6 +439,12 @@ def _as_dict(value: object) -> dict[str, Any]:
 
 def _as_list(value: object) -> list[Any]:
     return value if isinstance(value, list) else []
+
+
+KASPA_REST_URL_BY_NETWORK: Final[dict[str, str]] = {
+    "kaspa:testnet-10": "https://api-tn10.kaspa.org",
+    "kaspa:mainnet": "https://api.kaspa.org",
+}
 
 
 class KaspaEngine:
@@ -1012,7 +1020,9 @@ class KaspaEngine:
 
     # ------------------------------------------------------------------ k402 kaspa-utxo (CONTRACT v2.9)
 
-    async def verify_k402(self, tx_id: str, offer: K402UtxoOffer) -> VerifiedPayment:
+    async def verify_k402(
+        self, tx_id: str, offer: K402UtxoOffer, *, required_payload: bytes | None = None
+    ) -> VerifiedPayment:
         """Find the k402 payer's own transaction ``tx_id`` on the node and check its outputs against ``offer``.
 
         The payer has already submitted the transaction, so nothing is submitted here. Lookup order:
@@ -1027,6 +1037,12 @@ class KaspaEngine:
         Raises ``payment_not_found`` (the payer should retry the same header shortly) when the transaction is not
         visible yet, or a split error from ``check_k402_outputs``. A spent merchant or treasury output that is no
         longer in the mempool or UTXO index cannot be checked and is refused, never assumed.
+
+        With required_payload (MPP txid payments) the transaction must also carry exactly that payload, compared
+        in constant time. The payload is read from the mempool entry when the transaction is still there; once it
+        is accepted and only in the UTXO index (which has no payload), it is read from the Kaspa REST indexer.
+        A missing, malformed or different payload is ``invalid_payment_header``; an indexer that cannot answer is
+        ``RpcUnavailableError``.
         """
         self.begin_served_nodes()
         self._check_k402_network(offer)
@@ -1043,6 +1059,8 @@ class KaspaEngine:
         in_mempool = self._k402_mempool_outputs(mempool_response, tx_id)
         if in_mempool is not None:
             verified = check_k402_outputs(tx_id, in_mempool, offer, floor)
+            if required_payload is not None:
+                self._check_required_payload(tx_id, self._mempool_payload(mempool_response, tx_id), required_payload)
             if accepted_mode:
                 try:
                     await self._wait_for_acceptance(tx_id, start_hash)
@@ -1062,10 +1080,64 @@ class KaspaEngine:
                 f"transaction {tx_id} pays neither the merchant nor the treasury on this node yet; retry shortly",
             )
         verified = check_k402_outputs(tx_id, accepted_outputs, offer, floor)
+        if required_payload is not None:
+            self._check_required_payload(tx_id, await self._indexed_tx_payload(tx_id), required_payload)
         await self.confirm_outputs_on_quorum(
             tx_id, self._k402_paid_outputs(accepted_outputs, offer), allow_mempool=False
         )
         return verified
+
+    @staticmethod
+    def _check_required_payload(tx_id: str, payload_hex: str | None, required_payload: bytes) -> None:
+        """Require the transaction payload to be exactly required_payload (constant-time comparison)."""
+        mismatch = PaymentVerificationError(
+            "invalid_payment_header",
+            f"transaction {tx_id} must carry the payload {required_payload.decode('ascii', 'replace')!r} "
+            "of this MPP challenge",
+        )
+        if not payload_hex:
+            raise mismatch
+        try:
+            payload = bytes.fromhex(payload_hex)
+        except ValueError:
+            raise mismatch from None
+        if not hmac.compare_digest(payload, required_payload):
+            raise mismatch
+
+    async def _indexed_tx_payload(self, tx_id: str) -> str | None:
+        """The payload hex of an accepted transaction, from the Kaspa REST indexer (None when it has none).
+
+        The node's UTXO index does not expose payloads, so an accepted transaction that already left the mempool
+        is read from the indexer. Raises RpcUnavailableError when the indexer cannot answer or does not know the
+        transaction yet, so the payer can retry.
+        """
+        base = self._settings.kaspa_rest_url or KASPA_REST_URL_BY_NETWORK[self._settings.kaspa_network]
+        url = f"{base.rstrip('/')}/transactions/{tx_id}"
+        try:
+            async with httpx.AsyncClient(timeout=self._rpc_timeout) as client:
+                response = await client.get(url, params={"inputs": "false", "outputs": "false"})
+        except httpx.HTTPError as exc:
+            raise RpcUnavailableError("the Kaspa indexer could not be reached; retry shortly") from exc
+        if response.status_code != 200:
+            raise RpcUnavailableError(
+                f"the Kaspa indexer answered {response.status_code} for transaction {tx_id}; retry shortly"
+            )
+        try:
+            body = response.json()
+        except ValueError as exc:
+            raise RpcUnavailableError("the Kaspa indexer returned an unreadable transaction") from exc
+        record = _as_dict(body)
+        reported = record.get("transaction_id")
+        if not isinstance(reported, str) or reported.lower() != tx_id:
+            raise RpcUnavailableError("the Kaspa indexer returned another transaction; retry shortly")
+        payload = record.get("payload")
+        if payload is None:
+            return None
+        if not isinstance(payload, str):
+            raise PaymentVerificationError(
+                "invalid_payment_header", f"the payload of {tx_id} is malformed in the indexer reply"
+            )
+        return payload.lower()
 
     @staticmethod
     def _k402_paid_outputs(outputs: OutputMap, offer: K402UtxoOffer) -> OutputMap:
