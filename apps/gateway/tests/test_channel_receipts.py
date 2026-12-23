@@ -96,8 +96,12 @@ def _assert_channel_receipt(
     settled_sompi: int,
     status: int,
     channel_id: str = COVENANT,
+    expect_response_bytes: bool = False,
 ) -> None:
-    assert set(receipt) == CHANNEL_RECEIPT_KEYS
+    expected_keys = CHANNEL_RECEIPT_KEYS | {"response_bytes"} if expect_response_bytes else CHANNEL_RECEIPT_KEYS
+    assert set(receipt) == expected_keys
+    if expect_response_bytes:
+        assert receipt["response_bytes"] == len(body)
     assert "txid" not in receipt
     assert receipt["scheme"] == "kasgate-receipt-v1"
     assert receipt["payment_kind"] == "channel"
@@ -188,6 +192,7 @@ async def test_kaspa_node_endpoint_gets_a_header_receipt(
         settled_sompi=PRICE_SOMPI,
         status=200,
         channel_id=NODE_COVENANT,
+        expect_response_bytes=True,
     )
     assert json.loads(await redis.get(_stored_key(NODE_COVENANT, 1))) == receipt
 
