@@ -6,17 +6,19 @@ import base64
 import hashlib
 import json
 import re
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
 import pytest
 from kaspa import sign_message
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.bip340 import verify_schnorr
 from app.kaspa_engine import PaymentVerificationError, VerifiedPayment
-from app.models import Endpoint
+from app.models import Endpoint, Settlement
 from app.mpp import (
     HEADER_AUTHORIZATION,
     HEADER_PAYMENT_RECEIPT,
@@ -60,6 +62,7 @@ from tests.conftest import (
     seed_endpoint,
 )
 from tests.fixtures.receipt_test_key import TEST_RECEIPT_PUBKEY_HEX, TEST_RECEIPT_SECRET_HEX
+from tests.test_k402 import FakeNode, build_tx, hotwallet_outputs, make_engine
 
 _AUTH_PARAM_RE = re.compile(r'([a-zA-Z0-9_-]+)="([^"]*)"')
 
@@ -757,3 +760,182 @@ async def test_trial_enabled_prepaid_only_402_keeps_session_www_authenticate(
     assert "trial" in resp.json()
     challenges = _parse_www_authenticate_headers(resp)
     assert set(challenges) == {"session"}
+
+
+# ---------------------------------------------------------------- Unmocked L1 verifier: exact untagged MPP amounts
+
+
+@pytest.fixture
+def l1_node(app: Any) -> Iterator[FakeNode]:
+    """Serve the REAL KaspaEngine.verify_k402 output/amount checks from a fake node (no stubbed verifier)."""
+    fake = FakeNode()
+    app.state.engine = make_engine(fake)
+    yield fake
+
+
+def _k402_offer_from_402(response: httpx.Response) -> K402UtxoOffer:
+    (_, k402, _) = response.json()["accepts"]
+    return K402UtxoOffer.model_validate(k402)
+
+
+async def _charge_402(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> tuple[dict[str, str], dict[str, Any], K402UtxoOffer]:
+    # Pin k402's random sompi tag to a nonzero value so the tagged k402 offer always differs from the MPP quote.
+    monkeypatch.setattr("app.proxy.new_k402_tag", lambda: 439_518)
+    resp402 = await client.get("/p/weather")
+    assert resp402.status_code == 402, resp402.text
+    charge = _parse_www_authenticate_headers(resp402)["charge"]
+    details = _decode_b64url_json(charge["request"])["methodDetails"]
+    offer = _k402_offer_from_402(resp402)
+    assert offer.merchant_sompi != int(details["merchantAmountSompi"]), "test needs a tagged k402 offer"
+    return charge, details, offer
+
+
+async def test_mpp_txid_settles_exact_quoted_untagged_amounts_with_real_verifier(
+    client: httpx.AsyncClient,
+    seeded: Seed,
+    l1_node: FakeNode,
+    monkeypatch: pytest.MonkeyPatch,
+    override_settings: SettingsOverride,
+    sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    override_settings(receipt_signing_key=TEST_RECEIPT_SECRET_HEX)
+    charge, details, offer = await _charge_402(client, monkeypatch)
+    merchant, fee = int(details["merchantAmountSompi"]), int(details["feeAmountSompi"])
+    tx = build_tx([(details["merchantAddress"], merchant), (details["feeAddress"], fee)])
+    l1_node.add_to_mempool(tx)
+
+    resp = await client.get(
+        "/p/weather",
+        headers={HEADER_AUTHORIZATION: _encode_credential(charge, {"type": "txid", "txid": tx.id})},
+    )
+    assert resp.status_code == 200, resp.text
+    assert HEADER_PAYMENT_RECEIPT in resp.headers
+    pr = _decode_b64url_json(resp.headers[HEADER_PAYMENT_RECEIPT])
+    assert pr["status"] == "success" and pr["intent"] == "charge"
+    assert pr["reference"] == tx.id and pr["challengeId"] == charge["id"]
+    assert _verify_bip340_receipt(pr["receipt"], resp.content)
+    async with sessionmaker() as session:
+        (row,) = (await session.execute(select(Settlement))).scalars().all()
+    assert (row.merchant_amount_sompi, row.fee_amount_sompi) == (merchant, fee)
+    assert row.k402_payment_id == offer.payment_id
+
+
+@pytest.mark.parametrize("short", ["merchant", "fee"])
+async def test_mpp_txid_one_sompi_short_of_quote_is_402_without_receipt(
+    client: httpx.AsyncClient,
+    seeded: Seed,
+    l1_node: FakeNode,
+    monkeypatch: pytest.MonkeyPatch,
+    short: str,
+) -> None:
+    charge, details, _ = await _charge_402(client, monkeypatch)
+    merchant, fee = int(details["merchantAmountSompi"]), int(details["feeAmountSompi"])
+    if short == "merchant":
+        merchant -= 1
+    else:
+        fee -= 1
+    tx = build_tx([(details["merchantAddress"], merchant), (details["feeAddress"], fee)])
+    l1_node.add_to_mempool(tx)
+    resp = await client.get(
+        "/p/weather",
+        headers={HEADER_AUTHORIZATION: _encode_credential(charge, {"type": "txid", "txid": tx.id})},
+    )
+    assert resp.status_code == 402, resp.text
+    if short == "merchant":
+        assert resp.json()["error"] == "underpaid"
+    assert HEADER_PAYMENT_RECEIPT not in resp.headers
+    assert "charge" in _parse_www_authenticate_headers(resp)
+
+
+async def test_mpp_txid_paying_the_tagged_k402_amounts_is_not_accepted_as_the_mpp_quote(
+    client: httpx.AsyncClient,
+    seeded: Seed,
+    l1_node: FakeNode,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    charge, _, offer = await _charge_402(client, monkeypatch)
+    tx = build_tx(hotwallet_outputs(offer))
+    l1_node.add_to_mempool(tx)
+    resp = await client.get(
+        "/p/weather",
+        headers={HEADER_AUTHORIZATION: _encode_credential(charge, {"type": "txid", "txid": tx.id})},
+    )
+    assert resp.status_code == 402, resp.text
+    assert HEADER_PAYMENT_RECEIPT not in resp.headers
+
+
+async def test_mpp_txid_replay_same_rail_and_cross_rail_k402_is_409(
+    client: httpx.AsyncClient,
+    seeded: Seed,
+    l1_node: FakeNode,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    charge, details, _ = await _charge_402(client, monkeypatch)
+    tx = build_tx(
+        [
+            (details["merchantAddress"], int(details["merchantAmountSompi"])),
+            (details["feeAddress"], int(details["feeAmountSompi"])),
+        ]
+    )
+    l1_node.add_to_mempool(tx)
+    first = await client.get(
+        "/p/weather",
+        headers={HEADER_AUTHORIZATION: _encode_credential(charge, {"type": "txid", "txid": tx.id})},
+    )
+    assert first.status_code == 200, first.text
+
+    fresh402 = await client.get("/p/weather")
+    fresh_charge = _parse_www_authenticate_headers(fresh402)["charge"]
+    same_rail = await client.get(
+        "/p/weather",
+        headers={HEADER_AUTHORIZATION: _encode_credential(fresh_charge, {"type": "txid", "txid": tx.id})},
+    )
+    assert same_rail.status_code == 409, same_rail.text
+    assert HEADER_PAYMENT_RECEIPT not in same_rail.headers
+
+    fresh_offer = _k402_offer_from_402(await client.get("/p/weather"))
+    cross_rail = await client.get(
+        "/p/weather", headers={HEADER_K402_PAYMENT: "kaspa-utxo " + tx.id + " " + fresh_offer.payment_id}
+    )
+    assert cross_rail.status_code == 409, cross_rail.text
+    assert HEADER_PAYMENT_RECEIPT not in cross_rail.headers
+
+
+async def test_k402_settled_txid_replayed_via_mpp_is_409_and_k402_keeps_its_tagged_amounts(
+    client: httpx.AsyncClient,
+    seeded: Seed,
+    l1_node: FakeNode,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("app.proxy.new_k402_tag", lambda: 439_518)
+    resp402 = await client.get("/p/weather")
+    offer = _k402_offer_from_402(resp402)
+    details = _decode_b64url_json(_parse_www_authenticate_headers(resp402)["charge"]["request"])["methodDetails"]
+
+    # k402 keeps verifying its own tagged offer: the untagged MPP amounts are underpaid on the k402 rail.
+    untagged = build_tx(
+        [
+            (details["merchantAddress"], int(details["merchantAmountSompi"])),
+            (details["feeAddress"], int(details["feeAmountSompi"])),
+        ]
+    )
+    l1_node.add_to_mempool(untagged)
+    k402_untagged = await client.get(
+        "/p/weather", headers={HEADER_K402_PAYMENT: "kaspa-utxo " + untagged.id + " " + offer.payment_id}
+    )
+    assert k402_untagged.status_code == 402, k402_untagged.text
+
+    tx = build_tx(hotwallet_outputs(offer))
+    l1_node.add_to_mempool(tx)
+    paid = await client.get("/p/weather", headers={HEADER_K402_PAYMENT: "kaspa-utxo " + tx.id + " " + offer.payment_id})
+    assert paid.status_code == 200, paid.text
+
+    fresh_charge = _parse_www_authenticate_headers(await client.get("/p/weather"))["charge"]
+    replay = await client.get(
+        "/p/weather",
+        headers={HEADER_AUTHORIZATION: _encode_credential(fresh_charge, {"type": "txid", "txid": tx.id})},
+    )
+    assert replay.status_code == 409, replay.text
+    assert HEADER_PAYMENT_RECEIPT not in replay.headers

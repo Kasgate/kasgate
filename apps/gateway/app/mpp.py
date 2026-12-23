@@ -327,6 +327,60 @@ class StoredMppChallenge:
 
 
 @dataclass(frozen=True)
+class MppChargeQuote:
+    """The exact outputs a buyer was told to pay by an issued intent="charge" challenge."""
+
+    merchant_address: str
+    merchant_amount_sompi: int
+    fee_address: str | None
+    fee_amount_sompi: int
+
+
+_SOMPI_DECIMAL_RE = re.compile(r"(?:0|[1-9][0-9]{0,19})")
+
+
+def quoted_charge_terms(stored: StoredMppChallenge) -> MppChargeQuote | None:
+    """The untagged merchant and fee outputs quoted in the stored challenge canonical request.
+
+    The MPP charge quotes the v1 challenge split (merchantAmountSompi / feeAmountSompi), never the k402
+    offer random sompi tag. The stored request is exactly what the client echoed and what the binding
+    check matched, so it is the authoritative quote. Returns None when the stored request is unreadable.
+    """
+    try:
+        data = json.loads(b64url_decode_strict(stored.request_b64))
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("methodDetails"), dict):
+        return None
+    details = data["methodDetails"]
+    merchant = details.get("merchantAddress")
+    merchant_amount = details.get("merchantAmountSompi")
+    fee_amount = details.get("feeAmountSompi")
+    fee_address = details.get("feeAddress")
+    if not isinstance(merchant, str) or not merchant:
+        return None
+    if not isinstance(merchant_amount, str) or _SOMPI_DECIMAL_RE.fullmatch(merchant_amount) is None:
+        return None
+    if not isinstance(fee_amount, str) or _SOMPI_DECIMAL_RE.fullmatch(fee_amount) is None:
+        return None
+    if fee_address is not None and (not isinstance(fee_address, str) or not fee_address):
+        return None
+    total = data.get("amount")
+    if not isinstance(total, str) or _SOMPI_DECIMAL_RE.fullmatch(total) is None:
+        return None
+    if int(merchant_amount) + int(fee_amount) != int(total) or total != stored.amount_sompi:
+        return None
+    if merchant != stored.recipient:
+        return None
+    return MppChargeQuote(
+        merchant_address=merchant,
+        merchant_amount_sompi=int(merchant_amount),
+        fee_address=fee_address,
+        fee_amount_sompi=int(fee_amount),
+    )
+
+
+@dataclass(frozen=True)
 class MppRequestContext:
     """Attached to request.state when a request is authenticated via Authorization: Payment."""
 
