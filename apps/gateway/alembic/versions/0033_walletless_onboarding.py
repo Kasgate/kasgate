@@ -50,15 +50,15 @@ def upgrade() -> None:
         sa.UniqueConstraint("merchant_id", name="uq_merchant_payout_profiles_merchant_id"),
         sa.CheckConstraint(
             "payout_mode IN ('kas', 'stablecoin')",
-            name="ck_merchant_payout_profiles_payout_mode_valid",
+            name="payout_mode_valid",
         ),
         sa.CheckConstraint(
             "settlement_asset IS NULL OR settlement_asset IN ('usdc:base', 'usdt:base', 'usdt:bnb', 'usdt:solana')",
-            name="ck_merchant_payout_profiles_settlement_asset_valid",
+            name="settlement_asset_valid",
         ),
         sa.CheckConstraint(
             "(settlement_asset IS NULL) = (settlement_address IS NULL)",
-            name="ck_merchant_payout_profiles_settlement_pair",
+            name="settlement_pair",
         ),
     )
 
@@ -82,7 +82,7 @@ def upgrade() -> None:
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
         sa.Column("last_used_at", sa.DateTime(timezone=True), nullable=True),
         sa.PrimaryKeyConstraint("id", name="pk_merchant_passkeys"),
-        sa.CheckConstraint("sign_count >= 0", name="ck_merchant_passkeys_sign_count_non_negative"),
+        sa.CheckConstraint("sign_count >= 0", name="sign_count_non_negative"),
     )
     op.create_index("ix_merchant_passkeys_merchant_id", "merchant_passkeys", ["merchant_id"], unique=False)
     op.create_index("ix_merchant_passkeys_credential_id", "merchant_passkeys", ["credential_id"], unique=True)
