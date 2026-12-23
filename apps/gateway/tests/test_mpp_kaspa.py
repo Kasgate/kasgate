@@ -40,6 +40,7 @@ from app.schemas import (
     HEADER_PREPAID_DEBIT,
     HEADER_PREPAID_RECEIPT,
     HEADER_TRIAL_CALL,
+    HEADER_TRIAL_OFFER,
     K402UtxoOffer,
     PrepaidChallenge,
     PrepaidDepositQuote,
@@ -56,6 +57,7 @@ from tests.conftest import (
     make_signature_header,
     paid_headers,
     payer_proof,
+    seed_endpoint,
 )
 from tests.fixtures.receipt_test_key import TEST_RECEIPT_PUBKEY_HEX, TEST_RECEIPT_SECRET_HEX
 
@@ -716,3 +718,42 @@ async def test_upstream_payment_receipt_cannot_override_gateway_mpp_receipt(
     values = resp.headers.get_list(HEADER_PAYMENT_RECEIPT)
     assert len(values) == 1 and values[0] != "forged"
     assert _decode_b64url_json(values[0])["challengeId"] == charge["id"]
+
+
+async def test_trial_enabled_402_keeps_charge_and_session_www_authenticate(
+    client: httpx.AsyncClient,
+    sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    """Advertising the free trial rebuilds the 402 body; both MPP challenges must survive the rebuild."""
+    await seed_endpoint(sessionmaker, free_trial_calls=2)
+    resp = await client.get("/p/weather")
+    assert resp.status_code == 402, resp.text
+    assert HEADER_PAYMENT_REQUIRED in resp.headers
+    assert HEADER_TRIAL_OFFER in resp.headers
+    body = resp.json()
+    assert body["trial"]["freeTrialCalls"] == 2
+    assert len(resp.headers.get_list("content-type")) == 1
+    assert resp.headers["content-type"].startswith("application/json")
+    assert resp.headers["content-length"] == str(len(resp.content))
+
+    raw = resp.headers.get_list(HEADER_WWW_AUTHENTICATE)
+    assert len(raw) == 2, raw
+    challenges = _parse_www_authenticate_headers(resp)
+    assert set(challenges) == {"charge", "session"}
+    assert challenges["charge"]["method"] == "kaspa"
+    assert challenges["session"]["method"] == "kaspa"
+    assert challenges["charge"]["id"] != challenges["session"]["id"]
+    assert _decode_b64url_json(challenges["session"]["request"])["methodDetails"]["sessionType"] == "kasgate-prepaid"
+
+
+async def test_trial_enabled_prepaid_only_402_keeps_session_www_authenticate(
+    client: httpx.AsyncClient,
+    sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    await seed_endpoint(sessionmaker, slug="cheapo", price_sompi=1_000, prepaid_only=True, free_trial_calls=1)
+    resp = await client.get("/p/cheapo")
+    assert resp.status_code == 402, resp.text
+    assert HEADER_TRIAL_OFFER in resp.headers
+    assert "trial" in resp.json()
+    challenges = _parse_www_authenticate_headers(resp)
+    assert set(challenges) == {"session"}
