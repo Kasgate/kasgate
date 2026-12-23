@@ -1,6 +1,6 @@
 /** Error-body helpers for gateway responses (no request context needed, so route helpers and tests can share them). */
 
-/** FastAPI errors: {detail: string} | {detail: [{loc, msg}]} | X402ErrorBody {error, message}. */
+/** FastAPI errors: {detail: string} | {detail: {error, message}} | {detail: [{loc, msg}]} | X402ErrorBody {error, message}. */
 export function extractErrorMessage(text: string, status: number): string {
   try {
     const parsed: unknown = JSON.parse(text);
@@ -8,6 +8,11 @@ export function extractErrorMessage(text: string, status: number): string {
       const obj = parsed as Record<string, unknown>;
       const detail = obj.detail;
       if (typeof detail === "string") return detail;
+      if (detail && typeof detail === "object" && !Array.isArray(detail)) {
+        const detailObj = detail as Record<string, unknown>;
+        if (typeof detailObj.message === "string" && detailObj.message.trim()) return detailObj.message;
+        if (typeof detailObj.detail === "string" && detailObj.detail.trim()) return detailObj.detail;
+      }
       if (Array.isArray(detail)) {
         const parts = detail.map((item) => {
           if (item && typeof item === "object") {
@@ -28,13 +33,17 @@ export function extractErrorMessage(text: string, status: number): string {
   return `Gateway responded with HTTP ${status}`;
 }
 
-/** Machine-readable error code from an X402ErrorBody (`error`), when present. */
+/** Machine-readable error code from an X402ErrorBody ({error}) or FastAPI HTTPException ({detail: {error}}), when present. */
 export function extractErrorCode(text: string): string | undefined {
   try {
     const parsed: unknown = JSON.parse(text);
     if (parsed && typeof parsed === "object") {
-      const code = (parsed as Record<string, unknown>).error;
-      if (typeof code === "string") return code;
+      const obj = parsed as Record<string, unknown>;
+      if (typeof obj.error === "string") return obj.error;
+      if (obj.detail && typeof obj.detail === "object" && !Array.isArray(obj.detail)) {
+        const nested = (obj.detail as Record<string, unknown>).error;
+        if (typeof nested === "string") return nested;
+      }
     }
   } catch {
     /* no code */

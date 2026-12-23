@@ -40,6 +40,8 @@ type Busy = null | "challenge" | "wallet" | "submit";
 const PURPOSE_HEADLINE: Record<AuthPurpose, string> = {
   login: "Sign in to the KasGate merchant dashboard",
   register: "Register this address as a KasGate merchant",
+  payout_link: "Link this Kaspa address as your KasGate merchant payout address",
+  step_up: "Confirm your identity to update your KasGate merchant payout settings",
 };
 
 /** Challenge, Domain/Purpose check, then KasWare or manual signing. Never signs anything the checks refuse. */

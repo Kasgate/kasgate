@@ -46,7 +46,9 @@ import {
   type PosReceipt,
   type PosUnlockSession,
 } from "@/lib/pos";
+import { classifyPayout409Error, type Payout409Info } from "@/lib/walletless";
 import { CopyButton } from "./copy-button";
+import { PayoutRequiredBanner } from "./payout-required-banner";
 import { KasGateMark } from "./kasgate-mark";
 import { KaspaLogo } from "./kaspa-logo";
 import { QrCode } from "./qr-code";
@@ -190,6 +192,7 @@ export function PosCounter({ initialMerchantId }: { initialMerchantId?: string }
   const [buyerRefundAddress, setBuyerRefundAddress] = useState("");
   const [creatingCharge, setCreatingCharge] = useState(false);
   const [chargeError, setChargeError] = useState<string | null>(null);
+  const [payout409, setPayout409] = useState<Payout409Info | null>(null);
 
   // Active charge / QR / Confirmation state
   const [activeCharge, setActiveCharge] = useState<PaySessionV2 | null>(null);
@@ -261,6 +264,7 @@ export function PosCounter({ initialMerchantId }: { initialMerchantId?: string }
     setReceiptsOpen(false);
     setPin("");
     setChargeError(null);
+    setPayout409(null);
     if (message) setUnlockError(message);
   }, []);
 
@@ -402,7 +406,9 @@ export function PosCounter({ initialMerchantId }: { initialMerchantId?: string }
         returnToLocked("Register session expired. Enter your staff PIN to continue.");
         return;
       }
-      setChargeError(httpErr.message || "Could not create charge.");
+      const p409 = classifyPayout409Error(httpErr);
+      if (p409) setPayout409(p409);
+      else setChargeError(httpErr.message || "Could not create charge.");
     } finally {
       setCreatingCharge(false);
     }
@@ -1054,7 +1060,8 @@ export function PosCounter({ initialMerchantId }: { initialMerchantId?: string }
 
             {chargeError ? (
               <div className="mt-3 w-full">
-                <ErrorBanner message={chargeError} />
+                <PayoutRequiredBanner info={payout409} />
+              <ErrorBanner message={chargeError} />
               </div>
             ) : null}
 

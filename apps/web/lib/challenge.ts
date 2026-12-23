@@ -7,12 +7,18 @@
 
 export const AUTH_PURPOSE = "Sign in to the KasGate merchant dashboard. This does not authorise any payment.";
 export const REGISTER_PURPOSE = "Register this address as a KasGate merchant. This does not authorise any payment.";
+export const PAYOUT_LINK_PURPOSE =
+  "Link this Kaspa address as your KasGate merchant payout address. This does not authorise any payment.";
+export const STEP_UP_PURPOSE =
+  "Confirm your identity to update your KasGate merchant payout settings. This does not authorise any payment.";
 
-export type ChallengePurpose = "login" | "register";
+export type ChallengePurpose = "login" | "register" | "payout_link" | "step_up";
 
 export const PURPOSE_TEXT: Record<ChallengePurpose, string> = {
   login: AUTH_PURPOSE,
   register: REGISTER_PURPOSE,
+  payout_link: PAYOUT_LINK_PURPOSE,
+  step_up: STEP_UP_PURPOSE,
 };
 
 export interface ParsedChallenge {

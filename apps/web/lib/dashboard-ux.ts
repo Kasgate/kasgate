@@ -10,6 +10,7 @@ export type DashboardTab = "store" | "developers";
 
 export interface OnboardingChecklistInput {
   kaspaAddress: string | null | undefined;
+  payoutConfigured?: boolean;
   payLinks: readonly { slug: string; status?: string | null }[];
   posPins: readonly { id?: string; is_active?: boolean; revoked_at?: string | null }[];
   confirmedPaymentCount: number;
@@ -81,7 +82,9 @@ export function resolveDashboardTabForHash(hash: string | null | undefined): Das
  * Derives the 3-step first-run onboarding checklist strictly from real fetched merchant state.
  */
 export function deriveOnboardingChecklist(input: OnboardingChecklistInput): OnboardingChecklistState {
-  const hasPayoutWallet = typeof input.kaspaAddress === "string" && input.kaspaAddress.trim().length > 0;
+  const hasPayoutWallet =
+    input.payoutConfigured === true ||
+    (typeof input.kaspaAddress === "string" && input.kaspaAddress.trim().length > 0);
   const activePosPins = input.posPins.filter((pin) => pin && pin.revoked_at == null && pin.is_active !== false);
   const hasLinkOrPin = input.payLinks.length > 0 || activePosPins.length > 0;
   const hasConfirmedPayment = Number.isFinite(input.confirmedPaymentCount) && input.confirmedPaymentCount > 0;
