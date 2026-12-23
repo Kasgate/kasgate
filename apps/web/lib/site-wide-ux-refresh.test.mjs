@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import {
   computeSalesSummary,
   deriveOnboardingChecklist,
+  sumConfirmedPayOrders,
   kaspaTxExplorerUrl,
   payOrderSignedReceiptHref,
   resolveDashboardTabForHash,
@@ -35,7 +36,13 @@ test("Pillar 1 & 3: AiAgentsDiscovery exposes /llms.txt, /openapi.json, and live
   assert.ok(comp.includes("For AI Agents"), "heading present");
   assert.ok(comp.includes("/llms.txt"), "llms.txt present");
   assert.ok(comp.includes("/openapi.json"), "openapi.json present");
-  assert.ok(comp.includes("/p/gatekeeper/l1/network"), "live HTTP 402 endpoint present");
+  assert.ok(comp.includes("/p/gatekeeper/l1/network"), "mainnet live HTTP 402 endpoint present");
+  assert.ok(comp.includes("/p/demo-httpbin"), "testnet live HTTP 402 endpoint present");
+  assert.match(
+    comp,
+    /const live402Path = IS_TESTNET \? "\/p\/demo-httpbin" : "\/p\/gatekeeper\/l1\/network";/,
+    "curl path is network aware: /p/demo-httpbin on testnet, /p/gatekeeper/l1/network on mainnet",
+  );
   assert.ok(comp.includes("CopyButton"), "uses CopyButton for one-click copy");
 
   const docs = src("app/docs/page.tsx");
@@ -92,53 +99,90 @@ test("Pillar 2: resolveDashboardTabForHash keeps #dash-pay on Store / Payments a
   assert.equal(resolveDashboardTabForHash("#dash-integrations"), "developers");
 });
 
+const ANALYTICS_30D = {
+  merchant_id: "m1",
+  network: "kaspa:mainnet",
+  period_start: "2026-11-24T00:00:00Z",
+  period_end: "2026-12-23T00:00:00Z",
+  total_calls: 4,
+  gross_sompi: "500000000",
+  merchant_sompi: "495000000",
+  fee_sompi: "5000000",
+  usd_value: "1.50",
+  daily: [],
+  by_endpoint: [],
+};
+
 test("Pillar 2: computeSalesSummary derives honest zeroed and populated USD/KAS totals", () => {
-  const zero = computeSalesSummary({ payOrdersSummary: null, analytics: null });
+  const zero = computeSalesSummary({ confirmedPayOrders: null, analytics: null });
   assert.equal(zero.confirmedPayments, 0);
   assert.equal(zero.totalUsdFormatted, "$0.00");
   assert.equal(zero.totalKasFormatted, "0 KAS");
 
+  const payOrders = [
+    { session_id: "c1", reconciliation_status: "kas_confirmed", amount_usd: "20.00", net_settlement_kas: "190.25" },
+    { session_id: "c2", reconciliation_status: "stablecoin_settled", amount_usd: "12.50", net_settlement_kas: "120" },
+    { session_id: "c3", reconciliation_status: "reconciled", amount_usd: "10.00", net_settlement_kas: "40" },
+  ];
   const populated = computeSalesSummary({
-    payOrdersSummary: {
-      gross_usd: "42.50",
-      net_settlement_kas: "350.25",
-      by_reconciliation_status: { pending: 1, kas_confirmed: 2, stablecoin_settled: 1, reconciled: 0 },
-    },
-    analytics: {
-      merchant_id: "m1",
-      network: "kaspa:mainnet",
-      period_start: "2026-12-01T00:00:00Z",
-      period_end: "2026-12-23T00:00:00Z",
-      total_calls: 4,
-      gross_sompi: "500000000",
-      merchant_sompi: "495000000",
-      fee_sompi: "5000000",
-      usd_value: "1.50",
-      daily: [],
-      by_endpoint: [],
-    },
+    confirmedPayOrders: sumConfirmedPayOrders(payOrders),
+    analytics: ANALYTICS_30D,
   });
   assert.equal(populated.confirmedPayments, 7);
   assert.equal(populated.totalUsdFormatted, "$44.00");
   assert.equal(populated.totalKasFormatted, "355.2 KAS");
 });
 
-test("Pillar 2: kaspaTxExplorerUrl and payOrderSignedReceiptHref gate links strictly", () => {
+test("QA 4: pending, unpaid, expired, and failed Pay orders are excluded from USD and KAS sales totals", () => {
+  const orders = [
+    { session_id: "p1", status: "pending", reconciliation_status: "pending", amount_usd: "99.00", net_settlement_kas: "900" },
+    { session_id: "p2", status: "expired", reconciliation_status: "pending", amount_usd: "50.00", net_settlement_kas: "450" },
+    { session_id: "p3", status: "failed", reconciliation_status: "failed", amount_usd: "25.00", net_settlement_kas: "200" },
+    { session_id: "c1", status: "settled", reconciliation_status: "kas_confirmed", amount_usd: "10.00", net_settlement_kas: "100" },
+    { session_id: "c2", status: "settled", reconciliation_status: "reconciled", amount_usd: "5.00", net_settlement_kas: "50" },
+  ];
+  const totals = sumConfirmedPayOrders(orders);
+  assert.equal(totals.confirmedOrders, 2);
+  assert.equal(totals.grossUsd, 15);
+  assert.equal(totals.netKas, 150);
+
+  const summary = computeSalesSummary({ confirmedPayOrders: totals, analytics: null });
+  assert.equal(summary.confirmedPayments, 2);
+  assert.equal(summary.totalUsdFormatted, "$15.00");
+  assert.equal(summary.totalKasFormatted, "150 KAS");
+
+  const pendingOnly = computeSalesSummary({ confirmedPayOrders: sumConfirmedPayOrders(orders.slice(0, 3)), analytics: null });
+  assert.equal(pendingOnly.confirmedPayments, 0);
+  assert.equal(pendingOnly.totalUsdFormatted, "$0.00");
+  assert.equal(pendingOnly.totalKasFormatted, "0 KAS");
+
+  // The dashboard loads confirmed statuses only and never feeds the all-orders gateway summary into the cards.
+  const dash = src("components/dashboard-client.tsx");
+  assert.ok(!dash.includes("payOrdersSummary"), "dashboard no longer totals the all-orders summary");
+  assert.ok(dash.includes('"/api/pay/orders?status=" + status'), "dashboard requests orders filtered by confirmed status");
+  assert.ok(dash.includes("sumConfirmedPayOrders(orders)"), "dashboard sums only confirmed orders");
+});
+
+test("QA 1: payOrderSignedReceiptHref gates on receipt_proof from GET /v1/pay/orders", () => {
   const txid = "a".repeat(64);
   assert.equal(kaspaTxExplorerUrl(txid, false), "https://explorer.kaspa.org/txs/" + txid);
   assert.equal(kaspaTxExplorerUrl(txid, true), "https://tn10.kaspa.stream/txs/" + txid);
   assert.equal(kaspaTxExplorerUrl("not-a-txid", false), null);
   assert.equal(kaspaTxExplorerUrl(null, false), null);
 
+  // Real GET /v1/pay/orders row shape: signed receipt lives in receipt_proof.
+  const proof = { scheme: "kasgate-receipt-v1", signature: "sig", public_key: "pk" };
   assert.equal(
     payOrderSignedReceiptHref({
       session_id: "s1",
+      status: "settled",
       reconciliation_status: "kas_confirmed",
       kas_tx_id: txid,
-      receipt: null,
+      receipt_id: "rcpt_1",
+      receipt_proof: proof,
+      itemized_receipt: { receipt_id: "rcpt_1", gross_usd: "10.00" },
     }),
-    null,
-    "explicit null receipt never renders signed receipt link",
+    "/v1/receipts/" + txid,
   );
 
   assert.equal(
@@ -146,13 +190,47 @@ test("Pillar 2: kaspaTxExplorerUrl and payOrderSignedReceiptHref gate links stri
       session_id: "s2",
       reconciliation_status: "kas_confirmed",
       kas_tx_id: txid,
-      receipt: { version: "kasgate-receipt-v1", signature: "sig" },
+      receipt_proof: null,
+      itemized_receipt: { receipt_id: "rcpt_2", gross_usd: "10.00" },
     }),
-    "/v1/receipts/" + txid,
+    null,
+    "itemized_receipt alone never renders the signed receipt link",
+  );
+
+  assert.equal(
+    payOrderSignedReceiptHref({
+      session_id: "s3",
+      reconciliation_status: "kas_confirmed",
+      kas_tx_id: txid,
+      receipt: { version: "kasgate-receipt-v1", signature: "sig" },
+      receipt_proof: null,
+    }),
+    null,
+    "receipt alone never renders the signed receipt link",
+  );
+
+  assert.equal(
+    payOrderSignedReceiptHref({ session_id: "s4", reconciliation_status: "pending", kas_tx_id: null, receipt_proof: proof }),
+    null,
+    "no valid KAS txid means no signed receipt link",
   );
 });
 
-test("Pillar 4: Mainnet Beta sweep and zero em/en dashes in refreshed public pages", () => {
+test("QA 2: dashboard keeps both tab panels mounted with ARIA tab wiring", () => {
+  const dash = src("components/dashboard-client.tsx");
+  assert.ok(!dash.includes('activeTab === "store" ? ('), "panels are not conditionally unmounted");
+  for (const tab of ["store", "developers"]) {
+    assert.ok(dash.includes('id="dashboard-tab-' + tab + '"'), tab + " tab has id");
+    assert.ok(dash.includes('aria-controls="dashboard-panel-' + tab + '"'), tab + " tab controls its panel");
+    assert.ok(dash.includes('id="dashboard-panel-' + tab + '"'), tab + " panel has id");
+    assert.ok(dash.includes('aria-labelledby="dashboard-tab-' + tab + '"'), tab + " panel labelled by its tab");
+  }
+  assert.equal((dash.match(/role="tabpanel"/g) ?? []).length, 2, "both panels rendered as tabpanels");
+  assert.ok(dash.includes('hidden={activeTab !== "store"}'), "store panel hidden via attribute when inactive");
+  assert.ok(dash.includes('hidden={activeTab !== "developers"}'), "developers panel hidden via attribute when inactive");
+});
+
+test("Pillar 4 and QA 8: Mainnet Beta sweep and zero em/en dashes in refreshed public pages", () => {
   for (const file of [
     "app/page.tsx",
     "app/pay/page.tsx",
@@ -161,6 +239,8 @@ test("Pillar 4: Mainnet Beta sweep and zero em/en dashes in refreshed public pag
     "components/site-chrome.tsx",
     "components/ai-agents-discovery.tsx",
     "components/dashboard-client.tsx",
+    "components/kasgate-pay-sandbox.tsx",
+    "components/channels-panel.tsx",
   ]) {
     const content = src(file);
     assert.ok(!/Mainnet Beta/i.test(content), file + " must not contain Mainnet Beta");

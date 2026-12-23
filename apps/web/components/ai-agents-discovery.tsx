@@ -1,6 +1,7 @@
 "use client";
 
 import { Bot, ExternalLink, Terminal } from "lucide-react";
+import { IS_TESTNET } from "@/lib/config";
 import { CopyButton } from "./copy-button";
 
 export interface AiAgentsDiscoveryProps {
@@ -20,7 +21,9 @@ export function AiAgentsDiscovery({ siteUrl, gatewayUrl, className = "" }: AiAge
 
   const llmsUrl = cleanSite + "/llms.txt";
   const openApiUrl = cleanSite + "/openapi.json";
-  const curl402 = 'curl -i "' + cleanGateway + '/p/gatekeeper/l1/network"';
+  // Testnet serves the public demo endpoint; the GateKeeper L1 network endpoint is live on mainnet only.
+  const live402Path = IS_TESTNET ? "/p/demo-httpbin" : "/p/gatekeeper/l1/network";
+  const curl402 = 'curl -i "' + cleanGateway + live402Path + '"';
 
   const items = [
     {

@@ -19,15 +19,17 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { ApiError, apiFetch, errorMessage } from "@/lib/api-client";
 import { GATEWAY_PUBLIC_URL, IS_TESTNET } from "@/lib/config";
 import {
+  CONFIRMED_PAY_ORDER_STATUSES,
   computeSalesSummary,
-  countConfirmedPayOrders,
   deriveOnboardingChecklist,
+  sumConfirmedPayOrders,
+  type ConfirmedPayOrdersTotals,
   resolveDashboardTabForHash,
   type DashboardTab,
 } from "@/lib/dashboard-ux";
 import { shortAddress } from "@/lib/format";
 import type { MerchantPaymentLink } from "@/lib/pay-links";
-import type { PayOrdersPage, PayOrdersSummary } from "@/lib/pay-ops";
+import { ORDERS_MAX_LIMIT, type PayOrder, type PayOrdersPage } from "@/lib/pay-ops";
 import { defaultRange, type DateRange } from "@/lib/range";
 import type { EndpointRead, MerchantAnalytics, MerchantKeyIssued, MerchantRead } from "@/lib/types";
 import { AnalyticsPanel } from "./analytics-panel";
@@ -69,6 +71,36 @@ const DEV_SECTIONS: readonly (readonly [string, string])[] = [
   ["channels", "Channels & prepaid"],
   ["integrations", "Webhooks & trials"],
 ];
+
+/** Safety cap on pages fetched per confirmed status when totalling store sales. */
+const SALES_MAX_PAGES_PER_STATUS = 25;
+
+/**
+ * Loads every KasGate Pay order in the confirmed reconciliation states (kas_confirmed, stablecoin_settled,
+ * reconciled) and totals only those orders. Pending, unpaid, expired, and failed orders are never requested or summed.
+ */
+async function fetchConfirmedPayOrdersTotals(): Promise<ConfirmedPayOrdersTotals> {
+  const totals: ConfirmedPayOrdersTotals = { confirmedOrders: 0, grossUsd: 0, netKas: 0 };
+  for (const status of CONFIRMED_PAY_ORDER_STATUSES) {
+    const orders: PayOrder[] = [];
+    let offset = 0;
+    for (let page = 0; page < SALES_MAX_PAGES_PER_STATUS; page += 1) {
+      const res = await apiFetch<PayOrdersPage>(
+        "/api/pay/orders?status=" + status + "&limit=" + ORDERS_MAX_LIMIT + "&offset=" + offset,
+      );
+      const batch = Array.isArray(res?.orders) ? res.orders : [];
+      orders.push(...batch);
+      offset += batch.length;
+      const total = typeof res?.total === "number" ? res.total : offset;
+      if (batch.length === 0 || offset >= total) break;
+    }
+    const part = sumConfirmedPayOrders(orders);
+    totals.confirmedOrders += part.confirmedOrders;
+    totals.grossUsd += part.grossUsd;
+    totals.netKas += part.netKas;
+  }
+  return totals;
+}
 
 interface PosPinSummary {
   id?: string;
@@ -125,7 +157,7 @@ export function DashboardClient({ sellKasEnabled = false }: { sellKasEnabled?: b
   const [endpoints, setEndpoints] = useState<EndpointRead[]>([]);
   const [payLinks, setPayLinks] = useState<MerchantPaymentLink[]>([]);
   const [posPins, setPosPins] = useState<PosPinSummary[]>([]);
-  const [payOrdersSummary, setPayOrdersSummary] = useState<PayOrdersSummary | null>(null);
+  const [confirmedPayTotals, setConfirmedPayTotals] = useState<ConfirmedPayOrdersTotals | null>(null);
   const [analyticsSummary, setAnalyticsSummary] = useState<MerchantAnalytics | null>(null);
 
   const [activeTab, setActiveTab] = useState<DashboardTab>("store");
@@ -200,12 +232,12 @@ export function DashboardClient({ sellKasEnabled = false }: { sellKasEnabled?: b
       const [linksRes, pinsRes, ordersRes, analyticsRes] = await Promise.allSettled([
         apiFetch<unknown>("/api/pay/links"),
         apiFetch<unknown>("/api/pos/pins"),
-        apiFetch<PayOrdersPage>("/api/pay/orders?limit=1&offset=0"),
+        fetchConfirmedPayOrdersTotals(),
         apiFetch<MerchantAnalytics>(`/api/analytics?from=${encodeURIComponent(range.from)}&to=${encodeURIComponent(range.to)}`),
       ]);
       if (linksRes.status === "fulfilled") setPayLinks(normalizeLinksList(linksRes.value));
       if (pinsRes.status === "fulfilled") setPosPins(normalizePinsList(pinsRes.value));
-      if (ordersRes.status === "fulfilled") setPayOrdersSummary(ordersRes.value?.summary ?? null);
+      if (ordersRes.status === "fulfilled") setConfirmedPayTotals(ordersRes.value);
       if (analyticsRes.status === "fulfilled") setAnalyticsSummary(analyticsRes.value ?? null);
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) {
@@ -223,8 +255,8 @@ export function DashboardClient({ sellKasEnabled = false }: { sellKasEnabled?: b
   }, [load, reloadKey]);
 
   const salesSummary = useMemo(
-    () => computeSalesSummary({ payOrdersSummary, analytics: analyticsSummary }),
-    [payOrdersSummary, analyticsSummary],
+    () => computeSalesSummary({ confirmedPayOrders: confirmedPayTotals, analytics: analyticsSummary }),
+    [confirmedPayTotals, analyticsSummary],
   );
 
   const onboarding = useMemo(
@@ -233,10 +265,10 @@ export function DashboardClient({ sellKasEnabled = false }: { sellKasEnabled?: b
         kaspaAddress: merchant?.kaspa_address,
         payLinks,
         posPins,
-        confirmedPaymentCount: countConfirmedPayOrders(payOrdersSummary) + (analyticsSummary?.total_calls ?? 0),
+        confirmedPaymentCount: (confirmedPayTotals?.confirmedOrders ?? 0) + (analyticsSummary?.total_calls ?? 0),
         isTestnet: IS_TESTNET,
       }),
-    [merchant?.kaspa_address, payLinks, posPins, payOrdersSummary, analyticsSummary?.total_calls],
+    [merchant?.kaspa_address, payLinks, posPins, confirmedPayTotals, analyticsSummary?.total_calls],
   );
 
   function jumpToSection(hash: string) {
@@ -423,6 +455,8 @@ export function DashboardClient({ sellKasEnabled = false }: { sellKasEnabled?: b
             <button
               type="button"
               role="tab"
+              id="dashboard-tab-store"
+              aria-controls="dashboard-panel-store"
               aria-selected={activeTab === "store"}
               data-dashboard-tab="store"
               onClick={() => setActiveTab("store")}
@@ -439,6 +473,8 @@ export function DashboardClient({ sellKasEnabled = false }: { sellKasEnabled?: b
             <button
               type="button"
               role="tab"
+              id="dashboard-tab-developers"
+              aria-controls="dashboard-panel-developers"
               aria-selected={activeTab === "developers"}
               data-dashboard-tab="developers"
               onClick={() => setActiveTab("developers")}
@@ -456,34 +492,40 @@ export function DashboardClient({ sellKasEnabled = false }: { sellKasEnabled?: b
 
           <div className="lg:grid lg:grid-cols-[13rem_minmax(0,1fr)] lg:gap-8" data-dashboard-layout="">
             <DashboardSectionNav tab={activeTab} />
-            <div className="min-w-0 space-y-10">
-              {activeTab === "store" ? (
-                <>
+            <div className="min-w-0">
+              <div
+                role="tabpanel"
+                id="dashboard-panel-store"
+                aria-labelledby="dashboard-tab-store"
+                hidden={activeTab !== "store"}
+                className={activeTab === "store" ? "min-w-0 space-y-10" : "hidden"}
+                data-dashboard-panel="store"
+              >
                   <section aria-label="Sales summary" data-testid="dashboard-sales-summary" className="grid gap-3 sm:grid-cols-3">
                     <div className="card min-w-0 p-4">
                       <p className="text-xs text-zinc-500">Confirmed payments</p>
                       <p className="mt-1 font-mono text-2xl font-semibold text-zinc-100" data-testid="summary-confirmed-count">
                         {salesSummary.confirmedPayments}
                       </p>
-                      <p className="mt-1 text-[11px] text-zinc-500">Verified on-chain sales &amp; calls</p>
+                      <p className="mt-1 text-[11px] text-zinc-500">All-time confirmed Pay orders plus API calls in the analytics date range</p>
                     </div>
                     <div className="card min-w-0 p-4">
                       <p className="text-xs text-zinc-500">Sales volume (USD)</p>
                       <p className="mt-1 font-mono text-2xl font-semibold text-zinc-100" data-testid="summary-usd-total">
                         {salesSummary.totalUsdFormatted}
                       </p>
-                      <p className="mt-1 text-[11px] text-zinc-500">Gross USD value recorded at settlement</p>
+                      <p className="mt-1 text-[11px] text-zinc-500">All-time confirmed Pay orders plus API revenue in the analytics date range</p>
                     </div>
                     <div className="card min-w-0 p-4">
                       <p className="text-xs text-zinc-500">Net received (KAS)</p>
                       <p className="mt-1 font-mono text-2xl font-semibold text-kas-300" data-testid="summary-kas-total">
                         {salesSummary.totalKasFormatted}
                       </p>
-                      <p className="mt-1 text-[11px] text-zinc-500">Direct wallet settlement share</p>
+                      <p className="mt-1 text-[11px] text-zinc-500">All-time confirmed Pay orders plus API share in the analytics date range</p>
                     </div>
                   </section>
 
-                  <div id="dash-pay" className="min-w-0 scroll-mt-32 space-y-8 lg:scroll-mt-24" data-dashboard-section="pay">
+                  <div id="dash-pay" className="min-w-0 scroll-mt-64 space-y-8 sm:scroll-mt-40 lg:scroll-mt-24" data-dashboard-section="pay">
                     <PaymentLinksPanel reloadKey={reloadKey} onUnauthorized={toLogin} />
                     <PosPinsPanel merchantId={merchant.id} reloadKey={reloadKey} onUnauthorized={toLogin} />
                   </div>
@@ -529,9 +571,16 @@ export function DashboardClient({ sellKasEnabled = false }: { sellKasEnabled?: b
                     <RefundsPanel merchant={merchant} reloadKey={reloadKey} onMerchantChange={setMerchant} onUnauthorized={toLogin} />
                     <AutoCreditPanel reloadKey={reloadKey} onUnauthorized={toLogin} />
                   </div>
-                </>
-              ) : (
-                <>
+              </div>
+
+              <div
+                role="tabpanel"
+                id="dashboard-panel-developers"
+                aria-labelledby="dashboard-tab-developers"
+                hidden={activeTab !== "developers"}
+                className={activeTab === "developers" ? "min-w-0 space-y-10" : "hidden"}
+                data-dashboard-panel="developers"
+              >
                   <section id="dash-api-keys" className="card min-w-0 scroll-mt-32 space-y-4 p-5 lg:scroll-mt-24" data-dashboard-section="api-keys">
                     <div className="flex flex-wrap items-start justify-between gap-3">
                       <div className="min-w-0">
@@ -545,18 +594,18 @@ export function DashboardClient({ sellKasEnabled = false }: { sellKasEnabled?: b
                         {rotating ? "Rotating…" : "Rotate API key"}
                       </button>
                     </div>
-                    <div className="grid gap-3 sm:grid-cols-2">
-                      <div className="rounded-lg border border-zinc-800 bg-zinc-950/70 p-3">
+                    <div className="grid min-w-0 gap-3 sm:grid-cols-2">
+                      <div className="min-w-0 rounded-lg border border-zinc-800 bg-zinc-950/70 p-3">
                         <p className="text-xs text-zinc-500">Merchant ID</p>
-                        <div className="mt-1 flex items-center justify-between gap-2">
-                          <code className="truncate font-mono text-xs text-zinc-200">{merchant.id}</code>
+                        <div className="mt-1 flex min-w-0 items-center justify-between gap-2">
+                          <code className="min-w-0 flex-1 truncate font-mono text-xs text-zinc-200">{merchant.id}</code>
                           <CopyButton value={merchant.id} label="Copy" />
                         </div>
                       </div>
-                      <div className="rounded-lg border border-zinc-800 bg-zinc-950/70 p-3">
+                      <div className="min-w-0 rounded-lg border border-zinc-800 bg-zinc-950/70 p-3">
                         <p className="text-xs text-zinc-500">Gateway base URL</p>
-                        <div className="mt-1 flex items-center justify-between gap-2">
-                          <code className="truncate font-mono text-xs text-kas-300">{GATEWAY_PUBLIC_URL}</code>
+                        <div className="mt-1 flex min-w-0 items-center justify-between gap-2">
+                          <code className="min-w-0 flex-1 truncate font-mono text-xs text-kas-300">{GATEWAY_PUBLIC_URL}</code>
                           <CopyButton value={GATEWAY_PUBLIC_URL} label="Copy" />
                         </div>
                       </div>
@@ -574,10 +623,10 @@ export function DashboardClient({ sellKasEnabled = false }: { sellKasEnabled?: b
                     </div>
                   </section>
 
-                  <div id="dash-endpoints" className="min-w-0 scroll-mt-32 space-y-8 lg:scroll-mt-24" data-dashboard-section="endpoints">
+                  <div id="dash-endpoints" className="min-w-0 scroll-mt-52 space-y-8 sm:scroll-mt-40 lg:scroll-mt-24" data-dashboard-section="endpoints">
                     <EndpointsPanel endpoints={endpoints} onChanged={() => setReloadKey((k) => k + 1)} onUnauthorized={toLogin} />
                   </div>
-                  <div id="dash-settlements" className="min-w-0 scroll-mt-32 space-y-8 lg:scroll-mt-24" data-dashboard-section="settlements">
+                  <div id="dash-settlements" className="min-w-0 scroll-mt-52 space-y-8 sm:scroll-mt-40 lg:scroll-mt-24" data-dashboard-section="settlements">
                     <SettlementsPanel endpoints={endpoints} reloadKey={reloadKey} />
                   </div>
                   <div id="dash-channels" className="min-w-0 scroll-mt-32 space-y-8 lg:scroll-mt-24" data-dashboard-section="channels">
@@ -588,8 +637,7 @@ export function DashboardClient({ sellKasEnabled = false }: { sellKasEnabled?: b
                     <WebhooksPanel reloadKey={reloadKey} />
                     <TrialsPanel endpoints={endpoints} reloadKey={reloadKey} />
                   </div>
-                </>
-              )}
+              </div>
             </div>
           </div>
         </div>

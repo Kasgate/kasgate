@@ -179,23 +179,61 @@ export function formatUsdSummary(usd: number): string {
   return "$" + safe.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
+/** KasGate Pay reconciliation statuses that count as confirmed, settled, or reconciled sales. */
+export const CONFIRMED_PAY_ORDER_STATUSES = ["kas_confirmed", "stablecoin_settled", "reconciled"] as const;
+
+/**
+ * True when a Pay order reached a confirmed state (kas_confirmed, stablecoin_settled, or reconciled).
+ * Pending, unpaid, expired, and failed orders return false.
+ */
+export function isConfirmedPayOrder(order: Pick<PayOrder, "reconciliation_status"> | null | undefined): boolean {
+  if (!order) return false;
+  const status = typeof order.reconciliation_status === "string" ? order.reconciliation_status.trim().toLowerCase() : "";
+  return (CONFIRMED_PAY_ORDER_STATUSES as readonly string[]).includes(status);
+}
+
+/** All-time KasGate Pay totals computed only from confirmed orders. */
+export interface ConfirmedPayOrdersTotals {
+  confirmedOrders: number;
+  grossUsd: number;
+  netKas: number;
+}
+
+/**
+ * Sums gross USD and net KAS strictly from confirmed KasGate Pay orders (the same confirmed predicate used by
+ * "Confirmed payments"). The gateway list summary sums every order, including pending ones, so it is not used here.
+ */
+export function sumConfirmedPayOrders(orders: readonly PayOrder[] | null | undefined): ConfirmedPayOrdersTotals {
+  const totals: ConfirmedPayOrdersTotals = { confirmedOrders: 0, grossUsd: 0, netKas: 0 };
+  if (!Array.isArray(orders)) return totals;
+  for (const order of orders) {
+    if (!isConfirmedPayOrder(order)) continue;
+    totals.confirmedOrders += 1;
+    totals.grossUsd += parseFiniteNonNeg(order.amount_usd);
+    totals.netKas += parseFiniteNonNeg(order.net_settlement_kas);
+  }
+  return totals;
+}
+
 /**
  * Computes store USD/KAS sales summary strictly from real fetched dashboard responses.
- * Returns zeroed values honestly when no sales exist yet.
+ * Pay order totals come from confirmed orders only (all time); API analytics cover the selected analytics range
+ * (last 30 days by default). Returns zeroed values honestly when no sales exist yet.
  */
 export function computeSalesSummary(input: {
-  payOrdersSummary?: PayOrdersSummary | null;
+  confirmedPayOrders?: ConfirmedPayOrdersTotals | null;
   analytics?: MerchantAnalytics | null;
 }): SalesSummary {
-  const confirmedPay = countConfirmedPayOrders(input.payOrdersSummary);
+  const pay = input.confirmedPayOrders ?? null;
+  const confirmedPay = pay ? parseFiniteNonNeg(pay.confirmedOrders) : 0;
   const confirmedApi = parseFiniteNonNeg(input.analytics?.total_calls);
   const confirmedPayments = confirmedPay + confirmedApi;
 
-  const payUsd = parseFiniteNonNeg(input.payOrdersSummary?.gross_usd);
+  const payUsd = pay ? parseFiniteNonNeg(pay.grossUsd) : 0;
   const apiUsd = parseFiniteNonNeg(input.analytics?.usd_value);
   const totalUsd = payUsd + apiUsd;
 
-  const payKas = parseFiniteNonNeg(input.payOrdersSummary?.net_settlement_kas);
+  const payKas = pay ? parseFiniteNonNeg(pay.netKas) : 0;
   const apiKas = sompiStringToKas(input.analytics?.merchant_sompi);
   const totalKas = payKas + apiKas;
 
@@ -210,16 +248,21 @@ export function computeSalesSummary(input: {
 
 /**
  * Strictly gated signed receipt path for a PayOrder row.
- * Returns null when the order has no signed receipt or no valid 64-hex KAS txid.
+ * GET /v1/pay/orders (and the order detail) return the signed receipt as receipt_proof, so the link is gated on
+ * receipt_proof only. itemized_receipt (the display breakdown) and any receipt field never unlock the link.
+ * Returns null when the order has no signed receipt proof or no valid 64-hex KAS txid.
  */
 export function payOrderSignedReceiptHref(order: PayOrder | null | undefined): string | null {
   if (!order) return null;
+  const proof = (order as { receipt_proof?: unknown }).receipt_proof;
   const receiptCandidate =
-    "receipt" in order
-      ? (order.receipt as Record<string, unknown> | string | null)
-      : (order.itemized_receipt as Record<string, unknown> | null | undefined);
+    proof !== null && typeof proof === "object" && !Array.isArray(proof)
+      ? (proof as Record<string, unknown>)
+      : typeof proof === "string"
+        ? proof
+        : null;
   return sessionSignedReceiptHref({
-    receipt: receiptCandidate ?? null,
+    receipt: receiptCandidate,
     txid: null,
     kas_tx_id: order.kas_tx_id ?? null,
   });
