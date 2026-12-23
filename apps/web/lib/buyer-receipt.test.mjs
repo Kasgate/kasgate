@@ -14,6 +14,7 @@ import {
   isOrderSettled,
   isValidPaySessionId,
   normalizeBuyerTaxReceipt,
+  RECEIPT_CSV_HEADERS,
   normalizeLineItems,
   safeExplorerUrl,
   safeGatewayPublicUrl,
@@ -274,4 +275,167 @@ test("copy hygiene: zero em/en dashes, zero prose hyphens, zero partner names, z
     assert.equal(src.includes("\u2013"), false, file + " must not contain en dash");
     assert.equal(forbiddenPartners.test(src), false, file + " must not name any partner");
   }
+});
+
+/** Minimal RFC 4180 parser for assertions. */
+function parseCsv(text) {
+  const rows = [];
+  let row = [];
+  let cell = "";
+  let quoted = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (quoted) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          cell += '"';
+          i += 1;
+        } else quoted = false;
+      } else cell += ch;
+    } else if (ch === '"') quoted = true;
+    else if (ch === ",") {
+      row.push(cell);
+      cell = "";
+    } else if (ch === "\r" && text[i + 1] === "\n") {
+      row.push(cell);
+      rows.push(row);
+      row = [];
+      cell = "";
+      i += 1;
+    } else cell += ch;
+  }
+  if (cell !== "" || row.length > 0) {
+    row.push(cell);
+    rows.push(row);
+  }
+  return rows;
+}
+
+const GATEWAY_CSV_COLUMNS = [
+  "session_id",
+  "order_id",
+  "invoice_id",
+  "receipt_id",
+  "merchant_name",
+  "network",
+  "settled_at_utc",
+  "item_name",
+  "sku",
+  "quantity",
+  "unit_price_usd",
+  "line_total_usd",
+  "order_total_usd",
+  "kas_amount",
+  "locked_kas_usd_rate",
+  "rate_locked_at_utc",
+  "kaspa_input_txid",
+  "kaspa_explorer_url",
+  "payout_asset",
+  "payout_chain",
+  "payout_tx_hash",
+  "payout_explorer_url",
+  "bip340_key_id",
+  "bip340_signature",
+  "keys_verification_url",
+];
+
+test("buildBuyerTaxReceiptCsv matches the exact 25 column gateway schema, order, and row values", () => {
+  assert.equal(GATEWAY_CSV_COLUMNS.length, 25);
+  assert.deepEqual([...RECEIPT_CSV_HEADERS], GATEWAY_CSV_COLUMNS);
+  const receipt = normalizeBuyerTaxReceipt(
+    {
+      session_id: VALID_SESSION_ID,
+      order_id: "ORD-7",
+      invoice_id: "INV-7",
+      receipt_id: "rcpt_007",
+      network: "kaspa:testnet-10",
+      status: "settled",
+      merchant_name: "Hanoi Roasters",
+      created_at: "2026-12-23T10:00:00Z",
+      settled_at: "2026-12-23T10:01:12Z",
+      rate_locked_at: "2026-12-23T10:00:05Z",
+      amount_usd: "42.50",
+      kas_amount: "425.0000",
+      kas_usd_rate: "0.1000",
+      settlement_asset: "USDC",
+      settlement_chain: "base",
+      line_items: [
+        { name: "Beans", quantity: 2, unit_price_usd: "19.50", total_usd: "39.00", sku: "BEANS-01" },
+        { name: "Filters", quantity: 1, unit_price_usd: "3.50", total_usd: "3.50" },
+      ],
+      kaspa_input_tx: { txid: VALID_KASPA_TXID, explorer_url: "https://tn10.kaspa.stream/txs/" + VALID_KASPA_TXID },
+      payout_tx: {
+        asset: "USDC",
+        chain: "base",
+        tx_hash: VALID_EVM_HASH,
+        explorer_url: "https://sepolia.basescan.org/tx/" + VALID_EVM_HASH,
+        status: "settled",
+      },
+      signed_receipt: {
+        signed: true,
+        key_id: "kg-key-2026",
+        signature: "sig_abcdef",
+        keys_url: "/.well-known/kasgate-keys.json",
+        proof: { key_id: "kg-key-2026" },
+      },
+    },
+    "https://testnet-api.kasgate.app",
+  );
+  assert.ok(receipt);
+  const rows = parseCsv(buildBuyerTaxReceiptCsv(receipt));
+  assert.equal(rows.length, 3);
+  assert.deepEqual(rows[0], GATEWAY_CSV_COLUMNS);
+  assert.equal(rows[1].length, 25);
+  assert.deepEqual(rows[1], [
+    VALID_SESSION_ID,
+    "ORD-7",
+    "INV-7",
+    "rcpt_007",
+    "Hanoi Roasters",
+    "kaspa:testnet-10",
+    "2026-12-23T10:01:12Z",
+    "Beans",
+    "BEANS-01",
+    "2",
+    "19.50",
+    "39.00",
+    "42.50",
+    "425.0000",
+    "0.1000",
+    "2026-12-23T10:00:05Z",
+    VALID_KASPA_TXID,
+    "https://tn10.kaspa.stream/txs/" + VALID_KASPA_TXID,
+    "USDC",
+    "base",
+    VALID_EVM_HASH,
+    "https://sepolia.basescan.org/tx/" + VALID_EVM_HASH,
+    "kg-key-2026",
+    "sig_abcdef",
+    "https://testnet-api.kasgate.app/.well-known/kasgate-keys.json",
+  ]);
+  assert.equal(rows[2][7], "Filters");
+  assert.equal(rows[2][8], "");
+  assert.equal(rows[2][12], "42.50");
+
+  // Direct Kaspa settlement and unsigned receipt: payout and signature columns stay empty.
+  const direct = fromPaySession(
+    { session_id: VALID_SESSION_ID, status: "settled", amount_usd: "15.00", kas_amount: "150.00", kas_usd_rate: "0.10", txid: VALID_KASPA_TXID },
+    { merchant_display_name: "Saigon Coffee", title: "Cold Brew", settlement_asset: "KAS" },
+    "https://testnet-api.kasgate.app",
+  );
+  const directRows = parseCsv(buildBuyerTaxReceiptCsv(direct));
+  assert.deepEqual(directRows[0], GATEWAY_CSV_COLUMNS);
+  assert.deepEqual(directRows[1].slice(18, 25), ["", "", "", "", "", "", "https://testnet-api.kasgate.app/.well-known/kasgate-keys.json"]);
+});
+
+test("escapeCsvCell neutralizes formulas hidden behind leading whitespace or invisible characters", () => {
+  assert.equal(escapeCsvCell("\u200B=CMD()"), "'\u200B=CMD()");
+  assert.equal(escapeCsvCell("\uFEFF+1"), "'\uFEFF+1");
+  assert.equal(escapeCsvCell("  \t@SUM(A1)"), "'  \t@SUM(A1)");
+  assert.equal(escapeCsvCell("\u2060-1"), "'\u2060-1");
+  assert.equal(escapeCsvCell("\u180E=1+1"), "'\u180E=1+1");
+  assert.equal(escapeCsvCell("\u0000@cmd"), "'\u0000@cmd");
+  assert.equal(escapeCsvCell("\u00A0 =HYPERLINK(1)"), "'\u00A0 =HYPERLINK(1)");
+  assert.equal(escapeCsvCell("  normal text"), "  normal text");
+  assert.equal(escapeCsvCell("Sticker pack"), "Sticker pack");
 });

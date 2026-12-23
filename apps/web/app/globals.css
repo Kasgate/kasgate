@@ -129,10 +129,11 @@ html[data-beta-banner-dismissed] .beta-banner {
     min-height: auto !important;
   }
 
-  header,
-  footer,
-  nav,
-  .beta-banner,
+  /* Site chrome is only hidden when a buyer tax receipt is on the page, so other pages print normally. */
+  body:has([data-buyer-tax-receipt]) > header,
+  body:has([data-buyer-tax-receipt]) > footer,
+  body:has([data-buyer-tax-receipt]) .beta-banner,
+  body:has([data-buyer-tax-receipt]) [data-dashboard-nav],
   .print-hidden {
     display: none !important;
   }
@@ -166,5 +167,11 @@ html[data-beta-banner-dismissed] .beta-banner {
   .buyer-tax-receipt th,
   .buyer-tax-receipt span {
     color: #111827 !important;
+  }
+
+  .buyer-tax-receipt span.rounded-full,
+  .buyer-tax-receipt span.badge {
+    background: transparent !important;
+    border-color: #d4d4d8 !important;
   }
 }

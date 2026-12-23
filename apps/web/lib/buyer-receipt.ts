@@ -571,12 +571,14 @@ export function isOrderSettled(order: PayOrder | null | undefined): boolean {
 
 /**
  * RFC 4180 CSV cell encoder with spreadsheet formula injection neutralization.
- * Prefixes values starting with =, +, -, @, tab, or CR with a single quote.
+ * Prefixes values starting with =, +, -, @, tab, or CR with a single quote, including when the
+ * formula is hidden behind leading whitespace or invisible format/control characters (ZWSP, BOM, ...).
  */
 export function escapeCsvCell(value: unknown): string {
   if (value === null || value === undefined) return "";
   let str = String(value);
-  if (/^[=+\-@\t\r]/.test(str)) {
+  const visible = str.replace(/^[\s\u0000-\u001f\u007f-\u009f\u180e\u200b-\u200f\u2028\u2029\u2060-\u2064\ufeff]+/u, "");
+  if (/^[=+\-@\t\r]/.test(str) || /^[=+\-@]/.test(visible)) {
     str = "'" + str;
   }
   if (/[",\n\r]/.test(str)) {
@@ -585,44 +587,33 @@ export function escapeCsvCell(value: unknown): string {
   return str;
 }
 
-const RECEIPT_CSV_HEADERS = [
+/** Exact 25 column schema and order of the gateway buyer tax receipt CSV (GET /v1/pay/receipts/{session_id}/csv). */
+export const RECEIPT_CSV_HEADERS = [
   "session_id",
   "order_id",
   "invoice_id",
   "receipt_id",
-  "network",
-  "status",
   "merchant_name",
-  "created_at",
-  "settled_at",
-  "rate_locked_at",
-  "amount_usd",
+  "network",
+  "settled_at_utc",
+  "item_name",
+  "sku",
+  "quantity",
+  "unit_price_usd",
+  "line_total_usd",
+  "order_total_usd",
   "kas_amount",
-  "gross_sompi",
-  "kas_usd_rate",
-  "platform_fee_kas",
-  "platform_fee_usd",
-  "net_settlement_kas",
-  "net_settlement_usd",
-  "settlement_asset",
-  "settlement_chain",
-  "rail",
-  "line_item_name",
-  "line_item_sku",
-  "line_item_quantity",
-  "line_item_unit_price_usd",
-  "line_item_total_usd",
+  "locked_kas_usd_rate",
+  "rate_locked_at_utc",
   "kaspa_input_txid",
   "kaspa_explorer_url",
   "payout_asset",
   "payout_chain",
   "payout_tx_hash",
   "payout_explorer_url",
-  "payout_status",
-  "signed_receipt_verified",
-  "signed_receipt_key_id",
-  "signed_receipt_keys_url",
-  "signed_receipt_url",
+  "bip340_key_id",
+  "bip340_signature",
+  "keys_verification_url",
 ] as const;
 
 /** Builds an RFC 4180 formula-safe CSV fallback for demo/offline tax receipt downloads. */
@@ -641,45 +632,34 @@ export function buildBuyerTaxReceiptCsv(receipt: BuyerTaxReceipt): string {
         ];
 
   const rows: string[] = [RECEIPT_CSV_HEADERS.join(",")];
+  const signed = receipt.signed_receipt;
   for (const item of items) {
     const cells: unknown[] = [
       receipt.session_id,
       receipt.order_id ?? "",
       receipt.invoice_id ?? "",
       receipt.receipt_id ?? "",
-      receipt.network,
-      receipt.status,
       receipt.merchant_name,
-      receipt.created_at ?? "",
+      receipt.network,
       receipt.settled_at ?? "",
-      receipt.rate_locked_at ?? "",
-      receipt.amount_usd ?? "",
-      receipt.kas_amount ?? "",
-      receipt.gross_sompi ?? "",
-      receipt.kas_usd_rate ?? "",
-      receipt.platform_fee_kas ?? "",
-      receipt.platform_fee_usd ?? "",
-      receipt.net_settlement_kas ?? "",
-      receipt.net_settlement_usd ?? "",
-      receipt.settlement_asset,
-      receipt.settlement_chain ?? "",
-      receipt.rail ?? "",
       item.name,
       item.sku ?? "",
       item.quantity,
       item.unit_price_usd,
       item.total_usd,
+      receipt.amount_usd ?? "",
+      receipt.kas_amount ?? "",
+      receipt.kas_usd_rate ?? "",
+      receipt.rate_locked_at ?? "",
       receipt.kaspa_input_tx?.txid ?? "",
       receipt.kaspa_input_tx?.explorer_url ?? "",
       receipt.payout_tx?.asset ?? "",
       receipt.payout_tx?.chain ?? "",
       receipt.payout_tx?.tx_hash ?? "",
       receipt.payout_tx?.explorer_url ?? "",
-      receipt.payout_tx?.status ?? "",
-      receipt.signed_receipt.signed ? "true" : "false",
-      receipt.signed_receipt.key_id ?? "",
-      receipt.signed_receipt.keys_url ?? "",
-      receipt.signed_receipt.receipt_url ?? "",
+      signed.signed ? signed.key_id ?? "" : "",
+      signed.signed ? signed.signature ?? "" : "",
+      signed.keys_url ?? "",
     ];
     rows.push(cells.map(escapeCsvCell).join(","));
   }

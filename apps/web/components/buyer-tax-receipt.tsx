@@ -82,6 +82,7 @@ export function BuyerTaxReceipt({
         (compact ? "p-4" : "p-4 sm:p-6")
       }
       data-testid={testId}
+      data-buyer-tax-receipt=""
     >
       <header className="flex flex-wrap items-start justify-between gap-3 border-b border-zinc-800/90 pb-4">
         <div className="min-w-0 space-y-1">

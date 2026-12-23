@@ -47,7 +47,12 @@ export async function GET(_request: Request, context: Context): Promise<Response
         PAY_CORS_HEADERS,
       );
     }
-    return opsError(extractErrorMessage(bodyText, raw.status), raw.status, extractErrorCode(bodyText), PAY_CORS_HEADERS);
+    const retryAfter = raw.status === 429 ? raw.headers.get("retry-after")?.trim() ?? "" : "";
+    const extra: Record<string, string> =
+      retryAfter && /^\d{1,6}$/.test(retryAfter)
+        ? { ...PAY_CORS_HEADERS, "Retry-After": retryAfter }
+        : PAY_CORS_HEADERS;
+    return opsError(extractErrorMessage(bodyText, raw.status), raw.status, extractErrorCode(bodyText), extra);
   }
 
   let csvText: string;
