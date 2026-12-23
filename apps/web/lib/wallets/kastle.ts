@@ -8,7 +8,6 @@ import {
   type WalletCapabilities,
   type WalletNetworkId,
   type WalletSendOptions,
-  type WalletSendOutput,
 } from "./types";
 
 export interface KastleProvider {
@@ -20,7 +19,6 @@ export interface KastleProvider {
   getNetwork?: () => Promise<string>;
   signMessage?: (message: string) => Promise<string | { signature?: string; publicKey?: string }>;
   sendKaspa?: (toAddress: string, sompi: number, options?: { priorityFee?: number; payload?: string }) => Promise<unknown>;
-  signAndBroadcastTx?: (tx: unknown) => Promise<unknown>;
   disconnect?: () => Promise<void>;
 }
 
@@ -273,37 +271,6 @@ export function createKastleAdapter(
 
       const raw = await provider.sendKaspa(toAddress.trim(), numericSompi, {
         ...(options?.priorityFeeSompi !== undefined ? { priorityFee: Number(options.priorityFeeSompi) } : {}),
-        ...(options?.payload ? { payload: options.payload } : {}),
-      });
-      const txid = txIdFromSendResult(raw);
-      if (!txid) {
-        throw new Error("Kastle did not return a valid transaction ID.");
-      }
-      return { txid };
-    },
-
-    async sendAtomicTwoOutput(
-      outputs: readonly [WalletSendOutput, WalletSendOutput],
-      options?: WalletSendOptions & { expectedGatewayNetwork?: string },
-    ): Promise<{ txid: string }> {
-      const provider = providerFactory();
-      if (!provider || typeof provider.signAndBroadcastTx !== "function") {
-        throw new Error(
-          "This version of Kastle does not expose atomic two output sending. Copy both outputs and send them in one Kaspa transaction, then paste your transaction ID.",
-        );
-      }
-      const expected = options?.expectedGatewayNetwork ?? cachedNetwork;
-      const reported = await readReportedNetwork(provider);
-      for (const out of outputs) {
-        assertWalletNetworkMatch({
-          walletLabel: "Kastle",
-          reportedNetwork: reported,
-          address: out.address,
-          expectedGatewayNetwork: expected,
-        });
-      }
-      const raw = await provider.signAndBroadcastTx({
-        outputs: outputs.map((o) => ({ address: o.address.trim(), sompi: o.sompi.toString() })),
         ...(options?.payload ? { payload: options.payload } : {}),
       });
       const txid = txIdFromSendResult(raw);

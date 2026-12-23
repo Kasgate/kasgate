@@ -1,6 +1,7 @@
 "use client";
 
 import { ExternalLink, Globe, QrCode as QrIcon, ShieldCheck, Wallet, X } from "lucide-react";
+import { createPortal } from "react-dom";
 import {
   createContext,
   useCallback,
@@ -173,7 +174,7 @@ export function WalletConnectorModal({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, onClose, refreshAvailability]);
 
-  if (!open) return null;
+  if (!open || typeof document === "undefined") return null;
 
   const visibleAdapters = hideQrOption ? adapters.filter((a) => a.id !== "qr") : adapters;
 
@@ -192,9 +193,10 @@ export function WalletConnectorModal({
     return { text: "Install", tone: "border-zinc-700 bg-zinc-900 text-zinc-400" };
   }
 
-  return (
+  // Portal to document.body so .card backdrop-blur ancestors cannot trap the fixed overlay.
+  return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
       role="dialog"
       aria-modal="true"
       aria-labelledby="wallet-connector-title"
@@ -305,6 +307,7 @@ export function WalletConnectorModal({
           <span>Non custodial. KasGate never asks for your seed phrase or private key.</span>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

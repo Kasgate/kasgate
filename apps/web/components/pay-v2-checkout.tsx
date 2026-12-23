@@ -4,8 +4,8 @@ import { AlertTriangle, CheckCircle2, Clock, ExternalLink, RefreshCw, ShieldChec
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { IS_TESTNET, KASPA_NETWORK } from "@/lib/config";
 import { isKaspaPayAddress } from "@/lib/kasgate-pay";
+import { buildKaspaQrUri, optionalQrMessage } from "@/lib/kaspa-qr";
 import {
-  buildCanonicalKaspaUri,
   detectInjectedWallets,
   payWithWalletTarget,
   sompiToKasDecimal,
@@ -452,17 +452,17 @@ export function PayLinkCheckout({ slug, buyKasEnabled = false }: { slug: string;
   const kaspaUri = useMemo(() => {
     if (!depositAddress || activeSompi === null) return null;
     try {
-      return buildCanonicalKaspaUri({
+      return buildKaspaQrUri({
         address: depositAddress,
         amountSompi: activeSompi,
-        memo: session?.memo ?? session?.intent_id ?? session?.session_id,
-        label: link?.merchant_display_name ?? link?.title,
+        message: optionalQrMessage(session?.memo ?? session?.intent_id ?? session?.session_id),
         network: KASPA_NETWORK,
+        outputCount: stableOutputs.length >= 2 ? stableOutputs.length : 1,
       });
     } catch {
       return null;
     }
-  }, [depositAddress, activeSompi, session?.memo, session?.intent_id, session?.session_id, link?.merchant_display_name, link?.title]);
+  }, [depositAddress, activeSompi, session?.memo, session?.intent_id, session?.session_id, stableOutputs.length]);
 
   const expiresAtIso = sessionCountdownExpiry(session);
   const secondsLeft = useMemo(() => {
@@ -550,7 +550,7 @@ export function PayLinkCheckout({ slug, buyKasEnabled = false }: { slug: string;
         const out2 = stableOutputs[1];
         const s1 = parseSompiSafe(out1?.amount_sompi);
         const s2 = parseSompiSafe(out2?.amount_sompi);
-        if (!out1 || !out2 || s1 === null || s2 === null || !adapter.sendAtomicTwoOutput) {
+        if (!out1 || !out2 || s1 === null || s2 === null || !adapter.capabilities.sendMultiOutput || !adapter.sendAtomicTwoOutput) {
           throw new Error(
             "Copy both outputs below and send them in one Kaspa transaction, then paste your transaction ID.",
           );

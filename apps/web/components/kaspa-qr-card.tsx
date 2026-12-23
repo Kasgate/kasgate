@@ -5,6 +5,7 @@ import { useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { IS_TESTNET, KASPA_NETWORK } from "@/lib/config";
 import {
   buildKaspaQrUri,
+  optionalQrMessage,
   formatAtomicTwoOutputDetails,
   formatSompiAsKas,
   renderKaspaQrSvgData,
@@ -145,14 +146,14 @@ export function KaspaQrCard(props: KaspaQrCardProps) {
   const singleData = useMemo(() => {
     if (props.mode !== "single") return null;
     try {
-      const uri =
-        props.uri ??
-        buildKaspaQrUri({
-          address: props.address,
-          amountSompi: props.amountSompi,
-          network,
-          message: props.message,
-        });
+      // Always build through kaspa-qr so address, amount, and the 64 byte ASCII message rules are enforced.
+      const uri = buildKaspaQrUri({
+        address: props.address,
+        amountSompi: props.amountSompi,
+        network,
+        message: props.message !== undefined ? optionalQrMessage(props.message) : undefined,
+        outputCount: 1,
+      });
       const kas = formatSompiAsKas(props.amountSompi);
       const svg = renderKaspaQrSvgData(uri, {
         size: 208,

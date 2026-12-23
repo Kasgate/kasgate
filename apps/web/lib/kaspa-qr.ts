@@ -147,7 +147,12 @@ export interface KaspaQrRequest {
  * Refuses (fail-closed) if invoked for an atomic two-output stablecoin checkout.
  */
 export function buildKaspaQrUri(request: KaspaQrRequest): string {
-  if (request.isAtomicTwoOutput || (typeof request.outputCount === "number" && request.outputCount > 1)) {
+  // Fail closed: when an output count is supplied it must be exactly the integer 1.
+  if (
+    request.isAtomicTwoOutput ||
+    (request.outputCount !== undefined &&
+      (typeof request.outputCount !== "number" || !Number.isInteger(request.outputCount) || request.outputCount !== 1))
+  ) {
     throw new AtomicTwoOutputQrRefusalError();
   }
   const network = request.network ?? KASPA_NETWORK;
@@ -279,4 +284,17 @@ export function renderKaspaQrSvgData(
     errorCorrectionLevel: "M",
     svgMarkup,
   };
+}
+
+/**
+ * Returns the message only when it satisfies the QR message rule (printable ASCII, at most 64 bytes);
+ * otherwise returns undefined so the URI is built without &message=.
+ */
+export function optionalQrMessage(message: string | null | undefined): string | undefined {
+  if (typeof message !== "string" || !message.trim()) return undefined;
+  try {
+    return validateQrMessage(message);
+  } catch {
+    return undefined;
+  }
 }

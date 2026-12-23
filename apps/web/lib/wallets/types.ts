@@ -117,7 +117,14 @@ export function assertWalletNetworkMatch(params: {
   expectedGatewayNetwork: string;
 }): WalletNetworkId {
   const expected = expectedWalletNetworkId(params.expectedGatewayNetwork);
-  if (expected === "unknown") return "unknown";
+  if (expected === "unknown") {
+    throw new WalletNetworkMismatchError(
+      params.walletLabel,
+      "unknown",
+      "unknown",
+      `${params.walletLabel} could not verify the site network. Refresh the page and try again.`,
+    );
+  }
 
   const reported = params.reportedNetwork !== undefined ? normalizeWalletNetwork(params.reportedNetwork) : "unknown";
   if (reported !== "unknown" && reported !== expected) {

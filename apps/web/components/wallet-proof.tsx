@@ -105,8 +105,19 @@ export function WalletProofPanel({ purpose, address, onAddressChange, onProof, p
     }
   }
 
+  /** Auto fill only when the address field is empty; refuse a wallet account that differs from a typed or fixed address. */
+  function acceptWalletAddress(account: string, label: string): void {
+    if (address.trim() === "") {
+      onAddressChange(account);
+      return;
+    }
+    if (address.trim().toLowerCase() !== account.toLowerCase()) {
+      throw new Error(`The connected ${label} account is not the address you entered. Switch accounts in ${label} or fix the address.`);
+    }
+  }
+
   async function signWithKasware() {
-    if (!startGuard({ skipAddress: true })) return;
+    if (!startGuard({ skipAddress: address.trim() === "" })) return;
     const wallet = getKasware();
     if (!wallet) {
       setError("KasWare was not detected. Choose another wallet or sign the challenge below.");
@@ -125,7 +136,7 @@ export function WalletProofPanel({ purpose, address, onAddressChange, onProof, p
       if (!checked.ok) {
         throw new Error(`KasWare is on the wrong network: expected a ${NETWORK_LABEL} address (${ADDRESS_PREFIX}…).`);
       }
-      onAddressChange(checked.value);
+      acceptWalletAddress(checked.value, "KasWare");
       let pk = "";
       if (wallet.getPublicKey) {
         pk = (await wallet.getPublicKey()).trim();
@@ -152,7 +163,7 @@ export function WalletProofPanel({ purpose, address, onAddressChange, onProof, p
       setError("Mobile and hardware wallets can use the manual challenge sign option below.");
       return;
     }
-    if (!startGuard({ skipAddress: true })) {
+    if (!startGuard({ skipAddress: address.trim() === "" })) {
       setModalOpen(false);
       return;
     }
@@ -166,7 +177,7 @@ export function WalletProofPanel({ purpose, address, onAddressChange, onProof, p
       if (!checked.ok) {
         throw new Error(`${adapter.label} returned an address that does not match ${NETWORK_LABEL} (${ADDRESS_PREFIX}…).`);
       }
-      onAddressChange(checked.value);
+      acceptWalletAddress(checked.value, adapter.label);
       const ch = await fetchChallenge(checked.value);
       const signed = await adapter.signMessage(ch.challenge, KASPA_NETWORK);
       const pk = (signed.publicKey ?? acct.publicKey ?? "").trim();

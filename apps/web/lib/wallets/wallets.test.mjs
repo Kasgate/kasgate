@@ -195,3 +195,34 @@ test("KaspaCom adapter enforces origin allowlist and network mismatch refusal", 
     WalletNetworkMismatchError,
   );
 });
+
+test("assertWalletNetworkMatch fails closed when the expected network is unrecognized", () => {
+  for (const bad of ["", "kaspa:unknown", "nonsense", "kaspa:testnet-99"]) {
+    assert.throws(
+      () => assertWalletNetworkMatch({ walletLabel: "KasWare", expectedGatewayNetwork: bad }),
+      WalletNetworkMismatchError,
+      "expected network " + JSON.stringify(bad) + " must be refused",
+    );
+  }
+});
+
+test("Kastle declares sendMultiOutput false and does not expose sendAtomicTwoOutput or signAndBroadcastTx", async () => {
+  const kastle = createKastleAdapter(() => ({
+    async getNetwork() {
+      return "testnet-10";
+    },
+    async connect() {
+      return TESTNET_ADDR;
+    },
+    async signAndBroadcastTx() {
+      throw new Error("undocumented signAndBroadcastTx must not be called");
+    },
+  }));
+  assert.equal(kastle.capabilities.sendMultiOutput, false);
+  assert.equal(kastle.sendAtomicTwoOutput, undefined);
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(new URL("./kastle.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(src, /signAndBroadcastTx/);
+  const checkout = readFileSync(new URL("../../components/pay-v2-checkout.tsx", import.meta.url), "utf8");
+  assert.match(checkout, /!adapter\.capabilities\.sendMultiOutput \|\| !adapter\.sendAtomicTwoOutput/);
+});

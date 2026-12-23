@@ -9,6 +9,7 @@ import {
   MIN_QR_QUIET_ZONE,
   renderKaspaQrSvgData,
   validateKaspaQrAddress,
+  optionalQrMessage,
   validateQrMessage,
 } from "./kaspa-qr.ts";
 
@@ -125,4 +126,44 @@ test("renderKaspaQrSvgData generates local inline black-on-white SVG with quiet 
   // Strip only the standard SVG XML namespace and verify zero external http/https URLs exist.
   const withoutXmlns = svg.svgMarkup.replace('xmlns="http://www.w3.org/2000/svg"', "");
   assert.doesNotMatch(withoutXmlns, /https?:\/\//i);
+});
+
+test("outputCount fails closed unless it is exactly the integer 1", () => {
+  const base = { address: TESTNET_ADDR, amountSompi: 100_000_000n, network: "kaspa:testnet-10" };
+  assert.equal(buildKaspaQrUri({ ...base, outputCount: 1 }), `${TESTNET_ADDR}?amount=1`);
+  assert.equal(buildKaspaQrUri(base), `${TESTNET_ADDR}?amount=1`);
+  for (const bad of [0, 2, 3, -1, 1.5, NaN, Infinity, "1", "2", null, true]) {
+    assert.throws(
+      () => buildKaspaQrUri({ ...base, outputCount: bad }),
+      AtomicTwoOutputQrRefusalError,
+      "outputCount " + String(bad) + " must be refused",
+    );
+  }
+});
+
+test("optionalQrMessage keeps only printable ASCII messages of at most 64 bytes", () => {
+  assert.equal(optionalQrMessage("order-42"), "order-42");
+  assert.equal(optionalQrMessage("a".repeat(64)), "a".repeat(64));
+  assert.equal(optionalQrMessage("a".repeat(65)), undefined);
+  assert.equal(optionalQrMessage("caf\u00e9"), undefined);
+  assert.equal(optionalQrMessage("line\nbreak"), undefined);
+  assert.equal(optionalQrMessage(""), undefined);
+  assert.equal(optionalQrMessage(null), undefined);
+  const uri = buildKaspaQrUri({
+    address: TESTNET_ADDR,
+    amountSompi: 100_000_000n,
+    network: "kaspa:testnet-10",
+    message: optionalQrMessage("x".repeat(65)),
+  });
+  assert.equal(uri, `${TESTNET_ADDR}?amount=1`);
+});
+
+test("checkout QR URIs are built through kaspa-qr, not the legacy URI builder", async () => {
+  const { readFileSync } = await import("node:fs");
+  const checkout = readFileSync(new URL("../components/pay-v2-checkout.tsx", import.meta.url), "utf8");
+  const card = readFileSync(new URL("../components/kaspa-qr-card.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(checkout, /buildCanonicalKaspaUri/);
+  assert.match(checkout, /buildKaspaQrUri\(\{/);
+  assert.match(checkout, /optionalQrMessage\(/);
+  assert.doesNotMatch(card, /props\.uri \?\?/);
 });
