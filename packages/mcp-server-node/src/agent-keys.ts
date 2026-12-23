@@ -16,6 +16,8 @@ import { kasToSompi, parseSompiString, sompiToKas } from "./sompi.js";
 import {
   atomicWriteSecureFile,
   ensureSecureDir,
+  pathEntryExists,
+  readSecureFileIfExists,
   expandHome,
   readSecureFile,
   StorageSecurityError,
@@ -493,10 +495,12 @@ export function verifyAgentProvenance(input: VerifyProvenanceInput): VerifyProve
 
 /** Read the revocation list with O_NOFOLLOW + 0600 checks; fails closed on corruption or insecure perms. */
 export function loadRevocationList(revocationListPath: string): RevocationListFile {
-  if (!fs.existsSync(revocationListPath)) {
+  // Only a genuinely missing file (ENOENT) means "nothing revoked"; a dangling symlink or insecure file
+  // throws so revocation checks fail closed.
+  const text = readSecureFileIfExists(revocationListPath);
+  if (text === null) {
     return { version: 1, revoked: [] };
   }
-  const text = readSecureFile(revocationListPath);
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
@@ -618,7 +622,7 @@ export function createAgentSubKey(opts: {
     ? validateAgentKeyId(opts.agentKeyId)
     : `ak_${randomBytes(8).toString("hex")}`;
   const filePath = agentKeyFilePath(opts.agentKeysDir, agentKeyId);
-  if (fs.existsSync(filePath)) {
+  if (pathEntryExists(filePath)) {
     throw new AgentKeyError(`Agent sub-key "${agentKeyId}" already exists`);
   }
 
@@ -791,8 +795,15 @@ export function listAgentSubKeys(opts: {
   revocationListPath?: string;
   nowMs?: number;
 }): AgentKeyPublicSummary[] {
-  if (!fs.existsSync(opts.agentKeysDir)) {
-    return [];
+  let dirStat: fs.Stats;
+  try {
+    dirStat = fs.lstatSync(opts.agentKeysDir);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return [];
+    throw err;
+  }
+  if (!dirStat.isDirectory()) {
+    throw new StorageSecurityError(`Refusing agent keys path that is not a real directory: ${opts.agentKeysDir}`);
   }
   const revokedIds = opts.revocationListPath
     ? loadRevokedAgentKeyIds(opts.revocationListPath)

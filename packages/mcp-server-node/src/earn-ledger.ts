@@ -16,7 +16,7 @@ import { parseSompiString, sompiToKas } from "./sompi.js";
 import {
   atomicWriteSecureFile,
   expandHome,
-  readSecureFile,
+  readSecureFileIfExists,
   SpendLedger,
   withFileLock,
   type FileLockOptions,
@@ -251,7 +251,11 @@ export function verifyKasGateReceipt(
   let amountSompi: string | null = null;
   const rawAmount = fields.amount_sompi ?? fields.settled_sompi;
   if (typeof rawAmount === "string" && rawAmount.trim().length > 0) {
-    amountSompi = parseSompiString(rawAmount, "receipt amount_sompi").toString();
+    try {
+      amountSompi = parseSompiString(rawAmount, "receipt amount_sompi").toString();
+    } catch (err) {
+      throw new EarnReceiptError(err instanceof Error ? err.message : String(err));
+    }
   } else if (typeof rawAmount === "number" && Number.isSafeInteger(rawAmount) && rawAmount >= 0) {
     amountSompi = BigInt(rawAmount).toString();
   }
@@ -296,10 +300,11 @@ export class EarnLedger {
   }
 
   private readEntries(): EarnLedgerEntry[] {
-    if (!fs.existsSync(this.filePath)) {
+    // Only ENOENT means an empty ledger; dangling symlinks and insecure files fail closed.
+    const text = readSecureFileIfExists(this.filePath);
+    if (text === null) {
       return [];
     }
-    const text = readSecureFile(this.filePath);
     let parsed: unknown;
     try {
       parsed = JSON.parse(text);
@@ -374,12 +379,22 @@ export class EarnLedger {
   /** Append a verified earn entry under lock, rejecting duplicate/replayed receiptIds. */
   async appendVerifiedEntry(entry: Omit<EarnLedgerEntry, "timestampMs"> & { timestampMs?: number }): Promise<EarnLedgerEntry> {
     return this.withLock(async () => {
+      // Validate the amount before persisting so no malformed or negative sompi string can brick the ledger.
+      let normalizedAmount: string;
+      try {
+        normalizedAmount = parseSompiString(entry.amountSompi, "earn ledger amountSompi").toString();
+      } catch (err) {
+        throw new EarnReceiptError(
+          `Invalid earn amountSompi ${JSON.stringify(entry.amountSompi)}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
       const existing = this.readEntries();
       if (existing.some((e) => e.receiptId === entry.receiptId)) {
         throw new EarnReceiptError(`Duplicate/replayed receipt_id "${entry.receiptId}" refused`);
       }
       const record: EarnLedgerEntry = {
         ...entry,
+        amountSompi: normalizedAmount,
         timestampMs: entry.timestampMs ?? this.#now(),
       };
       this.writeEntries([...existing, record]);
@@ -449,10 +464,18 @@ export async function verifyAndRecordEarnedReceipt(
   if (verified.amountSompi !== null) {
     amountSompiStr = verified.amountSompi;
   } else if (options.amountSompi !== undefined) {
-    amountSompiStr =
-      typeof options.amountSompi === "bigint"
-        ? options.amountSompi.toString()
-        : parseSompiString(options.amountSompi, "amountSompi").toString();
+    if (typeof options.amountSompi === "bigint") {
+      if (options.amountSompi < 0n) {
+        throw new EarnReceiptError("amountSompi must not be negative");
+      }
+      amountSompiStr = options.amountSompi.toString();
+    } else {
+      try {
+        amountSompiStr = parseSompiString(options.amountSompi, "amountSompi").toString();
+      } catch (err) {
+        throw new EarnReceiptError(err instanceof Error ? err.message : String(err));
+      }
+    }
   } else {
     amountSompiStr = "0";
   }
@@ -486,7 +509,7 @@ function formatSignedSompiToKas(sompi: bigint): string {
 /** Neutralize spreadsheet formula injection and RFC 4180 quote a CSV cell. */
 function csvCell(value: string | number | null | undefined): string {
   const raw = value === null || value === undefined ? "" : String(value);
-  const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  const safe = /^(?:[\s]*[=+\-@]|[\t\r\n])/.test(raw) ? `'${raw}` : raw;
   if (/[",\n\r]/.test(safe)) {
     return `"${safe.replace(/"/g, '""')}"`;
   }
@@ -680,7 +703,17 @@ export function buildAgentLedgerSummary(input: {
   activeAgentKey: AgentKeyPublicSummary | null;
   filterAgentKeyId?: string;
 }): AgentLedgerSummaryResult {
-  const effectiveFilter = input.filterAgentKeyId ?? input.activeAgentKey?.agentKeyId ?? undefined;
+  let effectiveFilter = input.filterAgentKeyId ?? input.activeAgentKey?.agentKeyId ?? undefined;
+  if (input.activeAgentKey !== null) {
+    // Agent sub-key mode: a sub-key may only ever see its own totals, never another sub-key's or the global view.
+    const own = input.activeAgentKey.agentKeyId;
+    if (input.filterAgentKeyId !== undefined && input.filterAgentKeyId !== own) {
+      throw new EarnLedgerError(
+        `agent_ledger_summary in agent sub-key mode can only report its own agent key "${own}"`,
+      );
+    }
+    effectiveFilter = own;
+  }
   const collected = collectUnifiedLedger({
     spendLedger: input.spendLedger,
     earnLedger: input.earnLedger,

@@ -11,6 +11,7 @@ import {
   HEADER_AGENT_SIG,
   listAgentSubKeys,
   loadAgentSubKey,
+  loadRevocationList,
   resolveAgentSubKeyPolicy,
   revokeAgentKey,
   signAgentProvenance,
@@ -20,7 +21,9 @@ import {
 import { runCli } from "../src/cli.js";
 import { generatePrivateKeyHex, KaspaAgentKey, sha256Hex } from "../src/crypto.js";
 import {
+  buildAgentLedgerSummary,
   EarnLedger,
+  EarnLedgerError,
   EarnReceiptError,
   exportUnifiedLedger,
   RECEIPT_SCHEME_V1,
@@ -33,6 +36,7 @@ import { McpStdioServer } from "../src/mcp.js";
 import { PolicyError } from "../src/policy.js";
 import {
   createWallet,
+  loadOrCreateWallet,
   SpendLedger,
   SpendLedgerError,
   StorageSecurityError,
@@ -967,5 +971,196 @@ describe("Phase 2: Receipt-Bound Earn Hooks, Unified Ledger, Concurrency & Secur
     expect(rev.code).toBe(0);
     const listedAfter = await run(["agent-key", "list"]);
     expect((JSON.parse(listedAfter.stdout) as { keys: Array<{ revoked: boolean }> }).keys[0]?.revoked).toBe(true);
+  });
+});
+
+describe("Round 2 red-team regressions", () => {
+  const ownerDest = "kaspatest:qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqhqrxplya";
+
+  function makeReceipt(gatewayKey: KaspaAgentKey, txid: string, body: string, withAmount: boolean): Record<string, unknown> {
+    return signKasGateReceipt(
+      {
+        scheme: RECEIPT_SCHEME_V1,
+        endpoint_slug: "worker-api",
+        key_id: gatewayKey.publicKeyHex,
+        request_sha256: sha256Hex("req"),
+        response_sha256: sha256Hex(body),
+        response_status: 200,
+        settled_at: "2026-12-24T12:00:00.000Z",
+        txid,
+        payout_destination: ownerDest,
+        ...(withAmount ? { amount_sompi: "100000000" } : {}),
+      },
+      gatewayKey,
+    );
+  }
+
+  it("rejects negative or malformed amountSompi and never persists it to the earn ledger", async () => {
+    const dir = makeTmpDir();
+    const earnPath = path.join(dir, "earn-ledger.json");
+    const earnLedger = new EarnLedger(earnPath);
+    const gatewayKey = KaspaAgentKey.fromHex(generatePrivateKeyHex(), "testnet-10");
+    const body = '{"ok":true}';
+
+    await expect(
+      verifyAndRecordEarnedReceipt(makeReceipt(gatewayKey, "1".repeat(64), body, false), body, ownerDest, gatewayKey.publicKeyHex, {
+        earnLedger,
+        amountSompi: -1n,
+      }),
+    ).rejects.toThrow(EarnReceiptError);
+    await expect(
+      verifyAndRecordEarnedReceipt(makeReceipt(gatewayKey, "2".repeat(64), body, false), body, ownerDest, gatewayKey.publicKeyHex, {
+        earnLedger,
+        amountSompi: "-5",
+      }),
+    ).rejects.toThrow(EarnReceiptError);
+    expect(earnLedger.listEntries()).toHaveLength(0);
+
+    const base = {
+      settledAt: "2026-12-24T12:00:00.000Z",
+      endpointSlug: "worker-api",
+      destination: ownerDest,
+      responseSha256: sha256Hex(body),
+      scheme: RECEIPT_SCHEME_V1,
+      keyId: gatewayKey.publicKeyHex,
+      agentKeyId: null,
+      txid: null,
+    };
+    for (const bad of ["-1", "01", "1.5", "abc", ""]) {
+      await expect(earnLedger.appendVerifiedEntry({ ...base, receiptId: "bad-" + bad, amountSompi: bad })).rejects.toThrow(
+        EarnReceiptError,
+      );
+    }
+    expect(earnLedger.listEntries()).toHaveLength(0);
+
+    // Ledger remains usable after the rejected writes (not bricked)
+    const ok = await earnLedger.appendVerifiedEntry({ ...base, receiptId: "good-1", amountSompi: "0" });
+    expect(ok.amountSompi).toBe("0");
+    expect(earnLedger.listEntries()).toHaveLength(1);
+  });
+
+  it("pins agent_ledger_summary to the active sub-key and rejects mismatched filterAgentKeyId", async () => {
+    const dir = makeTmpDir();
+    const ownerKey = KaspaAgentKey.fromHex(generatePrivateKeyHex(), "testnet-10");
+    const agentKeysDir = path.join(dir, "agent-keys");
+    const mk = (label: string) =>
+      createAgentSubKey({ ownerKey, agentKeysDir, label, maxPerPaymentKas: "5", dailyCapKas: "25", expiresIn: "24h" });
+    const a = mk("agent-a");
+    const b = mk("agent-b");
+    const spendLedger = new SpendLedger(path.join(dir, "spend-ledger.json"));
+    const earnLedger = new EarnLedger(path.join(dir, "earn-ledger.json"));
+
+    spendLedger.recordSpend({ slug: "kas-price", amountSompi: 100_000_000n, rail: "mpp-session", agentKeyId: a.agentKeyFile.agentKeyId });
+    spendLedger.recordSpend({ slug: "kas-price", amountSompi: 300_000_000n, rail: "mpp-session", agentKeyId: b.agentKeyFile.agentKeyId });
+    spendLedger.recordSpend({ slug: "kas-price", amountSompi: 700_000_000n, rail: "mpp-session" });
+
+    const client = new KasGateAgentClient({
+      key: a.key,
+      policy: resolveAgentSubKeyPolicy(a.attestation, {}),
+      ledger: spendLedger,
+      earnLedger,
+      agentKey: { agentKeyId: a.agentKeyFile.agentKeyId, label: a.agentKeyFile.label, attestation: a.attestation },
+      gatewayUrl: "https://gw-testnet.kasgate.app",
+    });
+    const server = new McpStdioServer(client);
+    const call = async (args: Record<string, unknown>) => {
+      const resp = await server.handleRequest({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "agent_ledger_summary", arguments: args },
+      });
+      return resp?.result as { isError?: boolean; content: Array<{ text: string }> };
+    };
+
+    const own = await call({});
+    const ownSummary = JSON.parse(own.content[0]!.text) as { filterAgentKeyId: string; spendTotalSompi: string };
+    expect(ownSummary.filterAgentKeyId).toBe(a.agentKeyFile.agentKeyId);
+    expect(ownSummary.spendTotalSompi).toBe("100000000");
+
+    const same = await call({ agentKeyId: a.agentKeyFile.agentKeyId });
+    expect((JSON.parse(same.content[0]!.text) as { spendTotalSompi: string }).spendTotalSompi).toBe("100000000");
+
+    const other = await call({ agentKeyId: b.agentKeyFile.agentKeyId });
+    expect(other.isError).toBe(true);
+    expect(other.content[0]!.text).not.toContain("300000000");
+
+    expect(() =>
+      buildAgentLedgerSummary({
+        spendLedger,
+        earnLedger,
+        policy: resolveAgentSubKeyPolicy(a.attestation, {}),
+        mode: "agent-sub-key",
+        activeAgentKey: null,
+        filterAgentKeyId: b.agentKeyFile.agentKeyId,
+      }),
+    ).not.toThrow();
+    expect(() =>
+      buildAgentLedgerSummary({
+        spendLedger,
+        earnLedger,
+        policy: resolveAgentSubKeyPolicy(a.attestation, {}),
+        mode: "agent-sub-key",
+        activeAgentKey: client.getLedgerSummary().activeAgentKey,
+        filterAgentKeyId: "treasury",
+      }),
+    ).toThrow(EarnLedgerError);
+  });
+
+  it("neutralizes CSV formula injection with leading spaces or leading newlines", async () => {
+    const dir = makeTmpDir();
+    const spendLedger = new SpendLedger(path.join(dir, "spend-ledger.json"));
+    const earnLedger = new EarnLedger(path.join(dir, "earn-ledger.json"));
+    spendLedger.recordSpend({ slug: "kas-price", amountSompi: 1n, rail: "mpp-session", reference: " =1+1" });
+    spendLedger.recordSpend({ slug: "kas-price", amountSompi: 1n, rail: "mpp-session", reference: "\n=1+1" });
+    spendLedger.recordSpend({ slug: "kas-price", amountSompi: 1n, rail: "mpp-session", reference: "\t@SUM(A1)" });
+    const csv = exportUnifiedLedger({ spendLedger, earnLedger, format: "csv" });
+    expect(csv).toContain("' =1+1");
+    expect(csv).toContain('"\'\n=1+1"');
+    expect(csv).toContain("'\t@SUM(A1)");
+  });
+
+  it("fails closed on dangling symlinks at revocation list, earn ledger, spend ledger, and wallet paths", () => {
+    const dir = makeTmpDir();
+    const missing = path.join(dir, "does-not-exist");
+
+    const revPath = path.join(dir, "revoked-agent-keys.json");
+    fs.symlinkSync(missing, revPath);
+    expect(() => loadRevocationList(revPath)).toThrow();
+
+    const earnPath = path.join(dir, "earn-ledger.json");
+    fs.symlinkSync(missing, earnPath);
+    expect(() => new EarnLedger(earnPath).listEntries()).toThrow();
+
+    const spendPath = path.join(dir, "spend-ledger.json");
+    fs.symlinkSync(missing, spendPath);
+    expect(() => new SpendLedger(spendPath).listEntries()).toThrow();
+    expect(() => new SpendLedger(spendPath).getUsage24h()).toThrow();
+
+    const walletPath = path.join(dir, "wallet.json");
+    fs.symlinkSync(missing, walletPath);
+    expect(() => loadOrCreateWallet({ walletPath })).toThrow();
+    expect(fs.lstatSync(walletPath).isSymbolicLink()).toBe(true);
+
+    // Genuinely missing files still read as empty
+    expect(loadRevocationList(path.join(dir, "absent-rev.json")).revoked).toEqual([]);
+    expect(new EarnLedger(path.join(dir, "absent-earn.json")).listEntries()).toEqual([]);
+    expect(new SpendLedger(path.join(dir, "absent-spend.json")).listEntries()).toEqual([]);
+  });
+
+  it("revoked sub-key check fails closed when the revocation list is a dangling symlink", async () => {
+    const dir = makeTmpDir();
+    const ownerKey = KaspaAgentKey.fromHex(generatePrivateKeyHex(), "testnet-10");
+    const created = createAgentSubKey({
+      ownerKey,
+      agentKeysDir: path.join(dir, "agent-keys"),
+      label: "dangling",
+      maxPerPaymentKas: "1",
+      dailyCapKas: "5",
+      expiresIn: "24h",
+    });
+    const revPath = path.join(dir, "revoked-agent-keys.json");
+    fs.symlinkSync(path.join(dir, "gone.json"), revPath);
+    expect(() => loadAgentSubKey({ filePath: created.filePath, revocationListPath: revPath })).toThrow();
   });
 });

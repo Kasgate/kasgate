@@ -288,6 +288,34 @@ export async function withFileLock<T>(
   }
 }
 
+/**
+ * Read a secure file, returning null ONLY when the path does not exist (ENOENT). Symlinks (ELOOP via
+ * O_NOFOLLOW), insecure permissions, and non regular files still throw, so dangling symlinks fail closed
+ * instead of being mistaken for a missing file by an existsSync() pre-check.
+ */
+export function readSecureFileIfExists(filePath: string): string | null {
+  try {
+    return readSecureFile(filePath);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return null;
+    throw err;
+  }
+}
+
+/**
+ * Return true when any directory entry exists at filePath, including a dangling symlink (lstat, never
+ * follows links), so a dangling symlink is never treated as an absent file.
+ */
+export function pathEntryExists(filePath: string): boolean {
+  try {
+    fs.lstatSync(filePath);
+    return true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return false;
+    throw err;
+  }
+}
+
 function validateWalletFile(raw: unknown): WalletFile {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
     throw new StorageSecurityError("Wallet file must contain a JSON object");
@@ -387,7 +415,9 @@ export function loadOrCreateWallet(opts: {
   policy?: Partial<WalletPolicy>;
   gatewayUrl?: string;
 }): { wallet: WalletFile; key: KaspaAgentKey; created: boolean } {
-  if (fs.existsSync(opts.walletPath)) {
+  // lstat (not existsSync) so a dangling symlink at the wallet path fails closed in loadWallet instead of
+  // being silently replaced by a freshly created wallet.
+  if (pathEntryExists(opts.walletPath)) {
     const loaded = loadWallet(opts.walletPath);
     return { ...loaded, created: false };
   }
@@ -455,10 +485,10 @@ export class SpendLedger {
   }
 
   private readEntries(): SpendLedgerEntry[] {
-    if (!fs.existsSync(this.filePath)) {
+    const text = readSecureFileIfExists(this.filePath);
+    if (text === null) {
       return [];
     }
-    const text = readSecureFile(this.filePath);
     let parsed: unknown;
     try {
       parsed = JSON.parse(text);
