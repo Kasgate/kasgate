@@ -148,14 +148,58 @@ export interface ParsedX402Challenge {
   rawAccept: Record<string, unknown>;
 }
 
+export interface ParsedPrepaidOffer {
+  scheme: "kasgate-prepaid-v1";
+  network: string;
+  amountSompi: bigint;
+  payTo: string;
+  merchantId: string;
+  prepaidOnly: boolean;
+  minDepositSompi: bigint;
+  depositQuoteUrl: string;
+  depositUrl: string;
+  challengeUrl: string;
+  balanceUrl: string;
+  fundAndPayUrl: string | null;
+}
+
+export interface ParsedChannelOffer {
+  scheme: "kasgate-channel-v1";
+  network: string;
+  priceSompi: bigint;
+  paramsUrl: string;
+  openUrl: string;
+  oneStepSupported: boolean;
+}
+
 export interface Parsed402Challenges {
   mppCharge: ParsedMppChallenge | null;
   mppSession: ParsedMppChallenge | null;
   x402: ParsedX402Challenge | null;
+  prepaidOffer?: ParsedPrepaidOffer | null;
+  channelOffer?: ParsedChannelOffer | null;
   availableRails: PaymentRail[];
   quotedAmountSompi: bigint;
   network: string;
   recipient: string;
+}
+
+export interface FundAndPayOptions {
+  slug: string;
+  subpath?: string;
+  method?: HttpMethod;
+  body?: unknown;
+  headers?: Record<string, string>;
+  depositAmountSompi?: bigint;
+  idempotencyKey?: string;
+}
+
+export interface FundAndPayResult extends PaidCallResult {
+  mode: "one-step" | "two-step-fallback";
+  idempotencyKey: string;
+  depositTxId: string | null;
+  debitId: string | null;
+  balanceSompi: string | null;
 }
 
 export interface QuoteResult {

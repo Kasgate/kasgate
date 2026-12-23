@@ -58,7 +58,7 @@ import math
 import re
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -675,6 +675,43 @@ async def _prepare_upstream(request: Request, endpoint: Endpoint, path_suffix: s
         url=url,
         headers=headers,
         body=body,
+        self_feed=own_feed is not None,
+        own_ip_allowed=is_upstream_admin(endpoint.merchant_id, settings),
+    )
+
+
+async def prepare_one_step_upstream(
+    endpoint: Endpoint,
+    path_suffix: str,
+    query: str,
+    raw_body: bytes,
+    raw_headers: Mapping[str, str],
+) -> PreparedUpstream:
+    """Build a PreparedUpstream for one-step fund-and-pay with the exact same SSRF and header checks as /p/{slug}."""
+    if len(raw_body) > MAX_REQUEST_BODY_BYTES:
+        raise RequestRejectedError(413, "payload_too_large", "request body exceeds the gateway limit")
+    url = build_upstream_url(endpoint.upstream_url, path_suffix, query)
+    settings = get_settings()
+    try:
+        own_feed = self_feed_target(
+            endpoint.upstream_url, url, public_base_url=settings.public_base_url, port=settings.self_feed_port
+        )
+    except SelfFeedRejectedError as exc:
+        raise RequestRejectedError(400, "bad_request", str(exc)) from exc
+    if own_feed is None:
+        await _refuse_own_target(endpoint, url)
+    else:
+        url = own_feed
+    try:
+        merchant_headers = decrypt_headers(endpoint.upstream_headers_encrypted)
+    except ValueError as exc:
+        logger.error("endpoint %s has unreadable upstream headers: %s", endpoint.slug, exc)
+        raise RequestRejectedError(503, "service_unavailable", "endpoint upstream credentials are unavailable") from exc
+    headers = build_upstream_headers(raw_headers.items(), merchant_headers)
+    return PreparedUpstream(
+        url=url,
+        headers=headers,
+        body=raw_body,
         self_feed=own_feed is not None,
         own_ip_allowed=is_upstream_admin(endpoint.merchant_id, settings),
     )
@@ -2908,6 +2945,7 @@ def build_prepaid_offer(endpoint: Endpoint, merchant_address: str, amount_sompi:
         depositUrl=f"{base}/v1/prepaid/deposits",
         challengeUrl=f"{base}/v1/prepaid/challenge",
         balanceUrl=f"{base}/v1/prepaid/balance?slug={endpoint.slug}",
+        fundAndPayUrl=f"{base}/v1/prepaid/fund-and-pay",
     )
 
 

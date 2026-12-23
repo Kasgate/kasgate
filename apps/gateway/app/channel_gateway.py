@@ -6,8 +6,11 @@ decoding and checks, close-by math and the spend watcher come from 02's `app.cha
 """
 
 import asyncio
+import hashlib
+import json
 import logging
 import re
+import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import datetime
 from typing import Annotated, Any, Final, Literal, cast
@@ -30,15 +33,18 @@ from app.channels import (
     ChannelSnapshot,
     CloseBy,
     OpenChannelRef,
+    VoucherIn,
+    VoucherRejected,
     channel_increment_sompi,
     channel_params,
+    check_voucher,
     closable,
     close_by,
     close_fee,
     recorded_channel_close_fee_bps,
     verify_open,
 )
-from app.channels.voucher import CLOSE_FEE_BPS, FEE_FLOOR_SOMPI, MAX_SCRIPT_INT
+from app.channels.voucher import CLOSE_FEE_BPS, FEE_FLOOR_SOMPI, MAX_SCRIPT_INT, ChannelNetwork
 from app.config import get_settings
 from app.deps import PaymentVerifier, get_db_session, get_engine, get_redis
 from app.fees import MIN_VAULT_CLOSE_SOMPI
@@ -52,7 +58,7 @@ from app.private_hd import (
     load_channel_binding,
     merchant_key_matches,
 )
-from app.schemas import ChannelOffer
+from app.schemas import IDEMPOTENCY_KEY_RE, ChannelOffer
 from app.security import RATE_LIMIT_UNPAID_PROXY, get_current_merchant, limit_by_ip
 from app.webhooks import enqueue_event
 
@@ -82,6 +88,8 @@ class ChannelOpenRequest(ChannelOpenIn):
 
     buyer_sig: Annotated[StrictStr, Field(max_length=1024)] | None = None
     expected_price_sompi: Annotated[StrictInt, Field(ge=1, le=MAX_SCRIPT_INT)] | None = None
+    first_voucher: VoucherIn | None = None
+    idempotency_key: Annotated[StrictStr, Field(pattern=IDEMPOTENCY_KEY_RE)] | None = None
 
 
 def channel_open_network() -> str:
@@ -418,6 +426,57 @@ async def _recorded_channel(session: AsyncSession, funding_txid: str, output_ind
     ).scalar_one_or_none()
 
 
+CHANNEL_OPEN_IDEMPOTENCY_TTL_SECONDS: Final = 86_400
+CHANNEL_OPEN_LOCK_TTL_SECONDS: Final = 60
+CHANNEL_OPEN_WAIT_SECONDS: Final = 3.0
+
+
+def _channel_open_lock_key(idempotency_key: str) -> str:
+    return f"kasgate:idempotency:channel_open:lock:{idempotency_key}"
+
+
+def _channel_open_result_key(idempotency_key: str) -> str:
+    return f"kasgate:idempotency:channel_open:result:{idempotency_key}"
+
+
+def _channel_open_request_hash(body: ChannelOpenRequest) -> str:
+    canonical = json.dumps(body.model_dump(mode="json"), sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(canonical).hexdigest()
+
+
+def _channel_voucher_network() -> ChannelNetwork:
+    return ChannelNetwork.MAINNET if get_settings().kaspa_network == "kaspa:mainnet" else ChannelNetwork.TESTNET_10
+
+
+def _cached_channel_open_response(raw: str | bytes, request_hash: str) -> JSONResponse | None:
+    try:
+        cached = json.loads(raw)
+        stored_hash = cached["request_hash"]
+        status_code = int(cached["status_code"])
+        content = cached["body"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    if stored_hash != request_hash:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "error": "idempotency_conflict",
+                "message": "idempotency_key was already used with a different channel open payload",
+            },
+        )
+    return JSONResponse(status_code=status_code, content=content, headers={"X-KasGate-Idempotent-Replay": "true"})
+
+
+async def _cache_channel_open_response(
+    redis: Redis, idempotency_key: str, request_hash: str, status_code: int, content: dict[str, object]
+) -> None:
+    record = json.dumps({"request_hash": request_hash, "status_code": status_code, "body": content}, sort_keys=True)
+    try:
+        await redis.set(_channel_open_result_key(idempotency_key), record, ex=CHANNEL_OPEN_IDEMPOTENCY_TTL_SECONDS)
+    except RedisError:
+        logger.warning("could not cache channel open idempotency result for %s", idempotency_key)
+
+
 @router.post("/channels", status_code=201, dependencies=[Depends(limit_by_ip(RATE_LIMIT_UNPAID_PROXY))])
 async def open_channel(
     request: Request,
@@ -437,6 +496,80 @@ async def open_channel(
     differs from the price the channel would be snapshotted at is refused before recording. The 201 and the
     409 `channel_exists` both report the recorded slug and snapshot price.
     """
+    if body.idempotency_key is None:
+        return await _open_channel_inner(request, body, session, engine, redis)
+
+    req_hash = _channel_open_request_hash(body)
+    res_key = _channel_open_result_key(body.idempotency_key)
+    idem_lock_key = _channel_open_lock_key(body.idempotency_key)
+    try:
+        cached_raw = await redis.get(res_key)
+    except RedisError:
+        logger.exception("channel open idempotency store unavailable")
+        return _unavailable("service_unavailable", "channel registration is temporarily unavailable")
+    if cached_raw is not None:
+        cached_resp = _cached_channel_open_response(cached_raw, req_hash)
+        if cached_resp is not None:
+            return cached_resp
+
+    try:
+        lock_acquired = bool(await redis.set(idem_lock_key, "1", nx=True, ex=CHANNEL_OPEN_LOCK_TTL_SECONDS))
+    except RedisError:
+        logger.exception("channel open idempotency lock unavailable")
+        return _unavailable("service_unavailable", "channel registration is temporarily unavailable")
+
+    if not lock_acquired:
+        deadline = time.monotonic() + CHANNEL_OPEN_WAIT_SECONDS
+        while time.monotonic() < deadline:
+            await asyncio.sleep(0.05)
+            try:
+                cached_raw = await redis.get(res_key)
+            except RedisError:
+                return _unavailable("service_unavailable", "channel registration is temporarily unavailable")
+            if cached_raw is not None:
+                cached_resp = _cached_channel_open_response(cached_raw, req_hash)
+                if cached_resp is not None:
+                    return cached_resp
+        return JSONResponse(
+            status_code=409,
+            content={
+                "error": "idempotency_in_progress",
+                "message": "a channel open request with this idempotency_key is already in progress",
+            },
+        )
+
+    try:
+        try:
+            cached_raw = await redis.get(res_key)
+        except RedisError:
+            return _unavailable("service_unavailable", "channel registration is temporarily unavailable")
+        if cached_raw is not None:
+            cached_resp = _cached_channel_open_response(cached_raw, req_hash)
+            if cached_resp is not None:
+                return cached_resp
+        response = await _open_channel_inner(request, body, session, engine, redis)
+        if response.status_code == 201:
+            try:
+                content = json.loads(bytes(response.body).decode("utf-8"))
+                if isinstance(content, dict):
+                    await _cache_channel_open_response(redis, body.idempotency_key, req_hash, 201, content)
+            except (ValueError, UnicodeDecodeError):
+                pass
+        return response
+    finally:
+        try:
+            await redis.delete(idem_lock_key)
+        except RedisError:
+            logger.warning("could not release channel open idempotency lock for %s", body.idempotency_key)
+
+
+async def _open_channel_inner(
+    request: Request,
+    body: ChannelOpenRequest,
+    session: AsyncSession,
+    engine: PaymentVerifier,
+    redis: Redis,
+) -> JSONResponse:
     found = await _listed_endpoint(session, body.slug)
     if found is None:
         return _not_found()
@@ -492,10 +625,53 @@ async def open_channel(
                 ),
             },
         )
+    if body.first_voucher is not None and body.first_voucher.sequence != 1:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "error": CHANNEL_REJECTED,
+                "reason": "bad_sequence",
+                "message": "first_voucher.sequence must be 1 for one-step channel open; nothing was recorded",
+            },
+        )
     try:
         verified = await verify_open(cast(ChannelNode, engine), get_channel_lookup(request), params, body)
     except ChannelError as exc:
         return _channel_error(exc)
+
+    accepted_first = None
+    if body.first_voucher is not None:
+        initial_snapshot = ChannelSnapshot(
+            covenant_id=verified.covenant_id,
+            buyer_pubkey=body.buyer_pubkey,
+            capacity_sompi=verified.capacity_sompi,
+            open_daa=verified.open_daa,
+            timeout_daa=params.timeout_daa,
+            last_sequence=0,
+            last_settled_sompi=0,
+            status="open",
+            close_fee_bps=CLOSE_FEE_BPS,
+        )
+        current_daa = verified.open_daa
+        try:
+            current_daa = max(current_daa, await cast(ChannelNode, engine).virtual_daa_score())
+        except Exception:
+            logger.debug("could not fetch virtual DAA score for one-step channel open; using open_daa")
+        try:
+            accepted_first = await asyncio.to_thread(
+                check_voucher,
+                initial_snapshot,
+                body.first_voucher,
+                params.price_sompi,
+                current_daa,
+                _channel_voucher_network(),
+            )
+        except VoucherRejected as exc:
+            return JSONResponse(
+                status_code=422,
+                content={"error": CHANNEL_REJECTED, "reason": exc.code, "message": exc.detail},
+            )
+
     channel = Channel(
         covenant_id=verified.covenant_id,
         slug=endpoint.slug,
@@ -506,6 +682,9 @@ async def open_channel(
         output_index=body.output_index,
         open_daa=verified.open_daa,
         timeout_daa=params.timeout_daa,
+        last_sequence=0 if accepted_first is None else accepted_first.sequence,
+        last_settled_sompi=0 if accepted_first is None else accepted_first.settled_sompi,
+        last_voucher_sig=None if accepted_first is None else accepted_first.sig,
         script_public_key=verified.script_public_key,
         merchant_pubkey=verified.merchant_pubkey,
         price_sompi=params.price_sompi,
@@ -546,10 +725,19 @@ async def open_channel(
             await drop_channel_binding(redis, endpoint.slug, merchant_pubkey)
         except RedisError:
             logger.warning("could not drop the channel params binding; the unique channel index still blocks reuse")
-    return JSONResponse(
-        status_code=201,
-        content={"channel_id": channel.covenant_id, "slug": channel.slug, "price_sompi": channel.price_sompi},
-    )
+    response_content: dict[str, object] = {
+        "channel_id": channel.covenant_id,
+        "slug": channel.slug,
+        "price_sompi": channel.price_sompi,
+    }
+    if accepted_first is not None:
+        response_content["first_voucher"] = {
+            "sequence": accepted_first.sequence,
+            "settled_sompi": accepted_first.settled_sompi,
+            "fee_at_close_sompi": accepted_first.fee_at_close_sompi,
+            "closable": accepted_first.closable,
+        }
+    return JSONResponse(status_code=201, content=response_content)
 
 
 def _private_channel_error(message: str) -> JSONResponse:

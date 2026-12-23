@@ -1,6 +1,6 @@
 # One-Step Fund-and-Pay Vault Flow (Post-Mainnet Roadmap)
 
-- **Status:** Post-Mainnet Roadmap Specification *(first fast-follow after Mainnet Beta; not live on testnet yet)*
+- **Status:** Implemented in Gateway and MCP Client (Phases 1 to 3 complete; additive and opt-in)
 - **Base Commit:** `4781d4e` (`main`)
 - **Author:** KasGate Engineering
 - **Scope:** Let a first-time caller fund a micro-call vault (payment channel) and make its first paid call in a single step, instead of funding, waiting for confirmation, registering and then paying separately
@@ -17,7 +17,7 @@ With the approved fee structure, calls below the direct-L1 cut-off route automat
 - **KasGate Pay:** 0.75%; direct L1 from **26.67 KAS**.
 - **Minimum fee output:** 0.2 KAS. **Minimum vault close:** 0.41 KAS. L1 network fees are passed through at cost.
 
-> **Status Notice:** This specification is a **Post-Mainnet Roadmap** item. It is logged as the first fast-follow after Mainnet Beta and is not live yet.
+> **Status Notice:** Phases 1 to 3 are implemented as an additive, opt-in extension in the gateway (`POST /v1/prepaid/fund-and-pay`, `POST /v1/channels` with optional `first_voucher` and `idempotency_key`, and 402 discovery advertisement), `@kasgate/mcp-server` (`fundAndPay` helper with automatic two-step fallback), and `docs/CONTRACTS.md`.
 
 ---
 

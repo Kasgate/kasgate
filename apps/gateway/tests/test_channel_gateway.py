@@ -176,6 +176,7 @@ async def test_402_advertises_channel_scheme(client: httpx.AsyncClient, seeded: 
             "header": "X-KasGate-Channel-Voucher",
             "params_url": "/v1/channels/params?slug=weather",
             "open_url": "/v1/channels",
+            "one_step_supported": True,
         }
     ]
 

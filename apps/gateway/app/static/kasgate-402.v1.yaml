@@ -3114,6 +3114,89 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApiError'
+  /v1/prepaid/fund-and-pay:
+    post:
+      tags:
+      - prepaid
+      operationId: prepaidFundAndPay
+      summary: One-step prepaid fund and pay
+      description: Settle a quoted prepaid deposit and execute the first signed prepaid debit atomically with idempotency protection.
+      security:
+      - PaymentSignature: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - idempotency_key
+              - slug
+              - path
+              - debit_nonce
+              - debit_expires_at
+              - debit_signature
+              properties:
+                idempotency_key:
+                  type: string
+                slug:
+                  type: string
+                method:
+                  type: string
+                  default: GET
+                path:
+                  type: string
+                body:
+                  type: string
+                  nullable: true
+                headers:
+                  type: object
+                  additionalProperties:
+                    type: string
+                debit_nonce:
+                  type: string
+                debit_expires_at:
+                  type: string
+                  format: date-time
+                debit_signature:
+                  type: string
+      responses:
+        '201':
+          description: Deposit credited and first call served
+          content:
+            application/json:
+              schema:
+                type: object
+        '402':
+          description: payment missing, invalid, expired, or debit signature invalid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/X402ErrorBody'
+        '404':
+          description: endpoint not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/X402ErrorBody'
+        '409':
+          description: payment_replayed or idempotency_conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/X402ErrorBody'
+        '502':
+          description: upstream_error (deposit credited, first debit refunded)
+          content:
+            application/json:
+              schema:
+                type: object
+        '503':
+          description: service_unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/X402ErrorBody'
   /v1/prepaid/deposits/quote:
     post:
       tags:
