@@ -2647,6 +2647,92 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApiError'
+  /v1/pay/receipts/{session_id}:
+    get:
+      tags:
+      - pay
+      operationId: getBuyerTaxReceipt
+      summary: Buyer tax receipt of a settled order
+      description: 'Public, read-only tax receipt of a SETTLED KasGate Pay order, addressed by its unguessable session id. Malformed ids, unknown sessions and orders that are not settled all answer 404, so unpaid checkouts are never exposed. Carries the line items, the locked rate, the Kaspa input txid and canonical explorer links, the stablecoin payout tx (null for direct KAS) and the signed BIP-340 receipt with the keys verification URL. Never includes merchant contact details or settlement provider fields. IP rate-limited (60 per minute).'
+      security: []
+      parameters:
+      - name: session_id
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^pay_[0-9a-f]{32}$
+      responses:
+        '200':
+          description: The buyer tax receipt
+          content:
+            application/json:
+              schema:
+                type: object
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+        '404':
+          description: receipt_not_found (malformed, unknown or not settled)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '429':
+          description: rate_limited
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '503':
+          description: service_unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+  /v1/pay/receipts/{session_id}/csv:
+    get:
+      tags:
+      - pay
+      operationId: getBuyerTaxReceiptCsv
+      summary: Download the buyer tax receipt as CSV
+      description: 'The same settled-only buyer tax receipt as RFC 4180 CSV (CRLF), one row per line item, 25 fixed columns, with spreadsheet formula injection neutralised. Same 404 gate and IP rate limit as the JSON receipt.'
+      security: []
+      parameters:
+      - name: session_id
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^pay_[0-9a-f]{32}$
+      responses:
+        '200':
+          description: 'CSV columns: session_id,order_id,invoice_id,receipt_id,merchant_name,network,settled_at_utc,item_name,sku,quantity,unit_price_usd,line_total_usd,order_total_usd,kas_amount,locked_kas_usd_rate,rate_locked_at_utc,kaspa_input_txid,kaspa_explorer_url,payout_asset,payout_chain,payout_tx_hash,payout_explorer_url,bip340_key_id,bip340_signature,keys_verification_url'
+          content:
+            text/csv:
+              schema:
+                type: string
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+        '404':
+          description: receipt_not_found (malformed, unknown or not settled)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '429':
+          description: rate_limited
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '503':
+          description: service_unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
   /v1/prepaid/balance:
     get:
       tags:
