@@ -196,6 +196,20 @@ def schnorr_verify(public_key: bytes, message: bytes, signature: bytes) -> bool:
     return True
 
 
+def _check_response_bytes(value: int | None) -> int | None:
+    if value is not None and value < 0:
+        raise ValueError("response_bytes must be a non-negative integer")
+    return value
+
+
+def _with_response_bytes(
+    receipt: DeliveryReceipt | ChannelDeliveryReceipt, fields: dict[str, str | int]
+) -> dict[str, str | int]:
+    if receipt.response_bytes is not None:
+        fields["response_bytes"] = receipt.response_bytes
+    return fields
+
+
 def _check_versioned_fields(scheme: str, network: str | None, gateway_origin: str | None) -> None:
     """v1 carries neither §network§ nor §gateway_origin§ (they would be unsigned); v2 requires a known §network§."""
     if scheme == SCHEME:
@@ -255,6 +269,8 @@ class DeliveryReceipt(BaseModel):
     gateway_signature: StrictStr
     network: StrictStr | None = None
     gateway_origin: StrictStr | None = None
+    # KasRelay (kaspa-node) proof-of-delivery binding, signed when present.
+    response_bytes: StrictInt | None = None
 
     @field_validator("scheme")
     @classmethod
@@ -296,8 +312,15 @@ class DeliveryReceipt(BaseModel):
             raise ValueError("txid must be a 64-hex tx id or prepaid:<debitId>")
         return value
 
+    @field_validator("response_bytes")
+    @classmethod
+    def _response_bytes(cls, value: int | None) -> int | None:
+        return _check_response_bytes(value)
+
     def canonical_dict(self) -> dict[str, str | int]:
-        return _with_version_fields(self, {name: getattr(self, name) for name in CANONICAL_FIELDS})
+        return _with_response_bytes(
+            self, _with_version_fields(self, {name: getattr(self, name) for name in CANONICAL_FIELDS})
+        )
 
     @property
     def receipt_network(self) -> str:
@@ -328,6 +351,8 @@ class ChannelDeliveryReceipt(BaseModel):
     gateway_signature: StrictStr
     network: StrictStr | None = None
     gateway_origin: StrictStr | None = None
+    # KasRelay (kaspa-node) proof-of-delivery binding, signed when present.
+    response_bytes: StrictInt | None = None
 
     @field_validator("scheme")
     @classmethod
@@ -376,9 +401,15 @@ class ChannelDeliveryReceipt(BaseModel):
             raise ValueError("must be an integer >= 1")
         return value
 
+    @field_validator("response_bytes")
+    @classmethod
+    def _response_bytes(cls, value: int | None) -> int | None:
+        return _check_response_bytes(value)
+
     def canonical_dict(self) -> dict[str, str | int]:
-        return _with_version_fields(
-            self, {name: getattr(self, name) for name in CHANNEL_CANONICAL_FIELDS}
+        return _with_response_bytes(
+            self,
+            _with_version_fields(self, {name: getattr(self, name) for name in CHANNEL_CANONICAL_FIELDS}),
         )
 
     @property
@@ -643,6 +674,10 @@ def verify_receipt(
     if digest != parsed.response_sha256:
         raise ReceiptInvalid(
             f"response_sha256 {parsed.response_sha256} does not match SHA-256 of the raw body {digest}"
+        )
+    if parsed.response_bytes is not None and parsed.response_bytes != len(body):
+        raise ReceiptInvalid(
+            f"response_bytes {parsed.response_bytes} does not match the raw body length {len(body)}"
         )
     try:
         pubkey = _resolve_pubkey(parsed, gateway_pubkey)

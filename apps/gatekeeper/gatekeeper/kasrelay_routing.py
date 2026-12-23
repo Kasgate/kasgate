@@ -15,7 +15,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from typing import Annotated, Any, Final
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr, ValidationError, field_validator
 
 from gatekeeper.router import (
     DEFAULT_FAILURE_THRESHOLD,
@@ -168,8 +168,19 @@ def rank_kasrelay_candidates(
     return [item[1] for item in scored]
 
 
+def _manifest_number(value: Any) -> float | None:
+    """A finite int/float that is not a bool, else None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) else None
+
+
 def candidates_from_manifest(manifest: Mapping[str, Any]) -> list[Candidate]:
-    """Convert a `/.well-known/kasrelay.json` manifest dictionary into GateKeeper `Candidate` entries."""
+    """Convert a /.well-known/kasrelay.json manifest dictionary into GateKeeper Candidate entries.
+
+    Malformed node entries are skipped one by one, so a single bad entry never discards the whole manifest.
+    """
     network = str(manifest.get("network") or NETWORK)
     raw_nodes = manifest.get("nodes")
     if not isinstance(raw_nodes, list):
@@ -180,40 +191,50 @@ def candidates_from_manifest(manifest: Mapping[str, Any]) -> list[Candidate]:
             continue
         proxy_url = node.get("proxy_url")
         price_sompi = node.get("price_sompi")
-        if not isinstance(proxy_url, str) or not isinstance(price_sompi, int) or price_sompi <= 0:
+        if not isinstance(proxy_url, str) or isinstance(price_sompi, bool) or not isinstance(price_sompi, int):
+            continue
+        if price_sompi <= 0:
+            continue
+        raw_modes = node.get("payment_modes")
+        if raw_modes is None:
+            modes: set[str] = set()
+        elif isinstance(raw_modes, (list, tuple)) and all(isinstance(mode, str) for mode in raw_modes):
+            modes = set(raw_modes)
+        else:
             continue
         raw_health = node.get("health")
         health: Mapping[str, Any] = raw_health if isinstance(raw_health, Mapping) else {}
         status = health.get("status")
         sync_status: NodeSyncStatus = status if status in ("Synced", "Syncing", "Down", "Unknown") else "Unknown"
-        latency_raw = health.get("latency_ms")
-        latency_ms = float(latency_raw) if isinstance(latency_raw, (int, float)) and latency_raw >= 0 else 500.0
-        uptime_raw = health.get("uptime_24h")
-        uptime_24h = float(uptime_raw) if isinstance(uptime_raw, (int, float)) else None
+        latency = _manifest_number(health.get("latency_ms"))
+        latency_ms = latency if latency is not None and latency >= 0 else 500.0
+        uptime_24h = _manifest_number(health.get("uptime_24h"))
         raw_rep = node.get("reputation")
         rep_block: Mapping[str, Any] = raw_rep if isinstance(raw_rep, Mapping) else {}
-        rep_raw = rep_block.get("score")
-        rep_score = float(rep_raw) if isinstance(rep_raw, (int, float)) else None
-        modes = set(node.get("payment_modes") or [])
+        rep_score = _manifest_number(rep_block.get("score"))
         channel_price = node.get("channel_price_sompi")
-        out.append(
-            Candidate(
+        channel_price_ok = isinstance(channel_price, int) and not isinstance(channel_price, bool) and channel_price > 0
+        slug = node.get("slug")
+        try:
+            candidate = Candidate(
                 provider_url=proxy_url,
                 kind="kasrelay_node",
                 network=network,
                 healthy=sync_status != "Down",
                 price_sompi=price_sompi,
-                channel_price_sompi=channel_price if isinstance(channel_price, int) and channel_price > 0 else None,
+                channel_price_sompi=channel_price if channel_price_ok else None,
                 latency_ms=latency_ms,
                 channel_available="channel_voucher" in modes,
                 prepaid_available="prepaid" in modes,
                 on_chain_available="on_chain" in modes,
-                slug=node.get("slug") if isinstance(node.get("slug"), str) else None,
+                slug=slug if isinstance(slug, str) else None,
                 sync_status=sync_status,
                 uptime_24h=uptime_24h,
                 reputation_score=rep_score,
             )
-        )
+        except (ValidationError, ValueError, TypeError):
+            continue
+        out.append(candidate)
     return out
 
 

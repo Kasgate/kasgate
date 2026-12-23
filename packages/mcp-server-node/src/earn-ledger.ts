@@ -192,6 +192,13 @@ export function verifyKasGateReceipt(
     throw new EarnReceiptError("Receipt is missing settled_at");
   }
 
+  if ("response_bytes" in fields && fields.response_bytes !== undefined) {
+    const size = fields.response_bytes;
+    if (typeof size !== "number" || !Number.isSafeInteger(size) || size < 0) {
+      throw new EarnReceiptError("Receipt response_bytes must be a non-negative JSON integer");
+    }
+  }
+
   const isChannel = fields.payment_kind === "channel";
   let txid: string | null = null;
   let derivedReceiptId: string;
@@ -446,6 +453,16 @@ export async function verifyAndRecordEarnedReceipt(
     throw new EarnReceiptError(
       `Receipt response_sha256 mismatch: expected ${verified.responseSha256}, got ${actualBodySha256}`,
     );
+  }
+  const signedBytes = verified.raw.response_bytes;
+  if (typeof signedBytes === "number") {
+    const actualBytes =
+      typeof responseBody === "string" ? utf8ToBytes(responseBody).byteLength : responseBody.byteLength;
+    if (signedBytes !== actualBytes) {
+      throw new EarnReceiptError(
+        `Receipt response_bytes mismatch: expected ${signedBytes}, got ${actualBytes}`,
+      );
+    }
   }
 
   // 3. Verify payout destination matches owner's expected destination

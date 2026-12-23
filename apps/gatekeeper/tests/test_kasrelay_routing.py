@@ -249,3 +249,76 @@ async def test_session_router_fallback_on_payment_not_sent_and_commit_on_payment
     assert len(transport2.calls) == 1
     assert router2.session_committed_sompi == 100_000_000
     assert router2.session_reserved_sompi == 0
+
+
+# ---------------------------------------------------------------- Round 2 (LOW-2): malformed manifest entries
+
+
+def _manifest_node(**overrides: object) -> dict[str, object]:
+    node: dict[str, object] = {
+        "slug": "good-node",
+        "proxy_url": "https://gw-testnet.kasgate.app/p/good-node",
+        "price_sompi": 100_000_000,
+        "payment_modes": ["prepaid", "on_chain"],
+        "health": {"status": "Synced", "latency_ms": 20, "uptime_24h": 0.99},
+        "reputation": {"score": 90},
+    }
+    node.update(overrides)
+    return node
+
+
+def test_manifest_skips_boolean_numeric_fields() -> None:
+    manifest = {"network": NETWORK, "nodes": [_manifest_node(price_sompi=True), _manifest_node(slug="ok")]}
+    parsed = candidates_from_manifest(manifest)
+    assert [c.slug for c in parsed] == ["ok"]
+
+    parsed = candidates_from_manifest(
+        {
+            "network": NETWORK,
+            "nodes": [
+                _manifest_node(
+                    channel_price_sompi=True,
+                    health={"status": "Synced", "latency_ms": True, "uptime_24h": True},
+                    reputation={"score": False},
+                )
+            ],
+        }
+    )
+    assert len(parsed) == 1
+    assert parsed[0].channel_price_sompi is None
+    assert parsed[0].latency_ms == 500.0
+    assert parsed[0].uptime_24h is None
+    assert parsed[0].reputation_score is None
+
+
+def test_manifest_rejects_non_list_or_non_string_payment_modes() -> None:
+    manifest = {
+        "network": NETWORK,
+        "nodes": [
+            _manifest_node(slug="str-modes", payment_modes="prepaid"),
+            _manifest_node(slug="dict-modes", payment_modes={"prepaid": True}),
+            _manifest_node(slug="mixed-modes", payment_modes=["prepaid", 1]),
+            _manifest_node(slug="tuple-modes", payment_modes=("prepaid",)),
+            _manifest_node(slug="no-modes", payment_modes=None),
+        ],
+    }
+    parsed = candidates_from_manifest(manifest)
+    assert [c.slug for c in parsed] == ["tuple-modes", "no-modes"]
+    assert parsed[0].prepaid_available is True
+
+
+def test_manifest_skips_invalid_candidate_without_crashing() -> None:
+    manifest = {
+        "network": NETWORK,
+        "nodes": [
+            _manifest_node(slug="bad-url", proxy_url="not a url"),
+            _manifest_node(slug="bad-uptime", health={"status": "Synced", "uptime_24h": 7.5}),
+            _manifest_node(slug="bad-score", reputation={"score": 250}),
+            _manifest_node(slug="nan-latency", health={"status": "Synced", "latency_ms": float("nan")}),
+            "not-a-node",
+            _manifest_node(slug="ok"),
+        ],
+    }
+    parsed = candidates_from_manifest(manifest)
+    assert "ok" in [c.slug for c in parsed]
+    assert "bad-url" not in [c.slug for c in parsed]
