@@ -4248,6 +4248,12 @@ components:
       in: header
       name: X-KasGate-Channel-Voucher
       description: kasgate-channel-v1 buyer-signed cumulative voucher (testnet-10). Send alone.
+    MppPayment:
+      type: http
+      scheme: Payment
+      description: 'MPP (method="kaspa") credential per IETF draft-httpauth-payment-01: Authorization: Payment <base64url-nopad
+        JSON> with {challenge, payload, source?}. Supports intent="charge" (payload.type "txid" or "rawTx") and intent="session"
+        (payload.type "prepaid"). Must be sent alone without any other payment header.'
   responses:
     ProxyUpstreamOk:
       description: Upstream response relayed. The real status is the upstream's; the gateway adds these headers.
@@ -4268,6 +4274,8 @@ components:
           $ref: '#/components/headers/ResponseHash'
         X-KasGate-Receipt:
           $ref: '#/components/headers/KasGateReceipt'
+        Payment-Receipt:
+          $ref: '#/components/headers/PaymentReceipt'
       content:
         '*/*':
           schema:
@@ -4292,6 +4300,8 @@ components:
           $ref: '#/components/headers/ResponseHash'
         X-KasGate-Receipt:
           $ref: '#/components/headers/KasGateReceipt'
+        Payment-Receipt:
+          $ref: '#/components/headers/PaymentReceipt'
     ProxyBadRequest:
       description: 'invalid request: private_not_enabled, private_method_unsupported, private_envelope_invalid or a malformed
         request'
@@ -4310,6 +4320,8 @@ components:
       headers:
         PAYMENT-REQUIRED:
           $ref: '#/components/headers/PaymentRequired'
+        WWW-Authenticate:
+          $ref: '#/components/headers/WwwAuthenticatePayment'
         X-KasGate-Trial-Offer:
           $ref: '#/components/headers/TrialOffer'
     ProxyNotFound:
@@ -4358,6 +4370,18 @@ components:
         Retry-After:
           $ref: '#/components/headers/RetryAfter'
   headers:
+    WwwAuthenticatePayment:
+      description: 'MPP (method="kaspa") challenge header emitted on HTTP 402 responses: Payment id="<challenge_id>", realm="<gateway_host>",
+        method="kaspa", intent="charge|session", expires="<rfc3339_utc>", request="<base64url-nopad JCS JSON>"[, digest="sha-256=:<base64>:"].
+        Multiple WWW-Authenticate headers may be emitted when both charge and session intents are available.'
+      schema:
+        type: string
+    PaymentReceipt:
+      description: 'MPP (method="kaspa") receipt header emitted on successful Authorization: Payment responses: base64url-nopad
+        canonical JSON containing {status, method, intent, challengeId, reference, timestamp, network, receipt, keysUrl}.
+        Never emitted on 4xx or 5xx payment errors.'
+      schema:
+        type: string
     PaymentRequired:
       description: 'Base64(canonical JSON) PaymentRequiredEnvelope: x402 v2 envelope with accepts[] (kaspa-exact-v2 ''exact''
         first when payable, then kaspa-exact-v1), mirrored kaspa-exact-v1 terms at the top level, extensions.payment-identifier

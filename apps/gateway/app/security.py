@@ -106,6 +106,8 @@ PAYMENT_HEADERS: frozenset[str] = frozenset(
         HEADER_RESPONSE_HASH.lower(),
         HEADER_RECEIPT.lower(),
         HEADER_CHANNEL_VOUCHER.lower(),
+        # MPP (method="kaspa"): gateway-emitted Payment-Receipt; an upstream copy is never relayed.
+        "payment-receipt",
     }
 )
 FORBIDDEN_UPSTREAM_HEADER_NAMES: frozenset[str] = (

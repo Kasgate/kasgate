@@ -62,7 +62,7 @@ from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
-from typing import Annotated, Final, cast
+from typing import Annotated, Any, Final, cast
 from urllib.parse import quote
 
 import httpx
@@ -128,6 +128,28 @@ from app.models import (
     TrialDailyCount,
     TrialUsage,
 )
+from app.mpp import (
+    HEADER_AUTHORIZATION,
+    HEADER_PAYMENT_RECEIPT,
+    HEADER_WWW_AUTHENTICATE,
+    MPP_INTENT_CHARGE,
+    MPP_INTENT_SESSION,
+    MppParseError,
+    MppPrepaidPayload,
+    MppRawTxPayload,
+    MppRequestContext,
+    MppTxidPayload,
+    build_payment_receipt_header,
+    consume_mpp_challenge,
+    gateway_realm,
+    is_mpp_authorization_header,
+    issue_mpp_charge_header,
+    issue_mpp_session_header,
+    load_mpp_challenge,
+    parse_mpp_authorization,
+    resolve_raw_tx_id,
+    verify_mpp_challenge_binding,
+)
 from app.oracle import OracleUnavailableError, usd_value
 from app.payments import PaymentVerificationError, RpcUnavailableError
 from app.private402 import (
@@ -166,6 +188,7 @@ from app.schemas import (
     HEADER_TRIAL_RECEIPT,
     HEADER_TRIAL_REMAINING,
     K402_VERSION,
+    MAX_HEADER_BYTES,
     NONCE_RE,
     PREPAID_EMPTY_BODY_HASH,
     PROXY_PATH_PREFIX,
@@ -578,6 +601,7 @@ def build_upstream_headers(
         if name.lower() not in _DROPPED_REQUEST_HEADERS
         and name.lower() not in connection_tokens
         and name.lower() not in overridden
+        and not (name.lower() == "authorization" and is_mpp_authorization_header(value))
     ]
     return forwarded + list(merchant_headers.items())
 
@@ -1408,7 +1432,7 @@ async def _challenge_error(
         error=error,
         private402=private402_metadata(endpoint),
     )
-    return _error(
+    response = _error(
         402,
         error,
         message,
@@ -1418,6 +1442,21 @@ async def _challenge_error(
         envelope=envelope,
         channel=channel_offer_for(endpoint),
     )
+    try:
+        body = await _read_body(request)
+    except RequestRejectedError:
+        body = b""
+    try:
+        charge_www = await issue_mpp_charge_header(redis, request, endpoint, required, offer, body)
+        session_www = await issue_mpp_session_header(
+            redis, request, endpoint, merchant_address, int(required.amount), body
+        )
+    except RedisError:
+        logger.exception("MPP challenge store unavailable")
+        return _error(503, "service_unavailable", "payment challenges are temporarily unavailable")
+    response.headers.append(HEADER_WWW_AUTHENTICATE, charge_www)
+    response.headers.append(HEADER_WWW_AUTHENTICATE, session_www)
+    return response
 
 
 def _verification_failure(exc: PaymentVerificationError, required: PaymentRequired) -> JSONResponse:
@@ -1723,7 +1762,58 @@ async def paywalled_proxy(
         and not isinstance(response, UpstreamResponse)
     ):
         response = attach_private402(response, metadata)
-    return await finalize_settled_response(response, request, redis, slug)
+    finalized = await finalize_settled_response(response, request, redis, slug)
+    return _finalize_mpp_receipt(finalized, request)
+
+
+def _extract_mpp_reference(response: Response, intent: str) -> str | None:
+    if intent == MPP_INTENT_SESSION:
+        raw_prepaid = response.headers.get(HEADER_PREPAID_RECEIPT)
+        if raw_prepaid is not None:
+            try:
+                decoded = decode_header_json(raw_prepaid, MAX_HEADER_BYTES)
+                debit_id = decoded.get("debitId") if isinstance(decoded, dict) else None
+                if isinstance(debit_id, str) and debit_id:
+                    return debit_id
+            except ValueError:
+                return None
+        return None
+    raw_pr = response.headers.get(HEADER_PAYMENT_RESPONSE)
+    if raw_pr is not None:
+        try:
+            decoded = decode_header_json(raw_pr, MAX_HEADER_BYTES)
+            if isinstance(decoded, dict):
+                ref = decoded.get("transaction") or decoded.get("txId")
+                if isinstance(ref, str) and ref:
+                    return ref
+        except ValueError:
+            return None
+    return None
+
+
+def _finalize_mpp_receipt(response: Response, request: Request) -> Response:
+    """Attach Payment-Receipt on successful Authorization: Payment responses; never on 4xx/5xx errors."""
+    if response.status_code >= 400 or not isinstance(response, UpstreamResponse):
+        if HEADER_PAYMENT_RECEIPT in response.headers:
+            del response.headers[HEADER_PAYMENT_RECEIPT]
+        return response
+    mpp_ctx = getattr(request.state, "mpp_context", None)
+    if not isinstance(mpp_ctx, MppRequestContext):
+        return response
+    reference = _extract_mpp_reference(response, mpp_ctx.intent)
+    if not reference:
+        return response
+    signed_receipt = getattr(request.state, "signed_receipt", None)
+    receipt_dict: dict[str, Any] | None = signed_receipt if isinstance(signed_receipt, dict) else None
+    response.headers[HEADER_PAYMENT_RECEIPT] = build_payment_receipt_header(
+        intent=mpp_ctx.intent,
+        challenge_id=mpp_ctx.challenge_id,
+        reference=reference,
+        network=mpp_ctx.network,
+        receipt=receipt_dict,
+        request=request,
+    )
+    return response
 
 
 async def _private_checks(request: Request, endpoint: Endpoint, method: str) -> Response | None:
@@ -1760,18 +1850,23 @@ async def _paywalled_proxy(
     oracle: Annotated[RateProvider, Depends(get_oracle)],
     path: str = "",
 ) -> Response:
-    settings = get_settings()
     signature_header = request.headers.get(HEADER_PAYMENT_SIGNATURE)
     k402_header = request.headers.get(HEADER_K402_PAYMENT)
     prepaid_header = request.headers.get(HEADER_PREPAID_DEBIT)
     trial_header = request.headers.get(HEADER_TRIAL_CALL)
     channel_header = request.headers.get(HEADER_CHANNEL_VOUCHER)
+    # Every Authorization header is inspected, not only the first: a Bearer (or other scheme) header may precede it.
+    mpp_auth_values = [
+        value for value in request.headers.getlist(HEADER_AUTHORIZATION) if is_mpp_authorization_header(value)
+    ]
+    mpp_header = mpp_auth_values[0] if mpp_auth_values else None
     if (
         not signature_header
         and k402_header is None
         and prepaid_header is None
         and trial_header is None
         and channel_header is None
+        and mpp_header is None
     ):
         try:
             await enforce_rate_limit(redis, RATE_LIMIT_UNPAID_PROXY, rate_limit_subject(request))
@@ -1797,6 +1892,26 @@ async def _paywalled_proxy(
             "method_not_allowed",
             f"{method} is not allowed on this endpoint",
             headers={"Allow": ", ".join(sorted(endpoint.allowed_methods))},
+        )
+
+    # GateKeeper MPP (method="kaspa"): Authorization: Payment; never combined with any other payment header.
+    if len(mpp_auth_values) > 1:
+        return _error(400, "invalid_payment_header", "send at most one Authorization: Payment header")
+    if mpp_header is not None:
+        if (
+            signature_header
+            or k402_header is not None
+            or prepaid_header is not None
+            or trial_header is not None
+            or channel_header is not None
+        ):
+            return _error(
+                400,
+                "invalid_payment_header",
+                "Authorization: Payment must not be combined with another payment header",
+            )
+        return await _pay_with_mpp(
+            request, session, redis, client, engine, oracle, endpoint, merchant_address, method, path, mpp_header
         )
 
     # kasgate-channels-v1 (testnet-10): a buyer-signed channel voucher; never combined with any other payment header.
@@ -1835,6 +1950,8 @@ async def _paywalled_proxy(
                 oracle,
                 "invalid_payment_header",
                 f"send {HEADER_PREPAID_DEBIT} alone, not together with an on-chain payment header",
+                request=request,
+                redis=redis,
             )
         return await _pay_with_prepaid(
             request, session, redis, client, oracle, endpoint, merchant_address, method, path, prepaid_header
@@ -1849,6 +1966,8 @@ async def _paywalled_proxy(
                 oracle,
                 "invalid_payment_header",
                 "this endpoint is paid from a prepaid balance only",
+                request=request,
+                redis=redis,
             )
         return with_trial_offer(
             await prepaid_only_error(
@@ -1857,6 +1976,8 @@ async def _paywalled_proxy(
                 oracle,
                 "payment_required",
                 "this endpoint is paid from a prepaid balance only",
+                request=request,
+                redis=redis,
             ),
             endpoint,
         )
@@ -1914,6 +2035,25 @@ async def _paywalled_proxy(
             f"{HEADER_PAYMENT_SIGNATURE} header is malformed",
         )
 
+    return await _pay_with_v1_signature(
+        request, session, redis, client, engine, oracle, endpoint, merchant_address, method, path, signature
+    )
+
+
+async def _pay_with_v1_signature(
+    request: Request,
+    session: AsyncSession,
+    redis: Redis,
+    client: httpx.AsyncClient,
+    engine: PaymentVerifier,
+    oracle: RateProvider,
+    endpoint: Endpoint,
+    merchant_address: str,
+    method: str,
+    path: str,
+    signature: PaymentSignature,
+) -> Response:
+    settings = get_settings()
     try:
         prepared = await _prepare_upstream(request, endpoint, path)
     except RequestRejectedError as exc:
@@ -2016,6 +2156,201 @@ async def _paywalled_proxy(
         )
     finally:
         await _drop_delivery_lock(redis, tx_id)
+
+
+async def _attach_fresh_mpp_www_authenticate(
+    response: Response,
+    request: Request,
+    redis: Redis,
+    endpoint: Endpoint,
+    merchant_address: str,
+    oracle: RateProvider,
+) -> Response:
+    """Ensure failed MPP attempts carry a fresh WWW-Authenticate challenge and never Payment-Receipt."""
+    if HEADER_PAYMENT_RECEIPT in response.headers:
+        del response.headers[HEADER_PAYMENT_RECEIPT]
+    if response.status_code not in (402, 409) or HEADER_WWW_AUTHENTICATE in response.headers:
+        return response
+    if endpoint.prepaid_only:
+        fresh = await prepaid_only_error(
+            endpoint,
+            merchant_address,
+            oracle,
+            "payment_required",
+            "payment is required to access this resource",
+            request=request,
+            redis=redis,
+        )
+    else:
+        fresh = await _challenge_error(
+            request,
+            redis,
+            endpoint,
+            merchant_address,
+            oracle,
+            "payment_required",
+            "payment is required to access this resource",
+            limited=False,
+        )
+    if fresh.status_code == 402:
+        for hdr in fresh.headers.getlist(HEADER_WWW_AUTHENTICATE):
+            response.headers.append(HEADER_WWW_AUTHENTICATE, hdr)
+    return response
+
+
+async def _pay_with_mpp(
+    request: Request,
+    session: AsyncSession,
+    redis: Redis,
+    client: httpx.AsyncClient,
+    engine: PaymentVerifier,
+    oracle: RateProvider,
+    endpoint: Endpoint,
+    merchant_address: str,
+    method: str,
+    path: str,
+    header_value: str,
+) -> Response:
+    """Handle Authorization: Payment <base64url-nopad JSON> for method='kaspa' (charge and session intents)."""
+
+    async def mpp_challenge_failure(code: str, message: str) -> Response:
+        if endpoint.prepaid_only:
+            return await prepaid_only_error(
+                endpoint, merchant_address, oracle, code, message, request=request, redis=redis
+            )
+        return await _challenge_error(request, redis, endpoint, merchant_address, oracle, code, message)
+
+    try:
+        credential = parse_mpp_authorization(header_value)
+    except MppParseError as exc:
+        if exc.status_code == 400:
+            return _error(400, exc.code, exc.message)
+        return await mpp_challenge_failure(exc.code, exc.message)
+
+    try:
+        body = await _read_body(request)
+    except RequestRejectedError as exc:
+        return _error(exc.status_code, exc.error, exc.message)
+
+    try:
+        stored = await load_mpp_challenge(redis, credential.challenge.id)
+    except RedisError:
+        logger.exception("MPP challenge store unavailable")
+        return _error(503, "service_unavailable", "payment replay protection is temporarily unavailable")
+
+    binding_err = verify_mpp_challenge_binding(
+        credential,
+        stored,
+        endpoint_id=endpoint.id,
+        expected_realm=gateway_realm(request),
+        body=body,
+    )
+    if binding_err is not None or stored is None:
+        code, msg = binding_err or ("payment_expired", "MPP challenge is unknown or has expired")
+        return await mpp_challenge_failure(code, msg)
+
+    payload = credential.payload
+    if isinstance(payload, MppTxidPayload):
+        if endpoint.prepaid_only:
+            return await prepaid_only_error(
+                endpoint,
+                merchant_address,
+                oracle,
+                "invalid_payment_header",
+                "this endpoint is paid from a prepaid balance only",
+                request=request,
+                redis=redis,
+            )
+        if not stored.k402_payment_id:
+            return await mpp_challenge_failure("payment_expired", "the MPP charge challenge is no longer valid")
+        request.state.mpp_context = MppRequestContext(
+            intent=MPP_INTENT_CHARGE, challenge_id=stored.challenge_id, network=stored.network
+        )
+        resp = await _pay_with_k402(
+            request,
+            session,
+            redis,
+            client,
+            engine,
+            oracle,
+            endpoint,
+            merchant_address,
+            method,
+            path,
+            f"kaspa-utxo {payload.txid} {stored.k402_payment_id}",
+        )
+        if isinstance(resp, UpstreamResponse) and 200 <= resp.status_code < 400:
+            try:
+                await consume_mpp_challenge(redis, stored.challenge_id)
+            except RedisError:
+                logger.warning("could not consume MPP challenge %s", stored.challenge_id)
+            return resp
+        return await _attach_fresh_mpp_www_authenticate(resp, request, redis, endpoint, merchant_address, oracle)
+
+    if isinstance(payload, MppRawTxPayload):
+        if endpoint.prepaid_only:
+            return await prepaid_only_error(
+                endpoint,
+                merchant_address,
+                oracle,
+                "invalid_payment_header",
+                "this endpoint is paid from a prepaid balance only",
+                request=request,
+                redis=redis,
+            )
+        if not stored.v1_nonce:
+            return await mpp_challenge_failure("payment_expired", "the MPP charge challenge is no longer valid")
+        try:
+            tx_id = resolve_raw_tx_id(payload)
+            signature = PaymentSignature(
+                txId=tx_id,
+                rawTx=payload.rawTx,
+                payerAddress=payload.payerAddress,
+                nonce=stored.v1_nonce,
+                payerProof=payload.payerSignature,
+            )
+        except MppParseError as exc:
+            return await mpp_challenge_failure(exc.code, exc.message)
+        except ValidationError as exc:
+            description = str(exc).lower()
+            code = "wrong_network" if "prefix" in description or "network" in description else "invalid_payment_header"
+            return await mpp_challenge_failure(code, "Authorization: Payment rawTx payload is invalid")
+        request.state.mpp_context = MppRequestContext(
+            intent=MPP_INTENT_CHARGE, challenge_id=stored.challenge_id, network=stored.network
+        )
+        resp = await _pay_with_v1_signature(
+            request, session, redis, client, engine, oracle, endpoint, merchant_address, method, path, signature
+        )
+        if isinstance(resp, UpstreamResponse) and 200 <= resp.status_code < 400:
+            try:
+                await consume_mpp_challenge(redis, stored.challenge_id)
+            except RedisError:
+                logger.warning("could not consume MPP challenge %s", stored.challenge_id)
+            return resp
+        return await _attach_fresh_mpp_www_authenticate(resp, request, redis, endpoint, merchant_address, oracle)
+
+    if isinstance(payload, MppPrepaidPayload):
+        try:
+            prepaid_header = PrepaidDebitHeader(nonce=payload.nonce, signature=payload.signature).to_header()
+        except (ValidationError, ValueError):
+            return await mpp_challenge_failure(
+                "invalid_payment_header", "Authorization: Payment prepaid payload is invalid"
+            )
+        request.state.mpp_context = MppRequestContext(
+            intent=MPP_INTENT_SESSION, challenge_id=stored.challenge_id, network=stored.network
+        )
+        resp = await _pay_with_prepaid(
+            request, session, redis, client, oracle, endpoint, merchant_address, method, path, prepaid_header
+        )
+        if isinstance(resp, UpstreamResponse) and 200 <= resp.status_code < 400:
+            try:
+                await consume_mpp_challenge(redis, stored.challenge_id)
+            except RedisError:
+                logger.warning("could not consume MPP challenge %s", stored.challenge_id)
+            return resp
+        return await _attach_fresh_mpp_www_authenticate(resp, request, redis, endpoint, merchant_address, oracle)
+
+    return await mpp_challenge_failure("invalid_payment_header", "unsupported MPP payload type")
 
 
 async def _pay_with_k402(
@@ -2525,6 +2860,8 @@ async def prepaid_only_error(
     *,
     status_code: int = 402,
     amount_sompi: int | None = None,
+    request: Request | None = None,
+    redis: Redis | None = None,
 ) -> JSONResponse:
     """An x402 error whose `accepts` is the prepaid offer only. No on-chain challenge, nonce or Redis key is minted.
 
@@ -2549,6 +2886,17 @@ async def prepaid_only_error(
     if status_code == 402 and metadata is not None:
         # A prepaid_only private endpoint has no PAYMENT-REQUIRED header: private402 rides in the body's extensions.
         attach_private402(response, metadata)
+    if status_code == 402 and request is not None and redis is not None:
+        try:
+            body = await _read_body(request)
+        except RequestRejectedError:
+            body = b""
+        try:
+            session_www = await issue_mpp_session_header(redis, request, endpoint, merchant_address, amount_sompi, body)
+            response.headers.append(HEADER_WWW_AUTHENTICATE, session_www)
+        except RedisError:
+            logger.exception("MPP session challenge store unavailable")
+            return _error(503, "service_unavailable", "payment challenges are temporarily unavailable")
     return response
 
 
@@ -2881,7 +3229,9 @@ async def _pay_with_prepaid(
     header: str,
 ) -> Response:
     async def failure(error: str, message: str) -> JSONResponse:
-        return await prepaid_only_error(endpoint, merchant_address, oracle, error, message)
+        return await prepaid_only_error(
+            endpoint, merchant_address, oracle, error, message, request=request, redis=redis
+        )
 
     try:
         debit = PrepaidDebitHeader.from_header(header)
@@ -2956,6 +3306,8 @@ async def _pay_with_prepaid(
             "insufficient_balance",
             "the prepaid balance does not cover this call; deposit more first",
             amount_sompi=stored.amount_sompi,
+            request=request,
+            redis=redis,
         )
     debit_id, balance = debited
     try:
@@ -3514,7 +3866,9 @@ async def trial_payment_error(
     """A failed trial call answers with the endpoint's normal 402 (fresh on-chain challenge, or the prepaid offer on
     a prepaid-only endpoint) so the buyer can pay straight away."""
     if endpoint.prepaid_only:
-        response: Response = await prepaid_only_error(endpoint, merchant_address, oracle, error, message)
+        response: Response = await prepaid_only_error(
+            endpoint, merchant_address, oracle, error, message, request=request, redis=redis
+        )
     else:
         response = await _challenge_error(request, redis, endpoint, merchant_address, oracle, error, message)
     if remaining is not None:
