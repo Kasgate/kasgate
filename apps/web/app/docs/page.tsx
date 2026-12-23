@@ -26,6 +26,7 @@ const GUIDES: { href: string; title: string; body: string }[] = [
   { href: "/docs/private-402", title: "Private 402", body: "Encrypt request and response bodies between buyer and seller, so KasGate only relays ciphertext." },
   { href: "/docs/zk-receipts", title: "ZK receipts", body: "A research trial that commits a batch of receipts to one Merkle root; the proof is verified in a local dry run, not broadcast." },
   { href: "/docs/gatekeeper", title: "GateKeeper", body: "Paid Kaspa L1 intelligence endpoints, autonomous smart router, public canary health feed, spend caps and MCP tools." },
+  { href: "/docs/mpp", title: "Machine Payments Protocol", body: "Pay GateKeeper calls with the standard Payment authentication scheme (method kaspa): read the 402 challenge, retry with a Payment credential, and verify the signed receipt. Works alongside x402 and k402." },
 ];
 
 export default function DocsIndexPage() {

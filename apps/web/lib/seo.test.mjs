@@ -74,6 +74,19 @@ test("llms.txt route replaces the static public file and serves text/plain", () 
   assert.match(route, /llmsTxt\(\)/);
 });
 
+test("llms.txt: both networks advertise the GateKeeper MPP method kaspa rail and /docs/mpp", () => {
+  for (const [isTestnet, site] of [[false, "https://kasgate.app"], [true, "https://testnet.kasgate.app"]]) {
+    const txt = llmsTxt(isTestnet);
+    for (const fact of ['method="kaspa"', "WWW-Authenticate: Payment", "Authorization: Payment", "Payment-Receipt", site + "/docs/mpp"]) {
+      assert.ok(txt.includes(fact), (isTestnet ? "testnet" : "mainnet") + " llms.txt missing: " + fact);
+    }
+    assert.doesNotMatch(txt, FORBIDDEN);
+  }
+  const main = llmsTxt(false);
+  assert.ok(main.includes("https://github.com/Kasgate/kasgate/blob/main/docs/specs/mpp-method-kaspa-01.md"));
+  assert.ok(main.includes("https://gw.kasgate.app/.well-known/kasgate-keys.json"));
+});
+
 // ---- sitemap -----------------------------------------------------------------------------------------------------
 
 function pageRoutes(dir, out = []) {
@@ -92,7 +105,7 @@ test("sitemap: mainnet lists every public page and excludes account, api and tes
   const entries = sitemapEntries(false);
   const urls = entries.map((e) => e.url);
   assert.deepEqual(urls, PUBLIC_ROUTES.map((p) => (p === "/" ? "https://kasgate.app" : "https://kasgate.app" + p)));
-  for (const must of ["https://kasgate.app", "https://kasgate.app/pay", "https://kasgate.app/gatekeeper", "https://kasgate.app/quickstart", "https://kasgate.app/docs", "https://kasgate.app/docs/pay", "https://kasgate.app/directory", "https://kasgate.app/legal/privacy", "https://kasgate.app/legal/terms"]) {
+  for (const must of ["https://kasgate.app", "https://kasgate.app/pay", "https://kasgate.app/gatekeeper", "https://kasgate.app/quickstart", "https://kasgate.app/docs", "https://kasgate.app/docs/pay", "https://kasgate.app/docs/mpp", "https://kasgate.app/directory", "https://kasgate.app/legal/privacy", "https://kasgate.app/legal/terms"]) {
     assert.ok(urls.includes(must), "sitemap missing " + must);
   }
   for (const u of urls) {
@@ -109,6 +122,32 @@ test("sitemap: mainnet lists every public page and excludes account, api and tes
 
 test("sitemap: testnet returns no entries", () => {
   assert.deepEqual(sitemapEntries(true), []);
+});
+
+test("MPP docs page: linked from /docs and /docs/gatekeeper, dash free prose, no partner or version labels", () => {
+  const docs = readFileSync(join(root, "app/docs/page.tsx"), "utf8");
+  assert.ok(docs.includes('href: "/docs/mpp"'), "/docs links to /docs/mpp");
+  const gk = readFileSync(join(root, "app/docs/gatekeeper/page.tsx"), "utf8");
+  assert.ok(gk.includes('href="/docs/mpp"'), "/docs/gatekeeper links to /docs/mpp");
+  const mpp = readFileSync(join(root, "app/docs/mpp/page.tsx"), "utf8");
+  for (const s of ["WWW-Authenticate: Payment", "Authorization: Payment", "Payment-Receipt", '"txid"', '"rawTx"', '"prepaid"', 'intent="session"', "/.well-known/kasgate-keys.json", "https://github.com/Kasgate/kasgate/blob/main/docs/specs/mpp-method-kaspa-01.md", 'href="/docs/gatekeeper"', "TESTNET_GATEWAY_URL", "MAINNET_GATEWAY_URL"]) {
+    assert.ok(mpp.includes(s), "/docs/mpp missing: " + s);
+  }
+  assert.ok(PUBLIC_ROUTES.includes("/docs/mpp"));
+  assert.doesNotMatch(mpp, /[\u2014\u2013]/, "no em or en dashes on /docs/mpp");
+  // JSX text nodes are prose: technical identifiers live inside <code>, so prose must not use hyphens.
+  const noCode = mpp.replace(/<code[\s\S]*?<\/code>/g, "<code></code>").replace(/const \w+ = `[^]*?`;/g, "");
+  const textNodes = [...noCode.matchAll(/>([^<>{}]+)</g)].map((m) => m[1]).filter((t) => !t.includes("/"));
+  assert.ok(textNodes.length > 20, "found prose text nodes");
+  for (const chunk of textNodes) {
+    assert.doesNotMatch(chunk, /[A-Za-z0-9]-[A-Za-z0-9]/, "prose hyphen in MPP prose: " + chunk.trim());
+  }
+  // Prose strings: metadata and card descriptions.
+  for (const m of mpp.matchAll(/(?:title|socialTitle|description|use|detail|direction):\s*"([^"]*)"/g)) {
+    assert.doesNotMatch(m[1], /[\u2014\u2013]/, m[1]);
+  }
+  assert.doesNotMatch(mpp, FORBIDDEN);
+  assert.doesNotMatch(mpp, /\bv2\b/i);
 });
 
 // ---- robots ------------------------------------------------------------------------------------------------------

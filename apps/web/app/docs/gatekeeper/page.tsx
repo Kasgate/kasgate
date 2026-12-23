@@ -136,6 +136,19 @@ curl -sS "http://localhost:3000/api/gatekeeper/health"`;
         <CodeBlock title="javascript · kasgate-client" code={networkSample(jsL1)} />
       </div>
 
+      <h2 className="mt-10 text-xl font-medium text-zinc-100">Machine Payments Protocol</h2>
+      <p className="mt-3 text-sm text-zinc-400">
+        GateKeeper also accepts the Machine Payments Protocol with <code className="font-mono text-zinc-300">method=&quot;kaspa&quot;</code>. The same
+        HTTP 402 response adds <code className="font-mono text-zinc-300">WWW-Authenticate: Payment</code> challenges next to the existing{" "}
+        <code className="font-mono text-zinc-300">x402</code> and <code className="font-mono text-zinc-300">k402</code> challenges. Clients retry with{" "}
+        <code className="font-mono text-zinc-300">Authorization: Payment</code> and receive a{" "}
+        <code className="font-mono text-zinc-300">Payment-Receipt</code> on success. See the{" "}
+        <Link href="/docs/mpp" className="text-kas-400 hover:underline">
+          Machine Payments Protocol guide
+        </Link>
+        .
+      </p>
+
       <h2 className="mt-10 text-xl font-medium text-zinc-100">Smart router</h2>
       <p className="mt-3 text-sm text-zinc-400">
         <code className="break-all font-mono text-zinc-300">POST /p/gatekeeper/route</code> accepts a{" "}
@@ -212,6 +225,9 @@ curl -sS "http://localhost:3000/api/gatekeeper/health"`;
       </div>
 
       <p className="mt-10 flex flex-wrap gap-4 border-t border-zinc-800 pt-4 text-sm text-zinc-500">
+        <Link href="/docs/mpp" className="text-kas-400 hover:underline">
+          Machine Payments Protocol
+        </Link>
         <Link href="/gatekeeper" className="text-kas-400 hover:underline">
           GateKeeper showcase
         </Link>
