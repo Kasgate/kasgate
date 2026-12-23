@@ -190,6 +190,18 @@ async with KasGateClient(PRIVATE_KEY_HEX) as client:
         </div>
       </section>
 
+      <div className="mt-10 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-kas-800/60 bg-kas-950/30 p-4 text-sm text-zinc-300" data-gatekeeper-no-answer-no-charge="">
+        <div className="flex items-start gap-2.5">
+          <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-kas-400" aria-hidden />
+          <p>
+            <span className="font-semibold text-kas-300">No answer, no charge.</span> If a paid call gets no answer from the upstream API, prepaid debits are refunded to your prepaid balance, and direct on chain payments get free retries on the same payment, then a prepaid credit when eligible.
+          </p>
+        </div>
+        <Link href="/docs/gatekeeper#no-answer-no-charge" className="shrink-0 font-medium text-kas-400 hover:underline">
+          How it works
+        </Link>
+      </div>
+
       <section className="mt-10 grid gap-4 sm:grid-cols-3" aria-label="GateKeeper capabilities">
         {PILLARS.map((pillar) => (
           <div key={pillar.title} className="card p-5">

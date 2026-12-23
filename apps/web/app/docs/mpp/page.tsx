@@ -302,6 +302,61 @@ curl -sS "${keysUrl}"`;
         <code className="font-mono text-zinc-300">network</code> is <code className="font-mono text-zinc-300">{network}</code>.
       </p>
 
+      <section id="no-answer-no-charge" aria-labelledby="no-answer-no-charge-heading" className="mt-10 min-w-0 scroll-mt-24" data-docs-no-answer-no-charge="">
+        <h2 id="no-answer-no-charge-heading" className="text-xl font-medium text-zinc-100">
+          No answer, no charge
+        </h2>
+        <p className="mt-3 text-sm text-zinc-400">
+          If a paid call does not get an answer from the upstream API, you should not be left paying for nothing. What happens next depends on how the call was paid.
+        </p>
+
+        <h3 className="mt-6 text-base font-medium text-zinc-200">Prepaid sessions</h3>
+        <p className="mt-2 text-sm text-zinc-400">
+          This covers prepaid sessions, including Machine Payments Protocol calls with{" "}
+          <code className="font-mono text-zinc-300">intent=&quot;session&quot;</code>. If the upstream API returns HTTP{" "}
+          <code className="font-mono text-zinc-300">5xx</code>, times out, or fails to respond (<code className="font-mono text-zinc-300">502</code> or a
+          connection error), the gateway automatically refunds the full call debit back to your prepaid balance. The prepaid receipt in the{" "}
+          <code className="font-mono text-zinc-300">X-KasGate-Prepaid-Receipt</code> header then shows{" "}
+          <code className="font-mono text-zinc-300">status: &quot;refunded&quot;</code>. Even if a worker stops mid request before recording the upstream
+          status, a background sweeper restores the held debit automatically (default 15 minute window). Nothing touches the chain.
+        </p>
+
+        <h3 className="mt-6 text-base font-medium text-zinc-200">Direct on chain per call payments</h3>
+        <p className="mt-2 text-sm text-zinc-400">
+          This covers direct on chain per call payments with <code className="font-mono text-zinc-300">kaspa-exact-v2</code> and Machine Payments
+          Protocol calls with <code className="font-mono text-zinc-300">intent=&quot;charge&quot;</code>. Kaspa Layer 1 payments settle straight to the seller
+          before the upstream API is called, and KasGate never holds custody, so an on chain transaction cannot be reversed. Instead, when the
+          upstream returns HTTP <code className="font-mono text-zinc-300">5xx</code> or fails to respond:
+        </p>
+        <ol className="mt-3 list-decimal space-y-2 pl-5 text-sm text-zinc-400">
+          <li>
+            <span className="text-zinc-200">Free retries on the same payment.</span> Resend the same transaction ID for up to 3 total attempts within
+            10 minutes without paying again.
+          </li>
+          <li>
+            <span className="text-zinc-200">Automatic prepaid credit.</span> If the call still fails after the retries are used or the 10 minute window
+            closes, the seller share of that payment is automatically credited to your prepaid balance with that seller, indicated by the{" "}
+            <code className="font-mono text-zinc-300">X-KasGate-Credit</code> header. This applies when the seller has failed delivery credits enabled (on by
+            default; sellers can opt out) and your payment uses a proven P2PK Schnorr key. The small protocol treasury fee is not reversed.
+          </li>
+        </ol>
+
+        <h3 className="mt-6 text-base font-medium text-zinc-200">What counts as an answer</h3>
+        <p className="mt-2 text-sm text-zinc-400">
+          Upstream <code className="font-mono text-zinc-300">4xx</code> responses, such as <code className="font-mono text-zinc-300">400</code> or{" "}
+          <code className="font-mono text-zinc-300">404</code> from the API itself, count as a delivered answer and are not refunded. Oversized upstream
+          bodies that the proxy refuses because of its size limit are not credited.
+        </p>
+        <p className="mt-3 text-sm text-zinc-400">
+          The same rules apply to <code className="font-mono text-zinc-300">x402</code> and <code className="font-mono text-zinc-300">k402</code>{" "}
+          payments. See the{" "}
+          <Link href="/docs/gatekeeper#no-answer-no-charge" className="text-kas-400 hover:underline">
+            GateKeeper developer guide
+          </Link>{" "}
+          for details.
+        </p>
+      </section>
+
       <h2 className="mt-10 text-xl font-medium text-zinc-100">Wire contract reference</h2>
       <div className="mt-4 grid gap-3">
         {WIRE_ROWS.map((row) => (

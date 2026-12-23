@@ -69,6 +69,14 @@ export default function DocsIndexPage() {
           </li>
         ))}
       </ul>
+
+      <p className="mt-6 text-sm text-zinc-400" data-docs-seller-faq-link="">
+        Selling with KasGate Pay and new to crypto?{" "}
+        <Link href="/docs/pay#seller-faq" className="text-kas-400 hover:text-kas-300">
+          Seller FAQ for stores new to crypto
+        </Link>
+        .
+      </p>
     </div>
   );
 }
