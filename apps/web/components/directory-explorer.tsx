@@ -105,7 +105,7 @@ export function DirectoryExplorer({ entries }: { entries: DirectoryEntry[] }) {
       ) : (
         <ul className="grid gap-3 md:grid-cols-2">
           {filtered.map((e) => (
-            <li key={e.slug} className="card flex flex-col p-4">
+            <li key={e.slug} className="card flex min-w-0 flex-col p-4">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <h2 className="truncate font-medium text-zinc-100">{e.name}</h2>

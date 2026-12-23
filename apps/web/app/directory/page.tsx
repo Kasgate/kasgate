@@ -29,9 +29,14 @@ export default async function DirectoryPage() {
             badge marks {IS_TESTNET ? "testnet " : ""}endpoints whose request and response bodies are encrypted between buyer and seller.
           </p>
         </div>
-        <a href="/directory/manifest.json" className="btn-secondary font-mono text-xs">
-          /directory/manifest.json
-        </a>
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <Link href="/sell" className="btn-primary whitespace-nowrap" data-directory-list-api="">
+            List your API
+          </Link>
+          <a href="/directory/manifest.json" className="btn-secondary font-mono text-xs">
+            /directory/manifest.json
+          </a>
+        </div>
       </div>
 
       {result.ok ? (
@@ -48,6 +53,18 @@ export default async function DirectoryPage() {
           The directory is temporarily unavailable ({result.message}). Please retry in a moment.
         </div>
       )}
+
+      <p className="mt-8 text-sm text-zinc-400" data-directory-mcp-link="">
+        Want an AI agent to pay for these APIs?{" "}
+        <Link href="/docs/mcp" className="text-kas-400 hover:underline">
+          Set up the MCP server and agent wallet
+        </Link>
+        . Own an API?{" "}
+        <Link href="/sell" className="text-kas-400 hover:underline">
+          List your API
+        </Link>{" "}
+        in 3 steps with no code.
+      </p>
     </div>
   );
 }

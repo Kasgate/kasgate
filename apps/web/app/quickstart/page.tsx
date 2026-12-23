@@ -289,6 +289,10 @@ export default function QuickstartPage() {
           <Code>call_with_budget</Code>. Full list and environment variables:{" "}
           <Ext href={`${GITHUB_REPO_URL}/tree/main/packages/mcp-server`}>packages/mcp-server</Ext>.
         </p>
+        <p className="mt-3 text-sm text-zinc-400" data-quickstart-mcp-link="">
+          Want one command setup for Claude Desktop, Cursor, or ChatGPT with capped agent spending? Read the{" "}
+          <TextLink href="/docs/mcp">MCP server and agent wallet guide</TextLink>.
+        </p>
       </section>
 
       <section id="any-language" className="mt-16 scroll-mt-20">

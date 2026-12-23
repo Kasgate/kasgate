@@ -10,6 +10,7 @@ import {
   ExternalLink,
   KeyRound,
   LogOut,
+  Plus,
   RefreshCw,
   Store,
   X,
@@ -355,6 +356,10 @@ export function DashboardClient({ sellKasEnabled = false }: { sellKasEnabled?: b
           </div>
         </div>
         <div className="flex flex-wrap gap-2">
+          <Link href="/sell" className="btn-primary whitespace-nowrap" data-dashboard-list-api="">
+            <Plus className="h-4 w-4" aria-hidden />
+            List your API
+          </Link>
           <button type="button" className="btn-secondary whitespace-nowrap" onClick={() => setReloadKey((k) => k + 1)}>
             <RefreshCw className="h-4 w-4" aria-hidden />
             Refresh
