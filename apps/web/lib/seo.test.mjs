@@ -457,3 +457,76 @@ test("llms.txt: both networks list the seller FAQ and the No answer, no charge g
     assert.doesNotMatch(block, INTERNAL_REFS);
   }
 });
+
+// ---- No code seller listing wizard (/sell) and MCP server guide (/docs/mcp) ------------------------------------
+
+test("/sell and /docs/mcp are public routes in the mainnet sitemap and in llms.txt on both networks", () => {
+  for (const p of ["/sell", "/docs/mcp"]) {
+    assert.ok(PUBLIC_ROUTES.includes(p), p + " missing from PUBLIC_ROUTES");
+    assert.ok(!PRIVATE_PATHS.includes(p), p + " must not be private");
+  }
+  const urls = sitemapEntries(false).map((e) => e.url);
+  assert.ok(urls.includes("https://kasgate.app/sell"), "sitemap missing /sell");
+  assert.ok(urls.includes("https://kasgate.app/docs/mcp"), "sitemap missing /docs/mcp");
+  assert.deepEqual(sitemapEntries(true), [], "testnet sitemap stays empty (sandbox is noindex)");
+  for (const isTestnet of [false, true]) {
+    const site = isTestnet ? "https://testnet.kasgate.app" : "https://kasgate.app";
+    const txt = llmsTxt(isTestnet);
+    assert.ok(txt.includes("- " + site + "/sell: "), "llms.txt missing /sell");
+    assert.ok(txt.includes("- " + site + "/docs/mcp: "), "llms.txt missing /docs/mcp");
+  }
+  for (const [rel, path] of [["app/sell/page.tsx", "/sell"], ["app/docs/mcp/page.tsx", "/docs/mcp"]]) {
+    const src = readSrc(rel);
+    assert.ok(src.includes('path: "' + path + '"') && src.includes("pageMetadata("), rel + " metadata");
+  }
+});
+
+test("/docs/mcp: one command setup, client configs, spend caps and agent wallet safety, dash free", () => {
+  const page = readSrc("app/docs/mcp/page.tsx");
+  const tabs = readSrc("components/mcp-config-tabs.tsx");
+  const lib = readSrc("lib/mcp-docs.ts");
+  const all = page + tabs + lib;
+  for (const s of ["npx @kasgate/mcp-server init", "npx @kasgate/mcp-server\"", "KASGATE_MAX_PER_PAYMENT_KAS", "KASGATE_DAILY_CAP_KAS", "KASGATE_ALLOWED_SLUGS", "Claude Desktop", "Cursor", "ChatGPT", "KasGate Agent Wallet safety", "Per payment cap", "24 hour daily spend cap", "Approved seller allowlist", "cannot raise them", "cannot view or export the wallet private key"]) {
+    assert.ok(all.includes(s), "/docs/mcp missing: " + s);
+  }
+  assert.match(tabs, /Testnet/);
+  assert.match(tabs, /Mainnet/);
+  assert.match(tabs, /defaultNetwork/);
+  for (const href of ["/directory", "/sell", "/docs/gatekeeper", "/docs/mpp"]) assert.ok(page.includes('href="' + href + '"'), "/docs/mcp links to " + href);
+  for (const src of [page, tabs]) {
+    assert.doesNotMatch(src, PARTNER_NAMES);
+    assert.doesNotMatch(src, INTERNAL_REFS);
+    assert.doesNotMatch(src, /\bv2\b/i, "no v2 labels");
+    assertCleanProse(jsxProse(src), "/docs/mcp");
+  }
+});
+
+test("/sell: 3 step no code wizard, directory toggle, unlisted fallback, dash free", () => {
+  const page = readSrc("app/sell/page.tsx");
+  const wizard = readSrc("components/seller-listing-wizard.tsx");
+  const all = page + wizard;
+  for (const s of ["Your API", "Price and directory", "Live result", "URL slug", "Auto suggested", "Secret upstream header", "stored encrypted", "Publish to public directory (", "/v1/directory", "/openapi.json", "Create as unlisted now", 'apiFetch<EndpointRead>("/api/endpoints"', "/login?next=/sell", "Copy test", 'href="/directory"', "IS_TESTNET"]) {
+    assert.ok(all.includes(s), "/sell missing: " + s);
+  }
+  for (const src of [page, wizard]) {
+    assert.doesNotMatch(src, PARTNER_NAMES);
+    assert.doesNotMatch(src, INTERNAL_REFS);
+    assertCleanProse(jsxProse(src), "/sell");
+  }
+});
+
+test("cross links to /sell and /docs/mcp from /docs, /quickstart, /directory and /dashboard", () => {
+  assert.ok(readSrc("app/docs/page.tsx").includes('href: "/docs/mcp"'), "/docs lists /docs/mcp");
+  assert.ok(readSrc("app/quickstart/page.tsx").includes('<TextLink href="/docs/mcp">'), "/quickstart links /docs/mcp");
+  const dir = readSrc("app/directory/page.tsx");
+  assert.ok(dir.includes('href="/sell"') && dir.includes("List your API"), "/directory has List your API");
+  assert.ok(dir.includes('href="/docs/mcp"'), "/directory links /docs/mcp");
+  assert.ok(readSrc("components/dashboard-client.tsx").includes('href="/sell"'), "/dashboard links /sell");
+  for (const rel of ["app/directory/page.tsx", "app/quickstart/page.tsx"]) {
+    const src = readSrc(rel);
+    const i = src.indexOf(rel.includes("directory") ? "data-directory-mcp-link" : "data-quickstart-mcp-link");
+    assert.ok(i > 0, rel);
+    const end = src.indexOf("</p>", i);
+    assertCleanProse(jsxProse(src.slice(i, end)), rel + " new links");
+  }
+});

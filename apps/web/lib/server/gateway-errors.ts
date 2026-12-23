@@ -41,10 +41,12 @@ export function extractErrorCode(text: string): string | undefined {
       const obj = parsed as Record<string, unknown>;
       if (typeof obj.error === "string") return obj.error;
       if (typeof obj.code === "string") return obj.code;
+      if (typeof obj.error_code === "string") return obj.error_code;
       if (obj.detail && typeof obj.detail === "object" && !Array.isArray(obj.detail)) {
         const detailObj = obj.detail as Record<string, unknown>;
         if (typeof detailObj.error === "string") return detailObj.error;
         if (typeof detailObj.code === "string") return detailObj.code;
+        if (typeof detailObj.error_code === "string") return detailObj.error_code;
       }
     }
   } catch {

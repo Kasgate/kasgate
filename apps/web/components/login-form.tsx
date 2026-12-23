@@ -2,6 +2,7 @@
 
 import { Fingerprint, Mail, Wallet } from "lucide-react";
 import { useRouter } from "next/navigation";
+import { safeNextPath } from "@/lib/seller-listing";
 import { useCallback, useState } from "react";
 import { apiFetch, errorMessage } from "@/lib/api-client";
 import type {
@@ -89,7 +90,9 @@ export function LoginForm() {
 function useSignedIn() {
   const router = useRouter();
   return useCallback(() => {
-    router.replace("/dashboard");
+    // Optional same site return path, e.g. /login?next=/sell from the seller listing wizard.
+    const next = safeNextPath(new URLSearchParams(window.location.search).get("next"));
+    router.replace(next);
     router.refresh();
   }, [router]);
 }
