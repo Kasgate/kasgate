@@ -517,16 +517,30 @@ export interface MerchantCreate {
   signature: string;
 }
 
+export type PayoutMode = "kas" | "stablecoin";
+export type SettlementAssetSlug = "usdc:base" | "usdt:base" | "usdt:bnb" | "usdt:solana";
+
+export interface PayoutProfileRead {
+  payout_mode: PayoutMode;
+  settlement_asset: SettlementAssetSlug | null;
+  settlement_address: string | null;
+  updated_at: IsoDateTime | null;
+}
+
 export interface MerchantRead {
   id: Uuid;
-  kaspa_address: string;
+  kaspa_address: string | null;
   display_name: string;
   email: string | null;
+  email_verified_at?: IsoDateTime | null;
   contact_handle?: string | null;
   is_active: boolean;
   created_at: IsoDateTime;
   /** CONTRACT v2.13: default prepaid credit expiry in days after the latest deposit (null = never expires). */
   prepaid_expiry_days: number | null;
+  has_passkey?: boolean;
+  payout_configured?: boolean;
+  payout_profile?: PayoutProfileRead | null;
 }
 
 /** PATCH /v1/merchants/me (CONTRACT v2.13). Only fields present change; `prepaid_expiry_days: null` = never expire. */
@@ -570,7 +584,83 @@ export interface SessionStarted {
 
 /* ------------------------------------------------------------------ wallet-signature login */
 
-export type AuthPurpose = "login" | "register";
+export type AuthPurpose = "login" | "register" | "payout_link" | "step_up";
+
+/* ------------------------------------------------------------------ walletless auth & payout */
+
+export interface EmailOtpRequestResponse {
+  ok: boolean;
+  message: string;
+}
+
+export interface EmailOtpVerifyGatewayResponse {
+  merchant: MerchantRead;
+  session_token: string;
+  expires_at: IsoDateTime;
+  api_key?: string;
+  is_new: boolean;
+}
+
+export interface EmailOtpVerifyResponse {
+  merchant: MerchantRead;
+  expires_at: IsoDateTime;
+  api_key?: string;
+  is_new: boolean;
+}
+
+export interface PasskeySummary {
+  id: Uuid;
+  label: string | null;
+  created_at: IsoDateTime;
+  last_used_at: IsoDateTime | null;
+}
+
+export interface PasskeyListResponse {
+  passkeys: PasskeySummary[];
+}
+
+export interface PasskeyOptionsResponse {
+  challenge_id: string;
+  options: Record<string, unknown>;
+}
+
+export interface PasskeyRegisterVerifyResponse {
+  id: Uuid;
+  label: string | null;
+  created_at: IsoDateTime;
+}
+
+export interface StepUpEmailRequestResponse {
+  ok: boolean;
+  message: string;
+}
+
+export interface StepUpVerifyResponse {
+  step_up_token: string;
+  expires_at: IsoDateTime;
+  scope: string;
+}
+
+export interface PayoutSummaryRead {
+  kaspa_address: string | null;
+  email: string | null;
+  email_verified_at: IsoDateTime | null;
+  has_passkey: boolean;
+  payout_configured: boolean;
+  payout_profile: PayoutProfileRead | null;
+}
+
+export interface PayoutUpdateRequest {
+  payout_mode: PayoutMode;
+  kaspa_address?: string;
+  challenge?: string;
+  signature?: string;
+  pubkey_hex?: string;
+  public_key?: string;
+  settlement_asset?: SettlementAssetSlug;
+  settlement_address?: string;
+  step_up_token?: string;
+}
 
 export interface AuthChallengeRequest {
   kaspa_address: string;

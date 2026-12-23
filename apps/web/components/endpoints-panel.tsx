@@ -10,7 +10,9 @@ import { privateConfigErrorMessage } from "@/lib/private-402";
 import { listedPrice } from "@/lib/format";
 import { settlementRouteLabel } from "@/lib/settlement-route";
 import type { EndpointRead, EndpointUpdate } from "@/lib/types";
+import { classifyPayout409Error, type Payout409Info } from "@/lib/walletless";
 import { CopyButton } from "./copy-button";
+import { PayoutRequiredBanner } from "./payout-required-banner";
 import { EndpointForm } from "./endpoint-form";
 import { OpenApiImport } from "./openapi-import";
 import { ErrorBanner, StatusBadge } from "./ui";
@@ -22,18 +24,25 @@ interface Props {
   endpoints: EndpointRead[];
   onChanged: () => void;
   onUnauthorized: () => void;
+  onJumpToPayout?: () => void;
 }
 
-export function EndpointsPanel({ endpoints, onChanged, onUnauthorized }: Props) {
+export function EndpointsPanel({ endpoints, onChanged, onUnauthorized, onJumpToPayout }: Props) {
   const [editing, setEditing] = useState<EndpointRead | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [payout409, setPayout409] = useState<Payout409Info | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
 
   function handle(e: unknown, target: "list" | "form") {
     if (e instanceof ApiError && e.status === 401) {
       onUnauthorized();
+      return;
+    }
+    const p409 = classifyPayout409Error(e);
+    if (p409) {
+      setPayout409(p409);
       return;
     }
     if (target === "form") setFormError(privateConfigErrorMessage(e));
@@ -98,6 +107,7 @@ export function EndpointsPanel({ endpoints, onChanged, onUnauthorized }: Props) 
           </Link>
         </div>
       </div>
+      <PayoutRequiredBanner info={payout409} onJumpToPayout={onJumpToPayout} />
       <ErrorBanner message={error} />
       {endpoints.length === 0 ? (
         <div className="card p-8 text-center text-sm text-zinc-400">

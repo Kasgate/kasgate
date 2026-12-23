@@ -1,27 +1,52 @@
 "use client";
 
-import { ArrowRight, CheckCircle2, LogIn } from "lucide-react";
+import { ArrowRight, CheckCircle2, Fingerprint, LogIn, Mail, Wallet } from "lucide-react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { ADDRESS_PREFIX, GATEWAY_PUBLIC_URL, NETWORK_LABEL } from "@/lib/config";
-import { ApiError, apiFetch } from "@/lib/api-client";
+import { ApiError, apiFetch, errorMessage } from "@/lib/api-client";
 import { privateConfigErrorMessage } from "@/lib/private-402";
 import { curlCreateEndpoint, curlDiscover, curlPaid, curlRegisterMerchant, pythonSnippet } from "@/lib/snippets";
-import type { EndpointCreate, EndpointRead, MerchantCreate, MerchantKeyIssued, MerchantRead } from "@/lib/types";
+import type {
+  EmailOtpRequestResponse,
+  EmailOtpVerifyResponse,
+  EndpointCreate,
+  EndpointRead,
+  MerchantCreate,
+  MerchantKeyIssued,
+  MerchantRead,
+  PasskeyOptionsResponse,
+  SessionStarted,
+} from "@/lib/types";
 import { checkDisplayName, checkKaspaAddress, checkOptionalContact } from "@/lib/validation";
 import { formatEndpointPrice } from "@/lib/format";
+import {
+  classifyPayout409Error,
+  formatPayoutHeaderSummary,
+  stashOneTimeApiKey,
+  type Payout409Info,
+} from "@/lib/walletless";
+import {
+  isWebAuthnSupported,
+  serializeAuthenticationCredential,
+  toRequestOptions,
+  type RequestOptionsJson,
+} from "@/lib/webauthn";
 import { CodeBlock } from "./code-block";
 import { KasGateMark } from "./kasgate-mark";
 import { ApiKeyReveal } from "./api-key-reveal";
 import { CopyButton } from "./copy-button";
 import { EndpointForm } from "./endpoint-form";
-import { Field } from "./ui";
+import { PayoutRequiredBanner } from "./payout-required-banner";
+import { ErrorBanner, Field } from "./ui";
 import { WalletProofPanel, type WalletProof } from "./wallet-proof";
 
 type Step = 1 | 2 | 3;
+type AccountMethod = "email" | "passkey" | "wallet";
 
 const STEPS: readonly { n: Step; title: string }[] = [
-  { n: 1, title: "Payout wallet" },
+  { n: 1, title: "Create account" },
   { n: 2, title: "Your API" },
   { n: 3, title: "Go live" },
 ];
@@ -37,10 +62,10 @@ export function OnboardingWizard({ initialMerchant }: { initialMerchant: Merchan
       <div className="mb-8 flex items-start gap-3" data-product-brand="">
         <KasGateMark className="mt-0.5 h-9 w-auto flex-none" />
         <div className="min-w-0">
-        <h1 className="text-2xl font-semibold text-zinc-100">Monetize your API in 60 seconds</h1>
-        <p className="mt-1 text-sm text-zinc-400">
-          No code changes. Three steps on Kaspa {NETWORK_LABEL}: connect a payout address, point us at your API, share the live proxy URL.
-        </p>
+          <h1 className="text-2xl font-semibold text-zinc-100">Get started with KasGate in 60 seconds</h1>
+          <p className="mt-1 text-sm text-zinc-400">
+            Start a store with email and USDC/USDT payouts (no Kaspa wallet required on day 1), or link a Kaspa wallet on {NETWORK_LABEL} to monetize an API.
+          </p>
         </div>
       </div>
 
@@ -49,8 +74,14 @@ export function OnboardingWizard({ initialMerchant }: { initialMerchant: Merchan
           const done = s.n < step;
           const active = s.n === step;
           return (
-            <li key={s.n} className={`rounded-lg border px-3 py-2 text-sm ${active ? "border-kas-500/60 bg-kas-500/10 text-kas-200" : done ? "border-zinc-800 bg-zinc-900/60 text-zinc-300" : "border-zinc-800 text-zinc-600"}`} aria-current={active ? "step" : undefined}>
-              <span className="mr-2 inline-flex items-center font-mono text-xs">{done ? <CheckCircle2 className="h-4 w-4 text-kas-400" aria-hidden /> : s.n}</span>
+            <li
+              key={s.n}
+              className={`rounded-lg border px-3 py-2 text-sm ${active ? "border-kas-500/60 bg-kas-500/10 text-kas-200" : done ? "border-zinc-800 bg-zinc-900/60 text-zinc-300" : "border-zinc-800 text-zinc-600"}`}
+              aria-current={active ? "step" : undefined}
+            >
+              <span className="mr-2 inline-flex items-center font-mono text-xs">
+                {done ? <CheckCircle2 className="h-4 w-4 text-kas-400" aria-hidden /> : s.n}
+              </span>
               {s.title}
             </li>
           );
@@ -85,7 +116,15 @@ export function OnboardingWizard({ initialMerchant }: { initialMerchant: Merchan
           }}
         />
       ) : null}
-      {step === 3 && endpoint ? <LiveStep endpoint={endpoint} onAnother={() => { setEndpoint(null); setStep(2); }} /> : null}
+      {step === 3 && endpoint ? (
+        <LiveStep
+          endpoint={endpoint}
+          onAnother={() => {
+            setEndpoint(null);
+            setStep(2);
+          }}
+        />
+      ) : null}
 
       <section className="mt-12">
         <h2 className="mb-3 text-sm font-medium uppercase tracking-wide text-zinc-500">Prefer the API? Same thing in curl</h2>
@@ -99,6 +138,24 @@ export function OnboardingWizard({ initialMerchant }: { initialMerchant: Merchan
 }
 
 function MerchantStep({ onDone }: { onDone: (created: MerchantKeyIssued) => void }) {
+  const router = useRouter();
+  const [accountMethod, setAccountMethod] = useState<AccountMethod>("email");
+
+  // Email OTP state
+  const [email, setEmail] = useState("");
+  const [storeName, setStoreName] = useState("");
+  const [otpStep, setOtpStep] = useState<"request" | "verify">("request");
+  const [otpCode, setOtpCode] = useState("");
+  const [emailBusy, setEmailBusy] = useState(false);
+  const [emailError, setEmailError] = useState<string | null>(null);
+  const [emailNotice, setEmailNotice] = useState<string | null>(null);
+
+  // Passkey state
+  const [passkeyBusy, setPasskeyBusy] = useState(false);
+  const [passkeyError, setPasskeyError] = useState<string | null>(null);
+  const webAuthnReady = isWebAuthnSupported();
+
+  // Wallet registration state
   const [address, setAddress] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [contact, setContact] = useState("");
@@ -116,9 +173,91 @@ function MerchantStep({ onDone }: { onDone: (created: MerchantKeyIssued) => void
     return null;
   }
 
+  async function requestEmailOtp(e: React.FormEvent) {
+    e.preventDefault();
+    if (!email.trim()) {
+      setEmailError("Enter your email address.");
+      return;
+    }
+    setEmailBusy(true);
+    setEmailError(null);
+    setEmailNotice(null);
+    try {
+      const res = await apiFetch<EmailOtpRequestResponse>("/api/auth/email/request", {
+        method: "POST",
+        body: {
+          email: email.trim(),
+          ...(storeName.trim() ? { display_name: storeName.trim() } : {}),
+        },
+      });
+      setOtpStep("verify");
+      setEmailNotice(res.message || "If that email can be used, a 6-digit code has been sent.");
+    } catch (err) {
+      setEmailError(errorMessage(err));
+    } finally {
+      setEmailBusy(false);
+    }
+  }
+
+  async function verifyEmailOtp(e: React.FormEvent) {
+    e.preventDefault();
+    if (!/^[0-9]{6}$/.test(otpCode.trim())) {
+      setEmailError("Enter the 6-digit code from your email.");
+      return;
+    }
+    setEmailBusy(true);
+    setEmailError(null);
+    try {
+      const res = await apiFetch<EmailOtpVerifyResponse>("/api/auth/email/verify", {
+        method: "POST",
+        body: {
+          email: email.trim(),
+          code: otpCode.trim(),
+          ...(storeName.trim() ? { display_name: storeName.trim() } : {}),
+        },
+      });
+      if (res.is_new && res.api_key) {
+        stashOneTimeApiKey(res.api_key);
+      }
+      router.replace("/dashboard#dash-payout");
+      router.refresh();
+    } catch (err) {
+      setEmailError(errorMessage(err));
+    } finally {
+      setEmailBusy(false);
+    }
+  }
+
+  async function signInPasskey() {
+    if (!webAuthnReady) {
+      setPasskeyError("Passkeys are not supported in this browser. Use Email or Kaspa Wallet instead.");
+      return;
+    }
+    setPasskeyBusy(true);
+    setPasskeyError(null);
+    try {
+      const opts = await apiFetch<PasskeyOptionsResponse>("/api/auth/passkey/login/options", {
+        method: "POST",
+        body: {},
+      });
+      const cred = await navigator.credentials.get({
+        publicKey: toRequestOptions(opts.options as unknown as RequestOptionsJson),
+      });
+      if (!(cred instanceof PublicKeyCredential)) throw new Error("Passkey sign-in was cancelled.");
+      await apiFetch<SessionStarted>("/api/auth/passkey/login/verify", {
+        method: "POST",
+        body: { challenge_id: opts.challenge_id, credential: serializeAuthenticationCredential(cred) },
+      });
+      router.replace("/dashboard");
+      router.refresh();
+    } catch (err) {
+      setPasskeyError(errorMessage(err));
+    } finally {
+      setPasskeyBusy(false);
+    }
+  }
+
   async function register(proof: WalletProof): Promise<void> {
-    // proof.kaspa_address is the checked, lower-cased address the wallet signed for (it may have been auto-filled from
-    // KasWare in this same click, so it must not be read from this closure's stale form state).
     if (!nameCheck.ok || !contactCheck.ok) throw new Error("Fix the highlighted fields first");
     const body: MerchantCreate = { ...proof, display_name: nameCheck.value };
     if (contactCheck.value.email) body.email = contactCheck.value.email;
@@ -127,57 +266,212 @@ function MerchantStep({ onDone }: { onDone: (created: MerchantKeyIssued) => void
       const created = await apiFetch<MerchantKeyIssued>("/api/merchants", { method: "POST", body });
       onDone(created);
     } catch (e) {
-      if (e instanceof ApiError && e.status === 409) throw new Error("That address or email is already registered. Sign in with your wallet instead.");
+      if (e instanceof ApiError && e.status === 409) {
+        throw new Error("That address or email is already registered. Sign in instead.");
+      }
       throw e;
     }
   }
 
   return (
     <div className="card space-y-5 p-6">
-      <h2 className="text-lg font-medium text-zinc-100">Step 1 · Prove your payout wallet</h2>
-      <Field
-        label="Kaspa payout address"
-        htmlFor="kaspa-address"
-        error={touched && address.trim() !== "" && !addressCheck.ok ? addressCheck.error : null}
-        hint={`Must start with "${ADDRESS_PREFIX}" on ${NETWORK_LABEL}. Payments land here directly on-chain; you will sign a message to prove you own it.`}
-      >
-        <input id="kaspa-address" className="input font-mono" value={address} onChange={(e) => setAddress(e.target.value)} placeholder={`${ADDRESS_PREFIX}q…`} autoComplete="off" spellCheck={false} />
-      </Field>
-      <div className="grid gap-5 sm:grid-cols-2">
-        <Field label="Display name" htmlFor="display-name" error={touched && !nameCheck.ok ? nameCheck.error : null} hint="Shown next to your endpoints in the directory">
-          <input id="display-name" className="input" value={displayName} onChange={(e) => setDisplayName(e.target.value)} placeholder="Acme Data" maxLength={120} autoComplete="organization" />
-        </Field>
-        <Field
-          label="Email or X handle (optional)"
-          htmlFor="contact"
-          error={touched && !contactCheck.ok ? contactCheck.error : null}
-          hint="Want white-glove setup or a featured spot in /directory? Leave your email or @handle so we can reach you."
-        >
-          <input
-            id="contact"
-            type="text"
-            className="input"
-            value={contact}
-            onChange={(e) => setContact(e.target.value)}
-            placeholder="you@example.com or @builderhandle"
-            autoComplete="email"
-            spellCheck={false}
-          />
-        </Field>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="text-lg font-medium text-zinc-100">Step 1 · Create or sign in to your account</h2>
       </div>
-      <p className="rounded-lg border border-zinc-800 bg-zinc-950 p-3 text-xs text-zinc-500">
-        Registration signs a one-time message that authorises nothing but ownership of the address. You will then receive an automation API key, shown once. Your browser session is a wallet session token kept in a secure httpOnly cookie; the API key is never stored in the browser.
-      </p>
-      <WalletProofPanel
-        purpose="register"
-        address={address}
-        onAddressChange={setAddress}
-        showAddressField={false}
-        precheck={precheck}
-        onProof={register}
-        kaswareLabel="Register with KasWare"
-        manualSubmitLabel="Verify & register"
-      />
+
+      <div className="grid grid-cols-3 gap-2" role="tablist" aria-label="Onboarding method">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={accountMethod === "email"}
+          onClick={() => setAccountMethod("email")}
+          className={
+            accountMethod === "email"
+              ? "flex items-center justify-center gap-1.5 rounded-lg border border-[#72b9a8]/60 bg-[#72b9a8]/15 px-3 py-2 text-xs font-semibold text-kas-100"
+              : "flex items-center justify-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs font-medium text-zinc-400 hover:border-zinc-700 hover:text-zinc-200"
+          }
+        >
+          <Mail className="h-3.5 w-3.5 flex-none" aria-hidden />
+          <span>Email (Store)</span>
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={accountMethod === "passkey"}
+          onClick={() => setAccountMethod("passkey")}
+          className={
+            accountMethod === "passkey"
+              ? "flex items-center justify-center gap-1.5 rounded-lg border border-[#72b9a8]/60 bg-[#72b9a8]/15 px-3 py-2 text-xs font-semibold text-kas-100"
+              : "flex items-center justify-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs font-medium text-zinc-400 hover:border-zinc-700 hover:text-zinc-200"
+          }
+        >
+          <Fingerprint className="h-3.5 w-3.5 flex-none" aria-hidden />
+          <span>Passkey</span>
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={accountMethod === "wallet"}
+          onClick={() => setAccountMethod("wallet")}
+          className={
+            accountMethod === "wallet"
+              ? "flex items-center justify-center gap-1.5 rounded-lg border border-[#72b9a8]/60 bg-[#72b9a8]/15 px-3 py-2 text-xs font-semibold text-kas-100"
+              : "flex items-center justify-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs font-medium text-zinc-400 hover:border-zinc-700 hover:text-zinc-200"
+          }
+        >
+          <Wallet className="h-3.5 w-3.5 flex-none" aria-hidden />
+          <span>Kaspa Wallet</span>
+        </button>
+      </div>
+
+      {accountMethod === "email" ? (
+        <div className="space-y-4">
+          <p className="text-sm text-zinc-400">
+            Best for retail stores, cafes, and online shops. Start with email and configure USDC, USDT, or KAS payouts inside your dashboard.
+          </p>
+          <ErrorBanner message={emailError} />
+          {emailNotice ? (
+            <p className="rounded-lg border border-kas-500/35 bg-kas-500/10 px-3 py-2 text-xs text-kas-200">{emailNotice}</p>
+          ) : null}
+          {otpStep === "request" ? (
+            <form className="space-y-4" onSubmit={(e) => void requestEmailOtp(e)}>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field label="Store email" htmlFor="onboard-email">
+                  <input
+                    id="onboard-email"
+                    type="email"
+                    required
+                    className="input"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="owner@yourstore.com"
+                    autoComplete="email"
+                  />
+                </Field>
+                <Field label="Store name (optional)" htmlFor="onboard-store-name">
+                  <input
+                    id="onboard-store-name"
+                    type="text"
+                    className="input"
+                    maxLength={120}
+                    value={storeName}
+                    onChange={(e) => setStoreName(e.target.value)}
+                    placeholder="Sunrise Coffee Roasters"
+                    autoComplete="organization"
+                  />
+                </Field>
+              </div>
+              <button type="submit" className="btn-primary" disabled={emailBusy}>
+                <Mail className="h-4 w-4" aria-hidden />
+                {emailBusy ? "Sending code..." : "Send 6-digit code"}
+              </button>
+            </form>
+          ) : (
+            <form className="space-y-4" onSubmit={(e) => void verifyEmailOtp(e)}>
+              <Field label="6-digit verification code" htmlFor="onboard-otp-code">
+                <input
+                  id="onboard-otp-code"
+                  className="input font-mono tracking-widest"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  maxLength={6}
+                  value={otpCode}
+                  onChange={(e) => setOtpCode(e.target.value.replace(/[^0-9]/g, "").slice(0, 6))}
+                  placeholder="123456"
+                />
+              </Field>
+              <div className="flex flex-wrap items-center gap-3">
+                <button type="submit" className="btn-primary" disabled={emailBusy}>
+                  {emailBusy ? "Creating store..." : "Verify & open dashboard"}
+                </button>
+                <button type="button" className="btn-ghost text-xs" onClick={() => setOtpStep("request")}>
+                  Change email
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
+      ) : null}
+
+      {accountMethod === "passkey" ? (
+        <div className="space-y-4">
+          <p className="text-sm text-zinc-400">
+            Already registered a Passkey on this device? Jump straight into your merchant dashboard with one tap.
+          </p>
+          <ErrorBanner message={passkeyError} />
+          <button type="button" className="btn-primary" onClick={() => void signInPasskey()} disabled={passkeyBusy || !webAuthnReady}>
+            <Fingerprint className="h-4 w-4" aria-hidden />
+            {passkeyBusy ? "Waiting for Passkey..." : "Sign in with Passkey"}
+          </button>
+        </div>
+      ) : null}
+
+      {accountMethod === "wallet" ? (
+        <div className="space-y-5">
+          <Field
+            label="Kaspa payout address"
+            htmlFor="kaspa-address"
+            error={touched && address.trim() !== "" && !addressCheck.ok ? addressCheck.error : null}
+            hint={`Must start with "${ADDRESS_PREFIX}" on ${NETWORK_LABEL}. Payments land here directly on-chain; you will sign a message to prove you own it.`}
+          >
+            <input
+              id="kaspa-address"
+              className="input font-mono"
+              value={address}
+              onChange={(e) => setAddress(e.target.value)}
+              placeholder={`${ADDRESS_PREFIX}q...`}
+              autoComplete="off"
+              spellCheck={false}
+            />
+          </Field>
+          <div className="grid gap-5 sm:grid-cols-2">
+            <Field label="Display name" htmlFor="display-name" error={touched && !nameCheck.ok ? nameCheck.error : null} hint="Shown next to your endpoints in the directory">
+              <input
+                id="display-name"
+                className="input"
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+                placeholder="Acme Data"
+                maxLength={120}
+                autoComplete="organization"
+              />
+            </Field>
+            <Field
+              label="Email or X handle (optional)"
+              htmlFor="contact"
+              error={touched && !contactCheck.ok ? contactCheck.error : null}
+              hint="Want white-glove setup or a featured spot in /directory? Leave your email or @handle so we can reach you."
+            >
+              <input
+                id="contact"
+                type="text"
+                className="input"
+                value={contact}
+                onChange={(e) => setContact(e.target.value)}
+                placeholder="you@example.com or @builderhandle"
+                autoComplete="email"
+                spellCheck={false}
+              />
+            </Field>
+          </div>
+          <p className="rounded-lg border border-zinc-800 bg-zinc-950 p-3 text-xs text-zinc-500">
+            Registration signs a one-time message that authorises nothing but ownership of the address. You will then receive an automation API key, shown once. Your browser session is a session token kept in a secure httpOnly cookie; the API key is never stored in the browser.
+          </p>
+          <WalletProofPanel
+            purpose="register"
+            address={address}
+            onAddressChange={setAddress}
+            showAddressField={false}
+            precheck={precheck}
+            onProof={register}
+            kaswareLabel="Register with KasWare"
+            manualSubmitLabel="Verify & register"
+          />
+        </div>
+      ) : null}
+
       <div>
         <Link href="/login" className="btn-ghost">
           <LogIn className="h-4 w-4" aria-hidden />
@@ -191,27 +485,47 @@ function MerchantStep({ onDone }: { onDone: (created: MerchantKeyIssued) => void
 function EndpointStep({ merchant, onDone }: { merchant: MerchantRead; onDone: (endpoint: EndpointRead) => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [payout409, setPayout409] = useState<Payout409Info | null>(null);
+
+  const payoutSummary = formatPayoutHeaderSummary(merchant);
 
   async function create(payload: EndpointCreate) {
     setBusy(true);
     setError(null);
+    setPayout409(null);
     try {
       const endpoint = await apiFetch<EndpointRead>("/api/endpoints", { method: "POST", body: payload });
       onDone(endpoint);
     } catch (e) {
-      if (e instanceof ApiError && e.status === 401) setError("Your session expired. Sign in again with your wallet.");
-      else setError(privateConfigErrorMessage(e));
+      const p409 = classifyPayout409Error(e);
+      if (p409) {
+        setPayout409(p409);
+      } else if (e instanceof ApiError && e.status === 401) {
+        setError("Your session expired. Sign in again.");
+      } else {
+        setError(privateConfigErrorMessage(e));
+      }
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <div className="card p-6">
-      <h2 className="text-lg font-medium text-zinc-100">Step 2 · Register your API</h2>
-      <p className="mb-5 mt-1 text-sm text-zinc-400">
-        Signed in as <span className="text-zinc-200">{merchant.display_name}</span> · payouts to <span className="font-mono text-xs text-zinc-300">{merchant.kaspa_address.slice(0, 18)}…</span>
-      </p>
+    <div className="card space-y-4 p-6">
+      <div>
+        <h2 className="text-lg font-medium text-zinc-100">Step 2 · Register your API</h2>
+        <p className="mt-1 text-sm text-zinc-400">
+          Signed in as <span className="text-zinc-200">{merchant.display_name}</span> ·{" "}
+          {payoutSummary ? (
+            <span className="font-mono text-xs text-zinc-300">{payoutSummary}</span>
+          ) : (
+            <Link href="/dashboard#dash-payout" className="text-amber-300 hover:underline">
+              Payout not set (configure in dashboard)
+            </Link>
+          )}
+        </p>
+      </div>
+      <PayoutRequiredBanner info={payout409} />
       <EndpointForm mode="create" busy={busy} error={error} onSubmit={create} />
     </div>
   );
@@ -232,7 +546,9 @@ function LiveStep({ endpoint, onAnother }: { endpoint: EndpointRead; onAnother: 
         <div className="mt-5">
           <span className="label">Live proxy URL</span>
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-            <code className="flex-1 overflow-x-auto rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2.5 font-mono text-sm text-kas-300">{endpoint.proxy_url}</code>
+            <code className="flex-1 overflow-x-auto rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2.5 font-mono text-sm text-kas-300">
+              {endpoint.proxy_url}
+            </code>
             <CopyButton value={endpoint.proxy_url} label="Copy URL" />
           </div>
         </div>

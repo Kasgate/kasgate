@@ -2,6 +2,7 @@ import "server-only";
 import { NextResponse } from "next/server";
 import { KASPA_UNAVAILABLE_MESSAGE } from "../errors";
 import type { ApiErrorBody } from "../types";
+import { isSameOriginMutation } from "./csrf";
 import type { GatewayResult } from "./gateway";
 import { readSessionToken } from "./session";
 
@@ -18,6 +19,10 @@ export function jsonOk<T>(data: T, status = 200): NextResponse {
 
 /** Maps a gateway failure onto this app's error body, hiding gateway-internal 5xx details. */
 export function fromGatewayFailure(result: Extract<GatewayResult<unknown>, { ok: false }>): NextResponse<ApiErrorBody> {
+  // Email delivery outages are not Kaspa node outages: keep the gateway's own message and code.
+  if (result.status === 503 && result.code === "email_delivery_unavailable") {
+    return jsonError(result.message, 503, "email_delivery_unavailable");
+  }
   if (result.code === "rpc_unavailable" || result.status === 503) {
     return jsonError(KASPA_UNAVAILABLE_MESSAGE, 503, "rpc_unavailable");
   }
@@ -30,17 +35,19 @@ export function fromGatewayFailure(result: Extract<GatewayResult<unknown>, { ok:
   return jsonError(result.message, status, result.code);
 }
 
-/** Rejects cross-origin state-changing browser requests (defence in depth on top of SameSite=Lax). */
-export function checkSameOrigin(request: Request): NextResponse<ApiErrorBody> | null {
-  const origin = request.headers.get("origin");
-  if (!origin) return null;
-  const host = request.headers.get("x-forwarded-host") ?? request.headers.get("host");
-  try {
-    if (host && new URL(origin).host === host) return null;
-  } catch {
-    /* malformed origin is rejected below */
-  }
-  return jsonError("Cross-origin request rejected", 403);
+/**
+ * Rejects cross-origin state-changing browser requests (defence in depth on top of SameSite=Lax).
+ * Routes under /api/auth/*, /api/merchants*, /api/merchant*, and /api/payout* automatically enforce strict
+ * Origin or Referer presence.
+ */
+export function checkSameOrigin(request: Request, strict?: boolean): NextResponse<ApiErrorBody> | null {
+  if (isSameOriginMutation(request, { strict, siteUrl: process.env.NEXT_PUBLIC_SITE_URL })) return null;
+  return jsonError("Cross-origin request rejected", 403, "csrf_rejected");
+}
+
+/** Enforces strict same-origin Origin or Referer presence on mutating requests. */
+export function requireStrictSameOrigin(request: Request): NextResponse<ApiErrorBody> | null {
+  return checkSameOrigin(request, true);
 }
 
 export type AuthContext = { token: string };

@@ -10,7 +10,9 @@ import {
   type PaymentLinkAmountMode,
   type PaymentLinkSettlementAsset,
 } from "@/lib/pay-links";
+import { classifyPayout409Error, type Payout409Info } from "@/lib/walletless";
 import { CopyButton } from "./copy-button";
+import { PayoutRequiredBanner } from "./payout-required-banner";
 import { ErrorBanner, Spinner } from "./ui";
 
 async function linksFetch<T>(url: string, init?: { method?: string; body?: unknown }): Promise<T> {
@@ -39,8 +41,13 @@ async function linksFetch<T>(url: string, init?: { method?: string; body?: unkno
       parsed && typeof parsed === "object" && "error" in parsed && typeof (parsed as { error?: unknown }).error === "string"
         ? (parsed as { error: string }).error
         : "Request failed (HTTP " + res.status + ").";
-    const err = new Error(msg) as Error & { status?: number };
+    const code =
+      parsed && typeof parsed === "object" && "code" in parsed && typeof (parsed as { code?: unknown }).code === "string"
+        ? (parsed as { code: string }).code
+        : undefined;
+    const err = new Error(msg) as Error & { status?: number; code?: string };
     err.status = res.status;
+    err.code = code;
     throw err;
   }
   return parsed as T;
@@ -63,10 +70,11 @@ function statusBadgeClass(status: string): string {
   return "border-zinc-700 bg-zinc-900 text-zinc-400";
 }
 
-export function PaymentLinksPanel({ reloadKey, onUnauthorized }: { reloadKey: number; onUnauthorized: () => void }) {
+export function PaymentLinksPanel({ reloadKey, onUnauthorized, onJumpToPayout }: { reloadKey: number; onUnauthorized: () => void; onJumpToPayout?: () => void }) {
   const [links, setLinks] = useState<MerchantPaymentLink[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [payout409, setPayout409] = useState<Payout409Info | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const [showCreate, setShowCreate] = useState(false);
@@ -134,6 +142,7 @@ export function PaymentLinksPanel({ reloadKey, onUnauthorized }: { reloadKey: nu
     }
 
     setCreating(true);
+    setPayout409(null);
     try {
       const created = await linksFetch<MerchantPaymentLink>("/api/pay/links", { method: "POST", body: payload });
       setLinks((prev) => [created, ...prev]);
@@ -149,7 +158,9 @@ export function PaymentLinksPanel({ reloadKey, onUnauthorized }: { reloadKey: nu
         onUnauthorized();
         return;
       }
-      setFormError(e instanceof Error ? e.message : "Payment link could not be created.");
+      const p409 = classifyPayout409Error(e);
+      if (p409) setPayout409(p409);
+      else setFormError(e instanceof Error ? e.message : "Payment link could not be created.");
     } finally {
       setCreating(false);
     }
@@ -159,6 +170,7 @@ export function PaymentLinksPanel({ reloadKey, onUnauthorized }: { reloadKey: nu
     const nextActive = link.status !== "active";
     setBusyId(link.id);
     setError(null);
+    setPayout409(null);
     try {
       const updated = await linksFetch<MerchantPaymentLink>("/api/pay/links/" + encodeURIComponent(link.id), {
         method: "PATCH",
@@ -176,7 +188,9 @@ export function PaymentLinksPanel({ reloadKey, onUnauthorized }: { reloadKey: nu
         onUnauthorized();
         return;
       }
-      setError(e instanceof Error ? e.message : "Could not update payment link status.");
+      const p409 = classifyPayout409Error(e);
+      if (p409) setPayout409(p409);
+      else setError(e instanceof Error ? e.message : "Could not update payment link status.");
     } finally {
       setBusyId(null);
     }
@@ -391,6 +405,7 @@ export function PaymentLinksPanel({ reloadKey, onUnauthorized }: { reloadKey: nu
         </form>
       ) : null}
 
+      <PayoutRequiredBanner info={payout409} onJumpToPayout={onJumpToPayout} />
       <ErrorBanner message={error} />
 
       {loading ? (

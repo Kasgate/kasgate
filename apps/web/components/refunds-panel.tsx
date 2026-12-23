@@ -230,6 +230,11 @@ function RefundRow({ refund, merchant, now, onUpdated, onUnauthorized }: { refun
     setError(null);
     setNotice(null);
     let claimRefused = false;
+    if (!merchant.kaspa_address) {
+      setError("Link a Kaspa payout address in Payout Setup before sending on-chain KAS refunds.");
+      setBusy(null);
+      return;
+    }
     const outcome = await sendRefundPayout(
       refund,
       merchant.kaspa_address,

@@ -27,7 +27,11 @@ import {
   resolveDashboardTabForHash,
   type DashboardTab,
 } from "@/lib/dashboard-ux";
-import { shortAddress } from "@/lib/format";
+import {
+  consumeOneTimeApiKey,
+  formatPayoutHeaderSummary,
+  isMerchantPayoutConfigured,
+} from "@/lib/walletless";
 import type { MerchantPaymentLink } from "@/lib/pay-links";
 import { ORDERS_MAX_LIMIT, type PayOrder, type PayOrdersPage } from "@/lib/pay-ops";
 import { defaultRange, type DateRange } from "@/lib/range";
@@ -40,7 +44,9 @@ import { CopyButton } from "./copy-button";
 import { EndpointsPanel } from "./endpoints-panel";
 import { KasGateMark } from "./kasgate-mark";
 import { OfframpHooksPanel } from "./offramp-hooks-panel";
+import { PasskeysPanel } from "./passkeys-panel";
 import { PayOpsPanel } from "./pay-ops-panel";
+import { PayoutSetupPanel } from "./payout-setup-panel";
 import { ShopifyLogo, WooCommerceLogo } from "./pay-surfaces";
 import { PaymentLinksPanel } from "./payment-links-panel";
 import { PosPinsPanel } from "./pos-pins-panel";
@@ -60,6 +66,7 @@ const STORE_SECTIONS: readonly (readonly [string, string])[] = [
   ["store-plugins", "WooCommerce & Shopify"],
   ["pay-ops", "Orders & Receipts"],
   ["payout", "Payout settings"],
+  ["security", "Security & Passkeys"],
   ["overview", "Analytics & tax"],
   ["refunds", "Refunds & credit"],
 ];
@@ -251,6 +258,11 @@ export function DashboardClient({ sellKasEnabled = false }: { sellKasEnabled?: b
   }, [toLogin, range.from, range.to]);
 
   useEffect(() => {
+    const stashed = consumeOneTimeApiKey();
+    if (stashed) setNewKey(stashed);
+  }, []);
+
+  useEffect(() => {
     void load();
   }, [load, reloadKey]);
 
@@ -263,12 +275,13 @@ export function DashboardClient({ sellKasEnabled = false }: { sellKasEnabled?: b
     () =>
       deriveOnboardingChecklist({
         kaspaAddress: merchant?.kaspa_address,
+        payoutConfigured: isMerchantPayoutConfigured(merchant),
         payLinks,
         posPins,
         confirmedPaymentCount: (confirmedPayTotals?.confirmedOrders ?? 0) + (analyticsSummary?.total_calls ?? 0),
         isTestnet: IS_TESTNET,
       }),
-    [merchant?.kaspa_address, payLinks, posPins, confirmedPayTotals, analyticsSummary?.total_calls],
+    [merchant, payLinks, posPins, confirmedPayTotals, analyticsSummary?.total_calls],
   );
 
   function jumpToSection(hash: string) {
@@ -326,7 +339,19 @@ export function DashboardClient({ sellKasEnabled = false }: { sellKasEnabled?: b
           <KasGateMark className="h-9 w-auto flex-none" />
           <div className="min-w-0">
             <h1 className="text-2xl font-semibold text-zinc-100">{merchant ? merchant.display_name : "Dashboard"}</h1>
-            {merchant ? <p className="font-mono text-xs text-zinc-500">payouts → {shortAddress(merchant.kaspa_address)}</p> : null}
+            {merchant ? (
+              formatPayoutHeaderSummary(merchant) ? (
+                <p className="font-mono text-xs text-zinc-500">{formatPayoutHeaderSummary(merchant)}</p>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => jumpToSection("#dash-payout")}
+                  className="text-left font-mono text-xs text-amber-300 hover:underline"
+                >
+                  Payout not set (configure now)
+                </button>
+              )
+            ) : null}
           </div>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -526,7 +551,7 @@ export function DashboardClient({ sellKasEnabled = false }: { sellKasEnabled?: b
                   </section>
 
                   <div id="dash-pay" className="min-w-0 scroll-mt-64 space-y-8 sm:scroll-mt-40 lg:scroll-mt-24" data-dashboard-section="pay">
-                    <PaymentLinksPanel reloadKey={reloadKey} onUnauthorized={toLogin} />
+                    <PaymentLinksPanel reloadKey={reloadKey} onUnauthorized={toLogin} onJumpToPayout={() => jumpToSection("#dash-payout")} />
                     <PosPinsPanel merchantId={merchant.id} reloadKey={reloadKey} onUnauthorized={toLogin} />
                   </div>
 
@@ -557,9 +582,32 @@ export function DashboardClient({ sellKasEnabled = false }: { sellKasEnabled?: b
                     <PayOpsPanel reloadKey={reloadKey} onUnauthorized={toLogin} />
                   </div>
 
-                  <div id="dash-payout" className="min-w-0 scroll-mt-32 space-y-8 lg:scroll-mt-24" data-dashboard-section="payout">
+                  <div id="dash-payout" className="min-w-0 scroll-mt-72 space-y-8 sm:scroll-mt-44 lg:scroll-mt-24" data-dashboard-section="payout">
+                    <PayoutSetupPanel
+                      merchant={merchant}
+                      onUnauthorized={toLogin}
+                      onUpdated={(summary) => {
+                        setMerchant((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                kaspa_address: summary.kaspa_address,
+                                email: summary.email,
+                                email_verified_at: summary.email_verified_at,
+                                has_passkey: summary.has_passkey,
+                                payout_configured: summary.payout_configured,
+                                payout_profile: summary.payout_profile,
+                              }
+                            : prev,
+                        );
+                      }}
+                    />
                     <StablecoinSettlementPanel onUnauthorized={toLogin} />
                     <OfframpHooksPanel reloadKey={reloadKey} onUnauthorized={toLogin} sellKasEnabled={sellKasEnabled} />
+                  </div>
+
+                  <div id="dash-security" className="min-w-0 scroll-mt-72 space-y-8 sm:scroll-mt-44 lg:scroll-mt-24" data-dashboard-section="security">
+                    <PasskeysPanel reloadKey={reloadKey} onChanged={() => setReloadKey((k) => k + 1)} onUnauthorized={toLogin} />
                   </div>
 
                   <div id="dash-overview" className="min-w-0 scroll-mt-32 space-y-8 lg:scroll-mt-24" data-dashboard-section="overview">
@@ -624,7 +672,7 @@ export function DashboardClient({ sellKasEnabled = false }: { sellKasEnabled?: b
                   </section>
 
                   <div id="dash-endpoints" className="min-w-0 scroll-mt-52 space-y-8 sm:scroll-mt-40 lg:scroll-mt-24" data-dashboard-section="endpoints">
-                    <EndpointsPanel endpoints={endpoints} onChanged={() => setReloadKey((k) => k + 1)} onUnauthorized={toLogin} />
+                    <EndpointsPanel endpoints={endpoints} onChanged={() => setReloadKey((k) => k + 1)} onUnauthorized={toLogin} onJumpToPayout={() => jumpToSection("#dash-payout")} />
                   </div>
                   <div id="dash-settlements" className="min-w-0 scroll-mt-52 space-y-8 sm:scroll-mt-40 lg:scroll-mt-24" data-dashboard-section="settlements">
                     <SettlementsPanel endpoints={endpoints} reloadKey={reloadKey} />
