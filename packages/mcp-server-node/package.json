@@ -1,0 +1,51 @@
+{
+  "name": "@kasgate/mcp-server",
+  "version": "0.1.0",
+  "description": "One-command MCP server and fail-closed Kaspa Agent Wallet for KasGate HTTP 402 and MPP endpoints.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "kasgate-mcp": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "build": "tsc -p tsconfig.build.json && node -e \"const fs=require('fs');fs.chmodSync('dist/cli.js',0o755);\"",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kasgate/kasgate.git",
+    "directory": "packages/mcp-server-node"
+  },
+  "homepage": "https://github.com/kasgate/kasgate/tree/main/packages/mcp-server-node",
+  "bugs": {
+    "url": "https://github.com/kasgate/kasgate/issues"
+  },
+  "keywords": [
+    "kaspa",
+    "kasgate",
+    "mcp",
+    "x402",
+    "mpp",
+    "agent-wallet"
+  ],
+  "dependencies": {
+    "@noble/curves": "^2.4.0",
+    "@noble/hashes": "^2.4.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "typescript": "^5.8.3",
+    "vitest": "^3.2.4"
+  }
+}
