@@ -1,6 +1,6 @@
 # KasGate Multi-Wallet Expansion — Architecture & Implementation Spec
 
-- **Status:** Architecture & Implementation Spec
+- **Status:** Web UI & Checkout implemented in `apps/web` (local `kaspa:` QR, fail closed atomic two output view, unified `WalletAdapter` for KasWare, Kastle, KaspaCom, and QR, connector modal, and docs)
 - **Base Commit:** `a2c9d0c55097c4e3b753c883b19aa98d9e8adab8` (`main`)
 - **Author:** KasGate Engineering
 - **Target Execution Tracks:** 3 parallel, non-overlapping PRs (`Core / Wallet Signatures`, `Web UI & Checkout`, `SDK & QA`)

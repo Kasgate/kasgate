@@ -13,7 +13,7 @@ export const metadata: Metadata = pageMetadata({
 });
 
 const GUIDES: { href: string; title: string; body: string }[] = [
-  { href: "/docs/pay", title: "KasGate Pay", body: "Accept payments with Pay Links, In Person POS, the one line HTML embed (auto.js), WooCommerce, and Shopify. Get paid in Direct KAS, USDC, or USDT across supported chains, with automatic on chain confirmation and BIP 340 signed receipts. Merchants can open a store with an email code or a passkey, and buyers get a 25 column tax CSV and a 1 page PDF receipt for every settled order." },
+  { href: "/docs/pay", title: "KasGate Pay", body: "Accept payments with Pay Links, In Person POS, the one line HTML embed (auto.js), WooCommerce, and Shopify. Works with KasWare, Kastle, KaspaCom, and universal kaspa: QR for Kaspium, Tangem, Ledger, OneKey, and Kaspa NG. Get paid in Direct KAS, USDC, or USDT across supported chains, with automatic on chain confirmation and BIP 340 signed receipts." },
   { href: "/docs/woocommerce", title: "KasGate Pay for WooCommerce", body: "Step by step setup for store owners: install the plugin, connect your merchant API key and webhook, choose KAS, USDC, or USDT payouts, and test an order." },
   { href: "/docs/shopify", title: "KasGate Pay for Shopify", body: "Step by step setup for store owners: connect KasGate Pay as an offsite payment method, set up checkout branding, confirm orders through webhooks, and test on a development store." },
   { href: "/quickstart", title: "Quickstart", body: "Sell a paid API, or call one from Python or JavaScript and pay in KAS." },

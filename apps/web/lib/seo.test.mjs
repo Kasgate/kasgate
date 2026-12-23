@@ -621,3 +621,26 @@ test("/sell signed out banner asks visitors to sign in before filling out the li
   assert.ok(!wizard.includes("fill in every step first"));
   assert.ok(!wizard.includes("sign in right before you publish"));
 });
+
+test("multi-wallet docs and /llms.txt list supported wallets cleanly with strict copy hygiene", () => {
+  const wallets = ["KasWare", "Kastle", "KaspaCom", "Kaspium", "Tangem", "Ledger", "OneKey", "Kaspa NG"];
+  const docsPay = readFileSync(join(root, "app/docs/pay/page.tsx"), "utf8");
+  const docsIndex = readFileSync(join(root, "app/docs/page.tsx"), "utf8");
+  for (const w of wallets) {
+    assert.ok(docsPay.includes(w), "/docs/pay missing wallet: " + w);
+    assert.ok(docsIndex.includes(w), "/docs missing wallet: " + w);
+  }
+  for (const isTestnet of [false, true]) {
+    const llms = llmsTxt(isTestnet);
+    for (const w of wallets) {
+      assert.ok(llms.includes(w), "llms.txt missing wallet: " + w);
+    }
+    assert.doesNotMatch(llms, FORBIDDEN);
+  }
+  const sectionStart = docsPay.indexOf('id="supported-wallets"');
+  assert.ok(sectionStart > 0, "supported-wallets section present");
+  const sectionEnd = docsPay.indexOf("How the money moves", sectionStart);
+  const section = docsPay.slice(sectionStart, sectionEnd);
+  assert.doesNotMatch(section, /[\u2014\u2013]/, "no em or en dashes in supported-wallets section");
+  assert.doesNotMatch(section, FORBIDDEN);
+});
