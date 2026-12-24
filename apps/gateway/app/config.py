@@ -204,6 +204,9 @@ class Settings(BaseSettings):
     l1_webhook_poll_batch_size: int = Field(default=50, ge=1, le=500)
     rl_l1_webhook_write_per_minute: int = Field(default=20, ge=1)
     rl_l1_webhook_test_per_minute: int = Field(default=10, ge=1)
+    # Scoped agent budget keys
+    agent_budget_max_active_per_merchant: int = Field(default=25, ge=1, le=500)
+    rl_agent_budget_write_per_minute: int = Field(default=30, ge=1)
     # CONTRACT v2.13 prepaid ledger worker: credit expiry and re-checks of submitted refund payouts.
     ledger_worker_enabled: bool = True
     ledger_poll_interval_seconds: float = Field(default=30.0, gt=0, le=3600)

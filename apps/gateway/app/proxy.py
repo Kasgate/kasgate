@@ -80,6 +80,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from app.agent_budgets import (
+    AgentBudgetRejection,
+    debit_agent_budget_key,
+    refund_agent_budget_debit,
+    resolve_active_agent_key_identity,
+)
 from app.bip340 import verify_schnorr
 from app.channel_gateway import (
     channel_offer_for,
@@ -189,6 +195,7 @@ from app.private_hd import (
 )
 from app.receipts import finalize_settled_response
 from app.schemas import (
+    HEADER_AGENT_BUDGET_KEY,
     HEADER_CHANNEL_VOUCHER,
     HEADER_FAILED_DELIVERY_CREDIT,
     HEADER_K402_PAYMENT,
@@ -2130,6 +2137,7 @@ async def _kasrelay_idempotency_identity(
     signature_header: str | None,
     k402_header: str | None,
     prepaid_header: str | None,
+    agent_key_header: str | None = None,
     trial_header: str | None,
     channel_header: str | None,
     mpp_auth_values: list[str],
@@ -2143,6 +2151,16 @@ async def _kasrelay_idempotency_identity(
     """
     if trial_header is not None:
         return None
+    if agent_key_header is not None:
+        if (
+            signature_header
+            or k402_header is not None
+            or prepaid_header is not None
+            or channel_header is not None
+            or mpp_header is not None
+        ):
+            return None
+        return await resolve_active_agent_key_identity(session, agent_key_header)
     if mpp_header is not None:
         if len(mpp_auth_values) > 1 or signature_header or k402_header is not None or prepaid_header is not None:
             return None
@@ -2381,6 +2399,7 @@ async def _paywalled_proxy(
     signature_header = request.headers.get(HEADER_PAYMENT_SIGNATURE)
     k402_header = request.headers.get(HEADER_K402_PAYMENT)
     prepaid_header = request.headers.get(HEADER_PREPAID_DEBIT)
+    agent_key_header = request.headers.get(HEADER_AGENT_BUDGET_KEY)
     trial_header = request.headers.get(HEADER_TRIAL_CALL)
     channel_header = request.headers.get(HEADER_CHANNEL_VOUCHER)
     # Every Authorization header is inspected, not only the first: a Bearer (or other scheme) header may precede it.
@@ -2392,6 +2411,7 @@ async def _paywalled_proxy(
         not signature_header
         and k402_header is None
         and prepaid_header is None
+        and agent_key_header is None
         and trial_header is None
         and channel_header is None
         and mpp_header is None
@@ -2441,6 +2461,7 @@ async def _paywalled_proxy(
         signature_header
         or k402_header is not None
         or prepaid_header is not None
+        or agent_key_header is not None
         or channel_header is not None
         or mpp_header is not None
     )
@@ -2478,6 +2499,7 @@ async def _paywalled_proxy(
                 signature_header=signature_header,
                 k402_header=k402_header,
                 prepaid_header=prepaid_header,
+                agent_key_header=agent_key_header,
                 trial_header=trial_header,
                 channel_header=channel_header,
                 mpp_auth_values=mpp_auth_values,
@@ -2505,6 +2527,7 @@ async def _paywalled_proxy(
                 signature_header=signature_header,
                 k402_header=k402_header,
                 prepaid_header=prepaid_header,
+                agent_key_header=agent_key_header,
                 trial_header=trial_header,
                 channel_header=channel_header,
                 mpp_auth_values=mpp_auth_values,
@@ -2526,6 +2549,7 @@ async def _paywalled_proxy(
         signature_header=signature_header,
         k402_header=k402_header,
         prepaid_header=prepaid_header,
+        agent_key_header=agent_key_header,
         trial_header=trial_header,
         channel_header=channel_header,
         mpp_auth_values=mpp_auth_values,
@@ -2552,6 +2576,7 @@ async def _kasrelay_idempotent_dispatch(
     signature_header: str | None,
     k402_header: str | None,
     prepaid_header: str | None,
+    agent_key_header: str | None = None,
     trial_header: str | None,
     channel_header: str | None,
     mpp_auth_values: list[str],
@@ -2620,6 +2645,7 @@ async def _kasrelay_idempotent_dispatch(
             signature_header=signature_header,
             k402_header=k402_header,
             prepaid_header=prepaid_header,
+            agent_key_header=agent_key_header,
             trial_header=trial_header,
             channel_header=channel_header,
             mpp_auth_values=mpp_auth_values,
@@ -2658,6 +2684,7 @@ async def _dispatch_proxy_payment(
     signature_header: str | None,
     k402_header: str | None,
     prepaid_header: str | None,
+    agent_key_header: str | None = None,
     trial_header: str | None,
     channel_header: str | None,
     mpp_auth_values: list[str],
@@ -2666,6 +2693,22 @@ async def _dispatch_proxy_payment(
     # GateKeeper MPP (method="kaspa"): Authorization: Payment; never combined with any other payment header.
     if len(mpp_auth_values) > 1:
         return _error(400, "invalid_payment_header", "send at most one Authorization: Payment header")
+    if agent_key_header is not None:
+        if (
+            signature_header
+            or k402_header is not None
+            or prepaid_header is not None
+            or trial_header is not None
+            or channel_header is not None
+            or mpp_header is not None
+        ):
+            return _error(
+                400,
+                "invalid_payment_header",
+                f"{HEADER_AGENT_BUDGET_KEY} must not be combined with another payment header",
+            )
+        return await _pay_with_agent_key(request, session, client, oracle, endpoint, method, path, agent_key_header)
+
     if mpp_header is not None:
         if (
             signature_header
@@ -4192,6 +4235,98 @@ async def _pay_with_prepaid(
     response = _upstream_response(result)
     response.headers[HEADER_PREPAID_RECEIPT] = _prepaid_receipt_header(
         debit_id, nonce, stored.amount_sompi, balance, status, metering
+    )
+    return _attach_response_hash(response)
+
+
+async def _pay_with_agent_key(
+    request: Request,
+    session: AsyncSession,
+    client: httpx.AsyncClient,
+    oracle: RateProvider,
+    endpoint: Endpoint,
+    method: str,
+    path: str,
+    raw_key: str,
+) -> Response:
+    try:
+        prepared = await _prepare_upstream(request, endpoint, path)
+    except RequestRejectedError as exc:
+        return _error(exc.status_code, exc.error, exc.message)
+
+    try:
+        price_sompi, _ = await quote_endpoint_price(endpoint, oracle)
+    except OracleUnavailableError:
+        return _error(503, "oracle_unavailable", "price oracle is temporarily unavailable")
+
+    try:
+        outcome = await debit_agent_budget_key(
+            session,
+            raw_key=raw_key,
+            endpoint=endpoint,
+            price_sompi=price_sompi,
+        )
+    except SQLAlchemyError:
+        await session.rollback()
+        logger.exception("agent budget key debit failed")
+        return _error(503, "service_unavailable", "agent budget store is temporarily unavailable")
+
+    if isinstance(outcome, AgentBudgetRejection):
+        body: dict[str, Any] = {
+            "error": outcome.code,
+            "code": outcome.code,
+            "message": outcome.message,
+            **outcome.details,
+        }
+        return JSONResponse(status_code=outcome.status_code, content=body)
+
+    nonce_hex = outcome.ledger_entry_id.hex
+    try:
+        result = await _call_upstream(client, method, prepared)
+    except UpstreamFailedError as exc:
+        logger.warning("upstream failure for agent budget debit %s: %s", outcome.ledger_entry_id, exc)
+        refunded = await refund_agent_budget_debit(
+            session,
+            debit=outcome,
+            endpoint_slug=endpoint.slug,
+            reason="upstream_error",
+        )
+        receipt = _prepaid_receipt_header(
+            outcome.ledger_entry_id,
+            nonce_hex,
+            outcome.price_sompi,
+            outcome.balance_after_sompi if refunded is None else refunded,
+            PREPAID_DEBIT_DEBITED if refunded is None else PREPAID_DEBIT_REFUNDED,
+        )
+        return _error(
+            502,
+            "upstream_error",
+            "the upstream API did not return a response"
+            + ("; the debit was refunded" if refunded is not None else "; the refund is pending reconciliation"),
+            headers={HEADER_PREPAID_RECEIPT: receipt},
+        )
+
+    balance_after = outcome.balance_after_sompi
+    if result.status_code >= 500:
+        refunded = await refund_agent_budget_debit(
+            session,
+            debit=outcome,
+            endpoint_slug=endpoint.slug,
+            reason=f"upstream_{result.status_code}",
+        )
+        receipt_status = PREPAID_DEBIT_DEBITED if refunded is None else PREPAID_DEBIT_REFUNDED
+        if refunded is not None:
+            balance_after = refunded
+    else:
+        receipt_status = PREPAID_DEBIT_DEBITED
+
+    response = _upstream_response(result)
+    response.headers[HEADER_PREPAID_RECEIPT] = _prepaid_receipt_header(
+        outcome.ledger_entry_id,
+        nonce_hex,
+        outcome.price_sompi,
+        balance_after,
+        receipt_status,
     )
     return _attach_response_hash(response)
 
