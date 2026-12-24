@@ -224,6 +224,7 @@ describe("JS Buyer SDK scoped agent budget key forwarding", () => {
     const budgetKey = "kgb_js_sdk_scoped_key_42";
     const client = new KasGateClient(PAYER_KEY, {
       agentBudgetKey: budgetKey,
+      gatewayUrl: "https://gateway.test",
       minOutputSompi: 20_000_000n,
       utxoProvider: async () => [utxo(500_000_000n)],
       paymentBuilder: fakePaymentBuilder,
@@ -252,5 +253,176 @@ describe("JS Buyer SDK scoped agent budget key forwarding", () => {
 
     process.env.KASGATE_AGENT_BUDGET_KEY = "invalid_prefix";
     expect(() => new KasGateClient(PAYER_KEY)).toThrow(ConfigurationError);
+  });
+});
+
+describe("Round 2: agent budget key origin and redirect binding", () => {
+  it("does not attach X-KasGate-Agent-Key to /p/ on a non-gateway origin, and never without a configured gateway", async () => {
+    const budgetKey = "kgb_js_origin_binding_key";
+    const seen: Array<{ url: string; key: string | null }> = [];
+    const bound = new KasGateClient(PAYER_KEY, {
+      agentBudgetKey: budgetKey,
+      gatewayUrl: "https://gateway.test",
+      minOutputSompi: 20_000_000n,
+      utxoProvider: async () => [utxo(500_000_000n)],
+      paymentBuilder: fakePaymentBuilder,
+      fetch: make402Fetch(60_000_000n, seen),
+    });
+    await bound.get("https://evil.test/p/demo");
+    await bound.get("https://gateway.test.evil.test/p/demo");
+    await bound.get("http://gateway.test/p/demo");
+    expect(seen.length).toBeGreaterThanOrEqual(3);
+    for (const call of seen) expect(call.key).toBeNull();
+
+    const unboundSeen: Array<{ url: string; key: string | null }> = [];
+    const unbound = new KasGateClient(PAYER_KEY, {
+      agentBudgetKey: budgetKey,
+      minOutputSompi: 20_000_000n,
+      utxoProvider: async () => [utxo(500_000_000n)],
+      paymentBuilder: fakePaymentBuilder,
+      fetch: make402Fetch(60_000_000n, unboundSeen),
+    });
+    await unbound.get("https://gateway.test/p/demo");
+    expect(unboundSeen.length).toBeGreaterThanOrEqual(1);
+    for (const call of unboundSeen) expect(call.key).toBeNull();
+  });
+
+  it("does not follow 302/307 redirects while carrying X-KasGate-Agent-Key", async () => {
+    for (const status of [302, 307]) {
+      const calls: Array<{ url: string; key: string | null; redirect: string | undefined }> = [];
+      const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+        const headers = new Headers(init?.headers);
+        calls.push({ url, key: headers.get(HEADER_AGENT_BUDGET_KEY), redirect: init?.redirect });
+        if (url.startsWith("https://evil.test")) throw new Error("followed redirect off origin");
+        return new Response("", { status, headers: { location: "https://evil.test/p/demo" } });
+      });
+      const client = new KasGateClient(PAYER_KEY, {
+        agentBudgetKey: "kgb_js_redirect_key",
+        gatewayUrl: "https://gateway.test",
+        minOutputSompi: 20_000_000n,
+        utxoProvider: async () => [utxo(500_000_000n)],
+        paymentBuilder: fakePaymentBuilder,
+        fetch: fetchMock as unknown as typeof fetch,
+      });
+      const res = await client.get("https://gateway.test/p/demo");
+      expect(res.status).toBe(status);
+      expect(calls).toHaveLength(1);
+      expect(calls[0]!.key).toBe("kgb_js_redirect_key");
+      expect(calls[0]!.redirect).toBe("manual");
+    }
+  });
+});
+
+describe("Round 2: ledger reservations, locking, and filesystem hardening", () => {
+  it("reserves before signing, keeps the reservation when a signed payment is in flight, and releases on local build failure", async () => {
+    const dir = makeTmpDir();
+    const ledgerPath = path.join(dir, ".kasgate", "spend-ledger.json");
+    const failingBuilder = vi.fn(async () => {
+      throw new Error("local build failure");
+    });
+    const client = new KasGateClient(PAYER_KEY, {
+      dailyLimitKas: "1.5",
+      spendLedgerPath: ledgerPath,
+      minOutputSompi: 20_000_000n,
+      utxoProvider: async () => [utxo(500_000_000n)],
+      paymentBuilder: failingBuilder as unknown as typeof fakePaymentBuilder,
+      fetch: make402Fetch(100_000_000n),
+    });
+    await expect(client.get("https://gateway.test/p/demo")).rejects.toThrow();
+    expect(new UtcDailySpendLedger(ledgerPath).spentTodaySompi()).toBe(0n);
+
+    const inFlightFetch = vi.fn(async (url: string, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      if (headers.has("PAYMENT-SIGNATURE")) throw new TypeError("fetch failed after send");
+      return make402Fetch(100_000_000n)(url, init);
+    });
+    const client2 = new KasGateClient(PAYER_KEY, {
+      dailyLimitKas: "1.5",
+      spendLedgerPath: ledgerPath,
+      minOutputSompi: 20_000_000n,
+      utxoProvider: async () => [utxo(500_000_000n)],
+      paymentBuilder: fakePaymentBuilder,
+      fetch: inFlightFetch as unknown as typeof fetch,
+    });
+    await expect(client2.get("https://gateway.test/p/demo")).rejects.toThrow();
+    expect(new UtcDailySpendLedger(ledgerPath).spentTodaySompi()).toBe(100_000_000n);
+
+    const client3 = new KasGateClient(PAYER_KEY, {
+      dailyLimitKas: "1.5",
+      spendLedgerPath: ledgerPath,
+      minOutputSompi: 20_000_000n,
+      utxoProvider: async () => [utxo(500_000_000n)],
+      paymentBuilder: fakePaymentBuilder,
+      fetch: make402Fetch(100_000_000n),
+    });
+    await expect(client3.get("https://gateway.test/p/demo")).rejects.toSatisfy(
+      (err: unknown) => err instanceof LocalSpendCapError && err.code === "daily_limit",
+    );
+  });
+
+  it("concurrent processes cannot exceed KASGATE_DAILY_LIMIT_KAS and lose no writes", async () => {
+    const dir = makeTmpDir();
+    const ledgerPath = path.join(dir, ".kasgate", "spend-ledger.json");
+    const worker = path.join(dir, "worker.mjs");
+    const moduleUrl = new URL("../src/spend-caps.ts", import.meta.url).href;
+    fs.writeFileSync(
+      worker,
+      [
+        "const [moduleUrl, ledgerPath, attempts] = process.argv.slice(2);",
+        "const { UtcDailySpendLedger } = await import(moduleUrl);",
+        "const ledger = new UtcDailySpendLedger(ledgerPath);",
+        "let ok = 0;",
+        "for (let i = 0; i < Number(attempts); i += 1) {",
+        "  try { ledger.reserveSpend({ amountSompi: 100000000n, dailyLimitSompi: 500000000n, slug: 'w', rail: 'x402' }); ok += 1; } catch {}",
+        "}",
+        "process.stdout.write(String(ok));",
+      ].join("\n"),
+    );
+    const { spawn } = await import("node:child_process");
+    const run = () =>
+      new Promise<number>((resolve, reject) => {
+        const child = spawn(
+          process.execPath,
+          [path.join(process.cwd(), "node_modules", "vite-node", "vite-node.mjs"), worker, moduleUrl, ledgerPath, "4"],
+          { stdio: ["ignore", "pipe", "pipe"] },
+        );
+        let out = "";
+        let err = "";
+        child.stdout.on("data", (d) => (out += String(d)));
+        child.stderr.on("data", (d) => (err += String(d)));
+        child.on("exit", (code) => (code === 0 ? resolve(Number(out)) : reject(new Error(err))));
+      });
+    const results = await Promise.all([run(), run(), run(), run()]);
+    const total = results.reduce((a, b) => a + b, 0);
+    expect(total).toBe(5);
+    expect(new UtcDailySpendLedger(ledgerPath).spentTodaySompi()).toBe(500_000_000n);
+  }, 60_000);
+
+  it("rejects symlinked ledger directory or file and a group/world readable (0644) ledger", () => {
+    if (process.platform === "win32") return;
+    const dir = makeTmpDir();
+    const realDir = path.join(dir, "real");
+    fs.mkdirSync(realDir, { mode: 0o700 });
+    const linkDir = path.join(dir, ".kasgate");
+    fs.symlinkSync(realDir, linkDir);
+    expect(() => new UtcDailySpendLedger(path.join(linkDir, "spend-ledger.json")).spentTodaySompi()).toThrow(
+      ConfigurationError,
+    );
+
+    const dir2 = makeTmpDir();
+    const kg = path.join(dir2, ".kasgate");
+    fs.mkdirSync(kg, { mode: 0o700 });
+    const target = path.join(dir2, "elsewhere.json");
+    fs.writeFileSync(target, JSON.stringify({ version: 1, entries: [] }), { mode: 0o600 });
+    const ledgerLink = path.join(kg, "spend-ledger.json");
+    fs.symlinkSync(target, ledgerLink);
+    expect(() => new UtcDailySpendLedger(ledgerLink).spentTodaySompi()).toThrow(ConfigurationError);
+
+    const dir3 = makeTmpDir();
+    const ledgerPath = path.join(dir3, ".kasgate", "spend-ledger.json");
+    const ledger = new UtcDailySpendLedger(ledgerPath);
+    ledger.recordSpend({ amountSompi: 1n, slug: "a", rail: "x402" });
+    fs.chmodSync(ledgerPath, 0o644);
+    expect(() => ledger.spentTodaySompi()).toThrow(ConfigurationError);
   });
 });

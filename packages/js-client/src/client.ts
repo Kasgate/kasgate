@@ -52,8 +52,10 @@ import {
   HEADER_AGENT_BUDGET_KEY,
   UtcDailySpendLedger,
   defaultSpendLedgerPath,
-  isPaidEndpointUrl,
+  normalizeGatewayOrigin,
   parseKasCapToSompi,
+  shouldAttachAgentBudgetKey,
+  type SpendReservation,
   validateAgentBudgetKey,
 } from "./spend-caps.js";
 import {
@@ -294,6 +296,11 @@ export interface KasGateClientOptions {
   agentBudgetKey?: string;
   /** Optional clock override for UTC daily spend cap tracking (testing). */
   now?: () => Date;
+  /**
+   * KasGate gateway URL whose origin may receive X-KasGate-Agent-Key on /p/{slug} calls
+   * (defaults to process.env.KASGATE_GATEWAY_URL). When unset, the agent budget key is never attached.
+   */
+  gatewayUrl?: string;
 }
 
 interface PrivateTarget {
@@ -559,6 +566,7 @@ export class KasGateClient {
   readonly paidReadTimeoutMs: number;
   readonly privateMode: boolean;
   readonly #agentBudgetKey: string | null;
+  readonly #agentBudgetKeyGatewayOrigin: string | null;
 
   readonly #key: BuyerKey;
   readonly #privatePins = new Map<string, Private402Pin>();
@@ -698,6 +706,8 @@ export class KasGateClient {
     const rawAgentBudgetKey =
       options.agentBudgetKey !== undefined ? options.agentBudgetKey : env.KASGATE_AGENT_BUDGET_KEY;
     this.#agentBudgetKey = rawAgentBudgetKey !== undefined ? validateAgentBudgetKey(rawAgentBudgetKey) : null;
+    const rawGatewayUrl = options.gatewayUrl !== undefined ? options.gatewayUrl : env.KASGATE_GATEWAY_URL;
+    this.#agentBudgetKeyGatewayOrigin = normalizeGatewayOrigin(rawGatewayUrl, "gatewayUrl");
   }
 
   toString(): string {
@@ -749,14 +759,18 @@ export class KasGateClient {
     if (total > this.maxPriceSompi) throw new PriceCapExceededError(total, this.maxPriceSompi);
     this.#assertLocalPerCallCap(total);
     return this.#serialized(async () => {
-      this.#assertLocalDailyCap(total);
+      const localReservation = this.#reserveLocalDailySpend(total, "atomic-two-output", "atomic-two-output");
       if (this.budget !== null) await this.budget.reserve(total);
+      let broadcastAttempted = false;
+      let builtTxId: string | null = null;
       try {
         const kaspa = await loadKaspa(this.#kaspa);
         const confirmed = await this.#utxoProvider(this.address);
         const utxos = this.#ledger.available(confirmed);
         const built = await buildAtomicTwoOutputTransaction(kaspa, this.#key, { ...merged, utxos, network: plan.network });
+        builtTxId = built.txId;
         try {
+          broadcastAttempted = true;
           await broadcastAtomicTwoOutput(built, submitter);
         } catch (err) {
           // The node may or may not have it: hide its inputs, never trust its change.
@@ -764,10 +778,12 @@ export class KasGateClient {
           throw err;
         }
         this.#ledger.markSpent(built, this.#key);
-        this.#recordLocalDailySpend(total, "atomic-two-output", "atomic-two-output", built.txId);
+        this.spendLedger?.finalizeReservation(localReservation, built.txId);
         if (this.budget !== null) await this.budget.commit(total);
         return built;
       } catch (err) {
+        if (broadcastAttempted) this.spendLedger?.finalizeReservation(localReservation, builtTxId);
+        else this.spendLedger?.releaseReservation(localReservation);
         if (this.budget !== null) await this.budget.release(total);
         throw err;
       }
@@ -1199,10 +1215,12 @@ export class KasGateClient {
   ): Promise<KasGateResponse> {
     const amount = totalSompi(challenge);
     this.#assertLocalPerCallCap(amount);
-    this.#assertLocalDailyCap(amount);
+    const localReservation = this.#reserveLocalDailySpend(amount, this.#slugFromUrl(url), "x402");
     if (this.budget !== null) await this.budget.reserve(amount);
     let built: BuiltPayment | undefined;
     let retryCleanup: (() => void) | undefined;
+    // True once the signed payment may have left this process: the reservation is then kept.
+    let signedSendAttempted = false;
     // True once a paid send answered with a settlement receipt header: the spend is real even if the call then errors.
     let settled = false;
     try {
@@ -1224,6 +1242,7 @@ export class KasGateClient {
       const retryBudget = this.#paidRetrySignal(options.signal);
       retryCleanup = retryBudget.cleanup;
       const retry: RequestOptions = { ...options, headers, signal: retryBudget.signal };
+      signedSendAttempted = true;
       let response = await this.#exchange(method, url, retry, priv);
       if (await this.#isNodeUnavailable(response)) {
         await this.#sleep(this.#retryDelay(response));
@@ -1239,17 +1258,19 @@ export class KasGateClient {
       }
       settled = response.headers.has(HEADER_PAYMENT_RESPONSE) || response.headers.has(HEADER_RECEIPT);
       const finished = await this.#finish(response, payment, challenge);
-      if (finished.receipt !== undefined) {
-        this.#recordLocalDailySpend(amount, this.#slugFromUrl(url), "x402", payment.txId);
-      }
+      // The signed payment was sent: keep the reservation (finalized with the txid) even without a receipt.
+      this.spendLedger?.finalizeReservation(localReservation, payment.txId);
       if (this.budget !== null) {
         if (finished.receipt !== undefined) await this.budget.commit(amount);
         else await this.budget.release(amount);
       }
       return finished;
     } catch (err) {
-      if (settled) {
-        this.#recordLocalDailySpend(amount, this.#slugFromUrl(url), "x402", built?.txId ?? null);
+      if (signedSendAttempted) {
+        // In flight or maybe sent (payment_in_flight included): keep the reservation so the daily cap cannot be bypassed.
+        this.spendLedger?.finalizeReservation(localReservation, built?.txId ?? null);
+      } else {
+        this.spendLedger?.releaseReservation(localReservation);
       }
       if (this.budget !== null) {
         // A settled payment stays spent: commit, never release, when the failed response carried a receipt.
@@ -1573,16 +1594,10 @@ export class KasGateClient {
     }
   }
 
-  #assertLocalDailyCap(amountSompi: bigint): void {
-    if (this.dailyLimitSompi !== null && this.spendLedger !== null) {
-      this.spendLedger.assertWithinDailyLimit(amountSompi, this.dailyLimitSompi);
-    }
-  }
-
-  #recordLocalDailySpend(amountSompi: bigint, slug: string, rail: string, reference: string | null): void {
-    if (this.spendLedger !== null) {
-      this.spendLedger.recordSpend({ amountSompi, slug, rail, reference });
-    }
+  /** Reserve daily spend BEFORE signing; throws LocalSpendCapError (daily_limit) without reserving when over. */
+  #reserveLocalDailySpend(amountSompi: bigint, slug: string, rail: string): SpendReservation | null {
+    if (this.dailyLimitSompi === null || this.spendLedger === null) return null;
+    return this.spendLedger.reserveSpend({ amountSompi, dailyLimitSompi: this.dailyLimitSompi, slug, rail });
   }
 
   #slugFromUrl(url: string): string {
@@ -1593,17 +1608,20 @@ export class KasGateClient {
     }
   }
 
-  #applyAgentBudgetKeyHeader(headers: Headers, url: string): void {
-    if (this.#agentBudgetKey !== null && isPaidEndpointUrl(url)) {
-      headers.set(HEADER_AGENT_BUDGET_KEY, this.#agentBudgetKey);
-    }
+  /** Attach X-KasGate-Agent-Key only for /p/{slug} on the configured gateway origin; returns true when attached. */
+  #applyAgentBudgetKeyHeader(headers: Headers, url: string): boolean {
+    if (this.#agentBudgetKey === null) return false;
+    if (!shouldAttachAgentBudgetKey(url, this.#agentBudgetKeyGatewayOrigin)) return false;
+    headers.set(HEADER_AGENT_BUDGET_KEY, this.#agentBudgetKey);
+    return true;
   }
 
   async #send(method: string, url: string, options: RequestOptions): Promise<Response> {
 
     const headers = headerMap(options.headers);
-    this.#applyAgentBudgetKeyHeader(headers, url);
-    const init: RequestInit = { method, headers, signal: options.signal };
+    const attached = this.#applyAgentBudgetKeyHeader(headers, url);
+    // Never follow a redirect while carrying the agent budget key: it could be re-sent to another origin.
+    const init: RequestInit = { method, headers, signal: options.signal, ...(attached ? { redirect: "manual" as const } : {}) };
     if (options.body !== undefined) {
       init.body = options.body;
     }

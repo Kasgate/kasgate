@@ -269,7 +269,7 @@ export class KasGateAgentClient {
     let nextInit = init;
     if (this.#agentBudgetKey !== null) {
       const parsed = new URL(url);
-      if (parsed.pathname.startsWith("/p/")) {
+      if (parsed.origin === new URL(this.gatewayUrl).origin && parsed.pathname.startsWith("/p/")) {
         const headers = new Headers(init?.headers);
         headers.set(HEADER_AGENT_BUDGET_KEY, this.#agentBudgetKey);
         nextInit = { ...init, headers };

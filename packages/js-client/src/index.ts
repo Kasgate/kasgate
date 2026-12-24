@@ -461,4 +461,7 @@ export {
   parseKasCapToSompi,
   validateAgentBudgetKey,
   type LocalSpendLedgerEntry,
+  type SpendReservation,
+  normalizeGatewayOrigin,
+  shouldAttachAgentBudgetKey,
 } from "./spend-caps.js";

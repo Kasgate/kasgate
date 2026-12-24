@@ -281,6 +281,7 @@ async def test_agent_budget_key_forwarding_and_validation(
     async with KasGateClient(
         PAYER_KEY,
         agent_budget_key=budget_key,
+        gateway_url="https://gateway.test",
         min_output_sompi=20_000_000,
         utxo_provider=utxo_provider,
         http_client=httpx.AsyncClient(
@@ -309,3 +310,206 @@ async def test_agent_budget_key_forwarding_and_validation(
     monkeypatch.setenv("KASGATE_AGENT_BUDGET_KEY", "bad_prefix")
     with pytest.raises(ConfigurationError):
         KasGateClient(PAYER_KEY)
+
+
+# ------------------------------------------------------------------ Round 2 regressions
+
+from test_prepaid import pgw  # noqa: F401  (PrepaidGateway fixture)
+
+
+def test_agent_budget_key_only_on_configured_gateway_origin() -> None:
+    origin = "https://gateway.test"
+    assert sdk_should_attach("https://gateway.test/p/demo", origin)
+    assert sdk_should_attach("https://gateway.test:443/p/demo", origin)
+    assert not sdk_should_attach("https://evil.test/p/demo", origin)
+    assert not sdk_should_attach("http://gateway.test/p/demo", origin)
+    assert not sdk_should_attach("https://gateway.test/v1/directory", origin)
+    assert not sdk_should_attach("https://gateway.test/p/demo", None)
+
+
+def sdk_should_attach(url: str, origin: str | None) -> bool:
+    from kasgate_client.spend_caps import should_attach_agent_budget_key
+
+    return should_attach_agent_budget_key(url, origin)
+
+
+@pytest.mark.asyncio
+async def test_agent_budget_key_not_sent_to_non_gateway_or_when_unconfigured() -> None:
+    budget_key = "kgb_py_origin_binding_key"
+    seen: list[tuple[str, str | None]] = []
+
+    async def utxo_provider(address: str) -> list[Any]:
+        return [make_utxo(0, 500_000_000, address)]
+
+    async with KasGateClient(
+        PAYER_KEY,
+        agent_budget_key=budget_key,
+        gateway_url="https://gateway.test",
+        min_output_sompi=20_000_000,
+        utxo_provider=utxo_provider,
+        http_client=httpx.AsyncClient(
+            transport=_make_402_transport(60_000_000, seen_headers=seen)
+        ),
+    ) as client:
+        await client.get("https://evil.test/p/demo")
+        await client.get("http://gateway.test/p/demo")
+    assert seen
+    assert all(key is None for _, key in seen)
+
+    seen_unconfigured: list[tuple[str, str | None]] = []
+    async with KasGateClient(
+        PAYER_KEY,
+        agent_budget_key=budget_key,
+        min_output_sompi=20_000_000,
+        utxo_provider=utxo_provider,
+        http_client=httpx.AsyncClient(
+            transport=_make_402_transport(60_000_000, seen_headers=seen_unconfigured)
+        ),
+    ) as client:
+        await client.get("https://gateway.test/p/demo")
+    assert seen_unconfigured
+    assert all(key is None for _, key in seen_unconfigured)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [302, 307])
+async def test_agent_budget_key_not_leaked_on_off_origin_redirect(status: int) -> None:
+    budget_key = "kgb_py_redirect_key"
+    calls: list[tuple[str, str | None]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append((str(request.url), request.headers.get(HEADER_AGENT_BUDGET_KEY)))
+        if request.url.host == "evil.test":
+            return httpx.Response(200, json={"ok": True})
+        return httpx.Response(status, headers={"location": "https://evil.test/p/demo"})
+
+    async def utxo_provider(address: str) -> list[Any]:
+        return [make_utxo(0, 500_000_000, address)]
+
+    async with KasGateClient(
+        PAYER_KEY,
+        agent_budget_key=budget_key,
+        gateway_url="https://gateway.test",
+        min_output_sompi=20_000_000,
+        utxo_provider=utxo_provider,
+        http_client=httpx.AsyncClient(
+            transport=httpx.MockTransport(handler), follow_redirects=True
+        ),
+    ) as client:
+        response = await client.get("https://gateway.test/p/demo")
+    assert response.status_code == status
+    assert calls == [("https://gateway.test/p/demo", budget_key)]
+
+
+async def test_prepaid_deposit_enforces_local_caps_and_reserves_before_broadcast(
+    pgw: Any,  # noqa: F811
+    make_client: Any, tmp_path: Path
+) -> None:
+    from test_prepaid import DEPOSIT
+
+    ledger_path = tmp_path / ".kasgate" / "spend-ledger.json"
+    client = make_client(
+        pgw,
+        max_per_call_kas="10",
+        daily_limit_kas="15",
+        spend_ledger_path=ledger_path,
+    )
+    with pytest.raises(LocalSpendCapError) as exc_info:
+        await client.prepaid_deposit("http://gateway.test", "weather", 11 * 100_000_000)
+    assert exc_info.value.cap_kind == "max_per_call"
+    assert not [r for r in pgw.requests if r.url.path == "/v1/prepaid/deposits"]
+
+    receipt = await client.prepaid_deposit("http://gateway.test", "weather", DEPOSIT)
+    assert receipt.tx_id
+    ledger = UtcDailySpendLedger(ledger_path)
+    assert ledger.spent_today_sompi() == DEPOSIT
+
+    with pytest.raises(LocalSpendCapError) as daily:
+        await client.prepaid_deposit("http://gateway.test", "weather", DEPOSIT)
+    assert daily.value.cap_kind == "daily_limit"
+    deposits = [r for r in pgw.requests if r.url.path == "/v1/prepaid/deposits"]
+    assert len(deposits) == 1
+    assert ledger.spent_today_sompi() == DEPOSIT
+
+
+async def test_signed_payment_in_flight_keeps_daily_reservation(tmp_path: Path) -> None:
+    ledger_path = tmp_path / ".kasgate" / "spend-ledger.json"
+    base = _make_402_transport(100_000_000)
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if HEADER_PAYMENT_SIGNATURE in request.headers:
+            raise httpx.ReadTimeout("timed out after send", request=request)
+        return await base.handle_async_request(request)  # type: ignore[attr-defined,no-any-return]
+
+    async def utxo_provider(address: str) -> list[Any]:
+        return [make_utxo(0, 500_000_000, address)]
+
+    async with KasGateClient(
+        PAYER_KEY,
+        daily_limit_kas="1.5",
+        spend_ledger_path=ledger_path,
+        min_output_sompi=20_000_000,
+        utxo_provider=utxo_provider,
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    ) as client:
+        with pytest.raises(Exception):  # noqa: B017
+            await client.get("https://gateway.test/p/demo")
+    assert UtcDailySpendLedger(ledger_path).spent_today_sompi() == 100_000_000
+
+
+def _reserve_worker(ledger_path: str, attempts: int, queue: Any) -> None:
+    ledger = UtcDailySpendLedger(ledger_path)
+    ok = 0
+    for _ in range(attempts):
+        try:
+            ledger.reserve_spend(
+                amount_sompi=100_000_000, daily_limit_sompi=500_000_000, slug="w", rail="x402"
+            )
+            ok += 1
+        except LocalSpendCapError:
+            pass
+    queue.put(ok)
+
+
+def test_concurrent_processes_cannot_exceed_daily_limit(tmp_path: Path) -> None:
+    import multiprocessing
+
+    ledger_path = str(tmp_path / ".kasgate" / "spend-ledger.json")
+    ctx = multiprocessing.get_context("spawn")
+    queue = ctx.Queue()
+    procs = [ctx.Process(target=_reserve_worker, args=(ledger_path, 4, queue)) for _ in range(4)]
+    for p in procs:
+        p.start()
+    results = [queue.get(timeout=60) for _ in procs]
+    for p in procs:
+        p.join(timeout=60)
+    assert sum(results) == 5
+    assert UtcDailySpendLedger(ledger_path).spent_today_sompi() == 500_000_000
+
+
+def test_ledger_rejects_symlinks_and_permissive_mode(tmp_path: Path) -> None:
+    if os.name == "nt":
+        pytest.skip("POSIX permissions and symlinks only")
+    real_dir = tmp_path / "real"
+    real_dir.mkdir(mode=0o700)
+    link_dir = tmp_path / ".kasgate"
+    link_dir.symlink_to(real_dir, target_is_directory=True)
+    with pytest.raises(ConfigurationError):
+        UtcDailySpendLedger(link_dir / "spend-ledger.json").spent_today_sompi()
+
+    kg = tmp_path / "second" / ".kasgate"
+    kg.mkdir(parents=True, mode=0o700)
+    target = tmp_path / "second" / "elsewhere.json"
+    target.write_text('{"version": 1, "entries": []}', encoding="utf-8")
+    target.chmod(0o600)
+    ledger_link = kg / "spend-ledger.json"
+    ledger_link.symlink_to(target)
+    with pytest.raises(ConfigurationError):
+        UtcDailySpendLedger(ledger_link).spent_today_sompi()
+
+    ledger_path = tmp_path / "third" / ".kasgate" / "spend-ledger.json"
+    ledger = UtcDailySpendLedger(ledger_path)
+    ledger.record_spend(amount_sompi=1, slug="a", rail="x402")
+    ledger_path.chmod(0o644)
+    with pytest.raises(ConfigurationError):
+        ledger.spent_today_sompi()

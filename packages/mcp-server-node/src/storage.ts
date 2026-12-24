@@ -68,6 +68,17 @@ export function defaultLedgerPath(walletPath: string, env: NodeJS.ProcessEnv = p
 
 /** Ensure parent directory exists with owner-only 0700 permissions on POSIX. */
 export function ensureSecureDir(dirPath: string): void {
+  // lstat first: a symlinked ~/.kasgate (or other secret directory) is refused instead of followed.
+  let existing: fs.Stats | null = null;
+  try {
+    existing = fs.lstatSync(dirPath);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | undefined)?.code;
+    if (code !== "ENOENT" && code !== "ENOTDIR") throw err;
+  }
+  if (existing !== null && existing.isSymbolicLink()) {
+    throw new StorageSecurityError(`Refusing to use symlinked directory ${dirPath}`);
+  }
   fs.mkdirSync(dirPath, { recursive: true, mode: 0o700 });
   if (process.platform !== "win32") {
     try {
@@ -334,6 +345,7 @@ export async function withFileLock<T>(
  * instead of being mistaken for a missing file by an existsSync() pre-check.
  */
 export function readSecureFileIfExists(filePath: string): string | null {
+  assertDirectoryNotSymlink(path.dirname(filePath));
   try {
     return readSecureFile(filePath);
   } catch (err) {
@@ -400,7 +412,23 @@ function validateWalletFile(raw: unknown): WalletFile {
   };
 }
 
+/** Refuse a symlinked parent directory (for example a symlinked ~/.kasgate) before touching the wallet file. */
+export function assertDirectoryNotSymlink(dirPath: string): void {
+  let stat: fs.Stats;
+  try {
+    stat = fs.lstatSync(dirPath);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | undefined)?.code;
+    if (code === "ENOENT" || code === "ENOTDIR") return;
+    throw err;
+  }
+  if (stat.isSymbolicLink()) {
+    throw new StorageSecurityError(`Refusing to use symlinked directory ${dirPath}`);
+  }
+}
+
 export function loadWallet(walletPath: string): { wallet: WalletFile; key: KaspaAgentKey } {
+  assertDirectoryNotSymlink(path.dirname(walletPath));
   const text = readSecureFile(walletPath);
   let parsed: unknown;
   try {
