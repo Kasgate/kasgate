@@ -24,7 +24,7 @@ import logging
 import re
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass
 from typing import Annotated, Any, Final
 from urllib.parse import urlencode
@@ -318,10 +318,20 @@ async def _fetch(client: httpx.AsyncClient, endpoint: _Target, query: Mapping[st
         request = active.build_request("GET", url, headers=headers)
         response = await active.send(request, stream=True, follow_redirects=False)
         try:
+            # Never read or inflate a compressed body: only unencoded (or explicitly identity) responses are read,
+            # as raw wire bytes, under the hard cap.
+            encoding = response.headers.get("content-encoding", "").strip().lower()
+            if encoding not in ("", "identity"):
+                raise _UpstreamFailure("compressed upstream response refused")
             chunks: list[bytes] = []
             size = 0
             truncated = False
-            async for chunk in response.aiter_bytes():
+            # Test transports hand back an already buffered response; its stored content is the raw wire body
+            # (never decoded, because nothing read it). Streamed responses are read raw, never decompressed.
+            buffered = getattr(response, "_content", None)
+            raw_chunks: AsyncIterator[bytes]
+            raw_chunks = _one_chunk(buffered) if isinstance(buffered, bytes) else response.aiter_raw()
+            async for chunk in raw_chunks:
                 remaining = WIRE_BODY_CAP_BYTES - size
                 if len(chunk) > remaining:
                     chunks.append(chunk[:remaining])
@@ -347,6 +357,10 @@ async def _fetch(client: httpx.AsyncClient, endpoint: _Target, query: Mapping[st
         raise _UpstreamTimeout() from exc
     except (httpx.HTTPError, httpx.InvalidURL) as exc:
         raise _UpstreamFailure(type(exc).__name__) from exc
+
+
+async def _one_chunk(data: bytes) -> AsyncIterator[bytes]:
+    yield data
 
 
 def _preview(body: bytes) -> tuple[str, bool]:

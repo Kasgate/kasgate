@@ -395,3 +395,56 @@ async def test_merchant_slug_named_like_feed_gets_no_demo_query(
     await seed(sessionmaker, slug="weather", upstream_url="https://merchant.example.test/weather")
     assert (await call(client, "weather", body={})).status_code == 200
     assert upstream.requests[-1].url.query == b""
+
+
+# ---------------------------------------------------------------- compressed responses (QA MEDIUM-1)
+
+
+class _BombStream(httpx.AsyncByteStream):
+    """Compressed wire body that records whether anyone read it."""
+
+    def __init__(self, payload: bytes) -> None:
+        self.payload = payload
+        self.reads = 0
+
+    async def __aiter__(self) -> Any:
+        self.reads += 1
+        yield self.payload
+
+
+@pytest.mark.parametrize("encoding", ["gzip", "GZIP", " br ", "deflate", "gzip, identity"])
+async def test_compressed_upstream_response_is_refused_without_reading(
+    client: httpx.AsyncClient,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    upstream: Upstream,
+    encoding: str,
+) -> None:
+    import gzip
+
+    await seed(sessionmaker)
+    bomb = gzip.compress(b"\0" * (32 * 1024 * 1024), compresslevel=9)
+    assert len(bomb) < 64 * 1024
+    stream = _BombStream(bomb)
+    upstream.handler = lambda r: httpx.Response(
+        200,
+        headers={"content-type": "application/json", "content-encoding": encoding},
+        stream=stream,
+    )
+    response = await call(client, body={})
+    assert response.status_code == 502, response.text
+    assert response.json()["code"] == "upstream_error"
+    assert response.json()["detail"] == "Upstream request failed."
+    assert isinstance(response.json()["latency_ms"], int)
+    assert response.headers["cache-control"] == "no-store"
+    assert stream.reads == 0
+
+
+async def test_identity_content_encoding_is_accepted(
+    client: httpx.AsyncClient, sessionmaker: async_sessionmaker[AsyncSession], upstream: Upstream
+) -> None:
+    await seed(sessionmaker)
+    upstream.handler = lambda r: httpx.Response(200, json={"ok": True}, headers={"content-encoding": "identity"})
+    response = await call(client, body={})
+    assert response.status_code == 200
+    assert response.json()["body"] == {"ok": True}
+    assert upstream.requests[-1].headers["accept-encoding"] == "identity"
