@@ -59,6 +59,7 @@ import { StablecoinSettlementPanel } from "./stablecoin-settlement-panel";
 import { TaxExport } from "./tax-export";
 import { TrialsPanel } from "./trials-panel";
 import { ErrorBanner, Spinner } from "./ui";
+import { L1WebhooksPanel } from "./l1-webhooks-panel";
 import { WebhooksPanel } from "./webhooks-panel";
 
 const ONBOARDING_DISMISS_KEY = "kasgate_dashboard_onboarding_dismissed_v1";
@@ -79,6 +80,7 @@ const DEV_SECTIONS: readonly (readonly [string, string])[] = [
   ["endpoints", "402 Endpoints"],
   ["settlements", "Settlements"],
   ["channels", "Channels & prepaid"],
+  ["l1-webhooks", "Kaspa L1 webhooks"],
   ["integrations", "Webhooks & trials"],
 ];
 
@@ -196,17 +198,28 @@ export function DashboardClient({ sellKasEnabled = false }: { sellKasEnabled?: b
     }
   }, []);
 
-  // Deep link ?tab=showcase opens the Store / Payments tab at the merchants showcase panel.
+  // Deep link ?tab=showcase or ?tab=l1-webhooks opens the matching dashboard tab and section.
   useEffect(() => {
     if (typeof window === "undefined") return;
-    if (new URLSearchParams(window.location.search).get("tab") !== "showcase") return;
-    setActiveTab("store");
-    if (loading || !merchant) return;
-    const timer = window.setTimeout(() => {
-      const el = document.getElementById("dash-showcase");
-      if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
-    }, 50);
-    return () => window.clearTimeout(timer);
+    const tabParam = new URLSearchParams(window.location.search).get("tab");
+    if (tabParam === "showcase") {
+      setActiveTab("store");
+      if (loading || !merchant) return;
+      const timer = window.setTimeout(() => {
+        const el = document.getElementById("dash-showcase");
+        if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+      }, 50);
+      return () => window.clearTimeout(timer);
+    }
+    if (tabParam === "l1-webhooks") {
+      setActiveTab("developers");
+      if (loading || !merchant) return;
+      const timer = window.setTimeout(() => {
+        const el = document.getElementById("dash-l1-webhooks");
+        if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+      }, 50);
+      return () => window.clearTimeout(timer);
+    }
   }, [loading, merchant]);
 
   // Sync tab + scroll position from URL hash (#dash-pay activates Store / Payments)
@@ -704,6 +717,9 @@ export function DashboardClient({ sellKasEnabled = false }: { sellKasEnabled?: b
                   <div id="dash-channels" className="min-w-0 scroll-mt-32 space-y-8 lg:scroll-mt-24" data-dashboard-section="channels">
                     <ChannelsPanel reloadKey={reloadKey} onUnauthorized={toLogin} />
                     <PrepaidPanel endpoints={endpoints} reloadKey={reloadKey} />
+                  </div>
+                  <div id="dash-l1-webhooks" className="min-w-0 scroll-mt-32 space-y-8 lg:scroll-mt-24" data-dashboard-section="l1-webhooks">
+                    <L1WebhooksPanel reloadKey={reloadKey} onUnauthorized={toLogin} />
                   </div>
                   <div id="dash-integrations" className="min-w-0 scroll-mt-32 space-y-8 lg:scroll-mt-24" data-dashboard-section="integrations">
                     <WebhooksPanel reloadKey={reloadKey} />

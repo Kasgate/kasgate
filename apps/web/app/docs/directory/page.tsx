@@ -143,6 +143,17 @@ export default function DirectoryDocsPage() {
         ))}
       </div>
 
+      <section className="mt-8 rounded-xl border border-zinc-800 bg-zinc-950/60 p-5 space-y-2">
+        <h2 className="text-base font-medium text-zinc-100">Kaspa L1 webhooks and pay per call APIs</h2>
+        <p className="text-sm text-zinc-400">
+          Under the <code className="font-mono text-zinc-200">kaspa</code> category, KasGate also serves pay per call Layer 1 endpoints (<code className="font-mono text-kas-300">/p/kaspa-utxos</code> and <code className="font-mono text-kas-300">/p/kaspa-tx-decode</code>{IS_TESTNET ? <>, plus <code className="font-mono text-amber-300">/p/kcc20-decode</code> on Testnet 10 only</> : null}) alongside real time Kaspa L1 UTXO webhooks.{" "}
+          <Link href="/docs/kaspa-l1" className="text-kas-400 hover:underline">
+            Read the Kaspa L1 webhooks and APIs guide
+          </Link>
+          .
+        </p>
+      </section>
+
       <p className="mt-10 border-t border-zinc-800 pt-4 text-sm text-zinc-500">
         <Link href="/docs" className="text-kas-400 hover:underline">
           Back to docs

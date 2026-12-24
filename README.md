@@ -133,6 +133,12 @@ The self hosted utility pack adds five endpoints. Like every paid endpoint, a re
 
 The public list is `GET /v1/merchants?category=&channel_type=&q=&limit=50&offset=0` on the gateway. It returns approved merchants with `total`, `categories` and `channel_types`. Channel types are `online_store`, `shopify`, `woocommerce`, `brick_and_mortar` and `website`. Categories are `retail`, `food-and-drink`, `digital-goods`, `services`, `hospitality`, `gaming` and `other`. The website reads it through the same origin route `GET /api/merchants`.
 
+## Kaspa L1 webhooks and pay per call APIs
+
+Real time Kaspa L1 webhooks post HMAC SHA256 signed HTTPS events (`utxo.incoming`, `utxo.outgoing`, `utxo.confirmed`) with a five minute replay window whenever UTXOs arrive, leave, or reach confirmations on a watched address. Merchants manage subscriptions at `/dashboard?tab=l1-webhooks` or through `/api/l1-webhooks/subscriptions` with prepaid tokens (`X-KasGate-Prepaid`) or HTTP 402 (`PAYMENT-REQUIRED` and `PAYMENT-SIGNATURE`).
+
+Pay per call Kaspa L1 directory endpoints under the `kaspa` category (`60000000` sompi, 1 free trial call) include `/p/kaspa-utxos` and `/p/kaspa-tx-decode` on Mainnet and Testnet 10, plus `/p/kcc20-decode` on Testnet 10 only. Full schemas and verification examples are in [kasgate.app/docs/kaspa-l1](https://kasgate.app/docs/kaspa-l1).
+
 ## Architecture
 
 | Component | Path | Stack | Role |
