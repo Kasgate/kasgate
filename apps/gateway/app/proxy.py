@@ -2010,7 +2010,10 @@ async def _kasrelay_exact_v2_identity(
     except Exception:
         return None
     payer = checked.payment.payer_address
-    return f"exact-v2:{payer.lower() if payer else checked.payment.tx_id}"
+    if not payer:
+        # Never scope a replay on the public txid alone.
+        return None
+    return f"exact-v2:{payer.lower()}"
 
 
 async def _kasrelay_mpp_identity(request: Request, redis: Redis, endpoint: Endpoint, header_value: str) -> str | None:
@@ -2063,9 +2066,50 @@ async def _kasrelay_mpp_identity(request: Request, redis: Redis, endpoint: Endpo
     if isinstance(payload, MppPrepaidPayload):
         return await _kasrelay_prepaid_identity(redis, payload.nonce, payload.signature.lower())
     if isinstance(payload, MppTxidPayload):
-        # k402 proves no payer key: the settled transaction itself is the payment identity.
-        return f"payment:{payload.txid.lower()}"
+        # The txid rail proves no payer key, and the txid is public on-chain. The challenge id is an HMAC the gateway
+        # issued to the client that asked for THIS challenge (binding verified above, live or from the snapshot), so
+        # it stands in for the payer: a fresh challenge presented with someone else's txid gets its own scope.
+        if not stored.k402_payment_id or not stored.challenge_id or stored.challenge_id != challenge_id:
+            return None
+        return f"mpp-txid:{stored.challenge_id}:{payload.txid.lower()}"
     return None
+
+
+async def _kasrelay_k402_identity(
+    session: AsyncSession, redis: Redis, endpoint: Endpoint, payment: K402PaymentHeader
+) -> str | None:
+    """k402:<payment_id>:<txid> when payment_id is the server-issued offer that paid (or is paying) this txid on this
+    endpoint, else None.
+
+    k402 proves no payer key and the txid is public on-chain, so the payment_id (handed only to the client that asked
+    for the offer) stands in for the payer. Before settlement the offer must still be stored for this endpoint; once
+    settled (the offer is consumed) the settlement recorded for this txid must carry exactly this k402 payment_id.
+    Anything else (unknown, foreign or mismatched payment_id) gets no identity and never reaches a cached outcome.
+    """
+    tx_id, payment_id = payment.tx_id.lower(), payment.payment_id
+    if not payment_id:
+        return None
+    rows = (
+        await session.execute(
+            select(
+                Settlement.tx_id, Settlement.endpoint_id, Settlement.payment_scheme, Settlement.k402_payment_id
+            ).where(or_(Settlement.tx_id == tx_id, Settlement.k402_payment_id == payment_id))
+        )
+    ).all()
+    if rows:
+        for row_tx, row_endpoint, row_scheme, row_payment_id in rows:
+            if (
+                row_tx == tx_id
+                and row_payment_id == payment_id
+                and row_endpoint == endpoint.id
+                and row_scheme == SCHEME_K402
+            ):
+                return f"k402:{payment_id}:{tx_id}"
+        return None
+    stored = await _load_k402_offer(redis, payment_id)
+    if stored is None or stored.slug != endpoint.slug or stored.offer.payment_id != payment_id:
+        return None
+    return f"k402:{payment_id}:{tx_id}"
 
 
 async def _kasrelay_idempotency_identity(
@@ -2116,7 +2160,7 @@ async def _kasrelay_idempotency_identity(
             payment = K402PaymentHeader.from_header(k402_header)
         except ValueError:
             return None
-        return f"payment:{payment.tx_id.lower()}"
+        return await _kasrelay_k402_identity(session, redis, endpoint, payment)
     if signature_header:
         exact_v2_data = _exact_v2_header_data(signature_header)
         if exact_v2_data is not None:

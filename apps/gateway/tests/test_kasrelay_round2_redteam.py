@@ -7,18 +7,23 @@ import json
 from typing import Any
 
 import httpx
+import pytest
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.fees import HEADER_FEE_VERSION
+from app.kaspa_engine import VerifiedPayment
 from app.models import PrepaidDebit, Settlement
+from app.mpp import HEADER_AUTHORIZATION
 from app.proxy import HEADER_IDEMPOTENCY_KEY, HEADER_IDEMPOTENT_REPLAY
 from app.schemas import (
     HEADER_CHANNEL_VOUCHER,
+    HEADER_K402_PAYMENT,
     HEADER_PAYMENT_REQUIRED,
     HEADER_PAYMENT_RESPONSE,
     HEADER_PAYMENT_SIGNATURE,
     HEADER_PREPAID_DEBIT,
+    K402UtxoOffer,
     PaymentRequired,
     compute_fee_split,
 )
@@ -27,10 +32,12 @@ from tests.conftest import (
     PAYER_ADDRESS,
     Seed,
     SettingsOverride,
+    StubEngine,
     Upstream,
     make_signature_header,
 )
 from tests.test_api import bearer, endpoint_payload
+from tests.test_mpp_kaspa import _encode_credential, _parse_www_authenticate_headers
 from tests.test_prepaid import debit_header, fund, get_debit_challenge
 
 V2 = {HEADER_FEE_VERSION: "2"}
@@ -351,3 +358,139 @@ async def test_kasrelay_prepaid_deposit_credits_the_150_bps_split(client: httpx.
     body = resp.json()
     assert body["fee_sompi"] == "150000000"
     assert body["credit_sompi"] == str(BIG_DEPOSIT - 150_000_000)
+
+
+# ---------------------------------------------------------------- Round 3 MEDIUM: txid-only rails (k402, MPP txid)
+
+
+@pytest.fixture
+def k402_stub(stub_engine: StubEngine, monkeypatch: pytest.MonkeyPatch) -> StubEngine:
+    async def verify_k402(
+        tx_id: str, offer: K402UtxoOffer, *, required_payload: bytes | None = None
+    ) -> VerifiedPayment:
+        return VerifiedPayment(
+            tx_id=tx_id,
+            payer_address=None,
+            total_sompi=offer.total_sompi,
+            merchant_sompi=offer.merchant_sompi,
+            fee_sompi=offer.fee_sompi,
+        )
+
+    monkeypatch.setattr(stub_engine, "verify_k402", verify_k402, raising=False)
+    return stub_engine
+
+
+async def _k402_offer(client: httpx.AsyncClient, slug: str) -> K402UtxoOffer:
+    ch = await client.get(f"/p/{slug}", headers=V2)
+    assert ch.status_code == 402, ch.text
+    return K402UtxoOffer.model_validate(ch.json()["accepts"][1])
+
+
+def _assert_no_leak(attack: httpx.Response, paid: httpx.Response) -> None:
+    assert attack.status_code in (402, 409), (attack.status_code, attack.text)
+    assert HEADER_IDEMPOTENT_REPLAY not in attack.headers
+    assert HEADER_PAYMENT_RESPONSE not in attack.headers
+    assert attack.content != paid.content
+    assert _receipt_of(paid)["gateway_signature"] not in attack.text
+
+
+def _assert_replay(retry: httpx.Response, paid: httpx.Response) -> None:
+    assert retry.status_code == 200, retry.text
+    assert retry.headers.get(HEADER_IDEMPOTENT_REPLAY) == "true"
+    assert retry.content == paid.content
+    assert _receipt_of(retry) == _receipt_of(paid)
+
+
+async def test_k402_idempotent_replay_is_bound_to_the_server_issued_payment_id(
+    client: httpx.AsyncClient,
+    seeded: Seed,
+    upstream: Upstream,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    override_settings: SettingsOverride,
+    k402_stub: StubEngine,
+) -> None:
+    override_settings(receipt_signing_key="11" * 32)
+    slug = "kr-r3-k402"
+    await _kasrelay(client, seeded, slug)
+    offer_1 = await _k402_offer(client, slug)
+    txid = "e1" * 32
+    key = {HEADER_IDEMPOTENCY_KEY: "k402-victim-key"}
+    victim = {**V2, HEADER_K402_PAYMENT: f"kaspa-utxo {txid} {offer_1.payment_id}", **key}
+    paid = await client.get(f"/p/{slug}", headers=victim)
+    assert paid.status_code == 200, paid.text
+
+    # Attacker's own fresh, server-issued payment_id + the victim's public txid + the victim's Idempotency-Key.
+    offer_2 = await _k402_offer(client, slug)
+    assert offer_2.payment_id != offer_1.payment_id
+    attack = await client.get(
+        f"/p/{slug}", headers={**V2, HEADER_K402_PAYMENT: f"kaspa-utxo {txid} {offer_2.payment_id}", **key}
+    )
+    _assert_no_leak(attack, paid)
+
+    # A payment_id the gateway never issued.
+    unknown = await client.get(
+        f"/p/{slug}", headers={**V2, HEADER_K402_PAYMENT: f"kaspa-utxo {txid} p_0123456789abcdef", **key}
+    )
+    _assert_no_leak(unknown, paid)
+
+    # Missing / empty payment_id.
+    for header in (f"kaspa-utxo {txid}", f"kaspa-utxo {txid} ", "kaspa-utxo " + txid + "  "):
+        missing = await client.get(f"/p/{slug}", headers={**V2, HEADER_K402_PAYMENT: header, **key})
+        assert missing.status_code in (400, 402), (header, missing.status_code, missing.text)
+        assert HEADER_IDEMPOTENT_REPLAY not in missing.headers
+        assert HEADER_PAYMENT_RESPONSE not in missing.headers
+        assert _receipt_of(paid)["gateway_signature"] not in missing.text
+
+    _assert_replay(await client.get(f"/p/{slug}", headers=victim), paid)
+    assert len(upstream.requests) == 1
+    assert await _count(sessionmaker, Settlement) == 1
+
+
+async def _mpp_charge(client: httpx.AsyncClient, slug: str) -> dict[str, str]:
+    ch = await client.get(f"/p/{slug}", headers=V2)
+    assert ch.status_code == 402, ch.text
+    return _parse_www_authenticate_headers(ch)["charge"]
+
+
+async def test_mpp_txid_idempotent_replay_is_bound_to_the_verified_challenge(
+    client: httpx.AsyncClient,
+    seeded: Seed,
+    upstream: Upstream,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    override_settings: SettingsOverride,
+    k402_stub: StubEngine,
+) -> None:
+    override_settings(receipt_signing_key="11" * 32)
+    slug = "kr-r3-mpp"
+    await _kasrelay(client, seeded, slug)
+    challenge_1 = await _mpp_charge(client, slug)
+    txid = "e2" * 32
+    key = {HEADER_IDEMPOTENCY_KEY: "mpp-victim-key"}
+    victim = {
+        **V2,
+        HEADER_AUTHORIZATION: _encode_credential(challenge_1, {"type": "txid", "txid": txid}),
+        **key,
+    }
+    paid = await client.get(f"/p/{slug}", headers=victim)
+    assert paid.status_code == 200, paid.text
+
+    # Attacker obtains a fresh challenge and presents it with the victim's public txid + Idempotency-Key.
+    challenge_2 = await _mpp_charge(client, slug)
+    assert challenge_2["id"] != challenge_1["id"]
+    attack = await client.get(
+        f"/p/{slug}",
+        headers={**V2, HEADER_AUTHORIZATION: _encode_credential(challenge_2, {"type": "txid", "txid": txid}), **key},
+    )
+    _assert_no_leak(attack, paid)
+
+    # A tampered challenge id never verifies.
+    tampered = dict(challenge_1) | {"id": challenge_1["id"][:-1] + ("0" if challenge_1["id"][-1] != "0" else "1")}
+    bad = await client.get(
+        f"/p/{slug}",
+        headers={**V2, HEADER_AUTHORIZATION: _encode_credential(tampered, {"type": "txid", "txid": txid}), **key},
+    )
+    _assert_no_leak(bad, paid)
+
+    _assert_replay(await client.get(f"/p/{slug}", headers=victim), paid)
+    assert len(upstream.requests) == 1
+    assert await _count(sessionmaker, Settlement) == 1
