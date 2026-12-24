@@ -379,6 +379,7 @@ class Settings(BaseSettings):
     rl_email_otp_verify_per_email_per_15m: int = Field(default=10, ge=1, le=100)
     rl_passkey_auth_per_minute: int = Field(default=20, ge=1, le=1000)
     rl_payout_update_per_merchant_per_hour: int = Field(default=10, ge=1, le=1000)
+    rl_merchant_showcase_update_per_merchant_per_hour: int = Field(default=30, ge=1, le=1000)
 
     # Pricing abuse resistance: price-change cooldowns, spike detection, and receipt-backed disputes.
     price_change_cooldown_seconds: int = Field(default=600, ge=0, le=86400)

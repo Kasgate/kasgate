@@ -1632,3 +1632,64 @@ class EndpointDispute(Base):
         Index("ix_endpoint_disputes_payer_key", "payer_key"),
         Index("ix_endpoint_disputes_endpoint_created", "endpoint_id", "created_at"),
     )
+
+
+SHOWCASE_STATUSES: tuple[str, ...] = ("draft", "pending", "approved", "rejected")
+SHOWCASE_CHANNEL_TYPES: tuple[str, ...] = ("online_store", "shopify", "woocommerce", "brick_and_mortar", "website")
+SHOWCASE_CATEGORIES: tuple[str, ...] = (
+    "retail",
+    "food-and-drink",
+    "digital-goods",
+    "services",
+    "hospitality",
+    "gaming",
+    "other",
+)
+
+
+class MerchantShowcaseProfile(TimestampMixin, Base):
+    """Opt-in "Merchants Accepting KasGate" showcase profile of one merchant (1:1 with merchants).
+
+    Public only while opted_in is true, status is approved, and the owning merchant's email is verified.
+    Merchants never write status, reviewed_at, reviewed_by_merchant_id or rejection_reason.
+    """
+
+    __tablename__ = "merchant_showcase_profiles"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    merchant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("merchants.id", ondelete="CASCADE"), nullable=False, unique=True
+    )
+    opted_in: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="draft", server_default="draft")
+    business_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    slug: Mapped[str] = mapped_column(String(80), nullable=False, unique=True)
+    channel_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    website_url: Mapped[str] = mapped_column(String(500), nullable=False)
+    category: Mapped[str] = mapped_column(String(32), nullable=False)
+    short_description: Mapped[str] = mapped_column(String(240), nullable=False)
+    city: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    country: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    logo_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    pay_link_slug: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    reviewed_by_merchant_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("merchants.id", ondelete="SET NULL"), nullable=True
+    )
+    rejection_reason: Mapped[str | None] = mapped_column(String(300), nullable=True)
+
+    __table_args__ = (
+        Index(
+            "ix_merchant_showcase_profiles_public",
+            "opted_in",
+            "status",
+            "category",
+            "channel_type",
+        ),
+        CheckConstraint(f"status IN ({_sql_in(SHOWCASE_STATUSES)})", name="status_known"),
+        CheckConstraint(f"channel_type IN ({_sql_in(SHOWCASE_CHANNEL_TYPES)})", name="channel_type_known"),
+        CheckConstraint(f"category IN ({_sql_in(SHOWCASE_CATEGORIES)})", name="category_known"),
+        CheckConstraint("website_url LIKE 'https://%'", name="website_url_https"),
+        CheckConstraint("logo_url IS NULL OR logo_url LIKE 'https://%'", name="logo_url_https"),
+    )
