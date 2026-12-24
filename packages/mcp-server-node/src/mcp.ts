@@ -2,6 +2,7 @@
 
 import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
+import type { VaultClosePath } from "./covenant-vault.js";
 import type { KasGateAgentClient } from "./gateway.js";
 import { SERVER_NAME, SERVER_VERSION, type HttpMethod, type PaidCallResult } from "./types.js";
 import { redactSecrets } from "./validation.js";
@@ -139,7 +140,75 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
       additionalProperties: false,
     },
   },
+  {
+    name: "vault_open",
+    description:
+      "Register a user-funded non-custodial testnet-10 Streaming Micro-Call Vault UTXO under Agent Wallet guardrails (minimum 0.41 KAS capacity, scoped to active key).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        vaultId: { type: "string", description: "Unique vault identifier (1..128 alphanumeric/._-)." },
+        covenantId: { type: "string", description: "64-hex non-zero L1 covenant ID." },
+        utxoTxid: { type: "string", description: "64-hex funding UTXO transaction ID." },
+        utxoVout: { type: "integer", description: "Funding UTXO output index (>= 0)." },
+        sellerPubkey: { type: "string", description: "64-hex BIP-340 x-only seller public key." },
+        capacitySompi: { type: "string", description: "Funded vault capacity in sompi (>= 41000000)." },
+        expiryDaa: { type: "string", description: "Vault timeout expiry DAA score." },
+        closeBufferDaa: { type: "string", description: "Optional close cut-off buffer in DAA (default 36000)." },
+        sessionCapSompi: { type: "string", description: "Optional session spend cap in sompi." },
+      },
+      required: ["vaultId", "covenantId", "utxoTxid", "utxoVout", "sellerPubkey", "capacitySompi", "expiryDaa"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "vault_check",
+    description:
+      "Return the public status, sequence, cumulative settled sompi, remaining allowance, and close cut-off of a registered covenant vault owned by the active key.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        vaultId: { type: "string", description: "Vault identifier to inspect." },
+      },
+      required: ["vaultId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "vault_close",
+    description:
+      "Sign and close a non-custodial covenant vault via coop_close, batch_close (before cut-off), or timeout refund (at/after expiryDaa). Enforces 0.41 KAS minimum close.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        vaultId: { type: "string", description: "Vault identifier to close." },
+        closePath: {
+          type: "string",
+          enum: ["coop_close", "batch_close", "refund"],
+          description: "Close path: coop_close, batch_close, or refund.",
+        },
+        settledSompi: {
+          type: "string",
+          description: "Optional final settled sompi for coop_close or batch_close (>= 41000000).",
+        },
+        currentDaa: {
+          type: "string",
+          description: "Current network DAA score (required for batch_close and refund).",
+        },
+      },
+      required: ["vaultId", "closePath"],
+      additionalProperties: false,
+    },
+  },
 ];
+
+/** vault_open utxoVout must be a JSON number that is a non-negative safe integer (no coercion of booleans/strings/null). */
+export function requireUtxoVout(value: unknown): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+    throw new Error("Invalid utxoVout: expected a non-negative integer JSON number");
+  }
+  return value;
+}
 
 export class McpStdioServer {
   readonly #client: KasGateAgentClient;
@@ -290,6 +359,46 @@ export class McpStdioServer {
               : {}),
           });
           break;
+
+        case "vault_open":
+          data = await this.#client.vaultOpen({
+            vaultId: String(args.vaultId ?? ""),
+            covenantId: String(args.covenantId ?? ""),
+            utxoTxid: String(args.utxoTxid ?? ""),
+            utxoVout: requireUtxoVout(args.utxoVout),
+            sellerPubkey: String(args.sellerPubkey ?? ""),
+            capacitySompi: args.capacitySompi as string | number | bigint,
+            expiryDaa: args.expiryDaa as string | number | bigint,
+            ...(args.closeBufferDaa !== undefined
+              ? { closeBufferDaa: args.closeBufferDaa as string | number | bigint }
+              : {}),
+            ...(args.sessionCapSompi !== undefined && args.sessionCapSompi !== null
+              ? { sessionCapSompi: args.sessionCapSompi as string | number | bigint }
+              : {}),
+          });
+          break;
+
+        case "vault_check":
+          data = await this.#client.vaultCheck(String(args.vaultId ?? ""));
+          break;
+
+        case "vault_close": {
+          const cp = String(args.closePath ?? "");
+          if (cp !== "coop_close" && cp !== "batch_close" && cp !== "refund") {
+            throw new Error("Invalid closePath: expected coop_close, batch_close, or refund");
+          }
+          data = await this.#client.vaultClose({
+            vaultId: String(args.vaultId ?? ""),
+            closePath: cp as VaultClosePath,
+            ...(args.settledSompi !== undefined
+              ? { settledSompi: args.settledSompi as string | number | bigint }
+              : {}),
+            ...(args.currentDaa !== undefined
+              ? { currentDaa: args.currentDaa as string | number | bigint }
+              : {}),
+          });
+          break;
+        }
 
         default:
           return {

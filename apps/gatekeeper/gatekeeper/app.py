@@ -80,6 +80,17 @@ from gatekeeper.canary import (
 )
 from gatekeeper.circuit_breaker import BreakerConfig, KillSwitchError, KillSwitchRegistry
 from gatekeeper.config import ConfigError, has_network_address_prefix, load_settings, validate_network
+from gatekeeper.covenants import (
+    BatchCloseRequest,
+    CloseSettlementResult,
+    CoopCloseRequest,
+    CovenantError,
+    CovenantMetricsSnapshot,
+    CovenantVaultManager,
+    RefundRequest,
+    StreamingVaultRecord,
+    VaultOpenRequest,
+)
 from gatekeeper.disputes import MIN_SIGNING_SECRET_CHARS, verify_dispute_bundle
 from gatekeeper.escrow import EscrowError, EscrowManager, valid_dispute_id, valid_escrow_id
 from gatekeeper.health_feed import HealthFeedStore, PublicHealthFeed
@@ -138,7 +149,7 @@ _SHA256_RE = _TX_ID_RE
 _BAD_PATH_CHARS = re.compile(r"[\x00-\x1f\x7f\\#]")
 
 HttpMethod = Literal["GET", "POST", "PUT", "PATCH", "DELETE"]
-PaymentMode = Literal["channel_voucher", "prepaid", "on_chain"]
+PaymentMode = Literal["covenant_streaming_vault", "covenant_compute_voucher", "channel_voucher", "prepaid", "on_chain"]
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -262,6 +273,9 @@ class RouteRequest(BaseModel):
     body: StrictStr | None = None
     purpose: Annotated[StrictStr, Field(min_length=1, max_length=MAX_PURPOSE_CHARS)] = "gatekeeper_route"
     max_spend_sompi: Annotated[StrictInt, Field(gt=0)] | None = None
+    prefer_vault: StrictBool = False
+    vault_id: StrictStr | None = None
+    session_cap_sompi: Annotated[StrictInt, Field(gt=0)] | None = None
 
     @field_validator("path")
     @classmethod
@@ -289,6 +303,9 @@ class RouteResponse(BaseModel):
     latency_ms: Annotated[float, Field(ge=0, allow_inf_nan=False)]
     response_sha256: StrictStr
     data: Any
+    covenant_vault_id: StrictStr | None = None
+    covenant_sequence: Annotated[StrictInt, Field(ge=1)] | None = None
+    covenant_cumulative_settled_sompi: Annotated[StrictInt, Field(ge=0)] | None = None
 
     @field_validator("provider_url")
     @classmethod
@@ -382,6 +399,7 @@ class GateKeeperState:
     alerts: AlertDispatcher | None = None
     kill_switches: KillSwitchRegistry | None = None
     escrow: EscrowManager | None = None
+    covenant_manager: CovenantVaultManager | None = None
     network: str = NETWORK
     owned_closers: list[Callable[[], Awaitable[None]]] = field(default_factory=list)
 
@@ -701,6 +719,7 @@ def create_app(
     clock: Callable[[], datetime] | None = None,
     policy_engine: PolicyEngine | None = None,
     session_keys: SessionKeyStore | None = None,
+    covenant_manager: CovenantVaultManager | None = None,
     network: str | None = None,
 ) -> FastAPI:
     """Build the GateKeeper app. Injected collaborators win; auto_wire fills gaps from PR 1 at startup."""
@@ -715,6 +734,7 @@ def create_app(
         spend_guard=spend_guard,
         policy_engine=policy_engine,
         session_keys=session_keys,
+        covenant_manager=covenant_manager,
     )
     state.network = active_network
     if state.policy_engine is None:
@@ -844,6 +864,38 @@ def create_app(
     async def healthz() -> HealthzBody:
         return HealthzBody(network=cast(NetworkName, state.network))
 
+    @application.get(f"{API_PREFIX}/covenants/metrics", tags=["free"])
+    async def covenant_metrics(st: StateDep) -> CovenantMetricsSnapshot:
+        if st.covenant_manager is None:
+            return CovenantMetricsSnapshot(
+                open_vaults=0,
+                accepted_vouchers=0,
+                cooperative_closes=0,
+                batch_closes=0,
+                refunds=0,
+                failed_preflight_checks=0,
+                total_settled_sompi=0,
+            )
+        return st.covenant_manager.metrics()
+
+    @application.get(f"{API_PREFIX}/covenants/metrics.prom", tags=["free"])
+    async def covenant_metrics_prom(st: StateDep) -> Response:
+        if st.covenant_manager is None:
+            empty = (
+                "gatekeeper_covenant_open_vaults 0\n"
+                "gatekeeper_covenant_accepted_vouchers 0\n"
+                "gatekeeper_covenant_cooperative_closes 0\n"
+                "gatekeeper_covenant_batch_closes 0\n"
+                "gatekeeper_covenant_refunds 0\n"
+                "gatekeeper_covenant_failed_preflight_checks 0\n"
+                "gatekeeper_covenant_total_settled_sompi 0\n"
+            )
+            return Response(content=empty, media_type="text/plain; version=0.0.4; charset=utf-8")
+        return Response(
+            content=st.covenant_manager.metrics_prometheus(),
+            media_type="text/plain; version=0.0.4; charset=utf-8",
+        )
+
     @application.get(f"{API_PREFIX}/health", tags=["free"])
     async def health(st: StateDep) -> PublicHealthFeed:
         spend_today, daily_cap = 0, st.settings.max_daily_sompi
@@ -900,6 +952,55 @@ def create_app(
         except ValidationError as exc:
             logger.error("router returned an invalid result")
             raise ApiError(502, "router_invalid_result", "router returned an invalid result") from exc
+
+    def _require_covenants(st: GateKeeperState) -> CovenantVaultManager:
+        if st.covenant_manager is None:
+            raise ApiError(503, "covenants_unavailable", "no covenant manager is wired into this GateKeeper")
+        return st.covenant_manager
+
+    @paid.post("/covenants/vaults", responses=error_responses)
+    async def covenant_vault_open(body: VaultOpenRequest, st: StateDep) -> StreamingVaultRecord:
+        mgr = _require_covenants(st)
+        try:
+            return mgr.open_vault(body)
+        except CovenantError as exc:
+            status = 409 if exc.code in {"vault_exists", "duplicate_covenant_id", "duplicate_vault_utxo"} else 422
+            raise ApiError(status, exc.code, exc.message) from exc
+
+    @paid.get("/covenants/vaults/{vault_id}", responses=error_responses)
+    async def covenant_vault_get(vault_id: str, st: StateDep) -> StreamingVaultRecord:
+        mgr = _require_covenants(st)
+        try:
+            return mgr.get_vault(vault_id)
+        except CovenantError as exc:
+            raise ApiError(404, exc.code, exc.message) from exc
+
+    @paid.post("/covenants/vaults/{vault_id}/coop-close", responses=error_responses)
+    async def covenant_vault_coop_close(vault_id: str, body: CoopCloseRequest, st: StateDep) -> CloseSettlementResult:
+        mgr = _require_covenants(st)
+        try:
+            return await mgr.coop_close(vault_id, body)
+        except CovenantError as exc:
+            status = 404 if exc.code == "vault_not_found" else 409 if exc.code == "vault_not_open" else 422
+            raise ApiError(status, exc.code, exc.message) from exc
+
+    @paid.post("/covenants/vaults/{vault_id}/batch-close", responses=error_responses)
+    async def covenant_vault_batch_close(vault_id: str, body: BatchCloseRequest, st: StateDep) -> CloseSettlementResult:
+        mgr = _require_covenants(st)
+        try:
+            return await mgr.batch_close(vault_id, body)
+        except CovenantError as exc:
+            status = 404 if exc.code == "vault_not_found" else 409 if exc.code == "vault_not_open" else 422
+            raise ApiError(status, exc.code, exc.message) from exc
+
+    @paid.post("/covenants/vaults/{vault_id}/refund", responses=error_responses)
+    async def covenant_vault_refund(vault_id: str, body: RefundRequest, st: StateDep) -> CloseSettlementResult:
+        mgr = _require_covenants(st)
+        try:
+            return await mgr.refund(vault_id, body)
+        except CovenantError as exc:
+            status = 404 if exc.code == "vault_not_found" else 409 if exc.code == "vault_not_open" else 422
+            raise ApiError(status, exc.code, exc.message) from exc
 
     application.include_router(paid)
     application.include_router(_build_v2_router())

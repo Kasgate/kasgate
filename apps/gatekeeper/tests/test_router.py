@@ -555,6 +555,9 @@ def test_result_hash_and_json_data() -> None:
         "latency_ms",
         "response_sha256",
         "data",
+        "covenant_vault_id",
+        "covenant_sequence",
+        "covenant_cumulative_settled_sompi",
     }
 
 
