@@ -3,6 +3,7 @@ import type { Metadata } from "next";
 import { Suspense } from "react";
 import Link from "next/link";
 import { DirectoryExplorer } from "@/components/directory-explorer";
+import { TrustGuarantees } from "@/components/trust-guarantees";
 import { gatewayRequest } from "@/lib/server/gateway";
 import { formatKas } from "@/lib/sompi";
 import type { DirectoryManifest } from "@/lib/types";
@@ -38,6 +39,8 @@ export default async function DirectoryPage() {
           </a>
         </div>
       </div>
+
+      <TrustGuarantees className="mb-8" />
 
       {result.ok ? (
         <>
