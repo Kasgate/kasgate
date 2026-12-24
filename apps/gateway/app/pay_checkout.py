@@ -105,9 +105,11 @@ from app.pay_orders import (
 )
 from app.pay_router import (
     DIRECT_KAS_RAILS,
+    DIRECT_KUSDT_RAILS,
     PAY_NETWORK,
     PAY_NETWORKS,
     STABLECOIN_RAILS,
+    TESTNET_PAY_NETWORK,
     PayoutError,
     PayoutNetworkError,
     PayoutRecord,
@@ -134,9 +136,23 @@ from app.pay_routes import (
 from app.payments import PaymentVerificationError
 from app.proxy import REPLAY_LOCK_TTL_SECONDS
 from app.proxy import lock_key as shared_tx_lock_key
-from app.receipts import RECEIPT_SCHEME, receipt_redis_key, sign_receipt, signing_secret, store_receipt
+from app.receipts import (
+    RECEIPT_SCHEME,
+    KusdtSettlementBlock,
+    receipt_redis_key,
+    sign_receipt,
+    signing_secret,
+    store_receipt,
+)
 from app.schemas import StablecoinSettlementOut
 from app.security import API_KEY_PREFIX, RateLimit, hash_api_key, limit_by_ip
+from app.settlement_verifier.kusdt_l1 import (
+    KUSDT_DECIMALS,
+    TN10_KUSDT_COVENANT_ID,
+    KusdtL1Verifier,
+    KusdtTransferProof,
+    RestKusdtTxLookup,
+)
 from app.swap.caps import check_single_checkout
 from app.swap.types import StablecoinRail, SwapError
 from app.x402_v2 import canonical_json
@@ -218,6 +234,34 @@ router = APIRouter(prefix="/v1/pay", tags=["pay"])
 # Rails reported by GET /v1/pay/config: the live rails only (Direct KAS and USDC on Base). Coming-soon rails are
 # never reported as supported; creating a session on them is still refused with 422 unsupported_rail.
 LIVE_CONFIG_RAILS: Final[tuple[str, ...]] = ("kas:kaspa", "usdc:base", "usdt:base", "usdt:bnb", "usdt:solana")
+TN10_LIVE_CONFIG_RAILS: Final[tuple[str, ...]] = (
+    "kas:kaspa",
+    "kusdt:kaspa",
+    "usdc:base",
+    "usdt:base",
+    "usdt:bnb",
+    "usdt:solana",
+)
+KUSDT_UNITS_PER_TOKEN: Final = 10**KUSDT_DECIMALS
+
+
+def config_rails_for_network(network: str) -> tuple[str, ...]:
+    """Supported Pay rails for GET /v1/pay/config: kusdt:kaspa is enabled on kaspa:testnet-10 only."""
+    return TN10_LIVE_CONFIG_RAILS if network == TESTNET_PAY_NETWORK else LIVE_CONFIG_RAILS
+
+
+def usd_to_kusdt_units(amount_usd: Decimal) -> int:
+    """Convert a positive 2-decimal USD amount to exact 6-decimal kUSDT integer base units (zero float math)."""
+    if isinstance(amount_usd, bool) or not isinstance(amount_usd, Decimal) or not amount_usd.is_finite():
+        raise PayApiError(422, "invalid_amount", "amount_usd must be a finite decimal")
+    scaled = amount_usd * Decimal(KUSDT_UNITS_PER_TOKEN)
+    if scaled != scaled.to_integral_value() or scaled <= 0:
+        raise PayApiError(422, "invalid_amount", "amount_usd must convert to a positive integer kUSDT unit amount")
+    return int(scaled)
+
+
+def kusdt_output_lock_key(txid: str, output_index: int) -> str:
+    return f"{TXID_LOCK_PREFIX}kusdt:{txid}:{output_index}"
 
 
 def session_key(session_id: str) -> str:
@@ -548,6 +592,18 @@ def get_payout_routers() -> tuple[PayoutRouter, ...]:
     return default_routers()
 
 
+def get_kusdt_verifier() -> KusdtL1Verifier | None:
+    """Return a Testnet 10 kUSDT L1 verifier when running on kaspa:testnet-10, else None (Mainnet fails closed)."""
+    settings = get_settings()
+    if settings.kaspa_network != TESTNET_PAY_NETWORK:
+        return None
+    lookup = RestKusdtTxLookup(
+        network=TESTNET_PAY_NETWORK,
+        base_url=settings.kaspa_rest_url or None,
+    )
+    return KusdtL1Verifier(lookup, min_daa_depth=settings.kusdt_tn10_min_daa_depth)
+
+
 PayerLookup = Callable[[str], Awaitable[str | None]]
 
 
@@ -616,6 +672,8 @@ class CreateSessionRequest(BaseModel):
     customer_refund_address: str | None = Field(default=None, min_length=1, max_length=128)
     # Wave 4C: the buyer's own Kaspa address the swap provider refunds to (live usdc:base / usdt:trc20 checkout only).
     buyer_refund_address: str | None = Field(default=None, min_length=1, max_length=128)
+    # Optional kUSDT covenant_id (Testnet 10 kusdt:kaspa only; Mainnet or mismatched values fail closed with 422).
+    covenant_id: str | None = Field(default=None, pattern=r"^[0-9a-fA-F]{64}$")
 
     @field_validator("item_name")
     @classmethod
@@ -752,6 +810,11 @@ class PaySession(BaseModel):
     itemized_receipt: dict[str, Any] | None = None
     # Wave 4C: set only on a live (non-custodial) stablecoin session.
     stablecoin_settlement: StablecoinCheckout | None = None
+    # Testnet 10 kUSDT (KCC-20) direct L1 settlement instructions and verified receipt block (omitted on other rails).
+    covenant_id: str | None = None
+    token_decimals: int | None = None
+    amount_token_units: int | None = None
+    kusdt_settlement: dict[str, Any] | None = None
     # Pay v2: the payment link this session was opened from (internal; not part of the session response).
     pay_link_id: str | None = Field(default=None, pattern=r"^[0-9a-f-]{36}$")
     # Pay v2: sompi still missing after an underpaid L1 payment attempt (0 = none).
@@ -1033,6 +1096,9 @@ def _session_response(session: PaySession, status_code: int = 200) -> JSONRespon
         mode="json",
         exclude={"pay_link_id", "underpaid_amount_sompi", "refresh_count", "baseline_txids", "baseline_complete"},
     )
+    for optional_key in ("covenant_id", "token_decimals", "amount_token_units", "kusdt_settlement"):
+        if content.get(optional_key) is None:
+            content.pop(optional_key, None)
     state, missing = display_state(session)
     content["display_state"] = state
     content["underpaid_sompi"] = missing
@@ -1075,7 +1141,7 @@ async def pay_config(
             "script_url": pay_script_url(),
             "kas_usd_rate": format(rate, "f"),
             "kas_usd_rate_source": source,
-            "supported_rails": list(LIVE_CONFIG_RAILS),
+            "supported_rails": list(config_rails_for_network(network)),
         }
     )
 
@@ -1104,12 +1170,28 @@ async def create_session(
         if (asset, chain) in RETIRED_CHECKOUT_RAILS:
             raise PayApiError(422, "unsupported_rail", f"{rail_label(asset, chain)} is no longer offered")
         if is_kusdt_request(asset, chain):
-            raise PayApiError(
-                422,
-                "unsupported_rail",
-                "kusdt:kaspa (kUSDT on Kaspa L1) is coming soon; "
-                "use kas:kaspa (Direct KAS), usdc:base, usdt:base, usdt:bnb, or usdt:solana",
-            )
+            if network != TESTNET_PAY_NETWORK:
+                raise PayApiError(
+                    422,
+                    "unsupported_rail",
+                    "kusdt:kaspa is available on kaspa:testnet-10 only",
+                )
+            if (asset, chain) != ("KUSDT", "kaspa"):
+                raise PayApiError(422, "unsupported_rail", f"{rail_label(asset, chain)} is not a supported rail")
+            if body.covenant_id is not None and body.covenant_id.lower() != TN10_KUSDT_COVENANT_ID:
+                raise PayApiError(
+                    422,
+                    "unsupported_rail",
+                    "only the Testnet 10 kUSDT covenant_id is supported on kusdt:kaspa",
+                )
+            if body.demo:
+                raise PayApiError(
+                    422,
+                    "kusdt_sandbox_unsupported",
+                    "kusdt:kaspa settles via real Testnet 10 L1 transactions only",
+                )
+        elif body.covenant_id is not None:
+            raise PayApiError(422, "unsupported_rail", "covenant_id is only supported on kusdt:kaspa")
         if (asset, chain) in COMING_SOON_CHECKOUT_RAILS:
             raise PayApiError(
                 422,
@@ -1117,7 +1199,11 @@ async def create_session(
                 f"{rail_label(asset, chain)} is coming soon; "
                 "use kas:kaspa (Direct KAS), usdc:base, usdt:base, usdt:bnb, or usdt:solana",
             )
-        if (asset, chain) not in DIRECT_KAS_RAILS and (asset, chain) not in STABLECOIN_RAILS:
+        if (
+            (asset, chain) not in DIRECT_KAS_RAILS
+            and (asset, chain) not in DIRECT_KUSDT_RAILS
+            and (asset, chain) not in STABLECOIN_RAILS
+        ):
             raise PayApiError(422, "unsupported_rail", f"{rail_label(asset, chain)} is not a supported rail")
         if body.line_items is not None and line_items_total(body.line_items) != amount:
             raise PayApiError(
@@ -1168,7 +1254,7 @@ async def create_session(
                 pay_link_id=pay_link_id,
             )
             return _session_response(stablecoin_session, 201)
-        if (asset, chain) in DIRECT_KAS_RAILS:
+        if (asset, chain) in (DIRECT_KAS_RAILS | DIRECT_KUSDT_RAILS):
             deposit_address = settlement_address
         else:
             # TN10 demo stablecoin session: it settles only by sandbox_simulate (confirm refuses any txid), so the
@@ -1194,6 +1280,8 @@ async def create_session(
             )
             if created_at_daa is None and baseline_max_daa is not None:
                 created_at_daa = baseline_max_daa
+        is_kusdt = (asset, chain) in DIRECT_KUSDT_RAILS
+        kusdt_units = usd_to_kusdt_units(amount) if is_kusdt else None
         now = _now()
         session_id = f"pay_{secrets.token_hex(16)}"
         quoted_sompi = await _reserve_quote(redis, deposit_address, base_quote, session_id)
@@ -1216,6 +1304,9 @@ async def create_session(
             settlement_address=settlement_address,
             rail=rail_label(asset, chain),
             deposit_address=deposit_address,
+            covenant_id=TN10_KUSDT_COVENANT_ID if is_kusdt else None,
+            token_decimals=KUSDT_DECIMALS if is_kusdt else None,
+            amount_token_units=kusdt_units,
             demo=body.demo,
             created_at=_iso(now),
             created_at_daa=created_at_daa,
@@ -1868,9 +1959,9 @@ async def _persist_txid(redis: Redis, claim: _TxidClaim) -> None:
 
 
 async def txid_in_ledger(maker: async_sessionmaker[AsyncSession], txid: str) -> bool:
-    """Is txid already a gateway settlement or a prepaid deposit? Read-only SELECTs on the unique tx_id indexes."""
+    """Is txid already a gateway settlement, prepaid deposit, or settled Pay order?"""
     async with maker() as db:
-        for column in (Settlement.tx_id, PrepaidDeposit.tx_id):
+        for column in (Settlement.tx_id, PrepaidDeposit.tx_id, PayOrder.kas_tx_id):
             if (await db.execute(select(column).where(column == txid).limit(1))).first() is not None:
                 return True
     return False
@@ -2102,8 +2193,43 @@ def sandbox_ref(session_id: str) -> str:
     return hashlib.sha256(f"{SANDBOX_REF_TAG}\n{session_id}".encode()).hexdigest()
 
 
+def _kusdt_verification_failure(proof: KusdtTransferProof) -> PayApiError:
+    reason = proof.failure_reason or "verification_failed"
+    if reason in {"unsupported_network", "mainnet_covenant_rejected", "invalid_covenant_id"}:
+        return PayApiError(422, "unsupported_rail", f"kUSDT L1 verification rejected ({reason})")
+    if reason in {"rpc_unavailable", "network_check_failed"} or reason.endswith(("_unavailable", "_error")):
+        return PayApiError(503, "rpc_unavailable", f"kUSDT payment could not be verified right now ({reason}); retry")
+    if reason in {"unconfirmed", "insufficient_daa_depth"}:
+        return PayApiError(402, "l1_unconfirmed", f"kUSDT transaction has not reached required finality ({reason})")
+    if reason == "insufficient_amount":
+        return PayApiError(
+            402,
+            "l1_underpaid",
+            f"kUSDT transaction paid {proof.matched_amount_units} units, below required {proof.expected_amount_units}",
+        )
+    return PayApiError(402, "l1_payment_not_found", f"kUSDT L1 settlement verification failed ({reason})")
+
+
+async def _claim_kusdt_output(redis: Redis, txid: str, output_index: int, session_id: str) -> None:
+    key = kusdt_output_lock_key(txid, output_index)
+    if not await redis.set(key, session_id, nx=True, ex=REPLAY_LOCK_TTL_SECONDS) and (
+        _text(await redis.get(key)) != session_id
+    ):
+        raise PayApiError(409, "txid_already_used", "this kUSDT output has already been used for another payment")
+
+
+async def _persist_kusdt_output(redis: Redis, txid: str, output_index: int, session_id: str) -> None:
+    await redis.set(kusdt_output_lock_key(txid, output_index), session_id)
+
+
 async def _issue_receipt(
-    redis: Redis, session: PaySession, payout: PayoutRecord, reference: str, settled_at: str
+    redis: Redis,
+    session: PaySession,
+    payout: PayoutRecord,
+    reference: str,
+    settled_at: str,
+    *,
+    kusdt_settlement: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     request_sha256 = receipt_request_sha256(session)
     response_sha256 = hashlib.sha256(canonical_json(payout.model_dump(mode="json")).encode("utf-8")).hexdigest()
@@ -2122,6 +2248,7 @@ async def _issue_receipt(
             reference=reference,
             settled_at=settled_at,
         )
+    kusdt_block = KusdtSettlementBlock.model_validate(kusdt_settlement) if kusdt_settlement is not None else None
     receipt = await asyncio.to_thread(
         sign_receipt,
         settings,
@@ -2131,6 +2258,8 @@ async def _issue_receipt(
         response_status=200,
         txid=reference,
         settled_at=settled_at,
+        version=2 if kusdt_block is not None else None,
+        kusdt_settlement=kusdt_block,
     )
     if receipt is not None:
         await store_receipt(redis, receipt)
@@ -2155,8 +2284,10 @@ async def _settle(
     now: datetime,
     maker: async_sessionmaker[AsyncSession] | None = None,
     payer_address: str | None = None,
+    kusdt_proof: KusdtTransferProof | None = None,
 ) -> PaySession:
     reference = txid if txid is not None else sandbox_ref(session.session_id)
+    kusdt_block = kusdt_proof.to_receipt_settlement_block() if kusdt_proof is not None else None
     evidence = SettlementEvidence(
         session_id=session.session_id,
         network=network,
@@ -2167,6 +2298,11 @@ async def _settle(
         quoted_sompi=session.quoted_sompi,
         txid=txid,
         simulated_ref=None if txid is not None else reference,
+        amount_token_units=(
+            kusdt_proof.matched_amount_units if kusdt_proof is not None else session.amount_token_units
+        ),
+        covenant_id=kusdt_proof.covenant_id if kusdt_proof is not None else session.covenant_id,
+        token_decimals=kusdt_proof.decimals if kusdt_proof is not None else session.token_decimals,
     )
     try:
         payout = await select_router(session.settlement_asset, session.settlement_chain, routers).execute(evidence)
@@ -2175,8 +2311,9 @@ async def _settle(
     except PayoutError as exc:
         raise PayApiError(502, exc.code, exc.message) from None
     settled_at = _iso(now)
-    receipt = await _issue_receipt(redis, session, payout, reference, settled_at)
-    kas_rail = (session.settlement_asset, session.settlement_chain) in DIRECT_KAS_RAILS
+    receipt = await _issue_receipt(redis, session, payout, reference, settled_at, kusdt_settlement=kusdt_block)
+    direct_l1_rail = (session.settlement_asset, session.settlement_chain) in (DIRECT_KAS_RAILS | DIRECT_KUSDT_RAILS)
+    kas_rail = direct_l1_rail
     settled = session.model_copy(
         update={
             "status": "settled",
@@ -2185,10 +2322,11 @@ async def _settle(
             "txid": txid,
             "payout": payout,
             "receipt": receipt,
+            "kusdt_settlement": kusdt_block,
             "reconciliation_status": "reconciled",
             "kas_tx_id": txid,
-            "settlement_tx_hash": txid if txid is not None and kas_rail else payout.payout_tx_ref,
-            "settlement_mode": SETTLEMENT_MODE_L1 if txid is not None and kas_rail else SETTLEMENT_MODE_SANDBOX,
+            "settlement_tx_hash": txid if txid is not None and direct_l1_rail else payout.payout_tx_ref,
+            "settlement_mode": SETTLEMENT_MODE_L1 if txid is not None and direct_l1_rail else SETTLEMENT_MODE_SANDBOX,
             "payer_address": payer_address,
             "receipt_id": session.receipt_id or receipt_id_for(session.session_id),
         }
@@ -2283,6 +2421,7 @@ async def _confirm_locked(
     engine: Any,
     maker: async_sessionmaker[AsyncSession],
     payer_lookup: PayerLookup | None = None,
+    kusdt_verifier: KusdtL1Verifier | None = None,
 ) -> PaySession:
     lock = session_lock_key(session_id)
     token = secrets.token_hex(16)
@@ -2291,16 +2430,77 @@ async def _confirm_locked(
     try:
         session = await _load_session(redis, session_id)
         _check_confirmable(session, _now())
+        is_kusdt = (session.settlement_asset, session.settlement_chain) in DIRECT_KUSDT_RAILS
+        kusdt_proof: KusdtTransferProof | None = None
         if txid is not None:
-            if session.created_at_daa is None:
-                raise PayApiError(
-                    503, "rpc_unavailable", "the session has no creation DAA score, so payment age cannot be checked"
-                )
-            claim = _TxidClaim(txid=txid, session_id=session_id)
-            await _claim_txid(redis, claim)
-            await _check_ledger(redis, claim, maker)
-            await _verify_l1(redis, claim, session, verifier, engine)
-            await _persist_txid(redis, claim)
+            if is_kusdt:
+                if network != TESTNET_PAY_NETWORK or session.network != TESTNET_PAY_NETWORK:
+                    raise PayApiError(422, "unsupported_rail", "kusdt:kaspa is available on kaspa:testnet-10 only")
+                if session.covenant_id != TN10_KUSDT_COVENANT_ID or session.amount_token_units is None:
+                    raise PayApiError(422, "unsupported_rail", "session is missing valid Testnet 10 kUSDT instructions")
+                if kusdt_verifier is None:
+                    raise PayApiError(422, "unsupported_rail", "kusdt:kaspa verifier is unavailable on this network")
+                if session.created_at_daa is None:
+                    raise PayApiError(
+                        503,
+                        "rpc_unavailable",
+                        "the session has no creation DAA score, so payment age cannot be checked",
+                    )
+                claim = _TxidClaim(txid=txid, session_id=session_id)
+                await _claim_txid(redis, claim)
+                await _check_ledger(redis, claim, maker)
+                claimed_output: int | None = None
+                try:
+                    proof = await kusdt_verifier.verify(
+                        txid=txid,
+                        merchant_address=session.settlement_address,
+                        expected_amount_units=session.amount_token_units,
+                        min_daa_depth=get_settings().kusdt_tn10_min_daa_depth,
+                        network=network,
+                        covenant_id=session.covenant_id,
+                    )
+                    if not proof.verified or proof.output_index is None:
+                        raise _kusdt_verification_failure(proof)
+                    # Payment age, exactly like kas:kaspa: fail closed unless the accepting block DAA score is
+                    # known and the kUSDT transaction was accepted no earlier than this session was created.
+                    block_daa = proof.accepting_block_daa_score
+                    if not isinstance(block_daa, int) or isinstance(block_daa, bool):
+                        raise PayApiError(
+                            402,
+                            "l1_daa_score_missing",
+                            "verification did not report the payment's block DAA score; age unknown",
+                        )
+                    if block_daa < session.created_at_daa:
+                        raise PayApiError(
+                            402,
+                            "l1_tx_predates_session",
+                            "this payment was accepted before the session was created",
+                        )
+                    # Recorded before the claim so an unexpected failure mid-claim still releases this session's lock.
+                    claimed_output = proof.output_index
+                    await _claim_kusdt_output(redis, txid, proof.output_index, session_id)
+                except BaseException:
+                    # Any rejection or unexpected error: drop the txid locks (and this session's output lock, if it
+                    # took one) so a corrected retry can use the txid. Another session's output lock is never touched.
+                    await _release_txid(redis, claim)
+                    if claimed_output is not None:
+                        await _delete_if_held(redis, kusdt_output_lock_key(txid, claimed_output), session_id)
+                    raise
+                await _persist_txid(redis, claim)
+                await _persist_kusdt_output(redis, txid, proof.output_index, session_id)
+                kusdt_proof = proof
+            else:
+                if session.created_at_daa is None:
+                    raise PayApiError(
+                        503,
+                        "rpc_unavailable",
+                        "the session has no creation DAA score, so payment age cannot be checked",
+                    )
+                claim = _TxidClaim(txid=txid, session_id=session_id)
+                await _claim_txid(redis, claim)
+                await _check_ledger(redis, claim, maker)
+                await _verify_l1(redis, claim, session, verifier, engine)
+                await _persist_txid(redis, claim)
         payer_address = await _payer_address(payer_lookup, txid) if txid is not None else None
         # One settlement per session, even if the session lock expired during a slow verification.
         guard = session_settled_key(session_id)
@@ -2317,9 +2517,12 @@ async def _confirm_locked(
                 now=_now(),
                 maker=maker,
                 payer_address=payer_address,
+                kusdt_proof=kusdt_proof,
             )
         except BaseException:
             await _delete_if_held(redis, guard, reference)
+            if kusdt_proof is not None and txid is not None and kusdt_proof.output_index is not None:
+                await _delete_if_held(redis, kusdt_output_lock_key(txid, kusdt_proof.output_index), session_id)
             raise
     finally:
         await _delete_if_held(redis, lock, token)
@@ -2336,6 +2539,7 @@ async def confirm_session(
     engine: Annotated[Any, Depends(get_pay_engine)],
     maker: Annotated[async_sessionmaker[AsyncSession], Depends(get_sessionmaker)],
     payer_lookup: Annotated[PayerLookup | None, Depends(get_payer_lookup)],
+    kusdt_verifier: Annotated[KusdtL1Verifier | None, Depends(get_kusdt_verifier)],
 ) -> JSONResponse:
     try:
         if not _SESSION_ID_RE.fullmatch(session_id):
@@ -2348,6 +2552,11 @@ async def confirm_session(
             raise PayApiError(403, "sandbox_simulate_forbidden", "sandbox_simulate is testnet-10 only")
         _require_pay_network(network)
         session = await _load_session(redis, session_id)
+        if (session.settlement_asset, session.settlement_chain) in DIRECT_KUSDT_RAILS:
+            if network != TESTNET_PAY_NETWORK or session.network != TESTNET_PAY_NETWORK:
+                raise PayApiError(422, "unsupported_rail", "kusdt:kaspa is available on kaspa:testnet-10 only")
+            if txid is None:
+                raise PayApiError(422, "kusdt_txid_required", "kusdt:kaspa settles only with a Testnet 10 L1 txid")
         if session.network != network:
             raise PayApiError(403, "pay_network_mismatch", f"this session was created on {session.network}")
         if session.stablecoin_settlement is not None:
@@ -2374,7 +2583,16 @@ async def confirm_session(
                 "this demo session was quoted with the fallback rate and can settle only with sandbox_simulate",
             )
         settled = await _confirm_locked(
-            redis, session_id, txid, network, verifier, routers, engine, maker, payer_lookup
+            redis,
+            session_id,
+            txid,
+            network,
+            verifier,
+            routers,
+            engine,
+            maker,
+            payer_lookup,
+            kusdt_verifier=kusdt_verifier,
         )
     except PayApiError as exc:
         return exc.response()
@@ -2473,6 +2691,10 @@ async def refresh_session(
             raise PayApiError(409, "confirm_in_progress", "a confirmation of this session is in progress")
         try:
             session = await _load_session(redis, session_id)
+            if (session.settlement_asset, session.settlement_chain) in DIRECT_KUSDT_RAILS and (
+                network != TESTNET_PAY_NETWORK or session.network != TESTNET_PAY_NETWORK
+            ):
+                raise PayApiError(422, "unsupported_rail", "kusdt:kaspa is available on kaspa:testnet-10 only")
             if session.network != network:
                 raise PayApiError(403, "pay_network_mismatch", f"this session was created on {session.network}")
             if session.status != "pending" or session.stablecoin_settlement is not None:

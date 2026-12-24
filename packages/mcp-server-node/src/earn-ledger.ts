@@ -28,6 +28,8 @@ import type {
   CaipNetwork,
   EarnLedgerEntry,
   EarnLedgerFile,
+  KusdtSettlementReceiptBlock,
+  LedgerAsset,
   UnifiedLedgerRow,
 } from "./types.js";
 
@@ -36,9 +38,98 @@ export const RECEIPT_TAG_V1 = "KasGate-Receipt-v1" as const;
 export const RECEIPT_SCHEME_V2 = "kasgate-receipt-v2" as const;
 export const RECEIPT_TAG_V2 = "KasGate-Receipt-v2" as const;
 export const V1_RECEIPT_NETWORK: CaipNetwork = "kaspa:testnet-10";
+export const KUSDT_DECIMALS = 6 as const;
+export const KUSDT_UNITS_PER_TOKEN = 1_000_000n;
+export const MAINNET_KUSDT_COVENANT_ID =
+  "50b3477e7368d0c5bfbd64483b4607350ec411377972f33e40b2d4b6d1513fd3" as const;
 
 const HEX64_RE = /^[0-9a-f]{64}$/;
 const HEX128_RE = /^[0-9a-f]{128}$/;
+const KUSDT_SETTLEMENT_KEYS = new Set([
+  "covenant_id",
+  "amount_units",
+  "decimals",
+  "output_index",
+  "txid",
+  "network",
+]);
+
+/** Strictly parse a non-negative integer kUSDT base-unit string (6 decimals). */
+export function parseKusdtUnitsString(value: string, fieldName = "amountUnits"): bigint {
+  if (typeof value !== "string" || !/^[0-9]+$/.test(value.trim())) {
+    throw new EarnLedgerError(`${fieldName} must be a non-negative integer string`);
+  }
+  return BigInt(value.trim());
+}
+
+/** Convert a decimal kUSDT string (up to 6 decimal places) into exact integer base units. */
+export function kusdtToUnits(amountText: string): bigint {
+  const trimmed = amountText.trim();
+  if (!/^[0-9]+(?:\.[0-9]{1,6})?$/.test(trimmed)) {
+    throw new EarnLedgerError(`Invalid kUSDT decimal amount: ${JSON.stringify(amountText)}`);
+  }
+  const [whole, frac = ""] = trimmed.split(".");
+  const padded = frac.padEnd(KUSDT_DECIMALS, "0");
+  return BigInt(whole!) * KUSDT_UNITS_PER_TOKEN + BigInt(padded);
+}
+
+/** Format an integer kUSDT base-unit amount (signed or unsigned) with 6 decimal places. */
+export function unitsToKusdt(units: bigint): string {
+  const neg = units < 0n;
+  const abs = neg ? -units : units;
+  const whole = abs / KUSDT_UNITS_PER_TOKEN;
+  const frac = (abs % KUSDT_UNITS_PER_TOKEN).toString().padStart(KUSDT_DECIMALS, "0");
+  return `${neg ? "-" : ""}${whole.toString()}.${frac}`;
+}
+
+function parseKusdtSettlementBlock(value: unknown): KusdtSettlementReceiptBlock {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new EarnReceiptError("kusdt_settlement must be a JSON object");
+  }
+  const rec = value as Record<string, unknown>;
+  for (const key of Object.keys(rec)) {
+    if (!KUSDT_SETTLEMENT_KEYS.has(key)) {
+      throw new EarnReceiptError(`kusdt_settlement contains unexpected field ${key}`);
+    }
+  }
+  if (typeof rec.covenant_id !== "string" || !HEX64_RE.test(rec.covenant_id)) {
+    throw new EarnReceiptError("kusdt_settlement.covenant_id must be 64 lowercase hex characters");
+  }
+  if (rec.covenant_id === MAINNET_KUSDT_COVENANT_ID) {
+    throw new EarnReceiptError("mainnet kUSDT covenant_id is not allowed");
+  }
+  if (
+    typeof rec.amount_units !== "number" ||
+    !Number.isSafeInteger(rec.amount_units) ||
+    rec.amount_units < 1
+  ) {
+    throw new EarnReceiptError("kusdt_settlement.amount_units must be a positive integer");
+  }
+  if (typeof rec.decimals !== "number" || rec.decimals !== KUSDT_DECIMALS) {
+    throw new EarnReceiptError("kusdt_settlement.decimals must be 6");
+  }
+  if (
+    typeof rec.output_index !== "number" ||
+    !Number.isSafeInteger(rec.output_index) ||
+    rec.output_index < 0
+  ) {
+    throw new EarnReceiptError("kusdt_settlement.output_index must be a non-negative integer");
+  }
+  if (typeof rec.txid !== "string" || !HEX64_RE.test(rec.txid)) {
+    throw new EarnReceiptError("kusdt_settlement.txid must be 64 lowercase hex characters");
+  }
+  if (rec.network !== "kaspa:testnet-10") {
+    throw new EarnReceiptError("kusdt_settlement.network must be kaspa:testnet-10");
+  }
+  return {
+    covenant_id: rec.covenant_id,
+    amount_units: rec.amount_units,
+    decimals: 6,
+    output_index: rec.output_index,
+    txid: rec.txid,
+    network: "kaspa:testnet-10",
+  };
+}
 
 export class EarnReceiptError extends Error {
   constructor(message: string) {
@@ -105,6 +196,7 @@ export interface VerifiedKasGateReceipt {
   txid: string | null;
   destination: string | null;
   amountSompi: string | null;
+  kusdtSettlement: KusdtSettlementReceiptBlock | null;
   raw: Record<string, unknown>;
 }
 
@@ -267,6 +359,21 @@ export function verifyKasGateReceipt(
     amountSompi = BigInt(rawAmount).toString();
   }
 
+  let kusdtSettlement: KusdtSettlementReceiptBlock | null = null;
+  if ("kusdt_settlement" in fields && fields.kusdt_settlement !== undefined && fields.kusdt_settlement !== null) {
+    if (scheme !== RECEIPT_SCHEME_V2) {
+      throw new EarnReceiptError("kusdt_settlement is only valid on kasgate-receipt-v2");
+    }
+    const parsedKusdt = parseKusdtSettlementBlock(fields.kusdt_settlement);
+    if (parsedKusdt.network !== fields.network) {
+      throw new EarnReceiptError("kusdt_settlement.network must match receipt network");
+    }
+    if (txid === null || parsedKusdt.txid !== txid) {
+      throw new EarnReceiptError("kusdt_settlement.txid must match receipt txid");
+    }
+    kusdtSettlement = parsedKusdt;
+  }
+
   return {
     receiptId: explicitReceiptId,
     scheme,
@@ -279,6 +386,7 @@ export function verifyKasGateReceipt(
     txid,
     destination,
     amountSompi,
+    kusdtSettlement,
     raw: { ...rec },
   };
 }
@@ -346,12 +454,39 @@ export class EarnLedger {
         throw new EarnLedgerError("Earn ledger entry is missing required fields");
       }
       parseSompiString(entry.amountSompi, "earn ledger amountSompi");
+      let assetFields: {
+        asset?: LedgerAsset;
+        amountUnits?: string;
+        kusdtSettlement?: KusdtSettlementReceiptBlock | null;
+      } = {};
+      if (entry.asset !== undefined) {
+        if (entry.asset !== "KAS" && entry.asset !== "KUSDT") {
+          throw new EarnLedgerError("Earn ledger entry has unsupported asset");
+        }
+        if (entry.asset === "KUSDT") {
+          if (typeof entry.amountUnits !== "string") {
+            throw new EarnLedgerError("Earn ledger KUSDT entry requires amountUnits");
+          }
+          const units = parseKusdtUnitsString(entry.amountUnits, "earn ledger amountUnits");
+          if (units <= 0n) {
+            throw new EarnLedgerError("Earn ledger KUSDT amountUnits must be positive");
+          }
+          const ks =
+            entry.kusdtSettlement !== undefined && entry.kusdtSettlement !== null
+              ? parseKusdtSettlementBlock(entry.kusdtSettlement)
+              : null;
+          assetFields = { asset: "KUSDT", amountUnits: units.toString(), kusdtSettlement: ks };
+        } else {
+          assetFields = { asset: "KAS" };
+        }
+      }
       entries.push({
         receiptId: entry.receiptId,
         timestampMs: entry.timestampMs,
         settledAt: entry.settledAt,
         endpointSlug: entry.endpointSlug,
         amountSompi: entry.amountSompi,
+        ...assetFields,
         destination: entry.destination,
         responseSha256: entry.responseSha256,
         scheme: entry.scheme,
@@ -399,9 +534,21 @@ export class EarnLedger {
       if (existing.some((e) => e.receiptId === entry.receiptId)) {
         throw new EarnReceiptError(`Duplicate/replayed receipt_id "${entry.receiptId}" refused`);
       }
+      let normalizedKusdtUnits: string | undefined = entry.amountUnits;
+      if (entry.asset === "KUSDT") {
+        if (typeof entry.amountUnits !== "string") {
+          throw new EarnReceiptError("KUSDT earn entry requires positive integer amountUnits");
+        }
+        const parsedUnits = parseKusdtUnitsString(entry.amountUnits, "earn ledger amountUnits");
+        if (parsedUnits <= 0n) {
+          throw new EarnReceiptError("KUSDT earn amountUnits must be positive");
+        }
+        normalizedKusdtUnits = parsedUnits.toString();
+      }
       const record: EarnLedgerEntry = {
         ...entry,
         amountSompi: normalizedAmount,
+        ...(normalizedKusdtUnits !== undefined ? { amountUnits: normalizedKusdtUnits } : {}),
         timestampMs: entry.timestampMs ?? this.#now(),
       };
       this.writeEntries([...existing, record]);
@@ -476,7 +623,34 @@ export async function verifyAndRecordEarnedReceipt(
     );
   }
 
-  // 4. Resolve amount in sompi
+  // 4. Resolve amount (kUSDT base units when kusdt_settlement is present, else KAS sompi)
+  if (verified.kusdtSettlement !== null) {
+    if (options.network !== undefined && options.network !== "kaspa:testnet-10") {
+      throw new EarnReceiptError("kusdt_settlement receipts are valid on kaspa:testnet-10 only");
+    }
+    const ledger =
+      options.earnLedger ??
+      new EarnLedger(
+        options.earnLedgerPath ??
+          defaultEarnLedgerPath(path.join(expandHome("~/.kasgate"), "wallet.json")),
+      );
+    return ledger.appendVerifiedEntry({
+      receiptId: verified.receiptId,
+      settledAt: verified.settledAt,
+      endpointSlug: verified.endpointSlug,
+      amountSompi: "0",
+      asset: "KUSDT",
+      amountUnits: String(verified.kusdtSettlement.amount_units),
+      kusdtSettlement: verified.kusdtSettlement,
+      destination: effectiveDest,
+      responseSha256: verified.responseSha256,
+      scheme: verified.scheme,
+      keyId: verified.keyId,
+      agentKeyId: options.agentKeyId ?? null,
+      txid: verified.txid,
+    });
+  }
+
   let amountSompiStr: string;
   if (verified.amountSompi !== null) {
     amountSompiStr = verified.amountSompi;
@@ -543,6 +717,9 @@ export function collectUnifiedLedger(input: {
   spendTotalSompi: bigint;
   earnTotalSompi: bigint;
   netSompi: bigint;
+  spendTotalKusdtUnits: bigint;
+  earnTotalKusdtUnits: bigint;
+  netKusdtUnits: bigint;
   spendCount: number;
   earnCount: number;
   byAgentKey: AgentBucketSummary[];
@@ -554,6 +731,8 @@ export function collectUnifiedLedger(input: {
   const rows: UnifiedLedgerRow[] = [];
   let spendTotalSompi = 0n;
   let earnTotalSompi = 0n;
+  let spendTotalKusdtUnits = 0n;
+  let earnTotalKusdtUnits = 0n;
 
   const buckets = new Map<
     string,
@@ -570,10 +749,16 @@ export function collectUnifiedLedger(input: {
 
   for (const s of spends) {
     const amt = parseSompiString(s.amountSompi, "spend amountSompi");
-    spendTotalSompi += amt;
+    if (s.asset === "KUSDT" && s.amountUnits !== undefined) {
+      spendTotalKusdtUnits += parseKusdtUnitsString(s.amountUnits, "spend amountUnits");
+    } else {
+      spendTotalSompi += amt;
+    }
     const bucketKey = s.agentKeyId ?? "treasury";
     const bucket = touchBucket(bucketKey);
-    bucket.spendSompi += amt;
+    if (s.asset !== "KUSDT") {
+      bucket.spendSompi += amt;
+    }
     bucket.spendCount += 1;
 
     rows.push({
@@ -593,10 +778,16 @@ export function collectUnifiedLedger(input: {
 
   for (const e of earns) {
     const amt = parseSompiString(e.amountSompi, "earn amountSompi");
-    earnTotalSompi += amt;
+    if (e.asset === "KUSDT" && e.amountUnits !== undefined) {
+      earnTotalKusdtUnits += parseKusdtUnitsString(e.amountUnits, "earn amountUnits");
+    } else {
+      earnTotalSompi += amt;
+    }
     const bucketKey = e.agentKeyId ?? "treasury";
     const bucket = touchBucket(bucketKey);
-    bucket.earnSompi += amt;
+    if (e.asset !== "KUSDT") {
+      bucket.earnSompi += amt;
+    }
     bucket.earnCount += 1;
 
     rows.push({
@@ -638,6 +829,9 @@ export function collectUnifiedLedger(input: {
     spendTotalSompi,
     earnTotalSompi,
     netSompi: earnTotalSompi - spendTotalSompi,
+    spendTotalKusdtUnits,
+    earnTotalKusdtUnits,
+    netKusdtUnits: earnTotalKusdtUnits - spendTotalKusdtUnits,
     spendCount: spends.length,
     earnCount: earns.length,
     byAgentKey,
@@ -750,6 +944,12 @@ export function buildAgentLedgerSummary(input: {
     earnTotalKas: sompiToKas(collected.earnTotalSompi),
     netSompi: collected.netSompi.toString(),
     netKas: formatSignedSompiToKas(collected.netSompi),
+    spendTotalKusdtUnits: collected.spendTotalKusdtUnits.toString(),
+    spendTotalKusdt: unitsToKusdt(collected.spendTotalKusdtUnits),
+    earnTotalKusdtUnits: collected.earnTotalKusdtUnits.toString(),
+    earnTotalKusdt: unitsToKusdt(collected.earnTotalKusdtUnits),
+    netKusdtUnits: collected.netKusdtUnits.toString(),
+    netKusdt: unitsToKusdt(collected.netKusdtUnits),
     spendCount: collected.spendCount,
     earnCount: collected.earnCount,
     spendHeadroom: computeSpendHeadroom(input.policy, usage24h.usedSompi, usage24h.txCount),

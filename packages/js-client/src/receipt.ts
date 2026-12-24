@@ -21,6 +21,7 @@ export type ReceiptScheme = typeof RECEIPT_SCHEME | typeof RECEIPT_SCHEME_V2;
 export const RECEIPT_NETWORKS: readonly string[] = Object.freeze(["kaspa:testnet-10", "kaspa:mainnet"]);
 /** v1 receipts carry no network; they were only ever issued on testnet-10. */
 export const V1_RECEIPT_NETWORK = "kaspa:testnet-10";
+export const MAINNET_KUSDT_COVENANT_ID = "50b3477e7368d0c5bfbd64483b4607350ec411377972f33e40b2d4b6d1513fd3";
 const GATEWAY_ORIGIN_RE = /^https?:\/\/[a-z0-9.-]+(?::[0-9]{1,5})?$/;
 
 export function receiptTag(scheme: ReceiptScheme): string {
@@ -59,6 +60,16 @@ export const CHANNEL_CANONICAL_RECEIPT_FIELDS = [
 
 export const PAYMENT_KIND_CHANNEL = "channel";
 
+/** Signed kusdt_settlement block of a Testnet 10 kasgate-receipt-v2 kUSDT (KCC-20) settlement receipt. */
+export interface KusdtSettlement {
+  covenant_id: string;
+  amount_units: number;
+  decimals: 6;
+  output_index: number;
+  txid: string;
+  network: "kaspa:testnet-10";
+}
+
 export interface DeliveryReceipt {
   endpoint_slug: string;
   key_id: string;
@@ -74,6 +85,8 @@ export interface DeliveryReceipt {
   gateway_origin?: string;
   /** KasRelay (kaspa-node) proof-of-delivery binding, signed when present: byte length of the delivered body. */
   response_bytes?: number;
+  /** Testnet 10 kUSDT (KCC-20) settlement proof block, v2 only, signed when present. */
+  kusdt_settlement?: KusdtSettlement;
   gateway_signature: string;
 }
 
@@ -239,7 +252,21 @@ function responseBytesField(receipt: SignedReceipt): { response_bytes?: number }
   return receipt.response_bytes === undefined ? {} : { response_bytes: receipt.response_bytes };
 }
 
-export function canonicalReceipt(receipt: DeliveryReceipt): Record<string, string | number> {
+function kusdtSettlementField(receipt: DeliveryReceipt): { kusdt_settlement?: Record<string, string | number> } {
+  if (receipt.kusdt_settlement === undefined) return {};
+  return {
+    kusdt_settlement: {
+      amount_units: receipt.kusdt_settlement.amount_units,
+      covenant_id: receipt.kusdt_settlement.covenant_id,
+      decimals: receipt.kusdt_settlement.decimals,
+      network: receipt.kusdt_settlement.network,
+      output_index: receipt.kusdt_settlement.output_index,
+      txid: receipt.kusdt_settlement.txid,
+    },
+  };
+}
+
+export function canonicalReceipt(receipt: DeliveryReceipt): Record<string, unknown> {
   return {
     endpoint_slug: receipt.endpoint_slug,
     key_id: receipt.key_id,
@@ -251,6 +278,7 @@ export function canonicalReceipt(receipt: DeliveryReceipt): Record<string, strin
     txid: receipt.txid,
     ...versionedFields(receipt),
     ...responseBytesField(receipt),
+    ...kusdtSettlementField(receipt),
   };
 }
 
@@ -585,13 +613,86 @@ function parseChannelDeliveryReceipt(value: Record<string, unknown>, rawJson?: s
   };
 }
 
+const KUSDT_SETTLEMENT_KEYS = new Set([
+  "covenant_id",
+  "amount_units",
+  "decimals",
+  "output_index",
+  "txid",
+  "network",
+]);
+
+function parseKusdtSettlement(value: unknown): KusdtSettlement {
+  if (!isRecord(value)) {
+    throw new ReceiptInvalid("kusdt_settlement must be a JSON object");
+  }
+  for (const key of Object.keys(value)) {
+    if (!KUSDT_SETTLEMENT_KEYS.has(key)) {
+      throw new ReceiptInvalid(`kusdt_settlement contains unexpected field ${key}`);
+    }
+  }
+  if (typeof value.covenant_id !== "string" || !HEX32_RE.test(value.covenant_id)) {
+    throw new ReceiptInvalid("kusdt_settlement.covenant_id must be 32-byte lowercase hex");
+  }
+  if (value.covenant_id === MAINNET_KUSDT_COVENANT_ID) {
+    throw new ReceiptInvalid("mainnet kUSDT covenant_id is not allowed");
+  }
+  if (
+    typeof value.amount_units !== "number" ||
+    !Number.isSafeInteger(value.amount_units) ||
+    value.amount_units < 1
+  ) {
+    throw new ReceiptInvalid("kusdt_settlement.amount_units must be a positive JSON integer");
+  }
+  if (typeof value.decimals !== "number" || value.decimals !== 6) {
+    throw new ReceiptInvalid("kusdt_settlement.decimals must be 6");
+  }
+  if (
+    typeof value.output_index !== "number" ||
+    !Number.isSafeInteger(value.output_index) ||
+    value.output_index < 0
+  ) {
+    throw new ReceiptInvalid("kusdt_settlement.output_index must be a non-negative JSON integer");
+  }
+  if (typeof value.txid !== "string" || !HEX32_RE.test(value.txid)) {
+    throw new ReceiptInvalid("kusdt_settlement.txid must be 32-byte lowercase hex");
+  }
+  if (value.network !== "kaspa:testnet-10") {
+    throw new ReceiptInvalid("kusdt_settlement.network must be kaspa:testnet-10");
+  }
+  return {
+    covenant_id: value.covenant_id,
+    amount_units: value.amount_units,
+    decimals: 6,
+    output_index: value.output_index,
+    txid: value.txid,
+    network: "kaspa:testnet-10",
+  };
+}
+
 function parseOnchainDeliveryReceipt(value: Record<string, unknown>): DeliveryReceipt {
   const shared = parseSharedReceiptFields(value);
   if (typeof value.txid !== "string" || !TXID_RE.test(value.txid)) {
     throw new ReceiptInvalid("txid must be a 64-hex tx id or prepaid:<debitId>");
   }
+  let kusdt: { kusdt_settlement?: KusdtSettlement } = {};
+  if ("kusdt_settlement" in value && value.kusdt_settlement !== undefined) {
+    // An explicit null is rejected by parseKusdtSettlement (the block is omitted when absent, never null).
+    if (shared.scheme !== RECEIPT_SCHEME_V2) {
+      throw new ReceiptInvalid("kusdt_settlement is only valid on kasgate-receipt-v2");
+    }
+    const parsed = parseKusdtSettlement(value.kusdt_settlement);
+    if (parsed.network !== shared.network) {
+      throw new ReceiptInvalid("kusdt_settlement.network must match receipt network");
+    }
+    if (parsed.txid !== value.txid) {
+      throw new ReceiptInvalid("kusdt_settlement.txid must match receipt txid");
+    }
+    kusdt = { kusdt_settlement: parsed };
+  }
   return {
     ...shared,
+    ...kusdt,
     txid: value.txid,
     gateway_signature: shared.gateway_signature,
   };

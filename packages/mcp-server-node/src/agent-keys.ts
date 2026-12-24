@@ -29,6 +29,7 @@ import type {
   AgentDelegationPayload,
   AgentKeyFile,
   AgentKeyPublicSummary,
+  CaipNetwork,
   NetworkName,
   RevocationListFile,
   RevokedAgentKeyEntry,
@@ -152,6 +153,21 @@ function normalizeSlugList(slugs?: readonly string[]): string[] {
   return [...unique].sort();
 }
 
+function parsePositiveKusdtCapUnits(raw: unknown, fieldName = "dailyCapKusdtUnits"): bigint {
+  if (typeof raw === "bigint") {
+    if (raw <= 0n) throw new AgentKeyError(`${fieldName} must be a positive integer`);
+    return raw;
+  }
+  if (typeof raw !== "string" || !/^[0-9]+$/.test(raw.trim())) {
+    throw new AgentKeyError(`${fieldName} must be a positive integer string in 6-decimal base units`);
+  }
+  const value = BigInt(raw.trim());
+  if (value <= 0n) {
+    throw new AgentKeyError(`${fieldName} must be a positive integer`);
+  }
+  return value;
+}
+
 export function extractAttestationPayload(attestation: AgentDelegationAttestation): AgentDelegationPayload {
   return {
     version: attestation.version,
@@ -162,6 +178,9 @@ export function extractAttestationPayload(attestation: AgentDelegationAttestatio
     network: attestation.network,
     maxPerPaymentSompi: attestation.maxPerPaymentSompi,
     dailyCapSompi: attestation.dailyCapSompi,
+    ...(attestation.dailyCapKusdtUnits !== undefined
+      ? { dailyCapKusdtUnits: attestation.dailyCapKusdtUnits }
+      : {}),
     allowedSlugs: [...attestation.allowedSlugs],
     tags: [...attestation.tags],
     issuedAt: attestation.issuedAt,
@@ -224,6 +243,7 @@ export function verifyAgentAttestation(
   let tags: string[];
   let maxPerPaymentSompi: bigint;
   let dailyCapSompi: bigint;
+  let dailyCapKusdtUnits: bigint | undefined;
 
   try {
     agentKeyId = validateAgentKeyId(rec.agentKeyId);
@@ -239,6 +259,16 @@ export function verifyAgentAttestation(
     }
     maxPerPaymentSompi = parseSompiString(rec.maxPerPaymentSompi, "maxPerPaymentSompi");
     dailyCapSompi = parseSompiString(rec.dailyCapSompi, "dailyCapSompi");
+    if (rec.dailyCapKusdtUnits !== undefined) {
+      if (network !== "testnet-10") {
+        return {
+          valid: false,
+          reason: "dailyCapKusdtUnits is supported on testnet-10 only (Mainnet fails closed)",
+          code: "malformed",
+        };
+      }
+      dailyCapKusdtUnits = parsePositiveKusdtCapUnits(rec.dailyCapKusdtUnits, "dailyCapKusdtUnits");
+    }
   } catch (err) {
     return { valid: false, reason: err instanceof Error ? err.message : String(err), code: "malformed" };
   }
@@ -318,6 +348,7 @@ export function verifyAgentAttestation(
     network,
     maxPerPaymentSompi: maxPerPaymentSompi.toString(),
     dailyCapSompi: dailyCapSompi.toString(),
+    ...(dailyCapKusdtUnits !== undefined ? { dailyCapKusdtUnits: dailyCapKusdtUnits.toString() } : {}),
     allowedSlugs,
     tags,
     issuedAt,
@@ -580,6 +611,7 @@ export function createAgentSubKey(opts: {
   label: string;
   maxPerPaymentKas: string;
   dailyCapKas: string;
+  dailyCapKusdtUnits?: string | bigint;
   expiresIn?: string;
   expiresAt?: string;
   allowedSlugs?: readonly string[];
@@ -601,6 +633,14 @@ export function createAgentSubKey(opts: {
   }
   if (maxPerPaymentSompi > dailyCapSompi) {
     throw new AgentKeyError("maxPerPaymentKas cannot exceed dailyCapKas");
+  }
+
+  let dailyCapKusdtUnitsStr: string | undefined;
+  if (opts.dailyCapKusdtUnits !== undefined) {
+    if (opts.ownerKey.network !== "testnet-10") {
+      throw new AgentKeyError("dailyCapKusdtUnits is supported on testnet-10 only (Mainnet fails closed)");
+    }
+    dailyCapKusdtUnitsStr = parsePositiveKusdtCapUnits(opts.dailyCapKusdtUnits, "dailyCapKusdtUnits").toString();
   }
 
   const nowMs = opts.nowMs ?? Date.now();
@@ -650,6 +690,7 @@ export function createAgentSubKey(opts: {
     network: opts.ownerKey.network,
     maxPerPaymentSompi: maxPerPaymentSompi.toString(),
     dailyCapSompi: dailyCapSompi.toString(),
+    ...(dailyCapKusdtUnitsStr !== undefined ? { dailyCapKusdtUnits: dailyCapKusdtUnitsStr } : {}),
     allowedSlugs,
     tags,
     issuedAt,
@@ -780,6 +821,9 @@ export function buildAgentKeyPublicSummary(
     maxPerPaymentKas: sompiToKas(maxPerPaymentSompi),
     dailyCapSompi: attestation.dailyCapSompi,
     dailyCapKas: sompiToKas(dailyCapSompi),
+    ...(attestation.dailyCapKusdtUnits !== undefined
+      ? { dailyCapKusdtUnits: attestation.dailyCapKusdtUnits }
+      : {}),
     allowedSlugs: [...attestation.allowedSlugs],
     tags: [...attestation.tags],
     issuedAt: attestation.issuedAt,
@@ -904,4 +948,100 @@ export function resolveAgentSubKeyPolicy(
     allowlistMode: effectiveMode,
     allowedSlugs: effectiveSlugs,
   });
+}
+
+export interface AgentKusdtSpendCapResult {
+  allowed: boolean;
+  reason?: string;
+  capUnits: bigint;
+  remainingUnits: bigint;
+}
+
+/**
+ * Evaluate a scoped agent sub-key's dailyCapKusdtUnits spend cap using strict BigInt math.
+ * Always fails closed on Mainnet and when no dailyCapKusdtUnits was delegated.
+ */
+export function evaluateAgentKusdtSpendCap(input: {
+  attestation: AgentDelegationAttestation;
+  amountUnits: bigint;
+  usedKusdtUnits24h: bigint;
+  network?: NetworkName | CaipNetwork;
+}): AgentKusdtSpendCapResult {
+  const effectiveNetwork = input.network ?? input.attestation.network;
+  if (
+    (effectiveNetwork !== "testnet-10" && effectiveNetwork !== "kaspa:testnet-10") ||
+    input.attestation.network !== "testnet-10"
+  ) {
+    return {
+      allowed: false,
+      reason: "kusdt:kaspa spend is supported on testnet-10 only (Mainnet fails closed)",
+      capUnits: 0n,
+      remainingUnits: 0n,
+    };
+  }
+  if (input.attestation.dailyCapKusdtUnits === undefined) {
+    return {
+      allowed: false,
+      reason: "Agent sub-key has no delegated dailyCapKusdtUnits",
+      capUnits: 0n,
+      remainingUnits: 0n,
+    };
+  }
+  // Runtime type guards: non-bigint amounts (Infinity, NaN, number, string, null, ...) compare without throwing.
+  const rawCap: unknown = input.attestation.dailyCapKusdtUnits;
+  if (typeof rawCap !== "bigint" && typeof rawCap !== "string") {
+    return {
+      allowed: false,
+      reason: "dailyCapKusdtUnits must be a bigint or a positive integer string",
+      capUnits: 0n,
+      remainingUnits: 0n,
+    };
+  }
+  if (typeof input.amountUnits !== "bigint") {
+    return {
+      allowed: false,
+      reason: "kUSDT spend amountUnits must be a bigint",
+      capUnits: 0n,
+      remainingUnits: 0n,
+    };
+  }
+  if (typeof input.usedKusdtUnits24h !== "bigint") {
+    return {
+      allowed: false,
+      reason: "usedKusdtUnits24h must be a bigint",
+      capUnits: 0n,
+      remainingUnits: 0n,
+    };
+  }
+  const capUnits = parsePositiveKusdtCapUnits(input.attestation.dailyCapKusdtUnits, "dailyCapKusdtUnits");
+  if (input.amountUnits <= 0n) {
+    return {
+      allowed: false,
+      reason: "kUSDT spend amountUnits must be positive",
+      capUnits,
+      remainingUnits: capUnits > input.usedKusdtUnits24h ? capUnits - input.usedKusdtUnits24h : 0n,
+    };
+  }
+  if (input.usedKusdtUnits24h < 0n) {
+    return {
+      allowed: false,
+      reason: "usedKusdtUnits24h must be non-negative",
+      capUnits,
+      remainingUnits: 0n,
+    };
+  }
+  const remainingUnits = capUnits > input.usedKusdtUnits24h ? capUnits - input.usedKusdtUnits24h : 0n;
+  if (input.usedKusdtUnits24h + input.amountUnits > capUnits) {
+    return {
+      allowed: false,
+      reason: `kUSDT spend ${input.amountUnits.toString()} units exceeds remaining dailyCapKusdtUnits (${remainingUnits.toString()} remaining of ${capUnits.toString()})`,
+      capUnits,
+      remainingUnits,
+    };
+  }
+  return {
+    allowed: true,
+    capUnits,
+    remainingUnits: remainingUnits - input.amountUnits,
+  };
 }

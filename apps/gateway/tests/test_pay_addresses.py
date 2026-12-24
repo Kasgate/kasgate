@@ -113,6 +113,7 @@ TRON_BURN = "T9yD14Nj9j7xAB4dbGeiX9h8upfCg3PBbY"  # 0x41 + 18 zero bytes + 0xdea
 
 RAIL_ADDRESSES: dict[tuple[str, str], str] = {
     ("KAS", "kaspa"): SCHNORR_TN,
+    ("KUSDT", "kaspa"): SCHNORR_TN,
     ("USDC", "base"): EIP55_VECTORS[0],
     ("USDC", "solana"): SOLANA_USDC_MINT,
     ("USDT", "bnb"): EIP55_VECTORS[1],
@@ -151,9 +152,9 @@ def test_reference_kaspa_encoder_agrees_with_the_sdk() -> None:
 # ---------------------------------------------------------------------------------------------- rails
 
 
-def test_supported_rails_are_exactly_the_seven_pairs() -> None:
+def test_supported_rails_are_exactly_the_eight_pairs() -> None:
     assert frozenset(RAIL_ADDRESSES) == SUPPORTED_RAILS
-    assert len(SUPPORTED_RAILS) == 7
+    assert len(SUPPORTED_RAILS) == 8
 
 
 @pytest.mark.parametrize(("rail", "address"), sorted(RAIL_ADDRESSES.items()))

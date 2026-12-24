@@ -53,6 +53,17 @@ export interface WalletFile {
   policy: WalletPolicy;
 }
 
+export type LedgerAsset = "KAS" | "KUSDT";
+
+export interface KusdtSettlementReceiptBlock {
+  covenant_id: string;
+  amount_units: number;
+  decimals: 6;
+  output_index: number;
+  txid: string;
+  network: "kaspa:testnet-10";
+}
+
 export interface SpendLedgerEntry {
   id: string;
   timestampMs: number;
@@ -60,6 +71,8 @@ export interface SpendLedgerEntry {
   amountSompi: string;
   rail: PaymentRail;
   reference: string | null;
+  asset?: LedgerAsset;
+  amountUnits?: string;
   agentKeyId?: string | null;
   agentLabel?: string | null;
 }
@@ -247,6 +260,7 @@ export interface AgentKeyPublicSummary {
   maxPerPaymentKas: string;
   dailyCapSompi: string;
   dailyCapKas: string;
+  dailyCapKusdtUnits?: string;
   allowedSlugs: string[];
   tags: string[];
   issuedAt: string;
@@ -283,6 +297,7 @@ export interface AgentDelegationPayload {
   network: NetworkName;
   maxPerPaymentSompi: string;
   dailyCapSompi: string;
+  dailyCapKusdtUnits?: string;
   allowedSlugs: string[];
   tags: string[];
   issuedAt: string;
@@ -321,6 +336,9 @@ export interface EarnLedgerEntry {
   settledAt: string;
   endpointSlug: string;
   amountSompi: string;
+  asset?: LedgerAsset;
+  amountUnits?: string;
+  kusdtSettlement?: KusdtSettlementReceiptBlock | null;
   destination: string;
   responseSha256: string;
   scheme: string;
@@ -370,6 +388,12 @@ export interface AgentLedgerSummaryResult {
   earnTotalKas: string;
   netSompi: string;
   netKas: string;
+  spendTotalKusdtUnits?: string;
+  spendTotalKusdt?: string;
+  earnTotalKusdtUnits?: string;
+  earnTotalKusdt?: string;
+  netKusdtUnits?: string;
+  netKusdt?: string;
   spendCount: number;
   earnCount: number;
   spendHeadroom: SpendHeadroom;

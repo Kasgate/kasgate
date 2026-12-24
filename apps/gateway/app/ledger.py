@@ -23,7 +23,8 @@ import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Final
+from decimal import Decimal, InvalidOperation
+from typing import Final, Literal
 
 from sqlalchemy import ColumnElement, and_, case, func, literal, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -63,6 +64,136 @@ logger = logging.getLogger("kasgate.ledger")
 LedgerPass = Callable[[async_sessionmaker[AsyncSession], int], Awaitable[int]]
 
 MAX_ERROR_CHARS: Final = 300
+
+LedgerAsset = Literal["KAS", "KUSDT"]
+ASSET_KAS: Final[LedgerAsset] = "KAS"
+ASSET_KUSDT: Final[LedgerAsset] = "KUSDT"
+ASSET_DECIMALS: Final[dict[LedgerAsset, int]] = {
+    "KAS": 8,
+    "KUSDT": 6,
+}
+KUSDT_LEDGER_NETWORK: Final = "kaspa:testnet-10"
+
+
+class MultiAssetLedgerError(ValueError):
+    """Raised on invalid multi-asset ledger amounts, assets, or unsupported network usage."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+def validate_ledger_asset_network(asset: str, network: str) -> LedgerAsset:
+    """Validate asset identifier and fail closed if KUSDT is used outside kaspa:testnet-10."""
+    normalized = asset.strip().upper()
+    if normalized == "KAS":
+        return "KAS"
+    if normalized == "KUSDT":
+        if network != KUSDT_LEDGER_NETWORK:
+            raise MultiAssetLedgerError(
+                "unsupported_rail", "KUSDT ledger entries are supported on kaspa:testnet-10 only"
+            )
+        return "KUSDT"
+    raise MultiAssetLedgerError("unsupported_asset", f"unsupported ledger asset {asset!r}")
+
+
+def parse_asset_units(asset: LedgerAsset, amount_text: str) -> int:
+    """Parse a positive decimal string into exact integer base units (8 decimals for KAS, 6 for KUSDT)."""
+    if not isinstance(amount_text, str) or not amount_text.strip():
+        raise MultiAssetLedgerError("invalid_amount", "amount must be a non-empty decimal string")
+    decimals = ASSET_DECIMALS[asset]
+    try:
+        dec = Decimal(amount_text.strip())
+    except InvalidOperation:
+        raise MultiAssetLedgerError("invalid_amount", f"invalid decimal amount {amount_text!r}") from None
+    if not dec.is_finite() or dec <= 0:
+        raise MultiAssetLedgerError("invalid_amount", "amount must be a positive finite decimal")
+    scaled = dec * Decimal(10**decimals)
+    if scaled != scaled.to_integral_value():
+        raise MultiAssetLedgerError("invalid_amount", f"{asset} supports at most {decimals} decimal places")
+    return int(scaled)
+
+
+def format_asset_units(asset: LedgerAsset, units: int) -> str:
+    """Format an integer base-unit amount with fixed decimal precision for the asset."""
+    if isinstance(units, bool) or not isinstance(units, int) or units < 0:
+        raise MultiAssetLedgerError("invalid_amount", "units must be a non-negative integer")
+    decimals = ASSET_DECIMALS[asset]
+    scale = 10**decimals
+    whole, frac = divmod(units, scale)
+    return f"{whole}.{frac:0{decimals}d}"
+
+
+@dataclass(frozen=True)
+class MultiAssetLedgerEntry:
+    """Immutable multi-asset ledger entry supporting KAS (sompi, 8 dec) and KUSDT (base units, 6 dec)."""
+
+    asset: LedgerAsset
+    direction: Literal["credit", "debit"]
+    amount_units: int
+    network: str
+    tx_id: str | None = None
+    covenant_id: str | None = None
+    note: str | None = None
+
+    def __post_init__(self) -> None:
+        validate_ledger_asset_network(self.asset, self.network)
+        if self.direction not in ("credit", "debit"):
+            raise MultiAssetLedgerError("invalid_direction", "direction must be 'credit' or 'debit'")
+        if isinstance(self.amount_units, bool) or not isinstance(self.amount_units, int) or self.amount_units < 0:
+            raise MultiAssetLedgerError("invalid_amount", "amount_units must be a non-negative integer")
+
+    @property
+    def decimals(self) -> int:
+        return ASSET_DECIMALS[self.asset]
+
+    @property
+    def formatted_amount(self) -> str:
+        return format_asset_units(self.asset, self.amount_units)
+
+
+@dataclass(frozen=True)
+class MultiAssetLedgerSummary:
+    """Strict per-asset ledger totals (KAS sompi and KUSDT 6-decimal base units are never mixed)."""
+
+    kas_credits_sompi: int = 0
+    kas_debits_sompi: int = 0
+    kusdt_credits_units: int = 0
+    kusdt_debits_units: int = 0
+
+    @property
+    def kas_net_sompi(self) -> int:
+        return self.kas_credits_sompi - self.kas_debits_sompi
+
+    @property
+    def kusdt_net_units(self) -> int:
+        return self.kusdt_credits_units - self.kusdt_debits_units
+
+
+def summarize_multi_asset_entries(entries: Sequence[MultiAssetLedgerEntry]) -> MultiAssetLedgerSummary:
+    """Aggregate multi-asset ledger entries without ever mixing KAS sompi and KUSDT base units."""
+    kas_in = 0
+    kas_out = 0
+    kusdt_in = 0
+    kusdt_out = 0
+    for entry in entries:
+        if entry.asset == "KAS":
+            if entry.direction == "credit":
+                kas_in += entry.amount_units
+            else:
+                kas_out += entry.amount_units
+        else:
+            if entry.direction == "credit":
+                kusdt_in += entry.amount_units
+            else:
+                kusdt_out += entry.amount_units
+    return MultiAssetLedgerSummary(
+        kas_credits_sompi=kas_in,
+        kas_debits_sompi=kas_out,
+        kusdt_credits_units=kusdt_in,
+        kusdt_debits_units=kusdt_out,
+    )
 
 
 def clip(message: str) -> str:
