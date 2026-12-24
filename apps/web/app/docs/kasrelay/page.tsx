@@ -24,9 +24,10 @@ export default function KasrelayDocsPage() {
         is.
       </p>
       <p className="mt-4 rounded-lg border border-kas-800 bg-kas-500/5 p-3 text-sm text-zinc-300" data-kasrelay-availability="">
-        Basic <code className="font-mono text-zinc-200">role=kaspa-node</code> endpoints and <code className="font-mono text-zinc-200">/v1/info</code> health checks are available now at the standard 1.0%
-        HTTP 402 fee. The opt-in <strong className="font-medium text-zinc-100">KasRelay v2</strong> marketplace tier (1.5%: operator staking, KAS compute-credit vouchers and routed discovery) launches
-        after the Beta.
+        KasRelay is live on {IS_TESTNET ? "testnet-10" : "mainnet"}. <code className="font-mono text-zinc-200">role=kaspa-node</code> endpoints and{" "}
+        <code className="font-mono text-zinc-200">/v1/info</code> health checks are available now, and paid KasRelay node calls use the 1.5% KasRelay platform fee with a 0.2 KAS
+        minimum fee output. Proof of delivery receipts, safe retries and the <code className="font-mono text-zinc-200">/.well-known/kasrelay.json</code> discovery manifest for
+        agents are live too.
       </p>
 
       <h2 className="mt-10 text-xl font-medium text-zinc-100">For sellers</h2>

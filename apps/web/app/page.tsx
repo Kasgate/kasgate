@@ -44,10 +44,10 @@ const PRODUCTS = [
   {
     id: "kasrelay",
     name: "KasRelay",
-    badge: "V2 COMING SOON",
-    badgeClass: "border-white/10 bg-[#1d2628] text-[#93a3a5]",
+    badge: "LIVE",
+    badgeClass: "border-[#6bb5a3] bg-[#6bb5a3] text-[#0a1412]",
     accent: false,
-    body: "Per-call Kaspa node access with health checks is live via HTTP 402 (1.0%). KasRelay v2 adds operator staking, compute-credit vouchers, and routed discovery (opt-in 1.5% tier).",
+    body: "Per call Kaspa node access with health checks is live via HTTP 402 at the 1.5% KasRelay fee, with proof of delivery receipts, safe retries and routed discovery for agents.",
     href: "/docs/kasrelay",
     cta: "View specs →",
   },
@@ -295,7 +295,7 @@ export default async function LandingPage() {
               <div className="min-w-0 px-2 py-3 text-center sm:px-6 sm:py-5" data-fee="kasrelay">
                 <dt className="text-[11px] font-medium text-zinc-300 sm:text-sm">KasRelay:</dt>
                 <dd className="mt-0.5 font-mono text-sm font-bold text-zinc-300 sm:mt-1 sm:text-2xl" data-fee-kasrelay="">
-                  1.5% <span className="whitespace-nowrap text-[10px] font-medium text-zinc-500 sm:text-base">(coming soon)</span>
+                  1.5%
                 </dd>
               </div>
             </dl>

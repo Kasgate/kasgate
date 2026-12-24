@@ -54,7 +54,7 @@ Focus: let agents sell services and be paid safely.
 
 | Capability | Specification |
 | --- | --- |
-| **Agent-published endpoints** | Agents publish priced 402 endpoints, discoverable through the public catalog and the planned KasRelay manifest. |
+| **Agent-published endpoints** | Agents publish priced 402 endpoints, discoverable through the public catalog and the KasRelay manifest. |
 | **Receipt-bound payouts** | An agent or worker is marked as paid only after a matching signed receipt with the expected `response_sha256`, so payment is tied to verified delivery. |
 | **Payout destinations** | Earnings settle to the owner's KAS address or a KasGate Pay destination (including non-custodial stablecoin settlement), chosen by the owner. |
 | **Earn/spend ledger** | A per-agent view of spend and earnings, exportable for accounting. |

@@ -19,7 +19,7 @@ Today KasGate charges a single platform fee of 1.5% with a 0.2 KAS minimum on pa
 | --- | --- |
 | **KasGate Pay** | **0.75%** (0% launch tier on Testnet-10); direct L1 from **26.67 KAS** |
 | **GateKeeper / HTTP 402** | **1.0%** of metered spend; direct L1 from **20 KAS** (smaller calls route through the vault path) |
-| **KasRelay** | **1.5%** (planned; implemented when KasRelay billing is built) |
+| **KasRelay** | **1.5%** (active for `kaspa-node` endpoints) |
 | **Minimum fee output** | **0.2 KAS** |
 | **Minimum vault close** | **0.41 KAS** |
 | **L1 network fees** | Passed through at cost, never merged into the KasGate fee |
@@ -58,7 +58,7 @@ The 402 fee is checked by existing buyer SDKs against the current 1.5% split, so
 - Stablecoin swap spread shown separately from the KasGate Pay fee in checkout and receipts.
 
 ### Milestone F2-4 — KasRelay Billing
-- KasRelay billing implements the planned 1.5% fee as part of the KasRelay upgrade roadmap.
+- KasRelay billing implements the 1.5% fee as part of the KasRelay upgrade roadmap, and it is active.
 
 ---
 

@@ -151,7 +151,7 @@ export default function QuickstartPage() {
           <span className="text-zinc-200">KasGate Pay:</span> 0% under 26.67 KAS, 0.75% from 26.67 KAS{IS_TESTNET ? " (0% during the testnet-10 launch)" : ""}. Payments of 26.67 KAS or more settle directly on L1.
         </li>
         <li>
-          <span className="text-zinc-200">KasRelay:</span> 1.5% (coming soon).
+          <span className="text-zinc-200">KasRelay:</span> 1.5%.
         </li>
         <li>
           Minimum fee for paid API calls 0.2 KAS. Minimum channel close 0.41 KAS. Kaspa network fees are passed through at cost, and a stablecoin
