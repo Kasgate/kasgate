@@ -11,6 +11,10 @@ BPS_DENOMINATOR = 10_000
 # advertised `extra.feeBps` (fail closed outside 0..150). A legacy challenge without `extra.feeVersion` is still
 # validated at 150 bps on testnet-10; mainnet is v2-only.
 HEADER_FEE_VERSION = "X-KasGate-Fee-Version"
+HEADER_EXPECTED_PRICE_SOMPI = "X-KasGate-Expected-Price-Sompi"
+HEADER_MAX_DRIFT_BPS = "X-KasGate-Max-Drift-Bps"
+HEADER_MAX_PRICE_SOMPI = "X-KasGate-Max-Price-Sompi"
+MAX_DRIFT_BPS_LIMIT = 100_000
 FEE_VERSION = 2
 FEE_BPS_V1 = 150
 FEE_BPS_V2 = 100

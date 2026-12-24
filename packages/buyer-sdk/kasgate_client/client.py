@@ -45,7 +45,11 @@ from .constants import (
     FEE_VERSION,
     GATEWAY_MAX_HEADER_BYTES,
     GATEWAY_MAX_RAW_TX_CHARS,
+    HEADER_EXPECTED_PRICE_SOMPI,
     HEADER_FEE_VERSION,
+    HEADER_MAX_DRIFT_BPS,
+    HEADER_MAX_PRICE_SOMPI,
+    MAX_DRIFT_BPS_LIMIT,
     HEADER_PAYMENT_REQUIRED,
     HEADER_PAYMENT_RESPONSE,
     HEADER_PAYMENT_SIGNATURE,
@@ -89,6 +93,7 @@ from .exceptions import (
     PaymentReplayedError,
     PaymentStatusUnknownError,
     PriceCapExceededError,
+    PriceDriftExceededError,
     PrivateEnvelopeInvalid,
     PrivateKeyMismatch,
     PrivateModeUnavailable,
@@ -192,9 +197,25 @@ _PRIVATE_KEY_RE = re.compile(r"^(?:0x)?([0-9a-fA-F]{64})$")
 _SEALED_EXTENSION = "kasgate_private_sealed"
 _ERROR_CODE_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 _PRIVATE_BODY_KWARGS = ("content", "json", "data", "files", "params")
-_BUILD_REQUEST_KWARGS = ("content", "data", "files", "json", "params", "headers", "cookies", "timeout", "extensions")
+_BUILD_REQUEST_KWARGS = (
+    "content",
+    "data",
+    "files",
+    "json",
+    "params",
+    "headers",
+    "cookies",
+    "timeout",
+    "extensions",
+)
 _DECRYPTED_DROPPED_HEADERS = frozenset(
-    {"content-type", "content-length", "content-encoding", "transfer-encoding", HEADER_ENCRYPTED.lower()}
+    {
+        "content-type",
+        "content-length",
+        "content-encoding",
+        "transfer-encoding",
+        HEADER_ENCRYPTED.lower(),
+    }
 )
 
 
@@ -222,7 +243,11 @@ class _PrivateCall:
                 del headers[name]
         headers["Content-Type"] = ENCRYPTED_CONTENT_TYPE
         headers[HEADER_ENCRYPTED] = "1"
-        sealed_kwargs = {key: value for key, value in kwargs.items() if key not in _PRIVATE_BODY_KWARGS}
+        sealed_kwargs = {
+            key: value
+            for key, value in kwargs.items()
+            if key not in _PRIVATE_BODY_KWARGS
+        }
         sealed_kwargs["headers"] = headers
         sealed_kwargs["content"] = sealed.envelope
         return sealed_kwargs, sealed
@@ -432,7 +457,8 @@ class KasGateClient:
         self.private_mode = private_mode
         try:
             self.private_pins: dict[str, str] = {
-                str(slug): normalize_pin(pin) for slug, pin in (private_pins or {}).items()
+                str(slug): normalize_pin(pin)
+                for slug, pin in (private_pins or {}).items()
             }
         except ValueError as exc:
             raise ConfigurationError(f"private_pins: {exc}") from exc
@@ -480,7 +506,11 @@ class KasGateClient:
         custom ``utxo_provider`` was given). Payments are serialised with 402 payments and share the UTXO ledger.
         Hand the returned ``tx_id`` to ``POST /v1/pay/stablecoin/settlements/{id}/payment`` as ``buyer_kas_txid``.
         """
-        floor = self.min_output_sompi if self.min_output_sompi is not None else DEFAULT_MIN_OUTPUT_SOMPI
+        floor = (
+            self.min_output_sompi
+            if self.min_output_sompi is not None
+            else DEFAULT_MIN_OUTPUT_SOMPI
+        )
         validate_atomic_two_output(
             network=self.network,
             deposit_address=deposit_address,
@@ -528,6 +558,77 @@ class KasGateClient:
 
     # ------------------------------------------------------------------ public HTTP verbs
 
+    @staticmethod
+    def _build_price_pin_headers(
+        *,
+        expected_price_sompi: int | None,
+        max_drift_bps: int | None,
+        max_price_sompi: int | None,
+    ) -> dict[str, str]:
+        headers: dict[str, str] = {}
+        if expected_price_sompi is not None:
+            if (
+                isinstance(expected_price_sompi, bool)
+                or not isinstance(expected_price_sompi, int)
+                or expected_price_sompi <= 0
+            ):
+                raise ConfigurationError(
+                    "expected_price_sompi must be a positive integer"
+                )
+            headers[HEADER_EXPECTED_PRICE_SOMPI] = str(expected_price_sompi)
+        if max_drift_bps is not None:
+            if (
+                isinstance(max_drift_bps, bool)
+                or not isinstance(max_drift_bps, int)
+                or max_drift_bps < 0
+                or max_drift_bps > MAX_DRIFT_BPS_LIMIT
+            ):
+                raise ConfigurationError(
+                    f"max_drift_bps must be an integer between 0 and {MAX_DRIFT_BPS_LIMIT}"
+                )
+            if expected_price_sompi is None:
+                raise ConfigurationError("max_drift_bps requires expected_price_sompi")
+            headers[HEADER_MAX_DRIFT_BPS] = str(max_drift_bps)
+        if max_price_sompi is not None:
+            if (
+                isinstance(max_price_sompi, bool)
+                or not isinstance(max_price_sompi, int)
+                or max_price_sompi <= 0
+            ):
+                raise ConfigurationError("max_price_sompi must be a positive integer")
+            headers[HEADER_MAX_PRICE_SOMPI] = str(max_price_sompi)
+        return headers
+
+    @staticmethod
+    def _raise_if_price_drift_409(response: httpx.Response) -> None:
+        if response.status_code != 409:
+            return
+        try:
+            body = response.json()
+        except Exception:
+            return
+        if not isinstance(body, dict):
+            return
+        code = body.get("code") or body.get("error")
+        if code != "price_drift_exceeded":
+            return
+        quoted = body.get("quoted_price_sompi")
+        expected = body.get("expected_price_sompi")
+        max_allowed = body.get("max_allowed_price_sompi")
+        raise PriceDriftExceededError(
+            str(body.get("message") or "quoted endpoint price exceeds buyer price pin"),
+            quoted_price_sompi=quoted
+            if isinstance(quoted, int) and not isinstance(quoted, bool)
+            else None,
+            expected_price_sompi=expected
+            if isinstance(expected, int) and not isinstance(expected, bool)
+            else None,
+            max_allowed_price_sompi=max_allowed
+            if isinstance(max_allowed, int) and not isinstance(max_allowed, bool)
+            else None,
+            response=response,
+        )
+
     async def request(
         self,
         method: str,
@@ -535,6 +636,9 @@ class KasGateClient:
         *,
         max_price_kas: Decimal | str | float | None = None,
         expected_pay_to: str | None = None,
+        expected_price_sompi: int | None = None,
+        max_drift_bps: int | None = None,
+        max_price_sompi: int | None = None,
         private_mode: bool | None = None,
         private_pin: str | None = None,
         **kwargs: Any,
@@ -550,7 +654,19 @@ class KasGateClient:
         `confirmed` only after the signed credit status lists it (`confirm_credit`, or automatically with
         `auto_confirm_credit`, which then reads signed status pages, one fresh challenge each, only when a hint arrived).
         """
-        private = await self._prepare_private(method, url, kwargs, private_mode, private_pin)
+        pin_headers = self._build_price_pin_headers(
+            expected_price_sompi=expected_price_sompi,
+            max_drift_bps=max_drift_bps,
+            max_price_sompi=max_price_sompi,
+        )
+        if pin_headers:
+            merged_headers = httpx.Headers(kwargs.get("headers"))
+            for key, value in pin_headers.items():
+                merged_headers[key] = value
+            kwargs["headers"] = merged_headers
+        private = await self._prepare_private(
+            method, url, kwargs, private_mode, private_pin
+        )
         if private is None:
             response = await self._paid_request(
                 method,
@@ -584,7 +700,9 @@ class KasGateClient:
         """True when the request behind this response carried a payment (PAYMENT-SIGNATURE or a prepaid debit)."""
         try:
             headers = response.request.headers
-        except RuntimeError:  # pragma: no cover - a response that was not produced by a request
+        except (
+            RuntimeError
+        ):  # pragma: no cover - a response that was not produced by a request
             return False
         return HEADER_PAYMENT_SIGNATURE in headers or HEADER_PREPAID_DEBIT in headers
 
@@ -602,6 +720,7 @@ class KasGateClient:
         self._require_replayable(kwargs)
 
         response = await self._send(method, url, kwargs, private)
+        self._raise_if_price_drift_409(response)
         if (
             response.status_code == 402
             and self.use_free_trials
@@ -609,7 +728,9 @@ class KasGateClient:
         ):
             if private is not None:
                 self._check_402_copies(response, private)
-            tried = await self._trial_call(method, url, kwargs, strict=False, private=private)
+            tried = await self._trial_call(
+                method, url, kwargs, strict=False, private=private
+            )
             if tried is not None:
                 await response.aclose()
                 if trial_receipt_of(tried) is not None or tried.status_code < 400:
@@ -640,7 +761,9 @@ class KasGateClient:
                 pinned_fee_to=self.pinned_fee_to,
                 expected_pay_to=expected_pay_to,
             )
-            routed = await self._vault_route(method, url, kwargs, challenge, cap, private)
+            routed = await self._vault_route(
+                method, url, kwargs, challenge, cap, private
+            )
             if routed is not None:
                 return routed
             try:
@@ -670,7 +793,11 @@ class KasGateClient:
         without one sends no extra request. Returns None to pay on L1: auto-routing is off, the call is 20 KAS or
         more, Private 402 is on, or the balance cannot cover the call (nothing is debited then). Nothing is ever
         funded here."""
-        if not self.auto_vault_route or private is not None or challenge.total_sompi >= DIRECT_L1_MIN_SOMPI:
+        if (
+            not self.auto_vault_route
+            or private is not None
+            or challenge.total_sompi >= DIRECT_L1_MIN_SOMPI
+        ):
             return None
         target = httpx.URL(str(url))
         key = self._prepaid_key(self._origin(target), target.raw_path.decode("ascii"))
@@ -1352,11 +1479,15 @@ class KasGateClient:
         """
         cap = self._effective_cap(max_price_kas)
         self._require_replayable(kwargs)
-        private = await self._prepare_private(method, url, kwargs, private_mode, private_pin)
+        private = await self._prepare_private(
+            method, url, kwargs, private_mode, private_pin
+        )
         if private is None:
             return await self._prepaid_call(method, url, cap, kwargs, None)
         sealed_kwargs, sealed = private.seal(private.kwargs)
-        response = await self._prepaid_call(method, private.url, cap, sealed_kwargs, sealed)
+        response = await self._prepaid_call(
+            method, private.url, cap, sealed_kwargs, sealed
+        )
         return self._open_private(response, private)
 
     async def _prepaid_call(
@@ -1419,7 +1550,11 @@ class KasGateClient:
         if sealed is not None:
             response.extensions[_SEALED_EXTENSION] = sealed
         raw_receipt = response.headers.get(HEADER_PREPAID_RECEIPT)
-        if sealed is not None and response.status_code == 402 and raw_receipt is not None:
+        if (
+            sealed is not None
+            and response.status_code == 402
+            and raw_receipt is not None
+        ):
             # Private mode: a handler 402 is an encrypted 200, so a plaintext 402 that carries the debit receipt is
             # a debited call that failed. Never return it as data.
             code, message = error_details(response)
@@ -1668,12 +1803,16 @@ class KasGateClient:
         `trial_exhausted`) when no trial call is left. The receipt is `trial_receipt_of(response)`; a failed upstream
         (no response or 5xx) gives the trial call back and the receipt says `refunded`."""
         self._require_replayable(kwargs)
-        private = await self._prepare_private(method, url, kwargs, private_mode, private_pin)
+        private = await self._prepare_private(
+            method, url, kwargs, private_mode, private_pin
+        )
         if private is None:
             response = await self._trial_call(method, url, kwargs, strict=True)
             assert response is not None  # strict mode raises instead of returning None
             return response
-        response = await self._trial_call(method, private.url, private.kwargs, strict=True, private=private)
+        response = await self._trial_call(
+            method, private.url, private.kwargs, strict=True, private=private
+        )
         assert response is not None
         return self._open_private(response, private)
 
@@ -1823,12 +1962,20 @@ class KasGateClient:
                 f"Private 402 needs a /p/<slug> endpoint; {path!r} is not one, so nothing was sent"
             ) from exc
         try:
-            pin = normalize_pin(private_pin) if private_pin is not None else self.private_pins.get(slug)
+            pin = (
+                normalize_pin(private_pin)
+                if private_pin is not None
+                else self.private_pins.get(slug)
+            )
         except ValueError as exc:
             raise ConfigurationError(f"private_pin: {exc}") from exc
         origin = self._origin(request.url)
         info = await self._resolve_private402(origin, slug, pin)
-        rest = {key: value for key, value in kwargs.items() if key not in _PRIVATE_BODY_KWARGS}
+        rest = {
+            key: value
+            for key, value in kwargs.items()
+            if key not in _PRIVATE_BODY_KWARGS
+        }
         if "headers" in rest:
             headers = httpx.Headers(rest["headers"])
             for name in ("content-type", "content-length"):
@@ -1840,12 +1987,16 @@ class KasGateClient:
             url=request.url,
             method=upper,
             target=normalize_request_target(path),
-            message=InnerMessage(body=body, content_type=request.headers.get("content-type")),
+            message=InnerMessage(
+                body=body, content_type=request.headers.get("content-type")
+            ),
             cache_key=(origin, slug),
             kwargs=rest,
         )
 
-    async def _resolve_private402(self, origin: str, slug: str, pin: str | None) -> Private402Info:
+    async def _resolve_private402(
+        self, origin: str, slug: str, pin: str | None
+    ) -> Private402Info:
         key = (origin, slug)
         info = self._private_keys.get(key)
         if info is None:
@@ -1861,20 +2012,37 @@ class KasGateClient:
         self._private_keys[key] = info
         return info
 
-    async def _published_private402(self, origin: str, slug: str) -> list[tuple[str, Private402Info]]:
+    async def _published_private402(
+        self, origin: str, slug: str
+    ) -> list[tuple[str, Private402Info]]:
         """The `private402` copies in `GET /v1/catalog/{slug}` and the `/v1/directory` entry (never pays or signs)."""
         catalog, directory = await asyncio.gather(
             self._get_public_json(f"{origin}{CATALOG_PATH}/{quote(slug, safe='')}"),
             self._get_public_json(origin + DIRECTORY_PATH),
         )
         copies: list[tuple[str, Private402Info]] = []
-        if isinstance(catalog, Mapping) and catalog.get("slug") == slug and "private402" in catalog:
-            copies.append(("catalog", parse_private402(catalog["private402"], source="catalog")))
+        if (
+            isinstance(catalog, Mapping)
+            and catalog.get("slug") == slug
+            and "private402" in catalog
+        ):
+            copies.append(
+                ("catalog", parse_private402(catalog["private402"], source="catalog"))
+            )
         entries = directory.get("endpoints") if isinstance(directory, Mapping) else None
         if isinstance(entries, list):
             for entry in entries:
-                if isinstance(entry, Mapping) and entry.get("slug") == slug and "private402" in entry:
-                    copies.append(("directory", parse_private402(entry["private402"], source="directory")))
+                if (
+                    isinstance(entry, Mapping)
+                    and entry.get("slug") == slug
+                    and "private402" in entry
+                ):
+                    copies.append(
+                        (
+                            "directory",
+                            parse_private402(entry["private402"], source="directory"),
+                        )
+                    )
         return copies
 
     async def _get_public_json(self, url: str) -> Any:
@@ -1889,7 +2057,9 @@ class KasGateClient:
         except ValueError:
             return None
 
-    def _check_402_copies(self, response: httpx.Response, private: _PrivateCall) -> None:
+    def _check_402_copies(
+        self, response: httpx.Response, private: _PrivateCall
+    ) -> None:
         """Every `private402` copy on a 402 (PAYMENT-REQUIRED, body `extensions`) must equal the key in use."""
         copies: list[tuple[str, Private402Info]] = [("the resolved key", private.info)]
         raw = response.headers.get(HEADER_PAYMENT_REQUIRED)
@@ -1900,14 +2070,21 @@ class KasGateClient:
                 decoded = None  # decode_challenge reports an undecodable header
             found = _private402_in_extensions(decoded)
             if found is not None:
-                copies.append(("PAYMENT-REQUIRED", parse_private402(found[0], source="PAYMENT-REQUIRED")))
+                copies.append(
+                    (
+                        "PAYMENT-REQUIRED",
+                        parse_private402(found[0], source="PAYMENT-REQUIRED"),
+                    )
+                )
         try:
             body: Any = response.json()
         except ValueError:
             body = None
         found = _private402_in_extensions(body)
         if found is not None:
-            copies.append(("the 402 body", parse_private402(found[0], source="the 402 body")))
+            copies.append(
+                ("the 402 body", parse_private402(found[0], source="the 402 body"))
+            )
         try:
             merge_copies(copies)
         except PrivateKeyMismatch:
@@ -1928,7 +2105,9 @@ class KasGateClient:
         response.extensions[_SEALED_EXTENSION] = sealed
         return response
 
-    def _open_private(self, response: httpx.Response, private: _PrivateCall) -> httpx.Response:
+    def _open_private(
+        self, response: httpx.Response, private: _PrivateCall
+    ) -> httpx.Response:
         """Open the response; an error raised for a paid send (PAYMENT-SIGNATURE or a prepaid debit) is marked as in
         flight, so a budget caller sees `settlement_of` None (maybe) when no receipt header proves it settled."""
         try:
@@ -1936,13 +2115,17 @@ class KasGateClient:
         except Exception as exc:
             try:
                 headers = response.request.headers
-            except RuntimeError:  # pragma: no cover - a response that was not produced by a request
+            except (
+                RuntimeError
+            ):  # pragma: no cover - a response that was not produced by a request
                 raise exc from None
             if HEADER_PAYMENT_SIGNATURE in headers or HEADER_PREPAID_DEBIT in headers:
                 mark_payment_in_flight(exc)
             raise
 
-    def _open_private_response(self, response: httpx.Response, private: _PrivateCall) -> httpx.Response:
+    def _open_private_response(
+        self, response: httpx.Response, private: _PrivateCall
+    ) -> httpx.Response:
         """CONTRACTS fail-closed: a non-402 answer to an encrypted request must be a valid encrypted response.
 
         Receipts and `X-KasGate-Response-Hash` were already checked over the envelope bytes as received. The
@@ -1955,7 +2138,10 @@ class KasGateClient:
             return response  # 402 responses are never encrypted
         if not isinstance(sealed, SealedRequest):
             raise PrivateResponseInvalid(
-                status, None, "the response does not answer an encrypted request", settled=carries_settlement_receipt(response)
+                status,
+                None,
+                "the response does not answer an encrypted request",
+                settled=carries_settlement_receipt(response),
             )
         if not header_is_encrypted(response.headers.get_list(HEADER_ENCRYPTED)):
             self._private_keys.pop(private.cache_key, None)
@@ -1969,7 +2155,9 @@ class KasGateClient:
             message = open_response(sealed, status, response.content)
         except PrivateEnvelopeInvalid as exc:
             self._private_keys.pop(private.cache_key, None)
-            raise PrivateResponseInvalid(status, None, str(exc), settled=carries_settlement_receipt(response)) from None
+            raise PrivateResponseInvalid(
+                status, None, str(exc), settled=carries_settlement_receipt(response)
+            ) from None
         headers = [
             (name, value)
             for name, value in response.headers.multi_items()
@@ -2341,7 +2529,9 @@ class KasGateClient:
         match: bool | None = None if header is None else header == digest
         if self.verify_response_hash and header is not None:
             if re.fullmatch(r"[0-9a-f]{64}", header) is None or header != digest:
-                raise ResponseHashMismatchError(digest, header, settled=carries_settlement_receipt(response))
+                raise ResponseHashMismatchError(
+                    digest, header, settled=carries_settlement_receipt(response)
+                )
         return digest, header, match
 
     def _finish(

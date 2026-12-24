@@ -28,6 +28,7 @@ from app.covenants_router import router as covenants_router
 from app.db import engine as db_engine
 from app.debit_sweeper import DebitSweeper
 from app.deps import get_sessionmaker
+from app.disputes import router as disputes_router
 from app.failed_delivery import router as failed_delivery_router
 from app.failed_delivery import sweep_pass as failed_delivery_sweep_pass
 from app.faucet import router as faucet_router
@@ -50,6 +51,7 @@ from app.pay_routes import router as pay_stablecoin_router
 from app.pos_routes import PosTokenIsolationMiddleware
 from app.pos_routes import router as pos_router
 from app.prepaid import router as prepaid_router
+from app.pricing_abuse import NoOpSlashingHook
 from app.private402 import PrivateConfigError
 from app.proxy import NoStorePaidMiddleware
 from app.proxy import router as proxy_router
@@ -265,6 +267,8 @@ def create_app() -> FastAPI:
     app.include_router(pos_router)
     app.include_router(openapi_spec_router)
     app.include_router(covenants_router)
+    app.include_router(disputes_router)
+    app.state.slashing_hook = NoOpSlashingHook()
     # /v1/pay/stablecoin/* (app.pay_routes) is mounted by app.receipts on its /v1 router. Mount it here only if that
     # ever stops being the case, so the stablecoin routes always exist exactly once (never duplicated).
     if stablecoin_route_count(app) == 0:

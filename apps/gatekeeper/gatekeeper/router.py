@@ -61,6 +61,10 @@ from gatekeeper.covenants import (
     CovenantVaultManager,
     StreamingVoucherProof,
 )
+from gatekeeper.price_pinning import (
+    build_price_pin,
+    enforce_price_pin,
+)
 
 __all__ = [
     "NETWORK",
@@ -269,6 +273,9 @@ class RouteRequest(BaseModel):
     prefer_vault: StrictBool = False
     vault_id: StrictStr | None = None
     session_cap_sompi: PositiveSompi | None = None
+    expected_price_sompi: PositiveSompi | None = None
+    max_drift_bps: Annotated[StrictInt, Field(ge=0, le=100_000)] | None = None
+    max_price_sompi: PositiveSompi | None = None
 
     @field_validator("path")
     @classmethod
@@ -453,6 +460,11 @@ class SmartRouter:
             raise RouteError("no_candidates", "no candidates were offered")
         if self.circuit_open:
             raise SpendDeniedError("circuit_open", "too many paid calls failed in a row; reset the circuit first")
+        pin = build_price_pin(
+            expected_price_sompi=request.expected_price_sompi,
+            max_drift_bps=request.max_drift_bps,
+            max_price_sompi=request.max_price_sompi,
+        )
         cap = self.effective_cap(request)
         on_network = [candidate for candidate in candidates if candidate.network == NETWORK]
         if not on_network:
@@ -462,6 +474,14 @@ class SmartRouter:
         ranked = rank_candidates(on_network, cap)
         if not ranked:
             raise RouteError("over_cap", f"every healthy candidate costs more than the per-call cap of {cap} sompi")
+        if pin is not None:
+            cheapest_quoted = min(
+                candidate.amount_for(mode)
+                for candidate in ranked
+                for mode in candidate.modes_for_request(request, direct_l1_cutoff_sompi=self._direct_l1_cutoff)
+            )
+            enforce_price_pin(pin, cheapest_quoted)
+            cap = min(cap, pin.max_allowed_price_sompi())
 
         attempts = 0
         for candidate in ranked:

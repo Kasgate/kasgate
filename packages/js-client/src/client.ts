@@ -28,7 +28,11 @@ import {
   HEADER_TRIAL_OFFER,
   HEADER_TRIAL_RECEIPT,
   FEE_VERSION,
+  HEADER_EXPECTED_PRICE_SOMPI,
   HEADER_FEE_VERSION,
+  HEADER_MAX_DRIFT_BPS,
+  HEADER_MAX_PRICE_SOMPI,
+  MAX_DRIFT_BPS_LIMIT,
   IDEMPOTENT_METHODS,
   MANIFEST_TIMEOUT_MS,
   MAX_CREDIT_PAGE_BUDGET,
@@ -55,6 +59,7 @@ import {
   PaymentStatusUnknownError,
   PaymentReplayedError,
   PriceCapExceededError,
+  PriceDriftExceededError,
   PrivateEnvelopeError,
   PrivateKeyMismatch,
   PrivateModeUnavailable,
@@ -220,6 +225,9 @@ export interface RequestOptions {
   maxSpendKas?: string | number;
   maxPriceKas?: string | number;
   expectedPayTo?: string;
+  expectedPriceSompi?: number | bigint;
+  maxDriftBps?: number;
+  maxPriceSompi?: number | bigint;
   signal?: AbortSignal;
   /** Encrypt this call with kasgate-private-402-v1 (overrides the client's privateMode). */
   privateMode?: boolean;
@@ -754,8 +762,80 @@ export class KasGateClient {
     });
   }
 
+  #buildPricePinHeaders(options: RequestOptions): Record<string, string> {
+    const out: Record<string, string> = {};
+    const parsePositive = (value: number | bigint, label: string): string => {
+      if (typeof value === "bigint") {
+        if (value <= 0n) throw new ConfigurationError(`${label} must be a positive integer`);
+        return value.toString();
+      }
+      if (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0) {
+        throw new ConfigurationError(`${label} must be a positive integer`);
+      }
+      return String(value);
+    };
+    if (options.expectedPriceSompi !== undefined) {
+      out[HEADER_EXPECTED_PRICE_SOMPI] = parsePositive(options.expectedPriceSompi, "expectedPriceSompi");
+    }
+    if (options.maxDriftBps !== undefined) {
+      if (
+        typeof options.maxDriftBps !== "number" ||
+        !Number.isSafeInteger(options.maxDriftBps) ||
+        options.maxDriftBps < 0 ||
+        options.maxDriftBps > MAX_DRIFT_BPS_LIMIT
+      ) {
+        throw new ConfigurationError(`maxDriftBps must be an integer between 0 and ${MAX_DRIFT_BPS_LIMIT}`);
+      }
+      if (options.expectedPriceSompi === undefined) {
+        throw new ConfigurationError("maxDriftBps requires expectedPriceSompi");
+      }
+      out[HEADER_MAX_DRIFT_BPS] = String(options.maxDriftBps);
+    }
+    if (options.maxPriceSompi !== undefined) {
+      out[HEADER_MAX_PRICE_SOMPI] = parsePositive(options.maxPriceSompi, "maxPriceSompi");
+    }
+    return out;
+  }
+
+  async #throwIfPriceDrift409(response: KasGateResponse): Promise<void> {
+    if (response.status !== 409) return;
+    let body: unknown;
+    try {
+      body = await response.json();
+    } catch {
+      return;
+    }
+    if (typeof body !== "object" || body === null) return;
+    const obj = body as Record<string, unknown>;
+    const code = obj.code ?? obj.error;
+    if (code !== "price_drift_exceeded") return;
+    throw new PriceDriftExceededError(
+      typeof obj.message === "string" ? obj.message : "quoted endpoint price exceeds buyer price pin",
+      {
+        status: 409,
+        ...(typeof obj.quoted_price_sompi === "number" ? { quotedPriceSompi: obj.quoted_price_sompi } : {}),
+        ...(typeof obj.expected_price_sompi === "number" || obj.expected_price_sompi === null
+          ? { expectedPriceSompi: obj.expected_price_sompi as number | null }
+          : {}),
+        ...(typeof obj.max_allowed_price_sompi === "number"
+          ? { maxAllowedPriceSompi: obj.max_allowed_price_sompi }
+          : {}),
+      },
+    );
+  }
+
   async request(method: string, url: string, options: RequestOptions = {}): Promise<KasGateResponse> {
-    const cap = this.#effectiveCap(options);
+    const pinHeaders = this.#buildPricePinHeaders(options);
+    let effectiveOptions = options;
+    if (Object.keys(pinHeaders).length > 0) {
+      const merged = new Headers(options.headers);
+      for (const [k, v] of Object.entries(pinHeaders)) {
+        merged.set(k, v);
+      }
+      effectiveOptions = { ...options, headers: merged };
+    }
+    const cap = this.#effectiveCap(effectiveOptions);
+    options = effectiveOptions;
     this.#requireReplayable(options);
     if (!this.#privateModeOf(options)) {
       const response = await this.#paidRequest(method, url, options, cap);
@@ -1008,6 +1088,7 @@ export class KasGateClient {
   ): Promise<KasGateResponse> {
     const target = absoluteUrl(url);
     let response = await this.#exchange(method, target, options, priv);
+    await this.#throwIfPriceDrift409(response);
 
     if (priv === undefined && response.status === 402 && this.useFreeTrials && response.headers.has(HEADER_TRIAL_OFFER)) {
       const tried = await this.#trialCall(method, target, options, false);

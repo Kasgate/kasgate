@@ -9,6 +9,10 @@ export const BPS_DENOMINATOR = 10_000n;
 // advertised extra.feeBps (fail closed outside 0..150). A legacy challenge without extra.feeVersion is still
 // validated at 150 bps on testnet-10; mainnet is v2-only.
 export const HEADER_FEE_VERSION = "X-KasGate-Fee-Version";
+export const HEADER_EXPECTED_PRICE_SOMPI = "X-KasGate-Expected-Price-Sompi";
+export const HEADER_MAX_DRIFT_BPS = "X-KasGate-Max-Drift-Bps";
+export const HEADER_MAX_PRICE_SOMPI = "X-KasGate-Max-Price-Sompi";
+export const MAX_DRIFT_BPS_LIMIT = 100_000;
 export const FEE_VERSION = 2;
 export const FEE_BPS_V1 = 150n;
 export const FEE_BPS_V2 = 100n;

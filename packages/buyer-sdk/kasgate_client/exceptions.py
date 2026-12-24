@@ -40,6 +40,25 @@ class UnexpectedRecipientError(InvalidChallengeError):
     """payTo or feeTo differs from the address the caller pinned."""
 
 
+class PriceDriftExceededError(KasGateError):
+    """The gateway rejected the request with HTTP 409 because live price exceeded the buyer's price pin."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        quoted_price_sompi: int | None = None,
+        expected_price_sompi: int | None = None,
+        max_allowed_price_sompi: int | None = None,
+        response: httpx.Response | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.quoted_price_sompi = quoted_price_sompi
+        self.expected_price_sompi = expected_price_sompi
+        self.max_allowed_price_sompi = max_allowed_price_sompi
+        self.response = response
+
+
 class PriceCapExceededError(KasGateError):
     """The quoted price exceeds the client-side circuit breaker. Nothing was signed."""
 
@@ -79,7 +98,11 @@ class RpcError(KasGateError):
     """Kaspa node RPC failure while fetching UTXOs."""
 
 
-_SETTLEMENT_RECEIPT_HEADERS = ("PAYMENT-RESPONSE", "X-KasGate-Receipt", "X-KasGate-Prepaid-Receipt")
+_SETTLEMENT_RECEIPT_HEADERS = (
+    "PAYMENT-RESPONSE",
+    "X-KasGate-Receipt",
+    "X-KasGate-Prepaid-Receipt",
+)
 
 
 def maybe_settled(response: httpx.Response | None) -> bool | None:
@@ -115,7 +138,9 @@ def carries_settlement_receipt(response: httpx.Response | None) -> bool:
     The gateway sets these only after it settled (or debited) the payment and strips any copy an upstream plants, so
     a paid send that ended in an error but carries one of them still spent the money.
     """
-    return response is not None and any(name in response.headers for name in _SETTLEMENT_RECEIPT_HEADERS)
+    return response is not None and any(
+        name in response.headers for name in _SETTLEMENT_RECEIPT_HEADERS
+    )
 
 
 class PaymentRejectedError(KasGateError):
@@ -230,7 +255,9 @@ class ResponseHashMismatchError(KasGateError):
     `response_hash_header` is the header value.
     """
 
-    def __init__(self, response_sha256: str, response_hash_header: str, *, settled: bool = False) -> None:
+    def __init__(
+        self, response_sha256: str, response_hash_header: str, *, settled: bool = False
+    ) -> None:
         super().__init__(
             f"X-KasGate-Response-Hash {response_hash_header!r} does not match SHA-256 of the response body "
             f"{response_sha256}"
@@ -273,7 +300,6 @@ class ReceiptMissing(KasGateError):
     """
 
     settled: bool | None = False
-
 
 
 class ChannelError(KasGateError):
@@ -322,7 +348,6 @@ class ChannelSnapshotMissingError(ChannelError):
     the SDK never falls back to live gateway params."""
 
 
-
 class PrivateError(KasGateError):
     """Base class of Private 402 (kasgate-private-402-v1) errors. Messages never carry plaintext or key material."""
 
@@ -350,7 +375,9 @@ class PrivateResponseInvalid(PrivateError):
     commit it.
     """
 
-    def __init__(self, status: int, code: str | None, reason: str, *, settled: bool = False) -> None:
+    def __init__(
+        self, status: int, code: str | None, reason: str, *, settled: bool = False
+    ) -> None:
         detail = f"HTTP {status}" + (f" {code}" if code else "")
         super().__init__(f"invalid Private 402 response ({detail}): {reason}")
         self.status = status

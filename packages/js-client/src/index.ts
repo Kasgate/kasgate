@@ -118,6 +118,7 @@ export {
   PaymentRejectedError,
   PaymentReplayedError,
   PriceCapExceededError,
+  PriceDriftExceededError,
   ProtocolMismatchError,
   RpcError,
   TransactionBuildError,

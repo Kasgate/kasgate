@@ -21,6 +21,7 @@ from sqlalchemy import (
     Numeric,
     String,
     Text,
+    UniqueConstraint,
     desc,
     func,
     text,
@@ -213,6 +214,12 @@ class Endpoint(TimestampMixin, Base):
     )
     # CONTRACT v2.13: prepaid credit expiry for deposits made through this endpoint; None = the merchant default.
     prepaid_expiry_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Pricing abuse resistance (0034): public price-change transparency, spike warning, circuit breaker, reputation.
+    price_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    previous_price_sompi: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    price_spike_warning: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    circuit_broken_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    reputation_score: Mapped[int] = mapped_column(Integer, nullable=False, default=100, server_default="100")
     # kasgate-private-402-v1 (Phase 4A, 0018): the seller's X25519 public key (64 lowercase hex) and account-level
     # watch-only kpub/ktub. `private_hd_next_index` is the next unused derivation index (PR 3 allocates it; 2^31 means
     # exhausted). No index: no query filters on these columns.
@@ -268,6 +275,7 @@ class Endpoint(TimestampMixin, Base):
         CheckConstraint(
             f"private_hd_next_index BETWEEN 0 AND {PRIVATE_HD_INDEX_MAX + 1}", name="private_hd_next_index"
         ),
+        CheckConstraint("reputation_score >= 0 AND reputation_score <= 100", name="endpoints_reputation_score_range"),
     )
 
 
@@ -1573,4 +1581,54 @@ class MerchantPasskey(Base):
         Index("ix_merchant_passkeys_merchant_id", "merchant_id"),
         Index("ix_merchant_passkeys_credential_id", "credential_id", unique=True),
         CheckConstraint("sign_count >= 0", name="sign_count_non_negative"),
+    )
+
+
+class EndpointPriceHistory(Base):
+    """Historical log of seller endpoint price changes for spike detection and cooldown enforcement."""
+
+    __tablename__ = "endpoint_price_history"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    endpoint_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("endpoints.id", ondelete="CASCADE"), nullable=False
+    )
+    old_price_sompi: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    new_price_sompi: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    pct_change_bps: Mapped[int] = mapped_column(Integer, nullable=False)
+    spike_flagged: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    __table_args__ = (
+        Index("ix_endpoint_price_history_endpoint_id", "endpoint_id"),
+        Index("ix_endpoint_price_history_endpoint_created", "endpoint_id", "created_at"),
+    )
+
+
+class EndpointDispute(Base):
+    """Verified receipt-backed dispute with strict replay protection and distinct-payer sybil resistance."""
+
+    __tablename__ = "endpoint_disputes"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    endpoint_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("endpoints.id", ondelete="CASCADE"), nullable=False
+    )
+    receipt_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    payment_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    txid: Mapped[str] = mapped_column(String(128), nullable=False)
+    payer_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    reason: Mapped[str] = mapped_column(String(32), nullable=False)
+    details: Mapped[str | None] = mapped_column(Text, nullable=True)
+    receipt_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("receipt_id", name="uq_endpoint_disputes_receipt_id"),
+        UniqueConstraint("txid", name="uq_endpoint_disputes_txid"),
+        UniqueConstraint("payment_id", "txid", name="uq_endpoint_disputes_payment_txid"),
+        Index("ix_endpoint_disputes_endpoint_id", "endpoint_id"),
+        Index("ix_endpoint_disputes_payment_id", "payment_id"),
+        Index("ix_endpoint_disputes_payer_key", "payer_key"),
+        Index("ix_endpoint_disputes_endpoint_created", "endpoint_id", "created_at"),
     )
