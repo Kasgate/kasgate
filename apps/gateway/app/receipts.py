@@ -82,6 +82,7 @@ class ReceiptCommon(BaseModel):
     endpoint_slug: str
     key_id: str = Field(pattern=r"^[0-9a-f]{64}$")
     request_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    response_bytes: int | None = Field(default=None, ge=0)
     response_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     response_status: int
     scheme: str = RECEIPT_SCHEME
@@ -208,9 +209,9 @@ def _versioned_fields(
     """The JCS-ready signed fields for `version` (default `default_receipt_version`); v2 adds network + origin."""
     chosen = default_receipt_version(settings) if version is None else version
     if chosen == 1:
-        return v1.model_dump(mode="json")
+        return v1.model_dump(mode="json", exclude_none=True)
     extra = {"network": settings.kaspa_network, "gateway_origin": receipt_gateway_origin(settings)}
-    base = v1.model_dump(mode="json", exclude={"scheme"})
+    base = v1.model_dump(mode="json", exclude={"scheme"}, exclude_none=True)
     model: type[ReceiptFieldsV2] | type[ChannelReceiptFieldsV2] = (
         ChannelReceiptFieldsV2 if isinstance(v1, ChannelReceiptFields) else ReceiptFieldsV2
     )
@@ -241,6 +242,7 @@ def sign_receipt(
     response_sha256: str,
     response_status: int,
     txid: str,
+    response_bytes: int | None = None,
     settled_at: str | None = None,
     version: ReceiptVersion | None = None,
 ) -> dict[str, Any] | None:
@@ -254,6 +256,7 @@ def sign_receipt(
         endpoint_slug=endpoint_slug,
         key_id=public_key_from_secret(secret).hex(),
         request_sha256=request_sha256,
+        response_bytes=response_bytes,
         response_sha256=response_sha256,
         response_status=response_status,
         settled_at=settled_at or settled_at_now(),
@@ -272,6 +275,7 @@ def sign_channel_receipt(
     channel_id: str,
     sequence: int,
     settled_sompi: int,
+    response_bytes: int | None = None,
     settled_at: str | None = None,
     version: ReceiptVersion | None = None,
 ) -> dict[str, Any] | None:
@@ -285,6 +289,7 @@ def sign_channel_receipt(
         endpoint_slug=endpoint_slug,
         key_id=public_key_from_secret(secret).hex(),
         request_sha256=request_sha256,
+        response_bytes=response_bytes,
         response_sha256=response_sha256,
         response_status=response_status,
         settled_at=settled_at or settled_at_now(),
@@ -301,6 +306,7 @@ def verify_receipt(
     pubkeys: str | Iterable[str],
     network: str,
     gateway_origin: str | None = None,
+    response_body: bytes | None = None,
 ) -> dict[str, Any]:
     """Verify a stored or received receipt against the network (and optionally the origin) the verifier expects.
 
@@ -352,6 +358,11 @@ def verify_receipt(
         raise ReceiptVerificationError("receipt key_id is not a trusted receipt signing key")
     if not verify_schnorr(receipt_digest(fields), bytes.fromhex(key_id), bytes.fromhex(signature)):
         raise ReceiptVerificationError("gateway_signature does not verify over the receipt")
+    if response_body is not None:
+        if hashlib.sha256(response_body).hexdigest() != fields["response_sha256"]:
+            raise ReceiptVerificationError("response_sha256 does not match response body")
+        if "response_bytes" in fields and fields["response_bytes"] != len(response_body):
+            raise ReceiptVerificationError("response_bytes does not match response body length")
     return dict(receipt)
 
 
@@ -489,6 +500,7 @@ class ReceiptStreamingResponse(StreamingResponse):
         sequence: int | None = None,
         settled_sompi: int | None = None,
         protect_response: bool = False,
+        include_response_bytes: bool = False,
     ) -> None:
         super().__init__(source.body_iterator, status_code=source.status_code)
         planted = HEADER_RECEIPT.lower().encode("latin-1")
@@ -503,8 +515,9 @@ class ReceiptStreamingResponse(StreamingResponse):
         self._sequence = sequence
         self._settled_sompi = settled_sompi
         self._protect_response = protect_response
+        self._include_response_bytes = include_response_bytes
 
-    def _sign(self, response_sha256: str) -> dict[str, Any] | None:
+    def _sign(self, response_sha256: str, response_bytes: int | None = None) -> dict[str, Any] | None:
         if self._channel_id is not None and self._sequence is not None and self._settled_sompi is not None:
             return sign_channel_receipt(
                 self._settings,
@@ -515,6 +528,7 @@ class ReceiptStreamingResponse(StreamingResponse):
                 channel_id=self._channel_id,
                 sequence=self._sequence,
                 settled_sompi=self._settled_sompi,
+                response_bytes=response_bytes,
             )
         if self._txid is None:
             raise ValueError("receipt stream is missing a payment identifier")
@@ -525,6 +539,7 @@ class ReceiptStreamingResponse(StreamingResponse):
             response_sha256=response_sha256,
             response_status=self.status_code,
             txid=self._txid,
+            response_bytes=response_bytes,
         )
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -538,13 +553,19 @@ class ReceiptStreamingResponse(StreamingResponse):
             }
         )
         digest = hashlib.sha256()
+        total_bytes = 0
         async for chunk in self.body_iterator:
             data = chunk if isinstance(chunk, bytes) else str(chunk).encode(self.charset)
             digest.update(data)
+            total_bytes += len(data)
             await send({"type": "http.response.body", "body": data, "more_body": True})
         await send({"type": "http.response.body", "body": b"", "more_body": False})
         try:
-            receipt = await asyncio.to_thread(self._sign, digest.hexdigest())
+            receipt = await asyncio.to_thread(
+                self._sign,
+                digest.hexdigest(),
+                total_bytes if self._include_response_bytes else None,
+            )
             if receipt is None:
                 return
             await store_receipt(self._redis, receipt)
@@ -598,12 +619,19 @@ async def finalize_settled_response(response: Response, request: Request, redis:
     if txid is None:
         return response
     settings = get_settings()
+    is_kasrelay = bool(getattr(request.state, "is_kasrelay", False))
     fingerprint = _request_sha256(request)
     if isinstance(response, StreamingResponse):
         if signing_secret(settings) is None or fingerprint is None:
             return response
         return ReceiptStreamingResponse(
-            response, settings, redis, endpoint_slug=endpoint_slug, request_sha256=fingerprint, txid=txid
+            response,
+            settings,
+            redis,
+            endpoint_slug=endpoint_slug,
+            request_sha256=fingerprint,
+            txid=txid,
+            include_response_bytes=is_kasrelay,
         )
     body = bytes(response.body)
     body_hash = hashlib.sha256(body).hexdigest()
@@ -619,6 +647,7 @@ async def finalize_settled_response(response: Response, request: Request, redis:
         response_sha256=body_hash,
         response_status=response.status_code,
         txid=txid,
+        response_bytes=len(body) if is_kasrelay else None,
     )
     if receipt is None:
         return response
@@ -649,6 +678,7 @@ async def finalize_channel_response(
     if response.status_code == 402:
         return response
     settings = get_settings()
+    is_kasrelay = bool(getattr(request.state, "is_kasrelay", False))
     fingerprint = _request_sha256(request)
     if isinstance(response, StreamingResponse):
         if signing_secret(settings) is None or fingerprint is None:
@@ -663,6 +693,7 @@ async def finalize_channel_response(
             sequence=sequence,
             settled_sompi=settled_sompi,
             protect_response=True,
+            include_response_bytes=is_kasrelay,
         )
     body = bytes(response.body)
     body_hash = hashlib.sha256(body).hexdigest()
@@ -681,6 +712,7 @@ async def finalize_channel_response(
             channel_id=channel_id,
             sequence=sequence,
             settled_sompi=settled_sompi,
+            response_bytes=len(body) if is_kasrelay else None,
         )
     except Exception:
         logger.exception(

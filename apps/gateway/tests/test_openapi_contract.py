@@ -309,7 +309,9 @@ def test_receipt_schema_matches_the_signed_fields(spec: dict[str, Any]) -> None:
     assert receipt["properties"]["scheme"]["enum"] == [RECEIPT_SCHEME] == ["kasgate-receipt-v1"]
     signed = set(ReceiptFields.model_fields) | set(ChannelReceiptFields.model_fields)
     assert set(receipt["properties"]) == signed | {"gateway_signature"}
-    assert set(receipt["required"]) == set(ReceiptFields.model_fields) - {"txid"} | {"gateway_signature"}
+    assert set(receipt["required"]) == set(ReceiptFields.model_fields) - {"txid", "response_bytes"} | {
+        "gateway_signature"
+    }
     assert receipt["additionalProperties"] is False
     assert receipt["properties"]["payment_kind"]["enum"] == ["channel", "sandbox"]
     assert re.fullmatch(receipt["properties"]["gateway_signature"]["pattern"], "0" * 128)

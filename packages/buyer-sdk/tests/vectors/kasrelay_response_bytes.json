@@ -1,0 +1,88 @@
+{
+  "body_b64": "eyJibG9ja0NvdW50IjoxMjM0NTYsIm5vdGUiOiJLYXNSZWxheSDinJMifQ==",
+  "pubkey": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+  "receipts": {
+    "channel_v1": {
+      "channel_id": "4444444444444444444444444444444444444444444444444444444444444444",
+      "endpoint_slug": "kr-node",
+      "gateway_signature": "c3923e39f76e41b5e432239b27455b66326320a7e3fff627d52995cdd7539b69785e0878ad14a1dad34afbca199e2bc8c625af665dd4d7e1b3652fbfcf6586bb",
+      "key_id": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+      "payment_kind": "channel",
+      "request_sha256": "b1a8f4abaa5a3accb5379a1a933ebedbfb108d19afad3b458f2b3a5b1c6a9cef",
+      "response_bytes": 43,
+      "response_sha256": "5f7be91f0e54ca6cf5dd75018faa3925dfeccdd98680e08825ff448bf924da13",
+      "response_status": 200,
+      "scheme": "kasgate-receipt-v1",
+      "sequence": 1,
+      "settled_at": "2026-12-24T00:00:00.000Z",
+      "settled_sompi": 50000000
+    },
+    "channel_v2": {
+      "channel_id": "4444444444444444444444444444444444444444444444444444444444444444",
+      "endpoint_slug": "kr-node",
+      "gateway_origin": "http://gateway.test",
+      "gateway_signature": "eb4e05fb69585afd1b4bb33cfe273512f8beb85893808f65cace79299eb373d5b4cf25a29904393ecbd524e4632afcbbfb53c0db306322b5acd671c5c0451893",
+      "key_id": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+      "network": "kaspa:testnet-10",
+      "payment_kind": "channel",
+      "request_sha256": "b1a8f4abaa5a3accb5379a1a933ebedbfb108d19afad3b458f2b3a5b1c6a9cef",
+      "response_bytes": 43,
+      "response_sha256": "5f7be91f0e54ca6cf5dd75018faa3925dfeccdd98680e08825ff448bf924da13",
+      "response_status": 200,
+      "scheme": "kasgate-receipt-v2",
+      "sequence": 1,
+      "settled_at": "2026-12-24T00:00:00.000Z",
+      "settled_sompi": 50000000
+    },
+    "onchain_v1": {
+      "endpoint_slug": "kr-node",
+      "gateway_signature": "223e03f96040a0d4faccd8dbf92a339b1e0c7db644fffdaf610320af1967b8bc03717c7b37d81af6acdda72a4a20341e4c0a1fdf8beb53ced2e1005e04f90658",
+      "key_id": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+      "request_sha256": "b1a8f4abaa5a3accb5379a1a933ebedbfb108d19afad3b458f2b3a5b1c6a9cef",
+      "response_bytes": 43,
+      "response_sha256": "5f7be91f0e54ca6cf5dd75018faa3925dfeccdd98680e08825ff448bf924da13",
+      "response_status": 200,
+      "scheme": "kasgate-receipt-v1",
+      "settled_at": "2026-12-24T00:00:00.000Z",
+      "txid": "2222222222222222222222222222222222222222222222222222222222222222"
+    },
+    "onchain_v1_no_bytes": {
+      "endpoint_slug": "kr-node",
+      "gateway_signature": "8dc9fef15f820644b4a9ac67a39e85f9fb346ff0945f0a8f4ca69ba8e543f341aafc0115dfe0b4993365f7c97016a8554b5bf05c7108e4da736ce3064fcf8a12",
+      "key_id": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+      "request_sha256": "b1a8f4abaa5a3accb5379a1a933ebedbfb108d19afad3b458f2b3a5b1c6a9cef",
+      "response_sha256": "5f7be91f0e54ca6cf5dd75018faa3925dfeccdd98680e08825ff448bf924da13",
+      "response_status": 200,
+      "scheme": "kasgate-receipt-v1",
+      "settled_at": "2026-12-24T00:00:00.000Z",
+      "txid": "2222222222222222222222222222222222222222222222222222222222222222"
+    },
+    "onchain_v2": {
+      "endpoint_slug": "kr-node",
+      "gateway_origin": "http://gateway.test",
+      "gateway_signature": "492e095fc3030712d17756f2c48a8fbaa22460d37fbad4340a94232b2a0c6e47766cf443e3ffcc546bfadd4720bd39eef2ec1e0f5e041fc74c367c6e358b0910",
+      "key_id": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+      "network": "kaspa:testnet-10",
+      "request_sha256": "b1a8f4abaa5a3accb5379a1a933ebedbfb108d19afad3b458f2b3a5b1c6a9cef",
+      "response_bytes": 43,
+      "response_sha256": "5f7be91f0e54ca6cf5dd75018faa3925dfeccdd98680e08825ff448bf924da13",
+      "response_status": 200,
+      "scheme": "kasgate-receipt-v2",
+      "settled_at": "2026-12-24T00:00:00.000Z",
+      "txid": "2222222222222222222222222222222222222222222222222222222222222222"
+    },
+    "onchain_v2_no_bytes": {
+      "endpoint_slug": "kr-node",
+      "gateway_origin": "http://gateway.test",
+      "gateway_signature": "f686925992563854f69b1ac28255fd8318c77da690f768fbb02a7ef768b6ed4dd4fcc2c336553bc9a012909dccea5f582a338be34dd590c90f18954fdd56212c",
+      "key_id": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+      "network": "kaspa:testnet-10",
+      "request_sha256": "b1a8f4abaa5a3accb5379a1a933ebedbfb108d19afad3b458f2b3a5b1c6a9cef",
+      "response_sha256": "5f7be91f0e54ca6cf5dd75018faa3925dfeccdd98680e08825ff448bf924da13",
+      "response_status": 200,
+      "scheme": "kasgate-receipt-v2",
+      "settled_at": "2026-12-24T00:00:00.000Z",
+      "txid": "2222222222222222222222222222222222222222222222222222222222222222"
+    }
+  }
+}

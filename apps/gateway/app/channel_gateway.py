@@ -650,13 +650,28 @@ async def _open_channel_inner(
             last_sequence=0,
             last_settled_sompi=0,
             status="open",
-            close_fee_bps=CLOSE_FEE_BPS,
+            # The close fee rate of the covenant this channel was actually funded on (100 or legacy 150 bps), the
+            # same rule recorded channels use; never assume the current default.
+            close_fee_bps=recorded_channel_close_fee_bps(
+                get_settings(),
+                script_public_key=getattr(verified, "script_public_key", ""),
+                buyer_pubkey=body.buyer_pubkey,
+                merchant_pubkey=getattr(verified, "merchant_pubkey", params.merchant_pubkey),
+                timeout_daa=params.timeout_daa,
+            ),
         )
-        current_daa = verified.open_daa
         try:
-            current_daa = max(current_daa, await cast(ChannelNode, engine).virtual_daa_score())
+            node_daa = await cast(ChannelNode, engine).virtual_daa_score()
         except Exception:
-            logger.debug("could not fetch virtual DAA score for one-step channel open; using open_daa")
+            logger.warning("could not fetch virtual DAA score for one-step channel open; failing closed")
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "error": "rpc_unavailable",
+                    "message": "unable to fetch current DAA score from Kaspa node",
+                },
+            )
+        current_daa = max(verified.open_daa, node_daa)
         try:
             accepted_first = await asyncio.to_thread(
                 check_voucher,
@@ -685,8 +700,8 @@ async def _open_channel_inner(
         last_sequence=0 if accepted_first is None else accepted_first.sequence,
         last_settled_sompi=0 if accepted_first is None else accepted_first.settled_sompi,
         last_voucher_sig=None if accepted_first is None else accepted_first.sig,
-        script_public_key=verified.script_public_key,
-        merchant_pubkey=verified.merchant_pubkey,
+        script_public_key=getattr(verified, "script_public_key", ""),
+        merchant_pubkey=getattr(verified, "merchant_pubkey", params.merchant_pubkey),
         price_sompi=params.price_sompi,
         status=ChannelStatus.OPEN,
         private_hd_index=private_index,

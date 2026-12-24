@@ -72,6 +72,8 @@ export interface DeliveryReceipt {
   network?: string;
   /** v2 only, optional (signed). */
   gateway_origin?: string;
+  /** KasRelay (kaspa-node) proof-of-delivery binding, signed when present: byte length of the delivered body. */
+  response_bytes?: number;
   gateway_signature: string;
 }
 
@@ -96,6 +98,8 @@ export interface ChannelDeliveryReceipt {
   sequence: number;
   settled_at: string;
   settled_sompi: bigint;
+  /** KasRelay (kaspa-node) proof-of-delivery binding, signed when present: byte length of the delivered body. */
+  response_bytes?: number;
   gateway_signature: string;
 }
 
@@ -231,6 +235,10 @@ function versionedFields(receipt: SignedReceipt): Record<string, string> {
     : { network: receipt.network, gateway_origin: receipt.gateway_origin };
 }
 
+function responseBytesField(receipt: SignedReceipt): { response_bytes?: number } {
+  return receipt.response_bytes === undefined ? {} : { response_bytes: receipt.response_bytes };
+}
+
 export function canonicalReceipt(receipt: DeliveryReceipt): Record<string, string | number> {
   return {
     endpoint_slug: receipt.endpoint_slug,
@@ -242,6 +250,7 @@ export function canonicalReceipt(receipt: DeliveryReceipt): Record<string, strin
     settled_at: receipt.settled_at,
     txid: receipt.txid,
     ...versionedFields(receipt),
+    ...responseBytesField(receipt),
   };
 }
 
@@ -261,6 +270,7 @@ export function canonicalChannelReceipt(
     settled_at: receipt.settled_at,
     settled_sompi: receipt.settled_sompi,
     ...versionedFields(receipt),
+    ...responseBytesField(receipt),
   };
 }
 
@@ -477,6 +487,7 @@ function parseSharedReceiptFields(value: Record<string, unknown>): {
   response_status: number;
   settled_at: string;
   gateway_signature: string;
+  response_bytes?: number;
 } {
   if (value.scheme !== RECEIPT_SCHEME && value.scheme !== RECEIPT_SCHEME_V2) {
     throw new ReceiptInvalid(`scheme must be ${RECEIPT_SCHEME} or ${RECEIPT_SCHEME_V2}`);
@@ -524,7 +535,19 @@ function parseSharedReceiptFields(value: Record<string, unknown>): {
   if (typeof value.gateway_signature !== "string" || !HEX64_RE.test(value.gateway_signature)) {
     throw new ReceiptInvalid("gateway_signature must be 64-byte lowercase hex");
   }
+  const sized: { response_bytes?: number } = {};
+  if ("response_bytes" in value && value.response_bytes !== undefined) {
+    if (
+      typeof value.response_bytes !== "number" ||
+      !Number.isSafeInteger(value.response_bytes) ||
+      value.response_bytes < 0
+    ) {
+      throw new ReceiptInvalid("response_bytes must be a non-negative JSON integer");
+    }
+    sized.response_bytes = value.response_bytes;
+  }
   return {
+    ...sized,
     scheme,
     ...versioned,
     endpoint_slug: value.endpoint_slug,
@@ -743,6 +766,11 @@ export function verifyReceipt(
   if (digest !== parsed.response_sha256) {
     throw new ReceiptInvalid(
       `response_sha256 ${parsed.response_sha256} does not match SHA-256 of the raw body ${digest}`,
+    );
+  }
+  if (parsed.response_bytes !== undefined && parsed.response_bytes !== body.byteLength) {
+    throw new ReceiptInvalid(
+      "response_bytes " + parsed.response_bytes + " does not match the raw body length " + body.byteLength,
     );
   }
   const pubkey = resolvePubkey(parsed, gatewayPubkey);

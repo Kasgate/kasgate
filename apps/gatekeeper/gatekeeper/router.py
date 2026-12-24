@@ -76,6 +76,7 @@ __all__ = [
 NETWORK: Final = "kaspa:testnet-10"
 PaymentMode = Literal["channel_voucher", "prepaid", "on_chain"]
 CandidateKind = Literal["paid_402", "kasrelay_node"]
+NodeSyncStatus = Literal["Synced", "Syncing", "Down", "Unknown"]
 HttpMethod = Literal["GET", "POST", "PUT", "PATCH", "DELETE"]
 PAYMENT_MODES: Final[tuple[PaymentMode, ...]] = ("channel_voucher", "prepaid", "on_chain")
 DEFAULT_MAX_ATTEMPTS: Final = 6
@@ -170,6 +171,19 @@ class Candidate(BaseModel):
     channel_available: StrictBool = False
     prepaid_available: StrictBool = False
     on_chain_available: StrictBool = True
+    slug: StrictStr | None = None
+    sync_status: NodeSyncStatus | None = None
+    uptime_24h: float | None = Field(default=None, ge=0.0, le=1.0)
+    reputation_score: float | None = Field(default=None, ge=0.0, le=100.0)
+
+    @field_validator("uptime_24h", "reputation_score")
+    @classmethod
+    def _finite_metric(cls, value: float | None) -> float | None:
+        if value is None:
+            return None
+        if isinstance(value, bool) or not math.isfinite(value):
+            raise ValueError("metric must be a finite number")
+        return float(value)
 
     @field_validator("provider_url")
     @classmethod

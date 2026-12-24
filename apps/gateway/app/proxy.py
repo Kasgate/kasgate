@@ -51,6 +51,7 @@ forwarded again and counted in `Settlement.delivery_attempts`. Anything else for
 """
 
 import asyncio
+import base64
 import hashlib
 import json
 import logging
@@ -79,6 +80,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from app.bip340 import verify_schnorr
 from app.channel_gateway import (
     channel_offer_for,
     channel_rejection,
@@ -87,6 +89,7 @@ from app.channel_gateway import (
     snapshot_of,
 )
 from app.channels import ChannelError, VoucherRejected, check_voucher, decode_voucher_header
+from app.channels.voucher import ChannelNetwork, voucher_digest
 from app.config import Settings, get_settings
 from app.deps import (
     PaymentVerifier,
@@ -100,6 +103,7 @@ from app.deps import (
 )
 from app.exact_v2 import ExactV2Verification, check_authorization_expiry
 from app.failed_delivery import credit_if_exhausted, credit_policy_for
+from app.fees import endpoint_x402_fee_bps, is_kasrelay_endpoint, kasrelay_settlement_route
 from app.kaspa_types import payer_public_key as payer_public_key
 from app.models import (
     DELIVERY_CREDITED,
@@ -140,6 +144,7 @@ from app.mpp import (
     MppRawTxPayload,
     MppRequestContext,
     MppTxidPayload,
+    StoredMppChallenge,
     build_payment_receipt_header,
     consume_mpp_challenge,
     gateway_realm,
@@ -147,6 +152,7 @@ from app.mpp import (
     issue_mpp_charge_header,
     issue_mpp_session_header,
     load_mpp_challenge,
+    mpp_challenge_key,
     parse_mpp_authorization,
     quoted_charge_terms,
     resolve_raw_tx_id,
@@ -183,6 +189,7 @@ from app.schemas import (
     HEADER_PAYMENT_SIGNATURE,
     HEADER_PREPAID_DEBIT,
     HEADER_PREPAID_RECEIPT,
+    HEADER_RECEIPT,
     HEADER_RESPONSE_HASH,
     HEADER_TRIAL_CALL,
     HEADER_TRIAL_LIMIT,
@@ -197,6 +204,7 @@ from app.schemas import (
     ChannelOffer,
     K402PaymentHeader,
     K402UtxoOffer,
+    KasRelayChallengeMetadata,
     PaymentRequired,
     PaymentRequiredEnvelope,
     PaymentRequiredExtra,
@@ -217,6 +225,7 @@ from app.schemas import (
     new_k402_payment_id,
     new_k402_tag,
     new_payment_nonce,
+    payer_proof_message,
     payment_payload,
     prepaid_body_hash,
     usd_micros_to_prepaid_sompi,
@@ -466,6 +475,7 @@ def _error(
     envelope: PaymentRequiredEnvelope | None = None,
     headers: dict[str, str] | None = None,
     channel: ChannelOffer | None = None,
+    kasrelay: KasRelayChallengeMetadata | None = None,
 ) -> JSONResponse:
     """x402 error response. `error` outside the X402ErrorBody vocabulary yields a plain `{error, message}` body.
 
@@ -487,6 +497,9 @@ def _error(
             accepts.append(exact.wire())
         if channel is not None:
             accepts.append(channel.model_dump(mode="json"))
+    extensions_body: dict[str, Any] | None = None
+    if kasrelay is not None:
+        extensions_body = {"kasgate": {"kasrelay": kasrelay.model_dump(mode="json")}}
     try:
         content = X402ErrorBody.model_validate(
             {
@@ -494,6 +507,7 @@ def _error(
                 "message": message,
                 "k402": K402_VERSION if accepts is not None and offer is not None else None,
                 "accepts": accepts,
+                "extensions": extensions_body,
             }
         ).model_dump(mode="json")
         if content.get("trial") is None:
@@ -813,6 +827,23 @@ async def _call_upstream_with(client: httpx.AsyncClient, method: str, prepared: 
                         )
                     chunks.append(chunk)
                 body = b"".join(chunks)
+                raw_content_length = response.headers.get("content-length")
+                if (
+                    raw_content_length is not None
+                    and method.upper() != "HEAD"
+                    and response.status_code not in (204, 304)
+                    and "content-encoding" not in response.headers
+                ):
+                    try:
+                        expected_length = int(raw_content_length.strip())
+                    except ValueError:
+                        expected_length = -1
+                    if expected_length >= 0 and len(body) != expected_length:
+                        raise UpstreamFailedError(
+                            f"upstream response truncated ({len(body)} of {expected_length} bytes)",
+                            failure=FAILURE_CONNECT_ERROR,
+                            status_code=response.status_code,
+                        )
                 if is_cloudflare_block_page(response.status_code, response.headers, body):
                     # Cloudflare's edge block page, not the seller's answer: treated exactly like a challenge.
                     raise UpstreamFailedError(
@@ -1209,7 +1240,14 @@ async def issue_payment_challenge(
     price_sompi, extra = await quote_endpoint_price(endpoint, oracle)
     settings = get_settings()
     expires_at = datetime.now(UTC).replace(microsecond=0) + timedelta(seconds=settings.payment_max_age_seconds)
-    required = PaymentRequired.for_endpoint(price_sompi, pay_to, new_payment_nonce(), expires_at, extra=extra)
+    required = PaymentRequired.for_endpoint(
+        price_sompi,
+        pay_to,
+        new_payment_nonce(),
+        expires_at,
+        extra=extra,
+        fee_bps=endpoint_x402_fee_bps(endpoint.agent_roles),
+    )
     document: dict[str, object] = {
         "slug": endpoint.slug,
         "required": required.model_dump(mode="json", exclude_none=True),
@@ -1255,6 +1293,7 @@ async def issue_payment_offers(
         required.expiresAt,
         tag_sompi=new_k402_tag(),
         description=endpoint.name,
+        fee_bps=endpoint_x402_fee_bps(endpoint.agent_roles),
     )
     document: dict[str, object] = {
         "slug": endpoint.slug,
@@ -1464,6 +1503,7 @@ async def _challenge_error(
     except RedisError:
         logger.exception("payment challenge store unavailable")
         return _error(503, "service_unavailable", "payment challenges are temporarily unavailable")
+    kasrelay_meta = build_kasrelay_challenge_metadata(endpoint, required)
     envelope = PaymentRequiredEnvelope.build(
         required,
         exact,
@@ -1471,6 +1511,7 @@ async def _challenge_error(
         description=endpoint.name[:500] if endpoint.name else None,
         error=error,
         private402=private402_metadata(endpoint),
+        kasrelay=kasrelay_meta,
     )
     response = _error(
         402,
@@ -1481,6 +1522,7 @@ async def _challenge_error(
         exact=exact,
         envelope=envelope,
         channel=channel_offer_for(endpoint),
+        kasrelay=kasrelay_meta,
     )
     try:
         body = await _read_body(request)
@@ -1778,6 +1820,442 @@ async def _settle_and_deliver(
     return await _forward_and_record(session, redis, client, method, prepared, settlement_id, tx_id, header)
 
 
+# ---------------------------------------------------------------- KasRelay challenge & idempotency (Wave 4)
+
+HEADER_IDEMPOTENCY_KEY: Final = "Idempotency-Key"
+HEADER_IDEMPOTENT_REPLAY: Final = "X-KasGate-Idempotent-Replay"
+_IDEMPOTENCY_KEY_RE: Final = re.compile(r"^[A-Za-z0-9._:@/-]{1,128}$")
+_KASRELAY_IDEMP_TTL_SECONDS: Final = 86_400
+_KASRELAY_IDEMP_LOCK_TTL_SECONDS: Final = 60
+_KASRELAY_IDEMP_WAIT_SECONDS: Final = 3.0
+_COMPARE_AND_DELETE_LUA: Final = (
+    'if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("del", KEYS[1]) else return 0 end'
+)
+_IDEMP_SKIP_HEADERS: Final[frozenset[str]] = frozenset({"content-length", "date", "server", "transfer-encoding"})
+
+
+def build_kasrelay_challenge_metadata(
+    endpoint: Endpoint,
+    required: PaymentRequired,
+) -> KasRelayChallengeMetadata | None:
+    """Enriched 402 challenge metadata for `kaspa-node` KasRelay endpoints; None for non-KasRelay endpoints."""
+    if not is_kasrelay_endpoint(endpoint.agent_roles):
+        return None
+    unit_price = int(required.amount)
+    ttl_seconds = max(1, get_settings().payment_max_age_seconds)
+    return KasRelayChallengeMetadata(
+        unit_price_sompi=unit_price,
+        settlement_route=kasrelay_settlement_route(unit_price, prepaid_only=endpoint.prepaid_only),
+        nonce=required.nonce,
+        ttl_seconds=ttl_seconds,
+        operator_share_sompi=required.merchant_amount_sompi,
+        platform_fee_sompi=required.fee_amount_sompi,
+        fee_bps=required.fee_bps,
+    )
+
+
+def _kasrelay_idemp_scope(slug: str, idempotency_key: str, identity: str) -> str:
+    """Digest of slug + Idempotency-Key + the authenticated payer/payment identity.
+
+    Binding the identity means one buyer's Idempotency-Key can never address another buyer's cached outcome, and the
+    raw key / identity are not stored in Redis key names.
+    """
+    return hashlib.sha256(f"{slug}\x00{idempotency_key}\x00{identity}".encode()).hexdigest()
+
+
+def _kasrelay_idemp_lock_key(slug: str, idempotency_key: str, identity: str) -> str:
+    return f"kasgate:kasrelay:idemp:lock:{_kasrelay_idemp_scope(slug, idempotency_key, identity)}"
+
+
+def _kasrelay_idemp_result_key(slug: str, idempotency_key: str, identity: str) -> str:
+    return f"kasgate:kasrelay:idemp:res:{_kasrelay_idemp_scope(slug, idempotency_key, identity)}"
+
+
+def _kasrelay_forwarded_request_headers(request: Request) -> list[list[str]]:
+    """Normalized request headers that reach the upstream (same drop rules as build_upstream_headers), sorted."""
+    incoming = [(name.decode("latin-1"), value.decode("latin-1")) for name, value in request.headers.raw]
+    connection_tokens = {
+        token.strip().lower()
+        for name, value in incoming
+        if name.lower() == "connection"
+        for token in value.split(",")
+        if token.strip()
+    }
+    return sorted(
+        [name.lower(), value]
+        for name, value in incoming
+        if name.lower() not in _DROPPED_REQUEST_HEADERS
+        and name.lower() not in connection_tokens
+        and name.lower() != HEADER_IDEMPOTENCY_KEY.lower()
+        and not (name.lower() == "authorization" and is_mpp_authorization_header(value))
+    )
+
+
+def _kasrelay_idemp_request_hash(
+    slug: str, method: str, target: str, body_sha256: str, forwarded_headers: list[list[str]]
+) -> str:
+    canonical = json.dumps(
+        {
+            "slug": slug,
+            "method": method.upper(),
+            "target": target,
+            "body_sha256": body_sha256,
+            "headers": forwarded_headers,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(canonical).hexdigest()
+
+
+def _kasrelay_prepaid_auth_key(nonce: str) -> str:
+    return f"kasgate:kasrelay:idemp:prepaid-auth:{nonce}"
+
+
+def _kasrelay_mpp_auth_key(challenge_id: str) -> str:
+    return f"kasgate:kasrelay:idemp:mpp-auth:{challenge_id}"
+
+
+def _verify_kaspa_message(message: str, signature: str, public_key: str) -> bool:
+    try:
+        return bool(verify_message(message, signature, PublicKey(public_key)))
+    except Exception:
+        return False
+
+
+async def _kasrelay_snapshot_prepaid_auth(redis: Redis, request: Request, nonce: str) -> None:
+    """Keep the verified prepaid debit challenge for the idempotency TTL so a same-payer retry can re-prove the
+    debit signature after the live challenge was consumed. Best effort: a failure only disables later replays."""
+    if not getattr(request.state, "is_kasrelay", False):
+        return
+    try:
+        raw = await redis.get(prepaid_challenge_key(nonce))
+        if raw is not None:
+            await redis.set(_kasrelay_prepaid_auth_key(nonce), raw, ex=_KASRELAY_IDEMP_TTL_SECONDS)
+    except RedisError:
+        logger.warning("could not keep the KasRelay prepaid auth snapshot for nonce %s", nonce)
+
+
+async def _kasrelay_snapshot_mpp_auth(redis: Redis, request: Request, challenge_id: str) -> None:
+    """Keep the MPP challenge (it carries the v1 nonce the rawTx payer signature binds) for idempotent retries."""
+    if not getattr(request.state, "is_kasrelay", False):
+        return
+    try:
+        raw = await redis.get(mpp_challenge_key(challenge_id))
+        if raw is not None:
+            await redis.set(_kasrelay_mpp_auth_key(challenge_id), raw, ex=_KASRELAY_IDEMP_TTL_SECONDS)
+    except RedisError:
+        logger.warning("could not keep the KasRelay MPP auth snapshot for challenge %s", challenge_id)
+
+
+async def _kasrelay_prepaid_identity(redis: Redis, nonce: str, signature: str) -> str | None:
+    """prepaid:<payer pubkey> when signature is the payer's signature over this debit challenge, else None."""
+    raw = await redis.get(prepaid_challenge_key(nonce))
+    if raw is None:
+        raw = await redis.get(_kasrelay_prepaid_auth_key(nonce))
+    if raw is None:
+        return None
+    try:
+        stored = StoredPrepaidChallenge.from_json(raw)
+    except (ValueError, KeyError, TypeError, ArithmeticError):
+        return None
+    if payer_public_key(stored.payer_address) != stored.payer_public_key:
+        return None
+    if not verify_prepaid_signature(stored.message(nonce), signature, stored.payer_public_key):
+        return None
+    return f"prepaid:{stored.payer_public_key}"
+
+
+async def _kasrelay_channel_identity(session: AsyncSession, slug: str, header: str) -> str | None:
+    try:
+        voucher = decode_voucher_header(header)
+    except ChannelError:
+        return None
+    buyer = (
+        await session.execute(
+            select(Channel.buyer_pubkey).where(Channel.covenant_id == voucher.covenant_id, Channel.slug == slug)
+        )
+    ).scalar_one_or_none()
+    if buyer is None:
+        return None
+    network = ChannelNetwork.MAINNET if get_settings().kaspa_network == "kaspa:mainnet" else ChannelNetwork.TESTNET_10
+    try:
+        digest = voucher_digest(network, bytes.fromhex(voucher.covenant_id), voucher.sequence, voucher.settled_sompi)
+        valid = verify_schnorr(digest, bytes.fromhex(buyer), bytes.fromhex(voucher.sig))
+    except ValueError:
+        return None
+    return f"channel:{buyer.lower()}" if valid else None
+
+
+async def _kasrelay_exact_v2_identity(
+    request: Request, redis: Redis, engine: PaymentVerifier, endpoint: Endpoint, data: dict[str, object]
+) -> str | None:
+    try:
+        payment = ExactV2PaymentPayload.model_validate(data)
+    except ValidationError:
+        return None
+    stored = await _load_exact_offer(redis, endpoint.slug, payment.accepted)
+    requirement = stored.requirement if stored is not None else payment.accepted
+    try:
+        body = await _read_body(request)
+        request_hash = http_request_hash(
+            request.method.upper(),
+            resource_url(request),
+            _request_body_text(body),
+            payment_requirements_hash(requirement),
+        )
+        checked = await asyncio.to_thread(
+            engine.verify_exact_v2, payment, requirement, request_hash=request_hash, check_expiry=False
+        )
+    except Exception:
+        return None
+    payer = checked.payment.payer_address
+    if not payer:
+        # Never scope a replay on the public txid alone.
+        return None
+    return f"exact-v2:{payer.lower()}"
+
+
+async def _kasrelay_mpp_identity(request: Request, redis: Redis, endpoint: Endpoint, header_value: str) -> str | None:
+    try:
+        credential = parse_mpp_authorization(header_value)
+    except MppParseError:
+        return None
+    challenge_id = credential.challenge.id
+    from_snapshot = False
+    raw = await redis.get(mpp_challenge_key(challenge_id))
+    if raw is None:
+        raw = await redis.get(_kasrelay_mpp_auth_key(challenge_id))
+        from_snapshot = raw is not None
+    if raw is None:
+        return None
+    try:
+        stored = StoredMppChallenge.from_json(raw)
+    except (ValueError, KeyError, TypeError):
+        return None
+    if stored is None:
+        return None
+    if from_snapshot:
+        # The idempotency window (24 h) outlives the challenge: the snapshot only re-proves the payer, and the
+        # binding checks other than expiry still apply.
+        stored = replace(stored, expires_at_ts=int(datetime.now(UTC).timestamp()) + 60)
+    body = await _read_body(request)
+    if (
+        verify_mpp_challenge_binding(
+            credential, stored, endpoint_id=endpoint.id, expected_realm=gateway_realm(request), body=body
+        )
+        is not None
+    ):
+        return None
+    payload = credential.payload
+    if isinstance(payload, MppRawTxPayload):
+        if not stored.v1_nonce:
+            return None
+        public_key = payer_public_key(payload.payerAddress)
+        if public_key is None:
+            return None
+        try:
+            tx_id = resolve_raw_tx_id(payload)
+        except MppParseError:
+            return None
+        if not _verify_kaspa_message(
+            payer_proof_message(stored.v1_nonce, tx_id), payload.payerSignature.lower(), public_key
+        ):
+            return None
+        return f"payer:{public_key}"
+    if isinstance(payload, MppPrepaidPayload):
+        return await _kasrelay_prepaid_identity(redis, payload.nonce, payload.signature.lower())
+    if isinstance(payload, MppTxidPayload):
+        # The txid rail proves no payer key, and the txid is public on-chain. The challenge id is an HMAC the gateway
+        # issued to the client that asked for THIS challenge (binding verified above, live or from the snapshot), so
+        # it stands in for the payer: a fresh challenge presented with someone else's txid gets its own scope.
+        if not stored.k402_payment_id or not stored.challenge_id or stored.challenge_id != challenge_id:
+            return None
+        return f"mpp-txid:{stored.challenge_id}:{payload.txid.lower()}"
+    return None
+
+
+async def _kasrelay_k402_identity(
+    session: AsyncSession, redis: Redis, endpoint: Endpoint, payment: K402PaymentHeader
+) -> str | None:
+    """k402:<payment_id>:<txid> when payment_id is the server-issued offer that paid (or is paying) this txid on this
+    endpoint, else None.
+
+    k402 proves no payer key and the txid is public on-chain, so the payment_id (handed only to the client that asked
+    for the offer) stands in for the payer. Before settlement the offer must still be stored for this endpoint; once
+    settled (the offer is consumed) the settlement recorded for this txid must carry exactly this k402 payment_id.
+    Anything else (unknown, foreign or mismatched payment_id) gets no identity and never reaches a cached outcome.
+    """
+    tx_id, payment_id = payment.tx_id.lower(), payment.payment_id
+    if not payment_id:
+        return None
+    rows = (
+        await session.execute(
+            select(
+                Settlement.tx_id, Settlement.endpoint_id, Settlement.payment_scheme, Settlement.k402_payment_id
+            ).where(or_(Settlement.tx_id == tx_id, Settlement.k402_payment_id == payment_id))
+        )
+    ).all()
+    if rows:
+        for row_tx, row_endpoint, row_scheme, row_payment_id in rows:
+            if (
+                row_tx == tx_id
+                and row_payment_id == payment_id
+                and row_endpoint == endpoint.id
+                and row_scheme == SCHEME_K402
+            ):
+                return f"k402:{payment_id}:{tx_id}"
+        return None
+    stored = await _load_k402_offer(redis, payment_id)
+    if stored is None or stored.slug != endpoint.slug or stored.offer.payment_id != payment_id:
+        return None
+    return f"k402:{payment_id}:{tx_id}"
+
+
+async def _kasrelay_idempotency_identity(
+    request: Request,
+    session: AsyncSession,
+    redis: Redis,
+    engine: PaymentVerifier,
+    endpoint: Endpoint,
+    *,
+    signature_header: str | None,
+    k402_header: str | None,
+    prepaid_header: str | None,
+    trial_header: str | None,
+    channel_header: str | None,
+    mpp_auth_values: list[str],
+    mpp_header: str | None,
+) -> str | None:
+    """The authenticated payer (or, for proof-less k402 payments, payment) identity behind this request's payment
+    credential, or None when the credential cannot be authenticated from what the caller presented.
+
+    Only an authenticated identity may address a KasRelay idempotent replay; None falls through to normal dispatch,
+    which answers with its own 402/4xx. Raises RedisError / SQLAlchemyError when a store is unavailable.
+    """
+    if trial_header is not None:
+        return None
+    if mpp_header is not None:
+        if len(mpp_auth_values) > 1 or signature_header or k402_header is not None or prepaid_header is not None:
+            return None
+        if channel_header is not None:
+            return None
+        return await _kasrelay_mpp_identity(request, redis, endpoint, mpp_header)
+    if channel_header is not None:
+        if signature_header or k402_header is not None or prepaid_header is not None:
+            return None
+        return await _kasrelay_channel_identity(session, endpoint.slug, channel_header)
+    if prepaid_header is not None:
+        if signature_header or k402_header is not None:
+            return None
+        try:
+            debit = PrepaidDebitHeader.from_header(prepaid_header)
+        except (ValidationError, ValueError):
+            return None
+        return await _kasrelay_prepaid_identity(redis, debit.nonce, debit.signature)
+    if k402_header is not None:
+        if signature_header:
+            return None
+        try:
+            payment = K402PaymentHeader.from_header(k402_header)
+        except ValueError:
+            return None
+        return await _kasrelay_k402_identity(session, redis, endpoint, payment)
+    if signature_header:
+        exact_v2_data = _exact_v2_header_data(signature_header)
+        if exact_v2_data is not None:
+            return await _kasrelay_exact_v2_identity(request, redis, engine, endpoint, exact_v2_data)
+        try:
+            signature = PaymentSignature.from_header(signature_header)
+        except (ValidationError, ValueError):
+            return None
+        public_key = payer_public_key(signature.payerAddress)
+        if public_key is None:
+            return None
+        if not _verify_kaspa_message(
+            payer_proof_message(signature.nonce, signature.txId), signature.payerProof, public_key
+        ):
+            return None
+        return f"payer:{public_key}"
+    return None
+
+
+async def _release_redis_lock(redis: Redis, lock_key: str, lock_token: str) -> None:
+    """Release a Redis lock only when its value matches `lock_token` (compare-and-delete)."""
+    try:
+        await cast(Awaitable[Any], redis.eval(_COMPARE_AND_DELETE_LUA, 1, lock_key, lock_token))
+        return
+    except (NotImplementedError, AttributeError, RedisError):
+        pass
+    try:
+        current = await redis.get(lock_key)
+        current_str = current.decode("utf-8") if isinstance(current, bytes) else current
+        if current_str == lock_token:
+            await redis.delete(lock_key)
+    except RedisError:
+        logger.warning("failed to release KasRelay idempotency lock %s", lock_key)
+
+
+def _decode_cached_idempotent_response(raw: str | bytes, request_hash: str) -> Response | None:
+    try:
+        cached = json.loads(raw)
+        stored_hash = cached["request_hash"]
+        status_code = int(cached["status_code"])
+        body = base64.b64decode(cached["body_b64"])
+        raw_headers = cached.get("headers") or []
+    except (ValueError, KeyError, TypeError):
+        return None
+    if stored_hash != request_hash:
+        return _error(
+            409,
+            "idempotency_conflict",
+            "Idempotency-Key was already used with a different request payload",
+        )
+    response = Response(content=body, status_code=status_code)
+    for pair in raw_headers:
+        if isinstance(pair, list) and len(pair) == 2:
+            name, value = str(pair[0]), str(pair[1])
+            if name.lower() not in _IDEMP_SKIP_HEADERS:
+                response.headers.append(name, value)
+    response.headers[HEADER_IDEMPOTENT_REPLAY] = "true"
+    return response
+
+
+def _should_cache_kasrelay_outcome(response: Response) -> bool:
+    """Cache terminal settled outcomes; never cache unpaid 402 challenges, streaming bodies, or 503 Redis errors."""
+    if isinstance(response, StreamingResponse):
+        return False
+    if response.status_code == 402 or response.status_code == 503:
+        return False
+    return (
+        HEADER_PAYMENT_RESPONSE in response.headers
+        or HEADER_PREPAID_RECEIPT in response.headers
+        or HEADER_RECEIPT in response.headers
+        or HEADER_PAYMENT_RECEIPT in response.headers
+        or HEADER_FAILED_DELIVERY_CREDIT in response.headers
+        or (200 <= response.status_code < 300)
+    )
+
+
+def _encode_cached_idempotent_response(response: Response, request_hash: str) -> str:
+    body = bytes(response.body)
+    headers = [
+        [name.decode("latin-1"), value.decode("latin-1")]
+        for name, value in response.raw_headers
+        if name.decode("latin-1").lower() not in _IDEMP_SKIP_HEADERS
+    ]
+    return json.dumps(
+        {
+            "request_hash": request_hash,
+            "status_code": response.status_code,
+            "body_b64": base64.b64encode(body).decode("ascii"),
+            "headers": headers,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+
+
 # ---------------------------------------------------------------- the route
 
 
@@ -1794,6 +2272,8 @@ async def paywalled_proxy(
     path: str = "",
 ) -> Response:
     response = await _paywalled_proxy(request, slug, session, redis, client, engine, oracle, path)
+    if getattr(request.state, "idempotent_finalized", False):
+        return response
     metadata = getattr(request.state, "private402", None)
     # Only the gateway's own 402s are decorated: a seller's 402 relayed from the upstream comes back byte for byte.
     if (
@@ -1922,6 +2402,8 @@ async def _paywalled_proxy(
     if row is None or row[1] is None:
         return _error(404, "endpoint_not_found", f"no active endpoint with slug '{slug}'")
     endpoint, merchant_address = row
+    is_kasrelay = is_kasrelay_endpoint(endpoint.agent_roles)
+    request.state.is_kasrelay = is_kasrelay
     method = request.method.upper()
     private_rejection = await _private_checks(request, endpoint, method)
     if private_rejection is not None:
@@ -1934,6 +2416,232 @@ async def _paywalled_proxy(
             headers={"Allow": ", ".join(sorted(endpoint.allowed_methods))},
         )
 
+    has_payment = bool(
+        signature_header
+        or k402_header is not None
+        or prepaid_header is not None
+        or channel_header is not None
+        or mpp_header is not None
+    )
+    raw_idemp_key = request.headers.get(HEADER_IDEMPOTENCY_KEY)
+    if is_kasrelay and has_payment and raw_idemp_key is not None:
+        idemp_key = raw_idemp_key.strip()
+        if not _IDEMPOTENCY_KEY_RE.fullmatch(idemp_key):
+            return _error(
+                400,
+                "invalid_idempotency_key",
+                "Idempotency-Key must be 1..128 characters matching [A-Za-z0-9._:@/-]",
+            )
+        try:
+            await _read_body(request)
+        except RequestRejectedError as exc:
+            return _error(exc.status_code, exc.error, exc.message)
+        body_sha = getattr(request.state, "body_sha256", hashlib.sha256(b"").hexdigest())
+        req_hash = _kasrelay_idemp_request_hash(
+            slug,
+            method,
+            request_target(request.scope),
+            str(body_sha),
+            _kasrelay_forwarded_request_headers(request),
+        )
+        # Authenticate the payment credential BEFORE any idempotency cache read: an invalid, unauthenticated or
+        # foreign credential never reaches a cached outcome, and the cache is scoped to this authenticated identity.
+        identity: str | None = None
+        try:
+            identity = await _kasrelay_idempotency_identity(
+                request,
+                session,
+                redis,
+                engine,
+                endpoint,
+                signature_header=signature_header,
+                k402_header=k402_header,
+                prepaid_header=prepaid_header,
+                trial_header=trial_header,
+                channel_header=channel_header,
+                mpp_auth_values=mpp_auth_values,
+                mpp_header=mpp_header,
+            )
+        except (RedisError, SQLAlchemyError):
+            logger.exception("KasRelay idempotency identity lookup failed")
+            return _error(503, "service_unavailable", "idempotency store is temporarily unavailable")
+        if identity is not None:
+            return await _kasrelay_idempotent_dispatch(
+                request,
+                slug,
+                session,
+                redis,
+                client,
+                engine,
+                oracle,
+                endpoint,
+                merchant_address,
+                method,
+                path,
+                idemp_key=idemp_key,
+                identity=identity,
+                req_hash=req_hash,
+                signature_header=signature_header,
+                k402_header=k402_header,
+                prepaid_header=prepaid_header,
+                trial_header=trial_header,
+                channel_header=channel_header,
+                mpp_auth_values=mpp_auth_values,
+                mpp_header=mpp_header,
+            )
+
+    return await _dispatch_proxy_payment(
+        request,
+        slug,
+        session,
+        redis,
+        client,
+        engine,
+        oracle,
+        endpoint,
+        merchant_address,
+        method,
+        path,
+        signature_header=signature_header,
+        k402_header=k402_header,
+        prepaid_header=prepaid_header,
+        trial_header=trial_header,
+        channel_header=channel_header,
+        mpp_auth_values=mpp_auth_values,
+        mpp_header=mpp_header,
+    )
+
+
+async def _kasrelay_idempotent_dispatch(
+    request: Request,
+    slug: str,
+    session: AsyncSession,
+    redis: Redis,
+    client: httpx.AsyncClient,
+    engine: PaymentVerifier,
+    oracle: RateProvider,
+    endpoint: Endpoint,
+    merchant_address: str,
+    method: str,
+    path: str,
+    *,
+    idemp_key: str,
+    identity: str,
+    req_hash: str,
+    signature_header: str | None,
+    k402_header: str | None,
+    prepaid_header: str | None,
+    trial_header: str | None,
+    channel_header: str | None,
+    mpp_auth_values: list[str],
+    mpp_header: str | None,
+) -> Response:
+    """Idempotency lock / replay / cache for one authenticated identity (see _paywalled_proxy)."""
+    result_key = _kasrelay_idemp_result_key(slug, idemp_key, identity)
+    lock_key = _kasrelay_idemp_lock_key(slug, idemp_key, identity)
+    try:
+        existing = await redis.get(result_key)
+    except RedisError:
+        logger.exception("KasRelay idempotency store unavailable")
+        return _error(503, "service_unavailable", "idempotency store is temporarily unavailable")
+    if existing is not None:
+        replay = _decode_cached_idempotent_response(existing, req_hash)
+        if replay is not None:
+            request.state.idempotent_finalized = True
+            return replay
+    lock_token = uuid.uuid4().hex
+    try:
+        acquired = await redis.set(lock_key, lock_token, ex=_KASRELAY_IDEMP_LOCK_TTL_SECONDS, nx=True)
+    except RedisError:
+        logger.exception("KasRelay idempotency lock unavailable")
+        return _error(503, "service_unavailable", "idempotency lock is temporarily unavailable")
+    if not acquired:
+        deadline = time.monotonic() + _KASRELAY_IDEMP_WAIT_SECONDS
+        while time.monotonic() < deadline:
+            await asyncio.sleep(0.05)
+            try:
+                existing = await redis.get(result_key)
+            except RedisError:
+                return _error(503, "service_unavailable", "idempotency store is temporarily unavailable")
+            if existing is not None:
+                replay = _decode_cached_idempotent_response(existing, req_hash)
+                if replay is not None:
+                    request.state.idempotent_finalized = True
+                    return replay
+        return _error(
+            409,
+            "idempotency_in_progress",
+            "a paid request with this Idempotency-Key is currently in progress",
+            headers={"Retry-After": "1"},
+        )
+    try:
+        try:
+            existing = await redis.get(result_key)
+        except RedisError:
+            return _error(503, "service_unavailable", "idempotency store is temporarily unavailable")
+        if existing is not None:
+            replay = _decode_cached_idempotent_response(existing, req_hash)
+            if replay is not None:
+                request.state.idempotent_finalized = True
+                return replay
+        inner = await _dispatch_proxy_payment(
+            request,
+            slug,
+            session,
+            redis,
+            client,
+            engine,
+            oracle,
+            endpoint,
+            merchant_address,
+            method,
+            path,
+            signature_header=signature_header,
+            k402_header=k402_header,
+            prepaid_header=prepaid_header,
+            trial_header=trial_header,
+            channel_header=channel_header,
+            mpp_auth_values=mpp_auth_values,
+            mpp_header=mpp_header,
+        )
+        finalized = await finalize_settled_response(inner, request, redis, slug)
+        finalized = _finalize_mpp_receipt(finalized, request)
+        request.state.idempotent_finalized = True
+        if _should_cache_kasrelay_outcome(finalized):
+            try:
+                await redis.set(
+                    result_key,
+                    _encode_cached_idempotent_response(finalized, req_hash),
+                    ex=_KASRELAY_IDEMP_TTL_SECONDS,
+                )
+            except RedisError:
+                logger.warning("failed to cache KasRelay idempotent result for %s", slug)
+        return finalized
+    finally:
+        await _release_redis_lock(redis, lock_key, lock_token)
+
+
+async def _dispatch_proxy_payment(
+    request: Request,
+    slug: str,
+    session: AsyncSession,
+    redis: Redis,
+    client: httpx.AsyncClient,
+    engine: PaymentVerifier,
+    oracle: RateProvider,
+    endpoint: Endpoint,
+    merchant_address: str,
+    method: str,
+    path: str,
+    *,
+    signature_header: str | None,
+    k402_header: str | None,
+    prepaid_header: str | None,
+    trial_header: str | None,
+    channel_header: str | None,
+    mpp_auth_values: list[str],
+    mpp_header: str | None,
+) -> Response:
     # GateKeeper MPP (method="kaspa"): Authorization: Payment; never combined with any other payment header.
     if len(mpp_auth_values) > 1:
         return _error(400, "invalid_payment_header", "send at most one Authorization: Payment header")
@@ -2327,6 +3035,7 @@ async def _pay_with_mpp(
         )
         if isinstance(resp, UpstreamResponse) and 200 <= resp.status_code < 400:
             try:
+                await _kasrelay_snapshot_mpp_auth(redis, request, stored.challenge_id)
                 await consume_mpp_challenge(redis, stored.challenge_id)
             except RedisError:
                 logger.warning("could not consume MPP challenge %s", stored.challenge_id)
@@ -2369,6 +3078,7 @@ async def _pay_with_mpp(
         )
         if isinstance(resp, UpstreamResponse) and 200 <= resp.status_code < 400:
             try:
+                await _kasrelay_snapshot_mpp_auth(redis, request, stored.challenge_id)
                 await consume_mpp_challenge(redis, stored.challenge_id)
             except RedisError:
                 logger.warning("could not consume MPP challenge %s", stored.challenge_id)
@@ -2390,6 +3100,7 @@ async def _pay_with_mpp(
         )
         if isinstance(resp, UpstreamResponse) and 200 <= resp.status_code < 400:
             try:
+                await _kasrelay_snapshot_mpp_auth(redis, request, stored.challenge_id)
                 await consume_mpp_challenge(redis, stored.challenge_id)
             except RedisError:
                 logger.warning("could not consume MPP challenge %s", stored.challenge_id)
@@ -3408,6 +4119,7 @@ async def _pay_with_prepaid(
             redis=redis,
         )
     debit_id, balance = debited
+    await _kasrelay_snapshot_prepaid_auth(redis, request, nonce)
     try:
         await redis.getdel(prepaid_challenge_key(nonce))
     except RedisError:

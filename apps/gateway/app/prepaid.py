@@ -45,7 +45,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
 from app.deps import PaymentVerifier, RateProvider, get_db_session, get_engine, get_http_client, get_oracle, get_redis
-from app.fees import x402_fee_bps
+from app.fees import endpoint_x402_fee_bps
 from app.kaspa_types import validate_kaspa_address
 from app.ledger import (
     credit_expiry,
@@ -375,7 +375,9 @@ async def quote_deposit(
         logger.exception("prepaid balance lookup failed")
         return _store_unavailable()
     current = 0 if balance is None else balance.balance_sompi
-    split = compute_fee_split(payload.amount_sompi, fee_bps=x402_fee_bps())
+    # KasRelay (kaspa-node) endpoints are billed at 150 bps; other endpoints at the request's fee version rate.
+    fee_bps = endpoint_x402_fee_bps(endpoint.agent_roles)
+    split = compute_fee_split(payload.amount_sompi, fee_bps=fee_bps)
     try:
         # Same rule as deposit(): debits whose upstream call is still in flight count against the cap.
         in_flight = 0 if balance is None else await in_flight_debit_sompi(session, balance.id)
@@ -387,7 +389,9 @@ async def quote_deposit(
     ):
         return _cap_exceeded()
     expires_at = datetime.now(UTC).replace(microsecond=0) + timedelta(seconds=settings.payment_max_age_seconds)
-    required = PaymentRequired.for_endpoint(payload.amount_sompi, merchant_address, new_payment_nonce(), expires_at)
+    required = PaymentRequired.for_endpoint(
+        payload.amount_sompi, merchant_address, new_payment_nonce(), expires_at, fee_bps=fee_bps
+    )
     record = json.dumps(
         {
             "slug": endpoint.slug,
@@ -729,6 +733,7 @@ def _prepaid_one_step_request_hash(
             "slug": payload.slug,
             "method": payload.method,
             "path": payload.path,
+            "headers": sorted((k.lower(), v) for k, v in payload.headers.items()),
             "body_hash": body_hash,
             "debit_nonce": payload.debit_nonce,
             "debit_expires_at": payload.debit_expires_at.astimezone(UTC).isoformat(),
