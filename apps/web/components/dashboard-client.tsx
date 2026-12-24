@@ -46,6 +46,7 @@ import { EndpointsPanel } from "./endpoints-panel";
 import { KasGateMark } from "./kasgate-mark";
 import { OfframpHooksPanel } from "./offramp-hooks-panel";
 import { PasskeysPanel } from "./passkeys-panel";
+import { MerchantShowcasePanel } from "./merchant-showcase-panel";
 import { PayOpsPanel } from "./pay-ops-panel";
 import { PayoutSetupPanel } from "./payout-setup-panel";
 import { ShopifyLogo, WooCommerceLogo } from "./pay-surfaces";
@@ -65,6 +66,7 @@ const ONBOARDING_DISMISS_KEY = "kasgate_dashboard_onboarding_dismissed_v1";
 const STORE_SECTIONS: readonly (readonly [string, string])[] = [
   ["pay", "Pay Links & POS"],
   ["store-plugins", "WooCommerce & Shopify"],
+  ["showcase", "Merchants showcase"],
   ["pay-ops", "Orders & Receipts"],
   ["payout", "Payout settings"],
   ["security", "Security & Passkeys"],
@@ -193,6 +195,19 @@ export function DashboardClient({ sellKasEnabled = false }: { sellKasEnabled?: b
       /* ignore storage errors */
     }
   }, []);
+
+  // Deep link ?tab=showcase opens the Store / Payments tab at the merchants showcase panel.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    if (new URLSearchParams(window.location.search).get("tab") !== "showcase") return;
+    setActiveTab("store");
+    if (loading || !merchant) return;
+    const timer = window.setTimeout(() => {
+      const el = document.getElementById("dash-showcase");
+      if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 50);
+    return () => window.clearTimeout(timer);
+  }, [loading, merchant]);
 
   // Sync tab + scroll position from URL hash (#dash-pay activates Store / Payments)
   const syncHash = useCallback((hash: string) => {
@@ -582,6 +597,10 @@ export function DashboardClient({ sellKasEnabled = false }: { sellKasEnabled?: b
                       </Link>
                     </div>
                   </section>
+
+                  <div id="dash-showcase-section" className="min-w-0 scroll-mt-32 space-y-8 lg:scroll-mt-24" data-dashboard-section="showcase">
+                    <MerchantShowcasePanel onUnauthorized={toLogin} />
+                  </div>
 
                   <div id="dash-pay-ops" className="min-w-0 scroll-mt-32 space-y-8 lg:scroll-mt-24" data-dashboard-section="pay-ops">
                     <PayOpsPanel reloadKey={reloadKey} onUnauthorized={toLogin} />

@@ -263,6 +263,12 @@ export function testSnippet(proxyUrl: string): string {
 
 /** Safe same site return path for sign in links (?next=). Only allows plain site paths. */
 export function safeNextPath(value: string | null | undefined, fallback = "/dashboard"): string {
-  if (!value || !/^\/[A-Za-z0-9\-._~\/]*$/.test(value) || value.startsWith("//")) return fallback;
+  if (!value || value.startsWith("//")) return fallback;
+  const qIndex = value.indexOf("?");
+  const path = qIndex === -1 ? value : value.slice(0, qIndex);
+  const query = qIndex === -1 ? null : value.slice(qIndex + 1);
+  if (!/^\/[A-Za-z0-9\-._~\/]*$/.test(path) || path.startsWith("//")) return fallback;
+  // An optional plain query string (for example /dashboard?tab=showcase) is allowed; fragments and other characters are not.
+  if (query !== null && !/^[A-Za-z0-9\-._~=&%]*$/.test(query)) return fallback;
   return value;
 }

@@ -125,7 +125,10 @@ test("proxy URLs and snippets are network aware", () => {
 test("safeNextPath only allows plain site paths", () => {
   assert.equal(safeNextPath("/sell"), "/sell");
   assert.equal(safeNextPath(null), "/dashboard");
-  for (const bad of ["//evil.example", "https://evil.example", "/\\evil", "sell", "/a?b=c"]) assert.equal(safeNextPath(bad), "/dashboard", bad);
+  for (const bad of ["//evil.example", "https://evil.example", "/\\evil", "sell", "//evil.example?tab=showcase", "/a?b=c#frag", "/a?<b>"]) assert.equal(safeNextPath(bad), "/dashboard", bad);
+  // A plain query string is kept so deep links such as /dashboard?tab=showcase survive sign in.
+  assert.equal(safeNextPath("/a?b=c"), "/a?b=c");
+  assert.equal(safeNextPath("/dashboard?tab=showcase"), "/dashboard?tab=showcase");
 });
 
 test("MCP configs carry the caps, allowlist and network for every client", () => {
