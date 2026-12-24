@@ -2068,14 +2068,21 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
         if (typeof v === "string" && /^[1-9]\d{0,18}$/.test(v)) return BigInt(v);
         return null;
       }
+      var explicitUnits = [block.amount_units, sess.amount_token_units, sess.kusdt_amount_units, sess.amount_units];
+      for (var ui = 0; ui < explicitUnits.length; ui++) {
+        if (explicitUnits[ui] !== undefined && explicitUnits[ui] !== null && unitsOf(explicitUnits[ui]) === null) return null;
+      }
       var units = unitsOf(block.amount_units);
       if (units === null) units = unitsOf(sess.amount_token_units);
       if (units === null) units = unitsOf(sess.kusdt_amount_units);
       if (units === null) units = unitsOf(sess.amount_units);
       if (units === null && typeof block.amount === "string") units = kusdtUnits(block.amount);
       if (units === null) units = kusdtUnits(price.amount);
-      var rawCov = block.covenant_id !== undefined && block.covenant_id !== null ? block.covenant_id : sess.covenant_id;
-      if (rawCov !== undefined && rawCov !== null && (typeof rawCov !== "string" || rawCov.trim().toLowerCase() !== KUSDT_COVENANT_ID)) return null;
+      var covList = [block.covenant_id, sess.covenant_id];
+      for (var ci = 0; ci < covList.length; ci++) {
+        var rawCov = covList[ci];
+        if (rawCov !== undefined && rawCov !== null && (typeof rawCov !== "string" || rawCov.trim().toLowerCase() !== KUSDT_COVENANT_ID)) return null;
+      }
       if (!addr || units === null || units < BigInt(1) || units > BigInt("1000000000000000000")) return null;
       return { address: addr.trim(), amount: kusdtDecimal(units), units: units.toString() };
     }

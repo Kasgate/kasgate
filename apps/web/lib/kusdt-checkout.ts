@@ -140,6 +140,10 @@ export function kusdtPaymentDetails(session: unknown, link?: unknown): KusdtPaym
   for (const decimals of [block.token_decimals, s.token_decimals, block.decimals]) {
     if (decimals !== undefined && decimals !== null && decimals !== 6) return null;
   }
+  // An explicit integer units field that is present but invalid fails closed; it never falls back to amount_usd.
+  for (const explicit of [block.amount_units, s.amount_token_units, s.kusdt_amount_units, s.amount_units]) {
+    if (explicit !== undefined && explicit !== null && unitsFrom(explicit) === null) return null;
+  }
   let units =
     unitsFrom(block.amount_units) ??
     unitsFrom(s.amount_token_units) ??
@@ -161,9 +165,11 @@ export function kusdtPaymentDetails(session: unknown, link?: unknown): KusdtPaym
   if (units === null || units < 1n || units > KUSDT_MAX_UNITS) return null;
   // A covenant id from the receipt block or the top level must be exactly the pinned Testnet 10 one.
   // Anything present but malformed (wrong type, empty, bad hex, another id) fails closed; only an absent id uses the pinned one.
-  const rawCov = block.covenant_id !== undefined && block.covenant_id !== null ? block.covenant_id : s.covenant_id;
-  if (rawCov !== undefined && rawCov !== null) {
-    if (typeof rawCov !== "string" || rawCov.trim().toLowerCase() !== KUSDT_TN10_COVENANT_ID) return null;
+  // Every covenant id that is present (receipt block and top level) must be the pinned Testnet 10 one, so a conflict fails closed.
+  for (const rawCov of [block.covenant_id, s.covenant_id]) {
+    if (rawCov !== undefined && rawCov !== null) {
+      if (typeof rawCov !== "string" || rawCov.trim().toLowerCase() !== KUSDT_TN10_COVENANT_ID) return null;
+    }
   }
   const covenant = KUSDT_TN10_COVENANT_ID;
   return { address: address.trim(), amount: kusdtUnitsToDecimal(units), units, covenantId: covenant };
@@ -228,6 +234,8 @@ export function isKasgateReceiptV2(value: unknown): boolean {
     if (k.decimals !== 6) return false;
     if (!(typeof k.amount_units === "number" && Number.isSafeInteger(k.amount_units) && k.amount_units > 0)) return false;
     if (!hex64(k.txid) || k.txid !== r.txid) return false;
+    if (k.network !== "kaspa:testnet-10") return false;
+    if (!(typeof k.output_index === "number" && Number.isSafeInteger(k.output_index) && k.output_index >= 0)) return false;
   }
   return true;
 }

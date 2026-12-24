@@ -155,6 +155,7 @@ export function KasGatePaySandbox() {
       address: check.ok ? check.value : "",
       // kUSDT settles with real Testnet 10 L1 transactions only; the gateway refuses demo sessions on kusdt:kaspa.
       demo: !kusdtSelected,
+      orderId: orderOk ? orderId : "",
       invoiceId: invoiceOk ? invoiceId : "",
     });
   }, [ready, merchantName, railId, check, orderId, invoiceId, orderOk, invoiceOk, kusdtSelected]);

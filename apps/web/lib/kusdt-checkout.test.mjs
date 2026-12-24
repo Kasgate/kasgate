@@ -207,7 +207,7 @@ test("Round 2 HIGH-2: covenant id is read from the block or top level and any pr
   // A malformed block id is not rescued by a good top level id.
   assert.equal(kusdtPaymentDetails({ ...base, covenant_id: KUSDT_TN10_COVENANT_ID, kusdt_settlement: { covenant_id: 7 } }), null);
   const auto = kasgatePayAutoJs("kaspa:testnet-10");
-  assert.ok(auto.includes("var rawCov = block.covenant_id !== undefined && block.covenant_id !== null ? block.covenant_id : sess.covenant_id;"));
+  assert.ok(auto.includes("var covList = [block.covenant_id, sess.covenant_id];"));
   assert.ok(auto.includes('(typeof rawCov !== "string" || rawCov.trim().toLowerCase() !== KUSDT_COVENANT_ID)) return null;'));
   assert.ok(!auto.includes('var cov = typeof block.covenant_id === "string" ? block.covenant_id : KUSDT_COVENANT_ID;'));
 });
@@ -296,4 +296,65 @@ test("Round 2 LOW-2: sandbox accepts well formed kasgate-receipt-v2 receipts wit
   assert.equal(isKasgateReceiptV2(null), false);
   const sandbox = src("components/kasgate-pay-sandbox.tsx");
   assert.ok(sandbox.includes("isKasgateReceiptV1(receipt) || receiptV2"));
+});
+
+// ---------------------------------------------------------------- Round 3 regression tests
+
+test("Round 3 MEDIUM-1: sandbox configure passes the order id to auto.js", () => {
+  const sandbox = src("components/kasgate-pay-sandbox.tsx");
+  const start = sandbox.indexOf("window.KasGatePay.configure({");
+  const block = sandbox.slice(start, sandbox.indexOf("});", start));
+  assert.ok(start > 0);
+  assert.ok(block.includes('orderId: orderOk ? orderId : "",'), block);
+  assert.ok(block.includes('invoiceId: invoiceOk ? invoiceId : "",'), block);
+  assert.ok(block.includes("demo: !kusdtSelected,"), block);
+});
+
+test("Round 3 LOW-1: when block and top level covenant ids are both present, both must match the pinned id", () => {
+  const base = { settlement_address: TN_ADDR, amount_usd: "5.00" };
+  const other = "50b3477e7368d0c5bfbd64483b4607350ec411377972f33e40b2d4b6d1513fd3";
+  const ok = kusdtPaymentDetails({ ...base, covenant_id: KUSDT_TN10_COVENANT_ID, kusdt_settlement: { covenant_id: KUSDT_TN10_COVENANT_ID.toUpperCase() } });
+  assert.equal(ok.covenantId, KUSDT_TN10_COVENANT_ID);
+  assert.equal(kusdtPaymentDetails({ ...base, covenant_id: other, kusdt_settlement: { covenant_id: KUSDT_TN10_COVENANT_ID } }), null);
+  assert.equal(kusdtPaymentDetails({ ...base, covenant_id: KUSDT_TN10_COVENANT_ID, kusdt_settlement: { covenant_id: other } }), null);
+  assert.equal(kusdtPaymentDetails({ ...base, covenant_id: "", kusdt_settlement: { covenant_id: KUSDT_TN10_COVENANT_ID } }), null);
+  assert.equal(kusdtPaymentDetails({ ...base, covenant_id: 5, kusdt_settlement: { covenant_id: KUSDT_TN10_COVENANT_ID } }), null);
+  assert.equal(kusdtPaymentDetails({ ...base, covenant_id: other, kusdt_settlement: { amount_units: 1000000 } }), null);
+  const auto = kasgatePayAutoJs("kaspa:testnet-10");
+  assert.ok(auto.includes("var covList = [block.covenant_id, sess.covenant_id];"));
+});
+
+test("Round 3 LOW-2: an explicit integer units field that is present but invalid fails closed", () => {
+  const base = { settlement_address: TN_ADDR, amount_usd: "5.00" };
+  for (const bad of [0, true, -5, 1.5, "", "abc", "0", "-1", "1.5", {}, []]) {
+    assert.equal(kusdtPaymentDetails({ ...base, amount_token_units: bad }), null, "amount_token_units " + JSON.stringify(bad));
+    assert.equal(kusdtPaymentDetails({ ...base, kusdt_amount_units: bad }), null, "kusdt_amount_units " + JSON.stringify(bad));
+    assert.equal(kusdtPaymentDetails({ ...base, amount_units: bad }), null, "amount_units " + JSON.stringify(bad));
+    assert.equal(kusdtPaymentDetails({ ...base, kusdt_settlement: { amount_units: bad } }), null, "block amount_units " + JSON.stringify(bad));
+  }
+  // An invalid explicit field is not rescued by another valid units field.
+  assert.equal(kusdtPaymentDetails({ ...base, amount_token_units: 0, kusdt_settlement: { amount_units: 1999550 } }), null);
+  // Absent or null explicit fields still fall back to amount_usd.
+  assert.equal(kusdtPaymentDetails({ ...base, amount_token_units: null }).amount, "5.000000");
+  assert.equal(kusdtPaymentDetails({ ...base }).amount, "5.000000");
+  assert.equal(kusdtPaymentDetails({ ...base, amount_token_units: 1999550 }).amount, "1.999550");
+  const auto = kasgatePayAutoJs("kaspa:testnet-10");
+  assert.ok(auto.includes("var explicitUnits = [block.amount_units, sess.amount_token_units, sess.kusdt_amount_units, sess.amount_units];"));
+});
+
+test("Round 3 NIT-1: receipt v2 kusdt_settlement must be on kaspa:testnet-10 with a non negative integer output_index", () => {
+  const ks = { covenant_id: KUSDT_TN10_COVENANT_ID, amount_units: 1999550, decimals: 6, output_index: 0, txid: TXID, network: "kaspa:testnet-10" };
+  const v2 = {
+    scheme: "kasgate-receipt-v2", endpoint_slug: "pay/demo-store", key_id: "11".repeat(32), request_sha256: "22".repeat(32),
+    response_sha256: "33".repeat(32), response_status: 200, settled_at: "2026-12-24T05:00:00Z", txid: TXID,
+    gateway_signature: "44".repeat(64), network: "kaspa:testnet-10", kusdt_settlement: ks,
+  };
+  assert.equal(isKasgateReceiptV2(v2), true);
+  assert.equal(isKasgateReceiptV2({ ...v2, kusdt_settlement: { ...ks, output_index: 3 } }), true);
+  for (const bad of [undefined, null, "kaspa:mainnet", "testnet-10", ""]) {
+    assert.equal(isKasgateReceiptV2({ ...v2, kusdt_settlement: { ...ks, network: bad } }), false, "network " + String(bad));
+  }
+  for (const bad of [undefined, null, -1, 1.5, "0", NaN, Infinity]) {
+    assert.equal(isKasgateReceiptV2({ ...v2, kusdt_settlement: { ...ks, output_index: bad } }), false, "output_index " + String(bad));
+  }
 });
