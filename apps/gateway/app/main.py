@@ -29,6 +29,7 @@ from app.covenants_router import router as covenants_router
 from app.db import engine as db_engine
 from app.debit_sweeper import DebitSweeper
 from app.deps import get_sessionmaker
+from app.directory_playground import router as directory_playground_router
 from app.disputes import router as disputes_router
 from app.failed_delivery import router as failed_delivery_router
 from app.failed_delivery import sweep_pass as failed_delivery_sweep_pass
@@ -270,6 +271,7 @@ def create_app() -> FastAPI:
     app.include_router(webhooks_router)
     app.include_router(l1_webhooks_router)
     app.include_router(agent_budgets_router)
+    app.include_router(directory_playground_router)
     app.include_router(kaspa_l1_feeds_router)
     app.include_router(proxy_router)
     app.include_router(receipts_router)

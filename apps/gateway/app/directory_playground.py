@@ -1,0 +1,481 @@
+"""Public 1-click "Run Free Trial" playground for directory endpoints.
+
+`POST /v1/directory/{slug}/playground-trial` lets a visitor on /directory see one real, read-only GET answer from an
+active, publicly listed endpoint that offers free trial calls, without paying and without a terminal. Nothing is
+charged, no trial credit is consumed and nothing is settled.
+
+Abuse and safety rules:
+* Redis fixed-window limits per client IP and per (client IP, slug), failing closed like every other limiter.
+* The endpoint must be active, publicly listed, owned by an active merchant, offer `free_trial_calls > 0` and allow
+  GET. A circuit-broken endpoint answers 503 exactly like `/p/{slug}`.
+* The upstream call reuses the proxy's own boundary: the self-feed rewrite (only the gateway's configured origin plus a
+  clean `/internal/feeds/...` path goes to the loopback feed client), the N6 own-target refusal, and the SSRF-guarded
+  upstream client. Redirects are never followed, the whole call is bounded by a short timeout, and the response body is
+  read as a stream and cut at 64 KiB on the wire.
+* Responses never carry upstream response headers, the stored upstream auth headers, the upstream URL or exception text.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import ipaddress
+import json
+import logging
+import re
+import time
+import uuid
+from collections.abc import AsyncIterator, Mapping
+from dataclasses import dataclass
+from typing import Annotated, Any, Final
+from urllib.parse import urlencode
+
+import httpx
+from fastapi import APIRouter, Depends, Request
+from fastapi.responses import JSONResponse
+from redis.asyncio import Redis
+from redis.exceptions import RedisError
+from sqlalchemy import select
+
+from app.api_routes import DbSession
+from app.config import Settings, get_settings
+from app.deps import get_http_client, get_redis
+from app.models import Endpoint, Merchant
+from app.pricing_abuse import circuit_broken_response, is_endpoint_circuit_broken
+from app.proxy import RequestRejectedError, build_upstream_url
+from app.schemas import SLUG_RE
+from app.security import (
+    RATE_LIMIT_KEY_PREFIX,
+    SelfFeedRejectedError,
+    UpstreamTargetForbiddenError,
+    allow_own_ip,
+    build_self_feed_client,
+    check_upstream_target,
+    client_ip,
+    decrypt_headers,
+    is_self_feed_request_url,
+    is_upstream_admin,
+    resolves_to_own_ip,
+    self_feed_target,
+)
+
+logger = logging.getLogger("kasgate.playground")
+
+router = APIRouter(prefix="/v1", tags=["public"])
+
+_SLUG_RE: Final = re.compile(SLUG_RE)
+NO_STORE: Final = {"Cache-Control": "no-store"}
+
+MAX_REQUEST_BODY_BYTES: Final = 8 * 1024
+MAX_QUERY_KEYS: Final = 10
+MAX_QUERY_KEY_LENGTH: Final = 64
+MAX_QUERY_VALUE_LENGTH: Final = 200
+WIRE_BODY_CAP_BYTES: Final = 64 * 1024
+PREVIEW_CAP_BYTES: Final = 16 * 1024
+
+RL_PLAYGROUND_IP_PREFIX: Final = "playground_trial_ip"
+RL_PLAYGROUND_IP_SLUG_PREFIX: Final = "playground_trial_ip_slug"
+
+# Demo query parameters for built-in feeds that need an argument, used only when the caller sends no query at all.
+# Only applied when the endpoint's stored upstream is the gateway's own /internal/feeds/<slug> (a merchant endpoint
+# that happens to use the same slug never gets demo parameters).
+_KASPA_DEMO_ADDRESS_TESTNET: Final = "kaspatest:qzxwgn9qu5mxn379rkp54zs729hrsr5v6045eu8hpze0x8r8caq57w49l62en"
+_KASPA_DEMO_ADDRESS_MAINNET: Final = "kaspa:qz0s7v8x9y2m3n4p5q6r7s8t9u0v1w2x3y4z5a6b7c8d9e0f1g2h3j4k5l"
+_DEMO_TX_ID: Final = "1b5f2c0f1d2e7585cb50569124c33657c34784b396bdce555453b1e6b004d3ff"
+
+
+def demo_query_for(slug: str, settings: Settings) -> dict[str, str]:
+    testnet = settings.kaspa_network != "kaspa:mainnet"
+    address = _KASPA_DEMO_ADDRESS_TESTNET if testnet else _KASPA_DEMO_ADDRESS_MAINNET
+    defaults: dict[str, dict[str, str]] = {
+        "weather": {"city": "Hanoi"},
+        "dns-whois": {"domain": "example.com"},
+        "domain-security": {"domain": "kasgate.app"},
+        "url-to-markdown": {"url": "https://example.com"},
+        "url-screenshot": {"url": "https://example.com"},
+        "pdf-to-markdown": {"url": "https://example.com/sample.pdf"},
+        "rss-to-json": {"url": "https://example.com/feed.xml"},
+        "web-metadata": {"url": "https://example.com"},
+        "kaspa-address": {"address": address},
+        "kaspa-utxos": {"address": address, "limit": "100"},
+        "kaspa-tx": {"txid": _DEMO_TX_ID},
+        "kaspa-tx-decode": {"tx_id": _DEMO_TX_ID},
+        "kcc20-decode": {"tx_id": _DEMO_TX_ID},
+    }
+    return dict(defaults.get(slug, {}))
+
+
+def _json(status_code: int, content: Any, headers: Mapping[str, str] | None = None) -> JSONResponse:
+    merged = dict(NO_STORE)
+    if headers:
+        merged.update(headers)
+    return JSONResponse(status_code=status_code, content=content, headers=merged)
+
+
+def _error(status_code: int, code: str, detail: str, headers: Mapping[str, str] | None = None) -> JSONResponse:
+    return _json(status_code, {"detail": detail, "code": code}, headers)
+
+
+def _has_control_chars(value: str) -> bool:
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
+
+
+class QueryInvalidError(ValueError):
+    pass
+
+
+def validate_query(raw: object) -> dict[str, str]:
+    """`query`: an object of at most 10 string keys (1..64 chars) to string values (0..200 chars), no control chars."""
+    if not isinstance(raw, dict):
+        raise QueryInvalidError("query must be an object of string keys and string values")
+    if len(raw) > MAX_QUERY_KEYS:
+        raise QueryInvalidError(f"query may have at most {MAX_QUERY_KEYS} keys")
+    cleaned: dict[str, str] = {}
+    for key, value in raw.items():
+        if not isinstance(key, str) or not isinstance(value, str):
+            raise QueryInvalidError("query keys and values must be strings")
+        if not 1 <= len(key) <= MAX_QUERY_KEY_LENGTH:
+            raise QueryInvalidError(f"query keys must be 1 to {MAX_QUERY_KEY_LENGTH} characters")
+        if len(value) > MAX_QUERY_VALUE_LENGTH:
+            raise QueryInvalidError(f"query values must be at most {MAX_QUERY_VALUE_LENGTH} characters")
+        if _has_control_chars(key) or _has_control_chars(value):
+            raise QueryInvalidError("query keys and values may not contain control characters")
+        cleaned[key] = value
+    return cleaned
+
+
+async def _read_request_query(request: Request) -> dict[str, str]:
+    """Parse the optional JSON body. Empty body, `{}` and `{"query": {}}` all mean "no query"."""
+    declared = request.headers.get("content-length")
+    if declared is not None and declared.isdigit() and int(declared) > MAX_REQUEST_BODY_BYTES:
+        raise QueryInvalidError("request body is too large")
+    chunks: list[bytes] = []
+    size = 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > MAX_REQUEST_BODY_BYTES:
+            raise QueryInvalidError("request body is too large")
+        chunks.append(chunk)
+    body = b"".join(chunks)
+    if not body.strip():
+        return {}
+    try:
+        payload = json.loads(body)
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise QueryInvalidError("request body must be a JSON object") from exc
+    if not isinstance(payload, dict):
+        raise QueryInvalidError("request body must be a JSON object")
+    if set(payload) - {"query"}:
+        raise QueryInvalidError("only the 'query' field is accepted")
+    query = payload.get("query")
+    if query is None:
+        return {}
+    return validate_query(query)
+
+
+async def _hit(redis: Redis, key: str, limit: int, window: int) -> int | None:
+    """Count one hit; return Retry-After seconds when over the limit, else None. Raises 503 when Redis is down and
+    the limiter fails closed."""
+    from fastapi import HTTPException, status
+
+    try:
+        async with redis.pipeline(transaction=True) as pipe:
+            pipe.incr(key)
+            pipe.expire(key, window, nx=True)
+            pipe.ttl(key)
+            count, _, ttl = await pipe.execute()
+    except RedisError as exc:
+        if get_settings().rate_limit_fail_closed:
+            logger.error("playground rate limiter unavailable; rejecting request", exc_info=True)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="service temporarily unavailable",
+                headers={"Retry-After": "5", **NO_STORE},
+            ) from exc
+        logger.warning("playground rate limiter unavailable; allowing request", exc_info=True)
+        return None
+    if int(count) > limit:
+        return int(ttl) if int(ttl) > 0 else window
+    return None
+
+
+async def enforce_playground_limits(redis: Redis, ip: str, slug: str) -> JSONResponse | None:
+    settings = get_settings()
+    if not settings.rate_limit_enabled:
+        return None
+    window = settings.playground_trial_window_seconds
+    checks = (
+        (
+            f"{RATE_LIMIT_KEY_PREFIX}{RL_PLAYGROUND_IP_PREFIX}:ip:{ip}",
+            settings.playground_trial_per_ip_per_window,
+        ),
+        (
+            f"{RATE_LIMIT_KEY_PREFIX}{RL_PLAYGROUND_IP_SLUG_PREFIX}:ip:{ip}:slug:{slug}",
+            settings.playground_trial_per_ip_slug_per_window,
+        ),
+    )
+    for key, limit in checks:
+        retry_after = await _hit(redis, key, limit, window)
+        if retry_after is not None:
+            return _error(
+                429,
+                "rate_limited",
+                "Too many playground requests; retry later.",
+                {"Retry-After": str(retry_after)},
+            )
+    return None
+
+
+def _literal_private_host(host: str) -> bool:
+    """Defence in depth in front of the guarded transport: refuse literal non-public IPs and localhost names."""
+    lowered = host.strip("[]").lower()
+    if lowered == "localhost" or lowered.endswith(".localhost"):
+        return True
+    try:
+        ip = ipaddress.ip_address(lowered.split("%", 1)[0])
+    except ValueError:
+        return False
+    from app.security import is_forbidden_ip
+
+    return is_forbidden_ip(ip)
+
+
+@dataclass
+class _Fetched:
+    status_code: int
+    content_type: str
+    body: bytes
+    wire_truncated: bool
+
+
+class _UpstreamTimeout(Exception):
+    pass
+
+
+class _UpstreamFailure(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class _Target:
+    slug: str
+    upstream_url: str
+    merchant_id: uuid.UUID
+    upstream_headers_encrypted: bytes | None
+
+
+def _is_own_feed(upstream_url: str, settings: Settings) -> bool:
+    try:
+        built = build_upstream_url(upstream_url, "", "")
+        return (
+            self_feed_target(
+                upstream_url, built, public_base_url=settings.public_base_url, port=settings.self_feed_port
+            )
+            is not None
+        )
+    except (SelfFeedRejectedError, httpx.InvalidURL, RequestRejectedError):
+        return False
+
+
+async def _fetch(client: httpx.AsyncClient, endpoint: _Target, query: Mapping[str, str]) -> _Fetched:
+    settings = get_settings()
+    encoded = urlencode(list(query.items()))
+    try:
+        url = build_upstream_url(endpoint.upstream_url, "", encoded)
+    except (RequestRejectedError, httpx.InvalidURL) as exc:
+        raise _UpstreamFailure("bad upstream url") from exc
+    try:
+        own_feed = self_feed_target(
+            endpoint.upstream_url, url, public_base_url=settings.public_base_url, port=settings.self_feed_port
+        )
+    except SelfFeedRejectedError as exc:
+        raise _UpstreamFailure("unclean self-feed url") from exc
+    own_ip_allowed = False
+    if own_feed is None:
+        # Same N6 check as proxy._refuse_own_target, applied to the stored endpoint target.
+        try:
+            check_upstream_target(str(url.copy_with(query=None)), endpoint.merchant_id, settings)
+        except UpstreamTargetForbiddenError as exc:
+            raise _UpstreamFailure("own target refused") from exc
+        if not is_upstream_admin(endpoint.merchant_id, settings) and await resolves_to_own_ip(
+            url.host, url.port or (443 if url.scheme == "https" else 80), settings
+        ):
+            raise _UpstreamFailure("own target refused")
+        if not is_upstream_admin(endpoint.merchant_id, settings) and _literal_private_host(url.host):
+            raise _UpstreamFailure("private upstream host refused")
+        own_ip_allowed = is_upstream_admin(endpoint.merchant_id, settings)
+    else:
+        url = own_feed
+    try:
+        merchant_headers = decrypt_headers(endpoint.upstream_headers_encrypted)
+    except ValueError as exc:
+        raise _UpstreamFailure("upstream credentials unavailable") from exc
+    headers = {k: v for k, v in merchant_headers.items() if k.lower() not in {"host", "content-length"}}
+    headers["accept-encoding"] = "identity"
+
+    timeout = min(settings.playground_trial_timeout_seconds, 10.0)
+
+    async def run(active: httpx.AsyncClient) -> _Fetched:
+        request = active.build_request("GET", url, headers=headers)
+        response = await active.send(request, stream=True, follow_redirects=False)
+        try:
+            # Never read or inflate a compressed body: only unencoded (or explicitly identity) responses are read,
+            # as raw wire bytes, under the hard cap.
+            encoding = response.headers.get("content-encoding", "").strip().lower()
+            if encoding not in ("", "identity"):
+                raise _UpstreamFailure("compressed upstream response refused")
+            chunks: list[bytes] = []
+            size = 0
+            truncated = False
+            # Test transports hand back an already buffered response; its stored content is the raw wire body
+            # (never decoded, because nothing read it). Streamed responses are read raw, never decompressed.
+            buffered = getattr(response, "_content", None)
+            raw_chunks: AsyncIterator[bytes]
+            raw_chunks = _one_chunk(buffered) if isinstance(buffered, bytes) else response.aiter_raw()
+            async for chunk in raw_chunks:
+                remaining = WIRE_BODY_CAP_BYTES - size
+                if len(chunk) > remaining:
+                    chunks.append(chunk[:remaining])
+                    truncated = True
+                    break
+                chunks.append(chunk)
+                size += len(chunk)
+            content_type = response.headers.get("content-type", "")
+            return _Fetched(response.status_code, content_type, b"".join(chunks), truncated)
+        finally:
+            await response.aclose()
+
+    try:
+        async with asyncio.timeout(timeout):
+            if own_feed is None:
+                with allow_own_ip(own_ip_allowed):
+                    return await run(client)
+            if not is_self_feed_request_url(url, settings.self_feed_port):
+                raise _UpstreamFailure("not a self-feed url")
+            async with build_self_feed_client(settings.self_feed_port, timeout) as feed_client:
+                return await run(feed_client)
+    except (TimeoutError, httpx.TimeoutException) as exc:
+        raise _UpstreamTimeout() from exc
+    except (httpx.HTTPError, httpx.InvalidURL) as exc:
+        raise _UpstreamFailure(type(exc).__name__) from exc
+
+
+async def _one_chunk(data: bytes) -> AsyncIterator[bytes]:
+    yield data
+
+
+def _preview(body: bytes) -> tuple[str, bool]:
+    cut = body[:PREVIEW_CAP_BYTES]
+    truncated = len(body) > PREVIEW_CAP_BYTES
+    return cut.decode("utf-8", errors="ignore" if truncated else "replace"), truncated
+
+
+def _is_json(content_type: str) -> bool:
+    media = content_type.split(";", 1)[0].strip().lower()
+    return media == "application/json" or media.endswith("+json")
+
+
+def render_body(fetched: _Fetched) -> tuple[Any, bool]:
+    if fetched.wire_truncated or len(fetched.body) > PREVIEW_CAP_BYTES:
+        text, _ = _preview(fetched.body)
+        return text, True
+    if _is_json(fetched.content_type) or not fetched.content_type:
+        try:
+            return json.loads(fetched.body), False
+        except (ValueError, UnicodeDecodeError):
+            pass
+    text, truncated = _preview(fetched.body)
+    return text, truncated
+
+
+@router.post("/directory/{slug}/playground-trial", include_in_schema=False)
+async def playground_trial(
+    slug: str,
+    request: Request,
+    session: DbSession,
+    redis: Annotated[Redis, Depends(get_redis)],
+    client: Annotated[httpx.AsyncClient, Depends(get_http_client)],
+) -> JSONResponse:
+    if not _SLUG_RE.fullmatch(slug):
+        return _error(400, "invalid_slug", "Invalid endpoint slug.")
+    try:
+        query = await _read_request_query(request)
+    except QueryInvalidError as exc:
+        return _error(422, "invalid_query", str(exc))
+
+    limited = await enforce_playground_limits(redis, client_ip(request), slug)
+    if limited is not None:
+        return limited
+
+    row = (
+        await session.execute(
+            select(Endpoint)
+            .join(Merchant, Merchant.id == Endpoint.merchant_id)
+            .where(
+                Endpoint.slug == slug,
+                Endpoint.is_active.is_(True),
+                Endpoint.is_public_listed.is_(True),
+                Endpoint.free_trial_calls > 0,
+                Merchant.is_active.is_(True),
+            )
+        )
+    ).scalar_one_or_none()
+    if row is None or "GET" not in row.allowed_methods:
+        return _error(404, "endpoint_not_found", "No public trial endpoint with this slug.")
+    endpoint = row
+    if is_endpoint_circuit_broken(endpoint):
+        broken = circuit_broken_response(endpoint)
+        broken.headers["Cache-Control"] = "no-store"
+        return broken
+
+    settings = get_settings()
+    if not query and _is_own_feed(endpoint.upstream_url, settings):
+        query = demo_query_for(slug, settings)
+
+    # Copy what the outbound call needs, then release the DB connection (rollback expires ORM rows).
+    target = _Target(
+        slug=endpoint.slug,
+        upstream_url=endpoint.upstream_url,
+        merchant_id=endpoint.merchant_id,
+        upstream_headers_encrypted=endpoint.upstream_headers_encrypted,
+    )
+    await session.rollback()
+
+    started = time.monotonic()
+
+    def elapsed_ms() -> int:
+        return max(0, int((time.monotonic() - started) * 1000))
+
+    try:
+        fetched = await _fetch(client, target, query)
+    except _UpstreamTimeout:
+        return _json(
+            504,
+            {"detail": "Upstream request timed out.", "code": "upstream_timeout", "latency_ms": elapsed_ms()},
+        )
+    except _UpstreamFailure as exc:
+        logger.warning("playground upstream failed for %s: %s", slug, exc)
+        return _json(
+            502,
+            {"detail": "Upstream request failed.", "code": "upstream_error", "latency_ms": elapsed_ms()},
+        )
+    latency = elapsed_ms()
+    if fetched.status_code >= 500:
+        logger.warning("playground upstream for %s answered HTTP %s", slug, fetched.status_code)
+        return _json(
+            502,
+            {"detail": "Upstream request failed.", "code": "upstream_error", "latency_ms": latency},
+        )
+    body, truncated = render_body(fetched)
+    media = fetched.content_type.split(";", 1)[0].strip().lower()[:100]
+    return _json(
+        200,
+        {
+            "slug": slug,
+            "upstream_status": fetched.status_code,
+            "latency_ms": latency,
+            "content_type": media,
+            "body": body,
+            "truncated": truncated,
+            "trial_mode": "playground",
+        },
+    )
