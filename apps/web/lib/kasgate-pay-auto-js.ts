@@ -71,7 +71,14 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
   // Rail ids are matched case- and whitespace-insensitively (" USDT:BNB " is usdt:bnb), so a coming-soon rail is never missed.
   function railNorm(id) { return typeof id === "string" ? id.trim().toLowerCase() : id; }
   function isComingSoonSettlement(id) { return typeof id === "string" && COMING_SOON_SETTLEMENTS.indexOf(railNorm(id)) >= 0; }
-  // kUSDT on Kaspa L1: disabled experimental tile; an embed naming it is refused as coming soon, never swapped.
+  // kUSDT on Kaspa L1 (direct KCC-20): enabled and experimental on Kaspa testnet-10 only; disabled and "Coming soon
+  // on Mainnet" on kaspa:mainnet, where an embed naming it is refused, never swapped.
+  var KUSDT_ENABLED = !IS_MAINNET && NETWORK === "kaspa:testnet-10";
+  var KUSDT_STATUS = KUSDT_ENABLED ? "Testnet 10 experimental" : "Coming soon on Mainnet";
+  var KUSDT_SUB = KUSDT_ENABLED
+    ? "Direct Kaspa L1 settlement in kUSDT through a KCC-20 covenant, with 6 decimals and no cross chain swap. Experimental on Testnet 10."
+    : "Direct kUSDT settlement on Kaspa L1 is experimental on Testnet 10. Mainnet stays gated until an independent audit and liquidity.";
+  var KUSDT_COVENANT_ID = "a1d9fd1347128011ad0036b077949d63274d5d3b8ac8351776c30c945ef2c2fb";
   var KUSDT_IDS = ["kusdt:kaspa", "kaspa:kusdt", "kusdt"];
   function isKusdtSettlement(id) { return typeof id === "string" && KUSDT_IDS.indexOf(railNorm(id)) >= 0; }
   var SWAP_STATUSES = ["created", "waiting", "confirming", "exchanging", "sending", "finished", "failed", "refunded", "expired"];
@@ -643,7 +650,7 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
     legalBase: resolveLegalBase(),
     merchant: clip(attr("data-merchant") || (document.title || "Merchant"), 80) || "Merchant",
     settlement: isOfferedRail(railNorm(attr("data-settlement"))) ? railNorm(attr("data-settlement")) : isKusdtSettlement(attr("data-settlement")) ? "kusdt:kaspa" : "usdc:base",
-    settlementComingSoon: isComingSoonSettlement(attr("data-settlement")) || isKusdtSettlement(attr("data-settlement")),
+    settlementComingSoon: isComingSoonSettlement(attr("data-settlement")) || (!KUSDT_ENABLED && isKusdtSettlement(attr("data-settlement"))),
     address: (attr("data-address") || "").trim(),
     merchantId: "",
     demo: attr("data-demo") === "true",
@@ -927,6 +934,13 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
     var got = parsePrice(typeof s.amount_usd === "number" ? String(s.amount_usd) : s.amount_usd);
     var want = parsePrice(expected.amount);
     if (!got || !want || Math.abs(got.cents - want.cents) > 0.5) return false;
+    if (expected.settlement === "kusdt:kaspa" && KUSDT_ENABLED) {
+      if (s.settlement_asset !== undefined || s.settlement_chain !== undefined) {
+        var kusdtPair = String(s.settlement_asset).trim().toLowerCase() + ":" + String(s.settlement_chain).trim().toLowerCase();
+        if (kusdtPair !== "kusdt:kaspa" && kusdtPair !== "kaspa:kusdt") return false;
+      }
+      return sameAddress("kaspatest", s.settlement_address, String(expected.address || "").trim());
+    }
     if (!isRail(expected.settlement)) return false;
     if (s.settlement_asset !== undefined || s.settlement_chain !== undefined) {
       if (String(s.settlement_asset).toLowerCase() + ":" + String(s.settlement_chain) !== expected.settlement) return false;
@@ -1203,7 +1217,8 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
     if (!price) throw new Error("KasGate Pay: invalid USD amount");
     var requestedRail = railNorm(opts.settlement);
     var railId = isOfferedRail(requestedRail) ? requestedRail : isKusdtSettlement(requestedRail) ? "kusdt:kaspa" : config.settlement;
-    var railComingSoon = isComingSoonSettlement(railId) || railId === "kusdt:kaspa";
+    var railComingSoon = isComingSoonSettlement(railId) || (railId === "kusdt:kaspa" && !KUSDT_ENABLED);
+    var kusdtCheckout = railId === "kusdt:kaspa" && KUSDT_ENABLED;
     var address = typeof opts.address === "string" && opts.address.trim() ? opts.address.trim() : config.address;
     var merchant = clip(typeof opts.merchant === "string" && opts.merchant ? opts.merchant : config.merchant, 80) || "Merchant";
     var merchantId = typeof opts.merchantId === "string" && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(opts.merchantId) ? opts.merchantId
@@ -1419,7 +1434,17 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
       } catch (e) { /* no QR; the link and copy button still work */ }
     }
     function drawQr(text) { drawQrInto(qrBox, text); }
+    function sessionNamesKusdt(s) {
+      if (!s || typeof s !== "object") return false;
+      var names = [s.rail, s.settlement_rail, s.settlement_asset, s.settlement];
+      for (var i = 0; i < names.length; i++) if (isKusdtSettlement(names[i])) return true;
+      if (typeof s.settlement_asset === "string" && typeof s.settlement_chain === "string" && isKusdtSettlement(s.settlement_asset.trim() + ":" + s.settlement_chain.trim())) return true;
+      if (s.kusdt_settlement && typeof s.kusdt_settlement === "object") return true;
+      return !!(s.stablecoin_settlement && typeof s.stablecoin_settlement === "object" && isKusdtSettlement(s.stablecoin_settlement.rail));
+    }
     function renderWallet(s) {
+      // A kUSDT session never shows a KAS QR code: on Testnet 10 the kUSDT card handles it, elsewhere no QR is drawn.
+      if (kusdtCheckout || sessionNamesKusdt(s)) { walletCard.setAttribute("hidden", "hidden"); return; }
       var amt = sompiOf(s.quoted_sompi);
       if (amt === null || amt <= BigInt(0) || !kasTestAddr(s.deposit_address) || s.status !== "pending") { walletCard.setAttribute("hidden", "hidden"); return; }
       st.payUri = paymentUri(s.deposit_address, amt);
@@ -1483,7 +1508,7 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
       });
     }
 
-    var addressOk = validateAddress(railId, address);
+    var addressOk = railId === "kusdt:kaspa" ? (KUSDT_ENABLED && validateAddress("kas:kaspa", address)) : validateAddress(railId, address);
 
     // ---- Wave 4C rail selector + non-custodial stablecoin checkout UI ----
     var sc = { kasSeen: false, rail: "direct:kas", cfg: null, cfgState: "idle", quote: null, settlement: null, sim: false, busy: false, poll: null, tick: null, caps: BETA_DEFAULT, feeBps: FEE_BPS_DEFAULT, feeMin: FEE_MIN_DEFAULT, o1Kas: "" };
@@ -1517,9 +1542,12 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
       })(COMING_SOON_RAILS[ci]);
     }
     (function () {
-      var k = h("button", { type: "button", role: "radio", "aria-checked": "false", "aria-disabled": "true", disabled: "disabled", "data-kasgate-rail": "kusdt:kaspa", "data-kasgate-rail-status": "coming_soon", title: "kUSDT on Kaspa L1 \u00b7 Coming soon (experimental). Bridged USDT on Kaspa via Trestly. Under evaluation and not yet selectable." }, [
-        h("span", { className: "segt", text: "kUSDT on Kaspa L1 \u00b7 Coming soon (experimental)" }),
-        h("span", { className: "segs", text: "Bridged USDT on Kaspa via Trestly. Under evaluation and not yet selectable." })
+      var kAttrs = KUSDT_ENABLED
+        ? { type: "button", role: "radio", "aria-checked": "false", "data-kasgate-rail": "kusdt:kaspa", "data-kasgate-rail-status": "experimental", title: "kUSDT on Kaspa L1 \u00b7 " + KUSDT_STATUS + ". " + KUSDT_SUB, onclick: function () { selectKusdt(); } }
+        : { type: "button", role: "radio", "aria-checked": "false", "aria-disabled": "true", disabled: "disabled", "data-kasgate-rail": "kusdt:kaspa", "data-kasgate-rail-status": "coming_soon", title: "kUSDT on Kaspa L1 \u00b7 " + KUSDT_STATUS + ". " + KUSDT_SUB };
+      var k = h("button", kAttrs, [
+        h("span", { className: "segt", text: "kUSDT on Kaspa L1 \u00b7 " + KUSDT_STATUS }),
+        h("span", { className: "segs", text: KUSDT_SUB })
       ]);
       k.style.gridColumn = "1 / -1";
       railBtns["kusdt:kaspa"] = k;
@@ -1898,6 +1926,7 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
       if (!alive() || !checkSession(s, { amount: price.amount, settlement: railId, address: address, orderId: orderId, invoiceId: invoiceId, sessionId: st.session ? st.session.session_id : "" })) return;
       st.session = s;
       showQuote(s, st.mode === "demo" ? "demo quote" : "live quote");
+      if (kusdtCheckout) { renderKusdt(s); if (kusdtView !== "other") setKusdtView("kusdt"); }
       if (s.status === "settled") { tick(); if (st.sc && st.sc.settlement) { stopPolling(); return; } animateSettled(s); }
       else { startTick(); checkExpiry(s); }
     }
@@ -2013,6 +2042,189 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
       setStatus(message, "err");
     }
 
+    // ---- direct kUSDT (KCC-20) on Kaspa testnet-10: no kaspa: QR code, kUSDT Wallet when injected, manual txid fallback ----
+    var kusdtView = "kas";
+    var kuAddr = h("div", { className: "mono", style: "margin-top:4px;overflow-wrap:anywhere", "data-kasgate-kusdt-address": "", text: address });
+    var kuAmount = h("div", { className: "mono", style: "margin-top:4px", "data-kasgate-kusdt-amount": "", text: price.amount });
+    var kuCovenant = h("div", { className: "mono", style: "margin-top:4px;overflow-wrap:anywhere", "data-kasgate-kusdt-covenant": "", text: KUSDT_COVENANT_ID });
+    function kuCopy(value, label) { return h("button", { className: "link", type: "button", text: "Copy", "aria-label": label, onclick: function (ev) { copyText(typeof value === "function" ? value() : value, ev.currentTarget || ev.target); } }); }
+    function kusdtProvider() { var p = window.kusdt; return p && typeof p === "object" && (typeof p.request === "function" || typeof p.kusdt_send === "function") ? p : null; }
+    function kusdtUnits(decimal) {
+      var m = /^(\d+)(?:\.(\d{1,6}))?$/.exec(String(decimal));
+      if (!m) return null;
+      return BigInt(m[1]) * BigInt(1000000) + BigInt((m[2] || "").padEnd(6, "0"));
+    }
+    function kusdtDecimal(units) { var w = units / BigInt(1000000), f = (units % BigInt(1000000)).toString(); while (f.length < 6) f = "0" + f; return w.toString() + "." + f; }
+    function kusdtDetails(s) {
+      var block = s && s.kusdt_settlement && typeof s.kusdt_settlement === "object" ? s.kusdt_settlement : {};
+      var addr = [block.merchant_address, block.address, s && s.settlement_address, s && s.deposit_address, address].filter(function (v) { return typeof v === "string" && validateAddress("kas:kaspa", v.trim()); })[0] || "";
+      var sess = s && typeof s === "object" ? s : {};
+      var decimalsList = [block.token_decimals, sess.token_decimals, block.decimals];
+      for (var di = 0; di < decimalsList.length; di++) {
+        if (decimalsList[di] !== undefined && decimalsList[di] !== null && decimalsList[di] !== 6) return null;
+      }
+      function unitsOf(v) {
+        if (typeof v === "number" && isFinite(v) && Math.floor(v) === v && v > 0 && v <= Number.MAX_SAFE_INTEGER) return BigInt(v);
+        if (typeof v === "string" && /^[1-9]\d{0,18}$/.test(v)) return BigInt(v);
+        return null;
+      }
+      var explicitUnits = [block.amount_units, sess.amount_token_units, sess.kusdt_amount_units, sess.amount_units];
+      for (var ui = 0; ui < explicitUnits.length; ui++) {
+        if (explicitUnits[ui] !== undefined && explicitUnits[ui] !== null && unitsOf(explicitUnits[ui]) === null) return null;
+      }
+      var units = unitsOf(block.amount_units);
+      if (units === null) units = unitsOf(sess.amount_token_units);
+      if (units === null) units = unitsOf(sess.kusdt_amount_units);
+      if (units === null) units = unitsOf(sess.amount_units);
+      if (units === null && typeof block.amount === "string") units = kusdtUnits(block.amount);
+      if (units === null) units = kusdtUnits(price.amount);
+      var covList = [block.covenant_id, sess.covenant_id];
+      for (var ci = 0; ci < covList.length; ci++) {
+        var rawCov = covList[ci];
+        if (rawCov !== undefined && rawCov !== null && (typeof rawCov !== "string" || rawCov.trim().toLowerCase() !== KUSDT_COVENANT_ID)) return null;
+      }
+      if (!addr || units === null || units < BigInt(1) || units > BigInt("1000000000000000000")) return null;
+      return { address: addr.trim(), amount: kusdtDecimal(units), units: units.toString() };
+    }
+    var kuWalletMsg = h("div", { className: "msg note", role: "status", "aria-live": "polite", "data-kasgate-kusdt-wallet-msg": "" });
+    var kuWalletBtn = h("button", { className: "btn primary", type: "button", hidden: "hidden", "data-kasgate-kusdt-wallet": "", text: "Pay with kUSDT Wallet", onclick: function () { payWithKusdtWallet(); } });
+    var kuNote = h("div", { className: "msg note", "data-kasgate-kusdt-note": "", text: "Paying straight from a browser extension needs kUSDT Wallet on Testnet 10. With any other wallet, send the exact amount below from your wallet, then paste the transaction ID. There is no QR code for kUSDT payments." });
+    var kuTxInput = h("input", { id: "kgp-kusdt-txid", type: "text", autocomplete: "off", autocapitalize: "off", spellcheck: "false", maxlength: "80", placeholder: "64 character Testnet 10 transaction ID", "data-kasgate-kusdt-txid": "" });
+    var kuTxBtn = h("button", { className: "btn secondary", type: "button", text: "Submit transaction ID", "data-kasgate-kusdt-submit": "", onclick: function () { submitKusdtTxid(kuTxInput.value); } });
+    var kuTxMsg = h("div", { className: "msg", role: "status", "aria-live": "polite", "data-kasgate-kusdt-msg": "" });
+    function kuRow(label, valueEl, copyBtn) { return h("div", { className: "row", style: "display:block" }, [h("span", { className: "k", text: label }), valueEl, h("div", { style: "margin-top:4px" }, [copyBtn])]); }
+    var kusdtCard = h("div", { className: "card", hidden: "hidden", "data-kasgate-kusdt": "", "data-kasgate-kusdt-qr": "none" }, [
+      h("div", { className: "row" }, [h("strong", { text: "Pay with kUSDT on Kaspa L1" }), h("span", { className: "badge tn", text: "Testnet 10 experimental" })]),
+      h("div", { className: "sub", style: "margin-top:6px", text: "Direct Kaspa L1 settlement in kUSDT through a KCC-20 covenant, with 6 decimals and no cross chain swap." }),
+      kuRow("Merchant address (Testnet 10)", kuAddr, kuCopy(function () { return kuAddr.textContent; }, "Copy merchant address")),
+      kuRow("Exact amount (kUSDT, 6 decimals)", kuAmount, kuCopy(function () { return kuAmount.textContent; }, "Copy kUSDT amount")),
+      kuRow("kUSDT covenant id (Testnet 10)", kuCovenant, kuCopy(KUSDT_COVENANT_ID, "Copy covenant id")),
+      kuWalletBtn,
+      kuWalletMsg,
+      kuNote,
+      h("div", { className: "field", style: "margin-top:8px" }, [h("label", { for: "kgp-kusdt-txid", text: "Already paid? Paste your Testnet 10 transaction ID" }), kuTxInput]),
+      kuTxBtn,
+      kuTxMsg
+    ]);
+    if (railCard.parentNode) railCard.parentNode.insertBefore(kusdtCard, railCard.nextSibling);
+    function renderKusdt(s) {
+      var d = kusdtDetails(s);
+      if (!d) {
+        kuAddr.textContent = "Not available"; kuAmount.textContent = "Not available";
+        kuTxMsg.textContent = "The kUSDT payment details for this order are not available yet. Do not send any payment until the merchant address and exact amount are shown.";
+        kuTxMsg.className = "msg err";
+        kuWalletBtn.setAttribute("hidden", "hidden");
+        return;
+      }
+      kuAddr.textContent = d.address;
+      kuAmount.textContent = d.amount;
+      if (kusdtProvider()) kuWalletBtn.removeAttribute("hidden"); else kuWalletBtn.setAttribute("hidden", "hidden");
+    }
+    function setKusdtView(view) {
+      kusdtView = view;
+      var showK = view === "kusdt" && kusdtCheckout;
+      if (showK) kusdtCard.removeAttribute("hidden"); else kusdtCard.setAttribute("hidden", "hidden");
+      if (showK) { directWrap.setAttribute("hidden", "hidden"); stableWrap.setAttribute("hidden", "hidden"); }
+      else if (sc.rail === "direct:kas") { directWrap.removeAttribute("hidden"); stableWrap.setAttribute("hidden", "hidden"); }
+      if (railBtns["kusdt:kaspa"] && KUSDT_ENABLED) railBtns["kusdt:kaspa"].setAttribute("aria-checked", showK ? "true" : "false");
+      if (showK) for (var k in railBtns) if (hasOwn(railBtns, k) && k !== "kusdt:kaspa") railBtns[k].setAttribute("aria-checked", "false");
+    }
+    function selectKusdt() {
+      if (!KUSDT_ENABLED || st.receipt || st.settling) return;
+      if (!kusdtCheckout) {
+        railNote.textContent = "kUSDT on Kaspa L1 is available when this merchant set the checkout to settle in kUSDT.";
+        return;
+      }
+      setKusdtView("kusdt");
+    }
+    function kusdtWalletError(err) {
+      var code = err && typeof err === "object" ? err.code : null;
+      if (code === 4001) return "The kUSDT payment was cancelled in kUSDT Wallet. Nothing was sent.";
+      if (code === 4200) return "This wallet does not support sending kUSDT. Send the exact amount from your wallet, then paste the transaction ID.";
+      if (code === 4100) return "kUSDT Wallet is locked or has not connected this site. Unlock it and try again.";
+      if (err && err.kusdtMessage) return err.kusdtMessage;
+      return "kUSDT Wallet could not complete the payment. Try again, or send the exact amount from your wallet and paste the transaction ID.";
+    }
+    function kusdtRefuse(message) { var e = new Error(message); e.kusdtMessage = message; return e; }
+    function payWithKusdtWallet() {
+      if (!KUSDT_ENABLED || !kusdtCheckout || !st.session || st.receipt || st.settling) return;
+      var p = kusdtProvider();
+      var d = kusdtDetails(st.session);
+      if (!p || !d) return;
+      kuWalletBtn.setAttribute("disabled", "disabled");
+      kuWalletMsg.className = "msg note";
+      kuWalletMsg.textContent = "Waiting for kUSDT Wallet\u2026";
+      var chain = Promise.resolve();
+      if (typeof p.request === "function") {
+        chain = p.request({ method: "kaspa_getNetwork" }).then(function (n) {
+          if (n !== "testnet-10") throw kusdtRefuse("kUSDT Wallet is not on Kaspa Testnet 10. Switch it to Testnet 10 and try again.");
+          return p.request({ method: "kaspa_requestAccounts" });
+        }).then(function () { return p.request({ method: "kaspa_getNetwork" }); }).then(function (n) {
+          if (n !== "testnet-10") throw kusdtRefuse("kUSDT Wallet is not on Kaspa Testnet 10. Switch it to Testnet 10 and try again.");
+        });
+      }
+      if (typeof p.request !== "function") {
+        // Fallback wallets that only expose kusdt_send must still prove they are on Testnet 10 before anything is sent.
+        chain = Promise.resolve().then(function () {
+          if (typeof p.kaspa_getNetwork === "function") return p.kaspa_getNetwork();
+          if (typeof p.getNetwork === "function") return p.getNetwork();
+          throw kusdtRefuse("kUSDT Wallet did not report its network, so nothing was sent. Send the exact amount from your wallet, then paste the transaction ID.");
+        }).then(function (n) {
+          if (n !== "testnet-10") throw kusdtRefuse("kUSDT Wallet is not on Kaspa Testnet 10. Switch it to Testnet 10 and try again.");
+        });
+      }
+      chain.then(function () {
+        return typeof p.request === "function" ? p.request({ method: "kusdt_send", params: { to: d.address, amount: d.units } }) : p.kusdt_send({ to: d.address, amount: d.units });
+      }).then(function (res) {
+        if (!alive()) return;
+        var txid = typeof res === "string" ? res : res && typeof res === "object" ? res.txid : null;
+        txid = typeof txid === "string" ? txid.trim().toLowerCase() : "";
+        if (!/^[0-9a-f]{64}$/.test(txid)) throw kusdtRefuse("kUSDT Wallet did not return a transaction ID. If the payment was sent, paste the transaction ID below.");
+        kuWalletMsg.className = "msg ok";
+        kuWalletMsg.textContent = "kUSDT payment sent. Confirming on Kaspa Testnet 10 now.";
+        kuTxInput.value = txid;
+        submitKusdtTxid(txid);
+      }).catch(function (err) {
+        if (!alive()) return;
+        kuWalletMsg.className = "msg err";
+        kuWalletMsg.textContent = kusdtWalletError(err);
+      }).then(function () { if (alive()) kuWalletBtn.removeAttribute("disabled"); });
+    }
+    function submitKusdtTxid(value) {
+      if (!kusdtCheckout || !st.session || st.receipt || st.settling) return;
+      var txid = typeof value === "string" ? value.trim().toLowerCase() : "";
+      if (!/^[0-9a-f]{64}$/.test(txid)) {
+        kuTxMsg.textContent = "A transaction ID is exactly 64 hexadecimal characters (0 to 9, a to f).";
+        kuTxMsg.className = "msg err";
+        return;
+      }
+      if (st.mode !== "live") {
+        kuTxMsg.textContent = "This is a local demo, so the transaction ID was not checked on Kaspa.";
+        kuTxMsg.className = "msg note";
+        return;
+      }
+      kuTxBtn.setAttribute("disabled", "disabled");
+      kuTxMsg.textContent = "Checking the kUSDT transfer on Kaspa Testnet 10\u2026";
+      kuTxMsg.className = "msg note";
+      api("/api/pay/sessions/" + encodeURIComponent(st.session.session_id) + "/confirm", "POST", { txid: txid }).then(function (res) {
+        if (!alive()) return;
+        kuTxBtn.removeAttribute("disabled");
+        if (res.ok && checkSession(res.data, { amount: price.amount, settlement: railId, address: address, orderId: orderId, invoiceId: invoiceId, sessionId: st.session.session_id })) {
+          kuTxMsg.textContent = "Transaction ID submitted. Checking the kUSDT transfer on Kaspa Testnet 10 now.";
+          kuTxMsg.className = "msg ok";
+          applySession(res.data);
+        } else {
+          kuTxMsg.textContent = errorText(res, "Could not verify that transaction yet. Wait a moment and try again.");
+          kuTxMsg.className = "msg err";
+        }
+      }, function () {
+        if (!alive()) return;
+        kuTxBtn.removeAttribute("disabled");
+        kuTxMsg.textContent = "KasGate Pay is unreachable right now. Try again.";
+        kuTxMsg.className = "msg err";
+      });
+    }
+
     // ---- stablecoin flow (Wave 4C) ----
     function scSet(text, kind) { scMsg.textContent = text; scMsg.className = "msg " + (kind || "note"); }
     function sandboxOk() { return st.mode === "demo" || (!!st.session && st.session.demo === true); }
@@ -2022,6 +2234,7 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
       if (STABLE_RAILS[id].stable && stableUnavailable()) { renderRailAvailability(); return; }
       if (sc.settlement) { scSet("A " + STABLE_RAILS[sc.rail].label + " settlement is already open. Close and reopen the checkout to change rail.", "err"); return; }
       sc.rail = id;
+      if (kusdtCheckout) { kusdtView = "other"; kusdtCard.setAttribute("hidden", "hidden"); if (railBtns["kusdt:kaspa"]) railBtns["kusdt:kaspa"].setAttribute("aria-checked", "false"); }
       for (var k in railBtns) if (hasOwn(railBtns, k)) railBtns[k].setAttribute("aria-checked", k === id ? "true" : "false");
       if (!STABLE_RAILS[id].stable) { directWrap.removeAttribute("hidden"); stableWrap.setAttribute("hidden", "hidden"); return; }
       directWrap.setAttribute("hidden", "hidden");
@@ -2490,8 +2703,9 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
     api("/api/pay/config", "GET").then(function (cfg) {
       if (!alive()) return null;
       if (!cfg.ok || !cfg.data || cfg.data.network !== NETWORK) throw unavailable;
-      if (Array.isArray(cfg.data.supported_rails) && cfg.data.supported_rails.indexOf(railId) < 0) throw { user: true, message: rail.label + " is not enabled on this gateway." };
-      var demo = wantDemo && cfg.data.sandbox_enabled === true && price.cents >= 50 && price.cents <= 25000;
+      if (!kusdtCheckout && Array.isArray(cfg.data.supported_rails) && cfg.data.supported_rails.indexOf(railId) < 0) throw { user: true, message: rail.label + " is not enabled on this gateway." };
+      // kUSDT settles with real Testnet 10 L1 transactions only, so a kUSDT checkout never asks for a demo session.
+      var demo = !kusdtCheckout && wantDemo && cfg.data.sandbox_enabled === true && price.cents >= 50 && price.cents <= 25000;
       var body = {
         merchant_id: merchantId, item_name: item, amount_usd: price.amount, settlement_asset: asset, settlement_chain: chain,
         settlement_address: address, demo: demo
@@ -2529,7 +2743,7 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
       if (!alive() || st.mode === "live") return;
       if (err && err.user) showUnavailable(clip(err.message ? String(err.message) : "This checkout could not be created.", 200));
       // Fail closed: a local simulation only runs when the merchant explicitly opted into demo mode.
-      else if (wantDemo) startDemo("the KasGate Pay backend is not reachable from this gateway yet, so this is a local testnet simulation.");
+      else if (wantDemo && !kusdtCheckout) startDemo("the KasGate Pay backend is not reachable from this gateway yet, so this is a local testnet simulation.");
       else showUnavailable("Checkout unavailable, try again");
     });
     return { close: closeCheckout };
@@ -2543,7 +2757,7 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
     }
     if (typeof next.merchantId === "string" && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(next.merchantId)) config.merchantId = next.merchantId;
     var nextRail = railNorm(next.settlement);
-    if (isKusdtSettlement(nextRail)) { config.settlement = "kusdt:kaspa"; config.settlementComingSoon = true; }
+    if (isKusdtSettlement(nextRail)) { config.settlement = "kusdt:kaspa"; config.settlementComingSoon = !KUSDT_ENABLED; }
     else if (isOfferedRail(nextRail)) { config.settlement = nextRail; config.settlementComingSoon = isComingSoonSettlement(nextRail); }
     if (typeof next.address === "string") config.address = next.address.trim();
     if (typeof next.demo === "boolean") config.demo = next.demo;

@@ -318,12 +318,15 @@ export function StablecoinSettlementPanel({ onUnauthorized }: { onUnauthorized: 
           type="button"
           role="radio"
           aria-checked={false}
-          aria-disabled="true"
-          disabled
+          aria-disabled={KUSDT_TILE.disabled ? true : undefined}
+          disabled={KUSDT_TILE.disabled}
           data-rail={KUSDT_TILE.id}
-          data-rail-status="coming_soon"
+          data-rail-status={KUSDT_TILE.enabled ? "experimental" : "coming_soon"}
           title={KUSDT_TILE.title + ". " + KUSDT_TILE.sub}
-          className="min-w-0 cursor-not-allowed rounded-lg border border-dashed border-zinc-800 bg-zinc-950/40 px-3 py-2 text-left text-sm text-zinc-400 disabled:opacity-60 sm:col-span-2"
+          className={
+            "min-w-0 rounded-lg border px-3 py-2 text-left text-sm sm:col-span-2 " +
+            (KUSDT_TILE.disabled ? "cursor-not-allowed border-dashed border-zinc-800 bg-zinc-950/40 text-zinc-400 disabled:opacity-60" : "cursor-default border-zinc-700 bg-zinc-950/60 text-zinc-300")
+          }
         >
           <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <span className="font-medium">{KUSDT_TILE.label}</span>
@@ -332,6 +335,11 @@ export function StablecoinSettlementPanel({ onUnauthorized }: { onUnauthorized: 
           <span className="block text-xs text-zinc-500">{KUSDT_TILE.sub}</span>
         </button>
       </div>
+      {KUSDT_TILE.enabled ? (
+        <p className="mt-2 text-xs text-zinc-500" data-kusdt-note="">
+          Direct kUSDT settles straight to your own kaspatest: address on Kaspa Testnet 10, with no swap. Buyers pay it from the checkout, so it is not opened from this swap panel.
+        </p>
+      ) : null}
       <p className="mt-2 text-xs text-zinc-500" data-coming-soon-note="">
         Direct KAS, USDC on Base, USDT on Base, USDT on BNB Smart Chain, and USDT on Solana are live on mainnet.
       </p>
