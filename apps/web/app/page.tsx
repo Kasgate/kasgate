@@ -1,6 +1,7 @@
 import { Activity, ArrowRight, Bot, ChevronDown, ExternalLink, FileSpreadsheet, Gauge, Hexagon, Layers, Lock, ShieldCheck, Store, Terminal, Wallet, Zap } from "lucide-react";
 import Link from "next/link";
 import { AiAgentsDiscovery } from "@/components/ai-agents-discovery";
+import { CheckoutPreviewTrigger } from "@/components/checkout-preview-modal";
 import { CodeBlock } from "@/components/code-block";
 import { FaucetBox } from "@/components/faucet-box";
 import { HowItWorksSwitcher } from "@/components/how-it-works-switcher";
@@ -80,7 +81,7 @@ export default async function LandingPage() {
     <div>
       <JsonLd data={[organizationJsonLd(), webSiteJsonLd()]} />
       <div className="hero-glow">
-        <section className="mx-auto max-w-6xl px-4 pb-10 pt-14 text-center sm:pb-14 sm:pt-20" data-home-hero="">
+        <section className="mx-auto max-w-6xl px-4 pb-8 pt-10 text-center sm:pb-10 sm:pt-14" data-home-hero="">
           <NetworkPill />
           <h1 className="mx-auto mt-6 max-w-4xl text-4xl font-bold tracking-tight text-zinc-50 sm:text-6xl">
             <span className="hidden sm:block">Non-Custodial Payments &amp; Pay-Per-Call APIs for Kaspa</span>
@@ -108,12 +109,8 @@ export default async function LandingPage() {
           </div>
         </section>
 
-        <div className="mx-auto max-w-6xl px-4 pb-12 sm:pb-16">
-          <TrustGuarantees />
-        </div>
-
-        <section className="mx-auto max-w-6xl px-4 pb-12 sm:pb-16" aria-labelledby="choose-path-heading" data-choose-path="">
-          <div className="mb-5 text-center">
+        <section className="mx-auto max-w-6xl px-4 pb-8 sm:pb-10" aria-labelledby="choose-path-heading" data-choose-path="">
+          <div className="mb-4 text-center">
             <h2 id="choose-path-heading" className="text-sm font-medium uppercase tracking-wider text-kas-300">
               Choose your path
             </h2>
@@ -126,7 +123,7 @@ export default async function LandingPage() {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-kas-300">
                   <Store className="h-4 w-4" aria-hidden />
-                  For stores &amp; merchants
+                  For Merchants / KasGate Pay
                 </span>
                 <div className="flex items-center gap-2">
                   <KasGateMark className="h-5 w-auto" />
@@ -137,46 +134,56 @@ export default async function LandingPage() {
               </div>
               <h3 className="mt-3 text-xl font-semibold text-zinc-50">Accept payments for my store</h3>
               <p className="mt-2 flex-1 text-sm leading-relaxed text-zinc-400">
-                Get paid in KAS, USDC, or USDT with Pay Links, In-Person POS, WooCommerce, and Shopify. Funds settle directly to your wallet with zero monthly fees and no crypto expertise required.
+                {IS_TESTNET
+                  ? "Accept KAS and Testnet 10 kUSDT checkout links, in person POS, Shopify, and WooCommerce with zero middleman custody."
+                  : "Accept KAS checkout links, in person POS, Shopify, and WooCommerce with zero middleman custody."}
               </p>
-              <div className="mt-6 flex flex-wrap items-center gap-3">
+              <div className="mt-5 flex flex-wrap items-center gap-2.5">
                 <Link href="/pay" className="btn-primary min-h-[44px] px-4 py-2 text-sm">
                   Explore KasGate Pay
                   <ArrowRight className="h-4 w-4" aria-hidden />
                 </Link>
-                <Link href="/dashboard#dash-pay" className="btn-secondary min-h-[44px] px-4 py-2 text-sm">
-                  Open Store Dashboard
+                <CheckoutPreviewTrigger />
+                <Link href="/dashboard#dash-pay" className="btn-ghost min-h-[44px] px-3 py-2 text-sm text-kas-300 hover:text-kas-200">
+                  Store Dashboard
                 </Link>
               </div>
             </article>
 
             <article
               data-path-card="api"
-              className="card flex min-w-0 flex-col p-6 sm:p-7"
+              className="card flex min-w-0 flex-col border-zinc-700/80 p-6 sm:p-7"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-kas-300">
                   <Terminal className="h-4 w-4" aria-hidden />
-                  For developers &amp; AI agents
+                  For Autonomous Agents &amp; Developers
                 </span>
-                <span className="badge border-kas-800 bg-kas-900/30 font-mono text-[11px] text-kas-300">HTTP 402</span>
+                <span className="badge border-kas-800 bg-kas-900/30 font-mono text-[11px] text-kas-300">402 &amp; MCP</span>
               </div>
-              <h3 className="mt-3 text-xl font-semibold text-zinc-50">Monetize an API or AI agent</h3>
+              <h3 className="mt-3 text-xl font-semibold text-zinc-50">Monetize an API or autonomous agent</h3>
               <p className="mt-2 flex-1 text-sm leading-relaxed text-zinc-400">
-                Turn any HTTP endpoint into a pay-per-request service with standard HTTP 402 challenges, prepaid vaults, and machine-readable discovery for autonomous agents.
+                Pay per call APIs, one line MCP setup, scoped agent budgets, and free trials with direct HTTP 402 settlement.
               </p>
-              <div className="mt-6 flex flex-wrap items-center gap-3">
-                <Link href="/gatekeeper" className="btn-primary min-h-[44px] px-4 py-2 text-sm">
-                  Explore GateKeeper 402
+              <div className="mt-5 flex flex-wrap items-center gap-2.5">
+                <Link href="/directory" className="btn-primary min-h-[44px] px-4 py-2 text-sm">
+                  Browse API Directory
                   <ArrowRight className="h-4 w-4" aria-hidden />
                 </Link>
-                <Link href="/docs/gatekeeper" className="btn-secondary min-h-[44px] px-4 py-2 text-sm">
-                  Read 402 docs
+                <Link href="/docs" className="btn-secondary min-h-[44px] px-4 py-2 text-sm">
+                  Read docs
+                </Link>
+                <Link href="/docs/gatekeeper" className="btn-ghost min-h-[44px] px-3 py-2 text-sm text-kas-300 hover:text-kas-200">
+                  402 spec
                 </Link>
               </div>
             </article>
           </div>
         </section>
+
+        <div className="mx-auto max-w-6xl px-4 pb-10 sm:pb-14">
+          <TrustGuarantees />
+        </div>
 
         <section className="mx-auto max-w-6xl px-4 pb-12 sm:pb-16" aria-labelledby="products-heading" data-product-cards="">
           <h2 id="products-heading" className="sr-only">

@@ -1,6 +1,7 @@
 import { ArrowRight, BadgeCheck, Coins, CreditCard, Layers, ShieldCheck } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
+import { CheckoutPreviewTrigger } from "@/components/checkout-preview-modal";
 import { CodeBlock } from "@/components/code-block";
 import { KasGateMark } from "@/components/kasgate-mark";
 import { KasGatePaySandbox } from "@/components/kasgate-pay-sandbox";
@@ -124,6 +125,7 @@ export default function KasGatePayPage() {
             <ArrowRight className="h-4 w-4" aria-hidden />
           </a>
         )}
+        <CheckoutPreviewTrigger className="btn-secondary min-h-[44px] px-5 py-2.5" />
         <Link href="/docs/pay" className="btn-secondary px-5 py-2.5">
           60-second merchant guide
         </Link>

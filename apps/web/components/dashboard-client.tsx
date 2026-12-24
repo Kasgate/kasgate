@@ -1,28 +1,20 @@
 "use client";
 
 import {
-  ArrowRight,
-  CheckCircle2,
-  ChevronDown,
-  ChevronUp,
-  Circle,
   Code2,
-  ExternalLink,
   KeyRound,
   LogOut,
   Plus,
   RefreshCw,
   Store,
-  X,
 } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ApiError, apiFetch, errorMessage } from "@/lib/api-client";
-import { GATEWAY_PUBLIC_URL, IS_TESTNET } from "@/lib/config";
+import { GATEWAY_PUBLIC_URL } from "@/lib/config";
 import {
   CONFIRMED_PAY_ORDER_STATUSES,
   computeSalesSummary,
-  deriveOnboardingChecklist,
   sumConfirmedPayOrders,
   type ConfirmedPayOrdersTotals,
   resolveDashboardTabForHash,
@@ -43,6 +35,7 @@ import { ApiKeyReveal } from "./api-key-reveal";
 import { AutoCreditPanel } from "./auto-credit-panel";
 import { ChannelsPanel } from "./channels-panel";
 import { CopyButton } from "./copy-button";
+import { DashboardOnboardingChecklist } from "./dashboard-onboarding-checklist";
 import { EndpointsPanel } from "./endpoints-panel";
 import { KasGateMark } from "./kasgate-mark";
 import { OfframpHooksPanel } from "./offramp-hooks-panel";
@@ -62,8 +55,6 @@ import { TrialsPanel } from "./trials-panel";
 import { ErrorBanner, Spinner } from "./ui";
 import { L1WebhooksPanel } from "./l1-webhooks-panel";
 import { WebhooksPanel } from "./webhooks-panel";
-
-const ONBOARDING_DISMISS_KEY = "kasgate_dashboard_onboarding_dismissed_v1";
 
 const STORE_SECTIONS: readonly (readonly [string, string])[] = [
   ["pay", "Pay Links & POS"],
@@ -116,24 +107,10 @@ async function fetchConfirmedPayOrdersTotals(): Promise<ConfirmedPayOrdersTotals
   return totals;
 }
 
-interface PosPinSummary {
-  id?: string;
-  is_active?: boolean;
-  revoked_at?: string | null;
-}
-
 function normalizeLinksList(payload: unknown): MerchantPaymentLink[] {
   if (Array.isArray(payload)) return payload as MerchantPaymentLink[];
   if (payload && typeof payload === "object" && Array.isArray((payload as { links?: unknown }).links)) {
     return (payload as { links: MerchantPaymentLink[] }).links;
-  }
-  return [];
-}
-
-function normalizePinsList(payload: unknown): PosPinSummary[] {
-  if (Array.isArray(payload)) return payload as PosPinSummary[];
-  if (payload && typeof payload === "object" && Array.isArray((payload as { pins?: unknown }).pins)) {
-    return (payload as { pins: PosPinSummary[] }).pins;
   }
   return [];
 }
@@ -170,13 +147,10 @@ export function DashboardClient({ sellKasEnabled = false }: { sellKasEnabled?: b
   const [merchant, setMerchant] = useState<MerchantRead | null>(null);
   const [endpoints, setEndpoints] = useState<EndpointRead[]>([]);
   const [payLinks, setPayLinks] = useState<MerchantPaymentLink[]>([]);
-  const [posPins, setPosPins] = useState<PosPinSummary[]>([]);
   const [confirmedPayTotals, setConfirmedPayTotals] = useState<ConfirmedPayOrdersTotals | null>(null);
   const [analyticsSummary, setAnalyticsSummary] = useState<MerchantAnalytics | null>(null);
 
   const [activeTab, setActiveTab] = useState<DashboardTab>("store");
-  const [checklistOpen, setChecklistOpen] = useState(true);
-  const [checklistDismissed, setChecklistDismissed] = useState(false);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -187,17 +161,6 @@ export function DashboardClient({ sellKasEnabled = false }: { sellKasEnabled?: b
 
   const toLogin = useCallback(() => {
     window.location.assign("/login");
-  }, []);
-
-  // Restore onboarding dismissal preference from localStorage
-  useEffect(() => {
-    try {
-      if (window.localStorage.getItem(ONBOARDING_DISMISS_KEY) === "1") {
-        setChecklistDismissed(true);
-      }
-    } catch {
-      /* ignore storage errors */
-    }
   }, []);
 
   // Deep link ?tab=showcase, ?tab=l1-webhooks, or ?tab=agent-budgets opens the matching dashboard tab and section.
@@ -276,14 +239,12 @@ export function DashboardClient({ sellKasEnabled = false }: { sellKasEnabled?: b
       setEndpoints(list);
 
       // Load real store onboarding & sales summary data in parallel without blocking primary render
-      const [linksRes, pinsRes, ordersRes, analyticsRes] = await Promise.allSettled([
+      const [linksRes, ordersRes, analyticsRes] = await Promise.allSettled([
         apiFetch<unknown>("/api/pay/links"),
-        apiFetch<unknown>("/api/pos/pins"),
         fetchConfirmedPayOrdersTotals(),
         apiFetch<MerchantAnalytics>(`/api/analytics?from=${encodeURIComponent(range.from)}&to=${encodeURIComponent(range.to)}`),
       ]);
       if (linksRes.status === "fulfilled") setPayLinks(normalizeLinksList(linksRes.value));
-      if (pinsRes.status === "fulfilled") setPosPins(normalizePinsList(pinsRes.value));
       if (ordersRes.status === "fulfilled") setConfirmedPayTotals(ordersRes.value);
       if (analyticsRes.status === "fulfilled") setAnalyticsSummary(analyticsRes.value ?? null);
     } catch (e) {
@@ -311,33 +272,11 @@ export function DashboardClient({ sellKasEnabled = false }: { sellKasEnabled?: b
     [confirmedPayTotals, analyticsSummary],
   );
 
-  const onboarding = useMemo(
-    () =>
-      deriveOnboardingChecklist({
-        kaspaAddress: merchant?.kaspa_address,
-        payoutConfigured: isMerchantPayoutConfigured(merchant),
-        payLinks,
-        posPins,
-        confirmedPaymentCount: (confirmedPayTotals?.confirmedOrders ?? 0) + (analyticsSummary?.total_calls ?? 0),
-        isTestnet: IS_TESTNET,
-      }),
-    [merchant, payLinks, posPins, confirmedPayTotals, analyticsSummary?.total_calls],
-  );
-
   function jumpToSection(hash: string) {
     if (typeof window !== "undefined") {
       window.history.replaceState(null, "", hash);
     }
     syncHash(hash);
-  }
-
-  function dismissChecklist() {
-    setChecklistDismissed(true);
-    try {
-      window.localStorage.setItem(ONBOARDING_DISMISS_KEY, "1");
-    } catch {
-      /* ignore */
-    }
   }
 
   async function rotateKey() {
@@ -369,8 +308,6 @@ export function DashboardClient({ sellKasEnabled = false }: { sellKasEnabled?: b
       window.location.assign("/");
     }
   }
-
-  const showOnboarding = !checklistDismissed || !onboarding.allDone;
 
   return (
     <div className="mx-auto max-w-7xl space-y-6 px-4 py-8">
@@ -420,100 +357,13 @@ export function DashboardClient({ sellKasEnabled = false }: { sellKasEnabled?: b
 
       {!loading && merchant ? (
         <div className="space-y-6">
-          {showOnboarding ? (
-            <section
-              aria-labelledby="onboarding-checklist-heading"
-              data-testid="dashboard-onboarding-checklist"
-              className="card border-[#72b9a8]/35 bg-[linear-gradient(135deg,rgba(114,185,168,0.07),transparent_55%)] p-4 sm:p-5"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h2 id="onboarding-checklist-heading" className="text-base font-semibold text-zinc-100">
-                      Get started with KasGate
-                    </h2>
-                    <span className="badge border-kas-800 bg-kas-900/30 font-mono text-xs text-kas-300">
-                      {onboarding.completedCount}/{onboarding.totalCount} complete
-                    </span>
-                  </div>
-                  <p className="mt-0.5 text-xs text-zinc-400">
-                    {onboarding.allDone
-                      ? "Your store is ready for live KAS, USDC, and USDT payments."
-                      : "Complete these three steps to start accepting payments."}
-                  </p>
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    className="btn-ghost px-2.5 py-1.5 text-xs"
-                    aria-expanded={checklistOpen}
-                    onClick={() => setChecklistOpen((v) => !v)}
-                  >
-                    {checklistOpen ? <ChevronUp className="h-4 w-4" aria-hidden /> : <ChevronDown className="h-4 w-4" aria-hidden />}
-                    {checklistOpen ? "Hide" : "Show"}
-                  </button>
-                  {onboarding.allDone ? (
-                    <button
-                      type="button"
-                      className="btn-ghost px-2.5 py-1.5 text-xs text-zinc-400 hover:text-zinc-200"
-                      onClick={dismissChecklist}
-                      aria-label="Dismiss checklist"
-                    >
-                      <X className="h-4 w-4" aria-hidden />
-                      Dismiss
-                    </button>
-                  ) : null}
-                </div>
-              </div>
-
-              {checklistOpen ? (
-                <ol className="mt-4 grid gap-3 md:grid-cols-3">
-                  {onboarding.steps.map((step) => (
-                    <li
-                      key={step.id}
-                      data-onboarding-step={step.id}
-                      data-onboarding-done={step.done ? "true" : "false"}
-                      className="flex min-w-0 flex-col justify-between gap-3 rounded-lg border border-zinc-800 bg-zinc-950/75 p-3.5"
-                    >
-                      <div className="flex items-start gap-2.5">
-                        {step.done ? (
-                          <CheckCircle2 className="mt-0.5 h-4 w-4 flex-none text-kas-400" aria-hidden />
-                        ) : (
-                          <Circle className="mt-0.5 h-4 w-4 flex-none text-zinc-600" aria-hidden />
-                        )}
-                        <div className="min-w-0">
-                          <p className="text-sm font-medium text-zinc-100">
-                            {step.stepNumber}. {step.title}
-                          </p>
-                          <p className="mt-1 text-xs leading-relaxed text-zinc-400">{step.description}</p>
-                        </div>
-                      </div>
-                      <div>
-                        {step.targetHash ? (
-                          <button
-                            type="button"
-                            className="btn-secondary min-h-[36px] w-full justify-center px-3 py-1.5 text-xs"
-                            onClick={() => jumpToSection(step.targetHash!)}
-                          >
-                            {step.actionLabel}
-                            <ArrowRight className="h-3.5 w-3.5" aria-hidden />
-                          </button>
-                        ) : step.actionHref ? (
-                          <Link
-                            href={step.actionHref}
-                            className="btn-secondary min-h-[36px] w-full justify-center px-3 py-1.5 text-xs"
-                          >
-                            {step.actionLabel}
-                            <ExternalLink className="h-3.5 w-3.5" aria-hidden />
-                          </Link>
-                        ) : null}
-                      </div>
-                    </li>
-                  ))}
-                </ol>
-              ) : null}
-            </section>
-          ) : null}
+          <DashboardOnboardingChecklist
+            merchantId={merchant.id}
+            payoutConfigured={isMerchantPayoutConfigured(merchant)}
+            payLinksCount={payLinks.length}
+            endpointsCount={endpoints.length}
+            onJumpToSection={jumpToSection}
+          />
 
           <div
             role="tablist"

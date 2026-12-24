@@ -87,6 +87,32 @@ export default function DocsIndexPage() {
 
       <McpOneLineSetup className="mt-6" showDocsLink={false} />
 
+      <section
+        aria-labelledby="docs-conversion-tools-heading"
+        className="card mt-6 min-w-0 border-zinc-800 bg-zinc-950/60 p-5"
+        data-docs-conversion-tools=""
+      >
+        <h2 id="docs-conversion-tools-heading" className="text-base font-semibold text-zinc-100">
+          Interactive onboarding and playground tools
+        </h2>
+        <ul className="mt-3 space-y-2 text-sm text-zinc-400">
+          <li>
+            <strong className="text-zinc-200">Directory Free Trial Playground:</strong>{" "}
+            On <Link href="/directory" className="text-kas-300 hover:underline">/directory</Link>, any endpoint with free trial calls includes a one click Run Free Trial button backed by{" "}
+            <code className="font-mono text-xs text-zinc-300">POST /v1/directory/{"{slug}"}/playground-trial</code>.
+          </li>
+          <li>
+            <strong className="text-zinc-200">Interactive Checkout Preview:</strong>{" "}
+            Store owners can click Preview Live Checkout on the homepage or{" "}
+            <Link href="/pay" className="text-kas-300 hover:underline">/pay</Link> to inspect sample items, settlement rails, QR codes, and the non custodial settlement flow before signing up.
+          </li>
+          <li>
+            <strong className="text-zinc-200">Guided merchant onboarding:</strong>{" "}
+            New accounts on <Link href="/dashboard" className="text-kas-300 hover:underline">/dashboard</Link> see a three step setup checklist covering path selection, Kaspa receive address setup, and creating a first pay link or endpoint.
+          </li>
+        </ul>
+      </section>
+
       <AiAgentsDiscovery siteUrl={publicSiteUrl} gatewayUrl={publicGatewayUrl} className="mt-6" />
 
       <ul className="mt-8 space-y-3">
