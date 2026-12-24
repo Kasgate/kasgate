@@ -2,6 +2,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { keccak_256 } from "@noble/hashes/sha3.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 import { KASPA_NETWORK } from "./config";
+import { isKusdtTestnetNetwork, kusdtTileFor } from "./kusdt-checkout";
 import type { KaspaNetwork } from "./types";
 
 /**
@@ -174,16 +175,23 @@ export const OFFERED_SETTLEMENT_RAILS: readonly SettlementRail[] = SETTLEMENT_RA
 export const COMING_SOON_RAIL_IDS: readonly SettlementRailId[] = [];
 export const COMING_SOON_LABEL = "Coming soon";
 /**
- * kUSDT on Kaspa L1 (bridged USDT on Kaspa via Trestly): a disabled, experimental payout tile shown after the
- * coming-soon USDT rails. It is never selectable, and new checkouts that name it are refused as coming soon.
+ * kUSDT on Kaspa L1 (direct KCC-20 covenant settlement): enabled and experimental on Kaspa Testnet 10 only. On
+ * Mainnet (and any network that is not Testnet 10) it stays disabled and labelled "Coming soon on Mainnet".
  */
-export const KUSDT_TILE = {
-  id: "kusdt:kaspa",
-  label: "kUSDT on Kaspa L1",
-  status: "Coming soon (experimental)",
-  title: "kUSDT on Kaspa L1 · Coming soon (experimental)",
-  sub: "Bridged USDT on Kaspa via Trestly. Under evaluation and not yet selectable.",
-} as const;
+/** The raw build network, defaulting to Testnet 10 exactly like lib/config.ts. */
+function kusdtBuildNetwork(): string {
+  return process.env.NEXT_PUBLIC_KASPA_NETWORK ?? "kaspa:testnet-10";
+}
+export const KUSDT_TILE = kusdtTileFor(kusdtBuildNetwork());
+/** True when this build may offer direct kUSDT checkouts (Kaspa Testnet 10 only). */
+export const KUSDT_CHECKOUT_ENABLED = KUSDT_TILE.enabled;
+/**
+ * Server-side gate for creating kUSDT sessions: reads the runtime NEXT_PUBLIC_KASPA_NETWORK on every call and fails
+ * closed unless it is exactly Testnet 10, so a Mainnet deployment refuses kUSDT even if it was built differently.
+ */
+export function kusdtCheckoutEnabledNow(): boolean {
+  return isKusdtTestnetNetwork(kusdtBuildNetwork());
+}
 const KUSDT_IDS = new Set(["kusdt:kaspa", "kaspa:kusdt", "kusdt"]);
 /** True for the kUSDT identifiers kusdt:kaspa, kaspa:kusdt or kusdt (any case, surrounding whitespace ignored). */
 export function isKusdtIdentifier(value: unknown): boolean {
@@ -689,32 +697,44 @@ export function checkCreateSessionRequest(body: unknown): Check<CreatePaySession
   out.demo = b.demo === true;
   if (out.demo && (price.value.cents < DEMO_MIN_USD_CENTS || price.value.cents > DEMO_MAX_USD_CENTS)) return fail("amount_usd: demo checkouts are $0.50 to $250.00.");
   out.amount_usd = price.value.amountUsd;
-  if (isKusdtRequest(b.settlement_asset, b.settlement_chain)) {
+  const kusdtRequest = isKusdtRequest(b.settlement_asset, b.settlement_chain);
+  if (kusdtRequest && !kusdtCheckoutEnabledNow()) {
     return {
       ok: false,
-      error: "settlement_asset/settlement_chain: kusdt:kaspa (kUSDT on Kaspa L1) is coming soon; use kas:kaspa (Direct KAS), usdc:base, usdt:base, usdt:bnb, or usdt:solana.",
+      error: "settlement_asset/settlement_chain: kusdt:kaspa (kUSDT on Kaspa L1) is coming soon on Mainnet; use kas:kaspa (Direct KAS), usdc:base, usdt:base, usdt:bnb, or usdt:solana.",
       code: "unsupported_rail",
     };
   }
-  const rail = assetChainToRail(b.settlement_asset, b.settlement_chain);
-  if (!rail) return { ok: false, error: "settlement_asset/settlement_chain: unsupported rail.", code: "unsupported_rail" };
-  if (RETIRED_RAIL_IDS.includes(rail)) {
+  if (kusdtRequest) {
+    // Testnet 10: direct kUSDT settles to the merchant's own kaspatest: address.
+    out.settlement_asset = "KUSDT";
+    out.settlement_chain = "kaspa";
+    if (typeof b.settlement_address !== "string" || b.settlement_address !== b.settlement_address.trim()) return fail("settlement_address: required, without surrounding whitespace.");
+    const kusdtAddress = validateSettlementAddress("kas:kaspa", b.settlement_address);
+    if (!kusdtAddress.ok) return fail("settlement_address: " + kusdtAddress.error);
+    out.settlement_address = kusdtAddress.value;
+  }
+  const rail = kusdtRequest ? null : assetChainToRail(b.settlement_asset, b.settlement_chain);
+  if (!kusdtRequest && !rail) return { ok: false, error: "settlement_asset/settlement_chain: unsupported rail.", code: "unsupported_rail" };
+  if (rail && RETIRED_RAIL_IDS.includes(rail)) {
     return { ok: false, error: "settlement_asset/settlement_chain: " + rail + " (" + getRail(rail).label + ") is no longer offered; use kas:kaspa (Direct KAS), usdc:base, usdt:base, usdt:bnb, or usdt:solana.", code: "unsupported_rail" };
   }
-  if (isComingSoonRail(rail)) {
+  if (rail && isComingSoonRail(rail)) {
     return {
       ok: false,
       error: "settlement_asset/settlement_chain: " + rail + " (" + getRail(rail).label + ") is coming soon; use kas:kaspa (Direct KAS), usdc:base, usdt:base, usdt:bnb, or usdt:solana.",
       code: "unsupported_rail",
     };
   }
-  const pair = railToAssetChain(rail);
-  out.settlement_asset = pair.settlement_asset;
-  out.settlement_chain = pair.settlement_chain;
-  if (typeof b.settlement_address !== "string" || b.settlement_address !== b.settlement_address.trim()) return fail("settlement_address: required, without surrounding whitespace.");
-  const address = validateSettlementAddress(rail, b.settlement_address);
-  if (!address.ok) return fail("settlement_address: " + address.error);
-  out.settlement_address = address.value;
+  if (rail) {
+    const pair = railToAssetChain(rail);
+    out.settlement_asset = pair.settlement_asset;
+    out.settlement_chain = pair.settlement_chain;
+    if (typeof b.settlement_address !== "string" || b.settlement_address !== b.settlement_address.trim()) return fail("settlement_address: required, without surrounding whitespace.");
+    const address = validateSettlementAddress(rail, b.settlement_address);
+    if (!address.ok) return fail("settlement_address: " + address.error);
+    out.settlement_address = address.value;
+  }
   if (b.origin_url !== undefined && b.origin_url !== null) {
     if (typeof b.origin_url !== "string" || b.origin_url.length > 2048 || /[\s\u0000-\u001f\u007f]/.test(b.origin_url)) return fail("origin_url: an absolute http(s) URL.");
     try {
@@ -1140,7 +1160,7 @@ function escapeAttr(value: string): string {
 }
 
 /** The one-line embed snippet (attribute values are HTML-escaped). */
-export function buildEmbedSnippet(opts: { merchant: string; settlement: SettlementRailId; address: string; stablecoinEndpoint?: string }): string {
+export function buildEmbedSnippet(opts: { merchant: string; settlement: SettlementRailId | "kusdt:kaspa"; address: string; stablecoinEndpoint?: string }): string {
   const endpoint = opts.stablecoinEndpoint ? parseStablecoinEndpoint(opts.stablecoinEndpoint) : null;
   return (
     '<script src="' +

@@ -48,6 +48,8 @@ import { KaspaLogo } from "./kaspa-logo";
 import { PoweredByKaspa } from "./powered-by-kaspa";
 import { getWalletAdapter, type WalletId } from "@/lib/wallets";
 import { KaspaQrCard } from "./kaspa-qr-card";
+import { KusdtCheckoutPanel } from "./kusdt-checkout-panel";
+import { KUSDT_TN10_ENABLED, isKusdtCheckout, kusdtPaymentDetails } from "@/lib/kusdt-checkout";
 import { QrCode } from "./qr-code";
 import { WalletConnectorModal } from "./wallet-connector-modal";
 import { ErrorBanner, Spinner } from "./ui";
@@ -449,7 +451,15 @@ export function PayLinkCheckout({ slug, buyKasEnabled = false }: { slug: string;
   const activeSompi = displayState === "underpaid" && underpaidSompi !== null ? underpaidSompi : fullSompi;
   const activeKasText = activeSompi !== null ? sompiToKasDecimal(activeSompi) : null;
 
+  // Direct kUSDT (KCC-20) checkout on Testnet 10: never a kaspa: QR code, never a KAS wallet send.
+  const isKusdtNamedCheckout = isKusdtCheckout(session) || isKusdtCheckout(link);
+  const isKusdtCheckoutSession = KUSDT_TN10_ENABLED && isKusdtNamedCheckout;
+  // Fail closed on Mainnet (or any non Testnet 10 build): a kUSDT order never falls back to a KAS QR code.
+  const isKusdtBlockedHere = !KUSDT_TN10_ENABLED && isKusdtNamedCheckout;
+  const kusdtDetails = useMemo(() => (isKusdtCheckoutSession ? kusdtPaymentDetails(session, link) : null), [isKusdtCheckoutSession, session, link]);
+
   const kaspaUri = useMemo(() => {
+    if (isKusdtCheckoutSession || isKusdtBlockedHere) return null;
     if (!depositAddress || activeSompi === null) return null;
     try {
       return buildKaspaQrUri({
@@ -462,7 +472,7 @@ export function PayLinkCheckout({ slug, buyKasEnabled = false }: { slug: string;
     } catch {
       return null;
     }
-  }, [depositAddress, activeSompi, session?.memo, session?.intent_id, session?.session_id, stableOutputs.length]);
+  }, [isKusdtCheckoutSession, isKusdtBlockedHere, depositAddress, activeSompi, session?.memo, session?.intent_id, session?.session_id, stableOutputs.length]);
 
   const expiresAtIso = sessionCountdownExpiry(session);
   const secondsLeft = useMemo(() => {
@@ -954,7 +964,26 @@ export function PayLinkCheckout({ slug, buyKasEnabled = false }: { slug: string;
                 </div>
               ) : null}
 
-              {(displayState === "ready_to_pay" || displayState === "underpaid") && stableOutputs.length >= 2 ? (
+              {isKusdtBlockedHere && session ? (
+                <p className="rounded-xl border border-amber-700/60 bg-amber-950/40 p-4 text-sm text-amber-200" role="status" data-testid="kusdt-mainnet-gated">
+                  kUSDT on Kaspa L1 is coming soon on Mainnet. Do not send a payment for this order. Ask the merchant for a Direct KAS or stablecoin checkout.
+                </p>
+              ) : null}
+
+              {(displayState === "ready_to_pay" || displayState === "underpaid" || displayState === "payment_detected") && isKusdtCheckoutSession && session ? (
+                <KusdtCheckoutPanel
+                  sessionId={session.session_id}
+                  details={kusdtDetails}
+                  siteNetwork={KASPA_NETWORK}
+                  onConfirmed={(data) => {
+                    if (data && typeof data === "object" && typeof (data as { session_id?: unknown }).session_id === "string") {
+                      setSession((prev) => mergeSession(prev, data as PaySessionV2));
+                    }
+                  }}
+                />
+              ) : null}
+
+              {!isKusdtCheckoutSession && !isKusdtBlockedHere && (displayState === "ready_to_pay" || displayState === "underpaid") && stableOutputs.length >= 2 ? (
                 <div className="space-y-3" data-testid="stablecoin-outputs">
                   {(() => {
                     const out1 = stableOutputs.find((o) => o.role === "swap_deposit") ?? stableOutputs[0];
@@ -997,7 +1026,7 @@ export function PayLinkCheckout({ slug, buyKasEnabled = false }: { slug: string;
                 </div>
               ) : null}
 
-              {(displayState === "ready_to_pay" || displayState === "underpaid") && stableOutputs.length === 1 ? (
+              {!isKusdtCheckoutSession && !isKusdtBlockedHere && (displayState === "ready_to_pay" || displayState === "underpaid") && stableOutputs.length === 1 ? (
                 <div className="space-y-3 rounded-xl border border-zinc-800 bg-zinc-950/60 p-4" data-testid="stablecoin-outputs">
                   <div>
                     <h2 className="text-sm font-semibold text-zinc-100">Send this Kaspa payment</h2>

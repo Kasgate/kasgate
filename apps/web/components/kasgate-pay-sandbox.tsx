@@ -119,7 +119,7 @@ const Storefront = memo(function Storefront() {
 });
 
 export function KasGatePaySandbox() {
-  const [railId, setRailId] = useState<SettlementRailId>(DEFAULT_RAIL_ID);
+  const [railId, setRailId] = useState<SettlementRailId | "kusdt:kaspa">(DEFAULT_RAIL_ID);
   const [address, setAddress] = useState<string>(getRail(DEFAULT_RAIL_ID).sampleAddress);
   const [merchant, setMerchant] = useState<string>(DEFAULT_MERCHANT);
   const [ready, setReady] = useState(false);
@@ -133,8 +133,10 @@ export function KasGatePaySandbox() {
   const orderOk = orderId === "" || isValidOrderRef(orderId);
   const invoiceOk = invoiceId === "" || isValidOrderRef(invoiceId);
 
-  const rail = getRail(railId);
-  const check = useMemo(() => validateSettlementAddress(railId, address), [railId, address]);
+  const kusdtSelected = railId === "kusdt:kaspa";
+  const baseRailId: SettlementRailId = railId === "kusdt:kaspa" ? "kas:kaspa" : railId;
+  const rail = kusdtSelected ? { label: KUSDT_TILE.label, badge: KUSDT_TILE.label, sampleAddress: getRail("kas:kaspa").sampleAddress } : getRail(baseRailId);
+  const check = useMemo(() => validateSettlementAddress(baseRailId, address), [baseRailId, address]);
   const merchantName = merchant.trim() || DEFAULT_MERCHANT;
   const endpointOk = endpoint.trim() === "" || parseStablecoinEndpoint(endpoint) !== null;
   const snippet = buildEmbedSnippet({ merchant: merchantName, settlement: railId, address: check.ok ? check.value : address.trim() || rail.sampleAddress, stablecoinEndpoint: endpoint });
@@ -194,6 +196,12 @@ export function KasGatePaySandbox() {
     if (isComingSoonRail(id)) return;
     setRailId(id);
     setAddress(getRail(id).sampleAddress);
+  }
+  function selectKusdt() {
+    // Direct kUSDT is offered on Kaspa Testnet 10 only; on Mainnet the tile stays disabled.
+    if (!KUSDT_TILE.enabled) return;
+    setRailId("kusdt:kaspa");
+    setAddress(getRail("kas:kaspa").sampleAddress);
   }
 
   const receiptJson = receipt ? JSON.stringify(receipt, Object.keys(receipt).sort(), 2) : "";
@@ -263,13 +271,21 @@ export function KasGatePaySandbox() {
           <button
             type="button"
             role="radio"
-            aria-checked={false}
-            aria-disabled="true"
-            disabled
+            aria-checked={kusdtSelected}
+            aria-disabled={KUSDT_TILE.disabled ? true : undefined}
+            disabled={KUSDT_TILE.disabled}
             data-rail={KUSDT_TILE.id}
-            data-rail-status="coming_soon"
+            data-rail-status={KUSDT_TILE.enabled ? "experimental" : "coming_soon"}
             title={KUSDT_TILE.title + ". " + KUSDT_TILE.sub}
-            className="min-h-11 min-w-0 cursor-not-allowed rounded-lg border border-dashed border-zinc-800 bg-zinc-950/40 px-3 py-2 text-left text-sm text-zinc-400 disabled:opacity-70 sm:col-span-2"
+            onClick={selectKusdt}
+            className={
+              "min-h-11 min-w-0 rounded-lg border px-3 py-2 text-left text-sm transition sm:col-span-2 " +
+              (KUSDT_TILE.disabled
+                ? "cursor-not-allowed border-dashed border-zinc-800 bg-zinc-950/40 text-zinc-400 disabled:opacity-70"
+                : kusdtSelected
+                  ? "border-kas-500 bg-kas-900/30 text-zinc-50"
+                  : "border-zinc-800 bg-zinc-950 text-zinc-300 hover:border-zinc-600")
+            }
           >
             <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
               <span className="font-medium">{KUSDT_TILE.label}</span>

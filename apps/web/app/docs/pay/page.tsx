@@ -6,6 +6,9 @@ import { CodeBlock } from "@/components/code-block";
 import { PaySurfaces } from "@/components/pay-surfaces";
 import { BUY_KAS_WITH_CARD_PATH, CASH_OUT_KAS_PATH } from "@/lib/pay-phase-c";
 import { buildEmbedSnippet, getRail, KASGATE_PAY_SCRIPT_URL, PAY_STEPS, PAY_WEBHOOK_EVENTS, RECONCILIATION_STATUSES, KUSDT_TILE, RAIL_PICKER_RAILS, isComingSoonRail } from "@/lib/kasgate-pay";
+import { KUSDT_TN10_COVENANT_ID } from "@/lib/kusdt-checkout";
+
+const KUSDT_ROW_STATUS = KUSDT_TILE.enabled ? "experimental" : "coming_soon";
 import { MAINNET_GATEWAY_URL, pageMetadata, TESTNET_GATEWAY_URL } from "@/lib/seo";
 
 export const metadata: Metadata = pageMetadata({ title: "KasGate Pay: 60-second merchant guide",
@@ -686,13 +689,13 @@ export default function KasGatePayDocsPage() {
                 </td>
               </tr>
             ))}
-            <tr data-rail-row={KUSDT_TILE.id} data-rail-status="coming_soon">
+            <tr data-rail-row={KUSDT_TILE.id} data-rail-status={KUSDT_ROW_STATUS}>
               <td className="px-3 py-2 font-mono text-xs text-zinc-400">{KUSDT_TILE.id}</td>
               <td className="px-3 py-2 text-zinc-400">
                 {KUSDT_TILE.title}
                 <span className="block text-xs text-zinc-500">{KUSDT_TILE.sub}</span>
               </td>
-              <td className="px-3 py-2 text-zinc-500">Not yet selectable</td>
+              <td className="px-3 py-2 text-zinc-500">{KUSDT_TILE.enabled ? "kaspatest: address with a valid checksum" : "Not yet selectable"}</td>
               <td className="px-3 py-2">
                 <span className="whitespace-nowrap rounded-full border border-amber-700/70 bg-amber-950/50 px-2 py-0.5 text-xs font-semibold text-amber-200">{KUSDT_TILE.status}</span>
               </td>
@@ -718,7 +721,7 @@ export default function KasGatePayDocsPage() {
             <p className="mt-0.5 text-xs text-zinc-500">{r.formatHint}</p>
           </li>
         ))}
-        <li className="rounded-lg border border-dashed border-zinc-800 p-3 text-sm text-zinc-400" data-rail-row={KUSDT_TILE.id} data-rail-status="coming_soon">
+        <li className="rounded-lg border border-dashed border-zinc-800 p-3 text-sm text-zinc-400" data-rail-row={KUSDT_TILE.id} data-rail-status={KUSDT_ROW_STATUS}>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-mono text-xs text-zinc-400">{KUSDT_TILE.id}</span>
             <span className="whitespace-nowrap rounded-full border border-amber-700/70 bg-amber-950/50 px-2 py-0.5 text-xs font-semibold text-amber-200">{KUSDT_TILE.status}</span>
@@ -727,6 +730,40 @@ export default function KasGatePayDocsPage() {
           <p className="mt-0.5 text-xs text-zinc-500">{KUSDT_TILE.sub}</p>
         </li>
       </ul>
+
+
+      <h2 id="kusdt-testnet" className="mt-12 scroll-mt-24 text-xl font-semibold text-zinc-50">Direct kUSDT on Kaspa Testnet 10</h2>
+      <div className="mt-3 space-y-3 text-sm text-zinc-400" data-kusdt-docs={KUSDT_TILE.enabled ? "experimental" : "coming_soon"}>
+        {KUSDT_TILE.enabled ? (
+          <>
+            <p>
+              <span className="rounded-full border border-amber-700/70 bg-amber-950/50 px-2 py-0.5 text-xs font-semibold text-amber-200">Testnet 10 experimental</span>{" "}
+              On Kaspa Testnet 10, the <code className="font-mono text-zinc-300">kusdt:kaspa</code> rail settles directly in kUSDT on Kaspa L1 through a KCC-20 covenant. Amounts use 6 decimals, and there is
+              no cross chain swap. Create a checkout with <code className="font-mono text-zinc-300">settlement_asset: &quot;KUSDT&quot;</code>,{" "}
+              <code className="font-mono text-zinc-300">settlement_chain: &quot;kaspa&quot;</code> and your own <code className="font-mono text-zinc-300">kaspatest:</code> address, or embed auto.js with{" "}
+              <code className="font-mono text-zinc-300">data-settlement=&quot;kusdt:kaspa&quot;</code>.
+            </p>
+            <p>
+              The checkout shows the merchant <code className="font-mono text-zinc-300">kaspatest:</code> address, the exact 6 decimal kUSDT amount and the pinned Testnet 10 covenant id{" "}
+              <code className="break-all font-mono text-zinc-300">{KUSDT_TN10_COVENANT_ID}</code>, each with a copy button. There is no QR code for kUSDT payments, because no kUSDT payment URI exists, and a
+              plain KAS QR code is never shown for a kUSDT order.
+            </p>
+            <p>
+              When kUSDT Wallet is installed, the checkout offers <span className="text-zinc-200">Pay with kUSDT Wallet</span>. It asks the wallet for{" "}
+              <code className="font-mono text-zinc-300">kusdt_send</code> with the merchant address and the amount in base units, then submits the returned transaction ID to{" "}
+              <code className="font-mono text-zinc-300">POST /v1/pay/sessions/{"{session_id}"}/confirm</code>. Wallets without kUSDT send support can send the exact amount themselves, and the buyer pastes
+              the Testnet 10 transaction ID into the confirmation form.
+            </p>
+            <p>This rail is experimental. Mainnet stays gated until an independent audit and liquidity, so kUSDT is shown there as Coming soon on Mainnet and cannot be selected or submitted.</p>
+          </>
+        ) : (
+          <p>
+            <span className="rounded-full border border-amber-700/70 bg-amber-950/50 px-2 py-0.5 text-xs font-semibold text-amber-200">Coming soon on Mainnet</span>{" "}
+            Direct kUSDT settlement on Kaspa L1 through a KCC-20 covenant is experimental on Kaspa Testnet 10 only. On Mainnet the <code className="font-mono text-zinc-300">kusdt:kaspa</code> rail cannot be
+            selected or submitted, and stays gated until an independent audit and liquidity.
+          </p>
+        )}
+      </div>
 
       <h2 id="supported-wallets" className="mt-12 text-xl font-semibold text-zinc-50">
         Supported wallets
