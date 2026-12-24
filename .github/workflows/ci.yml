@@ -205,3 +205,44 @@ jobs:
         run: ruff format --check gatekeeper tests
       - name: Type check
         run: mypy --strict gatekeeper tests
+
+  zk-receipts:
+    name: ZK Receipts (offline verifier)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: research/zk-receipts
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: packages/buyer-sdk/pyproject.toml
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: research/zk-receipts/circuit/go.mod
+          cache-dependency-path: research/zk-receipts/circuit/go.sum
+      - name: Install dependencies
+        run: pip install -e ../../packages/buyer-sdk pytest ruff
+      - name: Build Groth16 batch verifier
+        working-directory: research/zk-receipts/circuit
+        run: go build -o "$RUNNER_TEMP/zkrbatch" ./cmd/zkrbatch
+      - name: Reference vectors and batch plus signature verifier tests
+        env:
+          ZKR_BATCH_BIN: ${{ runner.temp }}/zkrbatch
+        run: python -m pytest -q
+      - name: Batch plus signature verifier CLI (batches 1 to 8)
+        env:
+          ZKR_BATCH_BIN: ${{ runner.temp }}/zkrbatch
+        run: python verify_batch.py --all
+      - name: Reference vectors are reproducible
+        run: python zk_receipts.py --check
+      - name: Circuit and offline Groth16 verifier tests
+        working-directory: research/zk-receipts/circuit
+        run: go test ./...
+      - name: Lint
+        run: ruff check .
+      - name: Format check
+        run: ruff format --check .

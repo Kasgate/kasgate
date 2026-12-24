@@ -1,0 +1,116 @@
+{
+  "schema": "kasgate-zk-receipt-batch-manifest-v1",
+  "note": "Testnet 10 research trial. Trial only single party trusted setup. Receipts are the committed public fixture receipts (repeated alternately); no signing key is included.",
+  "n": 5,
+  "batch_root": "32dc0a0622042250fdc11319e6fa6564e4c495730357092245d6cebee05756d8",
+  "proof_gnark_hex": "02c1a278c81f9fef99d514850aca07bc011b6d0f6d74920a0f8be453b707d9181301cff97089f1f2caaea28520895fa58ee69a32a2ff9d2e2788854d2eddaa712f92684f15df0561a90ad5ed7cdb3b4b1a70955899463ef74fa05151045c96532903b931923043b8b5a9ce75f6cd5e3b57f96dba4e57ad17c81747c5ae282af704854c5e187efa441a34a1be4b2ff42c0df68ade3a1c25e01968a58917a00ede26f6e084db9d38a917a988e34dea2930aa856551f4ef8df36177b90208089e1a12b5f4a8ae4ad3cae3579da53ac3e0181a80805da8a71ad21b4718b8ca8ec2772bc550a8298217bfe2e09fa2df8800c9af152a315a9a1f80bf0e22063d71dcef0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+  "slots": [
+    "f0294a2073b83e2c4374f09b640c4db7700a55165a73ae701582de0777a84974",
+    "66ac1773dc6e7a7718e489c4679ff65d6151d24cfe1d1b52c210fcdf7393d57a",
+    "f0294a2073b83e2c4374f09b640c4db7700a55165a73ae701582de0777a84974",
+    "66ac1773dc6e7a7718e489c4679ff65d6151d24cfe1d1b52c210fcdf7393d57a",
+    "f0294a2073b83e2c4374f09b640c4db7700a55165a73ae701582de0777a84974",
+    "0000000000000000000000000000000000000000000000000000000000000000",
+    "0000000000000000000000000000000000000000000000000000000000000000",
+    "0000000000000000000000000000000000000000000000000000000000000000"
+  ],
+  "receipts": [
+    {
+      "receipt": {
+        "endpoint_slug": "kas-price",
+        "key_id": "64b520d8c95fba4d8f0eca676c67bde05fe6e5a603fde70278b1907139074936",
+        "request_sha256": "1c9c7f10bdc6e80913f22a0db4b4e1ee5e851f6ca4338e990c96bc385d45e708",
+        "response_sha256": "4062edaf750fb8074e7e83e0c9028c94e32468a8b6f1614774328ef045150f93",
+        "response_status": 200,
+        "scheme": "kasgate-receipt-v1",
+        "settled_at": "2026-12-03T09:15:00.000Z",
+        "txid": "fa4fc480ea3f20d76315b235a7a2c1c64abc1f4f07a7b814d9a3ebfcedc6a9a8",
+        "gateway_signature": "704f045d64effe767ea222381c75d8594191edfb4681fa67cac291c417446c31325de1e52aeea19efc312de0c23361870e2649e77f4d23965881900bebbfae49"
+      },
+      "response_body_hex": "7b226f6b223a747275657d",
+      "gateway_pubkey": "64b520d8c95fba4d8f0eca676c67bde05fe6e5a603fde70278b1907139074936"
+    },
+    {
+      "receipt": {
+        "channel_id": "abababababababababababababababababababababababababababababababab",
+        "endpoint_slug": "kas-price",
+        "key_id": "64b520d8c95fba4d8f0eca676c67bde05fe6e5a603fde70278b1907139074936",
+        "payment_kind": "channel",
+        "request_sha256": "1c9c7f10bdc6e80913f22a0db4b4e1ee5e851f6ca4338e990c96bc385d45e708",
+        "response_sha256": "d0ccd715116f0f9ea603bbbb52f9c9346462abce747f61756448bb568ec2e80a",
+        "response_status": 200,
+        "scheme": "kasgate-receipt-v1",
+        "sequence": 3,
+        "settled_at": "2026-12-03T09:15:00.000Z",
+        "settled_sompi": 180000000,
+        "gateway_signature": "700a2cedb1e9db6a2b3816998442e9edf55fa453490e294c3ad3d3ec16bec53c3fe0fb15269b5fb6281d691c23ec1b7d7a3b330add4550d9a3b8e3d819a9197e"
+      },
+      "response_body_hex": "7b226f6b223a747275652c22736f75726365223a226368616e6e656c227d",
+      "gateway_pubkey": "64b520d8c95fba4d8f0eca676c67bde05fe6e5a603fde70278b1907139074936",
+      "channel": {
+        "channel_id": "abababababababababababababababababababababababababababababababab",
+        "sequence": 3,
+        "settled_sompi": 180000000,
+        "request_method": "GET",
+        "request_target": "/p/kas-price",
+        "request_body_hex": ""
+      }
+    },
+    {
+      "receipt": {
+        "endpoint_slug": "kas-price",
+        "key_id": "64b520d8c95fba4d8f0eca676c67bde05fe6e5a603fde70278b1907139074936",
+        "request_sha256": "1c9c7f10bdc6e80913f22a0db4b4e1ee5e851f6ca4338e990c96bc385d45e708",
+        "response_sha256": "4062edaf750fb8074e7e83e0c9028c94e32468a8b6f1614774328ef045150f93",
+        "response_status": 200,
+        "scheme": "kasgate-receipt-v1",
+        "settled_at": "2026-12-03T09:15:00.000Z",
+        "txid": "fa4fc480ea3f20d76315b235a7a2c1c64abc1f4f07a7b814d9a3ebfcedc6a9a8",
+        "gateway_signature": "704f045d64effe767ea222381c75d8594191edfb4681fa67cac291c417446c31325de1e52aeea19efc312de0c23361870e2649e77f4d23965881900bebbfae49"
+      },
+      "response_body_hex": "7b226f6b223a747275657d",
+      "gateway_pubkey": "64b520d8c95fba4d8f0eca676c67bde05fe6e5a603fde70278b1907139074936"
+    },
+    {
+      "receipt": {
+        "channel_id": "abababababababababababababababababababababababababababababababab",
+        "endpoint_slug": "kas-price",
+        "key_id": "64b520d8c95fba4d8f0eca676c67bde05fe6e5a603fde70278b1907139074936",
+        "payment_kind": "channel",
+        "request_sha256": "1c9c7f10bdc6e80913f22a0db4b4e1ee5e851f6ca4338e990c96bc385d45e708",
+        "response_sha256": "d0ccd715116f0f9ea603bbbb52f9c9346462abce747f61756448bb568ec2e80a",
+        "response_status": 200,
+        "scheme": "kasgate-receipt-v1",
+        "sequence": 3,
+        "settled_at": "2026-12-03T09:15:00.000Z",
+        "settled_sompi": 180000000,
+        "gateway_signature": "700a2cedb1e9db6a2b3816998442e9edf55fa453490e294c3ad3d3ec16bec53c3fe0fb15269b5fb6281d691c23ec1b7d7a3b330add4550d9a3b8e3d819a9197e"
+      },
+      "response_body_hex": "7b226f6b223a747275652c22736f75726365223a226368616e6e656c227d",
+      "gateway_pubkey": "64b520d8c95fba4d8f0eca676c67bde05fe6e5a603fde70278b1907139074936",
+      "channel": {
+        "channel_id": "abababababababababababababababababababababababababababababababab",
+        "sequence": 3,
+        "settled_sompi": 180000000,
+        "request_method": "GET",
+        "request_target": "/p/kas-price",
+        "request_body_hex": ""
+      }
+    },
+    {
+      "receipt": {
+        "endpoint_slug": "kas-price",
+        "key_id": "64b520d8c95fba4d8f0eca676c67bde05fe6e5a603fde70278b1907139074936",
+        "request_sha256": "1c9c7f10bdc6e80913f22a0db4b4e1ee5e851f6ca4338e990c96bc385d45e708",
+        "response_sha256": "4062edaf750fb8074e7e83e0c9028c94e32468a8b6f1614774328ef045150f93",
+        "response_status": 200,
+        "scheme": "kasgate-receipt-v1",
+        "settled_at": "2026-12-03T09:15:00.000Z",
+        "txid": "fa4fc480ea3f20d76315b235a7a2c1c64abc1f4f07a7b814d9a3ebfcedc6a9a8",
+        "gateway_signature": "704f045d64effe767ea222381c75d8594191edfb4681fa67cac291c417446c31325de1e52aeea19efc312de0c23361870e2649e77f4d23965881900bebbfae49"
+      },
+      "response_body_hex": "7b226f6b223a747275657d",
+      "gateway_pubkey": "64b520d8c95fba4d8f0eca676c67bde05fe6e5a603fde70278b1907139074936"
+    }
+  ]
+}
