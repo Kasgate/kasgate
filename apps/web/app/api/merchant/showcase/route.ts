@@ -15,9 +15,9 @@ import {
 export const dynamic = "force-dynamic";
 
 /** Upstream gateway path for the signed in merchant's own showcase profile. */
-const UPSTREAM = "/v1/merchant/showcase";
+const UPSTREAM = "/api/merchant/showcase";
 
-/** GET /api/merchant/showcase -> gateway GET /v1/merchant/showcase ({ profile, eligibility }). */
+/** GET /api/merchant/showcase -> gateway GET /api/merchant/showcase ({ profile, eligibility }). */
 export async function GET(request: NextRequest): Promise<Response> {
   const auth = await requireSession(request);
   if (!isAuth(auth)) return auth;
@@ -40,7 +40,7 @@ function optionalText(value: unknown, max: number): { ok: true; value: string | 
   return { ok: true, value: s || null };
 }
 
-/** PUT /api/merchant/showcase -> gateway PUT /v1/merchant/showcase. Validates https URLs and enum slugs first. */
+/** PUT /api/merchant/showcase -> gateway PUT /api/merchant/showcase. Validates https URLs and enum slugs first. */
 export async function PUT(request: NextRequest): Promise<Response> {
   const auth = await requireSession(request);
   if (!isAuth(auth)) return auth;
@@ -49,7 +49,7 @@ export async function PUT(request: NextRequest): Promise<Response> {
   const unknown = Object.keys(body).filter((k) => !ALLOWED.has(k));
   if (unknown.length > 0) return jsonError("Unknown field(s): " + unknown.join(", "), 422, "invalid_request");
   if (typeof body.opted_in !== "boolean") return jsonError("opted_in must be true or false", 422, "invalid_request");
-  const optedIn = body.opted_in;
+  // The gateway requires the listing fields on every save, including when opting out.
 
   const text = (key: string, max: number): string | null => (typeof body[key] === "string" ? (body[key] as string).trim().slice(0, max + 1) : null);
   const businessName = text("business_name", 120) ?? "";
@@ -58,19 +58,13 @@ export async function PUT(request: NextRequest): Promise<Response> {
   const channel = typeof body.channel_type === "string" ? body.channel_type.trim().toLowerCase() : "";
   const category = typeof body.category === "string" ? body.category.trim().toLowerCase() : "";
 
+  if (!businessName) return jsonError("business_name is required", 422, "invalid_request");
   if (businessName.length > 120) return jsonError("business_name must be 120 characters or fewer", 422, "invalid_request");
-  if ([...description].length > SHOWCASE_DESCRIPTION_MAX) return jsonError("short_description must be 240 characters or fewer", 422, "invalid_request");
-  if (channel && !isMerchantChannel(channel)) return jsonError("channel_type must be one of " + MERCHANT_CHANNELS.map((c) => c.slug).join(", "), 422, "invalid_request");
-  if (category && !isMerchantCategory(category)) return jsonError("category must be one of " + MERCHANT_CATEGORIES.map((c) => c.slug).join(", "), 422, "invalid_request");
-  if (website && !safeHttpsUrl(website)) return jsonError("website_url must be an https:// URL", 422, "invalid_request");
+  if ([...description].length > SHOWCASE_DESCRIPTION_MAX || [...description].length < 10) return jsonError("short_description must be 10 to 240 characters", 422, "invalid_request");
+  if (!isMerchantChannel(channel)) return jsonError("channel_type must be one of " + MERCHANT_CHANNELS.map((c) => c.slug).join(", "), 422, "invalid_request");
+  if (!isMerchantCategory(category)) return jsonError("category must be one of " + MERCHANT_CATEGORIES.map((c) => c.slug).join(", "), 422, "invalid_request");
+  if (!safeHttpsUrl(website)) return jsonError("website_url must be an https:// URL", 422, "invalid_request");
 
-  if (optedIn) {
-    if (!businessName) return jsonError("business_name is required", 422, "invalid_request");
-    if (!website) return jsonError("website_url is required", 422, "invalid_request");
-    if (!channel) return jsonError("channel_type is required", 422, "invalid_request");
-    if (!category) return jsonError("category is required", 422, "invalid_request");
-    if (!description) return jsonError("short_description is required", 422, "invalid_request");
-  }
 
   const city = optionalText(body.city, 80);
   const country = optionalText(body.country, 80);
@@ -84,7 +78,7 @@ export async function PUT(request: NextRequest): Promise<Response> {
   if (pay.value && !safePayLinkHref(pay.value)) return jsonError("pay_link_slug is not a valid Pay Link slug", 422, "invalid_request");
 
   const payload = {
-    opted_in: optedIn,
+    opted_in: body.opted_in === true,
     business_name: businessName,
     channel_type: channel,
     website_url: website,

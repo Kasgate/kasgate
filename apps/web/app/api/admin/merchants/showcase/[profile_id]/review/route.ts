@@ -5,7 +5,7 @@ import { PROFILE_ID_RE } from "@/lib/merchants-showcase";
 
 export const dynamic = "force-dynamic";
 
-/** POST /api/admin/merchants/showcase/{profile_id}/review -> gateway POST /v1/admin/merchants/showcase/{profile_id}/review. */
+/** POST /api/admin/merchants/showcase/{profile_id}/review -> gateway POST /api/admin/merchants/showcase/{profile_id}/review. */
 export async function POST(request: NextRequest, context: { params: Promise<{ profile_id: string }> }): Promise<Response> {
   const auth = await requireSession(request);
   if (!isAuth(auth)) return auth;
@@ -21,7 +21,9 @@ export async function POST(request: NextRequest, context: { params: Promise<{ pr
     if (reason.length > 300) return jsonError("reason must be 300 characters or fewer", 422, "invalid_request");
     if (reason) payload.reason = reason;
   }
-  const result = await gatewayRequest<unknown>("/v1/admin/merchants/showcase/" + encodeURIComponent(profileId) + "/review", {
+  // The gateway requires a non empty reason when rejecting.
+  if (payload.decision === "reject" && !payload.reason) return jsonError("reason is required when rejecting", 422, "invalid_request");
+  const result = await gatewayRequest<unknown>("/api/admin/merchants/showcase/" + encodeURIComponent(profileId) + "/review", {
     method: "POST",
     bearer: auth.token,
     body: JSON.stringify(payload),

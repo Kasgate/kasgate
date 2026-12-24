@@ -417,11 +417,11 @@ export interface ShowcaseFormInput {
 
 export type ShowcaseFormErrors = Partial<Record<keyof ShowcaseFormInput, string>>;
 
-/** Client and BFF validation of the opt in form. Required fields are only enforced when opting in. */
+/** Client and BFF validation of the opt in form. The gateway requires the listing fields on every save, including when opting out. */
 export function validateShowcaseForm(form: ShowcaseFormInput): ShowcaseFormErrors {
   const errors: ShowcaseFormErrors = {};
   const name = form.business_name.trim();
-  const required = form.opted_in;
+  const required = true;
   if ((required || name) && !name) errors.business_name = "Enter your business name.";
   if (name.length > SHOWCASE_NAME_MAX) errors.business_name = "Business name must be 120 characters or fewer.";
   if ((required || form.channel_type) && !isMerchantChannel(form.channel_type)) errors.channel_type = "Choose a channel type.";
@@ -430,7 +430,7 @@ export function validateShowcaseForm(form: ShowcaseFormInput): ShowcaseFormError
   else if (site && !safeHttpsUrl(site)) errors.website_url = "Website URL must start with https:// and have a valid domain.";
   if ((required || form.category) && !isMerchantCategory(form.category)) errors.category = "Choose a category.";
   const desc = form.short_description.trim();
-  if (required && !desc) errors.short_description = "Add a short description.";
+  if ([...desc].length < 10) errors.short_description = "Short description must be 10 to 240 characters.";
   if ([...form.short_description].length > SHOWCASE_DESCRIPTION_MAX) errors.short_description = "Short description must be 240 characters or fewer.";
   if (form.city.trim().length > 80) errors.city = "City must be 80 characters or fewer.";
   if (form.country.trim().length > 80) errors.country = "Country must be 80 characters or fewer.";

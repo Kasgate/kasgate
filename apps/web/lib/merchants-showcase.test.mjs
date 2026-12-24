@@ -184,15 +184,16 @@ test("merchant self service and moderation responses normalize safely", () => {
 });
 
 test("showcase form validation enforces https URLs, enums and the 240 character limit", () => {
-  const base = { opted_in: true, business_name: "Shop", channel_type: "website", website_url: "https://shop.example", category: "retail", short_description: "Nice", city: "", country: "", logo_url: "", pay_link_slug: "" };
+  const base = { opted_in: true, business_name: "Shop", channel_type: "website", website_url: "https://shop.example", category: "retail", short_description: "A nice little shop", city: "", country: "", logo_url: "", pay_link_slug: "" };
   assert.deepEqual(validateShowcaseForm(base), {});
   assert.ok(validateShowcaseForm({ ...base, website_url: "http://shop.example" }).website_url);
   assert.ok(validateShowcaseForm({ ...base, logo_url: "javascript:alert(1)" }).logo_url);
   assert.ok(validateShowcaseForm({ ...base, short_description: "x".repeat(241) }).short_description);
   assert.ok(validateShowcaseForm({ ...base, business_name: "" }).business_name);
   assert.ok(validateShowcaseForm({ ...base, pay_link_slug: "a/b" }).pay_link_slug);
-  // Opting out never blocks saving.
-  assert.deepEqual(validateShowcaseForm({ ...base, opted_in: false, business_name: "", website_url: "", short_description: "", channel_type: "", category: "" }), {});
+  // The gateway requires the listing fields even when opting out.
+  assert.ok(validateShowcaseForm({ ...base, opted_in: false, business_name: "" }).business_name);
+  assert.ok(validateShowcaseForm({ ...base, short_description: "Too short" }).short_description);
 });
 
 test("sign in keeps the showcase deep link query string and still rejects open redirects", () => {
@@ -228,9 +229,9 @@ test("nav, sitemap, llms.txt, docs and README include the merchants showcase", (
 test("BFF routes proxy the expected gateway paths", () => {
   assert.ok(src("../app/api/merchants/route.ts").includes('gatewayRequest<unknown>("/v1/merchants"'));
   assert.ok(src("../app/api/merchants/route.ts").includes("export async function POST"));
-  assert.ok(src("../app/api/merchant/showcase/route.ts").includes('const UPSTREAM = "/v1/merchant/showcase"'));
-  assert.ok(src("../app/api/admin/merchants/showcase/route.ts").includes('"/v1/admin/merchants/showcase"'));
-  assert.ok(src("../app/api/admin/merchants/showcase/[profile_id]/review/route.ts").includes('"/v1/admin/merchants/showcase/"'));
+  assert.ok(src("../app/api/merchant/showcase/route.ts").includes('const UPSTREAM = "/api/merchant/showcase"'));
+  assert.ok(src("../app/api/admin/merchants/showcase/route.ts").includes('"/api/admin/merchants/showcase"'));
+  assert.ok(src("../app/api/admin/merchants/showcase/[profile_id]/review/route.ts").includes('"/api/admin/merchants/showcase/"'));
 });
 
 test("new showcase copy has no em dashes, en dashes, prose hyphens or forbidden strings", () => {

@@ -536,17 +536,22 @@ export function ShowcaseModerationQueue() {
   }, [probe]);
 
   async function review(item: ModerationItem, decision: "approve" | "reject") {
+    const reason = (reasons[item.id] ?? "").trim();
+    if (decision === "reject" && !reason) {
+      setNotice(null);
+      setError("Add a reason before rejecting " + item.business_name + ".");
+      return;
+    }
     setBusy(item.id);
     setError(null);
     setNotice(null);
     try {
-      const reason = (reasons[item.id] ?? "").trim();
       const res = await fetch("/api/admin/merchants/showcase/" + encodeURIComponent(item.id) + "/review", {
         method: "POST",
         credentials: "same-origin",
         cache: "no-store",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(decision === "reject" && reason ? { decision, reason } : { decision }),
+        body: JSON.stringify(decision === "reject" ? { decision, reason } : { decision }),
       });
       if (!res.ok) {
         const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
@@ -618,7 +623,7 @@ export function ShowcaseModerationQueue() {
                 <div className="mt-3 flex min-w-0 flex-col gap-2 sm:flex-row sm:items-center">
                   <input
                     className="input min-h-[40px] sm:flex-1"
-                    placeholder="Reason (optional, shown to the merchant on reject)"
+                    placeholder="Reason (required to reject, shown to the merchant)"
                     aria-label={"Rejection reason for " + item.business_name}
                     maxLength={300}
                     value={reasons[item.id] ?? ""}
