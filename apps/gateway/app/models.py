@@ -574,7 +574,13 @@ PREPAID_REFUND_STATUSES: tuple[str, ...] = (
 LEDGER_KIND_REFUND = "refund"
 LEDGER_KIND_EXPIRY = "expiry"
 LEDGER_KIND_FAILED_DELIVERY_CREDIT = "failed_delivery_credit"
-LEDGER_KINDS: tuple[str, ...] = (LEDGER_KIND_REFUND, LEDGER_KIND_EXPIRY, LEDGER_KIND_FAILED_DELIVERY_CREDIT)
+LEDGER_KIND_L1_WEBHOOK_DEBIT = "l1_webhook_debit"
+LEDGER_KINDS: tuple[str, ...] = (
+    LEDGER_KIND_REFUND,
+    LEDGER_KIND_EXPIRY,
+    LEDGER_KIND_FAILED_DELIVERY_CREDIT,
+    LEDGER_KIND_L1_WEBHOOK_DEBIT,
+)
 CREDIT_REASON_ATTEMPTS_EXHAUSTED = "attempts_exhausted"
 CREDIT_REASON_WINDOW_EXPIRED = "window_expired"
 CREDIT_REASONS: tuple[str, ...] = (CREDIT_REASON_ATTEMPTS_EXHAUSTED, CREDIT_REASON_WINDOW_EXPIRED)
@@ -1729,6 +1735,10 @@ class L1WebhookSubscription(TimestampMixin, Base):
     paid_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     deliveries_used: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     deliveries_quota: Mapped[int] = mapped_column(Integer, nullable=False, default=1000, server_default="1000")
+    # Durable replay protection for the create payment: the verified L1 tx id (402 billing) and the payment nonce
+    # (the 402 challenge nonce, or the prepaid debit nonce). Unique, so a replay is refused even if Redis is flushed.
+    payment_tx_id: Mapped[str | None] = mapped_column(String(64), nullable=True, unique=True)
+    payment_nonce: Mapped[str | None] = mapped_column(String(128), nullable=True, unique=True)
 
     __table_args__ = (
         Index("ix_l1_webhook_subscriptions_status_paid_until", "status", "paid_until"),

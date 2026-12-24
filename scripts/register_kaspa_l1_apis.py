@@ -15,14 +15,14 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import sys
-import urllib.error
-import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlsplit
 
 PRICE_SOMPI = 60_000_000
 CATEGORY = "kaspa"
@@ -50,7 +50,9 @@ KASPA_L1_API_SPECS: tuple[KaspaL1ApiSpec, ...] = (
         category=CATEGORY,
         price_sompi=PRICE_SOMPI,
         internal_path="/internal/feeds/kaspa-utxos",
-        description="Inspect confirmed and unconfirmed UTXOs, confirmation depths, and spendable sompi for a Kaspa address.",
+        description=(
+            "Inspect confirmed and unconfirmed UTXOs, confirmation depths, and spendable sompi for a Kaspa address."
+        ),
         testnet_only=False,
     ),
     KaspaL1ApiSpec(
@@ -59,7 +61,10 @@ KASPA_L1_API_SPECS: tuple[KaspaL1ApiSpec, ...] = (
         category=CATEGORY,
         price_sompi=PRICE_SOMPI,
         internal_path="/internal/feeds/kaspa-tx-decode",
-        description="Decode a Kaspa L1 transaction with inputs, outputs, fee breakdown, confirmation status, and payload summary.",
+        description=(
+            "Decode a Kaspa L1 transaction with inputs, outputs, fee breakdown, confirmation status, "
+            "and payload summary."
+        ),
         testnet_only=False,
     ),
     KaspaL1ApiSpec(
@@ -78,9 +83,7 @@ HttpFn = Callable[[str, str, str, dict[str, Any] | None], tuple[int, Any]]
 
 def specs_for_network(network: str) -> tuple[KaspaL1ApiSpec, ...]:
     if network not in SUPPORTED_NETWORKS:
-        raise ValueError(
-            f"Unsupported network '{network}'; expected one of: {', '.join(SUPPORTED_NETWORKS)}"
-        )
+        raise ValueError(f"Unsupported network '{network}'; expected one of: {', '.join(SUPPORTED_NETWORKS)}")
     if network == TESTNET_10_NETWORK:
         return KASPA_L1_API_SPECS
     return tuple(spec for spec in KASPA_L1_API_SPECS if not spec.testnet_only)
@@ -102,23 +105,28 @@ def _default_http(
     }
     if body is not None:
         headers["Content-Type"] = "application/json"
-    req = urllib.request.Request(url, data=body, headers=headers, method=method)
+    parts = urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise ValueError(f"Refusing non HTTP URL: {url}")
+    target = parts.path or "/"
+    if parts.query:
+        target = f"{target}?{parts.query}"
+    conn_cls = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
+    conn = conn_cls(parts.hostname, parts.port, timeout=20)
     try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            raw = resp.read().decode("utf-8", errors="replace")
-            return resp.status, json.loads(raw) if raw else None
-    except urllib.error.HTTPError as exc:
-        raw = exc.read().decode("utf-8", errors="replace")
-        try:
-            parsed = json.loads(raw) if raw else None
-        except json.JSONDecodeError:
-            parsed = raw
-        return exc.code, parsed
+        conn.request(method, target, body=body, headers=headers)
+        resp = conn.getresponse()
+        raw = resp.read().decode("utf-8", errors="replace")
+    finally:
+        conn.close()
+    try:
+        parsed = json.loads(raw) if raw else None
+    except json.JSONDecodeError:
+        parsed = raw
+    return resp.status, parsed
 
 
-def build_create_payload(
-    spec: KaspaL1ApiSpec, *, gateway_url: str, feed_secret: str
-) -> dict[str, Any]:
+def build_create_payload(spec: KaspaL1ApiSpec, *, gateway_url: str, feed_secret: str) -> dict[str, Any]:
     base = gateway_url.rstrip("/")
     return {
         "slug": spec.slug,
@@ -136,9 +144,7 @@ def build_create_payload(
     }
 
 
-def build_update_payload(
-    spec: KaspaL1ApiSpec, *, gateway_url: str, feed_secret: str
-) -> dict[str, Any]:
+def build_update_payload(spec: KaspaL1ApiSpec, *, gateway_url: str, feed_secret: str) -> dict[str, Any]:
     base = gateway_url.rstrip("/")
     return {
         "upstream_url": f"{base}{spec.internal_path}",
@@ -170,9 +176,7 @@ def register_kaspa_l1_apis(
     results: list[dict[str, str]] = []
     for spec in KASPA_L1_API_SPECS:
         if spec.slug not in selected_slugs:
-            results.append(
-                {"slug": spec.slug, "action": "skipped_network", "network": network}
-            )
+            results.append({"slug": spec.slug, "action": "skipped_network", "network": network})
 
     if dry_run:
         for spec in selected_specs:
@@ -187,29 +191,19 @@ def register_kaspa_l1_apis(
 
     list_status, existing_data = http_fn("GET", f"{base}/v1/endpoints", api_key, None)
     if list_status != 200 or not isinstance(existing_data, list):
-        raise RuntimeError(
-            f"Failed to list existing endpoints: HTTP {list_status} ({existing_data})"
-        )
+        raise RuntimeError(f"Failed to list existing endpoints: HTTP {list_status} ({existing_data})")
 
     by_slug: dict[str, str] = {}
     for item in existing_data:
-        if (
-            isinstance(item, dict)
-            and isinstance(item.get("slug"), str)
-            and isinstance(item.get("id"), str)
-        ):
+        if isinstance(item, dict) and isinstance(item.get("slug"), str) and isinstance(item.get("id"), str):
             by_slug[item["slug"]] = item["id"]
 
     for spec in selected_specs:
         if spec.slug in by_slug:
             if skip_existing:
-                results.append(
-                    {"slug": spec.slug, "action": "skipped", "id": by_slug[spec.slug]}
-                )
+                results.append({"slug": spec.slug, "action": "skipped", "id": by_slug[spec.slug]})
                 continue
-            update_payload = build_update_payload(
-                spec, gateway_url=base, feed_secret=feed_secret
-            )
+            update_payload = build_update_payload(spec, gateway_url=base, feed_secret=feed_secret)
             patch_status, patch_body = http_fn(
                 "PATCH",
                 f"{base}/v1/endpoints/{by_slug[spec.slug]}",
@@ -217,16 +211,10 @@ def register_kaspa_l1_apis(
                 update_payload,
             )
             if patch_status != 200:
-                raise RuntimeError(
-                    f"Failed to update {spec.slug}: HTTP {patch_status} ({patch_body})"
-                )
-            results.append(
-                {"slug": spec.slug, "action": "updated", "id": by_slug[spec.slug]}
-            )
+                raise RuntimeError(f"Failed to update {spec.slug}: HTTP {patch_status} ({patch_body})")
+            results.append({"slug": spec.slug, "action": "updated", "id": by_slug[spec.slug]})
         else:
-            create_payload = build_create_payload(
-                spec, gateway_url=base, feed_secret=feed_secret
-            )
+            create_payload = build_create_payload(spec, gateway_url=base, feed_secret=feed_secret)
             post_status, post_body = http_fn(
                 "POST",
                 f"{base}/v1/endpoints",
@@ -234,20 +222,14 @@ def register_kaspa_l1_apis(
                 create_payload,
             )
             if post_status not in (200, 201):
-                raise RuntimeError(
-                    f"Failed to create {spec.slug}: HTTP {post_status} ({post_body})"
-                )
-            endpoint_id = (
-                str(post_body.get("id", "")) if isinstance(post_body, dict) else ""
-            )
+                raise RuntimeError(f"Failed to create {spec.slug}: HTTP {post_status} ({post_body})")
+            endpoint_id = str(post_body.get("id", "")) if isinstance(post_body, dict) else ""
             results.append({"slug": spec.slug, "action": "created", "id": endpoint_id})
     return results
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        description="Register the Kaspa L1 and KCC20 directory endpoints."
-    )
+    parser = argparse.ArgumentParser(description="Register the Kaspa L1 and KCC20 directory endpoints.")
     parser.add_argument(
         "--gateway-url",
         default=os.environ.get("KASGATE_GATEWAY_URL", ""),
@@ -283,9 +265,7 @@ def main(argv: list[str] | None = None) -> int:
     if not args.gateway_url:
         parser.error("--gateway-url or KASGATE_GATEWAY_URL is required")
     if not args.dry_run and (not args.api_key or not args.feed_secret):
-        parser.error(
-            "--api-key and --feed-secret (or env vars) are required unless --dry-run is set"
-        )
+        parser.error("--api-key and --feed-secret (or env vars) are required unless --dry-run is set")
 
     summary = register_kaspa_l1_apis(
         gateway_url=args.gateway_url,

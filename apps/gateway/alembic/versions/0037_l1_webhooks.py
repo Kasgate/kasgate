@@ -51,6 +51,8 @@ def upgrade() -> None:
         sa.Column("paid_until", sa.DateTime(timezone=True), nullable=True),
         sa.Column("deliveries_used", sa.Integer(), server_default="0", nullable=False),
         sa.Column("deliveries_quota", sa.Integer(), server_default="1000", nullable=False),
+        sa.Column("payment_tx_id", sa.String(length=64), nullable=True),
+        sa.Column("payment_nonce", sa.String(length=128), nullable=True),
         sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
         sa.Column("updated_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_l1_webhook_subscriptions")),
@@ -60,6 +62,8 @@ def upgrade() -> None:
             name=op.f("fk_l1_webhook_subscriptions_merchant_id_merchants"),
             ondelete="CASCADE",
         ),
+        sa.UniqueConstraint("payment_tx_id", name=op.f("uq_l1_webhook_subscriptions_payment_tx_id")),
+        sa.UniqueConstraint("payment_nonce", name=op.f("uq_l1_webhook_subscriptions_payment_nonce")),
         sa.CheckConstraint(f"status IN ({_sql(SUB_STATUSES)})", name=op.f("ck_l1_webhook_subscriptions_status_known")),
         sa.CheckConstraint(
             f"billing_mode IN ({_sql(BILLING_MODES)})", name=op.f("ck_l1_webhook_subscriptions_billing_mode_known")
@@ -86,6 +90,9 @@ def upgrade() -> None:
         SUBS_TABLE,
         ["status", "paid_until"],
     )
+
+    # Prepaid debits for L1 webhook subscriptions are recorded in the prepaid ledger (direction debit).
+    _replace_ledger_kinds(NEW_LEDGER_KINDS_SQL)
     op.create_index(
         "ix_l1_webhook_subscriptions_merchant_status",
         SUBS_TABLE,
@@ -140,7 +147,20 @@ def upgrade() -> None:
     )
 
 
+LEDGER_TABLE = "prepaid_ledger_entries"
+LEDGER_KIND_CHECK = "ck_prepaid_ledger_entries_kind_known"
+OLD_LEDGER_KINDS_SQL = "kind IN ('refund', 'expiry', 'failed_delivery_credit')"
+NEW_LEDGER_KINDS_SQL = "kind IN ('refund', 'expiry', 'failed_delivery_credit', 'l1_webhook_debit')"
+
+
+def _replace_ledger_kinds(condition: str) -> None:
+    op.drop_constraint(op.f(LEDGER_KIND_CHECK), LEDGER_TABLE, type_="check")
+    op.create_check_constraint(op.f(LEDGER_KIND_CHECK), LEDGER_TABLE, condition)
+
+
 def downgrade() -> None:
+    op.execute("DELETE FROM prepaid_ledger_entries WHERE kind = 'l1_webhook_debit'")
+    _replace_ledger_kinds(OLD_LEDGER_KINDS_SQL)
     op.drop_index("ix_l1_webhook_deliveries_sub_created", table_name=DELIVERIES_TABLE)
     op.drop_index("ix_l1_webhook_deliveries_status_next_attempt", table_name=DELIVERIES_TABLE)
     op.drop_table(DELIVERIES_TABLE)

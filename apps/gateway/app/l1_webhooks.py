@@ -19,10 +19,9 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 from sqlalchemy import func, or_, select, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.bip340 import verify_schnorr
 from app.config import Settings, get_settings
 from app.deps import PaymentVerifier, get_db_session, get_engine, get_redis
 from app.fees import FEE_VERSION_V2, X402_FEE_BPS_V2
@@ -32,10 +31,14 @@ from app.models import (
     L1_WEBHOOK_BILLING_MODES,
     L1_WEBHOOK_EVENTS,
     L1_WEBHOOK_TEST_EVENT,
+    LEDGER_KIND_L1_WEBHOOK_DEBIT,
     L1WebhookDelivery,
     L1WebhookSubscription,
     Merchant,
     PrepaidBalance,
+    PrepaidDebit,
+    PrepaidLedgerEntry,
+    Settlement,
 )
 from app.payments import PaymentVerificationError, RpcUnavailableError
 from app.schemas import (
@@ -52,6 +55,7 @@ from app.schemas import (
     PrepaidDebitHeader,
     compute_fee_split,
     new_payment_nonce,
+    prepaid_body_hash,
 )
 from app.security import (
     RateLimit,
@@ -398,109 +402,264 @@ async def _issue_402_response(
     )
 
 
-async def _debit_prepaid_balance(
-    session: AsyncSession,
-    redis: Redis,
-    merchant: Merchant,
-    prepaid_header: str | None,
-    fee_sompi: int,
-) -> tuple[bool, str | None]:
-    """Atomically debit fee_sompi from a PrepaidBalance inside the caller's DB transaction.
+L1_PREPAID_SLUG: Final = "__l1_webhooks__"
+L1_PREPAID_PATH: Final = "/api/l1-webhooks/subscriptions"
+L1_PREPAID_CHALLENGE_PATH: Final = "/api/l1-webhooks/subscriptions/prepaid-challenge"
 
-    Supports either a signed X-KasGate-Prepaid debit header (verified against its Redis challenge)
-    or a direct authenticated merchant balance debit (scoped strictly to merchant.id).
+
+def _json_error(status_code: int, code: str, detail: str) -> JSONResponse:
+    return JSONResponse(status_code=status_code, content={"code": code, "detail": detail})
+
+
+def _replayed_response() -> JSONResponse:
+    return _json_error(
+        status.HTTP_409_CONFLICT,
+        "payment_replayed",
+        "This transaction or payment nonce was already used.",
+    )
+
+
+def l1_prepaid_merchant_ids(settings: Settings, merchant_id: uuid.UUID) -> frozenset[uuid.UUID]:
+    """Merchants whose prepaid balances may pay for L1 webhook subscriptions.
+
+    The platform merchants are the admin flagged ones (UPSTREAM_ADMIN_MERCHANT_IDS). When none is configured,
+    a merchant may only spend prepaid credit held with itself, never credit held with another merchant.
     """
-    now = _now()
-    target_merchant_id = merchant.id
-    target_pubkey: str | None = None
+    platform = frozenset(settings.upstream_admin_merchant_ids)
+    return platform if platform else frozenset({merchant_id})
 
-    if prepaid_header:
-        raw_hdr = prepaid_header.strip()
-        try:
-            debit_hdr = PrepaidDebitHeader.from_header(raw_hdr)
-        except (ValidationError, ValueError):
-            # Allow passing a Kaspa P2PK payer address scoped to this authenticated merchant's own balance.
-            pubkey = payer_public_key(raw_hdr)
-            if pubkey is None:
-                return False, "invalid_prepaid_header"
-            target_pubkey = pubkey
-        else:
-            from app.proxy import StoredPrepaidChallenge, prepaid_challenge_key
 
-            try:
-                stored_raw = await redis.get(prepaid_challenge_key(debit_hdr.nonce))
-            except RedisError:
-                return False, "service_unavailable"
-            if stored_raw is None:
-                return False, "prepaid_challenge_expired"
-            try:
-                stored = StoredPrepaidChallenge.from_json(stored_raw)
-            except (ValidationError, ValueError):
-                return False, "invalid_prepaid_header"
-            if stored.amount_sompi < fee_sompi:
-                return False, "insufficient_prepaid_challenge_amount"
-            if not verify_schnorr(
-                stored.message(debit_hdr.nonce).encode(),
-                bytes.fromhex(stored.payer_public_key),
-                bytes.fromhex(debit_hdr.signature),
-            ):
-                return False, "invalid_prepaid_signature"
-            try:
-                deleted = await redis.delete(prepaid_challenge_key(debit_hdr.nonce))
-            except RedisError:
-                return False, "service_unavailable"
-            if not deleted:
-                return False, "prepaid_nonce_replayed"
-            target_merchant_id = stored.merchant_id
-            target_pubkey = stored.payer_public_key
+def l1_prepaid_issuing_merchant_id(settings: Settings, merchant_id: uuid.UUID) -> uuid.UUID:
+    platform = sorted(settings.upstream_admin_merchant_ids, key=str)
+    return platform[0] if platform else merchant_id
 
-    where_clauses = [
-        PrepaidBalance.merchant_id == target_merchant_id,
-        PrepaidBalance.balance_sompi - PrepaidBalance.refund_hold_sompi >= fee_sompi,
-        or_(PrepaidBalance.expires_at.is_(None), PrepaidBalance.expires_at > now),
-    ]
-    if target_pubkey is not None:
-        where_clauses.append(PrepaidBalance.payer_public_key == target_pubkey)
-        candidate_id_stmt = select(PrepaidBalance.id).where(*where_clauses).limit(1)
-    else:
-        candidate_id_stmt = (
-            select(PrepaidBalance.id).where(*where_clauses).order_by(PrepaidBalance.balance_sompi.desc()).limit(1)
+
+@dataclasses.dataclass(frozen=True)
+class PrepaidDebitAuthorization:
+    nonce: str
+    challenge_key: str
+    lock_key: str
+    balance_merchant_id: uuid.UUID
+    payer_public_key: str
+    payer_address: str
+
+
+async def _authorize_prepaid_debit(
+    redis: Redis,
+    session: AsyncSession,
+    settings: Settings,
+    merchant: Merchant,
+    request: Request,
+    prepaid_header: str,
+    fee_sompi: int,
+    body: bytes,
+) -> PrepaidDebitAuthorization | JSONResponse:
+    """Verify a signed, route bound X-KasGate-Prepaid header. Never debits; never accepts an unsigned header."""
+    from app.proxy import (
+        StoredPrepaidChallenge,
+        prepaid_challenge_key,
+        prepaid_nonce_lock_key,
+        request_path_and_query,
+        verify_prepaid_signature,
+    )
+
+    try:
+        debit_hdr = PrepaidDebitHeader.from_header(prepaid_header.strip())
+    except (ValidationError, ValueError):
+        return _json_error(
+            status.HTTP_400_BAD_REQUEST,
+            "invalid_prepaid_header",
+            f"{HEADER_PREPAID_DEBIT} must be a signed prepaid debit header.",
+        )
+    nonce = debit_hdr.nonce
+    challenge_key = prepaid_challenge_key(nonce)
+    try:
+        stored_raw = await redis.get(challenge_key)
+    except RedisError as exc:
+        logger.exception("prepaid challenge store unavailable")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Prepaid debit store is temporarily unavailable.",
+        ) from exc
+    if stored_raw is None:
+        return _json_error(
+            status.HTTP_402_PAYMENT_REQUIRED,
+            "prepaid_challenge_expired",
+            "The prepaid challenge is unknown, expired or already used; request a new one.",
+        )
+    try:
+        stored = StoredPrepaidChallenge.from_json(stored_raw)
+    except (ValidationError, ValueError, KeyError, TypeError):
+        return _json_error(
+            status.HTTP_402_PAYMENT_REQUIRED, "invalid_prepaid_header", "The prepaid challenge is malformed."
         )
 
-    balance_id = (await session.execute(candidate_id_stmt)).scalar_one_or_none()
-    if balance_id is None:
-        return False, "insufficient_balance"
+    if stored.expires_at <= _now():
+        return _json_error(
+            status.HTTP_402_PAYMENT_REQUIRED,
+            "prepaid_challenge_expired",
+            "The prepaid challenge has expired; request a new one.",
+        )
+    if (
+        stored.slug != L1_PREPAID_SLUG
+        or stored.method != "POST"
+        or stored.path != request_path_and_query(request)
+        or stored.path.split("?", 1)[0] != L1_PREPAID_PATH
+        or stored.body_hash != prepaid_body_hash(body)
+        or stored.merchant_id not in l1_prepaid_merchant_ids(settings, merchant.id)
+    ):
+        return _json_error(
+            status.HTTP_402_PAYMENT_REQUIRED,
+            "invalid_prepaid_header",
+            "The prepaid challenge was issued for another route, body or merchant.",
+        )
+    if stored.amount_sompi != fee_sompi:
+        return _json_error(
+            status.HTTP_402_PAYMENT_REQUIRED,
+            "invalid_prepaid_header",
+            "The prepaid challenge amount does not match the L1 webhook subscription fee.",
+        )
+    if payer_public_key(stored.payer_address) != stored.payer_public_key or not verify_prepaid_signature(
+        stored.message(nonce), debit_hdr.signature, stored.payer_public_key
+    ):
+        return _json_error(
+            status.HTTP_402_PAYMENT_REQUIRED,
+            "invalid_prepaid_signature",
+            "Signature is not a signature by the depositing key over this debit challenge.",
+        )
 
+    used_sub = (
+        await session.execute(select(L1WebhookSubscription.id).where(L1WebhookSubscription.payment_nonce == nonce))
+    ).first()
+    used_debit = (await session.execute(select(PrepaidDebit.id).where(PrepaidDebit.nonce == nonce))).first()
+    if used_sub is not None or used_debit is not None:
+        return _json_error(
+            status.HTTP_409_CONFLICT, "prepaid_nonce_replayed", "This prepaid debit nonce was already used."
+        )
+
+    lock_key = prepaid_nonce_lock_key(nonce)
+    try:
+        claimed = bool(await redis.set(lock_key, "1", nx=True, ex=L1_REPLAY_TTL_SECONDS))
+    except RedisError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Prepaid replay protection is temporarily unavailable.",
+        ) from exc
+    if not claimed:
+        return _json_error(
+            status.HTTP_409_CONFLICT, "prepaid_nonce_replayed", "This prepaid debit is already being processed."
+        )
+    return PrepaidDebitAuthorization(
+        nonce=nonce,
+        challenge_key=challenge_key,
+        lock_key=lock_key,
+        balance_merchant_id=stored.merchant_id,
+        payer_public_key=stored.payer_public_key,
+        payer_address=stored.payer_address,
+    )
+
+
+async def _debit_prepaid_balance(
+    session: AsyncSession,
+    auth: PrepaidDebitAuthorization,
+    subscription_id: uuid.UUID,
+    fee_sompi: int,
+) -> tuple[bool, str | None]:
+    """Debit the signed payer's balance held with the challenge merchant and write the ledger row.
+
+    Runs inside the caller's transaction, which also inserts the subscription; nothing is committed here.
+    """
+    now = _now()
+    spendable = (
+        PrepaidBalance.merchant_id == auth.balance_merchant_id,
+        PrepaidBalance.payer_public_key == auth.payer_public_key,
+        PrepaidBalance.balance_sompi - PrepaidBalance.refund_hold_sompi >= fee_sompi,
+        or_(PrepaidBalance.expires_at.is_(None), PrepaidBalance.expires_at > now),
+    )
     from_credit = func.least(PrepaidBalance.credit_balance_sompi, fee_sompi)
-    updated = (
+    row = (
         await session.execute(
             update(PrepaidBalance)
-            .where(
-                PrepaidBalance.id == balance_id,
-                PrepaidBalance.balance_sompi - PrepaidBalance.refund_hold_sompi >= fee_sompi,
-                or_(PrepaidBalance.expires_at.is_(None), PrepaidBalance.expires_at > now),
-            )
+            .where(*spendable)
             .values(
                 balance_sompi=PrepaidBalance.balance_sompi - fee_sompi,
                 debited_sompi=PrepaidBalance.debited_sompi + fee_sompi,
                 credit_balance_sompi=PrepaidBalance.credit_balance_sompi - from_credit,
                 updated_at=func.now(),
             )
-            .returning(PrepaidBalance.id)
+            .returning(PrepaidBalance.id, PrepaidBalance.balance_sompi)
         )
-    ).scalar_one_or_none()
-    if updated is None:
+    ).one_or_none()
+    if row is None:
         return False, "insufficient_balance"
+    balance_id, balance_after = row
+    session.add(
+        PrepaidLedgerEntry(
+            balance_id=balance_id,
+            merchant_id=auth.balance_merchant_id,
+            payer_address=auth.payer_address,
+            kind=LEDGER_KIND_L1_WEBHOOK_DEBIT,
+            direction="debit",
+            amount_sompi=fee_sompi,
+            balance_after_sompi=int(balance_after),
+            note=f"l1 webhook subscription {subscription_id} prepaid nonce {auth.nonce}"[:300],
+        )
+    )
+    await session.flush()
     return True, None
+
+
+@dataclasses.dataclass(frozen=True)
+class Verified402Payment:
+    tx_id: str
+    nonce: str
+    challenge_key: str
+    lock_keys: tuple[str, ...]
+
+
+async def _release_keys(redis: Redis, keys: Sequence[str]) -> None:
+    if not keys:
+        return
+    with contextlib.suppress(RedisError):
+        await redis.delete(*keys)
+
+
+async def _payment_seen_before(session: AsyncSession, tx_ids: Sequence[str], nonce: str) -> bool:
+    """Durable replay check across L1 webhook subscriptions, proxy settlements and prepaid debits."""
+    ids = [t for t in tx_ids if t]
+    sub = (
+        await session.execute(
+            select(L1WebhookSubscription.id).where(
+                or_(
+                    L1WebhookSubscription.payment_tx_id.in_(ids),
+                    L1WebhookSubscription.payment_nonce == nonce,
+                )
+            )
+        )
+    ).first()
+    if sub is not None:
+        return True
+    settled = (
+        await session.execute(
+            select(Settlement.id).where(or_(Settlement.tx_id.in_(ids), Settlement.payment_nonce == nonce))
+        )
+    ).first()
+    if settled is not None:
+        return True
+    debit = (await session.execute(select(PrepaidDebit.id).where(PrepaidDebit.nonce == nonce))).first()
+    return debit is not None
 
 
 async def _verify_402_payment(
     redis: Redis,
+    session: AsyncSession,
     engine: PaymentVerifier,
     settings: Settings,
     sig_header: str,
-) -> JSONResponse | None:
-    """Verify PAYMENT-SIGNATURE against its stored challenge with replay protection. Returns None on success."""
+) -> Verified402Payment | JSONResponse:
+    """Verify PAYMENT-SIGNATURE first, then claim replay locks. Returns the verified payment on success."""
+    from app.proxy import REPLAY_LOCK_PREFIX
+
     try:
         signature = PaymentSignature.from_header(sig_header)
     except (ValidationError, ValueError):
@@ -511,29 +670,7 @@ async def _verify_402_payment(
             detail="PAYMENT-SIGNATURE header is malformed or invalid.",
         )
 
-    tx_key = f"{L1_TX_USED_PREFIX}{signature.txId}"
-    nonce_key = f"{L1_NONCE_USED_PREFIX}{signature.nonce}"
     challenge_key = f"{L1_CHALLENGE_PREFIX}{signature.nonce}"
-
-    try:
-        tx_already_used = await redis.exists(tx_key)
-        nonce_already_used = await redis.exists(nonce_key)
-    except RedisError as exc:
-        logger.exception("replay check failed for L1 webhook 402 payment")
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Payment replay protection is temporarily unavailable.",
-        ) from exc
-
-    if tx_already_used or nonce_already_used:
-        return JSONResponse(
-            status_code=status.HTTP_409_CONFLICT,
-            content={
-                "code": "payment_replayed",
-                "detail": "This transaction or payment nonce was already used.",
-            },
-        )
-
     try:
         challenge_raw = await redis.get(challenge_key)
     except RedisError as exc:
@@ -542,6 +679,18 @@ async def _verify_402_payment(
             detail="Payment challenge store is temporarily unavailable.",
         ) from exc
     if challenge_raw is None:
+        # The challenge may be gone because this payment already succeeded: answer replays durably.
+        if await _payment_seen_before(session, [signature.txId], signature.nonce):
+            return _replayed_response()
+        return await _issue_402_response(
+            redis,
+            settings,
+            code="payment_expired",
+            detail="The payment challenge is unknown or has expired; pay the fresh challenge.",
+        )
+    try:
+        required = PaymentRequired.model_validate_json(challenge_raw)
+    except ValidationError:
         return await _issue_402_response(
             redis,
             settings,
@@ -549,55 +698,71 @@ async def _verify_402_payment(
             detail="The payment challenge is unknown or has expired; pay the fresh challenge.",
         )
 
-    required = PaymentRequired.model_validate_json(challenge_raw)
-
-    # Atomically claim tx and nonce before submitting to the node.
-    try:
-        tx_claimed = await redis.set(tx_key, "1", nx=True, ex=L1_REPLAY_TTL_SECONDS)
-        nonce_claimed = await redis.set(nonce_key, "1", nx=True, ex=L1_REPLAY_TTL_SECONDS) if tx_claimed else False
-    except RedisError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Payment replay protection is temporarily unavailable.",
-        ) from exc
-    if not tx_claimed or not nonce_claimed:
-        if tx_claimed and not nonce_claimed:
-            with contextlib.suppress(RedisError):
-                await redis.delete(tx_key)
-        return JSONResponse(
-            status_code=status.HTTP_409_CONFLICT,
-            content={
-                "code": "payment_replayed",
-                "detail": "This transaction or payment nonce was already used.",
-            },
-        )
-
+    # Verify (and settle) before claiming anything, so an invalid payment can never burn a tx id or nonce.
     try:
         verified, tx = engine.verify(signature, required)
         await engine.resolve_inputs(signature, tx)
         verified = await engine.settle(tx, verified, required)
     except RpcUnavailableError as exc:
-        with contextlib.suppress(RedisError):
-            await redis.delete(tx_key, nonce_key)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=f"Kaspa node unavailable during payment verification: {exc.message}",
         ) from exc
     except PaymentVerificationError as exc:
-        with contextlib.suppress(RedisError):
-            await redis.delete(tx_key, nonce_key)
-        return await _issue_402_response(
-            redis,
-            settings,
-            code=exc.code,
-            detail=exc.message,
-        )
+        return await _issue_402_response(redis, settings, code=exc.code, detail=exc.message)
 
-    with contextlib.suppress(RedisError):
-        await redis.delete(challenge_key)
-        if verified.tx_id != signature.txId:
-            await redis.set(f"{L1_TX_USED_PREFIX}{verified.tx_id}", "1", ex=L1_REPLAY_TTL_SECONDS)
-    return None
+    tx_ids = sorted({signature.txId.lower(), verified.tx_id.lower()})
+    if await _payment_seen_before(session, tx_ids, signature.nonce):
+        return _replayed_response()
+
+    # Shared tx namespace with the proxy (kasgate:tx:), so one L1 tx cannot pay a /p/{slug} call and a subscription.
+    lock_keys = [f"{REPLAY_LOCK_PREFIX}{t}" for t in tx_ids]
+    lock_keys += [f"{L1_TX_USED_PREFIX}{t}" for t in tx_ids]
+    lock_keys.append(f"{L1_NONCE_USED_PREFIX}{signature.nonce}")
+    claimed: list[str] = []
+    try:
+        for key in lock_keys:
+            if not await redis.set(key, "1", nx=True, ex=L1_REPLAY_TTL_SECONDS):
+                await _release_keys(redis, claimed)
+                return _replayed_response()
+            claimed.append(key)
+    except RedisError as exc:
+        await _release_keys(redis, claimed)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Payment replay protection is temporarily unavailable.",
+        ) from exc
+    return Verified402Payment(
+        tx_id=verified.tx_id.lower(),
+        nonce=signature.nonce,
+        challenge_key=challenge_key,
+        lock_keys=tuple(claimed),
+    )
+
+
+async def _lock_merchant_and_count_active(session: AsyncSession, merchant_id: uuid.UUID) -> int:
+    """Serialize subscription cap decisions per merchant by locking the merchant row, then count active ones."""
+    await session.execute(select(Merchant.id).where(Merchant.id == merchant_id).with_for_update())
+    return int(
+        (
+            await session.execute(
+                select(func.count(L1WebhookSubscription.id)).where(
+                    L1WebhookSubscription.merchant_id == merchant_id,
+                    L1WebhookSubscription.status == "active",
+                )
+            )
+        ).scalar_one()
+    )
+
+
+def _cap_reached_error(settings: Settings) -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        detail=(
+            f"Active L1 webhook subscription cap reached "
+            f"({settings.l1_webhook_max_active_per_merchant} maximum per merchant)."
+        ),
+    )
 
 
 # ---------------------------------------------------------------- signed delivery
@@ -692,6 +857,105 @@ async def list_subscriptions(
     )
 
 
+class L1WebhookPrepaidChallengeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    payer_address: str = Field(min_length=10, max_length=128)
+    body_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class L1WebhookPrepaidChallenge(BaseModel):
+    nonce: str
+    message: str
+    slug: str
+    merchant_id: uuid.UUID
+    payer_address: str
+    method: str
+    path: str
+    body_hash: str
+    amount_sompi: str
+    expires_at: datetime
+    header: str
+
+
+@router.post("/subscriptions/prepaid-challenge", status_code=status.HTTP_201_CREATED)
+async def issue_subscription_prepaid_challenge(
+    payload: L1WebhookPrepaidChallengeRequest,
+    merchant: CurrentMerchant,
+    session: DbSession,
+    redis: RedisDep,
+) -> L1WebhookPrepaidChallenge:
+    """Issue a single use prepaid debit challenge bound to POST /api/l1-webhooks/subscriptions and the exact body."""
+    from app.proxy import StoredPrepaidChallenge, prepaid_challenge_key
+
+    settings = get_settings()
+    await enforce_rate_limit(redis, RATE_LIMIT_L1_WEBHOOK_WRITE, f"merchant:{merchant.id}")
+    public_key = payer_public_key(payload.payer_address)
+    if public_key is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="payer_address must be a Kaspa P2PK address on the gateway network.",
+        )
+    try:
+        validate_kaspa_address(payload.payer_address, settings.kaspa_network)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
+
+    balance_merchant_id = l1_prepaid_issuing_merchant_id(settings, merchant.id)
+    fee = settings.l1_webhook_create_fee_sompi
+    balance = (
+        await session.execute(
+            select(PrepaidBalance).where(
+                PrepaidBalance.merchant_id == balance_merchant_id,
+                PrepaidBalance.payer_public_key == public_key,
+            )
+        )
+    ).scalar_one_or_none()
+    spendable = 0
+    if balance is not None and (balance.expires_at is None or balance.expires_at > _now()):
+        spendable = balance.balance_sompi - balance.refund_hold_sompi
+    if spendable < fee:
+        raise HTTPException(
+            status_code=status.HTTP_402_PAYMENT_REQUIRED,
+            detail=f"Spendable prepaid KAS balance is insufficient for L1 webhook creation ({fee} sompi required).",
+        )
+
+    nonce = new_payment_nonce()
+    stored = StoredPrepaidChallenge(
+        slug=L1_PREPAID_SLUG,
+        merchant_id=balance_merchant_id,
+        payer_address=payload.payer_address,
+        payer_public_key=public_key,
+        method="POST",
+        path=L1_PREPAID_PATH,
+        body_hash=payload.body_hash,
+        amount_sompi=fee,
+        kas_usd_rate=None,
+        expires_at=_now().replace(microsecond=0) + timedelta(seconds=settings.payment_max_age_seconds),
+    )
+    try:
+        await redis.set(prepaid_challenge_key(nonce), stored.to_json(), ex=settings.payment_max_age_seconds)
+    except RedisError as exc:
+        logger.exception("prepaid challenge store unavailable")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Prepaid debit store is temporarily unavailable.",
+        ) from exc
+    return L1WebhookPrepaidChallenge(
+        nonce=nonce,
+        message=stored.message(nonce),
+        slug=stored.slug,
+        merchant_id=stored.merchant_id,
+        payer_address=stored.payer_address,
+        method=stored.method,
+        path=stored.path,
+        body_hash=stored.body_hash,
+        amount_sompi=str(fee),
+        expires_at=stored.expires_at,
+        header=HEADER_PREPAID_DEBIT,
+    )
+
+
 @router.post(
     "/subscriptions",
     status_code=status.HTTP_201_CREATED,
@@ -713,25 +977,6 @@ async def create_subscription(
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
 
-    active_count = int(
-        (
-            await session.execute(
-                select(func.count(L1WebhookSubscription.id)).where(
-                    L1WebhookSubscription.merchant_id == merchant.id,
-                    L1WebhookSubscription.status == "active",
-                )
-            )
-        ).scalar_one()
-    )
-    if active_count >= settings.l1_webhook_max_active_per_merchant:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=(
-                f"Active L1 webhook subscription cap reached "
-                f"({settings.l1_webhook_max_active_per_merchant} maximum per merchant)."
-            ),
-        )
-
     prepaid_header = request.headers.get(HEADER_PREPAID_DEBIT)
     sig_header = request.headers.get(HEADER_PAYMENT_SIGNATURE)
     if prepaid_header and sig_header:
@@ -745,43 +990,95 @@ async def create_subscription(
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Invalid billing_mode.")
 
     fee = settings.l1_webhook_create_fee_sompi
+    prepaid_auth: PrepaidDebitAuthorization | None = None
+    paid_402: Verified402Payment | None = None
 
-    if billing_mode == "prepaid":
-        ok, err_code = await _debit_prepaid_balance(session, redis, merchant, prepaid_header, fee)
-        if not ok:
-            if err_code == "service_unavailable":
-                raise HTTPException(
-                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                    detail="Prepaid debit store is temporarily unavailable.",
-                )
-            if err_code == "prepaid_nonce_replayed":
-                return JSONResponse(
-                    status_code=status.HTTP_409_CONFLICT,
-                    content={"code": err_code, "detail": "Prepaid debit nonce was already used."},
-                )
+    if billing_mode == "prepaid" or prepaid_header is not None:
+        billing_mode = "prepaid"
+        if not prepaid_header:
             return JSONResponse(
                 status_code=status.HTTP_402_PAYMENT_REQUIRED,
                 content={
-                    "code": err_code or "insufficient_balance",
+                    "code": "prepaid_signature_required",
                     "detail": (
-                        f"Spendable prepaid KAS balance is insufficient for L1 webhook creation ({fee} sompi required)."
+                        f"Prepaid billing needs a signed {HEADER_PREPAID_DEBIT} header. Request a challenge at "
+                        f"POST {L1_PREPAID_CHALLENGE_PATH} with the SHA-256 body hash of this request."
                     ),
+                    "prepaid_challenge_url": L1_PREPAID_CHALLENGE_PATH,
                 },
             )
+        raw_body = await request.body()
+        authorized = await _authorize_prepaid_debit(
+            redis, session, settings, merchant, request, prepaid_header, fee, raw_body
+        )
+        if isinstance(authorized, JSONResponse):
+            return authorized
+        prepaid_auth = authorized
     else:
         if not sig_header:
             return await _issue_402_response(redis, settings)
-        err_response = await _verify_402_payment(redis, engine, settings, sig_header)
-        if err_response is not None:
-            return err_response
+        verified = await _verify_402_payment(redis, session, engine, settings, sig_header)
+        if isinstance(verified, JSONResponse):
+            return verified
+        paid_402 = verified
+
+    claimed_keys: list[str] = list(paid_402.lock_keys) if paid_402 is not None else []
+    if prepaid_auth is not None:
+        claimed_keys.append(prepaid_auth.lock_key)
+
+    async def _abort() -> None:
+        await session.rollback()
+        await _release_keys(redis, claimed_keys)
+
+    # Cap check under the merchant row lock, inside the transaction that inserts the subscription.
+    try:
+        active_count = await _lock_merchant_and_count_active(session, merchant.id)
+    except SQLAlchemyError as exc:
+        await _abort()
+        logger.exception("merchant lock failed for L1 webhook create")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Subscription store is temporarily unavailable."
+        ) from exc
+    if active_count >= settings.l1_webhook_max_active_per_merchant:
+        await _abort()
+        raise _cap_reached_error(settings)
 
     initial_snapshot = await _seed_initial_snapshot(
         engine, validated_address, settings.kaspa_network, payload.min_confirmations
     )
     plaintext_secret = generate_webhook_secret()
     now = _now()
+    sub_id = uuid.uuid4()
+
+    if prepaid_auth is not None:
+        try:
+            ok, _err = await _debit_prepaid_balance(session, prepaid_auth, sub_id, fee)
+        except IntegrityError:
+            await _abort()
+            return _json_error(
+                status.HTTP_409_CONFLICT, "prepaid_nonce_replayed", "This prepaid debit nonce was already used."
+            )
+        except SQLAlchemyError as exc:
+            await _abort()
+            logger.exception("prepaid debit failed for L1 webhook create")
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Prepaid debit store is temporarily unavailable.",
+            ) from exc
+        if not ok:
+            await _abort()
+            return JSONResponse(
+                status_code=status.HTTP_402_PAYMENT_REQUIRED,
+                content={
+                    "code": "insufficient_balance",
+                    "detail": (
+                        f"Spendable prepaid KAS balance is insufficient for L1 webhook creation ({fee} sompi required)."
+                    ),
+                },
+            )
+
     sub = L1WebhookSubscription(
-        id=uuid.uuid4(),
+        id=sub_id,
         merchant_id=merchant.id,
         address=validated_address,
         target_url=payload.target_url,
@@ -796,9 +1093,29 @@ async def create_subscription(
         paid_until=now + timedelta(days=settings.l1_webhook_window_days),
         deliveries_used=0,
         deliveries_quota=settings.l1_webhook_deliveries_quota,
+        payment_tx_id=paid_402.tx_id if paid_402 is not None else None,
+        payment_nonce=paid_402.nonce if paid_402 is not None else (prepaid_auth.nonce if prepaid_auth else None),
     )
     session.add(sub)
-    await session.commit()
+    # One atomic commit: subscription, durable payment tx id and nonce, prepaid debit and ledger row.
+    try:
+        await session.commit()
+    except IntegrityError:
+        await _abort()
+        return _replayed_response()
+    except SQLAlchemyError as exc:
+        await _abort()
+        logger.exception("L1 webhook subscription could not be stored")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Subscription store is temporarily unavailable."
+        ) from exc
+
+    if paid_402 is not None:
+        with contextlib.suppress(RedisError):
+            await redis.delete(paid_402.challenge_key)
+    if prepaid_auth is not None:
+        with contextlib.suppress(RedisError):
+            await redis.delete(prepaid_auth.challenge_key)
     await session.refresh(sub)
 
     result = L1WebhookSubscriptionCreated(
@@ -837,25 +1154,12 @@ async def update_subscription(
                     status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                     detail="Subscription delivery quota has been exhausted.",
                 )
-            active_count = int(
-                (
-                    await session.execute(
-                        select(func.count(L1WebhookSubscription.id)).where(
-                            L1WebhookSubscription.merchant_id == merchant.id,
-                            L1WebhookSubscription.status == "active",
-                            L1WebhookSubscription.id != sub.id,
-                        )
-                    )
-                ).scalar_one()
-            )
-            if active_count >= settings.l1_webhook_max_active_per_merchant:
-                raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                    detail=(
-                        f"Active L1 webhook subscription cap reached "
-                        f"({settings.l1_webhook_max_active_per_merchant} maximum per merchant)."
-                    ),
-                )
+            # Lock the merchant row before counting so concurrent reactivations cannot exceed the cap.
+            active_count = await _lock_merchant_and_count_active(session, merchant.id)
+            await session.refresh(sub)
+            if sub.status != "active" and active_count >= settings.l1_webhook_max_active_per_merchant:
+                await session.rollback()
+                raise _cap_reached_error(settings)
             sub.consecutive_failures = 0
         sub.status = payload.status
 

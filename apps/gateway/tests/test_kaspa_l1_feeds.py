@@ -241,3 +241,26 @@ def test_register_kaspa_l1_apis_testnet_vs_mainnet() -> None:
     }
     post_slugs = [p["slug"] for m, _u, p in calls if m == "POST" and p]
     assert "kcc20-decode" not in post_slugs
+
+
+async def test_upstream_http_error_returns_generic_502_without_leaking_details(
+    client: httpx.AsyncClient,
+    override_settings: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    override_settings(feed_secret=FEED_SECRET, kaspa_network="kaspa:testnet-10")
+    _install_mock_inspector(monkeypatch)
+    leak = "connection refused to https://internal-explorer.example:1234/secret-path"
+
+    async def _boom(*args: Any, **kwargs: Any) -> Any:
+        raise httpx.ConnectError(leak)
+
+    monkeypatch.setattr(sys.modules["app.kaspa_l1_inspector"], "decode_kaspa_tx", _boom)
+    monkeypatch.setattr(sys.modules["app.kaspa_l1_inspector"], "decode_kcc20_tx", _boom)
+    headers = {FEED_AUTH_HEADER: FEED_SECRET}
+    for path in ("kaspa-tx-decode", "kcc20-decode"):
+        res = await client.get(f"/internal/feeds/{path}?tx_id={SAMPLE_TX}", headers=headers)
+        assert res.status_code == 502, res.text
+        assert res.json()["detail"] == "Upstream Kaspa explorer request failed."
+        assert "internal-explorer" not in res.text
+        assert "secret-path" not in res.text

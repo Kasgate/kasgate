@@ -118,9 +118,10 @@ async def kaspa_tx_decode_feed(
             detail=f"Upstream Kaspa indexer returned HTTP {exc.response.status_code}.",
         ) from exc
     except httpx.HTTPError as exc:
+        logger.warning("upstream Kaspa explorer request failed: %s: %s", type(exc).__name__, exc)
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"Upstream Kaspa indexer error: {exc}",
+            detail="Upstream Kaspa explorer request failed.",
         ) from exc
     return _serialize_inspector_result(decoded)
 
@@ -165,8 +166,9 @@ async def kcc20_decode_feed(
             detail=f"Upstream Kaspa indexer returned HTTP {exc.response.status_code}.",
         ) from exc
     except httpx.HTTPError as exc:
+        logger.warning("upstream Kaspa explorer request failed: %s: %s", type(exc).__name__, exc)
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"Upstream Kaspa indexer error: {exc}",
+            detail="Upstream Kaspa explorer request failed.",
         ) from exc
     return _serialize_inspector_result(decoded)
