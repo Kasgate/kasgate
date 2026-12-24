@@ -21,6 +21,11 @@ const GUIDES: { href: string; title: string; body: string }[] = [
   { href: "/docs/channels", title: "Payment channels", body: "Pay for many calls with a single on-chain deposit, then close when you choose." },
   { href: "/docs/covenants", title: "Covenant upgrades", body: "Streaming micro-call vaults, KasRelay node staking vaults and covenant-bound KAS compute-credit vouchers, with live " + (IS_TESTNET ? "testnet-10" : "network") + " parameters." },
   { href: "/docs/reputation", title: "Seller reputation", body: "How a seller's score is earned, and how buyers filter by it." },
+  {
+    href: "/docs/kasrelay#pricing-abuse-resistance",
+    title: "Pricing abuse resistance",
+    body: "Price spike and Paused badges in the directory, price pinning headers for buyers and agents, and receipt backed disputes that feed reputation and temporary circuit breaking.",
+  },
   { href: "/docs/kasrelay", title: "Selling Kaspa node access", body: "List your Kaspa node as a paid endpoint and show its health to buyers. KasRelay is live, and paid node calls use the 1.5% KasRelay fee." },
   { href: "/docs/metered-pricing", title: "Metered pricing", body: "Charge for what each call actually uses, up to a maximum you set." },
   { href: "/docs/private-402", title: "Private 402", body: "Encrypt request and response bodies between buyer and seller, so KasGate only relays ciphertext." },

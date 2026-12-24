@@ -10,6 +10,7 @@ import { MIN_SCORE_OPTIONS, meetsMinScore, parseMinScore } from "@/lib/reputatio
 import { AGENT_ROLES, type DirectoryEntry } from "@/lib/types";
 import { CopyButton } from "./copy-button";
 import { DemoChip } from "./demo-chip";
+import { DirectoryTrustBadges } from "./directory-trust-badges";
 import { NodeHealthBadge } from "./node-health-badge";
 import { ReputationChip } from "./reputation-chip";
 
@@ -117,6 +118,7 @@ export function DirectoryExplorer({ entries }: { entries: DirectoryEntry[] }) {
                 </div>
               </div>
               {e.description ? <p className="mt-2 line-clamp-3 text-sm text-zinc-400">{e.description}</p> : null}
+              <DirectoryTrustBadges entry={e} />
               <div className="mt-3 flex flex-wrap items-center gap-2">
                 <DemoChip slug={e.slug} payTo={e.pay_to} />
                 <ReputationChip reputation={e.reputation} />

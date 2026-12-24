@@ -58,6 +58,79 @@ export default function KasrelayDocsPage() {
           from paid calls.
         </li>
       </ul>
+      <h2 id="pricing-abuse-resistance" className="mt-10 scroll-mt-20 text-xl font-medium text-zinc-100" data-docs-pricing-abuse="">
+        Pricing abuse resistance
+      </h2>
+      <p className="mt-3 text-sm text-zinc-400">
+        KasGate makes sudden price changes visible and gives buyers and agents ways to refuse a quote that drifted above what they agreed to.
+      </p>
+
+      <h3 className="mt-6 text-base font-medium text-zinc-200">Price change cooldowns and spike warnings</h3>
+      <p className="mt-2 text-sm text-zinc-400">
+        Price changes are subject to a cooldown, and a sharp increase raises a spike warning. Every item in <code className="font-mono text-zinc-300">GET /v1/directory</code> and{" "}
+        <code className="font-mono text-zinc-300">GET /.well-known/kasrelay.json</code> can carry these fields:
+      </p>
+      <ul className="mt-2 list-disc space-y-1.5 pl-5 text-sm text-zinc-400">
+        <li>
+          <code className="font-mono text-zinc-300">price_updated_at</code>: when the price last changed (ISO 8601 UTC), or null.
+        </li>
+        <li>
+          <code className="font-mono text-zinc-300">previous_price_sompi</code>: the price before the last change, in sompi, or null.
+        </li>
+        <li>
+          <code className="font-mono text-zinc-300">price_spike_warning</code>: true when the latest change was a sharp increase.
+        </li>
+        <li>
+          <code className="font-mono text-zinc-300">circuit_broken</code>: true when new paid calls to the listing are paused.
+        </li>
+        <li>
+          <code className="font-mono text-zinc-300">circuit_broken_until</code>: when the pause ends (ISO 8601 UTC), or null.
+        </li>
+        <li>
+          <code className="font-mono text-zinc-300">reputation_score</code>: a score from 0 to 100 (100 by default).
+        </li>
+        <li>
+          <code className="font-mono text-zinc-300">dispute_count_30d</code>: verified disputes in the last 30 days (0 by default).
+        </li>
+      </ul>
+      <p className="mt-2 text-sm text-zinc-400">
+        The{" "}
+        <Link href="/directory" className="text-kas-400 hover:underline">
+          directory
+        </Link>{" "}
+        shows a Price spike badge with the previous and current price, a Paused badge while a listing is circuit broken, and the reputation score with the dispute count when either is
+        below the default.
+      </p>
+
+      <h3 className="mt-6 text-base font-medium text-zinc-200">Buyer and agent price pinning</h3>
+      <p className="mt-2 text-sm text-zinc-400">
+        Buyers and agents can pin the price they expect by sending one or more of these request headers:
+      </p>
+      <ul className="mt-2 list-disc space-y-1.5 pl-5 text-sm text-zinc-400">
+        <li>
+          <code className="font-mono text-zinc-300">X-KasGate-Expected-Price-Sompi</code>: the price the buyer expects, in sompi.
+        </li>
+        <li>
+          <code className="font-mono text-zinc-300">X-KasGate-Max-Drift-Bps</code>: how far above the expected price the quote may drift, in basis points.
+        </li>
+        <li>
+          <code className="font-mono text-zinc-300">X-KasGate-Max-Price-Sompi</code>: the highest price the buyer will accept, in sompi.
+        </li>
+      </ul>
+      <p className="mt-2 text-sm text-zinc-400">
+        If the seller quote drifts above the pin, the gateway refuses the call with HTTP <code className="font-mono text-zinc-300">409</code> and the error{" "}
+        <code className="font-mono text-zinc-300">price_drift_exceeded</code>, so the buyer is never charged the higher price.
+      </p>
+
+      <h3 className="mt-6 text-base font-medium text-zinc-200">Receipt backed disputes</h3>
+      <p className="mt-2 text-sm text-zinc-400">
+        A buyer who was charged unfairly can open a dispute with <code className="font-mono text-zinc-300">POST /v1/disputes</code> and a JSON body with{" "}
+        <code className="font-mono text-zinc-300">receipt</code>, <code className="font-mono text-zinc-300">reason</code> and <code className="font-mono text-zinc-300">details</code>.
+        The receipt must be a signed <code className="font-mono text-zinc-300">kasgate-receipt-v2</code> that includes <code className="font-mono text-zinc-300">response_sha256</code>{" "}
+        and the payment proof, so only real paid calls can be disputed. Disputes are non custodial: KasGate never holds funds or moves money. Verified disputes feed into reputation
+        demotion and temporary circuit breaking, which the directory shows as a lower reputation score and a Paused badge.
+      </p>
+
       <p className="mt-10 border-t border-zinc-800 pt-4 text-sm text-zinc-500">
         <Link href="/docs" className="text-kas-400 hover:underline">
           All docs
