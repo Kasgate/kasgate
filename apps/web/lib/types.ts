@@ -1020,6 +1020,14 @@ export interface DirectoryEntry {
   node_health?: NodeHealth | null;
   /** kasgate-private-402-v1: present only when Private 402 is enabled on the endpoint. */
   private402?: { v: 1; pubkey: string; kid: string } | null;
+  /** Pricing abuse resistance signals (all optional; absent on older gateways). */
+  price_updated_at?: string | null;
+  previous_price_sompi?: number | null;
+  price_spike_warning?: boolean;
+  circuit_broken?: boolean;
+  circuit_broken_until?: string | null;
+  reputation_score?: number;
+  dispute_count_30d?: number;
 }
 
 export interface DirectoryManifest {

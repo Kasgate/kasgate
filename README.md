@@ -84,6 +84,14 @@ Merchants no longer need a Kaspa wallet to open a store. They can sign up or sig
 
 Once a payment settles, the paid confirmation screen shows a unified order audit and tax receipt, with no sign up needed for the buyer. From there the buyer can download a 25 column tax CSV in one click, print or save a clean 1 page PDF receipt, or open the permanent receipt page at `/pay/receipt/<session_id>`, which can be bookmarked and printed later. The same unified order view, with the Kaspa input transaction, the stablecoin payout transaction, and one click Tax CSV and Print or Save PDF buttons for every settled order, is in the merchant dashboard under Orders & Receipts. Receipts are signed with BIP 340, and anyone can verify them against the public keys at `/.well-known/kasgate-keys.json` on the gateway (`https://gw.kasgate.app/.well-known/kasgate-keys.json` on mainnet, `https://gw-testnet.kasgate.app/.well-known/kasgate-keys.json` on the testnet).
 
+### Pricing abuse resistance
+
+KasGate makes sudden price changes visible and lets buyers and agents refuse a quote that drifted above what they agreed to.
+
+- **Price change cooldowns and spike warnings.** Price changes are subject to a cooldown, and a sharp increase raises a spike warning. Every item in `GET /v1/directory` and `GET /.well-known/kasrelay.json` can carry `price_updated_at`, `previous_price_sompi`, `price_spike_warning`, `circuit_broken`, `circuit_broken_until`, `reputation_score` (0 to 100, 100 by default) and `dispute_count_30d` (0 by default). The public directory shows a Price spike badge, a Paused badge while a listing is circuit broken, and the reputation score with the dispute count.
+- **Buyer and agent price pinning.** Send `X-KasGate-Expected-Price-Sompi`, `X-KasGate-Max-Drift-Bps` and `X-KasGate-Max-Price-Sompi`. If the seller quote drifts above the pin, the gateway returns HTTP `409` `price_drift_exceeded`.
+- **Receipt backed disputes.** `POST /v1/disputes` accepts `{ receipt, reason, details }` with a signed `kasgate-receipt-v2` that includes `response_sha256` and the payment proof. Disputes are non custodial: KasGate never holds funds or moves money. Verified disputes feed into reputation demotion and temporary circuit breaking.
+
 ## Architecture
 
 | Component | Path | Stack | Role |
