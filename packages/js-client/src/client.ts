@@ -49,7 +49,16 @@ import {
   TRIAL_STATUS_PATH,
 } from "./constants.js";
 import {
+  HEADER_AGENT_BUDGET_KEY,
+  UtcDailySpendLedger,
+  defaultSpendLedgerPath,
+  isPaidEndpointUrl,
+  parseKasCapToSompi,
+  validateAgentBudgetKey,
+} from "./spend-caps.js";
+import {
   ConfigurationError,
+  LocalSpendCapError,
   InvalidBalanceSignatureError,
   InvalidChallengeError,
   NetworkMismatchError,
@@ -275,6 +284,16 @@ export interface KasGateClientOptions {
   privateMode?: boolean;
   /** Out-of-band Private 402 key pins by endpoint slug. */
   privateKeyPins?: Record<string, Private402Pin>;
+  /** Local per-call spend cap in KAS (defaults to process.env.KASGATE_MAX_PER_CALL_KAS if set). */
+  maxPerCallKas?: string | number;
+  /** Local UTC daily spend cap in KAS (defaults to process.env.KASGATE_DAILY_LIMIT_KAS if set). */
+  dailyLimitKas?: string | number;
+  /** Path to local UTC daily spend ledger JSON (default ~/.kasgate/spend-ledger.json). */
+  spendLedgerPath?: string;
+  /** Optional scoped KasGate agent budget key (kgb_...), defaults to process.env.KASGATE_AGENT_BUDGET_KEY. */
+  agentBudgetKey?: string;
+  /** Optional clock override for UTC daily spend cap tracking (testing). */
+  now?: () => Date;
 }
 
 interface PrivateTarget {
@@ -534,8 +553,12 @@ export class KasGateClient {
   readonly maxSignatureHeaderBytes: number;
   readonly pinnedFeeTo: string | null;
   readonly budget: SpendBudget | null;
+  readonly maxPerCallSompi: bigint | null;
+  readonly dailyLimitSompi: bigint | null;
+  readonly spendLedger: UtcDailySpendLedger | null;
   readonly paidReadTimeoutMs: number;
   readonly privateMode: boolean;
+  readonly #agentBudgetKey: string | null;
 
   readonly #key: BuyerKey;
   readonly #privatePins = new Map<string, Private402Pin>();
@@ -656,6 +679,25 @@ export class KasGateClient {
     } else {
       this.budget = null;
     }
+
+    const env = typeof process !== "undefined" ? process.env : {};
+    const rawMaxPerCall =
+      options.maxPerCallKas !== undefined ? options.maxPerCallKas : env.KASGATE_MAX_PER_CALL_KAS;
+    this.maxPerCallSompi =
+      rawMaxPerCall !== undefined ? parseKasCapToSompi(rawMaxPerCall, "KASGATE_MAX_PER_CALL_KAS") : null;
+
+    const rawDailyLimit =
+      options.dailyLimitKas !== undefined ? options.dailyLimitKas : env.KASGATE_DAILY_LIMIT_KAS;
+    this.dailyLimitSompi =
+      rawDailyLimit !== undefined ? parseKasCapToSompi(rawDailyLimit, "KASGATE_DAILY_LIMIT_KAS") : null;
+    this.spendLedger =
+      this.dailyLimitSompi !== null
+        ? new UtcDailySpendLedger(options.spendLedgerPath ?? defaultSpendLedgerPath(), options.now)
+        : null;
+
+    const rawAgentBudgetKey =
+      options.agentBudgetKey !== undefined ? options.agentBudgetKey : env.KASGATE_AGENT_BUDGET_KEY;
+    this.#agentBudgetKey = rawAgentBudgetKey !== undefined ? validateAgentBudgetKey(rawAgentBudgetKey) : null;
   }
 
   toString(): string {
@@ -705,7 +747,9 @@ export class KasGateClient {
     const total = plan.swapInputSompi + plan.protocolFeeSompi;
     // The 402 circuit breaker applies to a settlement too: a quote above maxPriceSompi is refused before anything is fetched.
     if (total > this.maxPriceSompi) throw new PriceCapExceededError(total, this.maxPriceSompi);
+    this.#assertLocalPerCallCap(total);
     return this.#serialized(async () => {
+      this.#assertLocalDailyCap(total);
       if (this.budget !== null) await this.budget.reserve(total);
       try {
         const kaspa = await loadKaspa(this.#kaspa);
@@ -720,6 +764,7 @@ export class KasGateClient {
           throw err;
         }
         this.#ledger.markSpent(built, this.#key);
+        this.#recordLocalDailySpend(total, "atomic-two-output", "atomic-two-output", built.txId);
         if (this.budget !== null) await this.budget.commit(total);
         return built;
       } catch (err) {
@@ -1019,6 +1064,7 @@ export class KasGateClient {
       contentType: priv.contentType,
     });
     const headers = headerMap(options.headers);
+    this.#applyAgentBudgetKeyHeader(headers, url);
     headers.delete("content-length");
     headers.set("content-type", ENCRYPTED_CONTENT_TYPE);
     headers.set(HEADER_ENCRYPTED, "1");
@@ -1152,6 +1198,8 @@ export class KasGateClient {
     priv?: PrivateTarget,
   ): Promise<KasGateResponse> {
     const amount = totalSompi(challenge);
+    this.#assertLocalPerCallCap(amount);
+    this.#assertLocalDailyCap(amount);
     if (this.budget !== null) await this.budget.reserve(amount);
     let built: BuiltPayment | undefined;
     let retryCleanup: (() => void) | undefined;
@@ -1191,12 +1239,18 @@ export class KasGateClient {
       }
       settled = response.headers.has(HEADER_PAYMENT_RESPONSE) || response.headers.has(HEADER_RECEIPT);
       const finished = await this.#finish(response, payment, challenge);
+      if (finished.receipt !== undefined) {
+        this.#recordLocalDailySpend(amount, this.#slugFromUrl(url), "x402", payment.txId);
+      }
       if (this.budget !== null) {
         if (finished.receipt !== undefined) await this.budget.commit(amount);
         else await this.budget.release(amount);
       }
       return finished;
     } catch (err) {
+      if (settled) {
+        this.#recordLocalDailySpend(amount, this.#slugFromUrl(url), "x402", built?.txId ?? null);
+      }
       if (this.budget !== null) {
         // A settled payment stays spent: commit, never release, when the failed response carried a receipt.
         if (settled) await this.budget.commit(amount);
@@ -1509,9 +1563,46 @@ export class KasGateClient {
     return { signal: controller.signal, cleanup: () => clearTimeout(timer) };
   }
 
+  #assertLocalPerCallCap(amountSompi: bigint): void {
+    if (this.maxPerCallSompi !== null && amountSompi > this.maxPerCallSompi) {
+      throw new LocalSpendCapError({
+        code: "max_per_call",
+        amountSompi,
+        capSompi: this.maxPerCallSompi,
+      });
+    }
+  }
+
+  #assertLocalDailyCap(amountSompi: bigint): void {
+    if (this.dailyLimitSompi !== null && this.spendLedger !== null) {
+      this.spendLedger.assertWithinDailyLimit(amountSompi, this.dailyLimitSompi);
+    }
+  }
+
+  #recordLocalDailySpend(amountSompi: bigint, slug: string, rail: string, reference: string | null): void {
+    if (this.spendLedger !== null) {
+      this.spendLedger.recordSpend({ amountSompi, slug, rail, reference });
+    }
+  }
+
+  #slugFromUrl(url: string): string {
+    try {
+      return slugOf(pathOf(url));
+    } catch {
+      return "unknown";
+    }
+  }
+
+  #applyAgentBudgetKeyHeader(headers: Headers, url: string): void {
+    if (this.#agentBudgetKey !== null && isPaidEndpointUrl(url)) {
+      headers.set(HEADER_AGENT_BUDGET_KEY, this.#agentBudgetKey);
+    }
+  }
+
   async #send(method: string, url: string, options: RequestOptions): Promise<Response> {
 
     const headers = headerMap(options.headers);
+    this.#applyAgentBudgetKeyHeader(headers, url);
     const init: RequestInit = { method, headers, signal: options.signal };
     if (options.body !== undefined) {
       init.body = options.body;

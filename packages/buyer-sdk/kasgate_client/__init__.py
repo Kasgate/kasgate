@@ -125,6 +125,7 @@ from .exceptions import (
     ResponseHashMismatchError,
     PaymentReplayedError,
     PaymentStatusUnknownError,
+    LocalSpendCapError,
     PriceCapExceededError,
     PriceDriftExceededError,
     PrivateEnvelopeInvalid,
@@ -195,6 +196,15 @@ from .protocol import (
     payer_proof_message,
     payment_payload,
     sompi_to_kas,
+)
+from .spend_caps import (
+    HEADER_AGENT_BUDGET_KEY,
+    LocalSpendLedgerEntry,
+    UtcDailySpendLedger,
+    default_spend_ledger_path,
+    format_sompi_as_kas,
+    parse_kas_cap_to_sompi,
+    validate_agent_budget_key,
 )
 from .sync import KasGateSyncClient
 from .trials import (
@@ -375,7 +385,15 @@ __all__ = [
     "PrepaidReceipt",
     "PrepaidRefund",
     "PrepaidRefundChallenge",
+    "HEADER_AGENT_BUDGET_KEY",
+    "LocalSpendCapError",
+    "LocalSpendLedgerEntry",
     "PriceCapExceededError",
+    "UtcDailySpendLedger",
+    "default_spend_ledger_path",
+    "format_sompi_as_kas",
+    "parse_kas_cap_to_sompi",
+    "validate_agent_budget_key",
     "PriceDriftExceededError",
     "ProtocolMismatchError",
     "RpcError",

@@ -8,9 +8,12 @@ import json
 import re
 import time
 import uuid
-from collections.abc import Mapping
+import os
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from datetime import datetime
 from decimal import Decimal
+from pathlib import Path
 from typing import Any, Self
 from urllib.parse import quote
 
@@ -92,6 +95,7 @@ from .exceptions import (
     PaymentRejectedError,
     PaymentReplayedError,
     PaymentStatusUnknownError,
+    LocalSpendCapError,
     PriceCapExceededError,
     PriceDriftExceededError,
     PrivateEnvelopeInvalid,
@@ -187,6 +191,14 @@ from .trials import (
     TrialReceipt,
     TrialStatus,
     validate_trial_challenge,
+)
+from .spend_caps import (
+    HEADER_AGENT_BUDGET_KEY,
+    UtcDailySpendLedger,
+    default_spend_ledger_path,
+    is_paid_endpoint_url,
+    parse_kas_cap_to_sompi,
+    validate_agent_budget_key,
 )
 from .utxo import RpcUtxoProvider, UtxoLedger, UtxoProvider
 
@@ -351,6 +363,11 @@ class KasGateClient:
         private_mode: bool = False,
         private_pins: Mapping[str, str] | None = None,
         auto_vault_route: bool = True,
+        max_per_call_kas: Decimal | str | int | float | None = None,
+        daily_limit_kas: Decimal | str | int | float | None = None,
+        spend_ledger_path: str | Path | None = None,
+        agent_budget_key: str | None = None,
+        now_fn: Callable[[], datetime] | None = None,
         **httpx_kwargs: Any,
     ) -> None:
         if network not in NETWORK_ADDRESS_PREFIX:
@@ -462,6 +479,49 @@ class KasGateClient:
             }
         except ValueError as exc:
             raise ConfigurationError(f"private_pins: {exc}") from exc
+
+        raw_max_per_call: object = (
+            max_per_call_kas
+            if max_per_call_kas is not None
+            else os.environ.get("KASGATE_MAX_PER_CALL_KAS")
+        )
+        self.max_per_call_sompi: int | None = (
+            parse_kas_cap_to_sompi(raw_max_per_call, "KASGATE_MAX_PER_CALL_KAS")
+            if raw_max_per_call is not None
+            else None
+        )
+
+        raw_daily_limit: object = (
+            daily_limit_kas
+            if daily_limit_kas is not None
+            else os.environ.get("KASGATE_DAILY_LIMIT_KAS")
+        )
+        self.daily_limit_sompi: int | None = (
+            parse_kas_cap_to_sompi(raw_daily_limit, "KASGATE_DAILY_LIMIT_KAS")
+            if raw_daily_limit is not None
+            else None
+        )
+        self.spend_ledger: UtcDailySpendLedger | None = (
+            UtcDailySpendLedger(
+                spend_ledger_path
+                if spend_ledger_path is not None
+                else default_spend_ledger_path(),
+                now_fn=now_fn,
+            )
+            if self.daily_limit_sompi is not None
+            else None
+        )
+
+        raw_agent_budget_key: object = (
+            agent_budget_key
+            if agent_budget_key is not None
+            else os.environ.get("KASGATE_AGENT_BUDGET_KEY")
+        )
+        self._agent_budget_key: str | None = (
+            validate_agent_budget_key(raw_agent_budget_key)
+            if raw_agent_budget_key is not None
+            else None
+        )
         self._private_keys: dict[tuple[str, str], Private402Info] = {}
 
     def __repr__(self) -> str:
@@ -524,6 +584,7 @@ class KasGateClient:
         total = swap_input_sompi + protocol_fee_sompi
         if total > self.max_price_sompi:
             raise PriceCapExceededError(total, self.max_price_sompi)
+        self._assert_local_per_call_cap(total)
         submitter = submit
         if submitter is None and self._rpc_provider is not None:
             submitter = self._rpc_provider.submit
@@ -532,6 +593,7 @@ class KasGateClient:
                 "pay_atomic_two_output needs submit=... when the client was built with a custom utxo_provider"
             )
         async with self._pay_lock:
+            self._assert_local_daily_cap(total)
             confirmed = await self._utxo_provider(self.address)
             entries = self._ledger.available(confirmed)
             payment = build_atomic_two_output_transaction(
@@ -554,6 +616,12 @@ class KasGateClient:
                 self._ledger.quarantine(payment)
                 raise
             self._ledger.mark_spent(payment)
+            self._record_local_daily_spend(
+                total,
+                slug="atomic-two-output",
+                rail="atomic-two-output",
+                reference=payment.tx_id,
+            )
         return payment
 
     # ------------------------------------------------------------------ public HTTP verbs
@@ -2094,6 +2162,52 @@ class KasGateClient:
             self._private_keys.pop(private.cache_key, None)
             raise
 
+    def _assert_local_per_call_cap(self, amount_sompi: int) -> None:
+        if self.max_per_call_sompi is not None and amount_sompi > self.max_per_call_sompi:
+            raise LocalSpendCapError(
+                cap_kind="max_per_call",
+                amount_sompi=amount_sompi,
+                cap_sompi=self.max_per_call_sompi,
+            )
+
+    def _assert_local_daily_cap(self, amount_sompi: int) -> None:
+        if self.daily_limit_sompi is not None and self.spend_ledger is not None:
+            self.spend_ledger.assert_within_daily_limit(
+                amount_sompi, self.daily_limit_sompi
+            )
+
+    def _record_local_daily_spend(
+        self,
+        amount_sompi: int,
+        *,
+        slug: str,
+        rail: str,
+        reference: str | None = None,
+    ) -> None:
+        if self.spend_ledger is not None:
+            self.spend_ledger.record_spend(
+                amount_sompi=amount_sompi,
+                slug=slug,
+                rail=rail,
+                reference=reference,
+            )
+
+    @staticmethod
+    def _slug_from_url(url: str | httpx.URL) -> str:
+        try:
+            return slug_of(httpx.URL(str(url)).raw_path.decode("ascii"))
+        except Exception:
+            return "unknown"
+
+    def _with_agent_budget_key_header(
+        self, url: str | httpx.URL, kwargs: dict[str, Any]
+    ) -> dict[str, Any]:
+        if self._agent_budget_key is None or not is_paid_endpoint_url(url):
+            return kwargs
+        headers = httpx.Headers(kwargs.get("headers") or {})
+        headers[HEADER_AGENT_BUDGET_KEY] = self._agent_budget_key
+        return {**kwargs, "headers": headers}
+
     async def _send(
         self,
         method: str,
@@ -2101,9 +2215,11 @@ class KasGateClient:
         kwargs: dict[str, Any],
         private: _PrivateCall | None,
     ) -> httpx.Response:
+        send_kwargs = self._with_agent_budget_key_header(url, kwargs)
         if private is None:
-            return await self._http.request(method, url, **kwargs)
-        sealed_kwargs, sealed = private.seal(kwargs)
+            return await self._http.request(method, url, **send_kwargs)
+        sealed_kwargs, sealed = private.seal(send_kwargs)
+        sealed_kwargs = self._with_agent_budget_key_header(url, sealed_kwargs)
         response = await self._http.request(method, url, **sealed_kwargs)
         response.extensions[_SEALED_EXTENSION] = sealed
         return response
@@ -2311,6 +2427,9 @@ class KasGateClient:
         floor: int,
         private: _PrivateCall | None = None,
     ) -> httpx.Response:
+        amount = challenge.total_sompi
+        self._assert_local_per_call_cap(amount)
+        self._assert_local_daily_cap(amount)
         confirmed = await self._utxo_provider(self.address)
         entries = self._ledger.available(confirmed)
         built = self._build(challenge, entries, merchant, fee, floor)
@@ -2346,8 +2465,26 @@ class KasGateClient:
             self._ledger.quarantine(built)
             mark_payment_in_flight(exc)
             raise
-        response = self._finish(response, built, challenge)
-        await self._enforce_delivery_receipt(response, txid=built.tx_id)
+        settled_header = carries_settlement_receipt(response)
+        try:
+            response = self._finish(response, built, challenge)
+            await self._enforce_delivery_receipt(response, txid=built.tx_id)
+        except BaseException:
+            if settled_header:
+                self._record_local_daily_spend(
+                    amount,
+                    slug=self._slug_from_url(url),
+                    rail="x402",
+                    reference=built.tx_id,
+                )
+            raise
+        if receipt_of(response) is not None or settled_header:
+            self._record_local_daily_spend(
+                amount,
+                slug=self._slug_from_url(url),
+                rail="x402",
+                reference=built.tx_id,
+            )
         return response
 
     @staticmethod

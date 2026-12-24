@@ -11,7 +11,7 @@ import {
   KaspaAgentKey,
   verifyBip340Schnorr,
 } from "./crypto.js";
-import { compilePolicy, PolicyError, type ParsedPolicy } from "./policy.js";
+import { compilePolicy, parseStrictEnvKasCap, PolicyError, type DailyCapWindow, type ParsedPolicy } from "./policy.js";
 import { kasToSompi, parseSompiString, sompiToKas } from "./sompi.js";
 import {
   atomicWriteSecureFile,
@@ -887,22 +887,28 @@ export function resolveAgentSubKeyPolicy(
   const attestedDaily = parseSompiString(attestation.dailyCapSompi, "attestation.dailyCapSompi");
 
   let effectiveMax = attestedMax;
+  const envMaxPerCall = parseStrictEnvKasCap(env.KASGATE_MAX_PER_CALL_KAS, "KASGATE_MAX_PER_CALL_KAS");
+  if (envMaxPerCall !== undefined && envMaxPerCall < effectiveMax) {
+    effectiveMax = envMaxPerCall;
+  }
   if (env.KASGATE_MAX_PER_PAYMENT_KAS?.trim()) {
-    const envMax = kasToSompi(env.KASGATE_MAX_PER_PAYMENT_KAS.trim());
-    if (envMax <= 0n) {
-      throw new PolicyError("KASGATE_MAX_PER_PAYMENT_KAS must be positive");
-    }
+    const envMax = parseStrictEnvKasCap(env.KASGATE_MAX_PER_PAYMENT_KAS, "KASGATE_MAX_PER_PAYMENT_KAS")!;
     if (envMax < effectiveMax) {
       effectiveMax = envMax;
     }
   }
 
   let effectiveDaily = attestedDaily;
-  if (env.KASGATE_DAILY_CAP_KAS?.trim()) {
-    const envDaily = kasToSompi(env.KASGATE_DAILY_CAP_KAS.trim());
-    if (envDaily <= 0n) {
-      throw new PolicyError("KASGATE_DAILY_CAP_KAS must be positive");
+  let dailyCapWindow: DailyCapWindow = "rolling24h";
+  const envDailyLimit = parseStrictEnvKasCap(env.KASGATE_DAILY_LIMIT_KAS, "KASGATE_DAILY_LIMIT_KAS");
+  if (envDailyLimit !== undefined) {
+    dailyCapWindow = "utc_day";
+    if (envDailyLimit < effectiveDaily) {
+      effectiveDaily = envDailyLimit;
     }
+  }
+  if (env.KASGATE_DAILY_CAP_KAS?.trim()) {
+    const envDaily = parseStrictEnvKasCap(env.KASGATE_DAILY_CAP_KAS, "KASGATE_DAILY_CAP_KAS")!;
     if (envDaily < effectiveDaily) {
       effectiveDaily = envDaily;
     }
@@ -942,12 +948,15 @@ export function resolveAgentSubKeyPolicy(
     effectiveSlugs = [];
   }
 
-  return compilePolicy({
-    maxPerPaymentKas: sompiToKas(effectiveMax),
-    dailyCapKas: sompiToKas(effectiveDaily),
-    allowlistMode: effectiveMode,
-    allowedSlugs: effectiveSlugs,
-  });
+  return {
+    ...compilePolicy({
+      maxPerPaymentKas: sompiToKas(effectiveMax),
+      dailyCapKas: sompiToKas(effectiveDaily),
+      allowlistMode: effectiveMode,
+      allowedSlugs: effectiveSlugs,
+    }),
+    dailyCapWindow,
+  };
 }
 
 export interface AgentKusdtSpendCapResult {

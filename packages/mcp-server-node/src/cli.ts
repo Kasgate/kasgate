@@ -27,6 +27,8 @@ import {
   parseAllowlistSlugs,
   resolveEffectivePolicy,
 } from "./policy.js";
+import { generatePrivateKeyHex, KaspaAgentKey } from "./crypto.js";
+import { defaultPolicy } from "./policy.js";
 import {
   defaultLedgerPath,
   defaultWalletPath,
@@ -43,7 +45,12 @@ import {
   type AllowlistMode,
   type NetworkName,
 } from "./types.js";
-import { redactSecrets, validateNetworkName, validateTagList } from "./validation.js";
+import {
+  redactSecrets,
+  validateAgentBudgetKey,
+  validateNetworkName,
+  validateTagList,
+} from "./validation.js";
 
 export interface CliOutput {
   stdout: (text: string) => void;
@@ -188,6 +195,150 @@ function resolveAgentKeyPath(
     return agentKeyFilePath(agentKeysDir, keyId);
   }
   return null;
+}
+
+export interface InitializeServeClientOptions {
+  walletPath: string;
+  ledgerPath?: string;
+  earnLedgerPath?: string;
+  agentKeysDir?: string;
+  revocationListPath?: string;
+  flags?: Record<string, string | boolean>;
+  env?: NodeJS.ProcessEnv;
+  io?: CliOutput;
+}
+
+/**
+ * Initialize the KasGateAgentClient for MCP serve mode:
+ * - Scoped local agent sub-key (--agent-key / KASGATE_AGENT_KEY_ID / KASGATE_AGENT_KEY_PATH)
+ * - Explicit KASGATE_PRIVATE_KEY env var (in-memory key, does not write wallet.json)
+ * - Scoped KASGATE_AGENT_BUDGET_KEY (kgb_..., forwarded via X-KasGate-Agent-Key on /p/{slug} calls)
+ * - First-run auto-init when neither KASGATE_PRIVATE_KEY nor KASGATE_AGENT_BUDGET_KEY is set:
+ *   creates ~/.kasgate (0700) and wallet.json (0600 via O_CREAT | O_EXCL), never overwriting an existing
+ *   wallet, and prints ONLY the public Kaspa address + funding note to stderr.
+ */
+export function initializeServeClient(opts: InitializeServeClientOptions): {
+  client: KasGateAgentClient;
+  createdWallet: boolean;
+  walletPath: string;
+} {
+  const env = opts.env ?? process.env;
+  const io = opts.io ?? DEFAULT_OUTPUT;
+  const flags = opts.flags ?? {};
+  const walletPath = expandHome(opts.walletPath);
+  const ledgerPath = opts.ledgerPath ? expandHome(opts.ledgerPath) : defaultLedgerPath(walletPath, env);
+  const earnLedgerPath = opts.earnLedgerPath ? expandHome(opts.earnLedgerPath) : defaultEarnLedgerPath(walletPath, env);
+  const agentKeysDir = opts.agentKeysDir ? expandHome(opts.agentKeysDir) : defaultAgentKeysDir(walletPath, env);
+  const revocationListPath = opts.revocationListPath
+    ? expandHome(opts.revocationListPath)
+    : defaultRevocationListPath(walletPath, env);
+
+  const agentBudgetKey =
+    env.KASGATE_AGENT_BUDGET_KEY !== undefined
+      ? validateAgentBudgetKey(env.KASGATE_AGENT_BUDGET_KEY)
+      : undefined;
+
+  const ledger = new SpendLedger(ledgerPath);
+  const earnLedger = new EarnLedger(earnLedgerPath);
+  const agentKeyPath = resolveAgentKeyPath(flags, agentKeysDir, env);
+
+  if (agentKeyPath !== null) {
+    // Treasury key isolation: loads ONLY the scoped agent sub-key, NEVER ~/.kasgate/wallet.json
+    const { agentKeyFile, key, attestation } = loadAgentSubKey({
+      filePath: agentKeyPath,
+      revocationListPath,
+    });
+    const effective = resolveAgentSubKeyPolicy(attestation, env);
+    const client = new KasGateAgentClient({
+      key,
+      policy: effective,
+      ledger,
+      earnLedger,
+      agentKey: {
+        agentKeyId: agentKeyFile.agentKeyId,
+        label: agentKeyFile.label,
+        attestation,
+        revocationListPath,
+      },
+      ...(agentBudgetKey !== undefined ? { agentBudgetKey } : {}),
+      gatewayUrl: env.KASGATE_GATEWAY_URL ?? agentKeyFile.gatewayUrl,
+      kaspaApiUrl: env.KASPA_REST_URL,
+    });
+    return { client, createdWallet: false, walletPath };
+  }
+
+  const envNetwork = env.KASGATE_NETWORK ? validateNetworkName(env.KASGATE_NETWORK) : "mainnet";
+
+  if (env.KASGATE_PRIVATE_KEY !== undefined) {
+    const rawKey = env.KASGATE_PRIVATE_KEY.trim();
+    const key = KaspaAgentKey.fromHex(rawKey, envNetwork);
+    const effective = resolveEffectivePolicy(defaultPolicy(), env);
+    const client = new KasGateAgentClient({
+      key,
+      policy: effective,
+      ledger,
+      earnLedger,
+      ...(agentBudgetKey !== undefined ? { agentBudgetKey } : {}),
+      gatewayUrl: env.KASGATE_GATEWAY_URL,
+      kaspaApiUrl: env.KASPA_REST_URL,
+    });
+    return { client, createdWallet: false, walletPath };
+  }
+
+  if (agentBudgetKey !== undefined) {
+    if (fs.existsSync(walletPath)) {
+      const { wallet, key } = loadWallet(walletPath);
+      const effective = resolveEffectivePolicy(wallet.policy, env);
+      const client = new KasGateAgentClient({
+        key,
+        policy: effective,
+        ledger,
+        earnLedger,
+        agentBudgetKey,
+        gatewayUrl: env.KASGATE_GATEWAY_URL ?? wallet.gatewayUrl,
+        kaspaApiUrl: env.KASPA_REST_URL,
+      });
+      return { client, createdWallet: false, walletPath };
+    }
+    const ephemeralKey = KaspaAgentKey.fromHex(generatePrivateKeyHex(), envNetwork);
+    const effective = resolveEffectivePolicy(defaultPolicy(), env);
+    const client = new KasGateAgentClient({
+      key: ephemeralKey,
+      policy: effective,
+      ledger,
+      earnLedger,
+      agentBudgetKey,
+      gatewayUrl: env.KASGATE_GATEWAY_URL,
+      kaspaApiUrl: env.KASPA_REST_URL,
+    });
+    return { client, createdWallet: false, walletPath };
+  }
+
+  const { wallet, key, created } = loadOrCreateWallet({
+    walletPath,
+    network: envNetwork,
+    gatewayUrl: env.KASGATE_GATEWAY_URL,
+  });
+  const effective = resolveEffectivePolicy(wallet.policy, env);
+  const client = new KasGateAgentClient({
+    key,
+    policy: effective,
+    ledger,
+    earnLedger,
+    gatewayUrl: env.KASGATE_GATEWAY_URL ?? wallet.gatewayUrl,
+    kaspaApiUrl: env.KASPA_REST_URL,
+  });
+
+  if (created) {
+    io.stderr(
+      redactSecrets(
+        `[kasgate-mcp] Created new local wallet at ${walletPath} (mode 0600). Public address (${key.network}): ${key.address}. Fund this address with KAS to pay HTTP 402 endpoints.\n`,
+        client.redactionTokens(),
+      ),
+    );
+  }
+
+  return { client, createdWallet: created, walletPath };
 }
 
 export async function runCli(
@@ -555,62 +706,16 @@ export async function runCli(
   }
 
   if (parsed.command === "serve") {
-    const agentKeyPath = resolveAgentKeyPath(parsed.flags, agentKeysDir, env);
-    const ledger = new SpendLedger(ledgerPath);
-    const earnLedger = new EarnLedger(earnLedgerPath);
-
-    if (agentKeyPath !== null) {
-      // Treasury key isolation: loads ONLY the scoped agent sub-key, NEVER ~/.kasgate/wallet.json
-      const { agentKeyFile, key, attestation } = loadAgentSubKey({
-        filePath: agentKeyPath,
-        revocationListPath,
-      });
-      const effective = resolveAgentSubKeyPolicy(attestation, env);
-      const client = new KasGateAgentClient({
-        key,
-        policy: effective,
-        ledger,
-        earnLedger,
-        agentKey: {
-          agentKeyId: agentKeyFile.agentKeyId,
-          label: agentKeyFile.label,
-          attestation,
-          revocationListPath,
-        },
-        gatewayUrl: env.KASGATE_GATEWAY_URL ?? agentKeyFile.gatewayUrl,
-        kaspaApiUrl: env.KASPA_REST_URL,
-      });
-
-      const server = new McpStdioServer(client);
-      await server.serveStdio();
-      return 0;
-    }
-
-    const envNetwork = env.KASGATE_NETWORK ? validateNetworkName(env.KASGATE_NETWORK) : undefined;
-    const { wallet, key, created } = loadOrCreateWallet({
+    const { client } = initializeServeClient({
       walletPath,
-      network: envNetwork ?? "mainnet",
-      gatewayUrl: env.KASGATE_GATEWAY_URL,
+      ledgerPath,
+      earnLedgerPath,
+      agentKeysDir,
+      revocationListPath,
+      flags: parsed.flags,
+      env,
+      io,
     });
-    const effective = resolveEffectivePolicy(wallet.policy, env);
-    const client = new KasGateAgentClient({
-      key,
-      policy: effective,
-      ledger,
-      earnLedger,
-      gatewayUrl: env.KASGATE_GATEWAY_URL ?? wallet.gatewayUrl,
-      kaspaApiUrl: env.KASPA_REST_URL,
-    });
-
-    if (created) {
-      io.stderr(
-        redactSecrets(
-          `[kasgate-mcp] Created new Agent Wallet at ${walletPath} (0600). Public address: ${key.address}\n`,
-          key.redactionTokens(),
-        ),
-      );
-    }
-
     const server = new McpStdioServer(client);
     await server.serveStdio();
     return 0;

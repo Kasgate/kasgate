@@ -11,7 +11,7 @@ export const DEFAULT_MAX_PER_PAYMENT_KAS = "5";
 export const DEFAULT_DAILY_CAP_KAS = "25";
 export const ROLLING_WINDOW_MS = 24 * 60 * 60 * 1000;
 export const SERVER_NAME = "@kasgate/mcp-server";
-export const SERVER_VERSION = "0.1.1";
+export const SERVER_VERSION = "0.1.2";
 
 export const NETWORK_CONFIG: Record<
   NetworkName,

@@ -113,6 +113,44 @@ export function atomicWriteSecureFile(filePath: string, content: string): void {
 }
 
 /**
+ * Create a new sensitive file exclusively with O_CREAT | O_EXCL and mode 0600.
+ * Returns true if the file was created, or false if it already existed (never overwrites).
+ */
+export function atomicCreateExclusiveSecureFile(filePath: string, content: string): boolean {
+  const dir = path.dirname(filePath);
+  ensureSecureDir(dir);
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(
+      filePath,
+      fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL,
+      0o600,
+    );
+    fs.writeFileSync(fd, content, { encoding: "utf8" });
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = undefined;
+    if (process.platform !== "win32") {
+      fs.chmodSync(filePath, 0o600);
+    }
+    return true;
+  } catch (err) {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Ignore close error
+      }
+    }
+    const code = (err as NodeJS.ErrnoException | undefined)?.code;
+    if (code === "EEXIST") {
+      return false;
+    }
+    throw err;
+  }
+}
+
+/**
  * Open and read a sensitive file with O_NOFOLLOW while asserting on the opened descriptor that it is
  * a regular file with no group/other permission bits (0600 or stricter) on POSIX systems.
  */
@@ -423,8 +461,38 @@ export function loadOrCreateWallet(opts: {
     const loaded = loadWallet(opts.walletPath);
     return { ...loaded, created: false };
   }
-  const created = createWallet(opts);
-  return { ...created, created: true };
+  const network = opts.network ?? "mainnet";
+  const privateKeyHex = generatePrivateKeyHex();
+  const key = KaspaAgentKey.fromHex(privateKeyHex, network);
+  const defaults = defaultPolicy();
+  const compiled = compilePolicy({
+    maxPerPaymentKas: opts.policy?.maxPerPaymentKas ?? defaults.maxPerPaymentKas,
+    dailyCapKas: opts.policy?.dailyCapKas ?? defaults.dailyCapKas,
+    allowlistMode: opts.policy?.allowlistMode ?? defaults.allowlistMode,
+    allowedSlugs: opts.policy?.allowedSlugs ?? defaults.allowedSlugs,
+  });
+  const gatewayUrl =
+    opts.gatewayUrl !== undefined && opts.gatewayUrl.trim() !== ""
+      ? validateGatewayUrl(opts.gatewayUrl)
+      : undefined;
+
+  const wallet: WalletFile = {
+    version: 1,
+    network,
+    privateKeyHex: privateKeyHex.trim().toLowerCase(),
+    address: key.address,
+    ...(gatewayUrl !== undefined ? { gatewayUrl } : {}),
+    createdAt: new Date().toISOString(),
+    policy: compiled.raw,
+  };
+
+  // Exclusive creation (O_CREAT | O_EXCL, mode 0600) guarantees an existing wallet is never clobbered on race.
+  const created = atomicCreateExclusiveSecureFile(opts.walletPath, JSON.stringify(wallet, null, 2) + "\n");
+  if (!created) {
+    const loaded = loadWallet(opts.walletPath);
+    return { ...loaded, created: false };
+  }
+  return { wallet, key, created: true };
 }
 
 export function updateWalletPolicy(
@@ -586,6 +654,24 @@ export class SpendLedger {
       total += parseSompiString(entry.amountSompi, "ledger amountSompi");
     }
     return { usedSompi: total, txCount: active.length };
+  }
+
+  /** Return total KAS spend in sompi and transaction count for the current UTC calendar day (YYYY-MM-DD). */
+  getUsageUtcDay(filter?: { agentKeyId?: string }): { dateUtc: string; usedSompi: bigint; txCount: number } {
+    const todayUtc = new Date(this.#now()).toISOString().slice(0, 10);
+    let active = this.readEntries().filter(
+      (entry) =>
+        (entry.asset === undefined || entry.asset === "KAS") &&
+        new Date(entry.timestampMs).toISOString().slice(0, 10) === todayUtc,
+    );
+    if (filter?.agentKeyId) {
+      active = active.filter((entry) => entry.agentKeyId === filter.agentKeyId);
+    }
+    let total = 0n;
+    for (const entry of active) {
+      total += parseSompiString(entry.amountSompi, "ledger amountSompi");
+    }
+    return { dateUtc: todayUtc, usedSompi: total, txCount: active.length };
   }
 
   /** Return total kUSDT spend in 6-decimal base units and transaction count over the rolling 24h window. */

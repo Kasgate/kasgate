@@ -70,6 +70,51 @@ class PriceCapExceededError(KasGateError):
         self.cap_sompi = cap_sompi
 
 
+def _sompi_to_kas_str(sompi: int) -> str:
+    whole, frac = divmod(sompi, 100_000_000)
+    if frac == 0:
+        return str(whole)
+    return f"{whole}.{frac:08d}".rstrip("0")
+
+
+class LocalSpendCapError(KasGateError):
+    """Client-side local spend cap exceeded (max_per_call or daily_limit). Nothing was signed."""
+
+    def __init__(
+        self,
+        *,
+        cap_kind: str,
+        amount_sompi: int,
+        cap_sompi: int,
+        spent_today_sompi: int | None = None,
+    ) -> None:
+        self.cap_kind = cap_kind
+        self.amount_sompi = amount_sompi
+        self.cap_sompi = cap_sompi
+        self.spent_today_sompi = spent_today_sompi
+        self.amount_kas = _sompi_to_kas_str(amount_sompi)
+        self.cap_kas = _sompi_to_kas_str(cap_sompi)
+        self.spent_today_kas = (
+            _sompi_to_kas_str(spent_today_sompi)
+            if spent_today_sompi is not None
+            else None
+        )
+        if cap_kind == "max_per_call":
+            msg = (
+                f"local spend cap exceeded (max_per_call): payment {self.amount_kas} KAS "
+                f"({amount_sompi} sompi) exceeds max per-call limit of {self.cap_kas} KAS "
+                f"({cap_sompi} sompi)"
+            )
+        else:
+            spent_str = self.spent_today_kas or "0"
+            msg = (
+                f"local spend cap exceeded (daily_limit): payment {self.amount_kas} KAS "
+                f"({amount_sompi} sompi) plus spent today {spent_str} KAS exceeds UTC daily "
+                f"limit of {self.cap_kas} KAS ({cap_sompi} sompi)"
+            )
+        super().__init__(msg)
+
+
 class InsufficientFundsError(KasGateError):
     """The payer address cannot fund price plus network fee."""
 
