@@ -77,6 +77,8 @@ HEADER_K402_PAYMENT = "X-K402-Payment"
 # CONTRACT v2.11 prepaid credit: the signed debit on a paid call and the debit receipt on its response.
 HEADER_PREPAID_DEBIT = "X-KasGate-Prepaid"
 HEADER_PREPAID_RECEIPT = "X-KasGate-Prepaid-Receipt"
+# Scoped agent budget key (kgb_...): server-side per-call, daily, and total spend caps.
+HEADER_AGENT_BUDGET_KEY = "X-KasGate-Agent-Key"
 # Buyer-signed GET /v1/prepaid/balance and GET /v1/prepaid/refunds/status: unix seconds + Schnorr signature
 # over build_prepaid_balance_read_message / build_prepaid_refunds_read_message (same headers, distinct Purpose).
 HEADER_BALANCE_TIMESTAMP = "X-KasGate-Balance-Timestamp"

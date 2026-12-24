@@ -37,6 +37,7 @@ from app.models import Merchant
 from app.private402 import raw_headers_encrypted
 from app.schemas import (
     AUTH_PURPOSE,
+    HEADER_AGENT_BUDGET_KEY,
     HEADER_CHANNEL_VOUCHER,
     HEADER_FAILED_DELIVERY_CREDIT,
     HEADER_K402_PAYMENT,
@@ -97,6 +98,7 @@ PAYMENT_HEADERS: frozenset[str] = frozenset(
         HEADER_K402_PAYMENT.lower(),
         HEADER_PREPAID_DEBIT.lower(),
         HEADER_PREPAID_RECEIPT.lower(),
+        HEADER_AGENT_BUDGET_KEY.lower(),
         HEADER_TRIAL_OFFER.lower(),
         HEADER_TRIAL_CALL.lower(),
         HEADER_TRIAL_RECEIPT.lower(),

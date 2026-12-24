@@ -575,11 +575,15 @@ LEDGER_KIND_REFUND = "refund"
 LEDGER_KIND_EXPIRY = "expiry"
 LEDGER_KIND_FAILED_DELIVERY_CREDIT = "failed_delivery_credit"
 LEDGER_KIND_L1_WEBHOOK_DEBIT = "l1_webhook_debit"
+LEDGER_KIND_AGENT_BUDGET_DEBIT = "agent_budget_debit"
+LEDGER_KIND_AGENT_BUDGET_REFUND = "agent_budget_refund"
 LEDGER_KINDS: tuple[str, ...] = (
     LEDGER_KIND_REFUND,
     LEDGER_KIND_EXPIRY,
     LEDGER_KIND_FAILED_DELIVERY_CREDIT,
     LEDGER_KIND_L1_WEBHOOK_DEBIT,
+    LEDGER_KIND_AGENT_BUDGET_DEBIT,
+    LEDGER_KIND_AGENT_BUDGET_REFUND,
 )
 CREDIT_REASON_ATTEMPTS_EXHAUSTED = "attempts_exhausted"
 CREDIT_REASON_WINDOW_EXPIRED = "window_expired"
@@ -1777,4 +1781,62 @@ class L1WebhookDelivery(TimestampMixin, Base):
         Index("ix_l1_webhook_deliveries_sub_created", "subscription_id", "created_at"),
         CheckConstraint(f"status IN ({_sql_in(L1_WEBHOOK_DELIVERY_STATUSES)})", name="status_known"),
         CheckConstraint("attempts >= 0", name="attempts_nonneg"),
+    )
+
+
+AGENT_BUDGET_KEY_PREFIX = "kgb_"
+AGENT_BUDGET_STATUS_ACTIVE = "active"
+AGENT_BUDGET_STATUS_REVOKED = "revoked"
+AGENT_BUDGET_STATUS_EXPIRED = "expired"
+AGENT_BUDGET_STATUSES: tuple[str, ...] = (
+    AGENT_BUDGET_STATUS_ACTIVE,
+    AGENT_BUDGET_STATUS_REVOKED,
+    AGENT_BUDGET_STATUS_EXPIRED,
+)
+
+
+class AgentBudgetKey(Base):
+    """Scoped agent spending key (kgb_...) with per-call, daily, and total sompi limits."""
+
+    __tablename__ = "agent_budget_keys"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    merchant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("merchants.id", ondelete="CASCADE"), nullable=False
+    )
+    key_prefix: Mapped[str] = mapped_column(String(16), nullable=False)
+    key_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    label: Mapped[str] = mapped_column(String(120), nullable=False)
+    max_per_call_sompi: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    daily_limit_sompi: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    total_limit_sompi: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    spent_today_sompi: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
+    spent_today_date: Mapped[str] = mapped_column(String(10), nullable=False)
+    spent_total_sompi: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
+    allowed_endpoint_slugs: Mapped[list[str] | None] = mapped_column(_JSONB_COMPAT, nullable=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default=AGENT_BUDGET_STATUS_ACTIVE, server_default=AGENT_BUDGET_STATUS_ACTIVE
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        Index("ix_agent_budget_keys_key_hash", "key_hash", unique=True),
+        Index("ix_agent_budget_keys_merchant_id_status", "merchant_id", "status"),
+        Index("ix_agent_budget_keys_merchant_created", "merchant_id", "created_at"),
+        CheckConstraint(f"status IN ({_sql_in(AGENT_BUDGET_STATUSES)})", name="status_known"),
+        CheckConstraint(
+            "max_per_call_sompi > 0 AND daily_limit_sompi > 0 AND total_limit_sompi > 0",
+            name="caps_positive",
+        ),
+        CheckConstraint(
+            "max_per_call_sompi <= daily_limit_sompi AND daily_limit_sompi <= total_limit_sompi",
+            name="caps_ordered",
+        ),
+        CheckConstraint(
+            "spent_today_sompi >= 0 AND spent_total_sompi >= 0",
+            name="spend_nonneg",
+        ),
     )
