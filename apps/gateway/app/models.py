@@ -275,7 +275,7 @@ class Endpoint(TimestampMixin, Base):
         CheckConstraint(
             f"private_hd_next_index BETWEEN 0 AND {PRIVATE_HD_INDEX_MAX + 1}", name="private_hd_next_index"
         ),
-        CheckConstraint("reputation_score >= 0 AND reputation_score <= 100", name="endpoints_reputation_score_range"),
+        CheckConstraint("reputation_score >= 0 AND reputation_score <= 100", name="reputation_score_range"),
     )
 
 
@@ -1595,7 +1595,7 @@ class EndpointPriceHistory(Base):
     )
     old_price_sompi: Mapped[int] = mapped_column(BigInteger, nullable=False)
     new_price_sompi: Mapped[int] = mapped_column(BigInteger, nullable=False)
-    pct_change_bps: Mapped[int] = mapped_column(Integer, nullable=False)
+    pct_change_bps: Mapped[int] = mapped_column(BigInteger, nullable=False)
     spike_flagged: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 

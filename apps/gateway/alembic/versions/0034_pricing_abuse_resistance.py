@@ -30,7 +30,7 @@ def upgrade() -> None:
         sa.Column("reputation_score", sa.Integer(), nullable=False, server_default=sa.text("100")),
     )
     op.create_check_constraint(
-        "ck_endpoints_reputation_score_range",
+        "reputation_score_range",
         "endpoints",
         "reputation_score >= 0 AND reputation_score <= 100",
     )
@@ -46,7 +46,7 @@ def upgrade() -> None:
         ),
         sa.Column("old_price_sompi", sa.BigInteger(), nullable=False),
         sa.Column("new_price_sompi", sa.BigInteger(), nullable=False),
-        sa.Column("pct_change_bps", sa.Integer(), nullable=False),
+        sa.Column("pct_change_bps", sa.BigInteger(), nullable=False),
         sa.Column("spike_flagged", sa.Boolean(), nullable=False, server_default=sa.text("false")),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
     )
@@ -99,7 +99,7 @@ def downgrade() -> None:
     op.drop_index("ix_endpoint_price_history_endpoint_id", table_name="endpoint_price_history")
     op.drop_table("endpoint_price_history")
 
-    op.drop_constraint("ck_endpoints_reputation_score_range", "endpoints", type_="check")
+    op.drop_constraint("reputation_score_range", "endpoints", type_="check")
     op.drop_column("endpoints", "reputation_score")
     op.drop_column("endpoints", "circuit_broken_until")
     op.drop_column("endpoints", "price_spike_warning")
