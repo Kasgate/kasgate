@@ -139,6 +139,23 @@ Real time Kaspa L1 webhooks post HMAC SHA256 signed HTTPS events (`utxo.incoming
 
 Pay per call Kaspa L1 directory endpoints under the `kaspa` category (`60000000` sompi, 1 free trial call) include `/p/kaspa-utxos` and `/p/kaspa-tx-decode` on Mainnet and Testnet 10, plus `/p/kcc20-decode` on Testnet 10 only. Full schemas and verification examples are in [kasgate.app/docs/kaspa-l1](https://kasgate.app/docs/kaspa-l1).
 
+## Agent budgets and one line MCP onboarding
+
+Scoped agent budget keys (`kgb_...`) give autonomous agents and MCP clients a capped spending budget. Each key has a per call cap, a daily limit and a total limit, an optional allowlist of endpoint slugs, an optional expiry, and can be revoked instantly. Manage keys from the dashboard at `/dashboard?tab=agent-budgets`. The website proxies `GET /api/agent-budgets/keys`, `POST /api/agent-budgets/keys` and `POST /api/agent-budgets/keys/{key_id}/revoke` to the gateway with the signed in session, and the plaintext key is shown only once when it is created.
+
+MCP clients can also enforce local safety caps with `KASGATE_AGENT_BUDGET_KEY`, `KASGATE_MAX_PER_CALL_KAS` and `KASGATE_DAILY_LIMIT_KAS`.
+
+One line MCP setup:
+
+```bash
+claude mcp add kasgate -s user -- npx -y @kasgate/mcp-server@latest
+npx -y @kasgate/mcp-server
+```
+
+The first command adds KasGate to Claude Code. The second starts the server for Cursor or any MCP client. On first run the local wallet is set up automatically in `~/.kasgate/` with strict `0600` permissions, and the private key never leaves your machine.
+
+Buyer guarantees: try free with no wallet, and nothing is charged if the upstream call fails. Full details are in [kasgate.app/docs/agent-budgets](https://kasgate.app/docs/agent-budgets).
+
 ## Architecture
 
 | Component | Path | Stack | Role |

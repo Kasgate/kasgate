@@ -72,7 +72,8 @@ export function resolveDashboardTabForHash(hash: string | null | undefined): Das
     normalized === "dash-settlements" ||
     normalized === "dash-channels" ||
     normalized === "dash-integrations" ||
-    normalized === "dash-l1-webhooks"
+    normalized === "dash-l1-webhooks" ||
+    normalized === "dash-agent-budgets"
   ) {
     return "developers";
   }

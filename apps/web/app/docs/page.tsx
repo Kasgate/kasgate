@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { AiAgentsDiscovery } from "@/components/ai-agents-discovery";
+import { McpOneLineSetup } from "@/components/mcp-one-line-setup";
 import { GATEWAY_PUBLIC_URL, IS_TESTNET } from "@/lib/config";
 import { MAINNET_GATEWAY_URL, TESTNET_GATEWAY_URL, pageMetadata, siteUrl } from "@/lib/seo";
 
@@ -47,6 +48,11 @@ const GUIDES: { href: string; title: string; body: string }[] = [
   { href: "/docs/zk-receipts", title: "ZK receipts", body: "A research trial that commits a batch of receipts to one Merkle root; the proof is verified in a local dry run, not broadcast." },
   { href: "/docs/gatekeeper", title: "GateKeeper", body: "Paid Kaspa L1 intelligence endpoints, autonomous smart router, public canary health feed, spend caps and MCP tools." },
   { href: "/docs/mcp", title: "MCP server and agent wallet", body: "Connect Claude Desktop, Cursor, or ChatGPT to paid KasGate APIs with one command, and keep AI agent spending safe with per payment caps, a 24 hour daily cap, and an approved seller allowlist." },
+  {
+    href: "/docs/agent-budgets",
+    title: "Agent budgets and one line MCP onboarding",
+    body: "Scoped agent budget keys with per call, daily, and total spend caps, endpoint allowlists, expiry, and instant revoke, plus one line MCP setup for Claude Code, Cursor, and any MCP client.",
+  },
   { href: "/docs/agent-keys", title: "Agent sub keys and earn and spend hooks", body: "Scoped, revocable agent sub keys that are separate from the owner treasury wallet, with per call and 24 hour limits, expiry, a seller allowlist, instant revocation, provenance signatures, and receipt bound earn hooks with a per agent accounting export." },
   { href: "/docs/mpp", title: "Machine Payments Protocol", body: "Pay GateKeeper calls with the standard Payment authentication scheme (method kaspa): read the 402 challenge, retry with a Payment credential, and verify the signed receipt. Works alongside x402 and k402." },
 ];
@@ -78,6 +84,8 @@ export default function DocsIndexPage() {
       <div className="mt-6 rounded-lg border border-kas-800/60 bg-kas-950/30 px-4 py-3 text-sm text-zinc-300">
         <span className="font-semibold text-kas-300">Non-custodial architecture:</span> KasGate never holds merchant or buyer funds or private keys. It has been internally red-teamed, and an independent third-party security audit is planned. Start with small amounts when testing a new integration.
       </div>
+
+      <McpOneLineSetup className="mt-6" showDocsLink={false} />
 
       <AiAgentsDiscovery siteUrl={publicSiteUrl} gatewayUrl={publicGatewayUrl} className="mt-6" />
 

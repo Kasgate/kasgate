@@ -37,6 +37,7 @@ import type { MerchantPaymentLink } from "@/lib/pay-links";
 import { ORDERS_MAX_LIMIT, type PayOrder, type PayOrdersPage } from "@/lib/pay-ops";
 import { defaultRange, type DateRange } from "@/lib/range";
 import type { EndpointRead, MerchantAnalytics, MerchantKeyIssued, MerchantRead } from "@/lib/types";
+import { AgentBudgetsPanel } from "./agent-budgets-panel";
 import { AnalyticsPanel } from "./analytics-panel";
 import { ApiKeyReveal } from "./api-key-reveal";
 import { AutoCreditPanel } from "./auto-credit-panel";
@@ -81,6 +82,7 @@ const DEV_SECTIONS: readonly (readonly [string, string])[] = [
   ["settlements", "Settlements"],
   ["channels", "Channels & prepaid"],
   ["l1-webhooks", "Kaspa L1 webhooks"],
+  ["agent-budgets", "Agent Budgets"],
   ["integrations", "Webhooks & trials"],
 ];
 
@@ -198,7 +200,7 @@ export function DashboardClient({ sellKasEnabled = false }: { sellKasEnabled?: b
     }
   }, []);
 
-  // Deep link ?tab=showcase or ?tab=l1-webhooks opens the matching dashboard tab and section.
+  // Deep link ?tab=showcase, ?tab=l1-webhooks, or ?tab=agent-budgets opens the matching dashboard tab and section.
   useEffect(() => {
     if (typeof window === "undefined") return;
     const tabParam = new URLSearchParams(window.location.search).get("tab");
@@ -207,6 +209,15 @@ export function DashboardClient({ sellKasEnabled = false }: { sellKasEnabled?: b
       if (loading || !merchant) return;
       const timer = window.setTimeout(() => {
         const el = document.getElementById("dash-showcase");
+        if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+      }, 50);
+      return () => window.clearTimeout(timer);
+    }
+    if (tabParam === "agent-budgets") {
+      setActiveTab("developers");
+      if (loading || !merchant) return;
+      const timer = window.setTimeout(() => {
+        const el = document.getElementById("dash-agent-budgets");
         if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
       }, 50);
       return () => window.clearTimeout(timer);
@@ -720,6 +731,9 @@ export function DashboardClient({ sellKasEnabled = false }: { sellKasEnabled?: b
                   </div>
                   <div id="dash-l1-webhooks" className="min-w-0 scroll-mt-32 space-y-8 lg:scroll-mt-24" data-dashboard-section="l1-webhooks">
                     <L1WebhooksPanel reloadKey={reloadKey} onUnauthorized={toLogin} />
+                  </div>
+                  <div id="dash-agent-budgets" className="min-w-0 scroll-mt-32 space-y-8 lg:scroll-mt-24" data-dashboard-section="agent-budgets">
+                    <AgentBudgetsPanel reloadKey={reloadKey} onUnauthorized={toLogin} />
                   </div>
                   <div id="dash-integrations" className="min-w-0 scroll-mt-32 space-y-8 lg:scroll-mt-24" data-dashboard-section="integrations">
                     <WebhooksPanel reloadKey={reloadKey} />

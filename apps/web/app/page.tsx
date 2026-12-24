@@ -7,9 +7,11 @@ import { HowItWorksSwitcher } from "@/components/how-it-works-switcher";
 import { JsonLd } from "@/components/json-ld";
 import { KasGateMark } from "@/components/kasgate-mark";
 import { KaspaLogo } from "@/components/kaspa-logo";
+import { McpOneLineSetup } from "@/components/mcp-one-line-setup";
 import { PaySuiteHighlights, ShopifyLogo, WooCommerceLogo } from "@/components/pay-surfaces";
 import { PoweredByKaspa } from "@/components/powered-by-kaspa";
 import { NetworkPill } from "@/components/site-chrome";
+import { TrustGuarantees } from "@/components/trust-guarantees";
 import { TryItNow } from "@/components/try-it-now";
 import { ADDRESS_PREFIX, DEMO_ENDPOINT_SLUG, GATEWAY_PUBLIC_URL, IS_TESTNET, KASPA_NETWORK, KASWARE_URL, NETWORK_LABEL, TESTNET_FAUCET_URL } from "@/lib/config";
 import { MAINNET_GATEWAY_URL, TESTNET_GATEWAY_URL, homeMetadata, organizationJsonLd, siteUrl, webSiteJsonLd } from "@/lib/seo";
@@ -105,6 +107,10 @@ export default async function LandingPage() {
             <PoweredByKaspa />
           </div>
         </section>
+
+        <div className="mx-auto max-w-6xl px-4 pb-12 sm:pb-16">
+          <TrustGuarantees />
+        </div>
 
         <section className="mx-auto max-w-6xl px-4 pb-12 sm:pb-16" aria-labelledby="choose-path-heading" data-choose-path="">
           <div className="mb-5 text-center">
@@ -308,6 +314,7 @@ export default async function LandingPage() {
 
       <section className="mx-auto max-w-4xl px-4 py-12 sm:py-16">
         <h2 className="text-center text-2xl font-semibold text-zinc-100">Onboard from your terminal</h2>
+        <McpOneLineSetup className="mt-6" />
         <p className="mb-6 mt-2 text-center text-sm text-zinc-400">Prefer curl to clicking? The wizard does exactly this.</p>
         <div className="space-y-3">
           <CodeBlock title="1 · register a merchant" code={curlRegisterMerchant(GATEWAY_PUBLIC_URL)} />
