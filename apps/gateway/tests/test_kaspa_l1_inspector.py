@@ -21,6 +21,7 @@ from app.kaspa_l1_inspector import (
     decode_kaspa_tx,
     decode_kcc20_tx,
     diff_address_utxo_snapshot,
+    fetch_address_utxos_for_watch,
     inspect_address_utxos,
 )
 
@@ -152,9 +153,7 @@ async def test_inspect_dedupes_identical_outpoints_and_rejects_conflicts() -> No
     assert summary.utxo_count == 1
     assert summary.total_sompi == 700_000
     with pytest.raises(KaspaUpstreamError):
-        await inspect_address_utxos(
-            TN10_ADDRESS, engine=FakeEngine([dup, _entry(_txid(1), 0, 800_000)]), network=TN10
-        )
+        await inspect_address_utxos(TN10_ADDRESS, engine=FakeEngine([dup, _entry(_txid(1), 0, 800_000)]), network=TN10)
 
 
 @pytest.mark.parametrize(
@@ -254,9 +253,7 @@ async def _async(value: Any) -> Any:
 
 async def test_inspect_node_errors_map_to_upstream_error() -> None:
     with pytest.raises(KaspaUpstreamError):
-        await inspect_address_utxos(
-            TN10_ADDRESS, engine=FakeEngine(utxo_error=RuntimeError("down")), network=TN10
-        )
+        await inspect_address_utxos(TN10_ADDRESS, engine=FakeEngine(utxo_error=RuntimeError("down")), network=TN10)
     with pytest.raises(KaspaUpstreamError):
         await inspect_address_utxos(TN10_ADDRESS, engine=FakeEngine(dag_error=RuntimeError("down")), network=TN10)
 
@@ -718,7 +715,8 @@ def test_diff_snapshot_is_capped_to_newest() -> None:
     snap, events = diff_address_utxo_snapshot({}, items, 20_000)
     assert len(snap) == l1.MAX_SNAPSHOT_OUTPOINTS
     assert min(v["block_daa_score"] for v in snap.values()) == 10_025
-    assert len(events) == 2 * len(items)
+    # Only the tracked newest window is diffed, so older outpoints outside it emit nothing.
+    assert len(events) == 2 * l1.MAX_SNAPSHOT_OUTPOINTS
 
 
 @pytest.mark.parametrize(
@@ -775,3 +773,186 @@ def test_error_hierarchy() -> None:
     assert issubclass(InvalidKaspaInputError, ValueError)
     assert issubclass(KaspaTxNotFoundError, LookupError)
     assert issubclass(KaspaUpstreamError, RuntimeError)
+
+
+# ---------------------------------------------------------------------------------------------- Round 2 regressions
+
+
+def test_diff_multi_poll_above_cap_emits_no_false_events() -> None:
+    items = [_item(i + 1, 0, 1_000 + i, 10_000 + i) for i in range(l1.MAX_SNAPSHOT_OUTPOINTS + 300)]
+    snap1, events1 = diff_address_utxo_snapshot({}, items, 20_000)
+    assert len(snap1) == l1.MAX_SNAPSHOT_OUTPOINTS
+    assert len(events1) == 2 * l1.MAX_SNAPSHOT_OUTPOINTS
+    snap2, events2 = diff_address_utxo_snapshot(snap1, list(reversed(items)), 20_000)
+    assert events2 == []
+    assert snap2 == snap1
+    snap3, events3 = diff_address_utxo_snapshot(snap2, items, 20_001)
+    assert events3 == []
+    assert snap3 == snap1
+
+
+def test_diff_above_cap_reports_only_real_changes_inside_window() -> None:
+    items = [_item(i + 1, 0, 1_000 + i, 10_000 + i) for i in range(l1.MAX_SNAPSHOT_OUTPOINTS + 10)]
+    snap1, _ = diff_address_utxo_snapshot({}, items, 20_000)
+    newest_spent = [it for it in items if it.tx_id != _txid(l1.MAX_SNAPSHOT_OUTPOINTS + 10)]
+    snap2, events2 = diff_address_utxo_snapshot(snap1, newest_spent, 20_000)
+    kinds = sorted(e.event_type for e in events2)
+    # The newest outpoint was spent: one outgoing, and the newest previously untracked older one enters the window.
+    assert kinds == ["utxo.confirmed", "utxo.incoming", "utxo.outgoing"]
+    assert next(e for e in events2 if e.event_type == "utxo.outgoing").tx_id == _txid(l1.MAX_SNAPSHOT_OUTPOINTS + 10)
+    _, events3 = diff_address_utxo_snapshot(snap2, newest_spent, 20_000)
+    assert events3 == []
+
+
+def test_diff_normalizes_uppercase_tx_id_across_polls() -> None:
+    lower = _item(0xABCDEF, 0, 500, 990)
+    upper = lower.model_copy(update={"tx_id": lower.tx_id.upper()})
+    snap1, events1 = diff_address_utxo_snapshot({}, [upper], 995)
+    assert list(snap1) == [f"{lower.tx_id}:0"]
+    assert events1[0].tx_id == lower.tx_id
+    snap2, events2 = diff_address_utxo_snapshot(snap1, [upper], 995)
+    assert events2 == []
+    _, events3 = diff_address_utxo_snapshot(snap2, [lower], 1_000)
+    assert [e.event_type for e in events3] == ["utxo.confirmed"]
+    _, events4 = diff_address_utxo_snapshot(snap1, [], 995)
+    assert [e.event_id for e in events4] == [f"utxo.outgoing:{lower.tx_id}:0"]
+
+
+def test_diff_uppercase_and_lowercase_duplicates_count_once() -> None:
+    lower = _item(0xABC, 1, 500, 990)
+    upper = lower.model_copy(update={"tx_id": lower.tx_id.upper()})
+    snap, events = diff_address_utxo_snapshot({}, [lower, upper], 991)
+    assert len(snap) == 1
+    assert [e.event_type for e in events] == ["utxo.incoming"]
+
+
+@pytest.mark.parametrize(
+    "updates",
+    [
+        {"tx_id": "zz" + "a" * 62},
+        {"tx_id": "a" * 63},
+        {"tx_id": "a" * 65},
+        {"tx_id": "a" * 63 + " "},
+        {"output_index": -1},
+        {"output_index": (1 << 32)},
+    ],
+)
+def test_diff_rejects_malformed_item_tx_id_or_index(updates: dict[str, Any]) -> None:
+    item = KaspaUtxoItem.model_construct(**{**_item(1, 0, 500, 990).model_dump(), **updates})
+    with pytest.raises(InvalidKaspaInputError):
+        diff_address_utxo_snapshot({}, [item], 1000)
+
+
+def _stored(n: int, block_daa: int) -> tuple[str, dict[str, Any]]:
+    return f"{_txid(n)}:0", {
+        "tx_id": _txid(n),
+        "output_index": 0,
+        "amount_sompi": 10,
+        "block_daa_score": block_daa,
+        "is_coinbase": False,
+        "confirmed_notified": True,
+    }
+
+
+def test_diff_bounds_oversized_prev_snapshot_without_outgoing_flood() -> None:
+    total = l1.MAX_SNAPSHOT_OUTPOINTS + 500
+    prev = dict(_stored(i + 1, 10_000 + i) for i in range(total))
+    before = copy.deepcopy(prev)
+    current = [_item(i + 1, 0, 10, 10_000 + i) for i in range(total)]
+    snap, events = diff_address_utxo_snapshot(prev, current, 20_000)
+    assert events == []
+    assert len(snap) == l1.MAX_SNAPSHOT_OUTPOINTS
+    assert prev == before
+    # An oversized snapshot whose address is now empty emits at most MAX_SNAPSHOT_OUTPOINTS outgoing events.
+    _, gone = diff_address_utxo_snapshot(prev, [], 20_000)
+    assert len(gone) == l1.MAX_SNAPSHOT_OUTPOINTS
+    assert {e.event_type for e in gone} == {"utxo.outgoing"}
+
+
+async def test_fetch_for_watch_returns_up_to_cap_newest_first() -> None:
+    count = 1500
+    entries = [_entry(_txid(i + 1), 0, 1_000 + i, 5_000 + i) for i in range(count)]
+    engine = FakeEngine(entries, virtual=9_000)
+    items, virtual = await fetch_address_utxos_for_watch(TN10_ADDRESS, engine=engine, network=TN10)
+    assert virtual == 9_000
+    assert len(items) == count
+    assert [it.block_daa_score for it in items[:3]] == [5_000 + count - 1, 5_000 + count - 2, 5_000 + count - 3]
+    assert engine.calls == [TN10_ADDRESS]
+
+    big = [_entry(_txid(i + 1), 0, 1_000 + i, 5_000 + i) for i in range(2_300)]
+    items, _ = await fetch_address_utxos_for_watch(TN10_ADDRESS, engine=FakeEngine(big, virtual=9_000), network=TN10)
+    assert len(items) == l1.MAX_SNAPSHOT_OUTPOINTS
+    assert min(it.block_daa_score for it in items) == 5_000 + 300
+    items, _ = await fetch_address_utxos_for_watch(
+        TN10_ADDRESS, engine=FakeEngine(big, virtual=9_000), network=TN10, max_outpoints=750
+    )
+    assert len(items) == 750
+
+
+async def test_fetch_for_watch_feeds_diff_without_false_spend_events() -> None:
+    entries = [_entry(_txid(i + 1), 0, 1_000 + i, 5_000 + i) for i in range(1_200)]
+    engine = FakeEngine(entries, virtual=9_000)
+    items, virtual = await fetch_address_utxos_for_watch(TN10_ADDRESS, engine=engine, network=TN10)
+    snap1, events1 = diff_address_utxo_snapshot({}, items, virtual)
+    assert sum(1 for e in events1 if e.event_type == "utxo.incoming") == 1_200
+    items2, virtual2 = await fetch_address_utxos_for_watch(TN10_ADDRESS, engine=engine, network=TN10)
+    _, events2 = diff_address_utxo_snapshot(snap1, items2, virtual2)
+    assert events2 == []
+    # Contrast: the 500 capped inspect list would look like 700 spends.
+    summary = await inspect_address_utxos(TN10_ADDRESS, engine=engine, network=TN10, limit=500)
+    _, wrong = diff_address_utxo_snapshot(snap1, summary.utxos, summary.virtual_daa_score)
+    assert sum(1 for e in wrong if e.event_type == "utxo.outgoing") == 700
+
+
+async def test_fetch_for_watch_dedupes_and_handles_digit_strings() -> None:
+    dup = _entry(_txid(1), 0, "700000", "1000")
+    items, virtual = await fetch_address_utxos_for_watch(
+        MAINNET_ADDRESS, engine=FakeEngine([dup, copy.deepcopy(dup)], virtual="1100"), network=MAINNET
+    )
+    assert len(items) == 1
+    assert items[0].amount_sompi == 700000
+    assert virtual == 1100
+
+
+async def test_fetch_for_watch_multi_poll_above_cap() -> None:
+    entries = [_entry(_txid(i + 1), 0, 1_000 + i, 5_000 + i) for i in range(2_400)]
+    engine = FakeEngine(entries, virtual=9_000)
+    items, virtual = await fetch_address_utxos_for_watch(TN10_ADDRESS, engine=engine, network=TN10)
+    snap, _ = diff_address_utxo_snapshot({}, items, virtual)
+    for _ in range(2):
+        items, virtual = await fetch_address_utxos_for_watch(TN10_ADDRESS, engine=engine, network=TN10)
+        snap, events = diff_address_utxo_snapshot(snap, items, virtual)
+        assert events == []
+
+
+@pytest.mark.parametrize("cap", [0, -1, 2001, True, False, 2.0, "5", None])
+async def test_fetch_for_watch_rejects_bad_cap(cap: Any) -> None:
+    with pytest.raises(InvalidKaspaInputError):
+        await fetch_address_utxos_for_watch(TN10_ADDRESS, engine=FakeEngine(), network=TN10, max_outpoints=cap)
+
+
+async def test_fetch_for_watch_accepts_boundary_caps() -> None:
+    for cap in (1, 2000):
+        await fetch_address_utxos_for_watch(TN10_ADDRESS, engine=FakeEngine(), network=TN10, max_outpoints=cap)
+
+
+async def test_fetch_for_watch_rejects_network_and_address() -> None:
+    with pytest.raises(UnsupportedNetworkError):
+        await fetch_address_utxos_for_watch(TN10_ADDRESS, engine=FakeEngine(), network="kaspa:testnet-11")
+    for address, network in ((MAINNET_ADDRESS, TN10), (TN10_ADDRESS, MAINNET), (None, TN10), ("kaspatest:x", TN10)):
+        with pytest.raises(InvalidKaspaInputError):
+            await fetch_address_utxos_for_watch(address, engine=FakeEngine(), network=network)  # type: ignore[arg-type]
+
+
+async def test_fetch_for_watch_node_errors_map_to_upstream() -> None:
+    with pytest.raises(KaspaUpstreamError):
+        await fetch_address_utxos_for_watch(
+            TN10_ADDRESS, engine=FakeEngine(utxo_error=RuntimeError("down")), network=TN10
+        )
+    with pytest.raises(KaspaUpstreamError):
+        await fetch_address_utxos_for_watch(
+            TN10_ADDRESS, engine=FakeEngine(dag_error=RuntimeError("down")), network=TN10
+        )
+    bad = _entry(_txid(1), 0, True)
+    with pytest.raises(KaspaUpstreamError):
+        await fetch_address_utxos_for_watch(TN10_ADDRESS, engine=FakeEngine([bad]), network=TN10)

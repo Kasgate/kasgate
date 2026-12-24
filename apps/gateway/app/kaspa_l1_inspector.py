@@ -454,6 +454,33 @@ async def inspect_address_utxos(
     )
 
 
+async def fetch_address_utxos_for_watch(
+    address: str,
+    *,
+    engine: KaspaEngineLike,
+    network: str,
+    max_outpoints: int = MAX_SNAPSHOT_OUTPOINTS,
+) -> tuple[list[KaspaUtxoItem], int | None]:
+    """Fetch up to ``max_outpoints`` newest UTXOs of ``address`` plus the virtual DAA score, for the watch diff.
+
+    Unlike ``inspect_address_utxos`` (whose ``utxos`` list is capped at ``limit <= 500``), this returns up to
+    ``MAX_SNAPSHOT_OUTPOINTS`` (2000) items, newest first, which is exactly the window
+    ``diff_address_utxo_snapshot`` tracks. Feed its result straight into that diff; never pass the 500 capped
+    ``inspect_address_utxos(...).utxos`` list, or older UTXOs would look spent.
+    """
+    net = _validate_network(network)
+    addr = _validate_address(address, net)
+    cap = _bounded_int(max_outpoints, "max_outpoints", minimum=1, maximum=MAX_SNAPSHOT_OUTPOINTS)
+    virtual = await _engine_virtual_daa(engine)
+    try:
+        entries = await engine.utxos_for_address(addr)
+    except Exception as exc:
+        raise KaspaUpstreamError("Kaspa node UTXO lookup is unavailable") from exc
+    items = _parse_utxo_entries(entries, virtual)
+    ordered = sorted(items, key=lambda item: (-item.block_daa_score, item.tx_id, item.output_index))
+    return ordered[:cap], virtual
+
+
 # ---------------------------------------------------------------------------------------------- REST fetch
 
 
@@ -888,7 +915,35 @@ def _parse_prev_snapshot(prev_snapshot: object) -> dict[str, _SnapEntry]:
         if value.get("tx_id", tx_id) != tx_id or value.get("output_index", index) != index:
             raise InvalidKaspaInputError("prev_snapshot outpoint key does not match its entry")
         parsed[key] = _SnapEntry(tx_id, index, amount, block_daa, coinbase, notified)
+    if len(parsed) > MAX_SNAPSHOT_OUTPOINTS:
+        # Oversized stored snapshots are bounded to the newest window, so they cannot flood utxo.outgoing events.
+        keep = _newest_keys(
+            {key: (e.block_daa_score, e.tx_id, e.output_index) for key, e in parsed.items()}, MAX_SNAPSHOT_OUTPOINTS
+        )
+        parsed = {key: entry for key, entry in parsed.items() if key in keep}
     return parsed
+
+
+def _newest_keys(entries: dict[str, tuple[int, str, int]], limit: int) -> set[str]:
+    """Keys of the ``limit`` newest outpoints by (block DAA score desc, tx id asc, output index asc)."""
+    ordered = sorted(entries.items(), key=lambda kv: (-kv[1][0], kv[1][1], kv[1][2]))
+    return {key for key, _ in ordered[:limit]}
+
+
+_ITEM_TXID_RE: Final = re.compile(r"^[0-9a-fA-F]{64}$")
+
+
+def _normalize_watch_item(item: KaspaUtxoItem) -> KaspaUtxoItem:
+    """Validate a watch item and lowercase its tx id, so snapshot keys always match the stored key format."""
+    tx_id = item.tx_id
+    if not isinstance(tx_id, str) or not _ITEM_TXID_RE.fullmatch(tx_id):
+        raise InvalidKaspaInputError("current_utxos contains an item whose tx_id is not 64 hex characters")
+    index = item.output_index
+    if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index <= MAX_UINT32:
+        raise InvalidKaspaInputError("current_utxos contains an item whose output_index is out of range")
+    if tx_id == tx_id.lower():
+        return item
+    return item.model_copy(update={"tx_id": tx_id.lower()})
 
 
 def diff_address_utxo_snapshot(
@@ -905,8 +960,11 @@ def diff_address_utxo_snapshot(
     ``confirmed_notified`` is still False. When ``virtual_daa_score`` is None, confirmations are unknown and no
     ``utxo.confirmed`` event is emitted; the stored ``confirmed_notified`` flags are carried over unchanged.
 
-    ``next_snapshot`` keeps at most ``MAX_SNAPSHOT_OUTPOINTS`` outpoints, newest first. ``prev_snapshot`` is never
-    mutated. Events are deduplicated by ``event_id`` and sorted by (event type order, block DAA score, tx id, index).
+    ``current_utxos``, ``prev_snapshot`` and ``next_snapshot`` are all bounded to the same newest
+    ``MAX_SNAPSHOT_OUTPOINTS`` outpoints (newest first by block DAA score, tx id, output index) before diffing, so
+    repeated polls of a stable address never emit events. Uppercase hex ``tx_id`` values are lowercased.
+    ``prev_snapshot`` is never mutated. Events are deduplicated by ``event_id`` and sorted by (event type order,
+    block DAA score, tx id, index).
     """
     min_conf = _bounded_int(min_confirmations, "min_confirmations", minimum=0, maximum=MAX_MIN_CONFIRMATIONS)
     if virtual_daa_score is not None and (
@@ -920,14 +978,23 @@ def diff_address_utxo_snapshot(
         raise InvalidKaspaInputError("current_utxos must be a sequence of KaspaUtxoItem")
 
     current: dict[str, KaspaUtxoItem] = {}
-    for item in current_utxos:
-        if not isinstance(item, KaspaUtxoItem):
+    for raw_item in current_utxos:
+        if not isinstance(raw_item, KaspaUtxoItem):
             raise InvalidKaspaInputError("current_utxos must contain only KaspaUtxoItem values")
+        item = _normalize_watch_item(raw_item)
         key = f"{item.tx_id}:{item.output_index}"
         existing = current.get(key)
         if existing is not None and existing != item:
             raise InvalidKaspaInputError("current_utxos repeats an outpoint with conflicting data")
         current[key] = item
+    if len(current) > MAX_SNAPSHOT_OUTPOINTS:
+        # Bound the current set to the same newest window the snapshot keeps, so a stable address with more than
+        # MAX_SNAPSHOT_OUTPOINTS UTXOs produces no events on repeated polls.
+        keep = _newest_keys(
+            {key: (it.block_daa_score, it.tx_id, it.output_index) for key, it in current.items()},
+            MAX_SNAPSHOT_OUTPOINTS,
+        )
+        current = {key: it for key, it in current.items() if key in keep}
 
     def confirmations(block_daa: int) -> int | None:
         return None if virtual_daa_score is None else max(0, virtual_daa_score - block_daa)
