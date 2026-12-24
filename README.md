@@ -92,6 +92,41 @@ KasGate makes sudden price changes visible and lets buyers and agents refuse a q
 - **Buyer and agent price pinning.** Send `X-KasGate-Expected-Price-Sompi`, `X-KasGate-Max-Drift-Bps` and `X-KasGate-Max-Price-Sompi`. If the seller quote drifts above the pin, the gateway returns HTTP `409` `price_drift_exceeded`.
 - **Receipt backed disputes.** `POST /v1/disputes` accepts `{ receipt, reason, details }` with a signed `kasgate-receipt-v2` that includes `response_sha256` and the payment proof. Disputes are non custodial: KasGate never holds funds or moves money. Verified disputes feed into reputation demotion and temporary circuit breaking.
 
+### Directory categories and utility pack
+
+The public directory groups endpoints into five categories, shown with human readable labels in the category filters and on each card. Older spellings such as `market data` are matched to the same category.
+
+| Category | Slug | Endpoints |
+| --- | --- | --- |
+| Kaspa | `kaspa` | `gatekeeper`, `kaspa-network`, `kaspa-address`, `kaspa-tx` |
+| Market Data | `market-data` | `kas-price`, `crypto-prices` |
+| Web Tools | `web-tools` | `url-to-markdown`, `url-screenshot`, `pdf-to-markdown`, `rss-to-json`, `web-metadata` |
+| Network & Security | `network-security` | `dns-whois`, `domain-security` |
+| Utilities | `utilities` | `weather` |
+
+The self hosted utility pack adds five endpoints. Like every paid endpoint, a request without payment gets HTTP 402 with the payment terms.
+
+- **URL Screenshot and PDF Render.** Renders a public page as PNG or PDF (`format`: `png` or `pdf`; optional `full_page=true`).
+  ```bash
+  curl -i "https://api.kasgate.app/p/url-screenshot?url=https://example.com&format=png&width=1280&height=800"
+  ```
+- **PDF to Markdown and Table Extractor.** Converts a public PDF, including its tables, to Markdown.
+  ```bash
+  curl -i "https://api.kasgate.app/p/pdf-to-markdown?url=https://example.com/sample.pdf&max_pages=25"
+  ```
+- **Domain Security and TLS Audit.** Reports certificate expiry, issuer and SANs, HTTP security headers, and SPF and DMARC records (plus DKIM with the optional `dkim_selector`).
+  ```bash
+  curl -i "https://api.kasgate.app/p/domain-security?domain=kasgate.app"
+  ```
+- **RSS and Atom Feed Normalizer.** Returns feed items as normalized JSON.
+  ```bash
+  curl -i "https://api.kasgate.app/p/rss-to-json?url=https://example.com/feed.xml&limit=20"
+  ```
+- **Structured Metadata and Sitemap Extractor.** Returns OpenGraph tags, Twitter cards, JSON LD and, when asked, sitemap URLs.
+  ```bash
+  curl -i "https://api.kasgate.app/p/web-metadata?url=https://example.com&include_sitemap=true&max_sitemap_urls=50"
+  ```
+
 ## Architecture
 
 | Component | Path | Stack | Role |

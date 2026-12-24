@@ -22,6 +22,11 @@ const GUIDES: { href: string; title: string; body: string }[] = [
   { href: "/docs/covenants", title: "Covenant upgrades", body: "Streaming micro-call vaults, KasRelay node staking vaults and covenant-bound KAS compute-credit vouchers, with live " + (IS_TESTNET ? "testnet-10" : "network") + " parameters." },
   { href: "/docs/reputation", title: "Seller reputation", body: "How a seller's score is earned, and how buyers filter by it." },
   {
+    href: "/docs/directory",
+    title: "Directory categories and utility pack",
+    body: "The five directory categories (Kaspa, Market Data, Web Tools, Network & Security, Utilities) and the self hosted utility endpoints: URL screenshots and PDF renders, PDF to Markdown, domain security audits, RSS to JSON, and page metadata with sitemaps.",
+  },
+  {
     href: "/docs/kasrelay#pricing-abuse-resistance",
     title: "Pricing abuse resistance",
     body: "Price spike and Paused badges in the directory, price pinning headers for buyers and agents, and receipt backed disputes that feed reputation and temporary circuit breaking.",

@@ -5,7 +5,12 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useMemo, useState } from "react";
 import { IS_TESTNET } from "@/lib/config";
 import { listedPrice, shortAddress } from "@/lib/format";
+import { categoryLabel, categoryMatches, listDirectoryCategories, normalizeCategorySlug } from "@/lib/directory-categories";
 import { ROLE_LABELS, parseRole } from "@/lib/node-health";
+
+function normalizeCategorySlugSafe(raw: unknown): string {
+  return normalizeCategorySlug(raw) ?? "";
+}
 import { MIN_SCORE_OPTIONS, meetsMinScore, parseMinScore } from "@/lib/reputation";
 import { AGENT_ROLES, type DirectoryEntry } from "@/lib/types";
 import { CopyButton } from "./copy-button";
@@ -49,20 +54,16 @@ export function DirectoryExplorer({ entries }: { entries: DirectoryEntry[] }) {
     return AGENT_ROLES.filter((r) => present.has(r));
   }, [entries, role]);
 
-  const categories = useMemo(() => {
-    const set = new Set<string>();
-    for (const e of entries) if (e.category) set.add(e.category);
-    return [...set].sort();
-  }, [entries]);
+  const categories = useMemo(() => listDirectoryCategories(entries.map((e) => e.category)), [entries]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return entries.filter((e) => {
-      if (category !== "all" && e.category !== category) return false;
+      if (!categoryMatches(e.category, category)) return false;
       if (!meetsMinScore(e.reputation, minScore)) return false;
       if (role !== null && !(e.agent_roles ?? []).includes(role)) return false;
       if (!q) return true;
-      return [e.name, e.slug, e.description ?? "", e.category ?? "", e.merchant_display_name].some((field) => field.toLowerCase().includes(q));
+      return [e.name, e.slug, e.description ?? "", e.category ?? "", categoryLabel(e.category), e.merchant_display_name].some((field) => field.toLowerCase().includes(q));
     });
   }, [entries, query, category, minScore, role]);
 
@@ -76,8 +77,8 @@ export function DirectoryExplorer({ entries }: { entries: DirectoryEntry[] }) {
         <select className="input sm:w-48" value={category} onChange={(e) => setCategory(e.target.value)} aria-label="Filter by category">
           <option value="all">All categories</option>
           {categories.map((c) => (
-            <option key={c} value={c}>
-              {c}
+            <option key={c.slug} value={c.slug}>
+              {c.label}
             </option>
           ))}
         </select>
@@ -98,6 +99,25 @@ export function DirectoryExplorer({ entries }: { entries: DirectoryEntry[] }) {
           ))}
         </select>
       </div>
+      {categories.length > 0 ? (
+        <div className="mb-5 flex flex-wrap gap-2" role="group" aria-label="Filter by category" data-directory-category-pills="">
+          {[{ slug: "all", label: "All" }, ...categories].map((c) => {
+            const active = category === c.slug;
+            return (
+              <button
+                key={c.slug}
+                type="button"
+                aria-pressed={active}
+                data-directory-category-pill={c.slug}
+                onClick={() => setCategory(c.slug)}
+                className={`rounded-full border px-3 py-1 text-xs font-medium transition ${active ? "border-kas-500 bg-kas-500/15 text-kas-200" : "border-zinc-700 bg-zinc-900 text-zinc-300 hover:border-zinc-500"}`}
+              >
+                {c.label}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
       <p className="mb-3 font-mono text-xs text-zinc-500">
         {filtered.length} of {entries.length} endpoints
       </p>
@@ -123,7 +143,11 @@ export function DirectoryExplorer({ entries }: { entries: DirectoryEntry[] }) {
                 <DemoChip slug={e.slug} payTo={e.pay_to} />
                 <ReputationChip reputation={e.reputation} />
                 <NodeHealthBadge health={e.node_health} />
-                {e.category ? <span className="badge border-zinc-700 bg-zinc-900 text-zinc-400">{e.category}</span> : null}
+                {categoryLabel(e.category) ? (
+                  <span className="badge border-zinc-700 bg-zinc-900 text-zinc-400" data-directory-category-badge={normalizeCategorySlugSafe(e.category)}>
+                    {categoryLabel(e.category)}
+                  </span>
+                ) : null}
                 {(e.agent_roles ?? []).map((r) => (
                   <span key={r} className="badge border-sky-800 bg-sky-500/10 text-sky-300" title={ROLE_LABELS[r] ?? "Agent role"}>{r}</span>
                 ))}
