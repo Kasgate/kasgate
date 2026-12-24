@@ -370,13 +370,21 @@ def encode_kcc20_state(state: Kcc20State) -> bytes:
     """Encode a Kcc20State into its canonical 145-byte inline script state."""
     if len(state.template_hash) != 32:
         raise Kcc20ParseError("invalid_state", "template_hash must be 32 bytes")
-    if not (0 <= state.amount <= MAX_UINT64):
-        raise Kcc20ParseError("invalid_state", "amount must fit in uint64")
+    if isinstance(state.amount, bool) or not isinstance(state.amount, int) or not (0 <= state.amount <= MAX_UINT64):
+        raise Kcc20ParseError("invalid_state", "amount must be an integer that fits in uint64")
     if len(state.owner) != 32:
         raise Kcc20ParseError("invalid_state", "owner must be 32 bytes")
-    if not (0 <= state.owner_scheme <= 0xFF):
+    if (
+        isinstance(state.owner_scheme, bool)
+        or not isinstance(state.owner_scheme, int)
+        or not (0 <= state.owner_scheme <= 0xFF)
+    ):
         raise Kcc20ParseError("invalid_state", "owner_scheme must fit in uint8")
-    if not (0 <= state.borrow_scheme <= 0xFF):
+    if (
+        isinstance(state.borrow_scheme, bool)
+        or not isinstance(state.borrow_scheme, int)
+        or not (0 <= state.borrow_scheme <= 0xFF)
+    ):
         raise Kcc20ParseError("invalid_state", "borrow_scheme must fit in uint8")
     if len(state.borrow_guard) != 32:
         raise Kcc20ParseError("invalid_state", "borrow_guard must be 32 bytes")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -806,3 +807,195 @@ async def test_rest_kusdt_tx_lookup_tn10_only() -> None:
         )
         assert proof.verified is True
         assert proof.daa_depth == 50
+
+
+# ---------------------------------------------------------------------------------------------- Round 2 regressions
+
+
+def _merchant_p2pk_state(amount: int = 1_000_000, owner: bytes = bytes.fromhex("66" * 32)) -> Kcc20State:
+    return Kcc20State(KUSDT_TEMPLATE_HASH, amount, owner, OWNER_SCHEME_P2PK_SCHNORR, 0, ZERO_BYTES32, ZERO_BYTES32)
+
+
+@pytest.mark.asyncio
+async def test_round2_duplicate_output_index_double_count_poc_rejected() -> None:
+    """05 PoC: output index 0 duplicated twice against a 2-entry next_states array must not double count."""
+    merchant_xonly = bytes.fromhex("66" * 32)
+    merchant_p2pk = _encode_kaspa_address("kaspatest", 0x00, merchant_xonly)
+    state = _merchant_p2pk_state(1_000_000, merchant_xonly)
+    tx = _build_synthetic_transfer(spent_amount=2_000_000, next_states=[state, state])
+    assert [out.index for out in tx.outputs] == [0, 1]
+    poc = replace(tx, outputs=(tx.outputs[0], replace(tx.outputs[1], index=0)))
+
+    proof = await KusdtL1Verifier(StubKusdtTxLookup({poc.txid: poc})).verify(
+        txid=poc.txid, merchant_address=merchant_p2pk, expected_amount_units=2_000_000
+    )
+    assert proof.verified is False
+    assert proof.failure_reason == "duplicate_output_index"
+    assert proof.matched_output_indices == ()
+
+    # Control: the same transfer with distinct indices verifies and sums both outputs.
+    ok = await KusdtL1Verifier(StubKusdtTxLookup({tx.txid: tx})).verify(
+        txid=tx.txid, merchant_address=merchant_p2pk, expected_amount_units=2_000_000
+    )
+    assert ok.verified is True
+    assert ok.matched_output_indices == (0, 1)
+
+
+@pytest.mark.asyncio
+async def test_round2_duplicate_input_index_rejected_in_verify() -> None:
+    merchant_xonly = bytes.fromhex("66" * 32)
+    merchant_p2pk = _encode_kaspa_address("kaspatest", 0x00, merchant_xonly)
+    state = _merchant_p2pk_state(1_000_000, merchant_xonly)
+    tx = _build_synthetic_transfer(spent_amount=1_000_000, next_states=[state])
+    fee_input = KusdtTxInput(index=1, signature_script=_push_bytes(bytes([0x03]) * 65).hex())
+    dup = replace(tx, inputs=(*tx.inputs, fee_input, replace(fee_input, signature_script="")))
+    proof = await KusdtL1Verifier(StubKusdtTxLookup({dup.txid: dup})).verify(
+        txid=dup.txid, merchant_address=merchant_p2pk, expected_amount_units=1_000_000
+    )
+    assert proof.verified is False
+    assert proof.failure_reason == "duplicate_input_index"
+
+    bad_index = replace(tx, inputs=(replace(tx.inputs[0], index=True),))  # type: ignore[arg-type]
+    proof_bad = await KusdtL1Verifier(StubKusdtTxLookup({bad_index.txid: bad_index})).verify(
+        txid=bad_index.txid, merchant_address=merchant_p2pk, expected_amount_units=1_000_000
+    )
+    assert proof_bad.verified is False
+    assert proof_bad.failure_reason == "malformed_tx_record"
+
+
+def test_round2_rest_parser_rejects_duplicate_indices() -> None:
+    raw = json.loads((FIXTURES_DIR / "transfer_p2sh_and_p2pk_021cc1bc.json").read_text())
+    txid = raw["transaction_id"]
+    assert parse_rest_kusdt_tx(raw, expected_txid=txid, accepting_block_daa_score=200_000).txid == txid
+
+    dup_out = json.loads(json.dumps(raw))
+    dup_out["outputs"].append({**dup_out["outputs"][0]})
+    with pytest.raises(SettlementVerificationError) as exc_out:
+        parse_rest_kusdt_tx(dup_out, expected_txid=txid, accepting_block_daa_score=200_000)
+    assert exc_out.value.code == "malformed_reply"
+
+    dup_in = json.loads(json.dumps(raw))
+    dup_in["inputs"].append({**dup_in["inputs"][1], "index": 1})
+    with pytest.raises(SettlementVerificationError) as exc_in:
+        parse_rest_kusdt_tx(dup_in, expected_txid=txid, accepting_block_daa_score=200_000)
+    assert exc_in.value.code == "malformed_reply"
+
+
+@pytest.mark.asyncio
+async def test_round2_non_string_covenant_id_fails_closed() -> None:
+    merchant_xonly = bytes.fromhex("66" * 32)
+    merchant_p2pk = _encode_kaspa_address("kaspatest", 0x00, merchant_xonly)
+    tx = _build_synthetic_transfer(spent_amount=1_000_000, next_states=[_merchant_p2pk_state()])
+    verifier = KusdtL1Verifier(StubKusdtTxLookup({tx.txid: tx}))
+    for bad in (123, b"a1d9", ["x"], True, 1.5):
+        proof = await verifier.verify(
+            txid=tx.txid,
+            merchant_address=merchant_p2pk,
+            expected_amount_units=1_000_000,
+            covenant_id=bad,  # type: ignore[arg-type]
+        )
+        assert proof.verified is False
+        assert proof.failure_reason == "invalid_covenant_id"
+
+
+def test_round2_encode_kcc20_state_rejects_bool() -> None:
+    base = _merchant_p2pk_state()
+    for field in ("amount", "owner_scheme", "borrow_scheme"):
+        for value in (True, False):
+            with pytest.raises(Kcc20ParseError) as exc:
+                encode_kcc20_state(replace(base, **{field: value}))
+            assert exc.value.code == "invalid_state"
+    assert len(encode_kcc20_state(base)) == 145
+
+
+class DaaStubKusdtTxLookup(StubKusdtTxLookup):
+    def __init__(self, txs: dict[str, KusdtTxRecord], current: Any) -> None:
+        super().__init__(txs)
+        self._current = current
+
+    async def current_daa_score(self) -> int:
+        return self._current  # type: ignore[no-any-return]
+
+
+@pytest.mark.asyncio
+async def test_round2_bool_and_out_of_range_daa_scores_fail_closed() -> None:
+    merchant_xonly = bytes.fromhex("66" * 32)
+    merchant_p2pk = _encode_kaspa_address("kaspatest", 0x00, merchant_xonly)
+    tx = _build_synthetic_transfer(spent_amount=1_000_000, next_states=[_merchant_p2pk_state()], accepting_daa=100_000)
+
+    for bad_accepting in (True, False, -1, (1 << 64), "100000", 100_000.0):
+        bad_tx = replace(tx, accepting_block_daa_score=bad_accepting)
+        proof = await KusdtL1Verifier(DaaStubKusdtTxLookup({tx.txid: bad_tx}, 200_000)).verify(
+            txid=tx.txid, merchant_address=merchant_p2pk, expected_amount_units=1_000_000
+        )
+        assert proof.verified is False, bad_accepting
+        assert proof.failure_reason == "malformed_daa_score", bad_accepting
+
+    for bad_current in (True, -5, (1 << 64) + 1, "200000"):
+        proof = await KusdtL1Verifier(DaaStubKusdtTxLookup({tx.txid: tx}, bad_current)).verify(
+            txid=tx.txid, merchant_address=merchant_p2pk, expected_amount_units=1_000_000
+        )
+        assert proof.verified is False, bad_current
+        assert proof.failure_reason == "malformed_daa_score", bad_current
+
+    ok = await KusdtL1Verifier(DaaStubKusdtTxLookup({tx.txid: tx}, 100_010)).verify(
+        txid=tx.txid, merchant_address=merchant_p2pk, expected_amount_units=1_000_000
+    )
+    assert ok.verified is True
+
+
+class RecordingWrpcClient:
+    def __init__(self, entries: list[dict[str, Any]]) -> None:
+        self._entries = entries
+        self.requested: list[list[str]] = []
+
+    async def get_utxos_by_addresses(self, request: dict[str, Any]) -> dict[str, Any]:
+        self.requested.append(list(request["addresses"]))
+        return {"entries": self._entries}
+
+
+def test_round2_p2sh_address_derivation_matches_live_fixtures() -> None:
+    from app.settlement_verifier.kusdt_l1 import p2sh_address_from_script_public_key
+
+    seen = 0
+    for path in sorted(FIXTURES_DIR.glob("*.json")):
+        for out in json.loads(path.read_text())["outputs"]:
+            if out["script_public_key"].startswith("aa20"):
+                assert p2sh_address_from_script_public_key(out["script_public_key"]) == out["script_public_key_address"]
+                seen += 1
+    assert seen >= 8
+    assert p2sh_address_from_script_public_key("20" + "11" * 32 + "ac") is None
+    assert p2sh_address_from_script_public_key(None) is None
+
+
+@pytest.mark.asyncio
+async def test_round2_wrpc_check_uses_address_derived_from_script_not_rest_address() -> None:
+    record = _load_fixture_record("transfer_p2sh_and_p2pk_021cc1bc.json", accepting_daa=200_000)
+    true_address = (
+        record.outputs[2].script_public_key_address
+        if hasattr(record.outputs[2], "script_public_key_address")
+        else record.outputs[2].address
+    )
+    merchant = "kaspatest:qrpqnjlvvrpj4d57fhtufl3du7ptg08aqqhqnr3qj5k3wuylyuar7gl52mvdm"
+    poisoned_address = record.outputs[0].address
+    assert poisoned_address != true_address
+    poisoned = replace(
+        record,
+        outputs=tuple(
+            replace(out, address=poisoned_address) if out.index == 2 else replace(out, address="")
+            for out in record.outputs
+        ),
+    )
+    entries = [
+        {"outpoint": {"transactionId": record.txid, "index": 2}, "utxoEntry": {"covenantId": TN10_KUSDT_COVENANT_ID}}
+    ]
+    client = RecordingWrpcClient(entries)
+    verifier = KusdtL1Verifier(
+        StubKusdtTxLookup({record.txid: poisoned}, current_daa=200_050),
+        utxo_checker=WrpcKusdtUtxoChecker(client),
+    )
+    proof = await verifier.verify(txid=record.txid, merchant_address=merchant, expected_amount_units=6_793_012_550)
+    assert proof.verified is True
+    assert proof.output_index == 2
+    assert proof.utxo_unspent_checked is True
+    assert client.requested == [[true_address]]

@@ -28,7 +28,13 @@ from typing import Any, Final, Protocol, runtime_checkable
 
 import httpx
 
-from app.pay_addresses import _KASPA_CHARSET_INDEX, _KASPA_CHECKSUM_CHARS, _convert_5_to_8
+from app.pay_addresses import (
+    _KASPA_CHARSET,
+    _KASPA_CHARSET_INDEX,
+    _KASPA_CHECKSUM_CHARS,
+    _convert_5_to_8,
+    _kaspa_polymod,
+)
 from app.settlement_verifier._common import (
     KASPA_TESTNET_10,
     MAX_UINT64,
@@ -80,6 +86,42 @@ def configured_kusdt_min_daa_depth(default: int = DEFAULT_KUSDT_TN10_MIN_DAA_DEP
             "invalid_min_daa_depth", "KUSDT_TN10_MIN_DAA_DEPTH must be a non-negative integer"
         )
     return strict_int(int(text), "min_daa_depth", minimum=0, maximum=1_000_000)
+
+
+_P2SH_SPK_RE: Final = re.compile(r"^aa20([0-9a-f]{64})87$")
+
+
+def _convert_8_to_5(data: bytes) -> list[int]:
+    accumulator = 0
+    bits = 0
+    out: list[int] = []
+    for byte in data:
+        accumulator = (accumulator << 8) | byte
+        bits += 8
+        while bits >= 5:
+            bits -= 5
+            out.append((accumulator >> bits) & 0x1F)
+    if bits:
+        out.append((accumulator << (5 - bits)) & 0x1F)
+    return out
+
+
+def p2sh_address_from_script_public_key(script_public_key: object) -> str | None:
+    """Derive the canonical ``kaspatest:`` P2SH address (version ``0x08``) from ``aa20 || hash32 || 87``.
+
+    Returns ``None`` when ``script_public_key`` is not a 35-byte Kaspa P2SH locking script. The result never depends
+    on any indexer supplied address field.
+    """
+    if not isinstance(script_public_key, str):
+        return None
+    match = _P2SH_SPK_RE.fullmatch(script_public_key.lower())
+    if match is None:
+        return None
+    prefix = KASPA_TESTNET_10.address_prefix
+    five_bit = _convert_8_to_5(b"\x08" + bytes.fromhex(match.group(1)))
+    polymod = _kaspa_polymod([ord(char) & 0x1F for char in prefix] + [0] + five_bit + [0] * 8)
+    checksum = [(polymod >> (5 * (7 - i))) & 0x1F for i in range(8)]
+    return prefix + ":" + "".join(_KASPA_CHARSET[value] for value in five_bit + checksum)
 
 
 def decode_kaspa_merchant_owner(
@@ -268,6 +310,8 @@ def parse_rest_kusdt_tx(
                 previous_outpoint_covenant_id=prev_cov_norm,
             )
         )
+    if len({inp.index for inp in inputs}) != len(inputs):
+        raise SettlementVerificationError("malformed_reply", "Kaspa indexer transaction repeats an input index")
     outputs: list[KusdtTxOutput] = []
     for position, raw_out in enumerate(raw_outputs):
         if not isinstance(raw_out, dict):
@@ -300,6 +344,8 @@ def parse_rest_kusdt_tx(
                 covenant_authorizing_input=auth_in,
             )
         )
+    if len({out.index for out in outputs}) != len(outputs):
+        raise SettlementVerificationError("malformed_reply", "Kaspa indexer transaction repeats an output index")
     is_accepted = body.get("is_accepted") is True
     block_hash = body.get("accepting_block_hash")
     accepting = block_hash.lower() if isinstance(block_hash, str) and _HASH_RE.fullmatch(block_hash) else None
@@ -492,7 +538,12 @@ class KusdtL1Verifier:
             else 0
         )
         target_net_raw = self._network_raw if network is None else network
-        target_cov = self._covenant_id if covenant_id is None else covenant_id.lower()
+        if covenant_id is None:
+            target_cov = self._covenant_id
+        elif isinstance(covenant_id, str):
+            target_cov = covenant_id.lower()
+        else:
+            target_cov = ""
 
         def fail(
             reason: str,
@@ -573,6 +624,29 @@ class KusdtL1Verifier:
                 "txid_mismatch", "lookup returned a different transaction id", canonical_addr=canonical_merchant
             )
 
+        # 4b. Structural uniqueness: every input / output index must be unique (custom lookups included)
+        try:
+            input_indices = [strict_int(inp.index, "input_index", minimum=0, maximum=0xFFFFFFFF) for inp in tx.inputs]
+            output_indices = [
+                strict_int(out.index, "output_index", minimum=0, maximum=0xFFFFFFFF) for out in tx.outputs
+            ]
+        except (SettlementVerificationError, TypeError, AttributeError):
+            return fail(
+                "malformed_tx_record", "transaction record has malformed indices", canonical_addr=canonical_merchant
+            )
+        if len(set(input_indices)) != len(input_indices):
+            return fail(
+                "duplicate_input_index",
+                "transaction record repeats an input index",
+                canonical_addr=canonical_merchant,
+            )
+        if len(set(output_indices)) != len(output_indices):
+            return fail(
+                "duplicate_output_index",
+                "transaction record repeats an output index",
+                canonical_addr=canonical_merchant,
+            )
+
         # 5. Acceptance & DAA finality depth
         if not tx.is_accepted:
             return fail("tx_not_accepted", "transaction is not yet accepted", canonical_addr=canonical_merchant)
@@ -583,6 +657,17 @@ class KusdtL1Verifier:
                 canonical_addr=canonical_merchant,
             )
         try:
+            accepting_daa = strict_int(
+                tx.accepting_block_daa_score, "accepting_block_daa_score", minimum=0, maximum=MAX_UINT64
+            )
+        except SettlementVerificationError:
+            return fail(
+                "malformed_daa_score",
+                "accepting block DAA score is not a valid u64",
+                canonical_addr=canonical_merchant,
+                accepting_hash=tx.accepting_block_hash,
+            )
+        try:
             current_daa = await self._lookup.current_daa_score()
         except SettlementVerificationError as exc:
             return fail(
@@ -590,7 +675,7 @@ class KusdtL1Verifier:
                 exc.message,
                 canonical_addr=canonical_merchant,
                 accepting_hash=tx.accepting_block_hash,
-                accepting_daa=tx.accepting_block_daa_score,
+                accepting_daa=accepting_daa,
             )
         except Exception as exc:
             return fail(
@@ -598,16 +683,26 @@ class KusdtL1Verifier:
                 f"current DAA score lookup failed: {exc}",
                 canonical_addr=canonical_merchant,
                 accepting_hash=tx.accepting_block_hash,
-                accepting_daa=tx.accepting_block_daa_score,
+                accepting_daa=accepting_daa,
             )
-        daa_depth = current_daa - tx.accepting_block_daa_score
+        try:
+            current_daa = strict_int(current_daa, "current_daa_score", minimum=0, maximum=MAX_UINT64)
+        except SettlementVerificationError:
+            return fail(
+                "malformed_daa_score",
+                "current DAA score is not a valid u64",
+                canonical_addr=canonical_merchant,
+                accepting_hash=tx.accepting_block_hash,
+                accepting_daa=accepting_daa,
+            )
+        daa_depth = current_daa - accepting_daa
         if daa_depth < required_depth:
             return fail(
                 "insufficient_daa_depth",
                 f"DAA depth {daa_depth} is below required minimum {required_depth}",
                 canonical_addr=canonical_merchant,
                 accepting_hash=tx.accepting_block_hash,
-                accepting_daa=tx.accepting_block_daa_score,
+                accepting_daa=accepting_daa,
                 current_daa=current_daa,
                 daa_depth=daa_depth,
             )
@@ -620,7 +715,7 @@ class KusdtL1Verifier:
                 "transaction has no outputs carrying the Testnet 10 kUSDT covenant_id",
                 canonical_addr=canonical_merchant,
                 accepting_hash=tx.accepting_block_hash,
-                accepting_daa=tx.accepting_block_daa_score,
+                accepting_daa=accepting_daa,
                 current_daa=current_daa,
                 daa_depth=daa_depth,
             )
@@ -643,7 +738,7 @@ class KusdtL1Verifier:
                     exc.message,
                     canonical_addr=canonical_merchant,
                     accepting_hash=tx.accepting_block_hash,
-                    accepting_daa=tx.accepting_block_daa_score,
+                    accepting_daa=accepting_daa,
                     current_daa=current_daa,
                     daa_depth=daa_depth,
                 )
@@ -658,7 +753,7 @@ class KusdtL1Verifier:
                     "spent KCC-20 input redeem script does not match previous outpoint script_public_key",
                     canonical_addr=canonical_merchant,
                     accepting_hash=tx.accepting_block_hash,
-                    accepting_daa=tx.accepting_block_daa_score,
+                    accepting_daa=accepting_daa,
                     current_daa=current_daa,
                     daa_depth=daa_depth,
                 )
@@ -671,7 +766,7 @@ class KusdtL1Verifier:
                     "spent KCC-20 input previous outpoint covenant_id does not match TN10 kUSDT",
                     canonical_addr=canonical_merchant,
                     accepting_hash=tx.accepting_block_hash,
-                    accepting_daa=tx.accepting_block_daa_score,
+                    accepting_daa=accepting_daa,
                     current_daa=current_daa,
                     daa_depth=daa_depth,
                 )
@@ -684,7 +779,7 @@ class KusdtL1Verifier:
                 "transaction has no KCC-20 transfer leader input (0x79c71c23)",
                 canonical_addr=canonical_merchant,
                 accepting_hash=tx.accepting_block_hash,
-                accepting_daa=tx.accepting_block_daa_score,
+                accepting_daa=accepting_daa,
                 current_daa=current_daa,
                 daa_depth=daa_depth,
             )
@@ -694,7 +789,7 @@ class KusdtL1Verifier:
                 "transaction has more than one KCC-20 transfer leader input",
                 canonical_addr=canonical_merchant,
                 accepting_hash=tx.accepting_block_hash,
-                accepting_daa=tx.accepting_block_daa_score,
+                accepting_daa=accepting_daa,
                 current_daa=current_daa,
                 daa_depth=daa_depth,
             )
@@ -708,7 +803,7 @@ class KusdtL1Verifier:
                     "kUSDT output covenant_authorizing_input does not match leader input index",
                     canonical_addr=canonical_merchant,
                     accepting_hash=tx.accepting_block_hash,
-                    accepting_daa=tx.accepting_block_daa_score,
+                    accepting_daa=accepting_daa,
                     current_daa=current_daa,
                     daa_depth=daa_depth,
                 )
@@ -719,7 +814,7 @@ class KusdtL1Verifier:
                 f"leader next_states count ({len(next_states)}) != kUSDT covenant outputs ({len(cov_outputs)})",
                 canonical_addr=canonical_merchant,
                 accepting_hash=tx.accepting_block_hash,
-                accepting_daa=tx.accepting_block_daa_score,
+                accepting_daa=accepting_daa,
                 current_daa=current_daa,
                 daa_depth=daa_depth,
             )
@@ -731,7 +826,7 @@ class KusdtL1Verifier:
                 f"sum(next_states)={next_total} does not equal sum(spent KCC-20 inputs)={spent_total}",
                 canonical_addr=canonical_merchant,
                 accepting_hash=tx.accepting_block_hash,
-                accepting_daa=tx.accepting_block_daa_score,
+                accepting_daa=accepting_daa,
                 current_daa=current_daa,
                 daa_depth=daa_depth,
             )
@@ -745,7 +840,7 @@ class KusdtL1Verifier:
                     exc.message,
                     canonical_addr=canonical_merchant,
                     accepting_hash=tx.accepting_block_hash,
-                    accepting_daa=tx.accepting_block_daa_score,
+                    accepting_daa=accepting_daa,
                     current_daa=current_daa,
                     daa_depth=daa_depth,
                 )
@@ -755,7 +850,7 @@ class KusdtL1Verifier:
                     f"output {out.index} script_public_key does not match rebuilt KCC-20 P2SH script",
                     canonical_addr=canonical_merchant,
                     accepting_hash=tx.accepting_block_hash,
-                    accepting_daa=tx.accepting_block_daa_score,
+                    accepting_daa=accepting_daa,
                     current_daa=current_daa,
                     daa_depth=daa_depth,
                 )
@@ -775,7 +870,7 @@ class KusdtL1Verifier:
                     ),
                     canonical_addr=canonical_merchant,
                     accepting_hash=tx.accepting_block_hash,
-                    accepting_daa=tx.accepting_block_daa_score,
+                    accepting_daa=accepting_daa,
                     current_daa=current_daa,
                     daa_depth=daa_depth,
                 )
@@ -785,7 +880,7 @@ class KusdtL1Verifier:
                     f"output {out.index} has non-zero borrow_scheme ({state.borrow_scheme})",
                     canonical_addr=canonical_merchant,
                     accepting_hash=tx.accepting_block_hash,
-                    accepting_daa=tx.accepting_block_daa_score,
+                    accepting_daa=accepting_daa,
                     current_daa=current_daa,
                     daa_depth=daa_depth,
                 )
@@ -795,7 +890,7 @@ class KusdtL1Verifier:
                     f"output {out.index} has non-zero borrow_guard",
                     canonical_addr=canonical_merchant,
                     accepting_hash=tx.accepting_block_hash,
-                    accepting_daa=tx.accepting_block_daa_score,
+                    accepting_daa=accepting_daa,
                     current_daa=current_daa,
                     daa_depth=daa_depth,
                 )
@@ -805,7 +900,7 @@ class KusdtL1Verifier:
                     f"output {out.index} has non-zero extension_commitment",
                     canonical_addr=canonical_merchant,
                     accepting_hash=tx.accepting_block_hash,
-                    accepting_daa=tx.accepting_block_daa_score,
+                    accepting_daa=accepting_daa,
                     current_daa=current_daa,
                     daa_depth=daa_depth,
                 )
@@ -816,7 +911,7 @@ class KusdtL1Verifier:
                 "transaction has no KCC-20 output paying the expected merchant address",
                 canonical_addr=canonical_merchant,
                 accepting_hash=tx.accepting_block_hash,
-                accepting_daa=tx.accepting_block_daa_score,
+                accepting_daa=accepting_daa,
                 current_daa=current_daa,
                 daa_depth=daa_depth,
             )
@@ -830,7 +925,7 @@ class KusdtL1Verifier:
                 matched_amount=matched_amount,
                 output_indices=matched_indices,
                 accepting_hash=tx.accepting_block_hash,
-                accepting_daa=tx.accepting_block_daa_score,
+                accepting_daa=accepting_daa,
                 current_daa=current_daa,
                 daa_depth=daa_depth,
             )
@@ -839,9 +934,23 @@ class KusdtL1Verifier:
         utxo_checked = False
         if self._utxo_checker is not None:
             for _, out in matched_outputs:
+                # Derive the P2SH address from the verified script_public_key; never trust REST out.address.
+                derived_address = p2sh_address_from_script_public_key(out.script_public_key)
+                if derived_address is None:
+                    return fail(
+                        "output_not_p2sh",
+                        f"matched output {out.index} script_public_key is not a Kaspa P2SH script",
+                        canonical_addr=canonical_merchant,
+                        matched_amount=matched_amount,
+                        output_indices=matched_indices,
+                        accepting_hash=tx.accepting_block_hash,
+                        accepting_daa=accepting_daa,
+                        current_daa=current_daa,
+                        daa_depth=daa_depth,
+                    )
                 try:
                     is_unspent = await self._utxo_checker.is_covenant_utxo_unspent(
-                        address=out.address,
+                        address=derived_address,
                         txid=txid,
                         output_index=out.index,
                         expected_covenant_id=TN10_KUSDT_COVENANT_ID,
@@ -854,7 +963,7 @@ class KusdtL1Verifier:
                         matched_amount=matched_amount,
                         output_indices=matched_indices,
                         accepting_hash=tx.accepting_block_hash,
-                        accepting_daa=tx.accepting_block_daa_score,
+                        accepting_daa=accepting_daa,
                         current_daa=current_daa,
                         daa_depth=daa_depth,
                     )
@@ -866,7 +975,7 @@ class KusdtL1Verifier:
                         matched_amount=matched_amount,
                         output_indices=matched_indices,
                         accepting_hash=tx.accepting_block_hash,
-                        accepting_daa=tx.accepting_block_daa_score,
+                        accepting_daa=accepting_daa,
                         current_daa=current_daa,
                         daa_depth=daa_depth,
                     )
@@ -884,7 +993,7 @@ class KusdtL1Verifier:
             output_index=matched_indices[0],
             matched_output_indices=matched_indices,
             accepting_block_hash=tx.accepting_block_hash,
-            accepting_block_daa_score=tx.accepting_block_daa_score,
+            accepting_block_daa_score=accepting_daa,
             current_daa_score=current_daa,
             daa_depth=daa_depth,
             utxo_unspent_checked=utxo_checked,
