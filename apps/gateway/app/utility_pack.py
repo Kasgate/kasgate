@@ -105,7 +105,7 @@ DIRECTORY_UTILITY_PACK_CATALOG: tuple[UtilityPackCatalogItem, ...] = (
         category="web-tools",
         description=(
             "Render a public web page to a PNG screenshot or PDF document using headless Chromium "
-            "behind a local SSRF-enforcing proxy. Query params: url (required), format (png|pdf), "
+            "behind a local strict SSRF proxy. Query params: url (required), format (png|pdf), "
             "width (320..1920), height (240..1920), full_page (true|false)."
         ),
         price_sompi=UTILITY_PACK_DEFAULT_PRICE_SOMPI,
@@ -130,7 +130,7 @@ DIRECTORY_UTILITY_PACK_CATALOG: tuple[UtilityPackCatalogItem, ...] = (
         name="Domain Security & TLS Audit",
         category="network-security",
         description=(
-            "Audit a public domain with IP-pinned TLS certificate inspection, HTTPS security header "
+            "Audit a public domain with pinned IP TLS certificate inspection, HTTPS security header "
             "checks, and SPF, DMARC, and optional DKIM DNS TXT verification. Query params: "
             "domain (required), dkim_selector (optional)."
         ),
@@ -144,7 +144,7 @@ DIRECTORY_UTILITY_PACK_CATALOG: tuple[UtilityPackCatalogItem, ...] = (
         category="web-tools",
         description=(
             "Fetch and normalize RSS 2.0, Atom 1.0, and RDF/RSS 1.0 feeds into clean structured JSON "
-            "using XXE-safe XML parsing. Query params: url (required), limit (1..50, default 20)."
+            "using safe XML parsing. Query params: url (required), limit (1..50, default 20)."
         ),
         price_sompi=UTILITY_PACK_DEFAULT_PRICE_SOMPI,
         agent_roles=("research", "data", "scraping"),
@@ -591,7 +591,15 @@ class SsrfEnforcingProxy:
             path = url_parts.path or "/"
             if url_parts.query:
                 path = f"{path}?{url_parts.query}"
-            filtered_headers = [line for line in lines[1:] if line and not line.lower().startswith("proxy-connection:")]
+            filtered_headers = [
+                line
+                for line in lines[1:]
+                if line
+                and not line.lower().startswith("proxy-connection:")
+                and not line.lower().startswith("connection:")
+            ]
+            # Force a single request per upstream connection so the relay ends when the upstream closes.
+            filtered_headers.append("Connection: close")
             rebuilt = f"{method} {path} {version}\r\n" + "\r\n".join(filtered_headers) + "\r\n\r\n"
             try:
                 upstream_reader, uw = await asyncio.wait_for(
@@ -646,6 +654,25 @@ def _find_chromium_binary() -> str | None:
     return None
 
 
+PROCESS_REAP_TIMEOUT_SECONDS = 5.0
+
+
+async def _kill_process_group(proc: asyncio.subprocess.Process) -> None:
+    """Send SIGKILL to the process group led by proc and reap it with a bounded, cancellation safe wait."""
+    with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+        os.killpg(proc.pid, signal.SIGKILL)
+    waiter = asyncio.ensure_future(proc.wait())
+    try:
+        await asyncio.wait_for(asyncio.shield(waiter), timeout=PROCESS_REAP_TIMEOUT_SECONDS)
+    except TimeoutError:
+        waiter.cancel()
+    except asyncio.CancelledError:
+        # The caller was cancelled again while reaping; the shielded wait keeps running in the background.
+        pass
+    except Exception:
+        logger.warning("failed to reap headless browser process", exc_info=True)
+
+
 async def _render_with_chromium(
     url: str,
     *,
@@ -696,14 +723,17 @@ async def _render_with_chromium(
             start_new_session=True,
         )
         try:
-            async with asyncio.timeout(timeout_seconds):
-                await proc.communicate()
-        except TimeoutError as exc:
-            with contextlib.suppress(ProcessLookupError, OSError):
-                os.killpg(proc.pid, signal.SIGKILL)
-            with contextlib.suppress(OSError):
-                await proc.wait()
-            raise UrlFetchError(504, "headless browser render timed out") from exc
+            try:
+                async with asyncio.timeout(timeout_seconds):
+                    await proc.communicate()
+            except TimeoutError as exc:
+                raise UrlFetchError(504, "headless browser render timed out") from exc
+        finally:
+            # Always reap the whole process group when Chromium is still running: on timeout, on task
+            # cancellation (for example a disconnected caller), and on any other failure. Cancellation and
+            # every non timeout exception propagate unchanged after cleanup.
+            if proc.returncode is None:
+                await _kill_process_group(proc)
 
         if proc.returncode != 0 or not out_path.exists():
             raise UrlFetchError(502, "headless browser failed to render page")
@@ -1616,6 +1646,14 @@ def _parse_robots_txt(url: str, body: bytes) -> RobotsSummary:
     return RobotsSummary(url=url, sitemaps=sitemaps, disallow_count=disallow_count, allow_count=allow_count)
 
 
+def _loc_is_http(loc: str) -> bool:
+    """True for http(s) sitemap locations; malformed locations (for example http://[invalid/) are skipped."""
+    try:
+        return urlsplit(loc).scheme.lower() in {"http", "https"}
+    except ValueError:
+        return False
+
+
 def _parse_sitemap_xml(body: bytes, max_urls: int) -> tuple[list[str], list[str]]:
     """Parse sitemap XML safely with defusedxml. Returns (page_urls, child_sitemap_urls)."""
     try:
@@ -1634,7 +1672,7 @@ def _parse_sitemap_xml(body: bytes, max_urls: int) -> tuple[list[str], list[str]
             if _local_tag(str(child.tag)) != "url":
                 continue
             loc = _child_text(child, "loc", max_len=URL_MAX_LENGTH)
-            if loc and urlsplit(loc).scheme.lower() in {"http", "https"}:
+            if loc and _loc_is_http(loc):
                 page_urls.append(loc)
                 if len(page_urls) >= max_urls:
                     break
@@ -1643,7 +1681,7 @@ def _parse_sitemap_xml(body: bytes, max_urls: int) -> tuple[list[str], list[str]
             if _local_tag(str(child.tag)) != "sitemap":
                 continue
             loc = _child_text(child, "loc", max_len=URL_MAX_LENGTH)
-            if loc and urlsplit(loc).scheme.lower() in {"http", "https"}:
+            if loc and _loc_is_http(loc):
                 child_sitemaps.append(loc)
                 if len(child_sitemaps) >= SITEMAP_MAX_CHILD_FETCHES:
                     break

@@ -8,6 +8,7 @@ import gzip
 import hashlib
 import importlib.util
 import io
+import os
 import socket
 import sys
 import zlib
@@ -922,3 +923,171 @@ def test_registration_script_idempotent_create_update_and_skip() -> None:
         http_fn=fake_http,
     )
     assert [r["action"] for r in skipped] == ["skipped"] * 5
+
+
+# ---------------------------------------------------------------- Round 2 regression tests
+
+
+async def test_chromium_cancellation_kills_process_group(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pid_file = tmp_path / "child.pid"
+    fake = tmp_path / "fake-chromium"
+    # The fake browser records its pid (which is also its process group id: start_new_session=True) and hangs.
+    fake.write_text(f'#!/bin/sh\necho $$ > "{pid_file}"\nexec sleep 60\n')
+    fake.chmod(0o755)
+    monkeypatch.setattr(utility_pack, "_find_chromium_binary", lambda: str(fake))
+
+    task = asyncio.create_task(
+        utility_pack._render_with_chromium(
+            "https://public.example/",
+            fmt="png",
+            width=1280,
+            height=800,
+            full_page=False,
+            proxy_port=1,
+            timeout_seconds=30.0,
+        )
+    )
+    for _ in range(200):
+        if pid_file.exists() and pid_file.read_text().strip():
+            break
+        await asyncio.sleep(0.05)
+    child_pid = int(pid_file.read_text().strip())
+    os.kill(child_pid, 0)  # still running before cancellation
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert task.cancelled()
+
+    for _ in range(100):
+        try:
+            with open(f"/proc/{child_pid}/stat") as fh:  # noqa: ASYNC230
+                state = fh.read().rsplit(")", 1)[1].split()[0]
+        except OSError:
+            break
+        if state == "Z":
+            break
+        await asyncio.sleep(0.05)
+    else:
+        os.kill(child_pid, 9)
+        pytest.fail("headless browser process survived task cancellation")
+
+
+async def test_chromium_timeout_still_returns_504(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = tmp_path / "fake-chromium"
+    fake.write_text("#!/bin/sh\nexec sleep 60\n")
+    fake.chmod(0o755)
+    monkeypatch.setattr(utility_pack, "_find_chromium_binary", lambda: str(fake))
+    with pytest.raises(UrlFetchError) as exc_info:
+        await utility_pack._render_with_chromium(
+            "https://public.example/",
+            fmt="png",
+            width=1280,
+            height=800,
+            full_page=False,
+            proxy_port=1,
+            timeout_seconds=0.5,
+        )
+    assert exc_info.value.status_code == 504
+
+
+def test_parse_sitemap_xml_skips_malformed_loc_entries() -> None:
+    urlset = (
+        b'<?xml version="1.0"?><urlset>'
+        b"<url><loc>http://[invalid/</loc></url>"
+        b"<url><loc>https://public.example/ok</loc></url>"
+        b"</urlset>"
+    )
+    pages, children = utility_pack._parse_sitemap_xml(urlset, 50)
+    assert pages == ["https://public.example/ok"]
+    assert children == []
+
+    index = (
+        b'<?xml version="1.0"?><sitemapindex>'
+        b"<sitemap><loc>http://[invalid/</loc></sitemap>"
+        b"<sitemap><loc>https://public.example/sitemap-1.xml</loc></sitemap>"
+        b"</sitemapindex>"
+    )
+    pages2, children2 = utility_pack._parse_sitemap_xml(index, 50)
+    assert pages2 == []
+    assert children2 == ["https://public.example/sitemap-1.xml"]
+
+
+async def test_web_metadata_malformed_sitemap_loc_does_not_raise_500(
+    client: httpx.AsyncClient, upstream: Upstream
+) -> None:
+    sitemap = (
+        b'<?xml version="1.0"?><urlset>'
+        b"<url><loc>http://[invalid/</loc></url>"
+        b"<url><loc>https://public.example/good</loc></url>"
+        b"</urlset>"
+    )
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/robots.txt":
+            return httpx.Response(404)
+        if request.url.path == "/sitemap.xml":
+            return httpx.Response(200, content=sitemap, headers={"content-type": "application/xml"})
+        return httpx.Response(200, content=b"<html><head><title>Hi</title></head></html>")
+
+    upstream.handler = handle
+    res = await client.get(
+        "/internal/feeds/web-metadata",
+        params={"url": "https://public.example/bad-loc", "include_sitemap": "true"},
+        headers=_headers(),
+    )
+    assert res.status_code == 200, res.text
+    assert res.json()["sitemap_urls"] == ["https://public.example/good"]
+
+
+async def test_plain_http_proxy_rewrites_keep_alive_to_connection_close(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    received = bytearray()
+    done = asyncio.Event()
+
+    async def upstream_handler(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            received.extend(await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=5.0))
+            writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+            await writer.drain()
+        finally:
+            writer.close()
+            done.set()
+
+    server = await asyncio.start_server(upstream_handler, "127.0.0.1", 0)
+    upstream_port = int(server.sockets[0].getsockname()[1])
+    real_open = asyncio.open_connection
+
+    async def fake_open(host: str, port: int, *args: Any, **kwargs: Any) -> Any:
+        # Only the proxy's outbound leg targets the pinned public IP; redirect it to the local capture server.
+        if host == "127.0.0.1":
+            return await real_open(host, port, *args, **kwargs)
+        return await real_open("127.0.0.1", upstream_port)
+
+    monkeypatch.setattr(asyncio, "open_connection", fake_open)
+    try:
+        async with SsrfEnforcingProxy() as proxy:
+            reader, writer = await real_open("127.0.0.1", proxy.port)
+            writer.write(
+                b"GET http://public.example/page HTTP/1.1\r\nHost: public.example\r\n"
+                b"Connection: keep-alive\r\nProxy-Connection: keep-alive\r\nAccept: */*\r\n\r\n"
+            )
+            await writer.drain()
+            body = await asyncio.wait_for(reader.read(), timeout=5.0)
+            writer.close()
+            await writer.wait_closed()
+        await asyncio.wait_for(done.wait(), timeout=5.0)
+    finally:
+        server.close()
+        await server.wait_closed()
+
+    assert body.startswith(b"HTTP/1.1 200 OK")
+    head = received.decode("iso-8859-1").lower()
+    lines = head.split("\r\n")
+    assert lines[0] == "get /page http/1.1"
+    assert "connection: close" in lines
+    assert not any(line.startswith("connection: keep-alive") for line in lines)
+    assert not any(line.startswith("proxy-connection:") for line in lines)
+    assert sum(1 for line in lines if line.startswith("connection:")) == 1
+    assert "accept: */*" in lines

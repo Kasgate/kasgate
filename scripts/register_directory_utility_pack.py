@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Idempotently register the five Directory Utility Pack endpoints on a KasGate gateway.
 
 Usage:
@@ -43,7 +42,7 @@ UTILITY_PACK_ENDPOINTS: tuple[UtilityPackSpec, ...] = (
         category="web-tools",
         description=(
             "Render a public web page to a PNG screenshot or PDF document using headless Chromium "
-            "behind a local SSRF-enforcing proxy. Query params: url (required), format (png|pdf), "
+            "behind a local strict SSRF proxy. Query params: url (required), format (png|pdf), "
             "width (320..1920), height (240..1920), full_page (true|false)."
         ),
         agent_roles=("scraping", "research", "media"),
@@ -66,7 +65,7 @@ UTILITY_PACK_ENDPOINTS: tuple[UtilityPackSpec, ...] = (
         name="Domain Security & TLS Audit",
         category="network-security",
         description=(
-            "Audit a public domain with IP-pinned TLS certificate inspection, HTTPS security header "
+            "Audit a public domain with pinned IP TLS certificate inspection, HTTPS security header "
             "checks, and SPF, DMARC, and optional DKIM DNS TXT verification. Query params: "
             "domain (required), dkim_selector (optional)."
         ),
@@ -79,7 +78,7 @@ UTILITY_PACK_ENDPOINTS: tuple[UtilityPackSpec, ...] = (
         category="web-tools",
         description=(
             "Fetch and normalize RSS 2.0, Atom 1.0, and RDF/RSS 1.0 feeds into clean structured JSON "
-            "using XXE-safe XML parsing. Query params: url (required), limit (1..50, default 20)."
+            "using safe XML parsing. Query params: url (required), limit (1..50, default 20)."
         ),
         agent_roles=("research", "data", "scraping"),
         feed_path="/internal/feeds/rss-to-json",
@@ -159,9 +158,9 @@ def _http_json(
         headers["Content-Type"] = "application/json"
     if not url.startswith(("http://", "https://")):
         raise ValueError("gateway_url must use http:// or https://")
-    req = urllib.request.Request(url, data=data, headers=headers, method=method)  # noqa: S310
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8")
             return resp.status, json.loads(raw) if raw else None
     except urllib.error.HTTPError as exc:
