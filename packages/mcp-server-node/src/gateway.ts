@@ -13,6 +13,14 @@ import {
   signAgentProvenance,
   verifyAgentAttestation,
 } from "./agent-keys.js";
+import {
+  CovenantVaultStore,
+  parseNonNegativeBigInt,
+  parsePositiveBigIntSompi,
+  type VaultCloseOutput,
+  type VaultClosePath,
+  type VaultPublicStatus,
+} from "./covenant-vault.js";
 import { buildAgentLedgerSummary, EarnLedger } from "./earn-ledger.js";
 import { scriptPublicKeyForAddress, type KaspaAgentKey } from "./crypto.js";
 import {
@@ -123,6 +131,7 @@ export interface KasGateAgentClientOptions {
   policy: ParsedPolicy;
   ledger: SpendLedger;
   earnLedger?: EarnLedger;
+  vaultStore?: CovenantVaultStore;
   agentKey?: AgentKeyRuntimeContext | null;
   gatewayUrl?: string;
   kaspaApiUrl?: string;
@@ -174,6 +183,7 @@ export class KasGateAgentClient {
   readonly policy: ParsedPolicy;
   readonly ledger: SpendLedger;
   readonly earnLedger: EarnLedger;
+  readonly vaultStore: CovenantVaultStore;
   readonly agentKey: AgentKeyRuntimeContext | null;
   readonly network: NetworkName;
   readonly gatewayUrl: string;
@@ -188,6 +198,9 @@ export class KasGateAgentClient {
     this.earnLedger =
       options.earnLedger ??
       new EarnLedger(path.join(path.dirname(options.ledger.filePath), "earn-ledger.json"));
+    this.vaultStore =
+      options.vaultStore ??
+      new CovenantVaultStore(path.join(path.dirname(options.ledger.filePath), "covenant-vaults.json"));
     this.agentKey = options.agentKey ?? null;
     this.network = options.key.network;
     const netCfg = NETWORK_CONFIG[this.network];
@@ -1350,6 +1363,105 @@ export class KasGateAgentClient {
     } catch {
       return null;
     }
+  }
+
+  private activeVaultScope(): string {
+    return this.agentKey !== null ? `agent:${this.agentKey.agentKeyId}` : "treasury";
+  }
+
+  /** Open/register a non-custodial Streaming Micro-Call Vault UTXO under Agent Wallet guardrails. */
+  async vaultOpen(params: {
+    vaultId: string;
+    covenantId: string;
+    utxoTxid: string;
+    utxoVout: number;
+    sellerPubkey: string;
+    capacitySompi: string | number | bigint;
+    expiryDaa: string | number | bigint;
+    closeBufferDaa?: string | number | bigint;
+    sessionCapSompi?: string | number | bigint | null;
+  }): Promise<VaultPublicStatus> {
+    this.assertAgentKeyActive();
+    const capacitySompi = parsePositiveBigIntSompi(params.capacitySompi, "capacitySompi");
+    const expiryDaa = parsePositiveBigIntSompi(params.expiryDaa, "expiryDaa");
+    const closeBufferDaa =
+      params.closeBufferDaa !== undefined
+        ? parseNonNegativeBigInt(params.closeBufferDaa, "closeBufferDaa")
+        : undefined;
+    const sessionCapSompi =
+      params.sessionCapSompi !== undefined && params.sessionCapSompi !== null
+        ? parsePositiveBigIntSompi(params.sessionCapSompi, "sessionCapSompi")
+        : null;
+    return this.vaultStore.openVault({
+      vaultId: params.vaultId,
+      ownerScope: this.activeVaultScope(),
+      covenantId: params.covenantId,
+      network: this.network,
+      utxoTxid: params.utxoTxid,
+      utxoVout: params.utxoVout,
+      buyerPubkey: this.key.publicKeyHex,
+      sellerPubkey: params.sellerPubkey,
+      capacitySompi,
+      expiryDaa,
+      ...(closeBufferDaa !== undefined ? { closeBufferDaa } : {}),
+      sessionCapSompi,
+      maxDailyCapSompi: this.policy.dailyCapSompi,
+    });
+  }
+
+  /** Check status of a registered non-custodial covenant vault (enforcing sub-key/owner isolation). */
+  async vaultCheck(vaultId: string): Promise<VaultPublicStatus> {
+    this.assertAgentKeyActive();
+    return this.vaultStore.checkVault(vaultId, this.activeVaultScope());
+  }
+
+  /** Sign the next cumulative streaming voucher locally (zero L1 tx per call). */
+  async vaultSignVoucher(params: {
+    vaultId: string;
+    priceSompi: string | number | bigint;
+    responseSha256: string;
+    currentDaa: string | number | bigint;
+  }): Promise<{
+    vaultId: string;
+    covenantId: string;
+    sequence: number;
+    cumulativeSettledSompi: string;
+    responseSha256: string;
+    buyerSig: string;
+    batchVoucherSig: string;
+  }> {
+    this.assertAgentKeyActive();
+    return this.vaultStore.signNextStreamingVoucher({
+      vaultId: params.vaultId,
+      ownerScope: this.activeVaultScope(),
+      signDigest: (digest32) => this.key.signDigest(digest32),
+      priceSompi: parsePositiveBigIntSompi(params.priceSompi, "priceSompi"),
+      responseSha256: params.responseSha256,
+      currentDaa: parseNonNegativeBigInt(params.currentDaa, "currentDaa"),
+      maxPerPaymentSompi: this.policy.maxPerPaymentSompi,
+    });
+  }
+
+  /** Close a covenant vault via coop_close, batch_close, or timeout refund (signed locally, non-custodial). */
+  async vaultClose(params: {
+    vaultId: string;
+    closePath: VaultClosePath;
+    settledSompi?: string | number | bigint;
+    currentDaa?: string | number | bigint;
+  }): Promise<VaultCloseOutput> {
+    this.assertAgentKeyActive();
+    const settledSompi =
+      params.settledSompi !== undefined ? parsePositiveBigIntSompi(params.settledSompi, "settledSompi") : undefined;
+    const currentDaa =
+      params.currentDaa !== undefined ? parseNonNegativeBigInt(params.currentDaa, "currentDaa") : undefined;
+    return this.vaultStore.closeVault({
+      vaultId: params.vaultId,
+      ownerScope: this.activeVaultScope(),
+      signDigest: (digest32) => this.key.signDigest(digest32),
+      closePath: params.closePath,
+      ...(settledSompi !== undefined ? { settledSompi } : {}),
+      ...(currentDaa !== undefined ? { currentDaa } : {}),
+    });
   }
 }
 

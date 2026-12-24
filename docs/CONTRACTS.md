@@ -1387,3 +1387,32 @@ Additive gateway and GateKeeper contract for `kaspa-node` KasRelay endpoints and
 
 ### GateKeeper Reputation Aware Node Routing
 * `gatekeeper.kasrelay_routing` ranks KasRelay candidates weighing sync status (`Synced` preferred, `Syncing` deprioritized, `Down` excluded), reputation score, 24h uptime, latency, and price, while enforcing per call caps, concurrency safe session spend caps (`max_session_sompi`), and explicit node/slug allowlists.
+
+
+## Covenant-Backed Pay-As-You-Go GateKeeper & MCP Rails (Testnet-10)
+
+Additive, strictly non-custodial contract wiring GateKeeper routing (`POST /v1/gatekeeper/route`) and `@kasgate/mcp-server` into testnet-10 Streaming Micro-Call Vaults and Compute-Credit Vouchers. GateKeeper never holds user private keys; funds remain in user-funded L1 covenant UTXOs.
+
+### GateKeeper Covenant Payment Modes & Fail-Closed Pre-Flight
+* **Payment modes:** `covenant_streaming_vault` and `covenant_compute_voucher` join `channel_voucher`, `prepaid`, and `on_chain`.
+* **Selection:** Selected automatically when the call price is strictly below the direct-L1 cut-off (`20 KAS` / `2_000_000_000` sompi) or when `RouteRequest.prefer_vault` is `true` or `vault_id` is specified.
+* **Fail-closed pre-flight (`CovenantVaultManager.preflight_vault`):** Before any voucher is signed or accepted, GateKeeper verifies:
+  1. Vault status is `open` and network is `kaspa:testnet-10`.
+  2. On-chain UTXO probe confirms `unspent == true`, exact `covenant_id` match (non-zero 64-hex), and `utxo_sompi >= capacity_sompi`. Any RPC/probe error fails closed (`rpc_unavailable`).
+  3. Call price satisfies per-call cap, session cap, and remaining vault allowance (`bool` rejected for numeric fields).
+  4. `current_daa < expiry_daa - close_buffer_daa` (default `close_buffer_daa = 36_000`).
+
+### Cumulative State Signing, Concurrency Safety & Close Paths
+* **Cumulative state:** Each streaming call increments `sequence` strictly by `+1` and `cumulative_settled_sompi` by `+price_sompi`, bound to the delivered response's `response_sha256` and verified via BIP-340 Schnorr over `tagged_hash("KasGate-Streaming-State-v1", network_byte || covenant_id || u64le(sequence) || u64le(cumulative_settled_sompi) || response_sha256)`. Replayed or out-of-order sequences are rejected.
+* **Per-vault serialization:** GateKeeper serializes all transitions per vault with `asyncio.Lock`; `@kasgate/mcp-server` uses an atomic lockfile mutex (`O_CREAT | O_EXCL | O_NOFOLLOW`) preventing double-counting and close-vs-refund races.
+* **Close & refund paths (0.41 KAS / `41_000_000` sompi minimum close):**
+  * `POST /v1/gatekeeper/covenants/vaults` — register funded vault metadata.
+  * `GET /v1/gatekeeper/covenants/vaults/{vault_id}` — inspect vault status and remaining allowance.
+  * `POST /v1/gatekeeper/covenants/vaults/{vault_id}/coop-close` — buyer + seller cooperative close (`>= 0.41 KAS`, 1.5% / `0.2 KAS` fee floor).
+  * `POST /v1/gatekeeper/covenants/vaults/{vault_id}/batch-close` — unilateral seller close before `expiry_daa - close_buffer_daa` using buyer's highest signed batch voucher.
+  * `POST /v1/gatekeeper/covenants/vaults/{vault_id}/refund` — buyer timeout refund strictly at or after `current_daa >= expiry_daa`.
+* **Transferable compute vouchers:** Single-spend `covenant_compute_voucher` redemptions verify both the holder's scoped agent delegation signature (`KasGate-Compute-Delegation-v1`) and the delegated agent's redemption signature (`KasGate-Compute-Voucher-v1`) within expiry and scope.
+
+### Covenant Health Metrics & MCP Vault Tools
+* **Metrics:** `GET /v1/gatekeeper/covenants/metrics` (JSON) and `GET /v1/gatekeeper/covenants/metrics.prom` (Prometheus) expose `open_vaults`, `accepted_vouchers`, `cooperative_closes`, `batch_closes`, `refunds`, `failed_preflight_checks`, and `total_settled_sompi`.
+* **MCP tools (`@kasgate/mcp-server`):** `vault_open`, `vault_check`, and `vault_close` enforce testnet-10 network checks, `0.41 KAS` minimum capacity/close, wallet spend caps, `0600` + `O_NOFOLLOW` atomic persistence, and strict owner-treasury vs scoped agent sub-key isolation.

@@ -1,6 +1,6 @@
 # GateKeeper v2 Addendum — Covenant-Backed Pay-As-You-Go Rails (Post-Mainnet Roadmap)
 
-- **Status:** Post-Mainnet Roadmap Specification *(after Mainnet Beta; not live on testnet yet)*
+- **Status:** Implemented for Testnet-10 (Milestones CV-1, CV-2, CV-3 complete; strictly non-custodial)
 - **Base Commit:** `4781d4e` (`main`)
 - **Author:** KasGate Engineering
 - **Scope:** Wire the GateKeeper smart router (`POST /v1/gatekeeper/route`) into the testnet-10 SilverScript covenant primitives — Streaming Micro-Call Vaults and Compute-Credit Vouchers — so agents can pay many small calls off-chain from user-funded covenant UTXOs
@@ -31,7 +31,7 @@ This addendum connects the two: GateKeeper routing gains covenant payment modes 
 | Compute-credit voucher | Testnet-10 covenant-bound voucher, single-spend with a single active redeemer. |
 | Covenant gateway API | `/v1/covenants/*` compiles scripts, derives addresses and verifies signatures and figures; the gateway holds no keys. |
 | GateKeeper router | Pays by channel voucher, then prepaid, then on-chain, under per-call caps and a circuit breaker. |
-| Missing | Covenant-aware payment modes in GateKeeper routing, vault-aware pre-flight checks, covenant MCP tools and covenant health metrics. |
+| Implemented (Testnet-10) | `covenant_streaming_vault` & `covenant_compute_voucher` routing modes, fail-closed UTXO/DAA/cap pre-flight, cumulative BIP-340 state signing & close/refund paths, `vault_open`/`vault_check`/`vault_close` MCP tools, and `/v1/gatekeeper/covenants/metrics` (JSON & Prometheus). |
 
 ---
 

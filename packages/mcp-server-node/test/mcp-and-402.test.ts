@@ -54,8 +54,11 @@ describe("MCP Stdio Server and End-to-End HTTP 402 / MPP Flows", () => {
       "call_paid_endpoint",
       "wallet_status",
       "agent_ledger_summary",
+      "vault_open",
+      "vault_check",
+      "vault_close",
     ]);
-    expect(MCP_TOOLS).toHaveLength(5);
+    expect(MCP_TOOLS).toHaveLength(8);
 
     for (const forbidden of [
       "set_policy",

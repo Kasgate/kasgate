@@ -10,6 +10,7 @@ export * from "./storage.js";
 export * from "./protocol.js";
 export * from "./agent-keys.js";
 export * from "./earn-ledger.js";
+export * from "./covenant-vault.js";
 export * from "./gateway.js";
 export * from "./mcp.js";
 export { buildClientConfigSnippets, runCli } from "./cli.js";
