@@ -12,6 +12,7 @@ export type KusdtWalletErrorCode =
   | "kusdt_not_testnet"
   | "kusdt_wallet_missing"
   | "kusdt_wallet_network_mismatch"
+  | "kusdt_wallet_network_unknown"
   | "kusdt_invalid_payment"
   | "kusdt_rejected"
   | "kusdt_unsupported"
@@ -32,6 +33,8 @@ export class KusdtWalletError extends Error {
 interface KusdtProvider {
   request?: (args: { method: string; params?: unknown }) => Promise<unknown>;
   kusdt_send?: (args: { to: string; amount: string }) => Promise<unknown>;
+  kaspa_getNetwork?: () => Promise<unknown> | unknown;
+  getNetwork?: () => Promise<unknown> | unknown;
 }
 
 type ProviderHost = { kusdt?: unknown };
@@ -113,6 +116,17 @@ export async function sendKusdtWithWallet(input: KusdtSendInput): Promise<{ txid
       await provider.request({ method: "kaspa_requestAccounts" });
       const after = await provider.request({ method: "kaspa_getNetwork" });
       if (after !== "testnet-10") {
+        throw new KusdtWalletError("kusdt_wallet_network_mismatch", "kUSDT Wallet is not on Kaspa Testnet 10. Switch it to Testnet 10 and try again.");
+      }
+    }
+    if (typeof provider.request !== "function") {
+      // Fallback wallets that only expose kusdt_send must still prove they are on Testnet 10 before anything is sent.
+      const getter = typeof provider.kaspa_getNetwork === "function" ? provider.kaspa_getNetwork : typeof provider.getNetwork === "function" ? provider.getNetwork : null;
+      if (!getter) {
+        throw new KusdtWalletError("kusdt_wallet_network_unknown", "kUSDT Wallet did not report its network, so nothing was sent. Send the exact amount from your wallet, then paste the transaction ID.");
+      }
+      const reported = await getter.call(provider);
+      if (reported !== "testnet-10") {
         throw new KusdtWalletError("kusdt_wallet_network_mismatch", "kUSDT Wallet is not on Kaspa Testnet 10. Switch it to Testnet 10 and try again.");
       }
     }

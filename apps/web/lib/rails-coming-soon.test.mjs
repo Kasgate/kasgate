@@ -281,10 +281,18 @@ test("auto.js checkout (Testnet 10): the kUSDT tile is enabled and experimental,
 const KUSDT_VARIANTS = [
   ["KUSDT", "kaspa"],
   ["kusdt", "KASPA"],
-  [" kaspa ", "kusdt"],
-  ["KASPA", " KUSDT "],
   ["kusdt", "kaspa"],
   ["KUSDT", "kaspa "],
+  [" KUSDT ", "Kaspa"],
+];
+// Pairs that merely name kUSDT but are not exactly KUSDT on kaspa (reversed aliases, other chains).
+const KUSDT_INVALID_PAIRS = [
+  [" kaspa ", "kusdt"],
+  ["KASPA", " KUSDT "],
+  ["KUSDT", "ethereum"],
+  ["KUSDT", "base"],
+  ["KUSDT", "kaspa:kusdt"],
+  ["kas:kaspa", "kusdt"],
 ];
 
 test("kUSDT: new checkout sessions naming kUSDT are accepted on Testnet 10 and refused on Mainnet (422 unsupported_rail)", () => {
@@ -301,6 +309,11 @@ test("kUSDT: new checkout sessions naming kUSDT are accepted on Testnet 10 and r
       }
       const bad = checkCreateSessionRequest({ ...base, settlement_asset: "KUSDT", settlement_chain: "kaspa", settlement_address: getRail("usdc:base").sampleAddress });
       assert.equal(bad.ok, false, "kUSDT needs a kaspatest: merchant address");
+      for (const [settlement_asset, settlement_chain] of KUSDT_INVALID_PAIRS) {
+        const r = checkCreateSessionRequest({ ...base, settlement_asset, settlement_chain });
+        assert.equal(r.ok, false, String(net) + " invalid kUSDT pair " + settlement_asset + ":" + settlement_chain);
+        assert.equal(r.code, "unsupported_rail");
+      }
     }
     for (const net of ["kaspa:mainnet", "mainnet", "testnet-11", "kaspa:devnet", "", "garbage"]) {
       process.env.NEXT_PUBLIC_KASPA_NETWORK = net;

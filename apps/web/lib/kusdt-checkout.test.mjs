@@ -12,12 +12,14 @@ import {
   usdToKusdtDecimal,
   isKusdtCheckout,
   kusdtPaymentDetails,
+  isKasgateReceiptV2,
   normalizeKusdtTxid,
   kusdtConfirmBody,
   kusdtConfirmPath,
 } from "./kusdt-checkout.ts";
 import { sendKusdtWithWallet, isKusdtWalletAvailable, KusdtWalletError } from "./wallets/kusdt.ts";
 import { kasgatePayAutoJs } from "./kasgate-pay-auto-js.ts";
+import { checkCreateSessionRequest } from "./kasgate-pay.ts";
 
 const src = (p) => readFileSync(new URL("../" + p, import.meta.url), "utf8");
 const TN_ADDR = "kaspatest:qr22vwxf6g3v4mfqy0xql3urrls2f8u6hw7x09x34q4ncsvvzxqh6r4nv4tp5";
@@ -140,10 +142,11 @@ test("kUSDT Wallet adapter: rejection, unsupported, and missing txid map to plai
     const nt = fakeWallet({ result });
     await assert.rejects(sendKusdtWithWallet({ to: TN_ADDR, amount: "1.000000", siteNetwork: "testnet-10", host: nt.host }), (e) => e.code === "kusdt_no_txid");
   }
-  // Direct kusdt_send function form.
-  const direct = { kusdt: { kusdt_send: async ({ to, amount }) => ({ txid: to === TN_ADDR && amount === "1999550" ? TXID.toUpperCase() : "x" }) } };
+  // Direct kusdt_send function form, with a network getter that reports Testnet 10.
+  const direct = { kusdt: { kaspa_getNetwork: async () => "testnet-10", kusdt_send: async ({ to, amount }) => ({ txid: to === TN_ADDR && amount === "1999550" ? TXID.toUpperCase() : "x" }) } };
   assert.deepEqual(await sendKusdtWithWallet({ to: TN_ADDR, amount: "1.999550", siteNetwork: "testnet-10", host: direct }), { txid: TXID });
 });
+
 
 test("no kaspa: QR for kUSDT: panel and auto.js kUSDT card never render a QR, hosted checkout skips the KAS QR", () => {
   const panel = src("components/kusdt-checkout-panel.tsx");
@@ -178,3 +181,119 @@ test("kUSDT docs disclose Testnet 10 experimental status and Mainnet gating", ()
   assert.equal((seo.match(/kusdt:kaspa/g) || []).length >= 2, true);
 });
 void vm;
+
+// ---------------------------------------------------------------- Round 2 regression tests (wire contract with the gateway kUSDT rail)
+
+test("Round 2 HIGH-1: kUSDT checkouts never request a demo session", () => {
+  const auto = kasgatePayAutoJs("kaspa:testnet-10");
+  assert.ok(auto.includes("var demo = !kusdtCheckout && wantDemo && cfg.data.sandbox_enabled === true"));
+  const sandbox = src("components/kasgate-pay-sandbox.tsx");
+  assert.ok(sandbox.includes("demo: !kusdtSelected,"));
+  assert.ok(!/configure\(\{[^}]*demo: true/.test(sandbox));
+});
+
+test("Round 2 HIGH-2: covenant id is read from the block or top level and any present mismatch fails closed", () => {
+  const base = { settlement_address: TN_ADDR, amount_usd: "5.00" };
+  const other = "50b3477e7368d0c5bfbd64483b4607350ec411377972f33e40b2d4b6d1513fd3";
+  assert.equal(kusdtPaymentDetails({ ...base }).covenantId, KUSDT_TN10_COVENANT_ID);
+  assert.equal(kusdtPaymentDetails({ ...base, covenant_id: KUSDT_TN10_COVENANT_ID }).covenantId, KUSDT_TN10_COVENANT_ID);
+  assert.equal(kusdtPaymentDetails({ ...base, covenant_id: " " + KUSDT_TN10_COVENANT_ID.toUpperCase() + " " }).covenantId, KUSDT_TN10_COVENANT_ID);
+  assert.equal(kusdtPaymentDetails({ ...base, covenant_id: null }).covenantId, KUSDT_TN10_COVENANT_ID);
+  assert.equal(kusdtPaymentDetails({ ...base, kusdt_settlement: { covenant_id: KUSDT_TN10_COVENANT_ID } }).covenantId, KUSDT_TN10_COVENANT_ID);
+  for (const bad of [other, "", "   ", "abc", KUSDT_TN10_COVENANT_ID.slice(1), 123, {}, [], true]) {
+    assert.equal(kusdtPaymentDetails({ ...base, covenant_id: bad }), null, "top level " + JSON.stringify(bad));
+    assert.equal(kusdtPaymentDetails({ ...base, kusdt_settlement: { covenant_id: bad } }), null, "block " + JSON.stringify(bad));
+  }
+  // A malformed block id is not rescued by a good top level id.
+  assert.equal(kusdtPaymentDetails({ ...base, covenant_id: KUSDT_TN10_COVENANT_ID, kusdt_settlement: { covenant_id: 7 } }), null);
+  const auto = kasgatePayAutoJs("kaspa:testnet-10");
+  assert.ok(auto.includes("var rawCov = block.covenant_id !== undefined && block.covenant_id !== null ? block.covenant_id : sess.covenant_id;"));
+  assert.ok(auto.includes('(typeof rawCov !== "string" || rawCov.trim().toLowerCase() !== KUSDT_COVENANT_ID)) return null;'));
+  assert.ok(!auto.includes('var cov = typeof block.covenant_id === "string" ? block.covenant_id : KUSDT_COVENANT_ID;'));
+});
+
+test("Round 2 MEDIUM-1: top level amount_token_units is used and declared decimals must be 6", () => {
+  const base = { settlement_address: TN_ADDR, amount_usd: "5.00" };
+  const d = kusdtPaymentDetails({ ...base, amount_token_units: 1999550, token_decimals: 6, covenant_id: KUSDT_TN10_COVENANT_ID });
+  assert.equal(d.amount, "1.999550");
+  assert.equal(d.units, 1999550n);
+  assert.equal(kusdtPaymentDetails({ ...base, amount_token_units: "2500000" }).amount, "2.500000");
+  // block.amount_units wins over top level amount_token_units.
+  assert.equal(kusdtPaymentDetails({ ...base, amount_token_units: 2500000, kusdt_settlement: { amount_units: 1999550 } }).amount, "1.999550");
+  for (const bad of [8, 0, 18, "6", 6.5]) {
+    assert.equal(kusdtPaymentDetails({ ...base, amount_token_units: 1999550, token_decimals: bad }), null, "top decimals " + String(bad));
+    assert.equal(kusdtPaymentDetails({ ...base, kusdt_settlement: { amount_units: 1999550, token_decimals: bad } }), null, "block decimals " + String(bad));
+  }
+  assert.equal(kusdtPaymentDetails({ ...base, amount_token_units: 1999550, token_decimals: null }).amount, "1.999550");
+  const auto = kasgatePayAutoJs("kaspa:testnet-10");
+  const order = ["unitsOf(block.amount_units)", "unitsOf(sess.amount_token_units)", "unitsOf(sess.kusdt_amount_units)", "unitsOf(sess.amount_units)"].map((x) => auto.indexOf(x));
+  assert.ok(order.every((i) => i > 0) && order.every((v, i) => i === 0 || v > order[i - 1]), "auto.js reads units in the contract order");
+  assert.ok(auto.includes("if (decimalsList[di] !== undefined && decimalsList[di] !== null && decimalsList[di] !== 6) return null;"));
+});
+
+test("Round 2 MEDIUM-2: Testnet 10 accepts only the exact KUSDT on kaspa pair", () => {
+  const saved = process.env.NEXT_PUBLIC_KASPA_NETWORK;
+  try {
+    process.env.NEXT_PUBLIC_KASPA_NETWORK = "kaspa:testnet-10";
+    const base = { merchant_id: "demo-store", amount_usd: "29.00", settlement_address: TN_ADDR };
+    const good = checkCreateSessionRequest({ ...base, settlement_asset: "kusdt", settlement_chain: "KASPA" });
+    assert.equal(good.ok, true);
+    assert.equal(good.value.settlement_asset, "KUSDT");
+    assert.equal(good.value.settlement_chain, "kaspa");
+    for (const [settlement_asset, settlement_chain] of [["KUSDT", "ethereum"], ["KUSDT", "base"], ["kaspa", "kusdt"], ["kusdt", "KUSDT"]]) {
+      const r = checkCreateSessionRequest({ ...base, settlement_asset, settlement_chain });
+      assert.equal(r.ok, false, settlement_asset + ":" + settlement_chain);
+      assert.equal(r.code, "unsupported_rail");
+    }
+    process.env.NEXT_PUBLIC_KASPA_NETWORK = "kaspa:mainnet";
+    for (const [settlement_asset, settlement_chain] of [["KUSDT", "kaspa"], ["KUSDT", "ethereum"], ["kaspa", "kusdt"]]) {
+      const r = checkCreateSessionRequest({ ...base, settlement_asset, settlement_chain });
+      assert.equal(r.ok, false);
+      assert.equal(r.code, "unsupported_rail");
+      assert.match(r.error, /coming soon on Mainnet/);
+    }
+  } finally {
+    if (saved === undefined) delete process.env.NEXT_PUBLIC_KASPA_NETWORK; else process.env.NEXT_PUBLIC_KASPA_NETWORK = saved;
+  }
+});
+
+test("Round 2 LOW-1: kusdt_send fallback wallets must report Testnet 10 before sending", async () => {
+  let sent = 0;
+  const mk = (extra) => ({ kusdt: { kusdt_send: async () => { sent++; return { txid: TXID }; }, ...extra } });
+  // No network getter at all: fail closed, nothing sent.
+  await assert.rejects(sendKusdtWithWallet({ to: TN_ADDR, amount: "1.000000", siteNetwork: "testnet-10", host: mk({}) }), (e) => e.code === "kusdt_wallet_network_unknown");
+  assert.equal(sent, 0);
+  for (const net of ["mainnet", "simnet", undefined, "kaspa:testnet-10"]) {
+    await assert.rejects(sendKusdtWithWallet({ to: TN_ADDR, amount: "1.000000", siteNetwork: "testnet-10", host: mk({ kaspa_getNetwork: async () => net }) }), (e) => e.code === "kusdt_wallet_network_mismatch", String(net));
+  }
+  assert.equal(sent, 0);
+  assert.deepEqual(await sendKusdtWithWallet({ to: TN_ADDR, amount: "1.000000", siteNetwork: "testnet-10", host: mk({ getNetwork: () => "testnet-10" }) }), { txid: TXID });
+  assert.equal(sent, 1);
+  const auto = kasgatePayAutoJs("kaspa:testnet-10");
+  assert.ok(auto.includes('if (typeof p.kaspa_getNetwork === "function") return p.kaspa_getNetwork();'));
+  assert.ok(auto.includes('if (typeof p.getNetwork === "function") return p.getNetwork();'));
+  const guard = auto.indexOf("Fallback wallets that only expose kusdt_send");
+  const send = auto.indexOf('p.kusdt_send({ to: d.address, amount: d.units })');
+  assert.ok(guard > 0 && send > guard, "auto.js checks the fallback wallet network before kusdt_send");
+});
+
+test("Round 2 LOW-2: sandbox accepts well formed kasgate-receipt-v2 receipts with kusdt_settlement", () => {
+  const v2 = {
+    scheme: "kasgate-receipt-v2", endpoint_slug: "pay/demo-store", key_id: "11".repeat(32), request_sha256: "22".repeat(32),
+    response_sha256: "33".repeat(32), response_status: 200, settled_at: "2026-12-24T05:00:00Z", txid: TXID,
+    gateway_signature: "44".repeat(64), network: "kaspa:testnet-10",
+    kusdt_settlement: { covenant_id: KUSDT_TN10_COVENANT_ID, amount_units: 1999550, decimals: 6, output_index: 0, txid: TXID, network: "kaspa:testnet-10" },
+  };
+  assert.equal(isKasgateReceiptV2(v2), true);
+  const { kusdt_settlement, ...plain } = v2;
+  assert.equal(isKasgateReceiptV2({ ...plain, network: "kaspa:mainnet" }), true);
+  assert.equal(isKasgateReceiptV2({ ...v2, scheme: "kasgate-receipt-v1" }), false);
+  assert.equal(isKasgateReceiptV2({ ...v2, kusdt_settlement: { ...kusdt_settlement, covenant_id: "55".repeat(32) } }), false);
+  assert.equal(isKasgateReceiptV2({ ...v2, kusdt_settlement: { ...kusdt_settlement, decimals: 8 } }), false);
+  assert.equal(isKasgateReceiptV2({ ...v2, kusdt_settlement: { ...kusdt_settlement, txid: "66".repeat(32) } }), false);
+  assert.equal(isKasgateReceiptV2({ ...v2, network: "kaspa:mainnet" }), false);
+  assert.equal(isKasgateReceiptV2({ ...v2, gateway_signature: null }), false);
+  assert.equal(isKasgateReceiptV2(null), false);
+  const sandbox = src("components/kasgate-pay-sandbox.tsx");
+  assert.ok(sandbox.includes("isKasgateReceiptV1(receipt) || receiptV2"));
+});

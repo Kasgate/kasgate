@@ -27,6 +27,7 @@ import {
   type SettlementRailId,
   validateSettlementAddress,
 } from "@/lib/kasgate-pay";
+import { isKasgateReceiptV2 } from "@/lib/kusdt-checkout";
 
 interface KasGatePayApi {
   version: string;
@@ -152,11 +153,11 @@ export function KasGatePaySandbox() {
       merchant: merchantName,
       settlement: railId,
       address: check.ok ? check.value : "",
-      demo: true,
-      orderId: orderOk ? orderId : "",
+      // kUSDT settles with real Testnet 10 L1 transactions only; the gateway refuses demo sessions on kusdt:kaspa.
+      demo: !kusdtSelected,
       invoiceId: invoiceOk ? invoiceId : "",
     });
-  }, [ready, merchantName, railId, check, orderId, invoiceId, orderOk, invoiceOk]);
+  }, [ready, merchantName, railId, check, orderId, invoiceId, orderOk, invoiceOk, kusdtSelected]);
 
   useEffect(() => {
     function onItemized(event: Event) {
@@ -205,7 +206,8 @@ export function KasGatePaySandbox() {
   }
 
   const receiptJson = receipt ? JSON.stringify(receipt, Object.keys(receipt).sort(), 2) : "";
-  const receiptValid = receipt ? isKasgateReceiptV1(receipt) : false;
+  const receiptV2 = receipt ? isKasgateReceiptV2(receipt) : false;
+  const receiptValid = receipt ? isKasgateReceiptV1(receipt) || receiptV2 : false;
   const receiptDemo = receiptIsLocalDemo || receipt?.demo === true;
 
   return (
@@ -411,7 +413,7 @@ export function KasGatePaySandbox() {
             <div className="mt-3" data-testid="pay-receipt-viewer">
               <div className="mb-2 flex flex-wrap gap-2">
                 <span className={"badge " + (receiptValid ? "border-kas-800 bg-kas-900/30 text-kas-300" : "border-red-900 bg-red-950/40 text-red-300")}>
-                  {receiptValid ? "Well-formed kasgate-receipt-v1" : "Unexpected receipt shape"}
+                  {receiptValid ? (receiptV2 ? "Well formed kasgate-receipt-v2" : "Well formed kasgate-receipt-v1") : "Unexpected receipt shape"}
                 </span>
                 <span className={"badge " + (receiptDemo ? "border-amber-800 bg-amber-950/40 text-amber-300" : "border-kas-800 bg-kas-900/30 text-kas-300")}>
                   {receiptDemo ? "Unsigned local demo: not from the gateway" : "Signed by the gateway, verify server-side"}

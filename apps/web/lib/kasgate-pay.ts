@@ -706,6 +706,16 @@ export function checkCreateSessionRequest(body: unknown): Check<CreatePaySession
     };
   }
   if (kusdtRequest) {
+    // Testnet 10: only the exact KUSDT on kaspa pair is direct kUSDT; other pairs that merely name kUSDT are refused.
+    const kusdtAsset = typeof b.settlement_asset === "string" ? b.settlement_asset.trim().toUpperCase() : "";
+    const kusdtChain = typeof b.settlement_chain === "string" ? b.settlement_chain.trim().toLowerCase() : "";
+    if (kusdtAsset !== "KUSDT" || kusdtChain !== "kaspa") {
+      return {
+        ok: false,
+        error: "settlement_asset/settlement_chain: unsupported rail. Direct kUSDT on Kaspa L1 uses settlement_asset KUSDT with settlement_chain kaspa.",
+        code: "unsupported_rail",
+      };
+    }
     // Testnet 10: direct kUSDT settles to the merchant's own kaspatest: address.
     out.settlement_asset = "KUSDT";
     out.settlement_chain = "kaspa";

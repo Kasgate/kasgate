@@ -2058,14 +2058,25 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
     function kusdtDetails(s) {
       var block = s && s.kusdt_settlement && typeof s.kusdt_settlement === "object" ? s.kusdt_settlement : {};
       var addr = [block.merchant_address, block.address, s && s.settlement_address, s && s.deposit_address, address].filter(function (v) { return typeof v === "string" && validateAddress("kas:kaspa", v.trim()); })[0] || "";
-      var units = null;
-      var rawUnits = block.amount_units !== undefined ? block.amount_units : s && s.kusdt_amount_units;
-      if (typeof rawUnits === "number" && isFinite(rawUnits) && Math.floor(rawUnits) === rawUnits && rawUnits > 0) units = BigInt(rawUnits);
-      else if (typeof rawUnits === "string" && /^[1-9]\d{0,18}$/.test(rawUnits)) units = BigInt(rawUnits);
+      var sess = s && typeof s === "object" ? s : {};
+      var decimalsList = [block.token_decimals, sess.token_decimals, block.decimals];
+      for (var di = 0; di < decimalsList.length; di++) {
+        if (decimalsList[di] !== undefined && decimalsList[di] !== null && decimalsList[di] !== 6) return null;
+      }
+      function unitsOf(v) {
+        if (typeof v === "number" && isFinite(v) && Math.floor(v) === v && v > 0 && v <= Number.MAX_SAFE_INTEGER) return BigInt(v);
+        if (typeof v === "string" && /^[1-9]\d{0,18}$/.test(v)) return BigInt(v);
+        return null;
+      }
+      var units = unitsOf(block.amount_units);
+      if (units === null) units = unitsOf(sess.amount_token_units);
+      if (units === null) units = unitsOf(sess.kusdt_amount_units);
+      if (units === null) units = unitsOf(sess.amount_units);
       if (units === null && typeof block.amount === "string") units = kusdtUnits(block.amount);
       if (units === null) units = kusdtUnits(price.amount);
-      var cov = typeof block.covenant_id === "string" ? block.covenant_id : KUSDT_COVENANT_ID;
-      if (cov !== KUSDT_COVENANT_ID || !addr || units === null || units < BigInt(1) || units > BigInt("1000000000000000000")) return null;
+      var rawCov = block.covenant_id !== undefined && block.covenant_id !== null ? block.covenant_id : sess.covenant_id;
+      if (rawCov !== undefined && rawCov !== null && (typeof rawCov !== "string" || rawCov.trim().toLowerCase() !== KUSDT_COVENANT_ID)) return null;
+      if (!addr || units === null || units < BigInt(1) || units > BigInt("1000000000000000000")) return null;
       return { address: addr.trim(), amount: kusdtDecimal(units), units: units.toString() };
     }
     var kuWalletMsg = h("div", { className: "msg note", role: "status", "aria-live": "polite", "data-kasgate-kusdt-wallet-msg": "" });
@@ -2142,6 +2153,16 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
           if (n !== "testnet-10") throw kusdtRefuse("kUSDT Wallet is not on Kaspa Testnet 10. Switch it to Testnet 10 and try again.");
           return p.request({ method: "kaspa_requestAccounts" });
         }).then(function () { return p.request({ method: "kaspa_getNetwork" }); }).then(function (n) {
+          if (n !== "testnet-10") throw kusdtRefuse("kUSDT Wallet is not on Kaspa Testnet 10. Switch it to Testnet 10 and try again.");
+        });
+      }
+      if (typeof p.request !== "function") {
+        // Fallback wallets that only expose kusdt_send must still prove they are on Testnet 10 before anything is sent.
+        chain = Promise.resolve().then(function () {
+          if (typeof p.kaspa_getNetwork === "function") return p.kaspa_getNetwork();
+          if (typeof p.getNetwork === "function") return p.getNetwork();
+          throw kusdtRefuse("kUSDT Wallet did not report its network, so nothing was sent. Send the exact amount from your wallet, then paste the transaction ID.");
+        }).then(function (n) {
           if (n !== "testnet-10") throw kusdtRefuse("kUSDT Wallet is not on Kaspa Testnet 10. Switch it to Testnet 10 and try again.");
         });
       }
@@ -2676,7 +2697,8 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
       if (!alive()) return null;
       if (!cfg.ok || !cfg.data || cfg.data.network !== NETWORK) throw unavailable;
       if (!kusdtCheckout && Array.isArray(cfg.data.supported_rails) && cfg.data.supported_rails.indexOf(railId) < 0) throw { user: true, message: rail.label + " is not enabled on this gateway." };
-      var demo = wantDemo && cfg.data.sandbox_enabled === true && price.cents >= 50 && price.cents <= 25000;
+      // kUSDT settles with real Testnet 10 L1 transactions only, so a kUSDT checkout never asks for a demo session.
+      var demo = !kusdtCheckout && wantDemo && cfg.data.sandbox_enabled === true && price.cents >= 50 && price.cents <= 25000;
       var body = {
         merchant_id: merchantId, item_name: item, amount_usd: price.amount, settlement_asset: asset, settlement_chain: chain,
         settlement_address: address, demo: demo

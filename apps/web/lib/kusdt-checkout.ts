@@ -136,7 +136,15 @@ export function kusdtPaymentDetails(session: unknown, link?: unknown): KusdtPaym
     (v) => typeof v === "string" && TN10_ADDRESS_RE.test(v.trim()),
   );
   if (typeof address !== "string") return null;
-  let units = unitsFrom(block.amount_units) ?? unitsFrom(s.kusdt_amount_units) ?? unitsFrom(s.amount_units);
+  // kUSDT always has 6 decimals; a declared decimals value other than 6 fails closed.
+  for (const decimals of [block.token_decimals, s.token_decimals, block.decimals]) {
+    if (decimals !== undefined && decimals !== null && decimals !== 6) return null;
+  }
+  let units =
+    unitsFrom(block.amount_units) ??
+    unitsFrom(s.amount_token_units) ??
+    unitsFrom(s.kusdt_amount_units) ??
+    unitsFrom(s.amount_units);
   if (units === null) {
     for (const v of [block.amount, s.kusdt_amount, s.amount_kusdt]) {
       const u = kusdtDecimalToUnits(v);
@@ -151,9 +159,13 @@ export function kusdtPaymentDetails(session: unknown, link?: unknown): KusdtPaym
     units = dec === null ? null : kusdtDecimalToUnits(dec);
   }
   if (units === null || units < 1n || units > KUSDT_MAX_UNITS) return null;
-  const covenant = typeof block.covenant_id === "string" && /^[0-9a-f]{64}$/.test(block.covenant_id) ? block.covenant_id : KUSDT_TN10_COVENANT_ID;
-  // Never present a covenant id other than the pinned Testnet 10 one.
-  if (covenant !== KUSDT_TN10_COVENANT_ID) return null;
+  // A covenant id from the receipt block or the top level must be exactly the pinned Testnet 10 one.
+  // Anything present but malformed (wrong type, empty, bad hex, another id) fails closed; only an absent id uses the pinned one.
+  const rawCov = block.covenant_id !== undefined && block.covenant_id !== null ? block.covenant_id : s.covenant_id;
+  if (rawCov !== undefined && rawCov !== null) {
+    if (typeof rawCov !== "string" || rawCov.trim().toLowerCase() !== KUSDT_TN10_COVENANT_ID) return null;
+  }
+  const covenant = KUSDT_TN10_COVENANT_ID;
   return { address: address.trim(), amount: kusdtUnitsToDecimal(units), units, covenantId: covenant };
 }
 
@@ -189,4 +201,33 @@ export function kusdtConfirmErrorMessage(data: unknown, status: number): string 
   if (status === 409) return "This order already has a confirmation in progress, or that transaction was already used.";
   if (status === 410) return "This checkout has expired. Ask the merchant for a new payment link.";
   return "Could not verify that transaction yet. Wait a moment and try again.";
+}
+
+export const KASGATE_RECEIPT_SCHEME_V2 = "kasgate-receipt-v2" as const;
+
+/**
+ * Well formed kasgate-receipt-v2 shape check for the sandbox viewer (the signature itself is verified server side).
+ * A v2 receipt carries the signed network and, for a Testnet 10 kUSDT settlement, an optional kusdt_settlement block
+ * whose covenant id must be the pinned Testnet 10 one and whose decimals must be 6.
+ */
+export function isKasgateReceiptV2(value: unknown): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const r = value as Record<string, unknown>;
+  const hex64 = (v: unknown) => typeof v === "string" && /^[0-9a-f]{64}$/.test(v);
+  if (r.scheme !== KASGATE_RECEIPT_SCHEME_V2) return false;
+  if (typeof r.endpoint_slug !== "string" || !/^pay(-sandbox)?\//.test(r.endpoint_slug)) return false;
+  if (!hex64(r.key_id) || !hex64(r.request_sha256) || !hex64(r.response_sha256)) return false;
+  if (typeof r.response_status !== "number" || typeof r.settled_at !== "string" || !hex64(r.txid)) return false;
+  if (typeof r.gateway_signature !== "string" || !/^[0-9a-f]{128}$/.test(r.gateway_signature)) return false;
+  if (r.network !== "kaspa:testnet-10" && r.network !== "kaspa:mainnet") return false;
+  if (r.kusdt_settlement !== undefined && r.kusdt_settlement !== null) {
+    if (typeof r.kusdt_settlement !== "object" || Array.isArray(r.kusdt_settlement)) return false;
+    const k = r.kusdt_settlement as Record<string, unknown>;
+    if (r.network !== "kaspa:testnet-10") return false;
+    if (typeof k.covenant_id !== "string" || k.covenant_id.toLowerCase() !== KUSDT_TN10_COVENANT_ID) return false;
+    if (k.decimals !== 6) return false;
+    if (!(typeof k.amount_units === "number" && Number.isSafeInteger(k.amount_units) && k.amount_units > 0)) return false;
+    if (!hex64(k.txid) || k.txid !== r.txid) return false;
+  }
+  return true;
 }
