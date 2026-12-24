@@ -9,7 +9,13 @@ from .atomic import (
     validate_atomic_two_output,
     verify_atomic_layout,
 )
-from .catalog import CatalogEndpoint, CatalogPage, DiscoverResult, Reputation, SellerInfo
+from .catalog import (
+    CatalogEndpoint,
+    CatalogPage,
+    DiscoverResult,
+    Reputation,
+    SellerInfo,
+)
 from .channel_buyer import ChannelBuyer
 from .channel_merchant import ChannelMerchant, CloseResult
 from .channel_protocol import (
@@ -120,6 +126,7 @@ from .exceptions import (
     PaymentReplayedError,
     PaymentStatusUnknownError,
     PriceCapExceededError,
+    PriceDriftExceededError,
     PrivateEnvelopeInvalid,
     PrivateError,
     PrivateKeyMismatch,
@@ -369,6 +376,7 @@ __all__ = [
     "PrepaidRefund",
     "PrepaidRefundChallenge",
     "PriceCapExceededError",
+    "PriceDriftExceededError",
     "ProtocolMismatchError",
     "RpcError",
     "TransactionBuildError",

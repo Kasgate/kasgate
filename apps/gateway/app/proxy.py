@@ -160,6 +160,14 @@ from app.mpp import (
 )
 from app.oracle import OracleUnavailableError, usd_value
 from app.payments import PaymentVerificationError, RpcUnavailableError
+from app.pricing_abuse import (
+    InvalidPricePinError,
+    circuit_broken_response,
+    invalid_price_pin_response,
+    is_endpoint_circuit_broken,
+    parse_price_pin_headers,
+    price_drift_exceeded_response,
+)
 from app.private402 import (
     HEADER_ENCRYPTED,
     HEADER_PRIVATE_INDEX,
@@ -2415,6 +2423,19 @@ async def _paywalled_proxy(
             f"{method} is not allowed on this endpoint",
             headers={"Allow": ", ".join(sorted(endpoint.allowed_methods))},
         )
+    if is_endpoint_circuit_broken(endpoint):
+        return circuit_broken_response(endpoint)
+    try:
+        price_pin = parse_price_pin_headers(request.headers)
+    except InvalidPricePinError as exc:
+        return invalid_price_pin_response(exc.message)
+    if price_pin is not None:
+        try:
+            quoted_price_sompi, _ = await quote_endpoint_price(endpoint, oracle)
+        except OracleUnavailableError:
+            return _error(503, "oracle_unavailable", "price oracle is temporarily unavailable")
+        if quoted_price_sompi > price_pin.max_allowed_price_sompi():
+            return price_drift_exceeded_response(price_pin, quoted_price_sompi)
 
     has_payment = bool(
         signature_header

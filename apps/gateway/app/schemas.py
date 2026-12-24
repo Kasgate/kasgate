@@ -1944,6 +1944,13 @@ class DirectoryEntry(BaseModel):
     """Effective channel increment when the endpoint is channel-eligible, otherwise null (KasRelay P3 c2)."""
     private402: Private402Metadata | None = Field(default=None, exclude_if=lambda value: value is None)
     """kasgate-private-402-v1: the seller key when Private 402 is enabled; omitted (never null) otherwise."""
+    price_updated_at: str | None = None
+    previous_price_sompi: int | None = None
+    price_spike_warning: bool = False
+    circuit_broken: bool = False
+    circuit_broken_until: str | None = None
+    reputation_score: int = Field(default=100, ge=0, le=100)
+    dispute_count_30d: int = Field(default=0, ge=0)
 
 
 class DirectoryManifest(BaseModel):
@@ -1998,6 +2005,13 @@ class KasRelayManifestNode(BaseModel):
     reputation: Reputation
     seller: SellerInfo
     private402: Private402Metadata | None = Field(default=None, exclude_if=lambda value: value is None)
+    price_updated_at: str | None = None
+    previous_price_sompi: int | None = None
+    price_spike_warning: bool = False
+    circuit_broken: bool = False
+    circuit_broken_until: str | None = None
+    reputation_score: int = Field(default=100, ge=0, le=100)
+    dispute_count_30d: int = Field(default=0, ge=0)
 
 
 class KasRelayManifest(BaseModel):

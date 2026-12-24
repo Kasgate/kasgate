@@ -48,6 +48,7 @@ from app.listing_guard import (
 )
 from app.models import (
     Endpoint,
+    EndpointDispute,
     Merchant,
     PriceCurrency,
     PrivateHdXpubUse,
@@ -72,6 +73,14 @@ from app.openapi_import import (
     upstream_url_for,
 )
 from app.oracle import OracleUnavailableError
+from app.pricing_abuse import (
+    PriceChangeCooldownError,
+    PriceOracleUnavailableError,
+    effective_price_sompi,
+    format_iso_utc,
+    is_endpoint_circuit_broken,
+    record_and_guard_price_change,
+)
 from app.private402 import (
     PrivateConfigError,
     check_private_config,
@@ -234,10 +243,15 @@ def _upstream_target_or_422(url: str, merchant: Merchant) -> None:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-async def _owned_endpoint(session: AsyncSession, merchant: Merchant, endpoint_id: uuid.UUID) -> Endpoint:
-    endpoint = (
-        await session.execute(select(Endpoint).where(Endpoint.id == endpoint_id, Endpoint.merchant_id == merchant.id))
-    ).scalar_one_or_none()
+async def _owned_endpoint(
+    session: AsyncSession, merchant: Merchant, endpoint_id: uuid.UUID, *, for_update: bool = False
+) -> Endpoint:
+    statement = select(Endpoint).where(Endpoint.id == endpoint_id, Endpoint.merchant_id == merchant.id)
+    if for_update:
+        # Row lock serializes concurrent price updates so cooldown checks and history stay consistent
+        # (SELECT ... FOR UPDATE on PostgreSQL; a no-op on SQLite).
+        statement = statement.with_for_update().execution_options(populate_existing=True)
+    endpoint = (await session.execute(statement)).scalar_one_or_none()
     if endpoint is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="endpoint not found")
     return endpoint
@@ -733,10 +747,15 @@ async def update_endpoint(
     merchant: CurrentMerchant,
     session: DbSession,
     http_client: Annotated[httpx.AsyncClient, Depends(get_http_client)],
-) -> EndpointRead:
-    endpoint = await _owned_endpoint(session, merchant, endpoint_id)
+    redis: Annotated[Redis, Depends(get_redis)],
+    oracle: Annotated[RateProvider, Depends(get_oracle)],
+) -> EndpointRead | JSONResponse:
+    endpoint = await _owned_endpoint(session, merchant, endpoint_id, for_update=True)
     previous_hd_xpub = endpoint.private_hd_xpub
     previous_upstream_url = endpoint.upstream_url
+    previous_price_currency = endpoint.price_currency
+    previous_price_sompi = endpoint.price_sompi
+    previous_price_usd_micros = endpoint.price_usd_micros
     changes: dict[str, Any] = payload.model_dump(exclude_unset=True)
     was_public = endpoint.is_public_listed and endpoint.is_active
     changed_fields = sorted(changes)
@@ -820,6 +839,62 @@ async def update_endpoint(
     except ValueError as exc:
         await session.rollback()
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    price_fields_touched = bool(set(changed_fields) & _PRICE_UPDATE_FIELDS) or bool(
+        set(changed_fields) & _METERED_UPDATE_FIELDS
+    )
+    involves_usd = PriceCurrency.USD in (previous_price_currency, endpoint.price_currency)
+    try:
+        if price_fields_touched and involves_usd:
+            rate_cache: dict[str, Decimal] = {}
+            old_effective_sompi = await effective_price_sompi(
+                previous_price_currency,
+                previous_price_sompi,
+                previous_price_usd_micros,
+                oracle,
+                rate_cache=rate_cache,
+            )
+            new_effective_sompi = await effective_price_sompi(
+                endpoint.price_currency,
+                endpoint.price_sompi,
+                endpoint.price_usd_micros,
+                oracle,
+                rate_cache=rate_cache,
+            )
+        else:
+            old_effective_sompi = previous_price_sompi
+            new_effective_sompi = endpoint.price_sompi
+    except (PriceOracleUnavailableError, ValueError):
+        if not involves_usd:
+            raise
+        await session.rollback()
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={
+                "error": "oracle_unavailable",
+                "code": "oracle_unavailable",
+                "message": "price oracle is temporarily unavailable; USD price changes are refused fail closed",
+            },
+        )
+    try:
+        price_history_entry = await record_and_guard_price_change(
+            session,
+            endpoint,
+            old_effective_sompi,
+            new_effective_sompi,
+            get_settings(),
+        )
+    except PriceChangeCooldownError as exc:
+        await session.rollback()
+        return JSONResponse(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            content={
+                "error": "price_change_cooldown",
+                "code": "price_change_cooldown",
+                "message": exc.message,
+                "retry_after_seconds": exc.retry_after_seconds,
+            },
+            headers={"Retry-After": str(exc.retry_after_seconds)},
+        )
     await session.flush()
     await enqueue_event(
         session,
@@ -830,6 +905,11 @@ async def update_endpoint(
     )
     await session.commit()
     await session.refresh(endpoint)
+    if price_history_entry is not None:
+        try:
+            await redis.delete(DIRECTORY_CACHE_KEY)
+        except RedisError:
+            logger.warning("directory cache invalidation failed after price update", exc_info=True)
     return EndpointRead.model_validate(endpoint)
 
 
@@ -1382,33 +1462,58 @@ async def _build_directory(session: AsyncSession, redis: Redis) -> DirectoryMani
     sellers, by_slug = await load_reputation(session)
     health = await load_node_health(redis, [row[0].slug for row in rows if "kaspa-node" in row[0].agent_roles])
     moment = datetime.now(UTC)
-    entries = [
-        DirectoryEntry(
-            slug=endpoint.slug,
-            name=endpoint.name,
-            description=endpoint.description,
-            category=endpoint.category,
-            agent_roles=list(endpoint.agent_roles),
-            node_health=node_health_for(endpoint.agent_roles, endpoint.slug, health),
-            merchant_display_name=display_name,
-            pay_to=pay_to,
-            price_currency=endpoint.price_currency,
-            price_sompi=endpoint.price_sompi,
-            price_kas=None if endpoint.price_sompi is None else sompi_to_kas(endpoint.price_sompi),
-            price_usd_micros=endpoint.price_usd_micros,
-            price_usd=None if endpoint.price_usd_micros is None else usd_micros_to_usd(endpoint.price_usd_micros),
-            allowed_methods=list(endpoint.allowed_methods),
-            proxy_url=f"{settings.public_base_url}{PROXY_PATH_PREFIX}/{endpoint.slug}",
-            prepaid_only=endpoint.prepaid_only,
-            free_trial_calls=endpoint.free_trial_calls,
-            reputation=_reputation(by_slug.get(endpoint.slug), moment),
-            seller=_seller_info(display_name, endpoint.merchant_id, sellers, moment),
-            channel_price_sompi=listing_channel_price_sompi(endpoint),
-            private402=private402_metadata(endpoint),
+    endpoint_ids = [row[0].id for row in rows]
+    dispute_counts_30d: dict[uuid.UUID, int] = {}
+    if endpoint_ids:
+        since_30d = moment - timedelta(days=30)
+        dispute_rows = (
+            await session.execute(
+                select(EndpointDispute.endpoint_id, func.count(EndpointDispute.id))
+                .where(
+                    EndpointDispute.endpoint_id.in_(endpoint_ids),
+                    EndpointDispute.created_at >= since_30d,
+                )
+                .group_by(EndpointDispute.endpoint_id)
+            )
+        ).all()
+        dispute_counts_30d = {ep_id: int(cnt) for ep_id, cnt in dispute_rows}
+    entries: list[DirectoryEntry] = []
+    for endpoint, display_name, pay_to in rows:
+        if pay_to is None:
+            continue
+        cb_active = is_endpoint_circuit_broken(endpoint, now=moment)
+        entries.append(
+            DirectoryEntry(
+                slug=endpoint.slug,
+                name=endpoint.name,
+                description=endpoint.description,
+                category=endpoint.category,
+                agent_roles=list(endpoint.agent_roles),
+                node_health=node_health_for(endpoint.agent_roles, endpoint.slug, health),
+                merchant_display_name=display_name,
+                pay_to=pay_to,
+                price_currency=endpoint.price_currency,
+                price_sompi=endpoint.price_sompi,
+                price_kas=None if endpoint.price_sompi is None else sompi_to_kas(endpoint.price_sompi),
+                price_usd_micros=endpoint.price_usd_micros,
+                price_usd=None if endpoint.price_usd_micros is None else usd_micros_to_usd(endpoint.price_usd_micros),
+                allowed_methods=list(endpoint.allowed_methods),
+                proxy_url=f"{settings.public_base_url}{PROXY_PATH_PREFIX}/{endpoint.slug}",
+                prepaid_only=endpoint.prepaid_only,
+                free_trial_calls=endpoint.free_trial_calls,
+                reputation=_reputation(by_slug.get(endpoint.slug), moment),
+                seller=_seller_info(display_name, endpoint.merchant_id, sellers, moment),
+                channel_price_sompi=listing_channel_price_sompi(endpoint),
+                private402=private402_metadata(endpoint),
+                price_updated_at=format_iso_utc(endpoint.price_updated_at),
+                previous_price_sompi=endpoint.previous_price_sompi,
+                price_spike_warning=bool(endpoint.price_spike_warning),
+                circuit_broken=cb_active,
+                circuit_broken_until=format_iso_utc(endpoint.circuit_broken_until) if cb_active else None,
+                reputation_score=int(endpoint.reputation_score),
+                dispute_count_30d=dispute_counts_30d.get(endpoint.id, 0),
+            )
         )
-        for endpoint, display_name, pay_to in rows
-        if pay_to is not None
-    ]
     return DirectoryManifest(
         network=settings.kaspa_network,
         # 402 rate: mainnet is fee version 2 only (100 bps); testnet-10 keeps the 150 bps contract value.
@@ -1988,6 +2093,13 @@ async def well_known_kasrelay(
                 reputation=entry.reputation,
                 seller=entry.seller,
                 private402=entry.private402,
+                price_updated_at=entry.price_updated_at,
+                previous_price_sompi=entry.previous_price_sompi,
+                price_spike_warning=entry.price_spike_warning,
+                circuit_broken=entry.circuit_broken,
+                circuit_broken_until=entry.circuit_broken_until,
+                reputation_score=entry.reputation_score,
+                dispute_count_30d=entry.dispute_count_30d,
             )
         )
     return KasRelayManifest(

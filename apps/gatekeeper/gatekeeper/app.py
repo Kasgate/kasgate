@@ -96,6 +96,11 @@ from gatekeeper.escrow import EscrowError, EscrowManager, valid_dispute_id, vali
 from gatekeeper.health_feed import HealthFeedStore, PublicHealthFeed
 from gatekeeper.policy import PolicyError, RouteRejected, canonical_origin, load_policy_file, load_policy_from_env
 from gatekeeper.policy_engine import EvaluationRequest, LedgerError, PolicyEngine, ReservationNotFoundError
+from gatekeeper.price_pinning import (
+    InvalidPricePinError,
+    PriceDriftExceededError,
+    parse_price_pin_headers,
+)
 from gatekeeper.response_auditor import MAX_BODY_BYTES, ResponseAuditInput, ResponseAuditPolicy
 from gatekeeper.session_keys import SessionKeyError, SessionKeyStore
 from gatekeeper.v2_store import (
@@ -276,6 +281,9 @@ class RouteRequest(BaseModel):
     prefer_vault: StrictBool = False
     vault_id: StrictStr | None = None
     session_cap_sompi: Annotated[StrictInt, Field(gt=0)] | None = None
+    expected_price_sompi: Annotated[StrictInt, Field(gt=0)] | None = None
+    max_drift_bps: Annotated[StrictInt, Field(ge=0, le=100_000)] | None = None
+    max_price_sompi: Annotated[StrictInt, Field(gt=0)] | None = None
 
     @field_validator("path")
     @classmethod
@@ -938,12 +946,47 @@ def create_app(
         client = _require_l1(st)
         return await _call_l1(client.get_tx_summary(_check_tx_id(tx_id)))
 
-    @paid.post("/route", responses=error_responses)
-    async def route(body: RouteRequest, st: StateDep) -> RouteResponse:
+    @paid.post("/route", response_model=RouteResponse, responses=error_responses)
+    async def route(request: Request, body: RouteRequest, st: StateDep) -> RouteResponse | JSONResponse:
         if st.router is None:
             raise ApiError(503, "router_unavailable", "no router is wired into this GateKeeper yet")
         try:
-            result = await st.router.route(body)
+            header_pin = parse_price_pin_headers(request.headers)
+        except InvalidPricePinError as exc:
+            return JSONResponse(
+                status_code=400,
+                content={"error": "invalid_price_pin", "code": "invalid_price_pin", "message": exc.message},
+            )
+        effective_body = body
+        if header_pin is not None:
+            updates: dict[str, Any] = {}
+            if body.expected_price_sompi is None and header_pin.expected_price_sompi is not None:
+                updates["expected_price_sompi"] = header_pin.expected_price_sompi
+            if body.max_drift_bps is None and header_pin.expected_price_sompi is not None:
+                updates["max_drift_bps"] = header_pin.max_drift_bps
+            if body.max_price_sompi is None and header_pin.max_price_sompi is not None:
+                updates["max_price_sompi"] = header_pin.max_price_sompi
+            if updates:
+                effective_body = body.model_copy(update=updates)
+        try:
+            result = await st.router.route(effective_body)
+        except InvalidPricePinError as exc:
+            return JSONResponse(
+                status_code=400,
+                content={"error": "invalid_price_pin", "code": "invalid_price_pin", "message": exc.message},
+            )
+        except PriceDriftExceededError as exc:
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "error": "price_drift_exceeded",
+                    "code": "price_drift_exceeded",
+                    "message": str(exc),
+                    "quoted_price_sompi": exc.quoted_price_sompi,
+                    "expected_price_sompi": exc.expected_price_sompi,
+                    "max_allowed_price_sompi": exc.max_allowed_price_sompi,
+                },
+            )
         except Exception as exc:
             raise _route_error(exc) from exc
         raw = result.model_dump() if isinstance(result, BaseModel) else dict(result)

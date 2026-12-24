@@ -380,6 +380,15 @@ class Settings(BaseSettings):
     rl_passkey_auth_per_minute: int = Field(default=20, ge=1, le=1000)
     rl_payout_update_per_merchant_per_hour: int = Field(default=10, ge=1, le=1000)
 
+    # Pricing abuse resistance: price-change cooldowns, spike detection, and receipt-backed disputes.
+    price_change_cooldown_seconds: int = Field(default=600, ge=0, le=86400)
+    price_spike_threshold_bps: int = Field(default=5000, ge=1, le=1_000_000)
+    price_spike_max_hikes_in_cooldown: int = Field(default=1, ge=1, le=100)
+    dispute_reputation_penalty: int = Field(default=10, ge=0, le=100)
+    dispute_circuit_breaker_min_payers: int = Field(default=3, ge=1, le=1000)
+    dispute_circuit_breaker_window_seconds: int = Field(default=86400, ge=60, le=2_592_000)
+    dispute_circuit_breaker_duration_seconds: int = Field(default=3600, ge=60, le=604_800)
+
     @field_validator("resend_api_key", mode="before")
     @classmethod
     def _empty_resend_key(cls, v: object) -> object:

@@ -29,6 +29,29 @@ export class ChallengeExpiredError extends InvalidChallengeError {
 export class UnexpectedRecipientError extends InvalidChallengeError {
 }
 
+export interface PriceDriftDetails {
+  quotedPriceSompi?: number;
+  expectedPriceSompi?: number | null;
+  maxAllowedPriceSompi?: number;
+  status?: number;
+}
+
+export class PriceDriftExceededError extends KasGateError {
+  readonly quotedPriceSompi?: number;
+  readonly expectedPriceSompi?: number | null;
+  readonly maxAllowedPriceSompi?: number;
+  readonly status?: number;
+
+  constructor(message: string, details: PriceDriftDetails = {}) {
+    super(message);
+    this.name = "PriceDriftExceededError";
+    this.quotedPriceSompi = details.quotedPriceSompi;
+    this.expectedPriceSompi = details.expectedPriceSompi;
+    this.maxAllowedPriceSompi = details.maxAllowedPriceSompi;
+    this.status = details.status;
+  }
+}
+
 export class PriceCapExceededError extends KasGateError {
   readonly amountSompi: bigint;
   readonly capSompi: bigint;

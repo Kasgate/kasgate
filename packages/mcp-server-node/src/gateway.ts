@@ -393,17 +393,61 @@ export class KasGateAgentClient {
     };
   }
 
+  private buildPricePinHeaders(params: {
+    expectedPriceSompi?: number | bigint;
+    maxDriftBps?: number;
+    maxPriceSompi?: number | bigint;
+  }): Record<string, string> {
+    const out: Record<string, string> = {};
+    const parsePositive = (value: number | bigint, label: string): string => {
+      if (typeof value === "bigint") {
+        if (value <= 0n) throw new PolicyError(`${label} must be a positive integer`);
+        return value.toString();
+      }
+      if (typeof value !== "number" || !Number.isFinite(value) || !Number.isSafeInteger(value) || value <= 0) {
+        throw new PolicyError(`${label} must be a positive integer`);
+      }
+      return String(value);
+    };
+    if (params.expectedPriceSompi !== undefined) {
+      out["X-KasGate-Expected-Price-Sompi"] = parsePositive(params.expectedPriceSompi, "expectedPriceSompi");
+    }
+    if (params.maxDriftBps !== undefined) {
+      if (
+        typeof params.maxDriftBps !== "number" ||
+        !Number.isFinite(params.maxDriftBps) ||
+        !Number.isSafeInteger(params.maxDriftBps) ||
+        params.maxDriftBps < 0 ||
+        params.maxDriftBps > 100_000
+      ) {
+        throw new PolicyError("maxDriftBps must be an integer between 0 and 100000");
+      }
+      if (params.expectedPriceSompi === undefined) {
+        throw new PolicyError("maxDriftBps requires expectedPriceSompi");
+      }
+      out["X-KasGate-Max-Drift-Bps"] = String(params.maxDriftBps);
+    }
+    if (params.maxPriceSompi !== undefined) {
+      out["X-KasGate-Max-Price-Sompi"] = parsePositive(params.maxPriceSompi, "maxPriceSompi");
+    }
+    return out;
+  }
+
   async callPaidEndpoint(params: {
     slug: string;
     subpath?: string;
     method?: HttpMethod;
     body?: unknown;
     headers?: Record<string, string>;
+    expectedPriceSompi?: number | bigint;
+    maxDriftBps?: number;
+    maxPriceSompi?: number | bigint;
   }): Promise<PaidCallResult> {
     const slug = validateSlug(params.slug);
     const subpath = validateSubpath(params.subpath);
     const method = validateHttpMethod(params.method);
     const cleanHeaders = sanitizeRequestHeaders(params.headers);
+    const pinHeaders = this.buildPricePinHeaders(params);
     const url = buildEndpointUrl(this.gatewayUrl, slug, subpath);
 
     // Fail closed on revoked/expired agent sub-key BEFORE making any network call or signing
@@ -426,6 +470,7 @@ export class KasGateAgentClient {
     const requestHeaders: Record<string, string> = {
       Accept: "application/json",
       ...cleanHeaders,
+      ...pinHeaders,
     };
     if (bodyText !== undefined && !Object.keys(requestHeaders).some((k) => k.toLowerCase() === "content-type")) {
       requestHeaders["Content-Type"] = "application/json";
@@ -438,6 +483,29 @@ export class KasGateAgentClient {
         headers: requestHeaders,
         ...(bodyText !== undefined && method !== "GET" ? { body: bodyText } : {}),
       });
+
+      if (probeResponse.status === 409) {
+        const body = await readResponseBody(probeResponse);
+        if (typeof body === "object" && body !== null) {
+          const obj = body as Record<string, unknown>;
+          const code = obj.code ?? obj.error;
+          if (code === "price_drift_exceeded") {
+            throw new PolicyError(
+              `price_drift_exceeded: quoted=${String(obj.quoted_price_sompi)} max_allowed=${String(obj.max_allowed_price_sompi)}`,
+            );
+          }
+        }
+        const usage = this.ledger.getUsage24h(this.usageFilter());
+        return {
+          slug,
+          url,
+          status: probeResponse.status,
+          headers: collectResponseHeaders(probeResponse.headers),
+          body,
+          payment: null,
+          spendHeadroom: computeSpendHeadroom(this.policy, usage.usedSompi, usage.txCount),
+        };
+      }
 
       if (probeResponse.status !== 402) {
         const usage = this.ledger.getUsage24h(this.usageFilter());
@@ -565,6 +633,22 @@ export class KasGateAgentClient {
 
       const parsedReceipt = parsePaymentReceipt(paidResponse.headers);
       const responseBody = await readResponseBody(paidResponse);
+
+      // Buyer price pins are checked before settlement, so a paid retry refused with 409 price_drift_exceeded
+      // spent nothing: surface the drift error before any replay classification and roll back the reservation.
+      if (paidResponse.status === 409 && typeof responseBody === "object" && responseBody !== null) {
+        const driftObj = responseBody as Record<string, unknown>;
+        const driftSource =
+          typeof driftObj.detail === "object" && driftObj.detail !== null
+            ? (driftObj.detail as Record<string, unknown>)
+            : driftObj;
+        if ((driftSource.code ?? driftSource.error) === "price_drift_exceeded") {
+          this.ledger.releaseSpend(reservation.id);
+          throw new PolicyError(
+            `price_drift_exceeded: quoted=${String(driftSource.quoted_price_sompi)} max_allowed=${String(driftSource.max_allowed_price_sompi)}`,
+          );
+        }
+      }
 
       // A 402 after an L1 broadcast means the funds were already spent on-chain, so the L1 spend stays
       // committed. Only prepaid mpp-session debits (and L1 attempts that never broadcast) roll back.
