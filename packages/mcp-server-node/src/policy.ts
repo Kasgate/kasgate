@@ -18,10 +18,13 @@ export class PolicyError extends Error {
   }
 }
 
+export type DailyCapWindow = "rolling24h" | "utc_day";
+
 export interface ParsedPolicy {
   raw: WalletPolicy;
   maxPerPaymentSompi: bigint;
   dailyCapSompi: bigint;
+  dailyCapWindow: DailyCapWindow;
   allowlistMode: AllowlistMode;
   allowedSlugs: ReadonlySet<string>;
 }
@@ -95,6 +98,7 @@ export function compilePolicy(policy: WalletPolicy): ParsedPolicy {
     raw: normalized,
     maxPerPaymentSompi,
     dailyCapSompi,
+    dailyCapWindow: "rolling24h",
     allowlistMode,
     allowedSlugs: new Set(allowedList),
   };
@@ -104,19 +108,68 @@ export function compilePolicy(policy: WalletPolicy): ParsedPolicy {
  * Merge local wallet policy with optional environment variable overrides.
  * Environment overrides allow operators to tighten or configure caps without exposing any MCP mutation tool.
  */
+/**
+ * Strictly parse an optional KAS cap environment variable into exact BigInt sompi.
+ * Fails closed whenever the variable is defined with an empty, whitespace, NaN, negative,
+ * zero, non-finite, or malformed value.
+ */
+export function parseStrictEnvKasCap(raw: string | undefined, envName: string): bigint | undefined {
+  if (raw === undefined) {
+    return undefined;
+  }
+  const trimmed = raw.trim();
+  if (trimmed === "") {
+    throw new PolicyError(`Invalid ${envName}: must be a positive KAS decimal amount (got empty string)`);
+  }
+  try {
+    return kasToSompi(trimmed, { allowZero: false });
+  } catch (err) {
+    throw new PolicyError(
+      `Invalid ${envName} (${JSON.stringify(raw)}): ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+}
+
 export function resolveEffectivePolicy(
   basePolicy: WalletPolicy,
   env: NodeJS.ProcessEnv = process.env,
 ): ParsedPolicy {
+  const maxPerCallEnv = parseStrictEnvKasCap(env.KASGATE_MAX_PER_CALL_KAS, "KASGATE_MAX_PER_CALL_KAS");
+  const maxPerPaymentEnv =
+    env.KASGATE_MAX_PER_PAYMENT_KAS !== undefined && env.KASGATE_MAX_PER_PAYMENT_KAS.trim() !== ""
+      ? parseStrictEnvKasCap(env.KASGATE_MAX_PER_PAYMENT_KAS, "KASGATE_MAX_PER_PAYMENT_KAS")
+      : undefined;
+
+  let resolvedMaxPerPaymentKas = basePolicy.maxPerPaymentKas;
+  if (maxPerCallEnv !== undefined && maxPerPaymentEnv !== undefined) {
+    resolvedMaxPerPaymentKas = sompiToKas(maxPerCallEnv < maxPerPaymentEnv ? maxPerCallEnv : maxPerPaymentEnv);
+  } else if (maxPerCallEnv !== undefined) {
+    resolvedMaxPerPaymentKas = sompiToKas(maxPerCallEnv);
+  } else if (maxPerPaymentEnv !== undefined) {
+    resolvedMaxPerPaymentKas = sompiToKas(maxPerPaymentEnv);
+  }
+
+  const dailyLimitEnv = parseStrictEnvKasCap(env.KASGATE_DAILY_LIMIT_KAS, "KASGATE_DAILY_LIMIT_KAS");
+  const dailyCapEnv =
+    env.KASGATE_DAILY_CAP_KAS !== undefined && env.KASGATE_DAILY_CAP_KAS.trim() !== ""
+      ? parseStrictEnvKasCap(env.KASGATE_DAILY_CAP_KAS, "KASGATE_DAILY_CAP_KAS")
+      : undefined;
+
+  let resolvedDailyCapKas = basePolicy.dailyCapKas;
+  let dailyCapWindow: DailyCapWindow = "rolling24h";
+  if (dailyLimitEnv !== undefined && dailyCapEnv !== undefined) {
+    resolvedDailyCapKas = sompiToKas(dailyLimitEnv < dailyCapEnv ? dailyLimitEnv : dailyCapEnv);
+    dailyCapWindow = "utc_day";
+  } else if (dailyLimitEnv !== undefined) {
+    resolvedDailyCapKas = sompiToKas(dailyLimitEnv);
+    dailyCapWindow = "utc_day";
+  } else if (dailyCapEnv !== undefined) {
+    resolvedDailyCapKas = sompiToKas(dailyCapEnv);
+  }
+
   const merged: WalletPolicy = {
-    maxPerPaymentKas:
-      env.KASGATE_MAX_PER_PAYMENT_KAS !== undefined && env.KASGATE_MAX_PER_PAYMENT_KAS.trim() !== ""
-        ? env.KASGATE_MAX_PER_PAYMENT_KAS.trim()
-        : basePolicy.maxPerPaymentKas,
-    dailyCapKas:
-      env.KASGATE_DAILY_CAP_KAS !== undefined && env.KASGATE_DAILY_CAP_KAS.trim() !== ""
-        ? env.KASGATE_DAILY_CAP_KAS.trim()
-        : basePolicy.dailyCapKas,
+    maxPerPaymentKas: resolvedMaxPerPaymentKas,
+    dailyCapKas: resolvedDailyCapKas,
     allowlistMode:
       env.KASGATE_ALLOWLIST_MODE !== undefined && env.KASGATE_ALLOWLIST_MODE.trim() !== ""
         ? parseAllowlistMode(env.KASGATE_ALLOWLIST_MODE.trim())
@@ -126,7 +179,11 @@ export function resolveEffectivePolicy(
         ? parseAllowlistSlugs(env.KASGATE_ALLOWED_SLUGS)
         : [...basePolicy.allowedSlugs],
   };
-  return compilePolicy(merged);
+  const compiled = compilePolicy(merged);
+  return {
+    ...compiled,
+    dailyCapWindow,
+  };
 }
 
 export function isSlugAllowed(slug: string, policy: ParsedPolicy): boolean {
@@ -154,7 +211,7 @@ export function evaluatePolicy(input: {
   const withinPerPaymentCap = input.amountSompi <= input.policy.maxPerPaymentSompi;
   if (!withinPerPaymentCap) {
     reasons.push(
-      `Quoted price ${sompiToKas(input.amountSompi)} KAS (${input.amountSompi} sompi) exceeds per-payment cap of ${input.policy.raw.maxPerPaymentKas} KAS`,
+      `max_per_call cap exceeded: quoted price ${sompiToKas(input.amountSompi)} KAS (${input.amountSompi} sompi) exceeds per-payment cap of ${input.policy.raw.maxPerPaymentKas} KAS`,
     );
   }
 
@@ -165,8 +222,9 @@ export function evaluatePolicy(input: {
       input.policy.dailyCapSompi > input.dailyUsedSompi
         ? input.policy.dailyCapSompi - input.dailyUsedSompi
         : 0n;
+    const windowLabel = input.policy.dailyCapWindow === "utc_day" ? "UTC daily" : "24h daily";
     reasons.push(
-      `Quoted price ${sompiToKas(input.amountSompi)} KAS exceeds remaining 24h daily cap of ${sompiToKas(remaining)} KAS (used ${sompiToKas(input.dailyUsedSompi)} / ${input.policy.raw.dailyCapKas} KAS)`,
+      `daily_limit cap exceeded: quoted price ${sompiToKas(input.amountSompi)} KAS exceeds remaining ${windowLabel} cap of ${sompiToKas(remaining)} KAS (used ${sompiToKas(input.dailyUsedSompi)} / ${input.policy.raw.dailyCapKas} KAS)`,
     );
   }
 

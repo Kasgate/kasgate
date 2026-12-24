@@ -16,6 +16,7 @@ const FORBIDDEN_REQUEST_HEADERS: ReadonlySet<string> = new Set([
   "x-kasgate-credit",
   "x-kasgate-agent-sig",
   "x-kasgate-agent-attestation",
+  "x-kasgate-agent-key",
   "host",
   "content-length",
   "transfer-encoding",
@@ -229,4 +230,24 @@ export function validateTagList(tags: unknown): string[] {
     unique.add(tag);
   }
   return [...unique].sort();
+}
+
+export const HEADER_AGENT_BUDGET_KEY = "X-KasGate-Agent-Key";
+const AGENT_BUDGET_KEY_RE = /^kgb_[A-Za-z0-9_.-]{1,256}$/;
+
+/**
+ * Validate a scoped KasGate agent budget key (kgb_...).
+ * Fails closed on empty, non-string, missing prefix, whitespace, or control/CRLF characters.
+ * Never echoes the secret value in error messages.
+ */
+export function validateAgentBudgetKey(value: unknown): string {
+  if (typeof value !== "string") {
+    throw new ValidationError("Invalid KASGATE_AGENT_BUDGET_KEY: expected a non-empty kgb_... string");
+  }
+  if (!AGENT_BUDGET_KEY_RE.test(value)) {
+    throw new ValidationError(
+      "Invalid KASGATE_AGENT_BUDGET_KEY: must start with kgb_ and contain only ASCII token characters with no whitespace or control characters",
+    );
+  }
+  return value;
 }

@@ -65,7 +65,9 @@ import {
 } from "./types.js";
 import {
   buildEndpointUrl,
+  HEADER_AGENT_BUDGET_KEY,
   sanitizeRequestHeaders,
+  validateAgentBudgetKey,
   validateGatewayUrl,
   validateHttpMethod,
   validateSlug,
@@ -133,6 +135,8 @@ export interface KasGateAgentClientOptions {
   earnLedger?: EarnLedger;
   vaultStore?: CovenantVaultStore;
   agentKey?: AgentKeyRuntimeContext | null;
+  /** Optional scoped KasGate agent budget key (kgb_...) forwarded via X-KasGate-Agent-Key on /p/{slug} calls. */
+  agentBudgetKey?: string;
   gatewayUrl?: string;
   kaspaApiUrl?: string;
   fetch?: FetchLike;
@@ -190,6 +194,7 @@ export class KasGateAgentClient {
   readonly kaspaApiUrl: string;
   readonly #fetch: FetchLike;
   readonly #customPaymentProvider: PaymentSettlementProvider | null;
+  readonly #agentBudgetKey: string | null;
 
   constructor(options: KasGateAgentClientOptions) {
     this.key = options.key;
@@ -208,6 +213,17 @@ export class KasGateAgentClient {
     this.kaspaApiUrl = validateGatewayUrl(options.kaspaApiUrl ?? netCfg.kaspaApiUrl);
     this.#fetch = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
     this.#customPaymentProvider = options.paymentProvider ?? null;
+    this.#agentBudgetKey =
+      options.agentBudgetKey !== undefined ? validateAgentBudgetKey(options.agentBudgetKey) : null;
+  }
+
+  /** Tokens that must be redacted from logs and outputs (private key + optional scoped budget key). */
+  redactionTokens(): string[] {
+    const tokens = [...this.key.redactionTokens()];
+    if (this.#agentBudgetKey !== null) {
+      tokens.push(this.#agentBudgetKey);
+    }
+    return tokens;
   }
 
   /** Fail closed if running with an agent sub-key that is revoked, expired, or has an invalid attestation. */
@@ -240,10 +256,27 @@ export class KasGateAgentClient {
     return this.agentKey ? { agentKeyId: this.agentKey.agentKeyId } : undefined;
   }
 
-  /** Fetch wrapper that disables HTTP redirects and rejects any 3xx response fail-closed. */
+  private getDailyUsage(): { usedSompi: bigint; txCount: number } {
+    if (this.policy.dailyCapWindow === "utc_day") {
+      const utc = this.ledger.getUsageUtcDay(this.usageFilter());
+      return { usedSompi: utc.usedSompi, txCount: utc.txCount };
+    }
+    return this.ledger.getUsage24h(this.usageFilter());
+  }
+
+  /** Fetch wrapper that disables HTTP redirects, rejects 3xx fail-closed, and attaches X-KasGate-Agent-Key on /p/{slug} calls. */
   private async safeFetch(url: string, init?: RequestInit): Promise<Response> {
+    let nextInit = init;
+    if (this.#agentBudgetKey !== null) {
+      const parsed = new URL(url);
+      if (parsed.origin === new URL(this.gatewayUrl).origin && parsed.pathname.startsWith("/p/")) {
+        const headers = new Headers(init?.headers);
+        headers.set(HEADER_AGENT_BUDGET_KEY, this.#agentBudgetKey);
+        nextInit = { ...init, headers };
+      }
+    }
     const response = await this.#fetch(url, {
-      ...init,
+      ...nextInit,
       redirect: "error",
     });
     if (response.status >= 300 && response.status < 400) {
@@ -332,7 +365,7 @@ export class KasGateAgentClient {
       headers: { Accept: "application/json" },
     });
 
-    const usage = this.ledger.getUsage24h(this.usageFilter());
+    const usage = this.getDailyUsage();
     const headroom = computeSpendHeadroom(this.policy, usage.usedSompi, usage.txCount);
 
     if (response.status !== 402) {
@@ -495,7 +528,7 @@ export class KasGateAgentClient {
             );
           }
         }
-        const usage = this.ledger.getUsage24h(this.usageFilter());
+        const usage = this.getDailyUsage();
         return {
           slug,
           url,
@@ -508,7 +541,7 @@ export class KasGateAgentClient {
       }
 
       if (probeResponse.status !== 402) {
-        const usage = this.ledger.getUsage24h(this.usageFilter());
+        const usage = this.getDailyUsage();
         return {
           slug,
           url,
@@ -532,7 +565,7 @@ export class KasGateAgentClient {
 
       const challenges = parse402Challenges(probeResponse.headers, probeJson);
       const expectedCaip = NETWORK_CONFIG[this.network].caip;
-      const usageBefore = this.ledger.getUsage24h(this.usageFilter());
+      const usageBefore = this.getDailyUsage();
 
       const assertPolicyAllows = (amountSompi: bigint): void => {
         const evaluation = evaluatePolicy({
@@ -672,7 +705,7 @@ export class KasGateAgentClient {
         });
       }
 
-      const usageAfter = this.ledger.getUsage24h(this.usageFilter());
+      const usageAfter = this.getDailyUsage();
       return {
         slug,
         url,
@@ -741,7 +774,7 @@ export class KasGateAgentClient {
       });
 
       if (probeResponse.status !== 402) {
-        const usage = this.ledger.getUsage24h(this.usageFilter());
+        const usage = this.getDailyUsage();
         return {
           kind: "direct" as const,
           result: {
@@ -800,7 +833,7 @@ export class KasGateAgentClient {
         throw new ProtocolError("depositAmountSompi must be positive");
       }
 
-      const usageBefore = this.ledger.getUsage24h(this.usageFilter());
+      const usageBefore = this.getDailyUsage();
       const assertPolicyAllows = (amountSompi: bigint): void => {
         const evaluation = evaluatePolicy({
           slug,
@@ -977,7 +1010,7 @@ export class KasGateAgentClient {
 
       const debitObj = isRecord(respBody) && isRecord(respBody.debit) ? respBody.debit : null;
       const upstreamObj = isRecord(respBody) && isRecord(respBody.upstream) ? respBody.upstream : null;
-      const usageAfter = this.ledger.getUsage24h(this.usageFilter());
+      const usageAfter = this.getDailyUsage();
 
       return {
         kind: "direct" as const,
@@ -1385,7 +1418,7 @@ export class KasGateAgentClient {
   }
 
   async getWalletStatus(): Promise<WalletStatusResult> {
-    const usage = this.ledger.getUsage24h(this.usageFilter());
+    const usage = this.getDailyUsage();
     const headroom = computeSpendHeadroom(this.policy, usage.usedSompi, usage.txCount);
     const balanceSompi = await this.fetchOnChainBalanceSompi();
     const agentKeySummary = this.getActiveAgentKeySummary();

@@ -62,6 +62,52 @@ export class PriceCapExceededError extends KasGateError {
   }
 }
 
+export type LocalSpendCapCode = "max_per_call" | "daily_limit";
+
+export interface LocalSpendCapErrorDetails {
+  code: LocalSpendCapCode;
+  amountSompi: bigint;
+  capSompi: bigint;
+  spentTodaySompi?: bigint | null;
+}
+
+function sompiToKasText(sompi: bigint): string {
+  const whole = sompi / 100_000_000n;
+  const frac = sompi % 100_000_000n;
+  if (frac === 0n) return whole.toString();
+  return `${whole.toString()}.${frac.toString().padStart(8, "0").replace(/0+$/, "")}`;
+}
+
+/** Client-side local spend cap exceeded (KASGATE_MAX_PER_CALL_KAS or KASGATE_DAILY_LIMIT_KAS). Nothing was signed. */
+export class LocalSpendCapError extends KasGateError {
+  readonly code: LocalSpendCapCode;
+  readonly amountSompi: bigint;
+  readonly capSompi: bigint;
+  readonly spentTodaySompi: bigint | null;
+  readonly amountKas: string;
+  readonly capKas: string;
+  readonly spentTodayKas: string | null;
+
+  constructor(details: LocalSpendCapErrorDetails) {
+    const amountKas = sompiToKasText(details.amountSompi);
+    const capKas = sompiToKasText(details.capSompi);
+    const spentTodaySompi = details.spentTodaySompi ?? null;
+    const spentTodayKas = spentTodaySompi !== null ? sompiToKasText(spentTodaySompi) : null;
+    const message =
+      details.code === "max_per_call"
+        ? `local spend cap exceeded (max_per_call): payment ${amountKas} KAS (${details.amountSompi} sompi) exceeds max per-call limit of ${capKas} KAS (${details.capSompi} sompi)`
+        : `local spend cap exceeded (daily_limit): payment ${amountKas} KAS (${details.amountSompi} sompi) plus spent today ${spentTodayKas ?? "0"} KAS exceeds UTC daily limit of ${capKas} KAS (${details.capSompi} sompi)`;
+    super(message);
+    this.code = details.code;
+    this.amountSompi = details.amountSompi;
+    this.capSompi = details.capSompi;
+    this.spentTodaySompi = spentTodaySompi;
+    this.amountKas = amountKas;
+    this.capKas = capKas;
+    this.spentTodayKas = spentTodayKas;
+  }
+}
+
 /** Session budget cap (MCP SpendBudget / BudgetError). */
 export class BudgetExceededError extends KasGateError {
   readonly amountSompi: bigint;

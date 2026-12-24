@@ -117,6 +117,9 @@ export {
   ResponseHashMismatchError,
   PaymentRejectedError,
   PaymentReplayedError,
+  LocalSpendCapError,
+  type LocalSpendCapCode,
+  type LocalSpendCapErrorDetails,
   PriceCapExceededError,
   PriceDriftExceededError,
   ProtocolMismatchError,
@@ -450,3 +453,15 @@ export {
   type Private402SellerOptions,
 } from "./private402-seller.js";
 export { nodeHttpFetch } from "./private402-transport.js";
+export {
+  HEADER_AGENT_BUDGET_KEY,
+  UtcDailySpendLedger,
+  defaultSpendLedgerPath,
+  formatSompiAsKas,
+  parseKasCapToSompi,
+  validateAgentBudgetKey,
+  type LocalSpendLedgerEntry,
+  type SpendReservation,
+  normalizeGatewayOrigin,
+  shouldAttachAgentBudgetKey,
+} from "./spend-caps.js";
