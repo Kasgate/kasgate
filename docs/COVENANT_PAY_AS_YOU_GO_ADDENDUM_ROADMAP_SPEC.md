@@ -1,9 +1,9 @@
-# GateKeeper v2 Addendum — Covenant-Backed Pay-As-You-Go Rails (Post-Mainnet Roadmap)
+# GateKeeper v2 Addendum: Covenant-Backed Pay-As-You-Go Rails (Post-Mainnet Roadmap)
 
 - **Status:** Implemented for Testnet-10 (Milestones CV-1, CV-2, CV-3 complete; strictly non-custodial)
 - **Base Commit:** `4781d4e` (`main`)
 - **Author:** KasGate Engineering
-- **Scope:** Wire the GateKeeper smart router (`POST /v1/gatekeeper/route`) into the testnet-10 SilverScript covenant primitives — Streaming Micro-Call Vaults and Compute-Credit Vouchers — so agents can pay many small calls off-chain from user-funded covenant UTXOs
+- **Scope:** Wire the GateKeeper smart router (`POST /v1/gatekeeper/route`) into the testnet-10 SilverScript covenant primitives (Streaming Micro-Call Vaults and Compute-Credit Vouchers) so agents can pay many small calls off-chain from user-funded covenant UTXOs
 - **Related:** `docs/GATEKEEPER_V2_ROADMAP_SPEC.md`, `docs/COVENANTS_V2.md`
 
 ---

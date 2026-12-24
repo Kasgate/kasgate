@@ -1406,11 +1406,11 @@ Additive, strictly non-custodial contract wiring GateKeeper routing (`POST /v1/g
 * **Cumulative state:** Each streaming call increments `sequence` strictly by `+1` and `cumulative_settled_sompi` by `+price_sompi`, bound to the delivered response's `response_sha256` and verified via BIP-340 Schnorr over `tagged_hash("KasGate-Streaming-State-v1", network_byte || covenant_id || u64le(sequence) || u64le(cumulative_settled_sompi) || response_sha256)`. Replayed or out-of-order sequences are rejected.
 * **Per-vault serialization:** GateKeeper serializes all transitions per vault with `asyncio.Lock`; `@kasgate/mcp-server` uses an atomic lockfile mutex (`O_CREAT | O_EXCL | O_NOFOLLOW`) preventing double-counting and close-vs-refund races.
 * **Close & refund paths (0.41 KAS / `41_000_000` sompi minimum close):**
-  * `POST /v1/gatekeeper/covenants/vaults` — register funded vault metadata.
-  * `GET /v1/gatekeeper/covenants/vaults/{vault_id}` — inspect vault status and remaining allowance.
-  * `POST /v1/gatekeeper/covenants/vaults/{vault_id}/coop-close` — buyer + seller cooperative close (`>= 0.41 KAS`, 1.5% / `0.2 KAS` fee floor).
-  * `POST /v1/gatekeeper/covenants/vaults/{vault_id}/batch-close` — unilateral seller close before `expiry_daa - close_buffer_daa` using buyer's highest signed batch voucher.
-  * `POST /v1/gatekeeper/covenants/vaults/{vault_id}/refund` — buyer timeout refund strictly at or after `current_daa >= expiry_daa`.
+  * `POST /v1/gatekeeper/covenants/vaults`: register funded vault metadata.
+  * `GET /v1/gatekeeper/covenants/vaults/{vault_id}`: inspect vault status and remaining allowance.
+  * `POST /v1/gatekeeper/covenants/vaults/{vault_id}/coop-close`: buyer + seller cooperative close (`>= 0.41 KAS`, 1.5% / `0.2 KAS` fee floor).
+  * `POST /v1/gatekeeper/covenants/vaults/{vault_id}/batch-close`: unilateral seller close before `expiry_daa - close_buffer_daa` using buyer's highest signed batch voucher.
+  * `POST /v1/gatekeeper/covenants/vaults/{vault_id}/refund`: buyer timeout refund strictly at or after `current_daa >= expiry_daa`.
 * **Transferable compute vouchers:** Single-spend `covenant_compute_voucher` redemptions verify both the holder's scoped agent delegation signature (`KasGate-Compute-Delegation-v1`) and the delegated agent's redemption signature (`KasGate-Compute-Voucher-v1`) within expiry and scope.
 
 ### Covenant Health Metrics & MCP Vault Tools

@@ -964,7 +964,7 @@ def create_app(
         try:
             return mgr.open_vault(body)
         except CovenantError as exc:
-            status = 409 if exc.code == "vault_exists" else 422
+            status = 409 if exc.code in {"vault_exists", "duplicate_covenant_id", "duplicate_vault_utxo"} else 422
             raise ApiError(status, exc.code, exc.message) from exc
 
     @paid.get("/covenants/vaults/{vault_id}", responses=error_responses)

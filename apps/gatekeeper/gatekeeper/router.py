@@ -561,10 +561,12 @@ class SmartRouter:
             if response.compute_voucher is None:
                 self._guard.release(reservation_id)
                 raise RouteError("missing_compute_voucher", "transport did not return a signed compute voucher")
-            expected_scope = (
-                response.compute_scope_sha256
-                or hashlib.sha256(f"{candidate.provider_url}/{request.path}".encode()).hexdigest()
-            )
+            # The expected scope is derived strictly from the routed request; a transport-supplied
+            # scope is never trusted (and, when present, must agree with the request-derived scope).
+            expected_scope = hashlib.sha256(f"{candidate.provider_url}/{request.path}".encode()).hexdigest()
+            if response.compute_scope_sha256 is not None and response.compute_scope_sha256 != expected_scope:
+                self._guard.release(reservation_id)
+                raise RouteError("scope_mismatch", "transport compute voucher scope does not match the request")
             try:
                 await self._covenant_manager.redeem_compute_voucher(
                     response.compute_voucher,

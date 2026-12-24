@@ -411,6 +411,8 @@ export class CovenantVaultStore {
       (typeof fs.constants.O_NOFOLLOW === "number" ? fs.constants.O_NOFOLLOW : 0);
 
     try {
+      this.assertNotSymlink(this.filePath, "vault store");
+      this.assertNotSymlink(this.#lockPath, "vault lock");
       while (lockFd === undefined) {
         try {
           lockFd = fs.openSync(this.#lockPath, lockFlags, 0o600);
@@ -448,11 +450,31 @@ export class CovenantVaultStore {
     }
   }
 
-  private loadUnlocked(): VaultStoreFile {
-    if (!fs.existsSync(this.filePath)) {
-      return { version: 1, vaults: {} };
+  /** Reject a symbolic link (including a dangling one) at filePath using lstat, which never follows links. */
+  private assertNotSymlink(filePath: string, label: string): void {
+    let st: fs.Stats;
+    try {
+      st = fs.lstatSync(filePath);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return;
+      throw err;
     }
-    const raw = readSecureFile(this.filePath);
+    if (st.isSymbolicLink()) {
+      throw new CovenantVaultError("symlink_rejected", `Refusing to use symlinked ${label}: ${filePath}`);
+    }
+  }
+
+  private loadUnlocked(): VaultStoreFile {
+    this.assertNotSymlink(this.filePath, "vault store");
+    let raw: string;
+    try {
+      raw = readSecureFile(this.filePath);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException | undefined)?.code === "ENOENT") {
+        return { version: 1, vaults: {} };
+      }
+      throw err;
+    }
     const parsed = JSON.parse(raw) as Partial<VaultStoreFile>;
     if (parsed.version !== 1 || typeof parsed.vaults !== "object" || parsed.vaults === null) {
       throw new CovenantVaultError("corrupt_vault_store", "Covenant vault store file is invalid");
@@ -479,6 +501,7 @@ export class CovenantVaultStore {
     maxMinerFeeSompi?: bigint;
     sessionCapSompi?: bigint | null;
     maxDailyCapSompi: bigint;
+    existingDailySpendSompi?: bigint | (() => bigint);
   }): Promise<VaultPublicStatus> {
     requireCovenantNetwork(params.network);
     if (!VAULT_ID_RE.test(params.vaultId)) {
@@ -525,6 +548,44 @@ export class CovenantVaultStore {
       const store = this.loadUnlocked();
       if (store.vaults[params.vaultId]) {
         throw new CovenantVaultError("vault_exists", `Vault "${params.vaultId}" already exists`);
+      }
+      // Uniqueness across every stored vault (open or finalized): no second vaultId may alias the same
+      // covenantId or the same funding outpoint (utxoTxid, utxoVout), which would restart sequence at 0.
+      const normCov = params.covenantId.toLowerCase();
+      const normTxid = params.utxoTxid.toLowerCase();
+      let openRemainingForScope = 0n;
+      for (const existing of Object.values(store.vaults)) {
+        if (existing.covenantId.toLowerCase() === normCov) {
+          throw new CovenantVaultError(
+            "duplicate_covenant_id",
+            `covenantId is already registered to vault "${existing.vaultId}"`,
+          );
+        }
+        if (existing.utxoTxid.toLowerCase() === normTxid && existing.utxoVout === params.utxoVout) {
+          throw new CovenantVaultError(
+            "duplicate_vault_utxo",
+            `Vault UTXO outpoint is already registered to vault "${existing.vaultId}"`,
+          );
+        }
+        if (existing.status === "open" && existing.ownerScope === params.ownerScope) {
+          const cap = BigInt(existing.capacitySompi);
+          const settled = BigInt(existing.cumulativeSettledSompi);
+          openRemainingForScope += cap > settled ? cap - settled : 0n;
+        }
+      }
+      // Daily cap: existing rolling 24h ledger spend + remaining capacity of this scope's open vaults +
+      // the new vault capacity must stay within the active daily cap.
+      const spendSource = params.existingDailySpendSompi;
+      const existingSpend = typeof spendSource === "function" ? spendSource() : (spendSource ?? 0n);
+      if (typeof existingSpend !== "bigint" || existingSpend < 0n) {
+        throw new CovenantVaultError("invalid_amount", "existingDailySpendSompi must be a non-negative bigint");
+      }
+      const projected = existingSpend + openRemainingForScope + capacity;
+      if (projected > params.maxDailyCapSompi) {
+        throw new CovenantVaultError(
+          "over_daily_cap",
+          `24h spend (${existingSpend}) + open vaults remaining (${openRemainingForScope}) + new capacity (${capacity}) = ${projected} sompi exceeds daily cap (${params.maxDailyCapSompi} sompi)`,
+        );
       }
       const now = new Date().toISOString();
       const record: StoredVaultRecord = {

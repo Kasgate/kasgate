@@ -710,3 +710,203 @@ def test_open_vault_validation_rejects_bad_inputs() -> None:
         make_open_req(vault_id="v-zero", covenant_id=ZERO_COVENANT_ID)
 
     assert COVENANT_NETWORK == "kaspa:testnet-10"
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Round 2 regressions
+# --------------------------------------------------------------------------------------------------------------------
+
+UTXO_TXID_2 = "ee" * 32
+
+
+@pytest.mark.asyncio
+async def test_r2_high1_duplicate_covenant_id_or_utxo_alias_rejected() -> None:
+    """A second vault_id aliasing the same covenant_id or funding outpoint is refused (no seq reset replay)."""
+    probe = StubUtxoProbe(utxo_sompi=200_000_000, current_daa=100_000)
+    manager = CovenantVaultManager(probe)
+    manager.open_vault(make_open_req(vault_id="alias-a", capacity_sompi=200_000_000))
+    body = b'{"alias":1}'
+    sha = hashlib.sha256(body).hexdigest()
+    seq1 = sign_streaming_voucher(
+        covenant_id=COV_ID_1, sequence=1, cumulative_settled_sompi=10_000_000, response_body=body
+    )
+    await manager.accept_streaming_voucher(
+        "alias-a", seq1, price_sompi=10_000_000, expected_response_sha256=sha, per_call_cap_sompi=50_000_000
+    )
+
+    # Same covenant_id, same outpoint, new vault_id
+    with pytest.raises(CovenantStateError) as e1:
+        manager.open_vault(make_open_req(vault_id="alias-b", capacity_sompi=200_000_000))
+    assert e1.value.code == "duplicate_covenant_id"
+
+    # Same covenant_id, different outpoint
+    with pytest.raises(CovenantStateError) as e2:
+        manager.open_vault(
+            VaultOpenRequest(**{**make_open_req(vault_id="alias-c").model_dump(), "utxo_txid": UTXO_TXID_2})
+        )
+    assert e2.value.code == "duplicate_covenant_id"
+
+    # Different covenant_id, same outpoint (utxo_txid, utxo_vout)
+    with pytest.raises(CovenantStateError) as e3:
+        manager.open_vault(make_open_req(vault_id="alias-d", covenant_id=COV_ID_2))
+    assert e3.value.code == "duplicate_vault_utxo"
+
+    # Same txid but different vout and different covenant_id is a distinct outpoint: allowed
+    ok = manager.open_vault(
+        VaultOpenRequest(**{**make_open_req(vault_id="alias-e", covenant_id=COV_ID_2).model_dump(), "utxo_vout": 1})
+    )
+    assert ok.sequence == 0
+
+    # The alias never exists, so the seq=1 voucher cannot be replayed through it
+    with pytest.raises(CovenantStateError) as e4:
+        manager.get_vault("alias-b")
+    assert e4.value.code == "vault_not_found"
+    with pytest.raises(CovenantStateError) as e5:
+        await manager.accept_streaming_voucher(
+            "alias-a", seq1, price_sompi=10_000_000, expected_response_sha256=sha, per_call_cap_sompi=50_000_000
+        )
+    assert e5.value.code == "replayed_state"
+
+    # Finalized vaults keep their claim: closing alias-a does not free its covenant_id / outpoint
+    digest = coop_close_digest(COV_ID_1, 1, 41_000_000)
+    await manager.coop_close(
+        "alias-a",
+        CoopCloseRequest(
+            final_sequence=1,
+            settled_sompi=41_000_000,
+            buyer_sig=sign_schnorr(digest, BUYER_SECRET).hex(),
+            seller_sig=sign_schnorr(digest, SELLER_SECRET).hex(),
+        ),
+    )
+    with pytest.raises(CovenantStateError) as e6:
+        manager.open_vault(make_open_req(vault_id="alias-f"))
+    assert e6.value.code == "duplicate_covenant_id"
+    assert manager.metrics().open_vaults == 1
+
+
+def _coop_req(final_sequence: int = 0, settled: int = 50_000_000) -> CoopCloseRequest:
+    digest = coop_close_digest(COV_ID_1, final_sequence, settled)
+    return CoopCloseRequest(
+        final_sequence=final_sequence,
+        settled_sompi=settled,
+        buyer_sig=sign_schnorr(digest, BUYER_SECRET).hex(),
+        seller_sig=sign_schnorr(digest, SELLER_SECRET).hex(),
+    )
+
+
+@pytest.mark.asyncio
+async def test_r2_medium1_coop_close_probes_l1_fail_closed() -> None:
+    """coop_close rejects a spent UTXO, a mismatched on-chain covenant_id, and RPC errors; vault stays open."""
+    probe = StubUtxoProbe(utxo_sompi=100_000_000, current_daa=100_000)
+    mgr = CovenantVaultManager(probe)
+    mgr.open_vault(make_open_req(vault_id="coop-probe", capacity_sompi=100_000_000))
+
+    probe.unspent = False
+    with pytest.raises(CovenantStateError) as e1:
+        await mgr.coop_close("coop-probe", _coop_req())
+    assert e1.value.code == "vault_utxo_spent"
+
+    probe.unspent = True
+    probe.covenant_id = COV_ID_2
+    with pytest.raises(CovenantStateError) as e2:
+        await mgr.coop_close("coop-probe", _coop_req())
+    assert e2.value.code == "covenant_id_mismatch"
+
+    probe.covenant_id = COV_ID_1
+    probe.fail_with = RuntimeError("kaspad timeout")
+    with pytest.raises(CovenantPreflightError) as e3:
+        await mgr.coop_close("coop-probe", _coop_req())
+    assert e3.value.code == "rpc_unavailable"
+    probe.fail_with = None
+
+    assert mgr.get_vault("coop-probe").status == "open"
+    assert mgr.metrics().cooperative_closes == 0
+    res = await mgr.coop_close("coop-probe", _coop_req())
+    assert res.status == "closed_coop"
+
+
+def _compute_proof(scope_sha: str, body: bytes) -> ComputeVoucherProof:
+    resp_sha = hashlib.sha256(body).hexdigest()
+    del_digest = compute_delegation_digest(COV_ID_2, AGENT_PUBKEY, 25_000_000, 200_000, scope_sha)
+    delegation = ComputeVoucherDelegation(
+        covenant_id=COV_ID_2,
+        utxo_txid=UTXO_TXID,
+        utxo_vout=1,
+        holder_pubkey=BUYER_PUBKEY,
+        agent_pubkey=AGENT_PUBKEY,
+        max_amount_sompi=25_000_000,
+        expiry_daa=200_000,
+        scope_sha256=scope_sha,
+        holder_sig=sign_schnorr(del_digest, BUYER_SECRET).hex(),
+    )
+    red_digest = compute_voucher_digest(COV_ID_2, AGENT_PUBKEY, SELLER_PUBKEY, 10_000_000, 200_000, resp_sha)
+    return ComputeVoucherProof(
+        delegation=delegation,
+        seller_pubkey=SELLER_PUBKEY,
+        amount_sompi=10_000_000,
+        response_sha256=resp_sha,
+        agent_sig=sign_schnorr(red_digest, AGENT_SECRET).hex(),
+    )
+
+
+@dataclass
+class ComputeVoucherTransport:
+    body: bytes
+    proof: ComputeVoucherProof
+    reported_scope: str | None
+
+    async def send(
+        self, candidate: Candidate, mode: PaymentMode, amount_sompi: int, request: RouteRequest
+    ) -> TransportResponse:
+        return TransportResponse(
+            status_code=200,
+            body=self.body,
+            content_type="application/json",
+            compute_voucher=self.proof,
+            compute_scope_sha256=self.reported_scope,
+        )
+
+
+@pytest.mark.asyncio
+async def test_r2_nit1_compute_scope_derived_from_request_not_transport() -> None:
+    provider = "https://relay-scope.example.test"
+    path = "v1/infer"
+    request_scope = hashlib.sha256(f"{provider}/{path}".encode()).hexdigest()
+    other_scope = hashlib.sha256(b"https://attacker.example.test/v1/infer").hexdigest()
+    body = b'{"tokens":8}'
+    cand = Candidate(
+        provider_url=provider,
+        kind="kasrelay_node",
+        healthy=True,
+        price_sompi=10_000_000,
+        latency_ms=5.0,
+        covenant_compute_voucher_available=True,
+        on_chain_available=False,
+    )
+
+    # Transport claims the voucher's own (different) scope: router must still check the request-derived scope
+    probe = StubUtxoProbe(utxo_sompi=50_000_000, current_daa=100_000, covenant_id=COV_ID_2)
+    mgr = CovenantVaultManager(probe)
+    guard = MemorySpendGuard()
+    router = SmartRouter(
+        guard,
+        ComputeVoucherTransport(body=body, proof=_compute_proof(other_scope, body), reported_scope=other_scope),
+        max_spend_per_call_sompi=50_000_000,
+        covenant_manager=mgr,
+    )
+    with pytest.raises(RouteError) as e1:
+        await router.route(RouteRequest(path=path), [cand])
+    assert e1.value.code == "scope_mismatch"
+    assert guard.reserved == {}
+
+    # Voucher bound to the request scope succeeds even if the transport reports nothing
+    mgr2 = CovenantVaultManager(StubUtxoProbe(utxo_sompi=50_000_000, current_daa=100_000, covenant_id=COV_ID_2))
+    router2 = SmartRouter(
+        MemorySpendGuard(),
+        ComputeVoucherTransport(body=body, proof=_compute_proof(request_scope, body), reported_scope=None),
+        max_spend_per_call_sompi=50_000_000,
+        covenant_manager=mgr2,
+    )
+    res = await router2.route(RouteRequest(path=path), [cand])
+    assert res.payment_mode == "covenant_compute_voucher"
+    assert res.covenant_vault_id == COV_ID_2

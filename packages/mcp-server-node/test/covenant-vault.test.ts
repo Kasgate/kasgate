@@ -354,3 +354,130 @@ describe("Wave 5.2 MCP Covenant Vault Tools & Guardrails", () => {
     expect(SUB_B_PRIV.length).toBe(64);
   });
 });
+
+describe("Round 2 regressions", () => {
+  const baseOpen = (vaultId: string, covenantId = COV_ID, utxoVout = 0, utxoTxid = UTXO_TXID) => ({
+    vaultId,
+    covenantId,
+    utxoTxid,
+    utxoVout,
+    sellerPubkey: KaspaAgentKey.fromHex(SELLER_PRIV, "testnet-10").publicKeyHex,
+    capacitySompi: "100000000",
+    expiryDaa: "964000",
+  });
+
+  it("HIGH-1: rejects a second vaultId aliasing the same covenantId or funding outpoint", async () => {
+    const dir = makeTmpDir();
+    const { client } = makeOwnerClient(dir);
+    await client.vaultOpen(baseOpen("dup-a"));
+
+    await expect(client.vaultOpen(baseOpen("dup-b"))).rejects.toThrow(/duplicate_covenant_id/);
+    await expect(client.vaultOpen(baseOpen("dup-c", COV_ID, 3, "ee".repeat(32)))).rejects.toThrow(
+      /duplicate_covenant_id/,
+    );
+    await expect(client.vaultOpen(baseOpen("dup-d", "bb".repeat(32), 0))).rejects.toThrow(/duplicate_vault_utxo/);
+
+    // Distinct covenantId and distinct outpoint is fine
+    const ok = await client.vaultOpen(baseOpen("dup-e", "bb".repeat(32), 1));
+    expect(ok.sequence).toBe(0);
+    await expect(client.vaultCheck("dup-b")).rejects.toThrow(/vault_not_found/);
+
+    // Finalized vaults keep their claim
+    await client.vaultClose({ vaultId: "dup-a", closePath: "coop_close", settledSompi: "50000000" });
+    await expect(client.vaultOpen(baseOpen("dup-f"))).rejects.toThrow(/duplicate_covenant_id/);
+  });
+
+  it("MEDIUM-2: daily cap covers existing 24h ledger spend plus open vaults remaining capacity", async () => {
+    // (a) existing 24h spend + new vault > daily cap (25 KAS) is rejected
+    const dirA = makeTmpDir();
+    const a = makeOwnerClient(dirA);
+    a.ledger.recordSpend({ slug: "kas-price", amountSompi: 2_000_000_000n, rail: "x402", reference: null });
+    await expect(a.client.vaultOpen({ ...baseOpen("cap-a"), capacitySompi: "1000000000" })).rejects.toThrow(
+      /over_daily_cap/,
+    );
+    const fits = await a.client.vaultOpen({ ...baseOpen("cap-a"), capacitySompi: "500000000" });
+    expect(fits.capacitySompi).toBe("500000000");
+
+    // (b) multiple open vaults summing past the daily cap are rejected
+    const dirB = makeTmpDir();
+    const b = makeOwnerClient(dirB);
+    await b.client.vaultOpen({ ...baseOpen("multi-1"), capacitySompi: "1000000000" });
+    await b.client.vaultOpen({ ...baseOpen("multi-2", "bb".repeat(32), 1), capacitySompi: "1000000000" });
+    await expect(
+      b.client.vaultOpen({ ...baseOpen("multi-3", "dd".repeat(32), 2), capacitySompi: "600000000" }),
+    ).rejects.toThrow(/over_daily_cap/);
+    const third = await b.client.vaultOpen({ ...baseOpen("multi-3", "dd".repeat(32), 2), capacitySompi: "500000000" });
+    expect(third.vaultId).toBe("multi-3");
+
+    // Concurrent opens cannot both slip past the cap
+    const dirC = makeTmpDir();
+    const c = makeOwnerClient(dirC);
+    const settled = await Promise.allSettled([
+      c.client.vaultOpen({ ...baseOpen("race-1"), capacitySompi: "1500000000" }),
+      c.client.vaultOpen({ ...baseOpen("race-2", "bb".repeat(32), 1), capacitySompi: "1500000000" }),
+    ]);
+    expect(settled.filter((s) => s.status === "fulfilled")).toHaveLength(1);
+  });
+
+  it("MEDIUM-3: dangling symlinks at the vault store or lock path are rejected", async () => {
+    const dir = makeTmpDir();
+    const sellerPubkey = KaspaAgentKey.fromHex(SELLER_PRIV, "testnet-10").publicKeyHex;
+    const openArgs = {
+      vaultId: "sym-vault",
+      ownerScope: "treasury",
+      covenantId: COV_ID,
+      network: "testnet-10" as const,
+      utxoTxid: UTXO_TXID,
+      utxoVout: 0,
+      buyerPubkey: KaspaAgentKey.fromHex(OWNER_PRIV, "testnet-10").publicKeyHex,
+      sellerPubkey,
+      capacitySompi: 100_000_000n,
+      expiryDaa: 964_000n,
+      maxDailyCapSompi: 2_500_000_000n,
+    };
+
+    const danglingStore = path.join(dir, "dangling-vaults.json");
+    fs.symlinkSync(path.join(dir, "missing-target.json"), danglingStore);
+    const store = new CovenantVaultStore(danglingStore);
+    await expect(store.checkVault("x", "treasury")).rejects.toThrow(/symlink/);
+    await expect(store.openVault(openArgs)).rejects.toThrow(/symlink/);
+    expect(fs.lstatSync(danglingStore).isSymbolicLink()).toBe(true);
+    expect(fs.existsSync(path.join(dir, "missing-target.json"))).toBe(false);
+
+    const realStore = path.join(dir, "real-vaults.json");
+    fs.symlinkSync(path.join(dir, "missing-lock-target"), `${realStore}.lock`);
+    const locked = new CovenantVaultStore(realStore);
+    await expect(locked.checkVault("x", "treasury")).rejects.toThrow(/symlink/);
+
+    // A missing (non-symlink) store still loads as empty
+    const fresh = new CovenantVaultStore(path.join(dir, "fresh-vaults.json"));
+    await expect(fresh.checkVault("x", "treasury")).rejects.toThrow(/vault_not_found/);
+  });
+
+  it("LOW-1: vault_open rejects non-number or invalid utxoVout without coercion", async () => {
+    const dir = makeTmpDir();
+    const { client } = makeOwnerClient(dir);
+    const server = new McpStdioServer(client);
+    const bad: unknown[] = [false, true, "", "0", null, -1, 1.5];
+    let id = 10;
+    for (const utxoVout of bad) {
+      const resp = await server.handleRequest({
+        jsonrpc: "2.0",
+        id: id++,
+        method: "tools/call",
+        params: { name: "vault_open", arguments: { ...baseOpen("low1"), utxoVout } },
+      });
+      const result = resp?.result as { isError?: boolean; content: Array<{ text: string }> };
+      expect(result.isError).toBe(true);
+      expect(result.content[0]!.text).toMatch(/utxoVout/);
+    }
+    await expect(client.vaultCheck("low1")).rejects.toThrow(/vault_not_found/);
+    const good = await server.handleRequest({
+      jsonrpc: "2.0",
+      id: 99,
+      method: "tools/call",
+      params: { name: "vault_open", arguments: { ...baseOpen("low1"), utxoVout: 0 } },
+    });
+    expect((good?.result as { isError?: boolean }).isError).toBeUndefined();
+  });
+});

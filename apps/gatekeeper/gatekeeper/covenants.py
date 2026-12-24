@@ -804,7 +804,7 @@ class _MutableMetrics:
 
 
 # --------------------------------------------------------------------------------------------------------------------
-# CovenantVaultManager — non-custodial, fail-closed, per-vault asyncio.Lock serialized
+# CovenantVaultManager: non-custodial, fail-closed, per-vault asyncio.Lock serialized
 # --------------------------------------------------------------------------------------------------------------------
 
 
@@ -841,6 +841,22 @@ class CovenantVaultManager:
             raise CovenantError("wrong_network", f"only {COVENANT_NETWORK} is supported for covenants")
         if req.vault_id in self._vaults:
             raise CovenantStateError("vault_exists", f"vault {req.vault_id!r} is already registered")
+        # Uniqueness across all vaults (open or finalized): a second vault_id may never alias the same
+        # covenant_id or the same funding outpoint (utxo_txid, utxo_vout). Otherwise it would start at
+        # sequence 0 and could replay an already-accepted signed voucher against the same L1 UTXO.
+        norm_cov = req.covenant_id.lower()
+        norm_outpoint = (req.utxo_txid.lower(), req.utxo_vout)
+        for existing in self._vaults.values():
+            if existing.covenant_id.lower() == norm_cov:
+                raise CovenantStateError(
+                    "duplicate_covenant_id",
+                    f"covenant_id is already registered to vault {existing.vault_id!r}",
+                )
+            if (existing.utxo_txid.lower(), existing.utxo_vout) == norm_outpoint:
+                raise CovenantStateError(
+                    "duplicate_vault_utxo",
+                    f"vault UTXO outpoint is already registered to vault {existing.vault_id!r}",
+                )
         if req.buyer_pubkey == req.seller_pubkey:
             raise CovenantError("same_party", "buyer_pubkey and seller_pubkey must differ")
         if req.capacity_sompi < MIN_VAULT_CLOSE_SOMPI:
@@ -1131,6 +1147,11 @@ class CovenantVaultManager:
             vault = self.get_vault(vault_id)
             if vault.status != "open":
                 raise CovenantStateError("vault_not_open", f"vault {vault_id!r} is already {vault.status}")
+            utxo = await self._probe_utxo_fail_closed(vault.utxo_txid, vault.utxo_vout, vault.covenant_id)
+            if not utxo.unspent:
+                raise CovenantStateError("vault_utxo_spent", f"vault {vault_id!r} L1 UTXO is already spent")
+            if utxo.covenant_id.lower() != vault.covenant_id.lower():
+                raise CovenantStateError("covenant_id_mismatch", "on-chain UTXO covenant_id does not match vault")
             if req.final_sequence < vault.sequence:
                 raise CovenantStateError(
                     "stale_sequence",

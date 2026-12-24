@@ -202,6 +202,14 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
   },
 ];
 
+/** vault_open utxoVout must be a JSON number that is a non-negative safe integer (no coercion of booleans/strings/null). */
+export function requireUtxoVout(value: unknown): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+    throw new Error("Invalid utxoVout: expected a non-negative integer JSON number");
+  }
+  return value;
+}
+
 export class McpStdioServer {
   readonly #client: KasGateAgentClient;
   readonly #secrets: readonly string[];
@@ -357,7 +365,7 @@ export class McpStdioServer {
             vaultId: String(args.vaultId ?? ""),
             covenantId: String(args.covenantId ?? ""),
             utxoTxid: String(args.utxoTxid ?? ""),
-            utxoVout: typeof args.utxoVout === "number" ? args.utxoVout : Number(args.utxoVout),
+            utxoVout: requireUtxoVout(args.utxoVout),
             sellerPubkey: String(args.sellerPubkey ?? ""),
             capacitySompi: args.capacitySompi as string | number | bigint,
             expiryDaa: args.expiryDaa as string | number | bigint,

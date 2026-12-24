@@ -1406,6 +1406,11 @@ export class KasGateAgentClient {
       ...(closeBufferDaa !== undefined ? { closeBufferDaa } : {}),
       sessionCapSompi,
       maxDailyCapSompi: this.policy.dailyCapSompi,
+      // Read inside the vault store lock so concurrent opens cannot both pass on a stale spend figure.
+      existingDailySpendSompi: () =>
+        this.agentKey !== null
+          ? this.ledger.getUsage24h({ agentKeyId: this.agentKey.agentKeyId }).usedSompi
+          : this.ledger.getUsage24h().usedSompi,
     });
   }
 
