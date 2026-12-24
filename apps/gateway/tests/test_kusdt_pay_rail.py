@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 from dataclasses import dataclass
 from decimal import Decimal
@@ -10,6 +11,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+from app import pay_checkout as pay_checkout_module
 from app.config import Settings
 from app.ledger import (
     ASSET_KAS,
@@ -23,9 +25,12 @@ from app.ledger import (
 )
 from app.pay_addresses import SettlementAddressError, validate_settlement_address
 from app.pay_checkout import (
+    PaySession,
     get_kusdt_verifier,
     get_pay_network,
     get_payout_routers,
+    kusdt_output_lock_key,
+    session_key,
     txid_lock_key,
     usd_to_kusdt_units,
 )
@@ -36,6 +41,7 @@ from app.pay_router import (
     UnsupportedRailError,
     default_routers,
 )
+from app.proxy import lock_key as shared_tx_lock_key
 from app.receipts import (
     KusdtSettlementBlock,
     ReceiptVerificationError,
@@ -452,3 +458,149 @@ def test_kusdt_settlement_block_rejects_mainnet_covenant() -> None:
                 "network": "kaspa:testnet-10",
             }
         )
+
+
+# ---------------------------------------------------------------- Round 2: payment age + lock release on errors
+
+
+async def _assert_kusdt_locks_free(pay: PayHarness, txid: str, output_index: int = 0) -> None:
+    assert await pay.redis.get(txid_lock_key(txid)) is None
+    assert await pay.redis.get(shared_tx_lock_key(txid)) is None
+    assert await pay.redis.get(kusdt_output_lock_key(txid, output_index)) is None
+
+
+async def _create_kusdt_session(pay: PayHarness) -> str:
+    resp = await pay.client.post(
+        "/v1/pay/sessions",
+        json=session_body(
+            amount_usd="1.00",
+            settlement_asset="KUSDT",
+            settlement_chain="kaspa",
+            settlement_address=MERCHANT_ADDRESS,
+            demo=False,
+        ),
+    )
+    assert resp.status_code == 201, resp.text
+    session_id: str = resp.json()["session_id"]
+    return session_id
+
+
+async def _set_session_created_at_daa(pay: PayHarness, session_id: str, value: int | None) -> None:
+    key = session_key(session_id)
+    stored = PaySession.model_validate_json(await pay.redis.get(key)).model_copy(update={"created_at_daa": value})
+    await pay.redis.set(key, stored.model_dump_json(), ex=900)
+
+
+def _use_fake(pay: PayHarness, fake: FakeKusdtVerifier) -> None:
+    pay.app.dependency_overrides[get_kusdt_verifier] = lambda: fake
+    pay.app.dependency_overrides[get_payout_routers] = default_routers
+
+
+async def test_kusdt_historical_tx_predating_session_rejected_and_locks_released(pay: PayHarness) -> None:
+    sid = await _create_kusdt_session(pay)
+    await _set_session_created_at_daa(pay, sid, 500_000)
+    txid = _tx("kusdt-historical-tx")
+    proof = dataclasses.replace(_ok_proof(txid, MERCHANT_ADDRESS, 1_000_000), accepting_block_daa_score=100_000)
+    _use_fake(pay, FakeKusdtVerifier(proof_by_txid={txid: proof}, calls=[]))
+
+    resp = await pay.client.post(f"/v1/pay/sessions/{sid}/confirm", json={"txid": txid})
+    assert (resp.status_code, resp.json()["error"]) == (402, "l1_tx_predates_session")
+    await _assert_kusdt_locks_free(pay, txid)
+    assert (await pay.client.get(f"/v1/pay/sessions/{sid}")).json()["status"] != "settled"
+
+    # The rejected txid is not burned: a fresh payment accepted at the session DAA settles it.
+    fresh = _tx("kusdt-fresh-after-historical")
+    fake = FakeKusdtVerifier(
+        proof_by_txid={
+            fresh: dataclasses.replace(_ok_proof(fresh, MERCHANT_ADDRESS, 1_000_000), accepting_block_daa_score=500_000)
+        },
+        calls=[],
+    )
+    _use_fake(pay, fake)
+    ok = await pay.client.post(f"/v1/pay/sessions/{sid}/confirm", json={"txid": fresh})
+    assert ok.status_code == 200 and ok.json()["status"] == "settled"
+
+
+async def test_kusdt_confirm_without_session_daa_fails_closed(pay: PayHarness) -> None:
+    sid = await _create_kusdt_session(pay)
+    await _set_session_created_at_daa(pay, sid, None)
+    txid = _tx("kusdt-no-session-daa")
+    fake = FakeKusdtVerifier(proof_by_txid={txid: _ok_proof(txid, MERCHANT_ADDRESS, 1_000_000)}, calls=[])
+    _use_fake(pay, fake)
+
+    resp = await pay.client.post(f"/v1/pay/sessions/{sid}/confirm", json={"txid": txid})
+    assert (resp.status_code, resp.json()["error"]) == (503, "rpc_unavailable")
+    assert fake.calls == []
+    await _assert_kusdt_locks_free(pay, txid)
+
+
+async def test_kusdt_proof_without_accepting_daa_fails_closed(pay: PayHarness) -> None:
+    sid = await _create_kusdt_session(pay)
+    txid = _tx("kusdt-no-proof-daa")
+    proof = dataclasses.replace(_ok_proof(txid, MERCHANT_ADDRESS, 1_000_000), accepting_block_daa_score=None)
+    _use_fake(pay, FakeKusdtVerifier(proof_by_txid={txid: proof}, calls=[]))
+
+    resp = await pay.client.post(f"/v1/pay/sessions/{sid}/confirm", json={"txid": txid})
+    assert (resp.status_code, resp.json()["error"]) == (402, "l1_daa_score_missing")
+    await _assert_kusdt_locks_free(pay, txid)
+
+
+async def test_kusdt_payment_accepted_at_session_daa_boundary_settles(pay: PayHarness) -> None:
+    sid = await _create_kusdt_session(pay)
+    stored = PaySession.model_validate_json(await pay.redis.get(session_key(sid)))
+    assert stored.created_at_daa is not None
+    txid = _tx("kusdt-boundary-daa")
+    proof = dataclasses.replace(
+        _ok_proof(txid, MERCHANT_ADDRESS, 1_000_000), accepting_block_daa_score=stored.created_at_daa
+    )
+    _use_fake(pay, FakeKusdtVerifier(proof_by_txid={txid: proof}, calls=[]))
+
+    resp = await pay.client.post(f"/v1/pay/sessions/{sid}/confirm", json={"txid": txid})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["status"] == "settled"
+    assert await pay.redis.get(txid_lock_key(txid)) is not None
+
+
+@dataclass
+class RaisingKusdtVerifier(FakeKusdtVerifier):
+    error: BaseException | None = None
+
+    async def verify(self, **kwargs: Any) -> KusdtTransferProof:
+        if self.error is not None:
+            raise self.error
+        return await super().verify(**kwargs)
+
+
+async def test_kusdt_unexpected_verifier_exception_releases_txid_lock(pay: PayHarness) -> None:
+    sid = await _create_kusdt_session(pay)
+    txid = _tx("kusdt-verifier-runtime-error")
+    fake = RaisingKusdtVerifier(proof_by_txid={}, calls=[], error=RuntimeError("unexpected verifier crash"))
+    _use_fake(pay, fake)
+
+    with pytest.raises(RuntimeError, match="unexpected verifier crash"):
+        await pay.client.post(f"/v1/pay/sessions/{sid}/confirm", json={"txid": txid})
+    await _assert_kusdt_locks_free(pay, txid)
+
+    # The txid was not burned by the crash: once the verifier recovers, the same txid settles.
+    fake.error = None
+    fake.proof_by_txid[txid] = _ok_proof(txid, MERCHANT_ADDRESS, 1_000_000)
+    ok = await pay.client.post(f"/v1/pay/sessions/{sid}/confirm", json={"txid": txid})
+    assert ok.status_code == 200 and ok.json()["status"] == "settled"
+
+
+async def test_kusdt_unexpected_output_claim_exception_releases_both_locks(
+    pay: PayHarness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sid = await _create_kusdt_session(pay)
+    txid = _tx("kusdt-output-claim-crash")
+    _use_fake(pay, FakeKusdtVerifier(proof_by_txid={txid: _ok_proof(txid, MERCHANT_ADDRESS, 1_000_000)}, calls=[]))
+    real_claim = pay_checkout_module._claim_kusdt_output
+
+    async def crashing_claim(redis: Any, txid_: str, output_index: int, session_id: str) -> None:
+        await real_claim(redis, txid_, output_index, session_id)
+        raise RuntimeError("crash after output claim")
+
+    monkeypatch.setattr(pay_checkout_module, "_claim_kusdt_output", crashing_claim)
+    with pytest.raises(RuntimeError, match="crash after output claim"):
+        await pay.client.post(f"/v1/pay/sessions/{sid}/confirm", json={"txid": txid})
+    await _assert_kusdt_locks_free(pay, txid)

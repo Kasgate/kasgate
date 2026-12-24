@@ -551,6 +551,9 @@ def parse_delivery_receipt(value: Any) -> DeliveryReceipt | ChannelDeliveryRecei
             raise ReceiptInvalid("receipt cannot be decoded")
         if not isinstance(payload, dict):
             raise ReceiptInvalid("receipt cannot be decoded")
+        # An explicit "kusdt_settlement": null is rejected (the block is omitted when absent, never null).
+        if "kusdt_settlement" in payload and payload["kusdt_settlement"] is None:
+            raise ReceiptInvalid("kusdt_settlement must be a JSON object, not null")
         if "payment_kind" in payload:
             if payload["payment_kind"] != PAYMENT_KIND_CHANNEL:
                 raise ReceiptInvalid("payment_kind must be 'channel' when present")

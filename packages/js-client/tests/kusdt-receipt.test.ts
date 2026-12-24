@@ -107,3 +107,11 @@ describe("kusdt_settlement v2 receipt verification", () => {
     ).toThrow(ReceiptInvalid);
   });
 });
+
+describe("kusdt_settlement explicit null", () => {
+  it("rejects an explicit kusdt_settlement: null", () => {
+    const { receipt, body } = signKusdtV2Receipt();
+    const withNull = { ...receipt, kusdt_settlement: null };
+    expect(() => verifyReceipt(withNull, body, PUBKEY_HEX, { network: "kaspa:testnet-10" })).toThrow(ReceiptInvalid);
+  });
+});

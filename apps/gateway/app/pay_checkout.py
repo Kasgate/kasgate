@@ -2440,24 +2440,51 @@ async def _confirm_locked(
                     raise PayApiError(422, "unsupported_rail", "session is missing valid Testnet 10 kUSDT instructions")
                 if kusdt_verifier is None:
                     raise PayApiError(422, "unsupported_rail", "kusdt:kaspa verifier is unavailable on this network")
+                if session.created_at_daa is None:
+                    raise PayApiError(
+                        503,
+                        "rpc_unavailable",
+                        "the session has no creation DAA score, so payment age cannot be checked",
+                    )
                 claim = _TxidClaim(txid=txid, session_id=session_id)
                 await _claim_txid(redis, claim)
                 await _check_ledger(redis, claim, maker)
-                proof = await kusdt_verifier.verify(
-                    txid=txid,
-                    merchant_address=session.settlement_address,
-                    expected_amount_units=session.amount_token_units,
-                    min_daa_depth=get_settings().kusdt_tn10_min_daa_depth,
-                    network=network,
-                    covenant_id=session.covenant_id,
-                )
-                if not proof.verified or proof.output_index is None:
-                    await _release_txid(redis, claim)
-                    raise _kusdt_verification_failure(proof)
+                claimed_output: int | None = None
                 try:
+                    proof = await kusdt_verifier.verify(
+                        txid=txid,
+                        merchant_address=session.settlement_address,
+                        expected_amount_units=session.amount_token_units,
+                        min_daa_depth=get_settings().kusdt_tn10_min_daa_depth,
+                        network=network,
+                        covenant_id=session.covenant_id,
+                    )
+                    if not proof.verified or proof.output_index is None:
+                        raise _kusdt_verification_failure(proof)
+                    # Payment age, exactly like kas:kaspa: fail closed unless the accepting block DAA score is
+                    # known and the kUSDT transaction was accepted no earlier than this session was created.
+                    block_daa = proof.accepting_block_daa_score
+                    if not isinstance(block_daa, int) or isinstance(block_daa, bool):
+                        raise PayApiError(
+                            402,
+                            "l1_daa_score_missing",
+                            "verification did not report the payment's block DAA score; age unknown",
+                        )
+                    if block_daa < session.created_at_daa:
+                        raise PayApiError(
+                            402,
+                            "l1_tx_predates_session",
+                            "this payment was accepted before the session was created",
+                        )
+                    # Recorded before the claim so an unexpected failure mid-claim still releases this session's lock.
+                    claimed_output = proof.output_index
                     await _claim_kusdt_output(redis, txid, proof.output_index, session_id)
-                except PayApiError:
+                except BaseException:
+                    # Any rejection or unexpected error: drop the txid locks (and this session's output lock, if it
+                    # took one) so a corrected retry can use the txid. Another session's output lock is never touched.
                     await _release_txid(redis, claim)
+                    if claimed_output is not None:
+                        await _delete_if_held(redis, kusdt_output_lock_key(txid, claimed_output), session_id)
                     raise
                 await _persist_txid(redis, claim)
                 await _persist_kusdt_output(redis, txid, proof.output_index, session_id)

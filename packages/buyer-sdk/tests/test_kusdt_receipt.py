@@ -158,3 +158,19 @@ def test_kusdt_receipt_rejects_mainnet_covenant_and_v1() -> None:
     bad_v1["scheme"] = "kasgate-receipt-v1"
     with pytest.raises(ReceiptInvalid):
         verify_receipt(bad_v1, body, pub_hex, network="kaspa:testnet-10")
+
+
+def test_kusdt_receipt_explicit_null_settlement_rejected() -> None:
+    receipt, pub_hex, body = _signed_kusdt_v2_receipt()
+    with_null = {**receipt, "kusdt_settlement": None}
+    with pytest.raises(ReceiptInvalid, match="null"):
+        verify_receipt(with_null, body, pub_hex, network="kaspa:testnet-10")
+
+    # Absent kusdt_settlement stays valid on a plain v2 receipt (only an explicit null is rejected).
+    fields = {k: v for k, v in receipt.items() if k not in ("gateway_signature", "kusdt_settlement")}
+    digest = tagged_hash(RECEIPT_TAG_V2, jcs_dumps(fields))
+    _, sig_hex = _sign_bip340(7, digest)
+    plain = {**fields, "gateway_signature": sig_hex}
+    verified = verify_receipt(plain, body, pub_hex, network="kaspa:testnet-10")
+    assert isinstance(verified, DeliveryReceipt)
+    assert verified.kusdt_settlement is None

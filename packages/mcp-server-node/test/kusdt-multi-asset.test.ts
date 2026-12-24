@@ -11,6 +11,7 @@ import {
 } from "../src/agent-keys.js";
 import {
   EarnLedger,
+  EarnLedgerError,
   EarnReceiptError,
   MAINNET_KUSDT_COVENANT_ID,
   RECEIPT_SCHEME_V2,
@@ -254,5 +255,101 @@ describe("MCP multi-asset kUSDT ledger and Agent Keys dailyCapKusdtUnits", () =>
     expect(summary.spendTotalSompi).toBe("50000000");
     expect(summary.spendTotalKusdtUnits).toBe("5000000");
     expect(summary.spendTotalKusdt).toBe("5.000000");
+  });
+});
+
+describe("Round 2 red-team regressions", () => {
+  const NON_BIGINT: Array<[string, unknown]> = [
+    ["Infinity", Infinity],
+    ["-Infinity", -Infinity],
+    ["NaN", NaN],
+    ["number", 100],
+    ["string", "100"],
+    ["null", null],
+    ["undefined", undefined],
+    ["object", {}],
+  ];
+
+  it("kusdtToUnits rejects non-dot separators with EarnLedgerError (never SyntaxError)", () => {
+    for (const bad of ["1a5", "1_5", "1e5", "1-5", "1 5", "1x5", "1,5"]) {
+      let caught: unknown;
+      try {
+        kusdtToUnits(bad);
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught, bad).toBeInstanceOf(EarnLedgerError);
+      expect(caught, bad).not.toBeInstanceOf(SyntaxError);
+    }
+    expect(kusdtToUnits("1.5")).toBe(1_500_000n);
+    expect(kusdtToUnits("15")).toBe(15_000_000n);
+  });
+
+  it("checkAndRecordKusdtSpend fails closed on non-bigint amountUnits / dailyCapKusdtUnits", async () => {
+    const ledger = new SpendLedger(path.join(mkTmp(), "spend-ledger.json"));
+    for (const [label, bad] of NON_BIGINT) {
+      await expect(
+        ledger.checkAndRecordKusdtSpend({
+          slug: "kusdt-checkout",
+          amountUnits: 1_000_000n,
+          dailyCapKusdtUnits: bad as bigint,
+          network: "testnet-10",
+        }),
+        "cap " + label,
+      ).rejects.toThrow(SpendLedgerError);
+      await expect(
+        ledger.checkAndRecordKusdtSpend({
+          slug: "kusdt-checkout",
+          amountUnits: bad as bigint,
+          dailyCapKusdtUnits: 5_000_000n,
+          network: "testnet-10",
+        }),
+        "amount " + label,
+      ).rejects.toThrow(SpendLedgerError);
+    }
+    expect(ledger.getKusdtUsage24h().usedKusdtUnits).toBe(0n);
+    await ledger.checkAndRecordKusdtSpend({
+      slug: "kusdt-checkout",
+      amountUnits: 1_000_000n,
+      dailyCapKusdtUnits: 5_000_000n,
+      network: "testnet-10",
+    });
+    expect(ledger.getKusdtUsage24h().usedKusdtUnits).toBe(1_000_000n);
+  });
+
+  it("evaluateAgentKusdtSpendCap fails closed on non-bigint runtime values", () => {
+    const dir = mkTmp();
+    const owner = KaspaAgentKey.fromHex(generatePrivateKeyHex(), "testnet-10");
+    const created = createAgentSubKey({
+      ownerKey: owner,
+      agentKeysDir: path.join(dir, "keys"),
+      label: "tn10-kusdt-agent-r2",
+      maxPerPaymentKas: "1",
+      dailyCapKas: "10",
+      dailyCapKusdtUnits: "5000000",
+      expiresIn: "24h",
+    });
+    const base = { attestation: created.attestation, amountUnits: 1_000_000n, usedKusdtUnits24h: 0n, network: "testnet-10" as const };
+    expect(evaluateAgentKusdtSpendCap(base).allowed).toBe(true);
+    for (const [label, bad] of NON_BIGINT) {
+      const amount = evaluateAgentKusdtSpendCap({ ...base, amountUnits: bad as bigint });
+      expect(amount.allowed, "amount " + label).toBe(false);
+      const used = evaluateAgentKusdtSpendCap({ ...base, usedKusdtUnits24h: bad as bigint });
+      expect(used.allowed, "used " + label).toBe(false);
+      if (label !== "string") {
+        const cap = evaluateAgentKusdtSpendCap({
+          ...base,
+          attestation: { ...created.attestation, dailyCapKusdtUnits: bad as string },
+        });
+        expect(cap.allowed, "cap " + label).toBe(false);
+      }
+    }
+    // A numeric-string cap (the signed attestation encoding) still works; a non-numeric string cap does not.
+    expect(() =>
+      evaluateAgentKusdtSpendCap({
+        ...base,
+        attestation: { ...created.attestation, dailyCapKusdtUnits: "Infinity" },
+      }),
+    ).toThrow(AgentKeyError);
   });
 });

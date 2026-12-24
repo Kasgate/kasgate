@@ -676,7 +676,8 @@ function parseOnchainDeliveryReceipt(value: Record<string, unknown>): DeliveryRe
     throw new ReceiptInvalid("txid must be a 64-hex tx id or prepaid:<debitId>");
   }
   let kusdt: { kusdt_settlement?: KusdtSettlement } = {};
-  if ("kusdt_settlement" in value && value.kusdt_settlement !== undefined && value.kusdt_settlement !== null) {
+  if ("kusdt_settlement" in value && value.kusdt_settlement !== undefined) {
+    // An explicit null is rejected by parseKusdtSettlement (the block is omitted when absent, never null).
     if (shared.scheme !== RECEIPT_SCHEME_V2) {
       throw new ReceiptInvalid("kusdt_settlement is only valid on kasgate-receipt-v2");
     }

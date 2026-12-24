@@ -621,6 +621,14 @@ export class SpendLedger {
     if (input.network !== "testnet-10" && input.network !== "kaspa:testnet-10") {
       throw new SpendLedgerError("kUSDT spend is supported on kaspa:testnet-10 only (Mainnet fails closed)");
     }
+    // Runtime type guard: a non-bigint (Infinity, NaN, number, string, null, ...) compares without throwing and
+    // would bypass the cap, so fail closed.
+    if (typeof input.amountUnits !== "bigint") {
+      throw new SpendLedgerError("Recorded kUSDT spend amountUnits must be a bigint");
+    }
+    if (typeof input.dailyCapKusdtUnits !== "bigint") {
+      throw new SpendLedgerError("dailyCapKusdtUnits must be a bigint");
+    }
     if (input.amountUnits <= 0n) {
       throw new SpendLedgerError("Recorded kUSDT spend amountUnits must be positive");
     }

@@ -65,7 +65,7 @@ export function parseKusdtUnitsString(value: string, fieldName = "amountUnits"):
 /** Convert a decimal kUSDT string (up to 6 decimal places) into exact integer base units. */
 export function kusdtToUnits(amountText: string): bigint {
   const trimmed = amountText.trim();
-  if (!/^[0-9]+(?:.[0-9]{1,6})?$/.test(trimmed)) {
+  if (!/^[0-9]+(?:\.[0-9]{1,6})?$/.test(trimmed)) {
     throw new EarnLedgerError(`Invalid kUSDT decimal amount: ${JSON.stringify(amountText)}`);
   }
   const [whole, frac = ""] = trimmed.split(".");

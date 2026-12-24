@@ -987,6 +987,32 @@ export function evaluateAgentKusdtSpendCap(input: {
       remainingUnits: 0n,
     };
   }
+  // Runtime type guards: non-bigint amounts (Infinity, NaN, number, string, null, ...) compare without throwing.
+  const rawCap: unknown = input.attestation.dailyCapKusdtUnits;
+  if (typeof rawCap !== "bigint" && typeof rawCap !== "string") {
+    return {
+      allowed: false,
+      reason: "dailyCapKusdtUnits must be a bigint or a positive integer string",
+      capUnits: 0n,
+      remainingUnits: 0n,
+    };
+  }
+  if (typeof input.amountUnits !== "bigint") {
+    return {
+      allowed: false,
+      reason: "kUSDT spend amountUnits must be a bigint",
+      capUnits: 0n,
+      remainingUnits: 0n,
+    };
+  }
+  if (typeof input.usedKusdtUnits24h !== "bigint") {
+    return {
+      allowed: false,
+      reason: "usedKusdtUnits24h must be a bigint",
+      capUnits: 0n,
+      remainingUnits: 0n,
+    };
+  }
   const capUnits = parsePositiveKusdtCapUnits(input.attestation.dailyCapKusdtUnits, "dailyCapKusdtUnits");
   if (input.amountUnits <= 0n) {
     return {
