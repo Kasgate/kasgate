@@ -609,6 +609,9 @@ class KasGateClient:
             return
         if not isinstance(body, dict):
             return
+        detail = body.get("detail")
+        if isinstance(detail, dict):
+            body = detail
         code = body.get("code") or body.get("error")
         if code != "price_drift_exceeded":
             return
@@ -2541,6 +2544,9 @@ class KasGateClient:
         status = response.status_code
 
         if status == 409:
+            # The gateway checks buyer price pins before settlement, so a paid retry can be refused with
+            # 409 price_drift_exceeded while nothing was spent: surface the drift error and never quarantine.
+            self._raise_if_price_drift_409(response)
             # A fresh txId can only be "replayed" if someone else presented our tx first, so assume it was submitted.
             self._ledger.quarantine(built)
             code, message = error_details(response)

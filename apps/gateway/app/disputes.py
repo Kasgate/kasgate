@@ -215,7 +215,13 @@ async def create_dispute(
         return _dispute_error(400, "invalid_receipt_signature", "receipt is missing endpoint_slug")
 
     endpoint = (
-        await session.execute(select(Endpoint).where(Endpoint.slug == slug, Endpoint.is_active.is_(True)).limit(1))
+        await session.execute(
+            select(Endpoint)
+            .where(Endpoint.slug == slug, Endpoint.is_active.is_(True))
+            .limit(1)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
     ).scalar_one_or_none()
     if endpoint is None:
         return _dispute_error(404, "endpoint_not_found", f"no active endpoint with slug '{slug}'")

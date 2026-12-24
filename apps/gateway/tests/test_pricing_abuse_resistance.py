@@ -390,3 +390,279 @@ async def test_disputes_verification_replay_sybil_resistance_circuit_breaker_and
         await s.commit()
     recovered = await client.get(f"/p/{seeded.slug}")
     assert recovered.status_code == 402
+
+
+# ---------------------------------------------------------------- 6. Round 2 regressions
+
+import asyncio
+
+from sqlalchemy import event
+
+from app.pricing_abuse import usd_micros_to_effective_sompi
+
+USD_RATE = __import__("decimal").Decimal("0.12500000")
+
+
+async def _endpoint_state(
+    sessionmaker: async_sessionmaker[AsyncSession], endpoint_id: uuid.UUID
+) -> tuple[Endpoint, list[EndpointPriceHistory]]:
+    async with sessionmaker() as s:
+        ep = await s.get(Endpoint, endpoint_id)
+        assert ep is not None
+        rows = list(
+            (
+                await s.execute(
+                    select(EndpointPriceHistory)
+                    .where(EndpointPriceHistory.endpoint_id == endpoint_id)
+                    .order_by(EndpointPriceHistory.created_at.asc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+        s.expunge_all()
+        return ep, rows
+
+
+def _cooldown_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = get_settings()
+    monkeypatch.setattr(settings, "price_change_cooldown_seconds", 600)
+    monkeypatch.setattr(settings, "price_spike_threshold_bps", 5000)
+    monkeypatch.setattr(settings, "price_spike_max_hikes_in_cooldown", 1)
+
+
+async def test_one_sompi_cut_after_spike_keeps_warning_and_prespike_baseline(
+    client: httpx.AsyncClient,
+    seeded: Seed,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _cooldown_settings(monkeypatch)
+    base = 100_000_000
+    async with sessionmaker() as s:
+        await s.execute(update(Endpoint).where(Endpoint.id == seeded.endpoint_id).values(price_sompi=base))
+        await s.commit()
+    auth = bearer(seeded.api_key)
+    url = f"/v1/endpoints/{seeded.endpoint_id}"
+
+    assert (await client.patch(url, json={"price_sompi": 200_000_000}, headers=auth)).status_code == 200
+    ep, _ = await _endpoint_state(sessionmaker, seeded.endpoint_id)
+    assert ep.price_spike_warning is True and ep.previous_price_sompi == base
+
+    # 1 sompi cut: still far above the 150M spike threshold, so the warning and the 100M baseline survive.
+    assert (await client.patch(url, json={"price_sompi": 199_999_999}, headers=auth)).status_code == 200
+    ep, rows = await _endpoint_state(sessionmaker, seeded.endpoint_id)
+    assert ep.price_sompi == 199_999_999
+    assert ep.price_spike_warning is True
+    assert ep.previous_price_sompi == base
+    assert len(rows) == 2 and rows[1].spike_flagged is False
+
+    # A second tiny cut keeps it too, and the baseline is not replaced by the spiked price.
+    assert (await client.patch(url, json={"price_sompi": 199_999_998}, headers=auth)).status_code == 200
+    ep, _ = await _endpoint_state(sessionmaker, seeded.endpoint_id)
+    assert ep.price_spike_warning is True and ep.previous_price_sompi == base
+
+    # Exactly at the threshold (150M) still counts as spiked.
+    assert (await client.patch(url, json={"price_sompi": 150_000_000}, headers=auth)).status_code == 200
+    ep, _ = await _endpoint_state(sessionmaker, seeded.endpoint_id)
+    assert ep.price_spike_warning is True and ep.previous_price_sompi == base
+
+    # Dropping strictly below the threshold clears the warning.
+    assert (await client.patch(url, json={"price_sompi": 140_000_000}, headers=auth)).status_code == 200
+    ep, _ = await _endpoint_state(sessionmaker, seeded.endpoint_id)
+    assert ep.price_spike_warning is False
+    assert ep.previous_price_sompi == 150_000_000
+
+
+async def test_spike_warning_expires_with_cooldown_window(
+    client: httpx.AsyncClient,
+    seeded: Seed,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _cooldown_settings(monkeypatch)
+    auth = bearer(seeded.api_key)
+    url = f"/v1/endpoints/{seeded.endpoint_id}"
+    assert (await client.patch(url, json={"price_sompi": PRICE_SOMPI * 2}, headers=auth)).status_code == 200
+    async with sessionmaker() as s:
+        await s.execute(
+            update(EndpointPriceHistory)
+            .where(EndpointPriceHistory.endpoint_id == seeded.endpoint_id)
+            .values(created_at=datetime.now(UTC) - timedelta(seconds=1200))
+        )
+        await s.commit()
+    assert (await client.patch(url, json={"price_sompi": PRICE_SOMPI * 2 - 1}, headers=auth)).status_code == 200
+    ep, _ = await _endpoint_state(sessionmaker, seeded.endpoint_id)
+    assert ep.price_spike_warning is False
+    assert ep.previous_price_sompi == PRICE_SOMPI * 2
+
+
+async def _create_usd_endpoint(client: httpx.AsyncClient, seeded: Seed, micros: int, slug: str) -> str:
+    res = await client.post(
+        "/v1/endpoints",
+        json={
+            "name": "USD Feed",
+            "slug": slug,
+            "upstream_url": "https://feeds.example.com/usd",
+            "price_currency": "USD",
+            "price_usd_micros": micros,
+            "allowed_methods": ["GET"],
+        },
+        headers=bearer(seeded.api_key),
+    )
+    assert res.status_code == 201, res.text
+    return str(res.json()["id"])
+
+
+async def test_usd_endpoint_spike_cooldown_history_and_one_micro_cut(
+    client: httpx.AsyncClient,
+    seeded: Seed,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _cooldown_settings(monkeypatch)
+    endpoint_id = uuid.UUID(await _create_usd_endpoint(client, seeded, 1_000_000, "usd-spike"))
+    auth = bearer(seeded.api_key)
+    url = f"/v1/endpoints/{endpoint_id}"
+    one_usd = usd_micros_to_effective_sompi(1_000_000, USD_RATE)
+    two_usd = usd_micros_to_effective_sompi(2_000_000, USD_RATE)
+
+    hike = await client.patch(url, json={"price_usd_micros": 2_000_000}, headers=auth)
+    assert hike.status_code == 200, hike.text
+    ep, rows = await _endpoint_state(sessionmaker, endpoint_id)
+    assert ep.price_spike_warning is True
+    assert ep.previous_price_sompi == one_usd
+    assert ep.price_updated_at is not None
+    assert len(rows) == 1
+    assert (rows[0].old_price_sompi, rows[0].new_price_sompi) == (one_usd, two_usd)
+    assert rows[0].pct_change_bps == 10000 and rows[0].spike_flagged is True
+
+    second = await client.patch(url, json={"price_usd_micros": 3_000_000}, headers=auth)
+    assert second.status_code == 429, second.text
+    assert second.json()["code"] == "price_change_cooldown"
+    ep, rows = await _endpoint_state(sessionmaker, endpoint_id)
+    assert ep.price_usd_micros == 2_000_000 and len(rows) == 1
+
+    cut = await client.patch(url, json={"price_usd_micros": 1_999_999}, headers=auth)
+    assert cut.status_code == 200, cut.text
+    ep, rows = await _endpoint_state(sessionmaker, endpoint_id)
+    assert ep.price_spike_warning is True
+    assert ep.previous_price_sompi == one_usd
+    assert len(rows) == 2
+
+    clear = await client.patch(url, json={"price_usd_micros": 1_400_000}, headers=auth)
+    assert clear.status_code == 200, clear.text
+    ep, _ = await _endpoint_state(sessionmaker, endpoint_id)
+    assert ep.price_spike_warning is False
+
+
+async def test_kas_to_usd_switch_raising_effective_price_is_guarded(
+    client: httpx.AsyncClient,
+    seeded: Seed,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _cooldown_settings(monkeypatch)
+    auth = bearer(seeded.api_key)
+    url = f"/v1/endpoints/{seeded.endpoint_id}"
+    # 20 KAS -> $5.00 at 0.125 USD/KAS = 40 KAS effective (+100%).
+    switch = await client.patch(url, json={"price_currency": "USD", "price_usd_micros": 5_000_000}, headers=auth)
+    assert switch.status_code == 200, switch.text
+    five_usd = usd_micros_to_effective_sompi(5_000_000, USD_RATE)
+    assert five_usd == PRICE_SOMPI * 2
+    ep, rows = await _endpoint_state(sessionmaker, endpoint_id=seeded.endpoint_id)
+    assert ep.price_spike_warning is True
+    assert ep.previous_price_sompi == PRICE_SOMPI
+    assert len(rows) == 1
+    assert (rows[0].old_price_sompi, rows[0].new_price_sompi) == (PRICE_SOMPI, five_usd)
+    assert rows[0].spike_flagged is True
+
+    again = await client.patch(url, json={"price_usd_micros": 8_000_000}, headers=auth)
+    assert again.status_code == 429, again.text
+    assert again.json()["code"] == "price_change_cooldown"
+
+    # USD -> KAS switch that raises the effective price is also a hike and is blocked inside the cooldown.
+    back = await client.patch(url, json={"price_currency": "KAS", "price_sompi": PRICE_SOMPI * 3}, headers=auth)
+    assert back.status_code == 429, back.text
+
+
+async def test_usd_price_change_fails_closed_when_oracle_is_down(
+    client: httpx.AsyncClient,
+    seeded: Seed,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    stub_oracle: Any,
+) -> None:
+    endpoint_id = uuid.UUID(await _create_usd_endpoint(client, seeded, 1_000_000, "usd-oracle-down"))
+    stub_oracle.rate = None
+    res = await client.patch(
+        f"/v1/endpoints/{endpoint_id}", json={"price_usd_micros": 2_000_000}, headers=bearer(seeded.api_key)
+    )
+    assert res.status_code == 503, res.text
+    assert res.json()["code"] == "oracle_unavailable"
+    ep, rows = await _endpoint_state(sessionmaker, endpoint_id)
+    assert ep.price_usd_micros == 1_000_000 and rows == []
+
+
+async def test_dispute_reputation_updates_lock_endpoint_row_and_never_lose_updates(
+    client: httpx.AsyncClient,
+    seeded: Seed,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _enable_receipt_signing(monkeypatch, TEST_RECEIPT_KEY)
+    monkeypatch.setattr(get_settings(), "dispute_reputation_penalty", 10)
+    settings = get_settings()
+    req_hash = hashlib.sha256(b"req").hexdigest()
+    resp_hash = hashlib.sha256(b"resp").hexdigest()
+
+    def make_signed_receipt(txid: str) -> dict[str, Any]:
+        rec = sign_receipt(
+            settings,
+            endpoint_slug=seeded.slug,
+            request_sha256=req_hash,
+            response_sha256=resp_hash,
+            response_status=200,
+            txid=txid,
+            version=2,
+        )
+        assert rec is not None
+        return rec
+
+    receipts = []
+    for i in range(4):
+        txid = f"{i + 500:064x}"
+        await _seed_settlement(
+            sessionmaker,
+            seeded,
+            tx_id=txid,
+            payer_address=f"kaspatest:qqlockpayer{i}" + "0" * (50 - len(str(i))),
+        )
+        receipts.append(make_signed_receipt(txid))
+
+    statements: list[str] = []
+    engine = sessionmaker.kw["bind"].sync_engine
+
+    def _capture(conn: Any, cursor: Any, statement: str, *args: Any) -> None:
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", _capture)
+    try:
+        results = await asyncio.gather(
+            *(client.post("/v1/disputes", json={"receipt": rec, "reason": "schema_violation"}) for rec in receipts[:3])
+        )
+        patch = await client.patch(
+            f"/v1/endpoints/{seeded.endpoint_id}",
+            json={"price_sompi": PRICE_SOMPI + 1},
+            headers=bearer(seeded.api_key),
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", _capture)
+    assert [r.status_code for r in results] == [201, 201, 201], [r.text for r in results]
+    assert patch.status_code == 200, patch.text
+    locked = [s for s in statements if "FOR UPDATE" in s.upper() and "endpoints" in s.lower()]
+    assert len(locked) >= 4, statements
+
+    seq = await client.post("/v1/disputes", json={"receipt": receipts[3], "reason": "sla_timeout"})
+    assert seq.status_code == 201
+    ep, _ = await _endpoint_state(sessionmaker, seeded.endpoint_id)
+    assert ep.reputation_score == 60

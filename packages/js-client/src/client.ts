@@ -807,18 +807,20 @@ export class KasGateClient {
     }
     if (typeof body !== "object" || body === null) return;
     const obj = body as Record<string, unknown>;
-    const code = obj.code ?? obj.error;
+    const detail = obj.detail;
+    const source = typeof detail === "object" && detail !== null ? (detail as Record<string, unknown>) : obj;
+    const code = source.code ?? source.error;
     if (code !== "price_drift_exceeded") return;
     throw new PriceDriftExceededError(
-      typeof obj.message === "string" ? obj.message : "quoted endpoint price exceeds buyer price pin",
+      typeof source.message === "string" ? source.message : "quoted endpoint price exceeds buyer price pin",
       {
         status: 409,
-        ...(typeof obj.quoted_price_sompi === "number" ? { quotedPriceSompi: obj.quoted_price_sompi } : {}),
-        ...(typeof obj.expected_price_sompi === "number" || obj.expected_price_sompi === null
-          ? { expectedPriceSompi: obj.expected_price_sompi as number | null }
+        ...(typeof source.quoted_price_sompi === "number" ? { quotedPriceSompi: source.quoted_price_sompi } : {}),
+        ...(typeof source.expected_price_sompi === "number" || source.expected_price_sompi === null
+          ? { expectedPriceSompi: source.expected_price_sompi as number | null }
           : {}),
-        ...(typeof obj.max_allowed_price_sompi === "number"
-          ? { maxAllowedPriceSompi: obj.max_allowed_price_sompi }
+        ...(typeof source.max_allowed_price_sompi === "number"
+          ? { maxAllowedPriceSompi: source.max_allowed_price_sompi }
           : {}),
       },
     );
@@ -1234,6 +1236,9 @@ export class KasGateClient {
     const rawReceipt = response.headers.get(HEADER_PAYMENT_RESPONSE);
     const status = response.status;
     if (status === 409) {
+      // Buyer price pins are checked before settlement, so a paid retry refused with 409 price_drift_exceeded
+      // spent nothing and must surface the typed drift error instead of PaymentReplayedError.
+      await this.#throwIfPriceDrift409(response);
       const [code, message] = errorDetailsFromText(await response.text());
       throw new PaymentReplayedError(status, code, message, response.raw);
     }

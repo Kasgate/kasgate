@@ -75,6 +75,8 @@ from app.openapi_import import (
 from app.oracle import OracleUnavailableError
 from app.pricing_abuse import (
     PriceChangeCooldownError,
+    PriceOracleUnavailableError,
+    effective_price_sompi,
     format_iso_utc,
     is_endpoint_circuit_broken,
     record_and_guard_price_change,
@@ -241,10 +243,15 @@ def _upstream_target_or_422(url: str, merchant: Merchant) -> None:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-async def _owned_endpoint(session: AsyncSession, merchant: Merchant, endpoint_id: uuid.UUID) -> Endpoint:
-    endpoint = (
-        await session.execute(select(Endpoint).where(Endpoint.id == endpoint_id, Endpoint.merchant_id == merchant.id))
-    ).scalar_one_or_none()
+async def _owned_endpoint(
+    session: AsyncSession, merchant: Merchant, endpoint_id: uuid.UUID, *, for_update: bool = False
+) -> Endpoint:
+    statement = select(Endpoint).where(Endpoint.id == endpoint_id, Endpoint.merchant_id == merchant.id)
+    if for_update:
+        # Row lock serializes concurrent price updates so cooldown checks and history stay consistent
+        # (SELECT ... FOR UPDATE on PostgreSQL; a no-op on SQLite).
+        statement = statement.with_for_update().execution_options(populate_existing=True)
+    endpoint = (await session.execute(statement)).scalar_one_or_none()
     if endpoint is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="endpoint not found")
     return endpoint
@@ -741,11 +748,14 @@ async def update_endpoint(
     session: DbSession,
     http_client: Annotated[httpx.AsyncClient, Depends(get_http_client)],
     redis: Annotated[Redis, Depends(get_redis)],
+    oracle: Annotated[RateProvider, Depends(get_oracle)],
 ) -> EndpointRead | JSONResponse:
-    endpoint = await _owned_endpoint(session, merchant, endpoint_id)
+    endpoint = await _owned_endpoint(session, merchant, endpoint_id, for_update=True)
     previous_hd_xpub = endpoint.private_hd_xpub
     previous_upstream_url = endpoint.upstream_url
+    previous_price_currency = endpoint.price_currency
     previous_price_sompi = endpoint.price_sompi
+    previous_price_usd_micros = endpoint.price_usd_micros
     changes: dict[str, Any] = payload.model_dump(exclude_unset=True)
     was_public = endpoint.is_public_listed and endpoint.is_active
     changed_fields = sorted(changes)
@@ -829,12 +839,48 @@ async def update_endpoint(
     except ValueError as exc:
         await session.rollback()
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    price_fields_touched = bool(set(changed_fields) & _PRICE_UPDATE_FIELDS) or bool(
+        set(changed_fields) & _METERED_UPDATE_FIELDS
+    )
+    involves_usd = PriceCurrency.USD in (previous_price_currency, endpoint.price_currency)
+    try:
+        if price_fields_touched and involves_usd:
+            rate_cache: dict[str, Decimal] = {}
+            old_effective_sompi = await effective_price_sompi(
+                previous_price_currency,
+                previous_price_sompi,
+                previous_price_usd_micros,
+                oracle,
+                rate_cache=rate_cache,
+            )
+            new_effective_sompi = await effective_price_sompi(
+                endpoint.price_currency,
+                endpoint.price_sompi,
+                endpoint.price_usd_micros,
+                oracle,
+                rate_cache=rate_cache,
+            )
+        else:
+            old_effective_sompi = previous_price_sompi
+            new_effective_sompi = endpoint.price_sompi
+    except (PriceOracleUnavailableError, ValueError):
+        if not involves_usd:
+            raise
+        await session.rollback()
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={
+                "error": "oracle_unavailable",
+                "code": "oracle_unavailable",
+                "message": "price oracle is temporarily unavailable; USD price changes are refused fail closed",
+            },
+        )
     try:
         price_history_entry = await record_and_guard_price_change(
             session,
             endpoint,
-            previous_price_sompi,
-            endpoint.price_sompi,
+            old_effective_sompi,
+            new_effective_sompi,
             get_settings(),
         )
     except PriceChangeCooldownError as exc:

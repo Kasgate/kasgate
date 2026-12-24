@@ -1,12 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import { KasGateClient } from "../src/client.js";
-import { ConfigurationError, PriceDriftExceededError } from "../src/errors.js";
+import { ConfigurationError, PaymentReplayedError, PriceDriftExceededError } from "../src/errors.js";
 import {
   HEADER_EXPECTED_PRICE_SOMPI,
   HEADER_MAX_DRIFT_BPS,
   HEADER_MAX_PRICE_SOMPI,
 } from "../src/constants.js";
-import { jsonResponse, PAYER_KEY } from "./helpers.js";
+import { fakePaymentBuilder, jsonResponse, PAYER_KEY, requiredHeader, utxo } from "./helpers.js";
 
 describe("js-client expected-price pinning", () => {
   it("forwards X-KasGate price-pin headers and throws PriceDriftExceededError on 409 without paying", async () => {
@@ -48,4 +48,39 @@ describe("js-client expected-price pinning", () => {
     await expect(client.get("https://gateway.test/p/demo", { maxPriceSompi: 0n })).rejects.toThrow(ConfigurationError);
     expect(fetchMock).not.toHaveBeenCalled();
   });
+});
+
+describe("js-client paid-retry 409 price_drift_exceeded", () => {
+  for (const wrap of [false, true]) {
+    it(`throws PriceDriftExceededError (not PaymentReplayedError) on paid retry 409 drift${wrap ? " wrapped in detail" : ""}`, async () => {
+      const drift = {
+        error: "price_drift_exceeded",
+        code: "price_drift_exceeded",
+        message: "quoted endpoint price exceeds buyer price pin",
+        quoted_price_sompi: 200_000_000,
+        expected_price_sompi: 100_000_000,
+        max_allowed_price_sompi: 100_000_000,
+      };
+      let paid = 0;
+      const fetchMock = vi.fn(async (_input: string | URL, init?: RequestInit) => {
+        if (new Headers(init?.headers).get("PAYMENT-SIGNATURE") === null) {
+          return jsonResponse(402, { error: "payment_required" }, { "PAYMENT-REQUIRED": requiredHeader() });
+        }
+        paid += 1;
+        return jsonResponse(409, wrap ? { detail: drift } : drift);
+      });
+      const client = new KasGateClient(PAYER_KEY, {
+        fetch: fetchMock as typeof fetch,
+        utxoProvider: async () => [utxo(10n * 100_000_000n)],
+        paymentBuilder: fakePaymentBuilder,
+      });
+      const err = await client
+        .get("https://gateway.test/p/demo", { expectedPriceSompi: 100_000_000n })
+        .then(() => null, (e: unknown) => e);
+      expect(err).toBeInstanceOf(PriceDriftExceededError);
+      expect(err).not.toBeInstanceOf(PaymentReplayedError);
+      expect((err as PriceDriftExceededError).quotedPriceSompi).toBe(200_000_000);
+      expect(paid).toBe(1);
+    });
+  }
 });

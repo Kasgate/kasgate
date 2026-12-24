@@ -634,6 +634,22 @@ export class KasGateAgentClient {
       const parsedReceipt = parsePaymentReceipt(paidResponse.headers);
       const responseBody = await readResponseBody(paidResponse);
 
+      // Buyer price pins are checked before settlement, so a paid retry refused with 409 price_drift_exceeded
+      // spent nothing: surface the drift error before any replay classification and roll back the reservation.
+      if (paidResponse.status === 409 && typeof responseBody === "object" && responseBody !== null) {
+        const driftObj = responseBody as Record<string, unknown>;
+        const driftSource =
+          typeof driftObj.detail === "object" && driftObj.detail !== null
+            ? (driftObj.detail as Record<string, unknown>)
+            : driftObj;
+        if ((driftSource.code ?? driftSource.error) === "price_drift_exceeded") {
+          this.ledger.releaseSpend(reservation.id);
+          throw new PolicyError(
+            `price_drift_exceeded: quoted=${String(driftSource.quoted_price_sompi)} max_allowed=${String(driftSource.max_allowed_price_sompi)}`,
+          );
+        }
+      }
+
       // A 402 after an L1 broadcast means the funds were already spent on-chain, so the L1 spend stays
       // committed. Only prepaid mpp-session debits (and L1 attempts that never broadcast) roll back.
       if (paidResponse.status === 402) {

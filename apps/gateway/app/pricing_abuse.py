@@ -8,13 +8,14 @@ import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from decimal import ROUND_CEILING, Decimal
 from typing import Any, Protocol, runtime_checkable
 
 from fastapi.responses import JSONResponse
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import Settings
+from app.config import SOMPI_PER_KAS, Settings
 from app.models import Endpoint, EndpointPriceHistory
 
 HEADER_EXPECTED_PRICE_SOMPI = "X-KasGate-Expected-Price-Sompi"
@@ -178,6 +179,100 @@ def is_price_spike(old_price_sompi: int, new_price_sompi: int, threshold_bps: in
     return (new_price_sompi - old_price_sompi) * 10_000 >= old_price_sompi * threshold_bps
 
 
+def spike_threshold_price(baseline_sompi: int, threshold_bps: int) -> int:
+    """Lowest integer price that still counts as spiked versus `baseline_sompi` (exact integer math)."""
+    return (baseline_sompi * (10_000 + threshold_bps)) // 10_000
+
+
+async def active_spike_baseline(
+    session: AsyncSession,
+    endpoint: Endpoint,
+    settings: Settings,
+    moment: datetime,
+) -> int | None:
+    """Pre-spike baseline when `endpoint` still carries a spike warning from inside the spike window.
+
+    Returns None when the endpoint is not spike flagged or when every spike-flagged history row is older than
+    `price_change_cooldown_seconds` (a cooldown of 0 disables expiry). The baseline is the earliest in-window
+    spike row's `old_price_sompi`, or the preserved `previous_price_sompi` when that is lower.
+    """
+    if not endpoint.price_spike_warning:
+        return None
+    stmt = select(EndpointPriceHistory.old_price_sompi).where(
+        EndpointPriceHistory.endpoint_id == endpoint.id,
+        EndpointPriceHistory.spike_flagged.is_(True),
+    )
+    if settings.price_change_cooldown_seconds > 0:
+        stmt = stmt.where(
+            EndpointPriceHistory.created_at >= moment - timedelta(seconds=settings.price_change_cooldown_seconds)
+        )
+    rows = (
+        (await session.execute(stmt.order_by(EndpointPriceHistory.created_at.asc(), EndpointPriceHistory.id.asc())))
+        .scalars()
+        .all()
+    )
+    candidates = [int(v) for v in rows if int(v) > 0]
+    preserved = endpoint.previous_price_sompi
+    if candidates and preserved is not None and preserved > 0:
+        candidates.append(int(preserved))
+    if not candidates:
+        return None
+    return min(candidates)
+
+
+USD_MICROS_PER_USD: int = 1_000_000
+
+
+class PriceOracleUnavailableError(Exception):
+    """Raised when a USD-denominated price change cannot be converted to effective sompi."""
+
+
+def usd_micros_to_effective_sompi(price_usd_micros: int, kas_usd_rate: Decimal) -> int:
+    """Effective sompi value of a micro-USD price: ceil(usd / rate * SOMPI_PER_KAS), without the min-price floor.
+
+    The floor is omitted so proportional USD changes stay proportional in effective sompi. Decimal only.
+    """
+    if price_usd_micros <= 0:
+        raise ValueError("price_usd_micros must be positive")
+    if isinstance(kas_usd_rate, bool) or not isinstance(kas_usd_rate, Decimal):
+        raise PriceOracleUnavailableError("KAS/USD rate is unavailable")
+    if not kas_usd_rate.is_finite() or kas_usd_rate <= 0:
+        raise PriceOracleUnavailableError("KAS/USD rate is unavailable")
+    sompi = (
+        Decimal(price_usd_micros) * Decimal(SOMPI_PER_KAS) / (Decimal(USD_MICROS_PER_USD) * kas_usd_rate)
+    ).to_integral_value(rounding=ROUND_CEILING)
+    return max(1, int(sompi))
+
+
+async def effective_price_sompi(
+    price_currency: Any,
+    price_sompi: int | None,
+    price_usd_micros: int | None,
+    oracle: Any,
+    *,
+    rate_cache: dict[str, Decimal] | None = None,
+) -> int | None:
+    """Effective integer sompi price of an endpoint snapshot, converting USD prices with the live FX oracle.
+
+    Fails closed with PriceOracleUnavailableError when a USD price cannot be converted.
+    """
+    currency = getattr(price_currency, "value", price_currency)
+    if str(currency) == "USD":
+        if price_usd_micros is None:
+            return None
+        cache = rate_cache if rate_cache is not None else {}
+        if "rate" not in cache:
+            try:
+                rate = await oracle.get_rate()
+            except Exception as exc:
+                raise PriceOracleUnavailableError("KAS/USD rate is unavailable") from exc
+            if not isinstance(rate, Decimal):
+                raise PriceOracleUnavailableError("KAS/USD rate is unavailable")
+            cache["rate"] = rate
+        return usd_micros_to_effective_sompi(int(price_usd_micros), cache["rate"])
+    return None if price_sompi is None else int(price_sompi)
+
+
 async def record_and_guard_price_change(
     session: AsyncSession,
     endpoint: Endpoint,
@@ -212,10 +307,22 @@ async def record_and_guard_price_change(
 
     pct_change_bps = compute_pct_change_bps(old_price_sompi, new_price_sompi)
     spike_flagged = is_price_spike(old_price_sompi, new_price_sompi, settings.price_spike_threshold_bps)
+    threshold_bps = settings.price_spike_threshold_bps
+    active_baseline = await active_spike_baseline(session, endpoint, settings, moment)
 
-    endpoint.previous_price_sompi = old_price_sompi
+    if spike_flagged:
+        # A fresh spike keeps the original pre-spike baseline while an earlier spike is still active.
+        endpoint.price_spike_warning = True
+        endpoint.previous_price_sompi = active_baseline if active_baseline is not None else old_price_sompi
+    elif active_baseline is not None and new_price_sompi >= spike_threshold_price(active_baseline, threshold_bps):
+        # Small cuts or non-spike updates that stay at or above the spike threshold must not wipe the warning.
+        endpoint.price_spike_warning = True
+        endpoint.previous_price_sompi = active_baseline
+    else:
+        # Cleared once the price drops strictly below the spike threshold or the spike window has expired.
+        endpoint.price_spike_warning = False
+        endpoint.previous_price_sompi = old_price_sompi
     endpoint.price_updated_at = moment
-    endpoint.price_spike_warning = spike_flagged
 
     entry = EndpointPriceHistory(
         id=uuid.uuid4(),

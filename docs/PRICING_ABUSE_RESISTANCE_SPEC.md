@@ -15,7 +15,7 @@ This specification addresses all three vectors using deterministic integer arith
 
 ## 2. Price History, Cooldowns, and Spike Detection
 
-Every seller endpoint mutation that changes the effective integer price in sompi is tracked in the `endpoint_price_history` table with:
+Every seller endpoint mutation that changes the effective integer price in sompi (KAS prices directly, USD prices converted to effective sompi with the live KAS/USD rate at update time without the minimum price floor, and KAS to USD or USD to KAS currency switches compared in effective sompi; USD denominated changes fail closed with HTTP `503` `oracle_unavailable` when the rate is unavailable) is tracked in the `endpoint_price_history` table with:
 
 * `endpoint_id`: foreign key referencing `endpoints.id`
 * `old_price_sompi`: previous integer price in sompi
@@ -28,7 +28,7 @@ The `endpoints` table maintains additive transparency columns:
 
 * `price_updated_at`: UTC timestamp of the most recent price change
 * `previous_price_sompi`: previous integer price in sompi before the most recent change
-* `price_spike_warning`: boolean flag set to `true` when a price increase meets or exceeds `PRICE_SPIKE_THRESHOLD_BPS` (default `5000`, representing a 50% hike), and cleared to `false` on a price decrease or normal update
+* `price_spike_warning`: boolean flag set to `true` when a price increase meets or exceeds `PRICE_SPIKE_THRESHOLD_BPS` (default `5000`, representing a 50% hike), and cleared to `false` only once a later price drops strictly below the pre spike baseline times `(10000 + PRICE_SPIKE_THRESHOLD_BPS) // 10000` or the spike window (`PRICE_CHANGE_COOLDOWN_SECONDS`) has expired. A small cut that stays at or above that threshold keeps `price_spike_warning` set to `true` and keeps the pre spike `previous_price_sompi` baseline
 * `circuit_broken_until`: optional UTC timestamp until which the endpoint is temporarily halted
 * `reputation_score`: integer score bounded to `0..100` with default `100`
 

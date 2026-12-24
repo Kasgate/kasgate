@@ -68,3 +68,47 @@ async def test_price_pin_rejects_invalid_values_fail_closed() -> None:
         ):
             with pytest.raises(ConfigurationError):
                 await client.get("https://gateway.test/p/demo", **bad_kwargs)
+
+
+async def test_paid_retry_409_price_drift_raises_drift_error_without_quarantine() -> (
+    None
+):
+    from conftest import FakeGateway, make_utxo
+
+    import kasgate_client as sdk
+
+    drift_body = {
+        "error": "price_drift_exceeded",
+        "code": "price_drift_exceeded",
+        "message": "quoted endpoint price exceeds buyer price pin",
+        "quoted_price_sompi": 200_000_000,
+        "expected_price_sompi": 100_000_000,
+        "max_allowed_price_sompi": 100_000_000,
+    }
+    for body in (drift_body, {"detail": drift_body}):
+        gateway = FakeGateway()
+        gateway.paid_handler = lambda _r, _p, body=body: httpx.Response(409, json=body)
+        provider_utxos = [make_utxo(0, 100 * 100_000_000)]
+        async with KasGateClient(
+            PAYER_KEY,
+            http_client=httpx.AsyncClient(
+                transport=httpx.MockTransport(gateway), base_url="http://gateway.test"
+            ),
+            utxo_provider=_static(provider_utxos),
+        ) as client:
+            with pytest.raises(PriceDriftExceededError) as exc_info:
+                await client.get("/p/demo", expected_price_sompi=100_000_000)
+            assert not isinstance(exc_info.value, sdk.PaymentReplayedError)
+            assert exc_info.value.quoted_price_sompi == 200_000_000
+            assert len(gateway.signatures) == 1
+            # The gateway rejected before settlement, so the inputs must stay spendable.
+            gateway.paid_handler = None
+            spent_before = dict(client._ledger._spent)
+            assert spent_before == {}
+
+
+def _static(entries):
+    async def provider(_address: str):
+        return [dict(e) for e in entries]
+
+    return provider
