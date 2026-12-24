@@ -37,6 +37,7 @@ from app.fees import HEADER_FEE_VERSION, FeeVersionMiddleware
 from app.fees_routes import router as fees_router
 from app.kaspa_engine import engine as kaspa_engine
 from app.ledger import LedgerWorker
+from app.merchant_showcase import router as merchant_showcase_router
 from app.mpp import HEADER_PAYMENT_RECEIPT, HEADER_WWW_AUTHENTICATE
 from app.node_health import NodeHealthJob
 from app.openapi_discovery import install_discovery_routes
@@ -255,6 +256,7 @@ def create_app() -> FastAPI:
     app.include_router(feeds_router)
     app.include_router(utility_feeds_router)
     app.include_router(utility_pack_router)
+    app.include_router(merchant_showcase_router)
     app.include_router(fees_router)
     app.include_router(webhooks_router)
     app.include_router(proxy_router)
