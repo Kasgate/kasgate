@@ -6,15 +6,17 @@ sybil resistance, automatic circuit breaker 503 + auto-recovery, and SlashingHoo
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import uuid
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 import httpx
 import pytest
 from pydantic import SecretStr
-from sqlalchemy import select, update
+from sqlalchemy import event, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import get_settings
@@ -29,6 +31,7 @@ from app.pricing_abuse import (
     VerifiedDisputeEvent,
     compute_pct_change_bps,
     is_price_spike,
+    usd_micros_to_effective_sompi,
 )
 from app.receipts import sign_receipt
 from tests.conftest import MERCHANT_ADDRESS, PRICE_SOMPI, Seed, bearer
@@ -394,13 +397,7 @@ async def test_disputes_verification_replay_sybil_resistance_circuit_breaker_and
 
 # ---------------------------------------------------------------- 6. Round 2 regressions
 
-import asyncio
-
-from sqlalchemy import event
-
-from app.pricing_abuse import usd_micros_to_effective_sompi
-
-USD_RATE = __import__("decimal").Decimal("0.12500000")
+USD_RATE = Decimal("0.12500000")
 
 
 async def _endpoint_state(
