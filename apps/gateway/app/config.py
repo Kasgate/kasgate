@@ -175,6 +175,11 @@ class Settings(BaseSettings):
     prepaid_max_balance_sompi: int = Field(default=10_000_000_000_000, ge=60_000_000, le=999_999_999_999_999_999)
     # CONTRACT v2.12: free trial calls consumed per client IP per hour (on top of the per-endpoint daily cap).
     rl_trial_calls_per_ip_per_hour: int = Field(default=30, ge=1)
+    # Public directory "Run Free Trial" playground (POST /v1/directory/{slug}/playground-trial), fixed windows.
+    playground_trial_per_ip_per_window: int = Field(default=10, ge=1)
+    playground_trial_per_ip_slug_per_window: int = Field(default=3, ge=1)
+    playground_trial_window_seconds: int = Field(default=600, ge=1, le=86400)
+    playground_trial_timeout_seconds: float = Field(default=10.0, gt=0, le=10)
     # CONTRACT v2.12 merchant webhooks: the outbox dispatcher and its retry schedule.
     webhook_dispatcher_enabled: bool = True
     webhook_poll_interval_seconds: float = Field(default=2.0, gt=0, le=60)
