@@ -2025,6 +2025,16 @@ class KaspaEngine:
         )
         return [_as_dict(entry) for entry in _as_list(_as_dict(response).get("entries"))]
 
+    async def utxos_for_addresses(self, addresses: Iterable[str]) -> list[dict[str, Any]]:
+        """Batch node UTXO entries (RPC form) for one or more addresses; ``RpcUnavailableError`` if the node is down."""
+        addr_list = [addr for addr in addresses if addr]
+        if not addr_list:
+            return []
+        response = await self._rpc(
+            "get_utxos_by_addresses", lambda client: client.get_utxos_by_addresses({"addresses": addr_list})
+        )
+        return [_as_dict(entry) for entry in _as_list(_as_dict(response).get("entries"))]
+
     async def channel_funding_unspent(self, script_public_key: str, tx_id: str, index: int) -> bool:
         """kasgate-channels-v1 (channel red-team finding 5): is a channel's funding output still unspent?
 

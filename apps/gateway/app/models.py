@@ -6,6 +6,7 @@ from typing import Any
 
 from sqlalchemy import (
     CHAR,
+    JSON,
     BigInteger,
     Boolean,
     CheckConstraint,
@@ -1692,4 +1693,78 @@ class MerchantShowcaseProfile(TimestampMixin, Base):
         CheckConstraint(f"category IN ({_sql_in(SHOWCASE_CATEGORIES)})", name="category_known"),
         CheckConstraint("website_url LIKE 'https://%'", name="website_url_https"),
         CheckConstraint("logo_url IS NULL OR logo_url LIKE 'https://%'", name="logo_url_https"),
+    )
+
+
+L1_WEBHOOK_EVENTS: tuple[str, ...] = ("utxo.incoming", "utxo.outgoing", "utxo.confirmed")
+L1_WEBHOOK_TEST_EVENT = "l1.webhook.test"
+L1_WEBHOOK_STATUSES: tuple[str, ...] = ("active", "paused", "disabled")
+L1_WEBHOOK_BILLING_MODES: tuple[str, ...] = ("prepaid", "402")
+L1_WEBHOOK_DELIVERY_STATUSES: tuple[str, ...] = ("pending", "delivered", "failed", "dead")
+
+_JSONB_COMPAT = JSON().with_variant(JSONB(), "postgresql")
+
+
+class L1WebhookSubscription(TimestampMixin, Base):
+    """Real-time Kaspa L1 address webhook subscription owned by a merchant."""
+
+    __tablename__ = "l1_webhook_subscriptions"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    merchant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("merchants.id", ondelete="CASCADE"), nullable=False
+    )
+    address: Mapped[str] = mapped_column(String(128), nullable=False)
+    target_url: Mapped[str] = mapped_column(String(500), nullable=False)
+    secret_ciphertext: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    events: Mapped[list[str]] = mapped_column(_JSONB_COMPAT, nullable=False)
+    min_confirmations: Mapped[int] = mapped_column(Integer, nullable=False, default=10, server_default="10")
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="active", server_default="active")
+    last_utxo_snapshot: Mapped[dict[str, Any]] = mapped_column(
+        _JSONB_COMPAT, nullable=False, default=dict, server_default=text("'{}'")
+    )
+    last_polled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    consecutive_failures: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    billing_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="402", server_default="402")
+    paid_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    deliveries_used: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    deliveries_quota: Mapped[int] = mapped_column(Integer, nullable=False, default=1000, server_default="1000")
+
+    __table_args__ = (
+        Index("ix_l1_webhook_subscriptions_status_paid_until", "status", "paid_until"),
+        Index("ix_l1_webhook_subscriptions_merchant_status", "merchant_id", "status"),
+        CheckConstraint(f"status IN ({_sql_in(L1_WEBHOOK_STATUSES)})", name="status_known"),
+        CheckConstraint(f"billing_mode IN ({_sql_in(L1_WEBHOOK_BILLING_MODES)})", name="billing_mode_known"),
+        CheckConstraint("min_confirmations >= 1 AND min_confirmations <= 1000", name="min_confirmations_range"),
+        CheckConstraint("consecutive_failures >= 0", name="consecutive_failures_nonneg"),
+        CheckConstraint("deliveries_used >= 0 AND deliveries_quota >= 0", name="quota_nonneg"),
+        CheckConstraint("target_url LIKE 'https://%'", name="target_url_https"),
+    )
+
+
+class L1WebhookDelivery(TimestampMixin, Base):
+    """Idempotent outbound delivery record for an L1 webhook subscription."""
+
+    __tablename__ = "l1_webhook_deliveries"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    subscription_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("l1_webhook_subscriptions.id", ondelete="CASCADE"), nullable=False
+    )
+    event_id: Mapped[str] = mapped_column(String(160), nullable=False)
+    event_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    payload_json: Mapped[dict[str, Any]] = mapped_column(_JSONB_COMPAT, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending", server_default="pending")
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_http_status: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    last_error: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint("subscription_id", "event_id"),
+        Index("ix_l1_webhook_deliveries_status_next_attempt", "status", "next_attempt_at"),
+        Index("ix_l1_webhook_deliveries_sub_created", "subscription_id", "created_at"),
+        CheckConstraint(f"status IN ({_sql_in(L1_WEBHOOK_DELIVERY_STATUSES)})", name="status_known"),
+        CheckConstraint("attempts >= 0", name="attempts_nonneg"),
     )

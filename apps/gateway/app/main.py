@@ -36,6 +36,9 @@ from app.feeds import router as feeds_router
 from app.fees import HEADER_FEE_VERSION, FeeVersionMiddleware
 from app.fees_routes import router as fees_router
 from app.kaspa_engine import engine as kaspa_engine
+from app.kaspa_l1_feeds import router as kaspa_l1_feeds_router
+from app.l1_webhooks import L1WebhookWatcher
+from app.l1_webhooks import router as l1_webhooks_router
 from app.ledger import LedgerWorker
 from app.merchant_showcase import router as merchant_showcase_router
 from app.mpp import HEADER_PAYMENT_RECEIPT, HEADER_WWW_AUTHENTICATE
@@ -134,6 +137,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.webhook_dispatcher = dispatcher
     if settings.webhook_dispatcher_enabled:
         dispatcher.start()
+    l1_webhook_watcher = L1WebhookWatcher(get_sessionmaker(), kaspa_engine, webhook_client)
+    app.state.l1_webhook_watcher = l1_webhook_watcher
+    if settings.l1_webhook_watcher_enabled:
+        l1_webhook_watcher.start()
     ledger_worker = LedgerWorker(get_sessionmaker(), kaspa_engine, extra_passes=[failed_delivery_sweep_pass])
     app.state.ledger_worker = ledger_worker
     if settings.ledger_worker_enabled:
@@ -192,6 +199,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 await channel_watcher
         await lookup_client.aclose()
         await dispatcher.stop()
+        await l1_webhook_watcher.stop()
         await ledger_worker.stop()
         await debit_sweeper.stop()
         await reputation_job.stop()
@@ -259,6 +267,8 @@ def create_app() -> FastAPI:
     app.include_router(merchant_showcase_router)
     app.include_router(fees_router)
     app.include_router(webhooks_router)
+    app.include_router(l1_webhooks_router)
+    app.include_router(kaspa_l1_feeds_router)
     app.include_router(proxy_router)
     app.include_router(receipts_router)
     app.include_router(channels_router)
