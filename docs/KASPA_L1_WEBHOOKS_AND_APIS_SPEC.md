@@ -112,6 +112,8 @@ Headers sent on every delivery:
 * `X-KasGate-Delivery-Id`: delivery UUID
 * `X-KasGate-Network`: configured Kaspa network (`kaspa:testnet-10` or `kaspa:mainnet`)
 
+Pruned node UTXO watching tracks the newest 2,000 outpoints per address. Seeding and polling read that window directly, so addresses with more than 2,000 unspent outputs report changes only inside the newest 2,000 outpoints.
+
 Failed deliveries retry with exponential backoff up to 5 attempts before transitioning to `dead`. Repeated dead deliveries automatically set the subscription status to `disabled`. Both per subscription delivery quotas and hourly delivery caps are enforced.
 
 ## Metered Kaspa L1 and KCC20 Directory Endpoints

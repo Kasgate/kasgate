@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import sys
-import types
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -96,75 +94,31 @@ async def _fund_prepaid(
         return bal
 
 
-class _StubUtxoItem(dict[str, Any]):
-    def __init__(self, **kwargs: Any) -> None:
-        super().__init__(**kwargs)
-        for k, v in kwargs.items():
-            setattr(self, k, v)
+def _rpc_utxo(tx_char: str, index: int, amount: int, block_daa: int) -> dict[str, Any]:
+    """One node UTXO entry in RPC form for `address`."""
+    return {
+        "address": TN10_ADDR,
+        "outpoint": {"transactionId": tx_char * 64, "index": index},
+        "utxoEntry": {
+            "amount": amount,
+            "blockDaaScore": block_daa,
+            "isCoinbase": False,
+            "scriptPublicKey": {"version": 0, "scriptPublicKey": "20" + "11" * 32 + "ac"},
+        },
+    }
 
 
-def _install_stub_inspector(monkeypatch: pytest.MonkeyPatch, diff_fn: Any) -> None:
-    mod = types.ModuleType("app.kaspa_l1_inspector")
-    mod.KaspaUtxoItem = _StubUtxoItem  # type: ignore[attr-defined]
-    mod.diff_address_utxo_snapshot = diff_fn  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "app.kaspa_l1_inspector", mod)
+def _install_node(
+    stub_engine: StubEngine, monkeypatch: pytest.MonkeyPatch, state: list[dict[str, Any]], daa: int
+) -> None:
+    async def _utxos_for_address(address: str) -> list[dict[str, Any]]:
+        return [dict(u) for u in state if u["address"] == address]
 
+    async def _block_dag_info() -> dict[str, Any]:
+        return {"virtualDaaScore": daa}
 
-def _simple_diff(
-    prev_snapshot: dict[str, Any],
-    current_utxos: list[dict[str, Any]],
-    virtual_daa_score: int,
-    *,
-    min_confirmations: int = 10,
-) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    next_snap: dict[str, Any] = {}
-    events: list[dict[str, Any]] = []
-    for entry in current_utxos:
-        tx_id = str(entry["tx_id"])
-        idx = int(entry.get("output_index", entry.get("index", 0)))
-        key = f"{tx_id}:{idx}"
-        block_daa = int(entry.get("block_daa_score", 0))
-        confs = max(virtual_daa_score - block_daa, 0)
-        confirmed = confs >= min_confirmations
-        next_snap[key] = {
-            "amount_sompi": int(entry.get("amount_sompi", entry.get("amount", 0))),
-            "confirmed": confirmed,
-        }
-        if key not in prev_snapshot:
-            events.append(
-                {
-                    "event_id": f"utxo.incoming:{key}",
-                    "event_type": "utxo.incoming",
-                    "tx_id": tx_id,
-                    "output_index": idx,
-                    "amount_sompi": int(entry.get("amount", 0)),
-                    "confirmations": confs,
-                }
-            )
-        elif confirmed and not prev_snapshot[key].get("confirmed", False):
-            events.append(
-                {
-                    "event_id": f"utxo.confirmed:{key}",
-                    "event_type": "utxo.confirmed",
-                    "tx_id": tx_id,
-                    "output_index": idx,
-                    "amount_sompi": int(entry.get("amount", 0)),
-                    "confirmations": confs,
-                }
-            )
-    for key, old in prev_snapshot.items():
-        if key not in next_snap:
-            tx_id, idx_s = key.split(":", 1)
-            events.append(
-                {
-                    "event_id": f"utxo.outgoing:{key}",
-                    "event_type": "utxo.outgoing",
-                    "tx_id": tx_id,
-                    "output_index": int(idx_s),
-                    "amount_sompi": int(old.get("amount_sompi", 0)),
-                }
-            )
-    return next_snap, events
+    monkeypatch.setattr(stub_engine, "utxos_for_address", _utxos_for_address, raising=False)
+    monkeypatch.setattr(stub_engine, "block_dag_info", _block_dag_info, raising=False)
 
 
 # ---------------------------------------------------------------- migration 0037
@@ -251,7 +205,6 @@ async def test_create_subscription_402_challenge_payment_and_replay(
     stub_engine: StubEngine,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _install_stub_inspector(monkeypatch, _simple_diff)
     _mid, key = await _make_merchant(sessionmaker)
 
     payload = {
@@ -316,7 +269,6 @@ async def test_create_subscription_prepaid_debit_and_insufficient_balance(
     sessionmaker: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _install_stub_inspector(monkeypatch, _simple_diff)
     mid, key = await _make_merchant(sessionmaker)
 
     payload = {
@@ -417,7 +369,6 @@ async def test_ownership_isolation_crud_cap_and_rate_limit(
     override_settings: Any,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _install_stub_inspector(monkeypatch, _simple_diff)
     override_settings(l1_webhook_max_active_per_merchant=2, rl_l1_webhook_write_per_minute=20)
     mid_a, key_a = await _make_merchant(sessionmaker)
     _mid_b, key_b = await _make_merchant(sessionmaker)
@@ -493,19 +444,11 @@ async def test_snapshot_seeding_watcher_dedup_hmac_and_test_endpoint(
     webhook_receiver: WebhookReceiver,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _install_stub_inspector(monkeypatch, _simple_diff)
     mid, key = await _make_merchant(sessionmaker)
     await _fund_prepaid(sessionmaker, mid, 200_000_000)
 
-    utxo_state: list[dict[str, Any]] = [
-        {"address": TN10_ADDR, "tx_id": "a" * 64, "index": 0, "amount": 50_000_000, "block_daa_score": 100}
-    ]
-
-    async def _utxos_for_addresses(addresses: list[str]) -> list[dict[str, Any]]:
-        return [u for u in utxo_state if u["address"] in addresses]
-
-    monkeypatch.setattr(stub_engine, "utxos_for_addresses", _utxos_for_addresses, raising=False)
-    stub_engine.virtual_daa_score_value = 120
+    utxo_state: list[dict[str, Any]] = [_rpc_utxo("a", 0, 50_000_000, 100)]
+    _install_node(stub_engine, monkeypatch, utxo_state, 120)
 
     # Create subscription -> seeds existing UTXO into last_utxo_snapshot
     res = await client.post(
@@ -528,9 +471,7 @@ async def test_snapshot_seeding_watcher_dedup_hmac_and_test_endpoint(
     assert await poll_l1_subscriptions_once(sessionmaker, stub_engine, settings) == 0
 
     # New incoming UTXO arrives -> 1 event enqueued
-    utxo_state.append(
-        {"address": TN10_ADDR, "tx_id": "b" * 64, "index": 1, "amount": 75_000_000, "block_daa_score": 118}
-    )
+    utxo_state.append(_rpc_utxo("b", 1, 75_000_000, 118))
     assert await poll_l1_subscriptions_once(sessionmaker, stub_engine, settings) == 1
 
     # Polling again with same UTXO does not duplicate
@@ -576,7 +517,6 @@ async def test_retries_dead_letter_auto_disable_and_hourly_cap(
     override_settings: Any,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _install_stub_inspector(monkeypatch, _simple_diff)
     override_settings(
         l1_webhook_max_attempts=2,
         l1_webhook_disable_after_failures=2,
@@ -587,12 +527,7 @@ async def test_retries_dead_letter_auto_disable_and_hourly_cap(
     await _fund_prepaid(sessionmaker, mid, 200_000_000)
 
     utxo_state: list[dict[str, Any]] = []
-
-    async def _utxos_for_addresses(addresses: list[str]) -> list[dict[str, Any]]:
-        return [u for u in utxo_state if u["address"] in addresses]
-
-    monkeypatch.setattr(stub_engine, "utxos_for_addresses", _utxos_for_addresses, raising=False)
-    stub_engine.virtual_daa_score_value = 200
+    _install_node(stub_engine, monkeypatch, utxo_state, 200)
 
     res = await client.post(
         "/api/l1-webhooks/subscriptions",
@@ -609,9 +544,7 @@ async def test_retries_dead_letter_auto_disable_and_hourly_cap(
 
     # Add 3 incoming UTXOs; hourly cap is 2 so only 2 deliveries are enqueued
     for idx in range(3):
-        utxo_state.append(
-            {"address": TN10_ADDR, "tx_id": f"{idx}" * 64, "index": idx, "amount": 10_000, "block_daa_score": 190}
-        )
+        utxo_state.append(_rpc_utxo(str(idx + 1), idx, 10_000, 190))
     settings = get_settings()
     base_time = datetime.now(UTC)
     assert await poll_l1_subscriptions_once(sessionmaker, stub_engine, settings, now=base_time) == 2

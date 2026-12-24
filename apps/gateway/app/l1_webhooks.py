@@ -38,7 +38,6 @@ from app.models import (
     PrepaidBalance,
 )
 from app.payments import PaymentVerificationError, RpcUnavailableError
-from app.prepaid import prepaid_challenge_key
 from app.schemas import (
     HEADER_PAYMENT_REQUIRED,
     HEADER_PAYMENT_SIGNATURE,
@@ -307,93 +306,36 @@ def _limits_read(settings: Settings) -> L1WebhookLimitsRead:
 # ---------------------------------------------------------------- inspector bridge
 
 
-def _to_utxo_item(entry: Mapping[str, Any], virtual_daa_score: int, item_cls: Any) -> Any:
-    if isinstance(entry, item_cls):
-        return entry
-    outpoint = entry.get("outpoint") if isinstance(entry.get("outpoint"), Mapping) else {}
-    utxo_entry = entry.get("utxoEntry") if isinstance(entry.get("utxoEntry"), Mapping) else {}
-    tx_id = str(outpoint.get("transactionId") or outpoint.get("transaction_id") or entry.get("tx_id") or "").lower()
-    output_index = int(
-        outpoint.get("index") if outpoint.get("index") is not None else entry.get("output_index", entry.get("index", 0))
-    )
-    amount_sompi = int(
-        utxo_entry.get("amount")
-        if utxo_entry.get("amount") is not None
-        else entry.get("amount_sompi", entry.get("amount", 0))
-    )
-    block_daa = int(
-        utxo_entry.get("blockDaaScore")
-        if utxo_entry.get("blockDaaScore") is not None
-        else entry.get("block_daa_score", 0)
-    )
-    is_coinbase = bool(
-        utxo_entry.get("isCoinbase") if utxo_entry.get("isCoinbase") is not None else entry.get("is_coinbase", False)
-    )
-    spk = utxo_entry.get("scriptPublicKey") if utxo_entry else entry.get("script_public_key_hex", "")
-    if isinstance(spk, Mapping):
-        script_version = int(spk.get("version", 0))
-        script_hex = str(spk.get("scriptPublicKey") or spk.get("script") or "").lower()
-    else:
-        script_version = int(entry.get("script_version", 0))
-        script_hex = str(spk or "").lower()
-    confirmations = max(virtual_daa_score - block_daa, 0) if virtual_daa_score >= block_daa else 0
-    return item_cls(
-        tx_id=tx_id,
-        output_index=output_index,
-        amount_sompi=amount_sompi,
-        block_daa_score=block_daa,
-        is_coinbase=is_coinbase,
-        confirmations_daa=confirmations,
-        script_public_key_hex=script_hex,
-        script_version=script_version,
-    )
+async def _fetch_watch_utxos(engine: Any, address: str, network: str) -> tuple[Sequence[Any], int | None]:
+    """Newest outpoints of `address` (up to the default 2000 window) plus the virtual DAA score, for the diff."""
+    from app.kaspa_l1_inspector import fetch_address_utxos_for_watch
+
+    items, virtual_daa = await fetch_address_utxos_for_watch(address, engine=engine, network=network)
+    return items, virtual_daa
 
 
 def _diff_utxo_snapshot(
     prev_snapshot: Mapping[str, Any],
-    current_utxos: Sequence[Mapping[str, Any]],
-    virtual_daa_score: int,
+    current_utxos: Sequence[Any],
+    virtual_daa_score: int | None,
     *,
     min_confirmations: int = 10,
 ) -> tuple[dict[str, Any], list[Any]]:
-    from app.kaspa_l1_inspector import KaspaUtxoItem, diff_address_utxo_snapshot
+    from app.kaspa_l1_inspector import diff_address_utxo_snapshot
 
-    items = [_to_utxo_item(entry, virtual_daa_score, KaspaUtxoItem) for entry in current_utxos]
     return diff_address_utxo_snapshot(
         dict(prev_snapshot),
-        items,
+        list(current_utxos),
         virtual_daa_score,
         min_confirmations=min_confirmations,
     )
 
 
-async def _fetch_batch_utxos(engine: Any, addresses: Sequence[str]) -> list[dict[str, Any]]:
-    if not addresses:
-        return []
-    if hasattr(engine, "utxos_for_addresses"):
-        result = await engine.utxos_for_addresses(list(addresses))
-        return list(result)
-    if hasattr(engine, "get_utxos_by_addresses"):
-        raw = await engine.get_utxos_by_addresses({"addresses": list(addresses)})
-        if isinstance(raw, Mapping):
-            entries = raw.get("entries", [])
-            return [dict(item) for item in entries if isinstance(item, Mapping)]
-        return list(raw)
-    if hasattr(engine, "utxos_for_address"):
-        collected: list[dict[str, Any]] = []
-        for addr in addresses:
-            entries = await engine.utxos_for_address(addr)
-            collected.extend(entries)
-        return collected
-    raise RpcUnavailableError("Kaspa engine does not support UTXO lookups")
-
-
-async def _seed_initial_snapshot(engine: Any, address: str, min_confirmations: int) -> dict[str, Any]:
+async def _seed_initial_snapshot(engine: Any, address: str, network: str, min_confirmations: int) -> dict[str, Any]:
     """Best-effort initial UTXO snapshot so historical outputs do not fire synthetic incoming events."""
     try:
-        utxos = await _fetch_batch_utxos(engine, [address])
-        daa_score = await engine.virtual_daa_score()
-        snapshot, _events = _diff_utxo_snapshot({}, utxos, int(daa_score), min_confirmations=min_confirmations)
+        utxos, virtual_daa = await _fetch_watch_utxos(engine, address, network)
+        snapshot, _events = _diff_utxo_snapshot({}, utxos, virtual_daa, min_confirmations=min_confirmations)
         return dict(snapshot)
     except Exception as exc:
         logger.warning("l1 webhook initial snapshot seeding failed for %s: %s", address, exc)
@@ -483,7 +425,7 @@ async def _debit_prepaid_balance(
                 return False, "invalid_prepaid_header"
             target_pubkey = pubkey
         else:
-            from app.prepaid import StoredPrepaidChallenge
+            from app.proxy import StoredPrepaidChallenge, prepaid_challenge_key
 
             try:
                 stored_raw = await redis.get(prepaid_challenge_key(debit_hdr.nonce))
@@ -833,7 +775,9 @@ async def create_subscription(
         if err_response is not None:
             return err_response
 
-    initial_snapshot = await _seed_initial_snapshot(engine, validated_address, payload.min_confirmations)
+    initial_snapshot = await _seed_initial_snapshot(
+        engine, validated_address, settings.kaspa_network, payload.min_confirmations
+    )
     plaintext_secret = generate_webhook_secret()
     now = _now()
     sub = L1WebhookSubscription(
@@ -1027,13 +971,6 @@ async def test_subscription(
 # ---------------------------------------------------------------- watcher
 
 
-def _extract_utxo_address(entry: Mapping[str, Any]) -> str | None:
-    addr = entry.get("address")
-    if isinstance(addr, str) and addr:
-        return addr.strip().lower()
-    return None
-
-
 def _event_id_and_type(event_data: Mapping[str, Any], sub: L1WebhookSubscription) -> tuple[str, str]:
     event_type = str(event_data.get("event_type") or event_data.get("type") or "")
     raw_id = event_data.get("event_id") or event_data.get("id")
@@ -1079,22 +1016,19 @@ async def poll_l1_subscriptions_once(
             return 0
 
         unique_addresses = list(dict.fromkeys(sub.address for sub in subs))
-        try:
-            all_utxos = await _fetch_batch_utxos(engine, unique_addresses)
-            virtual_daa = int(await engine.virtual_daa_score())
-        except Exception as exc:
-            logger.warning("l1 webhook watcher poll failed: %s", exc)
-            return 0
-
-        utxos_by_address: dict[str, list[dict[str, Any]]] = {addr: [] for addr in unique_addresses}
-        for entry in all_utxos:
-            addr = _extract_utxo_address(entry)
-            if addr is not None and addr in utxos_by_address:
-                utxos_by_address[addr].append(entry)
+        fetched: dict[str, tuple[Sequence[Any], int | None]] = {}
+        for addr in unique_addresses:
+            try:
+                fetched[addr] = await _fetch_watch_utxos(engine, addr, settings.kaspa_network)
+            except Exception as exc:
+                # Skip this address for this pass so an unavailable node never looks like spent UTXOs.
+                logger.warning("l1 webhook watcher poll failed for %s: %s", addr, exc)
 
         hour_ago = current_time - timedelta(hours=1)
         for sub in subs:
-            addr_utxos = utxos_by_address.get(sub.address, [])
+            if sub.address not in fetched:
+                continue
+            addr_utxos, virtual_daa = fetched[sub.address]
             new_snapshot, raw_events = _diff_utxo_snapshot(
                 sub.last_utxo_snapshot,
                 addr_utxos,
