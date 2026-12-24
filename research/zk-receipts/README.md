@@ -97,10 +97,11 @@ pass `verify_receipt` first. Only public fixture files are read. The fixture key
 
 ## Offline verification and tests
 
-The repo's CI does not cover `research/`, so run these locally:
+The CI job `ZK Receipts (offline verifier)` runs the Python tests below (including the batch verifier tests)
+and the Go circuit tests on every push and pull request. The script engine tests run locally:
 
 ```
-cd research/zk-receipts && python -m pytest -q          # 6 tests (needs pydantic; imports the buyer SDK from the repo)
+cd research/zk-receipts && python -m pytest -q          # 114 tests (needs pydantic; imports the buyer SDK from the repo)
 cd circuit && go test ./...                             # 7 tests: vectors, circuit accept/reject, R1CS, pins, offline verifier, encoding
 cd ../tn10 && cargo test --release                      # 10 tests on the real rusty-kaspa v2.1.0 script engine
 ```
@@ -117,6 +118,64 @@ each of these:
 The tn10 tests run the same cases through `kaspa-txscript` `OpZkPrecompile`: a valid proof passes, and a tampered
 root, wrong N, N = 0 or 9, another batch's proof and tampered proof bytes all fail. They also show that the wrong
 signer and a compute budget one below the minimum fail.
+
+## Batch and receipt signature verifier
+
+`verify_batch.py` checks a batch manifest end to end. It is a read only offline tool for the Testnet 10
+research trial. The setup behind the proofs is a trial only single party trusted setup, so a valid proof must
+not be relied on outside this trial, and no production or mainnet claim is made.
+
+For each manifest it fails closed (exit code 1) on the first problem, in this order:
+
+1. Manifest structure: required fields present, no unknown fields, `n` a strict integer (not a boolean) with
+   1 <= n <= 8, exactly `n` receipt entries, and, when `slots` is given, exactly 8 slots whose unused
+   slots (index n and above) are 32 zero bytes.
+2. Receipt signatures: every receipt is checked with the existing buyer SDK verifier
+   `verify_receipt` (`packages/buyer-sdk/kasgate_client/receipt.py`, BIP-340 over the tagged JCS bytes),
+   against the pinned `gateway_pubkey` in the entry and the raw response body. Channel receipts also need
+   their channel context. A one byte change in any receipt field, body or signature fails here.
+3. Merkle root: the digests of the verified receipts are committed with the reference tree in
+   `zk_receipts.py` (the same leaf, node, padding and N binding as the circuit), and the result must equal
+   `batch_root`. When `slots` is given, used slots must equal the receipt digests in order.
+4. Groth16 proof: `proof_gnark_hex` is verified against the committed trial verifying key
+   (`artifacts/vk.gnark.bin`, pinned by `setup.json`) and the public inputs [root_fe, n] through the gnark
+   verifier in `circuit/cmd/zkrbatch`. A tampered root, wrong n, a proof from another batch or altered
+   proof bytes fail here.
+
+Manifests for every batch size 1 <= N <= 8 are committed in `manifests/batch_n1.json` to
+`manifests/batch_n8.json`, with their proofs in `artifacts/proofs/batches/`. They use the two committed
+public fixture receipts (the on chain receipt and the channel receipt), alternating in batch order, so every
+receipt carries a real BIP-340 signature. No signing key is included. These proofs were made with the same
+trial proving key as the earlier proofs (pinned by `pk_sha256` in `setup.json`); the proving key is not
+committed.
+
+`circuit/cmd/zkrbatch prove -keys DIR -digests FILE -out FILE` can make a proof for a new list of 1 to 8
+digests, but only where the uncommitted trial proving key is available. Verification never needs it.
+
+## Reproducible checks from a clean checkout
+
+Prerequisites: Python 3.12 or newer with the buyer SDK installed, and Go 1.27.3 for the Groth16 verifier and
+circuit tests. Rust 1.94.0 is needed only for the script engine tests. Nothing below uses a network after
+the dependencies are installed, and nothing broadcasts a transaction.
+
+```
+git clone https://github.com/Kasgate/kasgate && cd kasgate
+pip install -e packages/buyer-sdk pytest ruff
+
+# 1. Offline Groth16 verification (committed proofs, tampered root, wrong N, moved proof, altered proof bytes)
+cd research/zk-receipts/circuit && go test ./... && cd ..
+
+# 2. Batch and BIP-340 signature verification CLI, all committed manifests for batches 1 to 8
+python verify_batch.py --all
+python verify_batch.py --manifest manifests/batch_n3.json
+
+# Batch verifier tests and reference vector tests (114 tests)
+python -m pytest -q
+python zk_receipts.py --check
+
+# 3. Script engine tests (rusty-kaspa v2.1.0 OpZkPrecompile, 10 tests)
+cd tn10 && cargo test --release
+```
 
 ## TN10 verification transaction (`tn10/`): prepared, NOT broadcast
 

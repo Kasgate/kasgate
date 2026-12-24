@@ -41,7 +41,7 @@ This roadmap describes how the trial could progress toward a dependable, verifia
 | Offline verification | Offline verifier tests accept the committed proofs and reject tampered roots, wrong batch sizes, proofs moved to another batch, and altered proof bytes. |
 | Script engine | The same cases pass through the rusty-kaspa script engine's ZK verifier (`OpZkPrecompile`) in tests. |
 | Testnet-10 transaction | The verification transaction is prepared and dry-run offline; the repository records it as **not broadcast**. |
-| Product integration | None. The research folder is not covered by the repository's CI. |
+| Product integration | None. The repository CI runs the research trial tests in the job ZK Receipts (offline verifier). |
 
 ---
 
@@ -111,3 +111,22 @@ Dependencies: the existing signed receipt format and SDK receipt verifiers, Kasp
 - **On-chain check:** the published testnet-10 verification transaction is accepted and visible on the explorer.
 - **Isolation:** payments and receipts behave identically with ZK receipts absent, failing or disabled.
 - **Setup integrity:** ceremony transcripts or proof-system parameters are published and independently checkable before any reliance on proofs.
+
+### Reproducible checks (clean checkout)
+
+These commands rerun the checks for the Testnet 10 research trial. The proofs come from a trial only single
+party trusted setup, and nothing here is a production or mainnet claim. Details are in
+`research/zk-receipts/README.md`.
+
+```
+pip install -e packages/buyer-sdk pytest ruff
+cd research/zk-receipts/circuit && go test ./... && cd ..     # offline Groth16 verification
+python verify_batch.py --all                                  # batch and BIP-340 signature verification, N = 1 to 8
+python -m pytest -q                                           # reference vectors and batch verifier tests
+cd tn10 && cargo test --release                               # script engine tests
+```
+
+The batch verifier checks every receipt with the existing buyer SDK receipt verifier before recomputing the
+Merkle root, then verifies the Groth16 proof against the recomputed root and batch size. It fails closed on a
+one byte receipt or signature change, a tampered root, a wrong batch size, a batch size outside 1 to 8, a
+proof moved to another batch, altered proof bytes, nonzero data in unused slots, and malformed manifests.
