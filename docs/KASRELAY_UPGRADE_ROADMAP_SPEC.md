@@ -13,13 +13,13 @@ KasRelay lets anyone who runs a Kaspa node sell read access to it, one paid call
 
 The **KasRelay Upgrade** turns this into a production-grade, agent-friendly marketplace for node access: a precise 402 challenge for unit-priced calls, proof-of-delivery receipts, safe retries, GateKeeper-aware discovery and spend limits, non-custodial operator payouts in KAS or stablecoins, and a simple, reproducible operator deployment.
 
-> **Status Notice:** Features described in this specification are **Post-Mainnet Roadmap** items and are **not yet live on Testnet-10 or Mainnet Beta**. Mainnet Beta ships first with KasRelay shown as "Coming soon" on the product grid, and is not blocked by this work.
+> **Status Notice:** The core Gateway and GateKeeper implementation described in this specification, including **1.5% KasRelay billing**, is **live on Testnet-10 and Mainnet**. The product grid shows KasRelay as live. Later phases listed below keep their own status.
 
 ### Non-Custodial Guardrails
 - **Strictly non-custodial and stateless:** no pooled operator balances and no escrow held by KasGate. Payments settle directly on Kaspa L1 to the operator's own address, or through the existing non-custodial KasGate Pay stablecoin settlement route.
 - **Deterministic and idempotent:** a retried paid request is served at most once per payment, and every paid call can be tied to a verifiable receipt.
 - **Configuration parity:** the same configuration model is used on testnet-10 and Mainnet Beta, with the network chosen explicitly and validated at start-up.
-- **Planned fee:** KasRelay's planned platform fee is **1.5%**, implemented when KasRelay billing is built. The fee is always shown separately from the operator payout.
+- **Fee:** KasRelay's platform fee is **1.5%**, active for `kaspa-node` endpoints. The fee is always shown separately from the operator payout.
 
 ---
 
@@ -32,7 +32,7 @@ The **KasRelay Upgrade** turns this into a production-grade, agent-friendly mark
 | Payments | Per-call HTTP 402 payments, payment channels and prepaid credit, with signed receipts; Private 402 supported on the relay path. |
 | Operator accounting | Merchant operator statement (`kasgate-operator-statement-v1`) with CSV export. |
 | Covenants | KasRelay node staking vault exists as a testnet-10 SilverScript contract (`docs/COVENANTS_V2.md`). |
-| Missing | A KasRelay-specific 402 challenge for unit pricing, proof-of-delivery binding to response size or payload hash, a machine-readable KasRelay manifest for agents, partial-failure metering, stablecoin operator payouts, and KasRelay billing at the planned 1.5% fee. |
+| Missing | A KasRelay-specific 402 challenge for unit pricing, proof-of-delivery binding to response size or payload hash, a machine-readable KasRelay manifest for agents, partial-failure metering, stablecoin operator payouts, and KasRelay billing at the 1.5% fee. (Update: the core implementation, including 1.5% KasRelay billing, is now live.) |
 
 ---
 
@@ -65,7 +65,7 @@ Focus: pay node operators cleanly and transparently.
 | Capability | Specification |
 | --- | --- |
 | **Direct KAS or stablecoin payout** | Operator payouts settle directly on Kaspa L1 in KAS, or through KasGate Pay's non-custodial 1:1 USDC/USDT settlement, with no escrow held by KasGate. |
-| **Auditable fee split** | The operator share, the planned 1.5% KasRelay platform fee and the L1 network fee (passed through at cost) are shown as separate, auditable line items in receipts, statements and exports. |
+| **Auditable fee split** | The operator share, the 1.5% KasRelay platform fee and the L1 network fee (passed through at cost) are shown as separate, auditable line items in receipts, statements and exports. |
 
 ### Phase 4 — Operator Packaging, Routing & Hardening
 

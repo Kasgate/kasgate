@@ -78,7 +78,7 @@ export default function FeesPage() {
           body: (
             <p>
               Closing an on-chain payment channel charges a 1.0% close fee with a 0.2 KAS floor, the same 1.0% rate as GateKeeper. Channels opened under the
-              earlier 1.5% close fee still close at 1.5%. Products that are not live yet, such as KasRelay, show their fee on their own page before launch. Legacy testnet fee versions are documented in the{" "}
+              earlier 1.5% close fee still close at 1.5%. KasRelay node calls (endpoints with the kaspa node role) pay a 1.5% platform fee with a 0.2 KAS minimum fee output. Legacy testnet fee versions are documented in the{" "}
               <Link href="/docs" className="text-kas-400 hover:underline">
                 docs
               </Link>{" "}

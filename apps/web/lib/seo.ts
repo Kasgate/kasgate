@@ -164,7 +164,7 @@ const DOC_PAGES: readonly (readonly [string, string])[] = [
   ["/docs/private-402", "Private 402 (encrypted request and response bodies)"],
   ["/docs/reputation", "Seller reputation"],
   ["/docs/covenants", "Covenant upgrades"],
-  ["/docs/kasrelay", "Selling Kaspa node access (KasRelay)"],
+  ["/docs/kasrelay", "Selling Kaspa node access (KasRelay): live, paid node calls use the 1.5% KasRelay fee"],
   ["/docs/zk-receipts", "ZK receipts trial (local dry run)"],
 ];
 
