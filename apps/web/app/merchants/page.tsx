@@ -1,0 +1,45 @@
+import type { Metadata } from "next";
+import Link from "next/link";
+import { MerchantsShowcaseExplorer } from "@/components/merchants-showcase-explorer";
+import { gatewayRequest } from "@/lib/server/gateway";
+import { EMPTY_PUBLIC_MERCHANTS, SHOWCASE_DASHBOARD_PATH, normalizePublicMerchants } from "@/lib/merchants-showcase";
+import { pageMetadata } from "@/lib/seo";
+
+export const metadata: Metadata = pageMetadata({
+  title: "Merchants Accepting KasGate",
+  description: "Browse stores that accept KasGate payments on Kaspa. Merchants opt in and every listing is reviewed.",
+  path: "/merchants",
+});
+
+export const dynamic = "force-dynamic";
+
+export default async function MerchantsPage() {
+  const result = await gatewayRequest<unknown>("/v1/merchants", { query: { limit: 100, offset: 0 } });
+  // If the gateway does not have the showcase endpoint yet, show the Founding Merchants section instead of an error.
+  const initial = result.ok ? normalizePublicMerchants(result.data) : EMPTY_PUBLIC_MERCHANTS;
+
+  return (
+    <div className="mx-auto min-w-0 max-w-6xl px-4 py-10" data-merchants-page="">
+      <div className="mb-8 flex flex-wrap items-end justify-between gap-3">
+        <div className="min-w-0">
+          <h1 className="text-2xl font-semibold text-zinc-100 sm:text-3xl">Merchants Accepting KasGate</h1>
+          <p className="mt-2 max-w-2xl text-sm leading-relaxed text-zinc-400">
+            Stores that chose to be listed here and accept payments with KasGate. Listing is opt in, and every merchant is reviewed before it appears.
+          </p>
+          <p className="mt-2 text-xs text-zinc-500" data-merchants-directory-note="">
+            Looking for pay per call APIs for automated agents?{" "}
+            <Link href="/directory" className="text-kas-400 hover:underline">
+              Visit the API Directory
+            </Link>
+            .
+          </p>
+        </div>
+        <Link href={SHOWCASE_DASHBOARD_PATH} className="btn-secondary min-h-[44px] whitespace-nowrap" data-merchants-list-store="">
+          List your store
+        </Link>
+      </div>
+
+      <MerchantsShowcaseExplorer initial={initial} />
+    </div>
+  );
+}

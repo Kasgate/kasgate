@@ -488,6 +488,45 @@ export default function KasGatePayDocsPage() {
         </dl>
       </section>
 
+      <section id="merchants-showcase" aria-labelledby="merchants-showcase-heading" className="mt-12 min-w-0 scroll-mt-24" data-docs-merchants-showcase="">
+        <h2 id="merchants-showcase-heading" className="text-xl font-semibold text-zinc-50">
+          Merchants Accepting KasGate showcase
+        </h2>
+        <p className="mt-2 text-sm text-zinc-400">
+          The{" "}
+          <Link href="/merchants" className="text-kas-400 hover:text-kas-300">
+            Merchants Accepting KasGate
+          </Link>{" "}
+          page is a public showcase of stores that accept KasGate payments. Listing is free and opt in: nothing appears unless you choose to list your store. It is separate
+          from the{" "}
+          <Link href="/directory" className="text-kas-400 hover:text-kas-300">
+            API Directory
+          </Link>
+          , which lists pay per call APIs.
+        </p>
+        <ul className="mt-3 list-disc space-y-1 pl-5 text-sm text-zinc-400">
+          <li>
+            To list your store, open the{" "}
+            <Link href="/dashboard?tab=showcase" className="text-kas-400 hover:text-kas-300">
+              showcase tab in your dashboard
+            </Link>
+            , turn on the opt in switch, and fill in your business name, channel type, https:// website URL, category and a short description of up to 240 characters. City,
+            country, an https:// logo URL and a Pay Link slug are optional.
+          </li>
+          <li>You need a verified email and an active KasGate Pay link or a connected store. The checklist in the dashboard shows what is missing.</li>
+          <li>Every submission is reviewed before it goes live. Saving edits to an approved listing sends it for a quick new review. You can opt out at any time.</li>
+          <li>
+            Channel types: Online Store, Shopify, WooCommerce, Brick &amp; Mortar and Website. Categories: Retail &amp; Goods, Food &amp; Drink, Digital Goods, Services,
+            Hospitality &amp; Travel, Gaming &amp; Media and Other.
+          </li>
+          <li>
+            Developers can read the public list with{" "}
+            <code className="break-all font-mono text-zinc-300">GET /v1/merchants?category=&amp;channel_type=&amp;q=&amp;limit=50&amp;offset=0</code> on the gateway (
+            {(IS_TESTNET ? TESTNET_GATEWAY_URL : MAINNET_GATEWAY_URL)}). It returns approved merchants with the total and category and channel type counts.
+          </li>
+        </ul>
+      </section>
+
       <h2 className="mt-10 text-xl font-semibold text-zinc-50">Step 1: add the script</h2>
       <p className="mb-3 mt-2 text-sm text-zinc-400">
         Paste this before <code className="font-mono text-zinc-300">{"</body>"}</code>. The script is served from{" "}

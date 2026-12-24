@@ -10,6 +10,7 @@ export interface NavLink {
 const PRIMARY_NAV_ALL: readonly NavLink[] = [
   { href: "/gatekeeper", label: "GateKeeper" },
   { href: "/pay", label: "KasGate Pay" },
+  { href: "/merchants", label: "Merchants" },
   { href: "/quickstart", label: "Quickstart" },
   { href: "/docs", label: "Docs" },
   { href: "/directory", label: "Directory" },
@@ -21,6 +22,7 @@ const PRIMARY_NAV_ALL: readonly NavLink[] = [
 export const DESKTOP_NAV_BEFORE: readonly NavLink[] = [
   { href: "/gatekeeper", label: "GateKeeper" },
   { href: "/pay", label: "KasGate Pay" },
+  { href: "/merchants", label: "Merchants" },
 ];
 const DEVELOPERS_NAV_ALL: readonly NavLink[] = [
   { href: "/quickstart", label: "Quickstart" },
@@ -38,6 +40,7 @@ const FOOTER_GROUPS_ALL: readonly { title: string; links: readonly NavLink[] }[]
     links: [
       { href: "/pay", label: "KasGate Pay" },
       { href: "/gatekeeper", label: "GateKeeper" },
+      { href: "/merchants", label: "Merchants" },
       { href: "/directory", label: "Directory" },
       { href: "/docs/kasrelay", label: "KasRelay" },
       { href: "/beta", label: "Beta" },

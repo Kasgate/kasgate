@@ -127,6 +127,12 @@ The self hosted utility pack adds five endpoints. Like every paid endpoint, a re
   curl -i "https://api.kasgate.app/p/web-metadata?url=https://example.com&include_sitemap=true&max_sitemap_urls=50"
   ```
 
+### Merchants Accepting KasGate showcase
+
+[Merchants Accepting KasGate](https://kasgate.app/merchants) is a public, opt in showcase of stores that accept KasGate payments. Listing is free. A merchant opts in from the dashboard showcase tab (`/dashboard?tab=showcase`) with a business name, channel type, `https://` website URL, category and a short description of up to 240 characters, plus optional city, country, `https://` logo URL and Pay Link slug. Listing needs a verified email and an active KasGate Pay link or a connected store, and every submission is reviewed before it goes live. The showcase is separate from the API directory, which lists pay per call APIs.
+
+The public list is `GET /v1/merchants?category=&channel_type=&q=&limit=50&offset=0` on the gateway. It returns approved merchants with `total`, `categories` and `channel_types`. Channel types are `online_store`, `shopify`, `woocommerce`, `brick_and_mortar` and `website`. Categories are `retail`, `food-and-drink`, `digital-goods`, `services`, `hospitality`, `gaming` and `other`. The website reads it through the same origin route `GET /api/merchants`.
+
 ## Architecture
 
 | Component | Path | Stack | Role |
