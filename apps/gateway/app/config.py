@@ -191,6 +191,19 @@ class Settings(BaseSettings):
     webhook_test_events_kept: int = Field(default=20, ge=1, le=1000)
     # rotate-secret: how long the previous secret keeps signing deliveries alongside the new one.
     webhook_secret_overlap_seconds: int = Field(default=86_400, ge=0, le=7 * 86_400)
+    # Real-time Kaspa L1 address webhooks
+    l1_webhook_create_fee_sompi: int = Field(default=100_000_000, ge=1)
+    l1_webhook_window_days: int = Field(default=30, ge=1, le=365)
+    l1_webhook_deliveries_quota: int = Field(default=1000, ge=1, le=1_000_000)
+    l1_webhook_max_active_per_merchant: int = Field(default=10, ge=1, le=100)
+    l1_webhook_hourly_delivery_cap: int = Field(default=120, ge=1, le=10_000)
+    l1_webhook_max_attempts: int = Field(default=5, ge=1, le=20)
+    l1_webhook_disable_after_failures: int = Field(default=5, ge=1, le=100)
+    l1_webhook_watcher_enabled: bool = False
+    l1_webhook_poll_interval_seconds: float = Field(default=5.0, gt=0, le=300)
+    l1_webhook_poll_batch_size: int = Field(default=50, ge=1, le=500)
+    rl_l1_webhook_write_per_minute: int = Field(default=20, ge=1)
+    rl_l1_webhook_test_per_minute: int = Field(default=10, ge=1)
     # CONTRACT v2.13 prepaid ledger worker: credit expiry and re-checks of submitted refund payouts.
     ledger_worker_enabled: bool = True
     ledger_poll_interval_seconds: float = Field(default=30.0, gt=0, le=3600)
