@@ -15,6 +15,7 @@ import { MIN_SCORE_OPTIONS, meetsMinScore, parseMinScore } from "@/lib/reputatio
 import { AGENT_ROLES, type DirectoryEntry } from "@/lib/types";
 import { CopyButton } from "./copy-button";
 import { DemoChip } from "./demo-chip";
+import { DirectoryPlaygroundTrial } from "./directory-playground-trial";
 import { DirectoryTrustBadges } from "./directory-trust-badges";
 import { NodeHealthBadge } from "./node-health-badge";
 import { ReputationChip } from "./reputation-chip";
@@ -163,6 +164,7 @@ export function DirectoryExplorer({ entries }: { entries: DirectoryEntry[] }) {
                   </span>
                 ))}
               </div>
+              <DirectoryPlaygroundTrial slug={e.slug} freeTrialCalls={e.free_trial_calls ?? 0} />
               <div className="mt-4 flex items-center gap-2">
                 <code className="flex-1 overflow-x-auto rounded border border-zinc-800 bg-zinc-950 px-2 py-1.5 font-mono text-xs text-zinc-300">{e.proxy_url}</code>
                 <CopyButton value={e.proxy_url} />

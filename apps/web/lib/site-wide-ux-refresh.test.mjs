@@ -16,7 +16,7 @@ test("Pillar 1: homepage has Choose your path split, collapsible Technical & pri
   const home = src("app/page.tsx");
   assert.ok(home.includes("Choose your path"), "homepage renders Choose your path heading");
   assert.ok(home.includes("Accept payments for my store"), "store path card present");
-  assert.ok(home.includes("Monetize an API or AI agent"), "API/agent path card present");
+  assert.ok(home.includes("Monetize an API or autonomous agent"), "API/agent path card present");
   assert.ok(home.includes('href="/dashboard#dash-pay"'), "store path links to /dashboard#dash-pay");
   assert.ok(home.includes('href="/docs/gatekeeper"'), "API path links to /docs/gatekeeper");
   assert.ok(home.includes("data-technical-details"), "collapsible Technical & pricing details block present");

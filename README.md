@@ -189,6 +189,12 @@ pip install -e "packages/buyer-sdk[test]" -e "packages/mcp-server[test]"
 cd apps/web && npm ci && npm run typecheck && npm run lint && npm run build
 ```
 
+## Interactive Onboarding and Trial Playground
+
+- **Directory Free Trial Playground:** Eligible endpoints on `/directory` expose a one click **Run Free Trial** action backed by `POST /v1/directory/{slug}/playground-trial`, displaying HTTP status, latency, and formatted response output in browser with no wallet required.
+- **Interactive Checkout Preview:** Merchants can open **Preview Live Checkout** from `/` or `/pay` to test sample items, settlement rails, QR output, and the non custodial settlement flow before creating an account.
+- **Guided Merchant Onboarding:** New accounts on `/dashboard` see a dismissible three step checklist to pick a primary path (Store / Checkout or API / Agent), save a Kaspa receive address, and create a first pay link or endpoint.
+
 ## MCP Server and Agent Wallet
 
 Connect Claude Desktop, Cursor, or ChatGPT to KasGate paid endpoints with a local, fail closed Agent Wallet (`packages/mcp-server-node`):
