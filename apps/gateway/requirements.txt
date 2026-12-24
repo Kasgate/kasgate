@@ -12,3 +12,5 @@ PyYAML>=6.0.2,<7.0
 cryptography>=43,<46
 kaspa==2.1.0
 webauthn>=2.5,<2.8
+defusedxml>=0.7.1,<1.0
+pypdf>=5.0,<7.0
