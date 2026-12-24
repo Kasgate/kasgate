@@ -1,13 +1,14 @@
-"""Wave 4B (PR-4B-2): standalone settlement verification engine for the 3-hash non-custodial USDC/USDT rail.
+"""Standalone settlement verification engine for Kaspa L1, KCC-20 kUSDT (TN10), and stablecoin rails.
 
-* ``kaspa_l1``: atomic 2-output Kaspa L1 check (swap deposit + protocol fee in ONE accepted transaction).
-* ``interface``: the ``DestinationVerifier`` protocol, ``DestinationArrivalProof`` and exact 6-decimal helpers.
-* ``evm_base``: USDC on Base (EVM JSON-RPC receipt + ERC-20 ``Transfer`` log decoding).
-* ``tron_trc20``: USDT on TRC20 (Tron HTTP API tx info + ``Transfer`` log decoding).
-* ``mock``: deterministic offline / TN10 destination verifier.
+* kaspa_l1: atomic 2-output Kaspa L1 check (swap deposit + protocol fee in ONE accepted transaction).
+* kcc20 / kusdt_l1: Testnet 10 kUSDT (KCC-20) direct L1 covenant-output settlement verifier.
+* interface: the DestinationVerifier protocol, DestinationArrivalProof and exact 6-decimal helpers.
+* evm_base: USDC/USDT on Base and USDT on BNB (EVM JSON-RPC receipt + ERC-20 Transfer log decoding).
+* tron_trc20: USDT on TRC20 (Tron HTTP API tx info + Transfer log decoding).
+* solana_spl: USDT on Solana SPL.
+* mock: deterministic offline / TN10 destination verifier.
 
-Read-only and fail closed throughout; nothing here signs, submits or moves funds, and nothing is wired into the
-gateway's routes yet (PR-4B-1 owns the swap flow).
+Read-only and fail closed throughout; nothing here signs, submits or moves funds.
 """
 
 from app.settlement_verifier._common import (
@@ -60,6 +61,34 @@ from app.settlement_verifier.kaspa_l1 import (
     default_protocol_fee_sompi,
     verify_atomic_l1_settlement,
 )
+from app.settlement_verifier.kcc20 import (
+    KUSDT_TEMPLATE_HASH_HEX,
+    OWNER_SCHEME_P2PK_SCHNORR,
+    OWNER_SCHEME_P2SH,
+    Kcc20ParseError,
+    Kcc20State,
+    ParsedKcc20Input,
+)
+from app.settlement_verifier.kusdt_l1 import (
+    DEFAULT_KUSDT_TN10_MIN_DAA_DEPTH,
+    KUSDT_DECIMALS,
+    KUSDT_RAIL,
+    MAINNET_KUSDT_COVENANT_ID,
+    TN10_KUSDT_COVENANT_ID,
+    TRESTLY_TN10_FINALITY_DAA,
+    KusdtL1Verifier,
+    KusdtTransferProof,
+    KusdtTxInput,
+    KusdtTxLookup,
+    KusdtTxOutput,
+    KusdtTxRecord,
+    KusdtUtxoChecker,
+    RestKusdtTxLookup,
+    WrpcKusdtUtxoChecker,
+    configured_kusdt_min_daa_depth,
+    decode_kaspa_merchant_owner,
+    parse_rest_kusdt_tx,
+)
 from app.settlement_verifier.mock import (
     FORBIDDEN_RAILS,
     FORBIDDEN_TOKEN_CONTRACTS,
@@ -96,22 +125,31 @@ __all__ = [
     "BNB_USDT_CONTRACT",
     "BNB_USDT_DECIMALS",
     "BNB_USDT_RAIL",
+    "DEFAULT_KUSDT_TN10_MIN_DAA_DEPTH",
     "DEFAULT_MIN_CONFIRMATIONS",
-    "DEFAULT_SOLANA_MIN_CONFIRMATIONS",
     "DEFAULT_MIN_DAA_DEPTH",
+    "DEFAULT_SOLANA_MIN_CONFIRMATIONS",
     "ERC20_TRANSFER_TOPIC0",
     "FEE_FLOOR_SOMPI",
     "FORBIDDEN_RAILS",
     "FORBIDDEN_TOKEN_CONTRACTS",
     "KASPA_MAINNET",
     "KASPA_TESTNET_10",
+    "KUSDT_DECIMALS",
+    "KUSDT_RAIL",
+    "KUSDT_TEMPLATE_HASH_HEX",
+    "MAINNET_KUSDT_COVENANT_ID",
     "MAX_RESPONSE_BYTES",
     "MAX_SWAP_INPUT_SOMPI",
     "MOCK_RAIL",
+    "OWNER_SCHEME_P2PK_SCHNORR",
+    "OWNER_SCHEME_P2SH",
     "SOLANA_USDT_DECIMALS",
     "SOLANA_USDT_MINT",
     "SOLANA_USDT_RAIL",
     "STABLECOIN_DECIMALS",
+    "TN10_KUSDT_COVENANT_ID",
+    "TRESTLY_TN10_FINALITY_DAA",
     "TRON_MAINNET_GENESIS_BLOCK_ID",
     "TRON_USDT_CONTRACT",
     "TRON_USDT_DECIMALS",
@@ -130,17 +168,32 @@ __all__ = [
     "KaspaTxLookup",
     "KaspaTxOutput",
     "KaspaTxRecord",
+    "Kcc20ParseError",
+    "Kcc20State",
+    "KusdtL1Verifier",
+    "KusdtTransferProof",
+    "KusdtTxInput",
+    "KusdtTxLookup",
+    "KusdtTxOutput",
+    "KusdtTxRecord",
+    "KusdtUtxoChecker",
     "L1SettlementProof",
     "MockArrival",
     "MockDestinationVerifier",
+    "ParsedKcc20Input",
     "RestKaspaTxLookup",
+    "RestKusdtTxLookup",
     "SettlementVerificationError",
     "SolanaUsdtVerifier",
     "TronHttpTransport",
     "TronUsdtVerifier",
+    "WrpcKusdtUtxoChecker",
     "atomic_to_usdc_decimal",
+    "configured_kusdt_min_daa_depth",
     "decimal_to_atomic",
+    "decode_kaspa_merchant_owner",
     "default_protocol_fee_sompi",
+    "parse_rest_kusdt_tx",
     "usdc_decimal_to_atomic",
     "validate_endpoint_url",
     "verify_atomic_l1_settlement",
