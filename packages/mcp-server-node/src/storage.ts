@@ -10,6 +10,8 @@ import { parseSompiString } from "./sompi.js";
 import {
   ROLLING_WINDOW_MS,
   type NetworkName,
+  type CaipNetwork,
+  type LedgerAsset,
   type PaymentRail,
   type SpendLedgerEntry,
   type SpendLedgerFile,
@@ -519,6 +521,20 @@ export class SpendLedger {
         throw new SpendLedgerError("Spend ledger entry is missing required fields");
       }
       parseSompiString(entry.amountSompi, "ledger amountSompi");
+      let assetField: { asset?: LedgerAsset; amountUnits?: string } = {};
+      if (entry.asset !== undefined) {
+        if (entry.asset !== "KAS" && entry.asset !== "KUSDT") {
+          throw new SpendLedgerError("Spend ledger entry has unsupported asset");
+        }
+        if (entry.asset === "KUSDT") {
+          if (typeof entry.amountUnits !== "string" || !/^[0-9]+$/.test(entry.amountUnits) || BigInt(entry.amountUnits) <= 0n) {
+            throw new SpendLedgerError("Spend ledger KUSDT entry requires positive integer amountUnits");
+          }
+          assetField = { asset: "KUSDT", amountUnits: entry.amountUnits };
+        } else {
+          assetField = { asset: "KAS" };
+        }
+      }
       valid.push({
         id: entry.id,
         timestampMs: entry.timestampMs,
@@ -526,6 +542,7 @@ export class SpendLedger {
         amountSompi: entry.amountSompi,
         rail: entry.rail as PaymentRail,
         reference: typeof entry.reference === "string" ? entry.reference : null,
+        ...assetField,
         ...(typeof entry.agentKeyId === "string" ? { agentKeyId: entry.agentKeyId } : {}),
         ...(typeof entry.agentLabel === "string" ? { agentLabel: entry.agentLabel } : {}),
       });
@@ -555,10 +572,12 @@ export class SpendLedger {
     return entries;
   }
 
-  /** Return total spend in sompi and transaction count over the rolling 24h window. */
+  /** Return total KAS spend in sompi and transaction count over the rolling 24h window. */
   getUsage24h(filter?: { agentKeyId?: string }): { usedSompi: bigint; txCount: number } {
     const nowMs = this.#now();
-    let active = this.activeEntries(this.readEntries(), nowMs);
+    let active = this.activeEntries(this.readEntries(), nowMs).filter(
+      (entry) => entry.asset === undefined || entry.asset === "KAS",
+    );
     if (filter?.agentKeyId) {
       active = active.filter((entry) => entry.agentKeyId === filter.agentKeyId);
     }
@@ -567,6 +586,79 @@ export class SpendLedger {
       total += parseSompiString(entry.amountSompi, "ledger amountSompi");
     }
     return { usedSompi: total, txCount: active.length };
+  }
+
+  /** Return total kUSDT spend in 6-decimal base units and transaction count over the rolling 24h window. */
+  getKusdtUsage24h(filter?: { agentKeyId?: string }): { usedKusdtUnits: bigint; txCount: number } {
+    const nowMs = this.#now();
+    let active = this.activeEntries(this.readEntries(), nowMs).filter((entry) => entry.asset === "KUSDT");
+    if (filter?.agentKeyId) {
+      active = active.filter((entry) => entry.agentKeyId === filter.agentKeyId);
+    }
+    let total = 0n;
+    for (const entry of active) {
+      if (entry.amountUnits === undefined || !/^[0-9]+$/.test(entry.amountUnits)) {
+        throw new SpendLedgerError("Spend ledger KUSDT entry is missing valid amountUnits");
+      }
+      total += BigInt(entry.amountUnits);
+    }
+    return { usedKusdtUnits: total, txCount: active.length };
+  }
+
+  /**
+   * Atomically enforce dailyCapKusdtUnits and record a Testnet 10 kUSDT spend under file lock (0600 + O_NOFOLLOW).
+   * Mainnet fails closed.
+   */
+  async checkAndRecordKusdtSpend(input: {
+    slug: string;
+    amountUnits: bigint;
+    dailyCapKusdtUnits: bigint;
+    network: NetworkName | CaipNetwork;
+    reference?: string | null;
+    agentKeyId?: string | null;
+    agentLabel?: string | null;
+  }): Promise<SpendLedgerEntry> {
+    if (input.network !== "testnet-10" && input.network !== "kaspa:testnet-10") {
+      throw new SpendLedgerError("kUSDT spend is supported on kaspa:testnet-10 only (Mainnet fails closed)");
+    }
+    if (input.amountUnits <= 0n) {
+      throw new SpendLedgerError("Recorded kUSDT spend amountUnits must be positive");
+    }
+    if (input.dailyCapKusdtUnits <= 0n) {
+      throw new SpendLedgerError("dailyCapKusdtUnits must be positive");
+    }
+    return this.withLock(async () => {
+      const nowMs = this.#now();
+      const active = this.activeEntries(this.readEntries(), nowMs);
+      let used = 0n;
+      for (const existing of active) {
+        if (existing.asset !== "KUSDT") continue;
+        if (input.agentKeyId && existing.agentKeyId !== input.agentKeyId) continue;
+        if (existing.amountUnits !== undefined && /^[0-9]+$/.test(existing.amountUnits)) {
+          used += BigInt(existing.amountUnits);
+        }
+      }
+      if (used + input.amountUnits > input.dailyCapKusdtUnits) {
+        const remaining = input.dailyCapKusdtUnits > used ? input.dailyCapKusdtUnits - used : 0n;
+        throw new SpendLedgerError(
+          `kUSDT spend ${input.amountUnits.toString()} units exceeds remaining 24h dailyCapKusdtUnits (${remaining.toString()} remaining of ${input.dailyCapKusdtUnits.toString()})`,
+        );
+      }
+      const entry: SpendLedgerEntry = {
+        id: randomUUID(),
+        timestampMs: nowMs,
+        slug: input.slug,
+        amountSompi: "0",
+        asset: "KUSDT",
+        amountUnits: input.amountUnits.toString(),
+        rail: "x402",
+        reference: input.reference ?? null,
+        ...(input.agentKeyId ? { agentKeyId: input.agentKeyId } : {}),
+        ...(input.agentLabel ? { agentLabel: input.agentLabel } : {}),
+      };
+      this.writeEntries([...active, entry]);
+      return entry;
+    });
   }
 
   /** Atomically append a spend record or reservation, pruning expired (>24h) entries, with 0600 permissions. */

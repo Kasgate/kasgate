@@ -32,7 +32,7 @@ from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 from starlette.types import Receive, Scope, Send
@@ -127,6 +127,31 @@ class StablecoinSettlementBlock(BaseModel):
     merchant_stablecoin_tx_hash: str = Field(min_length=1, max_length=128)
 
 
+MAINNET_KUSDT_COVENANT_ID: Final = "50b3477e7368d0c5bfbd64483b4607350ec411377972f33e40b2d4b6d1513fd3"
+
+
+class KusdtSettlementBlock(BaseModel):
+    """Signed kusdt_settlement block of a kasgate-receipt-v2 Testnet 10 kUSDT (KCC-20) settlement receipt.
+
+    Only ever part of a v2 receipt on kaspa:testnet-10; omitted when absent."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    covenant_id: str = Field(pattern=r"^[0-9a-f]{64}$")
+    amount_units: int = Field(ge=1)
+    decimals: Literal[6] = 6
+    output_index: int = Field(ge=0)
+    txid: str = Field(pattern=r"^[0-9a-f]{64}$")
+    network: Literal["kaspa:testnet-10"] = "kaspa:testnet-10"
+
+    @field_validator("covenant_id")
+    @classmethod
+    def _reject_mainnet_covenant(cls, value: str) -> str:
+        if value == MAINNET_KUSDT_COVENANT_ID:
+            raise ValueError("mainnet kUSDT covenant_id is not allowed")
+        return value
+
+
 class ReceiptFieldsV2(ReceiptFields):
     """kasgate-receipt-v2 on-chain / prepaid fields: v1 plus the signed `network` and optional `gateway_origin`."""
 
@@ -135,6 +160,8 @@ class ReceiptFieldsV2(ReceiptFields):
     gateway_origin: str | None = Field(default=None, pattern=_ORIGIN_PATTERN, max_length=255)
     # Wave 4B: present only on KasGate Pay stablecoin settlement receipts (omitted, so unsigned-absent, otherwise).
     stablecoin_settlement: StablecoinSettlementBlock | None = None
+    # Present only on Testnet 10 kUSDT (KCC-20) direct L1 settlement receipts (omitted when absent).
+    kusdt_settlement: KusdtSettlementBlock | None = None
 
 
 class ChannelReceiptFieldsV2(ChannelReceiptFields):
@@ -204,13 +231,27 @@ def receipt_gateway_origin(settings: Settings) -> str | None:
 
 
 def _versioned_fields(
-    settings: Settings, version: ReceiptVersion | None, v1: ReceiptFields | ChannelReceiptFields
+    settings: Settings,
+    version: ReceiptVersion | None,
+    v1: ReceiptFields | ChannelReceiptFields,
+    *,
+    kusdt_settlement: KusdtSettlementBlock | None = None,
 ) -> dict[str, Any]:
     """The JCS-ready signed fields for `version` (default `default_receipt_version`); v2 adds network + origin."""
-    chosen = default_receipt_version(settings) if version is None else version
+    chosen = (2 if kusdt_settlement is not None else default_receipt_version(settings)) if version is None else version
     if chosen == 1:
+        if kusdt_settlement is not None:
+            raise ValueError("kusdt_settlement requires kasgate-receipt-v2")
         return v1.model_dump(mode="json", exclude_none=True)
-    extra = {"network": settings.kaspa_network, "gateway_origin": receipt_gateway_origin(settings)}
+    extra: dict[str, Any] = {"network": settings.kaspa_network, "gateway_origin": receipt_gateway_origin(settings)}
+    if kusdt_settlement is not None:
+        if isinstance(v1, ChannelReceiptFields):
+            raise ValueError("kusdt_settlement is not valid on channel receipts")
+        if settings.kaspa_network != NETWORK_TESTNET:
+            raise ValueError("kusdt_settlement is supported on kaspa:testnet-10 only")
+        if kusdt_settlement.txid != v1.txid:
+            raise ValueError("kusdt_settlement.txid must match receipt txid")
+        extra["kusdt_settlement"] = kusdt_settlement
     base = v1.model_dump(mode="json", exclude={"scheme"}, exclude_none=True)
     model: type[ReceiptFieldsV2] | type[ChannelReceiptFieldsV2] = (
         ChannelReceiptFieldsV2 if isinstance(v1, ChannelReceiptFields) else ReceiptFieldsV2
@@ -245,13 +286,24 @@ def sign_receipt(
     response_bytes: int | None = None,
     settled_at: str | None = None,
     version: ReceiptVersion | None = None,
+    kusdt_settlement: KusdtSettlementBlock | Mapping[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """The signed on-chain or prepaid receipt object, or None when no RECEIPT_SIGNING_KEY is configured.
 
-    `version` None means `default_receipt_version(settings)`; v2 binds `settings.kaspa_network` (+ origin)."""
+    `version` None means `default_receipt_version(settings)` (or v2 when `kusdt_settlement` is provided);
+    v2 binds `settings.kaspa_network` (+ origin)."""
     secret = signing_secret(settings)
     if secret is None:
         return None
+    kusdt_block = (
+        None
+        if kusdt_settlement is None
+        else (
+            kusdt_settlement
+            if isinstance(kusdt_settlement, KusdtSettlementBlock)
+            else KusdtSettlementBlock.model_validate(kusdt_settlement)
+        )
+    )
     fields = ReceiptFields(
         endpoint_slug=endpoint_slug,
         key_id=public_key_from_secret(secret).hex(),
@@ -262,7 +314,7 @@ def sign_receipt(
         settled_at=settled_at or settled_at_now(),
         txid=txid,
     )
-    return _sign_fields(secret, _versioned_fields(settings, version, fields))
+    return _sign_fields(secret, _versioned_fields(settings, version, fields, kusdt_settlement=kusdt_block))
 
 
 def sign_channel_receipt(
@@ -349,9 +401,14 @@ def verify_receipt(
     else:
         raise ReceiptVerificationError(f"unknown receipt scheme {scheme!r}")
     try:
-        model.model_validate(fields)
+        validated = model.model_validate(fields)
     except ValueError as exc:
         raise ReceiptVerificationError(f"malformed receipt: {exc}") from exc
+    if isinstance(validated, ReceiptFieldsV2) and validated.kusdt_settlement is not None:
+        if validated.kusdt_settlement.network != validated.network:
+            raise ReceiptVerificationError("kusdt_settlement.network does not match receipt network")
+        if validated.kusdt_settlement.txid != validated.txid:
+            raise ReceiptVerificationError("kusdt_settlement.txid does not match receipt txid")
     allowed = {pubkeys} if isinstance(pubkeys, str) else set(pubkeys)
     key_id = str(fields["key_id"])
     if key_id not in allowed:

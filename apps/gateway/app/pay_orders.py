@@ -251,7 +251,7 @@ def order_merchant_uuid(session: "PaySession", *, settled_write: bool = False) -
         settled_write
         and session.status == "settled"
         and not session.demo
-        and session.settlement_asset == "KAS"
+        and session.settlement_asset in ("KAS", "KUSDT")
         and session.settlement_mode == SETTLEMENT_MODE_L1
         and session.kas_tx_id is not None
     ):

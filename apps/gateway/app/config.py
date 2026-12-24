@@ -89,6 +89,8 @@ class Settings(BaseSettings):
     kaspa_rpc_url: str | None = None
     # Kaspa REST indexer, used only to read the payload of an accepted MPP txid payment (default per network).
     kaspa_rest_url: str | None = None
+    # Minimum DAA confirmation depth for Testnet 10 kUSDT (KCC-20) L1 settlement verification.
+    kusdt_tn10_min_daa_depth: int = Field(default=10, ge=1)
     # Pinned failover: comma-separated wRPC Borsh URLs tried in order after KASPA_RPC_URL (empty = single node, as
     # before). At most MAX_RPC_FALLBACK_URLS; requires KASPA_RPC_URL. See KaspaEngine for failover and failback.
     kaspa_rpc_fallback_urls: str = ""

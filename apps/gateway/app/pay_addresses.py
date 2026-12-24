@@ -27,12 +27,13 @@ from pydantic import BaseModel, ConfigDict
 
 from app.payments import PaymentVerificationError, RpcUnavailableError
 
-SettlementAsset = Literal["KAS", "USDC", "USDT"]
+SettlementAsset = Literal["KAS", "KUSDT", "USDC", "USDT"]
 SettlementChain = Literal["kaspa", "base", "solana", "bnb", "trc20"]
 
 SUPPORTED_RAILS: frozenset[tuple[SettlementAsset, SettlementChain]] = frozenset(
     {
         ("KAS", "kaspa"),
+        ("KUSDT", "kaspa"),
         ("USDC", "base"),
         ("USDC", "solana"),
         ("USDT", "bnb"),
@@ -381,8 +382,21 @@ def validate_settlement_address(
         raise SettlementAddressError(
             "unsupported_network", "unsupported network; only kaspa:mainnet and kaspa:testnet-10 are supported"
         )
+    if (asset, chain) == ("KUSDT", "kaspa") and network != TESTNET_10:
+        raise SettlementAddressError("unsupported_rail", "kusdt:kaspa is supported on kaspa:testnet-10 only")
     if chain == "kaspa":
         canonical = _validate_kaspa(address, network)
+        if asset == "KUSDT":
+            from app.settlement_verifier._common import KASPA_TESTNET_10
+            from app.settlement_verifier.kusdt_l1 import decode_kaspa_merchant_owner
+
+            try:
+                decode_kaspa_merchant_owner(canonical, network=KASPA_TESTNET_10)
+            except Exception as exc:
+                raise SettlementAddressError(
+                    "invalid_kaspa_address",
+                    f"kusdt:kaspa requires a kaspatest: P2PK Schnorr or P2SH address: {exc}",
+                ) from None
     elif chain in {"base", "bnb"}:
         canonical = _validate_evm(address)
     elif chain == "solana":

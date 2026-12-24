@@ -34,6 +34,7 @@ RECEIPT_TAGS: dict[str, str] = {SCHEME: RECEIPT_TAG, SCHEME_V2: RECEIPT_TAG_V2}
 RECEIPT_NETWORKS = frozenset({"kaspa:testnet-10", "kaspa:mainnet"})
 # v1 receipts carry no network; they were only ever issued on testnet-10.
 V1_RECEIPT_NETWORK = "kaspa:testnet-10"
+MAINNET_KUSDT_COVENANT_ID = "50b3477e7368d0c5bfbd64483b4607350ec411377972f33e40b2d4b6d1513fd3"
 GATEWAY_ORIGIN_RE = re.compile(r"^https?://[a-z0-9.\-]+(?::[0-9]{1,5})?$")
 HEX32_RE = re.compile(r"^[0-9a-f]{64}$")
 HEX64_RE = re.compile(r"^[0-9a-f]{128}$")
@@ -252,6 +253,63 @@ class ReceiptSigningPubkey(BaseModel):
         return value
 
 
+class KusdtSettlement(BaseModel):
+    """Signed kusdt_settlement block of a Testnet 10 kasgate-receipt-v2 kUSDT (KCC-20) settlement receipt."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    covenant_id: StrictStr
+    amount_units: StrictInt
+    decimals: StrictInt
+    output_index: StrictInt
+    txid: StrictStr
+    network: StrictStr
+
+    @field_validator("covenant_id")
+    @classmethod
+    def _covenant_id(cls, value: str) -> str:
+        if HEX32_RE.fullmatch(value) is None:
+            raise ValueError("kusdt_settlement.covenant_id must be 32-byte lowercase hex")
+        if value == MAINNET_KUSDT_COVENANT_ID:
+            raise ValueError("mainnet kUSDT covenant_id is not allowed")
+        return value
+
+    @field_validator("amount_units")
+    @classmethod
+    def _amount_units(cls, value: int) -> int:
+        if isinstance(value, bool) or value < 1:
+            raise ValueError("kusdt_settlement.amount_units must be an integer >= 1")
+        return value
+
+    @field_validator("decimals")
+    @classmethod
+    def _decimals(cls, value: int) -> int:
+        if isinstance(value, bool) or value != 6:
+            raise ValueError("kusdt_settlement.decimals must be 6")
+        return value
+
+    @field_validator("output_index")
+    @classmethod
+    def _output_index(cls, value: int) -> int:
+        if isinstance(value, bool) or value < 0:
+            raise ValueError("kusdt_settlement.output_index must be an integer >= 0")
+        return value
+
+    @field_validator("txid")
+    @classmethod
+    def _txid(cls, value: str) -> str:
+        if HEX32_RE.fullmatch(value) is None:
+            raise ValueError("kusdt_settlement.txid must be 32-byte lowercase hex")
+        return value
+
+    @field_validator("network")
+    @classmethod
+    def _network(cls, value: str) -> str:
+        if value != "kaspa:testnet-10":
+            raise ValueError("kusdt_settlement.network must be kaspa:testnet-10")
+        return value
+
+
 class DeliveryReceipt(BaseModel):
     """The kasgate-receipt-v1 / -v2 object, including the sibling `gateway_signature` (v2 adds `network` and an
     optional `gateway_origin`, both signed)."""
@@ -271,6 +329,8 @@ class DeliveryReceipt(BaseModel):
     gateway_origin: StrictStr | None = None
     # KasRelay (kaspa-node) proof-of-delivery binding, signed when present.
     response_bytes: StrictInt | None = None
+    # Testnet 10 kUSDT (KCC-20) settlement proof block, v2 only, signed when present.
+    kusdt_settlement: KusdtSettlement | None = None
 
     @field_validator("scheme")
     @classmethod
@@ -282,6 +342,13 @@ class DeliveryReceipt(BaseModel):
     @model_validator(mode="after")
     def _versioned_fields(self) -> Self:
         _check_versioned_fields(self.scheme, self.network, self.gateway_origin)
+        if self.kusdt_settlement is not None:
+            if self.scheme != SCHEME_V2:
+                raise ValueError("kusdt_settlement is only valid on kasgate-receipt-v2")
+            if self.kusdt_settlement.network != self.network:
+                raise ValueError("kusdt_settlement.network must match receipt network")
+            if self.kusdt_settlement.txid != self.txid:
+                raise ValueError("kusdt_settlement.txid must match receipt txid")
         return self
 
     @field_validator("key_id", "request_sha256", "response_sha256")
@@ -317,10 +384,13 @@ class DeliveryReceipt(BaseModel):
     def _response_bytes(cls, value: int | None) -> int | None:
         return _check_response_bytes(value)
 
-    def canonical_dict(self) -> dict[str, str | int]:
-        return _with_response_bytes(
+    def canonical_dict(self) -> dict[str, Any]:
+        fields: dict[str, Any] = _with_response_bytes(
             self, _with_version_fields(self, {name: getattr(self, name) for name in CANONICAL_FIELDS})
         )
+        if self.kusdt_settlement is not None:
+            fields["kusdt_settlement"] = self.kusdt_settlement.model_dump(mode="json")
+        return fields
 
     @property
     def receipt_network(self) -> str:

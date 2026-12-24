@@ -313,34 +313,22 @@ async def test_usdc_on_solana_is_removed_like_tron(pay: PayHarness, asset: str, 
     assert "no longer offered" in response.json()["message"]
 
 
-@pytest.mark.parametrize("demo", [True, False])
 @pytest.mark.parametrize(
     ("asset", "chain"),
     [
-        ("KUSDT", "kaspa"),
-        ("kusdt", "KASPA"),
         (" kaspa ", "kusdt"),
         ("KASPA", " KUSDT "),
-        ("kusdt", "kaspa"),
-        ("KUSDT", "kaspa "),
     ],
 )
-async def test_kusdt_on_kaspa_is_refused_as_coming_soon(pay: PayHarness, asset: str, chain: str, demo: bool) -> None:
-    # kUSDT on Kaspa L1 is an experimental coming-soon payout: same 422 unsupported_rail as the USDT coming-soon rails.
+async def test_kusdt_reversed_pair_is_refused(pay: PayHarness, asset: str, chain: str) -> None:
     response = await pay.client.post(
         "/v1/pay/sessions",
         json=session_body(
-            demo=demo, settlement_asset=asset, settlement_chain=chain, settlement_address=MERCHANT_ADDRESS
+            demo=False, settlement_asset=asset, settlement_chain=chain, settlement_address=MERCHANT_ADDRESS
         ),
     )
     assert response.status_code == 422, response.text
-    assert response.json() == {
-        "error": "unsupported_rail",
-        "message": (
-            "kusdt:kaspa (kUSDT on Kaspa L1) is coming soon; "
-            "use kas:kaspa (Direct KAS), usdc:base, usdt:base, usdt:bnb, or usdt:solana"
-        ),
-    }
+    assert response.json()["error"] == "unsupported_rail"
 
 
 async def test_live_rails_still_open_sessions_next_to_coming_soon_refusal(pay: PayHarness) -> None:
@@ -362,8 +350,14 @@ async def test_config_reports_tn10_rails(pay: PayHarness) -> None:
     assert data["script_url"] == "https://kasgate.app/pay/v1/auto.js"
     assert data["kas_usd_rate"] == "0.12500000"
     assert data["kas_usd_rate_source"] == "oracle"
-    # Live rails only: the coming-soon USDT rails are not reported as supported.
-    assert data["supported_rails"] == ["kas:kaspa", "usdc:base", "usdt:base", "usdt:bnb", "usdt:solana"]
+    assert data["supported_rails"] == [
+        "kas:kaspa",
+        "kusdt:kaspa",
+        "usdc:base",
+        "usdt:base",
+        "usdt:bnb",
+        "usdt:solana",
+    ]
 
 
 async def test_config_script_url_uses_configured_web_origin(
@@ -372,7 +366,14 @@ async def test_config_script_url_uses_configured_web_origin(
     override_settings(kasgate_public_origin="https://testnet.kasgate.app/")
     data = (await pay.client.get("/v1/pay/config")).json()
     assert data["script_url"] == "https://testnet.kasgate.app/pay/v1/auto.js"
-    assert data["supported_rails"] == ["kas:kaspa", "usdc:base", "usdt:base", "usdt:bnb", "usdt:solana"]
+    assert data["supported_rails"] == [
+        "kas:kaspa",
+        "kusdt:kaspa",
+        "usdc:base",
+        "usdt:base",
+        "usdt:bnb",
+        "usdt:solana",
+    ]
 
 
 async def test_config_script_url_ignores_non_http_web_origin(
