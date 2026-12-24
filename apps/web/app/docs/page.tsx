@@ -27,6 +27,11 @@ const GUIDES: { href: string; title: string; body: string }[] = [
   { href: "/docs/covenants", title: "Covenant upgrades", body: "Streaming micro-call vaults, KasRelay node staking vaults and covenant-bound KAS compute-credit vouchers, with live " + (IS_TESTNET ? "testnet-10" : "network") + " parameters." },
   { href: "/docs/reputation", title: "Seller reputation", body: "How a seller's score is earned, and how buyers filter by it." },
   {
+    href: "/docs/kaspa-l1",
+    title: "Kaspa L1 webhooks and pay per call APIs",
+    body: "Real time signed HTTPS webhooks for Kaspa Layer 1 UTXO events (utxo.incoming, utxo.outgoing, utxo.confirmed), plus pay per call Kaspa UTXO and transaction decoder endpoints.",
+  },
+  {
     href: "/docs/directory",
     title: "Directory categories and utility pack",
     body: "The five directory categories (Kaspa, Market Data, Web Tools, Network & Security, Utilities) and the self hosted utility endpoints: URL screenshots and PDF renders, PDF to Markdown, domain security audits, RSS to JSON, and page metadata with sitemaps.",
