@@ -133,29 +133,13 @@ function sanitizeStringForNetwork(value: string, isTestnet: boolean): string {
   return out;
 }
 
-function sanitizeJsonValue(value: unknown, isTestnet: boolean): unknown {
-  if (typeof value === "string") return sanitizeStringForNetwork(value, isTestnet);
-  if (Array.isArray(value)) return value.map((item) => sanitizeJsonValue(item, isTestnet));
-  if (value && typeof value === "object") {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      out[k] = sanitizeJsonValue(v, isTestnet);
-    }
-    return out;
-  }
-  return value;
-}
-
 /**
  * Normalizes any legacy hostnames (dagvault.io) and network-specific claims so Mainnet never advertises
  * dagvault.io or "Testnet-10 only" even if an upstream gateway serves an older spec file.
  */
 export function sanitizeOpenApiText(format: OpenApiFormat, text: string, isTestnet: boolean = IS_TESTNET): string {
-  if (format === "json") {
-    const parsed = JSON.parse(text) as Record<string, unknown>;
-    const sanitized = sanitizeJsonValue(parsed, isTestnet);
-    return JSON.stringify(sanitized);
-  }
+  // Text level replacement for both formats: never round trip JSON through JSON.parse/JSON.stringify, which would
+  // rewrite 64 bit integers (for example 9223372036854775808) and drop the original formatting.
   return sanitizeStringForNetwork(text, isTestnet);
 }
 

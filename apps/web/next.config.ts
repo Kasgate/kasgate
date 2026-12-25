@@ -12,7 +12,17 @@ const config: NextConfig = {
           { key: "X-Content-Type-Options", value: "nosniff" },
           { key: "X-Frame-Options", value: "DENY" },
           { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+          { key: "Strict-Transport-Security", value: "max-age=31536000; includeSubDomains" },
         ],
+      },
+      {
+        // Docs pages negotiate on Accept (HTML or Markdown), so shared caches must key on it.
+        source: "/docs",
+        headers: [{ key: "Vary", value: "Accept" }],
+      },
+      {
+        source: "/docs/:path*",
+        headers: [{ key: "Vary", value: "Accept" }],
       },
       {
         // Fiat redirect routes: never send the originating page as a referrer to the external target.
