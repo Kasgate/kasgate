@@ -2,9 +2,10 @@
 
 import { Search } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { IS_TESTNET } from "@/lib/config";
 import { listedPrice, shortAddress } from "@/lib/format";
+import { fetchLiveKasUsd, formatUsdEquivalentFromSompi } from "@/lib/kas-usd-price";
 import { categoryLabel, categoryMatches, listDirectoryCategories, normalizeCategorySlug } from "@/lib/directory-categories";
 import { resolveDirectoryExampleUrl } from "@/lib/directory-example";
 import { ROLE_LABELS, parseRole } from "@/lib/node-health";
@@ -29,6 +30,16 @@ export function DirectoryExplorer({ entries }: { entries: DirectoryEntry[] }) {
   const [category, setCategory] = useState("all");
   const minScore = parseMinScore(searchParams.get("min_score"));
   const role = parseRole(searchParams.get("role"));
+  // Live KAS/USD rate, fetched once; null (loading or unavailable) simply hides the USD equivalents.
+  const [liveKasUsd, setLiveKasUsd] = useState<number | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchLiveKasUsd(controller.signal).then((rate) => {
+      if (!controller.signal.aborted) setLiveKasUsd(rate);
+    });
+    return () => controller.abort();
+  }, []);
 
   const hasScoredEntries = useMemo(
     () => entries.some((e) => { const view = readReputation(e.reputation); return view !== null && view.score !== null; }),
@@ -130,6 +141,11 @@ export function DirectoryExplorer({ entries }: { entries: DirectoryEntry[] }) {
         <ul className="grid gap-3 md:grid-cols-2">
           {filtered.map((e) => {
             const exampleUrl = resolveDirectoryExampleUrl(e, IS_TESTNET);
+            const price = listedPrice(e);
+            const usdEquivalent =
+              liveKasUsd !== null && !price.primary.startsWith("Metered") && e.price_currency !== "USD" && e.price_sompi !== null
+                ? formatUsdEquivalentFromSompi(e.price_sompi, liveKasUsd)
+                : null;
             return (
               <li key={e.slug} className="card flex min-w-0 flex-col p-4">
                 <div className="flex items-start justify-between gap-3">
@@ -138,8 +154,15 @@ export function DirectoryExplorer({ entries }: { entries: DirectoryEntry[] }) {
                     <p className="text-xs text-zinc-500">by {e.merchant_display_name}</p>
                   </div>
                   <div className="shrink-0 text-right">
-                    <div className="font-mono text-sm font-semibold text-kas-300">{listedPrice(e).primary}</div>
-                    <div className="font-mono text-[11px] text-zinc-600">{listedPrice(e).secondary}</div>
+                    <div className="font-mono text-sm font-semibold text-kas-300">
+                      {price.primary}
+                      {usdEquivalent ? (
+                        <span className="ml-1 text-xs font-normal text-zinc-400" data-directory-usd-equivalent="">
+                          ({usdEquivalent})
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className="font-mono text-[11px] text-zinc-600">{price.secondary}</div>
                   </div>
                 </div>
                 {e.description ? <p className="mt-2 line-clamp-3 text-sm text-zinc-400">{e.description}</p> : null}
