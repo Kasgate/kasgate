@@ -21,6 +21,7 @@ import asyncio
 import ipaddress
 import json
 import logging
+import math
 import re
 import time
 import uuid
@@ -169,16 +170,39 @@ class QueryInvalidError(ValueError):
     pass
 
 
+def _coerce_query_value(value: object) -> str:
+    """Accept primitive JSON values and stringify them: bool -> "true"/"false", int -> str, finite float -> str.
+
+    `bool` is checked before `int` because `bool` subclasses `int`. `None`, non finite floats, nested objects and
+    arrays are rejected; the length and control character checks run on the stringified value afterwards.
+    """
+    if isinstance(value, str):
+        return value
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise QueryInvalidError("query values must be finite numbers or strings")
+        return str(value)
+    raise QueryInvalidError("query values must be strings, numbers or booleans")
+
+
 def validate_query(raw: object) -> dict[str, str]:
-    """`query`: an object of at most 10 string keys (1..64 chars) to string values (0..200 chars), no control chars."""
+    """`query`: an object of at most 10 string keys (1..64 chars) to string, number or boolean values.
+
+    Primitive numbers and booleans are coerced to strings; the resulting value must be 0..200 chars. No control chars.
+    """
     if not isinstance(raw, dict):
         raise QueryInvalidError("query must be an object of string keys and string values")
     if len(raw) > MAX_QUERY_KEYS:
         raise QueryInvalidError(f"query may have at most {MAX_QUERY_KEYS} keys")
     cleaned: dict[str, str] = {}
     for key, value in raw.items():
-        if not isinstance(key, str) or not isinstance(value, str):
-            raise QueryInvalidError("query keys and values must be strings")
+        if not isinstance(key, str):
+            raise QueryInvalidError("query keys must be strings")
+        value = _coerce_query_value(value)
         if not 1 <= len(key) <= MAX_QUERY_KEY_LENGTH:
             raise QueryInvalidError(f"query keys must be 1 to {MAX_QUERY_KEY_LENGTH} characters")
         if len(value) > MAX_QUERY_VALUE_LENGTH:

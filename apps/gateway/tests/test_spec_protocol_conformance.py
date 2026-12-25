@@ -371,4 +371,33 @@ async def test_robots_txt(client: httpx.AsyncClient) -> None:
     assert response.text == "User-agent: *\nAllow: /\n"
 
 
+@pytest.mark.parametrize("network", ["kaspa:testnet-10", "kaspa:mainnet"])
+def test_llms_txt_lists_only_real_mcp_tools(monkeypatch: pytest.MonkeyPatch, network: str) -> None:
+    monkeypatch.setattr(api_routes, "get_settings", lambda: _settings(network))
+    body = api_routes.render_llms_txt([])
+    assert "call_free_trial" not in body
+    assert "trial_status" not in body
+    for tool in (
+        "list_directory",
+        "quote_endpoint",
+        "call_paid_endpoint",
+        "wallet_status",
+        "agent_ledger_summary",
+        "vault_open",
+        "vault_check",
+        "vault_close",
+    ):
+        assert tool in body, tool
+    assert "@kasgate/mcp-server" in body
+    assert "\u2014" not in body and "\u2013" not in body
+
+
+async def test_llms_txt_route_has_no_nonexistent_mcp_tools(client: httpx.AsyncClient) -> None:
+    response = await client.get("/llms.txt")
+    assert response.status_code == 200
+    assert "call_free_trial" not in response.text
+    assert "trial_status" not in response.text
+    assert "wallet_status" in response.text
+
+
 _ = openapi_discovery
