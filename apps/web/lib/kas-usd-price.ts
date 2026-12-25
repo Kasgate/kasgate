@@ -95,10 +95,10 @@ function rateUnits(rate: string): { units: bigint; scale: bigint } {
 }
 
 /**
- * KAS needed to pay `usdAmount` USD at `kasUsd` USD per KAS, rounded half up to 2 decimals with thousands
- * separators, e.g. formatKasFromUsd(12, 0.025) === "480.00". Empty string when either input is not usable.
+ * KAS needed to pay `usdAmount` USD at `kasUsd` USD per KAS, rounded half up to 2 decimals as a plain
+ * ungrouped string. Empty string when either input is not usable.
  */
-export function formatKasFromUsd(usdAmount: number, kasUsd: number): string {
+function kasAmountPlain(usdAmount: number, kasUsd: number): string {
   const rate = rateDecimal(kasUsd);
   if (rate === null || typeof usdAmount !== "number" || !Number.isFinite(usdAmount) || usdAmount < 0) return "";
   const usdText = usdAmount.toFixed(6).replace(/0+$/, "").replace(/\.$/, "");
@@ -107,6 +107,25 @@ export function formatKasFromUsd(usdAmount: number, kasUsd: number): string {
   const r = rateUnits(rate);
   // kas = usd / rate
   const text = divideRound(usd.units * r.scale, usd.scale * r.units, 2);
+  return text;
+}
+
+/**
+ * KAS needed to pay `usdAmount` USD at `kasUsd` USD per KAS as a plain ungrouped 2 decimal string with no
+ * thousands separators (e.g. "1960.00"), safe for a Kaspa payment URI `amount` parameter. Empty string when
+ * either input is not usable.
+ */
+export function formatKasAmountForUri(usdAmount: number, kasUsd: number): string {
+  return kasAmountPlain(usdAmount, kasUsd);
+}
+
+/**
+ * Same KAS amount as formatKasAmountForUri, with thousands separators for display text
+ * (e.g. formatKasFromUsd(49, 0.025) === "1,960.00"). Never use this value inside a payment URI.
+ */
+export function formatKasFromUsd(usdAmount: number, kasUsd: number): string {
+  const text = kasAmountPlain(usdAmount, kasUsd);
+  if (text === "") return "";
   const [whole = "0", fraction = "00"] = text.split(".");
   return `${groupThousands(whole)}.${fraction}`;
 }

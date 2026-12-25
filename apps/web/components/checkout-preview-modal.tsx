@@ -4,7 +4,7 @@ import { ArrowRight, CheckCircle2, Eye, ExternalLink, ShieldCheck, Sparkles, X, 
 import Link from "next/link";
 import { useEffect, useId, useMemo, useState } from "react";
 import { IS_TESTNET } from "@/lib/config";
-import { ILLUSTRATIVE_USD_PER_KAS, fetchLiveKasUsd, formatKasFromUsd, formatKasUsdRate } from "@/lib/kas-usd-price";
+import { ILLUSTRATIVE_USD_PER_KAS, fetchLiveKasUsd, formatKasAmountForUri, formatKasFromUsd, formatKasUsdRate } from "@/lib/kas-usd-price";
 import { QrCode } from "./qr-code";
 
 interface PreviewItem {
@@ -106,14 +106,16 @@ export function CheckoutPreviewTrigger({
   const usdPerKas = liveKasUsd ?? PREVIEW_USD_PER_KAS;
   const kasFor = (usd: number) => formatKasFromUsd(usd, usdPerKas);
   const kasAmount = useMemo(() => formatKasFromUsd(selectedItem.usd, usdPerKas), [selectedItem.usd, usdPerKas]);
+  // Payment URIs must carry a plain decimal amount: wallets and kasDecimalToSompi reject thousands separators.
+  const kasAmountForUri = useMemo(() => formatKasAmountForUri(selectedItem.usd, usdPerKas), [selectedItem.usd, usdPerKas]);
   const sampleAddress = IS_TESTNET ? SAMPLE_TESTNET_ADDRESS : SAMPLE_MAINNET_ADDRESS;
 
   const previewUri = useMemo(() => {
     if (isKusdt) {
       return `${sampleAddress}?amount=${selectedItem.usd.toFixed(2)}&asset=kusdt-tn10&label=KasGatePreview`;
     }
-    return `${sampleAddress}?amount=${kasAmount}&label=KasGatePreview`;
-  }, [isKusdt, kasAmount, sampleAddress, selectedItem.usd]);
+    return `${sampleAddress}?amount=${kasAmountForUri}&label=KasGatePreview`;
+  }, [isKusdt, kasAmountForUri, sampleAddress, selectedItem.usd]);
 
   const merchantPayout = isStablePayout
     ? `~$${selectedItem.usd.toFixed(2)} ${activeRailOption.payoutAsset} on ${activeRailOption.payoutNetwork}`

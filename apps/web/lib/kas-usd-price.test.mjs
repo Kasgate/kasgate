@@ -206,3 +206,42 @@ test("formatKasUsdRate shows a compact dash free rate", () => {
   assert.equal(formatKasUsdRate(0.1), "0.10");
   assert.equal(formatKasUsdRate(0), "");
 });
+
+test("formatKasAmountForUri returns ungrouped 2 decimal amounts with no thousands separators", async () => {
+  const { formatKasAmountForUri } = await import("./kas-usd-price.ts");
+  const { kasDecimalToSompi } = await import("./kaspa-uri.ts");
+  assert.equal(formatKasAmountForUri(12, 0.025), "480.00");
+  assert.equal(formatKasAmountForUri(49, 0.025), "1960.00");
+  assert.equal(formatKasAmountForUri(199, 0.025), "7960.00");
+  assert.equal(formatKasAmountForUri(199, 0.02439402), "8157.74");
+  assert.equal(formatKasAmountForUri(12, 0.1), "120.00");
+  for (const usd of [12, 49, 199]) {
+    for (const rate of [0.025, 0.02439402, 0.1, 0.0001]) {
+      const amount = formatKasAmountForUri(usd, rate);
+      assert.ok(!amount.includes(","), "comma in URI amount " + amount);
+      assert.match(amount, /^[0-9]+\.[0-9]{2}$/);
+      assert.ok(kasDecimalToSompi(amount) > 0n);
+    }
+  }
+  // Display keeps separators while the URI form does not.
+  assert.equal(formatKasFromUsd(49, 0.025), "1,960.00");
+  assert.equal(formatKasFromUsd(199, 0.025), "7,960.00");
+  for (const rate of [0, -0.1, NaN, Infinity, 1000]) assert.equal(formatKasAmountForUri(12, rate), "");
+  for (const usd of [-1, NaN, Infinity]) assert.equal(formatKasAmountForUri(usd, 0.025), "");
+});
+
+test("checkout preview modal builds previewUri from the ungrouped URI amount", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { formatKasAmountForUri } = await import("./kas-usd-price.ts");
+  const source = readFileSync(new URL("../components/checkout-preview-modal.tsx", import.meta.url), "utf8");
+  const uriBlock = source.slice(source.indexOf("const previewUri = useMemo("), source.indexOf("const merchantPayout"));
+  assert.ok(uriBlock.includes("amount=" + "$" + "{kasAmountForUri}"), "previewUri must use kasAmountForUri");
+  assert.ok(!uriBlock.includes("amount=" + "$" + "{kasAmount}"), "previewUri must not use the grouped display amount");
+  assert.ok(source.includes("formatKasAmountForUri(selectedItem.usd, usdPerKas)"));
+  const address = "kaspa:qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqkx9awp4e";
+  for (const [usd, expected] of [[12, "480.00"], [49, "1960.00"], [199, "7960.00"]]) {
+    const uri = address + "?amount=" + formatKasAmountForUri(usd, 0.025) + "&label=KasGatePreview";
+    assert.equal(new URL(uri.replace("kaspa:", "kaspa://")).searchParams.get("amount"), expected);
+    assert.ok(!uri.includes(","), "comma in preview URI " + uri);
+  }
+});
