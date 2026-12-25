@@ -186,6 +186,13 @@ async def test_circuit_broken_is_503(
 # ---------------------------------------------------------------- rate limits
 
 
+def test_playground_rate_limit_defaults() -> None:
+    fields = get_settings().__class__.model_fields
+    assert fields["playground_trial_per_ip_per_window"].default == 20
+    assert fields["playground_trial_per_ip_slug_per_window"].default == 3
+    assert fields["playground_trial_window_seconds"].default == 600
+
+
 async def test_per_ip_slug_limit(client: httpx.AsyncClient, sessionmaker: async_sessionmaker[AsyncSession]) -> None:
     await seed(sessionmaker)
     for _ in range(3):
@@ -201,7 +208,7 @@ async def test_per_ip_limit(client: httpx.AsyncClient, sessionmaker: async_sessi
         merchant_id = (
             await session.execute(select(Endpoint.merchant_id).where(Endpoint.slug == "demo-0"))
         ).scalar_one()
-        for i in range(1, 4):
+        for i in range(1, 8):
             session.add(
                 Endpoint(
                     merchant_id=merchant_id,
@@ -215,11 +222,12 @@ async def test_per_ip_limit(client: httpx.AsyncClient, sessionmaker: async_sessi
             )
         await session.commit()
     statuses = []
-    for i in range(4):
+    for i in range(8):
         for _ in range(3):
             statuses.append((await call(client, f"demo-{i}", body={})).status_code)
-    assert statuses[:10] == [200] * 10
-    assert statuses[10] == 429
+    # 8 slugs x 3 calls stays within the 3 per (IP, slug) cap, so only the 20 per IP cap can trip.
+    assert statuses[:20] == [200] * 20
+    assert statuses[20] == 429
 
 
 # ---------------------------------------------------------------- upstream failures and safety
