@@ -191,7 +191,10 @@ async def test_wrong_expired_replay_and_lockout(
     replay = await client.post(VERIFY, json={"email": "a@example.com", "code": code}, headers=h)
     assert replay.status_code == 401
 
-    # expired (TTL elapsed: the stored record is gone)
+    # expired (TTL elapsed: the stored record is gone); a fresh unverified merchant, since a verified
+    # email cannot be replaced by a different address.
+    merchant_id, key = await make_merchant(sessionmaker)
+    h = bearer(key)
     assert (await client.post(REQUEST, json={"email": "b@example.com"}, headers=h)).status_code == 200
     code_b = await sink_code(redis, merchant_id, "b@example.com")
     await redis.delete(_otp_redis_key(OTP_SCOPE, f"{merchant_id}:b@example.com"))
@@ -199,6 +202,8 @@ async def test_wrong_expired_replay_and_lockout(
     assert expired.status_code == 401
 
     # brute force lockout: 5 wrong attempts burn the code
+    merchant_id, key = await make_merchant(sessionmaker)
+    h = bearer(key)
     assert (await client.post(REQUEST, json={"email": "c@example.com"}, headers=h)).status_code == 200
     code_c = await sink_code(redis, merchant_id, "c@example.com")
     for _ in range(5):
@@ -207,7 +212,7 @@ async def test_wrong_expired_replay_and_lockout(
     burned = await client.post(VERIFY, json={"email": "c@example.com", "code": code_c}, headers=h)
     assert burned.status_code == 401
     row = await load(sessionmaker, merchant_id)
-    assert row.email == "a@example.com"
+    assert row.email is None and row.email_verified_at is None
 
 
 async def test_code_is_bound_to_the_requested_email(
@@ -391,3 +396,51 @@ async def test_delivery_failure_returns_503(
     r = await client.post(REQUEST, json={"email": "down@example.com"}, headers=bearer(key))
     assert r.status_code == 503
     assert r.json()["error"] == "email_delivery_unavailable"
+
+
+# ---------------------------------------------------------------- verified email cannot be replaced
+
+
+async def test_verified_email_cannot_be_replaced(
+    client: httpx.AsyncClient, redis: Any, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    merchant_id, key = await make_merchant(sessionmaker, email="pending@example.com", verified=False)
+    h = bearer(key)
+
+    # An OTP for a different address is issued while the contact email is still unverified.
+    r = await client.post(REQUEST, json={"email": "other@example.com"}, headers=h)
+    assert r.status_code == 200, r.text
+    stale_code = await sink_code(redis, merchant_id, "other@example.com")
+
+    # The merchant then verifies its own contact email.
+    r = await client.post(REQUEST, json={"email": "pending@example.com"}, headers=h)
+    assert r.status_code == 200, r.text
+    code = await sink_code(redis, merchant_id, "pending@example.com")
+    v = await client.post(VERIFY, json={"email": "pending@example.com", "code": code}, headers=h)
+    assert v.status_code == 200, v.text
+    before = await load(sessionmaker, merchant_id)
+    assert before.email == "pending@example.com" and before.email_verified_at is not None
+
+    # Requesting a code for a different address is refused.
+    r = await client.post(REQUEST, json={"email": "Other@Example.com"}, headers=h)
+    assert r.status_code == 409, r.text
+    assert r.json()["error"] == "email_already_verified"
+    assert r.json()["detail"] == "An email address is already verified on this account."
+    assert r.headers["cache-control"] == "no-store"
+    assert await redis.get(dev_sink_key(merchant_id, "other@example.com")) == stale_code
+
+    # The code stored before verification cannot replace the verified email.
+    v = await client.post(VERIFY, json={"email": "other@example.com", "code": stale_code}, headers=h)
+    assert v.status_code == 409, v.text
+    assert v.json()["error"] == "email_already_verified"
+    assert v.json()["detail"] == "An email address is already verified on this account."
+    assert v.headers["cache-control"] == "no-store"
+
+    after = await load(sessionmaker, merchant_id)
+    assert after.email == "pending@example.com"
+    assert after.email_verified_at == before.email_verified_at
+
+    # The same verified address stays idempotent on request.
+    r = await client.post(REQUEST, json={"email": "PENDING@example.com"}, headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json() == {"sent": False, "already_verified": True, "email": "pending@example.com"}

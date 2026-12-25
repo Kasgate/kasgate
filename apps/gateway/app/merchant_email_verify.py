@@ -114,6 +114,19 @@ async def _owned_by_other(session: AsyncSession, merchant: Merchant, email: str)
     return any(m.id != merchant.id for m in await _merchants_by_email(session, email))
 
 
+def _replaces_verified_email(merchant: Merchant, email: str) -> bool:
+    """True when the merchant already has a verified email and `email` is a different address."""
+    return merchant.email_verified_at is not None and email != (merchant.email or "").strip().lower()
+
+
+def _email_already_verified() -> JSONResponse:
+    return _err(
+        status.HTTP_409_CONFLICT,
+        "email_already_verified",
+        "An email address is already verified on this account.",
+    )
+
+
 def _same_verified_email(merchant: Merchant, email: str) -> bool:
     return merchant.email is not None and merchant.email.lower() == email and merchant.email_verified_at is not None
 
@@ -152,6 +165,8 @@ async def merchant_email_request(
     email = payload.email
     await enforce_rate_limit(redis, RATE_LIMIT_MERCHANT_EMAIL_REQUEST_MERCHANT, f"merchant:{merchant.id}")
     await enforce_rate_limit(redis, RATE_LIMIT_MERCHANT_EMAIL_REQUEST_EMAIL, f"email:{_email_hash(email)}")
+    if _replaces_verified_email(merchant, email):
+        return _email_already_verified()
     if await _owned_by_other(session, merchant, email):
         return _email_taken()
     if _same_verified_email(merchant, email):
@@ -218,6 +233,9 @@ async def merchant_email_verify(
     if locked is None or not locked.is_active:
         await session.rollback()
         return _err(status.HTTP_403_FORBIDDEN, "merchant_disabled", "merchant account is disabled")
+    if _replaces_verified_email(locked, email):
+        await session.rollback()
+        return _email_already_verified()
     if await _owned_by_other(session, locked, email):
         await session.rollback()
         return _email_taken()
