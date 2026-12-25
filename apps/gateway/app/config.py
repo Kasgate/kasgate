@@ -176,7 +176,7 @@ class Settings(BaseSettings):
     # CONTRACT v2.12: free trial calls consumed per client IP per hour (on top of the per-endpoint daily cap).
     rl_trial_calls_per_ip_per_hour: int = Field(default=30, ge=1)
     # Public directory "Run Free Trial" playground (POST /v1/directory/{slug}/playground-trial), fixed windows.
-    playground_trial_per_ip_per_window: int = Field(default=10, ge=1)
+    playground_trial_per_ip_per_window: int = Field(default=20, ge=1)
     playground_trial_per_ip_slug_per_window: int = Field(default=3, ge=1)
     playground_trial_window_seconds: int = Field(default=600, ge=1, le=86400)
     playground_trial_timeout_seconds: float = Field(default=10.0, gt=0, le=10)
