@@ -7,15 +7,16 @@ import { CodeBlock } from "@/components/code-block";
 import { STATIC_TN10_COVENANT_PARAMS, loadCovenantParams } from "@/lib/server/covenants-params-proxy";
 import { pageMetadata } from "@/lib/seo";
 
-export const metadata: Metadata = pageMetadata({ title: IS_TESTNET ? "Covenant upgrades (Testnet)" : "Covenant upgrades (Mainnet Beta)",
+export const metadata: Metadata = pageMetadata({ title: IS_TESTNET ? "Covenant upgrades (Testnet)" : "Covenant upgrades (Testnet 10 only)",
   description: IS_TESTNET
     ? "Streaming micro-call vaults, KasRelay node staking vaults and covenant-bound KAS compute-credit vouchers on Kaspa testnet-10. KAS only, non-custodial."
-    : "Streaming micro-call vaults, KasRelay node staking vaults and covenant-bound KAS compute-credit vouchers on Kaspa mainnet. KAS only, non-custodial.", path: "/docs/covenants" });
+    : "Streaming micro-call vaults, KasRelay node staking vaults and covenant bound KAS compute credit vouchers. Available on Kaspa Testnet 10 only until Mainnet covenant activation. KAS only, non custodial.", path: "/docs/covenants" });
 
 /** Rendered per request (the gateway fetch inside keeps a one minute data cache), so a build never bakes in fallback values. */
 export const dynamic = "force-dynamic";
 
-const GATEWAY = "https://gw-kasgate.dagvault.io";
+/** Covenant features are live on Testnet 10 only, so every covenant curl example targets the Testnet 10 gateway. */
+const GATEWAY = "https://gw-testnet.kasgate.app";
 const SOMPI_PER_KAS = 100_000_000n;
 /** Testnet-10 produces about ten blocks (DAA score steps) per second. */
 const DAA_PER_SECOND = 10;
@@ -263,12 +264,12 @@ export default async function CovenantsDocsPage() {
         {IS_TESTNET ? (
           <span className="badge border-amber-800 bg-amber-950/50 font-mono text-amber-300">Testnet</span>
         ) : (
-          <span className="badge border-kas-800 bg-kas-900/30 font-mono text-kas-300">Mainnet Beta</span>
+          <span className="badge border-amber-800 bg-amber-950/50 font-mono text-amber-300">Testnet 10 only</span>
         )}
       </div>
       <p className="mt-4 text-zinc-400">
         Three SilverScript covenants move more of a KasGate payment into Kaspa script itself: streaming micro-call vaults, KasRelay node staking vaults and
-        covenant-bound compute-credit vouchers. {IS_TESTNET ? "Everything here runs on Kaspa testnet-10, is priced in free test KAS that has no value, and is non-custodial." : "Everything here is priced in KAS and is non-custodial."}
+        covenant-bound compute-credit vouchers. {IS_TESTNET ? "Everything here runs on Kaspa testnet-10, is priced in free test KAS that has no value, and is non-custodial." : "Covenant features are available on Testnet 10 only until Mainnet covenant activation, so the examples below call the Testnet 10 gateway. Everything here is priced in KAS and is non custodial."}
         The gateway is a registry and verifier: it holds no key, and it never builds, signs or submits a transaction.
       </p>
       <p className="mt-3 text-sm text-zinc-400">

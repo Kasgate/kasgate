@@ -20,9 +20,11 @@ const GATEWAY = GATEWAY_PUBLIC_URL.startsWith("http://localhost")
 
 const EXAMPLE_ADDRESS = IS_TESTNET
   ? "kaspatest:qz0s7v8x9y2m3n4p5q6r7s8t9u0v1w2x3y4z5a6b7c8d9e0f1g2h3j4k5l"
-  : "kaspa:qz0s7v8x9y2m3n4p5q6r7s8t9u0v1w2x3y4z5a6b7c8d9e0f1g2h3j4k5l";
+  : "kaspa:pzef8e0msgwqg9ez225j3mrk33zwvmqs2gndugwhqwmk9p465je8ggjzpj9u5";
 
-const EXAMPLE_TX_ID = "1b5f2c0f1d2e7585cb50569124c33657c34784b396bdce555453b1e6b004d3ff";
+const EXAMPLE_TX_ID = IS_TESTNET
+  ? "1b5f2c0f1d2e7585cb50569124c33657c34784b396bdce555453b1e6b004d3ff"
+  : "1bdc4a9324110c99b88fc9e94cebbb0a994494c1b8d9bfb8928264b824af54b8";
 
 const SUBSCRIPTION_ENDPOINTS = [
   {

@@ -111,12 +111,25 @@ test("docs, llms.txt and README list the five categories and the five utility en
   const mainnet = llmsTxt(false);
   const testnet = llmsTxt(true);
   assert.ok(docsIndex.includes('href: "/docs/directory"'));
-  for (const text of [mainnet, testnet, readme]) {
+  // llms.txt points the PDF and RSS samples at the self hosted live sample files on each network.
+  const LIVE_SAMPLE_CURLS = {
+    mainnet: ["/p/pdf-to-markdown?url=https://kasgate.app/sample.pdf&max_pages=25", "/p/rss-to-json?url=https://kasgate.app/feed.xml&limit=20"],
+    testnet: ["/p/pdf-to-markdown?url=https://testnet.kasgate.app/sample.pdf&max_pages=25", "/p/rss-to-json?url=https://testnet.kasgate.app/feed.xml&limit=20"],
+  };
+  const OTHER_CURLS = CURLS.filter((c) => !c.includes("example.com/sample.pdf") && !c.includes("example.com/feed.xml"));
+  for (const [text, live] of [[mainnet, LIVE_SAMPLE_CURLS.mainnet], [testnet, LIVE_SAMPLE_CURLS.testnet], [readme, null]]) {
     for (const label of LABELS) assert.ok(text.includes(label), "missing label " + label);
-    for (const curl of CURLS) assert.ok(text.includes(curl), "missing " + curl);
+    for (const curl of live ? OTHER_CURLS : CURLS) assert.ok(text.includes(curl), "missing " + curl);
+    for (const curl of live ?? []) assert.ok(text.includes(curl), "missing " + curl);
     for (const q of ["full_page=true", "dkim_selector", "max_pages=25", "limit=20", "max_sitemap_urls=50"]) assert.ok(text.includes(q), "missing " + q);
   }
-  for (const curl of CURLS) assert.ok(docsPage.includes('"' + curl + '"'), "docs missing " + curl);
+  for (const curl of OTHER_CURLS) assert.ok(docsPage.includes('"' + curl + '"'), "docs missing " + curl);
+  assert.ok(docsPage.includes("/p/pdf-to-markdown?url=" + "$" + "{SAMPLE_SITE}/sample.pdf&max_pages=25"), "docs PDF sample uses the live sample file");
+  assert.ok(docsPage.includes("/p/rss-to-json?url=" + "$" + "{SAMPLE_SITE}/feed.xml&limit=20"), "docs RSS sample uses the live sample file");
+  assert.ok(docsPage.includes('IS_TESTNET ? "https://testnet.kasgate.app" : "https://kasgate.app"'), "docs sample site follows the build network");
+  for (const text of [docsPage, mainnet, testnet]) {
+    assert.ok(!text.includes("example.com/sample.pdf") && !text.includes("example.com/feed.xml"), "no dead example.com sample files");
+  }
   for (const q of ["full_page=true", "dkim_selector"]) assert.ok(docsPage.includes(q), "docs missing " + q);
   assert.ok(docsPage.includes("DIRECTORY_CATEGORIES.map"));
   assert.ok(mainnet.includes("https://gw.kasgate.app/p/url-screenshot"));

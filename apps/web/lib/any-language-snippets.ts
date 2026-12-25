@@ -8,7 +8,7 @@
  *   receipt       X-KasGate-Prepaid-Receipt (prepaid), PAYMENT-RESPONSE (L1), X-KasGate-Receipt (channel)
  */
 
-export const ANY_LANGUAGE_GATEWAY = "https://gw-kasgate.dagvault.io";
+export const ANY_LANGUAGE_GATEWAY = "https://gw-testnet.kasgate.app";
 export const ANY_LANGUAGE_DEMO_URL = `${ANY_LANGUAGE_GATEWAY}/p/kas-price`;
 export const ANY_LANGUAGE_EXAMPLES_URL = "https://github.com/Kasgate/kasgate/tree/main/examples/any-language";
 

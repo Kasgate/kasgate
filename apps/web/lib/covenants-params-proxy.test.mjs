@@ -389,3 +389,28 @@ test("route: GET proxies the gateway, other methods are 405 with Allow, OPTIONS 
   assert.equal(preflight.headers.get("access-control-allow-origin"), "*");
   assert.equal(preflight.headers.get("allow"), "GET, HEAD, OPTIONS");
 });
+
+test("Mainnet gateway 403 covenants_testnet_only is answered with 200 available false, never 502", async () => {
+  const prev = process.env.NEXT_PUBLIC_KASPA_NETWORK;
+  try {
+    process.env.NEXT_PUBLIC_KASPA_NETWORK = "kaspa:mainnet";
+    const { impl } = fakeFetch(403, JSON.stringify({ error: "covenants_testnet_only", message: "mainnet is disabled until cutover" }));
+    const res = await proxyCovenantParams({ baseUrl: GW, fetchImpl: impl });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("cache-control"), "no-store");
+    assert.deepEqual(await res.json(), {
+      available: false,
+      network: "kaspa:mainnet",
+      detail: "Covenant features are available on Testnet 10 only.",
+    });
+    // Other Mainnet upstream failures stay a clean 502.
+    await errorBody(await proxyCovenantParams({ baseUrl: GW, fetchImpl: fakeFetch(403, JSON.stringify({ error: "forbidden" })).impl }));
+    await errorBody(await proxyCovenantParams({ baseUrl: GW, fetchImpl: fakeFetch(500, REAL).impl }));
+    // Testnet 10 keeps the previous behavior for a 403.
+    process.env.NEXT_PUBLIC_KASPA_NETWORK = "kaspa:testnet-10";
+    await errorBody(await proxyCovenantParams({ baseUrl: GW, fetchImpl: fakeFetch(403, JSON.stringify({ error: "covenants_testnet_only" })).impl }));
+  } finally {
+    if (prev === undefined) delete process.env.NEXT_PUBLIC_KASPA_NETWORK;
+    else process.env.NEXT_PUBLIC_KASPA_NETWORK = prev;
+  }
+});

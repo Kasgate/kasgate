@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 import {
   computeSalesSummary,
   deriveOnboardingChecklist,
@@ -246,4 +247,122 @@ test("Pillar 4 and QA 8: Mainnet Beta sweep and zero em/en dashes in refreshed p
     assert.ok(!/Mainnet Beta/i.test(content), file + " must not contain Mainnet Beta");
     assert.ok(!/[—–]/.test(content), file + " must not contain em or en dashes");
   }
+});
+
+// ---------------------------------------------------------------- checkout preview: Mainnet merchant payout rails
+
+const PREVIEW_MODAL = "components/checkout-preview-modal.tsx";
+
+test("checkout preview: all 5 live Mainnet merchant payout rails are listed and selectable", () => {
+  const modal = src(PREVIEW_MODAL);
+  const expected = [
+    ['"kas"', "Kaspa (KAS)"],
+    ['"usdc:base"', "USDC (Base)"],
+    ['"usdt:base"', "USDT (Base)"],
+    ['"usdt:bnb"', "USDT (BNB)"],
+    ['"usdt:solana"', "USDT (Solana)"],
+  ];
+  for (const [id, label] of expected) {
+    assert.ok(modal.includes("id: " + id + ", label: \"" + label + "\""), label + " rail (" + id + ") is defined");
+  }
+  // Rails render from the filtered list and each button selects its rail.
+  assert.match(modal, /visibleRails\.map\(/, "rail buttons render from visibleRails");
+  assert.match(modal, /data-preview-rail=\{option\.id\}/, "each rail button carries its rail id");
+  assert.match(modal, /onClick=\{\(\) => setRail\(option\.id\)\}/, "each rail button is selectable");
+  // Mainnet must not force the active rail back to KAS.
+  assert.ok(!modal.includes('IS_TESTNET ? rail : "kas"'), "Mainnet no longer pins the preview to KAS only");
+});
+
+test("checkout preview: kUSDT stays strictly Testnet 10 only", () => {
+  const modal = src(PREVIEW_MODAL);
+  assert.match(modal, /id: "kusdt", label: "kUSDT \(Kaspa\)"[^\n]*testnetOnly: true/, "kUSDT rail is marked testnet only");
+  assert.match(
+    modal,
+    /PREVIEW_RAILS\.filter\(\(option\) => IS_TESTNET \|\| !option\.testnetOnly\)/,
+    "testnet only rails are filtered out unless IS_TESTNET",
+  );
+  assert.match(modal, /rail === "kusdt" && !IS_TESTNET \? "kas" : rail/, "kUSDT can never be the active rail on Mainnet");
+  assert.match(modal, /asset=kusdt-tn10/, "kUSDT preview URI keeps its Testnet 10 asset tag");
+});
+
+test("checkout preview: buyers pay KAS on Kaspa L1 and merchants receive KAS or auto settled stablecoins", () => {
+  const modal = src(PREVIEW_MODAL);
+  assert.ok(
+    modal.includes("Buyers pay in KAS on Kaspa L1, while merchants choose to receive KAS directly or auto settled USDC or USDT."),
+    "settlement copy explains buyer KAS payment and merchant payout choice",
+  );
+  assert.ok(modal.includes("data-preview-settlement-copy"), "settlement copy is rendered in the modal");
+  assert.ok(modal.includes("Direct non custodial KAS settlement straight to the merchant Kaspa wallet"), "KAS rail shows direct settlement");
+  assert.ok(modal.includes("Merchant receives auto settled"), "stablecoin rails show auto settled merchant payout");
+  assert.ok(modal.includes("Buyer pays the KAS amount on Kaspa L1"), "stablecoin rails keep the buyer payment in KAS");
+  assert.ok(modal.includes("~$"), "stablecoin merchant payout is shown as an approximate USD amount");
+  // QR stays the plain Kaspa address and the URI stays a KAS L1 payment URI for non kUSDT rails.
+  assert.match(modal, /<QrCode\s+value=\{sampleAddress\}/, "QR encodes the plain sample Kaspa address");
+  assert.match(modal, /return `\$\{sampleAddress\}\?amount=\$\{kasAmount\}&label=KasGatePreview`/, "non kUSDT URI is the KAS amount URI");
+});
+
+test("checkout preview: modal copy has no swap or fiat partner names, no dashes, and no version labels", () => {
+  const modal = src(PREVIEW_MODAL);
+  assert.ok(!/change[\s_-]?now|changelly|moonpay|transak|ramp network|simplex|banxa|mercuryo/i.test(modal), "no partner names");
+  assert.ok(!/[\u2014\u2013]/.test(modal), "no em or en dashes");
+  assert.ok(!/\bV2\b/i.test(modal), "no version labels");
+  // Prose hyphens: drop imports, class lists and data/test attributes, then scan remaining strings and JSX text.
+  const copySource = modal
+    .replace(/^import .*$/gm, "")
+    .replace(/className=(?:"[^"]*"|\{[\s\S]*?\n\s*\})/g, "")
+    .replace(/\b(testId|href|id)=("[^"]*"|\{[^}]*\})/g, "")
+    .replace(/className = "[^"]*"/g, "")
+    .replace(/asset=kusdt-tn10/g, "");
+  const literals = [...copySource.matchAll(/"([^"\n]*)"|'([^'\n]*)'|`([^`]*)`/g)]
+    .map((m) => (m[1] ?? m[2] ?? m[3]).replace(/\$\{[^}]*\}/g, ""));
+  assert.deepEqual(literals.filter((s) => /[A-Za-z]-[A-Za-z]/.test(s)), [], "no prose hyphens in modal copy");
+  const jsxText = [...copySource.matchAll(/>([^<>{}]*[A-Za-z][^<>{}]*)</g)].map((m) => m[1]);
+  assert.deepEqual(jsxText.filter((s) => /[A-Za-z]-[A-Za-z]/.test(s)), [], "no prose hyphens in JSX text");
+});
+
+// ---------------------------------------------------------------- docs and BFF honesty fixes
+
+test("docs honesty: kaspa L1 docs and llms.txt use the live Mainnet sample address and transaction", async () => {
+  const docs = src("app/docs/kaspa-l1/page.tsx");
+  assert.ok(docs.includes("kaspa:pzef8e0msgwqg9ez225j3mrk33zwvmqs2gndugwhqwmk9p465je8ggjzpj9u5"), "Mainnet kaspa-utxos sample address");
+  assert.ok(docs.includes("1bdc4a9324110c99b88fc9e94cebbb0a994494c1b8d9bfb8928264b824af54b8"), "Mainnet kaspa-tx-decode sample txid");
+  assert.ok(!docs.includes("kaspa:qz0s7v8x9y2m3n4p5q6r7s8t9u0v1w2x3y4z5a6b7c8d9e0f1g2h3j4k5l"), "placeholder Mainnet address removed");
+  const { llmsTxt } = await import("./seo.ts");
+  const mainnet = llmsTxt(false);
+  assert.ok(mainnet.includes("/p/kaspa-utxos?address=kaspa:pzef8e0msgwqg9ez225j3mrk33zwvmqs2gndugwhqwmk9p465je8ggjzpj9u5&limit=100"));
+  assert.ok(mainnet.includes("/p/kaspa-tx-decode?tx_id=1bdc4a9324110c99b88fc9e94cebbb0a994494c1b8d9bfb8928264b824af54b8"));
+  assert.ok(!mainnet.includes("https://gw.kasgate.app/p/kcc20-decode"), "kcc20 decode stays Testnet 10 only");
+});
+
+test("docs honesty: covenants and channels say Testnet 10, and no apps/web source links gw-kasgate.dagvault.io", async () => {
+  const cov = src("app/docs/covenants/page.tsx");
+  assert.ok(!/Mainnet Beta/.test(cov), "covenants docs drop the Mainnet Beta claim");
+  assert.ok(cov.includes("Testnet 10 only until Mainnet covenant activation"), "covenants docs state Testnet 10 only");
+  assert.ok(cov.includes('const GATEWAY = "https://gw-testnet.kasgate.app"'), "covenant curl examples target the Testnet 10 gateway");
+  const ch = src("app/docs/channels/page.tsx");
+  assert.ok(ch.includes("Payment channels are live on Kaspa Testnet 10"), "channels docs state Testnet 10 availability");
+  assert.ok(ch.includes("Mainnet payment channels remain gated"), "channels docs state Mainnet gating");
+  assert.ok(ch.includes("https://gw-testnet.kasgate.app/v1/channels/params?slug=kas-price"), "channels docs point to the Testnet 10 params URL");
+  assert.ok(!ch.includes("Payment channels run on Kaspa mainnet"), "channels docs no longer claim Mainnet channels");
+  const rep = src("app/docs/reputation/page.tsx");
+  assert.ok(rep.includes('IS_TESTNET ? "https://gw-testnet.kasgate.app" : "https://gw.kasgate.app"'), "reputation snippets follow the network");
+  const stale = [];
+  const walk = (dir) => {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      const q = join(dir, e.name);
+      if (e.isDirectory()) walk(q);
+      else if (/\.(tsx?|txt|json)$/.test(e.name) && !e.name.endsWith(".test.mjs") && readFileSync(q, "utf8").includes("gw-kasgate.dagvault.io")) stale.push(q);
+    }
+  };
+  for (const d of ["app", "components", "lib"]) walk(new URL("../" + d + "/", import.meta.url).pathname);
+  assert.deepEqual(stale, [], "no stale dagvault gateway URLs in apps/web");
+  for (const file of ["app/docs/covenants/page.tsx", "app/docs/channels/page.tsx", "app/docs/reputation/page.tsx", "app/docs/directory/page.tsx", "app/docs/kaspa-l1/page.tsx"]) {
+    assert.ok(!/[\u2014\u2013]/.test(src(file)), file + " has no em or en dashes");
+  }
+});
+
+test("signup redirect: /signup redirects to /onboarding", () => {
+  const page = src("app/signup/page.tsx");
+  assert.ok(page.includes('import { redirect } from "next/navigation"'));
+  assert.ok(page.includes('redirect("/onboarding")'));
 });

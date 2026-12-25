@@ -153,6 +153,31 @@ export function resolveCovenantParamsBase(env: Env = process.env): string | null
 
 export class CovenantParamsUpstreamError extends Error {}
 
+/** The Mainnet gateway answers 403 covenants_testnet_only until covenant activation on Mainnet. */
+class CovenantParamsTestnetOnlyError extends CovenantParamsUpstreamError {}
+
+export const COVENANT_PARAMS_TESTNET_ONLY_DETAIL = "Covenant features are available on Testnet 10 only.";
+
+/** True when this deployment runs on Kaspa Mainnet (anything that is not Testnet 10). */
+function isMainnetDeployment(): boolean {
+  const raw = (process.env.NEXT_PUBLIC_KASPA_NETWORK ?? "kaspa:testnet-10").trim().toLowerCase();
+  return !raw.includes("testnet");
+}
+
+async function isTestnetOnlyRefusal(response: Response): Promise<boolean> {
+  if (response.status !== 403) {
+    await response.body?.cancel().catch(() => undefined);
+    return false;
+  }
+  try {
+    const bytes = await readCapped(response, 16 * 1024);
+    const body = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as unknown;
+    return !!body && typeof body === "object" && (body as { error?: unknown }).error === "covenants_testnet_only";
+  } catch {
+    return false;
+  }
+}
+
 /** Reads at most maxBytes from the body, cancelling the stream as soon as it passes the cap. */
 async function readCapped(response: Response, maxBytes: number): Promise<Uint8Array> {
   const declared = Number(response.headers.get("content-length") ?? "");
@@ -434,7 +459,10 @@ export async function fetchCovenantParamsDocument(opts: CovenantParamsOptions = 
     };
     const response = await fetchImpl(base + UPSTREAM_PATH, init);
     if (response.status !== 200) {
-      await response.body?.cancel().catch(() => undefined);
+      if (isMainnetDeployment() && (await isTestnetOnlyRefusal(response))) {
+        throw new CovenantParamsTestnetOnlyError("testnet only");
+      }
+      if (!isMainnetDeployment()) await response.body?.cancel().catch(() => undefined);
       throw new CovenantParamsUpstreamError("bad status");
     }
     const bytes = await readCapped(response, opts.maxBytes ?? COVENANT_PARAMS_MAX_BYTES);
@@ -482,9 +510,24 @@ export async function proxyCovenantParams(opts: CovenantParamsOptions = {}): Pro
         "X-Content-Type-Options": "nosniff",
       },
     });
-  } catch {
+  } catch (error) {
+    if (error instanceof CovenantParamsTestnetOnlyError) return covenantsTestnetOnly();
     return upstreamUnavailable();
   }
+}
+
+/** Mainnet: covenants are gated, which is an honest 200 answer rather than an upstream failure. */
+function covenantsTestnetOnly(): Response {
+  const body = { available: false, network: "kaspa:mainnet", detail: COVENANT_PARAMS_TESTNET_ONLY_DETAIL };
+  return new Response(JSON.stringify(body), {
+    status: 200,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store",
+      "Access-Control-Allow-Origin": "*",
+      "X-Content-Type-Options": "nosniff",
+    },
+  });
 }
 
 export type LoadedCovenantParams =
