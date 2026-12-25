@@ -1,0 +1,114 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { DOCS_GROUPS, DOCS_GUIDES } from "./docs-catalog.ts";
+import { DOC_SLUGS, getDocMarkdown, llmsFullTxt, normalizeDocPath, prefersMarkdown } from "./docs-markdown.ts";
+import { resolveDirectoryExampleUrl } from "./directory-example.ts";
+import { llmsTxt } from "./seo.ts";
+import { DESKTOP_NAV_BEFORE, PRIMARY_NAV } from "./site-nav.ts";
+
+const WEB_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const readWeb = (rel) => readFileSync(resolve(WEB_ROOT, rel), "utf8");
+
+test("normalizeDocPath handles /docs, /docs.md, all 18 guides and rejects unknown slugs", () => {
+  assert.equal(normalizeDocPath("/docs"), "/docs");
+  assert.equal(normalizeDocPath("/docs/"), "/docs");
+  assert.equal(normalizeDocPath("/docs.md"), "/docs");
+  assert.equal(DOC_SLUGS.length, 18);
+  for (const slug of DOC_SLUGS) {
+    assert.equal(normalizeDocPath("/docs/" + slug), "/docs/" + slug);
+    assert.equal(normalizeDocPath("/docs/" + slug + ".md"), "/docs/" + slug);
+  }
+  assert.equal(normalizeDocPath("/docs/does-not-exist"), null);
+  assert.equal(normalizeDocPath("/docs/pay/nested"), null);
+  assert.equal(normalizeDocPath("/other"), null);
+});
+
+test("prefersMarkdown honors Accept: text/markdown without hijacking browser HTML requests", () => {
+  assert.equal(prefersMarkdown("text/markdown"), true);
+  assert.equal(prefersMarkdown("text/markdown, */*;q=0.1"), true);
+  assert.equal(prefersMarkdown("text/markdown;q=1.0, text/html;q=0.8"), true);
+  assert.equal(prefersMarkdown("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"), false);
+  assert.equal(prefersMarkdown("text/html;q=1.0, text/markdown;q=0.5"), false);
+  assert.equal(prefersMarkdown("*/*"), false);
+  assert.equal(prefersMarkdown(null), false);
+});
+
+test("getDocMarkdown generates clean, network-aware Markdown for /docs and all 18 guides", () => {
+  for (const isTestnet of [false, true]) {
+    const indexMd = getDocMarkdown("/docs", isTestnet);
+    assert.ok(indexMd && indexMd.includes("# KasGate Documentation"));
+    assert.ok(!indexMd.includes("dagvault.io"));
+    assert.ok(!/[\u2014\u2013]/.test(indexMd), "no em or en dashes in docs index md");
+    for (const slug of DOC_SLUGS) {
+      const md = getDocMarkdown("/docs/" + slug + ".md", isTestnet);
+      assert.ok(md && md.startsWith("# "), "missing markdown for " + slug);
+      assert.ok(!md.includes("dagvault.io"), "dagvault.io leaked in " + slug);
+      assert.ok(!/[\u2014\u2013]/.test(md), "em/en dash in " + slug);
+      assert.ok(!/\bv2\b/i.test(md), "v2 label in " + slug);
+    }
+    const dirMd = getDocMarkdown("/docs/directory", isTestnet);
+    assert.ok(dirMd.includes(isTestnet ? "https://testnet.kasgate.app/sample.pdf" : "https://kasgate.app/sample.pdf"));
+    assert.ok(dirMd.includes(isTestnet ? "https://testnet.kasgate.app/feed.xml" : "https://kasgate.app/feed.xml"));
+  }
+});
+
+test("llms.txt includes Where to look task table and llms-full.txt bundles all guides", () => {
+  for (const isTestnet of [false, true]) {
+    const short = llmsTxt(isTestnet);
+    assert.ok(short.includes("## Where to look"));
+    assert.ok(short.includes(isTestnet ? "https://gw-testnet.kasgate.app/llms.txt" : "https://gw.kasgate.app/llms.txt"));
+    assert.ok(short.includes("/llms-full.txt"));
+    assert.ok(short.includes("/docs.md"));
+    const full = llmsFullTxt(isTestnet);
+    assert.ok(full.length > short.length * 2, "llms-full.txt bundles guides beyond llms.txt");
+    assert.ok(full.includes("# KasGate Pay"));
+    assert.ok(full.includes("# Agent Budgets and One Line MCP Onboarding"));
+    assert.ok(!full.includes("dagvault.io"));
+  }
+});
+
+test("docs hub groups avoid AI wording and cover all 3 audiences", () => {
+  assert.deepEqual(DOCS_GROUPS.map((g) => g.title), ["Merchants", "Developers & API Sellers", "Autonomous Agents"]);
+  for (const g of DOCS_GROUPS) {
+    assert.ok(!/\bAI\b/.test(g.title + " " + g.description));
+  }
+  for (const guide of DOCS_GUIDES) {
+    assert.ok(!/\bAI\b/.test(guide.title + " " + guide.summary), "AI word in " + guide.slug);
+    assert.ok(!/[\u2014\u2013]/.test(guide.title + " " + guide.summary), "dash in " + guide.slug);
+  }
+});
+
+test("resolveDirectoryExampleUrl prefers item.example_url and falls back cleanly per network", () => {
+  assert.equal(
+    resolveDirectoryExampleUrl({ slug: "custom", proxy_url: "https://gw.kasgate.app/p/custom", example_url: "https://gw.kasgate.app/p/custom?q=1" }, false),
+    "https://gw.kasgate.app/p/custom?q=1",
+  );
+  assert.equal(
+    resolveDirectoryExampleUrl({ slug: "pdf-to-markdown", proxy_url: "https://gw.kasgate.app/p/pdf-to-markdown", example_url: null }, false),
+    "https://gw.kasgate.app/p/pdf-to-markdown?url=https://kasgate.app/sample.pdf&max_pages=25",
+  );
+  assert.equal(
+    resolveDirectoryExampleUrl({ slug: "pdf-to-markdown", proxy_url: "https://gw-testnet.kasgate.app/p/pdf-to-markdown", example_url: null }, true),
+    "https://gw-testnet.kasgate.app/p/pdf-to-markdown?url=https://testnet.kasgate.app/sample.pdf&max_pages=25",
+  );
+});
+
+test("navigation surfaces Directory, slim mobile menu drops FOOTER_GROUPS, onboarding separates store vs API", () => {
+  assert.ok(DESKTOP_NAV_BEFORE.some((l) => l.href === "/directory" && l.label === "Directory"));
+  assert.ok(PRIMARY_NAV.some((l) => l.href === "/directory"));
+  const mobileNav = readWeb("components/mobile-nav.tsx");
+  assert.ok(!mobileNav.includes("FOOTER_GROUPS"), "mobile menu must not duplicate footer groups");
+  assert.ok(mobileNav.includes("data-network-switch="));
+  assert.ok(mobileNav.includes("min-h-[44px]"));
+  const onboarding = readWeb("components/onboarding-wizard.tsx");
+  assert.ok(onboarding.includes("I&apos;m a store"));
+  assert.ok(onboarding.includes("I&apos;m selling an API"));
+  assert.ok(onboarding.includes('href="/sell"'));
+  assert.ok(!onboarding.includes('{ n: 2, title: "Your API" }'));
+  const explorer = readWeb("components/directory-explorer.tsx");
+  assert.ok(!explorer.includes("All categories"), "redundant category select removed");
+  assert.ok(explorer.includes("data-directory-example-url"));
+});

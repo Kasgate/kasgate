@@ -25,7 +25,12 @@ export function CopyButton({ value, label = "Copy", className = "" }: { value: s
   }
 
   return (
-    <button type="button" onClick={copy} className={`btn-secondary px-3 py-1.5 text-xs ${className}`} aria-live="polite">
+    <button
+      type="button"
+      onClick={copy}
+      className={`btn-secondary min-h-[44px] min-w-[44px] px-3 py-2 text-xs ${className}`}
+      aria-live="polite"
+    >
       {copied ? <Check className="h-3.5 w-3.5 text-kas-400" aria-hidden /> : <Copy className="h-3.5 w-3.5" aria-hidden />}
       {copied ? "Copied" : label || null}
     </button>

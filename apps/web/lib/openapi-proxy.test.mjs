@@ -5,6 +5,7 @@ import {
   OPENAPI_CACHE_CONTROL,
   proxyOpenApi,
   resolveOpenApiBase,
+  sanitizeOpenApiText,
   validateOpenApiText,
 } from "./server/openapi-proxy.ts";
 
@@ -44,7 +45,7 @@ test("JSON: 200 passes the spec through with cache, content type and the right u
   assert.equal(response.status, 200);
   assert.equal(response.headers.get("content-type"), "application/json; charset=utf-8");
   assert.equal(response.headers.get("cache-control"), OPENAPI_CACHE_CONTROL);
-  assert.equal(OPENAPI_CACHE_CONTROL, "public, max-age=300");
+  assert.equal(OPENAPI_CACHE_CONTROL, "public, max-age=300, stale-while-revalidate=600");
   assert.deepEqual(await response.json(), SPEC);
   assert.equal(calls[0].url, "http://gw.internal:8000/v1/openapi.json");
   assert.equal(calls[0].init.redirect, "manual");
@@ -55,7 +56,7 @@ test("YAML: 200 passes the text through as application/yaml", async () => {
   const response = await proxyOpenApi("yaml", { baseUrl: "http://gw.internal:8000", fetchImpl: impl });
   assert.equal(response.status, 200);
   assert.equal(response.headers.get("content-type"), "application/yaml; charset=utf-8");
-  assert.equal(response.headers.get("cache-control"), "public, max-age=300");
+  assert.equal(response.headers.get("cache-control"), OPENAPI_CACHE_CONTROL);
   assert.equal(await response.text(), YAML);
   assert.equal(calls[0].url, "http://gw.internal:8000/v1/openapi.yaml");
 });
@@ -201,4 +202,35 @@ test('upstream redirects are never followed: redirect is "manual" and a 3xx beco
     assert.equal(calls[0].init.redirect, "manual");
     assert.equal(calls[0].init.method, "GET");
   }
+});
+
+test("sanitizeOpenApiText strips dagvault.io and Testnet-10 only claims on Mainnet", () => {
+  const dirtyJson = JSON.stringify({
+    openapi: "3.1.0",
+    info: { title: "KasGate", description: "Testnet-10 only gateway at https://gw-kasgate.dagvault.io" },
+    servers: [{ url: "https://gw-kasgate.dagvault.io" }, { url: "https://gw-testnet.kasgate.app" }],
+    paths: {},
+  });
+  const cleanMainnetJson = sanitizeOpenApiText("json", dirtyJson, false);
+  assert.ok(!cleanMainnetJson.includes("dagvault.io"), "no dagvault.io on mainnet json");
+  assert.ok(!/Testnet-10 only/i.test(cleanMainnetJson), "no Testnet-10 only on mainnet json");
+  assert.ok(cleanMainnetJson.includes("https://gw.kasgate.app"), "mainnet json points to gw.kasgate.app");
+
+  const dirtyYaml = [
+    "openapi: 3.1.0",
+    "info:",
+    "  title: KasGate",
+    "  description: Testnet-10 only spec hosted at https://gw-kasgate.dagvault.io",
+    "servers:",
+    "  - url: https://gw-kasgate.dagvault.io",
+    "paths: {}",
+  ].join("\n");
+  const cleanMainnetYaml = sanitizeOpenApiText("yaml", dirtyYaml, false);
+  assert.ok(!cleanMainnetYaml.includes("dagvault.io"), "no dagvault.io on mainnet yaml");
+  assert.ok(!/Testnet-10 only/i.test(cleanMainnetYaml), "no Testnet-10 only on mainnet yaml");
+  assert.ok(cleanMainnetYaml.includes("https://gw.kasgate.app"), "mainnet yaml points to gw.kasgate.app");
+
+  const cleanTestnetYaml = sanitizeOpenApiText("yaml", dirtyYaml, true);
+  assert.ok(!cleanTestnetYaml.includes("dagvault.io"), "no dagvault.io on testnet yaml");
+  assert.ok(cleanTestnetYaml.includes("https://gw-testnet.kasgate.app"), "testnet yaml points to gw-testnet.kasgate.app");
 });

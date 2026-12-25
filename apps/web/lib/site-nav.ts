@@ -6,33 +6,40 @@ export interface NavLink {
   label: string;
 }
 
-/** Primary links at the top of the mobile menu (every destination in two taps). */
+export const COUNTERPART_ORIGIN = IS_TESTNET ? "https://kasgate.app" : "https://testnet.kasgate.app";
+export const NETWORK_SWITCH_LABEL = IS_TESTNET ? "Mainnet" : "Testnet sandbox";
+
+export const SIGN_IN_NAV: NavLink = { href: "/login", label: "Sign in" };
+export const DASHBOARD_NAV: NavLink = { href: "/dashboard", label: "Dashboard" };
+
+/** Primary links in the slim mobile menu (no duplicated footer links; auth and network switch render alongside). */
 const PRIMARY_NAV_ALL: readonly NavLink[] = [
   { href: "/gatekeeper", label: "GateKeeper" },
   { href: "/pay", label: "KasGate Pay" },
+  { href: "/directory", label: "Directory" },
   { href: "/merchants", label: "Merchants" },
   { href: "/quickstart", label: "Quickstart" },
   { href: "/docs", label: "Docs" },
-  { href: "/directory", label: "Directory" },
   { href: "/beta", label: "Beta Guide" },
-  { href: "/dashboard", label: "Dashboard" },
 ];
 
-/** Desktop header, single row: GateKeeper, KasGate Pay, Developers (dropdown), Dashboard. */
+/** Desktop header, single row: GateKeeper, KasGate Pay, Directory, Merchants, Developers (dropdown), Sign in / Dashboard. */
 export const DESKTOP_NAV_BEFORE: readonly NavLink[] = [
   { href: "/gatekeeper", label: "GateKeeper" },
   { href: "/pay", label: "KasGate Pay" },
+  { href: "/directory", label: "Directory" },
   { href: "/merchants", label: "Merchants" },
 ];
 const DEVELOPERS_NAV_ALL: readonly NavLink[] = [
   { href: "/quickstart", label: "Quickstart" },
   { href: "/quickstart#buyers", label: "Agent Quickstart" },
-  { href: "/openapi.json", label: "OpenAPI spec" },
   { href: "/docs", label: "Docs" },
-  { href: "/directory", label: "Directory" },
+  { href: "/openapi.json", label: "OpenAPI spec" },
+  { href: "/llms.txt", label: "llms.txt" },
+  { href: "/llms-full.txt", label: "llms-full.txt" },
   { href: "/beta", label: "Beta Guide" },
 ];
-export const DESKTOP_NAV_AFTER: readonly NavLink[] = [{ href: "/dashboard", label: "Dashboard" }];
+export const DESKTOP_NAV_AFTER: readonly NavLink[] = [DASHBOARD_NAV];
 
 const FOOTER_GROUPS_ALL: readonly { title: string; links: readonly NavLink[] }[] = [
   {
@@ -44,6 +51,7 @@ const FOOTER_GROUPS_ALL: readonly { title: string; links: readonly NavLink[] }[]
       { href: "/directory", label: "Directory" },
       { href: "/docs/kasrelay", label: "KasRelay" },
       { href: "/beta", label: "Beta" },
+      { href: COUNTERPART_ORIGIN, label: NETWORK_SWITCH_LABEL },
     ],
   },
   {
@@ -55,6 +63,7 @@ const FOOTER_GROUPS_ALL: readonly { title: string; links: readonly NavLink[] }[]
       { href: "/docs/zk-receipts", label: "ZK receipts" },
       { href: "/quickstart#buyers", label: "Agent Quickstart" },
       { href: "/openapi.json", label: "OpenAPI spec" },
+      { href: "/llms-full.txt", label: "Full docs bundle" },
       { href: "/directory/manifest.json", label: "Directory manifest" },
     ],
   },

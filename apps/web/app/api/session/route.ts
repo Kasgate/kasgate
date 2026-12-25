@@ -6,6 +6,15 @@ import { clearSessionCookie, readSessionToken } from "@/lib/server/session";
 
 export const dynamic = "force-dynamic";
 
+/** Lightweight auth status check for navigation chrome (always 200, never leaks the session token). */
+export async function GET(): Promise<NextResponse> {
+  const token = await readSessionToken();
+  return NextResponse.json(
+    { authenticated: Boolean(token) },
+    { status: 200, headers: { "Cache-Control": "no-store" } },
+  );
+}
+
 /**
  * Sign out (CONTRACT v2.4). First asks the gateway to revoke the current session (`DELETE /v1/auth/session` with the
  * `kgs_` token as Bearer), then ALWAYS clears the cookie, even when the gateway answers 401, 404, an error or is

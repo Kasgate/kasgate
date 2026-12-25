@@ -822,6 +822,8 @@ export interface EndpointRead {
   price_usd: string | null;
   /** computed_field: `${PUBLIC_BASE_URL}/p/${slug}` */
   proxy_url: string;
+  /** Optional ready to run example URL returned by GET /v1/directory. */
+  example_url?: string | null;
   reputation?: Reputation | null;
   node_health?: NodeHealth | null;
 }
@@ -1012,6 +1014,8 @@ export interface DirectoryEntry {
   price_usd: string | null;
   allowed_methods: string[];
   proxy_url: string;
+  /** Optional ready to run example URL returned by GET /v1/directory. */
+  example_url?: string | null;
   /** CONTRACT v2.11: payable only from a prepaid balance (absent on gateways before v2.11). */
   prepaid_only?: boolean;
   /** CONTRACT v2.12: free trial calls per buyer key (absent on gateways before v2.12). */
