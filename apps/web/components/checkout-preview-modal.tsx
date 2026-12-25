@@ -4,6 +4,7 @@ import { ArrowRight, CheckCircle2, Eye, ExternalLink, ShieldCheck, Sparkles, X, 
 import Link from "next/link";
 import { useEffect, useId, useMemo, useState } from "react";
 import { IS_TESTNET } from "@/lib/config";
+import { ILLUSTRATIVE_USD_PER_KAS, fetchLiveKasUsd, formatKasAmountForUri, formatKasFromUsd, formatKasUsdRate } from "@/lib/kas-usd-price";
 import { QrCode } from "./qr-code";
 
 interface PreviewItem {
@@ -20,8 +21,8 @@ const PREVIEW_ITEMS: readonly PreviewItem[] = [
   { id: "deposit", label: "$199 Consulting Deposit", usd: 199 },
 ];
 
-/** Illustrative rate used strictly for the interactive preview calculator. */
-const PREVIEW_USD_PER_KAS = 0.1;
+/** Illustrative rate used for the preview calculator while the live rate loads or when it is unavailable. */
+const PREVIEW_USD_PER_KAS = ILLUSTRATIVE_USD_PER_KAS;
 
 const SAMPLE_MAINNET_ADDRESS = "kaspa:qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqkx9awp4e";
 const SAMPLE_TESTNET_ADDRESS = "kaspatest:qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq39t5z3c";
@@ -65,6 +66,17 @@ export function CheckoutPreviewTrigger({
   const [selectedItemId, setSelectedItemId] = useState<string>(DEFAULT_PREVIEW_ITEM.id);
   const [rail, setRail] = useState<PreviewRail>("kas");
   const titleId = useId();
+  const [liveKasUsd, setLiveKasUsd] = useState<number | null>(null);
+
+  // Load the live KAS/USD rate each time the preview opens; null keeps the illustrative rate.
+  useEffect(() => {
+    if (!open) return;
+    const controller = new AbortController();
+    fetchLiveKasUsd(controller.signal).then((rate) => {
+      if (!controller.signal.aborted) setLiveKasUsd(rate);
+    });
+    return () => controller.abort();
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -90,21 +102,26 @@ export function CheckoutPreviewTrigger({
     [selectedItemId],
   );
 
-  const kasAmount = useMemo(() => Math.round((selectedItem.usd / PREVIEW_USD_PER_KAS) * 100) / 100, [selectedItem.usd]);
+  const isLiveRate = liveKasUsd !== null;
+  const usdPerKas = liveKasUsd ?? PREVIEW_USD_PER_KAS;
+  const kasFor = (usd: number) => formatKasFromUsd(usd, usdPerKas);
+  const kasAmount = useMemo(() => formatKasFromUsd(selectedItem.usd, usdPerKas), [selectedItem.usd, usdPerKas]);
+  // Payment URIs must carry a plain decimal amount: wallets and kasDecimalToSompi reject thousands separators.
+  const kasAmountForUri = useMemo(() => formatKasAmountForUri(selectedItem.usd, usdPerKas), [selectedItem.usd, usdPerKas]);
   const sampleAddress = IS_TESTNET ? SAMPLE_TESTNET_ADDRESS : SAMPLE_MAINNET_ADDRESS;
 
   const previewUri = useMemo(() => {
     if (isKusdt) {
       return `${sampleAddress}?amount=${selectedItem.usd.toFixed(2)}&asset=kusdt-tn10&label=KasGatePreview`;
     }
-    return `${sampleAddress}?amount=${kasAmount}&label=KasGatePreview`;
-  }, [isKusdt, kasAmount, sampleAddress, selectedItem.usd]);
+    return `${sampleAddress}?amount=${kasAmountForUri}&label=KasGatePreview`;
+  }, [isKusdt, kasAmountForUri, sampleAddress, selectedItem.usd]);
 
   const merchantPayout = isStablePayout
     ? `~$${selectedItem.usd.toFixed(2)} ${activeRailOption.payoutAsset} on ${activeRailOption.payoutNetwork}`
     : isKusdt
       ? `${selectedItem.usd.toFixed(2)} kUSDT on Kaspa`
-      : `${kasAmount.toLocaleString("en-US")} KAS on Kaspa`;
+      : `${kasAmount} KAS on Kaspa`;
 
   const flowSteps: readonly string[] = isStablePayout
     ? [
@@ -201,7 +218,7 @@ export function CheckoutPreviewTrigger({
                           <span className="shrink-0 font-mono text-[11px] text-kas-300">
                             {isKusdt
                               ? `${item.usd.toFixed(2)} kUSDT`
-                              : `${Math.round(item.usd / PREVIEW_USD_PER_KAS)} KAS`}
+                              : `${kasFor(item.usd)} KAS`}
                           </span>
                         </button>
                       );
@@ -273,12 +290,14 @@ export function CheckoutPreviewTrigger({
                   <p className="mt-1 font-mono text-2xl font-bold text-kas-300" data-preview-amount="">
                     {isKusdt
                       ? `${selectedItem.usd.toFixed(2)} kUSDT`
-                      : `${kasAmount.toLocaleString("en-US")} KAS`}
+                      : `${kasAmount} KAS`}
                   </p>
-                  <p className="mt-0.5 text-[11px] text-zinc-500">
+                  <p className="mt-0.5 text-[11px] text-zinc-500" data-preview-rate={isKusdt ? "kusdt" : isLiveRate ? "live" : "illustrative"}>
                     {isKusdt
                       ? "Testnet 10 stablecoin preview"
-                      : `Buyer pays in KAS on Kaspa L1. Illustrative preview at $${PREVIEW_USD_PER_KAS.toFixed(2)} per KAS`}
+                      : isLiveRate
+                        ? `Buyer pays in KAS on Kaspa L1. Live rate: $${formatKasUsdRate(usdPerKas)} per KAS`
+                        : `Buyer pays in KAS on Kaspa L1. Illustrative preview at $${PREVIEW_USD_PER_KAS.toFixed(2)} per KAS`}
                   </p>
                   {!isKusdt ? (
                     <p className="mt-2 text-xs text-zinc-300" data-preview-merchant-payout={activeRail}>

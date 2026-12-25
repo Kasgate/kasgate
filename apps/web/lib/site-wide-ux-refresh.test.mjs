@@ -298,7 +298,7 @@ test("checkout preview: buyers pay KAS on Kaspa L1 and merchants receive KAS or 
   assert.ok(modal.includes("~$"), "stablecoin merchant payout is shown as an approximate USD amount");
   // QR stays the plain Kaspa address and the URI stays a KAS L1 payment URI for non kUSDT rails.
   assert.match(modal, /<QrCode\s+value=\{sampleAddress\}/, "QR encodes the plain sample Kaspa address");
-  assert.match(modal, /return `\$\{sampleAddress\}\?amount=\$\{kasAmount\}&label=KasGatePreview`/, "non kUSDT URI is the KAS amount URI");
+  assert.match(modal, /return `\$\{sampleAddress\}\?amount=\$\{kasAmountForUri\}&label=KasGatePreview`/, "non kUSDT URI is the KAS amount URI");
 });
 
 test("checkout preview: modal copy has no swap or fiat partner names, no dashes, and no version labels", () => {
