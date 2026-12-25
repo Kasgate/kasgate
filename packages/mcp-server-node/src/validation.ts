@@ -135,14 +135,97 @@ export function validateNetworkName(network: unknown): NetworkName {
   throw new ValidationError(`Unsupported network ${JSON.stringify(network)}; expected "mainnet" or "testnet-10"`);
 }
 
-export function buildEndpointUrl(gatewayUrl: string, slug: string, subpath?: string | null): string {
+export const MAX_QUERY_PARAMS = 64;
+export const MAX_QUERY_KEY_LENGTH = 128;
+export const MAX_QUERY_VALUE_LENGTH = 4096;
+
+const FORBIDDEN_QUERY_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
+
+/**
+ * Validate optional call query parameters and return a URL-encoded query string (no leading "?"),
+ * or null when there is nothing to append. Fails closed before any quote, signature, or broadcast.
+ */
+export function encodeQueryParams(query: unknown): string | null {
+  if (query === undefined) {
+    return null;
+  }
+  if (typeof query !== "object" || query === null || Array.isArray(query)) {
+    throw new ValidationError("query must be a plain object of string, finite number, or boolean values");
+  }
+  const proto = Object.getPrototypeOf(query);
+  if (proto !== Object.prototype && proto !== null) {
+    throw new ValidationError("query must be a plain object of string, finite number, or boolean values");
+  }
+
+  const entries = Object.entries(query as Record<string, unknown>);
+  if (entries.length > MAX_QUERY_PARAMS) {
+    throw new ValidationError(`query exceeds maximum of ${MAX_QUERY_PARAMS} parameters`);
+  }
+
+  const params = new URLSearchParams();
+  for (const [key, value] of entries) {
+    if (key.length === 0) {
+      throw new ValidationError("query parameter names must be non-empty");
+    }
+    if (key.length > MAX_QUERY_KEY_LENGTH) {
+      throw new ValidationError(`query parameter name exceeds maximum length of ${MAX_QUERY_KEY_LENGTH} characters`);
+    }
+    if (CONTROL_CHAR_RE.test(key)) {
+      throw new ValidationError("query parameter name contains invalid control characters");
+    }
+    if (FORBIDDEN_QUERY_KEYS.has(key)) {
+      throw new ValidationError(`query parameter name ${JSON.stringify(key)} is not allowed`);
+    }
+
+    if (typeof value === "string") {
+      if (value.length > MAX_QUERY_VALUE_LENGTH) {
+        throw new ValidationError(
+          `query parameter ${JSON.stringify(key)} exceeds maximum length of ${MAX_QUERY_VALUE_LENGTH} characters`,
+        );
+      }
+      if (CONTROL_CHAR_RE.test(value)) {
+        throw new ValidationError(`query parameter ${JSON.stringify(key)} contains invalid control characters`);
+      }
+      params.append(key, value);
+      continue;
+    }
+    if (typeof value === "number") {
+      if (!Number.isFinite(value)) {
+        throw new ValidationError(`query parameter ${JSON.stringify(key)} must be a finite number`);
+      }
+      params.append(key, String(value));
+      continue;
+    }
+    if (typeof value === "boolean") {
+      params.append(key, value ? "true" : "false");
+      continue;
+    }
+    throw new ValidationError(
+      `query parameter ${JSON.stringify(key)} must be a string, finite number, or boolean`,
+    );
+  }
+
+  const encoded = params.toString();
+  return encoded.length === 0 ? null : encoded;
+}
+
+export function buildEndpointUrl(
+  gatewayUrl: string,
+  slug: string,
+  subpath?: string | null,
+  query?: unknown,
+): string {
   const safeBase = validateGatewayUrl(gatewayUrl);
   const safeSlug = validateSlug(slug);
   const safeSubpath = validateSubpath(subpath);
+  const encodedQuery = encodeQueryParams(query);
   const fullPath = safeSubpath ? `/p/${safeSlug}/${safeSubpath}` : `/p/${safeSlug}`;
   const resolved = new URL(fullPath, `${safeBase}/`);
   if (resolved.origin !== new URL(safeBase).origin) {
     throw new ValidationError("Resolved endpoint URL escaped gateway origin");
+  }
+  if (encodedQuery !== null) {
+    resolved.search = encodedQuery;
   }
   return resolved.toString();
 }

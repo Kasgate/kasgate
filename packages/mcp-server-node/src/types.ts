@@ -11,7 +11,7 @@ export const DEFAULT_MAX_PER_PAYMENT_KAS = "5";
 export const DEFAULT_DAILY_CAP_KAS = "25";
 export const ROLLING_WINDOW_MS = 24 * 60 * 60 * 1000;
 export const SERVER_NAME = "@kasgate/mcp-server";
-export const SERVER_VERSION = "0.1.2";
+export const SERVER_VERSION = "0.1.3";
 
 export const NETWORK_CONFIG: Record<
   NetworkName,
@@ -112,6 +112,12 @@ export interface DirectoryEntry {
   methods: string[];
   network: string | null;
   paidUrl: string;
+  /** JSON Schema of the listing query parameters, or null when the directory omitted it. */
+  input_schema: Record<string, unknown> | null;
+  /** Working sample call URL, or null when the directory omitted it. */
+  example_url: string | null;
+  /** Payment destination mode when published (for example static or per_request_402), otherwise null. */
+  pay_to_mode: string | null;
 }
 
 export interface MppChargeDetails {
