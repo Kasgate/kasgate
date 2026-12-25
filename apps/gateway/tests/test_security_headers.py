@@ -43,7 +43,7 @@ async def test_headers_on_errors_and_cors_preflight(client: httpx.AsyncClient, s
     assert missing.status_code == 404
     _assert_baseline(missing)
     preflight = await client.options(
-        "/v1/pay/config",
+        "/v1/endpoints",
         headers={"Origin": "http://localhost:3000", "Access-Control-Request-Method": "GET"},
     )
     assert preflight.status_code == 200

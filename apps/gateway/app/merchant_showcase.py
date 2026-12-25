@@ -515,6 +515,14 @@ def _public_base() -> Select[tuple[MerchantShowcaseProfile]]:
     )
 
 
+def _blank_to_none(value: str | None) -> str | None:
+    """None for a missing, empty or whitespace only query string; the stripped value otherwise."""
+    if value is None:
+        return None
+    stripped = value.strip()
+    return stripped or None
+
+
 def _escape_like(value: str) -> str:
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
@@ -528,6 +536,10 @@ async def list_public_merchants(
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     offset: Annotated[int, Query(ge=0, le=1_000_000)] = 0,
 ) -> dict[str, Any]:
+    # Empty or whitespace only filters mean "no filter" (never 422 unknown category).
+    category = _blank_to_none(category)
+    channel_type = _blank_to_none(channel_type)
+    q = _blank_to_none(q)
     if category is not None and category not in SHOWCASE_CATEGORIES:
         raise HTTPException(status_code=422, detail="unknown category")
     if channel_type is not None and channel_type not in SHOWCASE_CHANNEL_TYPES:
