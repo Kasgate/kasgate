@@ -158,3 +158,60 @@ test("middleware rewrites Markdown docs by path segment and never passes a query
   const legacy = readWeb("app/api/docs-markdown/route.ts");
   assert.ok(!legacy.includes('?? "/docs"'), "legacy route must not fall back to /docs");
 });
+
+test("agent docs markdown parity: gateway budget curls, Testnet MCP network flags, kaspa l1 tx_id and rawTx", () => {
+  const prepaid = "A scoped agent key draws from the merchant owner's prepaid balance with that endpoint's seller.";
+  for (const isTestnet of [false, true]) {
+    const gw = isTestnet ? "https://gw-testnet.kasgate.app" : "https://gw.kasgate.app";
+    const other = isTestnet ? "https://gw.kasgate.app/api/agent-budgets" : "https://gw-testnet.kasgate.app/api/agent-budgets";
+    const budgets = getDocMarkdown("/docs/agent-budgets.md", isTestnet);
+    assert.ok(budgets.includes(gw + "/api/agent-budgets/keys"));
+    assert.ok(budgets.includes("curl -sS -X POST " + gw + "/api/agent-budgets/keys"));
+    assert.ok(budgets.includes("curl -sS " + gw + "/api/agent-budgets/keys"));
+    assert.ok(budgets.includes(gw + "/api/agent-budgets/keys/{key_id}/revoke"));
+    assert.ok(budgets.includes("Authorization: Bearer kg_your_merchant_api_key"));
+    assert.ok(!budgets.includes(other));
+    assert.ok(!budgets.includes("https://kasgate.app/api/agent-budgets"));
+    assert.ok(budgets.includes(prepaid), "prepaid balance explanation");
+
+    const mcp = getDocMarkdown("/docs/mcp.md", isTestnet);
+    assert.ok(mcp.includes("call_paid_endpoint"));
+    assert.ok(mcp.includes("`query` on `call_paid_endpoint`"));
+    assert.ok(mcp.includes("~/.kasgate/") && mcp.includes("`0600`"));
+    for (const v of ["KASGATE_AGENT_BUDGET_KEY", "KASGATE_MAX_PER_CALL_KAS", "KASGATE_DAILY_LIMIT_KAS", "KASGATE_NETWORK", "KASGATE_GATEWAY_URL"]) {
+      assert.ok(mcp.includes(v), "mcp md documents " + v);
+    }
+    if (isTestnet) {
+      assert.ok(mcp.includes("--network testnet-10"));
+      assert.ok(mcp.includes("KASGATE_NETWORK=testnet-10"));
+      assert.ok(mcp.includes("claude mcp add kasgate -s user -e KASGATE_NETWORK=testnet-10 -- npx -y @kasgate/mcp-server@latest --network testnet-10"));
+    } else {
+      assert.ok(mcp.includes("claude mcp add kasgate -s user -- npx -y @kasgate/mcp-server@latest"));
+      assert.ok(!mcp.includes("--network testnet-10"), "mainnet mcp md stays on mainnet");
+    }
+
+    const l1 = getDocMarkdown("/docs/kaspa-l1.md", isTestnet);
+    assert.ok(l1.includes("tx_id="));
+    assert.ok(!l1.includes("txid="), "no stray txid= in kaspa l1 md");
+    assert.ok(l1.includes("rawTx") && l1.includes("PAYMENT-SIGNATURE"));
+    assert.ok(l1.includes("X-KasGate-Signature"));
+    for (const ep of ["GET /api/l1-webhooks/subscriptions", "POST /api/l1-webhooks/subscriptions", "PATCH /api/l1-webhooks/subscriptions/{sub_id}", "DELETE /api/l1-webhooks/subscriptions/{sub_id}", "/deliveries?limit=25", "/test"]) {
+      assert.ok(l1.includes(ep), "kaspa l1 md documents " + ep);
+    }
+    assert.ok(l1.includes(gw + "/p/kaspa-tx-decode?tx_id="));
+    assert.ok(l1.includes(isTestnet ? "8fef557fe91e58dc50046b195f599526d1073a16b341edb216494f4f8515e6e8" : "1bdc4a9324110c99b88fc9e94cebbb0a994494c1b8d9bfb8928264b824af54b8"));
+    if (isTestnet) assert.ok(l1.includes("https://gw-testnet.kasgate.app/p/kcc20-decode?tx_id="));
+    else assert.ok(!l1.includes("/p/kcc20-decode?"), "mainnet does not offer kcc20 decode calls");
+    for (const md of [budgets, mcp, l1]) {
+      assert.ok(!/[\u2014\u2013]/.test(md));
+      assert.ok(!/\bkusdt\b/i.test(md) || isTestnet, "mainnet kUSDT excluded");
+    }
+  }
+  const budgetsPage = readWeb("app/docs/agent-budgets/page.tsx");
+  assert.ok(!budgetsPage.includes("https://kasgate.app/api/agent-budgets"));
+  assert.ok(budgetsPage.includes("prepaid balance with that endpoint"));
+  const onboarding = readWeb("components/onboarding-wizard.tsx");
+  assert.ok(onboarding.includes('isApiSeller ? "Email (Account / API Seller)" : "Email (Store)"'));
+  const dirExample = readWeb("lib/directory-example.ts");
+  assert.ok(!dirExample.includes("?txid="));
+});

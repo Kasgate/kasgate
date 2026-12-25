@@ -3,9 +3,9 @@ import Link from "next/link";
 import { CodeBlock } from "@/components/code-block";
 import { McpOneLineSetup } from "@/components/mcp-one-line-setup";
 import { TrustGuarantees } from "@/components/trust-guarantees";
-import { IS_TESTNET } from "@/lib/config";
+import { GATEWAY_PUBLIC_URL, IS_TESTNET } from "@/lib/config";
+import { MAINNET_GATEWAY_URL, TESTNET_GATEWAY_URL, pageMetadata } from "@/lib/seo";
 import { MCP_CLAUDE_CODE_INSTALL, MCP_GENERIC_INSTALL } from "@/lib/agent-budgets";
-import { pageMetadata } from "@/lib/seo";
 
 export const metadata: Metadata = pageMetadata({
   title: "Agent Budgets and MCP Onboarding",
@@ -32,11 +32,27 @@ const ENDPOINTS = [
   },
 ] as const;
 
+const GATEWAY = GATEWAY_PUBLIC_URL.startsWith("http://localhost")
+  ? IS_TESTNET
+    ? TESTNET_GATEWAY_URL
+    : MAINNET_GATEWAY_URL
+  : GATEWAY_PUBLIC_URL;
+
 const CREATE_EXAMPLE = [
-  "curl -sS -X POST https://kasgate.app/api/agent-budgets/keys \\",
+  "curl -sS -X POST " + GATEWAY + "/api/agent-budgets/keys \\",
+  '  -H "Authorization: Bearer kg_your_merchant_api_key" \\',
   '  -H "Content-Type: application/json" \\',
-  '  -b "kg_session=<your session>" \\',
   '  -d \'{"label":"Research agent","max_per_call_sompi":50000000,"daily_limit_sompi":500000000,"total_limit_sompi":5000000000,"allowed_endpoint_slugs":["kaspa-utxos"]}\'',
+].join("\n");
+
+const LIST_EXAMPLE = [
+  "curl -sS " + GATEWAY + "/api/agent-budgets/keys \\",
+  '  -H "Authorization: Bearer kg_your_merchant_api_key"',
+].join("\n");
+
+const REVOKE_EXAMPLE = [
+  "curl -sS -X POST " + GATEWAY + "/api/agent-budgets/keys/{key_id}/revoke \\",
+  '  -H "Authorization: Bearer kg_your_merchant_api_key"',
 ].join("\n");
 
 const ENV_EXAMPLE = [
@@ -113,6 +129,9 @@ export default function AgentBudgetsDocsPage() {
           </li>
         </ul>
         <p className="text-sm text-zinc-400">
+          A scoped agent key draws from the merchant owner&apos;s prepaid balance with that endpoint&apos;s seller.
+        </p>
+        <p className="text-sm text-zinc-400">
           Caps must satisfy per call cap at most daily limit, and daily limit at most total limit. The dashboard accepts amounts in KAS and converts them exactly to sompi, where 1 KAS equals 100,000,000 sompi.
         </p>
       </section>
@@ -120,7 +139,9 @@ export default function AgentBudgetsDocsPage() {
       <section id="api" className="mt-10 space-y-4">
         <h2 className="text-xl font-semibold text-zinc-100">API endpoints</h2>
         <p className="text-sm text-zinc-400">
-          These routes require a signed in merchant session. The dashboard calls them on the same origin, and state changing requests must come from the KasGate site.
+          These routes are served by the {IS_TESTNET ? "Testnet 10" : "Mainnet"} gateway at{" "}
+          <code className="break-all font-mono text-zinc-200">{GATEWAY}</code>. Authenticate with your merchant API key as a bearer token in the{" "}
+          <code className="font-mono text-zinc-200">Authorization</code> header. The dashboard calls the same routes through your signed in session.
         </p>
         <div className="space-y-3">
           {ENDPOINTS.map((e) => (
@@ -139,6 +160,8 @@ export default function AgentBudgetsDocsPage() {
           <code className="font-mono text-zinc-200">allowed_endpoint_slugs</code> and <code className="font-mono text-zinc-200">expires_at</code> as an ISO 8601 timestamp.
         </p>
         <CodeBlock title="create a budget key" code={CREATE_EXAMPLE} />
+        <CodeBlock title="list budget keys" code={LIST_EXAMPLE} />
+        <CodeBlock title="revoke a budget key" code={REVOKE_EXAMPLE} />
       </section>
 
       <section id="environment" className="mt-10 space-y-4">

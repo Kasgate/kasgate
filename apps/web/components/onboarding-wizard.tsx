@@ -147,6 +147,7 @@ export function OnboardingWizard({ initialMerchant }: { initialMerchant: Merchan
 
       {step === 1 && !revealedKey ? (
         <MerchantStep
+          path={path}
           onDone={(created) => {
             setMerchant(created.merchant);
             setRevealedKey(created.api_key);
@@ -232,7 +233,8 @@ function StoreSetupStep({ merchant }: { merchant: MerchantRead }) {
   );
 }
 
-function MerchantStep({ onDone }: { onDone: (created: MerchantKeyIssued) => void }) {
+function MerchantStep({ onDone, path }: { onDone: (created: MerchantKeyIssued) => void; path: OnboardingPath }) {
+  const isApiSeller = path === "api";
   const router = useRouter();
   const [accountMethod, setAccountMethod] = useState<AccountMethod>("email");
 
@@ -391,7 +393,7 @@ function MerchantStep({ onDone }: { onDone: (created: MerchantKeyIssued) => void
           }
         >
           <Mail className="h-3.5 w-3.5 flex-none" aria-hidden />
-          <span>Email (Store)</span>
+          <span>{isApiSeller ? "Email (Account / API Seller)" : "Email (Store)"}</span>
         </button>
 
         <button
@@ -428,7 +430,9 @@ function MerchantStep({ onDone }: { onDone: (created: MerchantKeyIssued) => void
       {accountMethod === "email" ? (
         <div className="space-y-4">
           <p className="text-sm text-zinc-400">
-            Best for retail stores, cafes, and online shops. Start with email and configure USDC, USDT, or KAS payouts inside your dashboard.
+            {isApiSeller
+              ? "Best for API sellers. Start with email, then list your HTTP 402 pay per call API and publish it to the KasGate Directory."
+              : "Best for retail stores, cafes, and online shops. Start with email and configure USDC, USDT, or KAS payouts inside your dashboard."}
           </p>
           <ErrorBanner message={emailError} />
           {emailNotice ? (
@@ -437,7 +441,7 @@ function MerchantStep({ onDone }: { onDone: (created: MerchantKeyIssued) => void
           {otpStep === "request" ? (
             <form className="space-y-4" onSubmit={(e) => void requestEmailOtp(e)}>
               <div className="grid gap-4 sm:grid-cols-2">
-                <Field label="Store email" htmlFor="onboard-email">
+                <Field label={isApiSeller ? "Account email" : "Store email"} htmlFor="onboard-email">
                   <input
                     id="onboard-email"
                     type="email"
@@ -445,7 +449,7 @@ function MerchantStep({ onDone }: { onDone: (created: MerchantKeyIssued) => void
                     className="input"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="owner@yourstore.com"
+                    placeholder={isApiSeller ? "you@example.com" : "owner@yourstore.com"}
                     autoComplete="email"
                   />
                 </Field>

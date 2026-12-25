@@ -1,3 +1,4 @@
+import { IS_TESTNET } from "./config";
 /**
  * Pure helpers for scoped agent budget keys (dashboard panel and BFF validation).
  * Amounts are converted between KAS and sompi with integer maths only (1 KAS = 100,000,000 sompi).
@@ -249,5 +250,9 @@ export function buildAgentBudgetEnvSnippet(opts: {
   ].join("\n");
 }
 
-export const MCP_CLAUDE_CODE_INSTALL = "claude mcp add kasgate -s user -- npx -y @kasgate/mcp-server@latest";
-export const MCP_GENERIC_INSTALL = "npx -y @kasgate/mcp-server";
+export const MCP_CLAUDE_CODE_INSTALL = IS_TESTNET
+  ? "claude mcp add kasgate -s user -e KASGATE_NETWORK=testnet-10 -- npx -y @kasgate/mcp-server@latest --network testnet-10"
+  : "claude mcp add kasgate -s user -- npx -y @kasgate/mcp-server@latest";
+export const MCP_GENERIC_INSTALL = IS_TESTNET
+  ? "KASGATE_NETWORK=testnet-10 npx -y @kasgate/mcp-server --network testnet-10"
+  : "npx -y @kasgate/mcp-server";

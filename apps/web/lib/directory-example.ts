@@ -34,7 +34,7 @@ export function resolveDirectoryExampleUrl(entry: Pick<DirectoryEntry, "slug" | 
     case "kaspa-utxos":
       return base + "?address=" + (isTestnet ? TESTNET_SAMPLE_ADDRESS : MAINNET_SAMPLE_ADDRESS);
     case "kaspa-tx-decode":
-      return base + "?txid=" + (isTestnet ? TESTNET_SAMPLE_TXID : MAINNET_SAMPLE_TXID);
+      return base + "?tx_id=" + (isTestnet ? TESTNET_SAMPLE_TXID : MAINNET_SAMPLE_TXID);
     default:
       return entry.proxy_url;
   }
