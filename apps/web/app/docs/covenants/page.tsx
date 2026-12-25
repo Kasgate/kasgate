@@ -269,7 +269,7 @@ export default async function CovenantsDocsPage() {
       </div>
       <p className="mt-4 text-zinc-400">
         Three SilverScript covenants move more of a KasGate payment into Kaspa script itself: streaming micro-call vaults, KasRelay node staking vaults and
-        covenant-bound compute-credit vouchers. {IS_TESTNET ? "Everything here runs on Kaspa testnet-10, is priced in free test KAS that has no value, and is non-custodial." : "Covenant features are available on Testnet 10 only until Mainnet covenant activation, so the examples below call the Testnet 10 gateway. Everything here is priced in KAS and is non custodial."}
+        covenant bound compute credit vouchers. {IS_TESTNET ? "Everything here runs on Kaspa testnet-10, is priced in free test KAS that has no value, and is non-custodial." : "Covenant features are available on Testnet 10 only until Mainnet covenant activation, so the examples below call the Testnet 10 gateway. Everything here is priced in KAS and is non custodial."}
         The gateway is a registry and verifier: it holds no key, and it never builds, signs or submits a transaction.
       </p>
       <p className="mt-3 text-sm text-zinc-400">

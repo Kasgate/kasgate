@@ -8,7 +8,7 @@ export const dynamic = "force-dynamic";
 
 /**
  * GET /api/covenants/params -> gateway GET /v1/covenants/params (validated testnet-10 covenant parameters).
- * On Mainnet, a gateway 403 covenants_testnet_only is answered with HTTP 200
+ * On Mainnet the gateway is not called at all: the route answers HTTP 200
  * { available: false, network: "kaspa:mainnet", detail: "Covenant features are available on Testnet 10 only." }
  * and Cache-Control: no-store, never a 502.
  */

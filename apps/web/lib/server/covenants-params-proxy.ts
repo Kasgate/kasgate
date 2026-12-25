@@ -499,6 +499,9 @@ function upstreamUnavailable(): Response {
  * rounded) with a one minute public HTTP cache; a clean no-store 502 JSON body on any upstream problem.
  */
 export async function proxyCovenantParams(opts: CovenantParamsOptions = {}): Promise<Response> {
+  // Mainnet: covenants are Testnet 10 only, so answer directly and never call the gateway. No gateway failure
+  // (404, 405, 5xx, redirect, timeout or unreachable host) can turn this into a 502.
+  if (isMainnetDeployment()) return covenantsTestnetOnly();
   try {
     const { text } = await fetchCovenantParamsDocument(opts);
     return new Response(text, {
