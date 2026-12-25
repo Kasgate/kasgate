@@ -5,10 +5,8 @@ import Link from "next/link";
 import { CodeBlock } from "@/components/code-block";
 import { pageMetadata } from "@/lib/seo";
 
-export const metadata: Metadata = pageMetadata({ title: IS_TESTNET ? "Private 402 (Testnet)" : "Private 402 (Mainnet Beta)",
-  description: IS_TESTNET
-    ? "Encrypt request and response bodies between buyer and seller, so KasGate only relays ciphertext. Kaspa testnet-10."
-    : "Encrypt request and response bodies between buyer and seller, so KasGate only relays ciphertext. Kaspa mainnet.", path: "/docs/private-402" });
+export const metadata: Metadata = pageMetadata({ title: "Private 402 (Testnet 10 only)",
+  description: "Encrypt request and response bodies between buyer and seller, so KasGate only relays ciphertext. Private 402 is available on Kaspa Testnet 10 only.", path: "/docs/private-402" });
 
 const PY_SNIPPET = `from kasgate_client import KasGateClient
 

@@ -23,15 +23,15 @@ test("NEXT_PUBLIC_KASPA_NETWORK: mainnet forms normalise to mainnet, testnet-10 
   for (const v of [undefined, "testnet-10", "kaspa:testnet-10"]) assert.deepEqual(networkFor(v), { n: "kaspa:testnet-10", t: true }, String(v));
 });
 
-test("homepage: mainnet swaps the hero CTA to Accept KAS & USDC -> /pay; testnet-10 keeps Try it now", () => {
+test("homepage: the hero store CTA reads Accept KAS, USDC & USDT and opens store onboarding on both networks", () => {
   const home = src("app/page.tsx");
   const hero = home.slice(home.indexOf("data-home-hero"), home.indexOf("data-product-cards"));
-  assert.match(hero, /\{IS_TESTNET \? \(\s*<a href="#try-it-now"[^>]*data-hero-cta="try">\s*Try it now, no wallet →\s*<\/a>\s*\) : \(\s*<Link href="\/pay"[^>]*data-hero-cta="pay">\s*Accept KAS &amp; USDC →\s*<\/Link>\s*\)\}/);
+  assert.match(hero, /<Link href="\/onboarding\?path=store"[^>]*data-hero-cta="store">\s*Accept KAS, USDC &amp; USDT\s*<\/Link>/);
+  assert.ok(!hero.includes('href="#try-it-now"'), "hero no longer leads with the testnet demo anchor");
+  assert.ok(hero.includes("Non custodial · No monthly fees · No crypto wallet needed"), "reassurance strip under the hero buttons");
   assert.ok(hero.includes('<Link href="/onboarding" className="btn-secondary min-h-[44px] w-full px-6 py-3 text-base sm:w-auto" data-hero-cta="monetize">'));
   // Same button classes on both networks, and no duplicate "Get Started" in the hero.
-  const tryCls = /<a href="#try-it-now" className="([^"]+)"/.exec(hero)?.[1];
-  const payCls = /<Link href="\/pay" className="([^"]+)"/.exec(hero)?.[1];
-  assert.ok(tryCls && tryCls === payCls);
+  assert.ok(hero.includes('className="btn-primary min-h-[44px] w-full px-6 py-3 text-base sm:w-auto" data-hero-cta="store"'));
   assert.ok(!hero.includes("Get Started"));
   assert.ok(hero.includes("data-hero-powered-by"));
 });

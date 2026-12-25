@@ -757,6 +757,7 @@ export function docsMarkdownResponse(markdown: string | null): Response {
         "Cache-Control": "no-store",
         Vary: "Accept",
         "X-Content-Type-Options": "nosniff",
+        "X-Robots-Tag": "noindex",
       },
     });
   }
@@ -767,6 +768,7 @@ export function docsMarkdownResponse(markdown: string | null): Response {
       "Cache-Control": "public, max-age=300, stale-while-revalidate=600",
       Vary: "Accept",
       "X-Content-Type-Options": "nosniff",
+        "X-Robots-Tag": "noindex",
     },
   });
 }

@@ -153,9 +153,9 @@ export function DocsShell({ children }: { children: ReactNode }) {
   );
 
   return (
-    <div className="mx-auto max-w-7xl px-4 py-6">
+    <div className="mx-auto max-w-7xl px-4 py-3 sm:py-6">
       {/* Mobile docs navigation drawer */}
-      <div className="mb-4 lg:hidden">
+      <div className="mb-2 lg:hidden">
         <button
           type="button"
           onClick={() => setMobileNavOpen((v) => !v)}
@@ -183,7 +183,7 @@ export function DocsShell({ children }: { children: ReactNode }) {
         {/* Main docs column */}
         <div className="min-w-0 flex-1">
           {/* Utility bar: breadcrumb + Copy page as Markdown + raw .md link */}
-          <div className="mb-5 flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800/80 pb-3" data-docs-toolbar="">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800/80 pb-2 sm:mb-5 sm:pb-3" data-docs-toolbar="">
             <div className="flex min-w-0 items-center gap-2 text-xs text-zinc-400">
               <Link href="/docs" className="hover:text-zinc-200">
                 Docs
@@ -221,8 +221,8 @@ export function DocsShell({ children }: { children: ReactNode }) {
 
           {/* Compact On this page TOC on < xl */}
           {!isHub && toc.length >= 2 ? (
-            <details className="mb-5 rounded-lg border border-zinc-800 bg-zinc-900/40 px-4 py-2.5 xl:hidden" data-docs-toc-mobile="">
-              <summary className="flex min-h-[36px] cursor-pointer items-center justify-between text-xs font-semibold uppercase tracking-wide text-zinc-300">
+            <details className="mb-2 rounded-lg border border-zinc-800 bg-zinc-900/40 px-4 py-1 sm:mb-5 sm:py-2.5 xl:hidden" data-docs-toc-mobile="">
+              <summary className="flex min-h-[44px] cursor-pointer items-center justify-between text-xs font-semibold uppercase tracking-wide text-zinc-300">
                 <span>On this page</span>
                 <ChevronDown className="h-4 w-4 text-zinc-500" aria-hidden />
               </summary>

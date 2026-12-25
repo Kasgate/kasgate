@@ -3,10 +3,10 @@
 import { BadgeCheck, ExternalLink, MapPin, Search, Store } from "lucide-react";
 import Link from "next/link";
 import { useMemo, useState, type ReactNode } from "react";
+import { STORE_ONBOARDING_PATH } from "@/lib/store-onboarding";
 import {
   MERCHANT_CATEGORIES,
   MERCHANT_CHANNELS,
-  SHOWCASE_DASHBOARD_PATH,
   filterMerchants,
   merchantInitials,
   shouldShowFoundingMerchants,
@@ -118,7 +118,7 @@ function Pill({ active, onClick, children, attr }: { active: boolean; onClick: (
   );
 }
 
-export function FoundingMerchants() {
+export function FoundingMerchants({ listStoreHref = STORE_ONBOARDING_PATH }: { listStoreHref?: string }) {
   return (
     <section
       aria-labelledby="founding-merchants-heading"
@@ -150,7 +150,7 @@ export function FoundingMerchants() {
           ))}
         </ul>
         <div className="mt-6 flex flex-col gap-2 sm:flex-row sm:flex-wrap">
-          <Link href={SHOWCASE_DASHBOARD_PATH} className="btn-primary min-h-[44px] justify-center" data-founding-list-store="">
+          <Link href={listStoreHref} className="btn-primary min-h-[44px] justify-center" data-founding-list-store="">
             List your store
           </Link>
           <Link href="/pay" className="btn-secondary min-h-[44px] justify-center" data-founding-explore-pay="">
@@ -162,7 +162,7 @@ export function FoundingMerchants() {
   );
 }
 
-export function MerchantsShowcaseExplorer({ initial }: { initial: PublicMerchantsPayload }) {
+export function MerchantsShowcaseExplorer({ initial, listStoreHref = STORE_ONBOARDING_PATH }: { initial: PublicMerchantsPayload; listStoreHref?: string }) {
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("all");
   const [channel, setChannel] = useState("all");
@@ -243,7 +243,7 @@ export function MerchantsShowcaseExplorer({ initial }: { initial: PublicMerchant
         </div>
       ) : null}
 
-      {founding ? <FoundingMerchants /> : null}
+      {founding ? <FoundingMerchants listStoreHref={listStoreHref} /> : null}
     </div>
   );
 }

@@ -11,6 +11,7 @@ export function GET(): Response {
       "Cache-Control": "public, max-age=300, stale-while-revalidate=600",
       Vary: "Accept",
       "X-Content-Type-Options": "nosniff",
+      "X-Robots-Tag": "noindex",
     },
   });
 }
