@@ -4,7 +4,7 @@
 
 > **Status: Mainnet Beta.** KasGate is in Mainnet Beta on Kaspa mainnet. It is non-custodial: KasGate never holds funds or private keys. It has been internally red-teamed and has not yet had an independent security audit; an independent third-party security audit is planned. Start with small amounts. The steps below were exercised on Kaspa testnet-10, which remains available for testing with free test KAS.
 
-A public testnet-10 beta is being prepared. Testers should start at `/beta` on the site (KasWare, the official TN-10 faucet, registering an API, the buyer SDK, and how to report bugs) and follow [docs/beta/TEST_PLAN.md](docs/beta/TEST_PLAN.md). Operators bringing up the public stack should follow [docs/DEPLOY.md](docs/DEPLOY.md).
+Kaspa Mainnet is live, and Testnet 10 remains publicly available at https://testnet.kasgate.app. Testers should start at `/beta` on the site (KasWare, the official TN-10 faucet, registering an API, the buyer SDK, and how to report bugs) and follow [docs/beta/TEST_PLAN.md](docs/beta/TEST_PLAN.md). Operators bringing up the public stack should follow [docs/DEPLOY.md](docs/DEPLOY.md).
 
 ## How it works
 
@@ -37,7 +37,7 @@ The KasGate buyer SDK reads the new envelope. Copies of the SDK from before CONT
 
 ### Prepaid credit for micro-priced calls
 
-A buyer can deposit once and then pay many calls without a transaction each (CONTRACT v2.11, scheme `kasgate-prepaid-v1`). The deposit is an ordinary KasGate payment of at least 0.6 KAS to the merchant: output 0 pays the merchant, output 1 pays the platform fee (`max(1.5%, 0.2 KAS)`), and the merchant share becomes credit for that buyer key at that merchant. Each later call asks `POST /v1/prepaid/challenge` for a one-time challenge bound to the exact method, path, query and body hash, signs it with the depositing key and sends it as `X-KasGate-Prepaid`. The gateway debits the balance atomically (it can never go negative, and a replayed signature debits at most once) and returns an `X-KasGate-Prepaid-Receipt`. If the upstream gives no response or a 5xx, the debit is refunded.
+A buyer can deposit once and then pay many calls without a transaction each (CONTRACT v2.11, scheme `kasgate-prepaid-v1`). The deposit is an ordinary KasGate payment of at least 0.6 KAS to the merchant: output 0 pays the merchant, output 1 pays the platform fee (`max(1.0%, 0.2 KAS)`; KasRelay node calls stay at 1.5%), and the merchant share becomes credit for that buyer key at that merchant. Each later call asks `POST /v1/prepaid/challenge` for a one-time challenge bound to the exact method, path, query and body hash, signs it with the depositing key and sends it as `X-KasGate-Prepaid`. The gateway debits the balance atomically (it can never go negative, and a replayed signature debits at most once) and returns an `X-KasGate-Prepaid-Receipt`. If the upstream gives no response or a 5xx, the debit is refunded.
 
 Merchants can mark an endpoint **prepaid only** and price it below the 0.6 KAS on-chain minimum (down to 1 sompi); its 402 then offers only the prepaid terms. Every other endpoint accepts both per-call payments and prepaid debits. KasGate still holds no coins: the deposit already paid the merchant on-chain, and unused credit is something the merchant owes in calls. The buyer SDK (`prepaid_deposit`, `prepaid_request`, `prepaid_balance`) and the MCP server (`prepaid_deposit`, `call_prepaid_endpoint`, `prepaid_balance`) support it, and the dashboard shows balances, deposits and debits.
 
@@ -56,10 +56,10 @@ Funds never pass through KasGate. Every payment is a single on-chain transaction
 | Output | Receives | Amount |
 | --- | --- | --- |
 | 0 | The merchant's own wallet | The price minus the platform fee |
-| 1 | The platform treasury | `max(1.5%, 0.2 KAS)` of the price (also on k402 payments) |
+| 1 | The platform treasury | `max(1.0%, 0.2 KAS)` of the price (also on k402 payments; KasRelay node calls stay at 1.5%) |
 | 2+ | Change back to the buyer | Only change is allowed here |
 
-The fee is `max(ceil(price x 150 / 10,000), 0.2 KAS)`. The minimum endpoint price is 0.6 KAS, so that both outputs stay above Kaspa's storage-mass limit. At the minimum price a payment is 0.4 KAS to the merchant and 0.2 KAS to the treasury. KasGate holds no private keys.
+The fee is `max(ceil(price x 100 / 10,000), 0.2 KAS)` (1.0%; KasRelay node calls stay at 1.5%). The minimum endpoint price is 0.6 KAS, so that both outputs stay above Kaspa's storage-mass limit. At the minimum price a payment is 0.4 KAS to the merchant and 0.2 KAS to the treasury. KasGate holds no private keys.
 
 ### GateKeeper Machine Payments Protocol (`method="kaspa"`)
 
@@ -112,7 +112,7 @@ The self hosted utility pack adds five endpoints. Like every paid endpoint, a re
   ```
 - **PDF to Markdown and Table Extractor.** Converts a public PDF, including its tables, to Markdown.
   ```bash
-  curl -i "https://api.kasgate.app/p/pdf-to-markdown?url=https://example.com/sample.pdf&max_pages=25"
+  curl -i "https://api.kasgate.app/p/pdf-to-markdown?url=https://kasgate.app/sample.pdf&max_pages=25"
   ```
 - **Domain Security and TLS Audit.** Reports certificate expiry, issuer and SANs, HTTP security headers, and SPF and DMARC records (plus DKIM with the optional `dkim_selector`).
   ```bash
@@ -120,7 +120,7 @@ The self hosted utility pack adds five endpoints. Like every paid endpoint, a re
   ```
 - **RSS and Atom Feed Normalizer.** Returns feed items as normalized JSON.
   ```bash
-  curl -i "https://api.kasgate.app/p/rss-to-json?url=https://example.com/feed.xml&limit=20"
+  curl -i "https://api.kasgate.app/p/rss-to-json?url=https://kasgate.app/feed.xml&limit=20"
   ```
 - **Structured Metadata and Sitemap Extractor.** Returns OpenGraph tags, Twitter cards, JSON LD and, when asked, sitemap URLs.
   ```bash
@@ -229,7 +229,7 @@ Add the MCP server to Claude Desktop, Cursor (`.cursor/mcp.json`), or ChatGPT:
 }
 ```
 
-The Agent Wallet stores keys locally with `0600` permissions, supports scoped revocable agent sub keys (`kasgate-mcp agent-key create|list|revoke` and `serve --agent-key <id>`) with BIP 340 `X-KasGate-Agent-Sig` provenance and treasury key isolation, verifies gateway signed delivery receipts into a unified earn and spend ledger (`kasgate-mcp earn`, `kasgate-mcp ledger export`), enforces exact per payment and persistent 24h daily spend caps plus optional seller allowlists before signing, and exposes only `list_directory`, `quote_endpoint`, `call_paid_endpoint`, `wallet_status`, and read only `agent_ledger_summary` over stdio. See [`packages/mcp-server-node/README.md`](packages/mcp-server-node/README.md) for CLI and guardrail details.
+The Agent Wallet stores keys locally with `0600` permissions, supports scoped revocable agent sub keys (`kasgate-mcp agent-key create|list|revoke` and `serve --agent-key <id>`) with BIP 340 `X-KasGate-Agent-Sig` provenance and treasury key isolation, verifies gateway signed delivery receipts into a unified earn and spend ledger (`kasgate-mcp earn`, `kasgate-mcp ledger export`), enforces exact per payment and persistent 24h daily spend caps plus optional seller allowlists before signing, and exposes 8 tools over stdio: `list_directory`, `quote_endpoint`, `call_paid_endpoint`, `wallet_status`, read only `agent_ledger_summary`, plus `vault_open`, `vault_check`, and `vault_close` for payment channels (Testnet 10 only). See [`packages/mcp-server-node/README.md`](packages/mcp-server-node/README.md) for CLI and guardrail details.
 
 ## Security model
 

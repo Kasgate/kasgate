@@ -65,7 +65,7 @@ test("/docs/pay and /docs/pay.md describe the non custodial swap partner one tim
   const page = readWeb("app/docs/pay/page.tsx");
   assert.ok(page.includes("instant swap partner&apos;s one time"), "/docs/pay names the instant swap partner one time deposit address");
   assert.ok(page.includes("sends KAS straight to your own"), "/docs/pay says Direct KAS goes straight to the merchant address");
-  assert.ok(page.includes("delivers the locked USDC or USDT directly to your destination wallet"), "/docs/pay says the swap partner pays the merchant directly");
+  assert.ok(page.includes("delivers the locked USDC or USDT straight to your destination address"), "/docs/pay says the swap partner pays the merchant directly");
   assert.ok(page.includes("KasGate never takes a deposit or holds merchant or buyer funds."), "/docs/pay states KasGate never takes a deposit");
   assert.doesNotMatch(page, PARTNER_NAMES, "/docs/pay never names a swap or fiat partner");
 
@@ -75,7 +75,7 @@ test("/docs/pay and /docs/pay.md describe the non custodial swap partner one tim
     assert.ok(md.includes("## How the money moves (non custodial)"), "pay md has the money moves section");
     assert.ok(md.includes("instant swap partner's one time `" + prefix + "` deposit address"), "pay md uses the network deposit prefix");
     assert.ok(md.includes("the buyer sends KAS straight to the merchant's own `" + prefix + "` address"), "pay md Direct KAS goes to the merchant");
-    assert.ok(md.includes("delivers the locked USDC or USDT directly to the merchant's destination wallet"), "pay md swap partner pays the merchant directly");
+    assert.ok(md.includes("delivers the locked USDC or USDT directly to the merchant's destination address"), "pay md swap partner pays the merchant directly");
     assert.ok(md.includes("KasGate never takes a deposit or holds merchant or buyer funds."), "pay md states KasGate never takes a deposit");
     assert.doesNotMatch(md, PARTNER_NAMES, "pay md never names a swap or fiat partner");
 

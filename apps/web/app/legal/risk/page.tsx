@@ -22,7 +22,7 @@ export default function RiskPage() {
           title: "KasGate is non-custodial",
           body: (
             <p>
-              Payments go from the buyer&apos;s wallet straight to the merchant on the Kaspa network. KasGate never holds, controls or can move your funds, never asks for
+              For Direct KAS checkout and pay per call APIs, payments go from the buyer&apos;s wallet straight to the merchant on the Kaspa network (and, where a fee applies, to the KasGate fee address). For stablecoin rails, the buyer sends KAS to the instant swap partner&apos;s one time Kaspa deposit address, and the instant swap partner delivers the USDC or USDT to the merchant. KasGate never holds, controls or can move your funds, never asks for
               your private keys or seed phrase, and cannot recover funds sent to a wrong address or lost with a wallet.
             </p>
           ),

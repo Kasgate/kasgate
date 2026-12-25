@@ -148,8 +148,8 @@ export const DOCS_GUIDES: readonly DocsGuideEntry[] = [
   {
     slug: "private-402",
     href: "/docs/private-402",
-    title: "Private 402",
-    shortTitle: "Private 402",
+    title: IS_TESTNET ? "Private 402 (Testnet 10)" : "Private 402 (Testnet 10 only)",
+    shortTitle: IS_TESTNET ? "Private 402 (Testnet 10)" : "Private 402 (Testnet 10 only)",
     group: "developers",
     summary: "Encrypt request and response payloads end to end between buyer and seller so the gateway cannot read API bodies.",
     keywords: ["privacy", "encryption", "e2e", "private402", "confidential"],

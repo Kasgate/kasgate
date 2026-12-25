@@ -49,7 +49,7 @@ export default function ChannelsDocsPage() {
         </li>
         <li>
           The seller closes the channel when they choose, using the KasGate SDK on their own machine with their own key. Closing pays the seller the latest voucher total, minus a
-          close fee of 1.5% (minimum 0.2 KAS), and returns the rest to the buyer. KasGate never broadcasts a close for the seller.
+          close fee of 1.0% (minimum 0.2 KAS), and returns the rest to the buyer. Channels opened earlier stay at 1.5%. KasGate never broadcasts a close for the seller.
         </li>
         <li>
           If the seller doesn&apos;t close in time, the buyer can take the whole deposit back after the timeout, about 1 day after the channel opened. Vouchers stop being accepted

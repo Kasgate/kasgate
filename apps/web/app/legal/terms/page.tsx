@@ -27,8 +27,8 @@ export default function TermsPage() {
             <>
               <p>
                 KasGate is non-custodial payment software for the Kaspa network. It quotes prices, tells buyers exactly what to pay, verifies payments on the Kaspa
-                blockchain, forwards paid API calls to the merchant&apos;s server and issues signed receipts. Payments go from the buyer&apos;s wallet directly to the
-                merchant&apos;s address (and, where a fee applies, to the KasGate fee address) in the same Kaspa transaction.
+                blockchain, forwards paid API calls to the merchant&apos;s server and issues signed receipts. For Direct KAS checkout and pay per call APIs, payments go from the buyer&apos;s wallet directly to the
+                merchant&apos;s address (and, where a fee applies, to the KasGate fee address) in the same Kaspa transaction. For stablecoin rails, the buyer sends KAS to the instant swap partner&apos;s one time Kaspa deposit address, and the instant swap partner delivers the USDC or USDT to the merchant.
               </p>
               <p>
                 KasGate never holds your funds, never asks for your private keys or seed phrase, and cannot reverse, freeze or recover a Kaspa transaction. KasGate is not a

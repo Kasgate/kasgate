@@ -117,7 +117,7 @@ test("docs, llms.txt and README list the five categories and the five utility en
     testnet: ["/p/pdf-to-markdown?url=https://testnet.kasgate.app/sample.pdf&max_pages=25", "/p/rss-to-json?url=https://testnet.kasgate.app/feed.xml&limit=20"],
   };
   const OTHER_CURLS = CURLS.filter((c) => !c.includes("example.com/sample.pdf") && !c.includes("example.com/feed.xml"));
-  for (const [text, live] of [[mainnet, LIVE_SAMPLE_CURLS.mainnet], [testnet, LIVE_SAMPLE_CURLS.testnet], [readme, null]]) {
+  for (const [text, live] of [[mainnet, LIVE_SAMPLE_CURLS.mainnet], [testnet, LIVE_SAMPLE_CURLS.testnet], [readme, LIVE_SAMPLE_CURLS.mainnet]]) {
     for (const label of LABELS) assert.ok(text.includes(label), "missing label " + label);
     for (const curl of live ? OTHER_CURLS : CURLS) assert.ok(text.includes(curl), "missing " + curl);
     for (const curl of live ?? []) assert.ok(text.includes(curl), "missing " + curl);

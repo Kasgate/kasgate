@@ -141,7 +141,7 @@ export function FoundingMerchants() {
           {[
             ["Free discovery", "Get listed on this public page at no cost, with search and filters by category and channel."],
             ["Verified KasGate merchant badge", "Every listed store is reviewed, so buyers can see it accepts KasGate payments."],
-            ["Direct non custodial Kaspa settlement", "Payments settle straight to your own address. KasGate never holds your funds."],
+            ["Direct non custodial Kaspa settlement", "Direct KAS settles straight to your own address, and stablecoin payouts are delivered by the instant swap partner to your destination address. KasGate never holds your funds."],
           ].map(([title, body]) => (
             <li key={title} className="min-w-0 rounded-lg border border-zinc-800/80 bg-zinc-950/50 p-4">
               <p className="text-sm font-medium text-zinc-100">{title}</p>
