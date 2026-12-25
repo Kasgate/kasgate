@@ -19,12 +19,12 @@ export const metadata: Metadata = pageMetadata({ ...(IS_TESTNET
   ? {
       title: "KasGate Pay (Testnet Demo)",
       description:
-        "Try KasGate Pay on Kaspa testnet-10: 1-line HTML checkout with non-custodial USDC/USDT stablecoin settlement and zero KAS volatility, plus signed kasgate-receipt-v1 receipts.",
+        "Try KasGate Pay on Kaspa Testnet 10: one line HTML checkout with non custodial Direct KAS and USDC or USDT stablecoin settlement straight to your wallet, plus signed receipts.",
     }
   : {
       title: "KasGate Pay",
       description:
-        "KasGate Pay on Kaspa mainnet: 1-line HTML checkout with non-custodial USDC/USDT stablecoin settlement and zero KAS volatility, plus signed kasgate-receipt-v1 receipts.",
+        "KasGate Pay on Kaspa Mainnet: one line HTML checkout with non custodial Direct KAS and USDC or USDT stablecoin settlement straight to your wallet, plus signed receipts.",
     }), path: "/pay" });
 
 const POINTS = [

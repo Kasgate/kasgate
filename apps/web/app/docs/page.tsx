@@ -9,8 +9,8 @@ import { MAINNET_GATEWAY_URL, TESTNET_GATEWAY_URL, pageMetadata, siteUrl } from 
 export const metadata: Metadata = pageMetadata({
   title: "Docs", socialTitle: "KasGate Docs",
   description: IS_TESTNET
-    ? "KasGate documentation for merchants, developers, API sellers, and autonomous agents on Kaspa Testnet 10."
-    : "KasGate documentation for merchants, developers, API sellers, and autonomous agents on Kaspa Mainnet.",
+    ? "KasGate documentation for merchants, developers, API sellers and autonomous agents on Kaspa Testnet 10: KasGate Pay, HTTP 402 pay per call APIs, L1 webhooks, agent budgets and MCP."
+    : "KasGate documentation for merchants, developers, API sellers and autonomous agents on Kaspa Mainnet: KasGate Pay, HTTP 402 pay per call APIs, L1 webhooks, agent budgets and MCP.",
   path: "/docs",
 });
 

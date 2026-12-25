@@ -11,10 +11,10 @@ import { KUSDT_TN10_COVENANT_ID } from "@/lib/kusdt-checkout";
 const KUSDT_ROW_STATUS = KUSDT_TILE.enabled ? "experimental" : "coming_soon";
 import { MAINNET_GATEWAY_URL, pageMetadata, TESTNET_GATEWAY_URL } from "@/lib/seo";
 
-export const metadata: Metadata = pageMetadata({ title: "KasGate Pay: 60-second merchant guide",
+export const metadata: Metadata = pageMetadata({ title: "KasGate Pay: 60 Second Merchant Guide",
   description: IS_TESTNET
-    ? "Add KasGate Pay to any page with one script tag on Kaspa testnet-10: settlement rails, price attributes, the window.KasGatePay API and kasgate-receipt-v1 verification."
-    : "Add KasGate Pay to any page with one script tag on Kaspa mainnet: settlement rails, price attributes, the window.KasGatePay API and kasgate-receipt-v1 verification.", path: "/docs/pay" });
+    ? "Add non custodial KasGate Pay to any page with one script tag on Kaspa Testnet 10: Direct KAS and stablecoin settlement rails, price attributes, the window.KasGatePay API and signed receipt verification."
+    : "Add non custodial KasGate Pay to any page with one script tag on Kaspa Mainnet: Direct KAS and stablecoin settlement rails, price attributes, the window.KasGatePay API and signed receipt verification.", path: "/docs/pay" });
 
 const SNIPPET = buildEmbedSnippet({ merchant: "My Store", settlement: "usdc:base", address: getRail("usdc:base").sampleAddress });
 

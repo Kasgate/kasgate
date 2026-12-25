@@ -10,7 +10,7 @@ import type { DirectoryManifest } from "@/lib/types";
 import { pageMetadata } from "@/lib/seo";
 
 export const metadata: Metadata = pageMetadata({ title: "API Directory",
-  description: "Search pay-per-call APIs priced in KAS. Machine-readable feed at /directory/manifest.json.", path: "/directory", alternates: { types: { "application/json": "/directory/manifest.json" } } });
+  description: "Search HTTP 402 pay per call APIs on Kaspa priced in KAS, with prices, networks and payment details for developers and agents. Machine readable feed at /directory/manifest.json.", path: "/directory", alternates: { types: { "application/json": "/directory/manifest.json" } } });
 
 export const dynamic = "force-dynamic";
 

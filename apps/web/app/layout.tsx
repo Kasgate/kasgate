@@ -9,12 +9,12 @@ import { OG_IMAGE_URL, rootNetworkMetadata } from "@/lib/seo";
 import "./globals.css";
 
 const SOCIAL_DESCRIPTION =
-  "KasGate Pay: non-custodial $KAS checkout with Direct KAS and USDC/USDT stablecoin settlement. GateKeeper: HTTP 402 pay-per-call APIs on Kaspa.";
+  "Non custodial Kaspa payments for merchants, APIs and autonomous agents. KasGate Pay checkout, GateKeeper HTTP 402 pay per call APIs, L1 webhooks and MCP.";
 
 export const metadata: Metadata = {
-  title: { default: "KasGate — monetize any API with Kaspa", template: "%s · KasGate" },
+  title: { default: "KasGate | Non Custodial Kaspa Payments for Merchants and APIs", template: "%s · KasGate" },
   description:
-    "KasGate Pay: non-custodial $KAS checkout with Direct KAS and USDC/USDT stablecoin settlement. GateKeeper: HTTP 402 pay-per-call APIs on Kaspa.",
+    "Non custodial Kaspa payments for merchants, APIs and autonomous agents. KasGate Pay checkout, GateKeeper HTTP 402 pay per call APIs, L1 webhooks and MCP.",
   applicationName: "KasGate",
   ...rootNetworkMetadata(),
   icons: {
@@ -31,13 +31,13 @@ export const metadata: Metadata = {
     type: "website",
     siteName: "KasGate",
     url: "/",
-    title: "KasGate",
+    title: "KasGate | Non Custodial Kaspa Payments",
     description: SOCIAL_DESCRIPTION,
-    images: [{ url: OG_IMAGE_URL, width: 1200, height: 630, alt: "KasGate: pay-per-call APIs on Kaspa" }],
+    images: [{ url: OG_IMAGE_URL, width: 1200, height: 630, alt: "KasGate: non custodial Kaspa payments with KasGate Pay, HTTP 402 pay per call APIs and MCP" }],
   },
   twitter: {
     card: "summary_large_image",
-    title: "KasGate",
+    title: "KasGate | Non Custodial Kaspa Payments",
     description: SOCIAL_DESCRIPTION,
     images: [OG_IMAGE_URL],
   },

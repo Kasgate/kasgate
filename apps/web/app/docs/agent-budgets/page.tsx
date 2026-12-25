@@ -8,7 +8,7 @@ import { MAINNET_GATEWAY_URL, TESTNET_GATEWAY_URL, pageMetadata } from "@/lib/se
 import { MCP_CLAUDE_CODE_INSTALL, MCP_GENERIC_INSTALL } from "@/lib/agent-budgets";
 
 export const metadata: Metadata = pageMetadata({
-  title: "Agent Budgets and MCP Onboarding",
+  title: "Scoped Agent Budgets and MCP Onboarding",
   description:
     "Scoped agent budget keys with per call, daily, and total spend caps, endpoint allowlists, expiry, and instant revoke, plus one line MCP onboarding for Claude Code, Cursor, and any MCP client.",
   path: "/docs/agent-budgets",
