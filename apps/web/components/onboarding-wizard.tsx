@@ -3,9 +3,10 @@
 import { ArrowRight, CheckCircle2, Code2, Fingerprint, LogIn, Mail, Store, Wallet } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ADDRESS_PREFIX, GATEWAY_PUBLIC_URL, NETWORK_LABEL } from "@/lib/config";
 import { ApiError, apiFetch, errorMessage } from "@/lib/api-client";
+import { persistOnboardingPathChoice, type OnboardingPath } from "@/lib/onboarding-checklist";
 import { privateConfigErrorMessage } from "@/lib/private-402";
 import { curlCreateEndpoint, curlDiscover, curlPaid, curlRegisterMerchant, pythonSnippet } from "@/lib/snippets";
 import type {
@@ -45,7 +46,6 @@ import { WalletProofPanel, type WalletProof } from "./wallet-proof";
 
 type Step = 1 | 2 | 3;
 type AccountMethod = "email" | "passkey" | "wallet";
-type OnboardingPath = "store" | "api";
 
 function stepsForPath(path: OnboardingPath): readonly { n: Step; title: string }[] {
   return [
@@ -61,7 +61,17 @@ export function OnboardingWizard({ initialMerchant }: { initialMerchant: Merchan
   const [merchant, setMerchant] = useState<MerchantRead | null>(initialMerchant);
   const [endpoint, setEndpoint] = useState<EndpointRead | null>(null);
   const [revealedKey, setRevealedKey] = useState<string | null>(null);
+  const [optionalStoreKey, setOptionalStoreKey] = useState<string | null>(null);
   const steps = stepsForPath(path);
+
+  useEffect(() => {
+    persistOnboardingPathChoice(window.localStorage, path, merchant?.id ?? null);
+  }, [path, merchant?.id]);
+
+  function choosePath(next: OnboardingPath) {
+    setPath(next);
+    persistOnboardingPathChoice(window.localStorage, next, merchant?.id ?? null);
+  }
 
   return (
     <div className="mx-auto max-w-3xl px-4 py-10">
@@ -82,7 +92,7 @@ export function OnboardingWizard({ initialMerchant }: { initialMerchant: Merchan
           role="radio"
           aria-checked={path === "store"}
           data-onboarding-path="store"
-          onClick={() => setPath("store")}
+          onClick={() => choosePath("store")}
           className={`card flex min-h-[44px] items-start gap-3 p-4 text-left transition ${path === "store" ? "border-kas-500 bg-kas-500/10" : "hover:border-zinc-700"}`}
         >
           <Store className={`mt-0.5 h-5 w-5 shrink-0 ${path === "store" ? "text-kas-400" : "text-zinc-400"}`} aria-hidden />
@@ -98,7 +108,7 @@ export function OnboardingWizard({ initialMerchant }: { initialMerchant: Merchan
           role="radio"
           aria-checked={path === "api"}
           data-onboarding-path="api"
-          onClick={() => setPath("api")}
+          onClick={() => choosePath("api")}
           className={`card flex min-h-[44px] items-start gap-3 p-4 text-left transition ${path === "api" ? "border-kas-500 bg-kas-500/10" : "hover:border-zinc-700"}`}
         >
           <Code2 className={`mt-0.5 h-5 w-5 shrink-0 ${path === "api" ? "text-kas-400" : "text-zinc-400"}`} aria-hidden />
@@ -150,11 +160,17 @@ export function OnboardingWizard({ initialMerchant }: { initialMerchant: Merchan
           path={path}
           onDone={(created) => {
             setMerchant(created.merchant);
-            setRevealedKey(created.api_key);
+            persistOnboardingPathChoice(window.localStorage, path, created.merchant.id);
+            if (path === "store") {
+              setOptionalStoreKey(created.api_key);
+              setStep(2);
+            } else {
+              setRevealedKey(created.api_key);
+            }
           }}
         />
       ) : null}
-      {revealedKey ? (
+      {revealedKey && path === "api" ? (
         <ApiKeyReveal
           apiKey={revealedKey}
           title="Your API key (shown once)"
@@ -166,7 +182,7 @@ export function OnboardingWizard({ initialMerchant }: { initialMerchant: Merchan
         />
       ) : null}
       {step === 2 && merchant && !revealedKey && path === "store" ? (
-        <StoreSetupStep merchant={merchant} />
+        <StoreSetupStep merchant={merchant} optionalApiKey={optionalStoreKey} />
       ) : null}
       {step === 2 && merchant && !revealedKey && path === "api" ? (
         <EndpointStep
@@ -200,7 +216,7 @@ export function OnboardingWizard({ initialMerchant }: { initialMerchant: Merchan
   );
 }
 
-function StoreSetupStep({ merchant }: { merchant: MerchantRead }) {
+function StoreSetupStep({ merchant, optionalApiKey }: { merchant: MerchantRead; optionalApiKey?: string | null }) {
   const payoutSummary = formatPayoutHeaderSummary(merchant);
   return (
     <div className="card space-y-5 p-6" data-onboarding-store-step="">
@@ -229,6 +245,20 @@ function StoreSetupStep({ merchant }: { merchant: MerchantRead }) {
           Read KasGate Pay guide
         </Link>
       </div>
+      {optionalApiKey ? (
+        <details
+          className="rounded-lg border border-zinc-800 bg-zinc-950/70 p-3 text-xs text-zinc-400"
+          data-testid="store-optional-api-key"
+        >
+          <summary className="cursor-pointer select-none font-medium text-zinc-300">
+            Optional: view developer API key for plugins and automation
+          </summary>
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-zinc-800 bg-zinc-900/70 p-2.5">
+            <code className="min-w-0 flex-1 break-all font-mono text-xs text-kas-200">{optionalApiKey}</code>
+            <CopyButton value={optionalApiKey} label="Copy key" />
+          </div>
+        </details>
+      ) : null}
     </div>
   );
 }
@@ -251,7 +281,14 @@ function MerchantStep({ onDone, path }: { onDone: (created: MerchantKeyIssued) =
   const [passkeyBusy, setPasskeyBusy] = useState(false);
   const [passkeyError, setPasskeyError] = useState<string | null>(null);
   const [passkeyOfferEmail, setPasskeyOfferEmail] = useState(false);
+  const passkeyAbortRef = useRef<AbortController | null>(null);
   const webAuthnReady = isWebAuthnSupported();
+
+  useEffect(() => {
+    return () => {
+      passkeyAbortRef.current?.abort();
+    };
+  }, []);
 
   // Wallet registration state
   const [address, setAddress] = useState("");
@@ -314,7 +351,8 @@ function MerchantStep({ onDone, path }: { onDone: (created: MerchantKeyIssued) =
           ...(storeName.trim() ? { display_name: storeName.trim() } : {}),
         },
       });
-      if (res.is_new && res.api_key) {
+      persistOnboardingPathChoice(window.localStorage, path, res.merchant?.id ?? null);
+      if (isApiSeller && res.is_new && res.api_key) {
         stashOneTimeApiKey(res.api_key);
       }
       router.replace("/dashboard#dash-payout");
@@ -326,11 +364,27 @@ function MerchantStep({ onDone, path }: { onDone: (created: MerchantKeyIssued) =
     }
   }
 
+  function cancelPasskeySignIn() {
+    passkeyAbortRef.current?.abort();
+    passkeyAbortRef.current = null;
+    setPasskeyBusy(false);
+    setPasskeyError("Passkey sign in was cancelled. You can try again or switch to Email.");
+    setPasskeyOfferEmail(true);
+  }
+
   async function signInPasskey() {
     if (!webAuthnReady) {
       setPasskeyError("Passkeys are not supported in this browser. Use Email or Kaspa Wallet instead.");
       return;
     }
+    passkeyAbortRef.current?.abort();
+    const controller = new AbortController();
+    passkeyAbortRef.current = controller;
+    let timedOut = false;
+    const timeoutId = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 30_000);
     setPasskeyBusy(true);
     setPasskeyError(null);
     setPasskeyOfferEmail(false);
@@ -341,19 +395,30 @@ function MerchantStep({ onDone, path }: { onDone: (created: MerchantKeyIssued) =
       });
       const cred = await navigator.credentials.get({
         publicKey: toRequestOptions(opts.options as unknown as RequestOptionsJson),
+        signal: controller.signal,
       });
-      if (!(cred instanceof PublicKeyCredential)) throw new Error("Passkey sign-in was cancelled.");
+      if (!(cred instanceof PublicKeyCredential)) throw new Error("Passkey sign in was cancelled.");
       await apiFetch<SessionStarted>("/api/auth/passkey/login/verify", {
         method: "POST",
         body: { challenge_id: opts.challenge_id, credential: serializeAuthenticationCredential(cred) },
       });
+      persistOnboardingPathChoice(window.localStorage, path);
       router.replace("/dashboard");
       router.refresh();
     } catch (err) {
-      const info = describeWebAuthnError(err, "login");
-      setPasskeyError(info.message);
-      setPasskeyOfferEmail(info.showEmailSwitch);
+      if (timedOut) {
+        setPasskeyError("Passkey prompt timed out. Try again on an existing device or switch to Email.");
+        setPasskeyOfferEmail(true);
+      } else {
+        const info = describeWebAuthnError(err, "login");
+        setPasskeyError(info.message);
+        setPasskeyOfferEmail(info.showEmailSwitch);
+      }
     } finally {
+      window.clearTimeout(timeoutId);
+      if (passkeyAbortRef.current === controller) {
+        passkeyAbortRef.current = null;
+      }
       setPasskeyBusy(false);
     }
   }
@@ -408,7 +473,7 @@ function MerchantStep({ onDone, path }: { onDone: (created: MerchantKeyIssued) =
           }
         >
           <Fingerprint className="h-3.5 w-3.5 flex-none" aria-hidden />
-          <span>Passkey</span>
+          <span>Passkey (existing device)</span>
         </button>
 
         <button
@@ -521,10 +586,17 @@ function MerchantStep({ onDone, path }: { onDone: (created: MerchantKeyIssued) =
           ) : (
             <ErrorBanner message={passkeyError} />
           )}
-          <button type="button" className="btn-primary" onClick={() => void signInPasskey()} disabled={passkeyBusy || !webAuthnReady}>
-            <Fingerprint className="h-4 w-4" aria-hidden />
-            {passkeyBusy ? "Waiting for Passkey..." : "Sign in with Passkey"}
-          </button>
+          <div className="flex flex-wrap items-center gap-3">
+            <button type="button" className="btn-primary" onClick={() => void signInPasskey()} disabled={passkeyBusy || !webAuthnReady}>
+              <Fingerprint className="h-4 w-4" aria-hidden />
+              {passkeyBusy ? "Waiting for Passkey..." : "Sign in with Passkey (existing device)"}
+            </button>
+            {passkeyBusy ? (
+              <button type="button" className="btn-secondary text-xs" onClick={cancelPasskeySignIn} data-testid="onboarding-passkey-cancel">
+                Cancel
+              </button>
+            ) : null}
+          </div>
         </div>
       ) : null}
 
@@ -547,22 +619,31 @@ function MerchantStep({ onDone, path }: { onDone: (created: MerchantKeyIssued) =
             />
           </Field>
           <div className="grid gap-5 sm:grid-cols-2">
-            <Field label="Display name" htmlFor="display-name" error={touched && !nameCheck.ok ? nameCheck.error : null} hint="Shown next to your endpoints in the directory">
+            <Field
+              label={isApiSeller ? "Display name" : "Store name"}
+              htmlFor="display-name"
+              error={touched && !nameCheck.ok ? nameCheck.error : null}
+              hint={isApiSeller ? "Shown next to your endpoints in the directory" : "Shown to customers on your checkout page"}
+            >
               <input
                 id="display-name"
                 className="input"
                 value={displayName}
                 onChange={(e) => setDisplayName(e.target.value)}
-                placeholder="Acme Data"
+                placeholder={isApiSeller ? "Acme Data" : "Sunrise Coffee Roasters"}
                 maxLength={120}
                 autoComplete="organization"
               />
             </Field>
             <Field
-              label="Email or X handle (optional)"
+              label={isApiSeller ? "Email or X handle (optional)" : "Contact email (optional)"}
               htmlFor="contact"
               error={touched && !contactCheck.ok ? contactCheck.error : null}
-              hint="Want white-glove setup or a featured spot in /directory? Leave your email or @handle so we can reach you."
+              hint={
+                isApiSeller
+                  ? "Leave your email or handle if you want setup help or a featured spot in /directory."
+                  : "Optional email for payout updates and /merchants Showcase eligibility."
+              }
             >
               <input
                 id="contact"
@@ -570,14 +651,16 @@ function MerchantStep({ onDone, path }: { onDone: (created: MerchantKeyIssued) =
                 className="input"
                 value={contact}
                 onChange={(e) => setContact(e.target.value)}
-                placeholder="you@example.com or @builderhandle"
+                placeholder={isApiSeller ? "you@example.com or @builderhandle" : "owner@yourstore.com"}
                 autoComplete="email"
                 spellCheck={false}
               />
             </Field>
           </div>
           <p className="rounded-lg border border-zinc-800 bg-zinc-950 p-3 text-xs text-zinc-500">
-            Registration signs a one-time message that authorises nothing but ownership of the address. You will then receive an automation API key, shown once. Your browser session is a session token kept in a secure httpOnly cookie; the API key is never stored in the browser.
+            {isApiSeller
+              ? "Registration signs a one time message that proves ownership of your address. You will then receive an automation API key, shown once. Your browser session stays in a secure httpOnly cookie."
+              : "Registration signs a one time message that proves ownership of your address. Nothing is spent, your private key never leaves your wallet, and your browser session stays in a secure httpOnly cookie."}
           </p>
           <WalletProofPanel
             purpose="register"
@@ -588,6 +671,7 @@ function MerchantStep({ onDone, path }: { onDone: (created: MerchantKeyIssued) =
             onProof={register}
             kaswareLabel="Register with KasWare"
             manualSubmitLabel="Verify & register"
+            collapseManual={!isApiSeller}
           />
         </div>
       ) : null}

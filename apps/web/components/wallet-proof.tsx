@@ -35,6 +35,7 @@ interface Props {
   kaswareLabel: string;
   manualSubmitLabel: string;
   disabled?: boolean;
+  collapseManual?: boolean;
 }
 
 type Busy = null | "challenge" | "wallet" | "submit";
@@ -47,7 +48,7 @@ const PURPOSE_HEADLINE: Record<AuthPurpose, string> = {
 };
 
 /** Challenge, Domain/Purpose check, then browser wallet (KasWare, Kastle, KaspaCom) or manual signing. */
-export function WalletProofPanel({ purpose, address, onAddressChange, onProof, precheck, showAddressField = true, kaswareLabel, manualSubmitLabel, disabled = false }: Props) {
+export function WalletProofPanel({ purpose, address, onAddressChange, onProof, precheck, showAddressField = true, kaswareLabel, manualSubmitLabel, disabled = false, collapseManual = false }: Props) {
   const [hasWallet, setHasWallet] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [modalBusyId, setModalBusyId] = useState<WalletId | null>(null);
@@ -294,8 +295,16 @@ export function WalletProofPanel({ purpose, address, onAddressChange, onProof, p
         hideQrOption
       />
 
-      <form onSubmit={submitManual} className="space-y-4 rounded-lg border border-zinc-800/80 bg-zinc-900/40 p-4">
-        <p className="text-xs font-medium uppercase tracking-wider text-zinc-400">Or sign a challenge manually</p>
+{collapseManual ? (
+        <details
+          className="rounded-lg border border-zinc-800/80 bg-zinc-900/40 p-4"
+          data-testid="wallet-proof-manual-advanced"
+        >
+          <summary className="cursor-pointer select-none text-xs font-medium text-zinc-300">
+            Advanced: sign a challenge manually
+          </summary>
+                <form onSubmit={submitManual} className={collapseManual ? "mt-4 space-y-4" : "space-y-4 rounded-lg border border-zinc-800/80 bg-zinc-900/40 p-4"}>
+        {collapseManual ? null : <p className="text-xs font-medium uppercase tracking-wider text-zinc-400">Or sign a challenge manually</p>}
         {showAddressField ? (
           <Field htmlFor="wallet-proof-address" label={`Kaspa address (${NETWORK_LABEL})`} hint={`Starts with ${ADDRESS_PREFIX}`}>
             <input
@@ -350,6 +359,65 @@ export function WalletProofPanel({ purpose, address, onAddressChange, onProof, p
           {busy === "submit" ? "Verifying…" : manualSubmitLabel}
         </button>
       </form>
+        </details>
+      ) : (
+              <form onSubmit={submitManual} className={collapseManual ? "mt-4 space-y-4" : "space-y-4 rounded-lg border border-zinc-800/80 bg-zinc-900/40 p-4"}>
+        {collapseManual ? null : <p className="text-xs font-medium uppercase tracking-wider text-zinc-400">Or sign a challenge manually</p>}
+        {showAddressField ? (
+          <Field htmlFor="wallet-proof-address" label={`Kaspa address (${NETWORK_LABEL})`} hint={`Starts with ${ADDRESS_PREFIX}`}>
+            <input
+              id="wallet-proof-address"
+              type="text"
+              value={address}
+              onChange={(e) => {
+                onAddressChange(e.target.value);
+                setChallenge(null);
+              }}
+              placeholder={`${ADDRESS_PREFIX}qz…`}
+              className="input font-mono text-xs"
+              autoComplete="off"
+              spellCheck={false}
+              disabled={anyBusy}
+            />
+          </Field>
+        ) : null}
+
+        <div className="flex flex-wrap items-center gap-3">
+          <button type="button" onClick={getChallengeClick} disabled={anyBusy || !address.trim()} className="btn-secondary">
+            {busy === "challenge" ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldCheck className="h-4 w-4" />}
+            {challenge ? "Get a fresh challenge" : "Get sign in challenge"}
+          </button>
+          {challenge ? <span className="text-xs text-zinc-500">Expires {new Date(challenge.expires_at).toLocaleTimeString()}</span> : null}
+        </div>
+
+        {challenge && parsed ? (
+          <div className="space-y-2 rounded-lg border border-kas-800/50 bg-zinc-950 p-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-kas-300">Verify before signing: {PURPOSE_HEADLINE[purpose]}</span>
+              <CopyButton value={challenge.challenge} label="Copy challenge" />
+            </div>
+            <pre className="overflow-x-auto whitespace-pre-wrap break-all font-mono text-xs text-zinc-300">{challenge.challenge}</pre>
+            <p className="text-xs text-zinc-500">
+              Domain <span className="font-mono text-zinc-300">{parsed.domain}</span> · Purpose <span className="font-mono text-zinc-300">{parsed.purpose}</span>
+            </p>
+          </div>
+        ) : null}
+
+        <Field htmlFor="wallet-proof-pubkey" label="Public key (hex)" hint="64 hex chars (Schnorr x only) or 66 hex chars (compressed, starting with 02 or 03).">
+          <input id="wallet-proof-pubkey" type="text" value={publicKey} onChange={(e) => setPublicKey(e.target.value)} placeholder="02…" className="input font-mono text-xs" autoComplete="off" spellCheck={false} disabled={anyBusy} />
+        </Field>
+        <Field htmlFor="wallet-proof-sig" label="Signature" hint="Sign the exact challenge text above with the key for that address (Schnorr or ECDSA).">
+          <textarea id="wallet-proof-sig" value={signature} onChange={(e) => setSignature(e.target.value)} rows={2} placeholder="Paste the signature from your wallet" className="input font-mono text-xs" spellCheck={false} disabled={anyBusy} />
+        </Field>
+
+        <ErrorBanner message={error} />
+
+        <button type="submit" disabled={anyBusy || !challenge} className="btn-primary">
+          {busy === "submit" ? <Loader2 className="h-4 w-4 animate-spin" /> : <LogIn className="h-4 w-4" />}
+          {busy === "submit" ? "Verifying…" : manualSubmitLabel}
+        </button>
+      </form>
+      )}
     </div>
   );
 }

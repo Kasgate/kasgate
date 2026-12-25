@@ -31,7 +31,7 @@ export function SiteHeader() {
         <div className="flex flex-none items-center gap-1.5 sm:gap-2">
           <NetworkPill className="max-xl:hidden" />
           <NetworkSwitchLink className="max-lg:hidden" variant="header" />
-          <Link href="/onboarding" className="btn-primary min-h-[44px] px-3 text-xs sm:px-4 sm:text-sm" data-get-started="">
+          <Link href="/onboarding" className="btn-primary min-h-[44px] whitespace-nowrap px-3 text-xs sm:px-4 sm:text-sm" data-get-started="">
             Get Started
           </Link>
           <MobileNav />

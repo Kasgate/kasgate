@@ -113,7 +113,7 @@ export function DesktopNav() {
   }, [open]);
 
   const linkClass = (active: boolean) =>
-    "rounded-md px-2.5 py-2 transition hover:bg-zinc-800/70 hover:text-zinc-100 " + (active ? "text-zinc-100" : "text-zinc-400");
+    "whitespace-nowrap rounded-md px-2.5 py-2 transition hover:bg-zinc-800/70 hover:text-zinc-100 " + (active ? "text-zinc-100" : "text-zinc-400");
 
   return (
     <nav aria-label="Main" className="hidden items-center gap-0.5 text-sm lg:flex" data-desktop-nav="">

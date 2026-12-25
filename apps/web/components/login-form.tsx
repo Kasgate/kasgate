@@ -3,7 +3,7 @@
 import { Fingerprint, Mail, Wallet } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { safeNextPath } from "@/lib/seller-listing";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch, errorMessage } from "@/lib/api-client";
 import type {
   AuthVerifyRequest,
@@ -256,14 +256,37 @@ function PasskeyLogin({ onFallbackToEmail }: { onFallbackToEmail: () => void }) 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [offerEmailSwitch, setOfferEmailSwitch] = useState(false);
+  const abortRef = useRef<AbortController | null>(null);
   const webAuthnReady = isWebAuthnSupported();
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
+
+  function cancelPasskey() {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setBusy(false);
+    setError("Passkey sign in was cancelled. You can try again or switch to Email.");
+    setOfferEmailSwitch(true);
+  }
 
   async function signInWithPasskey(e: React.FormEvent) {
     e.preventDefault();
     if (!webAuthnReady) {
-      setError("Passkeys are not supported in this browser. Use a 6-digit Email code or Kaspa Wallet instead.");
+      setError("Passkeys are not supported in this browser. Use a 6 digit Email code or Kaspa Wallet instead.");
       return;
     }
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    let timedOut = false;
+    const timeoutId = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 30_000);
     setBusy(true);
     setError(null);
     setOfferEmailSwitch(false);
@@ -274,9 +297,10 @@ function PasskeyLogin({ onFallbackToEmail }: { onFallbackToEmail: () => void }) 
       });
       const cred = await navigator.credentials.get({
         publicKey: toRequestOptions(opts.options as unknown as RequestOptionsJson),
+        signal: controller.signal,
       });
       if (!(cred instanceof PublicKeyCredential)) {
-        throw new Error("Passkey sign-in was cancelled.");
+        throw new Error("Passkey sign in was cancelled.");
       }
       await apiFetch<SessionStarted>("/api/auth/passkey/login/verify", {
         method: "POST",
@@ -287,10 +311,19 @@ function PasskeyLogin({ onFallbackToEmail }: { onFallbackToEmail: () => void }) 
       });
       done();
     } catch (err) {
-      const info = describeWebAuthnError(err, "login");
-      setError(info.message);
-      setOfferEmailSwitch(info.showEmailSwitch);
+      if (timedOut) {
+        setError("Passkey prompt timed out. Try again on an existing device or switch to Email.");
+        setOfferEmailSwitch(true);
+      } else {
+        const info = describeWebAuthnError(err, "login");
+        setError(info.message);
+        setOfferEmailSwitch(info.showEmailSwitch);
+      }
     } finally {
+      window.clearTimeout(timeoutId);
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
       setBusy(false);
     }
   }
@@ -337,10 +370,17 @@ function PasskeyLogin({ onFallbackToEmail }: { onFallbackToEmail: () => void }) 
           instead.
         </div>
       ) : null}
-      <button type="submit" className="btn-primary w-full" disabled={busy || !webAuthnReady} data-testid="passkey-login-submit">
-        <Fingerprint className="h-4 w-4" aria-hidden />
-        {busy ? "Waiting for Passkey..." : "Sign in with Passkey"}
-      </button>
+      <div className="space-y-2">
+        <button type="submit" className="btn-primary w-full" disabled={busy || !webAuthnReady} data-testid="passkey-login-submit">
+          <Fingerprint className="h-4 w-4" aria-hidden />
+          {busy ? "Waiting for Passkey..." : "Sign in with Passkey (existing device)"}
+        </button>
+        {busy ? (
+          <button type="button" className="btn-secondary w-full text-xs" onClick={cancelPasskey} data-testid="passkey-login-cancel">
+            Cancel Passkey prompt
+          </button>
+        ) : null}
+      </div>
       <details className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-3 text-xs text-zinc-400">
         <summary className="cursor-pointer select-none font-medium text-zinc-300">
           Optional: narrow by email address

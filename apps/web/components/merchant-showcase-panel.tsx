@@ -99,7 +99,7 @@ function ChecklistItem({ done, label, children }: { done: boolean; label: string
   );
 }
 
-export function MerchantShowcasePanel({ onUnauthorized }: { onUnauthorized?: () => void }) {
+export function MerchantShowcasePanel({ reloadKey = 0, onUnauthorized }: { reloadKey?: number; onUnauthorized?: () => void }) {
   const [data, setData] = useState<ShowcaseSelfPayload | null>(null);
   const [form, setForm] = useState<ShowcaseFormInput>({ ...EMPTY_FORM });
   const [loading, setLoading] = useState(true);
@@ -143,7 +143,7 @@ export function MerchantShowcasePanel({ onUnauthorized }: { onUnauthorized?: () 
 
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, reloadKey]);
 
   function update<K extends keyof ShowcaseFormInput>(key: K, value: ShowcaseFormInput[K]) {
     setForm((prev) => ({ ...prev, [key]: value }));

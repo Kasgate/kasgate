@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { Download } from "lucide-react";
 import Link from "next/link";
 import { C, GuideBrand, GuideBreadcrumb, GuideList, GuideSourceLink, GuideStep } from "@/components/merchant-guide";
 import { WOOCOMMERCE_PLUGIN_URL, WooCommerceLogo } from "@/components/pay-surfaces";
@@ -7,7 +8,7 @@ import { pageMetadata } from "@/lib/seo";
 
 export const metadata: Metadata = pageMetadata({
   title: "KasGate Pay for WooCommerce: setup guide",
-  description: "Step by step setup for store owners: install the KasGate Pay for WooCommerce plugin, connect your merchant API key and webhook, choose KAS, USDC, or USDT payouts, and test an order.",
+  description: "Step by step setup for store owners: download and install the KasGate Pay for WooCommerce plugin ZIP, connect your merchant API key and webhook, choose KAS, USDC, or USDT payouts, and test an order.",
   path: "/docs/woocommerce",
 });
 
@@ -21,8 +22,45 @@ export default function WooCommerceGuidePage() {
       <h1 className="mt-5 text-3xl font-bold tracking-tight text-zinc-50">Set up KasGate Pay for WooCommerce</h1>
       <p className="mt-4 text-zinc-400">
         A plain English guide for store owners. Add KasGate Pay to your WooCommerce checkout so shoppers can pay with KAS, and get paid in KAS, USDC, or USDT with direct wallet settlement. No coding is needed.
-        {IS_TESTNET ? " This site runs on Kaspa testnet-10, where test KAS has no value." : ""}
+        {IS_TESTNET ? " This site runs on Kaspa Testnet 10, where test KAS has no value." : ""}
       </p>
+
+      <section
+        aria-labelledby="woo-download-heading"
+        data-testid="woocommerce-download-hero"
+        className="card mt-6 border-[#72b9a8]/45 bg-[linear-gradient(135deg,rgba(114,185,168,0.10),transparent_60%)] p-5 sm:p-6"
+      >
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="min-w-0">
+            <h2 id="woo-download-heading" className="text-lg font-semibold text-zinc-50">
+              Download the WordPress plugin
+            </h2>
+            <p className="mt-1 text-sm text-zinc-300">
+              Install straight from WordPress admin in three quick steps.
+            </p>
+          </div>
+          <a
+            href="/downloads/woocommerce-kasgate-pay.zip"
+            download="woocommerce-kasgate-pay.zip"
+            className="btn-primary min-h-[44px] shrink-0 px-5 py-2.5 text-sm"
+            data-testid="woocommerce-zip-download"
+          >
+            <Download className="h-4 w-4" aria-hidden />
+            Download plugin ZIP
+          </a>
+        </div>
+        <ol className="mt-4 grid gap-2 text-xs text-zinc-300 sm:grid-cols-3">
+          <li className="rounded-lg border border-zinc-800/90 bg-zinc-950/60 px-3 py-2">
+            <span className="font-semibold text-kas-300">1. Download</span> <C>woocommerce-kasgate-pay.zip</C> above.
+          </li>
+          <li className="rounded-lg border border-zinc-800/90 bg-zinc-950/60 px-3 py-2">
+            <span className="font-semibold text-kas-300">2. Upload</span> in <C>Plugins &gt; Add New &gt; Upload Plugin</C>.
+          </li>
+          <li className="rounded-lg border border-zinc-800/90 bg-zinc-950/60 px-3 py-2">
+            <span className="font-semibold text-kas-300">3. Activate</span> and paste your merchant API key.
+          </li>
+        </ol>
+      </section>
 
       <GuideStep n={1} id="prerequisites" title="Before you start">
         <p>Make sure you have:</p>
@@ -44,7 +82,15 @@ export default function WooCommerceGuidePage() {
         <GuideList
           items={[
             <>
-              Get the plugin ZIP file, <C>woocommerce-kasgate-pay.zip</C>. The source link at the bottom of this page opens the plugin folder on GitHub.
+              Download{" "}
+              <a
+                href="/downloads/woocommerce-kasgate-pay.zip"
+                download="woocommerce-kasgate-pay.zip"
+                className="text-kas-400 hover:text-kas-300 hover:underline"
+              >
+                <C>woocommerce-kasgate-pay.zip</C>
+              </a>{" "}
+              directly from this page.
             </>,
             <>
               In WordPress admin, go to <C>Plugins &gt; Add New &gt; Upload Plugin</C>.

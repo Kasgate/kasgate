@@ -473,7 +473,7 @@ export function DashboardClient({ sellKasEnabled = false }: { sellKasEnabled?: b
                   </section>
 
                   <div id="dash-showcase-section" className="min-w-0 scroll-mt-32 space-y-8 lg:scroll-mt-24" data-dashboard-section="showcase">
-                    <MerchantShowcasePanel onUnauthorized={toLogin} />
+                    <MerchantShowcasePanel reloadKey={reloadKey} onUnauthorized={toLogin} />
                   </div>
 
                   <div id="dash-pay-ops" className="min-w-0 scroll-mt-32 space-y-8 lg:scroll-mt-24" data-dashboard-section="pay-ops">
@@ -484,6 +484,10 @@ export function DashboardClient({ sellKasEnabled = false }: { sellKasEnabled?: b
                     <PayoutSetupPanel
                       merchant={merchant}
                       onUnauthorized={toLogin}
+                      onEmailVerified={({ email, email_verified_at }) => {
+                        setMerchant((prev) => (prev ? { ...prev, email, email_verified_at } : prev));
+                        setReloadKey((k) => k + 1);
+                      }}
                       onUpdated={(summary) => {
                         setMerchant((prev) =>
                           prev
