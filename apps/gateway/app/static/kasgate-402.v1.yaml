@@ -1,4 +1,4 @@
-# KasGate 402 Gateway API, OpenAPI 3.1.0 (Kaspa Testnet-10). Canonical source; apps/gateway/app/static/kasgate-402.v1.yaml is a byte-identical copy.
+# KasGate 402 Gateway API, OpenAPI 3.1.0 (canonical Testnet-10 text; GET /v1/openapi.json and GET /v1/openapi.yaml render it for the deployment network). Canonical source; apps/gateway/app/static/kasgate-402.v1.yaml is a byte-identical copy.
 openapi: 3.1.0
 info:
   title: KasGate 402 Gateway API
@@ -22,7 +22,7 @@ info:
     name: Proprietary
     identifier: LicenseRef-Proprietary
 servers:
-- url: https://gw-kasgate.dagvault.io
+- url: https://gw-testnet.kasgate.app
   description: KasGate gateway, Kaspa Testnet-10
 tags:
 - name: public
@@ -176,6 +176,25 @@ paths:
       parameters:
       - $ref: '#/components/parameters/ProxySlug'
       - $ref: '#/components/parameters/PrivateEncrypted'
+      - $ref: '#/components/parameters/ProxyQueryUrl'
+      - $ref: '#/components/parameters/ProxyQueryDomain'
+      - $ref: '#/components/parameters/ProxyQueryCity'
+      - $ref: '#/components/parameters/ProxyQueryLat'
+      - $ref: '#/components/parameters/ProxyQueryLon'
+      - $ref: '#/components/parameters/ProxyQueryAddress'
+      - $ref: '#/components/parameters/ProxyQueryTxid'
+      - $ref: '#/components/parameters/ProxyQueryTxId'
+      - $ref: '#/components/parameters/ProxyQuerySymbols'
+      - $ref: '#/components/parameters/ProxyQueryLimit'
+      - $ref: '#/components/parameters/ProxyQueryMinConfirmations'
+      - $ref: '#/components/parameters/ProxyQueryFormat'
+      - $ref: '#/components/parameters/ProxyQueryWidth'
+      - $ref: '#/components/parameters/ProxyQueryHeight'
+      - $ref: '#/components/parameters/ProxyQueryFullPage'
+      - $ref: '#/components/parameters/ProxyQueryMaxPages'
+      - $ref: '#/components/parameters/ProxyQueryDkimSelector'
+      - $ref: '#/components/parameters/ProxyQueryIncludeSitemap'
+      - $ref: '#/components/parameters/ProxyQueryMaxSitemapUrls'
       responses:
         '200':
           $ref: '#/components/responses/ProxyUpstreamOk'
@@ -218,6 +237,25 @@ paths:
       parameters:
       - $ref: '#/components/parameters/ProxySlug'
       - $ref: '#/components/parameters/PrivateEncrypted'
+      - $ref: '#/components/parameters/ProxyQueryUrl'
+      - $ref: '#/components/parameters/ProxyQueryDomain'
+      - $ref: '#/components/parameters/ProxyQueryCity'
+      - $ref: '#/components/parameters/ProxyQueryLat'
+      - $ref: '#/components/parameters/ProxyQueryLon'
+      - $ref: '#/components/parameters/ProxyQueryAddress'
+      - $ref: '#/components/parameters/ProxyQueryTxid'
+      - $ref: '#/components/parameters/ProxyQueryTxId'
+      - $ref: '#/components/parameters/ProxyQuerySymbols'
+      - $ref: '#/components/parameters/ProxyQueryLimit'
+      - $ref: '#/components/parameters/ProxyQueryMinConfirmations'
+      - $ref: '#/components/parameters/ProxyQueryFormat'
+      - $ref: '#/components/parameters/ProxyQueryWidth'
+      - $ref: '#/components/parameters/ProxyQueryHeight'
+      - $ref: '#/components/parameters/ProxyQueryFullPage'
+      - $ref: '#/components/parameters/ProxyQueryMaxPages'
+      - $ref: '#/components/parameters/ProxyQueryDkimSelector'
+      - $ref: '#/components/parameters/ProxyQueryIncludeSitemap'
+      - $ref: '#/components/parameters/ProxyQueryMaxSitemapUrls'
       requestBody:
         required: false
         description: Forwarded to the upstream unchanged.
@@ -271,6 +309,25 @@ paths:
       parameters:
       - $ref: '#/components/parameters/ProxySlug'
       - $ref: '#/components/parameters/PrivateEncrypted'
+      - $ref: '#/components/parameters/ProxyQueryUrl'
+      - $ref: '#/components/parameters/ProxyQueryDomain'
+      - $ref: '#/components/parameters/ProxyQueryCity'
+      - $ref: '#/components/parameters/ProxyQueryLat'
+      - $ref: '#/components/parameters/ProxyQueryLon'
+      - $ref: '#/components/parameters/ProxyQueryAddress'
+      - $ref: '#/components/parameters/ProxyQueryTxid'
+      - $ref: '#/components/parameters/ProxyQueryTxId'
+      - $ref: '#/components/parameters/ProxyQuerySymbols'
+      - $ref: '#/components/parameters/ProxyQueryLimit'
+      - $ref: '#/components/parameters/ProxyQueryMinConfirmations'
+      - $ref: '#/components/parameters/ProxyQueryFormat'
+      - $ref: '#/components/parameters/ProxyQueryWidth'
+      - $ref: '#/components/parameters/ProxyQueryHeight'
+      - $ref: '#/components/parameters/ProxyQueryFullPage'
+      - $ref: '#/components/parameters/ProxyQueryMaxPages'
+      - $ref: '#/components/parameters/ProxyQueryDkimSelector'
+      - $ref: '#/components/parameters/ProxyQueryIncludeSitemap'
+      - $ref: '#/components/parameters/ProxyQueryMaxSitemapUrls'
       requestBody:
         required: false
         description: Forwarded to the upstream unchanged.
@@ -324,6 +381,25 @@ paths:
       parameters:
       - $ref: '#/components/parameters/ProxySlug'
       - $ref: '#/components/parameters/PrivateEncrypted'
+      - $ref: '#/components/parameters/ProxyQueryUrl'
+      - $ref: '#/components/parameters/ProxyQueryDomain'
+      - $ref: '#/components/parameters/ProxyQueryCity'
+      - $ref: '#/components/parameters/ProxyQueryLat'
+      - $ref: '#/components/parameters/ProxyQueryLon'
+      - $ref: '#/components/parameters/ProxyQueryAddress'
+      - $ref: '#/components/parameters/ProxyQueryTxid'
+      - $ref: '#/components/parameters/ProxyQueryTxId'
+      - $ref: '#/components/parameters/ProxyQuerySymbols'
+      - $ref: '#/components/parameters/ProxyQueryLimit'
+      - $ref: '#/components/parameters/ProxyQueryMinConfirmations'
+      - $ref: '#/components/parameters/ProxyQueryFormat'
+      - $ref: '#/components/parameters/ProxyQueryWidth'
+      - $ref: '#/components/parameters/ProxyQueryHeight'
+      - $ref: '#/components/parameters/ProxyQueryFullPage'
+      - $ref: '#/components/parameters/ProxyQueryMaxPages'
+      - $ref: '#/components/parameters/ProxyQueryDkimSelector'
+      - $ref: '#/components/parameters/ProxyQueryIncludeSitemap'
+      - $ref: '#/components/parameters/ProxyQueryMaxSitemapUrls'
       requestBody:
         required: false
         description: Forwarded to the upstream unchanged.
@@ -377,6 +453,25 @@ paths:
       parameters:
       - $ref: '#/components/parameters/ProxySlug'
       - $ref: '#/components/parameters/PrivateEncrypted'
+      - $ref: '#/components/parameters/ProxyQueryUrl'
+      - $ref: '#/components/parameters/ProxyQueryDomain'
+      - $ref: '#/components/parameters/ProxyQueryCity'
+      - $ref: '#/components/parameters/ProxyQueryLat'
+      - $ref: '#/components/parameters/ProxyQueryLon'
+      - $ref: '#/components/parameters/ProxyQueryAddress'
+      - $ref: '#/components/parameters/ProxyQueryTxid'
+      - $ref: '#/components/parameters/ProxyQueryTxId'
+      - $ref: '#/components/parameters/ProxyQuerySymbols'
+      - $ref: '#/components/parameters/ProxyQueryLimit'
+      - $ref: '#/components/parameters/ProxyQueryMinConfirmations'
+      - $ref: '#/components/parameters/ProxyQueryFormat'
+      - $ref: '#/components/parameters/ProxyQueryWidth'
+      - $ref: '#/components/parameters/ProxyQueryHeight'
+      - $ref: '#/components/parameters/ProxyQueryFullPage'
+      - $ref: '#/components/parameters/ProxyQueryMaxPages'
+      - $ref: '#/components/parameters/ProxyQueryDkimSelector'
+      - $ref: '#/components/parameters/ProxyQueryIncludeSitemap'
+      - $ref: '#/components/parameters/ProxyQueryMaxSitemapUrls'
       requestBody:
         required: false
         description: Forwarded to the upstream unchanged.
@@ -430,6 +525,25 @@ paths:
       parameters:
       - $ref: '#/components/parameters/ProxySlug'
       - $ref: '#/components/parameters/PrivateEncrypted'
+      - $ref: '#/components/parameters/ProxyQueryUrl'
+      - $ref: '#/components/parameters/ProxyQueryDomain'
+      - $ref: '#/components/parameters/ProxyQueryCity'
+      - $ref: '#/components/parameters/ProxyQueryLat'
+      - $ref: '#/components/parameters/ProxyQueryLon'
+      - $ref: '#/components/parameters/ProxyQueryAddress'
+      - $ref: '#/components/parameters/ProxyQueryTxid'
+      - $ref: '#/components/parameters/ProxyQueryTxId'
+      - $ref: '#/components/parameters/ProxyQuerySymbols'
+      - $ref: '#/components/parameters/ProxyQueryLimit'
+      - $ref: '#/components/parameters/ProxyQueryMinConfirmations'
+      - $ref: '#/components/parameters/ProxyQueryFormat'
+      - $ref: '#/components/parameters/ProxyQueryWidth'
+      - $ref: '#/components/parameters/ProxyQueryHeight'
+      - $ref: '#/components/parameters/ProxyQueryFullPage'
+      - $ref: '#/components/parameters/ProxyQueryMaxPages'
+      - $ref: '#/components/parameters/ProxyQueryDkimSelector'
+      - $ref: '#/components/parameters/ProxyQueryIncludeSitemap'
+      - $ref: '#/components/parameters/ProxyQueryMaxSitemapUrls'
       responses:
         '200':
           $ref: '#/components/responses/ProxyUpstreamOkHead'
@@ -472,6 +586,25 @@ paths:
       parameters:
       - $ref: '#/components/parameters/ProxySlug'
       - $ref: '#/components/parameters/PrivateEncrypted'
+      - $ref: '#/components/parameters/ProxyQueryUrl'
+      - $ref: '#/components/parameters/ProxyQueryDomain'
+      - $ref: '#/components/parameters/ProxyQueryCity'
+      - $ref: '#/components/parameters/ProxyQueryLat'
+      - $ref: '#/components/parameters/ProxyQueryLon'
+      - $ref: '#/components/parameters/ProxyQueryAddress'
+      - $ref: '#/components/parameters/ProxyQueryTxid'
+      - $ref: '#/components/parameters/ProxyQueryTxId'
+      - $ref: '#/components/parameters/ProxyQuerySymbols'
+      - $ref: '#/components/parameters/ProxyQueryLimit'
+      - $ref: '#/components/parameters/ProxyQueryMinConfirmations'
+      - $ref: '#/components/parameters/ProxyQueryFormat'
+      - $ref: '#/components/parameters/ProxyQueryWidth'
+      - $ref: '#/components/parameters/ProxyQueryHeight'
+      - $ref: '#/components/parameters/ProxyQueryFullPage'
+      - $ref: '#/components/parameters/ProxyQueryMaxPages'
+      - $ref: '#/components/parameters/ProxyQueryDkimSelector'
+      - $ref: '#/components/parameters/ProxyQueryIncludeSitemap'
+      - $ref: '#/components/parameters/ProxyQueryMaxSitemapUrls'
       responses:
         '200':
           $ref: '#/components/responses/ProxyUpstreamOk'
@@ -516,6 +649,25 @@ paths:
       - $ref: '#/components/parameters/ProxySlug'
       - $ref: '#/components/parameters/ProxyPath'
       - $ref: '#/components/parameters/PrivateEncrypted'
+      - $ref: '#/components/parameters/ProxyQueryUrl'
+      - $ref: '#/components/parameters/ProxyQueryDomain'
+      - $ref: '#/components/parameters/ProxyQueryCity'
+      - $ref: '#/components/parameters/ProxyQueryLat'
+      - $ref: '#/components/parameters/ProxyQueryLon'
+      - $ref: '#/components/parameters/ProxyQueryAddress'
+      - $ref: '#/components/parameters/ProxyQueryTxid'
+      - $ref: '#/components/parameters/ProxyQueryTxId'
+      - $ref: '#/components/parameters/ProxyQuerySymbols'
+      - $ref: '#/components/parameters/ProxyQueryLimit'
+      - $ref: '#/components/parameters/ProxyQueryMinConfirmations'
+      - $ref: '#/components/parameters/ProxyQueryFormat'
+      - $ref: '#/components/parameters/ProxyQueryWidth'
+      - $ref: '#/components/parameters/ProxyQueryHeight'
+      - $ref: '#/components/parameters/ProxyQueryFullPage'
+      - $ref: '#/components/parameters/ProxyQueryMaxPages'
+      - $ref: '#/components/parameters/ProxyQueryDkimSelector'
+      - $ref: '#/components/parameters/ProxyQueryIncludeSitemap'
+      - $ref: '#/components/parameters/ProxyQueryMaxSitemapUrls'
       responses:
         '200':
           $ref: '#/components/responses/ProxyUpstreamOk'
@@ -559,6 +711,25 @@ paths:
       - $ref: '#/components/parameters/ProxySlug'
       - $ref: '#/components/parameters/ProxyPath'
       - $ref: '#/components/parameters/PrivateEncrypted'
+      - $ref: '#/components/parameters/ProxyQueryUrl'
+      - $ref: '#/components/parameters/ProxyQueryDomain'
+      - $ref: '#/components/parameters/ProxyQueryCity'
+      - $ref: '#/components/parameters/ProxyQueryLat'
+      - $ref: '#/components/parameters/ProxyQueryLon'
+      - $ref: '#/components/parameters/ProxyQueryAddress'
+      - $ref: '#/components/parameters/ProxyQueryTxid'
+      - $ref: '#/components/parameters/ProxyQueryTxId'
+      - $ref: '#/components/parameters/ProxyQuerySymbols'
+      - $ref: '#/components/parameters/ProxyQueryLimit'
+      - $ref: '#/components/parameters/ProxyQueryMinConfirmations'
+      - $ref: '#/components/parameters/ProxyQueryFormat'
+      - $ref: '#/components/parameters/ProxyQueryWidth'
+      - $ref: '#/components/parameters/ProxyQueryHeight'
+      - $ref: '#/components/parameters/ProxyQueryFullPage'
+      - $ref: '#/components/parameters/ProxyQueryMaxPages'
+      - $ref: '#/components/parameters/ProxyQueryDkimSelector'
+      - $ref: '#/components/parameters/ProxyQueryIncludeSitemap'
+      - $ref: '#/components/parameters/ProxyQueryMaxSitemapUrls'
       requestBody:
         required: false
         description: Forwarded to the upstream unchanged.
@@ -613,6 +784,25 @@ paths:
       - $ref: '#/components/parameters/ProxySlug'
       - $ref: '#/components/parameters/ProxyPath'
       - $ref: '#/components/parameters/PrivateEncrypted'
+      - $ref: '#/components/parameters/ProxyQueryUrl'
+      - $ref: '#/components/parameters/ProxyQueryDomain'
+      - $ref: '#/components/parameters/ProxyQueryCity'
+      - $ref: '#/components/parameters/ProxyQueryLat'
+      - $ref: '#/components/parameters/ProxyQueryLon'
+      - $ref: '#/components/parameters/ProxyQueryAddress'
+      - $ref: '#/components/parameters/ProxyQueryTxid'
+      - $ref: '#/components/parameters/ProxyQueryTxId'
+      - $ref: '#/components/parameters/ProxyQuerySymbols'
+      - $ref: '#/components/parameters/ProxyQueryLimit'
+      - $ref: '#/components/parameters/ProxyQueryMinConfirmations'
+      - $ref: '#/components/parameters/ProxyQueryFormat'
+      - $ref: '#/components/parameters/ProxyQueryWidth'
+      - $ref: '#/components/parameters/ProxyQueryHeight'
+      - $ref: '#/components/parameters/ProxyQueryFullPage'
+      - $ref: '#/components/parameters/ProxyQueryMaxPages'
+      - $ref: '#/components/parameters/ProxyQueryDkimSelector'
+      - $ref: '#/components/parameters/ProxyQueryIncludeSitemap'
+      - $ref: '#/components/parameters/ProxyQueryMaxSitemapUrls'
       requestBody:
         required: false
         description: Forwarded to the upstream unchanged.
@@ -667,6 +857,25 @@ paths:
       - $ref: '#/components/parameters/ProxySlug'
       - $ref: '#/components/parameters/ProxyPath'
       - $ref: '#/components/parameters/PrivateEncrypted'
+      - $ref: '#/components/parameters/ProxyQueryUrl'
+      - $ref: '#/components/parameters/ProxyQueryDomain'
+      - $ref: '#/components/parameters/ProxyQueryCity'
+      - $ref: '#/components/parameters/ProxyQueryLat'
+      - $ref: '#/components/parameters/ProxyQueryLon'
+      - $ref: '#/components/parameters/ProxyQueryAddress'
+      - $ref: '#/components/parameters/ProxyQueryTxid'
+      - $ref: '#/components/parameters/ProxyQueryTxId'
+      - $ref: '#/components/parameters/ProxyQuerySymbols'
+      - $ref: '#/components/parameters/ProxyQueryLimit'
+      - $ref: '#/components/parameters/ProxyQueryMinConfirmations'
+      - $ref: '#/components/parameters/ProxyQueryFormat'
+      - $ref: '#/components/parameters/ProxyQueryWidth'
+      - $ref: '#/components/parameters/ProxyQueryHeight'
+      - $ref: '#/components/parameters/ProxyQueryFullPage'
+      - $ref: '#/components/parameters/ProxyQueryMaxPages'
+      - $ref: '#/components/parameters/ProxyQueryDkimSelector'
+      - $ref: '#/components/parameters/ProxyQueryIncludeSitemap'
+      - $ref: '#/components/parameters/ProxyQueryMaxSitemapUrls'
       requestBody:
         required: false
         description: Forwarded to the upstream unchanged.
@@ -721,6 +930,25 @@ paths:
       - $ref: '#/components/parameters/ProxySlug'
       - $ref: '#/components/parameters/ProxyPath'
       - $ref: '#/components/parameters/PrivateEncrypted'
+      - $ref: '#/components/parameters/ProxyQueryUrl'
+      - $ref: '#/components/parameters/ProxyQueryDomain'
+      - $ref: '#/components/parameters/ProxyQueryCity'
+      - $ref: '#/components/parameters/ProxyQueryLat'
+      - $ref: '#/components/parameters/ProxyQueryLon'
+      - $ref: '#/components/parameters/ProxyQueryAddress'
+      - $ref: '#/components/parameters/ProxyQueryTxid'
+      - $ref: '#/components/parameters/ProxyQueryTxId'
+      - $ref: '#/components/parameters/ProxyQuerySymbols'
+      - $ref: '#/components/parameters/ProxyQueryLimit'
+      - $ref: '#/components/parameters/ProxyQueryMinConfirmations'
+      - $ref: '#/components/parameters/ProxyQueryFormat'
+      - $ref: '#/components/parameters/ProxyQueryWidth'
+      - $ref: '#/components/parameters/ProxyQueryHeight'
+      - $ref: '#/components/parameters/ProxyQueryFullPage'
+      - $ref: '#/components/parameters/ProxyQueryMaxPages'
+      - $ref: '#/components/parameters/ProxyQueryDkimSelector'
+      - $ref: '#/components/parameters/ProxyQueryIncludeSitemap'
+      - $ref: '#/components/parameters/ProxyQueryMaxSitemapUrls'
       requestBody:
         required: false
         description: Forwarded to the upstream unchanged.
@@ -775,6 +1003,25 @@ paths:
       - $ref: '#/components/parameters/ProxySlug'
       - $ref: '#/components/parameters/ProxyPath'
       - $ref: '#/components/parameters/PrivateEncrypted'
+      - $ref: '#/components/parameters/ProxyQueryUrl'
+      - $ref: '#/components/parameters/ProxyQueryDomain'
+      - $ref: '#/components/parameters/ProxyQueryCity'
+      - $ref: '#/components/parameters/ProxyQueryLat'
+      - $ref: '#/components/parameters/ProxyQueryLon'
+      - $ref: '#/components/parameters/ProxyQueryAddress'
+      - $ref: '#/components/parameters/ProxyQueryTxid'
+      - $ref: '#/components/parameters/ProxyQueryTxId'
+      - $ref: '#/components/parameters/ProxyQuerySymbols'
+      - $ref: '#/components/parameters/ProxyQueryLimit'
+      - $ref: '#/components/parameters/ProxyQueryMinConfirmations'
+      - $ref: '#/components/parameters/ProxyQueryFormat'
+      - $ref: '#/components/parameters/ProxyQueryWidth'
+      - $ref: '#/components/parameters/ProxyQueryHeight'
+      - $ref: '#/components/parameters/ProxyQueryFullPage'
+      - $ref: '#/components/parameters/ProxyQueryMaxPages'
+      - $ref: '#/components/parameters/ProxyQueryDkimSelector'
+      - $ref: '#/components/parameters/ProxyQueryIncludeSitemap'
+      - $ref: '#/components/parameters/ProxyQueryMaxSitemapUrls'
       responses:
         '200':
           $ref: '#/components/responses/ProxyUpstreamOkHead'
@@ -818,6 +1065,25 @@ paths:
       - $ref: '#/components/parameters/ProxySlug'
       - $ref: '#/components/parameters/ProxyPath'
       - $ref: '#/components/parameters/PrivateEncrypted'
+      - $ref: '#/components/parameters/ProxyQueryUrl'
+      - $ref: '#/components/parameters/ProxyQueryDomain'
+      - $ref: '#/components/parameters/ProxyQueryCity'
+      - $ref: '#/components/parameters/ProxyQueryLat'
+      - $ref: '#/components/parameters/ProxyQueryLon'
+      - $ref: '#/components/parameters/ProxyQueryAddress'
+      - $ref: '#/components/parameters/ProxyQueryTxid'
+      - $ref: '#/components/parameters/ProxyQueryTxId'
+      - $ref: '#/components/parameters/ProxyQuerySymbols'
+      - $ref: '#/components/parameters/ProxyQueryLimit'
+      - $ref: '#/components/parameters/ProxyQueryMinConfirmations'
+      - $ref: '#/components/parameters/ProxyQueryFormat'
+      - $ref: '#/components/parameters/ProxyQueryWidth'
+      - $ref: '#/components/parameters/ProxyQueryHeight'
+      - $ref: '#/components/parameters/ProxyQueryFullPage'
+      - $ref: '#/components/parameters/ProxyQueryMaxPages'
+      - $ref: '#/components/parameters/ProxyQueryDkimSelector'
+      - $ref: '#/components/parameters/ProxyQueryIncludeSitemap'
+      - $ref: '#/components/parameters/ProxyQueryMaxSitemapUrls'
       responses:
         '200':
           $ref: '#/components/responses/ProxyUpstreamOk'
@@ -4590,6 +4856,159 @@ components:
         type: string
         pattern: ^[0-9]{1,10}$
   parameters:
+    ProxyQueryUrl:
+      name: url
+      in: query
+      required: false
+      description: "Public https URL of the page, PDF, feed or site to read. Required by url-to-markdown, url-screenshot, pdf-to-markdown, rss-to-json and web-metadata."
+      schema:
+        type: string
+        example: 'https://testnet.kasgate.app'
+        format: uri
+    ProxyQueryDomain:
+      name: domain
+      in: query
+      required: false
+      description: "Domain name to look up, for example kasgate.app. Required by dns-whois and domain-security."
+      schema:
+        type: string
+        example: testnet.kasgate.app
+    ProxyQueryCity:
+      name: city
+      in: query
+      required: false
+      description: "City name for weather. Give either city or both lat and lon."
+      schema:
+        type: string
+        example: Hanoi
+    ProxyQueryLat:
+      name: lat
+      in: query
+      required: false
+      description: "Latitude in decimal degrees for weather."
+      schema:
+        type: number
+        example: 21.0285
+    ProxyQueryLon:
+      name: lon
+      in: query
+      required: false
+      description: "Longitude in decimal degrees for weather."
+      schema:
+        type: number
+        example: 105.8542
+    ProxyQueryAddress:
+      name: address
+      in: query
+      required: false
+      description: "Kaspa address on this deployment's network. Required by kaspa-address and kaspa-utxos."
+      schema:
+        type: string
+        example: kaspatest:qzxwgn9qu5mxn379rkp54zs729hrsr5v6045eu8hpze0x8r8caq57w49l62en
+    ProxyQueryTxid:
+      name: txid
+      in: query
+      required: false
+      description: "Kaspa transaction id, 64 hexadecimal characters. Required by kaspa-tx."
+      schema:
+        type: string
+        example: 8fef557fe91e58dc50046b195f599526d1073a16b341edb216494f4f8515e6e8
+    ProxyQueryTxId:
+      name: tx_id
+      in: query
+      required: false
+      description: "Kaspa transaction id, 64 hexadecimal characters. Required by kaspa-tx-decode and kcc20-decode on Testnet 10."
+      schema:
+        type: string
+        example: 8fef557fe91e58dc50046b195f599526d1073a16b341edb216494f4f8515e6e8
+    ProxyQuerySymbols:
+      name: symbols
+      in: query
+      required: false
+      description: "Comma separated ticker symbols for crypto-prices, for example KAS,BTC,ETH."
+      schema:
+        type: string
+        example: 'KAS,BTC,ETH'
+    ProxyQueryLimit:
+      name: limit
+      in: query
+      required: false
+      description: "Maximum number of items to return (kaspa-utxos, rss-to-json)."
+      schema:
+        type: integer
+        example: 20
+    ProxyQueryMinConfirmations:
+      name: min_confirmations
+      in: query
+      required: false
+      description: "Only return UTXOs with at least this many confirmations (kaspa-utxos)."
+      schema:
+        type: integer
+        example: 0
+    ProxyQueryFormat:
+      name: format
+      in: query
+      required: false
+      description: "Output format for url-screenshot: png or pdf."
+      schema:
+        type: string
+        example: png
+    ProxyQueryWidth:
+      name: width
+      in: query
+      required: false
+      description: "Viewport width in pixels for url-screenshot."
+      schema:
+        type: integer
+        example: 1280
+    ProxyQueryHeight:
+      name: height
+      in: query
+      required: false
+      description: "Viewport height in pixels for url-screenshot."
+      schema:
+        type: integer
+        example: 800
+    ProxyQueryFullPage:
+      name: full_page
+      in: query
+      required: false
+      description: "Capture the full scrollable page with url-screenshot."
+      schema:
+        type: boolean
+        example: false
+    ProxyQueryMaxPages:
+      name: max_pages
+      in: query
+      required: false
+      description: "Maximum number of PDF pages to convert with pdf-to-markdown."
+      schema:
+        type: integer
+        example: 25
+    ProxyQueryDkimSelector:
+      name: dkim_selector
+      in: query
+      required: false
+      description: "Optional DKIM selector for domain-security."
+      schema:
+        type: string
+        example: default
+    ProxyQueryIncludeSitemap:
+      name: include_sitemap
+      in: query
+      required: false
+      description: "Also read the sitemap with web-metadata."
+      schema:
+        type: boolean
+        example: true
+    ProxyQueryMaxSitemapUrls:
+      name: max_sitemap_urls
+      in: query
+      required: false
+      description: "Maximum number of sitemap URLs returned by web-metadata."
+      schema:
+        type: integer
+        example: 50
     ProxySlug:
       name: slug
       in: path
@@ -4799,9 +5218,12 @@ components:
           type: string
         input_schema:
           additionalProperties: true
-          type:
-          - object
-          - 'null'
+          type: object
+          description: JSON Schema of the listing query parameters. Never null.
+        example_url:
+          type: string
+          format: uri
+          description: Working sample call URL on this deployment network, with verified sample query parameters.
         prepaid_only:
           type: boolean
           default: false
@@ -4840,9 +5262,13 @@ components:
       description: 'Public, machine-readable listing of one merchant-listed endpoint.
 
 
-        `input_schema` is reserved for a future merchant-supplied JSON Schema. The endpoint row has no such
+        `input_schema` is the JSON Schema of the listing query parameters: the merchant supplied schema when one
 
-        column today, so this field is always null. It is never populated from upstream headers or other secrets.
+        is stored, otherwise the built in schema for a KasGate feed, otherwise a permissive fallback object schema.
+
+        It is never null and never populated from upstream headers or other secrets. `example_url` is a working
+
+        sample call URL on this deployment network.
 
 
         The catalog does not live-convert USD prices. `price_sompi` / `price_kas` are set for KAS endpoints
@@ -4935,7 +5361,7 @@ components:
       - voucher
     ChannelOffer:
       additionalProperties: false
-      description: 'kasgate-channels-v1: pay this endpoint from an open covenant channel (testnet-10 only).'
+      description: 'kasgate-channels-v1: pay this endpoint from an open covenant channel (kaspa:testnet-10).'
       properties:
         scheme:
           const: kasgate-channel-v1
@@ -5035,7 +5461,7 @@ components:
       additionalProperties: false
     ChannelParams:
       type: object
-      description: 'kasgate-channels-v1 parameters (testnet-10 only). For a Private 402 endpoint every call hands out a fresh
+      description: 'kasgate-channels-v1 parameters (kaspa:testnet-10). For a Private 402 endpoint every call hands out a fresh
         merchant_pubkey (Cache-Control: no-store).'
       properties:
         network:
@@ -5260,6 +5686,14 @@ components:
           type: array
         proxy_url:
           type: string
+        input_schema:
+          additionalProperties: true
+          type: object
+          description: JSON Schema of the listing query parameters. Never null.
+        example_url:
+          type: string
+          format: uri
+          description: Working sample call URL on this deployment network, with verified sample query parameters.
         prepaid_only:
           type: boolean
           default: false
@@ -5670,7 +6104,7 @@ components:
         rpc_configured_nodes:
           type: integer
           default: 0
-          description: Pinned wRPC URLs (primary + fallbacks); 0 means the public Resolver (testnet-10 only).
+          description: Pinned wRPC URLs (primary + fallbacks); 0 means the public Resolver (kaspa:testnet-10).
         rpc_active_url:
           type:
           - string
