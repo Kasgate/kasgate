@@ -331,6 +331,9 @@ export class KasGateAgentClient {
         methods,
         network: typeof item.network === "string" ? item.network : NETWORK_CONFIG[this.network].caip,
         paidUrl: typeof item.paid_url === "string" ? item.paid_url : `${this.gatewayUrl}/p/${slug}`,
+        input_schema: isRecord(item.input_schema) ? item.input_schema : null,
+        example_url: typeof item.example_url === "string" ? item.example_url : null,
+        pay_to_mode: typeof item.pay_to_mode === "string" ? item.pay_to_mode : null,
       });
     }
 
@@ -475,13 +478,16 @@ export class KasGateAgentClient {
     expectedPriceSompi?: number | bigint;
     maxDriftBps?: number;
     maxPriceSompi?: number | bigint;
+    /** Optional query parameters appended to /p/{slug} before quoting, signing, or paying. */
+    query?: Record<string, string | number | boolean>;
   }): Promise<PaidCallResult> {
     const slug = validateSlug(params.slug);
     const subpath = validateSubpath(params.subpath);
     const method = validateHttpMethod(params.method);
     const cleanHeaders = sanitizeRequestHeaders(params.headers);
     const pinHeaders = this.buildPricePinHeaders(params);
-    const url = buildEndpointUrl(this.gatewayUrl, slug, subpath);
+    // Validate and encode query parameters before any network call, quote, signature, or broadcast.
+    const url = buildEndpointUrl(this.gatewayUrl, slug, subpath, params.query);
 
     // Fail closed on revoked/expired agent sub-key BEFORE making any network call or signing
     this.assertAgentKeyActive();

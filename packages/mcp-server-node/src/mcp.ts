@@ -110,6 +110,14 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
           additionalProperties: { type: "string" },
           description: "Optional extra request headers (auth and payment headers cannot be overridden).",
         },
+        query: {
+          type: "object",
+          additionalProperties: {
+            type: ["string", "number", "boolean"],
+          },
+          description:
+            "Optional query parameters appended to /p/<slug> before quoting or paying. Values must be strings, finite numbers, or booleans.",
+        },
       },
       required: ["slug"],
       additionalProperties: false,
@@ -340,6 +348,7 @@ export class McpStdioServer {
             ...(typeof args.headers === "object" && args.headers !== null
               ? { headers: args.headers as Record<string, string> }
               : {}),
+            ...(Object.hasOwn(args, "query") ? { query: args.query as Record<string, string | number | boolean> } : {}),
           });
           data = result;
           if (result.status === 402 || result.status >= 400) {
