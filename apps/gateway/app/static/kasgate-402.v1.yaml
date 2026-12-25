@@ -4863,6 +4863,7 @@ components:
       description: "Public https URL of the page, PDF, feed or site to read. Required by url-to-markdown, url-screenshot, pdf-to-markdown, rss-to-json and web-metadata."
       schema:
         type: string
+        example: 'https://testnet.kasgate.app'
         format: uri
     ProxyQueryDomain:
       name: domain
@@ -4871,6 +4872,7 @@ components:
       description: "Domain name to look up, for example kasgate.app. Required by dns-whois and domain-security."
       schema:
         type: string
+        example: testnet.kasgate.app
     ProxyQueryCity:
       name: city
       in: query
@@ -4878,6 +4880,7 @@ components:
       description: "City name for weather. Give either city or both lat and lon."
       schema:
         type: string
+        example: Hanoi
     ProxyQueryLat:
       name: lat
       in: query
@@ -4885,6 +4888,7 @@ components:
       description: "Latitude in decimal degrees for weather."
       schema:
         type: number
+        example: 21.0285
     ProxyQueryLon:
       name: lon
       in: query
@@ -4892,6 +4896,7 @@ components:
       description: "Longitude in decimal degrees for weather."
       schema:
         type: number
+        example: 105.8542
     ProxyQueryAddress:
       name: address
       in: query
@@ -4899,6 +4904,7 @@ components:
       description: "Kaspa address on this deployment's network. Required by kaspa-address and kaspa-utxos."
       schema:
         type: string
+        example: kaspatest:qzxwgn9qu5mxn379rkp54zs729hrsr5v6045eu8hpze0x8r8caq57w49l62en
     ProxyQueryTxid:
       name: txid
       in: query
@@ -4906,13 +4912,15 @@ components:
       description: "Kaspa transaction id, 64 hexadecimal characters. Required by kaspa-tx."
       schema:
         type: string
+        example: 8fef557fe91e58dc50046b195f599526d1073a16b341edb216494f4f8515e6e8
     ProxyQueryTxId:
       name: tx_id
       in: query
       required: false
-      description: "Kaspa transaction id, 64 hexadecimal characters. Required by kaspa-tx-decode and kcc20-decode."
+      description: "Kaspa transaction id, 64 hexadecimal characters. Required by kaspa-tx-decode and kcc20-decode on Testnet 10."
       schema:
         type: string
+        example: 8fef557fe91e58dc50046b195f599526d1073a16b341edb216494f4f8515e6e8
     ProxyQuerySymbols:
       name: symbols
       in: query
@@ -4920,6 +4928,7 @@ components:
       description: "Comma separated ticker symbols for crypto-prices, for example KAS,BTC,ETH."
       schema:
         type: string
+        example: 'KAS,BTC,ETH'
     ProxyQueryLimit:
       name: limit
       in: query
@@ -4927,6 +4936,7 @@ components:
       description: "Maximum number of items to return (kaspa-utxos, rss-to-json)."
       schema:
         type: integer
+        example: 20
     ProxyQueryMinConfirmations:
       name: min_confirmations
       in: query
@@ -4934,6 +4944,7 @@ components:
       description: "Only return UTXOs with at least this many confirmations (kaspa-utxos)."
       schema:
         type: integer
+        example: 0
     ProxyQueryFormat:
       name: format
       in: query
@@ -4941,6 +4952,7 @@ components:
       description: "Output format for url-screenshot: png or pdf."
       schema:
         type: string
+        example: png
     ProxyQueryWidth:
       name: width
       in: query
@@ -4948,6 +4960,7 @@ components:
       description: "Viewport width in pixels for url-screenshot."
       schema:
         type: integer
+        example: 1280
     ProxyQueryHeight:
       name: height
       in: query
@@ -4955,6 +4968,7 @@ components:
       description: "Viewport height in pixels for url-screenshot."
       schema:
         type: integer
+        example: 800
     ProxyQueryFullPage:
       name: full_page
       in: query
@@ -4962,6 +4976,7 @@ components:
       description: "Capture the full scrollable page with url-screenshot."
       schema:
         type: boolean
+        example: false
     ProxyQueryMaxPages:
       name: max_pages
       in: query
@@ -4969,6 +4984,7 @@ components:
       description: "Maximum number of PDF pages to convert with pdf-to-markdown."
       schema:
         type: integer
+        example: 25
     ProxyQueryDkimSelector:
       name: dkim_selector
       in: query
@@ -4976,6 +4992,7 @@ components:
       description: "Optional DKIM selector for domain-security."
       schema:
         type: string
+        example: default
     ProxyQueryIncludeSitemap:
       name: include_sitemap
       in: query
@@ -4983,6 +5000,7 @@ components:
       description: "Also read the sitemap with web-metadata."
       schema:
         type: boolean
+        example: true
     ProxyQueryMaxSitemapUrls:
       name: max_sitemap_urls
       in: query
@@ -4990,6 +5008,7 @@ components:
       description: "Maximum number of sitemap URLs returned by web-metadata."
       schema:
         type: integer
+        example: 50
     ProxySlug:
       name: slug
       in: path

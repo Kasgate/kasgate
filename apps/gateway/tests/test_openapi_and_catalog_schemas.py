@@ -238,3 +238,144 @@ async def test_discovery_paid_operations_declare_slug_query_parameters(
     custom = doc["paths"][f"/p/{CUSTOM_SLUG}"]["get"]
     assert custom["x-kasgate-input-schema"] == catalog_schemas.FALLBACK_INPUT_SCHEMA
     assert not [p for p in custom.get("parameters", []) if p["in"] == "query"]
+
+
+# ---------------------------------------------------------------- Round 2: network accurate schemas
+
+LIVE_MAINNET_SCHEMAS = [
+    "CatalogEndpoint",
+    "CatalogPage",
+    "DirectoryManifest",
+    "ExactV2Requirements",
+    "ExactV2SettlementResponse",
+    "HealthStatus",
+    "KasGateV1Requirements",
+    "PayConfig",
+    "PayExport",
+    "PayOrder",
+    "PaySession",
+    "PaymentRequired",
+    "PaymentRequiredEnvelope",
+    "PaymentResponse",
+    "PayoutRecord",
+    "PrepaidOffer",
+    "QuoteResponse",
+]
+TESTNET_ONLY_SCHEMAS = ["ChannelOffer", "ChannelParams", "K402UtxoOffer"]
+
+
+def _strings(node: Any) -> list[str]:
+    if isinstance(node, dict):
+        return [s for key, value in node.items() for s in [str(key), *_strings(value)]]
+    if isinstance(node, list):
+        return [s for value in node for s in _strings(value)]
+    return [node] if isinstance(node, str) else []
+
+
+def _stale(node: Any) -> list[str]:
+    return [
+        s for s in _strings(node) if "testnet-10" in s.lower() or "testnet 10" in s.lower() or "kaspatest:" in s.lower()
+    ]
+
+
+def _network_values(schema: dict[str, Any]) -> list[str]:
+    network = schema["properties"]["network"]
+    if "enum" in network:
+        return list(network["enum"])
+    return [network["const"]]
+
+
+async def _served(client: httpx.AsyncClient) -> dict[str, dict[str, Any]]:
+    json_response = await client.get("/v1/openapi.json")
+    yaml_response = await client.get("/v1/openapi.yaml")
+    assert json_response.status_code == 200 and yaml_response.status_code == 200
+    docs = {"json": json_response.json(), "yaml": yaml.safe_load(yaml_response.text)}
+    assert docs["json"] == docs["yaml"]
+    return docs
+
+
+@pytest.mark.parametrize("network", ["kaspa:mainnet"], indirect=True)
+async def test_mainnet_openapi_schemas_describe_mainnet(client: httpx.AsyncClient, network: Settings) -> None:
+    assert len(LIVE_MAINNET_SCHEMAS) == 17
+    for kind, doc in (await _served(client)).items():
+        schemas = doc["components"]["schemas"]
+        for name in LIVE_MAINNET_SCHEMAS:
+            assert "kaspa:mainnet" in _network_values(schemas[name]), (kind, name, _network_values(schemas[name]))
+            assert "kaspa:testnet-10" not in _network_values(schemas[name]), (kind, name)
+            assert not _stale(schemas[name]), (kind, name, _stale(schemas[name]))
+        assert not _stale(doc["info"]), kind
+        assert not _stale(doc["servers"]), kind
+        assert "Kaspa Mainnet" in doc["info"]["description"]
+        # Everything outside the explicitly Testnet 10 only channel, covenant and k402 sections is Mainnet clean.
+        rest = {key: value for key, value in doc.items() if key not in {"tags", "paths", "components"}}
+        assert not _stale(rest), (kind, _stale(rest))
+        assert not _stale([tag for tag in doc["tags"] if tag.get("name") != "channels"]), kind
+        channel_paths = [
+            path for path in doc["paths"] if path.startswith("/v1/channels") or path.startswith("/v1/merchant/channels")
+        ]
+        assert not _stale({p: item for p, item in doc["paths"].items() if p not in channel_paths}), kind
+        components = doc["components"]
+        for section, block in components.items():
+            if section == "schemas":
+                kept = {n: v for n, v in block.items() if n not in TESTNET_ONLY_SCHEMAS}
+            elif section == "securitySchemes":
+                kept = {n: v for n, v in block.items() if n != "ChannelVoucher"}
+            else:
+                kept = block
+            assert not _stale(kept), (kind, section, _stale(kept))
+        # The Testnet 10 only channel and covenant schemas stay scoped to Testnet 10.
+        assert schemas["ChannelOffer"]["properties"]["network"]["const"] == "kaspa:testnet-10"
+        assert schemas["ChannelParams"]["properties"]["network"]["enum"] == ["testnet-10"]
+        assert schemas["K402UtxoOffer"]["properties"]["network"]["enum"] == ["testnet-10"]
+
+
+@pytest.mark.parametrize("network", ["kaspa:testnet-10"], indirect=True)
+async def test_testnet_openapi_schemas_still_describe_testnet(client: httpx.AsyncClient, network: Settings) -> None:
+    for kind, doc in (await _served(client)).items():
+        schemas = doc["components"]["schemas"]
+        for name in LIVE_MAINNET_SCHEMAS:
+            assert _network_values(schemas[name]) == ["kaspa:testnet-10"], (kind, name)
+        assert "Kaspa Testnet-10" in doc["info"]["description"]
+        assert schemas["ChannelOffer"]["properties"]["network"]["const"] == "kaspa:testnet-10"
+
+
+@pytest.mark.parametrize(
+    ("network", "site", "address", "tx"),
+    [
+        (
+            "kaspa:mainnet",
+            "https://kasgate.app",
+            MAINNET_ADDRESS,
+            MAINNET_TX,
+        ),
+        (
+            "kaspa:testnet-10",
+            "https://testnet.kasgate.app",
+            TESTNET_ADDRESS,
+            TESTNET_TX,
+        ),
+    ],
+    indirect=["network"],
+)
+async def test_proxy_query_examples_are_network_aware(
+    client: httpx.AsyncClient, network: Settings, site: str, address: str, tx: str
+) -> None:
+    for kind, doc in (await _served(client)).items():
+        params = {k: v for k, v in doc["components"]["parameters"].items() if k.startswith("ProxyQuery")}
+        assert len(params) == 19, kind
+        for name, param in params.items():
+            assert "example" in param["schema"], (kind, name)
+            assert "example.com" not in str(param["schema"]["example"]), (kind, name)
+        example = {name: param["schema"]["example"] for name, param in params.items()}
+        assert example["ProxyQueryUrl"] == site
+        assert example["ProxyQueryDomain"] == site.removeprefix("https://")
+        assert example["ProxyQueryAddress"] == address
+        assert example["ProxyQueryTxid"] == tx
+        assert example["ProxyQueryTxId"] == tx
+        assert example["ProxyQueryCity"] == "Hanoi"
+        description = doc["components"]["parameters"]["ProxyQueryTxId"]["description"]
+        if network.kaspa_network == "kaspa:mainnet":
+            assert "kcc20-decode" not in description
+            assert "kaspa-tx-decode" in description
+        else:
+            assert "kcc20-decode on Testnet 10" in description
