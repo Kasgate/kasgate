@@ -4,7 +4,7 @@ import { dirname, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { DOCS_GROUPS, DOCS_GUIDES } from "./docs-catalog.ts";
-import { DOC_SLUGS, getDocMarkdown, llmsFullTxt, normalizeDocPath, prefersMarkdown } from "./docs-markdown.ts";
+import { DOC_SLUGS, docsMarkdownResponse, getDocMarkdown, getDocMarkdownForSlug, llmsFullTxt, normalizeDocPath, prefersMarkdown } from "./docs-markdown.ts";
 import { resolveDirectoryExampleUrl } from "./directory-example.ts";
 import { llmsTxt } from "./seo.ts";
 import { DESKTOP_NAV_BEFORE, PRIMARY_NAV } from "./site-nav.ts";
@@ -111,4 +111,50 @@ test("navigation surfaces Directory, slim mobile menu drops FOOTER_GROUPS, onboa
   const explorer = readWeb("components/directory-explorer.tsx");
   assert.ok(!explorer.includes("All categories"), "redundant category select removed");
   assert.ok(explorer.includes("data-directory-example-url"));
+});
+
+test("getDocMarkdownForSlug resolves index and valid slugs, rejects unknown and traversal segments", async () => {
+  for (const isTestnet of [false, true]) {
+    const index = getDocMarkdownForSlug("index", isTestnet);
+    assert.ok(index && index.startsWith("# KasGate Documentation"), "index maps to /docs");
+    for (const slug of DOC_SLUGS) {
+      const md = getDocMarkdownForSlug(slug, isTestnet);
+      assert.ok(md && md.startsWith("# "), "missing markdown for " + slug);
+      assert.equal(md, getDocMarkdown("/docs/" + slug, isTestnet));
+    }
+    const pay = getDocMarkdownForSlug("pay", isTestnet);
+    assert.ok(pay && !pay.startsWith("# KasGate Documentation"), "pay is its own guide");
+    const mcp = getDocMarkdownForSlug("mcp", isTestnet);
+    assert.ok(mcp && !mcp.startsWith("# KasGate Documentation"), "mcp is its own guide");
+    assert.notEqual(pay, mcp);
+    assert.equal(getDocMarkdownForSlug("nonexistent", isTestnet), null);
+    assert.equal(getDocMarkdownForSlug("../../etc/passwd", isTestnet), null);
+    assert.equal(getDocMarkdownForSlug("..%2F..%2Fetc%2Fpasswd", isTestnet), null);
+    assert.equal(getDocMarkdownForSlug("%2e%2e", isTestnet), null);
+    assert.equal(getDocMarkdownForSlug("pay/nested", isTestnet), null);
+    assert.equal(getDocMarkdownForSlug("Pay", isTestnet), null);
+    assert.equal(getDocMarkdownForSlug("", isTestnet), null);
+    assert.equal(getDocMarkdownForSlug("%E0%A4%A", isTestnet), null);
+  }
+
+  const ok = docsMarkdownResponse(getDocMarkdownForSlug("pay"));
+  assert.equal(ok.status, 200);
+  assert.equal(ok.headers.get("content-type"), "text/markdown; charset=utf-8");
+  assert.equal(ok.headers.get("vary"), "Accept");
+  const missing = docsMarkdownResponse(getDocMarkdownForSlug("nonexistent"));
+  assert.equal(missing.status, 404);
+  assert.equal(missing.headers.get("content-type"), "text/plain; charset=utf-8");
+  assert.equal(missing.headers.get("vary"), "Accept");
+});
+
+test("middleware rewrites Markdown docs by path segment and never passes a query string", () => {
+  const mw = readWeb("middleware.ts");
+  assert.ok(!mw.includes("searchParams") && !mw.includes('"?path="'), "no query string rewrites");
+  assert.ok(mw.includes('url.search = ""'));
+  assert.ok(mw.includes('"/api/docs-markdown/" + slug'));
+  assert.ok(mw.includes("status: 404"));
+  const dyn = readWeb("app/api/docs-markdown/[slug]/route.ts");
+  assert.ok(dyn.includes("getDocMarkdownForSlug"));
+  const legacy = readWeb("app/api/docs-markdown/route.ts");
+  assert.ok(!legacy.includes('?? "/docs"'), "legacy route must not fall back to /docs");
 });
