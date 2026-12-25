@@ -116,7 +116,6 @@ async def test_query_cannot_change_host_or_inject_crlf(
         {"k": "v" * 201},
         {"k" * 65: "v"},
         {"": "v"},
-        {"k": 5},
         ["a"],
         "abc",
     ],
@@ -587,3 +586,75 @@ def test_gatekeeper_demo_path() -> None:
     assert directory_playground.demo_path_for("gatekeeper", "https://gw.kasgate.app/_gatekeeper/") == "l1/network"
     assert directory_playground.demo_path_for("gatekeeper", "https://gw.kasgate.app/_gatekeeper/l1/fees") == ""
     assert directory_playground.demo_path_for("weather", "https://gw.kasgate.app/_gatekeeper/") == ""
+
+
+# ---------------------------------------------------------------- query coercion of primitive JSON values
+
+
+async def test_primitive_query_values_are_coerced_to_strings(
+    client: httpx.AsyncClient, sessionmaker: async_sessionmaker[AsyncSession], upstream: Upstream
+) -> None:
+    await seed(sessionmaker)
+    response = await call(
+        client,
+        body={
+            "query": {
+                "limit": 100,
+                "min_confirmations": 10,
+                "lat": 21.0285,
+                "full_page": True,
+                "include_sitemap": False,
+                "negative": -3,
+                "city": "Hue",
+            }
+        },
+    )
+    assert response.status_code == 200, response.text
+    params = dict(upstream.requests[-1].url.params)
+    assert params == {
+        "limit": "100",
+        "min_confirmations": "10",
+        "lat": "21.0285",
+        "full_page": "true",
+        "include_sitemap": "false",
+        "negative": "-3",
+        "city": "Hue",
+    }
+
+
+def test_validate_query_coerces_primitives_directly() -> None:
+    assert directory_playground.validate_query({"a": True, "b": False, "c": 7, "d": 1.5, "e": "x"}) == {
+        "a": "true",
+        "b": "false",
+        "c": "7",
+        "d": "1.5",
+        "e": "x",
+    }
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b'{"query": {"k": null}}',
+        b'{"query": {"lat": NaN}}',
+        b'{"query": {"lat": Infinity}}',
+        b'{"query": {"lat": -Infinity}}',
+        b'{"query": {"lat": 1e999}}',
+        b'{"query": {"k": {"nested": 1}}}',
+        b'{"query": {"k": [1, 2]}}',
+        b'{"query": {"k": ["a"]}}',
+        b'{"query": {"k": "a\\u0001b"}}',
+        json.dumps({"query": {f"k{i}": i for i in range(11)}}).encode(),
+        json.dumps({"query": {"k": int("9" * 201)}}).encode(),
+        json.dumps({"query": {"k": 10**200}}).encode(),
+    ],
+)
+async def test_non_primitive_or_oversized_query_values_rejected(
+    client: httpx.AsyncClient, sessionmaker: async_sessionmaker[AsyncSession], upstream: Upstream, raw: bytes
+) -> None:
+    await seed(sessionmaker)
+    before = len(upstream.requests)
+    response = await call(client, body=raw, headers={"content-type": "application/json"})
+    assert response.status_code == 422, response.text
+    assert response.json()["code"] == "invalid_query"
+    assert len(upstream.requests) == before
