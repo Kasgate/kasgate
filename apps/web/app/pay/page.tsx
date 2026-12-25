@@ -14,6 +14,8 @@ import { JsonLd } from "@/components/json-ld";
 import { BUY_KAS_WITH_CARD_NOTE, BUY_KAS_WITH_CARD_PATH } from "@/lib/pay-phase-c";
 import { isFiatBuyEnabled } from "@/lib/server/fiat-redirect";
 import { pageMetadata, softwareApplicationJsonLd } from "@/lib/seo";
+import { merchantCtaHref, STORE_ONBOARDING_PATH } from "@/lib/store-onboarding";
+import { readSessionToken } from "@/lib/server/session";
 
 export const metadata: Metadata = pageMetadata({ ...(IS_TESTNET
   ? {
@@ -88,8 +90,10 @@ function MainnetIntegration() {
 // Read the runtime env var on every request so the link follows the server configuration without a rebuild.
 export const dynamic = "force-dynamic";
 
-export default function KasGatePayPage() {
+export default async function KasGatePayPage() {
   const buyKasEnabled = isFiatBuyEnabled();
+  const signedIn = (await readSessionToken()) !== null;
+  const merchantHref = merchantCtaHref(signedIn, "/dashboard#dash-pay");
   return (
     <div className="mx-auto max-w-6xl px-4 py-12">
       <JsonLd data={softwareApplicationJsonLd("pay")} />
@@ -114,17 +118,15 @@ export default function KasGatePayPage() {
           : "Accept KAS, USDC, and USDT with Pay Links, In-Person POS, WooCommerce, Shopify, or a one-line HTML checkout. Payments settle directly to your wallet on Kaspa mainnet with zero custody."}
       </p>
       <div className="mt-6 flex flex-wrap gap-3">
+        <Link href={STORE_ONBOARDING_PATH} className="btn-primary px-5 py-2.5" data-pay-cta="setup">
+          Set up KasGate Pay
+          <ArrowRight className="h-4 w-4" aria-hidden />
+        </Link>
         {IS_TESTNET ? (
-          <a href="#pay-store" className="btn-primary px-5 py-2.5">
+          <a href="#pay-store" className="btn-secondary px-5 py-2.5">
             Open the sandbox store
-            <ArrowRight className="h-4 w-4" aria-hidden />
           </a>
-        ) : (
-          <a href="#pay-embed" className="btn-primary px-5 py-2.5" data-pay-cta="embed">
-            Set up KasGate Pay
-            <ArrowRight className="h-4 w-4" aria-hidden />
-          </a>
-        )}
+        ) : null}
         <CheckoutPreviewTrigger className="btn-secondary min-h-[44px] px-5 py-2.5" />
         <Link href="/docs/pay" className="btn-secondary px-5 py-2.5">
           60-second merchant guide
@@ -139,27 +141,9 @@ export default function KasGatePayPage() {
         .
       </p>
 
-      {buyKasEnabled ? (
-      <div className="mt-6 max-w-xl rounded-xl border border-zinc-800 bg-zinc-950/60 p-4" data-testid="buy-kas-with-card">
-        <a
-          href={BUY_KAS_WITH_CARD_PATH}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="btn-secondary inline-flex min-h-[40px] items-center gap-1.5 px-4 text-sm"
-          data-testid="buy-kas-with-card-link"
-        >
-          <CreditCard className="h-4 w-4" aria-hidden />
-          Buy KAS with card
-        </a>
-        <p className="mt-2 text-xs leading-relaxed text-zinc-400" data-testid="buy-kas-with-card-note">
-          {BUY_KAS_WITH_CARD_NOTE}
-        </p>
-      </div>
-      ) : null}
+      <PaySuiteHighlights className="mt-8 rounded-xl border border-zinc-800 bg-zinc-950/40 p-4 sm:p-5" merchantHref={merchantHref} />
 
-      <PaySuiteHighlights className="mt-8 rounded-xl border border-zinc-800 bg-zinc-950/40 p-4 sm:p-5" />
-
-      <PaySurfaces className="mt-6" />
+      <PaySurfaces className="mt-6" merchantHref={merchantHref} />
 
       <ul className="mt-10 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {POINTS.map(({ icon: Icon, title, body }) => (
@@ -183,6 +167,24 @@ export default function KasGatePayPage() {
       <div className="mt-10">
         <PayFeePreviewDemo />
       </div>
+
+      {buyKasEnabled ? (
+      <div className="mt-12 max-w-xl rounded-xl border border-zinc-800 bg-zinc-950/60 p-4" data-testid="buy-kas-with-card">
+        <a
+          href={BUY_KAS_WITH_CARD_PATH}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="btn-secondary inline-flex min-h-[40px] items-center gap-1.5 px-4 text-sm"
+          data-testid="buy-kas-with-card-link"
+        >
+          <CreditCard className="h-4 w-4" aria-hidden />
+          Buy KAS with card
+        </a>
+        <p className="mt-2 text-xs leading-relaxed text-zinc-400" data-testid="buy-kas-with-card-note">
+          {BUY_KAS_WITH_CARD_NOTE}
+        </p>
+      </div>
+      ) : null}
 
       {IS_TESTNET ? (
         <div className="mt-12">

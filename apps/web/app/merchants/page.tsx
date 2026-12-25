@@ -2,6 +2,8 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { MerchantsShowcaseExplorer } from "@/components/merchants-showcase-explorer";
 import { gatewayRequest } from "@/lib/server/gateway";
+import { readSessionToken } from "@/lib/server/session";
+import { merchantCtaHref } from "@/lib/store-onboarding";
 import { EMPTY_PUBLIC_MERCHANTS, SHOWCASE_DASHBOARD_PATH, normalizePublicMerchants } from "@/lib/merchants-showcase";
 import { pageMetadata } from "@/lib/seo";
 
@@ -17,6 +19,7 @@ export default async function MerchantsPage() {
   const result = await gatewayRequest<unknown>("/v1/merchants", { query: { limit: 100, offset: 0 } });
   // If the gateway does not have the showcase endpoint yet, show the Founding Merchants section instead of an error.
   const initial = result.ok ? normalizePublicMerchants(result.data) : EMPTY_PUBLIC_MERCHANTS;
+  const listStoreHref = merchantCtaHref((await readSessionToken()) !== null, SHOWCASE_DASHBOARD_PATH);
 
   return (
     <div className="mx-auto min-w-0 max-w-6xl px-4 py-10" data-merchants-page="">
@@ -34,12 +37,12 @@ export default async function MerchantsPage() {
             .
           </p>
         </div>
-        <Link href={SHOWCASE_DASHBOARD_PATH} className="btn-secondary min-h-[44px] whitespace-nowrap" data-merchants-list-store="">
+        <Link href={listStoreHref} className="btn-secondary min-h-[44px] whitespace-nowrap" data-merchants-list-store="">
           List your store
         </Link>
       </div>
 
-      <MerchantsShowcaseExplorer initial={initial} />
+      <MerchantsShowcaseExplorer initial={initial} listStoreHref={listStoreHref} />
     </div>
   );
 }

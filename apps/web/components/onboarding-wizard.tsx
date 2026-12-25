@@ -55,8 +55,8 @@ function stepsForPath(path: OnboardingPath): readonly { n: Step; title: string }
   ];
 }
 
-export function OnboardingWizard({ initialMerchant }: { initialMerchant: MerchantRead | null }) {
-  const [path, setPath] = useState<OnboardingPath>("store");
+export function OnboardingWizard({ initialMerchant, initialPath = "store" }: { initialMerchant: MerchantRead | null; initialPath?: OnboardingPath }) {
+  const [path, setPath] = useState<OnboardingPath>(initialPath);
   const [step, setStep] = useState<Step>(initialMerchant ? 2 : 1);
   const [merchant, setMerchant] = useState<MerchantRead | null>(initialMerchant);
   const [endpoint, setEndpoint] = useState<EndpointRead | null>(null);

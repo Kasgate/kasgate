@@ -87,7 +87,7 @@ export function DirectoryExplorer({ entries }: { entries: DirectoryEntry[] }) {
 
   return (
     <div>
-      <div className="mb-5 flex flex-col gap-3 sm:flex-row">
+      <div className="mb-3 flex flex-col gap-3 sm:mb-5 sm:flex-row">
         <div className="relative flex-1">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-500" aria-hidden />
           <input className="input min-h-[44px] pl-9" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search APIs, merchants, categories..." aria-label="Search the directory" />
@@ -114,7 +114,7 @@ export function DirectoryExplorer({ entries }: { entries: DirectoryEntry[] }) {
         ) : null}
       </div>
       {categories.length > 0 ? (
-        <div className="mb-5 flex flex-wrap gap-2" role="group" aria-label="Filter by category" data-directory-category-pills="">
+        <div className="mb-3 flex flex-wrap gap-1.5 sm:mb-5 sm:gap-2" role="group" aria-label="Filter by category" data-directory-category-pills="">
           {[{ slug: "all", label: "All" }, ...categories].map((c) => {
             const active = category === c.slug;
             return (
@@ -132,7 +132,7 @@ export function DirectoryExplorer({ entries }: { entries: DirectoryEntry[] }) {
           })}
         </div>
       ) : null}
-      <p className="mb-3 font-mono text-xs text-zinc-500">
+      <p className="mb-2 font-mono text-xs text-zinc-500 sm:mb-3">
         {filtered.length} of {entries.length} endpoints
       </p>
       {filtered.length === 0 ? (
@@ -162,7 +162,7 @@ export function DirectoryExplorer({ entries }: { entries: DirectoryEntry[] }) {
                         </span>
                       ) : null}
                     </div>
-                    <div className="font-mono text-[11px] text-zinc-600">{price.secondary}</div>
+                    <div className="font-mono text-[10px] text-zinc-600/80" data-directory-sompi="">{price.secondary}</div>
                   </div>
                 </div>
                 {e.description ? <p className="mt-2 line-clamp-3 text-sm text-zinc-400">{e.description}</p> : null}

@@ -18,7 +18,8 @@ test("Pillar 1: homepage has Choose your path split, collapsible Technical & pri
   assert.ok(home.includes("Choose your path"), "homepage renders Choose your path heading");
   assert.ok(home.includes("Accept payments for my store"), "store path card present");
   assert.ok(home.includes("Monetize an API or autonomous agent"), "API/agent path card present");
-  assert.ok(home.includes('href="/dashboard#dash-pay"'), "store path links to /dashboard#dash-pay");
+  assert.ok(home.includes('merchantCtaHref((await readSessionToken()) !== null, "/dashboard#dash-pay")'), "store dashboard link keeps /dashboard#dash-pay for signed in merchants");
+  assert.ok(home.includes("href={merchantHref}"), "store dashboard link uses the session aware destination");
   assert.ok(home.includes('href="/docs/gatekeeper"'), "API path links to /docs/gatekeeper");
   assert.ok(home.includes("data-technical-details"), "collapsible Technical & pricing details block present");
   assert.ok(home.includes("<details"), "uses native collapsible details element");

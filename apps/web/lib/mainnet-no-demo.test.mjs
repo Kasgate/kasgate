@@ -56,7 +56,8 @@ test("home, /pay and refund payout UI keep demos on testnet-10 and drop them on 
   assert.match(pay, /\{IS_TESTNET \? \(\s*<a href="#pay-store"[\s\S]*?Open the sandbox store/);
   assert.match(pay, /\{IS_TESTNET \? \(\s*<div className="mt-12">\s*<KasGatePaySandbox \/>/);
   assert.ok(pay.includes("<MainnetIntegration />"));
-  assert.ok(pay.includes('data-pay-cta="embed"'));
+  assert.ok(pay.includes('data-pay-cta="setup"'));
+  assert.ok(pay.includes('<Link href={STORE_ONBOARDING_PATH} className="btn-primary px-5 py-2.5" data-pay-cta="setup">'));
   const ops = src("components/pay-ops-panel.tsx");
   assert.ok(ops.includes("const sandboxAllowedForPayout = IS_TESTNET && (order.demo === true || payoutAsset !== \"KAS\");"));
 });

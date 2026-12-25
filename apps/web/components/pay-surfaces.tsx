@@ -1,6 +1,7 @@
 import { ArrowRight, ExternalLink, Link2, Store } from "lucide-react";
 import Link from "next/link";
 import type { ReactNode } from "react";
+import { STORE_ONBOARDING_PATH } from "@/lib/store-onboarding";
 
 export const WOOCOMMERCE_PLUGIN_URL = "https://github.com/Kasgate/kasgate/tree/main/plugins/woocommerce-kasgate-pay";
 export const SHOPIFY_PLUGIN_URL = "https://github.com/Kasgate/kasgate/tree/main/plugins/shopify-kasgate-pay";
@@ -59,7 +60,7 @@ const SURFACES: readonly Surface[] = [
     icon: <Link2 className={iconBox} aria-hidden />,
     title: "Pay Links",
     body: "Shareable hosted checkout links for invoices, chats, and social posts. Send a link, the buyer pays in KAS or stablecoins, and KasGate confirms the payment on-chain automatically.",
-    href: "/dashboard#dash-pay",
+    href: STORE_ONBOARDING_PATH,
     cta: "Create a Pay Link",
     external: false,
   },
@@ -93,7 +94,7 @@ const SURFACES: readonly Surface[] = [
 ];
 
 /** Four ways for merchants to accept KasGate Pay: Pay Links, In-Person POS, WooCommerce and Shopify. */
-export function PaySurfaces({ className = "mt-10" }: { className?: string }) {
+export function PaySurfaces({ className = "mt-10", merchantHref = STORE_ONBOARDING_PATH }: { className?: string; merchantHref?: string }) {
   return (
     <section aria-labelledby="pay-surfaces-heading" className={"min-w-0 " + className} data-pay-surfaces="">
       <h2 id="pay-surfaces-heading" className="text-lg font-semibold text-zinc-50">
@@ -103,7 +104,8 @@ export function PaySurfaces({ className = "mt-10" }: { className?: string }) {
         Sell online with shareable Pay Links, take payments in person with the POS register, or add KasGate Pay to your WooCommerce or Shopify store.
       </p>
       <div className="mt-4 grid min-w-0 gap-4 md:grid-cols-2">
-        {SURFACES.map(({ id, icon, title, body, href, cta, external }) => {
+        {SURFACES.map(({ id, icon, title, body, href: surfaceHref, cta, external }) => {
+          const href = id === "pay-links" ? merchantHref : surfaceHref;
           const ctaClass = "btn-secondary mt-5 inline-flex min-h-[44px] items-center justify-center gap-1.5 px-5 py-2.5 sm:self-start";
           return (
             <article key={id} className="card flex min-w-0 flex-col p-5 sm:p-6" data-pay-surface={id}>
@@ -143,19 +145,20 @@ const HIGHLIGHTS: readonly Highlight[] = [
   { id: "settlement", label: "Direct KAS and USDC/USDT multi-chain settlement", href: "/pay#pay-stablecoin" },
   { id: "buy-kas", label: "Buy KAS by card" },
   { id: "cash-out", label: "Cash out KAS" },
-  { id: "dashboard", label: "Merchant Dashboard", href: "/dashboard#dash-pay" },
+  { id: "dashboard", label: "Merchant Dashboard", href: STORE_ONBOARDING_PATH },
   { id: "receipts", label: "BIP-340 signed receipts", href: "/docs/pay" },
 ];
 
 /** Compact KasGate Pay suite strip: every way to accept and settle payments, as small chips. */
-export function PaySuiteHighlights({ className = "", heading = "Everything in KasGate Pay" }: { className?: string; heading?: string }) {
+export function PaySuiteHighlights({ className = "", heading = "Everything in KasGate Pay", merchantHref = STORE_ONBOARDING_PATH }: { className?: string; heading?: string; merchantHref?: string }) {
   const chip = "inline-flex min-h-[32px] max-w-full items-center gap-1.5 rounded-full border border-zinc-800 bg-zinc-950/60 px-3 py-1 text-xs font-medium text-zinc-300";
   const linkChip = chip + " transition hover:border-kas-700 hover:text-kas-200";
   return (
     <div className={"min-w-0 " + className} data-pay-suite="">
       <p className="text-xs font-semibold uppercase tracking-wide text-kas-300">{heading}</p>
       <ul className="mt-3 flex min-w-0 flex-wrap gap-2">
-        {HIGHLIGHTS.map(({ id, label, href, external, logo }) => {
+        {HIGHLIGHTS.map(({ id, label, href: highlightHref, external, logo }) => {
+          const href = id === "dashboard" || id === "pay-links" ? merchantHref : highlightHref;
           const inner = (
             <>
               {logo}

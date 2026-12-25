@@ -1,4 +1,6 @@
 import { IS_TESTNET } from "@/lib/config";
+import { readSessionToken } from "@/lib/server/session";
+import { merchantCtaHref } from "@/lib/store-onboarding";
 import type { Metadata } from "next";
 import { networkSample } from "@/lib/network-copy";
 import Link from "next/link";
@@ -252,7 +254,8 @@ const RECONCILIATION_HELP: Record<(typeof RECONCILIATION_STATUSES)[number], stri
   reconciled: "Payment, payout and receipt are matched to the order. Direct KAS orders reconcile once KAS is confirmed.",
 };
 
-export default function KasGatePayDocsPage() {
+export default async function KasGatePayDocsPage() {
+  const merchantHref = merchantCtaHref((await readSessionToken()) !== null, "/dashboard#dash-pay");
   return (
     <div className="mx-auto max-w-3xl px-4 py-12">
       <p className="text-sm text-zinc-500">
@@ -289,7 +292,7 @@ export default function KasGatePayDocsPage() {
         )}
       </p>
 
-      <PaySurfaces />
+      <PaySurfaces merchantHref={merchantHref} />
 
       <section aria-labelledby="pay-suite-heading" className="mt-10 min-w-0" data-docs-pay-suite="">
         <h2 id="pay-suite-heading" className="text-xl font-semibold text-zinc-50">
@@ -300,7 +303,7 @@ export default function KasGatePayDocsPage() {
         </p>
         <ul className="mt-4 grid min-w-0 gap-3 sm:grid-cols-2">
           {[
-            { href: "/dashboard#dash-pay", title: "Pay Links", body: "Shareable hosted checkout links for invoices, chats, and social posts, created in the merchant dashboard." },
+            { href: merchantHref, title: "Pay Links", body: "Shareable hosted checkout links for invoices, chats, and social posts, created in the merchant dashboard." },
             { href: "/pos", title: "In-Person POS", body: "Register and counter checkout for physical stores, with staff PINs and QR charges." },
             { href: "/docs/woocommerce", title: "WooCommerce", body: "Accept KasGate Pay in your WooCommerce store with the KasGate Pay plugin." },
             { href: "/docs/shopify", title: "Shopify", body: "Accept KasGate Pay at Shopify checkout as an offsite payment method." },

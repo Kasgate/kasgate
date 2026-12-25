@@ -479,7 +479,8 @@ test("/pay and /docs/pay showcase Pay Links, In-Person POS, WooCommerce and Shop
     const src = await readFile(new URL(page, import.meta.url), "utf8");
     assert.match(src, /<PaySurfaces[ />]/, page + " renders the merchant surfaces showcase");
   }
-  assert.match(surfaces, /href: "\/dashboard#dash-pay",\s*cta: "Create a Pay Link"/);
+  assert.match(surfaces, /href: STORE_ONBOARDING_PATH,\s*cta: "Create a Pay Link"/);
+  assert.match(surfaces, /const href = id === "pay-links" \? merchantHref : surfaceHref;/);
   assert.match(surfaces, /href: "\/pos",\s*cta: "Open In-Person POS"/);
   assert.ok(!surfaces.includes('"/pay/pos"'), "POS links to /pos, not /pay/pos");
   assert.match(surfaces, /id: "woocommerce",[\s\S]*?href: "\/docs\/woocommerce",\s*cta: "WooCommerce install guide",\s*external: false,/);

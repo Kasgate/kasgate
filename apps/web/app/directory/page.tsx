@@ -18,11 +18,11 @@ export default async function DirectoryPage() {
   const result = await gatewayRequest<DirectoryManifest>("/v1/directory", { revalidate: 30 });
 
   return (
-    <div className="mx-auto max-w-6xl px-4 py-10">
-      <div className="mb-8 flex flex-wrap items-end justify-between gap-3">
+    <div className="mx-auto max-w-6xl px-4 py-4 sm:py-10">
+      <div className="mb-3 flex flex-col gap-3 sm:mb-8 sm:flex-row sm:flex-wrap sm:items-end sm:justify-between">
         <div>
           <h1 className="text-2xl font-semibold text-zinc-100">Public AI-agent API directory</h1>
-          <p className="mt-1 max-w-2xl text-sm text-zinc-400">
+          <p className="mt-1 hidden max-w-2xl text-sm text-zinc-400 sm:block">
             Every endpoint here answers HTTP 402 with exact payment terms. Agents can pay per call in KAS with no accounts or API keys. A{" "}
             <Link href="/docs/private-402" className="text-kas-400 hover:underline">
               Private 402
@@ -40,7 +40,7 @@ export default async function DirectoryPage() {
         </div>
       </div>
 
-      <TrustGuarantees className="mb-8" />
+      
 
       {result.ok ? (
         <>
@@ -56,6 +56,8 @@ export default async function DirectoryPage() {
           The directory is temporarily unavailable ({result.message}). Please retry in a moment.
         </div>
       )}
+
+      <TrustGuarantees className="mt-8" />
 
       <p className="mt-8 text-sm text-zinc-400" data-directory-mcp-link="">
         Want an AI agent to pay for these APIs?{" "}

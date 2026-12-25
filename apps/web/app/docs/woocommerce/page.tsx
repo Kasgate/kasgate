@@ -14,13 +14,15 @@ export const metadata: Metadata = pageMetadata({
 
 export default function WooCommerceGuidePage() {
   return (
-    <div className="mx-auto max-w-3xl px-4 py-12">
-      <GuideBreadcrumb label="WooCommerce" />
-      <div className="mt-4">
+    <div className="mx-auto max-w-3xl px-4 py-2 sm:py-12">
+      <div className="hidden sm:block">
+        <GuideBreadcrumb label="WooCommerce" />
+      </div>
+      <div className="mt-1 sm:mt-4">
         <GuideBrand logo={<WooCommerceLogo className="h-7 w-auto" />} />
       </div>
-      <h1 className="mt-5 text-3xl font-bold tracking-tight text-zinc-50">Set up KasGate Pay for WooCommerce</h1>
-      <p className="mt-4 text-zinc-400">
+      <h1 className="mt-2 text-2xl font-bold tracking-tight text-zinc-50 sm:mt-5 sm:text-3xl">Set up KasGate Pay for WooCommerce</h1>
+      <p className="mt-2 text-sm text-zinc-400 sm:mt-4 sm:text-base">
         A plain English guide for store owners. Add KasGate Pay to your WooCommerce checkout so shoppers can pay with KAS, and get paid in KAS, USDC, or USDT with direct wallet settlement. No coding is needed.
         {IS_TESTNET ? " This site runs on Kaspa Testnet 10, where test KAS has no value." : ""}
       </p>
@@ -28,7 +30,7 @@ export default function WooCommerceGuidePage() {
       <section
         aria-labelledby="woo-download-heading"
         data-testid="woocommerce-download-hero"
-        className="card mt-6 border-[#72b9a8]/45 bg-[linear-gradient(135deg,rgba(114,185,168,0.10),transparent_60%)] p-5 sm:p-6"
+        className="card mt-3 border-[#72b9a8]/45 bg-[linear-gradient(135deg,rgba(114,185,168,0.10),transparent_60%)] p-4 sm:mt-6 sm:p-6"
       >
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div className="min-w-0">

@@ -5,6 +5,8 @@ import { C, GuideBrand, GuideBreadcrumb, GuideList, GuideSourceLink, GuideStep }
 import { SHOPIFY_PLUGIN_URL, ShopifyLogo } from "@/components/pay-surfaces";
 import { IS_TESTNET } from "@/lib/config";
 import { pageMetadata } from "@/lib/seo";
+import { readSessionToken } from "@/lib/server/session";
+import { merchantCtaHref } from "@/lib/store-onboarding";
 
 export const metadata: Metadata = pageMetadata({
   title: "KasGate Pay for Shopify: setup guide",
@@ -12,7 +14,8 @@ export const metadata: Metadata = pageMetadata({
   path: "/docs/shopify",
 });
 
-export default function ShopifyGuidePage() {
+export default async function ShopifyGuidePage() {
+  const merchantHref = merchantCtaHref((await readSessionToken()) !== null, "/dashboard#dash-pay");
   return (
     <div className="mx-auto max-w-3xl px-4 py-12">
       <GuideBreadcrumb label="Shopify" />
@@ -64,7 +67,7 @@ export default function ShopifyGuidePage() {
         </div>
 
         <div className="mt-5 flex flex-wrap items-center gap-3">
-          <Link href="/dashboard#dash-pay" className="btn-primary min-h-[44px] px-5 py-2.5 text-sm">
+          <Link href={merchantHref} className="btn-primary min-h-[44px] px-5 py-2.5 text-sm" data-shopify-create-pay-link="">
             Create a Pay Link or button
             <ArrowRight className="h-4 w-4" aria-hidden />
           </Link>

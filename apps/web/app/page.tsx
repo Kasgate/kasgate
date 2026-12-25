@@ -17,6 +17,8 @@ import { TryItNow } from "@/components/try-it-now";
 import { ADDRESS_PREFIX, DEMO_ENDPOINT_SLUG, GATEWAY_PUBLIC_URL, IS_TESTNET, KASPA_NETWORK, KASWARE_URL, NETWORK_LABEL, TESTNET_FAUCET_URL } from "@/lib/config";
 import { MAINNET_GATEWAY_URL, TESTNET_GATEWAY_URL, homeMetadata, organizationJsonLd, siteUrl, webSiteJsonLd } from "@/lib/seo";
 import { getLatestSettlementUrl } from "@/lib/server/gateway";
+import { readSessionToken } from "@/lib/server/session";
+import { merchantCtaHref } from "@/lib/store-onboarding";
 import { curlCreateEndpoint, curlRegisterMerchant } from "@/lib/snippets";
 
 export const dynamic = "force-dynamic";
@@ -70,6 +72,7 @@ const FEATURES = [
 
 export default async function LandingPage() {
   const settlementUrl = IS_TESTNET ? await getLatestSettlementUrl() : undefined;
+  const merchantHref = merchantCtaHref((await readSessionToken()) !== null, "/dashboard#dash-pay");
   const publicSiteUrl = siteUrl();
   const publicGatewayUrl = GATEWAY_PUBLIC_URL.startsWith("http://localhost")
     ? IS_TESTNET
@@ -85,26 +88,23 @@ export default async function LandingPage() {
           <NetworkPill />
           <h1 className="mx-auto mt-3 max-w-4xl text-3xl font-bold tracking-tight text-zinc-50 sm:mt-6 sm:text-6xl">
             <span className="hidden sm:block">Non-Custodial Payments &amp; Pay-Per-Call APIs for Kaspa</span>
-            <span className="sm:hidden">Instant Payment Rails on Kaspa</span>
+            <span className="sm:hidden">Non Custodial Payments &amp; Pay Per Call APIs for Kaspa</span>
           </h1>
           <p className="mx-auto mt-3 max-w-2xl text-sm text-zinc-400 sm:mt-6 sm:text-lg" data-hero-subhead="">
             Accept KAS, USDC, and USDT in your store with zero monthly fees, or monetize any API with instant HTTP 402 payments on Kaspa.
           </p>
           <div className="mx-auto mt-5 flex max-w-md flex-col items-stretch justify-center gap-2.5 sm:mt-9 sm:max-w-none sm:flex-row sm:items-center sm:gap-3">
-            {IS_TESTNET ? (
-              <a href="#try-it-now" className="btn-primary min-h-[44px] w-full px-6 py-3 text-base sm:w-auto" data-hero-cta="try">
-                Try it now, no wallet →
-              </a>
-            ) : (
-              <Link href="/pay" className="btn-primary min-h-[44px] w-full px-6 py-3 text-base sm:w-auto" data-hero-cta="pay">
-                Accept KAS &amp; USDC →
-              </Link>
-            )}
+            <Link href="/onboarding?path=store" className="btn-primary min-h-[44px] w-full px-6 py-3 text-base sm:w-auto" data-hero-cta="store">
+              Accept KAS, USDC &amp; USDT
+            </Link>
             <Link href="/onboarding" className="btn-secondary min-h-[44px] w-full px-6 py-3 text-base sm:w-auto" data-hero-cta="monetize">
               Monetize an API
             </Link>
           </div>
-          <div className="mt-4 flex justify-center sm:mt-11" data-hero-powered-by="">
+          <p className="mx-auto mt-3 max-w-md text-xs font-medium text-zinc-300 sm:text-sm" data-hero-reassurance="">
+            Non custodial · No monthly fees · No crypto wallet needed
+          </p>
+          <div className="mt-4 flex justify-center sm:mt-8" data-hero-powered-by="">
             <PoweredByKaspa />
           </div>
         </section>
@@ -134,9 +134,7 @@ export default async function LandingPage() {
               </div>
               <h3 className="mt-3 text-xl font-semibold text-zinc-50">Accept payments for my store</h3>
               <p className="mt-2 flex-1 text-sm leading-relaxed text-zinc-400">
-                {IS_TESTNET
-                  ? "Accept KAS and Testnet 10 kUSDT checkout links, in person POS, Shopify, and WooCommerce with zero middleman custody."
-                  : "Accept KAS checkout links, in person POS, Shopify, and WooCommerce with zero middleman custody."}
+                Accept KAS, USDC, and USDT checkout links, in person POS, Shopify, and WooCommerce with zero middleman custody.
               </p>
               <div className="mt-5 flex flex-wrap items-center gap-2.5">
                 <Link href="/pay" className="btn-primary min-h-[44px] px-4 py-2 text-sm">
@@ -144,7 +142,7 @@ export default async function LandingPage() {
                   <ArrowRight className="h-4 w-4" aria-hidden />
                 </Link>
                 <CheckoutPreviewTrigger />
-                <Link href="/dashboard#dash-pay" className="btn-ghost min-h-[44px] px-3 py-2 text-sm text-kas-300 hover:text-kas-200">
+                <Link href={merchantHref} className="btn-ghost min-h-[44px] px-3 py-2 text-sm text-kas-300 hover:text-kas-200" data-store-dashboard-cta="">
                   Store Dashboard
                 </Link>
               </div>
@@ -229,7 +227,7 @@ export default async function LandingPage() {
               Explore KasGate Pay
             </Link>
           </div>
-          <PaySuiteHighlights className="mt-4" heading="What you get" />
+          <PaySuiteHighlights className="mt-4" heading="What you get" merchantHref={merchantHref} />
         </div>
       </section>
 
