@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>KasGate Sample Feed</title>
+    <link>https://kasgate.app</link>
+    <description>A small sample RSS feed from KasGate for the directory playground.</description>
+    <item>
+      <title>Welcome to the KasGate directory</title>
+      <link>https://kasgate.app/directory</link>
+      <description>Browse paid APIs that settle in KAS on Kaspa and try selected endpoints for free.</description>
+    </item>
+    <item>
+      <title>Run a free trial from the directory</title>
+      <link>https://kasgate.app/directory</link>
+      <description>Pick an endpoint with a free trial and see a live JSON response with its latency.</description>
+    </item>
+  </channel>
+</rss>

@@ -1,0 +1,55 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> /Contents 4 0 R >>
+endobj
+4 0 obj
+<< /Length 792 >>
+stream
+0.5 w 72 620 m 520 620 l S
+0.5 w 72 600 m 520 600 l S
+0.5 w 72 542 m 520 542 l S
+BT /F2 20 Tf 72 720 Td (KasGate Sample Document) Tj ET
+BT /F1 12 Tf 72 684 Td (This is a small sample PDF published by KasGate for the directory playground.) Tj ET
+BT /F1 12 Tf 72 666 Td (Visitors can run a free trial and see the extracted text as Markdown.) Tj ET
+BT /F1 12 Tf 72 648 Td (KasGate turns any API into a paid endpoint settled in KAS on Kaspa.) Tj ET
+BT /F2 12 Tf 72 606 Td (Item) Tj ET
+BT /F2 12 Tf 300 606 Td (Detail) Tj ET
+BT /F1 12 Tf 72 588 Td (Product) Tj ET
+BT /F1 12 Tf 300 588 Td (KasGate API gateway) Tj ET
+BT /F1 12 Tf 72 570 Td (Payments) Tj ET
+BT /F1 12 Tf 300 570 Td (KAS on Kaspa) Tj ET
+BT /F1 12 Tf 72 552 Td (Sample) Tj ET
+BT /F1 12 Tf 300 552 Td (Directory playground trial) Tj ET
+endstream
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+6 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>
+endobj
+7 0 obj
+<< /Title (KasGate Sample Document) /Producer (KasGate) >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000121 00000 n 
+0000000257 00000 n 
+0000001100 00000 n 
+0000001197 00000 n 
+0000001299 00000 n 
+trailer
+<< /Size 8 /Root 1 0 R /Info 7 0 R >>
+startxref
+1373
+%%EOF
