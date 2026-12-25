@@ -40,7 +40,7 @@ GATEWAY_DIR = Path(__file__).resolve().parent.parent
 REPO_DIR = GATEWAY_DIR.parent.parent
 CANONICAL = REPO_DIR / "docs" / "openapi" / "kasgate-402.v1.yaml"
 STATIC_COPY = GATEWAY_DIR / "app" / "static" / "kasgate-402.v1.yaml"
-SERVER_URL = "https://gw-kasgate.dagvault.io"
+SERVER_URL = "https://gw-testnet.kasgate.app"
 HTTP_METHODS = ("get", "put", "post", "delete", "options", "head", "patch", "trace")
 COMPONENT_SECTIONS = ("schemas", "responses", "parameters", "headers", "securitySchemes", "requestBodies")
 # Operations the spec documents from the live OpenAPI output; each prefix must be covered in both directions.

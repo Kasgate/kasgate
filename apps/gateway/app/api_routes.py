@@ -29,8 +29,9 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.catalog_schemas import listing_example_url, listing_input_schema
 from app.channel_gateway import listing_channel_price_sompi
-from app.config import PLATFORM_FEE_BPS, SOMPI_PER_KAS, X402_SCHEME, get_settings
+from app.config import PLATFORM_FEE_BPS, SOMPI_PER_KAS, X402_SCHEME, Settings, get_settings
 from app.deps import RateProvider, get_db_session, get_http_client, get_oracle, get_redis, get_sessionmaker
 from app.fees import (
     FEE_MIN_SOMPI,
@@ -1499,6 +1500,8 @@ async def _build_directory(session: AsyncSession, redis: Redis) -> DirectoryMani
                 price_usd=None if endpoint.price_usd_micros is None else usd_micros_to_usd(endpoint.price_usd_micros),
                 allowed_methods=list(endpoint.allowed_methods),
                 proxy_url=f"{settings.public_base_url}{PROXY_PATH_PREFIX}/{endpoint.slug}",
+                input_schema=_listing_inputs(endpoint, settings)[0],
+                example_url=_listing_inputs(endpoint, settings)[1],
                 prepaid_only=endpoint.prepaid_only,
                 free_trial_calls=endpoint.free_trial_calls,
                 reputation=_reputation(by_slug.get(endpoint.slug), moment),
@@ -1757,6 +1760,20 @@ def _endpoint_input_schema(endpoint: Endpoint) -> dict[str, object] | None:
     return value if isinstance(value, dict) else None
 
 
+def _endpoint_example_url(endpoint: Endpoint) -> str | None:
+    # The endpoints table has no example_url column; getattr keeps this additive if one is added later.
+    value = getattr(endpoint, "example_url", None)
+    return value if isinstance(value, str) else None
+
+
+def _listing_inputs(endpoint: Endpoint, settings: Settings) -> tuple[dict[str, object], str]:
+    """Non null (input_schema, example_url) for one public listing."""
+    return (
+        listing_input_schema(endpoint.slug, _endpoint_input_schema(endpoint)),
+        listing_example_url(endpoint.slug, settings, _endpoint_example_url(endpoint)),
+    )
+
+
 def _catalog_item(
     endpoint: Endpoint,
     *,
@@ -1791,7 +1808,8 @@ def _catalog_item(
             + ([TRIAL_SCHEME] if endpoint.free_trial_calls > 0 else [])
         ),
         paid_url=paid_url,
-        input_schema=_endpoint_input_schema(endpoint),
+        input_schema=listing_input_schema(endpoint.slug, _endpoint_input_schema(endpoint)),
+        example_url=listing_example_url(endpoint.slug, get_settings(), _endpoint_example_url(endpoint)),
         prepaid_only=endpoint.prepaid_only,
         free_trial_calls=endpoint.free_trial_calls,
         reputation=reputation,

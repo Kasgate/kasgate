@@ -29,6 +29,7 @@ from fastapi.responses import JSONResponse, Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.catalog_schemas import listing_example_url, listing_input_schema, openapi_query_parameters
 from app.config import Settings, get_settings
 from app.deps import get_sessionmaker
 from app.models import Endpoint, Merchant, PriceCurrency
@@ -319,8 +320,11 @@ def paid_operation(
     if description:
         operation["description"] = description
     params = _path_parameters(path)
-    if params:
-        operation["parameters"] = params
+    query = openapi_query_parameters(endpoint.slug, get_settings()) if method in {"get", "head"} else []
+    if params or query:
+        operation["parameters"] = [*params, *query]
+    operation["x-kasgate-input-schema"] = listing_input_schema(endpoint.slug)
+    operation["x-kasgate-example-url"] = listing_example_url(endpoint.slug, get_settings())
     if method in METHODS_WITH_BODY:
         operation["requestBody"] = {
             "required": False,

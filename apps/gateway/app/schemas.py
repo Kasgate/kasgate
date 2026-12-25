@@ -1935,6 +1935,10 @@ class DirectoryEntry(BaseModel):
     price_usd: str | None
     allowed_methods: list[str]
     proxy_url: str
+    input_schema: dict[str, object] | None = None
+    """JSON Schema of the listing's query parameters; never null in responses (built in schema or fallback)."""
+    example_url: str | None = None
+    """Working sample call URL on this deployment's network; never null in responses."""
     prepaid_only: bool = False
     """CONTRACT v2.11: payable only from a prepaid balance (kasgate-prepaid-v1); the price may be below the
     0.6 KAS on-chain minimum and the 402 carries no kaspa-exact-v1 terms."""
@@ -2064,8 +2068,10 @@ class HealthStatus(BaseModel):
 class CatalogEndpoint(StrictModel):
     """Public, machine-readable listing of one merchant-listed endpoint.
 
-    `input_schema` is reserved for a future merchant-supplied JSON Schema. The endpoint row has no such
-    column today, so this field is always null. It is never populated from upstream headers or other secrets.
+    `input_schema` is the JSON Schema of the listing's query parameters: the merchant supplied schema when one is
+    stored, otherwise the built in schema for a KasGate feed, otherwise a permissive fallback object schema. It is
+    never null and never populated from upstream headers or other secrets. `example_url` is a working sample call
+    URL on this deployment's network.
 
     The catalog does not live-convert USD prices. `price_sompi` / `price_kas` are set for KAS endpoints
     and null for USD endpoints; `price_usd_micros` / `price_usd` are the inverse. Buyers get the payable
@@ -2092,6 +2098,7 @@ class CatalogEndpoint(StrictModel):
     schemes: list[str]
     paid_url: str
     input_schema: dict[str, object] | None = None
+    example_url: str | None = None
     prepaid_only: bool = False
     free_trial_calls: int = 0
     reputation: Reputation

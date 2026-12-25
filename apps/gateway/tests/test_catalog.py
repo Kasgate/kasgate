@@ -37,7 +37,7 @@ def _assert_public_item(item: CatalogEndpoint | dict[str, Any], slug: str) -> Ca
     assert parsed.schemes == ["kaspa-exact-v1", "kasgate-prepaid-v1"]  # CONTRACT v2.11: prepaid debits too
     assert parsed.prepaid_only is False
     assert parsed.paid_url == f"http://gateway.test/p/{slug}"
-    assert parsed.input_schema is None
+    assert isinstance(parsed.input_schema, dict) and parsed.input_schema.get("type") == "object"
     assert parsed.methods
     return parsed
 
