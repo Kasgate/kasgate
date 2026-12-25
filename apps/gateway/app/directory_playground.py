@@ -27,7 +27,7 @@ import uuid
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass
 from typing import Annotated, Any, Final
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 import httpx
 from fastapi import APIRouter, Depends, Request
@@ -76,32 +76,78 @@ RL_PLAYGROUND_IP_PREFIX: Final = "playground_trial_ip"
 RL_PLAYGROUND_IP_SLUG_PREFIX: Final = "playground_trial_ip_slug"
 
 # Demo query parameters for built-in feeds that need an argument, used only when the caller sends no query at all.
-# Only applied when the endpoint's stored upstream is the gateway's own /internal/feeds/<slug> (a merchant endpoint
-# that happens to use the same slug never gets demo parameters).
+# Applied when the endpoint's stored upstream is the gateway's own /internal/feeds/<slug>, or when its path is exactly
+# /internal/feeds/<slug> on another origin (a merchant endpoint that happens to use the same slug with a different
+# upstream path never gets demo parameters).
 _KASPA_DEMO_ADDRESS_TESTNET: Final = "kaspatest:qzxwgn9qu5mxn379rkp54zs729hrsr5v6045eu8hpze0x8r8caq57w49l62en"
-_KASPA_DEMO_ADDRESS_MAINNET: Final = "kaspa:qz0s7v8x9y2m3n4p5q6r7s8t9u0v1w2x3y4z5a6b7c8d9e0f1g2h3j4k5l"
-_DEMO_TX_ID: Final = "1b5f2c0f1d2e7585cb50569124c33657c34784b396bdce555453b1e6b004d3ff"
+_KASPA_DEMO_ADDRESS_MAINNET: Final = "kaspa:pzef8e0msgwqg9ez225j3mrk33zwvmqs2gndugwhqwmk9p465je8ggjzpj9u5"
+# Real confirmed transactions: a Mainnet payment and a Testnet 10 kUSDT (KCC-20) transfer.
+_DEMO_TX_ID_MAINNET: Final = "1bdc4a9324110c99b88fc9e94cebbb0a994494c1b8d9bfb8928264b824af54b8"
+_DEMO_TX_ID_TESTNET: Final = "8fef557fe91e58dc50046b195f599526d1073a16b341edb216494f4f8515e6e8"
+# Self hosted sample files served by the KasGate web app (apps/web/public).
+_SAMPLE_SITE_MAINNET: Final = "https://kasgate.app"
+_SAMPLE_SITE_TESTNET: Final = "https://testnet.kasgate.app"
+
+
+_DEMO_SLUGS: Final = frozenset(
+    {
+        "weather",
+        "dns-whois",
+        "domain-security",
+        "url-to-markdown",
+        "url-screenshot",
+        "pdf-to-markdown",
+        "rss-to-json",
+        "web-metadata",
+        "kaspa-address",
+        "kaspa-utxos",
+        "kaspa-tx",
+        "kaspa-tx-decode",
+        "kcc20-decode",
+    }
+)
 
 
 def demo_query_for(slug: str, settings: Settings) -> dict[str, str]:
     testnet = settings.kaspa_network != "kaspa:mainnet"
     address = _KASPA_DEMO_ADDRESS_TESTNET if testnet else _KASPA_DEMO_ADDRESS_MAINNET
+    tx_id = _DEMO_TX_ID_TESTNET if testnet else _DEMO_TX_ID_MAINNET
+    site = _SAMPLE_SITE_TESTNET if testnet else _SAMPLE_SITE_MAINNET
+    domain = site.removeprefix("https://")
     defaults: dict[str, dict[str, str]] = {
         "weather": {"city": "Hanoi"},
-        "dns-whois": {"domain": "example.com"},
-        "domain-security": {"domain": "kasgate.app"},
-        "url-to-markdown": {"url": "https://example.com"},
-        "url-screenshot": {"url": "https://example.com"},
-        "pdf-to-markdown": {"url": "https://example.com/sample.pdf"},
-        "rss-to-json": {"url": "https://example.com/feed.xml"},
-        "web-metadata": {"url": "https://example.com"},
+        "dns-whois": {"domain": domain},
+        "domain-security": {"domain": domain},
+        "url-to-markdown": {"url": site},
+        "url-screenshot": {"url": site},
+        "pdf-to-markdown": {"url": f"{site}/sample.pdf"},
+        "rss-to-json": {"url": f"{site}/feed.xml"},
+        "web-metadata": {"url": site},
         "kaspa-address": {"address": address},
         "kaspa-utxos": {"address": address, "limit": "100"},
-        "kaspa-tx": {"txid": _DEMO_TX_ID},
-        "kaspa-tx-decode": {"tx_id": _DEMO_TX_ID},
-        "kcc20-decode": {"tx_id": _DEMO_TX_ID},
+        "kaspa-tx": {"txid": tx_id},
+        "kaspa-tx-decode": {"tx_id": tx_id},
+        "kcc20-decode": {"tx_id": tx_id},
     }
     return dict(defaults.get(slug, {}))
+
+
+# GateKeeper answers 404 on its base path; its read only network status lives under this subpath.
+_GATEKEEPER_SLUG: Final = "gatekeeper"
+_GATEKEEPER_DEMO_PATH: Final = "l1/network"
+
+
+def demo_path_for(slug: str, upstream_url: str) -> str:
+    """Subpath appended for a built-in listing whose base path has no GET answer. Empty for everything else."""
+    if slug != _GATEKEEPER_SLUG:
+        return ""
+    try:
+        path = httpx.URL(upstream_url).path
+    except httpx.InvalidURL:
+        return ""
+    if "/l1/" in path or path.rstrip("/").endswith("/health"):
+        return ""
+    return _GATEKEEPER_DEMO_PATH
 
 
 def _json(status_code: int, content: Any, headers: Mapping[str, str] | None = None) -> JSONResponse:
@@ -263,6 +309,26 @@ class _Target:
     upstream_headers_encrypted: bytes | None
 
 
+def _is_builtin_feed_path(upstream_url: str, slug: str) -> bool:
+    """True when the stored upstream path is exactly /internal/feeds/<slug>, whatever origin it was registered with.
+
+    Demo defaults are keyed by slug and harmless, so a built-in feed registered on an origin other than
+    PUBLIC_BASE_URL (for example an older registration) still gets its demo query.
+    """
+    if slug not in _DEMO_SLUGS:
+        return False
+    try:
+        path = urlsplit(upstream_url).path
+    except ValueError:
+        return False
+    return path.rstrip("/") == f"/internal/feeds/{slug}"
+
+
+def _is_builtin_gatekeeper(endpoint: Endpoint) -> bool:
+    """Only the platform operated GateKeeper listing gets the demo subpath."""
+    return endpoint.slug == _GATEKEEPER_SLUG and is_upstream_admin(endpoint.merchant_id, get_settings())
+
+
 def _is_own_feed(upstream_url: str, settings: Settings) -> bool:
     try:
         built = build_upstream_url(upstream_url, "", "")
@@ -276,11 +342,13 @@ def _is_own_feed(upstream_url: str, settings: Settings) -> bool:
         return False
 
 
-async def _fetch(client: httpx.AsyncClient, endpoint: _Target, query: Mapping[str, str]) -> _Fetched:
+async def _fetch(
+    client: httpx.AsyncClient, endpoint: _Target, query: Mapping[str, str], path_suffix: str = ""
+) -> _Fetched:
     settings = get_settings()
     encoded = urlencode(list(query.items()))
     try:
-        url = build_upstream_url(endpoint.upstream_url, "", encoded)
+        url = build_upstream_url(endpoint.upstream_url, path_suffix, encoded)
     except (RequestRejectedError, httpx.InvalidURL) as exc:
         raise _UpstreamFailure("bad upstream url") from exc
     try:
@@ -428,8 +496,12 @@ async def playground_trial(
         return broken
 
     settings = get_settings()
-    if not query and _is_own_feed(endpoint.upstream_url, settings):
-        query = demo_query_for(slug, settings)
+    path_suffix = ""
+    if not query:
+        if _is_own_feed(endpoint.upstream_url, settings) or _is_builtin_feed_path(endpoint.upstream_url, slug):
+            query = demo_query_for(slug, settings)
+        elif _is_builtin_gatekeeper(endpoint):
+            path_suffix = demo_path_for(slug, endpoint.upstream_url)
 
     # Copy what the outbound call needs, then release the DB connection (rollback expires ORM rows).
     target = _Target(
@@ -446,7 +518,7 @@ async def playground_trial(
         return max(0, int((time.monotonic() - started) * 1000))
 
     try:
-        fetched = await _fetch(client, target, query)
+        fetched = await _fetch(client, target, query, path_suffix)
     except _UpstreamTimeout:
         return _json(
             504,

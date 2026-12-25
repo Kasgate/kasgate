@@ -1,15 +1,21 @@
 """Public directory "Run Free Trial" playground: POST /v1/directory/{slug}/playground-trial."""
 
 import json
+import re
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
+from fastapi.routing import APIRoute
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app import directory_playground
 from app.config import get_settings
+from app.kaspa_types import validate_kaspa_address
+from app.main import app as gateway_app
 from app.models import Endpoint
 from tests.conftest import Upstream, seed_endpoint
 
@@ -448,3 +454,128 @@ async def test_identity_content_encoding_is_accepted(
     assert response.status_code == 200
     assert response.json()["body"] == {"ok": True}
     assert upstream.requests[-1].headers["accept-encoding"] == "identity"
+
+
+# ---------------------------------------------------------------- network aware sample defaults
+
+WEB_PUBLIC = Path(__file__).resolve().parents[2] / "web" / "public"
+HEX64 = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _settings_for(network: str) -> Any:
+    return get_settings().model_copy(update={"kaspa_network": network})
+
+
+def _feed_query_params() -> dict[str, set[str]]:
+    found: dict[str, set[str]] = {}
+    candidates: list[Any] = []
+    for route in gateway_app.routes:
+        original = getattr(route, "original_router", None)
+        candidates.extend(original.routes if original is not None else [route])
+    for route in candidates:
+        if isinstance(route, APIRoute) and route.path.startswith("/internal/feeds/"):
+            slug = route.path.removeprefix("/internal/feeds/")
+            names = {field.alias for field in route.dependant.query_params}
+            found[slug] = names
+    return found
+
+
+def test_defaults_are_network_aware() -> None:
+    main = _settings_for("kaspa:mainnet")
+    tn = _settings_for("kaspa:testnet-10")
+    demo = directory_playground.demo_query_for
+    assert demo("pdf-to-markdown", main) == {"url": "https://kasgate.app/sample.pdf"}
+    assert demo("pdf-to-markdown", tn) == {"url": "https://testnet.kasgate.app/sample.pdf"}
+    assert demo("rss-to-json", main) == {"url": "https://kasgate.app/feed.xml"}
+    assert demo("rss-to-json", tn) == {"url": "https://testnet.kasgate.app/feed.xml"}
+    main_address = "kaspa:pzef8e0msgwqg9ez225j3mrk33zwvmqs2gndugwhqwmk9p465je8ggjzpj9u5"
+    tn_address = "kaspatest:qzxwgn9qu5mxn379rkp54zs729hrsr5v6045eu8hpze0x8r8caq57w49l62en"
+    assert demo("kaspa-address", main) == {"address": main_address}
+    assert demo("kaspa-utxos", main)["address"] == main_address
+    assert demo("kaspa-address", tn) == {"address": tn_address}
+    assert demo("kaspa-utxos", tn)["address"] == tn_address
+    main_tx = "1bdc4a9324110c99b88fc9e94cebbb0a994494c1b8d9bfb8928264b824af54b8"
+    tn_tx = "8fef557fe91e58dc50046b195f599526d1073a16b341edb216494f4f8515e6e8"
+    assert demo("kaspa-tx", main) == {"txid": main_tx}
+    assert demo("kaspa-tx-decode", main) == {"tx_id": main_tx}
+    assert demo("kaspa-tx", tn) == {"txid": tn_tx}
+    assert demo("kaspa-tx-decode", tn) == {"tx_id": tn_tx}
+    assert demo("kcc20-decode", tn) == {"tx_id": tn_tx}
+    for slug in ("url-to-markdown", "url-screenshot", "web-metadata"):
+        assert demo(slug, main) == {"url": "https://kasgate.app"}
+        assert demo(slug, tn) == {"url": "https://testnet.kasgate.app"}
+    for slug in ("dns-whois", "domain-security"):
+        assert demo(slug, main) == {"domain": "kasgate.app"}
+        assert demo(slug, tn) == {"domain": "testnet.kasgate.app"}
+
+
+BUILTIN_SLUGS = [
+    "weather",
+    "dns-whois",
+    "domain-security",
+    "url-to-markdown",
+    "url-screenshot",
+    "pdf-to-markdown",
+    "rss-to-json",
+    "web-metadata",
+    "kaspa-address",
+    "kaspa-utxos",
+    "kaspa-tx",
+    "kaspa-tx-decode",
+    "kcc20-decode",
+]
+
+
+async def test_defaults_have_no_example_com_and_valid_kaspa_inputs() -> None:
+    for network, prefix in (("kaspa:mainnet", "kaspa:"), ("kaspa:testnet-10", "kaspatest:")):
+        settings = _settings_for(network)
+        routes = _feed_query_params()
+        for slug in BUILTIN_SLUGS:
+            query = directory_playground.demo_query_for(slug, settings)
+            for key, value in query.items():
+                assert "example.com" not in value, (slug, key, value)
+                assert key in routes.get(slug, set()), (slug, key, routes.get(slug))
+            if "address" in query:
+                assert query["address"].startswith(prefix)
+                assert validate_kaspa_address(query["address"], network) == query["address"]
+            for key in ("txid", "tx_id"):
+                if key in query:
+                    txid = query[key]
+                    assert HEX64.fullmatch(txid), txid
+                    assert len(set(txid)) > 4, txid
+
+
+def test_every_builtin_feed_route_is_audited() -> None:
+    routes = _feed_query_params()
+    assert routes, "no internal feed routes found"
+    required = {slug for slug, names in routes.items() if names}
+    # Every feed that declares query parameters must have defaults, except feeds whose parameters are all optional.
+    optional_only = {"crypto-prices"}
+    missing = required - set(BUILTIN_SLUGS) - optional_only
+    assert not missing, missing
+
+
+def test_sample_assets_parse() -> None:
+    import io
+
+    from pypdf import PdfReader
+
+    from app.utility_pack import _parse_pdf_sync, parse_feed_xml
+
+    pdf = (WEB_PUBLIC / "sample.pdf").read_bytes()
+    assert pdf.startswith(b"%PDF-1.4")
+    assert b"%%EOF" in pdf[-16:]
+    assert len(PdfReader(io.BytesIO(pdf), strict=True).pages) == 1
+    page_count, _pages, _trunc, markdown, _tables, _meta = _parse_pdf_sync(pdf, max_pages=25)
+    assert page_count == 1
+    assert "KasGate Sample Document" in markdown
+    feed = (WEB_PUBLIC / "feed.xml").read_bytes()
+    parsed = parse_feed_xml(feed, url="https://kasgate.app/feed.xml", final_url="https://kasgate.app/feed.xml")
+    assert parsed.feed_type == "rss"
+    assert parsed.item_count >= 2
+
+
+def test_gatekeeper_demo_path() -> None:
+    assert directory_playground.demo_path_for("gatekeeper", "https://gw.kasgate.app/_gatekeeper/") == "l1/network"
+    assert directory_playground.demo_path_for("gatekeeper", "https://gw.kasgate.app/_gatekeeper/l1/fees") == ""
+    assert directory_playground.demo_path_for("weather", "https://gw.kasgate.app/_gatekeeper/") == ""
