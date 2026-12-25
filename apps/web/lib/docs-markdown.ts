@@ -453,6 +453,50 @@ function renderGuideMarkdown(slug: string, env: NetEnv): string | null {
   }
 }
 
+const DOC_SLUG_RE = /^[a-z0-9-]+$/;
+
+/**
+ * Resolves a single path segment used by /api/docs-markdown/<slug>.
+ * "index" maps to /docs, any other segment maps to /docs/<slug>.
+ * Returns null for malformed segments (anything outside [a-z0-9-]) and unknown slugs.
+ */
+export function getDocMarkdownForSlug(slug: string, isTestnet: boolean = IS_TESTNET): string | null {
+  let decoded = slug;
+  try {
+    decoded = decodeURIComponent(slug);
+  } catch {
+    return null;
+  }
+  if (!DOC_SLUG_RE.test(decoded)) return null;
+  if (decoded === "index") return getDocMarkdown("/docs", isTestnet);
+  if (!VALID_SLUGS.has(decoded)) return null;
+  return getDocMarkdown("/docs/" + decoded, isTestnet);
+}
+
+/** Shared HTTP response for Markdown docs routes: 200 Markdown, or 404 plain text. */
+export function docsMarkdownResponse(markdown: string | null): Response {
+  if (markdown === null) {
+    return new Response("Not Found\n", {
+      status: 404,
+      headers: {
+        "Content-Type": "text/plain; charset=utf-8",
+        "Cache-Control": "no-store",
+        Vary: "Accept",
+        "X-Content-Type-Options": "nosniff",
+      },
+    });
+  }
+  return new Response(markdown, {
+    status: 200,
+    headers: {
+      "Content-Type": "text/markdown; charset=utf-8",
+      "Cache-Control": "public, max-age=300, stale-while-revalidate=600",
+      Vary: "Accept",
+      "X-Content-Type-Options": "nosniff",
+    },
+  });
+}
+
 /** Returns clean, network-aware Markdown for /docs or any /docs/<slug> page, or null if unknown. */
 export function getDocMarkdown(rawPath: string, isTestnet: boolean = IS_TESTNET): string | null {
   const normalized = normalizeDocPath(rawPath);
