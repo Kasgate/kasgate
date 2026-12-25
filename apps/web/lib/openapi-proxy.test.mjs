@@ -234,3 +234,22 @@ test("sanitizeOpenApiText strips dagvault.io and Testnet-10 only claims on Mainn
   assert.ok(!cleanTestnetYaml.includes("dagvault.io"), "no dagvault.io on testnet yaml");
   assert.ok(cleanTestnetYaml.includes("https://gw-testnet.kasgate.app"), "testnet yaml points to gw-testnet.kasgate.app");
 });
+
+test("JSON: 64 bit integers are preserved verbatim in the returned /openapi.json body", async () => {
+  const raw = '{\n  "openapi": "3.1.0",\n  "info": { "title": "KasGate", "version": "1" },\n  "paths": {},\n  "x-limits": { "maximum": 9223372036854775808, "minimum": -9223372036854775808 }\n}\n';
+  for (const isTestnet of [true, false]) {
+    const response = await proxyOpenApi("json", { baseUrl: "http://x", fetchImpl: fakeFetch(200, raw).impl, isTestnet });
+    assert.equal(response.status, 200);
+    const body = await response.text();
+    assert.ok(body.includes("9223372036854775808"), "positive 64 bit integer kept");
+    assert.ok(body.includes("-9223372036854775808"), "negative 64 bit integer kept");
+    assert.ok(!body.includes("9223372036854776000"), "no rounded integer");
+    assert.equal(body, raw, "raw UTF 8 text served unchanged");
+  }
+  const dirty = raw.replace('"title": "KasGate"', '"title": "KasGate at https://gw-kasgate.dagvault.io"');
+  const cleaned = await proxyOpenApi("json", { baseUrl: "http://x", fetchImpl: fakeFetch(200, dirty).impl, isTestnet: false });
+  const cleanedBody = await cleaned.text();
+  assert.ok(!cleanedBody.includes("dagvault.io"));
+  assert.ok(cleanedBody.includes("9223372036854775808"));
+  assert.equal(cleanedBody, dirty.replace("https://gw-kasgate.dagvault.io", "https://gw.kasgate.app"));
+});

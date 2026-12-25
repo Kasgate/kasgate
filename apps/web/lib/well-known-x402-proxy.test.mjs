@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import test from "node:test";
-import { proxyWellKnownX402, validateX402Json, X402_CONTENT_TYPE } from "./server/well-known-x402-proxy.ts";
+import { proxyWellKnown, proxyWellKnownX402, validateX402Json, X402_CONTENT_TYPE } from "./server/well-known-x402-proxy.ts";
 
 const DOC = { items: [{ slug: "kaspa-network", price_sompi: "1000000" }], total: 1 };
 const BASE = "http://gw.internal:8000";
@@ -123,4 +123,55 @@ test("end to end against a real local HTTP server, including an unreachable port
     await new Promise((resolve) => server.close(resolve));
   }
   await errorBody(await proxyWellKnownX402({ baseUrl: "http://127.0.0.1:" + port }));
+});
+
+const DOCS = [
+  ["x402", "/.well-known/x402", "x402_discovery_unavailable"],
+  ["kasrelay.json", "/.well-known/kasrelay.json", "kasrelay_discovery_unavailable"],
+  ["kasgate-keys.json", "/.well-known/kasgate-keys.json", "kasgate_keys_unavailable"],
+];
+
+async function docErrorBody(response, code) {
+  assert.equal(response.status, 502);
+  assert.equal(response.headers.get("content-type"), X402_CONTENT_TYPE);
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  const text = await response.text();
+  assert.equal(JSON.parse(text).error, code);
+  for (const leak of ["gw.internal", "10.0.0.5", "Traceback", "ECONNREFUSED", "http://", "https://", "gateway:8000"]) {
+    assert.ok(!text.includes(leak), "leaked " + leak);
+  }
+}
+
+test("every /.well-known document passes raw JSON through from its own upstream path", async () => {
+  const raw = '{ "keys": [], "max": 9223372036854775808 }';
+  for (const [doc, path] of DOCS) {
+    const { impl, calls } = fakeFetch(200, raw, { "content-type": "application/json" });
+    const response = await proxyWellKnown(doc, { baseUrl: BASE, fetchImpl: impl });
+    assert.equal(response.status, 200, doc);
+    assert.equal(response.headers.get("content-type"), "application/json; charset=utf-8");
+    assert.equal(await response.text(), raw);
+    assert.equal(calls[0].url, BASE + path);
+    assert.equal(calls[0].init.redirect, "error");
+  }
+});
+
+test("every /.well-known document returns its own clean 502 on upstream failures", async () => {
+  for (const [doc, , code] of DOCS) {
+    for (const status of [302, 404, 500, 503]) {
+      const { impl } = fakeFetch(status, "Traceback at http://gw.internal:8000/secret");
+      await docErrorBody(await proxyWellKnown(doc, { baseUrl: BASE, fetchImpl: impl }), code);
+    }
+    await docErrorBody(await proxyWellKnown(doc, { baseUrl: BASE, fetchImpl: fakeFetch(200, "<html>nope</html>").impl }), code);
+    await docErrorBody(await proxyWellKnown(doc, { baseUrl: BASE, fetchImpl: fakeFetch(200, "[1]").impl }), code);
+    const failing = async () => {
+      throw new TypeError("fetch failed: connect ECONNREFUSED 10.0.0.5:8000");
+    };
+    await docErrorBody(await proxyWellKnown(doc, { baseUrl: "http://10.0.0.5:8000", fetchImpl: failing }), code);
+    await docErrorBody(await proxyWellKnown(doc, { baseUrl: null, fetchImpl: failing }), code);
+    const hanging = (_url, init) =>
+      new Promise((_resolve, reject) => {
+        init.signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+      });
+    await docErrorBody(await proxyWellKnown(doc, { baseUrl: BASE, fetchImpl: hanging, timeoutMs: 50 }), code);
+  }
 });

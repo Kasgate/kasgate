@@ -213,7 +213,8 @@ test("nav, sitemap, llms.txt, docs and README include the merchants showcase", (
     const txt = llmsTxt(tn);
     assert.ok(txt.includes("/merchants: Merchants Accepting KasGate"), "llms route " + tn);
     assert.ok(txt.includes("## Merchants Accepting KasGate"), "llms section " + tn);
-    assert.ok(txt.includes("/v1/merchants?category=&channel_type=&q=&limit=50&offset=0"), "llms endpoint " + tn);
+    assert.ok(txt.includes("/v1/merchants returns approved merchants"), "llms endpoint " + tn);
+    assert.ok(!txt.includes("/v1/merchants?category="), "llms endpoint has no empty query " + tn);
   }
   for (const f of ["../app/docs/page.tsx", "../app/docs/pay/page.tsx", "../../../README.md", "../app/merchants/page.tsx"]) {
     const s = src(f);
