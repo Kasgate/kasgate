@@ -279,7 +279,8 @@ async def test_headers_cache_and_public_cors(client: httpx.AsyncClient) -> None:
     assert pre.status_code == 204
     assert pre.headers["access-control-allow-origin"] == "*"
     # Other routes keep the configured allow-list.
-    other = await client.get("/v1/directory", headers={"Origin": "https://indexer.example"})
+    # /v1/directory is a public discovery route (wildcard CORS); authenticated routes keep the configured allow list.
+    other = await client.get("/v1/endpoints", headers={"Origin": "https://indexer.example"})
     assert "access-control-allow-origin" not in other.headers
 
 

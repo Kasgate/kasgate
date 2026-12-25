@@ -455,7 +455,7 @@ def render_body(fetched: _Fetched) -> tuple[Any, bool]:
     return text, truncated
 
 
-@router.post("/directory/{slug}/playground-trial", include_in_schema=False)
+@router.post("/directory/{slug}/playground-trial")
 async def playground_trial(
     slug: str,
     request: Request,

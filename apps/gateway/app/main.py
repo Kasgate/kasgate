@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager
 import httpx
 from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 from redis.asyncio import Redis
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -61,6 +61,7 @@ from app.pricing_abuse import NoOpSlashingHook
 from app.private402 import PrivateConfigError
 from app.proxy import NoStorePaidMiddleware
 from app.proxy import router as proxy_router
+from app.public_cors import PublicDiscoveryCorsMiddleware
 from app.public_feed import PublicFeedCorsMiddleware
 from app.public_feed import router as public_feed_router
 from app.receipts import router as receipts_router
@@ -254,6 +255,8 @@ def create_app() -> FastAPI:
     app.add_middleware(PrivateRequestPrivacyMiddleware)
     # Outermost of all: public CORS (Access-Control-Allow-Origin: *) on GET /v1/public/feed only.
     app.add_middleware(PublicFeedCorsMiddleware)
+    # Outermost of all: public CORS (Access-Control-Allow-Origin: *) on public discovery and 402 routes only.
+    app.add_middleware(PublicDiscoveryCorsMiddleware)
     app.include_router(api_router)
     app.include_router(walletless_auth_router)
     app.include_router(public_feed_router, prefix="/v1")
@@ -343,6 +346,10 @@ def create_app() -> FastAPI:
             rpc_last_failover_at=rpc["rpc_last_failover_at"],
             rpc_quorum_nodes=rpc["rpc_quorum_nodes"],
         )
+
+    @app.get("/robots.txt", include_in_schema=False)
+    async def robots_txt() -> PlainTextResponse:
+        return PlainTextResponse("User-agent: *\nAllow: /\n", media_type="text/plain; charset=utf-8")
 
     install_discovery_routes(app)
     return app

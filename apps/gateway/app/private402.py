@@ -11,7 +11,7 @@ import hashlib
 import json
 import re
 from collections.abc import Iterable, MutableMapping
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 from cryptography.hazmat.primitives.asymmetric import ec
 from fastapi.responses import Response
@@ -71,6 +71,14 @@ def private402_metadata(endpoint: Endpoint) -> Private402Metadata | None:
     if not endpoint.private_402_enabled or endpoint.private_pubkey is None:
         return None
     return Private402Metadata(v=1, pubkey=endpoint.private_pubkey, kid=private_kid(endpoint.private_pubkey))
+
+
+PayToMode = Literal["static", "per_request_402"]
+
+
+def pay_to_mode_for(endpoint: Endpoint) -> PayToMode:
+    """'per_request_402' when Private 402 is enabled (pay the payTo of the live 402 challenge), else 'static'."""
+    return "per_request_402" if private402_metadata(endpoint) is not None else "static"
 
 
 def attach_private402(response: Response, metadata: Private402Metadata) -> Response:

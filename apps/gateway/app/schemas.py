@@ -1950,6 +1950,9 @@ class DirectoryEntry(BaseModel):
     """Effective channel increment when the endpoint is channel-eligible, otherwise null (KasRelay P3 c2)."""
     private402: Private402Metadata | None = Field(default=None, exclude_if=lambda value: value is None)
     """kasgate-private-402-v1: the seller key when Private 402 is enabled; omitted (never null) otherwise."""
+    pay_to_mode: Literal["static", "per_request_402"] = "static"
+    """'per_request_402' when Private 402 is enabled (always pay the payTo of the live 402 challenge), otherwise
+    'static' (pay_to / the merchant address published by the listing)."""
     price_updated_at: str | None = None
     previous_price_sompi: int | None = None
     price_spike_warning: bool = False
@@ -2107,6 +2110,9 @@ class CatalogEndpoint(StrictModel):
     """Effective channel increment when the endpoint is channel-eligible, otherwise null (KasRelay P3 c2)."""
     private402: Private402Metadata | None = Field(default=None, exclude_if=lambda value: value is None)
     """kasgate-private-402-v1: the seller key when Private 402 is enabled; omitted (never null) otherwise."""
+    pay_to_mode: Literal["static", "per_request_402"] = "static"
+    """'per_request_402' when Private 402 is enabled (always pay the payTo of the live 402 challenge), otherwise
+    'static' (pay_to / the merchant address published by the listing)."""
 
 
 class ReceiptPubkey(StrictModel):

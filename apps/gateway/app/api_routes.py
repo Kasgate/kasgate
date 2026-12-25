@@ -26,7 +26,7 @@ from redis.asyncio import Redis
 from redis.exceptions import RedisError
 from sqlalchemy import Date, cast, desc, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.catalog_schemas import listing_example_url, listing_input_schema
@@ -86,6 +86,7 @@ from app.private402 import (
     PrivateConfigError,
     check_private_config,
     hd_xpub_identity,
+    pay_to_mode_for,
     private402_metadata,
 )
 from app.private_hd import PrivateAddressError, allocate_derived_address, uses_derived_addresses
@@ -1508,6 +1509,7 @@ async def _build_directory(session: AsyncSession, redis: Redis) -> DirectoryMani
                 seller=_seller_info(display_name, endpoint.merchant_id, sellers, moment),
                 channel_price_sompi=listing_channel_price_sompi(endpoint),
                 private402=private402_metadata(endpoint),
+                pay_to_mode=pay_to_mode_for(endpoint),
                 price_updated_at=format_iso_utc(endpoint.price_updated_at),
                 previous_price_sompi=endpoint.previous_price_sompi,
                 price_spike_warning=bool(endpoint.price_spike_warning),
@@ -1816,6 +1818,7 @@ def _catalog_item(
         seller=seller,
         channel_price_sompi=listing_channel_price_sompi(endpoint),
         private402=private402_metadata(endpoint),
+        pay_to_mode=pay_to_mode_for(endpoint),
     )
 
 
@@ -2178,7 +2181,7 @@ async def catalog_item(
     )
 
 
-def render_llms_txt() -> str:
+def render_llms_txt(listings: list[tuple[str, str]] | None = None) -> str:
     # 402 fee: mainnet is fee version 2 only (1.0 %); testnet-10 keeps the legacy 1.5 % default challenge.
     rate = "1.0%" if get_settings().kaspa_network == MAINNET_NETWORK else "1.5%"
     merchant_pct = "99.0" if get_settings().kaspa_network == MAINNET_NETWORK else "98.5"
@@ -2194,11 +2197,11 @@ def render_llms_txt() -> str:
         "\n"
         f"This deployment is on {network}.\n"
         + (
-            "It is the Kaspa testnet-10 beta (address prefix kaspatest:). "
-            "Mainnet is not launched. Do not send mainnet funds.\n"
+            "It is the Kaspa Testnet-10 deployment (address prefix kaspatest:). Do not send mainnet funds here.\n"
             if network == "kaspa:testnet-10"
-            else ""
+            else "It is the Kaspa Mainnet deployment (address prefix kaspa:).\n"
         )
+        + "Kaspa Mainnet gateway: https://gw.kasgate.app. Kaspa Testnet-10 gateway: https://gw-testnet.kasgate.app.\n"
         + "\n"
         "## x402 v2 headers\n"
         "\n"
@@ -2300,13 +2303,99 @@ def render_llms_txt() -> str:
         "  address (the address prefix of this network; cached 10s).\n"
         "\n"
         "Protocol details: docs/CONTRACTS.md in the KasGate repository (https://github.com/kasgate/kasgate).\n"
+        + _llms_extra_sections(base, listings)
     )
 
 
+LLMS_LISTINGS_MAX: Final = 200
+
+
+def _llms_clean(value: str, limit: int = 120) -> str:
+    """One line of plain text: control characters and line breaks removed, length capped."""
+    cleaned = "".join(ch if ch.isprintable() else " " for ch in value)
+    cleaned = " ".join(cleaned.split())
+    return cleaned[:limit]
+
+
+def _llms_extra_sections(base: str, listings: list[tuple[str, str]] | None) -> str:
+    lines = ["", "## Live public directory listings", ""]
+    if listings is None:
+        lines.append(
+            f"No listing snapshot is available here. Read the live list at {base}/v1/directory or {base}/v1/catalog."
+        )
+    elif not listings:
+        lines.append("No endpoints are publicly listed on this deployment right now.")
+    else:
+        lines.append("Active, publicly listed endpoints on this deployment right now (call via /p/{slug}):")
+        for slug, name in listings[:LLMS_LISTINGS_MAX]:
+            label = _llms_clean(name)
+            lines.append(f"- {_llms_clean(slug, 64)}" + (f": {label}" if label else ""))
+    lines += [
+        "",
+        "## 1 click directory playground trials",
+        "",
+        "Visitors can try a public endpoint that offers free trial calls without paying and without a terminal:",
+        f'- POST {base}/v1/directory/{{slug}}/playground-trial with an optional JSON body {{"query": {{...}}}}',
+        "  (at most 10 keys). The gateway runs one read only GET against the upstream and returns JSON:",
+        '  {slug, upstream_status, latency_ms, content_type, body, truncated, trial_mode: "playground"}.',
+        "- Rate limited per client IP (20 calls per 10 minutes) and per client IP and slug (3 calls per 10 minutes);",
+        "  429 carries Retry-After. Only active, publicly listed endpoints with free trial calls are eligible.",
+        "",
+        "## Merchants accepting KasGate",
+        "",
+        "Public showcase of approved merchants that accept KasGate payments:",
+        f"- GET {base}/v1/merchants?category=&channel_type=&q=&limit=50&offset=0",
+        "- Empty filters mean no filter. The response lists merchants, the total, and category and channel counts.",
+        "",
+        "## Real time Kaspa L1 webhooks",
+        "",
+        "Merchant accounts can subscribe to signed HTTPS callbacks for Kaspa L1 activity on an address",
+        "(utxo.incoming, utxo.outgoing, utxo.confirmed):",
+        f"- GET and POST {base}/api/l1-webhooks/subscriptions (merchant API key or dashboard session).",
+        f"- POST {base}/api/l1-webhooks/subscriptions/prepaid-challenge issues a prepaid debit challenge for the",
+        "  subscription fee.",
+        f"- PATCH and DELETE {base}/api/l1-webhooks/subscriptions/{{sub_id}}, GET .../{{sub_id}}/deliveries, and",
+        "  POST .../{sub_id}/test send a synthetic signed test event.",
+        "- Deliveries are signed with the subscription signing secret; verify them before trusting a callback.",
+        "",
+        "## Safer agent budgets",
+        "",
+        "Scoped agent budget keys cap what an automated agent may spend:",
+        f"- GET and POST {base}/api/agent-budgets/keys, POST {base}/api/agent-budgets/keys/{{key_id}}/revoke",
+        "  (merchant API key or dashboard session). The plaintext key is returned only once, at creation.",
+        "- The agent sends the key as X-KasGate-Agent-Key on paid calls. Per call, daily and total sompi limits and an",
+        "  optional endpoint allowlist are enforced before payment; a call over budget is refused.",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+async def _llms_live_listings(session: AsyncSession) -> list[tuple[str, str]] | None:
+    """(slug, name) of every active, publicly listed endpoint of an active merchant; None when the DB fails."""
+    try:
+        rows = (
+            await session.execute(
+                select(Endpoint.slug, Endpoint.name)
+                .join(Merchant, Merchant.id == Endpoint.merchant_id)
+                .where(
+                    Endpoint.is_active.is_(True),
+                    Endpoint.is_public_listed.is_(True),
+                    Merchant.is_active.is_(True),
+                )
+                .order_by(Endpoint.slug)
+                .limit(LLMS_LISTINGS_MAX)
+            )
+        ).all()
+    except SQLAlchemyError:
+        logger.warning("llms.txt listing query failed", exc_info=True)
+        return None
+    return [(str(slug), str(name or "")) for slug, name in rows]
+
+
 @well_known_router.get("/llms.txt")
-async def llms_txt() -> PlainTextResponse:
+async def llms_txt(session: DbSession) -> PlainTextResponse:
     return PlainTextResponse(
-        render_llms_txt(),
+        render_llms_txt(await _llms_live_listings(session)),
         media_type="text/plain; charset=utf-8",
         headers={"Cache-Control": f"public, max-age={CATALOG_CACHE_TTL_SECONDS}"},
     )
