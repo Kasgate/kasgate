@@ -35,6 +35,12 @@ services:
   relay:
     build: ./relay
     restart: unless-stopped
+    # Rotate the relay container logs so they cannot fill the seller's disk.
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "20m"
+        max-file: "3"
     depends_on:
       - kaspad
     environment:

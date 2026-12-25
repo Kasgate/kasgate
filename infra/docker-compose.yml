@@ -38,6 +38,9 @@ services:
     build:
       context: ../apps/gateway
     restart: unless-stopped
+    # Run a tiny init (tini) as PID 1 so exited child processes, such as headless Chromium helpers, are reaped
+    # instead of accumulating as zombies inside the gateway container.
+    init: true
     env_file: .env
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
