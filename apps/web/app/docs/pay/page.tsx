@@ -842,22 +842,22 @@ export default function KasGatePayDocsPage() {
         .
       </p>
 
-      <h2 className="mt-12 text-xl font-semibold text-zinc-50">How the money moves (non-custodial)</h2>
+      <h2 className="mt-12 text-xl font-semibold text-zinc-50">How the money moves (non custodial)</h2>
       <ul className="mt-3 list-disc space-y-2 pl-5 text-sm text-zinc-400">
         <li>
-          <span className="text-zinc-200">Buyer pays KAS on L1.</span> Each checkout is an immutable server-side quote that expires after 15 minutes. For Direct KAS the deposit address is your own {IS_TESTNET ? "kaspatest:" : "kaspa:"} address; for stablecoin rails it is the KasGate {IS_TESTNET ? "testnet-10" : "mainnet"} settlement address.
+          <span className="text-zinc-200">Buyer pays KAS on L1.</span> Each checkout is an immutable server side quote that expires after 15 minutes. For Direct KAS, the buyer sends KAS straight to your own {IS_TESTNET ? "kaspatest:" : "kaspa:"} address, with the small KasGate protocol fee on orders from 26.67 KAS. For stablecoin rails (USDC on Base, USDT on Base, USDT on BNB, and USDT on Solana), the buyer sends KAS straight to the instant swap partner&apos;s one time {IS_TESTNET ? "kaspatest:" : "kaspa:"} deposit address for that locked quote.
         </li>
         <li>
-          <span className="text-zinc-200">Sequencer verifies on L1.</span> KasGate checks that the transaction was accepted on {IS_TESTNET ? "testnet-10" : "Kaspa mainnet"}, pays the deposit address, and covers the quoted sompi. Each txid can settle only one checkout.
+          <span className="text-zinc-200">KasGate verifies on L1.</span> KasGate checks that the transaction was accepted on {IS_TESTNET ? "Kaspa Testnet 10" : "Kaspa mainnet"}, that it pays the deposit address shown for that checkout, and that it covers the quoted sompi. Each txid can settle only one checkout.
         </li>
         <li>
-          <span className="text-zinc-200">Facilitator routes the payout.</span> For Direct KAS the buyer&apos;s transaction is the payout. For stablecoin rails the facilitator records a 1:1 USD swap/bridge payout to your address on the chosen chain{IS_TESTNET ? "; on this testnet sandbox that record is simulated and nothing is sent on any stablecoin chain." : "."}
+          <span className="text-zinc-200">The payout reaches the merchant.</span> For Direct KAS the buyer&apos;s transaction is the payout. For stablecoin rails the instant swap partner delivers the locked USDC or USDT directly to your destination wallet on your chosen chain{IS_TESTNET ? " (on this testnet sandbox that payout is simulated and nothing is sent on any stablecoin chain)" : ""}. KasGate never takes a deposit or holds merchant or buyer funds.
         </li>
         <li>
           <span className="text-zinc-200">Receipt issued.</span> The gateway signs a kasgate-receipt-v1 that commits to the quote (amount, rail, addresses), the payout record and the L1 txid.
         </li>
       </ul>
-      <p className="mt-3 text-sm text-zinc-500">KasGate Pay never asks for a private key, and Direct KAS settles straight to your own address.{IS_TESTNET ? " On this testnet sandbox, no real assets are moved." : ""}</p>
+      <p className="mt-3 text-sm text-zinc-500">KasGate Pay never asks for a private key, Direct KAS settles straight to your own address, and stablecoin payouts arrive straight from the instant swap partner.{IS_TESTNET ? " On this testnet sandbox, no real assets are moved." : ""}</p>
 
       <h2 className="mt-12 text-xl font-semibold text-zinc-50">window.KasGatePay API</h2>
       <p className="mb-3 mt-2 text-sm text-zinc-400">

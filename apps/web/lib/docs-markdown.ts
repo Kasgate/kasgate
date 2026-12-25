@@ -138,6 +138,13 @@ function renderGuideMarkdown(slug: string, env: NetEnv): string | null {
           ? "- kUSDT (Kaspa): experimental on Kaspa Testnet 10 only via KCC 20 covenant with 6 decimals."
           : "- kUSDT (Kaspa): available on Testnet 10 only and gated on Mainnet.",
         "",
+        "## How the money moves (non custodial)",
+        "",
+        "- Direct KAS: the buyer sends KAS straight to the merchant's own `" + env.prefix + "` address, with the small KasGate protocol fee on orders from 26.67 KAS.",
+        "- Stablecoin rails (USDC on Base, USDT on Base, USDT on BNB, and USDT on Solana): the buyer sends KAS straight to the instant swap partner's one time `" + env.prefix + "` deposit address for that locked quote, and the instant swap partner delivers the locked USDC or USDT directly to the merchant's destination wallet on their chosen chain." + (env.isTestnet ? " On this testnet sandbox, stablecoin payouts are simulated and nothing is sent on any stablecoin chain." : ""),
+        "- KasGate verifies on L1 that the transaction was accepted, that it pays the deposit address shown for that checkout, and that it covers the quoted sompi. Each txid can settle only one checkout.",
+        "- KasGate never takes a deposit or holds merchant or buyer funds.",
+        "",
         "## One Line Embed (auto.js)",
         "",
         FENCE + "html",
