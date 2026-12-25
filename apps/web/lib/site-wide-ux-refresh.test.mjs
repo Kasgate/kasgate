@@ -342,7 +342,7 @@ test("docs honesty: covenants and channels say Testnet 10, and no apps/web sourc
   const ch = src("app/docs/channels/page.tsx");
   assert.ok(ch.includes("Payment channels are live on Kaspa Testnet 10"), "channels docs state Testnet 10 availability");
   assert.ok(ch.includes("Mainnet payment channels remain gated"), "channels docs state Mainnet gating");
-  assert.ok(ch.includes("https://gw-testnet.kasgate.app/v1/channels/params?slug=kas-price"), "channels docs point to the Testnet 10 params URL");
+  assert.ok(ch.includes("https://gw-testnet.kasgate.app/v1/channels/params?slug=kaspa-network"), "channels docs point to the Testnet 10 params URL");
   assert.ok(!ch.includes("Payment channels run on Kaspa mainnet"), "channels docs no longer claim Mainnet channels");
   const rep = src("app/docs/reputation/page.tsx");
   assert.ok(rep.includes('IS_TESTNET ? "https://gw-testnet.kasgate.app" : "https://gw.kasgate.app"'), "reputation snippets follow the network");

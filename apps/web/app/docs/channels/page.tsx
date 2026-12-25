@@ -35,7 +35,7 @@ export default function ChannelsDocsPage() {
             Try payment channels on the Testnet 10 gateway. Read the channel parameters for an endpoint that has channels enabled:
           </p>
           <div className="mt-3">
-            <CodeBlock code='curl -s "https://gw-testnet.kasgate.app/v1/channels/params?slug=kas-price"' title="shell" />
+            <CodeBlock code='curl -s "https://gw-testnet.kasgate.app/v1/channels/params?slug=kaspa-network"' title="shell" />
           </div>
         </div>
       ) : null}
