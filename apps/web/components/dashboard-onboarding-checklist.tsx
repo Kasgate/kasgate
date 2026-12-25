@@ -5,7 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 import {
   computeGuidedOnboarding,
   guidedOnboardingStorageKey,
-  parseStoredOnboardingPrefs,
+  resolveStoredOnboardingPrefs,
   serializeStoredOnboardingPrefs,
   type OnboardingPath,
 } from "@/lib/onboarding-checklist";
@@ -30,7 +30,11 @@ export function DashboardOnboardingChecklist({
 
   useEffect(() => {
     try {
-      const prefs = parseStoredOnboardingPrefs(window.localStorage.getItem(storageKey));
+      const genericKey = guidedOnboardingStorageKey(null);
+      const prefs = resolveStoredOnboardingPrefs(
+        window.localStorage.getItem(storageKey),
+        genericKey !== storageKey ? window.localStorage.getItem(genericKey) : null,
+      );
       setDismissed(prefs.dismissed);
       setChosenPath(prefs.chosenPath);
     } catch {
@@ -135,21 +139,21 @@ export function DashboardOnboardingChecklist({
             </div>
 
             {step.id === "choose-path" ? (
-              <div className="grid grid-cols-2 gap-2" role="group" aria-label="Choose your primary path">
+              <div className="flex flex-wrap gap-2" role="group" aria-label="Choose your primary path">
                 <button
                   type="button"
                   aria-pressed={chosenPath === "store"}
                   data-testid="onboarding-path-store"
                   onClick={() => selectPath("store")}
                   className={
-                    "inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition " +
+                    "inline-flex min-h-[38px] flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-medium transition " +
                     (chosenPath === "store"
                       ? "border-emerald-500/70 bg-emerald-500/15 text-emerald-200"
                       : "border-zinc-700 bg-zinc-900 text-zinc-300 hover:border-zinc-500")
                   }
                 >
                   <Store className="h-3.5 w-3.5 shrink-0" aria-hidden />
-                  <span className="truncate">Store / Checkout</span>
+                  <span>Store / Checkout</span>
                 </button>
                 <button
                   type="button"
@@ -157,14 +161,14 @@ export function DashboardOnboardingChecklist({
                   data-testid="onboarding-path-api"
                   onClick={() => selectPath("api")}
                   className={
-                    "inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition " +
+                    "inline-flex min-h-[38px] flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-medium transition " +
                     (chosenPath === "api"
                       ? "border-emerald-500/70 bg-emerald-500/15 text-emerald-200"
                       : "border-zinc-700 bg-zinc-900 text-zinc-300 hover:border-zinc-500")
                   }
                 >
                   <Code2 className="h-3.5 w-3.5 shrink-0" aria-hidden />
-                  <span className="truncate">API / Agent</span>
+                  <span>API / Agent</span>
                 </button>
               </div>
             ) : (

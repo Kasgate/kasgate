@@ -81,16 +81,16 @@ export default async function LandingPage() {
     <div>
       <JsonLd data={[organizationJsonLd(), webSiteJsonLd()]} />
       <div className="hero-glow">
-        <section className="mx-auto max-w-6xl px-4 pb-8 pt-10 text-center sm:pb-10 sm:pt-14" data-home-hero="">
+        <section className="mx-auto max-w-6xl px-4 pb-5 pt-5 text-center sm:pb-10 sm:pt-14" data-home-hero="">
           <NetworkPill />
-          <h1 className="mx-auto mt-6 max-w-4xl text-4xl font-bold tracking-tight text-zinc-50 sm:text-6xl">
+          <h1 className="mx-auto mt-3 max-w-4xl text-3xl font-bold tracking-tight text-zinc-50 sm:mt-6 sm:text-6xl">
             <span className="hidden sm:block">Non-Custodial Payments &amp; Pay-Per-Call APIs for Kaspa</span>
             <span className="sm:hidden">Instant Payment Rails on Kaspa</span>
           </h1>
-          <p className="mx-auto mt-6 max-w-2xl text-base text-zinc-400 sm:text-lg" data-hero-subhead="">
+          <p className="mx-auto mt-3 max-w-2xl text-sm text-zinc-400 sm:mt-6 sm:text-lg" data-hero-subhead="">
             Accept KAS, USDC, and USDT in your store with zero monthly fees, or monetize any API with instant HTTP 402 payments on Kaspa.
           </p>
-          <div className="mx-auto mt-9 flex max-w-md flex-col items-stretch justify-center gap-3 sm:max-w-none sm:flex-row sm:items-center">
+          <div className="mx-auto mt-5 flex max-w-md flex-col items-stretch justify-center gap-2.5 sm:mt-9 sm:max-w-none sm:flex-row sm:items-center sm:gap-3">
             {IS_TESTNET ? (
               <a href="#try-it-now" className="btn-primary min-h-[44px] w-full px-6 py-3 text-base sm:w-auto" data-hero-cta="try">
                 Try it now, no wallet →
@@ -104,13 +104,13 @@ export default async function LandingPage() {
               Monetize an API
             </Link>
           </div>
-          <div className="mt-9 flex justify-center sm:mt-11" data-hero-powered-by="">
+          <div className="mt-4 flex justify-center sm:mt-11" data-hero-powered-by="">
             <PoweredByKaspa />
           </div>
         </section>
 
         <section className="mx-auto max-w-6xl px-4 pb-8 sm:pb-10" aria-labelledby="choose-path-heading" data-choose-path="">
-          <div className="mb-4 text-center">
+          <div className="mb-2.5 text-center sm:mb-4">
             <h2 id="choose-path-heading" className="text-sm font-medium uppercase tracking-wider text-kas-300">
               Choose your path
             </h2>
@@ -118,7 +118,7 @@ export default async function LandingPage() {
           <div className="grid gap-5 md:grid-cols-2">
             <article
               data-path-card="store"
-              className="card flex min-w-0 flex-col border-[#72b9a8]/45 bg-[linear-gradient(135deg,rgba(114,185,168,0.08),transparent_55%)] p-6 sm:p-7"
+              className="card flex min-w-0 flex-col border-[#72b9a8]/45 bg-[linear-gradient(135deg,rgba(114,185,168,0.08),transparent_55%)] p-5 sm:p-7"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-kas-300">

@@ -18,6 +18,7 @@ import {
   isMerchantPayoutConfigured,
   requiresStepUpForPayoutChange,
 } from "@/lib/walletless";
+import { MerchantEmailVerifyCard } from "./merchant-email-verify-card";
 import { StepUpModal } from "./step-up-modal";
 import { ErrorBanner, Field } from "./ui";
 import { WalletProofPanel, type WalletProof } from "./wallet-proof";
@@ -25,10 +26,12 @@ import { WalletProofPanel, type WalletProof } from "./wallet-proof";
 export function PayoutSetupPanel({
   merchant,
   onUpdated,
+  onEmailVerified,
   onUnauthorized,
 }: {
   merchant: MerchantRead;
   onUpdated: (summary: PayoutSummaryRead) => void;
+  onEmailVerified?: (result: { email: string; email_verified_at: string }) => void;
   onUnauthorized: () => void;
 }) {
   const initialMode: PayoutMode =
@@ -243,6 +246,14 @@ export function PayoutSetupPanel({
         </div>
       ) : null}
 
+      <MerchantEmailVerifyCard
+        merchant={merchant}
+        onUnauthorized={onUnauthorized}
+        onVerified={(res) => {
+          onEmailVerified?.(res);
+        }}
+      />
+
       <div className="grid gap-2 sm:grid-cols-2" role="tablist" aria-label="Payout currency mode">
         <button
           type="button"
@@ -390,6 +401,7 @@ export function PayoutSetupPanel({
               onProof={handleLinkKaspaProof}
               kaswareLabel={kaspaRequiresStepUp ? "Verify & link new KasWare address" : "Link address with KasWare"}
               manualSubmitLabel={kaspaRequiresStepUp ? "Verify & update KAS payout" : "Verify & save KAS payout"}
+              collapseManual
             />
           </div>
 

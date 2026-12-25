@@ -66,6 +66,44 @@ export function serializeStoredOnboardingPrefs(prefs: StoredOnboardingPrefs): st
 }
 
 /**
+ * Reads merchant-specific onboarding prefs and falls back to the generic onboarding key
+ * (set during /onboarding before the merchant ID is known) for chosenPath.
+ */
+export function resolveStoredOnboardingPrefs(
+  merchantRaw: string | null | undefined,
+  genericRaw: string | null | undefined,
+): StoredOnboardingPrefs {
+  const merchantPrefs = parseStoredOnboardingPrefs(merchantRaw);
+  const genericPrefs = parseStoredOnboardingPrefs(genericRaw);
+  return {
+    dismissed: merchantPrefs.dismissed,
+    chosenPath: merchantPrefs.chosenPath ?? genericPrefs.chosenPath,
+  };
+}
+
+/**
+ * Persists a chosen onboarding path ("store" or "api") to localStorage without clobbering dismissed state.
+ */
+export function persistOnboardingPathChoice(
+  storage: Pick<Storage, "getItem" | "setItem"> | null | undefined,
+  path: OnboardingPath,
+  merchantId?: string | null,
+): void {
+  if (!storage) return;
+  const keys = [guidedOnboardingStorageKey(null)];
+  const merchantKey = guidedOnboardingStorageKey(merchantId);
+  if (merchantKey !== keys[0]) keys.push(merchantKey);
+  for (const key of keys) {
+    try {
+      const existing = parseStoredOnboardingPrefs(storage.getItem(key));
+      storage.setItem(key, serializeStoredOnboardingPrefs({ dismissed: existing.dismissed, chosenPath: path }));
+    } catch {
+      /* ignore storage errors */
+    }
+  }
+}
+
+/**
  * Computes step completion and visibility for the guided onboarding checklist.
  *
  * Shown when the merchant has 0 pay links, 0 endpoints, OR no Kaspa receive address saved yet,

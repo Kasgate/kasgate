@@ -81,7 +81,7 @@ export function PaymentLinksPanel({ reloadKey, onUnauthorized, onJumpToPayout }:
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [amountMode, setAmountMode] = useState<PaymentLinkAmountMode>("fixed");
-  const [fiatAmount, setFiatAmount] = useState("12.50");
+  const [fiatAmount, setFiatAmount] = useState("");
   const [minFiat, setMinFiat] = useState("");
   const [maxFiat, setMaxFiat] = useState("");
   const [asset, setAsset] = useState<PaymentLinkSettlementAsset>("KAS");
@@ -148,7 +148,7 @@ export function PaymentLinksPanel({ reloadKey, onUnauthorized, onJumpToPayout }:
       setLinks((prev) => [created, ...prev]);
       setTitle("");
       setDescription("");
-      setFiatAmount("12.50");
+      setFiatAmount("");
       setMinFiat("");
       setMaxFiat("");
       setExpiresAt("");
@@ -212,7 +212,7 @@ export function PaymentLinksPanel({ reloadKey, onUnauthorized, onJumpToPayout }:
         onUnauthorized();
         return;
       }
-      setError(e instanceof Error ? e.message : "Could not delete payment link.");
+      setError(e instanceof Error ? e.message : "Could not deactivate payment link.");
     } finally {
       setBusyId(null);
     }
@@ -321,7 +321,7 @@ export function PaymentLinksPanel({ reloadKey, onUnauthorized, onJumpToPayout }:
                   type="text"
                   inputMode="decimal"
                   className="input w-full font-mono"
-                  placeholder="12.50"
+                  placeholder="e.g. 25.00"
                   value={fiatAmount}
                   onChange={(e) => setFiatAmount(e.target.value)}
                   required
@@ -488,11 +488,11 @@ export function PaymentLinksPanel({ reloadKey, onUnauthorized, onJumpToPayout }:
                     className="btn-secondary px-2.5 py-1.5 text-xs text-red-300 hover:border-red-700"
                     disabled={busy}
                     onClick={() => void handleDelete(link)}
-                    aria-label={"Delete " + link.title}
-                    data-testid={"pl-delete-" + link.slug}
+                    aria-label={"Deactivate " + link.title}
+                    data-testid={"pl-deactivate-" + link.slug}
                   >
                     <Trash2 className="h-3.5 w-3.5" aria-hidden />
-                    Delete
+                    Deactivate
                   </button>
                 </div>
               </li>
