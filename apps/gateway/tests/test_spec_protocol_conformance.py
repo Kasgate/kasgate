@@ -3,6 +3,7 @@ robots.txt."""
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any
 
@@ -156,6 +157,8 @@ def test_cors_allowlist_accepts_public_paths(path: str) -> None:
 
 # ---------------------------------------------------------------- 2. OpenAPI leak scrub
 
+BOT_POSSESSIVE = re.compile(r"\b0[0-5]'{1,2}s\b")
+
 
 def test_openapi_files_identical_and_free_of_bot_references() -> None:
     canonical = CANONICAL.read_bytes()
@@ -165,6 +168,41 @@ def test_openapi_files_identical_and_free_of_bot_references() -> None:
     for leak in ("02's", "01's", "03's", "04's", "05's", "ChangeNOW", "Changelly", "dagvault"):
         assert leak.lower() not in text.lower(), leak
     assert not re.search(r"\b(KA|PE)-\d+", text)
+    assert not re.search(BOT_POSSESSIVE, text)
+
+
+def _assert_no_bot_possessive(raw: str, parsed: object, where: str) -> None:
+    assert not BOT_POSSESSIVE.search(raw), where
+    dumped = json.dumps(parsed, ensure_ascii=False)
+    assert not BOT_POSSESSIVE.search(dumped), where
+    for leak in ("01's", "02's", "03's", "04's", "05's", "02''s"):
+        assert leak not in raw, (where, leak)
+        assert leak not in dumped, (where, leak)
+
+
+@pytest.mark.parametrize("network", ["kaspa:testnet-10", "kaspa:mainnet"])
+async def test_served_openapi_has_no_bot_possessives(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, network: str
+) -> None:
+    settings = _settings(network)
+    monkeypatch.setattr(openapi_spec, "get_settings", lambda: settings)
+    json_response = await client.get("/v1/openapi.json")
+    yaml_response = await client.get("/v1/openapi.yaml")
+    assert json_response.status_code == 200
+    assert yaml_response.status_code == 200
+    _assert_no_bot_possessive(json_response.text, json.loads(json_response.text), f"{network} json")
+    _assert_no_bot_possessive(yaml_response.text, yaml.safe_load(yaml_response.text), f"{network} yaml")
+    rendered_json, rendered_yaml = openapi_spec.rendered_spec(settings)
+    _assert_no_bot_possessive(rendered_json.decode("utf-8"), json.loads(rendered_json), f"{network} rendered json")
+    _assert_no_bot_possessive(rendered_yaml.decode("utf-8"), yaml.safe_load(rendered_yaml), f"{network} rendered yaml")
+
+
+def test_fastapi_openapi_has_no_bot_possessives() -> None:
+    from app.main import create_app
+
+    schema = create_app().openapi()
+    dumped = json.dumps(schema, ensure_ascii=False)
+    _assert_no_bot_possessive(dumped, schema, "app.openapi")
 
 
 # ---------------------------------------------------------------- 3. OpenAPI completeness
