@@ -195,6 +195,15 @@ cd apps/web && npm ci && npm run typecheck && npm run lint && npm run build
 - **Interactive Checkout Preview:** Merchants can open **Preview Live Checkout** from `/` or `/pay` to test sample items, settlement rails, QR output, and the non custodial settlement flow before creating an account.
 - **Guided Merchant Onboarding:** New accounts on `/dashboard` see a dismissible three step checklist to pick a primary path (Store / Checkout or API / Agent), save a Kaspa receive address, and create a first pay link or endpoint.
 
+## Machine readable docs and OpenAPI
+
+Autonomous agents and code generators can read KasGate documentation directly without scraping HTML:
+
+- Short index with task table: `https://kasgate.app/llms.txt` (Testnet 10: `https://testnet.kasgate.app/llms.txt`)
+- Complete documentation bundle: `https://kasgate.app/llms-full.txt` (Testnet 10: `https://testnet.kasgate.app/llms-full.txt`)
+- Markdown guides: append `.md` to any docs route (`/docs.md`, `/docs/pay.md`, `/docs/mcp.md`, `/docs/agent-budgets.md`, `/docs/kaspa-l1.md`, `/docs/directory.md`) or send `Accept: text/markdown` to `/docs` or any `/docs/<slug>` route.
+- Live OpenAPI 3.1 specs: `https://kasgate.app/openapi.json` and `https://kasgate.app/openapi.yaml` (Testnet 10: `https://testnet.kasgate.app/openapi.json` and `https://testnet.kasgate.app/openapi.yaml`).
+
 ## MCP Server and Agent Wallet
 
 Connect Claude Desktop, Cursor, or ChatGPT to KasGate paid endpoints with a local, fail closed Agent Wallet (`packages/mcp-server-node`):

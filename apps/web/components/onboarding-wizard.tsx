@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowRight, CheckCircle2, Fingerprint, LogIn, Mail, Wallet } from "lucide-react";
+import { ArrowRight, CheckCircle2, Code2, Fingerprint, LogIn, Mail, Store, Wallet } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
@@ -45,33 +45,89 @@ import { WalletProofPanel, type WalletProof } from "./wallet-proof";
 
 type Step = 1 | 2 | 3;
 type AccountMethod = "email" | "passkey" | "wallet";
+type OnboardingPath = "store" | "api";
 
-const STEPS: readonly { n: Step; title: string }[] = [
-  { n: 1, title: "Create account" },
-  { n: 2, title: "Your API" },
-  { n: 3, title: "Go live" },
-];
+function stepsForPath(path: OnboardingPath): readonly { n: Step; title: string }[] {
+  return [
+    { n: 1, title: "Create account" },
+    { n: 2, title: path === "store" ? "Your store" : "List your API" },
+    { n: 3, title: "Go live" },
+  ];
+}
 
 export function OnboardingWizard({ initialMerchant }: { initialMerchant: MerchantRead | null }) {
+  const [path, setPath] = useState<OnboardingPath>("store");
   const [step, setStep] = useState<Step>(initialMerchant ? 2 : 1);
   const [merchant, setMerchant] = useState<MerchantRead | null>(initialMerchant);
   const [endpoint, setEndpoint] = useState<EndpointRead | null>(null);
   const [revealedKey, setRevealedKey] = useState<string | null>(null);
+  const steps = stepsForPath(path);
 
   return (
     <div className="mx-auto max-w-3xl px-4 py-10">
-      <div className="mb-8 flex items-start gap-3" data-product-brand="">
+      <div className="mb-6 flex items-start gap-3" data-product-brand="">
         <KasGateMark className="mt-0.5 h-9 w-auto flex-none" />
         <div className="min-w-0">
           <h1 className="text-2xl font-semibold text-zinc-100">Get started with KasGate in 60 seconds</h1>
           <p className="mt-1 text-sm text-zinc-400">
-            Start a store with email and USDC/USDT payouts (no Kaspa wallet required on day 1), or link a Kaspa wallet on {NETWORK_LABEL} to monetize an API.
+            Choose your path first. Open a store with email and KAS, USDC, or USDT payouts, or list an HTTP 402 pay per call API on {NETWORK_LABEL}.
           </p>
         </div>
       </div>
 
+      {/* Step 0: Choose path first */}
+      <div className="mb-6 grid gap-3 sm:grid-cols-2" role="radiogroup" aria-label="Choose what you are setting up" data-onboarding-path-picker="">
+        <button
+          type="button"
+          role="radio"
+          aria-checked={path === "store"}
+          data-onboarding-path="store"
+          onClick={() => setPath("store")}
+          className={`card flex min-h-[44px] items-start gap-3 p-4 text-left transition ${path === "store" ? "border-kas-500 bg-kas-500/10" : "hover:border-zinc-700"}`}
+        >
+          <Store className={`mt-0.5 h-5 w-5 shrink-0 ${path === "store" ? "text-kas-400" : "text-zinc-400"}`} aria-hidden />
+          <div>
+            <p className="font-medium text-zinc-100">I&apos;m a store</p>
+            <p className="mt-1 text-xs text-zinc-400">
+              Accept Kaspa checkout links, in person POS, WooCommerce, or Shopify with Direct KAS or auto settled USDC and USDT.
+            </p>
+          </div>
+        </button>
+        <button
+          type="button"
+          role="radio"
+          aria-checked={path === "api"}
+          data-onboarding-path="api"
+          onClick={() => setPath("api")}
+          className={`card flex min-h-[44px] items-start gap-3 p-4 text-left transition ${path === "api" ? "border-kas-500 bg-kas-500/10" : "hover:border-zinc-700"}`}
+        >
+          <Code2 className={`mt-0.5 h-5 w-5 shrink-0 ${path === "api" ? "text-kas-400" : "text-zinc-400"}`} aria-hidden />
+          <div>
+            <p className="font-medium text-zinc-100">I&apos;m selling an API</p>
+            <p className="mt-1 text-xs text-zinc-400">
+              Monetize any HTTP endpoint with pay per call HTTP 402 pricing and publish directly to the KasGate Directory.
+            </p>
+          </div>
+        </button>
+      </div>
+
+      {path === "api" ? (
+        <div className="mb-6 flex flex-col gap-3 rounded-xl border border-kas-500/30 bg-kas-500/5 p-4 sm:flex-row sm:items-center sm:justify-between" data-onboarding-sell-cta="">
+          <div className="min-w-0">
+            <p className="text-sm font-medium text-zinc-100">Ready to list your API?</p>
+            <p className="mt-0.5 text-xs text-zinc-400">
+              Jump straight to the guided API seller flow to configure your upstream URL, pricing, and directory listing.
+            </p>
+          </div>
+          <Link href="/sell" className="btn-primary min-h-[44px] shrink-0 px-4 text-xs sm:text-sm">
+            List your API on /sell
+            <ArrowRight className="h-4 w-4" aria-hidden />
+          </Link>
+        </div>
+      ) : null}
+
       <ol className="mb-8 grid grid-cols-3 gap-2" aria-label="Progress">
-        {STEPS.map((s) => {
+        {steps.map((s) => {
           const done = s.n < step;
           const active = s.n === step;
           return (
@@ -108,7 +164,10 @@ export function OnboardingWizard({ initialMerchant }: { initialMerchant: Merchan
           }}
         />
       ) : null}
-      {step === 2 && merchant && !revealedKey ? (
+      {step === 2 && merchant && !revealedKey && path === "store" ? (
+        <StoreSetupStep merchant={merchant} />
+      ) : null}
+      {step === 2 && merchant && !revealedKey && path === "api" ? (
         <EndpointStep
           merchant={merchant}
           onDone={(e) => {
@@ -127,13 +186,48 @@ export function OnboardingWizard({ initialMerchant }: { initialMerchant: Merchan
         />
       ) : null}
 
-      <section className="mt-12">
-        <h2 className="mb-3 text-sm font-medium uppercase tracking-wide text-zinc-500">Prefer the API? Same thing in curl</h2>
-        <div className="space-y-3">
-          <CodeBlock title="1 · register" code={curlRegisterMerchant(GATEWAY_PUBLIC_URL)} />
-          <CodeBlock title="2 · create endpoint" code={curlCreateEndpoint(GATEWAY_PUBLIC_URL)} />
-        </div>
-      </section>
+      {path === "api" ? (
+        <section className="mt-12">
+          <h2 className="mb-3 text-sm font-medium uppercase tracking-wide text-zinc-500">Prefer the API? Same thing in curl</h2>
+          <div className="space-y-3">
+            <CodeBlock title="1 · register" code={curlRegisterMerchant(GATEWAY_PUBLIC_URL)} />
+            <CodeBlock title="2 · create endpoint" code={curlCreateEndpoint(GATEWAY_PUBLIC_URL)} />
+          </div>
+        </section>
+      ) : null}
+    </div>
+  );
+}
+
+function StoreSetupStep({ merchant }: { merchant: MerchantRead }) {
+  const payoutSummary = formatPayoutHeaderSummary(merchant);
+  return (
+    <div className="card space-y-5 p-6" data-onboarding-store-step="">
+      <div>
+        <h2 className="text-lg font-medium text-zinc-100">Step 2 · Set up your store</h2>
+        <p className="mt-1 text-sm text-zinc-400">
+          Signed in as <span className="text-zinc-200">{merchant.display_name}</span> ·{" "}
+          {payoutSummary ? (
+            <span className="font-mono text-xs text-zinc-300">{payoutSummary}</span>
+          ) : (
+            <Link href="/dashboard#dash-payout" className="text-amber-300 hover:underline">
+              Payout not set (configure in dashboard)
+            </Link>
+          )}
+        </p>
+      </div>
+      <p className="text-sm text-zinc-400">
+        Save your payout address or stablecoin rail, then create your first Pay Link, POS counter, or store embed directly in your dashboard.
+      </p>
+      <div className="flex flex-wrap gap-3">
+        <Link href="/dashboard" className="btn-primary min-h-[44px] px-4">
+          Open store dashboard
+          <ArrowRight className="h-4 w-4" aria-hidden />
+        </Link>
+        <Link href="/docs/pay" className="btn-secondary min-h-[44px] px-4">
+          Read KasGate Pay guide
+        </Link>
+      </div>
     </div>
   );
 }

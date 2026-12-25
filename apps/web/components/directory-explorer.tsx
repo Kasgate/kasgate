@@ -6,12 +6,9 @@ import { useMemo, useState } from "react";
 import { IS_TESTNET } from "@/lib/config";
 import { listedPrice, shortAddress } from "@/lib/format";
 import { categoryLabel, categoryMatches, listDirectoryCategories, normalizeCategorySlug } from "@/lib/directory-categories";
+import { resolveDirectoryExampleUrl } from "@/lib/directory-example";
 import { ROLE_LABELS, parseRole } from "@/lib/node-health";
-
-function normalizeCategorySlugSafe(raw: unknown): string {
-  return normalizeCategorySlug(raw) ?? "";
-}
-import { MIN_SCORE_OPTIONS, meetsMinScore, parseMinScore } from "@/lib/reputation";
+import { MIN_SCORE_OPTIONS, meetsMinScore, parseMinScore, readReputation } from "@/lib/reputation";
 import { AGENT_ROLES, type DirectoryEntry } from "@/lib/types";
 import { CopyButton } from "./copy-button";
 import { DemoChip } from "./demo-chip";
@@ -19,6 +16,10 @@ import { DirectoryPlaygroundTrial } from "./directory-playground-trial";
 import { DirectoryTrustBadges } from "./directory-trust-badges";
 import { NodeHealthBadge } from "./node-health-badge";
 import { ReputationChip } from "./reputation-chip";
+
+function normalizeCategorySlugSafe(raw: unknown): string {
+  return normalizeCategorySlug(raw) ?? "";
+}
 
 export function DirectoryExplorer({ entries }: { entries: DirectoryEntry[] }) {
   const router = useRouter();
@@ -28,6 +29,11 @@ export function DirectoryExplorer({ entries }: { entries: DirectoryEntry[] }) {
   const [category, setCategory] = useState("all");
   const minScore = parseMinScore(searchParams.get("min_score"));
   const role = parseRole(searchParams.get("role"));
+
+  const hasScoredEntries = useMemo(
+    () => entries.some((e) => { const view = readReputation(e.reputation); return view !== null && view.score !== null; }),
+    [entries],
+  );
 
   const scoreOptions = useMemo(() => {
     const set = new Set<number>(MIN_SCORE_OPTIONS);
@@ -61,44 +67,40 @@ export function DirectoryExplorer({ entries }: { entries: DirectoryEntry[] }) {
     const q = query.trim().toLowerCase();
     return entries.filter((e) => {
       if (!categoryMatches(e.category, category)) return false;
-      if (!meetsMinScore(e.reputation, minScore)) return false;
+      if (hasScoredEntries && !meetsMinScore(e.reputation, minScore)) return false;
       if (role !== null && !(e.agent_roles ?? []).includes(role)) return false;
       if (!q) return true;
       return [e.name, e.slug, e.description ?? "", e.category ?? "", categoryLabel(e.category), e.merchant_display_name].some((field) => field.toLowerCase().includes(q));
     });
-  }, [entries, query, category, minScore, role]);
+  }, [entries, query, category, hasScoredEntries, minScore, role]);
 
   return (
     <div>
-      <div className="mb-6 flex flex-col gap-3 sm:flex-row">
+      <div className="mb-5 flex flex-col gap-3 sm:flex-row">
         <div className="relative flex-1">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-500" aria-hidden />
-          <input className="input pl-9" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search APIs, merchants, categories…" aria-label="Search the directory" />
+          <input className="input min-h-[44px] pl-9" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search APIs, merchants, categories..." aria-label="Search the directory" />
         </div>
-        <select className="input sm:w-48" value={category} onChange={(e) => setCategory(e.target.value)} aria-label="Filter by category">
-          <option value="all">All categories</option>
-          {categories.map((c) => (
-            <option key={c.slug} value={c.slug}>
-              {c.label}
-            </option>
-          ))}
-        </select>
-        <select className="input sm:w-48" value={role ?? ""} onChange={(e) => setParam("role", parseRole(e.target.value))} aria-label="Filter by role">
-          <option value="">All roles</option>
-          {roles.map((r) => (
-            <option key={r} value={r}>
-              {ROLE_LABELS[r] ?? r}
-            </option>
-          ))}
-        </select>
-        <select className="input sm:w-44" value={minScore === null ? "" : String(minScore)} onChange={(e) => changeMinScore(e.target.value)} aria-label="Minimum reputation score">
-          <option value="">Any reputation</option>
-          {scoreOptions.map((n) => (
-            <option key={n} value={String(n)}>
-              Score {n}+
-            </option>
-          ))}
-        </select>
+        {roles.length > 0 ? (
+          <select className="input min-h-[44px] sm:w-48" value={role ?? ""} onChange={(e) => setParam("role", parseRole(e.target.value))} aria-label="Filter by role">
+            <option value="">All roles</option>
+            {roles.map((r) => (
+              <option key={r} value={r}>
+                {ROLE_LABELS[r] ?? r}
+              </option>
+            ))}
+          </select>
+        ) : null}
+        {hasScoredEntries ? (
+          <select className="input min-h-[44px] sm:w-44" value={minScore === null ? "" : String(minScore)} onChange={(e) => changeMinScore(e.target.value)} aria-label="Minimum reputation score">
+            <option value="">Any reputation</option>
+            {scoreOptions.map((n) => (
+              <option key={n} value={String(n)}>
+                Score {n}+
+              </option>
+            ))}
+          </select>
+        ) : null}
       </div>
       {categories.length > 0 ? (
         <div className="mb-5 flex flex-wrap gap-2" role="group" aria-label="Filter by category" data-directory-category-pills="">
@@ -111,7 +113,7 @@ export function DirectoryExplorer({ entries }: { entries: DirectoryEntry[] }) {
                 aria-pressed={active}
                 data-directory-category-pill={c.slug}
                 onClick={() => setCategory(c.slug)}
-                className={`rounded-full border px-3 py-1 text-xs font-medium transition ${active ? "border-kas-500 bg-kas-500/15 text-kas-200" : "border-zinc-700 bg-zinc-900 text-zinc-300 hover:border-zinc-500"}`}
+                className={`min-h-[36px] rounded-full border px-3 py-1 text-xs font-medium transition ${active ? "border-kas-500 bg-kas-500/15 text-kas-200" : "border-zinc-700 bg-zinc-900 text-zinc-300 hover:border-zinc-500"}`}
               >
                 {c.label}
               </button>
@@ -123,57 +125,65 @@ export function DirectoryExplorer({ entries }: { entries: DirectoryEntry[] }) {
         {filtered.length} of {entries.length} endpoints
       </p>
       {filtered.length === 0 ? (
-        <div className="card p-10 text-center text-sm text-zinc-500">{minScore !== null ? `No endpoints match your search with a reputation score of ${minScore} or more. Sellers marked New have no score yet and are hidden by this filter.` : "No endpoints match your search."}</div>
+        <div className="card p-10 text-center text-sm text-zinc-500">No endpoints match your search.</div>
       ) : (
         <ul className="grid gap-3 md:grid-cols-2">
-          {filtered.map((e) => (
-            <li key={e.slug} className="card flex min-w-0 flex-col p-4">
-              <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <h2 className="truncate font-medium text-zinc-100">{e.name}</h2>
-                  <p className="text-xs text-zinc-500">by {e.merchant_display_name}</p>
+          {filtered.map((e) => {
+            const exampleUrl = resolveDirectoryExampleUrl(e, IS_TESTNET);
+            return (
+              <li key={e.slug} className="card flex min-w-0 flex-col p-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <h2 className="truncate font-medium text-zinc-100">{e.name}</h2>
+                    <p className="text-xs text-zinc-500">by {e.merchant_display_name}</p>
+                  </div>
+                  <div className="shrink-0 text-right">
+                    <div className="font-mono text-sm font-semibold text-kas-300">{listedPrice(e).primary}</div>
+                    <div className="font-mono text-[11px] text-zinc-600">{listedPrice(e).secondary}</div>
+                  </div>
                 </div>
-                <div className="shrink-0 text-right">
-                  <div className="font-mono text-sm font-semibold text-kas-300">{listedPrice(e).primary}</div>
-                  <div className="font-mono text-[11px] text-zinc-600">{listedPrice(e).secondary}</div>
+                {e.description ? <p className="mt-2 line-clamp-3 text-sm text-zinc-400">{e.description}</p> : null}
+                <DirectoryTrustBadges entry={e} />
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <DemoChip slug={e.slug} payTo={e.pay_to} />
+                  <ReputationChip reputation={e.reputation} />
+                  <NodeHealthBadge health={e.node_health} />
+                  {categoryLabel(e.category) ? (
+                    <span className="badge border-zinc-700 bg-zinc-900 text-zinc-400" data-directory-category-badge={normalizeCategorySlugSafe(e.category)}>
+                      {categoryLabel(e.category)}
+                    </span>
+                  ) : null}
+                  {(e.agent_roles ?? []).map((r) => (
+                    <span key={r} className="badge border-sky-800 bg-sky-500/10 text-sky-300" title={ROLE_LABELS[r] ?? "Agent role"}>{r}</span>
+                  ))}
+                  {e.prepaid_only ? <span className="badge border-kas-800 bg-kas-500/10 text-kas-300">prepaid only</span> : null}
+                  {e.private402 ? (
+                    <span className="badge border-violet-800 bg-violet-500/10 text-violet-300" title={IS_TESTNET ? "Request and response bodies are encrypted between buyer and seller (testnet)" : "Request and response bodies are encrypted between buyer and seller"}>
+                      Private 402
+                    </span>
+                  ) : null}
+                  {e.allowed_methods.map((m) => (
+                    <span key={m} className="badge border-zinc-800 bg-zinc-950 font-mono text-zinc-400">
+                      {m}
+                    </span>
+                  ))}
                 </div>
-              </div>
-              {e.description ? <p className="mt-2 line-clamp-3 text-sm text-zinc-400">{e.description}</p> : null}
-              <DirectoryTrustBadges entry={e} />
-              <div className="mt-3 flex flex-wrap items-center gap-2">
-                <DemoChip slug={e.slug} payTo={e.pay_to} />
-                <ReputationChip reputation={e.reputation} />
-                <NodeHealthBadge health={e.node_health} />
-                {categoryLabel(e.category) ? (
-                  <span className="badge border-zinc-700 bg-zinc-900 text-zinc-400" data-directory-category-badge={normalizeCategorySlugSafe(e.category)}>
-                    {categoryLabel(e.category)}
-                  </span>
-                ) : null}
-                {(e.agent_roles ?? []).map((r) => (
-                  <span key={r} className="badge border-sky-800 bg-sky-500/10 text-sky-300" title={ROLE_LABELS[r] ?? "Agent role"}>{r}</span>
-                ))}
-                {e.prepaid_only ? <span className="badge border-kas-800 bg-kas-500/10 text-kas-300">prepaid only</span> : null}
-                {e.private402 ? (
-                  <span className="badge border-violet-800 bg-violet-500/10 text-violet-300" title={IS_TESTNET ? "Request and response bodies are encrypted between buyer and seller (testnet)" : "Request and response bodies are encrypted between buyer and seller"}>
-                    Private 402
-                  </span>
-                ) : null}
-                {e.allowed_methods.map((m) => (
-                  <span key={m} className="badge border-zinc-800 bg-zinc-950 font-mono text-zinc-400">
-                    {m}
-                  </span>
-                ))}
-              </div>
-              <DirectoryPlaygroundTrial slug={e.slug} freeTrialCalls={e.free_trial_calls ?? 0} />
-              <div className="mt-4 flex items-center gap-2">
-                <code className="flex-1 overflow-x-auto rounded border border-zinc-800 bg-zinc-950 px-2 py-1.5 font-mono text-xs text-zinc-300">{e.proxy_url}</code>
-                <CopyButton value={e.proxy_url} />
-              </div>
-              <p className="mt-2 font-mono text-[11px] text-zinc-600" title={e.pay_to}>
-                pay_to {shortAddress(e.pay_to)}
-              </p>
-            </li>
-          ))}
+                <DirectoryPlaygroundTrial slug={e.slug} freeTrialCalls={e.free_trial_calls ?? 0} />
+                <div className="mt-4 space-y-1">
+                  <span className="block font-mono text-[11px] text-zinc-500">Example request URL</span>
+                  <div className="flex items-center gap-2">
+                    <code className="flex-1 overflow-x-auto rounded border border-zinc-800 bg-zinc-950 px-2.5 py-2 font-mono text-xs text-zinc-300" data-directory-example-url="">
+                      {exampleUrl}
+                    </code>
+                    <CopyButton value={exampleUrl} />
+                  </div>
+                </div>
+                <p className="mt-2 font-mono text-[11px] text-zinc-600" title={e.pay_to}>
+                  pay_to {shortAddress(e.pay_to)}
+                </p>
+              </li>
+            );
+          })}
         </ul>
       )}
     </div>

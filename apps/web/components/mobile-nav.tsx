@@ -1,22 +1,96 @@
 "use client";
 
-import { ChevronDown, Menu, X } from "lucide-react";
+import { ArrowLeftRight, ChevronDown, Menu, X } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useId, useRef, useState } from "react";
-import { DESKTOP_NAV_AFTER, DESKTOP_NAV_BEFORE, DEVELOPERS_NAV, FOOTER_GROUPS, PRIMARY_NAV } from "@/lib/site-nav";
+import {
+  COUNTERPART_ORIGIN,
+  DASHBOARD_NAV,
+  DESKTOP_NAV_BEFORE,
+  DEVELOPERS_NAV,
+  NETWORK_SWITCH_LABEL,
+  PRIMARY_NAV,
+  SIGN_IN_NAV,
+} from "@/lib/site-nav";
 
 function isActive(pathname: string, href: string): boolean {
   return href === "/" ? pathname === "/" : pathname === href || pathname.startsWith(href + "/");
 }
 
-/** Desktop header links in one row, with a Developers dropdown (click, keyboard and Escape friendly). */
+function useSessionAuthenticated(): boolean {
+  const [authenticated, setAuthenticated] = useState(false);
+  const pathname = usePathname();
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/session", { method: "GET", credentials: "same-origin", cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { authenticated?: boolean } | null) => {
+        if (!cancelled && data && typeof data.authenticated === "boolean") {
+          setAuthenticated(data.authenticated);
+        }
+      })
+      .catch(() => {
+        /* keep signed-out default */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [pathname]);
+
+  return authenticated;
+}
+
+/** Bidirectional Mainnet <-> Testnet switcher link preserving the current pathname cleanly. */
+export function NetworkSwitchLink({ className = "", variant = "header" }: { className?: string; variant?: "header" | "mobile" | "footer" }) {
+  const pathname = usePathname() ?? "/";
+  const safePath = pathname.startsWith("/") ? pathname : "/";
+  const href = safePath === "/" ? COUNTERPART_ORIGIN : COUNTERPART_ORIGIN + safePath;
+
+  if (variant === "mobile") {
+    return (
+      <a
+        href={href}
+        data-network-switch="mobile"
+        className={`flex min-h-[44px] items-center justify-between rounded-md border border-zinc-800 bg-zinc-900/70 px-3 py-2 text-sm text-zinc-200 transition hover:border-kas-500/50 hover:text-zinc-50 ${className}`}
+      >
+        <span>{NETWORK_SWITCH_LABEL}</span>
+        <ArrowLeftRight className="h-4 w-4 text-kas-400" aria-hidden />
+      </a>
+    );
+  }
+
+  if (variant === "footer") {
+    return (
+      <a href={href} data-network-switch="footer" className={`inline-flex items-center gap-1.5 text-zinc-400 hover:text-zinc-200 ${className}`}>
+        <ArrowLeftRight className="h-3.5 w-3.5 text-kas-400" aria-hidden />
+        {NETWORK_SWITCH_LABEL}
+      </a>
+    );
+  }
+
+  return (
+    <a
+      href={href}
+      data-network-switch="header"
+      className={`inline-flex min-h-[36px] items-center gap-1 rounded-full border border-zinc-700/80 bg-zinc-900/80 px-2.5 py-1 text-xs font-medium text-zinc-300 transition hover:border-kas-500/60 hover:text-zinc-100 ${className}`}
+    >
+      <ArrowLeftRight className="h-3 w-3 text-kas-400" aria-hidden />
+      <span>{NETWORK_SWITCH_LABEL}</span>
+    </a>
+  );
+}
+
+/** Desktop header links in one row, with Directory visible and auth-aware Sign in / Dashboard link. */
 export function DesktopNav() {
   const pathname = usePathname() ?? "/";
+  const authenticated = useSessionAuthenticated();
   const [open, setOpen] = useState(false);
   const menuId = useId();
   const wrapRef = useRef<HTMLDivElement>(null);
   const devActive = DEVELOPERS_NAV.some((item) => isActive(pathname, item.href));
+  const authLink = authenticated ? DASHBOARD_NAV : SIGN_IN_NAV;
 
   useEffect(() => {
     setOpen(false);
@@ -39,10 +113,10 @@ export function DesktopNav() {
   }, [open]);
 
   const linkClass = (active: boolean) =>
-    "rounded-md px-3 py-2 transition hover:bg-zinc-800/70 hover:text-zinc-100 " + (active ? "text-zinc-100" : "text-zinc-400");
+    "rounded-md px-2.5 py-2 transition hover:bg-zinc-800/70 hover:text-zinc-100 " + (active ? "text-zinc-100" : "text-zinc-400");
 
   return (
-    <nav aria-label="Main" className="hidden items-center gap-1 text-sm lg:flex" data-desktop-nav="">
+    <nav aria-label="Main" className="hidden items-center gap-0.5 text-sm lg:flex" data-desktop-nav="">
       {DESKTOP_NAV_BEFORE.map((item) => (
         <Link key={item.href} href={item.href} aria-current={isActive(pathname, item.href) ? "page" : undefined} className={linkClass(isActive(pathname, item.href))}>
           {item.label}
@@ -79,20 +153,25 @@ export function DesktopNav() {
           </div>
         ) : null}
       </div>
-      {DESKTOP_NAV_AFTER.map((item) => (
-        <Link key={item.href} href={item.href} aria-current={isActive(pathname, item.href) ? "page" : undefined} className={linkClass(isActive(pathname, item.href))}>
-          {item.label}
-        </Link>
-      ))}
+      <Link
+        href={authLink.href}
+        aria-current={isActive(pathname, authLink.href) ? "page" : undefined}
+        className={linkClass(isActive(pathname, authLink.href))}
+        data-desktop-auth-link=""
+      >
+        {authLink.label}
+      </Link>
     </nav>
   );
 }
 
-/** Mobile menu: one tap opens it, a second tap reaches any page (primary links plus every footer group). */
+/** Slim mobile menu: primary links, Sign in / Dashboard, and Mainnet / Testnet switch, all >= 44px touch targets. */
 export function MobileNav() {
   const pathname = usePathname() ?? "/";
+  const authenticated = useSessionAuthenticated();
   const [open, setOpen] = useState(false);
   const panelId = useId();
+  const authLink = authenticated ? DASHBOARD_NAV : SIGN_IN_NAV;
 
   useEffect(() => {
     setOpen(false);
@@ -121,36 +200,31 @@ export function MobileNav() {
         {open ? <X className="h-5 w-5" aria-hidden /> : <Menu className="h-5 w-5" aria-hidden />}
       </button>
       {open ? (
-        <div id={panelId} className="absolute inset-x-0 top-full max-h-[calc(100dvh-4rem)] overflow-y-auto border-b border-zinc-800 bg-zinc-950 px-4 pb-6 pt-2 shadow-2xl" data-mobile-nav-panel="">
-          <nav aria-label="Mobile">
-            <ul className="grid grid-cols-2 gap-1">
+        <div id={panelId} className="absolute inset-x-0 top-full max-h-[calc(100dvh-4rem)] overflow-y-auto border-b border-zinc-800 bg-zinc-950 px-4 pb-5 pt-3 shadow-2xl" data-mobile-nav-panel="">
+          <nav aria-label="Mobile" className="space-y-3">
+            <ul className="space-y-1">
               {PRIMARY_NAV.map((item) => (
                 <li key={item.href}>
                   <Link
                     href={item.href}
                     aria-current={isActive(pathname, item.href) ? "page" : undefined}
-                    className={"block rounded-md px-3 py-2.5 text-sm hover:bg-zinc-800/70 " + (isActive(pathname, item.href) ? "bg-zinc-900 text-zinc-100" : "text-zinc-300")}
+                    className={"flex min-h-[44px] items-center rounded-md px-3 py-2 text-sm hover:bg-zinc-800/70 " + (isActive(pathname, item.href) ? "bg-zinc-900 font-medium text-zinc-100" : "text-zinc-300")}
                   >
                     {item.label}
                   </Link>
                 </li>
               ))}
             </ul>
-            <div className="mt-3 grid grid-cols-2 gap-x-4 gap-y-3 border-t border-zinc-800 pt-3">
-              {FOOTER_GROUPS.map((group) => (
-                <div key={group.title} className="min-w-0">
-                  <p className="px-3 text-[11px] font-medium uppercase tracking-wide text-zinc-500">{group.title}</p>
-                  <ul className="mt-1">
-                    {group.links.map((item) => (
-                      <li key={item.href}>
-                        <a href={item.href} className="block truncate rounded-md px-3 py-1.5 text-sm text-zinc-400 hover:bg-zinc-800/70 hover:text-zinc-100">
-                          {item.label}
-                        </a>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              ))}
+            <div className="grid gap-2 border-t border-zinc-800 pt-3">
+              <Link
+                href={authLink.href}
+                aria-current={isActive(pathname, authLink.href) ? "page" : undefined}
+                data-mobile-auth-link=""
+                className={"flex min-h-[44px] items-center justify-center rounded-md border px-3 py-2 text-sm font-medium transition " + (isActive(pathname, authLink.href) ? "border-kas-500/60 bg-kas-500/10 text-kas-200" : "border-zinc-700 bg-zinc-900 text-zinc-100 hover:border-zinc-500")}
+              >
+                {authLink.label}
+              </Link>
+              <NetworkSwitchLink variant="mobile" />
             </div>
           </nav>
         </div>
