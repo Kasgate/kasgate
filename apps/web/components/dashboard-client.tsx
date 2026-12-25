@@ -360,6 +360,8 @@ export function DashboardClient({ sellKasEnabled = false }: { sellKasEnabled?: b
           <DashboardOnboardingChecklist
             merchantId={merchant.id}
             payoutConfigured={isMerchantPayoutConfigured(merchant)}
+            kaspaAddress={merchant.kaspa_address}
+            settlementAddress={merchant.payout_profile?.settlement_address}
             payLinksCount={payLinks.length}
             endpointsCount={endpoints.length}
             onJumpToSection={jumpToSection}

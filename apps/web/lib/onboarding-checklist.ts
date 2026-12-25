@@ -7,6 +7,10 @@ export type OnboardingPath = "store" | "api";
 export interface GuidedOnboardingInput {
   chosenPath: OnboardingPath | null;
   payoutConfigured: boolean;
+  /** Merchant Kaspa receive address, when saved. */
+  kaspaAddress?: string | null;
+  /** Stablecoin (or other) settlement address saved in Payout Setup, when saved. */
+  settlementAddress?: string | null;
   payLinksCount: number;
   endpointsCount: number;
   dismissed: boolean;
@@ -109,10 +113,28 @@ export function persistOnboardingPathChoice(
  * Shown when the merchant has 0 pay links, 0 endpoints, OR no Kaspa receive address saved yet,
  * and hides automatically once all 3 steps are complete or the merchant dismisses it.
  */
+function hasSavedAddress(value: string | null | undefined): boolean {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+/**
+ * Step 2 is complete when the merchant payout is configured, or when either a Kaspa receive
+ * address or a Payout Setup settlement address is saved (non empty after trimming).
+ */
+export function isGuidedOnboardingPayoutSaved(
+  input: Pick<GuidedOnboardingInput, "payoutConfigured" | "kaspaAddress" | "settlementAddress">,
+): boolean {
+  return (
+    Boolean(input.payoutConfigured) ||
+    hasSavedAddress(input.kaspaAddress) ||
+    hasSavedAddress(input.settlementAddress)
+  );
+}
+
 export function computeGuidedOnboarding(input: GuidedOnboardingInput): GuidedOnboardingState {
   const payLinksCount = Math.max(0, Math.floor(input.payLinksCount || 0));
   const endpointsCount = Math.max(0, Math.floor(input.endpointsCount || 0));
-  const payoutConfigured = Boolean(input.payoutConfigured);
+  const payoutConfigured = isGuidedOnboardingPayoutSaved(input);
   const chosenPath: OnboardingPath | null =
     input.chosenPath === "store" || input.chosenPath === "api" ? input.chosenPath : null;
 
@@ -171,10 +193,12 @@ export function computeGuidedOnboarding(input: GuidedOnboardingInput): GuidedOnb
     {
       id: "save-payout",
       stepNumber: 2,
-      title: "Save your Kaspa receive address",
+      title: chosenPath === "store" ? "Save your payout address" : "Save your Kaspa receive address",
       description: step2Done
         ? "Your payout address is saved. Payments settle directly to your wallet."
-        : "Add your Kaspa address so every payment settles straight to your wallet.",
+        : chosenPath === "store"
+          ? "Choose Kaspa (KAS), USDC on Base, or USDT on Base, BNB, or Solana in Payout Setup."
+          : "Add your Kaspa address so every payment settles straight to your wallet.",
       done: step2Done,
       actionLabel: step2Done ? "Review payout" : "Set receive address",
       targetHash: "#dash-payout",
