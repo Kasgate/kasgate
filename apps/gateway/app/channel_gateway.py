@@ -78,7 +78,7 @@ _OPEN_SIG_RE: Final = re.compile(r"^[0-9a-f]{128}$")
 
 
 class ChannelOpenRequest(ChannelOpenIn):
-    """Body of POST /v1/channels: 02's `ChannelOpenIn` plus the buyer's registration signature and a price pin.
+    """Body of POST /v1/channels: the `ChannelOpenIn` plus the buyer's registration signature and a price pin.
 
     `buyer_sig` (128 lowercase hex, BIP-340 by `buyer_pubkey` over `channel_open_digest`) is declared optional only
     so that a missing or malformed signature gets the route's 422 `channel_open_signature_invalid` instead of a
@@ -485,7 +485,7 @@ async def open_channel(
     engine: Annotated[PaymentVerifier, Depends(get_engine)],
     redis: Annotated[Redis, Depends(get_redis)],
 ) -> JSONResponse:
-    """Record a channel ONLY from 02's VerifiedOpen (exact script, amount and >= 1 confirmation).
+    """Record a channel ONLY from a VerifiedOpen (exact script, amount and >= 1 confirmation).
 
     kasgate-private-402-v1: for a Private 402 endpoint `merchant_pubkey` must be a key GET /v1/channels/params handed
     out for this slug; the channel row stores its HD index (`private_hd_index`, unique per slug).

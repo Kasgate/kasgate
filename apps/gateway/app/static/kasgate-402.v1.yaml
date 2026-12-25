@@ -1219,7 +1219,7 @@ paths:
       - channels
       operationId: openChannel
       summary: Open channel
-      description: 'Record a channel ONLY from 02''s VerifiedOpen (exact script, amount and >= 1 confirmation).
+      description: 'Record a channel ONLY from a VerifiedOpen (exact script, amount and >= 1 confirmation).
 
 
         kasgate-private-402-v1: for a Private 402 endpoint `merchant_pubkey` must be a key GET /v1/channels/params handed
@@ -5982,7 +5982,7 @@ components:
       - output_index
       - buyer_pubkey
       - capacity_sompi
-      description: 'Body of POST /v1/channels: 02''s `ChannelOpenIn` plus the buyer''s registration signature and a price
+      description: 'Body of POST /v1/channels: the `ChannelOpenIn` plus the buyer''s registration signature and a price
         pin.
 
 
