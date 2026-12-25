@@ -9,8 +9,8 @@ export const MAINNET_API_URL = "https://api.kasgate.app";
 export const TESTNET_GATEWAY_URL = "https://gw-testnet.kasgate.app";
 
 /** Shared social preview image, always served from the mainnet host. */
-export const OG_IMAGE_URL = `${MAINNET_SITE_URL}/og.png?v=2`;
-const OG_IMAGE = { url: OG_IMAGE_URL, width: 1200, height: 630, alt: "KasGate: KasGate Pay checkout and GateKeeper pay-per-call APIs on Kaspa" };
+export const OG_IMAGE_URL = `${MAINNET_SITE_URL}/og.png?v=3`;
+const OG_IMAGE = { url: OG_IMAGE_URL, width: 1200, height: 630, alt: "KasGate: non custodial Kaspa payments with KasGate Pay, HTTP 402 pay per call APIs and MCP" };
 
 export function siteUrl(isTestnet: boolean = IS_TESTNET): string {
   return isTestnet ? TESTNET_SITE_URL : MAINNET_SITE_URL;
@@ -71,14 +71,14 @@ export function rootNetworkMetadata(isTestnet: boolean = IS_TESTNET): Metadata {
 
 export const HOME_SEO = {
   mainnet: {
-    title: "KasGate — KasGate Pay checkout and GateKeeper HTTP 402 APIs on Kaspa",
+    title: "KasGate | Non Custodial Kaspa Payments with KasGate Pay and GateKeeper HTTP 402 APIs",
     description:
-      "KasGate Pay: non-custodial $KAS checkout with Direct KAS and USDC/USDT stablecoin settlement. GateKeeper: HTTP 402 pay-per-call APIs. Both live on Kaspa mainnet.",
+      "Non custodial Kaspa payments for merchants, APIs and autonomous agents. KasGate Pay checkout with Direct KAS and USDC or USDT settlement, GateKeeper HTTP 402 pay per call APIs, L1 webhooks and MCP. Live on Kaspa Mainnet.",
   },
   testnet: {
-    title: "KasGate — KasGate Pay checkout and GateKeeper HTTP 402 APIs on Kaspa testnet-10",
+    title: "KasGate | Non Custodial Kaspa Payments with KasGate Pay and GateKeeper HTTP 402 APIs on Testnet 10",
     description:
-      "KasGate Pay: non-custodial $KAS checkout with Direct KAS and USDC/USDT stablecoin settlement. GateKeeper: HTTP 402 pay-per-call APIs. Testnet-10 sandbox.",
+      "Non custodial Kaspa payments for merchants, APIs and autonomous agents. KasGate Pay checkout with Direct KAS and USDC or USDT settlement, GateKeeper HTTP 402 pay per call APIs, L1 webhooks and MCP. Kaspa Testnet 10 sandbox.",
   },
 } as const;
 

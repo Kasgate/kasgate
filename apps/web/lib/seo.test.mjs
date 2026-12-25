@@ -229,7 +229,7 @@ test("page metadata helper: canonical, Open Graph and Twitter card with the shar
   assert.equal(m.openGraph?.url, "https://kasgate.app/quickstart");
   assert.equal(m.openGraph?.title, "Quickstart");
   assert.equal(m.openGraph?.description, "Desc");
-  assert.equal(OG_IMAGE_URL, "https://kasgate.app/og.png?v=2");
+  assert.equal(OG_IMAGE_URL, "https://kasgate.app/og.png?v=3");
   assert.deepEqual(m.openGraph?.images, [{ url: OG_IMAGE_URL, width: 1200, height: 630, alt: m.openGraph.images[0].alt }]);
   assert.equal(m.twitter?.card, "summary_large_image");
   assert.equal(m.twitter?.title, "Quickstart");
@@ -248,14 +248,14 @@ test("socialTitle overrides Open Graph and Twitter titles without changing the p
   assert.equal(m.twitter?.title, "KasGate Docs");
 });
 
-test("/docs uses social title 'KasGate Docs'; /pay descriptions mention 1-line HTML checkout and stablecoin settlement", () => {
+test("/docs uses social title 'KasGate Docs'; /pay descriptions mention one line HTML checkout and non custodial stablecoin settlement", () => {
   const docs = readFileSync(join(root, "app/docs/page.tsx"), "utf8");
   assert.match(docs, /title: "Docs", socialTitle: "KasGate Docs"/);
   const pay = readFileSync(join(root, "app/pay/page.tsx"), "utf8");
   const descs = [...pay.matchAll(/description:\s*"([^"]+)"/g)].map((x) => x[1]);
   assert.equal(descs.length, 2);
   for (const d of descs) {
-    for (const s of ["1-line HTML checkout", "non-custodial USDC/USDT stablecoin settlement", "zero KAS volatility"]) assert.ok(d.includes(s), d);
+    for (const s of ["one line HTML checkout", "non custodial Direct KAS and USDC or USDT stablecoin settlement", "signed receipts"]) assert.ok(d.includes(s), d);
     assert.doesNotMatch(d, FORBIDDEN);
   }
 });
@@ -265,13 +265,13 @@ test("homepage metadata covers KasGate Pay and GateKeeper, no outdated fee copy"
     const m = homeMetadata(isTestnet);
     const title = m.title.absolute;
     for (const s of ["KasGate Pay", "GateKeeper", "HTTP 402"]) assert.ok(title.includes(s), title);
-    for (const s of ["non-custodial $KAS checkout", "Direct KAS", "USDC/USDT stablecoin settlement", "HTTP 402 pay-per-call APIs"]) assert.ok(m.description.includes(s), m.description);
+    for (const s of ["Non custodial Kaspa payments", "KasGate Pay", "Direct KAS", "USDC or USDT settlement", "HTTP 402 pay per call APIs", "MCP"]) assert.ok(m.description.includes(s), m.description);
     assert.equal(m.alternates?.canonical, "/");
     assert.equal(m.openGraph?.url, isTestnet ? "https://testnet.kasgate.app" : "https://kasgate.app");
     assert.doesNotMatch(title + m.description, FORBIDDEN);
   }
-  assert.match(HOME_SEO.mainnet.description, /Kaspa mainnet/);
-  assert.match(HOME_SEO.testnet.description, /Testnet-10/);
+  assert.match(HOME_SEO.mainnet.description, /Kaspa Mainnet/);
+  assert.match(HOME_SEO.testnet.description, /Testnet 10/);
 });
 
 test("every public page uses the shared metadata helper with its own path", () => {
@@ -691,4 +691,97 @@ test("KasRelay is presented as live with its 1.5% fee across the homepage, quick
   assert.doesNotMatch(prose, /[\u2014\u2013]/, "no em or en dashes");
   assert.doesNotMatch(prose, PARTNER_NAMES);
   assert.doesNotMatch(prose, INTERNAL_REFS);
+});
+
+// ---- OG card v3 and refreshed social metadata -------------------------------------------------------------------
+
+const OG_V3_METADATA_FILES = [
+  "app/layout.tsx",
+  "app/pay/page.tsx",
+  "app/directory/page.tsx",
+  "app/merchants/page.tsx",
+  "app/docs/page.tsx",
+  "app/docs/agent-budgets/page.tsx",
+  "app/docs/kaspa-l1/page.tsx",
+  "app/docs/pay/page.tsx",
+];
+
+function walkFiles(dir, out = []) {
+  for (const name of readdirSync(dir)) {
+    if (name === "node_modules" || name === ".next" || name === ".git") continue;
+    const full = join(dir, name);
+    if (statSync(full).isDirectory()) walkFiles(full, out);
+    else out.push(full);
+  }
+  return out;
+}
+
+/** Quoted string literals inside the exported metadata object (layout, SOCIAL_DESCRIPTION) or pageMetadata call. */
+function metadataStrings(rel) {
+  const src = readFileSync(join(root, rel), "utf8");
+  const start = src.search(/^(?:const SOCIAL_DESCRIPTION|export const metadata)/m);
+  assert.ok(start >= 0, rel + " has metadata");
+  let end;
+  if (rel === "app/layout.tsx") {
+    end = src.indexOf("export const viewport", start);
+  } else {
+    const pathAt = src.indexOf("path:", start);
+    end = src.indexOf("});", pathAt) + 3;
+  }
+  assert.ok(end > start, rel + " metadata block end");
+  const block = src.slice(start, end);
+  return [...block.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((m) => m[1]).filter((t) => !t.startsWith("/") || /\s/.test(t));
+}
+
+test("og.png?v=3 is the shared social image and no og.png?v=2 reference remains in apps/web", () => {
+  assert.equal(OG_IMAGE_URL, "https://kasgate.app/og.png?v=3");
+  const hits = [];
+  for (const file of walkFiles(root)) {
+    if (file.endsWith("seo.test.mjs")) continue;
+    if (/\.(png|ico|jpg|jpeg|webp|gif|woff2?|zip|pdf)$/i.test(file)) continue;
+    const text = readFileSync(file, "utf8");
+    if (/og\.png\?v=2/.test(text)) hits.push(relative(root, file));
+    for (const m of text.matchAll(/og\.png(\?v=\d+)?/g)) {
+      if (m[1] !== "?v=3") hits.push(relative(root, file) + " unversioned or stale: " + m[0]);
+    }
+  }
+  assert.deepEqual(hits, []);
+  assert.match(readFileSync(join(root, "app/layout.tsx"), "utf8"), /OG_IMAGE_URL/);
+});
+
+test("apps/web/public/og.png is the approved 1200x630 PNG", () => {
+  const png = readFileSync(join(root, "public/og.png"));
+  assert.deepEqual([...png.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  assert.equal(png.subarray(12, 16).toString("ascii"), "IHDR");
+  assert.equal(png.readUInt32BE(16), 1200);
+  assert.equal(png.readUInt32BE(20), 630);
+});
+
+test("refreshed Open Graph and Twitter titles and descriptions are dash free and name no partner or version", () => {
+  const dash = /[\u2010-\u2015-]|\s-\s/;
+  const banned = new RegExp(["\\b" + "v" + "2\\b", "\\bA" + "I\\b", "change" + "now", "change" + "lly", "top" + "per"].join("|"), "i");
+  const checked = OG_V3_METADATA_FILES.map((rel) => [rel, metadataStrings(rel)]);
+  checked.push(["HOME_SEO", [HOME_SEO.mainnet.title, HOME_SEO.mainnet.description, HOME_SEO.testnet.title, HOME_SEO.testnet.description]]);
+  for (const [rel, strings] of checked) {
+    assert.ok(strings.length >= 2, rel + " metadata strings found: " + JSON.stringify(strings));
+    for (const text of strings) {
+      if (/^(website|summary_large_image|KasGate)$/.test(text) || text.startsWith("%s") || /^[\d x]+$/.test(text)) continue;
+      // URL paths and file names such as /directory/manifest.json are not prose.
+      const prose = text.replace(/\/[\w./-]+/g, "");
+      assert.doesNotMatch(prose, dash, rel + " dash in: " + text);
+      assert.doesNotMatch(text, banned, rel + " banned term in: " + text);
+    }
+  }
+  for (const isTestnet of [false, true]) {
+    const m = homeMetadata(isTestnet);
+    for (const text of [m.title.absolute, m.description, m.openGraph.title, m.openGraph.description, m.twitter.title, m.twitter.description]) {
+      assert.doesNotMatch(text, dash, "home dash in: " + text);
+    }
+    assert.equal(m.openGraph.images[0].url, "https://kasgate.app/og.png?v=3");
+    assert.deepEqual(m.twitter.images, ["https://kasgate.app/og.png?v=3"]);
+  }
+  const pay = metadataStrings("app/pay/page.tsx").join("\n");
+  assert.match(pay, /one line HTML checkout/);
+  const docsPay = metadataStrings("app/docs/pay/page.tsx").join("\n");
+  assert.match(docsPay, /60 Second Merchant Guide/);
 });

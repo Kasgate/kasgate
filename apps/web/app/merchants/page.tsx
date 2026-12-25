@@ -7,7 +7,7 @@ import { pageMetadata } from "@/lib/seo";
 
 export const metadata: Metadata = pageMetadata({
   title: "Merchants Accepting KasGate",
-  description: "Browse stores that accept KasGate payments on Kaspa. Merchants opt in and every listing is reviewed.",
+  description: "Browse stores that accept KasGate Pay on Kaspa with non custodial Direct KAS and stablecoin checkout. Merchants opt in and every listing is reviewed.",
   path: "/merchants",
 });
 
