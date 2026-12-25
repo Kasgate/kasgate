@@ -13,12 +13,16 @@ import {
 export function DashboardOnboardingChecklist({
   merchantId,
   payoutConfigured,
+  kaspaAddress,
+  settlementAddress,
   payLinksCount,
   endpointsCount,
   onJumpToSection,
 }: {
   merchantId?: string | null;
   payoutConfigured: boolean;
+  kaspaAddress?: string | null;
+  settlementAddress?: string | null;
   payLinksCount: number;
   endpointsCount: number;
   onJumpToSection: (hash: string) => void;
@@ -67,11 +71,13 @@ export function DashboardOnboardingChecklist({
       computeGuidedOnboarding({
         chosenPath,
         payoutConfigured,
+        kaspaAddress,
+        settlementAddress,
         payLinksCount,
         endpointsCount,
         dismissed,
       }),
-    [chosenPath, payoutConfigured, payLinksCount, endpointsCount, dismissed],
+    [chosenPath, payoutConfigured, kaspaAddress, settlementAddress, payLinksCount, endpointsCount, dismissed],
   );
 
   if (!hydrated || !state.visible) return null;

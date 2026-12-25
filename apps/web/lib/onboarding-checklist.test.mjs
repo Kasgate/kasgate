@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   computeGuidedOnboarding,
+  isGuidedOnboardingPayoutSaved,
   guidedOnboardingStorageKey,
   parseStoredOnboardingPrefs,
   serializeStoredOnboardingPrefs,
@@ -199,4 +200,95 @@ test("store onboarding, dashboard checklist, nav, and pay links UX conversion fi
   assert.ok(shopify.includes("shopify-quick-start"));
   assert.ok(shopify.includes("Advanced / Custom Developer Integration"));
   assert.ok(shopify.indexOf("shopify-quick-start") < shopify.indexOf("Advanced / Custom Developer Integration"));
+});
+
+test("store path step 2 asks for a payout address while the API path keeps its Kaspa wording", () => {
+  const store = computeGuidedOnboarding({
+    chosenPath: "store",
+    payoutConfigured: false,
+    payLinksCount: 0,
+    endpointsCount: 0,
+    dismissed: false,
+  });
+  assert.equal(store.steps[1].title, "Save your payout address");
+  assert.equal(
+    store.steps[1].description,
+    "Choose Kaspa (KAS), USDC on Base, or USDT on Base, BNB, or Solana in Payout Setup.",
+  );
+  for (const text of [store.steps[1].title, store.steps[1].description]) {
+    assert.ok(!/[\u2013\u2014]/.test(text), "no em or en dashes");
+    assert.ok(!/\s-\s|\w-\w/.test(text), "no prose hyphens");
+  }
+
+  for (const chosenPath of ["api", null]) {
+    const other = computeGuidedOnboarding({
+      chosenPath,
+      payoutConfigured: false,
+      payLinksCount: 0,
+      endpointsCount: 0,
+      dismissed: false,
+    });
+    assert.equal(other.steps[1].title, "Save your Kaspa receive address");
+    assert.equal(other.steps[1].description, "Add your Kaspa address so every payment settles straight to your wallet.");
+  }
+});
+
+test("step 2 is done when either the Kaspa address or the payout settlement address is saved", () => {
+  const baseInput = {
+    chosenPath: "store",
+    payoutConfigured: false,
+    payLinksCount: 0,
+    endpointsCount: 0,
+    dismissed: false,
+  };
+
+  const kaspaOnly = computeGuidedOnboarding({
+    ...baseInput,
+    kaspaAddress: "kaspa:qptestkaspaaddress",
+    settlementAddress: null,
+  });
+  assert.equal(kaspaOnly.steps[1].done, true);
+
+  const settlementOnly = computeGuidedOnboarding({
+    ...baseInput,
+    kaspaAddress: null,
+    settlementAddress: "0x1111111111111111111111111111111111111111",
+  });
+  assert.equal(settlementOnly.steps[1].done, true);
+
+  const settlementWithEmptyKaspa = computeGuidedOnboarding({
+    ...baseInput,
+    kaspaAddress: "",
+    settlementAddress: "0x1111111111111111111111111111111111111111",
+  });
+  assert.equal(settlementWithEmptyKaspa.steps[1].done, true);
+
+  const neither = computeGuidedOnboarding({
+    ...baseInput,
+    kaspaAddress: null,
+    settlementAddress: null,
+  });
+  assert.equal(neither.steps[1].done, false);
+
+  const blank = computeGuidedOnboarding({
+    ...baseInput,
+    kaspaAddress: "   ",
+    settlementAddress: "  ",
+  });
+  assert.equal(blank.steps[1].done, false);
+
+  const legacyFlag = computeGuidedOnboarding({ ...baseInput, payoutConfigured: true });
+  assert.equal(legacyFlag.steps[1].done, true);
+
+  assert.equal(isGuidedOnboardingPayoutSaved({ payoutConfigured: false, settlementAddress: "0xabc" }), true);
+  assert.equal(isGuidedOnboardingPayoutSaved({ payoutConfigured: false }), false);
+});
+
+test("dashboard passes kaspa_address and payout_profile settlement_address into the checklist", () => {
+  const client = webSrc("components/dashboard-client.tsx");
+  assert.ok(client.includes("kaspaAddress={merchant.kaspa_address}"));
+  assert.ok(client.includes("settlementAddress={merchant.payout_profile?.settlement_address}"));
+  const checklist = webSrc("components/dashboard-onboarding-checklist.tsx");
+  assert.ok(checklist.includes("kaspaAddress,"));
+  assert.ok(checklist.includes("settlementAddress,"));
 });
