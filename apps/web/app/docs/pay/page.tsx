@@ -248,7 +248,7 @@ export function verifyPaySession(session, publishedKeys /* receipt_signing_pubke
 const RECONCILIATION_HELP: Record<(typeof RECONCILIATION_STATUSES)[number], string> = {
   pending: "Quote created; waiting for the buyer's KAS payment.",
   kas_confirmed: IS_TESTNET ? "The L1 KAS payment is verified on testnet-10." : "The L1 KAS payment is verified on Kaspa mainnet.",
-  stablecoin_settled: IS_TESTNET ? "The 1:1 USDC or USDT payout is recorded (simulated on the TN10 sandbox)." : "The 1:1 USDC or USDT payout is recorded.",
+  stablecoin_settled: IS_TESTNET ? "The instant swap partner delivers the 1:1 USDC or USDT payout to the merchant destination address (simulated on the TN10 sandbox)." : "The instant swap partner delivers the 1:1 USDC or USDT payout to the merchant destination address.",
   reconciled: "Payment, payout and receipt are matched to the order. Direct KAS orders reconcile once KAS is confirmed.",
 };
 
@@ -576,7 +576,7 @@ export default function KasGatePayDocsPage() {
         The gateway&apos;s USDC on Base route is merchant-authenticated, so a browser on your site cannot call them directly. Add{" "}
         <code className="font-mono text-zinc-300">data-stablecoin-endpoint</code> pointing at a small proxy on your own server (it holds your API key), plus{" "}
         <code className="font-mono text-zinc-300">data-usdc-base-address</code> for the payout address.
-        The checkout is non-custodial: one {IS_TESTNET ? "testnet-10" : "Kaspa mainnet"} transaction (two outputs, or a single output when no KasGate fee applies: 0% under 26.67 KAS), and you receive exactly the invoice amount.
+        The checkout is non custodial: the on chain KasGate fee on stablecoin rails is 0% at every order size, so the buyer sends one single output {IS_TESTNET ? "testnet-10" : "Kaspa mainnet"} transaction to the instant swap partner&apos;s deposit address, and you receive exactly the invoice amount.
       </p>
       <ul className="mt-3 list-disc space-y-1 pl-5 text-sm text-zinc-400">
         <li>
@@ -641,7 +641,7 @@ export default function KasGatePayDocsPage() {
       <h2 className="mt-12 text-xl font-semibold text-zinc-50">Itemized cryptographic receipts</h2>
       <p className="mb-3 mt-2 text-sm text-zinc-400">
         When a checkout settles, the sheet renders an itemized receipt with Copy JSON and Download JSON buttons: <code className="font-mono text-zinc-300">receipt_id</code>, order and invoice ids,
-        line items, gross USD, the KAS amount and spot rate, the platform fee (0% under 26.67 KAS, 0.75% from 26.67 KAS; 0% during the {IS_TESTNET ? "testnet-10 launch" : "launch"}), net settlement, the L1 <code className="font-mono text-zinc-300">kas_tx_id</code>,
+        line items, gross USD, the KAS amount and spot rate, the platform fee (0% under 26.67 KAS, 0.75% from 26.67 KAS{IS_TESTNET ? "; 0% during the testnet-10 launch" : ""}), net settlement, the L1 <code className="font-mono text-zinc-300">kas_tx_id</code>,
         the settlement hash{IS_TESTNET ? (<> (with a <code className="font-mono text-zinc-300">tn10_sandbox</code> badge for simulated settlements)</>) : null} and the signature proof from the gateway-signed
         kasgate-receipt-v1. The same object is dispatched as <code className="font-mono text-zinc-300">kasgate-pay:itemized-receipt</code>. As with every receipt, verify it on your server
         before fulfilling.
@@ -683,7 +683,7 @@ export default function KasGatePayDocsPage() {
       <p className="mb-3 mt-2 text-sm text-zinc-400">
         Refunds never pass through KasGate. From the dashboard&apos;s <span className="text-zinc-200">KasGate Pay operations</span> panel, choose Refund on a settled order, pick KAS, USDC or USDT,
         a full or partial amount and the customer&apos;s address (pre-filled from the captured payer address). KasGate returns a pre-filled wallet payout URI with a QR code and a memo; you send
-        the refund from your own wallet and log its 64-hex KAS tx hash, which the gateway verifies on {IS_TESTNET ? "testnet-10" : "Kaspa mainnet"} L1 and links a refund receipt to the original sale. {IS_TESTNET ? (<>TN10 stablecoin refunds and demo-order refunds can only be simulated (<code className="font-mono text-zinc-300">sandbox_simulate: true</code>). </>) : null}Refund ids are <code className="font-mono text-zinc-300">rfd_</code> followed by 32 hex characters.
+        the refund from your own wallet. Only KAS refunds are confirmed by logging the 64 hex Kaspa tx hash, which the gateway verifies on {IS_TESTNET ? "Kaspa Testnet 10" : "Kaspa mainnet"} L1 and links a refund receipt to the original sale.{" "}{IS_TESTNET ? "" : "On Mainnet, USDC or USDT refund tx hashes cannot be confirmed, and the gateway refuses them."} {IS_TESTNET ? (<>TN10 stablecoin refunds and demo-order refunds can only be simulated (<code className="font-mono text-zinc-300">sandbox_simulate: true</code>). </>) : null}Refund ids are <code className="font-mono text-zinc-300">rfd_</code> followed by 32 hex characters.
       </p>
       <CodeBlock code={networkSample(REFUND_SAMPLE)} title="bash" />
 
@@ -842,22 +842,22 @@ export default function KasGatePayDocsPage() {
         .
       </p>
 
-      <h2 className="mt-12 text-xl font-semibold text-zinc-50">How the money moves (non-custodial)</h2>
+      <h2 className="mt-12 text-xl font-semibold text-zinc-50">How the money moves (non custodial)</h2>
       <ul className="mt-3 list-disc space-y-2 pl-5 text-sm text-zinc-400">
         <li>
-          <span className="text-zinc-200">Buyer pays KAS on L1.</span> Each checkout is an immutable server-side quote that expires after 15 minutes. For Direct KAS the deposit address is your own {IS_TESTNET ? "kaspatest:" : "kaspa:"} address; for stablecoin rails it is the KasGate {IS_TESTNET ? "testnet-10" : "mainnet"} settlement address.
+          <span className="text-zinc-200">Buyer pays KAS on L1.</span> Each checkout is an immutable server side quote that expires after 15 minutes. For Direct KAS, the buyer sends KAS straight to your own {IS_TESTNET ? "kaspatest:" : "kaspa:"} address, with the small KasGate protocol fee on orders from 26.67 KAS. For stablecoin rails (USDC on Base, USDT on Base, USDT on BNB, and USDT on Solana), the buyer sends KAS straight to the instant swap partner&apos;s one time {IS_TESTNET ? "kaspatest:" : "kaspa:"} deposit address for that locked quote. KasGate never receives the deposit.
         </li>
         <li>
-          <span className="text-zinc-200">Sequencer verifies on L1.</span> KasGate checks that the transaction was accepted on {IS_TESTNET ? "testnet-10" : "Kaspa mainnet"}, pays the deposit address, and covers the quoted sompi. Each txid can settle only one checkout.
+          <span className="text-zinc-200">KasGate verifies on L1.</span> KasGate checks that the transaction was accepted on {IS_TESTNET ? "Kaspa Testnet 10" : "Kaspa mainnet"}, that it pays the deposit address shown for that checkout, and that it covers the quoted sompi. Each txid can settle only one checkout.
         </li>
         <li>
-          <span className="text-zinc-200">Facilitator routes the payout.</span> For Direct KAS the buyer&apos;s transaction is the payout. For stablecoin rails the facilitator records a 1:1 USD swap/bridge payout to your address on the chosen chain{IS_TESTNET ? "; on this testnet sandbox that record is simulated and nothing is sent on any stablecoin chain." : "."}
+          <span className="text-zinc-200">Payout.</span> For Direct KAS the buyer&apos;s transaction is the payout. For stablecoin rails the instant swap partner delivers the locked USDC or USDT straight to your destination address on your chosen chain{IS_TESTNET ? " (on this testnet sandbox that payout is simulated and nothing is sent on any stablecoin chain)" : ""}. KasGate never takes a deposit or holds merchant or buyer funds.
         </li>
         <li>
           <span className="text-zinc-200">Receipt issued.</span> The gateway signs a kasgate-receipt-v1 that commits to the quote (amount, rail, addresses), the payout record and the L1 txid.
         </li>
       </ul>
-      <p className="mt-3 text-sm text-zinc-500">KasGate Pay never asks for a private key, and Direct KAS settles straight to your own address.{IS_TESTNET ? " On this testnet sandbox, no real assets are moved." : ""}</p>
+      <p className="mt-3 text-sm text-zinc-500">KasGate Pay never asks for a private key, Direct KAS settles straight to your own address, and stablecoin payouts arrive straight from the instant swap partner.{IS_TESTNET ? " On this testnet sandbox, no real assets are moved." : ""}</p>
 
       <h2 className="mt-12 text-xl font-semibold text-zinc-50">window.KasGatePay API</h2>
       <p className="mb-3 mt-2 text-sm text-zinc-400">

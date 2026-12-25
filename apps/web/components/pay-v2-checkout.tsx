@@ -902,7 +902,7 @@ export function PayLinkCheckout({ slug, buyKasEnabled = false }: { slug: string;
                     <div className="min-w-0">
                       <h2 className="text-sm font-semibold text-amber-200">Additional amount needed</h2>
                       <p className="mt-1 text-xs text-amber-100/90">
-                        We received a partial payment. Send the remaining{" "}
+                        This checkout received a partial payment. Send the remaining{" "}
                         <strong className="text-amber-100" data-testid="underpaid-remaining">
                           {remainingFiatText(session, currency)
                             ? remainingFiatText(session, currency) + " (" + (activeKasText ?? "-") + " KAS)"

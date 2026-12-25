@@ -145,7 +145,7 @@ export default function QuickstartPage() {
       <ul className="mt-3 list-disc space-y-1 pl-5 text-sm text-zinc-400" data-fee-schedule="">
         <li>
           <span className="text-zinc-200">Paid API calls (HTTP 402):</span> 1.0%. Calls of 20 KAS or more settle directly on L1; smaller calls are
-          cheaper through prepaid credit or a payment channel.
+          cheaper through prepaid credit{IS_TESTNET ? " or a payment channel" : ""}.{" "}{IS_TESTNET ? "" : "Payment channels are available on Testnet 10 only; Mainnet uses prepaid credit."}
         </li>
         <li>
           <span className="text-zinc-200">KasGate Pay:</span> 0% under 26.67 KAS, 0.75% from 26.67 KAS{IS_TESTNET ? " (0% during the testnet-10 launch)" : ""}. Payments of 26.67 KAS or more settle directly on L1.
