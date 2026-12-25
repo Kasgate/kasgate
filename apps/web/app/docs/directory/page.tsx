@@ -14,6 +14,8 @@ export const metadata: Metadata = pageMetadata({
 });
 
 const GATEWAY = IS_TESTNET ? TESTNET_GATEWAY_URL : MAINNET_GATEWAY_URL;
+/** Self hosted live sample files, so every curl example below runs as written. */
+const SAMPLE_SITE = IS_TESTNET ? "https://testnet.kasgate.app" : "https://kasgate.app";
 
 const UTILITIES: { slug: string; title: string; body: string; query: string; params: string[] }[] = [
   {
@@ -32,7 +34,7 @@ const UTILITIES: { slug: string; title: string; body: string; query: string; par
     slug: "pdf-to-markdown",
     title: "PDF to Markdown and Table Extractor",
     body: "Download a public PDF and convert its text and tables to Markdown.",
-    query: "/p/pdf-to-markdown?url=https://example.com/sample.pdf&max_pages=25",
+    query: `/p/pdf-to-markdown?url=${SAMPLE_SITE}/sample.pdf&max_pages=25`,
     params: ["url: the public PDF to convert (required).", "max_pages: how many pages to read, up to 25 in this example."],
   },
   {
@@ -46,7 +48,7 @@ const UTILITIES: { slug: string; title: string; body: string; query: string; par
     slug: "rss-to-json",
     title: "RSS and Atom Feed Normalizer",
     body: "Fetch a public RSS or Atom feed and return its items as normalized JSON.",
-    query: "/p/rss-to-json?url=https://example.com/feed.xml&limit=20",
+    query: `/p/rss-to-json?url=${SAMPLE_SITE}/feed.xml&limit=20`,
     params: ["url: the public feed URL (required).", "limit: the maximum number of items to return."],
   },
   {

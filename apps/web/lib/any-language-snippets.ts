@@ -8,7 +8,9 @@
  *   receipt       X-KasGate-Prepaid-Receipt (prepaid), PAYMENT-RESPONSE (L1), X-KasGate-Receipt (channel)
  */
 
-export const ANY_LANGUAGE_GATEWAY = "https://gw-kasgate.dagvault.io";
+const ANY_LANGUAGE_IS_TESTNET = (process.env.NEXT_PUBLIC_KASPA_NETWORK ?? "kaspa:testnet-10").trim().toLowerCase().includes("testnet");
+/** Network aware public gateway: Mainnet gw.kasgate.app, Testnet 10 gw-testnet.kasgate.app. */
+export const ANY_LANGUAGE_GATEWAY = ANY_LANGUAGE_IS_TESTNET ? "https://gw-testnet.kasgate.app" : "https://gw.kasgate.app";
 export const ANY_LANGUAGE_DEMO_URL = `${ANY_LANGUAGE_GATEWAY}/p/kas-price`;
 export const ANY_LANGUAGE_EXAMPLES_URL = "https://github.com/Kasgate/kasgate/tree/main/examples/any-language";
 

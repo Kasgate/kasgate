@@ -10,8 +10,9 @@ export const metadata: Metadata = pageMetadata({ title: IS_TESTNET ? "Seller rep
     ? "How a KasGate seller's reputation score is earned, and how buyers filter endpoints by it. Kaspa testnet-10."
     : "How a KasGate seller's reputation score is earned, and how buyers filter endpoints by it. Kaspa mainnet.", path: "/docs/reputation" });
 
-const PY_SNIPPET = `found = await client.discover("https://gw-kasgate.dagvault.io", query="weather", min_score=60)`;
-const JS_SNIPPET = `const found = await discover("https://gw-kasgate.dagvault.io", { query: "weather", minScore: 60 });`;
+const GATEWAY = IS_TESTNET ? "https://gw-testnet.kasgate.app" : "https://gw.kasgate.app";
+const PY_SNIPPET = `found = await client.discover("${GATEWAY}", query="weather", min_score=60)`;
+const JS_SNIPPET = `const found = await discover("${GATEWAY}", { query: "weather", minScore: 60 });`;
 
 export default function ReputationDocsPage() {
   return (

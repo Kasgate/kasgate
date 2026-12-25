@@ -157,7 +157,7 @@ test("sitemap: mainnet lists every public page and excludes account, api and tes
     assert.ok(u.startsWith("https://kasgate.app"), u);
   }
   // Every page.tsx is either in the sitemap or explicitly excluded.
-  const excluded = ["/dashboard", "/login", "/onboarding", "/beta", "/pay/[slug]", "/pay/receipt/[sessionId]", "/pos"];
+  const excluded = ["/dashboard", "/login", "/onboarding", "/signup", "/beta", "/pay/[slug]", "/pay/receipt/[sessionId]", "/pos"];
   const all = pageRoutes(join(root, "app")).map((r) => (r === "/." ? "/" : r));
   for (const r of all) assert.ok(PUBLIC_ROUTES.includes(r) || excluded.includes(r), "unaudited page route: " + r);
   for (const r of PUBLIC_ROUTES) assert.ok(all.includes(r), "sitemap route has no page: " + r);

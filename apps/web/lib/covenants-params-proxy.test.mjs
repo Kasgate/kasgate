@@ -389,3 +389,58 @@ test("route: GET proxies the gateway, other methods are 405 with Allow, OPTIONS 
   assert.equal(preflight.headers.get("access-control-allow-origin"), "*");
   assert.equal(preflight.headers.get("allow"), "GET, HEAD, OPTIONS");
 });
+
+test("Mainnet returns 200 available false with no-store directly and never calls the gateway or returns 502", async () => {
+  const prev = process.env.NEXT_PUBLIC_KASPA_NETWORK;
+  try {
+    process.env.NEXT_PUBLIC_KASPA_NETWORK = "kaspa:mainnet";
+    const expected = {
+      available: false,
+      network: "kaspa:mainnet",
+      detail: "Covenant features are available on Testnet 10 only.",
+    };
+    const throwing = async () => {
+      throw new TypeError("fetch failed");
+    };
+    const hanging = (url, init) =>
+      new Promise((_, reject) => {
+        init.signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+      });
+    const cases = [
+      fakeFetch(403, JSON.stringify({ error: "covenants_testnet_only" })),
+      fakeFetch(403, JSON.stringify({ error: "forbidden" })),
+      fakeFetch(404, JSON.stringify({ error: "not_found" })),
+      fakeFetch(405, ""),
+      fakeFetch(500, REAL),
+      fakeFetch(502, "bad gateway"),
+      fakeFetch(302, "", { location: "https://elsewhere.example/" }),
+      fakeFetch(200, REAL),
+      { impl: throwing, calls: [] },
+      { impl: hanging, calls: [] },
+    ];
+    for (const c of cases) {
+      const res = await proxyCovenantParams({ baseUrl: GW, fetchImpl: c.impl, timeoutMs: 30 });
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get("cache-control"), "no-store");
+      assert.deepEqual(await res.json(), expected);
+      assert.equal(c.calls.length, 0, "Mainnet must not call the gateway");
+    }
+    for (const baseUrl of [null, undefined]) {
+      const res = await proxyCovenantParams({ baseUrl });
+      assert.equal(res.status, 200);
+      assert.deepEqual(await res.json(), expected);
+    }
+    // Route handler delegates to the same proxy.
+    const routeRes = await GET();
+    assert.equal(routeRes.status, 200);
+    assert.equal(routeRes.headers.get("cache-control"), "no-store");
+    assert.deepEqual(await routeRes.json(), expected);
+
+    // Testnet 10 keeps the previous behavior for a 403.
+    process.env.NEXT_PUBLIC_KASPA_NETWORK = "kaspa:testnet-10";
+    await errorBody(await proxyCovenantParams({ baseUrl: GW, fetchImpl: fakeFetch(403, JSON.stringify({ error: "covenants_testnet_only" })).impl }));
+  } finally {
+    if (prev === undefined) delete process.env.NEXT_PUBLIC_KASPA_NETWORK;
+    else process.env.NEXT_PUBLIC_KASPA_NETWORK = prev;
+  }
+});

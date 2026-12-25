@@ -15,10 +15,11 @@ export const metadata: Metadata = pageMetadata({ title: IS_TESTNET ? "Works in a
     : "Call KasGate paid endpoints from any language with plain HTTP 402: PAYMENT-REQUIRED, X-KasGate-Prepaid, X-KasGate-Channel-Voucher, receipts and OpenAPI 3.1. Kaspa mainnet.", path: "/docs/any-language" });
 
 const SITE_URL = IS_TESTNET ? "https://testnet.kasgate.app" : "https://kasgate.app";
+const ANY_LANGUAGE_GATEWAY_HOST = ANY_LANGUAGE_GATEWAY.replace(/^https?:\/\//, "");
 const GATEWAY_OPENAPI_JSON = `${ANY_LANGUAGE_GATEWAY}/v1/openapi.json`;
 
 const FLOW = `GET /p/kas-price HTTP/1.1
-Host: gw-kasgate.dagvault.io
+Host: ${ANY_LANGUAGE_GATEWAY_HOST}
 
 HTTP/1.1 402 Payment Required
 PAYMENT-REQUIRED: eyJ4NDAyVmVyc2lvbiI6Miwic2NoZW1lIjoia2FzcGEtZXhhY3QtdjEi...
@@ -28,7 +29,7 @@ Content-Type: application/json
 
 # Retry the same request with exactly one payment header:
 GET /p/kas-price HTTP/1.1
-Host: gw-kasgate.dagvault.io
+Host: ${ANY_LANGUAGE_GATEWAY_HOST}
 X-KasGate-Prepaid: eyJub25jZSI6Ii4uLiIsInNpZ25hdHVyZSI6Ii4uLiJ9
 
 HTTP/1.1 200 OK
@@ -60,8 +61,8 @@ const TERMS = `{
   "k402": { ... },
   "trial": {
     "scheme": "kasgate-trial-v1", "freeTrialCalls": 1,
-    "challengeUrl": "https://gw-kasgate.dagvault.io/v1/trials/challenge",
-    "statusUrl": "https://gw-kasgate.dagvault.io/v1/trials/status?slug=kas-price"
+    "challengeUrl": "${ANY_LANGUAGE_GATEWAY}/v1/trials/challenge",
+    "statusUrl": "${ANY_LANGUAGE_GATEWAY}/v1/trials/status?slug=kas-price"
   }
 }`;
 

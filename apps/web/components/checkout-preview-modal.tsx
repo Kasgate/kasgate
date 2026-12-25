@@ -26,7 +26,33 @@ const PREVIEW_USD_PER_KAS = 0.1;
 const SAMPLE_MAINNET_ADDRESS = "kaspa:qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqkx9awp4e";
 const SAMPLE_TESTNET_ADDRESS = "kaspatest:qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq39t5z3c";
 
-type PreviewRail = "kas" | "kusdt";
+type PreviewRail = "kas" | "usdc:base" | "usdt:base" | "usdt:bnb" | "usdt:solana" | "kusdt";
+
+interface PreviewRailOption {
+  id: PreviewRail;
+  label: string;
+  /** Asset the merchant receives. */
+  payoutAsset: "KAS" | "USDC" | "USDT" | "kUSDT";
+  /** Network the merchant payout lands on. */
+  payoutNetwork: string;
+  /** kUSDT on Kaspa is offered on Testnet 10 only. */
+  testnetOnly?: boolean;
+}
+
+/** Live merchant payout rails. Buyers always pay in KAS on Kaspa L1 (except the Testnet 10 kUSDT preview). */
+const PREVIEW_RAILS: readonly PreviewRailOption[] = [
+  { id: "kas", label: "Kaspa (KAS)", payoutAsset: "KAS", payoutNetwork: "Kaspa" },
+  { id: "usdc:base", label: "USDC (Base)", payoutAsset: "USDC", payoutNetwork: "Base" },
+  { id: "usdt:base", label: "USDT (Base)", payoutAsset: "USDT", payoutNetwork: "Base" },
+  { id: "usdt:bnb", label: "USDT (BNB)", payoutAsset: "USDT", payoutNetwork: "BNB" },
+  { id: "usdt:solana", label: "USDT (Solana)", payoutAsset: "USDT", payoutNetwork: "Solana" },
+  { id: "kusdt", label: "kUSDT (Kaspa)", payoutAsset: "kUSDT", payoutNetwork: "Kaspa", testnetOnly: true },
+];
+
+const DEFAULT_PREVIEW_RAIL: PreviewRailOption = { id: "kas", label: "Kaspa (KAS)", payoutAsset: "KAS", payoutNetwork: "Kaspa" };
+
+const SETTLEMENT_COPY =
+  "Buyers pay in KAS on Kaspa L1, while merchants choose to receive KAS directly or auto settled USDC or USDT.";
 
 export function CheckoutPreviewTrigger({
   className = "btn-secondary min-h-[44px] px-4 py-2 text-sm",
@@ -49,7 +75,16 @@ export function CheckoutPreviewTrigger({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open]);
 
-  const activeRail: PreviewRail = IS_TESTNET ? rail : "kas";
+  const visibleRails = useMemo(() => PREVIEW_RAILS.filter((option) => IS_TESTNET || !option.testnetOnly), []);
+  // kUSDT can never become the active rail outside Testnet 10.
+  const activeRail: PreviewRail = rail === "kusdt" && !IS_TESTNET ? "kas" : rail;
+  const activeRailOption = useMemo(
+    () => visibleRails.find((option) => option.id === activeRail) ?? DEFAULT_PREVIEW_RAIL,
+    [visibleRails, activeRail],
+  );
+  const isKusdt = activeRail === "kusdt";
+  const isStablePayout = activeRailOption.payoutAsset === "USDC" || activeRailOption.payoutAsset === "USDT";
+
   const selectedItem = useMemo(
     () => PREVIEW_ITEMS.find((item) => item.id === selectedItemId) ?? DEFAULT_PREVIEW_ITEM,
     [selectedItemId],
@@ -59,11 +94,35 @@ export function CheckoutPreviewTrigger({
   const sampleAddress = IS_TESTNET ? SAMPLE_TESTNET_ADDRESS : SAMPLE_MAINNET_ADDRESS;
 
   const previewUri = useMemo(() => {
-    if (activeRail === "kusdt") {
+    if (isKusdt) {
       return `${sampleAddress}?amount=${selectedItem.usd.toFixed(2)}&asset=kusdt-tn10&label=KasGatePreview`;
     }
     return `${sampleAddress}?amount=${kasAmount}&label=KasGatePreview`;
-  }, [activeRail, kasAmount, sampleAddress, selectedItem.usd]);
+  }, [isKusdt, kasAmount, sampleAddress, selectedItem.usd]);
+
+  const merchantPayout = isStablePayout
+    ? `~$${selectedItem.usd.toFixed(2)} ${activeRailOption.payoutAsset} on ${activeRailOption.payoutNetwork}`
+    : isKusdt
+      ? `${selectedItem.usd.toFixed(2)} kUSDT on Kaspa`
+      : `${kasAmount.toLocaleString("en-US")} KAS on Kaspa`;
+
+  const flowSteps: readonly string[] = isStablePayout
+    ? [
+        "1. Buyer pays the KAS amount on Kaspa L1 from any Kaspa wallet",
+        "2. Instant DAG confirmation and signed receipt",
+        `3. Merchant receives auto settled ${activeRailOption.payoutAsset} on ${activeRailOption.payoutNetwork} in the chosen wallet`,
+      ]
+    : isKusdt
+      ? [
+          "1. Customer pays kUSDT directly from any Kaspa wallet",
+          "2. Instant DAG confirmation and signed receipt",
+          "3. kUSDT lands directly in your Kaspa wallet",
+        ]
+      : [
+          "1. Buyer pays in KAS on Kaspa L1 from any Kaspa wallet",
+          "2. Instant DAG confirmation and signed receipt",
+          "3. Direct non custodial KAS settlement straight to the merchant Kaspa wallet",
+        ];
 
   return (
     <>
@@ -103,7 +162,7 @@ export function CheckoutPreviewTrigger({
                   KasGate Pay checkout preview
                 </h2>
                 <p className="mt-1 text-xs text-zinc-400">
-                  Preview only. No real funds move here. Pick an item and rail to see what your buyers experience.
+                  Preview only. No real funds move here. Pick an item and a merchant payout rail to see what your buyers experience.
                 </p>
               </div>
               <button
@@ -140,7 +199,7 @@ export function CheckoutPreviewTrigger({
                         >
                           <span className="truncate">{item.label}</span>
                           <span className="shrink-0 font-mono text-[11px] text-kas-300">
-                            {activeRail === "kusdt"
+                            {isKusdt
                               ? `${item.usd.toFixed(2)} kUSDT`
                               : `${Math.round(item.usd / PREVIEW_USD_PER_KAS)} KAS`}
                           </span>
@@ -152,62 +211,58 @@ export function CheckoutPreviewTrigger({
 
                 <div>
                   <p className="text-xs font-medium uppercase tracking-wider text-zinc-400">2. Settlement rail</p>
+                  <p className="mt-1 text-[11px] leading-relaxed text-zinc-400" data-preview-settlement-copy="">
+                    {SETTLEMENT_COPY}
+                    {IS_TESTNET ? " On Testnet 10 you can also preview kUSDT on Kaspa." : ""}
+                  </p>
                   <div className="mt-2 flex flex-wrap gap-2" role="group" aria-label="Select settlement rail">
-                    <button
-                      type="button"
-                      aria-pressed={activeRail === "kas"}
-                      data-preview-rail="kas"
-                      onClick={() => setRail("kas")}
-                      className={
-                        "inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition " +
-                        (activeRail === "kas"
-                          ? "border-kas-500 bg-kas-500/15 text-kas-100"
-                          : "border-zinc-800 bg-zinc-900 text-zinc-300 hover:border-zinc-600")
-                      }
-                    >
-                      <Zap className="h-3.5 w-3.5 text-kas-300" aria-hidden />
-                      Kaspa (KAS)
-                    </button>
-                    {IS_TESTNET ? (
-                      <button
-                        type="button"
-                        aria-pressed={activeRail === "kusdt"}
-                        data-preview-rail="kusdt"
-                        onClick={() => setRail("kusdt")}
-                        className={
-                          "inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition " +
-                          (activeRail === "kusdt"
-                            ? "border-kas-500 bg-kas-500/15 text-kas-100"
-                            : "border-zinc-800 bg-zinc-900 text-zinc-300 hover:border-zinc-600")
-                        }
-                      >
-                        <Sparkles className="h-3.5 w-3.5 text-kas-300" aria-hidden />
-                        kUSDT (Testnet 10)
-                      </button>
-                    ) : null}
+                    {visibleRails.map((option) => {
+                      const active = activeRail === option.id;
+                      return (
+                        <button
+                          key={option.id}
+                          type="button"
+                          aria-pressed={active}
+                          data-preview-rail={option.id}
+                          onClick={() => setRail(option.id)}
+                          className={
+                            "inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition " +
+                            (active
+                              ? "border-kas-500 bg-kas-500/15 text-kas-100"
+                              : "border-zinc-800 bg-zinc-900 text-zinc-300 hover:border-zinc-600")
+                          }
+                        >
+                          {option.id === "kas" ? (
+                            <Zap className="h-3.5 w-3.5 text-kas-300" aria-hidden />
+                          ) : option.id === "kusdt" ? (
+                            <Sparkles className="h-3.5 w-3.5 text-kas-300" aria-hidden />
+                          ) : null}
+                          {option.label}
+                          {option.testnetOnly ? (
+                            <span className="rounded border border-zinc-700 px-1 font-mono text-[10px] text-zinc-400">
+                              Testnet 10
+                            </span>
+                          ) : null}
+                        </button>
+                      );
+                    })}
                   </div>
                   {!IS_TESTNET ? (
                     <p className="mt-2 text-[11px] leading-relaxed text-zinc-500" data-preview-mainnet-note="">
-                      Live Mainnet checkout settles in KAS directly to your wallet. kUSDT preview is available on Testnet 10 only.
+                      kUSDT on Kaspa is available on Testnet 10 only.
                     </p>
                   ) : null}
                 </div>
 
-                <div className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-3">
+                <div className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-3" data-preview-flow={activeRail}>
                   <p className="text-xs font-medium text-zinc-200">Non custodial settlement flow</p>
                   <ol className="mt-2 space-y-1.5 text-xs text-zinc-400">
-                    <li className="flex items-center gap-2">
-                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-kas-400" aria-hidden />
-                      <span>1. Customer pays directly from any Kaspa wallet</span>
-                    </li>
-                    <li className="flex items-center gap-2">
-                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-kas-400" aria-hidden />
-                      <span>2. Instant DAG confirmation and signed receipt</span>
-                    </li>
-                    <li className="flex items-center gap-2">
-                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-kas-400" aria-hidden />
-                      <span>3. Funds land directly in your wallet</span>
-                    </li>
+                    {flowSteps.map((step) => (
+                      <li key={step} className="flex items-start gap-2">
+                        <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-kas-400" aria-hidden />
+                        <span>{step}</span>
+                      </li>
+                    ))}
                   </ol>
                 </div>
               </div>
@@ -216,15 +271,26 @@ export function CheckoutPreviewTrigger({
                 <div className="w-full min-w-0">
                   <p className="text-xs text-zinc-400">{selectedItem.label}</p>
                   <p className="mt-1 font-mono text-2xl font-bold text-kas-300" data-preview-amount="">
-                    {activeRail === "kusdt"
+                    {isKusdt
                       ? `${selectedItem.usd.toFixed(2)} kUSDT`
                       : `${kasAmount.toLocaleString("en-US")} KAS`}
                   </p>
                   <p className="mt-0.5 text-[11px] text-zinc-500">
-                    {activeRail === "kusdt"
+                    {isKusdt
                       ? "Testnet 10 stablecoin preview"
-                      : `Illustrative preview at $${PREVIEW_USD_PER_KAS.toFixed(2)} per KAS`}
+                      : `Buyer pays in KAS on Kaspa L1. Illustrative preview at $${PREVIEW_USD_PER_KAS.toFixed(2)} per KAS`}
                   </p>
+                  {!isKusdt ? (
+                    <p className="mt-2 text-xs text-zinc-300" data-preview-merchant-payout={activeRail}>
+                      Merchant receives{" "}
+                      <span className="font-mono font-semibold text-kas-200">{merchantPayout}</span>
+                      {isStablePayout ? ", auto settled to the chosen wallet" : ", direct to the merchant Kaspa wallet"}
+                    </p>
+                  ) : (
+                    <p className="mt-2 text-xs text-zinc-300" data-preview-merchant-payout={activeRail}>
+                      Merchant receives <span className="font-mono font-semibold text-kas-200">{merchantPayout}</span>
+                    </p>
+                  )}
                 </div>
 
                 <div className="my-4 rounded-xl bg-white p-2.5 shadow-inner">
@@ -237,7 +303,9 @@ export function CheckoutPreviewTrigger({
                 </div>
 
                 <div className="w-full min-w-0 text-left">
-                  <p className="text-[11px] font-medium text-zinc-400">Sample payment URI</p>
+                  <p className="text-[11px] font-medium text-zinc-400">
+                    {isKusdt ? "Sample kUSDT payment URI" : "Sample KAS payment URI on Kaspa L1"}
+                  </p>
                   <code
                     className="mt-1 block max-w-full overflow-x-auto rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-[11px] text-zinc-300"
                     data-preview-uri=""

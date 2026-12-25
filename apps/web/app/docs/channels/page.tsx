@@ -6,10 +6,10 @@ import { CodeBlock } from "@/components/code-block";
 import { CopyButton } from "@/components/copy-button";
 import { pageMetadata } from "@/lib/seo";
 
-export const metadata: Metadata = pageMetadata({ title: IS_TESTNET ? "Payment channels (Testnet)" : "Payment channels (Mainnet Beta)",
+export const metadata: Metadata = pageMetadata({ title: IS_TESTNET ? "Payment channels (Testnet)" : "Payment channels (Testnet 10)",
   description: IS_TESTNET
     ? "Payment channels are available on Kaspa testnet-10 only. Pay for many calls with a single on-chain deposit."
-    : "Payment channels run on Kaspa mainnet. Pay for many calls with a single on-chain deposit.", path: "/docs/channels" });
+    : "Payment channels are live on Kaspa Testnet 10. Mainnet payment channels remain gated. Pay for many calls with a single on chain deposit.", path: "/docs/channels" });
 
 const CLOSE_COMMAND = "KASGATE_MERCHANT_KEY_FILE=/path/to/merchant.key KASGATE_API_KEY=kg_... kasgate-channel close --channel-id <id> --network testnet-10";
 
@@ -21,13 +21,24 @@ export default function ChannelsDocsPage() {
         {IS_TESTNET ? (
           <span className="badge border-amber-800 bg-amber-950/50 font-mono text-amber-300">Testnet</span>
         ) : (
-          <span className="badge border-kas-800 bg-kas-900/30 font-mono text-kas-300">Mainnet Beta</span>
+          <span className="badge border-amber-800 bg-amber-950/50 font-mono text-amber-300">Testnet 10</span>
         )}
       </div>
       <p className="mt-4 text-zinc-400">
-        {IS_TESTNET ? "Payment channels are available on Kaspa testnet-10 only. Payments use free testnet KAS, not real money." : "Payment channels run on Kaspa mainnet."} A payment channel lets a buyer pay for many calls with a single
+        {IS_TESTNET ? "Payment channels are available on Kaspa testnet-10 only. Payments use free testnet KAS, not real money." : "Payment channels are live on Kaspa Testnet 10, and Mainnet payment channels remain gated."} A payment channel lets a buyer pay for many calls with a single
         on-chain deposit. Each call is then paid off-chain with a signed voucher, so calls are fast and cost no network fee per call.
       </p>
+
+      {!IS_TESTNET ? (
+        <div className="mt-6 rounded-xl border border-amber-800/60 bg-amber-950/20 p-4" data-channels-mainnet-note="">
+          <p className="text-sm text-zinc-300">
+            Try payment channels on the Testnet 10 gateway. Read the channel parameters for an endpoint that has channels enabled:
+          </p>
+          <div className="mt-3">
+            <CodeBlock code='curl -s "https://gw-testnet.kasgate.app/v1/channels/params?slug=kas-price"' title="shell" />
+          </div>
+        </div>
+      ) : null}
 
       <h2 className="mt-10 text-xl font-medium text-zinc-100">How it works</h2>
       <ol className="mt-3 list-decimal space-y-3 pl-5 text-sm text-zinc-400">
