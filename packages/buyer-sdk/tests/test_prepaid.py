@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
@@ -146,7 +146,7 @@ class PrepaidGateway:
                 "deposit_sompi": str(credit + tx.outputs[1].value),
                 "fee_sompi": str(tx.outputs[1].value),
                 "credit_sompi": str(credit),
-                "created_at": datetime.now(UTC).isoformat(),
+                "created_at": datetime.now(timezone.utc).isoformat(),
             },
         )
 
@@ -157,7 +157,7 @@ class PrepaidGateway:
                 self.challenge_status,
                 json={"error": "insufficient_balance", "message": "balance too low", "accepts": None},
             )
-        expires = datetime.now(UTC) + timedelta(seconds=60)
+        expires = datetime.now(timezone.utc) + timedelta(seconds=60)
         fields: dict[str, Any] = {
             "nonce": DEBIT_NONCE,
             "slug": parsed.slug,
@@ -345,7 +345,7 @@ def test_message_text_matches_gateway_byte_for_byte() -> None:
         "body_hash": "ab" * 32,
         "amount_sompi": 123,
         "nonce": DEBIT_NONCE,
-        "expires_at": datetime(2026, 11, 25, 10, 0, tzinfo=UTC),
+        "expires_at": datetime(2026, 11, 25, 10, 0, tzinfo=timezone.utc),
     }
     assert sdk.build_prepaid_debit_message(**args) == gw.build_prepaid_debit_message(**args)
     assert PrepaidDebitHeader(nonce=DEBIT_NONCE, signature="ab" * 64).to_header() == gw.PrepaidDebitHeader(
@@ -391,7 +391,7 @@ async def test_tampered_message_text_is_never_signed(pgw, make_client) -> None:
 
 async def test_expired_challenge_is_never_signed(pgw, make_client) -> None:
     pgw.balance = 5000
-    pgw.challenge_overrides = {"expires_at": datetime.now(UTC) - timedelta(seconds=1)}
+    pgw.challenge_overrides = {"expires_at": datetime.now(timezone.utc) - timedelta(seconds=1)}
     client = make_client(pgw)
     with pytest.raises(InvalidChallengeError):
         await client.prepaid_request("GET", "/p/weather")
@@ -449,7 +449,7 @@ async def test_balance_read(pgw, make_client) -> None:
     assert (balance.deposited_sompi, balance.debited_sompi) == ("777", "0")  # the SDK signs, so totals come back
     [request] = [r for r in pgw.requests if r.url.path == "/v1/prepaid/balance"]
     stamp = int(request.headers[sdk.HEADER_BALANCE_TIMESTAMP])
-    assert abs(stamp - int(datetime.now(UTC).timestamp())) <= 5
+    assert abs(stamp - int(datetime.now(timezone.utc).timestamp())) <= 5
 
 
 def test_unsigned_public_balance_parses_without_totals() -> None:

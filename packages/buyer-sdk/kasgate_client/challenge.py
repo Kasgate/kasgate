@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 
 import httpx
 
@@ -121,11 +121,11 @@ def validate_challenge(
                 f"{label} must use the '{prefix}:' prefix on {network}"
             )
 
-    current = now or datetime.now(UTC)
+    current = now or datetime.now(timezone.utc)
     expires = (
         challenge.expiresAt
         if challenge.expiresAt.tzinfo is not None
-        else challenge.expiresAt.replace(tzinfo=UTC)
+        else challenge.expiresAt.replace(tzinfo=timezone.utc)
     )
     remaining = (expires - current).total_seconds()
     if remaining < MIN_CHALLENGE_TTL_SECONDS:

@@ -28,3 +28,7 @@ packages = ["kasgate_mcp"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
+
+[tool.ruff]
+# requires-python is >=3.10, so keep pyupgrade from rewriting timezone.utc / typing_extensions.Self.
+target-version = "py310"

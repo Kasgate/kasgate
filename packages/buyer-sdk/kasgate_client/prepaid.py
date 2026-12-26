@@ -11,7 +11,7 @@ from __future__ import annotations
 import hashlib
 import re
 import uuid
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -351,7 +351,7 @@ def validate_refund_challenge(
     if action == "cancel" and amount <= 0:
         raise InvalidChallengeError("refund challenge names no amount")
     if challenge.expires_at.tzinfo is None or challenge.expires_at <= (
-        now or datetime.now(UTC)
+        now or datetime.now(timezone.utc)
     ):
         raise InvalidChallengeError("refund challenge has already expired")
     expected = build_prepaid_refund_message(
@@ -416,7 +416,7 @@ def validate_debit_challenge(
             "prepaid challenge is for another payer, method, path or body"
         )
     if challenge.expires_at.tzinfo is None or challenge.expires_at <= (
-        now or datetime.now(UTC)
+        now or datetime.now(timezone.utc)
     ):
         raise InvalidChallengeError("prepaid challenge has already expired")
     expected = build_prepaid_debit_message(

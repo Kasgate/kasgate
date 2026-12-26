@@ -6,7 +6,7 @@ from __future__ import annotations
 import base64
 import json
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
@@ -82,7 +82,7 @@ def credit_item(
         "credit_sompi": str(credit),
         "shortfall_sompi": "0",
         "reason": reason,
-        "created_at": datetime.now(UTC).replace(microsecond=0).isoformat(),
+        "created_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
     }
 
 
@@ -160,7 +160,7 @@ class CreditGateway(FakeGateway):
             status, code = self.challenge_error
             return httpx.Response(status, json={"error": code, "message": "no"})
         nonce = self.fixed_nonce or uuid.uuid4().hex
-        expires = datetime.now(UTC).replace(microsecond=0) + timedelta(seconds=60)
+        expires = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(seconds=60)
         message = gw.build_prepaid_refund_message(
             domain="gateway.test",
             action="credits",
@@ -480,7 +480,7 @@ def test_credit_status_sync_wrapper(credit_gateway: CreditGateway) -> None:
         ({"payer_address": "kaspatest:qq"}, "another payer or endpoint"),
         ({"refund_id": str(uuid.uuid4())}, ""),
         ({"amount_sompi": "5"}, ""),
-        ({"expires_at": (datetime.now(UTC) - timedelta(seconds=5)).isoformat()}, "expired"),
+        ({"expires_at": (datetime.now(timezone.utc) - timedelta(seconds=5)).isoformat()}, "expired"),
         ({"nonce": "XYZ"}, ""),
     ],
 )
@@ -498,7 +498,7 @@ async def test_a_challenge_whose_text_is_not_the_credits_text_is_never_signed(
     make_client, credit_gateway: CreditGateway
 ) -> None:
     """A gateway that names `credits` but hands over the text of a refund request (money-moving) gets no signature."""
-    expires = datetime.now(UTC).replace(microsecond=0) + timedelta(seconds=60)
+    expires = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(seconds=60)
     credit_gateway.message_override = gw.build_prepaid_refund_message(
         domain="gateway.test",
         action="request",
@@ -895,7 +895,7 @@ async def test_a_challenge_without_the_informational_balances_is_accepted(
             "payer_address": PAYER,
             "amount_sompi": "0",
             "refund_id": None,
-            "expires_at": datetime.now(UTC).isoformat(),
+            "expires_at": datetime.now(timezone.utc).isoformat(),
         }
     )
     assert challenge.spendable_sompi is None and challenge.refundable_sompi is None
@@ -977,7 +977,7 @@ def test_our_reply_models_ignore_extra_fields() -> None:
         "payer_address": PAYER,
         "amount_sompi": "0",
         "refund_id": None,
-        "expires_at": datetime.now(UTC).isoformat(),
+        "expires_at": datetime.now(timezone.utc).isoformat(),
         "hold_sompi": "1",
     }
     parsed_challenge = sdk.CreditStatusChallenge.model_validate(challenge)

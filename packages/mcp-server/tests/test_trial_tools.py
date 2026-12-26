@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
@@ -68,7 +68,7 @@ class TrialGateway:
             if self.used >= self.trials:
                 return httpx.Response(402, json={"error": "trial_exhausted", "message": "used up", "accepts": None})
             nonce = uuid.uuid4().hex
-            expires = (datetime.now(UTC) + timedelta(seconds=60)).replace(microsecond=0)
+            expires = (datetime.now(timezone.utc) + timedelta(seconds=60)).replace(microsecond=0)
             message = gw.build_trial_call_message(
                 domain="gateway.test",
                 address=body.payer_address,
