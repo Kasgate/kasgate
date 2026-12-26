@@ -13,7 +13,7 @@ export const metadata: Metadata = pageMetadata({ title: "GateKeeper Developer Gu
 
 const HEALTH_SAMPLE = `{
   "status": "healthy",
-  "network": "kaspa:testnet-10",
+  "network": "${IS_TESTNET ? "kaspa:testnet-10" : "kaspa:mainnet"}",
   "updated_at": "2026-12-11T08:00:00Z",
   "canary_interval_seconds": 60,
   "uptime_24h_pct": 99.85,
@@ -22,7 +22,7 @@ const HEALTH_SAMPLE = `{
   "last_24h_runs": 1440,
   "checks": [
     {
-      "target": "/v1/gatekeeper/l1/network",
+      "target": "/p/gatekeeper/l1/network",
       "kind": "l1",
       "ok": true,
       "latency_ms": 142,
@@ -41,7 +41,7 @@ export default function GateKeeperDocsPage() {
   const curlL1 = `# Challenge a paid L1 endpoint (returns HTTP 402 with exact KAS terms)
 curl -i "${baseUrl}/p/gatekeeper/l1/network"
 curl -i "${baseUrl}/p/gatekeeper/l1/fees"
-curl -i "${baseUrl}/p/gatekeeper/l1/address/kaspatest:qq..."
+curl -i "${baseUrl}/p/gatekeeper/l1/address/${IS_TESTNET ? "kaspatest:" : "kaspa:"}qq..."
 curl -i "${baseUrl}/p/gatekeeper/l1/tx/<64-char-tx-id>"`;
 
   const pyL1 = `from kasgate_client import KasGateClient
@@ -49,13 +49,13 @@ curl -i "${baseUrl}/p/gatekeeper/l1/tx/<64-char-tx-id>"`;
 async with KasGateClient(PRIVATE_KEY_HEX) as client:
     network = await client.get("${baseUrl}/p/gatekeeper/l1/network")
     fees = await client.get("${baseUrl}/p/gatekeeper/l1/fees")
-    addr = await client.get("${baseUrl}/p/gatekeeper/l1/address/kaspatest:qq...")
+    addr = await client.get("${baseUrl}/p/gatekeeper/l1/address/${IS_TESTNET ? "kaspatest:" : "kaspa:"}qq...")
     tx = await client.get("${baseUrl}/p/gatekeeper/l1/tx/<64-char-tx-id>")
     print(network.json(), fees.json())`;
 
   const jsL1 = `import { KasGateClient } from "kasgate-client";
 
-const client = new KasGateClient(key, { network: "kaspa:testnet-10" });
+const client = new KasGateClient(key, { network: "${IS_TESTNET ? "kaspa:testnet-10" : "kaspa:mainnet"}" });
 const response = await client.get("${baseUrl}/p/gatekeeper/l1/network");
 console.log(response.status, await response.json());`;
 
@@ -76,10 +76,10 @@ curl -sS "http://localhost:3000/api/gatekeeper/health"`;
     "kasgate-gatekeeper": {
       "command": "kasgate-mcp",
       "env": {
-        "KASGATE_NETWORK": "kaspa:testnet-10",
+        "KASGATE_NETWORK": "${IS_TESTNET ? "kaspa:testnet-10" : "kaspa:mainnet"}",
         "KASGATE_GATEWAY_URL": "${baseUrl}",
         "GATEKEEPER_BASE_URL": "http://localhost:8100",
-        "KASGATE_BUYER_PRIVATE_KEY_FILE": "/path/to/testnet-buyer.key",
+        "KASGATE_BUYER_PRIVATE_KEY_FILE": "/path/to/${IS_TESTNET ? "testnet-" : ""}buyer.key",
         "KASGATE_SESSION_BUDGET_KAS": "10"
       }
     }

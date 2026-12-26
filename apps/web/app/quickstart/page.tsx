@@ -55,23 +55,23 @@ const SDK_EXAMPLE = `import os
 
 from kasgate_client import KasGateSyncClient, receipt_of, trial_receipt_of
 
-KEY = os.environ["KASGATE_BUYER_KEY"]  # 64 hex chars: the funded kaspatest: key from buyer.key
+KEY = os.environ["KASGATE_BUYER_KEY"]  # 64 hex chars: the funded ${IS_TESTNET ? "kaspatest:" : "kaspa:"} key from buyer.key
 URL = "${SAMPLE_URL}"
 
 # 1. Free trial call: signs a trial text and never spends KAS (while the endpoint offers one).
-with KasGateSyncClient(KEY, network="kaspa:testnet-10") as client:
+with KasGateSyncClient(KEY, network="${IS_TESTNET ? "kaspa:testnet-10" : "kaspa:mainnet"}") as client:
     response = client.trial_request("GET", URL)
     print(response.status_code, trial_receipt_of(response))
 
 # 2. Paid call: answers the 402 with one Kaspa transaction, refusing anything above 1 KAS.
-with KasGateSyncClient(KEY, network="kaspa:testnet-10", use_free_trials=False) as client:
+with KasGateSyncClient(KEY, network="${IS_TESTNET ? "kaspa:testnet-10" : "kaspa:mainnet"}", use_free_trials=False) as client:
     response = client.get(URL, max_price_kas="1")
     print(response.status_code, receipt_of(response))`;
 
 const JS_SDK_EXAMPLE = `import { KasGateClient, receiptOf } from "kasgate-client";
 
-const key = process.env.KASGATE_BUYER_KEY; // 64 hex chars: the funded kaspatest: key from buyer.key
-const client = new KasGateClient(key, { network: "kaspa:testnet-10", useFreeTrials: false });
+const key = process.env.KASGATE_BUYER_KEY; // 64 hex chars: the funded ${IS_TESTNET ? "kaspatest:" : "kaspa:"} key from buyer.key
+const client = new KasGateClient(key, { network: "${IS_TESTNET ? "kaspa:testnet-10" : "kaspa:mainnet"}", useFreeTrials: false });
 
 // Answers the 402 with one real Kaspa transaction (0.6 KAS), refusing anything above 1 KAS.
 const response = await client.get("${SAMPLE_URL}", { maxSpendKas: "1" });
@@ -84,7 +84,7 @@ const MCP_CONFIG = `{
       "env": {
         "KASGATE_BUYER_PRIVATE_KEY_FILE": "/home/me/.config/kasgate/buyer.key",
         "KASGATE_GATEWAY_URL": "${GATEWAY_PUBLIC_URL}",
-        "KASGATE_NETWORK": "kaspa:testnet-10",
+        "KASGATE_NETWORK": "${IS_TESTNET ? "kaspa:testnet-10" : "kaspa:mainnet"}",
         "KASGATE_SESSION_BUDGET_KAS": "5"
       }
     }

@@ -44,7 +44,7 @@ GET   {endpoint}/config                         ->  GET  /v1/pay/stablecoin/conf
 POST  {endpoint}/quote                          ->  POST /v1/pay/stablecoin/quote
         { "settlement_rail": "base:usdc", "merchant_payout_usd": "49.99" }
 POST  {endpoint}/settlements                    ->  POST /v1/pay/stablecoin/settlements          (201)
-        { "session_id": "pay_<32 hex>", "settlement_rail": "base:usdc", "merchant_payout_address": "0x...", "buyer_refund_address": "kaspatest:..." }
+        { "session_id": "pay_<32 hex>", "settlement_rail": "base:usdc", "merchant_payout_address": "0x...", "buyer_refund_address": "${IS_TESTNET ? "kaspatest:" : "kaspa:"}..." }
 GET   {endpoint}/settlements/{id}               ->  GET  /v1/pay/stablecoin/settlements/{id}
 POST  {endpoint}/settlements/{id}/payment       ->  { "buyer_kas_txid": "<64 hex>" }
 POST  {endpoint}/settlements/{id}/sync          ->  polls the swap provider and binds the three hashes
@@ -76,7 +76,7 @@ const ITEMIZED_SAMPLE = `// The gateway's itemized_receipt on a settled session 
 // Copy JSON / Download JSON export exactly this object, so its BIP-340 signature verifies against the canonical JSON.
 {
   "scheme": "kasgate-pay-itemized-receipt-v1",
-  "network": "kaspa:testnet-10",
+  "network": "${IS_TESTNET ? "kaspa:testnet-10" : "kaspa:mainnet"}",
   "key_id": "<64 hex: signing public key>",
   "receipt_id": "rcpt_<32 hex>",
   "session_id": "pay_0123456789abcdef0123456789abcdef",
@@ -95,7 +95,7 @@ const ITEMIZED_SAMPLE = `// The gateway's itemized_receipt on a settled session 
   "rate_lock_seconds": 900,
   "merchant_id": "mrc_<id>",
   "merchant_authenticated": true,
-  "deposit_address": "kaspatest:q...",
+  "deposit_address": "${IS_TESTNET ? "kaspatest:" : "kaspa:"}q...",
   "settlement_receipt_sha256": "<64 hex: sha256 of the canonical kasgate-receipt-v1 settlement receipt>",
   "platform_fee_kas": "5.09700000",
   "net_settlement_kas": "334.70300000",
@@ -109,11 +109,11 @@ const ITEMIZED_SAMPLE = `// The gateway's itemized_receipt on a settled session 
 const REFUND_SAMPLE = `# 1. Create a refund (merchant session or API key). Omit both amounts for a full refund.
 curl -sS -X POST "$GATEWAY/v1/pay/orders/pay_0123456789abcdef0123456789abcdef/refunds" \
   -H "Authorization: Bearer $KASGATE_TOKEN" -H "Content-Type: application/json" \
-  -d '{"asset":"KAS","amount_kas":"12.5","recipient_address":"kaspatest:qr22...","reason":"damaged item"}'
+  -d '{"asset":"KAS","amount_kas":"12.5","recipient_address":"${IS_TESTNET ? "kaspatest:" : "kaspa:"}qr22...","reason":"damaged item"}'
 # -> {"refund_id":"rfd_<32 hex>","session_id":"pay_0123...","order_id":"ORD-1001","invoice_id":"INV-2026-0001",
 #     "original_receipt_id":"rcpt_<32 hex>","status":"awaiting_payout","asset":"KAS","chain":"kaspa",
-#     "refund_kas":"12.50000000","refund_sompi":1250000000,"refund_usd":"1.25","recipient_address":"kaspatest:qr22...",
-#     "payout_uri":"kaspatest:qr22...?amount=12.50000000&message=kasgate:v1:pay-refund:rfd_...","memo":"kasgate:v1:pay-refund:rfd_...",
+#     "refund_kas":"12.50000000","refund_sompi":1250000000,"refund_usd":"1.25","recipient_address":"${IS_TESTNET ? "kaspatest:" : "kaspa:"}qr22...",
+#     "payout_uri":"${IS_TESTNET ? "kaspatest:" : "kaspa:"}qr22...?amount=12.50000000&message=kasgate:v1:pay-refund:rfd_...","memo":"kasgate:v1:pay-refund:rfd_...",
 #     "reason":"damaged item","tx_hash":null,"settlement_mode":null,"refund_receipt":null,"created_at":"...","completed_at":null}
 # A USDC / USDT refund returns payout_uri "usdc:base:0x...?amount=1.25&message=..." or "usdt:bnb:0x...?amount=...".
 
@@ -176,7 +176,7 @@ const SESSION_SAMPLE = `// GET /v1/pay/sessions/{session_id} once settled (abrid
 {
   "session_id": "pay_0123456789abcdef0123456789abcdef",
   "status": "settled",
-  "network": "kaspa:testnet-10",
+  "network": "${IS_TESTNET ? "kaspa:testnet-10" : "kaspa:mainnet"}",
   "merchant_id": "My-Store",
   "amount_usd": "29.00",
   "quoted_sompi": 29000000000,
@@ -184,7 +184,7 @@ const SESSION_SAMPLE = `// GET /v1/pay/sessions/{session_id} once settled (abrid
   "settlement_asset": "USDT",
   "settlement_chain": "bnb",
   "settlement_address": "0x17c84a8830744d0e437ec040b8E0af076e8EABD3",
-  "deposit_address": "kaspatest:...",
+  "deposit_address": "${IS_TESTNET ? "kaspatest:" : "kaspa:"}...",
   "settlement_kind": "l1",
   "txid": "<64 lowercase hex: Kaspa testnet-10 payment txid>",
   "payout": {

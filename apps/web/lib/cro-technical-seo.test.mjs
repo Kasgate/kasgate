@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { docsMarkdownResponse } from "./docs-markdown.ts";
 import { STORE_ONBOARDING_PATH, merchantCtaHref, onboardingPathFromQuery } from "./store-onboarding.ts";
 
@@ -95,4 +95,31 @@ test("new CRO and SEO copy is dash free", () => {
     assert.doesNotMatch(text, /[\u2013\u2014-]/, text);
     assert.doesNotMatch(text, /\bV2\b/i, text);
   }
+});
+
+test("gatekeeper snippets, public L1 paths, and Node 20 test paths stay clean", () => {
+  const gk = src("app/gatekeeper/page.tsx");
+  assert.ok(!gk.includes("$${"), "gatekeeper page has no stray dollar before an interpolation");
+  assert.ok(gk.includes('/p/gatekeeper/l1/address/${IS_TESTNET ? "kaspatest" : "kaspa"}:qq...'));
+  assert.ok(gk.includes('"KASGATE_NETWORK": "${IS_TESTNET ? "kaspa:testnet-10" : "kaspa:mainnet"}"'));
+  assert.ok(gk.includes('/path/to/${IS_TESTNET ? "testnet-" : ""}buyer.key'));
+
+  const webRoot = new URL("../", import.meta.url);
+  const hits = [];
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === "node_modules" || entry.name === ".next") continue;
+      const full = new URL(entry.name + (entry.isDirectory() ? "/" : ""), dir);
+      if (entry.isDirectory()) walk(full);
+      else if (/\.(tsx?|mjs|jsx?|md|json)$/.test(entry.name) && readFileSync(full, "utf8").includes("/v1/gatekeeper/" + "l1/")) hits.push(full.pathname);
+    }
+  };
+  walk(webRoot);
+  assert.deepEqual(hits, [], "no legacy gatekeeper l1 v1 references remain under apps/web");
+
+  const libDir = new URL("./", import.meta.url);
+  const dirnameHits = readdirSync(libDir)
+    .filter((name) => name.endsWith(".test.mjs"))
+    .filter((name) => readFileSync(new URL(name, libDir), "utf8").includes("import.meta." + "dirname"));
+  assert.deepEqual(dirnameHits, [], "lib tests avoid the Node 20.11 dirname property for Node 20.0 compatibility");
 });
