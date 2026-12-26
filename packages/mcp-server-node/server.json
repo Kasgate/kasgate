@@ -1,0 +1,149 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "app.kasgate/mcp-server",
+  "title": "KasGate MCP Server",
+  "description": "MCP server and Kaspa agent wallet for KasGate HTTP 402 and MPP endpoints.",
+  "version": "0.1.4",
+  "repository": {
+    "url": "https://github.com/Kasgate/kasgate",
+    "source": "github",
+    "subfolder": "packages/mcp-server-node"
+  },
+  "packages": [
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "@kasgate/mcp-server",
+      "version": "0.1.4",
+      "runtimeHint": "npx",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "KASGATE_NETWORK",
+          "description": "Kaspa network for the local wallet: mainnet (default) or testnet-10.",
+          "isRequired": false,
+          "isSecret": false,
+          "choices": [
+            "mainnet",
+            "testnet-10"
+          ],
+          "default": "mainnet"
+        },
+        {
+          "name": "KASGATE_GATEWAY_URL",
+          "description": "Override the KasGate gateway base URL. Defaults to the gateway for the selected network.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "KASGATE_PRIVATE_KEY",
+          "description": "Optional hex encoded Kaspa secp256k1 private key used in memory instead of the local wallet file.",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "KASGATE_AGENT_BUDGET_KEY",
+          "description": "Optional scoped agent budget key (kgb_...) forwarded to the gateway on paid endpoint calls.",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "KASGATE_MAX_PER_CALL_KAS",
+          "description": "Optional local cap in KAS for any single payment. Invalid values fail closed.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "KASGATE_MAX_PER_PAYMENT_KAS",
+          "description": "Optional per payment spend cap in KAS (default 5). Invalid values fail closed.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "KASGATE_DAILY_LIMIT_KAS",
+          "description": "Optional local cumulative UTC day spend limit in KAS. Invalid values fail closed.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "KASGATE_DAILY_CAP_KAS",
+          "description": "Optional rolling 24 hour daily spend cap in KAS (default 25). Invalid values fail closed.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "KASGATE_ALLOWLIST_MODE",
+          "description": "Seller allowlist mode: open (default) or strict.",
+          "isRequired": false,
+          "isSecret": false,
+          "choices": [
+            "open",
+            "strict"
+          ]
+        },
+        {
+          "name": "KASGATE_ALLOWED_SLUGS",
+          "description": "Optional comma separated list of seller slugs the agent may pay.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "KASGATE_WALLET_PATH",
+          "description": "Optional path to the local wallet file. Defaults to ~/.kasgate/wallet.json.",
+          "isRequired": false,
+          "isSecret": false,
+          "format": "filepath"
+        },
+        {
+          "name": "KASGATE_LEDGER_PATH",
+          "description": "Optional path to the local spend ledger file.",
+          "isRequired": false,
+          "isSecret": false,
+          "format": "filepath"
+        },
+        {
+          "name": "KASGATE_EARN_LEDGER_PATH",
+          "description": "Optional path to the local earn ledger file.",
+          "isRequired": false,
+          "isSecret": false,
+          "format": "filepath"
+        },
+        {
+          "name": "KASGATE_AGENT_KEY_ID",
+          "description": "Optional id of a scoped local agent sub key to run with instead of the treasury wallet.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "KASGATE_AGENT_KEY_PATH",
+          "description": "Optional path to a scoped local agent sub key file.",
+          "isRequired": false,
+          "isSecret": false,
+          "format": "filepath"
+        },
+        {
+          "name": "KASGATE_AGENT_KEYS_DIR",
+          "description": "Optional directory holding scoped local agent sub key files.",
+          "isRequired": false,
+          "isSecret": false,
+          "format": "filepath"
+        },
+        {
+          "name": "KASGATE_REVOCATION_LIST_PATH",
+          "description": "Optional path to the revoked agent keys list.",
+          "isRequired": false,
+          "isSecret": false,
+          "format": "filepath"
+        },
+        {
+          "name": "KASPA_REST_URL",
+          "description": "Optional override for the Kaspa REST API base URL.",
+          "isRequired": false,
+          "isSecret": false
+        }
+      ]
+    }
+  ]
+}

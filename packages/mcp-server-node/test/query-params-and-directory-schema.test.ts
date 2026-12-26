@@ -295,9 +295,9 @@ describe("list_directory input_schema, example_url, and pay_to_mode", () => {
 });
 
 describe("package version", () => {
-  it("reports 0.1.3", () => {
-    expect(SERVER_VERSION).toBe("0.1.3");
+  it("reports 0.1.4", () => {
+    expect(SERVER_VERSION).toBe("0.1.4");
     const pkg = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
-    expect(pkg.version).toBe("0.1.3");
+    expect(pkg.version).toBe("0.1.4");
   });
 });
