@@ -29,9 +29,11 @@ if (!key) throw new Error("set KASGATE_BUYER_KEY");
 const client = new KasGateClient(key, { network: "kaspa:testnet-10", useFreeTrials: false });
 
 // Answers the 402 with one real Kaspa transaction (0.6 KAS), refusing anything above 1 KAS.
-const response = await client.get("https://gw-kasgate.dagvault.io/p/demo-httpbin", { maxSpendKas: "1" });
+const response = await client.get("https://gw-testnet.kasgate.app/p/demo-httpbin", { maxSpendKas: "1" });
 console.log(response.status, receiptOf(response)?.txId);
 ```
+
+The quickstart calls the Testnet 10 gateway at `https://gw-testnet.kasgate.app`. For Kaspa Mainnet, construct the client with `network: "kaspa:mainnet"` and a `kaspa:` key, and call the mainnet gateway at `https://gw.kasgate.app`.
 
 `receiptOf(response)` includes `responseSha256` (lowercase hex SHA-256 of the raw response body bytes, taken from a single `arrayBuffer` read before JSON/text decoding), `responseHashHeader` (the `X-KasGate-Response-Hash` value, or `null` if the header is absent) and `responseHashMatch` (`true`/`false` when the header is present, compared case-sensitively to the lowercase digest, or `null` when it is absent). Pass `verifyResponseHash: true` to throw `ResponseHashMismatchError` when the header is present and does not match; a header that is not 64 lowercase hex characters is also a mismatch. Prepaid debit receipts are not in this package (that path is not ported), so these fields appear on paid settlement receipts.
 

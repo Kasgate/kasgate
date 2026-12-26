@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -43,7 +43,7 @@ def signed_read_ok(request: httpx.Request, purpose: str) -> bool:
         stamp is None
         or signature is None
         or not stamp.isdigit()
-        or abs(int(stamp) - int(datetime.now(UTC).timestamp())) > 300
+        or abs(int(stamp) - int(datetime.now(timezone.utc).timestamp())) > 300
     ):
         return False
     message = sdk.build_prepaid_signed_read_message(
@@ -129,7 +129,7 @@ class RefundGateway:
             amount = 25_000_000
         if parsed.action == "status":
             amount = 0
-        expires = datetime.now(UTC).replace(microsecond=0) + timedelta(seconds=60)
+        expires = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(seconds=60)
         fields: dict[str, Any] = {
             "action": parsed.action,
             "address": parsed.payer_address,
@@ -160,7 +160,7 @@ class RefundGateway:
         assert kaspa.verify_message(
             self.last["message"], body.signature, kaspa.PublicKey(xonly(PAYER_KEY))
         )
-        now = datetime.now(UTC)
+        now = datetime.now(timezone.utc)
         cancelled = self.last["action"] == "cancel"
         refund = {
             "id": str(self.refund_id),
@@ -259,7 +259,7 @@ async def test_request_a_partial_amount_and_list_and_cancel(rgw, make_client) ->
         ({"slug": "other"}, "endpoint"),
         ({"amount_sompi": "30000000"}, "30000000"),
         (
-            {"expires_at": (datetime.now(UTC) - timedelta(seconds=1)).isoformat()},
+            {"expires_at": (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()},
             "expired",
         ),
     ],
@@ -309,7 +309,7 @@ async def test_gateway_errors_and_bad_results(rgw, make_client) -> None:
 
 
 def test_message_builder_matches_the_gateway() -> None:
-    expires = datetime(2026, 1, 1, tzinfo=UTC)
+    expires = datetime(2026, 1, 1, tzinfo=timezone.utc)
     refund_id = uuid.uuid4()
     for action, rid in (("request", None), ("cancel", refund_id)):
         args: dict[str, Any] = {
@@ -377,7 +377,7 @@ async def test_signed_status_returns_reasons_and_checks_the_challenge(
 
 
 def test_paying_and_late_payout_fields_decode() -> None:
-    now = datetime.now(UTC).isoformat()
+    now = datetime.now(timezone.utc).isoformat()
     refund = PrepaidRefund.model_validate(
         {
             "id": str(uuid.uuid4()),

@@ -99,7 +99,7 @@ To run an MCP client with an isolated scoped agent sub key:
 
 ## Exposed MCP Tools
 
-The server exposes exactly five tools over stdio JSON RPC 2.0:
+The server exposes eight tools over stdio JSON RPC 2.0. The three vault tools are available on Testnet 10 only:
 
 | Tool | Description |
 | --- | --- |
@@ -108,6 +108,17 @@ The server exposes exactly five tools over stdio JSON RPC 2.0:
 | `call_paid_endpoint` | Execute a paid call through the Agent Wallet guardrail layer, returning status, body, receipt metadata, and remaining daily spend headroom. |
 | `wallet_status` | Return the public Kaspa address, network, balance, active spend caps, 24h spend usage, seller allowlist, and active agent sub key scope. Never returns private keys. |
 | `agent_ledger_summary` | Return a read only summary of verified earned receipts, spend totals, net KAS balance, and per agent key totals. Never mutates policy or exposes private keys. |
+| `vault_open` | Testnet 10 only. Register a user funded non custodial Streaming Micro Call Vault UTXO under the Agent Wallet guardrails. Required: `vaultId`, `covenantId`, `utxoTxid`, `utxoVout`, `sellerPubkey`, `capacitySompi`, `expiryDaa`. Optional: `closeBufferDaa` (default 36000), `sessionCapSompi`. Capacity must be at least 0.41 KAS (41000000 sompi) and fit the active daily cap. Returns the public vault status. |
+| `vault_check` | Testnet 10 only. Required: `vaultId`. Return the public status of a registered vault owned by the active key: status, sequence, cumulative settled sompi, remaining allowance, capacity, expiry DAA, and close cut off DAA. |
+| `vault_close` | Testnet 10 only. Sign a vault close locally. Required: `vaultId`, `closePath` (`coop_close`, `batch_close`, or `refund`). Optional: `settledSompi` for `coop_close` or `batch_close` (at least 0.41 KAS). `currentDaa` is required for `batch_close` (only before the close cut off) and for `refund` (only at or after `expiryDaa`). Returns the close path, final status, final sequence, buyer signature, digest, and settlement figures. |
+
+### Covenant Vault Tools (Testnet 10 only)
+
+`vault_open`, `vault_check`, and `vault_close` manage non custodial covenant vaults on `kaspa:testnet-10`. Opening or closing a vault is refused when the server runs on mainnet. Vaults are scoped to the active key: the treasury wallet, or the agent sub key the server was started with. A key cannot inspect or close a vault registered by another key.
+
+`vault_open` and `vault_check` return the public vault status: `vaultId`, `ownerScope`, `covenantId`, `network`, `utxoTxid`, `utxoVout`, `buyerPubkey`, `sellerPubkey`, `capacitySompi`, `cumulativeSettledSompi`, `remainingSompi`, `sequence`, `expiryDaa`, `closeBufferDaa`, `closeCutoffDaa`, `sessionCapSompi`, `status` (`open`, `closed_coop`, `closed_batch`, or `refunded`), and `lastResponseSha256`.
+
+`vault_close` returns `vaultId`, `covenantId`, `closePath`, `status`, `finalSequence`, `buyerSignature`, `digestHex`, and `figures` (`settledSompi`, `sellerSompi`, `treasuryFeeSompi`, `buyerChangeSompi`, `minerFeeSompi`). Sompi and DAA amounts are decimal strings. The tools sign locally and never return private keys. Errors are returned as tool errors with a code such as `vault_not_found`, `vault_scope_denied`, `vault_not_open`, or `below_min_vault_close`.
 
 ## Security Model and Guardrails
 

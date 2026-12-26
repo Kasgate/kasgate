@@ -59,6 +59,34 @@ jobs:
         working-directory: packages/mcp-server
         run: pytest -q
 
+  python-packages-min:
+    # requires-python is ">=3.10"; the test suites import the 3.12 gateway, so this job only installs and imports.
+    name: Buyer SDK and MCP server (import on Python 3.10)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.10"
+          cache: pip
+          cache-dependency-path: packages/*/pyproject.toml
+      - name: Install packages
+        run: pip install -e packages/buyer-sdk -e packages/mcp-server
+      - name: Import every module
+        run: |
+          python - <<'PY'
+          import importlib
+          import pkgutil
+
+          import kasgate_client
+          import kasgate_mcp
+
+          for package in (kasgate_client, kasgate_mcp):
+              for module in pkgutil.walk_packages(package.__path__, package.__name__ + "."):
+                  importlib.import_module(module.name)
+          PY
+
   integration-offline:
     name: Integration suite, offline tier
     runs-on: ubuntu-24.04
@@ -143,6 +171,8 @@ jobs:
         run: npm run typecheck
       - name: Tests
         run: npm test
+      - name: Build
+        run: npm run build
       - name: MCP server (Node) install dependencies
         working-directory: packages/mcp-server-node
         run: npm ci
@@ -156,6 +186,27 @@ jobs:
         working-directory: packages/mcp-server-node
         run: npm test
 
+
+  plugins:
+    name: WooCommerce and Shopify plugins (tests, zip check)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "20"
+      - name: WooCommerce plugin gateway rules
+        working-directory: plugins/woocommerce-kasgate-pay
+        run: php tests/test_gateway_rules.php
+      - name: WooCommerce plugin webhook verifier
+        working-directory: plugins/woocommerce-kasgate-pay
+        run: php tests/test_webhook_verifier.php
+      - name: WooCommerce plugin download zip is up to date
+        run: python3 scripts/build-woocommerce-zip.py --check
+      - name: Shopify plugin tests
+        working-directory: plugins/shopify-kasgate-pay
+        run: npm test
 
   kasrelay-compose:
     name: KasRelay kit (compose config, pinned images)

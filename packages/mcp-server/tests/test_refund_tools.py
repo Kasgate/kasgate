@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
@@ -71,7 +71,7 @@ class RefundGateway:
                 return httpx.Response(
                     409, json={"error": "insufficient_balance", "message": "too much"}
                 )
-            expires = datetime.now(UTC).replace(microsecond=0) + timedelta(seconds=60)
+            expires = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(seconds=60)
             self.amount, self.action = amount, body.action
             self.message = gw.build_prepaid_refund_message(
                 domain="gateway.test",
@@ -126,7 +126,7 @@ class RefundGateway:
             return httpx.Response(
                 200, json=[{**row, "reason": "promo credit"} for row in self.refunds]
             )
-        now = datetime.now(UTC).isoformat()
+        now = datetime.now(timezone.utc).isoformat()
         cancelled = self.action == "cancel"
         refund = {
             "id": str(self.refund_id),

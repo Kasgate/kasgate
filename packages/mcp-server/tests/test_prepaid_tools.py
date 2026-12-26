@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
@@ -95,7 +95,7 @@ class Gateway:
                     "deposit_sompi": str(credit + fee),
                     "fee_sompi": str(fee),
                     "credit_sompi": str(credit),
-                    "created_at": datetime.now(UTC).isoformat(),
+                    "created_at": datetime.now(timezone.utc).isoformat(),
                 },
             )
         if path == "/v1/prepaid/balance":
@@ -138,7 +138,7 @@ class Gateway:
                         "accepts": None,
                     },
                 )
-            expires = datetime.now(UTC) + timedelta(seconds=60)
+            expires = datetime.now(timezone.utc) + timedelta(seconds=60)
             self.message = gw.build_prepaid_debit_message(
                 domain="gateway.test",
                 address=body.payer_address,

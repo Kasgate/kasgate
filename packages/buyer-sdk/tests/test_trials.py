@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
@@ -97,7 +97,7 @@ class TrialGateway(FakeGateway):
             return httpx.Response(402, json={"error": "trial_exhausted", "message": "used up", "accepts": None})
         self.counter += 1
         nonce = f"{self.counter:032x}"
-        expires = (datetime.now(UTC) + timedelta(seconds=60)).replace(microsecond=0)
+        expires = (datetime.now(timezone.utc) + timedelta(seconds=60)).replace(microsecond=0)
         fields: dict[str, Any] = {
             "nonce": nonce,
             "slug": parsed.slug,
@@ -245,7 +245,7 @@ async def test_post_body_is_bound(tgw: TrialGateway, make_client: Any) -> None:
         {"method": "DELETE"},
         {"payer_address": "kaspatest:qqdcf32k0vfxgsyet5ldt246q4jaw8scx3sysx0lnstlt6w4m5rc7tsx6em34"},
         {"body_hash": "0" * 64},
-        {"expires_at": datetime(2020, 1, 1, tzinfo=UTC)},
+        {"expires_at": datetime(2020, 1, 1, tzinfo=timezone.utc)},
     ],
 )
 async def test_mismatching_challenge_is_never_signed(tgw: TrialGateway, make_client: Any, override: Any) -> None:
@@ -296,7 +296,7 @@ async def test_trial_request_without_receipt_raises(tgw: TrialGateway, make_clie
 
 
 def test_message_matches_gateway_byte_for_byte() -> None:
-    expires = datetime(2026, 11, 26, 12, 0, tzinfo=UTC)
+    expires = datetime(2026, 11, 26, 12, 0, tzinfo=timezone.utc)
     kwargs: dict[str, Any] = {
         "domain": "gateway.test",
         "address": PAYER,

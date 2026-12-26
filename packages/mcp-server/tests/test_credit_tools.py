@@ -6,7 +6,7 @@ from __future__ import annotations
 import base64
 import json
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
@@ -97,7 +97,7 @@ class CreditWorld:
         if self.challenge_error is not None:
             status, code = self.challenge_error
             return httpx.Response(status, json={"error": code, "message": "no"})
-        expires = datetime.now(UTC).replace(microsecond=0) + timedelta(seconds=60)
+        expires = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(seconds=60)
         nonce = uuid.uuid4().hex
         message = gw.build_prepaid_refund_message(
             domain="gateway.test",
@@ -195,7 +195,7 @@ def credit_item(tx_id: str, *, credit: int = MERCHANT_SHARE, credit_id: uuid.UUI
         "credit_sompi": str(credit),
         "shortfall_sompi": "0",
         "reason": "attempts_exhausted",
-        "created_at": datetime.now(UTC).replace(microsecond=0).isoformat(),
+        "created_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
     }
 
 

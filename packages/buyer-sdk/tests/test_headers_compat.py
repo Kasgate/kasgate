@@ -416,9 +416,9 @@ def test_sdk_selects_the_kaspa_exact_v1_entry_of_the_v2_10_envelope(with_exact: 
 
 
 def test_sdk_reads_usd_quote_metadata_from_the_envelope() -> None:
-    from datetime import UTC, datetime
+    from datetime import datetime, timezone
 
-    extra = gw.PaymentRequiredExtra(kasUsdRate="0.125", quotedAt=datetime(2026, 11, 23, tzinfo=UTC))
+    extra = gw.PaymentRequiredExtra(kasUsdRate="0.125", quotedAt=datetime(2026, 11, 23, tzinfo=timezone.utc))
     required = gw.PaymentRequired.for_endpoint(PRICE, MERCHANT, NONCE, future(), extra=extra)
     envelope = gw.PaymentRequiredEnvelope.build(required, _exact_entry(PRICE), resource_url="https://gw.test/p/x")
     decoded = sdk.PaymentRequired.from_header(envelope.to_header())

@@ -1,7 +1,7 @@
 {
   "name": "kasgate-client",
   "version": "0.1.0",
-  "description": "JavaScript/TypeScript buyer SDK for KasGate: pay HTTP 402 challenges on kaspa:testnet-10.",
+  "description": "JavaScript/TypeScript buyer SDK for KasGate: pay HTTP 402 challenges on Kaspa Mainnet and Testnet 10.",
   "license": "MIT",
   "type": "module",
   "sideEffects": false,
@@ -41,7 +41,8 @@
     "kaspa",
     "kasgate",
     "x402",
-    "testnet"
+    "mainnet",
+    "testnet-10"
   ],
   "dependencies": {
     "@noble/ciphers": "^2.5.0",

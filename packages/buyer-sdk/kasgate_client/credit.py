@@ -25,7 +25,7 @@ import binascii
 import re
 import uuid
 from collections.abc import Sequence
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from typing import Annotated, Literal
 
 import httpx
@@ -284,7 +284,7 @@ def validate_credit_challenge(
     Raises InvalidChallengeError; nothing is signed when it raises."""
     if (challenge.payer_address, challenge.slug) != (address, slug):
         raise InvalidChallengeError("credits challenge is for another payer or endpoint")
-    if challenge.expires_at.tzinfo is None or challenge.expires_at <= (now or datetime.now(UTC)):
+    if challenge.expires_at.tzinfo is None or challenge.expires_at <= (now or datetime.now(timezone.utc)):
         raise InvalidChallengeError("credits challenge has already expired")
     expected = build_prepaid_refund_message(
         domain=domain,
