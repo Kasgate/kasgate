@@ -344,7 +344,7 @@ describe("MCP scoped agent budget key forwarding (KASGATE_AGENT_BUDGET_KEY)", ()
     }
   });
 
-  it("reflects patch version bump to 0.1.3", () => {
-    expect(SERVER_VERSION).toBe("0.1.3");
+  it("reflects patch version bump to 0.1.4", () => {
+    expect(SERVER_VERSION).toBe("0.1.4");
   });
 });

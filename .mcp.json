@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "kasgate": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@kasgate/mcp-server@latest"
+      ]
+    }
+  }
+}
