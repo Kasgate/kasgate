@@ -523,25 +523,44 @@ export function serializeJsonLd(data: unknown): string {
 
 const ORGANIZATION_ID = `${MAINNET_SITE_URL}/#organization`;
 
-export function organizationJsonLd(): Record<string, unknown> {
+/** Brand entity description shared by the homepage Organization and WebSite structured data. */
+export const BRAND_DESCRIPTION =
+  "The Payment Layer for Humans and AI. Non custodial Kaspa payments for merchants, HTTP 402 APIs, and autonomous AI agents.";
+
+/** Official KasGate profiles that identify the same brand entity. */
+export const BRAND_SAME_AS: readonly string[] = [
+  "https://x.com/KasGateHQ",
+  "https://github.com/Kasgate/kasgate",
+  "https://www.npmjs.com/package/@kasgate/mcp-server",
+];
+
+export function organizationJsonLd(isTestnet: boolean = IS_TESTNET): Record<string, unknown> {
+  const site = siteUrl(isTestnet);
   return {
     "@context": "https://schema.org",
     "@type": "Organization",
     "@id": ORGANIZATION_ID,
     name: "KasGate",
-    url: MAINNET_SITE_URL,
-    logo: `${MAINNET_SITE_URL}/icon-192.png`,
-    sameAs: ["https://x.com/KasGateHQ", "https://github.com/Kasgate/kasgate"],
+    alternateName: "KasGate Pay",
+    url: site,
+    logo: `${site}/icon-192.png`,
+    description: BRAND_DESCRIPTION,
+    sameAs: [...BRAND_SAME_AS],
   };
 }
 
 export function webSiteJsonLd(isTestnet: boolean = IS_TESTNET): Record<string, unknown> {
+  const site = siteUrl(isTestnet);
   return {
     "@context": "https://schema.org",
     "@type": "WebSite",
-    "@id": `${siteUrl(isTestnet)}/#website`,
+    "@id": `${site}/#website`,
     name: "KasGate",
-    url: siteUrl(isTestnet),
+    alternateName: "KasGate Pay",
+    url: site,
+    logo: `${site}/icon-192.png`,
+    description: BRAND_DESCRIPTION,
+    sameAs: [...BRAND_SAME_AS],
     publisher: { "@id": ORGANIZATION_ID },
   };
 }

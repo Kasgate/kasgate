@@ -291,15 +291,61 @@ test("JSON-LD serialization escapes '<' so script tags cannot be broken out of",
 });
 
 test("JSON-LD: Organization and WebSite", () => {
-  const org = organizationJsonLd();
+  const org = organizationJsonLd(false);
   assert.equal(org["@type"], "Organization");
   assert.equal(org.name, "KasGate");
   assert.equal(org.url, "https://kasgate.app");
   assert.equal(org.logo, "https://kasgate.app/icon-192.png");
-  assert.deepEqual(org.sameAs, ["https://x.com/KasGateHQ", "https://github.com/Kasgate/kasgate"]);
+  assert.deepEqual(org.sameAs, BRAND_SAME_AS_EXPECTED);
   assert.equal(webSiteJsonLd(false).url, "https://kasgate.app");
   assert.equal(webSiteJsonLd(true).url, "https://testnet.kasgate.app");
   assert.equal(webSiteJsonLd(false)["@type"], "WebSite");
+});
+
+const BRAND_SAME_AS_EXPECTED = [
+  "https://x.com/KasGateHQ",
+  "https://github.com/Kasgate/kasgate",
+  "https://www.npmjs.com/package/@kasgate/mcp-server",
+];
+const BRAND_DESCRIPTION_EXPECTED =
+  "The Payment Layer for Humans and AI. Non custodial Kaspa payments for merchants, HTTP 402 APIs, and autonomous AI agents.";
+
+test("JSON-LD: Organization and WebSite carry brand entity fields and sameAs links on both networks", () => {
+  for (const [isTestnet, site] of [[false, "https://kasgate.app"], [true, "https://testnet.kasgate.app"]]) {
+    for (const [type, data] of [["Organization", organizationJsonLd(isTestnet)], ["WebSite", webSiteJsonLd(isTestnet)]]) {
+      assert.equal(data["@type"], type);
+      assert.equal(data.name, "KasGate", type);
+      assert.equal(data.alternateName, "KasGate Pay", type);
+      assert.equal(data.url, site, type);
+      assert.equal(data.logo, site + "/icon-192.png", type);
+      assert.equal(data.description, BRAND_DESCRIPTION_EXPECTED, type);
+      assert.deepEqual(data.sameAs, BRAND_SAME_AS_EXPECTED, type);
+      for (const field of [data.name, data.alternateName, data.description]) {
+        assert.doesNotMatch(field, /[\u2010-\u2015-]/, type + " brand copy must be dash free");
+        assert.doesNotMatch(field, /\bV2\b/, type);
+      }
+      const out = serializeJsonLd(data);
+      assert.doesNotMatch(out, /</);
+      assert.deepEqual(JSON.parse(out), data);
+    }
+  }
+});
+
+test("JSON-LD: serialized brand data escapes '<' as \\u003c", () => {
+  const out = serializeJsonLd({ ...organizationJsonLd(false), name: "</script><script>alert(1)</script>" });
+  assert.doesNotMatch(out, /</);
+  assert.match(out, /\\u003c\/script>/);
+  assert.equal(JSON.parse(out).name, "</script><script>alert(1)</script>");
+});
+
+test("JSON-LD: brand logo /icon-192.png exists and is a 192x192 PNG", () => {
+  const icon = join(root, "public", "icon-192.png");
+  assert.ok(existsSync(icon), "apps/web/public/icon-192.png must exist");
+  const buf = readFileSync(icon);
+  assert.deepEqual([...buf.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  assert.equal(buf.toString("ascii", 12, 16), "IHDR");
+  assert.equal(buf.readUInt32BE(16), 192);
+  assert.equal(buf.readUInt32BE(20), 192);
 });
 
 test("JSON-LD: SoftwareApplication for KasGate Pay and GateKeeper is network-aware", () => {
