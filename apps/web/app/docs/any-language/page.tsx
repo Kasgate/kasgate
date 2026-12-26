@@ -43,18 +43,18 @@ const TERMS = `{
   "message": "payment is required to access this resource",
   "accepts": [
     {
-      "scheme": "kaspa-exact-v1", "x402Version": 2, "network": "kaspa:testnet-10", "asset": "KAS",
-      "amount": "60000000", "payTo": "kaspatest:...",
-      "platformFee": { "feeTo": "kaspatest:...", "feeAmount": "20000000" },
+      "scheme": "kaspa-exact-v1", "x402Version": 2, "network": "${IS_TESTNET ? "kaspa:testnet-10" : "kaspa:mainnet"}", "asset": "KAS",
+      "amount": "60000000", "payTo": "${IS_TESTNET ? "kaspatest:" : "kaspa:"}...",
+      "platformFee": { "feeTo": "${IS_TESTNET ? "kaspatest:" : "kaspa:"}...", "feeAmount": "20000000" },
       "nonce": "<32 lowercase hex>", "expiresAt": "2026-12-11T12:00:00Z"
     },
     {
-      "scheme": "kaspa-utxo", "network": "testnet-10", "amount_sompi": "40000000", "pay_to": "kaspatest:...",
+      "scheme": "kaspa-utxo", "network": "${IS_TESTNET ? "testnet-10" : "mainnet"}", "amount_sompi": "40000000", "pay_to": "${IS_TESTNET ? "kaspatest:" : "kaspa:"}...",
       "payment_id": "p_<16 hex>", "expires": 1796993736, "description": "KAS price feed",
-      "facilitator_fee": { "sompi": "20000000", "to": "kaspatest:...", "by": "kasgate" }
+      "facilitator_fee": { "sompi": "20000000", "to": "${IS_TESTNET ? "kaspatest:" : "kaspa:"}...", "by": "kasgate" }
     },
     {
-      "scheme": "exact", "network": "kaspa:testnet-10", "asset": "KAS", "amount": "60000000", "payTo": "kaspatest:...",
+      "scheme": "exact", "network": "${IS_TESTNET ? "kaspa:testnet-10" : "kaspa:mainnet"}", "asset": "KAS", "amount": "60000000", "payTo": "${IS_TESTNET ? "kaspatest:" : "kaspa:"}...",
       "maxTimeoutSeconds": 120, "extra": { "binding": "kaspa-exact-v2", "paymentFlow": "upfront", ... }
     }
   ],

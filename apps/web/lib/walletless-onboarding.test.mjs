@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { ApiError, apiFetch } from "./api-client.ts";
 import { checkChallenge, PAYOUT_LINK_PURPOSE, STEP_UP_PURPOSE } from "./challenge.ts";
@@ -20,7 +21,7 @@ import {
   shouldOfferEmailSignupFromPasskeyError,
 } from "./webauthn.ts";
 
-const WEB_ROOT = path.resolve(import.meta.dirname, "..");
+const WEB_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 test("CSRF hardening: rejects mutating requests to /api/auth/*, /api/merchants*, /api/payout* without Origin or Referer", () => {
   assert.equal(isStrictCsrfPath("/api/auth/email/request"), true);

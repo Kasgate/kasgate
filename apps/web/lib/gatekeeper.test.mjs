@@ -24,7 +24,7 @@ const VALID_FEED = {
   last_24h_runs: 1440,
   checks: [
     {
-      target: "/v1/gatekeeper/l1/network",
+      target: "/p/gatekeeper/l1/network",
       kind: "l1",
       ok: true,
       latency_ms: 142,
@@ -61,7 +61,7 @@ test("parsePublicHealthFeed accepts a valid feed, normalizes fields, and truncat
   assert.equal(parsed.status, "healthy");
   assert.equal(parsed.uptime_24h_pct, 99.85);
   assert.equal(parsed.checks.length, 1);
-  assert.equal(parsed.checks[0].target, "/v1/gatekeeper/l1/network");
+  assert.equal(parsed.checks[0].target, "/p/gatekeeper/l1/network");
   assert.equal(parsed.checks[0].error.length, MAX_CHECK_ERROR_CHARS);
   assert.ok(parsed.checks[0].error.endsWith("…"));
 });

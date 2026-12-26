@@ -100,7 +100,7 @@ curl -i "${baseUrl}/p/gatekeeper/l1/network"
 
 # 2. Other L1 intelligence routes
 curl -i "${baseUrl}/p/gatekeeper/l1/fees"
-curl -i "${baseUrl}/p/gatekeeper/l1/address/$${IS_TESTNET ? "kaspatest" : "kaspa"}:qq..."
+curl -i "${baseUrl}/p/gatekeeper/l1/address/${IS_TESTNET ? "kaspatest" : "kaspa"}:qq..."
 curl -i "${baseUrl}/p/gatekeeper/l1/tx/<64-char-tx-id>"`;
 
   const curlRouteSnippet = `# Route a paid request through GateKeeper's smart router (RouteRequest)
@@ -137,10 +137,10 @@ async with KasGateClient(PRIVATE_KEY_HEX) as client:
     "kasgate-gatekeeper": {
       "command": "kasgate-mcp",
       "env": {
-        "KASGATE_NETWORK": "$${IS_TESTNET ? "kaspa:testnet-10" : "kaspa:mainnet"}",
+        "KASGATE_NETWORK": "${IS_TESTNET ? "kaspa:testnet-10" : "kaspa:mainnet"}",
         "KASGATE_GATEWAY_URL": "${baseUrl}",
         "GATEKEEPER_BASE_URL": "http://localhost:8100",
-        "KASGATE_BUYER_PRIVATE_KEY_FILE": "/path/to/$${IS_TESTNET ? "testnet-" : ""}buyer.key",
+        "KASGATE_BUYER_PRIVATE_KEY_FILE": "/path/to/${IS_TESTNET ? "testnet-" : ""}buyer.key",
         "KASGATE_SESSION_BUDGET_KAS": "10"
       }
     }
