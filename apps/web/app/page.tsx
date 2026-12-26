@@ -9,7 +9,7 @@ import { JsonLd } from "@/components/json-ld";
 import { KasGateMark } from "@/components/kasgate-mark";
 import { KaspaLogo } from "@/components/kaspa-logo";
 import { McpOneLineSetup } from "@/components/mcp-one-line-setup";
-import { PaySuiteHighlights, ShopifyLogo, WooCommerceLogo } from "@/components/pay-surfaces";
+import { ShopifyLogo, WooCommerceLogo } from "@/components/pay-surfaces";
 import { PoweredByKaspa } from "@/components/powered-by-kaspa";
 import { NetworkPill } from "@/components/site-chrome";
 import { TrustGuarantees } from "@/components/trust-guarantees";
@@ -146,6 +146,10 @@ export default async function LandingPage() {
                   Store Dashboard
                 </Link>
               </div>
+              <ul className="mt-4 flex min-w-0 flex-wrap gap-2" aria-label="More ways to use KasGate Pay" data-store-path-pills="">
+                <li className="inline-flex min-h-[32px] items-center rounded-full border border-zinc-800 bg-zinc-950/60 px-3 py-1 text-xs font-medium text-zinc-300">Buy KAS by card</li>
+                <li className="inline-flex min-h-[32px] items-center rounded-full border border-zinc-800 bg-zinc-950/60 px-3 py-1 text-xs font-medium text-zinc-300">BIP 340 signed receipts</li>
+              </ul>
             </article>
 
             <article
@@ -216,20 +220,6 @@ export default async function LandingPage() {
           </div>
         </section>
       </div>
-
-      <section className="mx-auto max-w-6xl px-4 pb-12 sm:pb-16" aria-label="KasGate Pay features" data-home-pay-suite="">
-        <div className="card min-w-0 p-5 sm:p-6">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <h2 className="text-lg font-semibold text-zinc-50">
-              <span className="text-kas-400">KasGate Pay</span> for online stores, invoices, and in-person sales
-            </h2>
-            <Link href="/pay" className="inline-flex min-h-[44px] items-center font-medium text-kas-300 hover:text-kas-200 hover:underline">
-              Explore KasGate Pay
-            </Link>
-          </div>
-          <PaySuiteHighlights className="mt-4" heading="What you get" merchantHref={merchantHref} />
-        </div>
-      </section>
 
       <section className="mx-auto max-w-6xl px-4 pb-12 sm:pb-16" aria-label="AI agent discovery">
         <AiAgentsDiscovery siteUrl={publicSiteUrl} gatewayUrl={publicGatewayUrl} />

@@ -503,9 +503,18 @@ test("/pay and /docs/pay showcase Pay Links, In-Person POS, WooCommerce and Shop
 test("KasGate Pay suite strip on / and /pay lists every capability with inline Shopify and WooCommerce logos", async () => {
   const { readFile } = await import("node:fs/promises");
   const surfaces = await readFile(new URL("../components/pay-surfaces.tsx", import.meta.url), "utf8");
-  for (const page of ["../app/page.tsx", "../app/pay/page.tsx"]) {
-    const src = await readFile(new URL(page, import.meta.url), "utf8");
-    assert.ok(src.includes("<PaySuiteHighlights"), page + " renders the KasGate Pay suite strip");
+  {
+    const src = await readFile(new URL("../app/pay/page.tsx", import.meta.url), "utf8");
+    assert.ok(src.includes("<PaySuiteHighlights"), "../app/pay/page.tsx renders the KasGate Pay suite strip");
+  }
+  {
+    const home = await readFile(new URL("../app/page.tsx", import.meta.url), "utf8");
+    assert.ok(!home.includes("<PaySuiteHighlights"), "homepage no longer repeats the KasGate Pay suite strip");
+    assert.ok(!home.includes("data-home-pay-suite"), "redundant lower KasGate Pay pitch card is removed");
+    assert.ok(!home.includes("for online stores, invoices, and in-person sales"), "legacy lower KasGate Pay heading is removed");
+    const choose = home.slice(home.indexOf("data-choose-path"), home.indexOf("data-product-cards"));
+    assert.equal((choose.match(/Explore KasGate Pay/g) || []).length, 1, "Choose Your Path pitches KasGate Pay once");
+    assert.ok(choose.includes("Buy KAS by card") && choose.includes("BIP 340 signed receipts"), "top store card carries the compact pills");
   }
   for (const label of ["Pay Links", "In-Person POS", "One-line HTML embed (auto.js)", "WooCommerce", "Shopify", "Direct KAS and USDC/USDT multi-chain settlement", "Buy KAS by card", "Cash out KAS", "Merchant Dashboard", "BIP-340 signed receipts"]) {
     assert.ok(surfaces.includes('label: "' + label + '"'), label);
