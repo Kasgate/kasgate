@@ -2,7 +2,7 @@
 
 Copy-pasteable snippets, thin helpers and runnable examples for the KasGate 402 flow in nine languages. Each helper
 uses the standard library (or, for Rust, one small HTTP client) and talks to the public **testnet-10** demo endpoint
-`https://gw-kasgate.dagvault.io/p/kas-price`. Nothing here touches mainnet, signs a transaction or stores a secret.
+`https://gw-testnet.kasgate.app/p/kas-price`. Nothing here touches mainnet, signs a transaction or stores a secret.
 
 ## The 3-step flow
 
@@ -59,7 +59,7 @@ token and an endpoint whose `accepts` list offers `kasgate-prepaid-v1`. Request 
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `KASGATE_GATEWAY_URL` | `https://gw-kasgate.dagvault.io` | Gateway base URL. `http://` is refused unless the host is `localhost`, `127.0.0.1` or `[::1]`, so the token never crosses the network in clear text. |
+| `KASGATE_GATEWAY_URL` | `https://gw-testnet.kasgate.app` | Gateway base URL. `http://` is refused unless the host is `localhost`, `127.0.0.1` or `[::1]`, so the token never crosses the network in clear text. |
 | `KASGATE_ENDPOINT_PATH` | `/p/kas-price` | Paid endpoint path. |
 | `KASGATE_PREPAID_TOKEN` | none | Required for step 2: the `X-KasGate-Prepaid` header value. Never printed or logged. |
 | `KASGATE_ENCRYPTED`, `KASGATE_REQUEST_TARGET` | unset | Optional Private 402 headers (above). |

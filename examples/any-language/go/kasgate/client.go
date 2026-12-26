@@ -26,7 +26,7 @@ import (
 )
 
 const (
-	DefaultGatewayURL   = "https://gw-kasgate.dagvault.io"
+	DefaultGatewayURL   = "https://gw-testnet.kasgate.app"
 	DefaultEndpointPath = "/p/kas-price"
 
 	HeaderPaymentRequired = "PAYMENT-REQUIRED"

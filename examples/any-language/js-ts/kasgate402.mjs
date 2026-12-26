@@ -10,7 +10,7 @@
 // KasGateClient.prepaid_request; packages/js-client does not port prepaid debits yet and covers on-chain 402 payment,
 // trials and verifyReceipt). This helper only sends the token; it never signs, stores or prints it. Testnet-10 only.
 
-export const DEFAULT_GATEWAY_URL = "https://gw-kasgate.dagvault.io";
+export const DEFAULT_GATEWAY_URL = "https://gw-testnet.kasgate.app";
 export const DEFAULT_ENDPOINT_PATH = "/p/kas-price";
 export const HEADER_PAYMENT_REQUIRED = "PAYMENT-REQUIRED";
 export const HEADER_PREPAID = "X-KasGate-Prepaid";

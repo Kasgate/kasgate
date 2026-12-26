@@ -16,7 +16,7 @@ declare(strict_types=1);
 
 namespace KasGate402;
 
-const DEFAULT_GATEWAY_URL = 'https://gw-kasgate.dagvault.io';
+const DEFAULT_GATEWAY_URL = 'https://gw-testnet.kasgate.app';
 const DEFAULT_ENDPOINT_PATH = '/p/kas-price';
 const HEADER_PAYMENT_REQUIRED = 'PAYMENT-REQUIRED';
 const HEADER_PREPAID = 'X-KasGate-Prepaid';

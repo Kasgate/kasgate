@@ -37,7 +37,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 EXAMPLES = REPO_ROOT / "examples" / "any-language"
 
-DEFAULT_GATEWAY = "https://gw-kasgate.dagvault.io"
+DEFAULT_GATEWAY = "https://gw-testnet.kasgate.app"
 ENDPOINT = "/p/kas-price"
 RECEIPT_SCHEME = "kasgate-receipt-v1"
 

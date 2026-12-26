@@ -20,7 +20,7 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use serde_json::Value;
 
-pub const DEFAULT_GATEWAY_URL: &str = "https://gw-kasgate.dagvault.io";
+pub const DEFAULT_GATEWAY_URL: &str = "https://gw-testnet.kasgate.app";
 pub const DEFAULT_ENDPOINT_PATH: &str = "/p/kas-price";
 pub const HEADER_PAYMENT_REQUIRED: &str = "PAYMENT-REQUIRED";
 pub const HEADER_PREPAID: &str = "X-KasGate-Prepaid";
