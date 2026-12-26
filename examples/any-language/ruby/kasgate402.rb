@@ -17,7 +17,7 @@ require "net/http"
 require "uri"
 
 module KasGate402
-  DEFAULT_GATEWAY_URL = "https://gw-kasgate.dagvault.io"
+  DEFAULT_GATEWAY_URL = "https://gw-testnet.kasgate.app"
   DEFAULT_ENDPOINT_PATH = "/p/kas-price"
   HEADER_PAYMENT_REQUIRED = "PAYMENT-REQUIRED"
   HEADER_PREPAID = "X-KasGate-Prepaid"

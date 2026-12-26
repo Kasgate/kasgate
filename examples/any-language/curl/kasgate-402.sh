@@ -12,14 +12,14 @@
 # KasGateClient.prepaid_request, signs it for you). This script only sends the token; it is written to a private
 # temp header file (never to argv or the output). Optional Private 402 headers are sent on steps 1 and 2.
 #
-# Env: KASGATE_GATEWAY_URL (default https://gw-kasgate.dagvault.io), KASGATE_ENDPOINT_PATH (/p/kas-price),
+# Env: KASGATE_GATEWAY_URL (default https://gw-testnet.kasgate.app), KASGATE_ENDPOINT_PATH (/p/kas-price),
 #      KASGATE_PREPAID_TOKEN, KASGATE_ENCRYPTED=1 (sends X-KasGate-Encrypted: 1), KASGATE_REQUEST_TARGET
 #      (sends X-KasGate-Request-Target), KASGATE_TIMEOUT_SECONDS (default 20).
 # Needs: bash 3.2+, curl 7.55+, base64, awk. JSON is read with jq, else python3, else a sed fallback.
 # Exit codes: 0 ok, 1 request/protocol failure, 2 configuration error (including a missing KASGATE_PREPAID_TOKEN).
 set -euo pipefail
 
-BASE="${KASGATE_GATEWAY_URL:-https://gw-kasgate.dagvault.io}"
+BASE="${KASGATE_GATEWAY_URL:-https://gw-testnet.kasgate.app}"
 BASE="${BASE%/}"
 EPATH="${KASGATE_ENDPOINT_PATH:-/p/kas-price}"
 [[ "$EPATH" == /* ]] || EPATH="/$EPATH"

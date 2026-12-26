@@ -27,7 +27,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
-DEFAULT_GATEWAY_URL = "https://gw-kasgate.dagvault.io"
+DEFAULT_GATEWAY_URL = "https://gw-testnet.kasgate.app"
 DEFAULT_ENDPOINT_PATH = "/p/kas-price"
 DEFAULT_TIMEOUT_SECONDS = 20.0
 

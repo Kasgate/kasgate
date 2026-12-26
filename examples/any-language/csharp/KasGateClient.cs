@@ -31,7 +31,7 @@ public sealed record Challenge(string Source, string Version, IReadOnlyList<stri
 
 public sealed partial class KasGateClient : IDisposable
 {
-    public const string DefaultGatewayUrl = "https://gw-kasgate.dagvault.io";
+    public const string DefaultGatewayUrl = "https://gw-testnet.kasgate.app";
     public const string DefaultEndpointPath = "/p/kas-price";
     public const string HeaderPaymentRequired = "PAYMENT-REQUIRED";
     public const string HeaderPrepaid = "X-KasGate-Prepaid";

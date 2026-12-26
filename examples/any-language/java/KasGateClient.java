@@ -33,7 +33,7 @@ import java.util.regex.Pattern;
  * ({@link #jsonString}). Use Jackson or Gson once you need more than these checks.
  */
 public final class KasGateClient {
-    public static final String DEFAULT_GATEWAY_URL = "https://gw-kasgate.dagvault.io";
+    public static final String DEFAULT_GATEWAY_URL = "https://gw-testnet.kasgate.app";
     public static final String DEFAULT_ENDPOINT_PATH = "/p/kas-price";
     public static final String HEADER_PAYMENT_REQUIRED = "PAYMENT-REQUIRED";
     public static final String HEADER_PREPAID = "X-KasGate-Prepaid";
