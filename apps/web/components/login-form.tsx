@@ -3,6 +3,7 @@
 import { Fingerprint, Mail, Wallet } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { safeNextPath } from "@/lib/seller-listing";
+import { resolveGuidedLoginReturn } from "@/lib/guided-onboarding";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch, errorMessage } from "@/lib/api-client";
 import type {
@@ -91,7 +92,8 @@ function useSignedIn() {
   const router = useRouter();
   return useCallback(() => {
     // Optional same site return path, e.g. /login?next=/sell from the seller listing wizard.
-    const next = safeNextPath(new URLSearchParams(window.location.search).get("next"));
+    const search = new URLSearchParams(window.location.search);
+    const next = resolveGuidedLoginReturn(search, safeNextPath(search.get("next")));
     router.replace(next);
     router.refresh();
   }, [router]);

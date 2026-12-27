@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Download } from "lucide-react";
+import { GuidedStoreSetupDocsNote } from "@/components/guided-store-setup-docs-note";
 import Link from "next/link";
 import { GuidedStoreSetupCta } from "@/components/guided-store-setup-cta";
 import { C, GuideBrand, GuideBreadcrumb, GuideList, GuideSourceLink, GuideStep } from "@/components/merchant-guide";
@@ -29,6 +30,8 @@ export default function WooCommerceGuidePage() {
       </p>
 
       <GuidedStoreSetupCta platform="woocommerce" className="mt-4 sm:mt-6" />
+
+      <GuidedStoreSetupDocsNote platform="woocommerce" className="mt-4 sm:mt-6" />
 
       <section
         aria-labelledby="woo-download-heading"

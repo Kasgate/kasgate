@@ -1,6 +1,6 @@
 import { ArrowRightLeft, ShieldCheck } from "lucide-react";
 import { KaspaCoinMark } from "@/components/kaspa-coin-mark";
-import { BetaCapsNotice, TwoOutputBreakdownView } from "@/components/stablecoin-views";
+import { TwoOutputBreakdownView } from "@/components/stablecoin-views";
 import { IS_TESTNET } from "@/lib/config";
 import { HOLD_PROVIDER_STATUSES, LIFECYCLE_STEPS, twoOutputBreakdown } from "@/lib/kasgate-pay-stablecoin";
 
@@ -31,7 +31,7 @@ const EXAMPLE_BASE_SOMPI = 49_990_000_000n;
 const EXAMPLE_X = (EXAMPLE_BASE_SOMPI * 10_000n + 9_949n) / 9_950n;
 const EXAMPLE_F = 0n;
 
-/** /pay: how the non-custodial stablecoin checkout works (Wave 4C, testnet-10 Beta). */
+/** /pay: how the non custodial stablecoin checkout works (Wave 4C, Testnet 10 Preview). */
 export function StablecoinCheckoutExplainer() {
   const breakdown = twoOutputBreakdown(EXAMPLE_X, EXAMPLE_F, EXAMPLE_X + EXAMPLE_F, 0);
   return (
@@ -42,7 +42,7 @@ export function StablecoinCheckoutExplainer() {
           Stablecoin checkout: Direct KAS, USDC on Base, USDT on Base, USDT on BNB &amp; Solana
         </h2>
         {IS_TESTNET ? (
-          <span className="badge border-amber-700 bg-amber-950/60 font-mono text-amber-200">Testnet-10 Beta</span>
+          <span className="badge border-amber-700 bg-amber-950/60 font-mono text-amber-200">Testnet 10 Preview</span>
         ) : (
           <span className="badge border-kas-800 bg-kas-900/30 font-mono text-kas-300">Live on Mainnet</span>
         )}
@@ -50,7 +50,10 @@ export function StablecoinCheckoutExplainer() {
       <p className="mt-2 max-w-3xl text-sm text-zinc-400">
         The buyer always pays in KAS via a single-output plain-address Kaspa QR that works with every Kaspa wallet. On a stablecoin rail, a locked fixed-rate quote {IS_TESTNET ? "(simulated on testnet-10) " : ""}turns one buyer transaction into the merchant&apos;s exact USDC or USDT payout on Base, BNB Smart Chain, or Solana (including USDT on Base). There is a 0% on-chain KasGate protocol fee; the locked quote includes conversion, network, and swap liquidity partner costs, and KasGate never custodies funds.
       </p>
-      <BetaCapsNotice className="mt-4" />
+      <p className="mt-4 rounded-lg border border-amber-700/60 bg-amber-950/40 px-3 py-2 text-xs font-medium text-amber-200" data-testnet-caps="">
+        Testnet caps: $250 per checkout, $2,500 per merchant per day, $10,000 global per day.
+        {IS_TESTNET ? " Kaspa Testnet 10 only." : ""}
+      </p>
       <div className="mt-5 grid min-w-0 gap-6 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
         <div className="min-w-0">
           {breakdown ? <TwoOutputBreakdownView breakdown={breakdown} depositAddress={null} treasuryAddress={null} merchantPayoutUsd={EXAMPLE_USD} asset="USDC / USDT" feeBps={0} /> : null}

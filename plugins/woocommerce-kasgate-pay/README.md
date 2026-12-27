@@ -46,6 +46,18 @@ Accept **KAS, USDC, and USDT** payments in your WooCommerce store through the ho
 
 If you rotate the webhook secret, KasGate signs deliveries with both the new and the previous secret during the overlap window; update the plugin setting to the new secret.
 
+## Guided Store Setup (optional helper)
+
+Guided Store Setup is an optional helper that sits alongside self serve setup. It never replaces self serve setup, and you can finish every step yourself with the instructions above.
+
+Guided Store Setup is live on Testnet 10 today. It is not enabled on Mainnet today.
+
+- You confirm ownership with a signed 15 minute one time plugin pairing code that you generate inside WP Admin, under WooCommerce, Settings, Payments, KasGate Pay. No admin REST keys are required.
+- Setup stays on Testnet 10 until a verified Testnet payment check passes and you approve going live.
+- Before every write, you review the exact change and give an explicit per step confirmation.
+- After 2 consecutive failures, setup stops and hands off to a person for human setup help.
+- The action log records every step, and one tap rollback can revert the staged changes.
+
 ## Test on Testnet first
 
 1. Set **Network** to **Testnet** and use a Testnet merchant API key and Testnet webhook secret.

@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { GuidedStoreSetupStart } from "@/components/guided-store-setup-start";
-import type { GuidedOnboardingPlatform } from "@/lib/guided-onboarding";
+import { hasGuidedSetupDraftInSearch, readGuidedSetupDraftFromSearch } from "@/lib/guided-onboarding";
+import { readSessionToken } from "@/lib/server/session";
 
 export const metadata: Metadata = {
   title: "Guided Store Setup",
@@ -15,7 +16,16 @@ export default async function GuidedStoreSetupIndexPage({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const params = await searchParams;
-  const rawPlatform = typeof params.platform === "string" ? params.platform.toLowerCase() : "";
-  const initialPlatform: GuidedOnboardingPlatform = rawPlatform === "shopify" ? "shopify" : "woocommerce";
-  return <GuidedStoreSetupStart initialPlatform={initialPlatform} />;
+  const draft = readGuidedSetupDraftFromSearch(params);
+  const signedIn = (await readSessionToken()) !== null;
+  return (
+    <GuidedStoreSetupStart
+      initialPlatform={draft.platform}
+      initialShopifyMode={draft.shopify_mode}
+      initialStoreUrl={draft.store_url}
+      hasDraftInUrl={hasGuidedSetupDraftInSearch(params)}
+      savedStoreUrlInUrl={typeof params.store_url === "string" && params.store_url.trim() !== ""}
+      signedIn={signedIn}
+    />
+  );
 }

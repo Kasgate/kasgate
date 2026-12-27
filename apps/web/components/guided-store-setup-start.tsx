@@ -1,31 +1,57 @@
 "use client";
 
-import { ArrowRight, Loader2, ShieldCheck, Store } from "lucide-react";
+import { ArrowRight, Loader2, LogIn, ShieldCheck, Store, UserPlus } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { ApiError, apiFetch, errorMessage } from "@/lib/api-client";
 import {
+  GUIDED_SETUP_DRAFT_STORAGE_KEY,
+  buildGuidedCreateAccountPath,
+  buildGuidedSignInPath,
   normalizeOnboardingConfig,
+  parseGuidedSetupDraft,
+  sanitizeGuidedStoreUrl,
+  serializeGuidedSetupDraft,
   type GuidedOnboardingPlatform,
   type GuidedOnboardingSession,
   type GuidedOnboardingShopifyMode,
 } from "@/lib/guided-onboarding";
 import { ErrorBanner } from "./ui";
 
+function saveDraft(platform: GuidedOnboardingPlatform, shopifyMode: GuidedOnboardingShopifyMode, storeUrl: string) {
+  try {
+    window.sessionStorage.setItem(GUIDED_SETUP_DRAFT_STORAGE_KEY, serializeGuidedSetupDraft({ platform, shopify_mode: shopifyMode, store_url: storeUrl }));
+  } catch {
+    // Storage can be unavailable in private modes; the query string still carries the draft.
+  }
+}
+
 export function GuidedStoreSetupStart({
   initialPlatform = "woocommerce",
+  initialShopifyMode = "pay_link",
+  initialStoreUrl = "",
+  hasDraftInUrl = false,
+  savedStoreUrlInUrl = false,
+  signedIn = false,
 }: {
   initialPlatform?: GuidedOnboardingPlatform;
+  initialShopifyMode?: GuidedOnboardingShopifyMode;
+  initialStoreUrl?: string;
+  hasDraftInUrl?: boolean;
+  savedStoreUrlInUrl?: boolean;
+  signedIn?: boolean;
 }) {
   const router = useRouter();
   const [loadingConfig, setLoadingConfig] = useState(true);
   const [enabled, setEnabled] = useState(false);
   const [platform, setPlatform] = useState<GuidedOnboardingPlatform>(initialPlatform);
-  const [storeUrl, setStoreUrl] = useState("");
-  const [shopifyMode, setShopifyMode] = useState<GuidedOnboardingShopifyMode>("pay_link");
+  const [storeUrl, setStoreUrl] = useState(initialStoreUrl);
+  const [shopifyMode, setShopifyMode] = useState<GuidedOnboardingShopifyMode>(initialShopifyMode);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [needsSignIn, setNeedsSignIn] = useState(!signedIn);
+  const [restored, setRestored] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -45,11 +71,45 @@ export function GuidedStoreSetupStart({
     };
   }, []);
 
+  // Restore a saved draft when the URL carries none (for example after a sign in that dropped the query string).
+  useEffect(() => {
+    try {
+      const saved = parseGuidedSetupDraft(window.sessionStorage.getItem(GUIDED_SETUP_DRAFT_STORAGE_KEY));
+      if (saved && !hasDraftInUrl) {
+        setPlatform(saved.platform);
+        setShopifyMode(saved.shopify_mode);
+        if (saved.store_url) setStoreUrl(saved.store_url);
+      } else if (saved && saved.store_url && !savedStoreUrlInUrl) {
+        // The URL chose a platform but lost the typed Store URL; restore it from the saved draft.
+        setStoreUrl(saved.store_url);
+      }
+    } catch {
+      // Ignore unavailable storage.
+    }
+    setRestored(true);
+  }, [hasDraftInUrl, savedStoreUrlInUrl]);
+
+  // Keep the draft saved while the merchant edits the form.
+  useEffect(() => {
+    if (!restored) return;
+    saveDraft(platform, shopifyMode, sanitizeGuidedStoreUrl(storeUrl) || storeUrl.trim().slice(0, 2048));
+  }, [restored, platform, shopifyMode, storeUrl]);
+
+  const draft = { platform, shopify_mode: shopifyMode, store_url: storeUrl };
+  const signInHref = buildGuidedSignInPath(draft);
+  const createAccountHref = buildGuidedCreateAccountPath(draft);
+
   async function handleStart(event: React.FormEvent) {
     event.preventDefault();
     const trimmedUrl = storeUrl.trim();
     if (!trimmedUrl) {
       setError("Enter your storefront URL to start Guided Store Setup.");
+      return;
+    }
+    saveDraft(platform, shopifyMode, trimmedUrl);
+
+    if (needsSignIn) {
+      setError(null);
       return;
     }
 
@@ -67,7 +127,9 @@ export function GuidedStoreSetupStart({
       router.push(`/onboarding/assistant/${encodeURIComponent(session.id)}`);
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
-        router.push(`/onboarding?path=store&next=guided&platform=${encodeURIComponent(platform)}`);
+        // Stay on this page and explain what to do next. Never bounce away silently.
+        setNeedsSignIn(true);
+        setStarting(false);
         return;
       }
       setError(errorMessage(err));
@@ -216,6 +278,39 @@ export function GuidedStoreSetupStart({
                   Connect a custom Shopify Payments Partner bridge via OAuth.
                 </p>
               </button>
+            </div>
+          </div>
+        ) : null}
+
+        {needsSignIn ? (
+          <div
+            role="status"
+            data-testid="guided-store-setup-sign-in-callout"
+            className="space-y-3 rounded-lg border border-amber-700/60 bg-amber-950/30 p-4"
+          >
+            <p className="text-sm font-medium text-amber-100">Sign in to launch Guided Store Setup</p>
+            <p className="text-xs text-amber-200/90">
+              Sign in if you already have a merchant account, or create a free merchant account first. Your platform, Shopify mode, and Store URL stay saved, and you come straight back here with them filled in.
+            </p>
+            <div className="flex flex-wrap gap-3">
+              <Link
+                href={signInHref}
+                onClick={() => saveDraft(platform, shopifyMode, storeUrl)}
+                data-testid="guided-store-setup-sign-in-link"
+                className="btn-primary min-h-[44px] px-4 text-sm"
+              >
+                <LogIn className="h-4 w-4" aria-hidden />
+                Sign in
+              </Link>
+              <Link
+                href={createAccountHref}
+                onClick={() => saveDraft(platform, shopifyMode, storeUrl)}
+                data-testid="guided-store-setup-create-account-link"
+                className="btn-secondary min-h-[44px] px-4 text-sm"
+              >
+                <UserPlus className="h-4 w-4" aria-hidden />
+                Create a free merchant account
+              </Link>
             </div>
           </div>
         ) : null}
