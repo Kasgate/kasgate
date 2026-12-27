@@ -1,4 +1,5 @@
 import { IS_TESTNET } from "@/lib/config";
+import { GuidedStoreSetupDocsNote } from "@/components/guided-store-setup-docs-note";
 import { readSessionToken } from "@/lib/server/session";
 import { merchantCtaHref } from "@/lib/store-onboarding";
 import type { Metadata } from "next";
@@ -412,6 +413,8 @@ export default async function KasGatePayDocsPage() {
           . Stores opened with email add a payout address before they accept live payments.
         </p>
       </section>
+
+      <GuidedStoreSetupDocsNote platform="pay" className="mt-12" />
 
       <section id="buyer-tax-receipts" aria-labelledby="buyer-tax-receipts-heading" className="mt-12 min-w-0 scroll-mt-24" data-docs-buyer-tax-receipts="">
         <h2 id="buyer-tax-receipts-heading" className="text-xl font-semibold text-zinc-50">

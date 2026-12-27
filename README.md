@@ -80,6 +80,17 @@ KasGate Pay is non custodial merchant checkout on Kaspa. Buyers pay in KAS, and 
 
 Merchants no longer need a Kaspa wallet to open a store. They can sign up or sign in with a 6 digit code sent to their email, then add a passkey for one tap sign in later. Kaspa wallet sign in still works as before. Start at [kasgate.app/onboarding](https://kasgate.app/onboarding) or [kasgate.app/login](https://kasgate.app/login).
 
+### Guided Store Setup (optional helper)
+
+Guided Store Setup is an optional helper that sits alongside self serve setup for WooCommerce and Shopify stores. It never replaces self serve setup. Guided Store Setup is live on Testnet 10 today and is not enabled on Mainnet today.
+
+- **WooCommerce:** you confirm ownership with a signed 15 minute one time plugin pairing code that you generate inside WP Admin, under WooCommerce, Settings, Payments, KasGate Pay. No admin REST keys are required.
+- **Shopify:** Pay Link Assisted is the default mode (Mode B) and needs no Shopify Payments Partner approval. Payments Partner Dev Bridge (Mode A) is an opt in mode.
+- Setup stays on Testnet 10 until a verified Testnet payment check passes and the merchant approves going live.
+- Before every write, the merchant reviews the exact change and gives an explicit per step confirmation.
+- After 2 consecutive failures, setup stops and hands off to a person for human setup help.
+- The action log records every step, and one tap rollback can revert the staged changes.
+
 ### Buyer tax receipts and the unified order view
 
 Once a payment settles, the paid confirmation screen shows a unified order audit and tax receipt, with no sign up needed for the buyer. From there the buyer can download a 25 column tax CSV in one click, print or save a clean 1 page PDF receipt, or open the permanent receipt page at `/pay/receipt/<session_id>`, which can be bookmarked and printed later. The same unified order view, with the Kaspa input transaction, the stablecoin payout transaction, and one click Tax CSV and Print or Save PDF buttons for every settled order, is in the merchant dashboard under Orders & Receipts. Receipts are signed with BIP 340, and anyone can verify them against the public keys at `/.well-known/kasgate-keys.json` on the gateway (`https://gw.kasgate.app/.well-known/kasgate-keys.json` on mainnet, `https://gw-testnet.kasgate.app/.well-known/kasgate-keys.json` on the testnet).

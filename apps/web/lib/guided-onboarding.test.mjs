@@ -356,3 +356,112 @@ test("shouldReconnectAfterStreamEnd reconnects on reconnect:true or non-terminal
   assert.equal(shouldReconnectAfterStreamEnd({ state: "partial_rollback" }, "partial_rollback"), false);
   assert.equal(shouldReconnectAfterStreamEnd({ state: "halted_human_handoff" }, "halted_human_handoff"), false);
 });
+
+
+// ---- Guided Store Setup docs pass and /pay Preview copy -----------------------------------------------------------
+
+const docsSrc = (p) => readFileSync(join(root, p), "utf8");
+
+function guidedSection(md) {
+  const i = md.indexOf("## Guided Store Setup");
+  return i < 0 ? "" : md.slice(i);
+}
+
+function assertCleanProse(text, label) {
+  assert.doesNotMatch(text, /\bbeta\b|\bv2\b/i, label + " has no Beta or V2");
+  assert.doesNotMatch(text, /[\u2014\u2013]/, label + " has no em or en dashes");
+  const prose = text
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/`[^`]*`/g, " ")
+    .replace(/<code[\s\S]*?<\/code>/g, " ")
+    .replace(/https?:\/\/\S+/g, " ");
+  const hyphen = prose.match(/[A-Za-z0-9]+-[A-Za-z0-9]+/);
+  assert.equal(hyphen, null, label + " has a prose hyphen: " + (hyphen ? hyphen[0] : ""));
+  assert.doesNotMatch(prose, /\b(ai|assistant|bots?|agents?)\b/i, label + " has no assistant or bot mentions");
+  assert.doesNotMatch(text, /changenow|changelly|SUE-\d+|KA-\d+|\/workspace\//i, label + " has no forbidden mentions");
+}
+
+test("pay stablecoin explainer shows Testnet 10 Preview and Testnet caps with zero Beta strings", () => {
+  const src = docsSrc("components/pay-stablecoin-explainer.tsx");
+  assert.doesNotMatch(src, /beta/i, "explainer has zero Beta strings");
+  assert.ok(src.includes(">Testnet 10 Preview</span>"), "badge reads Testnet 10 Preview");
+  assert.ok(src.includes("Testnet caps: $250 per checkout, $2,500 per merchant per day, $10,000 global per day."), "caps notice reads Testnet caps");
+  assert.ok(!src.includes("BetaCapsNotice"), "explainer no longer renders the Beta caps notice");
+});
+
+test("Guided Store Setup docs note is optional, network accurate, and clean", () => {
+  const note = docsSrc("components/guided-store-setup-docs-note.tsx");
+  for (const s of [
+    "Guided Store Setup",
+    "optional helper that sits alongside self serve setup",
+    "never replaces self serve setup",
+    "Guided Store Setup is live on Testnet 10 today.",
+    "It is not enabled on Mainnet today.",
+    "signed 15 minute one time plugin pairing code",
+    "No admin REST keys are required.",
+    "Pay Link Assisted is the default mode (Mode B)",
+    "Payments Partner Dev Bridge (Mode A) is an opt in mode",
+    "explicit per step confirmation",
+    "2 consecutive failures",
+    "one tap rollback",
+  ]) assert.ok(note.includes(s), "docs note includes: " + s);
+  assert.match(note, /IS_TESTNET\s*\?/, "docs note branches on IS_TESTNET");
+  const noteNoCode = note.replace(/<code[\s\S]*?<\/code>/g, " ");
+  const noteCopy = [...noteNoCode.matchAll(/>([^<>{}]+)</g)].map((m) => m[1].trim()).filter(Boolean)
+    .concat([...note.matchAll(/"([^"\n]*(?:Setup|helper|minute|REST|Mode|rollback|failures|confirmation|Testnet)[^"\n]*)"/g)].map((m) => m[1]));
+  assert.ok(noteCopy.length >= 8, "docs note copy strings collected");
+  assertCleanProse(noteCopy.join("\n"), "guided-store-setup-docs-note.tsx copy");
+
+  for (const [page, platform] of [
+    ["app/docs/woocommerce/page.tsx", "woocommerce"],
+    ["app/docs/shopify/page.tsx", "shopify"],
+    ["app/docs/pay/page.tsx", "pay"],
+    ["app/docs/gatekeeper/page.tsx", "gatekeeper"],
+  ]) {
+    assert.ok(docsSrc(page).includes('<GuidedStoreSetupDocsNote platform="' + platform + '"'), page + " renders the Guided Store Setup note");
+  }
+  for (const page of ["app/docs/woocommerce/page.tsx", "app/docs/shopify/page.tsx"]) {
+    assert.ok(docsSrc(page).includes("<GuidedStoreSetupCta"), page + " keeps the optional helper entry");
+  }
+});
+
+test("Guided Store Setup Markdown mirrors and llms-full.txt match the HTML docs on both networks", async () => {
+  const { getDocMarkdown, llmsFullTxt } = await import("./docs-markdown.ts");
+  for (const isTestnet of [true, false]) {
+    for (const slug of ["woocommerce", "shopify", "pay", "gatekeeper"]) {
+      const md = getDocMarkdown("/docs/" + slug, isTestnet) ?? "";
+      const section = guidedSection(md);
+      assert.ok(section, slug + " markdown documents Guided Store Setup");
+      assert.ok(section.includes("optional helper that sits alongside self serve setup"), slug + " frames it as optional");
+      assert.ok(section.includes("never replaces self serve setup"), slug + " keeps self serve setup");
+      if (isTestnet) {
+        assert.ok(section.includes("Guided Store Setup is live on Testnet 10 today."));
+        assert.ok(!section.includes("not enabled on Mainnet"));
+      } else {
+        assert.ok(section.includes("Guided Store Setup is live on Testnet 10 today. It is not enabled on Mainnet today."), slug + " mainnet stays honest");
+      }
+      if (slug !== "shopify") assert.ok(section.includes("signed 15 minute one time plugin pairing code"), slug + " covers WooCommerce pairing");
+      if (slug !== "woocommerce") assert.ok(section.includes("Pay Link Assisted is the default mode (Mode B)"), slug + " covers Shopify modes");
+      assertCleanProse(section, slug + " markdown Guided Store Setup section");
+    }
+    const full = llmsFullTxt(isTestnet);
+    assert.equal((full.match(/## Guided Store Setup/g) ?? []).length, 4, "llms-full.txt carries all four Guided Store Setup sections");
+  }
+});
+
+test("README files document Guided Store Setup as an optional helper with clean prose", () => {
+  const repo = join(root, "..", "..");
+  for (const rel of ["README.md", "plugins/woocommerce-kasgate-pay/README.md", "plugins/shopify-kasgate-pay/README.md"]) {
+    const text = readFileSync(join(repo, rel), "utf8");
+    const i = text.indexOf("## Guided Store Setup (optional helper)") >= 0 ? text.indexOf("## Guided Store Setup (optional helper)") : text.indexOf("### Guided Store Setup (optional helper)");
+    assert.ok(i >= 0, rel + " documents Guided Store Setup");
+    const rest = text.slice(i + 3);
+    const next = rest.search(/\n#{2,3} /);
+    const section = next >= 0 ? rest.slice(0, next) : rest;
+    assert.ok(section.includes("alongside self serve setup"), rel + " frames it as optional");
+    assert.ok(section.includes("never replaces self serve setup"), rel + " keeps self serve setup");
+    assert.ok(section.includes("Guided Store Setup is live on Testnet 10 today"), rel + " states Testnet 10 availability");
+    assert.ok(section.includes("not enabled on Mainnet today"), rel + " keeps Mainnet honest");
+    assertCleanProse(section, rel + " Guided Store Setup section");
+  }
+});

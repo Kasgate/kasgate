@@ -113,6 +113,19 @@ The start endpoint is also rate limited per client IP and globally, only serves 
 - **Outbound calls** to KasGate and Shopify are HTTPS only, reject credentials in URLs, private, loopback, or link local addresses (including DNS results that resolve to them), never follow redirects, have timeouts and a response size cap. Errors are reduced to short codes and never include URLs, headers or keys.
 - Request bodies are capped while streaming (`413` when exceeded) and every response carries `Cache-Control: no-store`.
 
+## Guided Store Setup (optional helper)
+
+Guided Store Setup is an optional helper that sits alongside self serve setup. It never replaces self serve setup, and you can finish every step yourself with the instructions in this README.
+
+Guided Store Setup is live on Testnet 10 today. It is not enabled on Mainnet today.
+
+- Pay Link Assisted is the default mode (Mode B) and needs no Shopify Payments Partner approval.
+- Payments Partner Dev Bridge (Mode A) is an opt in mode for stores that use this partner bridge.
+- Setup stays on Testnet 10 until a verified Testnet payment check passes and you approve going live.
+- Before every write, you review the exact change and give an explicit per step confirmation.
+- After 2 consecutive failures, setup stops and hands off to a person for human setup help.
+- The action log records every step, and one tap rollback can revert the staged changes.
+
 ## Test on Testnet first
 
 1. Run the bridge with `KASGATE_NETWORK=testnet`, a Testnet merchant API key and Testnet webhook secret (Gateway `https://gw-testnet.kasgate.app`, checkout `https://testnet.kasgate.app`).

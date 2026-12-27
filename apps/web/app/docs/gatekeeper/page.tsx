@@ -3,6 +3,7 @@ import type { Metadata } from "next";
 import { networkSample } from "@/lib/network-copy";
 import Link from "next/link";
 import { CodeBlock } from "@/components/code-block";
+import { GuidedStoreSetupDocsNote } from "@/components/guided-store-setup-docs-note";
 import { GATEWAY_PUBLIC_URL } from "@/lib/config";
 import { pageMetadata } from "@/lib/seo";
 
@@ -281,6 +282,8 @@ curl -sS "http://localhost:3000/api/gatekeeper/health"`;
       <div className="mt-4">
         <CodeBlock title={IS_TESTNET ? "mcp client config (testnet-10)" : "mcp client config (mainnet)"} code={networkSample(mcpConfig)} />
       </div>
+
+      <GuidedStoreSetupDocsNote platform="gatekeeper" className="mt-10" />
 
       <p className="mt-10 flex flex-wrap gap-4 border-t border-zinc-800 pt-4 text-sm text-zinc-500">
         <Link href="/docs/mpp" className="text-kas-400 hover:underline">

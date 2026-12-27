@@ -119,6 +119,34 @@ function renderDocsIndexMarkdown(env: NetEnv): string {
   return lines.join("\n");
 }
 
+const GUIDED_WOOCOMMERCE_DETAILS =
+  "For WooCommerce, you confirm ownership with a signed 15 minute one time plugin pairing code that you generate inside WP Admin, under WooCommerce, Settings, Payments, KasGate Pay. No admin REST keys are required.";
+
+const GUIDED_SHOPIFY_DETAILS =
+  "For Shopify, Pay Link Assisted is the default mode (Mode B) and needs no Shopify Payments Partner approval. Payments Partner Dev Bridge (Mode A) is an opt in mode for stores that use the partner bridge.";
+
+/** Guided Store Setup section shared by the store docs Markdown mirrors and /llms-full.txt. */
+function guidedStoreSetupMarkdown(platform: "woocommerce" | "shopify" | "pay" | "gatekeeper", env: NetEnv): string[] {
+  const details =
+    platform === "woocommerce" ? [GUIDED_WOOCOMMERCE_DETAILS] : platform === "shopify" ? [GUIDED_SHOPIFY_DETAILS] : [GUIDED_WOOCOMMERCE_DETAILS, GUIDED_SHOPIFY_DETAILS];
+  return [
+    "",
+    "## Guided Store Setup",
+    "",
+    "Guided Store Setup is an optional helper that sits alongside self serve setup. It never replaces self serve setup, and you can finish every step yourself with the instructions on this page.",
+    "",
+    env.isTestnet
+      ? "Guided Store Setup is live on Testnet 10 today."
+      : "Guided Store Setup is live on Testnet 10 today. It is not enabled on Mainnet today.",
+    "",
+    ...details.map((d) => "- " + d),
+    "- Setup stays on Testnet 10 until a verified Testnet payment check passes and you approve going live.",
+    "- Before every write, you review the exact change and give an explicit per step confirmation.",
+    "- After 2 consecutive failures, setup stops and hands off to a person for human setup help.",
+    "- The action log records every step, and one tap rollback can revert the staged changes.",
+  ];
+}
+
 function renderGuideMarkdown(slug: string, env: NetEnv): string | null {
   switch (slug) {
     case "pay":
@@ -164,6 +192,7 @@ function renderGuideMarkdown(slug: string, env: NetEnv): string | null {
         "- Get started: " + env.site + "/onboarding",
         "- WooCommerce guide: " + env.site + "/docs/woocommerce.md",
         "- Shopify guide: " + env.site + "/docs/shopify.md",
+        ...guidedStoreSetupMarkdown("pay", env),
       ].join("\n");
 
     case "woocommerce":
@@ -179,6 +208,7 @@ function renderGuideMarkdown(slug: string, env: NetEnv): string | null {
         "3. In WooCommerce Settings > Payments > KasGate Pay, enter your merchant API key and gateway URL (`" + env.gw + "`).",
         "4. Copy the webhook signing secret from the plugin settings into your KasGate dashboard webhook tab.",
         "5. Choose your preferred payout rail (Direct KAS, USDC on Base, USDT on Base, USDT on BNB, or USDT on Solana) and run a test order.",
+        ...guidedStoreSetupMarkdown("woocommerce", env),
       ].join("\n");
 
     case "shopify":
@@ -198,6 +228,7 @@ function renderGuideMarkdown(slug: string, env: NetEnv): string | null {
         "1. Approved Shopify Payments Partners can deploy the Node.js offsite payment bridge on a public HTTPS host.",
         "2. Configure your KasGate merchant API key and Shopify app credentials in the bridge.",
         "3. Connect the bridge webhook handler to verify KasGate HMAC signatures and mark Shopify orders paid on settlement.",
+        ...guidedStoreSetupMarkdown("shopify", env),
       ].join("\n");
 
     case "gatekeeper":
@@ -223,6 +254,7 @@ function renderGuideMarkdown(slug: string, env: NetEnv): string | null {
         "- Guided seller flow: " + env.site + "/sell",
         "- Directory: " + env.site + "/directory",
         "- OpenAPI 3.1: " + env.site + "/openapi.json",
+        ...guidedStoreSetupMarkdown("gatekeeper", env),
       ].join("\n");
 
     case "directory":

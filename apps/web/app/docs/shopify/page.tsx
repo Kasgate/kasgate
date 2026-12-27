@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { ArrowRight, CheckCircle2, Code2, Link2 } from "lucide-react";
 import Link from "next/link";
 import { GuidedStoreSetupCta } from "@/components/guided-store-setup-cta";
+import { GuidedStoreSetupDocsNote } from "@/components/guided-store-setup-docs-note";
 import { C, GuideBrand, GuideBreadcrumb, GuideList, GuideSourceLink, GuideStep } from "@/components/merchant-guide";
 import { SHOPIFY_PLUGIN_URL, ShopifyLogo } from "@/components/pay-surfaces";
 import { IS_TESTNET } from "@/lib/config";
@@ -30,6 +31,8 @@ export default async function ShopifyGuidePage() {
       </p>
 
       <GuidedStoreSetupCta platform="shopify" className="mt-6" />
+
+      <GuidedStoreSetupDocsNote platform="shopify" className="mt-6" />
 
       <section
         id="quick-start"
