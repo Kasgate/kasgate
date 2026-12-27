@@ -51,6 +51,8 @@ function kasgate_pay_wc_init(): void {
 		return;
 	}
 	require_once KASGATE_PAY_WC_DIR . 'includes/class-wc-gateway-kasgate-pay.php';
+	require_once KASGATE_PAY_WC_DIR . 'includes/class-kasgate-pairing.php';
+	KasGate_Pay_Pairing::register();
 
 	add_filter(
 		'woocommerce_payment_gateways',

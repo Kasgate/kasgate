@@ -1840,3 +1840,115 @@ class AgentBudgetKey(Base):
             name="spend_nonneg",
         ),
     )
+
+
+# ---------------------------------------------------------------- guided store setup (GateKeeper onboarding, Phase 1A)
+
+ONBOARDING_PLATFORMS: tuple[str, ...] = ("woocommerce", "shopify")
+ONBOARDING_SHOPIFY_MODES: tuple[str, ...] = ("pay_link", "partner_bridge")
+ONBOARDING_ENVIRONMENTS: tuple[str, ...] = ("testnet", "mainnet")
+ONBOARDING_STATES: tuple[str, ...] = (
+    "created",
+    "recon_complete",
+    "awaiting_plugin_install",
+    "ownership_verified",
+    "applied_testnet",
+    "testnet_verified",
+    "completed",
+    "rolled_back",
+    "partial_rollback",
+    "halted_human_handoff",
+    "expired",
+)
+ONBOARDING_ACTORS: tuple[str, ...] = ("merchant", "system")
+ONBOARDING_ACTION_STATUSES: tuple[str, ...] = ("ok", "error", "halted", "skipped")
+
+
+class OnboardingSession(TimestampMixin, Base):
+    """One guided store setup session of a merchant. Transient store credentials are AES-256-GCM encrypted and wiped
+    on every terminal state; `encrypted_creds_blob` is never serialized into a response."""
+
+    __tablename__ = "onboarding_sessions"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    merchant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("merchants.id", ondelete="CASCADE"), nullable=False
+    )
+    platform: Mapped[str] = mapped_column(String(32), nullable=False)
+    shopify_mode: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    environment: Mapped[str] = mapped_column(String(16), nullable=False, default="testnet", server_default="testnet")
+    store_url: Mapped[str] = mapped_column(String(500), nullable=False)
+    state: Mapped[str] = mapped_column(String(32), nullable=False, default="created", server_default="created")
+    current_step: Mapped[str] = mapped_column(String(64), nullable=False, default="recon", server_default="recon")
+    consecutive_failures: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    ownership_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    testnet_tx_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    encrypted_creds_blob: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    creds_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    pending_approval_json: Mapped[dict[str, Any] | None] = mapped_column(_JSONB_COMPAT, nullable=True)
+    handoff_reference_id: Mapped[str | None] = mapped_column(String(64), nullable=True, unique=True)
+    handoff_bundle_json: Mapped[dict[str, Any] | None] = mapped_column(_JSONB_COMPAT, nullable=True)
+
+    __table_args__ = (
+        Index("ix_onboarding_sessions_merchant_id", "merchant_id"),
+        Index("ix_onboarding_sessions_merchant_created", "merchant_id", "created_at"),
+        Index("ix_onboarding_sessions_merchant_state", "merchant_id", "state"),
+        CheckConstraint(f"platform IN ({_sql_in(ONBOARDING_PLATFORMS)})", name="platform_known"),
+        CheckConstraint(
+            f"shopify_mode IS NULL OR shopify_mode IN ({_sql_in(ONBOARDING_SHOPIFY_MODES)})",
+            name="shopify_mode_known",
+        ),
+        CheckConstraint(f"environment IN ({_sql_in(ONBOARDING_ENVIRONMENTS)})", name="environment_known"),
+        CheckConstraint(f"state IN ({_sql_in(ONBOARDING_STATES)})", name="state_known"),
+        CheckConstraint("consecutive_failures >= 0", name="failures_nonneg"),
+    )
+
+
+class OnboardingActionLog(Base):
+    """Append-only, secret-free audit trail of one onboarding session. Application code only ever INSERTs rows."""
+
+    __tablename__ = "onboarding_action_log"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    session_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("onboarding_sessions.id", ondelete="CASCADE"), nullable=False
+    )
+    seq: Mapped[int] = mapped_column(Integer, nullable=False)
+    actor: Mapped[str] = mapped_column(String(32), nullable=False)
+    action_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    target: Mapped[str] = mapped_column(String(256), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    summary: Mapped[str] = mapped_column(String(500), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    __table_args__ = (
+        Index("ix_onboarding_action_log_session_id", "session_id"),
+        UniqueConstraint("session_id", "seq", name="uq_onboarding_action_log_session_id_seq"),
+        CheckConstraint(f"actor IN ({_sql_in(ONBOARDING_ACTORS)})", name="actor_known"),
+        CheckConstraint(f"status IN ({_sql_in(ONBOARDING_ACTION_STATUSES)})", name="status_known"),
+    )
+
+
+class OnboardingSnapshot(Base):
+    """Before/after record of one resource changed by onboarding, replayed in reverse order by rollback.
+    Snapshots hold no secrets (secret settings are recorded only as "set" or "unset")."""
+
+    __tablename__ = "onboarding_snapshots"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    session_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("onboarding_sessions.id", ondelete="CASCADE"), nullable=False
+    )
+    seq: Mapped[int] = mapped_column(Integer, nullable=False)
+    resource_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    resource_id: Mapped[str] = mapped_column(String(256), nullable=False)
+    before_json: Mapped[dict[str, Any] | None] = mapped_column(_JSONB_COMPAT, nullable=True)
+    after_json: Mapped[dict[str, Any] | None] = mapped_column(_JSONB_COMPAT, nullable=True)
+    rolled_back_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    __table_args__ = (
+        Index("ix_onboarding_snapshots_session_id", "session_id"),
+        UniqueConstraint("session_id", "seq", name="uq_onboarding_snapshots_session_id_seq"),
+    )

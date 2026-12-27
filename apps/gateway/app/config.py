@@ -402,6 +402,15 @@ class Settings(BaseSettings):
     rl_payout_update_per_merchant_per_hour: int = Field(default=10, ge=1, le=1000)
     rl_merchant_showcase_update_per_merchant_per_hour: int = Field(default=30, ge=1, le=1000)
 
+    # Guided store setup (GateKeeper onboarding, Phase 1A). Off by default; mutating routes answer 404 when off.
+    gatekeeper_onboarding_enabled: bool = False
+    onboarding_support_email: str = "support@kasgate.app"
+    rl_onboarding_write_per_merchant_per_minute: int = Field(default=30, ge=1, le=1000)
+    rl_onboarding_recon_per_merchant_per_minute: int = Field(default=10, ge=1, le=1000)
+    # Optional Shopify app credentials for the OAuth ownership proof (unset: only the meta tag proof works).
+    shopify_onboarding_api_key: str | None = None
+    shopify_onboarding_api_secret: SecretStr | None = None
+
     # Pricing abuse resistance: price-change cooldowns, spike detection, and receipt-backed disputes.
     price_change_cooldown_seconds: int = Field(default=600, ge=0, le=86400)
     price_spike_threshold_bps: int = Field(default=5000, ge=1, le=1_000_000)
@@ -411,7 +420,7 @@ class Settings(BaseSettings):
     dispute_circuit_breaker_window_seconds: int = Field(default=86400, ge=60, le=2_592_000)
     dispute_circuit_breaker_duration_seconds: int = Field(default=3600, ge=60, le=604_800)
 
-    @field_validator("resend_api_key", mode="before")
+    @field_validator("resend_api_key", "shopify_onboarding_api_secret", mode="before")
     @classmethod
     def _empty_resend_key(cls, v: object) -> object:
         if isinstance(v, str) and not v.strip():
