@@ -143,14 +143,21 @@ export function isInAppWebView(userAgent?: string | null): boolean {
   return typeof userAgent === "string" && IN_APP_WEBVIEW_UA_RE.test(userAgent);
 }
 
+export interface ExternalNavPopupLike {
+  opener?: unknown;
+}
+
 export interface ExternalNavWindowLike {
   navigator?: { userAgent?: string };
-  open: (url: string, target?: string, features?: string) => unknown;
+  open: (url: string, target?: string, features?: string) => ExternalNavPopupLike | null | undefined;
   location: { assign: (url: string) => void };
 }
 
 /**
  * Opens an external or redirect URL reliably across desktop browsers, mobile browsers, and mobile in app WebViews.
+ * Note: Per the HTML spec, window.open(..., "noopener") always returns null even when the tab opens, so we open
+ * without "noopener" in features to distinguish a real popup block (null) from success, then immediately sever
+ * popup.opener = null.
  */
 export function openExternalWithFallback(
   href: string,
@@ -162,10 +169,15 @@ export function openExternalWithFallback(
     target.location.assign(href);
     return "same-tab";
   }
-  const popup = target.open(href, "_blank", "noopener,noreferrer");
+  const popup = target.open(href, "_blank");
   if (!popup) {
     target.location.assign(href);
     return "same-tab";
+  }
+  try {
+    popup.opener = null;
+  } catch {
+    // Ignore cross-origin or read-only opener wrappers.
   }
   return "popup";
 }

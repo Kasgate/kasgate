@@ -710,20 +710,28 @@ test("openExternalWithFallback handles mobile in-app WebViews (GSA/, ; wv)) and 
   for (const ua of normalUAs) {
     assert.equal(isInAppWebView(ua), false, ua);
 
-    // Popup allowed -> opens new tab, does not navigate current tab
+    // Popup allowed -> opens new tab without "noopener" in features (spec-compliant mock returns null if "noopener" is passed),
+    // immediately severs popup.opener = null, and does NOT navigate the active invoice tab
     const opened = [];
     const assigned1 = [];
+    let createdPopup = null;
     const r1 = openExternalWithFallback("/go/buy-kas?amount=50", {
       navigator: { userAgent: ua },
       open: (url, target, features) => {
         opened.push([url, target, features]);
-        return { closed: false };
+        if (typeof features === "string" && /\bnoopener\b/i.test(features)) {
+          return null;
+        }
+        createdPopup = { closed: false, opener: { sameOrigin: true } };
+        return createdPopup;
       },
       location: { assign: (url) => assigned1.push(url) },
     });
     assert.equal(r1, "popup");
-    assert.deepEqual(opened, [["/go/buy-kas?amount=50", "_blank", "noopener,noreferrer"]]);
-    assert.deepEqual(assigned1, []);
+    assert.deepEqual(opened, [["/go/buy-kas?amount=50", "_blank", undefined]]);
+    assert.ok(createdPopup !== null, "window.open returned a WindowProxy");
+    assert.equal(createdPopup.opener, null, "popup.opener is severed immediately after open");
+    assert.deepEqual(assigned1, [], "active invoice tab is not navigated when popup succeeds");
 
     // Popup blocked (returns null) -> falls back to same-tab location.assign
     const assigned2 = [];
