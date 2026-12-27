@@ -146,6 +146,50 @@ kasgate-mcp earn list [--agent-key <id>]       # List verified earned receipts
 kasgate-mcp ledger export --format csv|json    # Export unified per agent earn and spend ledger
 ```
 
+## Glama MCP Listing
+
+The KasGate MCP server is listed on Glama at [glama.ai/mcp/servers/Kasgate/kasgate](https://glama.ai/mcp/servers/Kasgate/kasgate). On the listing you can browse the server's tools, check its quality score, and test the server online using [MCP Inspector](https://glama.ai/mcp/inspector) before installing it.
+
+## Agent Framework Example
+
+Run `@kasgate/mcp-server` over stdio from an agent built with the Vercel AI SDK. Install the dependencies with `npm install ai @ai-sdk/mcp @ai-sdk/openai`, then run this file:
+
+```ts
+import { openai } from '@ai-sdk/openai';
+import { generateText, isStepCount } from 'ai';
+import { createMCPClient } from '@ai-sdk/mcp';
+import { StdioMCPTransport } from '@ai-sdk/mcp/mcp-stdio';
+
+async function main() {
+  let mcpClient;
+
+  try {
+    mcpClient = await createMCPClient({
+      transport: new StdioMCPTransport({
+        command: 'npx',
+        args: ['-y', '@kasgate/mcp-server'],
+      }),
+    });
+
+    const { text } = await generateText({
+      model: openai('gpt-5'),
+      tools: await mcpClient.tools(),
+      stopWhen: isStepCount(5),
+      prompt:
+        'Use list_directory to find KasGate endpoints about price, then use quote_endpoint on the best match and report its price in KAS. Do not pay for anything.',
+    });
+
+    console.log(text);
+  } finally {
+    await mcpClient?.close();
+  }
+}
+
+main().catch(console.error);
+```
+
+The same example is in the [root README](../../README.md#agent-framework-example).
+
 ## Development
 
 ```bash
