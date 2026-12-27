@@ -13,9 +13,9 @@ const mcpConfig = readJson(new URL("../../../.mcp.json", import.meta.url));
 const DASHES = /[\u2013\u2014]/;
 const SECRET_PATTERNS = [/kgb_[A-Za-z0-9]/, /\b[0-9a-fA-F]{64}\b/, /gh[pousr]_[A-Za-z0-9]/, /npm_[A-Za-z0-9]/];
 
-describe("MCP registry metadata for 0.1.4", () => {
-  it("keeps every version constant in sync at 0.1.4", () => {
-    expect(pkg.version).toBe("0.1.4");
+describe("MCP registry metadata for 0.1.5", () => {
+  it("keeps every version constant in sync at 0.1.5", () => {
+    expect(pkg.version).toBe("0.1.5");
     expect(server.version).toBe(pkg.version);
     expect(server.packages[0].version).toBe(pkg.version);
     expect(SERVER_VERSION).toBe(pkg.version);

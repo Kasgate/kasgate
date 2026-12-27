@@ -242,6 +242,48 @@ Add the MCP server to Claude Desktop, Cursor (`.cursor/mcp.json`), or ChatGPT:
 
 The Agent Wallet stores keys locally with `0600` permissions, supports scoped revocable agent sub keys (`kasgate-mcp agent-key create|list|revoke` and `serve --agent-key <id>`) with BIP 340 `X-KasGate-Agent-Sig` provenance and treasury key isolation, verifies gateway signed delivery receipts into a unified earn and spend ledger (`kasgate-mcp earn`, `kasgate-mcp ledger export`), enforces exact per payment and persistent 24h daily spend caps plus optional seller allowlists before signing, and exposes 8 tools over stdio: `list_directory`, `quote_endpoint`, `call_paid_endpoint`, `wallet_status`, read only `agent_ledger_summary`, plus `vault_open`, `vault_check`, and `vault_close` for payment channels (Testnet 10 only). See [`packages/mcp-server-node/README.md`](packages/mcp-server-node/README.md) for CLI and guardrail details.
 
+### Glama MCP Listing
+
+The KasGate MCP server is listed on Glama at [glama.ai/mcp/servers/Kasgate/kasgate](https://glama.ai/mcp/servers/Kasgate/kasgate). On the listing you can browse the server's tools, check its quality score, and test the server online using [MCP Inspector](https://glama.ai/mcp/inspector) before installing it.
+
+### Agent Framework Example
+
+Run the KasGate MCP server over stdio from an agent built with the Vercel AI SDK. Install the dependencies with `npm install ai @ai-sdk/mcp @ai-sdk/openai`, then run this file:
+
+```ts
+import { openai } from '@ai-sdk/openai';
+import { generateText, isStepCount } from 'ai';
+import { createMCPClient } from '@ai-sdk/mcp';
+import { StdioMCPTransport } from '@ai-sdk/mcp/mcp-stdio';
+
+async function main() {
+  let mcpClient;
+
+  try {
+    mcpClient = await createMCPClient({
+      transport: new StdioMCPTransport({
+        command: 'npx',
+        args: ['-y', '@kasgate/mcp-server'],
+      }),
+    });
+
+    const { text } = await generateText({
+      model: openai('gpt-5'),
+      tools: await mcpClient.tools(),
+      stopWhen: isStepCount(5),
+      prompt:
+        'Use list_directory to find KasGate endpoints about price, then use quote_endpoint on the best match and report its price in KAS. Do not pay for anything.',
+    });
+
+    console.log(text);
+  } finally {
+    await mcpClient?.close();
+  }
+}
+
+main().catch(console.error);
+```
+
 ## Security model
 
 Details and rationale are in [docs/CONTRACTS.md](docs/CONTRACTS.md) (the `CONTRACT v2.x` sections).
