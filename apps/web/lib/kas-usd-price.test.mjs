@@ -234,9 +234,12 @@ test("checkout preview modal builds previewUri from the ungrouped URI amount", a
   const { readFileSync } = await import("node:fs");
   const { formatKasAmountForUri } = await import("./kas-usd-price.ts");
   const source = readFileSync(new URL("../components/checkout-preview-modal.tsx", import.meta.url), "utf8");
-  const uriBlock = source.slice(source.indexOf("const previewUri = useMemo("), source.indexOf("const merchantPayout"));
-  assert.ok(uriBlock.includes("amount=" + "$" + "{kasAmountForUri}"), "previewUri must use kasAmountForUri");
-  assert.ok(!uriBlock.includes("amount=" + "$" + "{kasAmount}"), "previewUri must not use the grouped display amount");
+  const sompiBlock = source.slice(source.indexOf("const previewSompi = useMemo("), source.indexOf("const previewUri = useMemo("));
+  assert.ok(sompiBlock.includes("kasDecimalToSompi(kasAmountForUri)"), "preview sompi must come from the ungrouped kasAmountForUri");
+  const uriBlock = source.slice(source.indexOf("const previewUri = useMemo("), source.indexOf("const plainPreviewAddress"));
+  assert.ok(uriBlock.includes("buildKaspaQrUri("), "previewUri must be built by the canonical kaspa-qr helper");
+  assert.ok(uriBlock.includes("amountSompi: previewSompi"), "previewUri must carry the sompi derived from kasAmountForUri");
+  assert.ok(!uriBlock.includes("kasAmount}") && !sompiBlock.includes("kasAmount)"), "previewUri must not use the grouped display amount");
   assert.ok(source.includes("formatKasAmountForUri(selectedItem.usd, usdPerKas)"));
   const address = "kaspa:qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqkx9awp4e";
   for (const [usd, expected] of [[12, "480.00"], [49, "1960.00"], [199, "7960.00"]]) {
