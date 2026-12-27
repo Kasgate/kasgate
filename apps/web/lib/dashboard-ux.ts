@@ -59,6 +59,33 @@ export function kaspaTxExplorerUrl(
   return base.replace(/\/+$/, "") + "/txs/" + encodeURIComponent(trimmed.toLowerCase());
 }
 
+export interface DashboardTabQuery {
+  tab: DashboardTab;
+  /** Element id to scroll into view once dashboard data has loaded, or null when the tab itself is the target. */
+  sectionId: string | null;
+}
+
+/**
+ * Maps a ?tab= query value to its dashboard tab and optional section.
+ * ?tab=developers opens Developers directly; ?tab=agent-budgets and ?tab=l1-webhooks open Developers
+ * and scroll to that section; ?tab=showcase opens Store / Payments and scrolls to the showcase.
+ * Returns null for a missing or unknown value so existing hash based behavior is left unchanged.
+ */
+export function resolveDashboardTabForQuery(tab: string | null | undefined): DashboardTabQuery | null {
+  switch ((tab ?? "").trim()) {
+    case "developers":
+      return { tab: "developers", sectionId: null };
+    case "agent-budgets":
+      return { tab: "developers", sectionId: "dash-agent-budgets" };
+    case "l1-webhooks":
+      return { tab: "developers", sectionId: "dash-l1-webhooks" };
+    case "showcase":
+      return { tab: "store", sectionId: "dash-showcase" };
+    default:
+      return null;
+  }
+}
+
 /**
  * Maps a URL hash fragment to its parent dashboard tab.
  * #dash-pay and all store/payment anchors activate Store / Payments.

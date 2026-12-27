@@ -76,9 +76,22 @@ export function SiteFooter() {
           </p>
           <div className="flex flex-wrap items-center gap-4">
             <NetworkSwitchLink variant="footer" />
-            <a href={"mailto:" + SUPPORT_EMAIL} className="hover:text-zinc-300">
-              {SUPPORT_EMAIL}
-            </a>
+            {/*
+              The email_off comments stop edge email obfuscation from rewriting this link in the served HTML.
+              That rewrite swaps the text for a placeholder before hydration, which caused intermittent
+              React hydration mismatches (#418) on every page that renders the footer.
+            */}
+            <span
+              className="contents"
+              dangerouslySetInnerHTML={{
+                __html:
+                  '<!--email_off--><a href="mailto:' +
+                  SUPPORT_EMAIL +
+                  '" class="hover:text-zinc-300">' +
+                  SUPPORT_EMAIL +
+                  "</a><!--/email_off-->",
+              }}
+            />
             <a href={GITHUB_REPO_URL} className="hover:text-zinc-300" rel="noreferrer">
               GitHub
             </a>
