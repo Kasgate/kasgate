@@ -831,12 +831,18 @@ export default async function KasGatePayDocsPage() {
         <div className="min-w-0 rounded-xl border border-zinc-800 bg-zinc-950/60 p-4">
           <h3 className="text-sm font-semibold text-zinc-100">Mobile and hardware wallets via universal QR</h3>
           <p className="mt-1 text-xs leading-relaxed text-zinc-400">
-            Scan a local <code className="font-mono text-zinc-300">kaspa:</code> QR code or copy exact address and
-            amount details from <strong className="text-zinc-200">Kaspium</strong>,{" "}
-            <strong className="text-zinc-200">Tangem</strong>, <strong className="text-zinc-200">Ledger</strong>{" "}
-            (KasVault), <strong className="text-zinc-200">OneKey</strong>, or{" "}
-            <strong className="text-zinc-200">Kaspa NG</strong>. Atomic two output stablecoin checkouts disable single
-            output QR codes and show both outputs with a transaction ID fallback.
+            Hosted checkouts open with a fiat first sheet showing the USD total, merchant name, countdown timer, and
+            exact KAS amount underneath, with technical sompi and quote details tucked inside{" "}
+            <strong className="text-zinc-200">Payment details</strong>. Direct KAS payments and 0% on chain fee orders
+            provide an amount carrying <strong className="text-zinc-200">Open in Kaspa wallet</strong> button, a local{" "}
+            <code className="font-mono text-zinc-300">kaspa:</code> QR code, and a plain address QR fallback for{" "}
+            <strong className="text-zinc-200">Kaspium</strong>, <strong className="text-zinc-200">Tangem</strong>,{" "}
+            <strong className="text-zinc-200">Ledger</strong> (KasVault),{" "}
+            <strong className="text-zinc-200">OneKey</strong>, and <strong className="text-zinc-200">Kaspa NG</strong>.
+            When a protocol fee applies on an atomic two output stablecoin settlement, single output QR codes stay
+            disabled and both outputs appear up front with a transaction ID fallback. When card purchase is enabled, an
+            optional <strong className="text-zinc-200">Don&apos;t have KAS yet?</strong> guide opens a non custodial
+            fiat on ramp partner in a new tab while keeping the active invoice tab open.
           </p>
         </div>
       </div>

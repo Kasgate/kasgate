@@ -168,6 +168,31 @@ export function buildKaspaQrUri(request: KaspaQrRequest): string {
   return `${address}?${params.join("&")}`;
 }
 
+export interface PlainKaspaQrAddressRequest {
+  address: string;
+  network?: KaspaNetwork;
+  /** Fail-closed guard: refuses single-output plain-address QR when true. */
+  isAtomicTwoOutput?: boolean;
+  /** Fail-closed guard: refuses single-output plain-address QR when greater than 1. */
+  outputCount?: number;
+}
+
+/**
+ * Validates and returns a plain Kaspa address payload for scanners that reject ?amount= URIs.
+ * Applies the exact same fail-closed guard as buildKaspaQrUri for atomic two-output checkouts.
+ */
+export function buildPlainKaspaQrAddress(request: PlainKaspaQrAddressRequest): string {
+  if (
+    request.isAtomicTwoOutput ||
+    (request.outputCount !== undefined &&
+      (typeof request.outputCount !== "number" || !Number.isInteger(request.outputCount) || request.outputCount !== 1))
+  ) {
+    throw new AtomicTwoOutputQrRefusalError();
+  }
+  const network = request.network ?? KASPA_NETWORK;
+  return validateKaspaQrAddress(request.address, network);
+}
+
 export interface AtomicTwoOutputInput {
   swapInputSompi: bigint | string | number;
   swapDepositAddress: string;

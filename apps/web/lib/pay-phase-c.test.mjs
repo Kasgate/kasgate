@@ -317,7 +317,12 @@ test("normalizeOfframpConfig sanitises partner links and handles unavailable", (
 // ---- Hosted fiat redirect routes (/go/buy-kas, /go/sell-kas) ------------------------------------------------------
 
 import { buildFiatRedirectResponse, isFiatBuyEnabled, isFiatSellEnabled } from "./server/fiat-redirect.ts";
-import { BUY_KAS_WITH_CARD_PATH, CASH_OUT_KAS_PATH } from "./pay-phase-c.ts";
+import {
+  buildBuyKasWithCardHref,
+  BUY_KAS_WITH_CARD_PATH,
+  CASH_OUT_KAS_PATH,
+  validateFiatRedirectAmount,
+} from "./pay-phase-c.ts";
 
 function assertNotFound(res) {
   assert.equal(res.status, 404);
@@ -364,7 +369,7 @@ test("fiat redirect: never appends request query parameters", async () => {
   try {
     process.env.FIAT_ONRAMP_URL = "https://example.com/buy";
     process.env.FIAT_OFFRAMP_URL = "https://example.org/sell?x=1";
-    const buy = buyGet();
+    const buy = buyGet(new Request("https://kasgate.app/go/buy-kas"));
     assert.equal(buy.status, 302);
     assert.equal(buy.headers.get("location"), "https://example.com/buy");
     const sell = sellGet();
@@ -373,7 +378,7 @@ test("fiat redirect: never appends request query parameters", async () => {
     assert.equal(sell.headers.get("referrer-policy"), "no-referrer");
     delete process.env.FIAT_ONRAMP_URL;
     delete process.env.FIAT_OFFRAMP_URL;
-    assertNotFound(buyGet());
+    assertNotFound(buyGet(new Request("https://kasgate.app/go/buy-kas")));
     assertNotFound(sellGet());
   } finally {
     if (prevBuy === undefined) delete process.env.FIAT_ONRAMP_URL;
@@ -410,4 +415,121 @@ test("fiat enabled flags are booleans that follow the env vars", () => {
 test("fiat link paths are same-origin redirect routes, not external URLs", () => {
   assert.equal(BUY_KAS_WITH_CARD_PATH, "/go/buy-kas");
   assert.equal(CASH_OUT_KAS_PATH, "/go/sell-kas");
+});
+
+
+test("validateFiatRedirectAmount and buildBuyKasWithCardHref enforce strict USD allowlist (1..25000, max 2 decimals)", () => {
+  for (const [input, expected] of [
+    ["1", "1"],
+    ["1.00", "1.00"],
+    ["19.99", "19.99"],
+    ["25000", "25000"],
+    ["25000.00", "25000.00"],
+    [" 42.5 ", "42.5"],
+    [100, "100"],
+  ]) {
+    assert.equal(validateFiatRedirectAmount(input), expected);
+  }
+
+  for (const invalid of [
+    undefined,
+    null,
+    "",
+    "   ",
+    "0",
+    "0.99",
+    "0.5",
+    "-5",
+    "25000.01",
+    "25001",
+    "10.123",
+    "1e3",
+    "abc",
+    "NaN",
+    "Infinity",
+    "https://evil.com",
+    "10\r\nLocation: https://evil.com",
+    "10&redirect=https://evil.com",
+    NaN,
+    Infinity,
+  ]) {
+    assert.equal(validateFiatRedirectAmount(invalid), null, "should reject " + String(invalid));
+  }
+
+  assert.equal(buildBuyKasWithCardHref("19.99"), "/go/buy-kas?amount=19.99");
+  assert.equal(buildBuyKasWithCardHref("0.50"), "/go/buy-kas");
+  assert.equal(buildBuyKasWithCardHref("https://evil.com"), "/go/buy-kas");
+  assert.equal(buildBuyKasWithCardHref(undefined), "/go/buy-kas");
+});
+
+test("fiat redirect /go/buy-kas allows only validated amount, never overrides server params, and blocks open redirects", async () => {
+  const { GET: buyGet } = await import("../app/go/buy-kas/route.ts");
+  const prevBuy = process.env.FIAT_ONRAMP_URL;
+  try {
+    process.env.FIAT_ONRAMP_URL = "https://example.com/buy?from=usd&to=kas";
+
+    // Valid amount appended alongside server params
+    const okRes = buyGet(new Request("https://kasgate.app/go/buy-kas?amount=19.99"));
+    assert.equal(okRes.status, 302);
+    assert.equal(okRes.headers.get("location"), "https://example.com/buy?from=usd&to=kas&amount=19.99");
+
+    // Boundary values accepted
+    const minRes = buyGet(new Request("https://kasgate.app/go/buy-kas?amount=1"));
+    assert.equal(minRes.headers.get("location"), "https://example.com/buy?from=usd&to=kas&amount=1");
+    const maxRes = buyGet(new Request("https://kasgate.app/go/buy-kas?amount=25000"));
+    assert.equal(maxRes.headers.get("location"), "https://example.com/buy?from=usd&to=kas&amount=25000");
+
+    // Arbitrary params and open redirect probes are ignored/dropped; server from/to untouched
+    const probeRes = buyGet(
+      new Request(
+        "https://kasgate.app/go/buy-kas?amount=45.50&redirect=https://evil.com&url=https://evil.com&next=//evil.com&from=eur&to=btc&address=kaspa:qqqq",
+      ),
+    );
+    assert.equal(probeRes.status, 302);
+    assert.equal(probeRes.headers.get("location"), "https://example.com/buy?from=usd&to=kas&amount=45.50");
+
+    // Invalid amount values fall back cleanly to base server URL
+    for (const bad of ["0", "0.99", "25000.01", "10.123", "-5", "abc", "https://evil.com", "%0d%0a"]) {
+      const res = buyGet(new Request("https://kasgate.app/go/buy-kas?amount=" + encodeURIComponent(bad)));
+      assert.equal(res.status, 302);
+      assert.equal(res.headers.get("location"), "https://example.com/buy?from=usd&to=kas");
+    }
+
+    // Never overrides an amount already configured on the server URL
+    process.env.FIAT_ONRAMP_URL = "https://example.com/buy?from=usd&to=kas&amount=50";
+    const fixedRes = buyGet(new Request("https://kasgate.app/go/buy-kas?amount=99"));
+    assert.equal(fixedRes.headers.get("location"), "https://example.com/buy?from=usd&to=kas&amount=50");
+  } finally {
+    if (prevBuy === undefined) delete process.env.FIAT_ONRAMP_URL;
+    else process.env.FIAT_ONRAMP_URL = prevBuy;
+  }
+});
+
+test("PayLinkCheckout implements fiat first sheet, collapsible Payment details, and optional Don't have KAS yet? guide", async () => {
+  const { readFileSync } = await import("node:fs");
+  const checkout = readFileSync(new URL("../components/pay-v2-checkout.tsx", import.meta.url), "utf8");
+  const docsPay = readFileSync(new URL("../app/docs/pay/page.tsx", import.meta.url), "utf8");
+
+  assert.match(checkout, /data-testid="pay-fiat-hero"/);
+  assert.match(checkout, /data-testid="pay-hero-merchant"/);
+  assert.match(checkout, /data-testid="pay-hero-countdown"/);
+  assert.match(checkout, /data-testid="payment-details-toggle"/);
+  assert.match(checkout, /data-testid="payment-details-panel"/);
+  assert.match(checkout, /data-testid="dont-have-kas-toggle"/);
+  assert.match(checkout, /data-testid="dont-have-kas-panel"/);
+  assert.match(checkout, /Copy payment address/);
+  assert.match(checkout, /Copy exact KAS amount/);
+  assert.match(checkout, /buildBuyKasWithCardHref\(/);
+  assert.match(checkout, /non custodial fiat on ramp partner/);
+
+  // Zero provider names in checkout and /docs/pay
+  const partnerNames = /changenow|changelly|topper|guardarian|transak|moonpay|simplex/i;
+  assert.doesNotMatch(checkout, partnerNames);
+  assert.doesNotMatch(docsPay, partnerNames);
+
+  // Updated /docs/pay reflects fiat first sheet, mobile handoff, plain address QR fallback, and optional card guide
+  assert.match(docsPay, /fiat first sheet/);
+  assert.match(docsPay, /Open in Kaspa wallet/);
+  assert.match(docsPay, /plain address QR fallback/);
+  assert.match(docsPay, /Don&apos;t have KAS yet\?/);
 });

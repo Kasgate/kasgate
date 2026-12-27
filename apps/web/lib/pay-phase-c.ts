@@ -20,7 +20,34 @@ export const BUY_KAS_WITH_CARD_NOTE = "Paste your Kaspa payment address on the n
 export const CASH_OUT_KAS_NOTE = "Enter your payout details on the next screen to cash out KAS with an external fiat partner.";
 
 export const ONRAMP_DISCLOSURE =
-  "Funds route directly to the merchant's checkout address via our fiat partner. KasGate never holds your money.";
+  "Funds route directly to the merchant's checkout address via our non custodial fiat on ramp partner. KasGate never holds your money.";
+
+export const FIAT_REDIRECT_AMOUNT_RE = /^\d{1,6}(?:\.\d{1,2})?$/;
+export const FIAT_REDIRECT_MIN_USD = 1;
+export const FIAT_REDIRECT_MAX_USD = 25000;
+
+/**
+ * Validates an optional USD amount query parameter for /go/buy-kas.
+ * Strictly allows digits with up to 2 decimal places in the range 1..25000 inclusive.
+ */
+export function validateFiatRedirectAmount(raw: unknown): string | null {
+  if (typeof raw !== "string" && typeof raw !== "number") return null;
+  const text = typeof raw === "number" ? (Number.isFinite(raw) ? String(raw) : "") : raw.trim();
+  if (!text || !FIAT_REDIRECT_AMOUNT_RE.test(text)) return null;
+  const numeric = Number(text);
+  if (!Number.isFinite(numeric) || numeric < FIAT_REDIRECT_MIN_USD || numeric > FIAT_REDIRECT_MAX_USD) {
+    return null;
+  }
+  return text;
+}
+
+/**
+ * Builds the same-origin /go/buy-kas link, appending ?amount=<usd> only when valid.
+ */
+export function buildBuyKasWithCardHref(amountUsd?: string | number | null): string {
+  const valid = validateFiatRedirectAmount(amountUsd);
+  return valid ? `${BUY_KAS_WITH_CARD_PATH}?amount=${encodeURIComponent(valid)}` : BUY_KAS_WITH_CARD_PATH;
+}
 
 const MAX_URL_LENGTH = 2048;
 const BLOCKED_HOST_SUFFIXES = [".localhost", ".local", ".internal", ".home.arpa", ".lan"] as const;

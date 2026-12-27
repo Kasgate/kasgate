@@ -5,6 +5,7 @@ import { useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { IS_TESTNET, KASPA_NETWORK } from "@/lib/config";
 import {
   buildKaspaQrUri,
+  buildPlainKaspaQrAddress,
   optionalQrMessage,
   formatAtomicTwoOutputDetails,
   formatSompiAsKas,
@@ -28,6 +29,8 @@ export interface SingleOutputQrCardProps {
   qrNode?: ReactNode;
   title?: string;
   countdownLabel?: string | null;
+  /** When true, omits inline sompi text because the parent checkout places sompi inside Payment details. */
+  hideSompiInline?: boolean;
   onSubmitTxid?: (txid: string) => Promise<void> | void;
   txidBusy?: boolean;
   txidStatus?: string | null;
@@ -143,6 +146,8 @@ export function KaspaQrCard(props: KaspaQrCardProps) {
   const network = props.network ?? KASPA_NETWORK;
   const networkBadge = network === "kaspa:mainnet" || !IS_TESTNET ? "Mainnet" : "Testnet 10";
 
+  const [qrMode, setQrMode] = useState<"amount" | "plain-address">("amount");
+
   const singleData = useMemo(() => {
     if (props.mode !== "single") return null;
     try {
@@ -154,12 +159,21 @@ export function KaspaQrCard(props: KaspaQrCardProps) {
         message: props.message !== undefined ? optionalQrMessage(props.message) : undefined,
         outputCount: 1,
       });
+      const plainAddress = buildPlainKaspaQrAddress({
+        address: props.address,
+        network,
+        outputCount: 1,
+      });
       const kas = formatSompiAsKas(props.amountSompi);
       const svg = renderKaspaQrSvgData(uri, {
         size: 208,
         ariaLabel: props.title ?? "Kaspa payment QR code",
       });
-      return { uri, kas, svg, sompiText: BigInt(props.amountSompi).toString() };
+      const plainSvg = renderKaspaQrSvgData(plainAddress, {
+        size: 208,
+        ariaLabel: "Plain Kaspa address QR code",
+      });
+      return { uri, plainAddress, kas, svg, plainSvg, sompiText: BigInt(props.amountSompi).toString() };
     } catch {
       return null;
     }
@@ -307,8 +321,31 @@ export function KaspaQrCard(props: KaspaQrCardProps) {
       </div>
 
       <div className="flex flex-col items-center gap-3">
+        <a
+          href={singleData.uri}
+          className="btn-primary w-full justify-center py-3 text-base font-semibold sm:w-auto sm:px-5 sm:py-2.5 sm:text-sm"
+          data-testid="open-kaspa-uri"
+        >
+          <Smartphone className="h-4 w-4" aria-hidden />
+          Open in Kaspa wallet
+        </a>
+
         <div className="rounded-xl bg-white p-3 shadow-sm">
-          {props.qrNode ? (
+          {qrMode === "plain-address" ? (
+            <svg
+              viewBox={singleData.plainSvg.viewBox}
+              width={singleData.plainSvg.size}
+              height={singleData.plainSvg.size}
+              role="img"
+              aria-label="Plain Kaspa address QR code"
+              className="max-w-full rounded-md bg-white"
+              shapeRendering="crispEdges"
+              data-testid="kaspa-plain-address-qr-svg"
+            >
+              <rect width={singleData.plainSvg.dim} height={singleData.plainSvg.dim} fill="#FFFFFF" />
+              <path d={singleData.plainSvg.path} fill="#000000" />
+            </svg>
+          ) : props.qrNode ? (
             props.qrNode
           ) : (
             <svg
@@ -326,7 +363,40 @@ export function KaspaQrCard(props: KaspaQrCardProps) {
             </svg>
           )}
         </div>
-        <p className="text-center text-xs text-zinc-400">
+
+        <div className="flex flex-col items-center gap-1.5 text-center">
+          <div className="inline-flex rounded-lg border border-zinc-800 bg-zinc-900 p-0.5 text-xs" role="group" aria-label="QR code format">
+            <button
+              type="button"
+              onClick={() => setQrMode("amount")}
+              aria-pressed={qrMode === "amount"}
+              data-testid="qr-mode-amount"
+              className={
+                "rounded-md px-2.5 py-1 font-medium transition " +
+                (qrMode === "amount" ? "bg-teal-500/20 text-teal-200" : "text-zinc-400 hover:text-zinc-200")
+              }
+            >
+              Amount QR
+            </button>
+            <button
+              type="button"
+              onClick={() => setQrMode("plain-address")}
+              aria-pressed={qrMode === "plain-address"}
+              data-testid="qr-mode-plain-address"
+              className={
+                "rounded-md px-2.5 py-1 font-medium transition " +
+                (qrMode === "plain-address" ? "bg-teal-500/20 text-teal-200" : "text-zinc-400 hover:text-zinc-200")
+              }
+            >
+              Plain address QR
+            </button>
+          </div>
+          <p className="max-w-xs text-xs leading-relaxed text-zinc-400" data-testid="qr-plain-fallback-note">
+            Wallet rejects amount links? Scan the plain address QR or copy address and exact KAS below.
+          </p>
+        </div>
+
+        <p className="text-center text-xs text-zinc-500">
           Works with Kaspium, Tangem, Ledger, OneKey, Kaspa NG, KasWare, Kastle, and KaspaCom.
         </p>
       </div>
@@ -335,24 +405,25 @@ export function KaspaQrCard(props: KaspaQrCardProps) {
         <div className="min-w-0">
           <p className="text-[11px] uppercase tracking-wider text-zinc-500">Kaspa address</p>
           <p className="mt-0.5 break-all font-mono text-xs text-zinc-200" data-testid="qr-card-address">
-            {props.address.trim().toLowerCase()}
+            {singleData.plainAddress}
           </p>
         </div>
         <div className="min-w-0">
           <p className="text-[11px] uppercase tracking-wider text-zinc-500">Exact amount</p>
           <p className="mt-0.5 font-mono text-sm font-semibold text-zinc-100" data-testid="qr-card-amount">
-            {singleData.kas} KAS{" "}
-            <span className="text-[11px] font-normal text-zinc-500">({singleData.sompiText} sompi)</span>
+            {singleData.kas} KAS
+            {!props.hideSompiInline ? (
+              <>
+                {" "}
+                <span className="text-[11px] font-normal text-zinc-500">({singleData.sompiText} sompi)</span>
+              </>
+            ) : null}
           </p>
         </div>
       </div>
 
       <div className="flex flex-wrap justify-center gap-2">
-        <a href={singleData.uri} className="btn-primary text-sm" data-testid="open-kaspa-uri">
-          <Smartphone className="h-4 w-4" aria-hidden />
-          Open in Kaspa wallet
-        </a>
-        <CopyButton value={props.address.trim().toLowerCase()} label="Copy address" />
+        <CopyButton value={singleData.plainAddress} label="Copy address" />
         <CopyButton value={singleData.kas} label="Copy KAS amount" />
       </div>
 

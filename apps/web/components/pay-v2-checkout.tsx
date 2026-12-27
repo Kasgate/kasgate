@@ -1,6 +1,6 @@
 "use client";
 
-import { AlertTriangle, CheckCircle2, Clock, ExternalLink, RefreshCw, ShieldCheck, Wallet } from "lucide-react";
+import { AlertTriangle, CheckCircle2, ChevronDown, Clock, ExternalLink, RefreshCw, ShieldCheck, Wallet } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { IS_TESTNET, KASPA_NETWORK } from "@/lib/config";
 import { isKaspaPayAddress } from "@/lib/kasgate-pay";
@@ -27,8 +27,8 @@ import {
   type PublicPaymentLink,
 } from "@/lib/pay-links";
 import {
+  buildBuyKasWithCardHref,
   BUY_KAS_WITH_CARD_NOTE,
-  BUY_KAS_WITH_CARD_PATH,
   isOnrampEligible,
   isSafeHttpsUrl,
   ONRAMP_DISCLOSURE,
@@ -153,6 +153,8 @@ export function PayLinkCheckout({ slug, buyKasEnabled = false }: { slug: string;
   const [walletNotice, setWalletNotice] = useState<string | null>(null);
   const [walletBusy, setWalletBusy] = useState<WalletTargetId | null>(null);
   const [walletModalOpen, setWalletModalOpen] = useState(false);
+  const [paymentDetailsOpen, setPaymentDetailsOpen] = useState(false);
+  const [buyKasGuideOpen, setBuyKasGuideOpen] = useState(false);
   const [modalWalletBusy, setModalWalletBusy] = useState<WalletId | null>(null);
   const [modalWalletError, setModalWalletError] = useState<string | null>(null);
   const [txidBusy, setTxidBusy] = useState(false);
@@ -164,7 +166,6 @@ export function PayLinkCheckout({ slug, buyKasEnabled = false }: { slug: string;
   const [onrampWidgetUrl, setOnrampWidgetUrl] = useState<string | null>(null);
   const onrampProbedFor = useRef<string | null>(null);
   // Session id whose on-ramp probe finished with the inline option disabled (fallback card link applies).
-  const [onrampUnavailableFor, setOnrampUnavailableFor] = useState<string | null>(null);
   const [buyerReceipt, setBuyerReceipt] = useState<BuyerTaxReceiptData | null>(null);
 
   useEffect(() => {
@@ -396,7 +397,6 @@ export function PayLinkCheckout({ slug, buyKasEnabled = false }: { slug: string;
     const sessionId = session?.session_id;
     if (!sessionId) {
       setOnrampWidgetUrl(null);
-      setOnrampUnavailableFor(null);
       return;
     }
     if (!onrampEligible || onrampProbedFor.current === sessionId) return;
@@ -415,12 +415,10 @@ export function PayLinkCheckout({ slug, buyKasEnabled = false }: { slug: string;
         if (onrampProbedFor.current !== sessionId) return;
         const widget = parsed.enabled && isSafeHttpsUrl(parsed.widget_url) ? parsed.widget_url : null;
         setOnrampWidgetUrl(widget);
-        setOnrampUnavailableFor(widget ? null : sessionId);
       })
       .catch(() => {
         if (onrampProbedFor.current !== sessionId) return;
         setOnrampWidgetUrl(null);
-        setOnrampUnavailableFor(sessionId);
       });
   }, [session?.session_id, onrampEligible]);
 
@@ -791,14 +789,31 @@ export function PayLinkCheckout({ slug, buyKasEnabled = false }: { slug: string;
             </div>
           ) : session ? (
             <div className="space-y-5" data-testid="pay-session-active">
-              <div className="rounded-xl border border-zinc-800 bg-zinc-950/80 p-4 text-center">
-                <p className="text-xs uppercase tracking-wider text-zinc-500">Total due</p>
-                <p className="mt-1 text-3xl font-semibold tracking-tight text-zinc-100" data-testid="pay-fiat-total">
+              <div className="rounded-xl border border-zinc-800 bg-zinc-950/80 p-5 text-center" data-testid="pay-fiat-hero">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-medium text-teal-300" data-testid="pay-hero-merchant">
+                    {link.merchant_display_name}
+                  </span>
+                  {displayState === "ready_to_pay" && secondsLeft !== null ? (
+                    <span
+                      className="inline-flex items-center gap-1 rounded-full border border-zinc-800 bg-zinc-900 px-2.5 py-0.5 font-mono text-zinc-200"
+                      data-testid="pay-hero-countdown"
+                    >
+                      <Clock className="h-3 w-3 text-teal-400" aria-hidden />
+                      {formatCountdown(secondsLeft)}
+                    </span>
+                  ) : null}
+                </div>
+                <p className="mt-3 text-xs uppercase tracking-wider text-zinc-500">Total due</p>
+                <p
+                  className="mt-1 text-4xl font-bold tracking-tight text-zinc-50 sm:text-5xl"
+                  data-testid="pay-fiat-total"
+                >
                   {fiatDisplay}
                 </p>
                 {activeKasText ? (
-                  <p className="mt-1 font-mono text-sm text-zinc-400" data-testid="pay-kas-secondary">
-                    {activeKasText} KAS{rateSuffix}
+                  <p className="mt-2 font-mono text-base font-medium text-zinc-300" data-testid="pay-kas-secondary">
+                    {activeKasText} KAS
                   </p>
                 ) : null}
               </div>
@@ -1069,6 +1084,7 @@ export function PayLinkCheckout({ slug, buyKasEnabled = false }: { slug: string;
                     network={KASPA_NETWORK}
                     uri={kaspaUri}
                     countdownLabel={secondsLeft !== null ? formatCountdown(secondsLeft) : null}
+                    hideSompiInline
                     onSubmitTxid={handleSubmitTxid}
                     txidBusy={txidBusy}
                     txidStatus={txidStatus}
@@ -1176,29 +1192,154 @@ export function PayLinkCheckout({ slug, buyKasEnabled = false }: { slug: string;
                 </div>
               ) : null}
 
+              {(displayState === "ready_to_pay" || displayState === "underpaid" || displayState === "payment_detected") &&
+              !isKusdtCheckoutSession &&
+              !isKusdtBlockedHere ? (
+                <div className="rounded-xl border border-zinc-800 bg-zinc-950/60" data-testid="payment-details-section">
+                  <button
+                    type="button"
+                    onClick={() => setPaymentDetailsOpen((open) => !open)}
+                    aria-expanded={paymentDetailsOpen}
+                    aria-controls="pay-payment-details-panel"
+                    data-testid="payment-details-toggle"
+                    className="flex w-full items-center justify-between gap-2 px-4 py-3 text-left text-xs font-medium text-zinc-300 transition hover:text-zinc-100"
+                  >
+                    <span>Payment details</span>
+                    <ChevronDown
+                      className={"h-4 w-4 text-zinc-400 transition-transform " + (paymentDetailsOpen ? "rotate-180" : "")}
+                      aria-hidden
+                    />
+                  </button>
+                  {paymentDetailsOpen ? (
+                    <div
+                      id="pay-payment-details-panel"
+                      data-testid="payment-details-panel"
+                      className="space-y-2 border-t border-zinc-800 px-4 py-3 text-xs text-zinc-400"
+                    >
+                      {activeSompi !== null ? (
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span>Exact sompi</span>
+                          <span className="font-mono text-zinc-200" data-testid="payment-details-sompi">
+                            {activeSompi.toString()} sompi
+                          </span>
+                        </div>
+                      ) : null}
+                      {rateSuffix ? (
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span>Locked rate</span>
+                          <span className="font-mono text-zinc-200">{rateSuffix.replace(/^\s*·\s*/, "")}</span>
+                        </div>
+                      ) : null}
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span>Settlement rail</span>
+                        <span className="text-zinc-200">
+                          {isStablecoinCheckout ? link.settlement_asset + " auto settlement" : "Direct KAS on Kaspa L1"}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span>Outputs and fee</span>
+                        <span className="text-zinc-200">
+                          {stableOutputs.length >= 2
+                            ? "Two outputs in one transaction (conversion deposit and service fee)"
+                            : isStablecoinCheckout
+                              ? "Single output to conversion deposit (0% on chain fee)"
+                              : "Single output straight to merchant address"}
+                        </span>
+                      </div>
+                      {session.session_id ? (
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span>Quote reference</span>
+                          <span className="break-all font-mono text-[11px] text-zinc-300">{session.session_id}</span>
+                        </div>
+                      ) : null}
+                      {session.stablecoin_settlement?.status ? (
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span>Conversion status</span>
+                          <span className="font-mono text-zinc-200">{session.stablecoin_settlement.status}</span>
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+
               {buyKasEnabled &&
-              onrampEligible &&
-              !onrampWidgetUrl &&
-              session?.session_id &&
-              onrampUnavailableFor === session.session_id ? (
+              (displayState === "ready_to_pay" || displayState === "underpaid") &&
+              !isKusdtCheckoutSession &&
+              !isKusdtBlockedHere &&
+              !(onrampEligible && onrampWidgetUrl && onrampProbedFor.current === session?.session_id && isSafeHttpsUrl(onrampWidgetUrl)) ? (
                 <div
-                  className="space-y-2.5 rounded-xl border border-zinc-800 bg-zinc-950/60 p-4"
+                  className="rounded-xl border border-zinc-800 bg-zinc-950/60"
                   data-testid="buy-kas-with-card"
                 >
-                  <h2 className="text-xs font-medium uppercase tracking-wider text-zinc-400">Don&apos;t have KAS yet?</h2>
-                  <a
-                    href={BUY_KAS_WITH_CARD_PATH}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="btn-secondary w-full justify-center text-sm"
-                    data-testid="buy-kas-with-card-link"
+                  <button
+                    type="button"
+                    onClick={() => setBuyKasGuideOpen((open) => !open)}
+                    aria-expanded={buyKasGuideOpen}
+                    aria-controls="pay-dont-have-kas-panel"
+                    data-testid="dont-have-kas-toggle"
+                    className="flex w-full items-center justify-between gap-2 px-4 py-3 text-left text-xs font-medium text-zinc-300 transition hover:text-zinc-100"
                   >
-                    <ExternalLink className="h-4 w-4" aria-hidden />
-                    Buy KAS with card
-                  </a>
-                  <p className="text-xs leading-relaxed text-zinc-400" data-testid="buy-kas-with-card-note">
-                    {BUY_KAS_WITH_CARD_NOTE}
-                  </p>
+                    <span>Don&apos;t have KAS yet?</span>
+                    <ChevronDown
+                      className={"h-4 w-4 text-zinc-400 transition-transform " + (buyKasGuideOpen ? "rotate-180" : "")}
+                      aria-hidden
+                    />
+                  </button>
+                  {buyKasGuideOpen ? (
+                    <div
+                      id="pay-dont-have-kas-panel"
+                      data-testid="dont-have-kas-panel"
+                      className="space-y-3 border-t border-zinc-800 px-4 py-3.5"
+                    >
+                      {stableOutputs.length >= 2 ? (
+                        <ol className="list-decimal space-y-1.5 pl-4 text-xs leading-relaxed text-zinc-300" data-testid="dont-have-kas-atomic-steps">
+                          <li>
+                            Buy KAS with card through our non custodial fiat on ramp partner and receive the KAS in your
+                            own Kaspa wallet first.
+                          </li>
+                          <li>
+                            Send both required outputs in one transaction from your Kaspa wallet, then return to this
+                            open invoice tab while confirmation completes.
+                          </li>
+                        </ol>
+                      ) : (
+                        <ol className="list-decimal space-y-1.5 pl-4 text-xs leading-relaxed text-zinc-300" data-testid="dont-have-kas-single-steps">
+                          <li>
+                            Buy KAS with card through our non custodial fiat on ramp partner in a new tab.
+                          </li>
+                          <li>
+                            Send the exact KAS amount to this payment address or your own Kaspa wallet, then return to
+                            this open invoice tab.
+                          </li>
+                        </ol>
+                      )}
+                      {depositAddress || activeKasText ? (
+                        <div className="flex flex-wrap gap-2">
+                          {depositAddress ? (
+                            <CopyButton value={depositAddress} label="Copy payment address" className="text-xs" />
+                          ) : null}
+                          {activeKasText ? (
+                            <CopyButton value={activeKasText} label="Copy exact KAS amount" className="text-xs" />
+                          ) : null}
+                        </div>
+                      ) : null}
+                      <a
+                        href={buildBuyKasWithCardHref(session?.amount_usd ?? link?.fiat_amount)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="btn-secondary w-full justify-center text-sm"
+                        data-testid="buy-kas-with-card-link"
+                      >
+                        <ExternalLink className="h-4 w-4" aria-hidden />
+                        Buy KAS with card
+                      </a>
+                      <p className="text-xs leading-relaxed text-zinc-400" data-testid="buy-kas-with-card-note">
+                        {BUY_KAS_WITH_CARD_NOTE} Opens our non custodial fiat on ramp partner in a new tab so this
+                        checkout tab and countdown timer stay open.
+                      </p>
+                    </div>
+                  ) : null}
                 </div>
               ) : null}
 
