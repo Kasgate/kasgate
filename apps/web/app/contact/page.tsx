@@ -3,6 +3,7 @@ import { Mail, MapPin, Scale, User } from "lucide-react";
 import Link from "next/link";
 import { LEGAL_PAGES, LEGAL_UPDATED } from "@/components/legal-page";
 import { LEGAL_EMAIL, SUPPORT_EMAIL } from "@/lib/site-nav";
+import { EmailOffLink } from "@/components/email-off";
 import { pageMetadata } from "@/lib/seo";
 
 export const metadata: Metadata = pageMetadata({ title: "Contact", description: "Contact KasGate: support@kasgate.app and legal@kasgate.app. Operated by Kyle Fry, Hanoi, Vietnam.", path: "/contact" });
@@ -24,9 +25,9 @@ export default function ContactPage() {
             <Icon className="h-5 w-5 text-kas-400" aria-hidden />
             <p className="mt-3 font-medium text-zinc-100">{title}</p>
             <p className="mt-1 text-sm text-zinc-400">{body}</p>
-            <a href={href} className="mt-3 inline-block break-all font-mono text-sm text-kas-300 hover:underline">
+            <EmailOffLink href={href} className="mt-3 inline-block break-all font-mono text-sm text-kas-300 hover:underline">
               {link}
-            </a>
+            </EmailOffLink>
           </div>
         ))}
       </div>

@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Github, Mail, Twitter } from "lucide-react";
+import { EmailOff } from "@/components/email-off";
 import { JsonLd } from "@/components/json-ld";
 import { ABOUT_SEO, aboutPageJsonLd, founderPersonJsonLd, pageMetadata } from "@/lib/seo";
 
@@ -86,14 +87,24 @@ export default function AboutPage() {
         <ul className="mt-4 flex flex-wrap gap-3">
           {CONNECT_LINKS.map(({ icon: Icon, label, href, external }) => (
             <li key={href}>
-              <a
-                href={href}
-                className="btn-secondary min-h-[44px]"
-                {...(external ? { target: "_blank", rel: "noopener noreferrer" } : {})}
-              >
-                <Icon className="h-4 w-4 text-kas-400" aria-hidden />
-                {label}
-              </a>
+              {href.startsWith("mailto:") ? (
+                // The mailto href is guarded so edge email obfuscation cannot rewrite it before hydration.
+                <EmailOff>
+                  <a href={href} className="btn-secondary min-h-[44px]">
+                    <Icon className="h-4 w-4 text-kas-400" aria-hidden />
+                    {label}
+                  </a>
+                </EmailOff>
+              ) : (
+                <a
+                  href={href}
+                  className="btn-secondary min-h-[44px]"
+                  {...(external ? { target: "_blank", rel: "noopener noreferrer" } : {})}
+                >
+                  <Icon className="h-4 w-4 text-kas-400" aria-hidden />
+                  {label}
+                </a>
+              )}
             </li>
           ))}
         </ul>

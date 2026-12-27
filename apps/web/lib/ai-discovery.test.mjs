@@ -7,6 +7,7 @@ import {
   AGENT_FRAMEWORK_EXAMPLE_URL,
   AI_CATALOG_PATH,
   MCP_SERVER_CARD_PATH,
+  MCP_SERVER_VERSION,
   aiCatalog,
   aiCatalogResponse,
   aiDiscoveryOptionsResponse,
@@ -207,5 +208,16 @@ test("tools listed on the server card are real MCP server tools", () => {
   const src = readFileSync(join(root, "..", "..", "packages", "mcp-server-node", "src", "mcp.ts"), "utf8");
   for (const tool of mcpServerCard(false).tools) {
     assert.ok(src.includes('name: "' + tool.name + '"'), "unknown tool " + tool.name);
+  }
+});
+
+test("MCP server version matches the published @kasgate/mcp-server package", () => {
+  const pkg = JSON.parse(readFileSync(join(root, "..", "..", "packages", "mcp-server-node", "package.json"), "utf8"));
+  assert.equal(MCP_SERVER_VERSION, "0.1.5");
+  assert.equal(MCP_SERVER_VERSION, pkg.version);
+  for (const isTestnet of [false, true]) {
+    const ext = aiCatalog(isTestnet).extensions["app.kasgate/discovery"];
+    assert.equal(ext.mcpServer.version, pkg.version);
+    assert.equal(mcpServerCard(isTestnet).version, pkg.version);
   }
 });

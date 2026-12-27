@@ -1,5 +1,6 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
+import { EmailOffLink } from "@/components/email-off";
 import { LEGAL_EMAIL, SUPPORT_EMAIL } from "@/lib/site-nav";
 
 export const LEGAL_UPDATED = "December 17, 2026";
@@ -51,13 +52,13 @@ export function LegalPage({ title, intro, sections, current }: { title: string; 
           ))}
           <p className="mt-12 border-t border-zinc-800 pt-4 text-sm text-zinc-500">
             Questions? Email{" "}
-            <a href={"mailto:" + LEGAL_EMAIL} className="text-kas-400 hover:underline">
+            <EmailOffLink href={"mailto:" + LEGAL_EMAIL} className="text-kas-400 hover:underline">
               {LEGAL_EMAIL}
-            </a>{" "}
+            </EmailOffLink>{" "}
             (legal) or{" "}
-            <a href={"mailto:" + SUPPORT_EMAIL} className="text-kas-400 hover:underline">
+            <EmailOffLink href={"mailto:" + SUPPORT_EMAIL} className="text-kas-400 hover:underline">
               {SUPPORT_EMAIL}
-            </a>{" "}
+            </EmailOffLink>{" "}
             (support).
           </p>
         </article>
@@ -93,13 +94,13 @@ export function OperatorDetails() {
       </li>
       <li>
         Support:{" "}
-        <a href={"mailto:" + SUPPORT_EMAIL} className="text-kas-400 hover:underline">
+        <EmailOffLink href={"mailto:" + SUPPORT_EMAIL} className="text-kas-400 hover:underline">
           {SUPPORT_EMAIL}
-        </a>{" "}
+        </EmailOffLink>{" "}
         · Legal:{" "}
-        <a href={"mailto:" + LEGAL_EMAIL} className="text-kas-400 hover:underline">
+        <EmailOffLink href={"mailto:" + LEGAL_EMAIL} className="text-kas-400 hover:underline">
           {LEGAL_EMAIL}
-        </a>
+        </EmailOffLink>
       </li>
     </ul>
   );

@@ -48,6 +48,7 @@ import {
   type GuidedOnboardingStepNumber,
 } from "@/lib/guided-onboarding";
 import { CopyButton } from "./copy-button";
+import { EmailOffLink } from "./email-off";
 import { ErrorBanner } from "./ui";
 
 type StreamMode = "connecting" | "live" | "polling" | "closed";
@@ -648,12 +649,12 @@ export function GuidedStoreSetupWizard({
                   </div>
                   <p className="mt-2 text-xs text-zinc-400">
                     Share this reference with{" "}
-                    <a
+                    <EmailOffLink
                       href={`mailto:${GUIDED_SETUP_SUPPORT_EMAIL}?subject=Guided%20Store%20Setup%20Help%20(${encodeURIComponent(session.handoff_reference_id)})`}
                       className="text-kas-300 underline"
                     >
                       {GUIDED_SETUP_SUPPORT_EMAIL}
-                    </a>{" "}
+                    </EmailOffLink>{" "}
                     for direct troubleshooting.
                   </p>
                 </div>
@@ -678,12 +679,12 @@ export function GuidedStoreSetupWizard({
                       </>
                     )}
                   </button>
-                  <a
+                  <EmailOffLink
                     href={`mailto:${GUIDED_SETUP_SUPPORT_EMAIL}`}
                     className="text-xs text-amber-200 underline"
                   >
                     {GUIDED_SETUP_SUPPORT_EMAIL}
-                  </a>
+                  </EmailOffLink>
                 </div>
               )}
 
