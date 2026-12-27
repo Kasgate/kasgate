@@ -49,6 +49,127 @@ export function buildBuyKasWithCardHref(amountUsd?: string | number | null): str
   return valid ? `${BUY_KAS_WITH_CARD_PATH}?amount=${encodeURIComponent(valid)}` : BUY_KAS_WITH_CARD_PATH;
 }
 
+export const QR_WALLET_FORMAT_HINT =
+  "Use Amount QR for Kaspa native wallets like Kaspium, or Plain address QR for Tangem, Ledger, and other wallets.";
+
+export const WALLET_HANDOFF_FALLBACK_DELAY_MS = 1000;
+
+export const WALLET_HANDOFF_MAINNET_HINT =
+  "Using Tangem, Ledger, or a wallet that does not open kaspa: links? Switch to Plain address QR or copy the address and exact KAS amount below. Kaspa native wallets like Kaspium work with Amount QR.";
+
+export const WALLET_HANDOFF_TESTNET_HINT =
+  "Using Tangem, Ledger, or a wallet that does not open kaspatest: links? Switch to Plain address QR or copy the Testnet address and exact KAS amount below. Kaspa native wallets like Kaspium work with Amount QR.";
+
+/** Returns the network aware fallback hint shown if a custom scheme wallet link did not open an app. */
+export function getWalletHandoffFallbackHint(uri: string, isTestnet = false): string {
+  const lower = uri.trim().toLowerCase();
+  const testnet = lower.startsWith("kaspatest:") ? true : lower.startsWith("kaspa:") ? false : isTestnet;
+  return testnet ? WALLET_HANDOFF_TESTNET_HINT : WALLET_HANDOFF_MAINNET_HINT;
+}
+
+export interface WalletHandoffWindowLike {
+  setTimeout: (fn: () => void, ms: number) => number;
+  clearTimeout: (id: number) => void;
+  addEventListener: (type: string, listener: () => void) => void;
+  removeEventListener: (type: string, listener: () => void) => void;
+}
+
+export interface WalletHandoffDocumentLike {
+  visibilityState?: string;
+  addEventListener: (type: string, listener: () => void) => void;
+  removeEventListener: (type: string, listener: () => void) => void;
+}
+
+/**
+ * Starts a fallback timer after tapping a custom scheme wallet link.
+ * Cancels cleanly if the page becomes hidden, unloads, or loses focus (indicating a wallet app opened).
+ */
+export function startWalletHandoffFallback(
+  onFallback: () => void,
+  opts?: {
+    delayMs?: number;
+    win?: WalletHandoffWindowLike;
+    doc?: WalletHandoffDocumentLike;
+  },
+): () => void {
+  const win = opts?.win ?? (typeof window !== "undefined" ? window : undefined);
+  const doc = opts?.doc ?? (typeof document !== "undefined" ? document : undefined);
+  if (!win || !doc) return () => {};
+
+  const delayMs = opts?.delayMs ?? WALLET_HANDOFF_FALLBACK_DELAY_MS;
+  let active = true;
+  let timerId: number | null = null;
+
+  const cleanup = () => {
+    if (!active) return;
+    active = false;
+    if (timerId !== null) {
+      win.clearTimeout(timerId);
+      timerId = null;
+    }
+    doc.removeEventListener("visibilitychange", onVisibilityChange);
+    win.removeEventListener("pagehide", cleanup);
+    win.removeEventListener("blur", cleanup);
+  };
+
+  const onVisibilityChange = () => {
+    if (doc.visibilityState === "hidden") {
+      cleanup();
+    }
+  };
+
+  doc.addEventListener("visibilitychange", onVisibilityChange);
+  win.addEventListener("pagehide", cleanup);
+  win.addEventListener("blur", cleanup);
+
+  timerId = win.setTimeout(() => {
+    if (!active) return;
+    cleanup();
+    if (doc.visibilityState !== "hidden") {
+      onFallback();
+    }
+  }, delayMs);
+
+  return cleanup;
+}
+
+/**
+ * Detects mobile in app WebViews (Google app GSA, Android WebView ; wv), Facebook, Instagram, X, Line)
+ * where window.open(..., "_blank") can silently fail even when returning a truthy stub.
+ */
+export const IN_APP_WEBVIEW_UA_RE = /\b(?:GSA\/|FBAN\b|FBAV\b|Instagram\b|Twitter\b|Line\/)|;\s*wv\)/i;
+
+export function isInAppWebView(userAgent?: string | null): boolean {
+  return typeof userAgent === "string" && IN_APP_WEBVIEW_UA_RE.test(userAgent);
+}
+
+export interface ExternalNavWindowLike {
+  navigator?: { userAgent?: string };
+  open: (url: string, target?: string, features?: string) => unknown;
+  location: { assign: (url: string) => void };
+}
+
+/**
+ * Opens an external or redirect URL reliably across desktop browsers, mobile browsers, and mobile in app WebViews.
+ */
+export function openExternalWithFallback(
+  href: string,
+  win?: ExternalNavWindowLike,
+): "popup" | "same-tab" {
+  const target = win ?? (typeof window !== "undefined" ? window : undefined);
+  if (!target) return "same-tab";
+  if (isInAppWebView(target.navigator?.userAgent)) {
+    target.location.assign(href);
+    return "same-tab";
+  }
+  const popup = target.open(href, "_blank", "noopener,noreferrer");
+  if (!popup) {
+    target.location.assign(href);
+    return "same-tab";
+  }
+  return "popup";
+}
+
 const MAX_URL_LENGTH = 2048;
 const BLOCKED_HOST_SUFFIXES = [".localhost", ".local", ".internal", ".home.arpa", ".lan"] as const;
 const MIN_USD_RE = /^\d{1,7}(?:\.\d{1,2})?$/;

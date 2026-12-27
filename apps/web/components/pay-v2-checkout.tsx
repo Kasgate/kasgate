@@ -2,7 +2,7 @@
 
 import { AlertTriangle, CheckCircle2, ChevronDown, Clock, ExternalLink, RefreshCw, ShieldCheck, Wallet } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { IS_TESTNET, KASPA_NETWORK } from "@/lib/config";
+import { IS_TESTNET, KASPA_NETWORK, TESTNET_FAUCET_URL } from "@/lib/config";
 import { isKaspaPayAddress } from "@/lib/kasgate-pay";
 import { buildKaspaQrUri, optionalQrMessage } from "@/lib/kaspa-qr";
 import {
@@ -28,6 +28,7 @@ import {
 } from "@/lib/pay-links";
 import {
   buildBuyKasWithCardHref,
+  openExternalWithFallback,
   BUY_KAS_WITH_CARD_NOTE,
   isOnrampEligible,
   isSafeHttpsUrl,
@@ -1263,85 +1264,118 @@ export function PayLinkCheckout({ slug, buyKasEnabled = false }: { slug: string;
                 </div>
               ) : null}
 
-              {buyKasEnabled &&
+              {(IS_TESTNET || buyKasEnabled) &&
               (displayState === "ready_to_pay" || displayState === "underpaid") &&
               !isKusdtCheckoutSession &&
               !isKusdtBlockedHere &&
-              !(onrampEligible && onrampWidgetUrl && onrampProbedFor.current === session?.session_id && isSafeHttpsUrl(onrampWidgetUrl)) ? (
-                <div
-                  className="rounded-xl border border-zinc-800 bg-zinc-950/60"
-                  data-testid="buy-kas-with-card"
-                >
-                  <button
-                    type="button"
-                    onClick={() => setBuyKasGuideOpen((open) => !open)}
-                    aria-expanded={buyKasGuideOpen}
-                    aria-controls="pay-dont-have-kas-panel"
-                    data-testid="dont-have-kas-toggle"
-                    className="flex w-full items-center justify-between gap-2 px-4 py-3 text-left text-xs font-medium text-zinc-300 transition hover:text-zinc-100"
+              !(onrampEligible && onrampWidgetUrl && onrampProbedFor.current === session?.session_id && isSafeHttpsUrl(onrampWidgetUrl)) ? (() => {
+                const buyKasHref = buildBuyKasWithCardHref(session?.amount_usd ?? link?.fiat_amount);
+                const externalHref = IS_TESTNET ? TESTNET_FAUCET_URL : buyKasHref;
+                return (
+                  <div
+                    className="rounded-xl border border-zinc-800 bg-zinc-950/60"
+                    data-testid="buy-kas-with-card"
                   >
-                    <span>Don&apos;t have KAS yet?</span>
-                    <ChevronDown
-                      className={"h-4 w-4 text-zinc-400 transition-transform " + (buyKasGuideOpen ? "rotate-180" : "")}
-                      aria-hidden
-                    />
-                  </button>
-                  {buyKasGuideOpen ? (
-                    <div
-                      id="pay-dont-have-kas-panel"
-                      data-testid="dont-have-kas-panel"
-                      className="space-y-3 border-t border-zinc-800 px-4 py-3.5"
+                    <button
+                      type="button"
+                      onClick={() => setBuyKasGuideOpen((open) => !open)}
+                      aria-expanded={buyKasGuideOpen}
+                      aria-controls="pay-dont-have-kas-panel"
+                      data-testid="dont-have-kas-toggle"
+                      className="flex w-full items-center justify-between gap-2 px-4 py-3 text-left text-xs font-medium text-zinc-300 transition hover:text-zinc-100"
                     >
-                      {stableOutputs.length >= 2 ? (
-                        <ol className="list-decimal space-y-1.5 pl-4 text-xs leading-relaxed text-zinc-300" data-testid="dont-have-kas-atomic-steps">
-                          <li>
-                            Buy KAS with card through our non custodial fiat on ramp partner and receive the KAS in your
-                            own Kaspa wallet first.
-                          </li>
-                          <li>
-                            Send both required outputs in one transaction from your Kaspa wallet, then return to this
-                            open invoice tab while confirmation completes.
-                          </li>
-                        </ol>
-                      ) : (
-                        <ol className="list-decimal space-y-1.5 pl-4 text-xs leading-relaxed text-zinc-300" data-testid="dont-have-kas-single-steps">
-                          <li>
-                            Buy KAS with card through our non custodial fiat on ramp partner in a new tab.
-                          </li>
-                          <li>
-                            Send the exact KAS amount to this payment address or your own Kaspa wallet, then return to
-                            this open invoice tab.
-                          </li>
-                        </ol>
-                      )}
-                      {depositAddress || activeKasText ? (
-                        <div className="flex flex-wrap gap-2">
-                          {depositAddress ? (
-                            <CopyButton value={depositAddress} label="Copy payment address" className="text-xs" />
-                          ) : null}
-                          {activeKasText ? (
-                            <CopyButton value={activeKasText} label="Copy exact KAS amount" className="text-xs" />
-                          ) : null}
-                        </div>
-                      ) : null}
-                      <a
-                        href={buildBuyKasWithCardHref(session?.amount_usd ?? link?.fiat_amount)}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="btn-secondary w-full justify-center text-sm"
-                        data-testid="buy-kas-with-card-link"
+                      <span>Don&apos;t have KAS yet?</span>
+                      <ChevronDown
+                        className={"h-4 w-4 text-zinc-400 transition-transform " + (buyKasGuideOpen ? "rotate-180" : "")}
+                        aria-hidden
+                      />
+                    </button>
+                    {buyKasGuideOpen ? (
+                      <div
+                        id="pay-dont-have-kas-panel"
+                        data-testid="dont-have-kas-panel"
+                        className="space-y-3 border-t border-zinc-800 px-4 py-3.5"
                       >
-                        <ExternalLink className="h-4 w-4" aria-hidden />
-                        Buy KAS with card
-                      </a>
-                      <p className="text-xs leading-relaxed text-zinc-400" data-testid="buy-kas-with-card-note">
-                        {BUY_KAS_WITH_CARD_NOTE} Opens our non custodial fiat on ramp partner in a new tab so this
-                        checkout tab and countdown timer stay open.
-                      </p>
-                    </div>
-                  ) : null}
-                </div>
-              ) : null}
+                        {IS_TESTNET ? (
+                          stableOutputs.length >= 2 ? (
+                            <ol className="list-decimal space-y-1.5 pl-4 text-xs leading-relaxed text-zinc-300" data-testid="dont-have-kas-atomic-steps">
+                              <li>
+                                Get free Testnet KAS from the Kaspa Testnet 10 faucet and receive it in your own Kaspa
+                                wallet first.
+                              </li>
+                              <li>
+                                Send both required outputs in one transaction from your Kaspa wallet, then return to
+                                this open invoice tab while confirmation completes.
+                              </li>
+                            </ol>
+                          ) : (
+                            <ol className="list-decimal space-y-1.5 pl-4 text-xs leading-relaxed text-zinc-300" data-testid="dont-have-kas-single-steps">
+                              <li>
+                                Get free Testnet KAS from the Kaspa Testnet 10 faucet.
+                              </li>
+                              <li>
+                                Send the exact KAS amount to this payment address or your own Kaspa wallet, then return
+                                to this open invoice tab.
+                              </li>
+                            </ol>
+                          )
+                        ) : stableOutputs.length >= 2 ? (
+                          <ol className="list-decimal space-y-1.5 pl-4 text-xs leading-relaxed text-zinc-300" data-testid="dont-have-kas-atomic-steps">
+                            <li>
+                              Buy KAS with card through our non custodial fiat on ramp partner and receive the KAS in
+                              your own Kaspa wallet first.
+                            </li>
+                            <li>
+                              Send both required outputs in one transaction from your Kaspa wallet, then return to this
+                              open invoice tab while confirmation completes.
+                            </li>
+                          </ol>
+                        ) : (
+                          <ol className="list-decimal space-y-1.5 pl-4 text-xs leading-relaxed text-zinc-300" data-testid="dont-have-kas-single-steps">
+                            <li>
+                              Buy KAS with card through our non custodial fiat on ramp partner in a new tab.
+                            </li>
+                            <li>
+                              Send the exact KAS amount to this payment address or your own Kaspa wallet, then return to
+                              this open invoice tab.
+                            </li>
+                          </ol>
+                        )}
+                        {depositAddress || activeKasText ? (
+                          <div className="flex flex-wrap gap-2">
+                            {depositAddress ? (
+                              <CopyButton value={depositAddress} label="Copy payment address" className="text-xs" />
+                            ) : null}
+                            {activeKasText ? (
+                              <CopyButton value={activeKasText} label="Copy exact KAS amount" className="text-xs" />
+                            ) : null}
+                          </div>
+                        ) : null}
+                        <a
+                          href={externalHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={(e) => {
+                            e.preventDefault();
+                            openExternalWithFallback(externalHref);
+                          }}
+                          className="btn-secondary w-full justify-center text-sm"
+                          data-testid="buy-kas-with-card-link"
+                          data-testnet-faucet-link={IS_TESTNET ? "" : undefined}
+                        >
+                          <ExternalLink className="h-4 w-4" aria-hidden />
+                          {IS_TESTNET ? "Get free Testnet KAS" : "Buy KAS with card"}
+                        </a>
+                        <p className="text-xs leading-relaxed text-zinc-400" data-testid="buy-kas-with-card-note">
+                          {IS_TESTNET
+                            ? "On Mainnet, this opens our non custodial card on ramp with your exact USD amount prefilled."
+                            : `${BUY_KAS_WITH_CARD_NOTE} Opens our non custodial fiat on ramp partner in a new tab so this checkout tab and countdown timer stay open.`}
+                        </p>
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })() : null}
 
               {refreshNotSupported && !link.reusable ? (
                 <div

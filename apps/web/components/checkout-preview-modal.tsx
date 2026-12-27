@@ -2,14 +2,15 @@
 
 import { ArrowRight, CheckCircle2, ChevronDown, Clock, Eye, ExternalLink, ShieldCheck, Smartphone, Sparkles, X, Zap } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { IS_TESTNET } from "@/lib/config";
 import { ILLUSTRATIVE_USD_PER_KAS, fetchLiveKasUsd, formatKasAmountForUri, formatKasFromUsd, formatKasUsdRate } from "@/lib/kas-usd-price";
 import { KASPA_NETWORK } from "@/lib/config";
 import { buildKaspaQrUri, buildPlainKaspaQrAddress } from "@/lib/kaspa-qr";
 import { kasDecimalToSompi } from "@/lib/kaspa-uri";
 import { formatCountdown } from "@/lib/pay-links";
-import { buildBuyKasWithCardHref, BUY_KAS_WITH_CARD_NOTE } from "@/lib/pay-phase-c";
+import { buildBuyKasWithCardHref, BUY_KAS_WITH_CARD_NOTE, getWalletHandoffFallbackHint, openExternalWithFallback, QR_WALLET_FORMAT_HINT, startWalletHandoffFallback } from "@/lib/pay-phase-c";
 import { CopyButton } from "./copy-button";
 import { KaspaQrCard } from "./kaspa-qr-card";
 import { QrCode } from "./qr-code";
@@ -86,10 +87,18 @@ export function CheckoutPreviewTrigger({
   const [liveKasUsd, setLiveKasUsd] = useState<number | null>(null);
   const [secondsLeft, setSecondsLeft] = useState(PREVIEW_COUNTDOWN_SECONDS);
   const [paymentDetailsOpen, setPaymentDetailsOpen] = useState(false);
+  const [mounted, setMounted] = useState(false);
   const [buyKasGuideOpen, setBuyKasGuideOpen] = useState(false);
+  const [previewBuyKasNotice, setPreviewBuyKasNotice] = useState(false);
   const [kusdtQrMode, setKusdtQrMode] = useState<"amount" | "plain">("amount");
+  const [kusdtWalletFallbackVisible, setKusdtWalletFallbackVisible] = useState(false);
+  const kusdtFallbackCleanupRef = useRef<(() => void) | null>(null);
   const paymentDetailsId = useId();
   const buyKasPanelId = useId();
+
+  useEffect(() => {
+    setMounted(true);
+  }, []);
 
   // Sample countdown: restarts at 14:59 each time the preview opens and ticks down like a live quote.
   useEffect(() => {
@@ -97,7 +106,9 @@ export function CheckoutPreviewTrigger({
     setSecondsLeft(PREVIEW_COUNTDOWN_SECONDS);
     setPaymentDetailsOpen(false);
     setBuyKasGuideOpen(false);
+    setPreviewBuyKasNotice(false);
     setKusdtQrMode("amount");
+    setKusdtWalletFallbackVisible(false);
     const timer = window.setInterval(() => {
       setSecondsLeft((seconds) => (seconds > 0 ? seconds - 1 : 0));
     }, 1000);
@@ -168,6 +179,24 @@ export function CheckoutPreviewTrigger({
     }
   }, [isKusdt, previewSompi, sampleAddress, selectedItem.usd]);
 
+  useEffect(() => {
+    kusdtFallbackCleanupRef.current?.();
+    kusdtFallbackCleanupRef.current = null;
+    setKusdtWalletFallbackVisible(false);
+    return () => {
+      kusdtFallbackCleanupRef.current?.();
+      kusdtFallbackCleanupRef.current = null;
+    };
+  }, [previewUri, open]);
+
+  function handleKusdtOpenWalletClick() {
+    kusdtFallbackCleanupRef.current?.();
+    setKusdtWalletFallbackVisible(false);
+    kusdtFallbackCleanupRef.current = startWalletHandoffFallback(() => {
+      setKusdtWalletFallbackVisible(true);
+    });
+  }
+
   const plainPreviewAddress = useMemo(() => {
     try {
       return buildPlainKaspaQrAddress({ address: sampleAddress, network: KASPA_NETWORK, outputCount: 1 });
@@ -226,7 +255,7 @@ export function CheckoutPreviewTrigger({
         {label}
       </button>
 
-      {open ? (
+      {open && mounted ? createPortal(
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 backdrop-blur-sm sm:p-6"
           role="dialog"
@@ -438,12 +467,22 @@ export function CheckoutPreviewTrigger({
                     <div className="flex flex-col items-center gap-3">
                       <a
                         href={previewUri}
+                        onClick={handleKusdtOpenWalletClick}
                         className="btn-primary w-full justify-center py-3 text-base font-semibold sm:w-auto sm:px-5 sm:py-2.5 sm:text-sm"
                         data-preview-open-wallet=""
                       >
                         <Smartphone className="h-4 w-4" aria-hidden />
                         Open in Kaspa wallet
                       </a>
+                      {kusdtWalletFallbackVisible ? (
+                        <p
+                          className="max-w-sm rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-center text-xs leading-relaxed text-amber-100"
+                          role="status"
+                          data-preview-wallet-fallback-hint=""
+                        >
+                          {getWalletHandoffFallbackHint(previewUri, IS_TESTNET)}
+                        </p>
+                      ) : null}
                       <div className="rounded-xl bg-white p-2.5 shadow-inner">
                         <QrCode
                           value={kusdtQrMode === "plain" ? plainPreviewAddress : previewUri}
@@ -483,6 +522,9 @@ export function CheckoutPreviewTrigger({
                             Plain address QR
                           </button>
                         </div>
+                        <p className="max-w-xs text-xs leading-relaxed text-zinc-300" data-preview-wallet-format-hint="">
+                          {QR_WALLET_FORMAT_HINT}
+                        </p>
                         <p className="max-w-xs text-xs leading-relaxed text-zinc-400" data-preview-plain-fallback-note="">
                           Wallet rejects amount links? Scan the plain address QR or copy address and exact KAS below.
                         </p>
@@ -604,6 +646,10 @@ export function CheckoutPreviewTrigger({
                             href={buyKasHref}
                             target="_blank"
                             rel="noopener noreferrer"
+                            onClick={(e) => {
+                              e.preventDefault();
+                              openExternalWithFallback(buyKasHref);
+                            }}
                             className="btn-secondary w-full justify-center text-sm"
                             data-preview-buy-kas-link=""
                           >
@@ -611,14 +657,26 @@ export function CheckoutPreviewTrigger({
                             Buy KAS with card
                           </a>
                         ) : (
-                          <p
-                            className="btn-secondary w-full cursor-default justify-center text-sm"
-                            data-preview-buy-kas-state="preview"
-                            aria-disabled="true"
-                          >
-                            <ExternalLink className="h-4 w-4" aria-hidden />
-                            Buy KAS with card
-                          </p>
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => setPreviewBuyKasNotice(true)}
+                              className="btn-secondary w-full justify-center text-sm"
+                              data-preview-buy-kas-state="preview"
+                            >
+                              <ExternalLink className="h-4 w-4" aria-hidden />
+                              Buy KAS with card
+                            </button>
+                            {previewBuyKasNotice ? (
+                              <p
+                                className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs leading-relaxed text-amber-100"
+                                role="status"
+                                data-preview-buy-kas-feedback=""
+                              >
+                                Preview mode only: live checkout opens the non custodial card on ramp with your USD total prefilled.
+                              </p>
+                            ) : null}
+                          </>
                         )}
                         <p className="text-xs leading-relaxed text-zinc-400" data-preview-buy-kas-note="">
                           {buyKasEnabled
@@ -671,7 +729,8 @@ export function CheckoutPreviewTrigger({
               </div>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body,
       ) : null}
     </>
   );

@@ -1,7 +1,7 @@
 "use client";
 
 import { AlertTriangle, CheckCircle2, Clock, QrCode as QrIcon, Send, Smartphone } from "lucide-react";
-import { useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { IS_TESTNET, KASPA_NETWORK } from "@/lib/config";
 import {
   buildKaspaQrUri,
@@ -11,6 +11,11 @@ import {
   formatSompiAsKas,
   renderKaspaQrSvgData,
 } from "@/lib/kaspa-qr";
+import {
+  getWalletHandoffFallbackHint,
+  QR_WALLET_FORMAT_HINT,
+  startWalletHandoffFallback,
+} from "@/lib/pay-phase-c";
 import type { KaspaNetwork } from "@/lib/types";
 import { CopyButton } from "./copy-button";
 
@@ -147,6 +152,8 @@ export function KaspaQrCard(props: KaspaQrCardProps) {
   const networkBadge = network === "kaspa:mainnet" || !IS_TESTNET ? "Mainnet" : "Testnet 10";
 
   const [qrMode, setQrMode] = useState<"amount" | "plain-address">("amount");
+  const [walletFallbackVisible, setWalletFallbackVisible] = useState(false);
+  const fallbackCleanupRef = useRef<(() => void) | null>(null);
 
   const singleData = useMemo(() => {
     if (props.mode !== "single") return null;
@@ -178,6 +185,24 @@ export function KaspaQrCard(props: KaspaQrCardProps) {
       return null;
     }
   }, [props, network]);
+
+  useEffect(() => {
+    fallbackCleanupRef.current?.();
+    fallbackCleanupRef.current = null;
+    setWalletFallbackVisible(false);
+    return () => {
+      fallbackCleanupRef.current?.();
+      fallbackCleanupRef.current = null;
+    };
+  }, [singleData?.uri]);
+
+  function handleOpenWalletClick() {
+    fallbackCleanupRef.current?.();
+    setWalletFallbackVisible(false);
+    fallbackCleanupRef.current = startWalletHandoffFallback(() => {
+      setWalletFallbackVisible(true);
+    });
+  }
 
   const atomicData = useMemo(() => {
     if (props.mode !== "atomic-two-output") return null;
@@ -323,12 +348,22 @@ export function KaspaQrCard(props: KaspaQrCardProps) {
       <div className="flex flex-col items-center gap-3">
         <a
           href={singleData.uri}
+          onClick={handleOpenWalletClick}
           className="btn-primary w-full justify-center py-3 text-base font-semibold sm:w-auto sm:px-5 sm:py-2.5 sm:text-sm"
           data-testid="open-kaspa-uri"
         >
           <Smartphone className="h-4 w-4" aria-hidden />
           Open in Kaspa wallet
         </a>
+        {walletFallbackVisible ? (
+          <p
+            className="max-w-sm rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-center text-xs leading-relaxed text-amber-100"
+            role="status"
+            data-testid="wallet-handoff-fallback-hint"
+          >
+            {getWalletHandoffFallbackHint(singleData.uri, network !== "kaspa:mainnet")}
+          </p>
+        ) : null}
 
         <div className="rounded-xl bg-white p-3 shadow-sm">
           {qrMode === "plain-address" ? (
@@ -391,6 +426,9 @@ export function KaspaQrCard(props: KaspaQrCardProps) {
               Plain address QR
             </button>
           </div>
+          <p className="max-w-xs text-xs leading-relaxed text-zinc-300" data-testid="qr-wallet-format-hint">
+            {QR_WALLET_FORMAT_HINT}
+          </p>
           <p className="max-w-xs text-xs leading-relaxed text-zinc-400" data-testid="qr-plain-fallback-note">
             Wallet rejects amount links? Scan the plain address QR or copy address and exact KAS below.
           </p>
