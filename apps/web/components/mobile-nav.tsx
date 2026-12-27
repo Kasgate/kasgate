@@ -116,7 +116,7 @@ export function DesktopNav() {
     "whitespace-nowrap rounded-md px-2.5 py-2 transition hover:bg-zinc-800/70 hover:text-zinc-100 " + (active ? "text-zinc-100" : "text-zinc-400");
 
   return (
-    <nav aria-label="Main" className="hidden items-center gap-0.5 text-sm lg:flex" data-desktop-nav="">
+    <nav aria-label="Main" className="hidden shrink-0 items-center gap-0.5 text-sm lg:flex xl:gap-1" data-desktop-nav="">
       {DESKTOP_NAV_BEFORE.map((item) => (
         <Link key={item.href} href={item.href} aria-current={isActive(pathname, item.href) ? "page" : undefined} className={linkClass(isActive(pathname, item.href))}>
           {item.label}

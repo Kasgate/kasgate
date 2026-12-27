@@ -20,8 +20,8 @@ export function NetworkPill({ className = "" }: { className?: string }) {
 export function SiteHeader() {
   return (
     <header className="sticky top-0 z-30 border-b border-zinc-800/80 bg-zinc-950/90 backdrop-blur">
-      <div className="relative mx-auto flex h-16 max-w-6xl items-center justify-between gap-2 px-4">
-        <Link href="/" className="flex min-h-[44px] min-w-0 items-center gap-2 font-semibold text-zinc-100">
+      <div className="relative mx-auto flex h-16 max-w-7xl items-center justify-between gap-3 px-4 lg:gap-4">
+        <Link href="/" className="flex min-h-[44px] shrink-0 items-center gap-2 whitespace-nowrap font-semibold text-zinc-100">
           <KasGateMark className="h-7 w-auto flex-none" />
           <span>
             Kas<span className="text-[#49eacb]">Gate</span>

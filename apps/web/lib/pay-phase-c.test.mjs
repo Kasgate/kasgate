@@ -533,3 +533,247 @@ test("PayLinkCheckout implements fiat first sheet, collapsible Payment details, 
   assert.match(docsPay, /plain address QR fallback/);
   assert.match(docsPay, /Don&apos;t have KAS yet\?/);
 });
+
+
+test("wallet handoff fallback hint and QR wallet format hint use exact dash-free copy", async () => {
+  const {
+    getWalletHandoffFallbackHint,
+    QR_WALLET_FORMAT_HINT,
+    WALLET_HANDOFF_MAINNET_HINT,
+    WALLET_HANDOFF_TESTNET_HINT,
+  } = await import("./pay-phase-c.ts");
+
+  assert.equal(
+    QR_WALLET_FORMAT_HINT,
+    "Use Amount QR for Kaspa native wallets like Kaspium, or Plain address QR for Tangem, Ledger, and other wallets.",
+  );
+  assert.equal(
+    getWalletHandoffFallbackHint("kaspa:qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqkx9awp4e?amount=10"),
+    WALLET_HANDOFF_MAINNET_HINT,
+  );
+  assert.equal(
+    getWalletHandoffFallbackHint("kaspatest:qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqhqrxplya?amount=10"),
+    WALLET_HANDOFF_TESTNET_HINT,
+  );
+  assert.equal(getWalletHandoffFallbackHint("unknown", false), WALLET_HANDOFF_MAINNET_HINT);
+  assert.equal(getWalletHandoffFallbackHint("unknown", true), WALLET_HANDOFF_TESTNET_HINT);
+
+  for (const text of [QR_WALLET_FORMAT_HINT, WALLET_HANDOFF_MAINNET_HINT, WALLET_HANDOFF_TESTNET_HINT]) {
+    assert.ok(!/[\u2014\u2013]/.test(text), "no em or en dashes: " + text);
+    assert.ok(!/[A-Za-z]-[A-Za-z]/.test(text), "no prose hyphens: " + text);
+    assert.ok(!/\b(Beta|V2)\b/i.test(text), "no Beta or V2: " + text);
+    assert.ok(!/changenow|changelly|topper|guardarian|transak|moonpay|simplex/i.test(text), "no partner names: " + text);
+  }
+});
+
+test("startWalletHandoffFallback fires after delay when visible and cancels on visibilitychange, pagehide, blur, or cleanup", async () => {
+  const { startWalletHandoffFallback } = await import("./pay-phase-c.ts");
+
+  function makeEnv() {
+    const winListeners = new Map();
+    const docListeners = new Map();
+    let nextTimer = 1;
+    const timers = new Map();
+    const win = {
+      setTimeout(fn) {
+        const id = nextTimer++;
+        timers.set(id, fn);
+        return id;
+      },
+      clearTimeout(id) {
+        timers.delete(id);
+      },
+      addEventListener(type, fn) {
+        if (!winListeners.has(type)) winListeners.set(type, new Set());
+        winListeners.get(type).add(fn);
+      },
+      removeEventListener(type, fn) {
+        winListeners.get(type)?.delete(fn);
+      },
+      emit(type) {
+        for (const fn of [...(winListeners.get(type) ?? [])]) fn();
+      },
+      listenerCount(type) {
+        return winListeners.get(type)?.size ?? 0;
+      },
+    };
+    const doc = {
+      visibilityState: "visible",
+      addEventListener(type, fn) {
+        if (!docListeners.has(type)) docListeners.set(type, new Set());
+        docListeners.get(type).add(fn);
+      },
+      removeEventListener(type, fn) {
+        docListeners.get(type)?.delete(fn);
+      },
+      emit(type) {
+        for (const fn of [...(docListeners.get(type) ?? [])]) fn();
+      },
+      listenerCount(type) {
+        return docListeners.get(type)?.size ?? 0;
+      },
+    };
+    return { win, doc, timers };
+  }
+
+  // 1. Fires when page remains visible after delay and cleans up listeners
+  {
+    const { win, doc, timers } = makeEnv();
+    let fired = 0;
+    startWalletHandoffFallback(() => { fired += 1; }, { win, doc, delayMs: 1000 });
+    assert.equal(timers.size, 1);
+    for (const fn of [...timers.values()]) fn();
+    assert.equal(fired, 1);
+    assert.equal(doc.listenerCount("visibilitychange"), 0);
+    assert.equal(win.listenerCount("pagehide"), 0);
+    assert.equal(win.listenerCount("blur"), 0);
+  }
+
+  // 2. Cancels on visibilitychange -> hidden
+  {
+    const { win, doc, timers } = makeEnv();
+    let fired = 0;
+    startWalletHandoffFallback(() => { fired += 1; }, { win, doc });
+    doc.visibilityState = "hidden";
+    doc.emit("visibilitychange");
+    assert.equal(timers.size, 0);
+    assert.equal(fired, 0);
+    assert.equal(doc.listenerCount("visibilitychange"), 0);
+  }
+
+  // 3. Cancels on pagehide
+  {
+    const { win, doc, timers } = makeEnv();
+    let fired = 0;
+    startWalletHandoffFallback(() => { fired += 1; }, { win, doc });
+    win.emit("pagehide");
+    assert.equal(timers.size, 0);
+    assert.equal(fired, 0);
+  }
+
+  // 4. Cancels on blur
+  {
+    const { win, doc, timers } = makeEnv();
+    let fired = 0;
+    startWalletHandoffFallback(() => { fired += 1; }, { win, doc });
+    win.emit("blur");
+    assert.equal(timers.size, 0);
+    assert.equal(fired, 0);
+  }
+
+  // 5. Explicit cleanup (unmount) cancels timer and removes listeners
+  {
+    const { win, doc, timers } = makeEnv();
+    let fired = 0;
+    const stop = startWalletHandoffFallback(() => { fired += 1; }, { win, doc });
+    stop();
+    assert.equal(timers.size, 0);
+    assert.equal(doc.listenerCount("visibilitychange"), 0);
+    assert.equal(win.listenerCount("pagehide"), 0);
+    assert.equal(win.listenerCount("blur"), 0);
+    assert.equal(fired, 0);
+  }
+});
+
+test("openExternalWithFallback handles mobile in-app WebViews (GSA/, ; wv)) and popup-allowed / popup-blocked browsers", async () => {
+  const { isInAppWebView, openExternalWithFallback } = await import("./pay-phase-c.ts");
+
+  const webViewUAs = [
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) GSA/310.0.618815487 Mobile/15E148 Safari/604.1",
+    "Mozilla/5.0 (Linux; Android 14; Pixel 8 Build/UQ1A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/123.0.0.0 Mobile Safari/537.36",
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 [FBAN/FBIOS;FBAV/450.0]",
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Instagram 320.0.0",
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Twitter for iPhone",
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Line/14.0.0",
+  ];
+  for (const ua of webViewUAs) {
+    assert.equal(isInAppWebView(ua), true, ua);
+    let openCalls = 0;
+    const assigned = [];
+    const result = openExternalWithFallback("/go/buy-kas?amount=25", {
+      navigator: { userAgent: ua },
+      open: () => {
+        openCalls += 1;
+        return {};
+      },
+      location: { assign: (url) => assigned.push(url) },
+    });
+    assert.equal(result, "same-tab");
+    assert.equal(openCalls, 0, "in-app WebView skips window.open");
+    assert.deepEqual(assigned, ["/go/buy-kas?amount=25"]);
+  }
+
+  const normalUAs = [
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1",
+  ];
+  for (const ua of normalUAs) {
+    assert.equal(isInAppWebView(ua), false, ua);
+
+    // Popup allowed -> opens new tab without "noopener" in features (spec-compliant mock returns null if "noopener" is passed),
+    // immediately severs popup.opener = null, and does NOT navigate the active invoice tab
+    const opened = [];
+    const assigned1 = [];
+    let createdPopup = null;
+    const r1 = openExternalWithFallback("/go/buy-kas?amount=50", {
+      navigator: { userAgent: ua },
+      open: (url, target, features) => {
+        opened.push([url, target, features]);
+        if (typeof features === "string" && /\bnoopener\b/i.test(features)) {
+          return null;
+        }
+        createdPopup = { closed: false, opener: { sameOrigin: true } };
+        return createdPopup;
+      },
+      location: { assign: (url) => assigned1.push(url) },
+    });
+    assert.equal(r1, "popup");
+    assert.deepEqual(opened, [["/go/buy-kas?amount=50", "_blank", undefined]]);
+    assert.ok(createdPopup !== null, "window.open returned a WindowProxy");
+    assert.equal(createdPopup.opener, null, "popup.opener is severed immediately after open");
+    assert.deepEqual(assigned1, [], "active invoice tab is not navigated when popup succeeds");
+
+    // Popup blocked (returns null) -> falls back to same-tab location.assign
+    const assigned2 = [];
+    const r2 = openExternalWithFallback("/go/buy-kas?amount=50", {
+      navigator: { userAgent: ua },
+      open: () => null,
+      location: { assign: (url) => assigned2.push(url) },
+    });
+    assert.equal(r2, "same-tab");
+    assert.deepEqual(assigned2, ["/go/buy-kas?amount=50"]);
+  }
+});
+
+test("mobile handoff, Testnet 10 faucet CTA, preview feedback, portal, and header layout fixes are wired", async () => {
+  const { readFileSync } = await import("node:fs");
+  const qrCard = readFileSync(new URL("../components/kaspa-qr-card.tsx", import.meta.url), "utf8");
+  const checkout = readFileSync(new URL("../components/pay-v2-checkout.tsx", import.meta.url), "utf8");
+  const modal = readFileSync(new URL("../components/checkout-preview-modal.tsx", import.meta.url), "utf8");
+  const chrome = readFileSync(new URL("../components/site-chrome.tsx", import.meta.url), "utf8");
+
+  // Shared QR card: wallet handoff fallback hint + QR wallet format hint
+  assert.match(qrCard, /startWalletHandoffFallback/);
+  assert.match(qrCard, /getWalletHandoffFallbackHint/);
+  assert.match(qrCard, /data-testid="wallet-handoff-fallback-hint"/);
+  assert.match(qrCard, /QR_WALLET_FORMAT_HINT/);
+  assert.match(qrCard, /data-testid="qr-wallet-format-hint"/);
+
+  // Live checkout: Testnet 10 faucet CTA + Mainnet note + openExternalWithFallback
+  assert.match(checkout, /TESTNET_FAUCET_URL/);
+  assert.match(checkout, /openExternalWithFallback/);
+  assert.ok(checkout.includes("Get free Testnet KAS"));
+  assert.ok(checkout.includes("On Mainnet, this opens our non custodial card on ramp with your exact USD amount prefilled."));
+
+  // Preview modal: createPortal to document.body + interactive button with immediate preview feedback
+  assert.match(modal, /createPortal\(/);
+  assert.match(modal, /document\.body/);
+  assert.match(modal, /<button[\s\S]*?type="button"[\s\S]*?data-preview-buy-kas-state="preview"/);
+  assert.ok(!modal.includes('aria-disabled="true"'), "preview Buy KAS button must stay interactive");
+  assert.ok(
+    modal.includes("Preview mode only: live checkout opens the non custodial card on ramp with your USD total prefilled."),
+  );
+
+  // Header brand uses shrink-0 so KasGate never overlaps GateKeeper
+  assert.match(chrome, /<Link href="\/" className="[^"]*shrink-0[^"]*whitespace-nowrap/);
+});
