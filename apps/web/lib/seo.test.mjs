@@ -831,3 +831,17 @@ test("refreshed Open Graph and Twitter titles and descriptions are dash free and
   const docsPay = metadataStrings("app/docs/pay/page.tsx").join("\n");
   assert.match(docsPay, /60 Second Merchant Guide/);
 });
+
+test("/pay demo card: no Product or Offer microdata, price and name hooks kept for auto.js", () => {
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const sandbox = readFileSync(join(root, "components/kasgate-pay-sandbox.tsx"), "utf8");
+  for (const banned of ["schema.org/Product", "schema.org/Offer", "itemScope", "itemscope", 'itemProp="offers"', "itemType", "itemtype"]) {
+    assert.ok(!sandbox.includes(banned), "kasgate-pay-sandbox.tsx must not emit " + banned);
+  }
+  assert.ok(sandbox.includes('itemProp="name"'), "itemProp name kept");
+  assert.ok(sandbox.includes('itemProp="price"'), "itemProp price kept for auto.js detection");
+  assert.ok(sandbox.includes('data-kasgate-item="KasGate T-shirt"'), "demo T-shirt keeps its item name for auto.js");
+  assert.ok(!sandbox.includes("schema.org Product"), "demo card copy no longer claims schema.org Product markup");
+  const pay = readFileSync(join(root, "app/pay/page.tsx"), "utf8");
+  assert.ok(pay.includes('<JsonLd data={softwareApplicationJsonLd("pay")} />'), "/pay SoftwareApplication JSON-LD intact");
+});
