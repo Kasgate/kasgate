@@ -8,9 +8,15 @@
 import { KASGATE_PAY_QR_JS } from "./kasgate-pay-qr-js";
 import type { KaspaNetwork } from "./types";
 
+export interface KasgatePayAutoJsOptions {
+  /** True only when FIAT_ONRAMP_URL is configured as a safe public https URL on the server. */
+  buyKasEnabled?: boolean;
+}
+
 /** The auto.js source for one Kaspa network (testnet-10 unless "kaspa:mainnet" is passed). */
-export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): string {
+export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10", options?: KasgatePayAutoJsOptions): string {
   const net: KaspaNetwork = network === "kaspa:mainnet" ? "kaspa:mainnet" : "kaspa:testnet-10";
+  const buyKasEnabled = Boolean(options?.buyKasEnabled);
   return String.raw`(function () {
   "use strict";
   if (typeof window === "undefined" || typeof document === "undefined") return;
@@ -21,12 +27,22 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
 
   var VERSION = "1.0.0";
   var NETWORK = ${JSON.stringify(net)};
+  var BUY_KAS_ENABLED = ${buyKasEnabled ? "true" : "false"};
+  var TESTNET_FAUCET_URL = "https://faucet-tn10.kaspanet.io/";
   // Network-derived wording and address prefix. Demo / sandbox flows exist only on testnet-10.
   var IS_MAINNET = NETWORK === "kaspa:mainnet";
   var KASPA_HRP = IS_MAINNET ? "kaspa" : "kaspatest";
   var NET_NAME = IS_MAINNET ? "Kaspa mainnet" : "Kaspa testnet-10";
   var NET_SHORT = IS_MAINNET ? "mainnet" : "testnet-10";
   var NET_TAG = IS_MAINNET ? "" : "TN10 ";
+  var DOUBLE_PREFIX_RE = /^(?:kaspa|kaspatest|kaspadev|kaspasim):(?:kaspa|kaspatest|kaspadev|kaspasim):/i;
+  var FIAT_REDIRECT_AMOUNT_RE = /^\d{1,6}(?:\.\d{1,2})?$/;
+  var IN_APP_WEBVIEW_RE = /\b(?:GSA\/|FBAN|FBAV|Instagram|Twitter|Line\/)\b|;\s*wv\)/i;
+  var QR_WALLET_CLARITY_COPY = "Use Amount QR for Kaspa native wallets like Kaspium, or Plain address QR for Tangem, Ledger, and other wallets.";
+  var WALLET_FALLBACK_HINT = IS_MAINNET
+    ? "Using Tangem, Ledger, or a wallet that does not open kaspa: links? Switch to Plain address QR or copy the address and exact KAS amount below. Kaspa native wallets like Kaspium work with Amount QR."
+    : "Using Tangem, Ledger, or a wallet that does not open kaspatest: links? Switch to Plain address QR or copy the Testnet address and exact KAS amount below. Kaspa native wallets like Kaspium work with Amount QR.";
+  var TESTNET_ONRAMP_NOTE = "On Mainnet, this opens our non custodial card on ramp with your exact USD amount prefilled.";
   var SCHEME = "kasgate-receipt-v1";
   var RECEIPT_EVENT = "kasgate-pay:receipt";
   var DEMO_RECEIPT_EVENT = "kasgate-pay:demo-receipt";
@@ -646,6 +662,67 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
     }
     return LEGAL_ORIGIN;
   }
+  function resolveWebOrigin() {
+    var src = ownScript && ownScript.src ? ownScript.src : "";
+    if (src) {
+      try {
+        var u = new URL(src, window.location ? window.location.href : undefined);
+        if (u.protocol === "https:" || u.protocol === "http:") return u.origin;
+      } catch (e) { /* fall through */ }
+    }
+    return LEGAL_ORIGIN;
+  }
+  function validateFiatAmount(raw) {
+    if (typeof raw !== "string" && typeof raw !== "number") return null;
+    var text = typeof raw === "number" ? (isFinite(raw) ? String(raw) : "") : raw.trim();
+    if (!text || !FIAT_REDIRECT_AMOUNT_RE.test(text)) return null;
+    var n = Number(text);
+    if (!isFinite(n) || n < 1 || n > 25000) return null;
+    return text;
+  }
+  function buildBuyKasHref(amountUsd) {
+    var valid = validateFiatAmount(amountUsd);
+    var base = resolveWebOrigin() + "/go/buy-kas";
+    return valid ? base + "?amount=" + encodeURIComponent(valid) : base;
+  }
+  function isMobileInAppWebView(ua) {
+    var s = typeof ua === "string" ? ua : (typeof navigator !== "undefined" && navigator.userAgent ? navigator.userAgent : "");
+    return IN_APP_WEBVIEW_RE.test(s);
+  }
+  function openExternalSafely(href, event) {
+    if (event && typeof event.preventDefault === "function") event.preventDefault();
+    if (!href) return;
+    if (isMobileInAppWebView()) {
+      if (window.location && typeof window.location.assign === "function") window.location.assign(href);
+      return;
+    }
+    var popup = null;
+    try { popup = window.open(href, "_blank"); } catch (e) { popup = null; }
+    if (popup) {
+      try { popup.opener = null; } catch (e) { /* ignore */ }
+      return;
+    }
+    if (window.location && typeof window.location.assign === "function") window.location.assign(href);
+  }
+  function atomicQrRefusalError() {
+    var err = new Error("Single output QR codes are disabled for atomic two output stablecoin checkouts. Both outputs must be sent in ONE Kaspa transaction.");
+    err.code = "atomic_two_output_single_qr_refused";
+    return err;
+  }
+  function buildPlainQrAddress(addr, outputCount) {
+    if (outputCount !== undefined && outputCount !== null && Number(outputCount) > 1) throw atomicQrRefusalError();
+    if (typeof addr !== "string") throw new Error("Invalid Kaspa address");
+    var clean = addr.trim().toLowerCase();
+    if (!clean || DOUBLE_PREFIX_RE.test(clean)) throw new Error("Invalid Kaspa address");
+    if (clean.indexOf(KASPA_HRP + ":") !== 0 || !validateAddress("kas:kaspa", clean)) throw new Error("Invalid Kaspa address for active network");
+    return clean;
+  }
+  function buildSingleOutputUri(addr, sompi, outputCount) {
+    var clean = buildPlainQrAddress(addr, outputCount);
+    var amt = typeof sompi === "bigint" ? sompi : sompiOf(sompi);
+    if (amt === null || amt <= BigInt(0)) throw new Error("Invalid Kaspa amount");
+    return clean + "?amount=" + sompiToKas(amt);
+  }
   var config = {
     legalBase: resolveLegalBase(),
     merchant: clip(attr("data-merchant") || (document.title || "Merchant"), 80) || "Merchant",
@@ -785,7 +862,24 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
     "details.fallback{width:100%}details.fallback summary{cursor:pointer;font-size:13px;font-weight:600;color:#6c6c70;list-style:none;display:flex;align-items:center;justify-content:space-between;padding:2px 0;user-select:none}" +
     "details.fallback summary::-webkit-details-marker{display:none}" +
     "details.fallback summary::after{content:'+';font-size:16px;font-weight:500;color:#8e8e93}details.fallback[open] summary::after{content:'−'}" +
-    "details.fallback .fb-body{margin-top:10px}";
+    "details.fallback .fb-body{margin-top:10px}" +
+    ".hero-top{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}" +
+    ".hero-merch{font-size:13px;font-weight:600;color:#6c6c70;min-width:0;overflow-wrap:anywhere}" +
+    ".hero-cd{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:999px;background:#f2f2f7;color:#1c1c1e;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;font-weight:600;flex:none}" +
+    ".hero-total{font-size:32px;font-weight:700;letter-spacing:-.02em;line-height:1.15;margin-top:4px;color:#1c1c1e}" +
+    ".hero-kas{font-size:15px;font-weight:600;color:#3a3a3c;margin-top:4px;overflow-wrap:anywhere}" +
+    ".qr-toggle{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:10px 0 8px}" +
+    ".qr-toggle button{all:unset;box-sizing:border-box;display:flex;align-items:center;justify-content:center;min-height:36px;padding:6px 10px;border-radius:8px;border:1px solid #d1d1d6;background:#f2f2f7;color:#3a3a3c;font-size:12.5px;font-weight:600;cursor:pointer;text-align:center}" +
+    ".qr-toggle button[aria-pressed=\"true\"]{background:#1c1c1e;border-color:#1c1c1e;color:#fff}" +
+    ".qr-toggle button:focus-visible,.coll-btn:focus-visible{outline:3px solid #0a84ff;outline-offset:2px}" +
+    ".coll-btn{all:unset;box-sizing:border-box;display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;min-height:40px;padding:6px 2px;font-size:14px;font-weight:600;color:#1c1c1e;cursor:pointer}" +
+    ".coll-btn::after{content:'+';font-size:17px;font-weight:500;color:#6c6c70;flex:none}" +
+    ".coll-btn[aria-expanded=\"true\"]::after{content:'−'}" +
+    ".coll-body{margin-top:8px;min-width:0}" +
+    ".wallet-hint{margin-top:8px;padding:10px 12px;border-radius:10px;background:#fff4d6;color:#7a4b00;font-size:12.5px;line-height:1.45;overflow-wrap:anywhere}" +
+    ".buy-steps{margin:8px 0 10px;padding-left:18px;font-size:13px;line-height:1.45;color:#3a3a3c}.buy-steps li{margin:4px 0}" +
+    ".copy-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}" +
+    "@media (max-width:360px){.copy-grid{grid-template-columns:1fr}}";
 
   // ---- price detection --------------------------------------------------------------------------------------
   function priceSource(el) {
@@ -1198,6 +1292,7 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
     if (sheet.tick) clearInterval(sheet.tick);
     if (sheet.sc) { if (sheet.sc.poll) clearInterval(sheet.sc.poll); if (sheet.sc.tick) clearInterval(sheet.sc.tick); }
     for (var i = 0; i < sheet.timers.length; i++) clearTimeout(sheet.timers[i]);
+    if (sheet.cleanups) { for (var j = 0; j < sheet.cleanups.length; j++) { try { sheet.cleanups[j](); } catch (e) { /* ignore */ } } }
     document.removeEventListener("keydown", sheet.onKey, true);
     if (sheet.host.parentNode) sheet.host.parentNode.removeChild(sheet.host);
     document.documentElement.style.overflow = sheet.prevOverflow;
@@ -1249,15 +1344,17 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
     root.appendChild(h("style", { text: SHEET_CSS }));
 
     var st = {
-      host: host, root: root, timers: [], poll: null, tick: null, mode: "pending", session: null, receipt: null, settling: false, rateExpired: false, itemized: null, itemizedRaw: null,
+      host: host, root: root, timers: [], cleanups: [], poll: null, tick: null, mode: "pending", session: null, receipt: null, settling: false, rateExpired: false, itemized: null, itemizedRaw: null,
       prevOverflow: document.documentElement.style.overflow, returnFocus: document.activeElement, onKey: null
     };
     sheet = st;
     var rail = RAILS[railId] || (railId === "kusdt:kaspa" ? { label: "kUSDT on Kaspa L1", badge: "kUSDT on Kaspa L1", format: "kaspatest", direct: false } : undefined);
 
     var closeBtn = h("button", { className: "close", type: "button", "aria-label": "Close KasGate Pay", text: "\u00d7", onclick: closeCheckout });
-    var modeBadge = h("span", { className: "badge tn", text: IS_MAINNET ? "Mainnet" : "Testnet-10" });
-    var kasEl = h("div", { className: "sub", text: "Fetching live " + NET_TAG + "KAS quote\u2026" });
+    var modeBadge = h("span", { className: "badge tn", text: IS_MAINNET ? "Mainnet" : "Testnet 10" });
+    var heroCountdownEl = h("span", { className: "hero-cd", "data-kasgate-hero-countdown": "", "aria-label": "Time remaining", text: "--:--" });
+    var kasEl = h("div", { className: "hero-kas", "data-kasgate-hero-kas": "", text: "Fetching live " + NET_TAG + "KAS quote\u2026" });
+    var detailsSompiEl = h("span", { className: "v mono", "data-kasgate-details-sompi": "", text: "--" });
     var rateEl = h("span", { className: "v", text: "\u2014" });
     var depositEl = h("div", { className: "mono", text: "Preparing\u2026" });
     var depositCopy = h("button", { className: "link", type: "button", text: "Copy", "aria-label": "Copy " + NET_TAG + "deposit address", onclick: function () {
@@ -1382,8 +1479,53 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
     }
 
     // ---- Multi-wallet: KasWare extension + universal kaspa: URI (QR, deep link, copy) ----
+    function wireWalletFallback(linkEl, hintEl) {
+      var timerId = null;
+      var activeCleanup = null;
+      function clearPending() {
+        if (timerId !== null) { clearTimeout(timerId); timerId = null; }
+        if (activeCleanup) { activeCleanup(); activeCleanup = null; }
+      }
+      st.cleanups.push(clearPending);
+      linkEl.addEventListener("click", function () {
+        clearPending();
+        hintEl.setAttribute("hidden", "hidden");
+        function onAway() {
+          if (typeof document !== "undefined" && document.hidden) clearPending();
+        }
+        function onLeave() { clearPending(); }
+        if (typeof document !== "undefined" && document.addEventListener) document.addEventListener("visibilitychange", onAway);
+        if (typeof window !== "undefined" && window.addEventListener) {
+          window.addEventListener("pagehide", onLeave);
+          window.addEventListener("blur", onLeave);
+        }
+        activeCleanup = function () {
+          if (typeof document !== "undefined" && document.removeEventListener) document.removeEventListener("visibilitychange", onAway);
+          if (typeof window !== "undefined" && window.removeEventListener) {
+            window.removeEventListener("pagehide", onLeave);
+            window.removeEventListener("blur", onLeave);
+          }
+        };
+        timerId = setTimeout(function () {
+          timerId = null;
+          if (activeCleanup) { activeCleanup(); activeCleanup = null; }
+          if (!alive()) return;
+          if (typeof document !== "undefined" && document.hidden) return;
+          hintEl.textContent = WALLET_FALLBACK_HINT;
+          hintEl.removeAttribute("hidden");
+        }, 1000);
+        st.timers.push(timerId);
+      });
+    }
+    var qrMode = "amount";
     var qrBox = h("div", { className: "qr", "data-kasgate-qr": "" });
+    var qrAmountBtn = h("button", { type: "button", "aria-pressed": "true", "data-kasgate-qr-mode": "amount", text: "Amount QR" });
+    var qrPlainBtn = h("button", { type: "button", "aria-pressed": "false", "data-kasgate-qr-mode": "plain", text: "Plain address QR" });
+    var qrToggle = h("div", { className: "qr-toggle", role: "group", "aria-label": "QR code format", "data-kasgate-qr-toggle": "" }, [qrAmountBtn, qrPlainBtn]);
+    var qrClarityNote = h("div", { className: "sub", "data-kasgate-qr-clarity": "", text: QR_WALLET_CLARITY_COPY });
     var uriLink = h("a", { className: "btn primary", href: "#", "data-kasgate-open-wallet": "", text: "Open in Kaspa wallet" });
+    var walletFallbackHint = h("div", { className: "wallet-hint", hidden: "hidden", role: "status", "aria-live": "polite", "data-kasgate-wallet-fallback-hint": "" });
+    wireWalletFallback(uriLink, walletFallbackHint);
     var kaswareBtn = h("button", { className: "btn secondary", type: "button", hidden: "hidden", "data-kasgate-kasware": "", text: "Pay with KasWare", onclick: function () { payWithKasware(); } });
     var uriCopy = h("button", { className: "link", type: "button", text: "Copy link", "aria-label": "Copy kaspa: payment link", onclick: function () { if (st.payUri) copyText(st.payUri, uriCopy); } });
     var walletNote = h("div", { className: "sub", "data-kasgate-wallet-note": "" });
@@ -1396,25 +1538,29 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
       h("div", { className: "row" }, [h("span", { className: "kw", text: "Exact KAS amount to send" }), h("span", { className: "amt-act" }, [directKasAmt, directKasCopy])]),
       h("div", { className: "row" }, [h("span", { className: "kw", text: "Deposit address" }), directAddrCopy])
     ]);
-    var walletHelp = h("div", { className: "sub", hidden: "hidden", "data-kasgate-wallet-help": "",
-      text: "\"Open in Kaspa wallet\" opens wallets that support kaspa: links (like Kaspium) with the amount filled in." });
+    function setDirectQrMode(nextMode) {
+      qrMode = nextMode === "plain" ? "plain" : "amount";
+      qrAmountBtn.setAttribute("aria-pressed", qrMode === "amount" ? "true" : "false");
+      qrPlainBtn.setAttribute("aria-pressed", qrMode === "plain" ? "true" : "false");
+      if (st.payUri && st.plainAddr) drawQr(qrMode === "amount" ? st.payUri : st.plainAddr);
+    }
+    qrAmountBtn.addEventListener("click", function () { setDirectQrMode("amount"); });
+    qrPlainBtn.addEventListener("click", function () { setDirectQrMode("plain"); });
     var walletCard = h("div", { className: "card", hidden: "hidden", "data-kasgate-wallets": "" }, [
       h("div", { className: "head" }, [h("strong", { text: "Pay from any Kaspa wallet" }), uriCopy]),
+      h("div", { className: "stack", style: "margin-top:8px" }, [uriLink, kaswareBtn]),
+      walletFallbackHint,
+      qrToggle,
+      qrClarityNote,
       walletNote,
       qrBox,
       directPayRows,
-      h("div", { className: "stack" }, [kaswareBtn, uriLink]),
-      walletHelp,
       walletMsg,
       consentLine()
     ]);
     function kaswareReady() { return !!(window.kasware && typeof window.kasware.sendKaspa === "function"); }
-    // Deep link / "Copy link": kaspa:<address>?amount=<exact KAS> pre-fills the amount when a wallet opens it directly.
-    function paymentUri(addr, sompi) { return addr.toLowerCase() + "?amount=" + sompiToKas(sompi); }
-    // QR payload: the plain lowercase kaspa:/kaspatest: address only. Some wallet QR scanners (Tangem) reject
-    // the "?amount=" query as unrecognized, while a plain address scans in every Kaspa wallet.
-    function qrPayload(addr) { return String(addr).toLowerCase(); }
-    var QR_SCAN_HELP = "Scan the address with Tangem, Kaspium, or any Kaspa wallet, then enter or copy the exact KAS amount below.";
+    function paymentUri(addr, sompi) { return buildSingleOutputUri(addr, sompi, 1); }
+    function qrPayload(addr) { return buildPlainQrAddress(addr, 1); }
     function drawQrInto(box, text) {
       while (box.firstChild) box.removeChild(box.firstChild);
       try {
@@ -1448,18 +1594,17 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
       var amt = sompiOf(s.quoted_sompi);
       if (amt === null || amt <= BigInt(0) || !kasTestAddr(s.deposit_address) || s.status !== "pending") { walletCard.setAttribute("hidden", "hidden"); return; }
       st.payUri = paymentUri(s.deposit_address, amt);
-      drawQr(qrPayload(s.deposit_address));
+      st.plainAddr = qrPayload(s.deposit_address);
+      drawQr(qrMode === "amount" ? st.payUri : st.plainAddr);
       directExactKas = sompiToKas(amt);
       directKasAmt.textContent = directExactKas + " KAS";
       var live = st.mode === "live";
       if (live) {
         uriLink.setAttribute("href", st.payUri);
         uriLink.removeAttribute("hidden");
-        walletHelp.removeAttribute("hidden");
-        walletNote.textContent = QR_SCAN_HELP;
+        walletNote.textContent = "";
       } else {
         uriLink.setAttribute("hidden", "hidden");
-        walletHelp.setAttribute("hidden", "hidden");
         walletNote.textContent = "Sandbox demo: this QR shows the payment format only. Do not send KAS to it.";
       }
       if (live && kaswareReady()) kaswareBtn.removeAttribute("hidden"); else kaswareBtn.setAttribute("hidden", "hidden");
@@ -1581,13 +1726,31 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
     var o1Sompi = h("div", { className: "sub mono", "data-kasgate-output1-sompi": "" });
     var o1Addr = h("div", { className: "mono", "data-kasgate-output1-address": "" });
     var o1Copy = copyBtn("Copy swap deposit address", function () { return sc.settlement ? sc.settlement.swap_deposit_address : ""; });
+    var scQrMode = "amount";
+    var scQrUri = "";
+    var scQrPlain = "";
     var scQrBox = h("div", { className: "qr", "data-kasgate-stable-qr": "" });
+    var scQrAmountBtn = h("button", { type: "button", "aria-pressed": "true", "data-kasgate-stable-qr-mode": "amount", text: "Amount QR" });
+    var scQrPlainBtn = h("button", { type: "button", "aria-pressed": "false", "data-kasgate-stable-qr-mode": "plain", text: "Plain address QR" });
+    var scQrToggle = h("div", { className: "qr-toggle", role: "group", "aria-label": "QR code format", "data-kasgate-stable-qr-toggle": "" }, [scQrAmountBtn, scQrPlainBtn]);
+    var scQrHelp = h("div", { className: "sub", "data-kasgate-stable-qr-help": "", text: QR_WALLET_CLARITY_COPY });
     var scUriLink = h("a", { className: "btn primary", href: "#", "data-kasgate-stable-open-wallet": "", text: "Open in Kaspa wallet" });
-    var scQrHelp = h("div", { className: "sub", "data-kasgate-stable-qr-help": "", text: QR_SCAN_HELP });
+    var scWalletFallbackHint = h("div", { className: "wallet-hint", hidden: "hidden", role: "status", "aria-live": "polite", "data-kasgate-stable-wallet-fallback-hint": "" });
+    wireWalletFallback(scUriLink, scWalletFallbackHint);
+    function setStableQrMode(nextMode) {
+      scQrMode = nextMode === "plain" ? "plain" : "amount";
+      scQrAmountBtn.setAttribute("aria-pressed", scQrMode === "amount" ? "true" : "false");
+      scQrPlainBtn.setAttribute("aria-pressed", scQrMode === "plain" ? "true" : "false");
+      if (scQrUri && scQrPlain) drawQrInto(scQrBox, scQrMode === "amount" ? scQrUri : scQrPlain);
+    }
+    scQrAmountBtn.addEventListener("click", function () { setStableQrMode("amount"); });
+    scQrPlainBtn.addEventListener("click", function () { setStableQrMode("plain"); });
     var scQrWrap = h("div", { className: "out", hidden: "hidden", "data-kasgate-stable-qr-card": "" }, [
+      h("div", { className: "stack" }, [scUriLink]),
+      scWalletFallbackHint,
+      scQrToggle,
       scQrHelp,
-      scQrBox,
-      h("div", { className: "stack", style: "margin-top:10px" }, [scUriLink])
+      scQrBox
     ]);
     var o2Amt = h("span", { className: "vw", "data-kasgate-output2-kas": "" });
     var o2Sompi = h("div", { className: "sub mono", "data-kasgate-output2-sompi": "" });
@@ -1706,34 +1869,103 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
     for (var swi = 0; swi < scRest.length; swi++) stableWrap.appendChild(scRest[swi]);
     var scSetupCard = scRest[0];
 
+    function makeBuyKasCard(getContext) {
+      if (IS_MAINNET && !BUY_KAS_ENABLED) return null;
+      var open = false;
+      var toggle = h("button", { className: "coll-btn", type: "button", "aria-expanded": "false", "data-kasgate-buy-kas-toggle": "", text: "Don't have KAS yet?" });
+      var step1 = h("li", { text: IS_MAINNET ? "Buy KAS with card and send it to this payment address or your Kaspa wallet." : "Get free Testnet KAS from the faucet and send it to this payment address or your Kaspa wallet." });
+      var step2 = h("li", { text: "Return to this open checkout tab so your payment confirms automatically." });
+      var stepsEl = h("ol", { className: "buy-steps", "data-kasgate-buy-steps": "" }, [step1, step2]);
+      var copyAddrBtn = h("button", { className: "btn secondary", type: "button", "data-kasgate-buy-copy-address": "", text: "Copy payment address", onclick: function () {
+        var ctx = getContext();
+        if (ctx && ctx.address) copyText(ctx.address, copyAddrBtn);
+      } });
+      var copyAmtBtn = h("button", { className: "btn secondary", type: "button", "data-kasgate-buy-copy-amount": "", text: "Copy exact KAS amount", onclick: function () {
+        var ctx = getContext();
+        if (ctx && ctx.amount) copyText(ctx.amount, copyAmtBtn);
+      } });
+      var ctaHref = IS_MAINNET ? buildBuyKasHref(price.amount) : TESTNET_FAUCET_URL;
+      var ctaText = IS_MAINNET ? "Buy KAS with card" : "Get free Testnet KAS";
+      var ctaLink = h("a", { className: "btn primary", href: ctaHref, target: "_blank", rel: "noopener noreferrer", "data-kasgate-buy-kas-cta": "", text: ctaText });
+      ctaLink.addEventListener("click", function (e) { openExternalSafely(ctaHref, e); });
+      var testnetNote = !IS_MAINNET ? h("div", { className: "sub", style: "margin-top:8px", "data-kasgate-testnet-onramp-note": "", text: TESTNET_ONRAMP_NOTE }) : null;
+      var panel = h("div", { className: "coll-body", hidden: "hidden", "data-kasgate-buy-kas-panel": "" }, [
+        stepsEl,
+        h("div", { className: "copy-grid" }, [copyAddrBtn, copyAmtBtn]),
+        h("div", { className: "stack", style: "margin-top:10px" }, [ctaLink]),
+        testnetNote
+      ]);
+      toggle.addEventListener("click", function () {
+        open = !open;
+        toggle.setAttribute("aria-expanded", open ? "true" : "false");
+        setHidden(panel, !open);
+      });
+      var card = h("div", { className: "card", "data-kasgate-buy-kas-card": "" }, [toggle, panel]);
+      card.__setAtomicGuide = function (isAtomic) {
+        if (isAtomic) {
+          step1.textContent = "Receive KAS in your own Kaspa wallet first so your wallet can send both outputs in one transaction.";
+          step2.textContent = "Send both required outputs in one Kaspa transaction and return to this open checkout tab.";
+        } else {
+          step1.textContent = IS_MAINNET ? "Buy KAS with card and send it to this payment address or your Kaspa wallet." : "Get free Testnet KAS from the faucet and send it to this payment address or your Kaspa wallet.";
+          step2.textContent = "Return to this open checkout tab so your payment confirms automatically.";
+        }
+      };
+      return card;
+    }
+
+    var directDetailsOpen = false;
+    var directDetailsToggle = h("button", { className: "coll-btn", type: "button", "aria-expanded": "false", "data-kasgate-payment-details-toggle": "", text: "Payment details" });
+    var directDetailsBody = h("div", { className: "coll-body", hidden: "hidden", "data-kasgate-payment-details": "" }, [
+      h("div", { className: "row" }, [h("span", { className: "k", text: "Sompi" }), detailsSompiEl]),
+      h("div", { className: "row" }, [h("span", { className: "k", text: "Locked rate" }), rateEl]),
+      h("div", { className: "row" }, [h("span", { className: "k", text: "Settlement rail" }), h("span", { className: "v" }, [h("span", { className: "badge rail", text: rail.badge })])]),
+      h("div", { className: "row" }, [h("span", { className: "k", text: "Network" }), h("span", { className: "v", text: NET_NAME })]),
+      h("div", { className: "row" }, [h("span", { className: "k", text: "Outputs" }), h("span", { className: "v", "data-kasgate-output-note": "", text: "Single output straight to merchant address" })]),
+      h("div", { className: "row", style: "display:block" }, [
+        h("span", { className: "k", text: rail.direct ? "Merchant KAS address" : "Merchant payout address (" + rail.label + ")" }),
+        h("div", { className: "mono", style: "margin-top:4px", text: address || "Not configured" })
+      ]),
+      h("div", { style: "margin-top:8px" }, [
+        h("div", { className: "k", style: "font-size:13px", text: "Send " + NET_TAG + "KAS to this deposit address" }),
+        h("div", { className: "addr" }, [depositEl, depositCopy])
+      ]),
+      lockCard,
+      directFees.el
+    ]);
+    function setDirectDetailsOpen(next) {
+      directDetailsOpen = !!next;
+      directDetailsToggle.setAttribute("aria-expanded", directDetailsOpen ? "true" : "false");
+      setHidden(directDetailsBody, !directDetailsOpen);
+    }
+    directDetailsToggle.addEventListener("click", function () { setDirectDetailsOpen(!directDetailsOpen); });
+    var directDetailsCard = h("div", { className: "card", "data-kasgate-payment-details-card": "" }, [directDetailsToggle, directDetailsBody]);
+    var directBuyKasCard = makeBuyKasCard(function () {
+      return { address: st.session && st.session.deposit_address ? st.session.deposit_address : "", amount: directExactKas };
+    });
+
+    var stableBuyKasCard = makeBuyKasCard(function () {
+      return { address: sc.settlement ? sc.settlement.swap_deposit_address : "", amount: sc.o1Kas || "" };
+    });
+    if (stableBuyKasCard) stableWrap.appendChild(stableBuyKasCard);
+
     var sheetEl = h("div", { className: "sheet", role: "dialog", "aria-modal": "true", "aria-label": "KasGate Pay checkout" }, [
       h("div", { className: "grab", "aria-hidden": "true" }),
       h("div", { className: "head" }, [h("div", { className: "brand" }, [kasgateMark(26), h("span", { text: "KasGate Pay" }), modeBadge]), closeBtn]),
-      h("div", { className: "card" }, [
-        h("div", { className: "sub", text: merchant }),
-        h("div", { text: item, style: "font-weight:600;font-size:15px;overflow-wrap:anywhere" }),
-        h("div", { className: "total", text: "$" + price.amount }),
+      h("div", { className: "card", "data-kasgate-hero": "" }, [
+        h("div", { className: "hero-top" }, [
+          h("span", { className: "hero-merch", "data-kasgate-merchant-name": "", text: merchant }),
+          heroCountdownEl
+        ]),
+        h("div", { text: item, style: "font-weight:600;font-size:15px;margin-top:4px;overflow-wrap:anywhere" }),
+        h("div", { className: "hero-total", "data-kasgate-usd-total": "", text: "$" + price.amount + " USD" }),
         kasEl,
         orderLine
       ]),
       railCard,
       directWrap = h("div", { "data-kasgate-direct": "" }, [
-      lockCard,
-      directFees.el,
-      h("div", { className: "card" }, [
-        h("div", { className: "row" }, [h("span", { className: "k", text: "Settlement" }), h("span", { className: "v" }, [h("span", { className: "badge rail", text: rail.badge })])]),
-        h("div", { className: "row" }, [h("span", { className: "k", text: "Network" }), h("span", { className: "v", text: NET_NAME })]),
-        h("div", { className: "row" }, [h("span", { className: "k", text: "Rate" }), rateEl]),
-        h("div", { className: "row", style: "display:block" }, [
-          h("span", { className: "k", text: rail.direct ? "Merchant KAS address" : "Merchant payout address (" + rail.label + ")" }),
-          h("div", { className: "mono", style: "margin-top:4px", text: address || "Not configured" })
-        ])
-      ]),
-      h("div", { className: "card" }, [
-        h("div", { className: "k", style: "font-size:13px", text: "Send " + NET_TAG + "KAS to this deposit address" }),
-        h("div", { className: "addr" }, [depositEl, depositCopy])
-      ]),
       walletCard,
+      directBuyKasCard,
+      directDetailsCard,
       h("div", { className: "card" }, [stepList, statusEl, payoutEl]),
       h("div", { className: "stack" }, [simulateBtn, retryBtn]),
       txCard
@@ -1771,7 +2003,9 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
       else { simulateBtn.setAttribute("disabled", "disabled"); txBtn.setAttribute("disabled", "disabled"); }
     }
     function showQuote(s, label) {
-      kasEl.textContent = "\u2248 " + formatKas(String(s.quoted_sompi)) + " on " + NET_SHORT + " (" + label + ")";
+      var gross = sompiOf(s.quoted_sompi);
+      kasEl.textContent = formatKas(String(s.quoted_sompi)) + " (" + label + ")";
+      detailsSompiEl.textContent = gross !== null ? groupInt(gross) + " sompi" : String(s.quoted_sompi) + " sompi";
       rateEl.textContent = "1 KAS = $" + String(s.kas_usd_rate).replace(/(\.\d*?[1-9])0+$|\.0+$/, "$1") + (s.kas_usd_rate_source === "fallback" ? " (fallback rate)" : "");
       depositEl.textContent = s.deposit_address;
       lockedEl.textContent = "$" + price.amount + " USD" + (rail.direct ? " = " + formatKas(String(s.quoted_sompi)) : " \u2192 " + price.amount + " " + asset + " (1:1)");
@@ -1788,6 +2022,7 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
       if (!alive() || !s) return;
       if (s.status === "settled") {
         countdownEl.textContent = "Locked";
+        heroCountdownEl.textContent = "Paid";
         lockMsg.textContent = "Settled at the locked rate.";
         lockMsg.className = "msg ok";
         refreshBtn.setAttribute("hidden", "hidden");
@@ -1795,20 +2030,23 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
         return;
       }
       var t = Date.parse(lockExpiry(s));
-      if (!isFinite(t)) { countdownEl.textContent = "\u2014"; return; }
+      if (!isFinite(t)) { countdownEl.textContent = "--:--"; heroCountdownEl.textContent = "--:--"; return; }
       var left = Math.max(0, Math.ceil((t - Date.now()) / 1000));
-      countdownEl.textContent = formatCountdown(left);
+      var cdText = formatCountdown(left);
+      countdownEl.textContent = cdText;
+      heroCountdownEl.textContent = cdText;
       if (left > 0) {
         if (!lockMsg.textContent) { lockMsg.textContent = "Pay before the timer ends to keep this KAS amount."; lockMsg.className = "msg note"; }
         return;
       }
       st.rateExpired = true;
       stopTick();
-      lockMsg.textContent = "Rate lock expired \u2014 refresh quote";
+      setDirectDetailsOpen(true);
+      lockMsg.textContent = "Rate lock expired. Refresh quote to continue.";
       lockMsg.className = "msg err";
       refreshBtn.removeAttribute("hidden");
       enableActions(false);
-      setStatus("Rate lock expired \u2014 refresh quote", "err");
+      setStatus("Rate lock expired. Refresh quote to continue.", "err");
     }
     function startTick() {
       if (st.tick || st.rateExpired) return;
@@ -2354,7 +2592,9 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
           return;
         }
         var left = Math.max(0, Math.ceil((ms - Date.now()) / 1000));
-        scExpiry.textContent = formatCountdown(left);
+        var scCdText = formatCountdown(left);
+        scExpiry.textContent = scCdText;
+        heroCountdownEl.textContent = scCdText;
         if (left === 0) {
           if (sc.tick) { clearInterval(sc.tick); sc.tick = null; }
           scPayCard.setAttribute("hidden", "hidden");
@@ -2555,13 +2795,19 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
       showBreakdown(x, f, t, s.swap_deposit_address, s.treasury_address || null, s.quote_expires_at);
       var v = renderSwapStatus(s);
       renderHashes(s);
+      if (stableBuyKasCard && typeof stableBuyKasCard.__setAtomicGuide === "function") {
+        stableBuyKasCard.__setAtomicGuide(f !== null && f > BigInt(0));
+      }
       if (!s.buyer_kas_txid && !v.terminal && f === BigInt(0) && kasTestAddr(s.swap_deposit_address)) {
-        var scUri = paymentUri(s.swap_deposit_address, x);
-        drawQrInto(scQrBox, qrPayload(s.swap_deposit_address));
+        scQrUri = paymentUri(s.swap_deposit_address, x);
+        scQrPlain = qrPayload(s.swap_deposit_address);
+        drawQrInto(scQrBox, scQrMode === "amount" ? scQrUri : scQrPlain);
         if (sc.sim) { scUriLink.setAttribute("hidden", "hidden"); }
-        else { scUriLink.setAttribute("href", scUri); scUriLink.removeAttribute("hidden"); }
+        else { scUriLink.setAttribute("href", scQrUri); scUriLink.removeAttribute("hidden"); }
         scQrWrap.removeAttribute("hidden");
       } else {
+        scQrUri = "";
+        scQrPlain = "";
         scQrWrap.setAttribute("hidden", "hidden");
       }
       if (!s.buyer_kas_txid && !v.terminal) scPayCard.removeAttribute("hidden"); else scPayCard.setAttribute("hidden", "hidden");
@@ -2797,7 +3043,13 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10"): st
     stablecoinErrorText: function (data) { return errorText({ data: data }, "Request failed."); },
     stablecoinConnected: stableEndpointConnected,
     stablecoinFeeSompi: function (x, bps, min) { var n = sompiOf(x); return n === null || n <= BigInt(0) ? null : stableFee(n, typeof bps === "number" ? bps : FEE_BPS_DEFAULT, BigInt(sompiOf(min) === null ? FEE_MIN_DEFAULT : String(sompiOf(min)))).toString(); },
-    stablecoinEndpoint: function () { return config.stablecoinEndpoint; }
+    stablecoinEndpoint: function () { return config.stablecoinEndpoint; },
+    buyKasEnabled: BUY_KAS_ENABLED,
+    buildBuyKasHref: buildBuyKasHref,
+    isMobileInAppWebView: isMobileInAppWebView,
+    openExternalSafely: openExternalSafely,
+    buildSingleOutputUri: buildSingleOutputUri,
+    buildPlainQrAddress: buildPlainQrAddress
   };
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", function () { scan(); });

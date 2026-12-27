@@ -65,7 +65,7 @@ test("home, /pay and refund payout UI keep demos on testnet-10 and drop them on 
 test("auto.js stays live-only on kaspa:mainnet (no demo checkout, no local simulation)", () => {
   const auto = src("lib/kasgate-pay-auto-js.ts");
   assert.ok(auto.includes('var wantDemo = !IS_MAINNET && (typeof opts.demo === "boolean" ? opts.demo : config.demo);'));
-  assert.ok(src("app/pay/v1/auto.js/route.ts").includes("kasgatePayAutoJs(KASPA_NETWORK)"));
+  assert.ok(src("app/pay/v1/auto.js/route.ts").includes("kasgatePayAutoJs(KASPA_NETWORK,"));
 });
 
 test("mainnet build drops the testnet guide links from header, mobile menu and footer; /beta redirects", () => {
