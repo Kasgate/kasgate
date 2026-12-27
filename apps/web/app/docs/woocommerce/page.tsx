@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Download } from "lucide-react";
 import Link from "next/link";
+import { GuidedStoreSetupCta } from "@/components/guided-store-setup-cta";
 import { C, GuideBrand, GuideBreadcrumb, GuideList, GuideSourceLink, GuideStep } from "@/components/merchant-guide";
 import { WOOCOMMERCE_PLUGIN_URL, WooCommerceLogo } from "@/components/pay-surfaces";
 import { IS_TESTNET } from "@/lib/config";
@@ -26,6 +27,8 @@ export default function WooCommerceGuidePage() {
         A plain English guide for store owners. Add KasGate Pay to your WooCommerce checkout so shoppers can pay with KAS, and get paid in KAS, USDC, or USDT with direct wallet settlement. No coding is needed.
         {IS_TESTNET ? " This site runs on Kaspa Testnet 10, where test KAS has no value." : ""}
       </p>
+
+      <GuidedStoreSetupCta platform="woocommerce" className="mt-4 sm:mt-6" />
 
       <section
         aria-labelledby="woo-download-heading"
