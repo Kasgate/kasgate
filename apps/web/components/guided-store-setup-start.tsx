@@ -5,14 +5,25 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { ApiError, apiFetch, errorMessage } from "@/lib/api-client";
-import { normalizeOnboardingConfig, type GuidedOnboardingSession } from "@/lib/guided-onboarding";
+import {
+  normalizeOnboardingConfig,
+  type GuidedOnboardingPlatform,
+  type GuidedOnboardingSession,
+  type GuidedOnboardingShopifyMode,
+} from "@/lib/guided-onboarding";
 import { ErrorBanner } from "./ui";
 
-export function GuidedStoreSetupStart() {
+export function GuidedStoreSetupStart({
+  initialPlatform = "woocommerce",
+}: {
+  initialPlatform?: GuidedOnboardingPlatform;
+}) {
   const router = useRouter();
   const [loadingConfig, setLoadingConfig] = useState(true);
   const [enabled, setEnabled] = useState(false);
-  const [platform, setPlatform] = useState<"woocommerce" | "shopify" | "auto">("auto");
+  const [platform, setPlatform] = useState<GuidedOnboardingPlatform>(initialPlatform);
+  const [storeUrl, setStoreUrl] = useState("");
+  const [shopifyMode, setShopifyMode] = useState<GuidedOnboardingShopifyMode>("pay_link");
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -34,11 +45,21 @@ export function GuidedStoreSetupStart() {
     };
   }, []);
 
-  async function handleStart() {
+  async function handleStart(event: React.FormEvent) {
+    event.preventDefault();
+    const trimmedUrl = storeUrl.trim();
+    if (!trimmedUrl) {
+      setError("Enter your storefront URL to start Guided Store Setup.");
+      return;
+    }
+
     setStarting(true);
     setError(null);
     try {
-      const payload = platform === "auto" ? {} : { platform };
+      const payload =
+        platform === "shopify"
+          ? { platform, store_url: trimmedUrl, shopify_mode: shopifyMode }
+          : { platform, store_url: trimmedUrl };
       const session = await apiFetch<GuidedOnboardingSession>("/api/onboarding/sessions", {
         method: "POST",
         body: payload,
@@ -46,7 +67,7 @@ export function GuidedStoreSetupStart() {
       router.push(`/onboarding/assistant/${encodeURIComponent(session.id)}`);
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
-        router.push("/onboarding?path=store&next=guided");
+        router.push(`/onboarding?path=store&next=guided&platform=${encodeURIComponent(platform)}`);
         return;
       }
       setError(errorMessage(err));
@@ -68,14 +89,14 @@ export function GuidedStoreSetupStart() {
   if (!enabled) {
     return (
       <div className="mx-auto max-w-2xl px-4 py-12">
-        <div className="card space-y-4 p-6">
+        <div className="card space-y-4 p-6" data-testid="guided-store-setup-disabled">
           <div className="flex items-center gap-2 text-kas-400">
             <Store className="h-5 w-5" aria-hidden />
             <span className="text-xs font-medium uppercase tracking-wider">Guided Store Setup</span>
           </div>
           <h1 className="text-2xl font-semibold text-zinc-50">Guided Store Setup is not enabled on this network yet</h1>
           <p className="text-sm text-zinc-400">
-            You can still connect WooCommerce or Shopify today using our standard store onboarding flow and merchant guides.
+            You can still connect WooCommerce or Shopify today using our standard self serve store onboarding flow and merchant guides.
           </p>
           <div className="flex flex-wrap gap-3 pt-2">
             <Link href="/onboarding?path=store" className="btn-primary min-h-[44px] px-4 text-sm">
@@ -96,9 +117,9 @@ export function GuidedStoreSetupStart() {
 
   return (
     <div className="mx-auto max-w-2xl px-4 py-12">
-      <div className="card space-y-6 p-6">
+      <form onSubmit={handleStart} className="card space-y-6 p-6" data-testid="guided-store-setup-start-form">
         <div>
-          <span className="badge border-kas-700/60 bg-kas-900/50 text-xs text-kas-300">Guided Store Setup</span>
+          <span className="badge border-kas-700/60 bg-kas-900/50 text-xs text-kas-300">Optional helper</span>
           <h1 className="mt-3 text-2xl font-semibold text-zinc-50">Start Guided Store Setup</h1>
           <p className="mt-2 text-sm text-zinc-400">
             Stage KasGate Pay on Testnet first, approve every configuration change before it runs, and verify a live Testnet checkout before promoting to Mainnet.
@@ -115,10 +136,9 @@ export function GuidedStoreSetupStart() {
         </div>
 
         <div className="space-y-2">
-          <p className="text-xs font-medium text-zinc-300">Choose your storefront platform (optional)</p>
-          <div className="grid gap-2 sm:grid-cols-3" role="radiogroup" aria-label="Storefront platform">
+          <p className="text-xs font-medium text-zinc-300">Choose your storefront platform</p>
+          <div className="grid gap-2 sm:grid-cols-2" role="radiogroup" aria-label="Storefront platform">
             {[
-              { id: "auto", label: "Auto detect", desc: "Detect from your store URL" },
               { id: "woocommerce", label: "WooCommerce", desc: "WordPress plugin pairing" },
               { id: "shopify", label: "Shopify", desc: "Pay Link or Partner Bridge" },
             ].map((option) => (
@@ -127,7 +147,7 @@ export function GuidedStoreSetupStart() {
                 type="button"
                 role="radio"
                 aria-checked={platform === option.id}
-                onClick={() => setPlatform(option.id as "auto" | "woocommerce" | "shopify")}
+                onClick={() => setPlatform(option.id as GuidedOnboardingPlatform)}
                 className={`rounded-lg border p-3 text-left transition ${
                   platform === option.id
                     ? "border-kas-500 bg-kas-500/10 text-zinc-100"
@@ -141,13 +161,71 @@ export function GuidedStoreSetupStart() {
           </div>
         </div>
 
+        <div>
+          <label htmlFor="start-store-url" className="label">
+            Store URL
+          </label>
+          <input
+            id="start-store-url"
+            type="url"
+            required
+            placeholder="https://yourstore.com"
+            value={storeUrl}
+            onChange={(e) => setStoreUrl(e.target.value)}
+            disabled={starting}
+            className="input w-full"
+          />
+          <p className="mt-1.5 text-xs text-zinc-500">
+            Enter your public storefront URL, including https://.
+          </p>
+        </div>
+
+        {platform === "shopify" ? (
+          <div className="space-y-2">
+            <p className="text-xs font-medium text-zinc-300">Shopify connection mode</p>
+            <div className="grid gap-2 sm:grid-cols-2" role="radiogroup" aria-label="Shopify connection mode">
+              <button
+                type="button"
+                role="radio"
+                aria-checked={shopifyMode === "pay_link"}
+                onClick={() => setShopifyMode("pay_link")}
+                className={`rounded-lg border p-3 text-left text-xs transition ${
+                  shopifyMode === "pay_link"
+                    ? "border-kas-500 bg-kas-500/10 text-zinc-100"
+                    : "border-zinc-800 bg-zinc-950/60 text-zinc-300 hover:border-zinc-700"
+                }`}
+              >
+                <p className="font-medium">Pay Link (Default)</p>
+                <p className="mt-1 text-zinc-400">
+                  Embeddable Pay buttons and hosted Checkout Links with no Partner approval required.
+                </p>
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={shopifyMode === "partner_bridge"}
+                onClick={() => setShopifyMode("partner_bridge")}
+                className={`rounded-lg border p-3 text-left text-xs transition ${
+                  shopifyMode === "partner_bridge"
+                    ? "border-kas-500 bg-kas-500/10 text-zinc-100"
+                    : "border-zinc-800 bg-zinc-950/60 text-zinc-300 hover:border-zinc-700"
+                }`}
+              >
+                <p className="font-medium">Partner Dev Bridge (Opt in)</p>
+                <p className="mt-1 text-zinc-400">
+                  Connect a custom Shopify Payments Partner bridge via OAuth.
+                </p>
+              </button>
+            </div>
+          </div>
+        ) : null}
+
         <ErrorBanner message={error} />
 
         <div className="flex flex-wrap items-center gap-3">
           <button
-            type="button"
-            onClick={handleStart}
-            disabled={starting}
+            type="submit"
+            disabled={starting || !storeUrl.trim()}
             className="btn-primary min-h-[44px] px-5 text-sm"
           >
             {starting ? (
@@ -162,11 +240,11 @@ export function GuidedStoreSetupStart() {
               </>
             )}
           </button>
-          <Link href="/dashboard" className="btn-secondary min-h-[44px] px-4 text-sm">
-            Back to dashboard
+          <Link href="/onboarding?path=store" className="btn-secondary min-h-[44px] px-4 text-sm">
+            Standard store onboarding
           </Link>
         </div>
-      </div>
+      </form>
     </div>
   );
 }

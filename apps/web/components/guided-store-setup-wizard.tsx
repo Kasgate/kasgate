@@ -24,16 +24,22 @@ import {
   GUIDED_ONBOARDING_STEPS,
   GUIDED_SETUP_SUPPORT_EMAIL,
   WOOCOMMERCE_PAIRING_PLUGIN_URL,
-  buildApprovalPayload,
+  appendActionLogEntry,
+  buildApprovalSubmission,
   canMutateWizard,
   canPromoteToMainnet,
   extractRollbackSummary,
   formatDiffValue,
   formatPairingCountdown,
   isHaltedForHumanHandoff,
+  isSessionCompleted,
   isValidOnboardingSessionId,
   mergeSessionUpdate,
+  parsePendingApproval,
   resolveCurrentStep,
+  type GuidedOnboardingAction,
+  type GuidedOnboardingActionLogEntry,
+  type GuidedOnboardingPendingApproval,
   type GuidedOnboardingRollbackResult,
   type GuidedOnboardingSession,
   type GuidedOnboardingStepNumber,
@@ -41,7 +47,7 @@ import {
 import { CopyButton } from "./copy-button";
 import { ErrorBanner } from "./ui";
 
-type StreamMode = "connecting" | "live" | "polling";
+type StreamMode = "connecting" | "live" | "polling" | "closed";
 
 function formatLocalTimestamp(ts: string): string {
   const parsed = Date.parse(ts);
@@ -79,10 +85,19 @@ function formatPlatformLabel(platform: string | null | undefined): string {
   return platform;
 }
 
-export function GuidedStoreSetupWizard({ sessionId }: { sessionId: string }) {
+export function GuidedStoreSetupWizard({
+  sessionId,
+  initialOauthCode = "",
+  initialOauthState = "",
+}: {
+  sessionId: string;
+  initialOauthCode?: string;
+  initialOauthState?: string;
+}) {
   const validId = useMemo(() => isValidOnboardingSessionId(sessionId), [sessionId]);
   const [session, setSession] = useState<GuidedOnboardingSession | null>(null);
   const [loading, setLoading] = useState(true);
+  const [disabledByConfig, setDisabledByConfig] = useState(false);
   const [authRequired, setAuthRequired] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -90,12 +105,13 @@ export function GuidedStoreSetupWizard({ sessionId }: { sessionId: string }) {
   const [mobileLogOpen, setMobileLogOpen] = useState(false);
 
   // Step form state
-  const [storeUrl, setStoreUrl] = useState("");
-  const [platformChoice, setPlatformChoice] = useState<"auto" | "woocommerce" | "shopify">("auto");
-  const [shopifyMode, setShopifyMode] = useState<"mode_b" | "mode_a">("mode_b");
-  const [testnetTxInput, setTestnetTxInput] = useState("");
+  const [pairingCodeInput, setPairingCodeInput] = useState("");
+  const [oauthCodeInput, setOauthCodeInput] = useState(initialOauthCode);
+  const [oauthStateInput, setOauthStateInput] = useState(initialOauthState);
+  const [txIdInput, setTxIdInput] = useState("");
 
   // Modal & rollback state
+  const [livePendingApproval, setLivePendingApproval] = useState<GuidedOnboardingPendingApproval | null>(null);
   const [dismissedApprovalToken, setDismissedApprovalToken] = useState<string | null>(null);
   const [lastRollback, setLastRollback] = useState<GuidedOnboardingRollbackResult | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -113,16 +129,14 @@ export function GuidedStoreSetupWizard({ sessionId }: { sessionId: string }) {
         `/api/onboarding/sessions/${encodeURIComponent(sessionId)}`,
       );
       setSession((prev) => mergeSessionUpdate(prev, data));
+      setDisabledByConfig(false);
       setAuthRequired(false);
       setError(null);
-      if (data.store_url) {
-        setStoreUrl((prev) => (prev ? prev : data.store_url ?? ""));
-      }
-      if (data.shopify_mode === "mode_a" || data.shopify_mode === "mode_b") {
-        setShopifyMode(data.shopify_mode);
-      }
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
+      if (err instanceof ApiError && err.code === "onboarding_disabled") {
+        setDisabledByConfig(true);
+        setError(null);
+      } else if (err instanceof ApiError && err.status === 401) {
         setAuthRequired(true);
         setError(null);
       } else {
@@ -144,15 +158,16 @@ export function GuidedStoreSetupWizard({ sessionId }: { sessionId: string }) {
     return () => window.clearInterval(id);
   }, [session?.pairing_code_expires_at]);
 
-  // Live SSE stream with automatic 2s polling fallback
+  // Named SSE listeners (session, action, end, error) with automatic 2s polling fallback
   useEffect(() => {
-    if (!validId || authRequired) return;
+    if (!validId || authRequired || disabledByConfig) return;
 
     let closed = false;
+    let endedCleanly = false;
     let source: EventSource | null = null;
 
     const startPolling = () => {
-      if (closed) return;
+      if (closed || endedCleanly) return;
       setStreamMode("polling");
       if (pollingTimerRef.current !== null) return;
       pollingTimerRef.current = window.setInterval(() => {
@@ -176,41 +191,59 @@ export function GuidedStoreSetupWizard({ sessionId }: { sessionId: string }) {
     }
 
     try {
-      source = new EventSource(`/api/onboarding/sessions/${encodeURIComponent(sessionId)}/events`);
-      source.onopen = () => {
+      const es = new EventSource(`/api/onboarding/sessions/${encodeURIComponent(sessionId)}/events`);
+      source = es;
+
+      es.addEventListener("open", () => {
         if (closed) return;
         stopPolling();
         setStreamMode("live");
-      };
-      source.onmessage = (event) => {
-        if (closed || !event.data) return;
+      });
+
+      es.addEventListener("session", (event) => {
+        if (closed) return;
+        const raw = (event as MessageEvent<string>).data;
+        if (!raw) return;
         try {
-          const parsed = JSON.parse(event.data) as Record<string, unknown>;
-          if (parsed && typeof parsed === "object") {
-            if ("session" in parsed && parsed.session && typeof parsed.session === "object") {
-              setSession((prev) => mergeSessionUpdate(prev, parsed.session as Partial<GuidedOnboardingSession>));
-            } else if ("id" in parsed || "state" in parsed || "action_log" in parsed) {
-              setSession((prev) => mergeSessionUpdate(prev, parsed as Partial<GuidedOnboardingSession>));
-            } else if ("seq" in parsed && "action_type" in parsed) {
-              setSession((prev) => {
-                if (!prev) return prev;
-                const entry = parsed as unknown as GuidedOnboardingSession["action_log"][number];
-                const exists = prev.action_log.some((item) => item.seq === entry.seq);
-                if (exists) return prev;
-                return { ...prev, action_log: [...prev.action_log, entry] };
-              });
-            }
+          const parsed = JSON.parse(raw) as Partial<GuidedOnboardingSession>;
+          setSession((prev) => mergeSessionUpdate(prev, parsed));
+        } catch {
+          void fetchSession();
+        }
+      });
+
+      es.addEventListener("action", (event) => {
+        if (closed) return;
+        const raw = (event as MessageEvent<string>).data;
+        if (!raw) return;
+        try {
+          const entry = JSON.parse(raw) as GuidedOnboardingActionLogEntry;
+          if (entry && typeof entry.seq === "number") {
+            setSession((prev) => {
+              if (!prev) return prev;
+              return { ...prev, action_log: appendActionLogEntry(prev.action_log ?? [], entry) };
+            });
           }
         } catch {
           void fetchSession();
         }
-      };
-      source.onerror = () => {
+      });
+
+      es.addEventListener("end", () => {
         if (closed) return;
-        source?.close();
+        endedCleanly = true;
+        stopPolling();
+        es.close();
+        source = null;
+        setStreamMode("closed");
+      });
+
+      es.addEventListener("error", () => {
+        if (closed || endedCleanly) return;
+        es.close();
         source = null;
         startPolling();
-      };
+      });
     } catch {
       startPolling();
     }
@@ -220,7 +253,7 @@ export function GuidedStoreSetupWizard({ sessionId }: { sessionId: string }) {
       source?.close();
       stopPolling();
     };
-  }, [authRequired, fetchSession, sessionId, validId]);
+  }, [authRequired, disabledByConfig, fetchSession, sessionId, validId]);
 
   const currentStep: GuidedOnboardingStepNumber = useMemo(
     () => (session ? resolveCurrentStep(session) : 1),
@@ -228,69 +261,117 @@ export function GuidedStoreSetupWizard({ sessionId }: { sessionId: string }) {
   );
 
   const halted = isHaltedForHumanHandoff(session);
+  const completed = isSessionCompleted(session);
   const canMutate = canMutateWizard(session);
   const canPromote = canPromoteToMainnet(session);
   const rollbackSummary = useMemo(() => extractRollbackSummary(session, lastRollback), [session, lastRollback]);
 
-  const pendingApproval = !halted ? session?.pending_approval ?? null : null;
+  const pendingApproval = !halted ? livePendingApproval ?? session?.pending_approval ?? null : null;
   const approvalModalOpen =
     Boolean(pendingApproval) && pendingApproval?.approval_token !== dismissedApprovalToken;
 
   const activePlatform = useMemo(() => {
     const raw = session?.platform?.toLowerCase();
     if (raw === "woocommerce" || raw === "shopify") return raw;
-    if (platformChoice === "woocommerce" || platformChoice === "shopify") return platformChoice;
     return null;
-  }, [platformChoice, session?.platform]);
+  }, [session?.platform]);
+
+  const activeShopifyMode = session?.shopify_mode === "partner_bridge" ? "partner_bridge" : "pay_link";
 
   const pairingCountdown = useMemo(
     () => formatPairingCountdown(session?.pairing_code_expires_at, nowMs),
     [nowMs, session?.pairing_code_expires_at],
   );
 
-  async function runAction(
-    action: "recon" | "verify-ownership" | "apply" | "verify-testnet" | "promote" | "rollback" | "handoff",
-    payload: Record<string, unknown> = {},
-  ) {
+  async function runAction(action: GuidedOnboardingAction, payload: Record<string, unknown> = {}) {
     setBusyAction(action);
     setError(null);
     try {
-      const response = await apiFetch<Record<string, unknown>>(
-        `/api/onboarding/sessions/${encodeURIComponent(sessionId)}/${action}`,
-        {
-          method: "POST",
-          body: payload,
-        },
-      );
-      if (action === "rollback") {
-        setLastRollback(response as GuidedOnboardingRollbackResult);
-      }
-      if (response && typeof response === "object") {
-        if ("session" in response && response.session && typeof response.session === "object") {
-          setSession((prev) => mergeSessionUpdate(prev, response.session as Partial<GuidedOnboardingSession>));
-        } else if ("id" in response || "state" in response || "action_log" in response || "handoff_reference_id" in response) {
-          setSession((prev) => mergeSessionUpdate(prev, response as Partial<GuidedOnboardingSession>));
+      const response = await fetch(`/api/onboarding/sessions/${encodeURIComponent(sessionId)}/${action}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+        credentials: "same-origin",
+        cache: "no-store",
+      });
+
+      const text = await response.text();
+      let parsed: Record<string, unknown> | null = null;
+      if (text.trim()) {
+        try {
+          const json: unknown = JSON.parse(text);
+          if (json && typeof json === "object" && !Array.isArray(json)) {
+            parsed = json as Record<string, unknown>;
+          }
+        } catch {
+          parsed = null;
         }
       }
+
+      // Preserve HTTP 428 approval payload intact and open the explicit diff modal immediately.
+      if (response.status === 428) {
+        const approval = parsePendingApproval(parsed);
+        if (approval) {
+          setLivePendingApproval(approval);
+          setDismissedApprovalToken(null);
+          setSession((prev) => (prev ? { ...prev, pending_approval: approval } : prev));
+        } else {
+          setError("Approval payload could not be read. Refresh the session and try again.");
+        }
+        return;
+      }
+
+      if (response.status === 404 && parsed?.code === "onboarding_disabled") {
+        setDisabledByConfig(true);
+        return;
+      }
+
+      if (response.status === 401) {
+        setAuthRequired(true);
+        return;
+      }
+
+      if (!response.ok) {
+        const msg =
+          typeof parsed?.error === "string" && parsed.error.trim()
+            ? parsed.error
+            : `Request failed (HTTP ${response.status})`;
+        setError(msg);
+        return;
+      }
+
+      // Successful apply/promote clears any pending approval modal.
+      if (action === "apply" || action === "promote") {
+        setLivePendingApproval(null);
+      }
+
+      if (action === "rollback" && parsed) {
+        setLastRollback(parsed as GuidedOnboardingRollbackResult);
+      }
+
+      if (parsed) {
+        if ("session" in parsed && parsed.session && typeof parsed.session === "object") {
+          setSession((prev) => mergeSessionUpdate(prev, parsed.session as Partial<GuidedOnboardingSession>));
+        } else if ("id" in parsed || "state" in parsed || "action_log" in parsed || "handoff_reference_id" in parsed) {
+          setSession((prev) => mergeSessionUpdate(prev, parsed as Partial<GuidedOnboardingSession>));
+        }
+      }
+
       await fetchSession();
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        setAuthRequired(true);
-      } else {
-        setError(errorMessage(err));
-      }
+      setError(errorMessage(err));
     } finally {
       setBusyAction(null);
     }
   }
 
   async function handleApprovePendingDiff() {
-    const payload = buildApprovalPayload(pendingApproval);
-    if (!payload) {
+    const submission = buildApprovalSubmission(pendingApproval);
+    if (!submission) {
       setError("Approval token is missing. Refresh the session and try again.");
       return;
     }
-    await runAction("apply", payload);
+    await runAction(submission.targetAction, submission.body);
   }
 
   if (loading) {
@@ -299,6 +380,35 @@ export function GuidedStoreSetupWizard({ sessionId }: { sessionId: string }) {
         <div className="card flex items-center gap-3 p-6 text-sm text-zinc-400">
           <Loader2 className="h-4 w-4 animate-spin text-kas-400" aria-hidden />
           Loading Guided Store Setup session
+        </div>
+      </div>
+    );
+  }
+
+  if (disabledByConfig) {
+    return (
+      <div className="mx-auto max-w-2xl px-4 py-12">
+        <div className="card space-y-4 p-6" data-testid="guided-store-setup-disabled">
+          <div className="flex items-center gap-2 text-kas-400">
+            <Store className="h-5 w-5" aria-hidden />
+            <span className="text-xs font-medium uppercase tracking-wider">Guided Store Setup</span>
+          </div>
+          <h1 className="text-2xl font-semibold text-zinc-50">Guided Store Setup is not enabled on this network yet</h1>
+          <p className="text-sm text-zinc-400">
+            You can still connect WooCommerce or Shopify today using our standard self serve store onboarding flow and merchant guides.
+          </p>
+          <div className="flex flex-wrap gap-3 pt-2">
+            <Link href="/onboarding?path=store" className="btn-primary min-h-[44px] px-4 text-sm">
+              Open store onboarding
+              <ArrowRight className="h-4 w-4" aria-hidden />
+            </Link>
+            <Link href="/docs/woocommerce" className="btn-secondary min-h-[44px] px-4 text-sm">
+              WooCommerce guide
+            </Link>
+            <Link href="/docs/shopify" className="btn-secondary min-h-[44px] px-4 text-sm">
+              Shopify guide
+            </Link>
+          </div>
         </div>
       </div>
     );
@@ -350,6 +460,9 @@ export function GuidedStoreSetupWizard({ sessionId }: { sessionId: string }) {
 
   const actionLogEntries = session.action_log ?? [];
 
+  const streamBadgeLabel =
+    streamMode === "live" ? "Live" : streamMode === "closed" ? "Complete" : "Polling";
+
   const actionLogContent = (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 pb-3">
@@ -365,7 +478,7 @@ export function GuidedStoreSetupWizard({ sessionId }: { sessionId: string }) {
             }`}
           >
             <Radio className="h-3 w-3" aria-hidden />
-            {streamMode === "live" ? "Live" : "Polling"}
+            {streamBadgeLabel}
           </span>
         </div>
 
@@ -396,25 +509,25 @@ export function GuidedStoreSetupWizard({ sessionId }: { sessionId: string }) {
           {actionLogEntries.map((entry) => (
             <li
               key={`${entry.seq}-${entry.ts}`}
-              className="rounded-lg border border-zinc-800/90 bg-zinc-950/70 p-3 text-xs"
+              className="min-w-0 rounded-lg border border-zinc-800/90 bg-zinc-950/70 p-3 text-xs"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <span className="font-mono text-[11px] text-zinc-500">#{entry.seq}</span>
-                  <span className="font-medium text-zinc-200">{entry.action_type}</span>
+                <div className="flex min-w-0 items-center gap-2">
+                  <span className="shrink-0 font-mono text-[11px] text-zinc-500">#{entry.seq}</span>
+                  <span className="break-all font-medium text-zinc-200">{entry.action_type}</span>
                 </div>
-                <span className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${statusPillClasses(entry.status)}`}>
+                <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[11px] font-medium ${statusPillClasses(entry.status)}`}>
                   {entry.status}
                 </span>
               </div>
-              <p className="mt-1.5 text-zinc-300">{entry.summary}</p>
+              <p className="mt-1.5 break-all text-zinc-300">{entry.summary}</p>
               <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-zinc-500">
-                <span>Actor: {entry.actor}</span>
-                <span>Target: {entry.target}</span>
-                <span>{formatLocalTimestamp(entry.ts)}</span>
+                <span className="break-all">Actor: {entry.actor}</span>
+                <span className="break-all">Target: {entry.target}</span>
+                <span className="shrink-0">{formatLocalTimestamp(entry.ts)}</span>
               </div>
               {entry.error_code ? (
-                <p className="mt-1.5 font-mono text-[11px] text-red-400">Error code: {entry.error_code}</p>
+                <p className="mt-1.5 break-all font-mono text-[11px] text-red-400">Error code: {entry.error_code}</p>
               ) : null}
             </li>
           ))}
@@ -438,9 +551,9 @@ export function GuidedStoreSetupWizard({ sessionId }: { sessionId: string }) {
             </span>
           </div>
           <h1 className="mt-2 text-2xl font-semibold text-zinc-50">Guided Store Setup</h1>
-          <p className="mt-1 text-xs text-zinc-400">
+          <p className="mt-1 break-all text-xs text-zinc-400">
             Optional walkthrough alongside standard self serve setup. Session{" "}
-            <code className="font-mono text-zinc-300">{session.id}</code>
+            <code className="break-all font-mono text-zinc-300">{session.id}</code>
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -477,7 +590,7 @@ export function GuidedStoreSetupWizard({ sessionId }: { sessionId: string }) {
                   <p className="font-medium text-kas-300">Human setup help requested</p>
                   <div className="mt-2 flex flex-wrap items-center gap-2">
                     <span className="text-xs text-zinc-400">Reference ID:</span>
-                    <code className="rounded bg-zinc-900 px-2 py-1 font-mono text-xs text-zinc-100">
+                    <code className="break-all rounded bg-zinc-900 px-2 py-1 font-mono text-xs text-zinc-100">
                       {session.handoff_reference_id}
                     </code>
                     <CopyButton value={session.handoff_reference_id} label="Copy ID" />
@@ -565,7 +678,7 @@ export function GuidedStoreSetupWizard({ sessionId }: { sessionId: string }) {
                   <p className="text-xs font-medium text-kas-300">Reverted automatically</p>
                   <ul className="mt-1.5 space-y-1 text-xs text-zinc-300">
                     {rollbackSummary.reverted.map((item, idx) => (
-                      <li key={`rev-${idx}`} className="rounded border border-zinc-800 bg-zinc-950/60 px-3 py-1.5">
+                      <li key={`rev-${idx}`} className="break-all rounded border border-zinc-800 bg-zinc-950/60 px-3 py-1.5">
                         <span className="font-medium text-zinc-100">{item.target}</span>
                         {item.detail ? <span className="ml-2 text-zinc-400">{item.detail}</span> : null}
                       </li>
@@ -579,7 +692,7 @@ export function GuidedStoreSetupWizard({ sessionId }: { sessionId: string }) {
                   <p className="text-xs font-medium text-red-300">Could not revert automatically</p>
                   <ul className="mt-1.5 space-y-1 text-xs text-red-200">
                     {rollbackSummary.failed.map((item, idx) => (
-                      <li key={`fail-${idx}`} className="rounded border border-red-900/60 bg-red-950/40 px-3 py-1.5">
+                      <li key={`fail-${idx}`} className="break-all rounded border border-red-900/60 bg-red-950/40 px-3 py-1.5">
                         <span className="font-medium">{item.target}</span>
                         {item.detail ? <span className="ml-2 text-red-300/90">{item.detail}</span> : null}
                       </li>
@@ -598,8 +711,8 @@ export function GuidedStoreSetupWizard({ sessionId }: { sessionId: string }) {
                         className="flex flex-col gap-2 rounded-lg border border-amber-800/60 bg-zinc-950/70 p-3 sm:flex-row sm:items-center sm:justify-between"
                       >
                         <div className="min-w-0">
-                          <p className="font-medium text-amber-100">{step.target}</p>
-                          <p className="mt-0.5 text-zinc-300">{step.instruction}</p>
+                          <p className="break-all font-medium text-amber-100">{step.target}</p>
+                          <p className="mt-0.5 break-all text-zinc-300">{step.instruction}</p>
                         </div>
                         <CopyButton value={`${step.target}: ${step.instruction}`} label="Copy step" />
                       </li>
@@ -644,10 +757,8 @@ export function GuidedStoreSetupWizard({ sessionId }: { sessionId: string }) {
           {/* 5 Step Stepper */}
           <ol className="grid grid-cols-1 gap-2 sm:grid-cols-5" aria-label="Setup progress">
             {GUIDED_ONBOARDING_STEPS.map((stepItem) => {
-              const completed =
-                stepItem.number < currentStep ||
-                (stepItem.number === 5 && session.state === "promoted_mainnet");
-              const active = stepItem.number === currentStep && session.state !== "promoted_mainnet";
+              const stepDone = stepItem.number < currentStep || (stepItem.number === 5 && completed);
+              const active = stepItem.number === currentStep && !completed;
               return (
                 <li
                   key={stepItem.number}
@@ -655,13 +766,13 @@ export function GuidedStoreSetupWizard({ sessionId }: { sessionId: string }) {
                   className={`rounded-lg border px-3 py-2.5 text-xs transition ${
                     active
                       ? "border-kas-500 bg-kas-500/10 text-kas-200"
-                      : completed
+                      : stepDone
                         ? "border-kas-800/70 bg-kas-950/30 text-zinc-200"
                         : "border-zinc-800 bg-zinc-950/50 text-zinc-500"
                   }`}
                 >
                   <div className="flex items-center gap-1.5 font-mono text-[11px]">
-                    {completed ? (
+                    {stepDone ? (
                       <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-kas-400" aria-hidden />
                     ) : (
                       <span>{stepItem.number}.</span>
@@ -684,56 +795,22 @@ export function GuidedStoreSetupWizard({ sessionId }: { sessionId: string }) {
               ) : null}
             </div>
             <p className="text-xs text-zinc-400">
-              Enter your storefront URL so KasGate can inspect your public storefront metadata and detect whether you run WooCommerce or Shopify.
+              Inspect your storefront metadata and confirm your platform configuration before verifying ownership.
             </p>
-            <div className="grid gap-3 sm:grid-cols-3">
-              <div className="sm:col-span-2">
-                <label htmlFor="guided-store-url" className="label">
-                  Store URL
-                </label>
-                <input
-                  id="guided-store-url"
-                  type="url"
-                  placeholder="https://yourstore.com"
-                  value={storeUrl}
-                  onChange={(e) => setStoreUrl(e.target.value)}
-                  disabled={!canMutate || busyAction !== null}
-                  className="input w-full"
-                />
-              </div>
-              <div>
-                <label htmlFor="guided-platform-select" className="label">
-                  Platform
-                </label>
-                <select
-                  id="guided-platform-select"
-                  value={platformChoice}
-                  onChange={(e) => setPlatformChoice(e.target.value as "auto" | "woocommerce" | "shopify")}
-                  disabled={!canMutate || busyAction !== null}
-                  className="input w-full"
-                >
-                  <option value="auto">Auto detect</option>
-                  <option value="woocommerce">WooCommerce</option>
-                  <option value="shopify">Shopify</option>
-                </select>
-              </div>
-            </div>
             {session.store_url ? (
-              <div className="rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2 text-xs text-zinc-300">
-                Detected store: <span className="font-mono text-zinc-100">{session.store_url}</span>{" "}
+              <div className="min-w-0 rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2 text-xs text-zinc-300">
+                Storefront:{" "}
+                <span data-testid="session-store-url" className="break-all font-mono text-zinc-100">
+                  {session.store_url}
+                </span>{" "}
                 ({formatPlatformLabel(session.platform)})
               </div>
             ) : null}
             <button
               type="button"
               data-testid="step-recon-button"
-              onClick={() =>
-                void runAction("recon", {
-                  store_url: storeUrl.trim(),
-                  ...(platformChoice !== "auto" ? { platform: platformChoice } : {}),
-                })
-              }
-              disabled={!canMutate || busyAction !== null || !storeUrl.trim()}
+              onClick={() => void runAction("recon", {})}
+              disabled={!canMutate || busyAction !== null}
               className="btn-primary min-h-[44px] px-4 text-xs sm:text-sm"
             >
               {busyAction === "recon" ? (
@@ -771,7 +848,7 @@ export function GuidedStoreSetupWizard({ sessionId }: { sessionId: string }) {
             </div>
 
             {activePlatform === "woocommerce" || session.state === "awaiting_plugin_install" ? (
-              <div className="space-y-3 rounded-lg border border-zinc-800 bg-zinc-950/60 p-4">
+              <div className="space-y-4 rounded-lg border border-zinc-800 bg-zinc-950/60 p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="text-sm font-medium text-zinc-100">WooCommerce Plugin Pairing</p>
                   {session.state === "awaiting_plugin_install" ? (
@@ -781,7 +858,7 @@ export function GuidedStoreSetupWizard({ sessionId }: { sessionId: string }) {
                   ) : null}
                 </div>
                 <p className="text-xs text-zinc-400">
-                  Install the KasGate Pay WordPress plugin on your WooCommerce store, then paste the 15 minute Plugin Pairing Code in your plugin settings.
+                  Install the KasGate Pay WordPress plugin, open WP Admin, go to WooCommerce, Settings, Payments, KasGate Pay, and generate a 15 minute Plugin Pairing Code.
                 </p>
                 <div className="flex flex-wrap items-center gap-3">
                   <a
@@ -797,8 +874,8 @@ export function GuidedStoreSetupWizard({ sessionId }: { sessionId: string }) {
                   <div className="rounded-lg border border-kas-800/60 bg-zinc-900/70 p-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
-                        <p className="text-[11px] uppercase tracking-wider text-zinc-400">15 minute Plugin Pairing Code</p>
-                        <p className="mt-1 font-mono text-base font-semibold tracking-wider text-kas-300">
+                        <p className="text-[11px] uppercase tracking-wider text-zinc-400">Active 15 minute Pairing Code</p>
+                        <p className="mt-1 break-all font-mono text-base font-semibold tracking-wider text-kas-300">
                           {session.pairing_code}
                         </p>
                         {pairingCountdown ? (
@@ -809,75 +886,146 @@ export function GuidedStoreSetupWizard({ sessionId }: { sessionId: string }) {
                     </div>
                   </div>
                 ) : null}
+                <div>
+                  <label htmlFor="woo-pairing-code-input" className="label">
+                    Plugin Pairing Code
+                  </label>
+                  <input
+                    id="woo-pairing-code-input"
+                    data-testid="woo-pairing-code-input"
+                    type="text"
+                    placeholder="Paste 15 minute code from WooCommerce settings"
+                    value={pairingCodeInput}
+                    onChange={(e) => setPairingCodeInput(e.target.value)}
+                    disabled={!canMutate || busyAction !== null}
+                    className="input w-full font-mono text-xs"
+                  />
+                </div>
+                <button
+                  type="button"
+                  data-testid="step-verify-ownership-button"
+                  onClick={() => void runAction("verify-ownership", { pairing_code: pairingCodeInput.trim() })}
+                  disabled={!canMutate || busyAction !== null || !pairingCodeInput.trim()}
+                  className="btn-primary min-h-[44px] px-4 text-xs sm:text-sm"
+                >
+                  {busyAction === "verify-ownership" ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
+                      Verifying pairing code
+                    </>
+                  ) : (
+                    <>
+                      Verify WooCommerce Pairing
+                      <ArrowRight className="h-4 w-4" aria-hidden />
+                    </>
+                  )}
+                </button>
               </div>
             ) : null}
 
             {activePlatform === "shopify" ? (
-              <div className="space-y-3 rounded-lg border border-zinc-800 bg-zinc-950/60 p-4">
-                <p className="text-sm font-medium text-zinc-100">Shopify Connection Mode</p>
-                <div className="grid gap-2 sm:grid-cols-2" role="radiogroup" aria-label="Shopify setup mode">
-                  <button
-                    type="button"
-                    role="radio"
-                    aria-checked={shopifyMode === "mode_b"}
-                    onClick={() => setShopifyMode("mode_b")}
-                    disabled={!canMutate || busyAction !== null}
-                    className={`rounded-lg border p-3 text-left text-xs transition ${
-                      shopifyMode === "mode_b"
-                        ? "border-kas-500 bg-kas-500/10 text-zinc-100"
-                        : "border-zinc-800 bg-zinc-900/60 text-zinc-300 hover:border-zinc-700"
-                    }`}
-                  >
-                    <p className="font-medium">Mode B: Pay Link (Default)</p>
-                    <p className="mt-1 text-zinc-400">
-                      Fastest setup using embeddable Pay buttons and hosted Checkout Links with no Partner approval.
-                    </p>
-                  </button>
-                  <button
-                    type="button"
-                    role="radio"
-                    aria-checked={shopifyMode === "mode_a"}
-                    onClick={() => setShopifyMode("mode_a")}
-                    disabled={!canMutate || busyAction !== null}
-                    className={`rounded-lg border p-3 text-left text-xs transition ${
-                      shopifyMode === "mode_a"
-                        ? "border-kas-500 bg-kas-500/10 text-zinc-100"
-                        : "border-zinc-800 bg-zinc-900/60 text-zinc-300 hover:border-zinc-700"
-                    }`}
-                  >
-                    <p className="font-medium">Mode A: Partner Dev Bridge (Opt in)</p>
-                    <p className="mt-1 text-zinc-400">
-                      Connect a custom Shopify Payments Partner bridge for native checkout integration.
-                    </p>
-                  </button>
+              <div className="space-y-4 rounded-lg border border-zinc-800 bg-zinc-950/60 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-sm font-medium text-zinc-100">
+                    {activeShopifyMode === "partner_bridge"
+                      ? "Shopify Partner Dev Bridge Verification"
+                      : "Shopify Pay Link Verification"}
+                  </p>
+                  <span className="badge border-zinc-700 bg-zinc-900 text-xs text-zinc-300">
+                    {activeShopifyMode === "partner_bridge" ? "Partner Bridge" : "Pay Link"}
+                  </span>
                 </div>
+
+                {activeShopifyMode === "partner_bridge" ? (
+                  <>
+                    <p className="text-xs text-zinc-400">
+                      Paste the OAuth authorization code and state returned by your Shopify Partner Dev Bridge callback.
+                    </p>
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div>
+                        <label htmlFor="shopify-oauth-code" className="label">
+                          OAuth code
+                        </label>
+                        <input
+                          id="shopify-oauth-code"
+                          data-testid="shopify-oauth-code-input"
+                          type="text"
+                          placeholder="Authorization code"
+                          value={oauthCodeInput}
+                          onChange={(e) => setOauthCodeInput(e.target.value)}
+                          disabled={!canMutate || busyAction !== null}
+                          className="input w-full font-mono text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="shopify-oauth-state" className="label">
+                          OAuth state
+                        </label>
+                        <input
+                          id="shopify-oauth-state"
+                          data-testid="shopify-oauth-state-input"
+                          type="text"
+                          placeholder="Callback state token"
+                          value={oauthStateInput}
+                          onChange={(e) => setOauthStateInput(e.target.value)}
+                          disabled={!canMutate || busyAction !== null}
+                          className="input w-full font-mono text-xs"
+                        />
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="step-verify-ownership-button"
+                      onClick={() =>
+                        void runAction("verify-ownership", {
+                          oauth_code: oauthCodeInput.trim(),
+                          state: oauthStateInput.trim(),
+                        })
+                      }
+                      disabled={!canMutate || busyAction !== null || !oauthCodeInput.trim() || !oauthStateInput.trim()}
+                      className="btn-primary min-h-[44px] px-4 text-xs sm:text-sm"
+                    >
+                      {busyAction === "verify-ownership" ? (
+                        <>
+                          <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
+                          Verifying Partner Bridge
+                        </>
+                      ) : (
+                        <>
+                          Verify Partner Bridge OAuth
+                          <ArrowRight className="h-4 w-4" aria-hidden />
+                        </>
+                      )}
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <p className="text-xs text-zinc-400">
+                      Confirm ownership of your Shopify storefront with a quick storefront meta tag check.
+                    </p>
+                    <button
+                      type="button"
+                      data-testid="step-verify-ownership-button"
+                      onClick={() => void runAction("verify-ownership", {})}
+                      disabled={!canMutate || busyAction !== null}
+                      className="btn-primary min-h-[44px] px-4 text-xs sm:text-sm"
+                    >
+                      {busyAction === "verify-ownership" ? (
+                        <>
+                          <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
+                          Checking storefront meta tag
+                        </>
+                      ) : (
+                        <>
+                          Check Storefront Meta Tag
+                          <ArrowRight className="h-4 w-4" aria-hidden />
+                        </>
+                      )}
+                    </button>
+                  </>
+                )}
               </div>
             ) : null}
-
-            <button
-              type="button"
-              data-testid="step-verify-ownership-button"
-              onClick={() =>
-                void runAction("verify-ownership", {
-                  ...(activePlatform ? { platform: activePlatform } : {}),
-                  ...(activePlatform === "shopify" ? { shopify_mode: shopifyMode } : {}),
-                })
-              }
-              disabled={!canMutate || busyAction !== null}
-              className="btn-primary min-h-[44px] px-4 text-xs sm:text-sm"
-            >
-              {busyAction === "verify-ownership" ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
-                  Verifying ownership
-                </>
-              ) : (
-                <>
-                  Verify Ownership
-                  <ArrowRight className="h-4 w-4" aria-hidden />
-                </>
-              )}
-            </button>
           </section>
 
           {/* Step 3: Stage Testnet Config */}
@@ -894,7 +1042,7 @@ export function GuidedStoreSetupWizard({ sessionId }: { sessionId: string }) {
               All configuration writes stay scoped to Testnet 10 until a Testnet payment passes. Every write displays a before and after diff for your explicit approval.
             </p>
             <div className="flex flex-wrap gap-3">
-              {pendingApproval ? (
+              {pendingApproval && pendingApproval.target_action === "apply" ? (
                 <button
                   type="button"
                   data-testid="open-approval-modal-button"
@@ -908,7 +1056,7 @@ export function GuidedStoreSetupWizard({ sessionId }: { sessionId: string }) {
                 <button
                   type="button"
                   data-testid="step-stage-testnet-button"
-                  onClick={() => void runAction("apply", { stage_only: true })}
+                  onClick={() => void runAction("apply", {})}
                   disabled={!canMutate || busyAction !== null || !session.ownership_verified}
                   className="btn-primary min-h-[44px] px-4 text-xs sm:text-sm"
                 >
@@ -943,14 +1091,15 @@ export function GuidedStoreSetupWizard({ sessionId }: { sessionId: string }) {
             </p>
             <div>
               <label htmlFor="guided-testnet-tx" className="label">
-                Testnet transaction ID (optional if auto detected)
+                Testnet transaction ID
               </label>
               <input
                 id="guided-testnet-tx"
+                data-testid="step-testnet-tx-input"
                 type="text"
-                placeholder="Paste Testnet 10 tx id if prompted"
-                value={testnetTxInput}
-                onChange={(e) => setTestnetTxInput(e.target.value)}
+                placeholder="Paste Testnet 10 transaction ID"
+                value={txIdInput}
+                onChange={(e) => setTxIdInput(e.target.value)}
                 disabled={!canMutate || busyAction !== null}
                 className="input w-full font-mono text-xs"
               />
@@ -959,7 +1108,7 @@ export function GuidedStoreSetupWizard({ sessionId }: { sessionId: string }) {
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-kas-800/60 bg-kas-950/30 p-3 text-xs">
                 <div className="min-w-0">
                   <p className="text-kas-300">Verified Testnet transaction</p>
-                  <p className="mt-0.5 truncate font-mono text-zinc-200">{session.testnet_tx_id}</p>
+                  <p className="mt-0.5 break-all font-mono text-zinc-200">{session.testnet_tx_id}</p>
                 </div>
                 <CopyButton value={session.testnet_tx_id} label="Copy TX" />
               </div>
@@ -970,7 +1119,7 @@ export function GuidedStoreSetupWizard({ sessionId }: { sessionId: string }) {
               onClick={() =>
                 void runAction(
                   "verify-testnet",
-                  testnetTxInput.trim() ? { testnet_tx_id: testnetTxInput.trim() } : {},
+                  txIdInput.trim() ? { tx_id: txIdInput.trim() } : {},
                 )
               }
               disabled={!canMutate || busyAction !== null}
@@ -996,14 +1145,14 @@ export function GuidedStoreSetupWizard({ sessionId }: { sessionId: string }) {
               <h2 id="step-5-heading" className="text-base font-semibold text-zinc-100">
                 5. Go Live (Mainnet)
               </h2>
-              {session.state === "promoted_mainnet" ? (
+              {completed ? (
                 <span className="badge border-kas-700/60 bg-kas-900/40 text-xs text-kas-300">Live on Mainnet</span>
               ) : null}
             </div>
             <p className="text-xs text-zinc-400">
               Mainnet promotion stays locked until Step 4 confirms a verified Testnet payment.
             </p>
-            {session.state === "promoted_mainnet" ? (
+            {completed ? (
               <div className="rounded-lg border border-kas-700/60 bg-kas-950/35 p-4 text-sm text-kas-200">
                 <p className="font-medium">Your store is live on Mainnet.</p>
                 <div className="mt-3 flex flex-wrap gap-3">
@@ -1017,7 +1166,7 @@ export function GuidedStoreSetupWizard({ sessionId }: { sessionId: string }) {
               <button
                 type="button"
                 data-testid="step-promote-mainnet-button"
-                onClick={() => void runAction("promote")}
+                onClick={() => void runAction("promote", {})}
                 disabled={!canPromote || busyAction !== null}
                 className="btn-primary min-h-[44px] px-4 text-xs sm:text-sm disabled:opacity-50"
               >
@@ -1056,7 +1205,7 @@ export function GuidedStoreSetupWizard({ sessionId }: { sessionId: string }) {
               <Terminal className="h-4 w-4 text-kas-400" aria-hidden />
               Action Log ({actionLogEntries.length})
               <span className="rounded-full border border-zinc-700 bg-zinc-900 px-2 py-0.5 text-[11px] text-zinc-300">
-                {streamMode === "live" ? "Live" : "Polling"}
+                {streamBadgeLabel}
               </span>
             </span>
             {mobileLogOpen ? (
@@ -1080,7 +1229,7 @@ export function GuidedStoreSetupWizard({ sessionId }: { sessionId: string }) {
         >
           <div className="card max-h-[90vh] w-full max-w-3xl overflow-y-auto border-kas-500/50 p-5 sm:p-6">
             <div className="flex items-start justify-between gap-3">
-              <div>
+              <div className="min-w-0">
                 <span className="badge border-kas-700/60 bg-kas-900/50 text-xs text-kas-300">
                   Explicit confirmation required
                 </span>
@@ -1102,6 +1251,19 @@ export function GuidedStoreSetupWizard({ sessionId }: { sessionId: string }) {
               </button>
             </div>
 
+            {pendingApproval.action_preview ? (
+              <div className="mt-4 rounded-lg border border-kas-800/60 bg-kas-950/25 p-3 text-xs text-zinc-200">
+                <p className="font-medium text-kas-300">Action preview</p>
+                {typeof pendingApproval.action_preview === "string" ? (
+                  <p className="mt-1 break-all text-zinc-300">{pendingApproval.action_preview}</p>
+                ) : (
+                  <pre className="mt-1 max-h-32 overflow-auto font-mono text-xs text-zinc-300">
+                    <code>{formatDiffValue(pendingApproval.action_preview)}</code>
+                  </pre>
+                )}
+              </div>
+            ) : null}
+
             <div className="mt-4 grid gap-4 md:grid-cols-2">
               <div className="min-w-0">
                 <p className="mb-1.5 text-xs font-medium text-zinc-400">Before</p>
@@ -1118,8 +1280,8 @@ export function GuidedStoreSetupWizard({ sessionId }: { sessionId: string }) {
             </div>
 
             <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-zinc-800 pt-4">
-              <p className="font-mono text-[11px] text-zinc-500">
-                Payload hash: {pendingApproval.payload_hash.slice(0, 16)}
+              <p className="break-all font-mono text-[11px] text-zinc-500">
+                Payload SHA256: {pendingApproval.payload_sha256.slice(0, 16)}
               </p>
               <div className="flex flex-wrap gap-2">
                 <button
@@ -1136,11 +1298,13 @@ export function GuidedStoreSetupWizard({ sessionId }: { sessionId: string }) {
                   disabled={!canMutate || busyAction !== null}
                   className="btn-primary min-h-[44px] px-4 text-xs sm:text-sm"
                 >
-                  {busyAction === "apply" ? (
+                  {busyAction === pendingApproval.target_action ? (
                     <>
                       <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
                       Applying change
                     </>
+                  ) : pendingApproval.target_action === "promote" ? (
+                    "Approve & Go Live"
                   ) : (
                     "Approve & Apply"
                   )}

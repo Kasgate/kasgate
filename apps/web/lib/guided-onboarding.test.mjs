@@ -6,17 +6,20 @@ import {
   GUIDED_ONBOARDING_ACTIONS,
   GUIDED_SETUP_SUPPORT_EMAIL,
   WOOCOMMERCE_PAIRING_PLUGIN_URL,
-  buildApprovalPayload,
+  appendActionLogEntry,
+  buildApprovalSubmission,
   canMutateWizard,
   canPromoteToMainnet,
   extractRollbackSummary,
   formatDiffValue,
   formatPairingCountdown,
   isHaltedForHumanHandoff,
+  isSessionCompleted,
   isValidOnboardingAction,
   isValidOnboardingSessionId,
   mergeSessionUpdate,
   normalizeOnboardingConfig,
+  parsePendingApproval,
   resolveCurrentStep,
 } from "./guided-onboarding.ts";
 
@@ -54,7 +57,7 @@ test("normalizeOnboardingConfig fails closed unless enabled === true", () => {
   });
 });
 
-test("resolveCurrentStep handles numeric steps, string keys, and state fallbacks", () => {
+test("resolveCurrentStep handles numeric steps, string keys, and completed terminal state", () => {
   assert.equal(resolveCurrentStep({ current_step: 1, state: "created" }), 1);
   assert.equal(resolveCurrentStep({ current_step: 4, state: "staged_testnet" }), 4);
   assert.equal(resolveCurrentStep({ current_step: "2", state: "created" }), 2);
@@ -65,6 +68,9 @@ test("resolveCurrentStep handles numeric steps, string keys, and state fallbacks
   assert.equal(resolveCurrentStep({ current_step: "unknown", state: "awaiting_plugin_install" }), 2);
   assert.equal(resolveCurrentStep({ current_step: "unknown", state: "ownership_verified" }), 3);
   assert.equal(resolveCurrentStep({ current_step: "unknown", state: "testnet_verified" }), 5);
+  assert.equal(resolveCurrentStep({ current_step: "unknown", state: "completed" }), 5);
+  assert.equal(isSessionCompleted({ state: "completed" }), true);
+  assert.equal(isSessionCompleted({ state: "testnet_verified" }), false);
 });
 
 test("halted_human_handoff locks mutating actions and Mainnet promotion requires testnet_tx_id", () => {
@@ -82,30 +88,46 @@ test("halted_human_handoff locks mutating actions and Mainnet promotion requires
   assert.equal(canPromoteToMainnet(halted), false);
 });
 
-test("buildApprovalPayload requires non-empty step_key and approval_token", () => {
-  assert.equal(buildApprovalPayload(null), null);
-  assert.equal(
-    buildApprovalPayload({
-      step_key: "",
-      approval_token: "tok_123",
-      payload_hash: "abc",
-      expires_at: "2026-12-27T12:00:00Z",
-      diff_before: {},
-      diff_after: {},
-    }),
-    null,
-  );
-  assert.deepEqual(
-    buildApprovalPayload({
-      step_key: "stage_testnet",
-      approval_token: "tok_123",
-      payload_hash: "abc",
-      expires_at: "2026-12-27T12:00:00Z",
-      diff_before: { mode: "off" },
-      diff_after: { mode: "testnet" },
-    }),
-    { step_key: "stage_testnet", approval_token: "tok_123" },
-  );
+test("parsePendingApproval and buildApprovalSubmission preserve target_action, request_body, and payload_sha256", () => {
+  assert.equal(parsePendingApproval(null), null);
+  assert.equal(parsePendingApproval({ step_key: "stage_testnet", approval_token: "", target_action: "apply" }), null);
+
+  const applyApproval = parsePendingApproval({
+    approval_required: true,
+    approval_token: "tok_apply_123",
+    step_key: "stage_testnet",
+    target_action: "apply",
+    payload_sha256: "e3b0c44298fc1c149afbf4c8996fb924",
+    expires_at: "2026-12-27T12:15:00Z",
+    diff_before: { enabled: false },
+    diff_after: { enabled: true, network: "testnet-10" },
+    action_preview: "Enable KasGate Pay on Testnet 10",
+    request_body: { config_version: 1 },
+  });
+  assert.ok(applyApproval);
+  assert.equal(applyApproval.target_action, "apply");
+  assert.equal(applyApproval.payload_sha256, "e3b0c44298fc1c149afbf4c8996fb924");
+  assert.deepEqual(buildApprovalSubmission(applyApproval), {
+    targetAction: "apply",
+    body: { config_version: 1, approval_token: "tok_apply_123" },
+  });
+
+  const promoteApproval = parsePendingApproval({
+    approval_required: true,
+    approval_token: "tok_promote_456",
+    step_key: "promote_mainnet",
+    target_action: "promote",
+    payload_sha256: "9f86d081884c7d659a2feaa0c55ad015",
+    expires_at: "2026-12-27T12:15:00Z",
+    diff_before: { network: "testnet-10" },
+    diff_after: { network: "mainnet" },
+    request_body: { confirm_mainnet: true },
+  });
+  assert.ok(promoteApproval);
+  assert.deepEqual(buildApprovalSubmission(promoteApproval), {
+    targetAction: "promote",
+    body: { confirm_mainnet: true, approval_token: "tok_promote_456" },
+  });
 });
 
 test("extractRollbackSummary handles partial_rollback from both nested and top-level fields", () => {
@@ -128,11 +150,27 @@ test("extractRollbackSummary handles partial_rollback from both nested and top-l
   assert.equal(summary.manualCleanupSteps[0].target, "WordPress plugin");
 });
 
-test("formatDiffValue and formatPairingCountdown format cleanly", () => {
+test("formatDiffValue, formatPairingCountdown, and appendActionLogEntry work cleanly", () => {
   assert.equal(formatDiffValue(null), "None");
   assert.match(formatDiffValue({ enabled: true }), /"enabled": true/);
   assert.equal(formatPairingCountdown("2026-12-27T12:15:00Z", Date.parse("2026-12-27T12:00:00Z")), "15m 00s remaining");
   assert.equal(formatPairingCountdown("2026-12-27T11:59:00Z", Date.parse("2026-12-27T12:00:00Z")), "Expired");
+
+  const entry1 = {
+    seq: 1,
+    ts: "2026-12-27T12:00:00Z",
+    actor: "merchant",
+    action_type: "session_created",
+    target: "session",
+    status: "ok",
+    error_code: null,
+    summary: "Created session",
+  };
+  const entry2 = { ...entry1, seq: 2, action_type: "recon_complete", summary: "Recon complete" };
+  const after1 = appendActionLogEntry([entry1], entry1);
+  assert.equal(after1.length, 1);
+  const after2 = appendActionLogEntry(after1, entry2);
+  assert.equal(after2.length, 2);
 });
 
 test("mergeSessionUpdate preserves action_log when incoming update omits it", () => {
@@ -157,7 +195,7 @@ test("mergeSessionUpdate preserves action_log when incoming update omits it", ()
   assert.equal(next?.action_log.length, 1);
 });
 
-test("BFF routes enforce force-dynamic, CSRF, session auth, fail-closed config, and SSE headers", () => {
+test("BFF routes enforce force-dynamic, CSRF, session auth, fail-closed gating, 428 passthrough, and SSE headers", () => {
   const routeFiles = [
     "app/api/onboarding/config/route.ts",
     "app/api/onboarding/sessions/route.ts",
@@ -173,7 +211,7 @@ test("BFF routes enforce force-dynamic, CSRF, session auth, fail-closed config, 
   ];
   for (const rel of routeFiles) {
     const src = readFileSync(join(root, rel), "utf8");
-    assert.match(src, /export const dynamic = "force-dynamic"/, `${rel} must set force-dynamic`);
+    assert.match(src, /export const dynamic = "force-dynamic"/, rel + " must set force-dynamic");
   }
 
   const proxySrc = readFileSync(join(root, "lib/server/guided-onboarding-proxy.ts"), "utf8");
@@ -185,6 +223,50 @@ test("BFF routes enforce force-dynamic, CSRF, session auth, fail-closed config, 
   assert.match(proxySrc, /X-Accel-Buffering/);
   assert.match(proxySrc, /request\.signal\.addEventListener\("abort"/);
   assert.match(proxySrc, /enabled:\s*false/);
+  assert.equal((proxySrc.match(/isGuidedOnboardingEnabled\(\)/g) ?? []).length >= 4, true, "All 4 BFF proxies must gate on isGuidedOnboardingEnabled()");
+  assert.match(proxySrc, /onboarding_disabled/);
+  assert.match(proxySrc, /upstream\.status === 428/);
+  assert.match(proxySrc, /status:\s*428/);
+
+  const sessionPageSrc = readFileSync(join(root, "app/onboarding/assistant/[session_id]/page.tsx"), "utf8");
+  assert.match(sessionPageSrc, /isGuidedOnboardingEnabled/);
+  assert.match(sessionPageSrc, /guided-store-setup-disabled/);
+});
+
+test("wire contract invariants: pay_link/partner_bridge, pairing_code, tx_id, completed, named SSE listeners, and break-all", () => {
+  const libSrc = readFileSync(join(root, "lib/guided-onboarding.ts"), "utf8");
+  const startSrc = readFileSync(join(root, "components/guided-store-setup-start.tsx"), "utf8");
+  const wizardSrc = readFileSync(join(root, "components/guided-store-setup-wizard.tsx"), "utf8");
+  const ctaSrc = readFileSync(join(root, "components/guided-store-setup-cta.tsx"), "utf8");
+
+  for (const src of [libSrc, startSrc, wizardSrc, ctaSrc]) {
+    assert.equal(/\b(mode_a|mode_b|promoted_mainnet)\b/.test(src), false, "Legacy mode_a/mode_b/promoted_mainnet must not remain");
+  }
+
+  assert.match(ctaSrc, /\/onboarding\/assistant/);
+  assert.match(startSrc, /shopify_mode/);
+  assert.match(startSrc, /pay_link/);
+  assert.match(startSrc, /partner_bridge/);
+  assert.match(startSrc, /store_url:\s*trimmedUrl/);
+  assert.match(wizardSrc, /runAction\("recon",\s*\{\}\)/);
+
+  assert.match(wizardSrc, /response\.status === 428/);
+  assert.match(wizardSrc, /buildApprovalSubmission/);
+  assert.match(wizardSrc, /submission\.targetAction/);
+
+  assert.match(wizardSrc, /pairing_code:\s*pairingCodeInput\.trim\(\)/);
+  assert.match(wizardSrc, /oauth_code:\s*oauthCodeInput\.trim\(\)/);
+  assert.match(wizardSrc, /runAction\("verify-ownership",\s*\{\}\)/);
+
+  assert.match(wizardSrc, /tx_id:\s*txIdInput\.trim\(\)/);
+  assert.match(wizardSrc, /isSessionCompleted/);
+
+  assert.match(wizardSrc, /es\.addEventListener\("session"/);
+  assert.match(wizardSrc, /es\.addEventListener\("action"/);
+  assert.match(wizardSrc, /es\.addEventListener\("end"/);
+  assert.match(wizardSrc, /es\.addEventListener\("error"/);
+
+  assert.match(wizardSrc, /data-testid="session-store-url" className="break-all/);
 });
 
 test("new Guided Store Setup UI files obey strict dash-free, no-Beta, and no-forbidden-copy rules", () => {
@@ -196,26 +278,24 @@ test("new Guided Store Setup UI files obey strict dash-free, no-Beta, and no-for
     "app/onboarding/assistant/[session_id]/page.tsx",
   ];
 
-  // Forbidden strings in public UI files (code, comments, and copy)
   const forbidden = /\b(beta|v2|gatekeeper|chief of staff|changenow|changelly)\b|SUE-\d+|KA-\d+|—|–|\/workspace\//i;
 
   for (const rel of publicUiFiles) {
     const src = readFileSync(join(root, rel), "utf8");
-    assert.equal(forbidden.test(src), false, `Forbidden term or em/en dash found in ${rel}`);
+    assert.equal(forbidden.test(src), false, "Forbidden term or em/en dash found in " + rel);
 
-    // Extract JSX text nodes between > and < and ensure no prose hyphens like "one-tap" or "non-custodial"
     const noCode = src.replace(/<code[\s\S]*?<\/code>/g, "<code></code>");
     const jsxTextMatches = [...noCode.matchAll(/<[A-Za-z][^>]*>([^<>{}]+)<\/[A-Za-z]/g)].map((m) => m[1].trim()).filter(Boolean);
     for (const text of jsxTextMatches) {
       assert.equal(
         /[A-Za-z0-9]-[A-Za-z]/.test(text),
         false,
-        `Prose hyphen found in ${rel}: "${text}"`,
+        "Prose hyphen found in " + rel + ": " + text,
       );
       assert.equal(
         /\b(ai|assistant|bot|agent)\b/i.test(text),
         false,
-        `Internal or disallowed term found in visible copy in ${rel}: "${text}"`,
+        "Internal or disallowed term found in visible copy in " + rel + ": " + text,
       );
     }
   }

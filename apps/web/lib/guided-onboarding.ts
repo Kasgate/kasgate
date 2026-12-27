@@ -12,7 +12,8 @@ export const GUIDED_ONBOARDING_ACTIONS = [
 ] as const;
 
 export type GuidedOnboardingAction = (typeof GUIDED_ONBOARDING_ACTIONS)[number];
-
+export type GuidedOnboardingPlatform = "woocommerce" | "shopify";
+export type GuidedOnboardingShopifyMode = "pay_link" | "partner_bridge";
 export type GuidedOnboardingStepNumber = 1 | 2 | 3 | 4 | 5;
 
 export interface GuidedOnboardingConfig {
@@ -32,12 +33,16 @@ export interface GuidedOnboardingActionLogEntry {
 }
 
 export interface GuidedOnboardingPendingApproval {
-  step_key: string;
+  approval_required?: boolean;
   approval_token: string;
-  payload_hash: string;
+  step_key: string;
+  target_action: "apply" | "promote";
+  payload_sha256: string;
   expires_at: string;
   diff_before: unknown;
   diff_after: unknown;
+  action_preview?: string | Record<string, unknown> | null;
+  request_body: Record<string, unknown>;
 }
 
 export interface GuidedOnboardingManualCleanupStep {
@@ -63,8 +68,8 @@ export interface GuidedOnboardingRollbackResult {
 
 export interface GuidedOnboardingSession {
   id: string;
-  platform: "shopify" | "woocommerce" | string | null;
-  shopify_mode: "mode_b" | "mode_a" | string | null;
+  platform: GuidedOnboardingPlatform | string | null;
+  shopify_mode: GuidedOnboardingShopifyMode | string | null;
   environment: string;
   store_url: string | null;
   state: string;
@@ -132,6 +137,10 @@ export function isHaltedForHumanHandoff(session: Pick<GuidedOnboardingSession, "
   return session?.state === "halted_human_handoff";
 }
 
+export function isSessionCompleted(session: Pick<GuidedOnboardingSession, "state"> | null | undefined): boolean {
+  return session?.state === "completed";
+}
+
 export function canMutateWizard(session: Pick<GuidedOnboardingSession, "state"> | null | undefined): boolean {
   return Boolean(session) && !isHaltedForHumanHandoff(session);
 }
@@ -159,7 +168,7 @@ export function resolveCurrentStep(
     if (trimmed === "verify_ownership" || trimmed === "verify-ownership" || trimmed === "ownership" || trimmed === "step_2") return 2;
     if (trimmed === "stage_testnet" || trimmed === "stage-testnet" || trimmed === "apply" || trimmed === "testnet_config" || trimmed === "step_3") return 3;
     if (trimmed === "verify_testnet" || trimmed === "verify-testnet" || trimmed === "payment_check" || trimmed === "step_4") return 4;
-    if (trimmed === "promote" || trimmed === "go_live" || trimmed === "go-live" || trimmed === "mainnet" || trimmed === "step_5") return 5;
+    if (trimmed === "promote" || trimmed === "go_live" || trimmed === "go-live" || trimmed === "mainnet" || trimmed === "completed" || trimmed === "step_5") return 5;
   }
 
   switch (session.state) {
@@ -171,21 +180,67 @@ export function resolveCurrentStep(
     case "staged_testnet":
       return 4;
     case "testnet_verified":
-    case "promoted_mainnet":
+    case "completed":
       return 5;
     default:
       return 1;
   }
 }
 
-export function buildApprovalPayload(
+/** Normalizes a Gateway HTTP 428 approval response or session.pending_approval payload. */
+export function parsePendingApproval(raw: unknown): GuidedOnboardingPendingApproval | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  const approvalToken = typeof record.approval_token === "string" ? record.approval_token.trim() : "";
+  const stepKey = typeof record.step_key === "string" ? record.step_key.trim() : "";
+  const targetAction = record.target_action === "promote" ? "promote" : record.target_action === "apply" ? "apply" : null;
+  if (!approvalToken || !stepKey || !targetAction) return null;
+
+  const payloadSha256 = typeof record.payload_sha256 === "string" ? record.payload_sha256.trim() : "";
+  const expiresAt = typeof record.expires_at === "string" ? record.expires_at : "";
+  const requestBody =
+    record.request_body && typeof record.request_body === "object" && !Array.isArray(record.request_body)
+      ? (record.request_body as Record<string, unknown>)
+      : {};
+  const actionPreview =
+    typeof record.action_preview === "string" ||
+    (record.action_preview && typeof record.action_preview === "object" && !Array.isArray(record.action_preview))
+      ? (record.action_preview as string | Record<string, unknown>)
+      : null;
+
+  return {
+    approval_required: record.approval_required === true,
+    approval_token: approvalToken,
+    step_key: stepKey,
+    target_action: targetAction,
+    payload_sha256: payloadSha256,
+    expires_at: expiresAt,
+    diff_before: record.diff_before ?? null,
+    diff_after: record.diff_after ?? null,
+    action_preview: actionPreview,
+    request_body: requestBody,
+  };
+}
+
+/** Builds the target action and request body preserving request_body so server payload_sha256 matches. */
+export function buildApprovalSubmission(
   pending: GuidedOnboardingPendingApproval | null | undefined,
-): { step_key: string; approval_token: string } | null {
+): { targetAction: "apply" | "promote"; body: Record<string, unknown> } | null {
   if (!pending) return null;
-  const stepKey = typeof pending.step_key === "string" ? pending.step_key.trim() : "";
   const approvalToken = typeof pending.approval_token === "string" ? pending.approval_token.trim() : "";
-  if (!stepKey || !approvalToken) return null;
-  return { step_key: stepKey, approval_token: approvalToken };
+  const targetAction = pending.target_action === "promote" ? "promote" : pending.target_action === "apply" ? "apply" : null;
+  if (!approvalToken || !targetAction) return null;
+  const baseBody =
+    pending.request_body && typeof pending.request_body === "object" && !Array.isArray(pending.request_body)
+      ? pending.request_body
+      : {};
+  return {
+    targetAction,
+    body: {
+      ...baseBody,
+      approval_token: approvalToken,
+    },
+  };
 }
 
 function normalizeRollbackItems(
@@ -278,11 +333,24 @@ export function formatPairingCountdown(expiresAt: string | null | undefined, now
   return `${mins}m ${String(secs).padStart(2, "0")}s remaining`;
 }
 
+export function appendActionLogEntry(
+  entries: GuidedOnboardingActionLogEntry[],
+  entry: GuidedOnboardingActionLogEntry,
+): GuidedOnboardingActionLogEntry[] {
+  if (entries.some((item) => item.seq === entry.seq)) return entries;
+  return [...entries, entry].sort((a, b) => a.seq - b.seq);
+}
+
 export function mergeSessionUpdate(
   current: GuidedOnboardingSession | null,
   incoming: Partial<GuidedOnboardingSession> | null | undefined,
 ): GuidedOnboardingSession | null {
   if (!incoming || typeof incoming !== "object") return current;
+  const normalizedPending =
+    incoming.pending_approval !== undefined
+      ? parsePendingApproval(incoming.pending_approval)
+      : current?.pending_approval ?? null;
+
   if (!current) {
     if (typeof incoming.id !== "string") return null;
     return {
@@ -296,7 +364,7 @@ export function mergeSessionUpdate(
       consecutive_failures: typeof incoming.consecutive_failures === "number" ? incoming.consecutive_failures : 0,
       ownership_verified: Boolean(incoming.ownership_verified),
       testnet_tx_id: incoming.testnet_tx_id ?? null,
-      pending_approval: incoming.pending_approval ?? null,
+      pending_approval: normalizedPending,
       rollback_available: Boolean(incoming.rollback_available),
       handoff_reference_id: incoming.handoff_reference_id ?? null,
       action_log: Array.isArray(incoming.action_log) ? incoming.action_log : [],
@@ -311,6 +379,7 @@ export function mergeSessionUpdate(
   return {
     ...current,
     ...incoming,
+    pending_approval: normalizedPending,
     action_log: Array.isArray(incoming.action_log) ? incoming.action_log : current.action_log,
   };
 }
