@@ -14,6 +14,10 @@ import {
   pageMetadata,
   robotsRules,
   rootNetworkMetadata,
+  ABOUT_SEO,
+  FOUNDER_PORTRAIT_PATH,
+  aboutPageJsonLd,
+  founderPersonJsonLd,
   serializeJsonLd,
   sitemapEntries,
   softwareApplicationJsonLd,
@@ -844,4 +848,113 @@ test("/pay demo card: no Product or Offer microdata, price and name hooks kept f
   assert.ok(!sandbox.includes("schema.org Product"), "demo card copy no longer claims schema.org Product markup");
   const pay = readFileSync(join(root, "app/pay/page.tsx"), "utf8");
   assert.ok(pay.includes('<JsonLd data={softwareApplicationJsonLd("pay")} />'), "/pay SoftwareApplication JSON-LD intact");
+});
+
+// ---- /about ------------------------------------------------------------------------------------------------------
+
+const ABOUT_COPY = [
+  "The Payment Layer for Humans and AI",
+  "KasGate is non custodial payment infrastructure built on Kaspa so online stores, local merchants, APIs, and autonomous AI agents can accept instant payments without giving up custody of their funds.",
+  "Why We Built KasGate",
+  "Traditional payment rails charge steep fees, hold payouts, and expose merchants to chargebacks, while most crypto payment tools still ask store owners to trust a custodial middleman. KasGate was built to fix both. Direct KAS payments go straight from buyer to merchant wallet on Kaspa mainnet in seconds, and merchants who prefer USD stability can auto settle into USDC or USDT without KasGate ever holding their funds.",
+  "On the developer side, GateKeeper brings native HTTP 402 pay per call monetization and MCP tooling to Kaspa, letting APIs and AI agents pay for resources programmatically with zero subscriptions or accounts.",
+  "About the Founder",
+  "Kyle has spent over a decade in crypto and has been an active Kaspa miner, builder, and community member since 2023. Before building KasGate, his background spanned retail and hospitality operations, customer relations, and education, giving him firsthand experience with what everyday merchants actually need at checkout: fast settlement, simple setup, and zero friction.",
+];
+
+test("/about: AboutPage and Person JSON LD on both networks", () => {
+  for (const [isTestnet, site] of [[false, "https://kasgate.app"], [true, "https://testnet.kasgate.app"]]) {
+    const about = aboutPageJsonLd(isTestnet);
+    assert.equal(about["@context"], "https://schema.org");
+    assert.equal(about["@type"], "AboutPage");
+    assert.equal(about.url, site + "/about");
+    assert.ok(String(about.url).endsWith("/about"));
+    assert.equal(about.name, ABOUT_SEO.title);
+    assert.equal(about.description, ABOUT_SEO.description);
+    assert.deepEqual(about.about, { "@id": "https://kasgate.app/#organization" });
+    assert.deepEqual(about.mainEntity, { "@id": "https://kasgate.app/about#kyle-fry" });
+
+    const person = founderPersonJsonLd(isTestnet);
+    assert.equal(person["@context"], "https://schema.org");
+    assert.equal(person["@type"], "Person");
+    assert.equal(person["@id"], "https://kasgate.app/about#kyle-fry");
+    assert.equal(person.name, "Kyle Fry");
+    assert.equal(person.jobTitle, "Founder");
+    assert.deepEqual(person.worksFor, { "@id": "https://kasgate.app/#organization" });
+    assert.deepEqual(person.sameAs, ["https://x.com/KyleKasGate"]);
+    assert.equal(person.image, site + "/kyle-fry-founder.jpg");
+    assert.equal(FOUNDER_PORTRAIT_PATH, "/kyle-fry-founder.jpg");
+
+    for (const data of [about, person]) {
+      const out = serializeJsonLd(data);
+      assert.doesNotMatch(out, /</);
+      assert.deepEqual(JSON.parse(out), data);
+      assert.doesNotMatch(out, /"(Product|Offer)"/);
+    }
+    assert.doesNotMatch(serializeJsonLd({ x: "</script>" }), /</);
+  }
+  const page = readFileSync(join(root, "app/about/page.tsx"), "utf8");
+  assert.ok(page.includes("<JsonLd data={[aboutPageJsonLd(), founderPersonJsonLd()]} />"), "/about renders both JSON LD blocks through JsonLd");
+});
+
+test("/about: metadata uses the shared helper with canonical, Open Graph and Twitter", () => {
+  const page = readFileSync(join(root, "app/about/page.tsx"), "utf8");
+  assert.ok(page.includes("pageMetadata(") && page.includes('path: "/about"'));
+  for (const [isTestnet, site] of [[false, "https://kasgate.app"], [true, "https://testnet.kasgate.app"]]) {
+    const m = pageMetadata({ title: ABOUT_SEO.title, description: ABOUT_SEO.description, path: "/about" }, isTestnet);
+    assert.equal(m.title, "About KasGate");
+    assert.equal(m.alternates?.canonical, "/about");
+    assert.equal(m.openGraph?.url, site + "/about");
+    assert.equal(m.openGraph?.description, ABOUT_SEO.description);
+    assert.equal(m.twitter?.description, ABOUT_SEO.description);
+    for (const text of [String(m.title), m.description, m.openGraph.title, m.openGraph.description]) {
+      assert.doesNotMatch(text, /[\u2010-\u2015-]/, "about metadata dash: " + text);
+      assert.doesNotMatch(text, /\bBeta\b|\bV2\b/, text);
+    }
+  }
+});
+
+test("/about: in the mainnet sitemap and linked from the site footer", () => {
+  assert.ok(PUBLIC_ROUTES.includes("/about"), "PUBLIC_ROUTES missing /about");
+  assert.ok(sitemapEntries(false).map((e) => e.url).includes("https://kasgate.app/about"), "sitemap missing /about");
+  assert.ok(existsSync(join(root, "app/about/page.tsx")), "/about page exists");
+  const nav = readFileSync(join(root, "lib/site-nav.ts"), "utf8");
+  assert.ok(nav.includes('{ href: "/about", label: "About" }'), "footer nav missing About");
+  const chrome = readFileSync(join(root, "components/site-chrome.tsx"), "utf8");
+  assert.ok(chrome.includes("FOOTER_GROUPS"), "footer renders FOOTER_GROUPS");
+});
+
+test("/about: founder portrait exists in public and is non empty", () => {
+  const portrait = join(root, "public/kyle-fry-founder.jpg");
+  assert.ok(existsSync(portrait), "public/kyle-fry-founder.jpg missing");
+  assert.ok(statSync(portrait).size > 0, "portrait is empty");
+  const page = readFileSync(join(root, "app/about/page.tsx"), "utf8");
+  assert.ok(page.includes('src="/kyle-fry-founder.jpg"'));
+  assert.ok(page.includes('alt="Kyle Fry, Founder of KasGate"'));
+  assert.ok(page.includes("width={1366}") && page.includes("height={2049}"), "explicit intrinsic size prevents layout shift");
+});
+
+test("/about: approved copy verbatim, connect links, no microdata, dash free, no Beta or V2", () => {
+  const page = readFileSync(join(root, "app/about/page.tsx"), "utf8");
+  for (const copy of ABOUT_COPY) assert.ok(page.includes(copy), "missing approved copy: " + copy.slice(0, 60));
+  assert.match(page, /<h1[^>]*>The Payment Layer for Humans and AI<\/h1>/);
+  assert.ok(page.includes("<span className=\"font-semibold text-zinc-50\">Kyle Fry</span>, Founder of KasGate"));
+  for (const href of ["https://x.com/KasGateHQ", "https://x.com/KyleKasGate", "https://github.com/Kasgate/kasgate", "mailto:support@kasgate.app"]) {
+    assert.ok(page.includes('"' + href + '"'), "connect link missing " + href);
+  }
+  for (const label of ["X @KasGateHQ", "X @KyleKasGate", "GitHub", "Support"]) assert.ok(page.includes('label: "' + label + '"'), label);
+  assert.ok(page.includes('rel: "noopener noreferrer"'), "external links carry rel noopener noreferrer");
+  assert.ok(page.includes('from "lucide-react"'), "connect links use lucide icons");
+
+  for (const banned of ["schema.org/Product", "schema.org/Offer", "itemScope", "itemscope", "itemProp", "itemprop", "itemType", "itemtype"]) {
+    assert.ok(!page.includes(banned), "/about must not emit " + banned);
+  }
+  assert.doesNotMatch(page, /[\u2014\u2013]/, "no em or en dashes on /about");
+  assert.doesNotMatch(page, /\bBeta\b|\bV2\b/, "no Beta or V2 on /about");
+
+  // Visible JSX text nodes and string literals shown to readers must not contain prose hyphens.
+  const textNodes = [...page.matchAll(/>([^<>{}]+)</g)].map((m) => m[1]).filter((t) => /[A-Za-z]/.test(t));
+  assert.ok(textNodes.length >= 6, "found visible text nodes");
+  for (const chunk of textNodes) assert.doesNotMatch(chunk, /-/, "prose hyphen on /about: " + chunk.trim());
+  for (const copy of ABOUT_COPY) assert.doesNotMatch(copy, /-|\u2014|\u2013/);
 });

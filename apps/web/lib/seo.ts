@@ -121,6 +121,7 @@ export const PUBLIC_ROUTES: readonly string[] = [
   "/merchants",
   "/sell",
   "/prepaid/refunds",
+  "/about",
   "/contact",
   "/legal",
   "/legal/terms",
@@ -588,5 +589,48 @@ export function softwareApplicationJsonLd(product: "pay" | "gatekeeper", isTestn
     name: "KasGate GateKeeper",
     url: absoluteUrl("/gatekeeper", isTestnet),
     description: `HTTP 402 Payment Required pay-per-call APIs on ${network}, settled in KAS.`,
+  };
+}
+
+// ---- /about ------------------------------------------------------------------------------------------------------
+
+/** Founder portrait served from apps/web/public. */
+export const FOUNDER_PORTRAIT_PATH = "/kyle-fry-founder.jpg";
+const FOUNDER_ID = `${MAINNET_SITE_URL}/about#kyle-fry`;
+
+export const ABOUT_SEO = {
+  title: "About KasGate",
+  description:
+    "KasGate is non custodial payment infrastructure built on Kaspa so online stores, local merchants, APIs, and autonomous AI agents can accept instant payments without giving up custody of their funds.",
+} as const;
+
+/** Person structured data for Kyle Fry, founder of KasGate. */
+export function founderPersonJsonLd(isTestnet: boolean = IS_TESTNET): Record<string, unknown> {
+  return {
+    "@context": "https://schema.org",
+    "@type": "Person",
+    "@id": FOUNDER_ID,
+    name: "Kyle Fry",
+    jobTitle: "Founder",
+    url: absoluteUrl("/about", isTestnet),
+    image: absoluteUrl(FOUNDER_PORTRAIT_PATH, isTestnet),
+    worksFor: { "@id": ORGANIZATION_ID },
+    sameAs: ["https://x.com/KyleKasGate"],
+  };
+}
+
+/** AboutPage structured data for /about, tied to the founder and the KasGate organization. */
+export function aboutPageJsonLd(isTestnet: boolean = IS_TESTNET): Record<string, unknown> {
+  const url = absoluteUrl("/about", isTestnet);
+  return {
+    "@context": "https://schema.org",
+    "@type": "AboutPage",
+    "@id": `${url}#about`,
+    url,
+    name: ABOUT_SEO.title,
+    description: ABOUT_SEO.description,
+    isPartOf: { "@id": `${siteUrl(isTestnet)}/#website` },
+    about: { "@id": ORGANIZATION_ID },
+    mainEntity: { "@id": FOUNDER_ID },
   };
 }
