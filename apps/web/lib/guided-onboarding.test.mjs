@@ -465,3 +465,111 @@ test("README files document Guided Store Setup as an optional helper with clean 
     assertCleanProse(section, rel + " Guided Store Setup section");
   }
 });
+
+
+// ---- Guided Store Setup sign in return paths -------------------------------------------------------------
+
+test("Guided Store Setup return paths preserve platform, shopify_mode, and store_url", async () => {
+  const g = await import("./guided-onboarding.ts");
+  const draft = { platform: "shopify", shopify_mode: "partner_bridge", store_url: "https://shop.example.com/store?a=1&b=2" };
+  const back = g.buildGuidedAssistantPath(draft);
+  assert.ok(back.startsWith("/onboarding/assistant?"));
+  const backParams = new URLSearchParams(back.split("?")[1]);
+  assert.equal(backParams.get("platform"), "shopify");
+  assert.equal(backParams.get("shopify_mode"), "partner_bridge");
+  assert.equal(backParams.get("store_url"), draft.store_url);
+
+  const signIn = g.buildGuidedSignInPath(draft);
+  assert.ok(signIn.startsWith("/login?next="));
+  const loginNext = new URLSearchParams(signIn.split("?")[1]).get("next");
+  assert.equal(loginNext, back);
+  assert.equal(g.resolveGuidedLoginReturn("?next=" + encodeURIComponent(back), "/dashboard"), back);
+
+  const create = g.buildGuidedCreateAccountPath(draft);
+  assert.ok(create.startsWith("/onboarding?path=store&next=guided&"));
+  assert.equal(g.guidedReturnPathFromNextGuided(create.split("?")[1]), back);
+
+  const woo = g.buildGuidedCreateAccountPath({ platform: "woocommerce", shopify_mode: "partner_bridge", store_url: "https://woo.example.com" });
+  assert.ok(!woo.includes("shopify_mode"), "WooCommerce return omits shopify_mode");
+  assert.equal(new URLSearchParams(g.guidedReturnPathFromNextGuided(woo.split("?")[1]).split("?")[1]).get("store_url"), "https://woo.example.com");
+
+  assert.equal(g.guidedReturnPathFromNextGuided("path=store"), null);
+  assert.equal(g.guidedReturnPathFromNextGuided("next=dashboard"), null);
+  assert.deepEqual(g.readGuidedSetupDraftFromSearch("platform=SHOPIFY&shopify_mode=weird&store_url=%3Cscript%3E"), {
+    platform: "shopify",
+    shopify_mode: "pay_link",
+    store_url: "",
+  });
+});
+
+test("Guided Store Setup return paths reject open redirects", async () => {
+  const g = await import("./guided-onboarding.ts");
+  for (const bad of [
+    "https://evil.example/onboarding/assistant",
+    "//evil.example/onboarding/assistant",
+    "/\\evil.example",
+    "/dashboard",
+    "/onboarding/assistant/../../dashboard",
+    "/onboarding/assistant/abc",
+    "/onboarding/assistant?store_url=<x>",
+    "/onboarding/assistant#frag",
+    "onboarding/assistant",
+    "",
+    null,
+  ]) {
+    assert.equal(g.safeGuidedReturnPath(bad), null, "rejected: " + String(bad));
+  }
+  assert.equal(g.safeGuidedReturnPath("/onboarding/assistant"), "/onboarding/assistant");
+  assert.equal(
+    g.safeGuidedReturnPath("/onboarding/assistant?platform=shopify&shopify_mode=partner_bridge&store_url=https%3A%2F%2Fshop.example.com"),
+    "/onboarding/assistant?platform=shopify&shopify_mode=partner_bridge&store_url=https%3A%2F%2Fshop.example.com",
+  );
+  assert.equal(g.resolveGuidedLoginReturn("?next=https%3A%2F%2Fevil.example", "/dashboard"), "/dashboard");
+  assert.equal(g.resolveGuidedLoginReturn("?next=%2F%2Fevil.example", "/dashboard"), "/dashboard");
+  assert.equal(g.resolveGuidedLoginReturn("?next=%2Fdashboard%3Ftab%3Dshowcase", "/dashboard?tab=showcase"), "/dashboard?tab=showcase");
+  assert.equal(g.resolveGuidedLoginReturn("?next=guided&platform=woocommerce&store_url=https%3A%2F%2Fwoo.example.com", "/dashboard"), "/onboarding/assistant?platform=woocommerce&store_url=https%3A%2F%2Fwoo.example.com");
+  assert.equal(
+    g.resolveGuidedLoginReturn("?returnTo=" + encodeURIComponent("/onboarding/assistant?platform=shopify"), "/dashboard"),
+    "/onboarding/assistant?platform=shopify&shopify_mode=pay_link",
+  );
+});
+
+test("Guided Store Setup draft survives a sessionStorage round trip", async () => {
+  const g = await import("./guided-onboarding.ts");
+  const draft = { platform: "shopify", shopify_mode: "partner_bridge", store_url: "https://shop.example.com" };
+  assert.deepEqual(g.parseGuidedSetupDraft(g.serializeGuidedSetupDraft(draft)), draft);
+  assert.equal(g.parseGuidedSetupDraft("not json"), null);
+  assert.equal(g.parseGuidedSetupDraft(null), null);
+});
+
+test("unauthenticated Guided Store Setup start never silently bounces and explains sign in", () => {
+  const start = readFileSync(join(root, "components/guided-store-setup-start.tsx"), "utf8");
+  assert.doesNotMatch(start, /router\.push\(\s*[`"']\/onboarding\?path=store&next=guided/);
+  assert.match(start, /err\.status === 401/);
+  assert.match(start, /setNeedsSignIn\(true\)/);
+  assert.match(start, /guided-store-setup-sign-in-callout/);
+  assert.match(start, /Create a free merchant account/);
+  assert.match(start, /sessionStorage/);
+  assert.match(start, /buildGuidedSignInPath/);
+  assert.match(start, /buildGuidedCreateAccountPath/);
+
+  const page = readFileSync(join(root, "app/onboarding/assistant/page.tsx"), "utf8");
+  assert.match(page, /readSessionToken/);
+  assert.match(page, /signedIn=\{signedIn\}/);
+
+  const onboarding = readFileSync(join(root, "app/onboarding/page.tsx"), "utf8");
+  assert.match(onboarding, /guidedReturnPathFromNextGuided/);
+  assert.match(onboarding, /if \(guidedReturnPath && merchant\) redirect\(guidedReturnPath\)/);
+
+  const wizard = readFileSync(join(root, "components/onboarding-wizard.tsx"), "utf8");
+  assert.match(wizard, /router\.replace\(guidedReturnPath \?\? "\/dashboard#dash-payout"\)/);
+  assert.match(wizard, /router\.replace\(guidedReturnPath \?\? "\/dashboard"\)/);
+
+  const login = readFileSync(join(root, "components/login-form.tsx"), "utf8");
+  assert.match(login, /resolveGuidedLoginReturn/);
+
+  const copy = [...start.matchAll(/>([^<>{}]+)</g)].map((m) => m[1].trim()).filter(Boolean).join("\n");
+  assert.doesNotMatch(copy, /[\u2014\u2013]/);
+  assert.doesNotMatch(copy, /\bbeta\b|\bv2\b/i);
+  for (const line of copy.split("\n")) assert.equal(/[A-Za-z0-9]-[A-Za-z]/.test(line), false, "prose hyphen: " + line);
+});

@@ -56,7 +56,17 @@ function stepsForPath(path: OnboardingPath): readonly { n: Step; title: string }
   ];
 }
 
-export function OnboardingWizard({ initialMerchant, initialPath = "store" }: { initialMerchant: MerchantRead | null; initialPath?: OnboardingPath }) {
+export function OnboardingWizard({
+  initialMerchant,
+  initialPath = "store",
+  guidedReturnPath = null,
+}: {
+  initialMerchant: MerchantRead | null;
+  initialPath?: OnboardingPath;
+  /** When set, account creation or sign in returns straight to Guided Store Setup. */
+  guidedReturnPath?: string | null;
+}) {
+  const router = useRouter();
   const [path, setPath] = useState<OnboardingPath>(initialPath);
   const [step, setStep] = useState<Step>(initialMerchant ? 2 : 1);
   const [merchant, setMerchant] = useState<MerchantRead | null>(initialMerchant);
@@ -161,7 +171,13 @@ export function OnboardingWizard({ initialMerchant, initialPath = "store" }: { i
       {step === 1 && !revealedKey ? (
         <MerchantStep
           path={path}
+          guidedReturnPath={guidedReturnPath}
           onDone={(created) => {
+            if (guidedReturnPath) {
+              router.replace(guidedReturnPath);
+              router.refresh();
+              return;
+            }
             setMerchant(created.merchant);
             persistOnboardingPathChoice(window.localStorage, path, created.merchant.id);
             if (path === "store") {
@@ -266,7 +282,7 @@ function StoreSetupStep({ merchant, optionalApiKey }: { merchant: MerchantRead; 
   );
 }
 
-function MerchantStep({ onDone, path }: { onDone: (created: MerchantKeyIssued) => void; path: OnboardingPath }) {
+function MerchantStep({ onDone, path, guidedReturnPath = null }: { onDone: (created: MerchantKeyIssued) => void; path: OnboardingPath; guidedReturnPath?: string | null }) {
   const isApiSeller = path === "api";
   const router = useRouter();
   const [accountMethod, setAccountMethod] = useState<AccountMethod>("email");
@@ -358,7 +374,7 @@ function MerchantStep({ onDone, path }: { onDone: (created: MerchantKeyIssued) =
       if (isApiSeller && res.is_new && res.api_key) {
         stashOneTimeApiKey(res.api_key);
       }
-      router.replace("/dashboard#dash-payout");
+      router.replace(guidedReturnPath ?? "/dashboard#dash-payout");
       router.refresh();
     } catch (err) {
       setEmailError(errorMessage(err));
@@ -406,7 +422,7 @@ function MerchantStep({ onDone, path }: { onDone: (created: MerchantKeyIssued) =
         body: { challenge_id: opts.challenge_id, credential: serializeAuthenticationCredential(cred) },
       });
       persistOnboardingPathChoice(window.localStorage, path);
-      router.replace("/dashboard");
+      router.replace(guidedReturnPath ?? "/dashboard");
       router.refresh();
     } catch (err) {
       if (timedOut) {
@@ -680,7 +696,7 @@ function MerchantStep({ onDone, path }: { onDone: (created: MerchantKeyIssued) =
       ) : null}
 
       <div>
-        <Link href="/login" className="btn-ghost">
+        <Link href={guidedReturnPath ? "/login?next=" + encodeURIComponent(guidedReturnPath) : "/login"} className="btn-ghost">
           <LogIn className="h-4 w-4" aria-hidden />
           I already have an account
         </Link>

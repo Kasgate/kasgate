@@ -445,3 +445,143 @@ export function shouldReconnectAfterStreamEnd(
       : (currentState ?? "").trim();
   return !TERMINAL_SESSION_STATES.has(effectiveState);
 }
+
+
+// ---- Guided Store Setup sign in return paths -------------------------------------------------------------
+
+export const GUIDED_SETUP_DRAFT_STORAGE_KEY = "kasgate.guided_store_setup.draft";
+export const GUIDED_SETUP_START_PATH = "/onboarding/assistant";
+
+export interface GuidedSetupDraft {
+  platform: GuidedOnboardingPlatform;
+  shopify_mode: GuidedOnboardingShopifyMode;
+  store_url: string;
+}
+
+export function normalizeGuidedPlatform(value: unknown): GuidedOnboardingPlatform {
+  return typeof value === "string" && value.trim().toLowerCase() === "shopify" ? "shopify" : "woocommerce";
+}
+
+export function normalizeGuidedShopifyMode(value: unknown): GuidedOnboardingShopifyMode {
+  return typeof value === "string" && value.trim().toLowerCase() === "partner_bridge" ? "partner_bridge" : "pay_link";
+}
+
+/** Keeps a typed store URL only when it is short and free of control characters or markup. */
+export function sanitizeGuidedStoreUrl(value: unknown): string {
+  if (typeof value !== "string") return "";
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 2048) return "";
+  if (/[\u0000-\u001f\u007f<>"'`\\]/.test(trimmed)) return "";
+  return trimmed;
+}
+
+export function normalizeGuidedSetupDraft(input: { platform?: unknown; shopify_mode?: unknown; store_url?: unknown } | null | undefined): GuidedSetupDraft {
+  return {
+    platform: normalizeGuidedPlatform(input?.platform),
+    shopify_mode: normalizeGuidedShopifyMode(input?.shopify_mode),
+    store_url: sanitizeGuidedStoreUrl(input?.store_url),
+  };
+}
+
+function draftQuery(draft: GuidedSetupDraft): URLSearchParams {
+  const params = new URLSearchParams();
+  params.set("platform", draft.platform);
+  if (draft.platform === "shopify") params.set("shopify_mode", draft.shopify_mode);
+  if (draft.store_url) params.set("store_url", draft.store_url);
+  return params;
+}
+
+/** /onboarding/assistant with the chosen platform, Shopify mode, and typed store URL prefilled. */
+export function buildGuidedAssistantPath(input: Partial<GuidedSetupDraft> | null | undefined): string {
+  return GUIDED_SETUP_START_PATH + "?" + draftQuery(normalizeGuidedSetupDraft(input)).toString();
+}
+
+/** Existing merchant sign in that returns straight to Guided Store Setup. */
+export function buildGuidedSignInPath(input: Partial<GuidedSetupDraft> | null | undefined): string {
+  return "/login?next=" + encodeURIComponent(buildGuidedAssistantPath(input));
+}
+
+/** Free merchant account creation that returns straight to Guided Store Setup. */
+export function buildGuidedCreateAccountPath(input: Partial<GuidedSetupDraft> | null | undefined): string {
+  return "/onboarding?path=store&next=guided&" + draftQuery(normalizeGuidedSetupDraft(input)).toString();
+}
+
+type SearchLike = string | URLSearchParams | Record<string, string | string[] | undefined> | null | undefined;
+
+function toSearchParams(search: SearchLike): URLSearchParams {
+  if (!search) return new URLSearchParams();
+  if (typeof search === "string") return new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
+  if (search instanceof URLSearchParams) return search;
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(search)) {
+    if (typeof value === "string") params.set(key, value);
+  }
+  return params;
+}
+
+export function readGuidedSetupDraftFromSearch(search: SearchLike): GuidedSetupDraft {
+  const params = toSearchParams(search);
+  return normalizeGuidedSetupDraft({
+    platform: params.get("platform"),
+    shopify_mode: params.get("shopify_mode"),
+    store_url: params.get("store_url"),
+  });
+}
+
+export function hasGuidedSetupDraftInSearch(search: SearchLike): boolean {
+  const params = toSearchParams(search);
+  return params.has("platform") || params.has("shopify_mode") || params.has("store_url");
+}
+
+/**
+ * Resolves the Guided Store Setup return path from /onboarding?next=guided... or
+ * /login?next=guided... (with platform, shopify_mode, store_url alongside), or null when next is not guided.
+ */
+export function guidedReturnPathFromNextGuided(search: SearchLike): string | null {
+  const params = toSearchParams(search);
+  if (params.get("next") !== "guided") return null;
+  return buildGuidedAssistantPath(readGuidedSetupDraftFromSearch(params));
+}
+
+/**
+ * Accepts only a same origin relative path on /onboarding/assistant (optionally with a plain query string).
+ * Rejects absolute URLs, protocol relative URLs, backslashes, dot segments, fragments, and any other path.
+ */
+export function safeGuidedReturnPath(value: string | null | undefined): string | null {
+  if (typeof value !== "string" || !value) return null;
+  if (value.includes("..") || value.includes("\\") || value.startsWith("//")) return null;
+  const qIndex = value.indexOf("?");
+  const path = qIndex === -1 ? value : value.slice(0, qIndex);
+  const query = qIndex === -1 ? null : value.slice(qIndex + 1);
+  if (path !== GUIDED_SETUP_START_PATH) return null;
+  if (query !== null && !/^[A-Za-z0-9\-._~=&%]*$/.test(query)) return null;
+  if (query === null) return GUIDED_SETUP_START_PATH;
+  return buildGuidedAssistantPath(readGuidedSetupDraftFromSearch(query));
+}
+
+/**
+ * Post sign in destination for /login: honors next=guided and a safe next=/onboarding/assistant... path,
+ * otherwise falls back to the provided default.
+ */
+export function resolveGuidedLoginReturn(search: SearchLike, fallback: string): string {
+  const params = toSearchParams(search);
+  const fromGuided = guidedReturnPathFromNextGuided(params);
+  if (fromGuided) return fromGuided;
+  const next = params.get("next") ?? params.get("returnTo");
+  return safeGuidedReturnPath(next) ?? fallback;
+}
+
+export function serializeGuidedSetupDraft(draft: Partial<GuidedSetupDraft> | null | undefined): string {
+  return JSON.stringify(normalizeGuidedSetupDraft(draft));
+}
+
+export function parseGuidedSetupDraft(raw: string | null | undefined): GuidedSetupDraft | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object") return null;
+    return normalizeGuidedSetupDraft(parsed as Record<string, unknown>);
+  } catch {
+    return null;
+  }
+}
