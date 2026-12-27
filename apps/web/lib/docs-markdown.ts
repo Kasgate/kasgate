@@ -638,6 +638,12 @@ function renderGuideMarkdown(slug: string, env: NetEnv): string | null {
         FENCE,
         "",
         "Scoped budget keys are covered in `" + env.site + "/docs/agent-budgets.md`.",
+        "",
+        "## Agent Discovery",
+        "",
+        "- AI Catalog: " + env.site + "/.well-known/ai-catalog.json",
+        "- MCP server card: " + env.site + "/.well-known/mcp/server-card.json",
+        "- OpenAI Agents SDK and Vercel AI SDK stdio MCP example: https://github.com/Kasgate/kasgate#agent-framework-example",
       ].join("\n");
     }
 
