@@ -50,7 +50,7 @@ If you rotate the webhook secret, KasGate signs deliveries with both the new and
 
 Guided Store Setup is an optional helper that sits alongside self serve setup. It never replaces self serve setup, and you can finish every step yourself with the instructions above.
 
-Guided Store Setup is live on Testnet 10 today. It is not enabled on Mainnet today.
+Guided Store Setup is live on both Testnet 10 and Mainnet. You can still test on Testnet 10 first before connecting Mainnet if you prefer.
 
 - You confirm ownership with a signed 15 minute one time plugin pairing code that you generate inside WP Admin, under WooCommerce, Settings, Payments, KasGate Pay. No admin REST keys are required.
 - Setup stays on Testnet 10 until a verified Testnet payment check passes and you approve going live.

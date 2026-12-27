@@ -1,5 +1,3 @@
-import { IS_TESTNET } from "@/lib/config";
-
 export type GuidedStoreSetupDocsPlatform = "woocommerce" | "shopify" | "pay" | "gatekeeper";
 
 const WOOCOMMERCE_DETAILS =
@@ -41,9 +39,7 @@ export function GuidedStoreSetupDocsNote({ platform, className = "" }: { platfor
         Guided Store Setup is an optional helper that sits alongside self serve setup. It never replaces self serve setup, and you can finish every step yourself with the instructions on this page.
       </p>
       <p className="mt-2 text-sm text-zinc-300" data-guided-store-setup-network="">
-        {IS_TESTNET
-          ? "Guided Store Setup is live on Testnet 10 today."
-          : "Guided Store Setup is live on Testnet 10 today. It is not enabled on Mainnet today."}
+        Guided Store Setup is live on both Testnet 10 and Mainnet. You can still test on Testnet 10 first before connecting Mainnet if you prefer.
       </p>
       <ul className="mt-3 list-disc space-y-2 pl-5 text-sm text-zinc-400">
         {details.map((d) => (

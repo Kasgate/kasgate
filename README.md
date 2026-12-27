@@ -82,7 +82,7 @@ Merchants no longer need a Kaspa wallet to open a store. They can sign up or sig
 
 ### Guided Store Setup (optional helper)
 
-Guided Store Setup is an optional helper that sits alongside self serve setup for WooCommerce and Shopify stores. It never replaces self serve setup. Guided Store Setup is live on Testnet 10 today and is not enabled on Mainnet today.
+Guided Store Setup is an optional helper that sits alongside self serve setup for WooCommerce and Shopify stores. It never replaces self serve setup. Guided Store Setup is live on both Testnet 10 and Mainnet. You can still test on Testnet 10 first before connecting Mainnet if you prefer.
 
 - **WooCommerce:** you confirm ownership with a signed 15 minute one time plugin pairing code that you generate inside WP Admin, under WooCommerce, Settings, Payments, KasGate Pay. No admin REST keys are required.
 - **Shopify:** Pay Link Assisted is the default mode (Mode B) and needs no Shopify Payments Partner approval. Payments Partner Dev Bridge (Mode A) is an opt in mode.
