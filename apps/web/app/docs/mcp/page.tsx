@@ -3,7 +3,8 @@ import Link from "next/link";
 import { CodeBlock } from "@/components/code-block";
 import { McpConfigTabs } from "@/components/mcp-config-tabs";
 import { IS_TESTNET } from "@/lib/config";
-import { pageMetadata } from "@/lib/seo";
+import { AGENT_FRAMEWORK_EXAMPLE_URL, AI_CATALOG_PATH, MCP_SERVER_CARD_PATH } from "@/lib/ai-discovery";
+import { pageMetadata, siteUrl } from "@/lib/seo";
 
 export const metadata: Metadata = pageMetadata({
   title: "MCP server and agent wallet",
@@ -127,6 +128,37 @@ export default function McpDocsPage() {
         </Link>
         .
       </p>
+
+      <h2 className="mt-10 text-xl font-medium text-zinc-100">Agent discovery</h2>
+      <p className="mt-3 text-sm text-zinc-400">
+        AI agents and MCP clients can discover this server from machine readable files on{" "}
+        {IS_TESTNET ? "Kaspa Testnet 10" : "Kaspa Mainnet"}.
+      </p>
+      <ul className="mt-3 space-y-2 text-sm text-zinc-400">
+        <li className="min-w-0">
+          AI Catalog:{" "}
+          <a href={AI_CATALOG_PATH} className="break-all font-mono text-kas-400 hover:underline">
+            {siteUrl() + AI_CATALOG_PATH}
+          </a>
+        </li>
+        <li className="min-w-0">
+          MCP server card:{" "}
+          <a href={MCP_SERVER_CARD_PATH} className="break-all font-mono text-kas-400 hover:underline">
+            {siteUrl() + MCP_SERVER_CARD_PATH}
+          </a>
+        </li>
+        <li className="min-w-0">
+          OpenAI Agents SDK and Vercel AI SDK stdio MCP example:{" "}
+          <a
+            href={AGENT_FRAMEWORK_EXAMPLE_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="break-all font-mono text-kas-400 hover:underline"
+          >
+            {AGENT_FRAMEWORK_EXAMPLE_URL}
+          </a>
+        </li>
+      </ul>
 
       <p className="mt-10 flex flex-wrap gap-4 border-t border-zinc-800 pt-4 text-sm text-zinc-500">
         <Link href="/docs/agent-keys" className="text-kas-400 hover:underline">
