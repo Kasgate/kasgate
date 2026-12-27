@@ -84,6 +84,7 @@ const FOOTER_GROUPS_ALL: readonly { title: string; links: readonly NavLink[] }[]
       { href: "/legal/risk", label: "Risk Disclosure" },
       { href: "/legal/fees", label: "Fee Disclosure" },
       { href: "/legal/acceptable-use", label: "Acceptable Use" },
+      { href: "/about", label: "About" },
       { href: "/contact", label: "Contact" },
     ],
   },
