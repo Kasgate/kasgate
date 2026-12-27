@@ -395,8 +395,8 @@ test("Guided Store Setup docs note is optional, network accurate, and clean", ()
     "Guided Store Setup",
     "optional helper that sits alongside self serve setup",
     "never replaces self serve setup",
-    "Guided Store Setup is live on Testnet 10 today.",
-    "It is not enabled on Mainnet today.",
+    "Guided Store Setup is live on both Testnet 10 and Mainnet.",
+    "You can still test on Testnet 10 first before connecting Mainnet if you prefer.",
     "signed 15 minute one time plugin pairing code",
     "No admin REST keys are required.",
     "Pay Link Assisted is the default mode (Mode B)",
@@ -405,7 +405,7 @@ test("Guided Store Setup docs note is optional, network accurate, and clean", ()
     "2 consecutive failures",
     "one tap rollback",
   ]) assert.ok(note.includes(s), "docs note includes: " + s);
-  assert.match(note, /IS_TESTNET\s*\?/, "docs note branches on IS_TESTNET");
+  assert.doesNotMatch(note, /not enabled on Mainnet|Testnet 10 only|IS_TESTNET/, "docs note has no outdated Mainnet gating");
   const noteNoCode = note.replace(/<code[\s\S]*?<\/code>/g, " ");
   const noteCopy = [...noteNoCode.matchAll(/>([^<>{}]+)</g)].map((m) => m[1].trim()).filter(Boolean)
     .concat([...note.matchAll(/"([^"\n]*(?:Setup|helper|minute|REST|Mode|rollback|failures|confirmation|Testnet)[^"\n]*)"/g)].map((m) => m[1]));
@@ -434,12 +434,9 @@ test("Guided Store Setup Markdown mirrors and llms-full.txt match the HTML docs 
       assert.ok(section, slug + " markdown documents Guided Store Setup");
       assert.ok(section.includes("optional helper that sits alongside self serve setup"), slug + " frames it as optional");
       assert.ok(section.includes("never replaces self serve setup"), slug + " keeps self serve setup");
-      if (isTestnet) {
-        assert.ok(section.includes("Guided Store Setup is live on Testnet 10 today."));
-        assert.ok(!section.includes("not enabled on Mainnet"));
-      } else {
-        assert.ok(section.includes("Guided Store Setup is live on Testnet 10 today. It is not enabled on Mainnet today."), slug + " mainnet stays honest");
-      }
+      assert.ok(section.includes("Guided Store Setup is live on both Testnet 10 and Mainnet."), slug + " states live on both networks");
+      assert.ok(section.includes("You can still test on Testnet 10 first before connecting Mainnet if you prefer."), slug + " keeps Testnet first guidance");
+      assert.ok(!/not enabled on Mainnet|Testnet 10 only/i.test(section), slug + " has no outdated Mainnet gating");
       if (slug !== "shopify") assert.ok(section.includes("signed 15 minute one time plugin pairing code"), slug + " covers WooCommerce pairing");
       if (slug !== "woocommerce") assert.ok(section.includes("Pay Link Assisted is the default mode (Mode B)"), slug + " covers Shopify modes");
       assertCleanProse(section, slug + " markdown Guided Store Setup section");
@@ -460,12 +457,33 @@ test("README files document Guided Store Setup as an optional helper with clean 
     const section = next >= 0 ? rest.slice(0, next) : rest;
     assert.ok(section.includes("alongside self serve setup"), rel + " frames it as optional");
     assert.ok(section.includes("never replaces self serve setup"), rel + " keeps self serve setup");
-    assert.ok(section.includes("Guided Store Setup is live on Testnet 10 today"), rel + " states Testnet 10 availability");
-    assert.ok(section.includes("not enabled on Mainnet today"), rel + " keeps Mainnet honest");
+    assert.ok(section.includes("Guided Store Setup is live on both Testnet 10 and Mainnet."), rel + " states live on both networks");
+    assert.ok(section.includes("You can still test on Testnet 10 first before connecting Mainnet if you prefer."), rel + " keeps Testnet first guidance");
+    assert.ok(!/not enabled on Mainnet|Testnet 10 only/i.test(section), rel + " has no outdated Mainnet gating");
     assertCleanProse(section, rel + " Guided Store Setup section");
   }
 });
 
+
+test("Guided Store Setup UI copy has no hardcoded Testnet 10 only or Mainnet not enabled claims", () => {
+  const files = [
+    "components/guided-store-setup-cta.tsx",
+    "components/guided-store-setup-docs-note.tsx",
+    "components/guided-store-setup-start.tsx",
+    "components/guided-store-setup-wizard.tsx",
+    "app/onboarding/assistant/page.tsx",
+    "app/onboarding/assistant/[session_id]/page.tsx",
+    "lib/guided-onboarding.ts",
+  ];
+  for (const f of files) {
+    const src = docsSrc(f);
+    assert.doesNotMatch(src, /not enabled on Mainnet|Mainnet not enabled|Testnet 10 only|only on Testnet 10/i, f + " has no outdated network gating copy");
+  }
+  // The disabled fallback stays intact for when the onboarding config returns enabled: false.
+  for (const f of ["components/guided-store-setup-start.tsx", "components/guided-store-setup-wizard.tsx", "app/onboarding/assistant/[session_id]/page.tsx"]) {
+    assert.ok(docsSrc(f).includes("Guided Store Setup is not enabled on this network yet"), f + " keeps the disabled fallback notice");
+  }
+});
 
 // ---- Guided Store Setup sign in return paths -------------------------------------------------------------
 

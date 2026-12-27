@@ -117,7 +117,7 @@ The start endpoint is also rate limited per client IP and globally, only serves 
 
 Guided Store Setup is an optional helper that sits alongside self serve setup. It never replaces self serve setup, and you can finish every step yourself with the instructions in this README.
 
-Guided Store Setup is live on Testnet 10 today. It is not enabled on Mainnet today.
+Guided Store Setup is live on both Testnet 10 and Mainnet. You can still test on Testnet 10 first before connecting Mainnet if you prefer.
 
 - Pay Link Assisted is the default mode (Mode B) and needs no Shopify Payments Partner approval.
 - Payments Partner Dev Bridge (Mode A) is an opt in mode for stores that use this partner bridge.
