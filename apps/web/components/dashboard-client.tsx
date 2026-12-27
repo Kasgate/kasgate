@@ -18,6 +18,7 @@ import {
   sumConfirmedPayOrders,
   type ConfirmedPayOrdersTotals,
   resolveDashboardTabForHash,
+  resolveDashboardTabForQuery,
   type DashboardTab,
 } from "@/lib/dashboard-ux";
 import {
@@ -164,37 +165,19 @@ export function DashboardClient({ sellKasEnabled = false }: { sellKasEnabled?: b
     window.location.assign("/login");
   }, []);
 
-  // Deep link ?tab=showcase, ?tab=l1-webhooks, or ?tab=agent-budgets opens the matching dashboard tab and section.
+  // Deep link ?tab=developers, ?tab=showcase, ?tab=l1-webhooks, or ?tab=agent-budgets opens the matching dashboard tab and section.
   useEffect(() => {
     if (typeof window === "undefined") return;
-    const tabParam = new URLSearchParams(window.location.search).get("tab");
-    if (tabParam === "showcase") {
-      setActiveTab("store");
-      if (loading || !merchant) return;
-      const timer = window.setTimeout(() => {
-        const el = document.getElementById("dash-showcase");
-        if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
-      }, 50);
-      return () => window.clearTimeout(timer);
-    }
-    if (tabParam === "agent-budgets") {
-      setActiveTab("developers");
-      if (loading || !merchant) return;
-      const timer = window.setTimeout(() => {
-        const el = document.getElementById("dash-agent-budgets");
-        if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
-      }, 50);
-      return () => window.clearTimeout(timer);
-    }
-    if (tabParam === "l1-webhooks") {
-      setActiveTab("developers");
-      if (loading || !merchant) return;
-      const timer = window.setTimeout(() => {
-        const el = document.getElementById("dash-l1-webhooks");
-        if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
-      }, 50);
-      return () => window.clearTimeout(timer);
-    }
+    const resolved = resolveDashboardTabForQuery(new URLSearchParams(window.location.search).get("tab"));
+    if (!resolved) return;
+    setActiveTab(resolved.tab);
+    const sectionId = resolved.sectionId;
+    if (!sectionId || loading || !merchant) return;
+    const timer = window.setTimeout(() => {
+      const el = document.getElementById(sectionId);
+      if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 50);
+    return () => window.clearTimeout(timer);
   }, [loading, merchant]);
 
   // Sync tab + scroll position from URL hash (#dash-pay activates Store / Payments)

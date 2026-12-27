@@ -9,6 +9,7 @@ import {
   kaspaTxExplorerUrl,
   payOrderSignedReceiptHref,
   resolveDashboardTabForHash,
+  resolveDashboardTabForQuery,
 } from "./dashboard-ux.ts";
 
 const src = (p) => readFileSync(new URL("../" + p, import.meta.url), "utf8");
@@ -487,4 +488,24 @@ test("checkout preview fiat first: kUSDT remains Testnet 10 only and new copy st
   assert.ok(!/change[\s_-]?now|changelly|moonpay|transak|ramp network|simplex|banxa|mercuryo/i.test(modal), "no partner names");
   assert.ok(!/[\u2014\u2013]/.test(modal), "no em or en dashes");
   assert.ok(!/\bBeta\b|\bV2\b/.test(modal), "no Beta or version labels");
+});
+
+test("?tab=developers opens the Developers tab and existing ?tab= aliases keep their tab and section", () => {
+  assert.deepEqual(resolveDashboardTabForQuery("developers"), { tab: "developers", sectionId: null });
+  assert.deepEqual(resolveDashboardTabForQuery("agent-budgets"), { tab: "developers", sectionId: "dash-agent-budgets" });
+  assert.deepEqual(resolveDashboardTabForQuery("l1-webhooks"), { tab: "developers", sectionId: "dash-l1-webhooks" });
+  assert.deepEqual(resolveDashboardTabForQuery("showcase"), { tab: "store", sectionId: "dash-showcase" });
+  assert.equal(resolveDashboardTabForQuery(null), null);
+  assert.equal(resolveDashboardTabForQuery(""), null);
+  assert.equal(resolveDashboardTabForQuery("unknown"), null);
+
+  const client = src("components/dashboard-client.tsx");
+  assert.match(client, /resolveDashboardTabForQuery\(new URLSearchParams\(window\.location\.search\)\.get\("tab"\)\)/);
+  assert.match(client, /setActiveTab\(resolved\.tab\)/);
+});
+
+test("footer support email is wrapped in email_off comments so served HTML matches hydration", () => {
+  const chrome = src("components/site-chrome.tsx");
+  assert.match(chrome, /<!--email_off--><a href="mailto:/);
+  assert.match(chrome, /<\/a><!--\/email_off-->/);
 });
