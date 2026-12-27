@@ -111,13 +111,36 @@ def upgrade() -> None:
             ["session_id"],
             ["onboarding_sessions.id"],
             name=op.f("fk_onboarding_action_log_session_id_onboarding_sessions"),
-            ondelete="CASCADE",
         ),
         sa.UniqueConstraint("session_id", "seq", name=op.f("uq_onboarding_action_log_session_id_seq")),
         sa.CheckConstraint(f"actor IN ({_sql(ACTORS)})", name=op.f("ck_onboarding_action_log_actor_known")),
         sa.CheckConstraint(f"status IN ({_sql(ACTION_STATUSES)})", name=op.f("ck_onboarding_action_log_status_known")),
     )
     op.create_index("ix_onboarding_action_log_session_id", ACTION_LOG, ["session_id"])
+    dialect = op.get_bind().dialect.name
+    if dialect == "postgresql":
+        op.execute(
+            """
+            CREATE OR REPLACE FUNCTION onboarding_action_log_append_only() RETURNS trigger AS $$
+            BEGIN
+                RAISE EXCEPTION 'onboarding_action_log is append-only';
+            END;
+            $$ LANGUAGE plpgsql
+            """
+        )
+        op.execute(
+            "CREATE TRIGGER trg_onboarding_action_log_append_only BEFORE UPDATE OR DELETE ON onboarding_action_log "
+            "FOR EACH ROW EXECUTE FUNCTION onboarding_action_log_append_only()"
+        )
+    elif dialect == "sqlite":
+        op.execute(
+            "CREATE TRIGGER trg_onboarding_action_log_no_update BEFORE UPDATE ON onboarding_action_log "
+            "BEGIN SELECT RAISE(ABORT, 'onboarding_action_log is append-only'); END"
+        )
+        op.execute(
+            "CREATE TRIGGER trg_onboarding_action_log_no_delete BEFORE DELETE ON onboarding_action_log "
+            "BEGIN SELECT RAISE(ABORT, 'onboarding_action_log is append-only'); END"
+        )
 
     op.create_table(
         SNAPSHOTS,
@@ -143,6 +166,13 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    dialect = op.get_bind().dialect.name
+    if dialect == "postgresql":
+        op.execute("DROP TRIGGER IF EXISTS trg_onboarding_action_log_append_only ON onboarding_action_log")
+        op.execute("DROP FUNCTION IF EXISTS onboarding_action_log_append_only()")
+    elif dialect == "sqlite":
+        op.execute("DROP TRIGGER IF EXISTS trg_onboarding_action_log_no_update")
+        op.execute("DROP TRIGGER IF EXISTS trg_onboarding_action_log_no_delete")
     op.drop_index("ix_onboarding_snapshots_session_id", table_name=SNAPSHOTS)
     op.drop_table(SNAPSHOTS)
     op.drop_index("ix_onboarding_action_log_session_id", table_name=ACTION_LOG)

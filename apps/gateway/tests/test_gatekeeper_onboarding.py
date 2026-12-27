@@ -22,6 +22,7 @@ from sqlalchemy import inspect, select, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from app import onboarding, onboarding_fetch
+from app.config import get_settings
 from app.models import Merchant, OnboardingActionLog, OnboardingSession, OnboardingSnapshot, PayLink, PayOrder, Webhook
 from tests.conftest import (
     MERCHANT_ADDRESS,
@@ -62,6 +63,8 @@ class FakeStore:
         self.pairing_code = "ab" * 32
         self.session_secret = "cd" * 32
         self.pair_used = False
+        self.nonces: list[str] = []
+        self.seen_nonces: set[str] = set()
         self.apply_ok = True
         self.rollback_ok = True
         self.settings: dict[str, Any] = {"enabled": "no", "network": "mainnet", "merchant_api_key": "kg_secret_value"}
@@ -81,10 +84,20 @@ class FakeStore:
     def pair(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
         ts = request.headers.get("x-kasgate-pair-timestamp", "")
+        nonce = request.headers.get("x-kasgate-pair-nonce", "")
+        self.nonces.append(nonce)
         sig = request.headers.get("x-kasgate-pair-signature", "")
         action = body.get("action")
         key = self.pairing_code if action == "pair" else self.session_secret
-        expected = hmac.new(key.encode(), ts.encode() + b"." + request.content, hashlib.sha256).hexdigest()
+        if not nonce:
+            return httpx.Response(403, json={"ok": False, "error": "nonce_missing"})
+        if nonce in self.seen_nonces:
+            return httpx.Response(403, json={"ok": False, "error": "nonce_replayed"})
+        expected = hmac.new(
+            key.encode(), ts.encode() + b"." + nonce.encode() + b"." + request.content, hashlib.sha256
+        ).hexdigest()
+        if hmac.compare_digest(expected, sig):
+            self.seen_nonces.add(nonce)
         if not hmac.compare_digest(expected, sig):
             return httpx.Response(403, json={"ok": False, "error": "bad_signature"})
         if action == "pair":
@@ -191,12 +204,13 @@ async def test_config_and_disabled_mutations(client: httpx.AsyncClient, override
     r = await client.get("/v1/onboarding/config", headers=headers)
     assert r.status_code == 200
     assert r.json() == {"enabled": False, "network": "testnet", "platforms": ["woocommerce", "shopify"]}
-    assert (await client.get("/v1/onboarding/config")).status_code == 401
+    public = await client.get("/v1/onboarding/config")
+    assert public.status_code == 200
+    assert set(public.json()) == {"enabled", "network", "platforms"}
     sid = str(uuid.uuid4())
     assert (await client.post("/v1/onboarding/sessions", json={}, headers=headers)).status_code == 404
     for name in ("recon", "verify-ownership", "apply", "verify-testnet", "promote", "rollback", "handoff"):
         assert (await step(client, headers, sid, name)).status_code == 404, name
-    override_settings(gatekeeper_onboarding_enabled="true", kaspa_network="kaspa:mainnet")
 
 
 async def test_config_network_labels(
@@ -600,7 +614,9 @@ async def test_shopify_partner_bridge_requires_oauth_and_scopes(
     override_settings: SettingsOverride,
 ) -> None:
     headers, _ = await merchant(client)
-    created = await new_session(client, headers, platform="shopify", shopify_mode="partner_bridge")
+    created = await new_session(
+        client, headers, platform="shopify", shopify_mode="partner_bridge", store_url="https://acme.myshopify.com/"
+    )
     sid = created["id"]
     assert created["shopify_oauth_scopes"] == ["read_shop", "write_payment_sessions"]
     await step(client, headers, sid, "recon")
@@ -622,7 +638,9 @@ async def test_shopify_partner_bridge_requires_oauth_and_scopes(
     r = await step(client, headers, sid, "verify-ownership", {"method": "oauth", **bad_state})
     assert r.status_code == 422 and r.json()["error"] == "oauth_state_mismatch"
 
-    created = await new_session(client, headers, platform="shopify", shopify_mode="partner_bridge")
+    created = await new_session(
+        client, headers, platform="shopify", shopify_mode="partner_bridge", store_url="https://acme.myshopify.com/"
+    )
     sid = created["id"]
     state = created["shopify_oauth_state"]
     await step(client, headers, sid, "recon")
@@ -801,7 +819,9 @@ async def test_handoff_bundle_is_secret_free(
     assert r.json()["support_email"] == "support@kasgate.app"
     assert r.json()["handoff_reference_id"].startswith("HO-")
     row = await load(sessionmaker, sid)
-    assert row.encrypted_creds_blob is None
+    # Handoff halts the session but keeps credentials only so rollback can still restore the store.
+    assert row.state == "halted_human_handoff" and row.encrypted_creds_blob is not None
+    assert store.session_secret not in r.text
     assert row.handoff_bundle_json is not None
     dumped = json.dumps(row.handoff_bundle_json)
     assert store.session_secret not in dumped and "kg_secret_value" not in dumped and "@" not in dumped
@@ -836,3 +856,275 @@ async def test_unauthenticated_requests_rejected(client: httpx.AsyncClient, enab
 
 _ = AsyncIterator
 _ = AsyncEngine
+
+
+# ---------------------------------------------------------------- Round 2 regression tests
+
+
+async def _shopify_oauth_session(
+    client: httpx.AsyncClient, headers: dict[str, str], store_url: str, mode: str = "pay_link"
+) -> tuple[str, str]:
+    created = await new_session(client, headers, platform="shopify", shopify_mode=mode, store_url=store_url)
+    sid = created["id"]
+    r = await step(client, headers, sid, "recon")
+    assert r.status_code == 200, r.text
+    return sid, created["shopify_oauth_state"]
+
+
+def _callback(state: str, shop: str) -> dict[str, str]:
+    params = {"code": "c0de", "shop": shop, "state": state, "timestamp": "1"}
+    msg = "&".join(f"{k}={v}" for k, v in sorted(params.items()))
+    params["hmac"] = hmac.new(b"shpss_secret", msg.encode(), hashlib.sha256).hexdigest()
+    return params
+
+
+@pytest.mark.parametrize(
+    "shop",
+    ["evil.example", "ACME.myshopify.com", "acme.myshopify.com/admin", "a.b.myshopify.com", "-acme.myshopify.com", ""],
+)
+async def test_shopify_invalid_shop_format_rejected(
+    client: httpx.AsyncClient,
+    enabled: None,
+    store: FakeStore,
+    override_settings: SettingsOverride,
+    shop: str,
+) -> None:
+    override_settings(shopify_onboarding_api_key="key", shopify_onboarding_api_secret="shpss_secret")
+    headers, _ = await merchant(client)
+    sid, state = await _shopify_oauth_session(client, headers, "https://acme.myshopify.com/")
+    r = await step(client, headers, sid, "verify-ownership", {"method": "oauth", **_callback(state, shop)})
+    assert r.status_code == 422 and r.json()["error"] == "oauth_shop_invalid", r.text
+
+
+async def test_shopify_custom_domain_requires_domain_match_or_meta_tag(
+    client: httpx.AsyncClient,
+    enabled: None,
+    store: FakeStore,
+    override_settings: SettingsOverride,
+    sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    override_settings(shopify_onboarding_api_key="key", shopify_onboarding_api_secret="shpss_secret")
+    headers, _ = await merchant(client)
+    store.routes["https://attacker.myshopify.com/admin/oauth/access_token"] = lambda r: httpx.Response(
+        200, json={"access_token": "shpat_attacker", "scope": "read_shop,read_products"}
+    )
+    store.routes["https://attacker.myshopify.com/admin/api/2025-01/shop.json"] = lambda r: httpx.Response(
+        200, json={"shop": {"domain": "attacker.example", "myshopify_domain": "attacker.myshopify.com"}}
+    )
+    sid, state = await _shopify_oauth_session(client, headers, "https://victim-store.example/")
+    r = await step(
+        client, headers, sid, "verify-ownership", {"method": "oauth", **_callback(state, "attacker.myshopify.com")}
+    )
+    assert r.status_code == 422 and r.json()["error"] == "oauth_domain_mismatch", r.text
+    row = await load(sessionmaker, sid)
+    assert row.ownership_verified is False and row.encrypted_creds_blob is None
+
+    # Matching primary domain is accepted.
+    store.routes["https://good.myshopify.com/admin/oauth/access_token"] = lambda r: httpx.Response(
+        200, json={"access_token": "shpat_good", "scope": "read_shop,read_products"}
+    )
+
+    def shop_json(request: httpx.Request) -> httpx.Response:
+        assert request.headers.get("x-shopify-access-token") == "shpat_good"
+        return httpx.Response(
+            200, json={"shop": {"domain": "Victim-Store.example", "myshopify_domain": "good.myshopify.com"}}
+        )
+
+    store.routes["https://good.myshopify.com/admin/api/2025-01/shop.json"] = shop_json
+    sid2, state2 = await _shopify_oauth_session(client, headers, "https://victim-store.example/")
+    ok = await step(
+        client, headers, sid2, "verify-ownership", {"method": "oauth", **_callback(state2, "good.myshopify.com")}
+    )
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["session"]["ownership_verified"] is True
+
+    # Meta tag proof on the custom domain is accepted for pay_link mode.
+    created = await new_session(client, headers, platform="shopify", store_url="https://victim-store.example/")
+    sid3 = created["id"]
+    await step(client, headers, sid3, "recon")
+    html = f'<meta name="kasgate-site-verification" content="{created["site_verification"]}">'.encode()
+    store.routes["https://victim-store.example/"] = lambda r: httpx.Response(200, content=html)
+    meta = await step(client, headers, sid3, "verify-ownership", {"method": "meta_tag"})
+    assert meta.status_code == 200, meta.text
+
+
+async def test_rollback_after_halt_uses_retained_credentials(
+    client: httpx.AsyncClient, enabled: None, store: FakeStore, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    headers, _ = await merchant(client)
+    sid = await to_ownership(client, headers, store)
+    assert (await approved(client, headers, sid, "apply")).status_code == 200
+    for _ in range(2):
+        await step(client, headers, sid, "verify-testnet", {"tx_id": "33" * 32})
+    row = await load(sessionmaker, sid)
+    assert row.state == "halted_human_handoff"
+    assert row.encrypted_creds_blob is not None and row.creds_expires_at is not None
+    for name in ("recon", "verify-ownership", "apply", "verify-testnet", "promote"):
+        r = await step(client, headers, sid, name, {})
+        assert r.status_code == 409 and r.json()["error"] == "session_halted", (name, r.text)
+    detail = await client.get(f"/v1/onboarding/sessions/{sid}", headers=headers)
+    assert detail.json()["rollback_available"] is True
+    rb = await step(client, headers, sid, "rollback")
+    assert rb.status_code == 200, rb.text
+    assert rb.json()["status"] == "rolled_back", rb.text
+    assert "woocommerce_settings" in [e["resource_type"] for e in rb.json()["reverted"]]
+    actions = [json.loads(r.content).get("action") for r in store.requests if r.method == "POST"]
+    assert "rollback" in actions
+    row = await load(sessionmaker, sid)
+    assert row.state == "rolled_back" and row.encrypted_creds_blob is None and row.creds_expires_at is None
+
+
+async def test_halted_credentials_wiped_after_ttl(
+    client: httpx.AsyncClient, enabled: None, store: FakeStore, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    headers, _ = await merchant(client)
+    sid = await to_ownership(client, headers, store)
+    async with sessionmaker() as db:
+        row = await db.get(OnboardingSession, uuid.UUID(sid))
+        assert row is not None
+        row.state = "halted_human_handoff"
+        row.creds_expires_at = datetime.now(UTC) - timedelta(seconds=1)
+        await db.commit()
+    r = await client.get(f"/v1/onboarding/sessions/{sid}", headers=headers)
+    assert r.json()["state"] == "halted_human_handoff" and r.json()["credentials_stored"] is False
+
+
+async def test_mainnet_network_gate(
+    client: httpx.AsyncClient, store: FakeStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    headers, _ = await merchant(client)
+    base = get_settings()
+
+    def use(**updates: object) -> None:
+        fake = base.model_copy(update=updates)
+        monkeypatch.setattr(onboarding, "get_settings", lambda: fake)
+
+    use(gatekeeper_onboarding_enabled=True, kaspa_network="kaspa:mainnet", gatekeeper_onboarding_allow_mainnet=False)
+    cfg = await client.get("/v1/onboarding/config")
+    assert cfg.status_code == 200
+    assert cfg.json() == {"enabled": False, "network": "mainnet", "platforms": ["woocommerce", "shopify"]}
+    r = await client.post(
+        "/v1/onboarding/sessions", json={"platform": "woocommerce", "store_url": STORE}, headers=headers
+    )
+    assert r.status_code == 404
+
+    use(gatekeeper_onboarding_enabled=True, kaspa_network="kaspa:mainnet", gatekeeper_onboarding_allow_mainnet=True)
+    assert (await client.get("/v1/onboarding/config")).json()["enabled"] is True
+
+    use(gatekeeper_onboarding_enabled=True, kaspa_network="kaspa:testnet-10", gatekeeper_onboarding_allow_mainnet=False)
+    assert (await client.get("/v1/onboarding/config")).json() == {
+        "enabled": True,
+        "network": "testnet",
+        "platforms": ["woocommerce", "shopify"],
+    }
+    use(gatekeeper_onboarding_enabled=False, kaspa_network="kaspa:testnet-10")
+    assert (await client.get("/v1/onboarding/config")).json()["enabled"] is False
+
+
+async def test_action_log_append_only_trigger(
+    client: httpx.AsyncClient,
+    enabled: None,
+    store: FakeStore,
+    sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    from sqlalchemy.exc import DBAPIError
+
+    headers, _ = await merchant(client)
+    await new_session(client, headers)
+    async with sessionmaker() as db:
+        for stmt in (
+            "UPDATE onboarding_action_log SET summary = 'changed'",
+            "DELETE FROM onboarding_action_log",
+        ):
+            with pytest.raises(DBAPIError) as exc:
+                await db.execute(text(stmt))
+            assert "append-only" in str(exc.value)
+            await db.rollback()
+
+
+def test_sqlite_action_log_trigger(tmp_path: Path) -> None:
+    import importlib.util
+    import sqlite3
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy import create_engine
+
+    path = Path(__file__).resolve().parents[1] / "alembic" / "versions" / "0039_gatekeeper_onboarding.py"
+    spec = importlib.util.spec_from_file_location("migration_0039_r2", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    engine = create_engine(f"sqlite:///{tmp_path / 'append.db'}")
+    with engine.begin() as conn:
+        conn.execute(text("CREATE TABLE merchants (id CHAR(32) PRIMARY KEY)"))
+        with Operations.context(MigrationContext.configure(conn)):
+            module.upgrade()
+        conn.execute(
+            text(
+                "INSERT INTO onboarding_action_log"
+                " (id, session_id, seq, actor, action_type, target, status, summary, created_at)"
+                " VALUES ('a', 's', 1, 'system', 'x', 't', 'ok', 'hello', '2026-01-01')"
+            )
+        )
+    for stmt in ("UPDATE onboarding_action_log SET summary = 'x'", "DELETE FROM onboarding_action_log"):
+        with engine.connect() as conn, pytest.raises(Exception) as exc:
+            conn.execute(text(stmt))
+        assert "append-only" in str(exc.value)
+    engine.dispose()
+    del sqlite3
+
+
+async def test_session_detail_contract_fields(client: httpx.AsyncClient, enabled: None, store: FakeStore) -> None:
+    headers, _ = await merchant(client)
+    sid = await to_ownership(client, headers, store)
+    detail = (await client.get(f"/v1/onboarding/sessions/{sid}", headers=headers)).json()
+    assert detail["rollback_available"] is False
+    assert detail["pending_approval"] is None
+    assert all(entry["ts"] == entry["created_at"] and entry["ts"] for entry in detail["action_log"])
+
+    preview = await step(client, headers, sid, "apply", {"note": "x"})
+    assert preview.status_code == 428
+    body = preview.json()
+    for key in (
+        "approval_required",
+        "approval_token",
+        "step_key",
+        "target_action",
+        "payload_sha256",
+        "expires_at",
+        "diff_before",
+        "diff_after",
+        "action_preview",
+        "request_body",
+    ):
+        assert key in body, key
+    assert body["target_action"] == "apply" and body["request_body"] == {"note": "x"}
+    detail = (await client.get(f"/v1/onboarding/sessions/{sid}", headers=headers)).json()
+    pending = detail["pending_approval"]
+    assert pending["approval_token"] == body["approval_token"]
+    assert pending["target_action"] == "apply" and pending["payload_sha256"] == body["payload_sha256"]
+
+    done = await step(client, headers, sid, "apply", {"note": "x", "approval_token": body["approval_token"]})
+    assert done.status_code == 200, done.text
+    detail = (await client.get(f"/v1/onboarding/sessions/{sid}", headers=headers)).json()
+    assert detail["pending_approval"] is None
+    assert detail["rollback_available"] is True
+    assert (await step(client, headers, sid, "rollback")).status_code == 200
+    detail = (await client.get(f"/v1/onboarding/sessions/{sid}", headers=headers)).json()
+    assert detail["rollback_available"] is False
+
+
+async def test_verify_testnet_accepts_alias(
+    client: httpx.AsyncClient, enabled: None, store: FakeStore, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    headers, mid = await merchant(client)
+    sid = await to_ownership(client, headers, store)
+    assert (await approved(client, headers, sid, "apply")).status_code == 200
+    tx = "44" * 32
+    await settle_order(sessionmaker, mid, tx)
+    r = await step(client, headers, sid, "verify-testnet", {"testnet_tx_id": tx})
+    assert r.status_code == 200, r.text
+    assert r.json()["session"]["testnet_tx_id"] == tx
+    preview = await step(client, headers, sid, "promote")
+    assert preview.status_code == 409  # email and payout missing, but alias path already verified

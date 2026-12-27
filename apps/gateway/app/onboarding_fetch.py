@@ -204,8 +204,8 @@ async def fetch_store_html(url: str) -> FetchResult:
     return await _fetch("GET", url, kind="html")
 
 
-async def fetch_store_json(url: str) -> FetchResult:
-    return await _fetch("GET", url, kind="json")
+async def fetch_store_json(url: str, headers: dict[str, str] | None = None) -> FetchResult:
+    return await _fetch("GET", url, kind="json", headers=headers, follow_redirects=False)
 
 
 async def post_store_json(url: str, body: bytes, headers: dict[str, str]) -> FetchResult:

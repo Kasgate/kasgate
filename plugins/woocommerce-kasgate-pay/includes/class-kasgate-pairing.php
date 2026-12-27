@@ -162,21 +162,30 @@ class KasGate_Pay_Pairing {
 		if ( strlen( $raw ) > self::MAX_BODY_BYTES ) {
 			self::respond( 413, array( 'ok' => false, 'error' => 'body_too_large' ) );
 		}
-		$result = self::process( $raw, self::header( 'X-KasGate-Pair-Timestamp' ), self::header( 'X-KasGate-Pair-Signature' ), time() );
+		$result = self::process(
+			$raw,
+			self::header( 'X-KasGate-Pair-Timestamp' ),
+			self::header( 'X-KasGate-Pair-Signature' ),
+			time(),
+			self::header( 'X-KasGate-Pair-Nonce' )
+		);
 		self::respond( $result['status'], $result['body'] );
 	}
 
 	/**
 	 * Verify the timestamp and HMAC signature with the given key.
 	 */
-	public static function verify_signature( string $key, string $timestamp, string $signature, string $raw, int $now ): bool {
+	public static function verify_signature( string $key, string $timestamp, string $signature, string $raw, int $now, string $nonce = '' ): bool {
 		if ( '' === $key || 1 !== preg_match( '/^[0-9]{1,12}$/', $timestamp ) || 1 !== preg_match( '/^[0-9a-f]{64}$/', $signature ) ) {
+			return false;
+		}
+		if ( 1 !== preg_match( '/^[A-Za-z0-9]{16,64}$/', $nonce ) ) {
 			return false;
 		}
 		if ( abs( $now - (int) $timestamp ) > self::REPLAY_WINDOW ) {
 			return false;
 		}
-		$expected = hash_hmac( 'sha256', $timestamp . '.' . $raw, $key );
+		$expected = hash_hmac( 'sha256', $timestamp . '.' . $nonce . '.' . $raw, $key );
 		return hash_equals( $expected, $signature );
 	}
 
@@ -241,7 +250,19 @@ class KasGate_Pay_Pairing {
 	 *
 	 * @return array{status: int, body: array<string, mixed>}
 	 */
-	public static function process( string $raw, string $timestamp, string $signature, int $now ): array {
+	/**
+	 * Record a nonce once. Returns false when the nonce was already seen inside the replay window.
+	 */
+	public static function consume_nonce( string $nonce ): bool {
+		$key = 'kasgate_pair_nonce_' . hash( 'sha256', $nonce );
+		if ( false !== get_transient( $key ) ) {
+			return false;
+		}
+		set_transient( $key, 1, self::REPLAY_WINDOW + 30 );
+		return true;
+	}
+
+	public static function process( string $raw, string $timestamp, string $signature, int $now, string $nonce = '' ): array {
 		$data = json_decode( $raw, true );
 		if ( ! is_array( $data ) || ! isset( $data['action'] ) || ! is_string( $data['action'] ) ) {
 			return array( 'status' => 400, 'body' => array( 'ok' => false, 'error' => 'invalid_request' ) );
@@ -258,8 +279,11 @@ class KasGate_Pay_Pairing {
 			if ( '' === $code || ! is_array( $stored ) || empty( $stored['hash'] ) || (int) ( $stored['expires_at'] ?? 0 ) < $now ) {
 				return array( 'status' => 403, 'body' => array( 'ok' => false, 'error' => 'pairing_code_invalid' ) );
 			}
-			if ( ! hash_equals( (string) $stored['hash'], hash( 'sha256', $code ) ) || ! self::verify_signature( $code, $timestamp, $signature, $raw, $now ) ) {
+			if ( ! hash_equals( (string) $stored['hash'], hash( 'sha256', $code ) ) || ! self::verify_signature( $code, $timestamp, $signature, $raw, $now, $nonce ) ) {
 				return array( 'status' => 403, 'body' => array( 'ok' => false, 'error' => 'pairing_code_invalid' ) );
+			}
+			if ( ! self::consume_nonce( $nonce ) ) {
+				return array( 'status' => 403, 'body' => array( 'ok' => false, 'error' => 'nonce_replayed' ) );
 			}
 			// Single use: the first valid exchange removes the code.
 			delete_transient( self::CODE_TRANSIENT );
@@ -293,8 +317,11 @@ class KasGate_Pay_Pairing {
 		if ( ! is_array( $session ) || empty( $session['secret'] ) || (int) ( $session['expires_at'] ?? 0 ) < $now ) {
 			return array( 'status' => 403, 'body' => array( 'ok' => false, 'error' => 'pairing_session_invalid' ) );
 		}
-		if ( ! hash_equals( (string) $session['session_id'], strtolower( $session_id ) ) || ! self::verify_signature( (string) $session['secret'], $timestamp, $signature, $raw, $now ) ) {
+		if ( ! hash_equals( (string) $session['session_id'], strtolower( $session_id ) ) || ! self::verify_signature( (string) $session['secret'], $timestamp, $signature, $raw, $now, $nonce ) ) {
 			return array( 'status' => 403, 'body' => array( 'ok' => false, 'error' => 'pairing_session_invalid' ) );
+		}
+		if ( ! self::consume_nonce( $nonce ) ) {
+			return array( 'status' => 403, 'body' => array( 'ok' => false, 'error' => 'nonce_replayed' ) );
 		}
 
 		if ( 'apply' === $action ) {

@@ -100,6 +100,7 @@ WOO_ALLOWED_KEYS: Final = frozenset(
     {"enabled", "network", "gateway_url", "checkout_url", "merchant_api_key", "webhook_secret", "settlement_asset"}
 )
 WOO_SECRET_KEYS: Final = frozenset({"merchant_api_key", "webhook_secret"})
+SHOP_DOMAIN_RE: Final = re.compile(r"^[a-z0-9][a-z0-9-]*\.myshopify\.com$")
 SHOPIFY_SCOPES: Final[dict[str, frozenset[str]]] = {
     "pay_link": frozenset({"read_shop", "read_products"}),
     "partner_bridge": frozenset({"read_shop", "write_payment_sessions"}),
@@ -315,6 +316,7 @@ async def _action_log(db: AsyncSession, session_id: uuid.UUID) -> list[dict[str,
             "error_code": r.error_code,
             "summary": r.summary,
             "created_at": _iso(r.created_at),
+            "ts": _iso(r.created_at),
         }
         for r in rows
     ]
@@ -369,7 +371,35 @@ async def session_detail(db: AsyncSession, session: OnboardingSession) -> dict[s
     ]
     if session.platform == "shopify":
         data["site_verification"] = site_verification_token(session)
+    snaps = await _snapshots(db, session.id)
+    data["rollback_available"] = any(x.rolled_back_at is None for x in snaps)
+    data["pending_approval"] = public_pending_approval(session)
     return data
+
+
+def public_pending_approval(session: OnboardingSession) -> dict[str, Any] | None:
+    pending = session.pending_approval_json
+    if not isinstance(pending, dict) or session.state in TERMINAL_STATES:
+        return None
+    try:
+        expires = datetime.fromisoformat(str(pending.get("expires_at")))
+    except ValueError:
+        return None
+    if (_aware(expires) or _now()) <= _now():
+        return None
+    keys = (
+        "step_key",
+        "target_action",
+        "approval_token",
+        "payload_sha256",
+        "payload_hash",
+        "expires_at",
+        "diff_before",
+        "diff_after",
+        "action_preview",
+        "request_body",
+    )
+    return {k: pending.get(k) for k in keys}
 
 
 # ---------------------------------------------------------------- handoff bundle
@@ -417,7 +447,7 @@ async def record_failure(
     session.consecutive_failures += 1
     if session.consecutive_failures >= MAX_CONSECUTIVE_FAILURES:
         session.state = "halted_human_handoff"
-        wipe_creds(session)
+        # Keep transient credentials strictly for rollback until rollback completes or they expire.
         session.pending_approval_json = None
         ref = await _ensure_handoff(db, session, f"{step} failed: {error_code}")
         await log_action(
@@ -453,9 +483,23 @@ async def record_failure(
 
 async def check_expiry(db: AsyncSession, session: OnboardingSession) -> JSONResponse | None:
     """Expire a session whose transient credentials passed their 60 minute TTL."""
+    expires = _aware(session.creds_expires_at)
+    if session.state == "halted_human_handoff":
+        if session.encrypted_creds_blob is not None and expires is not None and expires <= _now():
+            wipe_creds(session)
+            await log_action(
+                db,
+                session,
+                actor="system",
+                action_type="expire",
+                status_="ok",
+                summary="retained store credentials expired on a halted session and were wiped",
+            )
+            await db.commit()
+            await db.refresh(session)
+        return None
     if session.state in TERMINAL_STATES:
         return None
-    expires = _aware(session.creds_expires_at)
     if session.encrypted_creds_blob is not None and expires is not None and expires <= _now():
         session.state = "expired"
         wipe_creds(session)
@@ -495,6 +539,21 @@ def _approval_mac(session: OnboardingSession, token_hash: str) -> str:
     return hmac.new(_creds_key(), message, "sha256").hexdigest()
 
 
+def _approval_diffs(session: OnboardingSession, step_key: str) -> tuple[Any, Any]:
+    if step_key == "promote":
+        return {"environment": session.environment, "state": session.state}, {
+            "environment": "mainnet",
+            "state": "completed",
+        }
+    creds = decrypt_creds(session) or {}
+    before = creds.get("plugin_settings") if session.platform == "woocommerce" else {}
+    if session.platform == "woocommerce":
+        after = {**(before if isinstance(before, dict) else {}), "enabled": "yes", "network": "testnet"}
+    else:
+        after = {"network": "testnet", "shopify_mode": session.shopify_mode or "pay_link"}
+    return before if isinstance(before, dict) else {}, after
+
+
 async def issue_approval(
     db: AsyncSession, session: OnboardingSession, *, step_key: str, body: dict[str, Any], preview: dict[str, Any]
 ) -> JSONResponse:
@@ -502,13 +561,23 @@ async def issue_approval(
     token_hash = hashlib.sha256(token.encode()).hexdigest()
     expires = _now() + APPROVAL_TTL
     digest = payload_sha256(body)
-    session.pending_approval_json = {
+    diff_before, diff_after = _approval_diffs(session, step_key)
+    public = {
         "step_key": step_key,
+        "target_action": step_key,
+        "approval_token": token,
+        "payload_sha256": digest,
+        "payload_hash": digest,
+        "expires_at": expires.isoformat(),
+        "diff_before": diff_before,
+        "diff_after": diff_after,
+        "action_preview": preview,
+        "request_body": {k: v for k, v in body.items() if k != "approval_token"},
+    }
+    session.pending_approval_json = {
+        **public,
         "token_hash": token_hash,
         "mac": _approval_mac(session, token_hash),
-        "payload_sha256": digest,
-        "expires_at": expires.isoformat(),
-        "action_preview": preview,
     }
     flag_modified(session, "pending_approval_json")
     await log_action(
@@ -521,17 +590,7 @@ async def issue_approval(
     )
     await db.commit()
     await db.refresh(session)
-    return _ok(
-        {
-            "approval_required": True,
-            "approval_token": token,
-            "step_key": step_key,
-            "payload_sha256": digest,
-            "expires_at": expires.isoformat(),
-            "action_preview": preview,
-        },
-        status.HTTP_428_PRECONDITION_REQUIRED,
-    )
+    return _ok({"approval_required": True, **public}, status.HTTP_428_PRECONDITION_REQUIRED)
 
 
 def consume_approval(
@@ -574,14 +633,20 @@ def _pair_url(store_url: str) -> str:
     return f"https://{parts.netloc}/?wc-api=kasgate_pair"
 
 
-def _sign_pair(key: str, timestamp: str, body: bytes) -> str:
-    return hmac.new(key.encode("utf-8"), timestamp.encode("ascii") + b"." + body, hashlib.sha256).hexdigest()
+def _sign_pair(key: str, timestamp: str, nonce: str, body: bytes) -> str:
+    message = timestamp.encode("ascii") + b"." + nonce.encode("ascii") + b"." + body
+    return hmac.new(key.encode("utf-8"), message, hashlib.sha256).hexdigest()
 
 
 async def call_plugin(store_url: str, key: str, payload: dict[str, Any]) -> tuple[int, dict[str, Any] | None]:
     body = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     timestamp = str(int(_now().timestamp()))
-    headers = {"X-KasGate-Pair-Timestamp": timestamp, "X-KasGate-Pair-Signature": _sign_pair(key, timestamp, body)}
+    nonce = secrets.token_hex(16)
+    headers = {
+        "X-KasGate-Pair-Timestamp": timestamp,
+        "X-KasGate-Pair-Nonce": nonce,
+        "X-KasGate-Pair-Signature": _sign_pair(key, timestamp, nonce, body),
+    }
     result = await post_store_json(_pair_url(store_url), body, headers)
     return result.status_code, parse_json_object(result.body)
 
@@ -642,12 +707,19 @@ class SessionCreate(BaseModel):
 # ---------------------------------------------------------------- routes: config and sessions
 
 
+def onboarding_enabled(settings: Settings) -> bool:
+    """Enabled only when the flag is on, and on Mainnet only when explicitly allowed."""
+    if not settings.gatekeeper_onboarding_enabled:
+        return False
+    return settings.kaspa_network == "kaspa:testnet-10" or settings.gatekeeper_onboarding_allow_mainnet
+
+
 @router.get("/config")
-async def onboarding_config(merchant: CurrentMerchant) -> JSONResponse:
+async def onboarding_config() -> JSONResponse:
     settings = get_settings()
     return _ok(
         {
-            "enabled": bool(settings.gatekeeper_onboarding_enabled),
+            "enabled": onboarding_enabled(settings),
             "network": _network_label(settings),
             "platforms": list(PLATFORMS),
         }
@@ -657,7 +729,7 @@ async def onboarding_config(merchant: CurrentMerchant) -> JSONResponse:
 async def _guard_enabled_write(
     redis: Redis, merchant: Merchant, rule: RateLimit = RATE_LIMIT_WRITE
 ) -> JSONResponse | None:
-    if not get_settings().gatekeeper_onboarding_enabled:
+    if not onboarding_enabled(get_settings()):
         return _disabled()
     await enforce_rate_limit(redis, rule, str(merchant.id))
     return None
@@ -918,9 +990,11 @@ async def _verify_shopify(session: OnboardingSession, body: dict[str, Any]) -> t
     secret = settings.shopify_onboarding_api_secret.get_secret_value()
     if not verify_shopify_callback_hmac(secret, params):
         return None, "oauth_hmac_invalid", "the Shopify callback signature is not valid"
-    shop = params.get("shop", "").lower()
+    shop = params.get("shop", "")
     store_host = (urlsplit(session.store_url).hostname or "").lower()
-    if not shop.endswith(".myshopify.com") or (store_host.endswith(".myshopify.com") and shop != store_host):
+    if not SHOP_DOMAIN_RE.fullmatch(shop):
+        return None, "oauth_shop_invalid", "shop must be a lowercase *.myshopify.com domain"
+    if store_host.endswith(".myshopify.com") and shop != store_host:
         return None, "oauth_shop_mismatch", "the Shopify shop does not match this session"
     code = params.get("code", "")
     if not code:
@@ -941,6 +1015,25 @@ async def _verify_shopify(session: OnboardingSession, body: dict[str, Any]) -> t
     scope = str(data.get("scope", ""))
     if not shopify_scopes_ok(mode, scope):
         return None, "oauth_scope_rejected", "the granted Shopify scopes are not allowed for this mode"
+    if not store_host.endswith(".myshopify.com"):
+        # Custom domain: the OAuth shop must own store_host as its primary or myshopify domain.
+        try:
+            info = await fetch_store_json(
+                f"https://{shop}/admin/api/2025-01/shop.json",
+                {"X-Shopify-Access-Token": str(data["access_token"])},
+            )
+        except StoreFetchError as exc:
+            return None, exc.code, exc.message
+        shop_info = parse_json_object(info.body)
+        shop_obj = shop_info.get("shop") if isinstance(shop_info, dict) else None
+        domains = set()
+        if isinstance(shop_obj, dict):
+            for key in ("domain", "myshopify_domain"):
+                value = shop_obj.get(key)
+                if isinstance(value, str):
+                    domains.add(value.strip().lower())
+        if info.status_code != 200 or store_host not in domains:
+            return None, "oauth_domain_mismatch", "the Shopify shop is not connected to this store domain"
     return (
         {
             "kind": "shopify",
@@ -1263,7 +1356,7 @@ async def verify_testnet(
             "invalid_state",
             f"verify testnet needs an applied setup; session is {session.state}",
         )
-    tx_id = body.get("tx_id")
+    tx_id = body.get("tx_id", body.get("testnet_tx_id"))
     if not isinstance(tx_id, str) or not re.fullmatch(TX_ID_RE, tx_id.strip().lower()):
         return _err(
             status.HTTP_422_UNPROCESSABLE_CONTENT, "invalid_tx_id", "tx_id must be a 64 character hex transaction id"
@@ -1514,10 +1607,12 @@ async def handoff(
     if session is None:
         return _not_found()
     ref = await _ensure_handoff(db, session, "merchant requested human help")
-    wipe_creds(session)
     session.pending_approval_json = None
     if session.state not in {"completed", "rolled_back", "partial_rollback"}:
         session.state = "halted_human_handoff"
+        # Credentials stay only so rollback can still restore the store; they are never returned.
+    else:
+        wipe_creds(session)
     session.current_step = "handoff"
     await log_action(
         db,

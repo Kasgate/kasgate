@@ -404,6 +404,7 @@ class Settings(BaseSettings):
 
     # Guided store setup (GateKeeper onboarding, Phase 1A). Off by default; mutating routes answer 404 when off.
     gatekeeper_onboarding_enabled: bool = False
+    gatekeeper_onboarding_allow_mainnet: bool = False
     onboarding_support_email: str = "support@kasgate.app"
     rl_onboarding_write_per_merchant_per_minute: int = Field(default=30, ge=1, le=1000)
     rl_onboarding_recon_per_merchant_per_minute: int = Field(default=10, ge=1, le=1000)
