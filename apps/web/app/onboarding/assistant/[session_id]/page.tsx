@@ -11,6 +11,10 @@ export const metadata: Metadata = {
 
 export const dynamic = "force-dynamic";
 
+function firstParam(value: string | string[] | undefined): string {
+  return typeof value === "string" ? value : "";
+}
+
 export default async function GuidedStoreSetupSessionPage({
   params,
   searchParams,
@@ -49,19 +53,19 @@ export default async function GuidedStoreSetupSessionPage({
   }
 
   const [{ session_id }, resolvedSearch] = await Promise.all([params, searchParams]);
-  const oauthCode =
-    typeof resolvedSearch.oauth_code === "string"
-      ? resolvedSearch.oauth_code
-      : typeof resolvedSearch.code === "string"
-        ? resolvedSearch.code
-        : "";
-  const oauthState = typeof resolvedSearch.state === "string" ? resolvedSearch.state : "";
+  const initialOAuthParams = {
+    code: firstParam(resolvedSearch.code) || firstParam(resolvedSearch.oauth_code),
+    state: firstParam(resolvedSearch.state),
+    shop: firstParam(resolvedSearch.shop),
+    hmac: firstParam(resolvedSearch.hmac),
+    timestamp: firstParam(resolvedSearch.timestamp),
+    host: firstParam(resolvedSearch.host),
+  };
 
   return (
     <GuidedStoreSetupWizard
       sessionId={session_id}
-      initialOauthCode={oauthCode}
-      initialOauthState={oauthState}
+      initialOAuthParams={initialOAuthParams}
     />
   );
 }

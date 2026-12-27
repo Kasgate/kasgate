@@ -383,3 +383,65 @@ export function mergeSessionUpdate(
     action_log: Array.isArray(incoming.action_log) ? incoming.action_log : current.action_log,
   };
 }
+
+export interface GuidedOnboardingShopifyOAuthParams {
+  code: string;
+  state: string;
+  shop?: string;
+  hmac?: string;
+  timestamp?: string;
+  host?: string;
+}
+
+export interface GuidedOnboardingShopifyOAuthVerifyPayload {
+  method: "oauth";
+  code: string;
+  state: string;
+  shop?: string;
+  hmac?: string;
+  timestamp?: string;
+  host?: string;
+}
+
+/** Builds the Shopify Partner Bridge OAuth verify-ownership payload preserving full HMAC callback params. */
+export function buildShopifyOAuthVerifyPayload(
+  params: GuidedOnboardingShopifyOAuthParams,
+): GuidedOnboardingShopifyOAuthVerifyPayload {
+  const payload: GuidedOnboardingShopifyOAuthVerifyPayload = {
+    method: "oauth",
+    code: params.code.trim(),
+    state: params.state.trim(),
+  };
+  const shop = params.shop?.trim();
+  const hmac = params.hmac?.trim();
+  const timestamp = params.timestamp?.trim();
+  const host = params.host?.trim();
+  if (shop) payload.shop = shop;
+  if (hmac) payload.hmac = hmac;
+  if (timestamp) payload.timestamp = timestamp;
+  if (host) payload.host = host;
+  return payload;
+}
+
+const TERMINAL_SESSION_STATES = new Set([
+  "completed",
+  "rolled_back",
+  "partial_rollback",
+  "halted_human_handoff",
+]);
+
+/**
+ * Returns true when an SSE "end" event should trigger a clean reconnect
+ * (explicit reconnect: true OR session state is still non-terminal).
+ */
+export function shouldReconnectAfterStreamEnd(
+  payload: { state?: unknown; reconnect?: unknown } | null | undefined,
+  currentState?: string | null,
+): boolean {
+  if (payload?.reconnect === true) return true;
+  const effectiveState =
+    typeof payload?.state === "string" && payload.state.trim()
+      ? payload.state.trim()
+      : (currentState ?? "").trim();
+  return !TERMINAL_SESSION_STATES.has(effectiveState);
+}

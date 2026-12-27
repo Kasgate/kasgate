@@ -26,6 +26,7 @@ import {
   WOOCOMMERCE_PAIRING_PLUGIN_URL,
   appendActionLogEntry,
   buildApprovalSubmission,
+  buildShopifyOAuthVerifyPayload,
   canMutateWizard,
   canPromoteToMainnet,
   extractRollbackSummary,
@@ -37,7 +38,9 @@ import {
   mergeSessionUpdate,
   parsePendingApproval,
   resolveCurrentStep,
+  shouldReconnectAfterStreamEnd,
   type GuidedOnboardingAction,
+  type GuidedOnboardingShopifyOAuthParams,
   type GuidedOnboardingActionLogEntry,
   type GuidedOnboardingPendingApproval,
   type GuidedOnboardingRollbackResult,
@@ -87,12 +90,10 @@ function formatPlatformLabel(platform: string | null | undefined): string {
 
 export function GuidedStoreSetupWizard({
   sessionId,
-  initialOauthCode = "",
-  initialOauthState = "",
+  initialOAuthParams,
 }: {
   sessionId: string;
-  initialOauthCode?: string;
-  initialOauthState?: string;
+  initialOAuthParams?: Partial<GuidedOnboardingShopifyOAuthParams>;
 }) {
   const validId = useMemo(() => isValidOnboardingSessionId(sessionId), [sessionId]);
   const [session, setSession] = useState<GuidedOnboardingSession | null>(null);
@@ -106,8 +107,12 @@ export function GuidedStoreSetupWizard({
 
   // Step form state
   const [pairingCodeInput, setPairingCodeInput] = useState("");
-  const [oauthCodeInput, setOauthCodeInput] = useState(initialOauthCode);
-  const [oauthStateInput, setOauthStateInput] = useState(initialOauthState);
+  const [oauthCodeInput, setOauthCodeInput] = useState(initialOAuthParams?.code ?? "");
+  const [oauthStateInput, setOauthStateInput] = useState(initialOAuthParams?.state ?? "");
+  const [oauthShopInput, setOauthShopInput] = useState(initialOAuthParams?.shop ?? "");
+  const [oauthHmacInput, setOauthHmacInput] = useState(initialOAuthParams?.hmac ?? "");
+  const [oauthTimestampInput, setOauthTimestampInput] = useState(initialOAuthParams?.timestamp ?? "");
+  const [oauthHostInput, setOauthHostInput] = useState(initialOAuthParams?.host ?? "");
   const [txIdInput, setTxIdInput] = useState("");
 
   // Modal & rollback state
@@ -117,6 +122,12 @@ export function GuidedStoreSetupWizard({
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const pollingTimerRef = useRef<number | null>(null);
+  const reconnectTimerRef = useRef<number | null>(null);
+  const sessionStateRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    sessionStateRef.current = session?.state ?? null;
+  }, [session?.state]);
 
   const fetchSession = useCallback(async () => {
     if (!validId) {
@@ -190,66 +201,106 @@ export function GuidedStoreSetupWizard({
       };
     }
 
-    try {
-      const es = new EventSource(`/api/onboarding/sessions/${encodeURIComponent(sessionId)}/events`);
-      source = es;
+    const clearReconnectTimer = () => {
+      if (reconnectTimerRef.current !== null) {
+        window.clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
+    };
 
-      es.addEventListener("open", () => {
-        if (closed) return;
-        stopPolling();
-        setStreamMode("live");
-      });
+    const connectStream = () => {
+      if (closed || endedCleanly) return;
+      clearReconnectTimer();
+      try {
+        const es = new EventSource(`/api/onboarding/sessions/${encodeURIComponent(sessionId)}/events`);
+        source = es;
 
-      es.addEventListener("session", (event) => {
-        if (closed) return;
-        const raw = (event as MessageEvent<string>).data;
-        if (!raw) return;
-        try {
-          const parsed = JSON.parse(raw) as Partial<GuidedOnboardingSession>;
-          setSession((prev) => mergeSessionUpdate(prev, parsed));
-        } catch {
-          void fetchSession();
-        }
-      });
+        es.addEventListener("open", () => {
+          if (closed) return;
+          stopPolling();
+          setStreamMode("live");
+        });
 
-      es.addEventListener("action", (event) => {
-        if (closed) return;
-        const raw = (event as MessageEvent<string>).data;
-        if (!raw) return;
-        try {
-          const entry = JSON.parse(raw) as GuidedOnboardingActionLogEntry;
-          if (entry && typeof entry.seq === "number") {
-            setSession((prev) => {
-              if (!prev) return prev;
-              return { ...prev, action_log: appendActionLogEntry(prev.action_log ?? [], entry) };
-            });
+        es.addEventListener("session", (event) => {
+          if (closed) return;
+          const raw = (event as MessageEvent<string>).data;
+          if (!raw) return;
+          try {
+            const parsed = JSON.parse(raw) as Partial<GuidedOnboardingSession>;
+            if (typeof parsed.state === "string") sessionStateRef.current = parsed.state;
+            setSession((prev) => mergeSessionUpdate(prev, parsed));
+          } catch {
+            void fetchSession();
           }
-        } catch {
-          void fetchSession();
-        }
-      });
+        });
 
-      es.addEventListener("end", () => {
-        if (closed) return;
-        endedCleanly = true;
-        stopPolling();
-        es.close();
-        source = null;
-        setStreamMode("closed");
-      });
+        es.addEventListener("action", (event) => {
+          if (closed) return;
+          const raw = (event as MessageEvent<string>).data;
+          if (!raw) return;
+          try {
+            const entry = JSON.parse(raw) as GuidedOnboardingActionLogEntry;
+            if (entry && typeof entry.seq === "number") {
+              setSession((prev) => {
+                if (!prev) return prev;
+                return { ...prev, action_log: appendActionLogEntry(prev.action_log ?? [], entry) };
+              });
+            }
+          } catch {
+            void fetchSession();
+          }
+        });
 
-      es.addEventListener("error", () => {
-        if (closed || endedCleanly) return;
-        es.close();
-        source = null;
+        es.addEventListener("end", (event) => {
+          if (closed) return;
+          let payload: { state?: unknown; reconnect?: unknown } | null = null;
+          const raw = (event as MessageEvent<string>).data;
+          if (raw) {
+            try {
+              const parsed = JSON.parse(raw) as Record<string, unknown>;
+              if (parsed && typeof parsed === "object") {
+                payload = parsed;
+                if (typeof parsed.state === "string" && parsed.state.trim()) {
+                  sessionStateRef.current = parsed.state.trim();
+                  setSession((prev) => mergeSessionUpdate(prev, { state: parsed.state as string }));
+                }
+              }
+            } catch {
+              payload = null;
+            }
+          }
+
+          es.close();
+          source = null;
+
+          if (shouldReconnectAfterStreamEnd(payload, sessionStateRef.current)) {
+            reconnectTimerRef.current = window.setTimeout(() => {
+              connectStream();
+            }, 500);
+            return;
+          }
+
+          endedCleanly = true;
+          stopPolling();
+          setStreamMode("closed");
+        });
+
+        es.addEventListener("error", () => {
+          if (closed || endedCleanly) return;
+          es.close();
+          source = null;
+          startPolling();
+        });
+      } catch {
         startPolling();
-      });
-    } catch {
-      startPolling();
-    }
+      }
+    };
+
+    connectStream();
 
     return () => {
       closed = true;
+      clearReconnectTimer();
       source?.close();
       stopPolling();
     };
@@ -972,15 +1023,82 @@ export function GuidedStoreSetupWizard({
                           className="input w-full font-mono text-xs"
                         />
                       </div>
+                      <div>
+                        <label htmlFor="shopify-oauth-shop" className="label">
+                          Shop domain
+                        </label>
+                        <input
+                          id="shopify-oauth-shop"
+                          data-testid="shopify-oauth-shop-input"
+                          type="text"
+                          placeholder="store.myshopify.com"
+                          value={oauthShopInput}
+                          onChange={(e) => setOauthShopInput(e.target.value)}
+                          disabled={!canMutate || busyAction !== null}
+                          className="input w-full font-mono text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="shopify-oauth-hmac" className="label">
+                          Callback HMAC
+                        </label>
+                        <input
+                          id="shopify-oauth-hmac"
+                          data-testid="shopify-oauth-hmac-input"
+                          type="text"
+                          placeholder="Shopify HMAC signature"
+                          value={oauthHmacInput}
+                          onChange={(e) => setOauthHmacInput(e.target.value)}
+                          disabled={!canMutate || busyAction !== null}
+                          className="input w-full font-mono text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="shopify-oauth-timestamp" className="label">
+                          Callback timestamp
+                        </label>
+                        <input
+                          id="shopify-oauth-timestamp"
+                          data-testid="shopify-oauth-timestamp-input"
+                          type="text"
+                          placeholder="Unix timestamp"
+                          value={oauthTimestampInput}
+                          onChange={(e) => setOauthTimestampInput(e.target.value)}
+                          disabled={!canMutate || busyAction !== null}
+                          className="input w-full font-mono text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="shopify-oauth-host" className="label">
+                          Callback host
+                        </label>
+                        <input
+                          id="shopify-oauth-host"
+                          data-testid="shopify-oauth-host-input"
+                          type="text"
+                          placeholder="Encoded Shopify host"
+                          value={oauthHostInput}
+                          onChange={(e) => setOauthHostInput(e.target.value)}
+                          disabled={!canMutate || busyAction !== null}
+                          className="input w-full font-mono text-xs"
+                        />
+                      </div>
                     </div>
                     <button
                       type="button"
                       data-testid="step-verify-ownership-button"
                       onClick={() =>
-                        void runAction("verify-ownership", {
-                          oauth_code: oauthCodeInput.trim(),
-                          state: oauthStateInput.trim(),
-                        })
+                        void runAction(
+                          "verify-ownership",
+                          buildShopifyOAuthVerifyPayload({
+                            code: oauthCodeInput,
+                            state: oauthStateInput,
+                            shop: oauthShopInput,
+                            hmac: oauthHmacInput,
+                            timestamp: oauthTimestampInput,
+                            host: oauthHostInput,
+                          }) as unknown as Record<string, unknown>,
+                        )
                       }
                       disabled={!canMutate || busyAction !== null || !oauthCodeInput.trim() || !oauthStateInput.trim()}
                       className="btn-primary min-h-[44px] px-4 text-xs sm:text-sm"

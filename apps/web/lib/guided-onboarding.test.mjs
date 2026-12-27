@@ -8,6 +8,7 @@ import {
   WOOCOMMERCE_PAIRING_PLUGIN_URL,
   appendActionLogEntry,
   buildApprovalSubmission,
+  buildShopifyOAuthVerifyPayload,
   canMutateWizard,
   canPromoteToMainnet,
   extractRollbackSummary,
@@ -21,6 +22,7 @@ import {
   normalizeOnboardingConfig,
   parsePendingApproval,
   resolveCurrentStep,
+  shouldReconnectAfterStreamEnd,
 } from "./guided-onboarding.ts";
 
 const root = process.cwd();
@@ -255,7 +257,12 @@ test("wire contract invariants: pay_link/partner_bridge, pairing_code, tx_id, co
   assert.match(wizardSrc, /submission\.targetAction/);
 
   assert.match(wizardSrc, /pairing_code:\s*pairingCodeInput\.trim\(\)/);
-  assert.match(wizardSrc, /oauth_code:\s*oauthCodeInput\.trim\(\)/);
+  assert.match(wizardSrc, /buildShopifyOAuthVerifyPayload/);
+  assert.match(wizardSrc, /shouldReconnectAfterStreamEnd/);
+  const sessionPageSrc = readFileSync(join(root, "app/onboarding/assistant/[session_id]/page.tsx"), "utf8");
+  for (const param of ["code", "state", "shop", "hmac", "timestamp", "host"]) {
+    assert.match(sessionPageSrc, new RegExp("resolvedSearch\\." + param));
+  }
   assert.match(wizardSrc, /runAction\("verify-ownership",\s*\{\}\)/);
 
   assert.match(wizardSrc, /tx_id:\s*txIdInput\.trim\(\)/);
@@ -310,4 +317,42 @@ test("new Guided Store Setup UI files obey strict dash-free, no-Beta, and no-for
   assert.match(wizardSrc, /Approve & Apply/);
   assert.equal(WOOCOMMERCE_PAIRING_PLUGIN_URL, "https://kasgate.app/downloads/woocommerce-kasgate-pay.zip");
   assert.equal(GUIDED_SETUP_SUPPORT_EMAIL, "support@kasgate.app");
+});
+
+test("buildShopifyOAuthVerifyPayload emits full OAuth HMAC verification payload", () => {
+  assert.deepEqual(
+    buildShopifyOAuthVerifyPayload({
+      code: " shpoauth_123 ",
+      state: " st_456 ",
+      shop: " demo.myshopify.com ",
+      hmac: " deadbeef ",
+      timestamp: " 1735300000 ",
+      host: " ZGVtby5teXNob3BpZnkuY29tL2FkbWlu ",
+    }),
+    {
+      method: "oauth",
+      code: "shpoauth_123",
+      state: "st_456",
+      shop: "demo.myshopify.com",
+      hmac: "deadbeef",
+      timestamp: "1735300000",
+      host: "ZGVtby5teXNob3BpZnkuY29tL2FkbWlu",
+    },
+  );
+  assert.deepEqual(
+    buildShopifyOAuthVerifyPayload({ code: "abc", state: "xyz" }),
+    { method: "oauth", code: "abc", state: "xyz" },
+  );
+});
+
+test("shouldReconnectAfterStreamEnd reconnects on reconnect:true or non-terminal states and stops on terminal states", () => {
+  assert.equal(shouldReconnectAfterStreamEnd({ state: "staged_testnet", reconnect: true }, "staged_testnet"), true);
+  assert.equal(shouldReconnectAfterStreamEnd({ state: "completed", reconnect: true }, "completed"), true);
+  assert.equal(shouldReconnectAfterStreamEnd({ state: "ownership_verified" }, "ownership_verified"), true);
+  assert.equal(shouldReconnectAfterStreamEnd(null, "recon_complete"), true);
+  assert.equal(shouldReconnectAfterStreamEnd({ state: "completed", reconnect: false }, "completed"), false);
+  assert.equal(shouldReconnectAfterStreamEnd({ state: "completed" }, "completed"), false);
+  assert.equal(shouldReconnectAfterStreamEnd({ state: "rolled_back" }, "rolled_back"), false);
+  assert.equal(shouldReconnectAfterStreamEnd({ state: "partial_rollback" }, "partial_rollback"), false);
+  assert.equal(shouldReconnectAfterStreamEnd({ state: "halted_human_handoff" }, "halted_human_handoff"), false);
 });
