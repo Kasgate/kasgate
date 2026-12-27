@@ -912,7 +912,7 @@ test("auto.js: 1-output USDC checkout renders scannable QR, wallet link, collaps
   assert.ok(!byAttr(root, "data-kasgate-stable-qr-card").hasAttribute("hidden"));
   const openLink = byAttr(root, "data-kasgate-stable-open-wallet");
   assert.ok(openLink.getAttribute("href").startsWith(DEPOSIT.toLowerCase() + "?amount="));
-  assert.match(byAttr(root, "data-kasgate-stable-qr-help").textContent, /Tangem, Kaspium/);
+  assert.match(byAttr(root, "data-kasgate-stable-qr-help").textContent, /Kaspium.*Tangem, Ledger/);
   const fallback = byAttr(root, "data-kasgate-stable-txid-fallback");
   assert.ok(!fallback.hasAttribute("open"), "txid paste fallback starts collapsed");
   // Without ever pasting a txid, automatic polling calls /sync and settles the checkout.
@@ -936,9 +936,9 @@ function qrPathOf(box) {
   assert.equal(paths.length, 1, "QR box holds exactly one SVG path");
   return paths[0].getAttribute("d") ?? "";
 }
-const HELP = /Scan the address with Tangem, Kaspium, or any Kaspa wallet, then enter or copy the exact KAS amount below\./;
+const CLARITY = /Use Amount QR for Kaspa native wallets like Kaspium, or Plain address QR for Tangem, Ledger, and other wallets\./;
 
-test("auto.js: Direct KAS Pay QR encodes the plain deposit address (no ?amount=) with exact-amount and address Copy buttons", async () => {
+test("auto.js: Direct KAS Pay QR defaults to Amount QR and toggles cleanly to Plain address QR", async () => {
   const { api, body } = loadAutoJs(liveResponder, { "data-stablecoin-endpoint": null, "data-usdc-base-address": EVM });
   api.openCheckout({ amount: "49.99", item: "Hoodie" });
   await sleep(30);
@@ -947,10 +947,13 @@ test("auto.js: Direct KAS Pay QR encodes the plain deposit address (no ?amount=)
   await sleep(30);
   const card = byAttr(root, "data-kasgate-wallets");
   assert.ok(card && !card.hasAttribute("hidden"), "wallet card visible for a live pending Direct KAS session");
-  const d = qrPathOf(byAttr(root, "data-kasgate-qr"));
-  assert.equal(d, plainPath(DEPOSIT.toLowerCase()), "Direct KAS QR payload is the plain lowercase deposit address");
-  assert.notEqual(d, plainPath(DEPOSIT.toLowerCase() + "?amount=499.9"));
-  assert.match(byAttr(root, "data-kasgate-wallet-note").textContent, HELP);
+  const dAmount = qrPathOf(byAttr(root, "data-kasgate-qr"));
+  assert.equal(dAmount, plainPath(DEPOSIT.toLowerCase() + "?amount=499.9"), "Direct KAS QR defaults to Amount QR");
+  assert.match(byAttr(root, "data-kasgate-qr-clarity").textContent, CLARITY);
+  // Switch to Plain address QR for Tangem, Ledger, and other wallets.
+  findAll(root, (n) => n.getAttribute("data-kasgate-qr-mode") === "plain")[0].click();
+  const dPlain = qrPathOf(byAttr(root, "data-kasgate-qr"));
+  assert.equal(dPlain, plainPath(DEPOSIT.toLowerCase()), "Plain address QR payload is the plain lowercase deposit address");
   // Deep link keeps the amount so wallets that open kaspa: links directly pre-fill it.
   assert.equal(byAttr(root, "data-kasgate-open-wallet").getAttribute("href"), DEPOSIT.toLowerCase() + "?amount=499.9");
   const rows = byAttr(root, "data-kasgate-direct-pay-rows");
@@ -960,7 +963,7 @@ test("auto.js: Direct KAS Pay QR encodes the plain deposit address (no ?amount=)
   api.close();
 });
 
-test("auto.js: 1-output USDC checkout QR encodes the plain swap deposit address (no ?amount=)", async () => {
+test("auto.js: 1-output USDC checkout QR defaults to Amount QR and toggles cleanly to Plain address QR", async () => {
   const zeroCfg = { ...CONFIG, platform_fee_bps: 0 };
   const zeroQuote = { ...QUOTE, protocol_fee_sompi: 0, total_buyer_sompi: Number(X) };
   const oneOut = (over = {}) => settlement({
@@ -989,10 +992,12 @@ test("auto.js: 1-output USDC checkout QR encodes the plain swap deposit address 
   byAttr(root, "data-kasgate-stable-lock").click();
   await sleep(20);
   assert.ok(!byAttr(root, "data-kasgate-stable-qr-card").hasAttribute("hidden"));
-  const d = qrPathOf(byAttr(root, "data-kasgate-stable-qr"));
-  assert.equal(d, plainPath(DEPOSIT.toLowerCase()), "1-output USDC QR payload is the plain lowercase swap deposit address");
-  assert.notEqual(d, plainPath(DEPOSIT.toLowerCase() + "?amount=502.41206031"));
-  assert.match(byAttr(root, "data-kasgate-stable-qr-help").textContent, HELP);
+  const dAmount = qrPathOf(byAttr(root, "data-kasgate-stable-qr"));
+  assert.equal(dAmount, plainPath(DEPOSIT.toLowerCase() + "?amount=502.41206031"), "1-output USDC QR defaults to Amount QR");
+  findAll(root, (n) => n.getAttribute("data-kasgate-stable-qr-mode") === "plain")[0].click();
+  const dPlain = qrPathOf(byAttr(root, "data-kasgate-stable-qr"));
+  assert.equal(dPlain, plainPath(DEPOSIT.toLowerCase()), "Plain address QR payload is the plain lowercase swap deposit address");
+  assert.match(byAttr(root, "data-kasgate-stable-qr-help").textContent, CLARITY);
   assert.equal(byAttr(root, "data-kasgate-stable-open-wallet").getAttribute("href"), DEPOSIT.toLowerCase() + "?amount=502.41206031");
   assert.equal(byAttr(root, "data-kasgate-output1-kas").textContent, "502.41206031 KAS");
   const labels = findAll(root, (n) => n.tagName === "BUTTON").map((b) => b.getAttribute("aria-label"));
@@ -1001,16 +1006,11 @@ test("auto.js: 1-output USDC checkout QR encodes the plain swap deposit address 
   api.close();
 });
 
-test("apps/web: no Kaspa checkout QR is drawn from a ?amount= payment URI", () => {
+test("apps/web: Kaspa checkout QR toggle supports Amount QR and Plain address QR with strict single-output guards", () => {
   const src = readFileSync(new URL("./kasgate-pay-auto-js.ts", import.meta.url), "utf8");
-  const calls = [...src.matchAll(/\b(?:drawQr|drawQrInto|encodeQr)\s*\(([^;]*?)\)\s*;/g)].map((m) => m[0]);
-  assert.ok(calls.length >= 3, "found the QR draw calls");
-  for (const c of calls) {
-    assert.doesNotMatch(c, /amount=|paymentUri|payUri|scUri/, c);
-  }
-  assert.match(src, /drawQr\(qrPayload\(s\.deposit_address\)\)/);
-  assert.match(src, /drawQrInto\(scQrBox, qrPayload\(s\.swap_deposit_address\)\)/);
-  // Every <QrCode> in the React app: only the merchant refund payout URI (which carries the refund memo) is rendered there.
+  assert.ok(src.includes('drawQr(qrMode === "amount" ? st.payUri : st.plainAddr)'));
+  assert.ok(src.includes('drawQrInto(scQrBox, scQrMode === "amount" ? scQrUri : scQrPlain)'));
+  assert.match(src, /atomic_two_output_single_qr_refused/);
   const roots = ["app", "components", "lib"].map((d) => new URL("../" + d + "/", import.meta.url).pathname);
   const qrUsers = [];
   const walk = (dir) => {

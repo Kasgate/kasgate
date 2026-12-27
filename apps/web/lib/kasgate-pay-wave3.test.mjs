@@ -350,28 +350,31 @@ test("auto.js: forwards order metadata, ticks the rate lock to 00:00 and offers 
   assert.throws(() => api.openCheckout({ amount: "33.98", orderId: "<x>" }), /order-id/);
   assert.throws(() => api.openCheckout({ amount: "33.98", items: "{bad" }), /data-items/);
   api.openCheckout({ amount: "33.98", item: "Bundle", orderId: "ORD-1001", invoiceId: "INV-77", sku: "BNDL-1", items: JSON.stringify(ITEMS), customerRefundAddress: KAS_ADDR });
-  await sleep(150);
-  const create = calls.find((c) => c.path === "/api/pay/sessions");
-  assert.equal(create.body.order_id, "ORD-1001");
-  assert.equal(create.body.invoice_id, "INV-77");
-  assert.equal(create.body.sku, "BNDL-1");
-  assert.equal(create.body.customer_refund_address, KAS_ADDR);
-  assert.equal(create.body.line_items.length, 2);
-  const countdown = byAttr(body, "data-kasgate-countdown");
-  assert.match(countdown.textContent, /^00:0[12]$/);
-  assert.match(byAttr(body, "data-kasgate-locked-price").textContent, /\$33\.98 USD \u2192 33\.98 USDC \(1:1\)/);
-  assert.equal(byAttr(body, "data-kasgate-order").textContent, "Order ORD-1001 \u00b7 Invoice INV-77");
-  assert.ok(byAttr(body, "data-kasgate-refresh").hasAttribute("hidden"));
-  await sleep(2300);
-  assert.equal(countdown.textContent, "00:00");
-  assert.equal(byAttr(body, "data-kasgate-rate-msg").textContent, "Rate lock expired \u2014 refresh quote");
-  assert.ok(!byAttr(body, "data-kasgate-refresh").hasAttribute("hidden"), "refresh button shown");
-  assert.ok(byAttr(body, "data-kasgate-simulate").hasAttribute("disabled"), "expired quote cannot be paid");
-  const before = calls.filter((c) => c.path === "/api/pay/sessions").length;
-  byAttr(body, "data-kasgate-refresh").click();
-  await sleep(150);
-  assert.equal(calls.filter((c) => c.path === "/api/pay/sessions").length, before + 1, "refresh re-creates the quote");
-  api.close();
+  try {
+    await sleep(150);
+    const create = calls.find((c) => c.path === "/api/pay/sessions");
+    assert.equal(create.body.order_id, "ORD-1001");
+    assert.equal(create.body.invoice_id, "INV-77");
+    assert.equal(create.body.sku, "BNDL-1");
+    assert.equal(create.body.customer_refund_address, KAS_ADDR);
+    assert.equal(create.body.line_items.length, 2);
+    const countdown = byAttr(body, "data-kasgate-countdown");
+    assert.match(countdown.textContent, /^00:0[12]$/);
+    assert.match(byAttr(body, "data-kasgate-locked-price").textContent, /\$33\.98 USD \u2192 33\.98 USDC \(1:1\)/);
+    assert.equal(byAttr(body, "data-kasgate-order").textContent, "Order ORD-1001 \u00b7 Invoice INV-77");
+    assert.ok(byAttr(body, "data-kasgate-refresh").hasAttribute("hidden"));
+    await sleep(2300);
+    assert.equal(countdown.textContent, "00:00");
+    assert.equal(byAttr(body, "data-kasgate-rate-msg").textContent, "Rate lock expired. Refresh quote to continue.");
+    assert.ok(!byAttr(body, "data-kasgate-refresh").hasAttribute("hidden"), "refresh button shown");
+    assert.ok(byAttr(body, "data-kasgate-simulate").hasAttribute("disabled"), "expired quote cannot be paid");
+    const before = calls.filter((c) => c.path === "/api/pay/sessions").length;
+    byAttr(body, "data-kasgate-refresh").click();
+    await sleep(150);
+    assert.equal(calls.filter((c) => c.path === "/api/pay/sessions").length, before + 1, "refresh re-creates the quote");
+  } finally {
+    api.close();
+  }
 });
 
 test("auto.js: a session echoing a different order_id is refused (fail closed)", async () => {

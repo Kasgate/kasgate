@@ -1,7 +1,8 @@
 import { KASPA_NETWORK } from "@/lib/config";
 import { kasgatePayAutoJs } from "@/lib/kasgate-pay-auto-js";
+import { isFiatBuyEnabled } from "@/lib/server/fiat-redirect";
 
-export const dynamic = "force-static";
+export const dynamic = "force-dynamic";
 
 const HEADERS = {
   "Content-Type": "application/javascript; charset=utf-8",
@@ -11,12 +12,14 @@ const HEADERS = {
   "Cross-Origin-Resource-Policy": "cross-origin",
 };
 
-/** The build's network (NEXT_PUBLIC_KASPA_NETWORK): live-only on kaspa:mainnet, demo / sandbox on testnet-10. */
-const AUTO_JS = kasgatePayAutoJs(KASPA_NETWORK);
+/** Pre-rendered variants for this deployment's Kaspa network; only the boolean buyKasEnabled flag varies at runtime. */
+const AUTO_JS_BUY_OFF = kasgatePayAutoJs(KASPA_NETWORK, { buyKasEnabled: false });
+const AUTO_JS_BUY_ON = kasgatePayAutoJs(KASPA_NETWORK, { buyKasEnabled: true });
 
 /** /pay/v1/auto.js: the one-line KasGate Pay embed (zero dependencies) for this deployment's Kaspa network. */
 export function GET(): Response {
-  return new Response(AUTO_JS, { status: 200, headers: HEADERS });
+  const body = isFiatBuyEnabled() ? AUTO_JS_BUY_ON : AUTO_JS_BUY_OFF;
+  return new Response(body, { status: 200, headers: HEADERS });
 }
 
 export function HEAD(): Response {
