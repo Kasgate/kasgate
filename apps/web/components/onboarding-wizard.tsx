@@ -40,6 +40,7 @@ import { KasGateMark } from "./kasgate-mark";
 import { ApiKeyReveal } from "./api-key-reveal";
 import { CopyButton } from "./copy-button";
 import { EndpointForm } from "./endpoint-form";
+import { GuidedStoreSetupCta } from "./guided-store-setup-cta";
 import { PayoutRequiredBanner } from "./payout-required-banner";
 import { ErrorBanner, Field } from "./ui";
 import { WalletProofPanel, type WalletProof } from "./wallet-proof";
@@ -134,7 +135,9 @@ export function OnboardingWizard({ initialMerchant, initialPath = "store" }: { i
             <ArrowRight className="h-4 w-4" aria-hidden />
           </Link>
         </div>
-      ) : null}
+      ) : (
+        <GuidedStoreSetupCta className="mb-6" compact />
+      )}
 
       <ol className="mb-8 grid grid-cols-3 gap-2" aria-label="Progress">
         {steps.map((s) => {

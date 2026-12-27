@@ -36,6 +36,7 @@ import { AutoCreditPanel } from "./auto-credit-panel";
 import { ChannelsPanel } from "./channels-panel";
 import { CopyButton } from "./copy-button";
 import { DashboardOnboardingChecklist } from "./dashboard-onboarding-checklist";
+import { GuidedStoreSetupCta } from "./guided-store-setup-cta";
 import { EndpointsPanel } from "./endpoints-panel";
 import { KasGateMark } from "./kasgate-mark";
 import { OfframpHooksPanel } from "./offramp-hooks-panel";
@@ -366,6 +367,7 @@ export function DashboardClient({ sellKasEnabled = false }: { sellKasEnabled?: b
             endpointsCount={endpoints.length}
             onJumpToSection={jumpToSection}
           />
+          <GuidedStoreSetupCta compact />
 
           <div
             role="tablist"

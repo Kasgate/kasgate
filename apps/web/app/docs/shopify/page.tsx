@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { ArrowRight, CheckCircle2, Code2, Link2 } from "lucide-react";
 import Link from "next/link";
+import { GuidedStoreSetupCta } from "@/components/guided-store-setup-cta";
 import { C, GuideBrand, GuideBreadcrumb, GuideList, GuideSourceLink, GuideStep } from "@/components/merchant-guide";
 import { SHOPIFY_PLUGIN_URL, ShopifyLogo } from "@/components/pay-surfaces";
 import { IS_TESTNET } from "@/lib/config";
@@ -27,6 +28,8 @@ export default async function ShopifyGuidePage() {
         Start accepting KAS, USDC, and USDT on your Shopify store in two minutes with direct wallet settlement. Non technical store owners can paste a ready made Pay button or Checkout Link right away, with zero coding or partner approval required.
         {IS_TESTNET ? " This site runs on Kaspa Testnet 10, where test KAS has no value." : ""}
       </p>
+
+      <GuidedStoreSetupCta platform="shopify" className="mt-6" />
 
       <section
         id="quick-start"
