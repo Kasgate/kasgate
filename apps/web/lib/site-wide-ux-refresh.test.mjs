@@ -298,8 +298,11 @@ test("checkout preview: buyers pay KAS on Kaspa L1 and merchants receive KAS or 
   assert.ok(modal.includes("Buyer pays the KAS amount on Kaspa L1"), "stablecoin rails keep the buyer payment in KAS");
   assert.ok(modal.includes("~$"), "stablecoin merchant payout is shown as an approximate USD amount");
   // QR stays the plain Kaspa address and the URI stays a KAS L1 payment URI for non kUSDT rails.
-  assert.match(modal, /<QrCode\s+value=\{sampleAddress\}/, "QR encodes the plain sample Kaspa address");
-  assert.match(modal, /return `\$\{sampleAddress\}\?amount=\$\{kasAmountForUri\}&label=KasGatePreview`/, "non kUSDT URI is the KAS amount URI");
+  // The plain sample address stays available through the Plain address QR fallback and copy buttons.
+  assert.match(modal, /buildPlainKaspaQrAddress\(\{ address: sampleAddress/, "plain address fallback is built from the sample address");
+  assert.match(modal, /<KaspaQrCard[\s\S]*?mode="single"[\s\S]*?address=\{sampleAddress\}/, "single output preview reuses the Phase 1 QR card with the plain address fallback");
+  assert.match(modal, /kusdtQrMode === "plain" \? plainPreviewAddress : previewUri/, "kUSDT preview keeps a plain address QR fallback");
+  assert.match(modal, /buildKaspaQrUri\(\{ address: sampleAddress, amountSompi: previewSompi/, "non kUSDT URI is the canonical KAS amount URI");
 });
 
 test("checkout preview: modal copy has no swap or fiat partner names, no dashes, and no version labels", () => {
@@ -366,4 +369,122 @@ test("signup redirect: /signup redirects to /onboarding", () => {
   const page = src("app/signup/page.tsx");
   assert.ok(page.includes('import { redirect } from "next/navigation"'));
   assert.ok(page.includes('redirect("/onboarding")'));
+});
+
+// ---------------------------------------------------------------- checkout preview: fiat first sheet (matches Phase 1 checkout)
+
+test("checkout preview fiat first: merchant, countdown, USD total lead and exact KAS follows", () => {
+  const modal = src(PREVIEW_MODAL);
+  const hero = modal.indexOf("data-preview-fiat-hero");
+  const grid = modal.indexOf("md:grid-cols-2");
+  assert.ok(hero > 0 && hero < grid, "fiat first hero renders above the preview columns");
+  const merchant = modal.indexOf("data-preview-hero-merchant");
+  const countdown = modal.indexOf("data-preview-hero-countdown");
+  const badge = modal.indexOf("data-preview-only-badge");
+  const usd = modal.indexOf("data-preview-fiat-total");
+  const kas = modal.indexOf("data-preview-kas-secondary");
+  assert.ok(merchant > hero && countdown > merchant, "sample merchant name and countdown pill sit at the top of the hero");
+  assert.ok(badge > countdown && usd > badge && kas > usd, "preview badge, USD total, then exact KAS amount");
+  assert.match(modal, /const SAMPLE_MERCHANT_NAME = "Sample Coffee Shop"/);
+  assert.match(modal, /const PREVIEW_COUNTDOWN_SECONDS = 15 \* 60 - 1/, "sample countdown starts at 14:59");
+  assert.match(modal, /\{formatCountdown\(secondsLeft\)\}/, "countdown uses the shared mm:ss formatter");
+  assert.match(modal, /const usdTotal = `\$\$\{selectedItem\.usd\.toFixed\(2\)\} USD`/, "USD total matches the live checkout fiat display");
+  assert.match(modal, /\{usdTotal\}/);
+  assert.match(modal, /data-preview-kas-secondary=""[\s\S]{0,200}\{kasAmount\} KAS/, "exact KAS amount is secondary under the USD total");
+  assert.ok(modal.includes("Preview only: sample checkout, no real funds move"), "unmistakable preview only badge");
+  assert.match(modal, /Preview only\. No real funds move here\./, "existing preview only header copy stays");
+  assert.ok(modal.includes("Preview only: this sample address cannot receive funds."), "QR area keeps preview only labeling");
+});
+
+test("checkout preview fiat first: Payment details is collapsed by default and lists sompi, rate, rail, and outputs", () => {
+  const modal = src(PREVIEW_MODAL);
+  assert.match(modal, /const \[paymentDetailsOpen, setPaymentDetailsOpen\] = useState\(false\)/, "collapsed by default");
+  assert.match(modal, /aria-expanded=\{paymentDetailsOpen\}/);
+  assert.match(modal, /aria-controls=\{paymentDetailsId\}/);
+  assert.match(modal, /\{paymentDetailsOpen \? \(/, "panel renders only when expanded");
+  assert.ok(modal.includes("<span>Payment details</span>"));
+  for (const label of ["Exact sompi", "Locked rate", "Settlement rail", "Outputs and fee"]) {
+    assert.ok(modal.includes("<span>" + label + "</span>"), label + " row");
+  }
+  assert.ok(modal.includes("Single output straight to merchant address"));
+  assert.ok(modal.includes("Single output to conversion deposit (0% on chain fee)"));
+  assert.match(modal, /setPaymentDetailsOpen\(false\);/, "reopening the preview collapses Payment details again");
+});
+
+test("checkout preview fiat first: amount wallet CTA and plain address QR fallback reuse the Phase 1 QR card", () => {
+  const modal = src(PREVIEW_MODAL);
+  const card = src("components/kaspa-qr-card.tsx");
+  assert.match(modal, /import \{ KaspaQrCard \} from "\.\/kaspa-qr-card"/);
+  assert.match(modal, /<KaspaQrCard\s+mode="single"/);
+  assert.match(modal, /hideSompiInline/, "sompi stays inside Payment details");
+  assert.ok(card.includes("Open in Kaspa wallet"));
+  assert.ok(card.includes("Amount QR") && card.includes("Plain address QR"));
+  assert.ok(card.includes("Wallet rejects amount links? Scan the plain address QR or copy address and exact KAS below."));
+  assert.ok(modal.includes("Wallet rejects amount links? Scan the plain address QR or copy address and exact KAS below."));
+  assert.match(modal, /import \{ buildKaspaQrUri, buildPlainKaspaQrAddress \} from "@\/lib\/kaspa-qr"/);
+});
+
+test("checkout preview fiat first: canonical URIs never double prefix on Mainnet or Testnet 10", async () => {
+  const { buildKaspaQrUri, buildPlainKaspaQrAddress } = await import("./kaspa-qr.ts");
+  const { kasDecimalToSompi } = await import("./kaspa-uri.ts");
+  const { formatKasAmountForUri } = await import("./kas-usd-price.ts");
+  const modal = src(PREVIEW_MODAL);
+  const main = modal.match(/const SAMPLE_MAINNET_ADDRESS = "([^"]+)"/)[1];
+  const tn = modal.match(/const SAMPLE_TESTNET_ADDRESS = "([^"]+)"/)[1];
+  for (const [address, network, hrp] of [
+    [main, "kaspa:mainnet", "kaspa:"],
+    [tn, "kaspa:testnet-10", "kaspatest:"],
+  ]) {
+    for (const usd of [12, 49, 199]) {
+      const sompi = kasDecimalToSompi(formatKasAmountForUri(usd, 0.1));
+      const uri = buildKaspaQrUri({ address, amountSompi: sompi, network, outputCount: 1 });
+      assert.ok(uri.startsWith(hrp), uri);
+      assert.ok(!/(kaspa|kaspatest):(kaspa|kaspatest):/.test(uri), "double prefix in " + uri);
+      assert.equal(uri.split(":").length, 2, "exactly one HRP separator in " + uri);
+      assert.match(uri, /\?amount=\d+(\.\d{1,8})?$/);
+      assert.ok(!uri.includes(","));
+      const plain = buildPlainKaspaQrAddress({ address, network, outputCount: 1 });
+      assert.equal(plain, address);
+      assert.ok(!plain.includes("?"));
+    }
+    // Already prefixed input stays single prefixed; a foreign prefix is refused.
+    assert.throws(() => buildKaspaQrUri({ address: hrp + address, amountSompi: 1n, network, outputCount: 1 }));
+  }
+  assert.equal(
+    buildKaspaQrUri({ address: main, amountSompi: kasDecimalToSompi(formatKasAmountForUri(199, 0.025)), network: "kaspa:mainnet" }),
+    main + "?amount=7960",
+  );
+});
+
+test("checkout preview fiat first: optional Don't have KAS yet guide mirrors the live checkout", () => {
+  const modal = src(PREVIEW_MODAL);
+  assert.match(modal, /const \[buyKasGuideOpen, setBuyKasGuideOpen\] = useState\(false\)/, "guide collapsed by default");
+  assert.match(modal, /aria-expanded=\{buyKasGuideOpen\}/);
+  assert.ok(modal.includes("Don&apos;t have KAS yet?"));
+  assert.match(modal, /\{!isKusdt \? \(\s*<div className="rounded-xl border border-zinc-800 bg-zinc-950\/60" data-preview-buy-kas=""/, "guide hidden for the Testnet 10 kUSDT preview");
+  assert.ok(modal.includes("Buy KAS with card through our non custodial fiat on ramp partner in a new tab."));
+  assert.ok(modal.includes("label=\"Copy payment address\""));
+  assert.ok(modal.includes("label=\"Copy exact KAS amount\""));
+  assert.match(modal, /<CopyButton value=\{kasAmountForUri\} label="Copy exact KAS amount"/, "copied KAS amount is the ungrouped exact amount");
+  assert.match(modal, /buyKasEnabled = false/, "optional prop defaults to the safe preview state");
+  assert.match(modal, /const buyKasHref = buildBuyKasWithCardHref\(selectedItem\.usd\.toFixed\(2\)\)/);
+  assert.match(modal, /href=\{buyKasHref\}\s+target="_blank"\s+rel="noopener noreferrer"/);
+  assert.match(modal, /data-preview-buy-kas-state="preview"/, "preview only action when card purchases are not enabled");
+  assert.ok(!/fetch\(|method:\s*"POST"|\/api\/pay/.test(modal), "preview performs no writes");
+});
+
+test("checkout preview fiat first: buy KAS href carries only a validated amount", async () => {
+  const { buildBuyKasWithCardHref } = await import("./pay-phase-c.ts");
+  assert.equal(buildBuyKasWithCardHref("12.00"), "/go/buy-kas?amount=12.00");
+  assert.equal(buildBuyKasWithCardHref("199.00"), "/go/buy-kas?amount=199.00");
+  assert.equal(buildBuyKasWithCardHref("0.50"), "/go/buy-kas");
+});
+
+test("checkout preview fiat first: kUSDT remains Testnet 10 only and new copy stays clean", () => {
+  const modal = src(PREVIEW_MODAL);
+  assert.match(modal, /rail === "kusdt" && !IS_TESTNET \? "kas" : rail/);
+  assert.match(modal, /PREVIEW_RAILS\.filter\(\(option\) => IS_TESTNET \|\| !option\.testnetOnly\)/);
+  assert.ok(!/change[\s_-]?now|changelly|moonpay|transak|ramp network|simplex|banxa|mercuryo/i.test(modal), "no partner names");
+  assert.ok(!/[\u2014\u2013]/.test(modal), "no em or en dashes");
+  assert.ok(!/\bBeta\b|\bV2\b/.test(modal), "no Beta or version labels");
 });

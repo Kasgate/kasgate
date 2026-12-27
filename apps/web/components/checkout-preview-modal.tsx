@@ -1,10 +1,17 @@
 "use client";
 
-import { ArrowRight, CheckCircle2, Eye, ExternalLink, ShieldCheck, Sparkles, X, Zap } from "lucide-react";
+import { ArrowRight, CheckCircle2, ChevronDown, Clock, Eye, ExternalLink, ShieldCheck, Smartphone, Sparkles, X, Zap } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useId, useMemo, useState } from "react";
 import { IS_TESTNET } from "@/lib/config";
 import { ILLUSTRATIVE_USD_PER_KAS, fetchLiveKasUsd, formatKasAmountForUri, formatKasFromUsd, formatKasUsdRate } from "@/lib/kas-usd-price";
+import { KASPA_NETWORK } from "@/lib/config";
+import { buildKaspaQrUri, buildPlainKaspaQrAddress } from "@/lib/kaspa-qr";
+import { kasDecimalToSompi } from "@/lib/kaspa-uri";
+import { formatCountdown } from "@/lib/pay-links";
+import { buildBuyKasWithCardHref, BUY_KAS_WITH_CARD_NOTE } from "@/lib/pay-phase-c";
+import { CopyButton } from "./copy-button";
+import { KaspaQrCard } from "./kaspa-qr-card";
 import { QrCode } from "./qr-code";
 
 interface PreviewItem {
@@ -25,7 +32,8 @@ const PREVIEW_ITEMS: readonly PreviewItem[] = [
 const PREVIEW_USD_PER_KAS = ILLUSTRATIVE_USD_PER_KAS;
 
 const SAMPLE_MAINNET_ADDRESS = "kaspa:qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqkx9awp4e";
-const SAMPLE_TESTNET_ADDRESS = "kaspatest:qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq39t5z3c";
+// Checksum valid sample addresses so the canonical kaspa-qr helpers accept them on both networks.
+const SAMPLE_TESTNET_ADDRESS = "kaspatest:qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqhqrxplya";
 
 type PreviewRail = "kas" | "usdc:base" | "usdt:base" | "usdt:bnb" | "usdt:solana" | "kusdt";
 
@@ -52,21 +60,49 @@ const PREVIEW_RAILS: readonly PreviewRailOption[] = [
 
 const DEFAULT_PREVIEW_RAIL: PreviewRailOption = { id: "kas", label: "Kaspa (KAS)", payoutAsset: "KAS", payoutNetwork: "Kaspa" };
 
+/** Sample merchant shown at the top of the fiat first preview sheet. */
+const SAMPLE_MERCHANT_NAME = "Sample Coffee Shop";
+
+/** Sample quote countdown, matching the 15 minute live checkout quote window. */
+const PREVIEW_COUNTDOWN_SECONDS = 15 * 60 - 1;
+
 const SETTLEMENT_COPY =
   "Buyers pay in KAS on Kaspa L1, while merchants choose to receive KAS directly or auto settled USDC or USDT.";
 
 export function CheckoutPreviewTrigger({
   className = "btn-secondary min-h-[44px] px-4 py-2 text-sm",
   label = "Preview Live Checkout",
+  buyKasEnabled = false,
 }: {
   className?: string;
   label?: string;
+  /** True when the server has a card purchase redirect configured; otherwise the guide shows a preview only action. */
+  buyKasEnabled?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [selectedItemId, setSelectedItemId] = useState<string>(DEFAULT_PREVIEW_ITEM.id);
   const [rail, setRail] = useState<PreviewRail>("kas");
   const titleId = useId();
   const [liveKasUsd, setLiveKasUsd] = useState<number | null>(null);
+  const [secondsLeft, setSecondsLeft] = useState(PREVIEW_COUNTDOWN_SECONDS);
+  const [paymentDetailsOpen, setPaymentDetailsOpen] = useState(false);
+  const [buyKasGuideOpen, setBuyKasGuideOpen] = useState(false);
+  const [kusdtQrMode, setKusdtQrMode] = useState<"amount" | "plain">("amount");
+  const paymentDetailsId = useId();
+  const buyKasPanelId = useId();
+
+  // Sample countdown: restarts at 14:59 each time the preview opens and ticks down like a live quote.
+  useEffect(() => {
+    if (!open) return;
+    setSecondsLeft(PREVIEW_COUNTDOWN_SECONDS);
+    setPaymentDetailsOpen(false);
+    setBuyKasGuideOpen(false);
+    setKusdtQrMode("amount");
+    const timer = window.setInterval(() => {
+      setSecondsLeft((seconds) => (seconds > 0 ? seconds - 1 : 0));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [open]);
 
   // Load the live KAS/USD rate each time the preview opens; null keeps the illustrative rate.
   useEffect(() => {
@@ -110,12 +146,49 @@ export function CheckoutPreviewTrigger({
   const kasAmountForUri = useMemo(() => formatKasAmountForUri(selectedItem.usd, usdPerKas), [selectedItem.usd, usdPerKas]);
   const sampleAddress = IS_TESTNET ? SAMPLE_TESTNET_ADDRESS : SAMPLE_MAINNET_ADDRESS;
 
+  // Exact preview sompi derived from the ungrouped URI amount (never the grouped display amount).
+  const previewSompi = useMemo(() => {
+    try {
+      return kasAmountForUri ? kasDecimalToSompi(kasAmountForUri) : null;
+    } catch {
+      return null;
+    }
+  }, [kasAmountForUri]);
+
+  // Canonical amount carrying URI built by kaspa-qr, which validates the network HRP and rejects double prefixes.
   const previewUri = useMemo(() => {
     if (isKusdt) {
       return `${sampleAddress}?amount=${selectedItem.usd.toFixed(2)}&asset=kusdt-tn10&label=KasGatePreview`;
     }
-    return `${sampleAddress}?amount=${kasAmountForUri}&label=KasGatePreview`;
-  }, [isKusdt, kasAmountForUri, sampleAddress, selectedItem.usd]);
+    if (previewSompi === null) return sampleAddress;
+    try {
+      return buildKaspaQrUri({ address: sampleAddress, amountSompi: previewSompi, network: KASPA_NETWORK, outputCount: 1 });
+    } catch {
+      return sampleAddress;
+    }
+  }, [isKusdt, previewSompi, sampleAddress, selectedItem.usd]);
+
+  const plainPreviewAddress = useMemo(() => {
+    try {
+      return buildPlainKaspaQrAddress({ address: sampleAddress, network: KASPA_NETWORK, outputCount: 1 });
+    } catch {
+      return sampleAddress;
+    }
+  }, [sampleAddress]);
+
+  const usdTotal = `$${selectedItem.usd.toFixed(2)} USD`;
+  const buyKasHref = buildBuyKasWithCardHref(selectedItem.usd.toFixed(2));
+  const lockedRateText = isLiveRate
+    ? `$${formatKasUsdRate(usdPerKas)} per KAS (live rate)`
+    : `$${PREVIEW_USD_PER_KAS.toFixed(2)} per KAS (illustrative preview rate)`;
+  const settlementRailText = isKusdt
+    ? "kUSDT on Kaspa (Testnet 10)"
+    : isStablePayout
+      ? `${activeRailOption.payoutAsset} auto settlement on ${activeRailOption.payoutNetwork}`
+      : "Direct KAS on Kaspa L1";
+  const outputsNote = isStablePayout
+    ? "Single output to conversion deposit (0% on chain fee)"
+    : "Single output straight to merchant address";
 
   const merchantPayout = isStablePayout
     ? `~$${selectedItem.usd.toFixed(2)} ${activeRailOption.payoutAsset} on ${activeRailOption.payoutNetwork}`
@@ -191,6 +264,40 @@ export function CheckoutPreviewTrigger({
               >
                 <X className="h-4 w-4" aria-hidden />
               </button>
+            </div>
+
+            <div
+              className="mt-5 rounded-xl border border-zinc-800 bg-zinc-950/80 p-4 text-center sm:p-5"
+              data-preview-fiat-hero=""
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-medium text-teal-300" data-preview-hero-merchant="">
+                  {SAMPLE_MERCHANT_NAME}
+                </span>
+                <span
+                  className="inline-flex items-center gap-1 rounded-full border border-zinc-800 bg-zinc-900 px-2.5 py-0.5 font-mono text-zinc-200"
+                  data-preview-hero-countdown=""
+                >
+                  <Clock className="h-3 w-3 text-teal-400" aria-hidden />
+                  {formatCountdown(secondsLeft)}
+                </span>
+              </div>
+              <p
+                className="mt-3 inline-flex rounded-full border border-amber-500/40 bg-amber-500/10 px-2.5 py-0.5 text-[11px] font-medium text-amber-100"
+                data-preview-only-badge=""
+              >
+                Preview only: sample checkout, no real funds move
+              </p>
+              <p className="mt-3 text-xs uppercase tracking-wider text-zinc-500">Total due</p>
+              <p className="mt-1 text-4xl font-bold tracking-tight text-zinc-50 sm:text-5xl" data-preview-fiat-total="">
+                {usdTotal}
+              </p>
+              <p className="mt-2 font-mono text-base font-medium text-zinc-300" data-preview-kas-secondary="">
+                {isKusdt ? `${selectedItem.usd.toFixed(2)} kUSDT` : `${kasAmount} KAS`}
+              </p>
+              <p className="mt-1 text-xs text-zinc-400" data-preview-hero-item="">
+                {selectedItem.label}
+              </p>
             </div>
 
             <div className="mt-5 grid min-w-0 gap-5 md:grid-cols-2">
@@ -284,20 +391,15 @@ export function CheckoutPreviewTrigger({
                 </div>
               </div>
 
-              <div className="flex min-w-0 flex-col items-center justify-between rounded-xl border border-zinc-800 bg-zinc-900/60 p-4 text-center">
-                <div className="w-full min-w-0">
-                  <p className="text-xs text-zinc-400">{selectedItem.label}</p>
-                  <p className="mt-1 font-mono text-2xl font-bold text-kas-300" data-preview-amount="">
-                    {isKusdt
-                      ? `${selectedItem.usd.toFixed(2)} kUSDT`
-                      : `${kasAmount} KAS`}
-                  </p>
-                  <p className="mt-0.5 text-[11px] text-zinc-500" data-preview-rate={isKusdt ? "kusdt" : isLiveRate ? "live" : "illustrative"}>
+              <div className="flex min-w-0 flex-col gap-4" data-preview-sheet="">
+                <div className="min-w-0 rounded-xl border border-zinc-800 bg-zinc-900/60 p-4 text-center">
+                  <p className="text-[11px] text-zinc-500" data-preview-rate={isKusdt ? "kusdt" : isLiveRate ? "live" : "illustrative"}>
                     {isKusdt
                       ? "Testnet 10 stablecoin preview"
-                      : isLiveRate
-                        ? `Buyer pays in KAS on Kaspa L1. Live rate: $${formatKasUsdRate(usdPerKas)} per KAS`
-                        : `Buyer pays in KAS on Kaspa L1. Illustrative preview at $${PREVIEW_USD_PER_KAS.toFixed(2)} per KAS`}
+                      : "Buyer pays in KAS on Kaspa L1"}
+                  </p>
+                  <p className="sr-only" data-preview-amount="">
+                    {isKusdt ? `${selectedItem.usd.toFixed(2)} kUSDT` : `${kasAmount} KAS`}
                   </p>
                   {!isKusdt ? (
                     <p className="mt-2 text-xs text-zinc-300" data-preview-merchant-payout={activeRail}>
@@ -312,26 +414,221 @@ export function CheckoutPreviewTrigger({
                   )}
                 </div>
 
-                <div className="my-4 rounded-xl bg-white p-2.5 shadow-inner">
-                  <QrCode
-                    value={sampleAddress}
-                    size={160}
-                    label="Interactive checkout preview QR code"
-                    testId="checkout-preview-qr"
-                  />
+                {!isKusdt && previewSompi !== null ? (
+                  <div className="min-w-0" data-preview-qr-card="kas">
+                    <KaspaQrCard
+                      mode="single"
+                      address={sampleAddress}
+                      amountSompi={previewSompi}
+                      network={KASPA_NETWORK}
+                      title="Preview QR code"
+                      hideSompiInline
+                      testId="checkout-preview-qr-card"
+                    />
+                    <p className="mt-2 text-center text-[11px] text-zinc-500" data-preview-qr-note="">
+                      Preview only: this sample address cannot receive funds.
+                    </p>
+                  </div>
+                ) : (
+                  <div
+                    className="min-w-0 space-y-4 rounded-xl border border-zinc-800 bg-zinc-950/70 p-4"
+                    data-preview-qr-card="kusdt"
+                    data-testid="checkoutPreviewKusdtQrCard"
+                  >
+                    <div className="flex flex-col items-center gap-3">
+                      <a
+                        href={previewUri}
+                        className="btn-primary w-full justify-center py-3 text-base font-semibold sm:w-auto sm:px-5 sm:py-2.5 sm:text-sm"
+                        data-preview-open-wallet=""
+                      >
+                        <Smartphone className="h-4 w-4" aria-hidden />
+                        Open in Kaspa wallet
+                      </a>
+                      <div className="rounded-xl bg-white p-2.5 shadow-inner">
+                        <QrCode
+                          value={kusdtQrMode === "plain" ? plainPreviewAddress : previewUri}
+                          size={160}
+                          label={
+                            kusdtQrMode === "plain"
+                              ? "Preview plain address QR code"
+                              : "Interactive checkout preview QR code"
+                          }
+                          testId="checkout-preview-qr"
+                        />
+                      </div>
+                      <div className="flex flex-col items-center gap-1.5 text-center">
+                        <div className="inline-flex rounded-lg border border-zinc-800 bg-zinc-900 p-0.5 text-xs" role="group" aria-label="QR code format">
+                          <button
+                            type="button"
+                            onClick={() => setKusdtQrMode("amount")}
+                            aria-pressed={kusdtQrMode === "amount"}
+                            data-preview-qr-mode="amount"
+                            className={
+                              "rounded-md px-2.5 py-1 font-medium transition " +
+                              (kusdtQrMode === "amount" ? "bg-teal-500/20 text-teal-200" : "text-zinc-400 hover:text-zinc-200")
+                            }
+                          >
+                            Amount QR
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setKusdtQrMode("plain")}
+                            aria-pressed={kusdtQrMode === "plain"}
+                            data-preview-qr-mode="plain"
+                            className={
+                              "rounded-md px-2.5 py-1 font-medium transition " +
+                              (kusdtQrMode === "plain" ? "bg-teal-500/20 text-teal-200" : "text-zinc-400 hover:text-zinc-200")
+                            }
+                          >
+                            Plain address QR
+                          </button>
+                        </div>
+                        <p className="max-w-xs text-xs leading-relaxed text-zinc-400" data-preview-plain-fallback-note="">
+                          Wallet rejects amount links? Scan the plain address QR or copy address and exact KAS below.
+                        </p>
+                      </div>
+                    </div>
+                    <div className="space-y-2 rounded-lg border border-zinc-800 bg-zinc-900/60 p-3 text-left">
+                      <div className="min-w-0">
+                        <p className="text-[11px] uppercase tracking-wider text-zinc-500">Kaspa address</p>
+                        <p className="mt-0.5 break-all font-mono text-xs text-zinc-200">{plainPreviewAddress}</p>
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-[11px] uppercase tracking-wider text-zinc-500">Exact amount</p>
+                        <p className="mt-0.5 font-mono text-sm font-semibold text-zinc-100">{selectedItem.usd.toFixed(2)} kUSDT</p>
+                      </div>
+                    </div>
+                    <p className="text-center text-[11px] text-zinc-500">Preview only: this sample address cannot receive funds.</p>
+                  </div>
+                )}
+
+                <div className="rounded-xl border border-zinc-800 bg-zinc-950/60" data-preview-payment-details="">
+                  <button
+                    type="button"
+                    onClick={() => setPaymentDetailsOpen((value) => !value)}
+                    aria-expanded={paymentDetailsOpen}
+                    aria-controls={paymentDetailsId}
+                    data-preview-payment-details-toggle=""
+                    className="flex w-full items-center justify-between gap-2 px-4 py-3 text-left text-xs font-medium text-zinc-300 transition hover:text-zinc-100"
+                  >
+                    <span>Payment details</span>
+                    <ChevronDown
+                      className={"h-4 w-4 text-zinc-400 transition-transform " + (paymentDetailsOpen ? "rotate-180" : "")}
+                      aria-hidden
+                    />
+                  </button>
+                  {paymentDetailsOpen ? (
+                    <div
+                      id={paymentDetailsId}
+                      data-preview-payment-details-panel=""
+                      className="space-y-2 border-t border-zinc-800 px-4 py-3 text-xs text-zinc-400"
+                    >
+                      {!isKusdt && previewSompi !== null ? (
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span>Exact sompi</span>
+                          <span className="font-mono text-zinc-200" data-preview-sompi="">
+                            {previewSompi.toString()} sompi
+                          </span>
+                        </div>
+                      ) : null}
+                      {!isKusdt ? (
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span>Locked rate</span>
+                          <span className="font-mono text-zinc-200" data-preview-locked-rate="">
+                            {lockedRateText}
+                          </span>
+                        </div>
+                      ) : null}
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span>Settlement rail</span>
+                        <span className="text-zinc-200" data-preview-details-rail={activeRail}>
+                          {settlementRailText}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span>Outputs and fee</span>
+                        <span className="text-right text-zinc-200" data-preview-outputs-note="">
+                          {outputsNote}
+                        </span>
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-[11px] font-medium text-zinc-400">
+                          {isKusdt ? "Sample kUSDT payment URI" : "Sample KAS payment URI on Kaspa L1"}
+                        </p>
+                        <code
+                          className="mt-1 block max-w-full overflow-x-auto rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-[11px] text-zinc-300"
+                          data-preview-uri=""
+                        >
+                          {previewUri}
+                        </code>
+                      </div>
+                    </div>
+                  ) : null}
                 </div>
 
-                <div className="w-full min-w-0 text-left">
-                  <p className="text-[11px] font-medium text-zinc-400">
-                    {isKusdt ? "Sample kUSDT payment URI" : "Sample KAS payment URI on Kaspa L1"}
-                  </p>
-                  <code
-                    className="mt-1 block max-w-full overflow-x-auto rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-[11px] text-zinc-300"
-                    data-preview-uri=""
-                  >
-                    {previewUri}
-                  </code>
-                </div>
+                {!isKusdt ? (
+                  <div className="rounded-xl border border-zinc-800 bg-zinc-950/60" data-preview-buy-kas="">
+                    <button
+                      type="button"
+                      onClick={() => setBuyKasGuideOpen((value) => !value)}
+                      aria-expanded={buyKasGuideOpen}
+                      aria-controls={buyKasPanelId}
+                      data-preview-dont-have-kas-toggle=""
+                      className="flex w-full items-center justify-between gap-2 px-4 py-3 text-left text-xs font-medium text-zinc-300 transition hover:text-zinc-100"
+                    >
+                      <span>Don&apos;t have KAS yet?</span>
+                      <ChevronDown
+                        className={"h-4 w-4 text-zinc-400 transition-transform " + (buyKasGuideOpen ? "rotate-180" : "")}
+                        aria-hidden
+                      />
+                    </button>
+                    {buyKasGuideOpen ? (
+                      <div
+                        id={buyKasPanelId}
+                        data-preview-dont-have-kas-panel=""
+                        className="space-y-3 border-t border-zinc-800 px-4 py-3.5"
+                      >
+                        <ol className="list-decimal space-y-1.5 pl-4 text-xs leading-relaxed text-zinc-300" data-preview-dont-have-kas-steps="">
+                          <li>Buy KAS with card through our non custodial fiat on ramp partner in a new tab.</li>
+                          <li>
+                            Send the exact KAS amount to this payment address or your own Kaspa wallet, then return to
+                            this open invoice tab.
+                          </li>
+                        </ol>
+                        <div className="flex flex-wrap gap-2">
+                          <CopyButton value={plainPreviewAddress} label="Copy payment address" className="text-xs" />
+                          <CopyButton value={kasAmountForUri} label="Copy exact KAS amount" className="text-xs" />
+                        </div>
+                        {buyKasEnabled ? (
+                          <a
+                            href={buyKasHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="btn-secondary w-full justify-center text-sm"
+                            data-preview-buy-kas-link=""
+                          >
+                            <ExternalLink className="h-4 w-4" aria-hidden />
+                            Buy KAS with card
+                          </a>
+                        ) : (
+                          <p
+                            className="btn-secondary w-full cursor-default justify-center text-sm"
+                            data-preview-buy-kas-state="preview"
+                            aria-disabled="true"
+                          >
+                            <ExternalLink className="h-4 w-4" aria-hidden />
+                            Buy KAS with card
+                          </p>
+                        )}
+                        <p className="text-xs leading-relaxed text-zinc-400" data-preview-buy-kas-note="">
+                          {buyKasEnabled
+                            ? `${BUY_KAS_WITH_CARD_NOTE} Opens our non custodial fiat on ramp partner in a new tab so this preview stays open.`
+                            : "Preview only: in a live checkout this opens our non custodial fiat on ramp partner in a new tab so the checkout tab and countdown timer stay open."}
+                        </p>
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
               </div>
             </div>
 
