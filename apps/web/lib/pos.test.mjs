@@ -250,3 +250,17 @@ test("N1: confirmed receipts are summed in integer cents without float drift", (
   assert.equal(formatCentsUsd(sumConfirmedReceiptCents([{ amount_usd: "1234.56", display_state: "settled" }])), "$1,234.56");
   assert.equal(formatCentsUsd(0n), "$0.00");
 });
+
+
+test("POS customer charge and confirmation views highlight USD total and clear Kaspa wallet scan prompt", async () => {
+  const { readFileSync } = await import("node:fs");
+  const pos = readFileSync(new URL("../components/pos-counter.tsx", import.meta.url), "utf8");
+  assert.match(pos, /data-testid="pos-scan-prompt"/);
+  assert.ok(pos.includes("Scan with your Kaspa wallet to pay"), "customer scan prompt is present and dash free");
+  assert.match(pos, /text-5xl font-bold tracking-tight sm:text-6xl" data-testid="pos-qr-fiat"/);
+  assert.match(pos, /text-5xl font-bold tracking-tight sm:text-6xl" data-testid="pos-confirmed-amount"/);
+  // Confirmation chime, signed receipt, and multi-output rules remain intact
+  assert.match(pos, /data-testid="pos-confirmed-receipt-link"/);
+  assert.match(pos, /data-testid="pos-multi-output"/);
+  assert.match(pos, /data-testid="pos-sound-toggle"/);
+});

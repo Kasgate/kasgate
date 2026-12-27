@@ -882,7 +882,7 @@ export function PosCounter({ initialMerchantId }: { initialMerchantId?: string }
             <p className="mt-6 text-sm font-semibold uppercase tracking-widest text-emerald-500">
               Payment Confirmed
             </p>
-            <p className="mt-2 text-4xl font-bold tracking-tight" data-testid="pos-confirmed-amount">
+            <p className="mt-2 text-5xl font-bold tracking-tight sm:text-6xl" data-testid="pos-confirmed-amount">
               {formatFiatDisplay(activeCharge.amount_usd, activeCharge.fiat_currency ?? "USD")}
             </p>
             <p className={"mt-1.5 text-sm " + mutedTextClass}>
@@ -932,10 +932,13 @@ export function PosCounter({ initialMerchantId }: { initialMerchantId?: string }
             data-testid="pos-qr-screen"
           >
             <div className="w-full">
-              <p className={"text-xs font-semibold uppercase tracking-widest " + mutedTextClass}>
-                Scan to Pay · {settlementLabel(activeCharge.settlement_asset ?? activeChargeAsset)}
+              <p className={"text-sm font-semibold " + (lightMode ? "text-zinc-700" : "text-zinc-200")} data-testid="pos-scan-prompt">
+                Scan with your Kaspa wallet to pay
               </p>
-              <p className="mt-1 text-4xl font-bold tracking-tight" data-testid="pos-qr-fiat">
+              <p className={"mt-0.5 text-xs font-medium uppercase tracking-widest " + mutedTextClass}>
+                {settlementLabel(activeCharge.settlement_asset ?? activeChargeAsset)}
+              </p>
+              <p className="mt-2 text-5xl font-bold tracking-tight sm:text-6xl" data-testid="pos-qr-fiat">
                 {formatFiatDisplay(activeCharge.amount_usd, activeCharge.fiat_currency ?? "USD")}
               </p>
               {requiredSompi !== null ? (

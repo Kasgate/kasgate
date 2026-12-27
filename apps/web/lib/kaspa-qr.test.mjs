@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   AtomicTwoOutputQrRefusalError,
   buildKaspaQrUri,
+  buildPlainKaspaQrAddress,
   formatAtomicTwoOutputDetails,
   formatSompiAsKas,
   MAX_QR_MESSAGE_BYTES,
@@ -166,4 +167,48 @@ test("checkout QR URIs are built through kaspa-qr, not the legacy URI builder", 
   assert.match(checkout, /buildKaspaQrUri\(\{/);
   assert.match(checkout, /optionalQrMessage\(/);
   assert.doesNotMatch(card, /props\.uri \?\?/);
+});
+
+
+test("buildPlainKaspaQrAddress returns plain address for single output and refuses atomic two output", () => {
+  const plain = buildPlainKaspaQrAddress({
+    address: "  " + TESTNET_ADDR.toUpperCase() + "  ",
+    network: "kaspa:testnet-10",
+    outputCount: 1,
+  });
+  assert.equal(plain, TESTNET_ADDR);
+  assert.ok(!plain.includes("?amount="), "plain address payload must not contain ?amount=");
+
+  assert.throws(
+    () =>
+      buildPlainKaspaQrAddress({
+        address: TESTNET_ADDR,
+        network: "kaspa:testnet-10",
+        isAtomicTwoOutput: true,
+      }),
+    AtomicTwoOutputQrRefusalError,
+  );
+  assert.throws(
+    () =>
+      buildPlainKaspaQrAddress({
+        address: TESTNET_ADDR,
+        network: "kaspa:testnet-10",
+        outputCount: 2,
+      }),
+    AtomicTwoOutputQrRefusalError,
+  );
+});
+
+test("KaspaQrCard exposes primary mobile Open in Kaspa wallet CTA and plain address QR fallback", async () => {
+  const { readFileSync } = await import("node:fs");
+  const card = readFileSync(new URL("../components/kaspa-qr-card.tsx", import.meta.url), "utf8");
+  assert.match(card, /data-testid="open-kaspa-uri"/);
+  assert.match(card, /Open in Kaspa wallet/);
+  assert.match(card, /w-full justify-center/);
+  assert.match(card, /data-testid="qr-mode-plain-address"/);
+  assert.match(card, /data-testid="kaspa-plain-address-qr-svg"/);
+  assert.ok(
+    card.includes("Wallet rejects amount links? Scan the plain address QR or copy address and exact KAS below."),
+    "plain address QR fallback note present and dash free",
+  );
 });
