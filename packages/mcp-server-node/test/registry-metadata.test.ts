@@ -101,3 +101,74 @@ describe("MCP registry metadata for 0.1.5", () => {
     }
   });
 });
+
+const repoRoot = new URL("../../../", import.meta.url);
+const dockerfileUrl = new URL("Dockerfile", repoRoot);
+
+const instructions = (text: string): Array<{ name: string; args: string }> =>
+  text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !line.startsWith("#"))
+    .map((line) => {
+      const match = /^([A-Za-z]+)\s*(.*)$/.exec(line);
+      return { name: (match?.[1] ?? "").toUpperCase(), args: match?.[2] ?? "" };
+    });
+
+describe("Glama listing metadata and root Dockerfile", () => {
+  it("ships a root glama.json with the Glama schema and the repository maintainer", () => {
+    const glamaUrl = new URL("glama.json", repoRoot);
+    expect(fs.existsSync(glamaUrl)).toBe(true);
+    const data = readJson(glamaUrl);
+    expect(data.$schema).toBe("https://glama.ai/mcp/schemas/server.json");
+    expect(Array.isArray(data.maintainers)).toBe(true);
+    expect(data.maintainers).toContain("kfryster420-afk");
+  });
+
+  it("builds the MCP server in multiple stages from the repository root", () => {
+    expect(fs.existsSync(dockerfileUrl)).toBe(true);
+    const steps = instructions(fs.readFileSync(dockerfileUrl, "utf8"));
+    const froms = steps.filter((s) => s.name === "FROM");
+    expect(froms.length).toBeGreaterThanOrEqual(2);
+    for (const from of froms) {
+      expect(from.args).toMatch(/^node:22(\.\d+\.\d+)?-alpine(\d+\.\d+)?(@sha256:[0-9a-f]{64})?(\s+AS\s+\w+)?$/i);
+    }
+    expect(froms.some((f) => /\sAS\s+builder$/i.test(f.args))).toBe(true);
+    expect(steps.some((s) => s.name === "COPY" && /--from=builder/.test(s.args) && /dist/.test(s.args))).toBe(true);
+    expect(steps.some((s) => s.name === "RUN" && /npm ci --omit=dev/.test(s.args))).toBe(true);
+  });
+
+  it("runs the final stage as the non-root node user", () => {
+    const steps = instructions(fs.readFileSync(dockerfileUrl, "utf8"));
+    const lastFrom = steps.map((s) => s.name).lastIndexOf("FROM");
+    const finalStage = steps.slice(lastFrom + 1);
+    const users = finalStage.filter((s) => s.name === "USER").map((s) => s.args.trim());
+    expect(users.length).toBeGreaterThanOrEqual(1);
+    expect(users[users.length - 1]).toMatch(/^node(:node)?$/);
+    expect(users).not.toContain("root");
+    expect(users).not.toContain("0");
+  });
+
+  it("bakes no secrets and sets NODE_ENV=production", () => {
+    const text = fs.readFileSync(dockerfileUrl, "utf8");
+    const steps = instructions(text);
+    const envAndArg = steps.filter((s) => s.name === "ENV" || s.name === "ARG");
+    for (const step of envAndArg) {
+      expect(step.args).not.toMatch(/KEY|SECRET|TOKEN|MNEMONIC|PRIVATE|PASSWORD|SEED/i);
+    }
+    expect(text).not.toMatch(/kgb_|gh[pousr]_|npm_[A-Za-z0-9]{10}/);
+    const envText = envAndArg
+      .filter((s) => s.name === "ENV")
+      .map((s) => s.args)
+      .join(" ");
+    expect(envText).toMatch(/NODE_ENV[= ]production\b/);
+  });
+
+  it("starts the stdio CLI entry declared in package.json", () => {
+    const steps = instructions(fs.readFileSync(dockerfileUrl, "utf8"));
+    const entrypoints = steps.filter((s) => s.name === "ENTRYPOINT");
+    expect(entrypoints).toHaveLength(1);
+    expect(JSON.parse(entrypoints[0]!.args)).toEqual(["node", `/app/${pkg.bin["kasgate-mcp"]}`]);
+    expect(pkg.bin["kasgate-mcp"]).toBe("dist/cli.js");
+  });
+});
