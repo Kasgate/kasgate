@@ -21,7 +21,7 @@ export const MCP_GLAMA_URL = "https://glama.ai/mcp/servers/Kasgate/kasgate";
 export const MCP_NPM_URL = "https://www.npmjs.com/package/@kasgate/mcp-server";
 export const MCP_SERVER_NAME = "app.kasgate/mcp-server";
 export const MCP_PACKAGE_NAME = "@kasgate/mcp-server";
-export const MCP_SERVER_VERSION = "0.1.4";
+export const MCP_SERVER_VERSION = "0.1.5";
 
 export const AI_DISCOVERY_CONTENT_TYPE = "application/json; charset=utf-8";
 export const AI_DISCOVERY_CACHE_CONTROL = "public, max-age=300, s-maxage=300";

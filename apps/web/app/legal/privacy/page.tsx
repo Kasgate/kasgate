@@ -1,6 +1,7 @@
 import { IS_TESTNET } from "@/lib/config";
 import type { Metadata } from "next";
 import { LegalPage, OperatorDetails } from "@/components/legal-page";
+import { EmailOffLink } from "@/components/email-off";
 import { LEGAL_EMAIL } from "@/lib/site-nav";
 import { pageMetadata } from "@/lib/seo";
 
@@ -110,9 +111,9 @@ export default function PrivacyPage() {
           body: (
             <p>
               Depending on where you live, you can ask to access, correct, export or delete your personal data, or object to how we use it. Email{" "}
-              <a href={"mailto:" + LEGAL_EMAIL} className="text-kas-400 hover:underline">
+              <EmailOffLink href={"mailto:" + LEGAL_EMAIL} className="text-kas-400 hover:underline">
                 {LEGAL_EMAIL}
-              </a>{" "}
+              </EmailOffLink>{" "}
               and we will reply within 30 days. Merchants can export their own data from the dashboard at any time.
             </p>
           ),

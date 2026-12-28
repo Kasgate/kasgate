@@ -1,4 +1,5 @@
 import { CopyButton } from "./copy-button";
+import { containsEmailAddress, guardedCodeHtml } from "./email-off";
 
 export function CodeBlock({ code, title }: { code: string; title?: string }) {
   return (
@@ -8,7 +9,12 @@ export function CodeBlock({ code, title }: { code: string; title?: string }) {
         <CopyButton value={code} className="!py-1" />
       </div>
       <pre className="overflow-x-auto p-4 font-mono text-[13px] leading-relaxed text-zinc-300">
-        <code>{code}</code>
+        {containsEmailAddress(code) ? (
+          // email_off comments keep edge email obfuscation from rewriting addresses inside the sample.
+          <code dangerouslySetInnerHTML={{ __html: guardedCodeHtml(code) }} />
+        ) : (
+          <code>{code}</code>
+        )}
       </pre>
     </div>
   );
