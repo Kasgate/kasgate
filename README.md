@@ -246,6 +246,10 @@ The Agent Wallet stores keys locally with `0600` permissions, supports scoped re
 
 The KasGate MCP server is listed on Glama at [glama.ai/mcp/servers/Kasgate/kasgate](https://glama.ai/mcp/servers/Kasgate/kasgate). On the listing you can browse the server's tools, check its quality score, and test the server online using [MCP Inspector](https://glama.ai/mcp/inspector) before installing it.
 
+The KasGate MCP server is also listed on mcprush, where it is graded A:
+
+[![KasGate MCP server](https://mcprush.com/badge/kasgate-mcp/card.svg)](https://mcprush.com/to/kasgate-mcp?ref=badge)
+
 ### Agent Framework Example
 
 Run the KasGate MCP server over stdio from an agent built with the Vercel AI SDK. Install the dependencies with `npm install ai @ai-sdk/mcp @ai-sdk/openai`, then run this file:
