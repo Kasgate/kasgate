@@ -614,6 +614,123 @@ class KasGate_Pay_WC_Gateway extends WC_Payment_Gateway {
 			return; // Not a WooCommerce KasGate Pay order (e.g. a dashboard payment link).
 		}
 
+		global $wpdb;
+		if ( ! is_object( $wpdb ) || ! method_exists( $wpdb, 'prepare' ) || ! method_exists( $wpdb, 'query' ) || ! method_exists( $order, 'get_id' ) || $order->get_id() <= 0 ) {
+			$this->apply_event_to_order( $order, $event_id, $type, $data );
+			return;
+		}
+
+		$order_id = (int) $order->get_id();
+		$lock     = 'kasgate_pay_webhook_lock_' . $order_id;
+		$token    = time() . ':' . bin2hex( random_bytes( 8 ) );
+		if ( ! $this->acquire_order_lock( $lock, $token ) ) {
+			$this->log( 'webhook delayed: another event is processing order #' . $order_id );
+			$this->respond( 503, 'order_busy' );
+			return;
+		}
+
+		try {
+			$fresh = $this->reload_order( $order );
+			if ( $fresh instanceof WC_Order ) {
+				if ( $this->id === $fresh->get_payment_method() ) {
+					$this->apply_event_to_order( $fresh, $event_id, $type, $data );
+				}
+			} else {
+				$this->apply_event_to_order( $order, $event_id, $type, $data );
+			}
+		} finally {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Release only the lock owned by this request.
+			$wpdb->delete(
+				$wpdb->options,
+				array(
+					'option_name'  => $lock,
+					'option_value' => $token,
+				),
+				array( '%s', '%s' )
+			);
+		}
+	}
+
+	/**
+	 * Serialize webhook processing for one order.
+	 *
+	 * @param string $lock  Lock option name.
+	 * @param string $token Unique lock value: timestamp and random suffix.
+	 */
+	private function acquire_order_lock( string $lock, string $token ): bool {
+		global $wpdb;
+
+		$suppressed = $wpdb->suppress_errors( true );
+		try {
+			for ( $attempt = 0; $attempt < 50; $attempt++ ) {
+				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Atomic insert; the options table name comes from WordPress.
+				$created = $wpdb->query( $wpdb->prepare( "INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'no')", $lock, $token ) );
+				if ( 1 === (int) $created ) {
+					return true;
+				}
+
+				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Read the current lock owner directly; the options table name comes from WordPress.
+				$current = $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", $lock ) );
+				if ( null === $current ) {
+					usleep( 100000 );
+					continue;
+				}
+				$started = (int) explode( ':', (string) $current )[0];
+				if ( $started < time() - 120 ) {
+					// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Remove only the stale lock that was read.
+					$wpdb->delete(
+						$wpdb->options,
+						array(
+							'option_name'  => $lock,
+							'option_value' => (string) $current,
+						),
+						array( '%s', '%s' )
+					);
+					continue;
+				}
+				usleep( 100000 );
+			}
+		} finally {
+			$wpdb->suppress_errors( $suppressed );
+		}
+		return false;
+	}
+
+	/**
+	 * Reload an order from the database after acquiring its webhook lock.
+	 *
+	 * @param WC_Order $order Previously loaded order.
+	 */
+	private function reload_order( WC_Order $order ): ?WC_Order {
+		$order_id = (int) $order->get_id();
+		$store    = $order->get_data_store();
+		if ( is_object( $store ) && is_callable( array( $store, 'clear_cached_data' ) ) ) {
+			$store->clear_cached_data( array( $order_id ) );
+		}
+		if ( function_exists( 'wp_cache_delete' ) ) {
+			wp_cache_delete( $order_id, 'post_meta' );
+			wp_cache_delete( $order_id, 'posts' );
+		}
+		try {
+			$class = get_class( $order );
+			$fresh = new $class( $order_id );
+			$fresh->read_meta_data( true );
+			return $fresh;
+		} catch ( \Exception $e ) {
+			$this->log( 'Could not reload order #' . $order_id . ' for webhook.' );
+			return null;
+		}
+	}
+
+	/**
+	 * Map a verified event to a loaded order.
+	 *
+	 * @param WC_Order             $order    Order.
+	 * @param string               $event_id Event id (evt_...).
+	 * @param string               $type     Event type.
+	 * @param array<string, mixed> $data     Event data.
+	 */
+	private function apply_event_to_order( WC_Order $order, string $event_id, string $type, array $data ): void {
 		$seen = $order->get_meta( self::META_EVENTS, true );
 		$seen = is_array( $seen ) ? $seen : array();
 		if ( in_array( $event_id, $seen, true ) ) {
@@ -686,7 +803,24 @@ class KasGate_Pay_WC_Gateway extends WC_Payment_Gateway {
 	 * @param string               $type  Event type.
 	 */
 	private function complete_order( WC_Order $order, array $data, string $tx, bool $demo, string $type ): void {
-		if ( $order->is_paid() ) {
+		$recorded     = (string) $order->get_transaction_id();
+		$same_payment = false;
+		if ( '' !== $recorded ) {
+			$references = array( $tx );
+			foreach ( array( 'kas_tx_id', 'settlement_tx_hash', 'session_id' ) as $key ) {
+				if ( isset( $data[ $key ] ) && is_string( $data[ $key ] ) ) {
+					$references[] = $data[ $key ];
+				}
+			}
+			$same_payment = in_array( $recorded, $references, true );
+		}
+		if ( $order->is_paid() || $same_payment || $order->has_status( array( 'processing', 'completed' ) ) ) {
+			if ( '' === (string) $order->get_meta( '_kasgate_pay_duplicate_logged', true ) ) {
+				$order->update_meta_data( '_kasgate_pay_duplicate_logged', 'yes' );
+				if ( function_exists( 'wc_get_logger' ) ) {
+					wc_get_logger()->debug( 'Skipped ' . $type . ': order already paid.', array( 'source' => 'kasgate-pay' ) );
+				}
+			}
 			return; // Already completed by an earlier event.
 		}
 		if ( $order->has_status( 'refunded' ) || '' !== (string) $order->get_meta( self::META_PAID, true ) ) {

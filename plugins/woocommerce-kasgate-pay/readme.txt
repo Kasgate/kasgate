@@ -100,6 +100,7 @@ Yes. KasGate Pay appears as a payment method on both the Checkout block and the 
 == Changelog ==
 
 = 1.0.0 =
+* Avoid duplicate order completion and notes when several payment webhooks arrive for the same order.
 * Added support for the WooCommerce Cart and Checkout blocks alongside the classic checkout.
 * Initial release of KasGate Pay for WooCommerce.
 * Added hosted KasGate Pay checkout for KAS, USDC, and USDT with direct wallet settlement.

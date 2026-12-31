@@ -205,6 +205,9 @@ jobs:
       - name: WooCommerce plugin Blocks integration
         working-directory: plugins/woocommerce-kasgate-pay
         run: php tests/test_blocks_integration.php
+      - name: WooCommerce plugin webhook idempotency
+        working-directory: plugins/woocommerce-kasgate-pay
+        run: php tests/test_webhook_idempotency.php
       - name: WooCommerce plugin download zip is up to date
         run: python3 scripts/build-woocommerce-zip.py --check
       - name: Shopify plugin tests
