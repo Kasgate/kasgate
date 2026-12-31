@@ -144,8 +144,12 @@ export default function QuickstartPage() {
       </p>
       <ul className="mt-3 list-disc space-y-1 pl-5 text-sm text-zinc-400" data-fee-schedule="">
         <li>
-          <span className="text-zinc-200">Paid API calls (HTTP 402):</span> 1.0%. Calls of 20 KAS or more settle directly on L1; smaller calls are
-          cheaper through prepaid credit{IS_TESTNET ? " or a payment channel" : ""}.{" "}{IS_TESTNET ? "" : "Payment channels are available on Testnet 10 only; Mainnet uses prepaid credit."}
+          <span className="text-zinc-200">Paid API calls (HTTP 402):</span> platform fee = max(ceil(1% of the price), 0.2 KAS), rounded up to a whole sompi. A 0.6 KAS
+          call sends 0.4 KAS to the owner and 0.2 KAS as the fee. Prepaid credit{IS_TESTNET ? " and payment channels" : ""} are optional ways to pay for repeat calls.{" "}
+          <Link href="/legal/fees#gatekeeper" className="text-kas-400 hover:underline">
+            How GateKeeper fees work
+          </Link>
+          .
         </li>
         <li>
           <span className="text-zinc-200">KasGate Pay:</span> 0% under 26.67 KAS, 0.75% from 26.67 KAS{IS_TESTNET ? " (0% during the testnet-10 launch)" : ""}. Payments of 26.67 KAS or more settle directly on L1.

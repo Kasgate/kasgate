@@ -24,7 +24,7 @@ const TABS: readonly {
   {
     id: "vault",
     label: "Micro-Call Vault",
-    summary: "For calls under 20 KAS: the buyer prepays a small balance (the vault) once, so each tiny call stays cheap.",
+    summary: "Optional for repeat calls of any size: the buyer prepays a small balance (the vault) once, so each tiny call stays cheap.",
     steps: [
       { title: "1. Vault Funded Once", body: "Prepaid L1 balance for micro-calls", icon: Wallet },
       { title: "2. Off-Chain Metering", body: "Instant signed receipts per API call", icon: Receipt },
