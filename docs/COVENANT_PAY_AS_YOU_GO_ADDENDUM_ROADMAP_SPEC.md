@@ -41,7 +41,7 @@ This addendum connects the two: GateKeeper routing gains covenant payment modes 
 
 | Capability | Specification |
 | --- | --- |
-| **New payment modes** | Add `covenant_streaming_vault` and `covenant_compute_voucher` payment modes to GateKeeper routing, selected optionally when the agent prefers a vault or the call is below the 0.6 KAS on-chain minimum. |
+| **New payment modes** | Add `covenant_streaming_vault` and `covenant_compute_voucher` payment modes to GateKeeper routing, tried first when the caller prefers a vault or the call is below 20 KAS. The gateway accepts direct L1 payment at every amount from the 0.6 KAS minimum, with the same fee. The GateKeeper client and Python SDK pay from a funded vault or prepaid balance first below 20 KAS when one exists, falling back to direct L1. |
 | **Vault-aware pre-flight** | Before paying, check that the vault UTXO is unspent, that the remaining allowance covers the 402 price within the agent's budget caps, and that the current DAA score is below the vault expiry minus the close buffer. Fail closed on any failed check. |
 
 ### Phase 2 — Cumulative State Signing & Close Paths

@@ -9,7 +9,7 @@
 
 ## 1. Overview & Roadmap Positioning
 
-GateKeeper is KasGate's non-custodial spend-control layer for autonomous automated agents. While **Mainnet** prioritizes core Kaspa L1 HTTP 402 settlement, merchant onboarding, and the unified multi-wallet experience, **GateKeeper v2** is the post-mainnet architecture for teams deploying production automated agents with real KAS budgets.
+GateKeeper is KasGate's non-custodial spend-control layer for autonomous agents. While **Mainnet** prioritizes core Kaspa L1 HTTP 402 settlement, merchant onboarding, and the unified multi-wallet experience, **GateKeeper v2** is the post-mainnet architecture for teams deploying production automated agents with real KAS budgets.
 
 > **Status Notice:** Features described in this specification are **Post-Mainnet Roadmap** items and are **not yet live on Testnet-10**. Mainnet ships first without blocking on GateKeeper v2.
 

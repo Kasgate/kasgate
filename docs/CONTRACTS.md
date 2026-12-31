@@ -443,7 +443,7 @@ The public schedule is served at **GET /v1/fees** (public, no auth) and defined 
 | --- | --- | --- | --- |
 | KasGate Pay | **0 % under 26.67 KAS, 0.75 % from 26.67 KAS** (75 bps, code default `PAY_FEE_BPS_DEFAULT`); testnet-10 launch tier `PLATFORM_FEE_BPS=0` (no fee output at all) | 26.67 KAS (2_667_000_000 sompi) | vault / voucher |
 | GateKeeper / HTTP 402 | **max(ceil(1.0 % of price), 0.2 KAS)** for fee version 2; `exact` carries no platform fee | 0.6 KAS | Optional prepaid balance or channel for smaller calls |
-| KasRelay | 1.5 % placeholder, not billed yet (docs only) | — | — |
+| KasRelay | **max(ceil(1.5 % of price), 0.2 KAS)** (150 bps, active) | 0.6 KAS | Optional prepaid balance or channel for smaller calls |
 
 - **Minimum fee output** 0.2 KAS (20_000_000 sompi) for HTTP 402 whenever the rate is above 0 bps. **KasGate Pay waiver:** when `ceil(gross * bps / 10_000)` is below 0.2 KAS (under 26.67 KAS at 75 bps) the Pay fee (and the stablecoin protocol fee) is waived: 0 sompi, no treasury output, 100 % to the merchant or the swap deposit; from there it is exactly `ceil(gross * bps / 10_000)` (`app.fees.pay_fee_sompi`). At 0 bps there is no fee and no treasury output (not the 0.2 KAS floor): a Pay order has `platform_fee_sompi = 0`, and a stablecoin settlement is a single-output transaction to the swap deposit address (migration **0026** relaxes `ck_stablecoin_settlements_outputs_positive` to `protocol_fee_sompi >= 0`).
 - **Minimum vault close** 0.41 KAS (41_000_000 sompi): the gateway reports a channel `closable` (and `min_closable_settled_sompi`) from 0.41 KAS, and `channel_price_sompi` must be at least 0.41 KAS so the first voucher is closable. The deployed channel covenant still closes from 0.4 KAS and its close fee stays as compiled; repricing the covenant needs a new covenant version.
@@ -1362,7 +1362,7 @@ Opt-in, backward-compatible extension allowing a first-time caller to fund a vau
 Additive gateway and GateKeeper contract for `kaspa-node` KasRelay endpoints and Fee v2 Milestone F2-4 billing. All existing non KasRelay endpoints and clients remain unchanged.
 
 ### Fee v2 Milestone F2-4 Billing
-* **KasRelay (`kaspa-node` role endpoints):** **max(ceil(1.5% of price), 0.2 KAS (`20_000_000` sompi))** platform fee (`150 bps`). Direct L1 payments are available from 0.6 KAS.
+* **KasRelay (`kaspa-node` role endpoints):** **max(ceil(1.5% of price), 0.2 KAS (`20_000_000` sompi))** platform fee (`150 bps`). Direct L1 payments are available from 0.6 KAS. KasRelay challenge metadata reports `settlement_route` as `vault` below 20 KAS or when the endpoint is prepaid only, and as `direct-l1` otherwise.
 * **GateKeeper / HTTP 402:** **max(ceil(1.0% of price), 0.2 KAS)** (`100 bps`); direct L1 from 0.6 KAS, with no platform fee on the x402 v2 `exact` scheme.
 * **KasGate Pay:** **0.75% (`75 bps`)** default (**0%** launch tier on Testnet 10; direct L1 from 26.67 KAS).
 * **Minimum vault close:** **0.41 KAS (`41_000_000` sompi)**. L1 network fees are passed through at cost.
@@ -1403,7 +1403,7 @@ Additive, strictly non-custodial contract wiring GateKeeper routing (`POST /v1/g
 
 ### GateKeeper Covenant Payment Modes & Fail-Closed Pre-Flight
 * **Payment modes:** `covenant_streaming_vault` and `covenant_compute_voucher` join `channel_voucher`, `prepaid`, and `on_chain`.
-* **Selection:** Standard paid calls offer direct on-chain payment from 0.6 KAS. Vault and prepaid paths are optional alternatives for repeated calls or calls below the 0.6 KAS on-chain minimum.
+* **Selection:** The gateway accepts direct L1 payment at every amount from the 0.6 KAS minimum, with the same fee. The GateKeeper client and Python SDK pay from a funded vault or prepaid balance first below 20 KAS when one exists, falling back to direct L1. GateKeeper also tries an available covenant vault or voucher first when the caller sets `prefer_vault` or `vault_id`.
 * **Fail-closed pre-flight (`CovenantVaultManager.preflight_vault`):** Before any voucher is signed or accepted, GateKeeper verifies:
   1. Vault status is `open` and network is `kaspa:testnet-10`.
   2. On-chain UTXO probe confirms `unspent == true`, exact `covenant_id` match (non-zero 64-hex), and `utxo_sompi >= capacity_sompi`. Any RPC/probe error fails closed (`rpc_unavailable`).

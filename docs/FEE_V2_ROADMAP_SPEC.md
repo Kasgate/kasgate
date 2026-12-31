@@ -50,7 +50,7 @@ The 402 fee is checked by existing buyer SDKs against the current 1.5% split, so
 - **Upgraded clients** identify themselves with an explicit fee-version signal on each 402 request. The gateway then issues the 402 challenge at 1.0% and states the fee version and rate in the challenge, which upgraded SDKs validate.
 - **Older clients** that do not send the signal receive the existing 1.5% challenge unchanged, so they keep working.
 - Receipts issued at either rate verify with the receipt verifiers.
-- The legacy 1.5% fallback on testnet is retired after a short deprecation window following publication of the new SDK. Mainnet uses the 1.0% rate only.
+- The legacy 1.5% fallback on testnet is retired after a short deprecation window following publication of the new SDK. On Mainnet, standard 402 endpoints use the 1.0% rate only.
 
 ### Milestone F2-3 — SDKs, MCP, Receipts, UI & Docs Together
 - Python buyer SDK, JavaScript client and `kasgate-mcp` updated to send the fee-version signal and validate the advertised rate (fail closed on unexpected rates).
