@@ -371,7 +371,7 @@ def verify_exact_v2(
     if payment.accepted != requirement:
         raise _fail("invalid_kaspa_x402_accepted: `accepted` is not the payment requirement offered for this request")
     payment_identifier = payment.payment_identifier
-    if payment_identifier is None or payment.extensions is None:
+    if payment_identifier is None or payment.extensions is None or payment.extensions.payment_identifier is None:
         raise _fail("missing_kaspa_payment_identifier: extensions.payment-identifier.info.id is required")
     if not payment.extensions.payment_identifier.info.required:
         raise _fail("payment-identifier must echo required: true")
