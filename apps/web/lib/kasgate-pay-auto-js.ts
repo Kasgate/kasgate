@@ -7,6 +7,7 @@
  */
 import { KASGATE_PAY_QR_JS } from "./kasgate-pay-qr-js";
 import type { KaspaNetwork } from "./types";
+import { EXCHANGE_PAY_COPY } from "./exchange-pay-copy";
 
 export interface KasgatePayAutoJsOptions {
   /** True only when FIAT_ONRAMP_URL is configured as a safe public https URL on the server. */
@@ -26,6 +27,7 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10", opt
   }
 
   var VERSION = "1.0.0";
+  var EXCHANGE_PAY_COPY = ${JSON.stringify(EXCHANGE_PAY_COPY)};
   var NETWORK = ${JSON.stringify(net)};
   var BUY_KAS_ENABLED = ${buyKasEnabled ? "true" : "false"};
   var TESTNET_FAUCET_URL = "https://faucet-tn10.kaspanet.io/";
@@ -877,6 +879,7 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10", opt
     ".coll-btn[aria-expanded=\"true\"]::after{content:'−'}" +
     ".coll-body{margin-top:8px;min-width:0}" +
     ".wallet-hint{margin-top:8px;padding:10px 12px;border-radius:10px;background:#fff4d6;color:#7a4b00;font-size:12.5px;line-height:1.45;overflow-wrap:anywhere}" +
+    ".exchange-pay{margin-top:10px;padding:12px;border:1px solid rgba(16,185,129,.4);border-radius:8px;background:#09090b;color:#e4e4e7;text-align:left;min-width:0;overflow-wrap:anywhere}.exchange-pay-label{display:flex;align-items:center;gap:6px;margin:0 0 6px;color:#6ee7b7;font-size:14px;font-weight:600}.exchange-pay ol{list-style:decimal;margin:10px 0 0;padding-left:20px;font-size:12px;line-height:1.625}.exchange-pay li{margin:4px 0}.exchange-pay .row{flex-wrap:wrap;align-items:center;border-bottom-color:#27272a;color:#e4e4e7}.exchange-pay .row *{color:inherit}.exchange-pay .amt-act{flex-wrap:wrap;flex-shrink:1;min-width:0}.exchange-pay button{background:#18181b;border-color:#3f3f46}" +
     ".buy-steps{margin:8px 0 10px;padding-left:18px;font-size:13px;line-height:1.45;color:#3a3a3c}.buy-steps li{margin:4px 0}" +
     ".copy-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}" +
     "@media (max-width:360px){.copy-grid{grid-template-columns:1fr}}";
@@ -1538,6 +1541,35 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10", opt
       h("div", { className: "row" }, [h("span", { className: "kw", text: "Exact KAS amount to send" }), h("span", { className: "amt-act" }, [directKasAmt, directKasCopy])]),
       h("div", { className: "row" }, [h("span", { className: "kw", text: "Deposit address" }), directAddrCopy])
     ]);
+    var exchangePayIcon = (function () {
+      var ns = "http://www.w3.org/2000/svg";
+      var svg = document.createElementNS(ns, "svg");
+      svg.setAttribute("viewBox", "0 0 24 24");
+      svg.setAttribute("width", "16");
+      svg.setAttribute("height", "16");
+      svg.setAttribute("fill", "none");
+      svg.setAttribute("stroke", "currentColor");
+      svg.setAttribute("stroke-width", "2");
+      svg.setAttribute("stroke-linecap", "round");
+      svg.setAttribute("stroke-linejoin", "round");
+      svg.setAttribute("aria-hidden", "true");
+      svg.setAttribute("focusable", "false");
+      var path = document.createElementNS(ns, "path");
+      path.setAttribute("d", "M3 21h18M3 10h18M5 6l7-3 7 3M4 10v11M20 10v11M8 14v3M12 14v3M16 14v3");
+      svg.appendChild(path);
+      return svg;
+    })();
+    var exchangeSteps = h("ol", { "data-kasgate-exchange-steps": "" });
+    for (var exchangeStepIndex = 0; exchangeStepIndex < EXCHANGE_PAY_COPY.steps.length; exchangeStepIndex++) {
+      var exchangeStep = document.createElement("li");
+      exchangeStep.textContent = EXCHANGE_PAY_COPY.steps[exchangeStepIndex];
+      exchangeSteps.appendChild(exchangeStep);
+    }
+    var exchangePay = h("div", { className: "exchange-pay", "data-kasgate-exchange-pay": "" }, [
+      h("p", { className: "exchange-pay-label" }, [exchangePayIcon, EXCHANGE_PAY_COPY.label]),
+      directPayRows,
+      exchangeSteps
+    ]);
     function setDirectQrMode(nextMode) {
       qrMode = nextMode === "plain" ? "plain" : "amount";
       qrAmountBtn.setAttribute("aria-pressed", qrMode === "amount" ? "true" : "false");
@@ -1554,7 +1586,7 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10", opt
       qrClarityNote,
       walletNote,
       qrBox,
-      directPayRows,
+      exchangePay,
       walletMsg,
       consentLine()
     ]);
