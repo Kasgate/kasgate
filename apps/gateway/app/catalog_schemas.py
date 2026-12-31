@@ -196,6 +196,27 @@ BUILTIN_INPUT_SCHEMAS: Final[dict[str, dict[str, Any]]] = {
         },
         ["address"],
     ),
+    "kaspa-address-txs": _schema(
+        {
+            "address": _address_property(),
+            "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 50,
+                "default": 10,
+                "description": "Maximum number of transactions to return, newest first.",
+            },
+            "offset": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 10000,
+                "default": 0,
+                "description": "Number of transactions to skip. Use next_offset from the previous page.",
+            },
+        },
+        ["address"],
+    ),
+    "kaspa-address-tx-count": _schema({"address": _address_property()}, ["address"]),
     "kaspa-tx": _schema({"txid": _txid_property()}, ["txid"]),
     "kaspa-tx-decode": _schema({"tx_id": _txid_property()}, ["tx_id"]),
     "kcc20-decode": _schema({"tx_id": _txid_property()}, ["tx_id"]),
