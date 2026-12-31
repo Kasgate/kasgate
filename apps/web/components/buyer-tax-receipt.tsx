@@ -456,7 +456,7 @@ export function BuyerTaxReceipt({
                           href={refund.explorer_url}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="block break-all font-mono text-xs text-teal-300 underline-offset-2 hover:underline"
+                          className="receipt-refund-link block break-all font-mono text-xs text-teal-300 underline-offset-2 hover:underline"
                           data-testid="receipt-refund-txid"
                         >
                           {refund.txid}

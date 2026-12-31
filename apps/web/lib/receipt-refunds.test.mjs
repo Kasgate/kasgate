@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import test from "node:test";
 import { spawnSync } from "node:child_process";
-import { fromPayOrder, normalizeBuyerTaxReceipt } from "./buyer-receipt.ts";
+import { fromPayOrder, normalizeBuyerTaxReceipt, withPublicReceiptItemNames } from "./buyer-receipt.ts";
 import { buildRefundBasisUpdate, readRefundBasisDefault } from "./types.ts";
 
 const SESSION = "pay_" + "a".repeat(32);
@@ -192,4 +192,119 @@ test("refund basis setting renders both options with the saved one selected", ()
 test("refund basis save payload carries only refund_basis_default", () => {
   assert.deepEqual(buildRefundBasisUpdate("usd_value"), { refund_basis_default: "usd_value" });
   assert.deepEqual(buildRefundBasisUpdate("kas_amount"), { refund_basis_default: "kas_amount" });
+});
+
+const merchantOrder = {
+  session_id: SESSION,
+  reconciliation_status: "reconciled",
+  status: "settled",
+  network: "kaspa:mainnet",
+  amount_usd: "10.00",
+  kas_amount: "100.00000000",
+  gross_sompi: 10000000000,
+  settlement_asset: "KAS",
+  kas_tx_id: KAS_TX,
+};
+
+test("1 sompi short: public receipt and dashboard both use the gateway refund_status", () => {
+  const publicRows = [{ status: "completed", asset: "KAS", amount_base_units: "9999999999", txid: REFUND_TX }];
+  const dashboardRows = [{ refund_id: "rfd_1", status: "completed", asset: "KAS", refund_sompi: 9999999999, refund_kas: "99.99999999", refund_usd: "10.00", tx_hash: REFUND_TX }];
+  for (const status of ["full", "partial"]) {
+    assert.equal(normalizeBuyerTaxReceipt({ ...baseReceipt, refund_status: status, refunds: publicRows }).refund_summary.status, status);
+    assert.equal(fromPayOrder({ ...merchantOrder, refund_status: status, refunds: dashboardRows }).refund_summary.status, status);
+  }
+  assert.equal(normalizeBuyerTaxReceipt({ ...baseReceipt, refund_status: "none", refunds: publicRows }).refund_summary, null);
+  assert.equal(fromPayOrder({ ...merchantOrder, refund_status: "none", refunds: dashboardRows }).refund_summary, null);
+
+  // Without refund_status, both use the same fallback, matching the gateway: the USD value covers the order.
+  const noUsd = [{ ...dashboardRows[0], refund_usd: "9.99" }];
+  assert.equal(normalizeBuyerTaxReceipt({ ...baseReceipt, refunds: publicRows }).refund_summary.status, "partial");
+  assert.equal(fromPayOrder({ ...merchantOrder, refunds: noUsd }).refund_summary.status, "partial");
+  assert.equal(fromPayOrder({ ...merchantOrder, refunds: dashboardRows }).refund_summary.status, "full");
+  assert.equal(
+    normalizeBuyerTaxReceipt({ ...baseReceipt, refunds: [{ ...publicRows[0], refund_usd: "10.00" }] }).refund_summary.status,
+    "full",
+  );
+});
+
+test("mixed asset refunds: public receipt and dashboard agree", async () => {
+  const publicRows = [
+    { status: "completed", asset: "KAS", amount_base_units: "6000000000", txid: REFUND_TX },
+    { status: "completed", asset: "USDC", chain: "base", amount_base_units: "4000000", txid: BASE_TX },
+  ];
+  const dashboardRows = [
+    { refund_id: "rfd_1", status: "completed", asset: "KAS", refund_sompi: 6000000000, refund_usd: "6.00", tx_hash: REFUND_TX },
+    { refund_id: "rfd_2", status: "completed", asset: "USDC", chain: "base", refund_sompi: 4000000000, refund_usd: "4.00", tx_hash: BASE_TX },
+  ];
+  for (const status of ["full", "partial"]) {
+    assert.equal(normalizeBuyerTaxReceipt({ ...baseReceipt, refund_status: status, refunds: publicRows }).refund_summary.status, status);
+    assert.equal(fromPayOrder({ ...merchantOrder, refund_status: status, refunds: dashboardRows }).refund_summary.status, status);
+  }
+
+  const partialDashboard = [dashboardRows[0], { ...dashboardRows[1], refund_sompi: 1000000000, refund_usd: "1.00" }];
+  const partialPublic = [publicRows[0], { ...publicRows[1], amount_base_units: "1000000" }];
+  assert.equal(fromPayOrder({ ...merchantOrder, refunds: dashboardRows }).refund_summary.status, "full");
+  assert.equal(fromPayOrder({ ...merchantOrder, refunds: partialDashboard }).refund_summary.status, "partial");
+  assert.equal(normalizeBuyerTaxReceipt({ ...baseReceipt, refunds: partialPublic }).refund_summary.status, "partial");
+  assert.equal(
+    normalizeBuyerTaxReceipt({
+      ...baseReceipt,
+      refunds: [
+        { ...publicRows[0], refund_usd: "6.00" },
+        publicRows[1],
+      ],
+    }).refund_summary.status,
+    "full",
+  );
+
+  // The dashboard order endpoint has no refund_status, so the dashboard copies it from the public receipt.
+  const order = {
+    ...merchantOrder,
+    line_items: [{ name: "Demo coffee", quantity: 1, unit_price_usd: "10.00", total_usd: "10.00" }],
+    receipt_proof: { signature: "sig" },
+    refunds: partialDashboard,
+  };
+  let calls = 0;
+  const fetcher = async () => {
+    calls += 1;
+    return new Response(JSON.stringify({ ...baseReceipt, refund_status: "full", refunds: publicRows }), { status: 200 });
+  };
+  const merged = await withPublicReceiptItemNames(order, fetcher);
+  assert.equal(calls, 1);
+  assert.equal(merged.refund_status, "full");
+  assert.equal(fromPayOrder(merged).refund_summary.status, "full");
+
+  // An order that already carries refund_status keeps it.
+  const own = await withPublicReceiptItemNames({ ...order, refund_status: "partial" }, fetcher);
+  assert.equal(own.refund_status, "partial");
+  assert.equal(fromPayOrder(own).refund_summary.status, "partial");
+
+  // A receipt for another session is not used.
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    const mismatch = await withPublicReceiptItemNames(order, async () =>
+      new Response(JSON.stringify({ ...baseReceipt, session_id: "pay_" + "b".repeat(32), refund_status: "full" }), { status: 200 }),
+    );
+    assert.equal(mismatch.refund_status, undefined);
+  } finally {
+    console.warn = warn;
+  }
+});
+
+test("printed refund txid links are dark and underlined", async () => {
+  const fsMod = await import("node:fs");
+  const css = fsMod.readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
+  const rule = /\.buyer-tax-receipt a\.receipt-refund-link,[^{]*\{([^}]*)\}/.exec(css);
+  assert.ok(rule, "print rule for refund links");
+  assert.match(rule[1], /color:\s*#000000 !important/);
+  assert.match(rule[1], /text-decoration:\s*underline !important/);
+  assert.ok(css.lastIndexOf("@media print", rule.index) >= 0);
+  const receipt = normalizeBuyerTaxReceipt({
+    ...baseReceipt,
+    refund_status: "full",
+    refunds: [{ status: "completed", asset: "KAS", amount_base_units: "10000000000", txid: REFUND_TX }],
+  });
+  const [html] = render([{ receipt }]);
+  assert.match(html, /<a[^>]*class="receipt-refund-link [^"]*"[^>]*data-testid="receipt-refund-txid"/);
 });
