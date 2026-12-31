@@ -620,7 +620,7 @@ async def test_no_payment_receipt_on_verification_or_upstream_error(
 # ---------------------------------------------------------------- Round 2 regression tests
 
 
-async def test_deeply_nested_json_credential_is_402_not_500(
+async def test_deeply_nested_json_credential_is_400_not_500(
     client: httpx.AsyncClient,
     seeded: Seed,
 ) -> None:
@@ -629,10 +629,10 @@ async def test_deeply_nested_json_credential_is_402_not_500(
         "/p/weather",
         headers={HEADER_AUTHORIZATION: "Payment " + b64url_encode(nested)},
     )
-    assert resp.status_code == 402, resp.text
-    assert resp.json()["error"] == "invalid_payment_header"
+    assert resp.status_code == 400, resp.text
+    assert resp.json() == {"error": "invalid_payment_header", "detail": "Invalid payment header."}
     assert HEADER_PAYMENT_RECEIPT not in resp.headers
-    assert HEADER_WWW_AUTHENTICATE in resp.headers
+    assert HEADER_WWW_AUTHENTICATE not in resp.headers
 
 
 async def test_two_authorization_payment_headers_rejected_400(

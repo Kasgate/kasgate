@@ -529,7 +529,7 @@ async def test_deposit_failures_do_not_credit_and_release_the_locks(
     missing = await client.post("/v1/prepaid/deposits")
     assert missing.status_code == 402 and missing.json()["error"] == "payment_required"
     garbage = await client.post("/v1/prepaid/deposits", headers={HEADER_PAYMENT_SIGNATURE: "%%%"})
-    assert garbage.status_code == 402 and garbage.json()["error"] == "invalid_payment_header"
+    assert garbage.status_code == 400 and garbage.json()["error"] == "invalid_payment_header"
     unknown = await client.post(
         "/v1/prepaid/deposits", headers={HEADER_PAYMENT_SIGNATURE: make_signature_header(None, "4" * 32)}
     )
