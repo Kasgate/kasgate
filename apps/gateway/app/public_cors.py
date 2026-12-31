@@ -16,7 +16,8 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 PUBLIC_ALLOW_HEADERS: Final = (
     "PAYMENT-SIGNATURE, X-PAYMENT, X-KasGate-Prepaid, X-KasGate-Agent-Key, X-KasGate-Trial, X-KasGate-Max-Price, "
-    "X-KasGate-Expected-Price-Sompi, X-KasGate-Max-Drift-Bps, X-KasGate-Max-Price-Sompi, Authorization, Content-Type"
+    "X-KasGate-Expected-Price-Sompi, X-KasGate-Max-Drift-Bps, X-KasGate-Max-Price-Sompi, Idempotency-Key, "
+    "X-Payment-Secret, Authorization, Content-Type"
 )
 PUBLIC_EXPOSE_HEADERS: Final = (
     "PAYMENT-REQUIRED, PAYMENT-RESPONSE, WWW-Authenticate, X-KasGate-Receipt, X-KasGate-Response-Hash, "
@@ -44,6 +45,7 @@ _PLAYGROUND_RE: Final = re.compile(r"/v1/directory/[^/]+/playground-trial")
 _CATALOG_ITEM_RE: Final = re.compile(r"/v1/catalog/[^/]+")
 _WELL_KNOWN_PREFIX: Final = "/.well-known/"
 _PROXY_PREFIX: Final = "/p/"
+_INVOICE_SWAPS_PREFIX: Final = "/v1/invoice-swaps/"
 # A path that is not already normalized never matches: no empty, "." or ".." segments, no backslash, no NUL.
 _UNSAFE_SEGMENT: Final = frozenset({"", ".", ".."})
 
@@ -72,6 +74,8 @@ def public_cors_methods(path: str) -> str | None:
         return PLAYGROUND_METHODS
     if _CATALOG_ITEM_RE.fullmatch(path):
         return READ_METHODS
+    if path.startswith(_INVOICE_SWAPS_PREFIX) and len(path) > len(_INVOICE_SWAPS_PREFIX):
+        return "GET, POST, OPTIONS"
     return None
 
 

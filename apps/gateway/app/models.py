@@ -2,7 +2,7 @@ import enum
 import uuid
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, Final
 
 from sqlalchemy import (
     CHAR,
@@ -1993,3 +1993,230 @@ class OnboardingSnapshot(Base):
         Index("ix_onboarding_snapshots_session_id", "session_id"),
         UniqueConstraint("session_id", "seq", name="uq_onboarding_snapshots_session_id_seq"),
     )
+
+
+INVOICE_SWAP_SOURCES: Final[tuple[str, ...]] = ("web", "mcp", "x402")
+INVOICE_SWAP_RAILS: Final[tuple[str, ...]] = ("base:usdc", "base:usdt", "bnb:usdt", "solana:usdt")
+INVOICE_SWAP_CHAINS: Final[tuple[str, ...]] = ("base", "bnb", "solana")
+INVOICE_SWAP_ASSETS: Final[tuple[str, ...]] = ("USDC", "USDT")
+INVOICE_SWAP_PROVIDERS: Final[tuple[str, ...]] = ("mock", "live")
+INVOICE_SWAP_STATUSES: Final[tuple[str, ...]] = (
+    "creating",
+    "awaiting_payment",
+    "confirming",
+    "exchanging",
+    "sending",
+    "delivered",
+    "refund_pending",
+    "refunded",
+    "needs_review",
+    "expired",
+    "cancelled",
+)
+
+
+class ExternalInvoiceQuote(Base):
+    """Immutable fixed-output quote for paying an external invoice with KAS."""
+
+    __tablename__ = "external_invoice_quotes"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    network: Mapped[str] = mapped_column(String(32), nullable=False)
+    source: Mapped[str] = mapped_column(String(16), nullable=False)
+    rail: Mapped[str] = mapped_column(String(16), nullable=False)
+    chain: Mapped[str] = mapped_column(String(16), nullable=False)
+    asset: Mapped[str] = mapped_column(String(16), nullable=False)
+    recipient_address: Mapped[str] = mapped_column(String(128), nullable=False)
+    amount_decimal: Mapped[str] = mapped_column(String(64), nullable=False)
+    amount_atomic: Mapped[Decimal] = mapped_column(Numeric(38, 0), nullable=False)
+    amount_usd: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False)
+    refund_address: Mapped[str] = mapped_column(String(128), nullable=False)
+    invoice_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    invoice_reference_encrypted: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    invoice_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    provider: Mapped[str] = mapped_column(String(16), nullable=False)
+    provider_rate_id: Mapped[str] = mapped_column(String(1024), nullable=False)
+    deposit_amount_sompi: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    platform_fee_sompi: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
+    total_buyer_sompi: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    oracle_kas_usd: Mapped[Decimal] = mapped_column(Numeric(18, 8), nullable=False)
+    oracle_sources_used: Mapped[int] = mapped_column(Integer, nullable=False)
+    oracle_dispersion_bps: Mapped[int] = mapped_column(Integer, nullable=False)
+    spread_bps: Mapped[int] = mapped_column(Integer, nullable=False)
+    quote_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    send_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    simulated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    test_scenario: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    consumed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    __table_args__ = (
+        Index("ix_external_invoice_quotes_created_at", "created_at"),
+        Index("ix_external_invoice_quotes_expires_at", "quote_expires_at"),
+        CheckConstraint(f"source IN ({_sql_in(INVOICE_SWAP_SOURCES)})", name="source_known"),
+        CheckConstraint(f"rail IN ({_sql_in(INVOICE_SWAP_RAILS)})", name="rail_known"),
+        CheckConstraint(f"chain IN ({_sql_in(INVOICE_SWAP_CHAINS)})", name="chain_known"),
+        CheckConstraint(f"asset IN ({_sql_in(INVOICE_SWAP_ASSETS)})", name="asset_known"),
+        CheckConstraint(f"provider IN ({_sql_in(INVOICE_SWAP_PROVIDERS)})", name="provider_known"),
+        CheckConstraint("amount_atomic > 0 AND amount_usd > 0", name="amount_positive"),
+        CheckConstraint("deposit_amount_sompi > 0 AND platform_fee_sompi = 0", name="zero_platform_fee"),
+        CheckConstraint("total_buyer_sompi = deposit_amount_sompi", name="total_equals_deposit"),
+        CheckConstraint("oracle_kas_usd > 0 AND spread_bps >= 0", name="oracle_and_spread_valid"),
+    )
+
+
+class ExternalInvoicePayment(TimestampMixin, Base):
+    """One non-custodial external invoice payment funded with KAS."""
+
+    __tablename__ = "external_invoice_payments"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    quote_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("external_invoice_quotes.id", ondelete="RESTRICT"), nullable=False
+    )
+    network: Mapped[str] = mapped_column(String(32), nullable=False)
+    source: Mapped[str] = mapped_column(String(16), nullable=False)
+    rail: Mapped[str] = mapped_column(String(16), nullable=False)
+    chain: Mapped[str] = mapped_column(String(16), nullable=False)
+    asset: Mapped[str] = mapped_column(String(16), nullable=False)
+    recipient_address: Mapped[str] = mapped_column(String(128), nullable=False)
+    amount_decimal: Mapped[str] = mapped_column(String(64), nullable=False)
+    amount_atomic: Mapped[Decimal] = mapped_column(Numeric(38, 0), nullable=False)
+    amount_usd: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False)
+    refund_address: Mapped[str] = mapped_column(String(128), nullable=False)
+    invoice_reference_encrypted: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    invoice_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    store_domain: Mapped[str | None] = mapped_column(String(253), nullable=True)
+    outreach_opt_in: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    outreach_recorded: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    provider: Mapped[str] = mapped_column(String(16), nullable=False)
+    provider_order_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    deposit_address: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    deposit_amount_sompi: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    platform_fee_sompi: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
+    total_buyer_sompi: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    oracle_kas_usd: Mapped[Decimal] = mapped_column(Numeric(18, 8), nullable=False)
+    spread_bps: Mapped[int] = mapped_column(Integer, nullable=False)
+    quote_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    send_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    invoice_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    unpaid_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="creating", server_default="creating")
+    partner_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    late_delivery: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    excess_payout: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    buyer_kas_txid: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    detected_sender_address: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    payout_tx_hash: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    payout_output_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    actual_output_atomic: Mapped[Decimal | None] = mapped_column(Numeric(38, 0), nullable=True)
+    refund_txid: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    refund_amount_sompi: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    secret_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    idempotency_key_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    request_body_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    client_ip_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    simulated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    test_scenario: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    settled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    monitor_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        Index("ix_external_invoice_payments_quote_id", "quote_id", unique=True),
+        Index("ix_external_invoice_payments_idempotency_key_hash", "idempotency_key_hash", unique=True),
+        Index("ix_external_invoice_payments_created_at", "created_at"),
+        Index("ix_external_invoice_payments_status", "status"),
+        Index("ix_external_invoice_payments_recipient", "recipient_address"),
+        Index("ix_external_invoice_payments_client_ip_status", "client_ip_hash", "status"),
+        Index(
+            "uq_external_invoice_payments_network_kas_txid",
+            "network",
+            "buyer_kas_txid",
+            unique=True,
+            postgresql_where="buyer_kas_txid IS NOT NULL",
+        ),
+        Index(
+            "uq_external_invoice_payments_provider_order",
+            "provider",
+            "provider_order_id",
+            unique=True,
+            postgresql_where="provider_order_id IS NOT NULL",
+        ),
+        Index(
+            "uq_external_invoice_payments_destination_payout",
+            "chain",
+            "payout_tx_hash",
+            "payout_output_index",
+            unique=True,
+            postgresql_where="payout_tx_hash IS NOT NULL",
+        ),
+        Index(
+            "uq_external_invoice_payments_active_invoice",
+            "network",
+            "invoice_fingerprint",
+            unique=True,
+            postgresql_where="invoice_fingerprint IS NOT NULL AND status NOT IN ('expired', 'cancelled', 'refunded')",
+        ),
+        CheckConstraint(f"source IN ({_sql_in(INVOICE_SWAP_SOURCES)})", name="source_known"),
+        CheckConstraint(f"rail IN ({_sql_in(INVOICE_SWAP_RAILS)})", name="rail_known"),
+        CheckConstraint(f"chain IN ({_sql_in(INVOICE_SWAP_CHAINS)})", name="chain_known"),
+        CheckConstraint(f"asset IN ({_sql_in(INVOICE_SWAP_ASSETS)})", name="asset_known"),
+        CheckConstraint(f"provider IN ({_sql_in(INVOICE_SWAP_PROVIDERS)})", name="provider_known"),
+        CheckConstraint(f"status IN ({_sql_in(INVOICE_SWAP_STATUSES)})", name="status_known"),
+        CheckConstraint("amount_atomic > 0 AND amount_usd > 0", name="amount_positive"),
+        CheckConstraint("deposit_amount_sompi > 0 AND platform_fee_sompi = 0", name="zero_platform_fee"),
+        CheckConstraint("total_buyer_sompi = deposit_amount_sompi", name="total_equals_deposit"),
+        CheckConstraint("refund_amount_sompi IS NULL OR refund_amount_sompi > 0", name="refund_positive"),
+    )
+
+
+class ExternalInvoiceEvent(Base):
+    """Append-only state transitions for external invoice payments."""
+
+    __tablename__ = "external_invoice_events"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    payment_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("external_invoice_payments.id", ondelete="CASCADE"), nullable=False
+    )
+    from_status: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    to_status: Mapped[str] = mapped_column(String(24), nullable=False)
+    reason: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    detail: Mapped[dict[str, Any] | None] = mapped_column(_JSONB_COMPAT, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    __table_args__ = (
+        Index("ix_external_invoice_events_payment_id", "payment_id"),
+        Index("ix_external_invoice_events_created_at", "created_at"),
+    )
+
+
+class MerchantOutreachLead(Base):
+    """Aggregated public store domains opted in by buyers after verified mainnet delivery."""
+
+    __tablename__ = "merchant_outreach_leads"
+
+    domain: Mapped[str] = mapped_column(String(253), primary_key=True)
+    first_seen_week: Mapped[date] = mapped_column(Date, nullable=False)
+    last_seen_week: Mapped[date] = mapped_column(Date, nullable=False)
+    seen_count: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        Index("ix_merchant_outreach_leads_last_seen_week", "last_seen_week"),
+        CheckConstraint("seen_count >= 1", name="seen_count_positive"),
+    )
+
+
+class OutreachSuppression(Base):
+    """Hashed suppression list of domains that opted out of merchant outreach."""
+
+    __tablename__ = "outreach_suppressions"
+
+    domain_sha256: Mapped[str] = mapped_column(String(64), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)

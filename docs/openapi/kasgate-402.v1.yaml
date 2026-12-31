@@ -58,6 +58,8 @@ tags:
   description: Real time Kaspa L1 webhook subscriptions of the authenticated merchant
 - name: agent-budgets
   description: Safer agent budget keys of the authenticated merchant
+- name: invoice-swaps
+  description: Pay external stablecoin invoices with KAS across supported rails
 paths:
   /.well-known/x402:
     get:
@@ -5425,6 +5427,321 @@ paths:
                     type: string
                 required:
                 - detail
+  /v1/invoice-swaps/config:
+    get:
+      tags:
+      - invoice-swaps
+      summary: Read active invoice swap configuration
+      description: Return supported stablecoin rails, amount limits, shared daily cap, and simulation mode for external invoice swaps.
+      operationId: getInvoiceSwapConfig
+      responses:
+        '200':
+          description: Active invoice swap configuration.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvoiceSwapConfigResponse'
+  /v1/invoice-swaps/quotes:
+    post:
+      tags:
+      - invoice-swaps
+      summary: Request a fixed output quote to pay an external invoice with KAS
+      description: Price an external stablecoin invoice in KAS with zero KasGate fee. Creates no swap partner order.
+      operationId: createInvoiceSwapQuote
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InvoiceSwapQuoteRequest'
+      responses:
+        '201':
+          description: Fixed output quote created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvoiceSwapQuoteResponse'
+        '403':
+          description: Recipient address or client country is blocked.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvoiceSwapErrorBody'
+        '409':
+          description: Single use x402 address already used.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvoiceSwapErrorBody'
+        '422':
+          description: Invalid rail, amount, address, or request parameter.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvoiceSwapErrorBody'
+        '429':
+          description: Rate limit exceeded.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvoiceSwapErrorBody'
+        '503':
+          description: Feature disabled, price guard triggered, or swap partner unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvoiceSwapErrorBody'
+  /v1/invoice-swaps/payments:
+    post:
+      tags:
+      - invoice-swaps
+      summary: Create an external invoice payment order from an accepted quote
+      description: Lock a quote into a payment order and return Kaspa deposit instructions and a payment secret.
+      operationId: createInvoiceSwapPayment
+      parameters:
+      - name: Idempotency-Key
+        in: header
+        required: true
+        description: Client key to safely retry order creation without creating duplicate orders.
+        schema:
+          type: string
+          maxLength: 128
+      - name: X-Payment-Secret
+        in: header
+        required: true
+        description: Client generated secret of at least 32 characters used to authorize status and action calls.
+        schema:
+          type: string
+          minLength: 32
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InvoiceSwapPaymentCreateRequest'
+      responses:
+        '201':
+          description: External invoice payment order created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvoiceSwapPaymentResponse'
+        '400':
+          description: Quote expired or request invalid.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvoiceSwapErrorBody'
+        '403':
+          description: Address or country blocked, or payment secret mismatch on idempotent replay.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvoiceSwapErrorBody'
+        '404':
+          description: Quote not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvoiceSwapErrorBody'
+        '409':
+          description: Quote already used, single use x402 address already used, or idempotency conflict.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvoiceSwapErrorBody'
+        '422':
+          description: Invalid refund address or payload.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvoiceSwapErrorBody'
+        '429':
+          description: Rate limit exceeded.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvoiceSwapErrorBody'
+        '503':
+          description: Daily volume cap reached, feature disabled, or swap partner unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvoiceSwapErrorBody'
+  /v1/invoice-swaps/payments/{payment_id}:
+    get:
+      tags:
+      - invoice-swaps
+      summary: Read status and transaction hashes for an external invoice payment
+      description: Return current status, deposit instructions, and verified payout or refund transaction hashes.
+      operationId: getInvoiceSwapPayment
+      parameters:
+      - name: payment_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: X-Payment-Secret
+        in: header
+        required: true
+        description: Secret returned when the payment order was created.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Current payment status.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvoiceSwapPaymentResponse'
+        '404':
+          description: Payment not found or secret invalid.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvoiceSwapErrorBody'
+        '429':
+          description: Rate limit exceeded.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvoiceSwapErrorBody'
+  /v1/invoice-swaps/payments/{payment_id}/payment:
+    post:
+      tags:
+      - invoice-swaps
+      summary: Submit the buyer Kaspa deposit transaction id
+      description: Bind a Kaspa transaction id to an awaiting payment order after sending KAS to the deposit address.
+      operationId: submitInvoiceSwapPaymentTx
+      parameters:
+      - name: payment_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: X-Payment-Secret
+        in: header
+        required: true
+        description: Secret returned when the payment order was created.
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InvoiceSwapSubmitTxRequest'
+      responses:
+        '200':
+          description: Deposit transaction id recorded.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvoiceSwapPaymentResponse'
+        '404':
+          description: Payment not found or secret invalid.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvoiceSwapErrorBody'
+        '409':
+          description: Payment is not awaiting payment or transaction id already bound to another payment.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvoiceSwapErrorBody'
+        '422':
+          description: Invalid Kaspa transaction id or deposit output mismatch.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvoiceSwapErrorBody'
+  /v1/invoice-swaps/payments/{payment_id}/sync:
+    post:
+      tags:
+      - invoice-swaps
+      summary: Refresh swap status and verify delivery or refund on chain
+      description: Poll the swap partner for updates and verify destination token delivery or Kaspa refund on chain.
+      operationId: syncInvoiceSwapPayment
+      parameters:
+      - name: payment_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: X-Payment-Secret
+        in: header
+        required: true
+        description: Secret returned when the payment order was created.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Updated payment status.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvoiceSwapPaymentResponse'
+        '404':
+          description: Payment not found or secret invalid.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvoiceSwapErrorBody'
+        '429':
+          description: Sync rate limit exceeded.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvoiceSwapErrorBody'
+        '503':
+          description: Swap partner temporarily unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvoiceSwapErrorBody'
+  /v1/invoice-swaps/payments/{payment_id}/cancel:
+    post:
+      tags:
+      - invoice-swaps
+      summary: Cancel an unpaid external invoice payment order
+      description: Mark an order awaiting payment as cancelled when no Kaspa deposit has been submitted.
+      operationId: cancelInvoiceSwapPayment
+      parameters:
+      - name: payment_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: X-Payment-Secret
+        in: header
+        required: true
+        description: Secret returned when the payment order was created.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Payment order cancelled.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvoiceSwapPaymentResponse'
+        '404':
+          description: Payment not found or secret invalid.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvoiceSwapErrorBody'
+        '409':
+          description: Payment cannot be cancelled in its current state.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvoiceSwapErrorBody'
 components:
   securitySchemes:
     MerchantBearer:
@@ -11759,4 +12076,493 @@ components:
             or an invalid or expired session.
       required:
       - detail
+      additionalProperties: false
+    InvoiceSwapErrorBody:
+      type: object
+      description: Machine readable error returned by invoice swap endpoints.
+      properties:
+        error:
+          type: string
+          description: Machine readable error code.
+        message:
+          type: string
+          description: Human readable error message.
+      required:
+      - error
+      - message
+      additionalProperties: false
+    InvoiceSwapRailInfo:
+      type: object
+      description: Supported stablecoin rail for external invoice swaps.
+      properties:
+        rail:
+          type: string
+        chain:
+          type: string
+          enum:
+          - base
+          - bnb
+          - solana
+        asset:
+          type: string
+          enum:
+          - USDC
+          - USDT
+        decimals:
+          type: integer
+          minimum: 1
+          maximum: 18
+        x402_supported:
+          type: boolean
+      required:
+      - rail
+      - chain
+      - asset
+      - decimals
+      - x402_supported
+      additionalProperties: false
+    InvoiceSwapLimitsInfo:
+      type: object
+      description: Active limits and zero fee terms for external invoice swaps.
+      properties:
+        max_payment_usd:
+          type: string
+        daily_recipient_cap_usd:
+          type: string
+        daily_global_cap_usd:
+          type: string
+        min_invoice_ttl_seconds:
+          type: integer
+        max_quote_ttl_seconds:
+          type: integer
+        send_close_buffer_seconds:
+          type: integer
+        platform_fee_bps:
+          type: integer
+        partner_commission_bps:
+          type: integer
+      required:
+      - max_payment_usd
+      - daily_recipient_cap_usd
+      - daily_global_cap_usd
+      - min_invoice_ttl_seconds
+      - max_quote_ttl_seconds
+      - send_close_buffer_seconds
+      - platform_fee_bps
+      - partner_commission_bps
+      additionalProperties: false
+    InvoiceSwapConfigResponse:
+      type: object
+      description: Active configuration and limits for external invoice swaps.
+      properties:
+        enabled:
+          type: boolean
+        kill_switch_active:
+          type: boolean
+        simulated:
+          type: boolean
+        network:
+          type: string
+        rails:
+          type: array
+          items:
+            $ref: '#/components/schemas/InvoiceSwapRailInfo'
+        limits:
+          $ref: '#/components/schemas/InvoiceSwapLimitsInfo'
+      required:
+      - enabled
+      - kill_switch_active
+      - simulated
+      - network
+      - rails
+      - limits
+      additionalProperties: false
+    InvoiceSwapQuoteRequest:
+      type: object
+      description: Request payload to price an external stablecoin invoice in KAS.
+      properties:
+        chain:
+          type: string
+          minLength: 1
+          maxLength: 32
+        asset:
+          type: string
+          minLength: 1
+          maxLength: 32
+        recipient_address:
+          type: string
+          minLength: 1
+          maxLength: 128
+        amount:
+          type: string
+          minLength: 1
+          maxLength: 64
+        invoice_expires_at:
+          type: string
+          format: date-time
+        refund_address:
+          type: string
+          minLength: 1
+          maxLength: 128
+        invoice_reference:
+          type:
+          - string
+          - 'null'
+          maxLength: 256
+        memo:
+          type:
+          - string
+          - 'null'
+          maxLength: 128
+        destination_tag:
+          type:
+          - string
+          - 'null'
+          maxLength: 128
+        call_data:
+          type:
+          - string
+          - 'null'
+          maxLength: 1024
+        source:
+          type: string
+          enum:
+          - web
+          - mcp
+          - x402
+          default: web
+        test_scenario:
+          type:
+          - string
+          - 'null'
+          maxLength: 32
+      required:
+      - chain
+      - asset
+      - recipient_address
+      - amount
+      - invoice_expires_at
+      - refund_address
+      additionalProperties: false
+    InvoiceSwapQuoteResponse:
+      type: object
+      description: Fixed output KAS quote for an external stablecoin invoice.
+      properties:
+        quote_id:
+          type: string
+          format: uuid
+        network:
+          type: string
+        source:
+          type: string
+          enum:
+          - web
+          - mcp
+          - x402
+        rail:
+          type: string
+        chain:
+          type: string
+          enum:
+          - base
+          - bnb
+          - solana
+        asset:
+          type: string
+          enum:
+          - USDC
+          - USDT
+        recipient_address:
+          type: string
+        output_amount:
+          type: string
+        output_amount_atomic:
+          type: string
+        output_decimals:
+          type: integer
+        refund_address:
+          type: string
+        deposit_amount_sompi:
+          type: integer
+          exclusiveMinimum: 0
+        deposit_amount_kas:
+          type: string
+        platform_fee_sompi:
+          type: integer
+        platform_fee_kas:
+          type: string
+        total_buyer_sompi:
+          type: integer
+          exclusiveMinimum: 0
+        total_buyer_kas:
+          type: string
+        oracle_kas_usd:
+          type: string
+        spread_bps:
+          type: integer
+          minimum: 0
+        quote_expires_at:
+          type: string
+          format: date-time
+        send_expires_at:
+          type: string
+          format: date-time
+        invoice_expires_at:
+          type: string
+          format: date-time
+        simulated:
+          type: boolean
+        duplicate_warning:
+          type: boolean
+        disclosure:
+          type: string
+      required:
+      - quote_id
+      - network
+      - source
+      - rail
+      - chain
+      - asset
+      - recipient_address
+      - output_amount
+      - output_amount_atomic
+      - output_decimals
+      - refund_address
+      - deposit_amount_sompi
+      - deposit_amount_kas
+      - platform_fee_sompi
+      - platform_fee_kas
+      - total_buyer_sompi
+      - total_buyer_kas
+      - oracle_kas_usd
+      - spread_bps
+      - quote_expires_at
+      - send_expires_at
+      - invoice_expires_at
+      - simulated
+      - duplicate_warning
+      - disclosure
+      additionalProperties: false
+    InvoiceSwapPaymentCreateRequest:
+      type: object
+      description: Request payload to create an external invoice payment order from a quote.
+      properties:
+        quote_id:
+          type: string
+          format: uuid
+        max_total_kas:
+          type:
+          - number
+          - string
+        confirmed:
+          type: boolean
+          const: true
+        store_domain:
+          type:
+          - string
+          - 'null'
+          maxLength: 253
+        outreach_opt_in:
+          type: boolean
+          default: false
+      required:
+      - quote_id
+      - max_total_kas
+      - confirmed
+      additionalProperties: false
+    InvoiceSwapSubmitTxRequest:
+      type: object
+      description: Request payload submitting the buyer Kaspa deposit transaction id.
+      properties:
+        txid:
+          type: string
+          pattern: '^[0-9a-fA-F]{64}$'
+      required:
+      - txid
+      additionalProperties: false
+    InvoiceSwapPaymentResponse:
+      type: object
+      description: External invoice payment order status, deposit instructions, and verified hashes.
+      properties:
+        payment_id:
+          type: string
+          format: uuid
+        quote_id:
+          type: string
+          format: uuid
+        network:
+          type: string
+        source:
+          type: string
+          enum:
+          - web
+          - mcp
+          - x402
+        rail:
+          type: string
+        chain:
+          type: string
+          enum:
+          - base
+          - bnb
+          - solana
+        asset:
+          type: string
+          enum:
+          - USDC
+          - USDT
+        recipient_address:
+          type: string
+        output_amount:
+          type: string
+        output_amount_atomic:
+          type: string
+        output_decimals:
+          type: integer
+        refund_address:
+          type: string
+        deposit_address:
+          type:
+          - string
+          - 'null'
+        deposit_amount_sompi:
+          type: integer
+        deposit_amount_kas:
+          type: string
+        platform_fee_sompi:
+          type: integer
+        platform_fee_kas:
+          type: string
+        total_buyer_sompi:
+          type: integer
+        total_buyer_kas:
+          type: string
+        oracle_kas_usd:
+          type: string
+        spread_bps:
+          type: integer
+        status:
+          type: string
+          enum:
+          - creating
+          - awaiting_payment
+          - confirming
+          - exchanging
+          - sending
+          - delivered
+          - refund_pending
+          - refunded
+          - needs_review
+          - expired
+          - cancelled
+        late_delivery:
+          type: boolean
+        excess_payout:
+          type: boolean
+        delayed:
+          type: boolean
+        buyer_kas_txid:
+          type:
+          - string
+          - 'null'
+        payout_tx_hash:
+          type:
+          - string
+          - 'null'
+        payout_output_index:
+          type:
+          - integer
+          - 'null'
+        actual_output_atomic:
+          type:
+          - string
+          - 'null'
+        refund_txid:
+          type:
+          - string
+          - 'null'
+        refund_amount_sompi:
+          type:
+          - integer
+          - 'null'
+        refund_amount_kas:
+          type:
+          - string
+          - 'null'
+        quote_expires_at:
+          type: string
+          format: date-time
+        send_expires_at:
+          type: string
+          format: date-time
+        invoice_expires_at:
+          type: string
+          format: date-time
+        unpaid_expires_at:
+          type: string
+          format: date-time
+        settled_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        simulated:
+          type: boolean
+        error_code:
+          type:
+          - string
+          - 'null'
+        error_message:
+          type:
+          - string
+          - 'null'
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+      required:
+      - payment_id
+      - quote_id
+      - network
+      - source
+      - rail
+      - chain
+      - asset
+      - recipient_address
+      - output_amount
+      - output_amount_atomic
+      - output_decimals
+      - refund_address
+      - deposit_address
+      - deposit_amount_sompi
+      - deposit_amount_kas
+      - platform_fee_sompi
+      - platform_fee_kas
+      - total_buyer_sompi
+      - total_buyer_kas
+      - oracle_kas_usd
+      - spread_bps
+      - status
+      - late_delivery
+      - excess_payout
+      - delayed
+      - buyer_kas_txid
+      - payout_tx_hash
+      - payout_output_index
+      - actual_output_atomic
+      - refund_txid
+      - refund_amount_sompi
+      - refund_amount_kas
+      - quote_expires_at
+      - send_expires_at
+      - invoice_expires_at
+      - unpaid_expires_at
+      - settled_at
+      - simulated
+      - error_code
+      - error_message
+      - created_at
+      - updated_at
       additionalProperties: false

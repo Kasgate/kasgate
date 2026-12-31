@@ -321,6 +321,13 @@ class Settings(BaseSettings):
     # Mock provider (testnet-10 only): its spread vs the gateway KAS/USD rate, in bps.
     swap_mock_spread_bps: int = Field(default=50, ge=0, le=1_000)
 
+    # External invoice swaps (/v1/invoice-swaps): default on for testnet-10, default off on mainnet.
+    invoice_swaps_enabled: bool | None = None
+    invoice_swaps_kill_switch: bool = False
+    invoice_swaps_sanctions_path: str | None = None
+    invoice_swaps_sanctions_max_age_hours: int = Field(default=48, ge=1, le=168)
+    invoice_swaps_blocked_countries: str = "CU,IR,KP,SY"
+
     @field_validator("changenow_api_key", "changelly_api_key", "changelly_api_secret")
     @classmethod
     def _swap_secret(cls, v: SecretStr | None) -> SecretStr | None:
@@ -333,6 +340,13 @@ class Settings(BaseSettings):
         """SWAP_ENABLED, defaulting to on for testnet-10 and off for every other network."""
         if self.swap_enabled is not None:
             return self.swap_enabled
+        return self.kaspa_network == "kaspa:testnet-10"
+
+    @property
+    def invoice_swaps_active(self) -> bool:
+        """INVOICE_SWAPS_ENABLED, defaulting to on for testnet-10 and off for every other network."""
+        if self.invoice_swaps_enabled is not None:
+            return self.invoice_swaps_enabled
         return self.kaspa_network == "kaspa:testnet-10"
 
     @property
@@ -877,6 +891,10 @@ def mainnet_strict_problems(settings: "Settings") -> list[str]:
     if settings.swap_active and settings.swap_provider_mode != "live":
         problems.append(
             "SWAP_PROVIDER_MODE=mock is testnet-10 only: a mainnet stablecoin swap must use SWAP_PROVIDER_MODE=live"
+        )
+    if settings.invoice_swaps_active and settings.swap_provider_mode != "live":
+        problems.append(
+            "SWAP_PROVIDER_MODE=mock is testnet-10 only: mainnet invoice swaps require SWAP_PROVIDER_MODE=live"
         )
     return problems
 

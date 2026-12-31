@@ -85,3 +85,10 @@ def start_swap_runtime(
         poller=poller,
         poller_config=config,
     )
+
+
+def primary_live_swap_credentials(settings: Settings) -> tuple[str, str] | None:
+    """Return (base_url, api_key) for the primary live swap provider when configured, else None."""
+    if settings.changenow_api_key is None:
+        return None
+    return (settings.changenow_base_url.rstrip("/"), settings.changenow_api_key.get_secret_value())

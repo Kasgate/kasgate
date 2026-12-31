@@ -39,6 +39,7 @@ from app.faucet import router as faucet_router
 from app.feeds import router as feeds_router
 from app.fees import HEADER_FEE_VERSION, FeeVersionMiddleware
 from app.fees_routes import router as fees_router
+from app.invoice_swaps_routes import router as invoice_swaps_router
 from app.kaspa_address_tx_feeds import router as kaspa_address_tx_feeds_router
 from app.kaspa_engine import engine as kaspa_engine
 from app.kaspa_l1_feeds import router as kaspa_l1_feeds_router
@@ -308,6 +309,7 @@ def create_app() -> FastAPI:
     app.include_router(openapi_spec_router)
     app.include_router(covenants_router)
     app.include_router(disputes_router)
+    app.include_router(invoice_swaps_router)
     app.state.slashing_hook = NoOpSlashingHook()
     # /v1/pay/stablecoin/* (app.pay_routes) is mounted by app.receipts on its /v1 router. Mount it here only if that
     # ever stops being the case, so the stablecoin routes always exist exactly once (never duplicated).
