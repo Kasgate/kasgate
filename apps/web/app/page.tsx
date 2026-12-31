@@ -32,7 +32,7 @@ const PRODUCTS = [
     badge: "LIVE",
     badgeClass: "border-[#6bb5a3] bg-[#6bb5a3] text-[#0a1412]",
     accent: true,
-    body: "Pay-per-call metering and vault-batched HTTP 402 micro-payments for APIs and AI agents.",
+    body: "Pay per call metering and HTTP 402 micropayments for APIs and AI agents.",
     href: "/gatekeeper",
     cta: "Explore GateKeeper →",
   },
@@ -291,7 +291,7 @@ export default async function LandingPage() {
               <div className="min-w-0 px-2 py-3 text-center sm:px-6 sm:py-5" data-fee="gatekeeper">
                 <dt className="text-[11px] font-medium text-zinc-300 sm:text-sm">GateKeeper / 402:</dt>
                 <dd className="mt-0.5 font-mono text-sm font-bold text-kas-300 sm:mt-1 sm:text-2xl">1.0%</dd>
-                <dd className="mt-0.5 hidden text-xs text-zinc-500 sm:mt-1 sm:block">Direct L1 from 20 KAS</dd>
+                <dd className="mt-0.5 hidden text-xs text-zinc-500 sm:mt-1 sm:block">Direct L1 from the 0.6 KAS minimum</dd>
               </div>
               <div className="min-w-0 px-2 py-3 text-center sm:px-6 sm:py-5" data-fee="kasrelay">
                 <dt className="text-[11px] font-medium text-zinc-300 sm:text-sm">KasRelay:</dt>
@@ -301,7 +301,7 @@ export default async function LandingPage() {
               </div>
             </dl>
             <p className="border-t border-[#72b9a8]/15 px-3 py-2.5 text-center text-[11px] leading-relaxed text-zinc-500 sm:py-3 sm:text-xs" data-fee-footnote="">
-              Built directly on Kaspa&apos;s 10 BPS BlockDAG · 0.2 KAS min fee output · 0.41 KAS min vault close · L1 network fees at cost · Stablecoin swap spreads itemized separately.
+              Built directly on Kaspa&apos;s 10 BPS BlockDAG · 0.2 KAS min fee output{IS_TESTNET ? " · 0.41 KAS min vault close" : ""} · L1 network fees at cost · Stablecoin swap spreads itemized separately.
             </p>
           </div>
         </details>
@@ -354,7 +354,7 @@ function PayForReal() {
         ))}
       </ol>
       {IS_TESTNET && <FaucetBox />}
-      <p className="mt-4 text-sm text-zinc-400">Then connect KasWare and pay: the beta guide walks through it, and the directory lists endpoints to call.</p>
+      <p className="mt-4 text-sm text-zinc-400">Then connect KasWare and pay: the testnet guide walks through it, and the directory lists endpoints to call.</p>
       <div className="mt-4 flex flex-wrap gap-3">
         <Link href="/beta" className="btn-primary px-5 py-2.5">
           <Wallet className="h-4 w-4" aria-hidden />

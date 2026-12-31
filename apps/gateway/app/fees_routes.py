@@ -3,7 +3,7 @@
 from typing import Literal
 
 from fastapi import APIRouter
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.config import get_settings
 from app.fees import (
@@ -11,12 +11,9 @@ from app.fees import (
     HEADER_FEE_VERSION,
     KASRELAY_DIRECT_L1_MIN_SOMPI,
     KASRELAY_FEE_BPS,
-    MAINNET_NETWORK,
     MIN_VAULT_CLOSE_SOMPI,
     PAY_DIRECT_L1_MIN_SOMPI,
-    V1_FALLBACK_RETIREMENT_DATE,
     X402_DIRECT_L1_MIN_SOMPI,
-    X402_FEE_BPS_V1,
     X402_FEE_BPS_V2,
 )
 
@@ -35,10 +32,13 @@ class X402Fees(BaseModel):
     fee_version_header: str = HEADER_FEE_VERSION
     v2_fee_bps: int = X402_FEE_BPS_V2
     v1_fallback_fee_bps: int | None
-    """150 on testnet-10 while the legacy fallback exists; null on mainnet (v2-only)."""
+    """null on every network (v2-only); the legacy fallback is retired."""
     v1_fallback_retirement_target: str | None
     min_fee_sompi: int = FEE_MIN_SOMPI
-    direct_l1_min_sompi: int = X402_DIRECT_L1_MIN_SOMPI
+    direct_l1_min_sompi: int = Field(
+        default=X402_DIRECT_L1_MIN_SOMPI,
+        description="Clients prefer vault / voucher below this amount; the gateway accepts direct L1 at every amount.",
+    )
 
 
 class KasRelayFees(BaseModel):
@@ -62,13 +62,12 @@ class FeeScheduleOut(BaseModel):
 @router.get("/v1/fees", response_model=FeeScheduleOut, summary="Public fee schedule")
 async def fee_schedule() -> FeeScheduleOut:
     settings = get_settings()
-    mainnet = settings.kaspa_network == MAINNET_NETWORK
     return FeeScheduleOut(
         network=settings.kaspa_network,
         pay=PayFees(fee_bps=settings.platform_fee_bps, min_fee_sompi=settings.platform_fee_min_sompi),
         gatekeeper_402=X402Fees(
-            v1_fallback_fee_bps=None if mainnet else X402_FEE_BPS_V1,
-            v1_fallback_retirement_target=None if mainnet else V1_FALLBACK_RETIREMENT_DATE,
+            v1_fallback_fee_bps=None,
+            v1_fallback_retirement_target=None,
         ),
         kasrelay=KasRelayFees(),
         swap_spread_buffer_bps=settings.swap_max_spread_bps,

@@ -1,7 +1,7 @@
 import { IS_TESTNET } from "./config";
 
 /**
- * Docs code samples (snippets, JSON examples, curl) are written for Kaspa testnet-10. On a Mainnet Beta build they are
+ * Docs code samples (snippets, JSON examples, curl) are written for Kaspa testnet-10. On a Mainnet build they are
  * shown with the mainnet equivalents: kaspa:mainnet, kaspa: addresses, the kasgate.app host, and no TN10 sandbox notes.
  * Testnet-10 builds return the text unchanged.
  */

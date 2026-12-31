@@ -376,7 +376,7 @@ async def test_directory_manifest_keeps_the_contract_fee_bps(client: Any, monkey
     monkeypatch.setattr(api_routes, "get_settings", lambda: custom)
     response = await client.get("/v1/directory")
     assert response.status_code == 200
-    assert response.json()["platform_fee_bps"] == 150  # the 402 wire contract, whatever Pay charges
+    assert response.json()["platform_fee_bps"] == 100  # the 402 wire contract, whatever Pay charges
 
 
 # ---------------------------------------------------------------- chain markers

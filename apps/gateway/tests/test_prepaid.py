@@ -95,7 +95,7 @@ async def add_endpoint(
             slug=slug,
             name="Cheap API",
             upstream_url="https://api.upstream.test/cheap",
-        is_public_listed=True,
+            is_public_listed=True,
             upstream_headers_encrypted=None,
             price_currency=price_currency,
             price_sompi=price_sompi if price_currency is PriceCurrency.KAS else None,
@@ -354,7 +354,7 @@ async def test_on_chain_endpoint_402_is_unchanged(client: httpx.AsyncClient, sho
 # ---------------------------------------------------------------- deposits
 
 
-async def test_deposit_quote_uses_the_v1_split_and_its_own_namespace(
+async def test_deposit_quote_uses_the_v2_split_and_its_own_namespace(
     client: httpx.AsyncClient, shop: Seed, redis: Any
 ) -> None:
     quote = await quote_deposit(client)
@@ -369,8 +369,8 @@ async def test_deposit_quote_uses_the_v1_split_and_its_own_namespace(
     assert await redis.get(prepaid_deposit_key(quote.required.nonce)) is not None
     assert await redis.get(f"kasgate:nonce:{quote.required.nonce}") is None
 
-    big = await quote_deposit(client, 2_000_000_000)  # 1.5 % above the 0.2 KAS floor
-    assert (big.fee_sompi, big.credit_sompi) == ("30000000", "1970000000")
+    big = await quote_deposit(client, 3_000_000_000)  # 1.0 % above the 0.2 KAS floor
+    assert (big.fee_sompi, big.credit_sompi) == ("30000000", "2970000000")
 
 
 @pytest.mark.parametrize(
@@ -451,11 +451,11 @@ async def test_deposit_credits_the_merchant_share_and_records_the_split(
     # a top-up lands in the same running balance
     await fund(client, 2_000_000_000)
     balance = await balance_row(sessionmaker, shop.merchant_id)
-    assert balance is not None and balance.balance_sompi == CREDIT_SOMPI + 1_970_000_000
+    assert balance is not None and balance.balance_sompi == CREDIT_SOMPI + 1_980_000_000
     assert await count(sessionmaker, PrepaidBalance) == 1 and await count(sessionmaker, PrepaidDeposit) == 2
 
     public = await client.get("/v1/prepaid/balance", params={"slug": "weather", "payer_address": PAYER_ADDRESS})
-    assert public.status_code == 200 and public.json()["spendable_sompi"] == str(CREDIT_SOMPI + 1_970_000_000)
+    assert public.status_code == 200 and public.json()["spendable_sompi"] == str(CREDIT_SOMPI + 1_980_000_000)
     assert public.json()["balance_sompi"] is None
 
 

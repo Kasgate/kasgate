@@ -82,7 +82,7 @@ async function syncQuiet(id: string): Promise<StablecoinSettlement | null> {
 
 const POLL_MS = 4000;
 
-/** Dashboard: open, pay and track a non-custodial stablecoin settlement of a pending Pay order (TN10, Beta). */
+/** Dashboard: open, pay and track a non-custodial stablecoin settlement of a pending Pay order (TN10). */
 export function StablecoinSettlementPanel({ onUnauthorized }: { onUnauthorized: () => void }) {
   const [config, setConfig] = useState<StablecoinConfig | null>(null);
   const [configError, setConfigError] = useState<string | null>(null);
@@ -256,7 +256,7 @@ export function StablecoinSettlementPanel({ onUnauthorized }: { onUnauthorized: 
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <span className="badge border-amber-700 bg-amber-950/60 font-mono text-amber-200">{IS_TESTNET ? "Testnet-10 · Beta" : "Mainnet"}</span>
+          <span className="badge border-amber-700 bg-amber-950/60 font-mono text-amber-200">{IS_TESTNET ? "Testnet-10" : "Mainnet"}</span>
           <span className="badge border-zinc-700 bg-zinc-900 font-mono text-zinc-300" data-provider-mode="">
             {config ? (config.provider_mode === "mock" ? "MockSwapProvider" : "Live provider") : "Provider: …"}
           </span>

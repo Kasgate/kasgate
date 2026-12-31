@@ -31,12 +31,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.catalog_schemas import listing_example_url, listing_input_schema
 from app.channel_gateway import listing_channel_price_sompi
-from app.config import PLATFORM_FEE_BPS, SOMPI_PER_KAS, X402_SCHEME, Settings, get_settings
+from app.config import SOMPI_PER_KAS, X402_SCHEME, Settings, get_settings
 from app.deps import RateProvider, get_db_session, get_http_client, get_oracle, get_redis, get_sessionmaker
 from app.fees import (
     FEE_MIN_SOMPI,
     KASRELAY_FEE_BPS,
-    MAINNET_NETWORK,
     MIN_VAULT_CLOSE_SOMPI,
     X402_FEE_BPS_V2,
     is_kasrelay_endpoint,
@@ -1521,8 +1520,8 @@ async def _build_directory(session: AsyncSession, redis: Redis) -> DirectoryMani
         )
     return DirectoryManifest(
         network=settings.kaspa_network,
-        # 402 rate: mainnet is fee version 2 only (100 bps); testnet-10 keeps the 150 bps contract value.
-        platform_fee_bps=X402_FEE_BPS_V2 if settings.kaspa_network == MAINNET_NETWORK else PLATFORM_FEE_BPS,
+        # 402 rate: every network serves fee version 2 only (100 bps).
+        platform_fee_bps=X402_FEE_BPS_V2,
         gateway_base_url=settings.public_base_url,
         min_output_sompi=settings.min_output_sompi,
         generated_at=moment,
@@ -2182,9 +2181,9 @@ async def catalog_item(
 
 
 def render_llms_txt(listings: list[tuple[str, str]] | None = None) -> str:
-    # 402 fee: mainnet is fee version 2 only (1.0 %); testnet-10 keeps the legacy 1.5 % default challenge.
-    rate = "1.0%" if get_settings().kaspa_network == MAINNET_NETWORK else "1.5%"
-    merchant_pct = "99.0" if get_settings().kaspa_network == MAINNET_NETWORK else "98.5"
+    # 402 fee: every network serves fee version 2 only (1.0 %).
+    rate = "1.0%"
+    merchant_pct = "99.0"
     settings = get_settings()
     base = settings.public_base_url
     network = settings.kaspa_network

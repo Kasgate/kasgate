@@ -40,7 +40,7 @@ from tests.test_prepaid import CHEAP_SOMPI, CREDIT_SOMPI, add_endpoint, balance_
 from tests.test_private402 import ENCRYPTED, OTHER_XPUB, b64url, envelope_bytes, make_private, paid_private_call
 
 TX = "cf" * 32
-SPLIT = compute_fee_split(PRICE_SOMPI)
+SPLIT = compute_fee_split(PRICE_SOMPI, fee_bps=100)
 ENCRYPTED_TYPE = "application/kasgate-encrypted+json"
 CHALLENGE_PAGE = (
     b'<!DOCTYPE html><html lang="en-US"><head><title>Just a moment...</title></head>'

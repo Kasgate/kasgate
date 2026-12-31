@@ -1,7 +1,7 @@
 import type { Metadata, MetadataRoute } from "next";
 import { IS_TESTNET } from "./config";
 
-/** Public site origins. Mainnet Beta is kasgate.app; the free TN10 sandbox is testnet.kasgate.app. */
+/** Public site origins. Mainnet is kasgate.app; the free TN10 sandbox is testnet.kasgate.app. */
 export const MAINNET_SITE_URL = "https://kasgate.app";
 export const TESTNET_SITE_URL = "https://testnet.kasgate.app";
 export const MAINNET_GATEWAY_URL = "https://gw.kasgate.app";
@@ -181,7 +181,7 @@ function mainnetLlms(): string {
   return [
     "# KasGate",
     "",
-    "> KasGate Mainnet Beta is LIVE on kaspa:mainnet. KasGate offers two non-custodial payment products on Kaspa:",
+    "> KasGate is LIVE on kaspa:mainnet. KasGate offers two non-custodial payment products on Kaspa:",
     "> KasGate Pay (merchant checkout) and GateKeeper (HTTP 402 Payment Required pay-per-call APIs).",
     "",
     `- Website: ${site}`,
@@ -252,8 +252,9 @@ function mainnetLlms(): string {
     "## GateKeeper: HTTP 402 Payment Required",
     "",
     "Pay-per-call APIs on Kaspa. A request without payment gets HTTP 402 Payment Required with a payment challenge;",
-    "the caller pays in KAS and retries with the payment. Protocol fee 1.0%. Calls of 20 KAS or more settle",
-    "direct L1; calls below 20 KAS are batched through prepaid vaults.",
+    "the caller pays in KAS and retries with the payment. Protocol fee 1.0%: platform fee = max(ceil(1% of the price), 0.2 KAS), rounded up to a whole sompi. The 0.2 KAS minimum exists because it is the practical minimum size of a separate fee output on L1.",
+    "Worked example: a 0.6 KAS call sends 0.4 KAS to the owner and 0.2 KAS as the fee. Kaspa network fees are passed on at cost.",
+    `Fee details: ${site}/legal/fees#gatekeeper`,
     "",
     `Product page: ${site}/gatekeeper`,
     `Quickstart: ${site}/quickstart`,
@@ -382,12 +383,12 @@ function testnetLlms(): string {
     "# KasGate (Testnet-10 sandbox)",
     "",
     "> This is the free KasGate sandbox on kaspa:testnet-10. Testnet KAS has no value; do not send mainnet funds here.",
-    `> KasGate Mainnet Beta is live on kaspa:mainnet at ${MAINNET_SITE_URL}.`,
+    `> KasGate is live on kaspa:mainnet at ${MAINNET_SITE_URL}.`,
     "",
     `- Website: ${site}`,
     `- Gateway: ${TESTNET_GATEWAY_URL}`,
     "- Network: kaspa:testnet-10 (address prefix kaspatest:)",
-    "- Mainnet Beta: " + MAINNET_SITE_URL + " (gateway " + MAINNET_GATEWAY_URL + ", API " + MAINNET_API_URL + ")",
+    "- Mainnet: " + MAINNET_SITE_URL + " (gateway " + MAINNET_GATEWAY_URL + ", API " + MAINNET_API_URL + ")",
     "",
     "## Where to look",
     "",
@@ -412,8 +413,9 @@ function testnetLlms(): string {
     "- How the money moves (non custodial): for Direct KAS, the buyer sends KAS straight to the merchant's own kaspatest: address, with the small KasGate protocol fee on orders from 26.67 KAS. For stablecoin rails, the buyer sends KAS straight to the instant swap partner's one time kaspatest: deposit address for that locked quote, and the instant swap partner delivers the locked USDC or USDT directly to the merchant's destination wallet on their chosen chain (simulated on this testnet sandbox). KasGate never takes a deposit or holds merchant or buyer funds.",
     "- Supported wallets: KasWare, Kastle, KaspaCom, plus universal kaspa: QR and direct copy for Kaspium, Tangem, Ledger, OneKey, and Kaspa NG (atomic two output stablecoin checkouts never render a single output QR code).",
     "- Direct kUSDT on Kaspa L1 (kusdt:kaspa): Testnet 10 experimental. Direct KCC-20 covenant settlement with 6 decimals and no cross chain swap, paid with kUSDT Wallet or a transaction ID, with no QR code. Gated on Mainnet until an independent audit and liquidity.",
-    "- GateKeeper: HTTP 402 Payment Required pay-per-call APIs. Protocol fee 1.0%. Calls of 20 KAS or more settle",
-    "  direct L1; calls below 20 KAS are batched through prepaid vaults.",
+    "- GateKeeper: HTTP 402 Payment Required pay per call APIs. Protocol fee 1.0%: platform fee = max(ceil(1% of the price), 0.2 KAS), rounded up to a whole sompi. The 0.2 KAS minimum exists because it is the practical minimum size of a separate fee output on L1.",
+    "  Worked example: a 0.6 KAS call sends 0.4 KAS to the owner and 0.2 KAS as the fee. Kaspa network fees are passed on at cost.",
+    `  Fee details: ${site}/legal/fees#gatekeeper`,
     "- GateKeeper Machine Payments Protocol (method=\"kaspa\"): additive rail on the same HTTP 402 responses, with",
     "  WWW-Authenticate: Payment challenges, Authorization: Payment retries, and Payment-Receipt success receipts.",
     `  MPP guide: ${site}/docs/mpp`,
@@ -504,7 +506,7 @@ function testnetLlms(): string {
     `- ${site}/pay: KasGate Pay demo`,
     `- ${site}/gatekeeper: GateKeeper`,
     `- ${site}/quickstart: Quickstart for sellers and buyers`,
-    `- ${site}/beta: Testnet beta guide`,
+    `- ${site}/beta: Testnet guide`,
     ...DOC_PAGES.map(([path, label]) => `- ${site}${path}: ${label}`),
     `- ${site}/directory: API directory with one click Run Free Trial playground (POST ${TESTNET_GATEWAY_URL}/v1/directory/{slug}/playground-trial)`,
     `- ${site}/pay: KasGate Pay sandbox with an interactive checkout preview for merchants`,

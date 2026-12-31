@@ -13,6 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import get_settings
+from app.fees import X402_FEE_BPS_V2
 from app.models import Endpoint, PriceCurrency, Settlement, SettlementStatus
 from app.proxy import nonce_key
 from app.schemas import (
@@ -47,7 +48,7 @@ from tests.conftest import (
 )
 
 NEW_ADDRESS = OTHER_ADDRESS
-SPLIT = compute_fee_split(PRICE_SOMPI)
+SPLIT = compute_fee_split(PRICE_SOMPI, fee_bps=X402_FEE_BPS_V2)
 
 
 def bearer(seed: Seed) -> dict[str, str]:
@@ -377,8 +378,8 @@ async def test_tax_report_streams_csv(
     assert record["endpoint_slug"] == "weather"
     assert record["payer_address"] == PAYER_ADDRESS
     assert record["gross_kas"] == "20"
-    assert record["merchant_kas"] == "19.7"
-    assert record["platform_fee_kas"] == "0.3"
+    assert record["merchant_kas"] == "19.8"
+    assert record["platform_fee_kas"] == "0.2"
     assert Decimal(record["kas_usd_rate"]) == Decimal("0.125")
     assert Decimal(record["usd_value_at_settlement"]) == Decimal("2.5")
     assert record["settled_at_utc"].endswith(("Z", "+00:00"))
@@ -420,10 +421,14 @@ async def test_directory_is_public_listed_only_and_cached_for_30s(
     assert "max-age=30" in first.headers["cache-control"]
     assert 0 < await redis.ttl("kasgate:directory:v4") <= 30
 
-    await client.post("/v1/endpoints", json=endpoint_payload(
-        slug="newly-listed",
-        is_public_listed=True,
-    ), headers=bearer(seeded))
+    await client.post(
+        "/v1/endpoints",
+        json=endpoint_payload(
+            slug="newly-listed",
+            is_public_listed=True,
+        ),
+        headers=bearer(seeded),
+    )
     second = await client.get("/v1/directory")
     assert second.json() == first.json()
 

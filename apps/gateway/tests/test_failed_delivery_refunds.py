@@ -36,7 +36,7 @@ from tests.test_refund_hardening import age, cancel, claim
 from tests.test_refunds import MIN_REFUND, PAYOUT_TX, challenge_of, open_refund, payout, refund_challenge, signed
 
 TX = "cd" * 32
-SPLIT = compute_fee_split(PRICE_SOMPI)
+SPLIT = compute_fee_split(PRICE_SOMPI, fee_bps=100)
 BIG_SOMPI = 15_000_000
 # PREPAID_MAX_BALANCE_SOMPI that leaves exactly 20_000_000 sompi of room above one 40_000_000 deposit.
 CAP = 60_000_000

@@ -8,7 +8,7 @@ export const metadata: Metadata = pageMetadata({ title: "Fee Disclosure", descri
 
 const ROWS = [
   { product: "KasGate Pay (checkout)", fee: PAY_FEE_RULE_TEXT, note: "No fee on orders under 26.67 KAS; exactly 0.75% from 26.67 KAS up. Paid from the merchant's amount; the buyer pays the listed price." },
-  { product: "GateKeeper / HTTP 402 (pay-per-call APIs)", fee: GATEKEEPER_FEE_RULE_TEXT, note: "1.0% of the call price, rounded up, never below the on-chain output floor (a small flat minimum on very low prices)." },
+  { product: "GateKeeper / HTTP 402 (pay-per-call APIs)", fee: GATEKEEPER_FEE_RULE_TEXT, note: "max(ceil(1% of the call price), 0.2 KAS), rounded up to a whole sompi. Taken from the price; the caller pays the listed price." },
   { product: SWAP_SPREAD_LABEL, fee: "Shown per quote", note: "Stablecoin (USDC / USDT) payouts only, via our swap liquidity partner. The spread is inside the swap deposit. The locked fixed-rate quote includes conversion, network and swap liquidity partner costs, and the exact KAS sent and the exact stablecoin received are shown before you confirm." },
   { product: "L1 Network Fee", fee: "At cost", note: "Paid to Kaspa miners by the buyer's wallet. KasGate keeps none of it." },
 ] as const;
@@ -50,10 +50,34 @@ export default function FeesPage() {
           id: "gatekeeper",
           title: "GateKeeper and HTTP 402 calls",
           body: (
-            <p>
-              <span className="text-zinc-200">{GATEKEEPER_FEE_RULE_TEXT}</span> of each paid call, rounded up. On very low prices the fee is a small flat minimum equal to the
-              Kaspa on-chain output floor, because a smaller output cannot be sent on the network. The current floor is shown in the dashboard when you set a price.
-            </p>
+            <>
+              <p>
+                <span className="text-zinc-200">Platform fee = max(ceil(1% of the price), 0.2 KAS).</span> The 1% share is rounded up to a whole sompi, and the fee is never
+                below the 0.2 KAS minimum. The fee is taken from the call price, so the caller pays the listed price.
+              </p>
+              <p>
+                The 0.2 KAS minimum exists because it is the practical minimum size of a separate fee output on L1. Kaspa storage mass rules make smaller outputs
+                impractical to send on their own, so the floor keeps tiny calls viable on chain. The smallest price for an on chain call is 0.6 KAS.
+              </p>
+              <p>
+                With <code className="font-mono text-zinc-300">kaspa-exact-v1</code>, the fee is included in <code className="font-mono text-zinc-300">amount</code>, which is the total the caller pays. It is paid in one
+                transaction with two outputs: output 0 goes to the owner&apos;s <code className="font-mono text-zinc-300">payTo</code> address, and output 1 goes to the KasGate treasury.
+              </p>
+              <p>
+                With k402 <code className="font-mono text-zinc-300">kaspa-utxo</code>, <code className="font-mono text-zinc-300">amount_sompi</code> is the owner&apos;s share and{" "}
+                <code className="font-mono text-zinc-300">facilitator_fee</code> is the platform fee, so the call price is <code className="font-mono text-zinc-300">amount_sompi</code> plus{" "}
+                <code className="font-mono text-zinc-300">facilitator_fee</code>. k402 also adds an identifying amount under 0.01 KAS to the owner.{" "}
+                <code className="font-mono text-zinc-300">facilitator_fee</code> is only the k402 field name; KasGate uses no third party facilitator.
+              </p>
+              <p>
+                The <code className="font-mono text-zinc-300">exact</code> scheme (x402 <code>v2</code>) carries no platform fee. It pays the owner the full listed price.
+              </p>
+              <p data-fee-example="gatekeeper">Worked example: a 0.6 KAS call sends 0.4 KAS to the owner and 0.2 KAS as the fee.</p>
+              <p>Kaspa network fees are passed on at cost. KasGate adds nothing to them.</p>
+              <p>
+                These are the Mainnet rules. Testnet matches them when requests send <code className="font-mono text-zinc-300">X-KasGate-Fee-Version: 2</code>.
+              </p>
+            </>
           ),
         },
         {

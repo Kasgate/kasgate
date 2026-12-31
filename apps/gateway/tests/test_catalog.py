@@ -67,11 +67,13 @@ async def test_catalog_and_well_known_list_only_public_listed_endpoints(
     )
     assert hidden.status_code == 201
     listed = await client.post(
-        "/v1/endpoints", json=endpoint_payload(
+        "/v1/endpoints",
+        json=endpoint_payload(
             slug="catalog-extra",
             description="listed extra",
             is_public_listed=True,
-        ), headers=bearer(seeded)
+        ),
+        headers=bearer(seeded),
     )
     assert listed.status_code == 201
 
@@ -123,10 +125,12 @@ async def test_catalog_is_cached_for_30s_and_omits_unlisted_until_expiry(
     assert first.status_code == 200
     assert 0 < await redis.ttl("kasgate:catalog:v4") <= 30
     created = await client.post(
-        "/v1/endpoints", json=endpoint_payload(
+        "/v1/endpoints",
+        json=endpoint_payload(
             slug="catalog-cached-later",
             is_public_listed=True,
-        ), headers=bearer(seeded)
+        ),
+        headers=bearer(seeded),
     )
     assert created.status_code == 201
     second = await client.get("/v1/catalog")
@@ -220,8 +224,8 @@ async def test_llms_txt_describes_agent_payment_and_leaks_no_secrets(
         "X-KasGate-Response-Hash",
         "0.6 KAS",
         "0.2 KAS",
-        "98.5%",
-        "1.5%",
+        "99.0%",
+        "1.0%",
         "kaspa:testnet-10",
         "/v1/catalog",
         "/.well-known/x402",
@@ -308,9 +312,7 @@ async def test_agent_roles_reject_unknown_and_duplicate_values(client: httpx.Asy
 async def test_new_endpoint_defaults_to_unlisted_and_still_serves_proxy(
     client: httpx.AsyncClient, seeded: Seed, redis: object
 ) -> None:
-    created = await client.post(
-        "/v1/endpoints", json=endpoint_payload(slug="default-unlisted"), headers=bearer(seeded)
-    )
+    created = await client.post("/v1/endpoints", json=endpoint_payload(slug="default-unlisted"), headers=bearer(seeded))
     assert created.status_code == 201, created.text
     body = created.json()
     assert body["is_public_listed"] is False

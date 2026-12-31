@@ -917,7 +917,7 @@ export interface SettlementRead {
   network: string;
   /** "k402-kaspa-utxo" payments carry the same treasury output but prove no payer, so payer_address is null.
    *  "kaspa-exact-v2" (community kaspa-x402 `exact`, CONTRACT v2.10) pays the merchant the full price: no platform
-   *  fee during the beta, so fee_amount_sompi is 0 and treasury_address / payment_nonce are null. */
+   *  fee during the launch period, so fee_amount_sompi is 0 and treasury_address / payment_nonce are null. */
   payment_scheme: PaymentScheme;
   payer_address: string | null;
   merchant_address: string;

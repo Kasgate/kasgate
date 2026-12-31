@@ -1,7 +1,8 @@
 # Free trial calls + merchant webhooks (CONTRACT v2.12, Alembic 0007_trials_webhooks)
 
 Status: design for the last roadmap feature. Builds on CONTRACT v2.11 (prepaid credit) and reuses its signed-message
-pattern. Paid calls are unchanged: output 0 merchant, output 1 treasury, fee max(ceil(1.5 %), 0.2 KAS), minimum
+pattern. Paid calls are unchanged: output 0 merchant, output 1 treasury, fee max(ceil(1 %), 0.2 KAS) for standard
+endpoints (1.5 % for legacy fee version 1 on Testnet 10 and for KasRelay endpoints), minimum
 0.6 KAS. No mainnet treasury is configured by this work.
 
 ## 1. Free trial calls (`kasgate-trial-v1`)

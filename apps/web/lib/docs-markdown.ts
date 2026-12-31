@@ -241,7 +241,10 @@ function renderGuideMarkdown(slug: string, env: NetEnv): string | null {
         "",
         "1. A client calls `" + env.gw + "/p/<slug>` without payment.",
         "2. GateKeeper returns `402 Payment Required` with the exact KAS amount, recipient address, fee breakdown, and challenge details.",
-        "3. Calls of 20 KAS or more settle directly on Kaspa L1; micro calls below 20 KAS settle through prepaid vaults for instant sub second access.",
+        "3. The client pays the call price in KAS. Platform fee = max(ceil(1% of the price), 0.2 KAS), rounded up to a whole sompi. The 0.2 KAS minimum exists because it is the practical minimum size of a separate fee output on L1.",
+        "   With `kaspa-exact-v1` the fee is included in `amount` and paid in one transaction: output 0 to the owner's `payTo`, output 1 to the treasury. With k402 `kaspa-utxo` the price is `amount_sompi` plus `facilitator_fee`; `facilitator_fee` is only the k402 field name, and KasGate uses no third party facilitator. The `exact` scheme carries no platform fee.",
+        "   Worked example: a 0.6 KAS call sends 0.4 KAS to the owner and 0.2 KAS as the fee. Kaspa network fees are passed on at cost. These are the Mainnet rules. Testnet matches them when requests send `X-KasGate-Fee-Version: 2`. Fee details: " + env.site + "/legal/fees#gatekeeper",
+        "   " + gatekeeperPaymentLine(env.isTestnet),
         "4. The client retries with payment proof and receives the upstream response plus a signed receipt.",
         "",
         "## Trust Guarantees",
@@ -470,6 +473,16 @@ function renderGuideMarkdown(slug: string, env: NetEnv): string | null {
         "- OpenAPI JSON: " + env.site + "/openapi.json",
         "- OpenAPI YAML: " + env.site + "/openapi.yaml",
         "- Gateway base URL: " + env.gw,
+        "",
+        "## Fees",
+        "",
+        "Platform fee = max(ceil(1% of the price), 0.2 KAS), rounded up to a whole sompi. The 0.2 KAS minimum exists because it is the practical minimum size of a separate fee output on L1.",
+        "",
+        "With `kaspa-exact-v1` the fee is included in `amount` and paid in one transaction: output 0 to the owner's `payTo`, output 1 to the treasury. With k402 `kaspa-utxo` the price is `amount_sompi` plus `facilitator_fee`; `facilitator_fee` is only the k402 field name, and KasGate uses no third party facilitator. The `exact` scheme carries no platform fee. k402 also adds an identifying amount under 0.01 KAS to the owner.",
+        "",
+        "Worked example: a 0.6 KAS call sends 0.4 KAS to the owner and 0.2 KAS as the fee. Kaspa network fees are passed on at cost. These are the Mainnet rules. Testnet matches them when requests send `X-KasGate-Fee-Version: 2`.",
+        "",
+        "Fee details: " + env.site + "/legal/fees#gatekeeper",
       ].join("\n");
 
     case "metered-pricing":
@@ -803,7 +816,7 @@ export function docsMarkdownResponse(markdown: string | null): Response {
     status: 200,
     headers: {
       "Content-Type": "text/markdown; charset=utf-8",
-      "Cache-Control": "public, max-age=300, stale-while-revalidate=600",
+      "Cache-Control": "public, max-age=300, s-maxage=300, stale-while-revalidate=600",
       Vary: "Accept",
       "X-Content-Type-Options": "nosniff",
         "X-Robots-Tag": "noindex",
@@ -819,6 +832,13 @@ export function getDocMarkdown(rawPath: string, isTestnet: boolean = IS_TESTNET)
   if (normalized === "/docs") return renderDocsIndexMarkdown(env);
   const slug = normalized.slice("/docs/".length);
   return renderGuideMarkdown(slug, env);
+}
+
+/** Payment routing summary for the GateKeeper docs. The GateKeeper client prefers a funded vault or prepaid balance on Testnet only. */
+export function gatekeeperPaymentLine(isTestnet: boolean = IS_TESTNET): string {
+  return isTestnet
+    ? "Direct Kaspa L1 from the 0.6 KAS minimum. Below 20 KAS, the GateKeeper client pays from a funded vault or prepaid balance first when one exists."
+    : "Direct Kaspa L1 from the 0.6 KAS minimum.";
 }
 
 /** Complete network-aware documentation bundle published at /llms-full.txt. */

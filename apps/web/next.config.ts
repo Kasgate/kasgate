@@ -1,4 +1,5 @@
 import type { NextConfig } from "next";
+import { edgeCacheHeaders } from "./lib/edge-cache";
 
 const config: NextConfig = {
   output: "standalone",
@@ -29,6 +30,7 @@ const config: NextConfig = {
         source: "/go/:path*",
         headers: [{ key: "Referrer-Policy", value: "no-referrer" }],
       },
+      ...edgeCacheHeaders(),
     ];
   },
 };

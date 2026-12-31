@@ -9,7 +9,7 @@ import { CodeBlock } from "@/components/code-block";
 import { ANY_LANGUAGE_DEMO_URL, ANY_LANGUAGE_EXAMPLES_URL, ANY_LANGUAGE_GATEWAY } from "@/lib/any-language-snippets";
 import { pageMetadata } from "@/lib/seo";
 
-export const metadata: Metadata = pageMetadata({ title: IS_TESTNET ? "Works in any language via HTTP 402 (Testnet)" : "Works in any language via HTTP 402 (Mainnet Beta)",
+export const metadata: Metadata = pageMetadata({ title: IS_TESTNET ? "Works in any language via HTTP 402 (Testnet)" : "Works in any language via HTTP 402 (Mainnet)",
   description: IS_TESTNET
     ? "Call KasGate paid endpoints from any language with plain HTTP 402: PAYMENT-REQUIRED, X-KasGate-Prepaid, X-KasGate-Channel-Voucher, receipts and OpenAPI 3.1. Kaspa testnet-10."
     : "Call KasGate paid endpoints from any language with plain HTTP 402: PAYMENT-REQUIRED, X-KasGate-Prepaid, X-KasGate-Channel-Voucher, receipts and OpenAPI 3.1. Kaspa mainnet.", path: "/docs/any-language" });
@@ -120,7 +120,7 @@ export default function AnyLanguageDocsPage() {
         {IS_TESTNET ? (
           <span className="badge border-amber-800 bg-amber-950/50 font-mono text-amber-300">Testnet</span>
         ) : (
-          <span className="badge border-kas-800 bg-kas-900/30 font-mono text-kas-300">Mainnet Beta</span>
+          <span className="badge border-kas-800 bg-kas-900/30 font-mono text-kas-300">Mainnet</span>
         )}
       </div>
       <p className="mt-4 text-zinc-400">
@@ -192,6 +192,23 @@ export default function AnyLanguageDocsPage() {
           .
         </li>
       </ul>
+
+      <h2 id="fees" className="mt-10 scroll-mt-20 text-xl font-medium text-zinc-100">Fees</h2>
+      <p className="mt-3 text-sm text-zinc-400" data-docs-any-language-fees="">
+        A paid call carries a platform fee of <span className="text-zinc-200">max(ceil(1% of the price), 0.2 KAS)</span>, rounded up to a whole sompi. The 0.2 KAS minimum
+        exists because it is the practical minimum size of a separate fee output on L1. For <code className="font-mono text-zinc-300">kaspa-exact-v1</code>,{" "}
+        <code className="font-mono text-zinc-300">amount</code> includes the fee, and one transaction pays output 0 to the owner&apos;s{" "}
+        <code className="font-mono text-zinc-300">payTo</code> and output 1 to the treasury. For k402 <code className="font-mono text-zinc-300">kaspa-utxo</code>, the price is{" "}
+        <code className="font-mono text-zinc-300">amount_sompi</code> plus <code className="font-mono text-zinc-300">facilitator_fee</code>, and k402 adds an identifying amount
+        under 0.01 KAS to the owner. <code className="font-mono text-zinc-300">facilitator_fee</code> is only the k402 field name; KasGate uses no third party facilitator.
+        The <code className="font-mono text-zinc-300">exact</code> scheme carries no platform fee. A 0.6 KAS call sends 0.4 KAS to the owner and 0.2 KAS as the fee. Kaspa
+        network fees are passed on at cost. These are the Mainnet rules, and Testnet matches them when requests send{" "}
+        <code className="font-mono text-zinc-300">X-KasGate-Fee-Version: 2</code>. Full details are in the{" "}
+        <Link href="/legal/fees#gatekeeper" className="text-kas-400 hover:underline">
+          Fee Disclosure
+        </Link>
+        .
+      </p>
 
       <h2 className="mt-10 text-xl font-medium text-zinc-100">Try it in your language</h2>
       <p className="mt-3 text-sm text-zinc-400">

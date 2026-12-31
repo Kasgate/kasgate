@@ -236,6 +236,7 @@ from app.schemas import (
     X402ErrorBody,
     build_prepaid_debit_message,
     build_trial_call_message,
+    compute_fee_split,
     min_price_sompi,
     new_k402_payment_id,
     new_k402_tag,
@@ -1440,6 +1441,8 @@ async def _load_challenge(redis: Redis, nonce: str) -> StoredChallenge | None:
         private_hd = _stored_private_hd(data)
     except (ValueError, KeyError, TypeError):
         logger.error("stored challenge for nonce %s is unreadable", nonce, exc_info=True)
+        return None
+    if required.fee_version != 2:
         return None
     if not isinstance(slug, str) or required.nonce != nonce or required.expiresAt <= datetime.now(UTC):
         return None
@@ -3249,6 +3252,18 @@ async def _pay_with_k402(
             "invalid_payment_header",
             "the payment_id was issued for a different endpoint",
         )
+    if settings.kaspa_network != "kaspa:mainnet":
+        expected_fee = compute_fee_split(offer.total_sompi, fee_bps=endpoint_x402_fee_bps(endpoint.agent_roles))
+        if offer.fee_sompi != expected_fee.fee_sompi:
+            return await _challenge_error(
+                request,
+                redis,
+                endpoint,
+                merchant_address,
+                oracle,
+                "payment_expired",
+                "the k402 offer uses a retired fee rate; pay the fresh offer",
+            )
     # An unbound k402 offer is honoured only when it pays the seller's static address (minted before enabling).
     binding_error = _private_binding_error(
         endpoint,

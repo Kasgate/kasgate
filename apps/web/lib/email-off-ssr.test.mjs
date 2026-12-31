@@ -96,3 +96,6 @@ test("footer support email keeps its email_off guard", () => {
   assert.match(chrome, /<!--email_off--><a href="mailto:/);
   assert.match(chrome, /<\/a><!--\/email_off-->/);
 });
+
+// Register the public copy and edge caching regression tests.
+import "./beta-edge-cache.test.mjs";

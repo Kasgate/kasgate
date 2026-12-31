@@ -139,7 +139,7 @@ test("public gateway responses normalize safely with missing fields and unsafe U
   const payload = normalizePublicMerchants({
     merchants: [
       { id: "1", slug: "a", business_name: "Alpha", channel_type: "shopify", category: "retail", website_url: "https://alpha.example", logo_url: "http://alpha.example/l.png", pay_link_slug: "alpha" },
-      { business_name: "Beta", website_url: "javascript:alert(1)", pay_link_slug: "../x", city: null },
+      { business_name: "Sample", website_url: "javascript:alert(1)", pay_link_slug: "../x", city: null },
       { slug: "no-name" },
       null,
     ],

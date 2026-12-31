@@ -41,7 +41,8 @@ describe("Round 2: MCP agent budget key origin binding and symlink rejection", (
       fetch: fetchMock,
     });
     await client.callPaidEndpoint({ slug: "echo-api" });
-    expect(seen.at(-1)?.key).toBe("kgb_mcp_origin_key");
+    // Free endpoint: the unpaid probe carries no agent budget key.
+    expect(seen.at(-1)?.key).toBeNull();
 
     const internals = client as unknown as { safeFetch(url: string, init?: RequestInit): Promise<Response> };
     await internals.safeFetch("https://evil.test/p/echo-api");

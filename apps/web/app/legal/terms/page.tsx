@@ -104,10 +104,10 @@ export default function TermsPage() {
         },
         {
           id: "beta",
-          title: IS_TESTNET ? "Beta software and testnet" : "Beta software",
+          title: IS_TESTNET ? "Service changes and testnet" : "Service changes",
           body: (
             <p>
-              The Service is in beta. Features may change, pause or be removed, {IS_TESTNET ? "and the testnet-10 site uses test KAS that has no value." : "and Mainnet Beta uses real KAS."} Mainnet features are released
+              The Service is provided as is. Features may change, pause or be removed, {IS_TESTNET ? "and the testnet-10 site uses test KAS that has no value." : "and Mainnet uses real KAS."} Mainnet features are released
               gradually and may have limits on amounts or volume.
             </p>
           ),

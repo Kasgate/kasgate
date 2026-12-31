@@ -14,7 +14,7 @@ ZK receipts is a research trial on Kaspa testnet-10. It takes a batch of up to 8
 
 This roadmap describes how the trial could progress toward a dependable, verifiable receipt-batch feature, without changing how payments or receipts work.
 
-> **Status Notice:** Features described in this specification are **Post-Mainnet Roadmap** items. The trial is testnet-10 only, no mainnet claim is made, and Mainnet Beta ships first without depending on ZK receipts.
+> **Status Notice:** Features described in this specification are **Post-Mainnet Roadmap** items. The trial is testnet-10 only, no mainnet claim is made, and Mainnet ships first without depending on ZK receipts.
 
 ### What the proof shows (as published today)
 - The Merkle root commits to exactly the receipts in the batch, in order, and to how many there are.
@@ -93,7 +93,7 @@ This roadmap describes how the trial could progress toward a dependable, verifia
 
 ## 5. Rollout Sequence & Dependencies
 
-1. **Prerequisite:** Mainnet Beta launched.
+1. **Prerequisite:** Mainnet launched.
 2. **Milestone ZK-1 (Phase 1):** on-chain testnet-10 verification published, reproducible checks and CI coverage.
 3. **Milestone ZK-2 (Phase 2):** trustworthy setup and independent review.
 4. **Milestone ZK-3 (Phase 3):** larger batches, stated limits and verifier tooling.
