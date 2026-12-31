@@ -233,14 +233,20 @@ def listing_input_schema(slug: str, stored: object = None) -> dict[str, Any]:
     return copy.deepcopy(FALLBACK_INPUT_SCHEMA)
 
 
-def example_query_for(slug: str, settings: Settings) -> dict[str, str]:
+def example_query_for(slug: str, settings: Settings, demo_tx_id: str | None = None) -> dict[str, str]:
     """Live verified sample query parameters for a built in slug on this network (empty when none are needed)."""
     from app.directory_playground import demo_query_for
 
-    return demo_query_for(slug, settings)
+    query = demo_query_for(slug, settings)
+    if demo_tx_id is not None and settings.kaspa_network == "kaspa:testnet-10":
+        if slug == "kaspa-tx":
+            query["txid"] = demo_tx_id
+        elif slug in {"kaspa-tx-decode", "kcc20-decode"}:
+            query["tx_id"] = demo_tx_id
+    return query
 
 
-def listing_example_url(slug: str, settings: Settings, stored: object = None) -> str:
+def listing_example_url(slug: str, settings: Settings, stored: object = None, *, demo_tx_id: str | None = None) -> str:
     """Never null: the stored merchant example, else the public paid URL plus the verified sample parameters."""
     if isinstance(stored, str) and stored.strip():
         return stored.strip()
@@ -248,19 +254,19 @@ def listing_example_url(slug: str, settings: Settings, stored: object = None) ->
     path = f"/p/{slug}"
     if slug == GATEKEEPER_SLUG:
         path = f"{path}/{GATEKEEPER_EXAMPLE_PATH}"
-    query = example_query_for(slug, settings) if slug in BUILTIN_SLUGS else {}
+    query = example_query_for(slug, settings, demo_tx_id) if slug in BUILTIN_SLUGS else {}
     if query:
         return f"{base}{path}?{urlencode(query)}"
     return f"{base}{path}"
 
 
-def openapi_query_parameters(slug: str, settings: Settings) -> list[dict[str, Any]]:
+def openapi_query_parameters(slug: str, settings: Settings, demo_tx_id: str | None = None) -> list[dict[str, Any]]:
     """OpenAPI query parameter objects for one built in slug, with the network's sample value as the example."""
     schema = BUILTIN_INPUT_SCHEMAS.get(slug)
     if schema is None:
         return []
     required = set(schema.get("required", []))
-    examples = example_query_for(slug, settings)
+    examples = example_query_for(slug, settings, demo_tx_id)
     parameters: list[dict[str, Any]] = []
     for name, prop in schema["properties"].items():
         parameter: dict[str, Any] = {
