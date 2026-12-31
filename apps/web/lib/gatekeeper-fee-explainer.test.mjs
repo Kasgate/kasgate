@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { getDocMarkdownForSlug, llmsFullTxt } from "./docs-markdown.ts";
+import { gatekeeperPaymentLine, getDocMarkdownForSlug, llmsFullTxt } from "./docs-markdown.ts";
 import { llmsTxt } from "./seo.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -84,7 +84,7 @@ test("fee copy is consistent and never says calls under 20 KAS use prepaid vault
   for (const [name, text] of surfaces()) {
     assert.ok(text, name + " missing");
     assert.doesNotMatch(text, /prepaid vaults/i, name + " still mentions prepaid vaults");
-    const routing = name.includes("/docs/gatekeeper") || name.includes("/llms-full.txt") ? text.replaceAll(VAULT_PREFERENCE_LINE, "") : text;
+    const routing = (name.includes("/docs/gatekeeper") || name.includes("/llms-full.txt")) ? text.replaceAll(VAULT_PREFERENCE_LINE, "") : text;
     assert.doesNotMatch(routing, /(below|under) 20 KAS[^.]{0,80}(vault|prepaid)/i, name + " ties calls under 20 KAS to prepaid vaults");
   }
   for (const [name, text] of surfaces()) {
@@ -97,18 +97,27 @@ test("fee copy is consistent and never says calls under 20 KAS use prepaid vault
   assert.doesNotMatch(how, /For calls under 20 KAS/);
 });
 
-test("GateKeeper docs and llms-full.txt describe optional vault or prepaid payment first", () => {
+test("GateKeeper docs and llms-full.txt describe optional vault or prepaid payment on Testnet only", () => {
+  const vaultSentence = "Below 20 KAS, the GateKeeper client pays from a funded vault or prepaid balance first when one exists.";
   for (const isTestnet of [true, false]) {
     const label = isTestnet ? "testnet" : "mainnet";
+    const expected = isTestnet ? VAULT_PREFERENCE_LINE : "Direct Kaspa L1 at any amount.";
+    const source = read("app/docs/gatekeeper/page.tsx");
+    assert.ok(source.includes("{gatekeeperPaymentLine(IS_TESTNET)}"), "/docs/gatekeeper uses the network aware payment line");
+    const page = gatekeeperPaymentLine(isTestnet);
+    assert.equal(page, expected, "/docs/gatekeeper " + label);
+
     for (const [name, text] of [
+      ["/docs/gatekeeper", page],
       ["/docs/gatekeeper.md", getDocMarkdownForSlug("gatekeeper", isTestnet)],
       ["/llms-full.txt", llmsFullTxt(isTestnet)],
     ]) {
-      assert.ok(text && text.includes(VAULT_PREFERENCE_LINE), name + " " + label + " missing: " + VAULT_PREFERENCE_LINE);
+      assert.ok(text, name + " " + label + " missing");
+      assert.ok(text.includes(expected), name + " " + label + " missing: " + expected);
+      assert.equal(text.includes(vaultSentence), isTestnet, name + " vault sentence " + label);
     }
     assertNoVaultClaim("/llms.txt " + label, llmsTxt(isTestnet));
   }
-  assert.ok(read("app/docs/gatekeeper/page.tsx").includes(VAULT_PREFERENCE_LINE), "/docs/gatekeeper missing: " + VAULT_PREFERENCE_LINE);
   assertNoVaultClaim("homepage", read("app/page.tsx"));
   assertNoVaultClaim("homepage how it works", read("components/how-it-works-switcher.tsx"));
   assertNoVaultClaim("docs catalog", read("lib/docs-catalog.ts"));

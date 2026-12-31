@@ -1,4 +1,5 @@
 import { IS_TESTNET } from "@/lib/config";
+import { gatekeeperPaymentLine } from "@/lib/docs-markdown";
 import type { Metadata } from "next";
 import { networkSample } from "@/lib/network-copy";
 import Link from "next/link";
@@ -243,7 +244,7 @@ curl -sS "http://localhost:3000/api/gatekeeper/health"`;
           </Link>
           .
         </p>
-        <p className="mt-3 text-sm text-zinc-400">Direct Kaspa L1 at any amount. Below 20 KAS, the GateKeeper client pays from a funded vault or prepaid balance first when one exists.</p>
+        <p className="mt-3 text-sm text-zinc-400">{gatekeeperPaymentLine(IS_TESTNET)}</p>
       </section>
 
       <h2 className="mt-10 text-xl font-medium text-zinc-100">Public health feed</h2>
