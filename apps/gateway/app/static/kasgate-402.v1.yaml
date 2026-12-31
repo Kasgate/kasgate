@@ -1307,7 +1307,7 @@ paths:
 
             of the pinned channel covenant is 1.0 % of the settled amount), X-KasGate-Channel-Close-Fee-Floor-Sompi
 
-            (20000000: the 0.2 KAS minimum close fee) and X-KasGate-Channel-Max-Capacity-Sompi (the beta channel
+            (20000000: the 0.2 KAS minimum close fee) and X-KasGate-Channel-Max-Capacity-Sompi (the channel
 
             capacity cap in sompi, 500000000000 = 5,000 KAS by default; 0 means the cap is disabled).'
           headers:
@@ -1324,7 +1324,7 @@ paths:
                 type: integer
                 minimum: 0
             X-KasGate-Channel-Max-Capacity-Sompi:
-              description: Beta channel capacity cap in sompi (CHANNEL_BETA_MAX_CAPACITY_SOMPI); 0 means disabled.
+              description: Channel capacity cap in sompi (CHANNEL_BETA_MAX_CAPACITY_SOMPI); 0 means disabled.
               schema:
                 type: integer
                 minimum: 0
@@ -1477,10 +1477,11 @@ paths:
       - public
       operationId: getFeeSchedule
       summary: Get the fee schedule
-      description: 'The public fee schedule. HTTP 402 clients opt into fee version 2 (1.0 %) by sending
-        X-KasGate-Fee-Version: 2 on the probe and on the paid retry; a fee version 2 challenge carries
-        extra.feeVersion = 2 and extra.feeBps = 100 and its response carries X-KasGate-Fee-Version: 2. Any other
-        header value is refused with 400 unsupported_fee_version.'
+      description: 'The public fee schedule. On every network, standard HTTP 402 endpoints always charge 1.0 %,
+        rounded up to a whole sompi, with a minimum fee of 0.2 KAS. KasRelay charges 1.5 % with the same minimum.
+        An absent X-KasGate-Fee-Version header, or the value 1 or 2, returns a challenge with extra.feeVersion = 2
+        and extra.feeBps (100 for standard endpoints, 150 for KasRelay); its response carries X-KasGate-Fee-Version: 2.
+        Any other header value is refused with 400 unsupported_fee_version.'
       security: []
       responses:
         '200':
@@ -2790,7 +2791,7 @@ paths:
       - pay
       operationId: exportPayOrdersCsv
       summary: Export orders as CSV
-      description: 'RFC 4180 CSV (CRLF) with a fixed header row, formula-injection neutralised cells, Content-Disposition attachment kasgate-pay-orders.csv and Cache-Control no-store. At most 10000 rows are returned; X-KasGate-Export-Truncated says whether more orders matched (narrow with from_ts/to_ts).'
+      description: 'RFC 4180 CSV (CRLF) with a fixed header row, formula-injection neutralised cells, Content-Disposition attachment kasgate-pay-orders.csv and Cache-Control no-store. The limit is 10000 orders; each exported order is followed by one row for each of its completed refunds, which do not count toward that limit. X-KasGate-Export-Truncated says whether more orders matched (narrow with from_ts/to_ts). Date filters use the order creation date, so refunds appear in the period of their order.'
       security:
       - MerchantBearer: []
       parameters:
@@ -2827,7 +2828,7 @@ paths:
           type: string
       responses:
         '200':
-          description: 'CSV columns: timestamp_utc,session_id,order_id,invoice_id,reconciliation_status,asset_rail,gross_fiat_usd,kas_amount,kas_usd_spot_rate,platform_fee_kas,platform_fee_usd,net_settlement_kas,net_settlement_usd,kas_tx_id,settlement_tx_hash,receipt_id,refund_count,refunded_kas,refunded_usd,refund_tx_hashes,demo,merchant_authenticated,settlement_mode (the last three appended after the original 20 columns; demo and merchant_authenticated are true|false, settlement_mode is l1 or tn10_sandbox)'
+          description: 'CSV columns: timestamp_utc,session_id,order_id,invoice_id,reconciliation_status,asset_rail,gross_fiat_usd,kas_amount,kas_usd_spot_rate,platform_fee_kas,platform_fee_usd,net_settlement_kas,net_settlement_usd,kas_tx_id,settlement_tx_hash,receipt_id,refund_count,refunded_kas,refunded_usd,refund_tx_hashes,demo,merchant_authenticated,settlement_mode (the last three appended after the original 20 columns; demo and merchant_authenticated are true|false, settlement_mode is l1 or tn10_sandbox). The remaining columns follow in this order: rail,provider,buyer_kas_txid,swap_tx_hash,merchant_stablecoin_tx_hash,created_at,confirmed_at,fiat_amount,fiat_currency,settlement_asset,settled_amount,exchange_rate_snapshot,kaspa_tx_hash,bookkeeping_settlement_tx_hash,row_type,refund_id,refund_txid,refund_kas,refund_date_utc,refund_asset,refund_asset_amount. row_type is order or refund. refund_id is the individual refund id; refund_txid is the refund payout transaction id; refund_kas is the individual refund amount in KAS with 8 decimals; refund_date_utc is the UTC completion time of the refund; refund_asset is the refunded asset (KAS, USDC or USDT); refund_asset_amount is the exact amount in refund_asset, with 8 decimals for KAS and 6 decimals for USDC and USDT. Each refund row is linked to its order by session_id and order_id. All individual refund columns are empty on order rows, which retain the existing refund summary columns. Only completed refunds produce refund rows.'
           content:
             text/csv:
               schema:
@@ -2836,7 +2837,7 @@ paths:
             Cache-Control:
               $ref: '#/components/headers/CacheControlNoStore'
             X-KasGate-Export-Truncated:
-              description: '"true" when more orders matched than the row limit (10000) and the CSV was cut, else "false".'
+              description: '"true" when more than 10000 orders matched and the CSV was cut (the limit counts orders only), else "false".'
               schema:
                 type: string
                 enum:
@@ -6621,6 +6622,45 @@ components:
             $ref: '#/components/schemas/ValidationError'
           type: array
       type: object
+    RpcWorkerStatus:
+      type: object
+      description: One gateway worker's Kaspa RPC state, as published for /healthz.
+      properties:
+        worker_id:
+          type: string
+        pid:
+          type: integer
+        rpc_active_url:
+          type:
+          - string
+          - 'null'
+          description: Role label of the pinned node in use (primary, fallback1 to fallback4; null means the public Resolver).
+        rpc_using_fallback:
+          type: boolean
+          default: false
+        rpc_failover_count:
+          type: integer
+          default: 0
+        rpc_last_failover_at:
+          type:
+          - string
+          - 'null'
+        rpc_same_node_reconnect_count:
+          type: integer
+          default: 0
+        kaspa_rpc:
+          type: boolean
+          default: false
+        node_synced:
+          type:
+          - boolean
+          - 'null'
+        updated_at:
+          type: string
+      required:
+      - worker_id
+      - pid
+      - updated_at
     HealthStatus:
       properties:
         status:
@@ -6684,6 +6724,28 @@ components:
           type: integer
           default: 1
           description: Nodes that must agree before a Kaspa L1 payment is marked paid (1 means the active node alone).
+        rpc_workers:
+          type: array
+          default: []
+          description: Kaspa RPC state of every live gateway worker (role labels only, never a URL).
+          items:
+            $ref: '#/components/schemas/RpcWorkerStatus'
+        rpc_workers_complete:
+          type: boolean
+          default: false
+          description: False when the shared worker state could not be read; rpc_workers then lists only the answering worker.
+        rpc_failover_count_total:
+          type: integer
+          default: 0
+          description: Sum of rpc_failover_count over the reported workers.
+        rpc_same_node_reconnect_count:
+          type: integer
+          default: 0
+          description: Same node reconnects after a failed health poll in the answering worker.
+        rpc_same_node_reconnect_count_total:
+          type: integer
+          default: 0
+          description: Sum of same node reconnects over the reported workers.
       type: object
       required:
       - status
@@ -6715,7 +6777,8 @@ components:
 
         ``amount_sompi`` is the merchant output only; ``facilitator_fee.sompi`` is the exact KasGate fee for the offer total
 
-        ``amount_sompi + facilitator_fee.sompi`` (``max(ceil(total * 1.5 %), MIN_OUTPUT_SOMPI)``), and the total is at least
+        ``amount_sompi + facilitator_fee.sompi``: 1% of the total, rounded up to a whole sompi, with a minimum of
+        0.2 KAS (KasRelay endpoints: 1.5%). The total is at least
 
         ``3 * MIN_OUTPUT_SOMPI`` (0.6 KAS).'
       properties:
@@ -8117,10 +8180,10 @@ components:
       type: object
     PaymentRequiredExtra:
       additionalProperties: false
-      description: 'Scheme-specific metadata locked into the challenge. kasUsdRate and quotedAt (both or neither)
-        are present on USD-priced quotes. feeVersion and feeBps (both or neither) are present on fee version 2
-        challenges, issued when the request carries X-KasGate-Fee-Version: 2. Without them the challenge is the
-        legacy v1 shape at 150 bps (the v1 fallback retires on 2026-12-31).
+      description: 'Metadata specific to the scheme and locked into the challenge. kasUsdRate and quotedAt (both or neither)
+        are present on USD priced quotes. feeVersion and feeBps (both or neither) are present on every newly issued
+        challenge on every network. The gateway always issues feeVersion = 2, with feeBps = 100 for standard
+        endpoints and 150 for KasRelay.
         Clients validate feeBps and refuse a challenge outside 0..150.'
       minProperties: 2
       properties:
@@ -8153,14 +8216,14 @@ components:
           type: object
         gatekeeper_402:
           additionalProperties: true
-          description: 'HTTP 402: 1.0 % (v2_fee_bps) for clients that send X-KasGate-Fee-Version: 2. v1_fallback_fee_bps
-            (150) is the legacy rate for clients without the header until v1_fallback_retirement_target. Calls of at
-            least direct_l1_min_sompi (20 KAS) settle directly on L1; smaller calls are cheaper through a vault
-            (prepaid balance or channel).'
+          description: 'HTTP 402: always 1.0 % (v2_fee_bps) for standard endpoints on every network, rounded up
+            to a whole sompi, with a minimum fee of 0.2 KAS. v1_fallback_fee_bps and v1_fallback_retirement_target are
+            null on every network. Clients may prefer a vault or voucher below direct_l1_min_sompi (20 KAS) on Testnet
+            10; the gateway accepts direct L1 from the 0.6 KAS minimum.'
           type: object
         kasrelay:
           additionalProperties: true
-          description: Placeholder rate (1.5 %); not billed yet.
+          description: Live KasRelay rate (1.5 % of metered spend, minimum fee output 0.2 KAS).
           type: object
         min_vault_close_sompi:
           type: integer
@@ -9892,6 +9955,7 @@ components:
           - invalid_payment_header
           - payment_replayed
           - payment_expired
+          - fee_rate_mismatch
           - payment_not_found
           - underpaid
           - invalid_fee_split

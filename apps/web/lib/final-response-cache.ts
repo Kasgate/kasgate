@@ -87,6 +87,23 @@ export function forcedPrivateCache(
   return false;
 }
 
+/** API responses are not stored unless the route deliberately publishes a shared cache policy. */
+export function apiCacheValue(current: OutgoingValue): string {
+  if (current === undefined) return "no-store";
+  const value = Array.isArray(current) ? current.join(", ") : String(current);
+  const directives = value.split(",").map((part) => part.trim().toLowerCase());
+  if (directives.includes("no-store")) return value;
+  if (
+    !directives.includes("private") &&
+    directives.some((part) => part === "public" || part.startsWith("s-maxage="))
+  ) {
+    return value;
+  }
+  // Streaming responses use no-transform to prevent intermediaries from buffering the stream.
+  if (directives.includes("no-transform")) return "no-store, no-transform";
+  return "no-store";
+}
+
 function isHtml(contentType: string): boolean {
   return contentType.toLowerCase().includes("text/html");
 }

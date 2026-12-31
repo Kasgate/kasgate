@@ -45,7 +45,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
 from app.deps import PaymentVerifier, RateProvider, get_db_session, get_engine, get_http_client, get_oracle, get_redis
-from app.fees import endpoint_x402_fee_bps
+from app.fees import KASRELAY_FEE_BPS, X402_FEE_BPS_V2, endpoint_x402_fee_bps
 from app.kaspa_types import validate_kaspa_address
 from app.ledger import (
     credit_expiry,
@@ -68,6 +68,7 @@ from app.oracle import OracleUnavailableError, usd_value
 from app.payments import PaymentVerificationError
 from app.proxy import (
     REPLAY_LOCK_TTL_SECONDS,
+    FeeRateMismatchError,
     RequestRejectedError,
     SettlementTerms,
     StoredPrepaidChallenge,
@@ -375,7 +376,7 @@ async def quote_deposit(
         logger.exception("prepaid balance lookup failed")
         return _store_unavailable()
     current = 0 if balance is None else balance.balance_sompi
-    # KasRelay (kaspa-node) endpoints are billed at 150 bps; other endpoints at the request's fee version rate.
+    # KasRelay endpoints are billed at 150 bps; other endpoints at 100 bps.
     fee_bps = endpoint_x402_fee_bps(endpoint.agent_roles)
     split = compute_fee_split(payload.amount_sompi, fee_bps=fee_bps)
     try:
@@ -442,6 +443,9 @@ async def _load_deposit_challenge(redis: Redis, nonce: str) -> tuple[str, str, P
         or required.expiresAt <= datetime.now(UTC)
     ):
         return None
+    # The deposit handlers below accept the KasRelay rate only for KasRelay endpoints.
+    if required.extra is None or required.extra.feeBps not in (X402_FEE_BPS_V2, KASRELAY_FEE_BPS):
+        raise FeeRateMismatchError
     return slug, payer, required
 
 
@@ -498,8 +502,12 @@ async def deposit(
         return _error(402, "invalid_payment_header", f"{HEADER_PAYMENT_SIGNATURE} header is malformed")
     tx_id, nonce = signature.txId, signature.nonce
 
+    fee_mismatch = False
     try:
         challenge = await _load_deposit_challenge(redis, nonce)
+    except FeeRateMismatchError:
+        challenge = None
+        fee_mismatch = True
     except RedisError:
         logger.exception("prepaid deposit challenge store unavailable")
         return _error(503, "service_unavailable", "payment replay protection is temporarily unavailable")
@@ -510,6 +518,8 @@ async def deposit(
     except SQLAlchemyError:
         logger.exception("settlement lookup failed")
         return _store_unavailable()
+    if fee_mismatch:
+        return _error(402, "fee_rate_mismatch", "the deposit quote uses a different fee rate; request a new quote")
     if challenge is None:
         return _error(402, "payment_expired", "the deposit quote is unknown or has expired; request a new quote")
     slug, quoted_payer, required = challenge
@@ -533,6 +543,8 @@ async def deposit(
     endpoint, merchant_address = found
     if required.payTo != merchant_address:
         return _error(402, "payment_expired", "the merchant's payout address changed; request a new quote")
+    if required.fee_bps != endpoint_x402_fee_bps(endpoint.agent_roles):
+        return _error(402, "fee_rate_mismatch", "the deposit quote uses a different fee rate; request a new quote")
 
     # Pure checks first (outputs 0 merchant / 1 treasury exact, payload nonce, payerProof): nothing reaches a lock.
     try:
@@ -881,8 +893,12 @@ async def fund_and_pay(
                 return cached_resp
 
         tx_id, deposit_nonce = signature.txId, signature.nonce
+        fee_mismatch = False
         try:
             challenge = await _load_deposit_challenge(redis, deposit_nonce)
+        except FeeRateMismatchError:
+            challenge = None
+            fee_mismatch = True
         except RedisError:
             logger.exception("prepaid deposit challenge store unavailable")
             return _error(503, "service_unavailable", "payment replay protection is temporarily unavailable")
@@ -899,6 +915,8 @@ async def fund_and_pay(
             logger.exception("settlement/debit lookup failed")
             return _store_unavailable()
 
+        if fee_mismatch:
+            return _error(402, "fee_rate_mismatch", "the deposit quote uses a different fee rate; request a new quote")
         if challenge is None:
             return _error(402, "payment_expired", "the deposit quote is unknown or has expired; request a new quote")
         quoted_slug, quoted_payer, required = challenge
@@ -927,6 +945,8 @@ async def fund_and_pay(
         endpoint, merchant_address = found
         if required.payTo != merchant_address:
             return _error(402, "payment_expired", "the merchant's payout address changed; request a new quote")
+        if required.fee_bps != endpoint_x402_fee_bps(endpoint.agent_roles):
+            return _error(402, "fee_rate_mismatch", "the deposit quote uses a different fee rate; request a new quote")
         if payload.method not in endpoint.allowed_methods:
             return _error(
                 405,

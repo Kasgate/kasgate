@@ -34,6 +34,7 @@ import {
   isOrderSettled,
   isValidPaySessionId,
   payoutExplorerLabel,
+  withPublicReceiptItemNames,
 } from "@/lib/buyer-receipt";
 import { BuyerTaxReceipt } from "./buyer-tax-receipt";
 import { CopyButton } from "./copy-button";
@@ -480,7 +481,15 @@ function RefundList({ refunds }: { refunds: PayRefund[] }) {
   );
 }
 
-export function PayOpsPanel({ reloadKey, onUnauthorized }: { reloadKey: number; onUnauthorized: () => void }) {
+export function PayOpsPanel({
+  reloadKey,
+  onUnauthorized,
+  merchantName,
+}: {
+  reloadKey: number;
+  onUnauthorized: () => void;
+  merchantName?: string | null;
+}) {
   const [status, setStatus] = useState("");
   const [orderId, setOrderId] = useState("");
   const [applied, setApplied] = useState<{ status: string; orderId: string }>({ status: "", orderId: "" });
@@ -576,7 +585,9 @@ export function PayOpsPanel({ reloadKey, onUnauthorized }: { reloadKey: number; 
     }
     setExpanded(order.session_id);
     try {
-      const full = await opsFetch<PayOrder>("/api/pay/orders/" + encodeURIComponent(order.session_id));
+      const full = await withPublicReceiptItemNames(
+        await opsFetch<PayOrder>("/api/pay/orders/" + encodeURIComponent(order.session_id)),
+      );
       setDetails((d) => ({ ...d, [order.session_id]: full }));
     } catch (e) {
       setError(e instanceof Error ? e.message : "Order details could not be loaded.");
@@ -707,7 +718,7 @@ export function PayOpsPanel({ reloadKey, onUnauthorized }: { reloadKey: number; 
                 const explorerUrl = kaspaTxExplorerUrl(order.kas_tx_id);
                 const payoutExplorerUrl = buildPayoutExplorerUrl(detail.settlement_tx_hash, detail.settlement_chain);
                 const settled = isOrderSettled(detail);
-                const unifiedReceipt = settled ? fromPayOrder(detail) : null;
+                const unifiedReceipt = settled ? fromPayOrder(detail, merchantName) : null;
                 return [
                   <tr key={order.session_id} className="border-b border-zinc-900 align-top" data-testid="pay-order-row" data-session={order.session_id}>
                     <td className="px-3 py-3">
@@ -898,7 +909,8 @@ export function PayOpsPanel({ reloadKey, onUnauthorized }: { reloadKey: number; 
             const id = refunding.session_id;
             setTick((t) => t + 1);
             void opsFetch<PayOrder>("/api/pay/orders/" + encodeURIComponent(id))
-              .then((full) => setDetails((d) => ({ ...d, [id]: full })))
+              .then((full) => withPublicReceiptItemNames(full))
+          .then((full) => setDetails((d) => ({ ...d, [id]: full })))
               .catch(() => undefined);
           }}
         />

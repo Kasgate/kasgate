@@ -50,8 +50,10 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import inspect
 import json
 import logging
+import os
 import random
 import re
 import time
@@ -147,7 +149,16 @@ DEFAULT_BACKOFF_MAX_SECONDS: Final[float] = 30.0
 DEFAULT_ACCEPTANCE_POLL_SECONDS: Final[float] = 0.5
 HEALTH_POLL_SECONDS: Final[float] = 5.0
 CONNECT_ATTEMPTS: Final[int] = 3
+SAME_NODE_RETRY_WINDOW_SECONDS: Final[float] = 60.0
 DEFAULT_QUORUM_POLL_SECONDS: Final[float] = 0.5
+FORCE_CLOSE_TIMEOUT_SECONDS: Final[float] = 1.0
+
+
+def _consume_close_result(task: asyncio.Future[Any]) -> None:
+    if not task.cancelled():
+        task.exception()
+
+
 SERVED_NODES: ContextVar[set[int] | None] = ContextVar("kasgate_served_nodes", default=None)
 """Per-task set of pinned node indexes that served the current payment's node calls (None = no payment in flight).
 
@@ -252,6 +263,13 @@ class NodeNotSyncedError(RpcUnavailableError):
 
 NODE_REFUSALS: Final = (NodeNetworkMismatchError, NodeNoUtxoIndexError)
 """Handshake failures that refuse and drop the connection (an unsynced node is kept but gated instead)."""
+
+
+def describe_rpc_error(exc: BaseException) -> str:
+    """Error type and message for logs; timeouts carry an empty message, so the type keeps the cause visible."""
+    message = getattr(exc, "message", None) or str(exc)
+    name = type(exc).__name__
+    return f"{name}: {message}" if message else name
 MAX_DAA_SCORE: Final = 2**63 - 1
 
 
@@ -506,6 +524,12 @@ class KaspaEngine:
         self._connect_timeout = (
             settings.kaspa_connect_timeout_seconds if connect_timeout_seconds is None else connect_timeout_seconds
         )
+        # Whole connect round (all attempts over the pinned nodes) never runs longer than this.
+        self._connect_overall_timeout = max(self._connect_timeout, settings.kaspa_connect_overall_timeout_seconds)
+        self._pending_closes: dict[asyncio.Task[None], RpcClientProtocol] = {}
+        # Same node reconnect after a lost health poll (see refresh_node_status).
+        self._same_node_retry_at: float | None = None
+        self.rpc_same_node_reconnect_count = 0
         self._rpc_timeout = settings.kaspa_rpc_timeout_seconds if rpc_timeout_seconds is None else rpc_timeout_seconds
         self._backoff_initial = backoff_initial_seconds
         self._backoff_max = backoff_max_seconds
@@ -707,6 +731,7 @@ class KaspaEngine:
                 logger.warning("Kaspa RPC disconnect failed: %s", exc)
         for index in list(self._witnesses):
             await self._drop_witness(index)
+        await self._drain_pending_closes()
 
     def is_connected(self) -> bool:
         client = self._client
@@ -715,9 +740,12 @@ class KaspaEngine:
     async def _connect_once(self) -> RpcClientProtocol:
         """Return a connected client, connecting under a lock so concurrent callers share one attempt.
 
-        The connect budget (``kaspa_connect_timeout_seconds``) is split over ``CONNECT_ATTEMPTS`` attempts, each
-        with a FRESH client after a failure: the public Resolver sometimes hands out a node that never answers
-        (seen live on testnet-10 for about half of the picks), and a new client re-resolves to another node.
+        Each attempt gets the full connect budget (kaspa_connect_timeout_seconds). It is no longer split across the
+        attempts, which left about 1.2 s per pinned node with 5 nodes and 6 s. The whole round is capped by
+        kaspa_connect_overall_timeout_seconds, including handshakes and disconnects. Every attempt uses a FRESH
+        client after a failure: the public
+        Resolver sometimes hands out a node that never answers (seen live on testnet-10 for about half of the
+        picks), and a new client re-resolves to another node.
         """
         async with self._connect_lock:
             client = self._client
@@ -726,10 +754,15 @@ class KaspaEngine:
                     await self._recheck_cached(client)
                 return client
             attempts = max(CONNECT_ATTEMPTS, len(self._rpc_urls)) if self.can_fail_over else CONNECT_ATTEMPTS
-            per_attempt = self._connect_timeout / attempts
+            deadline = time.monotonic() + self._connect_overall_timeout
             last_error = "Kaspa node connection could not be established"
             refusal: RpcUnavailableError | None = None
             for attempt in range(attempts):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    last_error = "Kaspa node connection budget exhausted"
+                    break
+                per_attempt = min(self._connect_timeout, remaining)
                 if client is None:
                     client = self._client_factory()
                 self._client = client
@@ -740,7 +773,7 @@ class KaspaEngine:
                             strategy="fallback",
                             timeout_duration=max(1, int(per_attempt * 1000)),
                         ),
-                        per_attempt * 1.25,
+                        min(per_attempt * 1.25, max(0.0, deadline - time.monotonic())),
                     )
                 except TimeoutError:
                     last_error = "Kaspa node connection timed out"
@@ -749,27 +782,28 @@ class KaspaEngine:
                 else:
                     if client.is_connected:
                         try:
-                            await self._check_node(client)
+                            async with asyncio.timeout(max(0.0, deadline - time.monotonic())):
+                                await self._check_node(client)
                         except NODE_REFUSALS as exc:
                             # Hard fail: never keep (or retry within this call into) a node on the wrong network or
                             # without a UTXO index. The supervisor keeps retrying with backoff and refuses every time.
                             logger.error("refusing Kaspa node connection: %s", exc.message)
                             self._client = None
-                            await self._disconnect_quietly(client)
+                            await self._disconnect_before(client, deadline)
                             if not self.can_fail_over:
                                 raise
                             refusal, last_error = exc, exc.message
                         except TimeoutError:
                             last_error = "Kaspa node did not answer get_server_info in time"
-                            await self._disconnect_quietly(client)
+                            await self._disconnect_before(client, deadline)
                         except Exception as exc:
                             last_error = f"Kaspa node get_server_info failed: {exc}"
-                            await self._disconnect_quietly(client)
+                            await self._disconnect_before(client, deadline)
                         else:
                             if self.can_fail_over and self.node_network_ok is True and self.node_synced is not True:
                                 # With pinned fallbacks an unsynced node is skipped instead of kept and gated.
                                 last_error = "Kaspa node is not synced (isSynced is not true)"
-                                await self._disconnect_quietly(client)
+                                await self._disconnect_before(client, deadline)
                             else:
                                 logger.info(
                                     "connected to Kaspa node on %s (%s)",
@@ -879,13 +913,115 @@ class KaspaEngine:
             logger.error("dropping Kaspa node connection: %s", exc.message)
             await self._drop_failed(client, exc.message)
         except Exception as exc:
-            logger.warning("Kaspa node status poll failed: %s", exc)
+            detail = describe_rpc_error(exc)
+            logger.warning("Kaspa node status poll failed (worker %d): %s", os.getpid(), detail)
             self.node_synced = None
+            # A dropped or timed out socket is often a transient public node hiccup: try the SAME node once
+            # before moving to the next pinned node (or, with one node, before waiting for the supervisor).
+            if await self._same_node_reconnect(client):
+                return
+            if self.can_fail_over and self._client is None:
+                async with self._connect_lock:
+                    if self._client is None:
+                        self._fail_over(f"health poll failed: {detail}")
+                return
             if self.can_fail_over:
-                await self._drop_failed(client, f"health poll failed: {exc}")
+                await self._drop_failed(client, f"health poll failed: {detail}")
         else:
             if self.can_fail_over and self.node_network_ok is True and self.node_synced is not True:
                 await self._drop_failed(client, "Kaspa node is not synced (isSynced is not true)")
+
+    async def _open_same_node(self) -> RpcClientProtocol | None:
+        """A fresh client on the active node that passed the handshake, or None."""
+        fresh = self._client_factory()
+        if fresh is self._client:
+            return None  # a factory that reuses the live client cannot open a separate connection
+        try:
+            await asyncio.wait_for(
+                fresh.connect(
+                    block_async_connect=True,
+                    strategy="fallback",
+                    timeout_duration=max(1, int(self._connect_timeout * 1000)),
+                ),
+                self._connect_timeout * 1.25,
+            )
+            if not fresh.is_connected:
+                raise RpcUnavailableError("Kaspa node connection could not be established")
+            await self._check_node(fresh)
+            if self.can_fail_over and self.node_network_ok is True and self.node_synced is not True:
+                raise NodeNotSyncedError("Kaspa node is not synced (isSynced is not true)")
+        except asyncio.CancelledError:
+            await self._disconnect_quietly(fresh)
+            raise
+        except Exception as exc:
+            await self._disconnect_quietly(fresh)
+            logger.warning(
+                "Kaspa RPC same node reconnect failed (worker %d): %s", os.getpid(), describe_rpc_error(exc)
+            )
+            return None
+        return fresh
+
+    async def _same_node_reconnect(self, client: RpcClientProtocol) -> bool:
+        """Drop the client whose health poll failed and reconnect to the SAME node once; True when reconnected.
+
+        At most one such attempt per SAME_NODE_RETRY_WINDOW_SECONDS, so a node that keeps dropping is not retried
+        forever. The fresh connection must pass the full handshake (network, UTXO index, and sync when pinned
+        fallbacks exist); otherwise False and the caller fails over (or drops) exactly as before. Never touches
+        payment submission: a payment call that fails still fails closed or retries as it did before.
+        """
+        now = time.monotonic()
+        if self._same_node_retry_at is not None and now - self._same_node_retry_at < SAME_NODE_RETRY_WINDOW_SECONDS:
+            return False
+        if not self.can_fail_over:
+            # Single node: keep the old connection unless a fresh one to the same node passes the handshake,
+            # so a transient poll error never drops a connection that still works.
+            self._same_node_retry_at = now
+            fresh = await self._open_same_node()
+            if fresh is None:
+                return False
+            async with self._connect_lock:
+                if self._client is not client:
+                    replaced = False
+                    stale = fresh
+                else:
+                    replaced = True
+                    stale = client
+                    self._client = fresh
+            await self._disconnect_quietly(stale)
+            if replaced:
+                self.rpc_same_node_reconnect_count += 1
+                logger.warning(
+                    "Kaspa RPC reconnected to the same node %s after a failed health poll (worker %d, reconnect #%d)",
+                    self.rpc_active_url() or "resolver",
+                    os.getpid(),
+                    self.rpc_same_node_reconnect_count,
+                )
+            return True
+        async with self._connect_lock:
+            if self._client is not client:
+                return True  # a concurrent caller already replaced the failed client
+            self._client = None
+            self._same_node_retry_at = now
+        await self._disconnect_quietly(client)
+        fresh_or_none = await self._open_same_node()
+        if fresh_or_none is None:
+            return False
+        fresh = fresh_or_none
+        async with self._connect_lock:
+            taken = self._client is not None
+            if not taken:
+                self._client = fresh
+        if taken:
+            await self._disconnect_quietly(fresh)
+            return True
+        self.rpc_same_node_reconnect_count += 1
+        logger.warning(
+            "Kaspa RPC reconnected to the same node %s after a failed health poll (worker %d, reconnect #%d)",
+            self.rpc_active_url() or "resolver",
+            os.getpid(),
+            self.rpc_same_node_reconnect_count,
+        )
+        return True
 
     def node_status(self) -> dict[str, Any]:
         """Last known node handshake state for ``/healthz``: network, sync, UTXO index and virtual DAA score."""
@@ -895,6 +1031,79 @@ class KaspaEngine:
             "node_utxo_index": self.node_utxo_index,
             "virtual_daa_score": self.node_virtual_daa_score,
         }
+
+    async def _disconnect_before(self, client: RpcClientProtocol, deadline: float) -> None:
+        """Close a refused or unverified client without extending the connect round past its deadline.
+
+        The close runs as a tracked task. If the round's deadline passes first, the same task continues in the
+        background, so reaching the deadline never cancels the close and leaves the connection open.
+        """
+        task = asyncio.create_task(self._close_discarded(client))
+        self._pending_closes[task] = client
+        task.add_done_callback(self._close_finished)
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            await asyncio.wait({task}, timeout=remaining)
+
+    def _close_finished(self, task: asyncio.Task[None]) -> None:
+        self._pending_closes.pop(task, None)
+        _consume_close_result(task)
+
+    async def _close_discarded(self, client: RpcClientProtocol) -> None:
+        try:
+            graceful = asyncio.ensure_future(client.disconnect())
+        except Exception:
+            await self._force_close(client)
+            return
+        try:
+            done, _ = await asyncio.wait({graceful}, timeout=self._rpc_timeout)
+            if done and not graceful.cancelled() and graceful.exception() is None:
+                return
+        finally:
+            if not graceful.done():
+                graceful.cancel()
+            graceful.add_done_callback(_consume_close_result)
+        await self._force_close(client)
+
+    async def _force_close(self, client: RpcClientProtocol) -> None:
+        """Retry closing when a graceful disconnect failed or did not finish in time."""
+        try:
+            # Only disconnect() both closes the Kaspa WebSocket and stops the SDK from reconnecting.
+            result = client.disconnect()
+            if inspect.isawaitable(result):
+                retry = asyncio.ensure_future(result)
+                done, _ = await asyncio.wait({retry}, timeout=FORCE_CLOSE_TIMEOUT_SECONDS)
+                if not done:
+                    retry.cancel()
+                    logger.warning("Kaspa RPC forced close timed out")
+                retry.add_done_callback(_consume_close_result)
+                if done and not retry.cancelled():
+                    error = retry.exception()
+                    if error is not None:
+                        logger.warning("Kaspa RPC forced close failed: %s", type(error).__name__)
+        except Exception as exc:
+            logger.warning("Kaspa RPC forced close failed: %s", type(exc).__name__)
+
+    async def _drain_pending_closes(self) -> None:
+        """Finish every tracked close before the engine stops."""
+        while self._pending_closes:
+            pending = dict(self._pending_closes)
+            _, waiting = await asyncio.wait(set(pending), timeout=self._rpc_timeout)
+            if waiting:
+                for task in waiting:
+                    task.cancel()
+                await asyncio.wait(waiting, timeout=FORCE_CLOSE_TIMEOUT_SECONDS)
+                # Force closing is independent of the cancelled task, including a task cancelled before it started.
+                await asyncio.gather(
+                    *(self._force_close(pending[task]) for task in waiting),
+                    return_exceptions=True,
+                )
+            for task in pending:
+                if task.done():
+                    self._pending_closes.pop(task, None)
+                elif task in self._pending_closes:
+                    logger.warning("Kaspa RPC close task did not stop during shutdown")
+                    self._pending_closes.pop(task, None)
 
     async def _disconnect_quietly(self, client: RpcClientProtocol) -> None:
         try:
@@ -910,6 +1119,8 @@ class KaspaEngine:
                 await self.refresh_node_status()
                 if self._active_index != 0 and self.is_connected() and time.monotonic() >= self._primary_probe_at:
                     await self._probe_primary()
+                if not self.is_connected():
+                    continue  # the poll dropped the client: reconnect now instead of waiting a poll interval
                 await asyncio.sleep(HEALTH_POLL_SECONDS)
                 continue
             try:

@@ -10,9 +10,9 @@ import re
 import secrets
 import uuid
 from datetime import UTC, datetime
-from typing import Annotated, Any, Final
+from typing import Annotated, Any, Final, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from redis.asyncio import Redis
@@ -36,11 +36,14 @@ from app.models import (
     PrepaidBalance,
     PrepaidLedgerEntry,
 )
-from app.security import RateLimit, enforce_rate_limit, get_current_merchant
+from app.security import RateLimit, RateLimited, enforce_rate_limit, get_current_merchant, rate_limit_subject
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/agent-budgets", tags=["agent-budgets"])
+agent_self_router = APIRouter(prefix="/v1/agent", tags=["agent-budgets"])
+_SELF_READ_IP_LIMIT: Final = RateLimit("agent_budget_self_ip", "rl_unpaid_proxy_per_minute", 60)
+_SELF_READ_KEY_LIMIT: Final = RateLimit("agent_budget_self_key", "rl_receipt_lookup_per_minute", 60)
 
 AGENT_BUDGET_KEY_RE: Final[re.Pattern[str]] = re.compile(r"^kgb_[A-Za-z0-9_.-]{1,256}$")
 AGENT_BUDGET_SLUG_RE: Final[re.Pattern[str]] = re.compile(r"^[a-z0-9][a-z0-9._-]{0,99}$")
@@ -329,8 +332,7 @@ class AgentBudgetRejection:
     details: dict[str, Any] = dataclasses.field(default_factory=dict)
 
 
-async def resolve_active_agent_key_identity(session: AsyncSession, raw_key: str) -> str | None:
-    """Return a scoped idempotency identity for an active key, or None if invalid/revoked/expired."""
+async def _find_agent_key(session: AsyncSession, raw_key: str) -> AgentBudgetKey | None:
     candidate = raw_key.strip()
     if not AGENT_BUDGET_KEY_RE.fullmatch(candidate):
         return None
@@ -340,7 +342,13 @@ async def resolve_active_agent_key_identity(session: AsyncSession, raw_key: str)
     ).scalar_one_or_none()
     if row is None or not hmac.compare_digest(row.key_hash, key_hash):
         return None
-    if effective_key_status(row, _now()) != AGENT_BUDGET_STATUS_ACTIVE:
+    return row
+
+
+async def resolve_active_agent_key_identity(session: AsyncSession, raw_key: str) -> str | None:
+    """Return a scoped idempotency identity for an active key, or None if invalid/revoked/expired."""
+    row = await _find_agent_key(session, raw_key)
+    if row is None or effective_key_status(row, _now()) != AGENT_BUDGET_STATUS_ACTIVE:
         return None
     return f"agent_key:{row.id}"
 
@@ -603,3 +611,87 @@ async def refund_agent_budget_debit(
         await session.rollback()
         logger.exception("failed to refund agent budget debit %s", debit.ledger_entry_id)
         return None
+
+
+# ---------------------------------------------------------------- agent-facing read of its own budget
+
+
+class AgentBudgetSelfLimits(BaseModel):
+    """Limits and spending of the single agent budget key that authenticated the request."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    asset: Literal["KAS"]
+    max_per_call_sompi: int
+    daily_limit_sompi: int
+    total_limit_sompi: int
+    spent_today_sompi: int
+    spent_total_sompi: int
+    expires_at: str | None
+    status: Literal["active"]
+
+
+def _self_error(code: str, message: str) -> JSONResponse:
+    return JSONResponse(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        content={"error": code, "code": code, "message": message},
+        headers=_NO_STORE_HEADERS,
+    )
+
+
+@agent_self_router.get("/limits", response_model=AgentBudgetSelfLimits)
+async def get_agent_self_limits(
+    request: Request,
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    redis: Annotated[Redis, Depends(get_redis)],
+    agent_key: Annotated[
+        str | None,
+        Header(alias="X-KasGate-Agent-Key", description="The agent's own kgb_ budget key."),
+    ] = None,
+) -> JSONResponse:
+    """Read the limits and spending of the kgb_ budget key presented in X-KasGate-Agent-Key."""
+    try:
+        await enforce_rate_limit(redis, _SELF_READ_IP_LIMIT, rate_limit_subject(request))
+        return await _read_agent_self_limits(request, session, redis, agent_key)
+    except RateLimited as exc:
+        response = exc.response()
+        response.headers.update(_NO_STORE_HEADERS)
+        return response
+    except HTTPException as exc:
+        exc.headers = {**(exc.headers or {}), **_NO_STORE_HEADERS}
+        raise
+
+
+async def _read_agent_self_limits(
+    request: Request, session: AsyncSession, redis: Redis, agent_key: str | None
+) -> JSONResponse:
+    invalid = _self_error("invalid_agent_key", "invalid or unrecognized agent budget key")
+    if not agent_key or len(request.headers.getlist("X-KasGate-Agent-Key")) != 1:
+        return invalid
+    key = await _find_agent_key(session, agent_key)
+    if key is None:
+        return invalid
+    owner_active = (
+        await session.execute(select(Merchant.is_active).where(Merchant.id == key.merchant_id))
+    ).scalar_one_or_none()
+    if not owner_active:
+        return invalid
+    now = _now()
+    key_status = effective_key_status(key, now)
+    if key_status == AGENT_BUDGET_STATUS_REVOKED:
+        return _self_error("agent_key_revoked", "this agent budget key has been revoked")
+    if key_status != AGENT_BUDGET_STATUS_ACTIVE:
+        return _self_error("agent_key_expired", "this agent budget key has expired")
+
+    await enforce_rate_limit(redis, _SELF_READ_KEY_LIMIT, str(key.id))
+    body = AgentBudgetSelfLimits(
+        asset="KAS",
+        max_per_call_sompi=key.max_per_call_sompi,
+        daily_limit_sompi=key.daily_limit_sompi,
+        total_limit_sompi=key.total_limit_sompi,
+        spent_today_sompi=effective_spent_today(key, now),
+        spent_total_sompi=key.spent_total_sompi,
+        expires_at=_as_utc(key.expires_at).isoformat() if key.expires_at is not None else None,
+        status="active",
+    )
+    return JSONResponse(content=body.model_dump(mode="json"), headers=_NO_STORE_HEADERS)

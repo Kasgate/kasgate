@@ -70,6 +70,28 @@ KasGate Pay brings instant Kaspa L1 settlement to everyday commerce without forc
   - Verifiable Kaspa L1 transaction hash (and EVM/Tron settlement transaction hash for stablecoin settlements)
 - **Non-custodial off-ramp hooks:** Deep links and merchant-configured webhook hooks allowing merchants to route settled USDC/USDT or KAS from their own self-custodied wallet directly into their preferred regulated fiat off-ramp partner without KasGate ever touching the funds.
 
+#### CSV export rows
+
+CSV export: `GET /v1/pay/export.csv`. Each order has one order row, followed by one row for each completed refund. The JSON export `GET /v1/pay/export.json` keeps one entry per order.
+
+Date filters (`from_ts`, `to_ts`, `from` and `to`) use the order creation date, so refunds appear in the period of their order, even when a refund was completed later.
+
+The export includes at most 10000 orders. Refund rows do not count toward this limit, and every completed refund of an included order is exported with it. The `X-KasGate-Export-Truncated` response header is `true` when more orders matched.
+
+These columns are appended to the CSV, after all earlier columns:
+
+| Column | Meaning |
+| --- | --- |
+| `row_type` | `order` or `refund` |
+| `refund_id` | Identifier of the individual refund |
+| `refund_txid` | Transaction id of the refund payout |
+| `refund_kas` | Amount of the individual refund in KAS, with 8 decimal places |
+| `refund_date_utc` | UTC time when the refund was completed |
+| `refund_asset` | Asset of the refund: `KAS`, `USDC` or `USDT` |
+| `refund_asset_amount` | Exact amount refunded in `refund_asset`: 8 decimal places for `KAS`, 6 for `USDC` and `USDT` |
+
+Refund rows link to their order through `session_id` and `order_id`. Order rows leave the six individual refund columns empty and keep the existing refund summary columns (`refund_count`, `refunded_kas`, `refunded_usd` and `refund_tx_hashes`).
+
 ---
 
 ## 4. Prioritization: Quick Wins vs. Deeper Integrations

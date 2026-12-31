@@ -87,7 +87,7 @@ const SALES_MAX_PAGES_PER_STATUS = 25;
  * reconciled) and totals only those orders. Pending, unpaid, expired, and failed orders are never requested or summed.
  */
 async function fetchConfirmedPayOrdersTotals(): Promise<ConfirmedPayOrdersTotals> {
-  const totals: ConfirmedPayOrdersTotals = { confirmedOrders: 0, grossUsd: 0, netKas: 0 };
+  const totals: ConfirmedPayOrdersTotals = { confirmedOrders: 0, grossUsd: 0, netKas: 0, netSompi: "0" };
   for (const status of CONFIRMED_PAY_ORDER_STATUSES) {
     const orders: PayOrder[] = [];
     let offset = 0;
@@ -105,6 +105,7 @@ async function fetchConfirmedPayOrdersTotals(): Promise<ConfirmedPayOrdersTotals
     totals.confirmedOrders += part.confirmedOrders;
     totals.grossUsd += part.grossUsd;
     totals.netKas += part.netKas;
+    totals.netSompi = (BigInt(totals.netSompi ?? "0") + BigInt(part.netSompi ?? "0")).toString();
   }
   return totals;
 }
@@ -464,7 +465,7 @@ export function DashboardClient({ sellKasEnabled = false }: { sellKasEnabled?: b
                   </div>
 
                   <div id="dash-pay-ops" className="min-w-0 scroll-mt-32 space-y-8 lg:scroll-mt-24" data-dashboard-section="pay-ops">
-                    <PayOpsPanel reloadKey={reloadKey} onUnauthorized={toLogin} />
+                    <PayOpsPanel reloadKey={reloadKey} onUnauthorized={toLogin} merchantName={merchant.display_name} />
                   </div>
 
                   <div id="dash-payout" className="min-w-0 scroll-mt-72 space-y-8 sm:scroll-mt-44 lg:scroll-mt-24" data-dashboard-section="payout">

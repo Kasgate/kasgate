@@ -15,6 +15,7 @@ from redis.asyncio import Redis
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.agent_budgets import agent_self_router
 from app.agent_budgets import router as agent_budgets_router
 from app.api_routes import router as api_router
 from app.api_routes import well_known_router
@@ -31,6 +32,7 @@ from app.debit_sweeper import DebitSweeper
 from app.deps import get_sessionmaker
 from app.directory_playground import router as directory_playground_router
 from app.disputes import router as disputes_router
+from app.error_alerts import install_error_alerts
 from app.failed_delivery import router as failed_delivery_router
 from app.failed_delivery import sweep_pass as failed_delivery_sweep_pass
 from app.faucet import router as faucet_router
@@ -39,9 +41,11 @@ from app.fees import HEADER_FEE_VERSION, FeeVersionMiddleware
 from app.fees_routes import router as fees_router
 from app.kaspa_engine import engine as kaspa_engine
 from app.kaspa_l1_feeds import router as kaspa_l1_feeds_router
+from app.kaspa_worker_health import WorkerHealthPublisher, collect_worker_states
 from app.l1_webhooks import L1WebhookWatcher
 from app.l1_webhooks import router as l1_webhooks_router
 from app.ledger import LedgerWorker
+from app.load_protection import DirectoryCacheMiddleware, LoadProtectionMiddleware
 from app.merchant_email_verify import router as merchant_email_verify_router
 from app.merchant_showcase import router as merchant_showcase_router
 from app.mpp import HEADER_PAYMENT_RECEIPT, HEADER_WWW_AUTHENTICATE
@@ -174,6 +178,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     )
     channel_watcher: asyncio.Task[None] | None = None
     await kaspa_engine.start()
+    rpc_worker_health = WorkerHealthPublisher(redis, kaspa_engine, settings.kaspa_network)
+    rpc_worker_health.start()
+    app.state.rpc_worker_health = rpc_worker_health
     # Wave 4C: stablecoin swap router, buyer 2-output verifier, destination-chain payout verifier and the background
     # swap poller (app.swap.runtime); stopped before the HTTP clients, Redis and the database close.
     swap_runtime: SwapRuntime | None = None
@@ -209,6 +216,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await debit_sweeper.stop()
         await reputation_job.stop()
         await node_health_job.stop()
+        await rpc_worker_health.stop()
         await kaspa_engine.stop()
         await webhook_client.aclose()
         await http_client.aclose()
@@ -225,6 +233,8 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
     # Inside CORS: resolves X-KasGate-Fee-Version (dual-rate 402, app.fees) for every request.
+    # Innermost for load protection: rejections still pass through CORS and cache control.
+    app.add_middleware(LoadProtectionMiddleware)
     app.add_middleware(PosTokenIsolationMiddleware)
     app.add_middleware(FeeVersionMiddleware)
     app.add_middleware(
@@ -253,12 +263,14 @@ def create_app() -> FastAPI:
     app.add_middleware(NoStorePaidMiddleware)
     # Baseline security headers (nosniff, frame DENY, referrer policy, HSTS over HTTPS / on mainnet) on every response.
     app.add_middleware(SecurityHeadersMiddleware, kaspa_network=settings.kaspa_network)
+    install_error_alerts(app)
     # Outermost: an encrypted request's caller IP is hashed and cleared before any other code or log sees it.
     app.add_middleware(PrivateRequestPrivacyMiddleware)
     # Outermost of all: public CORS (Access-Control-Allow-Origin: *) on GET /v1/public/feed only.
     app.add_middleware(PublicFeedCorsMiddleware)
     # Outermost of all: public CORS (Access-Control-Allow-Origin: *) on public discovery and 402 routes only.
     app.add_middleware(PublicDiscoveryCorsMiddleware)
+    app.add_middleware(DirectoryCacheMiddleware)
     app.include_router(api_router)
     app.include_router(walletless_auth_router)
     app.include_router(public_feed_router, prefix="/v1")
@@ -278,6 +290,7 @@ def create_app() -> FastAPI:
     app.include_router(webhooks_router)
     app.include_router(l1_webhooks_router)
     app.include_router(agent_budgets_router)
+    app.include_router(agent_self_router)
     app.include_router(directory_playground_router)
     app.include_router(kaspa_l1_feeds_router)
     app.include_router(proxy_router)
@@ -309,6 +322,7 @@ def create_app() -> FastAPI:
 
     @app.get("/healthz", response_model=HealthStatus, tags=["system"])
     async def healthz(
+        request: Request,
         maker: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
     ) -> HealthStatus:
         database_ok = False
@@ -333,6 +347,13 @@ def create_app() -> FastAPI:
         node_ok = node_network_ok is True and node_synced is True and node_utxo_index is True
         # Pinned failover telemetry: running on a fallback is still "ok" (the health monitor alerts on the failover).
         rpc = kaspa_engine.rpc_status()
+        publisher = getattr(request.app.state, "rpc_worker_health", None)
+        workers = await collect_worker_states(
+            getattr(request.app.state, "redis", None) if redis_ok else None,
+            kaspa_engine,
+            settings.kaspa_network,
+            publisher.worker_id if publisher is not None else "local",
+        )
         return HealthStatus(
             status="ok" if database_ok and redis_ok and rpc_ok and node_ok else "degraded",
             network=settings.kaspa_network,
@@ -349,6 +370,11 @@ def create_app() -> FastAPI:
             rpc_failover_count=rpc["rpc_failover_count"],
             rpc_last_failover_at=rpc["rpc_last_failover_at"],
             rpc_quorum_nodes=rpc["rpc_quorum_nodes"],
+            rpc_workers=workers["rpc_workers"],
+            rpc_workers_complete=workers["rpc_workers_complete"],
+            rpc_failover_count_total=workers["rpc_failover_count_total"],
+            rpc_same_node_reconnect_count=workers["rpc_same_node_reconnect_count"],
+            rpc_same_node_reconnect_count_total=workers["rpc_same_node_reconnect_count_total"],
         )
 
     @app.get("/robots.txt", include_in_schema=False)

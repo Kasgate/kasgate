@@ -1,4 +1,5 @@
 import { GATEWAY_PUBLIC_URL, IS_TESTNET, KASPA_NETWORK } from "./config";
+import { exactKasToSompi, formatExactKas, parseSompi, plainExactKas } from "./exact-kas";
 import { payOrderSignedReceiptHref } from "./dashboard-ux";
 import { sessionSignedReceiptHref, type PaySessionV2 } from "./pay-links";
 import type { PayOrder } from "./pay-ops";
@@ -68,14 +69,17 @@ export interface BuyerTaxReceipt {
   gross_sompi: string | number | null;
   kas_usd_rate: string | null;
   platform_fee_kas: string | null;
+  platform_fee_sompi?: string | number | null;
   platform_fee_usd: string | null;
   net_settlement_kas: string | null;
+  net_settlement_sompi?: string | number | null;
   net_settlement_usd: string | null;
   settlement_asset: string;
   settlement_chain: string | null;
   rail: string | null;
   line_items: BuyerReceiptLineItem[];
   kaspa_input_tx: BuyerReceiptKaspaTx | null;
+  direct_kas_settlement_tx?: BuyerReceiptKaspaTx | null;
   payout_tx: BuyerReceiptPayoutTx | null;
   signed_receipt: BuyerReceiptSignedProof;
 }
@@ -110,6 +114,7 @@ export const BUYER_RECEIPT_COPY = {
   totalUsdCol: "Total USD",
   kaspaInputHeading: "Kaspa input transaction",
   payoutHeading: "Stablecoin payout transaction",
+  settlementHeading: "Settlement",
   directKasLabel: "Direct Kaspa settlement",
   directKasNote: "Settled directly to the merchant Kaspa address with no stablecoin conversion.",
   viewKaspaExplorer: "View on Kaspa Explorer",
@@ -272,11 +277,71 @@ export function formatUsdAmount(value: string | number | null | undefined): stri
   return "$" + n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
-export function formatKasAmount(value: string | number | null | undefined): string {
-  if (value === null || value === undefined || value === "") return BUYER_RECEIPT_COPY.notAvailable;
-  const n = typeof value === "number" ? value : Number(value);
-  if (!Number.isFinite(n)) return BUYER_RECEIPT_COPY.notAvailable;
-  return n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 6 }) + " KAS";
+export function formatKasAmount(value: string | number | null | undefined, sompi?: unknown): string {
+  const exact = parseSompi(sompi) ?? exactKasToSompi(value);
+  if (exact === null) return BUYER_RECEIPT_COPY.notAvailable;
+  return formatExactKas(exact) + " KAS";
+}
+
+function receiptCsvKas(value: string | number | null | undefined, sompi?: unknown): string {
+  const exact = parseSompi(sompi) ?? exactKasToSompi(value);
+  if (exact !== null) return plainExactKas(exact);
+  return value === null || value === undefined ? "" : String(value);
+}
+
+function optionalSompi(value: unknown): string | number | null {
+  return typeof value === "number" || typeof value === "string" ? value : null;
+}
+
+/** Rewrites only the kas_amount cells of a gateway receipt CSV, preserving every other character. */
+export function normalizeBuyerTaxReceiptCsv(csvText: string): string {
+  type Cell = { start: number; end: number };
+  const rows: Cell[][] = [];
+  let row: Cell[] = [];
+  let start = csvText.charCodeAt(0) === 0xfeff ? 1 : 0;
+  let quoted = false;
+  for (let i = start; i < csvText.length; i++) {
+    const ch = csvText[i];
+    if (ch === '"') {
+      if (quoted && csvText[i + 1] === '"') {
+        i++;
+      } else {
+        quoted = !quoted;
+      }
+    } else if (!quoted && ch === ",") {
+      row.push({ start, end: i });
+      start = i + 1;
+    } else if (!quoted && (ch === "\r" || ch === "\n")) {
+      row.push({ start, end: i });
+      rows.push(row);
+      row = [];
+      if (ch === "\r" && csvText[i + 1] === "\n") i++;
+      start = i + 1;
+    }
+  }
+  if (start < csvText.length || row.length > 0) {
+    row.push({ start, end: csvText.length });
+    rows.push(row);
+  }
+  if (quoted || rows.length === 0) return csvText;
+  const decode = (cell: Cell): string => {
+    const raw = csvText.slice(cell.start, cell.end);
+    return raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"') ? raw.slice(1, -1).replace(/""/g, '"') : raw;
+  };
+  const index = rows[0]!.findIndex((cell) => decode(cell) === "kas_amount");
+  if (index < 0) return csvText;
+  let output = "";
+  let last = 0;
+  for (const cells of rows.slice(1)) {
+    const cell = cells[index];
+    if (!cell) continue;
+    const value = decode(cell);
+    const sompi = exactKasToSompi(value);
+    if (sompi === null) continue;
+    output += csvText.slice(last, cell.start) + plainExactKas(sompi);
+    last = cell.end;
+  }
+  return output + csvText.slice(last);
 }
 
 export function formatLockedRate(rate: string | number | null | undefined): string {
@@ -301,19 +366,77 @@ function asRecord(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
-export function normalizeLineItems(raw: unknown, fallbackName?: string | null, fallbackUsd?: string | null): BuyerReceiptLineItem[] {
+function itemText(value: unknown): string | null {
+  return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
+function detailedItemName(rec: Record<string, unknown>): string | null {
+  const product = asRecord(rec.product);
+  return (
+    itemText(rec.name) ??
+    itemText(rec.title) ??
+    itemText(rec.item_name) ??
+    itemText(rec.product_name) ??
+    itemText(product?.name) ??
+    itemText(product?.title) ??
+    itemText(rec.description)
+  );
+}
+
+function hasLineItems(raw: unknown): raw is unknown[] {
+  return Array.isArray(raw) && raw.some((item) => asRecord(item) !== null);
+}
+
+function payOrderItemName(order: PayOrder): string | null {
+  const itemized = asRecord(order.itemized_receipt);
+  const proof = asRecord(order.receipt_proof);
+  const inner = asRecord(proof?.proof);
+  const product = asRecord(order.product);
+  const candidates = [
+    order.item_name,
+    order.product_name,
+    order.title,
+    order.link_title,
+    order.item,
+    product?.name,
+    product?.title,
+    itemized?.item_name,
+    itemized?.product_name,
+    itemized?.title,
+    proof?.item_name,
+    proof?.product_name,
+    inner?.item_name,
+    inner?.product_name,
+    order.description,
+  ];
+  for (const candidate of candidates) {
+    const name = itemText(candidate);
+    if (name) return name;
+  }
+  return null;
+}
+
+export function normalizeLineItems(
+  raw: unknown,
+  fallbackName?: string | null,
+  fallbackUsd?: string | null,
+  useOrderNames = false,
+): BuyerReceiptLineItem[] {
   const out: BuyerReceiptLineItem[] = [];
   if (Array.isArray(raw)) {
     for (const item of raw) {
       const rec = asRecord(item);
       if (!rec) continue;
-      const name = asNonEmptyString(rec.name) ?? asNonEmptyString(rec.title) ?? "Order item";
+      const name = useOrderNames
+        ? (detailedItemName(rec) ?? itemText(fallbackName) ?? "Payment")
+        : (asNonEmptyString(rec.name) ?? asNonEmptyString(rec.title) ?? "Order item");
       const qtyRaw = typeof rec.quantity === "number" ? rec.quantity : Number(rec.quantity ?? 1);
       const quantity = Number.isFinite(qtyRaw) && qtyRaw > 0 ? Math.round(qtyRaw) : 1;
       const unitUsd =
         asNonEmptyString(rec.unit_price_usd) ??
         asNonEmptyString(rec.unit_amount_usd) ??
         asNonEmptyString(rec.price_usd) ??
+        (useOrderNames ? asNonEmptyString(rec.unit_usd) : null) ??
         "0.00";
       const totalUsd =
         asNonEmptyString(rec.total_usd) ??
@@ -344,7 +467,11 @@ export function normalizeBuyerTaxReceipt(raw: unknown, gatewayBase: string = GAT
 
   const network = asNonEmptyString(rec.network) ?? KASPA_NETWORK;
   const amountUsd = asNonEmptyString(rec.amount_usd);
-  const merchantName = asNonEmptyString(rec.merchant_name) ?? "KasGate Merchant";
+  const merchantName =
+    asNonEmptyString(rec.merchant_name) ??
+    asNonEmptyString(rec.merchant_display_name) ??
+    asNonEmptyString(rec.display_name) ??
+    "KasGate Merchant";
   const settlementAsset = (asNonEmptyString(rec.settlement_asset) ?? "KAS").toUpperCase();
   const settlementChain = asNonEmptyString(rec.settlement_chain);
 
@@ -395,8 +522,10 @@ export function normalizeBuyerTaxReceipt(raw: unknown, gatewayBase: string = GAT
       typeof rec.gross_sompi === "number" || typeof rec.gross_sompi === "string" ? rec.gross_sompi : null,
     kas_usd_rate: asNonEmptyString(rec.kas_usd_rate),
     platform_fee_kas: asNonEmptyString(rec.platform_fee_kas),
+    platform_fee_sompi: optionalSompi(rec.platform_fee_sompi),
     platform_fee_usd: asNonEmptyString(rec.platform_fee_usd),
     net_settlement_kas: asNonEmptyString(rec.net_settlement_kas),
+    net_settlement_sompi: optionalSompi(rec.net_settlement_sompi),
     net_settlement_usd: asNonEmptyString(rec.net_settlement_usd),
     settlement_asset: settlementAsset,
     settlement_chain: settlementChain,
@@ -464,17 +593,27 @@ export function fromPaySession(
     receipt_id: asNonEmptyString(rec.receipt_id),
     network,
     status: asNonEmptyString(session.status) ?? "settled",
-    merchant_name: asNonEmptyString(link?.merchant_display_name) ?? asNonEmptyString(rec.merchant_name) ?? "KasGate Merchant",
+    merchant_name:
+      asNonEmptyString(link?.merchant_display_name) ??
+      asNonEmptyString(rec.merchant_name) ??
+      asNonEmptyString(rec.merchant_display_name) ??
+      asNonEmptyString(rec.display_name) ??
+      "KasGate Merchant",
     created_at: asNonEmptyString(rec.created_at),
     settled_at: asNonEmptyString(rec.settled_at) ?? asNonEmptyString(rec.confirmed_at),
     rate_locked_at: asNonEmptyString(rec.rate_locked_at),
     amount_usd: amountUsd,
     kas_amount: kasAmount,
-    gross_sompi: asNonEmptyString(session.required_sompi) ?? asNonEmptyString(rec.gross_sompi),
+    gross_sompi:
+      asNonEmptyString(rec.gross_sompi) ??
+      asNonEmptyString(session.quoted_sompi) ??
+      asNonEmptyString(session.required_sompi),
     kas_usd_rate: asNonEmptyString(session.kas_usd_rate ?? session.rate_usd_per_kas),
     platform_fee_kas: asNonEmptyString(rec.platform_fee_kas),
+    platform_fee_sompi: optionalSompi(rec.platform_fee_sompi),
     platform_fee_usd: asNonEmptyString(rec.platform_fee_usd),
     net_settlement_kas: asNonEmptyString(rec.net_settlement_kas),
+    net_settlement_sompi: optionalSompi(rec.net_settlement_sompi),
     net_settlement_usd: asNonEmptyString(rec.net_settlement_usd),
     settlement_asset: settlementAsset,
     settlement_chain: settlementChain,
@@ -497,7 +636,7 @@ export function fromPaySession(
 /** Builds a BuyerTaxReceipt from a merchant dashboard PayOrder (strictly gating signed receipt on receipt_proof). */
 export function fromPayOrder(
   order: PayOrder,
-  merchantName: string = "KasGate Merchant",
+  merchantName?: string | null,
   gatewayBase: string = GATEWAY_PUBLIC_URL,
 ): BuyerTaxReceipt {
   const network = asNonEmptyString((order as Record<string, unknown>).network) ?? KASPA_NETWORK;
@@ -505,7 +644,12 @@ export function fromPayOrder(
   const settlementAsset = (asNonEmptyString(order.settlement_asset) ?? "KAS").toUpperCase();
   const settlementChain = asNonEmptyString(order.settlement_chain);
   const txid = asNonEmptyString(order.kas_tx_id);
-  const payoutHash = asNonEmptyString(order.settlement_tx_hash);
+  const settlementHash = asNonEmptyString(order.settlement_tx_hash);
+  const isDirectKas = settlementAsset === "KAS";
+  const payoutHash = isDirectKas ? null : settlementHash;
+  const directSettlementHash = isDirectKas ? (settlementHash ?? txid) : null;
+  const itemized = asRecord(order.itemized_receipt);
+  const orderItems = hasLineItems(order.line_items) ? order.line_items : itemized?.line_items;
 
   const signedPath = payOrderSignedReceiptHref(order);
   const proof = asRecord((order as { receipt_proof?: unknown }).receipt_proof);
@@ -518,7 +662,13 @@ export function fromPayOrder(
     receipt_id: asNonEmptyString(order.receipt_id),
     network,
     status: asNonEmptyString(order.reconciliation_status) ?? asNonEmptyString(order.status) ?? "settled",
-    merchant_name: asNonEmptyString((order as Record<string, unknown>).merchant_name) ?? merchantName,
+    // The dashboard merchant record is the same Merchant.display_name that the public receipt shows.
+    merchant_name:
+      asNonEmptyString(merchantName) ??
+      asNonEmptyString((order as Record<string, unknown>).merchant_name) ??
+      asNonEmptyString((order as Record<string, unknown>).merchant_display_name) ??
+      asNonEmptyString((order as Record<string, unknown>).display_name) ??
+      "KasGate Merchant",
     created_at: asNonEmptyString(order.created_at),
     settled_at: asNonEmptyString(order.settled_at),
     rate_locked_at: asNonEmptyString((order as Record<string, unknown>).rate_locked_at),
@@ -527,14 +677,19 @@ export function fromPayOrder(
     gross_sompi: order.gross_sompi ?? null,
     kas_usd_rate: asNonEmptyString(order.kas_usd_rate),
     platform_fee_kas: asNonEmptyString(order.platform_fee_kas),
+    platform_fee_sompi: optionalSompi(order.platform_fee_sompi),
     platform_fee_usd: asNonEmptyString((order as Record<string, unknown>).platform_fee_usd),
     net_settlement_kas: asNonEmptyString(order.net_settlement_kas),
+    net_settlement_sompi: optionalSompi(order.net_settlement_sompi),
     net_settlement_usd: asNonEmptyString((order as Record<string, unknown>).net_settlement_usd),
     settlement_asset: settlementAsset,
     settlement_chain: settlementChain,
     rail: asNonEmptyString((order as Record<string, unknown>).rail),
-    line_items: normalizeLineItems(order.line_items, order.item_name ?? null, amountUsd),
+    line_items: normalizeLineItems(orderItems, payOrderItemName(order), amountUsd, true),
     kaspa_input_tx: txid ? { txid, explorer_url: buildKaspaExplorerUrl(txid, network) } : null,
+    direct_kas_settlement_tx: directSettlementHash
+      ? { txid: directSettlementHash, explorer_url: buildKaspaExplorerUrl(directSettlementHash, network) }
+      : null,
     payout_tx: payoutHash
       ? {
           asset: settlementAsset,
@@ -554,6 +709,64 @@ export function fromPayOrder(
       proof,
     },
   };
+}
+
+/**
+ * The merchant order list does not always include item names (for example a payment link title).
+ * The public receipt of the same session has them, so fill in missing names from it.
+ */
+export async function withPublicReceiptItemNames(order: PayOrder, fetcher: typeof fetch = fetch): Promise<PayOrder> {
+  if (!isOrderSettled(order) || !isValidPaySessionId(order.session_id)) return order;
+  const itemized = asRecord(order.itemized_receipt);
+  const own = hasLineItems(order.line_items) ? order.line_items : itemized?.line_items;
+  const fallback = payOrderItemName(order);
+  const missing = hasLineItems(own)
+    ? own.some((item) => {
+        const rec = asRecord(item);
+        return rec !== null && !detailedItemName(rec) && !fallback;
+      })
+    : !fallback;
+  if (!missing) return order;
+
+  try {
+    const response = await fetcher("/api/pay/receipts/" + encodeURIComponent(order.session_id), {
+      cache: "no-store",
+      headers: { Accept: "application/json" },
+    });
+    if (!response.ok) return order;
+    const data = asRecord(await response.json());
+    if (!data || data.session_id !== order.session_id || !hasLineItems(data.line_items)) return order;
+    const publicItems = data.line_items.map(asRecord).filter((item): item is Record<string, unknown> => item !== null);
+    // The gateway substitutes this label when the session has no item name.
+    const publicName = (item: Record<string, unknown> | undefined): string | null => {
+      const name = item ? detailedItemName(item) : null;
+      return name === "KasGate Pay purchase" ? null : name;
+    };
+
+    if (hasLineItems(own)) {
+      const items = own.map((item, index) => {
+        const rec = asRecord(item);
+        if (!rec || detailedItemName(rec)) return item;
+        const name = publicName(publicItems[index]);
+        return name ? { ...rec, name } : item;
+      });
+      if (hasLineItems(order.line_items)) return { ...order, line_items: items as PayOrder["line_items"] };
+      return { ...order, itemized_receipt: { ...order.itemized_receipt, line_items: items as NonNullable<PayOrder["line_items"]> } };
+    }
+    if (publicItems.length === 1) {
+      const name = publicName(publicItems[0]);
+      return name ? { ...order, item_name: name } : order;
+    }
+    if (publicItems.some((item) => publicName(item))) {
+      return {
+        ...order,
+        line_items: publicItems.map((item) => ({ ...item, name: publicName(item) ?? "Payment" })) as unknown as PayOrder["line_items"],
+      };
+    }
+  } catch {
+    // Keep the dashboard order and its existing fallback when the public receipt is unavailable.
+  }
+  return order;
 }
 
 export function isOrderSettled(order: PayOrder | null | undefined): boolean {
@@ -648,7 +861,7 @@ export function buildBuyerTaxReceiptCsv(receipt: BuyerTaxReceipt): string {
       item.unit_price_usd,
       item.total_usd,
       receipt.amount_usd ?? "",
-      receipt.kas_amount ?? "",
+      receiptCsvKas(receipt.kas_amount, receipt.gross_sompi),
       receipt.kas_usd_rate ?? "",
       receipt.rate_locked_at ?? "",
       receipt.kaspa_input_tx?.txid ?? "",
@@ -685,7 +898,7 @@ export async function downloadBuyerTaxReceiptCsv(receipt: BuyerTaxReceipt): Prom
         const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
         const text = await response.text();
         if (text.trim().length > 0 && (contentType.includes("text/csv") || contentType.includes("text/plain") || !text.trim().startsWith("{"))) {
-          csvText = text;
+          csvText = normalizeBuyerTaxReceiptCsv(text);
         }
       }
     } catch {

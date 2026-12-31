@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
+import { spawnSync } from "node:child_process";
+import { computeSalesSummary, formatKasSummary, sumConfirmedPayOrders } from "./dashboard-ux.ts";
 import {
   buildBuyerTaxReceiptCsv,
   buildKaspaExplorerUrl,
@@ -18,6 +20,7 @@ import {
   normalizeLineItems,
   safeExplorerUrl,
   safeGatewayPublicUrl,
+  withPublicReceiptItemNames,
 } from "./buyer-receipt.ts";
 
 const VALID_SESSION_ID = "pay_" + "a1b2c3d4".repeat(4);
@@ -400,7 +403,7 @@ test("buildBuyerTaxReceiptCsv matches the exact 25 column gateway schema, order,
     "19.50",
     "39.00",
     "42.50",
-    "425.0000",
+    "425.00000000",
     "0.1000",
     "2026-12-23T10:00:05Z",
     VALID_KASPA_TXID,
@@ -438,4 +441,562 @@ test("escapeCsvCell neutralizes formulas hidden behind leading whitespace or inv
   assert.equal(escapeCsvCell("\u00A0 =HYPERLINK(1)"), "'\u00A0 =HYPERLINK(1)");
   assert.equal(escapeCsvCell("  normal text"), "  normal text");
   assert.equal(escapeCsvCell("Sticker pack"), "Sticker pack");
+});
+
+import { formatKasAmount, normalizeBuyerTaxReceiptCsv as normalizeReceiptCsv } from "./buyer-receipt.ts";
+import { exactKasToSompi, parseSompi, plainExactKas } from "./exact-kas.ts";
+import {
+  attachPayOrderRefunds,
+  PAY_ORDER_EXPORT_COLUMNS,
+  PAY_ORDER_REFUND_EXPORT_COLUMNS,
+  payOrderExportRows,
+  payOrderExportRowsWithRefunds,
+  toCsv,
+} from "./csv-export.ts";
+import { GET as getReceiptCsv } from "../app/api/pay/receipts/[sessionId]/csv/route.ts";
+import { proxyPayOpsExport } from "./server/pay-ops-proxy.ts";
+import { kasgatePayAutoJs } from "./kasgate-pay-auto-js.ts";
+
+test("dashboard receipt uses the merchant display name and falls back only when no name exists", () => {
+  const order = { session_id: VALID_SESSION_ID, reconciliation_status: "reconciled", kas_amount: "1" };
+  const preview = fromPayOrder(order, "KasGate Demo Store");
+  const publicReceipt = normalizeBuyerTaxReceipt({ session_id: VALID_SESSION_ID, merchant_name: "KasGate Demo Store" });
+  assert.equal(preview.merchant_name, "KasGate Demo Store");
+  assert.equal(preview.merchant_name, publicReceipt.merchant_name);
+  assert.ok(buildBuyerTaxReceiptCsv(preview).includes("KasGate Demo Store"));
+
+  assert.equal(fromPayOrder({ ...order, merchant_name: "Older name" }, "  KasGate Demo Store  ").merchant_name, "KasGate Demo Store");
+  assert.equal(fromPayOrder({ ...order, merchant_name: "Order Store" }, "").merchant_name, "Order Store");
+  assert.equal(fromPayOrder({ ...order, merchant_display_name: "Linked Store" }, null).merchant_name, "Linked Store");
+  assert.equal(fromPayOrder(order).merchant_name, "KasGate Merchant");
+  assert.equal(fromPayOrder({ ...order, merchant_name: "   " }, " ").merchant_name, "KasGate Merchant");
+  assert.equal(fromPaySession({ session_id: VALID_SESSION_ID, merchant_display_name: "KasGate Demo Store" }).merchant_name, "KasGate Demo Store");
+
+  const dashboard = fs.readFileSync(path.resolve("components/dashboard-client.tsx"), "utf8");
+  const panel = fs.readFileSync(path.resolve("components/pay-ops-panel.tsx"), "utf8");
+  assert.match(dashboard, /<PayOpsPanel[^>]*merchantName=\{merchant\.display_name\}/);
+  assert.match(panel, /fromPayOrder\(detail, merchantName\)/);
+});
+
+test("receipt KAS amounts are exact eight decimal values derived from sompi", async () => {
+  const cases = [
+    ["1", "0.00000001", "0.00000001"],
+    ["0", "0.00000000", "0.00000000"],
+    ["150000000", "1.50000000", "1.50000000"],
+    ["125000000000", "1,250.00000000", "1250.00000000"],
+    ["123456789012345678901", "1,234,567,890,123.45678901", "1234567890123.45678901"],
+    ["99999999999999999999", "999,999,999,999.99999999", "999999999999.99999999"],
+  ];
+  for (const [sompi, display, plain] of cases) {
+    assert.equal(formatKasAmount(null, sompi), display + " KAS");
+    assert.equal(formatKasAmount(plain), display + " KAS");
+    assert.equal(plainExactKas(BigInt(sompi)), plain);
+    assert.equal(exactKasToSompi(plain), BigInt(sompi));
+
+    const receipt = normalizeBuyerTaxReceipt({
+      session_id: VALID_SESSION_ID,
+      kas_amount: plain,
+      gross_sompi: sompi,
+      platform_fee_kas: "0",
+      platform_fee_sompi: 0,
+      net_settlement_kas: plain,
+      net_settlement_sompi: sompi,
+    });
+    assert.ok(receipt);
+    const rows = parseCsv(buildBuyerTaxReceiptCsv(receipt));
+    assert.equal(rows[1][RECEIPT_CSV_HEADERS.indexOf("kas_amount")], plain);
+  }
+
+  // Integer sompi takes precedence over a less precise decimal display value.
+  const preferred = normalizeBuyerTaxReceipt({ session_id: VALID_SESSION_ID, kas_amount: "1.23", gross_sompi: 123456789 });
+  assert.equal(formatKasAmount(preferred.kas_amount, preferred.gross_sompi), "1.23456789 KAS");
+  assert.equal(parseCsv(buildBuyerTaxReceiptCsv(preferred))[1][13], "1.23456789");
+  assert.equal(formatKasAmount(0), "0.00000000 KAS");
+  assert.equal(formatKasAmount(1e-8), "0.00000001 KAS");
+  assert.equal(formatKasAmount("2.500000000"), "2.50000000 KAS");
+  assert.equal(parseSompi(Number.MAX_SAFE_INTEGER + 1), null);
+  for (const invalid of [null, undefined, "", ".", "abc", "Infinity", NaN, "0.000000001"]) {
+    assert.equal(formatKasAmount(invalid), BUYER_RECEIPT_COPY.notAvailable);
+  }
+
+  const session = fromPaySession({ session_id: VALID_SESSION_ID, quoted_sompi: 1, platform_fee_sompi: 0, net_settlement_sompi: 1 });
+  assert.equal(formatKasAmount(session.kas_amount, session.gross_sompi), "0.00000001 KAS");
+  const order = fromPayOrder({ session_id: VALID_SESSION_ID, reconciliation_status: "reconciled", gross_sompi: 0, platform_fee_sompi: 0, net_settlement_sompi: 0 });
+  assert.equal(order.platform_fee_sompi, 0);
+  assert.equal(order.net_settlement_sompi, 0);
+
+  const unified = fs.readFileSync(path.resolve("components/buyer-tax-receipt.tsx"), "utf8");
+  assert.match(unified, /formatKasAmount\(receipt\.kas_amount, receipt\.gross_sompi\)/);
+  assert.match(unified, /formatKasAmount\(receipt\.platform_fee_kas, receipt\.platform_fee_sompi\)/);
+  assert.match(unified, /formatKasAmount\(receipt\.net_settlement_kas, receipt\.net_settlement_sompi\)/);
+  const itemized = fs.readFileSync(path.resolve("components/itemized-receipt.tsx"), "utf8");
+  for (const field of ["kas_amount", "platform_fee_kas", "net_settlement_kas"]) {
+    assert.ok(itemized.includes("formatKasAmount(receipt." + field + ","));
+  }
+
+  const vm = await import("node:vm");
+  const source = kasgatePayAutoJs("kaspa:testnet-10");
+  const start = source.indexOf("function receiptKas(");
+  const end = source.indexOf("function showItemized(", start);
+  assert.ok(start >= 0 && end > start);
+  const widgetFormat = vm.runInNewContext(source.slice(start, end) + "; receiptKas");
+  assert.equal(widgetFormat("0", null), "0.00000000 KAS");
+  assert.equal(widgetFormat("", "1"), "0.00000001 KAS");
+  assert.equal(widgetFormat("1250.5"), "1,250.50000000 KAS");
+});
+
+test("receipt CSV route formats kas_amount exactly and preserves all other cells", async (t) => {
+  const header = RECEIPT_CSV_HEADERS.join(",");
+  const row = (name, amount) => {
+    const cells = RECEIPT_CSV_HEADERS.map(() => "");
+    cells[0] = VALID_SESSION_ID;
+    cells[7] = name;
+    cells[13] = amount;
+    return cells.join(",");
+  };
+  const upstream =
+    header + "\r\n" +
+    [
+      row('"Coffee, ""large""\r\nsecond line"', "0"),
+      row("One sompi", "0.00000001"),
+      row("Trailing", "1.50"),
+      row("Large", '"1234567890123.45678901"'),
+      row("Missing", ""),
+    ].join("\r\n");
+  const expected = upstream
+    .replace(",0,", ",0.00000000,")
+    .replace(",1.50,", ",1.50000000,")
+    .replace('"1234567890123.45678901"', "1234567890123.45678901");
+
+  assert.equal(normalizeReceiptCsv(upstream), expected);
+  assert.equal(normalizeReceiptCsv("a,b\r\n1,2\r\n"), "a,b\r\n1,2\r\n");
+
+  const original = globalThis.fetch;
+  const originalEnv = process.env.GATEWAY_INTERNAL_URL;
+  t.after(() => {
+    globalThis.fetch = original;
+    if (originalEnv === undefined) delete process.env.GATEWAY_INTERNAL_URL;
+    else process.env.GATEWAY_INTERNAL_URL = originalEnv;
+  });
+  process.env.GATEWAY_INTERNAL_URL = "http://gateway.test";
+  globalThis.fetch = async () =>
+    new Response(upstream, {
+      status: 200,
+      headers: {
+        "Content-Type": "text/csv",
+        "Content-Disposition": 'attachment; filename="receipt.csv"',
+      },
+    });
+  const response = await getReceiptCsv(new Request("http://web.test/api"), {
+    params: Promise.resolve({ sessionId: VALID_SESSION_ID }),
+  });
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), expected);
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.equal(response.headers.get("content-disposition"), 'attachment; filename="receipt.csv"');
+
+  globalThis.fetch = async () => new Response(JSON.stringify({ error: "receipt_not_found" }), { status: 404 });
+  const missing = await getReceiptCsv(new Request("http://web.test/api"), {
+    params: Promise.resolve({ sessionId: VALID_SESSION_ID }),
+  });
+  assert.equal(missing.status, 404);
+});
+
+test("web Pay tax export adds one row per completed refund and keeps every existing column", async () => {
+  const tx1 = "11".repeat(32);
+  const tx2 = "22".repeat(32);
+  const order = {
+    session_id: VALID_SESSION_ID,
+    order_id: "ORD-REFUND",
+    reconciliation_status: "reconciled",
+    kas_amount: "2.00000000",
+    refund_count: 2,
+    refunded_sompi: 150000001,
+    refunded_kas: "1.50000001",
+    refunded_usd: "0.15",
+  };
+  const noRefund = { session_id: "pay_" + "b".repeat(32), order_id: "ORD-NONE", reconciliation_status: "reconciled", refund_count: 0 };
+  const refunds = [
+    { refund_id: "rfd_1", status: "completed", asset: "KAS", refund_sompi: 1, tx_hash: tx1, created_at: "2026-12-30T10:00:00Z", completed_at: "2026-12-30T10:01:00Z" },
+    { refund_id: "rfd_2", status: "completed", asset: "KAS", refund_kas: "1.5", tx_hash: tx2, created_at: "2026-12-30T11:00:00Z", completed_at: "2026-12-30T11:01:00Z" },
+    { refund_id: "rfd_3", status: "awaiting_payout", asset: "KAS", refund_sompi: 10, tx_hash: null },
+  ];
+  const range = { from: "2026-12-30", to: "2026-12-31" };
+  const calls = [];
+  const loaded = await attachPayOrderRefunds([order, noRefund], range, async (url) => {
+    calls.push(String(url));
+    return Response.json({ orders: [{ ...order, refunds }] });
+  });
+  assert.equal(calls.length, 1);
+  assert.match(calls[0], /^\/api\/pay\/export\?format=json/);
+
+  const rows = payOrderExportRowsWithRefunds(loaded);
+  assert.deepEqual(rows.map((r) => r.row_type), ["order", "refund", "refund", "order"]);
+  for (const [key, value] of Object.entries(payOrderExportRows([order])[0])) assert.equal(rows[0][key], value);
+  assert.equal(rows[0].refunded_kas, "1.50000001");
+  assert.deepEqual(
+    rows.slice(1, 3).map((r) => [r.order_id, r.refund_txid, r.refund_kas, r.refund_date_utc]),
+    [
+      ["ORD-REFUND", tx1, "0.00000001", "2026-12-30T10:01:00Z"],
+      ["ORD-REFUND", tx2, "1.50000000", "2026-12-30T11:01:00Z"],
+    ],
+  );
+  assert.equal(rows[1].kas_amount, null);
+  const csv = parseCsv(toCsv(PAY_ORDER_REFUND_EXPORT_COLUMNS, rows));
+  assert.deepEqual(csv[0].slice(0, PAY_ORDER_EXPORT_COLUMNS.length), [...PAY_ORDER_EXPORT_COLUMNS]);
+  assert.equal(csv[0][PAY_ORDER_EXPORT_COLUMNS.length], "row_type");
+  const text = fs.readFileSync(path.resolve("components/tax-export.tsx"), "utf8");
+  assert.match(text, /attachPayOrderRefunds\(page\.rows, range\)/);
+  assert.match(text, /columns=\{PAY_ORDER_REFUND_EXPORT_COLUMNS\}/);
+
+  let requested = 0;
+  await attachPayOrderRefunds([noRefund], range, async () => {
+    requested++;
+    return Response.json({});
+  });
+  assert.equal(requested, 0);
+
+  const fallback = await attachPayOrderRefunds([order], range, async (url) =>
+    String(url).startsWith("/api/pay/export") ? Response.json({ orders: [], truncated: true }) : Response.json({ ...order, refunds }),
+  );
+  assert.equal(fallback[0].refunds.length, 3);
+
+  await assert.rejects(
+    attachPayOrderRefunds([order], range, async () => new Response("", { status: 502 })),
+    /Refunds could not be loaded/,
+  );
+});
+
+test("gateway Pay tax CSV proxy preserves appended refund columns and rows", async () => {
+  const csv = [
+    "session_id,order_id,refund_count,refunded_kas,row_type,refund_txid,refund_kas",
+    [VALID_SESSION_ID, "ORD-1", "1", "0.00000001", "order", "", ""].join(","),
+    [VALID_SESSION_ID, "ORD-1", "", "", "refund", "33".repeat(32), "0.00000001"].join(","),
+    "",
+  ].join("\r\n");
+  const response = await proxyPayOpsExport("/v1/pay/export.csv", "csv", "tax.csv", {
+    baseUrl: "http://gateway.test",
+    fetchImpl: async () =>
+      new Response(csv, { status: 200, headers: { "Content-Type": "text/csv", "X-KasGate-Export-Truncated": "false" } }),
+  });
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), csv);
+  assert.equal(response.headers.get("X-KasGate-Export-Truncated"), "false");
+});
+
+test("merchant name fallback applies only when every receipt source is missing or blank", () => {
+  for (const missing of [null, undefined, "", "   ", "\t\n"]) {
+    const payload = { session_id: VALID_SESSION_ID, merchant_name: missing, merchant_display_name: missing };
+    assert.equal(normalizeBuyerTaxReceipt(payload).merchant_name, "KasGate Merchant");
+    assert.equal(fromPaySession(payload, { merchant_display_name: missing }).merchant_name, "KasGate Merchant");
+    assert.equal(fromPayOrder({ ...payload, reconciliation_status: "reconciled" }, missing).merchant_name, "KasGate Merchant");
+
+    const named = { ...payload, display_name: "  KasGate Demo Store  " };
+    assert.equal(normalizeBuyerTaxReceipt(named).merchant_name, "KasGate Demo Store");
+    assert.equal(fromPaySession(named).merchant_name, "KasGate Demo Store");
+    assert.equal(fromPayOrder({ ...named, reconciliation_status: "reconciled" }, missing).merchant_name, "KasGate Demo Store");
+  }
+});
+
+test("dashboard refund CSV orders completed refunds after their own orders with blank sale amounts", () => {
+  const order = (suffix, refunds) => ({
+    session_id: "pay_" + suffix.repeat(32),
+    order_id: "ORD-" + suffix,
+    invoice_id: "INV-" + suffix,
+    receipt_id: "rcpt-" + suffix,
+    status: "settled",
+    reconciliation_status: "reconciled",
+    amount_usd: "10.00",
+    gross_sompi: 10000000000,
+    kas_amount: "100.00000000",
+    kas_usd_rate: "0.1",
+    platform_fee_kas: "0.20000000",
+    net_settlement_kas: "99.80000000",
+    refunded_usd: "1.00",
+    refunded_kas: "10.00000000",
+    refunds,
+  });
+  const refund = (id, status, sompi, extra = {}) => ({
+    refund_id: id,
+    status,
+    asset: "KAS",
+    refund_sompi: sompi,
+    tx_hash: id + "-tx",
+    created_at: "2026-12-30T09:00:00Z",
+    completed_at: "2026-12-30T09:05:00Z",
+    ...extra,
+  });
+  const first = order("a", [
+    refund("a1", "completed", 0),
+    refund("pending", "awaiting_payout", 500),
+    refund("a2", "completed", "150000000", { refund_kas: "99" }),
+  ]);
+  const second = order("b", [
+    refund("b1", "completed", 1),
+    refund("b2", "completed", "123456789012345678901"),
+    refund("cancelled", "cancelled", 1),
+  ]);
+  const third = order("c", [refund("pending-c", "awaiting_payout", 1)]);
+  const csv = parseCsv(toCsv(PAY_ORDER_REFUND_EXPORT_COLUMNS, payOrderExportRowsWithRefunds([first, second, third])));
+  const [headers, ...body] = csv;
+  assert.deepEqual(headers, [
+    ...PAY_ORDER_EXPORT_COLUMNS,
+    "row_type", "refund_id", "refund_txid", "refund_kas", "refund_date_utc", "refund_asset", "refund_asset_amount",
+  ]);
+  const records = body.map((cells) => Object.fromEntries(headers.map((h, i) => [h, cells[i]])));
+  assert.deepEqual(
+    records.map((r) => [r.row_type, r.order_id, r.refund_id]),
+    [
+      ["order", "ORD-a", ""],
+      ["refund", "ORD-a", "a1"],
+      ["refund", "ORD-a", "a2"],
+      ["order", "ORD-b", ""],
+      ["refund", "ORD-b", "b1"],
+      ["refund", "ORD-b", "b2"],
+      ["order", "ORD-c", ""],
+    ],
+  );
+  for (const r of records) {
+    if (r.row_type === "order") {
+      assert.deepEqual([r.refund_id, r.refund_txid, r.refund_kas, r.refund_date_utc], ["", "", "", ""]);
+      assert.equal(r.amount_usd, "10.00");
+      assert.equal(r.refunded_kas, "10.00000000");
+      continue;
+    }
+    const source = r.order_id === "ORD-a" ? first : second;
+    assert.equal(r.session_id, source.session_id);
+    assert.equal(r.invoice_id, source.invoice_id);
+    assert.equal(r.refund_date_utc, "2026-12-30T09:05:00Z");
+    for (const column of ["amount_usd", "kas_amount", "platform_fee_kas", "net_settlement_kas", "refunded_usd", "refunded_kas"]) {
+      assert.equal(r[column], "", column);
+    }
+  }
+  assert.deepEqual(
+    records.filter((r) => r.row_type === "refund").map((r) => r.refund_kas),
+    ["0.00000000", "1.50000000", "0.00000001", "1234567890123.45678901"],
+  );
+});
+
+test("dashboard refund CSV neutralizes formulas and quotes special characters", () => {
+  const values = ["=SUM(A1:A2)", "+1", "-1", "@cmd", "\tcmd", "\rcmd", 'a,b"c\nd'];
+  for (const value of values) {
+    const order = {
+      session_id: VALID_SESSION_ID,
+      order_id: value,
+      invoice_id: value,
+      reconciliation_status: "reconciled",
+      refunds: [{
+        refund_id: value,
+        status: "completed",
+        asset: "KAS",
+        refund_sompi: 100,
+        tx_hash: value,
+        completed_at: "2026-12-30T09:05:00Z",
+      }],
+    };
+    const text = toCsv(PAY_ORDER_REFUND_EXPORT_COLUMNS, payOrderExportRowsWithRefunds([order]));
+    const [headers, , refundCells] = parseCsv(text);
+    const record = Object.fromEntries(headers.map((h, i) => [h, refundCells[i]]));
+    const special = value.startsWith("a,");
+    const expected = special ? value : "'" + value;
+    for (const column of ["order_id", "invoice_id", "refund_id", "refund_txid", "kas_tx_id"]) {
+      assert.equal(record[column], expected, column + " " + JSON.stringify(value));
+    }
+    if (special) assert.ok(text.includes('"a,b""c\nd"'));
+    if (value.startsWith("\r")) assert.ok(text.includes("\"'\rcmd\""));
+  }
+});
+
+test("dashboard refund CSV appends exact asset amounts for KAS, USDC and USDT", () => {
+  const cases = [
+    ["KAS", 1, "0.01", "0.00000001"],
+    ["KAS", 150000000, "0.15", "1.50000000"],
+    ["USDC", 100000000, "1.10", "1.100000"],
+    ["USDC", 100000000, "0.000001", "0.000001"],
+    ["USDT", 100000000, "2.05", "2.050000"],
+    ["USDT", 100000000, "9007199254740993.123456", "9007199254740993.123456"],
+    ["USDT", 100000000, "1E+2", "100.000000"],
+  ];
+  const order = {
+    session_id: VALID_SESSION_ID,
+    order_id: "=1+1",
+    reconciliation_status: "reconciled",
+    settlement_asset: "KAS",
+    refunds: cases.map(([asset, sompi, usd], i) => ({
+      refund_id: "rfd_" + i,
+      status: "completed",
+      asset,
+      refund_sompi: sompi,
+      refund_usd: usd,
+      tx_hash: "=bad",
+      completed_at: "2026-12-30T09:05:00Z",
+    })),
+  };
+  const [headers, orderRow, ...refundRows] = parseCsv(
+    toCsv(PAY_ORDER_REFUND_EXPORT_COLUMNS, payOrderExportRowsWithRefunds([order])),
+  );
+  assert.deepEqual(headers.slice(0, PAY_ORDER_EXPORT_COLUMNS.length), [...PAY_ORDER_EXPORT_COLUMNS]);
+  assert.deepEqual(headers.slice(-7), [
+    "row_type", "refund_id", "refund_txid", "refund_kas", "refund_date_utc", "refund_asset", "refund_asset_amount",
+  ]);
+  assert.deepEqual(orderRow.slice(-7), ["order", "", "", "", "", "", ""]);
+  assert.deepEqual(
+    refundRows.map((r) => r.slice(-2)),
+    cases.map(([asset, , , expected]) => [asset, expected]),
+  );
+  for (const r of refundRows) assert.equal(r[headers.indexOf("order_id")], "'=1+1");
+
+  const fallback = (settlement_asset) => payOrderExportRowsWithRefunds([{
+    ...order,
+    settlement_asset,
+    refunds: [{ ...order.refunds[2], asset: null }],
+  }])[1];
+  assert.equal(fallback("USDC").refund_asset, "USDC");
+  assert.equal(fallback("usdt:solana").refund_asset_amount, "1.100000");
+
+  assert.throws(() => payOrderExportRowsWithRefunds([{
+    ...order,
+    refunds: [{ ...order.refunds[2], refund_usd: "0.0000001" }],
+  }]), /A refund amount could not be read/);
+});
+
+
+const previewOrder = {
+  session_id: VALID_SESSION_ID,
+  reconciliation_status: "kas_confirmed",
+  amount_usd: "4.50",
+  kas_amount: "45",
+  settlement_asset: "KAS",
+  settlement_chain: "kaspa",
+  kas_tx_id: VALID_KASPA_TXID,
+  settlement_tx_hash: VALID_KASPA_TXID,
+};
+
+function renderPreview(receipts) {
+  const code = [
+    'import fs from "node:fs";',
+    'import { createElement } from "react";',
+    'import { createRequire } from "node:module";',
+    'const req = createRequire(process.cwd() + "/package.json");',
+    'const server = req("react-dom/server");',
+    'globalThis.React = req("react");',
+    'const mod = await import("./components/buyer-tax-receipt.tsx");',
+    'const Component = mod.BuyerTaxReceipt ?? mod.default?.BuyerTaxReceipt;',
+    'const receipts = JSON.parse(fs.readFileSync(0, "utf8"));',
+    'console.log(JSON.stringify(receipts.map((receipt) => server.renderToStaticMarkup(createElement(Component, { receipt, compact: true })))));',
+  ].join("\n");
+  const env = { ...process.env };
+  delete env.NODE_OPTIONS;
+  const out = spawnSync(path.resolve("node_modules/.bin/tsx"), ["--input-type=module", "-e", code], {
+    cwd: process.cwd(),
+    env,
+    encoding: "utf8",
+    input: JSON.stringify(receipts),
+  });
+  assert.equal(out.status, 0, out.stderr);
+  return JSON.parse(out.stdout);
+}
+
+function settlementCard(html) {
+  const start = html.indexOf('data-testid="receipt-payout-tx"');
+  assert.ok(start >= 0);
+  const end = html.indexOf("</section>", start);
+  return html.slice(start, end);
+}
+
+test("direct KAS dashboard order leaves payout_tx null and shows its txid under Settlement", () => {
+  const direct = fromPayOrder(previewOrder);
+  assert.equal(direct.payout_tx, null);
+  assert.equal(direct.direct_kas_settlement_tx?.txid, VALID_KASPA_TXID);
+
+  const separate = "ef".repeat(32);
+  const onlySettlement = fromPayOrder({ ...previewOrder, kas_tx_id: null, settlement_tx_hash: separate });
+  assert.equal(onlySettlement.payout_tx, null);
+  const fallback = fromPayOrder({ ...previewOrder, settlement_tx_hash: null });
+  assert.equal(fallback.payout_tx, null);
+  const missingAsset = fromPayOrder({ ...previewOrder, settlement_asset: undefined });
+  assert.equal(missingAsset.payout_tx, null);
+
+  const cards = renderPreview([direct, onlySettlement, fallback]).map(settlementCard);
+  for (const card of cards) {
+    assert.match(card, />Settlement<\/h3>/);
+    assert.doesNotMatch(card, /Stablecoin payout transaction/);
+  }
+  assert.ok(cards[0].includes(VALID_KASPA_TXID));
+  assert.ok(cards[1].includes(separate));
+  assert.ok(cards[2].includes(VALID_KASPA_TXID));
+});
+
+test("stablecoin dashboard order keeps payout_tx and the stablecoin heading", () => {
+  const stable = fromPayOrder({
+    ...previewOrder,
+    reconciliation_status: "stablecoin_settled",
+    settlement_asset: "USDC",
+    settlement_chain: "base",
+    settlement_tx_hash: VALID_EVM_HASH,
+  });
+  assert.equal(stable.payout_tx?.asset, "USDC");
+  assert.equal(stable.payout_tx?.tx_hash, VALID_EVM_HASH);
+  assert.equal(stable.direct_kas_settlement_tx, null);
+  const [html] = renderPreview([stable]);
+  const card = settlementCard(html);
+  assert.match(card, />Stablecoin payout transaction<\/h3>/);
+  assert.ok(card.includes(VALID_EVM_HASH));
+});
+
+test("dashboard order preview uses the item or product name and falls back to Payment", async () => {
+  const names = (order) => fromPayOrder({ ...previewOrder, ...order }).line_items.map((item) => item.name);
+  assert.deepEqual(names({ item_name: "Demo coffee" }), ["Demo coffee"]);
+  assert.deepEqual(names({ item_name: " ", product_name: "Demo coffee" }), ["Demo coffee"]);
+  assert.deepEqual(names({ line_items: [{ name: "Demo coffee", quantity: 1, unit_usd: "4.50" }] }), ["Demo coffee"]);
+  assert.deepEqual(names({ line_items: [{ product_name: "Demo tea", quantity: 1, unit_usd: "4.50" }] }), ["Demo tea"]);
+  assert.deepEqual(
+    names({ line_items: [], itemized_receipt: { line_items: [{ name: "Demo coffee", quantity: 1, unit_usd: "4.50" }] } }),
+    ["Demo coffee"],
+  );
+  assert.deepEqual(names({}), ["Payment"]);
+  assert.deepEqual(names({ item_name: "", product_name: "  " }), ["Payment"]);
+  assert.deepEqual(names({ line_items: [{ name: "", quantity: 1, unit_usd: "4.50" }] }), ["Payment"]);
+  assert.equal(
+    fromPayOrder({ ...previewOrder, line_items: [{ name: "Demo coffee", quantity: 1, unit_usd: "4.50" }] }).line_items[0].total_usd,
+    "4.50",
+  );
+
+  // Payment link orders may only carry their product name on the public receipt.
+  let calls = 0;
+  const publicReceipt = (items) => async (url) => {
+    calls += 1;
+    assert.equal(url, "/api/pay/receipts/" + VALID_SESSION_ID);
+    return new Response(JSON.stringify({ session_id: VALID_SESSION_ID, line_items: items }), { status: 200 });
+  };
+  const enriched = await withPublicReceiptItemNames(previewOrder, publicReceipt([{ name: "Demo coffee" }]));
+  assert.equal(fromPayOrder(enriched).line_items[0].name, "Demo coffee");
+  const defaulted = await withPublicReceiptItemNames(previewOrder, publicReceipt([{ name: "KasGate Pay purchase" }]));
+  assert.equal(fromPayOrder(defaulted).line_items[0].name, "Payment");
+  const unavailable = await withPublicReceiptItemNames(previewOrder, async () => new Response("", { status: 404 }));
+  assert.equal(fromPayOrder(unavailable).line_items[0].name, "Payment");
+  await withPublicReceiptItemNames({ ...previewOrder, item_name: "Demo coffee" }, async () => {
+    throw new Error("should not fetch");
+  });
+  assert.equal(calls, 2);
+
+  const rendered = renderPreview([fromPayOrder(enriched), fromPayOrder(previewOrder)]);
+  assert.ok(rendered[0].includes("Demo coffee"));
+  assert.ok(rendered[1].includes(">Payment<"));
+});
+
+test("dashboard sales summary shows exactly eight KAS decimals", () => {
+  const totals = sumConfirmedPayOrders([
+    { session_id: "s1", reconciliation_status: "kas_confirmed", amount_usd: "1", net_settlement_kas: "100.00000001", net_settlement_sompi: "10000000001" },
+    { session_id: "s2", reconciliation_status: "reconciled", amount_usd: "1", net_settlement_kas: "0.00000002" },
+    { session_id: "s3", reconciliation_status: "pending", amount_usd: "1", net_settlement_kas: "50" },
+  ]);
+  assert.equal(totals.netSompi, "10000000003");
+  const summary = computeSalesSummary({
+    confirmedPayOrders: totals,
+    analytics: { total_calls: 1, merchant_sompi: "123456789", usd_value: "0" },
+  });
+  assert.equal(summary.totalKasFormatted, "101.23456792 KAS");
+  assert.equal(computeSalesSummary({}).totalKasFormatted, "0.00000000 KAS");
+  assert.equal(formatKasSummary(0.6), "0.60000000 KAS");
 });

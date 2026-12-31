@@ -2,7 +2,9 @@
  * Client-side tax / accounting export: RFC 4180 CSV (CRLF, quoted fields) with spreadsheet formula-injection
  * neutralisation, plus a JSON export of the same rows. Pure functions; the download itself is done by the caller.
  */
-import type { PayOrder } from "./pay-ops";
+import { USD_MICROS_PER_DOLLAR } from "./config";
+import { exactKasToSompi, parseSompi, plainExactKas } from "./exact-kas";
+import type { PayOrder, PayRefund } from "./pay-ops";
 import type { SettlementRead } from "./types";
 
 /** Leading characters a spreadsheet may treat as a formula or control sequence (OWASP CSV injection). */
@@ -162,6 +164,143 @@ export function payOrderExportRows(orders: readonly PayOrder[]): ExportRow[] {
     refunded_usd: str(o.refunded_usd),
     refunded_kas: str(o.refunded_kas),
   }));
+}
+
+/** Appended columns only: every original column keeps its position. */
+export const PAY_ORDER_REFUND_EXPORT_COLUMNS = [
+  ...PAY_ORDER_EXPORT_COLUMNS,
+  "row_type",
+  "refund_id",
+  "refund_txid",
+  "refund_kas",
+  "refund_date_utc",
+  "refund_asset",
+  "refund_asset_amount",
+] as const;
+
+/** Stablecoin refunds use the order's USD amount, one stablecoin unit per USD. */
+function stablecoinAmount(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const match = /^(\d+)(?:\.(\d*))?(?:[eE]([+-]?\d{1,3}))?$/.exec(value.trim());
+  if (!match) return null;
+  const fraction = match[2] ?? "";
+  const decimals = (USD_MICROS_PER_DOLLAR - 1n).toString().length;
+  const exponent = Number(match[3] ?? "0") - fraction.length + decimals;
+  let units = BigInt(match[1]! + fraction);
+  if (exponent >= 0) {
+    units *= 10n ** BigInt(exponent);
+  } else {
+    const divisor = 10n ** BigInt(-exponent);
+    if (units % divisor !== 0n) return null;
+    units /= divisor;
+  }
+  return (units / USD_MICROS_PER_DOLLAR).toString() + "." + (units % USD_MICROS_PER_DOLLAR).toString().padStart(decimals, "0");
+}
+
+function refundAssetAmount(refund: PayRefund, order: PayOrder, sompi: bigint): { asset: string; amount: string } {
+  const own = str(refund.asset)?.trim();
+  const asset = (own || str(order.settlement_asset) || "").split(":")[0]!.toUpperCase();
+  let amount: string | null = null;
+  if (asset === "KAS") amount = plainExactKas(sompi);
+  else if (asset === "USDC" || asset === "USDT") amount = stablecoinAmount(refund.refund_usd);
+  if (amount === null) throw new Error("A refund amount could not be read. Try exporting again.");
+  return { asset, amount };
+}
+
+/** Each order row followed by one row per completed refund. Pending refunds have not moved funds yet. */
+export function payOrderExportRowsWithRefunds(orders: readonly PayOrder[]): ExportRow[] {
+  const rows: ExportRow[] = [];
+  const orderRows = payOrderExportRows(orders);
+  orders.forEach((order, index) => {
+    rows.push({
+      ...orderRows[index]!,
+      row_type: "order",
+      refund_id: null,
+      refund_txid: null,
+      refund_kas: null,
+      refund_date_utc: null,
+      refund_asset: null,
+      refund_asset_amount: null,
+    });
+    for (const refund of Array.isArray(order.refunds) ? order.refunds : []) {
+      if (!refund || refund.status !== "completed") continue;
+      const sompi = parseSompi(refund.refund_sompi) ?? exactKasToSompi(str(refund.refund_kas));
+      if (sompi === null) throw new Error("A refund amount could not be read. Try exporting again.");
+      const row: ExportRow = {};
+      for (const column of PAY_ORDER_REFUND_EXPORT_COLUMNS) row[column] = null;
+      const date = str(refund.completed_at);
+      const refundedAsset = refundAssetAmount(refund, order, sompi);
+      rows.push({
+        ...row,
+        settled_at_utc: date,
+        created_at_utc: str(refund.created_at),
+        session_id: order.session_id,
+        order_id: str(order.order_id),
+        invoice_id: str(order.invoice_id),
+        kas_usd_rate: str(order.kas_usd_rate),
+        settlement_asset: str(refund.asset),
+        kas_tx_id: refund.asset === "KAS" ? str(refund.tx_hash) : null,
+        receipt_id: str(order.receipt_id),
+        row_type: "refund",
+        refund_id: str(refund.refund_id),
+        refund_txid: str(refund.tx_hash),
+        refund_kas: plainExactKas(sompi),
+        refund_date_utc: date,
+        refund_asset: refundedAsset.asset,
+        refund_asset_amount: refundedAsset.amount,
+      });
+    }
+  });
+  return rows;
+}
+
+function needsRefundDetails(order: PayOrder): boolean {
+  if (Array.isArray(order.refunds)) return false;
+  const count = parseSompi(order.refund_count);
+  if (count !== null && count > 0n) return true;
+  const refunded = parseSompi(order.refunded_sompi) ?? exactKasToSompi(str(order.refunded_kas));
+  return refunded !== null && refunded > 0n;
+}
+
+/** The order list omits individual refunds; load them from the existing JSON export only when needed. */
+export async function attachPayOrderRefunds(
+  orders: readonly PayOrder[],
+  range: { from: string; to: string },
+  fetchImpl: typeof fetch = fetch,
+): Promise<PayOrder[]> {
+  const missing = orders.filter(needsRefundDetails);
+  if (missing.length === 0) return [...orders];
+
+  async function load(url: string): Promise<unknown> {
+    const res = await fetchImpl(url, { credentials: "same-origin", cache: "no-store" });
+    if (!res.ok) throw new Error("Refunds could not be loaded (HTTP " + res.status + ").");
+    return res.json();
+  }
+
+  const found = new Map<string, PayRefund[]>();
+  const qs = new URLSearchParams({ format: "json", from: range.from, to: range.to });
+  const bulk = (await load("/api/pay/export?" + qs.toString())) as { orders?: PayOrder[] } | null;
+  for (const order of Array.isArray(bulk?.orders) ? bulk.orders : []) {
+    if (Array.isArray(order.refunds)) found.set(order.session_id, order.refunds);
+  }
+
+  const remaining = missing.filter((order) => !found.has(order.session_id));
+  for (let start = 0; start < remaining.length; start += 5) {
+    await Promise.all(
+      remaining.slice(start, start + 5).map(async (order) => {
+        const detail = (await load("/api/pay/orders/" + encodeURIComponent(order.session_id))) as PayOrder | null;
+        if (!detail || !Array.isArray(detail.refunds)) {
+          throw new Error("Refunds could not be loaded. Try exporting again.");
+        }
+        found.set(order.session_id, detail.refunds);
+      }),
+    );
+  }
+  return orders.map((order) =>
+    !Array.isArray(order.refunds) && found.has(order.session_id) && needsRefundDetails(order)
+      ? { ...order, refunds: found.get(order.session_id)! }
+      : order,
+  );
 }
 
 /** "kasgate-settlements-2026-12-17.csv" style file name (UTC date). */

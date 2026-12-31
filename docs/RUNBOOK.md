@@ -46,7 +46,8 @@ python3 -c "import secrets; print(secrets.token_urlsafe(24))"                   
 | --- | --- | --- |
 | `KASPA_NETWORK` | `kaspa:testnet-10` | `kaspa:testnet-10` or `kaspa:mainnet`. Also passed to the web build as `NEXT_PUBLIC_KASPA_NETWORK`. |
 | `KASPA_RPC_URL` | empty | Fixed wRPC Borsh URL, for example `ws://kaspad:17210`. **Empty or blank means the public Resolver. This is the current decision: public nodes for now.** Set it only when you run your own node ([section 8](#8-optional-own-node)). |
-| `KASPA_CONNECT_TIMEOUT_SECONDS` | `6` | Connect budget, split across 3 attempts. Each retry uses a fresh client. |
+| `KASPA_CONNECT_TIMEOUT_SECONDS` | `4` | Connect budget in seconds for each attempt on one node. Each retry uses a fresh client. |
+| `KASPA_CONNECT_OVERALL_TIMEOUT_SECONDS` | `15` | Cap in seconds on one whole connect round, including handshakes and disconnects. |
 | `KASGATE_TREASURY_ADDRESS` | placeholder | **Required.** Output 1 of every payment. Must start with `kaspatest:` on testnet-10 and `kaspa:` on mainnet, or the gateway refuses to start. Startup checks only the prefix, not the checksum: the `.env.example` placeholder passes startup but is not a real address, so every payment challenge then fails. Replace it with a real address and confirm with an unpaid `curl -i` (section 5.2). |
 | `MIN_OUTPUT_SOMPI` | `20000000` | KIP-9 storage-mass floor per output (0.2 KAS). It sets the flat fee and the minimum price (3 x floor = 0.6 KAS). Changing it changes the price floor shown in `/v1/directory`; leave it unless you know why. |
 | `ENCRYPTION_KEY` | empty | **Required.** Fernet key (44 characters) that encrypts merchants' upstream secret headers at rest. Back it up: without it stored upstream headers cannot be decrypted. |
@@ -205,7 +206,7 @@ The address starts with `kaspatest:q`. That `q` form is a **P2PK Schnorr** addre
 | Rule | Value |
 | --- | --- |
 | Minimum price per call | **0.6 KAS** (60,000,000 sompi) = 3 x `MIN_OUTPUT_SOMPI`. Lower prices are rejected when an endpoint is created. |
-| Platform fee | `max(ceil(price x 100 / 10,000), 0.2 KAS)` for standard endpoints: a **flat 0.2 KAS up to and including 20 KAS** (2,000,000,000 sompi), 1% rounded up above. The merchant receives the rest. Example: 0.6 KAS = 0.4 merchant + 0.2 fee; 20 KAS = 19.8 merchant + 0.2 fee. The legacy fee version 1 fallback on Testnet 10 and KasRelay endpoints use 1.5% instead, with the same 0.2 KAS minimum. |
+| Platform fee | `max(ceil(price x 100 / 10,000), 0.2 KAS)` for standard endpoints on both Testnet 10 and Mainnet: a **flat 0.2 KAS up to and including 20 KAS** (2,000,000,000 sompi), 1% rounded up to a whole sompi above. The merchant receives the rest. Example: 0.6 KAS = 0.4 merchant + 0.2 fee; 20 KAS = 19.8 merchant + 0.2 fee. KasRelay endpoints use 1.5% instead, with the same 0.2 KAS minimum. |
 | Output order | **Output 0 = merchant (exact merchant amount), output 1 = treasury (exact fee).** Anything after that may only be change. |
 | Network fee | Paid by the buyer on top of the price. A 0.6 KAS payment paid 253,400 sompi (about 0.0025 KAS) on testnet-10. Budget at least price + 0.01 KAS. |
 | Change | Must be **0 or at least 0.3 KAS** (30,000,000 sompi), because of the KIP-9 storage-mass limit (100,000 for standard transactions). The SDK adds another UTXO rather than emit small change and raises `DustChangeError` if it cannot. |

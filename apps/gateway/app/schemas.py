@@ -59,6 +59,11 @@ from app.models import (
     PriceCurrency,
     SettlementStatus,
 )
+from app.reputation import (
+    MIN_CALLS_FOR_DISTINCT_PAYER,
+    MIN_COUNTED_CALLS_FOR_SCORE,
+    MIN_DISTINCT_PAYERS_FOR_SCORE,
+)
 from app.x402_v2 import (
     EXACT_V2_MAX_ACCEPTS,
     ExactV2Requirements,
@@ -1135,6 +1140,7 @@ class X402ErrorBody(StrictModel):
         "invalid_payment_header",
         "payment_replayed",
         "payment_expired",
+        "fee_rate_mismatch",
         "payment_not_found",
         "underpaid",
         "invalid_fee_split",
@@ -1925,7 +1931,48 @@ class SellerInfo(StrictModel):
     reputation: Reputation
 
 
-class DirectoryEntry(BaseModel):
+class ReputationThresholds(StrictModel):
+    """Minimum counted paid activity in the 30-day reputation window before a listing is no longer new."""
+
+    min_paid_calls_30d: int = Field(default=MIN_COUNTED_CALLS_FOR_SCORE, ge=0)
+    min_distinct_payers_30d: int = Field(default=MIN_DISTINCT_PAYERS_FOR_SCORE, ge=0)
+    min_calls_per_distinct_payer: int = Field(default=MIN_CALLS_FOR_DISTINCT_PAYER, ge=0)
+
+
+class ListingReputationStats(BaseModel):
+    """Public listing stats copied from the endpoint's seller_reputation snapshot; no per-user data."""
+
+    reputation: Reputation
+    paid_calls_30d: int = Field(
+        default=0,
+        ge=0,
+        description="Counted real paid calls to this endpoint in the 30 days before the reputation snapshot.",
+    )
+    success_rate_30d: float | None = Field(
+        default=None,
+        ge=0,
+        le=1,
+        description="Share of paid_calls_30d with an upstream status below 500; null when there are no counted calls.",
+    )
+    is_new: bool = Field(
+        default=True,
+        description="True when paid_calls_30d or distinct_payers_30d is below reputation_thresholds.",
+    )
+    reputation_thresholds: ReputationThresholds = Field(default_factory=ReputationThresholds)
+
+    @model_validator(mode="after")
+    def _derive_listing_reputation_stats(self) -> Self:
+        rep = self.reputation
+        self.paid_calls_30d = rep.paid_calls_30d
+        self.success_rate_30d = None if rep.paid_calls_30d == 0 else rep.success_rate
+        self.is_new = (
+            rep.paid_calls_30d < MIN_COUNTED_CALLS_FOR_SCORE or rep.distinct_payers_30d < MIN_DISTINCT_PAYERS_FOR_SCORE
+        )
+        self.reputation_thresholds = ReputationThresholds()
+        return self
+
+
+class DirectoryEntry(ListingReputationStats):
     slug: str
     name: str
     description: str | None
@@ -1950,7 +1997,6 @@ class DirectoryEntry(BaseModel):
     0.6 KAS on-chain minimum and the 402 carries no kaspa-exact-v1 terms."""
     free_trial_calls: int = 0
     """CONTRACT v2.12: free trial calls per buyer key (kasgate-trial-v1); 0 = none."""
-    reputation: Reputation
     seller: SellerInfo
     channel_price_sompi: int | None = None
     """Effective channel increment when the endpoint is channel-eligible, otherwise null (KasRelay P3 c2)."""
@@ -2042,6 +2088,22 @@ class KasRelayManifest(BaseModel):
     nodes: list[KasRelayManifestNode]
 
 
+class RpcWorkerStatus(BaseModel):
+    """One gateway worker's Kaspa RPC state, as published for /healthz."""
+
+    worker_id: str
+    pid: int
+    rpc_active_url: str | None = None
+    """Role label of the pinned node in use: "primary" or "fallback1" to "fallback4" (null = public Resolver)."""
+    rpc_using_fallback: bool = False
+    rpc_failover_count: int = 0
+    rpc_last_failover_at: str | None = None
+    rpc_same_node_reconnect_count: int = 0
+    kaspa_rpc: bool = False
+    node_synced: bool | None = None
+    updated_at: str
+
+
 class HealthStatus(BaseModel):
     status: Literal["ok", "degraded"]
     network: KaspaNetwork
@@ -2069,12 +2131,22 @@ class HealthStatus(BaseModel):
     """ISO 8601 UTC time of the last failover (None = none since start)."""
     rpc_quorum_nodes: int = 1
     """Nodes that must agree before a Kaspa L1 payment is marked paid (1 = the active node alone)."""
+    rpc_workers: list[RpcWorkerStatus] = Field(default_factory=list)
+    """Kaspa RPC state of every live gateway worker (role labels only, never a URL)."""
+    rpc_workers_complete: bool = False
+    """False when the shared worker state could not be read; rpc_workers then lists only the answering worker."""
+    rpc_failover_count_total: int = 0
+    """Sum of rpc_failover_count over the reported workers."""
+    rpc_same_node_reconnect_count: int = 0
+    """Same node reconnects after a failed health poll in the answering worker."""
+    rpc_same_node_reconnect_count_total: int = 0
+    """Sum of same node reconnects over the reported workers."""
 
 
 # ---------------------------------------------------------------- public agent catalog (additive to /v1/directory)
 
 
-class CatalogEndpoint(StrictModel):
+class CatalogEndpoint(ListingReputationStats, StrictModel):
     """Public, machine-readable listing of one merchant-listed endpoint.
 
     `input_schema` is the JSON Schema of the listing's query parameters: the merchant supplied schema when one is
@@ -2110,7 +2182,6 @@ class CatalogEndpoint(StrictModel):
     example_url: str | None = None
     prepaid_only: bool = False
     free_trial_calls: int = 0
-    reputation: Reputation
     seller: SellerInfo
     channel_price_sompi: int | None = None
     """Effective channel increment when the endpoint is channel-eligible, otherwise null (KasRelay P3 c2)."""

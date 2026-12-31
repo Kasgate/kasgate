@@ -19,7 +19,10 @@ KaspaNetwork = Literal["kaspa:testnet-10", "kaspa:mainnet"]
 
 SOMPI_PER_KAS: int = 100_000_000
 PLATFORM_FEE_BPS: int = 150
-"""Legacy 402 v1 rate (fee version 1, testnet-10 only; see app.fees). KasGate Pay uses PAY_FEE_BPS_DEFAULT."""
+"""Compatibility default (1.5%) for the generic fee helper. HTTP 402 charges 1% with a 0.2 KAS minimum (app.fees).
+
+KasGate Pay uses PAY_FEE_BPS_DEFAULT.
+"""
 BPS_DENOMINATOR: int = 10_000
 X402_VERSION: int = 2
 X402_SCHEME: str = "kaspa-exact-v1"
@@ -27,7 +30,8 @@ X402_ASSET: str = "KAS"
 DEFAULT_MIN_OUTPUT_SOMPI: int = 20_000_000
 # KasGate Pay platform-fee defaults (PLATFORM_FEE_BPS / PLATFORM_FEE_MIN_SOMPI env): 75 bps (0.75 %) and 0.2 KAS.
 # PLATFORM_FEE_BPS=0 is the testnet-10 launch tier (zero fee, no fee output). They configure KasGate Pay ONLY: the 402
-# proxy rate is the fee version negotiated per request (app.fees: v2 100 bps, legacy v1 150 bps on testnet-10 only).
+# proxy rate on every network is 100 bps (1%, rounded up to a whole sompi), with a 0.2 KAS minimum (app.fees).
+# KasRelay endpoints keep 150 bps (1.5%), with the same minimum.
 PAY_FEE_BPS_DEFAULT: int = 75
 PLATFORM_FEE_MIN_SOMPI: int = 20_000_000
 PLATFORM_FEE_BPS_MAX: int = 1_000
@@ -105,7 +109,10 @@ class Settings(BaseSettings):
     kaspa_rpc_allow_single_node: bool = False
     # After a failover, the primary is re-probed at most this often; the gateway fails back only when it is healthy.
     kaspa_rpc_failback_seconds: float = Field(default=300.0, ge=5, le=86_400)
-    kaspa_connect_timeout_seconds: float = Field(default=6.0, gt=0, le=120)
+    # Per connect attempt budget for ONE node (no longer split across attempts).
+    kaspa_connect_timeout_seconds: float = Field(default=4.0, gt=0, le=120)
+    # Cap on one whole connect round over all pinned nodes.
+    kaspa_connect_overall_timeout_seconds: float = Field(default=15.0, gt=0, le=300)
     kaspa_rpc_timeout_seconds: float = Field(default=10.0, gt=0, le=120)
     kasgate_treasury_address: str
     min_output_sompi: int = Field(default=DEFAULT_MIN_OUTPUT_SOMPI, ge=1)
@@ -168,6 +175,14 @@ class Settings(BaseSettings):
     rl_auth_challenge_per_minute: int = Field(default=10, ge=1)
     rl_auth_verify_per_minute: int = Field(default=10, ge=1)
     rl_unpaid_proxy_per_minute: int = Field(default=300, ge=1)
+    rl_checkout_per_ip_per_minute: int = Field(default=300, ge=1)
+    rl_checkout_per_route_per_minute: int = Field(default=6_000, ge=1)
+    rl_proxy_per_ip_per_minute: int = Field(default=1_200, ge=1)
+    rl_proxy_per_route_per_minute: int = Field(default=20_000, ge=1)
+    load_shedding_enabled: bool = True
+    checkout_max_inflight: int = Field(default=100, ge=1)
+    proxy_max_inflight: int = Field(default=200, ge=1)
+    load_shedding_retry_after_seconds: int = Field(default=1, ge=1)
     rl_receipt_lookup_per_minute: int = Field(default=120, ge=1)
     # Public buyer tax receipts (GET /v1/pay/receipts/{session_id} and its CSV), per client IP.
     rl_buyer_tax_receipt_per_minute: int = Field(default=60, ge=1)
@@ -483,6 +498,12 @@ class Settings(BaseSettings):
             return None
         cleaned = v.strip()
         return cleaned if cleaned else None
+
+    # Signed server error alerts. Empty URL disables alerts. Testnet sends only when a URL is explicitly set.
+    kasgate_alert_webhook_url: str = Field(default="", repr=False)
+    kasgate_alert_webhook_secret: SecretStr | None = None
+    # Comma-separated merchant IDs excluded from error alerts, such as the internal demo store.
+    kasgate_alert_ignore_merchant_ids: str = ""
 
     # Shared secret for the internal paid-feed upstreams (GET /internal/feeds/*). KasGate injects it as the feed
     # endpoint's upstream header, so the feeds are reachable only through the paid proxy. Unset = feeds return 404.

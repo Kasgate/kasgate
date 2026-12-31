@@ -46,11 +46,10 @@ Split HTTP 402 payments settle directly on L1 from 0.6 KAS, using the minimum fe
 - Keep the 0.2 KAS minimum fee output and the 0.41 KAS minimum vault close.
 
 ### Milestone F2-2 — Backward-Compatible 402 Rate Change
-The 402 fee is checked by existing buyer SDKs against the current 1.5% split, so the change to 1.0% is rolled out with two supported rates:
-- **Upgraded clients** identify themselves with an explicit fee-version signal on each 402 request. The gateway then issues the 402 challenge at 1.0% and states the fee version and rate in the challenge, which upgraded SDKs validate.
-- **Older clients** that do not send the signal receive the existing 1.5% challenge unchanged, so they keep working.
+Every network charges the same HTTP 402 fee:
+- **All clients** receive a 402 challenge at 1.0%, rounded up to a whole sompi, with a 0.2 KAS minimum, whether or not they send a fee-version signal. The gateway states the fee version and rate in the challenge, which current SDKs validate.
+- KasRelay charges 1.5% with the same 0.2 KAS minimum. Channels already funded on the earlier 1.5% covenant still close at 1.5%.
 - Receipts issued at either rate verify with the receipt verifiers.
-- The legacy 1.5% fallback on testnet is retired after a short deprecation window following publication of the new SDK. On Mainnet, standard 402 endpoints use the 1.0% rate only.
 
 ### Milestone F2-3 — SDKs, MCP, Receipts, UI & Docs Together
 - Python buyer SDK, JavaScript client and `kasgate-mcp` updated to send the fee-version signal and validate the advertised rate (fail closed on unexpected rates).
@@ -85,7 +84,7 @@ The 402 fee is checked by existing buyer SDKs against the current 1.5% split, so
 
 - **Rate correctness:** fee amounts for Pay, 402 and vault closes match the approved rates and minimums to the sompi, including boundary values around 20 KAS, 26.67 KAS, the 0.2 KAS minimum fee output and the 0.41 KAS minimum vault close.
 - **Routing:** HTTP 402 offers direct L1 payment from 0.6 KAS. Mainnet pays on direct L1, apart from optional prepaid credit, and does not enable vaults. Pay orders below 26.67 KAS report an advisory vault route, and orders at or above it settle directly on L1.
-- **Compatibility:** older SDKs without the fee-version signal complete payments at 1.5% unchanged; upgraded SDKs pay at 1.0%; mixed traffic works.
+- **Compatibility:** with or without the fee-version signal, standard payments use 1.0%, rounded up to a whole sompi, with a 0.2 KAS minimum; KasRelay payments use 1.5% with the same minimum.
 - **Fail closed:** upgraded clients reject challenges advertising an unexpected or out-of-range rate.
 - **Receipts:** receipts at both rates verify in both SDKs.
 - **Transparency:** UI, dashboard and docs show the same rates, and the swap spread appears on its own line.

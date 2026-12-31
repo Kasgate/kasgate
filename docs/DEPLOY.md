@@ -129,7 +129,7 @@ curl -sS http://127.0.0.1:3000/api/health
 
 `/healthz` must report `network` as `kaspa:testnet-10`. Through the Tunnel:
 
-- `https://<domain>/` shows the **Testnet** banner and a link to `/beta`. Live today, the banner reads "Testnet beta" with the message that payments use free testnet KAS; "beta" will be removed from the banner when the web update ships.
+- `https://<domain>/` shows the Testnet banner and a link to `/beta`.
 - `https://<domain>/beta` is the getting-started guide (KasWare, official TN-10 faucet, register, SDK, bug reports).
 - `https://api.<domain>/healthz` is the gateway.
 - An unpaid `curl -i https://api.<domain>/p/<slug>` returns HTTP 402 (once you have created an endpoint).
@@ -173,7 +173,7 @@ Complete every item before inviting testers.
 
 - [ ] `deploy-stack.sh` completed and `docker compose … ps` shows postgres, redis, gateway, and web healthy.
 - [ ] `http://127.0.0.1:8000/healthz` and `http://127.0.0.1:3000/api/health` succeed on the VPS.
-- [ ] `https://<domain>/` shows the Testnet banner. Live today, the banner reads "Testnet beta" with the message that payments use free testnet KAS; "beta" will be removed from the banner when the web update ships.
+- [ ] `https://<domain>/` shows the Testnet banner.
 - [ ] `https://<domain>/beta` loads the getting-started page and the faucet link `https://faucet-tn10.kaspanet.io/` is correct.
 - [ ] `https://api.<domain>/healthz` reports `kaspa:testnet-10`.
 - [ ] You can register a merchant with KasWare on testnet-10, create an endpoint priced at 0.6 KAS, and complete one paid call. The explorer shows output 0 to the merchant and output 1 to the testnet treasury.
