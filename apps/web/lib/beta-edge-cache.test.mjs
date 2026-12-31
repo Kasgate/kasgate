@@ -246,3 +246,27 @@ test("final responses enforce private caching for sessions, router requests and 
     await new Promise((resolve) => server.close(resolve));
   }
 });
+
+for (const [network, isTestnet, vault] of [
+  ["Testnet 10", true, " · 0.41 KAS min vault close"],
+  ["Mainnet", false, ""],
+]) {
+  test(network + ": homepage fee details show the applicable settlement minimum and vault text", () => {
+    const home = src("app/page.tsx");
+    const start = home.indexOf('data-fee="gatekeeper"');
+    const end = home.indexOf('data-fee="kasrelay"', start);
+    assert.ok(start >= 0 && end > start);
+    assert.ok(home.slice(start, end).includes(">Direct L1 from the 0.6 KAS minimum</dd>"));
+    assert.doesNotMatch(home, /Direct L1 from 20 KAS/);
+
+    const footnoteStart = home.indexOf("data-fee-footnote");
+    const footnote = home.slice(footnoteStart, home.indexOf("</p>", footnoteStart));
+    assert.ok(footnoteStart >= 0);
+    const condition = footnote.match(/[{](IS_TESTNET \? .*?)[}]/);
+    assert.ok(condition, "vault closing minimum is conditional on the network");
+    const render = new Function("IS_TESTNET", "return (" + condition[1] + ");");
+    const rendered = footnote.replace(condition[0], render(isTestnet));
+    assert.ok(rendered.includes("0.2 KAS min fee output" + vault + " · L1 network fees at cost"));
+    assert.equal((rendered.match(/vault/gi) ?? []).length, isTestnet ? 1 : 0);
+  });
+}

@@ -237,7 +237,7 @@ test("homepage and nav use the approved layout copy", () => {
   assert.ok(home.includes("min-h-[44px] w-full") && home.includes("sm:w-auto"));
   for (const s of ["GateKeeper / 402", "LIVE", "Explore GateKeeper →", "Explore KasGate Pay →", "View specs →", "data-fee-kasrelay"]) assert.ok(home.includes(s), s);
   assert.ok(!/coming soon/i.test(home), "homepage has no stale coming soon copy");
-  assert.ok(home.includes("0.2 KAS min fee output · 0.41 KAS min vault close · L1 network fees at cost · Stablecoin swap spreads itemized separately."));
+  assert.ok(home.includes('0.2 KAS min fee output{IS_TESTNET ? " · 0.41 KAS min vault close" : ""} · L1 network fees at cost · Stablecoin swap spreads itemized separately.'));
   assert.ok(home.includes("Non-Custodial Payments &amp; Pay-Per-Call APIs for Kaspa") && home.includes("Non Custodial Payments &amp; Pay Per Call APIs for Kaspa"));
   assert.ok(!home.includes("1:1 stablecoin settlement on Kaspa L1"), "Pay card must not claim L1 stablecoin settlement");
   const payCard = home.slice(home.indexOf('id: "kasgate-pay"'), home.indexOf('id: "kasrelay"'));
