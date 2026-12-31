@@ -2,6 +2,7 @@
  * Client-side tax / accounting export: RFC 4180 CSV (CRLF, quoted fields) with spreadsheet formula-injection
  * neutralisation, plus a JSON export of the same rows. Pure functions; the download itself is done by the caller.
  */
+import { USD_MICROS_PER_DOLLAR } from "./config";
 import { exactKasToSompi, parseSompi, plainExactKas } from "./exact-kas";
 import type { PayOrder, PayRefund } from "./pay-ops";
 import type { SettlementRead } from "./types";
@@ -173,7 +174,38 @@ export const PAY_ORDER_REFUND_EXPORT_COLUMNS = [
   "refund_txid",
   "refund_kas",
   "refund_date_utc",
+  "refund_asset",
+  "refund_asset_amount",
 ] as const;
+
+/** Stablecoin refunds use the order's USD amount, one stablecoin unit per USD. */
+function stablecoinAmount(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const match = /^(\d+)(?:\.(\d*))?(?:[eE]([+-]?\d{1,3}))?$/.exec(value.trim());
+  if (!match) return null;
+  const fraction = match[2] ?? "";
+  const decimals = (USD_MICROS_PER_DOLLAR - 1n).toString().length;
+  const exponent = Number(match[3] ?? "0") - fraction.length + decimals;
+  let units = BigInt(match[1]! + fraction);
+  if (exponent >= 0) {
+    units *= 10n ** BigInt(exponent);
+  } else {
+    const divisor = 10n ** BigInt(-exponent);
+    if (units % divisor !== 0n) return null;
+    units /= divisor;
+  }
+  return (units / USD_MICROS_PER_DOLLAR).toString() + "." + (units % USD_MICROS_PER_DOLLAR).toString().padStart(decimals, "0");
+}
+
+function refundAssetAmount(refund: PayRefund, order: PayOrder, sompi: bigint): { asset: string; amount: string } {
+  const own = str(refund.asset)?.trim();
+  const asset = (own || str(order.settlement_asset) || "").split(":")[0]!.toUpperCase();
+  let amount: string | null = null;
+  if (asset === "KAS") amount = plainExactKas(sompi);
+  else if (asset === "USDC" || asset === "USDT") amount = stablecoinAmount(refund.refund_usd);
+  if (amount === null) throw new Error("A refund amount could not be read. Try exporting again.");
+  return { asset, amount };
+}
 
 /** Each order row followed by one row per completed refund. Pending refunds have not moved funds yet. */
 export function payOrderExportRowsWithRefunds(orders: readonly PayOrder[]): ExportRow[] {
@@ -187,6 +219,8 @@ export function payOrderExportRowsWithRefunds(orders: readonly PayOrder[]): Expo
       refund_txid: null,
       refund_kas: null,
       refund_date_utc: null,
+      refund_asset: null,
+      refund_asset_amount: null,
     });
     for (const refund of Array.isArray(order.refunds) ? order.refunds : []) {
       if (!refund || refund.status !== "completed") continue;
@@ -195,6 +229,7 @@ export function payOrderExportRowsWithRefunds(orders: readonly PayOrder[]): Expo
       const row: ExportRow = {};
       for (const column of PAY_ORDER_REFUND_EXPORT_COLUMNS) row[column] = null;
       const date = str(refund.completed_at);
+      const refundedAsset = refundAssetAmount(refund, order, sompi);
       rows.push({
         ...row,
         settled_at_utc: date,
@@ -211,6 +246,8 @@ export function payOrderExportRowsWithRefunds(orders: readonly PayOrder[]): Expo
         refund_txid: str(refund.tx_hash),
         refund_kas: plainExactKas(sompi),
         refund_date_utc: date,
+        refund_asset: refundedAsset.asset,
+        refund_asset_amount: refundedAsset.amount,
       });
     }
   });

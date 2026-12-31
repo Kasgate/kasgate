@@ -738,7 +738,7 @@ test("dashboard refund CSV orders completed refunds after their own orders with 
   const [headers, ...body] = csv;
   assert.deepEqual(headers, [
     ...PAY_ORDER_EXPORT_COLUMNS,
-    "row_type", "refund_id", "refund_txid", "refund_kas", "refund_date_utc",
+    "row_type", "refund_id", "refund_txid", "refund_kas", "refund_date_utc", "refund_asset", "refund_asset_amount",
   ]);
   const records = body.map((cells) => Object.fromEntries(headers.map((h, i) => [h, cells[i]])));
   assert.deepEqual(
@@ -802,4 +802,57 @@ test("dashboard refund CSV neutralizes formulas and quotes special characters", 
     if (special) assert.ok(text.includes('"a,b""c\nd"'));
     if (value.startsWith("\r")) assert.ok(text.includes("\"'\rcmd\""));
   }
+});
+
+test("dashboard refund CSV appends exact asset amounts for KAS, USDC and USDT", () => {
+  const cases = [
+    ["KAS", 1, "0.01", "0.00000001"],
+    ["KAS", 150000000, "0.15", "1.50000000"],
+    ["USDC", 100000000, "1.10", "1.100000"],
+    ["USDC", 100000000, "0.000001", "0.000001"],
+    ["USDT", 100000000, "2.05", "2.050000"],
+    ["USDT", 100000000, "9007199254740993.123456", "9007199254740993.123456"],
+    ["USDT", 100000000, "1E+2", "100.000000"],
+  ];
+  const order = {
+    session_id: VALID_SESSION_ID,
+    order_id: "=1+1",
+    reconciliation_status: "reconciled",
+    settlement_asset: "KAS",
+    refunds: cases.map(([asset, sompi, usd], i) => ({
+      refund_id: "rfd_" + i,
+      status: "completed",
+      asset,
+      refund_sompi: sompi,
+      refund_usd: usd,
+      tx_hash: "=bad",
+      completed_at: "2026-12-30T09:05:00Z",
+    })),
+  };
+  const [headers, orderRow, ...refundRows] = parseCsv(
+    toCsv(PAY_ORDER_REFUND_EXPORT_COLUMNS, payOrderExportRowsWithRefunds([order])),
+  );
+  assert.deepEqual(headers.slice(0, PAY_ORDER_EXPORT_COLUMNS.length), [...PAY_ORDER_EXPORT_COLUMNS]);
+  assert.deepEqual(headers.slice(-7), [
+    "row_type", "refund_id", "refund_txid", "refund_kas", "refund_date_utc", "refund_asset", "refund_asset_amount",
+  ]);
+  assert.deepEqual(orderRow.slice(-7), ["order", "", "", "", "", "", ""]);
+  assert.deepEqual(
+    refundRows.map((r) => r.slice(-2)),
+    cases.map(([asset, , , expected]) => [asset, expected]),
+  );
+  for (const r of refundRows) assert.equal(r[headers.indexOf("order_id")], "'=1+1");
+
+  const fallback = (settlement_asset) => payOrderExportRowsWithRefunds([{
+    ...order,
+    settlement_asset,
+    refunds: [{ ...order.refunds[2], asset: null }],
+  }])[1];
+  assert.equal(fallback("USDC").refund_asset, "USDC");
+  assert.equal(fallback("usdt:solana").refund_asset_amount, "1.100000");
+
+  assert.throws(() => payOrderExportRowsWithRefunds([{
+    ...order,
+    refunds: [{ ...order.refunds[2], refund_usd: "0.0000001" }],
+  }]), /A refund amount could not be read/);
 });

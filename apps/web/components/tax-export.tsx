@@ -155,7 +155,7 @@ export function TaxExport({ range, onRangeChange, endpoints = [] }: { range: Dat
         </div>
         <div className="min-w-0">
           <p className="text-sm text-zinc-200">KasGate Pay orders & receipts</p>
-          <p className="mb-2 text-xs text-zinc-500">Checkouts in the period with fees, net settlement, txids and receipt ids.</p>
+          <p className="mb-2 text-xs text-zinc-500">Checkouts in the period with fees, net settlement, txids and receipt ids, followed by each completed refund and its amount in the refunded asset.</p>
           <ExportButtons kind="pay-orders" columns={PAY_ORDER_REFUND_EXPORT_COLUMNS} load={() => loadPayOrders(range)} disabled={!valid} />
           <div className="mt-3 flex flex-wrap items-end gap-2" data-testid="tax-pay-export">
             <div>
