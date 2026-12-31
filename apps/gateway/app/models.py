@@ -174,6 +174,8 @@ class Endpoint(TimestampMixin, Base):
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     category: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    listing_type: Mapped[str] = mapped_column(String(10), nullable=False, default="api", server_default="api")
+    agent_details: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
     # CONTRACT v2.14: capability tags from AGENT_ROLES that tell AI agent buyers what the endpoint is for.
     agent_roles: Mapped[list[str]] = mapped_column(ARRAY(String(20)), nullable=False, default=list, server_default="{}")
     # CONTRACT v2.15: metered endpoints bill actual usage from the prepaid balance. `price_sompi` is then the
@@ -232,6 +234,18 @@ class Endpoint(TimestampMixin, Base):
     merchant: Mapped[Merchant] = relationship(back_populates="endpoints")
     settlements: Mapped[list["Settlement"]] = relationship(back_populates="endpoint")
 
+    @property
+    def agent(self) -> dict[str, Any] | None:
+        from app.agent_listings import agent_data
+
+        return agent_data(self)
+
+    @property
+    def visibility(self) -> str | None:
+        from app.agent_listings import visibility_data
+
+        return visibility_data(self)
+
     __table_args__ = (
         Index("ix_endpoints_slug", "slug", unique=True),
         Index("ix_endpoints_merchant_id", "merchant_id"),
@@ -259,6 +273,11 @@ class Endpoint(TimestampMixin, Base):
             name="price_matches_currency",
         ),
         CheckConstraint("cardinality(allowed_methods) > 0", name="methods_not_empty"),
+        CheckConstraint(
+            "(listing_type = 'api' AND agent_details IS NULL) OR "
+            "(listing_type = 'agent' AND agent_details IS NOT NULL)",
+            name="listing_type_consistent",
+        ),
         CheckConstraint(f"free_trial_calls BETWEEN 0 AND {TRIAL_MAX_CALLS}", name="free_trial_calls_range"),
         CheckConstraint(f"trial_daily_cap BETWEEN 1 AND {TRIAL_DAILY_CAP_MAX}", name="trial_daily_cap_range"),
         CheckConstraint(

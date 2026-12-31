@@ -24,6 +24,7 @@ from sqlalchemy import desc, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.agent_listings import buyer_visible_listing
 from app.bip340 import tagged_hash, verify_schnorr
 from app.channels import (
     ChainLookup,
@@ -334,7 +335,12 @@ async def _listed_endpoint(session: AsyncSession, slug: str) -> tuple[Endpoint, 
         await session.execute(
             select(Endpoint, Merchant.kaspa_address)
             .join(Merchant, Merchant.id == Endpoint.merchant_id)
-            .where(Endpoint.slug == slug, Endpoint.is_active.is_(True), Merchant.is_active.is_(True))
+            .where(
+                Endpoint.slug == slug,
+                Endpoint.is_active.is_(True),
+                Merchant.is_active.is_(True),
+                buyer_visible_listing(),
+            )
         )
     ).one_or_none()
     return None if row is None or row[1] is None else (row[0], row[1])

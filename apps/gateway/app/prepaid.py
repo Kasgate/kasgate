@@ -43,6 +43,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agent_listings import buyer_visible_listing
 from app.config import get_settings
 from app.deps import PaymentVerifier, RateProvider, get_db_session, get_engine, get_http_client, get_oracle, get_redis
 from app.fees import KASRELAY_FEE_BPS, X402_FEE_BPS_V2, endpoint_x402_fee_bps
@@ -150,7 +151,12 @@ async def _active_endpoint(session: AsyncSession, slug: str) -> tuple[Endpoint, 
         await session.execute(
             select(Endpoint, Merchant.kaspa_address)
             .join(Merchant, Merchant.id == Endpoint.merchant_id)
-            .where(Endpoint.slug == slug, Endpoint.is_active.is_(True), Merchant.is_active.is_(True))
+            .where(
+                Endpoint.slug == slug,
+                Endpoint.is_active.is_(True),
+                Merchant.is_active.is_(True),
+                buyer_visible_listing(),
+            )
         )
     ).one_or_none()
     return None if row is None or row[1] is None else (row[0], row[1])

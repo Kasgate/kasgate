@@ -29,6 +29,13 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.agent_listings import (
+    apply_agent_update,
+    buyer_visible_listing,
+    hidden_agent_slugs,
+    public_agent_fields,
+    stored_agent,
+)
 from app.catalog_schemas import listing_example_url, listing_input_schema
 from app.channel_gateway import listing_channel_price_sompi
 from app.config import SOMPI_PER_KAS, X402_SCHEME, Settings, get_settings
@@ -584,10 +591,13 @@ async def create_endpoint(
     if payload.private_hd_xpub is not None:
         await _check_hd_xpub_unused(session, payload.private_hd_xpub)
     _listing_allowed_or_403(payload.is_public_listed)
-    _upstream_target_or_422(str(payload.upstream_url), merchant)
+    profile_only = payload.listing_type == "agent" and payload.upstream_url is None
+    if not profile_only:
+        _upstream_target_or_422(str(payload.upstream_url), merchant)
     if payload.is_public_listed:
         await check_listing_eligibility(session, merchant.id, new_listings=1)
-        await check_public_listing_upstream(http_client, str(payload.upstream_url), merchant.id)
+        if not profile_only:
+            await check_public_listing_upstream(http_client, str(payload.upstream_url), merchant.id)
     encrypted = _headers_or_422(payload.upstream_headers)
     explicit_slug = payload.slug
     for _ in range(1 if explicit_slug else MAX_SLUG_ATTEMPTS):
@@ -597,6 +607,8 @@ async def create_endpoint(
             name=payload.name,
             description=payload.description,
             category=payload.category,
+            listing_type=payload.listing_type,
+            agent_details=stored_agent(payload.agent) if payload.agent is not None else None,
             agent_roles=list(payload.agent_roles),
             pricing_mode=payload.pricing_mode,
             unit=payload.unit,
@@ -604,7 +616,7 @@ async def create_endpoint(
                 None if payload.price_per_unit_kas is None else kas_to_sompi_exact(payload.price_per_unit_kas)
             ),
             max_units_per_call=payload.max_units_per_call,
-            upstream_url=str(payload.upstream_url),
+            upstream_url="" if profile_only else str(payload.upstream_url),
             upstream_headers_encrypted=encrypted,
             price_currency=payload.price_currency,
             price_sompi=payload.price_sompi if payload.price_currency is PriceCurrency.KAS else None,
@@ -682,6 +694,9 @@ async def read_endpoint(
 _NON_NULLABLE_UPDATE_FIELDS = frozenset(
     {
         "name",
+        "listing_type",
+        "agent",
+        "visibility",
         "upstream_url",
         "upstream_headers",
         "allowed_methods",
@@ -763,6 +778,8 @@ async def update_endpoint(
     nulled = sorted(name for name in _NON_NULLABLE_UPDATE_FIELDS if name in changes and changes[name] is None)
     if nulled:
         raise HTTPException(status_code=422, detail=f"fields cannot be null: {', '.join(nulled)}")
+    if endpoint.listing_type == "agent" or changes.keys() & {"listing_type", "agent", "visibility"}:
+        apply_agent_update(endpoint, changes)
     if endpoint.pricing_mode == "metered" and (
         changes.keys() & _PRICE_UPDATE_FIELDS or changes.get("prepaid_only", True) is False
     ):
@@ -789,7 +806,8 @@ async def update_endpoint(
     will_public = endpoint.is_public_listed and endpoint.is_active
     if will_public and not was_public:
         await check_listing_eligibility(session, merchant.id, new_listings=1, exclude_endpoint_id=endpoint.id)
-    if will_public and (not was_public or endpoint.upstream_url != previous_upstream_url):
+    profile_only = endpoint.listing_type == "agent" and not endpoint.upstream_url
+    if will_public and not profile_only and (not was_public or endpoint.upstream_url != previous_upstream_url):
         await check_public_listing_upstream(http_client, endpoint.upstream_url, merchant.id)
     try:
         check_private_config(
@@ -906,7 +924,9 @@ async def update_endpoint(
     )
     await session.commit()
     await session.refresh(endpoint)
-    if price_history_entry is not None:
+    if endpoint.listing_type == "agent":
+        await _invalidate_agent_listings(redis)
+    elif price_history_entry is not None:
         try:
             await redis.delete(DIRECTORY_CACHE_KEY)
         except RedisError:
@@ -915,7 +935,12 @@ async def update_endpoint(
 
 
 @router.delete("/endpoints/{endpoint_id}", status_code=status.HTTP_204_NO_CONTENT, tags=["endpoints"])
-async def delete_endpoint(endpoint_id: uuid.UUID, merchant: CurrentMerchant, session: DbSession) -> Response:
+async def delete_endpoint(
+    endpoint_id: uuid.UUID,
+    merchant: CurrentMerchant,
+    session: DbSession,
+    redis: Annotated[Redis, Depends(get_redis)],
+) -> Response:
     endpoint = await _owned_endpoint(session, merchant, endpoint_id)
     endpoint.is_active = False
     await session.flush()
@@ -927,6 +952,8 @@ async def delete_endpoint(endpoint_id: uuid.UUID, merchant: CurrentMerchant, ses
         source_id=None,
     )
     await session.commit()
+    if endpoint.listing_type == "agent":
+        await _invalidate_agent_listings(redis)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -1485,6 +1512,7 @@ async def _build_directory(session: AsyncSession, redis: Redis) -> DirectoryMani
         cb_active = is_endpoint_circuit_broken(endpoint, now=moment)
         entries.append(
             DirectoryEntry(
+                **public_agent_fields(endpoint),
                 slug=endpoint.slug,
                 name=endpoint.name,
                 description=endpoint.description,
@@ -1529,6 +1557,25 @@ async def _build_directory(session: AsyncSession, redis: Redis) -> DirectoryMani
     )
 
 
+async def _invalidate_agent_listings(redis: Redis) -> None:
+    from app.openapi_discovery import clear_discovery_cache
+
+    clear_discovery_cache()
+    try:
+        await redis.delete(DIRECTORY_CACHE_KEY, CATALOG_CACHE_KEY)
+    except RedisError:
+        logger.warning("listing cache invalidation failed after agent update", exc_info=True)
+
+
+async def _cache_hides_agents(session: AsyncSession, items: list[Any]) -> bool:
+    slugs = {
+        str(item["slug"])
+        for item in items
+        if isinstance(item, dict) and item.get("listing_type") == "agent" and "slug" in item
+    }
+    return bool(await hidden_agent_slugs(session, slugs))
+
+
 async def _directory_body(session: AsyncSession, redis: Redis) -> str | bytes:
     try:
         cached = await redis.get(DIRECTORY_CACHE_KEY)
@@ -1536,7 +1583,12 @@ async def _directory_body(session: AsyncSession, redis: Redis) -> str | bytes:
         logger.warning("directory cache read failed", exc_info=True)
         cached = None
     if isinstance(cached, str | bytes) and cached:
-        return cached
+        raw = cached.decode("utf-8", errors="ignore") if isinstance(cached, bytes) else cached
+        if '"listing_type":"agent"' not in raw:
+            return cached
+        parsed = json.loads(cached)
+        if not await _cache_hides_agents(session, list(parsed.get("endpoints", []))):
+            return cached
     body = (await _build_directory(session, redis)).model_dump_json()
     try:
         await redis.set(DIRECTORY_CACHE_KEY, body, ex=DIRECTORY_CACHE_TTL_SECONDS)
@@ -1616,6 +1668,8 @@ async def directory(
 ) -> Response:
     headers = {"Cache-Control": f"public, max-age={DIRECTORY_CACHE_TTL_SECONDS}"}
     body = await _directory_body(session, redis)
+    if '"listing_type":"agent"' in (body.decode("utf-8", errors="ignore") if isinstance(body, bytes) else body):
+        headers["Cache-Control"] = "no-store"
     if role is None and max_kas is None:
         return Response(content=body, media_type="application/json", headers=headers)
     manifest = DirectoryManifest.model_validate_json(body)
@@ -1647,7 +1701,12 @@ async def quote(
         await session.execute(
             select(Endpoint, Merchant.kaspa_address)
             .join(Merchant, Merchant.id == Endpoint.merchant_id)
-            .where(Endpoint.slug == slug, Endpoint.is_active.is_(True), Merchant.is_active.is_(True))
+            .where(
+                Endpoint.slug == slug,
+                Endpoint.is_active.is_(True),
+                Merchant.is_active.is_(True),
+                buyer_visible_listing(),
+            )
         )
     ).one_or_none()
     if row is None or row[1] is None:
@@ -1785,6 +1844,7 @@ def _catalog_item(
     health: dict[str, NodeHealth],
 ) -> CatalogEndpoint:
     return CatalogEndpoint(
+        **public_agent_fields(endpoint),
         slug=endpoint.slug,
         name=endpoint.name,
         description=endpoint.description,
@@ -1855,7 +1915,12 @@ async def _catalog_snapshot(session: AsyncSession, redis: Redis) -> dict[str, An
         try:
             payload = json.loads(cached)
             if isinstance(payload, dict) and "etag" in payload and "entries" in payload:
-                return payload
+                raw = cached.decode("utf-8", errors="ignore") if isinstance(cached, bytes) else str(cached)
+                if '"listing_type": "agent"' not in raw and '"listing_type":"agent"' not in raw:
+                    return payload
+                items = [entry.get("item") for entry in payload["entries"]]
+                if not await _cache_hides_agents(session, items):
+                    return payload
         except ValueError:
             logger.warning("catalog cache contained invalid JSON", exc_info=True)
     settings = get_settings()
@@ -1998,6 +2063,8 @@ async def build_catalog_response(
     body = page.model_dump_json()
     etag = f'"{hashlib.sha256(body.encode()).hexdigest()}"'
     headers = _catalog_headers(etag)
+    if '"listing_type":"agent"' in body:
+        headers["Cache-Control"] = "no-store"
     if catalog_if_none_match_hits(request.headers.get("if-none-match"), etag):
         return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers=headers)
     return Response(content=body, media_type="application/json", headers=headers)
@@ -2171,6 +2238,8 @@ async def catalog_item(
     item_digest = hashlib.sha256(json.dumps(match, separators=(",", ":"), sort_keys=True).encode()).hexdigest()
     item_etag = f'"{item_digest}"'
     item_headers = _catalog_headers(item_etag)
+    if match.get("listing_type") == "agent":
+        item_headers["Cache-Control"] = "no-store"
     if catalog_if_none_match_hits(request.headers.get("if-none-match"), item_etag):
         return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers=item_headers)
     return Response(
@@ -2394,10 +2463,30 @@ async def _llms_live_listings(session: AsyncSession) -> list[tuple[str, str]] | 
 
 @well_known_router.get("/llms.txt")
 async def llms_txt(session: DbSession) -> PlainTextResponse:
+    listings = await _llms_live_listings(session)
+    cache_control = f"public, max-age={CATALOG_CACHE_TTL_SECONDS}"
+    has_agents = False
+    if listings:
+        try:
+            has_agents = (
+                await session.scalar(
+                    select(Endpoint.id)
+                    .where(
+                        Endpoint.slug.in_([slug for slug, _ in listings]),
+                        Endpoint.listing_type == "agent",
+                    )
+                    .limit(1)
+                )
+            ) is not None
+        except SQLAlchemyError:
+            await session.rollback()
+            has_agents = True
+        if has_agents:
+            cache_control = "no-store"
     return PlainTextResponse(
-        render_llms_txt(await _llms_live_listings(session)),
+        render_llms_txt(listings),
         media_type="text/plain; charset=utf-8",
-        headers={"Cache-Control": f"public, max-age={CATALOG_CACHE_TTL_SECONDS}"},
+        headers={"Cache-Control": cache_control},
     )
 
 

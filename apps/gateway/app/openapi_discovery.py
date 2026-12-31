@@ -29,6 +29,7 @@ from fastapi.responses import JSONResponse, Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.agent_listings import hidden_agent_slugs
 from app.catalog_schemas import listing_example_url, listing_input_schema, openapi_query_parameters
 from app.config import Settings, get_settings
 from app.deps import get_sessionmaker
@@ -136,6 +137,8 @@ class ListedEndpoint:
     price_sompi: int | None
     prepaid_only: bool
     pricing_mode: str
+    listing_type: str = "api"
+    agent: dict[str, Any] | None = None
 
 
 @dataclass
@@ -182,6 +185,9 @@ async def load_listed_endpoints(maker: async_sessionmaker[AsyncSession]) -> list
                     Endpoint.prepaid_only,
                     Endpoint.pricing_mode,
                     Merchant.kaspa_address,
+                    Endpoint.listing_type,
+                    Endpoint.category,
+                    Endpoint.agent_details,
                 )
                 .join(Merchant, Merchant.id == Endpoint.merchant_id)
                 .where(
@@ -195,7 +201,20 @@ async def load_listed_endpoints(maker: async_sessionmaker[AsyncSession]) -> list
             )
         ).all()
     listed: list[ListedEndpoint] = []
-    for slug, name, description, methods, currency, price_sompi, prepaid_only, pricing_mode, pay_to in rows:
+    for (
+        slug,
+        name,
+        description,
+        methods,
+        currency,
+        price_sompi,
+        prepaid_only,
+        pricing_mode,
+        pay_to,
+        listing_type,
+        category,
+        details,
+    ) in rows:
         if pay_to is None:
             continue
         listed.append(
@@ -208,6 +227,19 @@ async def load_listed_endpoints(maker: async_sessionmaker[AsyncSession]) -> list
                 price_sompi=price_sompi,
                 prepaid_only=bool(prepaid_only),
                 pricing_mode=pricing_mode,
+                listing_type=str(listing_type or "api"),
+                agent=(
+                    {
+                        "name": name,
+                        "framework": (details or {}).get("framework"),
+                        "category": category,
+                        "connection_type": (details or {}).get("connection_type"),
+                        "logo_url": (details or {}).get("logo_url"),
+                        "description": description,
+                    }
+                    if listing_type == "agent"
+                    else None
+                ),
             )
         )
     return listed
@@ -325,6 +357,9 @@ def paid_operation(
         operation["parameters"] = [*params, *query]
     operation["x-kasgate-input-schema"] = listing_input_schema(endpoint.slug)
     operation["x-kasgate-example-url"] = listing_example_url(endpoint.slug, get_settings())
+    if endpoint.listing_type == "agent":
+        operation["x-kasgate-listing-type"] = "agent"
+        operation["x-kasgate-agent"] = endpoint.agent
     if method in METHODS_WITH_BODY:
         operation["requestBody"] = {
             "required": False,
@@ -424,7 +459,27 @@ async def discovery_document(app: FastAPI) -> dict[str, Any]:
     key = (settings.kaspa_network, settings.public_base_url)
     now = time.monotonic()
     if _cache is not None and _cache.key == key and _cache.expires_at > now:
-        return _cache.document
+        agent_slugs: set[str] = set()
+        for path, item in _cache.document.get("paths", {}).items():
+            if isinstance(item, dict):
+                for operation in item.values():
+                    if isinstance(operation, dict) and operation.get("x-kasgate-listing-type") == "agent":
+                        parts = path.split("/")
+                        if len(parts) > 2 and parts[1] == "p":
+                            agent_slugs.add(parts[2])
+        if not agent_slugs:
+            return _cache.document
+        try:
+            cached_maker: async_sessionmaker[AsyncSession] = app.dependency_overrides.get(
+                get_sessionmaker, get_sessionmaker
+            )()
+            async with cached_maker() as session:
+                hidden = await hidden_agent_slugs(session, agent_slugs)
+        except Exception:
+            logger.warning("openapi discovery: database unavailable, serving static document", exc_info=True)
+            return enrich_document(app.openapi(), settings, None)
+        if not hidden:
+            return _cache.document
     base = app.openapi()
     listed: list[ListedEndpoint] | None
     try:
@@ -445,7 +500,10 @@ def install_discovery_routes(app: FastAPI) -> None:
     @app.get("/openapi.json", include_in_schema=False)
     async def openapi_discovery(request: Request) -> Response:
         document = await discovery_document(request.app)
-        return JSONResponse(content=document, headers={"Cache-Control": DISCOVERY_CACHE_CONTROL})
+        response = JSONResponse(content=document, headers={"Cache-Control": DISCOVERY_CACHE_CONTROL})
+        if b'"x-kasgate-listing-type":"agent"' in response.body:
+            response.headers["Cache-Control"] = "no-store"
+        return response
 
     @app.get("/.well-known/402index-verify.txt", include_in_schema=False)
     async def index402_verify() -> Response:
