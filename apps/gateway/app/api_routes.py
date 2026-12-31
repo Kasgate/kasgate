@@ -365,7 +365,15 @@ async def create_merchant(
     )
 
 
-@router.get("/merchants/me", response_model=MerchantRead, tags=["merchants"])
+@router.get(
+    "/merchants/me",
+    response_model=MerchantRead,
+    tags=["merchants"],
+    description=(
+        "The authenticated merchant and its settings. refund_basis_default is usd_value or kas_amount; "
+        "the default is kas_amount."
+    ),
+)
 async def read_current_merchant(merchant: CurrentMerchant, session: DbSession) -> MerchantRead:
     return await build_merchant_read(session, merchant)
 
@@ -377,6 +385,8 @@ async def update_current_merchant(
     """CONTRACT v2.13: change the display name and/or the default prepaid credit expiry (null = never expires).
 
     A new expiry policy is never applied retroactively: it is set on a buyer's balance by their next deposit.
+
+    refund_basis_default accepts usd_value or kas_amount; the default is kas_amount. Any other value returns 422.
     """
     changes = payload.model_dump(exclude_unset=True)
     for field, value in changes.items():

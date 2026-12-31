@@ -231,8 +231,23 @@ class RefundCreateRequest(BaseModel):
 class RefundConfirmRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
 
-    tx_hash: str | None = Field(default=None, min_length=1, max_length=128)
-    sandbox_simulate: bool = False
+    tx_hash: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=128,
+        description=(
+            "Payout transaction hash. KAS: 64 hexadecimal characters. Mainnet USDC and USDT: 0x followed by "
+            "64 hexadecimal characters, checked with read only requests. Send tx_hash or sandbox_simulate, "
+            "not both."
+        ),
+    )
+    sandbox_simulate: bool = Field(
+        default=False,
+        description=(
+            "Simulate the payout on TN10 only. Allowed for demo orders and TN10 stablecoin refunds; the "
+            "recorded settlement_mode is tn10_sandbox. Refused on Mainnet."
+        ),
+    )
 
 
 # ---------------------------------------------------------------- serialization
@@ -707,7 +722,20 @@ async def list_orders(
     )
 
 
-@router.get("/orders/{session_id}", summary="One KasGate Pay order with its refunds and itemized receipt")
+_MERCHANT_REFUND_OPENAPI_DESCRIPTION = (
+    "Each refund in refunds includes refund_kas_usd_rate (decimal string, USD per KAS with 8 decimals) "
+    "and refund_usd_value (decimal string, USD with 2 decimals). KAS refunds are valued at the completion"
+    " rate; USDC and USDT refunds use the refunded asset amount at one USD per token. Both are null while"
+    " the refund is awaiting payout, when no rate was available at completion, and for earlier refunds "
+    "without a stored completion rate."
+)
+
+
+@router.get(
+    "/orders/{session_id}",
+    summary="One KasGate Pay order with its refunds and itemized receipt",
+    description=_MERCHANT_REFUND_OPENAPI_DESCRIPTION,
+)
 async def get_order(
     session_id: str,
     merchant: Annotated[Merchant, Depends(get_current_merchant)],
@@ -902,7 +930,11 @@ async def create_refund(
     return _json(payload, 201)
 
 
-@router.get("/orders/{session_id}/refunds", summary="List the refunds of one KasGate Pay order")
+@router.get(
+    "/orders/{session_id}/refunds",
+    summary="List the refunds of one KasGate Pay order",
+    description=_MERCHANT_REFUND_OPENAPI_DESCRIPTION,
+)
 async def list_refunds(
     session_id: str,
     merchant: Annotated[Merchant, Depends(get_current_merchant)],
@@ -1155,7 +1187,21 @@ def _already_completed() -> PayApiError:
 
 @router.post(
     "/orders/{session_id}/refunds/{refund_id}/confirm",
-    summary="Record the merchant's refund payout (KAS verified on L1, or a TN10 sandbox simulation)",
+    summary="Record the merchant's refund payout",
+    description=(
+        "The merchant pays every refund from their own wallet. The gateway only records and "
+        "verifies the payout; it never holds or moves funds. KAS: tx_hash must be an accepted "
+        "transaction paying the recipient at least refund_sompi, accepted after the refund was "
+        "created. On Mainnet, USDC and USDT refunds are confirmed by read only checks of tx_hash "
+        "(0x followed by 64 hexadecimal characters): a confirmed transfer of the refund token to "
+        "the refund recipient for at least the refund amount. Supported rails are USDC on Base, "
+        "USDT on Base and USDT on BNB. On TN10, stablecoin refunds remain sandbox only and use "
+        "sandbox_simulate=true. sandbox_simulate is only for demo orders and TN10 stablecoin "
+        "refunds (settlement_mode tn10_sandbox), and simulated refunds are refused on Mainnet. The "
+        "tx_hash is unique across refunds, cannot be an order payment or ledger txid, and is locked"
+        " in Redis before it is verified. Mints a signed refund_receipt and emits "
+        "pay.refund_completed."
+    ),
 )
 async def confirm_refund(
     session_id: str,

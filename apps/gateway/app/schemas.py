@@ -1274,8 +1274,15 @@ class MerchantRead(ReadModel):
     created_at: datetime
     prepaid_expiry_days: int | None = None
     """CONTRACT v2.13: default prepaid credit expiry in days after the latest deposit (None = never expires)."""
-    refund_basis_default: Literal["usd_value", "kas_amount"] = "kas_amount"
-    """Default basis of a refund created without an amount: "usd_value" or "kas_amount"."""
+    refund_basis_default: Literal["usd_value", "kas_amount"] = Field(
+        default="kas_amount",
+        description=(
+            "Default basis of a refund created without amount_kas or amount_usd. usd_value "
+            "refunds the remaining original USD value, converted to KAS at the order's locked "
+            "rate. kas_amount refunds the remaining original KAS amount, valued in USD at the "
+            "order's locked rate. Default: kas_amount."
+        ),
+    )
     has_passkey: bool = False
     payout_configured: bool = False
     payout_profile: PayoutProfileRead | None = None
@@ -1286,7 +1293,16 @@ class MerchantUpdate(StrictModel):
 
     display_name: str | None = Field(default=None, min_length=1, max_length=120)
     prepaid_expiry_days: PrepaidExpiryDays | None = None
-    refund_basis_default: Literal["usd_value", "kas_amount"] | None = None
+    refund_basis_default: Literal["usd_value", "kas_amount"] | None = Field(
+        default=None,
+        description=(
+            "Default basis of a refund created without amount_kas or amount_usd. usd_value "
+            "refunds the remaining original USD value, converted to KAS at the order's locked "
+            "rate. kas_amount refunds the remaining original KAS amount, valued in USD at the "
+            "order's locked rate. Default: kas_amount. Omit this field to keep the current "
+            "setting. Any value other than usd_value or kas_amount, including null, returns 422."
+        ),
+    )
 
     @model_validator(mode="after")
     def _not_empty(self) -> Self:
