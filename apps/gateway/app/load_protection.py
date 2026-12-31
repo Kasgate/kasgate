@@ -114,6 +114,12 @@ def _valid_x402(value: str, *, verify_schema: bool) -> bool:
 
 
 def has_invalid_payment_header(scope: Scope) -> bool:
+    # X-PAYMENT is an alias for PAYMENT-SIGNATURE on proxy routes only.
+    proxy_alias = request_path(scope).startswith("/p/") and len(request_path(scope)) > 3
+    if proxy_alias:
+        names = {name.lower() for name, _ in scope.get("headers", [])}
+        if b"payment-signature" in names and b"x-payment" in names:
+            return True
     for raw_name, raw_value in scope.get("headers", []):
         name = raw_name.lower()
         if name not in (b"payment-signature", b"x-payment", b"authorization"):
@@ -133,7 +139,8 @@ def has_invalid_payment_header(scope: Scope) -> bool:
                     continue
                 if len(raw_value) > MAX_X402_HEADER_BYTES:
                     return True
-                if not _valid_x402(value, verify_schema=name == b"payment-signature"):
+                verify_schema = name == b"payment-signature" or (proxy_alias and name == b"x-payment")
+                if not _valid_x402(value, verify_schema=verify_schema):
                     return True
         except (ValueError, TypeError, RecursionError, MppParseError):
             return True

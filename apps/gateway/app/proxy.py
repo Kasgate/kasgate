@@ -211,6 +211,7 @@ from app.schemas import (
     HEADER_TRIAL_OFFER,
     HEADER_TRIAL_RECEIPT,
     HEADER_TRIAL_REMAINING,
+    HEADER_X_PAYMENT,
     K402_VERSION,
     MAX_HEADER_BYTES,
     NONCE_RE,
@@ -2407,6 +2408,15 @@ async def _paywalled_proxy(
     path: str = "",
 ) -> Response:
     signature_header = request.headers.get(HEADER_PAYMENT_SIGNATURE)
+    x_payment_header = request.headers.get(HEADER_X_PAYMENT)
+    if signature_header is not None and x_payment_header is not None:
+        return _error(
+            400,
+            "invalid_payment_header",
+            f"send either {HEADER_PAYMENT_SIGNATURE} or {HEADER_X_PAYMENT}, not both",
+        )
+    if not signature_header and x_payment_header is not None:
+        signature_header = x_payment_header
     k402_header = request.headers.get(HEADER_K402_PAYMENT)
     prepaid_header = request.headers.get(HEADER_PREPAID_DEBIT)
     agent_key_header = request.headers.get(HEADER_AGENT_BUDGET_KEY)
