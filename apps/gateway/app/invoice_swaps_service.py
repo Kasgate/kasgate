@@ -66,8 +66,8 @@ from app.swap.router import spread_bps
 from app.swap.runtime import primary_live_swap_credentials
 from app.swap.types import (
     ACTIVE_RAILS,
-    OracleQuote,
     SOMPI_PER_KAS,
+    OracleQuote,
     StablecoinRail,
     SwapCapExceededError,
     SwapError,
@@ -172,7 +172,7 @@ def _sha256_hex(value: str) -> str:
 
 
 def _keyed_fingerprint(settings: Settings, *parts: str) -> str:
-    key = settings.encryption_key.get_secret_value().encode("utf-8")
+    key = settings.encryption_key.encode("utf-8")
     payload = "|".join(parts).encode("utf-8")
     return hmac.new(key, payload, hashlib.sha256).hexdigest()
 
@@ -580,7 +580,9 @@ class StrictInvoicePartnerClient:
                 else Decimal("1000000000")
             )
         except SwapError:
-            raise InvoiceSwapError("payment_unavailable", "Swap partner returned incomplete quote terms.", 502) from None
+            raise InvoiceSwapError(
+                "payment_unavailable", "Swap partner returned incomplete quote terms.", 502
+            ) from None
         if quoted_to != output_amount:
             raise InvoiceSwapError("payment_unavailable", "Swap partner could not guarantee the exact amount.", 502)
         valid_until = _parse_strict_time(estimate.get("validUntil"))
@@ -625,7 +627,9 @@ class StrictInvoicePartnerClient:
             returned_to = positive_decimal(data.get("toAmount"), "toAmount")
             returned_from = positive_decimal(data.get("fromAmount"), "fromAmount")
         except SwapError:
-            raise InvoiceSwapError("payment_unavailable", "Swap partner returned incomplete order terms.", 502) from None
+            raise InvoiceSwapError(
+                "payment_unavailable", "Swap partner returned incomplete order terms.", 502
+            ) from None
         valid_until = _parse_strict_time(data.get("validUntil"))
         return PartnerOrderResult(
             provider="live",
@@ -692,7 +696,7 @@ def _payment_to_response(payment: ExternalInvoicePayment, *, now: datetime) -> I
         payment_id=payment.id,
         quote_id=payment.quote_id,
         network=payment.network,
-        source=payment.source,  # type: ignore[arg-type]
+        source=payment.source,
         rail=payment.rail,
         chain=chain,
         asset=asset,
@@ -710,7 +714,7 @@ def _payment_to_response(payment: ExternalInvoicePayment, *, now: datetime) -> I
         total_buyer_kas=_format_kas(payment.total_buyer_sompi),
         oracle_kas_usd=format(payment.oracle_kas_usd.normalize(), "f"),
         spread_bps=payment.spread_bps,
-        status=payment.status,  # type: ignore[arg-type]
+        status=payment.status,
         late_delivery=payment.late_delivery,
         excess_payout=payment.excess_payout,
         delayed=delayed,
@@ -772,7 +776,9 @@ async def _record_outreach_lead_if_eligible(
     domain = payment.store_domain.strip().lower()
     domain_hash = _sha256_hex(domain)
     suppressed = (
-        await db.execute(select(OutreachSuppression.domain_sha256).where(OutreachSuppression.domain_sha256 == domain_hash))
+        await db.execute(
+            select(OutreachSuppression.domain_sha256).where(OutreachSuppression.domain_sha256 == domain_hash)
+        )
     ).scalar_one_or_none()
     if suppressed is not None:
         payment.outreach_recorded = True
@@ -921,7 +927,9 @@ async def create_quote(
             )
         ).scalar_one_or_none()
         if existing_active is not None:
-            raise InvoiceSwapError("duplicate_invoice", "An active or completed payment already exists for this invoice.", 409)
+            raise InvoiceSwapError(
+                "duplicate_invoice", "An active or completed payment already exists for this invoice.", 409
+            )
 
     # Warn if the same recipient + amount was recently paid without an invoice reference.
     duplicate_warning = False
@@ -1017,7 +1025,7 @@ async def create_quote(
     return InvoiceSwapQuoteResponse(
         quote_id=row.id,
         network=row.network,
-        source=row.source,  # type: ignore[arg-type]
+        source=row.source,
         rail=row.rail,
         chain=chain,
         asset=asset,
@@ -1165,7 +1173,9 @@ async def create_payment(
             )
         ).scalar_one_or_none()
         if dup is not None:
-            raise InvoiceSwapError("duplicate_invoice", "An active or completed payment already exists for this invoice.", 409)
+            raise InvoiceSwapError(
+                "duplicate_invoice", "An active or completed payment already exists for this invoice.", 409
+            )
 
     # Enforce shared $250 / $2,500 / $10,000 caps under the shared SWAP_CAP_LOCK_KEY.
     try:
@@ -1273,7 +1283,9 @@ async def create_payment(
         await db.flush()
     except IntegrityError:
         await db.rollback()
-        raise InvoiceSwapError("duplicate_invoice", "An active or completed payment already exists for this invoice.", 409) from None
+        raise InvoiceSwapError(
+            "duplicate_invoice", "An active or completed payment already exists for this invoice.", 409
+        ) from None
     await _record_event(db, payment.id, "creating", "awaiting_payment", reason="order_created")
     await db.commit()
     await db.refresh(payment)
@@ -1352,6 +1364,8 @@ async def submit_payment_tx(
                 swap_input_sompi=payment.deposit_amount_sompi,
                 treasury_address=settings.kasgate_treasury_address,
                 protocol_fee_sompi=0,
+                deposit_confirmed_by_provider=False,
+                provider_payin_txid=None,
             )
         except Exception as exc:
             raise InvoiceSwapError("invalid_request", f"Kaspa deposit could not be verified: {exc}", 422) from None

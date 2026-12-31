@@ -69,7 +69,7 @@ async def _oracle_snapshot(
         except SwapError as exc:
             raise InvoiceSwapError("price_guard", "Live exchange pricing is temporarily unavailable.", 503) from exc
     if settings.swap_provider_mode == "mock":
-        feed = GatewayRateOracleFeed(oracle.get_kas_usd_rate)
+        feed = GatewayRateOracleFeed(oracle.get_rate)
         try:
             return await feed.snapshot()
         except Exception as exc:
@@ -201,7 +201,11 @@ async def invoice_swap_get_payment(
 @router.post(
     "/payments/{payment_id}/payment",
     response_model=InvoiceSwapPaymentResponse,
-    responses={404: {"model": InvoiceSwapErrorBody}, 409: {"model": InvoiceSwapErrorBody}, 422: {"model": InvoiceSwapErrorBody}},
+    responses={
+        404: {"model": InvoiceSwapErrorBody},
+        409: {"model": InvoiceSwapErrorBody},
+        422: {"model": InvoiceSwapErrorBody},
+    },
 )
 async def invoice_swap_submit_tx(
     payment_id: UUID,

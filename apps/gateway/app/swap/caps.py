@@ -63,9 +63,7 @@ def invoice_counted_clause(now: datetime) -> ColumnElement[bool]:
     )
 
 
-async def invoice_daily_volume(
-    db: AsyncSession, now: datetime, recipient_address: str | None = None
-) -> Decimal:
+async def invoice_daily_volume(db: AsyncSession, now: datetime, recipient_address: str | None = None) -> Decimal:
     query = select(func.coalesce(func.sum(ExternalInvoicePayment.amount_usd), 0)).where(invoice_counted_clause(now))
     if recipient_address is not None:
         query = query.where(func.lower(ExternalInvoicePayment.recipient_address) == recipient_address.lower())
@@ -98,8 +96,7 @@ async def enforce_beta_caps(
     merchant_total = await daily_volume(db, now, merchant_id)
     if merchant_total + amount_usd > settings.swap_beta_daily_merchant_cap_usd:
         raise SwapCapExceededError(
-            "the merchant's daily stablecoin cap of "
-            f"${settings.swap_beta_daily_merchant_cap_usd} would be exceeded"
+            f"the merchant's daily stablecoin cap of ${settings.swap_beta_daily_merchant_cap_usd} would be exceeded"
         )
     global_total = await daily_volume(db, now)
     if global_total + amount_usd > settings.swap_beta_daily_global_cap_usd:
