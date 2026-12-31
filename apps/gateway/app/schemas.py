@@ -2033,6 +2033,8 @@ class DirectoryEntry(ListingReputationStats):
     listing_type: ListingType = "api"
     agent: AgentRead | None = Field(default=None, exclude_if=lambda value: value is None)
     visibility: Visibility | None = Field(default=None, exclude_if=lambda value: value is None)
+    chargeable: bool | None = Field(default=None, exclude_if=lambda value: value is None)
+    """For agent listings: whether the agent has an upstream and accepts paid calls."""
     slug: str
     name: str
     description: str | None
@@ -2072,6 +2074,20 @@ class DirectoryEntry(ListingReputationStats):
     circuit_broken_until: str | None = None
     reputation_score: int = Field(default=100, ge=0, le=100)
     dispute_count_30d: int = Field(default=0, ge=0)
+
+    @model_validator(mode="after")
+    def _hide_profile_agent_payment_details(self) -> Self:
+        if self.listing_type == "agent" and self.chargeable is False:
+            self.price_sompi = None
+            self.price_kas = None
+            self.price_usd_micros = None
+            self.price_usd = None
+            self.channel_price_sompi = None
+            self.example_url = None
+            self.previous_price_sompi = None
+            self.free_trial_calls = 0
+            self.price_spike_warning = False
+        return self
 
 
 class DirectoryManifest(BaseModel):
@@ -2222,6 +2238,8 @@ class CatalogEndpoint(ListingReputationStats, StrictModel):
     listing_type: ListingType = "api"
     agent: AgentRead | None = Field(default=None, exclude_if=lambda value: value is None)
     visibility: Visibility | None = Field(default=None, exclude_if=lambda value: value is None)
+    chargeable: bool | None = Field(default=None, exclude_if=lambda value: value is None)
+    """For agent listings: whether the agent has an upstream and accepts paid calls."""
     slug: str
     name: str
     description: str | None
@@ -2253,6 +2271,20 @@ class CatalogEndpoint(ListingReputationStats, StrictModel):
     pay_to_mode: Literal["static", "per_request_402"] = "static"
     """'per_request_402' when Private 402 is enabled (always pay the payTo of the live 402 challenge), otherwise
     'static' (pay_to / the merchant address published by the listing)."""
+
+    @model_validator(mode="after")
+    def _hide_profile_agent_payment_details(self) -> Self:
+        if self.listing_type == "agent" and self.chargeable is False:
+            self.price_sompi = None
+            self.price_kas = None
+            self.price_usd_micros = None
+            self.price_usd = None
+            self.channel_price_sompi = None
+            self.example_url = None
+            self.price_per_unit_kas = None
+            self.free_trial_calls = 0
+            self.schemes = []
+        return self
 
 
 class ReceiptPubkey(StrictModel):

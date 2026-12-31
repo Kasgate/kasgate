@@ -139,6 +139,7 @@ class ListedEndpoint:
     pricing_mode: str
     listing_type: str = "api"
     agent: dict[str, Any] | None = None
+    chargeable: bool = True
 
 
 @dataclass
@@ -188,6 +189,7 @@ async def load_listed_endpoints(maker: async_sessionmaker[AsyncSession]) -> list
                     Endpoint.listing_type,
                     Endpoint.category,
                     Endpoint.agent_details,
+                    (Endpoint.upstream_url != "").label("has_upstream"),
                 )
                 .join(Merchant, Merchant.id == Endpoint.merchant_id)
                 .where(
@@ -214,6 +216,7 @@ async def load_listed_endpoints(maker: async_sessionmaker[AsyncSession]) -> list
         listing_type,
         category,
         details,
+        has_upstream,
     ) in rows:
         if pay_to is None:
             continue
@@ -240,6 +243,7 @@ async def load_listed_endpoints(maker: async_sessionmaker[AsyncSession]) -> list
                     if listing_type == "agent"
                     else None
                 ),
+                chargeable=listing_type != "agent" or bool(has_upstream),
             )
         )
     return listed
@@ -362,6 +366,7 @@ def paid_operation(
     if endpoint.listing_type == "agent":
         operation["x-kasgate-listing-type"] = "agent"
         operation["x-kasgate-agent"] = endpoint.agent
+        operation["x-kasgate-chargeable"] = endpoint.chargeable
     if method in METHODS_WITH_BODY:
         operation["requestBody"] = {
             "required": False,
@@ -375,6 +380,8 @@ def build_paid_paths(listed: list[ListedEndpoint], demo_tx_id: str | None = None
     paths: dict[str, dict[str, Any]] = {}
     gatekeeper: ListedEndpoint | None = None
     for endpoint in listed:
+        if endpoint.listing_type == "agent" and not endpoint.chargeable:
+            continue
         path = f"/p/{endpoint.slug}"
         methods = [m.lower() for m in endpoint.allowed_methods if m.lower() in OPENAPI_METHODS]
         if not methods:
@@ -458,6 +465,20 @@ def enrich_document(
         paths = document.setdefault("paths", {})
         for path, item in build_paid_paths(listed, demo_tx_id).items():
             paths.setdefault(path, item)
+        profiles = [
+            {
+                "slug": endpoint.slug,
+                "name": endpoint.name,
+                "description": endpoint.description,
+                "listing_type": "agent",
+                "agent": endpoint.agent,
+                "chargeable": False,
+            }
+            for endpoint in listed
+            if endpoint.listing_type == "agent" and not endpoint.chargeable
+        ]
+        if profiles:
+            document["x-kasgate-agent-profiles"] = profiles
     return document
 
 
@@ -475,6 +496,8 @@ async def discovery_document(app: FastAPI) -> dict[str, Any]:
                         parts = path.split("/")
                         if len(parts) > 2 and parts[1] == "p":
                             agent_slugs.add(parts[2])
+        for profile in _cache.document.get("x-kasgate-agent-profiles", []):
+            agent_slugs.add(str(profile["slug"]))
         if not agent_slugs:
             return _cache.document
         try:
@@ -519,7 +542,7 @@ def install_discovery_routes(app: FastAPI) -> None:
     async def openapi_discovery(request: Request) -> Response:
         document = await discovery_document(request.app)
         response = JSONResponse(content=document, headers={"Cache-Control": DISCOVERY_CACHE_CONTROL})
-        if b'"x-kasgate-listing-type":"agent"' in response.body:
+        if b'"x-kasgate-listing-type":"agent"' in response.body or document.get("x-kasgate-agent-profiles"):
             response.headers["Cache-Control"] = "no-store"
         return response
 

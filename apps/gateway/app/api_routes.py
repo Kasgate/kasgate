@@ -2187,7 +2187,7 @@ async def well_known_kasrelay(
     directory = await _build_directory(session, redis)
     nodes: list[KasRelayManifestNode] = []
     for entry in directory.endpoints:
-        if not is_kasrelay_endpoint(entry.agent_roles):
+        if not is_kasrelay_endpoint(entry.agent_roles) or entry.chargeable is False:
             continue
         effective_sompi = entry.price_sompi or 0
         route = kasrelay_settlement_route(effective_sompi, prepaid_only=entry.prepaid_only)
