@@ -1,0 +1,275 @@
+{
+  "identifier": "kasgate-mcp-server",
+  "name": "KasGate MCP Server",
+  "version": "0.1.5",
+  "description": "MCP server and Kaspa agent wallet for KasGate HTTP 402 and MPP endpoints.",
+  "author": "KasGate",
+  "authorUrl": "https://github.com/Kasgate",
+  "category": "developer",
+  "homepage": "https://github.com/Kasgate/kasgate/tree/main/packages/mcp-server-node",
+  "tags": [
+    "kaspa",
+    "kasgate",
+    "payments",
+    "x402",
+    "mcp"
+  ],
+  "artifacts": {
+    "npm": {
+      "packageName": "@kasgate/mcp-server",
+      "version": "0.1.5"
+    }
+  },
+  "deploymentOptions": [
+    {
+      "installationMethod": "npm",
+      "isRecommended": true,
+      "description": "Run the KasGate MCP server from npm over stdio.",
+      "installationDetails": {
+        "packageName": "@kasgate/mcp-server",
+        "runCommandExample": "npx -y @kasgate/mcp-server"
+      },
+      "connection": {
+        "type": "stdio",
+        "command": "npx",
+        "args": [
+          "-y",
+          "@kasgate/mcp-server"
+        ]
+      }
+    }
+  ],
+  "tools": [
+    {
+      "name": "list_directory",
+      "description": "List public paid endpoints from the KasGate directory with pricing in KAS and sompi, optionally filtered by search and category.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "search": {
+            "type": "string",
+            "description": "Optional case-insensitive keyword filter across slug, title, and description."
+          },
+          "category": {
+            "type": "string",
+            "description": "Optional category filter."
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "quote_endpoint",
+      "description": "Get an endpoint's current price, supported payment methods, and whether it passes local wallet spend policy, without paying.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "slug": {
+            "type": "string",
+            "description": "Endpoint slug (lowercase alphanumeric and hyphens, e.g. 'kas-price')."
+          },
+          "subpath": {
+            "type": "string",
+            "description": "Optional safe subpath under /p/<slug>/ (no traversal or query strings)."
+          },
+          "method": {
+            "type": "string",
+            "enum": [
+              "GET",
+              "POST",
+              "PUT",
+              "DELETE"
+            ],
+            "description": "HTTP method to probe (default GET)."
+          }
+        },
+        "required": [
+          "slug"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "call_paid_endpoint",
+      "description": "Pay for and call a KasGate paid endpoint after checking the seller allowlist and local spend caps.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "slug": {
+            "type": "string",
+            "description": "Endpoint slug (lowercase alphanumeric and hyphens)."
+          },
+          "subpath": {
+            "type": "string",
+            "description": "Optional safe subpath under /p/<slug>/."
+          },
+          "method": {
+            "type": "string",
+            "enum": [
+              "GET",
+              "POST",
+              "PUT",
+              "DELETE"
+            ],
+            "description": "HTTP method (default GET)."
+          },
+          "body": {
+            "description": "Optional JSON object or string request body for POST/PUT/DELETE."
+          },
+          "headers": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Optional extra request headers (auth and payment headers cannot be overridden)."
+          },
+          "query": {
+            "type": "object",
+            "additionalProperties": {
+              "type": [
+                "string",
+                "number",
+                "boolean"
+              ]
+            },
+            "description": "Optional query parameters appended to /p/<slug> before quoting or paying. Values must be strings, finite numbers, or booleans."
+          }
+        },
+        "required": [
+          "slug"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "wallet_status",
+      "description": "Show the Agent Wallet public Kaspa address, network, balance, spend caps, spending, and seller allowlist.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "agent_ledger_summary",
+      "description": "Show a read only summary of verified receipts, spending, net KAS balance, and the active agent key scope.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "agentKeyId": {
+            "type": "string",
+            "description": "Optional agent key ID to filter earn and spend totals."
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "vault_open",
+      "description": "Register a funded covenant vault on Testnet 10 under the Agent Wallet spending rules, with a minimum capacity of 0.41 KAS.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "vaultId": {
+            "type": "string",
+            "description": "Unique vault identifier (1..128 alphanumeric/._-)."
+          },
+          "covenantId": {
+            "type": "string",
+            "description": "64-hex non-zero L1 covenant ID."
+          },
+          "utxoTxid": {
+            "type": "string",
+            "description": "64-hex funding UTXO transaction ID."
+          },
+          "utxoVout": {
+            "type": "integer",
+            "description": "Funding UTXO output index (>= 0)."
+          },
+          "sellerPubkey": {
+            "type": "string",
+            "description": "64-hex BIP-340 x-only seller public key."
+          },
+          "capacitySompi": {
+            "type": "string",
+            "description": "Funded vault capacity in sompi (>= 41000000)."
+          },
+          "expiryDaa": {
+            "type": "string",
+            "description": "Vault timeout expiry DAA score."
+          },
+          "closeBufferDaa": {
+            "type": "string",
+            "description": "Optional close cut-off buffer in DAA (default 36000)."
+          },
+          "sessionCapSompi": {
+            "type": "string",
+            "description": "Optional session spend cap in sompi."
+          }
+        },
+        "required": [
+          "vaultId",
+          "covenantId",
+          "utxoTxid",
+          "utxoVout",
+          "sellerPubkey",
+          "capacitySompi",
+          "expiryDaa"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "vault_check",
+      "description": "Show the public status, settled amount, and remaining allowance of a registered covenant vault on Testnet 10.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "vaultId": {
+            "type": "string",
+            "description": "Vault identifier to inspect."
+          }
+        },
+        "required": [
+          "vaultId"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "vault_close",
+      "description": "Sign and close a registered covenant vault on Testnet 10, or request a timeout refund after expiry.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "vaultId": {
+            "type": "string",
+            "description": "Vault identifier to close."
+          },
+          "closePath": {
+            "type": "string",
+            "enum": [
+              "coop_close",
+              "batch_close",
+              "refund"
+            ],
+            "description": "Close path: coop_close, batch_close, or refund."
+          },
+          "settledSompi": {
+            "type": "string",
+            "description": "Optional final settled sompi for coop_close or batch_close (>= 41000000)."
+          },
+          "currentDaa": {
+            "type": "string",
+            "description": "Current network DAA score (required for batch_close and refund)."
+          }
+        },
+        "required": [
+          "vaultId",
+          "closePath"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ]
+}

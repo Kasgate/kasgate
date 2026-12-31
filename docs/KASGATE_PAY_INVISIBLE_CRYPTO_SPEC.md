@@ -1,6 +1,6 @@
 # KasGate Pay — "Invisible Crypto" Retail Upgrade (Post-Mainnet Roadmap)
 
-- **Status:** Post-Mainnet Roadmap Specification *(Mainnet Beta cutover remains separate and unblocked; only the unified wallet adapter + clean fiat display are prioritized for Mainnet Beta launch)*
+- **Status:** Post-Mainnet Roadmap Specification *(Mainnet cutover remains separate and unblocked; only the unified wallet adapter + clean fiat display are prioritized for Mainnet launch)*
 - **Base Commit:** `4da94d3` (`main`)
 - **Author:** KasGate Engineering
 - **Scope:** Consumer-grade, fiat-first retail & point-of-sale checkout powered by instant, non-custodial Kaspa L1 settlement
@@ -9,9 +9,9 @@
 
 ## 1. Overview & Launch Guardrails
 
-KasGate Pay brings instant Kaspa L1 settlement to everyday commerce without forcing shoppers or store staff to learn blockchain mechanics. While **Mainnet Beta** stays lean and unblocked — shipping with the unified wallet adapter and clean fiat-first price display — this specification outlines the **Post-Mainnet "Invisible Crypto" Retail Upgrade** for both buyers and merchants.
+KasGate Pay brings instant Kaspa L1 settlement to everyday commerce without forcing shoppers or store staff to learn blockchain mechanics. While **Mainnet** stays lean and unblocked, shipping with the unified wallet adapter and clean fiat-first price display, this specification outlines the **Post-Mainnet "Invisible Crypto" Retail Upgrade** for both buyers and merchants.
 
-> **Status Notice:** This specification covers **Post-Mainnet Roadmap** enhancements. Mainnet Beta launch is separate and unblocked by these workstreams.
+> **Status Notice:** This specification covers **Post-Mainnet Roadmap** enhancements. Mainnet launch is separate and unblocked by these workstreams.
 
 ### Non-Negotiable Architecture Guardrails
 - **100% non-custodial:** KasGate never holds buyer or merchant private keys, wallet seeds, or withdrawal permissions.
@@ -76,7 +76,7 @@ KasGate Pay brings instant Kaspa L1 settlement to everyday commerce without forc
 
 | Track | Phase | Deliverables | Key Dependencies |
 | --- | --- | --- | --- |
-| **Mainnet Beta (Pre-Requisite)** | Launch | Unified multi-wallet adapter + clean fiat-first price display | Existing KasGate Pay checkout & L1 settlement verifier |
+| **Mainnet (Pre-Requisite)** | Launch | Unified multi-wallet adapter + clean fiat-first price display | Existing KasGate Pay checkout & L1 settlement verifier |
 | **Phase A — Quick Wins** | Post-Mainnet Wave 1 | 1-tap `kaspa:` URI QR & mobile deep links (KasWare, Kastle, KaspaCom, Kaspium, Tangem, Ledger); plain-language status states & locked-rate countdown; shareable no-code `kasgate.app/pay/...` links + webhooks; tax/bookkeeping CSV & JSON exports | Local QR generator, merchant link CRUD API, settlement ledger query endpoint |
 | **Phase B — Countertop & Storefront** | Post-Mainnet Wave 2 | Mobile/tablet `/pos` Counter Mode with visual/audio 1:1 USDC/USDT confirmation and read-only Staff PIN isolation; WooCommerce payment gateway plugin | Scoped Staff PIN session token model (strictly non-privileged), plugin webhook verification SDK |
 | **Phase C — Deeper Integrations** | Post-Mainnet Wave 3 | Embedded non-custodial fiat-to-KAS on-ramp widget (Apple Pay / Google Pay / card); Shopify integration; merchant non-custodial off-ramp partner hooks | Third-party non-custodial on-ramp provider agreement & sandbox API, Shopify partner app review |

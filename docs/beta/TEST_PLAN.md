@@ -1,6 +1,6 @@
-# KasGate public testnet beta — tester plan
+# KasGate public testnet: tester plan
 
-This is the set of scenarios we want external testers to run against the public KasGate beta on **Kaspa testnet-10**. It is not an internal CI suite. Use the web app with KasWare, or the buyer SDK / MCP server, against the beta gateway URL you were given.
+This is the set of scenarios we want external testers to run against the public KasGate deployment on **Kaspa testnet-10**. It is not an internal CI suite. Use the web app with KasWare, or the buyer SDK / MCP server, against the testnet gateway URL you were given.
 
 KasGate is testnet-verified only. Mainnet has not launched. Use throw-away testnet wallets and never send mainnet funds.
 
@@ -9,7 +9,7 @@ KasGate is testnet-verified only. Mainnet has not launched. Use throw-away testn
 ## Before you start
 
 - A Kaspa testnet-10 wallet (KasWare is the supported browser wallet) with enough spendable balance for several payments of at least 0.6 KAS plus network fees and change.
-- Access to the beta web app and gateway. Paid endpoints look like `https://<gateway>/p/<slug>`.
+- Access to the testnet web app and gateway. Paid endpoints look like `https://<gateway>/p/<slug>`.
 - A way to inspect a transaction: `https://explorer-tn10.kaspa.org/txs/<txid>`.
 - About 15–20 minutes, including one wait of just over two minutes for the expired-nonce case (challenges last `PAYMENT_MAX_AGE_SECONDS`, default 120 seconds; use the `expiresAt` in the challenge you received).
 
@@ -102,7 +102,7 @@ For testers who use the [k402](https://github.com/kaspa-402/k402) Python library
 
 Call a paid endpoint with no payment header and read the JSON body.
 
-- Expected: HTTP **402** with `"k402": "0.2"` and an `accepts` list. `accepts[0]` is the KasGate `kaspa-exact-v1` terms (the same as `PAYMENT-REQUIRED`). `accepts[1]` has `scheme: "kaspa-utxo"`, `network: "testnet-10"` (not `kaspa:testnet-10`), `pay_to` = the merchant, `amount_sompi` = the merchant share, `facilitator_fee.to` = the treasury and `facilitator_fee.sompi` = the fee, a `payment_id` (`p_` + 16 hex) and `expires`. `amount_sompi + facilitator_fee.sompi` is the endpoint price plus a random tag under 0.01 KAS (1,000,000 sompi), and the fee is `max(ceil(total × 1.5 %), 0.2 KAS)` of that total. Record the whole `accepts[1]` object (it contains no secrets).
+- Expected: HTTP **402** with `"k402": "0.2"` and an `accepts` list. `accepts[0]` is the KasGate `kaspa-exact-v1` terms (the same as `PAYMENT-REQUIRED`). `accepts[1]` has `scheme: "kaspa-utxo"`, `network: "testnet-10"` (not `kaspa:testnet-10`), `pay_to` = the merchant, `amount_sompi` = the merchant share, `facilitator_fee.to` = the treasury and `facilitator_fee.sompi` = the fee, a `payment_id` (`p_` + 16 hex) and `expires`. `amount_sompi + facilitator_fee.sompi` is the endpoint price plus a random tag under 0.01 KAS (1,000,000 sompi), and the fee for standard endpoints is `max(ceil(total × 1 %), 0.2 KAS)` of that total when the request sends `X-KasGate-Fee-Version: 2`. On Testnet 10, a request without that header uses legacy fee version 1 at `max(ceil(total × 1.5 %), 0.2 KAS)`; KasRelay endpoints also use 1.5%. Record the whole `accepts[1]` object (it contains no secrets).
 
 Pay with `k402.Client(payer=...)` and an unmodified `kaspa-utxo` payer. **Known upstream issue:** with `kaspa==2.1.0`, `k402.wallet.HotWallet(key, network="testnet-10")` fails in its constructor with `Invalid network type: testnet-10`. Report it if you see it, then use a payer that does what `HotWallet.pay` does: `create_transactions(network_id="testnet-10", outputs=[PaymentOutput(pay_to, amount_sompi), PaymentOutput(facilitator_fee.to, facilitator_fee.sompi)], change_address=<your address>)`, sign, submit, and return the txid. Never paste the key into a report.
 
@@ -143,7 +143,7 @@ Merchant: edit an endpoint and set **Free trial calls per buyer** to 2 (leave th
 
 - Call the endpoint without paying. Expected: the normal **402** with `PAYMENT-REQUIRED` plus an `X-KasGate-Trial-Offer` header (`freeTrialCalls: 2`); the catalog item lists `kasgate-trial-v1` and `free_trial_calls: 2`.
 - Make two calls with the SDK. Expected: both succeed with `X-KasGate-Trial-Remaining` 1 then 0 and an `X-KasGate-Trial-Receipt` with `status` `used`; **no** transaction on the explorer and no fee. The merchant's **Free trial calls** panel lists both.
-- Make a third call. Expected: the SDK gets **402** `trial_exhausted` (with a fresh `PAYMENT-REQUIRED`) and then pays normally: output 0 merchant, output 1 treasury, fee `max(1.5%, 0.2 KAS)` exactly as in scenario 7.
+- Make a third call. Expected: the SDK gets **402** `trial_exhausted` (with a fresh `PAYMENT-REQUIRED`) and then pays normally: output 0 merchant, output 1 treasury, fee `max(ceil(1% of price), 0.2 KAS)` for standard endpoints, paid into the outputs checked in scenario 7. The 1.5% rate applies only to legacy fee version 1 on Testnet 10 and to KasRelay endpoints.
 - Sign a trial challenge, then change the path, query or body (or sign with a different wallet). Expected: **402** `invalid_payment_header`, and the trial count is unchanged. Re-send a used `X-KasGate-Trial` header. Expected: **409** `payment_replayed`.
 - Webhooks: within a few seconds the inspector receives `trial.used` (two) and `payment.settled` (one) POSTs. Check `X-KasGate-Signature` with `kasgate_client.verify_webhook_signature(secret, header, raw_body)` (or the Node snippet in the dashboard): it must be `True` for the raw body and `False` if you change one byte. Every retry of an event carries the same `X-KasGate-Event-Id`.
 - Click **Send test**. Expected: a `webhook.test` delivery shows `succeeded` in the delivery log. Point the webhook at a URL that answers 500 (or turn the inspector off), send a test, and check that the log shows `pending` with a growing next-attempt time; **Redeliver** puts it back in the queue.
@@ -151,6 +151,6 @@ Merchant: edit an endpoint and set **Free trial calls per buyer** to 2 (leave th
 
 ## When you are done
 
-File one bug report per distinct failure, using the [bug report form](https://github.com/kasgate/kasgate/issues/new?template=bug_report.yml). If every scenario passed, you can open a single issue summarising the run (which scenarios, network, one example `txId`, browser and KasWare versions) or send that summary to whoever invited you to the beta.
+File one bug report per distinct failure, using the [bug report form](https://github.com/kasgate/kasgate/issues/new?template=bug_report.yml). If every scenario passed, you can open a single issue summarising the run (which scenarios, network, one example `txId`, browser and KasWare versions) or send that summary to whoever invited you to test.
 
-Product ideas go in a [feature request](https://github.com/kasgate/kasgate/issues/new?template=feature_request.yml). Overall impressions, confusing steps, and suggestions can go in a [beta feedback](https://github.com/kasgate/kasgate/issues/new?template=beta_feedback.yml) report. Payment-verification bypasses, replay holes, key leaks, and similar issues go only to private vulnerability reporting.
+Product ideas go in a [feature request](https://github.com/kasgate/kasgate/issues/new?template=feature_request.yml). Overall impressions, confusing steps, and suggestions can go in a [testing feedback](https://github.com/kasgate/kasgate/issues/new?template=beta_feedback.yml) report. Payment-verification bypasses, replay holes, key leaks, and similar issues go only to private vulnerability reporting.
