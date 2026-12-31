@@ -243,6 +243,7 @@ curl -sS "http://localhost:3000/api/gatekeeper/health"`;
           </Link>
           .
         </p>
+        <p className="mt-3 text-sm text-zinc-400">Direct Kaspa L1 at any amount. Below 20 KAS, the GateKeeper client pays from a funded vault or prepaid balance first when one exists.</p>
       </section>
 
       <h2 className="mt-10 text-xl font-medium text-zinc-100">Public health feed</h2>

@@ -72,11 +72,20 @@ const surfaces = () => {
   return out;
 };
 
+const VAULT_PREFERENCE_LINE = "Direct Kaspa L1 at any amount. Below 20 KAS, the GateKeeper client pays from a funded vault or prepaid balance first when one exists.";
+
+function assertNoVaultClaim(name, text) {
+  assert.doesNotMatch(text, /prepaid vaults/i, name + " still mentions prepaid vaults");
+  assert.doesNotMatch(text, /(below|under|from) 20 KAS[^.]{0,80}(vault|prepaid)/i, name + " ties calls under 20 KAS to prepaid vaults");
+  assert.ok(!text.includes(VAULT_PREFERENCE_LINE), name + " should stay short and omit the vault preference line");
+}
+
 test("fee copy is consistent and never says calls under 20 KAS use prepaid vaults", () => {
   for (const [name, text] of surfaces()) {
     assert.ok(text, name + " missing");
     assert.doesNotMatch(text, /prepaid vaults/i, name + " still mentions prepaid vaults");
-    assert.doesNotMatch(text, /(below|under) 20 KAS[^.]{0,80}(vault|prepaid)/i, name + " ties calls under 20 KAS to prepaid vaults");
+    const routing = name.includes("/docs/gatekeeper") || name.includes("/llms-full.txt") ? text.replaceAll(VAULT_PREFERENCE_LINE, "") : text;
+    assert.doesNotMatch(routing, /(below|under) 20 KAS[^.]{0,80}(vault|prepaid)/i, name + " ties calls under 20 KAS to prepaid vaults");
   }
   for (const [name, text] of surfaces()) {
     if (name === "lib/docs-catalog.ts") continue;
@@ -88,11 +97,29 @@ test("fee copy is consistent and never says calls under 20 KAS use prepaid vault
   assert.doesNotMatch(how, /For calls under 20 KAS/);
 });
 
+test("GateKeeper docs and llms-full.txt describe optional vault or prepaid payment first", () => {
+  for (const isTestnet of [true, false]) {
+    const label = isTestnet ? "testnet" : "mainnet";
+    for (const [name, text] of [
+      ["/docs/gatekeeper.md", getDocMarkdownForSlug("gatekeeper", isTestnet)],
+      ["/llms-full.txt", llmsFullTxt(isTestnet)],
+    ]) {
+      assert.ok(text && text.includes(VAULT_PREFERENCE_LINE), name + " " + label + " missing: " + VAULT_PREFERENCE_LINE);
+    }
+    assertNoVaultClaim("/llms.txt " + label, llmsTxt(isTestnet));
+  }
+  assert.ok(read("app/docs/gatekeeper/page.tsx").includes(VAULT_PREFERENCE_LINE), "/docs/gatekeeper missing: " + VAULT_PREFERENCE_LINE);
+  assertNoVaultClaim("homepage", read("app/page.tsx"));
+  assertNoVaultClaim("homepage how it works", read("components/how-it-works-switcher.tsx"));
+  assertNoVaultClaim("docs catalog", read("lib/docs-catalog.ts"));
+});
+
 test("new GateKeeper fee copy is clean: no dashes in prose, no Beta or version words outside code", () => {
   const chunks = [
     gatekeeperSection,
+    VAULT_PREFERENCE_LINE,
     ...surfaces().filter(([n]) => n.includes(".md") || n.includes("llms")).map(([, t]) =>
-      t.split("\n").filter((l) => /legal\/fees#gatekeeper|Platform fee = max|0\.4 KAS to the owner/.test(l)).join("\n"),
+      t.split("\n").filter((l) => l.includes(VAULT_PREFERENCE_LINE) || /legal\/fees#gatekeeper|Platform fee = max|0\.4 KAS to the owner/.test(l)).join("\n"),
     ),
   ];
   for (const chunk of chunks) {
