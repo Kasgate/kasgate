@@ -158,3 +158,83 @@ async def test_publisher_roundtrip_and_cleanup() -> None:
     assert result["rpc_workers_complete"] is True and len(result["rpc_workers"]) == 1
     await publisher.stop()
     assert publisher.worker_id not in await redis.hgetall(worker_state_key(NETWORK))
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"rpc_failover_count": "bad"},
+        {"rpc_failover_count": float("inf")},
+        {"rpc_failover_count": float("nan")},
+        {"rpc_same_node_reconnect_count": "bad"},
+        {"rpc_same_node_reconnect_count": float("-inf")},
+        {"rpc_same_node_reconnect_count": [1]},
+        {"pid": None},
+        {"pid": "bad"},
+        {"updated_ts": "bad"},
+        {"updated_ts": float("inf")},
+        {"worker_id": None},
+        {"updated_at": None},
+        {"rpc_last_failover_at": 5},
+        {"kaspa_rpc": "bad"},
+        {"node_synced": []},
+    ],
+)
+async def test_healthz_skips_malformed_worker_entries(
+    monkeypatch: pytest.MonkeyPatch, changes: dict[str, Any]
+) -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bad = json.loads(_other_worker("bad-worker", 3, 4))
+    bad.update(changes)
+    await redis.hset(worker_state_key(NETWORK), "bad-worker", json.dumps(bad))
+    missing = json.loads(_other_worker("missing-pid", 3, 4))
+    del missing["pid"]
+    await redis.hset(worker_state_key(NETWORK), "missing-pid", json.dumps(missing))
+    await redis.hset(worker_state_key(NETWORK), "garbage", "not json")
+    await redis.hset(worker_state_key(NETWORK), "good-worker", _other_worker("good-worker", 2, 1))
+    body = await _get_health(redis, _engine(), monkeypatch)
+    assert {w["worker_id"] for w in body["rpc_workers"]} == {"local", "good-worker"}
+    assert body["rpc_failover_count_total"] == 2
+    assert body["rpc_same_node_reconnect_count_total"] == 1
+
+
+@pytest.mark.parametrize(
+    ("stored", "expected"),
+    [
+        ("primary", "primary"),
+        ("fallback1", "fallback1"),
+        ("fallback4", "fallback4"),
+        (None, None),
+        ("wss://poisoned.example.net/kaspa/wrpc/borsh", "unknown"),
+        ("poisoned.example.net", "unknown"),
+        ("fallback5", "unknown"),
+        ({"host": "poisoned.example.net"}, "unknown"),
+    ],
+)
+async def test_healthz_only_returns_known_worker_role_labels(
+    monkeypatch: pytest.MonkeyPatch, stored: Any, expected: str | None
+) -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    item = json.loads(_other_worker("other-worker", 0, 0))
+    item["rpc_active_url"] = stored
+    item["unexpected"] = "wss://poisoned.example.net/"
+    await redis.hset(worker_state_key(NETWORK), "other-worker", json.dumps(item))
+    body = await _get_health(redis, _engine(), monkeypatch)
+    other = next(w for w in body["rpc_workers"] if w["worker_id"] == "other-worker")
+    assert other["rpc_active_url"] == expected
+    assert "poisoned.example.net" not in json.dumps(body)
+
+
+@pytest.mark.parametrize(("others", "reported", "complete"), [(63, 64, True), (70, 64, False)])
+async def test_healthz_caps_reported_workers(
+    monkeypatch: pytest.MonkeyPatch, others: int, reported: int, complete: bool
+) -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    for index in range(others):
+        name = f"worker-{index}"
+        await redis.hset(worker_state_key(NETWORK), name, _other_worker(name, 1, 0))
+    body = await _get_health(redis, _engine(), monkeypatch)
+    assert len(body["rpc_workers"]) == reported
+    assert body["rpc_workers_complete"] is complete
+    assert any(w["worker_id"] == "local" for w in body["rpc_workers"])
+    assert body["rpc_failover_count_total"] == reported - 1

@@ -13,6 +13,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import math
 import os
 import time
 import uuid
@@ -29,6 +30,8 @@ WORKER_STATE_KEY_PREFIX: Final = "kasgate:rpc_workers:v1:"
 WORKER_STATE_TTL_SECONDS: Final = 30
 WORKER_READ_TIMEOUT_SECONDS: Final = 0.2
 PUBLISH_INTERVAL_SECONDS: Final = HEALTH_POLL_SECONDS
+MAX_REPORTED_WORKERS: Final = 64
+KNOWN_RPC_ROLES: Final = frozenset({"primary", "fallback1", "fallback2", "fallback3", "fallback4"})
 
 
 def worker_state_key(network: str) -> str:
@@ -103,6 +106,65 @@ class WorkerHealthPublisher:
             await asyncio.sleep(PUBLISH_INTERVAL_SECONDS)
 
 
+def _finite_number(value: Any) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def _sanitized_worker(item: Any, cutoff: float) -> dict[str, Any] | None:
+    """A validated, fresh worker entry, or None. Only known fields and known role labels are returned."""
+    try:
+        if not isinstance(item, dict):
+            return None
+        updated = item.get("updated_ts")
+        if not _finite_number(updated) or cast(float, updated) < cutoff:
+            return None
+        worker_id = item.get("worker_id")
+        pid = item.get("pid")
+        updated_at = item.get("updated_at")
+        if not isinstance(worker_id, str) or not worker_id or not isinstance(updated_at, str):
+            return None
+        if isinstance(pid, bool) or not isinstance(pid, int) or pid < 0:
+            return None
+        out: dict[str, Any] = {"worker_id": worker_id, "pid": pid}
+        for name in ("rpc_failover_count", "rpc_same_node_reconnect_count"):
+            count = item.get(name, 0)
+            if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+                return None
+            out[name] = count
+        for name, default in (("rpc_using_fallback", False), ("kaspa_rpc", False)):
+            flag = item.get(name, default)
+            if not isinstance(flag, bool):
+                return None
+            out[name] = flag
+        synced = item.get("node_synced")
+        if synced is not None and not isinstance(synced, bool):
+            return None
+        last = item.get("rpc_last_failover_at")
+        if last is not None:
+            if not isinstance(last, str):
+                return None
+            datetime.fromisoformat(last)
+        datetime.fromisoformat(updated_at)
+        role = item.get("rpc_active_url")
+        if role is not None and not (isinstance(role, str) and role in KNOWN_RPC_ROLES):
+            role = "unknown"
+        out.update(
+            rpc_active_url=role,
+            rpc_last_failover_at=last,
+            node_synced=synced,
+            updated_at=updated_at,
+            updated_ts=updated,
+        )
+        return out
+    except Exception:  # noqa: BLE001 - one bad entry must not break the public health endpoint
+        return None
+
+
 async def collect_worker_states(
     redis: Redis | None,
     engine: KaspaEngine,
@@ -118,21 +180,35 @@ async def collect_worker_states(
             async with asyncio.timeout(WORKER_READ_TIMEOUT_SECONDS):
                 raw = await cast(Any, redis).hgetall(worker_state_key(network))
             cutoff = time.time() - WORKER_STATE_TTL_SECONDS
+            seen: set[str] = set()
             for value in (raw or {}).values():
                 try:
-                    item = json.loads(value)
-                except (TypeError, ValueError):
-                    continue
-                if isinstance(item, dict) and float(item.get("updated_ts", 0)) >= cutoff:
+                    decoded = json.loads(value)
+                except Exception:  # noqa: BLE001 - malformed, oversized or deeply nested entry
+                    decoded = None
+                item = _sanitized_worker(decoded, cutoff)
+                if item is not None and item["worker_id"] not in seen:
+                    seen.add(item["worker_id"])
                     states.append(item)
-            if not any(item.get("worker_id") == worker_id for item in states):
-                states.append(local)
+            local_entry = _sanitized_worker(local, float("-inf"))
+            states = [item for item in states if item["worker_id"] != worker_id]
+            if local_entry is not None:
+                states.insert(0, local_entry)
             complete = True
         except Exception as exc:  # noqa: BLE001 - includes TimeoutError
             logger.warning("worker RPC state read failed, reporting local worker only: %s", type(exc).__name__)
             states = []
+            complete = False
     if not complete:
-        states = [local]
+        local_entry = _sanitized_worker(local, float("-inf"))
+        states = [local_entry] if local_entry is not None else []
+    if len(states) > MAX_REPORTED_WORKERS:
+        # Keep the answering worker even when the list is truncated.
+        states = [item for item in states if item["worker_id"] == worker_id] + [
+            item for item in states if item["worker_id"] != worker_id
+        ]
+        states = states[:MAX_REPORTED_WORKERS]
+        complete = False
     states.sort(key=lambda item: str(item.get("worker_id")))
     return {
         "rpc_workers": [_public(item) for item in states],

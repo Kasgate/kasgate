@@ -150,6 +150,7 @@ HEALTH_POLL_SECONDS: Final[float] = 5.0
 CONNECT_ATTEMPTS: Final[int] = 3
 SAME_NODE_RETRY_WINDOW_SECONDS: Final[float] = 60.0
 DEFAULT_QUORUM_POLL_SECONDS: Final[float] = 0.5
+_BACKGROUND_DISCONNECTS: Final[set[asyncio.Task[None]]] = set()
 SERVED_NODES: ContextVar[set[int] | None] = ContextVar("kasgate_served_nodes", default=None)
 """Per-task set of pinned node indexes that served the current payment's node calls (None = no payment in flight).
 
@@ -731,7 +732,8 @@ class KaspaEngine:
 
         Each attempt gets the full connect budget (kaspa_connect_timeout_seconds). It is no longer split across the
         attempts, which left about 1.2 s per pinned node with 5 nodes and 6 s. The whole round is capped by
-        kaspa_connect_overall_timeout_seconds. Every attempt uses a FRESH client after a failure: the public
+        kaspa_connect_overall_timeout_seconds, including handshakes and disconnects. Every attempt uses a FRESH
+        client after a failure: the public
         Resolver sometimes hands out a node that never answers (seen live on testnet-10 for about half of the
         picks), and a new client re-resolves to another node.
         """
@@ -761,7 +763,7 @@ class KaspaEngine:
                             strategy="fallback",
                             timeout_duration=max(1, int(per_attempt * 1000)),
                         ),
-                        per_attempt * 1.25,
+                        min(per_attempt * 1.25, max(0.0, deadline - time.monotonic())),
                     )
                 except TimeoutError:
                     last_error = "Kaspa node connection timed out"
@@ -770,27 +772,28 @@ class KaspaEngine:
                 else:
                     if client.is_connected:
                         try:
-                            await self._check_node(client)
+                            async with asyncio.timeout(max(0.0, deadline - time.monotonic())):
+                                await self._check_node(client)
                         except NODE_REFUSALS as exc:
                             # Hard fail: never keep (or retry within this call into) a node on the wrong network or
                             # without a UTXO index. The supervisor keeps retrying with backoff and refuses every time.
                             logger.error("refusing Kaspa node connection: %s", exc.message)
                             self._client = None
-                            await self._disconnect_quietly(client)
+                            await self._disconnect_before(client, deadline)
                             if not self.can_fail_over:
                                 raise
                             refusal, last_error = exc, exc.message
                         except TimeoutError:
                             last_error = "Kaspa node did not answer get_server_info in time"
-                            await self._disconnect_quietly(client)
+                            await self._disconnect_before(client, deadline)
                         except Exception as exc:
                             last_error = f"Kaspa node get_server_info failed: {exc}"
-                            await self._disconnect_quietly(client)
+                            await self._disconnect_before(client, deadline)
                         else:
                             if self.can_fail_over and self.node_network_ok is True and self.node_synced is not True:
                                 # With pinned fallbacks an unsynced node is skipped instead of kept and gated.
                                 last_error = "Kaspa node is not synced (isSynced is not true)"
-                                await self._disconnect_quietly(client)
+                                await self._disconnect_before(client, deadline)
                             else:
                                 logger.info(
                                     "connected to Kaspa node on %s (%s)",
@@ -1018,6 +1021,23 @@ class KaspaEngine:
             "node_utxo_index": self.node_utxo_index,
             "virtual_daa_score": self.node_virtual_daa_score,
         }
+
+    async def _disconnect_before(self, client: RpcClientProtocol, deadline: float) -> None:
+        """Close a refused or unverified client without extending the connect round past its deadline.
+
+        The caller has already stopped using this client. If the deadline has passed, cleanup continues in the
+        background (bounded by the normal RPC timeout) so the caller still fails closed on time.
+        """
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            task = asyncio.create_task(self._disconnect_quietly(client))
+            _BACKGROUND_DISCONNECTS.add(task)
+            task.add_done_callback(_BACKGROUND_DISCONNECTS.discard)
+            return
+        try:
+            await asyncio.wait_for(self._disconnect_quietly(client), remaining)
+        except TimeoutError:
+            logger.debug("ignoring disconnect timeout after the connect round deadline")
 
     async def _disconnect_quietly(self, client: RpcClientProtocol) -> None:
         try:

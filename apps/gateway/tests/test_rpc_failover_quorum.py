@@ -6,6 +6,7 @@ Fake per-URL wRPC clients only: no network. The single-node path (testnet-10 def
 from __future__ import annotations
 
 import asyncio
+import time
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -13,6 +14,7 @@ import httpx
 import pytest
 from kaspa import PrivateKey
 
+from app import kaspa_engine as kaspa_engine_module
 from app import main as main_module
 from app.config import Settings, get_settings, redact_rpc_url
 from app.kaspa_engine import (
@@ -777,3 +779,55 @@ def test_connect_budget_defaults() -> None:
     settings = get_settings()
     assert settings.kaspa_connect_timeout_seconds == 4.0 or "KASPA_CONNECT_TIMEOUT_SECONDS" in __import__("os").environ
     assert settings.kaspa_connect_overall_timeout_seconds == 15.0
+
+
+# ---------------------------------------------------------------- overall connect cap
+
+
+@pytest.mark.parametrize("stage", ["handshake", "disconnect"])
+async def test_overall_connect_cap_covers_handshake_and_disconnect(stage: str) -> None:
+    class SlowNode(FakeNode):
+        disconnect_started: bool = False
+
+        async def get_server_info(self, request: Any = None) -> dict[str, Any]:
+            if stage == "handshake":
+                await asyncio.sleep(5)
+                return await super().get_server_info(request)
+            raise ConnectionError("websocket disconnected")
+
+        async def disconnect(self) -> None:
+            self.disconnect_started = True
+            await asyncio.sleep(5)
+            await super().disconnect()
+
+    node = SlowNode(A)
+    engine = KaspaEngine(
+        settings_for([A], kaspa_connect_timeout_seconds=0.1, kaspa_connect_overall_timeout_seconds=0.15),
+        url_client_factory=lambda url: node,  # type: ignore[arg-type,return-value]
+        rpc_timeout_seconds=2.0,
+    )
+    started = time.monotonic()
+    with pytest.raises(RpcUnavailableError):
+        await engine._connect_once()
+    assert time.monotonic() - started < 1.0
+    assert engine._client is None  # an unverified connection is never kept
+    for task in list(kaspa_engine_module._BACKGROUND_DISCONNECTS):
+        task.cancel()
+    await asyncio.sleep(0)
+
+
+async def test_refusal_after_overall_deadline_still_fails_closed() -> None:
+    class RefusedNode(FakeNode):
+        async def disconnect(self) -> None:
+            await asyncio.sleep(5)
+
+    node = RefusedNode(A, network_id="mainnet")
+    engine = KaspaEngine(
+        settings_for([A], kaspa_connect_timeout_seconds=0.1, kaspa_connect_overall_timeout_seconds=0.1),
+        url_client_factory=lambda url: node,  # type: ignore[arg-type,return-value]
+        rpc_timeout_seconds=2.0,
+    )
+    with pytest.raises(RpcUnavailableError) as exc:
+        await engine._connect_once()
+    assert "KASPA_NETWORK" in exc.value.message
+    assert engine._client is None
