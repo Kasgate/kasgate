@@ -1,22 +1,20 @@
-"""Fee schedule v2 (Milestone F2-4 active): KasGate Pay, 402 proxy (GateKeeper), KasRelay and dual-rate 402 handshake.
+"""Fee schedule v2 (Milestone F2-4 active): KasGate Pay, 402 proxy (GateKeeper), KasRelay and 402 handshake.
 
 Approved schedule:
 
 * KasGate Pay: 0.75 % (75 bps) code default, minimum fee output 0.2 KAS whenever bps > 0. `PLATFORM_FEE_BPS=0` is the
   launch tier: zero fee and no fee output (never the 0.2 KAS minimum). Direct L1 applies at >= 26.67 KAS (where
   0.75 % equals the 0.2 KAS minimum); below that a Pay payment routes through vault / voucher at 0.75 %.
-* 402 proxy (GateKeeper): 1.0 % (100 bps) of metered spend, minimum fee output 0.2 KAS. Direct L1 applies at
-  >= 20 KAS (where 1.0 % equals 0.2 KAS); calls below 20 KAS route through vault / voucher.
-* KasRelay (`kaspa-node` role endpoints): 1.5 % (150 bps) of metered spend, minimum fee output 0.2 KAS. Direct L1
-  applies at >= 20 KAS; calls below 20 KAS route through vault / voucher.
+* 402 proxy (GateKeeper): 1.0 % (100 bps) of metered spend, minimum fee output 0.2 KAS. Below 20 KAS, clients prefer
+  vault / voucher; the gateway accepts direct L1 at every amount.
+* KasRelay (`kaspa-node` role endpoints): 1.5 % (150 bps) of metered spend, minimum fee output 0.2 KAS.
+  Below 20 KAS, KasRelay advertises a vault route.
 * Minimum vault close: 0.41 KAS. L1 network fees are passed through at cost and never marked up.
 
-Dual-rate 402 handshake (no user-agent sniffing). A client opts into fee version 2 with the explicit request header
-`X-KasGate-Fee-Version: 2`. The 402 challenge is then priced at 100 bps for standard endpoints (or 150 bps for
-`kaspa-node` KasRelay endpoints) and carries `extra.feeVersion = 2` and `extra.feeBps`, and the response carries
-`X-KasGate-Fee-Version: 2`. Without the header (or with `1`) a testnet-10 gateway answers with the exact legacy
-150 bps challenge shape. The v1 fallback retires two weeks after the v2 SDKs are published on testnet-10 (target
-2026-12-31). Mainnet is v2-only: every challenge carries fee version 2 and the v1 fallback does not exist there.
+402 handshake (no user-agent sniffing). Testnet-10 and Mainnet always serve fee version 2. The 402 challenge is
+priced at 100 bps for standard endpoints (or 150 bps for `kaspa-node` KasRelay endpoints) and carries
+`extra.feeVersion = 2` and `extra.feeBps`, and the response carries `X-KasGate-Fee-Version: 2`. An absent request
+header, or `X-KasGate-Fee-Version: 1` or `2`, gets the same fee version 2 challenge.
 """
 
 import json
@@ -32,13 +30,13 @@ HEADER_FEE_VERSION: Final = "X-KasGate-Fee-Version"
 FEE_VERSION_V1: Final = 1
 FEE_VERSION_V2: Final = 2
 X402_FEE_BPS_V1: Final = 150
-"""Legacy 402 rate (fee version 1, testnet-10 only, retiring 2026-12-31)."""
+"""Retired legacy 402 rate (fee version 1)."""
 X402_FEE_BPS_V2: Final = 100
 """GateKeeper / 402 rate (fee version 2): 1.0 % of metered spend."""
 X402_FEE_BPS_MAX: Final = 150
 """Upper bound clients accept for an advertised `feeBps` (fail closed outside 0..150)."""
 X402_DIRECT_L1_MIN_SOMPI: Final = 2_000_000_000
-"""20 KAS: 402 calls at or above this go direct L1; below it they route through vault / voucher."""
+"""20 KAS: clients prefer vault / voucher below this; the gateway accepts direct L1 at every amount."""
 PAY_FEE_BPS_DEFAULT: Final = 75
 """KasGate Pay code default: 0.75 %."""
 PAY_DIRECT_L1_MIN_SOMPI: Final = 2_667_000_000
@@ -55,11 +53,9 @@ KASRELAY_DIRECT_L1_MIN_SOMPI: Final = X402_DIRECT_L1_MIN_SOMPI
 """20 KAS: KasRelay calls at or above this go direct L1; below it they route through vault / voucher."""
 KASRELAY_FEE_BPS_PLACEHOLDER: Final = KASRELAY_FEE_BPS
 """Backward-compatible alias for KASRELAY_FEE_BPS."""
-V1_FALLBACK_RETIREMENT_DATE: Final = "2026-12-31"
-"""Target date to remove the 150 bps v1 fallback (two weeks after the v2 SDKs publish on testnet-10)."""
 MAINNET_NETWORK: Final = "kaspa:mainnet"
 
-_fee_version: ContextVar[FeeVersion] = ContextVar("kasgate_fee_version", default=FEE_VERSION_V1)
+_fee_version: ContextVar[FeeVersion] = ContextVar("kasgate_fee_version", default=FEE_VERSION_V2)
 
 
 def is_kasrelay_endpoint(agent_roles: Iterable[str] | None) -> bool:
@@ -72,25 +68,16 @@ def is_kasrelay_endpoint(agent_roles: Iterable[str] | None) -> bool:
 def parse_fee_version(raw: str | None, network: str) -> FeeVersion | None:
     """The effective fee version for one request, or None when the header value is not supported.
 
-    Mainnet is v2-only: it answers 2 for an absent, `1` or `2` header. Testnet-10 answers 1 for an absent header.
+    Every network is v2-only: it answers 2 for an absent, `1` or `2` header.
     """
-    if raw is None:
-        return FEE_VERSION_V2 if network == MAINNET_NETWORK else FEE_VERSION_V1
-    value = raw.strip()
-    if value == "2":
+    if raw is None or raw.strip() in ("1", "2"):
         return FEE_VERSION_V2
-    if value == "1":
-        return FEE_VERSION_V2 if network == MAINNET_NETWORK else FEE_VERSION_V1
     return None
 
 
 def current_fee_version() -> FeeVersion:
-    """The fee version of the request being served (v2 on mainnet regardless of the request)."""
-    from app.config import get_settings
-
-    if get_settings().kaspa_network == MAINNET_NETWORK:
-        return FEE_VERSION_V2
-    return _fee_version.get()
+    """The fee version of the request being served (always v2)."""
+    return FEE_VERSION_V2
 
 
 def set_fee_version(version: FeeVersion) -> object:
@@ -100,8 +87,7 @@ def set_fee_version(version: FeeVersion) -> object:
 
 def x402_fee_bps(version: FeeVersion | None = None) -> int:
     """402 proxy rate for `version` (default: the current request's)."""
-    effective = current_fee_version() if version is None else version
-    return X402_FEE_BPS_V2 if effective == FEE_VERSION_V2 else X402_FEE_BPS_V1
+    return X402_FEE_BPS_V2
 
 
 def kasrelay_fee_bps() -> int:
@@ -150,7 +136,7 @@ def pay_settlement_route(gross_sompi: int) -> Literal["direct_l1", "vault_vouche
 
 
 def x402_settlement_route(total_sompi: int) -> Literal["direct_l1", "vault_voucher"]:
-    """402 routing: direct L1 at >= 20 KAS, vault / voucher below it."""
+    """Client preference: vault / voucher below 20 KAS; the gateway accepts direct L1 at every amount."""
     return "direct_l1" if total_sompi >= X402_DIRECT_L1_MIN_SOMPI else "vault_voucher"
 
 

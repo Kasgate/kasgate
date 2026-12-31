@@ -17,7 +17,7 @@ Verification contract (see docs/CONTRACTS.md):
   (``b"kasgate:v1:" + 32 hex``). The payload is covered by the transaction id, so it cannot be swapped.
 * ``outputs[0]`` pays ``required.payTo`` EXACTLY ``required.merchant_amount_sompi``.
 * ``outputs[1]`` pays ``required.platformFee.feeTo`` EXACTLY ``required.fee_amount_sompi``, and that fee is at least
-  ``max(ceil(total * 150 / 10_000), MIN_OUTPUT_SOMPI)`` (CONTRACT v2.1).
+  ``max(ceil(total * 100 / 10_000), MIN_OUTPUT_SOMPI)`` (CONTRACT v2.1).
 * ``outputs[2:]`` are change only and are never counted towards the payment.
 
 Error-code decisions:
