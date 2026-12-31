@@ -88,9 +88,11 @@ async def test_public_agent_is_created_updated_and_published(
     catalog = (await client.get(f"/v1/catalog/{created['slug']}")).json()
     assert catalog["agent"] == body["agent"]
     discovery = (await client.get("/openapi.json")).json()
-    operation = discovery["paths"][f"/p/{created['slug']}"]["get"]
-    assert operation["x-kasgate-listing-type"] == "agent"
-    assert operation["x-kasgate-agent"] == body["agent"]
+    assert f"/p/{created['slug']}" not in discovery["paths"]
+    profile = next(item for item in discovery["x-kasgate-agent-profiles"] if item["slug"] == created["slug"])
+    assert profile["listing_type"] == "agent"
+    assert profile["agent"] == body["agent"]
+    assert profile["chargeable"] is False
 
     updated = await client.patch(
         f"/v1/endpoints/{created['id']}",

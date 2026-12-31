@@ -123,6 +123,7 @@ def public_agent_fields(endpoint: Endpoint) -> dict[str, Any]:
         "listing_type": "agent",
         "agent": AgentRead.model_validate(agent_data(endpoint)),
         "visibility": visibility_data(endpoint),
+        "chargeable": bool(endpoint.upstream_url) and bool(endpoint.is_active),
     }
 
 
