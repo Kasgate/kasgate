@@ -234,7 +234,7 @@ async def test_csv_filing_columns_and_blank_legacy_rows(
 def test_single_migration_head() -> None:
     scripts = ScriptDirectory.from_config(alembic_config("postgresql+asyncpg://unused/unused"))
     assert scripts.get_heads() == ["0044_pay_any_invoice"]
-    revision = scripts.get_revision("0043_merchant_local_currency")
+    revision = scripts.get_revision("0043_filing_currency")
     assert revision.down_revision == "0042_refund_kas_usd_rate"
 
 
@@ -267,3 +267,139 @@ async def test_stablecoin_local_price_converts_to_usd_and_discloses(
     assert "USD" in body["settlement_currency_note"]
     assert "stablecoin" in body["settlement_currency_note"].lower()
     assert MERCHANT_ADDRESS
+
+
+# ---------------------------------------------------------------- 3a sweep LOWs
+
+
+def test_profile_only_agent_endpoint_read_proxy_url_is_none() -> None:
+    import uuid
+    from typing import Any
+
+    from app.schemas import EndpointRead
+
+    now = datetime.now(UTC)
+    base: dict[str, Any] = {
+        "id": uuid.uuid4(),
+        "merchant_id": uuid.uuid4(),
+        "slug": "agent-profile-only",
+        "name": "Profile Only Agent",
+        "description": "Non chargeable agent listing",
+        "category": "agents",
+        "upstream_url": "",
+        "listing_type": "agent",
+        "price_currency": "KAS",
+        "price_sompi": None,
+        "price_usd_micros": None,
+        "allowed_methods": ["GET"],
+        "is_active": True,
+        "is_public_listed": True,
+        "created_at": now,
+        "updated_at": now,
+    }
+    profile_only = EndpointRead.model_validate(base)
+    assert profile_only.proxy_url is None
+
+    chargeable = EndpointRead.model_validate({**base, "slug": "agent-paid", "upstream_url": "https://example.com/a"})
+    assert chargeable.proxy_url is not None
+    assert chargeable.proxy_url.endswith("/p/agent-paid")
+
+    api_listing = EndpointRead.model_validate(
+        {**base, "slug": "api-item", "listing_type": "api", "upstream_url": "https://example.com/api"}
+    )
+    assert api_listing.proxy_url is not None
+    assert api_listing.proxy_url.endswith("/p/api-item")
+
+
+async def test_refund_create_honors_idempotency_key(
+    pay: PayHarness,
+    sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    merchant, auth = await _merchant(pay, sessionmaker, "refund-idem")
+    session_id = (await _settled(pay, merchant, auth, "refund-idem"))["session_id"]
+    headers = {**auth, "Idempotency-Key": "refund-idem-key-001"}
+    body = {"asset": "KAS", "amount_kas": "10", "reason": "duplicate charge"}
+
+    first = await pay.client.post(f"/v1/pay/orders/{session_id}/refunds", headers=headers, json=body)
+    assert first.status_code == 201, first.text
+    first_data = first.json()
+
+    # Same key + same body returns the original refund without creating a duplicate.
+    replay = await pay.client.post(f"/v1/pay/orders/{session_id}/refunds", headers=headers, json=body)
+    assert replay.status_code == 201, replay.text
+    assert replay.json()["refund_id"] == first_data["refund_id"]
+
+    listed = await pay.client.get(f"/v1/pay/orders/{session_id}/refunds", headers=auth)
+    assert listed.status_code == 200
+    assert len(listed.json()["refunds"]) == 1
+
+    # Same key + different body returns 409 idempotency_conflict.
+    conflict = await pay.client.post(
+        f"/v1/pay/orders/{session_id}/refunds",
+        headers=headers,
+        json={"asset": "KAS", "amount_kas": "20", "reason": "different amount"},
+    )
+    assert conflict.status_code == 409, conflict.text
+    assert conflict.json()["error"] == "idempotency_conflict"
+
+    # Invalid Idempotency-Key returns 422 invalid_idempotency_key.
+    bad = await pay.client.post(
+        f"/v1/pay/orders/{session_id}/refunds",
+        headers={**auth, "Idempotency-Key": "bad key with spaces!"},
+        json=body,
+    )
+    assert bad.status_code == 422, bad.text
+    assert bad.json()["error"] == "invalid_idempotency_key"
+
+
+def test_openapi_3a_sweep_lows() -> None:
+    from pathlib import Path
+
+    import yaml
+
+    from tests.test_openapi_runtime_responses import errors
+
+    repo_root = Path(__file__).resolve().parents[3]
+    static_path = repo_root / "apps/gateway/app/static/kasgate-402.v1.yaml"
+    docs_path = repo_root / "docs/openapi/kasgate-402.v1.yaml"
+    assert static_path.read_bytes() == docs_path.read_bytes()
+
+    spec = yaml.safe_load(static_path.read_text())
+    schemas = spec["components"]["schemas"]
+
+    # ChannelOffer includes one_step_supported and validates TN10 payload.
+    co_schema = schemas["ChannelOffer"]
+    assert co_schema["properties"]["one_step_supported"]["type"] == "boolean"
+    assert co_schema["properties"]["one_step_supported"]["default"] is True
+    assert not errors(
+        {
+            "scheme": "kasgate-channel-v1",
+            "network": "kaspa:testnet-10",
+            "price_sompi": 100000,
+            "header": "X-KasGate-Channel-Voucher",
+            "params_url": "https://testnet.kasgate.app/v1/channels/params",
+            "open_url": "/v1/channels",
+            "one_step_supported": True,
+        },
+        co_schema,
+    )
+
+    # /p/{slug} and /p/{slug}/{path} document offset, 401, and {detail} on 400.
+    assert "ProxyQueryOffset" in spec["components"]["parameters"]
+    for path_key in ("/p/{slug}", "/p/{slug}/{path}"):
+        op = spec["paths"][path_key]["get"]
+        param_refs = [item.get("$ref") for item in op["parameters"]]
+        assert "#/components/parameters/ProxyQueryOffset" in param_refs
+        assert op["responses"]["401"]["$ref"] == "#/components/responses/ProxyUnauthorized"
+
+    assert not errors(
+        {"error": "invalid_agent_key", "code": "invalid_agent_key", "message": "Invalid agent budget key."},
+        schemas["AgentKeyUnauthorizedError"],
+    )
+    assert not errors({"detail": "Invalid address"}, schemas["ProxyBadRequestError"])
+
+    # Refund create documents Idempotency-Key and MerchantAccount documents filing_currency.
+    refund_params = spec["paths"]["/v1/pay/orders/{session_id}/refunds"]["post"]["parameters"]
+    assert any(p.get("name") == "Idempotency-Key" and p.get("in") == "header" for p in refund_params)
+    assert "filing_currency" in schemas["MerchantAccount"]["properties"]
+    assert "filing_currency" in schemas["MerchantAccountUpdate"]["properties"]

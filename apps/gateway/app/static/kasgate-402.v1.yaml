@@ -193,6 +193,7 @@ paths:
       - $ref: '#/components/parameters/ProxyQueryTxId'
       - $ref: '#/components/parameters/ProxyQuerySymbols'
       - $ref: '#/components/parameters/ProxyQueryLimit'
+      - $ref: '#/components/parameters/ProxyQueryOffset'
       - $ref: '#/components/parameters/ProxyQueryMinConfirmations'
       - $ref: '#/components/parameters/ProxyQueryFormat'
       - $ref: '#/components/parameters/ProxyQueryWidth'
@@ -207,6 +208,8 @@ paths:
           $ref: '#/components/responses/ProxyUpstreamOk'
         '400':
           $ref: '#/components/responses/ProxyBadRequest'
+        '401':
+          $ref: '#/components/responses/ProxyUnauthorized'
         '402':
           $ref: '#/components/responses/ProxyPaymentRequired'
         '404':
@@ -255,6 +258,7 @@ paths:
       - $ref: '#/components/parameters/ProxyQueryTxId'
       - $ref: '#/components/parameters/ProxyQuerySymbols'
       - $ref: '#/components/parameters/ProxyQueryLimit'
+      - $ref: '#/components/parameters/ProxyQueryOffset'
       - $ref: '#/components/parameters/ProxyQueryMinConfirmations'
       - $ref: '#/components/parameters/ProxyQueryFormat'
       - $ref: '#/components/parameters/ProxyQueryWidth'
@@ -280,6 +284,8 @@ paths:
           $ref: '#/components/responses/ProxyUpstreamOk'
         '400':
           $ref: '#/components/responses/ProxyBadRequest'
+        '401':
+          $ref: '#/components/responses/ProxyUnauthorized'
         '402':
           $ref: '#/components/responses/ProxyPaymentRequired'
         '404':
@@ -328,6 +334,7 @@ paths:
       - $ref: '#/components/parameters/ProxyQueryTxId'
       - $ref: '#/components/parameters/ProxyQuerySymbols'
       - $ref: '#/components/parameters/ProxyQueryLimit'
+      - $ref: '#/components/parameters/ProxyQueryOffset'
       - $ref: '#/components/parameters/ProxyQueryMinConfirmations'
       - $ref: '#/components/parameters/ProxyQueryFormat'
       - $ref: '#/components/parameters/ProxyQueryWidth'
@@ -353,6 +360,8 @@ paths:
           $ref: '#/components/responses/ProxyUpstreamOk'
         '400':
           $ref: '#/components/responses/ProxyBadRequest'
+        '401':
+          $ref: '#/components/responses/ProxyUnauthorized'
         '402':
           $ref: '#/components/responses/ProxyPaymentRequired'
         '404':
@@ -401,6 +410,7 @@ paths:
       - $ref: '#/components/parameters/ProxyQueryTxId'
       - $ref: '#/components/parameters/ProxyQuerySymbols'
       - $ref: '#/components/parameters/ProxyQueryLimit'
+      - $ref: '#/components/parameters/ProxyQueryOffset'
       - $ref: '#/components/parameters/ProxyQueryMinConfirmations'
       - $ref: '#/components/parameters/ProxyQueryFormat'
       - $ref: '#/components/parameters/ProxyQueryWidth'
@@ -426,6 +436,8 @@ paths:
           $ref: '#/components/responses/ProxyUpstreamOk'
         '400':
           $ref: '#/components/responses/ProxyBadRequest'
+        '401':
+          $ref: '#/components/responses/ProxyUnauthorized'
         '402':
           $ref: '#/components/responses/ProxyPaymentRequired'
         '404':
@@ -474,6 +486,7 @@ paths:
       - $ref: '#/components/parameters/ProxyQueryTxId'
       - $ref: '#/components/parameters/ProxyQuerySymbols'
       - $ref: '#/components/parameters/ProxyQueryLimit'
+      - $ref: '#/components/parameters/ProxyQueryOffset'
       - $ref: '#/components/parameters/ProxyQueryMinConfirmations'
       - $ref: '#/components/parameters/ProxyQueryFormat'
       - $ref: '#/components/parameters/ProxyQueryWidth'
@@ -499,6 +512,8 @@ paths:
           $ref: '#/components/responses/ProxyUpstreamOk'
         '400':
           $ref: '#/components/responses/ProxyBadRequest'
+        '401':
+          $ref: '#/components/responses/ProxyUnauthorized'
         '402':
           $ref: '#/components/responses/ProxyPaymentRequired'
         '404':
@@ -547,6 +562,7 @@ paths:
       - $ref: '#/components/parameters/ProxyQueryTxId'
       - $ref: '#/components/parameters/ProxyQuerySymbols'
       - $ref: '#/components/parameters/ProxyQueryLimit'
+      - $ref: '#/components/parameters/ProxyQueryOffset'
       - $ref: '#/components/parameters/ProxyQueryMinConfirmations'
       - $ref: '#/components/parameters/ProxyQueryFormat'
       - $ref: '#/components/parameters/ProxyQueryWidth'
@@ -561,6 +577,8 @@ paths:
           $ref: '#/components/responses/ProxyUpstreamOkHead'
         '400':
           $ref: '#/components/responses/ProxyBadRequest'
+        '401':
+          $ref: '#/components/responses/ProxyUnauthorized'
         '402':
           $ref: '#/components/responses/ProxyPaymentRequired'
         '404':
@@ -609,6 +627,7 @@ paths:
       - $ref: '#/components/parameters/ProxyQueryTxId'
       - $ref: '#/components/parameters/ProxyQuerySymbols'
       - $ref: '#/components/parameters/ProxyQueryLimit'
+      - $ref: '#/components/parameters/ProxyQueryOffset'
       - $ref: '#/components/parameters/ProxyQueryMinConfirmations'
       - $ref: '#/components/parameters/ProxyQueryFormat'
       - $ref: '#/components/parameters/ProxyQueryWidth'
@@ -623,6 +642,8 @@ paths:
           $ref: '#/components/responses/ProxyUpstreamOk'
         '400':
           $ref: '#/components/responses/ProxyBadRequest'
+        '401':
+          $ref: '#/components/responses/ProxyUnauthorized'
         '402':
           $ref: '#/components/responses/ProxyPaymentRequired'
         '404':
@@ -673,6 +694,7 @@ paths:
       - $ref: '#/components/parameters/ProxyQueryTxId'
       - $ref: '#/components/parameters/ProxyQuerySymbols'
       - $ref: '#/components/parameters/ProxyQueryLimit'
+      - $ref: '#/components/parameters/ProxyQueryOffset'
       - $ref: '#/components/parameters/ProxyQueryMinConfirmations'
       - $ref: '#/components/parameters/ProxyQueryFormat'
       - $ref: '#/components/parameters/ProxyQueryWidth'
@@ -687,6 +709,8 @@ paths:
           $ref: '#/components/responses/ProxyUpstreamOk'
         '400':
           $ref: '#/components/responses/ProxyBadRequest'
+        '401':
+          $ref: '#/components/responses/ProxyUnauthorized'
         '402':
           $ref: '#/components/responses/ProxyPaymentRequired'
         '404':
@@ -736,6 +760,7 @@ paths:
       - $ref: '#/components/parameters/ProxyQueryTxId'
       - $ref: '#/components/parameters/ProxyQuerySymbols'
       - $ref: '#/components/parameters/ProxyQueryLimit'
+      - $ref: '#/components/parameters/ProxyQueryOffset'
       - $ref: '#/components/parameters/ProxyQueryMinConfirmations'
       - $ref: '#/components/parameters/ProxyQueryFormat'
       - $ref: '#/components/parameters/ProxyQueryWidth'
@@ -761,6 +786,8 @@ paths:
           $ref: '#/components/responses/ProxyUpstreamOk'
         '400':
           $ref: '#/components/responses/ProxyBadRequest'
+        '401':
+          $ref: '#/components/responses/ProxyUnauthorized'
         '402':
           $ref: '#/components/responses/ProxyPaymentRequired'
         '404':
@@ -810,6 +837,7 @@ paths:
       - $ref: '#/components/parameters/ProxyQueryTxId'
       - $ref: '#/components/parameters/ProxyQuerySymbols'
       - $ref: '#/components/parameters/ProxyQueryLimit'
+      - $ref: '#/components/parameters/ProxyQueryOffset'
       - $ref: '#/components/parameters/ProxyQueryMinConfirmations'
       - $ref: '#/components/parameters/ProxyQueryFormat'
       - $ref: '#/components/parameters/ProxyQueryWidth'
@@ -835,6 +863,8 @@ paths:
           $ref: '#/components/responses/ProxyUpstreamOk'
         '400':
           $ref: '#/components/responses/ProxyBadRequest'
+        '401':
+          $ref: '#/components/responses/ProxyUnauthorized'
         '402':
           $ref: '#/components/responses/ProxyPaymentRequired'
         '404':
@@ -884,6 +914,7 @@ paths:
       - $ref: '#/components/parameters/ProxyQueryTxId'
       - $ref: '#/components/parameters/ProxyQuerySymbols'
       - $ref: '#/components/parameters/ProxyQueryLimit'
+      - $ref: '#/components/parameters/ProxyQueryOffset'
       - $ref: '#/components/parameters/ProxyQueryMinConfirmations'
       - $ref: '#/components/parameters/ProxyQueryFormat'
       - $ref: '#/components/parameters/ProxyQueryWidth'
@@ -909,6 +940,8 @@ paths:
           $ref: '#/components/responses/ProxyUpstreamOk'
         '400':
           $ref: '#/components/responses/ProxyBadRequest'
+        '401':
+          $ref: '#/components/responses/ProxyUnauthorized'
         '402':
           $ref: '#/components/responses/ProxyPaymentRequired'
         '404':
@@ -958,6 +991,7 @@ paths:
       - $ref: '#/components/parameters/ProxyQueryTxId'
       - $ref: '#/components/parameters/ProxyQuerySymbols'
       - $ref: '#/components/parameters/ProxyQueryLimit'
+      - $ref: '#/components/parameters/ProxyQueryOffset'
       - $ref: '#/components/parameters/ProxyQueryMinConfirmations'
       - $ref: '#/components/parameters/ProxyQueryFormat'
       - $ref: '#/components/parameters/ProxyQueryWidth'
@@ -983,6 +1017,8 @@ paths:
           $ref: '#/components/responses/ProxyUpstreamOk'
         '400':
           $ref: '#/components/responses/ProxyBadRequest'
+        '401':
+          $ref: '#/components/responses/ProxyUnauthorized'
         '402':
           $ref: '#/components/responses/ProxyPaymentRequired'
         '404':
@@ -1032,6 +1068,7 @@ paths:
       - $ref: '#/components/parameters/ProxyQueryTxId'
       - $ref: '#/components/parameters/ProxyQuerySymbols'
       - $ref: '#/components/parameters/ProxyQueryLimit'
+      - $ref: '#/components/parameters/ProxyQueryOffset'
       - $ref: '#/components/parameters/ProxyQueryMinConfirmations'
       - $ref: '#/components/parameters/ProxyQueryFormat'
       - $ref: '#/components/parameters/ProxyQueryWidth'
@@ -1046,6 +1083,8 @@ paths:
           $ref: '#/components/responses/ProxyUpstreamOkHead'
         '400':
           $ref: '#/components/responses/ProxyBadRequest'
+        '401':
+          $ref: '#/components/responses/ProxyUnauthorized'
         '402':
           $ref: '#/components/responses/ProxyPaymentRequired'
         '404':
@@ -1095,6 +1134,7 @@ paths:
       - $ref: '#/components/parameters/ProxyQueryTxId'
       - $ref: '#/components/parameters/ProxyQuerySymbols'
       - $ref: '#/components/parameters/ProxyQueryLimit'
+      - $ref: '#/components/parameters/ProxyQueryOffset'
       - $ref: '#/components/parameters/ProxyQueryMinConfirmations'
       - $ref: '#/components/parameters/ProxyQueryFormat'
       - $ref: '#/components/parameters/ProxyQueryWidth'
@@ -1109,6 +1149,8 @@ paths:
           $ref: '#/components/responses/ProxyUpstreamOk'
         '400':
           $ref: '#/components/responses/ProxyBadRequest'
+        '401':
+          $ref: '#/components/responses/ProxyUnauthorized'
         '402':
           $ref: '#/components/responses/ProxyPaymentRequired'
         '404':
@@ -2598,7 +2640,7 @@ paths:
       - pay
       operationId: getPayOrder
       summary: Get KasGate Pay order
-      description: 'One order of the authenticated merchant with its refunds and the signed itemized receipt; 404 for any other merchant''s order.'
+      description: 'One order of the authenticated merchant with its refunds and the signed itemized receipt; 404 for any other merchant''s order. Each refund in refunds includes refund_kas_usd_rate (decimal string, USD per KAS with 8 decimals) and refund_usd_value (decimal string, USD with 2 decimals). KAS refunds are valued at the completion rate; USDC and USDT refunds use the refunded asset amount at one USD per token. Both are null while the refund is awaiting payout, when no rate was available at completion, and for earlier refunds without a stored completion rate.'
       security:
       - MerchantBearer: []
       parameters:
@@ -2636,7 +2678,7 @@ paths:
       - pay
       operationId: listPayRefunds
       summary: List refunds of an order
-      description: 'Every refund instruction of the order, oldest first.'
+      description: 'Every refund instruction of the order, oldest first. Each refund in refunds includes refund_kas_usd_rate (decimal string, USD per KAS with 8 decimals) and refund_usd_value (decimal string, USD with 2 decimals). KAS refunds are valued at the completion rate; USDC and USDT refunds use the refunded asset amount at one USD per token. Both are null while the refund is awaiting payout, when no rate was available at completion, and for earlier refunds without a stored completion rate.'
       security:
       - MerchantBearer: []
       parameters:
@@ -2673,7 +2715,7 @@ paths:
       - pay
       operationId: createPayRefund
       summary: Create a refund instruction
-      description: 'Non-custodial: returns the recipient, amount, payout URI and memo the merchant pays from its own wallet. The order must be settled; the amount (default the full remainder) must fit the remaining refundable KAS and USD, counting awaiting_payout and completed refunds (checked under a row lock). The recipient defaults to customer_refund_address, then the payer address. Emits pay.refund_created.'
+      description: 'Non custodial: returns the recipient, amount, payout URI and memo the merchant pays from its own wallet. The order must be settled; the amount (when omitted, computed from the merchant''s refund_basis_default) must fit the remaining refundable KAS and USD, counting awaiting_payout and completed refunds (checked under a row lock). The recipient defaults to customer_refund_address, then the payer address. Honors an optional Idempotency-Key header (same key and same body returns the original refund; same key with a different body returns 409 idempotency_conflict). Emits pay.refund_created.'
       security:
       - MerchantBearer: []
       parameters:
@@ -2683,6 +2725,13 @@ paths:
         schema:
           type: string
           pattern: ^pay_[0-9a-f]{32}$
+      - name: Idempotency-Key
+        in: header
+        required: false
+        description: Optional idempotency key (1 to 128 ASCII characters from [A-Za-z0-9._-]). Replaying the same key with the same body returns the original refund; reusing it with a different body returns 409 idempotency_conflict.
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9._-]{1,128}$
       requestBody:
         required: true
         content:
@@ -2712,7 +2761,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApiError'
         '409':
-          description: order_not_settled
+          description: order_not_settled, idempotency_conflict or idempotency_in_progress
           content:
             application/json:
               schema:
@@ -2724,7 +2773,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApiError'
         '422':
-          description: invalid_request, invalid_refund_amount, refund_exceeds_remaining, invalid_recipient_address or recipient_address_required
+          description: invalid_request, invalid_idempotency_key, invalid_refund_amount, refund_exceeds_remaining, invalid_recipient_address or recipient_address_required
           content:
             application/json:
               schema:
@@ -2741,7 +2790,7 @@ paths:
       - pay
       operationId: confirmPayRefund
       summary: Confirm a refund payout
-      description: 'KAS: tx_hash must be an accepted testnet-10 transaction paying the recipient at least refund_sompi, accepted after the refund was created. The tx_hash is unique across refunds, can''t be an order payment or ledger txid, and is locked in Redis before it is verified. sandbox_simulate is only for demo orders and TN10 stablecoin refunds (settlement_mode tn10_sandbox). Mints a signed refund_receipt and emits pay.refund_completed.'
+      description: 'The merchant pays every refund from their own wallet. The gateway only records and verifies the payout; it never holds or moves funds. KAS: tx_hash must be an accepted transaction paying the recipient at least refund_sompi, accepted after the refund was created. On Mainnet, USDC and USDT refunds are confirmed by read only checks of tx_hash (0x followed by 64 hexadecimal characters): a confirmed transfer of the refund token to the refund recipient for at least the refund amount. Supported rails are USDC on Base, USDT on Base and USDT on BNB. On TN10, stablecoin refunds remain sandbox only and use sandbox_simulate=true. sandbox_simulate is only for demo orders and TN10 stablecoin refunds (settlement_mode tn10_sandbox), and simulated refunds are refused on Mainnet. The tx_hash is unique across refunds, cannot be an order payment or ledger txid, and is locked in Redis before it is verified. Mints a signed refund_receipt and emits pay.refund_completed.'
       security:
       - MerchantBearer: []
       parameters:
@@ -2948,7 +2997,7 @@ paths:
       - pay
       operationId: getBuyerTaxReceipt
       summary: Buyer tax receipt of a settled order
-      description: 'Public, read-only tax receipt of a SETTLED KasGate Pay order, addressed by its unguessable session id. Malformed ids, unknown sessions and orders that are not settled all answer 404, so unpaid checkouts are never exposed. Carries the line items, the locked rate, the Kaspa input txid and canonical explorer links, the stablecoin payout tx (null for direct KAS) and the signed BIP-340 receipt with the keys verification URL. Never includes merchant contact details or settlement provider fields. IP rate-limited (60 per minute).'
+      description: 'Public, read only tax receipt of a SETTLED KasGate Pay order, addressed by its unguessable session id. Malformed ids, unknown sessions and orders that are not settled all answer 404, so unpaid checkouts are never exposed. Carries the line items, the locked rate, the Kaspa input txid and canonical explorer links, the stablecoin payout tx (null for direct KAS) and the signed BIP 340 receipt with the keys verification URL. Never includes merchant contact details or settlement provider fields. IP rate limited (60 per minute). The response includes refund_status (none, partial or full) and refunds, a list of completed refunds ordered by completion time. Each refund has refund_id, status (completed), asset (KAS, USDC or USDT), chain (kaspa, base or bnb), amount_base_units (integer string: sompi for KAS, millionths for USDC and USDT), txid and completed_at (ISO 8601 UTC). Refunds awaiting payout and recipient addresses are never included.'
       security: []
       parameters:
       - name: session_id
@@ -2964,6 +3013,92 @@ paths:
             application/json:
               schema:
                 type: object
+                additionalProperties: true
+                properties:
+                  refund_status:
+                    type: string
+                    enum:
+                    - none
+                    - partial
+                    - full
+                    description: 'Refund state from completed refunds only: none when no refund is completed, partial when some value is refunded, and full when completed refunds cover the order total in KAS or in USD.'
+                  refunds:
+                    type: array
+                    description: Completed refunds, ordered by completion time. Empty when there are no completed refunds. Refunds awaiting payout are not listed. Recipient addresses are never included.
+                    items:
+                      type: object
+                      additionalProperties: false
+                      properties:
+                        refund_id:
+                          type: string
+                          pattern: ^rfd_[0-9a-f]{32}$
+                          description: Refund identifier.
+                        status:
+                          type: string
+                          enum:
+                          - completed
+                          description: Always completed in this public list.
+                        asset:
+                          type: string
+                          enum:
+                          - KAS
+                          - USDC
+                          - USDT
+                          description: Asset paid to the buyer.
+                        chain:
+                          type: string
+                          enum:
+                          - kaspa
+                          - base
+                          - bnb
+                          description: 'Chain of the refund payout: kaspa for KAS, base or bnb for stablecoins.'
+                        amount_base_units:
+                          type: string
+                          pattern: ^[0-9]+$
+                          description: 'Refunded amount as an integer string: sompi for KAS (8 decimals), millionths for USDC and USDT (6 decimals).'
+                        txid:
+                          type: string
+                          description: Payout transaction hash. A sandbox reference for a simulated TN10 refund.
+                        completed_at:
+                          type: string
+                          format: date-time
+                          description: ISO 8601 UTC time when the refund completed.
+                      required:
+                      - refund_id
+                      - status
+                      - asset
+                      - chain
+                      - amount_base_units
+                      - txid
+                      - completed_at
+                  fiat_currency:
+                    type:
+                    - string
+                    - 'null'
+                    description: ISO 4217 currency code of the merchant price when quoted in a local currency.
+                  fiat_amount:
+                    type:
+                    - string
+                    - 'null'
+                    description: Order total in fiat_currency as a decimal string.
+                  usd_fiat_rate:
+                    type:
+                    - string
+                    - 'null'
+                    description: Locked USD per 1 unit of fiat_currency at checkout.
+                  settlement_currency:
+                    type:
+                    - string
+                    - 'null'
+                    description: Settlement currency for stablecoin rails (USD).
+                  settlement_currency_note:
+                    type:
+                    - string
+                    - 'null'
+                    description: Note explaining USD pegged stablecoin settlement when priced in non-USD fiat.
+                required:
+                - refund_status
+                - refunds
           headers:
             Cache-Control:
               $ref: '#/components/headers/CacheControlNoStore'
@@ -4669,6 +4804,61 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+  /v1/merchants/me:
+    get:
+      tags:
+      - pay
+      operationId: getCurrentMerchant
+      summary: Get the authenticated merchant settings
+      description: 'The authenticated merchant and its settings, including refund_basis_default. Default basis of a refund created without amount_kas or amount_usd. usd_value refunds the remaining original USD value, converted to KAS at the order''s locked rate. kas_amount refunds the remaining original KAS amount, valued in USD at the order''s locked rate. Default: kas_amount.'
+      security:
+      - MerchantBearer: []
+      responses:
+        '200':
+          description: The merchant
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MerchantAccount'
+        '401':
+          description: missing or invalid merchant credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MerchantUnauthorizedError'
+    patch:
+      tags:
+      - pay
+      operationId: updateCurrentMerchant
+      summary: Update the authenticated merchant settings
+      description: Change the display name, the default prepaid credit expiry, or the default refund basis. Only fields present in the body change. Returns the updated merchant.
+      security:
+      - MerchantBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MerchantAccountUpdate'
+      responses:
+        '200':
+          description: The updated merchant
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MerchantAccount'
+        '401':
+          description: missing or invalid merchant credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MerchantUnauthorizedError'
+        '422':
+          description: validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /v1/merchants:
     get:
       tags:
@@ -5660,11 +5850,17 @@ components:
     ProxyBadRequest:
       description: 'Invalid request: invalid_payment_header (malformed, oversized or conflicting payment headers), invalid_idempotency_key,
         invalid_price_pin, unsupported_fee_version, private_not_enabled, private_method_unsupported, private_envelope_invalid
-        or bad_request. A 400 relayed from the seller upstream is returned as sent by the seller.'
+        or bad_request. A 400 relayed from the seller upstream is returned as sent by the seller, for example a detail object.'
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/ProxyBadRequestError'
+    ProxyUnauthorized:
+      description: Invalid, revoked or expired X-KasGate-Agent-Key header on a paid proxy call.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/AgentKeyUnauthorizedError'
     ProxyPaymentRequired:
       description: Payment required or payment rejected. A gateway-issued 402 carries PAYMENT-REQUIRED (base64 canonical JSON
         PaymentRequiredEnvelope) and, for endpoints with free trial calls, X-KasGate-Trial-Offer; the body mirrors the offers.
@@ -5943,10 +6139,21 @@ components:
       name: limit
       in: query
       required: false
-      description: "Maximum number of items to return (kaspa-utxos, rss-to-json)."
+      description: "Maximum number of items to return (kaspa-utxos, kaspa-address-txs, rss-to-json)."
       schema:
         type: integer
         example: 20
+    ProxyQueryOffset:
+      name: offset
+      in: query
+      required: false
+      description: "Number of items to skip for pagination (kaspa-address-txs)."
+      schema:
+        type: integer
+        minimum: 0
+        maximum: 10000
+        default: 0
+        example: 0
     ProxyQueryMinConfirmations:
       name: min_confirmations
       in: query
@@ -6473,6 +6680,10 @@ components:
           const: /v1/channels
           default: /v1/channels
           type: string
+        one_step_supported:
+          default: true
+          description: Whether the single call channel open and pay flow is supported on this endpoint.
+          type: boolean
       required:
       - price_sompi
       - params_url
@@ -8076,6 +8287,18 @@ components:
           type:
           - string
           - 'null'
+        refund_kas_usd_rate:
+          type:
+          - string
+          - 'null'
+          pattern: ^[0-9]+\.[0-9]{8}$
+          description: USD per KAS captured when the refund completed, as a decimal string with 8 decimals. Null while the refund is awaiting payout, when no rate was available at completion, and for earlier refunds without a stored completion rate.
+        refund_usd_value:
+          type:
+          - string
+          - 'null'
+          pattern: ^[0-9]+\.[0-9]{2}$
+          description: USD value of the refund as a decimal string with 2 decimals. For KAS, the refunded KAS amount multiplied by refund_kas_usd_rate. For USDC and USDT, the refunded asset amount, valued at one USD per token. Null whenever refund_kas_usd_rate is null.
       required:
       - refund_id
       - session_id
@@ -8089,16 +8312,103 @@ components:
       - payout_uri
       - memo
       type: object
+    MerchantAccount:
+      type: object
+      description: The authenticated merchant and its settings. Other merchant profile fields are returned as well.
+      additionalProperties: true
+      properties:
+        id:
+          type: string
+          format: uuid
+        display_name:
+          type: string
+        prepaid_expiry_days:
+          type:
+          - integer
+          - 'null'
+          description: Default prepaid credit expiry in days after the latest deposit; null means never expires.
+        refund_basis_default:
+          type: string
+          enum:
+          - usd_value
+          - kas_amount
+          default: kas_amount
+          description: 'Default basis of a refund created without amount_kas or amount_usd. usd_value refunds the remaining original USD value, converted to KAS at the order''s locked rate. kas_amount refunds the remaining original KAS amount, valued in USD at the order''s locked rate. Default: kas_amount.'
+        filing_currency:
+          type: string
+          enum:
+          - USD
+          - EUR
+          - GBP
+          - CAD
+          - AUD
+          - JPY
+          - CHF
+          - NZD
+          - SGD
+          - HKD
+          - SEK
+          - NOK
+          - DKK
+          default: USD
+          description: 'Currency the merchant files taxes in. Default: USD.'
+      required:
+      - id
+      - display_name
+      - refund_basis_default
+      - filing_currency
+    MerchantAccountUpdate:
+      type: object
+      description: Only fields present in the body change. Send at least one field.
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        prepaid_expiry_days:
+          type:
+          - integer
+          - 'null'
+          minimum: 1
+          maximum: 3650
+          description: Default prepaid credit expiry in days; null means never expires.
+        refund_basis_default:
+          type: string
+          enum:
+          - usd_value
+          - kas_amount
+          description: 'Default basis of a refund created without amount_kas or amount_usd. usd_value refunds the remaining original USD value, converted to KAS at the order''s locked rate. kas_amount refunds the remaining original KAS amount, valued in USD at the order''s locked rate. Default: kas_amount. Omit this field to keep the current setting. Any value other than usd_value or kas_amount, including null, returns 422.'
+        filing_currency:
+          type: string
+          enum:
+          - USD
+          - EUR
+          - GBP
+          - CAD
+          - AUD
+          - JPY
+          - CHF
+          - NZD
+          - SGD
+          - HKD
+          - SEK
+          - NOK
+          - DKK
+          description: 'Currency the merchant files taxes in. Omit this field to keep the current setting. Any other value, including null, returns 422.'
     PayRefundConfirmRequest:
       additionalProperties: false
       properties:
         tx_hash:
+          description: 'Payout transaction hash. KAS: 64 hexadecimal characters. Mainnet USDC and USDT: 0x followed by 64 hexadecimal characters, checked with read only requests. Send tx_hash or sandbox_simulate, not both.'
           maxLength: 128
           minLength: 1
           type:
           - string
           - 'null'
         sandbox_simulate:
+          description: Simulate the payout on TN10 only. Allowed for demo orders and TN10 stablecoin refunds; the recorded settlement_mode is tn10_sandbox. Refused on Mainnet.
           default: false
           type: boolean
       type: object
@@ -11605,12 +11915,35 @@ components:
       - spent_total_sompi
       - expires_at
       - status
-    ProxyBadRequestError:
+    AgentKeyUnauthorizedError:
       type: object
-      description: Load protection returns error and detail. The proxy route returns error and message, usually with null k402
-        and accepts; bad_request and unsupported_fee_version have only error and message. invalid_price_pin also includes code.
+      description: Error returned when X-KasGate-Agent-Key is missing, invalid, revoked or expired.
       required:
       - error
+      - code
+      - message
+      properties:
+        error:
+          type: string
+          enum:
+          - missing_agent_key
+          - invalid_agent_key
+          - agent_key_revoked
+          - agent_key_expired
+        code:
+          type: string
+          enum:
+          - missing_agent_key
+          - invalid_agent_key
+          - agent_key_revoked
+          - agent_key_expired
+        message:
+          type: string
+      additionalProperties: false
+    ProxyBadRequestError:
+      type: object
+      description: Load protection returns error and detail; relayed upstream 400 responses may return detail alone. The proxy route returns error and message, usually with null k402
+        and accepts; bad_request and unsupported_fee_version have only error and message. invalid_price_pin also includes code.
       properties:
         error:
           type: string
@@ -11656,8 +11989,11 @@ components:
             description: Error description returned by load protection.
       else:
         required:
+        - error
         - message
         properties:
+          error:
+            type: string
           message:
             type: string
             description: Error description returned by the proxy route or another middleware.

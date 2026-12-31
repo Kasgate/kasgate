@@ -1290,10 +1290,22 @@ class MerchantRead(ReadModel):
     created_at: datetime
     prepaid_expiry_days: int | None = None
     """CONTRACT v2.13: default prepaid credit expiry in days after the latest deposit (None = never expires)."""
-    refund_basis_default: Literal["usd_value", "kas_amount"] = "kas_amount"
-    """Default basis of a refund created without an amount: "usd_value" or "kas_amount"."""
-    filing_currency: str = "USD"
-    """Currency the merchant files in: USD, EUR, GBP, CAD, AUD, JPY, CHF, NZD, SGD, HKD, SEK, NOK or DKK."""
+    refund_basis_default: Literal["usd_value", "kas_amount"] = Field(
+        default="kas_amount",
+        description=(
+            "Default basis of a refund created without amount_kas or amount_usd. usd_value "
+            "refunds the remaining original USD value, converted to KAS at the order's locked "
+            "rate. kas_amount refunds the remaining original KAS amount, valued in USD at the "
+            "order's locked rate. Default: kas_amount."
+        ),
+    )
+    filing_currency: str = Field(
+        default="USD",
+        description=(
+            "Currency the merchant files taxes in: USD, EUR, GBP, CAD, AUD, JPY, CHF, NZD, SGD, "
+            "HKD, SEK, NOK or DKK. Default: USD."
+        ),
+    )
     has_passkey: bool = False
     payout_configured: bool = False
     payout_profile: PayoutProfileRead | None = None
@@ -1304,8 +1316,24 @@ class MerchantUpdate(StrictModel):
 
     display_name: str | None = Field(default=None, min_length=1, max_length=120)
     prepaid_expiry_days: PrepaidExpiryDays | None = None
-    refund_basis_default: Literal["usd_value", "kas_amount"] | None = None
-    filing_currency: str | None = None
+    refund_basis_default: Literal["usd_value", "kas_amount"] | None = Field(
+        default=None,
+        description=(
+            "Default basis of a refund created without amount_kas or amount_usd. usd_value "
+            "refunds the remaining original USD value, converted to KAS at the order's locked "
+            "rate. kas_amount refunds the remaining original KAS amount, valued in USD at the "
+            "order's locked rate. Default: kas_amount. Omit this field to keep the current "
+            "setting. Any value other than usd_value or kas_amount, including null, returns 422."
+        ),
+    )
+    filing_currency: str | None = Field(
+        default=None,
+        description=(
+            "Currency the merchant files taxes in: USD, EUR, GBP, CAD, AUD, JPY, CHF, NZD, SGD, "
+            "HKD, SEK, NOK or DKK. Omit this field to keep the current setting. Any other value, "
+            "including null, returns 422."
+        ),
+    )
 
     @field_validator("filing_currency")
     @classmethod
@@ -1701,7 +1729,9 @@ class EndpointRead(ReadModel):
 
     @computed_field  # type: ignore[prop-decorator]
     @property
-    def proxy_url(self) -> str:
+    def proxy_url(self) -> str | None:
+        if self.listing_type == "agent" and not self.upstream_url:
+            return None
         return f"{get_settings().public_base_url}{PROXY_PATH_PREFIX}/{self.slug}"
 
 

@@ -362,7 +362,7 @@ async def test_proxy_query_examples_are_network_aware(
 ) -> None:
     for kind, doc in (await _served(client)).items():
         params = {k: v for k, v in doc["components"]["parameters"].items() if k.startswith("ProxyQuery")}
-        assert len(params) == 19, kind
+        assert len(params) == 20, kind
         for name, param in params.items():
             assert "example" in param["schema"], (kind, name)
             assert "example.com" not in str(param["schema"]["example"]), (kind, name)

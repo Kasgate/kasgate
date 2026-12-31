@@ -141,4 +141,4 @@ async def test_merchant_unauthorized_matches_every_documented_route(
             assert set(response.json()) == {"detail"}
             assert response.headers["www-authenticate"] == "Bearer"
             checked += 1
-    assert checked == 44
+    assert checked == 46
