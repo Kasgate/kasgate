@@ -2,6 +2,7 @@ import type { NextRequest } from "next/server";
 import type { NextResponse } from "next/server";
 import { gatewayRequest } from "@/lib/server/gateway";
 import { fromGatewayFailure, isAuth, jsonError, jsonOk, readJsonBody, requireSession } from "@/lib/server/route";
+import { isRefundBasisDefault } from "@/lib/types";
 import { checkDisplayName, checkPrepaidExpiryDays } from "@/lib/validation";
 import type { MerchantRead, MerchantUpdate } from "@/lib/types";
 
@@ -20,7 +21,7 @@ export async function PATCH(request: NextRequest): Promise<NextResponse> {
   if (!isAuth(auth)) return auth;
   const body = await readJsonBody(request);
   if (!body) return jsonError("Request body must be a JSON object", 400);
-  const unknown = Object.keys(body).filter((key) => key !== "display_name" && key !== "prepaid_expiry_days");
+  const unknown = Object.keys(body).filter((key) => key !== "display_name" && key !== "prepaid_expiry_days" && key !== "refund_basis_default");
   if (unknown.length > 0) return jsonError(`Unknown field(s): ${unknown.join(", ")}`, 422);
   const payload: MerchantUpdate = {};
   if ("display_name" in body) {
@@ -32,6 +33,12 @@ export async function PATCH(request: NextRequest): Promise<NextResponse> {
     const days = checkPrepaidExpiryDays(body.prepaid_expiry_days);
     if (!days.ok) return jsonError(days.error, 422);
     payload.prepaid_expiry_days = days.value;
+  }
+  if ("refund_basis_default" in body) {
+    if (!isRefundBasisDefault(body.refund_basis_default)) {
+      return jsonError('refund_basis_default must be "usd_value" or "kas_amount"', 422);
+    }
+    payload.refund_basis_default = body.refund_basis_default;
   }
   if (Object.keys(payload).length === 0) return jsonError("send at least one field to change", 422);
   const result = await gatewayRequest<MerchantRead>("/v1/merchants/me", { method: "PATCH", bearer: auth.token, body: JSON.stringify(payload) });

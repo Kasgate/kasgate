@@ -81,6 +81,8 @@ export interface BuyerTaxReceipt {
   kaspa_input_tx: BuyerReceiptKaspaTx | null;
   direct_kas_settlement_tx?: BuyerReceiptKaspaTx | null;
   payout_tx: BuyerReceiptPayoutTx | null;
+  /** Completed refunds, or null when the order has none. Optional so older receipt builders stay valid. */
+  refund_summary?: BuyerReceiptRefundSummary | null;
   signed_receipt: BuyerReceiptSignedProof;
 }
 
@@ -131,6 +133,12 @@ export const BUYER_RECEIPT_COPY = {
   loadingReceipt: "Loading tax receipt...",
   retryLoad: "Try again",
   backToHome: "Return to KasGate",
+  refundHeading: "Refund",
+  refundedFull: "Refunded",
+  refundedPartial: "Partially refunded",
+  refundedAmountLabel: "Refunded amount",
+  refundTxLabel: "Refund transaction",
+  viewRefundExplorer: "View refund on explorer",
 } as const;
 
 export function isValidPaySessionId(value: unknown): value is string {
@@ -459,6 +467,148 @@ export function normalizeLineItems(
   return out;
 }
 
+export type BuyerRefundOverallStatus = "partial" | "full";
+
+export interface BuyerReceiptRefund {
+  refund_id: string | null;
+  asset: "KAS" | "USDC" | "USDT";
+  chain: string | null;
+  /** Exact amount in the asset's base units (sompi for KAS, 1e-6 for USDC and USDT), as a decimal integer string. */
+  amount_base_units: string | null;
+  /** Display amount in the asset's own decimals, for example "1.50000001 KAS" or "2.500000 USDC". */
+  amount_display: string;
+  txid: string | null;
+  explorer_url: string | null;
+  completed_at: string | null;
+}
+
+export interface BuyerReceiptRefundSummary {
+  status: BuyerRefundOverallStatus;
+  refunds: BuyerReceiptRefund[];
+  /** Totals per asset, in the order the assets first appear. */
+  totals: { asset: "KAS" | "USDC" | "USDT"; amount_display: string }[];
+}
+
+const REFUND_ASSET_DECIMALS: Record<"KAS" | "USDC" | "USDT", number> = { KAS: 8, USDC: 6, USDT: 6 };
+
+function refundAsset(value: unknown): "KAS" | "USDC" | "USDT" | null {
+  const asset = asNonEmptyString(value)?.toUpperCase();
+  return asset === "KAS" || asset === "USDC" || asset === "USDT" ? asset : null;
+}
+
+/** Exact decimal string (or safe integer) to base units at the given decimals, without floating point. Null if inexact. */
+function decimalToBaseUnits(value: unknown, decimals: number): bigint | null {
+  if (typeof value === "number") {
+    if (!Number.isSafeInteger(value) || value < 0) return null;
+    return BigInt(value) * 10n ** BigInt(decimals);
+  }
+  if (typeof value !== "string") return null;
+  const match = /^(\d+)(?:\.(\d+))?$/.exec(value.trim());
+  if (!match) return null;
+  const fraction = match[2] ?? "";
+  if (fraction.length > decimals && /[1-9]/.test(fraction.slice(decimals))) return null;
+  const kept = fraction.slice(0, decimals).padEnd(decimals, "0");
+  return BigInt(match[1] + kept);
+}
+
+function baseUnitsValue(value: unknown): bigint | null {
+  if (typeof value === "number") return Number.isSafeInteger(value) && value >= 0 ? BigInt(value) : null;
+  if (typeof value === "string" && /^\d+$/.test(value.trim())) return BigInt(value.trim());
+  return null;
+}
+
+function groupThousands(digits: string): string {
+  return digits.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+}
+
+/** Formats base units with exactly the asset's decimals (KAS 8, USDC and USDT 6). */
+export function formatRefundAssetAmount(asset: "KAS" | "USDC" | "USDT", baseUnits: bigint): string {
+  const decimals = REFUND_ASSET_DECIMALS[asset];
+  if (asset === "KAS") return formatExactKas(baseUnits) + " KAS";
+  const scale = 10n ** BigInt(decimals);
+  return groupThousands((baseUnits / scale).toString()) + "." + (baseUnits % scale).toString().padStart(decimals, "0") + " " + asset;
+}
+
+function refundAmountBaseUnits(rec: Record<string, unknown>, asset: "KAS" | "USDC" | "USDT"): bigint | null {
+  const decimals = REFUND_ASSET_DECIMALS[asset];
+  const explicit = baseUnitsValue(rec.amount_base_units);
+  if (explicit !== null) return explicit;
+  if (rec.refund_asset_amount !== undefined && rec.refund_asset_amount !== null) {
+    const units = decimalToBaseUnits(rec.refund_asset_amount, decimals);
+    if (units !== null) return units;
+  }
+  if (asset === "KAS") {
+    const sompi = parseSompi(rec.refund_sompi);
+    if (sompi !== null) return sompi;
+    return exactKasToSompi(asNonEmptyString(rec.refund_kas));
+  }
+  // Stablecoin refunds are recorded at the USD value paid out, which the export writes as the asset amount.
+  return decimalToBaseUnits(rec.refund_usd, decimals);
+}
+
+function isCompletedRefund(rec: Record<string, unknown>): boolean {
+  const status = asNonEmptyString(rec.status)?.toLowerCase();
+  if (status) return status === "completed";
+  return Boolean(asNonEmptyString(rec.txid) ?? asNonEmptyString(rec.tx_hash)) || Boolean(asNonEmptyString(rec.completed_at));
+}
+
+/**
+ * Refund summary for a buyer receipt, or null when nothing was refunded (the receipt then shows no refund section).
+ * Reads the proposed public receipt fields (refund_status, refunds[].amount_base_units, refunds[].txid) and falls back
+ * to the merchant order refund fields (refund_sompi, refund_kas, refund_usd, refund_asset_amount, tx_hash).
+ */
+export function normalizeReceiptRefunds(
+  source: Record<string, unknown>,
+  context: { network: string; settlementChain: string | null; grossSompi: bigint | null; amountUsd: string | null },
+): BuyerReceiptRefundSummary | null {
+  const declared = asNonEmptyString(source.refund_status)?.toLowerCase() ?? null;
+  if (declared === "none") return null;
+  const rows = Array.isArray(source.refunds) ? source.refunds : [];
+  const refunds: BuyerReceiptRefund[] = [];
+  const unitsByAsset = new Map<"KAS" | "USDC" | "USDT", bigint>();
+  for (const raw of rows) {
+    const rec = asRecord(raw);
+    if (!rec || !isCompletedRefund(rec)) continue;
+    const asset = refundAsset(rec.asset) ?? refundAsset(rec.refund_asset) ?? "KAS";
+    const units = refundAmountBaseUnits(rec, asset);
+    const txid = asNonEmptyString(rec.txid) ?? asNonEmptyString(rec.tx_hash);
+    const chain = asNonEmptyString(rec.chain) ?? (asset === "KAS" ? "kaspa" : context.settlementChain);
+    const explorer =
+      safeExplorerUrl(rec.explorer_url) ??
+      (txid ? (asset === "KAS" ? buildKaspaExplorerUrl(txid, context.network) : buildPayoutExplorerUrl(txid, chain, context.network)) : null);
+    if (units !== null) unitsByAsset.set(asset, (unitsByAsset.get(asset) ?? 0n) + units);
+    refunds.push({
+      refund_id: asNonEmptyString(rec.refund_id),
+      asset,
+      chain,
+      amount_base_units: units === null ? null : units.toString(),
+      amount_display: units === null ? BUYER_RECEIPT_COPY.notAvailable : formatRefundAssetAmount(asset, units),
+      txid,
+      explorer_url: explorer,
+      completed_at: asNonEmptyString(rec.completed_at),
+    });
+  }
+  let status: BuyerRefundOverallStatus | null = declared === "full" || declared === "partial" ? declared : null;
+  if (!status) {
+    if (refunds.length === 0) return null;
+    status = inferRefundStatus(unitsByAsset, context);
+  }
+  const totals = [...unitsByAsset.entries()].map(([asset, units]) => ({ asset, amount_display: formatRefundAssetAmount(asset, units) }));
+  return { status, refunds, totals };
+}
+
+function inferRefundStatus(
+  unitsByAsset: Map<"KAS" | "USDC" | "USDT", bigint>,
+  context: { grossSompi: bigint | null; amountUsd: string | null },
+): BuyerRefundOverallStatus {
+  if (unitsByAsset.size !== 1) return "partial";
+  const only = Array.from(unitsByAsset.entries())[0];
+  if (!only) return "partial";
+  const [asset, units] = only;
+  const original = asset === "KAS" ? context.grossSompi : decimalToBaseUnits(context.amountUsd, 6);
+  return original !== null && original > 0n && units >= original ? "full" : "partial";
+}
+
 export function normalizeBuyerTaxReceipt(raw: unknown, gatewayBase: string = GATEWAY_PUBLIC_URL): BuyerTaxReceipt | null {
   const rec = asRecord(raw);
   if (!rec) return null;
@@ -533,6 +683,12 @@ export function normalizeBuyerTaxReceipt(raw: unknown, gatewayBase: string = GAT
     line_items: normalizeLineItems(rec.line_items, merchantName, amountUsd),
     kaspa_input_tx: kaspaInputTx,
     payout_tx: payoutTx,
+    refund_summary: normalizeReceiptRefunds(rec, {
+      network,
+      settlementChain,
+      grossSompi: parseSompi(rec.gross_sompi) ?? exactKasToSompi(asNonEmptyString(rec.kas_amount)),
+      amountUsd,
+    }),
     signed_receipt: {
       signed,
       receipt_id: asNonEmptyString(signedRec?.receipt_id) ?? asNonEmptyString(rec.receipt_id),
@@ -691,6 +847,12 @@ export function fromPayOrder(
     rail: asNonEmptyString((order as Record<string, unknown>).rail),
     line_items: normalizeLineItems(orderItems, payOrderItemName(order), amountUsd, true),
     kaspa_input_tx: txid ? { txid, explorer_url: buildKaspaExplorerUrl(txid, network) } : null,
+    refund_summary: normalizeReceiptRefunds(order as Record<string, unknown>, {
+      network,
+      settlementChain,
+      grossSompi: parseSompi(order.gross_sompi) ?? exactKasToSompi(asNonEmptyString(order.kas_amount)),
+      amountUsd,
+    }),
     direct_kas_settlement_tx: directSettlementHash
       ? { txid: directSettlementHash, explorer_url: buildKaspaExplorerUrl(directSettlementHash, network) }
       : null,
