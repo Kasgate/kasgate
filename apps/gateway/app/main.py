@@ -15,6 +15,7 @@ from redis.asyncio import Redis
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.agent_budgets import agent_self_router
 from app.agent_budgets import router as agent_budgets_router
 from app.api_routes import router as api_router
 from app.api_routes import well_known_router
@@ -31,6 +32,7 @@ from app.debit_sweeper import DebitSweeper
 from app.deps import get_sessionmaker
 from app.directory_playground import router as directory_playground_router
 from app.disputes import router as disputes_router
+from app.error_alerts import install_error_alerts
 from app.failed_delivery import router as failed_delivery_router
 from app.failed_delivery import sweep_pass as failed_delivery_sweep_pass
 from app.faucet import router as faucet_router
@@ -258,6 +260,7 @@ def create_app() -> FastAPI:
     app.add_middleware(NoStorePaidMiddleware)
     # Baseline security headers (nosniff, frame DENY, referrer policy, HSTS over HTTPS / on mainnet) on every response.
     app.add_middleware(SecurityHeadersMiddleware, kaspa_network=settings.kaspa_network)
+    install_error_alerts(app)
     # Outermost: an encrypted request's caller IP is hashed and cleared before any other code or log sees it.
     app.add_middleware(PrivateRequestPrivacyMiddleware)
     # Outermost of all: public CORS (Access-Control-Allow-Origin: *) on GET /v1/public/feed only.
@@ -283,6 +286,7 @@ def create_app() -> FastAPI:
     app.include_router(webhooks_router)
     app.include_router(l1_webhooks_router)
     app.include_router(agent_budgets_router)
+    app.include_router(agent_self_router)
     app.include_router(directory_playground_router)
     app.include_router(kaspa_l1_feeds_router)
     app.include_router(proxy_router)

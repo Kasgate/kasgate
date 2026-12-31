@@ -487,6 +487,12 @@ class Settings(BaseSettings):
         cleaned = v.strip()
         return cleaned if cleaned else None
 
+    # Signed server error alerts. Empty URL disables alerts. Testnet sends only when a URL is explicitly set.
+    kasgate_alert_webhook_url: str = Field(default="", repr=False)
+    kasgate_alert_webhook_secret: SecretStr | None = None
+    # Comma-separated merchant IDs excluded from error alerts, such as the internal demo store.
+    kasgate_alert_ignore_merchant_ids: str = ""
+
     # Shared secret for the internal paid-feed upstreams (GET /internal/feeds/*). KasGate injects it as the feed
     # endpoint's upstream header, so the feeds are reachable only through the paid proxy. Unset = feeds return 404.
     feed_secret: SecretStr | None = None
