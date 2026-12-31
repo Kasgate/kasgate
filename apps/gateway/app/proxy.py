@@ -86,6 +86,7 @@ from app.agent_budgets import (
     refund_agent_budget_debit,
     resolve_active_agent_key_identity,
 )
+from app.agent_listings import buyer_visible_listing
 from app.bazaar import (
     HEADER_NAME_CHARS,
     PAYMENT_REQUIRED_HEADER_LIMIT,
@@ -2501,7 +2502,12 @@ async def _paywalled_proxy(
         await session.execute(
             select(Endpoint, Merchant.kaspa_address)
             .join(Merchant, Merchant.id == Endpoint.merchant_id)
-            .where(Endpoint.slug == slug, Endpoint.is_active.is_(True), Merchant.is_active.is_(True))
+            .where(
+                Endpoint.slug == slug,
+                Endpoint.is_active.is_(True),
+                Merchant.is_active.is_(True),
+                buyer_visible_listing(),
+            )
         )
     ).one_or_none()
     if row is None or row[1] is None:

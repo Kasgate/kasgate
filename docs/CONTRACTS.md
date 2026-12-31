@@ -1440,5 +1440,9 @@ These columns are appended to the CSV, after all earlier columns:
 | `refund_date_utc` | UTC time when the refund was completed |
 | `refund_asset` | Asset of the refund: `KAS`, `USDC` or `USDT` |
 | `refund_asset_amount` | Exact amount refunded in `refund_asset`: 8 decimal places for `KAS`, 6 for `USDC` and `USDT` |
+| `refund_kas_usd_rate` | USD per KAS captured when the refund completed, with 8 decimal places. Empty for order rows and refunds without a stored rate |
+| `refund_usd_value` | Refund value in USD, with 2 decimal places, rounded half up. `KAS` amount multiplied by `refund_kas_usd_rate`; `USDC` and `USDT` use the refunded asset amount at one USD per token. Empty whenever `refund_kas_usd_rate` is empty |
 
-Refund rows link to their order through `session_id` and `order_id`. Order rows leave the six individual refund columns empty and keep the existing refund summary columns (`refund_count`, `refunded_kas`, `refunded_usd` and `refund_tx_hashes`).
+Refund rows link to their order through `session_id` and `order_id`. Order rows leave the individual refund columns empty and keep the existing refund summary columns (`refund_count`, `refunded_kas`, `refunded_usd` and `refund_tx_hashes`).
+
+When a refund completes, the gateway captures the KAS/USD rate from the same oracle used by Pay checkout. If the oracle is unavailable, the refund still completes and both new fields remain empty. No fallback rate or backfill is used. Merchant refund objects, including `refunds[]` in `GET /v1/pay/orders/{session_id}` and `GET /v1/pay/orders/{session_id}/refunds`, return these fields as decimal strings, or `null` when unavailable.

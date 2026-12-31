@@ -280,7 +280,12 @@ class DirectoryCacheMiddleware:
         async def send_cached(message: Message) -> None:
             if message["type"] == "http.response.start":
                 headers = MutableHeaders(scope=message)
-                if message["status"] == 200 and not personal and "set-cookie" not in headers:
+                if (
+                    message["status"] == 200
+                    and not personal
+                    and "set-cookie" not in headers
+                    and headers.get("cache-control") != "no-store"
+                ):
                     headers["Cache-Control"] = DIRECTORY_CACHE_CONTROL
                     # Public discovery CORS answers every origin with Access-Control-Allow-Origin: *.
                     vary = [

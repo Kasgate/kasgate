@@ -7,10 +7,10 @@
  * Requires at least: 6.2
  * Requires PHP:      8.1
  * WC requires at least: 8.2
- * WC tested up to:   9.6
+ * WC tested up to:   11.4
  * Author:            KasGate
  * Author URI:        https://kasgate.app
- * License:           GPL-2.0-or-later
+ * License:           GPLv2 or later
  * License URI:       https://www.gnu.org/licenses/gpl-2.0.html
  * Text Domain:       kasgate-pay-for-woocommerce
  *
@@ -33,14 +33,51 @@ require_once KASGATE_PAY_WC_DIR . 'includes/class-kasgate-webhook-verifier.php';
 require_once KASGATE_PAY_WC_DIR . 'includes/class-kasgate-api-client.php';
 
 /**
- * Declare compatibility with WooCommerce High-Performance Order Storage.
+ * Declare compatibility with WooCommerce High-Performance Order Storage and the Cart and Checkout blocks.
  */
 function kasgate_pay_wc_declare_compatibility(): void {
 	if ( class_exists( '\Automattic\WooCommerce\Utilities\FeaturesUtil' ) ) {
 		\Automattic\WooCommerce\Utilities\FeaturesUtil::declare_compatibility( 'custom_order_tables', KASGATE_PAY_WC_FILE, true );
+		\Automattic\WooCommerce\Utilities\FeaturesUtil::declare_compatibility( 'cart_checkout_blocks', KASGATE_PAY_WC_FILE, true );
 	}
 }
+
+/**
+ * Register KasGate Pay with the WooCommerce Cart and Checkout blocks.
+ *
+ * @param mixed $registry Payment method registry supplied by WooCommerce Blocks.
+ */
+function kasgate_pay_wc_register_blocks_integration( $registry ): void {
+	if ( ! class_exists( '\Automattic\WooCommerce\Blocks\Payments\Integrations\AbstractPaymentMethodType' ) || ! class_exists( 'KasGate_Pay_WC_Gateway' ) ) {
+		return;
+	}
+	if ( ! is_object( $registry ) || ! method_exists( $registry, 'register' ) ) {
+		return;
+	}
+	require_once KASGATE_PAY_WC_DIR . 'includes/class-kasgate-blocks-integration.php';
+	$registry->register( new KasGate_Pay_Blocks_Integration() );
+}
+if ( function_exists( 'add_action' ) ) {
+	add_action( 'woocommerce_blocks_payment_method_type_registration', 'kasgate_pay_wc_register_blocks_integration' );
+}
 add_action( 'before_woocommerce_init', 'kasgate_pay_wc_declare_compatibility' );
+
+/**
+ * Migrate legacy option and transient names to the kasgate_pay_ prefix on upgrade.
+ */
+function kasgate_pay_wc_maybe_migrate_options(): void {
+	if ( ! function_exists( 'get_option' ) || ! function_exists( 'update_option' ) ) {
+		return;
+	}
+	$installed = (string) get_option( 'kasgate_pay_db_version', '' );
+	if ( KASGATE_PAY_WC_VERSION === $installed ) {
+		return;
+	}
+	if ( class_exists( 'KasGate_Pay_Pairing' ) ) {
+		KasGate_Pay_Pairing::migrate_legacy_transients();
+	}
+	update_option( 'kasgate_pay_db_version', KASGATE_PAY_WC_VERSION );
+}
 
 /**
  * Register the gateway once WooCommerce is loaded.
@@ -52,12 +89,13 @@ function kasgate_pay_wc_init(): void {
 	}
 	require_once KASGATE_PAY_WC_DIR . 'includes/class-wc-gateway-kasgate-pay.php';
 	require_once KASGATE_PAY_WC_DIR . 'includes/class-kasgate-pairing.php';
+	kasgate_pay_wc_maybe_migrate_options();
 	KasGate_Pay_Pairing::register();
 
 	add_filter(
 		'woocommerce_payment_gateways',
 		static function ( $gateways ) {
-			$gateways[] = 'WC_Gateway_KasGate_Pay';
+			$gateways[] = 'KasGate_Pay_WC_Gateway';
 			return $gateways;
 		}
 	);

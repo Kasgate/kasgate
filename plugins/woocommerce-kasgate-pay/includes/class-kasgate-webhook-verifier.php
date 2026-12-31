@@ -22,16 +22,16 @@
 
 declare(strict_types=1);
 
-if ( ! defined( 'ABSPATH' ) && 'cli' !== PHP_SAPI ) {
+if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-if ( ! class_exists( 'KasGate_Webhook_Verifier' ) ) {
+if ( ! class_exists( 'KasGate_Pay_Webhook_Verifier' ) ) {
 
 	/**
 	 * Verifies HMAC-SHA256 signed KasGate webhook deliveries.
 	 */
-	final class KasGate_Webhook_Verifier {
+	final class KasGate_Pay_Webhook_Verifier {
 
 		public const SIGNATURE_HEADER  = 'X-KasGate-Signature';
 		public const TIMESTAMP_HEADER  = 'X-KasGate-Timestamp';
@@ -205,7 +205,7 @@ if ( ! class_exists( 'KasGate_Webhook_Verifier' ) ) {
 			} catch ( \JsonException $e ) {
 				return $fail( 'invalid_json' );
 			}
-			if ( ! is_array( $event ) || array_is_list( $event ) ) {
+			if ( ! is_array( $event ) || self::is_list_array( $event ) ) {
 				return $fail( 'invalid_envelope' );
 			}
 
@@ -238,6 +238,18 @@ if ( ! class_exists( 'KasGate_Webhook_Verifier' ) ) {
 				'reason' => 'ok',
 				'event'  => $event,
 			);
+		}
+
+/**
+		 * Check whether an array is a sequential list (compatible with WordPress 6.2+).
+		 *
+		 * @param array<mixed> $value Array to check.
+		 */
+		private static function is_list_array( array $value ): bool {
+			if ( array() === $value ) {
+				return true;
+			}
+			return array_keys( $value ) === range( 0, count( $value ) - 1 );
 		}
 
 		/**

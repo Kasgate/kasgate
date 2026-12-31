@@ -75,7 +75,7 @@ $now = time();
 
 $code = $P::generate_code();
 check( 'pairing code is 64 hex chars (32 random bytes)', 1 === preg_match( '/^[0-9a-f]{64}$/', $code ) );
-check( 'only the hash of the code is stored', $code !== ( get_transient( 'kasgate_pair_token' )['hash'] ?? '' ) && hash( 'sha256', $code ) === get_transient( 'kasgate_pair_token' )['hash'] );
+check( 'only the hash of the code is stored', $code !== ( get_transient( 'kasgate_pay_pair_token' )['hash'] ?? '' ) && hash( 'sha256', $code ) === get_transient( 'kasgate_pay_pair_token' )['hash'] );
 
 [ $raw, $ts, $sig, $nonce ] = signed( $code, array( 'action' => 'pair', 'session_id' => $sid, 'pairing_code' => $code ), $now - 301 );
 check( 'timestamp outside 300 seconds is rejected', 403 === $P::process( $raw, $ts, $sig, $now, $nonce )['status'] );
@@ -88,7 +88,7 @@ $res = $P::process( $raw, $ts, $sig, $now, $nonce );
 check( 'valid pair succeeds', 200 === $res['status'] && true === $res['body']['ok'] );
 $secret = (string) ( $res['body']['session_secret'] ?? '' );
 check( 'session secret issued', 64 === strlen( $secret ) );
-check( 'pairing code consumed', false === get_transient( 'kasgate_pair_token' ) );
+check( 'pairing code consumed', false === get_transient( 'kasgate_pay_pair_token' ) );
 check( 'replay of the same pair request fails', 403 === $P::process( $raw, $ts, $sig, $now, $nonce )['status'] );
 
 $GLOBALS['kg_options']['woocommerce_kasgate_pay_settings'] = array( 'enabled' => 'no', 'network' => 'mainnet', 'title' => 'KasGate Pay' );
@@ -114,13 +114,13 @@ check( 'apply writes allowlisted settings only', 200 === $res['status'] && 'yes'
 $res = $P::process( $raw, $ts, $sig, $now, $nonce );
 $opt = get_option( 'woocommerce_kasgate_pay_settings' );
 check( 'rollback restores the snapshot', 200 === $res['status'] && 'no' === $opt['enabled'] && 'mainnet' === $opt['network'] );
-check( 'rollback revokes the session key', false === get_transient( 'kasgate_pair_session' ) );
+check( 'rollback revokes the session key', false === get_transient( 'kasgate_pay_pair_session' ) );
 
 [ $raw, $ts, $sig, $nonce ] = signed( $secret, array( 'action' => 'apply', 'session_id' => $sid, 'settings' => array( 'network' => 'testnet' ) ), $now );
 check( 'revoked session key cannot apply', 403 === $P::process( $raw, $ts, $sig, $now, $nonce )['status'] );
 
 $code = $P::generate_code();
-$GLOBALS['kg_transients']['kasgate_pair_token']['expires_at'] = $now - 1;
+$GLOBALS['kg_transients']['kasgate_pay_pair_token']['expires_at'] = $now - 1;
 [ $raw, $ts, $sig, $nonce ] = signed( $code, array( 'action' => 'pair', 'session_id' => $sid, 'pairing_code' => $code ), $now );
 check( 'expired pairing code is rejected', 403 === $P::process( $raw, $ts, $sig, $now, $nonce )['status'] );
 
@@ -138,6 +138,27 @@ check( 'apply with fresh nonce succeeds', 200 === $P::process( $raw, $ts, $sig, 
 check( 'replayed nonce is rejected', 'nonce_replayed' === ( $P::process( $raw, $ts, $sig, $now, $nonce )['body']['error'] ?? '' ) );
 [ $raw, $ts, $sig, $nonce ] = signed( $secret, array( 'action' => 'rollback', 'session_id' => $sid ), $now, 'applynonce00000001' );
 check( 'nonce reused across actions is rejected', 'nonce_replayed' === ( $P::process( $raw, $ts, $sig, $now, $nonce )['body']['error'] ?? '' ) );
+
+
+// Legacy transient migration: read old, write new, delete old.
+$GLOBALS['kg_transients'] = array(
+	'kasgate_pair_token'   => array( 'hash' => 'legacy_hash', 'expires_at' => $now + 600 ),
+	'kasgate_pair_session' => array( 'session_id' => 'legacy_sid', 'expires_at' => $now + 1200 ),
+);
+KasGate_Pay_Pairing::migrate_legacy_transients();
+check( 'legacy pairing code migrated to kasgate_pay_pair_token', 'legacy_hash' === ( get_transient( 'kasgate_pay_pair_token' )['hash'] ?? '' ) );
+check( 'legacy pairing code deleted', false === get_transient( 'kasgate_pair_token' ) );
+check( 'legacy pairing session migrated to kasgate_pay_pair_session', 'legacy_sid' === ( get_transient( 'kasgate_pay_pair_session' )['session_id'] ?? '' ) );
+check( 'legacy pairing session deleted', false === get_transient( 'kasgate_pair_session' ) );
+
+// Migration does not overwrite an existing new transient.
+$GLOBALS['kg_transients'] = array(
+	'kasgate_pair_token'     => array( 'hash' => 'old_hash', 'expires_at' => $now + 600 ),
+	'kasgate_pay_pair_token' => array( 'hash' => 'new_hash', 'expires_at' => $now + 600 ),
+);
+KasGate_Pay_Pairing::migrate_legacy_transients();
+check( 'existing new transient preserved during migration', 'new_hash' === ( get_transient( 'kasgate_pay_pair_token' )['hash'] ?? '' ) );
+check( 'legacy transient still cleaned up', false === get_transient( 'kasgate_pair_token' ) );
 
 echo "\n{$passed} passed, {$failed} failed\n";
 exit( $failed > 0 ? 1 : 0 );

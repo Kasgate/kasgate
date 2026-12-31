@@ -8,6 +8,7 @@ import { useState } from "react";
 import { ApiError, apiFetch, errorMessage } from "@/lib/api-client";
 import { privateConfigErrorMessage } from "@/lib/private-402";
 import { listedPrice } from "@/lib/format";
+import { endpointVisibility, isProfileOnlyAgent } from "@/lib/agent-endpoint-edit";
 import { settlementRouteLabel } from "@/lib/settlement-route";
 import type { EndpointRead, EndpointUpdate } from "@/lib/types";
 import { classifyPayout409Error, type Payout409Info } from "@/lib/walletless";
@@ -63,6 +64,20 @@ export function EndpointsPanel({ endpoints, onChanged, onUnauthorized, onJumpToP
       onChanged();
     } catch (e) {
       handle(e, "form");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function toggleVisibility(endpoint: EndpointRead) {
+    setBusyId(endpoint.id);
+    setError(null);
+    try {
+      const visibility = endpointVisibility(endpoint) === "public" ? "private" : "public";
+      await apiFetch<EndpointRead>(`/api/endpoints/${endpoint.id}`, { method: "PATCH", body: { visibility } satisfies EndpointUpdate });
+      onChanged();
+    } catch (e) {
+      handle(e, "list");
     } finally {
       setBusyId(null);
     }
@@ -149,6 +164,8 @@ export function EndpointsPanel({ endpoints, onChanged, onUnauthorized, onJumpToP
                         Direct L1
                       </span>
                     ) : null}
+                    {endpoint.listing_type === "agent" ? <span className="badge border-kas-800 bg-kas-500/10 text-kas-300">Agent</span> : null}
+                    {endpoint.listing_type === "agent" && !endpoint.is_public_listed ? <span className="badge border-zinc-700 bg-zinc-900 text-zinc-400">private</span> : null}
                     {endpoint.is_public_listed ? <span className="badge border-zinc-700 bg-zinc-900 text-zinc-400">listed</span> : null}
                     {endpoint.prepaid_only ? <span className="badge border-kas-800 bg-kas-500/10 text-kas-300">prepaid only</span> : null}
                     {endpoint.channels_enabled ? <span className="badge border-amber-800 bg-amber-950/50 text-amber-300">{IS_TESTNET ? "Payment channels (Testnet)" : "Payment channels"}</span> : null}
@@ -165,6 +182,10 @@ export function EndpointsPanel({ endpoints, onChanged, onUnauthorized, onJumpToP
                       <span key={role} className="badge border-sky-800 bg-sky-500/10 text-sky-300" title={ROLE_LABELS[role] ?? "Agent role"}>{role}</span>
                     ))}
                   </div>
+                  {isProfileOnlyAgent(endpoint) ? (
+                    <p className="mt-2 text-sm text-zinc-400" data-endpoint-profile-only="">Profile only. This agent is not charged through KasGate.</p>
+                  ) : (
+                    <>
                   <div className="mt-2 flex flex-wrap items-center gap-2">
                     <code className="max-w-full overflow-x-auto rounded border border-zinc-800 bg-zinc-950 px-2 py-1 font-mono text-xs text-kas-300">{endpoint.proxy_url}</code>
                     <CopyButton value={endpoint.proxy_url} label="Copy" />
@@ -179,18 +200,31 @@ export function EndpointsPanel({ endpoints, onChanged, onUnauthorized, onJumpToP
                     <ExternalLink className="h-3 w-3 shrink-0" aria-hidden />
                     {endpoint.upstream_url}
                   </p>
+                      </>
+                  )}
                 </div>
+                {isProfileOnlyAgent(endpoint) ? (
+                  null
+                ) : (
+                  <>
                 <div className="ml-auto min-w-0 max-w-full text-right [overflow-wrap:anywhere]">
                   <div className="font-mono text-lg font-semibold text-zinc-100">{listedPrice(endpoint).primary}</div>
                   <div className="font-mono text-xs text-zinc-500">{endpoint.pricing_mode === "metered" ? "billed from prepaid" : `${listedPrice(endpoint).secondary} / call`}</div>
                   <div className="mt-1 font-mono text-xs text-zinc-500">{endpoint.allowed_methods.join(" · ")}</div>
                 </div>
+                  </>
+                )}
               </div>
               <div className="mt-3 flex flex-wrap gap-2 border-t border-zinc-800 pt-3">
                 <button type="button" className="btn-secondary px-3 py-1.5 text-xs" onClick={() => { setFormError(null); setEditing(endpoint); }} disabled={busyId === endpoint.id}>
                   <Pencil className="h-3.5 w-3.5" aria-hidden />
                   Edit
                 </button>
+                {endpoint.listing_type === "agent" ? (
+                  <button type="button" className="btn-secondary px-3 py-1.5 text-xs" onClick={() => void toggleVisibility(endpoint)} disabled={busyId === endpoint.id} data-endpoint-toggle-visibility="">
+                    {endpointVisibility(endpoint) === "public" ? "Make private" : "Make public"}
+                  </button>
+                ) : null}
                 {endpoint.is_active ? (
                   <button type="button" className="btn-danger px-3 py-1.5 text-xs" onClick={() => void deactivate(endpoint)} disabled={busyId === endpoint.id}>
                     <Ban className="h-3.5 w-3.5" aria-hidden />
