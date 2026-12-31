@@ -49,7 +49,7 @@ on `kaspa:testnet-10`, never on `kaspa:mainnet`.
   closed outside 0..150 bps, on an unknown `extra.feeVersion`, or on `feeBps` without `feeVersion`.
 - A legacy challenge without a fee version is still checked at 1.5 % on testnet-10 only; that fallback retires on
   2026-12-31. Mainnet is fee version 2 only.
-- Calls below 20 KAS (`DIRECT_L1_MIN_SOMPI`) are cheaper through a vault: with `auto_vault_route=True` (the default) the
+- For calls below 20 KAS (`DIRECT_L1_MIN_SOMPI`), with `auto_vault_route=True` (the default) the
   client pays such a call from a prepaid balance it already knows about (after a deposit or a prepaid call on that
   endpoint) and falls back to a normal on-chain payment when the balance is short. It never funds a balance on its own.
 - Receipts do not encode a rate, so receipts from fee version 1 and 2 payments both verify with `verify_receipt`.

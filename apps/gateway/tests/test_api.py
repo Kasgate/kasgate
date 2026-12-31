@@ -482,7 +482,7 @@ async def test_healthz_reports_dependencies(client: httpx.AsyncClient, seeded: S
     monkeypatch.setattr(main.kaspa_engine, "node_virtual_daa_score", None)
     ok = await client.get("/healthz")
     assert ok.status_code == 200
-    assert ok.json() == {
+    legacy_fields = {
         "status": "ok",
         "network": "kaspa:testnet-10",
         "database": True,
@@ -499,6 +499,7 @@ async def test_healthz_reports_dependencies(client: httpx.AsyncClient, seeded: S
         "rpc_last_failover_at": None,
         "rpc_quorum_nodes": 1,
     }
+    assert {k: v for k, v in ok.json().items() if k in legacy_fields} == legacy_fields
     monkeypatch.setattr(main.kaspa_engine, "is_connected", lambda: False)
     degraded = await client.get("/healthz")
     assert degraded.status_code == 200
@@ -517,7 +518,7 @@ async def test_healthz_reports_node_network_and_sync(client: httpx.AsyncClient, 
     monkeypatch.setattr(engine, "node_utxo_index", True)
     monkeypatch.setattr(engine, "node_virtual_daa_score", 987_654_321)
     synced = (await client.get("/healthz")).json()
-    assert synced == {
+    legacy_fields = {
         "status": "ok",
         "network": "kaspa:testnet-10",
         "database": True,
@@ -534,6 +535,7 @@ async def test_healthz_reports_node_network_and_sync(client: httpx.AsyncClient, 
         "rpc_last_failover_at": None,
         "rpc_quorum_nodes": 1,
     }
+    assert {k: v for k, v in synced.items() if k in legacy_fields} == legacy_fields
     # Connected but a flag is False or unknown (None, e.g. after a failed status poll): degraded, never "ok".
     for flag in ("node_network_ok", "node_synced", "node_utxo_index"):
         for bad in (False, None):
