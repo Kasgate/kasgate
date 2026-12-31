@@ -2,9 +2,9 @@
 
 **A zero-code x402 v2 pay-per-call gateway on Kaspa.** Put KasGate in front of any HTTP API and callers, including AI agents, pay per request in KAS. No SDK on the merchant side, no deploy, no custody.
 
-> **Status: Mainnet Beta.** KasGate is in Mainnet Beta on Kaspa mainnet. It is non-custodial: KasGate never holds funds or private keys. It has been internally red-teamed and has not yet had an independent security audit; an independent third-party security audit is planned. Start with small amounts. The steps below were exercised on Kaspa testnet-10, which remains available for testing with free test KAS.
+> **Status: Mainnet.** KasGate is live on Kaspa mainnet. It is non-custodial: KasGate never holds funds or private keys. It has been internally red-teamed and has not yet had an independent security audit; an independent third-party security audit is planned. Start with small amounts. The steps below were exercised on Kaspa testnet-10, which remains available for testing with free test KAS.
 
-Kaspa Mainnet is live, and Testnet 10 remains publicly available at https://testnet.kasgate.app. Testers should start at `/beta` on the site (KasWare, the official TN-10 faucet, registering an API, the buyer SDK, and how to report bugs) and follow [docs/beta/TEST_PLAN.md](docs/beta/TEST_PLAN.md). Operators bringing up the public stack should follow [docs/DEPLOY.md](docs/DEPLOY.md).
+Kaspa Mainnet is live, and Testnet 10 remains publicly available at https://testnet.kasgate.app. Testers should start at `/beta` on the site (KasWare, the official TN-10 faucet, registering an API, the buyer SDK, and how to report bugs) and follow [test plan](docs/beta/TEST_PLAN.md). Operators bringing up the public stack should follow [docs/DEPLOY.md](docs/DEPLOY.md).
 
 ## How it works
 
@@ -23,21 +23,21 @@ Merchants can import a paid endpoint per operation from an OpenAPI 3.0 or 3.1 do
 
 Every 402 is also a [k402](https://github.com/kaspa-402/k402) offer body (`{"k402": "0.2", "accepts": [...]}` with a `kaspa-utxo` offer), so an unmodified k402 client (`k402.Client` with a `kaspa-utxo` payer such as `HotWallet`) can pay a KasGate endpoint with no KasGate SDK. It pays the offer itself and retries with `X-K402-Payment: kaspa-utxo <txid> <payment_id>`.
 
-**The platform fee still applies on this path.** The offer quotes the merchant share as `amount_sompi` and the KasGate fee as `facilitator_fee`, which the official wallet pays as output 1. The gateway looks the transaction up on its own node and serves the call only if output 0 pays the merchant exactly and output 1 pays the treasury exactly (checked by index and by address). A missing, short, swapped or redirected fee output is refused. **Anti-front-running amount tag:** each k402 offer adds a random tag of under 0.01 KAS (1,000,000 sompi) to the merchant share. k402 transactions carry no nonce or payer proof, so the exact amounts are what tie a transaction to one offer; the tag makes another caller's offer for the same endpoint very unlikely to match your transaction. For USD-priced endpoints the offer uses the same locked KAS quote as the `PAYMENT-REQUIRED` challenge, and if the KAS/USD price is unavailable the gateway answers `503 price_unavailable` with no offer at all. Details are in CONTRACT v2.9 of [docs/CONTRACTS.md](docs/CONTRACTS.md). Only `kaspa-utxo` is supported; `kaspa-session` and `kaspa-channel` are not.
+**The platform fee still applies on this path.** The payer sends `amount_sompi` plus `facilitator_fee`. The offer quotes the owner share as `amount_sompi` and the KasGate fee as `facilitator_fee`, which the official wallet pays as output 1. `facilitator_fee` is only the k402 field name; KasGate uses no third party facilitator. The gateway looks the transaction up on its own node and serves the call only if output 0 pays the merchant exactly and output 1 pays the treasury exactly (checked by index and by address). A missing, short, swapped or redirected fee output is refused. **Anti-front-running amount tag:** each k402 offer adds a random tag of under 0.01 KAS (1,000,000 sompi) to the merchant share. k402 transactions carry no nonce or payer proof, so the exact amounts are what tie a transaction to one offer; the tag makes another caller's offer for the same endpoint very unlikely to match your transaction. For USD-priced endpoints the offer uses the same locked KAS quote as the `PAYMENT-REQUIRED` challenge, and if the KAS/USD price is unavailable the gateway answers `503 price_unavailable` with no offer at all. Details are in CONTRACT v2.9 of [docs/CONTRACTS.md](docs/CONTRACTS.md). Only `kaspa-utxo` is supported; `kaspa-session` and `kaspa-channel` are not.
 
-Known upstream issue: with `kaspa==2.1.0`, `k402.wallet.HotWallet(..., network="testnet-10")` fails in its constructor ("Invalid network type"). Its `pay()` and `k402.Client` work, and mainnet is unaffected. Testnet-10 testers need a payer that builds the same transaction (see the k402 scenario in [docs/beta/TEST_PLAN.md](docs/beta/TEST_PLAN.md)).
+Known upstream issue: with `kaspa==2.1.0`, `k402.wallet.HotWallet(..., network="testnet-10")` fails in its constructor ("Invalid network type"). Its `pay()` and `k402.Client` work, and mainnet is unaffected. Testnet-10 testers need a payer that builds the same transaction (see the k402 scenario in [test plan](docs/beta/TEST_PLAN.md)).
 
 ### Works with kaspa-x402 wallets and agents
 
 Every 402 also offers the community [kaspa-x402](https://github.com/elldeeone/kaspa-x402) `exact` payment (binding `kaspa-exact-v2`, profile `standard-native`). The `PAYMENT-REQUIRED` header is a standard x402 v2 envelope: the `exact` entry first, then KasGate's own `kaspa-exact-v1` terms. So an unmodified `@kaspa-x402/client` (1.0.1) can pay a KasGate endpoint with no KasGate SDK. It signs one transaction that pays the merchant, binds it to the exact request (method, URL, body) with a signed authorization, and retries with `PAYMENT-SIGNATURE`. The gateway verifies the payment the same way the official verifier does, waits until the network accepts it, and returns the standard `SettlementResponse` in `PAYMENT-RESPONSE`.
 
-**No platform fee on kaspa-x402 payments during the beta.** On this path the merchant receives the full price and there is no treasury output. KasGate and k402 payments are unchanged and still carry the platform fee. USD-priced endpoints offer the same locked KAS amount on every path, and if the KAS/USD price is unavailable the gateway answers `503 price_unavailable` with no offer at all. Repeating a payment with the same payment identifier is idempotent. Two KasGate policies apply on this path: the merchant output must be at least 0.2 KAS, and signatures must use SIGHASH_ALL. Details are in CONTRACT v2.10 of [docs/CONTRACTS.md](docs/CONTRACTS.md). Batch settlement and the additive and hash-chain exact profiles are not supported.
+**No platform fee on kaspa-x402 payments.** On this path, which uses the x402 v2 `exact` scheme, the merchant receives the full price and there is no treasury output. KasGate and k402 payments are unchanged and still carry the platform fee. USD-priced endpoints offer the same locked KAS amount on every path, and if the KAS/USD price is unavailable the gateway answers `503 price_unavailable` with no offer at all. Repeating a payment with the same payment identifier is idempotent. Two KasGate policies apply on this path: the merchant output must be at least 0.2 KAS, and signatures must use SIGHASH_ALL. Details are in CONTRACT v2.10 of [docs/CONTRACTS.md](docs/CONTRACTS.md). Batch settlement and the additive and hash-chain exact profiles are not supported.
 
 The KasGate buyer SDK reads the new envelope. Copies of the SDK from before CONTRACT v2.10 reject the envelope header and need to be updated.
 
 ### Prepaid credit for micro-priced calls
 
-A buyer can deposit once and then pay many calls without a transaction each (CONTRACT v2.11, scheme `kasgate-prepaid-v1`). The deposit is an ordinary KasGate payment of at least 0.6 KAS to the merchant: output 0 pays the merchant, output 1 pays the platform fee (`max(1.0%, 0.2 KAS)`; KasRelay node calls stay at 1.5%), and the merchant share becomes credit for that buyer key at that merchant. Each later call asks `POST /v1/prepaid/challenge` for a one-time challenge bound to the exact method, path, query and body hash, signs it with the depositing key and sends it as `X-KasGate-Prepaid`. The gateway debits the balance atomically (it can never go negative, and a replayed signature debits at most once) and returns an `X-KasGate-Prepaid-Receipt`. If the upstream gives no response or a 5xx, the debit is refunded.
+A buyer can deposit once and then pay many calls without a transaction each (CONTRACT v2.11, scheme `kasgate-prepaid-v1`). The deposit is an ordinary KasGate payment of at least 0.6 KAS to the merchant: output 0 pays the merchant, output 1 pays the platform fee (`max(ceil(1% of deposit), 0.2 KAS)` for standard endpoints), and the merchant share becomes credit for that buyer key at that merchant. Each later call asks `POST /v1/prepaid/challenge` for a one-time challenge bound to the exact method, path, query and body hash, signs it with the depositing key and sends it as `X-KasGate-Prepaid`. The gateway debits the balance atomically (it can never go negative, and a replayed signature debits at most once) and returns an `X-KasGate-Prepaid-Receipt`. If the upstream gives no response or a 5xx, the debit is refunded.
 
 Merchants can mark an endpoint **prepaid only** and price it below the 0.6 KAS on-chain minimum (down to 1 sompi); its 402 then offers only the prepaid terms. Every other endpoint accepts both per-call payments and prepaid debits. KasGate still holds no coins: the deposit already paid the merchant on-chain, and unused credit is something the merchant owes in calls. The buyer SDK (`prepaid_deposit`, `prepaid_request`, `prepaid_balance`) and the MCP server (`prepaid_deposit`, `call_prepaid_endpoint`, `prepaid_balance`) support it, and the dashboard shows balances, deposits and debits.
 
@@ -56,10 +56,16 @@ Funds never pass through KasGate. Every payment is a single on-chain transaction
 | Output | Receives | Amount |
 | --- | --- | --- |
 | 0 | The merchant's own wallet | The price minus the platform fee |
-| 1 | The platform treasury | `max(1.0%, 0.2 KAS)` of the price (also on k402 payments; KasRelay node calls stay at 1.5%) |
+| 1 | The platform treasury | `max(ceil(1% of price), 0.2 KAS)` on `kaspa-exact-v1` and k402 |
 | 2+ | Change back to the buyer | Only change is allowed here |
 
-The fee is `max(ceil(price x 100 / 10,000), 0.2 KAS)` (1.0%; KasRelay node calls stay at 1.5%). The minimum endpoint price is 0.6 KAS, so that both outputs stay above Kaspa's storage-mass limit. At the minimum price a payment is 0.4 KAS to the merchant and 0.2 KAS to the treasury. KasGate holds no private keys.
+For GateKeeper and HTTP 402, the platform fee is `max(ceil(price x 1%), 0.2 KAS)`, rounded up to a whole sompi. The 0.2 KAS minimum exists because it is the practical minimum size of a separate fee output on L1.
+
+- `kaspa-exact-v1`: the fee is included in `amount`, and one transaction sends output 0 to the owner's `payTo` and output 1 to the treasury.
+- k402 `kaspa-utxo`: the payer sends `amount_sompi` plus `facilitator_fee`. The owner's `amount_sompi` includes an identifying amount under 0.01 KAS.
+- `exact` (x402 v2): no platform fee; the owner receives the full price.
+
+The minimum endpoint price for split payments is 0.6 KAS, so that the outputs stay within Kaspa's storage-mass limit. A 0.6 KAS `kaspa-exact-v1` payment sends 0.4 KAS to the owner and 0.2 KAS to the fee. Network fees are passed on at cost. KasGate holds no private keys.
 
 ### GateKeeper Machine Payments Protocol (`method="kaspa"`)
 
@@ -182,7 +188,7 @@ The gateway talks to Kaspa through public nodes (the wRPC Resolver) by default. 
 
 ## Quickstart
 
-The full step-by-step guide is **[docs/RUNBOOK.md](docs/RUNBOOK.md)**: configuring `infra/.env`, starting the stack with Docker Compose, funding a testnet-10 wallet, registering a merchant, creating an endpoint, paying it with the SDK or the MCP server, running every test suite, and the production checklist. Public testnet-beta hosting (VPS, Cloudflare Tunnel, go-live checklist) is in **[docs/DEPLOY.md](docs/DEPLOY.md)**.
+The full step-by-step guide is **[docs/RUNBOOK.md](docs/RUNBOOK.md)**: configuring `infra/.env`, starting the stack with Docker Compose, funding a testnet-10 wallet, registering a merchant, creating an endpoint, paying it with the SDK or the MCP server, running every test suite, and the production checklist. Public testnet hosting (VPS, Cloudflare Tunnel, go-live checklist) is in **[docs/DEPLOY.md](docs/DEPLOY.md)**.
 
 In short:
 

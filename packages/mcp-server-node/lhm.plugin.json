@@ -1,0 +1,42 @@
+{
+  "identifier": "kasgate-mcp-server",
+  "name": "KasGate MCP Server",
+  "version": "0.1.5",
+  "description": "MCP server and Kaspa agent wallet for KasGate HTTP 402 and MPP endpoints.",
+  "author": "KasGate",
+  "authorUrl": "https://github.com/Kasgate",
+  "category": "developer",
+  "homepage": "https://github.com/Kasgate/kasgate/tree/main/packages/mcp-server-node",
+  "tags": [
+    "kaspa",
+    "kasgate",
+    "payments",
+    "x402",
+    "mcp"
+  ],
+  "artifacts": {
+    "npm": {
+      "packageName": "@kasgate/mcp-server",
+      "version": "0.1.5"
+    }
+  },
+  "deploymentOptions": [
+    {
+      "installationMethod": "npm",
+      "isRecommended": true,
+      "description": "Run the KasGate MCP server from npm over stdio.",
+      "installationDetails": {
+        "packageName": "@kasgate/mcp-server",
+        "runCommandExample": "npx -y @kasgate/mcp-server"
+      },
+      "connection": {
+        "type": "stdio",
+        "command": "npx",
+        "args": [
+          "-y",
+          "@kasgate/mcp-server"
+        ]
+      }
+    }
+  ]
+}

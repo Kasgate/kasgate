@@ -1,8 +1,8 @@
-# Deploying the KasGate public testnet beta
+# Deploying the KasGate public testnet
 
-This is the runbook for putting KasGate on the internet as a **Kaspa testnet-10 beta**. The website and the payment gateway launch together. Testers use free test KAS only. Mainnet is a later switch, after the beta, and is not done by this document.
+This is the runbook for putting KasGate on the internet on **Kaspa testnet-10**. The website and the payment gateway launch together. Testers use free test KAS only. Switching to mainnet is a separate change and is not done by this document.
 
-Related docs: configuration and local operation live in [RUNBOOK.md](RUNBOOK.md). The wire protocol is in [CONTRACTS.md](CONTRACTS.md). The tester scenarios are in [beta/TEST_PLAN.md](beta/TEST_PLAN.md).
+Related docs: configuration and local operation live in [RUNBOOK.md](RUNBOOK.md). The wire protocol is in [CONTRACTS.md](CONTRACTS.md). The tester scenarios are in [test plan](beta/TEST_PLAN.md).
 
 ## 1. What you are setting up
 
@@ -14,16 +14,16 @@ Related docs: configuration and local operation live in [RUNBOOK.md](RUNBOOK.md)
 | DNS and TLS | Free Cloudflare account | the names above |
 | Ingress | `cloudflared` on the VPS (Cloudflare Tunnel) | outbound only; no public 80/443 on the VPS |
 
-The web app is a dynamic Next.js standalone server (`output: "standalone"`). For the beta it runs on the VPS and is published through the Tunnel, so Cloudflare still terminates TLS and holds the DNS on the free plan. Moving the web app onto Cloudflare Workers would need an OpenNext adapter and is a later migration, not a requirement to go live.
+The web app is a dynamic Next.js standalone server (`output: "standalone"`). In this testnet deployment it runs on the VPS and is published through the Tunnel, so Cloudflare still terminates TLS and holds the DNS on the free plan. Moving the web app onto Cloudflare Workers would need an OpenNext adapter and is a later migration, not a requirement to go live.
 
-The gateway talks to Kaspa through **public nodes** (the wRPC Resolver). Leave `KASPA_RPC_URL` empty. An own `kaspad` is optional and is not part of this beta deploy.
+The gateway talks to Kaspa through **public nodes** (the wRPC Resolver). Leave `KASPA_RPC_URL` empty. An own `kaspad` is optional and is not part of this testnet deploy.
 
 ## 2. What you need first
 
 - A **domain**. Preferred: `kasgate.io`. Fallback if that is taken at checkout: `kasgate.dev`. Buy it in the Cloudflare account that will hold DNS. The domain is one variable, `KASGATE_DOMAIN`. Every public URL is derived from it.
 - A **small Ubuntu VPS**, about $5–10 a month (Hetzner CX22 / CAX11 or similar). 2 vCPU and 4 GB RAM is comfortable; 2 GB will be tight. Ubuntu 24.04 is what the bootstrap script is tested against. You need SSH access as root or a sudo user.
 - The **Cloudflare** account that owns the domain (free plan is enough for DNS, Universal SSL, and a Tunnel).
-- A **testnet treasury address** starting with `kaspatest:`. This receives output 1 (the platform fee) during the beta. Create a throw-away testnet wallet for it. **Do not configure the mainnet `kaspa:` treasury address while the network is testnet-10** — the gateway will refuse to start if the prefix does not match the network.
+- A **testnet treasury address** starting with `kaspatest:`. This receives output 1 (the platform fee) on testnet. Create a throw-away testnet wallet for it. **Do not configure the mainnet `kaspa:` treasury address while the network is testnet-10**. The gateway will refuse to start if the prefix does not match the network.
 
 ## 3. Bootstrap the VPS
 
@@ -129,16 +129,16 @@ curl -sS http://127.0.0.1:3000/api/health
 
 `/healthz` must report `network` as `kaspa:testnet-10`. Through the Tunnel:
 
-- `https://<domain>/` shows the **Testnet beta** banner and a link to `/beta`.
+- `https://<domain>/` shows the **Testnet** banner and a link to `/beta`.
 - `https://<domain>/beta` is the getting-started guide (KasWare, official TN-10 faucet, register, SDK, bug reports).
 - `https://api.<domain>/healthz` is the gateway.
 - An unpaid `curl -i https://api.<domain>/p/<slug>` returns HTTP 402 (once you have created an endpoint).
 
 Wallet challenges use `Domain: api.<domain>`. A paid call through the Tunnel must return 200, not 400 or 431: Cloudflare and `cloudflared` have to accept the large `PAYMENT-SIGNATURE` header (at least 64 KiB, same rule as in the runbook).
 
-## 7. After the beta (not now)
+## 7. After the public testnet (not now)
 
-Switching to mainnet is a separate, deliberate change: new `kaspa:` treasury address, `KASPA_NETWORK=kaspa:mainnet`, rebuild the web image, and the production checklist in [RUNBOOK.md](RUNBOOK.md#7-production-checklist). Do not put the mainnet treasury into `infra/.env` while the beta is still on testnet-10. The prepared Mainnet Beta paths, and what must be true before the switch, are in [section 9](#9-mainnet-beta-deployment-paths-option-1-and-option-2).
+Switching to mainnet is a separate, deliberate change: new `kaspa:` treasury address, `KASPA_NETWORK=kaspa:mainnet`, rebuild the web image, and the production checklist in [RUNBOOK.md](RUNBOOK.md#7-production-checklist). Do not put the mainnet treasury into `infra/.env` while this deployment is still on testnet-10. The prepared Mainnet paths, and what must be true before the switch, are in [section 9](#9-mainnet-beta-deployment-paths-option-1-and-option-2).
 
 ## 8. Go-live checklist
 
@@ -173,21 +173,23 @@ Complete every item before inviting testers.
 
 - [ ] `deploy-stack.sh` completed and `docker compose … ps` shows postgres, redis, gateway, and web healthy.
 - [ ] `http://127.0.0.1:8000/healthz` and `http://127.0.0.1:3000/api/health` succeed on the VPS.
-- [ ] `https://<domain>/` shows the Testnet beta banner.
+- [ ] `https://<domain>/` shows the Testnet banner.
 - [ ] `https://<domain>/beta` loads the getting-started page and the faucet link `https://faucet-tn10.kaspanet.io/` is correct.
 - [ ] `https://api.<domain>/healthz` reports `kaspa:testnet-10`.
 - [ ] You can register a merchant with KasWare on testnet-10, create an endpoint priced at 0.6 KAS, and complete one paid call. The explorer shows output 0 to the merchant and output 1 to the testnet treasury.
 - [ ] A paid call through the Tunnel returns 200, not 400/431 (header size).
-- [ ] Bug report, beta feedback, and private vulnerability links from `/beta` open the right GitHub forms. The `beta` label exists on the repository.
+- [ ] Bug report, testing feedback, and private vulnerability links from `/beta` open the right GitHub forms.
 
 **Testers**
 
-- [ ] The site is clearly marked as a testnet beta. The invite posts in the operator's notes are ready to send (they were drafted, not published, during prep).
-- [ ] You are ready to point testers at `/beta`, the official faucet, and [docs/beta/TEST_PLAN.md](beta/TEST_PLAN.md).
+- [ ] The site is clearly marked as a public testnet. The invite posts in the operator's notes are ready to send (they were drafted, not published, during prep).
+- [ ] You are ready to point testers at `/beta`, the official faucet, and [test plan](beta/TEST_PLAN.md).
 
-## 9. Mainnet Beta deployment paths (Option 1 and Option 2)
+<a id="9-mainnet-beta-deployment-paths-option-1-and-option-2"></a>
 
-**Status: pre-staged only.** Nothing in this section runs on the live VPS. The testnet-10 beta described in sections 1 to 8 stays exactly as it is until the project owner (Kyle) gives the explicit mainnet cutover go-ahead, which comes only after Waves 4B and 4C are merged, the swap liquidity partner keys are in hand, and the live test swap of at most $10 has passed. The mainnet stack uses its own compose project, env file, Postgres and Redis ([`infra/.env.mainnet.example`](../infra/.env.mainnet.example), [`infra/deploy/docker-compose.mainnet.yml`](../infra/deploy/docker-compose.mainnet.yml)), so preparing it never touches the testnet-10 stack.
+## 9. Mainnet deployment paths (Option 1 and Option 2)
+
+**Status: pre-staged only.** Nothing in this section runs on the live VPS. The public testnet-10 deployment described in sections 1 to 8 stays exactly as it is until the project owner (Kyle) gives the explicit mainnet cutover go-ahead, which comes only after Waves 4B and 4C are merged, the swap liquidity partner keys are in hand, and the live test swap of at most $10 has passed. The mainnet stack uses its own compose project, env file, Postgres and Redis ([`infra/.env.mainnet.example`](../infra/.env.mainnet.example), [`infra/deploy/docker-compose.mainnet.yml`](../infra/deploy/docker-compose.mainnet.yml)), so preparing it never touches the testnet-10 stack.
 
 | | **Option 1 (primary): VPS + external RPC/REST** | **Option 2 (scale-up): own `kaspad`** |
 | --- | --- | --- |
@@ -204,7 +206,7 @@ Complete every item before inviting testers.
 
 | Variable | Default / example | What the gateway needs from it |
 | --- | --- | --- |
-| `KASPA_RPC_URL` | `wss://<host>/kaspa/mainnet/wrpc/borsh` | wRPC **Borsh**. **Required and non-empty on mainnet**: `mainnet_strict` refuses an empty value, so unlike the testnet-10 beta the gateway cannot use the public Resolver on mainnet; pin one node. It must report network `mainnet`, `isSynced=true` and `hasUtxoIndex=true` (the same handshake `kaspa_engine.py` runs on every connect). A testnet marker or port in the URL stops the gateway at startup. |
+| `KASPA_RPC_URL` | `wss://<host>/kaspa/mainnet/wrpc/borsh` | wRPC **Borsh**. **Required and non-empty on mainnet**: `mainnet_strict` refuses an empty value, so unlike the testnet-10 deployment, the gateway cannot use the public Resolver on mainnet; pin one node. It must report network `mainnet`, `isSynced=true` and `hasUtxoIndex=true` (the same handshake `kaspa_engine.py` runs on every connect). A testnet marker or port in the URL stops the gateway at startup. |
 | `KASPA_REST_URL` | `https://api.kaspa.org` | Kaspa REST indexer for L1 transaction lookups. Must be the mainnet indexer (`/info/network` reports `kaspa-mainnet`). |
 | `BASE_RPC_URL` | `https://mainnet.base.org` | Base mainnet JSON-RPC, `eth_chainId` = `0x2105` (8453). The default is a public, rate-limited endpoint: use a keyed provider for real traffic and treat the URL as a secret. |
 | `TRON_SOLIDITY_URL` | `https://api.trongrid.io` | Tron **solidity** node base URL (no path). Only `/walletsolidity/...` (irreversible blocks) is used, never `/wallet/...`. Block 0 must be the Tron mainnet genesis `00000000000000001ebf88508a03865c71d452e25f4d51194196a1d22b6653dc`. |
@@ -245,7 +247,7 @@ It fails closed (exit 1) on any mismatch, unsynced node, missing UTXO index, mal
 | Network | Web | Gateway | Notes |
 | --- | --- | --- | --- |
 | **TN10 testnet** (live, rolling out) | `testnet.kasgate.app` | `gw-testnet.kasgate.app` | `gw-kasgate.dagvault.io` stays a live API alias; `kasgate.dagvault.io/*` 301-redirects to `testnet.kasgate.app/*` |
-| **Mainnet Beta** (reserved for cutover) | `kasgate.app` (and `www`) | `gw.kasgate.app` | until cutover `kasgate.app/*` is a **temporary 302** to `testnet.kasgate.app/*` |
+| **Mainnet** (reserved for cutover) | `kasgate.app` (and `www`) | `gw.kasgate.app` | until cutover `kasgate.app/*` is a **temporary 302** to `testnet.kasgate.app/*` |
 
 The mainnet side matches [`infra/.env.mainnet.example`](../infra/.env.mainnet.example) and [`infra/deploy/nginx-mainnet.conf.example`](../infra/deploy/nginx-mainnet.conf.example):
 

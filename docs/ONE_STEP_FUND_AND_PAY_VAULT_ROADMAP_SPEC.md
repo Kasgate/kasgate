@@ -9,11 +9,11 @@
 
 ## 1. Overview & Roadmap Positioning
 
-Small HTTP 402 calls cannot always be paid with one on-chain transaction each: very small outputs run into Kaspa's storage-mass (KIP-9) limits, and a minimum fee output applies. For those calls, KasGate routes the caller through a vault path (payment channel or prepaid credit), where the caller deposits once and then pays many calls off-chain.
+Split HTTP 402 payments settle directly on-chain from 0.6 KAS. For very small calls below that minimum, or for repeated calls, KasGate also offers an optional vault path (payment channel or prepaid credit), where the caller deposits once and then pays many calls without a transaction each.
 
-With the approved fee structure, calls below the direct-L1 cut-off route automatically through the vault path:
+The vault path is optional for HTTP 402:
 
-- **GateKeeper / HTTP 402:** 1.0% of metered spend; calls below **20 KAS** route through the vault path.
+- **GateKeeper / HTTP 402:** `max(ceil(1.0% of price), 0.2 KAS)`; direct on-chain payment from **0.6 KAS**, with optional prepaid credit or channels.
 - **KasGate Pay:** 0.75%; direct L1 from **26.67 KAS**.
 - **Minimum fee output:** 0.2 KAS. **Minimum vault close:** 0.41 KAS. L1 network fees are passed through at cost.
 
@@ -81,7 +81,7 @@ A first-time caller who hits a vault-routed 402 can, in one SDK call (and one wa
 
 ## 6. Rollout Sequence & Dependencies
 
-1. **Prerequisite:** fee v2 structure live (vault routing below the cut-offs) and Mainnet Beta launched.
+1. **Prerequisite:** fee v2 structure live and Mainnet launched.
 2. **Milestone OS-1 (Phase 1):** contract and risk policy agreed and published.
 3. **Milestone OS-2 (Phase 2):** gateway and SDK/MCP one-step support, opt-in and backward compatible.
 4. **Milestone OS-3 (Phase 3):** failure, refund and UX completion.

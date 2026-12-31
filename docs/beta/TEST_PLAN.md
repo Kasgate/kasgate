@@ -1,6 +1,6 @@
-# KasGate public testnet beta — tester plan
+# KasGate public testnet: tester plan
 
-This is the set of scenarios we want external testers to run against the public KasGate beta on **Kaspa testnet-10**. It is not an internal CI suite. Use the web app with KasWare, or the buyer SDK / MCP server, against the beta gateway URL you were given.
+This is the set of scenarios we want external testers to run against the public KasGate deployment on **Kaspa testnet-10**. It is not an internal CI suite. Use the web app with KasWare, or the buyer SDK / MCP server, against the testnet gateway URL you were given.
 
 KasGate is testnet-verified only. Mainnet has not launched. Use throw-away testnet wallets and never send mainnet funds.
 
@@ -9,7 +9,7 @@ KasGate is testnet-verified only. Mainnet has not launched. Use throw-away testn
 ## Before you start
 
 - A Kaspa testnet-10 wallet (KasWare is the supported browser wallet) with enough spendable balance for several payments of at least 0.6 KAS plus network fees and change.
-- Access to the beta web app and gateway. Paid endpoints look like `https://<gateway>/p/<slug>`.
+- Access to the testnet web app and gateway. Paid endpoints look like `https://<gateway>/p/<slug>`.
 - A way to inspect a transaction: `https://explorer-tn10.kaspa.org/txs/<txid>`.
 - About 15–20 minutes, including one wait of just over two minutes for the expired-nonce case (challenges last `PAYMENT_MAX_AGE_SECONDS`, default 120 seconds; use the `expiresAt` in the challenge you received).
 
@@ -151,6 +151,6 @@ Merchant: edit an endpoint and set **Free trial calls per buyer** to 2 (leave th
 
 ## When you are done
 
-File one bug report per distinct failure, using the [bug report form](https://github.com/kasgate/kasgate/issues/new?template=bug_report.yml). If every scenario passed, you can open a single issue summarising the run (which scenarios, network, one example `txId`, browser and KasWare versions) or send that summary to whoever invited you to the beta.
+File one bug report per distinct failure, using the [bug report form](https://github.com/kasgate/kasgate/issues/new?template=bug_report.yml). If every scenario passed, you can open a single issue summarising the run (which scenarios, network, one example `txId`, browser and KasWare versions) or send that summary to whoever invited you to test.
 
-Product ideas go in a [feature request](https://github.com/kasgate/kasgate/issues/new?template=feature_request.yml). Overall impressions, confusing steps, and suggestions can go in a [beta feedback](https://github.com/kasgate/kasgate/issues/new?template=beta_feedback.yml) report. Payment-verification bypasses, replay holes, key leaks, and similar issues go only to private vulnerability reporting.
+Product ideas go in a [feature request](https://github.com/kasgate/kasgate/issues/new?template=feature_request.yml). Overall impressions, confusing steps, and suggestions can go in a [testing feedback](https://github.com/kasgate/kasgate/issues/new?template=beta_feedback.yml) report. Payment-verification bypasses, replay holes, key leaks, and similar issues go only to private vulnerability reporting.

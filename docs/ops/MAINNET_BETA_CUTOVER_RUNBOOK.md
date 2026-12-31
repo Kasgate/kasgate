@@ -1,6 +1,6 @@
-# KasGate Mainnet Beta cutover runbook
+# KasGate Mainnet cutover runbook
 
-This runbook is the single checklist for moving KasGate from the testnet-10 (TN10) beta to the **Mainnet Beta**.
+This runbook is the single checklist for moving KasGate from testnet-10 (TN10) to **Mainnet**.
 It prepares the switch; it does not perform it. **Nothing in this document runs until the project owner gives
 the explicit cutover go-ahead.** No step here changes DNS, Cloudflare, the Tunnel or the VPS by itself.
 
@@ -10,9 +10,9 @@ and hostname layout), [RUNBOOK.md section 8A](../RUNBOOK.md#8a-mainnet-beta-pre-
 
 ## 1. Launch architecture
 
-| Item | Mainnet Beta |
+| Item | Mainnet |
 | --- | --- |
-| Host | The same VPS that runs the TN10 beta. The mainnet stack is a separate compose project (`kasgate-mainnet`) with its own env file, Postgres and Redis, on separate loopback ports. |
+| Host | The same VPS that runs TN10. The mainnet stack is a separate compose project (`kasgate-mainnet`) with its own env file, Postgres and Redis, on separate loopback ports. |
 | TN10 | **Stays live until cutover**, unchanged (its own `kaspatest:` treasury, the 150 bps v1 402 fallback and, for channels opened there before the channel-fee upgrade, the 1.5 % channel close; new TN10 channel opens use 1.0 % (100 bps) since that upgrade). **At cutover** the TN10 stack is shut down, the legacy 1.5 % fee path is retired with it, and `testnet.kasgate.app` / `gw-testnet.kasgate.app` redirect (301) to `https://kasgate.app` (section 5.1). Keep the TN10 stack's data, volumes and backups until the rollback window closes (section 8). |
 | Hostnames | `kasgate.app` (and `www`) = web app, `gw.kasgate.app` = gateway. Until cutover `kasgate.app/*` is a temporary 302 to the TN10 site. After cutover `testnet.kasgate.app` and `gw-testnet.kasgate.app` are permanent redirects to `https://kasgate.app`. |
 | Fee / treasury address | `kaspa:qypmlhndw5zfe4g2zt4wzfpumn3h6shcf0g6fhjcajnl78s4f7jwczsejhn4fjr` (version 1 ECDSA P2PK, 33-byte payload) as `KASGATE_TREASURY_ADDRESS`, the mainnet fee address (section 3). Applied **only at cutover**, on the project owner's go-ahead; TN10 keeps its current treasury. |
@@ -21,7 +21,7 @@ and hostname layout), [RUNBOOK.md section 8A](../RUNBOOK.md#8a-mainnet-beta-pre-
 | 402 (GateKeeper) | **Fee version 2 only, 1.0 % (100 bps).** Mainnet has no 150 bps v1 fallback. |
 | Kaspa nodes | **Five pinned free public wRPC Borsh nodes** (no paid node): primary + 4 fallbacks across four separate clusters, automatic failover with cooldown-limited failback, and 2-node confirmation before any Kaspa L1 payment is marked paid (section 2). |
 | `/v1/directory` | `platform_fee_bps: 100` on `kaspa:mainnet` (150 stays on TN10 for the legacy contract). |
-| Channels | `CHANNELS_ENABLED=false` on mainnet at launch (`mainnet_strict` refuses to start otherwise). The beta capacity cap `CHANNEL_BETA_MAX_CAPACITY_SOMPI=500000000000` (5,000 KAS; `0` disables) is enforced on `POST /v1/channels` (400 `channel_capacity_exceeds_beta_cap`) and reported in the `X-KasGate-Channel-Max-Capacity-Sompi` response header of `GET /v1/channels/params` (`0` = disabled). |
+| Channels | `CHANNELS_ENABLED=false` on mainnet at launch (`mainnet_strict` refuses to start otherwise). The channel capacity cap `CHANNEL_BETA_MAX_CAPACITY_SOMPI=500000000000` (5,000 KAS; `0` disables) is enforced on `POST /v1/channels` (400 `channel_capacity_exceeds_beta_cap`) and reported in the `X-KasGate-Channel-Max-Capacity-Sompi` response header of `GET /v1/channels/params` (`0` = disabled). |
 
 ### 1.1 Channel close fee: 1.0 % on chain (same rate as GateKeeper), shown up front
 
@@ -57,7 +57,7 @@ stack at cutover (section 5.1).
 
 Mainnet refuses an empty `KASPA_RPC_URL` (no unpinned public Resolver), so the gateway talks only to wRPC Borsh
 endpoints pinned in the env file. Every pinned node must report `networkId = mainnet`, `isSynced = true` and
-`hasUtxoIndex = true`. For Mainnet Beta we pin **five free public nodes across four separately hosted clusters** (no
+`hasUtxoIndex = true`. For Mainnet we pin **five free public nodes across four separately hosted clusters** (no
 paid node): one primary in `KASPA_RPC_URL` and four fallbacks in `KASPA_RPC_FALLBACK_URLS`, so two more nodes stand
 behind the first three. Running our own `kaspad`
 (Option 2 in DEPLOY.md section 9) stays the scale-up path once the host meets the node minimums in
@@ -67,7 +67,7 @@ behind the first three. Running our own `kaspad`
 
 All five are Kaspa Public Node Network (PNN) nodes, the community-run network behind the official `Resolver`
 (`rpc/wrpc/client/Resolvers.toml` in rusty-kaspa). The first three each sit in a different cluster on its own domain
-(`kaspa.blue`, `kaspa.red`, `kaspa.stream`); the two backups added for Mainnet Beta are on a fourth cluster and DNS zone,
+(`kaspa.blue`, `kaspa.red`, `kaspa.stream`); the two backups added for Mainnet are on a fourth cluster and DNS zone,
 `kaspa.green`, so one cluster or DNS zone going down still leaves at least three nodes. They are free, TLS-only and
 need no key, so the URLs are not secrets.
 
@@ -118,7 +118,7 @@ KASPA_RPC_REQUIRE_QUORUM=true
 KASPA_RPC_QUORUM_NODES=2
 KASPA_RPC_QUORUM_TIMEOUT_SECONDS=15
 KASPA_RPC_FAILBACK_SECONDS=300
-CHANNEL_BETA_MAX_CAPACITY_SOMPI=500000000000   # 5,000 KAS beta cap (unchanged)
+CHANNEL_BETA_MAX_CAPACITY_SOMPI=500000000000   # 5,000 KAS channel capacity cap (unchanged)
 ```
 
 Startup refuses: a fallback list without `KASPA_RPC_URL`; more than 4 fallbacks; duplicate nodes (compared after
@@ -189,7 +189,7 @@ UTXO index (or its mempool too when `SETTLEMENT_MODE=mempool`). It polls for up 
 - [ ] `python infra/ops/vet_mainnet_rpc.py --from-env --require 5` (with `.env.mainnet` loaded) passes all five pinned nodes, run from the VPS (section 2.2).
 - [ ] `cd infra && docker compose -p kasgate-mainnet --env-file .env.mainnet -f docker-compose.yml -f deploy/docker-compose.prod.yml -f deploy/docker-compose.mainnet.yml config --quiet`.
 - [ ] A backup of the TN10 stack exists and a restore drill passed (section 7).
-- [ ] **Publish the updated Python Buyer SDK (`kasgate-client`) and JS SDK (`@kasgate/client`) packages containing the 1.0 % (100 bps) channel close covenant BEFORE Mainnet Beta goes live**, so merchants and integrators never install a 1.5 % SDK version.
+- [ ] **Publish the updated Python Buyer SDK (`kasgate-client`) and JS SDK (`@kasgate/client`) packages containing the 1.0 % (100 bps) channel close covenant BEFORE Mainnet goes live**, so merchants and integrators never install a 1.5 % SDK version.
 - [ ] Owner go-ahead recorded.
 
 ## 5. Cutover steps (only after the go-ahead)
@@ -211,11 +211,11 @@ testnet leftover. Then the owner makes the Cloudflare change: remove the tempora
 `kasgate.app` (and `www`) and `gw.kasgate.app` at the mainnet stack's web and gateway ports.
 
 **Network pill and homepage fee tier switch only at cutover.** The site header and homepage pill read
-`NEXT_PUBLIC_KASPA_NETWORK` at build time: the TN10 web build shows `testnet beta · Kaspa testnet-10` (and the
+`NEXT_PUBLIC_KASPA_NETWORK` at build time: the TN10 web build identifies the network as Kaspa testnet-10 (and the
 `0% TN10 launch tier` tag in the homepage fee strip); the mainnet web build (`NEXT_PUBLIC_KASPA_NETWORK: kaspa:mainnet`
-in `infra/deploy/docker-compose.mainnet.yml`) shows `mainnet beta · Kaspa mainnet` and drops the TN10
+in `infra/deploy/docker-compose.mainnet.yml`) shows `Live on Kaspa mainnet` and drops the TN10
 tag. No code change is needed; do not set the mainnet value on the TN10 stack before the go-ahead. After the
-mainnet stack is up, check `curl -fsS http://127.0.0.1:13000/ | grep -o 'mainnet beta · Kaspa mainnet'`.
+mainnet stack is up, check `curl -fsS http://127.0.0.1:13000/ | grep -o 'Live on Kaspa mainnet'`.
 
 ### 5.1 Retire TN10 and the legacy 1.5 % fee path (at cutover, not Dec 31)
 
