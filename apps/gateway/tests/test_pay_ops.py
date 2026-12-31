@@ -731,8 +731,11 @@ def test_csv_appends_demo_authentication_and_settlement_mode_after_the_original_
         "refund_asset_amount",
         "refund_kas_usd_rate",
         "refund_usd_value",
+        "filing_currency",
+        "kas_filing_rate_at_sale",
+        "kas_filing_rate_at_refund",
     )
-    assert len(CSV_COLUMNS) == 46
+    assert len(CSV_COLUMNS) == 49
 
 
 @pytest.mark.parametrize("path", ["/v1/pay/orders", "/v1/pay/export.csv", "/v1/pay/export.json"])

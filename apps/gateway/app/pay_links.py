@@ -234,10 +234,24 @@ def _check_amounts(
 
 
 def _currency(raw: str | None) -> str:
+    from app.fiat_fx import FILING_CURRENCIES
+
     value = (raw or "USD").strip().upper()
-    if value != "USD":
-        raise PayApiError(422, "unsupported_currency", "payment links are priced in USD")
+    if value not in FILING_CURRENCIES:
+        raise PayApiError(
+            422,
+            "unsupported_currency",
+            "fiat_currency must be one of " + ", ".join(FILING_CURRENCIES),
+        )
     return value
+
+
+def _check_currency_decimals(currency: str, *amounts: Decimal | None) -> None:
+    if currency != "JPY":
+        return
+    for amount in amounts:
+        if amount is not None and Decimal(amount) != Decimal(amount).to_integral_value():
+            raise PayApiError(422, "invalid_amount", "JPY amounts must be whole numbers")
 
 
 def _asset(raw: str | None) -> str:
@@ -334,6 +348,7 @@ async def create_link(
         maximum = _fiat(body.max_fiat_amount, "max_fiat_amount")
         _check_amounts(body.amount_mode, fiat_amount, minimum, maximum)
         currency = _currency(body.fiat_currency)
+        _check_currency_decimals(currency, fiat_amount, minimum, maximum)
         asset = _asset(body.settlement_asset)
         expires_at = _expiry(body.expires_at)
         if expires_at is not None and expires_at <= _now():
@@ -555,6 +570,8 @@ async def public_link_session(
             if not merchant.is_active:
                 raise PayApiError(410, "pay_link_inactive", "this payment link is inactive")
             amount = _link_amount(link, body.fiat_amount)
+            link_currency = link.fiat_currency
+            _check_currency_decimals(link_currency, amount)
             if body.settlement_asset is not None and _asset(body.settlement_asset) != link.settlement_asset:
                 raise PayApiError(
                     422,
@@ -596,12 +613,18 @@ async def public_link_session(
     session_body: dict[str, Any] = {
         "merchant_id": merchant_id,
         "item_name": title,
-        "amount_usd": usd_str(amount),
         "settlement_asset": asset,
         "settlement_chain": chain,
         "settlement_address": address,
         "order_id": f"link-{slug.strip().lower()}"[:128],
     }
+    if link_currency == "USD":
+        session_body["amount_usd"] = usd_str(amount)
+    else:
+        from app.fiat_fx import fiat_str
+
+        session_body["fiat_amount"] = fiat_str(amount, link_currency)
+        session_body["fiat_currency"] = link_currency
     if asset != "KAS" and body.buyer_refund_address is not None:
         session_body["buyer_refund_address"] = body.buyer_refund_address
     try:
@@ -821,6 +844,7 @@ async def update_link(
             link.max_fiat_amount = maximum
             if "fiat_currency" in changes:
                 link.fiat_currency = _currency(body.fiat_currency)
+            _check_currency_decimals(link.fiat_currency, link.fiat_amount, link.min_fiat_amount, link.max_fiat_amount)
             if "settlement_asset" in changes:
                 link.settlement_asset = _asset(body.settlement_asset)
             if body.reusable is not None:

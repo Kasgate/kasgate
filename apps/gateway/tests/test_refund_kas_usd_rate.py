@@ -153,7 +153,14 @@ async def test_csv_appends_fields_and_leaves_orders_and_legacy_refunds_blank(
         "refund_asset",
         "refund_asset_amount",
     ]
-    assert header == [*previous, "refund_kas_usd_rate", "refund_usd_value"]
+    assert header == [
+        *previous,
+        "refund_kas_usd_rate",
+        "refund_usd_value",
+        "filing_currency",
+        "kas_filing_rate_at_sale",
+        "kas_filing_rate_at_refund",
+    ]
     assert list(CSV_COLUMNS) == header
     assert [row["row_type"] for row in rows] == ["order", "refund"]
     assert None not in rows[0] and None not in rows[1]
@@ -166,7 +173,7 @@ async def test_csv_appends_fields_and_leaves_orders_and_legacy_refunds_blank(
 
 def test_refund_rate_migration_is_single_head_after_agent_listings() -> None:
     scripts = ScriptDirectory.from_config(alembic_config("postgresql+asyncpg://unused/unused"))
-    assert scripts.get_heads() == ["0042_refund_kas_usd_rate"]
+    assert scripts.get_heads() == ["0043_merchant_local_currency"]
     revision = scripts.get_revision("0042_refund_kas_usd_rate")
     assert revision is not None
     assert revision.down_revision == "0041_agent_listing_type"

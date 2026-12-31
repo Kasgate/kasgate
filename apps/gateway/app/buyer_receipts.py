@@ -116,6 +116,11 @@ class _Record:
     payout_status: str | None
     refund_status: str = "none"
     refunds: tuple[dict[str, Any], ...] = ()
+    fiat_currency: str | None = None
+    fiat_amount: Decimal | None = None
+    usd_fiat_rate: Decimal | None = None
+    settlement_currency: str | None = None
+    settlement_currency_note: str | None = None
 
 
 def _stable_units(usd: Decimal) -> int:
@@ -278,6 +283,20 @@ def _from_order(
         receipt_proof=proof,
         payout_tx_hash=payout_hash,
         payout_status=payout_status,
+        fiat_currency=order.price_currency,
+        fiat_amount=None if order.fiat_amount is None else Decimal(order.fiat_amount),
+        usd_fiat_rate=None if order.usd_fiat_rate is None else Decimal(order.usd_fiat_rate),
+        settlement_currency=None
+        if order.price_currency is None
+        else ("USD" if order.settlement_asset != "KAS" else "KAS"),
+        settlement_currency_note=None
+        if order.price_currency is None
+        else (
+            "This rail settles in USD-pegged stablecoins. A price in another currency is converted to USD "
+            "at the locked exchange rate, and the stablecoin amount is that USD value."
+            if order.settlement_asset != "KAS"
+            else "This rail settles in KAS."
+        ),
     )
 
 
@@ -334,6 +353,11 @@ def _from_session(session: PaySession, display_name: str | None, link_title: str
         receipt_proof=session.receipt,
         payout_tx_hash=payout_hash,
         payout_status=payout_status,
+        fiat_currency=session.fiat_currency,
+        fiat_amount=None if session.fiat_amount is None else Decimal(session.fiat_amount),
+        usd_fiat_rate=None if session.usd_fiat_rate is None else Decimal(session.usd_fiat_rate),
+        settlement_currency=session.settlement_currency,
+        settlement_currency_note=session.settlement_currency_note,
     )
 
 
@@ -468,7 +492,7 @@ def receipt_payload(record: _Record) -> dict[str, Any]:
             "explorer_url": payout_explorer_url(record.settlement_chain, record.payout_tx_hash),
             "status": record.payout_status or "settled",
         }
-    return {
+    payload: dict[str, Any] = {
         "session_id": record.session_id,
         "order_id": record.order_id,
         "invoice_id": record.invoice_id,
@@ -497,6 +521,17 @@ def receipt_payload(record: _Record) -> dict[str, Any]:
         "refund_status": record.refund_status,
         "refunds": [dict(item) for item in record.refunds],
     }
+    if record.fiat_currency is not None:
+        from app.fiat_fx import fiat_str
+
+        payload["fiat_currency"] = record.fiat_currency
+        payload["fiat_amount"] = (
+            None if record.fiat_amount is None else fiat_str(record.fiat_amount, record.fiat_currency)
+        )
+        payload["usd_fiat_rate"] = None if record.usd_fiat_rate is None else format(record.usd_fiat_rate, "f")
+        payload["settlement_currency"] = record.settlement_currency
+        payload["settlement_currency_note"] = record.settlement_currency_note
+    return payload
 
 
 def _cell(value: object) -> str:

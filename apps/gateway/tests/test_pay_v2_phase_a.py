@@ -129,7 +129,7 @@ async def test_link_validation_reserved_slugs_and_amounts(
         {"title": "x", "amount_mode": "fixed", "fiat_amount": "1.234"},
         {"title": "x", "amount_mode": "fixed", "fiat_amount": 1.5},
         {"title": "   ", "amount_mode": "fixed", "fiat_amount": "1.00"},
-        {"title": "x", "amount_mode": "fixed", "fiat_amount": "1.00", "fiat_currency": "EUR"},
+        {"title": "x", "amount_mode": "fixed", "fiat_amount": "1.00", "fiat_currency": "XXX"},
         {"title": "x", "amount_mode": "fixed", "fiat_amount": "1.00", "settlement_asset": "BTC"},
         {"title": "x", "amount_mode": "fixed", "fiat_amount": "1.00", "expires_at": "2000-01-01T00:00:00Z"},
         {"title": "x", "amount_mode": "fixed", "fiat_amount": "1.00", "merchant_id": "other"},
