@@ -810,7 +810,6 @@ export default async function KasGatePayDocsPage() {
           </>
         ) : (
           <p>
-            <span className="rounded-full border border-amber-700/70 bg-amber-950/50 px-2 py-0.5 text-xs font-semibold text-amber-200">Coming soon on Mainnet</span>{" "}
             Direct kUSDT settlement on Kaspa L1 through a KCC-20 covenant is experimental on Kaspa Testnet 10 only. On Mainnet the <code className="font-mono text-zinc-300">kusdt:kaspa</code> rail cannot be
             selected or submitted, and stays gated until an independent audit and liquidity.
           </p>

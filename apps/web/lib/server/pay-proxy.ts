@@ -1,6 +1,7 @@
 import "server-only";
 import { NextResponse } from "next/server";
 import { gatewayRequest } from "./gateway";
+import { rememberPreviewQuote } from "./preview-fx";
 
 /**
  * KasGate Pay proxy helpers. /pay/v1/auto.js runs on merchant sites and calls /api/pay/* on this origin, so these
@@ -90,7 +91,10 @@ export async function forwardPay(path: string, opts: ForwardOptions = {}): Promi
     method: opts.method ?? "GET",
     body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
   });
-  if (result.ok) return payJson(result.data ?? {}, result.status);
+  if (result.ok) {
+    if (path === "/v1/pay/sessions" && opts.method === "POST" && result.status === 201) rememberPreviewQuote(result.data);
+    return payJson(result.data ?? {}, result.status);
+  }
   if (result.status === 404 && opts.notFoundMeansUnavailable) {
     return payError("KasGate Pay is not enabled on this gateway yet.", 503, "pay_unavailable");
   }

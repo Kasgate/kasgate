@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import vm from "node:vm";
+import { getDocMarkdownForSlug } from "./docs-markdown.ts";
 import { readFileSync } from "node:fs";
 import {
   KUSDT_TN10_COVENANT_ID,
@@ -177,7 +178,11 @@ test("kUSDT docs disclose Testnet 10 experimental status and Mainnet gating", ()
   const docs = src("app/docs/pay/page.tsx");
   assert.match(docs, /id="kusdt-testnet"/);
   assert.match(docs, /Testnet 10 experimental/);
-  assert.match(docs, /Coming soon on Mainnet/);
+  assert.doesNotMatch(docs, /Coming soon on Mainnet/);
+  assert.match(docs, /stays gated until an independent audit and liquidity/);
+  for (const testnet of [false, true]) {
+    assert.doesNotMatch(getDocMarkdownForSlug("pay", testnet) ?? "", /Coming soon on Mainnet/i);
+  }
   const seo = src("lib/seo.ts");
   assert.equal((seo.match(/kusdt:kaspa/g) || []).length >= 2, true);
 });

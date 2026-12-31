@@ -1,3 +1,6 @@
+import { KASPA_NETWORK } from "./config.ts";
+import { parsePreviewQuote, fetchPreviewQuote, previewAmounts, previewCurrency, usdOnlyPreview, usdPreview } from "./preview-fx.ts";
+import { getPreviewQuote, rememberPreviewQuote, resetPreviewQuoteCache } from "./server/preview-fx.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -211,4 +214,141 @@ test("gatekeeper docs have zero em dashes and stablecoin note has no dashes", ()
   assert.equal(gk.includes("—"), false);
   assert.equal(STABLECOIN_USD_PEG_NOTE.includes("—"), false);
   assert.equal(STABLECOIN_USD_PEG_NOTE.includes("-"), false);
+});
+
+const previewQuoteFixture = (overrides = {}) => ({
+  session_id: "pay_private_preview",
+  settlement_address: "private address",
+  network: KASPA_NETWORK,
+  fiat_currency: "EUR",
+  fiat_amount: "100.00",
+  usd_fiat_rate: "1.20000000",
+  kas_usd_rate: "0.05",
+  kas_usd_rate_source: "oracle",
+  rate_expires_at: new Date(Date.now() + 900_000).toISOString(),
+  ...overrides,
+});
+
+const previewDay = (offset = 0) => new Date(Date.now() + offset * 86400_000).toISOString().slice(0, 10);
+const previewXml = (day = previewDay()) =>
+  '<Envelope><Cube><Cube time="' + day + '">' +
+  "<Cube currency='USD' rate='1.2000'/><Cube currency='JPY' rate='200.00'/>" +
+  '</Cube></Cube></Envelope>';
+
+function previewFetch(calls = [], overrides = {}) {
+  return async (url, init) => {
+    calls.push({ url: String(url), init });
+    if (String(url).endsWith("/v1/pay/config")) {
+      if (overrides.configResponse) return overrides.configResponse();
+      return new Response(JSON.stringify({ ...previewQuoteFixture(), ...overrides.config }));
+    }
+    if (overrides.referenceResponse) return overrides.referenceResponse();
+    return new Response(overrides.xml ?? previewXml());
+  };
+}
+
+test("preview reads and caches live rates without creating a checkout session", async () => {
+  resetPreviewQuoteCache();
+  const calls = [];
+  const fetchImpl = previewFetch(calls);
+  const opts = { baseUrl: "http://gw.internal:8000", fetchImpl };
+  const [a, b] = await Promise.all([getPreviewQuote("EUR", opts), getPreviewQuote("EUR", opts)]);
+  assert.equal(calls.length, 2);
+  assert.ok(calls.every((call) => call.init.method === "GET" && call.init.body === undefined));
+  assert.ok(calls.some((call) => call.url === "http://gw.internal:8000/v1/pay/config"));
+  assert.equal(a.quote.usd_fiat_rate, "1.20000000");
+  assert.equal(a.quote.kas_usd_rate, "0.05");
+  assert.deepEqual(a, b);
+  assert.deepEqual(Object.keys(a.quote).sort(), ["fiat_currency", "kas_usd_rate", "rate_expires_at", "usd_fiat_rate"]);
+  await getPreviewQuote("EUR", opts);
+  assert.equal(calls.length, 2);
+  assert.equal((await getPreviewQuote("JPY", opts)).quote.usd_fiat_rate, "0.00600000");
+  assert.equal(calls.length, 3, "the daily reference table is shared across currencies");
+
+  resetPreviewQuoteCache();
+  calls.length = 0;
+  rememberPreviewQuote(previewQuoteFixture({ usd_fiat_rate: "1.15000000" }));
+  assert.equal((await getPreviewQuote("EUR", opts)).quote.usd_fiat_rate, "1.15000000");
+  assert.equal(calls.length, 0, "an existing checkout quote is reused");
+  const later = await getPreviewQuote("EUR", { ...opts, now: () => Date.now() + 901_000 });
+  assert.equal(later.quote.usd_fiat_rate, "1.20000000", "an expired checkout quote is replaced by live rates");
+  assert.equal(calls.length, 2);
+  resetPreviewQuoteCache();
+});
+
+test("preview calculates local fiat and exact KAS from the same gateway rates", () => {
+  const eur = previewAmounts(12, "EUR", "1.20000000", "0.05");
+  assert.deepEqual(eur, { fiatAmount: "10.00", fiatCurrency: "EUR", usdAmount: "12.00", kasUri: "240.00000000" });
+  const jpy = previewAmounts(12, "JPY", "0.00600000", "0.05");
+  assert.equal(jpy.fiatAmount, "2000");
+  assert.equal(jpy.kasUri, "240.00000000");
+  const rounded = previewAmounts(12, "GBP", "1.30000000", "0.07");
+  assert.equal(rounded.fiatAmount, "9.23");
+  assert.equal(rounded.usdAmount, "12.00");
+  assert.equal(rounded.kasUri, "171.42857143");
+  assert.equal(usdPreview(12, 0.05).kasUri, "240.00000000");
+  for (const currency of SUPPORTED_FIAT_CURRENCIES.filter((c) => c !== "USD")) {
+    assert.ok(previewAmounts(12, currency, "0.5", "0.05"));
+  }
+});
+
+test("preview has no fallback rate when the gateway quote is unavailable or invalid", async () => {
+  const cases = [
+    { configResponse: async () => new Response("{}", { status: 503 }) },
+    { configResponse: async () => { throw new Error("offline"); } },
+    { configResponse: async () => new Response("not json") },
+    { config: { kas_usd_rate_source: "fallback" } },
+    { config: { network: "unknown" } },
+    { referenceResponse: async () => new Response("", { status: 503 }) },
+    { referenceResponse: async () => { throw new Error("offline"); } },
+    { xml: "not xml" },
+    { xml: previewXml(previewDay(-8)) },
+    { xml: previewXml().replace("1.2000", "0") },
+    { xml: previewXml().replace("1.2000", "-1") },
+    { xml: "<!DOCTYPE Envelope>" + previewXml() },
+  ];
+  for (const change of cases) {
+    resetPreviewQuoteCache();
+    assert.equal(await getPreviewQuote("EUR", { baseUrl: "http://gw.internal:8000", fetchImpl: previewFetch([], change) }), null);
+  }
+  for (const change of [
+    { usd_fiat_rate: undefined },
+    { usd_fiat_rate: "0" },
+    { fiat_currency: "GBP" },
+    { rate_expires_at: new Date(Date.now() - 1000).toISOString() },
+  ]) {
+    assert.equal(parsePreviewQuote(previewQuoteFixture(change), "EUR"), null);
+  }
+  resetPreviewQuoteCache();
+  assert.equal(await getPreviewQuote("GBP", { baseUrl: "http://gw.internal:8000", fetchImpl: previewFetch() }), null, "missing currency");
+  resetPreviewQuoteCache();
+  assert.deepEqual(usdPreview(12, null), usdOnlyPreview(12));
+
+  assert.deepEqual(formatFiatAndKas({ fiatAmount: usdOnlyPreview(12).fiatAmount, fiatCurrency: "USD", kasAmount: null }), {
+    fiat: "$12.00 USD", kas: null, combined: "$12.00 USD",
+  });
+
+  const original = globalThis.fetch;
+  try {
+    let requested = "";
+    globalThis.fetch = async (url) => {
+      requested = String(url);
+      return new Response(JSON.stringify({ available: true, ...previewQuoteFixture(), valid_for_ms: 500_000 }));
+    };
+    assert.equal((await fetchPreviewQuote("EUR")).quote.usd_fiat_rate, "1.20000000");
+    assert.equal(requested, "/api/pay/preview-quote?currency=EUR");
+    assert.equal(await fetchPreviewQuote("GBP"), null);
+    globalThis.fetch = async () => new Response(JSON.stringify({ available: false }));
+    assert.equal(await fetchPreviewQuote("EUR"), null);
+    globalThis.fetch = async () => { throw new Error("offline"); };
+    assert.equal(await fetchPreviewQuote("EUR"), null);
+  } finally {
+    globalThis.fetch = original;
+  }
+
+  const preview = readFileSync(resolve(webRoot, "components/checkout-preview-modal.tsx"), "utf8");
+  assert.match(preview, /fetchPreviewQuote\(currency, controller\.signal\)/);
+  assert.match(preview, /usdOnlyPreview\(usd\)/);
+  assert.doesNotMatch(preview, /PREVIEW_USD_PER_UNIT|PREVIEW_USD_PER_KAS|ILLUSTRATIVE_USD_PER_KAS|illustrative/i);
+  assert.equal(previewCurrency("XXX"), null);
 });
