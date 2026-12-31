@@ -417,7 +417,7 @@ async def test_directory_is_public_listed_only_and_cached_for_30s(
     assert entry.proxy_url == "http://gateway.test/p/weather"
     assert manifest.network == "kaspa:testnet-10"
     assert manifest.min_output_sompi == 20_000_000
-    assert "max-age=30" in first.headers["cache-control"]
+    assert first.headers["cache-control"] == "public, s-maxage=45, stale-while-revalidate=60"
     assert 0 < await redis.ttl("kasgate:directory:v4") <= 30
 
     await client.post("/v1/endpoints", json=endpoint_payload(

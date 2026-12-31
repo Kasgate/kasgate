@@ -42,6 +42,7 @@ from app.kaspa_l1_feeds import router as kaspa_l1_feeds_router
 from app.l1_webhooks import L1WebhookWatcher
 from app.l1_webhooks import router as l1_webhooks_router
 from app.ledger import LedgerWorker
+from app.load_protection import DirectoryCacheMiddleware, LoadProtectionMiddleware
 from app.merchant_email_verify import router as merchant_email_verify_router
 from app.merchant_showcase import router as merchant_showcase_router
 from app.mpp import HEADER_PAYMENT_RECEIPT, HEADER_WWW_AUTHENTICATE
@@ -225,6 +226,8 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
     # Inside CORS: resolves X-KasGate-Fee-Version (dual-rate 402, app.fees) for every request.
+    # Innermost for load protection: rejections still pass through CORS and cache control.
+    app.add_middleware(LoadProtectionMiddleware)
     app.add_middleware(PosTokenIsolationMiddleware)
     app.add_middleware(FeeVersionMiddleware)
     app.add_middleware(
@@ -259,6 +262,7 @@ def create_app() -> FastAPI:
     app.add_middleware(PublicFeedCorsMiddleware)
     # Outermost of all: public CORS (Access-Control-Allow-Origin: *) on public discovery and 402 routes only.
     app.add_middleware(PublicDiscoveryCorsMiddleware)
+    app.add_middleware(DirectoryCacheMiddleware)
     app.include_router(api_router)
     app.include_router(walletless_auth_router)
     app.include_router(public_feed_router, prefix="/v1")

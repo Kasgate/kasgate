@@ -174,19 +174,19 @@ async def test_challenge_ttl_follows_payment_max_age(
         ).decode(),
     ],
 )
-async def test_bad_signature_header_returns_402_invalid_payment_header_with_fresh_challenge(
+async def test_bad_signature_header_returns_400_invalid_payment_header(
     client: httpx.AsyncClient, seeded: Seed, stub_engine: StubEngine, redis: Any, header: str
 ) -> None:
     response = await client.get("/p/weather", headers={HEADER_PAYMENT_SIGNATURE: header})
-    assert response.status_code == 402
-    assert response.json()["error"] == "invalid_payment_header"
-    required = PaymentRequired.from_header(response.headers[HEADER_PAYMENT_REQUIRED])
-    assert await redis.exists(nonce_key(required.nonce)) == 1
+    assert response.status_code == 400
+    assert response.json() == {"error": "invalid_payment_header", "detail": "Invalid payment header."}
+    assert HEADER_PAYMENT_REQUIRED not in response.headers
+    assert await redis.keys("kasgate:nonce:*") == []
     assert stub_engine.calls == [] and stub_engine.verify_calls == []
     assert await redis.keys("kasgate:tx:*") == []
 
 
-async def test_wrong_network_address_in_signature_is_402_wrong_network(
+async def test_wrong_network_address_in_signature_is_400_invalid_payment_header(
     client: httpx.AsyncClient, seeded: Seed, stub_engine: StubEngine
 ) -> None:
     mainnet_payer = PrivateKey("07" * 32).to_address("mainnet").to_string()
@@ -202,9 +202,8 @@ async def test_wrong_network_address_in_signature_is_402_wrong_network(
         ).encode()
     ).decode()
     response = await client.get("/p/weather", headers={HEADER_PAYMENT_SIGNATURE: header})
-    assert response.status_code == 402
-    assert response.json()["error"] == "wrong_network"
-    PaymentRequired.from_header(response.headers[HEADER_PAYMENT_REQUIRED])
+    assert response.status_code == 400
+    assert response.json() == {"error": "invalid_payment_header", "detail": "Invalid payment header."}
     assert stub_engine.calls == []
 
 
@@ -249,7 +248,7 @@ async def test_payment_signature_without_payer_proof_is_402_invalid_payment_head
         json.dumps({"txId": TX, "rawTx": "{}", "payerAddress": PAYER_ADDRESS, "nonce": required.nonce}).encode()
     ).decode()
     response = await client.get("/p/weather", headers={HEADER_PAYMENT_SIGNATURE: header})
-    assert response.status_code == 402
+    assert response.status_code == 400
     assert response.json()["error"] == "invalid_payment_header"
     assert stub_engine.verify_calls == [] and await redis.keys("kasgate:tx:*") == []
 

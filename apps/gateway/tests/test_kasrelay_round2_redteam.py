@@ -70,7 +70,7 @@ async def _count(maker: async_sessionmaker[AsyncSession], model: Any) -> int:
 # ---------------------------------------------------------------- HIGH-1: payer-bound idempotency
 
 
-async def test_garbage_payment_signature_with_victim_idempotency_key_gets_402(
+async def test_garbage_payment_signature_with_victim_idempotency_key_is_rejected(
     client: httpx.AsyncClient,
     seeded: Seed,
     upstream: Upstream,
@@ -100,7 +100,8 @@ async def test_garbage_payment_signature_with_victim_idempotency_key_gets_402(
             "/p/kr-h1-garbage",
             headers={**V2, HEADER_PAYMENT_SIGNATURE: garbage, HEADER_IDEMPOTENCY_KEY: "victim-key-garbage"},
         )
-        assert attack.status_code == 402, (garbage, attack.status_code, attack.text)
+        expected = 402 if garbage == garbage_headers[-1] else 400
+        assert attack.status_code == expected, (garbage, attack.status_code, attack.text)
         assert attack.content != paid.content or HEADER_PAYMENT_RESPONSE not in attack.headers
         assert HEADER_PAYMENT_RESPONSE not in attack.headers
         assert HEADER_IDEMPOTENT_REPLAY not in attack.headers
