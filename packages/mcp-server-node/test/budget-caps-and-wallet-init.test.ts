@@ -324,9 +324,10 @@ describe("MCP scoped agent budget key forwarding (KASGATE_AGENT_BUDGET_KEY)", ()
     await client.listDirectory();
     await client.callPaidEndpoint({ slug: "echo-api" });
 
+    // A free endpoint (HTTP 200 on the unpaid probe) never needs the agent budget key.
     expect(seenHeaders).toEqual([
       { url: "https://gw-testnet.kasgate.app/v1/directory", agentKey: null },
-      { url: "https://gw-testnet.kasgate.app/p/echo-api", agentKey: budgetKey },
+      { url: "https://gw-testnet.kasgate.app/p/echo-api", agentKey: null },
     ]);
   });
 
@@ -344,7 +345,7 @@ describe("MCP scoped agent budget key forwarding (KASGATE_AGENT_BUDGET_KEY)", ()
     }
   });
 
-  it("reflects patch version bump to 0.1.5", () => {
-    expect(SERVER_VERSION).toBe("0.1.5");
+  it("reflects patch version bump to 0.1.6", () => {
+    expect(SERVER_VERSION).toBe("0.1.6");
   });
 });

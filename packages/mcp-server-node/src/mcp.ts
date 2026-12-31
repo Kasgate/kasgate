@@ -134,6 +134,16 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
     },
   },
   {
+    name: "budget_status",
+    description:
+      "Return the active agent key budget: effective per call and daily caps with their source (local or server), spent today, reserved in flight spend, remaining UTC daily budget, and server lookup status. Never exposes private keys or agent budget keys.",
+    inputSchema: {
+      type: "object",
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
     name: "agent_ledger_summary",
     description:
       "Return a read-only summary of verified earned receipts, spend totals, net KAS balance, and active agent sub-key scope. Never mutates policy or exposes private keys.",
@@ -359,6 +369,10 @@ export class McpStdioServer {
 
         case "wallet_status":
           data = await this.#client.getWalletStatus();
+          break;
+
+        case "budget_status":
+          data = await this.#client.getBudgetStatus();
           break;
 
         case "agent_ledger_summary":

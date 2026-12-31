@@ -21,7 +21,7 @@ export const MCP_GLAMA_URL = "https://glama.ai/mcp/servers/Kasgate/kasgate";
 export const MCP_NPM_URL = "https://www.npmjs.com/package/@kasgate/mcp-server";
 export const MCP_SERVER_NAME = "app.kasgate/mcp-server";
 export const MCP_PACKAGE_NAME = "@kasgate/mcp-server";
-export const MCP_SERVER_VERSION = "0.1.5";
+export const MCP_SERVER_VERSION = "0.1.6";
 
 export const AI_DISCOVERY_CONTENT_TYPE = "application/json; charset=utf-8";
 export const AI_DISCOVERY_CACHE_CONTROL = "public, max-age=300, s-maxage=300";
@@ -51,6 +51,10 @@ export const MCP_DOCUMENTED_TOOLS: readonly { name: string; description: string 
   {
     name: "wallet_status",
     description: "Return the Agent Wallet public Kaspa address, network, balance, active spend caps, and seller allowlist.",
+  },
+  {
+    name: "budget_status",
+    description: "Return the active agent budget: effective per call and daily spend caps, spend committed today, reserved spend, and remaining daily budget.",
   },
 ];
 
