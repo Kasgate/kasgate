@@ -13,6 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import get_settings
+from app.fees import X402_FEE_BPS_V2
 from app.models import Endpoint, PriceCurrency, Settlement, SettlementStatus
 from app.proxy import nonce_key
 from app.schemas import (
@@ -47,7 +48,7 @@ from tests.conftest import (
 )
 
 NEW_ADDRESS = OTHER_ADDRESS
-SPLIT = compute_fee_split(PRICE_SOMPI)
+SPLIT = compute_fee_split(PRICE_SOMPI, fee_bps=X402_FEE_BPS_V2)
 
 
 def bearer(seed: Seed) -> dict[str, str]:
@@ -280,9 +281,9 @@ async def test_minimum_price_follows_the_fee_floor() -> None:
     assert (at_minimum.fee_sompi, at_minimum.merchant_sompi) == (floor, 2 * floor)
     with pytest.raises(ValueError):
         compute_fee_split(min_price_sompi() - 1)
-    # the fee is the flat floor until 1.0 % overtakes it, then 1.0 % rounded up
-    assert compute_fee_split(PRICE_SOMPI + 1).fee_sompi == -(-(PRICE_SOMPI + 1) * 100 // 10_000) > floor
-    knee = floor * 10_000 // 100
+    # the fee is the flat floor until 1.5 % overtakes it, then 1.5 % rounded up
+    assert compute_fee_split(PRICE_SOMPI).fee_sompi == -(-PRICE_SOMPI * 150 // 10_000) > floor
+    knee = floor * 10_000 // 150
     assert compute_fee_split(knee).fee_sompi == floor
     assert compute_fee_split(knee + 1).fee_sompi == floor + 1
 

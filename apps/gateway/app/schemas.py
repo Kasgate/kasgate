@@ -28,6 +28,7 @@ from pydantic_core import InitErrorDetails, PydanticCustomError
 
 from app.config import (
     BPS_DENOMINATOR,
+    PLATFORM_FEE_BPS,
     SOMPI_PER_KAS,
     KaspaNetwork,
     get_settings,
@@ -171,11 +172,12 @@ class FeeSplit(BaseModel):
 
 
 def compute_fee_split(
-    total_sompi: int, min_output_sompi: int | None = None, fee_bps: int = X402_FEE_BPS_V2
+    total_sompi: int, min_output_sompi: int | None = None, fee_bps: int = PLATFORM_FEE_BPS
 ) -> FeeSplit:
     """Output 1 (treasury) fee = max(ceil(total * fee_bps / 10_000), MIN_OUTPUT_SOMPI); Output 0 = total - fee.
 
-    `fee_bps` is the 402 fee rate (app.fees): 100 for fee version 2 (the default), or 150 for KasRelay endpoints.
+    `fee_bps` is the 402 fee rate (app.fees): 100 for fee version 2, which every issued challenge passes explicitly,
+    or 150 for KasRelay and retired v1 challenges. The default stays 150 for compatibility with the buyer SDK helper.
 
     The fee never drops below the KIP-9 output floor, so the treasury output is always relayable.
     Raises ValueError when the merchant output would fall below the floor.

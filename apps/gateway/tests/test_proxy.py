@@ -59,7 +59,7 @@ from tests.conftest import (
 )
 
 TX = "ab" * 32
-SPLIT = compute_fee_split(PRICE_SOMPI)
+SPLIT = compute_fee_split(PRICE_SOMPI, fee_bps=100)
 
 
 async def settlements(maker: async_sessionmaker[AsyncSession]) -> list[Settlement]:

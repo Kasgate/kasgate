@@ -119,12 +119,12 @@ def test_402_cutoff_is_where_one_percent_meets_the_minimum() -> None:
 
 
 def test_compute_fee_split_v1_and_v2() -> None:
-    assert compute_fee_split(PRICE_SOMPI).fee_sompi == 20_000_000  # default v2
+    assert compute_fee_split(PRICE_SOMPI, fee_bps=X402_FEE_BPS_V2).fee_sompi == 20_000_000
     assert compute_fee_split(PRICE_SOMPI, fee_bps=X402_FEE_BPS_V1).fee_sompi == 30_000_000
     v2 = compute_fee_split(10_000_000_000, fee_bps=X402_FEE_BPS_V2)
     assert (v2.fee_sompi, v2.merchant_sompi) == (100_000_000, 9_900_000_000)
     assert minimum_fee_sompi(10_000_000_000, 20_000_000, X402_FEE_BPS_V2) == 100_000_000
-    assert minimum_fee_sompi(10_000_000_000, 20_000_000) == 100_000_000
+    assert minimum_fee_sompi(10_000_000_000, 20_000_000, X402_FEE_BPS_V2) == 100_000_000
     with pytest.raises(ValueError):
         compute_fee_split(PRICE_SOMPI, fee_bps=151)
 

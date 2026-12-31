@@ -83,6 +83,7 @@ from app.channels.chain import find_utxo
 from app.config import (
     BPS_DENOMINATOR,
     NETWORK_ADDRESS_PREFIX,
+    PLATFORM_FEE_BPS,
     Settings,
     get_settings,
     redact_rpc_url,
@@ -318,10 +319,10 @@ def _has_prefix(address: str, prefix: str) -> bool:
     return address.strip().lower().startswith(f"{prefix}:")
 
 
-def minimum_fee_sompi(total_sompi: int, min_output_sompi: int, fee_bps: int = X402_FEE_BPS_V2) -> int:
+def minimum_fee_sompi(total_sompi: int, min_output_sompi: int, fee_bps: int = PLATFORM_FEE_BPS) -> int:
     """CONTRACT v2.1 floor for Output 1: ``max(ceil(total * fee_bps / 10_000), MIN_OUTPUT_SOMPI)``.
 
-    ``fee_bps`` is the challenge's fee-version rate: 100 (fee version 2, the default) or 150 (KasRelay).
+    ``fee_bps`` is the challenge's fee-version rate: 150 (legacy v1, the default) or 100 (fee version 2).
     """
     percentage = -(-total_sompi * fee_bps // BPS_DENOMINATOR)
     return max(percentage, min_output_sompi)

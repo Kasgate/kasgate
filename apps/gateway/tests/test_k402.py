@@ -249,7 +249,7 @@ def make_offer(price: int = PRICE_SOMPI, tag: int = 0, pay_to: str = MERCHANT_AD
 
 def test_offer_quotes_merchant_share_and_exact_treasury_fee() -> None:
     offer = make_offer()
-    split = compute_fee_split(PRICE_SOMPI)
+    split = compute_fee_split(PRICE_SOMPI, fee_bps=100)
     wire = offer.model_dump(mode="json")
     assert wire["scheme"] == "kaspa-utxo"
     assert wire["network"] == "testnet-10"  # k402 wire name, not the kaspa: CAIP form
@@ -279,7 +279,7 @@ def test_offer_fee_is_max_of_one_percent_and_the_floor(price: int, fee: int) -> 
 def test_offer_tag_moves_the_total_and_keeps_the_split_exact() -> None:
     for tag in (1, 777_777, K402_TAG_SPACE - 1):
         offer = make_offer(PRICE_SOMPI, tag)
-        split = compute_fee_split(PRICE_SOMPI + tag)
+        split = compute_fee_split(PRICE_SOMPI + tag, fee_bps=100)
         assert offer.total_sompi == PRICE_SOMPI + tag
         assert (offer.merchant_sompi, offer.fee_sompi) == (split.merchant_sompi, split.fee_sompi)
     with pytest.raises(ValueError, match="tag space"):
@@ -565,7 +565,7 @@ async def test_402_carries_a_stored_k402_offer_next_to_the_v1_terms(
     assert offer.pay_to == required.payTo == MERCHANT_ADDRESS
     assert offer.facilitator_fee.to == required.platformFee.feeTo == TREASURY
     assert 0 <= offer.total_sompi - PRICE_SOMPI < K402_TAG_SPACE
-    assert offer.fee_sompi == compute_fee_split(offer.total_sompi).fee_sompi
+    assert offer.fee_sompi == compute_fee_split(offer.total_sompi, fee_bps=100).fee_sompi
     assert offer.description == "Weather API"
     assert 0 < await redis.ttl(k402_offer_key(offer.payment_id)) <= 120
     assert offer.expires == int(required.expiresAt.timestamp())

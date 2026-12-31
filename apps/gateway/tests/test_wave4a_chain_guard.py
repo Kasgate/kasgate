@@ -266,16 +266,15 @@ def test_mainnet_strict_reports_all_problems_at_once() -> None:
 
 def test_platform_fee_defaults_match_contract() -> None:
     settings = Settings()
-    assert PLATFORM_FEE_BPS == 150  # retired legacy 402 v1 rate
+    assert PLATFORM_FEE_BPS == 150  # the legacy 402 v1 rate (CONTRACT v2.1 split math below)
     assert settings.platform_fee_bps == 75  # KasGate Pay default (fee schedule v2); TN10 launch tier sets 0
     assert settings.platform_fee_min_sompi == PLATFORM_FEE_MIN_SOMPI == 20_000_000
-    # Default splits use fee version 2 (1 %).
-    assert schemas.compute_fee_split(2_000_000_000).fee_sompi == 20_000_000
-    assert schemas.compute_fee_split(3_000_000_000).fee_sompi == 30_000_000
+    # Default splits are exactly the CONTRACT v2.1 numbers.
+    assert schemas.compute_fee_split(2_000_000_000).fee_sompi == 30_000_000
     assert schemas.compute_fee_split(100_000_000).fee_sompi == 20_000_000
     assert schemas.min_price_sompi() == 60_000_000
-    # An explicit floor keeps the exact fee version 2 math.
-    assert schemas.compute_fee_split(100_000_000, 1).fee_sompi == 1_000_000
+    # An explicit floor keeps the exact CONTRACT v2.1 math the buyer SDKs mirror.
+    assert schemas.compute_fee_split(100_000_000, 1).fee_sompi == 1_500_000
     assert schemas.min_price_sompi(1) == 3
     assert pay_orders.platform_fee_sompi(100 * 100_000_000) == 75_000_000
     assert pay_orders.platform_fee_sompi(5 * 100_000_000) == 0  # below the 0.2 KAS minimum: waived
@@ -318,7 +317,7 @@ def test_platform_fee_min_sompi_bounds_follow_min_output() -> None:
 
 
 def test_402_challenge_ignores_platform_fee_settings(monkeypatch: pytest.MonkeyPatch) -> None:
-    """PLATFORM_FEE_* configure Pay only: the 402 split stays max(ceil(1.0%), min_output_sompi) (SDK contract)."""
+    """PLATFORM_FEE_* configure Pay only: the 402 split stays max(ceil(1.5%), min_output_sompi) (SDK contract)."""
     baseline = {total: schemas.compute_fee_split(total) for total in (100_000_000, 1_000_000_000, 2_000_000_000)}
     min_price = schemas.min_price_sompi()
     custom = get_settings().model_copy(update={"platform_fee_bps": 200, "platform_fee_min_sompi": 30_000_000})
@@ -326,8 +325,8 @@ def test_402_challenge_ignores_platform_fee_settings(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(pay_orders, "get_settings", lambda: custom)
     for total, split in baseline.items():
         assert schemas.compute_fee_split(total) == split  # 200 bps / 0.3 KAS never leak into the 402 challenge
-    assert schemas.compute_fee_split(1_000_000_000).fee_sompi == 20_000_000  # ceil(1.0%) = 10M, below the 20M floor
-    assert schemas.compute_fee_split(3_000_000_000).fee_sompi == 30_000_000  # still 1.0%, not 2% (60M)
+    assert schemas.compute_fee_split(1_000_000_000).fee_sompi == 20_000_000  # ceil(1.5%) = 15M, below the 20M floor
+    assert schemas.compute_fee_split(2_000_000_000).fee_sompi == 30_000_000  # still 1.5%, not 2% (40M)
     assert schemas.min_price_sompi() == min_price == 60_000_000
     # ... while Pay picks both up.
     assert pay_orders.platform_fee_sompi(2_000_000_000) == 40_000_000
@@ -345,7 +344,7 @@ def test_402_fee_split_matches_the_sdk_formula_for_any_pay_fee(
     monkeypatch.setattr(schemas, "get_settings", lambda: custom)
     floor = custom.min_output_sompi
     for total in (60_000_000, 100_000_000, 1_000_000_000, 10_000_000_000):
-        expected = max(-(-total * 100 // 10_000), floor)  # fee version 2
+        expected = max(-(-total * 150 // 10_000), floor)  # buyer-sdk challenge.py / js-client challenge.ts
         assert schemas.compute_fee_split(total).fee_sompi == expected
 
 
@@ -355,7 +354,7 @@ def test_lowering_min_output_keeps_the_main_402_floor(monkeypatch: pytest.Monkey
     assert schemas.min_price_sompi() == 30_000_000  # 3 * MIN_OUTPUT_SOMPI, exactly as on main
     assert schemas.compute_fee_split(30_000_000).fee_sompi == 10_000_000  # fee floor = MIN_OUTPUT_SOMPI, not 0.2 KAS
     assert schemas.compute_fee_split(100_000_000).fee_sompi == 10_000_000
-    assert schemas.compute_fee_split(3_000_000_000).fee_sompi == 30_000_000
+    assert schemas.compute_fee_split(2_000_000_000).fee_sompi == 30_000_000
     # KasGate Pay keeps its own (higher) floor.
     monkeypatch.setattr(pay_orders, "get_settings", lambda: low)
     assert pay_orders.platform_fee_sompi(100_000_000) == 0  # 0.75 % < 0.2 KAS: waived

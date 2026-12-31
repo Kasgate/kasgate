@@ -32,7 +32,7 @@ os.environ.setdefault("REDIS_URL", "redis://localhost:6379/0")
 os.environ.setdefault("ENCRYPTION_KEY", "A" * 43 + "=")
 os.environ.setdefault("KASPA_NETWORK", "kaspa:testnet-10")
 
-from app.config import BPS_DENOMINATOR, SOMPI_PER_KAS, Settings, get_settings  # noqa: E402
+from app.config import BPS_DENOMINATOR, PLATFORM_FEE_BPS, SOMPI_PER_KAS, Settings, get_settings  # noqa: E402
 from app.kaspa_engine import (  # noqa: E402
     CONNECT_ATTEMPTS,
     KaspaEngine,
@@ -46,7 +46,6 @@ from app.kaspa_engine import (  # noqa: E402
 )
 from app.schemas import (  # noqa: E402
     PaymentRequired,
-    PaymentRequiredExtra,
     PaymentSignature,
     PlatformFee,
     compute_fee_split,
@@ -85,7 +84,6 @@ def build_required(price: int = PRICE, nonce: str = NONCE) -> PaymentRequired:
         amount=str(split.total_sompi),
         payTo=address_of(MERCHANT_KEY).to_string(),
         platformFee=PlatformFee(feeTo=address_of(_TREASURY_KEY).to_string(), feeAmount=str(split.fee_sompi)),
-        extra=PaymentRequiredExtra(feeVersion=2, feeBps=100),
     )
 
 
@@ -99,7 +97,6 @@ def build_unchecked_required(amount: int, fee: int) -> PaymentRequired:
         amount=str(amount),
         payTo=address_of(MERCHANT_KEY).to_string(),
         platformFee=PlatformFee.model_construct(feeTo=address_of(_TREASURY_KEY).to_string(), feeAmount=str(fee)),
-        extra=PaymentRequiredExtra(feeVersion=2, feeBps=100),
         nonce=NONCE,
         expiresAt=EXPIRES_AT,
     )
@@ -687,7 +684,7 @@ async def test_two_floor_outputs_with_change_exceed_standard_mass() -> None:
 
 async def test_old_floor_minimum_price_exceeds_standard_mass() -> None:
     old_floor_price = 666_666_667
-    required = build_unchecked_required(old_floor_price, 10_000_000)
+    required = build_unchecked_required(old_floor_price, ceil_fee(old_floor_price))
     tx = signed_transaction(
         [(Address(required.payTo), required.merchant_amount_sompi), (fee_address(required), required.fee_amount_sompi)],
         input_amounts=(old_floor_price + NETWORK_FEE,),
@@ -877,25 +874,26 @@ def test_engine_rejects_unknown_network() -> None:
 
 
 def ceil_fee(total: int) -> int:
-    return -(-total * 100 // BPS_DENOMINATOR)
+    return -(-total * PLATFORM_FEE_BPS // BPS_DENOMINATOR)
 
 
 @pytest.mark.parametrize(
     ("total", "expected_fee"),
     [
         (60_000_000, 20_000_000),  # v2.3 minimum price: flat floor fee, merchant 40M
-        (100_000_000, 20_000_000),  # 1% would be 1M: floor wins
-        (2_000_000_000, 20_000_000),  # fee is an exact integer and equals the floor
-        (2_000_000_001, 20_000_001),  # 20_000_000.01 -> ceil 20_000_001: percentage wins by 1 sompi
-        (3_000_000_000, 30_000_000),
-        (3_333_333_333, 33_333_334),
+        (100_000_000, 20_000_000),  # 1.5% would be 1.5M: floor wins
+        (1_333_333_333, 20_000_000),  # 19_999_999.995 -> ceil 20_000_000 == floor
+        (1_333_333_334, 20_000_001),  # 20_000_000.01 -> ceil 20_000_001: percentage wins by 1 sompi
+        (2_000_000_000, 30_000_000),  # fee is an exact integer
+        (2_000_000_001, 30_000_001),  # 30_000_000.015 -> ceil 30_000_001 (floor division would give 30_000_000)
+        (3_333_333_333, 50_000_000),
     ],
 )
 async def test_fee_defence_matches_contract_v2_1_at_the_edge(total: int, expected_fee: int) -> None:
     floor = get_settings().min_output_sompi
     fee = minimum_fee_sompi(total, floor)
     assert fee == expected_fee == compute_fee_split(total).fee_sompi == max(ceil_fee(total), floor)
-    assert fee * BPS_DENOMINATOR >= total * 100
+    assert fee * BPS_DENOMINATOR >= total * PLATFORM_FEE_BPS
     engine, _ = make_engine()
 
     at_edge = build_unchecked_required(total, fee)
@@ -910,7 +908,7 @@ async def test_fee_defence_matches_contract_v2_1_at_the_edge(total: int, expecte
         input_amounts=(total + NETWORK_FEE,),
     )
     error = await expect_error(engine, signature_for(short), below_edge, "invalid_fee_split")
-    assert "max(ceil(1.0%), MIN_OUTPUT_SOMPI)" in error.message
+    assert "max(ceil(1.5%), MIN_OUTPUT_SOMPI)" in error.message
 
 
 async def test_fee_at_percentage_but_below_floor_is_rejected() -> None:
