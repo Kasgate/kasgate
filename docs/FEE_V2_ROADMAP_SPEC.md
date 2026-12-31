@@ -26,7 +26,7 @@ GateKeeper and HTTP 402 charge a platform fee of `max(ceil(1% of price), 0.2 KAS
 | **Stablecoin settlement** | The swap spread is shown on its own line item, separate from the KasGate Pay fee |
 | **Setup / monthly fees** | None |
 
-Split HTTP 402 payments settle directly on L1 from 0.6 KAS, using the minimum fee output on smaller payments. Prepaid credit and payment channels remain optional for repeated calls and for calls below 0.6 KAS, where the fee is charged once per deposit or close. KasGate Pay orders below 26.67 KAS can use the vault path.
+Split HTTP 402 payments settle directly on L1 from 0.6 KAS, using the minimum fee output on smaller payments. Prepaid credit remains an optional payment method for repeated calls and for calls below 0.6 KAS. On Mainnet, vaults and payment channels are disabled; payment channels are optional on Testnet 10. KasGate Pay orders below 26.67 KAS may report an advisory vault route, but this does not enable vaults on Mainnet.
 
 ---
 
@@ -42,7 +42,7 @@ Split HTTP 402 payments settle directly on L1 from 0.6 KAS, using the minimum fe
 
 ### Milestone F2-1 — Gateway Fee Rules
 - Per-service fee rates: KasGate Pay 0.75% (0% Testnet-10 launch tier), GateKeeper / 402 1.0%.
-- Routing: 402 split payments settle directly on L1 from 0.6 KAS; Pay orders below 26.67 KAS can go through the vault path.
+- Routing: 402 split payments settle directly on L1 from 0.6 KAS. Mainnet uses direct L1, apart from optional prepaid credit. Pay orders below 26.67 KAS report an advisory vault route; Pay vault and channel payments are limited to Testnet 10.
 - Keep the 0.2 KAS minimum fee output and the 0.41 KAS minimum vault close.
 
 ### Milestone F2-2 — Backward-Compatible 402 Rate Change
@@ -76,7 +76,7 @@ The 402 fee is checked by existing buyer SDKs against the current 1.5% split, so
 ## 6. Dependencies
 
 - Buyer SDK and `kasgate-mcp` releases that understand the new fee version.
-- Optional vault path (payment channels and prepaid credit) for HTTP 402, and vault path for KasGate Pay orders below 26.67 KAS.
+- Optional prepaid credit for HTTP 402, and optional payment channels on Testnet 10 only. Mainnet does not enable vaults or payment channels. Pay orders below 26.67 KAS report an advisory vault route.
 - KasGate Pay stablecoin settlement for the separate swap-spread line.
 
 ---
@@ -84,7 +84,7 @@ The 402 fee is checked by existing buyer SDKs against the current 1.5% split, so
 ## 7. Testing & Verification
 
 - **Rate correctness:** fee amounts for Pay, 402 and vault closes match the approved rates and minimums to the sompi, including boundary values around 20 KAS, 26.67 KAS, the 0.2 KAS minimum fee output and the 0.41 KAS minimum vault close.
-- **Routing:** HTTP 402 offers direct L1 payment from 0.6 KAS; Pay orders below 26.67 KAS use the vault path, and orders at or above it settle directly on L1.
+- **Routing:** HTTP 402 offers direct L1 payment from 0.6 KAS. Mainnet pays on direct L1, apart from optional prepaid credit, and does not enable vaults. Pay orders below 26.67 KAS report an advisory vault route, and orders at or above it settle directly on L1.
 - **Compatibility:** older SDKs without the fee-version signal complete payments at 1.5% unchanged; upgraded SDKs pay at 1.0%; mixed traffic works.
 - **Fail closed:** upgraded clients reject challenges advertising an unexpected or out-of-range rate.
 - **Receipts:** receipts at both rates verify in both SDKs.

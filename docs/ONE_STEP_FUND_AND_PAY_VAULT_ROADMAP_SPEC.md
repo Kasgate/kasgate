@@ -9,11 +9,11 @@
 
 ## 1. Overview & Roadmap Positioning
 
-Split HTTP 402 payments settle directly on-chain from 0.6 KAS. For very small calls below that minimum, or for repeated calls, KasGate also offers an optional vault path (payment channel or prepaid credit), where the caller deposits once and then pays many calls without a transaction each.
+Split HTTP 402 payments settle directly on-chain from 0.6 KAS. For very small calls below that minimum, or for repeated calls, buyers can use optional prepaid credit, or payment channels on Testnet 10, where the caller deposits once and then pays many calls without a transaction each. Mainnet does not enable vaults or payment channels.
 
-The vault path is optional for HTTP 402:
+Alternatives to direct payment are optional for HTTP 402:
 
-- **GateKeeper / HTTP 402:** `max(ceil(1.0% of price), 0.2 KAS)`; direct on-chain payment from **0.6 KAS**, with optional prepaid credit or channels.
+- **GateKeeper / HTTP 402:** `max(ceil(1.0% of price), 0.2 KAS)`; direct on-chain payment from **0.6 KAS**, with optional prepaid credit, or optional payment channels on Testnet 10 only.
 - **KasGate Pay:** 0.75%; direct L1 from **26.67 KAS**.
 - **Minimum fee output:** 0.2 KAS. **Minimum vault close:** 0.41 KAS. L1 network fees are passed through at cost.
 
