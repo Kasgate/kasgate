@@ -77,6 +77,7 @@ from app.x25519 import is_low_order_x25519
 
 HEADER_PAYMENT_REQUIRED = "PAYMENT-REQUIRED"
 HEADER_PAYMENT_SIGNATURE = "PAYMENT-SIGNATURE"
+HEADER_X_PAYMENT = "X-PAYMENT"
 HEADER_PAYMENT_RESPONSE = "PAYMENT-RESPONSE"
 HEADER_K402_PAYMENT = "X-K402-Payment"
 # CONTRACT v2.11 prepaid credit: the signed debit on a paid call and the debit receipt on its response.
@@ -1013,11 +1014,9 @@ class K402UtxoOffer(StrictModel):
             raise ValueError(f"k402 network must be '{expected_network}' on this gateway")
         for address in (self.pay_to, self.facilitator_fee.to):
             validate_kaspa_address(address, settings.kaspa_network)
-        # The k402 offer carries no endpoint role. Testnet keeps parsing the separate KasRelay rate here;
-        # settlement checks the offer against the endpoint to refuse a retired legacy standard rate.
-        rates: tuple[int, ...] = (X402_FEE_BPS_V2,)
-        if settings.kaspa_network != "kaspa:mainnet":
-            rates = (X402_FEE_BPS_V2, KASRELAY_FEE_BPS)
+        # The k402 offer carries no endpoint role, so parsing accepts both supported rates on every network.
+        # Settlement checks the exact rate of the endpoint: 100 bps for standard endpoints, 150 bps for KasRelay.
+        rates: tuple[int, ...] = (X402_FEE_BPS_V2, KASRELAY_FEE_BPS)
         fees = [compute_fee_split(self.total_sompi, fee_bps=bps).fee_sompi for bps in rates]
         if int(self.facilitator_fee.sompi) not in fees:
             raise ValueError(f"facilitator_fee.sompi must be {fees[0]} for a {self.total_sompi} sompi total")

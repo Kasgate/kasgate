@@ -321,6 +321,8 @@ def paid_operation(
     endpoint: ListedEndpoint,
     summary: str,
     description: str | None,
+    *,
+    demo_tx_id: str | None = None,
 ) -> dict[str, Any]:
     operation: dict[str, Any] = {
         "tags": ["paid"],
@@ -333,7 +335,7 @@ def paid_operation(
     if description:
         operation["description"] = description
     params = _path_parameters(path)
-    query = openapi_query_parameters(endpoint.slug, get_settings()) if method in {"get", "head"} else []
+    query = openapi_query_parameters(endpoint.slug, get_settings(), demo_tx_id) if method in {"get", "head"} else []
     input_schema = listing_input_schema(endpoint.slug)
     output_schema = listing_output_schema(
         endpoint.slug,
@@ -367,7 +369,7 @@ def paid_operation(
     if params or query:
         operation["parameters"] = [*params, *query]
     operation["x-kasgate-input-schema"] = input_schema
-    operation["x-kasgate-example-url"] = listing_example_url(endpoint.slug, get_settings())
+    operation["x-kasgate-example-url"] = listing_example_url(endpoint.slug, get_settings(), demo_tx_id=demo_tx_id)
     operation["responses"]["200"]["content"]["application/json"]["schema"] = output_schema
     if method in METHODS_WITH_BODY:
         body_schema = bazaar["schema"]["properties"]["input"]["properties"].get(
@@ -381,7 +383,7 @@ def paid_operation(
     return operation
 
 
-def build_paid_paths(listed: list[ListedEndpoint]) -> dict[str, dict[str, Any]]:
+def build_paid_paths(listed: list[ListedEndpoint], demo_tx_id: str | None = None) -> dict[str, dict[str, Any]]:
     paths: dict[str, dict[str, Any]] = {}
     gatekeeper: ListedEndpoint | None = None
     for endpoint in listed:
@@ -397,6 +399,7 @@ def build_paid_paths(listed: list[ListedEndpoint]) -> dict[str, dict[str, Any]]:
                 endpoint,
                 summary=f"{endpoint.name} (paid)",
                 description=endpoint.description,
+                demo_tx_id=demo_tx_id,
             )
         paths[path] = item
         if endpoint.slug == GATEKEEPER_SLUG:
@@ -509,7 +512,12 @@ def _lift_embedded_definitions(document: dict[str, Any]) -> None:
     lift(document)
 
 
-def enrich_document(base: dict[str, Any], settings: Settings, listed: list[ListedEndpoint] | None) -> dict[str, Any]:
+def enrich_document(
+    base: dict[str, Any],
+    settings: Settings,
+    listed: list[ListedEndpoint] | None,
+    demo_tx_id: str | None = None,
+) -> dict[str, Any]:
     document = copy.deepcopy(base)
     info = document.setdefault("info", {})
     info["contact"] = dict(CONTACT)
@@ -522,7 +530,7 @@ def enrich_document(base: dict[str, Any], settings: Settings, listed: list[Liste
         for name, scheme in PAYMENT_SCHEMES.items():
             schemes.setdefault(name, dict(scheme))
         paths = document.setdefault("paths", {})
-        for path, item in build_paid_paths(listed).items():
+        for path, item in build_paid_paths(listed, demo_tx_id).items():
             paths.setdefault(path, item)
     _lift_embedded_definitions(document)
     return document
@@ -543,7 +551,17 @@ async def discovery_document(app: FastAPI) -> dict[str, Any]:
     except Exception:
         logger.warning("openapi discovery: database unavailable, serving static document", exc_info=True)
         return enrich_document(base, settings, None)
-    document = enrich_document(base, settings, listed)
+    demo_tx_id: str | None = None
+    if listed and settings.kaspa_network == "kaspa:testnet-10":
+        from app.directory_playground import listing_demo_tx, needs_listing_demo_tx
+
+        if needs_listing_demo_tx((endpoint.slug for endpoint in listed), settings):
+            import httpx
+
+            http_client = getattr(app.state, "http_client", None)
+            if isinstance(http_client, httpx.AsyncClient):
+                demo_tx_id = await listing_demo_tx(settings, http_client)
+    document = enrich_document(base, settings, listed, demo_tx_id)
     _cache = _CacheEntry(key=key, expires_at=now + DISCOVERY_CACHE_TTL_SECONDS, document=document)
     return document
 
