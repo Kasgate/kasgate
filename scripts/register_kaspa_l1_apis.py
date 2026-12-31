@@ -76,6 +76,27 @@ KASPA_L1_API_SPECS: tuple[KaspaL1ApiSpec, ...] = (
         description="Decode Testnet 10 KCC20 token operations and structured payload fields from a Kaspa transaction.",
         testnet_only=True,
     ),
+    KaspaL1ApiSpec(
+        slug="kaspa-address-txs",
+        title="Kaspa Address Transaction History",
+        category=CATEGORY,
+        price_sompi=PRICE_SOMPI,
+        internal_path="/internal/feeds/kaspa-address-txs",
+        description=(
+            "List transactions for a Kaspa address, newest first. Query params: address (required), "
+            "limit (1..50, default 10), offset (0..10000, default 0)."
+        ),
+        testnet_only=False,
+    ),
+    KaspaL1ApiSpec(
+        slug="kaspa-address-tx-count",
+        title="Kaspa Address Transaction Count",
+        category=CATEGORY,
+        price_sompi=PRICE_SOMPI,
+        internal_path="/internal/feeds/kaspa-address-tx-count",
+        description="Count the transactions associated with a Kaspa address. Query params: address (required).",
+        testnet_only=False,
+    ),
 )
 
 HttpFn = Callable[[str, str, str, dict[str, Any] | None], tuple[int, Any]]
@@ -249,7 +270,7 @@ def main(argv: list[str] | None = None) -> int:
         "--network",
         default=os.environ.get("KASPA_NETWORK", TESTNET_10_NETWORK),
         choices=SUPPORTED_NETWORKS,
-        help="Target Kaspa network (kaspa:testnet-10 registers all 3; kaspa:mainnet skips kcc20-decode).",
+        help="Target Kaspa network (kaspa:testnet-10 registers all 5; kaspa:mainnet skips kcc20-decode).",
     )
     parser.add_argument(
         "--skip-existing",
