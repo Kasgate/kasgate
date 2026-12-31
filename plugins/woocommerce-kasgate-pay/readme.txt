@@ -19,6 +19,7 @@ KasGate Pay for WooCommerce lets your store accept KAS, USDC, and USDT payments 
 * Non-custodial by design: KasGate never holds merchant funds, and this plugin never asks for, stores, or transmits private keys or seed phrases.
 * Signed HMAC SHA256 webhooks verify every delivery and automatically mark orders paid once payment is confirmed on chain.
 * Supports WooCommerce High Performance Order Storage (HPOS).
+* Works with both the WooCommerce Checkout block and the classic shortcode checkout. In both cases buyers are redirected to the same hosted KasGate Pay checkout.
 * Bundles all checkout badge styles, scripts, and logos locally with no remote assets or external scripts.
 
 = Requirements =
@@ -92,9 +93,14 @@ Yes. Select Testnet (kaspa:testnet-10) in the plugin settings and use a Testnet 
 
 Yes. The plugin declares compatibility with WooCommerce High Performance Order Storage (custom order tables).
 
+= Does this plugin work with the Checkout block? =
+
+Yes. KasGate Pay appears as a payment method on both the Checkout block and the classic shortcode checkout, and both redirect the buyer to the same hosted KasGate Pay checkout.
+
 == Changelog ==
 
 = 1.0.0 =
+* Added support for the WooCommerce Cart and Checkout blocks alongside the classic checkout.
 * Initial release of KasGate Pay for WooCommerce.
 * Added hosted KasGate Pay checkout for KAS, USDC, and USDT with direct wallet settlement.
 * Added signed HMAC SHA256 webhook verification with cross-network replay protection and idempotent order completion.

@@ -152,7 +152,7 @@ foreach ( array( 'class-kasgate-decimal.php', 'class-kasgate-webhook-verifier.ph
 	check( "N1 {$file} blocks direct web access", false !== strpos( $code, "if ( ! defined( 'ABSPATH' ) ) {" ) );
 }
 $boot = (string) file_get_contents( $plugin . '/kasgate-pay-for-woocommerce.php' );
-check( 'N2 no cart_checkout_blocks compatibility claim', false === strpos( $boot, 'cart_checkout_blocks' ) );
+check( 'N2 cart_checkout_blocks compatibility declared', false !== strpos( $boot, "'cart_checkout_blocks'" ) );
 check( 'N2 HPOS compatibility kept', false !== strpos( $boot, "'custom_order_tables'" ) );
 
 // --- B1: bundled KasGate checkout icon ----------------------------------------------------
