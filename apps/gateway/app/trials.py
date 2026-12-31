@@ -25,6 +25,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agent_listings import buyer_visible_listing
 from app.config import get_settings
 from app.deps import get_db_session, get_redis
 from app.kaspa_types import validate_kaspa_address
@@ -61,7 +62,12 @@ async def _active_endpoint(session: AsyncSession, slug: str) -> Endpoint | None:
         await session.execute(
             select(Endpoint)
             .join(Merchant, Merchant.id == Endpoint.merchant_id)
-            .where(Endpoint.slug == slug, Endpoint.is_active.is_(True), Merchant.is_active.is_(True))
+            .where(
+                Endpoint.slug == slug,
+                Endpoint.is_active.is_(True),
+                Merchant.is_active.is_(True),
+                buyer_visible_listing(),
+            )
         )
     ).scalar_one_or_none()
 

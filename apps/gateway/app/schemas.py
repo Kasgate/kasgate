@@ -26,6 +26,14 @@ from pydantic import (
 )
 from pydantic_core import InitErrorDetails, PydanticCustomError
 
+from app.agent_listings import (
+    AGENT_DEFAULT_PRICE_SOMPI,
+    AgentDetails,
+    AgentRead,
+    AgentUpdate,
+    ListingType,
+    Visibility,
+)
 from app.config import (
     BPS_DENOMINATOR,
     PLATFORM_FEE_BPS,
@@ -1394,6 +1402,9 @@ PrivatePubkey = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$"), AfterValidator(
 
 
 class EndpointCreate(StrictModel):
+    listing_type: ListingType = "api"
+    agent: AgentDetails | None = None
+    visibility: Visibility | None = None
     name: str = Field(min_length=1, max_length=120)
     slug: Annotated[str, Field(pattern=SLUG_RE)] | None = None
     description: str | None = Field(default=None, max_length=2000)
@@ -1405,7 +1416,7 @@ class EndpointCreate(StrictModel):
     unit: MeteringUnit | None = None
     price_per_unit_kas: PricePerUnitKas | None = None
     max_units_per_call: MaxUnitsPerCall | None = None
-    upstream_url: HttpUrl
+    upstream_url: HttpUrl | None = None
     upstream_headers: dict[str, str] = Field(default_factory=dict, max_length=20)
     price_currency: PriceCurrency = PriceCurrency.KAS
     price_sompi: Sompi | None = None
@@ -1433,10 +1444,47 @@ class EndpointCreate(StrictModel):
     private_hd_xpub: str | None = None
     """Account-level (m/44'/111111'/0') watch-only kpub/ktub; checked on save (422 private_hd_xpub_invalid)."""
 
+    @model_validator(mode="before")
+    @classmethod
+    def _agent_input(cls, value: Any) -> Any:
+        if not isinstance(value, dict):
+            return value
+        if value.get("listing_type", "api") != "agent":
+            if value.get("agent") is not None or value.get("visibility") is not None:
+                raise ValueError("agent and visibility apply to agent listings only")
+            if value.get("upstream_url") is None:
+                raise ValueError("upstream_url is required")
+            if value.get("visibility", "missing") is None:
+                raise ValueError("visibility cannot be null")
+            return value
+        data = dict(value)
+        agent = AgentDetails.model_validate(data.get("agent"))
+        data["agent"] = agent
+        for key in ("name", "category", "description"):
+            if key in data and data[key] != getattr(agent, key):
+                raise ValueError(f"{key} and agent.{key} conflict")
+            data[key] = getattr(agent, key)
+        visibility = data.get("visibility")
+        if "visibility" in data and visibility is None:
+            raise ValueError("visibility cannot be null")
+        if visibility is not None:
+            public = visibility == "public"
+            if "is_public_listed" in data and data["is_public_listed"] != public:
+                raise ValueError("visibility and is_public_listed conflict")
+            data["is_public_listed"] = public
+        if (
+            data.get("pricing_mode", "flat") == "flat"
+            and data.get("price_currency", PriceCurrency.KAS) == PriceCurrency.KAS
+            and data.get("price_sompi") is None
+            and data.get("price_usd_micros") is None
+        ):
+            data["price_sompi"] = AGENT_DEFAULT_PRICE_SOMPI
+        return data
+
     @field_validator("upstream_url")
     @classmethod
-    def _url(cls, v: HttpUrl) -> HttpUrl:
-        return _reject_private_host(v)
+    def _url(cls, v: HttpUrl | None) -> HttpUrl | None:
+        return None if v is None else _reject_private_host(v)
 
     @field_validator("agent_roles")
     @classmethod
@@ -1492,6 +1540,9 @@ class EndpointCreate(StrictModel):
 
 
 class EndpointUpdate(StrictModel):
+    listing_type: ListingType | None = None
+    agent: AgentUpdate | None = None
+    visibility: Visibility | None = None
     name: str | None = Field(default=None, min_length=1, max_length=120)
     description: str | None = Field(default=None, max_length=2000)
     category: str | None = Field(default=None, max_length=60)
@@ -1564,6 +1615,9 @@ class EndpointUpdate(StrictModel):
 
 
 class EndpointRead(ReadModel):
+    listing_type: ListingType = "api"
+    agent: AgentRead | None = Field(default=None, exclude_if=lambda value: value is None)
+    visibility: Visibility | None = Field(default=None, exclude_if=lambda value: value is None)
     id: uuid.UUID
     merchant_id: uuid.UUID
     slug: str
@@ -1976,6 +2030,11 @@ class ListingReputationStats(BaseModel):
 
 
 class DirectoryEntry(ListingReputationStats):
+    listing_type: ListingType = "api"
+    agent: AgentRead | None = Field(default=None, exclude_if=lambda value: value is None)
+    visibility: Visibility | None = Field(default=None, exclude_if=lambda value: value is None)
+    chargeable: bool | None = Field(default=None, exclude_if=lambda value: value is None)
+    """For agent listings: whether the agent has an upstream and accepts paid calls."""
     slug: str
     name: str
     description: str | None
@@ -2015,6 +2074,20 @@ class DirectoryEntry(ListingReputationStats):
     circuit_broken_until: str | None = None
     reputation_score: int = Field(default=100, ge=0, le=100)
     dispute_count_30d: int = Field(default=0, ge=0)
+
+    @model_validator(mode="after")
+    def _hide_profile_agent_payment_details(self) -> Self:
+        if self.listing_type == "agent" and self.chargeable is False:
+            self.price_sompi = None
+            self.price_kas = None
+            self.price_usd_micros = None
+            self.price_usd = None
+            self.channel_price_sompi = None
+            self.example_url = None
+            self.previous_price_sompi = None
+            self.free_trial_calls = 0
+            self.price_spike_warning = False
+        return self
 
 
 class DirectoryManifest(BaseModel):
@@ -2162,6 +2235,11 @@ class CatalogEndpoint(ListingReputationStats, StrictModel):
     sompi amount from GET /v1/quote/{slug} or the 402 challenge.
     """
 
+    listing_type: ListingType = "api"
+    agent: AgentRead | None = Field(default=None, exclude_if=lambda value: value is None)
+    visibility: Visibility | None = Field(default=None, exclude_if=lambda value: value is None)
+    chargeable: bool | None = Field(default=None, exclude_if=lambda value: value is None)
+    """For agent listings: whether the agent has an upstream and accepts paid calls."""
     slug: str
     name: str
     description: str | None
@@ -2193,6 +2271,20 @@ class CatalogEndpoint(ListingReputationStats, StrictModel):
     pay_to_mode: Literal["static", "per_request_402"] = "static"
     """'per_request_402' when Private 402 is enabled (always pay the payTo of the live 402 challenge), otherwise
     'static' (pay_to / the merchant address published by the listing)."""
+
+    @model_validator(mode="after")
+    def _hide_profile_agent_payment_details(self) -> Self:
+        if self.listing_type == "agent" and self.chargeable is False:
+            self.price_sompi = None
+            self.price_kas = None
+            self.price_usd_micros = None
+            self.price_usd = None
+            self.channel_price_sompi = None
+            self.example_url = None
+            self.price_per_unit_kas = None
+            self.free_trial_calls = 0
+            self.schemes = []
+        return self
 
 
 class ReceiptPubkey(StrictModel):

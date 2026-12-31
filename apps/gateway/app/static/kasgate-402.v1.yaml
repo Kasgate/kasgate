@@ -5842,6 +5842,49 @@ components:
       description: One failed-delivery credit in the signed POST /v1/prepaid/credits/status reply (newest first).
     CatalogEndpoint:
       properties:
+        listing_type:
+          type: string
+          enum:
+          - api
+          - agent
+          default: api
+        agent:
+          type: object
+          description: Agent details. Returned only for agent listings.
+          properties:
+            name:
+              type: string
+            framework:
+              type:
+              - string
+              - 'null'
+            category:
+              type:
+              - string
+              - 'null'
+            connection_type:
+              type: string
+              enum:
+              - rest
+              - webhook
+              - mcp
+              - a2a
+            logo_url:
+              type:
+              - string
+              - 'null'
+            description:
+              type:
+              - string
+              - 'null'
+        visibility:
+          type: string
+          enum:
+          - public
+          - private
+        chargeable:
+          type: boolean
+          description: Returned for agent listings. True when the agent accepts paid calls; false for profile-only agents.
         slug:
           type: string
         name:
@@ -5914,9 +5957,11 @@ components:
           type: object
           description: JSON Schema of the listing query parameters. Never null.
         example_url:
-          type: string
+          type:
+          - string
+          - 'null'
           format: uri
-          description: Working sample call URL on this deployment network, with verified sample query parameters.
+          description: Working sample call URL on this deployment network, with verified sample query parameters. Null for profile-only agents.
         prepaid_only:
           type: boolean
           default: false
@@ -6357,6 +6402,49 @@ components:
       - sig
     DirectoryEntry:
       properties:
+        listing_type:
+          type: string
+          enum:
+          - api
+          - agent
+          default: api
+        agent:
+          type: object
+          description: Agent details. Returned only for agent listings.
+          properties:
+            name:
+              type: string
+            framework:
+              type:
+              - string
+              - 'null'
+            category:
+              type:
+              - string
+              - 'null'
+            connection_type:
+              type: string
+              enum:
+              - rest
+              - webhook
+              - mcp
+              - a2a
+            logo_url:
+              type:
+              - string
+              - 'null'
+            description:
+              type:
+              - string
+              - 'null'
+        visibility:
+          type: string
+          enum:
+          - public
+          - private
+        chargeable:
+          type: boolean
+          description: Returned for agent listings. True when the agent accepts paid calls; false for profile-only agents.
         slug:
           type: string
         name:
@@ -6410,9 +6498,11 @@ components:
           type: object
           description: JSON Schema of the listing query parameters. Never null.
         example_url:
-          type: string
+          type:
+          - string
+          - 'null'
           format: uri
-          description: Working sample call URL on this deployment network, with verified sample query parameters.
+          description: Working sample call URL on this deployment network, with verified sample query parameters. Null for profile-only agents.
         prepaid_only:
           type: boolean
           default: false
