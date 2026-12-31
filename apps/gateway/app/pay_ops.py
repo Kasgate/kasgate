@@ -26,6 +26,7 @@ import csv
 import hashlib
 import inspect
 import io
+import json
 import logging
 import re
 import secrets
@@ -91,6 +92,7 @@ from app.pay_orders import (
     usd_str,
 )
 from app.receipts import receipt_gateway_origin, signing_secret
+from app.schemas import IDEMPOTENCY_KEY_RE
 from app.security import get_current_merchant
 from app.webhooks import enqueue_event
 from app.x402_v2 import canonical_json
@@ -166,6 +168,10 @@ CSV_COLUMNS: Final = (
     # Rate and value captured when the refund completed (appended; earlier columns are unchanged).
     "refund_kas_usd_rate",
     "refund_usd_value",
+    # Filing currency per KAS, snapshotted at sale and at refund completion (appended; earlier columns unchanged).
+    "filing_currency",
+    "kas_filing_rate_at_sale",
+    "kas_filing_rate_at_refund",
 )
 EXPORT_ASSETS: Final = ("ALL", "KAS", "USDC", "USDT")
 _DATE_ONLY_RE: Final = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
@@ -231,8 +237,23 @@ class RefundCreateRequest(BaseModel):
 class RefundConfirmRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
 
-    tx_hash: str | None = Field(default=None, min_length=1, max_length=128)
-    sandbox_simulate: bool = False
+    tx_hash: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=128,
+        description=(
+            "Payout transaction hash. KAS: 64 hexadecimal characters. Mainnet USDC and USDT: 0x followed by "
+            "64 hexadecimal characters, checked with read only requests. Send tx_hash or sandbox_simulate, "
+            "not both."
+        ),
+    )
+    sandbox_simulate: bool = Field(
+        default=False,
+        description=(
+            "Simulate the payout on TN10 only. Allowed for demo orders and TN10 stablecoin refunds; the "
+            "recorded settlement_mode is tn10_sandbox. Refused on Mainnet."
+        ),
+    )
 
 
 # ---------------------------------------------------------------- serialization
@@ -246,6 +267,17 @@ def _iso(value: datetime | None) -> str | None:
 
 def _usd(value: Decimal) -> str:
     return usd_str(Decimal(value))
+
+
+async def _filing_rate_at_refund(
+    request: Request, redis: Redis, order: PayOrder, completion_rate: Decimal | None
+) -> Decimal | None:
+    """Filing currency per KAS at refund completion, from the filing currency snapshotted on the order."""
+    if completion_rate is None or order.filing_currency is None:
+        return None
+    from app.fiat_fx import filing_rate, http_client_of
+
+    return await filing_rate(redis, http_client_of(request.app.state), Decimal(completion_rate), order.filing_currency)
 
 
 def refund_day_fields(refund: PayRefund) -> dict[str, str | None]:
@@ -707,7 +739,20 @@ async def list_orders(
     )
 
 
-@router.get("/orders/{session_id}", summary="One KasGate Pay order with its refunds and itemized receipt")
+_MERCHANT_REFUND_OPENAPI_DESCRIPTION = (
+    "Each refund in refunds includes refund_kas_usd_rate (decimal string, USD per KAS with 8 decimals) "
+    "and refund_usd_value (decimal string, USD with 2 decimals). KAS refunds are valued at the completion"
+    " rate; USDC and USDT refunds use the refunded asset amount at one USD per token. Both are null while"
+    " the refund is awaiting payout, when no rate was available at completion, and for earlier refunds "
+    "without a stored completion rate."
+)
+
+
+@router.get(
+    "/orders/{session_id}",
+    summary="One KasGate Pay order with its refunds and itemized receipt",
+    description=_MERCHANT_REFUND_OPENAPI_DESCRIPTION,
+)
 async def get_order(
     session_id: str,
     merchant: Annotated[Merchant, Depends(get_current_merchant)],
@@ -825,6 +870,53 @@ def _payout_uri(asset: str, chain: str, recipient: str, refund_sompi: int, refun
     return f"{asset.lower()}:{chain}:{recipient}?amount={usd_str(refund_usd)}&message={memo}"
 
 
+_REFUND_IDEMPOTENCY_TTL_S: Final[int] = 86_400
+_REFUND_IDEMPOTENCY_LOCK_TTL_S: Final[int] = 30
+_REFUND_IDEMPOTENCY_WAIT_ATTEMPTS: Final[int] = 50
+_REFUND_IDEMPOTENCY_WAIT_STEP_S: Final[float] = 0.1
+_REFUND_IDEMPOTENCY_RESULT_PREFIX: Final[str] = "kasgate:idempotency:pay_refund_create:result:"
+_REFUND_IDEMPOTENCY_LOCK_PREFIX: Final[str] = "kasgate:idempotency:pay_refund_create:lock:"
+
+
+def _parse_refund_idempotency_key(request: Request) -> str | None:
+    raw = request.headers.get("idempotency-key")
+    if raw is None:
+        return None
+    key = raw.strip()
+    if not key or not re.fullmatch(IDEMPOTENCY_KEY_RE, key):
+        raise PayApiError(
+            422,
+            "invalid_idempotency_key",
+            "Idempotency-Key must be 1 to 128 ASCII characters from [A-Za-z0-9._-]",
+        )
+    return key
+
+
+def _refund_idempotency_hash(merchant_id: uuid.UUID, session_id: str, body: RefundCreateRequest) -> str:
+    canonical = json.dumps(
+        {
+            "merchant_id": str(merchant_id),
+            "session_id": session_id,
+            "body": body.model_dump(mode="json"),
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _refund_idempotency_cached_response(raw: str | bytes, request_hash: str) -> JSONResponse:
+    text = raw.decode("utf-8") if isinstance(raw, bytes) else raw
+    record = json.loads(text)
+    if record.get("request_hash") != request_hash:
+        raise PayApiError(
+            409,
+            "idempotency_conflict",
+            "Idempotency-Key was already used with a different refund request body",
+        )
+    return _json(record["body"], int(record.get("status_code", 201)))
+
+
 @router.post(
     "/orders/{session_id}/refunds",
     status_code=201,
@@ -835,14 +927,44 @@ async def create_refund(
     request: Request,
     merchant: Annotated[Merchant, Depends(get_current_merchant)],
     maker: Annotated[async_sessionmaker[AsyncSession], Depends(get_sessionmaker)],
+    redis: Annotated[Redis, Depends(get_redis)],
     network: Annotated[str, Depends(get_pay_network)],
     validator: Annotated[ValidateSettlementAddress, Depends(get_settlement_validator)],
     engine: Annotated[Any, Depends(get_pay_engine)],
 ) -> JSONResponse:
+    lock_key: str | None = None
+    lock_held = False
     try:
+        idempotency_key = _parse_refund_idempotency_key(request)
         body = await _parse_body(request, RefundCreateRequest)
         if not _SESSION_ID_RE.fullmatch(session_id):
             raise _order_not_found()
+        result_key: str | None = None
+        request_hash: str | None = None
+        if idempotency_key is not None:
+            scope = f"{merchant.id}:{session_id}:{idempotency_key}"
+            result_key = f"{_REFUND_IDEMPOTENCY_RESULT_PREFIX}{scope}"
+            lock_key = f"{_REFUND_IDEMPOTENCY_LOCK_PREFIX}{scope}"
+            request_hash = _refund_idempotency_hash(merchant.id, session_id, body)
+            existing = await redis.get(result_key)
+            if existing is not None:
+                return _refund_idempotency_cached_response(existing, request_hash)
+            acquired = await redis.set(lock_key, "1", nx=True, ex=_REFUND_IDEMPOTENCY_LOCK_TTL_S)
+            if not acquired:
+                for _ in range(_REFUND_IDEMPOTENCY_WAIT_ATTEMPTS):
+                    await asyncio.sleep(_REFUND_IDEMPOTENCY_WAIT_STEP_S)
+                    existing = await redis.get(result_key)
+                    if existing is not None:
+                        return _refund_idempotency_cached_response(existing, request_hash)
+                raise PayApiError(
+                    409,
+                    "idempotency_in_progress",
+                    "a refund request with this Idempotency-Key is already in progress",
+                )
+            lock_held = True
+            existing = await redis.get(result_key)
+            if existing is not None:
+                return _refund_idempotency_cached_response(existing, request_hash)
         async with maker() as db:
             order = await _owned_order(db, merchant, session_id, lock=True)
             if order.status != "settled":
@@ -897,12 +1019,25 @@ async def create_refund(
                 db, merchant_id=merchant.id, event_type=EVENT_REFUND_CREATED, data=payload, source_id=refund_id
             )
             await db.commit()
+        if result_key is not None and request_hash is not None:
+            await redis.set(
+                result_key,
+                json.dumps({"request_hash": request_hash, "status_code": 201, "body": payload}),
+                ex=_REFUND_IDEMPOTENCY_TTL_S,
+            )
     except PayApiError as exc:
         return exc.response()
+    finally:
+        if lock_held and lock_key is not None:
+            await redis.delete(lock_key)
     return _json(payload, 201)
 
 
-@router.get("/orders/{session_id}/refunds", summary="List the refunds of one KasGate Pay order")
+@router.get(
+    "/orders/{session_id}/refunds",
+    summary="List the refunds of one KasGate Pay order",
+    description=_MERCHANT_REFUND_OPENAPI_DESCRIPTION,
+)
 async def list_refunds(
     session_id: str,
     merchant: Annotated[Merchant, Depends(get_current_merchant)],
@@ -1155,7 +1290,21 @@ def _already_completed() -> PayApiError:
 
 @router.post(
     "/orders/{session_id}/refunds/{refund_id}/confirm",
-    summary="Record the merchant's refund payout (KAS verified on L1, or a TN10 sandbox simulation)",
+    summary="Record the merchant's refund payout",
+    description=(
+        "The merchant pays every refund from their own wallet. The gateway only records and "
+        "verifies the payout; it never holds or moves funds. KAS: tx_hash must be an accepted "
+        "transaction paying the recipient at least refund_sompi, accepted after the refund was "
+        "created. On Mainnet, USDC and USDT refunds are confirmed by read only checks of tx_hash "
+        "(0x followed by 64 hexadecimal characters): a confirmed transfer of the refund token to "
+        "the refund recipient for at least the refund amount. Supported rails are USDC on Base, "
+        "USDT on Base and USDT on BNB. On TN10, stablecoin refunds remain sandbox only and use "
+        "sandbox_simulate=true. sandbox_simulate is only for demo orders and TN10 stablecoin "
+        "refunds (settlement_mode tn10_sandbox), and simulated refunds are refused on Mainnet. The "
+        "tx_hash is unique across refunds, cannot be an order payment or ledger txid, and is locked"
+        " in Redis before it is verified. Mints a signed refund_receipt and emits "
+        "pay.refund_completed."
+    ),
 )
 async def confirm_refund(
     session_id: str,
@@ -1241,6 +1390,7 @@ async def confirm_refund(
                 refund.status = PAY_REFUND_COMPLETED
                 refund.completed_at = completed_at
                 refund.refund_kas_usd_rate = completion_rate
+                refund.kas_filing_rate_at_refund = await _filing_rate_at_refund(request, redis, order, completion_rate)
                 order.refund_count += 1
                 order.refunded_sompi += refund.refund_sompi
                 order.refunded_usd = Decimal(order.refunded_usd) + Decimal(refund.refund_usd)
@@ -1437,6 +1587,9 @@ def csv_row(order: PayOrder, refunds: Sequence[PayRefund], settlement: Stablecoi
         None,
         None,
         None,
+        order.filing_currency,
+        None if order.kas_filing_rate_at_sale is None else format(Decimal(order.kas_filing_rate_at_sale), ".8f"),
+        None,
     ]
     return [csv_safe(value) for value in values]
 
@@ -1467,6 +1620,12 @@ def csv_refund_row(order: PayOrder, refund: PayRefund) -> list[str]:
         "refund_asset": refund.asset,
         "refund_asset_amount": _csv_refund_asset_amount(refund),
         **refund_day_fields(refund),
+        "filing_currency": order.filing_currency,
+        "kas_filing_rate_at_refund": (
+            None
+            if refund.kas_filing_rate_at_refund is None or refund.status != PAY_REFUND_COMPLETED
+            else format(Decimal(refund.kas_filing_rate_at_refund), ".8f")
+        ),
     }
     return [csv_safe(values.get(column)) for column in CSV_COLUMNS]
 

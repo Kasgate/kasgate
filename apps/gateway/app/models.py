@@ -154,6 +154,8 @@ class Merchant(TimestampMixin, Base):
     refund_basis_default: Mapped[str] = mapped_column(
         String(16), nullable=False, default="kas_amount", server_default="kas_amount"
     )
+    # Currency the merchant files its books in. Checkout prices may use any supported currency.
+    filing_currency: Mapped[str] = mapped_column(String(3), nullable=False, default="USD", server_default="USD")
 
     endpoints: Mapped[list["Endpoint"]] = relationship(back_populates="merchant", cascade="all, delete-orphan")
     settlements: Mapped[list["Settlement"]] = relationship(back_populates="merchant")
@@ -166,6 +168,11 @@ class Merchant(TimestampMixin, Base):
             f"prepaid_expiry_days BETWEEN 1 AND {PREPAID_EXPIRY_DAYS_MAX}", name="prepaid_expiry_days_range"
         ),
         CheckConstraint("refund_basis_default IN ('usd_value', 'kas_amount')", name="refund_basis_default_known"),
+        CheckConstraint(
+            "filing_currency IN ("
+            "'USD', 'EUR', 'GBP', 'CAD', 'AUD', 'JPY', 'CHF', 'NZD', 'SGD', 'HKD', 'SEK', 'NOK', 'DKK')",
+            name="filing_currency_known",
+        ),
     )
 
 
@@ -1258,6 +1265,12 @@ class PayOrder(TimestampMixin, Base):
     pay_link_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("pay_links.id", ondelete="SET NULL"), nullable=True
     )
+    # Local-currency pricing snapshot. None on orders recorded before this release.
+    price_currency: Mapped[str | None] = mapped_column(String(3), nullable=True)
+    fiat_amount: Mapped[Decimal | None] = mapped_column(Numeric(18, 2), nullable=True)
+    usd_fiat_rate: Mapped[Decimal | None] = mapped_column(Numeric(20, 8), nullable=True)
+    filing_currency: Mapped[str | None] = mapped_column(String(3), nullable=True)
+    kas_filing_rate_at_sale: Mapped[Decimal | None] = mapped_column(Numeric(20, 8), nullable=True)
 
     __table_args__ = (
         Index("ix_pay_orders_pay_link_id", "pay_link_id"),
@@ -1379,6 +1392,7 @@ class PayRefund(TimestampMixin, Base):
     refund_receipt: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     refund_kas_usd_rate: Mapped[Decimal | None] = mapped_column(Numeric(20, 8), nullable=True)
+    kas_filing_rate_at_refund: Mapped[Decimal | None] = mapped_column(Numeric(20, 8), nullable=True)
 
     __table_args__ = (
         Index("ix_pay_refunds_refund_id", "refund_id", unique=True),

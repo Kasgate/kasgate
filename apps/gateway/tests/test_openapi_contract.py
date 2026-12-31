@@ -149,6 +149,80 @@ def test_pay_csv_export_documents_refund_columns(spec: dict[str, Any]) -> None:
     assert "Date filters use the order creation date" in operation["description"]
 
 
+async def test_served_openapi_documents_refund_fields(gateway: FastAPI) -> None:
+    assert STATIC_COPY.read_bytes() == CANONICAL.read_bytes()
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=gateway), base_url="http://gateway.test") as client:
+        response = await client.get("/v1/openapi.json")
+        yaml_response = await client.get("/v1/openapi.yaml")
+    assert response.status_code == yaml_response.status_code == 200
+    served: dict[str, Any] = response.json()
+    assert yaml.safe_load(yaml_response.content) == served
+
+    receipt = resolve(served, served["paths"]["/v1/pay/receipts/{session_id}"]["get"]["responses"]["200"])
+    receipt_schema = receipt["content"]["application/json"]["schema"]
+    props = receipt_schema["properties"]
+    assert props["refund_status"]["enum"] == ["none", "partial", "full"]
+    item = resolve(served, props["refunds"]["items"])
+    expected = ["refund_id", "status", "asset", "chain", "amount_base_units", "txid", "completed_at"]
+    assert set(item["properties"]) == set(expected)
+    assert item["required"] == expected
+    assert item["properties"]["status"]["enum"] == ["completed"]
+    assert item["properties"]["asset"]["enum"] == ["KAS", "USDC", "USDT"]
+    assert item["properties"]["chain"]["enum"] == ["kaspa", "base", "bnb"]
+
+    live = gateway.openapi()
+    live_receipt = live["paths"]["/v1/pay/receipts/{session_id}"]["get"]["responses"]["200"]
+    assert live_receipt["content"]["application/json"]["schema"]["properties"] == props
+
+    for path in ("/v1/pay/orders/{session_id}", "/v1/pay/orders/{session_id}/refunds"):
+        operation = served["paths"][path]["get"]
+        body = resolve(served, operation["responses"]["200"])["content"]["application/json"]["schema"]
+        refund = resolve(served, resolve(served, body)["properties"]["refunds"]["items"])
+        for field, decimals in (("refund_kas_usd_rate", 8), ("refund_usd_value", 2)):
+            schema = refund["properties"][field]
+            assert schema["type"] == ["string", "null"]
+            assert f"{decimals} decimals" in schema["description"]
+            assert "null" in schema["description"].lower()
+        for document_op in (operation, live["paths"][path]["get"]):
+            assert "refund_kas_usd_rate" in document_op["description"]
+            assert "refund_usd_value" in document_op["description"]
+
+    for method in ("get", "patch"):
+        operation = served["paths"]["/v1/merchants/me"][method]
+        body = resolve(served, operation["responses"]["200"])["content"]["application/json"]["schema"]
+        setting = resolve(served, body)["properties"]["refund_basis_default"]
+        assert setting["enum"] == ["usd_value", "kas_amount"]
+        assert setting["default"] == "kas_amount"
+        unauthorized = operation["responses"]["401"]["content"]["application/json"]["schema"]
+        assert unauthorized == {"$ref": "#/components/schemas/MerchantUnauthorizedError"}
+        assert "refund_basis_default" in live["paths"]["/v1/merchants/me"][method]["description"]
+    patch = served["paths"]["/v1/merchants/me"]["patch"]
+    update = resolve(served, patch["requestBody"]["content"]["application/json"]["schema"])
+    assert update["properties"]["refund_basis_default"]["enum"] == ["usd_value", "kas_amount"]
+    assert "kas_amount" in update["properties"]["refund_basis_default"]["description"]
+    components = live["components"]["schemas"]
+    read_setting = components["MerchantRead"]["properties"]["refund_basis_default"]
+    assert read_setting["enum"] == ["usd_value", "kas_amount"] and read_setting["default"] == "kas_amount"
+    write_setting = components["MerchantUpdate"]["properties"]["refund_basis_default"]
+    assert "kas_amount" in write_setting["description"]
+    assert any(variant.get("enum") == ["usd_value", "kas_amount"] for variant in write_setting["anyOf"])
+
+    confirm_path = "/v1/pay/orders/{session_id}/refunds/{refund_id}/confirm"
+    for document in (served, live):
+        description = document["paths"][confirm_path]["post"]["description"]
+        assert "own wallet" in description
+        assert "read only checks" in description
+        assert "USDC and USDT" in description
+        assert "sandbox only" in description
+
+    export = served["paths"]["/v1/pay/export.csv"]["get"]["responses"]["200"]["description"]
+    first = export.removeprefix("CSV columns: ").split(" ", 1)[0]
+    rest = export.split("The remaining columns follow in this order: ", 1)[1].split(" ", 1)[0].removesuffix(".")
+    columns = [*first.split(","), *rest.split(",")]
+    assert columns[44:46] == ["refund_kas_usd_rate", "refund_usd_value"]
+    assert columns == list(CSV_COLUMNS)
+
+
 def test_dockerfile_ships_the_static_copy() -> None:
     dockerfile = (GATEWAY_DIR / "Dockerfile").read_text(encoding="utf-8")
     assert "COPY . ." in dockerfile  # the whole of apps/gateway, including app/static, is in the image
@@ -165,7 +239,18 @@ def test_top_level_structure(spec: dict[str, Any], spec_text: str) -> None:
     assert spec["info"]["title"] and spec["info"]["version"]
     assert [server["url"] for server in spec["servers"]] == [SERVER_URL]
     assert "testnet-10" in spec["servers"][0]["description"].lower()
-    assert "mainnet" not in spec_text.lower()
+    # Only refund confirmation describes both networks, because Mainnet stablecoin refunds are verified on chain.
+    confirm = spec["paths"]["/v1/pay/orders/{session_id}/refunds/{refund_id}/confirm"]["post"]
+    fields = spec["components"]["schemas"]["PayRefundConfirmRequest"]["properties"]
+    allowed = [
+        confirm["description"],
+        fields["tx_hash"]["description"],
+        fields["sandbox_simulate"]["description"],
+    ]
+    lines = [line for line in spec_text.splitlines() if "mainnet" in line.lower()]
+    assert len(lines) == len(allowed)
+    for line in lines:
+        assert any(description in line.replace("''", "'") for description in allowed), line
     for section in ("schemas", "securitySchemes", "headers", "parameters", "responses"):
         assert spec["components"][section], section
     for name in spec["components"]["schemas"]:

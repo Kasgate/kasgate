@@ -804,9 +804,17 @@ async def create_pos_charge(
         pos = await _require_pos_session(request, redis, maker)
         body = await _parse_body(request, CreatePosChargeRequest)
         amount = _parse_fiat_amount(body.fiat_amount)
+        from app.fiat_fx import FILING_CURRENCIES
+
         currency = body.fiat_currency.strip().upper()
-        if currency != "USD":
-            raise PayApiError(422, "unsupported_currency", "only USD is supported for fiat_currency")
+        if currency not in FILING_CURRENCIES:
+            raise PayApiError(
+                422,
+                "unsupported_currency",
+                "fiat_currency must be one of " + ", ".join(FILING_CURRENCIES),
+            )
+        if currency == "JPY" and amount != amount.to_integral_value():
+            raise PayApiError(422, "invalid_amount", "JPY amounts must be whole numbers")
         asset = body.settlement_asset.strip().upper()
         if asset not in _SUPPORTED_SETTLEMENT_ASSETS:
             raise PayApiError(422, "unsupported_asset", "settlement_asset must be KAS, USDC, or USDT")
@@ -842,14 +850,20 @@ async def create_pos_charge(
         session_body: dict[str, Any] = {
             "merchant_id": str(pos.merchant.id),
             "item_name": item_label or "Counter charge",
-            "amount_usd": amount_str,
             "settlement_asset": asset,
             "settlement_chain": chain,
             "settlement_address": address,
             "order_id": f"pos-{secrets.token_hex(6)}",
         }
-        if item_label is not None:
-            session_body["line_items"] = [LineItem(name=item_label, unit_usd=amount_str, quantity=1).model_dump()]
+        if currency == "USD":
+            session_body["amount_usd"] = amount_str
+            if item_label is not None:
+                session_body["line_items"] = [LineItem(name=item_label, unit_usd=amount_str, quantity=1).model_dump()]
+        else:
+            from app.fiat_fx import fiat_str
+
+            session_body["fiat_amount"] = fiat_str(amount, currency)
+            session_body["fiat_currency"] = currency
         if body.buyer_refund_address is not None:
             session_body["buyer_refund_address"] = body.buyer_refund_address
         try:

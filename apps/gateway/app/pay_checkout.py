@@ -652,7 +652,10 @@ class CreateSessionRequest(BaseModel):
     merchant_id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
     item_name: str | None = Field(default=None, min_length=1, max_length=200)
     sku: str | None = Field(default=None, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,63}$")
-    amount_usd: str = Field(min_length=1, max_length=16)
+    amount_usd: str | None = Field(default=None, min_length=1, max_length=16)
+    # Local-currency price. Send either amount_usd or fiat_amount with fiat_currency.
+    fiat_amount: str | None = Field(default=None, min_length=1, max_length=20)
+    fiat_currency: str | None = Field(default=None, min_length=3, max_length=8)
     settlement_asset: str = Field(pattern=r"^[A-Za-z]{2,10}$")
     settlement_chain: str = Field(pattern=r"^[A-Za-z0-9]{2,16}$")
 
@@ -767,6 +770,14 @@ class PaySession(BaseModel):
     quoted_sompi: int = Field(ge=1)
     kas_usd_rate: str
     kas_usd_rate_source: Literal["oracle", "fallback"]
+    # Local-currency pricing snapshot. None on sessions stored before this release.
+    fiat_currency: str | None = None
+    fiat_amount: str | None = None
+    usd_fiat_rate: str | None = None
+    filing_currency: str | None = None
+    kas_filing_rate_at_sale: str | None = None
+    settlement_currency: str | None = None
+    settlement_currency_note: str | None = None
     settlement_asset: str
     settlement_chain: str
     settlement_address: str
@@ -1096,7 +1107,13 @@ def _session_response(session: PaySession, status_code: int = 200) -> JSONRespon
         mode="json",
         exclude={"pay_link_id", "underpaid_amount_sompi", "refresh_count", "baseline_txids", "baseline_complete"},
     )
-    for optional_key in ("covenant_id", "token_decimals", "amount_token_units", "kusdt_settlement"):
+    for optional_key in (
+        "covenant_id",
+        "token_decimals",
+        "amount_token_units",
+        "kusdt_settlement",
+        *_LOCAL_PRICE_FIELDS,
+    ):
         if content.get(optional_key) is None:
             content.pop(optional_key, None)
     state, missing = display_state(session)
@@ -1146,6 +1163,115 @@ async def pay_config(
     )
 
 
+_LOCAL_PRICE_FIELDS = (
+    "fiat_currency",
+    "fiat_amount",
+    "usd_fiat_rate",
+    "filing_currency",
+    "kas_filing_rate_at_sale",
+    "settlement_currency",
+    "settlement_currency_note",
+)
+STABLECOIN_SETTLEMENT_NOTE = (
+    "This rail settles in USD-pegged stablecoins. A price in another currency is converted to USD "
+    "at the locked exchange rate, and the stablecoin amount is that USD value."
+)
+KAS_SETTLEMENT_NOTE = "This rail settles in KAS."
+
+
+async def _merchant_filing_currency(maker: async_sessionmaker[AsyncSession], merchant_id: str) -> str:
+    try:
+        merchant_uuid = uuid.UUID(merchant_id)
+    except ValueError:
+        return "USD"
+    try:
+        async with maker() as db:
+            value = (
+                await db.execute(select(Merchant.filing_currency).where(Merchant.id == merchant_uuid))
+            ).scalar_one_or_none()
+    except SQLAlchemyError:
+        return "USD"
+    return value or "USD"
+
+
+async def resolve_local_price(
+    request: Request,
+    redis: Redis,
+    maker: async_sessionmaker[AsyncSession],
+    body: CreateSessionRequest,
+) -> tuple[Decimal, dict[str, str | None]]:
+    """USD amount used for the quote, plus the local-currency snapshot stored on the session."""
+    from app.fiat_fx import (
+        FILING_CURRENCIES,
+        fiat_str,
+        fiat_to_usd,
+        http_client_of,
+        normalize_currency,
+        parse_fiat_amount,
+        usd_rate_for,
+    )
+
+    currency_raw = body.fiat_currency
+    if body.fiat_amount is None and currency_raw is None:
+        if body.amount_usd is None:
+            raise PayApiError(422, "invalid_request", "send amount_usd, or fiat_amount with fiat_currency")
+        amount = parse_amount_usd(body.amount_usd, demo=body.demo)
+        currency = "USD"
+        fiat_amount = amount
+        usd_rate = Decimal(1)
+    else:
+        if currency_raw is None:
+            raise PayApiError(422, "invalid_request", "fiat_currency is required with fiat_amount")
+        currency = normalize_currency(currency_raw) or ""
+        if currency not in FILING_CURRENCIES:
+            raise PayApiError(
+                422,
+                "unsupported_currency",
+                "fiat_currency must be one of " + ", ".join(FILING_CURRENCIES),
+            )
+        if body.fiat_amount is None:
+            if currency != "USD" or body.amount_usd is None:
+                raise PayApiError(422, "invalid_request", "fiat_amount is required with fiat_currency")
+            fiat_amount = parse_amount_usd(body.amount_usd, demo=body.demo)
+        else:
+            if body.amount_usd is not None:
+                raise PayApiError(422, "invalid_request", "send either amount_usd or fiat_amount, not both")
+            fiat_amount = parse_fiat_amount(body.fiat_amount, currency)
+        usd_rate = await usd_rate_for(redis, http_client_of(request.app.state), currency)
+        if currency == "USD":
+            amount = parse_amount_usd(format(fiat_amount, "f"), demo=body.demo)
+        else:
+            amount = fiat_to_usd(fiat_amount, usd_rate)
+            low, high = (DEMO_AMOUNT_MIN_USD, DEMO_AMOUNT_MAX_USD) if body.demo else (AMOUNT_MIN_USD, AMOUNT_MAX_USD)
+            if not low <= amount <= high:
+                kind = "demo " if body.demo else ""
+                raise PayApiError(
+                    422,
+                    "amount_out_of_range",
+                    f"{kind}the USD value of this price must be between {low} and {high}",
+                )
+    filing = await _merchant_filing_currency(maker, body.merchant_id)
+    stable = body.settlement_asset.upper() != "KAS"
+    snapshot: dict[str, str | None] = {
+        "fiat_currency": currency,
+        "fiat_amount": fiat_str(fiat_amount, currency),
+        "usd_fiat_rate": format(usd_rate, "f"),
+        "filing_currency": filing,
+        "settlement_currency": "USD" if stable else "KAS",
+        "settlement_currency_note": STABLECOIN_SETTLEMENT_NOTE if stable else KAS_SETTLEMENT_NOTE,
+    }
+    return amount, snapshot
+
+
+async def filing_rate_snapshot(
+    request: Request, redis: Redis, kas_usd_rate: Decimal, filing_currency: str
+) -> str | None:
+    from app.fiat_fx import filing_rate, http_client_of
+
+    rate = await filing_rate(redis, http_client_of(request.app.state), kas_usd_rate, filing_currency)
+    return None if rate is None else format(rate, ".8f")
+
+
 @router.post("/sessions", status_code=201, dependencies=[Depends(limit_by_ip(RATE_LIMIT_PAY))])
 async def create_session(
     request: Request,
@@ -1165,7 +1291,7 @@ async def create_session(
         body = body_override if body_override is not None else await _parse_body(request, CreateSessionRequest)
         if body.demo and not is_sandbox_network(network):
             raise PayApiError(403, "sandbox_forbidden", "demo / sandbox checkout is available on kaspa:testnet-10 only")
-        amount = parse_amount_usd(body.amount_usd, demo=body.demo)
+        amount, local_price = await resolve_local_price(request, redis, maker, body)
         asset, chain = body.settlement_asset.upper(), body.settlement_chain.lower()
         if (asset, chain) in RETIRED_CHECKOUT_RAILS:
             raise PayApiError(422, "unsupported_rail", f"{rail_label(asset, chain)} is no longer offered")
@@ -1205,6 +1331,12 @@ async def create_session(
             and (asset, chain) not in STABLECOIN_RAILS
         ):
             raise PayApiError(422, "unsupported_rail", f"{rail_label(asset, chain)} is not a supported rail")
+        if body.line_items is not None and local_price["fiat_currency"] != "USD":
+            raise PayApiError(
+                422,
+                "line_items_currency_unsupported",
+                "line_items are priced in USD; send a USD price when using line_items",
+            )
         if body.line_items is not None and line_items_total(body.line_items) != amount:
             raise PayApiError(
                 422,
@@ -1252,6 +1384,7 @@ async def create_session(
                 authenticated=authenticated,
                 network=network,
                 pay_link_id=pay_link_id,
+                local_price=local_price,
             )
             return _session_response(stablecoin_session, 201)
         if (asset, chain) in (DIRECT_KAS_RAILS | DIRECT_KUSDT_RAILS):
@@ -1263,6 +1396,9 @@ async def create_session(
         if not deposit_address.startswith(kaspa_address_prefix(network)):
             raise PayApiError(403, "pay_network_mismatch", f"the deposit address is not a {network} address")
         rate, source = await _rate(oracle, allow_fallback=body.demo)
+        local_price["kas_filing_rate_at_sale"] = await filing_rate_snapshot(
+            request, redis, rate, str(local_price["filing_currency"])
+        )
         base_quote = quote_sompi(amount, rate)
         min_output = get_settings().min_output_sompi
         if base_quote < min_output:
@@ -1324,6 +1460,7 @@ async def create_session(
             baseline_complete=baseline_complete,
             **figures.as_session_fields(),
         )
+        session = session.model_copy(update=dict(local_price))
         try:
             stored = await redis.set(
                 session_key(session.session_id),
@@ -1513,6 +1650,7 @@ async def _create_stablecoin_session(
     authenticated: bool,
     network: str,
     pay_link_id: str | None = None,
+    local_price: dict[str, str | None] | None = None,
 ) -> PaySession:
     """A live stablecoin session: Beta caps + the provider's fixed-rate order + the settlement (app.pay_routes), and
     the buyer's 2-output payment instructions. KasGate never receives a deposit."""
@@ -1539,7 +1677,13 @@ async def _create_stablecoin_session(
         check_single_checkout(settings, amount)
     except SwapError as exc:
         raise _swap_failure(exc) from None
+    if local_price is None:
+        local_price = {}
     rate, source = await _rate(oracle, allow_fallback=False)
+    if "filing_currency" in local_price:
+        local_price["kas_filing_rate_at_sale"] = await filing_rate_snapshot(
+            request, redis, rate, str(local_price["filing_currency"])
+        )
     base_quote = quote_sompi(amount, rate)
     now = _now()
     session_id = f"pay_{secrets.token_hex(16)}"
@@ -1577,6 +1721,7 @@ async def _create_stablecoin_session(
         pay_link_id=pay_link_id,
         **pay_figures(max(base_quote, 1), amount, rate).as_session_fields(),
     )
+    provisional = provisional.model_copy(update=dict(local_price))
     try:
         recorded = await persist_order(maker, provisional, strict=True)
     except OrderPersistenceError:
@@ -2670,6 +2815,7 @@ async def _maybe_emit_expired(maker: async_sessionmaker[AsyncSession], session: 
 @router.post("/sessions/{session_id}/refresh", dependencies=[Depends(limit_by_ip(RATE_LIMIT_PAY))])
 async def refresh_session(
     session_id: str,
+    request: Request,
     redis: Annotated[Redis, Depends(get_redis)],
     network: Annotated[str, Depends(get_pay_network)],
     oracle: Annotated[RateProvider, Depends(get_oracle)],
@@ -2719,6 +2865,20 @@ async def refresh_session(
             await _check_refresh_allowed(maker, session)
             rate, source = await _rate(oracle, allow_fallback=session.demo)
             amount = Decimal(session.amount_usd)
+            refresh_local: dict[str, str | None] = {}
+            if session.fiat_currency is not None and session.fiat_currency != "USD" and session.fiat_amount is not None:
+                from app.fiat_fx import fiat_to_usd, http_client_of, usd_rate_for
+
+                usd_rate = await usd_rate_for(redis, http_client_of(request.app.state), session.fiat_currency)
+                amount = fiat_to_usd(Decimal(session.fiat_amount), usd_rate)
+                refresh_local = {
+                    "amount_usd": format(amount, "f"),
+                    "usd_fiat_rate": format(usd_rate, "f"),
+                }
+            if session.filing_currency is not None:
+                refresh_local["kas_filing_rate_at_sale"] = await filing_rate_snapshot(
+                    request, redis, rate, session.filing_currency
+                )
             base_quote = quote_sompi(amount, rate)
             if base_quote < get_settings().min_output_sompi:
                 raise PayApiError(
@@ -2741,6 +2901,7 @@ async def refresh_session(
                     "rate_lock_seconds": RATE_LOCK_SECONDS,
                     "created_at_daa": await _current_daa(engine) or session.created_at_daa,
                     "underpaid_amount_sompi": 0,
+                    **refresh_local,
                     **pay_figures(quoted_sompi, amount, rate).as_session_fields(),
                 }
             )
@@ -2781,6 +2942,14 @@ async def _update_refreshed_order(maker: async_sessionmaker[AsyncSession], sessi
                 .values(
                     gross_sompi=session.quoted_sompi,
                     kas_usd_rate=Decimal(session.kas_usd_rate),
+                    amount_usd=Decimal(session.amount_usd),
+                    price_currency=session.fiat_currency,
+                    fiat_amount=None if session.fiat_amount is None else Decimal(session.fiat_amount),
+                    usd_fiat_rate=None if session.usd_fiat_rate is None else Decimal(session.usd_fiat_rate),
+                    filing_currency=session.filing_currency,
+                    kas_filing_rate_at_sale=(
+                        None if session.kas_filing_rate_at_sale is None else Decimal(session.kas_filing_rate_at_sale)
+                    ),
                     platform_fee_sompi=session.platform_fee_sompi or 0,
                     platform_fee_usd=Decimal(session.platform_fee_usd or "0"),
                     net_settlement_sompi=session.net_settlement_sompi or session.quoted_sompi,

@@ -331,6 +331,7 @@ async def build_merchant_read(session: AsyncSession, merchant: Merchant) -> Merc
         created_at=merchant.created_at,
         prepaid_expiry_days=merchant.prepaid_expiry_days,
         refund_basis_default=merchant.refund_basis_default,
+        filing_currency=merchant.filing_currency,
         has_passkey=has_passkey,
         payout_configured=payout_configured,
         payout_profile=payout_profile,
