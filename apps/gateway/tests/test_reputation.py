@@ -1,11 +1,14 @@
 """kasgate-reputation-v1: the score formula, the anti-farming rules, the recompute job and the catalog filter."""
 
+import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
+from typing import cast
 
 import httpx
 import pytest
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy import Table, select, text
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.models import (
     PREPAID_DEBIT_DEBITED,
@@ -15,7 +18,15 @@ from app.models import (
     Settlement,
     SettlementStatus,
 )
-from app.reputation import ReputationStats, compute_reputation, load_reputation, recompute_reputation
+from app.reputation import (
+    ReputationResult,
+    ReputationStats,
+    _row,
+    _store_reputation,
+    compute_reputation,
+    load_reputation,
+    recompute_reputation,
+)
 from tests.conftest import MERCHANT_ADDRESS, PAYER_ADDRESS, TREASURY, Seed, seed_endpoint
 
 NOW = datetime(2026, 12, 3, 12, 0, tzinfo=UTC)
@@ -344,3 +355,138 @@ async def test_catalog_directory_fields_and_min_score(
         assert (await client.get(path, params={"min_score": 0})).json()["items"][0]["slug"] == "weather"
         for bad in ("-1", "101", "abc", "1.5", ""):
             assert (await client.get(path, params={"min_score": bad})).status_code == 422
+
+
+async def reputation_snapshot(
+    maker: async_sessionmaker[AsyncSession],
+) -> dict[tuple[uuid.UUID, str | None], tuple[uuid.UUID, int]]:
+    async with maker() as session:
+        rows = (await session.execute(select(SellerReputation))).scalars().all()
+    snapshot = {(row.seller_id, row.endpoint_slug): (row.id, row.counted_calls_30d) for row in rows}
+    assert len(snapshot) == len(rows)
+    return snapshot
+
+
+async def test_repeated_recompute_updates_rows_and_removes_stale_ones(
+    sessionmaker: async_sessionmaker[AsyncSession], seeded: Seed
+) -> None:
+    await add_calls(sessionmaker, seeded, payer(0), 3)
+    async with sessionmaker() as session:
+        for slug in (None, "weather", "stale"):
+            session.add(
+                SellerReputation(
+                    seller_id=seeded.merchant_id,
+                    endpoint_slug=slug,
+                    counted_calls_30d=0,
+                    distinct_payers_30d=0,
+                    tenure_days=0,
+                    updated_at=NOW - timedelta(hours=1),
+                )
+            )
+        await session.commit()
+    before = await reputation_snapshot(sessionmaker)
+
+    assert await recompute_reputation(sessionmaker, now=NOW) == 2
+    assert await recompute_reputation(sessionmaker, now=NOW) == 2
+    expected = {
+        (seeded.merchant_id, None): (before[(seeded.merchant_id, None)][0], 3),
+        (seeded.merchant_id, "weather"): (before[(seeded.merchant_id, "weather")][0], 3),
+    }
+    assert await reputation_snapshot(sessionmaker) == expected
+
+    await add_calls(sessionmaker, seeded, payer(1), 2)
+    assert await recompute_reputation(sessionmaker, now=NOW) == 2
+    assert await reputation_snapshot(sessionmaker) == {key: (value[0], 5) for key, value in expected.items()}
+
+    assert await recompute_reputation(sessionmaker, now=NOW + timedelta(days=31)) == 0
+    assert await reputation_snapshot(sessionmaker) == {}
+
+
+@pytest.mark.parametrize("existing_rows", [False, True])
+async def test_concurrent_recompute_is_serialized(
+    sessionmaker: async_sessionmaker[AsyncSession],
+    seeded: Seed,
+    monkeypatch: pytest.MonkeyPatch,
+    existing_rows: bool,
+) -> None:
+    await add_calls(sessionmaker, seeded, payer(0), 3)
+    if existing_rows:
+        await recompute_reputation(sessionmaker, now=NOW)
+
+    original_commit = AsyncSession.commit
+    reached = asyncio.Event()
+    release = asyncio.Event()
+    first_commit = True
+
+    async def gated_commit(self: AsyncSession) -> None:
+        nonlocal first_commit
+        if first_commit:
+            first_commit = False
+            reached.set()
+            await release.wait()
+        await original_commit(self)
+
+    monkeypatch.setattr(AsyncSession, "commit", gated_commit)
+    tasks = [asyncio.create_task(recompute_reputation(sessionmaker, now=NOW))]
+    try:
+        await asyncio.wait_for(reached.wait(), timeout=10)
+        tasks.append(asyncio.create_task(recompute_reputation(sessionmaker, now=NOW)))
+        async with asyncio.timeout(10):
+            while True:
+                async with sessionmaker() as session:
+                    waiting = await session.scalar(
+                        text(
+                            "SELECT count(*) FROM pg_locks WHERE locktype IN ('advisory', 'transactionid') "
+                            "AND NOT granted"
+                        )
+                    )
+                if waiting or tasks[1].done():
+                    break
+                await asyncio.sleep(0.02)
+        release.set()
+        assert await asyncio.wait_for(asyncio.gather(*tasks), timeout=10) == [2, 2]
+    finally:
+        release.set()
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        monkeypatch.setattr(AsyncSession, "commit", original_commit)
+
+    snapshot = await reputation_snapshot(sessionmaker)
+    assert {key: value[1] for key, value in snapshot.items()} == {
+        (seeded.merchant_id, None): 3,
+        (seeded.merchant_id, "weather"): 3,
+    }
+
+
+async def test_sqlite_reputation_upsert() -> None:
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    try:
+        table = cast(Table, SellerReputation.__table__)
+        async with engine.begin() as connection:
+            await connection.exec_driver_sql("CREATE TABLE merchants (id CHAR(32) PRIMARY KEY)")
+            await connection.run_sync(table.create)
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+        seller = uuid.uuid4()
+
+        def rows(count: int, slugs: tuple[str | None, ...]) -> list[SellerReputation]:
+            result = compute_reputation(
+                ReputationStats(counted_calls=count, successes=count, distinct_payers=1, tenure_days=1)
+            )
+            assert isinstance(result, ReputationResult)
+            return [_row(seller, slug, result, NOW) for slug in slugs]
+
+        async with maker() as session:
+            await _store_reputation(session, rows(3, (None, "weather", "stale")))
+            await session.commit()
+        before = await reputation_snapshot(maker)
+        async with maker() as session:
+            await _store_reputation(session, rows(4, (None, "weather")))
+            await session.commit()
+        assert await reputation_snapshot(maker) == {
+            (seller, None): (before[(seller, None)][0], 4),
+            (seller, "weather"): (before[(seller, "weather")][0], 4),
+        }
+    finally:
+        await engine.dispose()
