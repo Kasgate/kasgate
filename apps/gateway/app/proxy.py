@@ -86,7 +86,12 @@ from app.agent_budgets import (
     refund_agent_budget_debit,
     resolve_active_agent_key_identity,
 )
-from app.bazaar import endpoint_bazaar
+from app.bazaar import (
+    HEADER_NAME_CHARS,
+    PAYMENT_REQUIRED_HEADER_LIMIT,
+    header_bazaar_candidates,
+    header_text,
+)
 from app.bip340 import verify_schnorr
 from app.channel_gateway import (
     channel_offer_for,
@@ -1561,21 +1566,36 @@ async def _challenge_error(
         logger.exception("payment challenge store unavailable")
         return _error(503, "service_unavailable", "payment challenges are temporarily unavailable")
     kasrelay_meta = build_kasrelay_challenge_metadata(endpoint, required)
+    bazaar_candidates = header_bazaar_candidates(
+        endpoint,
+        request.method,
+        path=_bazaar_template(endpoint, request),
+        subpath=_bazaar_is_subpath(request, endpoint),
+    )
     envelope = PaymentRequiredEnvelope.build(
         required,
         exact,
         resource_url=resource_url(request),
-        description=endpoint.name[:500] if endpoint.name else None,
+        description=(header_text(endpoint.name, HEADER_NAME_CHARS) or None) if endpoint.name else None,
         error=error,
         private402=private402_metadata(endpoint),
         kasrelay=kasrelay_meta,
-        bazaar=endpoint_bazaar(
-            endpoint,
-            request.method,
-            path=_bazaar_template(endpoint, request),
-            subpath=_bazaar_is_subpath(request, endpoint),
-        ),
+        bazaar=bazaar_candidates[0],
     )
+    for candidate in bazaar_candidates[1:]:
+        if len(envelope.to_header()) < PAYMENT_REQUIRED_HEADER_LIMIT or envelope.extensions is None:
+            break
+        envelope = envelope.model_copy(
+            update={"extensions": envelope.extensions.model_copy(update={"bazaar": candidate})}
+        )
+    if len(envelope.to_header()) >= PAYMENT_REQUIRED_HEADER_LIMIT and envelope.resource.description:
+        envelope = envelope.model_copy(
+            update={
+                "resource": envelope.resource.model_copy(
+                    update={"description": header_text(envelope.resource.description, 40)}
+                )
+            }
+        )
     response = _error(
         402,
         error,

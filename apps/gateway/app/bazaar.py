@@ -3,6 +3,7 @@
 import copy
 import functools
 import re
+import unicodedata
 from typing import Any, Final
 
 from app.catalog_schemas import BUILTIN_SLUGS, listing_input_schema
@@ -154,3 +155,140 @@ def endpoint_bazaar(endpoint: Any, method: str, *, path: str = "", subpath: bool
         ),
         path=path,
     )
+
+
+HEADER_DESCRIPTION_CHARS: Final = 300
+HEADER_NAME_CHARS: Final = 120
+PAYMENT_REQUIRED_HEADER_LIMIT: Final = 8 * 1024
+_ANNOTATIONS: Final = frozenset({"description", "title", "$comment"})
+_OPTIONAL_ANNOTATIONS: Final = frozenset({"description", "title", "$comment", "examples", "example", "default"})
+_SCHEMA_MAPS: Final = frozenset(
+    {"properties", "patternProperties", "$defs", "definitions", "dependentSchemas", "dependencies"}
+)
+_SCHEMA_LISTS: Final = frozenset({"allOf", "anyOf", "oneOf", "prefixItems", "items"})
+_SCHEMA_CHILDREN: Final = frozenset(
+    {
+        "items",
+        "additionalItems",
+        "additionalProperties",
+        "not",
+        "if",
+        "then",
+        "else",
+        "contains",
+        "propertyNames",
+        "unevaluatedProperties",
+        "unevaluatedItems",
+        "contentSchema",
+    }
+)
+
+
+def _regional(ch: str) -> bool:
+    return 0x1F1E6 <= ord(ch) <= 0x1F1FF
+
+
+def _continues_character(ch: str) -> bool:
+    cp = ord(ch)
+    return (
+        unicodedata.category(ch) in {"Mn", "Mc", "Me"}
+        or ch == "\u200d"
+        or 0x1F3FB <= cp <= 0x1F3FF
+        or 0xE0020 <= cp <= 0xE007F
+        or 0xFE00 <= cp <= 0xFE0F
+        or 0xE0100 <= cp <= 0xE01EF
+    )
+
+
+def header_text(value: str, limit: int = HEADER_DESCRIPTION_CHARS, *, words: bool = True) -> str:
+    """Remove control characters and shorten text without splitting a Unicode character or a word."""
+    cleaned = "".join(ch for ch in value if unicodedata.category(ch) not in {"Cc", "Cs", "Zl", "Zp"})
+    if len(cleaned) <= limit:
+        return cleaned
+    end = max(limit, 0)
+    while end > 0 and (cleaned[end - 1] == "\u200d" or _continues_character(cleaned[end])):
+        end -= 1
+    if end > 0 and _regional(cleaned[end]):
+        start = end
+        while start > 0 and _regional(cleaned[start - 1]):
+            start -= 1
+        if (end - start) % 2:
+            end -= 1
+    prefix = cleaned[:end]
+    if words and end > 0 and not cleaned[end].isspace() and not prefix[-1:].isspace():
+        boundary = max((i for i, ch in enumerate(prefix) if ch.isspace()), default=-1)
+        if boundary >= limit // 2:
+            prefix = prefix[:boundary]
+    return prefix.rstrip()
+
+
+def _header_schema(schema: Any, *, compact: bool = False, depth: int = 0) -> Any:
+    if depth > 12:
+        raise ValueError("schema is too deeply nested for the payment header")
+    if not isinstance(schema, dict):
+        return copy.deepcopy(schema)
+    result: dict[str, Any] = {}
+    for key, value in schema.items():
+        if compact and key in _OPTIONAL_ANNOTATIONS:
+            continue
+        if key in _ANNOTATIONS and isinstance(value, str):
+            result[key] = header_text(value)
+        elif key in _SCHEMA_MAPS and isinstance(value, dict):
+            result[key] = {
+                name: _header_schema(child, compact=compact, depth=depth + 1) for name, child in value.items()
+            }
+        elif key in _SCHEMA_LISTS and isinstance(value, list):
+            result[key] = [_header_schema(child, compact=compact, depth=depth + 1) for child in value]
+        elif key in _SCHEMA_CHILDREN:
+            result[key] = _header_schema(value, compact=compact, depth=depth + 1)
+        else:
+            result[key] = copy.deepcopy(value)
+    return result
+
+
+def header_bazaar_candidates(
+    endpoint: Any, method: str, *, path: str = "", subpath: bool = False
+) -> list[dict[str, Any]]:
+    """Bounded bazaar metadata for PAYMENT-REQUIRED, from most to least detailed.
+
+    Discovery documents keep using endpoint_bazaar(), which retains the full listing.
+    """
+    description = getattr(endpoint, "description", None)
+    name = getattr(endpoint, "name", None)
+    text = header_text(description) if description else ""
+    if not text and name:
+        text = header_text(name, HEADER_NAME_CHARS)
+    input_schema = listing_input_schema(endpoint.slug, getattr(endpoint, "input_schema", None))
+    stored_output = getattr(endpoint, "output_schema", None)
+    if isinstance(stored_output, dict) and stored_output:
+        output_schema: dict[str, Any] = copy.deepcopy(stored_output)
+    elif not subpath and (builtin := _builtin_outputs().get(endpoint.slug)) is not None:
+        output_schema = copy.deepcopy(builtin)
+    else:
+        output_schema = {"description": text} if text else {}
+
+    request_method = header_text(method, 16, words=False).upper()
+
+    def build(inputs: dict[str, Any], outputs: dict[str, Any]) -> dict[str, Any]:
+        return bazaar_extension(
+            slug=endpoint.slug,
+            method=request_method,
+            input_schema=inputs,
+            output_schema=outputs,
+            path=path,
+        )
+
+    generic = {"type": "object", "additionalProperties": True}
+    short_output: dict[str, Any] = {"description": header_text(text, 120)} if text else dict(generic)
+    candidates: list[dict[str, Any]] = []
+    try:
+        candidates.append(build(_header_schema(input_schema), _header_schema(output_schema)))
+        compact_input = _header_schema(input_schema, compact=True)
+        compact_output = _header_schema(output_schema, compact=True)
+        candidates.append(build(compact_input, compact_output))
+        candidates.append(build(compact_input, short_output))
+    except ValueError:
+        pass
+    candidates.append(build(dict(generic), short_output))
+    candidates.append(build(dict(generic), dict(generic)))
+    return candidates

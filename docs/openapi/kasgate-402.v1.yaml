@@ -9784,6 +9784,10 @@ components:
         expiresAt:
           type: string
           format: date-time
+        maxTimeoutSeconds:
+          type: integer
+          minimum: 1
+          description: Lifetime in seconds of the payment challenge enforced by the gateway.
         extra:
           oneOf:
           - $ref: '#/components/schemas/PaymentRequiredExtra'
