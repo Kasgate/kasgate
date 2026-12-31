@@ -148,3 +148,101 @@ for (const [network, isTestnet, wording] of [
     assert.doesNotMatch(panel, /Under 20 KAS|20 KAS or more|Vault-batched|settled in batches/);
   });
 }
+
+
+const sessionCookies = [
+  ["duplicated", "kg_session=; kg_session=kgs_exampleexampleexample"],
+  ["empty", "kg_session="],
+  ["without equals", "kg_session"],
+  ["middle", "a=1; kg_session=kgs_exampleexampleexample; b=2"],
+  ["last", "a=1; b=2; kg_session=kgs_exampleexampleexample"],
+  ["reversed duplicates", "kg_session=kgs_exampleexampleexample; kg_session="],
+];
+const routerHeaders = [
+  ["RSC", "1"],
+  ["Next-Router-Prefetch", "1"],
+  ["Next-Router-State-Tree", "test"],
+  ["Next-Url", "/about"],
+];
+
+test("all session cookie occurrences and client router headers prevent shared caching", async () => {
+  for (const path of SESSION_DEPENDENT_PAGES) {
+    for (const [label, cookie] of sessionCookies) {
+      assert.equal(await cacheFor(path, { cookie }), PRIVATE_CACHE, path + " " + label);
+    }
+    assert.equal(await cacheFor(path, { cookie: "a=1; b=2" }), PUBLIC_EDGE_CACHE, path);
+  }
+  for (const path of PUBLIC_PAGES) {
+    for (const [header, value] of routerHeaders) {
+      assert.equal(await cacheFor(path, { [header.toLowerCase()]: value }), PRIVATE_CACHE, path + " " + header);
+    }
+  }
+});
+
+test("final responses enforce private caching for sessions, router requests and errors", async () => {
+  const http = require("node:http");
+  const { register } = await import("../instrumentation.ts");
+  const previous = process.env.NEXT_RUNTIME;
+  process.env.NEXT_RUNTIME = "nodejs";
+  await register();
+  if (previous === undefined) delete process.env.NEXT_RUNTIME;
+  else process.env.NEXT_RUNTIME = previous;
+
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, "http://localhost");
+    const status = Number(url.searchParams.get("status") ?? "200");
+    if (url.pathname.startsWith("/api/")) {
+      const value = url.pathname === "/api/kas-price"
+        ? "public, max-age=60, stale-while-revalidate=120"
+        : url.pathname === "/api/covenants/params" ? "public, max-age=60" : "no-store";
+      res.writeHead(status, { "Cache-Control": value });
+      res.end();
+      return;
+    }
+    const mode = url.searchParams.get("mode");
+    const headers = { "Content-Type": "text/html", "Cache-Control": PUBLIC_EDGE_CACHE };
+    if (mode === "object") res.writeHead(status, headers);
+    else if (mode === "array") res.writeHead(status, "Custom", ["Content-Type", "text/html", "Cache-Control", PUBLIC_EDGE_CACHE]);
+    else {
+      res.statusCode = status;
+      for (const [name, value] of Object.entries(headers)) res.setHeader(name, value);
+    }
+    res.end(JSON.stringify({ prefetch: req.headers["next-router-prefetch"] ?? null }));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const origin = "http://127.0.0.1:" + server.address().port;
+    const request = async (path, headers = {}) => {
+      const response = await fetch(origin + path, { headers });
+      return { cache: response.headers.get("cache-control"), body: await response.text() };
+    };
+    for (const path of SESSION_DEPENDENT_PAGES) {
+      assert.equal((await request(path)).cache, PUBLIC_EDGE_CACHE, path);
+      for (const [label, cookie] of sessionCookies) {
+        assert.equal((await request(path, { cookie })).cache, PRIVATE_CACHE, path + " " + label);
+      }
+    }
+    for (const mode of ["implicit", "object", "array"]) {
+      for (const status of [301, 304, 400, 404, 500, 503]) {
+        const result = await request("/docs/mcp?status=" + status + "&mode=" + mode);
+        assert.equal(result.cache, PRIVATE_CACHE, status + " " + mode);
+      }
+      assert.equal((await request("/docs/mcp?mode=" + mode)).cache, PUBLIC_EDGE_CACHE);
+    }
+    for (const [header, value] of routerHeaders) {
+      assert.equal((await request("/", { [header]: value })).cache, PRIVATE_CACHE, header);
+    }
+    const prefetch = await request("/", { "Next-Router-Prefetch": "1" });
+    assert.equal(JSON.parse(prefetch.body).prefetch, null);
+    const normalPrefetch = await request("/", { RSC: "1", "Next-Router-Prefetch": "1" });
+    assert.equal(JSON.parse(normalPrefetch.body).prefetch, "1");
+
+    for (const status of [200, 503]) {
+      assert.equal((await request("/api/kas-price?status=" + status)).cache, "public, max-age=60, stale-while-revalidate=120");
+      assert.equal((await request("/api/covenants/params?status=" + status, { cookie: "kg_session=" })).cache, "public, max-age=60");
+    }
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});

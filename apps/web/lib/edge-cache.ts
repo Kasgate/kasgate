@@ -26,7 +26,11 @@ const PRIVATE_PREFIXES = [
 
 const cache = (value: string) => [{ key: "Cache-Control", value }];
 const noAuthorization: RouteHas = { type: "header", key: "authorization" };
-const session: RouteHas = { type: "cookie", key: "kg_session" };
+// Match the raw header: cookie parsers can disagree when a session cookie is duplicated.
+const session: RouteHas = { type: "header", key: "cookie", value: ".*[kK][gG]_[sS][eE][sS][sS][iI][oO][nN].*" };
+const routerHeaders: RouteHas[] = [
+  "rsc", "next-router-prefetch", "next-router-state-tree", "next-router-segment-prefetch", "next-url",
+].map((key) => ({ type: "header", key }));
 
 /** Exact allowlist for shared caching. Unknown paths and private routes are never included. */
 export function edgeCacheHeaders(): Header[] {
@@ -37,10 +41,12 @@ export function edgeCacheHeaders(): Header[] {
 
   for (const source of PUBLIC_PAGES) {
     // Client navigation responses are React flight data, distinct from the HTML document.
-    const missing: RouteHas[] = [{ type: "header", key: "rsc" }];
+    const missing: RouteHas[] = [...routerHeaders];
     if (SESSION_DEPENDENT_PAGES.includes(source)) missing.push(session);
     add(source, PUBLIC_EDGE_CACHE, missing);
-    rules.push({ source, has: [{ type: "header", key: "rsc" }], headers: cache(PRIVATE_CACHE) });
+    for (const routerHeader of routerHeaders) {
+      rules.push({ source, has: [routerHeader], headers: cache(PRIVATE_CACHE) });
+    }
   }
 
   add("/robots.txt", PUBLIC_EDGE_CACHE);
