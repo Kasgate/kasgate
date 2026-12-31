@@ -102,6 +102,8 @@ _DEMO_SLUGS: Final = frozenset(
         "web-metadata",
         "kaspa-address",
         "kaspa-utxos",
+        "kaspa-address-txs",
+        "kaspa-address-tx-count",
         "kaspa-tx",
         "kaspa-tx-decode",
         "kcc20-decode",
@@ -126,6 +128,13 @@ def demo_query_for(slug: str, settings: Settings) -> dict[str, str]:
         "web-metadata": {"url": site},
         "kaspa-address": {"address": address},
         "kaspa-utxos": {"address": address, "limit": "100"},
+        # The generic Testnet 10 sample address has no indexed transactions; use the active public test wallet.
+        "kaspa-address-txs": {
+            "address": _TESTNET_KUSDT_WALLET if testnet else address,
+            "limit": "10",
+            "offset": "0",
+        },
+        "kaspa-address-tx-count": {"address": _TESTNET_KUSDT_WALLET if testnet else address},
         "kaspa-tx": {"txid": tx_id},
         "kaspa-tx-decode": {"tx_id": tx_id},
         "kcc20-decode": {"tx_id": tx_id},
