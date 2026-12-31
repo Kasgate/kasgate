@@ -1,3 +1,5 @@
+import * as exchangeFs from "node:fs";
+import * as exchangeVm from "node:vm";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
@@ -211,4 +213,110 @@ test("KaspaQrCard exposes primary mobile Open in Kaspa wallet CTA and plain addr
     card.includes("Wallet rejects amount links? Scan the plain address QR or copy address and exact KAS below."),
     "plain address QR fallback note present and dash free",
   );
+});
+
+import { spawnSync as exchangeSpawn } from "node:child_process";
+import { EXCHANGE_PAY_COPY } from "./exchange-pay-copy.ts";
+import { kasgatePayAutoJs as exchangeAutoJs } from "./kasgate-pay-auto-js.ts";
+
+test("all four checkout surfaces render the shared exchange payment steps on both networks", () => {
+  const { readFileSync: readText } = exchangeFs;
+  const read = (p) => readText(new URL("../" + p, import.meta.url), "utf8");
+  assert.deepEqual(EXCHANGE_PAY_COPY, {
+    label: "Pay from your exchange",
+    steps: ["Buy KAS.", "Send it to this payment address.", "Come back to this open tab."],
+  });
+  for (const text of [EXCHANGE_PAY_COPY.label, ...EXCHANGE_PAY_COPY.steps]) {
+    assert.doesNotMatch(text, /[-\u2013\u2014]|\b(?:beta|v2)\b/i);
+  }
+
+  const surfaces = [
+    ["hosted checkout", "components/pay-v2-checkout.tsx", /<KaspaQrCard\s+mode="single"\s+address=\{depositAddress\}/],
+    ["preview modal", "components/checkout-preview-modal.tsx", /<KaspaQrCard\s+mode="single"\s+address=\{sampleAddress\}/],
+  ];
+  const card = read("components/kaspa-qr-card.tsx");
+  assert.match(card, /<ExchangePaySteps>[\s\S]*?<CopyButton value=\{singleData\.plainAddress\}[\s\S]*?<CopyButton value=\{singleData\.kas\}[\s\S]*?<\/ExchangePaySteps>/);
+  const pos = read("components/pos-counter.tsx");
+  const posScreen = pos.slice(pos.indexOf('data-testid="pos-qr-screen"'));
+  assert.match(posScreen, /<ExchangePaySteps[^>]*>[\s\S]*?label="Copy address"[\s\S]*?label="Copy KAS amount"[\s\S]*?<\/ExchangePaySteps>/);
+  assert.match(read("components/exchange-pay-steps.tsx"), /EXCHANGE_PAY_COPY/);
+
+  for (const network of ["kaspa:testnet-10", "kaspa:mainnet"]) {
+    const address = network === "kaspa:mainnet" ? MAINNET_ADDR : TESTNET_ADDR;
+    const code = [
+      'const { createRequire } = await import("node:module");',
+      'const req = createRequire(process.cwd() + "/package.json");',
+      'const React = req("react"); globalThis.React = React;',
+      'const server = req("react-dom/server");',
+      'const card = await import("./components/kaspa-qr-card.tsx");',
+      'const pos = await import("./components/exchange-pay-steps.tsx");',
+      'const Card = card.KaspaQrCard ?? card.default.KaspaQrCard;',
+      'const Steps = pos.ExchangePaySteps ?? pos.default.ExchangePaySteps;',
+      'const render = (c, p) => server.renderToStaticMarkup(React.createElement(c, p));',
+      'const address = ' + JSON.stringify(address) + ';',
+      'const network = ' + JSON.stringify(network) + ';',
+      'console.log(JSON.stringify([',
+      '  render(Card, { mode: "single", address, amountSompi: "150000000", network }),',
+      '  render(Card, { mode: "single", address, amountSompi: "150000000", network, title: "Preview QR code", testId: "checkout-preview-qr-card" }),',
+      '  render(Steps, { className: "mt-3", children: null }),',
+      ']));',
+    ].join("\n");
+    const env = { ...process.env, NEXT_PUBLIC_KASPA_NETWORK: network };
+    delete env.NODE_OPTIONS;
+    const out = exchangeSpawn(new URL("../node_modules/.bin/tsx", import.meta.url).pathname, ["--input-type=module", "-e", code], { encoding: "utf8", env });
+    assert.equal(out.status, 0, out.stderr);
+    const pages = JSON.parse(out.stdout);
+    assert.equal(pages.length, 3);
+    pages.forEach((html, i) => {
+      const name = i < 2 ? surfaces[i][0] : "POS customer screen";
+      if (i < 2) assert.match(read(surfaces[i][1]), surfaces[i][2], name);
+      const block = html.slice(html.indexOf('data-testid="exchange-pay-steps"'));
+      assert.ok(html.includes('data-testid="exchange-pay-steps"'), name);
+      assert.ok(block.includes(EXCHANGE_PAY_COPY.label), name);
+      const list = block.match(/<ol[^>]*>([\s\S]*?)<\/ol>/);
+      assert.ok(list, name);
+      assert.deepEqual([...list[1].matchAll(/<li[^>]*>(.*?)<\/li>/g)].map((m) => m[1]), [...EXCHANGE_PAY_COPY.steps], name);
+      if (i < 2) {
+        assert.ok(block.indexOf(EXCHANGE_PAY_COPY.label) < block.indexOf("Copy address"), name);
+        assert.ok(block.includes("Copy KAS amount"), name);
+      }
+    });
+
+    const js = exchangeAutoJs(network);
+    const begin = js.indexOf("var exchangePayIcon =");
+    const end = js.indexOf("function setDirectQrMode", begin);
+    assert.ok(begin >= 0 && end > begin);
+    const segment = js.slice(begin, end);
+    assert.doesNotMatch(segment, /innerHTML|outerHTML|insertAdjacentHTML|document\.write/);
+    const nodes = [];
+    const make = (tag) => ({
+      tag, children: [], textContent: "",
+      setAttribute() {},
+      appendChild(child) { this.children.push(child); return child; },
+    });
+    const context = {
+      document: { createElement: make, createElementNS: (_ns, tag) => make(tag) },
+      EXCHANGE_PAY_COPY: JSON.parse(js.match(/var EXCHANGE_PAY_COPY = (.*);/)[1]),
+      directPayRows: make("div"),
+      h(tag, props, children = []) {
+        const el = make(tag);
+        el.textContent = props?.text ?? "";
+        for (const child of children) el.appendChild(child);
+        return el;
+      },
+    };
+    const rendered = exchangeVm.runInNewContext(segment + "\nexchangePay;", context);
+    const walk = (n) => {
+      if (typeof n === "string") { nodes.push({ tag: "#text", textContent: n }); return; }
+      nodes.push(n);
+      for (const c of n.children) walk(c);
+    };
+    walk(rendered);
+    assert.ok(nodes.some((n) => n.textContent === EXCHANGE_PAY_COPY.label));
+    assert.deepEqual(nodes.filter((n) => n.tag === "li").map((n) => n.textContent), [...EXCHANGE_PAY_COPY.steps]);
+    assert.equal(nodes.filter((n) => n.tag === "ol").length, 1);
+    assert.ok(rendered.children.includes(context.directPayRows));
+    assert.match(js, /var walletCard = h\("div"[\s\S]*?exchangePay,[\s\S]*?walletMsg,/);
+    assert.equal(js.includes("innerHTML"), false);
+  }
 });

@@ -679,8 +679,32 @@ async def get_order(
 # ---------------------------------------------------------------- refunds
 
 
+def _default_basis_amounts(
+    basis: str, order: PayOrder, remaining_sompi: int, remaining_usd: Decimal
+) -> tuple[int, Decimal]:
+    """Suggested full refund of what is still refundable, on the merchant's default basis.
+
+    "kas_amount" keeps the original KAS amount: the remaining KAS, valued in USD at the order's locked rate.
+    "usd_value" keeps the original USD value: the remaining USD, converted to KAS at the order's locked rate.
+    """
+    rate = Decimal(order.kas_usd_rate)
+    if basis == "kas_amount":
+        sompi = remaining_sompi
+        usd = min(usd_of_sompi(sompi, rate), remaining_usd) if sompi > 0 else Decimal("0")
+    else:
+        usd = remaining_usd
+        sompi = min(sompi_of_usd(usd, rate), remaining_sompi) if usd > 0 else 0
+    if sompi <= 0 or usd <= 0:
+        raise PayApiError(422, "invalid_refund_amount", "the refund amount must be positive")
+    return sompi, usd
+
+
 def _requested_amounts(
-    body: RefundCreateRequest, order: PayOrder, remaining_sompi: int, remaining_usd: Decimal
+    body: RefundCreateRequest,
+    order: PayOrder,
+    remaining_sompi: int,
+    remaining_usd: Decimal,
+    basis: str = "kas_amount",
 ) -> tuple[int, Decimal]:
     rate = Decimal(order.kas_usd_rate)
     if body.amount_kas is not None and body.amount_usd is not None:
@@ -692,7 +716,7 @@ def _requested_amounts(
         usd = Decimal(body.amount_usd)
         sompi = min(sompi_of_usd(usd, rate), remaining_sompi) if usd > 0 else 0
     else:
-        sompi, usd = remaining_sompi, remaining_usd
+        return _default_basis_amounts(basis, order, remaining_sompi, remaining_usd)
     if sompi <= 0 or (body.amount_usd is not None and usd <= 0):
         raise PayApiError(422, "invalid_refund_amount", "the refund amount must be positive")
     if sompi > remaining_sompi or usd > remaining_usd:
@@ -790,7 +814,9 @@ async def create_refund(
             ).one()
             remaining_sompi = order.gross_sompi - int(committed[0])
             remaining_usd = Decimal(order.amount_usd) - Decimal(committed[1])
-            refund_sompi, refund_usd = _requested_amounts(body, order, remaining_sompi, remaining_usd)
+            refund_sompi, refund_usd = _requested_amounts(
+                body, order, remaining_sompi, remaining_usd, merchant.refund_basis_default
+            )
             created_at_daa = await _current_daa(engine) if body.asset == "KAS" else None
             if body.asset == "KAS" and not order.demo and created_at_daa is None:
                 raise PayApiError(
@@ -924,6 +950,82 @@ async def _verify_refund_payout(
         raise PayApiError(503, "rpc_unavailable", "the payout could not be verified right now; retry") from None
 
 
+_STABLECOIN_REFUND_RAILS: Final = {
+    ("USDC", "base"): "base:usdc",
+    ("USDT", "base"): "base:usdt",
+    ("USDT", "bnb"): "bnb:usdt",
+}
+_STABLECOIN_REFUND_PENDING: Final = frozenset(
+    {
+        "tx_not_found",
+        "insufficient_confirmations",
+        "rpc_timeout",
+        "rpc_unavailable",
+        "rpc_error",
+        "block_ahead_of_head",
+        "malformed_reply",
+        "malformed_status",
+        "response_too_large",
+        "destination_verifier_unconfigured",
+    }
+)
+
+
+async def _verify_stablecoin_refund_payout(
+    request: Request, redis: Redis, claim: _TxidClaim, refund: PayRefund
+) -> None:
+    """Read only proof that the merchant paid this stablecoin refund from their own wallet on Base or BNB.
+
+    Uses the existing destination chain verifiers: the transaction must be confirmed and carry a transfer of the
+    refund's token to the refund recipient worth at least the refund amount. Nothing is signed or moved.
+    """
+    from app.pay_routes import resolve_destination_verifier
+    from app.settlement_verifier import SettlementVerificationError, decimal_to_atomic
+    from app.swap.destination import RAIL_TOKEN_DECIMALS, DestinationOutcome
+    from app.swap.types import StablecoinRail
+
+    rail_name = _STABLECOIN_REFUND_RAILS.get((refund.asset, refund.chain))
+    if rail_name is None:
+        await _release_txid(redis, claim)
+        raise PayApiError(422, "stablecoin_refund_unverifiable", "this refund chain cannot be verified")
+    rail = StablecoinRail(rail_name)
+    try:
+        expected = decimal_to_atomic(Decimal(refund.refund_usd), decimals=RAIL_TOKEN_DECIMALS[rail], rounding="exact")
+        verifier = resolve_destination_verifier(request.app.state)
+        async with asyncio.timeout(REFUND_VERIFY_TIMEOUT_SECONDS):
+            check = await verifier.check(
+                rail=rail,
+                provider="",
+                tx_hash=claim.txid,
+                recipient=refund.recipient_address,
+                amount_usd=Decimal(refund.refund_usd),
+            )
+    except (TimeoutError, SettlementVerificationError):
+        await _release_txid(redis, claim)
+        raise PayApiError(503, "rpc_unavailable", "the payout could not be verified right now; retry") from None
+    except Exception:
+        logger.exception("stablecoin verification of refund payout %s failed", refund.refund_id)
+        await _release_txid(redis, claim)
+        raise PayApiError(503, "rpc_unavailable", "the payout could not be verified right now; retry") from None
+    if check.outcome == DestinationOutcome.VERIFIED:
+        proof = check.proof
+        if proof is not None and proof.amount_atomic >= expected:
+            return
+        reason = "underpaid"
+    else:
+        reason = check.reason or "unverified"
+    await _release_txid(redis, claim)
+    if check.outcome == DestinationOutcome.PENDING or reason in _STABLECOIN_REFUND_PENDING:
+        raise PayApiError(503, "rpc_unavailable", f"the payout is not confirmed yet ({reason}); retry")
+    if reason == "underpaid":
+        raise PayApiError(402, "refund_underpaid", "the payout pays the recipient less than the refund amount")
+    if reason in ("no_matching_transfer", "wrong_token_contract", "wrong_rail"):
+        raise PayApiError(
+            402, "refund_token_mismatch", "the payout does not transfer the refund token to the recipient"
+        )
+    raise PayApiError(402, "refund_payout_not_found", f"the payout could not be verified ({reason})")
+
+
 async def _tx_hash_used(maker: async_sessionmaker[AsyncSession], tx_hash: str, refund_id: str) -> bool:
     """The unique-constraint pre-check: another refund's payout, any order's payment, or a gateway ledger txid."""
     async with maker() as db:
@@ -933,7 +1035,17 @@ async def _tx_hash_used(maker: async_sessionmaker[AsyncSession], tx_hash: str, r
             )
         ).first()
         order_payment = (await db.execute(select(PayOrder.id).where(PayOrder.kas_tx_id == tx_hash).limit(1))).first()
-    if other_refund is not None or order_payment is not None:
+        stablecoin_payout = (
+            await db.execute(
+                select(StablecoinSettlement.id)
+                .where(
+                    StablecoinSettlement.merchant_stablecoin_tx_hash.in_((tx_hash, tx_hash.removeprefix("0x")))
+                    | (StablecoinSettlement.buyer_kas_txid == tx_hash)
+                )
+                .limit(1)
+            )
+        ).first()
+    if other_refund is not None or order_payment is not None or stablecoin_payout is not None:
         return True
     return await txid_in_ledger(maker, tx_hash)
 
@@ -1029,16 +1141,21 @@ async def confirm_refund(
                 "real KAS refunds must be proven with the payout tx_hash; "
                 "sandbox is only for demo or TN10 stablecoin refunds",
             )
+        stablecoin_payout = False
         if not body.sandbox_simulate:
             if body.tx_hash is None:
                 raise PayApiError(422, "invalid_request", "tx_hash is required (or sandbox_simulate where allowed)")
             if refund.asset != "KAS":
-                raise PayApiError(
-                    422,
-                    "stablecoin_refund_unverifiable",
-                    "TN10 stablecoin refunds can only be simulated: send sandbox_simulate=true",
-                )
-            if not _KAS_TXID_RE.fullmatch(body.tx_hash):
+                if network != "kaspa:mainnet":
+                    raise PayApiError(
+                        422,
+                        "stablecoin_refund_unverifiable",
+                        "TN10 stablecoin refunds can only be simulated: send sandbox_simulate=true",
+                    )
+                if not _EVM_TX_HASH_RE.fullmatch(body.tx_hash):
+                    raise PayApiError(422, "invalid_request", "tx_hash must be a 0x prefixed 64 hex transaction hash")
+                stablecoin_payout = True
+            elif not _KAS_TXID_RE.fullmatch(body.tx_hash):
                 raise PayApiError(422, "invalid_request", "tx_hash must be a 64-hex Kaspa transaction id")
         if not await redis.set(lock_key, "1", nx=True, ex=REFUND_LOCK_TTL_SECONDS):
             raise PayApiError(409, "refund_busy", "this refund is being confirmed by another request; retry")
@@ -1058,7 +1175,10 @@ async def confirm_refund(
                 await _claim_txid(redis, claim)
             except PayApiError:
                 raise _tx_hash_reused() from None
-            await _verify_refund_payout(redis, claim, refund, verifier, engine, network)
+            if stablecoin_payout:
+                await _verify_stablecoin_refund_payout(request, redis, claim, refund)
+            else:
+                await _verify_refund_payout(redis, claim, refund, verifier, engine, network)
         completed_at = datetime.now(UTC)
         try:
             async with maker() as db:

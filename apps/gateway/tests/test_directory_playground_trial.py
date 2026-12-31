@@ -527,6 +527,8 @@ BUILTIN_SLUGS = [
     "web-metadata",
     "kaspa-address",
     "kaspa-utxos",
+    "kaspa-address-txs",
+    "kaspa-address-tx-count",
     "kaspa-tx",
     "kaspa-tx-decode",
     "kcc20-decode",
