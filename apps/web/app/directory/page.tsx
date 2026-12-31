@@ -6,6 +6,7 @@ import { DirectoryExplorer } from "@/components/directory-explorer";
 import { TrustGuarantees } from "@/components/trust-guarantees";
 import { gatewayRequest } from "@/lib/server/gateway";
 import { formatKas } from "@/lib/sompi";
+import { PREPAID_CREDIT_FEE_LINE } from "@/lib/prepaid-fee-copy";
 import type { DirectoryManifest } from "@/lib/types";
 import { pageMetadata } from "@/lib/seo";
 
@@ -44,8 +45,11 @@ export default async function DirectoryPage() {
 
       {result.ok ? (
         <>
-          <p className="mb-4 font-mono text-xs text-zinc-500">
+          <p className="mb-2 font-mono text-xs text-zinc-500">
             network {result.data.network} · scheme {result.data.scheme} · platform fee {result.data.platform_fee_bps / 100}% · output floor {formatKas(result.data.min_output_sompi)} KAS
+          </p>
+          <p className="mb-4 text-sm text-zinc-400" data-prepaid-credit-fees="">
+            {PREPAID_CREDIT_FEE_LINE}
           </p>
           <Suspense fallback={null}>
             <DirectoryExplorer entries={result.data.endpoints} />
@@ -56,6 +60,11 @@ export default async function DirectoryPage() {
           The directory is temporarily unavailable ({result.message}). Please retry in a moment.
         </div>
       )}
+      {!result.ok ? (
+        <p className="mt-4 text-sm text-zinc-400" data-prepaid-credit-fees="">
+          {PREPAID_CREDIT_FEE_LINE}
+        </p>
+      ) : null}
 
       <TrustGuarantees className="mt-8" />
 

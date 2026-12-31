@@ -3,6 +3,7 @@ import Link from "next/link";
 import { LegalPage } from "@/components/legal-page";
 import { GATEKEEPER_FEE_RULE_TEXT, PAY_FEE_RULE_TEXT, SWAP_SPREAD_LABEL } from "@/lib/fee-preview";
 import { pageMetadata } from "@/lib/seo";
+import { PREPAID_CREDIT_FEE_LINE } from "@/lib/prepaid-fee-copy";
 
 export const metadata: Metadata = pageMetadata({ title: "Fee Disclosure", description: "Every KasGate fee: KasGate Pay 0% under 26.67 KAS and 0.75% from 26.67 KAS, GateKeeper / 402 1.0%, swap spread, and Kaspa network fees at cost.", path: "/legal/fees" });
 
@@ -73,6 +74,7 @@ export default function FeesPage() {
                 The <code className="font-mono text-zinc-300">exact</code> scheme (x402 <code>v2</code>) carries no platform fee. It pays the owner the full listed price.
               </p>
               <p data-fee-example="gatekeeper">Worked example: a 0.6 KAS call sends 0.4 KAS to the owner and 0.2 KAS as the fee.</p>
+              <p data-prepaid-credit-fees="">{PREPAID_CREDIT_FEE_LINE}</p>
               <p>Kaspa network fees are passed on at cost. KasGate adds nothing to them.</p>
               <p>
                 These are the Mainnet rules. Testnet matches them when requests send <code className="font-mono text-zinc-300">X-KasGate-Fee-Version: 2</code>.

@@ -1,4 +1,5 @@
 import { IS_TESTNET } from "@/lib/config";
+import { PREPAID_CREDIT_FEE_LINE } from "@/lib/prepaid-fee-copy";
 import { gatekeeperPaymentLine } from "@/lib/docs-markdown";
 import type { Metadata } from "next";
 import { networkSample } from "@/lib/network-copy";
@@ -245,6 +246,9 @@ curl -sS "http://localhost:3000/api/gatekeeper/health"`;
           .
         </p>
         <p className="mt-3 text-sm text-zinc-400">{gatekeeperPaymentLine(IS_TESTNET)}</p>
+        <p className="mt-3 text-sm text-zinc-400" data-prepaid-credit-fees="">
+          {PREPAID_CREDIT_FEE_LINE}
+        </p>
       </section>
 
       <h2 className="mt-10 text-xl font-medium text-zinc-100">Public health feed</h2>

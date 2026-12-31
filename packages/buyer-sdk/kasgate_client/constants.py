@@ -4,12 +4,12 @@ from __future__ import annotations
 
 SOMPI_PER_KAS = 100_000_000
 PLATFORM_FEE_BPS = 150
-"""Legacy 402 v1 rate (fee version 1, testnet-10 only; the fallback retires on 2026-12-31)."""
+"""Compatibility default for the generic fee helper (1.5 %). Current HTTP 402 payments use 1%, rounded up to a whole sompi, with a 0.2 KAS minimum."""
 BPS_DENOMINATOR = 10_000
 
-# Fee schedule v2 (dual-rate 402 handshake). This SDK always sends `X-KasGate-Fee-Version: 2` and validates the
-# advertised `extra.feeBps` (fail closed outside 0..150). A legacy challenge without `extra.feeVersion` is still
-# validated at 150 bps on testnet-10; mainnet is v2-only.
+# This SDK always sends `X-KasGate-Fee-Version: 2` and validates the advertised `extra.feeBps` (fail closed outside
+# 0..150). Standard HTTP 402 payments charge 1%, rounded up to a whole sompi, with a 0.2 KAS minimum; KasRelay charges
+# 1.5% with the same minimum. This SDK still validates a historical challenge without `extra.feeVersion` at 150 bps.
 HEADER_FEE_VERSION = "X-KasGate-Fee-Version"
 HEADER_EXPECTED_PRICE_SOMPI = "X-KasGate-Expected-Price-Sompi"
 HEADER_MAX_DRIFT_BPS = "X-KasGate-Max-Drift-Bps"

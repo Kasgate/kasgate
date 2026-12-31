@@ -13,12 +13,12 @@ and hostname layout), [RUNBOOK.md section 8A](../RUNBOOK.md#8a-mainnet-beta-pre-
 | Item | Mainnet |
 | --- | --- |
 | Host | The same VPS that runs TN10. The mainnet stack is a separate compose project (`kasgate-mainnet`) with its own env file, Postgres and Redis, on separate loopback ports. |
-| TN10 | **Stays live until cutover**, unchanged (its own `kaspatest:` treasury, the 150 bps v1 402 fallback and, for channels opened there before the channel-fee upgrade, the 1.5 % channel close; new TN10 channel opens use 1.0 % (100 bps) since that upgrade). **At cutover** the TN10 stack is shut down, the legacy 1.5 % fee path is retired with it, and `testnet.kasgate.app` / `gw-testnet.kasgate.app` redirect (301) to `https://kasgate.app` (section 5.1). Keep the TN10 stack's data, volumes and backups until the rollback window closes (section 8). |
+| TN10 | **Stays live until cutover**, unchanged (its own `kaspatest:` treasury, 1% HTTP 402 fees with a 0.2 KAS minimum (1.5% for KasRelay) and, for channels opened there before the channel-fee upgrade, the 1.5 % channel close; new TN10 channel opens use 1.0 % (100 bps) since that upgrade). **At cutover** the TN10 stack is shut down and `testnet.kasgate.app` / `gw-testnet.kasgate.app` redirect (301) to `https://kasgate.app` (section 5.1). Keep the TN10 stack's data, volumes and backups until the rollback window closes (section 8). |
 | Hostnames | `kasgate.app` (and `www`) = web app, `gw.kasgate.app` = gateway. Until cutover `kasgate.app/*` is a temporary 302 to the TN10 site. After cutover `testnet.kasgate.app` and `gw-testnet.kasgate.app` are permanent redirects to `https://kasgate.app`. |
 | Fee / treasury address | `kaspa:qypmlhndw5zfe4g2zt4wzfpumn3h6shcf0g6fhjcajnl78s4f7jwczsejhn4fjr` (version 1 ECDSA P2PK, 33-byte payload) as `KASGATE_TREASURY_ADDRESS`, the mainnet fee address (section 3). Applied **only at cutover**, on the project owner's go-ahead; TN10 keeps its current treasury. |
 | Stablecoin swaps | **There is a single swap liquidity partner.** No second swap partner's keys are ever set. `SWAP_PROVIDER_MODE=live`. |
 | KasGate Pay fee | **"0% under 26.67 KAS, 0.75% from 26.67 KAS"** (`PLATFORM_FEE_BPS=75`; the fee is waived below 26.67 KAS, so no Pay order pays more than 0.75 %). |
-| 402 (GateKeeper) | **Fee version 2 only, 1.0 % (100 bps).** Mainnet has no 150 bps v1 fallback. |
+| 402 (GateKeeper) | **1.0 % (100 bps), rounded up to a whole sompi, with a 0.2 KAS minimum on every network.** KasRelay charges 1.5% with the same minimum. |
 | Kaspa nodes | **Five pinned free public wRPC Borsh nodes** (no paid node): primary + 4 fallbacks across four separate clusters, automatic failover with cooldown-limited failback, and 2-node confirmation before any Kaspa L1 payment is marked paid (section 2). |
 | `/v1/directory` | `platform_fee_bps: 100` on `kaspa:mainnet` (150 stays on TN10 for the legacy contract). |
 | Channels | `CHANNELS_ENABLED=false` on mainnet at launch (`mainnet_strict` refuses to start otherwise). The channel capacity cap `CHANNEL_BETA_MAX_CAPACITY_SOMPI=500000000000` (5,000 KAS; `0` disables) is enforced on `POST /v1/channels` (400 `channel_capacity_exceeds_beta_cap`) and reported in the `X-KasGate-Channel-Max-Capacity-Sompi` response header of `GET /v1/channels/params` (`0` = disabled). |
@@ -217,15 +217,16 @@ in `infra/deploy/docker-compose.mainnet.yml`) shows `Live on Kaspa mainnet` and 
 tag. No code change is needed; do not set the mainnet value on the TN10 stack before the go-ahead. After the
 mainnet stack is up, check `curl -fsS http://127.0.0.1:13000/ | grep -o 'Live on Kaspa mainnet'`.
 
-### 5.1 Retire TN10 and the legacy 1.5 % fee path (at cutover, not Dec 31)
+### 5.1 Retire TN10 (at cutover, not Dec 31)
 
 TN10 stays live, unchanged, until this step. Run it as part of the cutover, right after the mainnet smoke tests in
 section 6 pass, not on the earlier Dec 31 retirement date:
 
-1. **Shut down the TN10 stack and retire the legacy 1.5 % fee path.** Stop the TN10 compose project without deleting
-   volumes (`docker compose -p <tn10-project> ... stop`; take a final `infra/ops/pg_backup.sh` backup first). This
-   retires the v1 402 fallback (150 bps) and the 1.5 % channel close with it. Mainnet stays v2-only at 1.0 %: its 402
-   challenges are fee version 2 at 100 bps and any channel opens on the 1.0 % covenant.
+1. **Shut down the TN10 stack.** Stop the TN10 compose project without deleting
+   volumes (`docker compose -p <tn10-project> ... stop`; take a final `infra/ops/pg_backup.sh` backup first).
+   HTTP 402 charges 1.0 %,
+   rounded up to a whole sompi, with a 0.2 KAS minimum (KasRelay: 1.5 % with the same minimum), and any new channel
+   opens on the 1.0 % covenant.
 2. **Redirect the old testnet hostnames.** The owner adds a Cloudflare Redirect Rule (301, permanent) sending
    `testnet.kasgate.app/*` and `gw-testnet.kasgate.app/*` to `https://kasgate.app`, so old links still resolve. Check
    with `curl -sS -o /dev/null -w '%{http_code} %{redirect_url}\n' https://testnet.kasgate.app/` (and the same for

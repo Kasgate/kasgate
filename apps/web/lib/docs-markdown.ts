@@ -1,4 +1,5 @@
 import { IS_TESTNET } from "./config";
+import { PREPAID_CREDIT_FEE_LINE } from "./prepaid-fee-copy";
 import { DOCS_GROUPS, DOCS_GUIDES, getGuidesByGroup } from "./docs-catalog";
 import {
   MAINNET_API_URL,
@@ -245,6 +246,7 @@ function renderGuideMarkdown(slug: string, env: NetEnv): string | null {
         "   With `kaspa-exact-v1` the fee is included in `amount` and paid in one transaction: output 0 to the owner's `payTo`, output 1 to the treasury. With k402 `kaspa-utxo` the price is `amount_sompi` plus `facilitator_fee`; `facilitator_fee` is only the k402 field name, and KasGate uses no third party facilitator. The `exact` scheme carries no platform fee.",
         "   Worked example: a 0.6 KAS call sends 0.4 KAS to the owner and 0.2 KAS as the fee. Kaspa network fees are passed on at cost. These are the Mainnet rules. Testnet matches them when requests send `X-KasGate-Fee-Version: 2`. Fee details: " + env.site + "/legal/fees#gatekeeper",
         "   " + gatekeeperPaymentLine(env.isTestnet),
+        "   " + PREPAID_CREDIT_FEE_LINE,
         "4. The client retries with payment proof and receives the upstream response plus a signed receipt.",
         "",
         "## Trust Guarantees",

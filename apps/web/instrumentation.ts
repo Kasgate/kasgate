@@ -5,7 +5,7 @@
  * for /docs and /docs/* responses whenever a later write would otherwise drop it.
  */
 
-import { ORIGINAL_REQUEST, captureRequest, enforcePrivateValue, forcedPrivateCache, isApiPath, pathnameOf, type CacheRequest } from "./lib/final-response-cache";
+import { ORIGINAL_REQUEST, captureRequest, apiCacheValue, enforcePrivateValue, forcedPrivateCache, isApiPath, pathnameOf, type CacheRequest } from "./lib/final-response-cache";
 
 type HeaderValue = number | string | readonly string[];
 
@@ -72,9 +72,10 @@ export async function register(): Promise<void> {
   const originalWriteHead = proto.writeHead as WriteHead;
   proto.writeHead = function (this: FinalResponse, statusCode: number, arg1?: unknown, arg2?: unknown) {
     const req = this.req;
-    if (this.headersSent || (req && isApiPath(pathnameOf(captureOriginalUrl(req))))) {
+    if (this.headersSent) {
       return originalWriteHead.call(this, statusCode, arg1, arg2);
     }
+    const api = req !== undefined && isApiPath(pathnameOf(captureOriginalUrl(req)));
 
     const hasReason = typeof arg1 === "string";
     const extra = hasReason ? arg2 : arg1;
@@ -94,11 +95,13 @@ export async function register(): Promise<void> {
     const getHeader = (name: string): HeaderValue | undefined =>
       explicit.has(name) ? explicit.get(name) : this.getHeader(name);
 
-    if (!forcedPrivateCache(req, statusCode, getHeader)) {
+    const currentCache = getHeader("cache-control");
+    const apiValue = api ? apiCacheValue(currentCache) : undefined;
+    if (api ? apiValue === currentCache : !forcedPrivateCache(req, statusCode, getHeader)) {
       return originalWriteHead.call(this, statusCode, arg1, arg2);
     }
 
-    const value = enforcePrivateValue(getHeader("cache-control"));
+    const value = api && apiValue !== undefined ? apiValue : enforcePrivateValue(getHeader("cache-control"));
     if (extra && typeof extra === "object") {
       if (Array.isArray(extra)) {
         const pairs: unknown[] = [];
