@@ -3,7 +3,7 @@
 
 Reads plugins/woocommerce-kasgate-pay/ and writes
 apps/web/public/downloads/woocommerce-kasgate-pay.zip with a single top-level
-folder woocommerce-kasgate-pay/. Development files (the tests/ directory,
+folder kasgate-pay-for-woocommerce/. Development files (the tests/ directory,
 dotfiles, caches) are left out. Every entry is sorted, stamped with a fixed
 timestamp, stored without compression metadata that varies between runs, and
 given fixed POSIX permissions (0755 for directories, 0644 for files), so
@@ -27,7 +27,7 @@ from pathlib import Path, PurePosixPath
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SOURCE_DIR = REPO_ROOT / "plugins" / "woocommerce-kasgate-pay"
 OUTPUT_PATH = REPO_ROOT / "apps" / "web" / "public" / "downloads" / "woocommerce-kasgate-pay.zip"
-TOP_LEVEL = "woocommerce-kasgate-pay"
+TOP_LEVEL = "kasgate-pay-for-woocommerce"
 MAIN_PLUGIN_FILE = "kasgate-pay-for-woocommerce.php"
 
 FIXED_TIMESTAMP = (2026, 1, 1, 0, 0, 0)

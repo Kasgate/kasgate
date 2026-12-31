@@ -18,7 +18,7 @@ Accept **KAS, USDC, and USDT** payments in your WooCommerce store through the ho
 
 ## Installation
 
-1. Download or build the plugin zip (`woocommerce-kasgate-pay.zip`, containing the `woocommerce-kasgate-pay` folder).
+1. Download or build the plugin zip (`woocommerce-kasgate-pay.zip`, containing the `kasgate-pay-for-woocommerce` folder).
 2. In WordPress go to **Plugins → Add New → Upload Plugin**, choose the zip and click **Install Now**, then **Activate**.
 3. Open **WooCommerce → Settings → Payments → KasGate Pay** (or click **Settings** under the plugin on the Plugins screen).
 
