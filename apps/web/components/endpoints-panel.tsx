@@ -22,8 +22,8 @@ import { ROLE_LABELS } from "@/lib/node-health";
 
 // The vault first router is available on Testnet 10 only.
 const SETTLEMENT_DESCRIPTION = IS_TESTNET
-  ? "Settles on Kaspa L1 at any price. Below 20 KAS, buyers may pay from a prepaid vault."
-  : "Settles on Kaspa L1 at any price.";
+  ? "Settles on Kaspa L1 from the 0.6 KAS minimum. Below 20 KAS, buyers may pay from a prepaid vault."
+  : "Settles on Kaspa L1 from the 0.6 KAS minimum.";
 
 interface Props {
   endpoints: EndpointRead[];

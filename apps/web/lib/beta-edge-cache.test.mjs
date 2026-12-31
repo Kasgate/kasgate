@@ -129,8 +129,8 @@ test("session dependent pages and client navigation are private for those reques
 });
 
 for (const [network, isTestnet, wording] of [
-  ["Testnet 10", true, "Settles on Kaspa L1 at any price. Below 20 KAS, buyers may pay from a prepaid vault."],
-  ["Mainnet", false, "Settles on Kaspa L1 at any price."],
+  ["Testnet 10", true, "Settles on Kaspa L1 from the 0.6 KAS minimum. Below 20 KAS, buyers may pay from a prepaid vault."],
+  ["Mainnet", false, "Settles on Kaspa L1 from the 0.6 KAS minimum."],
 ]) {
   test(network + ": dashboard endpoints describe the available settlement options", () => {
     const panel = src("components/endpoints-panel.tsx");
