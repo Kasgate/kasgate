@@ -11,6 +11,7 @@ import { METERING_UNITS, METERING_UNIT_LABELS, AGENT_ROLES, HTTP_METHODS, PREPAI
 import { checkEndpointName, checkFreeTrialCalls, checkOptionalSlug, checkTrialDailyCap, checkUpstreamUrl, parseExpiryDaysInput } from "@/lib/validation";
 import { FeeSplitView } from "./fee-split";
 import { CurrencyToggle, ErrorBanner, Field, Toggle } from "./ui";
+import { AgentEndpointEditForm } from "./agent-endpoint-edit-form";
 
 const CATEGORIES = ["data", "ai", "finance", "weather", "geo", "media", "search", "dev-tools", "other"] as const;
 const HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
@@ -31,6 +32,13 @@ function initialUsd(initial?: EndpointRead): string {
 }
 
 export function EndpointForm(props: Props) {
+  if (props.mode === "edit" && props.initial.listing_type === "agent" && !props.initial.upstream_url?.trim()) {
+    return <AgentEndpointEditForm initial={props.initial} busy={props.busy} error={props.error} onSubmit={props.onSubmit} onCancel={props.onCancel} />;
+  }
+  return <StandardEndpointForm {...props} />;
+}
+
+function StandardEndpointForm(props: Props) {
   const uid = useId();
   const pricing = usePricing();
   const initial = props.initial;

@@ -138,7 +138,7 @@ export function SellerAgentListingForm({ signedIn, signedOut, payoutMissing = fa
     return (
       <section className="card min-w-0 space-y-4 p-4 sm:p-6" data-agent-saved="">
         <h2 className="text-lg font-semibold text-zinc-100">Agent listing saved</h2>
-        <p className="text-sm text-zinc-300">
+        <p className="break-words text-sm text-zinc-300 [overflow-wrap:anywhere]">
           {saved.name} is saved as {saved.visibility === "public" ? "a public" : "a private"} agent listing.
         </p>
         <Link href="/dashboard" className="btn-secondary">

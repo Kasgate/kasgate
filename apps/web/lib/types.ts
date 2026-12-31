@@ -786,6 +786,15 @@ export interface EndpointCreate {
 }
 
 export interface EndpointUpdate {
+  agent?: {
+    name?: string;
+    framework?: string | null;
+    category?: string | null;
+    connection_type?: "rest" | "webhook" | "mcp" | "a2a";
+    logo_url?: string | null;
+    description?: string | null;
+  };
+  visibility?: "public" | "private";
   name?: string | null;
   description?: string | null;
   category?: string | null;
@@ -816,6 +825,10 @@ export interface EndpointUpdate {
 }
 
 export interface EndpointRead {
+  listing_type?: "api" | "agent";
+  agent?: DirectoryEntry["agent"];
+  visibility?: "public" | "private" | null;
+  chargeable?: boolean | null;
   id: Uuid;
   merchant_id: Uuid;
   slug: string;
