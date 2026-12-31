@@ -1282,6 +1282,8 @@ class MerchantRead(ReadModel):
     created_at: datetime
     prepaid_expiry_days: int | None = None
     """CONTRACT v2.13: default prepaid credit expiry in days after the latest deposit (None = never expires)."""
+    refund_basis_default: Literal["usd_value", "kas_amount"] = "kas_amount"
+    """Default basis of a refund created without an amount: "usd_value" or "kas_amount"."""
     has_passkey: bool = False
     payout_configured: bool = False
     payout_profile: PayoutProfileRead | None = None
@@ -1292,6 +1294,7 @@ class MerchantUpdate(StrictModel):
 
     display_name: str | None = Field(default=None, min_length=1, max_length=120)
     prepaid_expiry_days: PrepaidExpiryDays | None = None
+    refund_basis_default: Literal["usd_value", "kas_amount"] | None = None
 
     @model_validator(mode="after")
     def _not_empty(self) -> Self:
@@ -1299,6 +1302,8 @@ class MerchantUpdate(StrictModel):
             raise ValueError("send at least one field to change")
         if "display_name" in self.model_fields_set and self.display_name is None:
             raise ValueError("display_name cannot be null")
+        if "refund_basis_default" in self.model_fields_set and self.refund_basis_default is None:
+            raise ValueError("refund_basis_default cannot be null")
         return self
 
 
