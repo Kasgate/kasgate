@@ -314,6 +314,7 @@ export function StablecoinSettlementPanel({ onUnauthorized }: { onUnauthorized: 
             <span className="block text-xs text-zinc-500">{"Merchant receives " + r.asset + " · " + r.chain}</span>
           </button>
         ))}
+        {KUSDT_TILE.enabled ? (
         <button
           type="button"
           role="radio"
@@ -334,6 +335,7 @@ export function StablecoinSettlementPanel({ onUnauthorized }: { onUnauthorized: 
           </span>
           <span className="block text-xs text-zinc-500">{KUSDT_TILE.sub}</span>
         </button>
+        ) : null}
       </div>
       {KUSDT_TILE.enabled ? (
         <p className="mt-2 text-xs text-zinc-500" data-kusdt-note="">

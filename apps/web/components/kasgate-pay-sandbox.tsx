@@ -27,6 +27,7 @@ import {
   type SettlementRailId,
   validateSettlementAddress,
 } from "@/lib/kasgate-pay";
+import { FIAT_CURRENCY_OPTIONS, readStoredPriceCurrency, type FiatCurrency } from "@/lib/fiat-currency";
 import { isKasgateReceiptV2 } from "@/lib/kusdt-checkout";
 
 interface KasGatePayApi {
@@ -123,6 +124,8 @@ export function KasGatePaySandbox() {
   const [railId, setRailId] = useState<SettlementRailId | "kusdt:kaspa">(DEFAULT_RAIL_ID);
   const [address, setAddress] = useState<string>(getRail(DEFAULT_RAIL_ID).sampleAddress);
   const [merchant, setMerchant] = useState<string>(DEFAULT_MERCHANT);
+  const [currency, setCurrency] = useState<FiatCurrency>("USD");
+  useEffect(() => { setCurrency(readStoredPriceCurrency("USD")); }, []);
   const [ready, setReady] = useState(false);
   const [receipt, setReceipt] = useState<Record<string, unknown> | null>(null);
   const [receiptSession, setReceiptSession] = useState<string | null>(null);
@@ -217,6 +220,7 @@ export function KasGatePaySandbox() {
         src="/pay/v1/auto.js"
         strategy="afterInteractive"
         data-merchant={DEFAULT_MERCHANT}
+        data-currency={currency}
         data-settlement={DEFAULT_RAIL_ID}
         data-address={getRail(DEFAULT_RAIL_ID).sampleAddress}
         data-usdc-base-address={getRail("usdc:base").sampleAddress}
@@ -271,6 +275,7 @@ export function KasGatePaySandbox() {
               </button>
             );
           })}
+          {KUSDT_TILE.enabled ? (
           <button
             type="button"
             role="radio"
@@ -296,6 +301,7 @@ export function KasGatePaySandbox() {
             </span>
             <span className="block text-xs text-zinc-500">{KUSDT_TILE.sub}</span>
           </button>
+          ) : null}
         </div>
 
         <div className="mt-5 grid gap-4 md:grid-cols-2">
@@ -316,7 +322,22 @@ export function KasGatePaySandbox() {
             />
           </label>
         </div>
-        <div className="mt-4 grid gap-4 md:grid-cols-2">
+        <div className="mt-4 grid gap-4 md:grid-cols-3">
+          <label className="block min-w-0">
+            <span className="text-sm font-medium text-zinc-300">Price currency (data-currency)</span>
+            <select
+              className="input mt-1 w-full text-xs"
+              value={currency}
+              onChange={(e) => setCurrency(e.target.value as FiatCurrency)}
+              data-testid="pay-setup-currency-select"
+            >
+              {FIAT_CURRENCY_OPTIONS.map((c) => (
+                <option key={c.code} value={c.code}>
+                  {c.code} ({c.name})
+                </option>
+              ))}
+            </select>
+          </label>
           <label className="block min-w-0">
             <span className="text-sm font-medium text-zinc-300">Order ID (data-order-id)</span>
             <input className="input mt-1 w-full font-mono text-xs" value={orderId} maxLength={128} spellCheck={false} aria-invalid={!orderOk} onChange={(e) => setOrderId(e.target.value.trim())} />

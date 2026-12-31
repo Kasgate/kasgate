@@ -702,7 +702,8 @@ export default async function KasGatePayDocsPage() {
       <p className="mb-3 mt-2 text-sm text-zinc-400">The dashboard order export filters orders by the time they were created, using the selected UTC dates with both the first and last day included. The gateway accepts <code className="font-mono text-zinc-300">from</code> and <code className="font-mono text-zinc-300">to</code>, or <code className="font-mono text-zinc-300">from_ts</code> and <code className="font-mono text-zinc-300">to_ts</code>, for this date filter.</p>
       <p className="mb-3 mt-2 text-sm text-zinc-400">Each export contains at most 10,000 orders, oldest first. If more orders match, narrow the date range to export the remaining orders.</p>
       <p className="mb-3 mt-2 text-sm text-zinc-400">In CSV exports, each completed refund has its own row with <code className="font-mono text-zinc-300">refund_asset</code> and <code className="font-mono text-zinc-300">refund_asset_amount</code>. <code className="font-mono text-zinc-300">refund_asset</code> is KAS, USDC or USDT. <code className="font-mono text-zinc-300">refund_asset_amount</code> is the exact refunded amount at the asset&apos;s own decimals: 8 for KAS and 6 for USDC and USDT.</p>
-      <p className="mb-3 mt-2 text-sm text-zinc-400">The Orders, Bookkeeping and Period &amp; tax CSV exports end with two columns. <code className="font-mono text-zinc-300">refund_kas_usd_rate</code> is the KAS/USD rate stored when the refund completed, and <code className="font-mono text-zinc-300">refund_usd_value</code> is the USD value of that refund.</p>
+      <p className="mb-3 mt-2 text-sm text-zinc-400">The Orders, Bookkeeping and Period &amp; tax CSV exports include <code className="font-mono text-zinc-300">refund_kas_usd_rate</code> (the KAS/USD rate stored when the refund completed) and <code className="font-mono text-zinc-300">refund_usd_value</code> (the USD value of that refund), followed by three filing currency columns at the end: <code className="font-mono text-zinc-300">filing_currency</code>, <code className="font-mono text-zinc-300">kas_filing_rate_at_sale</code>, and <code className="font-mono text-zinc-300">kas_filing_rate_at_refund</code>. Sale rows fill <code className="font-mono text-zinc-300">kas_filing_rate_at_sale</code> and refund rows fill <code className="font-mono text-zinc-300">kas_filing_rate_at_refund</code>.</p>
+      <p className="mb-3 mt-2 text-sm text-zinc-400">Merchants can price payment links, POS charges, and checkout buttons in USD, EUR, GBP, CAD, AUD, JPY, CHF, NZD, SGD, HKD, SEK, NOK, or DKK, with the 900 second exchange rate lock unchanged (JPY amounts must be whole numbers). Stablecoin payouts stay pegged to USD, even when you price in another currency.</p>
       <p className="mb-3 mt-2 text-sm text-zinc-400">Sale rows use the KAS/USD rate locked at checkout. Refund rows use the KAS/USD rate on the day the refund completed. Sale rows leave these two refund columns blank, as do older refunds that have no stored rate.</p>
 
       <CodeBlock code={networkSample(EXPORT_SAMPLE)} title="bash" />
@@ -805,11 +806,10 @@ export default async function KasGatePayDocsPage() {
               <code className="font-mono text-zinc-300">POST /v1/pay/sessions/{"{session_id}"}/confirm</code>. Wallets without kUSDT send support can send the exact amount themselves, and the buyer pastes
               the Testnet 10 transaction ID into the confirmation form.
             </p>
-            <p>This rail is experimental. Mainnet stays gated until an independent audit and liquidity, so kUSDT is shown there as Coming soon on Mainnet and cannot be selected or submitted.</p>
+            <p>This rail is experimental and available on Testnet 10 only. Mainnet checkouts do not offer kUSDT.</p>
           </>
         ) : (
           <p>
-            <span className="rounded-full border border-amber-700/70 bg-amber-950/50 px-2 py-0.5 text-xs font-semibold text-amber-200">Coming soon on Mainnet</span>{" "}
             Direct kUSDT settlement on Kaspa L1 through a KCC-20 covenant is experimental on Kaspa Testnet 10 only. On Mainnet the <code className="font-mono text-zinc-300">kusdt:kaspa</code> rail cannot be
             selected or submitted, and stays gated until an independent audit and liquidity.
           </p>
@@ -853,7 +853,7 @@ export default async function KasGatePayDocsPage() {
         </div>
       </div>
       <p className="mt-3 text-xs text-zinc-400">
-        Autonomous AI agents can sign payments headlessly through the Python and JavaScript SDKs or the{" "}
+        Autonomous agents built on AI can sign payments headlessly through the Python and JavaScript SDKs or the{" "}
         <Link href="/docs/mcp" className="text-kas-400 hover:underline">
           KasGate MCP server
         </Link>

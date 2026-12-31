@@ -2,6 +2,7 @@
 
 import { ExternalLink, Link2, Plus, Power, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import { FIAT_CURRENCY_OPTIONS, readStoredPriceCurrency, type FiatCurrency } from "@/lib/fiat-currency";
 import {
   formatFiatDisplay,
   PAYMENT_LINK_ASSETS,
@@ -81,6 +82,7 @@ export function PaymentLinksPanel({ reloadKey, onUnauthorized, onJumpToPayout }:
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [amountMode, setAmountMode] = useState<PaymentLinkAmountMode>("fixed");
+  const [fiatCurrency, setFiatCurrency] = useState<FiatCurrency>("USD");
   const [fiatAmount, setFiatAmount] = useState("");
   const [minFiat, setMinFiat] = useState("");
   const [maxFiat, setMaxFiat] = useState("");
@@ -108,6 +110,10 @@ export function PaymentLinksPanel({ reloadKey, onUnauthorized, onJumpToPayout }:
   }, [onUnauthorized]);
 
   useEffect(() => {
+    setFiatCurrency(readStoredPriceCurrency("USD"));
+  }, []);
+
+  useEffect(() => {
     void load();
   }, [load, reloadKey]);
 
@@ -121,7 +127,7 @@ export function PaymentLinksPanel({ reloadKey, onUnauthorized, onJumpToPayout }:
     const payload: Record<string, unknown> = {
       title: title.trim(),
       amount_mode: amountMode,
-      fiat_currency: "USD",
+      fiat_currency: fiatCurrency,
       settlement_asset: asset,
       reusable,
     };
@@ -294,7 +300,25 @@ export function PaymentLinksPanel({ reloadKey, onUnauthorized, onJumpToPayout }:
             />
           </div>
 
-          <div className="grid gap-3 sm:grid-cols-3">
+          <div className="grid gap-3 sm:grid-cols-4">
+            <div>
+              <label htmlFor="pl-currency" className="label">
+                Currency
+              </label>
+              <select
+                id="pl-currency"
+                className="input w-full"
+                value={fiatCurrency}
+                onChange={(e) => setFiatCurrency(e.target.value as FiatCurrency)}
+                data-testid="pl-currency"
+              >
+                {FIAT_CURRENCY_OPTIONS.map((c) => (
+                  <option key={c.code} value={c.code}>
+                    {c.code} ({c.name})
+                  </option>
+                ))}
+              </select>
+            </div>
             <div>
               <label htmlFor="pl-mode" className="label">
                 Pricing mode
@@ -306,7 +330,7 @@ export function PaymentLinksPanel({ reloadKey, onUnauthorized, onJumpToPayout }:
                 onChange={(e) => setAmountMode(e.target.value as PaymentLinkAmountMode)}
                 data-testid="pl-mode"
               >
-                <option value="fixed">Fixed USD amount</option>
+                <option value="fixed">Fixed amount</option>
                 <option value="custom">Customer enters amount</option>
               </select>
             </div>
@@ -314,7 +338,7 @@ export function PaymentLinksPanel({ reloadKey, onUnauthorized, onJumpToPayout }:
             {amountMode === "fixed" ? (
               <div>
                 <label htmlFor="pl-amount" className="label">
-                  Amount (USD)
+                  Amount ({fiatCurrency})
                 </label>
                 <input
                   id="pl-amount"

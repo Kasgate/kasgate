@@ -392,7 +392,7 @@ export function OpenApiImport({ onClose, onImported, onUnauthorized }: Props) {
               </Field>
             </div>
 
-            <Toggle id={`${uid}-listed`} checked={listed} onChange={setListed} label="List imported endpoints in the public AI-agent directory and manifest" />
+            <Toggle id={`${uid}-listed`} checked={listed} onChange={setListed} label="List imported endpoints in the public agent directory and manifest" />
 
             <ErrorBanner message={error} />
 

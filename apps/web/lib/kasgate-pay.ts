@@ -3,6 +3,7 @@ import { keccak_256 } from "@noble/hashes/sha3.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 import { KASPA_NETWORK } from "./config";
 import { isKusdtTestnetNetwork, kusdtTileFor } from "./kusdt-checkout";
+import { isSupportedFiatCurrency, normalizeFiatCurrency, SUPPORTED_FIAT_CURRENCIES, validateFiatPriceInput } from "./fiat-currency";
 import type { KaspaNetwork } from "./types";
 
 /**
@@ -533,7 +534,9 @@ export interface CreatePaySessionRequest {
   merchant_id: string;
   item_name?: string;
   sku?: string;
-  amount_usd: string;
+  amount_usd?: string;
+  fiat_amount?: string;
+  fiat_currency?: string;
   settlement_asset: string;
   settlement_chain: string;
   settlement_address: string;
@@ -666,6 +669,13 @@ export interface PaySession {
   net_settlement_kas?: string | null;
   receipt_id?: string | null;
   itemized_receipt?: PayItemizedReceipt | null;
+  fiat_currency?: string | null;
+  fiat_amount?: string | null;
+  usd_fiat_rate?: string | null;
+  filing_currency?: string | null;
+  kas_filing_rate_at_sale?: string | null;
+  settlement_currency?: string | null;
+  settlement_currency_note?: string | null;
 }
 
 export function checkCreateSessionRequest(body: unknown): Check<CreatePaySessionRequest> {
@@ -674,7 +684,6 @@ export function checkCreateSessionRequest(body: unknown): Check<CreatePaySession
   if (!isValidMerchantId(b.merchant_id)) return fail("merchant_id: 1-128 characters of A-Z, a-z, 0-9, _ . : - (starting with a letter or digit).");
   const out: CreatePaySessionRequest = {
     merchant_id: b.merchant_id,
-    amount_usd: "",
     settlement_asset: "",
     settlement_chain: "",
     settlement_address: "",
@@ -690,18 +699,48 @@ export function checkCreateSessionRequest(body: unknown): Check<CreatePaySession
     if (typeof b.sku !== "string" || !SKU_RE.test(b.sku)) return fail("sku: up to 64 characters of A-Z, a-z, 0-9, _ . : / -.");
     out.sku = b.sku;
   }
-  if (typeof b.amount_usd !== "string" || !GATEWAY_AMOUNT_RE.test(b.amount_usd)) return fail("amount_usd: a decimal string with at most 2 decimal places, e.g. \"29.00\".");
-  const price = parseUsdPrice(b.amount_usd);
-  if (!price.ok) return fail("amount_usd: " + price.error);
   if (b.demo !== undefined && typeof b.demo !== "boolean") return fail("demo: must be true or false.");
   out.demo = b.demo === true;
-  if (out.demo && (price.value.cents < DEMO_MIN_USD_CENTS || price.value.cents > DEMO_MAX_USD_CENTS)) return fail("amount_usd: demo checkouts are $0.50 to $250.00.");
-  out.amount_usd = price.value.amountUsd;
+  let priceCents: number | null = null;
+  const hasFiat = b.fiat_amount !== undefined && b.fiat_amount !== null && b.fiat_amount !== "";
+  const hasCurrency = b.fiat_currency !== undefined && b.fiat_currency !== null && b.fiat_currency !== "";
+  if (hasFiat || hasCurrency) {
+    if (!hasCurrency || !isSupportedFiatCurrency(b.fiat_currency)) {
+      return fail("fiat_currency: must be one of " + SUPPORTED_FIAT_CURRENCIES.join(", ") + ".");
+    }
+    const currency = normalizeFiatCurrency(b.fiat_currency);
+    const rawAmount = hasFiat ? String(b.fiat_amount) : typeof b.amount_usd === "string" ? b.amount_usd : "";
+    const checkedFiat = validateFiatPriceInput(rawAmount, currency, 10_000);
+    if (!checkedFiat.ok) return fail("fiat_amount: " + checkedFiat.error);
+    if (currency === "USD") {
+      const price = parseUsdPrice(checkedFiat.value);
+      if (!price.ok) return fail("amount_usd: " + price.error);
+      if (out.demo && (price.value.cents < DEMO_MIN_USD_CENTS || price.value.cents > DEMO_MAX_USD_CENTS)) {
+        return fail("amount_usd: demo checkouts are $0.50 to $250.00.");
+      }
+      priceCents = price.value.cents;
+      out.amount_usd = price.value.amountUsd;
+    } else {
+      out.fiat_amount = checkedFiat.value;
+      out.fiat_currency = currency;
+    }
+  } else {
+    if (typeof b.amount_usd !== "string" || !GATEWAY_AMOUNT_RE.test(b.amount_usd)) {
+      return fail("amount_usd: a decimal string with at most 2 decimal places, e.g. \"29.00\".");
+    }
+    const price = parseUsdPrice(b.amount_usd);
+    if (!price.ok) return fail("amount_usd: " + price.error);
+    if (out.demo && (price.value.cents < DEMO_MIN_USD_CENTS || price.value.cents > DEMO_MAX_USD_CENTS)) {
+      return fail("amount_usd: demo checkouts are $0.50 to $250.00.");
+    }
+    priceCents = price.value.cents;
+    out.amount_usd = price.value.amountUsd;
+  }
   const kusdtRequest = isKusdtRequest(b.settlement_asset, b.settlement_chain);
   if (kusdtRequest && !kusdtCheckoutEnabledNow()) {
     return {
       ok: false,
-      error: "settlement_asset/settlement_chain: kusdt:kaspa (kUSDT on Kaspa L1) is coming soon on Mainnet; use kas:kaspa (Direct KAS), usdc:base, usdt:base, usdt:bnb, or usdt:solana.",
+      error: "settlement_asset/settlement_chain: kusdt:kaspa (kUSDT on Kaspa L1) is only available on Testnet 10; use kas:kaspa (Direct KAS), usdc:base, usdt:base, usdt:bnb, or usdt:solana.",
       code: "unsupported_rail",
     };
   }
@@ -764,7 +803,7 @@ export function checkCreateSessionRequest(body: unknown): Check<CreatePaySession
   if (b.line_items !== undefined && b.line_items !== null) {
     const items = checkLineItems(b.line_items);
     if (!items.ok) return fail("line_items: " + items.error);
-    if (lineItemsTotalCents(items.value) !== price.value.cents) return fail("line_items: the line item total must equal amount_usd.");
+    if (priceCents !== null && lineItemsTotalCents(items.value) !== priceCents) return fail("line_items: the line item total must equal amount_usd.");
     out.line_items = items.value;
   }
   if (b.customer_refund_address !== undefined && b.customer_refund_address !== null) {

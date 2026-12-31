@@ -5,10 +5,12 @@ import Link from "next/link";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { IS_TESTNET } from "@/lib/config";
-import { ILLUSTRATIVE_USD_PER_KAS, fetchLiveKasUsd, formatKasAmountForUri, formatKasFromUsd, formatKasUsdRate } from "@/lib/kas-usd-price";
+import { fetchLiveKasUsd, formatKasUsdRate } from "@/lib/kas-usd-price";
+import { fetchPreviewQuote, previewAmounts, usdOnlyPreview, usdPreview, type PreviewAmounts, type PreviewQuote } from "@/lib/preview-fx";
 import { KASPA_NETWORK } from "@/lib/config";
 import { buildKaspaQrUri, buildPlainKaspaQrAddress } from "@/lib/kaspa-qr";
 import { kasDecimalToSompi } from "@/lib/kaspa-uri";
+import { FIAT_CURRENCY_OPTIONS, STABLECOIN_USD_PEG_NOTE, formatFiatAndKas, readStoredPriceCurrency, type FiatCurrency } from "@/lib/fiat-currency";
 import { formatCountdown } from "@/lib/pay-links";
 import { buildBuyKasWithCardHref, BUY_KAS_WITH_CARD_NOTE, getWalletHandoffFallbackHint, openExternalWithFallback, QR_WALLET_FORMAT_HINT, startWalletHandoffFallback } from "@/lib/pay-phase-c";
 import { CopyButton } from "./copy-button";
@@ -28,9 +30,6 @@ const PREVIEW_ITEMS: readonly PreviewItem[] = [
   { id: "license", label: "$49 Digital License", usd: 49 },
   { id: "deposit", label: "$199 Consulting Deposit", usd: 199 },
 ];
-
-/** Illustrative rate used for the preview calculator while the live rate loads or when it is unavailable. */
-const PREVIEW_USD_PER_KAS = ILLUSTRATIVE_USD_PER_KAS;
 
 const SAMPLE_MAINNET_ADDRESS = "kaspa:qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqkx9awp4e";
 // Checksum valid sample addresses so the canonical kaspa-qr helpers accept them on both networks.
@@ -83,8 +82,10 @@ export function CheckoutPreviewTrigger({
   const [open, setOpen] = useState(false);
   const [selectedItemId, setSelectedItemId] = useState<string>(DEFAULT_PREVIEW_ITEM.id);
   const [rail, setRail] = useState<PreviewRail>("kas");
+  const [currency, setCurrency] = useState<FiatCurrency>("USD");
   const titleId = useId();
   const [liveKasUsd, setLiveKasUsd] = useState<number | null>(null);
+  const [fxState, setFxState] = useState<{ currency: FiatCurrency; quote: PreviewQuote | null } | null>(null);
   const [secondsLeft, setSecondsLeft] = useState(PREVIEW_COUNTDOWN_SECONDS);
   const [paymentDetailsOpen, setPaymentDetailsOpen] = useState(false);
   const [mounted, setMounted] = useState(false);
@@ -98,6 +99,7 @@ export function CheckoutPreviewTrigger({
 
   useEffect(() => {
     setMounted(true);
+    setCurrency(readStoredPriceCurrency("USD"));
   }, []);
 
   // Sample countdown: restarts at 14:59 each time the preview opens and ticks down like a live quote.
@@ -115,15 +117,37 @@ export function CheckoutPreviewTrigger({
     return () => window.clearInterval(timer);
   }, [open]);
 
-  // Load the live KAS/USD rate each time the preview opens; null keeps the illustrative rate.
+  // Load live rates each time the preview opens or the currency changes. Never substitute a fixed rate.
   useEffect(() => {
+    setLiveKasUsd(null);
+    setFxState(null);
     if (!open) return;
     const controller = new AbortController();
-    fetchLiveKasUsd(controller.signal).then((rate) => {
-      if (!controller.signal.aborted) setLiveKasUsd(rate);
-    });
-    return () => controller.abort();
-  }, [open]);
+    let timer: number | undefined;
+    if (currency === "USD") {
+      fetchLiveKasUsd(controller.signal).then((rate) => {
+        if (!controller.signal.aborted) setLiveKasUsd(rate);
+      });
+    } else {
+      const load = () => {
+        fetchPreviewQuote(currency, controller.signal).then((result) => {
+          if (controller.signal.aborted) return;
+          setFxState({ currency, quote: result?.quote ?? null });
+          if (result) {
+            timer = window.setTimeout(() => {
+              setFxState(null);
+              load();
+            }, result.remainingMs);
+          }
+        });
+      };
+      load();
+    }
+    return () => {
+      controller.abort();
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [open, currency]);
 
   useEffect(() => {
     if (!open) return;
@@ -149,12 +173,18 @@ export function CheckoutPreviewTrigger({
     [selectedItemId],
   );
 
-  const isLiveRate = liveKasUsd !== null;
-  const usdPerKas = liveKasUsd ?? PREVIEW_USD_PER_KAS;
-  const kasFor = (usd: number) => formatKasFromUsd(usd, usdPerKas);
-  const kasAmount = useMemo(() => formatKasFromUsd(selectedItem.usd, usdPerKas), [selectedItem.usd, usdPerKas]);
+  const fxQuote = currency !== "USD" && fxState?.currency === currency ? fxState.quote : null;
+  const amountsFor = (usd: number): PreviewAmounts =>
+    currency === "USD"
+      ? usdPreview(usd, liveKasUsd)
+      : fxQuote
+        ? previewAmounts(usd, currency, fxQuote.usd_fiat_rate, fxQuote.kas_usd_rate) ?? usdOnlyPreview(usd)
+        : usdOnlyPreview(usd);
+  const selectedAmounts = amountsFor(selectedItem.usd);
+  const isLiveRate = selectedAmounts.kasUri !== "";
+  const usdPerKas = isLiveRate ? (fxQuote ? Number(fxQuote.kas_usd_rate) : liveKasUsd) : null;
   // Payment URIs must carry a plain decimal amount: wallets and kasDecimalToSompi reject thousands separators.
-  const kasAmountForUri = useMemo(() => formatKasAmountForUri(selectedItem.usd, usdPerKas), [selectedItem.usd, usdPerKas]);
+  const kasAmountForUri = selectedAmounts.kasUri;
   const sampleAddress = IS_TESTNET ? SAMPLE_TESTNET_ADDRESS : SAMPLE_MAINNET_ADDRESS;
 
   // Exact preview sompi derived from the ungrouped URI amount (never the grouped display amount).
@@ -205,11 +235,18 @@ export function CheckoutPreviewTrigger({
     }
   }, [sampleAddress]);
 
-  const usdTotal = `$${selectedItem.usd.toFixed(2)} USD`;
+  const previewFormatted = formatFiatAndKas({
+    fiatAmount: selectedAmounts.fiatAmount,
+    fiatCurrency: selectedAmounts.fiatCurrency,
+    sompi: previewSompi,
+  });
+  const kasAmount = previewSompi !== null && previewFormatted.kas ? previewFormatted.kas.slice(0, -4) : "";
+  const usdTotal = previewFormatted.fiat;
   const buyKasHref = buildBuyKasWithCardHref(selectedItem.usd.toFixed(2));
-  const lockedRateText = isLiveRate
-    ? `$${formatKasUsdRate(usdPerKas)} per KAS (live rate)`
-    : `$${PREVIEW_USD_PER_KAS.toFixed(2)} per KAS (illustrative preview rate)`;
+  const lockedRateText = usdPerKas !== null
+    ? "$" + formatKasUsdRate(usdPerKas) + " per KAS (live rate)" +
+      (fxQuote ? ", 1 " + fxQuote.fiat_currency + " = " + fxQuote.usd_fiat_rate + " USD" : "")
+    : "Live rate unavailable";
   const settlementRailText = isKusdt
     ? "kUSDT on Kaspa (Testnet 10)"
     : isStablePayout
@@ -223,7 +260,9 @@ export function CheckoutPreviewTrigger({
     ? `~$${selectedItem.usd.toFixed(2)} ${activeRailOption.payoutAsset} on ${activeRailOption.payoutNetwork}`
     : isKusdt
       ? `${selectedItem.usd.toFixed(2)} kUSDT on Kaspa`
-      : `${kasAmount} KAS on Kaspa`;
+      : isLiveRate
+        ? `${kasAmount} KAS on Kaspa`
+        : "Amount unavailable until a live rate loads";
 
   const flowSteps: readonly string[] = isStablePayout
     ? [
@@ -247,7 +286,7 @@ export function CheckoutPreviewTrigger({
     <>
       <button
         type="button"
-        onClick={() => setOpen(true)}
+        onClick={() => { setLiveKasUsd(null); setFxState(null); setOpen(true); }}
         className={className}
         data-checkout-preview-trigger=""
       >
@@ -321,9 +360,11 @@ export function CheckoutPreviewTrigger({
               <p className="mt-1 text-4xl font-bold tracking-tight text-zinc-50 sm:text-5xl" data-preview-fiat-total="">
                 {usdTotal}
               </p>
+              {(isKusdt || isLiveRate) ? (
               <p className="mt-2 font-mono text-base font-medium text-zinc-300" data-preview-kas-secondary="">
                 {isKusdt ? `${selectedItem.usd.toFixed(2)} kUSDT` : `${kasAmount} KAS`}
               </p>
+              ) : null}
               <p className="mt-1 text-xs text-zinc-400" data-preview-hero-item="">
                 {selectedItem.label}
               </p>
@@ -332,6 +373,27 @@ export function CheckoutPreviewTrigger({
             <div className="mt-5 grid min-w-0 gap-5 md:grid-cols-2">
               <div className="min-w-0 space-y-4">
                 <div>
+                  <div className="mb-3">
+                    <label htmlFor="previewCurrencySelect" className="text-xs font-medium uppercase tracking-wider text-zinc-400">
+                      Display currency
+                    </label>
+                    <select
+                      id="previewCurrencySelect"
+                      className="input mt-1.5 w-full text-xs"
+                      value={currency}
+                      onChange={(e) => setCurrency(e.target.value as FiatCurrency)}
+                      data-previewCurrencySelect=""
+                    >
+                      {FIAT_CURRENCY_OPTIONS.map((c) => (
+                        <option key={c.code} value={c.code}>
+                          {c.code} ({c.name})
+                        </option>
+                      ))}
+                    </select>
+                    {isStablePayout && currency !== "USD" ? (
+                      <p className="mt-1 text-[11px] text-zinc-400">{STABLECOIN_USD_PEG_NOTE}</p>
+                    ) : null}
+                  </div>
                   <p className="text-xs font-medium uppercase tracking-wider text-zinc-400">1. Sample item</p>
                   <div className="mt-2 flex flex-col gap-2" role="group" aria-label="Select sample item">
                     {PREVIEW_ITEMS.map((item) => {
@@ -354,7 +416,11 @@ export function CheckoutPreviewTrigger({
                           <span className="shrink-0 font-mono text-[11px] text-kas-300">
                             {isKusdt
                               ? `${item.usd.toFixed(2)} kUSDT`
-                              : `${kasFor(item.usd)} KAS`}
+                              : (() => {
+                                  const amount = amountsFor(item.usd);
+                                  const formatted = formatFiatAndKas({ fiatAmount: amount.fiatAmount, fiatCurrency: amount.fiatCurrency, kasAmount: amount.kasUri || null });
+                                  return formatted.kas ?? formatted.fiat;
+                                })()}
                           </span>
                         </button>
                       );
@@ -422,13 +488,13 @@ export function CheckoutPreviewTrigger({
 
               <div className="flex min-w-0 flex-col gap-4" data-preview-sheet="">
                 <div className="min-w-0 rounded-xl border border-zinc-800 bg-zinc-900/60 p-4 text-center">
-                  <p className="text-[11px] text-zinc-500" data-preview-rate={isKusdt ? "kusdt" : isLiveRate ? "live" : "illustrative"}>
+                  <p className="text-[11px] text-zinc-500" data-preview-rate={isKusdt ? "kusdt" : isLiveRate ? "live" : "unavailable"}>
                     {isKusdt
                       ? "Testnet 10 stablecoin preview"
                       : "Buyer pays in KAS on Kaspa L1"}
                   </p>
                   <p className="sr-only" data-preview-amount="">
-                    {isKusdt ? `${selectedItem.usd.toFixed(2)} kUSDT` : `${kasAmount} KAS`}
+                    {isKusdt ? `${selectedItem.usd.toFixed(2)} kUSDT` : isLiveRate ? `${kasAmount} KAS` : usdTotal}
                   </p>
                   {!isKusdt ? (
                     <p className="mt-2 text-xs text-zinc-300" data-preview-merchant-payout={activeRail}>
@@ -457,6 +523,10 @@ export function CheckoutPreviewTrigger({
                     <p className="mt-2 text-center text-[11px] text-zinc-500" data-preview-qr-note="">
                       Preview only: this sample address cannot receive funds.
                     </p>
+                  </div>
+                ) : !isKusdt ? (
+                  <div className="min-w-0 rounded-xl border border-zinc-800 bg-zinc-950/70 p-4 text-center text-xs text-zinc-400" data-preview-qr-card="unavailable">
+                    Preview only: a live rate is needed to show a KAS payment amount.
                   </div>
                 ) : (
                   <div
@@ -639,7 +709,7 @@ export function CheckoutPreviewTrigger({
                         </ol>
                         <div className="flex flex-wrap gap-2">
                           <CopyButton value={plainPreviewAddress} label="Copy payment address" className="text-xs" />
-                          <CopyButton value={kasAmountForUri} label="Copy exact KAS amount" className="text-xs" />
+                          {kasAmountForUri ? <CopyButton value={kasAmountForUri} label="Copy exact KAS amount" className="text-xs" /> : null}
                         </div>
                         {buyKasEnabled ? (
                           <a

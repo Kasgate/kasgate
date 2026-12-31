@@ -744,6 +744,7 @@ test("dashboard refund CSV orders completed refunds after their own orders with 
     ...PAY_ORDER_EXPORT_COLUMNS,
     "row_type", "refund_id", "refund_txid", "refund_kas", "refund_date_utc", "refund_asset", "refund_asset_amount",
     "refund_kas_usd_rate", "refund_usd_value",
+    "filing_currency", "kas_filing_rate_at_sale", "kas_filing_rate_at_refund",
   ]);
   const records = body.map((cells) => Object.fromEntries(headers.map((h, i) => [h, cells[i]])));
   assert.deepEqual(
@@ -838,26 +839,29 @@ test("Orders, Bookkeeping and Period & tax CSVs append stored refund day rates",
   assert.match(tax, /fetch\("\/api\/pay\/export\?"/);
   assert.match(tax, /columns=\{PAY_ORDER_REFUND_EXPORT_COLUMNS\}/);
 
-  assert.deepEqual(orders[0], gatewayColumns);
-  assert.deepEqual(bookkeeping[0], gatewayColumns);
+  const filingTail = ["filing_currency", "kas_filing_rate_at_sale", "kas_filing_rate_at_refund"];
+  const expectedGatewayCols = [...gatewayColumns, ...filingTail];
+  assert.deepEqual(orders[0], expectedGatewayCols);
+  assert.deepEqual(bookkeeping[0], expectedGatewayCols);
   assert.deepEqual(period[0], [
     ...PAY_ORDER_EXPORT_COLUMNS,
     "row_type", "refund_id", "refund_txid", "refund_kas", "refund_date_utc", "refund_asset", "refund_asset_amount",
     "refund_kas_usd_rate", "refund_usd_value",
+    ...filingTail,
   ]);
   for (const csv of [orders, bookkeeping, period]) {
-    assert.deepEqual(csv[1].slice(-2), ["", ""], "sale");
-    assert.deepEqual(csv[2].slice(-2), [exactRate, exactValue], "refund with stored rate");
+    assert.deepEqual(csv[1].slice(-5, -3), ["", ""], "sale");
+    assert.deepEqual(csv[2].slice(-5, -3), [exactRate, exactValue], "refund with stored rate");
   }
   for (const csv of [orders, bookkeeping]) {
-    assert.deepEqual(csv[3].slice(-2), ["", ""], "older refund");
-    assert.deepEqual(csv[4].slice(-2), ["'=1+1", "'@cmd"]);
-    gatewayRows.forEach((row, i) => assert.deepEqual(csv[i + 1].slice(0, -2), row));
+    assert.deepEqual(csv[3].slice(-5, -3), ["", ""], "older refund");
+    assert.deepEqual(csv[4].slice(-5, -3), ["'=1+1", "'@cmd"]);
+    gatewayRows.forEach((row, i) => assert.deepEqual(csv[i + 1].slice(0, -5), row));
   }
-  assert.deepEqual(period[3].slice(-2), ["0.125", "0"]);
-  assert.deepEqual(period[4].slice(-2), ["", ""], "older refund");
-  assert.deepEqual(period[5].slice(-2), ["", ""], "refund with null rate");
-  assert.deepEqual(period[6].slice(-2), ["'=1+1", "'@cmd"]);
+  assert.deepEqual(period[3].slice(-5, -3), ["0.125", "0"]);
+  assert.deepEqual(period[4].slice(-5, -3), ["", ""], "older refund");
+  assert.deepEqual(period[5].slice(-5, -3), ["", ""], "refund with null rate");
+  assert.deepEqual(period[6].slice(-5, -3), ["'=1+1", "'@cmd"]);
   assert.equal(period[1][period[0].indexOf("kas_usd_rate")], "0.10000000");
 
   const legacy = encode(
@@ -865,8 +869,8 @@ test("Orders, Bookkeeping and Period & tax CSVs append stored refund day rates",
     gatewayRows.map((row) => row.map(exportCsvField)),
   );
   assert.deepEqual(await proxy(legacy, "legacy.csv"), [
-    gatewayColumns,
-    ...gatewayRows.map((row) => [...row, "", ""]),
+    expectedGatewayCols,
+    ...gatewayRows.map((row) => [...row, "", "", "", "", ""]),
   ]);
 
   const { parseGatewayJson } = await import("./safe-json.ts");
@@ -942,13 +946,14 @@ test("dashboard refund CSV appends exact asset amounts for KAS, USDC and USDT", 
     toCsv(PAY_ORDER_REFUND_EXPORT_COLUMNS, payOrderExportRowsWithRefunds([order])),
   );
   assert.deepEqual(headers.slice(0, PAY_ORDER_EXPORT_COLUMNS.length), [...PAY_ORDER_EXPORT_COLUMNS]);
-  assert.deepEqual(headers.slice(-9), [
+  assert.deepEqual(headers.slice(-12), [
     "row_type", "refund_id", "refund_txid", "refund_kas", "refund_date_utc", "refund_asset", "refund_asset_amount",
     "refund_kas_usd_rate", "refund_usd_value",
+    "filing_currency", "kas_filing_rate_at_sale", "kas_filing_rate_at_refund",
   ]);
-  assert.deepEqual(orderRow.slice(-9), ["order", "", "", "", "", "", "", "", ""]);
+  assert.deepEqual(orderRow.slice(-12), ["order", "", "", "", "", "", "", "", "", "", "", ""]);
   assert.deepEqual(
-    refundRows.map((r) => r.slice(-4, -2)),
+    refundRows.map((r) => r.slice(-7, -5)),
     cases.map(([asset, , , expected]) => [asset, expected]),
   );
   for (const r of refundRows) assert.equal(r[headers.indexOf("order_id")], "'=1+1");

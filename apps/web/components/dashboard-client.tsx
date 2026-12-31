@@ -50,6 +50,7 @@ import { PaymentLinksPanel } from "./payment-links-panel";
 import { PosPinsPanel } from "./pos-pins-panel";
 import { PrepaidPanel } from "./prepaid-panel";
 import { RefundsPanel } from "./refunds-panel";
+import { CurrencySettings } from "./currency-settings";
 import { RefundBasisSettings } from "./refund-basis-settings";
 import { SettlementsPanel } from "./settlements-panel";
 import { StablecoinSettlementPanel } from "./stablecoin-settlement-panel";
@@ -495,6 +496,7 @@ export function DashboardClient({ sellKasEnabled = false }: { sellKasEnabled?: b
                     />
                     <StablecoinSettlementPanel onUnauthorized={toLogin} />
                     <OfframpHooksPanel reloadKey={reloadKey} onUnauthorized={toLogin} sellKasEnabled={sellKasEnabled} />
+                    <CurrencySettings merchant={merchant} onSaved={setMerchant} onUnauthorized={toLogin} />
                     <RefundBasisSettings merchant={merchant} onSaved={setMerchant} onUnauthorized={toLogin} />
                   </div>
 

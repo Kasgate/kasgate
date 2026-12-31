@@ -92,10 +92,42 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10", opt
   // kUSDT on Kaspa L1 (direct KCC-20): enabled and experimental on Kaspa testnet-10 only; disabled and "Coming soon
   // on Mainnet" on kaspa:mainnet, where an embed naming it is refused, never swapped.
   var KUSDT_ENABLED = !IS_MAINNET && NETWORK === "kaspa:testnet-10";
-  var KUSDT_STATUS = KUSDT_ENABLED ? "Testnet 10 experimental" : "Coming soon on Mainnet";
-  var KUSDT_SUB = KUSDT_ENABLED
-    ? "Direct Kaspa L1 settlement in kUSDT through a KCC-20 covenant, with 6 decimals and no cross chain swap. Experimental on Testnet 10."
-    : "Direct kUSDT settlement on Kaspa L1 is experimental on Testnet 10. Mainnet stays gated until an independent audit and liquidity.";
+  var KUSDT_STATUS = "Testnet 10 experimental";
+  var KUSDT_SUB = "Direct Kaspa L1 settlement in kUSDT through a KCC-20 covenant, with 6 decimals and no cross chain swap. Experimental on Testnet 10.";
+  var SUPPORTED_CURRENCIES = ["USD", "EUR", "GBP", "CAD", "AUD", "JPY", "CHF", "NZD", "SGD", "HKD", "SEK", "NOK", "DKK"];
+  function normCurrency(v) {
+    if (typeof v !== "string") return "USD";
+    var c = v.trim().toUpperCase();
+    return SUPPORTED_CURRENCIES.indexOf(c) >= 0 ? c : "USD";
+  }
+  function formatFiat(amount, currency) {
+    var c = normCurrency(currency);
+    var n = typeof amount === "number" ? amount : Number(String(amount || "").trim());
+    if (!isFinite(n)) return String(amount || "") + " " + c;
+    var dec = c === "JPY" ? 0 : 2;
+    var str = n.toFixed(dec);
+    if (c === "USD") return "$" + str + " USD";
+    if (c === "EUR") return "€" + str + " EUR";
+    if (c === "GBP") return "£" + str + " GBP";
+    if (c === "JPY") return "¥" + str + " JPY";
+    return str + " " + c;
+  }
+  function parseFiatPrice(raw, currency) {
+    var c = normCurrency(currency);
+    if (c === "USD") return parsePrice(raw);
+    var text = typeof raw === "number" ? (isFinite(raw) ? String(raw) : "") : typeof raw === "string" ? raw.trim() : "";
+    if (!text) return null;
+    text = text.replace(/,/g, "");
+    if (c === "JPY") {
+      if (!/^[1-9][0-9]{0,8}$/.test(text)) return null;
+      return { cents: Number(text) * 100, amount: text };
+    }
+    var m = /^(?:0|[1-9][0-9]{0,6})(?:.([0-9]{1,2}))?$/.exec(text);
+    if (!m) return null;
+    var num = Number(text);
+    if (!isFinite(num) || num <= 0 || num > 1000000) return null;
+    return { cents: Math.round(num * 100), amount: num.toFixed(2) };
+  }
   var KUSDT_COVENANT_ID = "a1d9fd1347128011ad0036b077949d63274d5d3b8ac8351776c30c945ef2c2fb";
   var KUSDT_IDS = ["kusdt:kaspa", "kaspa:kusdt", "kusdt"];
   function isKusdtSettlement(id) { return typeof id === "string" && KUSDT_IDS.indexOf(railNorm(id)) >= 0; }
@@ -474,9 +506,8 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10", opt
     var s = sompi;
     while (s.length < 9) s = "0" + s;
     var whole = s.slice(0, s.length - 8).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
-    var frac = s.slice(s.length - 8).replace(/0+$/, "");
-    if (frac.length > 4) frac = frac.slice(0, 4);
-    return whole + (frac ? "." + frac : "") + " KAS";
+    var frac = s.slice(s.length - 8);
+    return whole + "." + frac + " KAS";
   }
 
   function canonical(value) {
@@ -728,6 +759,7 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10", opt
   var config = {
     legalBase: resolveLegalBase(),
     merchant: clip(attr("data-merchant") || (document.title || "Merchant"), 80) || "Merchant",
+    currency: normCurrency(attr("data-currency")),
     settlement: isOfferedRail(railNorm(attr("data-settlement"))) ? railNorm(attr("data-settlement")) : isKusdtSettlement(attr("data-settlement")) ? "kusdt:kaspa" : "usdc:base",
     settlementComingSoon: isComingSoonSettlement(attr("data-settlement")) || (!KUSDT_ENABLED && isKusdtSettlement(attr("data-settlement"))),
     address: (attr("data-address") || "").trim(),
@@ -1028,9 +1060,16 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10", opt
     // Echoed order references must match what this page sent (fail closed).
     if (expected.orderId && s.order_id !== undefined && s.order_id !== null && s.order_id !== expected.orderId) return false;
     if (expected.invoiceId && s.invoice_id !== undefined && s.invoice_id !== null && s.invoice_id !== expected.invoiceId) return false;
-    var got = parsePrice(typeof s.amount_usd === "number" ? String(s.amount_usd) : s.amount_usd);
-    var want = parsePrice(expected.amount);
-    if (!got || !want || Math.abs(got.cents - want.cents) > 0.5) return false;
+    var expCcy = normCurrency(expected.currency);
+    if (expCcy !== "USD" && typeof s.fiat_currency === "string" && s.fiat_currency.trim().toUpperCase() === expCcy && s.fiat_amount !== undefined && s.fiat_amount !== null) {
+      var gotFiat = parseFiatPrice(s.fiat_amount, expCcy);
+      var wantFiat = parseFiatPrice(expected.amount, expCcy);
+      if (!gotFiat || !wantFiat || Math.abs(gotFiat.cents - wantFiat.cents) > 0.5) return false;
+    } else if (expCcy === "USD") {
+      var got = parsePrice(typeof s.amount_usd === "number" ? String(s.amount_usd) : s.amount_usd);
+      var want = parsePrice(expected.amount);
+      if (!got || !want || Math.abs(got.cents - want.cents) > 0.5) return false;
+    }
     if (expected.settlement === "kusdt:kaspa" && KUSDT_ENABLED) {
       if (s.settlement_asset !== undefined || s.settlement_chain !== undefined) {
         var kusdtPair = String(s.settlement_asset).trim().toLowerCase() + ":" + String(s.settlement_chain).trim().toLowerCase();
@@ -1311,8 +1350,10 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10", opt
 
   function openCheckout(opts) {
     opts = opts || {};
-    var price = parsePrice(opts.amount !== undefined ? opts.amount : opts.price);
-    if (!price) throw new Error("KasGate Pay: invalid USD amount");
+    var currency = normCurrency(opts.currency !== undefined ? opts.currency : config.currency);
+    var price = parseFiatPrice(opts.amount !== undefined ? opts.amount : opts.price, currency);
+    if (!price) throw new Error("KasGate Pay: invalid " + currency + " amount");
+    var fiatDisplay = formatFiat(price.amount, currency);
     var requestedRail = railNorm(opts.settlement);
     var railId = isOfferedRail(requestedRail) ? requestedRail : isKusdtSettlement(requestedRail) ? "kusdt:kaspa" : config.settlement;
     var railComingSoon = isComingSoonSettlement(railId) || (railId === "kusdt:kaspa" && !KUSDT_ENABLED);
@@ -1445,7 +1486,7 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10", opt
     function kasText(sompi) { return sompiToKas(sompi) + " KAS"; }
     function setNetworkFee(fp) { fp.set("network_fee", "\u2248 " + kasText(BigInt(L1_FEE_ESTIMATE_SOMPI)), "Estimated. Paid at cost to Kaspa miners by your wallet; KasGate keeps none of it."); }
     var directFees = feePreview("direct");
-    directFees.set("order", "$" + price.amount, "Fetching the KAS amount\u2026");
+    directFees.set("order", fiatDisplay, "Fetching the KAS amount\u2026");
     directFees.set("kasgate_fee", PAY_FEE_RULE, "Included in the price and paid from the merchant's amount.");
     setNetworkFee(directFees);
     directFees.set("swap_spread", null);
@@ -1454,7 +1495,7 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10", opt
       if (gross === null) return;
       var fee = kasToSompi(typeof s.platform_fee_kas === "string" ? s.platform_fee_kas : "");
       if (fee === null) fee = platformFee(gross);
-      directFees.set("order", "$" + price.amount, "\u2248 " + kasText(gross) + " at the locked rate");
+      directFees.set("order", fiatDisplay, kasText(gross) + " at the locked rate");
       directFees.set("kasgate_fee", fee === BigInt(0) ? "0 KAS" : kasText(fee),
         (fee === BigInt(0) ? (gross >= BigInt(2667000000) ? "0% (testnet-10 launch tier)" : "0% under 26.67 KAS") : "0.75% from 26.67 KAS") + ". Included in the price; the merchant pays it, you pay nothing extra.");
       setNetworkFee(directFees);
@@ -1718,18 +1759,18 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10", opt
         railGroup.appendChild(b);
       })(COMING_SOON_RAILS[ci]);
     }
-    (function () {
-      var kAttrs = KUSDT_ENABLED
-        ? { type: "button", role: "radio", "aria-checked": "false", "data-kasgate-rail": "kusdt:kaspa", "data-kasgate-rail-status": "experimental", title: "kUSDT on Kaspa L1 \u00b7 " + KUSDT_STATUS + ". " + KUSDT_SUB, onclick: function () { selectKusdt(); } }
-        : { type: "button", role: "radio", "aria-checked": "false", "aria-disabled": "true", disabled: "disabled", "data-kasgate-rail": "kusdt:kaspa", "data-kasgate-rail-status": "coming_soon", title: "kUSDT on Kaspa L1 \u00b7 " + KUSDT_STATUS + ". " + KUSDT_SUB };
-      var k = h("button", kAttrs, [
-        h("span", { className: "segt", text: "kUSDT on Kaspa L1 \u00b7 " + KUSDT_STATUS }),
-        h("span", { className: "segs", text: KUSDT_SUB })
-      ]);
-      k.style.gridColumn = "1 / -1";
-      railBtns["kusdt:kaspa"] = k;
-      railGroup.appendChild(k);
-    })();
+    if (KUSDT_ENABLED) {
+      (function () {
+        var kAttrs = { type: "button", role: "radio", "aria-checked": "false", "data-kasgate-rail": "kusdt:kaspa", "data-kasgate-rail-status": "experimental", title: "kUSDT on Kaspa L1 \u00b7 " + KUSDT_STATUS + ". " + KUSDT_SUB, onclick: function () { selectKusdt(); } };
+        var k = h("button", kAttrs, [
+          h("span", { className: "segt", text: "kUSDT on Kaspa L1 \u00b7 " + KUSDT_STATUS }),
+          h("span", { className: "segs", text: KUSDT_SUB })
+        ]);
+        k.style.gridColumn = "1 / -1";
+        railBtns["kusdt:kaspa"] = k;
+        railGroup.appendChild(k);
+      })();
+    }
     var railNote = h("div", { className: "msg note", role: "status", "data-kasgate-rail-note": "" });
     var railCard = h("div", { className: "card", "data-kasgate-rail-card": "" }, [
       h("div", { className: "k", style: "font-size:13px;margin-bottom:8px", text: "Pay with" }),
@@ -1989,7 +2030,7 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10", opt
           heroCountdownEl
         ]),
         h("div", { text: item, style: "font-weight:600;font-size:15px;margin-top:4px;overflow-wrap:anywhere" }),
-        h("div", { className: "hero-total", "data-kasgate-usd-total": "", text: "$" + price.amount + " USD" }),
+        h("div", { className: "hero-total", "data-kasgate-usd-total": "", "data-kasgate-fiat-total": "", text: fiatDisplay }),
         kasEl,
         orderLine
       ]),
@@ -2040,7 +2081,8 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10", opt
       detailsSompiEl.textContent = gross !== null ? groupInt(gross) + " sompi" : String(s.quoted_sompi) + " sompi";
       rateEl.textContent = "1 KAS = $" + String(s.kas_usd_rate).replace(/(\.\d*?[1-9])0+$|\.0+$/, "$1") + (s.kas_usd_rate_source === "fallback" ? " (fallback rate)" : "");
       depositEl.textContent = s.deposit_address;
-      lockedEl.textContent = "$" + price.amount + " USD" + (rail.direct ? " = " + formatKas(String(s.quoted_sompi)) : " \u2192 " + price.amount + " " + asset + " (1:1)");
+      var shownFiat = s.fiat_currency && s.fiat_amount ? formatFiat(s.fiat_amount, s.fiat_currency) : fiatDisplay;
+      lockedEl.textContent = shownFiat + (rail.direct ? " = " + formatKas(String(s.quoted_sompi)) : currency === "USD" ? " \u2192 " + price.amount + " " + asset + " (1:1)" : " (" + formatKas(String(s.quoted_sompi)) + ")");
       renderDirectFees(s);
       renderWallet(s);
     }
@@ -2207,7 +2249,7 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10", opt
       return false;
     }
     function applySession(s) {
-      if (!alive() || !checkSession(s, { amount: price.amount, settlement: railId, address: address, orderId: orderId, invoiceId: invoiceId, sessionId: st.session ? st.session.session_id : "" })) return;
+      if (!alive() || !checkSession(s, { amount: price.amount, currency: currency, settlement: railId, address: address, orderId: orderId, invoiceId: invoiceId, sessionId: st.session ? st.session.session_id : "" })) return;
       st.session = s;
       showQuote(s, st.mode === "demo" ? "demo quote" : "live quote");
       if (kusdtCheckout) { renderKusdt(s); if (kusdtView !== "other") setKusdtView("kusdt"); }
@@ -2979,7 +3021,7 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10", opt
     renderFeeTitle();
     if (railComingSoon) {
       kasEl.textContent = "Checkout unavailable";
-      setStatus((railId === "kusdt:kaspa" ? "kUSDT on Kaspa L1" : rail.label) + " is coming soon. This merchant must use Direct KAS, USDC on Base, USDT on Base, USDT on BNB, or USDT on Solana.", "err");
+      setStatus((railId === "kusdt:kaspa" ? "kUSDT on Kaspa L1 is available on Testnet 10 only." : rail.label + " is unavailable.") + " Use Direct KAS, USDC on Base, USDT on Base, USDT on BNB, or USDT on Solana.", "err");
       depositEl.textContent = "\u2014";
       railCard.setAttribute("hidden", "hidden");
       return { close: closeCheckout };
@@ -2999,9 +3041,15 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10", opt
       // kUSDT settles with real Testnet 10 L1 transactions only, so a kUSDT checkout never asks for a demo session.
       var demo = !kusdtCheckout && wantDemo && cfg.data.sandbox_enabled === true && price.cents >= 50 && price.cents <= 25000;
       var body = {
-        merchant_id: merchantId, item_name: item, amount_usd: price.amount, settlement_asset: asset, settlement_chain: chain,
+        merchant_id: merchantId, item_name: item, settlement_asset: asset, settlement_chain: chain,
         settlement_address: address, demo: demo
       };
+      if (currency === "USD") {
+        body.amount_usd = price.amount;
+      } else {
+        body.fiat_amount = price.amount;
+        body.fiat_currency = currency;
+      }
       var origin = originUrl();
       if (origin) body.origin_url = origin;
       if (orderId) body.order_id = orderId;
@@ -3017,7 +3065,7 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10", opt
         throw { user: true, message: errorText(res, "This checkout could not be created.") };
       }
       if (!isSession(res.data)) throw unavailable;
-      if (!checkSession(res.data, { amount: price.amount, settlement: railId, address: address, orderId: orderId, invoiceId: invoiceId })) throw { user: true, message: "The checkout session returned by KasGate Pay did not match this order, so it was not opened." };
+      if (!checkSession(res.data, { amount: price.amount, currency: currency, settlement: railId, address: address, orderId: orderId, invoiceId: invoiceId })) throw { user: true, message: "The checkout session returned by KasGate Pay did not match this order, so it was not opened." };
       st.mode = "live";
       modeBadge.textContent = res.data.demo ? "Testnet-10 sandbox" : IS_MAINNET ? "Mainnet live" : "Testnet-10 live";
       applySession(res.data);

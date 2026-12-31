@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import vm from "node:vm";
+import { getDocMarkdownForSlug } from "./docs-markdown.ts";
 import { readFileSync } from "node:fs";
 import {
   KUSDT_TN10_COVENANT_ID,
@@ -165,7 +166,8 @@ test("no kaspa: QR for kUSDT: panel and auto.js kUSDT card never render a QR, ho
 
 test("auto.js: Mainnet kUSDT tile stays disabled and coming soon on Mainnet; Testnet 10 tile is enabled", () => {
   const mn = kasgatePayAutoJs("kaspa:mainnet");
-  assert.ok(mn.includes('disabled: "disabled", "data-kasgate-rail": "kusdt:kaspa", "data-kasgate-rail-status": "coming_soon"'));
+  assert.ok(!mn.includes('"data-kasgate-rail": "kusdt:kaspa", "data-kasgate-rail-status": "coming_soon"'));
+  assert.ok(mn.includes("if (KUSDT_ENABLED)"));
   assert.ok(mn.includes("var KUSDT_ENABLED = !IS_MAINNET"));
   const tn = kasgatePayAutoJs("kaspa:testnet-10");
   assert.ok(tn.includes('"data-kasgate-rail-status": "experimental"'));
@@ -176,7 +178,11 @@ test("kUSDT docs disclose Testnet 10 experimental status and Mainnet gating", ()
   const docs = src("app/docs/pay/page.tsx");
   assert.match(docs, /id="kusdt-testnet"/);
   assert.match(docs, /Testnet 10 experimental/);
-  assert.match(docs, /Coming soon on Mainnet/);
+  assert.doesNotMatch(docs, /Coming soon on Mainnet/);
+  assert.match(docs, /stays gated until an independent audit and liquidity/);
+  for (const testnet of [false, true]) {
+    assert.doesNotMatch(getDocMarkdownForSlug("pay", testnet) ?? "", /Coming soon on Mainnet/i);
+  }
   const seo = src("lib/seo.ts");
   assert.equal((seo.match(/kusdt:kaspa/g) || []).length >= 2, true);
 });
@@ -250,7 +256,7 @@ test("Round 2 MEDIUM-2: Testnet 10 accepts only the exact KUSDT on kaspa pair", 
       const r = checkCreateSessionRequest({ ...base, settlement_asset, settlement_chain });
       assert.equal(r.ok, false);
       assert.equal(r.code, "unsupported_rail");
-      assert.match(r.error, /coming soon on Mainnet/);
+      assert.match(r.error, /only available on Testnet 10/);
     }
   } finally {
     if (saved === undefined) delete process.env.NEXT_PUBLIC_KASPA_NETWORK; else process.env.NEXT_PUBLIC_KASPA_NETWORK = saved;

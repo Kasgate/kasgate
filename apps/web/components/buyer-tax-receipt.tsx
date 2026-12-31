@@ -3,6 +3,7 @@
 import { CheckCircle2, Download, ExternalLink, FileCheck2, KeyRound, Printer, ShieldCheck } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
+import { formatFiatDisplay } from "@/lib/fiat-currency";
 import {
   BUYER_RECEIPT_COPY,
   downloadBuyerTaxReceiptCsv,
@@ -224,11 +225,20 @@ export function BuyerTaxReceipt({
       >
         <div className="min-w-0">
           <p className="text-[11px] font-medium uppercase tracking-wider text-zinc-400">
-            {BUYER_RECEIPT_COPY.totalPaidUsdLabel}
+            {receipt.fiat_currency && receipt.fiat_currency.toUpperCase() !== "USD" && receipt.fiat_amount
+              ? "Total paid (" + receipt.fiat_currency.toUpperCase() + ")"
+              : BUYER_RECEIPT_COPY.totalPaidUsdLabel}
           </p>
           <p className="mt-1 font-mono text-lg font-semibold text-zinc-100" data-testid="receipt-amount-usd">
-            {formatUsdAmount(receipt.amount_usd)}
+            {receipt.fiat_currency && receipt.fiat_currency.toUpperCase() !== "USD" && receipt.fiat_amount
+              ? formatFiatDisplay(receipt.fiat_amount, receipt.fiat_currency)
+              : formatUsdAmount(receipt.amount_usd)}
           </p>
+          {receipt.fiat_currency && receipt.fiat_currency.toUpperCase() !== "USD" && receipt.fiat_amount && receipt.amount_usd ? (
+            <p className="mt-0.5 font-mono text-xs text-zinc-400" data-testid="receipt-amount-usd-equiv">
+              {formatUsdAmount(receipt.amount_usd)} USD
+            </p>
+          ) : null}
         </div>
         <div className="min-w-0">
           <p className="text-[11px] font-medium uppercase tracking-wider text-zinc-400">
@@ -245,6 +255,11 @@ export function BuyerTaxReceipt({
           <p className="mt-1 font-mono text-sm font-medium text-zinc-200" data-testid="receipt-locked-rate">
             {formatLockedRate(receipt.kas_usd_rate)}
           </p>
+          {receipt.fiat_currency && receipt.fiat_currency.toUpperCase() !== "USD" && receipt.usd_fiat_rate && Number.isFinite(Number(receipt.usd_fiat_rate)) ? (
+            <p className="mt-0.5 font-mono text-xs text-zinc-400" data-testid="receipt-usd-fiat-rate">
+              1 {receipt.fiat_currency.toUpperCase()} = {"$" + Number(receipt.usd_fiat_rate).toFixed(4)} USD
+            </p>
+          ) : null}
         </div>
         {hasFeeOrNet ? (
           <div className="grid grid-cols-1 gap-2 border-t border-emerald-500/15 pt-3 sm:col-span-3 sm:grid-cols-2">
@@ -456,7 +471,7 @@ export function BuyerTaxReceipt({
                           href={refund.explorer_url}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="block break-all font-mono text-xs text-teal-300 underline-offset-2 hover:underline"
+                          className="receipt-refund-link block break-all font-mono text-xs text-teal-300 underline-offset-2 hover:underline"
                           data-testid="receipt-refund-txid"
                         >
                           {refund.txid}

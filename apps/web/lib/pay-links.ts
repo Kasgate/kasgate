@@ -1,5 +1,8 @@
 import { siteUrl } from "./seo";
 import { isKaspaPayAddress, type Check } from "./kasgate-pay";
+import { formatFiatDisplay, isSupportedFiatCurrency, normalizeFiatCurrency, SUPPORTED_FIAT_CURRENCIES } from "./fiat-currency";
+
+export { formatFiatDisplay };
 
 /**
  * Shared types, strict validators, and plain-language checkout helpers for
@@ -61,6 +64,12 @@ export interface PaySessionV2 {
   rate_expires_at?: string | null;
   stablecoin_settlement?: StablecoinCheckoutBlock | null;
   fiat_currency?: string | null;
+  fiat_amount?: string | number | null;
+  usd_fiat_rate?: string | number | null;
+  filing_currency?: string | null;
+  kas_filing_rate_at_sale?: string | number | null;
+  settlement_currency?: string | null;
+  settlement_currency_note?: string | null;
   kas_usd_rate?: string | number | null;
   rate_usd_per_kas?: string | number | null;
   expires_at?: string | null;
@@ -135,7 +144,6 @@ export interface CreatePublicLinkSessionInput {
 const LINK_ID_RE = /^[A-Za-z0-9_-]{3,64}$/;
 const LINK_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
 const FIAT_DECIMAL_RE = /^(0|[1-9][0-9]{0,6})(?:\.[0-9]{1,2})?$/;
-const CURRENCY_RE = /^[A-Z]{3}$/;
 const CONTROL_RE = /[\u0000-\u001f\u007f]/;
 
 function ok<T>(value: T): Check<T> {
@@ -169,7 +177,12 @@ export function isPayDisplayState(value: unknown): value is PayDisplayState {
   return typeof value === "string" && (PAY_DISPLAY_STATES as readonly string[]).includes(value);
 }
 
-function parsePositiveFiat(raw: unknown): string | null {
+function parsePositiveFiat(raw: unknown, currency = "USD"): string | null {
+  const code = currency.trim().toUpperCase();
+  if (code === "JPY") {
+    const s = typeof raw === "number" ? (Number.isInteger(raw) && raw > 0 ? String(raw) : "") : typeof raw === "string" ? raw.trim() : "";
+    return /^[1-9][0-9]{0,8}$/.test(s) ? s : null;
+  }
   if (typeof raw === "number") {
     if (!Number.isFinite(raw) || raw <= 0) return null;
     const formatted = raw.toFixed(2);
@@ -243,10 +256,10 @@ export function checkCreatePaymentLinkBody(body: unknown): Check<CreatePaymentLi
   }
 
   const currencyRaw = b.fiat_currency === undefined || b.fiat_currency === "" ? "USD" : b.fiat_currency;
-  if (typeof currencyRaw !== "string" || !CURRENCY_RE.test(currencyRaw.trim().toUpperCase())) {
-    return fail("fiat_currency: 3-letter ISO currency code (e.g. USD).");
+  if (!isSupportedFiatCurrency(currencyRaw)) {
+    return fail("fiat_currency: must be one of " + SUPPORTED_FIAT_CURRENCIES.join(", ") + ".");
   }
-  const fiatCurrency = currencyRaw.trim().toUpperCase();
+  const fiatCurrency = normalizeFiatCurrency(currencyRaw);
 
   const reusable = b.reusable === undefined ? true : b.reusable;
   if (typeof reusable !== "boolean") {
@@ -263,18 +276,18 @@ export function checkCreatePaymentLinkBody(body: unknown): Check<CreatePaymentLi
   if (description) out.description = description;
 
   if (amountMode === "fixed") {
-    const amt = parsePositiveFiat(b.fiat_amount);
-    if (!amt) return fail("fiat_amount: required positive amount with up to 2 decimal places.");
+    const amt = parsePositiveFiat(b.fiat_amount, fiatCurrency);
+    if (!amt) return fail(fiatCurrency === "JPY" ? "fiat_amount: JPY amounts must be whole numbers." : "fiat_amount: required positive amount with up to 2 decimal places.");
     out.fiat_amount = amt;
   } else {
     if (b.min_fiat_amount !== undefined && b.min_fiat_amount !== null && b.min_fiat_amount !== "") {
-      const minAmt = parsePositiveFiat(b.min_fiat_amount);
-      if (!minAmt) return fail("min_fiat_amount: positive amount with up to 2 decimal places.");
+      const minAmt = parsePositiveFiat(b.min_fiat_amount, fiatCurrency);
+      if (!minAmt) return fail(fiatCurrency === "JPY" ? "min_fiat_amount: JPY amounts must be whole numbers." : "min_fiat_amount: positive amount with up to 2 decimal places.");
       out.min_fiat_amount = minAmt;
     }
     if (b.max_fiat_amount !== undefined && b.max_fiat_amount !== null && b.max_fiat_amount !== "") {
-      const maxAmt = parsePositiveFiat(b.max_fiat_amount);
-      if (!maxAmt) return fail("max_fiat_amount: positive amount with up to 2 decimal places.");
+      const maxAmt = parsePositiveFiat(b.max_fiat_amount, fiatCurrency);
+      if (!maxAmt) return fail(fiatCurrency === "JPY" ? "max_fiat_amount: JPY amounts must be whole numbers." : "max_fiat_amount: positive amount with up to 2 decimal places.");
       out.max_fiat_amount = maxAmt;
     }
     if (out.min_fiat_amount && out.max_fiat_amount && fiatToCents(out.min_fiat_amount) > fiatToCents(out.max_fiat_amount)) {
@@ -428,18 +441,7 @@ export function paymentLinkPublicUrl(slug: string, baseUrl: string = siteUrl()):
   return baseUrl.replace(/\/+$/, "") + "/pay/" + encodeURIComponent(slug);
 }
 
-/** Formats a fiat amount cleanly for buyer-facing display (e.g. "$12.50 USD"). */
-export function formatFiatDisplay(amount: string | number | null | undefined, currency = "USD"): string {
-  if (amount === null || amount === undefined || amount === "") return "—";
-  const num = typeof amount === "number" ? amount : Number(amount);
-  if (!Number.isFinite(num)) return "—";
-  const code = (currency || "USD").toUpperCase();
-  const formatted = num.toFixed(2);
-  if (code === "USD") return `$${formatted} USD`;
-  if (code === "EUR") return `€${formatted} EUR`;
-  if (code === "GBP") return `£${formatted} GBP`;
-  return `${formatted} ${code}`;
-}
+
 
 /** Formats countdown seconds as MM:SS, clamped at 00:00. */
 export function formatCountdown(seconds: number): string {

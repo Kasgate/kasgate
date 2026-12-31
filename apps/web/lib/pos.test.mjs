@@ -73,7 +73,8 @@ test("checkCreatePosChargeBody validates fiat_amount, optional fields, and requi
   assert.equal(checkCreatePosChargeBody({ fiat_amount: "0" }).ok, false);
   assert.equal(checkCreatePosChargeBody({ fiat_amount: "-5.00" }).ok, false);
   assert.equal(checkCreatePosChargeBody({ fiat_amount: "1000000.01" }).ok, false);
-  assert.equal(checkCreatePosChargeBody({ fiat_amount: "10.00", fiat_currency: "EUR" }).ok, false);
+  assert.equal(checkCreatePosChargeBody({ fiat_amount: "10.00", fiat_currency: "EUR" }).ok, true);
+  assert.equal(checkCreatePosChargeBody({ fiat_amount: "10.00", fiat_currency: "XXX" }).ok, false);
   assert.equal(checkCreatePosChargeBody({ fiat_amount: "10.00", settlement_asset: "BTC" }).ok, false);
   assert.equal(checkCreatePosChargeBody({ fiat_amount: "10.00", item_label: "a".repeat(121) }).ok, false);
   assert.equal(checkCreatePosChargeBody({ fiat_amount: "10.00", unknown: true }).ok, false);

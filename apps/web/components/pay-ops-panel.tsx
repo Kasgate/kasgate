@@ -688,7 +688,7 @@ export function PayOpsPanel({
       {loading && !data ? <Spinner label="Loading Pay orders…" /> : null}
 
       {data ? (
-        <div className="card min-w-0 overflow-x-auto">
+        <div className="card [container-type:inline-size] min-w-0 overflow-x-auto">
           <table className="w-full min-w-[760px] text-left text-sm" data-testid="pay-orders-table">
             <thead className="border-b border-zinc-800 text-xs uppercase tracking-wide text-zinc-500">
               <tr>
@@ -817,7 +817,9 @@ export function PayOpsPanel({
                   </tr>,
                   open ? (
                     <tr key={order.session_id + "-detail"} className="border-b border-zinc-900">
-                      <td colSpan={6} className="space-y-3 px-3 pb-4">
+                      <td colSpan={6} className="px-3 pb-4">
+                        {/* Pinned to the visible part of the horizontally scrolling table, so details fit a phone screen. */}
+                        <div className="sticky left-3 w-[calc(100cqw-1.5rem)] min-w-0 max-w-full space-y-3" data-testid="order-details">
                         {unifiedReceipt ? (
                           <BuyerTaxReceipt receipt={unifiedReceipt} compact testId="order-unified-audit" />
                         ) : null}
@@ -829,6 +831,7 @@ export function PayOpsPanel({
                           </p>
                         )}
                         <RefundList refunds={Array.isArray(detail.refunds) ? detail.refunds : []} />
+                        </div>
                       </td>
                     </tr>
                   ) : null,

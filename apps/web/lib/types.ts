@@ -1,3 +1,4 @@
+import { isSupportedFiatCurrency, normalizeFiatCurrency, type FiatCurrency } from "./fiat-currency";
 /**
  * TypeScript mirror of apps/gateway/app/schemas.py (source of truth: docs/CONTRACTS.md).
  *
@@ -541,6 +542,7 @@ export interface MerchantRead {
   prepaid_expiry_days: number | null;
   /** Default Pay refund basis. Absent until the gateway supports it. */
   refund_basis_default?: RefundBasisDefault | null;
+  filing_currency?: FiatCurrency | string | null;
   has_passkey?: boolean;
   payout_configured?: boolean;
   payout_profile?: PayoutProfileRead | null;
@@ -551,6 +553,7 @@ export interface MerchantUpdate {
   display_name?: string;
   prepaid_expiry_days?: number | null;
   refund_basis_default?: RefundBasisDefault;
+  filing_currency?: FiatCurrency;
 }
 
 /** Default basis for Pay refunds: refund the original USD value, or the original KAS amount. */
@@ -577,6 +580,17 @@ export function readRefundBasisDefault(merchant: { refund_basis_default?: unknow
 /** PATCH /api/merchant body that saves the default refund basis. */
 export function buildRefundBasisUpdate(value: RefundBasisDefault): { refund_basis_default: RefundBasisDefault } {
   return { refund_basis_default: value };
+}
+
+/** The merchant's saved filing currency, or null when the gateway does not return the field yet. */
+export function readFilingCurrency(merchant: { filing_currency?: unknown } | null | undefined): FiatCurrency | null {
+  if (!merchant || !("filing_currency" in merchant) || merchant.filing_currency === undefined) return null;
+  return isSupportedFiatCurrency(merchant.filing_currency) ? normalizeFiatCurrency(merchant.filing_currency) : "USD";
+}
+
+/** PATCH /api/merchant body that saves the tax filing currency. */
+export function buildFilingCurrencyUpdate(value: FiatCurrency): { filing_currency: FiatCurrency } {
+  return { filing_currency: value };
 }
 
 /**
