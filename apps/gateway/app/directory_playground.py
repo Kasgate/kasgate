@@ -133,6 +133,162 @@ def demo_query_for(slug: str, settings: Settings) -> dict[str, str]:
     return dict(defaults.get(slug, {}))
 
 
+# A public Testnet 10 wallet that repeatedly sends and receives kUSDT transfers. KCC-20 token outputs each have
+# their own P2SH address, so this wallet's recent indexer history is a simpler bounded source than node UTXOs.
+_TESTNET_KUSDT_WALLET: Final = "kaspatest:qrpqnjlvvrpj4d57fhtufl3du7ptg08aqqhqnr3qj5k3wuylyuar7gl52mvdm"
+_TESTNET_INDEXER: Final = "https://api-tn10.kaspa.org"
+_TN10_KUSDT_COVENANT: Final = "a1d9fd1347128011ad0036b077949d63274d5d3b8ac8351776c30c945ef2c2fb"
+_TX_DEMO_PARAMS: Final = {"kaspa-tx": "txid", "kaspa-tx-decode": "tx_id", "kcc20-decode": "tx_id"}
+_DEMO_TX_RE: Final = re.compile(r"^[0-9a-f]{64}$")
+DEMO_TX_CACHE_TTL_SECONDS: Final = 600.0
+DEMO_TX_FAILURE_TTL_SECONDS: Final = 30.0
+_DEMO_LOOKUP_TIMEOUT_SECONDS: Final = 5.0
+_DEMO_REQUEST_TIMEOUT_SECONDS: Final = 2.0
+_DEMO_HISTORY_LIMIT: Final = 500
+_DEMO_MAX_CANDIDATES: Final = 3
+_DEMO_MAX_RESPONSE_BYTES: Final = 4 * 1024 * 1024
+
+
+@dataclass
+class _DemoTxCache:
+    tx_id: str | None = None
+    expires_at: float = 0.0
+    lock: asyncio.Lock | None = None
+    loop: asyncio.AbstractEventLoop | None = None
+
+
+_demo_tx_cache = _DemoTxCache()
+
+
+def _demo_clock() -> float:
+    return time.monotonic()
+
+
+def _has_tn10_kusdt(items: object) -> bool:
+    return isinstance(items, list) and any(
+        isinstance(item, dict)
+        and isinstance(item.get("covenant_id"), str)
+        and item["covenant_id"].lower() == _TN10_KUSDT_COVENANT
+        for item in items
+    )
+
+
+async def _demo_indexer_json(client: httpx.AsyncClient, url: str) -> Any:
+    async with client.stream(
+        "GET",
+        url,
+        timeout=_DEMO_REQUEST_TIMEOUT_SECONDS,
+        headers={"accept": "application/json"},
+        follow_redirects=False,
+    ) as response:
+        if response.status_code == 404:
+            return None
+        response.raise_for_status()
+        if response.status_code != 200:
+            raise ValueError("unexpected indexer status")
+        body = bytearray()
+        async for chunk in response.aiter_bytes():
+            body.extend(chunk)
+            if len(body) > _DEMO_MAX_RESPONSE_BYTES:
+                raise ValueError("indexer response too large")
+    return json.loads(body)
+
+
+def _verified_kusdt_transfer(body: object, tx_id: str) -> bool:
+    if not isinstance(body, dict):
+        return False
+    if body.get("transaction_id") != tx_id or body.get("is_accepted") is not True:
+        return False
+    inputs = body.get("inputs")
+    if not isinstance(inputs, list) or not _has_tn10_kusdt(body.get("outputs")):
+        return False
+    from app.settlement_verifier.kcc20 import Kcc20ParseError, parse_kcc20_signature_script
+
+    for item in inputs:
+        if not isinstance(item, dict) or not _has_tn10_kusdt([item]):
+            continue
+        script = item.get("signature_script")
+        if not isinstance(script, str):
+            continue
+        try:
+            parsed = parse_kcc20_signature_script(script)
+        except (Kcc20ParseError, ValueError):
+            continue
+        if parsed is not None and parsed.role == "leader":
+            return True
+    return False
+
+
+async def _lookup_testnet_demo_tx(client: httpx.AsyncClient) -> str | None:
+    query = urlencode(
+        {
+            "limit": str(_DEMO_HISTORY_LIMIT),
+            "fields": "transaction_id,block_time,is_accepted,outputs",
+        }
+    )
+    history = await _demo_indexer_json(
+        client, f"{_TESTNET_INDEXER}/addresses/{_TESTNET_KUSDT_WALLET}/full-transactions?{query}"
+    )
+    if not isinstance(history, list):
+        return None
+    candidates: dict[str, int] = {}
+    for item in history[:_DEMO_HISTORY_LIMIT]:
+        if not isinstance(item, dict) or item.get("is_accepted") is not True:
+            continue
+        tx_id = item.get("transaction_id")
+        block_time = item.get("block_time")
+        if (
+            isinstance(tx_id, str)
+            and _DEMO_TX_RE.fullmatch(tx_id)
+            and isinstance(block_time, int)
+            and not isinstance(block_time, bool)
+            and _has_tn10_kusdt(item.get("outputs"))
+        ):
+            candidates[tx_id] = block_time
+    ordered = sorted(candidates, key=lambda tx_id: candidates[tx_id], reverse=True)
+    for tx_id in ordered[:_DEMO_MAX_CANDIDATES]:
+        body = await _demo_indexer_json(
+            client,
+            f"{_TESTNET_INDEXER}/transactions/{tx_id}?inputs=true&outputs=true&resolve_previous_outpoints=light",
+        )
+        if _verified_kusdt_transfer(body, tx_id):
+            return tx_id
+    return None
+
+
+async def _testnet_demo_tx(client: httpx.AsyncClient) -> str:
+    cache = _demo_tx_cache
+    if cache.tx_id is not None and _demo_clock() < cache.expires_at:
+        return cache.tx_id
+    loop = asyncio.get_running_loop()
+    if cache.lock is None or cache.loop is not loop:
+        cache.lock = asyncio.Lock()
+        cache.loop = loop
+    async with cache.lock:
+        if cache.tx_id is not None and _demo_clock() < cache.expires_at:
+            return cache.tx_id
+        resolved: str | None = None
+        try:
+            async with asyncio.timeout(_DEMO_LOOKUP_TIMEOUT_SECONDS):
+                resolved = await _lookup_testnet_demo_tx(client)
+        except Exception as exc:
+            logger.warning("playground Testnet 10 demo transaction lookup failed: %s", type(exc).__name__)
+        cache.tx_id = resolved or _DEMO_TX_ID_TESTNET
+        cache.expires_at = _demo_clock() + (
+            DEMO_TX_CACHE_TTL_SECONDS if resolved is not None else DEMO_TX_FAILURE_TTL_SECONDS
+        )
+        return cache.tx_id
+
+
+async def resolve_demo_query_for(slug: str, settings: Settings, client: httpx.AsyncClient) -> dict[str, str]:
+    """Resolve the shared transaction demo at request time on Testnet 10; other defaults remain static."""
+    query = demo_query_for(slug, settings)
+    param = _TX_DEMO_PARAMS.get(slug)
+    if settings.kaspa_network == "kaspa:testnet-10" and param is not None:
+        query[param] = await _testnet_demo_tx(client)
+    return query
+
+
 # GateKeeper answers 404 on its base path; its read only network status lives under this subpath.
 _GATEKEEPER_SLUG: Final = "gatekeeper"
 _GATEKEEPER_DEMO_PATH: Final = "l1/network"
@@ -521,9 +677,11 @@ async def playground_trial(
 
     settings = get_settings()
     path_suffix = ""
+    use_demo = False
     if not query:
         if _is_own_feed(endpoint.upstream_url, settings) or _is_builtin_feed_path(endpoint.upstream_url, slug):
             query = demo_query_for(slug, settings)
+            use_demo = True
         elif _is_builtin_gatekeeper(endpoint):
             path_suffix = demo_path_for(slug, endpoint.upstream_url)
 
@@ -537,6 +695,9 @@ async def playground_trial(
     await session.rollback()
 
     started = time.monotonic()
+
+    if use_demo and settings.kaspa_network == "kaspa:testnet-10" and slug in _TX_DEMO_PARAMS:
+        query = await resolve_demo_query_for(slug, settings, client)
 
     def elapsed_ms() -> int:
         return max(0, int((time.monotonic() - started) * 1000))
