@@ -10,6 +10,7 @@ import {
 } from "./pay-links";
 import { sompiToKasDecimal } from "./kaspa-uri";
 import { siteUrl } from "./seo";
+import { isSupportedFiatCurrency, normalizeFiatCurrency, SUPPORTED_FIAT_CURRENCIES, type FiatCurrency } from "./fiat-currency";
 
 /**
  * Shared types, strict validators, and countertop keypad helpers for
@@ -63,7 +64,7 @@ export interface PosUnlockInput {
 
 export interface CreatePosChargeInput {
   fiat_amount: string;
-  fiat_currency?: "USD";
+  fiat_currency?: FiatCurrency;
   settlement_asset?: PaymentLinkSettlementAsset;
   item_label?: string;
   buyer_refund_address?: string;
@@ -98,9 +99,15 @@ export function isValidPosSessionId(value: unknown): value is string {
   return isValidSessionId(value);
 }
 
-function parsePositivePosFiat(raw: unknown): string | null {
+function parsePositivePosFiat(raw: unknown, currency = "USD"): string | null {
   if (typeof raw !== "string" && typeof raw !== "number") return null;
   const s = String(raw).trim();
+  if (currency === "JPY") {
+    if (!/^[1-9][0-9]{0,8}$/.test(s)) return null;
+    const n = Number(s);
+    if (!Number.isFinite(n) || n <= 0 || n > POS_MAX_FIAT_AMOUNT * 1000) return null;
+    return s;
+  }
   if (!POS_FIAT_DECIMAL_RE.test(s)) return null;
   const n = Number(s);
   if (!Number.isFinite(n) || n <= 0 || n > POS_MAX_FIAT_AMOUNT) return null;
@@ -169,18 +176,26 @@ export function checkCreatePosChargeBody(body: unknown): Check<CreatePosChargeIn
   const extra = Object.keys(b).filter((k) => !CREATE_CHARGE_KEYS.has(k));
   if (extra.length > 0) return fail("Unknown field: " + extra[0]!.slice(0, 32) + ".");
 
-  const fiatAmount = parsePositivePosFiat(b.fiat_amount);
+  let currency: FiatCurrency = "USD";
+  if (b.fiat_currency !== undefined && b.fiat_currency !== null && b.fiat_currency !== "") {
+    if (!isSupportedFiatCurrency(b.fiat_currency)) {
+      return fail("fiat_currency: must be one of " + SUPPORTED_FIAT_CURRENCIES.join(", ") + ".");
+    }
+    currency = normalizeFiatCurrency(b.fiat_currency);
+  }
+
+  const fiatAmount = parsePositivePosFiat(b.fiat_amount, currency);
   if (!fiatAmount) {
-    return fail("fiat_amount: positive amount up to 1,000,000 with up to 2 decimal places.");
+    return fail(
+      currency === "JPY"
+        ? "fiat_amount: JPY amounts must be whole numbers."
+        : "fiat_amount: positive amount up to 1,000,000 with up to 2 decimal places.",
+    );
   }
 
   const out: CreatePosChargeInput = { fiat_amount: fiatAmount };
-
   if (b.fiat_currency !== undefined && b.fiat_currency !== null && b.fiat_currency !== "") {
-    if (typeof b.fiat_currency !== "string" || b.fiat_currency.trim().toUpperCase() !== "USD") {
-      return fail("fiat_currency: must be USD.");
-    }
-    out.fiat_currency = "USD";
+    out.fiat_currency = currency;
   }
 
   if (b.settlement_asset !== undefined && b.settlement_asset !== null && b.settlement_asset !== "") {

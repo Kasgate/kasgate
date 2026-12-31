@@ -1,6 +1,6 @@
 import "server-only";
 import { parseGatewayJson } from "../safe-json";
-import { appendGatewayRefundRates } from "../csv-export";
+import { sanitizeGatewayCsv } from "../csv-export";
 import { extractErrorCode, extractErrorMessage } from "./gateway-errors";
 
 /**
@@ -220,7 +220,7 @@ export async function proxyPayOpsExport(path: string, format: "csv" | "json", fi
   } catch {
     return upstreamFailure(new PayOpsUpstreamError("unreadable"));
   }
-  if (format === "csv" && path === "/v1/pay/export.csv") text = appendGatewayRefundRates(text);
+  if (format === "csv") text = sanitizeGatewayCsv(text);
   const safeName = fileName.replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 120);
   const headers: Record<string, string> = {
     "Content-Type": format === "csv" ? "text/csv; charset=utf-8" : "application/json; charset=utf-8",

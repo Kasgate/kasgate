@@ -165,7 +165,8 @@ test("no kaspa: QR for kUSDT: panel and auto.js kUSDT card never render a QR, ho
 
 test("auto.js: Mainnet kUSDT tile stays disabled and coming soon on Mainnet; Testnet 10 tile is enabled", () => {
   const mn = kasgatePayAutoJs("kaspa:mainnet");
-  assert.ok(mn.includes('disabled: "disabled", "data-kasgate-rail": "kusdt:kaspa", "data-kasgate-rail-status": "coming_soon"'));
+  assert.ok(!mn.includes('"data-kasgate-rail": "kusdt:kaspa", "data-kasgate-rail-status": "coming_soon"'));
+  assert.ok(mn.includes("if (KUSDT_ENABLED)"));
   assert.ok(mn.includes("var KUSDT_ENABLED = !IS_MAINNET"));
   const tn = kasgatePayAutoJs("kaspa:testnet-10");
   assert.ok(tn.includes('"data-kasgate-rail-status": "experimental"'));
@@ -250,7 +251,7 @@ test("Round 2 MEDIUM-2: Testnet 10 accepts only the exact KUSDT on kaspa pair", 
       const r = checkCreateSessionRequest({ ...base, settlement_asset, settlement_chain });
       assert.equal(r.ok, false);
       assert.equal(r.code, "unsupported_rail");
-      assert.match(r.error, /coming soon on Mainnet/);
+      assert.match(r.error, /only available on Testnet 10/);
     }
   } finally {
     if (saved === undefined) delete process.env.NEXT_PUBLIC_KASPA_NETWORK; else process.env.NEXT_PUBLIC_KASPA_NETWORK = saved;

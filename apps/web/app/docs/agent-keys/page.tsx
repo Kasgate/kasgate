@@ -79,7 +79,7 @@ export default function AgentKeysDocsPage() {
       </div>
       <p className="mt-4 text-zinc-400">
         The KasGate MCP server (<code className="font-mono text-zinc-300">@kasgate/mcp-server</code>) includes scoped, revocable agent sub keys:
-        limited spending keys that let an owner give each AI agent a budget without sharing the treasury wallet. It also includes receipt bound earn
+        limited spending keys that let an owner give each agent built on AI a budget without sharing the treasury wallet. It also includes receipt bound earn
         hooks, so agents that sell services are paid only after verified delivery, and a unified earn and spend ledger you can export for accounting.
       </p>
 

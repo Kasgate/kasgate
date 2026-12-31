@@ -100,7 +100,7 @@ curl -sS "http://localhost:3000/api/gatekeeper/health"`;
         )}
       </div>
       <p className="mt-4 text-zinc-400">
-        GateKeeper is KasGate&apos;s native Kaspa {IS_TESTNET ? "testnet-10" : "mainnet"} AI agent. It combines a paid L1 intelligence API, an autonomous smart router, and a 24/7
+        GateKeeper is KasGate&apos;s native Kaspa {IS_TESTNET ? "testnet-10" : "mainnet"} agent built on AI. It combines a paid L1 intelligence API, an autonomous smart router, and a 24/7
         public canary with live health reporting.{IS_TESTNET ? " Payments use free testnet KAS, not real money." : ""}
       </p>
       <p className="mt-3 text-sm text-zinc-400">
@@ -117,19 +117,19 @@ curl -sS "http://localhost:3000/api/gatekeeper/health"`;
       </p>
       <ul className="mt-3 list-disc space-y-2 pl-5 text-sm text-zinc-400">
         <li>
-          <code className="break-all font-mono text-zinc-300">GET /p/gatekeeper/l1/network</code> — live virtual DAA score, blue score, block and
+          <code className="break-all font-mono text-zinc-300">GET /p/gatekeeper/l1/network</code>: live virtual DAA score, blue score, block and
           header counts, difficulty, mempool size, and sync state.
         </li>
         <li>
-          <code className="break-all font-mono text-zinc-300">GET /p/gatekeeper/l1/fees</code> — current priority, normal, and low fee-rate
+          <code className="break-all font-mono text-zinc-300">GET /p/gatekeeper/l1/fees</code>: current priority, normal, and low fee-rate
           estimates plus estimated standard transaction fee in sompi.
         </li>
         <li>
-          <code className="break-all font-mono text-zinc-300">GET /p/gatekeeper/l1/address/&#123;address&#125;</code> — balance in sompi and UTXO
+          <code className="break-all font-mono text-zinc-300">GET /p/gatekeeper/l1/address/&#123;address&#125;</code>: balance in sompi and UTXO
           count for a checksummed <code className="font-mono text-zinc-300">{IS_TESTNET ? "kaspatest:" : "kaspa:"}</code> address.
         </li>
         <li>
-          <code className="break-all font-mono text-zinc-300">GET /p/gatekeeper/l1/tx/&#123;tx_id&#125;</code> — acceptance status, block time,
+          <code className="break-all font-mono text-zinc-300">GET /p/gatekeeper/l1/tx/&#123;tx_id&#125;</code>: acceptance status, block time,
           input/output counts, and total output sompi for a 64-char {IS_TESTNET ? "testnet-10" : "mainnet"} transaction ID.
         </li>
       </ul>
@@ -280,26 +280,26 @@ curl -sS "http://localhost:3000/api/gatekeeper/health"`;
       </p>
       <ul className="mt-3 list-disc space-y-2 pl-5 text-sm text-zinc-400">
         <li>
-          <code className="font-mono text-zinc-300">gatekeeper_network_status</code> — {IS_TESTNET ? "testnet-10" : "mainnet"} DAA score, blue score, mempool size, and sync
+          <code className="font-mono text-zinc-300">gatekeeper_network_status</code>: {IS_TESTNET ? "testnet-10" : "mainnet"} DAA score, blue score, mempool size, and sync
           state.
         </li>
         <li>
-          <code className="font-mono text-zinc-300">gatekeeper_fee_estimate</code> — current {IS_TESTNET ? "testnet-10" : "mainnet"} priority, normal, and low fee-rate
+          <code className="font-mono text-zinc-300">gatekeeper_fee_estimate</code>: current {IS_TESTNET ? "testnet-10" : "mainnet"} priority, normal, and low fee-rate
           estimates.
         </li>
         <li>
-          <code className="font-mono text-zinc-300">gatekeeper_address_summary</code> — balance in sompi and UTXO count for a checksummed{" "}
+          <code className="font-mono text-zinc-300">gatekeeper_address_summary</code>: balance in sompi and UTXO count for a checksummed{" "}
           <code className="font-mono text-zinc-300">{IS_TESTNET ? "kaspatest:" : "kaspa:"}</code> address.
         </li>
         <li>
-          <code className="font-mono text-zinc-300">gatekeeper_tx_summary</code> — acceptance status, block time, and input/output totals for a
+          <code className="font-mono text-zinc-300">gatekeeper_tx_summary</code>: acceptance status, block time, and input/output totals for a
           transaction ID.
         </li>
         <li>
-          <code className="font-mono text-zinc-300">gatekeeper_health</code> — GateKeeper service health, router candidates, and spend guard state.
+          <code className="font-mono text-zinc-300">gatekeeper_health</code>: GateKeeper service health, router candidates, and spend guard state.
         </li>
         <li>
-          <code className="font-mono text-zinc-300">gatekeeper_route</code> — route a request (<code className="font-mono text-zinc-300">method</code>,{" "}
+          <code className="font-mono text-zinc-300">gatekeeper_route</code>: route a request (<code className="font-mono text-zinc-300">method</code>,{" "}
           <code className="font-mono text-zinc-300">path</code>, <code className="font-mono text-zinc-300">body</code>,{" "}
           <code className="font-mono text-zinc-300">max_spend_sompi</code>) and return a verified <code className="font-mono text-zinc-300">RouteResult</code>.
         </li>

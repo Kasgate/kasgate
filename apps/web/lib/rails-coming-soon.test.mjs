@@ -320,7 +320,7 @@ test("kUSDT: new checkout sessions naming kUSDT are accepted on Testnet 10 and r
         const r = checkCreateSessionRequest({ ...base, settlement_asset, settlement_chain });
         assert.equal(r.ok, false, net + " " + settlement_asset + ":" + settlement_chain);
         assert.equal(r.code, "unsupported_rail");
-        assert.match(r.error, /kusdt:kaspa \(kUSDT on Kaspa L1\) is coming soon on Mainnet;/);
+        assert.match(r.error, /kusdt:kaspa \(kUSDT on Kaspa L1\) is only available on Testnet 10;/);
       }
     }
   } finally {
@@ -351,6 +351,6 @@ test("kUSDT: tile is rendered after the other rails everywhere, with status that
   const tn = kasgatePayAutoJs("kaspa:testnet-10");
   const mn = kasgatePayAutoJs("kaspa:mainnet");
   assert.ok(tn.includes('"Testnet 10 experimental"'));
-  assert.ok(mn.includes('"Coming soon on Mainnet"'));
+  assert.ok(!mn.includes('"Coming soon on Mainnet"'));
   assert.ok(!tn.includes("Trestly") && !mn.includes("Trestly"));
 });

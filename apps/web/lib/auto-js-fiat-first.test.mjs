@@ -306,7 +306,7 @@ test("auto.js Mainnet (buyKasEnabled=true): fiat-first hero, collapsed Payment d
   assert.equal(byAttr(root, "data-kasgate-merchant-name").textContent, xssMerchant);
   assert.equal(byAttr(root, "data-kasgate-usd-total").textContent, "$25.00 USD");
   assert.match(byAttr(root, "data-kasgate-hero-countdown").textContent, /^\d{2}:\d{2}$/);
-  assert.match(byAttr(root, "data-kasgate-hero-kas").textContent, /250 KAS/);
+  assert.match(byAttr(root, "data-kasgate-hero-kas").textContent, /250\.00000000 KAS/);
 
   // 2. Payment details collapsed by default, expands to show sompi + rate + rail
   const detailsToggle = byAttr(root, "data-kasgate-payment-details-toggle");

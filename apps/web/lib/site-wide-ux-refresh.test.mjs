@@ -389,7 +389,7 @@ test("checkout preview fiat first: merchant, countdown, USD total lead and exact
   assert.match(modal, /const SAMPLE_MERCHANT_NAME = "Sample Coffee Shop"/);
   assert.match(modal, /const PREVIEW_COUNTDOWN_SECONDS = 15 \* 60 - 1/, "sample countdown starts at 14:59");
   assert.match(modal, /\{formatCountdown\(secondsLeft\)\}/, "countdown uses the shared mm:ss formatter");
-  assert.match(modal, /const usdTotal = `\$\$\{selectedItem\.usd\.toFixed\(2\)\} USD`/, "USD total matches the live checkout fiat display");
+  assert.match(modal, /const usdTotal = previewFormatted\.fiat/, "USD total uses the shared fiat and KAS formatter");
   assert.match(modal, /\{usdTotal\}/);
   assert.match(modal, /data-preview-kas-secondary=""[\s\S]{0,200}\{kasAmount\} KAS/, "exact KAS amount is secondary under the USD total");
   assert.ok(modal.includes("Preview only: sample checkout, no real funds move"), "unmistakable preview only badge");

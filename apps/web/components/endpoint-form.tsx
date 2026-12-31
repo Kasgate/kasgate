@@ -222,7 +222,7 @@ function StandardEndpointForm(props: Props) {
             ))}
           </datalist>
         </Field>
-        <Field label="Agent roles" htmlFor={`${uid}-roles`} hint="Tell AI agent buyers what this endpoint is for">
+        <Field label="Agent roles" htmlFor={`${uid}-roles`} hint="Tell agent buyers what this endpoint is for">
           <div id={`${uid}-roles`} className="flex flex-wrap gap-x-4 gap-y-2">
             {AGENT_ROLES.map((r) => (
               <label key={r} className="flex items-center gap-2 text-sm">
@@ -329,7 +329,7 @@ function StandardEndpointForm(props: Props) {
         </details>
       ) : null}
 
-      <Toggle id={`${uid}-listed`} checked={listed} onChange={setListed} label="List in the public AI-agent directory and manifest" />
+      <Toggle id={`${uid}-listed`} checked={listed} onChange={setListed} label="List in the public agent directory and manifest" />
       <div>
         <Toggle id={`${uid}-prepaid`} checked={prepaidOnly} onChange={setPrepaidOnly} label="Prepaid only (micro-pricing below the on-chain minimum)" />
         <p className="mt-1.5 text-xs text-zinc-500">

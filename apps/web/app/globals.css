@@ -111,6 +111,22 @@ html[data-beta-banner-dismissed] .beta-banner {
   }
 }
 
+/* Printed or saved PDF receipts: refund txid links print as dark, underlined text with strong contrast. */
+@media print {
+  .buyer-tax-receipt [data-testid="receipt-refunds"] li {
+    background: #ffffff !important;
+    border-color: #d4d4d8 !important;
+    color: #000000 !important;
+  }
+
+  .buyer-tax-receipt a.receipt-refund-link,
+  .buyer-tax-receipt a.receipt-refund-link:visited {
+    color: #000000 !important;
+    text-decoration: underline !important;
+    text-decoration-color: #000000 !important;
+  }
+}
+
 @media print {
   @page {
     size: auto;

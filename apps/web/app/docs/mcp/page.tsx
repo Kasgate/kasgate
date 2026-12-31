@@ -8,7 +8,7 @@ import { pageMetadata, siteUrl } from "@/lib/seo";
 
 export const metadata: Metadata = pageMetadata({
   title: "MCP server and agent wallet",
-  description: "Connect Claude Desktop, Cursor, or ChatGPT to KasGate paid APIs with one command, and keep AI agent spending safe with the KasGate Agent Wallet caps.",
+  description: "Connect Claude Desktop, Cursor, or ChatGPT to KasGate paid APIs with one command, and keep agent spending safe with the KasGate Agent Wallet caps.",
   path: "/docs/mcp",
 });
 
@@ -31,7 +31,7 @@ const SAFETY: { title: string; env: string | null; body: string }[] = [
   {
     title: "The agent cannot change its own limits",
     env: null,
-    body: "Caps and the allowlist come only from your local configuration. The AI agent cannot raise them, and it cannot view or export the wallet private key.",
+    body: "Caps and the allowlist come only from your local configuration. The agent cannot raise them, and it cannot view or export the wallet private key.",
   },
 ];
 
@@ -47,7 +47,7 @@ export default function McpDocsPage() {
         )}
       </div>
       <p className="mt-4 text-zinc-400">
-        Give an AI agent a small, capped Kaspa wallet so it can pay for APIs in the{" "}
+        Give an agent built on AI a small, capped Kaspa wallet so it can pay for APIs in the{" "}
         <Link href="/directory" className="text-kas-400 hover:underline">
           public directory
         </Link>{" "}
@@ -100,7 +100,7 @@ export default function McpDocsPage() {
       <h2 id="agent-wallet-safety" className="mt-10 scroll-mt-20 text-xl font-medium text-zinc-100">
         KasGate Agent Wallet safety
       </h2>
-      <p className="mt-3 text-sm text-zinc-400">The agent wallet is built so an AI agent can spend only within limits you set yourself.</p>
+      <p className="mt-3 text-sm text-zinc-400">The agent wallet is built so an agent built on AI can spend only within limits you set yourself.</p>
       <ul className="mt-4 grid gap-3 sm:grid-cols-2">
         {SAFETY.map((item) => (
           <li key={item.title} className="card min-w-0 p-4">
@@ -111,7 +111,7 @@ export default function McpDocsPage() {
         ))}
       </ul>
 
-      <h2 className="mt-10 text-xl font-medium text-zinc-100">Sell to AI agents</h2>
+      <h2 className="mt-10 text-xl font-medium text-zinc-100">Sell to agents built on AI</h2>
       <p className="mt-3 text-sm text-zinc-400">
         Own an API or dataset?{" "}
         <Link href="/sell" className="text-kas-400 hover:underline">
@@ -122,7 +122,7 @@ export default function McpDocsPage() {
 
       <h2 className="mt-10 text-xl font-medium text-zinc-100">Scoped agent sub keys</h2>
       <p className="mt-3 text-sm text-zinc-400">
-        Give each AI agent its own sub key, separate from your treasury wallet, with its own limits, expiry, and instant revocation. Read the{" "}
+        Give each agent built on AI its own sub key, separate from your treasury wallet, with its own limits, expiry, and instant revocation. Read the{" "}
         <Link href="/docs/agent-keys" className="text-kas-400 hover:underline">
           agent sub keys guide
         </Link>
@@ -131,7 +131,7 @@ export default function McpDocsPage() {
 
       <h2 className="mt-10 text-xl font-medium text-zinc-100">Agent discovery</h2>
       <p className="mt-3 text-sm text-zinc-400">
-        AI agents and MCP clients can discover this server from machine readable files on{" "}
+        Agents built on AI and MCP clients can discover this server from machine readable files on{" "}
         {IS_TESTNET ? "Kaspa Testnet 10" : "Kaspa Mainnet"}.
       </p>
       <ul className="mt-3 space-y-2 text-sm text-zinc-400">

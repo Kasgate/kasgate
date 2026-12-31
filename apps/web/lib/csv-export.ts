@@ -178,6 +178,9 @@ export const PAY_ORDER_REFUND_EXPORT_COLUMNS = [
   "refund_asset_amount",
   "refund_kas_usd_rate",
   "refund_usd_value",
+  "filing_currency",
+  "kas_filing_rate_at_sale",
+  "kas_filing_rate_at_refund",
 ] as const;
 
 /** Stablecoin refunds use the order's USD amount, one stablecoin unit per USD. */
@@ -225,6 +228,9 @@ export function payOrderExportRowsWithRefunds(orders: readonly PayOrder[]): Expo
       refund_asset_amount: null,
       refund_kas_usd_rate: null,
       refund_usd_value: null,
+      filing_currency: str(order.filing_currency),
+      kas_filing_rate_at_sale: str(order.kas_filing_rate_at_sale),
+      kas_filing_rate_at_refund: null,
     });
     for (const refund of Array.isArray(order.refunds) ? order.refunds : []) {
       if (!refund || refund.status !== "completed") continue;
@@ -255,6 +261,9 @@ export function payOrderExportRowsWithRefunds(orders: readonly PayOrder[]): Expo
         refund_asset_amount: refundedAsset.amount,
         refund_kas_usd_rate: refundRate,
         refund_usd_value: refundUsd,
+        filing_currency: str(order.filing_currency),
+        kas_filing_rate_at_sale: null,
+        kas_filing_rate_at_refund: str(refund.kas_filing_rate_at_refund),
       });
     }
   });
@@ -268,70 +277,108 @@ function refundRateValues(storedRate: unknown, storedValue: unknown): [string | 
   return [rate, value === "" ? null : value];
 }
 
-function isPayRefundCsv(header: readonly string[]): boolean {
+function gatewayCsvShape(header: readonly string[]): "legacy_refund" | "usd_refund_rates" | "filing_rates" | "other" {
   const n = header.length;
-  return (
-    (header[n - 2] === "refund_asset" && header[n - 1] === "refund_asset_amount") ||
-    (header[n - 2] === "refund_kas_usd_rate" && header[n - 1] === "refund_usd_value")
-  );
+  if (
+    n >= 3 &&
+    header[n - 3] === "filing_currency" &&
+    header[n - 2] === "kas_filing_rate_at_sale" &&
+    header[n - 1] === "kas_filing_rate_at_refund"
+  ) {
+    return "filing_rates";
+  }
+  if (n >= 2 && header[n - 2] === "refund_kas_usd_rate" && header[n - 1] === "refund_usd_value") {
+    return "usd_refund_rates";
+  }
+  if (n >= 2 && header[n - 2] === "refund_asset" && header[n - 1] === "refund_asset_amount") {
+    return "legacy_refund";
+  }
+  return "other";
 }
 
-/** Orders and Bookkeeping share the gateway CSV. Keep every existing cell and its original encoding. */
-export function appendGatewayRefundRates(text: string): string {
+/**
+ * Sanitizes every column of a proxied gateway CSV with the spreadsheet formula-injection guard
+ * (=, +, -, @, tab, CR prefixes) and ensures the filing currency rate columns appear at the end.
+ */
+export function sanitizeGatewayCsv(text: string): string {
   if (!text) return text;
-  const records: { cells: string[]; raw: string[]; ending: string }[] = [];
+  const hasBom = text.startsWith("\uFEFF");
+  const body = hasBom ? text.slice(1) : text;
+  const records: { cells: string[]; ending: string }[] = [];
   let cells: string[] = [];
-  let raw: string[] = [];
   let start = 0;
   let quoted = false;
-  const field = (end: number) => {
-    const value = text.slice(start, end);
-    const original = records.length === 0 && cells.length === 0 && value.startsWith("\uFEFF") ? value.slice(1) : value;
-    raw.push(value);
-    cells.push(original.length >= 2 && original.startsWith('"') && original.endsWith('"') ? original.slice(1, -1).replace(/""/g, '"') : original);
+  const pushCell = (end: number) => {
+    const raw = body.slice(start, end);
+    cells.push(raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"') ? raw.slice(1, -1).replace(/""/g, '"') : raw);
   };
-  const finish = (end: number, ending: string) => {
-    field(end);
-    records.push({ cells, raw, ending });
+  const finishRow = (end: number, ending: string) => {
+    pushCell(end);
+    records.push({ cells, ending });
     cells = [];
-    raw = [];
   };
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    if (ch === '"') quoted = !quoted;
-    else if (!quoted && ch === ",") {
-      field(i);
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i];
+    if (ch === '"') {
+      if (quoted && body[i + 1] === '"') i++;
+      else quoted = !quoted;
+    } else if (!quoted && ch === ",") {
+      pushCell(i);
       start = i + 1;
     } else if (!quoted && (ch === "\n" || ch === "\r")) {
-      const ending = ch === "\r" && text[i + 1] === "\n" ? "\r\n" : ch;
-      finish(i, ending);
+      const ending = ch === "\r" && body[i + 1] === "\n" ? "\r\n" : ch;
+      finishRow(i, ending);
       i += ending.length - 1;
       start = i + 1;
-      if (records.length === 1 && !isPayRefundCsv(records[0]!.cells)) return text;
     }
   }
   if (quoted) return text;
-  if (start < text.length || cells.length > 0) finish(text.length, "");
+  if (start < body.length || cells.length > 0) finishRow(body.length, "");
   const header = records[0]?.cells;
-  if (!header || !isPayRefundCsv(header)) return text;
-  const hasRates = header[header.length - 2] === "refund_kas_usd_rate";
+  if (!header || header.length === 0) return text;
+  const shape = gatewayCsvShape(header);
   const rowType = header.indexOf("row_type");
 
-  return records
+  const out = records
     .map((record, index) => {
-      const original = record.raw.join(",");
-      if (index === 0) return original + (hasRates ? "" : ",refund_kas_usd_rate,refund_usd_value") + record.ending;
-      if (record.raw.length === 1 && record.raw[0] === "") return record.ending;
-      if (!hasRates) return original + ",," + record.ending;
-      const n = record.cells.length;
-      if (n !== header.length) return original + record.ending;
-      const [rate, value] =
-        rowType >= 0 && record.cells[rowType] === "refund"
-          ? refundRateValues(record.cells[n - 2], record.cells[n - 1])
-          : [null, null];
-      return record.raw.slice(0, n - 2).join(",") + "," + csvField(rate) + "," + csvField(value) + record.ending;
+      if (index === 0) {
+        const cols = [...record.cells];
+        if (shape === "legacy_refund") {
+          cols.push("refund_kas_usd_rate", "refund_usd_value", "filing_currency", "kas_filing_rate_at_sale", "kas_filing_rate_at_refund");
+        } else if (shape === "usd_refund_rates") {
+          cols.push("filing_currency", "kas_filing_rate_at_sale", "kas_filing_rate_at_refund");
+        }
+        return cols.map((c) => csvField(c)).join(",") + record.ending;
+      }
+      if (record.cells.length === 1 && record.cells[0] === "") return record.ending;
+      const row = [...record.cells];
+      if (shape === "legacy_refund" && row.length === header.length) {
+        row.push("", "", "", "", "");
+      } else if (shape === "usd_refund_rates" && row.length === header.length) {
+        const n = row.length;
+        const [rate, value] =
+          rowType >= 0 && row[rowType] === "refund"
+            ? refundRateValues(row[n - 2], row[n - 1])
+            : [null, null];
+        row[n - 2] = rate ?? "";
+        row[n - 1] = value ?? "";
+        row.push("", "", "");
+      } else if (shape === "filing_rates" && row.length === header.length) {
+        const n = row.length;
+        const isRefund = rowType >= 0 && row[rowType] === "refund";
+        const [rate, value] = isRefund ? refundRateValues(row[n - 5], row[n - 4]) : [null, null];
+        row[n - 5] = rate ?? "";
+        row[n - 4] = value ?? "";
+      }
+      return row.map((cell) => csvField(cell)).join(",") + record.ending;
     })
     .join("");
+  return (hasBom ? "\uFEFF" : "") + out;
+}
+
+/** Backwards-compatible alias for sanitizeGatewayCsv. */
+export function appendGatewayRefundRates(text: string): string {
+  return sanitizeGatewayCsv(text);
 }
 
 function needsRefundDetails(order: PayOrder): boolean {

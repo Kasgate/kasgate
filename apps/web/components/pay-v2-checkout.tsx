@@ -3,6 +3,7 @@
 import { AlertTriangle, CheckCircle2, ChevronDown, Clock, ExternalLink, RefreshCw, ShieldCheck, Wallet } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { IS_TESTNET, KASPA_NETWORK, TESTNET_FAUCET_URL } from "@/lib/config";
+import { formatFiatAndKas } from "@/lib/fiat-currency";
 import { isKaspaPayAddress } from "@/lib/kasgate-pay";
 import { buildKaspaQrUri, optionalQrMessage } from "@/lib/kaspa-qr";
 import {
@@ -436,7 +437,7 @@ export function PayLinkCheckout({ slug, buyKasEnabled = false }: { slug: string;
   const receiptUrl =
     receiptPath && /^https?:\/\//.test(GATEWAY_PUBLIC_URL) ? GATEWAY_PUBLIC_URL + receiptPath : null;
   const currency = session?.fiat_currency ?? link?.fiat_currency ?? "USD";
-  const fiatDisplay = formatFiatDisplay(session?.amount_usd ?? link?.fiat_amount, currency);
+  const fiatAmountValue = session?.fiat_amount ?? session?.amount_usd ?? link?.fiat_amount;
   const stableOutputs = stablecoinOutputs(session);
   const isStablecoinCheckout = Boolean(session?.stablecoin_settlement) || (link?.settlement_asset ?? "KAS") !== "KAS";
   const depositAddress =
@@ -449,6 +450,12 @@ export function PayLinkCheckout({ slug, buyKasEnabled = false }: { slug: string;
   const fullSompi = session ? sessionRequiredSompi(session) : null;
   const activeSompi = displayState === "underpaid" && underpaidSompi !== null ? underpaidSompi : fullSompi;
   const activeKasText = activeSompi !== null ? sompiToKasDecimal(activeSompi) : null;
+  const fiatAndKas = formatFiatAndKas({
+    fiatAmount: fiatAmountValue,
+    fiatCurrency: currency,
+    sompi: activeSompi,
+  });
+  const fiatDisplay = fiatAndKas.fiat;
 
   // Direct kUSDT (KCC-20) checkout on Testnet 10: never a kaspa: QR code, never a KAS wallet send.
   const isKusdtNamedCheckout = isKusdtCheckout(session) || isKusdtCheckout(link);
@@ -812,7 +819,11 @@ export function PayLinkCheckout({ slug, buyKasEnabled = false }: { slug: string;
                 >
                   {fiatDisplay}
                 </p>
-                {activeKasText ? (
+                {fiatAndKas.kas ? (
+                  <p className="mt-2 font-mono text-base font-medium text-zinc-300" data-testid="pay-kas-secondary">
+                    {fiatAndKas.kas}
+                  </p>
+                ) : activeKasText ? (
                   <p className="mt-2 font-mono text-base font-medium text-zinc-300" data-testid="pay-kas-secondary">
                     {activeKasText} KAS
                   </p>

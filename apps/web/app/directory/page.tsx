@@ -23,7 +23,7 @@ export default async function DirectoryPage() {
     <div className="mx-auto max-w-6xl px-4 py-4 sm:py-10">
       <div className="mb-3 flex flex-col gap-3 sm:mb-8 sm:flex-row sm:flex-wrap sm:items-end sm:justify-between">
         <div>
-          <h1 className="text-2xl font-semibold text-zinc-100">Public AI-agent API directory</h1>
+          <h1 className="text-2xl font-semibold text-zinc-100">Public agent API directory</h1>
           <p className="mt-1 hidden max-w-2xl text-sm text-zinc-400 sm:block">
             Every endpoint here answers HTTP 402 with exact payment terms. Agents can pay per call in KAS with no accounts or API keys. A{" "}
             <Link href="/docs/private-402" className="text-kas-400 hover:underline">
@@ -70,7 +70,7 @@ export default async function DirectoryPage() {
       <TrustGuarantees className="mt-8" />
 
       <p className="mt-8 text-sm text-zinc-400" data-directory-mcp-link="">
-        Want an AI agent to pay for these APIs?{" "}
+        Want an agent built on AI to pay for these APIs?{" "}
         <Link href="/docs/mcp" className="text-kas-400 hover:underline">
           Set up the MCP server and agent wallet
         </Link>

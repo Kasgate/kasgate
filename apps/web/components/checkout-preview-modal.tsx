@@ -9,6 +9,7 @@ import { ILLUSTRATIVE_USD_PER_KAS, fetchLiveKasUsd, formatKasAmountForUri, forma
 import { KASPA_NETWORK } from "@/lib/config";
 import { buildKaspaQrUri, buildPlainKaspaQrAddress } from "@/lib/kaspa-qr";
 import { kasDecimalToSompi } from "@/lib/kaspa-uri";
+import { FIAT_CURRENCY_OPTIONS, STABLECOIN_USD_PEG_NOTE, formatFiatAndKas, readStoredPriceCurrency, type FiatCurrency } from "@/lib/fiat-currency";
 import { formatCountdown } from "@/lib/pay-links";
 import { buildBuyKasWithCardHref, BUY_KAS_WITH_CARD_NOTE, getWalletHandoffFallbackHint, openExternalWithFallback, QR_WALLET_FORMAT_HINT, startWalletHandoffFallback } from "@/lib/pay-phase-c";
 import { CopyButton } from "./copy-button";
@@ -83,6 +84,7 @@ export function CheckoutPreviewTrigger({
   const [open, setOpen] = useState(false);
   const [selectedItemId, setSelectedItemId] = useState<string>(DEFAULT_PREVIEW_ITEM.id);
   const [rail, setRail] = useState<PreviewRail>("kas");
+  const [currency, setCurrency] = useState<FiatCurrency>("USD");
   const titleId = useId();
   const [liveKasUsd, setLiveKasUsd] = useState<number | null>(null);
   const [secondsLeft, setSecondsLeft] = useState(PREVIEW_COUNTDOWN_SECONDS);
@@ -98,6 +100,7 @@ export function CheckoutPreviewTrigger({
 
   useEffect(() => {
     setMounted(true);
+    setCurrency(readStoredPriceCurrency("USD"));
   }, []);
 
   // Sample countdown: restarts at 14:59 each time the preview opens and ticks down like a live quote.
@@ -205,7 +208,19 @@ export function CheckoutPreviewTrigger({
     }
   }, [sampleAddress]);
 
-  const usdTotal = `$${selectedItem.usd.toFixed(2)} USD`;
+  const PREVIEW_USD_PER_UNIT: Record<FiatCurrency, number> = {
+    USD: 1, EUR: 1.08, GBP: 1.27, CAD: 0.73, AUD: 0.65, JPY: 0.0065,
+    CHF: 1.13, NZD: 0.60, SGD: 0.74, HKD: 0.128, SEK: 0.095, NOK: 0.093, DKK: 0.145,
+  };
+  const previewFiatRaw = currency === "JPY"
+    ? String(Math.round(selectedItem.usd / PREVIEW_USD_PER_UNIT[currency]))
+    : (selectedItem.usd / PREVIEW_USD_PER_UNIT[currency]).toFixed(2);
+  const previewFormatted = formatFiatAndKas({
+    fiatAmount: previewFiatRaw,
+    fiatCurrency: currency,
+    sompi: previewSompi,
+  });
+  const usdTotal = previewFormatted.fiat;
   const buyKasHref = buildBuyKasWithCardHref(selectedItem.usd.toFixed(2));
   const lockedRateText = isLiveRate
     ? `$${formatKasUsdRate(usdPerKas)} per KAS (live rate)`
@@ -322,7 +337,7 @@ export function CheckoutPreviewTrigger({
                 {usdTotal}
               </p>
               <p className="mt-2 font-mono text-base font-medium text-zinc-300" data-preview-kas-secondary="">
-                {isKusdt ? `${selectedItem.usd.toFixed(2)} kUSDT` : `${kasAmount} KAS`}
+                {isKusdt ? `${selectedItem.usd.toFixed(2)} kUSDT` : (previewFormatted.kas ?? `${kasAmount} KAS`)}
               </p>
               <p className="mt-1 text-xs text-zinc-400" data-preview-hero-item="">
                 {selectedItem.label}
@@ -332,6 +347,27 @@ export function CheckoutPreviewTrigger({
             <div className="mt-5 grid min-w-0 gap-5 md:grid-cols-2">
               <div className="min-w-0 space-y-4">
                 <div>
+                  <div className="mb-3">
+                    <label htmlFor="previewCurrencySelect" className="text-xs font-medium uppercase tracking-wider text-zinc-400">
+                      Display currency
+                    </label>
+                    <select
+                      id="previewCurrencySelect"
+                      className="input mt-1.5 w-full text-xs"
+                      value={currency}
+                      onChange={(e) => setCurrency(e.target.value as FiatCurrency)}
+                      data-previewCurrencySelect=""
+                    >
+                      {FIAT_CURRENCY_OPTIONS.map((c) => (
+                        <option key={c.code} value={c.code}>
+                          {c.code} ({c.name})
+                        </option>
+                      ))}
+                    </select>
+                    {isStablePayout && currency !== "USD" ? (
+                      <p className="mt-1 text-[11px] text-zinc-400">{STABLECOIN_USD_PEG_NOTE}</p>
+                    ) : null}
+                  </div>
                   <p className="text-xs font-medium uppercase tracking-wider text-zinc-400">1. Sample item</p>
                   <div className="mt-2 flex flex-col gap-2" role="group" aria-label="Select sample item">
                     {PREVIEW_ITEMS.map((item) => {

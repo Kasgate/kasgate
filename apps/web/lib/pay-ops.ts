@@ -48,6 +48,7 @@ export interface PayRefund {
   /** Stored when the refund completed; absent on older refunds. */
   refund_kas_usd_rate?: string | number | null;
   refund_usd_value?: string | number | null;
+  kas_filing_rate_at_refund?: string | number | null;
   [key: string]: unknown;
 }
 
@@ -61,6 +62,11 @@ export interface PayOrder {
   invoice_id?: string | null;
   item_name?: string | null;
   amount_usd?: string;
+  fiat_currency?: string | null;
+  fiat_amount?: string | number | null;
+  usd_fiat_rate?: string | number | null;
+  filing_currency?: string | null;
+  kas_filing_rate_at_sale?: string | number | null;
   gross_sompi?: string | number | null;
   kas_amount?: string | null;
   demo?: boolean;
@@ -79,6 +85,8 @@ export interface PayOrder {
   line_items?: PayLineItem[] | null;
   itemized_receipt?: PayItemizedReceipt | null;
   refunds?: PayRefund[];
+  /** Overall refund status from the gateway. Returned by the public receipt; not yet by the merchant order endpoint. */
+  refund_status?: "none" | "partial" | "full" | string | null;
   refunded_usd?: string | null;
   refunded_kas?: string | null;
   created_at?: string | null;

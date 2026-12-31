@@ -17,6 +17,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { GATEWAY_PUBLIC_URL } from "@/lib/config";
 import { isKaspaPayAddress } from "@/lib/kasgate-pay";
 import { buildCanonicalKaspaUri, sompiToKasDecimal } from "@/lib/kaspa-uri";
+import { FIAT_CURRENCY_OPTIONS, formatFiatAndKas, readStoredPriceCurrency, type FiatCurrency } from "@/lib/fiat-currency";
 import {
   formatCountdown,
   formatFiatDisplay,
@@ -188,6 +189,7 @@ export function PosCounter({ initialMerchantId }: { initialMerchantId?: string }
 
   // Active keypad state
   const [rawAmount, setRawAmount] = useState("");
+  const [selectedCurrency, setSelectedCurrency] = useState<FiatCurrency>("USD");
   const [itemLabel, setItemLabel] = useState("");
   const [selectedAsset, setSelectedAsset] = useState<PaymentLinkSettlementAsset>("KAS");
   const [buyerRefundAddress, setBuyerRefundAddress] = useState("");
@@ -350,7 +352,16 @@ export function PosCounter({ initialMerchantId }: { initialMerchantId?: string }
   }, [returnToLocked]);
 
   // Create charge
-  const chargeAmount = useMemo(() => keypadToChargeAmount(rawAmount), [rawAmount]);
+  useEffect(() => {
+    setSelectedCurrency(readStoredPriceCurrency("USD"));
+  }, []);
+  const chargeAmount = useMemo(() => {
+    if (selectedCurrency === "JPY") {
+      const digits = rawAmount.replace(/[^0-9]/g, "").replace(/^0+/, "");
+      return digits ? digits : null;
+    }
+    return keypadToChargeAmount(rawAmount);
+  }, [rawAmount, selectedCurrency]);
   const needsRefundAddress = selectedAsset === "USDC" || selectedAsset === "USDT";
 
   const createChargeRequest = useCallback(
@@ -362,7 +373,7 @@ export function PosCounter({ initialMerchantId }: { initialMerchantId?: string }
     }) => {
       const body: Record<string, string> = {
         fiat_amount: opts.amount,
-        fiat_currency: "USD",
+        fiat_currency: selectedCurrency,
         settlement_asset: opts.asset,
       };
       const trimmedItem = opts.item.trim();
@@ -375,7 +386,7 @@ export function PosCounter({ initialMerchantId }: { initialMerchantId?: string }
         body,
       });
     },
-    [],
+    [selectedCurrency],
   );
 
   const handleCharge = useCallback(async () => {
@@ -884,7 +895,7 @@ export function PosCounter({ initialMerchantId }: { initialMerchantId?: string }
               Payment Confirmed
             </p>
             <p className="mt-2 text-5xl font-bold tracking-tight sm:text-6xl" data-testid="pos-confirmed-amount">
-              {formatFiatDisplay(activeCharge.amount_usd, activeCharge.fiat_currency ?? "USD")}
+              {formatFiatDisplay(activeCharge.fiat_amount ?? activeCharge.amount_usd, activeCharge.fiat_currency ?? selectedCurrency)}
             </p>
             <p className={"mt-1.5 text-sm " + mutedTextClass}>
               Settled via {settlementLabel(activeCharge.settlement_asset ?? activeChargeAsset)}
@@ -939,18 +950,29 @@ export function PosCounter({ initialMerchantId }: { initialMerchantId?: string }
               <p className={"mt-0.5 text-xs font-medium uppercase tracking-widest " + mutedTextClass}>
                 {settlementLabel(activeCharge.settlement_asset ?? activeChargeAsset)}
               </p>
-              <p className="mt-2 text-5xl font-bold tracking-tight sm:text-6xl" data-testid="pos-qr-fiat">
-                {formatFiatDisplay(activeCharge.amount_usd, activeCharge.fiat_currency ?? "USD")}
-              </p>
-              {requiredSompi !== null ? (
-                <p
-                  className={"mt-1 font-mono text-sm font-medium " + mutedTextClass}
-                  data-testid="pos-qr-kas"
-                >
-                  {sompiToKasDecimal(requiredSompi)} KAS
-                  {isUnderpaidRemaining ? " remaining" : ""}
-                </p>
-              ) : null}
+              {(() => {
+                const posDisplay = formatFiatAndKas({
+                  fiatAmount: activeCharge.fiat_amount ?? activeCharge.amount_usd,
+                  fiatCurrency: activeCharge.fiat_currency ?? selectedCurrency,
+                  sompi: requiredSompi,
+                });
+                return (
+                  <>
+                    <p className="mt-2 text-5xl font-bold tracking-tight sm:text-6xl" data-testid="pos-qr-fiat">
+                      {posDisplay.fiat}
+                    </p>
+                    {posDisplay.kas ? (
+                      <p
+                        className={"mt-1 font-mono text-sm font-medium " + mutedTextClass}
+                        data-testid="pos-qr-kas"
+                      >
+                        {posDisplay.kas}
+                        {isUnderpaidRemaining ? " remaining" : ""}
+                      </p>
+                    ) : null}
+                  </>
+                );
+              })()}
               {activeChargeItem ? (
                 <p className={"mt-1 text-sm " + mutedTextClass}>{activeChargeItem}</p>
               ) : null}
@@ -1179,6 +1201,30 @@ export function PosCounter({ initialMerchantId }: { initialMerchantId?: string }
                 data-testid="pos-item-input"
               />
 
+              <div className="flex items-center gap-2">
+                <label htmlFor="pos-currency-select" className="text-xs font-medium text-zinc-400">
+                  Currency
+                </label>
+                <select
+                  id="pos-currency-select"
+                  className={inputThemeClass + " flex-1 text-xs"}
+                  value={selectedCurrency}
+                  onChange={(e) => {
+                    const next = e.target.value as FiatCurrency;
+                    setSelectedCurrency(next);
+                    if (next === "JPY" && rawAmount.includes(".")) setRawAmount(rawAmount.split(".")[0] ?? "");
+                    setChargeError(null);
+                  }}
+                  data-testid="pos-currency-select"
+                >
+                  {FIAT_CURRENCY_OPTIONS.map((c) => (
+                    <option key={c.code} value={c.code}>
+                      {c.code} ({c.name})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
               {session.supported_assets.length > 1 ? (
                 <div className="flex flex-wrap items-center gap-1.5" data-testid="pos-asset-picker">
                   {session.supported_assets.map((asset) => {
@@ -1292,7 +1338,7 @@ export function PosCounter({ initialMerchantId }: { initialMerchantId?: string }
                 {creatingCharge
                   ? "Creating Quote…"
                   : chargeAmount
-                    ? "Charge " + formatFiatDisplay(chargeAmount, "USD")
+                    ? "Charge " + formatFiatDisplay(chargeAmount, selectedCurrency)
                     : "Enter Amount"}
               </button>
             </div>
