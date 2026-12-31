@@ -5,7 +5,6 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any, Final, Literal
 
-from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import ColumnElement, and_, or_
 
@@ -142,6 +141,8 @@ def buyer_visible_listing() -> ColumnElement[bool]:
 
 
 def apply_agent_update(endpoint: Endpoint, changes: dict[str, Any]) -> None:
+    from fastapi import HTTPException
+
     requested_type = changes.pop("listing_type", endpoint.listing_type)
     if requested_type != endpoint.listing_type:
         raise HTTPException(status_code=422, detail="listing_type cannot be changed after creation")
