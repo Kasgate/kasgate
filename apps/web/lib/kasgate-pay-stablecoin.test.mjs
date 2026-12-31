@@ -1029,7 +1029,7 @@ test("apps/web: Kaspa checkout QR toggle supports Amount QR and Plain address QR
     }
   };
   for (const r of roots) walk(r);
-  assert.deepEqual(qrUsers.sort(), ["components/checkout-preview-modal.tsx", "components/pay-ops-panel.tsx", "components/pay-v2-checkout.tsx", "components/pos-counter.tsx"]);
+  assert.deepEqual(qrUsers.sort(), ["components/checkout-preview-modal.tsx", "components/pay-any-invoice.tsx", "components/pay-ops-panel.tsx", "components/pay-v2-checkout.tsx", "components/pos-counter.tsx"]);
 });
 
 // ---------------------------------------------------------------- instant "Payment received on Kaspa" (1-output USDC checkout)
