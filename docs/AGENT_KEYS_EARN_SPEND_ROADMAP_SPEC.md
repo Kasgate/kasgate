@@ -13,7 +13,7 @@ Autonomous AI agents increasingly both **spend** KAS (paying HTTP 402 APIs and n
 
 This roadmap introduces **agent keys**: keys that are separate from the owner's treasury key, limited to a defined budget, scope and lifetime, and revocable at any time. It then adds **earn/spend hooks** so an agent can publish priced 402 endpoints and be paid only after a matching delivery receipt, with settlement going to the owner's KAS address or a KasGate Pay destination.
 
-> **Status Notice:** Features described in this specification are **Post-Mainnet Roadmap** items and are **not yet live on Testnet-10 or Mainnet Beta**. They are sequenced after Mainnet Beta and after the covenant pay-as-you-go addendum's testnet sign-off. The GateKeeper v2 roadmap (`docs/GATEKEEPER_V2_ROADMAP_SPEC.md`) already describes scoped TTL agent session keys as part of its Phase 1 spend controls; this specification details the agent-key model and the earn side.
+> **Status Notice:** Features described in this specification are **Post-Mainnet Roadmap** items and are **not yet live on Testnet-10 or Mainnet**. They are sequenced after the Mainnet launch and after the covenant pay-as-you-go addendum's testnet sign-off. The GateKeeper v2 roadmap (`docs/GATEKEEPER_V2_ROADMAP_SPEC.md`) already describes scoped TTL agent session keys as part of its Phase 1 spend controls; this specification details the agent-key model and the earn side.
 
 ### Principles
 - **Agent keys separate from treasury:** an agent never needs the owner's main wallet key.
@@ -75,7 +75,7 @@ Focus: let agents sell services and be paid safely.
 
 ## 5. Rollout Sequence & Dependencies
 
-1. **Prerequisite:** Mainnet Beta launched, and the covenant pay-as-you-go addendum signed off on testnet.
+1. **Prerequisite:** Mainnet launched, and the covenant pay-as-you-go addendum signed off on testnet.
 2. **Milestone AK-1 (Phase 1):** scoped agent sub-keys in `kasgate-mcp` and the SDKs.
 3. **Milestone AK-2 (Phase 2):** receipt-bound agent/worker payout hooks across KasRelay and KasGate Pay.
 

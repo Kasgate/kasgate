@@ -1,6 +1,6 @@
 # GateKeeper v2 — Autonomous Agent Spend Controls (Post-Mainnet Roadmap)
 
-- **Status:** Post-Mainnet Roadmap Specification *(Mainnet Beta ships first; not live on testnet yet)*
+- **Status:** Post-Mainnet Roadmap Specification *(Mainnet ships first; not live on testnet yet)*
 - **Base Commit:** `4da94d3` (`main`)
 - **Author:** KasGate Engineering
 - **Scope:** Non-custodial spend-policy engine, real-time observability & kill switches, and programmable escrow for autonomous AI agents paying HTTP 402 APIs on Kaspa L1
@@ -9,9 +9,9 @@
 
 ## 1. Overview & Roadmap Positioning
 
-GateKeeper is KasGate's non-custodial spend-control layer for autonomous AI agents. While **Mainnet Beta** prioritizes core Kaspa L1 HTTP 402 settlement, merchant onboarding, and the unified multi-wallet experience, **GateKeeper v2** is the post-mainnet architecture for teams deploying production AI agents with real KAS budgets.
+GateKeeper is KasGate's non-custodial spend-control layer for autonomous agents. While **Mainnet** prioritizes core Kaspa L1 HTTP 402 settlement, merchant onboarding, and the unified multi-wallet experience, **GateKeeper v2** is the post-mainnet architecture for teams deploying production automated agents with real KAS budgets.
 
-> **Status Notice:** Features described in this specification are **Post-Mainnet Roadmap** items and are **not yet live on Testnet-10**. Mainnet Beta ships first without blocking on GateKeeper v2.
+> **Status Notice:** Features described in this specification are **Post-Mainnet Roadmap** items and are **not yet live on Testnet-10**. Mainnet ships first without blocking on GateKeeper v2.
 
 ### Non-Custodial Guardrails
 - **Zero custody & zero pooled funds:** GateKeeper enforces spend policies without taking custody of treasury seed phrases or pooling funds across users. Agents sign transactions locally or via scoped, revocable session keys with strict spending envelopes.
@@ -62,7 +62,7 @@ GateKeeper is KasGate's non-custodial spend-control layer for autonomous AI agen
 
 ### Phase 1 — Core Spend Controls
 
-> **Implementation status:** Phase 1 (Milestone GK-2.1), Phase 2 (Milestone GK-2.2) and Phase 3 (Milestone GK-2.3) are implemented in `apps/gatekeeper/`. Phase 1 adds the versioned policy manifest, multi-window KAS & USD velocity limits, merchant/endpoint allowlists and denylists, quote-deviation guardrails, and scoped TTL session keys, exposed under `/v2/policy` and `/v2/session-keys`. Phase 2 adds policy-bound audit receipts with optional Kaspa L1 txid / ZK receipt binding (`/v2/audit/receipts`), manual kill switches and automated circuit breakers for consecutive upstream 5xx responses, denial bursts and price-spike streaks (`/v2/kill-switch/*`, `/v2/circuit-breaker/*`), non-blocking HMAC-SHA256 signed HTTP webhook, Telegram and Slack alerts with SSRF protection, and optional SQLite durability for the spend ledger, session keys, audit receipts and manual kill switches (`GATEKEEPER_V2_DB_PATH`). Phase 3 (Milestone GK-2.3) adds conditional hold-and-release escrow (`/v2/escrow/lock`, `/v2/escrow`, `/v2/escrow/{escrow_id}`, `/v2/escrow/{escrow_id}/audit-and-release`, `/v2/escrow/{escrow_id}/refund`), automated response auditing (HTTP status, non-empty payload, JSON validity and required keys, SHA-256 content-hash binding, latency SLA and upstream signature checks), and signed dispute evidence bundles (`/v2/disputes`) that pause further spend to the failing origin through the Phase 2 circuit breaker and emit a `dispute_triggered` alert; escrow records and dispute bundles are persisted alongside the other v2 state when `GATEKEEPER_V2_DB_PATH` is set, and dispute bundles are HMAC-SHA256 signed when `GATEKEEPER_DISPUTE_SIGNING_SECRET` is configured. Settlement goes through a pluggable covenant adapter whose default is a deterministic, non-custodial reference adapter that never holds keys or moves funds, ready for Kaspa L1 covenant primitives once they are finalized. GateKeeper v2 stays disabled unless a policy is configured (`GATEKEEPER_POLICY_PATH`), so GateKeeper v1 behaviour is unchanged by default. Phases 1–3 are implemented in `apps/gatekeeper/`; Testnet-10 deployment and verification plus Red-Team sign-off are pending before any Mainnet Beta promotion.
+> **Implementation status:** Phase 1 (Milestone GK-2.1), Phase 2 (Milestone GK-2.2) and Phase 3 (Milestone GK-2.3) are implemented in `apps/gatekeeper/`. Phase 1 adds the versioned policy manifest, multi-window KAS & USD velocity limits, merchant/endpoint allowlists and denylists, quote-deviation guardrails, and scoped TTL session keys, exposed under `/v2/policy` and `/v2/session-keys`. Phase 2 adds policy-bound audit receipts with optional Kaspa L1 txid / ZK receipt binding (`/v2/audit/receipts`), manual kill switches and automated circuit breakers for consecutive upstream 5xx responses, denial bursts and price-spike streaks (`/v2/kill-switch/*`, `/v2/circuit-breaker/*`), non-blocking HMAC-SHA256 signed HTTP webhook, Telegram and Slack alerts with SSRF protection, and optional SQLite durability for the spend ledger, session keys, audit receipts and manual kill switches (`GATEKEEPER_V2_DB_PATH`). Phase 3 (Milestone GK-2.3) adds conditional hold-and-release escrow (`/v2/escrow/lock`, `/v2/escrow`, `/v2/escrow/{escrow_id}`, `/v2/escrow/{escrow_id}/audit-and-release`, `/v2/escrow/{escrow_id}/refund`), automated response auditing (HTTP status, non-empty payload, JSON validity and required keys, SHA-256 content-hash binding, latency SLA and upstream signature checks), and signed dispute evidence bundles (`/v2/disputes`) that pause further spend to the failing origin through the Phase 2 circuit breaker and emit a `dispute_triggered` alert; escrow records and dispute bundles are persisted alongside the other v2 state when `GATEKEEPER_V2_DB_PATH` is set, and dispute bundles are HMAC-SHA256 signed when `GATEKEEPER_DISPUTE_SIGNING_SECRET` is configured. Settlement goes through a pluggable covenant adapter whose default is a deterministic, non-custodial reference adapter that never holds keys or moves funds, ready for Kaspa L1 covenant primitives once they are finalized. GateKeeper v2 stays disabled unless a policy is configured (`GATEKEEPER_POLICY_PATH`), so GateKeeper v1 behaviour is unchanged by default. Phases 1 to 3 are implemented in `apps/gatekeeper/`; Testnet-10 deployment and verification plus Red-Team sign-off are pending before any Mainnet promotion.
 
 Focus: Prevent runaway agent spend, rogue endpoints, and manipulated quotes before a single transaction is signed.
 
@@ -97,7 +97,7 @@ Focus: Protect high-value or multi-step agent purchases where response quality o
 
 ## 4. Rollout Sequence & Dependencies
 
-1. **Prerequisite (Mainnet Beta):** Stable Kaspa mainnet HTTP 402 settlement, merchant directory, and unified multi-wallet signing.
+1. **Prerequisite (Mainnet):** Stable Kaspa mainnet HTTP 402 settlement, merchant directory, and unified multi-wallet signing.
 2. **Milestone GK-2.1 (Phase 1):** Ship versioned policy schema, sompi/USD multi-window counters, allowlist/denylist engine, quote-deviation checks, and scoped TTL session keys across the GateKeeper service and Buyer SDKs.
 3. **Milestone GK-2.2 (Phase 2):** Ship policy-bound audit receipt exports, manual + automated kill-switch circuit breakers, and Telegram/Slack/HMAC webhook alerting.
 4. **Milestone GK-2.3 (Phase 3):** Integrate Kaspa L1 covenant-backed conditional escrow, automated response-auditor hooks, and dispute evidence bundles once mainnet covenant primitives are finalized and audited.

@@ -14,7 +14,7 @@ KasGate's covenant upgrades (`docs/COVENANTS_V2.md`) include a **streaming micro
 
 This addendum connects the two: GateKeeper routing gains covenant payment modes so agents pay for streams of micro-calls from vaults and vouchers, with funds always held in user-funded L1 covenant UTXOs and per-call settlement done off-chain through signed cumulative state.
 
-> **Status Notice:** This addendum is a **Post-Mainnet Roadmap** item. The covenant contracts exist on testnet-10, but the GateKeeper integration described here is **not yet live**. Mainnet Beta ships first and is not blocked by this work.
+> **Status Notice:** This addendum is a **Post-Mainnet Roadmap** item. The covenant contracts exist on testnet-10, but the GateKeeper integration described here is **not yet live**. Mainnet ships first and is not blocked by this work.
 
 ### Non-Custodial Guardrails
 - Funds stay in user-funded L1 covenant UTXOs; KasGate never holds vault or voucher funds and never signs for users.
@@ -41,7 +41,7 @@ This addendum connects the two: GateKeeper routing gains covenant payment modes 
 
 | Capability | Specification |
 | --- | --- |
-| **New payment modes** | Add `covenant_streaming_vault` and `covenant_compute_voucher` payment modes to GateKeeper routing, selected when a call is below the direct-L1 cut-off or when the agent prefers a vault. |
+| **New payment modes** | Add `covenant_streaming_vault` and `covenant_compute_voucher` payment modes to GateKeeper routing, tried first on Testnet 10 when the caller prefers a vault or the call is below 20 KAS. The gateway accepts direct L1 payment at every amount from the 0.6 KAS minimum, with the same fee. On Testnet 10, the GateKeeper client pays from a funded vault or prepaid balance first below 20 KAS when one exists, falling back to direct L1. On Mainnet, vaults and payment channels are disabled, and payment is direct L1 at any amount from the 0.6 KAS minimum. As a separate option, the Python SDK on either network uses an existing prepaid balance first below 20 KAS and falls back to direct L1 when that balance is unavailable or insufficient. |
 | **Vault-aware pre-flight** | Before paying, check that the vault UTXO is unspent, that the remaining allowance covers the 402 price within the agent's budget caps, and that the current DAA score is below the vault expiry minus the close buffer. Fail closed on any failed check. |
 
 ### Phase 2 — Cumulative State Signing & Close Paths
@@ -75,7 +75,7 @@ This addendum connects the two: GateKeeper routing gains covenant payment modes 
 
 ## 5. Rollout Sequence & Dependencies
 
-1. **Prerequisite:** Mainnet Beta launched; covenant contracts reviewed for the target network.
+1. **Prerequisite:** Mainnet launched; covenant contracts reviewed for the target network.
 2. **Milestone CV-1 (Phase 1):** covenant payment modes and pre-flight checks.
 3. **Milestone CV-2 (Phase 2):** cumulative state signing and all close paths.
 4. **Milestone CV-3 (Phase 3):** MCP tools and metrics.

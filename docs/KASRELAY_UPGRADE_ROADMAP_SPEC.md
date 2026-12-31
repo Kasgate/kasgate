@@ -18,7 +18,7 @@ The **KasRelay Upgrade** turns this into a production-grade, agent-friendly mark
 ### Non-Custodial Guardrails
 - **Strictly non-custodial and stateless:** no pooled operator balances and no escrow held by KasGate. Payments settle directly on Kaspa L1 to the operator's own address, or through the existing non-custodial KasGate Pay stablecoin settlement route.
 - **Deterministic and idempotent:** a retried paid request is served at most once per payment, and every paid call can be tied to a verifiable receipt.
-- **Configuration parity:** the same configuration model is used on testnet-10 and Mainnet Beta, with the network chosen explicitly and validated at start-up.
+- **Configuration parity:** the same configuration model is used on testnet-10 and Mainnet, with the network chosen explicitly and validated at start-up.
 - **Fee:** KasRelay's platform fee is **1.5%**, active for `kaspa-node` endpoints. The fee is always shown separately from the operator payout.
 
 ---
@@ -94,8 +94,8 @@ Focus: make running a KasRelay node simple, observable and resilient.
 
 ## 5. Rollout Sequence & Dependencies
 
-1. **Prerequisite (Mainnet Beta):** stable mainnet HTTP 402 settlement, KasGate Pay settlement and the GateKeeper service on mainnet.
-2. **Milestone KR-1 (Phase 1):** challenge schema, proof-of-delivery receipts and idempotent retries, after Mainnet Beta.
+1. **Prerequisite (Mainnet):** stable mainnet HTTP 402 settlement, KasGate Pay settlement and the GateKeeper service on mainnet.
+2. **Milestone KR-1 (Phase 1):** challenge schema, proof-of-delivery receipts and idempotent retries, after the Mainnet launch.
 3. **Milestone KR-2 (Phase 2):** discovery manifest, session caps and allowlists, partial-failure rules; depends on KR-1 and aligns with the GateKeeper v2 roadmap and scoped agent keys.
 4. **Milestone KR-3 (Phase 3):** operator payouts and auditable fee split; depends on KasGate Pay stablecoin settlement on mainnet and on KasRelay billing.
 5. **Milestone KR-4 (Phase 4):** operator packaging, probes, routing and the chaos/load checklist.
