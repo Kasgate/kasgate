@@ -485,3 +485,130 @@ async def test_real_gateway_registers_alerts(h: Harness) -> None:
         ("/v1/pay/links", "pay_links"),
     ):
         assert error_alerts.flow_for(route) == expected
+
+
+async def _call_link_gateway(
+    monkeypatch: pytest.MonkeyPatch,
+    h: Harness,
+    method: str,
+    template: str,
+    identifier: str,
+    mode: str,
+) -> None:
+    from app.main import iter_leaf_routes
+
+    real = create_app()
+    found = False
+    for route in iter_leaf_routes(real.routes):
+        path = getattr(route, "path", "")
+        if path.startswith("/pay/stablecoin"):
+            path = "/v1" + path
+        if path == template and method in (getattr(route, "methods", None) or set()):
+            found = True
+    assert found, (method, template)
+
+    app = FastAPI()
+    app.state.redis = h.redis
+    app.dependency_overrides.update(h.app.dependency_overrides)
+
+    async def failing(request: Request) -> JSONResponse:
+        if mode == "raise":
+            raise CheckFailure(identifier)
+        return JSONResponse(status_code=503, content={"error": "internal"})
+
+    app.add_api_route(template, failing, methods=[method])
+    install_error_alerts(app)
+    app.state.error_alerts.clock = lambda: h.now
+    path = re.sub(r"\{[^}]+\}", identifier, template)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, raise_app_exceptions=False), base_url="http://gateway.test"
+    ) as client:
+        result = await client.request(method, path)
+        await app.state.error_alerts.drain()
+    assert result.status_code == (500 if mode == "raise" else 503)
+    assert len(h.payloads) == 1
+    assert h.payloads[0]["route"] == template
+    assert identifier not in json.dumps(h.payloads[0])
+
+
+PUBLIC_LINK_ROUTES = [
+    ("GET", "/v1/pay/links/public/{slug}"),
+    ("POST", "/v1/pay/links/public/{slug}/sessions"),
+]
+SHARED_LINK_ROUTES = [
+    ("GET", "/v1/pay/sessions/{session_id}"),
+    ("POST", "/v1/pay/sessions/{session_id}/confirm"),
+    ("POST", "/v1/pay/sessions/{session_id}/refresh"),
+    ("POST", "/v1/pay/sessions/{session_id}/onramp"),
+]
+
+
+@pytest.mark.parametrize(("method", "template"), PUBLIC_LINK_ROUTES)
+@pytest.mark.parametrize("mode", ["503", "raise"])
+async def test_public_pay_link_routes(
+    h: Harness, monkeypatch: pytest.MonkeyPatch, method: str, template: str, mode: str
+) -> None:
+    await _call_link_gateway(monkeypatch, h, method, template, "private-link-slug", mode)
+    assert h.payloads[0]["flow"] == "pay_links"
+
+
+@pytest.mark.parametrize(("method", "template"), SHARED_LINK_ROUTES)
+@pytest.mark.parametrize("linked", [True, False])
+async def test_shared_checkout_routes_classify_link_sessions(
+    h: Harness, monkeypatch: pytest.MonkeyPatch, method: str, template: str, linked: bool
+) -> None:
+    session_id = "pay_" + "c" * 32
+    link_id = str(uuid.uuid4())
+    await h.redis.set(
+        f"kasgate:pay:session:{session_id}",
+        json.dumps({"merchant_id": str(DEMO), "pay_link_id": link_id if linked else None}),
+    )
+    await _call_link_gateway(monkeypatch, h, method, template, session_id, "503")
+    assert h.payloads[0]["flow"] == ("pay_links" if linked else "checkout")
+    assert link_id not in json.dumps(h.payloads[0])
+
+
+async def test_linked_session_database_fallback(
+    h: Harness, monkeypatch: pytest.MonkeyPatch, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    h.app.dependency_overrides[get_sessionmaker] = lambda: sessionmaker
+    session_id = "pay_" + "d" * 32
+    await h.redis.set(f"kasgate:pay:session:{session_id}", json.dumps({"merchant_id": str(DEMO)}))
+
+    calls: list[Any] = []
+
+    async def db_lookup(self: ErrorAlerts, statement: Any) -> list[Any]:
+        async with sessionmaker() as db:
+            await db.execute(statement)
+        calls.append(statement)
+        return [str(uuid.uuid4())]
+
+    monkeypatch.setattr(ErrorAlerts, "_db_lookup", db_lookup)
+    await _call_link_gateway(
+        monkeypatch, h, "POST", "/v1/pay/sessions/{session_id}/confirm", session_id, "raise"
+    )
+    assert len(calls) == 1
+    assert h.payloads[0]["flow"] == "pay_links"
+
+    h.sent.clear()
+    await _call_link_gateway(
+        monkeypatch,
+        h,
+        "POST",
+        "/v1/pay/stablecoin/settlements/{settlement_id}/payment",
+        str(uuid.uuid4()),
+        "503",
+    )
+    assert len(calls) == 2
+    assert h.payloads[0]["flow"] == "pay_links"
+
+
+async def test_link_lookup_failure_keeps_checkout_alert(h: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def unavailable(self: ErrorAlerts, statement: Any) -> list[Any]:
+        raise ConnectionError("database unavailable")
+
+    monkeypatch.setattr(ErrorAlerts, "_db_lookup", unavailable)
+    await _call_link_gateway(
+        monkeypatch, h, "GET", "/v1/pay/sessions/{session_id}", "pay_" + "e" * 32, "503"
+    )
+    assert h.payloads[0]["flow"] == "checkout"

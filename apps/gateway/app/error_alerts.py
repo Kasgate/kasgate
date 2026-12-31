@@ -303,6 +303,64 @@ class ErrorAlerts:
             await asyncio.gather(*tasks, return_exceptions=True)
         self.tasks.clear()
 
+    async def _db_lookup(self, statement: Any) -> list[Any]:
+        from app.deps import get_sessionmaker
+
+        override = self.app.dependency_overrides.get(get_sessionmaker)
+        if override is not None:
+            maker = override()
+            if asyncio.iscoroutine(maker):
+                maker = await maker
+        else:
+            maker = get_sessionmaker()
+        async with maker() as db:
+            row = (await db.execute(statement)).first()
+        return list(row) if row is not None else []
+
+    async def classify_linked_session(self, event: AlertEvent) -> None:
+        """Shared checkout routes also serve sessions opened from a public Pay Link."""
+        from app.models import PayOrder, StablecoinSettlement
+
+        if event.flow != "checkout":
+            return
+        redis = getattr(self.app.state, "redis", None)
+        sid = event.params.get("session_id")
+
+        async def lookup() -> list[Any]:
+            with contextlib.suppress(Exception):
+                async with asyncio.timeout(LOOKUP_TIMEOUT_SECONDS):
+                    return await self._db_lookup(query)
+            return []
+
+        query: Any = None
+        if event.route.startswith("/v1/pay/sessions/{session_id}") and isinstance(sid, str):
+            if redis is not None:
+                with contextlib.suppress(Exception):
+                    async with asyncio.timeout(LOOKUP_TIMEOUT_SECONDS):
+                        raw = await redis.get(f"kasgate:pay:session:{sid}")
+                    if raw is not None:
+                        data = json.loads(raw)
+                        if isinstance(data, dict) and "pay_link_id" in data:
+                            if data["pay_link_id"]:
+                                event.flow = "pay_links"
+                            return
+            if re.fullmatch(r"pay_[0-9a-f]{32}", sid):
+                query = select(PayOrder.pay_link_id).where(PayOrder.session_id == sid)
+        elif event.route.startswith("/v1/pay/stablecoin/settlements/{settlement_id}"):
+            try:
+                settlement = uuid.UUID(str(event.params.get("settlement_id")))
+            except ValueError:
+                return
+            query = (
+                select(PayOrder.pay_link_id)
+                .join(StablecoinSettlement, StablecoinSettlement.pay_order_id == PayOrder.id)
+                .where(StablecoinSettlement.id == settlement)
+            )
+        if query is not None:
+            found = await lookup()
+            if found and found[0]:
+                event.flow = "pay_links"
+
     async def _run(self, event: AlertEvent, settings: Settings) -> None:
         try:
             ignored = ignored_merchants(settings)
@@ -315,6 +373,7 @@ class ErrorAlerts:
             if redis is None:
                 logger.warning("error alert dropped: Redis is unavailable")
                 return
+            await self.classify_linked_session(event)
             now = self.clock()
             network = settings.kaspa_network
             digest = hashlib.sha256(f"{event.route}\n{event.error_type}".encode()).hexdigest()[:32]
@@ -537,6 +596,9 @@ class ErrorAlertMiddleware:
                             return
                 route = route_template(scope, path)
                 flow = flow_for(route) or initial
+                endpoint = scope.get("endpoint")
+                if getattr(endpoint, "__module__", None) == "app.pay_links":
+                    flow = "pay_links"
                 if exc is not None:
                     name = type(exc).__name__
                     error_type = name if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,79}", name) else "Exception"
