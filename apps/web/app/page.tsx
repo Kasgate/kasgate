@@ -354,7 +354,7 @@ function PayForReal() {
         ))}
       </ol>
       {IS_TESTNET && <FaucetBox />}
-      <p className="mt-4 text-sm text-zinc-400">Then connect KasWare and pay: the beta guide walks through it, and the directory lists endpoints to call.</p>
+      <p className="mt-4 text-sm text-zinc-400">Then connect KasWare and pay: the testnet guide walks through it, and the directory lists endpoints to call.</p>
       <div className="mt-4 flex flex-wrap gap-3">
         <Link href="/beta" className="btn-primary px-5 py-2.5">
           <Wallet className="h-4 w-4" aria-hidden />

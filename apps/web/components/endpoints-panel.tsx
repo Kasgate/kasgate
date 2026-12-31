@@ -135,17 +135,13 @@ export function EndpointsPanel({ endpoints, onChanged, onUnauthorized, onJumpToP
                             : "border-sky-800 bg-sky-500/10 text-sky-300")
                         }
                         data-settlement-route={settlementRouteLabel(endpoint)}
-                        title={
-                          settlementRouteLabel(endpoint) === "Direct L1"
-                            ? "20 KAS or more per call: settles directly on Kaspa L1"
-                            : "Under 20 KAS per call: routed via the vault and settled in batches"
-                        }
+                        title="Settles on Kaspa L1 at any price. Below 20 KAS, buyers may pay from a prepaid vault."
                       >
                         {settlementRouteLabel(endpoint)}
                       </span>
                     ) : endpoint.pricing_mode === "metered" || endpoint.price_currency === "USD" ? (
-                      <span className="badge border-zinc-700 bg-zinc-900 text-zinc-400" data-settlement-route="per-quote" title="Quoted in KAS per call: 20 KAS or more settles Direct L1, smaller amounts are Vault-batched">
-                        Direct L1 / Vault-batched per quote
+                      <span className="badge border-zinc-700 bg-zinc-900 text-zinc-400" data-settlement-route="per-quote" title="Settles on Kaspa L1 at any price. Below 20 KAS, buyers may pay from a prepaid vault.">
+                        Direct L1
                       </span>
                     ) : null}
                     {endpoint.is_public_listed ? <span className="badge border-zinc-700 bg-zinc-900 text-zinc-400">listed</span> : null}
@@ -168,6 +164,12 @@ export function EndpointsPanel({ endpoints, onChanged, onUnauthorized, onJumpToP
                     <code className="max-w-full overflow-x-auto rounded border border-zinc-800 bg-zinc-950 px-2 py-1 font-mono text-xs text-kas-300">{endpoint.proxy_url}</code>
                     <CopyButton value={endpoint.proxy_url} label="Copy" />
                   </div>
+                  <p className="mt-2 text-xs text-zinc-400" data-endpoint-platform-fee="">
+                    Settles on Kaspa L1 at any price. Below 20 KAS, buyers may pay from a prepaid vault.{" "}
+                    <Link href="/legal/fees#gatekeeper" className="text-kas-300 underline underline-offset-2">
+                      Fee details
+                    </Link>
+                  </p>
                   <p className="mt-2 flex items-center gap-1 truncate font-mono text-xs text-zinc-500">
                     <ExternalLink className="h-3 w-3 shrink-0" aria-hidden />
                     {endpoint.upstream_url}

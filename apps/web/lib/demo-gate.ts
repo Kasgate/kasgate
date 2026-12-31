@@ -3,7 +3,7 @@ import type { KaspaNetwork } from "./types";
 
 /**
  * Demo / sandbox flows (the no-wallet home demo, the /pay sandbox store, simulated payments and simulated refund
- * payouts) exist on Kaspa testnet-10 only. Mainnet Beta is a live service: none of them may run there.
+ * payouts) exist on Kaspa testnet-10 only. Mainnet is a live service: none of them may run there.
  *
  * Pure: pass the build network and, on the server, the runtime KASPA_NETWORK value.
  */

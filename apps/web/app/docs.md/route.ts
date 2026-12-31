@@ -8,7 +8,7 @@ export function GET(): Response {
     status: 200,
     headers: {
       "Content-Type": "text/markdown; charset=utf-8",
-      "Cache-Control": "public, max-age=300, stale-while-revalidate=600",
+      "Cache-Control": "public, max-age=300, s-maxage=300, stale-while-revalidate=600",
       Vary: "Accept",
       "X-Content-Type-Options": "nosniff",
       "X-Robots-Tag": "noindex",

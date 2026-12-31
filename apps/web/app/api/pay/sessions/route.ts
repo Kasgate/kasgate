@@ -10,7 +10,7 @@ export async function POST(request: Request): Promise<Response> {
   if (body === null) return payError("Request body must be a JSON object (max 8 KB).", 400, "invalid_request");
   const checked = checkCreateSessionRequest(body);
   if (!checked.ok) return payError(checked.error, 422, checked.code ?? "invalid_request");
-  // Mainnet Beta is live-only: a demo (sandbox) checkout request is refused before it reaches the gateway.
+  // Mainnet is live-only: a demo (sandbox) checkout request is refused before it reaches the gateway.
   if (checked.value.demo === true && !serverDemoFlowsEnabled()) return payError(DEMO_DISABLED_MESSAGE, 403, DEMO_DISABLED_CODE);
   return forwardPay("/v1/pay/sessions", { method: "POST", body: checked.value, notFoundMeansUnavailable: true });
 }

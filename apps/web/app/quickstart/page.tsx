@@ -23,7 +23,7 @@ npm install ./kasgate/packages/js-client
 #    https://github.com/kaspanet/rusty-kaspa/releases, unzip it, then point to its Node build
 export KASPA_WASM_PATH=$PWD/kaspa-wasm32-sdk/nodejs/kaspa`;
 const DEMO_URL = `${GATEWAY_PUBLIC_URL}/p/${DEMO_ENDPOINT_SLUG}`;
-/** Mainnet Beta has no public demo endpoint: samples call the seller's own /p/<slug> URL. */
+/** Mainnet has no public demo endpoint: samples call the seller's own /p/<slug> URL. */
 const SAMPLE_URL = IS_TESTNET ? DEMO_URL : `${GATEWAY_PUBLIC_URL}/p/<your-slug>`;
 
 const CURL_402 = `# Call your paid URL with no payment: the gateway answers HTTP 402 with the exact terms.
@@ -129,12 +129,12 @@ export default function QuickstartPage() {
     <div className="mx-auto max-w-3xl px-4 py-12">
       <span className="badge border-amber-800 bg-amber-950/50 font-mono text-amber-300">
         <Rocket className="mr-1 h-3 w-3" aria-hidden />
-        quickstart · {IS_TESTNET ? "testnet beta" : "mainnet beta"} · {NETWORK_LABEL}
+        quickstart · {IS_TESTNET ? "testnet" : "mainnet"} · {NETWORK_LABEL}
       </span>
       <h1 className="mt-4 text-3xl font-bold tracking-tight text-zinc-50">Live in 5 minutes</h1>
       <p className="mt-4 text-zinc-400">
         Two tracks: put a paywall in front of your API and get paid in KAS per call, or call a paid API from Python or an MCP client and pay on-chain. Everything here
-        {IS_TESTNET ? "runs on Kaspa testnet-10 with free test coins that have no value" : "runs on Kaspa mainnet with real KAS"}. KasGate is in Mainnet Beta and is non-custodial: it never holds funds or private keys. It has
+        {IS_TESTNET ? "runs on Kaspa testnet-10 with free test coins that have no value" : "runs on Kaspa mainnet with real KAS"}. KasGate is live on Mainnet and is non-custodial: it never holds funds or private keys. It has
         been internally red-teamed and has not yet had an independent security audit; an independent third-party security audit is planned. Start with small amounts on
         mainnet.
       </p>
@@ -250,7 +250,7 @@ export default function QuickstartPage() {
           <Step n={3} title="Get test KAS from the on-site faucet">
             <p>
               Paste your <Code>kaspatest:</Code> address below. One claim per address and per IP every 24 hours. If the faucet is empty, the official TN10 faucet and the Kaspa
-              Discord <Code>#testnet</Code> channel are the fallback (see the <TextLink href="/beta">beta guide</TextLink>).
+              Discord <Code>#testnet</Code> channel are the fallback (see the <TextLink href="/beta">testnet guide</TextLink>).
             </p>
             <FaucetBox />
           </Step>
@@ -310,10 +310,10 @@ export default function QuickstartPage() {
       <section className="mt-16 rounded-lg border border-zinc-800 bg-zinc-900/40 p-5 text-sm text-zinc-400">
         <h2 className="text-lg font-semibold text-zinc-100">Good to know</h2>
         <ul className="mt-3 list-disc space-y-1.5 pl-5">
-          <li>{IS_TESTNET ? <>The steps on this page use testnet-10: network <Code>kaspa:testnet-10</Code>, addresses starting with <Code>kaspatest:</Code>. KasGate is in Mainnet Beta; start with small amounts on mainnet.</> : <>The steps on this page use Kaspa mainnet: network <Code>kaspa:mainnet</Code>, addresses starting with <Code>kaspa:</Code>. KasGate is in Mainnet Beta; start with small amounts.</>}</li>
+          <li>{IS_TESTNET ? <>The steps on this page use testnet-10: network <Code>kaspa:testnet-10</Code>, addresses starting with <Code>kaspatest:</Code>. KasGate is live on Mainnet; start with small amounts on mainnet.</> : <>The steps on this page use Kaspa mainnet: network <Code>kaspa:mainnet</Code>, addresses starting with <Code>kaspa:</Code>. KasGate is live on Mainnet; start with small amounts.</>}</li>
           <li>Fee: max(1.0%, 0.2 KAS) per paid call. Minimum price 0.6 KAS. Prepaid credit allows smaller prices; see the SDK README.</li>
           <li>
-            More: {IS_TESTNET ? (<><TextLink href="/beta">beta guide</TextLink>, </>) : null}<TextLink href="/directory">directory</TextLink>,{" "}
+            More: {IS_TESTNET ? (<><TextLink href="/beta">testnet guide</TextLink>, </>) : null}<TextLink href="/directory">directory</TextLink>,{" "}
             <Ext href={`${GITHUB_REPO_URL}/issues/new?template=bug_report.yml`}>report a bug</Ext>.
           </li>
           <li>

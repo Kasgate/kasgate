@@ -6,7 +6,7 @@ import { DIRECTORY_CATEGORIES, DIRECTORY_CATEGORY_ENDPOINTS } from "@/lib/direct
 import { MAINNET_GATEWAY_URL, TESTNET_GATEWAY_URL, pageMetadata } from "@/lib/seo";
 
 export const metadata: Metadata = pageMetadata({
-  title: IS_TESTNET ? "Directory categories and utility pack (Testnet)" : "Directory categories and utility pack (Mainnet Beta)",
+  title: IS_TESTNET ? "Directory categories and utility pack (Testnet)" : "Directory categories and utility pack (Mainnet)",
   description: IS_TESTNET
     ? "The five KasGate directory categories and the self hosted utility endpoints, with copy pasteable curl examples. Kaspa testnet-10."
     : "The five KasGate directory categories and the self hosted utility endpoints, with copy pasteable curl examples. Kaspa mainnet.",
@@ -72,7 +72,7 @@ export default function DirectoryDocsPage() {
         {IS_TESTNET ? (
           <span className="badge border-amber-800 bg-amber-950/50 font-mono text-amber-300">Testnet</span>
         ) : (
-          <span className="badge border-kas-800 bg-kas-900/30 font-mono text-kas-300">Mainnet Beta</span>
+          <span className="badge border-kas-800 bg-kas-900/30 font-mono text-kas-300">Mainnet</span>
         )}
       </div>
       <p className="mt-4 text-zinc-400">

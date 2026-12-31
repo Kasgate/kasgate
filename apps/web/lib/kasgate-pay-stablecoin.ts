@@ -32,7 +32,7 @@ export const DEFAULT_PROTOCOL_FEE_BPS = 75;
 export const SWAP_SPREAD_BUFFER_BPS = 200;
 export const DEFAULT_PROTOCOL_FEE_MIN_SOMPI = 20_000_000n;
 
-/** Beta caps (config.py swap_beta_*): per checkout, per merchant per day, global per day (USD). */
+/** Stablecoin limits (config.py swap_beta_*): per checkout, per merchant per day, global per day (USD). */
 export const BETA_CAPS = { checkoutUsd: "250", merchantDailyUsd: "2500", globalDailyUsd: "10000" } as const;
 export interface BetaCaps {
   checkoutUsd: string;
@@ -69,7 +69,7 @@ export const CHECKOUT_RAILS: readonly CheckoutRail[] = [
 /** Rails offered in the dashboard selector: Direct KAS and USDC on Base (tron:usdt is retired). */
 export const SELECTABLE_CHECKOUT_RAILS: readonly CheckoutRail[] = CHECKOUT_RAILS.filter((r) => r.id !== "tron:usdt");
 
-/** Mainnet Beta coming-soon stablecoin rails: displayed in the dashboard selector, always disabled and never selectable. None left: USDT on Base is live. */
+/** Mainnet coming-soon stablecoin rails: displayed in the dashboard selector, always disabled and never selectable. None left: USDT on Base is live. */
 export interface ComingSoonCheckoutRail {
   id: "base:usdt";
   label: string;
@@ -238,12 +238,12 @@ function usdToMicros(value: string): bigint | null {
   return BigInt(m[1] ?? "0") * 1_000_000n + BigInt((m[2] ?? "").padEnd(6, "0") || "0");
 }
 
-/** Null when the amount fits the per-checkout Beta cap, else the buyer-facing reason. */
+/** Null when the amount fits the per-checkout stablecoin limit, else the buyer-facing reason. */
 export function checkoutCapError(amountUsd: string, caps: BetaCaps = BETA_CAPS): string | null {
   const amount = usdToMicros(amountUsd);
   const cap = usdToMicros(caps.checkoutUsd);
   if (amount === null || amount <= 0n) return "Enter a positive USD amount.";
-  if (cap !== null && amount > cap) return "Stablecoin checkout is capped at $" + caps.checkoutUsd + " per checkout during the Beta. Pay with Direct KAS instead.";
+  if (cap !== null && amount > cap) return "Stablecoin checkout is capped at $" + caps.checkoutUsd + " per checkout. Pay with Direct KAS instead.";
   return null;
 }
 
@@ -255,7 +255,7 @@ export function formatCapUsd(value: string): string {
 }
 
 export function betaCapsNotice(caps: BetaCaps = BETA_CAPS): string {
-  return "Beta caps: " + formatCapUsd(caps.checkoutUsd) + " per checkout, " + formatCapUsd(caps.merchantDailyUsd) + " per merchant per day, " + formatCapUsd(caps.globalDailyUsd) + " global per day.";
+  return "Stablecoin limits: " + formatCapUsd(caps.checkoutUsd) + " per checkout, " + formatCapUsd(caps.merchantDailyUsd) + " per merchant per day, " + formatCapUsd(caps.globalDailyUsd) + " global per day.";
 }
 
 // Addresses --------------------------------------------------------------------------------------------------------
@@ -564,7 +564,7 @@ export function settlementHashes(s: Pick<StablecoinSettlement, "rail" | "buyer_k
 /** Human text for the gateway's stable error codes (pay_routes.py + swap/types.py). */
 export const STABLECOIN_ERROR_TEXT: Record<string, string> = {
   stablecoin_settlement_disabled: "Stablecoin settlement is not enabled on this gateway.",
-  swap_cap_exceeded: "This checkout would exceed a Beta cap. Pay with Direct KAS or try a smaller amount.",
+  swap_cap_exceeded: "This checkout would exceed a stablecoin limit. Pay with Direct KAS or try a smaller amount.",
   invalid_refund_address: "The refund address was rejected. Use a " + SC_HRP + ": address you own.",
   invalid_payout_address: "The merchant payout address was rejected for this rail.",
   invalid_amount: "The amount was rejected. Enter a positive USD amount such as 49.99.",

@@ -29,10 +29,10 @@ const FORBIDDEN = new RegExp(["change" + "now", "change" + "lly", "0" + "\\.4\\s
 
 // ---- /llms.txt ---------------------------------------------------------------------------------------------------
 
-test("llms.txt mainnet: states Mainnet Beta is live and covers KasGate Pay and GateKeeper", () => {
+test("llms.txt mainnet: states KasGate is live and covers KasGate Pay and GateKeeper", () => {
   const txt = llmsTxt(false);
   for (const fact of [
-    "KasGate Mainnet Beta is LIVE on kaspa:mainnet",
+    "KasGate is LIVE on kaspa:mainnet",
     "https://kasgate.app",
     "https://gw.kasgate.app",
     "https://api.kasgate.app",
@@ -63,9 +63,9 @@ test("llms.txt mainnet: states Mainnet Beta is live and covers KasGate Pay and G
   assert.doesNotMatch(txt, FORBIDDEN);
 });
 
-test("llms.txt testnet: labels the TN10 sandbox and points to live Mainnet Beta", () => {
+test("llms.txt testnet: labels the TN10 sandbox and points to live Mainnet", () => {
   const txt = llmsTxt(true);
-  for (const fact of ["kaspa:testnet-10", "sandbox", "https://testnet.kasgate.app", "https://gw-testnet.kasgate.app", "Mainnet Beta is live", "https://kasgate.app"]) {
+  for (const fact of ["kaspa:testnet-10", "sandbox", "https://testnet.kasgate.app", "https://gw-testnet.kasgate.app", "KasGate is live on kaspa:mainnet", "https://kasgate.app"]) {
     assert.ok(txt.includes(fact), "testnet llms.txt missing: " + fact);
   }
   assert.doesNotMatch(txt, FORBIDDEN);
