@@ -85,6 +85,9 @@ def test_header_keeps_original_columns_and_appends_refund_columns() -> None:
         "refund_asset_amount",
         "refund_kas_usd_rate",
         "refund_usd_value",
+        "filing_currency",
+        "kas_filing_rate_at_sale",
+        "kas_filing_rate_at_refund",
     ]
 
 
@@ -106,6 +109,9 @@ async def test_order_without_refunds_exports_one_unchanged_order_row(
         "refund_asset_amount",
         "refund_kas_usd_rate",
         "refund_usd_value",
+        "filing_currency",
+        "kas_filing_rate_at_sale",
+        "kas_filing_rate_at_refund",
     ]
     assert len(rows) == 1
     row = rows[0]
@@ -125,7 +131,7 @@ async def test_order_without_refunds_exports_one_unchanged_order_row(
         "",
     )
     assert row["row_type"] == "order"
-    assert all(row[c] == "" for c in CSV_COLUMNS[38:])
+    assert all(row[c] == "" for c in CSV_COLUMNS[38:-3])
 
     # A pending refund has not moved funds, so it adds no refund row.
     pending = await pay.client.post(f"/v1/pay/orders/{sid}/refunds", json={"amount_kas": "1"}, headers=auth)
@@ -167,7 +173,7 @@ async def test_each_completed_refund_is_a_linked_row(
     assert order["refunded_kas"] == f"{count}.00000000"
     assert order["refund_tx_hashes"] == ";".join(tx for _, tx in expected)
     assert order["kas_tx_id"] == _tx(f"csv-refunds-pay-{count}")
-    assert all(order[c] == "" for c in CSV_COLUMNS[38:])
+    assert all(order[c] == "" for c in CSV_COLUMNS[38:-3])
     refunds = rows[1 : 1 + count]
     assert [(r["refund_id"], r["refund_txid"]) for r in refunds] == expected
     for refund in refunds:
@@ -339,7 +345,15 @@ async def test_export_includes_each_refund_asset_from_database(
             db.add(refund)
 
     header, rows = await _export(pay, auth)
-    assert header[-4:] == ["refund_asset", "refund_asset_amount", "refund_kas_usd_rate", "refund_usd_value"]
+    assert header[-7:] == [
+        "refund_asset",
+        "refund_asset_amount",
+        "refund_kas_usd_rate",
+        "refund_usd_value",
+        "filing_currency",
+        "kas_filing_rate_at_sale",
+        "kas_filing_rate_at_refund",
+    ]
     order_row = rows[0]
     assert (order_row["session_id"], order_row["row_type"]) == (sid, "order")
     assert order_row["refund_asset"] == order_row["refund_asset_amount"] == ""

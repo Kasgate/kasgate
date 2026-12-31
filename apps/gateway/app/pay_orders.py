@@ -309,6 +309,13 @@ def _order_values(session: "PaySession") -> dict[str, Any]:
         "rate_expires_at": _dt(session.rate_expires_at) or datetime.fromisoformat(session.expires_at),
         "settled_at": _dt(session.settled_at),
         "pay_link_id": None if session.pay_link_id is None else uuid.UUID(session.pay_link_id),
+        "price_currency": session.fiat_currency,
+        "fiat_amount": None if session.fiat_amount is None else Decimal(session.fiat_amount),
+        "usd_fiat_rate": None if session.usd_fiat_rate is None else Decimal(session.usd_fiat_rate),
+        "filing_currency": session.filing_currency,
+        "kas_filing_rate_at_sale": (
+            None if session.kas_filing_rate_at_sale is None else Decimal(session.kas_filing_rate_at_sale)
+        ),
     }
 
 

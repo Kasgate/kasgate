@@ -166,6 +166,10 @@ CSV_COLUMNS: Final = (
     # Rate and value captured when the refund completed (appended; earlier columns are unchanged).
     "refund_kas_usd_rate",
     "refund_usd_value",
+    # Filing currency per KAS, snapshotted at sale and at refund completion (appended; earlier columns unchanged).
+    "filing_currency",
+    "kas_filing_rate_at_sale",
+    "kas_filing_rate_at_refund",
 )
 EXPORT_ASSETS: Final = ("ALL", "KAS", "USDC", "USDT")
 _DATE_ONLY_RE: Final = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
@@ -246,6 +250,17 @@ def _iso(value: datetime | None) -> str | None:
 
 def _usd(value: Decimal) -> str:
     return usd_str(Decimal(value))
+
+
+async def _filing_rate_at_refund(
+    request: Request, redis: Redis, order: PayOrder, completion_rate: Decimal | None
+) -> Decimal | None:
+    """Filing currency per KAS at refund completion, from the filing currency snapshotted on the order."""
+    if completion_rate is None or order.filing_currency is None:
+        return None
+    from app.fiat_fx import filing_rate, http_client_of
+
+    return await filing_rate(redis, http_client_of(request.app.state), Decimal(completion_rate), order.filing_currency)
 
 
 def refund_day_fields(refund: PayRefund) -> dict[str, str | None]:
@@ -1241,6 +1256,7 @@ async def confirm_refund(
                 refund.status = PAY_REFUND_COMPLETED
                 refund.completed_at = completed_at
                 refund.refund_kas_usd_rate = completion_rate
+                refund.kas_filing_rate_at_refund = await _filing_rate_at_refund(request, redis, order, completion_rate)
                 order.refund_count += 1
                 order.refunded_sompi += refund.refund_sompi
                 order.refunded_usd = Decimal(order.refunded_usd) + Decimal(refund.refund_usd)
@@ -1437,6 +1453,9 @@ def csv_row(order: PayOrder, refunds: Sequence[PayRefund], settlement: Stablecoi
         None,
         None,
         None,
+        order.filing_currency,
+        None if order.kas_filing_rate_at_sale is None else format(Decimal(order.kas_filing_rate_at_sale), ".8f"),
+        None,
     ]
     return [csv_safe(value) for value in values]
 
@@ -1467,6 +1486,12 @@ def csv_refund_row(order: PayOrder, refund: PayRefund) -> list[str]:
         "refund_asset": refund.asset,
         "refund_asset_amount": _csv_refund_asset_amount(refund),
         **refund_day_fields(refund),
+        "filing_currency": order.filing_currency,
+        "kas_filing_rate_at_refund": (
+            None
+            if refund.kas_filing_rate_at_refund is None or refund.status != PAY_REFUND_COMPLETED
+            else format(Decimal(refund.kas_filing_rate_at_refund), ".8f")
+        ),
     }
     return [csv_safe(values.get(column)) for column in CSV_COLUMNS]
 
