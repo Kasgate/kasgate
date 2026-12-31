@@ -337,7 +337,7 @@ export function BuyerTaxReceipt({
         <div className="min-w-0 space-y-2 rounded-lg border border-zinc-800/80 bg-zinc-950/70 p-3.5" data-testid="receipt-payout-tx">
           <div className="flex items-center justify-between gap-2">
             <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-300">
-              {BUYER_RECEIPT_COPY.payoutHeading}
+              {payoutTx ? BUYER_RECEIPT_COPY.payoutHeading : BUYER_RECEIPT_COPY.settlementHeading}
             </h3>
             {payoutTx ? (
               <span className="whitespace-nowrap rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 font-mono text-[11px] text-emerald-300">
