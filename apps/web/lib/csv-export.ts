@@ -194,17 +194,17 @@ export function payOrderExportRowsWithRefunds(orders: readonly PayOrder[]): Expo
       if (sompi === null) throw new Error("A refund amount could not be read. Try exporting again.");
       const row: ExportRow = {};
       for (const column of PAY_ORDER_REFUND_EXPORT_COLUMNS) row[column] = null;
-      const date = str(refund.completed_at) ?? str(refund.created_at);
+      const date = str(refund.completed_at);
       rows.push({
         ...row,
         settled_at_utc: date,
         created_at_utc: str(refund.created_at),
         session_id: order.session_id,
-        order_id: str(order.order_id) ?? str(refund.order_id),
+        order_id: str(order.order_id),
         invoice_id: str(order.invoice_id),
-        status: refund.status,
+        kas_usd_rate: str(order.kas_usd_rate),
         settlement_asset: str(refund.asset),
-        settlement_chain: str(refund.chain),
+        kas_tx_id: refund.asset === "KAS" ? str(refund.tx_hash) : null,
         receipt_id: str(order.receipt_id),
         row_type: "refund",
         refund_id: str(refund.refund_id),
