@@ -120,7 +120,7 @@ test("Pillar 2: computeSalesSummary derives honest zeroed and populated USD/KAS 
   const zero = computeSalesSummary({ confirmedPayOrders: null, analytics: null });
   assert.equal(zero.confirmedPayments, 0);
   assert.equal(zero.totalUsdFormatted, "$0.00");
-  assert.equal(zero.totalKasFormatted, "0 KAS");
+  assert.equal(zero.totalKasFormatted, "0.00000000 KAS");
 
   const payOrders = [
     { session_id: "c1", reconciliation_status: "kas_confirmed", amount_usd: "20.00", net_settlement_kas: "190.25" },
@@ -133,7 +133,7 @@ test("Pillar 2: computeSalesSummary derives honest zeroed and populated USD/KAS 
   });
   assert.equal(populated.confirmedPayments, 7);
   assert.equal(populated.totalUsdFormatted, "$44.00");
-  assert.equal(populated.totalKasFormatted, "355.2 KAS");
+  assert.equal(populated.totalKasFormatted, "355.20000000 KAS");
 });
 
 test("QA 4: pending, unpaid, expired, and failed Pay orders are excluded from USD and KAS sales totals", () => {
@@ -152,12 +152,12 @@ test("QA 4: pending, unpaid, expired, and failed Pay orders are excluded from US
   const summary = computeSalesSummary({ confirmedPayOrders: totals, analytics: null });
   assert.equal(summary.confirmedPayments, 2);
   assert.equal(summary.totalUsdFormatted, "$15.00");
-  assert.equal(summary.totalKasFormatted, "150 KAS");
+  assert.equal(summary.totalKasFormatted, "150.00000000 KAS");
 
   const pendingOnly = computeSalesSummary({ confirmedPayOrders: sumConfirmedPayOrders(orders.slice(0, 3)), analytics: null });
   assert.equal(pendingOnly.confirmedPayments, 0);
   assert.equal(pendingOnly.totalUsdFormatted, "$0.00");
-  assert.equal(pendingOnly.totalKasFormatted, "0 KAS");
+  assert.equal(pendingOnly.totalKasFormatted, "0.00000000 KAS");
 
   // The dashboard loads confirmed statuses only and never feeds the all-orders gateway summary into the cards.
   const dash = src("components/dashboard-client.tsx");

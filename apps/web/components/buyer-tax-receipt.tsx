@@ -67,7 +67,14 @@ export function BuyerTaxReceipt({
   const canOpenReceiptPage = !isDedicatedPage && isValidPaySessionId(receipt.session_id);
   const receiptPageHref = "/pay/receipt/" + encodeURIComponent(receipt.session_id);
   const kaspaTx = receipt.kaspa_input_tx;
-  const payoutTx = receipt.payout_tx;
+  const payoutTx = receipt.payout_tx?.asset.toUpperCase() === "KAS" ? null : receipt.payout_tx;
+  const legacyKasPayout = receipt.payout_tx && !payoutTx
+    ? { txid: receipt.payout_tx.tx_hash, explorer_url: receipt.payout_tx.explorer_url }
+    : null;
+  const directSettlementTx =
+    receipt.direct_kas_settlement_tx ??
+    legacyKasPayout ??
+    (receipt.settlement_asset?.toUpperCase() === "KAS" ? kaspaTx : null);
   const signed = receipt.signed_receipt;
   const hasFeeOrNet =
     Boolean(receipt.net_settlement_kas) ||
@@ -374,6 +381,27 @@ export function BuyerTaxReceipt({
                 {BUYER_RECEIPT_COPY.directKasLabel}
               </p>
               <p className="text-xs text-zinc-400">{BUYER_RECEIPT_COPY.directKasNote}</p>
+              {directSettlementTx ? (
+                <>
+                  <p className="break-all font-mono text-xs text-zinc-200" data-testid="receipt-direct-kas-txid">
+                    {directSettlementTx.txid}
+                  </p>
+                  <div className="print-hidden flex flex-wrap items-center gap-2 pt-1">
+                    <CopyButton value={directSettlementTx.txid} label="Copy Kaspa settlement hash" />
+                    {directSettlementTx.explorer_url ? (
+                      <a
+                        href={directSettlementTx.explorer_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="btn-secondary px-2.5 py-1 text-xs"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5 flex-none" aria-hidden />
+                        {BUYER_RECEIPT_COPY.viewKaspaExplorer}
+                      </a>
+                    ) : null}
+                  </div>
+                </>
+              ) : null}
             </div>
           )}
         </div>
