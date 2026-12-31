@@ -77,6 +77,7 @@ from app.x25519 import is_low_order_x25519
 
 HEADER_PAYMENT_REQUIRED = "PAYMENT-REQUIRED"
 HEADER_PAYMENT_SIGNATURE = "PAYMENT-SIGNATURE"
+HEADER_X_PAYMENT = "X-PAYMENT"
 HEADER_PAYMENT_RESPONSE = "PAYMENT-RESPONSE"
 HEADER_K402_PAYMENT = "X-K402-Payment"
 # CONTRACT v2.11 prepaid credit: the signed debit on a paid call and the debit receipt on its response.
