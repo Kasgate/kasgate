@@ -1,9 +1,10 @@
 """kasgate-reputation-v1: the score formula, the anti-farming rules, the recompute job and the catalog filter."""
 
 import asyncio
+import logging
 import uuid
 from datetime import UTC, datetime, timedelta
-from typing import cast
+from typing import Any, cast
 
 import httpx
 import pytest
@@ -435,10 +436,7 @@ async def test_concurrent_recompute_is_serialized(
             while True:
                 async with sessionmaker() as session:
                     waiting = await session.scalar(
-                        text(
-                            "SELECT count(*) FROM pg_locks WHERE locktype IN ('advisory', 'transactionid') "
-                            "AND NOT granted"
-                        )
+                        text("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted")
                     )
                 if waiting or tasks[1].done():
                     break
@@ -490,3 +488,41 @@ async def test_sqlite_reputation_upsert() -> None:
         }
     finally:
         await engine.dispose()
+
+
+async def test_reputation_lock_timeout_skips_recompute_and_next_run_succeeds(
+    sessionmaker: async_sessionmaker[AsyncSession],
+    seeded: Seed,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from app.reputation import _RECOMPUTE_LOCK_KEY
+
+    await add_calls(sessionmaker, seeded, payer(0), 3)
+    original_execute = AsyncSession.execute
+    statements: list[str] = []
+    observed: list[str] = []
+
+    async def shortened(self: AsyncSession, statement: Any, *args: Any, **kwargs: Any) -> Any:
+        sql = str(statement)
+        statements.append(sql)
+        if sql == "SET LOCAL lock_timeout = '30s'" and hold:
+            statement = text("SET LOCAL lock_timeout = '50ms'")
+        result = await original_execute(self, statement, *args, **kwargs)
+        if "set_config('lock_timeout'" in sql:
+            observed.append(str(await self.scalar(text("SELECT current_setting('lock_timeout')"))))
+        return result
+
+    hold = True
+    monkeypatch.setattr(AsyncSession, "execute", shortened)
+    async with sessionmaker() as blocker:
+        await blocker.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": _RECOMPUTE_LOCK_KEY})
+        with caplog.at_level(logging.WARNING, logger="kasgate.reputation"):
+            assert await asyncio.wait_for(recompute_reputation(sessionmaker, now=NOW), timeout=10) == 0
+        await blocker.rollback()
+    assert "SET LOCAL lock_timeout = '30s'" in statements
+    assert any("reputation recompute skipped" in record.message for record in caplog.records)
+
+    hold = False
+    assert await recompute_reputation(sessionmaker, now=NOW) == 2
+    assert len(observed) == 1 and observed[0] != "30s"

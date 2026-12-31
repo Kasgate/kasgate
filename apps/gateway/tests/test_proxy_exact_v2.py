@@ -296,8 +296,8 @@ async def test_malformed_v2_payload_is_invalid_payment_header(client: httpx.Asyn
     broken["payload"]["transactionId"] = built.tx_id  # forbidden: the verifier recomputes the id
     header = encode_canonical_header(broken)
     response = await client.get("/p/weather", headers={HEADER_PAYMENT_SIGNATURE: header})
-    assert response.status_code == 402 and response.json()["error"] == "invalid_payment_header"
-    assert "transactionId" in response.json()["message"]
+    assert response.status_code == 400
+    assert response.json() == {"error": "invalid_payment_header", "detail": "Invalid payment header."}
 
 
 async def test_payment_identifier_in_flight_is_409(

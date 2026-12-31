@@ -175,6 +175,14 @@ class Settings(BaseSettings):
     rl_auth_challenge_per_minute: int = Field(default=10, ge=1)
     rl_auth_verify_per_minute: int = Field(default=10, ge=1)
     rl_unpaid_proxy_per_minute: int = Field(default=300, ge=1)
+    rl_checkout_per_ip_per_minute: int = Field(default=300, ge=1)
+    rl_checkout_per_route_per_minute: int = Field(default=6_000, ge=1)
+    rl_proxy_per_ip_per_minute: int = Field(default=1_200, ge=1)
+    rl_proxy_per_route_per_minute: int = Field(default=20_000, ge=1)
+    load_shedding_enabled: bool = True
+    checkout_max_inflight: int = Field(default=100, ge=1)
+    proxy_max_inflight: int = Field(default=200, ge=1)
+    load_shedding_retry_after_seconds: int = Field(default=1, ge=1)
     rl_receipt_lookup_per_minute: int = Field(default=120, ge=1)
     # Public buyer tax receipts (GET /v1/pay/receipts/{session_id} and its CSV), per client IP.
     rl_buyer_tax_receipt_per_minute: int = Field(default=60, ge=1)
