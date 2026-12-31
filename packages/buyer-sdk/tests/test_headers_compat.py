@@ -239,29 +239,25 @@ def test_v2_1_minimum_price_of_40_000_000_is_now_refused_by_both_sides() -> None
 @pytest.mark.parametrize(
     ("total", "merchant", "fee"),
     [
+        (1_999_999_999, 1_979_999_999, 20_000_000),  # below 20 KAS: minimum fee
         (
-            1_333_333_332,
-            1_313_333_332,
+            2_000_000_000,
+            1_980_000_000,
             20_000_000,
-        ),  # 1.5% = 19_999_999.98 -> ceil 20_000_000: floor == percentage
+        ),  # 1% = 20_000_000: floor == percentage
         (
-            1_333_333_333,
-            1_313_333_333,
-            20_000_000,
-        ),  # 1.5% = 19_999_999.995 -> ceil 20_000_000: last flat-fee price
-        (
-            1_333_333_334,
-            1_313_333_333,
+            2_000_000_001,
+            1_980_000_000,
             20_000_001,
-        ),  # 1.5% = 20_000_000.01 -> ceil 20_000_001: first percentage fee
-        (1_333_333_335, 1_313_333_334, 20_000_001),
+        ),  # 1% = 20_000_000.01 -> ceil 20_000_001
+        (2_000_000_002, 1_980_000_001, 20_000_001),
     ],
 )
 def test_crossover_boundary_matches_gateway(
     total: int, merchant: int, fee: int
 ) -> None:
-    assert sdk.compute_fee_split(total, FLOOR) == (merchant, fee)
-    split = gw.compute_fee_split(total, min_output_sompi=FLOOR)
+    assert sdk.compute_fee_split(total, FLOOR, fee_bps=100) == (merchant, fee)
+    split = gw.compute_fee_split(total, min_output_sompi=FLOOR, fee_bps=100)
     assert (split.merchant_sompi, split.fee_sompi) == (merchant, fee)
     header = gw.PaymentRequired.for_endpoint(
         total, MERCHANT, NONCE, future()
