@@ -12,6 +12,9 @@ import {
 
 const FENCE = "```";
 
+/** Docs slug for the standalone buyer page. Not listed in DOCS_GUIDES. */
+export const PAY_ANY_INVOICE_DOC_SLUG = "pay-any-invoice";
+
 export const DOC_SLUGS: readonly string[] = DOCS_GUIDES.map((g) => g.slug);
 
 const VALID_SLUGS = new Set<string>(DOC_SLUGS);
@@ -28,7 +31,8 @@ export function normalizeDocPath(rawPath: string): string | null {
   const rest = cleaned.slice("/docs/".length);
   if (rest.includes("/")) return null;
   const slug = rest.endsWith(".md") ? rest.slice(0, -3) : rest;
-  if (!VALID_SLUGS.has(slug)) return null;
+  // Unlisted guide: reachable by URL, but kept out of the docs hub, sitemap and llms files.
+  if (!VALID_SLUGS.has(slug) && slug !== PAY_ANY_INVOICE_DOC_SLUG) return null;
   return "/docs/" + slug;
 }
 
@@ -815,7 +819,7 @@ export function getDocMarkdownForSlug(slug: string, isTestnet: boolean = IS_TEST
   }
   if (!DOC_SLUG_RE.test(decoded)) return null;
   if (decoded === "index") return getDocMarkdown("/docs", isTestnet);
-  if (!VALID_SLUGS.has(decoded)) return null;
+  if (!VALID_SLUGS.has(decoded) && decoded !== PAY_ANY_INVOICE_DOC_SLUG) return null;
   return getDocMarkdown("/docs/" + decoded, isTestnet);
 }
 
@@ -852,6 +856,7 @@ export function getDocMarkdown(rawPath: string, isTestnet: boolean = IS_TESTNET)
   const env = netEnv(isTestnet);
   if (normalized === "/docs") return renderDocsIndexMarkdown(env);
   const slug = normalized.slice("/docs/".length);
+  if (slug === PAY_ANY_INVOICE_DOC_SLUG) return renderPayAnyInvoiceMarkdown(env);
   return renderGuideMarkdown(slug, env);
 }
 
@@ -881,4 +886,61 @@ export function llmsFullTxt(isTestnet: boolean = IS_TESTNET): string {
   }
 
   return sections.join("\n") + "\n";
+}
+
+function renderPayAnyInvoiceMarkdown(env: NetEnv): string {
+  return [
+    "# Pay any invoice with KAS (" + env.networkName + ")",
+    "",
+    "Pay any invoice with KAS lets a buyer settle a store's USDC or USDT invoice by sending KAS. Our swap partner will send the exact amount directly to the store. KasGate never holds your funds.",
+    "",
+    env.isTestnet
+      ? "On Testnet 10 every payment is simulated. This is a test payment. No real money will be sent to the store."
+      : "On Mainnet this page is not available yet. It shows a short notice and no form until it is enabled.",
+    "",
+    "Page: " + env.site + "/pay-any-invoice",
+    "",
+    "## Supported rails",
+    "",
+    "- USDC on Base",
+    "- USDT on Base",
+    "- USDT on BNB Smart Chain",
+    "- USDT on Solana",
+    "",
+    "The page offers only the rails the payment service lists. Invoices that need a memo, a destination tag or a contract call are not supported.",
+    "",
+    "## How to pay",
+    "",
+    "1. Enter the store address, the amount, the chain and asset, when the invoice expires, and your KAS refund address. You can also paste an invoice link.",
+    "2. Review the quote: the full store address, the exact amount the store receives, the KAS amount and the Swap Spread.",
+    "3. Confirm, then send the exact KAS amount to the payment address shown, by QR code or by copying the address.",
+    "4. Follow the status on the same page. When the store is paid, the store payment transaction is shown for you to share with the store.",
+    "",
+    "## Quote expiry",
+    "",
+    "- Each quote shows a countdown. A quote lasts at most 15 minutes.",
+    "- Sending KAS closes 60 seconds before the quote expires. After that, get a new quote.",
+    "- The invoice needs at least four minutes left when you ask for a quote and when you send KAS.",
+    "- Delivery usually takes about three minutes. Send KAS before the timer ends.",
+    "",
+    "## Fees",
+    "",
+    "- The quoted amount includes our swap partner's conversion and network costs.",
+    "- The Swap Spread is shown as an included cost, as described on " + env.site + "/legal/fees. KasGate keeps no part of it.",
+    "- KasGate adds no fee to this payment.",
+    "- Your wallet pays the Kaspa network fee separately, at cost.",
+    "",
+    "## Refunds",
+    "",
+    "- If the swap cannot be completed, our swap partner may return your KAS. A refund fee may apply.",
+    "- Refunds go only to the KAS refund address you entered. Use a wallet you control, not an exchange deposit address.",
+    "- A refund counts as complete only after the KAS refund transaction is verified. The amount returned is shown on the page.",
+    "- Send exactly the quoted amount. Do not send another payment if yours is taking longer than usual.",
+    "- Check the store address carefully. Once the store receives the payment, it cannot be reversed.",
+    "",
+    "## Sharing the store website",
+    "",
+    "You can tick a box to share the store's website with KasGate so we can invite the store to join. The box is unticked by default. Only the public domain is shared, and only after the store receives the payment.",
+    "",
+  ].join("\n");
 }
