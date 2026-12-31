@@ -190,7 +190,7 @@ The gateway talks to Kaspa through public nodes (the wRPC Resolver) by default. 
 
 ## Quickstart
 
-The full step-by-step guide is **[docs/RUNBOOK.md](docs/RUNBOOK.md)**: configuring `infra/.env`, starting the stack with Docker Compose, funding a testnet-10 wallet, registering a merchant, creating an endpoint, paying it with the SDK or the MCP server, running every test suite, and the production checklist. Public testnet hosting (VPS, Cloudflare Tunnel, go-live checklist) is in **[docs/DEPLOY.md](docs/DEPLOY.md)**.
+The full step-by-step guide is **[docs/RUNBOOK.md](docs/RUNBOOK.md)**: configuring `infra/.env`, starting the stack with Docker Compose, funding a testnet-10 wallet, registering a merchant, creating an endpoint, paying it with the SDK or the MCP server, running every test suite, and the production checklist. Public testnet hosting (server setup, secure public tunnel, go-live checklist) is in **[docs/DEPLOY.md](docs/DEPLOY.md)**.
 
 In short:
 
