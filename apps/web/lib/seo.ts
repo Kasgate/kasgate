@@ -263,7 +263,7 @@ function mainnetLlms(): string {
     "",
     "GateKeeper also supports the Machine Payments Protocol from draft-httpauth-payment-01 with method=\"kaspa\".",
     "It is additive: the HTTP 402 response carries WWW-Authenticate: Payment challenges (intent=\"charge\", and",
-    "intent=\"session\" when prepaid sessions apply) alongside the existing x402 (PAYMENT-REQUIRED) and k402 headers.",
+    "intent=\"session\" when prepaid sessions apply) alongside the existing x402 (PAYMENT-REQUIRED) header. k402 offers are in the HTTP 402 JSON response body.",
     "The client retries with Authorization: Payment <base64url JSON>, using payload type txid, rawTx, or prepaid.",
     "A successful response returns Payment-Receipt <base64url JSON> with a BIP 340 signed receipt and keysUrl",
     `(${MAINNET_GATEWAY_URL}/.well-known/kasgate-keys.json).`,

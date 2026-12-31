@@ -87,7 +87,7 @@ function netEnv(isTestnet: boolean): NetEnv {
       ? "kaspatest:qzxwgn9qu5mxn379rkp54zs729hrsr5v6045eu8hpze0x8r8caq57w49l62en"
       : "kaspa:pzef8e0msgwqg9ez225j3mrk33zwvmqs2gndugwhqwmk9p465je8ggjzpj9u5",
     sampleTxid: isTestnet
-      ? "8fef557fe91e58dc50046b195f599526d1073a16b341edb216494f4f8515e6e8"
+      ? "<64_hex_tx_id>"
       : "1bdc4a9324110c99b88fc9e94cebbb0a994494c1b8d9bfb8928264b824af54b8",
   };
 }
@@ -187,6 +187,14 @@ function renderGuideMarkdown(slug: string, env: NetEnv): string | null {
         "- Optional card guide: when enabled, a collapsible Don't have KAS yet? guide lets buyers copy the payment address and exact KAS amount and open a non custodial fiat on ramp partner in a new tab without leaving the invoice.",
         "- Receipts: every settled payment issues a BIP 340 signed receipt verifiable against `" + env.gw + "/.well-known/kasgate-keys.json`, plus buyer 25 column tax CSV and printable PDF.",
         "",
+        "## Accounting and tax exports",
+        "",
+        "The dashboard order export filters orders by the time they were created, using the selected UTC dates with both the first and last day included. The gateway accepts `from` and `to`, or `from_ts` and `to_ts`, for this date filter.",
+        "",
+        "Each export contains at most 10,000 orders, oldest first. If more orders match, narrow the date range to export the remaining orders.",
+        "",
+        "In CSV exports, each completed refund has its own row with `refund_asset` and `refund_asset_amount`. `refund_asset` is KAS, USDC or USDT. `refund_asset_amount` is the exact refunded amount at the asset's own decimals: 8 for KAS and 6 for USDC and USDT.",
+        "",
         "## Helpful Links",
         "",
         "- Product page: " + env.site + "/pay",
@@ -244,6 +252,7 @@ function renderGuideMarkdown(slug: string, env: NetEnv): string | null {
         "2. GateKeeper returns `402 Payment Required` with the exact KAS amount, recipient address, fee breakdown, and challenge details.",
         "3. The client pays the call price in KAS. Platform fee = max(ceil(1% of the price), 0.2 KAS), rounded up to a whole sompi. The 0.2 KAS minimum exists because it is the practical minimum size of a separate fee output on L1.",
         "   With `kaspa-exact-v1` the fee is included in `amount` and paid in one transaction: output 0 to the owner's `payTo`, output 1 to the treasury. With k402 `kaspa-utxo` the price is `amount_sompi` plus `facilitator_fee`; `facilitator_fee` is only the k402 field name, and KasGate uses no third party facilitator. The `exact` scheme carries no platform fee.",
+        "   `batch-settlement` and the `additive` and `hash-chain-additive` profiles are not supported. With `@kaspa-x402/client`, Mainnet needs `allowMainnet: true`.",
         "   Worked example: a 0.6 KAS call sends 0.4 KAS to the owner and 0.2 KAS as the fee. Kaspa network fees are passed on at cost. These are the Mainnet rules. Testnet matches them when requests send `X-KasGate-Fee-Version: 2`. Fee details: " + env.site + "/legal/fees#gatekeeper",
         "   " + gatekeeperPaymentLine(env.isTestnet),
         "   " + PREPAID_CREDIT_FEE_LINE,
@@ -297,6 +306,7 @@ function renderGuideMarkdown(slug: string, env: NetEnv): string | null {
             FENCE + "bash",
             'curl -i "' + TESTNET_GATEWAY_URL + "/p/kcc20-decode?tx_id=" + env.sampleTxid + '"',
             FENCE,
+            ...(env.isTestnet ? ["", "Replace `<64_hex_tx_id>` with the `tx_id` returned by the free trial for `kaspa-tx-decode` in the Testnet 10 directory at " + TESTNET_SITE_URL + "/directory. That trial chooses its own default transaction."] : []),
           ]
         : [
             "KCC20 transaction decoding (`/p/kcc20-decode`) is available exclusively on the Testnet 10 sandbox at " +
@@ -451,6 +461,7 @@ function renderGuideMarkdown(slug: string, env: NetEnv): string | null {
         FENCE + "bash",
         'curl -i "' + env.gw + "/p/kaspa-tx-decode?tx_id=" + env.sampleTxid + '"',
         FENCE,
+        ...(env.isTestnet ? ["", "Replace `<64_hex_tx_id>` with the `tx_id` returned by the free trial for `kaspa-tx-decode` in the Testnet 10 directory at " + TESTNET_SITE_URL + "/directory. That trial chooses its own default transaction."] : []),
         "",
         ...kcc20,
         "",
@@ -481,6 +492,8 @@ function renderGuideMarkdown(slug: string, env: NetEnv): string | null {
         "Platform fee = max(ceil(1% of the price), 0.2 KAS), rounded up to a whole sompi. The 0.2 KAS minimum exists because it is the practical minimum size of a separate fee output on L1.",
         "",
         "With `kaspa-exact-v1` the fee is included in `amount` and paid in one transaction: output 0 to the owner's `payTo`, output 1 to the treasury. With k402 `kaspa-utxo` the price is `amount_sompi` plus `facilitator_fee`; `facilitator_fee` is only the k402 field name, and KasGate uses no third party facilitator. The `exact` scheme carries no platform fee. k402 also adds an identifying amount under 0.01 KAS to the owner.",
+        "",
+        "`batch-settlement` and the `additive` and `hash-chain-additive` profiles are not supported. With `@kaspa-x402/client`, Mainnet needs `allowMainnet: true`.",
         "",
         "Worked example: a 0.6 KAS call sends 0.4 KAS to the owner and 0.2 KAS as the fee. Kaspa network fees are passed on at cost. These are the Mainnet rules. Testnet matches them when requests send `X-KasGate-Fee-Version: 2`.",
         "",
@@ -633,7 +646,7 @@ function renderGuideMarkdown(slug: string, env: NetEnv): string | null {
         "- `list_directory`: list public paid endpoints from the KasGate directory with pricing in KAS and sompi. Optional `search` and `category` filters.",
         "- `quote_endpoint`: quote the current price, supported payment rails, and local spend policy for an endpoint without paying. Inputs: `slug` (required), optional `subpath`, optional `method`.",
         "- `call_paid_endpoint`: call a KasGate paid endpoint through the fail closed Agent Wallet guardrails. Inputs: `slug` (required), optional `subpath`, optional `method` (`GET`, `POST`, `PUT`, `DELETE`), optional `body`, optional `headers`, and optional `query`.",
-        "- `query` on `call_paid_endpoint`: an object of query parameters appended to `/p/<slug>` before quoting or paying, for example `{\"slug\":\"kaspa-utxos\",\"query\":{\"address\":\"" + env.sampleAddr + "\"}}` or `{\"slug\":\"kaspa-tx-decode\",\"query\":{\"tx_id\":\"" + env.sampleTxid + "\"}}`. Values must be strings, finite numbers, or booleans.",
+        "- `query` on `call_paid_endpoint`: an object of query parameters appended to `/p/<slug>` before quoting or paying, for example `{\"slug\":\"kaspa-utxos\",\"query\":{\"address\":\"" + env.sampleAddr + "\"}}` or `{\"slug\":\"kaspa-tx-decode\",\"query\":{\"tx_id\":\"" + env.sampleTxid + "\"}}`. Values must be strings, finite numbers, or booleans." + (env.isTestnet ? " On Testnet 10, replace `<64_hex_tx_id>` with the `tx_id` returned by the free trial for `kaspa-tx-decode` in the directory. That trial chooses its own default transaction." : ""),
         "- `wallet_status`: return the Agent Wallet public Kaspa address, network, balance, active spend caps, 24 hour spend usage, and seller allowlist. Never exposes private keys.",
         "",
         "## Environment Variables",

@@ -96,6 +96,28 @@ test("resolveDirectoryExampleUrl prefers item.example_url and falls back cleanly
   );
 });
 
+test("Testnet directory examples point away from the stale transaction to a placeholder", () => {
+  const stale = "8fef557fe91e58dc50046b195f599526d1073a16b341edb216494f4f8515e6e8";
+  const base = "https://gw-testnet.kasgate.app/p/";
+  for (const [slug, param] of [["kaspa-tx", "txid"], ["kaspa-tx-decode", "tx_id"], ["kcc20-decode", "tx_id"]]) {
+    assert.equal(
+      resolveDirectoryExampleUrl({ slug, proxy_url: base + slug, example_url: base + slug + "?" + param + "=" + stale }, true),
+      base + slug + "?" + param + "=<64_hex_tx_id>",
+    );
+  }
+  assert.equal(
+    resolveDirectoryExampleUrl({ slug: "kaspa-tx-decode", proxy_url: base + "kaspa-tx-decode", example_url: null }, true),
+    base + "kaspa-tx-decode?tx_id=<64_hex_tx_id>",
+  );
+  assert.equal(
+    resolveDirectoryExampleUrl({ slug: "kaspa-tx-decode", proxy_url: "https://gw.kasgate.app/p/kaspa-tx-decode", example_url: null }, false),
+    "https://gw.kasgate.app/p/kaspa-tx-decode?tx_id=1bdc4a9324110c99b88fc9e94cebbb0a994494c1b8d9bfb8928264b824af54b8",
+  );
+  const page = readWeb("app/docs/kaspa-l1/page.tsx");
+  assert.ok(page.includes("<64_hex_tx_id>") && page.includes("free trial for"));
+  assert.ok(!page.includes(stale));
+});
+
 test("navigation surfaces Directory, slim mobile menu drops FOOTER_GROUPS, onboarding separates store vs API", () => {
   assert.ok(DESKTOP_NAV_BEFORE.some((l) => l.href === "/directory" && l.label === "Directory"));
   assert.ok(PRIMARY_NAV.some((l) => l.href === "/directory"));
@@ -199,8 +221,13 @@ test("agent docs markdown parity: gateway budget curls, Testnet MCP network flag
       assert.ok(l1.includes(ep), "kaspa l1 md documents " + ep);
     }
     assert.ok(l1.includes(gw + "/p/kaspa-tx-decode?tx_id="));
-    assert.ok(l1.includes(isTestnet ? "8fef557fe91e58dc50046b195f599526d1073a16b341edb216494f4f8515e6e8" : "1bdc4a9324110c99b88fc9e94cebbb0a994494c1b8d9bfb8928264b824af54b8"));
-    if (isTestnet) assert.ok(l1.includes("https://gw-testnet.kasgate.app/p/kcc20-decode?tx_id="));
+    assert.ok(l1.includes(isTestnet ? "<64_hex_tx_id>" : "1bdc4a9324110c99b88fc9e94cebbb0a994494c1b8d9bfb8928264b824af54b8"));
+    if (isTestnet) {
+      assert.ok(l1.includes("https://gw-testnet.kasgate.app/p/kcc20-decode?tx_id=<64_hex_tx_id>"));
+      assert.ok(l1.includes("free trial for `kaspa-tx-decode`"));
+      assert.ok(!l1.includes("8fef557f"));
+      assert.ok(!mcp.includes("8fef557f"));
+    }
     else assert.ok(!l1.includes("/p/kcc20-decode?"), "mainnet does not offer kcc20 decode calls");
     for (const md of [budgets, mcp, l1]) {
       assert.ok(!/[\u2014\u2013]/.test(md));
