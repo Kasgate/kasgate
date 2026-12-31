@@ -152,6 +152,12 @@ CSV_COLUMNS: Final = (
     "merchant_stablecoin_tx_hash",
     # Pay v2 tax & bookkeeping columns (appended; earlier columns are unchanged).
     *BOOKKEEPING_COLUMNS,
+    # Row type and individual refund details (appended; earlier columns are unchanged).
+    "row_type",
+    "refund_id",
+    "refund_txid",
+    "refund_kas",
+    "refund_date_utc",
 )
 EXPORT_ASSETS: Final = ("ALL", "KAS", "USDC", "USDT")
 _DATE_ONLY_RE: Final = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
@@ -1190,9 +1196,19 @@ def bookkeeping_fields(order: PayOrder, settlement: StablecoinSettlement | None)
     }
 
 
+def _csv_kas(sompi: int) -> str:
+    """Exact KAS with all 8 decimals, from integer sompi."""
+    whole, fraction = divmod(abs(sompi), SOMPI_PER_KAS)
+    sign = "-" if sompi < 0 else ""
+    return f"{sign}{whole}.{fraction:08d}"
+
+
 def csv_row(order: PayOrder, refunds: Sequence[PayRefund], settlement: StablecoinSettlement | None = None) -> list[str]:
     hashes = ";".join(r.tx_hash for r in refunds if r.status == PAY_REFUND_COMPLETED and r.tx_hash)
     three = three_hash_fields(order, settlement)
+    bookkeeping = bookkeeping_fields(order, settlement)
+    if settlement is None and bookkeeping["settled_amount"] is not None:
+        bookkeeping["settled_amount"] = _csv_kas(order.net_settlement_sompi)
     values: list[object] = [
         _iso(order.created_at),
         order.session_id,
@@ -1201,17 +1217,17 @@ def csv_row(order: PayOrder, refunds: Sequence[PayRefund], settlement: Stablecoi
         order.reconciliation_status,
         order.rail,
         _usd(order.amount_usd),
-        kas_str(order.gross_sompi),
+        _csv_kas(order.gross_sompi),
         format(Decimal(order.kas_usd_rate), "f"),
-        kas_str(order.platform_fee_sompi),
+        _csv_kas(order.platform_fee_sompi),
         _usd(order.platform_fee_usd),
-        kas_str(order.net_settlement_sompi),
+        _csv_kas(order.net_settlement_sompi),
         _usd(order.net_settlement_usd),
         order.kas_tx_id,
         order.settlement_tx_hash,
         order.receipt_id,
         order.refund_count,
-        kas_str(order.refunded_sompi),
+        _csv_kas(order.refunded_sompi),
         _usd(order.refunded_usd),
         hashes,
         "true" if order.demo else "false",
@@ -1222,9 +1238,41 @@ def csv_row(order: PayOrder, refunds: Sequence[PayRefund], settlement: Stablecoi
         three["buyer_kas_txid"],
         three["swap_tx_hash"],
         three["merchant_stablecoin_tx_hash"],
-        *bookkeeping_fields(order, settlement).values(),
+        *bookkeeping.values(),
+        "order",
+        None,
+        None,
+        None,
+        None,
     ]
     return [csv_safe(value) for value in values]
+
+
+def csv_refund_row(order: PayOrder, refund: PayRefund) -> list[str]:
+    """One completed refund, linked to its order. Original sale amounts are left empty so they are not repeated."""
+    completed = _iso(refund.completed_at)
+    values: dict[str, object] = {
+        "timestamp_utc": completed,
+        "session_id": order.session_id,
+        "order_id": order.order_id,
+        "invoice_id": order.invoice_id,
+        "receipt_id": order.receipt_id,
+        "refund_tx_hashes": refund.tx_hash,
+        "demo": "true" if order.demo else "false",
+        "merchant_authenticated": "true" if order.merchant_authenticated else "false",
+        "settlement_mode": refund.settlement_mode,
+        "created_at": _iso(refund.created_at),
+        "confirmed_at": completed,
+        "settlement_asset": refund.asset,
+        "exchange_rate_snapshot": format(Decimal(order.kas_usd_rate), "f"),
+        "kaspa_tx_hash": refund.tx_hash if refund.asset == "KAS" else None,
+        "row_type": "refund",
+        "refund_id": refund.refund_id,
+        "refund_txid": refund.tx_hash,
+        "refund_kas": _csv_kas(refund.refund_sompi),
+        "refund_date_utc": completed,
+    }
+    return [csv_safe(values.get(column)) for column in CSV_COLUMNS]
 
 
 @router.get("/export.csv", summary="Export this merchant's KasGate Pay orders as CSV (RFC 4180)")
@@ -1248,7 +1296,12 @@ async def export_csv(
     writer = csv.writer(buffer, lineterminator="\r\n", quoting=csv.QUOTE_MINIMAL)
     writer.writerow(CSV_COLUMNS)
     for order in orders:
-        writer.writerow(csv_row(order, refunds[order.id], settlements.get(order.id)))
+        order_refunds = refunds[order.id]
+        writer.writerow(csv_row(order, order_refunds, settlements.get(order.id)))
+        # Pending refunds have not moved funds yet; only completed refunds are bookkeeping entries.
+        for refund in order_refunds:
+            if refund.status == PAY_REFUND_COMPLETED:
+                writer.writerow(csv_refund_row(order, refund))
     return Response(
         content=buffer.getvalue(),
         media_type="text/csv; charset=utf-8",

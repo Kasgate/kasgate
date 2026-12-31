@@ -467,7 +467,7 @@ async def test_export_bookkeeping_fields_reconcile_to_the_unit(
     text = (await pay.client.get("/v1/pay/export.csv", headers=auth)).text
     rows = {row["session_id"]: row for row in csv.DictReader(io.StringIO(text))}
     header = next(csv.reader(io.StringIO(text)))
-    assert tuple(header[-len(BOOKKEEPING_COLUMNS) :]) == BOOKKEEPING_COLUMNS and header == list(CSV_COLUMNS)
+    assert tuple(header[28 : 28 + len(BOOKKEEPING_COLUMNS)]) == BOOKKEEPING_COLUMNS and header == list(CSV_COLUMNS)
     row = rows[session["session_id"]]
     assert row["settled_amount"] == item["settled_amount"] and row["kaspa_tx_hash"] == txid
     assert row["fiat_amount"] == "12.50" and row["bookkeeping_settlement_tx_hash"] == ""
