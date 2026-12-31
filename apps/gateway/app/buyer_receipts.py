@@ -17,7 +17,8 @@ import io
 import logging
 import re
 import uuid
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Annotated, Any, Final
@@ -32,7 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import get_settings
 from app.deps import get_redis, get_sessionmaker
-from app.models import Merchant, PayLink, PayOrder, StablecoinSettlement
+from app.models import PAY_REFUND_COMPLETED, Merchant, PayLink, PayOrder, PayRefund, StablecoinSettlement
 from app.pay_checkout import NO_STORE, PaySession, session_key
 from app.pay_ops import (
     csv_safe,
@@ -113,6 +114,44 @@ class _Record:
     receipt_proof: dict[str, Any] | None
     payout_tx_hash: str | None
     payout_status: str | None
+    refund_status: str = "none"
+    refunds: tuple[dict[str, Any], ...] = ()
+
+
+def _stable_units(usd: Decimal) -> int:
+    """USD value of a stablecoin refund as integer 6 decimal base units, exact."""
+    numerator, denominator = Decimal(usd).as_integer_ratio()
+    units, remainder = divmod(abs(numerator) * 1_000_000, denominator)
+    if remainder:
+        raise ValueError("refund amount has more than 6 decimal places")
+    return units
+
+
+def refund_summary(order: PayOrder, refunds: Sequence[PayRefund]) -> tuple[str, tuple[dict[str, Any], ...]]:
+    """Public refund status and completed refunds of an order.
+
+    Status is "none", "partial", or "full" (completed refunds cover the order total). Each listed refund carries
+    its asset base units: sompi for KAS, millionths for USDC and USDT. Recipient addresses are never included.
+    """
+    done = [r for r in refunds if r.status == PAY_REFUND_COMPLETED]
+    if not done:
+        return "none", ()
+    sompi = sum(r.refund_sompi for r in done)
+    usd = sum((Decimal(r.refund_usd) for r in done), Decimal("0"))
+    full = sompi >= order.gross_sompi or usd >= Decimal(order.amount_usd)
+    items = tuple(
+        {
+            "refund_id": r.refund_id,
+            "status": r.status,
+            "asset": r.asset,
+            "chain": r.chain,
+            "amount_base_units": str(r.refund_sompi if r.asset == "KAS" else _stable_units(Decimal(r.refund_usd))),
+            "txid": r.tx_hash,
+            "completed_at": _iso(r.completed_at),
+        }
+        for r in done
+    )
+    return ("full" if full else "partial"), items
 
 
 class _NotFound(Exception):
@@ -323,7 +362,23 @@ async def _load_settled(session_id: str, redis: Redis, maker: async_sessionmaker
                     session = await _redis_session(redis, session_id)
                 except _Unavailable:
                     session = None
-                return _from_order(order, display_name, link_title, settlement, session, network)
+                refunds = (
+                    (
+                        await db.execute(
+                            select(PayRefund)
+                            .where(PayRefund.pay_order_id == order.id, PayRefund.status == PAY_REFUND_COMPLETED)
+                            .order_by(PayRefund.completed_at, PayRefund.refund_id)
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                status, items = refund_summary(order, list(refunds))
+                return replace(
+                    _from_order(order, display_name, link_title, settlement, session, network),
+                    refund_status=status,
+                    refunds=items,
+                )
             session = await _redis_session(redis, session_id)
             if session is None or session.status != "settled":
                 raise _NotFound
@@ -439,6 +494,8 @@ def receipt_payload(record: _Record) -> dict[str, Any]:
         "kaspa_input_tx": {"txid": kaspa_txid, "explorer_url": kaspa_url},
         "payout_tx": payout,
         "signed_receipt": _signed_receipt(record, kaspa_url is not None),
+        "refund_status": record.refund_status,
+        "refunds": [dict(item) for item in record.refunds],
     }
 
 
