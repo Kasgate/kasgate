@@ -61,7 +61,8 @@ curl -sS -i "${resource}"`;
 WWW-Authenticate: Payment id="<challenge_id>", realm="${gatewayHost}", method="kaspa", intent="charge", expires="<rfc3339>", request="<base64url JSON>"
 WWW-Authenticate: Payment id="<session_challenge_id>", realm="${gatewayHost}", method="kaspa", intent="session", expires="<rfc3339>", request="<base64url JSON>"
 PAYMENT-REQUIRED: <x402 challenge>
-...existing k402 challenge headers...`;
+
+{"k402": "0.2", "accepts": [ ... payment offers, including the k402 offer ... ]}`;
 
   const decodedRequest = `# Decode the request parameter of the challenge you want to answer (base64url JSON)
 echo '<base64url request>' | tr '_-' '/+' | base64 -d`;
@@ -205,6 +206,7 @@ curl -sS "${keysUrl}"`;
       <div className="mt-4 space-y-3">
         <CodeBlock title="curl · step 1 request" code={step1Curl} />
         <CodeBlock title="http · 402 challenge response" code={step1Response} />
+        <p className="text-sm text-zinc-400">k402 offers are in the HTTP 402 JSON response body, under <code className="font-mono text-zinc-300">accepts</code>.</p>
         <CodeBlock title="shell · decode request" code={decodedRequest} />
       </div>
 

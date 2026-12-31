@@ -200,6 +200,12 @@ export function DirectoryExplorer({ entries }: { entries: DirectoryEntry[] }) {
                     </code>
                     <CopyButton value={exampleUrl} />
                   </div>
+                  {IS_TESTNET && exampleUrl.endsWith("<64_hex_tx_id>") ? (
+                    <p className="text-xs text-zinc-400">
+                      Replace <code className="font-mono">&lt;64_hex_tx_id&gt;</code> with the <code className="font-mono">tx_id</code> returned by the free trial for{" "}
+                      <code className="font-mono">kaspa-tx-decode</code>. That trial chooses its own default transaction.
+                    </p>
+                  ) : null}
                 </div>
                 <p className="mt-2 font-mono text-[11px] text-zinc-600" title={e.pay_to}>
                   pay_to {shortAddress(e.pay_to)}

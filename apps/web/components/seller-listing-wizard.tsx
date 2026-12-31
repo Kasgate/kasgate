@@ -337,6 +337,7 @@ export function SellerListingWizard({ initialSignedIn }: { initialSignedIn: bool
           <SellerProceedsPreview
             currency={currency}
             price={priceKas}
+            priceUsd={priceUsd}
             minOutputSompi={pricing.status === "ready" ? pricing.minOutput : undefined}
           />
 

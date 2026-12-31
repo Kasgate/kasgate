@@ -141,14 +141,24 @@ export function buildCallFeePreview(input: CallFeePreviewInput): FeePreviewLine[
 }
 
 
-export const SELLER_PREPAID_NOTE = "Buyers who pay from prepaid credit pay 1% on deposits of 20 KAS or more, and you keep the full listed price on every call.";
+export const SELLER_PREPAID_NOTE = "Buyers who pay from prepaid credit pay 1% on deposits of 20 KAS or more, and you keep the full listed price on every call. Deposits below 20 KAS carry a 0.2 KAS fee on standard endpoints. KasRelay endpoints are charged 1.5% on prepaid deposits, with a minimum fee of 0.2 KAS.";
 
 /** Published minimum fee for a direct call, used only until the gateway pricing parameters are available. */
 const DEFAULT_DIRECT_FEE_FLOOR_SOMPI = 20_000_000n;
 
-export function sellerProceedsPreview(price: string, minOutputSompi: bigint = DEFAULT_DIRECT_FEE_FLOOR_SOMPI): { kept: string; fee: string } | null {
+/** Gateway offers the exact scheme only from this merchant amount (0.2 KAS). */
+const EXACT_MIN_MERCHANT_SOMPI = 20_000_000n;
+
+export function sellerProceedsPreview(
+  price: string,
+  minOutputSompi: bigint = DEFAULT_DIRECT_FEE_FLOOR_SOMPI,
+  scheme?: "exact",
+): { kept: string; fee: string } | null {
   const priceSompi = parseKasToSompi(price);
   if (priceSompi === null) return null;
+  if (scheme === "exact") {
+    return priceSompi < EXACT_MIN_MERCHANT_SOMPI ? null : { kept: sompiToKasPlain(priceSompi), fee: "0" };
+  }
   const split = computeFeeSplit(priceSompi, minOutputSompi);
   if (split.merchant < 0n) return null;
   return { kept: sompiToKasPlain(split.merchant), fee: sompiToKasPlain(split.fee) };
