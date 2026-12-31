@@ -6776,7 +6776,7 @@ components:
 
         ``amount_sompi`` is the merchant output only; ``facilitator_fee.sompi`` is the exact KasGate fee for the offer total
 
-        ``amount_sompi + facilitator_fee.sompi`` (``max(ceil(total * 1.5 %), MIN_OUTPUT_SOMPI)``), and the total is at least
+        ``amount_sompi + facilitator_fee.sompi`` (``max(ceil(total * 1.5 %), MIN_OUTPUT_SOMPI)`` for legacy fee version 1 on Testnet or for KasRelay; standard fee version 2 uses 1.0 %), and the total is at least
 
         ``3 * MIN_OUTPUT_SOMPI`` (0.6 KAS).'
       properties:
@@ -8220,7 +8220,7 @@ components:
           type: object
         kasrelay:
           additionalProperties: true
-          description: Placeholder rate (1.5 %); not billed yet.
+          description: Live KasRelay rate (1.5 % of metered spend, minimum fee output 0.2 KAS).
           type: object
         min_vault_close_sompi:
           type: integer
