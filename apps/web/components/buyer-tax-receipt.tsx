@@ -407,6 +407,91 @@ export function BuyerTaxReceipt({
         </div>
       </section>
 
+      {receipt.refund_summary ? (
+        <section
+          className="min-w-0 space-y-3 rounded-lg border border-amber-500/25 bg-zinc-950/70 p-3.5"
+          aria-label="Refund status"
+          data-testid="receipt-refunds"
+          data-refund-status={receipt.refund_summary.status}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-300">{BUYER_RECEIPT_COPY.refundHeading}</h3>
+            <span
+              className="rounded-full border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-300"
+              data-testid="receipt-refund-status"
+            >
+              {receipt.refund_summary.status === "full" ? BUYER_RECEIPT_COPY.refundedFull : BUYER_RECEIPT_COPY.refundedPartial}
+            </span>
+          </div>
+          {receipt.refund_summary.totals.length > 0 ? (
+            <p className="text-xs text-zinc-400">
+              {BUYER_RECEIPT_COPY.refundedAmountLabel}:{" "}
+              <span className="font-mono font-medium text-zinc-100" data-testid="receipt-refund-total">
+                {receipt.refund_summary.totals.map((total) => total.amount_display).join(", ")}
+              </span>
+            </p>
+          ) : null}
+          {receipt.refund_summary.refunds.length > 0 ? (
+            <ul className="space-y-2">
+              {receipt.refund_summary.refunds.map((refund, index) => (
+                <li
+                  key={refund.refund_id ?? refund.txid ?? String(index)}
+                  className="min-w-0 space-y-1 rounded-md border border-zinc-800/70 bg-zinc-900/50 p-2.5"
+                  data-testid="receipt-refund-row"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="text-zinc-400">{BUYER_RECEIPT_COPY.refundedAmountLabel}</span>
+                    <span className="font-mono font-medium text-zinc-100" data-testid="receipt-refund-amount">
+                      {refund.amount_display}
+                    </span>
+                  </div>
+                  {refund.completed_at ? (
+                    <p className="text-[11px] text-zinc-500">{formatUtcTimestamp(refund.completed_at)}</p>
+                  ) : null}
+                  <p className="text-xs text-zinc-400">{BUYER_RECEIPT_COPY.refundTxLabel}</p>
+                  {refund.txid ? (
+                    <>
+                      {refund.explorer_url ? (
+                        <a
+                          href={refund.explorer_url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="block break-all font-mono text-xs text-teal-300 underline-offset-2 hover:underline"
+                          data-testid="receipt-refund-txid"
+                        >
+                          {refund.txid}
+                        </a>
+                      ) : (
+                        <p className="break-all font-mono text-xs text-zinc-200" data-testid="receipt-refund-txid">
+                          {refund.txid}
+                        </p>
+                      )}
+                      <div className="print-hidden flex flex-wrap items-center gap-2 pt-1">
+                        <CopyButton value={refund.txid} label="Copy refund hash" />
+                        {refund.explorer_url ? (
+                          <a
+                            href={refund.explorer_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="btn-secondary px-2.5 py-1 text-xs"
+                            data-testid="receipt-refund-explorer-link"
+                          >
+                            <ExternalLink className="h-3.5 w-3.5 flex-none" aria-hidden />
+                            {refund.asset === "KAS" ? BUYER_RECEIPT_COPY.viewKaspaExplorer : payoutExplorerLabel(refund.chain)}
+                          </a>
+                        ) : null}
+                      </div>
+                    </>
+                  ) : (
+                    <p className="text-xs text-zinc-500">{BUYER_RECEIPT_COPY.notAvailable}</p>
+                  )}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </section>
+      ) : null}
+
       <section
         className="min-w-0 space-y-3 rounded-lg border border-zinc-800/80 bg-zinc-950/70 p-3.5"
         aria-label="Signed receipt verification"
