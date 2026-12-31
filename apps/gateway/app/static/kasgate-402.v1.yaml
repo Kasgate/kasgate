@@ -8,7 +8,7 @@ info:
 
 
     Lifecycle: call a paid URL (/p/{slug}) without payment, receive 402 with a PAYMENT-REQUIRED header and JSON body, pay,
-    repeat the call with ONE payment header (PAYMENT-SIGNATURE, X-K402-Payment, X-KasGate-Prepaid, X-KasGate-Trial or X-KasGate-Channel-Voucher),
+    repeat the call with ONE payment header (PAYMENT-SIGNATURE or its alias X-PAYMENT, X-K402-Payment, X-KasGate-Prepaid, X-KasGate-Trial or X-KasGate-Channel-Voucher),
     receive the upstream response plus a PAYMENT-RESPONSE and a signed kasgate-receipt-v1 (verify with the receipt_signing_pubkeys
     published by the catalog).
 
@@ -30,7 +30,7 @@ tags:
 - name: proxy
   description: 'The HTTP 402 lifecycle. Without a payment header the gateway answers 402 with a fresh PAYMENT-REQUIRED challenge
     and a 402 JSON body listing every way to pay (kaspa-exact-v1, k402 kaspa-utxo, kaspa-exact-v2 ''exact'', prepaid, channel).
-    Pay with exactly ONE of PAYMENT-SIGNATURE (kaspa-exact-v1 or kaspa-exact-v2), X-K402-Payment (''kaspa-utxo <txid> <payment_id>''),
+    Pay with exactly ONE of PAYMENT-SIGNATURE (kaspa-exact-v1 or kaspa-exact-v2; X-PAYMENT is an alias of it, and sending both returns 400 invalid_payment_header), X-K402-Payment (''kaspa-utxo <txid> <payment_id>''),
     X-KasGate-Prepaid, X-KasGate-Trial or X-KasGate-Channel-Voucher; combining them is refused with 402 invalid_payment_header.
     On success the upstream response is relayed with its own status and body plus PAYMENT-RESPONSE and receipt headers (a
     paid response may also carry X-KasGate-Response-Hash and a signed kasgate-receipt-v1). Allowed methods are configured
@@ -173,6 +173,7 @@ paths:
       security:
       - {}
       - PaymentSignature: []
+      - XPayment: []
       - K402Payment: []
       - PrepaidDebit: []
       - TrialCall: []
@@ -234,6 +235,7 @@ paths:
       security:
       - {}
       - PaymentSignature: []
+      - XPayment: []
       - K402Payment: []
       - PrepaidDebit: []
       - TrialCall: []
@@ -306,6 +308,7 @@ paths:
       security:
       - {}
       - PaymentSignature: []
+      - XPayment: []
       - K402Payment: []
       - PrepaidDebit: []
       - TrialCall: []
@@ -378,6 +381,7 @@ paths:
       security:
       - {}
       - PaymentSignature: []
+      - XPayment: []
       - K402Payment: []
       - PrepaidDebit: []
       - TrialCall: []
@@ -450,6 +454,7 @@ paths:
       security:
       - {}
       - PaymentSignature: []
+      - XPayment: []
       - K402Payment: []
       - PrepaidDebit: []
       - TrialCall: []
@@ -522,6 +527,7 @@ paths:
       security:
       - {}
       - PaymentSignature: []
+      - XPayment: []
       - K402Payment: []
       - PrepaidDebit: []
       - TrialCall: []
@@ -583,6 +589,7 @@ paths:
       security:
       - {}
       - PaymentSignature: []
+      - XPayment: []
       - K402Payment: []
       - PrepaidDebit: []
       - TrialCall: []
@@ -645,6 +652,7 @@ paths:
       security:
       - {}
       - PaymentSignature: []
+      - XPayment: []
       - K402Payment: []
       - PrepaidDebit: []
       - TrialCall: []
@@ -707,6 +715,7 @@ paths:
       security:
       - {}
       - PaymentSignature: []
+      - XPayment: []
       - K402Payment: []
       - PrepaidDebit: []
       - TrialCall: []
@@ -780,6 +789,7 @@ paths:
       security:
       - {}
       - PaymentSignature: []
+      - XPayment: []
       - K402Payment: []
       - PrepaidDebit: []
       - TrialCall: []
@@ -853,6 +863,7 @@ paths:
       security:
       - {}
       - PaymentSignature: []
+      - XPayment: []
       - K402Payment: []
       - PrepaidDebit: []
       - TrialCall: []
@@ -926,6 +937,7 @@ paths:
       security:
       - {}
       - PaymentSignature: []
+      - XPayment: []
       - K402Payment: []
       - PrepaidDebit: []
       - TrialCall: []
@@ -999,6 +1011,7 @@ paths:
       security:
       - {}
       - PaymentSignature: []
+      - XPayment: []
       - K402Payment: []
       - PrepaidDebit: []
       - TrialCall: []
@@ -1061,6 +1074,7 @@ paths:
       security:
       - {}
       - PaymentSignature: []
+      - XPayment: []
       - K402Payment: []
       - PrepaidDebit: []
       - TrialCall: []
@@ -1393,6 +1407,14 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/DirectoryManifest'
+          headers:
+            Cache-Control:
+              description: Successful anonymous requests receive public, s-maxage=45, stale-while-revalidate=60. Requests carrying personal credentials or cookies, and responses that set a cookie, receive private, no-store.
+              schema:
+                type: string
+                enum:
+                - public, s-maxage=45, stale-while-revalidate=60
+                - private, no-store
         '422':
           description: Validation Error
           content:
@@ -5103,6 +5125,116 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApiError'
+  /v1/agent/limits:
+    get:
+      tags:
+      - agent-budgets
+      operationId: getAgentSelfLimits
+      summary: Read the calling agent budget key limits
+      description: Authenticated by exactly one X-KasGate-Agent-Key header containing the agent's own kgb_ budget
+        key. Returns only the limits and spending of that key.
+      parameters:
+      - name: X-KasGate-Agent-Key
+        in: header
+        required: true
+        description: 'Authentication: the agent''s own kgb_ budget key. Send this header exactly once.'
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Limits and spending of the calling agent budget key.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+            Pragma:
+              schema:
+                type: string
+                const: no-cache
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentBudgetSelfLimits'
+        '401':
+          description: Missing, invalid, duplicate or unrecognized key, or inactive key owner (invalid_agent_key);
+            revoked key (agent_key_revoked); expired key (agent_key_expired).
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+            Pragma:
+              schema:
+                type: string
+                const: no-cache
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  error:
+                    type: string
+                    enum:
+                    - invalid_agent_key
+                    - agent_key_revoked
+                    - agent_key_expired
+                  code:
+                    type: string
+                    enum:
+                    - invalid_agent_key
+                    - agent_key_revoked
+                    - agent_key_expired
+                  message:
+                    type: string
+                required:
+                - error
+                - code
+                - message
+        '429':
+          description: 'rate_limited: per IP or per agent key rate limit exceeded.'
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+            Pragma:
+              schema:
+                type: string
+                const: no-cache
+            Retry-After:
+              schema:
+                type: string
+              description: Seconds until the client may retry.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/X402ErrorBody'
+        '503':
+          description: Rate limiter unavailable and rate limiting fails closed.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+            Pragma:
+              schema:
+                type: string
+                const: no-cache
+            Retry-After:
+              schema:
+                type: string
+              description: 5 seconds.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  detail:
+                    type: string
+                required:
+                - detail
 components:
   securitySchemes:
     MerchantBearer:
@@ -5118,8 +5250,18 @@ components:
       in: header
       name: PAYMENT-SIGNATURE
       description: 'Base64(JSON) payment proof: kaspa-exact-v1 PaymentSignature {txId, rawTx, payerAddress, nonce, payerProof}
-        or kaspa-exact-v2 ExactV2PaymentPayload. txId is the L1 transaction id; the signed transaction is broadcast by the
-        gateway.'
+        or kaspa-exact-v2 ExactV2PaymentPayload. txId is the L1 transaction id; the signed transaction is broadcast by the gateway.
+        On proxy routes, encoded payment headers are limited to 40,960 bytes for kaspa-exact-v1 and 65,536 bytes for kaspa-exact-v2;
+        exceeding the applicable limit returns 400 invalid_payment_header. Prepaid deposit routes accept kaspa-exact-v1 up to
+        40,960 bytes.'
+    XPayment:
+      type: apiKey
+      in: header
+      name: X-PAYMENT
+      description: 'Alias of PAYMENT-SIGNATURE on /p/{slug} and /p/{slug}/{path}, carrying the same Base64(JSON) payment proof.
+        Mutually exclusive with PAYMENT-SIGNATURE: sending both, even if either value is empty, returns 400 invalid_payment_header.
+        Both headers receive the same payment header validation on these routes. Encoded payment headers are limited to 40,960
+        bytes for kaspa-exact-v1 and 65,536 bytes for kaspa-exact-v2. Exceeding the applicable limit returns 400 invalid_payment_header.'
     K402Payment:
       type: apiKey
       in: header
@@ -5130,12 +5272,14 @@ components:
       type: apiKey
       in: header
       name: X-KasGate-Prepaid
-      description: 'Base64(JSON) PrepaidDebitHeader {nonce, signature}: a buyer-signed debit against a prepaid balance.'
+      description: 'Base64(JSON) PrepaidDebitHeader {nonce, signature}: a buyer-signed debit against a prepaid balance. The encoded
+        header is limited to 40,960 bytes.'
     TrialCall:
       type: apiKey
       in: header
       name: X-KasGate-Trial
-      description: 'Base64(JSON) TrialCallHeader {nonce, signature}: a signed free trial call.'
+      description: 'Base64(JSON) TrialCallHeader {nonce, signature}: a signed free trial call. The encoded header is limited to
+        40,960 bytes.'
     ChannelVoucher:
       type: apiKey
       in: header
@@ -5146,7 +5290,8 @@ components:
       scheme: Payment
       description: 'MPP (method="kaspa") credential per IETF draft-httpauth-payment-01: Authorization: Payment <base64url-nopad
         JSON> with {challenge, payload, source?}. Supports intent="charge" (payload.type "txid" or "rawTx") and intent="session"
-        (payload.type "prepaid"). Must be sent alone without any other payment header.'
+        (payload.type "prepaid"). Must be sent alone without any other payment header. The entire Authorization header is limited
+        to 65,536 bytes; a larger value returns 400 invalid_payment_header on proxy routes.'
   responses:
     ProxyUpstreamOk:
       description: Upstream response relayed. The real status is the upstream's; the gateway adds these headers.
@@ -5196,12 +5341,13 @@ components:
         Payment-Receipt:
           $ref: '#/components/headers/PaymentReceipt'
     ProxyBadRequest:
-      description: 'invalid request: private_not_enabled, private_method_unsupported, private_envelope_invalid or a malformed
-        request'
+      description: 'Invalid request: invalid_payment_header (malformed, oversized or conflicting payment headers), invalid_idempotency_key,
+        invalid_price_pin, unsupported_fee_version, private_not_enabled, private_method_unsupported, private_envelope_invalid
+        or bad_request. A 400 relayed from the seller upstream is returned as sent by the seller.'
       content:
         application/json:
           schema:
-            $ref: '#/components/schemas/X402ErrorBody'
+            $ref: '#/components/schemas/ProxyBadRequestError'
     ProxyPaymentRequired:
       description: Payment required or payment rejected. A gateway-issued 402 carries PAYMENT-REQUIRED (base64 canonical JSON
         PaymentRequiredEnvelope) and, for endpoints with free trial calls, X-KasGate-Trial-Offer; the body mirrors the offers.
@@ -5239,11 +5385,12 @@ components:
           schema:
             $ref: '#/components/schemas/X402ErrorBody'
     ProxyRateLimited:
-      description: rate_limited
+      description: rate_limited. Load protection returns error, detail and retry_after. The proxy route's own rate limits return
+        error and message. Both include the Retry-After header.
       content:
         application/json:
           schema:
-            $ref: '#/components/schemas/X402ErrorBody'
+            $ref: '#/components/schemas/ProxyRateLimitedError'
       headers:
         Retry-After:
           $ref: '#/components/headers/RetryAfter'
@@ -5278,7 +5425,8 @@ components:
     PaymentRequired:
       description: 'Base64(canonical JSON) PaymentRequiredEnvelope: x402 v2 envelope with accepts[] (kaspa-exact-v2 ''exact''
         first when payable, then kaspa-exact-v1), mirrored kaspa-exact-v1 terms at the top level, extensions.payment-identifier
-        and (Private 402) extensions.kasgate.private402. Only on gateway-issued 402s, never on a relayed upstream 402.'
+        and (Private 402) extensions.kasgate.private402. Only on gateway-issued 402s, never on a relayed upstream 402. The gateway
+        decoder accepts this encoded header up to 40,960 bytes.'
       schema:
         type: string
         contentEncoding: base64
@@ -5287,7 +5435,8 @@ components:
         $ref: '#/components/schemas/PaymentRequiredEnvelope'
     PaymentResponse:
       description: 'Base64(JSON) settlement proof. kaspa-exact-v1: PaymentResponse {txId, settled, network, usdValueAtSettlement};
-        kaspa-exact-v2: ExactV2SettlementResponse. With a receipt key configured the signed Receipt is nested at extensions.kasgate.receipt.'
+        kaspa-exact-v2: ExactV2SettlementResponse. With a receipt key configured the signed Receipt is nested at extensions.kasgate.receipt.
+        The gateway decoder for kaspa-exact-v1 PaymentResponse accepts up to 40,960 bytes.'
       schema:
         type: string
         contentEncoding: base64
@@ -5774,6 +5923,25 @@ components:
         free_trial_calls:
           type: integer
           default: 0
+        paid_calls_30d:
+          type: integer
+          minimum: 0
+          default: 0
+          description: Counted real paid calls to this endpoint in the 30 days before the reputation snapshot.
+        success_rate_30d:
+          type:
+          - number
+          - 'null'
+          minimum: 0
+          maximum: 1
+          default: null
+          description: Share of paid_calls_30d with an upstream status below 500; null when there are no counted calls.
+        is_new:
+          type: boolean
+          default: true
+          description: True when paid_calls_30d or distinct_payers_30d is below reputation_thresholds.
+        reputation_thresholds:
+          $ref: '#/components/schemas/ReputationThresholds'
         reputation:
           $ref: '#/components/schemas/Reputation'
         seller:
@@ -6251,6 +6419,25 @@ components:
         free_trial_calls:
           type: integer
           default: 0
+        paid_calls_30d:
+          type: integer
+          minimum: 0
+          default: 0
+          description: Counted real paid calls to this endpoint in the 30 days before the reputation snapshot.
+        success_rate_30d:
+          type:
+          - number
+          - 'null'
+          minimum: 0
+          maximum: 1
+          default: null
+          description: Share of paid_calls_30d with an upstream status below 500; null when there are no counted calls.
+        is_new:
+          type: boolean
+          default: true
+          description: True when paid_calls_30d or distinct_payers_30d is below reputation_thresholds.
+        reputation_thresholds:
+          $ref: '#/components/schemas/ReputationThresholds'
         reputation:
           $ref: '#/components/schemas/Reputation'
         seller:
@@ -6269,7 +6456,47 @@ components:
           - static
           - per_request_402
           default: static
-          description: per_request_402 when Private 402 is enabled (always pay the payTo of the live 402 challenge), otherwise static.
+          description: per_request_402 when Private 402 is enabled (always pay the payTo of the live 402 challenge), otherwise
+            static.
+        price_updated_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          default: null
+          description: UTC time of the last price update, or null if none is recorded.
+        previous_price_sompi:
+          type:
+          - integer
+          - 'null'
+          default: null
+          description: Previous price in sompi, or null if none is recorded.
+        price_spike_warning:
+          type: boolean
+          default: false
+          description: True when the current price is flagged as a price spike.
+        circuit_broken:
+          type: boolean
+          default: false
+          description: True while the endpoint circuit breaker is active.
+        circuit_broken_until:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          default: null
+          description: UTC time when the active circuit breaker ends, or null when it is not active.
+        reputation_score:
+          type: integer
+          minimum: 0
+          maximum: 100
+          default: 100
+          description: Endpoint reputation score from 0 to 100.
+        dispute_count_30d:
+          type: integer
+          minimum: 0
+          default: 0
+          description: Number of disputes for this endpoint in the last 30 days.
       type: object
       required:
       - slug
@@ -6313,7 +6540,7 @@ components:
           type: string
         platform_fee_bps:
           type: integer
-          default: 150
+          default: 100
         min_output_sompi:
           type: integer
         generated_at:
@@ -6394,6 +6621,29 @@ components:
           maxLength: 1024
           pattern: ^0000(?:[0-9a-fA-F]{2})+$
           type: string
+        paymentOutputIndex:
+          type:
+          - integer
+          - 'null'
+          minimum: 0
+          maximum: 4294967295
+          default: null
+        assetKind:
+          type:
+          - string
+          - 'null'
+          enum:
+          - native
+          - null
+          default: null
+        assetDecimals:
+          type:
+          - integer
+          - 'null'
+          enum:
+          - 8
+          - null
+          default: null
       required:
       - binding
       - profile
@@ -6402,9 +6652,12 @@ components:
       - transactionEncoding
       - payToScriptPublicKey
       type: object
+      description: Optional paymentOutputIndex, assetKind and assetDecimals may be null; null values are omitted when
+        serialized.
     ExactV2PaymentPayload:
       additionalProperties: false
-      description: 'Body of a kaspa-exact-v2 PAYMENT-SIGNATURE header: `{x402Version, accepted, payload, extensions}`.'
+      description: Body of a kaspa-exact-v2 PAYMENT-SIGNATURE or X-PAYMENT header. The optional resource field is a
+        ResourceInfo object.
       properties:
         x402Version:
           const: 2
@@ -6417,6 +6670,11 @@ components:
           oneOf:
           - $ref: '#/components/schemas/PaymentExtensions'
           - type: 'null'
+        resource:
+          oneOf:
+          - $ref: '#/components/schemas/ResourceInfo'
+          - type: 'null'
+          default: null
       required:
       - x402Version
       - accepted
@@ -8022,13 +8280,16 @@ components:
           - 'null'
           maxLength: 128
     PaymentExtensions:
-      additionalProperties: false
+      additionalProperties: true
       properties:
         payment-identifier:
-          $ref: '#/components/schemas/PaymentIdentifierExtension'
-      required:
-      - payment-identifier
+          oneOf:
+          - $ref: '#/components/schemas/PaymentIdentifierExtension'
+          - type: 'null'
+          default: null
       type: object
+      description: Additional extension keys are allowed. kaspa-exact-v2 settlement requires payment-identifier with
+        info.required set to true.
     PaymentIdentifierExtension:
       additionalProperties: false
       properties:
@@ -10832,3 +11093,182 @@ components:
       properties:
         item:
           $ref: '#/components/schemas/AgentBudgetKeyRead'
+    ReputationThresholds:
+      type: object
+      additionalProperties: false
+      description: Minimum counted paid activity in the 30-day reputation window before a listing is no longer new.
+      properties:
+        min_paid_calls_30d:
+          type: integer
+          minimum: 0
+          default: 20
+        min_distinct_payers_30d:
+          type: integer
+          minimum: 0
+          default: 5
+        min_calls_per_distinct_payer:
+          type: integer
+          minimum: 0
+          default: 3
+    AgentBudgetSelfLimits:
+      type: object
+      additionalProperties: false
+      description: Limits and spending of the single agent budget key that authenticated the request.
+      properties:
+        asset:
+          type: string
+          const: KAS
+        max_per_call_sompi:
+          type: integer
+        daily_limit_sompi:
+          type: integer
+        total_limit_sompi:
+          type: integer
+        spent_today_sompi:
+          type: integer
+          description: Spending in the current UTC day; resets to 0 after UTC midnight.
+        spent_total_sompi:
+          type: integer
+        expires_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: UTC expiry time, or null if the key does not expire.
+        status:
+          type: string
+          const: active
+      required:
+      - asset
+      - max_per_call_sompi
+      - daily_limit_sompi
+      - total_limit_sompi
+      - spent_today_sompi
+      - spent_total_sompi
+      - expires_at
+      - status
+    ProxyBadRequestError:
+      type: object
+      description: Load protection returns error and detail. The proxy route returns error and message, usually with null k402
+        and accepts; bad_request and unsupported_fee_version have only error and message. invalid_price_pin also includes code.
+      required:
+      - error
+      properties:
+        error:
+          type: string
+          enum:
+          - invalid_payment_header
+          - invalid_idempotency_key
+          - invalid_price_pin
+          - unsupported_fee_version
+          - private_not_enabled
+          - private_method_unsupported
+          - private_envelope_invalid
+          - bad_request
+        detail:
+          type: string
+          description: Error description returned by load protection.
+        message:
+          type: string
+          description: Error description returned by the proxy route or another middleware.
+        code:
+          type: string
+          const: invalid_price_pin
+          description: Only with invalid_price_pin.
+        k402:
+          type: 'null'
+        accepts:
+          type: 'null'
+      additionalProperties: false
+      if:
+        required:
+        - detail
+      then:
+        required:
+        - detail
+        properties:
+          message: false
+          code: false
+          k402: false
+          accepts: false
+          error:
+            const: invalid_payment_header
+          detail:
+            type: string
+            description: Error description returned by load protection.
+      else:
+        required:
+        - message
+        properties:
+          message:
+            type: string
+            description: Error description returned by the proxy route or another middleware.
+      allOf:
+      - if:
+          required:
+          - error
+          properties:
+            error:
+              const: invalid_price_pin
+        then:
+          required:
+          - code
+          - message
+      - if:
+          required:
+          - code
+        then:
+          properties:
+            error:
+              const: invalid_price_pin
+    ProxyRateLimitedError:
+      type: object
+      description: Load protection returns error, detail and integer retry_after. The proxy route returns error and message, with
+        null k402 and accepts.
+      required:
+      - error
+      properties:
+        error:
+          type: string
+          const: rate_limited
+        detail:
+          type: string
+          description: Error description returned by load protection.
+        message:
+          type: string
+          description: Error description returned by the proxy route or another middleware.
+        retry_after:
+          type: integer
+          minimum: 1
+          description: Seconds until the client may retry; matches Retry-After.
+        k402:
+          type: 'null'
+        accepts:
+          type: 'null'
+      additionalProperties: false
+      if:
+        required:
+        - detail
+      then:
+        required:
+        - detail
+        - retry_after
+        properties:
+          message: false
+          k402: false
+          accepts: false
+          detail:
+            type: string
+            description: Error description returned by load protection.
+          retry_after:
+            type: integer
+            minimum: 1
+            description: Seconds until the client may retry; matches Retry-After.
+      else:
+        required:
+        - message
+        properties:
+          retry_after: false
+          message:
+            type: string
+            description: Error description returned by the proxy route or another middleware.

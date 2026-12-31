@@ -341,39 +341,95 @@ async def test_audit_endpoints_filters_jsonl_settlement_and_auth(tmp_path: Path)
 # --------------------------------------------------------------------------------------------------------------------
 
 
-async def _workers(engine: PolicyEngine, stop: asyncio.Event, **kw: Any) -> tuple[list[asyncio.Task[None]], list[Any]]:
-    seen: list[Any] = []
+class _ActiveWorkers:
+    """Concurrent workers synchronized by their evaluations, independent of CI wall-clock speed."""
 
-    async def worker() -> None:
-        while not stop.is_set():
-            seen.append(await engine.evaluate(req(1, **kw)))
+    COUNT = 8
+
+    def __init__(self, engine: PolicyEngine, **kw: Any) -> None:
+        self.engine = engine
+        self.kw = kw
+        self.triggered = False
+        self.before: list[Any] = []
+        self.after: list[list[Any]] = [[] for _ in range(self.COUNT)]
+        self.ready = asyncio.Event()
+        self.tasks: list[asyncio.Task[None]] = []
+
+    async def _worker(self, index: int) -> None:
+        first = True
+        while len(self.after[index]) < 2:
+            started_after_trigger = self.triggered
+            decision = await self.engine.evaluate(req(1, **self.kw))
+            if started_after_trigger:
+                self.after[index].append(decision)
+            if first:
+                self.before.append(decision)
+                first = False
+                if len(self.before) == self.COUNT:
+                    self.ready.set()
             await asyncio.sleep(0)
 
-    tasks = [asyncio.create_task(worker()) for _ in range(8)]
-    await asyncio.sleep(0.02)
-    return tasks, seen
+    async def __aenter__(self) -> _ActiveWorkers:
+        self.tasks = [asyncio.create_task(self._worker(i)) for i in range(self.COUNT)]
+        try:
+            await self._wait(self.ready.wait())
+            assert all(d.allowed for d in self.before)
+        except BaseException:
+            await self._close()
+            raise
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        await self._close()
+
+    async def _close(self) -> None:
+        for task in self.tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*self.tasks, return_exceptions=True)
+
+    async def _wait(self, awaitable: Any) -> None:
+        # Generous guard against a hung test; correctness is checked per worker, not by elapsed time.
+        waiter = asyncio.ensure_future(awaitable)
+        try:
+            done, _ = await asyncio.wait({waiter}, timeout=10)
+            if not done:
+                pytest.fail("workers did not complete their evaluations")
+            waiter.result()
+        finally:
+            if not waiter.done():
+                waiter.cancel()
+                await asyncio.gather(waiter, return_exceptions=True)
+
+    async def assert_halted(self, reason: str) -> None:
+        self.triggered = True
+        await self._wait(asyncio.gather(*self.tasks))
+        # Every worker must be denied from its first evaluation after the freeze or trip.
+        for decisions in self.after:
+            assert len(decisions) == 2
+            assert all((not d.allowed) and d.reason == reason for d in decisions)
 
 
-async def _assert_halts_within_gate(engine: PolicyEngine, trip: Any, reason: str, **kw: Any) -> float:
-    stop = asyncio.Event()
-    tasks, seen = await _workers(engine, stop, **kw)
-    assert any(d.allowed for d in seen)
-    start = time.perf_counter()
-    trip()
-    while not any(d.reason == reason for d in seen):
-        await asyncio.sleep(0.005)
-        assert time.perf_counter() - start < 0.5
-    elapsed = time.perf_counter() - start
-    await asyncio.sleep(0.02)
-    stop.set()
-    await asyncio.gather(*tasks)
-    assert elapsed < 0.5
-    after = [d for d in seen if d.reason == reason]
-    assert after, "workers were not halted"
-    # Every decision recorded after the trip took effect is a denial with the expected reason.
-    tail = seen[-8:]
-    assert all((not d.allowed) and d.reason == reason for d in tail)
-    return elapsed
+async def _evaluate_immediately(engine: PolicyEngine, requests: list[EvaluationRequest]) -> list[Any]:
+    """Run concurrent evaluations and require completion within a bounded number of event-loop turns."""
+    tasks = [asyncio.create_task(engine.evaluate(request)) for request in requests]
+    try:
+        for _ in range(100):
+            if all(task.done() for task in tasks):
+                return [task.result() for task in tasks]
+            await asyncio.sleep(0)
+        pytest.fail("evaluations did not return denials immediately")
+    finally:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def _assert_halts_within_gate(engine: PolicyEngine, trip: Any, reason: str, **kw: Any) -> None:
+    async with _ActiveWorkers(engine, **kw) as workers:
+        trip()
+        await workers.assert_halted(reason)
 
 
 @pytest.mark.parametrize(
@@ -381,7 +437,8 @@ async def _assert_halts_within_gate(engine: PolicyEngine, trip: Any, reason: str
     [("global", None, {}), ("agent", "agent-1", {"agent_id": "agent-1"}), ("session_key", None, {})],
 )
 async def test_manual_freeze_halts_concurrent_workers_within_gate(scope: str, target: str | None, kw: Any) -> None:
-    engine = PolicyEngine(policy())
+    clock = Clock()
+    engine = PolicyEngine(policy(), clock=clock)
     if scope == "session_key":
         key = await engine.session_keys.issue(
             policy_hash=engine.policy_hash, agent_id="agent-1", ttl_seconds=600, max_cumulative_sompi=10**12
@@ -391,6 +448,8 @@ async def test_manual_freeze_halts_concurrent_workers_within_gate(scope: str, ta
     await _assert_halts_within_gate(
         engine, lambda: engine.kill_switches.freeze(scope, target, "test"), "kill_switch_active", **kw
     )
+    # The freeze and reset take effect without advancing the clock.
+    assert clock.now == NOW
     engine.kill_switches.unfreeze(scope, target)
     assert (await engine.evaluate(req(1, **kw))).allowed
 
@@ -398,7 +457,12 @@ async def test_manual_freeze_halts_concurrent_workers_within_gate(scope: str, ta
 async def test_consecutive_5xx_breaker_trips_and_resets_within_gate(tmp_path: Path) -> None:
     manifest = tmp_path / "policy.json"
     manifest.write_text(json.dumps({"schema_version": "gatekeeper.policy.v2"}))
-    engine = PolicyEngine(policy(), kill_switches=KillSwitchRegistry(config=BreakerConfig(max_consecutive_5xx=3)))
+    clock = Clock()
+    engine = PolicyEngine(
+        policy(),
+        kill_switches=KillSwitchRegistry(config=BreakerConfig(max_consecutive_5xx=3), clock=clock),
+        clock=clock,
+    )
     app = create_app(_settings(tmp_path), auto_wire=False, policy_engine=engine)
     async with _client(app) as client:
         for code in (500, 200, 502, 503):
@@ -406,26 +470,18 @@ async def test_consecutive_5xx_breaker_trips_and_resets_within_gate(tmp_path: Pa
                 "/v2/circuit-breaker/report-outcome", headers=AUTH, json={"status_code": code, "origin": ORIGIN}
             )
             assert res.status_code == 200 and res.json()["tripped"] == []
-        stop = asyncio.Event()
-        tasks, seen = await _workers(engine, stop)
-        start = time.perf_counter()
-        res = await client.post(
-            "/v2/circuit-breaker/report-outcome", headers=AUTH, json={"status_code": 504, "origin": ORIGIN}
-        )
-        assert res.json()["tripped"][0]["kind"] == "consecutive_5xx"
-        while not any(d.reason == "circuit_breaker_open" for d in seen):
-            await asyncio.sleep(0.005)
-            assert time.perf_counter() - start < 0.5
-        assert time.perf_counter() - start < 0.5
-        await asyncio.sleep(0.02)
-        stop.set()
-        await asyncio.gather(*tasks)
-        assert all(d.reason == "circuit_breaker_open" for d in seen[-8:])
+        async with _ActiveWorkers(engine) as workers:
+            res = await client.post(
+                "/v2/circuit-breaker/report-outcome", headers=AUTH, json={"status_code": 504, "origin": ORIGIN}
+            )
+            assert res.json()["tripped"][0]["kind"] == "consecutive_5xx"
+            await workers.assert_halted("circuit_breaker_open")
         status = (await client.get("/v2/kill-switch/status", headers=AUTH)).json()
         assert status["tripped_breakers"]
         reset = await client.post("/v2/circuit-breaker/reset", headers=AUTH, json={"kind": "consecutive_5xx"})
         assert reset.json()["reset"] >= 1
         assert (await engine.evaluate(req(1))).allowed
+        assert clock.now == NOW
 
 
 async def test_denial_burst_breaker_trips_per_agent_and_resets() -> None:
@@ -436,10 +492,10 @@ async def test_denial_burst_breaker_trips_per_agent_and_resets() -> None:
     engine = PolicyEngine(policy(max_per_call_sompi=5), kill_switches=switches, clock=clock)
     for _ in range(3):
         assert (await engine.evaluate(req(10, agent_id="noisy"))).reason == "per_call_sompi_exceeded"
-    start = time.perf_counter()
-    results = await asyncio.gather(*(engine.evaluate(req(1, agent_id="noisy")) for _ in range(16)))
-    assert time.perf_counter() - start < 0.5
-    assert all(r.reason == "circuit_breaker_open" for r in results)
+    results = await _evaluate_immediately(engine, [req(1, agent_id="noisy") for _ in range(16)])
+    assert len(results) == 16
+    assert all((not r.allowed) and r.reason == "circuit_breaker_open" for r in results)
+    assert clock.now == NOW
     tripped = {(t["kind"], t["target"]) for t in switches.status()["tripped_breakers"]}
     assert ("denial_burst", "noisy") in tripped
     assert ("denial_burst", None) not in tripped  # scoped to the offending agent, not global
@@ -452,17 +508,18 @@ async def test_denial_burst_breaker_trips_per_agent_and_resets() -> None:
 
 
 async def test_price_spike_streak_breaker_trips_and_resets() -> None:
-    switches = KillSwitchRegistry(config=BreakerConfig(price_spike_streak_threshold=2))
-    engine = PolicyEngine(policy(max_deviation_bps=100), kill_switches=switches)
+    clock = Clock()
+    switches = KillSwitchRegistry(config=BreakerConfig(price_spike_streak_threshold=2), clock=clock)
+    engine = PolicyEngine(policy(max_deviation_bps=100), kill_switches=switches, clock=clock)
     spike = req(200, catalog_baseline_sompi=100)
     assert (await engine.evaluate(spike)).reason == "quote_deviation_exceeded"
     assert (await engine.evaluate(req(100, catalog_baseline_sompi=100))).allowed  # resets the streak
     assert (await engine.evaluate(spike)).reason == "quote_deviation_exceeded"
     assert (await engine.evaluate(spike)).reason == "quote_deviation_exceeded"
-    start = time.perf_counter()
-    results = await asyncio.gather(*(engine.evaluate(req(100, catalog_baseline_sompi=100)) for _ in range(16)))
-    assert time.perf_counter() - start < 0.5
-    assert all(r.reason == "circuit_breaker_open" for r in results)
+    results = await _evaluate_immediately(engine, [req(100, catalog_baseline_sompi=100) for _ in range(16)])
+    assert len(results) == 16
+    assert all((not r.allowed) and r.reason == "circuit_breaker_open" for r in results)
+    assert clock.now == NOW
     switches.reset()
     assert (await engine.evaluate(req(100, catalog_baseline_sompi=100))).allowed
 
