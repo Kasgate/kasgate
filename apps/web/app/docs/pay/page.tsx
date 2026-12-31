@@ -699,6 +699,10 @@ export default async function KasGatePayDocsPage() {
         <code className="font-mono text-zinc-300">Export JSON</code>), or straight from the gateway. <code className="font-mono text-zinc-300">from_ts</code> and{" "}
         <code className="font-mono text-zinc-300">to_ts</code> are ISO-8601 timestamps (UTC).
       </p>
+      <p className="mb-3 mt-2 text-sm text-zinc-400">The dashboard order export filters orders by the time they were created, using the selected UTC dates with both the first and last day included. The gateway accepts <code className="font-mono text-zinc-300">from</code> and <code className="font-mono text-zinc-300">to</code>, or <code className="font-mono text-zinc-300">from_ts</code> and <code className="font-mono text-zinc-300">to_ts</code>, for this date filter.</p>
+      <p className="mb-3 mt-2 text-sm text-zinc-400">Each export contains at most 10,000 orders, oldest first. If more orders match, narrow the date range to export the remaining orders.</p>
+      <p className="mb-3 mt-2 text-sm text-zinc-400">In CSV exports, each completed refund has its own row with <code className="font-mono text-zinc-300">refund_asset</code> and <code className="font-mono text-zinc-300">refund_asset_amount</code>. <code className="font-mono text-zinc-300">refund_asset</code> is KAS, USDC or USDT. <code className="font-mono text-zinc-300">refund_asset_amount</code> is the exact refunded amount at the asset&apos;s own decimals: 8 for KAS and 6 for USDC and USDT.</p>
+
       <CodeBlock code={networkSample(EXPORT_SAMPLE)} title="bash" />
 
       <h2 id="settlement-rails" className="mt-12 scroll-mt-24 text-xl font-semibold text-zinc-50">Settlement rails</h2>

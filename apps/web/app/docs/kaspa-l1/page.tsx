@@ -23,7 +23,7 @@ const EXAMPLE_ADDRESS = IS_TESTNET
   : "kaspa:pzef8e0msgwqg9ez225j3mrk33zwvmqs2gndugwhqwmk9p465je8ggjzpj9u5";
 
 const EXAMPLE_TX_ID = IS_TESTNET
-  ? "8fef557fe91e58dc50046b195f599526d1073a16b341edb216494f4f8515e6e8"
+  ? "<64_hex_tx_id>"
   : "1bdc4a9324110c99b88fc9e94cebbb0a994494c1b8d9bfb8928264b824af54b8";
 
 const SUBSCRIPTION_ENDPOINTS = [
@@ -297,6 +297,13 @@ export default function KaspaL1DocsPage() {
             code={`curl -i "${GATEWAY}/p/kaspa-tx-decode?tx_id=${EXAMPLE_TX_ID}"`}
             title="curl"
           />
+            {IS_TESTNET ? (
+              <p className="text-sm text-zinc-400">
+                Replace <code className="font-mono text-zinc-200">&lt;64_hex_tx_id&gt;</code> with the <code className="font-mono text-zinc-200">tx_id</code> returned by the free trial for{" "}
+                <code className="font-mono text-zinc-200">kaspa-tx-decode</code> in the{" "}
+                <Link href="/directory" className="text-kas-400 hover:underline">directory</Link>. That trial chooses its own default transaction.
+              </p>
+            ) : null}
         </div>
 
         {IS_TESTNET ? (
@@ -314,6 +321,13 @@ export default function KaspaL1DocsPage() {
               code={`curl -i "${TESTNET_GATEWAY_URL}/p/kcc20-decode?tx_id=${EXAMPLE_TX_ID}"`}
               title="curl"
             />
+            {IS_TESTNET ? (
+              <p className="text-sm text-zinc-400">
+                Replace <code className="font-mono text-zinc-200">&lt;64_hex_tx_id&gt;</code> with the <code className="font-mono text-zinc-200">tx_id</code> returned by the free trial for{" "}
+                <code className="font-mono text-zinc-200">kaspa-tx-decode</code> in the{" "}
+                <Link href="/directory" className="text-kas-400 hover:underline">directory</Link>. That trial chooses its own default transaction.
+              </p>
+            ) : null}
           </div>
         ) : (
           <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-4 text-xs text-zinc-400">
