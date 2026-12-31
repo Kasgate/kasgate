@@ -5273,13 +5273,13 @@ components:
       in: header
       name: X-KasGate-Prepaid
       description: 'Base64(JSON) PrepaidDebitHeader {nonce, signature}: a buyer-signed debit against a prepaid balance. The encoded
-        header is limited to 40,960 bytes.'
+        header is limited to 512 characters.'
     TrialCall:
       type: apiKey
       in: header
       name: X-KasGate-Trial
       description: 'Base64(JSON) TrialCallHeader {nonce, signature}: a signed free trial call. The encoded header is limited to
-        40,960 bytes.'
+        512 characters.'
     ChannelVoucher:
       type: apiKey
       in: header
