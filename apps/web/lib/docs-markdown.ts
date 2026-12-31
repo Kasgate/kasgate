@@ -837,8 +837,8 @@ export function getDocMarkdown(rawPath: string, isTestnet: boolean = IS_TESTNET)
 /** Payment routing summary for the GateKeeper docs. The GateKeeper client prefers a funded vault or prepaid balance on Testnet only. */
 export function gatekeeperPaymentLine(isTestnet: boolean = IS_TESTNET): string {
   return isTestnet
-    ? "Direct Kaspa L1 at any amount. Below 20 KAS, the GateKeeper client pays from a funded vault or prepaid balance first when one exists."
-    : "Direct Kaspa L1 at any amount.";
+    ? "Direct Kaspa L1 from the 0.6 KAS minimum. Below 20 KAS, the GateKeeper client pays from a funded vault or prepaid balance first when one exists."
+    : "Direct Kaspa L1 from the 0.6 KAS minimum.";
 }
 
 /** Complete network-aware documentation bundle published at /llms-full.txt. */

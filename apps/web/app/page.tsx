@@ -32,7 +32,7 @@ const PRODUCTS = [
     badge: "LIVE",
     badgeClass: "border-[#6bb5a3] bg-[#6bb5a3] text-[#0a1412]",
     accent: true,
-    body: "Pay-per-call metering and vault-batched HTTP 402 micro-payments for APIs and AI agents.",
+    body: "Pay per call metering and HTTP 402 micropayments for APIs and AI agents.",
     href: "/gatekeeper",
     cta: "Explore GateKeeper →",
   },

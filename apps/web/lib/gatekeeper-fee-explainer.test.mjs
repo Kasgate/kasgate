@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import test from "node:test";
@@ -72,10 +73,11 @@ const surfaces = () => {
   return out;
 };
 
-const VAULT_PREFERENCE_LINE = "Direct Kaspa L1 at any amount. Below 20 KAS, the GateKeeper client pays from a funded vault or prepaid balance first when one exists.";
+const VAULT_PREFERENCE_LINE = "Direct Kaspa L1 from the 0.6 KAS minimum. Below 20 KAS, the GateKeeper client pays from a funded vault or prepaid balance first when one exists.";
 
 function assertNoVaultClaim(name, text) {
   assert.doesNotMatch(text, /prepaid vaults/i, name + " still mentions prepaid vaults");
+  assert.doesNotMatch(text, /vault[\s-]+batched/i, name + " describes payments as vault batched");
   assert.doesNotMatch(text, /(below|under|from) 20 KAS[^.]{0,80}(vault|prepaid)/i, name + " ties calls under 20 KAS to prepaid vaults");
   assert.ok(!text.includes(VAULT_PREFERENCE_LINE), name + " should stay short and omit the vault preference line");
 }
@@ -101,7 +103,7 @@ test("GateKeeper docs and llms-full.txt describe optional vault or prepaid payme
   const vaultSentence = "Below 20 KAS, the GateKeeper client pays from a funded vault or prepaid balance first when one exists.";
   for (const isTestnet of [true, false]) {
     const label = isTestnet ? "testnet" : "mainnet";
-    const expected = isTestnet ? VAULT_PREFERENCE_LINE : "Direct Kaspa L1 at any amount.";
+    const expected = isTestnet ? VAULT_PREFERENCE_LINE : "Direct Kaspa L1 from the 0.6 KAS minimum.";
     const source = read("app/docs/gatekeeper/page.tsx");
     assert.ok(source.includes("{gatekeeperPaymentLine(IS_TESTNET)}"), "/docs/gatekeeper uses the network aware payment line");
     const page = gatekeeperPaymentLine(isTestnet);
@@ -118,9 +120,44 @@ test("GateKeeper docs and llms-full.txt describe optional vault or prepaid payme
     }
     assertNoVaultClaim("/llms.txt " + label, llmsTxt(isTestnet));
   }
-  assertNoVaultClaim("homepage", read("app/page.tsx"));
+  const homepage = read("app/page.tsx");
+  assertNoVaultClaim("homepage", homepage);
+  assert.ok(homepage.includes('body: "Pay per call metering and HTTP 402 micropayments for APIs and AI agents."'), "homepage GateKeeper description");
   assertNoVaultClaim("homepage how it works", read("components/how-it-works-switcher.tsx"));
   assertNoVaultClaim("docs catalog", read("lib/docs-catalog.ts"));
+});
+
+test("homepage how it works switcher shows the vault tab on Testnet only", () => {
+  for (const isTestnet of [true, false]) {
+    const code = [
+      'import { createElement } from "react";',
+      'import { createRequire } from "node:module";',
+      'const req = createRequire(process.cwd() + "/package.json");',
+      'const server = req("react-dom/server");',
+      'globalThis.React = req("react");',
+      'const mod = await import("./components/how-it-works-switcher.tsx");',
+      'const Switcher = mod.HowItWorksSwitcher ?? mod.default?.HowItWorksSwitcher;',
+      'console.log(server.renderToStaticMarkup(createElement(Switcher)));',
+    ].join("\n");
+    const env = { ...process.env, NEXT_PUBLIC_KASPA_NETWORK: isTestnet ? "kaspa:testnet-10" : "kaspa:mainnet" };
+    delete env.NODE_OPTIONS;
+    const out = spawnSync(resolve(root, "node_modules/.bin/tsx"), ["--input-type=module", "-e", code], { cwd: root, env, encoding: "utf8" });
+    assert.equal(out.status, 0, out.stderr);
+    const html = out.stdout;
+    assert.ok(html.includes("Direct Kaspa L1 from the 0.6 KAS minimum."), "direct L1 summary");
+    assert.ok(html.includes('data-how-panel="direct"'), "direct L1 panel");
+    assert.doesNotMatch(html, /20 KAS|each tiny call stays cheap/);
+    if (isTestnet) {
+      assert.ok(html.includes('role="tablist"'));
+      assert.ok(html.includes('data-how-tab="direct"'));
+      assert.ok(html.includes('data-how-tab="vault"'));
+      assert.ok(html.includes('role="tabpanel"'));
+    } else {
+      assert.doesNotMatch(html, /data-how-tab|role="tablist"|role="tab"|role="tabpanel"|Micro-Call Vault|vault/i);
+      assert.ok(html.includes("Direct L1 Call"));
+      assert.equal((html.match(/data-how-step=/g) || []).length, 3);
+    }
+  }
 });
 
 test("new GateKeeper fee copy is clean: no dashes in prose, no Beta or version words outside code", () => {
