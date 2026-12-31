@@ -37,12 +37,17 @@ SUPPORTED = ANNOTATIONS | {
     "then",
     "else",
     "pattern",
+    "exclusiveMinimum",
+    "exclusiveMaximum",
+    "minItems",
+    "maxItems",
+    "minProperties",
 }
 
 
-def resolve(node: Any) -> Any:
+def resolve(node: Any, document: dict[str, Any] | None = None) -> Any:
     while isinstance(node, dict) and "$ref" in node:
-        target: Any = SPEC
+        target: Any = SPEC if document is None else document
         for part in str(node["$ref"])[2:].split("/"):
             target = target[part.replace("~1", "/").replace("~0", "~")]
         node = target
@@ -73,14 +78,14 @@ def same(a: Any, b: Any) -> bool:
     return bool(a == b)
 
 
-def errors(value: Any, schema: Any, path: str = "$") -> list[str]:
+def errors(value: Any, schema: Any, path: str = "$", document: dict[str, Any] | None = None) -> list[str]:
     if isinstance(schema, bool):
         return [] if schema else [f"{path}: value is not allowed"]
     out: list[str] = []
     unknown = set(schema) - SUPPORTED
     assert not unknown, f"{path}: checker does not support {sorted(unknown)}"
     if "$ref" in schema:
-        out += errors(value, resolve(schema), path)
+        out += errors(value, resolve(schema, document), path, document=document)
     if "type" in schema:
         kinds = schema["type"] if isinstance(schema["type"], list) else [schema["type"]]
         if not any(is_type(value, kind) for kind in kinds):
@@ -94,6 +99,16 @@ def errors(value: Any, schema: Any, path: str = "$") -> list[str]:
             out.append(f"{path}: below minimum")
         if "maximum" in schema and value > schema["maximum"]:
             out.append(f"{path}: above maximum")
+    if is_type(value, "number"):
+        if "exclusiveMinimum" in schema and value <= schema["exclusiveMinimum"]:
+            out.append(f"{path}: not above exclusive minimum")
+        if "exclusiveMaximum" in schema and value >= schema["exclusiveMaximum"]:
+            out.append(f"{path}: not below exclusive maximum")
+    if isinstance(value, list):
+        if "minItems" in schema and len(value) < schema["minItems"]:
+            out.append(f"{path}: too few items")
+        if "maxItems" in schema and len(value) > schema["maxItems"]:
+            out.append(f"{path}: too many items")
     if isinstance(value, str):
         if "minLength" in schema and len(value) < schema["minLength"]:
             out.append(f"{path}: too short")
@@ -109,28 +124,30 @@ def errors(value: Any, schema: Any, path: str = "$") -> list[str]:
             except ValueError:
                 out.append(f"{path}: invalid date-time")
     if isinstance(value, dict):
+        if "minProperties" in schema and len(value) < schema["minProperties"]:
+            out.append(f"{path}: too few properties")
         for key in schema.get("required", []):
             if key not in value:
                 out.append(f"{path}: missing {key}")
         properties = schema.get("properties", {})
         for key, item in value.items():
             if key in properties:
-                out += errors(item, properties[key], f"{path}.{key}")
+                out += errors(item, properties[key], f"{path}.{key}", document=document)
             elif "additionalProperties" in schema:
-                out += errors(item, schema["additionalProperties"], f"{path}.{key}")
+                out += errors(item, schema["additionalProperties"], f"{path}.{key}", document=document)
     if isinstance(value, list) and "items" in schema:
         for index, item in enumerate(value):
-            out += errors(item, schema["items"], f"{path}[{index}]")
+            out += errors(item, schema["items"], f"{path}[{index}]", document=document)
     if "oneOf" in schema:
-        matches = sum(not errors(value, branch, path) for branch in schema["oneOf"])
+        matches = sum(not errors(value, branch, path, document=document) for branch in schema["oneOf"])
         if matches != 1:
             out.append(f"{path}: matched {matches} oneOf branches")
     for branch in schema.get("allOf", []):
-        out += errors(value, branch, path)
+        out += errors(value, branch, path, document=document)
     if "if" in schema:
-        branch = schema.get("then" if not errors(value, schema["if"], path) else "else")
+        branch = schema.get("then" if not errors(value, schema["if"], path, document=document) else "else")
         if branch is not None:
-            out += errors(value, branch, path)
+            out += errors(value, branch, path, document=document)
     return out
 
 

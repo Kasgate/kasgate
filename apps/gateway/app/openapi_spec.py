@@ -64,10 +64,10 @@ def rendered_yaml_text(settings: Settings) -> str:
     return text
 
 
-# Sections that stay scoped to Kaspa Testnet-10 on every network: payment channels and covenants, the k402 offer
-# network kept as documented, and the offline research artifact.
+# Sections that stay scoped to Kaspa Testnet-10 on every network: payment channels and covenants,
+# and the offline research artifact.
 TESTNET_ONLY_TAGS: Final = frozenset({"channels"})
-TESTNET_ONLY_SCHEMAS: Final = frozenset({"ChannelOffer", "ChannelParams", "K402UtxoOffer"})
+TESTNET_ONLY_SCHEMAS: Final = frozenset({"ChannelOffer", "ChannelParams"})
 TESTNET_ONLY_SECURITY_SCHEMES: Final = frozenset({"ChannelVoucher"})
 
 
