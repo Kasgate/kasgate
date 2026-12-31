@@ -261,7 +261,7 @@ LIVE_MAINNET_SCHEMAS = [
     "PrepaidOffer",
     "QuoteResponse",
 ]
-TESTNET_ONLY_SCHEMAS = ["ChannelOffer", "ChannelParams", "K402UtxoOffer"]
+TESTNET_ONLY_SCHEMAS = ["ChannelOffer", "ChannelParams"]
 
 
 def _strings(node: Any) -> list[str]:
@@ -306,7 +306,7 @@ async def test_mainnet_openapi_schemas_describe_mainnet(client: httpx.AsyncClien
         assert not _stale(doc["info"]), kind
         assert not _stale(doc["servers"]), kind
         assert "Kaspa Mainnet" in doc["info"]["description"]
-        # Everything outside the explicitly Testnet 10 only channel, covenant and k402 sections is Mainnet clean.
+        # Everything outside the explicitly Testnet 10 only channel and covenant sections is Mainnet clean.
         rest = {key: value for key, value in doc.items() if key not in {"tags", "paths", "components"}}
         assert not _stale(rest), (kind, _stale(rest))
         assert not _stale([tag for tag in doc["tags"] if tag.get("name") != "channels"]), kind
@@ -326,7 +326,7 @@ async def test_mainnet_openapi_schemas_describe_mainnet(client: httpx.AsyncClien
         # The Testnet 10 only channel and covenant schemas stay scoped to Testnet 10.
         assert schemas["ChannelOffer"]["properties"]["network"]["const"] == "kaspa:testnet-10"
         assert schemas["ChannelParams"]["properties"]["network"]["enum"] == ["testnet-10"]
-        assert schemas["K402UtxoOffer"]["properties"]["network"]["enum"] == ["testnet-10"]
+        assert schemas["K402UtxoOffer"]["properties"]["network"]["enum"] == ["mainnet"]
 
 
 @pytest.mark.parametrize("network", ["kaspa:testnet-10"], indirect=True)
