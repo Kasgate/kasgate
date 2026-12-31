@@ -657,7 +657,7 @@ export function fromPayOrder(
   const merchantSignature = merchantOrderSignature(order);
   const fallbackSigned = merchantSignature ? null : publicSigned;
   const proof = fallbackSigned ? asRecord(fallbackSigned.proof) : merchantProof;
-  const signed = Boolean(signedPath) || Boolean(merchantProof && Object.keys(merchantProof).length > 0) || Boolean(fallbackSigned);
+  const signed = Boolean(itemText(merchantSignature ?? fallbackSigned?.signature));
 
   return {
     session_id: order.session_id,

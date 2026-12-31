@@ -6,7 +6,7 @@
   "type": "module",
   "license": "MIT",
   "dependencies": {
-    "@kaspa-x402/client": "1.0.1",
-    "@kaspa-x402/core": "1.0.1"
+    "@kaspa-x402/client": "1.0.3",
+    "@kaspa-x402/core": "1.0.3"
   }
 }

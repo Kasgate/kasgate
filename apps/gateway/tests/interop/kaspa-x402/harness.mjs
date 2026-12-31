@@ -1,6 +1,8 @@
-// Interop harness: the OFFICIAL @kaspa-x402/client (pinned 1.0.1) paying a KasGate CONTRACT v2.10 402.
+// Interop harness: the OFFICIAL @kaspa-x402/client (pinned 1.0.3) paying a KasGate CONTRACT v2.10 402.
 //
 // Protocol (JSON lines): pytest writes commands to stdin, the harness answers on stdout.
+//   Init message: {"network":...,"payerAddress":...,"scripts":{...},"allowMainnet":false}
+//     -> {"ok":true,"ready":true} or {"ok":false,"error":...,"message":...}
 //   {"cmd":"create","header":<PAYMENT-REQUIRED>,"url":...,"method":...,"body":...,"paymentIdentifier":...}
 //     -> the client parses the envelope, selects the exact entry, computes requestHash and calls the funding
 //        provider; the provider (the wallet) is delegated back to pytest with {"rpc":"payExactTransaction",...}
@@ -38,21 +40,30 @@ const fundingProvider = {
   prepareEscrowDeposit: async () => { throw new Error("not used"); },
   prepareEscrowTopUp: async () => { throw new Error("not used"); },
 };
-const scripts = new Map(Object.entries(config.scripts));
-const client = new DirectModeClient({
-  addressCodec: {
-    scriptPublicKeyForAddress: (address) => {
-      const script = scripts.get(address);
-      if (!script) throw new Error(`unknown address ${address}`);
-      return script;
+const scripts = new Map(Object.entries(config.scripts ?? {}));
+
+let client;
+try {
+  client = new DirectModeClient({
+    addressCodec: {
+      scriptPublicKeyForAddress: (address) => {
+        const script = scripts.get(address);
+        if (!script) throw new Error(`unknown address ${address}`);
+        return script;
+      },
     },
-  },
-  fundingProvider,
-  store: new MemoryChannelStore(),
-  supportedNetworks: [config.network],
-  confirmationThreshold: 30,
-  authorizeExactPayment: ({ intentDigest }) => ({ intentDigest }),
-});
+    fundingProvider,
+    store: new MemoryChannelStore(),
+    supportedNetworks: [config.network],
+    ...(config.allowMainnet !== undefined ? { allowMainnet: config.allowMainnet } : {}),
+    confirmationThreshold: 30,
+    authorizeExactPayment: ({ intentDigest }) => ({ intentDigest }),
+  });
+  send({ ok: true, ready: true });
+} catch (error) {
+  send({ ok: false, error: String(error?.code ?? ""), message: String(error?.message ?? error) });
+  process.exit(0);
+}
 
 let payment;
 for (;;) {
