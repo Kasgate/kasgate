@@ -561,8 +561,8 @@ export function normalizeReceiptRefunds(
   source: Record<string, unknown>,
   context: { network: string; settlementChain: string | null; grossSompi: bigint | null; amountUsd: string | null },
 ): BuyerReceiptRefundSummary | null {
-  const declared = asNonEmptyString(source.refund_status)?.toLowerCase() ?? null;
-  if (declared === "none") return null;
+  const resolved = resolveRefundStatus(source, context);
+  if (resolved === "none") return null;
   const rows = Array.isArray(source.refunds) ? source.refunds : [];
   const refunds: BuyerReceiptRefund[] = [];
   const unitsByAsset = new Map<"KAS" | "USDC" | "USDT", bigint>();
@@ -588,25 +588,68 @@ export function normalizeReceiptRefunds(
       completed_at: asNonEmptyString(rec.completed_at),
     });
   }
-  let status: BuyerRefundOverallStatus | null = declared === "full" || declared === "partial" ? declared : null;
-  if (!status) {
-    if (refunds.length === 0) return null;
-    status = inferRefundStatus(unitsByAsset, context);
-  }
+  const status: BuyerRefundOverallStatus = resolved;
   const totals = [...unitsByAsset.entries()].map(([asset, units]) => ({ asset, amount_display: formatRefundAssetAmount(asset, units) }));
   return { status, refunds, totals };
 }
 
+/** Exact USD value in millionths, rounded down, for comparing refund totals. */
+function usdUnits(value: unknown): bigint | null {
+  if (typeof value === "number") {
+    if (!Number.isFinite(value) || value < 0) return null;
+    value = String(value);
+  }
+  if (typeof value !== "string") return null;
+  const match = /^(\d+)(?:\.(\d+))?$/.exec(value.trim());
+  if (!match) return null;
+  return BigInt(match[1] + (match[2] ?? "").slice(0, 6).padEnd(6, "0"));
+}
+
+/**
+ * Local fallback used only when the gateway does not send refund_status. Mirrors the gateway rule
+ * (app.buyer_receipts.refund_summary): full when completed refunds cover the order in KAS (sompi) or in USD.
+ */
 function inferRefundStatus(
-  unitsByAsset: Map<"KAS" | "USDC" | "USDT", bigint>,
+  completed: Record<string, unknown>[],
   context: { grossSompi: bigint | null; amountUsd: string | null },
 ): BuyerRefundOverallStatus {
-  if (unitsByAsset.size !== 1) return "partial";
-  const only = Array.from(unitsByAsset.entries())[0];
-  if (!only) return "partial";
-  const [asset, units] = only;
-  const original = asset === "KAS" ? context.grossSompi : decimalToBaseUnits(context.amountUsd, 6);
-  return original !== null && original > 0n && units >= original ? "full" : "partial";
+  let sompi = 0n;
+  let usd = 0n;
+  for (const rec of completed) {
+    const asset = refundAsset(rec.asset) ?? refundAsset(rec.refund_asset) ?? "KAS";
+    const rowSompi =
+      parseSompi(rec.refund_sompi) ??
+      (asset === "KAS" ? (baseUnitsValue(rec.amount_base_units) ?? exactKasToSompi(asNonEmptyString(rec.refund_kas))) : null);
+    if (rowSompi !== null) sompi += rowSompi;
+    const rowUsd = usdUnits(rec.refund_usd) ?? (asset !== "KAS" ? refundAmountBaseUnits(rec, asset) : null);
+    if (rowUsd !== null) usd += rowUsd;
+  }
+  const totalUsd = usdUnits(context.amountUsd);
+  if (context.grossSompi !== null && context.grossSompi > 0n && sompi >= context.grossSompi) return "full";
+  if (totalUsd !== null && totalUsd > 0n && usd >= totalUsd) return "full";
+  return "partial";
+}
+
+function gatewayRefundStatus(value: unknown): "none" | BuyerRefundOverallStatus | null {
+  if (typeof value !== "string") return null;
+  const v = value.trim().toLowerCase();
+  return v === "none" || v === "partial" || v === "full" ? v : null;
+}
+
+/**
+ * Shared refund status for the public receipt and the dashboard order preview.
+ * The gateway refund_status (none, partial, full) is the source of truth; the local rule applies only when it is missing.
+ */
+export function resolveRefundStatus(
+  source: Record<string, unknown>,
+  context: { grossSompi: bigint | null; amountUsd: string | null },
+): "none" | BuyerRefundOverallStatus {
+  const declared = gatewayRefundStatus(source.refund_status);
+  if (declared !== null) return declared;
+  const rows = Array.isArray(source.refunds) ? source.refunds : [];
+  const completed = rows.map(asRecord).filter((rec): rec is Record<string, unknown> => rec !== null && isCompletedRefund(rec));
+  if (completed.length === 0) return "none";
+  return inferRefundStatus(completed, context);
 }
 
 export function normalizeBuyerTaxReceipt(raw: unknown, gatewayBase: string = GATEWAY_PUBLIC_URL): BuyerTaxReceipt | null {
@@ -911,7 +954,12 @@ export async function withPublicReceiptItemNames(order: PayOrder, fetcher: typeo
     : !fallback;
   const existingPublic = asRecord(order.public_signed_receipt);
   const missingSignature = !merchantOrderSignature(order) && !itemText(existingPublic?.signature);
-  if (!missingItems && !missingSignature) return order;
+  // The merchant order endpoint does not return refund_status; the public receipt of the same order does.
+  const hasRefunds =
+    (Array.isArray(order.refunds) && order.refunds.some((refund) => asRecord(refund)?.status === "completed")) ||
+    (typeof order.refund_count === "number" && order.refund_count > 0);
+  const missingRefundStatus = hasRefunds && gatewayRefundStatus(order.refund_status) === null;
+  if (!missingItems && !missingSignature && !missingRefundStatus) return order;
 
   const warn = (details: string): void => {
     const orderId = itemText(order.order_id);
@@ -952,6 +1000,10 @@ export async function withPublicReceiptItemNames(order: PayOrder, fetcher: typeo
     }
 
     let result: PayOrder = order;
+    if (missingRefundStatus) {
+      const publicStatus = gatewayRefundStatus(data.refund_status);
+      if (publicStatus !== null) result = { ...result, refund_status: publicStatus };
+    }
     if (missingSignature) {
       const signedReceipt = asRecord(data.signed_receipt);
       const publicProof = asRecord(signedReceipt?.proof);

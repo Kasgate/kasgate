@@ -76,6 +76,8 @@ export interface PayOrder {
   line_items?: PayLineItem[] | null;
   itemized_receipt?: PayItemizedReceipt | null;
   refunds?: PayRefund[];
+  /** Overall refund status from the gateway. Returned by the public receipt; not yet by the merchant order endpoint. */
+  refund_status?: "none" | "partial" | "full" | string | null;
   refunded_usd?: string | null;
   refunded_kas?: string | null;
   created_at?: string | null;
