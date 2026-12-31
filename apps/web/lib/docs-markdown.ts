@@ -1,4 +1,5 @@
 import { IS_TESTNET } from "./config";
+import { PREPAID_CREDIT_FEE_LINE } from "./prepaid-fee-copy";
 import { DOCS_GROUPS, DOCS_GUIDES, getGuidesByGroup } from "./docs-catalog";
 import {
   MAINNET_API_URL,
@@ -254,6 +255,7 @@ function renderGuideMarkdown(slug: string, env: NetEnv): string | null {
         "   `batch-settlement` and the `additive` and `hash-chain-additive` profiles are not supported. With `@kaspa-x402/client`, Mainnet needs `allowMainnet: true`.",
         "   Worked example: a 0.6 KAS call sends 0.4 KAS to the owner and 0.2 KAS as the fee. Kaspa network fees are passed on at cost. These are the Mainnet rules. Testnet matches them when requests send `X-KasGate-Fee-Version: 2`. Fee details: " + env.site + "/legal/fees#gatekeeper",
         "   " + gatekeeperPaymentLine(env.isTestnet),
+        "   " + PREPAID_CREDIT_FEE_LINE,
         "4. The client retries with payment proof and receives the upstream response plus a signed receipt.",
         "",
         "## Trust Guarantees",
