@@ -18,6 +18,7 @@ import {
 } from "@/lib/pay-phase-c";
 import type { KaspaNetwork } from "@/lib/types";
 import { CopyButton } from "./copy-button";
+import { ExchangePaySteps } from "./exchange-pay-steps";
 
 const TXID_RE = /^[0-9a-f]{64}$/i;
 
@@ -460,10 +461,12 @@ export function KaspaQrCard(props: KaspaQrCardProps) {
         </div>
       </div>
 
-      <div className="flex flex-wrap justify-center gap-2">
-        <CopyButton value={singleData.plainAddress} label="Copy address" />
-        <CopyButton value={singleData.kas} label="Copy KAS amount" />
-      </div>
+      <ExchangePaySteps>
+        <div className="flex min-w-0 flex-wrap justify-center gap-2">
+          <CopyButton value={singleData.plainAddress} label="Copy address" />
+          <CopyButton value={singleData.kas} label="Copy KAS amount" />
+        </div>
+      </ExchangePaySteps>
 
       {props.onSubmitTxid ? (
         <TxidFallbackForm

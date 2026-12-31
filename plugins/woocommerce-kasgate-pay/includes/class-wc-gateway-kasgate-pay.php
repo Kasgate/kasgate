@@ -12,14 +12,14 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-if ( ! class_exists( 'WC_Payment_Gateway' ) || class_exists( 'WC_Gateway_KasGate_Pay' ) ) {
+if ( ! class_exists( 'WC_Payment_Gateway' ) || class_exists( 'KasGate_Pay_WC_Gateway' ) ) {
 	return;
 }
 
 /**
  * Hosted KasGate Pay checkout for WooCommerce (KAS, USDC, and USDT).
  */
-class WC_Gateway_KasGate_Pay extends WC_Payment_Gateway {
+class KasGate_Pay_WC_Gateway extends WC_Payment_Gateway {
 
 	public const META_SLUG       = '_kasgate_pay_slug';
 	public const META_LINK_ID    = '_kasgate_pay_link_id';
@@ -50,7 +50,7 @@ class WC_Gateway_KasGate_Pay extends WC_Payment_Gateway {
 		$this->method_title       = __( 'KasGate Pay', 'kasgate-pay-for-woocommerce' );
 		$this->method_description = __( 'Accept KAS, USDC, and USDT payments through the hosted KasGate Pay checkout with direct wallet settlement. Buyers pay from their own wallet and funds settle directly to your own payout address. KasGate Pay never holds your funds or keys.', 'kasgate-pay-for-woocommerce' );
 		$this->icon               = $this->checkout_icon_url();
-		$this->kaspa_icon         = $this->checkout_icon_url( 'assets/kaspa-icon.png', 'kasgate_pay_wc_kaspa_icon_url' );
+		$this->kaspa_icon         = $this->checkout_icon_url( 'assets/kaspa-icon.png', true );
 		$this->has_fields         = false;
 		$this->supports           = array( 'products' );
 
@@ -73,14 +73,18 @@ class WC_Gateway_KasGate_Pay extends WC_Payment_Gateway {
 	 * Filterable through 'kasgate_pay_wc_icon_url'.
 	 */
 	/**
-	 * @param string $asset  Relative asset path inside the plugin.
-	 * @param string $filter Filter that can override the resolved URL.
+	 * @param string $asset    Relative asset path inside the plugin.
+	 * @param bool   $is_kaspa Whether this is the Kaspa coin mark.
 	 */
-	private function checkout_icon_url( string $asset = 'assets/kasgate-icon.png', string $filter = 'kasgate_pay_wc_icon_url' ): string {
+	private function checkout_icon_url( string $asset = 'assets/kasgate-icon.png', bool $is_kaspa = false ): string {
 		$plugin_file = defined( 'KASGATE_PAY_WC_FILE' ) ? KASGATE_PAY_WC_FILE : dirname( __DIR__ ) . '/kasgate-pay-for-woocommerce.php';
 		$icon        = function_exists( 'plugins_url' ) ? (string) plugins_url( $asset, $plugin_file ) : $asset;
 		if ( function_exists( 'apply_filters' ) ) {
-			$icon = (string) apply_filters( $filter, $icon );
+			if ( $is_kaspa ) {
+				$icon = (string) apply_filters( 'kasgate_pay_wc_kaspa_icon_url', $icon );
+			} else {
+				$icon = (string) apply_filters( 'kasgate_pay_wc_icon_url', $icon );
+			}
 		}
 		return $icon;
 	}
@@ -94,12 +98,14 @@ class WC_Gateway_KasGate_Pay extends WC_Payment_Gateway {
 	public function get_icon() {
 		$style     = 'max-height:24px;width:auto;display:inline-block;vertical-align:middle;';
 		$logos     = '';
-		foreach ( array( array( $this->icon, 'KasGate Pay' ), array( $this->kaspa_icon, 'Kaspa' ) ) as $logo ) {
+		$kasgate_alt = function_exists( '__' ) ? __( 'KasGate Pay', 'kasgate-pay-for-woocommerce' ) : 'KasGate Pay';
+		$kaspa_alt   = function_exists( '__' ) ? __( 'Kaspa', 'kasgate-pay-for-woocommerce' ) : 'Kaspa';
+		foreach ( array( array( $this->icon, $kasgate_alt ), array( $this->kaspa_icon, $kaspa_alt ) ) as $logo ) {
 			if ( empty( $logo[0] ) ) {
 				continue;
 			}
 			$src    = function_exists( 'esc_url' ) ? esc_url( $logo[0] ) : htmlspecialchars( (string) $logo[0], ENT_QUOTES, 'UTF-8' );
-			$alt    = function_exists( 'esc_attr__' ) ? esc_attr__( $logo[1], 'kasgate-pay-for-woocommerce' ) : ( function_exists( 'esc_attr' ) ? esc_attr( $logo[1] ) : $logo[1] );
+			$alt    = function_exists( 'esc_attr' ) ? esc_attr( $logo[1] ) : htmlspecialchars( (string) $logo[1], ENT_QUOTES, 'UTF-8' );
 			$logos .= ( '' === $logos ? '' : ' ' ) . '<img src="' . $src . '" alt="' . $alt . '" style="' . $style . '" />';
 		}
 		$icon_html = '';
@@ -110,6 +116,7 @@ class WC_Gateway_KasGate_Pay extends WC_Payment_Gateway {
 			$icon_html  = '<span class="kasgate-pay-badge" data-kasgate-pay-badge="1" data-kasgate-theme="light" style="' . $pill_style . '">' . $logos . '</span>';
 		}
 		if ( function_exists( 'apply_filters' ) ) {
+			// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Core WooCommerce gateway icon filter.
 			return apply_filters( 'woocommerce_gateway_icon', $icon_html, $this->id );
 		}
 		return $icon_html;
@@ -204,7 +211,7 @@ class WC_Gateway_KasGate_Pay extends WC_Payment_Gateway {
 	 * Expected KasGate network string for the configured network.
 	 */
 	public function expected_network(): string {
-		return 'mainnet' === $this->network ? KasGate_Webhook_Verifier::NETWORK_MAINNET : KasGate_Webhook_Verifier::NETWORK_TESTNET;
+		return 'mainnet' === $this->network ? KasGate_Pay_Webhook_Verifier::NETWORK_MAINNET : KasGate_Pay_Webhook_Verifier::NETWORK_TESTNET;
 	}
 
 	/**
@@ -213,9 +220,9 @@ class WC_Gateway_KasGate_Pay extends WC_Payment_Gateway {
 	private function gateway_url(): ?string {
 		$url = trim( (string) $this->get_option( 'gateway_url', '' ) );
 		if ( '' === $url ) {
-			$url = 'mainnet' === $this->network ? KasGate_Api_Client::DEFAULT_GATEWAY_MAINNET : KasGate_Api_Client::DEFAULT_GATEWAY_TESTNET;
+			$url = 'mainnet' === $this->network ? KasGate_Pay_Api_Client::DEFAULT_GATEWAY_MAINNET : KasGate_Pay_Api_Client::DEFAULT_GATEWAY_TESTNET;
 		}
-		return KasGate_Api_Client::normalize_https_base_url( $url );
+		return KasGate_Pay_Api_Client::normalize_https_base_url( $url );
 	}
 
 	/**
@@ -224,9 +231,9 @@ class WC_Gateway_KasGate_Pay extends WC_Payment_Gateway {
 	private function checkout_base_url(): ?string {
 		$url = trim( (string) $this->get_option( 'checkout_url', '' ) );
 		if ( '' === $url ) {
-			$url = 'mainnet' === $this->network ? KasGate_Api_Client::DEFAULT_CHECKOUT_MAINNET : KasGate_Api_Client::DEFAULT_CHECKOUT_TESTNET;
+			$url = 'mainnet' === $this->network ? KasGate_Pay_Api_Client::DEFAULT_CHECKOUT_MAINNET : KasGate_Pay_Api_Client::DEFAULT_CHECKOUT_TESTNET;
 		}
-		return KasGate_Api_Client::normalize_https_base_url( $url );
+		return KasGate_Pay_Api_Client::normalize_https_base_url( $url );
 	}
 
 	/**
@@ -265,7 +272,7 @@ class WC_Gateway_KasGate_Pay extends WC_Payment_Gateway {
 		if ( '' === $value ) {
 			return '';
 		}
-		$normalized = KasGate_Api_Client::normalize_https_base_url( $value );
+		$normalized = KasGate_Pay_Api_Client::normalize_https_base_url( $value );
 		if ( null === $normalized ) {
 			WC_Admin_Settings::add_error( sprintf( /* translators: %s: field label */ esc_html__( '%s must be a public https:// URL.', 'kasgate-pay-for-woocommerce' ), esc_html( $label ) ) );
 			return '';
@@ -478,7 +485,7 @@ class WC_Gateway_KasGate_Pay extends WC_Payment_Gateway {
 		}
 
 		try {
-			$client = new KasGate_Api_Client( $gateway_url, (string) $this->get_option( 'merchant_api_key', '' ) );
+			$client = new KasGate_Pay_Api_Client( $gateway_url, (string) $this->get_option( 'merchant_api_key', '' ) );
 		} catch ( InvalidArgumentException $e ) {
 			wc_add_notice( esc_html__( 'KasGate Pay is not configured correctly. Please contact the store.', 'kasgate-pay-for-woocommerce' ), 'error' );
 			return $failure;
@@ -567,7 +574,7 @@ class WC_Gateway_KasGate_Pay extends WC_Payment_Gateway {
 			}
 		}
 
-		$verified = KasGate_Webhook_Verifier::verify( $secret, $headers, $body, $this->expected_network() );
+		$verified = KasGate_Pay_Webhook_Verifier::verify( $secret, $headers, $body, $this->expected_network() );
 		if ( ! $verified['ok'] || ! is_array( $verified['event'] ) ) {
 			$this->log( 'webhook rejected: ' . $verified['reason'] );
 			$status = self::webhook_rejection_status( (string) $verified['reason'] );
@@ -607,6 +614,123 @@ class WC_Gateway_KasGate_Pay extends WC_Payment_Gateway {
 			return; // Not a WooCommerce KasGate Pay order (e.g. a dashboard payment link).
 		}
 
+		global $wpdb;
+		if ( ! is_object( $wpdb ) || ! method_exists( $wpdb, 'prepare' ) || ! method_exists( $wpdb, 'query' ) || ! method_exists( $order, 'get_id' ) || $order->get_id() <= 0 ) {
+			$this->apply_event_to_order( $order, $event_id, $type, $data );
+			return;
+		}
+
+		$order_id = (int) $order->get_id();
+		$lock     = 'kasgate_pay_webhook_lock_' . $order_id;
+		$token    = time() . ':' . bin2hex( random_bytes( 8 ) );
+		if ( ! $this->acquire_order_lock( $lock, $token ) ) {
+			$this->log( 'webhook delayed: another event is processing order #' . $order_id );
+			$this->respond( 503, 'order_busy' );
+			return;
+		}
+
+		try {
+			$fresh = $this->reload_order( $order );
+			if ( $fresh instanceof WC_Order ) {
+				if ( $this->id === $fresh->get_payment_method() ) {
+					$this->apply_event_to_order( $fresh, $event_id, $type, $data );
+				}
+			} else {
+				$this->apply_event_to_order( $order, $event_id, $type, $data );
+			}
+		} finally {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Release only the lock owned by this request.
+			$wpdb->delete(
+				$wpdb->options,
+				array(
+					'option_name'  => $lock,
+					'option_value' => $token,
+				),
+				array( '%s', '%s' )
+			);
+		}
+	}
+
+	/**
+	 * Serialize webhook processing for one order.
+	 *
+	 * @param string $lock  Lock option name.
+	 * @param string $token Unique lock value: timestamp and random suffix.
+	 */
+	private function acquire_order_lock( string $lock, string $token ): bool {
+		global $wpdb;
+
+		$suppressed = $wpdb->suppress_errors( true );
+		try {
+			for ( $attempt = 0; $attempt < 50; $attempt++ ) {
+				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Atomic insert; the options table name comes from WordPress.
+				$created = $wpdb->query( $wpdb->prepare( "INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'no')", $lock, $token ) );
+				if ( 1 === (int) $created ) {
+					return true;
+				}
+
+				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Read the current lock owner directly; the options table name comes from WordPress.
+				$current = $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", $lock ) );
+				if ( null === $current ) {
+					usleep( 100000 );
+					continue;
+				}
+				$started = (int) explode( ':', (string) $current )[0];
+				if ( $started < time() - 120 ) {
+					// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Remove only the stale lock that was read.
+					$wpdb->delete(
+						$wpdb->options,
+						array(
+							'option_name'  => $lock,
+							'option_value' => (string) $current,
+						),
+						array( '%s', '%s' )
+					);
+					continue;
+				}
+				usleep( 100000 );
+			}
+		} finally {
+			$wpdb->suppress_errors( $suppressed );
+		}
+		return false;
+	}
+
+	/**
+	 * Reload an order from the database after acquiring its webhook lock.
+	 *
+	 * @param WC_Order $order Previously loaded order.
+	 */
+	private function reload_order( WC_Order $order ): ?WC_Order {
+		$order_id = (int) $order->get_id();
+		$store    = $order->get_data_store();
+		if ( is_object( $store ) && is_callable( array( $store, 'clear_cached_data' ) ) ) {
+			$store->clear_cached_data( array( $order_id ) );
+		}
+		if ( function_exists( 'wp_cache_delete' ) ) {
+			wp_cache_delete( $order_id, 'post_meta' );
+			wp_cache_delete( $order_id, 'posts' );
+		}
+		try {
+			$class = get_class( $order );
+			$fresh = new $class( $order_id );
+			$fresh->read_meta_data( true );
+			return $fresh;
+		} catch ( \Exception $e ) {
+			$this->log( 'Could not reload order #' . $order_id . ' for webhook.' );
+			return null;
+		}
+	}
+
+	/**
+	 * Map a verified event to a loaded order.
+	 *
+	 * @param WC_Order             $order    Order.
+	 * @param string               $event_id Event id (evt_...).
+	 * @param string               $type     Event type.
+	 * @param array<string, mixed> $data     Event data.
+	 */
+	private function apply_event_to_order( WC_Order $order, string $event_id, string $type, array $data ): void {
 		$seen = $order->get_meta( self::META_EVENTS, true );
 		$seen = is_array( $seen ) ? $seen : array();
 		if ( in_array( $event_id, $seen, true ) ) {
@@ -679,7 +803,24 @@ class WC_Gateway_KasGate_Pay extends WC_Payment_Gateway {
 	 * @param string               $type  Event type.
 	 */
 	private function complete_order( WC_Order $order, array $data, string $tx, bool $demo, string $type ): void {
-		if ( $order->is_paid() ) {
+		$recorded     = (string) $order->get_transaction_id();
+		$same_payment = false;
+		if ( '' !== $recorded ) {
+			$references = array( $tx );
+			foreach ( array( 'kas_tx_id', 'settlement_tx_hash', 'session_id' ) as $key ) {
+				if ( isset( $data[ $key ] ) && is_string( $data[ $key ] ) ) {
+					$references[] = $data[ $key ];
+				}
+			}
+			$same_payment = in_array( $recorded, $references, true );
+		}
+		if ( $order->is_paid() || $same_payment || $order->has_status( array( 'processing', 'completed' ) ) ) {
+			if ( '' === (string) $order->get_meta( '_kasgate_pay_duplicate_logged', true ) ) {
+				$order->update_meta_data( '_kasgate_pay_duplicate_logged', 'yes' );
+				if ( function_exists( 'wc_get_logger' ) ) {
+					wc_get_logger()->debug( 'Skipped ' . $type . ': order already paid.', array( 'source' => 'kasgate-pay' ) );
+				}
+			}
 			return; // Already completed by an earlier event.
 		}
 		if ( $order->has_status( 'refunded' ) || '' !== (string) $order->get_meta( self::META_PAID, true ) ) {

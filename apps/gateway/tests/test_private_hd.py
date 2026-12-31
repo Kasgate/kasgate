@@ -260,8 +260,8 @@ async def test_a_non_private_402_is_unchanged(client: httpx.AsyncClient, seeded:
     assert required.payTo == MERCHANT_ADDRESS
     envelope = PaymentRequiredEnvelope.from_header(response.headers[HEADER_PAYMENT_REQUIRED])
     assert envelope.private402() is None
-    assert set(envelope.wire()["extensions"]) == {"payment-identifier"}
-    assert "extensions" not in response.json()
+    assert set(envelope.wire()["extensions"]) == {"payment-identifier", "bazaar"}
+    assert set(response.json()["extensions"]) == {"bazaar"}
     assert "privateHd" not in json.loads(await redis.get(nonce_key(required.nonce)))
 
 

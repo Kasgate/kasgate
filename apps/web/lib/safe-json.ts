@@ -42,7 +42,8 @@ export function quoteSompiIntegers(text: string): string {
       const match = NUMBER_TOKEN.exec(text);
       if (match) {
         const token = match[0];
-        out += (lastKey.endsWith("_sompi") || lastKey.endsWith("_usd_micros")) && INTEGER_TOKEN.test(token) ? `"${token}"` : token;
+        out += ((lastKey.endsWith("_sompi") || lastKey.endsWith("_usd_micros")) && INTEGER_TOKEN.test(token)) ||
+              lastKey === "refund_kas_usd_rate" || lastKey === "refund_usd_value" ? `"${token}"` : token;
         i += token.length;
         continue;
       }

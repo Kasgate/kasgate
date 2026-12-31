@@ -24,14 +24,16 @@ if ( ! defined( 'ABSPATH' ) ) {
 class KasGate_Pay_Pairing {
 
 	public const OPTION_NAME       = 'woocommerce_kasgate_pay_settings';
-	public const CODE_TRANSIENT    = 'kasgate_pair_token';
-	public const SESSION_TRANSIENT = 'kasgate_pair_session';
+	public const CODE_TRANSIENT           = 'kasgate_pay_pair_token';
+	public const SESSION_TRANSIENT        = 'kasgate_pay_pair_session';
+	public const LEGACY_CODE_TRANSIENT    = 'kasgate_pair_token';
+	public const LEGACY_SESSION_TRANSIENT = 'kasgate_pair_session';
 	public const CODE_TTL          = 900;
 	public const SESSION_TTL       = 3600;
 	public const REPLAY_WINDOW     = 300;
 	public const MAX_BODY_BYTES    = 16384;
-	public const NONCE_ACTION      = 'kasgate_generate_pairing_code';
-	public const ADMIN_ACTION      = 'kasgate_generate_pairing_code';
+	public const NONCE_ACTION      = 'kasgate_pay_generate_pairing_code';
+	public const ADMIN_ACTION      = 'kasgate_pay_generate_pairing_code';
 
 	/** Settings keys the pairing session may write. Nothing else in WordPress can be touched. */
 	public const ALLOWED_KEYS = array( 'enabled', 'network', 'gateway_url', 'checkout_url', 'merchant_api_key', 'webhook_secret', 'settlement_asset' );
@@ -41,8 +43,28 @@ class KasGate_Pay_Pairing {
 	 */
 	public static function register(): void {
 		add_action( 'woocommerce_api_kasgate_pair', array( __CLASS__, 'handle_request' ) );
+		add_action( 'woocommerce_api_kasgate_pay_pair', array( __CLASS__, 'handle_request' ) );
 		add_action( 'admin_post_' . self::ADMIN_ACTION, array( __CLASS__, 'handle_generate' ) );
 		add_action( 'woocommerce_settings_checkout', array( __CLASS__, 'render_admin_panel' ) );
+	}
+
+/**
+	 * Safely migrate legacy pairing transients to the kasgate_pay_ prefix.
+	 */
+	public static function migrate_legacy_transients(): void {
+		$migrations = array(
+			self::LEGACY_CODE_TRANSIENT    => array( self::CODE_TRANSIENT, self::CODE_TTL ),
+			self::LEGACY_SESSION_TRANSIENT => array( self::SESSION_TRANSIENT, self::SESSION_TTL ),
+		);
+		foreach ( $migrations as $old_key => $target ) {
+			$old_value = get_transient( $old_key );
+			if ( false !== $old_value ) {
+				if ( false === get_transient( $target[0] ) ) {
+					set_transient( $target[0], $old_value, $target[1] );
+				}
+				delete_transient( $old_key );
+			}
+		}
 	}
 
 	/**
@@ -77,8 +99,8 @@ class KasGate_Pay_Pairing {
 		}
 		check_admin_referer( self::NONCE_ACTION );
 		$code = self::generate_code();
-		set_transient( 'kasgate_pair_display_' . get_current_user_id(), $code, 300 );
-		wp_safe_redirect( admin_url( 'admin.php?page=wc-settings&tab=checkout&section=kasgate_pay&kasgate_pairing=1' ) );
+		set_transient( 'kasgate_pay_pair_display_' . get_current_user_id(), $code, 300 );
+		wp_safe_redirect( admin_url( 'admin.php?page=wc-settings&tab=checkout&section=kasgate_pay&kasgate_pay_pairing=1' ) );
 		exit;
 	}
 
@@ -97,14 +119,14 @@ class KasGate_Pay_Pairing {
 		if ( 'kasgate_pay' !== $section ) {
 			return;
 		}
-		$display_key = 'kasgate_pair_display_' . get_current_user_id();
+		$display_key = 'kasgate_pay_pair_display_' . get_current_user_id();
 		$code        = get_transient( $display_key );
-		echo '<div class="kasgate-pairing-panel">';
+		echo '<div class="kasgate-pay-pairing-panel">';
 		echo '<h3>' . esc_html__( 'Guided store setup', 'kasgate-pay-for-woocommerce' ) . '</h3>';
 		if ( is_string( $code ) && '' !== $code ) {
 			delete_transient( $display_key );
 			echo '<p>' . esc_html__( 'Your one time pairing code is shown below. It expires in 15 minutes and works only once. Paste it into guided store setup in your KasGate dashboard.', 'kasgate-pay-for-woocommerce' ) . '</p>';
-			echo '<p><code class="kasgate-pairing-code">' . esc_html( $code ) . '</code></p>';
+			echo '<p><code class="kasgate-pay-pairing-code">' . esc_html( $code ) . '</code></p>';
 		} else {
 			echo '<p>' . esc_html__( 'Generate a pairing code to let guided store setup in your KasGate dashboard configure KasGate Pay on this store. The code only allows changes to the KasGate Pay settings.', 'kasgate-pay-for-woocommerce' ) . '</p>';
 		}
@@ -127,7 +149,7 @@ class KasGate_Pay_Pairing {
 			header( 'Content-Type: application/json; charset=utf-8' );
 			header( 'Cache-Control: no-store' );
 		}
-		echo wp_json_encode( $body );
+		echo wp_json_encode( $body ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
 		exit;
 	}
 
@@ -144,7 +166,7 @@ class KasGate_Pay_Pairing {
 	 * Endpoint: GET returns a detection marker, POST runs a signed pairing action.
 	 */
 	public static function handle_request(): void {
-		$method = isset( $_SERVER['REQUEST_METHOD'] ) ? strtoupper( (string) $_SERVER['REQUEST_METHOD'] ) : 'GET';
+		$method = isset( $_SERVER['REQUEST_METHOD'] ) ? strtoupper( sanitize_text_field( wp_unslash( $_SERVER['REQUEST_METHOD'] ) ) ) : 'GET';
 		if ( 'GET' === $method ) {
 			self::respond(
 				200,
@@ -254,7 +276,7 @@ class KasGate_Pay_Pairing {
 	 * Record a nonce once. Returns false when the nonce was already seen inside the replay window.
 	 */
 	public static function consume_nonce( string $nonce ): bool {
-		$key = 'kasgate_pair_nonce_' . hash( 'sha256', $nonce );
+		$key = 'kasgate_pay_pair_nonce_' . hash( 'sha256', $nonce );
 		if ( false !== get_transient( $key ) ) {
 			return false;
 		}

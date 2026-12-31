@@ -47,7 +47,7 @@ test("seller preview handles empty and invalid prices", () => {
 
 test("wizard renders the seller proceeds and prepaid note on both networks", () => {
   const wizard = read("components/seller-listing-wizard.tsx");
-  const stepTwo = wizard.slice(wizard.indexOf("{step === 2 ?"), wizard.indexOf("{step === 3 && created"));
+  const stepTwo = wizard.slice(wizard.indexOf("step === 2 ?"), wizard.indexOf("step === 3 && created"));
   assert.match(stepTwo, /<SellerProceedsPreview\s+currency=\{currency\}\s+price=\{priceKas\}\s+priceUsd=\{priceUsd\}\s+minOutputSompi=\{pricing\.status === "ready" \? pricing\.minOutput : undefined\}\s*\/>/);
   assert.equal(SELLER_PREPAID_NOTE, "Buyers who pay from prepaid credit pay 1% on deposits of 20 KAS or more, and you keep the full listed price on every call. Deposits below 20 KAS carry a 0.2 KAS fee on standard endpoints. KasRelay endpoints are charged 1.5% on prepaid deposits, with a minimum fee of 0.2 KAS.");
   for (const network of ["kaspa:testnet-10", "kaspa:mainnet"]) {

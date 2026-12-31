@@ -539,6 +539,8 @@ export interface MerchantRead {
   created_at: IsoDateTime;
   /** CONTRACT v2.13: default prepaid credit expiry in days after the latest deposit (null = never expires). */
   prepaid_expiry_days: number | null;
+  /** Default Pay refund basis. Absent until the gateway supports it. */
+  refund_basis_default?: RefundBasisDefault | null;
   has_passkey?: boolean;
   payout_configured?: boolean;
   payout_profile?: PayoutProfileRead | null;
@@ -548,6 +550,33 @@ export interface MerchantRead {
 export interface MerchantUpdate {
   display_name?: string;
   prepaid_expiry_days?: number | null;
+  refund_basis_default?: RefundBasisDefault;
+}
+
+/** Default basis for Pay refunds: refund the original USD value, or the original KAS amount. */
+export type RefundBasisDefault = "usd_value" | "kas_amount";
+
+export const REFUND_BASIS_OPTIONS: readonly { value: RefundBasisDefault; label: string }[] = [
+  { value: "usd_value", label: "Original USD value" },
+  { value: "kas_amount", label: "Original KAS amount" },
+];
+
+export function isRefundBasisDefault(value: unknown): value is RefundBasisDefault {
+  return value === "usd_value" || value === "kas_amount";
+}
+
+/**
+ * The merchant's saved refund basis, or null when the gateway does not return the field yet.
+ * An unknown stored value falls back to "usd_value" so the setting still renders.
+ */
+export function readRefundBasisDefault(merchant: { refund_basis_default?: unknown } | null | undefined): RefundBasisDefault | null {
+  if (!merchant || !("refund_basis_default" in merchant) || merchant.refund_basis_default === undefined) return null;
+  return isRefundBasisDefault(merchant.refund_basis_default) ? merchant.refund_basis_default : "usd_value";
+}
+
+/** PATCH /api/merchant body that saves the default refund basis. */
+export function buildRefundBasisUpdate(value: RefundBasisDefault): { refund_basis_default: RefundBasisDefault } {
+  return { refund_basis_default: value };
 }
 
 /**
@@ -757,6 +786,15 @@ export interface EndpointCreate {
 }
 
 export interface EndpointUpdate {
+  agent?: {
+    name?: string;
+    framework?: string | null;
+    category?: string | null;
+    connection_type?: "rest" | "webhook" | "mcp" | "a2a";
+    logo_url?: string | null;
+    description?: string | null;
+  };
+  visibility?: "public" | "private";
   name?: string | null;
   description?: string | null;
   category?: string | null;
@@ -787,6 +825,10 @@ export interface EndpointUpdate {
 }
 
 export interface EndpointRead {
+  listing_type?: "api" | "agent";
+  agent?: DirectoryEntry["agent"];
+  visibility?: "public" | "private" | null;
+  chargeable?: boolean | null;
   id: Uuid;
   merchant_id: Uuid;
   slug: string;
@@ -1001,6 +1043,18 @@ export interface TaxReportRow {
 /* ------------------------------------------------------------------ public directory */
 
 export interface DirectoryEntry {
+  listing_type?: "api" | "agent";
+  visibility?: "public" | "private" | null;
+  /** False for profile only agents, which are not charged. Absent on API listings and older gateways. */
+  chargeable?: boolean | null;
+  agent?: {
+    name: string;
+    framework?: string | null;
+    category?: string | null;
+    connection_type: "rest" | "webhook" | "mcp" | "a2a";
+    logo_url?: string | null;
+    description?: string | null;
+  } | null;
   slug: string;
   name: string;
   description: string | null;

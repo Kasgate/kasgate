@@ -15,16 +15,16 @@
 
 declare(strict_types=1);
 
-if ( ! defined( 'ABSPATH' ) && 'cli' !== PHP_SAPI ) {
+if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-if ( ! class_exists( 'KasGate_Api_Client' ) ) {
+if ( ! class_exists( 'KasGate_Pay_Api_Client' ) ) {
 
 	/**
 	 * Minimal HTTPS client for the KasGate Gateway.
 	 */
-	final class KasGate_Api_Client {
+	final class KasGate_Pay_Api_Client {
 
 		public const DEFAULT_GATEWAY_MAINNET = 'https://gw.kasgate.app';
 		public const DEFAULT_GATEWAY_TESTNET = 'https://gw-testnet.kasgate.app';

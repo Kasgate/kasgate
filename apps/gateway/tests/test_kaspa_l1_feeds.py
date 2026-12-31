@@ -222,6 +222,8 @@ def test_register_kaspa_l1_apis_testnet_vs_mainnet() -> None:
     assert {r["slug"]: r["action"] for r in tn10} == {
         "kaspa-utxos": "updated",
         "kaspa-tx-decode": "created",
+        "kaspa-address-txs": "created",
+        "kaspa-address-tx-count": "created",
         "kcc20-decode": "created",
     }
 
@@ -237,6 +239,8 @@ def test_register_kaspa_l1_apis_testnet_vs_mainnet() -> None:
     assert {r["slug"]: r["action"] for r in mainnet} == {
         "kaspa-utxos": "updated",
         "kaspa-tx-decode": "created",
+        "kaspa-address-txs": "created",
+        "kaspa-address-tx-count": "created",
         "kcc20-decode": "skipped_network",
     }
     post_slugs = [p["slug"] for m, _u, p in calls if m == "POST" and p]
