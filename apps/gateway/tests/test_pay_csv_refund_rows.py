@@ -83,6 +83,8 @@ def test_header_keeps_original_columns_and_appends_refund_columns() -> None:
         "refund_date_utc",
         "refund_asset",
         "refund_asset_amount",
+        "refund_kas_usd_rate",
+        "refund_usd_value",
     ]
 
 
@@ -102,6 +104,8 @@ async def test_order_without_refunds_exports_one_unchanged_order_row(
         "refund_date_utc",
         "refund_asset",
         "refund_asset_amount",
+        "refund_kas_usd_rate",
+        "refund_usd_value",
     ]
     assert len(rows) == 1
     row = rows[0]
@@ -335,7 +339,7 @@ async def test_export_includes_each_refund_asset_from_database(
             db.add(refund)
 
     header, rows = await _export(pay, auth)
-    assert header[-2:] == ["refund_asset", "refund_asset_amount"]
+    assert header[-4:] == ["refund_asset", "refund_asset_amount", "refund_kas_usd_rate", "refund_usd_value"]
     order_row = rows[0]
     assert (order_row["session_id"], order_row["row_type"]) == (sid, "order")
     assert order_row["refund_asset"] == order_row["refund_asset_amount"] == ""
