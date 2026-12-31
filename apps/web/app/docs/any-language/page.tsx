@@ -209,6 +209,7 @@ export default function AnyLanguageDocsPage() {
         </Link>
         .
       </p>
+      <p className="mt-3 text-sm text-zinc-400"><code className="font-mono text-zinc-300">batch-settlement</code> and the <code className="font-mono text-zinc-300">additive</code> and <code className="font-mono text-zinc-300">hash-chain-additive</code> profiles are not supported. With <code className="font-mono text-zinc-300">@kaspa-x402/client</code>, Mainnet needs <code className="font-mono text-zinc-300">allowMainnet: true</code>.</p>
 
       <h2 className="mt-10 text-xl font-medium text-zinc-100">Try it in your language</h2>
       <p className="mt-3 text-sm text-zinc-400">
