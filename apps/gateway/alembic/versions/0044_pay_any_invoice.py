@@ -59,23 +59,23 @@ def upgrade() -> None:
         sa.Column("test_scenario", sa.String(32), nullable=True),
         sa.Column("consumed", sa.Boolean(), nullable=False, server_default=sa.text("false")),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
-        sa.CheckConstraint(f"source IN ({_SOURCES})", name="ck_external_invoice_quotes_source_known"),
-        sa.CheckConstraint(f"rail IN ({_RAILS})", name="ck_external_invoice_quotes_rail_known"),
-        sa.CheckConstraint(f"chain IN ({_CHAINS})", name="ck_external_invoice_quotes_chain_known"),
-        sa.CheckConstraint(f"asset IN ({_ASSETS})", name="ck_external_invoice_quotes_asset_known"),
-        sa.CheckConstraint(f"provider IN ({_PROVIDERS})", name="ck_external_invoice_quotes_provider_known"),
-        sa.CheckConstraint("amount_atomic > 0 AND amount_usd > 0", name="ck_external_invoice_quotes_amount_positive"),
+        sa.CheckConstraint(f"source IN ({_SOURCES})", name="source_known"),
+        sa.CheckConstraint(f"rail IN ({_RAILS})", name="rail_known"),
+        sa.CheckConstraint(f"chain IN ({_CHAINS})", name="chain_known"),
+        sa.CheckConstraint(f"asset IN ({_ASSETS})", name="asset_known"),
+        sa.CheckConstraint(f"provider IN ({_PROVIDERS})", name="provider_known"),
+        sa.CheckConstraint("amount_atomic > 0 AND amount_usd > 0", name="amount_positive"),
         sa.CheckConstraint(
             "deposit_amount_sompi > 0 AND platform_fee_sompi = 0",
-            name="ck_external_invoice_quotes_zero_platform_fee",
+            name="zero_platform_fee",
         ),
         sa.CheckConstraint(
             "total_buyer_sompi = deposit_amount_sompi",
-            name="ck_external_invoice_quotes_total_equals_deposit",
+            name="total_equals_deposit",
         ),
         sa.CheckConstraint(
             "oracle_kas_usd > 0 AND spread_bps >= 0",
-            name="ck_external_invoice_quotes_oracle_and_spread_valid",
+            name="oracle_and_spread_valid",
         ),
     )
     op.create_index("ix_external_invoice_quotes_created_at", "external_invoice_quotes", ["created_at"])
@@ -141,24 +141,24 @@ def upgrade() -> None:
         sa.Column("monitor_until", sa.DateTime(timezone=True), nullable=True),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
         sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
-        sa.CheckConstraint(f"source IN ({_SOURCES})", name="ck_external_invoice_payments_source_known"),
-        sa.CheckConstraint(f"rail IN ({_RAILS})", name="ck_external_invoice_payments_rail_known"),
-        sa.CheckConstraint(f"chain IN ({_CHAINS})", name="ck_external_invoice_payments_chain_known"),
-        sa.CheckConstraint(f"asset IN ({_ASSETS})", name="ck_external_invoice_payments_asset_known"),
-        sa.CheckConstraint(f"provider IN ({_PROVIDERS})", name="ck_external_invoice_payments_provider_known"),
-        sa.CheckConstraint(f"status IN ({_STATUSES})", name="ck_external_invoice_payments_status_known"),
-        sa.CheckConstraint("amount_atomic > 0 AND amount_usd > 0", name="ck_external_invoice_payments_amount_positive"),
+        sa.CheckConstraint(f"source IN ({_SOURCES})", name="source_known"),
+        sa.CheckConstraint(f"rail IN ({_RAILS})", name="rail_known"),
+        sa.CheckConstraint(f"chain IN ({_CHAINS})", name="chain_known"),
+        sa.CheckConstraint(f"asset IN ({_ASSETS})", name="asset_known"),
+        sa.CheckConstraint(f"provider IN ({_PROVIDERS})", name="provider_known"),
+        sa.CheckConstraint(f"status IN ({_STATUSES})", name="status_known"),
+        sa.CheckConstraint("amount_atomic > 0 AND amount_usd > 0", name="amount_positive"),
         sa.CheckConstraint(
             "deposit_amount_sompi > 0 AND platform_fee_sompi = 0",
-            name="ck_external_invoice_payments_zero_platform_fee",
+            name="zero_platform_fee",
         ),
         sa.CheckConstraint(
             "total_buyer_sompi = deposit_amount_sompi",
-            name="ck_external_invoice_payments_total_equals_deposit",
+            name="total_equals_deposit",
         ),
         sa.CheckConstraint(
             "refund_amount_sompi IS NULL OR refund_amount_sompi > 0",
-            name="ck_external_invoice_payments_refund_positive",
+            name="refund_positive",
         ),
     )
     op.create_index("ix_external_invoice_payments_quote_id", "external_invoice_payments", ["quote_id"], unique=True)
@@ -232,7 +232,7 @@ def upgrade() -> None:
         sa.Column("last_seen_week", sa.Date(), nullable=False),
         sa.Column("seen_count", sa.Integer(), nullable=False, server_default="1"),
         sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
-        sa.CheckConstraint("seen_count >= 1", name="ck_merchant_outreach_leads_seen_count_positive"),
+        sa.CheckConstraint("seen_count >= 1", name="seen_count_positive"),
     )
     op.create_index("ix_merchant_outreach_leads_last_seen_week", "merchant_outreach_leads", ["last_seen_week"])
 
