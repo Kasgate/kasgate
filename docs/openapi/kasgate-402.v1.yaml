@@ -5956,6 +5956,14 @@ components:
           additionalProperties: true
           type: object
           description: JSON Schema of the listing query parameters. Never null.
+        maxTimeoutSeconds:
+          type: [integer, "null"]
+          minimum: 1
+          description: Lifetime in seconds of the payment challenge; null for prepaid only listings.
+        bazaar:
+          type: [object, "null"]
+          additionalProperties: true
+          description: x402 bazaar input and output metadata for this listing.
         example_url:
           type:
           - string
@@ -6497,6 +6505,14 @@ components:
           additionalProperties: true
           type: object
           description: JSON Schema of the listing query parameters. Never null.
+        maxTimeoutSeconds:
+          type: [integer, "null"]
+          minimum: 1
+          description: Lifetime in seconds of the payment challenge; null for prepaid only listings.
+        bazaar:
+          type: [object, "null"]
+          additionalProperties: true
+          description: x402 bazaar input and output metadata for this listing.
         example_url:
           type:
           - string
@@ -6662,6 +6678,15 @@ components:
           oneOf:
           - $ref: '#/components/schemas/KasGateEnvelopeExtension'
           - type: 'null'
+        bazaar:
+          type: object
+          additionalProperties: true
+          required: [info, schema]
+          properties:
+            info:
+              type: object
+            schema:
+              type: object
       type: object
     ExactV2Authorization:
       additionalProperties: false
@@ -7216,6 +7241,10 @@ components:
         expiresAt:
           format: date-time
           type: string
+        maxTimeoutSeconds:
+          type: integer
+          minimum: 1
+          description: Lifetime in seconds of the payment challenge enforced by the gateway.
         extra:
           oneOf:
           - $ref: '#/components/schemas/PaymentRequiredExtra'
@@ -8440,6 +8469,10 @@ components:
         expiresAt:
           format: date-time
           type: string
+        maxTimeoutSeconds:
+          type: integer
+          minimum: 1
+          description: Lifetime in seconds of the payment challenge enforced by the gateway.
         extra:
           oneOf:
           - $ref: '#/components/schemas/PaymentRequiredExtra'
@@ -8512,6 +8545,10 @@ components:
         expiresAt:
           format: date-time
           type: string
+        maxTimeoutSeconds:
+          type: integer
+          minimum: 1
+          description: Lifetime in seconds of the payment challenge enforced by the gateway.
         extra:
           oneOf:
           - $ref: '#/components/schemas/PaymentRequiredExtra'
@@ -9837,6 +9874,10 @@ components:
         expiresAt:
           type: string
           format: date-time
+        maxTimeoutSeconds:
+          type: integer
+          minimum: 1
+          description: Lifetime in seconds of the payment challenge enforced by the gateway.
         extra:
           oneOf:
           - $ref: '#/components/schemas/PaymentRequiredExtra'

@@ -21,6 +21,7 @@ import logging
 import re
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Final
 from urllib.parse import urlsplit
 
@@ -30,6 +31,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.agent_listings import hidden_agent_slugs
+from app.bazaar import bazaar_extension, listing_output_schema
 from app.catalog_schemas import listing_example_url, listing_input_schema, openapi_query_parameters
 from app.config import Settings, get_settings
 from app.deps import get_sessionmaker
@@ -249,6 +251,22 @@ async def load_listed_endpoints(maker: async_sessionmaker[AsyncSession]) -> list
     return listed
 
 
+FAVICON_PATH: Final = Path(__file__).resolve().parent / "static" / "favicon.ico"
+
+
+def _unique_protocols(protocols: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Advertise each protocol once; offers[] retains all supported payment intents."""
+    seen: set[str] = set()
+    unique: list[dict[str, Any]] = []
+    for protocol in protocols:
+        names = set(protocol)
+        if names & seen:
+            continue
+        seen.update(names)
+        unique.append(protocol)
+    return unique
+
+
 def _kas_decimal(sompi: int) -> str:
     text = sompi_to_kas(sompi)
     if "." in text:
@@ -280,11 +298,24 @@ def payment_info(endpoint: ListedEndpoint) -> dict[str, Any]:
     protocols.append({"mpp": {"method": "kaspa", "intent": "session", "currency": "KAS"}})
 
     price: dict[str, Any]
+    # Discovery prices describe the KAS amount payable at request time.
     if dynamic or endpoint.price_sompi is None:
-        price = {"mode": "dynamic"}
+        price = {"mode": "dynamic", "currency": "KAS"}
     else:
-        price = {"mode": "fixed", "amount": _kas_decimal(endpoint.price_sompi)}
-    return {"offers": offers, "price": price, "protocols": protocols}
+        price = {"mode": "fixed", "currency": "KAS", "amount": _kas_decimal(endpoint.price_sompi)}
+    result: dict[str, Any] = {"offers": offers, "price": price, "protocols": _unique_protocols(protocols)}
+    if not endpoint.prepaid_only:
+        settings = get_settings()
+        offer: dict[str, Any] = {
+            "scheme": "kaspa-exact-v1",
+            "network": settings.kaspa_network,
+            "asset": "KAS",
+            "maxTimeoutSeconds": settings.payment_max_age_seconds,
+        }
+        if amount is not None:
+            offer["amount"] = amount
+        result["accepts"] = [offer]
+    return result
 
 
 def _responses(method: str) -> dict[str, Any]:
@@ -359,19 +390,53 @@ def paid_operation(
         operation["description"] = description
     params = _path_parameters(path)
     query = openapi_query_parameters(endpoint.slug, get_settings(), demo_tx_id) if method in {"get", "head"} else []
+    input_schema = listing_input_schema(endpoint.slug)
+    output_schema = listing_output_schema(
+        endpoint.slug,
+        endpoint.name,
+        description if path != f"/p/{endpoint.slug}" else endpoint.description,
+        subpath=path != f"/p/{endpoint.slug}",
+    )
+    bazaar = bazaar_extension(
+        slug=endpoint.slug,
+        method=method,
+        input_schema=input_schema,
+        output_schema=output_schema,
+        path=path,
+    )
+    operation["x-bazaar"] = bazaar
+    if not query:
+        input_properties = bazaar["schema"]["properties"]["input"]["properties"]
+        query_schema = input_properties.get("queryParams", {})
+        query_props = query_schema.get("properties", {})
+        if isinstance(query_props, dict):
+            required = query_schema.get("required", [])
+            for name, prop in query_props.items():
+                query.append(
+                    {
+                        "name": name,
+                        "in": "query",
+                        "required": name in required,
+                        "schema": copy.deepcopy(prop),
+                    }
+                )
     if params or query:
         operation["parameters"] = [*params, *query]
-    operation["x-kasgate-input-schema"] = listing_input_schema(endpoint.slug)
+    operation["x-kasgate-input-schema"] = input_schema
     operation["x-kasgate-example-url"] = listing_example_url(endpoint.slug, get_settings(), demo_tx_id=demo_tx_id)
+    operation["responses"]["200"]["content"]["application/json"]["schema"] = output_schema
     if endpoint.listing_type == "agent":
         operation["x-kasgate-listing-type"] = "agent"
         operation["x-kasgate-agent"] = endpoint.agent
         operation["x-kasgate-chargeable"] = endpoint.chargeable
     if method in METHODS_WITH_BODY:
+        body_schema = bazaar["schema"]["properties"]["input"]["properties"].get(
+            "body", {"type": "object", "additionalProperties": True}
+        )
         operation["requestBody"] = {
             "required": False,
             "description": "Forwarded to the seller upstream.",
-            "content": {"application/json": {"schema": {}}},
+            "content": {"application/json": {"schema": copy.deepcopy(body_schema)}},
         }
     return operation
 
@@ -445,6 +510,68 @@ def _declare_auth_modes(document: dict[str, Any]) -> None:
                 operation["security"] = [*security, {MERCHANT_API_KEY_SCHEME: []}]
 
 
+def _lift_embedded_definitions(document: dict[str, Any]) -> None:
+    """Move Pydantic definitions embedded in manual request or response bodies into OpenAPI components.
+
+    JSON Pointer references are resolved from the root of the whole document, never from the nested schema.
+    """
+
+    def lift(node: Any) -> None:
+        if isinstance(node, list):
+            for item in node:
+                lift(item)
+            return
+        if not isinstance(node, dict):
+            return
+        definitions = node.pop("$defs", None)
+        if isinstance(definitions, dict) and definitions:
+            schemas = document.setdefault("components", {}).setdefault("schemas", {})
+            mapping: dict[str, str] = {}
+
+            def rewrite(value: Any) -> Any:
+                if isinstance(value, list):
+                    return [rewrite(item) for item in value]
+                if not isinstance(value, dict):
+                    return value
+                result: dict[str, Any] = {}
+                for key, item in value.items():
+                    if key == "$ref" and isinstance(item, str) and item.startswith("#/$defs/"):
+                        old, sep, rest = item[len("#/$defs/") :].partition("/")
+                        if old in mapping:
+                            pointer = mapping[old].replace("~", "~0").replace("/", "~1")
+                            result[key] = "#/components/schemas/" + pointer + (sep + rest if sep else "")
+                            continue
+                    result[key] = rewrite(item)
+                return result
+
+            # Start with the original names; choose alternatives only when a different component already uses one.
+            for name in definitions:
+                mapping[name] = name
+            rewritten = {name: rewrite(value) for name, value in definitions.items()}
+            reserved = set(schemas) | set(definitions)
+            for name, value in rewritten.items():
+                if name in schemas and schemas[name] != value:
+                    index = 2
+                    candidate = f"{name}_{index}"
+                    while candidate in reserved:
+                        index += 1
+                        candidate = f"{name}_{index}"
+                    mapping[name] = candidate
+                    reserved.add(candidate)
+            rewritten = {name: rewrite(value) for name, value in definitions.items()}
+            for name, value in rewritten.items():
+                schemas[mapping[name]] = value
+            replaced = rewrite({key: value for key, value in node.items()})
+            node.clear()
+            node.update(replaced)
+        elif definitions is not None:
+            node["$defs"] = definitions
+        for value in list(node.values()):
+            lift(value)
+
+    lift(document)
+
+
 def enrich_document(
     base: dict[str, Any],
     settings: Settings,
@@ -479,6 +606,7 @@ def enrich_document(
         ]
         if profiles:
             document["x-kasgate-agent-profiles"] = profiles
+    _lift_embedded_definitions(document)
     return document
 
 
@@ -545,6 +673,20 @@ def install_discovery_routes(app: FastAPI) -> None:
         if b'"x-kasgate-listing-type":"agent"' in response.body or document.get("x-kasgate-agent-profiles"):
             response.headers["Cache-Control"] = "no-store"
         return response
+
+    favicon_bytes = FAVICON_PATH.read_bytes()
+
+    @app.api_route("/favicon.ico", methods=["GET", "HEAD"], include_in_schema=False)
+    async def favicon(request: Request) -> Response:
+        return Response(
+            content=b"" if request.method == "HEAD" else favicon_bytes,
+            media_type="image/x-icon",
+            headers={
+                "Cache-Control": "public, max-age=86400",
+                "Content-Length": str(len(favicon_bytes)),
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
 
     @app.get("/.well-known/402index-verify.txt", include_in_schema=False)
     async def index402_verify() -> Response:

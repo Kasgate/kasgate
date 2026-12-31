@@ -331,3 +331,49 @@ async def test_database_defaults_direct_inserts_to_api(
     assert rows
     assert {row.listing_type for row in rows} == {"api"}
     assert all(row.agent_details is None for row in rows)
+
+
+async def test_agent_discovery_publishes_payment_metadata_only_when_chargeable(
+    client: httpx.AsyncClient, owners: tuple[dict[str, str], dict[str, str]]
+) -> None:
+    owner, _ = owners
+    profile = await create(client, owner, agent_body("Profile Agent"))
+    paid = await create(
+        client,
+        owner,
+        agent_body("Paid Agent", upstream_url="https://api.upstream.test/v1", price_sompi=60_000_000),
+    )
+    openapi_discovery.clear_discovery_cache()
+    for path, key in (("/v1/directory", "endpoints"), ("/v1/catalog", "items"), ("/.well-known/x402", "items")):
+        entries = {item["slug"]: item for item in (await client.get(path)).json()[key]}
+        free_profile = entries[profile["slug"]]
+        assert free_profile["chargeable"] is False
+        assert free_profile["agent"]["name"] == "Profile Agent"
+        assert free_profile.get("bazaar") is None
+        assert free_profile.get("maxTimeoutSeconds") is None
+        for field in ("price_sompi", "price_kas", "price_usd_micros", "price_usd"):
+            assert free_profile[field] is None
+        chargeable = entries[paid["slug"]]
+        assert chargeable["chargeable"] is True
+        assert chargeable["agent"]["name"] == "Paid Agent"
+        assert chargeable["price_sompi"] == 60_000_000
+        assert chargeable["bazaar"] is not None
+
+    detail = (await client.get(f"/v1/catalog/{profile['slug']}")).json()
+    assert detail.get("bazaar") is None and detail["price_sompi"] is None
+
+    document = (await client.get("/openapi.json")).json()
+    assert f"/p/{profile['slug']}" not in document["paths"]
+    published = next(item for item in document["x-kasgate-agent-profiles"] if item["slug"] == profile["slug"])
+    assert not {"price", "x-payment-info", "x-bazaar", "bazaar"} & set(published)
+    operation = document["paths"][f"/p/{paid['slug']}"]
+    for method in ("get", "post"):
+        if method in operation:
+            assert operation[method]["x-kasgate-chargeable"] is True
+            assert operation[method]["x-kasgate-agent"]["name"] == "Paid Agent"
+            assert operation[method]["x-payment-info"]["price"]["currency"] == "KAS"
+            assert "x-bazaar" in operation[method]
+
+    response = await client.get(f"/p/{profile['slug']}")
+    assert response.status_code == 404
+    assert "PAYMENT-REQUIRED" not in response.headers

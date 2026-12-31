@@ -444,7 +444,7 @@ async def test_non_private_402_handshake_is_unchanged(client: httpx.AsyncClient,
     response = await client.get("/p/weather")
     assert response.status_code == 402
     assert HEADER_PAYMENT_REQUIRED in response.headers
-    assert "extensions" not in response.json()
+    assert set(response.json()["extensions"]) == {"bazaar"}
     decoded = json.loads(base64.b64decode(response.headers[HEADER_PAYMENT_REQUIRED]))
     assert "private402" not in json.dumps(decoded)
     plain = await client.get("/p/plain")

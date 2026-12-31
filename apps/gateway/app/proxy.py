@@ -87,6 +87,12 @@ from app.agent_budgets import (
     resolve_active_agent_key_identity,
 )
 from app.agent_listings import buyer_visible_listing
+from app.bazaar import (
+    HEADER_NAME_CHARS,
+    PAYMENT_REQUIRED_HEADER_LIMIT,
+    header_bazaar_candidates,
+    header_text,
+)
 from app.bip340 import verify_schnorr
 from app.channel_gateway import (
     channel_offer_for,
@@ -508,7 +514,9 @@ def _error(
     accepts: list[dict[str, object]] | None = None
     if required is not None:
         out_headers[HEADER_PAYMENT_REQUIRED] = envelope.to_header() if envelope is not None else required.to_header()
-        accepts = [required.model_dump(mode="json", exclude_none=True)]
+        v1_offer: dict[str, object] = required.model_dump(mode="json", exclude_none=True)
+        v1_offer["maxTimeoutSeconds"] = required.maxTimeoutSeconds or get_settings().payment_max_age_seconds
+        accepts = [v1_offer]
         if offer is not None:
             accepts.append(offer.model_dump(mode="json"))
         if exact is not None:
@@ -518,6 +526,9 @@ def _error(
     extensions_body: dict[str, Any] | None = None
     if kasrelay is not None:
         extensions_body = {"kasgate": {"kasrelay": kasrelay.model_dump(mode="json")}}
+    if envelope is not None and envelope.extensions is not None and envelope.extensions.bazaar is not None:
+        extensions_body = extensions_body or {}
+        extensions_body["bazaar"] = envelope.extensions.bazaar
     try:
         content = X402ErrorBody.model_validate(
             {
@@ -533,6 +544,30 @@ def _error(
     except ValueError:
         content = {"error": error, "message": message}
     return JSONResponse(status_code=status_code, content=content, headers=out_headers)
+
+
+def _bazaar_is_subpath(request: Request, endpoint: Endpoint) -> bool:
+    prefix = f"{PROXY_PATH_PREFIX}/{endpoint.slug}"
+    path = request.url.path
+    return path.startswith(prefix + "/") and bool(path[len(prefix) + 1 :])
+
+
+def _bazaar_template(endpoint: Endpoint, request: Request) -> str:
+    if endpoint.slug != "gatekeeper":
+        return ""
+    from app.openapi_discovery import GATEKEEPER_SUBPATHS
+
+    parts = request.url.path.strip("/").split("/")
+    for method, template, _, _ in GATEKEEPER_SUBPATHS:
+        expected = template.strip("/").split("/")
+        if (
+            method == request.method.lower()
+            and len(parts) == len(expected)
+            and any("{" in item for item in expected)
+            and all(item.startswith("{") or item == actual for item, actual in zip(expected, parts, strict=True))
+        ):
+            return template
+    return ""
 
 
 def resource_url(request: Request) -> str:
@@ -1266,6 +1301,7 @@ async def issue_payment_challenge(
         extra=extra,
         fee_bps=endpoint_x402_fee_bps(endpoint.agent_roles),
     )
+    required = required.model_copy(update={"maxTimeoutSeconds": settings.payment_max_age_seconds})
     document: dict[str, object] = {
         "slug": endpoint.slug,
         "required": required.model_dump(mode="json", exclude_none=True),
@@ -1531,15 +1567,36 @@ async def _challenge_error(
         logger.exception("payment challenge store unavailable")
         return _error(503, "service_unavailable", "payment challenges are temporarily unavailable")
     kasrelay_meta = build_kasrelay_challenge_metadata(endpoint, required)
+    bazaar_candidates = header_bazaar_candidates(
+        endpoint,
+        request.method,
+        path=_bazaar_template(endpoint, request),
+        subpath=_bazaar_is_subpath(request, endpoint),
+    )
     envelope = PaymentRequiredEnvelope.build(
         required,
         exact,
         resource_url=resource_url(request),
-        description=endpoint.name[:500] if endpoint.name else None,
+        description=(header_text(endpoint.name, HEADER_NAME_CHARS) or None) if endpoint.name else None,
         error=error,
         private402=private402_metadata(endpoint),
         kasrelay=kasrelay_meta,
+        bazaar=bazaar_candidates[0],
     )
+    for candidate in bazaar_candidates[1:]:
+        if len(envelope.to_header()) < PAYMENT_REQUIRED_HEADER_LIMIT or envelope.extensions is None:
+            break
+        envelope = envelope.model_copy(
+            update={"extensions": envelope.extensions.model_copy(update={"bazaar": candidate})}
+        )
+    if len(envelope.to_header()) >= PAYMENT_REQUIRED_HEADER_LIMIT and envelope.resource.description:
+        envelope = envelope.model_copy(
+            update={
+                "resource": envelope.resource.model_copy(
+                    update={"description": header_text(envelope.resource.description, 40)}
+                )
+            }
+        )
     response = _error(
         402,
         error,
