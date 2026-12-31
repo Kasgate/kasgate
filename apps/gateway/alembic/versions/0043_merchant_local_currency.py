@@ -1,6 +1,6 @@
 """Merchant filing currency and local-currency checkout prices.
 
-Revision ID: 0043_filing_currency
+Revision ID: 0043_merchant_local_currency
 Revises: 0042_refund_kas_usd_rate
 Create Date: 2027-01-01
 """
@@ -10,7 +10,7 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0043_filing_currency"
+revision: str = "0043_merchant_local_currency"
 down_revision: str | None = "0042_refund_kas_usd_rate"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None

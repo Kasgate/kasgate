@@ -1,7 +1,7 @@
 """Add pay any invoice gateway tables and outreach lead tables.
 
 Revision ID: 0044_pay_any_invoice
-Revises: 0043_filing_currency
+Revises: 0043_merchant_local_currency
 Create Date: 2027-01-01
 """
 
@@ -12,7 +12,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "0044_pay_any_invoice"
-down_revision: str | None = "0043_filing_currency"
+down_revision: str | None = "0043_merchant_local_currency"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

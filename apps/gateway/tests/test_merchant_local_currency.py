@@ -234,7 +234,7 @@ async def test_csv_filing_columns_and_blank_legacy_rows(
 def test_single_migration_head() -> None:
     scripts = ScriptDirectory.from_config(alembic_config("postgresql+asyncpg://unused/unused"))
     assert scripts.get_heads() == ["0044_pay_any_invoice"]
-    revision = scripts.get_revision("0043_filing_currency")
+    revision = scripts.get_revision("0043_merchant_local_currency")
     assert revision.down_revision == "0042_refund_kas_usd_rate"
 
 
