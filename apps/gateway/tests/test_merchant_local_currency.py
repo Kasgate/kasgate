@@ -355,8 +355,9 @@ async def test_refund_create_honors_idempotency_key(
 def test_openapi_3a_sweep_lows() -> None:
     from pathlib import Path
 
-    import jsonschema
     import yaml
+
+    from tests.test_openapi_runtime_responses import errors
 
     repo_root = Path(__file__).resolve().parents[3]
     static_path = repo_root / "apps/gateway/app/static/kasgate-402.v1.yaml"
@@ -370,7 +371,7 @@ def test_openapi_3a_sweep_lows() -> None:
     co_schema = schemas["ChannelOffer"]
     assert co_schema["properties"]["one_step_supported"]["type"] == "boolean"
     assert co_schema["properties"]["one_step_supported"]["default"] is True
-    jsonschema.Draft202012Validator(co_schema).validate(
+    assert not errors(
         {
             "scheme": "kasgate-channel-v1",
             "network": "kaspa:testnet-10",
@@ -379,7 +380,8 @@ def test_openapi_3a_sweep_lows() -> None:
             "params_url": "https://testnet.kasgate.app/v1/channels/params",
             "open_url": "/v1/channels",
             "one_step_supported": True,
-        }
+        },
+        co_schema,
     )
 
     # /p/{slug} and /p/{slug}/{path} document offset, 401, and {detail} on 400.
@@ -390,10 +392,11 @@ def test_openapi_3a_sweep_lows() -> None:
         assert "#/components/parameters/ProxyQueryOffset" in param_refs
         assert op["responses"]["401"]["$ref"] == "#/components/responses/ProxyUnauthorized"
 
-    jsonschema.Draft202012Validator(schemas["AgentKeyUnauthorizedError"]).validate(
-        {"error": "invalid_agent_key", "code": "invalid_agent_key", "message": "Invalid agent budget key."}
+    assert not errors(
+        {"error": "invalid_agent_key", "code": "invalid_agent_key", "message": "Invalid agent budget key."},
+        schemas["AgentKeyUnauthorizedError"],
     )
-    jsonschema.Draft202012Validator(schemas["ProxyBadRequestError"]).validate({"detail": "Invalid address"})
+    assert not errors({"detail": "Invalid address"}, schemas["ProxyBadRequestError"])
 
     # Refund create documents Idempotency-Key and MerchantAccount documents filing_currency.
     refund_params = spec["paths"]["/v1/pay/orders/{session_id}/refunds"]["post"]["parameters"]
