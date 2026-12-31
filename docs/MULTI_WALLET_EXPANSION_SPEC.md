@@ -41,7 +41,7 @@
 - Always pair the QR with:
   - Copyable full address (monospace, full wrap, one-click Copy + "Copied" state)
   - Copyable exact KAS amount (and sompi tooltip/caption)
-  - Network badge (`Testnet-10` during public beta) + countdown timer matching quote/order `expires_at`
+  - Network badge (`Testnet-10` on public testnet) + countdown timer matching quote/order `expires_at`
   - "I've sent the payment — check status / paste txid" fallback wired to the existing gateway verification endpoints (`/v1/pay/orders/{id}/confirm` and `/v1/pay/stablecoin/settlements/{id}/payment`).
 
 ---

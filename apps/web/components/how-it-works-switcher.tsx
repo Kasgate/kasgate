@@ -2,10 +2,11 @@
 
 import { ArrowDown, ArrowRight, Database, PackageCheck, Receipt, Send, Wallet, Zap } from "lucide-react";
 import { useId, useRef, useState, type KeyboardEvent } from "react";
+import { IS_TESTNET } from "@/lib/config";
 
 type TabId = "direct" | "vault";
 
-const TABS: readonly {
+const ALL_TABS: readonly {
   id: TabId;
   label: string;
   summary: string;
@@ -14,7 +15,7 @@ const TABS: readonly {
   {
     id: "direct",
     label: "Direct L1 Call",
-    summary: "For calls of 20 KAS or more: one payment on the Kaspa network itself (L1) settles each call straight to the merchant.",
+    summary: "Direct Kaspa L1 from the 0.6 KAS minimum. One payment on the Kaspa network itself (L1) settles each call straight to the merchant.",
     steps: [
       { title: "1. API Call Initiated", body: "Client making request", icon: Send },
       { title: "2. Immediate L1 Settlement", body: "Kaspa blockDAG transaction with fee split", icon: Zap },
@@ -24,7 +25,7 @@ const TABS: readonly {
   {
     id: "vault",
     label: "Micro-Call Vault",
-    summary: "For calls under 20 KAS: the buyer prepays a small balance (the vault) once, so each tiny call stays cheap.",
+    summary: "Optional for repeat calls of any size: the buyer prepays a small balance (the vault) once.",
     steps: [
       { title: "1. Vault Funded Once", body: "Prepaid L1 balance for micro-calls", icon: Wallet },
       { title: "2. Off-Chain Metering", body: "Instant signed receipts per API call", icon: Receipt },
@@ -35,6 +36,8 @@ const TABS: readonly {
 
 /** Homepage: pill-tab "How it works" switcher (Direct L1 Call vs Micro-Call Vault), a 3-step flow joined by arrows. */
 export function HowItWorksSwitcher() {
+  const TABS = IS_TESTNET ? ALL_TABS : ALL_TABS.filter((t) => t.id === "direct");
+  const showTabs = TABS.length > 1;
   const [tab, setTab] = useState<TabId>("direct");
   const uid = useId();
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
@@ -52,38 +55,44 @@ export function HowItWorksSwitcher() {
 
   return (
     <div className="mx-auto max-w-5xl" data-how-it-works="">
-      <div className="flex justify-center">
-        <div
-          className="inline-flex gap-1 rounded-full border border-[#72b9a8]/15 bg-[#111a1b] p-1"
-          role="tablist"
-          aria-label="How it works"
-          onKeyDown={onKeyDown}
-        >
-          {TABS.map((t, i) => (
-            <button
-              key={t.id}
-              ref={(el) => {
-                tabRefs.current[i] = el;
-              }}
-              type="button"
-              role="tab"
-              id={uid + "-tab-" + t.id}
-              aria-selected={tab === t.id}
-              aria-controls={uid + "-panel-" + t.id}
-              tabIndex={tab === t.id ? 0 : -1}
-              data-how-tab={t.id}
-              onClick={() => setTab(t.id)}
-              className={
-                "min-h-[44px] whitespace-nowrap rounded-full px-4 text-sm font-medium transition sm:px-6 " +
-                (tab === t.id ? "bg-[#72b9a8] text-[#0a1412]" : "text-zinc-400 hover:text-zinc-100")
-              }
-            >
-              {t.label}
-            </button>
-          ))}
+      {showTabs ? (
+        <div className="flex justify-center">
+          <div
+            className="inline-flex gap-1 rounded-full border border-[#72b9a8]/15 bg-[#111a1b] p-1"
+            role="tablist"
+            aria-label="How it works"
+            onKeyDown={onKeyDown}
+          >
+            {TABS.map((t, i) => (
+              <button
+                key={t.id}
+                ref={(el) => {
+                  tabRefs.current[i] = el;
+                }}
+                type="button"
+                role="tab"
+                id={uid + "-tab-" + t.id}
+                aria-selected={tab === t.id}
+                aria-controls={uid + "-panel-" + t.id}
+                tabIndex={tab === t.id ? 0 : -1}
+                data-how-tab={t.id}
+                onClick={() => setTab(t.id)}
+                className={
+                  "min-h-[44px] whitespace-nowrap rounded-full px-4 text-sm font-medium transition sm:px-6 " +
+                  (tab === t.id ? "bg-[#72b9a8] text-[#0a1412]" : "text-zinc-400 hover:text-zinc-100")
+                }
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
         </div>
-      </div>
-      <div role="tabpanel" id={uid + "-panel-" + current.id} aria-labelledby={uid + "-tab-" + current.id} className="mt-6" data-how-panel={current.id}>
+      ) : (
+        <h3 className="text-center text-base font-medium text-zinc-100" data-how-single="">
+          {current.label}
+        </h3>
+      )}
+      <div role={showTabs ? "tabpanel" : undefined} id={uid + "-panel-" + current.id} aria-labelledby={showTabs ? uid + "-tab-" + current.id : undefined} className={showTabs ? "mt-6" : "mt-3"} data-how-panel={current.id}>
         <p className="mx-auto max-w-2xl text-center text-sm text-zinc-400">{current.summary}</p>
         <ol className="mt-8 flex flex-col items-stretch gap-2 sm:flex-row sm:items-start sm:gap-0">
           {current.steps.map((step, i) => (
@@ -105,7 +114,7 @@ export function HowItWorksSwitcher() {
           ))}
         </ol>
         <p className="mx-auto mt-8 max-w-3xl text-center text-xs text-zinc-500" data-how-glossary="">
-          Plain English: L1 is the Kaspa network itself · a vault is a small prepaid balance for tiny calls · HTTP 402 is the web&apos;s built-in &quot;payment
+          Plain English: L1 is the Kaspa network itself{IS_TESTNET ? " · a vault is a small prepaid balance for tiny calls" : ""} · HTTP 402 is the web&apos;s built-in &quot;payment
           required&quot; reply.
         </p>
       </div>

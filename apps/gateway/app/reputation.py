@@ -11,6 +11,8 @@ from typing import Final
 
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import delete, select, text
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import get_settings
@@ -19,6 +21,16 @@ from app.models import SellerReputation
 logger = logging.getLogger("kasgate.reputation")
 
 WINDOW_DAYS: Final = 30
+# Transaction-scoped lock shared by every gateway worker (ASCII "kgreputa").
+_RECOMPUTE_LOCK_KEY: Final = int.from_bytes(b"kgreputa", "big")
+_UPDATE_FIELDS: Final = (
+    "score",
+    "success_rate",
+    "counted_calls_30d",
+    "distinct_payers_30d",
+    "tenure_days",
+    "updated_at",
+)
 MAX_CALLS_PER_PAYER_PER_DAY: Final = 20
 MIN_CALLS_FOR_DISTINCT_PAYER: Final = 3
 MIN_DISTINCT_PAYERS_FOR_SCORE: Final = 5
@@ -129,11 +141,14 @@ class _Tally:
 
 async def recompute_reputation(maker: async_sessionmaker[AsyncSession], *, now: datetime | None = None) -> int:
     """Rebuild every seller_reputation row from the source tables; returns the number of rows written."""
-    moment = now or datetime.now(UTC)
-    since = moment - timedelta(days=WINDOW_DAYS)
     settings = get_settings()
     params = {"min_fee": settings.min_output_sompi, "treasury": settings.kasgate_treasury_address}
     async with maker() as session:
+        if session.get_bind().dialect.name == "postgresql":
+            # Serialize before reading source data so a waiting worker computes the latest state.
+            await session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": _RECOMPUTE_LOCK_KEY})
+        moment = now or datetime.now(UTC)
+        since = moment - timedelta(days=WINDOW_DAYS)
         counted = (
             await session.execute(
                 text(_COUNTED_SQL), {**params, "since": since, "daily_cap": MAX_CALLS_PER_PAYER_PER_DAY}
@@ -176,10 +191,48 @@ async def recompute_reputation(maker: async_sessionmaker[AsyncSession], *, now: 
                 )
             )
             rows.append(_row(merchant_id, slug, result, moment))
-        await session.execute(delete(SellerReputation))
-        session.add_all(rows)
+        await _store_reputation(session, rows)
         await session.commit()
     return len(rows)
+
+
+async def _store_reputation(session: AsyncSession, rows: list[SellerReputation]) -> None:
+    """Upsert the current snapshot and remove sellers and endpoints that are no longer in it."""
+    current = {(row.seller_id, row.endpoint_slug) for row in rows}
+    existing = (
+        await session.execute(select(SellerReputation.id, SellerReputation.seller_id, SellerReputation.endpoint_slug))
+    ).all()
+    stale = [row.id for row in existing if (row.seller_id, row.endpoint_slug) not in current]
+    for start in range(0, len(stale), 500):
+        await session.execute(delete(SellerReputation).where(SellerReputation.id.in_(stale[start : start + 500])))
+
+    insert = sqlite_insert if session.get_bind().dialect.name == "sqlite" else pg_insert
+    for seller_level in (True, False):
+        group = [row for row in rows if (row.endpoint_slug is None) == seller_level]
+        statement = insert(SellerReputation)
+        changes = {name: statement.excluded[name] for name in _UPDATE_FIELDS}
+        if seller_level:
+            upsert = statement.on_conflict_do_update(
+                index_elements=["seller_id"], index_where=text("endpoint_slug IS NULL"), set_=changes
+            )
+        else:
+            upsert = statement.on_conflict_do_update(index_elements=["seller_id", "endpoint_slug"], set_=changes)
+        for start in range(0, len(group), 500):
+            values = [
+                {
+                    "id": uuid.uuid4(),
+                    "seller_id": row.seller_id,
+                    "endpoint_slug": row.endpoint_slug,
+                    "score": row.score,
+                    "success_rate": row.success_rate,
+                    "counted_calls_30d": row.counted_calls_30d,
+                    "distinct_payers_30d": row.distinct_payers_30d,
+                    "tenure_days": row.tenure_days,
+                    "updated_at": row.updated_at,
+                }
+                for row in group[start : start + 500]
+            ]
+            await session.execute(upsert.values(values))
 
 
 def _row(merchant_id: uuid.UUID, slug: str | None, result: ReputationResult, moment: datetime) -> SellerReputation:

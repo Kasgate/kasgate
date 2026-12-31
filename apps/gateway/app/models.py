@@ -1067,6 +1067,7 @@ class SellerReputation(Base):
             "seller_id",
             unique=True,
             postgresql_where="endpoint_slug IS NULL",
+            sqlite_where=text("endpoint_slug IS NULL"),
         ),
         CheckConstraint("score IS NULL OR score BETWEEN 0 AND 100", name="score_range"),
     )
