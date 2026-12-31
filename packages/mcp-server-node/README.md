@@ -101,7 +101,9 @@ To run an MCP client with an isolated scoped agent sub key:
 
 Operators can set a daily and a per call cap for each agent key. The caps are enforced locally before the server signs a payment or sends an agent budget key.
 
-Configure caps with `KASGATE_AGENT_CAPS` (inline JSON) or with a JSON file at `KASGATE_AGENT_CAPS_FILE`. When `KASGATE_AGENT_CAPS_FILE` is not set, `agent-caps.json` next to the spend ledger is used if it exists.
+Configure caps with `KASGATE_AGENT_CAPS` (inline JSON) or with a JSON file at `KASGATE_AGENT_CAPS_FILE`. When `KASGATE_AGENT_CAPS_FILE` is not set, or is empty or only whitespace, it is treated as unset and `agent-caps.json` next to the spend ledger is used if it exists. An empty `KASGATE_AGENT_CAPS` value is an error.
+
+When both `KASGATE_AGENT_CAPS` and a caps file are present, the two configurations are merged field by field for each agent and for `default`, and the stricter value wins. For example, if the file sets `maxPerCallKas` to `2` and `dailyLimitKas` to `3`, and the environment variable sets them to `1` and `4`, the result is a per call cap of `1` and a daily cap of `3`. A field defined in only one source is kept.
 
 ```json
 {
@@ -125,12 +127,15 @@ Each entry is keyed by one of these identifiers:
 How the effective cap is chosen:
 
 * A per agent entry can only narrow the wallet policy caps (`KASGATE_MAX_PER_CALL_KAS`, `KASGATE_DAILY_LIMIT_KAS`, and the wallet policy). It never widens them.
-* When the server runs with `KASGATE_AGENT_BUDGET_KEY`, it asks the gateway for that key's server side limits and uses the stricter of the local and server values for both the per call and the daily cap. The gateway currently lists agent budget keys only for the signed in account owner, so this lookup is normally unavailable to an agent. In that case the server uses limits learned from a gateway refusal of the same key when one is available. Otherwise it falls back to the local caps, which always include the wallet policy caps.
+* When the server runs with `KASGATE_AGENT_BUDGET_KEY`, it uses the stricter of the local and server values for both the per call and the daily cap. The gateway does not currently let an agent budget key read its own limits, so server limits come only from limits reported when the gateway refuses a call because of a server limit. Learned server limits stay in memory for the running process and can only become stricter. If the gateway reports malformed limits, the server refuses all further payments with that agent budget key until it is restarted.
+* If no server limits are known and the operator has set at least one explicit local cap (a matching per agent entry, a `default` entry, `KASGATE_MAX_PER_CALL_KAS`, `KASGATE_MAX_PER_PAYMENT_KAS`, `KASGATE_DAILY_LIMIT_KAS`, or `KASGATE_DAILY_CAP_KAS`), agent budget key payments use the local caps, including the wallet policy caps for any field that is not set separately.
+* If no server limits are known and no explicit local cap is set, the server refuses agent budget key payments before sending the key, even though the default wallet policy caps (5 KAS per payment and 25 KAS daily) exist. `budget_status` reports why payments are blocked. Payments signed by the local wallet without an agent budget key still work with the default wallet policy caps.
 * In agent budget key mode the unpaid probe is sent without the key, so the price is known before anything is charged. The caps are checked and the amount is reserved in the local spend ledger before the key is sent.
 
 Reservations and tracking:
 
-* The amount is reserved inside the cross process ledger lock before signing or sending the key. A call refused by the gateway with a 4xx response releases its reservation. A reservation is kept once the paying request has been sent and the outcome is unknown.
+* The amount is reserved inside the cross process ledger lock before signing or sending the key. The gateway debits an agent budget key before calling the upstream service, so an upstream 4xx response is still a charge and is recorded as spent.
+* An agent budget key reservation is released on a 4xx response only when the gateway refused the call before debiting (for example an invalid, revoked, or expired key, a disallowed endpoint, an exceeded server limit, or insufficient prepaid balance, returned without a receipt) or when a valid `X-KasGate-Prepaid-Receipt` says `refunded`. A missing, unreadable, or unclear receipt means the amount is recorded as spent. A reservation is also kept once the paying request has been sent and the outcome is unknown.
 * Daily usage is tracked per agent for the current UTC calendar day and resets at UTC midnight. Agent budget key usage is stored under the sha256 id of the key, never the key itself.
 * Two calls running at the same time, in one process or in several, cannot together exceed the daily cap.
 

@@ -93,6 +93,7 @@ function makeClient(opts?: { agentBudgetKey?: string }) {
     gatewayUrl: "https://gw-testnet.kasgate.app",
     fetch: fetchMock,
     paymentProvider: signerSpy,
+    ...(opts?.agentBudgetKey ? { env: { KASGATE_MAX_PER_CALL_KAS: "1" } } : {}),
     ...(opts?.agentBudgetKey ? { agentBudgetKey: opts.agentBudgetKey } : {}),
   });
   return { client, fetchMock, signerSpy, seen, ledger };

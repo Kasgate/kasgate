@@ -175,7 +175,7 @@ describe("agent budget key per agent caps", () => {
         payStatus: 403,
         payBody: { error: "daily_limit_exceeded", code: "daily_limit_exceeded", daily_limit_sompi: 15000000, spent_today_sompi: 10000000 },
       }),
-      {},
+      { KASGATE_MAX_PER_CALL_KAS: "1" },
     );
     await expect(client.callPaidEndpoint({ slug: "echo-api" })).rejects.toThrow(/reservation released/);
     expect(client.ledger.listEntries()).toHaveLength(0);
@@ -192,46 +192,64 @@ describe("agent budget key per agent caps", () => {
       if (new Headers(init?.headers).has(HEADER_AGENT_BUDGET_KEY)) throw new TypeError("fetch failed");
       return make402(10_000_000n);
     });
-    const client = makeBudgetClient(dir, fetchMock, {});
+    const client = makeBudgetClient(dir, fetchMock, { KASGATE_MAX_PER_CALL_KAS: "1" });
     await expect(client.callPaidEndpoint({ slug: "echo-api" })).rejects.toThrow(/fetch failed/);
     const entries = client.ledger.listEntries();
     expect(entries).toHaveLength(1);
     expect(entries[0]?.state).toBe("reserved");
   });
 
-  it("applies the stricter server limit when the gateway returns the key list", async () => {
+  it("applies the stricter server limit learned from a gateway refusal", async () => {
     const dir = makeTmpDir();
     const seen: Seen[] = [];
-    const serverList = {
-      keys: [
-        {
-          key_prefix: prefix,
-          status: "active",
-          max_per_call_sompi: 20000000,
-          daily_limit_sompi: 100000000,
-          total_limit_sompi: 1000000000,
-          spent_today_sompi: 0,
-          spent_total_sompi: 0,
-        },
-      ],
-    };
     const env = { KASGATE_AGENT_CAPS: JSON.stringify({ agents: { [prefix]: { maxPerCallKas: "1" } } }) };
-    const client = makeBudgetClient(dir, budgetFetch({ price: 30_000_000n, seen, serverList }), env);
-    await expect(client.callPaidEndpoint({ slug: "echo-api" })).rejects.toThrow(/per call cap exceeded \(server\)/);
+    const fetchMock = budgetFetch({
+      price: 30_000_000n,
+      seen,
+      payStatus: 403,
+      payBody: { error: "per_call_limit_exceeded", code: "per_call_limit_exceeded", max_per_call_sompi: 20000000 },
+    });
+    const client = makeBudgetClient(dir, fetchMock, env);
+    await expect(client.callPaidEndpoint({ slug: "echo-api" })).rejects.toThrow(/reservation released/);
+    await expect(client.callPaidEndpoint({ slug: "echo-api" })).rejects.toThrow("per call cap exceeded (server)");
+    expect(seen.filter((x) => x.key === BUDGET_KEY)).toHaveLength(1);
     const status = (await client.getBudgetStatus()) as Record<string, { source?: string; kas?: string }>;
     expect(status.perCallCap?.source).toBe("server");
     expect(status.perCallCap?.kas).toBe("0.2");
   });
 
-  it("falls back to local wallet policy caps when the server lookup fails", async () => {
-    const dir = makeTmpDir();
+  it("refuses agent budget key payments with only default wallet policy caps, and falls back to explicit local caps", async () => {
     const seen: Seen[] = [];
-    const client = makeBudgetClient(dir, budgetFetch({ price: 10_000_000n, seen }), {});
+    const client = makeBudgetClient(makeTmpDir(), budgetFetch({ price: 10_000_000n, seen }), {});
     const status = (await client.getBudgetStatus()) as Record<string, unknown>;
     expect(status.serverLookup).toBe("unavailable");
     expect((status.perCallCap as { source: string }).source).toBe("local");
-    expect(status.paymentBlockedReason).toBeNull();
-    expect((await client.callPaidEndpoint({ slug: "echo-api" })).status).toBe(200);
+    expect(status.paymentBlockedReason).toMatch(/no local caps are configured/);
+    await expect(client.callPaidEndpoint({ slug: "echo-api" })).rejects.toThrow(/no local caps are configured/);
+    expect(seen.some((x) => x.key !== null)).toBe(false);
+    expect(client.ledger.listEntries()).toHaveLength(0);
+
+    for (const env of [
+      { KASGATE_MAX_PER_CALL_KAS: "1" },
+      { KASGATE_DAILY_LIMIT_KAS: "2" },
+      { KASGATE_MAX_PER_PAYMENT_KAS: "1" },
+      { KASGATE_DAILY_CAP_KAS: "2" },
+      { KASGATE_AGENT_CAPS: JSON.stringify({ default: { dailyLimitKas: "2" } }) },
+    ]) {
+      const explicit = makeBudgetClient(makeTmpDir(), budgetFetch({ price: 10_000_000n, seen: [] }), env);
+      expect((await explicit.getBudgetStatus()).paymentBlockedReason).toBeNull();
+      expect((await explicit.callPaidEndpoint({ slug: "echo-api" })).status).toBe(200);
+    }
+  });
+
+  it("sends the agent budget key only on the paying request and never calls the merchant key list", async () => {
+    const seen: Seen[] = [];
+    const client = makeBudgetClient(makeTmpDir(), budgetFetch({ price: 10_000_000n, seen }), { KASGATE_DAILY_LIMIT_KAS: "2" });
+    await client.getBudgetStatus();
+    await client.quoteEndpoint({ slug: "echo-api" });
+    await client.callPaidEndpoint({ slug: "echo-api" });
+    expect(seen.some((x) => x.url.includes("/api/agent-budgets"))).toBe(false);
+    expect(seen.filter((x) => x.key !== null)).toEqual([{ url: GW + "/p/echo-api", key: BUDGET_KEY }]);
   });
 
   it("prevents two concurrent calls from overspending the daily cap", async () => {
@@ -274,6 +292,219 @@ describe("agent budget key per agent caps", () => {
     expect(status.reservedSompi).toBe("0");
     expect((status.dailyCap as { kas: string }).kas).toBe("2");
     expect(status.remainingSompi).toBe("190000000");
+  });
+});
+
+function receipt(status: unknown): string {
+  return Buffer.from(
+    JSON.stringify({
+      debitId: "11111111-1111-4111-8111-111111111111",
+      nonce: "11111111111141118111111111111111",
+      amountSompi: "40000000",
+      balanceSompi: "1000000000",
+      status,
+    }),
+  ).toString("base64");
+}
+
+describe("agent budget key receipt settlement", () => {
+  const env = { KASGATE_AGENT_CAPS: JSON.stringify({ default: { dailyLimitKas: "1" } }) };
+
+  function setup(responses: Array<{ status: number; body: unknown; receipt?: string }>, lookup?: () => Promise<unknown>) {
+    let calls = 0;
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      if (!new Headers(init?.headers).has(HEADER_AGENT_BUDGET_KEY)) return make402(40_000_000n);
+      const r = responses[Math.min(calls, responses.length - 1)]!;
+      calls += 1;
+      return new Response(JSON.stringify(r.body), {
+        status: r.status,
+        headers: {
+          "Content-Type": "application/json",
+          ...(r.receipt !== undefined ? { "X-KasGate-Prepaid-Receipt": r.receipt } : {}),
+        },
+      });
+    });
+    const client = new KasGateAgentClient({
+      key: KaspaAgentKey.fromHex("66".repeat(32), "testnet-10"),
+      policy: resolveEffectivePolicy(defaultPolicy(), env),
+      ledger: new SpendLedger(path.join(makeTmpDir(), "spend-ledger.json")),
+      agentBudgetKey: BUDGET_KEY,
+      gatewayUrl: GW,
+      fetch: fetchMock as unknown as typeof fetch,
+      env,
+      ...(lookup ? { agentBudgetSelfLimitsLookup: lookup } : {}),
+    });
+    return { client, calls: () => calls };
+  }
+
+  const committedCases: Array<[string, string | undefined, unknown]> = [
+    ["upstream 404 with a debited receipt", receipt("debited"), { error: "not_found" }],
+    ["missing receipt", undefined, { error: "not_found" }],
+    ["unparseable receipt", "%%%not-base64", { error: "not_found" }],
+    ["unclear receipt status", receipt("unknown"), { error: "not_found" }],
+    ["receipt without the required fields", Buffer.from(JSON.stringify({ status: "refunded" })).toString("base64"), { error: "not_found" }],
+    ["debited receipt with a body imitating a gateway refusal", receipt("debited"), { error: "invalid_agent_key", code: "invalid_agent_key" }],
+    ["unparseable receipt with a body imitating a gateway refusal", "!!!", { error: "invalid_agent_key", code: "invalid_agent_key" }],
+  ];
+
+  for (const [name, rcpt, body] of committedCases) {
+    it("commits and enforces the daily cap for " + name, async () => {
+      const { client, calls } = setup([{ status: 404, body, ...(rcpt !== undefined ? { receipt: rcpt } : {}) }]);
+      await expect(client.callPaidEndpoint({ slug: "echo-api" })).rejects.toThrow(/spend recorded/);
+      await expect(client.callPaidEndpoint({ slug: "echo-api" })).rejects.toThrow(/spend recorded/);
+      await expect(client.callPaidEndpoint({ slug: "echo-api" })).rejects.toThrow(/daily cap exceeded/);
+      await expect(client.callPaidEndpoint({ slug: "echo-api" })).rejects.toThrow(/daily cap exceeded/);
+      await expect(client.callPaidEndpoint({ slug: "echo-api" })).rejects.toThrow(/daily cap exceeded/);
+      expect(calls()).toBe(2);
+      const entries = client.ledger.listEntries();
+      expect(entries).toHaveLength(2);
+      expect(entries.every((e) => e.state === undefined && e.amountSompi === "40000000")).toBe(true);
+      const status = await client.getBudgetStatus();
+      expect(status.spentTodaySompi).toBe("80000000");
+      expect(status.reservedSompi).toBe("0");
+    });
+  }
+
+  const refusals: Array<[number, string]> = [
+    [401, "invalid_agent_key"],
+    [401, "agent_key_revoked"],
+    [401, "agent_key_expired"],
+    [403, "endpoint_not_allowed"],
+    [403, "per_call_limit_exceeded"],
+    [403, "daily_limit_exceeded"],
+    [403, "total_limit_exceeded"],
+    [403, "insufficient_prepaid_balance"],
+  ];
+  for (const [status, code] of refusals) {
+    it("releases the reservation for a pre debit gateway refusal: " + code, async () => {
+      const { client, calls } = setup([
+        {
+          status,
+          body: {
+            error: code,
+            code,
+            message: "refused",
+            ...(code === "per_call_limit_exceeded" ? { max_per_call_sompi: 30000000 } : {}),
+            ...(code === "daily_limit_exceeded" ? { daily_limit_sompi: 50000000, spent_today_sompi: 20000000 } : {}),
+            ...(code === "total_limit_exceeded" ? { total_limit_sompi: 50000000, spent_total_sompi: 20000000 } : {}),
+          },
+        },
+      ]);
+      await expect(client.callPaidEndpoint({ slug: "echo-api" })).rejects.toThrow(/reservation released/);
+      expect(calls()).toBe(1);
+      expect(client.ledger.listEntries()).toHaveLength(0);
+    });
+  }
+
+  it("commits an imitation of a gateway refusal returned with a different status", async () => {
+    const { client } = setup([{ status: 404, body: { error: "invalid_agent_key", code: "invalid_agent_key" } }]);
+    await expect(client.callPaidEndpoint({ slug: "echo-api" })).rejects.toThrow(/spend recorded/);
+    expect(client.ledger.listEntries()).toHaveLength(1);
+  });
+
+  it("releases a 4xx only when a valid receipt says refunded", async () => {
+    const { client } = setup([{ status: 409, body: { error: "conflict" }, receipt: receipt("refunded") }]);
+    await expect(client.callPaidEndpoint({ slug: "echo-api" })).rejects.toThrow(/reservation released/);
+    expect(client.ledger.listEntries()).toHaveLength(0);
+  });
+
+  it("only tightens learned server caps", async () => {
+    const daily = (limit: number) => ({
+      status: 403,
+      body: { error: "daily_limit_exceeded", code: "daily_limit_exceeded", daily_limit_sompi: limit, spent_today_sompi: 0 },
+    });
+    const perCall = (limit: number) => ({
+      status: 403,
+      body: { error: "per_call_limit_exceeded", code: "per_call_limit_exceeded", max_per_call_sompi: limit },
+    });
+    const { client } = setup([daily(90000000), perCall(70000000), daily(95000000), perCall(80000000), daily(60000000)]);
+    for (let i = 0; i < 4; i++) {
+      await expect(client.callPaidEndpoint({ slug: "echo-api" })).rejects.toThrow(/reservation released/);
+    }
+    let status = await client.getBudgetStatus();
+    expect((status.serverLimits as Record<string, unknown>).dailyLimitSompi).toBe("90000000");
+    expect((status.serverLimits as Record<string, unknown>).maxPerCallSompi).toBe("70000000");
+    await expect(client.callPaidEndpoint({ slug: "echo-api" })).rejects.toThrow(/reservation released/);
+    status = await client.getBudgetStatus();
+    expect((status.serverLimits as Record<string, unknown>).dailyLimitSompi).toBe("60000000");
+    expect((status.serverLimits as Record<string, unknown>).maxPerCallSompi).toBe("70000000");
+  });
+
+  for (const bad of [-1, 1.5, "abc", null]) {
+    it("blocks further payments after malformed server limits: " + JSON.stringify(bad), async () => {
+      const { client, calls } = setup([
+        { status: 403, body: { error: "daily_limit_exceeded", code: "daily_limit_exceeded", daily_limit_sompi: bad } },
+        { status: 200, body: { ok: true } },
+      ]);
+      await expect(client.callPaidEndpoint({ slug: "echo-api" })).rejects.toThrow(/malformed server agent budget limits/);
+      await expect(client.callPaidEndpoint({ slug: "echo-api" })).rejects.toThrow(/malformed server agent budget limits/);
+      await expect(client.getBudgetStatus()).rejects.toThrow(/malformed server agent budget limits/);
+      expect(calls()).toBe(1);
+    });
+  }
+
+  it("uses the future self limits hook and refuses to pay before sending when its limits are malformed", async () => {
+    const good = setup([{ status: 200, body: { ok: true } }], async () => ({
+      key_prefix: prefix,
+      status: "active",
+      max_per_call_sompi: 20000000,
+      daily_limit_sompi: 100000000,
+    }));
+    await expect(good.client.callPaidEndpoint({ slug: "echo-api" })).rejects.toThrow("per call cap exceeded (server)");
+    expect(good.calls()).toBe(0);
+
+    for (const bad of [-5, 0.5, "NaN"]) {
+      const t = setup([{ status: 200, body: { ok: true } }], async () => ({
+        key_prefix: prefix,
+        status: "active",
+        max_per_call_sompi: bad,
+        daily_limit_sompi: 100000000,
+      }));
+      await expect(t.client.callPaidEndpoint({ slug: "echo-api" })).rejects.toThrow(/malformed/);
+      expect(t.calls()).toBe(0);
+      expect(t.client.ledger.listEntries()).toHaveLength(0);
+    }
+  });
+});
+
+describe("agent caps file startup handling", () => {
+  it("treats an empty KASGATE_AGENT_CAPS_FILE as unset and shows only the file name in errors", () => {
+    const dir = makeTmpDir();
+    const ledgerPath = path.join(dir, "spend-ledger.json");
+    fs.writeFileSync(path.join(dir, "agent-caps.json"), JSON.stringify({ default: { dailyLimitKas: "3" } }), { mode: 0o600 });
+    expect(loadAgentCapsConfig({ KASGATE_AGENT_CAPS_FILE: "" }, ledgerPath).defaultCaps?.dailyLimitSompi).toBe(300_000_000n);
+
+    const missing = path.join(dir, "missing-caps.json");
+    const insecure = path.join(dir, "insecure-caps.json");
+    fs.writeFileSync(insecure, JSON.stringify({ default: { dailyLimitKas: "1" } }), { mode: 0o644 });
+    fs.chmodSync(insecure, 0o644);
+    const invalid = path.join(dir, "invalid-caps.json");
+    fs.writeFileSync(invalid, "not json", { mode: 0o600 });
+    for (const file of [missing, insecure, invalid]) {
+      let message = "";
+      try {
+        loadAgentCapsConfig({ KASGATE_AGENT_CAPS_FILE: file }, ledgerPath);
+      } catch (err) {
+        message = err instanceof Error ? err.message : String(err);
+      }
+      expect(message).toContain(path.basename(file));
+      expect(message).not.toContain(dir);
+    }
+  });
+
+  it("merges env and file caps per field, stricter value winning", () => {
+    const dir = makeTmpDir();
+    const ledgerPath = path.join(dir, "spend-ledger.json");
+    fs.writeFileSync(
+      path.join(dir, "agent-caps.json"),
+      JSON.stringify({ agents: { a: { maxPerCallKas: "2", dailyLimitKas: "3" } } }),
+      { mode: 0o600 },
+    );
+    const cfg = loadAgentCapsConfig(
+      { KASGATE_AGENT_CAPS: JSON.stringify({ agents: { a: { maxPerCallKas: "1", dailyLimitKas: "4" } } }) },
+      ledgerPath,
+    );
+    expect(cfg.agents.get("a")).toEqual({ maxPerCallSompi: 100_000_000n, dailyLimitSompi: 300_000_000n });
   });
 });
 

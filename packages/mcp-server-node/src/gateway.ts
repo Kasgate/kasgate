@@ -53,9 +53,11 @@ import {
   learnServerLimitsFromRejection,
   loadAgentCapsConfig,
   lookupAgentCaps,
-  parseServerAgentBudgetList,
   stricterCap,
-  AGENT_BUDGET_KEYS_PATH,
+  classifyAgentBudgetSettlement,
+  mergeServerLimits,
+  parseServerAgentSelfLimits,
+  HEADER_PREPAID_RECEIPT,
   type AgentCapsConfig,
   type CapSource,
   type ServerAgentBudgetLimits,
@@ -157,6 +159,12 @@ export interface KasGateAgentClientOptions {
   paymentProvider?: PaymentSettlementProvider;
   /** Environment used to load operator per agent caps (defaults to process.env). */
   env?: NodeJS.ProcessEnv;
+  /**
+   * Hook for a future gateway endpoint that returns the limits of the active agent budget key itself.
+   * Unset by default. The returned value must have the same shape as one serialized agent budget key.
+   * Malformed limits block payments.
+   */
+  agentBudgetSelfLimitsLookup?: () => Promise<unknown>;
   /** Optional preloaded per agent caps config (overrides env loading). */
   agentCaps?: AgentCapsConfig;
 }
@@ -217,6 +225,8 @@ export class KasGateAgentClient {
   readonly #explicitGlobalCaps: boolean;
   #serverLimits: ServerAgentBudgetLimits | null = null;
   #serverLimitsDay: string | null = null;
+  #serverLimitsError: string | null = null;
+  readonly #agentBudgetSelfLimitsLookup: (() => Promise<unknown>) | null;
 
   constructor(options: KasGateAgentClientOptions) {
     this.key = options.key;
@@ -237,14 +247,15 @@ export class KasGateAgentClient {
     this.#customPaymentProvider = options.paymentProvider ?? null;
     this.#agentBudgetKey =
       options.agentBudgetKey !== undefined ? validateAgentBudgetKey(options.agentBudgetKey) : null;
+    this.#agentBudgetSelfLimitsLookup = options.agentBudgetSelfLimitsLookup ?? null;
     const env = options.env ?? process.env;
     this.#agentCaps = options.agentCaps ?? loadAgentCapsConfig(env, options.ledger.filePath);
-    this.#explicitGlobalCaps = [
-      "KASGATE_MAX_PER_CALL_KAS",
-      "KASGATE_MAX_PER_PAYMENT_KAS",
-      "KASGATE_DAILY_LIMIT_KAS",
-      "KASGATE_DAILY_CAP_KAS",
-    ].some((name) => env[name] !== undefined);
+    // The two alias variables are ignored by resolveEffectivePolicy when blank, so blank values do not count.
+    this.#explicitGlobalCaps =
+      env.KASGATE_MAX_PER_CALL_KAS !== undefined ||
+      env.KASGATE_DAILY_LIMIT_KAS !== undefined ||
+      Boolean(env.KASGATE_MAX_PER_PAYMENT_KAS?.trim()) ||
+      Boolean(env.KASGATE_DAILY_CAP_KAS?.trim());
   }
 
   /** Tokens that must be redacted from logs and outputs (private key + optional scoped budget key). */
@@ -1550,34 +1561,36 @@ export class KasGateAgentClient {
   }
 
   /**
-   * Read server side limits for the active agent budget key.
-   * The gateway exposes GET /api/agent-budgets/keys only to the authenticated merchant, so this lookup
-   * normally fails for an agent. Limits learned from gateway rejections of this key are cached and used instead.
+   * Server limits for the active agent budget key.
+   * GET /api/agent-budgets/keys is available only to the authenticated merchant, so it is never called and the
+   * agent budget key is sent only on the paying request. Until a gateway endpoint lets a kgb_ key read its own
+   * limits, server limits come only from limits learned from gateway refusals, unless agentBudgetSelfLimitsLookup
+   * is supplied as the future self limits hook.
    */
   private async lookupServerAgentBudgetLimits(): Promise<ServerAgentBudgetLimits | null> {
     if (this.#agentBudgetKey === null) return null;
-    const prefix = agentBudgetKeyPrefix(this.#agentBudgetKey);
-    try {
-      const response = await this.safeFetch(this.gatewayUrl.replace(/\/+$/, "") + AGENT_BUDGET_KEYS_PATH, {
-        method: "GET",
-        headers: { Accept: "application/json", [HEADER_AGENT_BUDGET_KEY]: this.#agentBudgetKey },
-      });
-      if (response.ok) {
-        const body = (await response.json()) as unknown;
-        const found = parseServerAgentBudgetList(body, prefix);
-        if (found !== null) {
-          this.#serverLimits = found;
-          return found;
-        }
-      }
-    } catch {
-      // fall through to learned limits
+    if (this.#serverLimitsError !== null) {
+      throw new PolicyError(this.#serverLimitsError);
     }
-    if (this.#serverLimits !== null && this.#serverLimitsDay !== null) {
-      const today = new Date().toISOString().slice(0, 10);
-      if (this.#serverLimitsDay !== today) {
-        return { ...this.#serverLimits, spentTodaySompi: 0n };
+    const prefix = agentBudgetKeyPrefix(this.#agentBudgetKey);
+    let previous = this.#serverLimits;
+    const today = new Date().toISOString().slice(0, 10);
+    if (previous !== null && this.#serverLimitsDay !== null && this.#serverLimitsDay !== today) {
+      previous = { ...previous, spentTodaySompi: 0n };
+      this.#serverLimits = previous;
+      this.#serverLimitsDay = today;
+    }
+    if (this.#agentBudgetSelfLimitsLookup !== null) {
+      let found: ServerAgentBudgetLimits;
+      try {
+        found = parseServerAgentSelfLimits(await this.#agentBudgetSelfLimitsLookup(), prefix);
+      } catch {
+        this.#serverLimitsError =
+          "server agent budget limits are malformed or could not be read; refusing to pay";
+        throw new PolicyError(this.#serverLimitsError);
       }
+      this.#serverLimits = mergeServerLimits(previous, found);
+      this.#serverLimitsDay = today;
     }
     return this.#serverLimits;
   }
@@ -1603,7 +1616,7 @@ export class KasGateAgentClient {
       perCall: stricterCap(localPerCall, srvPerCall),
       daily: stricterCap(localDaily, srvDaily),
       server,
-      localExplicit: true,
+      localExplicit: local.explicit || this.#explicitGlobalCaps,
     };
   }
 
@@ -1703,17 +1716,59 @@ export class KasGateAgentClient {
       throw err;
     }
     const headers = collectResponseHeaders(response.headers);
-    const body = await readResponseBody(response);
+    let body: unknown;
+    try {
+      body = await readResponseBody(response);
+    } catch (err) {
+      // The response arrived but its body could not be read: keep the spend recorded.
+      this.ledger.commitSpend(reservation.id, { amountSompi: priceSompi });
+      throw err;
+    }
     if (response.status >= 400 && response.status < 500) {
-      // Gateway refused without a debit: release the reservation.
-      this.ledger.releaseSpend(reservation.id);
-      const learned = learnServerLimitsFromRejection(body, agentBudgetKeyPrefix(this.#agentBudgetKey ?? ""), this.#serverLimits);
-      if (learned !== null) {
-        this.#serverLimits = learned;
-        this.#serverLimitsDay = new Date().toISOString().slice(0, 10);
+      // The gateway debits before calling upstream, so an upstream 4xx is still a debit.
+      // Release only for a valid refunded receipt or a known gateway refusal made before the debit.
+      const receiptHeader = response.headers.get(HEADER_PREPAID_RECEIPT);
+      const outcome = classifyAgentBudgetSettlement(response.status, receiptHeader, body);
+      const released = outcome === "gateway_refused" || outcome === "refunded";
+      if (released) {
+        this.ledger.releaseSpend(reservation.id);
+      } else {
+        this.ledger.commitSpend(reservation.id, { amountSompi: priceSompi });
+      }
+      // Learn only from genuine gateway refusals, never from an upstream body.
+      const outerCode =
+        typeof body === "object" && body !== null && !Array.isArray(body)
+          ? ((body as Record<string, unknown>).code ?? (body as Record<string, unknown>).error)
+          : undefined;
+      const looksLikeLimitRefusal =
+        receiptHeader === null &&
+        (outerCode === "per_call_limit_exceeded" ||
+          outerCode === "daily_limit_exceeded" ||
+          outerCode === "total_limit_exceeded");
+      if (outcome === "gateway_refused" || looksLikeLimitRefusal) {
+        try {
+          const learned = learnServerLimitsFromRejection(
+            body,
+            agentBudgetKeyPrefix(this.#agentBudgetKey ?? ""),
+            this.#serverLimits,
+          );
+          if (learned !== null) {
+            this.#serverLimits = learned;
+            this.#serverLimitsDay = new Date().toISOString().slice(0, 10);
+          }
+        } catch {
+          this.#serverLimitsError =
+            "gateway returned malformed server agent budget limits; refusing this and further payments with this agent budget key";
+          throw new PolicyError(
+            this.#serverLimitsError + (released ? " (reservation released)" : " (spend recorded)"),
+          );
+        }
       }
       throw new PolicyError(
-        "Gateway refused the agent budget key call with HTTP " + response.status + " (reservation released): " + JSON.stringify(body).slice(0, 300),
+        (released
+          ? "Gateway refused the agent budget key call with HTTP " + response.status + " (reservation released): "
+          : "Agent budget key call returned HTTP " + response.status + " (spend recorded): ") +
+          JSON.stringify(body).slice(0, 300),
       );
     }
     if (response.status >= 200 && response.status < 300) {

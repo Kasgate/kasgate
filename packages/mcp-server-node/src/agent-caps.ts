@@ -120,8 +120,8 @@ export function emptyAgentCaps(): AgentCapsConfig {
 
 /**
  * Load operator per agent caps from KASGATE_AGENT_CAPS (inline JSON) or KASGATE_AGENT_CAPS_FILE
- * (defaults to agent-caps.json next to the spend ledger when present). Inline JSON wins when both exist,
- * except that the stricter value is kept per field when both define the same agent.
+ * (defaults to agent-caps.json next to the spend ledger when present). An empty KASGATE_AGENT_CAPS_FILE is treated as unset.
+ * When both sources define the same agent and field, the stricter value wins.
  */
 export function loadAgentCapsConfig(env: NodeJS.ProcessEnv, ledgerPath: string): AgentCapsConfig {
   let fromFile: AgentCapsConfig | null = null;
@@ -131,17 +131,15 @@ export function loadAgentCapsConfig(env: NodeJS.ProcessEnv, ledgerPath: string):
   try {
     text = readSecureFileIfExists(filePath);
   } catch (err) {
-    if (explicitPath) {
-      throw new PolicyError(
-        `Invalid KASGATE_AGENT_CAPS_FILE: cannot read ${filePath}: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
-    throw err;
+    const code = (err as NodeJS.ErrnoException | undefined)?.code;
+    const reason = typeof code === "string" ? code : "file is insecure, a symlink, or otherwise unreadable";
+    const label = explicitPath ? "Invalid KASGATE_AGENT_CAPS_FILE" : "Invalid default agent caps file";
+    throw new PolicyError(label + ": cannot read " + path.basename(filePath) + ": " + reason);
   }
   if (text === null && explicitPath) {
-    throw new PolicyError(`Invalid KASGATE_AGENT_CAPS_FILE: ${filePath} does not exist`);
+    throw new PolicyError("Invalid KASGATE_AGENT_CAPS_FILE: " + path.basename(filePath) + " does not exist");
   }
-  if (text !== null) fromFile = parseAgentCapsJson(text, filePath);
+  if (text !== null) fromFile = parseAgentCapsJson(text, path.basename(filePath));
 
   let fromEnv: AgentCapsConfig | null = null;
   if (env.KASGATE_AGENT_CAPS !== undefined) {
@@ -207,7 +205,7 @@ export function stricterCap(local: bigint | undefined, server: bigint | undefine
 
 function sompiField(rec: Record<string, unknown>, name: string, required: boolean): bigint | null {
   const v = rec[name];
-  if (v === undefined || v === null) {
+  if (v === undefined) {
     if (required) throw new PolicyError(`Server agent budget response missing ${name}`);
     return null;
   }
@@ -242,51 +240,152 @@ export function parseServerAgentBudgetList(body: unknown, keyPrefix: string): Se
   return null;
 }
 
+/** Keep the smaller known cap. -1n marks a learned field whose limit is not yet known. */
+export function tighterServerCap(a: bigint, b: bigint): bigint {
+  if (a < 0n) return b;
+  if (b < 0n) return a;
+  return a < b ? a : b;
+}
+
+/** Merge server limits so caps only ever tighten. */
+export function mergeServerLimits(
+  previous: ServerAgentBudgetLimits | null,
+  next: ServerAgentBudgetLimits,
+): ServerAgentBudgetLimits {
+  if (previous === null) return next;
+  let total = next.totalLimitSompi;
+  if (previous.totalLimitSompi !== null && next.totalLimitSompi !== null) {
+    total = previous.totalLimitSompi < next.totalLimitSompi ? previous.totalLimitSompi : next.totalLimitSompi;
+  } else if (previous.totalLimitSompi !== null) {
+    total = previous.totalLimitSompi;
+  }
+  return {
+    ...next,
+    maxPerCallSompi: tighterServerCap(previous.maxPerCallSompi, next.maxPerCallSompi),
+    dailyLimitSompi: tighterServerCap(previous.dailyLimitSompi, next.dailyLimitSompi),
+    totalLimitSompi: total,
+  };
+}
+
+/** Parse a future self limits response for the active agent budget key. Throws on malformed limits. */
+export function parseServerAgentSelfLimits(body: unknown, keyPrefix: string): ServerAgentBudgetLimits {
+  const found = parseServerAgentBudgetList({ keys: [body] }, keyPrefix);
+  if (found === null) throw new PolicyError("Server agent budget response does not match the active agent budget key");
+  return found;
+}
+
 /**
  * Learn server limits from a gateway rejection of an agent budget key call.
  * per_call_limit_exceeded carries max_per_call_sompi; daily_limit_exceeded carries daily_limit_sompi and spent_today_sompi.
+ * Throws on malformed limits. Learned caps only tighten.
  */
 export function learnServerLimitsFromRejection(
   body: unknown,
   keyPrefix: string,
   previous: ServerAgentBudgetLimits | null,
 ): ServerAgentBudgetLimits | null {
-  if (typeof body !== "object" || body === null) return previous;
+  if (typeof body !== "object" || body === null || Array.isArray(body)) return previous;
   const outer = body as Record<string, unknown>;
   const rec =
     typeof outer.detail === "object" && outer.detail !== null ? (outer.detail as Record<string, unknown>) : outer;
   const code = rec.code ?? rec.error;
-  try {
-    if (code === "per_call_limit_exceeded") {
-      const max = sompiField(rec, "max_per_call_sompi", false);
-      if (max === null) return previous;
-      return {
-        keyPrefix,
-        status: "active",
-        maxPerCallSompi: max,
-        dailyLimitSompi: previous?.dailyLimitSompi ?? -1n,
-        totalLimitSompi: previous?.totalLimitSompi ?? null,
-        spentTodaySompi: previous?.spentTodaySompi ?? 0n,
-        spentTotalSompi: previous?.spentTotalSompi ?? null,
-      };
-    }
-    if (code === "daily_limit_exceeded") {
-      const daily = sompiField(rec, "daily_limit_sompi", false);
-      if (daily === null) return previous;
-      return {
-        keyPrefix,
-        status: "active",
-        maxPerCallSompi: previous?.maxPerCallSompi ?? -1n,
-        dailyLimitSompi: daily,
-        totalLimitSompi: previous?.totalLimitSompi ?? null,
-        spentTodaySompi: sompiField(rec, "spent_today_sompi", false) ?? previous?.spentTodaySompi ?? 0n,
-        spentTotalSompi: previous?.spentTotalSompi ?? null,
-      };
-    }
-  } catch {
+  if (
+    code !== "per_call_limit_exceeded" &&
+    code !== "daily_limit_exceeded" &&
+    code !== "total_limit_exceeded"
+  ) {
     return previous;
   }
-  return previous;
+  const max = sompiField(rec, "max_per_call_sompi", code === "per_call_limit_exceeded");
+  const daily = sompiField(rec, "daily_limit_sompi", code === "daily_limit_exceeded");
+  const total = sompiField(rec, "total_limit_sompi", code === "total_limit_exceeded");
+  const spentToday = sompiField(rec, "spent_today_sompi", false);
+  const spentTotal = sompiField(rec, "spent_total_sompi", false);
+  return mergeServerLimits(previous, {
+    keyPrefix,
+    status: previous?.status ?? "active",
+    maxPerCallSompi: max ?? -1n,
+    dailyLimitSompi: daily ?? -1n,
+    totalLimitSompi: total,
+    spentTodaySompi: spentToday ?? previous?.spentTodaySompi ?? 0n,
+    spentTotalSompi: spentTotal ?? previous?.spentTotalSompi ?? null,
+  });
+}
+
+export const HEADER_PREPAID_RECEIPT = "X-KasGate-Prepaid-Receipt";
+
+// Gateway refusals issued by _pay_with_agent_key before any debit. These responses carry no prepaid receipt.
+const PRE_DEBIT_AGENT_REFUSALS: ReadonlyMap<string, number> = new Map([
+  ["invalid_agent_key", 401],
+  ["agent_key_revoked", 401],
+  ["agent_key_expired", 401],
+  ["endpoint_not_allowed", 403],
+  ["per_call_limit_exceeded", 403],
+  ["daily_limit_exceeded", 403],
+  ["total_limit_exceeded", 403],
+  ["insufficient_prepaid_balance", 403],
+  ["bad_request", 400],
+  ["payload_too_large", 413],
+]);
+
+export type AgentBudgetSettlement = "gateway_refused" | "refunded" | "debited_or_unknown";
+
+/**
+ * Decide whether an agent budget key response was not charged.
+ * The gateway debits before calling upstream and adds X-KasGate-Prepaid-Receipt to every post debit response,
+ * including upstream 4xx (status "debited"). Only upstream failures and 5xx are refunded.
+ */
+export function classifyAgentBudgetSettlement(
+  status: number,
+  receiptHeader: string | null,
+  body: unknown,
+): AgentBudgetSettlement {
+  if (receiptHeader !== null) {
+    try {
+      const value = receiptHeader.trim();
+      if (
+        value.length === 0 ||
+        value.length > 65536 ||
+        value.length % 4 !== 0 ||
+        !/^[A-Za-z0-9+/]+={0,2}$/.test(value)
+      ) {
+        return "debited_or_unknown";
+      }
+      const decoded = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.from(value, "base64"));
+      const parsed: unknown = JSON.parse(decoded);
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return "debited_or_unknown";
+      const rec = parsed as Record<string, unknown>;
+      if (
+        rec.status === "refunded" &&
+        typeof rec.debitId === "string" &&
+        rec.debitId.length > 0 &&
+        typeof rec.nonce === "string" &&
+        rec.nonce.length > 0 &&
+        typeof rec.amountSompi === "string" &&
+        /^[0-9]+$/.test(rec.amountSompi) &&
+        typeof rec.balanceSompi === "string" &&
+        /^-?[0-9]+$/.test(rec.balanceSompi) &&
+        (rec.chargedSompi === undefined || rec.chargedSompi === null || rec.chargedSompi === "0")
+      ) {
+        return "refunded";
+      }
+    } catch {
+      return "debited_or_unknown";
+    }
+    return "debited_or_unknown";
+  }
+  if (status >= 400 && status < 500 && typeof body === "object" && body !== null && !Array.isArray(body)) {
+    const rec = body as Record<string, unknown>;
+    const code = rec.code ?? rec.error;
+    if (typeof code === "string" && PRE_DEBIT_AGENT_REFUSALS.get(code) === status) {
+      if (code === "bad_request" || code === "payload_too_large") {
+        if (rec.error === code) return "gateway_refused";
+      } else if (rec.error === code && rec.code === code) {
+        return "gateway_refused";
+      }
+    }
+  }
+  return "debited_or_unknown";
 }
 
 export function kasOf(sompi: bigint | null): string | null {

@@ -151,7 +151,7 @@
         },
         {
           "name": "KASGATE_AGENT_CAPS_FILE",
-          "description": "Optional path to a per agent caps JSON file. Defaults to agent-caps.json next to the spend ledger when present.",
+          "description": "Optional path to a per agent caps JSON file. When unset or empty, defaults to agent-caps.json next to the spend ledger when present.",
           "isRequired": false,
           "isSecret": false,
           "format": "filepath"
