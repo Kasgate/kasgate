@@ -39,6 +39,7 @@ from app.faucet import router as faucet_router
 from app.feeds import router as feeds_router
 from app.fees import HEADER_FEE_VERSION, FeeVersionMiddleware
 from app.fees_routes import router as fees_router
+from app.kaspa_address_tx_feeds import router as kaspa_address_tx_feeds_router
 from app.kaspa_engine import engine as kaspa_engine
 from app.kaspa_l1_feeds import router as kaspa_l1_feeds_router
 from app.kaspa_worker_health import WorkerHealthPublisher, collect_worker_states
@@ -293,6 +294,7 @@ def create_app() -> FastAPI:
     app.include_router(agent_self_router)
     app.include_router(directory_playground_router)
     app.include_router(kaspa_l1_feeds_router)
+    app.include_router(kaspa_address_tx_feeds_router)
     app.include_router(proxy_router)
     app.include_router(receipts_router)
     app.include_router(channels_router)

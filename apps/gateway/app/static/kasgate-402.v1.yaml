@@ -1556,7 +1556,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApiError'
+                $ref: '#/components/schemas/MerchantUnauthorizedError'
   /v1/merchant/channels/{channel_id}:
     get:
       tags:
@@ -1590,7 +1590,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApiError'
+                $ref: '#/components/schemas/MerchantUnauthorizedError'
   /v1/merchant/channels/{channel_id}/latest:
     get:
       tags:
@@ -1624,7 +1624,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApiError'
+                $ref: '#/components/schemas/MerchantUnauthorizedError'
   /v1/openapi.json:
     get:
       tags:
@@ -1891,7 +1891,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApiError'
+                $ref: '#/components/schemas/MerchantUnauthorizedError'
         '403':
           description: pos_token_forbidden
           content:
@@ -1927,7 +1927,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApiError'
+                $ref: '#/components/schemas/MerchantUnauthorizedError'
         '403':
           description: pos_token_forbidden
           content:
@@ -1964,7 +1964,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApiError'
+                $ref: '#/components/schemas/MerchantUnauthorizedError'
         '403':
           description: pos_token_forbidden
           content:
@@ -2117,7 +2117,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApiError'
+                $ref: '#/components/schemas/MerchantUnauthorizedError'
         '403':
           description: merchant account is disabled
           content:
@@ -2188,7 +2188,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApiError'
+                $ref: '#/components/schemas/MerchantUnauthorizedError'
         '403':
           description: merchant account is disabled
           content:
@@ -2375,7 +2375,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApiError'
+                $ref: '#/components/schemas/MerchantUnauthorizedError'
         '403':
           description: merchant account is disabled
           content:
@@ -2431,7 +2431,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApiError'
+                $ref: '#/components/schemas/MerchantUnauthorizedError'
         '403':
           description: merchant account is disabled
           content:
@@ -2493,7 +2493,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApiError'
+                $ref: '#/components/schemas/MerchantUnauthorizedError'
         '403':
           description: merchant account is disabled
           content:
@@ -2583,7 +2583,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApiError'
+                $ref: '#/components/schemas/MerchantUnauthorizedError'
         '422':
           description: invalid filter
           content:
@@ -2621,7 +2621,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApiError'
+                $ref: '#/components/schemas/MerchantUnauthorizedError'
         '404':
           description: order_not_found
           content:
@@ -2659,7 +2659,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApiError'
+                $ref: '#/components/schemas/MerchantUnauthorizedError'
         '404':
           description: order_not_found
           content:
@@ -2702,7 +2702,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApiError'
+                $ref: '#/components/schemas/MerchantUnauthorizedError'
         '404':
           description: order_not_found
           content:
@@ -2782,7 +2782,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApiError'
+                $ref: '#/components/schemas/MerchantUnauthorizedError'
         '404':
           description: order_not_found or refund_not_found
           content:
@@ -2870,7 +2870,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApiError'
+                $ref: '#/components/schemas/MerchantUnauthorizedError'
         '422':
           description: invalid filter
           content:
@@ -2933,7 +2933,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApiError'
+                $ref: '#/components/schemas/MerchantUnauthorizedError'
         '422':
           description: invalid filter
           content:
@@ -3116,7 +3116,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApiError'
+                $ref: '#/components/schemas/MerchantUnauthorizedError'
   /v1/prepaid/challenge:
     post:
       tags:
@@ -3209,7 +3209,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApiError'
+                $ref: '#/components/schemas/MerchantUnauthorizedError'
   /v1/prepaid/credits/challenge:
     post:
       tags:
@@ -3320,7 +3320,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApiError'
+                $ref: '#/components/schemas/MerchantUnauthorizedError'
   /v1/prepaid/deposits:
     post:
       tags:
@@ -3406,7 +3406,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApiError'
+                $ref: '#/components/schemas/MerchantUnauthorizedError'
   /v1/prepaid/fund-and-pay:
     post:
       tags:
@@ -3536,7 +3536,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApiError'
+                $ref: '#/components/schemas/MerchantUnauthorizedError'
     put:
       tags:
       - prepaid-credits
@@ -3572,7 +3572,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApiError'
+                $ref: '#/components/schemas/MerchantUnauthorizedError'
   /v1/prepaid/ledger:
     get:
       tags:
@@ -3618,7 +3618,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApiError'
+                $ref: '#/components/schemas/MerchantUnauthorizedError'
   /v1/prepaid/refunds:
     post:
       tags:
@@ -3695,7 +3695,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApiError'
+                $ref: '#/components/schemas/MerchantUnauthorizedError'
   /v1/prepaid/refunds/challenge:
     post:
       tags:
@@ -3903,7 +3903,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApiError'
+                $ref: '#/components/schemas/MerchantUnauthorizedError'
   /v1/prepaid/refunds/{refund_id}/payout:
     post:
       tags:
@@ -3961,7 +3961,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApiError'
+                $ref: '#/components/schemas/MerchantUnauthorizedError'
   /v1/prepaid/refunds/{refund_id}/payouts:
     get:
       tags:
@@ -3998,7 +3998,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApiError'
+                $ref: '#/components/schemas/MerchantUnauthorizedError'
   /v1/prepaid/refunds/{refund_id}/reject:
     post:
       tags:
@@ -4041,7 +4041,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApiError'
+                $ref: '#/components/schemas/MerchantUnauthorizedError'
   /v1/quote/{slug}:
     get:
       tags:
@@ -4111,7 +4111,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApiError'
+                $ref: '#/components/schemas/MerchantUnauthorizedError'
         '403':
           description: pos_token_forbidden or merchant account disabled
           content:
@@ -4159,7 +4159,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApiError'
+                $ref: '#/components/schemas/MerchantUnauthorizedError'
         '403':
           description: pos_token_forbidden or merchant account disabled
           content:
@@ -4204,7 +4204,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApiError'
+                $ref: '#/components/schemas/MerchantUnauthorizedError'
         '403':
           description: pos_token_forbidden or merchant account disabled
           content:
@@ -4517,7 +4517,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApiError'
+                $ref: '#/components/schemas/MerchantUnauthorizedError'
   /v1/trials/challenge:
     post:
       tags:
@@ -4744,7 +4744,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApiError'
+                $ref: '#/components/schemas/MerchantUnauthorizedError'
     post:
       tags:
       - l1-webhooks
@@ -4774,7 +4774,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApiError'
+                $ref: '#/components/schemas/MerchantUnauthorizedError'
         '422':
           description: Validation Error
           content:
@@ -4815,7 +4815,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApiError'
+                $ref: '#/components/schemas/MerchantUnauthorizedError'
         '402':
           description: spendable prepaid balance is insufficient for the creation fee
         '422':
@@ -4864,7 +4864,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApiError'
+                $ref: '#/components/schemas/MerchantUnauthorizedError'
         '404':
           description: Not found, or owned by another merchant
           content:
@@ -4903,7 +4903,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApiError'
+                $ref: '#/components/schemas/MerchantUnauthorizedError'
         '404':
           description: Not found, or owned by another merchant
           content:
@@ -4952,7 +4952,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApiError'
+                $ref: '#/components/schemas/MerchantUnauthorizedError'
         '404':
           description: Not found, or owned by another merchant
           content:
@@ -4994,7 +4994,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApiError'
+                $ref: '#/components/schemas/MerchantUnauthorizedError'
         '404':
           description: Not found, or owned by another merchant
           content:
@@ -5035,7 +5035,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApiError'
+                $ref: '#/components/schemas/MerchantUnauthorizedError'
     post:
       tags:
       - agent-budgets
@@ -5064,7 +5064,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApiError'
+                $ref: '#/components/schemas/MerchantUnauthorizedError'
         '422':
           description: Validation Error
           content:
@@ -5106,7 +5106,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApiError'
+                $ref: '#/components/schemas/MerchantUnauthorizedError'
         '404':
           description: Not found, or owned by another merchant
           content:
@@ -9379,6 +9379,14 @@ components:
           type: string
         balanceUrl:
           type: string
+        fundAndPayUrl:
+          type:
+          - string
+          - 'null'
+          format: uri
+          default: null
+          description: URL for depositing prepaid credit and paying for the call in one request. The gateway includes
+            this URL on every prepaid offer it builds.
       required:
       - network
       - amount
@@ -10350,7 +10358,9 @@ components:
         message:
           type: string
         k402:
-          const: '0.2'
+          enum:
+          - '0.2'
+          - null
           type:
           - string
           - 'null'
@@ -11362,3 +11372,14 @@ components:
           message:
             type: string
             description: Error description returned by the proxy route or another middleware.
+    MerchantUnauthorizedError:
+      type: object
+      description: Unauthorized merchant request. The response includes WWW-Authenticate with the Bearer scheme.
+      properties:
+        detail:
+          type: string
+          description: Why the merchant credentials were rejected, such as a missing bearer token, an invalid API key
+            or an invalid or expired session.
+      required:
+      - detail
+      additionalProperties: false

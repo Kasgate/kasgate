@@ -48,6 +48,7 @@ import {
 } from "@/lib/pos";
 import { classifyPayout409Error, type Payout409Info } from "@/lib/walletless";
 import { CopyButton } from "./copy-button";
+import { ExchangePaySteps } from "./exchange-pay-steps";
 import { PayoutRequiredBanner } from "./payout-required-banner";
 import { KasGateMark } from "./kasgate-mark";
 import { KaspaLogo } from "./kaspa-logo";
@@ -1105,9 +1106,19 @@ export function PosCounter({ initialMerchantId }: { initialMerchantId?: string }
             </div>
 
             {kaspaUri && showSingleQr ? (
-              <div className="mt-3">
-                <CopyButton value={kaspaUri} label="Copy payment URI" />
-              </div>
+              <>
+                <ExchangePaySteps className="mt-3">
+                  <div className="flex min-w-0 flex-wrap gap-2">
+                    <CopyButton value={kaspaUri.split("?")[0]!} label="Copy address" />
+                    {requiredSompi !== null ? (
+                      <CopyButton value={sompiToKasDecimal(requiredSompi)} label="Copy KAS amount" />
+                    ) : null}
+                  </div>
+                </ExchangePaySteps>
+                <div className="mt-3">
+                  <CopyButton value={kaspaUri} label="Copy payment URI" />
+                </div>
+              </>
             ) : null}
           </div>
         ) : (
