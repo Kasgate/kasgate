@@ -280,9 +280,9 @@ async def test_minimum_price_follows_the_fee_floor() -> None:
     assert (at_minimum.fee_sompi, at_minimum.merchant_sompi) == (floor, 2 * floor)
     with pytest.raises(ValueError):
         compute_fee_split(min_price_sompi() - 1)
-    # the fee is the flat floor until 1.5 % overtakes it, then 1.5 % rounded up
-    assert compute_fee_split(PRICE_SOMPI).fee_sompi == -(-PRICE_SOMPI * 150 // 10_000) > floor
-    knee = floor * 10_000 // 150
+    # the fee is the flat floor until 1.0 % overtakes it, then 1.0 % rounded up
+    assert compute_fee_split(PRICE_SOMPI + 1).fee_sompi == -(-(PRICE_SOMPI + 1) * 100 // 10_000) > floor
+    knee = floor * 10_000 // 100
     assert compute_fee_split(knee).fee_sompi == floor
     assert compute_fee_split(knee + 1).fee_sompi == floor + 1
 
@@ -377,8 +377,8 @@ async def test_tax_report_streams_csv(
     assert record["endpoint_slug"] == "weather"
     assert record["payer_address"] == PAYER_ADDRESS
     assert record["gross_kas"] == "20"
-    assert record["merchant_kas"] == "19.7"
-    assert record["platform_fee_kas"] == "0.3"
+    assert record["merchant_kas"] == "19.8"
+    assert record["platform_fee_kas"] == "0.2"
     assert Decimal(record["kas_usd_rate"]) == Decimal("0.125")
     assert Decimal(record["usd_value_at_settlement"]) == Decimal("2.5")
     assert record["settled_at_utc"].endswith(("Z", "+00:00"))
@@ -420,10 +420,14 @@ async def test_directory_is_public_listed_only_and_cached_for_30s(
     assert "max-age=30" in first.headers["cache-control"]
     assert 0 < await redis.ttl("kasgate:directory:v4") <= 30
 
-    await client.post("/v1/endpoints", json=endpoint_payload(
-        slug="newly-listed",
-        is_public_listed=True,
-    ), headers=bearer(seeded))
+    await client.post(
+        "/v1/endpoints",
+        json=endpoint_payload(
+            slug="newly-listed",
+            is_public_listed=True,
+        ),
+        headers=bearer(seeded),
+    )
     second = await client.get("/v1/directory")
     assert second.json() == first.json()
 

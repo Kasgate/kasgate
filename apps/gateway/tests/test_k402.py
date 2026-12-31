@@ -253,7 +253,7 @@ def test_offer_quotes_merchant_share_and_exact_treasury_fee() -> None:
     wire = offer.model_dump(mode="json")
     assert wire["scheme"] == "kaspa-utxo"
     assert wire["network"] == "testnet-10"  # k402 wire name, not the kaspa: CAIP form
-    assert wire["amount_sompi"] == str(split.merchant_sompi) == "1970000000"
+    assert wire["amount_sompi"] == str(split.merchant_sompi) == "1980000000"
     assert wire["pay_to"] == MERCHANT_ADDRESS
     assert wire["facilitator_fee"] == {"sompi": str(split.fee_sompi), "to": TREASURY, "by": "kasgate"}
     assert wire["expires"] == int(EXPIRES.timestamp())
@@ -265,11 +265,11 @@ def test_offer_quotes_merchant_share_and_exact_treasury_fee() -> None:
     [
         (60_000_000, 20_000_000),  # minimum price: 0.2 KAS floor, 0.4 KAS merchant
         (1_333_333_333, 20_000_000),  # still on the floor
-        (1_333_333_400, 20_000_001),  # 1.5 % (ceil) takes over above ~13.33 KAS
-        (10_000_000_000, 150_000_000),
+        (2_000_000_001, 20_000_001),  # 1.0 % (ceil) takes over above 20 KAS
+        (10_000_000_000, 100_000_000),
     ],
 )
-def test_offer_fee_is_max_of_one_and_a_half_percent_and_the_floor(price: int, fee: int) -> None:
+def test_offer_fee_is_max_of_one_percent_and_the_floor(price: int, fee: int) -> None:
     offer = make_offer(price)
     assert offer.fee_sompi == fee
     assert offer.merchant_sompi == price - fee

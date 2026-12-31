@@ -120,8 +120,8 @@ async def test_missing_signature_returns_402_with_nonce_bound_challenge(
     assert required.amount == str(PRICE_SOMPI)
     assert required.payTo == MERCHANT_ADDRESS
     assert required.platformFee.feeTo == TREASURY
-    assert int(required.platformFee.feeAmount) == SPLIT.fee_sompi == 30_000_000  # 1.5 %
-    assert required.merchant_amount_sompi == SPLIT.merchant_sompi == 1_970_000_000  # 98.5 %
+    assert int(required.platformFee.feeAmount) == SPLIT.fee_sompi == 20_000_000  # 1.0 %, minimum 0.2 KAS
+    assert required.merchant_amount_sompi == SPLIT.merchant_sompi == 1_980_000_000  # 99.0 %
     assert len(required.nonce) == 32
     assert before + timedelta(seconds=115) <= required.expiresAt <= before + timedelta(seconds=125)
     body = response.json()
@@ -1415,7 +1415,7 @@ async def test_usd_challenge_fails_closed_when_the_oracle_is_down(
     assert await redis.keys("kasgate:tx:*") == []
 
 
-async def test_kas_priced_challenge_omits_extra_and_does_not_need_the_oracle(
+async def test_kas_priced_challenge_has_only_fee_extra_and_does_not_need_the_oracle(
     client: httpx.AsyncClient, seeded: Seed, stub_oracle: StubOracle
 ) -> None:
     stub_oracle.rate = None
@@ -1423,5 +1423,4 @@ async def test_kas_priced_challenge_omits_extra_and_does_not_need_the_oracle(
     assert response.status_code == 402
     required = PaymentRequired.from_header(response.headers[HEADER_PAYMENT_REQUIRED])
     assert required.amount == str(PRICE_SOMPI)
-    assert required.extra is None
-    assert "extra" not in required.model_dump(mode="json", exclude_none=True)
+    assert required.model_dump(mode="json", exclude_none=True)["extra"] == {"feeVersion": 2, "feeBps": 100}

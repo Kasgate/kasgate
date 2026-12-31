@@ -28,7 +28,6 @@ from pydantic_core import InitErrorDetails, PydanticCustomError
 
 from app.config import (
     BPS_DENOMINATOR,
-    PLATFORM_FEE_BPS,
     SOMPI_PER_KAS,
     KaspaNetwork,
     get_settings,
@@ -172,12 +171,11 @@ class FeeSplit(BaseModel):
 
 
 def compute_fee_split(
-    total_sompi: int, min_output_sompi: int | None = None, fee_bps: int = PLATFORM_FEE_BPS
+    total_sompi: int, min_output_sompi: int | None = None, fee_bps: int = X402_FEE_BPS_V2
 ) -> FeeSplit:
     """Output 1 (treasury) fee = max(ceil(total * fee_bps / 10_000), MIN_OUTPUT_SOMPI); Output 0 = total - fee.
 
-    `fee_bps` is the 402 fee-version rate (app.fees): 150 for the legacy v1 challenge (the default, so existing
-    callers keep the v1 split), 100 for fee version 2.
+    `fee_bps` is the 402 fee rate (app.fees): 100 for fee version 2 (the default), or 150 for KasRelay endpoints.
 
     The fee never drops below the KIP-9 output floor, so the treasury output is always relayable.
     Raises ValueError when the merchant output would fall below the floor.
@@ -631,7 +629,7 @@ class PaymentRequired(X402Header):
 
     @property
     def fee_bps(self) -> int:
-        """The rate this challenge was priced at: `extra.feeBps` (fee version 2) or the legacy 150."""
+        """The rate this challenge was priced at: `extra.feeBps` (fee version 2) or the retired legacy 150."""
         if self.extra is not None and self.extra.feeVersion == FEE_VERSION_V2 and self.extra.feeBps is not None:
             return self.extra.feeBps
         return X402_FEE_BPS_V1
@@ -968,7 +966,8 @@ class K402UtxoOffer(StrictModel):
     """One ``kaspa-utxo`` entry of a k402 402 body.
 
     ``amount_sompi`` is the merchant output only; ``facilitator_fee.sompi`` is the exact KasGate fee for the offer total
-    ``amount_sompi + facilitator_fee.sompi`` (``max(ceil(total * 1.5 %), MIN_OUTPUT_SOMPI)``), and the total is at least
+    ``amount_sompi + facilitator_fee.sompi``: 1% of the total, rounded up to a whole sompi, with a minimum of
+    0.2 KAS (KasRelay endpoints: 1.5%). The total is at least
     ``3 * MIN_OUTPUT_SOMPI`` (0.6 KAS).
     """
 
@@ -991,7 +990,11 @@ class K402UtxoOffer(StrictModel):
             raise ValueError(f"k402 network must be '{expected_network}' on this gateway")
         for address in (self.pay_to, self.facilitator_fee.to):
             validate_kaspa_address(address, settings.kaspa_network)
-        rates = (X402_FEE_BPS_V2,) if settings.kaspa_network == "kaspa:mainnet" else (X402_FEE_BPS_V1, X402_FEE_BPS_V2)
+        # The k402 offer carries no endpoint role. Testnet keeps parsing the separate KasRelay rate here;
+        # settlement checks the offer against the endpoint to refuse a retired legacy standard rate.
+        rates: tuple[int, ...] = (X402_FEE_BPS_V2,)
+        if settings.kaspa_network != "kaspa:mainnet":
+            rates = (X402_FEE_BPS_V2, KASRELAY_FEE_BPS)
         fees = [compute_fee_split(self.total_sompi, fee_bps=bps).fee_sompi for bps in rates]
         if int(self.facilitator_fee.sompi) not in fees:
             raise ValueError(f"facilitator_fee.sompi must be {fees[0]} for a {self.total_sompi} sompi total")
@@ -1969,7 +1972,7 @@ class DirectoryManifest(BaseModel):
     asset: Literal["KAS"] = "KAS"
     network: KaspaNetwork
     gateway_base_url: str
-    platform_fee_bps: int = PLATFORM_FEE_BPS
+    platform_fee_bps: int = X402_FEE_BPS_V2
     min_output_sompi: int
     generated_at: datetime
     endpoints: list[DirectoryEntry]
