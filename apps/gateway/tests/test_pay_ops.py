@@ -721,8 +721,16 @@ def test_csv_appends_demo_authentication_and_settlement_mode_after_the_original_
     assert CSV_COLUMNS[20:23] == ("demo", "merchant_authenticated", "settlement_mode")
     assert CSV_COLUMNS[23:28] == ("rail", "provider", "buyer_kas_txid", "swap_tx_hash", "merchant_stablecoin_tx_hash")
     assert CSV_COLUMNS[28:37] == BOOKKEEPING_COLUMNS  # Pay v2 bookkeeping columns are appended after these
-    assert CSV_COLUMNS[37:] == ("row_type", "refund_id", "refund_txid", "refund_kas", "refund_date_utc")
-    assert len(CSV_COLUMNS) == 42
+    assert CSV_COLUMNS[37:] == (
+        "row_type",
+        "refund_id",
+        "refund_txid",
+        "refund_kas",
+        "refund_date_utc",
+        "refund_asset",
+        "refund_asset_amount",
+    )
+    assert len(CSV_COLUMNS) == 44
 
 
 @pytest.mark.parametrize("path", ["/v1/pay/orders", "/v1/pay/export.csv", "/v1/pay/export.json"])

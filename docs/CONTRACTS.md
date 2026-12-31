@@ -1424,3 +1424,25 @@ Additive, strictly non-custodial contract wiring GateKeeper routing (`POST /v1/g
 ### Covenant Health Metrics & MCP Vault Tools
 * **Metrics:** `GET /v1/gatekeeper/covenants/metrics` (JSON) and `GET /v1/gatekeeper/covenants/metrics.prom` (Prometheus) expose `open_vaults`, `accepted_vouchers`, `cooperative_closes`, `batch_closes`, `refunds`, `failed_preflight_checks`, and `total_settled_sompi`.
 * **MCP tools (`@kasgate/mcp-server`):** `vault_open`, `vault_check`, and `vault_close` enforce testnet-10 network checks, `0.41 KAS` minimum capacity/close, wallet spend caps, `0600` + `O_NOFOLLOW` atomic persistence, and strict owner-treasury vs scoped agent sub-key isolation.
+
+## KasGate Pay accounting export
+
+CSV export: `GET /v1/pay/export.csv`. Each order has one order row, followed by one row for each completed refund. The JSON export `GET /v1/pay/export.json` keeps one entry per order.
+
+Date filters (`from_ts`, `to_ts`, `from` and `to`) use the order creation date, so refunds appear in the period of their order, even when a refund was completed later.
+
+The export includes at most 10000 orders. Refund rows do not count toward this limit, and every completed refund of an included order is exported with it. The `X-KasGate-Export-Truncated` response header is `true` when more orders matched.
+
+These columns are appended to the CSV, after all earlier columns:
+
+| Column | Meaning |
+| --- | --- |
+| `row_type` | `order` or `refund` |
+| `refund_id` | Identifier of the individual refund |
+| `refund_txid` | Transaction id of the refund payout |
+| `refund_kas` | Amount of the individual refund in KAS, with 8 decimal places |
+| `refund_date_utc` | UTC time when the refund was completed |
+| `refund_asset` | Asset of the refund: `KAS`, `USDC` or `USDT` |
+| `refund_asset_amount` | Exact amount refunded in `refund_asset`: 8 decimal places for `KAS`, 6 for `USDC` and `USDT` |
+
+Refund rows link to their order through `session_id` and `order_id`. Order rows leave the six individual refund columns empty and keep the existing refund summary columns (`refund_count`, `refunded_kas`, `refunded_usd` and `refund_tx_hashes`).

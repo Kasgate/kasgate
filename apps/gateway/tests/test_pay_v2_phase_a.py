@@ -465,14 +465,14 @@ async def test_export_bookkeeping_fields_reconcile_to_the_unit(
     waiting = items[pending["session_id"]]
     assert waiting["settled_amount"] is None and waiting["confirmed_at"] is None and waiting["kaspa_tx_hash"] is None
     text = (await pay.client.get("/v1/pay/export.csv", headers=auth)).text
-    rows = {row["session_id"]: row for row in csv.DictReader(io.StringIO(text))}
+    rows = {(row["session_id"], row["row_type"]): row for row in csv.DictReader(io.StringIO(text))}
     header = next(csv.reader(io.StringIO(text)))
     assert tuple(header[28 : 28 + len(BOOKKEEPING_COLUMNS)]) == BOOKKEEPING_COLUMNS and header == list(CSV_COLUMNS)
-    row = rows[session["session_id"]]
+    row = rows[(session["session_id"], "order")]
     assert row["settled_amount"] == item["settled_amount"] and row["kaspa_tx_hash"] == txid
     assert row["fiat_amount"] == "12.50" and row["bookkeeping_settlement_tx_hash"] == ""
     assert row["exchange_rate_snapshot"] == item["exchange_rate_snapshot"]
-    assert rows[pending["session_id"]]["settled_amount"] == ""
+    assert rows[(pending["session_id"], "order")]["settled_amount"] == ""
 
 
 async def test_export_date_range_and_asset_filters(
