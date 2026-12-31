@@ -6,6 +6,7 @@ Fake per-URL wRPC clients only: no network. The single-node path (testnet-10 def
 from __future__ import annotations
 
 import asyncio
+import time
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -13,6 +14,7 @@ import httpx
 import pytest
 from kaspa import PrivateKey
 
+from app import kaspa_engine as kaspa_engine_module
 from app import main as main_module
 from app.config import Settings, get_settings, redact_rpc_url
 from app.kaspa_engine import (
@@ -648,3 +650,184 @@ async def test_swap_buyer_tx_without_quorum_is_unchanged() -> None:
     engine = make_engine(nodes, [A])
     await _swap_verify(engine, MERCHANT)
     assert nodes[B].utxo_calls == 0
+
+
+# ---------------------------------------------------------------- same node reconnect after a failed health poll
+
+
+@dataclass
+class RecordingNode(FakeNode):
+    timeouts: list[int] = field(default_factory=list)
+
+    async def connect(self, **kwargs: Any) -> None:
+        if "timeout_duration" in kwargs:
+            self.timeouts.append(int(kwargs["timeout_duration"]))
+        await super().connect(**kwargs)
+
+
+async def test_health_poll_disconnect_reconnects_to_the_same_node() -> None:
+    nodes = three_nodes()
+    engine = make_engine(nodes, [A, B, C])
+    assert await engine._ready_client() is nodes[A]
+    nodes[A].rpc_error = ConnectionError("RPC Server (remote error) -> WebSocket disconnected")
+
+    async def heal(*_: Any) -> None:
+        nodes[A].rpc_error = None
+
+    nodes[A].disconnect = heal  # type: ignore[method-assign]
+    await engine.refresh_node_status()
+    assert engine.is_connected()
+    assert engine.rpc_status()["rpc_active_url"] == "primary"
+    assert engine.rpc_failover_count == 0
+    assert engine.rpc_same_node_reconnect_count == 1
+    assert engine.node_synced is True
+
+
+async def test_health_poll_disconnect_fails_over_when_same_node_reconnect_fails() -> None:
+    nodes = three_nodes()
+    engine = make_engine(nodes, [A, B, C])
+    await engine._ready_client()
+    nodes[A].rpc_error = ConnectionError("RPC Server (remote error) -> WebSocket disconnected")
+    nodes[A].connect_error = ConnectionError("websocket connection refused")
+    await engine.refresh_node_status()
+    assert not engine.is_connected()
+    assert engine.rpc_failover_count == 1
+    assert engine.rpc_status()["rpc_active_url"] == "fallback1"
+    assert engine.rpc_same_node_reconnect_count == 0
+    nodes[A].connect_error = None
+    nodes[A].rpc_error = None
+    assert await engine._ready_client() is nodes[B]
+
+
+async def test_second_health_poll_disconnect_within_window_fails_over_without_retry() -> None:
+    nodes = three_nodes()
+    engine = make_engine(nodes, [A, B, C])
+    await engine._ready_client()
+    nodes[A].rpc_error = ConnectionError("websocket disconnected")
+
+    async def heal(*_: Any) -> None:
+        nodes[A].rpc_error = None  # the drop clears the transient disconnect
+
+    nodes[A].disconnect = heal  # type: ignore[method-assign]
+    await engine.refresh_node_status()
+    assert engine.rpc_same_node_reconnect_count == 1 and engine.rpc_failover_count == 0
+    connects_before = nodes[A].connects
+    nodes[A].rpc_error = ConnectionError("websocket disconnected")
+    await engine.refresh_node_status()
+    assert nodes[A].connects == connects_before  # no second same node retry inside the window
+    assert engine.rpc_failover_count == 1
+    assert engine.rpc_status()["rpc_active_url"] == "fallback1"
+
+
+async def test_health_poll_unsynced_still_fails_over_immediately() -> None:
+    nodes = three_nodes()
+    engine = make_engine(nodes, [A, B, C])
+    await engine._ready_client()
+    nodes[A].synced = False
+    await engine.refresh_node_status()
+    assert engine.rpc_failover_count == 1
+    assert engine.rpc_same_node_reconnect_count == 0
+
+
+async def test_single_node_health_poll_error_reconnects_same_node_or_keeps_connection() -> None:
+    made: list[FakeNode] = []
+
+    def factory() -> FakeNode:
+        node = FakeNode(A)
+        if made:  # later connections are fresh sockets to the same node
+            node.rpc_error = made[0].rpc_error if len(made) == 1 else None
+        made.append(node)
+        return node
+
+    engine = KaspaEngine(
+        settings_for([A]),
+        client_factory=factory,  # type: ignore[arg-type]
+        connect_timeout_seconds=0.9,
+        rpc_timeout_seconds=0.3,
+    )
+    first = await engine._ready_client()
+    made[0].rpc_error = ConnectionError("websocket disconnected")
+    await engine.refresh_node_status()
+    # First fresh connection fails its handshake too: the working connection is kept, sync state unknown.
+    assert engine._client is first and engine.is_connected()
+    assert engine.node_synced is None and engine.rpc_failover_count == 0
+    assert engine.rpc_same_node_reconnect_count == 0
+
+    engine._same_node_retry_at = None
+    made[0].rpc_error = RuntimeError("transient")
+    await engine.refresh_node_status()
+    # The next fresh connection is healthy: it replaces the old one, still on the same node.
+    assert engine._client is made[-1] and engine._client is not first
+    assert engine.is_connected() and engine.node_synced is True
+    assert engine.rpc_same_node_reconnect_count == 1 and engine.rpc_failover_count == 0
+
+
+async def test_each_connect_attempt_gets_the_full_per_node_budget() -> None:
+    nodes = {url: RecordingNode(url) for url in (A, B, C)}
+    nodes[A].connect_error = ConnectionError("connection refused")
+    engine = KaspaEngine(
+        settings_for([A, B, C], kaspa_connect_timeout_seconds=4.0, kaspa_connect_overall_timeout_seconds=15.0),
+        url_client_factory=lambda url: nodes[url],  # type: ignore[arg-type,return-value]
+        rpc_timeout_seconds=0.3,
+    )
+    assert await engine._ready_client() is nodes[B]
+    assert nodes[A].timeouts == [4000]
+    assert nodes[B].timeouts == [4000]
+
+
+def test_connect_budget_defaults() -> None:
+    settings = get_settings()
+    assert settings.kaspa_connect_timeout_seconds == 4.0 or "KASPA_CONNECT_TIMEOUT_SECONDS" in __import__("os").environ
+    assert settings.kaspa_connect_overall_timeout_seconds == 15.0
+
+
+# ---------------------------------------------------------------- overall connect cap
+
+
+@pytest.mark.parametrize("stage", ["handshake", "disconnect"])
+async def test_overall_connect_cap_covers_handshake_and_disconnect(stage: str) -> None:
+    class SlowNode(FakeNode):
+        disconnect_started: bool = False
+
+        async def get_server_info(self, request: Any = None) -> dict[str, Any]:
+            if stage == "handshake":
+                await asyncio.sleep(5)
+                return await super().get_server_info(request)
+            raise ConnectionError("websocket disconnected")
+
+        async def disconnect(self) -> None:
+            self.disconnect_started = True
+            await asyncio.sleep(5)
+            await super().disconnect()
+
+    node = SlowNode(A)
+    engine = KaspaEngine(
+        settings_for([A], kaspa_connect_timeout_seconds=0.1, kaspa_connect_overall_timeout_seconds=0.15),
+        url_client_factory=lambda url: node,  # type: ignore[arg-type,return-value]
+        rpc_timeout_seconds=2.0,
+    )
+    started = time.monotonic()
+    with pytest.raises(RpcUnavailableError):
+        await engine._connect_once()
+    assert time.monotonic() - started < 1.0
+    assert engine._client is None  # an unverified connection is never kept
+    for task in list(kaspa_engine_module._BACKGROUND_DISCONNECTS):
+        task.cancel()
+    await asyncio.sleep(0)
+
+
+async def test_refusal_after_overall_deadline_still_fails_closed() -> None:
+    class RefusedNode(FakeNode):
+        async def disconnect(self) -> None:
+            await asyncio.sleep(5)
+
+    node = RefusedNode(A, network_id="mainnet")
+    engine = KaspaEngine(
+        settings_for([A], kaspa_connect_timeout_seconds=0.1, kaspa_connect_overall_timeout_seconds=0.1),
+        url_client_factory=lambda url: node,  # type: ignore[arg-type,return-value]
+        rpc_timeout_seconds=2.0,
+    )
+    with pytest.raises(RpcUnavailableError) as exc:
+        await engine._connect_once()
+    assert "KASPA_NETWORK" in exc.value.message
+    assert engine._client is None

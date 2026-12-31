@@ -2041,6 +2041,22 @@ class KasRelayManifest(BaseModel):
     nodes: list[KasRelayManifestNode]
 
 
+class RpcWorkerStatus(BaseModel):
+    """One gateway worker's Kaspa RPC state, as published for /healthz."""
+
+    worker_id: str
+    pid: int
+    rpc_active_url: str | None = None
+    """Role label of the pinned node in use: "primary" or "fallback1" to "fallback4" (null = public Resolver)."""
+    rpc_using_fallback: bool = False
+    rpc_failover_count: int = 0
+    rpc_last_failover_at: str | None = None
+    rpc_same_node_reconnect_count: int = 0
+    kaspa_rpc: bool = False
+    node_synced: bool | None = None
+    updated_at: str
+
+
 class HealthStatus(BaseModel):
     status: Literal["ok", "degraded"]
     network: KaspaNetwork
@@ -2068,6 +2084,16 @@ class HealthStatus(BaseModel):
     """ISO 8601 UTC time of the last failover (None = none since start)."""
     rpc_quorum_nodes: int = 1
     """Nodes that must agree before a Kaspa L1 payment is marked paid (1 = the active node alone)."""
+    rpc_workers: list[RpcWorkerStatus] = Field(default_factory=list)
+    """Kaspa RPC state of every live gateway worker (role labels only, never a URL)."""
+    rpc_workers_complete: bool = False
+    """False when the shared worker state could not be read; rpc_workers then lists only the answering worker."""
+    rpc_failover_count_total: int = 0
+    """Sum of rpc_failover_count over the reported workers."""
+    rpc_same_node_reconnect_count: int = 0
+    """Same node reconnects after a failed health poll in the answering worker."""
+    rpc_same_node_reconnect_count_total: int = 0
+    """Sum of same node reconnects over the reported workers."""
 
 
 # ---------------------------------------------------------------- public agent catalog (additive to /v1/directory)

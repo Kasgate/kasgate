@@ -105,7 +105,10 @@ class Settings(BaseSettings):
     kaspa_rpc_allow_single_node: bool = False
     # After a failover, the primary is re-probed at most this often; the gateway fails back only when it is healthy.
     kaspa_rpc_failback_seconds: float = Field(default=300.0, ge=5, le=86_400)
-    kaspa_connect_timeout_seconds: float = Field(default=6.0, gt=0, le=120)
+    # Per connect attempt budget for ONE node (no longer split across attempts).
+    kaspa_connect_timeout_seconds: float = Field(default=4.0, gt=0, le=120)
+    # Cap on one whole connect round over all pinned nodes.
+    kaspa_connect_overall_timeout_seconds: float = Field(default=15.0, gt=0, le=300)
     kaspa_rpc_timeout_seconds: float = Field(default=10.0, gt=0, le=120)
     kasgate_treasury_address: str
     min_output_sompi: int = Field(default=DEFAULT_MIN_OUTPUT_SOMPI, ge=1)

@@ -464,7 +464,7 @@ export function DashboardClient({ sellKasEnabled = false }: { sellKasEnabled?: b
                   </div>
 
                   <div id="dash-pay-ops" className="min-w-0 scroll-mt-32 space-y-8 lg:scroll-mt-24" data-dashboard-section="pay-ops">
-                    <PayOpsPanel reloadKey={reloadKey} onUnauthorized={toLogin} />
+                    <PayOpsPanel reloadKey={reloadKey} onUnauthorized={toLogin} merchantName={merchant.display_name} />
                   </div>
 
                   <div id="dash-payout" className="min-w-0 scroll-mt-72 space-y-8 sm:scroll-mt-44 lg:scroll-mt-24" data-dashboard-section="payout">

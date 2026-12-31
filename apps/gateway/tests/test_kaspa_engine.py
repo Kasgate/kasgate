@@ -810,7 +810,8 @@ async def test_connect_retries_with_a_fresh_client_after_a_dead_resolver_pick() 
     )
     started = asyncio.get_running_loop().time()
     assert (await engine.verify_and_submit(signature_for(tx), required)).tx_id == tx.id
-    assert asyncio.get_running_loop().time() - started < 0.3 * 1.25
+    # Each attempt now gets the full 0.3 s budget (it is no longer split across the 3 attempts).
+    assert asyncio.get_running_loop().time() - started < 2 * 0.3 * 1.25
     assert created == [dead, healthy]
     assert dead.submitted == [] and len(healthy.submitted) == 1
 

@@ -1,4 +1,4 @@
-import { isValidPaySessionId, receiptCsvFilename } from "@/lib/buyer-receipt";
+import { isValidPaySessionId, normalizeBuyerTaxReceiptCsv, receiptCsvFilename } from "@/lib/buyer-receipt";
 import { extractErrorCode, extractErrorMessage } from "@/lib/server/gateway-errors";
 import { opsError, PAY_OPS_MAX_JSON_BYTES, payOpsFetch, PayOpsUpstreamError } from "@/lib/server/pay-ops-proxy";
 import { PAY_CORS_HEADERS, payPreflight } from "@/lib/server/pay-proxy";
@@ -67,7 +67,7 @@ export async function GET(_request: Request, context: Context): Promise<Response
     ? upstreamDisposition
     : 'attachment; filename="' + receiptCsvFilename(sessionId) + '"';
 
-  return new Response(csvText, {
+  return new Response(normalizeBuyerTaxReceiptCsv(csvText), {
     status: 200,
     headers: {
       ...PAY_CORS_HEADERS,

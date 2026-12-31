@@ -40,6 +40,7 @@ from app.fees import HEADER_FEE_VERSION, FeeVersionMiddleware
 from app.fees_routes import router as fees_router
 from app.kaspa_engine import engine as kaspa_engine
 from app.kaspa_l1_feeds import router as kaspa_l1_feeds_router
+from app.kaspa_worker_health import WorkerHealthPublisher, collect_worker_states
 from app.l1_webhooks import L1WebhookWatcher
 from app.l1_webhooks import router as l1_webhooks_router
 from app.ledger import LedgerWorker
@@ -175,6 +176,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     )
     channel_watcher: asyncio.Task[None] | None = None
     await kaspa_engine.start()
+    rpc_worker_health = WorkerHealthPublisher(redis, kaspa_engine, settings.kaspa_network)
+    rpc_worker_health.start()
+    app.state.rpc_worker_health = rpc_worker_health
     # Wave 4C: stablecoin swap router, buyer 2-output verifier, destination-chain payout verifier and the background
     # swap poller (app.swap.runtime); stopped before the HTTP clients, Redis and the database close.
     swap_runtime: SwapRuntime | None = None
@@ -210,6 +214,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await debit_sweeper.stop()
         await reputation_job.stop()
         await node_health_job.stop()
+        await rpc_worker_health.stop()
         await kaspa_engine.stop()
         await webhook_client.aclose()
         await http_client.aclose()
@@ -311,6 +316,7 @@ def create_app() -> FastAPI:
 
     @app.get("/healthz", response_model=HealthStatus, tags=["system"])
     async def healthz(
+        request: Request,
         maker: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
     ) -> HealthStatus:
         database_ok = False
@@ -335,6 +341,13 @@ def create_app() -> FastAPI:
         node_ok = node_network_ok is True and node_synced is True and node_utxo_index is True
         # Pinned failover telemetry: running on a fallback is still "ok" (the health monitor alerts on the failover).
         rpc = kaspa_engine.rpc_status()
+        publisher = getattr(request.app.state, "rpc_worker_health", None)
+        workers = await collect_worker_states(
+            getattr(request.app.state, "redis", None) if redis_ok else None,
+            kaspa_engine,
+            settings.kaspa_network,
+            publisher.worker_id if publisher is not None else "local",
+        )
         return HealthStatus(
             status="ok" if database_ok and redis_ok and rpc_ok and node_ok else "degraded",
             network=settings.kaspa_network,
@@ -351,6 +364,11 @@ def create_app() -> FastAPI:
             rpc_failover_count=rpc["rpc_failover_count"],
             rpc_last_failover_at=rpc["rpc_last_failover_at"],
             rpc_quorum_nodes=rpc["rpc_quorum_nodes"],
+            rpc_workers=workers["rpc_workers"],
+            rpc_workers_complete=workers["rpc_workers_complete"],
+            rpc_failover_count_total=workers["rpc_failover_count_total"],
+            rpc_same_node_reconnect_count=workers["rpc_same_node_reconnect_count"],
+            rpc_same_node_reconnect_count_total=workers["rpc_same_node_reconnect_count_total"],
         )
 
     @app.get("/robots.txt", include_in_schema=False)

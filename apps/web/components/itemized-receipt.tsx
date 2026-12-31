@@ -2,6 +2,7 @@
 
 import { Download, ShieldCheck } from "lucide-react";
 import { verbatimReceiptJson, type ItemizedReceiptView } from "@/lib/kasgate-pay";
+import { formatKasAmount } from "@/lib/buyer-receipt";
 import { CopyButton } from "./copy-button";
 import { KasGateMark } from "./kasgate-mark";
 
@@ -88,10 +89,10 @@ export function ItemizedReceipt({ receipt, raw, title = "Itemized receipt", test
           <Row key={i} label={item.quantity + " × " + item.name + (item.sku ? " · " + item.sku : "")} value={lineTotal(item.unit_usd, item.quantity)} />
         ))}
         <Row label="Gross" value={"$" + receipt.gross_usd + " USD"} />
-        <Row label="Paid in KAS" value={receipt.kas_amount + " KAS"} />
+        <Row label="Paid in KAS" value={formatKasAmount(receipt.kas_amount, raw?.gross_sompi ?? raw?.quoted_sompi)} />
         <Row label="Spot rate" value={"1 KAS = $" + receipt.kas_usd_rate.replace(/(\.\d*?[1-9])0+$|\.0+$/, "$1")} />
-        <Row label="Platform fee" value={receipt.platform_fee_kas + " KAS"} />
-        <Row label="Net settlement" value={receipt.net_settlement_kas + " KAS"} />
+        <Row label="Platform fee" value={formatKasAmount(receipt.platform_fee_kas, raw?.platform_fee_sompi)} />
+        <Row label="Net settlement" value={formatKasAmount(receipt.net_settlement_kas, raw?.net_settlement_sompi)} />
         <Row label="L1 kas_tx_id" value={receipt.kas_tx_id ?? "—"} mono />
         <Row label={"Settlement hash" + (receipt.settlement_asset ? " (" + receipt.settlement_asset + " " + receipt.settlement_chain + ")" : "")} value={receipt.settlement_tx_hash ?? "—"} mono />
         <Row label="Signature proof" value={receipt.proof.signature ?? "Unsigned"} mono />

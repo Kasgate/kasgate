@@ -480,7 +480,15 @@ function RefundList({ refunds }: { refunds: PayRefund[] }) {
   );
 }
 
-export function PayOpsPanel({ reloadKey, onUnauthorized }: { reloadKey: number; onUnauthorized: () => void }) {
+export function PayOpsPanel({
+  reloadKey,
+  onUnauthorized,
+  merchantName,
+}: {
+  reloadKey: number;
+  onUnauthorized: () => void;
+  merchantName?: string | null;
+}) {
   const [status, setStatus] = useState("");
   const [orderId, setOrderId] = useState("");
   const [applied, setApplied] = useState<{ status: string; orderId: string }>({ status: "", orderId: "" });
@@ -707,7 +715,7 @@ export function PayOpsPanel({ reloadKey, onUnauthorized }: { reloadKey: number; 
                 const explorerUrl = kaspaTxExplorerUrl(order.kas_tx_id);
                 const payoutExplorerUrl = buildPayoutExplorerUrl(detail.settlement_tx_hash, detail.settlement_chain);
                 const settled = isOrderSettled(detail);
-                const unifiedReceipt = settled ? fromPayOrder(detail) : null;
+                const unifiedReceipt = settled ? fromPayOrder(detail, merchantName) : null;
                 return [
                   <tr key={order.session_id} className="border-b border-zinc-900 align-top" data-testid="pay-order-row" data-session={order.session_id}>
                     <td className="px-3 py-3">
