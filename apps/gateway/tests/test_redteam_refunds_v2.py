@@ -123,11 +123,15 @@ async def test_hole_reposting_an_abandoned_tx_id_restarts_the_freeze(
     refund = await open_refund(client)
     stub_engine.payout_error = PaymentVerificationError("payment_not_found", "not visible")
     assert (await payout(client, shop, refund.id, tx_id=PAYOUT_TX)).status_code == 202
+    # Advance the simulated age of both the attempt and its scheduled re-check.
+    # The initial post schedules a retry slightly in the future using the Python clock,
+    # while the worker decides whether it is due using the PostgreSQL transaction time.
+    past = datetime.now(UTC) - timedelta(days=30)
     async with sessionmaker() as session:
         await session.execute(
             update(PrepaidRefundPayout)
             .where(PrepaidRefundPayout.refund_id == refund.id)
-            .values(created_at=datetime.now(UTC) - timedelta(days=30))
+            .values(created_at=past, next_check_at=past)
         )
         await session.commit()
     await run_ledger_pass(sessionmaker, stub_engine)
@@ -317,14 +321,18 @@ async def test_held_a_tx_id_of_one_refund_cannot_pay_another_even_after_abandonm
     r1 = await open_refund(client, CREDIT_SOMPI // 2)
     stub_engine.payout_error = PaymentVerificationError("payment_not_found", "not visible")
     assert (await payout(client, shop, r1.id, tx_id=PAYOUT_TX)).status_code == 202
+    # Make the attempt old enough to abandon and its retry due, without waiting.
+    past = datetime.now(UTC) - timedelta(days=30)
     async with sessionmaker() as session:
         await session.execute(
             update(PrepaidRefundPayout)
             .where(PrepaidRefundPayout.refund_id == r1.id)
-            .values(created_at=datetime.now(UTC) - timedelta(days=30))
+            .values(created_at=past, next_check_at=past)
         )
         await session.commit()
     await run_ledger_pass(sessionmaker, stub_engine)
+    [attempt] = await attempts_of(sessionmaker, r1.id)
+    assert attempt.status == "abandoned"
     assert (await cancel(client, r1.id)).status_code == 200
     r2 = await open_refund(client, CREDIT_SOMPI // 2)
     stub_engine.payout_error = None
