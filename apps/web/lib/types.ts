@@ -1003,6 +1003,8 @@ export interface TaxReportRow {
 export interface DirectoryEntry {
   listing_type?: "api" | "agent";
   visibility?: "public" | "private" | null;
+  /** False for profile only agents, which are not charged. Absent on API listings and older gateways. */
+  chargeable?: boolean | null;
   agent?: {
     name: string;
     framework?: string | null;
