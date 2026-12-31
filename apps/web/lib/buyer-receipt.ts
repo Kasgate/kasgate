@@ -113,6 +113,7 @@ export const BUYER_RECEIPT_COPY = {
   totalUsdCol: "Total USD",
   kaspaInputHeading: "Kaspa input transaction",
   payoutHeading: "Stablecoin payout transaction",
+  settlementHeading: "Settlement",
   directKasLabel: "Direct Kaspa settlement",
   directKasNote: "Settled directly to the merchant Kaspa address with no stablecoin conversion.",
   viewKaspaExplorer: "View on Kaspa Explorer",
