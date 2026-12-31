@@ -16,6 +16,7 @@ import logging
 import math
 import os
 import time
+import unicodedata
 import uuid
 from datetime import UTC, datetime
 from typing import Any, Final, cast
@@ -31,6 +32,7 @@ WORKER_STATE_TTL_SECONDS: Final = 30
 WORKER_READ_TIMEOUT_SECONDS: Final = 0.2
 PUBLISH_INTERVAL_SECONDS: Final = HEALTH_POLL_SECONDS
 MAX_REPORTED_WORKERS: Final = 64
+MAX_WORKER_ID_LENGTH: Final = 64
 KNOWN_RPC_ROLES: Final = frozenset({"primary", "fallback1", "fallback2", "fallback3", "fallback4"})
 
 
@@ -115,6 +117,18 @@ def _finite_number(value: Any) -> bool:
         return False
 
 
+def _safe_worker_id(value: str) -> str:
+    """A bounded worker identifier that is always safe to encode as UTF-8 and serialize into JSON."""
+    cleaned = []
+    for char in value[:MAX_WORKER_ID_LENGTH]:
+        category = unicodedata.category(char)
+        if category.startswith("C") or category in {"Zl", "Zp"}:
+            cleaned.append("\ufffd")
+        else:
+            cleaned.append(char)
+    return "".join(cleaned)
+
+
 def _sanitized_worker(item: Any, cutoff: float) -> dict[str, Any] | None:
     """A validated, fresh worker entry, or None. Only known fields and known role labels are returned."""
     try:
@@ -130,6 +144,7 @@ def _sanitized_worker(item: Any, cutoff: float) -> dict[str, Any] | None:
             return None
         if isinstance(pid, bool) or not isinstance(pid, int) or pid < 0:
             return None
+        worker_id = _safe_worker_id(worker_id)
         out: dict[str, Any] = {"worker_id": worker_id, "pid": pid}
         for name in ("rpc_failover_count", "rpc_same_node_reconnect_count"):
             count = item.get(name, 0)
@@ -172,6 +187,7 @@ async def collect_worker_states(
     worker_id: str,
 ) -> dict[str, Any]:
     """All fresh worker states plus aggregates; falls back to the local worker marked incomplete."""
+    worker_id = _safe_worker_id(worker_id)
     local = local_worker_state(engine, worker_id)
     states: list[dict[str, Any]] = []
     complete = False

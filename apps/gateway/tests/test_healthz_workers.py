@@ -238,3 +238,29 @@ async def test_healthz_caps_reported_workers(
     assert body["rpc_workers_complete"] is complete
     assert any(w["worker_id"] == "local" for w in body["rpc_workers"])
     assert body["rpc_failover_count_total"] == reported - 1
+
+
+@pytest.mark.parametrize(
+    ("stored", "expected"),
+    [
+        ("worker-normal", "worker-normal"),
+        ("bad\ud800id", "bad\ufffdid"),
+        ("bad\udfffid\u0000", "bad\ufffdid\ufffd"),
+        ("bad\u200bid\u2028", "bad\ufffdid\ufffd"),
+        ("x" * 200, "x" * 64),
+        ("\ud800" * 100, "\ufffd" * 64),
+    ],
+)
+async def test_healthz_worker_id_is_safe_to_serialize(
+    monkeypatch: pytest.MonkeyPatch, stored: str, expected: str
+) -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    await redis.hset(worker_state_key(NETWORK), "stored-worker", _other_worker(stored, 1, 0))
+    body = await _get_health(redis, _engine(), monkeypatch)
+    ids = {w["worker_id"] for w in body["rpc_workers"]}
+    assert ids == {"local", expected}
+    for value in ids:
+        assert len(value) <= 64
+        value.encode("utf-8", errors="strict")
+    json.dumps(body, ensure_ascii=False).encode("utf-8", errors="strict")
+    assert body["rpc_workers_complete"] is True
