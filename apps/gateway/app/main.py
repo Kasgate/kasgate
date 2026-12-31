@@ -15,6 +15,7 @@ from redis.asyncio import Redis
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.agent_budgets import agent_self_router
 from app.agent_budgets import router as agent_budgets_router
 from app.api_routes import router as api_router
 from app.api_routes import well_known_router
@@ -285,6 +286,7 @@ def create_app() -> FastAPI:
     app.include_router(webhooks_router)
     app.include_router(l1_webhooks_router)
     app.include_router(agent_budgets_router)
+    app.include_router(agent_self_router)
     app.include_router(directory_playground_router)
     app.include_router(kaspa_l1_feeds_router)
     app.include_router(proxy_router)
