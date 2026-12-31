@@ -1,4 +1,5 @@
 import { GATEWAY_PUBLIC_URL, IS_TESTNET, KASPA_NETWORK } from "./config";
+import { exactKasToSompi, formatExactKas, parseSompi, plainExactKas } from "./exact-kas";
 import { payOrderSignedReceiptHref } from "./dashboard-ux";
 import { sessionSignedReceiptHref, type PaySessionV2 } from "./pay-links";
 import type { PayOrder } from "./pay-ops";
@@ -68,8 +69,10 @@ export interface BuyerTaxReceipt {
   gross_sompi: string | number | null;
   kas_usd_rate: string | null;
   platform_fee_kas: string | null;
+  platform_fee_sompi?: string | number | null;
   platform_fee_usd: string | null;
   net_settlement_kas: string | null;
+  net_settlement_sompi?: string | number | null;
   net_settlement_usd: string | null;
   settlement_asset: string;
   settlement_chain: string | null;
@@ -272,11 +275,71 @@ export function formatUsdAmount(value: string | number | null | undefined): stri
   return "$" + n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
-export function formatKasAmount(value: string | number | null | undefined): string {
-  if (value === null || value === undefined || value === "") return BUYER_RECEIPT_COPY.notAvailable;
-  const n = typeof value === "number" ? value : Number(value);
-  if (!Number.isFinite(n)) return BUYER_RECEIPT_COPY.notAvailable;
-  return n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 6 }) + " KAS";
+export function formatKasAmount(value: string | number | null | undefined, sompi?: unknown): string {
+  const exact = parseSompi(sompi) ?? exactKasToSompi(value);
+  if (exact === null) return BUYER_RECEIPT_COPY.notAvailable;
+  return formatExactKas(exact) + " KAS";
+}
+
+function receiptCsvKas(value: string | number | null | undefined, sompi?: unknown): string {
+  const exact = parseSompi(sompi) ?? exactKasToSompi(value);
+  if (exact !== null) return plainExactKas(exact);
+  return value === null || value === undefined ? "" : String(value);
+}
+
+function optionalSompi(value: unknown): string | number | null {
+  return typeof value === "number" || typeof value === "string" ? value : null;
+}
+
+/** Rewrites only the kas_amount cells of a gateway receipt CSV, preserving every other character. */
+export function normalizeBuyerTaxReceiptCsv(csvText: string): string {
+  type Cell = { start: number; end: number };
+  const rows: Cell[][] = [];
+  let row: Cell[] = [];
+  let start = csvText.charCodeAt(0) === 0xfeff ? 1 : 0;
+  let quoted = false;
+  for (let i = start; i < csvText.length; i++) {
+    const ch = csvText[i];
+    if (ch === '"') {
+      if (quoted && csvText[i + 1] === '"') {
+        i++;
+      } else {
+        quoted = !quoted;
+      }
+    } else if (!quoted && ch === ",") {
+      row.push({ start, end: i });
+      start = i + 1;
+    } else if (!quoted && (ch === "\r" || ch === "\n")) {
+      row.push({ start, end: i });
+      rows.push(row);
+      row = [];
+      if (ch === "\r" && csvText[i + 1] === "\n") i++;
+      start = i + 1;
+    }
+  }
+  if (start < csvText.length || row.length > 0) {
+    row.push({ start, end: csvText.length });
+    rows.push(row);
+  }
+  if (quoted || rows.length === 0) return csvText;
+  const decode = (cell: Cell): string => {
+    const raw = csvText.slice(cell.start, cell.end);
+    return raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"') ? raw.slice(1, -1).replace(/""/g, '"') : raw;
+  };
+  const index = rows[0]!.findIndex((cell) => decode(cell) === "kas_amount");
+  if (index < 0) return csvText;
+  let output = "";
+  let last = 0;
+  for (const cells of rows.slice(1)) {
+    const cell = cells[index];
+    if (!cell) continue;
+    const value = decode(cell);
+    const sompi = exactKasToSompi(value);
+    if (sompi === null) continue;
+    output += csvText.slice(last, cell.start) + plainExactKas(sompi);
+    last = cell.end;
+  }
+  return output + csvText.slice(last);
 }
 
 export function formatLockedRate(rate: string | number | null | undefined): string {
@@ -344,7 +407,7 @@ export function normalizeBuyerTaxReceipt(raw: unknown, gatewayBase: string = GAT
 
   const network = asNonEmptyString(rec.network) ?? KASPA_NETWORK;
   const amountUsd = asNonEmptyString(rec.amount_usd);
-  const merchantName = asNonEmptyString(rec.merchant_name) ?? "KasGate Merchant";
+  const merchantName = asNonEmptyString(rec.merchant_name) ?? asNonEmptyString(rec.merchant_display_name) ?? "KasGate Merchant";
   const settlementAsset = (asNonEmptyString(rec.settlement_asset) ?? "KAS").toUpperCase();
   const settlementChain = asNonEmptyString(rec.settlement_chain);
 
@@ -395,8 +458,10 @@ export function normalizeBuyerTaxReceipt(raw: unknown, gatewayBase: string = GAT
       typeof rec.gross_sompi === "number" || typeof rec.gross_sompi === "string" ? rec.gross_sompi : null,
     kas_usd_rate: asNonEmptyString(rec.kas_usd_rate),
     platform_fee_kas: asNonEmptyString(rec.platform_fee_kas),
+    platform_fee_sompi: optionalSompi(rec.platform_fee_sompi),
     platform_fee_usd: asNonEmptyString(rec.platform_fee_usd),
     net_settlement_kas: asNonEmptyString(rec.net_settlement_kas),
+    net_settlement_sompi: optionalSompi(rec.net_settlement_sompi),
     net_settlement_usd: asNonEmptyString(rec.net_settlement_usd),
     settlement_asset: settlementAsset,
     settlement_chain: settlementChain,
@@ -464,17 +529,26 @@ export function fromPaySession(
     receipt_id: asNonEmptyString(rec.receipt_id),
     network,
     status: asNonEmptyString(session.status) ?? "settled",
-    merchant_name: asNonEmptyString(link?.merchant_display_name) ?? asNonEmptyString(rec.merchant_name) ?? "KasGate Merchant",
+    merchant_name:
+      asNonEmptyString(link?.merchant_display_name) ??
+      asNonEmptyString(rec.merchant_name) ??
+      asNonEmptyString(rec.merchant_display_name) ??
+      "KasGate Merchant",
     created_at: asNonEmptyString(rec.created_at),
     settled_at: asNonEmptyString(rec.settled_at) ?? asNonEmptyString(rec.confirmed_at),
     rate_locked_at: asNonEmptyString(rec.rate_locked_at),
     amount_usd: amountUsd,
     kas_amount: kasAmount,
-    gross_sompi: asNonEmptyString(session.required_sompi) ?? asNonEmptyString(rec.gross_sompi),
+    gross_sompi:
+      asNonEmptyString(rec.gross_sompi) ??
+      asNonEmptyString(session.quoted_sompi) ??
+      asNonEmptyString(session.required_sompi),
     kas_usd_rate: asNonEmptyString(session.kas_usd_rate ?? session.rate_usd_per_kas),
     platform_fee_kas: asNonEmptyString(rec.platform_fee_kas),
+    platform_fee_sompi: optionalSompi(rec.platform_fee_sompi),
     platform_fee_usd: asNonEmptyString(rec.platform_fee_usd),
     net_settlement_kas: asNonEmptyString(rec.net_settlement_kas),
+    net_settlement_sompi: optionalSompi(rec.net_settlement_sompi),
     net_settlement_usd: asNonEmptyString(rec.net_settlement_usd),
     settlement_asset: settlementAsset,
     settlement_chain: settlementChain,
@@ -497,7 +571,7 @@ export function fromPaySession(
 /** Builds a BuyerTaxReceipt from a merchant dashboard PayOrder (strictly gating signed receipt on receipt_proof). */
 export function fromPayOrder(
   order: PayOrder,
-  merchantName: string = "KasGate Merchant",
+  merchantName?: string | null,
   gatewayBase: string = GATEWAY_PUBLIC_URL,
 ): BuyerTaxReceipt {
   const network = asNonEmptyString((order as Record<string, unknown>).network) ?? KASPA_NETWORK;
@@ -518,7 +592,12 @@ export function fromPayOrder(
     receipt_id: asNonEmptyString(order.receipt_id),
     network,
     status: asNonEmptyString(order.reconciliation_status) ?? asNonEmptyString(order.status) ?? "settled",
-    merchant_name: asNonEmptyString((order as Record<string, unknown>).merchant_name) ?? merchantName,
+    // The dashboard merchant record is the same Merchant.display_name that the public receipt shows.
+    merchant_name:
+      asNonEmptyString(merchantName) ??
+      asNonEmptyString((order as Record<string, unknown>).merchant_name) ??
+      asNonEmptyString((order as Record<string, unknown>).merchant_display_name) ??
+      "KasGate Merchant",
     created_at: asNonEmptyString(order.created_at),
     settled_at: asNonEmptyString(order.settled_at),
     rate_locked_at: asNonEmptyString((order as Record<string, unknown>).rate_locked_at),
@@ -527,8 +606,10 @@ export function fromPayOrder(
     gross_sompi: order.gross_sompi ?? null,
     kas_usd_rate: asNonEmptyString(order.kas_usd_rate),
     platform_fee_kas: asNonEmptyString(order.platform_fee_kas),
+    platform_fee_sompi: optionalSompi(order.platform_fee_sompi),
     platform_fee_usd: asNonEmptyString((order as Record<string, unknown>).platform_fee_usd),
     net_settlement_kas: asNonEmptyString(order.net_settlement_kas),
+    net_settlement_sompi: optionalSompi(order.net_settlement_sompi),
     net_settlement_usd: asNonEmptyString((order as Record<string, unknown>).net_settlement_usd),
     settlement_asset: settlementAsset,
     settlement_chain: settlementChain,
@@ -648,7 +729,7 @@ export function buildBuyerTaxReceiptCsv(receipt: BuyerTaxReceipt): string {
       item.unit_price_usd,
       item.total_usd,
       receipt.amount_usd ?? "",
-      receipt.kas_amount ?? "",
+      receiptCsvKas(receipt.kas_amount, receipt.gross_sompi),
       receipt.kas_usd_rate ?? "",
       receipt.rate_locked_at ?? "",
       receipt.kaspa_input_tx?.txid ?? "",
@@ -685,7 +766,7 @@ export async function downloadBuyerTaxReceiptCsv(receipt: BuyerTaxReceipt): Prom
         const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
         const text = await response.text();
         if (text.trim().length > 0 && (contentType.includes("text/csv") || contentType.includes("text/plain") || !text.trim().startsWith("{"))) {
-          csvText = text;
+          csvText = normalizeBuyerTaxReceiptCsv(text);
         }
       }
     } catch {

@@ -399,7 +399,7 @@ test("auto.js: renders the itemized receipt with a tn10_sandbox badge on settlem
   const card = byAttr(body, "data-kasgate-itemized-receipt");
   assert.ok(!card.hasAttribute("hidden"), "itemized receipt visible");
   const text = card.textContent;
-  for (const s of ["rcpt_0001", "ORD-1001", "INV-77", "2 \u00d7 Sticker pack \u00b7 STK-5", "$9.98", "$33.98 USD", "339.8 KAS", "2.5485 KAS", "337.2515 KAS", "tn10_sandbox", "f".repeat(128), "Copy JSON", "Download JSON"]) {
+  for (const s of ["rcpt_0001", "ORD-1001", "INV-77", "2 \u00d7 Sticker pack \u00b7 STK-5", "$9.98", "$33.98 USD", "339.80000000 KAS", "2.54850000 KAS", "337.25150000 KAS", "tn10_sandbox", "f".repeat(128), "Copy JSON", "Download JSON"]) {
     assert.ok(text.includes(s), "receipt shows " + s);
   }
   assert.ok(byAttr(body, "data-kasgate-sandbox-badge"));

@@ -4,7 +4,13 @@ import { Download } from "lucide-react";
 import { useState } from "react";
 import { apiFetch } from "@/lib/api-client";
 import { collectPages, EXPORT_PAGE_SIZE } from "@/lib/export-paging";
-import { PAY_ORDER_EXPORT_COLUMNS, payOrderExportRows, SETTLEMENT_EXPORT_COLUMNS, settlementExportRows } from "@/lib/csv-export";
+import {
+  attachPayOrderRefunds,
+  PAY_ORDER_REFUND_EXPORT_COLUMNS,
+  payOrderExportRowsWithRefunds,
+  SETTLEMENT_EXPORT_COLUMNS,
+  settlementExportRows,
+} from "@/lib/csv-export";
 import { dayToIso, EXPORT_ASSETS, type ExportAsset, type PayOrdersPage } from "@/lib/pay-ops";
 import { isValidRange, rangeToQuery, type DateRange } from "@/lib/range";
 import { TAX_CSV_COLUMNS, type EndpointRead, type SettlementRead } from "@/lib/types";
@@ -41,7 +47,8 @@ async function loadPayOrders(range: DateRange): Promise<ExportResult> {
     const data = (await res.json()) as PayOrdersPage;
     return Array.isArray(data.orders) ? data.orders : [];
   }, range, (o) => (typeof o.created_at === "string" ? o.created_at : null));
-  return { rows: payOrderExportRows(page.rows), truncated: page.truncated };
+  const orders = await attachPayOrderRefunds(page.rows, range);
+  return { rows: payOrderExportRowsWithRefunds(orders), truncated: page.truncated };
 }
 
 const PAY_EXPORT_TRUNCATED_WARNING = "Export limited to 10,000 rows — narrow the date range or settlement asset filter for complete records.";
@@ -149,7 +156,7 @@ export function TaxExport({ range, onRangeChange, endpoints = [] }: { range: Dat
         <div className="min-w-0">
           <p className="text-sm text-zinc-200">KasGate Pay orders & receipts</p>
           <p className="mb-2 text-xs text-zinc-500">Checkouts in the period with fees, net settlement, txids and receipt ids.</p>
-          <ExportButtons kind="pay-orders" columns={PAY_ORDER_EXPORT_COLUMNS} load={() => loadPayOrders(range)} disabled={!valid} />
+          <ExportButtons kind="pay-orders" columns={PAY_ORDER_REFUND_EXPORT_COLUMNS} load={() => loadPayOrders(range)} disabled={!valid} />
           <div className="mt-3 flex flex-wrap items-end gap-2" data-testid="tax-pay-export">
             <div>
               <label htmlFor="tax-pay-asset" className="label">

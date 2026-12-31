@@ -228,7 +228,7 @@ export function BuyerTaxReceipt({
             {BUYER_RECEIPT_COPY.paidKasLabel}
           </p>
           <p className="mt-1 font-mono text-lg font-semibold text-emerald-300" data-testid="receipt-kas-amount">
-            {formatKasAmount(receipt.kas_amount)}
+            {formatKasAmount(receipt.kas_amount, receipt.gross_sompi)}
           </p>
         </div>
         <div className="min-w-0">
@@ -246,7 +246,7 @@ export function BuyerTaxReceipt({
                 {BUYER_RECEIPT_COPY.platformFeeLabel}
               </p>
               <p className="mt-0.5 font-mono text-xs text-zinc-200">
-                {receipt.platform_fee_kas ? formatKasAmount(receipt.platform_fee_kas) : BUYER_RECEIPT_COPY.notAvailable}
+                {receipt.platform_fee_kas ? formatKasAmount(receipt.platform_fee_kas, receipt.platform_fee_sompi) : BUYER_RECEIPT_COPY.notAvailable}
                 {receipt.platform_fee_usd ? " (" + formatUsdAmount(receipt.platform_fee_usd) + ")" : ""}
               </p>
             </div>
@@ -256,7 +256,7 @@ export function BuyerTaxReceipt({
               </p>
               <p className="mt-0.5 font-mono text-xs text-zinc-200">
                 {receipt.net_settlement_kas
-                  ? formatKasAmount(receipt.net_settlement_kas)
+                  ? formatKasAmount(receipt.net_settlement_kas, receipt.net_settlement_sompi)
                   : BUYER_RECEIPT_COPY.notAvailable}
                 {receipt.net_settlement_usd ? " (" + formatUsdAmount(receipt.net_settlement_usd) + ")" : ""}
               </p>
