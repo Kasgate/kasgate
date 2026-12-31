@@ -14,7 +14,6 @@ import httpx
 import pytest
 from kaspa import PrivateKey
 
-from app import kaspa_engine as kaspa_engine_module
 from app import main as main_module
 from app.config import Settings, get_settings, redact_rpc_url
 from app.kaspa_engine import (
@@ -811,9 +810,8 @@ async def test_overall_connect_cap_covers_handshake_and_disconnect(stage: str) -
         await engine._connect_once()
     assert time.monotonic() - started < 1.0
     assert engine._client is None  # an unverified connection is never kept
-    for task in list(kaspa_engine_module._BACKGROUND_DISCONNECTS):
-        task.cancel()
-    await asyncio.sleep(0)
+    # Finish any remaining closes during engine shutdown.
+    await engine.stop()
 
 
 async def test_refusal_after_overall_deadline_still_fails_closed() -> None:
@@ -831,3 +829,59 @@ async def test_refusal_after_overall_deadline_still_fails_closed() -> None:
         await engine._connect_once()
     assert "KASPA_NETWORK" in exc.value.message
     assert engine._client is None
+
+
+@dataclass
+class ClosingNode(FakeNode):
+    outcome: str = "background"
+    close_calls: int = 0
+
+    async def get_server_info(self, request: Any = None) -> dict[str, Any]:
+        if self.outcome == "refusal":
+            return await super().get_server_info(request)
+        raise ConnectionError("Kaspa node did not answer")
+
+    async def disconnect(self) -> None:
+        self.close_calls += 1
+        if self.close_calls == 1:
+            await asyncio.sleep(0.2 if self.outcome == "background" else 60)
+        await super().disconnect()
+
+
+@pytest.mark.parametrize("outcome", ["background", "force", "stop", "refusal"])
+async def test_disconnect_at_deadline_closes_connection_after_round_and_stop(outcome: str) -> None:
+    created: list[ClosingNode] = []
+
+    def factory(url: str) -> ClosingNode:
+        node = ClosingNode(url, network_id="mainnet" if outcome == "refusal" else "testnet-10")
+        node.outcome = outcome
+        created.append(node)
+        return node
+
+    engine = KaspaEngine(
+        settings_for([A], kaspa_connect_timeout_seconds=0.05, kaspa_connect_overall_timeout_seconds=0.05),
+        url_client_factory=factory,  # type: ignore[arg-type,return-value]
+        rpc_timeout_seconds=0.15 if outcome == "force" else (3.0 if outcome == "background" else 1.0),
+    )
+    with pytest.raises(RpcUnavailableError):
+        await engine._connect_once()
+    assert created and engine._client is None
+    assert engine._pending_closes
+    pending = set(engine._pending_closes)
+    assert all(not task.done() for task in pending)
+    assert all(node.connected for node in created)
+    if outcome in {"background", "force"}:
+        await asyncio.wait(pending, timeout=2)
+        assert not engine._pending_closes
+        assert all(task.done() for task in pending)
+        assert all(not node.connected for node in created)
+    await engine.stop()
+    assert not engine._pending_closes
+    assert all(task.done() for task in pending)
+    assert all(not node.connected for node in created)
+    if outcome == "background":
+        assert all(node.close_calls == 1 and node.disconnects == 1 for node in created)
+    elif outcome == "force":
+        assert all(node.close_calls == 2 and node.disconnects == 1 for node in created)
+    else:
+        assert all(node.close_calls in {1, 2} and node.disconnects == 1 for node in created)

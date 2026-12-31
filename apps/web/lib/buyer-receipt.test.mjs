@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
+import { spawnSync } from "node:child_process";
+import { computeSalesSummary, formatKasSummary, sumConfirmedPayOrders } from "./dashboard-ux.ts";
 import {
   buildBuyerTaxReceiptCsv,
   buildKaspaExplorerUrl,
@@ -18,6 +20,7 @@ import {
   normalizeLineItems,
   safeExplorerUrl,
   safeGatewayPublicUrl,
+  withPublicReceiptItemNames,
 } from "./buyer-receipt.ts";
 
 const VALID_SESSION_ID = "pay_" + "a1b2c3d4".repeat(4);
@@ -855,4 +858,145 @@ test("dashboard refund CSV appends exact asset amounts for KAS, USDC and USDT", 
     ...order,
     refunds: [{ ...order.refunds[2], refund_usd: "0.0000001" }],
   }]), /A refund amount could not be read/);
+});
+
+
+const previewOrder = {
+  session_id: VALID_SESSION_ID,
+  reconciliation_status: "kas_confirmed",
+  amount_usd: "4.50",
+  kas_amount: "45",
+  settlement_asset: "KAS",
+  settlement_chain: "kaspa",
+  kas_tx_id: VALID_KASPA_TXID,
+  settlement_tx_hash: VALID_KASPA_TXID,
+};
+
+function renderPreview(receipts) {
+  const code = [
+    'import fs from "node:fs";',
+    'import { createElement } from "react";',
+    'import { createRequire } from "node:module";',
+    'const req = createRequire(process.cwd() + "/package.json");',
+    'const server = req("react-dom/server");',
+    'globalThis.React = req("react");',
+    'const mod = await import("./components/buyer-tax-receipt.tsx");',
+    'const Component = mod.BuyerTaxReceipt ?? mod.default?.BuyerTaxReceipt;',
+    'const receipts = JSON.parse(fs.readFileSync(0, "utf8"));',
+    'console.log(JSON.stringify(receipts.map((receipt) => server.renderToStaticMarkup(createElement(Component, { receipt, compact: true })))));',
+  ].join("\n");
+  const env = { ...process.env };
+  delete env.NODE_OPTIONS;
+  const out = spawnSync(path.resolve("node_modules/.bin/tsx"), ["--input-type=module", "-e", code], {
+    cwd: process.cwd(),
+    env,
+    encoding: "utf8",
+    input: JSON.stringify(receipts),
+  });
+  assert.equal(out.status, 0, out.stderr);
+  return JSON.parse(out.stdout);
+}
+
+function settlementCard(html) {
+  const start = html.indexOf('data-testid="receipt-payout-tx"');
+  assert.ok(start >= 0);
+  const end = html.indexOf("</section>", start);
+  return html.slice(start, end);
+}
+
+test("direct KAS dashboard order leaves payout_tx null and shows its txid under Settlement", () => {
+  const direct = fromPayOrder(previewOrder);
+  assert.equal(direct.payout_tx, null);
+  assert.equal(direct.direct_kas_settlement_tx?.txid, VALID_KASPA_TXID);
+
+  const separate = "ef".repeat(32);
+  const onlySettlement = fromPayOrder({ ...previewOrder, kas_tx_id: null, settlement_tx_hash: separate });
+  assert.equal(onlySettlement.payout_tx, null);
+  const fallback = fromPayOrder({ ...previewOrder, settlement_tx_hash: null });
+  assert.equal(fallback.payout_tx, null);
+  const missingAsset = fromPayOrder({ ...previewOrder, settlement_asset: undefined });
+  assert.equal(missingAsset.payout_tx, null);
+
+  const cards = renderPreview([direct, onlySettlement, fallback]).map(settlementCard);
+  for (const card of cards) {
+    assert.match(card, />Settlement<\/h3>/);
+    assert.doesNotMatch(card, /Stablecoin payout transaction/);
+  }
+  assert.ok(cards[0].includes(VALID_KASPA_TXID));
+  assert.ok(cards[1].includes(separate));
+  assert.ok(cards[2].includes(VALID_KASPA_TXID));
+});
+
+test("stablecoin dashboard order keeps payout_tx and the stablecoin heading", () => {
+  const stable = fromPayOrder({
+    ...previewOrder,
+    reconciliation_status: "stablecoin_settled",
+    settlement_asset: "USDC",
+    settlement_chain: "base",
+    settlement_tx_hash: VALID_EVM_HASH,
+  });
+  assert.equal(stable.payout_tx?.asset, "USDC");
+  assert.equal(stable.payout_tx?.tx_hash, VALID_EVM_HASH);
+  assert.equal(stable.direct_kas_settlement_tx, null);
+  const [html] = renderPreview([stable]);
+  const card = settlementCard(html);
+  assert.match(card, />Stablecoin payout transaction<\/h3>/);
+  assert.ok(card.includes(VALID_EVM_HASH));
+});
+
+test("dashboard order preview uses the item or product name and falls back to Payment", async () => {
+  const names = (order) => fromPayOrder({ ...previewOrder, ...order }).line_items.map((item) => item.name);
+  assert.deepEqual(names({ item_name: "Demo coffee" }), ["Demo coffee"]);
+  assert.deepEqual(names({ item_name: " ", product_name: "Demo coffee" }), ["Demo coffee"]);
+  assert.deepEqual(names({ line_items: [{ name: "Demo coffee", quantity: 1, unit_usd: "4.50" }] }), ["Demo coffee"]);
+  assert.deepEqual(names({ line_items: [{ product_name: "Demo tea", quantity: 1, unit_usd: "4.50" }] }), ["Demo tea"]);
+  assert.deepEqual(
+    names({ line_items: [], itemized_receipt: { line_items: [{ name: "Demo coffee", quantity: 1, unit_usd: "4.50" }] } }),
+    ["Demo coffee"],
+  );
+  assert.deepEqual(names({}), ["Payment"]);
+  assert.deepEqual(names({ item_name: "", product_name: "  " }), ["Payment"]);
+  assert.deepEqual(names({ line_items: [{ name: "", quantity: 1, unit_usd: "4.50" }] }), ["Payment"]);
+  assert.equal(
+    fromPayOrder({ ...previewOrder, line_items: [{ name: "Demo coffee", quantity: 1, unit_usd: "4.50" }] }).line_items[0].total_usd,
+    "4.50",
+  );
+
+  // Payment link orders may only carry their product name on the public receipt.
+  let calls = 0;
+  const publicReceipt = (items) => async (url) => {
+    calls += 1;
+    assert.equal(url, "/api/pay/receipts/" + VALID_SESSION_ID);
+    return new Response(JSON.stringify({ session_id: VALID_SESSION_ID, line_items: items }), { status: 200 });
+  };
+  const enriched = await withPublicReceiptItemNames(previewOrder, publicReceipt([{ name: "Demo coffee" }]));
+  assert.equal(fromPayOrder(enriched).line_items[0].name, "Demo coffee");
+  const defaulted = await withPublicReceiptItemNames(previewOrder, publicReceipt([{ name: "KasGate Pay purchase" }]));
+  assert.equal(fromPayOrder(defaulted).line_items[0].name, "Payment");
+  const unavailable = await withPublicReceiptItemNames(previewOrder, async () => new Response("", { status: 404 }));
+  assert.equal(fromPayOrder(unavailable).line_items[0].name, "Payment");
+  await withPublicReceiptItemNames({ ...previewOrder, item_name: "Demo coffee" }, async () => {
+    throw new Error("should not fetch");
+  });
+  assert.equal(calls, 2);
+
+  const rendered = renderPreview([fromPayOrder(enriched), fromPayOrder(previewOrder)]);
+  assert.ok(rendered[0].includes("Demo coffee"));
+  assert.ok(rendered[1].includes(">Payment<"));
+});
+
+test("dashboard sales summary shows exactly eight KAS decimals", () => {
+  const totals = sumConfirmedPayOrders([
+    { session_id: "s1", reconciliation_status: "kas_confirmed", amount_usd: "1", net_settlement_kas: "100.00000001", net_settlement_sompi: "10000000001" },
+    { session_id: "s2", reconciliation_status: "reconciled", amount_usd: "1", net_settlement_kas: "0.00000002" },
+    { session_id: "s3", reconciliation_status: "pending", amount_usd: "1", net_settlement_kas: "50" },
+  ]);
+  assert.equal(totals.netSompi, "10000000003");
+  const summary = computeSalesSummary({
+    confirmedPayOrders: totals,
+    analytics: { total_calls: 1, merchant_sompi: "123456789", usd_value: "0" },
+  });
+  assert.equal(summary.totalKasFormatted, "101.23456792 KAS");
+  assert.equal(computeSalesSummary({}).totalKasFormatted, "0.00000000 KAS");
+  assert.equal(formatKasSummary(0.6), "0.60000000 KAS");
 });

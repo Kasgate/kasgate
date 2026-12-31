@@ -79,6 +79,7 @@ export interface BuyerTaxReceipt {
   rail: string | null;
   line_items: BuyerReceiptLineItem[];
   kaspa_input_tx: BuyerReceiptKaspaTx | null;
+  direct_kas_settlement_tx?: BuyerReceiptKaspaTx | null;
   payout_tx: BuyerReceiptPayoutTx | null;
   signed_receipt: BuyerReceiptSignedProof;
 }
@@ -113,6 +114,7 @@ export const BUYER_RECEIPT_COPY = {
   totalUsdCol: "Total USD",
   kaspaInputHeading: "Kaspa input transaction",
   payoutHeading: "Stablecoin payout transaction",
+  settlementHeading: "Settlement",
   directKasLabel: "Direct Kaspa settlement",
   directKasNote: "Settled directly to the merchant Kaspa address with no stablecoin conversion.",
   viewKaspaExplorer: "View on Kaspa Explorer",
@@ -364,19 +366,77 @@ function asRecord(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
-export function normalizeLineItems(raw: unknown, fallbackName?: string | null, fallbackUsd?: string | null): BuyerReceiptLineItem[] {
+function itemText(value: unknown): string | null {
+  return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
+function detailedItemName(rec: Record<string, unknown>): string | null {
+  const product = asRecord(rec.product);
+  return (
+    itemText(rec.name) ??
+    itemText(rec.title) ??
+    itemText(rec.item_name) ??
+    itemText(rec.product_name) ??
+    itemText(product?.name) ??
+    itemText(product?.title) ??
+    itemText(rec.description)
+  );
+}
+
+function hasLineItems(raw: unknown): raw is unknown[] {
+  return Array.isArray(raw) && raw.some((item) => asRecord(item) !== null);
+}
+
+function payOrderItemName(order: PayOrder): string | null {
+  const itemized = asRecord(order.itemized_receipt);
+  const proof = asRecord(order.receipt_proof);
+  const inner = asRecord(proof?.proof);
+  const product = asRecord(order.product);
+  const candidates = [
+    order.item_name,
+    order.product_name,
+    order.title,
+    order.link_title,
+    order.item,
+    product?.name,
+    product?.title,
+    itemized?.item_name,
+    itemized?.product_name,
+    itemized?.title,
+    proof?.item_name,
+    proof?.product_name,
+    inner?.item_name,
+    inner?.product_name,
+    order.description,
+  ];
+  for (const candidate of candidates) {
+    const name = itemText(candidate);
+    if (name) return name;
+  }
+  return null;
+}
+
+export function normalizeLineItems(
+  raw: unknown,
+  fallbackName?: string | null,
+  fallbackUsd?: string | null,
+  useOrderNames = false,
+): BuyerReceiptLineItem[] {
   const out: BuyerReceiptLineItem[] = [];
   if (Array.isArray(raw)) {
     for (const item of raw) {
       const rec = asRecord(item);
       if (!rec) continue;
-      const name = asNonEmptyString(rec.name) ?? asNonEmptyString(rec.title) ?? "Order item";
+      const name = useOrderNames
+        ? (detailedItemName(rec) ?? itemText(fallbackName) ?? "Payment")
+        : (asNonEmptyString(rec.name) ?? asNonEmptyString(rec.title) ?? "Order item");
       const qtyRaw = typeof rec.quantity === "number" ? rec.quantity : Number(rec.quantity ?? 1);
       const quantity = Number.isFinite(qtyRaw) && qtyRaw > 0 ? Math.round(qtyRaw) : 1;
       const unitUsd =
         asNonEmptyString(rec.unit_price_usd) ??
         asNonEmptyString(rec.unit_amount_usd) ??
         asNonEmptyString(rec.price_usd) ??
+        (useOrderNames ? asNonEmptyString(rec.unit_usd) : null) ??
         "0.00";
       const totalUsd =
         asNonEmptyString(rec.total_usd) ??
@@ -584,7 +644,12 @@ export function fromPayOrder(
   const settlementAsset = (asNonEmptyString(order.settlement_asset) ?? "KAS").toUpperCase();
   const settlementChain = asNonEmptyString(order.settlement_chain);
   const txid = asNonEmptyString(order.kas_tx_id);
-  const payoutHash = asNonEmptyString(order.settlement_tx_hash);
+  const settlementHash = asNonEmptyString(order.settlement_tx_hash);
+  const isDirectKas = settlementAsset === "KAS";
+  const payoutHash = isDirectKas ? null : settlementHash;
+  const directSettlementHash = isDirectKas ? (settlementHash ?? txid) : null;
+  const itemized = asRecord(order.itemized_receipt);
+  const orderItems = hasLineItems(order.line_items) ? order.line_items : itemized?.line_items;
 
   const signedPath = payOrderSignedReceiptHref(order);
   const proof = asRecord((order as { receipt_proof?: unknown }).receipt_proof);
@@ -620,8 +685,11 @@ export function fromPayOrder(
     settlement_asset: settlementAsset,
     settlement_chain: settlementChain,
     rail: asNonEmptyString((order as Record<string, unknown>).rail),
-    line_items: normalizeLineItems(order.line_items, order.item_name ?? null, amountUsd),
+    line_items: normalizeLineItems(orderItems, payOrderItemName(order), amountUsd, true),
     kaspa_input_tx: txid ? { txid, explorer_url: buildKaspaExplorerUrl(txid, network) } : null,
+    direct_kas_settlement_tx: directSettlementHash
+      ? { txid: directSettlementHash, explorer_url: buildKaspaExplorerUrl(directSettlementHash, network) }
+      : null,
     payout_tx: payoutHash
       ? {
           asset: settlementAsset,
@@ -641,6 +709,64 @@ export function fromPayOrder(
       proof,
     },
   };
+}
+
+/**
+ * The merchant order list does not always include item names (for example a payment link title).
+ * The public receipt of the same session has them, so fill in missing names from it.
+ */
+export async function withPublicReceiptItemNames(order: PayOrder, fetcher: typeof fetch = fetch): Promise<PayOrder> {
+  if (!isOrderSettled(order) || !isValidPaySessionId(order.session_id)) return order;
+  const itemized = asRecord(order.itemized_receipt);
+  const own = hasLineItems(order.line_items) ? order.line_items : itemized?.line_items;
+  const fallback = payOrderItemName(order);
+  const missing = hasLineItems(own)
+    ? own.some((item) => {
+        const rec = asRecord(item);
+        return rec !== null && !detailedItemName(rec) && !fallback;
+      })
+    : !fallback;
+  if (!missing) return order;
+
+  try {
+    const response = await fetcher("/api/pay/receipts/" + encodeURIComponent(order.session_id), {
+      cache: "no-store",
+      headers: { Accept: "application/json" },
+    });
+    if (!response.ok) return order;
+    const data = asRecord(await response.json());
+    if (!data || data.session_id !== order.session_id || !hasLineItems(data.line_items)) return order;
+    const publicItems = data.line_items.map(asRecord).filter((item): item is Record<string, unknown> => item !== null);
+    // The gateway substitutes this label when the session has no item name.
+    const publicName = (item: Record<string, unknown> | undefined): string | null => {
+      const name = item ? detailedItemName(item) : null;
+      return name === "KasGate Pay purchase" ? null : name;
+    };
+
+    if (hasLineItems(own)) {
+      const items = own.map((item, index) => {
+        const rec = asRecord(item);
+        if (!rec || detailedItemName(rec)) return item;
+        const name = publicName(publicItems[index]);
+        return name ? { ...rec, name } : item;
+      });
+      if (hasLineItems(order.line_items)) return { ...order, line_items: items as PayOrder["line_items"] };
+      return { ...order, itemized_receipt: { ...order.itemized_receipt, line_items: items as NonNullable<PayOrder["line_items"]> } };
+    }
+    if (publicItems.length === 1) {
+      const name = publicName(publicItems[0]);
+      return name ? { ...order, item_name: name } : order;
+    }
+    if (publicItems.some((item) => publicName(item))) {
+      return {
+        ...order,
+        line_items: publicItems.map((item) => ({ ...item, name: publicName(item) ?? "Payment" })) as unknown as PayOrder["line_items"],
+      };
+    }
+  } catch {
+    // Keep the dashboard order and its existing fallback when the public receipt is unavailable.
+  }
+  return order;
 }
 
 export function isOrderSettled(order: PayOrder | null | undefined): boolean {

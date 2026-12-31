@@ -1,4 +1,5 @@
 import { IS_TESTNET, TESTNET_EXPLORER_URL } from "./config";
+import { exactKasToSompi, formatExactKas, parseSompi } from "./exact-kas";
 import { sessionSignedReceiptHref } from "./pay-links";
 import type { PayOrder, PayOrdersSummary } from "./pay-ops";
 import type { MerchantAnalytics } from "./types";
@@ -200,10 +201,14 @@ export function countConfirmedPayOrders(summary: PayOrdersSummary | null | undef
   return 0;
 }
 
+function summarySompi(kas: unknown): bigint {
+  if (typeof kas !== "string" && typeof kas !== "number") return 0n;
+  const sompi = exactKasToSompi(kas);
+  return sompi !== null && sompi > 0n ? sompi : 0n;
+}
+
 export function formatKasSummary(kas: number): string {
-  if (!Number.isFinite(kas) || kas <= 0) return "0 KAS";
-  if (kas >= 100) return kas.toFixed(2).replace(/\.?0+$/, "") + " KAS";
-  return kas.toFixed(4).replace(/\.?0+$/, "") + " KAS";
+  return formatExactKas(summarySompi(kas)) + " KAS";
 }
 
 export function formatUsdSummary(usd: number): string {
@@ -229,6 +234,8 @@ export interface ConfirmedPayOrdersTotals {
   confirmedOrders: number;
   grossUsd: number;
   netKas: number;
+  /** Exact net KAS in integer sompi, kept for precise display. */
+  netSompi?: string;
 }
 
 /**
@@ -236,14 +243,17 @@ export interface ConfirmedPayOrdersTotals {
  * "Confirmed payments"). The gateway list summary sums every order, including pending ones, so it is not used here.
  */
 export function sumConfirmedPayOrders(orders: readonly PayOrder[] | null | undefined): ConfirmedPayOrdersTotals {
-  const totals: ConfirmedPayOrdersTotals = { confirmedOrders: 0, grossUsd: 0, netKas: 0 };
+  const totals: ConfirmedPayOrdersTotals = { confirmedOrders: 0, grossUsd: 0, netKas: 0, netSompi: "0" };
   if (!Array.isArray(orders)) return totals;
+  let netSompi = 0n;
   for (const order of orders) {
     if (!isConfirmedPayOrder(order)) continue;
     totals.confirmedOrders += 1;
     totals.grossUsd += parseFiniteNonNeg(order.amount_usd);
     totals.netKas += parseFiniteNonNeg(order.net_settlement_kas);
+    netSompi += parseSompi(order.net_settlement_sompi) ?? summarySompi(order.net_settlement_kas);
   }
+  totals.netSompi = netSompi.toString();
   return totals;
 }
 
@@ -268,13 +278,15 @@ export function computeSalesSummary(input: {
   const payKas = pay ? parseFiniteNonNeg(pay.netKas) : 0;
   const apiKas = sompiStringToKas(input.analytics?.merchant_sompi);
   const totalKas = payKas + apiKas;
+  const paySompi = pay ? (parseSompi(pay.netSompi) ?? summarySompi(payKas)) : 0n;
+  const apiSompi = parseSompi(input.analytics?.merchant_sompi) ?? 0n;
 
   return {
     confirmedPayments,
     totalUsd,
     totalKas,
     totalUsdFormatted: formatUsdSummary(totalUsd),
-    totalKasFormatted: formatKasSummary(totalKas),
+    totalKasFormatted: formatExactKas(paySompi + apiSompi) + " KAS",
   };
 }
 

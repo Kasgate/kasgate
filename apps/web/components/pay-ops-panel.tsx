@@ -34,6 +34,7 @@ import {
   isOrderSettled,
   isValidPaySessionId,
   payoutExplorerLabel,
+  withPublicReceiptItemNames,
 } from "@/lib/buyer-receipt";
 import { BuyerTaxReceipt } from "./buyer-tax-receipt";
 import { CopyButton } from "./copy-button";
@@ -584,7 +585,9 @@ export function PayOpsPanel({
     }
     setExpanded(order.session_id);
     try {
-      const full = await opsFetch<PayOrder>("/api/pay/orders/" + encodeURIComponent(order.session_id));
+      const full = await withPublicReceiptItemNames(
+        await opsFetch<PayOrder>("/api/pay/orders/" + encodeURIComponent(order.session_id)),
+      );
       setDetails((d) => ({ ...d, [order.session_id]: full }));
     } catch (e) {
       setError(e instanceof Error ? e.message : "Order details could not be loaded.");
@@ -906,7 +909,8 @@ export function PayOpsPanel({
             const id = refunding.session_id;
             setTick((t) => t + 1);
             void opsFetch<PayOrder>("/api/pay/orders/" + encodeURIComponent(id))
-              .then((full) => setDetails((d) => ({ ...d, [id]: full })))
+              .then((full) => withPublicReceiptItemNames(full))
+          .then((full) => setDetails((d) => ({ ...d, [id]: full })))
               .catch(() => undefined);
           }}
         />
