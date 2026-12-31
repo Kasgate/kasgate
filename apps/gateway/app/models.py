@@ -149,6 +149,11 @@ class Merchant(TimestampMixin, Base):
     failed_delivery_credit_timeouts: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default="true"
     )
+    # Default basis for a refund created without an explicit amount: "usd_value" keeps the original USD value,
+    # "kas_amount" keeps the original KAS amount.
+    refund_basis_default: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="kas_amount", server_default="kas_amount"
+    )
 
     endpoints: Mapped[list["Endpoint"]] = relationship(back_populates="merchant", cascade="all, delete-orphan")
     settlements: Mapped[list["Settlement"]] = relationship(back_populates="merchant")
@@ -160,6 +165,7 @@ class Merchant(TimestampMixin, Base):
         CheckConstraint(
             f"prepaid_expiry_days BETWEEN 1 AND {PREPAID_EXPIRY_DAYS_MAX}", name="prepaid_expiry_days_range"
         ),
+        CheckConstraint("refund_basis_default IN ('usd_value', 'kas_amount')", name="refund_basis_default_known"),
     )
 
 
