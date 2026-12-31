@@ -13,6 +13,10 @@
 
 declare(strict_types=1);
 
+if ( ! defined( 'ABSPATH' ) ) {
+	define( 'ABSPATH', __DIR__ . '/' );
+}
+
 require_once dirname( __DIR__ ) . '/includes/class-kasgate-webhook-verifier.php';
 
 if ( ! function_exists( 'wp_parse_url' ) ) {
@@ -151,94 +155,94 @@ $now    = 1798000000;
 $body = canonical( envelope( 'payment.confirmed', order_data() ) );
 $sig  = gateway_sign( $secret, $now, $body );
 check( 'gateway signer produced a header', is_string( $sig ) && 1 === preg_match( '/^t=\d+,v1=[0-9a-f]{64}$/', (string) $sig ) );
-check( 'plugin HMAC equals gateway signature', 'v1=' . KasGate_Webhook_Verifier::compute_signature( $secret, $now, $body ) === substr( (string) $sig, strlen( 't=' . $now . ',' ) ) );
-check( 'valid signature accepted', KasGate_Webhook_Verifier::verify_signature( $secret, (string) $sig, $body, $now ) );
-check( 'tampered body rejected', ! KasGate_Webhook_Verifier::verify_signature( $secret, (string) $sig, $body . ' ', $now ) );
-check( 'wrong secret rejected', ! KasGate_Webhook_Verifier::verify_signature( $secret . 'x', (string) $sig, $body, $now ) );
-check( 'missing header rejected', ! KasGate_Webhook_Verifier::verify_signature( $secret, '', $body, $now ) );
-check( 'empty secret rejected', ! KasGate_Webhook_Verifier::verify_signature( '', (string) $sig, $body, $now ) );
-check( 'header without t rejected', ! KasGate_Webhook_Verifier::verify_signature( $secret, substr( (string) $sig, strpos( (string) $sig, ',' ) + 1 ), $body, $now ) );
-check( 'header without v1 rejected', ! KasGate_Webhook_Verifier::verify_signature( $secret, 't=' . $now, $body, $now ) );
+check( 'plugin HMAC equals gateway signature', 'v1=' . KasGate_Pay_Webhook_Verifier::compute_signature( $secret, $now, $body ) === substr( (string) $sig, strlen( 't=' . $now . ',' ) ) );
+check( 'valid signature accepted', KasGate_Pay_Webhook_Verifier::verify_signature( $secret, (string) $sig, $body, $now ) );
+check( 'tampered body rejected', ! KasGate_Pay_Webhook_Verifier::verify_signature( $secret, (string) $sig, $body . ' ', $now ) );
+check( 'wrong secret rejected', ! KasGate_Pay_Webhook_Verifier::verify_signature( $secret . 'x', (string) $sig, $body, $now ) );
+check( 'missing header rejected', ! KasGate_Pay_Webhook_Verifier::verify_signature( $secret, '', $body, $now ) );
+check( 'empty secret rejected', ! KasGate_Pay_Webhook_Verifier::verify_signature( '', (string) $sig, $body, $now ) );
+check( 'header without t rejected', ! KasGate_Pay_Webhook_Verifier::verify_signature( $secret, substr( (string) $sig, strpos( (string) $sig, ',' ) + 1 ), $body, $now ) );
+check( 'header without v1 rejected', ! KasGate_Pay_Webhook_Verifier::verify_signature( $secret, 't=' . $now, $body, $now ) );
 
 // Replay window.
-check( 'timestamp 300 s old accepted', KasGate_Webhook_Verifier::verify_signature( $secret, (string) gateway_sign( $secret, $now - 300, $body ), $body, $now ) );
-check( 'timestamp 301 s old rejected', ! KasGate_Webhook_Verifier::verify_signature( $secret, (string) gateway_sign( $secret, $now - 301, $body ), $body, $now ) );
-check( 'timestamp 300 s in future accepted', KasGate_Webhook_Verifier::verify_signature( $secret, (string) gateway_sign( $secret, $now + 300, $body ), $body, $now ) );
-check( 'timestamp 301 s in future rejected', ! KasGate_Webhook_Verifier::verify_signature( $secret, (string) gateway_sign( $secret, $now + 301, $body ), $body, $now ) );
-check( 'non-digit timestamp rejected', ! KasGate_Webhook_Verifier::verify_signature( $secret, 't=-' . $now . ',v1=' . KasGate_Webhook_Verifier::compute_signature( $secret, $now, $body ), $body, $now ) );
-check( 'unicode digit timestamp rejected', ! KasGate_Webhook_Verifier::verify_signature( $secret, 't=١٧٩٨٠٠٠٠٠٠,v1=' . KasGate_Webhook_Verifier::compute_signature( $secret, $now, $body ), $body, $now ) );
+check( 'timestamp 300 s old accepted', KasGate_Pay_Webhook_Verifier::verify_signature( $secret, (string) gateway_sign( $secret, $now - 300, $body ), $body, $now ) );
+check( 'timestamp 301 s old rejected', ! KasGate_Pay_Webhook_Verifier::verify_signature( $secret, (string) gateway_sign( $secret, $now - 301, $body ), $body, $now ) );
+check( 'timestamp 300 s in future accepted', KasGate_Pay_Webhook_Verifier::verify_signature( $secret, (string) gateway_sign( $secret, $now + 300, $body ), $body, $now ) );
+check( 'timestamp 301 s in future rejected', ! KasGate_Pay_Webhook_Verifier::verify_signature( $secret, (string) gateway_sign( $secret, $now + 301, $body ), $body, $now ) );
+check( 'non-digit timestamp rejected', ! KasGate_Pay_Webhook_Verifier::verify_signature( $secret, 't=-' . $now . ',v1=' . KasGate_Pay_Webhook_Verifier::compute_signature( $secret, $now, $body ), $body, $now ) );
+check( 'unicode digit timestamp rejected', ! KasGate_Pay_Webhook_Verifier::verify_signature( $secret, 't=١٧٩٨٠٠٠٠٠٠,v1=' . KasGate_Pay_Webhook_Verifier::compute_signature( $secret, $now, $body ), $body, $now ) );
 
 // Secret rotation: gateway sends current and previous v1 values.
 $prev    = 'whsec_previousSecretValue000000000000000000';
 $rotated = (string) gateway_sign( $secret, $now, $body, $prev );
 check( 'rotation header has two v1 values', 2 === substr_count( $rotated, 'v1=' ) );
-check( 'rotation: current secret verifies', KasGate_Webhook_Verifier::verify_signature( $secret, $rotated, $body, $now ) );
-check( 'rotation: previous secret verifies', KasGate_Webhook_Verifier::verify_signature( $prev, $rotated, $body, $now ) );
-check( 'rotation: unrelated secret rejected', ! KasGate_Webhook_Verifier::verify_signature( 'whsec_other', $rotated, $body, $now ) );
+check( 'rotation: current secret verifies', KasGate_Pay_Webhook_Verifier::verify_signature( $secret, $rotated, $body, $now ) );
+check( 'rotation: previous secret verifies', KasGate_Pay_Webhook_Verifier::verify_signature( $prev, $rotated, $body, $now ) );
+check( 'rotation: unrelated secret rejected', ! KasGate_Pay_Webhook_Verifier::verify_signature( 'whsec_other', $rotated, $body, $now ) );
 $upper = preg_replace_callback( '/v1=([0-9a-f]+)/', static fn( $m ) => 'v1=' . strtoupper( $m[1] ), (string) $sig );
-check( 'uppercase hex rejected (gateway emits lowercase)', ! KasGate_Webhook_Verifier::verify_signature( $secret, (string) $upper, $body, $now ) );
+check( 'uppercase hex rejected (gateway emits lowercase)', ! KasGate_Pay_Webhook_Verifier::verify_signature( $secret, (string) $upper, $body, $now ) );
 
 // --- full delivery verification ----------------------------------------------------------
 $env  = envelope( 'payment.confirmed', order_data() );
 $body = canonical( $env );
 $sig  = (string) gateway_sign( $secret, $now, $body );
 $h    = headers_for( $sig, $now, 'payment.confirmed', $env['id'] );
-$r    = KasGate_Webhook_Verifier::verify( $secret, $h, $body, 'kaspa:testnet-10', $now );
+$r    = KasGate_Pay_Webhook_Verifier::verify( $secret, $h, $body, 'kaspa:testnet-10', $now );
 check( 'full verification passes (' . $r['reason'] . ')', $r['ok'] && 'payment.confirmed' === $r['event']['type'] && '49.99' === $r['event']['data']['amount_usd'] );
 
 $lower = array();
 foreach ( $h as $k => $v ) {
 	$lower[ strtolower( str_replace( '_', '-', substr( $k, 5 ) ) ) ] = $v;
 }
-check( 'plain header names accepted', KasGate_Webhook_Verifier::verify( $secret, $lower, $body, 'kaspa:testnet-10', $now )['ok'] );
+check( 'plain header names accepted', KasGate_Pay_Webhook_Verifier::verify( $secret, $lower, $body, 'kaspa:testnet-10', $now )['ok'] );
 
 $bad = $h;
 $bad['HTTP_X_KASGATE_TIMESTAMP'] = (string) ( $now - 5 );
-check( 'timestamp header mismatch rejected', 'timestamp_header_mismatch' === KasGate_Webhook_Verifier::verify( $secret, $bad, $body, 'kaspa:testnet-10', $now )['reason'] );
+check( 'timestamp header mismatch rejected', 'timestamp_header_mismatch' === KasGate_Pay_Webhook_Verifier::verify( $secret, $bad, $body, 'kaspa:testnet-10', $now )['reason'] );
 
 $bad = $h;
 $bad['HTTP_X_KASGATE_EVENT_TYPE'] = 'payment.expired';
-check( 'event type header mismatch rejected', 'event_type_header_mismatch' === KasGate_Webhook_Verifier::verify( $secret, $bad, $body, 'kaspa:testnet-10', $now )['reason'] );
+check( 'event type header mismatch rejected', 'event_type_header_mismatch' === KasGate_Pay_Webhook_Verifier::verify( $secret, $bad, $body, 'kaspa:testnet-10', $now )['reason'] );
 
 $bad = $h;
 unset( $bad['HTTP_X_KASGATE_SIGNATURE'] );
-check( 'missing signature header rejected', 'missing_signature' === KasGate_Webhook_Verifier::verify( $secret, $bad, $body, 'kaspa:testnet-10', $now )['reason'] );
+check( 'missing signature header rejected', 'missing_signature' === KasGate_Pay_Webhook_Verifier::verify( $secret, $bad, $body, 'kaspa:testnet-10', $now )['reason'] );
 
-check( 'stale delivery rejected end-to-end', ! KasGate_Webhook_Verifier::verify( $secret, $h, $body, 'kaspa:testnet-10', $now + 301 )['ok'] );
-check( 'testnet delivery rejected by mainnet store', 'network_mismatch' === KasGate_Webhook_Verifier::verify( $secret, $h, $body, 'kaspa:mainnet', $now )['reason'] );
+check( 'stale delivery rejected end-to-end', ! KasGate_Pay_Webhook_Verifier::verify( $secret, $h, $body, 'kaspa:testnet-10', $now + 301 )['ok'] );
+check( 'testnet delivery rejected by mainnet store', 'network_mismatch' === KasGate_Pay_Webhook_Verifier::verify( $secret, $h, $body, 'kaspa:mainnet', $now )['reason'] );
 
 $bad = $h;
 unset( $bad['HTTP_X_KASGATE_NETWORK'] );
-check( 'missing network header rejected when network enforced', 'network_mismatch' === KasGate_Webhook_Verifier::verify( $secret, $bad, $body, 'kaspa:testnet-10', $now )['reason'] );
+check( 'missing network header rejected when network enforced', 'network_mismatch' === KasGate_Pay_Webhook_Verifier::verify( $secret, $bad, $body, 'kaspa:testnet-10', $now )['reason'] );
 
 $mn      = envelope( 'payment.confirmed', order_data(), 'kaspa:mainnet' );
 $mn_body = canonical( $mn );
 $mn_h    = headers_for( (string) gateway_sign( $secret, $now, $mn_body ), $now, 'payment.confirmed', $mn['id'], 'kaspa:mainnet' );
-check( 'mainnet delivery accepted by mainnet store', KasGate_Webhook_Verifier::verify( $secret, $mn_h, $mn_body, 'kaspa:mainnet', $now )['ok'] );
+check( 'mainnet delivery accepted by mainnet store', KasGate_Pay_Webhook_Verifier::verify( $secret, $mn_h, $mn_body, 'kaspa:mainnet', $now )['ok'] );
 
 $lie      = envelope( 'payment.confirmed', order_data(), 'kaspa:mainnet' );
 $lie['livemode'] = false;
 $lie_body = canonical( $lie );
 $lie_h    = headers_for( (string) gateway_sign( $secret, $now, $lie_body ), $now, 'payment.confirmed', $lie['id'], 'kaspa:mainnet' );
-check( 'livemode disagreeing with network rejected', 'network_mismatch' === KasGate_Webhook_Verifier::verify( $secret, $lie_h, $lie_body, 'kaspa:mainnet', $now )['reason'] );
+check( 'livemode disagreeing with network rejected', 'network_mismatch' === KasGate_Pay_Webhook_Verifier::verify( $secret, $lie_h, $lie_body, 'kaspa:mainnet', $now )['reason'] );
 
 // Event allowlist.
 foreach ( array( 'payment.detected', 'payment.confirmed', 'settlement.completed', 'payment.expired', 'pay.kas_confirmed', 'pay.stablecoin_settled', 'pay.reconciled', 'pay.refund_created', 'pay.refund_completed', 'webhook.test' ) as $type ) {
 	$e  = envelope( $type, order_data() );
 	$b  = canonical( $e );
 	$hh = headers_for( (string) gateway_sign( $secret, $now, $b ), $now, $type, $e['id'] );
-	check( "allowlisted event {$type} accepted", KasGate_Webhook_Verifier::verify( $secret, $hh, $b, 'kaspa:testnet-10', $now )['ok'] );
+	check( "allowlisted event {$type} accepted", KasGate_Pay_Webhook_Verifier::verify( $secret, $hh, $b, 'kaspa:testnet-10', $now )['ok'] );
 }
 foreach ( array( 'payment.settled', 'payment.refunded', 'prepaid.deposit', '' ) as $type ) {
 	$e  = envelope( $type, order_data() );
 	$b  = canonical( $e );
 	$hh = headers_for( (string) gateway_sign( $secret, $now, $b ), $now, $type, $e['id'] );
-	check( "non-allowlisted event '{$type}' rejected", 'unsupported_event_type' === KasGate_Webhook_Verifier::verify( $secret, $hh, $b, 'kaspa:testnet-10', $now )['reason'] );
+	check( "non-allowlisted event '{$type}' rejected", 'unsupported_event_type' === KasGate_Pay_Webhook_Verifier::verify( $secret, $hh, $b, 'kaspa:testnet-10', $now )['reason'] );
 }
 
 $bad_json = '{"id":';
-check( 'malformed JSON rejected', 'invalid_json' === KasGate_Webhook_Verifier::verify( $secret, headers_for( (string) gateway_sign( $secret, $now, $bad_json ), $now, 'x', 'y' ), $bad_json, null, $now )['reason'] );
-check( 'oversized body rejected', 'invalid_body_size' === KasGate_Webhook_Verifier::verify( $secret, $h, str_repeat( 'a', KasGate_Webhook_Verifier::MAX_BODY_BYTES + 1 ), null, $now )['reason'] );
+check( 'malformed JSON rejected', 'invalid_json' === KasGate_Pay_Webhook_Verifier::verify( $secret, headers_for( (string) gateway_sign( $secret, $now, $bad_json ), $now, 'x', 'y' ), $bad_json, null, $now )['reason'] );
+check( 'oversized body rejected', 'invalid_body_size' === KasGate_Pay_Webhook_Verifier::verify( $secret, $h, str_repeat( 'a', KasGate_Pay_Webhook_Verifier::MAX_BODY_BYTES + 1 ), null, $now )['reason'] );
 
 // --- API client URL guard ----------------------------------------------------------------
 $ok_urls = array(
@@ -249,7 +253,7 @@ $ok_urls = array(
 	'https://8.8.8.8'                 => 'https://8.8.8.8',
 );
 foreach ( $ok_urls as $in => $want ) {
-	check( "URL accepted: {$in}", $want === KasGate_Api_Client::normalize_https_base_url( $in ) );
+	check( "URL accepted: {$in}", $want === KasGate_Pay_Api_Client::normalize_https_base_url( $in ) );
 }
 $bad_urls = array(
 	'http://gw.kasgate.app', 'ftp://gw.kasgate.app', 'gw.kasgate.app', '//gw.kasgate.app',
@@ -261,28 +265,35 @@ $bad_urls = array(
 	'https://gw.kasgate.app/../admin', "https://gw.kasgate.app/a\nb", 'https://gw kasgate.app', '', 'https://singlelabel',
 );
 foreach ( $bad_urls as $in ) {
-	check( 'URL rejected: ' . json_encode( $in ), null === KasGate_Api_Client::normalize_https_base_url( $in ) );
+	check( 'URL rejected: ' . json_encode( $in ), null === KasGate_Pay_Api_Client::normalize_https_base_url( $in ) );
 }
 
 $threw = false;
 try {
-	new KasGate_Api_Client( 'http://gw.kasgate.app', 'kg_' . str_repeat( 'a', 32 ) );
+	new KasGate_Pay_Api_Client( 'http://gw.kasgate.app', 'kg_' . str_repeat( 'a', 32 ) );
 } catch ( InvalidArgumentException $e ) {
 	$threw = true;
 }
 check( 'client refuses http gateway', $threw );
 $threw = false;
 try {
-	new KasGate_Api_Client( 'https://gw.kasgate.app', 'not-a-key' );
+	new KasGate_Pay_Api_Client( 'https://gw.kasgate.app', 'not-a-key' );
 } catch ( InvalidArgumentException $e ) {
 	$threw = true;
 }
 check( 'client refuses malformed API key', $threw );
-$client = new KasGate_Api_Client( 'https://gw-testnet.kasgate.app', 'kg_' . str_repeat( 'a', 32 ) );
-check( 'client accepts valid config', $client instanceof KasGate_Api_Client );
+$client = new KasGate_Pay_Api_Client( 'https://gw-testnet.kasgate.app', 'kg_' . str_repeat( 'a', 32 ) );
+check( 'client accepts valid config', $client instanceof KasGate_Pay_Api_Client );
 check( 'client refuses bad slug', 'invalid_slug' === $client->create_payment_link( 'Bad_Slug', 't', 'd', '10.00', 'KAS' )['error'] );
 check( 'client refuses bad amount', 'invalid_amount' === $client->create_payment_link( 'wc-1-abcdefabcdef', 't', 'd', '10.5', 'KAS' )['error'] );
 check( 'client refuses bad asset', 'unsupported_asset' === $client->create_payment_link( 'wc-1-abcdefabcdef', 't', 'd', '10.50', 'BTC' )['error'] );
+
+
+// JSON list envelope is rejected without relying on PHP/WP 6.5 array_is_list().
+$list_body = '[1,2,3]';
+$list_hdrs = array( 'HTTP_X_KASGATE_SIGNATURE' => (string) gateway_sign( $secret, $now, $list_body ) );
+$list_res  = KasGate_Pay_Webhook_Verifier::verify( $secret, $list_hdrs, $list_body, null, $now );
+check( 'JSON list envelope rejected as invalid_envelope', ! $list_res['ok'] && 'invalid_envelope' === $list_res['reason'] );
 
 echo "\n{$passed} passed, {$failed} failed (signer: {$signer_source})\n";
 exit( $failed > 0 ? 1 : 0 );

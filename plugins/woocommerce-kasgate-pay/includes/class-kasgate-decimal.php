@@ -8,7 +8,7 @@
 
 declare(strict_types=1);
 
-if ( ! defined( 'ABSPATH' ) && 'cli' !== PHP_SAPI ) {
+if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 

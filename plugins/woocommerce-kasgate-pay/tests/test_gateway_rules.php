@@ -59,7 +59,7 @@ function check( string $name, bool $condition ): void {
 	}
 }
 
-$G = 'WC_Gateway_KasGate_Pay';
+$G = 'KasGate_Pay_WC_Gateway';
 
 // --- M1: legacy pay.kas_confirmed only completes strictly native KAS payments -------------
 $native = array( 'rail' => 'kas:kaspa', 'amount_usd' => '10.00' );
@@ -149,7 +149,7 @@ check( 'L5 source never calls get_return_url', false === strpos( $src, 'get_retu
 // --- N1 / N2: direct access guards and compatibility claims -------------------------------
 foreach ( array( 'class-kasgate-decimal.php', 'class-kasgate-webhook-verifier.php', 'class-kasgate-api-client.php' ) as $file ) {
 	$code = (string) file_get_contents( $plugin . '/includes/' . $file );
-	check( "N1 {$file} blocks direct web access", false !== strpos( $code, "if ( ! defined( 'ABSPATH' ) && 'cli' !== PHP_SAPI ) {" ) );
+	check( "N1 {$file} blocks direct web access", false !== strpos( $code, "if ( ! defined( 'ABSPATH' ) ) {" ) );
 }
 $boot = (string) file_get_contents( $plugin . '/kasgate-pay-for-woocommerce.php' );
 check( 'N2 no cart_checkout_blocks compatibility claim', false === strpos( $boot, 'cart_checkout_blocks' ) );
@@ -164,7 +164,7 @@ check( 'B1 bundled icon is a PNG image', is_array( $icon_size ) && IMAGETYPE_PNG
 check( 'B1 assets/index.php exists (directory hygiene)', is_file( $plugin . '/assets/index.php' ) );
 check( 'B1 icon is bundled locally, not hotlinked', false === strpos( $src, "icon' ] = 'http" ) && false === strpos( $src, '$this->icon = \'http' ) && false !== strpos( $src, 'plugins_url( $asset, $plugin_file )' ) && false !== strpos( $src, "'assets/kasgate-icon.png'" ) );
 
-$gateway = new WC_Gateway_KasGate_Pay();
+$gateway = new KasGate_Pay_WC_Gateway();
 check( 'B1 gateway icon points to assets/kasgate-icon.png', is_string( $gateway->icon ) && str_ends_with( $gateway->icon, 'assets/kasgate-icon.png' ) );
 $icon_html = (string) $gateway->get_icon();
 check( 'B1 get_icon renders an img tag', false !== strpos( $icon_html, '<img' ) );
@@ -243,6 +243,16 @@ check( 'B2 constructor and form defaults use the same checkout description', $fo
 $boot_src = (string) file_get_contents( $plugin . '/kasgate-pay-for-woocommerce.php' );
 check( 'B2 plugin header description mentions KAS, USDC, and USDT', 1 === preg_match( '/Description:.*\bKAS\b.*\bUSDC\b.*\bUSDT\b/', $boot_src ) );
 check( 'B2 plugin header description has zero hyphenated dashes', 1 === preg_match( '/^ \* Description:\s*(.*)$/m', $boot_src, $hdr ) && 0 === preg_match( '/[A-Za-z]-[A-Za-z]/', $hdr[1] ) );
+
+
+// WordPress.org readiness: non-custodial gateway does not declare automated WooCommerce refunds.
+$gw_instance = new KasGate_Pay_WC_Gateway();
+check( 'automated refunds are not declared', ! in_array( 'refunds', $gw_instance->supports, true ) );
+check( 'products support is declared', in_array( 'products', $gw_instance->supports, true ) );
+check( 'LICENSE file exists with GPLv2', is_file( dirname( __DIR__ ) . '/LICENSE' ) && false !== strpos( (string) file_get_contents( dirname( __DIR__ ) . '/LICENSE' ), 'GNU GENERAL PUBLIC LICENSE' ) );
+$readme_txt = (string) file_get_contents( dirname( __DIR__ ) . '/readme.txt' );
+check( 'readme.txt has External services section', false !== strpos( $readme_txt, '== External services ==' ) );
+check( 'readme.txt discloses gw.kasgate.app and kasgate.app', false !== strpos( $readme_txt, 'gw.kasgate.app' ) && false !== strpos( $readme_txt, 'https://kasgate.app/legal/terms' ) && false !== strpos( $readme_txt, 'https://kasgate.app/legal/privacy' ) );
 
 echo "\n{$passed} passed, {$failed} failed\n";
 exit( $failed > 0 ? 1 : 0 );
