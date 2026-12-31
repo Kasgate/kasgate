@@ -945,51 +945,53 @@ test("stablecoin dashboard order keeps payout_tx and the stablecoin heading", ()
 });
 
 test("dashboard order preview uses the item or product name and falls back to Payment", async () => {
-  const names = (order) => fromPayOrder({ ...previewOrder, ...order }).line_items.map((item) => item.name);
-  assert.deepEqual(names({ item_name: "Demo coffee" }), ["Demo coffee"]);
-  assert.deepEqual(names({ item_name: " ", product_name: "Demo coffee" }), ["Demo coffee"]);
-  assert.deepEqual(names({ line_items: [{ name: "Demo coffee", quantity: 1, unit_usd: "4.50" }] }), ["Demo coffee"]);
-  assert.deepEqual(names({ line_items: [{ product_name: "Demo tea", quantity: 1, unit_usd: "4.50" }] }), ["Demo tea"]);
-  assert.deepEqual(
-    names({ line_items: [], itemized_receipt: { line_items: [{ name: "Demo coffee", quantity: 1, unit_usd: "4.50" }] } }),
-    ["Demo coffee"],
-  );
-  assert.deepEqual(names({}), ["Payment"]);
-  assert.deepEqual(names({ item_name: "", product_name: "  " }), ["Payment"]);
-  assert.deepEqual(names({ line_items: [{ name: "", quantity: 1, unit_usd: "4.50" }] }), ["Payment"]);
-  assert.equal(
-    fromPayOrder({ ...previewOrder, line_items: [{ name: "Demo coffee", quantity: 1, unit_usd: "4.50" }] }).line_items[0].total_usd,
-    "4.50",
-  );
+  await captureWarnings(async () => {
+    const names = (order) => fromPayOrder({ ...previewOrder, ...order }).line_items.map((item) => item.name);
+    assert.deepEqual(names({ item_name: "Demo coffee" }), ["Demo coffee"]);
+    assert.deepEqual(names({ item_name: " ", product_name: "Demo coffee" }), ["Demo coffee"]);
+    assert.deepEqual(names({ line_items: [{ name: "Demo coffee", quantity: 1, unit_usd: "4.50" }] }), ["Demo coffee"]);
+    assert.deepEqual(names({ line_items: [{ product_name: "Demo tea", quantity: 1, unit_usd: "4.50" }] }), ["Demo tea"]);
+    assert.deepEqual(
+      names({ line_items: [], itemized_receipt: { line_items: [{ name: "Demo coffee", quantity: 1, unit_usd: "4.50" }] } }),
+      ["Demo coffee"],
+    );
+    assert.deepEqual(names({}), ["Payment"]);
+    assert.deepEqual(names({ item_name: "", product_name: "  " }), ["Payment"]);
+    assert.deepEqual(names({ line_items: [{ name: "", quantity: 1, unit_usd: "4.50" }] }), ["Payment"]);
+    assert.equal(
+      fromPayOrder({ ...previewOrder, line_items: [{ name: "Demo coffee", quantity: 1, unit_usd: "4.50" }] }).line_items[0].total_usd,
+      "4.50",
+    );
 
-  // Payment link orders may only carry their product name on the public receipt.
-  let calls = 0;
-  const publicReceipt = (items) => async (url) => {
-    calls += 1;
-    assert.equal(url, "/api/pay/receipts/" + VALID_SESSION_ID);
-    return new Response(JSON.stringify({ session_id: VALID_SESSION_ID, line_items: items }), { status: 200 });
-  };
-  const enriched = await withPublicReceiptItemNames(previewOrder, publicReceipt([{ name: "Demo coffee" }]));
-  assert.equal(fromPayOrder(enriched).line_items[0].name, "Demo coffee");
-  const defaulted = await withPublicReceiptItemNames(previewOrder, publicReceipt([{ name: "KasGate Pay purchase" }]));
-  assert.equal(fromPayOrder(defaulted).line_items[0].name, "Payment");
-  const unavailable = await withPublicReceiptItemNames(previewOrder, async () => new Response("", { status: 404 }));
-  assert.equal(fromPayOrder(unavailable).line_items[0].name, "Payment");
-  let completeCalls = 0;
-  await withPublicReceiptItemNames({
-    ...previewOrder,
-    item_name: "Demo coffee",
-    receipt_proof: { gateway_signature: "ab".repeat(64) },
-  }, async () => {
-    completeCalls += 1;
-    throw new Error("should not fetch");
+    // Payment link orders may only carry their product name on the public receipt.
+    let calls = 0;
+    const publicReceipt = (items) => async (url) => {
+      calls += 1;
+      assert.equal(url, "/api/pay/receipts/" + VALID_SESSION_ID);
+      return new Response(JSON.stringify({ session_id: VALID_SESSION_ID, line_items: items }), { status: 200 });
+    };
+    const enriched = await withPublicReceiptItemNames(previewOrder, publicReceipt([{ name: "Demo coffee" }]));
+    assert.equal(fromPayOrder(enriched).line_items[0].name, "Demo coffee");
+    const defaulted = await withPublicReceiptItemNames(previewOrder, publicReceipt([{ name: "KasGate Pay purchase" }]));
+    assert.equal(fromPayOrder(defaulted).line_items[0].name, "Payment");
+    const unavailable = await withPublicReceiptItemNames(previewOrder, async () => new Response("", { status: 404 }));
+    assert.equal(fromPayOrder(unavailable).line_items[0].name, "Payment");
+    let completeCalls = 0;
+    await withPublicReceiptItemNames({
+      ...previewOrder,
+      item_name: "Demo coffee",
+      receipt_proof: { gateway_signature: "ab".repeat(64) },
+    }, async () => {
+      completeCalls += 1;
+      throw new Error("should not fetch");
+    });
+    assert.equal(completeCalls, 0);
+    assert.equal(calls, 2);
+
+    const rendered = renderPreview([fromPayOrder(enriched), fromPayOrder(previewOrder)]);
+    assert.ok(rendered[0].includes("Demo coffee"));
+    assert.ok(rendered[1].includes(">Payment<"));
   });
-  assert.equal(completeCalls, 0);
-  assert.equal(calls, 2);
-
-  const rendered = renderPreview([fromPayOrder(enriched), fromPayOrder(previewOrder)]);
-  assert.ok(rendered[0].includes("Demo coffee"));
-  assert.ok(rendered[1].includes(">Payment<"));
 });
 
 const mainnetReceipt = {
@@ -1166,33 +1168,48 @@ test("Mainnet dashboard preview fetches each missing field independently", async
   assert.equal(fromPayOrder(preserved).signed_receipt.signature, "existing-signature");
 });
 
+async function captureWarnings(fn) {
+  const original = console.warn;
+  const warnings = [];
+  console.warn = (...args) => {
+    warnings.push(args);
+  };
+  try {
+    return { result: await fn(), warnings };
+  } finally {
+    console.warn = original;
+  }
+}
+
 test("dashboard receipt fallback rejects mismatched data and keeps existing fallbacks on errors", async () => {
-  const order = { ...structuredClone(mainnetOrder), receipt_proof: null };
-  const variants = [
-    { ...mainnetReceipt, session_id: VALID_SESSION_ID },
-    { ...mainnetReceipt, network: "kaspa:testnet-10" },
-    { ...mainnetReceipt, signed_receipt: { ...mainnetReceipt.signed_receipt, receipt_id: "rcpt_other" }, line_items: [] },
-    { ...mainnetReceipt, signed_receipt: { ...mainnetReceipt.signed_receipt, signature: { value: "bad" }, proof: null }, line_items: [] },
-  ];
-  for (const data of variants) {
-    const out = await withPublicReceiptItemNames(order, async () => new Response(JSON.stringify(data)));
-    assert.deepEqual(out, order);
-  }
-  for (const fetcher of [
-    async () => new Response("", { status: 404 }),
-    async () => new Response("", { status: 429 }),
-    async () => new Response("not json"),
-    async () => { throw new TypeError("Failed to fetch"); },
-  ]) {
-    const out = await withPublicReceiptItemNames(order, fetcher);
-    assert.deepEqual(out, order);
-  }
-  let calls = 0;
-  await withPublicReceiptItemNames({ ...order, status: "pending", reconciliation_status: "pending" }, async () => {
-    calls += 1;
-    return new Response(JSON.stringify(mainnetReceipt));
+  await captureWarnings(async () => {
+    const order = { ...structuredClone(mainnetOrder), receipt_proof: null };
+    const variants = [
+      { ...mainnetReceipt, session_id: VALID_SESSION_ID },
+      { ...mainnetReceipt, network: "kaspa:testnet-10" },
+      { ...mainnetReceipt, signed_receipt: { ...mainnetReceipt.signed_receipt, receipt_id: "rcpt_other" }, line_items: [] },
+      { ...mainnetReceipt, signed_receipt: { ...mainnetReceipt.signed_receipt, signature: { value: "bad" }, proof: null }, line_items: [] },
+    ];
+    for (const data of variants) {
+      const out = await withPublicReceiptItemNames(order, async () => new Response(JSON.stringify(data)));
+      assert.deepEqual(out, order);
+    }
+    for (const fetcher of [
+      async () => new Response("", { status: 404 }),
+      async () => new Response("", { status: 429 }),
+      async () => new Response("not json"),
+      async () => { throw new TypeError("Failed to fetch"); },
+    ]) {
+      const out = await withPublicReceiptItemNames(order, fetcher);
+      assert.deepEqual(out, order);
+    }
+    let calls = 0;
+    await withPublicReceiptItemNames({ ...order, status: "pending", reconciliation_status: "pending" }, async () => {
+      calls += 1;
+      return new Response(JSON.stringify(mainnetReceipt));
+    });
+    assert.equal(calls, 0);
   });
-  assert.equal(calls, 0);
 });
 
 test("dashboard receipt fallback renders public receipt values as escaped text", async () => {
@@ -1225,6 +1242,66 @@ test("dashboard receipt fallback preserves signed itemized receipts and replaces
   const enriched = await withPublicReceiptItemNames(order, async () => new Response(JSON.stringify(mainnetReceipt)));
   assert.equal(fromPayOrder(enriched).line_items[0].name, "Demo coffee");
   assert.equal(enriched.itemized_receipt.line_items[0].name, "KasGate Pay purchase");
+});
+
+test("dashboard receipt preview logs failed lookups without sensitive data and renders fallbacks", async () => {
+  const order = {
+    ...structuredClone(mainnetOrder),
+    receipt_proof: null,
+    payer_address: "kaspa:privatepayeraddress",
+  };
+  const signature = mainnetReceipt.signed_receipt.signature;
+  const token = "secret-token";
+  const email = "buyer@example.com";
+  const cases = [
+    [async () => new Response(JSON.stringify({ signature, token, email }), { status: 503 }), "HTTP 503"],
+    [async () => new Response("", { status: 429 }), "HTTP 429"],
+    [async () => { throw new TypeError("Failed to fetch"); }, "Failed to fetch"],
+    [async () => new Response(signature.slice(0, 8) + " invalid json"), "Invalid JSON response"],
+    [
+      async () => {
+        throw new Error(
+          "Failed to fetch https://kasgate.app/api/pay/receipts/" + order.session_id +
+          " Bearer " + token + " " + email + " " + signature + " " + order.session_id,
+        );
+      },
+      "Failed to fetch",
+    ],
+  ];
+  for (const [fetcher, expected] of cases) {
+    const { result, warnings } = await captureWarnings(() => withPublicReceiptItemNames(order, fetcher));
+    assert.equal(warnings.length, 1);
+    assert.equal(warnings[0][0], "Dashboard public receipt lookup failed.");
+    assert.equal(warnings[0][1].order_id, order.order_id);
+    assert.ok(warnings[0][1].error.includes(expected), warnings[0][1].error);
+    const logged = JSON.stringify(warnings);
+    for (const sensitive of [signature, signature.slice(0, 8), token, email, order.session_id, order.payer_address]) {
+      assert.ok(!logged.includes(sensitive));
+    }
+    assert.deepEqual(result, order);
+  }
+
+  const { result, warnings } = await captureWarnings(() =>
+    withPublicReceiptItemNames(order, async () => new Response("", { status: 404 })),
+  );
+  assert.equal(warnings[0][1].error, "HTTP 404");
+  const preview = fromPayOrder(result);
+  assert.equal(preview.line_items[0].name, "Payment");
+  assert.equal(preview.signed_receipt.signature, null);
+  const [html] = renderPreview([preview]);
+  assert.ok(html.includes(">Payment<"));
+  assert.match(html, /data-testid="receipt-signature"[^>]*>Not available</);
+
+  const success = await captureWarnings(() =>
+    withPublicReceiptItemNames(order, async () => new Response(JSON.stringify(mainnetReceipt))),
+  );
+  assert.deepEqual(success.warnings, []);
+
+  const noOrderId = await captureWarnings(() =>
+    withPublicReceiptItemNames({ ...order, order_id: null }, async () => new Response("", { status: 500 })),
+  );
+  assert.equal(noOrderId.warnings[0][1].order_id, null);
+  assert.ok(!JSON.stringify(noOrderId.warnings).includes(order.session_id));
 });
 
 test("dashboard sales summary shows exactly eight KAS decimals", () => {

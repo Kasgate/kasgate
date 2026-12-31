@@ -751,17 +751,43 @@ export async function withPublicReceiptItemNames(order: PayOrder, fetcher: typeo
   const missingSignature = !merchantOrderSignature(order) && !itemText(existingPublic?.signature);
   if (!missingItems && !missingSignature) return order;
 
+  const warn = (details: string): void => {
+    const orderId = itemText(order.order_id);
+    // Session ids grant access to public receipts, so never use them as a fallback identifier.
+    console.warn("Dashboard public receipt lookup failed.", {
+      order_id: orderId && !/pay_[0-9a-f]{32}/i.test(orderId) ? orderId : null,
+      error: details,
+    });
+  };
+
+  let parsing = false;
   try {
     const response = await fetcher("/api/pay/receipts/" + encodeURIComponent(order.session_id), {
       cache: "no-store",
       headers: { Accept: "application/json" },
     });
-    if (!response.ok) return order;
-    const data = asRecord(await response.json());
-    if (!data || data.session_id !== order.session_id) return order;
+    if (!response.ok) {
+      warn("HTTP " + response.status);
+      return order;
+    }
+    parsing = true;
+    const json: unknown = await response.json();
+    parsing = false;
+    const data = asRecord(json);
+    if (!data) {
+      warn("HTTP " + response.status + ": invalid receipt response");
+      return order;
+    }
+    if (data.session_id !== order.session_id) {
+      warn("HTTP " + response.status + ": receipt session does not match the order");
+      return order;
+    }
     const orderNetwork = itemText(order.network);
     const publicNetwork = itemText(data.network);
-    if (orderNetwork && publicNetwork && orderNetwork !== publicNetwork) return order;
+    if (orderNetwork && publicNetwork && orderNetwork !== publicNetwork) {
+      warn("HTTP " + response.status + ": receipt network does not match the order");
+      return order;
+    }
 
     let result: PayOrder = order;
     if (missingSignature) {
@@ -775,6 +801,14 @@ export async function withPublicReceiptItemNames(order: PayOrder, fetcher: typeo
       const publicReceiptId = itemText(signedReceipt?.receipt_id) ?? itemText(data.receipt_id);
       const sameReceipt = !orderReceiptId || !publicReceiptId || orderReceiptId === publicReceiptId;
       const proofNetwork = itemText(publicProof?.network);
+      if (
+        signedReceipt?.signed === true &&
+        (!signature ||
+          !sameReceipt ||
+          (orderNetwork && proofNetwork && orderNetwork !== proofNetwork))
+      ) {
+        warn("Signed receipt data is missing or does not match the order");
+      }
       if (
         signedReceipt?.signed === true &&
         signature &&
@@ -795,7 +829,11 @@ export async function withPublicReceiptItemNames(order: PayOrder, fetcher: typeo
       }
     }
 
-    if (!missingItems || !hasLineItems(data.line_items)) return result;
+    if (!missingItems) return result;
+    if (!hasLineItems(data.line_items)) {
+      warn("HTTP " + response.status + ": receipt has no line items");
+      return result;
+    }
     const publicItems = data.line_items.map(asRecord).filter((item): item is Record<string, unknown> => item !== null);
     // The gateway substitutes this label when the session has no item name.
     const publicName = (item: Record<string, unknown> | undefined): string | null => {
@@ -822,7 +860,23 @@ export async function withPublicReceiptItemNames(order: PayOrder, fetcher: typeo
       };
     }
     return result;
-  } catch {
+  } catch (error) {
+    // JSON parser errors can quote the response body, which may contain signatures or personal data.
+    const message = parsing
+      ? "Invalid JSON response"
+      : error instanceof Error
+        ? error.message
+        : "Unknown error";
+    warn(
+      message
+        .replace(/https?:\/\/\S+/gi, "[redacted]")
+        .replace(/\/api\/\S+/gi, "[redacted]")
+        .replace(/\bbearer\s+\S+/gi, "[redacted]")
+        .replace(/[^\s@]+@[^\s@]+/g, "[redacted]")
+        .replace(/pay_[0-9a-f]{32}/gi, "[redacted]")
+        .replace(/[A-Za-z0-9_+/=.-]{32,}/g, "[redacted]")
+        .slice(0, 200),
+    );
     // Keep the dashboard order and its existing fallback when the public receipt is unavailable.
   }
   return order;
