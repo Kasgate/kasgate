@@ -40,7 +40,7 @@ Every valid payment, through the KasGate SDK or a k402 client (scenario 8), is a
 | 1 | Treasury (`platformFee.feeTo`) | the platform fee, exact |
 | 2+ | Change back to the buyer, if any | either omitted (zero change) or at least 0.3 KAS (30,000,000 sompi) |
 
-The fee is `max(ceil(price × 150 / 10,000), 0.2 KAS)`. The minimum endpoint price is **0.6 KAS** (60,000,000 sompi). At that price the split is **0.4 KAS to the merchant and 0.2 KAS to the treasury**. Amounts in the challenge headers are sompi strings (1 KAS = 100,000,000 sompi). For `PAYMENT-SIGNATURE` payments the transaction payload must be the bytes `kasgate:v1:` plus the challenge `nonce`; k402 payments have an empty payload.
+For Testnet legacy fee version 1 (1.5%), the fee is `max(ceil(price × 150 / 10,000), 0.2 KAS)`. Standard fee version 2 payments use `max(ceil(price × 100 / 10,000), 0.2 KAS)`. The minimum endpoint price is **0.6 KAS** (60,000,000 sompi). At that price the split is **0.4 KAS to the merchant and 0.2 KAS to the treasury**. Amounts in the challenge headers are sompi strings (1 KAS = 100,000,000 sompi). For `PAYMENT-SIGNATURE` payments the transaction payload must be the bytes `kasgate:v1:` plus the challenge `nonce`; k402 payments have an empty payload.
 
 ## Scenarios
 

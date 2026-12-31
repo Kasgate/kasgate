@@ -94,7 +94,7 @@ function checkSameOrigin(request: Request): Response | null {
 }
 
 function guardDemoRequest(request: Request, requireSameOrigin: boolean): { ok: true; bearer: string } | { ok: false; response: Response } {
-  // Mainnet Beta: the public /pay demo proxy does not exist (404), before any origin, rate-limit or key check.
+  // Mainnet: the public /pay demo proxy does not exist (404), before any origin, rate-limit or key check.
   if (!serverDemoFlowsEnabled()) return { ok: false, response: demoDisabledResponse() };
   if (requireSameOrigin) {
     const originErr = checkSameOrigin(request);

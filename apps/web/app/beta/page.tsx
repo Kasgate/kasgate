@@ -9,12 +9,12 @@ import { getMinOutputSompi } from "@/lib/server/gateway";
 import { flatFeeMaxPriceSompi, formatKas, formatSompi, minPriceSompi } from "@/lib/sompi";
 import { pageMetadata } from "@/lib/seo";
 
-export const metadata: Metadata = pageMetadata({ title: "Testnet beta",
+export const metadata: Metadata = pageMetadata({ title: "Testnet guide",
   description: "How to test KasGate on Kaspa testnet-10: install KasWare, get free TN10 KAS, register as a merchant, pay an endpoint, report bugs.", path: "/beta" });
 export const dynamic = "force-dynamic";
 
 export default async function BetaPage() {
-  // The testnet-10 tester guide (faucet, kaspatest: addresses, Testnet 10 in KasWare) is not part of Mainnet Beta.
+  // The testnet-10 tester guide (faucet, kaspatest: addresses, Testnet 10 in KasWare) is not part of Mainnet.
   if (!IS_TESTNET) redirect("/quickstart");
   const floor = await getMinOutputSompi();
 
@@ -22,16 +22,16 @@ export default async function BetaPage() {
     <div className="mx-auto max-w-3xl px-4 py-12">
       <span className="badge border-amber-800 bg-amber-950/50 font-mono text-amber-300">
         <FlaskConical className="mr-1 h-3 w-3" aria-hidden />
-        testnet beta · {NETWORK_LABEL}
+        testnet · {NETWORK_LABEL}
       </span>
-      <h1 className="mt-4 text-3xl font-bold tracking-tight text-zinc-50">KasGate testnet beta</h1>
+      <h1 className="mt-4 text-3xl font-bold tracking-tight text-zinc-50">KasGate testnet guide</h1>
       <p className="mt-4 text-zinc-400">
         KasGate wraps any HTTP API in a pay-per-call paywall settled on Kaspa. A merchant registers an upstream URL and a price in KAS and gets a proxy URL. A buyer
         (a person or an AI agent) calling that URL receives HTTP 402 with exact payment terms, signs one Kaspa transaction that pays the merchant and the platform fee
         directly, and retries; KasGate verifies the payment on-chain and forwards the call upstream. Funds never pass through KasGate.
       </p>
       <div className="mt-6 rounded-lg border border-amber-800/70 bg-amber-950/40 px-4 py-3 text-sm text-amber-200">
-        This guide covers testing on Kaspa testnet-10 (TN10). Every payment here uses free testnet KAS, which has no value. KasGate is in Mainnet Beta: it is
+        This guide covers testing on Kaspa testnet-10 (TN10). Every payment here uses free testnet KAS, which has no value. KasGate is live on Mainnet: it is
         non-custodial, so KasGate never holds funds or private keys. It has been internally red-teamed and has not yet had an independent security audit; an independent
         third-party security audit is planned. Start with small amounts on mainnet.
       </div>

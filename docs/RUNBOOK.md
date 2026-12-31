@@ -46,7 +46,8 @@ python3 -c "import secrets; print(secrets.token_urlsafe(24))"                   
 | --- | --- | --- |
 | `KASPA_NETWORK` | `kaspa:testnet-10` | `kaspa:testnet-10` or `kaspa:mainnet`. Also passed to the web build as `NEXT_PUBLIC_KASPA_NETWORK`. |
 | `KASPA_RPC_URL` | empty | Fixed wRPC Borsh URL, for example `ws://kaspad:17210`. **Empty or blank means the public Resolver. This is the current decision: public nodes for now.** Set it only when you run your own node ([section 8](#8-optional-own-node)). |
-| `KASPA_CONNECT_TIMEOUT_SECONDS` | `6` | Connect budget, split across 3 attempts. Each retry uses a fresh client. |
+| `KASPA_CONNECT_TIMEOUT_SECONDS` | `4` | Connect budget in seconds for each attempt on one node. Each retry uses a fresh client. |
+| `KASPA_CONNECT_OVERALL_TIMEOUT_SECONDS` | `15` | Cap in seconds on one whole connect round, including handshakes and disconnects. |
 | `KASGATE_TREASURY_ADDRESS` | placeholder | **Required.** Output 1 of every payment. Must start with `kaspatest:` on testnet-10 and `kaspa:` on mainnet, or the gateway refuses to start. Startup checks only the prefix, not the checksum: the `.env.example` placeholder passes startup but is not a real address, so every payment challenge then fails. Replace it with a real address and confirm with an unpaid `curl -i` (section 5.2). |
 | `MIN_OUTPUT_SOMPI` | `20000000` | KIP-9 storage-mass floor per output (0.2 KAS). It sets the flat fee and the minimum price (3 x floor = 0.6 KAS). Changing it changes the price floor shown in `/v1/directory`; leave it unless you know why. |
 | `ENCRYPTION_KEY` | empty | **Required.** Fernet key (44 characters) that encrypts merchants' upstream secret headers at rest. Back it up: without it stored upstream headers cannot be decrypted. |

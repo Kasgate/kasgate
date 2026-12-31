@@ -386,7 +386,7 @@ test("pay stablecoin explainer shows Testnet 10 Preview and Testnet caps with ze
   assert.doesNotMatch(src, /beta/i, "explainer has zero Beta strings");
   assert.ok(src.includes(">Testnet 10 Preview</span>"), "badge reads Testnet 10 Preview");
   assert.ok(src.includes("Testnet caps: $250 per checkout, $2,500 per merchant per day, $10,000 global per day."), "caps notice reads Testnet caps");
-  assert.ok(!src.includes("BetaCapsNotice"), "explainer no longer renders the Beta caps notice");
+  assert.ok(!src.includes("BetaCapsNotice"), "explainer no longer renders the stablecoin limits notice");
 });
 
 test("Guided Store Setup docs note is optional, network accurate, and clean", () => {

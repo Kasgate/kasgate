@@ -95,7 +95,7 @@ curl -sS "http://localhost:3000/api/gatekeeper/health"`;
         {IS_TESTNET ? (
           <span className="badge border-amber-800 bg-amber-950/50 font-mono text-amber-300">Testnet</span>
         ) : (
-          <span className="badge border-kas-800 bg-kas-900/30 font-mono text-kas-300">Mainnet Beta</span>
+          <span className="badge border-kas-800 bg-kas-900/30 font-mono text-kas-300">Mainnet</span>
         )}
       </div>
       <p className="mt-4 text-zinc-400">

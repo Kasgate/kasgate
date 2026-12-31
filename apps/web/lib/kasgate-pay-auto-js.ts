@@ -80,7 +80,7 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10", opt
   };
   // tron:usdt (USDT on TRC20) is retired: Direct KAS and USDC on Base are offered.
   var STABLE_ORDER = ["direct:kas", "base:usdc", "base:usdt", "bnb:usdt", "solana:usdt"];
-  // Mainnet Beta: USDT on BNB, Base and Solana are shown as disabled "Coming soon" options (USDC on Solana is removed).
+  // Mainnet: USDT on BNB, Base and Solana are shown as disabled "Coming soon" options (USDC on Solana is removed).
   var COMING_SOON_RAILS = [];
   var COMING_SOON_SETTLEMENTS = [];
   var COMING_SOON_TEXT = "Coming soon";
@@ -1056,7 +1056,7 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10", opt
   }
   var STABLE_ERRORS = {
     stablecoin_settlement_disabled: "Stablecoin settlement is not enabled on this gateway.",
-    swap_cap_exceeded: "This checkout would exceed a Beta cap. Pay with Direct KAS or try a smaller amount.",
+    swap_cap_exceeded: "This checkout would exceed a stablecoin limit. Pay with Direct KAS or try a smaller amount.",
     invalid_amount: "The amount was rejected. Enter a positive USD amount such as 49.99.",
     invalid_refund_address: "The refund address was rejected. Use a " + KASPA_HRP + ": address you own.",
     invalid_payout_address: "The merchant payout address was rejected for this rail.",
@@ -1278,7 +1278,7 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10", opt
     return "$" + m[1].replace(/\B(?=(\d{3})+(?!\d))/g, ",") + (frac ? "." + (frac + "0").slice(0, Math.max(2, frac.length)) : "");
   }
   function betaText(c) {
-    return "Beta caps: " + capText(c.checkout) + " per checkout \u00b7 " + capText(c.merchant) + " per merchant per day \u00b7 " + capText(c.global) + " global per day." + (IS_MAINNET ? "" : " Kaspa testnet-10 only.");
+    return "Stablecoin limits: " + capText(c.checkout) + " per checkout \u00b7 " + capText(c.merchant) + " per merchant per day \u00b7 " + capText(c.global) + " global per day." + (IS_MAINNET ? "" : " Kaspa testnet-10 only.");
   }
   function groupInt(n) { return n.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ","); }
   function shortHex(v) { return v.length > 22 ? v.slice(0, 12) + "\u2026" + v.slice(-8) : v; }
@@ -2501,7 +2501,7 @@ export function kasgatePayAutoJs(network: KaspaNetwork = "kaspa:testnet-10", opt
       var r = STABLE_RAILS[sc.rail];
       if (stableUnavailable()) return NO_STABLE_ENDPOINT;
       if (!stablePayoutOk(sc.rail, payoutFor(sc.rail))) return "The merchant has not configured a valid " + r.label + " payout address, so this rail is unavailable. Pay with Direct KAS.";
-      if (centsOverCap(price.cents, sc.caps.checkout)) return "Stablecoin checkout is capped at " + capText(sc.caps.checkout) + " per checkout during the Beta. Pay with Direct KAS instead.";
+      if (centsOverCap(price.cents, sc.caps.checkout)) return "Stablecoin checkout is capped at " + capText(sc.caps.checkout) + " per checkout. Pay with Direct KAS instead.";
       if (sc.cfg && !sc.cfg.enabled && !sandboxOk()) return "Stablecoin settlement is not enabled on this gateway yet. Pay with Direct KAS.";
       if (sc.cfg && sc.cfg.rails.indexOf(sc.rail) < 0 && !sandboxOk()) return r.label + " is not enabled on this gateway.";
       return "";

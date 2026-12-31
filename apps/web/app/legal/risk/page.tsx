@@ -3,7 +3,7 @@ import type { Metadata } from "next";
 import { LegalPage } from "@/components/legal-page";
 import { pageMetadata } from "@/lib/seo";
 
-export const metadata: Metadata = pageMetadata({ title: "Risk & Non-Custodial Disclaimer", description: "Risks of paying and getting paid in KAS and stablecoins with KasGate: volatility, final on-chain transactions, swaps and beta software.", path: "/legal/risk" });
+export const metadata: Metadata = pageMetadata({ title: "Risk & Non-Custodial Disclaimer", description: "Risks of paying and getting paid in KAS and stablecoins with KasGate: volatility, final on-chain transactions, swaps and service availability.", path: "/legal/risk" });
 
 export default function RiskPage() {
   return (
@@ -75,15 +75,15 @@ export default function RiskPage() {
         },
         {
           id: "beta",
-          title: "Beta software",
+          title: "Service availability",
           body: (
             <>
               <p>
-                KasGate is beta software. It may contain bugs, change without notice or be unavailable. {IS_TESTNET ? "On testnet-10, test KAS has no value. On mainnet, start" : "On mainnet, start"} with small
+                KasGate may contain bugs, change without notice or be unavailable. {IS_TESTNET ? "On testnet-10, test KAS has no value. On mainnet, start" : "On mainnet, start"} with small
                 amounts and use limits that match your risk.
               </p>
               <p>
-                Mainnet Beta is non-custodial: KasGate never holds funds or private keys. It has been internally red-teamed, and an independent third-party security audit
+                KasGate is non-custodial: KasGate never holds funds or private keys. It has been internally red-teamed, and an independent third-party security audit
                 is planned. Start with small amounts.
               </p>
             </>

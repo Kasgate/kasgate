@@ -5,6 +5,8 @@
  * for /docs and /docs/* responses whenever a later write would otherwise drop it.
  */
 
+import { ORIGINAL_REQUEST, captureRequest, enforcePrivateValue, forcedPrivateCache, isApiPath, pathnameOf, type CacheRequest } from "./lib/final-response-cache";
+
 type HeaderValue = number | string | readonly string[];
 
 interface MinimalResponse {
@@ -39,6 +41,10 @@ function withAccept(value: HeaderValue): string {
   return tokens.join(", ");
 }
 
+function captureOriginalUrl(req: CacheRequest): string {
+  return req[ORIGINAL_REQUEST]?.url ?? req.url ?? "/";
+}
+
 export async function register(): Promise<void> {
   if (process.env.NEXT_RUNTIME !== "nodejs") return;
   const http = (await import(/* webpackIgnore: true */ "node:http")) as typeof import("node:http");
@@ -46,6 +52,78 @@ export async function register(): Promise<void> {
   if (proto[PATCHED]) return;
   proto[PATCHED] = true;
 
+  type EventServer = { emit: (...args: unknown[]) => unknown };
+  const serverProto = http.Server.prototype as unknown as EventServer;
+  const originalEmit = serverProto.emit;
+  serverProto.emit = function (this: unknown, ...args: unknown[]) {
+    if (args[0] === "request" && args[1]) {
+      captureRequest(args[1] as CacheRequest);
+    }
+    return originalEmit.apply(this, args);
+  };
+
+  interface FinalResponse {
+    req?: CacheRequest;
+    headersSent?: boolean;
+    getHeader(name: string): HeaderValue | undefined;
+    setHeader(name: string, value: unknown): unknown;
+  }
+  type WriteHead = (this: FinalResponse, statusCode: number, arg1?: unknown, arg2?: unknown) => unknown;
+  const originalWriteHead = proto.writeHead as WriteHead;
+  proto.writeHead = function (this: FinalResponse, statusCode: number, arg1?: unknown, arg2?: unknown) {
+    const req = this.req;
+    if (this.headersSent || (req && isApiPath(pathnameOf(captureOriginalUrl(req))))) {
+      return originalWriteHead.call(this, statusCode, arg1, arg2);
+    }
+
+    const hasReason = typeof arg1 === "string";
+    const extra = hasReason ? arg2 : arg1;
+    const explicit = new Map<string, HeaderValue>();
+    const collect = (name: unknown, value: unknown) => {
+      if (name && value !== undefined) explicit.set(String(name).toLowerCase(), value as HeaderValue);
+    };
+    if (Array.isArray(extra)) {
+      if (extra.length > 0 && Array.isArray(extra[0])) {
+        for (const pair of extra as unknown[][]) collect(pair[0], pair[1]);
+      } else {
+        for (let i = 0; i < extra.length; i += 2) collect(extra[i], extra[i + 1]);
+      }
+    } else if (extra && typeof extra === "object") {
+      for (const [name, value] of Object.entries(extra)) collect(name, value);
+    }
+    const getHeader = (name: string): HeaderValue | undefined =>
+      explicit.has(name) ? explicit.get(name) : this.getHeader(name);
+
+    if (!forcedPrivateCache(req, statusCode, getHeader)) {
+      return originalWriteHead.call(this, statusCode, arg1, arg2);
+    }
+
+    const value = enforcePrivateValue(getHeader("cache-control"));
+    if (extra && typeof extra === "object") {
+      if (Array.isArray(extra)) {
+        const pairs: unknown[] = [];
+        if (extra.length > 0 && Array.isArray(extra[0])) {
+          for (const pair of extra as unknown[][]) pairs.push(pair[0], pair[1]);
+        } else {
+          pairs.push(...extra);
+        }
+        const filtered: unknown[] = [];
+        for (let i = 0; i < pairs.length; i += 2) {
+          if (String(pairs[i]).toLowerCase() !== "cache-control") filtered.push(pairs[i], pairs[i + 1]);
+        }
+        filtered.push("Cache-Control", value);
+        return originalWriteHead.call(this, statusCode, hasReason ? arg1 : filtered, hasReason ? filtered : undefined);
+      }
+      const filtered: Record<string, unknown> = {};
+      for (const [name, entry] of Object.entries(extra)) {
+        if (name.toLowerCase() !== "cache-control") filtered[name] = entry;
+      }
+      filtered["Cache-Control"] = value;
+      return originalWriteHead.call(this, statusCode, hasReason ? arg1 : filtered, hasReason ? filtered : undefined);
+    }
+    this.setHeader("Cache-Control", value);
+    return originalWriteHead.call(this, statusCode, arg1, arg2);
+  };
   for (const method of ["setHeader", "appendHeader"] as const) {
     const original = proto[method] as HeaderWriter | undefined;
     if (typeof original !== "function") continue;
