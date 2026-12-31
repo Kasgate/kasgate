@@ -45,6 +45,9 @@ export interface PayRefund {
   created_at?: string | null;
   completed_at?: string | null;
   refund_receipt?: Record<string, unknown> | null;
+  /** Stored when the refund completed; absent on older refunds. */
+  refund_kas_usd_rate?: string | number | null;
+  refund_usd_value?: string | number | null;
   [key: string]: unknown;
 }
 

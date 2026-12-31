@@ -446,6 +446,7 @@ test("escapeCsvCell neutralizes formulas hidden behind leading whitespace or inv
 import { formatKasAmount, normalizeBuyerTaxReceiptCsv as normalizeReceiptCsv } from "./buyer-receipt.ts";
 import { exactKasToSompi, parseSompi, plainExactKas } from "./exact-kas.ts";
 import {
+  csvField as exportCsvField,
   attachPayOrderRefunds,
   PAY_ORDER_EXPORT_COLUMNS,
   PAY_ORDER_REFUND_EXPORT_COLUMNS,
@@ -742,6 +743,7 @@ test("dashboard refund CSV orders completed refunds after their own orders with 
   assert.deepEqual(headers, [
     ...PAY_ORDER_EXPORT_COLUMNS,
     "row_type", "refund_id", "refund_txid", "refund_kas", "refund_date_utc", "refund_asset", "refund_asset_amount",
+    "refund_kas_usd_rate", "refund_usd_value",
   ]);
   const records = body.map((cells) => Object.fromEntries(headers.map((h, i) => [h, cells[i]])));
   assert.deepEqual(
@@ -775,6 +777,110 @@ test("dashboard refund CSV orders completed refunds after their own orders with 
     records.filter((r) => r.row_type === "refund").map((r) => r.refund_kas),
     ["0.00000000", "1.50000000", "0.00000001", "1234567890123.45678901"],
   );
+});
+
+test("Orders, Bookkeeping and Period & tax CSVs append stored refund day rates", async () => {
+  const exactRate = "0.12345678901234567890";
+  const exactValue = "9007199254740993.123456";
+  const refund = (id, extra = {}) => ({
+    refund_id: id,
+    status: "completed",
+    asset: "KAS",
+    refund_sompi: 100000000,
+    completed_at: "2026-12-31T09:05:00Z",
+    ...extra,
+  });
+  const order = {
+    session_id: VALID_SESSION_ID,
+    reconciliation_status: "reconciled",
+    kas_usd_rate: "0.10000000",
+    refund_kas_usd_rate: "0.9",
+    refund_usd_value: "9.00",
+    refunds: [
+      refund("new", { refund_kas_usd_rate: exactRate, refund_usd_value: exactValue }),
+      refund("numeric", { refund_kas_usd_rate: 0.125, refund_usd_value: 0 }),
+      refund("old"),
+      refund("null", { refund_kas_usd_rate: null, refund_usd_value: "1.00" }),
+      refund("unsafe", { refund_kas_usd_rate: "=1+1", refund_usd_value: "@cmd" }),
+    ],
+  };
+  const gatewayHeader = ["session_id", "order_id", "row_type", "refund_id", "refund_asset", "refund_asset_amount"];
+  const newTail = ["refund_kas_usd_rate", "refund_usd_value"];
+  const gatewayRows = [
+    [VALID_SESSION_ID, 'a, "quoted"\nline', "order", "", "", ""],
+    [VALID_SESSION_ID, "ORD-1", "refund", "new", "KAS", "1.00000000"],
+    [VALID_SESSION_ID, "ORD-1", "refund", "old", "KAS", "1.00000000"],
+    [VALID_SESSION_ID, "ORD-1", "refund", "unsafe", "KAS", "1.00000000"],
+  ];
+  const additions = [["0.9", "9.00"], [exactRate, exactValue], ["", "1.00"], ["=1+1", "@cmd"]];
+  const encode = (header, rows) => [header, ...rows].map((r) => r.join(",")).join("\r\n");
+  const proxy = async (body, name) => {
+    const response = await proxyPayOpsExport("/v1/pay/export.csv", "csv", name, {
+      baseUrl: "http://gateway.test",
+      fetchImpl: async () => new Response(body, { status: 200 }),
+    });
+    assert.equal(response.status, 200);
+    return parseCsv(await response.text());
+  };
+  const gatewayColumns = [...gatewayHeader, ...newTail];
+  const gatewayCsv = toCsv(
+    gatewayColumns,
+    gatewayRows.map((row, i) => Object.fromEntries(gatewayColumns.map((column, j) => [column, [...row, ...additions[i]][j]]))),
+  );
+  const orders = await proxy(gatewayCsv, "orders.csv");
+  const bookkeeping = await proxy(gatewayCsv, "bookkeeping.csv");
+  const period = parseCsv(toCsv(PAY_ORDER_REFUND_EXPORT_COLUMNS, payOrderExportRowsWithRefunds([order])));
+
+  const ordersPanel = fs.readFileSync(path.resolve("components/pay-ops-panel.tsx"), "utf8");
+  const tax = fs.readFileSync(path.resolve("components/tax-export.tsx"), "utf8");
+  assert.match(ordersPanel, /\/api\/pay\/export\?format=/);
+  assert.match(tax, /Bookkeeping CSV/);
+  assert.match(tax, /fetch\("\/api\/pay\/export\?"/);
+  assert.match(tax, /columns=\{PAY_ORDER_REFUND_EXPORT_COLUMNS\}/);
+
+  assert.deepEqual(orders[0], gatewayColumns);
+  assert.deepEqual(bookkeeping[0], gatewayColumns);
+  assert.deepEqual(period[0], [
+    ...PAY_ORDER_EXPORT_COLUMNS,
+    "row_type", "refund_id", "refund_txid", "refund_kas", "refund_date_utc", "refund_asset", "refund_asset_amount",
+    "refund_kas_usd_rate", "refund_usd_value",
+  ]);
+  for (const csv of [orders, bookkeeping, period]) {
+    assert.deepEqual(csv[1].slice(-2), ["", ""], "sale");
+    assert.deepEqual(csv[2].slice(-2), [exactRate, exactValue], "refund with stored rate");
+  }
+  for (const csv of [orders, bookkeeping]) {
+    assert.deepEqual(csv[3].slice(-2), ["", ""], "older refund");
+    assert.deepEqual(csv[4].slice(-2), ["'=1+1", "'@cmd"]);
+    gatewayRows.forEach((row, i) => assert.deepEqual(csv[i + 1].slice(0, -2), row));
+  }
+  assert.deepEqual(period[3].slice(-2), ["0.125", "0"]);
+  assert.deepEqual(period[4].slice(-2), ["", ""], "older refund");
+  assert.deepEqual(period[5].slice(-2), ["", ""], "refund with null rate");
+  assert.deepEqual(period[6].slice(-2), ["'=1+1", "'@cmd"]);
+  assert.equal(period[1][period[0].indexOf("kas_usd_rate")], "0.10000000");
+
+  const legacy = encode(
+    gatewayHeader.map(exportCsvField),
+    gatewayRows.map((row) => row.map(exportCsvField)),
+  );
+  assert.deepEqual(await proxy(legacy, "legacy.csv"), [
+    gatewayColumns,
+    ...gatewayRows.map((row) => [...row, "", ""]),
+  ]);
+
+  const { parseGatewayJson } = await import("./safe-json.ts");
+  assert.deepEqual(
+    parseGatewayJson('{"refund_kas_usd_rate":0.12345678901234567890,"refund_usd_value":1e-8,"other":1.25}'),
+    { refund_kas_usd_rate: "0.12345678901234567890", refund_usd_value: "1e-8", other: 1.25 },
+  );
+
+  for (const file of ["app/docs/pay/page.tsx", "lib/docs-markdown.ts"]) {
+    const doc = fs.readFileSync(path.resolve(file), "utf8");
+    for (const column of newTail) assert.ok(doc.includes(column), file + " " + column);
+    assert.ok(doc.includes("Sale rows use the KAS/USD rate locked at checkout."), file);
+    assert.ok(doc.includes("Refund rows use the KAS/USD rate on the day the refund completed."), file);
+  }
 });
 
 test("dashboard refund CSV neutralizes formulas and quotes special characters", () => {
@@ -836,12 +942,13 @@ test("dashboard refund CSV appends exact asset amounts for KAS, USDC and USDT", 
     toCsv(PAY_ORDER_REFUND_EXPORT_COLUMNS, payOrderExportRowsWithRefunds([order])),
   );
   assert.deepEqual(headers.slice(0, PAY_ORDER_EXPORT_COLUMNS.length), [...PAY_ORDER_EXPORT_COLUMNS]);
-  assert.deepEqual(headers.slice(-7), [
+  assert.deepEqual(headers.slice(-9), [
     "row_type", "refund_id", "refund_txid", "refund_kas", "refund_date_utc", "refund_asset", "refund_asset_amount",
+    "refund_kas_usd_rate", "refund_usd_value",
   ]);
-  assert.deepEqual(orderRow.slice(-7), ["order", "", "", "", "", "", ""]);
+  assert.deepEqual(orderRow.slice(-9), ["order", "", "", "", "", "", "", "", ""]);
   assert.deepEqual(
-    refundRows.map((r) => r.slice(-2)),
+    refundRows.map((r) => r.slice(-4, -2)),
     cases.map(([asset, , , expected]) => [asset, expected]),
   );
   for (const r of refundRows) assert.equal(r[headers.indexOf("order_id")], "'=1+1");

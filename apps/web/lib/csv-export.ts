@@ -176,6 +176,8 @@ export const PAY_ORDER_REFUND_EXPORT_COLUMNS = [
   "refund_date_utc",
   "refund_asset",
   "refund_asset_amount",
+  "refund_kas_usd_rate",
+  "refund_usd_value",
 ] as const;
 
 /** Stablecoin refunds use the order's USD amount, one stablecoin unit per USD. */
@@ -221,6 +223,8 @@ export function payOrderExportRowsWithRefunds(orders: readonly PayOrder[]): Expo
       refund_date_utc: null,
       refund_asset: null,
       refund_asset_amount: null,
+      refund_kas_usd_rate: null,
+      refund_usd_value: null,
     });
     for (const refund of Array.isArray(order.refunds) ? order.refunds : []) {
       if (!refund || refund.status !== "completed") continue;
@@ -230,6 +234,7 @@ export function payOrderExportRowsWithRefunds(orders: readonly PayOrder[]): Expo
       for (const column of PAY_ORDER_REFUND_EXPORT_COLUMNS) row[column] = null;
       const date = str(refund.completed_at);
       const refundedAsset = refundAssetAmount(refund, order, sompi);
+      const [refundRate, refundUsd] = refundRateValues(refund.refund_kas_usd_rate, refund.refund_usd_value);
       rows.push({
         ...row,
         settled_at_utc: date,
@@ -248,10 +253,85 @@ export function payOrderExportRowsWithRefunds(orders: readonly PayOrder[]): Expo
         refund_date_utc: date,
         refund_asset: refundedAsset.asset,
         refund_asset_amount: refundedAsset.amount,
+        refund_kas_usd_rate: refundRate,
+        refund_usd_value: refundUsd,
       });
     }
   });
   return rows;
+}
+
+function refundRateValues(storedRate: unknown, storedValue: unknown): [string | null, string | null] {
+  const rate = str(storedRate);
+  if (rate === null || rate.trim() === "") return [null, null];
+  const value = str(storedValue);
+  return [rate, value === "" ? null : value];
+}
+
+function isPayRefundCsv(header: readonly string[]): boolean {
+  const n = header.length;
+  return (
+    (header[n - 2] === "refund_asset" && header[n - 1] === "refund_asset_amount") ||
+    (header[n - 2] === "refund_kas_usd_rate" && header[n - 1] === "refund_usd_value")
+  );
+}
+
+/** Orders and Bookkeeping share the gateway CSV. Keep every existing cell and its original encoding. */
+export function appendGatewayRefundRates(text: string): string {
+  if (!text) return text;
+  const records: { cells: string[]; raw: string[]; ending: string }[] = [];
+  let cells: string[] = [];
+  let raw: string[] = [];
+  let start = 0;
+  let quoted = false;
+  const field = (end: number) => {
+    const value = text.slice(start, end);
+    const original = records.length === 0 && cells.length === 0 && value.startsWith("\uFEFF") ? value.slice(1) : value;
+    raw.push(value);
+    cells.push(original.length >= 2 && original.startsWith('"') && original.endsWith('"') ? original.slice(1, -1).replace(/""/g, '"') : original);
+  };
+  const finish = (end: number, ending: string) => {
+    field(end);
+    records.push({ cells, raw, ending });
+    cells = [];
+    raw = [];
+  };
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '"') quoted = !quoted;
+    else if (!quoted && ch === ",") {
+      field(i);
+      start = i + 1;
+    } else if (!quoted && (ch === "\n" || ch === "\r")) {
+      const ending = ch === "\r" && text[i + 1] === "\n" ? "\r\n" : ch;
+      finish(i, ending);
+      i += ending.length - 1;
+      start = i + 1;
+      if (records.length === 1 && !isPayRefundCsv(records[0]!.cells)) return text;
+    }
+  }
+  if (quoted) return text;
+  if (start < text.length || cells.length > 0) finish(text.length, "");
+  const header = records[0]?.cells;
+  if (!header || !isPayRefundCsv(header)) return text;
+  const hasRates = header[header.length - 2] === "refund_kas_usd_rate";
+  const rowType = header.indexOf("row_type");
+
+  return records
+    .map((record, index) => {
+      const original = record.raw.join(",");
+      if (index === 0) return original + (hasRates ? "" : ",refund_kas_usd_rate,refund_usd_value") + record.ending;
+      if (record.raw.length === 1 && record.raw[0] === "") return record.ending;
+      if (!hasRates) return original + ",," + record.ending;
+      const n = record.cells.length;
+      if (n !== header.length) return original + record.ending;
+      const [rate, value] =
+        rowType >= 0 && record.cells[rowType] === "refund"
+          ? refundRateValues(record.cells[n - 2], record.cells[n - 1])
+          : [null, null];
+      return record.raw.slice(0, n - 2).join(",") + "," + csvField(rate) + "," + csvField(value) + record.ending;
+    })
+    .join("");
 }
 
 function needsRefundDetails(order: PayOrder): boolean {
