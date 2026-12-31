@@ -77,6 +77,7 @@ export function DirectoryExplorer({ entries }: { entries: DirectoryEntry[] }) {
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return entries.filter((e) => {
+      if (e.visibility === "private") return false;
       if (!categoryMatches(e.category, category)) return false;
       if (hasScoredEntries && !meetsMinScore(e.reputation, minScore)) return false;
       if (role !== null && !(e.agent_roles ?? []).includes(role)) return false;
@@ -171,6 +172,9 @@ export function DirectoryExplorer({ entries }: { entries: DirectoryEntry[] }) {
                   <DemoChip slug={e.slug} payTo={e.pay_to} />
                   <ReputationChip reputation={e.reputation} />
                   <NodeHealthBadge health={e.node_health} />
+                  {e.listing_type === "agent" ? (
+                    <span className="badge border-kas-800 bg-kas-500/10 text-kas-300" data-directory-agent-badge="">Agent</span>
+                  ) : null}
                   {categoryLabel(e.category) ? (
                     <span className="badge border-zinc-700 bg-zinc-900 text-zinc-400" data-directory-category-badge={normalizeCategorySlugSafe(e.category)}>
                       {categoryLabel(e.category)}

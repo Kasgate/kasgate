@@ -1,6 +1,7 @@
 import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
-import { buildUpdatePayload } from "@/lib/server/endpoint-input";
+import { buildUpdatePayload, type PayloadResult } from "@/lib/server/endpoint-input";
+import { hasAgentUpdate, splitAgentUpdate } from "@/lib/seller-agent-listing";
 import { gatewayRequest } from "@/lib/server/gateway";
 import { fromGatewayFailure, isAuth, jsonError, jsonOk, readJsonBody, requireSession } from "@/lib/server/route";
 import { stringifyWithIntegers } from "@/lib/safe-json";
@@ -28,7 +29,19 @@ export async function PATCH(request: NextRequest, context: Context): Promise<Nex
   const body = await readJsonBody(request);
   if (!body) return jsonError("Request body must be a JSON object", 400);
 
-  const built = await buildUpdatePayload(body);
+  let built: PayloadResult;
+  if (hasAgentUpdate(body)) {
+    const split = splitAgentUpdate(body);
+    if (!split.ok) return jsonError(split.error, 422, "invalid_request");
+    if (Object.keys(split.rest).length > 0) {
+      const rest = await buildUpdatePayload(split.rest);
+      built = rest.ok ? { ok: true, payload: { ...rest.payload, ...split.agent } } : rest;
+    } else {
+      built = { ok: true, payload: split.agent };
+    }
+  } else {
+    built = await buildUpdatePayload(body);
+  }
   if (!built.ok) return jsonError(built.error, 422);
 
   const result = await gatewayRequest<EndpointRead>(`/v1/endpoints/${id}`, {

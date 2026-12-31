@@ -1001,6 +1001,16 @@ export interface TaxReportRow {
 /* ------------------------------------------------------------------ public directory */
 
 export interface DirectoryEntry {
+  listing_type?: "api" | "agent";
+  visibility?: "public" | "private" | null;
+  agent?: {
+    name: string;
+    framework?: string | null;
+    category?: string | null;
+    connection_type: "rest" | "webhook" | "mcp" | "a2a";
+    logo_url?: string | null;
+    description?: string | null;
+  } | null;
   slug: string;
   name: string;
   description: string | null;

@@ -251,7 +251,7 @@ export function SellerListingWizard({ initialSignedIn }: { initialSignedIn: bool
       ) : null}
 
       {listingType === "agent" ? (
-        <SellerAgentListingForm signedIn={session === "signedIn"} signedOut={session === "signedOut"} onSignedOut={() => setSession("signedOut")} />
+        <SellerAgentListingForm payoutMissing={payoutMissing} signedIn={session === "signedIn"} signedOut={session === "signedOut"} onSignedOut={() => setSession("signedOut")} />
       ) : null}
 
       {listingType === "api" && step === 1 ? (

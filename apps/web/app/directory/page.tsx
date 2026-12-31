@@ -3,6 +3,7 @@ import type { Metadata } from "next";
 import { Suspense } from "react";
 import Link from "next/link";
 import { DirectoryExplorer } from "@/components/directory-explorer";
+import { publicDirectoryEntries } from "@/lib/seller-agent-listing";
 import { TrustGuarantees } from "@/components/trust-guarantees";
 import { gatewayRequest } from "@/lib/server/gateway";
 import { formatKas } from "@/lib/sompi";
@@ -52,7 +53,7 @@ export default async function DirectoryPage() {
             {PREPAID_CREDIT_FEE_LINE}
           </p>
           <Suspense fallback={null}>
-            <DirectoryExplorer entries={result.data.endpoints} />
+            <DirectoryExplorer entries={publicDirectoryEntries(result.data.endpoints)} />
           </Suspense>
         </>
       ) : (
