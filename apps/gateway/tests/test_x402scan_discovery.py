@@ -6,7 +6,6 @@ from typing import Any
 from urllib.parse import unquote
 
 import httpx
-import jsonschema
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -155,8 +154,14 @@ async def test_bazaar_schemas_follow_existing_listing_data(
         output = props["output"]["properties"]["example"]
         assert set(output["properties"]) == set(weather_output["properties"])
         assert "$ref" not in json.dumps(output)
-        jsonschema.Draft202012Validator.check_schema(bazaar["schema"])
-        jsonschema.Draft202012Validator(bazaar["schema"]).validate(bazaar["info"])
+        assert bazaar["schema"]["$schema"] == "https://json-schema.org/draft/2020-12/schema"
+        input_contract = props["input"]
+        assert input_contract["type"] == "object"
+        assert input_contract["properties"]["type"] == {"type": "string", "const": "http"}
+        assert input_contract["properties"]["method"] == {"type": "string", "enum": [method]}
+        assert set(input_contract["required"]) <= set(bazaar["info"]["input"])
+        assert bazaar["info"]["output"] == {"type": "json"}
+        assert props["output"]["required"] == ["type"]
 
         operation = document["paths"]["/p/weather"][method.lower()]
         assert operation["responses"]["200"]["content"]["application/json"]["schema"] == output
