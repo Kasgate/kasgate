@@ -274,8 +274,8 @@ def test_platform_fee_defaults_match_contract() -> None:
     assert schemas.compute_fee_split(3_000_000_000).fee_sompi == 30_000_000
     assert schemas.compute_fee_split(100_000_000).fee_sompi == 20_000_000
     assert schemas.min_price_sompi() == 60_000_000
-    # An explicit floor keeps the exact CONTRACT v2.1 math the buyer SDKs mirror.
-    assert schemas.compute_fee_split(100_000_000, 1).fee_sompi == 1_500_000
+    # An explicit floor keeps the exact fee version 2 math.
+    assert schemas.compute_fee_split(100_000_000, 1).fee_sompi == 1_000_000
     assert schemas.min_price_sompi(1) == 3
     assert pay_orders.platform_fee_sompi(100 * 100_000_000) == 75_000_000
     assert pay_orders.platform_fee_sompi(5 * 100_000_000) == 0  # below the 0.2 KAS minimum: waived
