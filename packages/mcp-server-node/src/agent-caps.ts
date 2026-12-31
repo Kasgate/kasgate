@@ -99,7 +99,7 @@ export function parseAgentCapsJson(text: string, origin: string): AgentCapsConfi
       throw new PolicyError(`Invalid agent caps config in ${origin}: agents must be an object`);
     }
     for (const [id, value] of Object.entries(root.agents as Record<string, unknown>)) {
-      if (!AGENT_ID_RE.test(id)) {
+      if (!AGENT_ID_RE.test(id) || id === "__proto__" || id === "constructor" || id === "prototype") {
         throw new PolicyError(`Invalid agent caps config in ${origin}: agent id ${JSON.stringify(id)} is not allowed`);
       }
       if (id.startsWith("kgb_") && id.length > 12) {

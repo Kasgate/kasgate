@@ -1,7 +1,7 @@
 {
   "identifier": "kasgate-mcp-server",
   "name": "KasGate MCP Server",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "MCP server and Kaspa agent wallet for KasGate HTTP 402 and MPP endpoints.",
   "author": "KasGate",
   "authorUrl": "https://github.com/Kasgate",
@@ -17,7 +17,7 @@
   "artifacts": {
     "npm": {
       "packageName": "@kasgate/mcp-server",
-      "version": "0.1.5"
+      "version": "0.1.6"
     }
   },
   "deploymentOptions": [
@@ -144,6 +144,15 @@
     {
       "name": "wallet_status",
       "description": "Show the Agent Wallet public Kaspa address, network, balance, spend caps, spending, and seller allowlist.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "budget_status",
+      "description": "Show the active agent budget: effective per call and daily spend caps and their source, spend committed today, reserved spend, and remaining daily budget.",
       "inputSchema": {
         "type": "object",
         "properties": {},

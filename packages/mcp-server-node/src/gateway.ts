@@ -208,6 +208,9 @@ export function selectPaymentRail(challenges: Parsed402Challenges): {
   throw new ProtocolError("No supported Kaspa payment rail was advertised in the HTTP 402 response");
 }
 
+const AGENT_BUDGET_NO_LOCAL_CAPS_REASON =
+  "agent budget key payments are disabled because no explicit local spend cap is configured; set KASGATE_AGENT_CAPS, KASGATE_AGENT_CAPS_FILE, KASGATE_MAX_PER_CALL_KAS, KASGATE_MAX_PER_PAYMENT_KAS, KASGATE_DAILY_LIMIT_KAS, or KASGATE_DAILY_CAP_KAS to enable them";
+
 export class KasGateAgentClient {
   readonly key: KaspaAgentKey;
   readonly policy: ParsedPolicy;
@@ -1657,9 +1660,7 @@ export class KasGateAgentClient {
       throw new PolicyError("agent budget key is " + budget.server.status + " on the gateway; refusing to pay");
     }
     if (budget.server === null && !budget.localExplicit) {
-      throw new PolicyError(
-        "agent budget key limits could not be read from the gateway and no local caps are configured; refusing to pay (set KASGATE_AGENT_CAPS, KASGATE_MAX_PER_CALL_KAS, or KASGATE_DAILY_LIMIT_KAS)",
-      );
+      throw new PolicyError("refusing to pay: " + AGENT_BUDGET_NO_LOCAL_CAPS_REASON);
     }
     const walletEval = evaluatePolicy({ slug, amountSompi: priceSompi, policy: this.policy, dailyUsedSompi: 0n });
     if (!walletEval.allowed) {
@@ -1812,7 +1813,7 @@ export class KasGateAgentClient {
       const local = this.localAgentCaps();
       let paymentBlockedReason: string | null = null;
       if (this.#agentBudgetKey !== null && budget.server === null && !budget.localExplicit) {
-        paymentBlockedReason = "agent budget key limits could not be read from the gateway and no local caps are configured";
+        paymentBlockedReason = AGENT_BUDGET_NO_LOCAL_CAPS_REASON;
       }
       return {
         agent: { kind: ident.kind, id: ident.id, label: ident.label },

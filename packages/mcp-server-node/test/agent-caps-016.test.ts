@@ -9,6 +9,7 @@ import {
   KasGateAgentClient,
   KaspaAgentKey,
   loadAgentCapsConfig,
+  MCP_TOOLS,
   McpStdioServer,
   parseAgentCapsJson,
   PolicyError,
@@ -98,6 +99,31 @@ function makeBudgetClient(dir: string, fetchMock: typeof fetch | ReturnType<type
 const prefix = BUDGET_KEY.slice(0, 12);
 
 describe("per agent caps config", () => {
+  it("rejects reserved object property names as agent ids", () => {
+    const dir = makeTmpDir();
+    const ledgerPath = path.join(dir, "spend-ledger.json");
+    for (const id of ["__proto__", "constructor", "prototype"]) {
+      const text = '{"agents":{' + JSON.stringify(id) + ':{"maxPerCallKas":"1"}}}';
+      expect(() => parseAgentCapsJson(text, "test")).toThrow(PolicyError);
+      expect(() => loadAgentCapsConfig({ KASGATE_AGENT_CAPS: text }, ledgerPath)).toThrow(PolicyError);
+      fs.writeFileSync(path.join(dir, "agent-caps.json"), text, { mode: 0o600 });
+      expect(() => loadAgentCapsConfig({}, ledgerPath)).toThrow(PolicyError);
+    }
+    expect(parseAgentCapsJson('{"agents":{"research-agent":{"maxPerCallKas":"1"}}}', "test").agents.has("research-agent")).toBe(true);
+  });
+
+  it("keeps lhm.plugin.json in sync with the server version and tools", () => {
+    const plugin = JSON.parse(fs.readFileSync(new URL("../lhm.plugin.json", import.meta.url), "utf8")) as {
+      version: string;
+      artifacts: { npm: { version: string } };
+      tools: Array<{ name: string }>;
+    };
+    expect(plugin.version).toBe(SERVER_VERSION);
+    expect(plugin.artifacts.npm.version).toBe(SERVER_VERSION);
+    expect(plugin.tools).toHaveLength(9);
+    expect(plugin.tools.map((t) => t.name)).toEqual(MCP_TOOLS.map((t) => t.name));
+  });
+
   it("parses agents and default, and fails closed on invalid values", () => {
     const cfg = parseAgentCapsJson(JSON.stringify({ agents: { a1: { maxPerCallKas: "0.5", dailyLimitKas: "2" } }, default: { dailyLimitKas: "1" } }), "test");
     expect(cfg.agents.get("a1")?.maxPerCallSompi).toBe(50_000_000n);
@@ -224,8 +250,21 @@ describe("agent budget key per agent caps", () => {
     const status = (await client.getBudgetStatus()) as Record<string, unknown>;
     expect(status.serverLookup).toBe("unavailable");
     expect((status.perCallCap as { source: string }).source).toBe("local");
-    expect(status.paymentBlockedReason).toMatch(/no local caps are configured/);
-    await expect(client.callPaidEndpoint({ slug: "echo-api" })).rejects.toThrow(/no local caps are configured/);
+    expect(status.paymentBlockedReason).toMatch(/no explicit local spend cap is configured/);
+    expect(status.paymentBlockedReason).not.toMatch(/could not be read/);
+    for (const setting of [
+      "KASGATE_AGENT_CAPS",
+      "KASGATE_AGENT_CAPS_FILE",
+      "KASGATE_MAX_PER_CALL_KAS",
+      "KASGATE_MAX_PER_PAYMENT_KAS",
+      "KASGATE_DAILY_LIMIT_KAS",
+      "KASGATE_DAILY_CAP_KAS",
+    ]) {
+      expect(status.paymentBlockedReason).toContain(setting);
+    }
+    await expect(client.callPaidEndpoint({ slug: "echo-api" })).rejects.toThrow(
+      "refusing to pay: " + String(status.paymentBlockedReason),
+    );
     expect(seen.some((x) => x.key !== null)).toBe(false);
     expect(client.ledger.listEntries()).toHaveLength(0);
 
