@@ -35,7 +35,7 @@ Platform fee = `max(ceil(total * 100 / 10_000), 0.2 KAS)`, calculated in sompi. 
 - Network fees are passed on at cost, with no markup.
 - Direct on-chain payments are available from the minimum price of 0.6 KAS. Payment channels are optional and available only on Testnet 10. Prepaid credit is a separate optional payment method.
 
-Minimum endpoint price = 3 * MIN_OUTPUT_SOMPI = 60000000 sompi (0.6 KAS) at the default floor (merchant output >= 2*floor, see v2.3), per schemas.min_price_sompi(). The platform fee is 0.2 KAS for prices up to and including 20 KAS, and 1% rounded up above that. See CONTRACT v2.15 for the legacy Testnet 10 fee version 1 fallback.
+Minimum endpoint price = 3 * MIN_OUTPUT_SOMPI = 60000000 sompi (0.6 KAS) at the default floor (merchant output >= 2*floor, see v2.3), per schemas.min_price_sompi(). The platform fee is 0.2 KAS for prices up to and including 20 KAS, and 1% rounded up above that. Testnet 10 and Mainnet charge the same standard fee. See CONTRACT v2.15.
 On-chain: outputs[0] = merchant (payTo) EXACT merchant amount, outputs[1] = treasury (feeTo) EXACT fee.
 outputs[2+] allowed only as change. Generator/create_transaction keep payment outputs first.
 
@@ -450,18 +450,14 @@ The public schedule is served at **GET /v1/fees** (public, no auth) and defined 
 - **L1 network fees** are passed through at cost. **Stablecoin swap spread** (bounded by the 2 % buffer) is its own line: quotes and settlements carry `line_items` (`swap_input`, `swap_spread` within it, `kasgate_fee`, `network_fee`).
 - Pay sessions carry `platform_fee_bps` and `settlement_route` (`direct_l1` from 26.67 KAS, else `vault`, advisory). The treasury address is unchanged.
 
-### Dual-rate 402 handshake (`X-KasGate-Fee-Version`)
+### 402 handshake (`X-KasGate-Fee-Version`)
 
-- Clients send `X-KasGate-Fee-Version: 2` on the 402 probe **and** on the paid retry. The gateway then mints a fee version 2 challenge: `platformFee.feeAmount = max(ceil(total * 100 / 10_000), 0.2 KAS)`, `extra.feeVersion = 2`, `extra.feeBps = 100`, and the response carries `X-KasGate-Fee-Version: 2`. The stored challenge keeps its fee version, so the retry is verified against exactly the split it advertised.
-- **No header, or `1`** (testnet-10 only): the exact legacy v1 shape — 150 bps, no fee fields in `extra` (KAS-priced endpoints have no `extra`), no response header. Any other value is **400 `unsupported_fee_version`**.
-- k402 offers and prepaid deposit quotes follow the request's fee version (100 or 150 bps).
-- SDKs validate `extra.feeBps` and **fail closed** outside 0..150, refuse an unknown `extra.feeVersion`, and refuse `feeBps` without `feeVersion`. A v1 challenge is validated at 150 bps on testnet-10 only.
-- Receipts (`kasgate-receipt-v1`) do not encode a rate, so receipts from v1 and v2 payments both verify unchanged.
-
-### v1 fallback retirement and Mainnet
-
-- The 1.5 % v1 fallback retires **2 weeks after the fee-version-2 SDKs are published on testnet-10: target 2026-12-31**. After that the gateway will treat a missing header as fee version 2 and the v1 shape will be removed (tracked in a follow-up issue).
-- **Mainnet uses fee version 2 only, at 1.0 % for standard endpoints, with no legacy fallback.** On `kaspa:mainnet` the gateway always issues fee version 2 whether or not the header is sent (a `1` is treated as 2), and `PaymentRequired` refuses a mainnet challenge without `extra.feeVersion = 2`. `GET /v1/fees` reports `v1_fallback_fee_bps` and `v1_fallback_retirement_target` as null there. SDKs refuse a mainnet challenge without fee version 2.
+- **Testnet 10 and Mainnet both charge 1% (100 bps) for standard HTTP 402 endpoints**, rounded up to a whole sompi, with a minimum fee of 0.2 KAS. KasRelay charges 1.5% (150 bps) with the same minimum. Channels already funded on the earlier 1.5% covenant still close under their own script.
+- The gateway always issues the fee version 2 challenge, whether `X-KasGate-Fee-Version` is absent, `1` or `2`: `platformFee.feeAmount = max(ceil(total * 100 / 10_000), 0.2 KAS)` for standard endpoints, `extra.feeVersion = 2`, `extra.feeBps = 100` (150 for KasRelay), and the response carries `X-KasGate-Fee-Version: 2`. Any other header value is **400 `unsupported_fee_version`**.
+- k402 offers and prepaid deposit quotes use the same rates. The gateway refuses stored challenges and prepaid deposit quotes whose fee differs from the endpoint rate, asking the client to use a fresh challenge.
+- SDKs validate `extra.feeBps` and **fail closed** outside 0..150, refuse an unknown `extra.feeVersion`, and refuse `feeBps` without `feeVersion`.
+- Receipts (`kasgate-receipt-v1`) do not encode a rate, so receipts from earlier payments and current payments both verify unchanged.
+- `GET /v1/fees` reports `v1_fallback_fee_bps` and `v1_fallback_retirement_target` as null on both networks.
 
 ## Notes from the funded testnet-10 run
 - Node RPC UTXO entries return scriptPublicKey as a hex string "<u16 BE version><script>" (e.g. "0000"+"20<xonly>ac"), not only the dict form; parsers MUST accept both.
@@ -1424,3 +1420,25 @@ Additive, strictly non-custodial contract wiring GateKeeper routing (`POST /v1/g
 ### Covenant Health Metrics & MCP Vault Tools
 * **Metrics:** `GET /v1/gatekeeper/covenants/metrics` (JSON) and `GET /v1/gatekeeper/covenants/metrics.prom` (Prometheus) expose `open_vaults`, `accepted_vouchers`, `cooperative_closes`, `batch_closes`, `refunds`, `failed_preflight_checks`, and `total_settled_sompi`.
 * **MCP tools (`@kasgate/mcp-server`):** `vault_open`, `vault_check`, and `vault_close` enforce testnet-10 network checks, `0.41 KAS` minimum capacity/close, wallet spend caps, `0600` + `O_NOFOLLOW` atomic persistence, and strict owner-treasury vs scoped agent sub-key isolation.
+
+## KasGate Pay accounting export
+
+CSV export: `GET /v1/pay/export.csv`. Each order has one order row, followed by one row for each completed refund. The JSON export `GET /v1/pay/export.json` keeps one entry per order.
+
+Date filters (`from_ts`, `to_ts`, `from` and `to`) use the order creation date, so refunds appear in the period of their order, even when a refund was completed later.
+
+The export includes at most 10000 orders. Refund rows do not count toward this limit, and every completed refund of an included order is exported with it. The `X-KasGate-Export-Truncated` response header is `true` when more orders matched.
+
+These columns are appended to the CSV, after all earlier columns:
+
+| Column | Meaning |
+| --- | --- |
+| `row_type` | `order` or `refund` |
+| `refund_id` | Identifier of the individual refund |
+| `refund_txid` | Transaction id of the refund payout |
+| `refund_kas` | Amount of the individual refund in KAS, with 8 decimal places |
+| `refund_date_utc` | UTC time when the refund was completed |
+| `refund_asset` | Asset of the refund: `KAS`, `USDC` or `USDT` |
+| `refund_asset_amount` | Exact amount refunded in `refund_asset`: 8 decimal places for `KAS`, 6 for `USDC` and `USDT` |
+
+Refund rows link to their order through `session_id` and `order_id`. Order rows leave the six individual refund columns empty and keep the existing refund summary columns (`refund_count`, `refunded_kas`, `refunded_usd` and `refund_tx_hashes`).

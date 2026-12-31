@@ -158,6 +158,9 @@ CSV_COLUMNS: Final = (
     "refund_txid",
     "refund_kas",
     "refund_date_utc",
+    # Refund amount in the asset that was refunded (appended; earlier columns are unchanged).
+    "refund_asset",
+    "refund_asset_amount",
 )
 EXPORT_ASSETS: Final = ("ALL", "KAS", "USDC", "USDT")
 _DATE_ONLY_RE: Final = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
@@ -1203,6 +1206,22 @@ def _csv_kas(sompi: int) -> str:
     return f"{sign}{whole}.{fraction:08d}"
 
 
+def _csv_refund_asset_amount(refund: PayRefund) -> str:
+    """Exact refund amount in the refunded asset: KAS 8 decimals, USDC and USDT 6 decimals."""
+    if refund.asset == "KAS":
+        return _csv_kas(refund.refund_sompi)
+    if refund.asset not in ("USDC", "USDT"):
+        raise ValueError("unsupported refund asset")
+    # Convert the stored decimal to integer base units without floating point or context rounding.
+    numerator, denominator = Decimal(refund.refund_usd).as_integer_ratio()
+    units, remainder = divmod(abs(numerator) * 1_000_000, denominator)
+    if remainder:
+        raise ValueError("refund amount has more than 6 decimal places")
+    whole, fraction = divmod(units, 1_000_000)
+    sign = "-" if numerator < 0 else ""
+    return f"{sign}{whole}.{fraction:06d}"
+
+
 def csv_row(order: PayOrder, refunds: Sequence[PayRefund], settlement: StablecoinSettlement | None = None) -> list[str]:
     hashes = ";".join(r.tx_hash for r in refunds if r.status == PAY_REFUND_COMPLETED and r.tx_hash)
     three = three_hash_fields(order, settlement)
@@ -1244,6 +1263,8 @@ def csv_row(order: PayOrder, refunds: Sequence[PayRefund], settlement: Stablecoi
         None,
         None,
         None,
+        None,
+        None,
     ]
     return [csv_safe(value) for value in values]
 
@@ -1271,6 +1292,8 @@ def csv_refund_row(order: PayOrder, refund: PayRefund) -> list[str]:
         "refund_txid": refund.tx_hash,
         "refund_kas": _csv_kas(refund.refund_sompi),
         "refund_date_utc": completed,
+        "refund_asset": refund.asset,
+        "refund_asset_amount": _csv_refund_asset_amount(refund),
     }
     return [csv_safe(values.get(column)) for column in CSV_COLUMNS]
 

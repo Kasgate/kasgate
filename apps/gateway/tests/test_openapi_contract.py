@@ -18,6 +18,7 @@ from starlette.routing import Match
 
 from app import openapi_spec
 from app.main import create_app
+from app.pay_ops import CSV_COLUMNS
 from app.private402 import HEADER_ENCRYPTED, HEADER_PRIVATE_INDEX, HEADER_REQUEST_TARGET
 from app.proxy import PROXIED_METHODS
 from app.proxy import router as proxy_router
@@ -135,6 +136,17 @@ def test_static_copy_is_byte_identical_to_canonical() -> None:
     """The image is built from apps/gateway, which cannot read ../../docs: the shipped copy must never drift."""
     assert STATIC_COPY.is_file()
     assert STATIC_COPY.read_bytes() == CANONICAL.read_bytes()
+
+
+def test_pay_csv_export_documents_refund_columns(spec: dict[str, Any]) -> None:
+    operation = spec["paths"]["/v1/pay/export.csv"]["get"]
+    response = operation["responses"]["200"]
+    description: str = response["description"]
+    first = description.removeprefix("CSV columns: ").split(" ", 1)[0]
+    rest = description.split("The remaining columns follow in this order: ", 1)[1].split(" ", 1)[0].removesuffix(".")
+    assert [*first.split(","), *rest.split(",")] == list(CSV_COLUMNS)
+    assert "The limit is 10000 orders" in operation["description"]
+    assert "Date filters use the order creation date" in operation["description"]
 
 
 def test_dockerfile_ships_the_static_copy() -> None:

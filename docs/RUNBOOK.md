@@ -206,7 +206,7 @@ The address starts with `kaspatest:q`. That `q` form is a **P2PK Schnorr** addre
 | Rule | Value |
 | --- | --- |
 | Minimum price per call | **0.6 KAS** (60,000,000 sompi) = 3 x `MIN_OUTPUT_SOMPI`. Lower prices are rejected when an endpoint is created. |
-| Platform fee | `max(ceil(price x 100 / 10,000), 0.2 KAS)` for standard endpoints: a **flat 0.2 KAS up to and including 20 KAS** (2,000,000,000 sompi), 1% rounded up above. The merchant receives the rest. Example: 0.6 KAS = 0.4 merchant + 0.2 fee; 20 KAS = 19.8 merchant + 0.2 fee. The legacy fee version 1 fallback on Testnet 10 and KasRelay endpoints use 1.5% instead, with the same 0.2 KAS minimum. |
+| Platform fee | `max(ceil(price x 100 / 10,000), 0.2 KAS)` for standard endpoints on both Testnet 10 and Mainnet: a **flat 0.2 KAS up to and including 20 KAS** (2,000,000,000 sompi), 1% rounded up to a whole sompi above. The merchant receives the rest. Example: 0.6 KAS = 0.4 merchant + 0.2 fee; 20 KAS = 19.8 merchant + 0.2 fee. KasRelay endpoints use 1.5% instead, with the same 0.2 KAS minimum. |
 | Output order | **Output 0 = merchant (exact merchant amount), output 1 = treasury (exact fee).** Anything after that may only be change. |
 | Network fee | Paid by the buyer on top of the price. A 0.6 KAS payment paid 253,400 sompi (about 0.0025 KAS) on testnet-10. Budget at least price + 0.01 KAS. |
 | Change | Must be **0 or at least 0.3 KAS** (30,000,000 sompi), because of the KIP-9 storage-mass limit (100,000 for standard transactions). The SDK adds another UTXO rather than emit small change and raises `DustChangeError` if it cannot. |

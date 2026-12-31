@@ -4,8 +4,9 @@
 
 import csv
 import io
+import uuid
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal, localcontext
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -74,7 +75,15 @@ async def _export(pay: PayHarness, auth: dict[str, str]) -> tuple[list[str], lis
 def test_header_keeps_original_columns_and_appends_refund_columns() -> None:
     assert len(ORIGINAL_COLUMNS) == 37
     assert list(CSV_COLUMNS[:37]) == ORIGINAL_COLUMNS
-    assert list(CSV_COLUMNS[37:]) == ["row_type", "refund_id", "refund_txid", "refund_kas", "refund_date_utc"]
+    assert list(CSV_COLUMNS[37:]) == [
+        "row_type",
+        "refund_id",
+        "refund_txid",
+        "refund_kas",
+        "refund_date_utc",
+        "refund_asset",
+        "refund_asset_amount",
+    ]
 
 
 async def test_order_without_refunds_exports_one_unchanged_order_row(
@@ -84,7 +93,16 @@ async def test_order_without_refunds_exports_one_unchanged_order_row(
     settled = await _settled(pay, merchant_id, auth, "csv-no-refund-pay")
     sid = settled["session_id"]
     header, rows = await _export(pay, auth)
-    assert header == [*ORIGINAL_COLUMNS, "row_type", "refund_id", "refund_txid", "refund_kas", "refund_date_utc"]
+    assert header == [
+        *ORIGINAL_COLUMNS,
+        "row_type",
+        "refund_id",
+        "refund_txid",
+        "refund_kas",
+        "refund_date_utc",
+        "refund_asset",
+        "refund_asset_amount",
+    ]
     assert len(rows) == 1
     row = rows[0]
     assert (row["session_id"], row["order_id"], row["invoice_id"]) == (sid, "ORD-1001", "INV-77")
@@ -244,3 +262,86 @@ def test_negative_kas_and_stablecoin_settlement_formatting() -> None:
     stable_row = dict(zip(CSV_COLUMNS, csv_row(order, [], stable), strict=True))
     assert stable_row["settled_amount"] == "10.000000"
     assert stable_row["kas_amount"] == "0.00000001"
+
+
+@pytest.mark.parametrize(
+    ("asset", "sompi", "usd", "expected_kas", "expected_amount"),
+    [
+        ("KAS", 0, "0.00", "0.00000000", "0.00000000"),
+        ("KAS", 1, "0.00", "0.00000001", "0.00000001"),
+        ("KAS", 123_456_789, "0.12", "1.23456789", "1.23456789"),
+        ("KAS", 2**63 - 1, "1.00", "92233720368.54775807", "92233720368.54775807"),
+        ("USDC", 100_000_000, "0", "1.00000000", "0.000000"),
+        ("USDC", 100_000_000, "1.10", "1.00000000", "1.100000"),
+        ("USDC", 100_000_000, "0.000001", "1.00000000", "0.000001"),
+        ("USDC", 100_000_000, "9007199254740993.123457", "1.00000000", "9007199254740993.123457"),
+        ("USDT", 100_000_000, "2.05", "1.00000000", "2.050000"),
+        ("USDT", 100_000_000, "0.000009", "1.00000000", "0.000009"),
+        ("USDT", 100_000_000, "1E+2", "1.00000000", "100.000000"),
+        ("USDT", 100_000_000, "9999999999999999.99", "1.00000000", "9999999999999999.990000"),
+    ],
+)
+def test_refund_asset_amount_uses_exact_asset_decimals(
+    asset: str, sompi: int, usd: str, expected_kas: str, expected_amount: str
+) -> None:
+    order = _order(sompi)
+    # The refunded asset can differ from the order's settlement asset.
+    order.settlement_asset = "USDT" if asset == "KAS" else "KAS"
+    refund = _refund(sompi)
+    refund.asset = asset
+    refund.refund_usd = Decimal(usd)
+    with localcontext() as context:
+        context.prec = 3
+        context.rounding = ROUND_DOWN
+        row = dict(zip(CSV_COLUMNS, csv_refund_row(order, refund), strict=True))
+    assert row["refund_asset"] == asset
+    assert row["refund_asset_amount"] == expected_amount
+    assert row["refund_kas"] == expected_kas
+
+    order_row = dict(zip(CSV_COLUMNS, csv_row(order, [refund]), strict=True))
+    assert order_row["row_type"] == "order"
+    assert order_row["refund_asset"] == order_row["refund_asset_amount"] == ""
+
+
+async def test_export_includes_each_refund_asset_from_database(
+    pay: PayHarness, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    merchant_id, auth = await _merchant(pay, sessionmaker, "csv-refund-assets")
+    settled = await _settled(pay, merchant_id, auth, "csv-refund-assets-pay")
+    sid = settled["session_id"]
+    order = await _order_row(sessionmaker, sid)
+    assert order is not None
+    cases = [
+        ("KAS", "kaspa", "0.29", "1.23456789", "1.23456789"),
+        ("USDC", "base", "0.29", "1.23456789", "0.290000"),
+        ("USDT", "bnb", "1.01", "1.23456789", "1.010000"),
+    ]
+    async with sessionmaker.begin() as db:
+        for i, (asset, chain, usd, _, _) in enumerate(cases):
+            refund = _refund(123_456_789)
+            refund.id = uuid.uuid4()
+            refund.refund_id = f"rfd_{i + 10:032x}"
+            refund.pay_order_id = order.id
+            refund.merchant_id = order.merchant_id
+            refund.session_id = order.session_id
+            refund.asset = asset
+            refund.chain = chain
+            refund.refund_usd = Decimal(usd)
+            refund.recipient_address = OTHER_ADDRESS
+            refund.payout_uri = "test"
+            refund.memo = "test"
+            refund.tx_hash = f"{i + 10:064x}"
+            refund.settlement_mode = "l1" if asset == "KAS" else "tn10_sandbox"
+            db.add(refund)
+
+    header, rows = await _export(pay, auth)
+    assert header[-2:] == ["refund_asset", "refund_asset_amount"]
+    order_row = rows[0]
+    assert (order_row["session_id"], order_row["row_type"]) == (sid, "order")
+    assert order_row["refund_asset"] == order_row["refund_asset_amount"] == ""
+    actual = {
+        row["refund_asset"]: (row["refund_kas"], row["refund_asset_amount"], row["order_id"])
+        for row in rows
+        if row["row_type"] == "refund"
+    }
+    assert actual == {asset: (kas, amount, order.order_id) for asset, _, _, kas, amount in cases}

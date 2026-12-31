@@ -1429,7 +1429,7 @@ class StoredChallenge:
     private_hd: DerivedAddress | None  # kasgate-private-402-v1: the derived address this nonce is bound to
 
 
-async def _load_challenge(redis: Redis, nonce: str) -> StoredChallenge | None:
+async def _load_challenge(redis: Redis, nonce: str, *, expected_fee_bps: int = 100) -> StoredChallenge | None:
     """The challenge stored for `nonce`, or None when it is missing, expired or unreadable."""
     raw = await redis.get(nonce_key(nonce))
     if raw is None:
@@ -1443,6 +1443,9 @@ async def _load_challenge(redis: Redis, nonce: str) -> StoredChallenge | None:
         logger.error("stored challenge for nonce %s is unreadable", nonce, exc_info=True)
         return None
     if required.fee_version != 2:
+        return None
+    # Standard endpoints use 100 bps; only the KasRelay endpoint caller expects a different rate.
+    if required.extra is None or required.extra.feeBps != expected_fee_bps:
         return None
     if not isinstance(slug, str) or required.nonce != nonce or required.expiresAt <= datetime.now(UTC):
         return None
@@ -2877,7 +2880,7 @@ async def _pay_with_v1_signature(
     tx_id = signature.txId
     nonce = signature.nonce
     try:
-        challenge = await _load_challenge(redis, nonce)
+        challenge = await _load_challenge(redis, nonce, expected_fee_bps=endpoint_x402_fee_bps(endpoint.agent_roles))
     except RedisError:
         logger.exception("payment challenge store unavailable")
         return _error(503, "service_unavailable", "payment replay protection is temporarily unavailable")

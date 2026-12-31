@@ -45,7 +45,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
 from app.deps import PaymentVerifier, RateProvider, get_db_session, get_engine, get_http_client, get_oracle, get_redis
-from app.fees import endpoint_x402_fee_bps
+from app.fees import KASRELAY_FEE_BPS, X402_FEE_BPS_V2, endpoint_x402_fee_bps
 from app.kaspa_types import validate_kaspa_address
 from app.ledger import (
     credit_expiry,
@@ -375,7 +375,7 @@ async def quote_deposit(
         logger.exception("prepaid balance lookup failed")
         return _store_unavailable()
     current = 0 if balance is None else balance.balance_sompi
-    # KasRelay (kaspa-node) endpoints are billed at 150 bps; other endpoints at the request's fee version rate.
+    # KasRelay endpoints are billed at 150 bps; other endpoints at 100 bps.
     fee_bps = endpoint_x402_fee_bps(endpoint.agent_roles)
     split = compute_fee_split(payload.amount_sompi, fee_bps=fee_bps)
     try:
@@ -438,6 +438,9 @@ async def _load_deposit_challenge(redis: Redis, nonce: str) -> tuple[str, str, P
         not isinstance(slug, str)
         or not isinstance(payer, str)
         or required.fee_version != 2
+        # The deposit handlers below accept the KasRelay rate only for KasRelay endpoints.
+        or required.extra is None
+        or required.extra.feeBps not in (X402_FEE_BPS_V2, KASRELAY_FEE_BPS)
         or required.nonce != nonce
         or required.expiresAt <= datetime.now(UTC)
     ):
@@ -533,6 +536,8 @@ async def deposit(
     endpoint, merchant_address = found
     if required.payTo != merchant_address:
         return _error(402, "payment_expired", "the merchant's payout address changed; request a new quote")
+    if required.fee_bps != endpoint_x402_fee_bps(endpoint.agent_roles):
+        return _error(402, "payment_expired", "the deposit quote uses a different fee rate; request a new quote")
 
     # Pure checks first (outputs 0 merchant / 1 treasury exact, payload nonce, payerProof): nothing reaches a lock.
     try:
@@ -927,6 +932,8 @@ async def fund_and_pay(
         endpoint, merchant_address = found
         if required.payTo != merchant_address:
             return _error(402, "payment_expired", "the merchant's payout address changed; request a new quote")
+        if required.fee_bps != endpoint_x402_fee_bps(endpoint.agent_roles):
+            return _error(402, "payment_expired", "the deposit quote uses a different fee rate; request a new quote")
         if payload.method not in endpoint.allowed_methods:
             return _error(
                 405,
