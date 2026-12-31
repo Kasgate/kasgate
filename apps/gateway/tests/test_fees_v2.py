@@ -304,7 +304,7 @@ async def test_stored_legacy_challenges_are_refused(
     await redis.set(offer_key, json.dumps(saved))
     refused = await client.get("/p/weather", headers={"X-K402-Payment": f"kaspa-utxo {TX} {offer.payment_id}"})
     assert refused.status_code == 402, refused.text
-    assert refused.json()["error"] == "payment_expired"
+    assert refused.json()["error"] == "fee_rate_mismatch"
 
 
 async def test_prepaid_deposit_quote_follows_the_fee_version(client: httpx.AsyncClient, seeded: Seed) -> None:

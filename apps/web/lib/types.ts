@@ -33,6 +33,7 @@ export const X402_ERROR_CODES = [
   "invalid_payment_header",
   "payment_replayed",
   "payment_expired",
+  "fee_rate_mismatch",
   "payment_not_found",
   "underpaid",
   "invalid_fee_split",
